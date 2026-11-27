@@ -24,8 +24,11 @@
  *   - the admin requeue (jobs/queue.ts `requeueTerminalJob`) refuses the same
  *     way before writing, and the stale-job sweeper (`sweepStaleJobs`) FAILS a
  *     lost run of an excluded element instead of re-queueing it (review MED-1:
- *     both start a NEW run). NOT re-checked: a job already QUEUED before the
- *     element was excluded is run by the runner as queued (owner question);
+ *     both start a NEW run);
+ *   - the runner (runner.ts `runJob`) re-checks on EVERY execution, before any
+ *     write: a job queued before the element was excluded ends 'failed' with
+ *     `diffusion.element_excluded`, never published (owner ruling DIFF-Q6,
+ *     2026-11-27). A run already RUNNING is not interrupted mid-run;
  *   - the dev/ops full-element harness (scripts/diffusion_harness_publish.ts)
  *     refuses before compiling its plan (re-review INFO-6) — no back door.
  *

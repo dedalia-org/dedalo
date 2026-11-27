@@ -37,10 +37,11 @@
     list written to stop a publication must not become "publish everywhere" through a typo.
   - **Every NEW run is guarded (MED-1 addendum):** besides `diffuse`, the admin `requeue_job`
     (`requeueTerminalJob`) refuses `diffusion.element_excluded` before writing, and the stale-job
-    sweeper FAILS a lost run of an excluded element with that code instead of re-queueing it.
+    sweeper FAILS a lost run of an excluded element with that code instead of re-queueing it; the
+    RUNNER re-checks every execution (DIFF-Q6 addendum, 2026-11-27).
   - **Not filtered:** delete propagation / `retry_pending_deletions` (unpublishing records already
     in a target is never blocked), and a job ALREADY QUEUED before the list changed is not
-    re-checked by the runner — it runs as queued (owner question pending; unchanged).
+    re-checked by the runner — it runs as queued (superseded 2026-11-27, see DIFF-Q6 addendum).
 - **Migration.** `dedalo:migrate-config` classifies the define `TOOL_CONFIG` (report section of
   that name, no `.env` line); `--execute` moves a non-empty value into the dd996 record naming
   `tool_diffusion` through the engine's write doors (one transaction, TM-audited): created when no
@@ -81,6 +82,7 @@ re-queue (`queue.sweepStaleJobs`) both start a run without passing `diffuse`. No
   Any other failure computing the list aborts the sweep (logged, retried next tick) — it never
   re-queues on a guess.
 - Unchanged and still UNRULED: a job already queued before the exclusion is run by the runner.
+  (Ruled 2026-11-27 — superseded by the DIFF-Q6 addendum.)
 
 Gate: `diffusion_excluded_elements_native` F (requeue refused + row unchanged, with a
 non-excluded control that requeues; sweeper fails the excluded lost run with the code while the
@@ -157,3 +159,25 @@ malformed list) exits 2 with `REFUSED (<code>)`. No exemption: the v6 twin never
 removes it from the harness database's list first. Gate: `diffusion_excluded_elements_native` G
 (the CLI in a child: excluded → exit 2 naming `diffusion.element_excluded`; a non-listed element is
 not stopped by the guard).
+
+## Addendum 2026-11-27 — owner ruling DIFF-Q6: a job queued before the exclusion is refused at execution
+
+- **Shape before (TS):** the runner ran a queued job as queued — the guard was checked by
+  `diffuse`, `requeue_job`, the sweeper, `get_diffusion_info` and the harness, but not by
+  `runner.ts runJob`; a job enqueued before its element was listed published.
+- **Shape after:** `runJob` calls `assertPublishableElement(spec.diffusion_element_tipo)` on EVERY
+  execution — first claim, resumed/requeued attempt, stub and real run, in-process, spawned or
+  remote runner — inside its failure handler and BEFORE any plan compile, checkpoint, run ledger,
+  dd1758 row or target I/O. Same function as the other doors (own tipo, or alias of a listed real
+  element of `DEDALO_DIFFUSION_DOMAIN`). Excluded → job `failed`, lease-fenced, persisted failure
+  record `{ok:false, error:{code:'diffusion.element_excluded'}}` with `msg` `Not run: publication to
+  this element is disabled (tool_diffusion EXCLUDE_DIFFUSION_ELEMENTS)`; malformed list → `failed`
+  with `tool.config_invalid` and `msg` `Not run: the tool_diffusion EXCLUDE_DIFFUSION_ELEMENTS
+  configuration is malformed`. Nothing published, nothing unpublished (`removeRecords` never runs).
+- **Still not filtered:** delete propagation / `retry_pending_deletions`; a run already RUNNING
+  when the list changes is not interrupted mid-run (each attempt is checked at its start).
+- **Reason:** owner ruling DIFF-Q6 (2026-11-27): a listed element must not be published by a job
+  that merely waited in the queue.
+- **Gate:** `diffusion_runner_native` DIFF-Q6 leg (excluded / malformed / other-element control /
+  stub branch / resumed attempt 2; nothing-written asserts on checkpoint, run ledger, dd1758,
+  files and a planted stale file). No fixture change, no re-harvest.

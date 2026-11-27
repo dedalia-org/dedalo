@@ -3146,7 +3146,8 @@ export const ERROR_REGISTRY = {
 	},
 	// The installation's tool_diffusion configuration lists this element in
 	// EXCLUDE_DIFFUSION_ELEMENTS (owner ruling 2026-11-22, R3): the `diffuse`
-	// door refuses it before anything is queued (diffusion/api/excluded_elements.ts).
+	// door refuses it before anything is queued (diffusion/api/excluded_elements.ts),
+	// and the runner refuses a job queued before the exclusion (DIFF-Q6).
 	'diffusion.element_excluded': {
 		category: 'permission',
 		status: 403,

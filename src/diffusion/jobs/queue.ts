@@ -782,7 +782,8 @@ const ADMIN_REQUEUE_ATTEMPT_BUDGET = 3;
  * A requeue STARTS A NEW RUN, so it clears the same publication guard `diffuse`
  * does (R3 review MED-1): an element tool_diffusion's EXCLUDE_DIFFUSION_ELEMENTS
  * lists (or a malformed list) REFUSES — `diffusion.element_excluded` /
- * `tool.config_invalid` — before anything is written.
+ * `tool.config_invalid` — before anything is written. (The runner re-checks
+ * the same guard at execution too — DIFF-Q6 — so this is the early refusal.)
  */
 export async function requeueTerminalJob(jobId: string): Promise<DiffusionJobRow | null> {
 	await ensureDiffusionJobTables();
@@ -863,7 +864,8 @@ export async function purgeTerminalJobs(olderThanHours: number): Promise<{ purge
  * lost run whose element tool_diffusion's EXCLUDE_DIFFUSION_ELEMENTS excludes
  * — or any lost run while that list is malformed — is FAILED in the same
  * statement with the guard's failure record (`refused`, `refusedCode`), never
- * re-queued. Gate: diffusion_excluded_elements_native F.
+ * re-queued. Gate: diffusion_excluded_elements_native F. (A run that IS
+ * re-queued is still checked by the runner at execution — DIFF-Q6.)
  */
 export async function sweepStaleJobs(staleAfterSeconds: number): Promise<{
 	requeued: string[];

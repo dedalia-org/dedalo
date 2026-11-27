@@ -111,6 +111,16 @@ Merged since the last release; these ship with the next one.
 
 #### Changed
 
+- **A publication job already queued for an element that is then excluded is no longer run**
+
+    A publication job that was already waiting in the queue when its diffusion element was added to
+    `tool_diffusion`'s `EXCLUDE_DIFFUSION_ELEMENTS` used to run anyway. Now it is checked when it
+    starts (and again if it has to restart after a lost runner): it is marked failed with "Not run:
+    publication to this element is disabled", and nothing is published or unpublished. A run already
+    in progress when the element is listed is not stopped part-way.
+
+    Wire contract: `WC-2026-11-22-diffusion-excluded-elements`.
+
 - **Every activity-log entry of one password conversion run now carries the same run id.**
 
     The **Legacy passwords** panel converts accounts 25 at a time, and each batch writes its own entry to the activity log. Until now nothing in those entries showed which ones came from the same click. Now every entry of one run carries the same `run_id`, whether the run is one click on **Check** or **Convert**, or one `bun run dedalo:migrate-passwords` command, and the next click starts a new run with a new id. The command line prints the id, so you can find the run's entries in the log.

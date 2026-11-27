@@ -63,6 +63,11 @@ import {
 	logDiffusionActivity,
 } from '../core/diffusion_bridge/diffusion_delete.ts';
 import { DedaloError, isDedaloError, logError, toErrorBody } from '../core/errors/index.ts';
+import {
+	assertPublishableElement,
+	EXCLUSION_KEY,
+	EXCLUSION_TOOL,
+} from './api/excluded_elements.ts';
 import { startRunnerMediaCopyRelay } from './api/media_copy.ts';
 import type { DiffusionJobRow, JobLease } from './jobs/queue.ts';
 import {
@@ -593,6 +598,22 @@ async function runPublicationJob(job: DiffusionJobRow, lease: JobLease): Promise
 	}
 }
 
+/**
+ * The `msg` line of a failed run. The publication guard's two refusals (DIFF-Q6)
+ * are NOT run failures — nothing ran — so they say so, parallel to the stale-job
+ * sweeper's lines; every other failure keeps the 'Error. Diffusion run failed: '
+ * prefix the report model reads.
+ */
+function runFailureMsg(error: DedaloError, refusedBeforeRun: boolean): string {
+	if (refusedBeforeRun && error.code === 'diffusion.element_excluded') {
+		return `Not run: publication to this element is disabled (${EXCLUSION_TOOL} ${EXCLUSION_KEY})`;
+	}
+	if (refusedBeforeRun && error.code === 'tool.config_invalid') {
+		return `Not run: the ${EXCLUSION_TOOL} ${EXCLUSION_KEY} configuration is malformed`;
+	}
+	return `Error. Diffusion run failed: ${toErrorBody(error).message}`;
+}
+
 async function runJob(jobId: string, epoch: number): Promise<void> {
 	const lease: JobLease = { job_id: jobId, attempt: epoch };
 	const job = await getJobById(jobId);
@@ -632,7 +653,22 @@ async function runJob(jobId: string, epoch: number): Promise<void> {
 			}),
 		RUNNER_HEARTBEAT_MS,
 	);
+	// Set when the publication guard (not the run) threw — its msg says "Not run".
+	let refusedBeforeRun = false;
 	try {
+		// DIFF-Q6 (owner ruling 2026-11-27): the publication guard is re-checked on
+		// EVERY execution — first claim, resumed/requeued attempt, stub and real,
+		// in-process or spawned — BEFORE any plan compile, checkpoint, run ledger,
+		// dd1758 row or target I/O. A job queued before its element was added to
+		// tool_diffusion EXCLUDE_DIFFUSION_ELEMENTS is refused here (the catch
+		// below records it, lease-fenced) instead of publishing as queued. Same
+		// function as the diffuse door / requeue / sweeper: one rule, one place.
+		try {
+			await assertPublishableElement(job.spec.diffusion_element_tipo);
+		} catch (error) {
+			refusedBeforeRun = true;
+			throw error;
+		}
 		if ((job.spec.options as { stub_run?: unknown }).stub_run === true) {
 			await runStubJob(job, lease);
 		} else {
@@ -660,7 +696,7 @@ async function runJob(jobId: string, epoch: number): Promise<void> {
 		await finishJob(
 			lease,
 			'failed',
-			failedJobResult(typed, `Error. Diffusion run failed: ${toErrorBody(typed).message}`),
+			failedJobResult(typed, runFailureMsg(typed, refusedBeforeRun)),
 		).catch((finishError) => {
 			// The lease can be revoked between the failure and its record — the
 			// same law applies, and the abort must not become an unhandled throw.

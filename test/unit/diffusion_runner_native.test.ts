@@ -40,7 +40,16 @@
  *   failed    — the broken element (unknown parser fn) → 'failed', ok:false,
  *               the typed compile code, the msg prefix;
  *   cancelled — cancel requested before the run → 'cancelled' + the pinned msg;
- *   no-op     — a queued (unclaimed) job and an unknown id are left untouched.
+ *   no-op     — a queued (unclaimed) job and an unknown id are left untouched;
+ *   DIFF-Q6   — a job queued (and claimed) BEFORE its element was added to
+ *               tool_diffusion EXCLUDE_DIFFUSION_ELEMENTS is refused at
+ *               execution: 'failed' + diffusion.element_excluded (a malformed
+ *               list: tool.config_invalid), and NOTHING written — no
+ *               checkpoint, run ledger, dd1758 row or file, and the planted
+ *               stale file survives (removeRecords never ran). A list naming
+ *               another element still completes; the stub branch is guarded
+ *               too; a resumed attempt (sweeper requeue → reclaim) is checked
+ *               again.
  *
  * WRITES: job rows in the per-run scratch jobs table, dd1758 rows in the
  * scratch activity table (both preload seams), files under a MARKED scratch
@@ -53,6 +62,7 @@ import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:
 import { join } from 'node:path';
 import { sql } from '../../src/core/db/postgres.ts';
 import { activityTable } from '../../src/core/diffusion_bridge/diffusion_delete.ts';
+import { EXCLUSION_KEY, EXCLUSION_TOOL } from '../../src/diffusion/api/excluded_elements.ts';
 import {
 	checkpointJob,
 	claimNextQueuedJob,
@@ -62,7 +72,9 @@ import {
 	getJobById,
 	listActiveJobs,
 	requestCancel,
+	sweepStaleJobs,
 } from '../../src/diffusion/jobs/queue.ts';
+import { readRunLedger } from '../../src/diffusion/jobs/run_ledger.ts';
 import { pauseScheduler, resumeScheduler } from '../../src/diffusion/jobs/scheduler.ts';
 import { bumpOntologyRevision } from '../../src/diffusion/plan/cache.ts';
 import { runJob } from '../../src/diffusion/runner.ts';
@@ -70,6 +82,7 @@ import { closeAllTargetPools, getTargetPool } from '../../src/diffusion/targets/
 import { ensureDiffusionScratchTables } from '../helpers/diffusion_scratch_tables.ts';
 import { scratchMediaRoot } from '../helpers/media_scratch_root.ts';
 import { databasesOf, requireSuiteMariadb } from '../helpers/suite_mariadb.ts';
+import { withScratchToolConfig } from '../helpers/tool_config_fixture.ts';
 import {
 	dropZzdifDomain,
 	ensureZzdifDomain,
@@ -465,4 +478,111 @@ describe('runJob — cancellation and idempotent restarts', () => {
 	test('an unknown job id is a no-op, not a throw', async () => {
 		await expect(runJob('00000000-0000-4000-8000-000000000000', 1)).resolves.toBeUndefined();
 	});
+});
+
+describe('DIFF-Q6: a job queued before its element was excluded is refused at execution', () => {
+	/** The guard's two refusals (excluded element / malformed list). */
+	const EXCLUDED_CODE = 'diffusion.element_excluded';
+	const CONFIG_FAULT = 'tool.config_invalid';
+
+	/** Clean output + dd1758 rows, then plant a STALE file for the dd64/no record. */
+	async function freshSite(): Promise<void> {
+		rmSync(outputDir(), { recursive: true, force: true });
+		await sql.unsafe(
+			`DELETE FROM "${activityTable()}" WHERE section_tipo = 'dd1758'
+			   AND relation->'dd1763'->0->>'section_tipo' = $1`,
+			[ZZDIF_SECTION],
+		);
+		mkdirSync(outputDir(), { recursive: true });
+		writeFileSync(
+			recordFile(ZZDIF_UNPUBLISHABLE_ID),
+			'# stale — a refused run must not touch it\n',
+		);
+	}
+
+	async function ledgerEvents(jobId: string): Promise<number> {
+		let count = 0;
+		for await (const _event of readRunLedger(jobId)) count++;
+		return count;
+	}
+
+	/** Refused, recorded lease-fenced, and NOTHING published or unpublished. */
+	async function expectRefusedUntouched(claimed: DiffusionJobRow, code: string): Promise<void> {
+		const finished = await getJobById(claimed.job_id);
+		expect(finished?.state).toBe('failed');
+		expect(finished?.finished_at).not.toBeNull();
+		expect(finished?.result?.ok).toBe(false);
+		expect((finished?.result?.error as { code: string }).code).toBe(code);
+		// nothing written: no checkpoint, no run ledger, no dd1758, no files
+		expect(finished?.checkpoint).toEqual(claimed.checkpoint);
+		expect(finished?.totals.counter).toBe(claimed.totals.counter);
+		expect(finished?.totals.phase).toBe(claimed.totals.phase);
+		expect(await ledgerEvents(claimed.job_id)).toBe(0);
+		expect(await publishedActivityIds()).toEqual([]);
+		expect(publishedIds()).toEqual([ZZDIF_UNPUBLISHABLE_ID]);
+		// nothing UNPUBLISHED either: removeRecords never ran
+		expect(existsSync(recordFile(ZZDIF_UNPUBLISHABLE_ID))).toBe(true);
+	}
+
+	test('excluded after queueing → failed with diffusion.element_excluded, nothing written', async () => {
+		await freshSite();
+		const job = await enqueueAndClaim(ZZDIF_FILE_ELEMENT);
+		await withScratchToolConfig(EXCLUSION_TOOL, { [EXCLUSION_KEY]: [ZZDIF_FILE_ELEMENT] }, () =>
+			runJob(job.job_id, job.attempt),
+		);
+		await expectRefusedUntouched(job, EXCLUDED_CODE);
+		const finished = await getJobById(job.job_id);
+		expect(String(finished?.result?.msg)).toStartWith('Not run: ');
+	}, 120_000);
+
+	test('a MALFORMED list after queueing → failed with tool.config_invalid, nothing written', async () => {
+		await freshSite();
+		const job = await enqueueAndClaim(ZZDIF_FILE_ELEMENT);
+		await withScratchToolConfig(EXCLUSION_TOOL, { [EXCLUSION_KEY]: ['oh 63'] }, () =>
+			runJob(job.job_id, job.attempt),
+		);
+		await expectRefusedUntouched(job, CONFIG_FAULT);
+		const finished = await getJobById(job.job_id);
+		expect(String(finished?.result?.msg)).toContain('configuration is malformed');
+	}, 120_000);
+
+	test('a list naming ANOTHER element does not refuse — the run completes (anti-over-refusal)', async () => {
+		await freshSite();
+		const job = await enqueueAndClaim(ZZDIF_FILE_ELEMENT);
+		await withScratchToolConfig(EXCLUSION_TOOL, { [EXCLUSION_KEY]: [ZZDIF_ELEMENT] }, () =>
+			runJob(job.job_id, job.attempt),
+		);
+		const finished = await getJobById(job.job_id);
+		expect(finished?.state).toBe('completed');
+		expect(publishedIds()).toEqual(PUBLISHABLE_IDS);
+		expect(existsSync(recordFile(ZZDIF_UNPUBLISHABLE_ID))).toBe(false);
+	}, 120_000);
+
+	test('the STUB branch is guarded too (stub_run) → refused, no stub progress or checkpoint', async () => {
+		const job = await enqueueAndClaim(ZZDIF_FILE_ELEMENT, { stub_run: true });
+		await withScratchToolConfig(EXCLUSION_TOOL, { [EXCLUSION_KEY]: [ZZDIF_FILE_ELEMENT] }, () =>
+			runJob(job.job_id, job.attempt),
+		);
+		const finished = await getJobById(job.job_id);
+		expect(finished?.state).toBe('failed');
+		expect((finished?.result?.error as { code: string }).code).toBe(EXCLUDED_CODE);
+		expect(finished?.checkpoint).toEqual(job.checkpoint);
+		expect(finished?.totals.counter).toBe(job.totals.counter);
+	}, 120_000);
+
+	test('a RESUMED attempt (sweeper requeue, reclaim) is checked again → refused at attempt 2', async () => {
+		await freshSite();
+		const first = await enqueueAndClaim(ZZDIF_FILE_ELEMENT);
+		// The first attempt is lost (never ran); the sweeper re-queues it — no list yet.
+		const swept = await sweepStaleJobs(0);
+		expect(swept.requeued).toContain(first.job_id);
+		const second = await claimNextQueuedJob('diffusion_runner_native');
+		expect(second?.job_id).toBe(first.job_id);
+		if (second === null) throw new Error('requeued job not reclaimed');
+		expect(second.attempt).toBe(first.attempt + 1);
+		await withScratchToolConfig(EXCLUSION_TOOL, { [EXCLUSION_KEY]: [ZZDIF_FILE_ELEMENT] }, () =>
+			runJob(second.job_id, second.attempt),
+		);
+		await expectRefusedUntouched(second, EXCLUDED_CODE);
+	}, 120_000);
 });
