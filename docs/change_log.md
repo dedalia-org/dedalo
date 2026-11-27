@@ -93,9 +93,21 @@ Merged since the last release; these ship with the next one.
 
     Before, the **Update data** panel showed "Only root user can do this action" and asked "Empty selection. Continue?" in English, whatever the interface language. Both sentences now come from the label catalogs, like the rest of the panel.
 
-??? note "Wire contract — 5 entries"
+### For developers
+
+#### Fixed
+
+- **A tool restricted to a mode no longer appears in the indexation grid's tool buttons outside that mode.**
+
+    A tool restricted to a mode (`properties.mode`) no longer appears in the indexation grid's tool
+    buttons outside that mode, the same rule the toolbars apply.
+
+    Wire contract: `WC-2026-11-27-indexation-grid-tool-mode`.
+
+??? note "Wire contract — 6 entries"
 
     - `WC-2026-11-27-implicit-section-ddo-own-mode`
+    - `WC-2026-11-27-indexation-grid-tool-mode`
     - `WC-2026-11-27-login-malformed-argon2-refused`
     - `WC-2026-11-27-root-account-operator`
     - `WC-2026-11-27-subtitles-store-sanitized`

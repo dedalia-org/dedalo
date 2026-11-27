@@ -271,10 +271,11 @@ section) — drops a tool whose `properties.mode` names another mode (PHP
 `build_structure_context` :1869), and attaches each remaining tool's config. The
 mode is a stamp rule, not a registry one: `getSectionTools` still lists an
 edit-only tool in list mode; the section's LIST context does not ship it.
-NOT covered: the indexation grid's embedded tool cells
-(`section/indexation_grid.ts` `elementToolContext`, mode `indexation_list`) read
-`getElementTools` directly and apply no mode filter — an open owner question
-(T2-B5), current behaviour kept.
+The rule is ONE exported predicate, `toolShowsInMode`, shared by every toolbar
+stamp AND the indexation grid's embedded tool cells (`section/indexation_grid.ts`
+`elementToolContext`, mode `indexation_list`): a grid tool of another mode ships
+`{}`, as PHP did (owner ruling TOOLS-B5,
+WC-2026-11-27-indexation-grid-tool-mode).
 
 ### Reaching a component tool from a section LIST
 

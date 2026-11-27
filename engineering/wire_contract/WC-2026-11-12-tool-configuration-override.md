@@ -43,6 +43,9 @@ tools carried no `tool_config` at all, not even the ontology's.
    PHP `build_structure_context` ran the same stamp for sections. The PHP
    section-toolbar `properties.mode` filter is NOT part of this entry (still
    absent; ledgered separately).
+   *Addendum 2026-11-27:* "still absent" is superseded — the section-toolbar
+   mode filter landed in 255e2ce2ae (T2-O11-1), and the indexation grid's tool
+   cells joined the same predicate per WC-2026-11-27-indexation-grid-tool-mode.
 
 ## Divergences from PHP
 

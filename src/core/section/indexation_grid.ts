@@ -634,11 +634,18 @@ async function mediaCellUrl(
 }
 
 /**
+ * The mode the grid's column components are built in (PHP) — BOTH the tools
+ * lookup's target mode and the `properties.mode` filter, one constant so the
+ * two cannot drift.
+ */
+const GRID_TOOL_MODE = 'indexation_list';
+
+/**
  * One registered tool's simple context for an element, with the element's
  * properties.tool_config[toolName] (override ddo_map applied) enriched in (PHP get_structure_context →
  * common::get_tools + the tool_config enrichment, the exact objects the av
  * text_area columns embed). `{}` when the tool does not apply to the element
- * (PHP array_find(...) ?? new stdClass()). Memoized per element+tool.
+ * or declares another `properties.mode` (PHP array_find(...) ?? new stdClass()). Memoized per element+tool.
  */
 async function elementToolContext(
 	ctx: GridContext,
@@ -657,17 +664,25 @@ async function elementToolContext(
 		};
 		const toolConfigBag = properties.tool_config ?? {};
 		const { getElementTools } = await import('../tools/registry.ts');
+		const { resolveElementToolConfig, toolShowsInMode } = await import(
+			'../tools/section_tool_context.ts'
+		);
 		const elementTools = await getElementTools({
 			model,
 			tipo: elementTipo,
 			sectionTipo: elementSectionTipo,
-			// PHP builds the grid's column components in 'indexation_list'.
-			mode: 'indexation_list',
+			mode: GRID_TOOL_MODE,
 			isComponent: model.startsWith('component_'),
 			translatable: await getTranslatableByTipo(elementTipo),
 			toolConfigKeys: Object.keys(toolConfigBag),
 		});
-		const tool = elementTools.tools.find((entry) => entry.name === toolName);
+		// The toolbars' mode rule, the ONE predicate (TOOLS-B5): a tool declaring
+		// another `properties.mode` does not apply here → `{}` (PHP read these
+		// contexts from the indexation_list structure_context->tools, already
+		// filtered at build_structure_context :1869).
+		const tool = elementTools.tools.find(
+			(entry) => entry.name === toolName && toolShowsInMode(entry, GRID_TOOL_MODE),
+		);
 		if (tool !== undefined) {
 			// PHP key order (tool ddo serialization puts `properties` after
 			// `model`) — reordered locally for byte parity on the grid wire.
@@ -688,7 +703,6 @@ async function elementToolContext(
 			// The one element stamp: ontology tool_config with the Tools-
 			// configuration / register override ddo_map (T1-43,
 			// WC-2026-11-12-tool-configuration-override).
-			const { resolveElementToolConfig } = await import('../tools/section_tool_context.ts');
 			const { enriched } = await resolveElementToolConfig(
 				toolName,
 				toolConfigBag[toolName],

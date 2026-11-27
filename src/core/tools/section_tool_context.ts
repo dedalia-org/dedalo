@@ -136,8 +136,11 @@ export interface ToolbarElement {
 /**
  * A tool declaring `properties.mode` belongs to that mode only (PHP
  * build_structure_context :1869-1872, `$tool_object->properties->mode !== $mode`).
+ * THE one copy of the rule: every toolbar stamp (stampElementToolConfigs) AND
+ * the indexation grid's tool cells (section/indexation_grid.ts, TOOLS-B5,
+ * WC-2026-11-27-indexation-grid-tool-mode) call it.
  */
-function toolShowsInMode(tool: ToolSimpleContext, mode: string): boolean {
+export function toolShowsInMode(tool: ToolSimpleContext, mode: string): boolean {
 	const toolMode = (tool.properties as { mode?: unknown } | null | undefined)?.mode;
 	return toolMode === undefined || toolMode === mode;
 }

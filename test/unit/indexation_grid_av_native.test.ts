@@ -51,7 +51,10 @@ import { sql } from '../../src/core/db/postgres.ts';
 import { runWithRequestLangs } from '../../src/core/resolve/request_lang.ts';
 import { SYNTHETIC_HIERARCHY_A_TLD } from '../../src/core/test_data/synthetic_hierarchy_constants.ts';
 import cloneMapJson from '../../src/core/test_data/test_tld_tipo_map.json';
-import { installScratchToolConfig } from '../helpers/tool_config_fixture.ts';
+import {
+	installScratchRegisterProperties,
+	installScratchToolConfig,
+} from '../helpers/tool_config_fixture.ts';
 import avGolden from './fixtures/indexation_grid_native/av_grid.golden.json';
 import mediaGolden from './fixtures/indexation_grid_native/media_grid.golden.json';
 
@@ -582,6 +585,103 @@ describe('indexation grid av + media branches (TS-native, oracle-captured golden
 					role: 'transcription_component',
 					model: 'component_text_area',
 				});
+			}
+		} finally {
+			await teardown();
+		}
+	});
+
+	test("TOOLS-B5: grid tool cells apply the tool's properties.mode (the toolbars' rule, mode 'indexation_list')", async () => {
+		// The ONE stamp predicate (toolShowsInMode, PHP build_structure_context
+		// :1869) — a tool registered for another mode ships `{}` in the grid, as
+		// PHP's array_find over the indexation_list structure_context->tools did.
+		const toolContextsOf = (data: unknown, classList: string): Record<string, unknown>[] => {
+			const found: Record<string, unknown>[] = [];
+			const walk = (node: unknown): void => {
+				if (Array.isArray(node)) {
+					for (const n of node) walk(n);
+				} else if (node !== null && typeof node === 'object') {
+					const record = node as Record<string, unknown>;
+					if (record.cell_type === 'button' && record.class_list === classList) {
+						for (const button of record.value as {
+							action?: { options?: { tool_context?: unknown } };
+						}[]) {
+							found.push(button.action?.options?.tool_context as Record<string, unknown>);
+						}
+					}
+					for (const v of Object.values(record)) walk(v);
+				}
+			};
+			walk(data);
+			return found;
+		};
+		const mentionsTool = (data: unknown, name: string): boolean =>
+			JSON.stringify(data).includes(`"name":"${name}"`);
+		const buttonLabels = (data: unknown, classList: string): string[] => {
+			const labels: string[] = [];
+			const walk = (node: unknown): void => {
+				if (Array.isArray(node)) {
+					for (const n of node) walk(n);
+				} else if (node !== null && typeof node === 'object') {
+					const record = node as Record<string, unknown>;
+					if (record.cell_type === 'button' && record.class_list === classList) {
+						for (const button of record.value as { label: string }[]) labels.push(button.label);
+					}
+					for (const v of Object.values(record)) walk(v);
+				}
+			};
+			walk(data);
+			return labels;
+		};
+
+		// A — tool_indexation registered for 'edit': both of its cells ship {}.
+		let teardown = await installScratchRegisterProperties('tool_indexation', { mode: 'edit' });
+		try {
+			const { data } = await tsGrid(gridRqo(['test3']));
+			const contexts = [
+				...toolContextsOf(data, 'tag_id'),
+				...toolContextsOf(data, 'button_indexation'),
+			];
+			expect(contexts.length).toBeGreaterThan(0);
+			for (const context of contexts) expect(context).toEqual({});
+			expect(mentionsTool(data, 'tool_indexation')).toBe(false);
+			const labels = buttonLabels(data, 'button_indexation');
+			expect(labels.length).toBeGreaterThan(0);
+			for (const label of labels) expect(label.endsWith(' ')).toBe(true); // `${Open} ` + empty tool label
+			// the transcription leg is untouched
+			for (const context of toolContextsOf(data, 'button_transcription')) {
+				expect(context.name).toBe('tool_transcription');
+			}
+		} finally {
+			await teardown();
+		}
+
+		// B — control: registered for 'indexation_list' itself, the context ships.
+		teardown = await installScratchRegisterProperties('tool_indexation', {
+			mode: 'indexation_list',
+		});
+		try {
+			const { data } = await tsGrid(gridRqo(['test3']));
+			const contexts = toolContextsOf(data, 'button_indexation');
+			expect(contexts.length).toBeGreaterThan(0);
+			for (const context of contexts) {
+				expect(context.name).toBe('tool_indexation');
+				expect((context.properties as { mode?: unknown }).mode).toBe('indexation_list');
+			}
+		} finally {
+			await teardown();
+		}
+
+		// C — the transcription leg: tool_transcription registered for 'edit'.
+		teardown = await installScratchRegisterProperties('tool_transcription', { mode: 'edit' });
+		try {
+			const { data } = await tsGrid(gridRqo(['test3']));
+			const contexts = toolContextsOf(data, 'button_transcription');
+			expect(contexts.length).toBeGreaterThan(0);
+			for (const context of contexts) expect(context).toEqual({});
+			expect(mentionsTool(data, 'tool_transcription')).toBe(false);
+			for (const context of toolContextsOf(data, 'button_indexation')) {
+				expect(context.name).toBe('tool_indexation');
 			}
 		} finally {
 			await teardown();
