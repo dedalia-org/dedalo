@@ -445,7 +445,9 @@ export const ERROR_REGISTRY = {
 	 * cell — a relation locator's `section_id`, an iri item's `label_id` — outside
 	 * the int4 range the record store holds. Carried as `failed[].code` +
 	 * `details` `{value, limit}` (the bound crossed); the row's other cells are
-	 * written. External-service remote ids are exempt.
+	 * written. Exempt: an id kept VERBATIM — a padded text, or an external-service
+	 * remote id that is not a convertible record number (a convertible one is an
+	 * int record address and bounded even on an external section).
 	 */
 	'section_id.out_of_record_range': {
 		category: 'caller',

@@ -464,3 +464,15 @@ they are two references.
   `who` = code. Docs: `docs/using/tools/using_import_zotero.md`,
   `docs/development/tools/reference/tool_import_zotero.md`. Fragment
   `zotero-library-scoped-identity`.
+- **U08 review (same day) — the match is re-checked under the row lock.** The key lookup runs at
+  PLAN time; a legacy record found through the fallback leg could be bound by a CONCURRENT run of
+  another library before this run wrote it, and the write then re-keyed it. Now every
+  key-matched record (no call-number) carries `MappedRecord.matchGuard`
+  (`matchedKeyGuard`, `call_number_address.ts`; asked by `matchedTarget` in
+  `import_execute.ts`, inside the record's transaction, after the record door): its stored key(s)
+  read FOR UPDATE; none, or one of the item's own (identity, spelling, legacy key) → written;
+  anything else → the item refused, `resource.conflict`, rolled back, sentence names the record
+  by section_id only ("…now holds a Zotero key that is not this item's … Import it again: it gets
+  its own record."). Gate: `tool_import_zotero_native` "U08 review: a legacy record BOUND by a
+  concurrent run …" (real row-lock race, `waitUntilBlockedBy`); mutation (guard not attached) →
+  red (updated 1, record re-keyed).

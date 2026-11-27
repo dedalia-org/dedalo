@@ -1641,6 +1641,63 @@ describe('identity: the Zotero key, its full URI, duplicates', () => {
 		]);
 	});
 
+	test('U08 review: a legacy record BOUND by a concurrent run of another library after this run looked is NOT re-keyed — the item is refused (resource.conflict), the binding kept', async () => {
+		const legacy = await seedCode('RB', key('RB'));
+		let releaseBinder: () => void = () => {};
+		const binderHold = new Promise<void>((resolveHold) => {
+			releaseBinder = resolveHold;
+		});
+		let binderWrote: () => void = () => {};
+		const written = new Promise<void>((resolveWritten) => {
+			binderWrote = resolveWritten;
+		});
+		let binderPid = 0;
+		// The other library's run: it claims the legacy record (binds it to its URI)
+		// and has not committed when this run plans — the plan still finds the bare key.
+		const binder = withTransaction(async () => {
+			const pidRows = (await sql.unsafe('SELECT pg_backend_pid() AS pid')) as { pid: number }[];
+			binderPid = Number(pidRows[0]?.pid ?? 0);
+			await sql.unsafe(
+				`UPDATE ${TABLE} SET string = jsonb_set(string, '{test162}', $1::text::jsonb) WHERE section_tipo = 'test3' AND section_id = $2`,
+				[JSON.stringify([{ id: 1, lang: 'lg-nolan', value: groupUri('RB') }]), legacy],
+			);
+			binderWrote();
+			await binderHold;
+		});
+		await written;
+		expect(binderPid).toBeGreaterThan(0);
+		const importing = run({
+			files_data: stage('rb.json', [{ id: uri('RB'), title: `${RUN} RB mine` }]),
+		});
+		// Identity, not a sleep: the write waits on the binder's row lock.
+		const blocked = await waitUntilBlockedBy(binderPid, 15_000);
+		releaseBinder();
+		await binder;
+		const report = await importing;
+		expect(blocked).toBe(true);
+		expect({ created: report.created, updated: report.updated }).toEqual({
+			created: 0,
+			updated: 0,
+		});
+		const refused = report.refused.find((entry) => entry.item === key('RB'));
+		expect(refused?.code).toBe('resource.conflict');
+		expect(refused?.message).toContain(`record ${legacy}`);
+		expect(refused?.message).not.toContain('groups/9');
+		// First claim binds: the record keeps the other library's identity and data.
+		expect((await itemsOf(legacy, 'string', 'test162')).map((i) => i.value)).toEqual([
+			groupUri('RB'),
+		]);
+		expect((await itemsOf(legacy, 'string', 'test52')).map((i) => i.value)).toEqual([
+			`${RUN} seed`,
+		]);
+		// Imported again, the item gets its own record.
+		const again = await run({
+			files_data: stage('rb2.json', [{ id: uri('RB'), title: `${RUN} RB mine` }]),
+		});
+		expect({ created: again.created, updated: again.updated }).toEqual({ created: 1, updated: 0 });
+		expect(await recordsWithCode(uri('RB'))).toHaveLength(1);
+	});
+
 	test('a library-less item (bare id) matches a stored bare key only — never a library-scoped record', async () => {
 		const scoped = await seedCode('NL', uri('NL'));
 		const bare = await run({

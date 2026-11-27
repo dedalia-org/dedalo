@@ -379,6 +379,33 @@ describe('component_portal — an id outside the record range INSIDE a cell', ()
 		}
 	});
 
+	test('scalar, U08 review: an UNPADDED digit run past the safe-integer range on a matrix target is refused by magnitude, never stored as a dangling verbatim locator', async () => {
+		// test38 is a plain matrix section (not external-reference): the locator
+		// form refuses the same id as numeric-shaped; the scalar form stored it.
+		for (const [cell, digits, limit] of [
+			['99999999999999999999', '99999999999999999999', 2147483647],
+			['1,9007199254740993', '9007199254740993', 2147483647],
+			['-99999999999999999999', '-99999999999999999999', -2147483648],
+		] as const) {
+			const out = await portal(cell, 'test80_test38');
+			expect(out.result).toBeNull();
+			expect(out.errors).toHaveLength(1);
+			expect(out.errors[0]?.code).toBe('section_id.out_of_record_range');
+			expect(out.errors[0]?.details).toEqual({ value: digits, limit });
+			expect(out.errors[0]?.msg).toContain(`the section_id '${digits}' in this cell`);
+		}
+		// On an external-reference target (test3) it is the remote id — verbatim,
+		// as the locator form keeps it; a padded id on a matrix target stays verbatim.
+		const remote = await portal('99999999999999999999', 'test80_test3');
+		expect(remote.errors).toEqual([]);
+		expect((remote.result as { section_id: unknown }[])[0]?.section_id).toBe(
+			'99999999999999999999',
+		);
+		const padded = await portal('007', 'test80_test38');
+		expect(padded.errors).toEqual([]);
+		expect((padded.result as { section_id: unknown }[])[0]?.section_id).toBe('007');
+	});
+
 	test('a value kept VERBATIM is not a record number and is never bounded (a padded remote id)', async () => {
 		// test3 is an external-reference section: a non-convertible numeric text is
 		// the remote service's id, stored as written — no record range applies.

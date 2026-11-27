@@ -191,6 +191,17 @@ export interface MappedRecord {
 	 * report (it is not a `failed` line).
 	 */
 	unscopedMatch?: true;
+	/**
+	 * The door's guard on the record a lookup MATCHED (`sectionId`), asked INSIDE
+	 * the record's transaction before any field — after the record door when the
+	 * match is `unscopedMatch` — with the same contract as
+	 * {@link RecordAddress.refusalFor}: the refusal sentence (`resource.conflict`,
+	 * reported as `RecordResult.refusal`, the record rolled back) or null to write.
+	 * The match was made at PLAN time; this is where a door re-checks under the row
+	 * lock that the record is still the one it matched (Zotero: a concurrent run of
+	 * another library may have bound a legacy record since — U08 review).
+	 */
+	matchGuard?: RecordAddress['refusalFor'];
 	fields: MappedField[];
 	/** Links resolved in the record's transaction (absent = none). */
 	links?: LinkField[];
@@ -406,6 +417,14 @@ async function matchedTarget(
 	if (record.unscopedMatch === true) {
 		const denied = await recordDoorRefusal(principal, sectionTipo, sectionId, MATCH_DOOR);
 		if (denied !== null) throw refusedRecord(denied, sectionTipo, issues);
+	}
+	if (record.matchGuard !== undefined) {
+		const table = await matrixTableOf(sectionTipo);
+		const conflict = await record.matchGuard({ table, sectionTipo, sectionId });
+		if (conflict !== null) {
+			const refusal: RecordRefusal = { code: 'resource.conflict', message: conflict, sectionId };
+			throw refusedRecord(refusal, sectionTipo, issues);
+		}
 	}
 	return { sectionId, matchedId: sectionId };
 }

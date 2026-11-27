@@ -175,6 +175,32 @@ function relationIdOutsideRange(stored: unknown): RangeRefusal | null {
 	return outsideRecordRange(digits, `the section_id '${digits}' in this cell`);
 }
 
+/** An UNPADDED digit run: what a record number is written as (no leading zero). */
+const UNPADDED_DIGITS = /^-?[1-9][0-9]*$/;
+
+/**
+ * {@link outsideRecordRange} for a relation cell's SCALAR id (`'1,2,3'`), on
+ * what the cell will store. An int → bounded ({@link relationIdOutsideRange}).
+ * A string kept verbatim is bounded too when it is an UNPADDED digit run past
+ * the safe-integer range (`'99999999999999999999'` — a record number by every
+ * sign but its size, so outside the range by magnitude) and the target is NOT
+ * an external-reference section: the locator form's classifier refuses it there
+ * as numeric-shaped, and stored it is a pointer no record answers (U08 review).
+ * On an external section it is the remote service's id — verbatim, unbounded,
+ * as in the locator form. A padded id ('007') is never bounded.
+ */
+async function scalarIdOutsideRange(
+	stored: unknown,
+	targetSectionTipo: string,
+): Promise<RangeRefusal | null> {
+	if (typeof stored === 'number') return relationIdOutsideRange(stored);
+	if (typeof stored !== 'string' || !UNPADDED_DIGITS.test(stored)) return null;
+	// facade import (S3-02 boundary-seam rule: core→external goes through external/api/)
+	const { isExternalReferenceSection } = await import('../../external/api/index.ts');
+	if (await isExternalReferenceSection(targetSectionTipo)) return null;
+	return outsideRecordRange(stored, `the section_id '${stored}' in this cell`);
+}
+
 function isObject(value: unknown): value is Record<string, unknown> {
 	return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
@@ -1026,7 +1052,7 @@ const conformRelation: ImportConformFn = async (value, json, ctx) => {
 			// stored address is an int. A padded id ('007') is NOT convertible and
 			// stays verbatim rather than being silently renumbered.
 			const sectionId = canonicalizeStoredSectionId(rawId);
-			const outside = relationIdOutsideRange(sectionId);
+			const outside = await scalarIdOutsideRange(sectionId, targetSectionTipo);
 			if (outside !== null) return fail(ctx, outside.msg, value, outside.typed);
 			const locator: Record<string, unknown> = {
 				section_tipo: targetSectionTipo,

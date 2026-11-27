@@ -276,6 +276,29 @@ function keyGuard(item: AddressedItem, scope: AddressScope): RecordAddress['refu
 }
 
 /**
+ * The guard on a record the Zotero KEY matched (no call-number), asked by the
+ * executor inside the record's transaction (`MappedRecord.matchGuard`): its
+ * stored key(s), read under the row lock. The match was made at plan time — a
+ * legacy bare-key record may since have been BOUND by a concurrent run of
+ * ANOTHER library (first claim binds, T1-7 library ruling 2026-11-27; U08
+ * review): a record that now holds a key, none of them this item's own, is
+ * refused — an import never re-keys a record. No key (cleared since) → written.
+ */
+function matchedKeyGuard(item: AddressedItem, scope: AddressScope): RecordAddress['refusalFor'] {
+	const { code, spellings, legacyKey } = item.mapped;
+	const own = new Set([code, ...spellings, legacyKey].filter((value) => value !== null));
+	return async ({ sectionId }) => {
+		if (scope.idTarget === undefined) return null;
+		const target = { sectionTipo: scope.sectionTipo, componentTipo: scope.idTarget.componentTipo };
+		const held = ((await readStoredCodesForUpdate(target, sectionId)) ?? []).filter(
+			(stored) => stored !== '',
+		);
+		if (held.length === 0 || held.some((stored) => own.has(stored))) return null;
+		return `this item's Zotero key matched record ${sectionId}, which now holds a Zotero key that is not this item's (another key, or the same key of another Zotero library — bound since this import looked) — an import never re-keys a record, so the item was not imported. Import it again: it gets its own record.`;
+	};
+}
+
+/**
  * Ruling (d)'s explanation, as the report's line: WHY the item was refused and
  * WHAT TO DO — naming the record by its number only, nothing it holds.
  */
@@ -289,7 +312,10 @@ function addressRecord(
 	byKey: MappedRecord,
 	scope: AddressScope,
 ): { record: MappedRecord } | { refusal: string } {
-	if (item.address === null) return { record: byKey };
+	if (item.address === null) {
+		if (byKey.sectionId === null) return { record: byKey };
+		return { record: { ...byKey, matchGuard: matchedKeyGuard(item, scope) } };
+	}
 	if (byKey.sectionId !== null && byKey.sectionId !== item.address) {
 		return {
 			refusal: `${scope.variable} '${item.address}' names record ${item.address}, but this item's Zotero key is held by record ${byKey.sectionId} — the import cannot tell which record the item means, so it was not imported. Correct the ${scope.variable}, or resolve the two records first.`,

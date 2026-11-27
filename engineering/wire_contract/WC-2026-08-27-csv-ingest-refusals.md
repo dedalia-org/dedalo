@@ -312,3 +312,12 @@ value "2147483648" is out of range for type integer` (the whole row un-written).
   the commit. Docs: `docs/using/tools/using_import_dedalo_csv.md`,
   `docs/development/tools/reference/tool_import_dedalo_csv.md`. Fragment
   `csv-cell-id-above-record-limit`.
+- **U08 review (same day) — the scalar bound covers unsafe digit runs.** A scalar relation cell's
+  UNPADDED digit run past the safe-integer range (`'99999999999999999999'`,
+  `'9007199254740993'`) is not convertible, so it used to be stored VERBATIM as a locator no
+  record answers (the locator form refuses the same id as numeric-shaped). Now
+  `scalarIdOutsideRange` bounds it by magnitude: on a non-external target → the same
+  `section_id.out_of_record_range` refusal (`details.value` = the digits as written). Unchanged:
+  on an external-reference target it is the remote id (verbatim, as in the locator form); a padded
+  id ('007') stays verbatim. Gate: `import_conform.test.ts` "scalar, U08 review: an UNPADDED digit
+  run …"; mutations (scalar path back to the int-only bound; external exemption dropped) → red.
