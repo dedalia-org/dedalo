@@ -315,7 +315,7 @@
 	"error_record_dataframe_unduplicable": "无法复制此记录：其数据框字段 '${component_tipo}' 框定了一条副本无法拥有的记录（${reason}）",
 	"error_record_delete_children_refused": "部分子记录无法删除，因此保留了该记录：${not_deleted}",
 	"error_record_delete_failed": "无法删除该记录",
-	"error_record_derived_slot": "写入被拒绝：此字段由其他记录计算得出；其条目可以重新排序，但不能手动添加或删除",
+	"error_record_derived_slot": "写入被拒绝：此字段由其他记录计算得出，不能手动编辑",
 	"error_record_external_write_refused": "写入被拒绝：该组件的值来自外部服务",
 	"error_record_in_use": "该记录正由另一位用户编辑",
 	"error_record_lang_not_installed": "写入被拒绝：'${lang}' 不是此安装所声明的语言",

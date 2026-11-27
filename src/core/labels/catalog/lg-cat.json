@@ -315,7 +315,7 @@
 	"error_record_dataframe_unduplicable": "Aquest registre no es pot duplicar: el seu camp dataframe '${component_tipo}' emmarca un registre que la còpia no pot posseir (${reason})",
 	"error_record_delete_children_refused": "No s'han pogut esborrar alguns registres fills, de manera que s'ha conservat el registre: ${not_deleted}",
 	"error_record_delete_failed": "No s'ha pogut esborrar el registre",
-	"error_record_derived_slot": "Escriptura rebutjada: aquest camp es calcula a partir d'altres registres; se'n poden reordenar els elements, però no afegir-ne ni treure'n a mà",
+	"error_record_derived_slot": "Escriptura rebutjada: aquest camp es calcula a partir d'altres registres i no es pot editar a mà",
 	"error_record_external_write_refused": "Escriptura rebutjada: el valor del component deriva d'un servei extern",
 	"error_record_in_use": "Un altre usuari està editant el registre",
 	"error_record_lang_not_installed": "Escriptura rebutjada: '${lang}' no és una llengua que declari aquesta instal·lació",

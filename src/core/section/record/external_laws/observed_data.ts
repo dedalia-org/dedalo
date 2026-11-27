@@ -58,6 +58,7 @@ import type {
 	ObservedDataLaw,
 	StoredLocator,
 } from './types.ts';
+import { EXTERNAL_LAW_ORDER } from './types.ts';
 
 /** The no-lang lang (relation data, untranslatable literals). */
 const NOLAN = 'lg-nolan';
@@ -294,7 +295,7 @@ async function computeObservedData(
 	const { targetSection, targetId } = context;
 	const { getRelationTypeByTipo } = await import('../../../relations/save.ts');
 	const base = {
-		order: 'desired' as const,
+		order: EXTERNAL_LAW_ORDER.observed_data,
 		fallbackType: await getRelationTypeByTipo(law.observerTipo),
 		dropSelf: true,
 		freeze: false,

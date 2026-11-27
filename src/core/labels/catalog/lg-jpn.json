@@ -315,7 +315,7 @@
 	"error_record_dataframe_unduplicable": "このレコードは複製できません：そのデータフレームフィールド '${component_tipo}' が、コピーでは所有できないレコードを参照しています（${reason}）",
 	"error_record_delete_children_refused": "一部の子レコードを削除できなかったため、レコードは保持されました：${not_deleted}",
 	"error_record_delete_failed": "レコードを削除できませんでした",
-	"error_record_derived_slot": "書き込みが拒否されました: このフィールドは他のレコードから計算されます。項目の並べ替えはできますが、手動で追加・削除することはできません",
+	"error_record_derived_slot": "書き込みが拒否されました: このフィールドは他のレコードから計算されるため、手動で編集することはできません",
 	"error_record_external_write_refused": "書き込みは拒否されました：このコンポーネントの値は外部サービスから取得されています",
 	"error_record_in_use": "このレコードは別のユーザーが編集中です",
 	"error_record_lang_not_installed": "書き込みは拒否されました：'${lang}' はこのインストールで宣言されている言語ではありません",

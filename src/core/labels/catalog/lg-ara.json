@@ -315,7 +315,7 @@
 	"error_record_dataframe_unduplicable": "لا يمكن تكرار هذا السجل: حقل إطار البيانات '${component_tipo}' الخاص به يؤطّر سجلًا لا يمكن للنسخة أن تمتلكه (${reason})",
 	"error_record_delete_children_refused": "تعذّر حذف بعض السجلات الفرعية، لذا احتُفظ بالسجل: ${not_deleted}",
 	"error_record_delete_failed": "تعذّر حذف السجل",
-	"error_record_derived_slot": "تم رفض الكتابة: يُحسب هذا الحقل من سجلات أخرى؛ يمكن إعادة ترتيب عناصره لكن لا يمكن إضافتها أو إزالتها يدويًا",
+	"error_record_derived_slot": "تم رفض الكتابة: يُحسب هذا الحقل من سجلات أخرى ولا يمكن تعديله يدويًا",
 	"error_record_external_write_refused": "رُفضت الكتابة: قيمة المكوّن مشتقة من خدمة خارجية",
 	"error_record_in_use": "يقوم مستخدم آخر بتحرير السجل",
 	"error_record_lang_not_installed": "رُفضت الكتابة: '${lang}' ليست لغة تُعلنها هذه التثبيتة",

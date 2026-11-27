@@ -207,6 +207,19 @@ export interface LawComputeResult {
 
 export type MergeOrder = 'stored' | 'desired';
 
+/**
+ * THE order each stored law merges in — the ONE statement: every law's compute
+ * returns `order: EXTERNAL_LAW_ORDER.<kind>`, and the record-write chokepoint's
+ * derived-slot judge (§3k) reads it to know whether a hand REORDER survives the
+ * next recompute ('stored': kept entries keep the stored order) or is rewritten
+ * ('desired': the law's order IS the value — a reorder would silently vanish).
+ */
+export const EXTERNAL_LAW_ORDER: Readonly<Record<StoredExternalLaw['kind'], MergeOrder>> = {
+	inverse_search: 'stored',
+	source_overwrite: 'desired',
+	observed_data: 'desired',
+};
+
 /** A component a law READS beyond the declared observe edges (U3 pass 3). */
 export interface LawDependency {
 	/** The component whose saves must reach this observer. */

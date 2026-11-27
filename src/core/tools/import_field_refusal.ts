@@ -30,11 +30,18 @@ export function isFieldWriteRefusal(error: unknown): error is DedaloError {
  * from the records that reference this one) is REPORTED AND SKIPPED, never a
  * row failure: the rest of the record lands, and the mirror follows from the
  * imported referencers. The chokepoint (`record.derived_slot`) stays the
- * backstop. Answers the IGNORED sentence, or null for any other field.
+ * backstop. The field tipo AND its data tipo are asked: a component_alias onto
+ * a covered slot stores under the slot's key, the same write. Answers the
+ * IGNORED sentence, or null for any other field.
  */
 export async function coveredSlotImportRefusal(componentTipo: string): Promise<string | null> {
 	// Dynamic: the observer kernel reaches the write path the importers feed.
 	const { isCoveredObserverTipo } = await import('../section/record/observers.ts');
-	if (!(await isCoveredObserverTipo(componentTipo))) return null;
+	const { resolveDataTipo } = await import('../ontology/alias.ts');
+	const dataTipo = await resolveDataTipo(componentTipo);
+	const covered =
+		(await isCoveredObserverTipo(componentTipo)) ||
+		(dataTipo !== componentTipo && (await isCoveredObserverTipo(dataTipo)));
+	if (!covered) return null;
 	return 'IGNORED: a derived slot (recomputed from the records that reference this one) — the field was NOT imported';
 }

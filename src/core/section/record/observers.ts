@@ -1569,6 +1569,17 @@ export async function isCoveredObserverTipo(tipo: string): Promise<boolean> {
 }
 
 /**
+ * The same predicate, answering the covered law's MERGE ORDER ('stored' |
+ * 'desired') or null when not covered — the record-write chokepoint's
+ * derived-slot judge (§3k) reads it: a hand reorder survives only a 'stored'
+ * law's recompute.
+ */
+export async function coveredObserverOrder(tipo: string): Promise<'stored' | 'desired' | null> {
+	const { coveredExternalObserverOrder } = await import('./external_laws/resolvers.ts');
+	return coveredExternalObserverOrder(tipo);
+}
+
+/**
  * component_info observer recompute (PHP update_observer_data for a
  * use_db_data=false compute component — oracle-verified on scratch twins
  * 2026-07-10): resolve the target records, recompute the widgets per target,

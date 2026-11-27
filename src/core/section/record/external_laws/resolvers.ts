@@ -60,12 +60,14 @@ import {
 } from './inverse_search.ts';
 import { observedDataLaw } from './observed_data.ts';
 import { sourceOverwriteLaw } from './source_overwrite.ts';
-import type {
-	ExternalLaw,
-	ExternalValueLaw,
-	LawDependency,
-	RecordAddress,
-	StoredExternalLaw,
+import {
+	EXTERNAL_LAW_ORDER,
+	type ExternalLaw,
+	type ExternalValueLaw,
+	type LawDependency,
+	type MergeOrder,
+	type RecordAddress,
+	type StoredExternalLaw,
 } from './types.ts';
 
 // ---------------------------------------------------------------------------
@@ -508,8 +510,18 @@ export function isCoveredExternalObserverNode(node: ClassifiableNode | null): bo
 
 /** The live form of isCoveredExternalObserverNode (cached node read). */
 export async function isCoveredExternalObserverTipo(tipo: string): Promise<boolean> {
+	return (await coveredExternalObserverOrder(tipo)) !== null;
+}
+
+/**
+ * The merge order of a COVERED observer's law (EXTERNAL_LAW_ORDER), or null
+ * when the node is not covered — what the derived-slot judge (record_write.ts
+ * §3k) needs to know whether a hand reorder survives the next recompute.
+ */
+export async function coveredExternalObserverOrder(tipo: string): Promise<MergeOrder | null> {
 	const node = await getNode(tipo);
-	return isCoveredExternalObserverNode(
-		node === null ? null : { tipo, properties: node.properties },
-	);
+	const classifiable = node === null ? null : { tipo, properties: node.properties };
+	if (!isCoveredExternalObserverNode(classifiable)) return null;
+	const law = resolveExternalLaw(classifiable);
+	return isStoredExternalLaw(law) ? EXTERNAL_LAW_ORDER[law.kind] : null;
 }

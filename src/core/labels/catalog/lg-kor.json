@@ -315,7 +315,7 @@
 	"error_record_dataframe_unduplicable": "이 레코드는 복제할 수 없습니다: 데이터프레임 필드 '${component_tipo}'이(가) 사본이 소유할 수 없는 레코드를 참조합니다 (${reason})",
 	"error_record_delete_children_refused": "일부 하위 레코드를 삭제할 수 없어 레코드가 유지되었습니다: ${not_deleted}",
 	"error_record_delete_failed": "레코드를 삭제할 수 없습니다",
-	"error_record_derived_slot": "쓰기가 거부되었습니다: 이 필드는 다른 레코드에서 계산됩니다. 항목의 순서는 바꿀 수 있지만 직접 추가하거나 제거할 수는 없습니다",
+	"error_record_derived_slot": "쓰기가 거부되었습니다: 이 필드는 다른 레코드에서 계산되므로 직접 편집할 수 없습니다",
 	"error_record_external_write_refused": "쓰기가 거부되었습니다: 구성 요소 값이 외부 서비스에서 파생됩니다",
 	"error_record_in_use": "다른 사용자가 이 레코드를 편집하고 있습니다",
 	"error_record_lang_not_installed": "쓰기가 거부되었습니다: '${lang}'은(는) 이 설치에서 선언한 언어가 아닙니다",

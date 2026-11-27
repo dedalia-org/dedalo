@@ -288,3 +288,29 @@ two stated limits above.
   law's derivation, and 14b/14c/14e plant a LEGACY run's mirror pair — no door writes one
   by hand any more), `portal_edit_writes_native` and `record_defaults_native` (their
   insert / add_new_element / unlink legs re-pointed to the plain portal test6155).
+
+## Addendum 2026-11-27 (U11 review) — the derived-slot judge matches by address, in the law's order
+
+The first cut compared canonical item bytes as an order-free multiset. Review found three
+holes; each is now gated.
+
+- **Legacy-shaped items.** Before: a pure reorder or an identical re-save of a PHP-era
+  mirror (string `section_id`, no `id`, no `type`) was refused, because the save path
+  rewrote those bytes first (set_data normalisation, the id stamp). After:
+  `coveredSlotWriteKept` matches items by ADDRESS (`section_tipo` + canonical
+  `section_id` — the merge's `mirrorKey`), first occurrence each. It sets aside the keys the
+  save path rewrites (`from_component_tipo`, the client-only keys), and judges a filled key
+  (`id`, `type`, `lang`) only when the stored item carries it. Gate legs k, k2.
+- **Desired-order laws.** Before: a hand reorder of a `source_overwrite` / `observed_data`
+  mirror landed, then the next recompute (`mergeDesiredOrder`) silently restored the law's
+  order. After: the order each law merges in has ONE statement,
+  `external_laws/types.ts` `EXTERNAL_LAW_ORDER`. Every law's compute returns it, and the
+  judge reads it (`coveredObserverOrder`). A permutation lands only on a `'stored'` law;
+  a `'desired'` law refuses any reorder. Gate leg l.
+- **Alias columns.** Before: an importer column on a `component_alias` of a mirror was not
+  skipped, and the chokepoint rolled back the whole row. After: `coveredSlotImportRefusal`
+  asks the field tipo AND its data tipo (`resolveDataTipo`). Gate leg m (the CSV importer
+  on a scratch `zzcsw` alias). Leg i gates the mapped importer's `fieldRefusal`.
+
+The public label `error_record_derived_slot` no longer promises a reorder: "this field is
+calculated from other records and cannot be edited by hand" (all catalogs).

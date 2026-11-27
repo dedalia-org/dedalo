@@ -57,6 +57,7 @@ import type {
 	SourceOverwriteLaw,
 	StoredLocator,
 } from './types.ts';
+import { EXTERNAL_LAW_ORDER } from './types.ts';
 
 /** A stored bag value as an array of objects (anything else reads as empty). */
 function bagOf(value: unknown): Record<string, unknown>[] {
@@ -157,7 +158,7 @@ async function computeSourceOverwrite(
 	const where = `${targetSection}/${targetId}`;
 	const { getRelationTypeByTipo } = await import('../../../relations/save.ts');
 	const base = {
-		order: 'desired' as const,
+		order: EXTERNAL_LAW_ORDER.source_overwrite,
 		fallbackType: await getRelationTypeByTipo(law.observerTipo),
 		dropSelf: true,
 		freeze: false,

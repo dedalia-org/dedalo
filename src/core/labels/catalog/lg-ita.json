@@ -315,7 +315,7 @@
 	"error_record_dataframe_unduplicable": "Questo record non può essere duplicato: il suo campo dataframe '${component_tipo}' inquadra un record che la copia non può possedere (${reason})",
 	"error_record_delete_children_refused": "Non è stato possibile eliminare alcuni record figli, quindi il record è stato mantenuto: ${not_deleted}",
 	"error_record_delete_failed": "Non è stato possibile eliminare il record",
-	"error_record_derived_slot": "Scrittura rifiutata: questo campo è calcolato da altri record; i suoi elementi possono essere riordinati ma non aggiunti o rimossi a mano",
+	"error_record_derived_slot": "Scrittura rifiutata: questo campo è calcolato da altri record e non può essere modificato a mano",
 	"error_record_external_write_refused": "Scrittura rifiutata: il valore del componente deriva da un servizio esterno",
 	"error_record_in_use": "Il record è in modifica da parte di un altro utente",
 	"error_record_lang_not_installed": "Scrittura rifiutata: '${lang}' non è una lingua dichiarata da questa installazione",

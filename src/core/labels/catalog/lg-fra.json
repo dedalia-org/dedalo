@@ -315,7 +315,7 @@
 	"error_record_dataframe_unduplicable": "Cet enregistrement ne peut pas être dupliqué : son champ dataframe '${component_tipo}' encadre un enregistrement que la copie ne peut pas posséder (${reason})",
 	"error_record_delete_children_refused": "Certains enregistrements enfants n'ont pas pu être supprimés, l'enregistrement a donc été conservé : ${not_deleted}",
 	"error_record_delete_failed": "L'enregistrement n'a pas pu être supprimé",
-	"error_record_derived_slot": "Écriture refusée : ce champ est calculé à partir d'autres enregistrements ; ses éléments peuvent être réordonnés mais pas ajoutés ni retirés à la main",
+	"error_record_derived_slot": "Écriture refusée : ce champ est calculé à partir d'autres enregistrements et ne peut pas être modifié à la main",
 	"error_record_external_write_refused": "Écriture refusée : la valeur du composant provient d'un service externe",
 	"error_record_in_use": "L'enregistrement est en cours de modification par un autre utilisateur",
 	"error_record_lang_not_installed": "Écriture refusée : '${lang}' n'est pas une langue déclarée par cette installation",

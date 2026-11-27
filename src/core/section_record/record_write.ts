@@ -119,9 +119,10 @@
  *   3k. A COVERED OBSERVER SLOT IS NOT HAND-EDITED (owner ruling 2026-11-27 —
  *      the dated addendum on WC-2026-09-30-record-write-obligation-ledger): a
  *      set_dato_external mirror is derived data. A hand write
- *      (persistRecordKeys) is judged under the row lock — its item MULTISET
- *      must equal the stored one (a pure reorder lands: the recompute keeps a
- *      stored order), else `record.derived_slot` and nothing is written; the
+ *      (persistRecordKeys) is judged under the row lock (coveredSlotWriteKept):
+ *      the same items BY ADDRESS, the save path's own rewrites set aside; a
+ *      pure reorder lands only on a 'stored'-order law (a 'desired'-order law
+ *      owns the order) — else `record.derived_slot`, nothing is written; the
  *      atomic append and the portal unlink refuse it outright. The machinery's
  *      own doors (mirror, re-save, restore, removal law, birth) are unchanged.
  *      Gate: test/unit/covered_slot_write_refusal_native.test.ts.
@@ -143,6 +144,7 @@
 import { incrementCounter } from '../api/counters.ts';
 import { canonicalEquals, canonicalJson } from '../concepts/canonical_json.ts';
 import { ACTIVITY_SECTION_TIPO, AUDIT_TIPOS } from '../concepts/section.ts';
+import { canonicalizeStoredSectionId } from '../concepts/section_id.ts';
 import { type MatrixJsonbColumn, readMatrixRecord } from '../db/matrix.ts';
 import {
 	appendMatrixKeyItems,
@@ -473,14 +475,13 @@ async function planKeyObligations(
 }
 
 /**
- * §3k — THE DERIVED-SLOT REFUSAL (owner ruling 2026-11-27, the dated addendum on
+ * §3k — THE DERIVED-SLOT REFUSAL (owner ruling 2026-11-27, the dated addenda on
  * WC-2026-09-30-record-write-obligation-ledger). A COVERED observer slot is
- * derived data: the recompute rebuilds its ITEMS from truth, so a hand edit that
- * adds, removes or swaps one would silently vanish at the next recompute. Each
- * guarded key's value AS IT WILL BE STORED (after the save rules) is compared
- * with the stored value, under the row lock, as a MULTISET of canonical items:
- * equal (the same value, or a pure permutation — the recompute's order-preserving
- * merge keeps a curator's order, so a reorder never vanishes) passes; anything
+ * derived data: the recompute rebuilds it from truth, so a hand edit it would
+ * not keep must never land (it would silently vanish). Each guarded key's
+ * value AS IT WILL BE STORED (after the save rules) is judged against the
+ * stored value under the row lock by coveredSlotWriteKept, in the law's merge
+ * order (EXTERNAL_LAW_ORDER): what the next recompute keeps passes; anything
  * else throws `record.derived_slot`, counted `record_derived_slot_refused`, and
  * the transaction rolls back (no value, no TM row, no activity row).
  */
@@ -491,29 +492,111 @@ async function assertGuardedKeys(
 	door: string,
 	befores: ReadonlyMap<string, unknown[]>,
 ): Promise<void> {
+	const { coveredObserverOrder } = await import('../section/record/observers.ts');
 	for (const item of savePath) {
 		if (item.column !== 'relation' || !guarded.includes(item.key)) continue;
 		const before =
 			befores.get(keySlot(item.column, item.key)) ?? (await lockedKeyImage(target, item, door));
-		if (sameItemMultiset(before, asItems(item.value))) continue;
+		// A guarded key IS covered; a law that stopped classifying mid-request reads as the strict order.
+		const order = (await coveredObserverOrder(item.key)) ?? 'desired';
+		if (coveredSlotWriteKept(before, asItems(item.value), order)) continue;
 		throw derivedSlotRefusal(target, item.key, door);
 	}
 }
 
-/** Whether two item lists hold the same items, order ignored (canonical bytes per item). */
-function sameItemMultiset(left: readonly unknown[], right: readonly unknown[]): boolean {
-	if (left.length !== right.length) return false;
-	const canonical = (items: readonly unknown[]) => items.map((item) => canonicalJson(item)).sort();
-	const a = canonical(left);
-	const b = canonical(right);
-	return a.every((value, index) => value === b[index]);
+/**
+ * Keys the save path REWRITES on every item, whatever the caller sent — never a
+ * curator's statement, so never judged: `from_component_tipo` (forced to the
+ * slot) and the client-only keys (`paginated_key`, `close_modal`).
+ */
+const DERIVED_SLOT_REWRITTEN_KEYS: readonly string[] = [
+	'from_component_tipo',
+	'paginated_key',
+	'close_modal',
+];
+
+/**
+ * Keys the save path FILLS on an item that lacks them (the item `id` stamp, the
+ * relation `type`, a translatable slot's `lang`): judged only when the STORED
+ * item carries one — a PHP-era item without them is not changed by the fill.
+ */
+const DERIVED_SLOT_FILLED_KEYS: readonly string[] = ['id', 'type', 'lang'];
+
+/**
+ * Whether a hand write of a covered slot only states what the next recompute
+ * KEEPS. Items are matched by ADDRESS (section_tipo + canonical section_id —
+ * the merge identity, external_laws/merge.ts mirrorKey), first occurrence each
+ * (the merge keeps the first; the set_data door drops later duplicates):
+ *   - the same addresses, each item unchanged (canonical bytes, the save-path
+ *     keys above set aside, section_id canonical — a legacy string id is the
+ *     same address) — an add, a remove, a swap or an edited item is refused;
+ *   - order: a 'stored' law keeps the stored order, so a pure PERMUTATION
+ *     lands; a 'desired' law rebuilds the bag in ITS order (the order is the
+ *     value), so a reorder would vanish and is refused.
+ */
+export function coveredSlotWriteKept(
+	stored: readonly unknown[],
+	written: readonly unknown[],
+	order: 'stored' | 'desired',
+): boolean {
+	const before = itemsByAddress(stored);
+	const after = itemsByAddress(written);
+	if (before.size !== after.size) return false;
+	const afterAddresses = [...after.keys()];
+	let position = 0;
+	for (const [address, storedItem] of before) {
+		if (order === 'desired' && afterAddresses[position] !== address) return false;
+		position++;
+		const writtenItem = after.get(address);
+		if (writtenItem === undefined || !sameDerivedItem(storedItem, writtenItem)) return false;
+	}
+	return true;
+}
+
+/** A slot's items keyed by address, first occurrence each, in order. */
+function itemsByAddress(items: readonly unknown[]): Map<string, unknown> {
+	const byAddress = new Map<string, unknown>();
+	for (const item of items) {
+		const address = derivedItemAddress(item);
+		if (!byAddress.has(address)) byAddress.set(address, item);
+	}
+	return byAddress;
+}
+
+/** The merge identity of an item (a non-locator item is its own canonical bytes). */
+function derivedItemAddress(item: unknown): string {
+	if (item === null || typeof item !== 'object' || Array.isArray(item)) return canonicalJson(item);
+	const locator = item as { section_tipo?: unknown; section_id?: unknown };
+	return `${String(locator.section_tipo)}|${String(canonicalizeStoredSectionId(locator.section_id))}`;
+}
+
+/** One stored item vs the item written at its address, the save path's own rewrites set aside. */
+function sameDerivedItem(stored: unknown, written: unknown): boolean {
+	if (!isPlainItem(stored) || !isPlainItem(written))
+		return canonicalJson(stored) === canonicalJson(written);
+	const project = (item: Record<string, unknown>) => {
+		const projected: Record<string, unknown> = { ...item };
+		for (const key of DERIVED_SLOT_REWRITTEN_KEYS) delete projected[key];
+		for (const key of DERIVED_SLOT_FILLED_KEYS) {
+			if (!Object.hasOwn(stored, key)) delete projected[key];
+		}
+		if ('section_id' in projected) {
+			projected.section_id = canonicalizeStoredSectionId(projected.section_id);
+		}
+		return canonicalJson(projected);
+	};
+	return project(stored) === project(written);
+}
+
+function isPlainItem(value: unknown): value is Record<string, unknown> {
+	return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
 /** §3k — the typed refusal of a hand write that changes a covered slot's items (counted). */
 function derivedSlotRefusal(target: RecordWriteTarget, tipo: string, door: string): DedaloError {
 	incrementCounter('record_derived_slot_refused');
 	return new DedaloError('record.derived_slot', {
-		message: `${door}: write refused to the COVERED observer slot '${tipo}' @ ${target.sectionTipo}/${target.sectionId} — derived data (recomputed from the records that reference it); only a reorder of its stored items may be written by hand`,
+		message: `${door}: write refused to the COVERED observer slot '${tipo}' @ ${target.sectionTipo}/${target.sectionId} — derived data (recomputed from the records that reference it); only a reorder of its stored items may be written by hand, and only when its law keeps the stored order`,
 		coordinates: {
 			section_tipo: target.sectionTipo,
 			section_id: target.sectionId,

@@ -898,10 +898,16 @@ from other records"* (`record.derived_slot`):
 - **Adding, removing or replacing an item** of a mirror — from the edit form,
   the API, the assistant, or a portal's unlink action — is refused, and nothing
   is saved.
-- **Reordering** the items is allowed: the recompute keeps the stored order, so
-  a curator's order survives.
-- **Importing** a file with a column for a mirror reports that column as not
-  imported and imports the rest of the row. The mirror follows from the imported
+- **Reordering** the items is allowed when the mirror's law keeps the stored
+  order — the inverse-search mirror (the records pointing at this one): a
+  curator's order survives the recompute. A **copy** law (`source_overwrite`,
+  `observed_data`) rebuilds the bag in its source's order — the order is part
+  of the value — so reordering such a mirror is refused too: reorder the source.
+- Items are compared **by address** (`section_tipo` + `section_id`), so a
+  migrated mirror whose items carry a string `section_id`, or no `id` / `type`,
+  can be reordered like any other: the save's own normalisation is not an edit.
+- **Importing** a file with a column for a mirror — or for a `component_alias`
+  of one — reports that column as not imported and imports the rest of the row. The mirror follows from the imported
   records that reference this one.
 
 To change what a mirror lists, change the records that point at it.

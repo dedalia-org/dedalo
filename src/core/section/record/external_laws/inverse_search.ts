@@ -33,6 +33,7 @@ import type {
 	LawComputeResult,
 	StoredLocator,
 } from './types.ts';
+import { EXTERNAL_LAW_ORDER } from './types.ts';
 
 /** One seed locator of the external-value related-mode search. */
 export interface ExternalSeedLocator {
@@ -424,7 +425,7 @@ async function computeInverseSearch(
 		[targetSection, targetId, law.observerTipo],
 	)) as { bag: StoredLocator[] | null; idx: unknown }[];
 	const base = {
-		order: 'stored' as const,
+		order: EXTERNAL_LAW_ORDER.inverse_search,
 		// The historical append type: law (c) always minted dd151 items.
 		fallbackType: 'dd151',
 		dropSelf: false,

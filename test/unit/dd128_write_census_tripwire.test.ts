@@ -122,6 +122,10 @@ const NON_PRIMITIVE_EXPORTS: Record<string, string> = {
 		'the NEW-record birth-column law (CLOSURE_PLAN Step 2): drops the covered observer units (mirror + its frames) out of a whole-record column set, applies the key save rules (declared-order keys sorted) and re-derives its `_hi` relation_search, IN MEMORY — the create/duplicate primitives persist what it returns; it writes nothing.',
 	applyKeySaveRules:
 		'THE key save rules (portal order model, WC-2026-10-31-portal-order-model): the value a key write will store — a declared-order relation key sorted by its declared columns (a system-scoped rank SEARCH over the linked records, read-only), every other key returned as given. Pure in effect: it writes nothing; writeKeys and the birth law persist what it returns, and the observer re-save compares it with the stored value before taking its own door.',
+	assertNotCoveredSlot:
+		'§3k at the append and unlink doors (owner ruling 2026-11-27): a REFUSAL predicate — throws record.derived_slot when the key is a covered observer slot, answers nothing otherwise. Reads the ontology, writes nothing; the door that calls it then takes its own primitive.',
+	coveredSlotWriteKept:
+		"§3k the derived-slot judge (U11 review): a PURE comparison of a stored covered slot with the value a hand write would store — by address, in the law's merge order. Writes nothing; assertGuardedKeys throws on its false.",
 	ownDataCoveredSlots:
 		'a section census (the covered copy-law slots it declares — source_overwrite / observed_data), READ-ONLY: the create/duplicate births add it to their selfRecompute; it writes nothing.',
 	dropCoveredObserverUnits:

@@ -40,7 +40,13 @@ import { isCoveredObserverTipo } from '../../src/core/section/record/observers.t
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { createSession, getSession } from '../../src/core/security/session_store.ts';
+import {
+	dropSituation,
+	ensureSituation,
+	situation,
+} from '../../src/core/test_data/situations/situation.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
+import { importMappedRecords } from '../../src/core/tools/import_execute.ts';
 import type { ImportFileReport } from '../../src/core/tools/import_wire.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
 import { sweepActivityRows } from '../helpers/activity_rows.ts';
@@ -58,12 +64,44 @@ const COIN_POINTER = 'test6230';
 const TEXT = 'test6110';
 const USER_ID = -1;
 const IMPORT_USER = 987_673; // this gate's own import dir
+/**
+ * A scratch section holding a component_alias OF the mirror plus a text field
+ * (the suite's own aliases of test6157, test6271/test6406, carry a retired v5
+ * key the CSV planner refuses). Torn down in afterAll.
+ */
+const ALIAS_TLD = 'zzcsw';
+const ALIAS_SECTION = `${ALIAS_TLD}1`;
+const MIRROR_ALIAS = `${ALIAS_TLD}2`;
+const ALIAS_TEXT = `${ALIAS_TLD}3`;
+const aliasSituation = situation({
+	tld: ALIAS_TLD,
+	name: 'covered_slot_write_refusal_alias',
+	nodes: [
+		{ tipo: ALIAS_SECTION, parent: 'test1', model: 'section', term: { 'lg-eng': 'Alias host' } },
+		{
+			tipo: MIRROR_ALIAS,
+			parent: ALIAS_SECTION,
+			model: 'component_alias',
+			term: { 'lg-eng': 'Coins (alias of the mirror)' },
+			properties: { alias_of: MIRROR },
+		},
+		{ tipo: ALIAS_TEXT, parent: ALIAS_SECTION, model: 'component_input_text' },
+	],
+});
+/** The DESIRED-order covered mirror (law source_overwrite): a catalog term's "ordered coins". */
+const TERM_SECTION = 'testcoincatalog1';
+const TERM_POINTER = 'testcoincatalog1004';
+const ORDERED_COPY = 'testcoincatalog1019';
+const TYPE_ORDERED = 'test6105';
+const ORDERED_SECTION = 'test6310';
 
 let TABLE = '';
 let tsContext: Record<string, unknown>;
 const hosts: number[] = [];
 const coins: number[] = [];
 const bulkProcessIds: number[] = [];
+/** Records of other sections this gate created (swept in afterAll). */
+const others: { sectionTipo: string; sectionId: number }[] = [];
 const importDir = resolve(config.media.rootPath ?? '', 'import/files', String(IMPORT_USER));
 
 const coinLocator = (coin: number, from = COIN_POINTER, section = HOST_SECTION) => ({
@@ -147,6 +185,65 @@ function saveMirror(host: number, value: unknown[]) {
 	});
 }
 
+/** Store the mirror RAW — a PHP-era bag (bypasses every door; suite DB only). */
+async function storeMirrorRaw(host: number, value: unknown[]): Promise<void> {
+	await assertTestDatabase('covered_slot_write_refusal_native.storeMirrorRaw');
+	await sql.unsafe(
+		`UPDATE "${TABLE}" SET relation = jsonb_set(COALESCE(relation, '{}'::jsonb), ARRAY[$3::text], $4::text::jsonb)
+		 WHERE section_tipo = $1 AND section_id = $2`,
+		[HOST_SECTION, host, MIRROR, JSON.stringify(value)],
+	);
+}
+
+/**
+ * A host whose mirror holds the three machinery-listed coins in LEGACY shape:
+ * string section_id, no `id`, no `type` (a migrated PHP-era bag — the merge
+ * keeps stored entries verbatim, so such a bag is a supported state).
+ */
+async function legacyHost(): Promise<{ host: number; listedCoins: number[] }> {
+	const { host, listedCoins } = await seededHost();
+	await storeMirrorRaw(
+		host,
+		listedCoins.map((coin) => ({
+			section_tipo: COIN_SECTION,
+			section_id: String(coin),
+			from_component_tipo: MIRROR,
+		})),
+	);
+	return { host, listedCoins };
+}
+
+async function bornOther(sectionTipo: string): Promise<number> {
+	const sectionId = await createSectionRecord(sectionTipo, USER_ID);
+	others.push({ sectionTipo, sectionId });
+	return sectionId;
+}
+
+async function saveSet(
+	componentTipo: string,
+	sectionTipo: string,
+	sectionId: number,
+	value: unknown[],
+) {
+	return saveComponentData({
+		componentTipo,
+		sectionTipo,
+		sectionId,
+		lang: 'lg-nolan',
+		userId: USER_ID,
+		changedData: [{ action: 'set_data', id: null, value }] as never,
+	});
+}
+
+async function relationKeyOf(sectionTipo: string, sectionId: number, key: string) {
+	const table = (await getMatrixTableFromTipo(sectionTipo)) ?? '';
+	const rows = (await sql.unsafe(
+		`SELECT relation->$3 AS v FROM "${table}" WHERE section_tipo = $1 AND section_id = $2`,
+		[sectionTipo, sectionId, key],
+	)) as { v: Record<string, unknown>[] | null }[];
+	return rows[0]?.v ?? [];
+}
+
 async function refusalOf(run: () => Promise<unknown>): Promise<DedaloError | string> {
 	try {
 		const value = (await run()) as { ok?: boolean; message?: string } | undefined;
@@ -181,6 +278,7 @@ async function importCsv(
 	csv: string,
 	columnsMap: Record<string, unknown>[],
 	file: string,
+	sectionTipo = HOST_SECTION,
 ): Promise<ImportFileReport> {
 	writeFileSync(resolve(importDir, file), csv);
 	const loaded = await getLoadedTool('tool_import_dedalo_csv');
@@ -192,7 +290,7 @@ async function importCsv(
 			files: [
 				{
 					file,
-					section_tipo: HOST_SECTION,
+					section_tipo: sectionTipo,
 					bulk_process_label: file,
 					ar_columns_map: columnsMap,
 				},
@@ -214,6 +312,7 @@ describe.if(DB_READY)('a covered observer slot refuses a hand write that changes
 		TABLE = (await getMatrixTableFromTipo(HOST_SECTION)) ?? '';
 		expect(TABLE).toBe('matrix_test');
 		mkdirSync(importDir, { recursive: true });
+		await ensureSituation(aliasSituation);
 		const token = createSession(USER_ID, 'root', true);
 		const session = getSession(token);
 		tsContext = {
@@ -229,6 +328,14 @@ describe.if(DB_READY)('a covered observer slot refuses a hand write that changes
 		await assertTestDatabase('covered_slot_write_refusal_native: sweep');
 		for (const id of hosts) await cleanScratchRecord(HOST_SECTION, id);
 		for (const id of coins) await cleanScratchRecord(COIN_SECTION, id);
+		for (const { sectionTipo, sectionId } of others) {
+			await cleanScratchRecord(
+				sectionTipo,
+				sectionId,
+				(await getMatrixTableFromTipo(sectionTipo)) ?? 'matrix_test',
+			);
+			await sweepActivityRows(sectionTipo, [sectionId]);
+		}
 		await sweepActivityRows(HOST_SECTION, hosts);
 		await sweepActivityRows(COIN_SECTION, coins);
 		for (const run of bulkProcessIds) {
@@ -242,6 +349,7 @@ describe.if(DB_READY)('a covered observer slot refuses a hand write that changes
 			);
 		}
 		rmSync(importDir, { recursive: true, force: true });
+		expect(await dropSituation(aliasSituation)).toBe(0);
 	}, 60_000);
 
 	test('a. adding a locator to the mirror → record.derived_slot, nothing written', async () => {
@@ -406,5 +514,162 @@ describe.if(DB_READY)('a covered observer slot refuses a hand write that changes
 			JSON.stringify(text[0]?.v ?? null),
 			'the rest of the row did not land (the covered column failed the whole row)',
 		).toContain('zz covered slot csv');
+	}, 60_000);
+	test('i. a MAPPED-import field on the mirror is REPORTED and SKIPPED — the rest of the record lands', async () => {
+		const { host, listedCoins, stranger } = await seededHost();
+		const bytes = await mirrorText(host);
+		const report = await importMappedRecords(
+			[
+				{
+					sectionId: host,
+					fields: [
+						{
+							component_tipo: MIRROR,
+							values: [
+								JSON.stringify([
+									{ section_tipo: COIN_SECTION, section_id: stranger, from_component_tipo: MIRROR },
+								]),
+							],
+						},
+						{ component_tipo: TEXT, values: ['zz covered slot mapped'] },
+					],
+				},
+			],
+			HOST_SECTION,
+			await resolvePrincipal(USER_ID),
+			{ bulkLabel: 'covered_slot mapped' },
+		);
+		if (report.bulkProcessId !== null) bulkProcessIds.push(report.bulkProcessId);
+		expect(report.records[0]?.sectionId, JSON.stringify(report)).toBe(host);
+		expect(report.failed.map((issue) => issue.component_tipo)).toEqual([MIRROR]);
+		expect(String(report.failed[0]?.msg ?? '')).toContain('derived');
+		expect(await mirrorText(host), 'the mirror field was imported').toBe(bytes);
+		expect(await listed(host)).toEqual(listedCoins);
+		const text = (await sql.unsafe(
+			`SELECT string->$1 AS v FROM "${TABLE}" WHERE section_tipo = $2 AND section_id = $3`,
+			[TEXT, HOST_SECTION, host],
+		)) as { v: unknown }[];
+		expect(JSON.stringify(text[0]?.v ?? null), 'the rest of the record did not land').toContain(
+			'zz covered slot mapped',
+		);
+	}, 60_000);
+
+	test('k. a LEGACY-shaped mirror (string ids, no id/type): a set_data permutation and the identical value land', async () => {
+		const { host, listedCoins } = await legacyHost();
+		const items = await mirrorItems(host);
+		expect(items.every((item) => typeof item.section_id === 'string' && !('id' in item))).toBe(
+			true,
+		);
+		const permuted = await saveMirror(host, [items[2], items[0], items[1]]);
+		expect(permuted.ok, permuted.message).toBe(true);
+		const [first, second, third] = listedCoins;
+		expect(await listed(host)).toEqual([third, first, second] as number[]);
+		const again = await saveMirror(host, await mirrorItems(host));
+		expect(again.ok, again.message).toBe(true);
+	}, 60_000);
+
+	test('k2. a LEGACY-shaped mirror: a sort_data drag lands; a removal is still refused', async () => {
+		const { host, listedCoins } = await legacyHost();
+		const items = await mirrorItems(host);
+		const moved = await saveComponentData({
+			componentTipo: MIRROR,
+			sectionTipo: HOST_SECTION,
+			sectionId: host,
+			lang: 'lg-nolan',
+			userId: USER_ID,
+			changedData: [
+				{
+					action: 'sort_data',
+					id: null,
+					source_key: 0,
+					target_key: 2,
+					value: { ...items[0], paginated_key: 0 },
+				},
+			] as never,
+		});
+		expect(moved.ok, moved.message).toBe(true);
+		const [first, second, third] = listedCoins;
+		expect(await listed(host)).toEqual([second, third, first] as number[]);
+		const legacy = await mirrorItems(host);
+		await expectDerivedSlotRefused(host, () => saveMirror(host, legacy.slice(1)));
+	}, 60_000);
+
+	test('l. a DESIRED-order covered mirror (source_overwrite): a hand REORDER is refused — the law owns the order', async () => {
+		const type = await newHost();
+		const ordered = [await bornOther(ORDERED_SECTION), await bornOther(ORDERED_SECTION)];
+		const typeSaved = await saveSet(
+			TYPE_ORDERED,
+			HOST_SECTION,
+			type,
+			ordered.map((id) => ({
+				type: 'dd151',
+				section_tipo: ORDERED_SECTION,
+				section_id: id,
+				from_component_tipo: TYPE_ORDERED,
+			})),
+		);
+		expect(typeSaved.ok, typeSaved.message).toBe(true);
+		const term = await bornOther(TERM_SECTION);
+		const pointed = await saveSet(TERM_POINTER, TERM_SECTION, term, [
+			{
+				type: 'dd151',
+				section_tipo: HOST_SECTION,
+				section_id: type,
+				from_component_tipo: TERM_POINTER,
+			},
+		]);
+		expect(pointed.ok, pointed.message).toBe(true);
+		expect(await isCoveredObserverTipo(ORDERED_COPY)).toBe(true);
+		const items = await relationKeyOf(TERM_SECTION, term, ORDERED_COPY);
+		expect(
+			items.map((item) => Number(item.section_id)),
+			'FLOOR: the law filled the copy',
+		).toEqual(ordered);
+		const bytes = JSON.stringify(items);
+		const outcome = await refusalOf(() =>
+			saveSet(ORDERED_COPY, TERM_SECTION, term, [items[1], items[0]]),
+		);
+		expect(codeOf(outcome)).toBe('record.derived_slot');
+		expect(JSON.stringify(await relationKeyOf(TERM_SECTION, term, ORDERED_COPY))).toBe(bytes);
+		const same = await saveSet(ORDERED_COPY, TERM_SECTION, term, items);
+		expect(same.ok, same.message).toBe(true);
+	}, 60_000);
+
+	test('m. a CSV column on an ALIAS of the mirror is REPORTED and SKIPPED — the rest of the row lands', async () => {
+		const record = await bornOther(ALIAS_SECTION);
+		const stranger = await newCoin();
+		const aliasCell = JSON.stringify([
+			{ section_tipo: COIN_SECTION, section_id: stranger, from_component_tipo: MIRROR },
+		]);
+		const textCell = JSON.stringify({ 'lg-nolan': ['zz covered alias csv'] });
+		const csv = `section_id;${MIRROR_ALIAS};${ALIAS_TEXT}\n${record};${csvQuote(aliasCell)};${csvQuote(textCell)}\n`;
+		const report = await importCsv(
+			csv,
+			[
+				{ tipo: 'section_id', model: 'section_id' },
+				{ tipo: MIRROR_ALIAS, model: 'component_alias', checked: true, map_to: MIRROR_ALIAS },
+				{ tipo: ALIAS_TEXT, model: 'component_input_text', checked: true, map_to: ALIAS_TEXT },
+			],
+			'covered_slot_alias.csv',
+			ALIAS_SECTION,
+		);
+		const failed = (report.failed ?? []) as { component_tipo?: string; msg?: string }[];
+		expect(
+			failed.map((issue) => issue.component_tipo),
+			JSON.stringify(report),
+		).toEqual([MIRROR_ALIAS]);
+		expect(failed[0]?.msg ?? '').toContain('derived');
+		expect(
+			await relationKeyOf(ALIAS_SECTION, record, MIRROR),
+			'the alias column was imported',
+		).toEqual([]);
+		const table = (await getMatrixTableFromTipo(ALIAS_SECTION)) ?? '';
+		const text = (await sql.unsafe(
+			`SELECT string->$1 AS v FROM "${table}" WHERE section_tipo = $2 AND section_id = $3`,
+			[ALIAS_TEXT, ALIAS_SECTION, record],
+		)) as { v: unknown }[];
+		expect(JSON.stringify(text[0]?.v ?? null), 'the rest of the row did not land').toContain(
+			'zz covered alias csv',
+		);
 	}, 60_000);
 });
