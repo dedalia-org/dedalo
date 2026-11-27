@@ -55,6 +55,7 @@
 import { AREA_MAINTENANCE_TIPO } from '../concepts/area.ts';
 import { readMatrixKeyForUpdate, updateMatrixKeysData } from '../db/matrix_write.ts';
 import { sql, withTransaction } from '../db/postgres.ts';
+import { DedaloError } from '../errors/dedalo_error.ts';
 import { type LegacyKeyMaterial, rehashLegacyPassword } from './legacy_password.ts';
 import { storedPasswordState } from './password_hash.ts';
 
@@ -371,7 +372,11 @@ async function convertAccount(
 function runIdOf(options: LegacyPasswordMigrationOptions): string {
 	if (options.runId === undefined) return crypto.randomUUID();
 	if (!isLegacyConversionRunId(options.runId)) {
-		throw new Error('legacy password conversion: runId is not a run id the door mints');
+		// A registered caller code (this prefix is zero-tier for untyped throws);
+		// the vetted sentence names the option, never its value.
+		throw new DedaloError('request.invalid_options', {
+			publicMessage: "Error. 'run_id' must be the run id a previous batch answered.",
+		});
 	}
 	return options.runId;
 }

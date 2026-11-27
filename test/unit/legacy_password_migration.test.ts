@@ -55,6 +55,7 @@ import { dispatchRqo } from '../../src/core/api/dispatch.ts';
 import { boundActivityData } from '../../src/core/api/handlers/activity_log.ts';
 import { widget } from '../../src/core/area_maintenance/widgets/legacy_passwords.ts';
 import { sql } from '../../src/core/db/postgres.ts';
+import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import {
 	decryptLegacyPassword,
 	encryptLegacyPasswordForTest,
@@ -866,9 +867,23 @@ describe('the conversion from the server — the legacy_passwords widget and its
 			expect(await storedPasswords()).toEqual(before);
 			expect(await conversionRows(base)).toEqual([]);
 			// The door refuses one too, before it reads or records anything.
-			await expect(
-				migrateLegacyPasswords(MATERIAL, DOOR_ACTOR, { execute: true, runId: 'zz' }),
-			).rejects.toThrow();
+			// …with a REGISTERED code (src/core/security/ is a zero-tier prefix of the
+			// error-throw ratchet), and without echoing the value.
+			const doorRefusal = await migrateLegacyPasswords(MATERIAL, DOOR_ACTOR, {
+				execute: true,
+				runId: marker,
+			}).then(
+				() => null,
+				(error: unknown) => error,
+			);
+			expect(doorRefusal).toBeInstanceOf(DedaloError);
+			expect((doorRefusal as DedaloError).code).toBe('request.invalid_options');
+			expect(
+				JSON.stringify({
+					...(doorRefusal as DedaloError),
+					message: (doorRefusal as Error).message,
+				}),
+			).not.toContain(marker);
 			expect(await conversionRows(base)).toEqual([]);
 		});
 
