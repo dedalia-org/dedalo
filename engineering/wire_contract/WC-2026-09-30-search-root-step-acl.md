@@ -126,3 +126,13 @@ ADMITTED section (T1-16)": explicit hidden + the loud refusal, absent, `$not` hi
 declaration, the all-granted control, the internal search) and
 `test/unit/search_hop_targets_real_user_native.test.ts` (the T1-16 leg: a real restricted profile
 through `buildSearchSql`, root as control).
+
+## Addendum 2026-11-27 — the root key lost its table arm (SEARCH-ACL)
+
+The root key is now THE search component key (`src/core/search/component_key.ts`,
+owner rulings sheet 2026-11-27 SEARCH-ACL): a root step on a thesaurus / langs /
+tools / notes section is keyed by the component grant like any other section —
+FRONTIER_VISIBLE_TABLES no longer exempts it; the subdatum read floor, the
+standing search-surface grants and dd153 still admit. `rootOrderStepAllowed` no
+longer takes the table. Ledger + gate: WC-2026-08-28-search-path-acl-every-hop
+addendum 2026-11-27 (`test/unit/search_hop_read_path_acl_native.test.ts` Case 4).

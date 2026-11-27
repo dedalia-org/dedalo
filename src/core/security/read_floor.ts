@@ -270,11 +270,50 @@ function asCaller<T>(principal: Principal, fn: () => Promise<T>): Promise<T> {
 }
 
 /**
+ * THE HOP FLOOR OF A SEARCH (owner rulings sheet 2026-11-27, SEARCH-ACL;
+ * search/component_key.ts): the `${section}_${component}` pairs the effective
+ * request_config of `hopComponent` names at each of `sources` — the children
+ * the read path floors to read under that component (PHP get_subdatum,
+ * inheritSubdatumPermission). The CALLER has already decided which sources
+ * raise children (a profile / superuser basis or a floored hop component —
+ * never a rule grant, step 3 above). Built for THE principal (`asCaller`: the
+ * implicit config keeps only the children SHE may read), per call, nothing
+ * kept between calls (the S1 lesson in the module header).
+ */
+export async function searchHopFloor(
+	principal: Principal,
+	hopComponent: string,
+	sources: readonly string[],
+): Promise<ReadonlySet<string>> {
+	return asCaller(principal, async () => {
+		const pairs = new Set<string>();
+		for (const source of new Set(sources)) {
+			for (const pair of await floorPairsOf(source, hopComponent)) pairs.add(pair);
+		}
+		return pairs;
+	});
+}
+
+/**
+ * The component half of {@link profileReadPair}: the caller's PROFILE (or the
+ * superuser) reads `tipo` at `sectionTipo`, never a rule. A search HOP past
+ * the root asks only this (the read path asks no section grant there).
+ */
+export async function profileComponentGrant(
+	principal: Principal,
+	sectionTipo: string,
+	tipo: string,
+): Promise<boolean> {
+	const grant = await getPermissionGrant(principal, sectionTipo, tipo);
+	return grant.level >= 1 && grant.basis !== 'rule';
+}
+
+/**
  * The read door's pair (section read grant, then the component's own), each
  * answered by the caller's PROFILE (or the superuser), never by a rule — see
  * the module header, step 3.
  */
-async function profileReadPair(
+export async function profileReadPair(
 	principal: Principal,
 	sectionTipo: string,
 	tipo: string,

@@ -74,3 +74,15 @@ relation leaf asks its `from_component_tipo` key of each of them (bound on `r.se
 they disagree), never of the declared step section (T1-16 / S04). The rule of this entry — the
 read is governed by the section actually read, not the one declared — thus reaches the one key it
 did not. See the 2026-11-12 addendum of `WC-2026-09-30-search-root-step-acl`; gates there.
+
+## Addendum 2026-11-27 — "holds the read grant" now reads "may read" (SEARCH-ACL)
+
+The per-section component check of a hop is THE search component key
+(`src/core/search/component_key.ts`, owner rulings sheet 2026-11-27): the grant,
+OR the hop's subdatum floor (a component the hop component's config shows,
+read through it on a profile basis), with NO table exemption. The configured
+targets rule itself is unchanged. Consequence: a virtual twin the profile
+holds no grant on is reachable for a field the portal SHOWS (the read path
+shows it there), refused for one it does not. Ledger + gates:
+WC-2026-08-28-search-path-acl-every-hop addendum 2026-11-27;
+`search_hop_targets_real_user_native` re-derived.

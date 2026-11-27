@@ -216,3 +216,64 @@ against the search path alone.
 - **NO re-harvest.** The frozen fixture store holds no principal-scoped multi-hop
   search, and the credless replay resolves no principal at all — the internal
   posture, which this change leaves byte-identical.
+
+## Addendum 2026-11-27 — SEARCH-ACL ruled: decided against the read path
+
+Owner rulings sheet 2026-11-27 (SEARCH-ACL, all recommendations accepted): "same
+as read path — search must not be an oracle the read path refuses". This closes
+the OPEN section-level question above.
+
+- **The read path's per-step rule** (`relations/caller_chain.ts` readDoorPair /
+  "past the root, no further grant is asked"; `section/read.ts` "portal targets
+  stay visible without a target-section grant"; `inheritSubdatumPermission`;
+  `relations/request_config/implicit.ts` filterAuthorizedRelated): the SECTION
+  read grant at the ROOT only; per step, the COMPONENT grant (getPermissions —
+  profile, rule grants, the public-list read of matrix_list / matrix_dd /
+  matrix_notes except rsc832), OR the subdatum floor of an authorized hop
+  component, OR dd153 / an identity path tipo. No table exemption.
+- **Search now asks exactly that**, root and hops alike, through ONE key:
+  `src/core/search/component_key.ts` `searchComponentReadable` — used by the
+  root key (conform.ts rootStepKey), the hop step pre-check (buildJoinChain), the
+  per-section hop check (hop_scope.ts readablePredicate) and the relation leaf's
+  from_component_tipo key (conform.ts sectionFromComponentCondition, the last
+  hop's floor included).
+- **Divergence closed:** the component key's FRONTIER_VISIBLE_TABLES arm. A
+  thesaurus / langs / tools / notes component was searchable with NO grant at
+  all — including a component the read path drops and rsc832 note text (T0-4
+  made it non-public). Wire effect: such a probe answers `entries: []` (the leaf
+  is `1=0`, an ORDER entry is dropped) plus the `perm.out_of_scope` notice. The
+  RECORD key's table exemption (projects containment) is unchanged.
+- **Widened to match the read path:** the HOP FLOOR (`read_floor.ts`
+  searchHopFloor): a step component named by the effective request_config of
+  the previous step's component, at a source section where that component was
+  read on a PROFILE / superuser basis (root: the read door's pair, section +
+  component; past the root: the component only) or was itself floored (the
+  caller's read floor, or the hop before — the read path's recursive
+  inheritance). Never a RULE grant (dd655 / dd1324 — read_floor.ts step 3); a
+  section a SCOPED floor owns floors nothing. Built for the principal
+  (`asCaller`), per search, never cached (module_state_tripwire). So a field a
+  portal shows is searchable through it on every configured target — including
+  a virtual twin the profile holds no grant on (`search_hop_targets_real_user_native`
+  re-derived: the per-twin refusal is now asked of a field the portal does NOT
+  name). The engine-minted select_lang sort `[self, hierarchy25@lg1]` rides the
+  floor of the select_lang's own config (test89), no longer the matrix_langs
+  table; the dd153 arm keeps `[self, dd156@dd153]`.
+- **Confirmed, not reversed:** the "deliberate deviation" above — no section
+  grant past the root (the read path asks none). Pinned by Case 3 + mutation M7.
+- **Open (not silently):** export (`diffusion/export/atoms.ts`), the diffusion
+  resolver and identify (`identify/path_read.ts`) still call
+  `frontierComponentAllowed` WITH the table, so their component key keeps the
+  table arm. A documented asymmetry between frontier surfaces; whether the same
+  read-path rule should apply there is an owner question.
+- **Internal (principal-less) and superuser searches are byte-identical.** No
+  frozen-fixture edit, no re-harvest (the credless replay has no principal).
+- **Gate:** `test/unit/search_hop_read_path_acl_native.test.ts` (the read-path
+  expectation DERIVED from a real section read: Cases 1 hidden hop HIT == MISS +
+  notice, 2 named hop floored, 3 component grant without section grant crosses,
+  4 root twin, 5 rule-basis source floors nothing, 6 admits ⇔ read shows;
+  select_lang sort + internal non-regressions). Re-derived:
+  `search_path_acl_native` (select_lang twin through test89; the test54 → lg1
+  step is now dropped), `search_hop_targets_real_user_native`. Mutations: table
+  arm restored → Cases 1/4/5/6 red; floor dropped → 2/5/6 + select_lang red;
+  section grant per hop → 3 red; rule basis accepted → 5 red; cross-principal
+  floor cache → module_state_tripwire red.

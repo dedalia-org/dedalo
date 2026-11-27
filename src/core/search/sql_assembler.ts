@@ -375,7 +375,6 @@ async function buildOrderClauses(
 				!(await rootOrderStepAllowed(
 					scope,
 					path as { section_tipo?: string; component_tipo?: string }[],
-					mainTable,
 				))
 			) {
 				continue;

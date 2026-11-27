@@ -20,8 +20,10 @@
  *   outside them renders nothing, so it must not match either), resolved from
  *   EVERY section the previous step can hold (the search's sections for the
  *   first hop, the previous hop's admitted sections after it), in the step's
- *   table, and among those only the sections where the principal holds the read
- *   grant on the step's component, each under ITS OWN record predicate.
+ *   table, and among those only the sections where the principal may read the
+ *   step's component (THE search component key, component_key.ts: the grant or
+ *   the hop's subdatum floor — SEARCH-ACL 2026-11-27), each under ITS OWN
+ *   record predicate.
  * Emitted as one ON-clause conjunct `(alias.section_tipo IN (…) [AND pred]) OR …`
  * — sections sharing a predicate grouped, so a 200-target ontology picker stays
  * one IN list — and carried as the hop's `acl`, so the forward join and the
@@ -41,11 +43,8 @@
  */
 
 import { getMatrixTableFromTipo } from '../ontology/resolver.ts';
-import {
-	frontierComponentAllowed,
-	noteFrontierRefusal,
-	type SqlFrontierScope,
-} from '../security/frontier_scope.ts';
+import { noteFrontierRefusal, type SqlFrontierScope } from '../security/frontier_scope.ts';
+import { type HopFloor, searchComponentReadable } from './component_key.ts';
 import { assertValidTipo } from './identifier_gate.ts';
 
 export interface HopScopeStep {
@@ -65,6 +64,11 @@ export interface HopScopeStep {
 	stepComponent: string | undefined;
 	stepTable: string;
 	alias: string;
+	/**
+	 * The hop's subdatum floor (component_key.ts hopFloorOf): the children the
+	 * read path floors under the hop component. Absent = none.
+	 */
+	hopFloor?: HopFloor | undefined;
 }
 
 /** Where a path's first hop starts: the search's sections, else the first step's declared one. */
@@ -108,11 +112,10 @@ async function readablePredicate(
 	step: HopScopeStep,
 	section: string,
 ): Promise<string | null> {
-	const allowed = await frontierComponentAllowed(scope, {
-		sectionTipo: section,
-		...(step.stepComponent === undefined ? {} : { componentTipo: step.stepComponent }),
-		table: step.stepTable,
-	});
+	// THE search component key (component_key.ts, SEARCH-ACL 2026-11-27): the
+	// grant or the hop's subdatum floor — what the read path asks — never the
+	// table.
+	const allowed = await searchComponentReadable(scope, section, step.stepComponent, step.hopFloor);
 	if (!allowed) {
 		noteDenied(scope, section, step.stepComponent);
 		return null;

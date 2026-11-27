@@ -113,6 +113,14 @@ const DENIED_LEAF_Q = JSON.stringify({ section_tipo: 'test3', section_id: 1 });
 /** lg1 / hierarchy25 — component_select_lang's engine-minted sort target. */
 const LANGS_SECTION = 'lg1';
 const THESAURUS_TERM = 'hierarchy25';
+/**
+ * test89 — a component_select_lang of test3 whose request_config shows
+ * hierarchy25@lg1: the column whose engine-minted sort IS [self,
+ * hierarchy25@lg1] (search/order_path.ts). SEARCH-ACL (2026-11-27): the lg1 hop
+ * is admitted by this column's subdatum floor, as the read path shows the
+ * language label — no longer by the matrix_langs TABLE.
+ */
+const SELECT_LANG_COMPONENT = 'test89';
 
 const SCOPED_USER_ID = 931001;
 const ADMIN_USER_ID = 931002;
@@ -331,6 +339,8 @@ async function install(): Promise<void> {
 				grant(200, VIRTUAL_MAIN, VIRTUAL_MAIN, 1),
 				grant(201, VIRTUAL_MAIN, HOP_COMPONENT, 1),
 				grant(202, VIRTUAL_MAIN, FILTER_COMPONENT, 1),
+				// The select_lang column (its engine-minted sort crosses into lg1).
+				grant(300, SECTION, SELECT_LANG_COMPONENT, 1),
 			],
 		},
 	});
@@ -943,25 +953,33 @@ describe.if(DB_READY)('SEC-02 — the ACL holds at EVERY hop of a search path', 
 
 	test('NOT OVER-EAGER: the component_select_lang ORDER twin survives too (lg1)', async () => {
 		expect(await getPermissions(SCOPED, LANGS_SECTION, THESAURUS_TERM)).toBe(0);
-		const built = await buildSearchSql(
-			sanitizeClientSqo({
-				section_tipo: [SECTION],
-				limit: 50,
-				offset: 0,
-				order: [
-					{
-						direction: 'ASC',
-						path: [
-							{ section_tipo: SECTION, component_tipo: HOP_COMPONENT },
-							{ section_tipo: LANGS_SECTION, component_tipo: THESAURUS_TERM },
-						],
-					},
-				],
-			} as never),
-			{ principal: SCOPED },
-		);
+		const orderThrough = (hop: string) =>
+			buildSearchSql(
+				sanitizeClientSqo({
+					section_tipo: [SECTION],
+					limit: 50,
+					offset: 0,
+					order: [
+						{
+							direction: 'ASC',
+							path: [
+								{ section_tipo: SECTION, component_tipo: hop },
+								{ section_tipo: LANGS_SECTION, component_tipo: THESAURUS_TERM },
+							],
+						},
+					],
+				} as never),
+				{ principal: SCOPED },
+			);
+		const built = await orderThrough(SELECT_LANG_COMPONENT);
 		expect(joinAliases(built.sql).length).toBe(1);
-		expect(built.sql).toContain(`${THESAURUS_TERM}_order`);
+		expect(built.sql).toContain(`ORDER BY ${THESAURUS_TERM}_order`);
+		// SEARCH-ACL: the same lg1 step through a relation that does NOT show the
+		// term (test54 names test52 only) is what the read path refuses — the
+		// matrix_langs table no longer admits it: the entry is dropped.
+		expect((await orderThrough(HOP_COMPONENT)).sql).not.toContain(
+			`ORDER BY ${THESAURUS_TERM}_order`,
+		);
 	});
 
 	test('the exemption does NOT reach the profiles or users sections', async () => {
@@ -2025,11 +2043,7 @@ describe.if(DB_READY)('SEC-1 — the ROOT step of a search path is keyed too', (
 		};
 		expect({
 			order: await codeOf(() =>
-				rootOrderStepAllowed(
-					scope,
-					[{ section_tipo: SECTION, component_tipo: ROOT_HIDDEN_LEAF }],
-					SECTION_TABLE,
-				),
+				rootOrderStepAllowed(scope, [{ section_tipo: SECTION, component_tipo: ROOT_HIDDEN_LEAF }]),
 			),
 			filter: await codeOf(() =>
 				conformFilter({ $and: [stringLeaf('zzroot alpha*')] }, 'mix', SECTION_TABLE, scope),

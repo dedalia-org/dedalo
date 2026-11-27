@@ -14,6 +14,12 @@
  * and displaying zzhr2. Two test3 host records of A (A's project stamped), one
  * linking to a REAL record ('zzreal visible'), one to a VIRT record ('zzreal
  * secret'). A is granted test3 + the portal + REAL's field — NOT VIRT's.
+ *
+ * SEARCH-ACL (owner rulings sheet 2026-11-27, "same as read path"): the per-twin
+ * refusal is asked of a field the portal does NOT name (zzhr7, HIDDENTEXT) —
+ * the field it names (zzhr2) is floored to read under the portal on BOTH twins
+ * (the read path shows it in A's cell: inheritSubdatumPermission), so a search
+ * through the portal reaches it there too (component_key.ts hop floor).
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
@@ -51,12 +57,17 @@ const HOST = SB_GRANTED_SECTION; // test3 — carries a component_filter (test10
 const RELF = 'zzhr5';
 /** T1-16: a relation component on REAL (VIRT borrows it), hidden from A on VIRT. */
 const HIDDENREL = 'zzhr6';
+/** SEARCH-ACL: a text field on REAL (VIRT borrows it) the portal does NOT name — never floored. */
+const HIDDENTEXT = 'zzhr7';
 
 const R1 = 900801; // REAL 'zzreal visible'
 const V1 = 900802; // VIRT 'zzreal secret'
 
 const shown = (value: string) => ({
-	string: { [TEXT]: [{ id: 1, lang: 'lg-nolan', value }] },
+	string: {
+		[TEXT]: [{ id: 1, lang: 'lg-nolan', value }],
+		[HIDDENTEXT]: [{ id: 1, lang: 'lg-nolan', value }],
+	},
 	// T1-16: both twins link (REAL, R1) through HIDDENREL
 	relation: {
 		[HIDDENREL]: [
@@ -94,6 +105,7 @@ const S = situation({
 		},
 		{ tipo: RELF, parent: REAL, model: 'component_portal' },
 		{ tipo: HIDDENREL, parent: REAL, model: 'component_portal' },
+		{ tipo: HIDDENTEXT, parent: REAL, model: 'component_input_text' },
 	],
 	records: [
 		{ section_tipo: REAL, section_id: R1, columns: shown('zzreal visible') },
@@ -113,7 +125,7 @@ const grant = (id: number, sectionTipo: string, tipo: string, value: number) => 
 
 /** A's profile grants — the fixture's test3 rows plus the hop and the twins asked for. */
 async function setGrantsOfA(twins: string[]): Promise<void> {
-	await setComponentGrantsOfA(Object.fromEntries(twins.map((twin) => [twin, [TEXT]])));
+	await setComponentGrantsOfA(Object.fromEntries(twins.map((twin) => [twin, [TEXT, HIDDENTEXT]])));
 }
 
 /** A's profile grants — test3's rows plus the hop, and per twin its section + `components`. */
@@ -168,8 +180,8 @@ async function stampHost(hostId: number, targetSection: string, targetId: number
 	);
 }
 
-/** test3 host ids (of this file) whose HOP reaches a TEXT value containing `q`. */
-async function hostsFor(principal: Principal, q: string): Promise<number[]> {
+/** test3 host ids (of this file) whose HOP reaches a `field` value containing `q` (default: the hidden field). */
+async function hostsFor(principal: Principal, q: string, field = HIDDENTEXT): Promise<number[]> {
 	const sqo = sanitizeClientSqo({
 		section_tipo: [HOST],
 		limit: 50,
@@ -181,7 +193,7 @@ async function hostsFor(principal: Principal, q: string): Promise<number[]> {
 					path: [
 						{ section_tipo: HOST, component_tipo: HOP },
 						// what the client writes: section_tipo[0] of the multi-target ddo
-						{ section_tipo: REAL, component_tipo: TEXT },
+						{ section_tipo: REAL, component_tipo: field },
 					],
 				},
 			],
@@ -280,11 +292,21 @@ describe.if(DB_READY)(
 			expect(await hostsByRelationLeaf(A, 900809)).toEqual([]); // miss: never inserted
 		});
 
-		test('A with no grant on either twin: the hop reaches nothing', async () => {
+		test('A with no grant on either twin: the hop reaches nothing it does not show', async () => {
 			await setGrantsOfA([]);
 			A = await resolvePrincipal(sb.userA);
 			expect(await hostsFor(A, 'zzreal visible')).toEqual([]);
 			expect(await hostsFor(A, 'zzreal secret')).toEqual([]);
+		});
+
+		test('SEARCH-ACL: the field the portal NAMES is floored on both twins — the read path shows it', async () => {
+			// zero twin grants: what admits the hop below is the portal's own
+			// subdatum floor (PHP get_subdatum), not a grant and not a table.
+			await setGrantsOfA([]);
+			A = await resolvePrincipal(sb.userA);
+			expect(await hostsFor(A, 'zzreal visible', TEXT)).toEqual([hostToReal]);
+			expect(await hostsFor(A, 'zzreal secret', TEXT)).toEqual([hostToVirt]);
+			expect(await hostsFor(A, 'zzreal nomatch', TEXT)).toEqual([]);
 		});
 	},
 );

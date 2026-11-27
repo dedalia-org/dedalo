@@ -633,6 +633,12 @@ describe('the frontier keys read ONE declaration', () => {
 		// The over-refusal was two lists disagreeing. They are now one list plus
 		// one stated addendum, and this is the assertion that keeps them tied: a
 		// table added to either side without the other shows up here.
+		// SEARCH-ACL (2026-11-27): the SEARCH surface's component key no longer
+		// reads this set at all (search/component_key.ts — a grant or the hop's
+		// subdatum floor, as the read path asks; gate:
+		// search_hop_read_path_acl_native). Its readers on the component side are
+		// the export / diffusion / identify frontiers, the documented asymmetry
+		// (WC-2026-08-28-search-path-acl-every-hop, addendum 2026-11-27).
 		const { FRONTIER_VISIBLE_TABLES } = await import('../../src/core/security/frontier_scope.ts');
 		const { PROJECTS_FILTER_EXEMPT_TABLES } = await import(
 			'../../src/core/search/sql_assembler.ts'
