@@ -16,16 +16,21 @@
  * time_machine_list and relation_list are INCLUDED (PHP :502).
  */
 
+import { config } from '../../../config/config.ts';
 import { TIME_MACHINE_SECTION_TIPO } from '../../concepts/section.ts';
 import {
 	getAncestorSectionTipo,
 	getModelByTipo,
+	getNode,
 	getSectionRealTipo,
 } from '../../ontology/resolver.ts';
 import { getGrantChildrenTipos } from '../../resolve/security_access_datalist.ts';
 import { getPermissions, type Principal } from '../../security/permissions.ts';
 import { findSectionChildByModel } from './node_find.ts';
-import { runWithTimeMachineScope } from './tm_scope_context.ts';
+import { currentTimeMachineScopeSection, runWithTimeMachineScope } from './tm_scope_context.ts';
+
+/** The Time Machine 'Who' column (component_portal → dd128; tm_record.ts TM_COLUMN_USER_ID). */
+export const TM_WHO_COLUMN = 'dd578';
 
 /**
  * The CALLER SECTION a Time Machine read is scoped to, or null when the read is
@@ -204,6 +209,51 @@ export async function canReadTimeMachineValue(
 	return (await getPermissions(principal, sectionTipo, componentTipo)) >= 1;
 }
 
+/**
+ * THE HISTORY AUTHOR RULE (owner ruling 2026-11-27, TODO-081 —
+ * WC-2026-11-27-tm-history-author-visible): whoever may read a history sees WHO
+ * made each change. The level the implicit builder's child filter
+ * (relations/request_config/implicit.ts filterAuthorizedRelated) reads for a
+ * child of the Who column — injected there for owner dd578 ONLY, so every other
+ * caller of that predicate keeps the profile grant.
+ *
+ * Answers 1 (read, never more) only when ALL hold:
+ *   - `ownerTipo` is the Who column (dd578) and `sectionTipo` is Users (dd128);
+ *   - `componentTipo` is a child dd578 DECLARES in the ontology (dd132 in 7.0) —
+ *     a forged child never rides the rule;
+ *   - a Time Machine read is in progress, scoped to a caller section that is not
+ *     dd15 itself (the bare browse and a dd15-self scope stay admin-only);
+ *   - the principal may read that section's history (§7.4,
+ *     {@link canAccessTimeMachineList} — global admin included).
+ * Otherwise it is the plain profile level (getPermissions): it never narrows.
+ *
+ * No record scope: the author locator is a stored label (root and users outside
+ * the reader's projects are named), as the Activity "who" chip already is.
+ */
+export async function timeMachineAuthorGrant(
+	principal: Principal,
+	ownerTipo: string,
+	sectionTipo: string,
+	componentTipo: string,
+): Promise<number> {
+	const profileLevel = await getPermissions(principal, sectionTipo, componentTipo);
+	if (profileLevel >= 1) return profileLevel;
+	if (ownerTipo !== TM_WHO_COLUMN || sectionTipo !== config.usersSectionTipo) return profileLevel;
+	const scopeSection = currentTimeMachineScopeSection();
+	if (scopeSection === undefined || scopeSection === TIME_MACHINE_SECTION_TIPO) {
+		return profileLevel;
+	}
+	if (!(await isDeclaredChildOf(ownerTipo, componentTipo))) return profileLevel;
+	return (await canAccessTimeMachineList(principal, scopeSection)) ? 1 : profileLevel;
+}
+
+/** Whether `childTipo` is one of the tipos `ownerTipo`'s ontology relations name. */
+async function isDeclaredChildOf(ownerTipo: string, childTipo: string): Promise<boolean> {
+	const relations = (await getNode(ownerTipo))?.relations;
+	if (!Array.isArray(relations)) return false;
+	return relations.some((entry) => (entry as { tipo?: unknown } | null)?.tipo === childTipo);
+}
+
 // ---------------------------------------------------------------------------
 // THE COLUMN AUTHORITY (WC-2026-08-14-tm-scope-server-owned)
 // ---------------------------------------------------------------------------
@@ -217,7 +267,7 @@ export async function canReadTimeMachineValue(
 const TM_META_COLUMNS: readonly string[] = [
 	'dd1371', // Process (bulk_process_id)
 	'dd559', // When    (timestamp)
-	'dd578', // Who     (user portal → dd128)
+	TM_WHO_COLUMN, // Who (user portal → dd128)
 	'dd577', // What    (the changed component tipo, «term» [tipo])
 ];
 
@@ -340,13 +390,13 @@ const SURFACE_COLUMNS: Partial<
 	// `ignore_columns`, so porting it changed no pixels.
 	inspector_record: () => [
 		{ tipo: 'dd559', view: 'mini' },
-		{ tipo: 'dd578', view: 'mini' },
+		{ tipo: TM_WHO_COLUMN, view: 'mini' },
 		{ tipo: 'dd577', view: 'mini' },
 		{ tipo: TM_RAW_VALUE_COLUMN, view: 'mini' },
 	],
 	inspector_component: (scope) => [
 		{ tipo: 'dd559', view: 'mini' },
-		{ tipo: 'dd578', view: 'mini' },
+		{ tipo: TM_WHO_COLUMN, view: 'mini' },
 		...componentColumn(scope),
 		{ tipo: TM_NOTES_COLUMN, view: 'note' },
 	],

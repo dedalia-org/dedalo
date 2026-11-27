@@ -67,3 +67,10 @@ diverge from PHP — `WC-2026-11-10-iri-frame-and-tm-note-levels`. Gates:
 `test/unit/subdatum_own_level_iri_native.test.ts`. PHP's `section_record::get_permissions`
 rsc832 override is inert (its only reader skips rows below 1; every branch is ≥ 1) and has
 no TS twin. Items 3 and 4 unchanged.
+
+## Addendum 2026-11-27 — the TM Who subdatum
+
+The `dd578` → `dd128.dd132` subdatum is no longer dropped at build time for a reader holding 0 on
+Users inside an admitted Time Machine scope: it is served at level 1 —
+`WC-2026-11-27-tm-history-author-visible`. Items 3 (dd15 floor) and 4 unchanged; the floor still
+caps it at 1.

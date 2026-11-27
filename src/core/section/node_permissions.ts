@@ -12,7 +12,11 @@
  *      - a config-LESS element (v5 fallback, any caller model) keeps only the
  *        related tipos the user holds > 0 on against its target section
  *        (trait.request_config_v5.php:123-127 STEP 5 → filter_authorized_related
- *        :574-586) — the TM 'Who' column dd578 → dd132 case;
+ *        :574-586) — the TM 'Who' column dd578 → dd132 case. TS divergence:
+ *        inside an admitted Time Machine scope dd578's declared dd128 children
+ *        are read at level 1 by any reader of that history
+ *        (time_machine_list.ts timeMachineAuthorGrant,
+ *        WC-2026-11-27-tm-history-author-visible);
  *      - a COMPONENT's declared request_config (v6) is NEVER permission-gated
  *        at build time.
  *      The TS builders mirror all three (request_config/explicit.ts step 11,

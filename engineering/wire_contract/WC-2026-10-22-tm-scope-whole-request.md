@@ -155,3 +155,10 @@ inspector sends `skip_projects_filter: true` by design.
   → only the saved section's rows, stored filter not overwritten (unfiltered control spans more);
   non-admin bare browse + stored filter → `perm.denied`; admin per-section read + stored foreign
   pins → the admitted section only. No fixture.
+
+## Addendum 2026-11-27 — the scope also admits the history's authors
+
+The TM scope this entry opens around the whole request now carries one more rule: inside an
+admitted per-section scope, the Who column `dd578`'s declared `dd128` children (`dd132`) are read
+at level 1 by any reader of that history — `WC-2026-11-27-tm-history-author-visible` (owner ruling
+TODO-081). The scope's other answers are unchanged.

@@ -928,23 +928,14 @@ describe('the component pair: a section-wide TM grant never reads a level-0 comp
 		expect(served(answer)).toContain(PUBLIC_VALUE);
 		expect(served(answer)).toContain('"tipo":"dd578"');
 		expect(served(answer)).not.toContain(SECRET);
-		// The Who column's USER SUBDATUM (dd132) is NOT served to a profile holding
-		// 0 on dd128 — exact PHP, W4 2026-11-03 (a CONVERGENCE, so no wire_contract
-		// entry: engineering/WIRE_CONTRACT.md ledgers divergences only). dd578
-		// declares no source.request_config, so PHP builds its config through
-		// build_request_config_v5, whose STEP 5 filter_authorized_related
-		// (trait.request_config_v5.php:123-127 → :574-586) keeps only the related
-		// tipos the user holds > 0 on AGAINST THE TARGET SECTION:
-		// get_permissions('dd128', 'dd132') = 0 for this profile (users is not a
-		// matrix_list/matrix_dd table, and security::$read_only_scope excludes
-		// dd128 — class.security.php:208-224, :276-284) → dd132 is dropped at
-		// BUILD time, the show.ddo_map is empty and get_subdatum skips it
-		// (class.common.php:2316-2325) — the :2564-2571 raise to read never runs,
-		// because there is no child left to raise. The engine's implicit builder
-		// (relations/request_config/implicit.ts filterAuthorizedRelated) does
-		// exactly that; the old control asserted a dd132 the v5 path never
-		// emitted for this profile.
-		expect(served(answer)).not.toContain('"tipo":"dd132"');
+		// The Who column's USER SUBDATUM (dd132) IS served to the grant holder,
+		// though the profile holds 0 on dd128: whoever may read a history sees who
+		// made each change (owner ruling 2026-11-27, TODO-081). A deliberate
+		// divergence from PHP filter_authorized_related STEP 5 —
+		// WC-2026-11-27-tm-history-author-visible; full gate
+		// tm_history_author_native. These rows were saved by root.
+		expect(served(answer)).toContain('"tipo":"dd132"');
+		expect(served(answer)).toContain('"value":"root"');
 	});
 
 	test('the snapshot list: the restricted column of a whole-record snapshot is withheld', async () => {

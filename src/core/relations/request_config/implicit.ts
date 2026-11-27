@@ -53,6 +53,7 @@ import {
 } from '../../ontology/resolver.ts';
 import { resolveVirtualEditScope } from '../../ontology/virtual_scope.ts';
 import { contextLabelOf, resolveDefaultView } from '../../resolve/structure_context.ts';
+import type { Principal } from '../../security/permissions.ts';
 import {
 	buildSqoSectionTipoDdos,
 	type ParsedRequestConfigItem,
@@ -88,19 +89,43 @@ const DEPRECATED_SECURITY_AREAS_TIPO = 'dd249';
 export async function filterAuthorizedRelated(
 	componentTipos: string[],
 	targetSectionTipo: string,
+	ownerTipo?: string,
 ): Promise<Set<string>> {
 	const { currentPrincipal } = await import('../../security/request_context.ts');
 	const principal = currentPrincipal();
 	if (principal === undefined) return new Set(componentTipos);
 	const { frontierAllowedComponents } = await import('../../security/frontier_scope.ts');
+	// THE HISTORY AUTHOR RULE (TODO-081, WC-2026-11-27-tm-history-author-visible):
+	// for the Time Machine Who column (dd578) ONLY, the level read is
+	// timeMachineAuthorGrant — the profile grant, raised to read inside a Time
+	// Machine scope the reader may read. Same predicate, same exemptions; only
+	// the level read is injected. Dynamic import: time_machine_list reaches the
+	// permissions/security datalist graph (import_scc_tripwire).
+	const componentGrant =
+		ownerTipo === undefined ? undefined : await timeMachineAuthorGrantFor(ownerTipo);
 	// A RENDER decision: the map is narrowed, nothing is noted — the widget shows
 	// the user what they may read, as PHP did (the `surface` names only the log
 	// channel, which this caller never writes to).
 	return frontierAllowedComponents(
-		{ principal, surface: 'door', door: 'request_config.implicit' },
+		{
+			principal,
+			surface: 'door',
+			door: 'request_config.implicit',
+			...(componentGrant === undefined ? {} : { componentGrant }),
+		},
 		targetSectionTipo,
 		componentTipos,
 	);
+}
+
+/** The injected level read for owner `ownerTipo`, or undefined (the profile grant). */
+async function timeMachineAuthorGrantFor(ownerTipo: string) {
+	const { TM_WHO_COLUMN, timeMachineAuthorGrant } = await import(
+		'../../section/list_definitions/time_machine_list.ts'
+	);
+	if (ownerTipo !== TM_WHO_COLUMN) return undefined;
+	return (principal: Principal, sectionTipo: string, componentTipo: string) =>
+		timeMachineAuthorGrant(principal, ownerTipo, sectionTipo, componentTipo);
 }
 
 /**
@@ -379,6 +404,7 @@ export async function buildImplicitComponentListConfig(
 	const authorizedTipos = await filterAuthorizedRelated(
 		ddoMap.map((ddo) => ddo.tipo),
 		targetSectionTipo ?? context.ownerSectionTipo,
+		context.ownerTipo, // the owner: dd578 opts into the history author rule
 	);
 	const authorizedDdoMap = ddoMap.filter((ddo) => authorizedTipos.has(ddo.tipo));
 	return [

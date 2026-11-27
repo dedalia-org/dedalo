@@ -15,6 +15,21 @@ shape by the id under which the source tree records each one
 
 Merged since the last release; these ship with the next one.
 
+### For users
+
+#### Changed
+
+- **Component history and Time Machine lists show who made each change to every user who can read that history**
+
+    Before, a user without access to the Users section who opened the Inspector's
+    "Component history" or "Latest changes", or the Time Machine tool, saw the date and
+    the value of each change but not who made it. Now every user allowed to read a
+    record's history also sees the author of each change, read-only. Nothing else about
+    the Users section becomes visible, and users without access to the history still get
+    none.
+
+    Wire contract: `WC-2026-11-27-tm-history-author-visible`.
+
 ### For administrators
 
 #### Security
@@ -47,10 +62,11 @@ Merged since the last release; these ship with the next one.
 
     Before, the **Update data** panel showed "Only root user can do this action" and asked "Empty selection. Continue?" in English, whatever the interface language. Both sentences now come from the label catalogs, like the rest of the panel.
 
-??? note "Wire contract — 2 entries"
+??? note "Wire contract — 3 entries"
 
     - `WC-2026-11-27-login-malformed-argon2-refused`
     - `WC-2026-11-27-root-account-operator`
+    - `WC-2026-11-27-tm-history-author-visible`
 
 ## 7.0.0-beta.9 — 2026-11-26
 
