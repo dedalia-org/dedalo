@@ -3254,6 +3254,11 @@
 			"skipped": 0,
 			"assertions": 16
 		},
+		"test/unit/login_malformed_hash_native.test.ts": {
+			"tests": 6,
+			"skipped": 0,
+			"assertions": 46
+		},
 		"test/unit/login_throttle_xff.test.ts": {
 			"tests": 5,
 			"skipped": 0,
