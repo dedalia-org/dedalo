@@ -921,14 +921,19 @@ export async function recomputeMirrorAndHop(
 	const key = `${observerTipo}|${sectionTipo}|${sectionId}`;
 	const always = hop === 'always';
 	const generations = generationsOf(guard);
-	if (guard.recomputed.has(key)) {
-		// GENERATION-AWARE dedup (CascadeGuard.generations): deduplicated only when
-		// this slot's last recompute read the input that reaches it now.
-		if ((generations.recomputedAt.get(key) ?? 0) >= (guard.inputSeq ?? 0)) {
-			if (always) await hopRecomputedSlot(guard, observerTipo, sectionTipo, sectionId, userId, now);
-			return undefined;
-		}
-		incrementCounter('observers_cascade_regenerated');
+	if (
+		await recomputeDeduplicated(
+			guard,
+			key,
+			always,
+			observerTipo,
+			sectionTipo,
+			sectionId,
+			userId,
+			now,
+		)
+	) {
+		return undefined;
 	}
 	guard.recomputed.add(key);
 	const outcome = await recomputeExternalRelation(
@@ -973,6 +978,32 @@ export async function recomputeMirrorAndHop(
 		await hopUnlessEmitted(guard, observerTipo, sectionTipo, sectionId, userId, now);
 	}
 	return outcome;
+}
+
+/**
+ * recomputeMirrorAndHop's dedup: true when this guard already recomputed the
+ * slot AND that recompute read the input that reaches it now (GENERATION-AWARE,
+ * CascadeGuard.generations) — then an `always` hop rides hopRecomputedSlot and
+ * nothing is recomputed. A stale earlier recompute counts a regeneration and
+ * answers false (recompute again).
+ */
+async function recomputeDeduplicated(
+	guard: CascadeGuard,
+	key: string,
+	always: boolean,
+	observerTipo: string,
+	sectionTipo: string,
+	sectionId: number,
+	userId: number,
+	now: Date,
+): Promise<boolean> {
+	if (!guard.recomputed.has(key)) return false;
+	if ((generationsOf(guard).recomputedAt.get(key) ?? 0) >= (guard.inputSeq ?? 0)) {
+		if (always) await hopRecomputedSlot(guard, observerTipo, sectionTipo, sectionId, userId, now);
+		return true;
+	}
+	incrementCounter('observers_cascade_regenerated');
+	return false;
 }
 
 /**

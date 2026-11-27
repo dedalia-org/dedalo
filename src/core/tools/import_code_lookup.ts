@@ -745,6 +745,17 @@ async function resolveBatch(
 	return records;
 }
 
+/** Claim one code for this batch, refusing a code another record already carried. */
+function claimBatchCode(code: string, seen: Set<string>, label: string): void {
+	if (seen.has(code)) {
+		throw batchRefusal(
+			`The ${label} '${code}' is carried by more than one record of this import, ` +
+				`so it does not identify one record. Nothing was imported — fix the file.`,
+		);
+	}
+	seen.add(code);
+}
+
 /** One record's address (null = create), refusing a code the batch already carried. */
 async function addressForRecord(
 	record: CodedRecord,
@@ -754,13 +765,7 @@ async function addressForRecord(
 	search: CandidateSearch,
 ): Promise<number | null> {
 	if (record.code === null) return null;
-	if (seen.has(record.code)) {
-		throw batchRefusal(
-			`The ${label} '${record.code}' is carried by more than one record of this import, ` +
-				`so it does not identify one record. Nothing was imported — fix the file.`,
-		);
-	}
-	seen.add(record.code);
+	claimBatchCode(record.code, seen, label);
 	const scoped = await holderOfCodes([record.code, ...(record.altCodes ?? [])], target, search);
 	const fallback = record.fallbackCodes ?? [];
 	if (scoped !== null || fallback.length === 0) return scoped;

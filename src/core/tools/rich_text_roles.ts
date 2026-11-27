@@ -61,19 +61,32 @@ export function collectRichTextRoleTipos(bags: readonly ToolDdoMapBag[]): Set<st
 	const tipos = new Set<string>();
 	for (const bag of bags) {
 		if (!Array.isArray(bag.ddoMap)) continue;
-		const roles = RICH_TEXT_TOOL_ROLES.filter((entry) => entry.tool === bag.toolName).map(
-			(entry) => entry.role,
-		);
+		const roles = rolesOfTool(bag.toolName);
 		if (roles.length === 0) continue;
 		for (const raw of bag.ddoMap) {
-			if (raw === null || typeof raw !== 'object') continue;
-			const { role, tipo } = raw as { role?: unknown; tipo?: unknown };
-			if (typeof role !== 'string' || !roles.includes(role)) continue;
-			if (typeof tipo !== 'string' || tipo === '' || tipo === 'self') continue;
-			tipos.add(tipo);
+			const tipo = richTextStoreTipoOf(raw, roles);
+			if (tipo !== null) tipos.add(tipo);
 		}
 	}
 	return tipos;
+}
+
+/** The rich-text-store roles RICH_TEXT_TOOL_ROLES declares for one tool. */
+function rolesOfTool(toolName: string): string[] {
+	return RICH_TEXT_TOOL_ROLES.filter((entry) => entry.tool === toolName).map((entry) => entry.role);
+}
+
+/** One ddo_map entry's literal store tipo when its role is a store role, else null. */
+function richTextStoreTipoOf(raw: unknown, roles: readonly string[]): string | null {
+	if (raw === null || typeof raw !== 'object') return null;
+	const { role, tipo } = raw as { role?: unknown; tipo?: unknown };
+	if (typeof role !== 'string' || !roles.includes(role)) return null;
+	return isLiteralTipo(tipo) ? tipo : null;
+}
+
+/** A literal address ('self', missing, empty or non-string names nothing). */
+function isLiteralTipo(tipo: unknown): tipo is string {
+	return typeof tipo === 'string' && tipo !== '' && tipo !== 'self';
 }
 
 /**

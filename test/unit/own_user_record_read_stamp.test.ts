@@ -30,6 +30,8 @@ import type { Principal } from '../../src/core/security/permissions.ts';
 const USERS = 'dd128';
 /** name / password / email / image — PHP forces 2 on your own record. */
 const SELF_EDITABLE = ['dd452', 'dd133', 'dd134', 'dd522'] as const;
+/** password — on ROOT's own record read-only (S07-Q1); 2 for every other account. */
+const ROOT_PASSWORD = 'dd133';
 /** security-administrator — PHP forces 1 on your own record, admins included. */
 const SECURITY_ADMIN = 'dd244';
 
@@ -91,12 +93,21 @@ async function stampedPermissions(
 }
 
 describe('own-user-record rules reach the section read stamp', () => {
-	test('the four self-editable components are forced to WRITE (2) on your own record', async () => {
+	test('the self-editable components are forced to WRITE (2) on your own record', async () => {
 		const levels = await stampedPermissions(ROOT, ROOT.userId);
 		for (const tipo of SELF_EDITABLE) {
+			if (tipo === ROOT_PASSWORD) continue; // root's own exception: next test
 			// Root's matrix level is 3; a 2 here can only come from the own-record rule.
 			expect(levels.get(tipo)).toBe(2);
 		}
+	});
+
+	test("ROOT's own password is READ (1) on root's own record (S07-Q1, owner ruling 2026-11-27)", async () => {
+		// WC-2026-11-27-root-account-operator: no application door writes root's
+		// password (operator CLI only), so the form stamps it read-only. Every other
+		// account's own dd133 stays at 2.
+		const levels = await stampedPermissions(ROOT, ROOT.userId);
+		expect(levels.get(ROOT_PASSWORD)).toBe(1);
 	});
 
 	test('the security-administrator flag is forced to READ (1) on your own record', async () => {

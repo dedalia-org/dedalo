@@ -54,7 +54,7 @@ import { withAvComponentClaim } from '../av_component_claim.ts';
 import { probeFormat } from '../engine/ffmpeg.ts';
 import { assertJobHold } from '../job_scope.ts';
 import { resolveMediaPathOptions } from '../ontology_path.ts';
-import { absoluteFromRelative, buildMediaLocation } from '../path.ts';
+import { absoluteFromRelative, buildMediaLocation, type MediaPathOptions } from '../path.ts';
 
 /** The sibling components an upload writes to, or null where none is declared. */
 export interface MediaCompanionTargets {
@@ -274,7 +274,7 @@ async function locateDefaultQualityFileIn(
 	spec: NonNullable<ReturnType<typeof mediaTypeOf>>,
 	translatable: boolean,
 	lang: string | null,
-	pathOpts: Awaited<ReturnType<typeof resolveMediaPathOptions>>,
+	pathOpts: MediaPathOptions,
 ): Promise<string | null> {
 	const items = translatable
 		? (target.items ?? []).filter((item) => itemLangOf(item) === lang)
@@ -401,8 +401,7 @@ export async function rewriteDurationCompanion(
 ): Promise<string[]> {
 	const { durationTipo } = await resolveMediaCompanionTargets(target.componentTipo);
 	if (durationTipo === null) return [];
-	const model = await getModelByTipo(target.componentTipo);
-	const spec = model === null ? null : mediaTypeOf(model);
+	const spec = await mediaSpecOfComponent(target.componentTipo);
 	if (spec === null) return [];
 	// The claim names the lang whose bytes are measured (B4-Q2 review): a
 	// translatable av's stored item may hold another lang than the request's,
@@ -454,6 +453,14 @@ export async function rewriteDurationCompanion(
 		}
 		throw error;
 	}
+}
+
+/** The media type spec of a component's model (null = no node / not a media model). */
+async function mediaSpecOfComponent(
+	componentTipo: string,
+): Promise<ReturnType<typeof mediaTypeOf>> {
+	const model = await getModelByTipo(componentTipo);
+	return model === null ? null : mediaTypeOf(model);
 }
 
 /**

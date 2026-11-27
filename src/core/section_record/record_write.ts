@@ -494,7 +494,7 @@ async function assertGuardedKeys(
 ): Promise<void> {
 	const { coveredObserverOrder } = await import('../section/record/observers.ts');
 	for (const item of savePath) {
-		if (item.column !== 'relation' || !guarded.includes(item.key)) continue;
+		if (!isGuardedRelationItem(item, guarded)) continue;
 		const before =
 			befores.get(keySlot(item.column, item.key)) ?? (await lockedKeyImage(target, item, door));
 		// A guarded key IS covered; a law that stopped classifying mid-request reads as the strict order.
@@ -502,6 +502,11 @@ async function assertGuardedKeys(
 		if (coveredSlotWriteKept(before, asItems(item.value), order)) continue;
 		throw derivedSlotRefusal(target, item.key, door);
 	}
+}
+
+/** A save-path item writing a guarded (covered) relation key. */
+function isGuardedRelationItem(item: SavePathItem, guarded: readonly string[]): boolean {
+	return item.column === 'relation' && guarded.includes(item.key);
 }
 
 /**
@@ -545,12 +550,26 @@ export function coveredSlotWriteKept(
 	const afterAddresses = [...after.keys()];
 	let position = 0;
 	for (const [address, storedItem] of before) {
-		if (order === 'desired' && afterAddresses[position] !== address) return false;
+		if (!storedItemKept(address, storedItem, after, afterAddresses[position], order)) return false;
 		position++;
-		const writtenItem = after.get(address);
-		if (writtenItem === undefined || !sameDerivedItem(storedItem, writtenItem)) return false;
 	}
 	return true;
+}
+
+/**
+ * One stored item survives the write: (a 'desired' law) the written bag holds
+ * its address at the same position, and the item written there is unchanged.
+ */
+function storedItemKept(
+	address: string,
+	storedItem: unknown,
+	after: ReadonlyMap<string, unknown>,
+	writtenAddressAtPosition: string | undefined,
+	order: 'stored' | 'desired',
+): boolean {
+	if (order === 'desired' && writtenAddressAtPosition !== address) return false;
+	const writtenItem = after.get(address);
+	return writtenItem !== undefined && sameDerivedItem(storedItem, writtenItem);
 }
 
 /** A slot's items keyed by address, first occurrence each, in order. */

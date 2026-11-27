@@ -215,18 +215,24 @@ async function readDdoMap(sectionTipo: string): Promise<DdoMapEntry[] | null> {
 export async function treeTermTipos(sectionTipo: string): Promise<string[]> {
 	const tipos = new Set<string>();
 	for (const entry of (await readDdoMap(sectionTipo)) ?? []) {
-		if (entry.type !== 'term') continue;
-		const declared = Array.isArray(entry.tipo) ? entry.tipo : [entry.tipo];
-		for (const tipo of declared) if (typeof tipo === 'string' && tipo !== '') tipos.add(tipo);
+		if (entry.type === 'term') addTermEntryTipos(entry, tipos);
 	}
-	const machineName = await sectionMapRoleTipo(sectionTipo, 'machine_name');
-	if (
-		machineName !== null &&
-		(await sectionMapRoleTipo(sectionTipo, 'use_machine_name')) !== null
-	) {
-		tipos.add(machineName);
-	}
+	const machineName = await shownMachineNameTipo(sectionTipo);
+	if (machineName !== null) tipos.add(machineName);
 	return [...tipos];
+}
+
+/** A `term` ddo_map entry's declared tipos (one or a list; empty/non-string skipped). */
+function addTermEntryTipos(entry: DdoMapEntry, tipos: Set<string>): void {
+	const declared = Array.isArray(entry.tipo) ? entry.tipo : [entry.tipo];
+	for (const tipo of declared) if (typeof tipo === 'string' && tipo !== '') tipos.add(tipo);
+}
+
+/** The section_map `machine_name` tipo when the map also names `use_machine_name`, else null. */
+async function shownMachineNameTipo(sectionTipo: string): Promise<string | null> {
+	const machineName = await sectionMapRoleTipo(sectionTipo, 'machine_name');
+	if (machineName === null) return null;
+	return (await sectionMapRoleTipo(sectionTipo, 'use_machine_name')) !== null ? machineName : null;
 }
 
 /**

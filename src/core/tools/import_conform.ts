@@ -1006,6 +1006,82 @@ const SAFE_SECTION_ID = /^-?[0-9]+$/;
 /** PHP safe_tipo. */
 const SAFE_TIPO = /^[a-z]{2,}[0-9]+$/;
 
+/**
+ * conformRelation's SCALAR form: a list of section_ids, '273,418'. The target
+ * section comes from the column-name suffix ('rsc85_rsc197' → rsc197) — the CSV
+ * is otherwise ambiguous whenever a component can point at more than one section.
+ */
+async function conformScalarRelation(
+	decoded: string | number,
+	value: string,
+	relationType: string,
+	ctx: ImportConformContext,
+): Promise<ConformResult> {
+	const target = await scalarTargetSectionTipo(value, ctx);
+	if (typeof target !== 'string') return target;
+	const locators: Record<string, unknown>[] = [];
+	for (const rawId of String(decoded).split(',')) {
+		const built = await scalarRelationLocator(rawId, target, value, relationType, ctx);
+		if ('refusal' in built) return built.refusal;
+		locators.push(built.locator);
+	}
+	return ok(locators);
+}
+
+/**
+ * The scalar form's target section: the column-name suffix, else the
+ * component's ONE target section (several = ambiguous, refused; an unsafe tipo
+ * refused). A string is the target; a ConformResult is the refusal.
+ */
+async function scalarTargetSectionTipo(
+	value: string,
+	ctx: ImportConformContext,
+): Promise<string | ConformResult> {
+	const suffix = ctx.columnName.split('_')[1] ?? '';
+	if (suffix !== '') return suffix;
+	const { getElementTargetSectionTipos } = await import('../relations/request_config/build.ts');
+	const targets = await getElementTargetSectionTipos(ctx.componentTipo, ctx.sectionTipo);
+	if (targets.length > 1) {
+		return fail(
+			ctx,
+			'IGNORED: Trying to import multiple section_tipo without clear target ',
+			value,
+		);
+	}
+	const targetSectionTipo = targets[0] ?? '';
+	if (!SAFE_TIPO.test(targetSectionTipo)) {
+		return fail(ctx, 'IGNORED: Trying to import invalid target_section_tipo', value);
+	}
+	return targetSectionTipo;
+}
+
+/** One scalar id's locator, or the refusal (unsafe id, id outside the target's range). */
+async function scalarRelationLocator(
+	rawId: string,
+	targetSectionTipo: string,
+	value: string,
+	relationType: string,
+	ctx: ImportConformContext,
+): Promise<{ locator: Record<string, unknown> } | { refusal: ConformResult }> {
+	if (!SAFE_SECTION_ID.test(rawId)) {
+		return { refusal: fail(ctx, 'IGNORED: Trying to import invalid section_id', value) };
+	}
+	// WC-2026-08-10-section-id-int-canonical: the CSV cell is text, the
+	// stored address is an int. A padded id ('007') is NOT convertible and
+	// stays verbatim rather than being silently renumbered.
+	const sectionId = canonicalizeStoredSectionId(rawId);
+	const outside = await scalarIdOutsideRange(sectionId, targetSectionTipo);
+	if (outside !== null) return { refusal: fail(ctx, outside.msg, value, outside.typed) };
+	const locator: Record<string, unknown> = {
+		section_tipo: targetSectionTipo,
+		section_id: sectionId,
+		from_component_tipo: ctx.componentTipo,
+	};
+	// component_relation_parent carries no type.
+	if (relationType !== '') locator.type = relationType;
+	return { locator };
+}
+
 const conformRelation: ImportConformFn = async (value, json, ctx) => {
 	const decoded = json.isJson ? json.decoded : value;
 
@@ -1025,45 +1101,7 @@ const conformRelation: ImportConformFn = async (value, json, ctx) => {
 	// from the column-name suffix ('rsc85_rsc197' → rsc197) — the CSV is otherwise
 	// ambiguous whenever a component can point at more than one section.
 	if (typeof decoded === 'string' || typeof decoded === 'number') {
-		const suffix = ctx.columnName.split('_')[1];
-		let targetSectionTipo = suffix ?? '';
-		if (targetSectionTipo === '') {
-			const { getElementTargetSectionTipos } = await import('../relations/request_config/build.ts');
-			const targets = await getElementTargetSectionTipos(ctx.componentTipo, ctx.sectionTipo);
-			if (targets.length > 1) {
-				return fail(
-					ctx,
-					'IGNORED: Trying to import multiple section_tipo without clear target ',
-					value,
-				);
-			}
-			targetSectionTipo = targets[0] ?? '';
-			if (!SAFE_TIPO.test(targetSectionTipo)) {
-				return fail(ctx, 'IGNORED: Trying to import invalid target_section_tipo', value);
-			}
-		}
-
-		const locators: Record<string, unknown>[] = [];
-		for (const rawId of String(decoded).split(',')) {
-			if (!SAFE_SECTION_ID.test(rawId)) {
-				return fail(ctx, 'IGNORED: Trying to import invalid section_id', value);
-			}
-			// WC-2026-08-10-section-id-int-canonical: the CSV cell is text, the
-			// stored address is an int. A padded id ('007') is NOT convertible and
-			// stays verbatim rather than being silently renumbered.
-			const sectionId = canonicalizeStoredSectionId(rawId);
-			const outside = await scalarIdOutsideRange(sectionId, targetSectionTipo);
-			if (outside !== null) return fail(ctx, outside.msg, value, outside.typed);
-			const locator: Record<string, unknown> = {
-				section_tipo: targetSectionTipo,
-				section_id: sectionId,
-				from_component_tipo: ctx.componentTipo,
-			};
-			// component_relation_parent carries no type.
-			if (relationType !== '') locator.type = relationType;
-			locators.push(locator);
-		}
-		return ok(locators);
+		return conformScalarRelation(decoded, value, relationType, ctx);
 	}
 
 	// The LOCATOR form: the exported dato.

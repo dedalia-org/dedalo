@@ -4,9 +4,9 @@
 	"cap": 6,
 	"root": "src/core",
 	"summary": {
-		"files": 959,
-		"functions": 17369,
-		"functionsOverCap": 639,
+		"files": 963,
+		"functions": 17456,
+		"functionsOverCap": 638,
 		"filesOverCap": 250
 	},
 	"ledger": [
@@ -270,6 +270,11 @@
 			"generated": "2026-11-27",
 			"functionsOverCap": 639,
 			"filesOverCap": 250
+		},
+		{
+			"generated": "2026-11-27",
+			"functionsOverCap": 638,
+			"filesOverCap": 250
 		}
 	],
 	"files": {
@@ -280,7 +285,7 @@
 		"src/core/api/handlers/dd_component_3d_api.ts": 13,
 		"src/core/api/handlers/dd_component_info.ts": 11,
 		"src/core/api/handlers/dd_component_text_area_api.ts": 17,
-		"src/core/api/handlers/dd_core_api.ts": 61,
+		"src/core/api/handlers/dd_core_api.ts": 58,
 		"src/core/api/handlers/dd_external_api.ts": 26,
 		"src/core/api/handlers/dd_identify_api.ts": 48,
 		"src/core/api/handlers/dd_mcp_api.ts": 41,
@@ -475,8 +480,8 @@
 		"src/core/section/record/record_defaults.ts": 23,
 		"src/core/section/record/record_metadata.ts": 10,
 		"src/core/section/record/save_component.ts": 84,
-		"src/core/section/record/temporal.ts": 21,
-		"src/core/section/record/temporal_store.ts": 11,
+		"src/core/section/record/temporal.ts": 20,
+		"src/core/section/record/temporal_store.ts": 9,
 		"src/core/section/record_loader.ts": 12,
 		"src/core/section_record/save_event.ts": 7,
 		"src/core/section_record/virtual_record.ts": 7,

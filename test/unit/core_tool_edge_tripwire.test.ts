@@ -130,6 +130,11 @@ const LEDGERED_NAMES: Record<string, { names: Readonly<Record<string, number>>; 
 			reason:
 				'tool_export (T2-O11-4, 2026-11-22): an element living in the Time Machine section (dd15) is offered tool_export only — PHP common::get_tools keyed the same rule by name; a real name branch in toolFitsElement. Clears when a ToolServerModule declares that it is offered inside dd15. Availability special case: tool_diffusion is offered only when a diffusion domain resolves (`if (name === …)`). A real name branch. Clears when availability moves to the tool module’s `isAvailable`.',
 		},
+		'src/core/tools/rich_text_roles.ts': {
+			names: { tool_subtitles: 1 },
+			reason:
+				'SUBTITLES (owner ruling 2026-11-27, WC-2026-11-27-subtitles-store-sanitized): the RICH_TEXT_TOOL_ROLES row names the tool whose ddo_map role is a rich-text store the write engine sanitizes. Data in a declaration table keyed by tool name (the role is only meaningful inside that tool’s ddo_map). Clears when a ToolServerModule declares its own rich-text-store roles.',
+		},
 		'src/core/tools/transcription_asr.ts': {
 			names: { tool_transcription: 3 },
 			reason:

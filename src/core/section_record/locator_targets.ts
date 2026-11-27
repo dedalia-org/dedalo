@@ -39,7 +39,7 @@
  *   - an absent target WITHOUT Time Machine history (a forward reference, an
  *     address that never held a record — an external section's remote id
  *     included) is accepted as before: decision A of the T1-19 plan (strict
- *     referential integrity) ruled C27 2026-11-13: accept (imports need
+ *     referential integrity) ruled C27 2026-11-13: accept (a CSV load needs
  *     forward references).
  *
  * WHAT IS LOCKED — only an ADDED target, by every caller but the door's own

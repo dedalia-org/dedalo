@@ -238,13 +238,25 @@ export async function timeMachineAuthorGrant(
 ): Promise<number> {
 	const profileLevel = await getPermissions(principal, sectionTipo, componentTipo);
 	if (profileLevel >= 1) return profileLevel;
-	if (ownerTipo !== TM_WHO_COLUMN || sectionTipo !== config.usersSectionTipo) return profileLevel;
-	const scopeSection = currentTimeMachineScopeSection();
-	if (scopeSection === undefined || scopeSection === TIME_MACHINE_SECTION_TIPO) {
-		return profileLevel;
-	}
-	if (!(await isDeclaredChildOf(ownerTipo, componentTipo))) return profileLevel;
+	const scopeSection = await authorRuleScopeSection(ownerTipo, sectionTipo, componentTipo);
+	if (scopeSection === null) return profileLevel;
 	return (await canAccessTimeMachineList(principal, scopeSection)) ? 1 : profileLevel;
+}
+
+/**
+ * The caller section a Time Machine author read is scoped to when the author
+ * rule applies to this column (Who column on Users, a declared child, a TM read
+ * scoped to a section other than dd15), else null.
+ */
+async function authorRuleScopeSection(
+	ownerTipo: string,
+	sectionTipo: string,
+	componentTipo: string,
+): Promise<string | null> {
+	if (ownerTipo !== TM_WHO_COLUMN || sectionTipo !== config.usersSectionTipo) return null;
+	const scopeSection = currentTimeMachineScopeSection();
+	if (scopeSection === undefined || scopeSection === TIME_MACHINE_SECTION_TIPO) return null;
+	return (await isDeclaredChildOf(ownerTipo, componentTipo)) ? scopeSection : null;
 }
 
 /** Whether `childTipo` is one of the tipos `ownerTipo`'s ontology relations name. */

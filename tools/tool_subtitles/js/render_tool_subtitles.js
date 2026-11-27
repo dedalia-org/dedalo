@@ -648,7 +648,7 @@ const render_subtitles = async function(self) {
 				// (render_escape_tripwire). The subtitles JSON component a block is
 				// stored back in is sanitized at the SERVER save door: every string
 				// leaf, as a text_area save (write_value_gates rich-text store arm,
-				// tools/rich_text_roles.ts — owner ruling 2026-11-27,
+				// src/core/tools/rich_text_roles.ts — owner ruling 2026-11-27,
 				// WC-2026-11-27-subtitles-store-sanitized).
 					const value_container = ui.create_dom_element({
 						element_type	: 'div',
