@@ -361,6 +361,11 @@ const LEDGERED_LOCATION_CONSUMERS: Record<
 		reason:
 			'the import + the stale-job sweeper’s two refusal messages, which name where the list lives (text, not a branch).',
 	},
+	'src/diffusion/runner.ts': {
+		uses: { EXCLUSION_TOOL: 3 },
+		reason:
+			'the import + the run-time publication guard’s two "Not run" refusal msgs (DIFF-Q6: excluded element / malformed list), which name where the list lives — text parallel to the sweeper’s, not a branch on .tool.',
+	},
 };
 
 /** file (repo-relative) → alias → count, in code (comments stripped). */
