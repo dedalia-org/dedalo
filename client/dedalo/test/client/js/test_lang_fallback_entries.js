@@ -147,8 +147,8 @@ describe('LANG FALLBACK: a cleared translation shows the other-language text', (
 	});
 
 	it('component_text_area LIST shows the fallback when the server sent one', async () => {
-		// The text_area LIST wire keeps the PHP count trigger (open owner decision
-		// D1): for a cleared slice the server sends NO fallback in list → blank.
+		// The text_area LIST wire judges emptiness like edit (D1 ruled C40
+		// 2026-11-13): a cleared slice carries the fallback; with none sent → blank.
 		// The client only decides which face a position shows when one is sent.
 		const node = await view_default_list_text_area.render(
 			make_self('component_text_area', [{ id: 1, value: '<p></p>' }], FALLBACK),

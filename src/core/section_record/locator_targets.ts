@@ -38,8 +38,9 @@
  *     delete throws section.no_matrix_table), has nothing to lock;
  *   - an absent target WITHOUT Time Machine history (a forward reference, an
  *     address that never held a record — an external section's remote id
- *     included) is accepted as before: OWNER DECISION A of the T1-19 plan
- *     (strict referential integrity) is not ruled.
+ *     included) is accepted as before: decision A of the T1-19 plan (strict
+ *     referential integrity) ruled C27 2026-11-13: accept (imports need
+ *     forward references).
  *
  * WHAT IS LOCKED — only an ADDED target, by every caller but the door's own
  * pre-lock of the values it was handed. A KEPT target is never locked: the

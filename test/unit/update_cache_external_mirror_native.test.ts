@@ -38,7 +38,7 @@
  *      `target_not_host`, no slot born;
  *   E9 a record deleted while the sweep waited on its lock: `vanished`,
  *      nothing written, the record is not recreated;
- *   E10 attribution (owner decision D1 open, default (a)): the refresh write
+ *   E10 attribution (T1-38 D1 ruled C42 2026-11-13: keep): the refresh write
  *      carries no `bulk_process_id` — the mirror is a calculation (owner
  *      ruling 2026-10-30, no origin tag on a refresh).
  *

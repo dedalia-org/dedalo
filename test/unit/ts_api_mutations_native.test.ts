@@ -795,7 +795,7 @@ describe('addChild — the flags are what the ontology declares (THES-04/05)', (
 		expect(await flagHistoryOf(FLAGS_B.section, newId, FLAGS_B.parent, since)).toBe(1);
 	});
 
-	test('undeclared is_descriptor: the child renders as a descriptor, its parent counts it as neither (stated consequence, owner question open)', async () => {
+	test('undeclared is_descriptor: the child renders as a descriptor, its parent counts it as neither (stated consequence, ruled B6-M1 2026-11-27: keep)', async () => {
 		const parentId = await createSectionRecord(FLAGS_C.section, SUPERUSER.userId);
 		const response = await addChild(
 			{ source: { section_tipo: FLAGS_C.section, section_id: parentId } } as never,

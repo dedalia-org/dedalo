@@ -46,7 +46,7 @@
  *   branches; a refused law / non-host record is reported, never counted. Its
  *   write carries no bulk id (named undo-log exemption beside files_info: a
  *   mirror is a calculation — owner ruling 2026-10-30, no origin tag on a
- *   refresh; owner decision D1 open).
+ *   refresh; T1-38 D1 ruled C42 2026-11-13: keep, no bulk id).
  * - Every other model regenerates via re-save (set_data of the current value),
  *   re-running the save path's derivation.
  */

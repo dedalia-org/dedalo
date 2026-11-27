@@ -22,7 +22,8 @@
  *    lock, BEFORE the rescan (PHP's Save re-scan reads the repaired cue). It
  *    fills only what is ABSENT, so a curator's upload committed meanwhile wins.
  *
- * NOT ported (owner decisions, T1-P04 OD-1/OD-2): PHP steps 2-3 (normalized
+ * NOT ported (T1-P04 OD-1/OD-2 ruled C52 2026-11-13: never fabricate
+ * provenance): PHP steps 2-3 (normalized
  * names guessed from the files on disk) and the `*_upload_date` keys (PHP used
  * the file's ctime). Wire: WC-2026-11-12-media-provenance-repair-one-kernel.
  */

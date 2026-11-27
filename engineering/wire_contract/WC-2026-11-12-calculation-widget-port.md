@@ -96,3 +96,13 @@ nine formulas run, and each declared output id emits one
   change it.
 - request_config `fixed_filter` keeps refusing an `fn` ddo with the same
   message; its walk no longer writes `last` onto the cached ontology ddo_map.
+
+## Addendum 2026-11-27 — §7 OD-1/OD-2 ruled (A1/A2, 2026-11-13): stale "refuse until ruled" text
+
+Item 7 above is history. A1/A2 were ruled on 2026-11-13 and implemented (53218e403c;
+`WC-2026-11-13-calculation-tld-packages` amends §7):
+
+- **OD-1**: `final_total`'s major-grant branch names `mdcat2605` inside the
+  `src/tld/mdcat` package (TLD-owned code, not ontology); every read of
+  `options.major_section_tipos` is deleted (the option exists nowhere).
+- **OD-2**: zero days (absent / null / `[]` / sum 0) = NO output.

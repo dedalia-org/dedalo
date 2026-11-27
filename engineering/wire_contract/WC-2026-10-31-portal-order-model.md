@@ -209,3 +209,11 @@ pre-O2 client and are superseded by this addendum. The SERVER contract (items 1�
   portal offers no save and no drag; mosaic alt table adds no second indicator. Server twin:
   `test/unit/portal_order_native.test.ts`.
 - **Gate reconciliation:** unchanged — no frozen fixture is read under a `view_order`.
+
+## Addendum 2026-11-27 — durable owed-state store ruled post-7.0: stale "OPEN" text
+
+Item 9's "OPEN (owner decision): no DURABLE owed-state survives a process death
+mid-sweep" is ruled 2026-11-27: deferred past 7.0. When it lands, the store is to be
+PROPOSED as a section-based store on the master ontology (the standard schema) — no
+bespoke engine table. Until then the operator dry run still lists what a cut sweep left.
+No behaviour change.

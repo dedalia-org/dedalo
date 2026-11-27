@@ -1074,8 +1074,9 @@ const SECURITY_SINGLETON_MODELS: ReadonlySet<string> = new Set([
  * (it sits under a box-elements / semantic-node / area node), answering null
  * would silently open the records (see SECURITY_SINGLETON_MODELS) — refused
  * instead, naming the node, until the ontology is corrected. v6 answered null
- * here; honouring the parked node instead is an open owner choice (T2-SL-3a
- * fixer, MEDIUM 1). Nothing is cached: the refusal repeats until the fix.
+ * here; honouring the parked node instead was the alternative (T2-SL-3a fixer,
+ * MEDIUM 1) — ruled SL-3a M1 2026-11-27: keep refusing (fail closed). Nothing
+ * is cached: the refusal repeats until the fix.
  */
 async function refuseParkedSecuritySingleton(
 	model: string,

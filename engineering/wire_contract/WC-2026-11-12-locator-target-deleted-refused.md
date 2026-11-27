@@ -139,3 +139,10 @@ Gate: `delete_inverse_lost_update_native` B1 (duplicate, legacy locator → refu
 B2 (duplicate vs a concurrent delete: waits on the deleter's pid, then refused, no row, the
 delete never the 40P01 victim), B3 (create-with-values: born linked before, refused after the
 default's target is deleted, no row). No frozen fixture is affected; no re-harvest.
+
+## Addendum 2026-11-27 — T1-19 decision A ruled (C27, 2026-11-13): stale "open" text
+
+The *NOT judged* paragraph's "owner decision A … is open" is history. Ruled C27 on
+2026-11-13: ACCEPT an absent address with no history (imports need forward references) —
+the shipped behaviour. No behaviour change; gate G4's name and
+`locator_targets.ts` now state the ruling.

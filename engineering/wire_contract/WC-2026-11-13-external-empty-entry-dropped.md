@@ -62,3 +62,10 @@ false statement"), generalised from the format-refused case to every empty.
 No frozen oracle-harvest fixture holds a data item for a `component_external`
 tipo (re-checked 2026-11-13 over every fixture naming the model). No fixture
 change. **Re-harvest: NO — impossible by definition.**
+
+## Addendum 2026-11-27 — T1-P06 §7 ruled (C55 B, 2026-11-13): stale "open" text
+
+*Not changed* above is history. C55 was ruled B on 2026-11-13 and implemented in
+a1e1ba67a8: search cells show author NAMES joined `' - '` (`searchFormats`
+`zenon_author_names`); the record path keeps `zenon_authors`. See the item-4 addendum
+of `WC-2026-08-06-external-search-request`. TODO-039 closed.

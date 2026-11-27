@@ -689,7 +689,7 @@ describe('T1-19 locator target vs a concurrent delete (D01)', () => {
 		expect(references(bag, live)).toBe(true);
 	}, 30_000);
 
-	test('G4 never-existed addresses and non-address ids are NOT judged (owner decision A open)', async () => {
+	test('G4 never-existed addresses and non-address ids are NOT judged (T1-19 decision A ruled C27 2026-11-13: accept)', async () => {
 		const owner = await newRecord();
 		const forward = await insertLink(owner, 2_000_000_001);
 		expect(forward.ok).toBe(true);

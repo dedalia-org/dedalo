@@ -56,3 +56,9 @@
   `tool_lossless_writeback_tripwire`: cell `refreshExternalForRow × runExternalRefresh`
   (`derived-state`, `BYPASS.dataframeRemoval`). TS-only tool response: no oracle fixture
   replays it; no re-harvest.
+
+## Addendum 2026-11-27 — T1-38 D1 ruled (C42, 2026-11-13): stale "not taken here" text
+
+The *Undo log* attribution sentence above is history. Ruled C42 on 2026-11-13: KEEP —
+the refresh write carries no `bulk_process_id`. No behaviour change; the gate's E10
+comment and the tool's header now state the ruling.

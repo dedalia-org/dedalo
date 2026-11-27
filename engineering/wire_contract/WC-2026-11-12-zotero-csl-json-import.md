@@ -476,3 +476,10 @@ they are two references.
   its own record."). Gate: `tool_import_zotero_native` "U08 review: a legacy record BOUND by a
   concurrent run …" (real row-lock race, `waitUntilBlockedBy`); mutation (guard not attached) →
   red (updated 1, record re-keyed).
+
+## Addendum 2026-11-27 — the call-number component question is superseded: stale "open" text
+
+The "owner question open — a `component_input_text` 'Call number' on Publications …"
+parenthesis in the 2026-11-12 D1 correction is history: superseded by the 2026-11-17
+ruling (the call-number IS the record's ADDRESS; addendum 2026-11-18 above). No
+call-number component is needed. No behaviour change.

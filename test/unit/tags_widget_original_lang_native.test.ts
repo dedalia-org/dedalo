@@ -213,7 +213,7 @@ describe('tags widget reads the record text slice, not item[0] of every lang', (
 		expect((await compute(INFO, noOriginalId, 'lg-eng')).totalTc).toBe(1);
 	});
 
-	test('D: no original lang, empty request slice → zeros, no raw items (v6 lang_fallback=false; OPEN owner decision T1-44 §7)', async () => {
+	test('D: no original lang, empty request slice → zeros, no raw items (v6 lang_fallback=false; ruled C50 2026-11-13: keep zeros)', async () => {
 		const { totalTc, totalChars, raw } = await compute(INFO, spaOnlyId, 'lg-eng');
 		expect(totalTc).toBe(0);
 		expect(totalChars).toBe(0);

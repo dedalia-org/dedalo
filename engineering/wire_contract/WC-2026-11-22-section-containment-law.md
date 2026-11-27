@@ -65,3 +65,10 @@
   are listed apart, `OUTSIDE_SECTION_TIPOS` in `src/core/test_data/manifest.ts`, and the gate
   proves the list is exactly the box-parked data-bearing set; the stored `test97` is admitted
   there).
+
+## Addendum 2026-11-27 — SL-3a M1 ruled: stale "open owner choice" text
+
+A security singleton parked under a box / semantic / area node stays REFUSED
+(`ontology.invalid_node`, fail closed) — ruled 2026-11-27 (SL-3a M1: keep). Honouring the
+parked node is not adopted. No behaviour change; `resolver.ts`
+`refuseParkedSecuritySingleton` states the ruling.

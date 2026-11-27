@@ -82,3 +82,16 @@ on a typed node); no re-harvest.
 - **D4 read-side failure mode of a malformed number node** (tree order read) — refuse the group
   (current, PHP per-value parity) vs serve the value unformatted with a logged warning vs
   coerce a numeric-string precision.
+
+## Addendum 2026-11-27 — D1–D4 ruled: stale "open" text
+
+The Decision line's "still open" and the *Open* section above are history. No
+behaviour change.
+
+- **D1** ruled C46 (2026-11-13): KEEP stored-canonical — no read-side cast.
+- **D2** ruled C47 (2026-11-13): KEEP stored as given for an untyped node.
+- **D3** ruled B5 (a) (operator `tool_update_cache` regenerate), then DROPPED the same
+  day under the B4 principle (TS-beta-era data needs no repair): no migration, no repair
+  step. The regenerate stays an available operator door.
+- **D4** ruled 2026-11-27 (T1-40 D4): KEEP refusing the section group on a malformed
+  number node.

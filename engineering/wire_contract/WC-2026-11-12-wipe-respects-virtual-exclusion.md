@@ -72,3 +72,13 @@ holding only excluded data, the second `exclude_elements` ignored, the real
 section wiped whole, and the wipe-scope ⊆ census / = edit-scope alignment.
 Related: WC-2026-11-10-wipe-filter-user-default (the same wipe's filter reset),
 WC-2026-11-12-posterframe-identifying-image-scope (the same edit scope).
+
+## Addendum 2026-11-27 — T1-23 D1/D2 ruled (2026-11-13): stale "open" text
+
+The Decision line's and *Consequences*' "open owner decision" are history. No behaviour
+change.
+
+- **D1** ruled C30: KEEP shipped — `exclude_elements` narrows the wipe only; the shared
+  section census is not narrowed.
+- **D2** ruled B2 (a reconcile check), then DROPPED on 2026-11-13 under the B4 principle
+  (TS-beta-era data needs no repair): no reconcile repair is offered.

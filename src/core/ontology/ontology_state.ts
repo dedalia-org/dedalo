@@ -1258,7 +1258,7 @@ export async function retractOntology(tld: string): Promise<string[]> {
  * `<tld>0` root of an active tld, so an active tld whose nodes had gone missing stayed broken.
  *
  * ACTIVE means what getActiveTlds (PHP check_active_tld) says: dd_ontology still holds rows of
- * the tld — NOT the registry's hierarchy4 flag (owner question Q1 of the ONT plan, open). So:
+ * the tld — NOT the registry's hierarchy4 flag (ONT-Q1 ruled 2026-11-27: keep rows, PHP). So:
  *   - an ACTIVE tld whose projection DRIFTED (inspectOntology: a missing / stale / orphaned /
  *     foreign node, or no main node) is RE-DERIVED in full (rebuildOntology, `mainNode:
  *     'existing'` — the registry is the input here, never written);

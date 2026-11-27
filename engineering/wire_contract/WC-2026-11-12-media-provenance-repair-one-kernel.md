@@ -65,3 +65,12 @@ Both doors (PHP v6 `component_media_common::regenerate_component` :2668-2705):
 5. `sync_files` scans before the lock; a raw-original cue changed by a
    concurrent upload between the scan and the lock is seen on the next run
    (the update_cache shape rescans under the lock).
+
+## Addendum 2026-11-27 — OD-1/OD-2/OD-3 ruled: stale "open" text
+
+Item 4 of *Divergences* above is history. No behaviour change.
+
+- **OD-1/OD-2** ruled C52 (2026-11-13): NOT ported — never fabricate provenance (no
+  names guessed from disk, no upload dates from ctime).
+- **OD-3** ruled B6 (c), then DROPPED on 2026-11-13 under the B4 principle (names written
+  wrongly by TS-era `update_cache` are TS-beta data and need no repair).

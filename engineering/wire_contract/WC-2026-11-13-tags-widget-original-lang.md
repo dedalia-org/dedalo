@@ -53,3 +53,9 @@ The frozen store's tags-widget values
 slice read at `lg-spa` — identical under both shapes. No fixture changes, no
 re-harvest. `info_widget_native` tags golden (single slice = request lang)
 unchanged.
+
+## Addendum 2026-11-27 — T1-44 §7 ruled (C50, 2026-11-13): stale "open" text
+
+The *Open owner decision* section above is history. Ruled C50 on 2026-11-13: KEEP
+the v6 zeros (`lang_fallback=false`) — no fallback chain. No behaviour change. Gate
+case D's name now states the ruling.

@@ -61,3 +61,9 @@ a scoped non-admin, the in-family missing grant still refusing);
 holds no `test52`, to a scratch virtual of `test3` — the skip would otherwise void its read);
 `client/dedalo/test/client/js/test_fields_target_chooser.js` (choices in both modes, the chooser
 renders/switches/remembers, no chooser for a single target, drag paths name the chosen section).
+
+## Addendum 2026-11-27 — ELEM-GRP ruled: stale "open owner decision" text
+
+A partially granted family in an export (es1 granted, fr1 not) keeps REFUSING the export
+(fail closed) — ruled 2026-11-27 (ELEM-GRP: keep). Narrowing is not adopted. No behaviour
+change.
