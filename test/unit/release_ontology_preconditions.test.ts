@@ -47,14 +47,11 @@ const CHECKED_FLOOR = 12;
 /**
  * Flag components the release names WITHOUT a dato_default — each awaiting an
  * owner decision on the master ontology (never fixed here: ontology nodes
- * belong to the master). Shrink-only.
+ * belong to the master). Shrink-only. EMPTY since 2026-11-27: the last entry
+ * (dd1445, is_descriptor of dd1100's section_map) was declared on the master
+ * ontology by the owner and arrived with the 2026-11-27 re-vendor.
  */
-const UNDECLARED_PENDING_OWNER: Readonly<Record<string, string>> = {
-	dd1445:
-		"is_descriptor of dd1100's section_map (the 'web dedalo' thesaurus) — not among the five " +
-		'carriers M4 ruled on (2026-11-25 release); a tree-created term there is born with no ' +
-		'is_descriptor until the master ontology declares one',
-};
+const UNDECLARED_PENDING_OWNER: Readonly<Record<string, string>> = {};
 
 interface FlagUse {
 	sectionMap: string;
