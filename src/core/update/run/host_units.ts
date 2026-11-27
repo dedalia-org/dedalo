@@ -185,34 +185,46 @@ function legacyRefreshCommand(source: string, instance: string): string {
 	return `sudo ${process.execPath} run ${join(source, 'scripts/ops/host_units_refresh.ts')} --instance ${instance}`;
 }
 
-/** Judge the host's templates (see the header). Never throws on a host fact: every outcome is a state. */
-export async function readHostUnitsState(reads: HostUnitsReads = {}): Promise<HostUnitsState> {
-	const { manifestPath, readText, source } = resolvedReads(reads);
-	if (manifestPath === null) {
-		// No manifest: a pre-C32 production instance (templates on the host) or not
-		// a systemd instance at all (none) — told apart by the host, not assumed.
-		if ((await presentTemplates(source, readText)).length === 0) return { kind: 'not_systemd' };
-		const templates = await differingTemplates(source, readText);
-		// the unit, not the install record: /var/lib/dedalo-install/<i>/ is root's 0700, unreadable here
-		const unit = await runningUnit(readText);
-		if (unit === null)
-			return {
-				kind: 'legacy',
-				refresh: legacyRefreshCommand(source, '<i>'),
-				named: false,
-				templates,
-			};
-		const instance = /^dedalo-ts@(.+)\.service$/.exec(unit)?.[1];
-		if (instance === undefined || !INSTANCE_PATTERN.test(instance)) {
-			return { kind: 'hand_managed', unit, templates };
-		}
+/** The instance name of a `dedalo-ts@<i>.service` unit this installer makes, else null. */
+function installerInstance(unit: string): string | null {
+	const instance = /^dedalo-ts@(.+)\.service$/.exec(unit)?.[1];
+	return instance !== undefined && INSTANCE_PATTERN.test(instance) ? instance : null;
+}
+
+/**
+ * No manifest: a pre-C32 production instance (templates on the host) or not a
+ * systemd instance at all (none) — told apart by the host, not assumed.
+ */
+async function unmanifestedState(
+	source: string,
+	readText: (path: string) => Promise<string | null>,
+): Promise<HostUnitsState> {
+	if ((await presentTemplates(source, readText)).length === 0) return { kind: 'not_systemd' };
+	const templates = await differingTemplates(source, readText);
+	// the unit, not the install record: /var/lib/dedalo-install/<i>/ is root's 0700, unreadable here
+	const unit = await runningUnit(readText);
+	if (unit === null) {
 		return {
 			kind: 'legacy',
-			refresh: legacyRefreshCommand(source, instance),
-			named: true,
+			refresh: legacyRefreshCommand(source, '<i>'),
+			named: false,
 			templates,
 		};
 	}
+	const instance = installerInstance(unit);
+	if (instance === null) return { kind: 'hand_managed', unit, templates };
+	return {
+		kind: 'legacy',
+		refresh: legacyRefreshCommand(source, instance),
+		named: true,
+		templates,
+	};
+}
+
+/** Judge the host's templates (see the header). Never throws on a host fact: every outcome is a state. */
+export async function readHostUnitsState(reads: HostUnitsReads = {}): Promise<HostUnitsState> {
+	const { manifestPath, readText, source } = resolvedReads(reads);
+	if (manifestPath === null) return unmanifestedState(source, readText);
 	const refresh = await readRefreshCommand(manifestPath, readText);
 	if (typeof refresh !== 'string') return refresh;
 	const templates = await differingTemplates(source, readText);

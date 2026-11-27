@@ -143,23 +143,32 @@ function legacyHostUnitsDetail(state: Extract<HostUnitsState, { kind: 'legacy' }
 const SIBLING_LAW_CLAUSE =
 	". On a host with several instances the command upgrades a shared template only once every instance runs this release's drop-ins: until then it keeps the earlier template and names each instance to bring to this release first (update it, then its own re-render) — this offer stands until the last one is re-rendered";
 
+/** The host-units states whose detail is a fixed sentence. */
+const FIXED_HOST_UNITS_DETAIL: Record<'not_systemd' | 'current', string> = {
+	not_systemd: 'not a production systemd instance: no unit templates to compare',
+	current: "the host's systemd unit templates are this release's render",
+};
+
+/** A hand-managed unit's guidance: never a command (the run cannot touch it). */
+function handManagedDetail(state: Extract<HostUnitsState, { kind: 'hand_managed' }>): string {
+	return state.templates.length === 0
+		? `this instance runs as ${state.unit}, no unit this installer makes: its systemd units are hand-managed, already on this release's templates (ProtectSystem=strict) — the update ran as the service user and never writes /etc/systemd; its own drop-in must open ReadWritePaths= for the instance's writable roots, or it runs read-only`
+		: `this instance runs as ${state.unit}, no unit this installer makes: its systemd units are hand-managed (templates not this release's render: ${state.templates.join(', ')}) — the update ran as the service user and never writes /etc/systemd; before adopting this release's dedalo-ts@.service (ProtectSystem=strict), open ReadWritePaths= for the instance's writable roots in its own drop-in, or it runs read-only`;
+}
+
 /** One sentence per host-units state (the verdict's `detail`). */
 function hostUnitsDetail(state: HostUnitsState): string {
 	switch (state.kind) {
-		case 'not_systemd':
-			return 'not a production systemd instance: no unit templates to compare';
 		case 'manifest_unreadable':
 			return `the writable-roots manifest ${state.path} ${state.reason}: the templates could not be judged (the next boot refuses on it — re-render the units as root: scripts/ops/host_units_refresh.ts --instance <i>)`;
 		case 'legacy':
 			return legacyHostUnitsDetail(state);
 		case 'hand_managed':
-			return state.templates.length === 0
-				? `this instance runs as ${state.unit}, no unit this installer makes: its systemd units are hand-managed, already on this release's templates (ProtectSystem=strict) — the update ran as the service user and never writes /etc/systemd; its own drop-in must open ReadWritePaths= for the instance's writable roots, or it runs read-only`
-				: `this instance runs as ${state.unit}, no unit this installer makes: its systemd units are hand-managed (templates not this release's render: ${state.templates.join(', ')}) — the update ran as the service user and never writes /etc/systemd; before adopting this release's dedalo-ts@.service (ProtectSystem=strict), open ReadWritePaths= for the instance's writable roots in its own drop-in, or it runs read-only`;
-		case 'current':
-			return "the host's systemd unit templates are this release's render";
+			return handManagedDetail(state);
 		case 'differs':
 			return `the host's systemd unit templates are not this release's render (${state.templates.join(', ')}): the update ran as the service user and never writes /etc/systemd — re-render them as root, then restart the instance: ${state.refresh}${SIBLING_LAW_CLAUSE}`;
+		default:
+			return FIXED_HOST_UNITS_DETAIL[state.kind];
 	}
 }
 
@@ -172,17 +181,26 @@ function hostUnitsDetail(state: HostUnitsState): string {
  * no command — ok like `legacy`, since the run cannot and does not touch them.
  * Not a systemd instance: nothing to judge, said so.
  */
+/** The host-units states that carry a notice (an offer or guidance for the operator). */
+const NOTICE_HOST_UNITS_KINDS: ReadonlySet<HostUnitsState['kind']> = new Set([
+	'legacy',
+	'differs',
+	'hand_managed',
+]);
+
+/** The root re-render command to offer, if any: a command with the <i> placeholder is no command to run — said, never offered. */
+function offeredRefresh(state: HostUnitsState): { offer: string } | Record<string, never> {
+	if (state.kind === 'differs') return { offer: state.refresh };
+	return state.kind === 'legacy' && state.named ? { offer: state.refresh } : {};
+}
+
 const hostUnits: Predicate['check'] = async (_journal, reads) => {
 	const state = await reads.hostUnits();
-	// a command with the <i> placeholder is no command to run: said, never offered
-	const offered = (state.kind === 'legacy' && state.named) || state.kind === 'differs';
-	const notice =
-		state.kind === 'legacy' || state.kind === 'differs' || state.kind === 'hand_managed';
 	return {
 		ok: true,
 		detail: hostUnitsDetail(state),
-		...(offered ? { offer: state.refresh } : {}),
-		...(notice ? { notice: true as const } : {}),
+		...offeredRefresh(state),
+		...(NOTICE_HOST_UNITS_KINDS.has(state.kind) ? { notice: true as const } : {}),
 	};
 };
 

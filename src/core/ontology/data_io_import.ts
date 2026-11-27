@@ -234,18 +234,22 @@ export function buildOntologyUpdateInfo(
 			}
 			continue;
 		}
-		const match = name.match(/^([a-z_]{2,})\.copy\.gz$/);
-		if (match === null) continue;
-		const tld = match[1] as string;
-		if (isTestFixtureTld(tld)) continue;
-		manifest.files.push({
-			tld,
-			section_tipo: tld === 'matrix' ? 'matrix' : `${tld}0`,
-			url: `${publicBaseUrl}/${name}`,
-		});
+		const item = manifestFileItem(name, publicBaseUrl);
+		if (item !== null) manifest.files.push(item);
 	}
 	// The manifest IS the payload: it becomes the envelope's `data` at the door.
 	return { data: manifest, msg: 'OK. request done', errors: [] };
+}
+
+/** The manifest item of one IO-dir file: null for a non-package and for the suite's `test` fixture. */
+function manifestFileItem(name: string, publicBaseUrl: string): ManifestFileItem | null {
+	const tld = name.match(/^([a-z_]{2,})\.copy\.gz$/)?.[1];
+	if (tld === undefined || isTestFixtureTld(tld)) return null;
+	return {
+		tld,
+		section_tipo: tld === 'matrix' ? 'matrix' : `${tld}0`,
+		url: `${publicBaseUrl}/${name}`,
+	};
 }
 
 /**
@@ -257,19 +261,23 @@ export function isServableOntologyIoFile(name: string): boolean {
 	return isOntologyIoFileName(name) && !isTestFixtureFile(name);
 }
 
+const isPlainObject = (value: unknown): value is Record<string, unknown> =>
+	value !== null && typeof value === 'object' && !Array.isArray(value);
+
+/** Is this `active_ontologies` entry the suite's `test` fixture? */
+const isFixtureEntry = (entry: unknown): boolean =>
+	isPlainObject(entry) && isTestFixtureTld(String(entry.tld ?? ''));
+
 /** ontology.json minus the suite fixture's `active_ontologies` entry and digest. */
 function withoutTestFixture(info: unknown): unknown {
-	if (info === null || typeof info !== 'object' || Array.isArray(info)) return info;
-	const out = { ...(info as Record<string, unknown>) };
+	if (!isPlainObject(info)) return info;
+	const out = { ...info };
 	if (Array.isArray(out.active_ontologies)) {
-		out.active_ontologies = out.active_ontologies.filter(
-			(entry) => !isTestFixtureTld(String((entry as { tld?: unknown } | null)?.tld ?? '')),
-		);
+		out.active_ontologies = out.active_ontologies.filter((entry) => !isFixtureEntry(entry));
 	}
-	const digests = out.files_sha256;
-	if (digests !== null && typeof digests === 'object' && !Array.isArray(digests)) {
+	if (isPlainObject(out.files_sha256)) {
 		out.files_sha256 = Object.fromEntries(
-			Object.entries(digests).filter(([name]) => !isTestFixtureFile(name)),
+			Object.entries(out.files_sha256).filter(([name]) => !isTestFixtureFile(name)),
 		);
 	}
 	return out;
