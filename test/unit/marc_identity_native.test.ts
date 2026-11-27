@@ -506,15 +506,19 @@ describe('the mapped-import doors (census, derived from the tool tree)', () => {
 				{ kindOf },
 			),
 		);
-		// THE KEY: every shape is a code, written into the code component only.
-		expect(mapped.map((record) => record.code)).toEqual(idish);
+		// THE KEY: every shape is a code (its library-scoped URI, T1-7 library),
+		// written into the code component only.
+		expect(mapped.map((record) => record.key)).toEqual(idish);
+		expect(mapped.map((record) => record.code)).toEqual(
+			idish.map((value) => `http://zotero.org/users/1/items/${value}`),
+		);
 		for (const record of mapped) {
 			expect('sectionId' in record).toBe(false);
 			expect(record.fields.map((field) => field.values)).toEqual([
 				[JSON.stringify([{ value: record.code }])],
 			]);
 			// THE CALL-NUMBER: carried verbatim (trimmed), and '<digits>x' is no number.
-			expect(record.address).toBe(`${record.code}x`);
+			expect(record.address).toBe(`${record.key}x`);
 			expect(recordNumberOf(record.address as string)).toBeNull();
 		}
 		// Only the canonical spelling of a positive int4 is a record number.

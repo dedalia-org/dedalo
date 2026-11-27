@@ -57,6 +57,20 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-11-27-tm-history-author-visible`.
 
+- **"Zotero import: the same item key from two Zotero libraries now gives two records."**
+
+    A Zotero reference is now identified by its key **and** its library. Before, an item of a group
+    library whose key happened to equal one of your personal library's keys **updated** that
+    reference's record; now it creates its own. The code field stores the item's full Zotero URI
+    (`http://zotero.org/users/…/items/<key>` or `…/groups/…`) instead of the bare key.
+
+    Records imported earlier hold only the bare key. Each is matched by the key from whichever
+    library is imported first, and from then on holds that library's URI. If one import carries the
+    same key from two libraries and both would reach such a record, nothing is imported and the
+    report names the record: import the libraries in separate runs.
+
+    Wire contract: `WC-2026-11-12-zotero-csl-json-import`.
+
 #### Fixed
 
 - **A number search with only one end of the range (5... or ...5) now finds the values on that side.**

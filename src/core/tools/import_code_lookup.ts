@@ -596,6 +596,13 @@ export interface CodedRecord {
 	 * name two different records name neither.
 	 */
 	altCodes?: readonly string[];
+	/**
+	 * LEGACY spellings (Zotero: the bare key a record stored without its library,
+	 * T1-7 library ruling 2026-11-27), asked ONLY when `code` + `altCodes` found
+	 * no holder — so a holder of the scoped identity always wins over a legacy
+	 * one, never "two records". MARC21 never sets it.
+	 */
+	fallbackCodes?: readonly string[];
 	fields: MappedField[];
 	links?: LinkField[];
 }
@@ -754,5 +761,8 @@ async function addressForRecord(
 		);
 	}
 	seen.add(record.code);
-	return holderOfCodes([record.code, ...(record.altCodes ?? [])], target, search);
+	const scoped = await holderOfCodes([record.code, ...(record.altCodes ?? [])], target, search);
+	const fallback = record.fallbackCodes ?? [];
+	if (scoped !== null || fallback.length === 0) return scoped;
+	return holderOfCodes(fallback, target, search);
 }

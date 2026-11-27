@@ -35,13 +35,8 @@
   component_date items; `type` → `typology` locators; `ISBN`/`ISSN` → number +
   `standard_type` locators (both accumulate); `DOI` → `https://www.doi.org/…`;
   a link entry (`container-title` → Series `rsc212`/`rsc214`) → find-or-create.
-- **Identity:** the Zotero key (last `id` segment) is matched EXACTLY in the
-  code component, principal-scoped, with the full URI as the other spelling.
-  The importer STORES the bare key (PHP), so the key leg is library-blind: a
-  same-key item of another library (`users/1/items/K` vs `groups/9/items/K`)
-  updates the record. Only a code still stored as a full URI is
-  library-scoped (exact-URI leg). Library-scoped identity is an open owner
-  decision (T1-7 review, 2026-11-12); the gate pins today's behaviour.
+- **Identity:** SUPERSEDED by the addendum 2026-11-27 (T1-7 library RULED): the identity is
+  library-scoped; the code component stores the canonical item URI.
 - **Execute:** one dd800 run (`bulkLabel 'Zotero import'`); Series records it
   creates carry the run's birth marker, so reverting the run removes them.
 - **Attachments:** `archive` → PDF ingest into `main.pdf`, the ingest's own
@@ -419,3 +414,53 @@ Wording only; code, status, notice shape, details and what is written are unchan
   referencia de Zotero …"; `lg-cat` "… ja pertany a una altra referència de Zotero …".
 - Gate: `tool_import_zotero_native` ruling (d) — the sentence and the three label texts (RED
   before; mutation: any one of the four reverted → red).
+
+## Addendum 2026-11-27 — T1-7 library RULED (owner): the Zotero identity is LIBRARY-SCOPED
+
+Before: the importer stored the BARE key (PHP) and matched it library-blind — `users/1/items/K`
+and `groups/9/items/K` were one record (the second import UPDATED the first's record). Now
+they are two references.
+
+- **Stored:** the code component holds the CANONICAL item URI
+  `http://zotero.org/<users|groups>/<id>/items/<key>` (`cslZoteroIdentity`,
+  `src/core/tools/csl_json.ts`; https / `www.` / blanks canonicalized; an unsynced local
+  library `users/local/<hash>` is a library like any other). An id outside that grammar is
+  stored trimmed as written (a bare id stays bare: library unknown). Rewritten on every import,
+  so a re-imported record holds the URI from then on.
+- **Matching order** (`import_code_lookup.ts` `CodedRecord.fallbackCodes`, Zotero only): the
+  identity + the as-written spelling first; the LEGACY leg — the bare key — ONLY when that
+  finds no holder. So a library-scoped holder always wins over a legacy one (no "held by
+  different records" refusal between them). MARC21 never sets `fallbackCodes`.
+- **The rule for a stored record without library info:** a code that is the BARE key (PHP-era,
+  or an earlier import of this tool, or a library-less id) carries no library. FIRST CLAIM
+  BINDS: an item of any library carrying that key (its id a URI, Zotero or not) matches it
+  once when nothing holds the item's identity; the import rewrites the code to the item's URI,
+  and the record belongs to that library from then on. A library-less item (bare id) matches a
+  stored bare key only, never a URI-coded record. A stored URI matches the same library only.
+- **Batch law:** keyed on the identity — two libraries carrying one key are TWO items (both
+  created when nothing holds them; before: the run was refused as a key twice). Two items that
+  reach ONE record (only through the legacy leg) refuse the RUN, `request.invalid_data`,
+  naming the key, both item URIs and the record by section_id; nothing written (the legacy
+  record cannot be bound to both).
+- **Call-number guard** (`keyGuard`): the item's own = identity, spelling, legacy bare key. A
+  record at the call-number holding the bare key is the same reference (updated, rebound); one
+  holding another library's URI is refused, `resource.conflict` (sentence now says "another
+  key, or the same key of another Zotero library").
+- **Wire:** `refused[].item` and per-item notice prefixes still name the BARE key
+  (`ZoteroMappedRecord.key`). No new code, label or response key.
+- **Known limits (owner-visible):** a real cross-library collision on a legacy record is
+  unknowable — the first library to re-import binds it; a later re-import of a file with
+  library-less ids no longer matches records already rebound to a URI. Zotero's unsynced
+  `users/local/<hash>` becomes `users/<id>` after sync enabling: open owner question (treat
+  `users/local/*` as library-unknown?); today a library like any other.
+- Gates (red before; mutation → red): `tool_import_zotero_native` identity describe — "an item
+  imported by THIS importer is NOT matched by the same key from another library" (flipped pin),
+  "a LEGACY bare-key record … first claim binds", "the library-scoped holder WINS …", "two
+  libraries, one key, one batch, no holder → TWO records", "… ONE legacy holder → the run is
+  refused", "call-number on a LEGACY bare-key record …", "the served twin …"; `csl_json`
+  `cslZoteroIdentity` vectors + mapper; `marc_identity_native` census (key vs code). Mutations
+  (all red): mapId stores the bare key; fallback merged into altCodes; legacy leg dropped;
+  canonicalization dropped; batch one-record check dropped; keyGuard without the legacy key;
+  `who` = code. Docs: `docs/using/tools/using_import_zotero.md`,
+  `docs/development/tools/reference/tool_import_zotero.md`. Fragment
+  `zotero-library-scoped-identity`.

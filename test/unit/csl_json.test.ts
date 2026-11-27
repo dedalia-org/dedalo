@@ -15,6 +15,7 @@ import {
 	cslDate,
 	cslDoiIri,
 	cslNames,
+	cslZoteroIdentity,
 	cslZoteroKey,
 	parseCslJson,
 } from '../../src/core/tools/csl_json.ts';
@@ -112,6 +113,55 @@ describe('keys and DOIs', () => {
 	test('the Zotero key is the id URI last segment', () => {
 		expect(cslZoteroKey('http://zotero.org/users/1/items/ABCD1234')).toBe('ABCD1234');
 		expect(cslZoteroKey('ABCD1234')).toBe('ABCD1234');
+	});
+
+	// T1-7 library (ruling 2026-11-27): the identity is library-scoped.
+	test('a Zotero URI → the CANONICAL library-scoped identity (users / groups / local)', () => {
+		expect(cslZoteroIdentity('http://zotero.org/users/1/items/K1')).toEqual({
+			key: 'K1',
+			library: 'users/1',
+			code: 'http://zotero.org/users/1/items/K1',
+			spellings: [],
+			legacyKey: 'K1',
+		});
+		expect(cslZoteroIdentity('http://zotero.org/groups/9/items/K1').code).toBe(
+			'http://zotero.org/groups/9/items/K1',
+		);
+		expect(cslZoteroIdentity('http://zotero.org/groups/9/items/K1').library).toBe('groups/9');
+		expect(cslZoteroIdentity('http://zotero.org/users/local/aB3x/items/K1').library).toBe(
+			'users/local/aB3x',
+		);
+	});
+
+	test('https / www / surrounding blanks are canonicalized; the as-written id is a spelling', () => {
+		expect(cslZoteroIdentity(' https://www.zotero.org/users/1/items/K1 ')).toEqual({
+			key: 'K1',
+			library: 'users/1',
+			code: 'http://zotero.org/users/1/items/K1',
+			spellings: ['https://www.zotero.org/users/1/items/K1'],
+			legacyKey: 'K1',
+		});
+		expect(cslZoteroIdentity('http://zotero.org/users/1/items/K1 ').spellings).toEqual([]);
+	});
+
+	test('an id with "/" outside the Zotero grammar is its own code, library unknown; the bare id is the legacy key', () => {
+		expect(cslZoteroIdentity('https://example.org/refs/K1')).toEqual({
+			key: 'K1',
+			library: null,
+			code: 'https://example.org/refs/K1',
+			spellings: [],
+			legacyKey: 'K1',
+		});
+	});
+
+	test('a bare id is its own code, with no library and no legacy leg', () => {
+		expect(cslZoteroIdentity(' K1 ')).toEqual({
+			key: 'K1',
+			library: null,
+			code: 'K1',
+			spellings: [],
+			legacyKey: null,
+		});
 	});
 
 	test('a DOI gets the resolver prefix once', () => {
@@ -232,11 +282,18 @@ describe('mapCslItem', () => {
 	const cfg = readZoteroConfig(RAW_CONFIG);
 	const map = (item: Record<string, unknown>) => mapCslItem(item, cfg, { kindOf: KINDS });
 
-	test('id → key (code) + the URI as the alternative spelling', () => {
-		const record = map({ id: 'http://zotero.org/users/1/items/K1' });
-		expect(record.code).toBe('K1');
-		expect(record.url).toBe('http://zotero.org/users/1/items/K1');
-		expect(valuesOf(record, 'test162')).toEqual([[{ value: 'K1' }]]);
+	test('id → the library-scoped identity (code, STORED), the bare key (display), the legacy key', () => {
+		const record = map({ id: 'https://zotero.org/users/1/items/K1' });
+		expect(record.code).toBe('http://zotero.org/users/1/items/K1');
+		expect(record.key).toBe('K1');
+		expect(record.spellings).toEqual(['https://zotero.org/users/1/items/K1']);
+		expect(record.legacyKey).toBe('K1');
+		expect(valuesOf(record, 'test162')).toEqual([
+			[{ value: 'http://zotero.org/users/1/items/K1' }],
+		]);
+		const bare = map({ id: 'K1' });
+		expect([bare.code, bare.key, bare.legacyKey]).toEqual(['K1', 'K1', null]);
+		expect(valuesOf(bare, 'test162')).toEqual([[{ value: 'K1' }]]);
 	});
 
 	test('dispatch by CSL kind: editor → names, original-date → a range date', () => {

@@ -227,7 +227,7 @@ export function screenAddresses(
 	const kept: AddressedItem[] = [];
 	const seen = new Set<number>();
 	for (const [index, record] of mapped.entries()) {
-		const who = record.code ?? `item #${index + 1}`;
+		const who = record.key ?? `item #${index + 1}`;
 		const screened = screenAddress(record.address, variable, seen);
 		if ('refusal' in screened) {
 			ledger.refused.push({ item: who, ...screened.refusal });
@@ -242,13 +242,18 @@ export function screenAddresses(
  * Rule 2's guard, asked by the executor inside the record's transaction when a
  * record already lives at the address: its stored key(s), read under the row
  * lock. None → adopt (TAKEN OVER when the item carries a key to leave there —
- * `found`). The item's own key (or its full URI, the other spelling a stored
- * code may hold) → the same reference. Anything else → refused; so is an item
+ * `found`). The item's own identity (its library-scoped URI, an as-written
+ * spelling, or its legacy bare key) → the same reference. Anything else — another
+ * key, or the same key of another library → refused; so is an item
  * that carries NO key against a record that holds one (nothing says it is that
  * reference — `found`, its own sentence). The stored value is never quoted.
  */
 function keyGuard(item: AddressedItem, scope: AddressScope): RecordAddress['refusalFor'] {
-	const own = new Set([item.mapped.code, item.mapped.url].filter((code) => code !== null));
+	// The item's own: its identity, its as-written spelling, and the LEGACY bare
+	// key (a record holding the key without its library is this reference too —
+	// adopted and rebound to the item's URI; T1-7 library, ruling 2026-11-27).
+	const { code, spellings, legacyKey } = item.mapped;
+	const own = new Set([code, ...spellings, legacyKey].filter((value) => value !== null));
 	return async ({ sectionId }) => {
 		// Asked afresh each time the record is written: a finding is this attempt's.
 		item.found = null;
@@ -266,7 +271,7 @@ function keyGuard(item: AddressedItem, scope: AddressScope): RecordAddress['refu
 			item.found = 'item_without_key';
 			return withoutKeySentence(scope.variable, sectionId);
 		}
-		return `${scope.variable} '${sectionId}' names record ${sectionId}, which already holds a Zotero key that is not this item's — an import never re-keys a record, so the item was not imported. Correct the ${scope.variable}, or clear that record's code first.`;
+		return `${scope.variable} '${sectionId}' names record ${sectionId}, which already holds a Zotero key that is not this item's (another key, or the same key of another Zotero library) — an import never re-keys a record, so the item was not imported. Correct the ${scope.variable}, or clear that record's code first.`;
 	};
 }
 

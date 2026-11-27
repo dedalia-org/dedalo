@@ -40,7 +40,7 @@ import {
 	cslDoiIri,
 	cslNames,
 	cslScalar,
-	cslZoteroKey,
+	cslZoteroIdentity,
 } from './csl_json.ts';
 import { type ImportCodeTarget, textAsParagraph } from './import_code_lookup.ts';
 import type { LinkField, MappedField } from './import_execute.ts';
@@ -97,10 +97,19 @@ export interface ZoteroMapContext {
 
 /** One CSL item mapped. */
 export interface ZoteroMappedRecord {
-	/** The Zotero item key (the `id` URI's last segment), or null without an `id`. */
+	/**
+	 * The item's LIBRARY-SCOPED identity (T1-7 library, ruling 2026-11-27) —
+	 * what the code component stores and is matched on: the canonical Zotero URI
+	 * (`cslZoteroIdentity`), a bare key only for a library-less id; null without
+	 * an `id`.
+	 */
 	code: string | null;
-	/** The raw `id` URI when it is not the key itself (the full-URL match leg). */
-	url: string | null;
+	/** The bare Zotero key — display only (report lines); null without an `id`. */
+	key: string | null;
+	/** Other spellings of `code` a stored code may hold (the as-written id). */
+	spellings: string[];
+	/** The legacy bare-key spelling (no library info), asked only when `code` finds none. */
+	legacyKey: string | null;
 	/**
 	 * The `field_to_section_id` variable's value AS THE FILE CARRIES IT — a text
 	 * trimmed, a number as its digits, anything else as its JSON — or null without
@@ -391,17 +400,19 @@ function addLocators(scope: ItemScope, tipo: string, locators: unknown[], raw: u
 	scope.fields.add(tipo, locators);
 }
 
-/** `id` → the code (key) into the code component, and the record's match keys. */
+/** `id` → the library-scoped identity into the code component, and the record's match keys. */
 function mapId(scope: ItemScope, entry: ZoteroMapEntry, value: unknown): void {
 	const id = cslScalar(value);
 	if (id === null || id.trim() === '') {
 		scope.fields.refuse(entry.tipo, value, 'the item id is not a text');
 		return;
 	}
-	const key = cslZoteroKey(id);
-	scope.record.code = key;
-	scope.record.url = id.trim() === key ? null : id.trim();
-	addTexts(scope, entry.tipo, [key], value);
+	const identity = cslZoteroIdentity(id);
+	scope.record.code = identity.code;
+	scope.record.key = identity.key;
+	scope.record.spellings = identity.spellings;
+	scope.record.legacyKey = identity.legacyKey;
+	addTexts(scope, entry.tipo, [identity.code], value);
 }
 
 /** `type` → the configured typology locators (v6: the locators, never their text). */
@@ -562,7 +573,9 @@ export function mapCslItem(
 ): ZoteroMappedRecord {
 	const record: ZoteroMappedRecord = {
 		code: null,
-		url: null,
+		key: null,
+		spellings: [],
+		legacyKey: null,
 		address: null,
 		fields: [],
 		links: [],

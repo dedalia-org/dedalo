@@ -275,14 +275,46 @@ async function readExport(
 	batch.names.push(name);
 }
 
-/** One mapped item as the key lookup reads it: its key, its full URI as the other spelling. */
+/**
+ * One mapped item as the key lookup reads it (T1-7 library, ruling 2026-11-27):
+ * its LIBRARY-SCOPED identity, the as-written id as the other spelling, and the
+ * legacy bare key — asked only when no record holds the identity.
+ */
 function codedRecord({ mapped }: AddressedItem): CodedRecord {
 	return {
 		code: mapped.code,
-		altCodes: mapped.url === null ? [] : [mapped.url],
+		altCodes: mapped.spellings,
+		fallbackCodes: mapped.legacyKey === null ? [] : [mapped.legacyKey],
 		fields: mapped.fields,
 		links: mapped.links,
 	};
+}
+
+/**
+ * Two items of the batch that reach ONE record refuse the RUN (nothing written):
+ * distinct identities can only meet on a record through the legacy leg — a
+ * bare key stored without its library, claimed by the same key of two libraries
+ * — and that record cannot be bound to both (first claim binds).
+ */
+function refuseSharedRecord(items: readonly AddressedItem[], byKey: readonly MappedRecord[]): void {
+	const reached = new Map<number, AddressedItem[]>();
+	for (const [index, record] of byKey.entries()) {
+		if (record.sectionId === null) continue;
+		const sharing = reached.get(record.sectionId) ?? [];
+		sharing.push(items[index] as AddressedItem);
+		reached.set(record.sectionId, sharing);
+	}
+	for (const [sectionId, sharing] of reached) {
+		if (sharing.length < 2) continue;
+		const keys = [...new Set(sharing.map(({ mapped }) => mapped.key ?? ''))];
+		const identities = sharing.map(({ mapped }) => mapped.code ?? '');
+		const sentence =
+			`The Zotero item key '${keys.join("', '")}' of ${sharing.length} items of this import ` +
+			`(${identities.join(', ')}) names ONE record, record ${sectionId}, which holds the key ` +
+			`without its library — it cannot belong to both libraries. Nothing was imported — import ` +
+			`the libraries in separate runs (the first binds the record), or split the record first.`;
+		throw new DedaloError('request.invalid_data', { message: sentence, publicMessage: sentence });
+	}
 }
 
 /**
@@ -314,6 +346,7 @@ async function resolveItems(
 		'ruling 2026-11-18: a Zotero key identifies ONE record of the section — a holder outside the importer’s projects must be seen, or the import writes the key onto a second record; only its section_id is answered, and the record door is asked before any write',
 		'Zotero item key',
 	);
+	refuseSharedRecord(screened, byKey);
 	const scope = { variable, idTarget: cfg.idTarget, sectionTipo };
 	return addressRecords(screened, byKey, scope, batch.refusals);
 }

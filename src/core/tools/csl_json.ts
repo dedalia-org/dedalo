@@ -260,6 +260,57 @@ export function cslZoteroKey(id: string): string {
 }
 
 /**
+ * A Zotero item URI: `http(s)://(www.)zotero.org/<users|groups>/<id>/items/<key>`
+ * (an unsynced local library: `users/local/<hash>`). Group 1 = the library,
+ * group 2 = the key.
+ */
+const ZOTERO_ITEM_URI =
+	/^https?:\/\/(?:www\.)?zotero\.org\/((?:users|groups)\/(?:local\/)?[^/\s]+)\/items\/([^/\s]+)$/i;
+
+/** A CSL item's Zotero IDENTITY (T1-7 library, owner ruling 2026-11-27). */
+export interface CslZoteroIdentity {
+	/** The bare item key — display only (report lines, `refused[].item`). */
+	key: string;
+	/** `users/<id>` / `groups/<id>` — null when the id carries no Zotero library. */
+	library: string | null;
+	/**
+	 * The identity the code component STORES and is matched on: the CANONICAL
+	 * `http://zotero.org/<library>/items/<key>` for a Zotero item URI, else the
+	 * trimmed id as written (a bare key stays bare).
+	 */
+	code: string;
+	/** The as-written trimmed id, when it is not `code` (an earlier import may hold it). */
+	spellings: string[];
+	/**
+	 * The LEGACY spelling — the bare key a PHP-era / earlier import stored without
+	 * its library — or null when the code IS the bare key. Asked only when no
+	 * record holds `code` or a spelling; a record found by it is rebound (first
+	 * claim binds).
+	 */
+	legacyKey: string | null;
+}
+
+/**
+ * The Zotero identity is LIBRARY-SCOPED: `users/1/items/K` and
+ * `groups/9/items/K` are two references. The CANONICAL URI (http, no www) is
+ * what is stored, so a re-export over https or www matches the same record.
+ */
+export function cslZoteroIdentity(id: string): CslZoteroIdentity {
+	const trimmed = id.trim();
+	const key = cslZoteroKey(trimmed);
+	const match = ZOTERO_ITEM_URI.exec(trimmed);
+	const library = match === null ? null : (match[1] as string);
+	const code = library === null ? trimmed : `http://zotero.org/${library}/items/${key}`;
+	return {
+		key,
+		library,
+		code,
+		spellings: trimmed === code ? [] : [trimmed],
+		legacyKey: code === key ? null : key,
+	};
+}
+
+/**
  * A DOI as an IRI: the resolver prefix PHP stored (`https://www.doi.org/`, kept
  * for continuity with records it imported), unless the DOI is already a URL.
  */

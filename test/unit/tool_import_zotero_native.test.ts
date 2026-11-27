@@ -268,6 +268,22 @@ async function recordsWithCode(code: string): Promise<number[]> {
 	return rows.map((row) => Number(row.section_id));
 }
 
+/**
+ * Every test3 record carrying the Zotero key `zkey` in ANY spelling: the bare
+ * key (a legacy / library-less code) or a Zotero item URI of any library ending
+ * in it. The identity cases below assert the EXACT stored code instead.
+ */
+async function recordsWithKey(zkey: string): Promise<number[]> {
+	const rows = (await sql.unsafe(
+		`SELECT DISTINCT section_id FROM ${TABLE}, jsonb_array_elements(string -> 'test162') AS item
+		 WHERE section_tipo = 'test3' AND jsonb_typeof(string -> 'test162') = 'array'
+		   AND (item ->> 'value' = $1 OR item ->> 'value' LIKE $2)
+		 ORDER BY section_id`,
+		[zkey, `http%://%zotero.org/%/items/${zkey}`],
+	)) as { section_id: number }[];
+	return rows.map((row) => Number(row.section_id));
+}
+
 /** Every test3 record whose test52 (title / Series name) holds `name`. */
 async function recordsNamed(name: string): Promise<number[]> {
 	const rows = (await sql.unsafe(
@@ -406,7 +422,7 @@ describe('tool_import_zotero: a CSL-JSON export through the server map', () => {
 		expect(report.updated).toBe(0);
 		expect(report.bulk_process_id).not.toBeNull();
 
-		const [a] = await recordsWithCode(key('A'));
+		const [a] = await recordsWithKey(key('A'));
 		expect(a).toBeDefined();
 		const id = a as number;
 		expect((await itemsOf(id, 'string', 'test52')).map((i) => i.value)).toEqual([
@@ -467,17 +483,17 @@ describe('tool_import_zotero: a CSL-JSON export through the server map', () => {
 	});
 
 	test('re-importing the same export UPDATES the same records (matched by the Zotero key)', async () => {
-		const before = [...(await recordsWithCode(key('A'))), ...(await recordsWithCode(key('B')))];
+		const before = [...(await recordsWithKey(key('A'))), ...(await recordsWithKey(key('B')))];
 		const report = await run({ files_data: stage('library.json', exportItems) });
 		expect(report.created).toBe(0);
 		expect(report.updated).toBe(2);
-		expect([...(await recordsWithCode(key('A'))), ...(await recordsWithCode(key('B')))]).toEqual(
+		expect([...(await recordsWithKey(key('A'))), ...(await recordsWithKey(key('B')))]).toEqual(
 			before,
 		);
 	});
 
 	test('a range date keeps its end; ISBN and ISSN both land (no last-wins), with both kinds', async () => {
-		const [b] = await recordsWithCode(key('B'));
+		const [b] = await recordsWithKey(key('B'));
 		const [range] = await itemsOf(b as number, 'date', 'test172');
 		expect(range?.start).toMatchObject({ year: 2010 });
 		expect(range?.end).toMatchObject({ year: 2012 });
@@ -494,7 +510,7 @@ describe('tool_import_zotero: a CSL-JSON export through the server map', () => {
 	});
 
 	test('a text date on a re-import is REFUSED and the stored date is left byte-identical', async () => {
-		const [a] = await recordsWithCode(key('A'));
+		const [a] = await recordsWithKey(key('A'));
 		const before = await itemsOf(a as number, 'date', 'test172');
 		const report = await run({
 			files_data: stage('textdate.json', [{ id: uri('A'), issued: { raw: 'circa 1900' } }]),
@@ -516,7 +532,7 @@ describe('tool_import_zotero: a CSL-JSON export through the server map', () => {
 		expect(
 			report.failed.some((f) => f.component_tipo === 'test91' && f.msg.includes('manuscript')),
 		).toBe(true);
-		const [t] = await recordsWithCode(key('T'));
+		const [t] = await recordsWithKey(key('T'));
 		expect((await itemsOf(t as number, 'string', 'test52')).map((i) => i.value)).toEqual([
 			`${RUN} Typeless`,
 		]);
@@ -558,7 +574,7 @@ describe('call-number: the operator-chosen record ADDRESS (owner ruling 2026-11-
 		});
 		// The rest of the export is imported.
 		expect(report.created).toBe(1);
-		expect(await recordsWithCode(key('SIB'))).toHaveLength(1);
+		expect(await recordsWithKey(key('SIB'))).toHaveLength(1);
 		expect(report.errors).toEqual([]);
 		expect(report.created_at_id).toEqual([]);
 		expect(report.refused).toHaveLength(notNumbers.length);
@@ -568,7 +584,7 @@ describe('call-number: the operator-chosen record ADDRESS (owner ruling 2026-11-
 			const shown = typeof value === 'string' ? value : JSON.stringify(value);
 			expect(refused?.message, String(value)).toContain(`'${shown}'`);
 			expect(refused?.message).toContain('call-number');
-			expect(await recordsWithCode(key(`BAD${index}`))).toEqual([]);
+			expect(await recordsWithKey(key(`BAD${index}`))).toEqual([]);
 			expect(await recordsNamed(`${RUN} bad ${index}`)).toEqual([]);
 		}
 		expect(report.summary).toContain(`${notNumbers.length} refused`);
@@ -593,7 +609,7 @@ describe('call-number: the operator-chosen record ADDRESS (owner ruling 2026-11-
 		});
 		// The rest of the export is imported.
 		expect(report.created).toBe(1);
-		expect(await recordsWithCode(key('LIMS'))).toHaveLength(1);
+		expect(await recordsWithKey(key('LIMS'))).toHaveLength(1);
 		expect(report.created_at_id).toEqual([]);
 		expect(report.refused).toHaveLength(above.length + 1);
 		for (const [index, value] of above.entries()) {
@@ -602,7 +618,7 @@ describe('call-number: the operator-chosen record ADDRESS (owner ruling 2026-11-
 			expect(refused?.message, String(value)).toContain(`'${String(value)}'`);
 			expect(refused?.message).toContain(String(INT4_MAX));
 			expect(refused?.message).toContain('call-number');
-			expect(await recordsWithCode(key(`LIM${index}`))).toEqual([]);
+			expect(await recordsWithKey(key(`LIM${index}`))).toEqual([]);
 			expect(await recordsNamed(`${RUN} limit ${index}`)).toEqual([]);
 		}
 		expect(refusedItem(report, 'LIMX')?.code).toBe('request.invalid_data');
@@ -656,7 +672,7 @@ describe('call-number: the operator-chosen record ADDRESS (owner ruling 2026-11-
 		expect(report.updated).toBe(0);
 		expect(report.created_at_id).toEqual([createdAt]);
 		expect(report.updated_at_id).toEqual([]);
-		expect(await recordsWithCode(key('AD1'))).toEqual([createdAt]);
+		expect(await recordsWithKey(key('AD1'))).toEqual([createdAt]);
 		expect((await itemsOf(createdAt, 'string', 'test52')).map((i) => i.value)).toEqual([
 			`${RUN} AD1`,
 		]);
@@ -685,7 +701,7 @@ describe('call-number: the operator-chosen record ADDRESS (owner ruling 2026-11-
 		expect(report.refused).toEqual([]);
 		expect(report.failed).toEqual([]);
 		// Adopted as ruled: the record holds the item's key and its values.
-		expect(await recordsWithCode(key('AD2'))).toEqual([existing]);
+		expect(await recordsWithKey(key('AD2'))).toEqual([existing]);
 		expect((await itemsOf(existing, 'string', 'test52')).map((i) => i.value)).toEqual([
 			`${RUN} AD2`,
 		]);
@@ -783,7 +799,7 @@ describe('call-number: the operator-chosen record ADDRESS (owner ruling 2026-11-
 	test('ruling (d): an item with NO Zotero key whose call-number names a record that HOLDS one is refused under its own code, with the explanation — why, and what to do — in its line and in a labelled notice; the record number only, the record untouched', async () => {
 		const codeBefore = await itemsOf(createdAt, 'string', 'test162');
 		const titleBefore = await itemsOf(createdAt, 'string', 'test52');
-		expect(codeBefore.map((i) => i.value)).toEqual([key('AD1')]);
+		expect(codeBefore.map((i) => i.value)).toEqual([uri('AD1')]);
 		const { report, notices } = await runEnvelope({
 			files_data: stage('cn-nokey-keyed.json', [
 				// No `id`: Zotero exported the item without its key.
@@ -899,8 +915,8 @@ describe('call-number: the operator-chosen record ADDRESS (owner ruling 2026-11-
 		expect(report.failed).toEqual([]);
 		expect(await itemsOf(createdAt, 'string', 'test162')).toEqual(codeBefore);
 		expect(await itemsOf(createdAt, 'string', 'test52')).toEqual(titleBefore);
-		expect(await recordsWithCode(key('AD9'))).toEqual([]);
-		expect(await recordsWithCode(key('AD10'))).toHaveLength(1);
+		expect(await recordsWithKey(key('AD9'))).toEqual([]);
+		expect(await recordsWithKey(key('AD10'))).toHaveLength(1);
 	});
 
 	test('rule 4: no call-number on the item — the Zotero key finds the record created at an id', async () => {
@@ -949,7 +965,7 @@ describe('call-number: the operator-chosen record ADDRESS (owner ruling 2026-11-
 		expect(again.failed).toEqual([]);
 		expect(again.created).toBe(1);
 		expect(again.created_at_id).toEqual([sectionId]);
-		expect(await recordsWithCode(key('DL1'))).toEqual([sectionId]);
+		expect(await recordsWithKey(key('DL1'))).toEqual([sectionId]);
 		expect((await itemsOf(sectionId, 'string', 'test52')).map((i) => i.value)).toEqual([
 			`${RUN} DL1`,
 		]);
@@ -968,8 +984,8 @@ describe('call-number: the operator-chosen record ADDRESS (owner ruling 2026-11-
 		expect(report.refused).toHaveLength(1);
 		expect(refusedItem(report, 'BT2')?.code).toBe('request.invalid_data');
 		expect(refusedItem(report, 'BT2')?.message).toContain(`'${sectionId}'`);
-		expect(await recordsWithCode(key('BT1'))).toEqual([sectionId]);
-		expect(await recordsWithCode(key('BT2'))).toEqual([]);
+		expect(await recordsWithKey(key('BT1'))).toEqual([sectionId]);
+		expect(await recordsWithKey(key('BT2'))).toEqual([]);
 	});
 
 	/** The id the NEXT counter allocation of test3 would take, when the counter stands at `base`. */
@@ -1006,7 +1022,7 @@ describe('call-number: the operator-chosen record ADDRESS (owner ruling 2026-11-
 		expect(report.created_at_id).toEqual([named]);
 		expect(report.updated_at_id).toEqual([]);
 		// Two references, two records: the addressed one AT its id, alone there.
-		expect(await recordsWithCode(key('NK2'))).toEqual([named]);
+		expect(await recordsWithKey(key('NK2'))).toEqual([named]);
 		expect((await itemsOf(named, 'string', 'test52')).map((i) => i.value)).toEqual([`${RUN} NK2`]);
 		const sibling = await recordsNamed(`${RUN} NK1`);
 		expect(sibling).toHaveLength(1);
@@ -1026,8 +1042,8 @@ describe('call-number: the operator-chosen record ADDRESS (owner ruling 2026-11-
 		expect(report.refused).toEqual([]);
 		expect(report.created).toBe(2);
 		expect(report.created_at_id).toEqual([named]);
-		expect(await recordsWithCode(key('RC2'))).toEqual([named]);
-		const [first] = await recordsWithCode(key('RC1'));
+		expect(await recordsWithKey(key('RC2'))).toEqual([named]);
+		const [first] = await recordsWithKey(key('RC1'));
 		expect(first).toBeGreaterThan(named);
 	});
 
@@ -1060,7 +1076,7 @@ describe('call-number: the operator-chosen record ADDRESS (owner ruling 2026-11-
 		// In FILE order, whatever order they were written in.
 		expect(report.created_at_id).toEqual([low, high]);
 		expect(report.updated_at_id).toEqual([]);
-		expect(await recordsWithCode(key('LK2'))).toEqual([high]);
+		expect(await recordsWithKey(key('LK2'))).toEqual([high]);
 		expect((await itemsOf(high, 'string', 'test52')).map((i) => i.value)).toEqual([`${RUN} LK2`]);
 		// The Series is its own record, beyond both call-numbers, linked from LK1.
 		const named = await recordsNamed(series);
@@ -1081,7 +1097,7 @@ describe('call-number: the operator-chosen record ADDRESS (owner ruling 2026-11-
 			]),
 		});
 		expect(report.created_at_id).toEqual([named]);
-		const [first] = await recordsWithCode(key('OR1'));
+		const [first] = await recordsWithKey(key('OR1'));
 		expect(report.failed.map((line) => line.section_id)).toEqual([first as number, named]);
 	});
 
@@ -1130,7 +1146,7 @@ describe('call-number: the operator-chosen record ADDRESS (owner ruling 2026-11-
 		expect(report.created + report.updated).toBe(0);
 		expect(report.created_at_id).toEqual([]);
 		expect(refusedItem(report, 'RA1')?.code).toBe('resource.conflict');
-		expect(await recordsWithCode(key('RA1'))).toEqual([]);
+		expect(await recordsWithKey(key('RA1'))).toEqual([]);
 		expect(await recordsWithCode(`${RUN}-other-writer`)).toEqual([sectionId]);
 		expect(await itemsOf(sectionId, 'string', 'test52')).toEqual([]);
 	});
@@ -1290,7 +1306,7 @@ describe('the Zotero key is checked in the WHOLE section; a record the importer 
 
 	test('the fixture is what the gate needs: CONTROL is no admin, and the keyed record is one she may not see', async () => {
 		expect(ids.control.isGlobalAdmin).toBe(false);
-		expect(await recordsWithCode(key('GK1'))).toEqual([foreign]);
+		expect(await recordsWithKey(key('GK1'))).toEqual([foreign]);
 	});
 
 	test("rule 5 sees a key held OUTSIDE the importer's scope: the call-number names B, the key lives on A (not hers) — refused (resource.conflict), B not written, the key on ONE record", async () => {
@@ -1322,7 +1338,7 @@ describe('the Zotero key is checked in the WHOLE section; a record the importer 
 		expect(report.failed).toEqual([]);
 		// A conflict is not a permission alert.
 		expect(notices).toEqual([]);
-		expect(await recordsWithCode(key('GK1'))).toEqual([foreign]);
+		expect(await recordsWithKey(key('GK1'))).toEqual([foreign]);
 		expect(await itemsOf(mine, 'string', 'test162')).toEqual([]);
 		expect(await titlesOf(mine)).toEqual([`${RUN} mine`]);
 		expect(await titlesOf(foreign)).toEqual([FOREIGN_TITLE]);
@@ -1368,7 +1384,7 @@ describe('the Zotero key is checked in the WHOLE section; a record the importer 
 		expect(text).not.toContain('${');
 		expect(text).toContain(String(foreign));
 		expect(JSON.stringify({ report, notices })).not.toContain(FOREIGN_TITLE);
-		expect(await recordsWithCode(key('GK1'))).toEqual([foreign]);
+		expect(await recordsWithKey(key('GK1'))).toEqual([foreign]);
 		expect(await recordsNamed(`${RUN} GK1 by key`)).toEqual([]);
 		expect(await titlesOf(foreign)).toEqual([FOREIGN_TITLE]);
 	});
@@ -1421,8 +1437,8 @@ describe('the Zotero key is checked in the WHOLE section; a record the importer 
 				details: { count: 2, section_ids: [keyless, foreign].sort((a, b) => a - b).join(', ') },
 			},
 		]);
-		expect(await recordsWithCode(key('GK2'))).toEqual([]);
-		expect(await recordsWithCode(key('GK3'))).toEqual([]);
+		expect(await recordsWithKey(key('GK2'))).toEqual([]);
+		expect(await recordsWithKey(key('GK3'))).toEqual([]);
 		expect(await titlesOf(keyless)).toEqual([`${RUN} keyless foreign`]);
 		expect(await itemsOf(keyless, 'string', 'test162')).toEqual([]);
 	});
@@ -1457,7 +1473,7 @@ describe('the Zotero key is checked in the WHOLE section; a record the importer 
 			report.failed.filter((line) => line.component_tipo === 'test162' && line.section_id === mine),
 		).toHaveLength(1);
 		expect(await itemsOf(mine, 'string', 'test162')).toEqual([]);
-		expect(await recordsWithCode(key('TK1'))).toEqual([]);
+		expect(await recordsWithKey(key('TK1'))).toEqual([]);
 		// So nothing was taken over: an update, counted as one.
 		expect(report.taken_over_at_id).toEqual([]);
 		expect(report.updated_at_id).toEqual([mine]);
@@ -1483,7 +1499,7 @@ describe('the Zotero key is checked in the WHOLE section; a record the importer 
 		expect(served.report.failed).toEqual([]);
 		expect(served.report.taken_over_at_id).toEqual([mine]);
 		expect(served.report.updated_at_id).toEqual([]);
-		expect(await recordsWithCode(key('TK1'))).toEqual([mine]);
+		expect(await recordsWithKey(key('TK1'))).toEqual([mine]);
 	});
 
 	test('the served twins: a key held by a record IN her scope is updated; a global admin updates the record of ANY project — no refusal, no alert', async () => {
@@ -1521,7 +1537,7 @@ describe('the Zotero key is checked in the WHOLE section; a record the importer 
 		});
 		expect(admin.notices).toEqual([]);
 		expect(await recordsNamed(`${RUN} GK1 by admin`)).toEqual([foreign]);
-		expect(await recordsWithCode(key('GK1'))).toEqual([foreign]);
+		expect(await recordsWithKey(key('GK1'))).toEqual([foreign]);
 	});
 });
 
@@ -1571,27 +1587,175 @@ describe('identity: the Zotero key, its full URI, duplicates', () => {
 		]);
 	});
 
-	test('a BARE-key code (what this importer stores) is matched by the key from ANY library', async () => {
-		// PINNED, not endorsed: the importer writes the bare key (PHP), and the key
-		// leg is library-blind (PHP `*/<key>` was too), so a same-key item of another
-		// library UPDATES this record. Library-scoped identity is an open owner
-		// decision (WC-2026-11-12-zotero-csl-json-import, Identity) — change this
-		// gate with that ruling, never silently.
+	// T1-7 library — RULED 2026-11-27: the Zotero identity is LIBRARY-SCOPED
+	// (WC-2026-11-12-zotero-csl-json-import, addendum 2026-11-27). RED before it:
+	// the importer stored the BARE key and the key leg was library-blind, so the
+	// same key from another library UPDATED this record.
+	const groupUri = (k: string) => `http://zotero.org/groups/9/items/${key(k)}`;
+
+	test('an item imported by THIS importer is NOT matched by the same key from another library', async () => {
 		const first = await run({
 			files_data: stage('b1.json', [{ id: uri('BK'), title: `${RUN} B` }]),
 		});
 		expect(first.created).toBe(1);
-		const [stored] = await recordsWithCode(key('BK'));
+		// What the code component STORES: the canonical library-scoped URI.
+		const [stored] = await recordsWithCode(uri('BK'));
 		expect((await itemsOf(stored as number, 'string', 'test162')).map((i) => i.value)).toEqual([
-			key('BK'),
+			uri('BK'),
 		]);
 		const other = await run({
-			files_data: stage('b2.json', [
-				{ id: `http://zotero.org/groups/9/items/${key('BK')}`, title: `${RUN} B other library` },
+			files_data: stage('b2.json', [{ id: groupUri('BK'), title: `${RUN} B other library` }]),
+		});
+		expect({ created: other.created, updated: other.updated }).toEqual({ created: 1, updated: 0 });
+		expect((await itemsOf(stored as number, 'string', 'test52')).map((i) => i.value)).toEqual([
+			`${RUN} B`,
+		]);
+		expect(await recordsWithCode(groupUri('BK'))).toHaveLength(1);
+		// The same library's item again: the same record.
+		const again = await run({
+			files_data: stage('b3.json', [
+				{ id: ` https://www.zotero.org/users/1/items/${key('BK')}`, title: `${RUN} B again` },
 			]),
 		});
-		expect(other.updated).toBe(1);
-		expect(other.created).toBe(0);
+		expect({ created: again.created, updated: again.updated }).toEqual({ created: 0, updated: 1 });
+		expect(await recordsNamed(`${RUN} B again`)).toEqual([stored as number]);
+	});
+
+	test('a LEGACY bare-key record (no library info) is matched ONCE and rebinds to the item library — first claim binds', async () => {
+		const legacy = await seedCode('LG', key('LG'));
+		const claimed = await run({
+			files_data: stage('lg1.json', [{ id: uri('LG'), title: `${RUN} LG claimed` }]),
+		});
+		expect({ created: claimed.created, updated: claimed.updated }).toEqual({
+			created: 0,
+			updated: 1,
+		});
+		expect((await itemsOf(legacy, 'string', 'test162')).map((i) => i.value)).toEqual([uri('LG')]);
+		// Bound: another library's item with the key is another reference now.
+		const other = await run({
+			files_data: stage('lg2.json', [{ id: groupUri('LG'), title: `${RUN} LG other` }]),
+		});
+		expect({ created: other.created, updated: other.updated }).toEqual({ created: 1, updated: 0 });
+		expect((await itemsOf(legacy, 'string', 'test52')).map((i) => i.value)).toEqual([
+			`${RUN} LG claimed`,
+		]);
+	});
+
+	test('a library-less item (bare id) matches a stored bare key only — never a library-scoped record', async () => {
+		const scoped = await seedCode('NL', uri('NL'));
+		const bare = await run({
+			files_data: stage('nl.json', [{ id: key('NL'), title: `${RUN} NL bare` }]),
+		});
+		expect({ created: bare.created, updated: bare.updated }).toEqual({ created: 1, updated: 0 });
+		expect((await itemsOf(scoped, 'string', 'test52')).map((i) => i.value)).toEqual([
+			`${RUN} seed`,
+		]);
+		const [made] = await recordsNamed(`${RUN} NL bare`);
+		expect((await itemsOf(made as number, 'string', 'test162')).map((i) => i.value)).toEqual([
+			key('NL'),
+		]);
+		const again = await run({
+			files_data: stage('nl2.json', [{ id: key('NL'), title: `${RUN} NL bare again` }]),
+		});
+		expect({ created: again.created, updated: again.updated }).toEqual({ created: 0, updated: 1 });
+		expect(await recordsNamed(`${RUN} NL bare again`)).toEqual([made as number]);
+	});
+
+	test('the library-scoped holder WINS over a legacy bare-key holder (no "different records" refusal)', async () => {
+		const scoped = await seedCode('WN', uri('WN'));
+		const legacy = await seedCode('WNL', key('WN'));
+		const report = await run({
+			files_data: stage('wn.json', [{ id: uri('WN'), title: `${RUN} WN scoped` }]),
+		});
+		expect({ created: report.created, updated: report.updated }).toEqual({
+			created: 0,
+			updated: 1,
+		});
+		expect(await recordsNamed(`${RUN} WN scoped`)).toEqual([scoped]);
+		expect((await itemsOf(legacy, 'string', 'test162')).map((i) => i.value)).toEqual([key('WN')]);
+		expect((await itemsOf(legacy, 'string', 'test52')).map((i) => i.value)).toEqual([
+			`${RUN} seed`,
+		]);
+	});
+
+	test('two libraries, one key, one batch, no holder → TWO records', async () => {
+		const report = await run({
+			files_data: stage('tl.json', [
+				{ id: uri('TL'), title: `${RUN} TL mine` },
+				{ id: groupUri('TL'), title: `${RUN} TL group` },
+			]),
+		});
+		expect({ created: report.created, updated: report.updated }).toEqual({
+			created: 2,
+			updated: 0,
+		});
+		expect(await recordsWithCode(uri('TL'))).toHaveLength(1);
+		expect(await recordsWithCode(groupUri('TL'))).toHaveLength(1);
+	});
+
+	test('two libraries, one key, one batch, ONE legacy holder → the run is refused, nothing written', async () => {
+		const legacy = await seedCode('TH', key('TH'));
+		const refusal = await refusalOf(
+			runRaw({
+				files_data: stage('th.json', [
+					{ id: uri('TH'), title: `${RUN} TH mine` },
+					{ id: groupUri('TH'), title: `${RUN} TH group` },
+				]),
+			}),
+		);
+		expect(refusal.code).toBe('request.invalid_data');
+		expect(refusal.publicMessage).toContain(`'${key('TH')}'`);
+		expect(refusal.publicMessage).toContain('users/1');
+		expect(refusal.publicMessage).toContain('groups/9');
+		expect(refusal.publicMessage).toContain(`record ${legacy}`);
+		expect((await itemsOf(legacy, 'string', 'test162')).map((i) => i.value)).toEqual([key('TH')]);
+		expect(await recordsNamed(`${RUN} TH mine`)).toEqual([]);
+		expect(await recordsNamed(`${RUN} TH group`)).toEqual([]);
+	});
+
+	test('call-number on a LEGACY bare-key record: the item of any library is that reference — updated, rebound to its URI; a record of ANOTHER library is refused', async () => {
+		const legacy = await seedCode('CNL', key('CNL'));
+		addressedIds.add(legacy);
+		const report = await run({
+			files_data: stage('cnl.json', [
+				{ id: groupUri('CNL'), 'call-number': legacy, title: `${RUN} CNL` },
+			]),
+		});
+		expect(report.refused).toEqual([]);
+		expect(report.updated_at_id).toEqual([legacy]);
+		expect((await itemsOf(legacy, 'string', 'test162')).map((i) => i.value)).toEqual([
+			groupUri('CNL'),
+		]);
+		// Contrast: the record now belongs to groups/9 — users/1's item is refused.
+		const foreign = await run({
+			files_data: stage('cnl2.json', [
+				{ id: uri('CNL'), 'call-number': legacy, title: `${RUN} CNL foreign` },
+			]),
+		});
+		expect(foreign.refused.map((r) => [r.item, r.code])).toEqual([
+			[key('CNL'), 'resource.conflict'],
+		]);
+		expect((await itemsOf(legacy, 'string', 'test162')).map((i) => i.value)).toEqual([
+			groupUri('CNL'),
+		]);
+	});
+
+	test('the served twin: a legacy record claimed through the API action, then bound', async () => {
+		const legacy = await seedCode('SV', key('SV'));
+		const served = await runEnvelope({
+			files_data: stage('sv.json', [{ id: groupUri('SV'), title: `${RUN} SV served` }]),
+		});
+		expect(served.report.updated).toBe(1);
+		expect((await itemsOf(legacy, 'string', 'test162')).map((i) => i.value)).toEqual([
+			groupUri('SV'),
+		]);
+		const other = await runEnvelope({
+			files_data: stage('sv2.json', [{ id: uri('SV'), title: `${RUN} SV other` }]),
+		});
+		expect({ created: other.report.created, updated: other.report.updated }).toEqual({
+			created: 1,
+			updated: 0,
+		});
 	});
 
 	test('one Zotero key twice in one batch refuses the run, nothing written', async () => {
@@ -1605,7 +1769,7 @@ describe('identity: the Zotero key, its full URI, duplicates', () => {
 		);
 		expect(refusal.code).toBe('request.invalid_data');
 		expect(refusal.publicMessage).toContain('more than one record of this import');
-		expect(await recordsWithCode(key('D'))).toEqual([]);
+		expect(await recordsWithKey(key('D'))).toEqual([]);
 	});
 
 	test('a key held by two records refuses the run (resource.conflict), nothing written', async () => {
@@ -1642,7 +1806,7 @@ describe('container-title: the Series link (find by exact name, else create once
 		const named = await recordsNamed(series);
 		expect(named).toHaveLength(1);
 		for (const k of ['S1', 'S2']) {
-			const [id] = await recordsWithCode(key(k));
+			const [id] = await recordsWithKey(key(k));
 			const links = await itemsOf(id as number, 'relation', 'test80');
 			expect(links.map((l) => [l.section_tipo, l.section_id])).toEqual([['test3', named[0]]]);
 		}
@@ -1710,7 +1874,7 @@ describe('container-title: the Series link (find by exact name, else create once
 		expect(report.failed).toEqual([]);
 		const named = await recordsNamed(series);
 		expect(named).toHaveLength(1);
-		const [p1] = await recordsWithCode(key('P1'));
+		const [p1] = await recordsWithKey(key('P1'));
 		expect((await itemsOf(p1 as number, 'relation', 'test80')).map((l) => l.section_id)).toEqual(
 			named,
 		);
@@ -1731,7 +1895,7 @@ describe('container-title: the Series link (find by exact name, else create once
 				(f) => f.component_tipo === 'test80' && f.msg.includes('more than one record'),
 			),
 		).toBe(true);
-		const [w3] = await recordsWithCode(key('W3'));
+		const [w3] = await recordsWithKey(key('W3'));
 		expect(await itemsOf(w3 as number, 'relation', 'test80')).toEqual([]);
 	});
 
@@ -1763,7 +1927,7 @@ describe('the door: server config, sections, form values, files', () => {
 			},
 			files_data: stage('client.json', [{ id: uri('M'), title: `${RUN} server map` }]),
 		});
-		const [m] = await recordsWithCode(key('M'));
+		const [m] = await recordsWithKey(key('M'));
 		expect(report.created).toBe(1);
 		expect((await itemsOf(m as number, 'string', 'test52')).map((i) => i.value)).toEqual([
 			`${RUN} server map`,
@@ -1788,7 +1952,7 @@ describe('the door: server config, sections, form values, files', () => {
 		} finally {
 			teardownConfig = await installScratchToolConfig('tool_import_zotero', SERVER_CONFIG);
 		}
-		expect(await recordsWithCode(key('F'))).toEqual([]);
+		expect(await recordsWithKey(key('F'))).toEqual([]);
 		expect(existsSync(resolve(stagedDir, 'foreign.json'))).toBe(true);
 	});
 
@@ -1804,7 +1968,7 @@ describe('the door: server config, sections, form values, files', () => {
 			const refusal = await refusalOf(runRaw({ files_data: files }));
 			expect(refusal.code).toBe('request.invalid_options');
 			expect(refusal.publicMessage).toContain('field_to_section_id');
-			expect(await recordsWithCode(key('IN3'))).toEqual([]);
+			expect(await recordsWithKey(key('IN3'))).toEqual([]);
 		} finally {
 			teardownConfig = await installScratchToolConfig('tool_import_zotero', SERVER_CONFIG);
 		}
@@ -1847,7 +2011,7 @@ describe('the door: server config, sections, form values, files', () => {
 		});
 		expect(report.created).toBe(2);
 		for (const k of ['V1', 'V2']) {
-			const [id] = await recordsWithCode(key(k));
+			const [id] = await recordsWithKey(key(k));
 			expect((await itemsOf(id as number, 'string', 'test166')).map((i) => i.value)).toEqual([
 				`${RUN} form`,
 			]);
@@ -1864,7 +2028,7 @@ describe('the door: server config, sections, form values, files', () => {
 			}),
 		);
 		expect(refusal.code).toBe('request.invalid_options');
-		expect(await recordsWithCode(key('V3'))).toEqual([]);
+		expect(await recordsWithKey(key('V3'))).toEqual([]);
 	});
 
 	test('a BOM-prefixed UTF-8 export parses; a top-level object and invalid JSON are per-file errors', async () => {
@@ -1880,7 +2044,7 @@ describe('the door: server config, sections, form values, files', () => {
 		expect(report.errors).toHaveLength(2);
 		expect(report.errors[0]).toContain('object.json: not a CSL-JSON export');
 		expect(report.errors[1]).toContain('broken.json: not valid JSON');
-		const [bomId] = await recordsWithCode(key('BOM'));
+		const [bomId] = await recordsWithKey(key('BOM'));
 		expect((await itemsOf(bomId as number, 'string', 'test52')).map((i) => i.value)).toEqual([
 			`${RUN} Ñandú`,
 		]);
@@ -2001,7 +2165,7 @@ describe('attachments: the archive PDF and its cover', () => {
 				),
 			});
 			expect(report.created).toBe(1);
-			const [id] = await recordsWithCode(key('PDF'));
+			const [id] = await recordsWithKey(key('PDF'));
 			const pdf = await itemsOf(id as number, 'media', 'test85');
 			const image = await itemsOf(id as number, 'media', 'test99');
 			expect(pdf.length, JSON.stringify(report.attachments)).toBe(1);
@@ -2045,7 +2209,7 @@ describe("attachments: the cover is THIS import's, and every failure is named wh
 	test("a re-import whose archive builds no cover never takes the PREVIOUS document's cover", async () => {
 		const first = await run({ files_data: stage('stale1.json', [{ id: uri('STALE') }]) });
 		expect(first.created).toBe(1);
-		const [id] = await recordsWithCode(key('STALE'));
+		const [id] = await recordsWithKey(key('STALE'));
 		// The previous PDF's cover, still on disk.
 		const cover = await coverPathOf(id as number);
 		mkdirSync(dirname(cover), { recursive: true });
@@ -2088,7 +2252,7 @@ describe("attachments: the cover is THIS import's, and every failure is named wh
 						[{ name: `${RUN}c.pdf`, from: PDF_KIT }],
 					),
 				});
-				const [id] = await recordsWithCode(key('CF'));
+				const [id] = await recordsWithKey(key('CF'));
 				expect((await itemsOf(id as number, 'media', 'test85')).length).toBe(1);
 				expect(
 					report.attachments.some((l) => l.startsWith(`${RUN}c.pdf cover: not imported`)),
@@ -2110,7 +2274,7 @@ describe("attachments: the cover is THIS import's, and every failure is named wh
 		async () => {
 			const first = await run({ files_data: stage('fault1.json', [{ id: uri('FAULT') }]) });
 			expect(first.created).toBe(1);
-			const [id] = await recordsWithCode(key('FAULT'));
+			const [id] = await recordsWithKey(key('FAULT'));
 			// A directory squats the cover's staging name: the copy fails in the fs,
 			// below every typed door — an engine fault, not a refusal.
 			const squat = resolve(stagedDir, `zotero_cover_${id}.jpg`);
