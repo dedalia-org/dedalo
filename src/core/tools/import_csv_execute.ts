@@ -69,7 +69,7 @@ import {
 } from '../security/write_door.ts';
 import type { PlannedColumn, PlannedRecord } from './import_csv.ts';
 import { groupItemsByLang } from './import_data.ts';
-import { isFieldWriteRefusal } from './import_field_refusal.ts';
+import { coveredSlotImportRefusal, isFieldWriteRefusal } from './import_field_refusal.ts';
 import {
 	appendLabelKey,
 	IRI_LABEL_SLOT,
@@ -1116,6 +1116,30 @@ async function columnAuthorized(
 		});
 		return false;
 	}
+	return !(await coveredColumnSkipped(column, row, ctx));
+}
+
+/**
+ * A column whose DATA is a COVERED observer slot is reported and SKIPPED
+ * (import_field_refusal.ts coveredSlotImportRefusal — the rest of the row
+ * lands). A frames-only envelope writes no mirror data and passes: a mirror
+ * item's frames are not derived. True when the column was skipped.
+ */
+async function coveredColumnSkipped(
+	column: PlannedColumn,
+	row: number,
+	ctx: RowWriteContext,
+): Promise<boolean> {
+	if (!column.hasData || column.model === DATAFRAME_MODEL) return false;
+	const refusal = await coveredSlotImportRefusal(column.tipo);
+	if (refusal === null) return false;
+	ctx.failed.push({
+		section_id: ctx.sectionId,
+		component_tipo: column.tipo,
+		msg: refusal,
+		data: null,
+		row,
+	});
 	return true;
 }
 

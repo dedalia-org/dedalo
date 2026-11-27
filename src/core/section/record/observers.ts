@@ -231,8 +231,48 @@ export interface CascadeGuard {
 	 * own milestone. SHARED like `visited`; absent = none.
 	 */
 	written?: Set<string>;
+	/**
+	 * GENERATIONS of this logical operation's DERIVED writes (owner ruling
+	 * 2026-11-27 — the addenda on WC-2026-09-30-record-write-obligation-ledger and
+	 * WC-2026-08-02-observer-cascade-bounded-flag): execute-once becomes
+	 * generation-aware. Every recompute that WROTE a mirror takes the next `seq`
+	 * and hops with it; a slot's recompute is deduplicated only when it ran at or
+	 * after the generation of the input that reaches it (`recomputedAt` ≥ the
+	 * hop's `inputSeq`) — else it is REDONE (counted
+	 * `observers_cascade_regenerated`): a mirror of a mirror recomputed while its
+	 * input still held a phantom (a save queued before a soft-cascade or
+	 * undelete restore, one transaction) converges in the same operation. A hop
+	 * already emitted is re-emitted only for a NEWER generation (`emittedAt`).
+	 * Only DERIVED writes count — a primary write never bumps `seq`, so an
+	 * ordinary save (and the 1,189-owner delete loop) stays execute-once. SHARED
+	 * like `visited`; optional, planted on first use (generationsOf) like
+	 * `resaved`.
+	 */
+	generations?: CascadeGenerations;
+	/**
+	 * The generation of the derived write whose hop REACHED this propagation (0 /
+	 * absent = a primary write's: the root, or a hop of a write that bumped
+	 * nothing). PER HOP, never shared — set on the child guard by emitCascadeHop.
+	 */
+	inputSeq?: number;
 	/** Per-branch human-readable path (`tipo@section/id`) for loud failures. */
 	chain: string[];
+}
+
+/** The shared generation clock of one logical operation (CascadeGuard.generations). */
+export interface CascadeGenerations {
+	/** The last generation issued (0 = no derived write yet). */
+	seq: number;
+	/** `observerTipo|section_tipo|section_id` → the generation its last recompute read. */
+	recomputedAt: Map<string, number>;
+	/** emitCascadeHop's visited key → the generation of the hop it last emitted. */
+	emittedAt: Map<string, number>;
+}
+
+/** The guard's generation clock — planted on first use (CascadeGuard.generations). */
+function generationsOf(guard: CascadeGuard): CascadeGenerations {
+	guard.generations ??= { seq: 0, recomputedAt: new Map(), emittedAt: new Map() };
+	return guard.generations;
 }
 
 /** The depth ceiling — a backstop over a measured depth-≤2 graph. Exported
@@ -266,6 +306,12 @@ export async function emitCascadeHop(
 	 * this observer re-derives the records that left it. Absent = none.
 	 */
 	removed: readonly unknown[] = [],
+	/**
+	 * The generation of the DERIVED write this hop announces (CascadeGuard
+	 * .generations); absent = the reaching propagation's own (`inputSeq`), so a
+	 * relay or info hop carries its input's generation forward.
+	 */
+	generation?: number,
 ): Promise<void> {
 	// Leaf pre-gate (Act 2: registry, not the node's own `observers` array):
 	// a hop is worth scheduling only when the observer's OWN saves would
@@ -277,7 +323,9 @@ export async function emitCascadeHop(
 	if (hopSubscriptions.length === 0) return; // leaf — nothing to relay into
 	const chainLabel = `${observerTipo}@${sectionTipo}/${sectionId}`;
 	const key = `${observerTipo}|${kind}|${sectionTipo}|${sectionId}`;
-	if (guard.visited.has(key)) {
+	const generations = generationsOf(guard);
+	const hopGeneration = generation ?? guard.inputSeq ?? 0;
+	if (guard.visited.has(key) && !isNewerHop(guard, generations, key, chainLabel, hopGeneration)) {
 		// A revisit stops the branch either way (execute-once dispatch — the
 		// visited set is shared across the whole cascade tree), but the TWO cases
 		// are different signals (review 2026-08-02): the node already on the
@@ -308,6 +356,7 @@ export async function emitCascadeHop(
 		return;
 	}
 	guard.visited.add(key);
+	generations.emittedAt.set(key, hopGeneration);
 	const childGuard: CascadeGuard = {
 		maxDepth: guard.maxDepth,
 		visited: guard.visited,
@@ -316,6 +365,8 @@ export async function emitCascadeHop(
 		resaved: resavedSetOf(guard),
 		verbatim: guard.verbatim,
 		written: guard.written,
+		generations,
+		inputSeq: hopGeneration,
 		depth: nextDepth,
 		chain: [...guard.chain, chainLabel],
 	};
@@ -338,6 +389,22 @@ export async function emitCascadeHop(
 	} else {
 		await hop();
 	}
+}
+
+/**
+ * A revisited hop key is RE-EMITTED only for a NEWER derived generation than the
+ * one it last emitted (CascadeGuard.generations) — and never when the node is on
+ * its own chain (a TRUE cycle stays refused, whatever the generation).
+ */
+function isNewerHop(
+	guard: CascadeGuard,
+	generations: CascadeGenerations,
+	key: string,
+	chainLabel: string,
+	hopGeneration: number,
+): boolean {
+	if (guard.chain.includes(chainLabel)) return false;
+	return hopGeneration > (generations.emittedAt.get(key) ?? 0);
 }
 
 /**
@@ -813,7 +880,9 @@ export async function propagateToObservers(
  *
  * Deduplicated on the guard (`observerTipo|section_tipo|section_id` — the
  * recompute identity): a recompute is idempotent and reads truth, so doing it
- * twice within one operation is pure waste. D2: a PERSISTED recompute is a
+ * twice within one operation is pure waste — UNLESS its input was written by a
+ * derived write AFTER it (generation-aware, CascadeGuard.generations: redone,
+ * counted `observers_cascade_regenerated`). D2: a PERSISTED recompute is a
  * save — PHP's Save() re-enters propagate_to_observers, so the written observer
  * fires its own observers, bounded and post-commit — with the locators it
  * DROPPED as the hop's removed set, like any save's before-image, so an
@@ -851,9 +920,15 @@ export async function recomputeMirrorAndHop(
 ): Promise<ExternalRecomputeOutcome | undefined> {
 	const key = `${observerTipo}|${sectionTipo}|${sectionId}`;
 	const always = hop === 'always';
+	const generations = generationsOf(guard);
 	if (guard.recomputed.has(key)) {
-		if (always) await hopRecomputedSlot(guard, observerTipo, sectionTipo, sectionId, userId, now);
-		return undefined;
+		// GENERATION-AWARE dedup (CascadeGuard.generations): deduplicated only when
+		// this slot's last recompute read the input that reaches it now.
+		if ((generations.recomputedAt.get(key) ?? 0) >= (guard.inputSeq ?? 0)) {
+			if (always) await hopRecomputedSlot(guard, observerTipo, sectionTipo, sectionId, userId, now);
+			return undefined;
+		}
+		incrementCounter('observers_cascade_regenerated');
 	}
 	guard.recomputed.add(key);
 	const outcome = await recomputeExternalRelation(
@@ -872,6 +947,9 @@ export async function recomputeMirrorAndHop(
 		},
 	);
 	if (outcome.wrote === true) {
+		// A DERIVED write: the next generation, announced by its hop.
+		generations.seq += 1;
+		generations.recomputedAt.set(key, generations.seq);
 		await emitCascadeHop(
 			guard,
 			observerTipo,
@@ -881,9 +959,11 @@ export async function recomputeMirrorAndHop(
 			userId,
 			now,
 			droppedLocatorsOf(outcome),
+			generations.seq,
 		);
 		return outcome;
 	}
+	generations.recomputedAt.set(key, generations.seq);
 	// STRICT host precondition: a slot stored on a record whose section does not
 	// declare the observer is not that record's value — the kernel neither
 	// computed nor healed it, so it is not a value with observers either. Hopping

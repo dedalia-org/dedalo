@@ -315,6 +315,7 @@
 	"error_record_dataframe_unduplicable": "Este registro no se puede duplicar: su campo dataframe '${component_tipo}' enmarca un registro que la copia no puede poseer (${reason})",
 	"error_record_delete_children_refused": "Algunos registros hijos no se pudieron borrar, así que se conservó el registro: ${not_deleted}",
 	"error_record_delete_failed": "No se pudo borrar el registro",
+	"error_record_derived_slot": "Escritura rechazada: este campo se calcula a partir de otros registros; sus elementos se pueden reordenar, pero no añadir ni quitar a mano",
 	"error_record_external_write_refused": "Escritura rechazada: el valor del componente procede de un servicio externo",
 	"error_record_in_use": "Otro usuario está editando el registro",
 	"error_record_lang_not_installed": "Escritura rechazada: '${lang}' no es un idioma declarado en esta instalación",

@@ -54,3 +54,23 @@
   `userId`), `test/unit/dataframe_delete_policy_native.test.ts` (the frame-target grant
   through `deletePortalLocator` as a non-admin), `test/unit/dd128_write_census_tripwire.test.ts`
   (`save.ts` and `dd_component_portal_api.ts` are `delegates`, measured by DD128_PROBED).
+
+## Addendum 2026-11-27 — the model is checked (owner ruling S7; closes the open question)
+
+Owner ruling 2026-11-27 (the rulings sheet): the door refuses a non-relation model. Order:
+after the write door (an unauthorized caller learns nothing about the model), before the
+`options.locator` check, the row lock and any read (`deletePortalLocator` step 5,
+`assertUnlinkableComponent`).
+
+| | Before | After |
+|---|---|---|
+| Model at `tipo` not stored in the `relation` column (a literal), or unknown | its column read as locators under the row lock | `request.invalid_model` (an existing code, more precise than `request.invalid`); nothing read, locked or written |
+| A COVERED observer slot (a set_dato_external mirror) | the locator removed — then rewritten by the next recompute | `record.derived_slot` (WC-2026-09-30-record-write-obligation-ledger, addendum 2026-11-27); the locator kept |
+
+- The dataframe slots and the relation family share the `relation` column, so
+  tool_indexation's "delete index" (`rsc860`) and the frame `delete_target` cascade pass.
+- **Gate reconciliation:** no parity fixture records a `delete_locator`; no re-harvest. Gates:
+  `test/unit/portal_locator_door_native.test.ts` legs k (a literal on a writable pair →
+  `request.invalid_model` while the row is locked elsewhere: refused before the lock),
+  l (the mirror → `record.derived_slot`, locator kept), m (an unauthorized caller on the
+  literal → `perm.denied`: the door first).

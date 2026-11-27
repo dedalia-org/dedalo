@@ -100,6 +100,22 @@ async function matrixTableOf(sectionTipo: string): Promise<string> {
 const HOST_SECTION = 'test6099';
 const PORTAL = 'test6157';
 const TARGET_SECTION = 'test6100';
+/**
+ * The legs that WRITE new items or unlink (insert, add_new_element,
+ * delete_locator) run on a PLAIN portal of the same host: test6157 is a COVERED
+ * observer mirror, and a hand write that changes its items is refused
+ * (`record.derived_slot` — owner ruling 2026-11-27, the dated addendum on
+ * WC-2026-09-30-record-write-obligation-ledger; gate:
+ * covered_slot_write_refusal_native). test6157's pure pins and its permutation
+ * (sort) legs stay on it. test6155 targets rsc332 (a seed-shipped section in the
+ * default `matrix` table) with relation type dd151.
+ */
+const WRITE_PORTAL = 'test6155';
+const WRITE_TARGET = seed('rsc', 332);
+
+/** The target section of a portal under test. */
+const targetOf = (portal: string): string =>
+	portal === WRITE_PORTAL ? WRITE_TARGET : TARGET_SECTION;
 
 let tsContext: Record<string, unknown>;
 const created: { sectionTipo: string; sectionId: number }[] = [];
@@ -112,22 +128,37 @@ function track(sectionTipo: string, sectionId: number): number {
 // WC-2026-08-10-section-id-int-canonical: a stored record address is an int —
 // the relation writers mint it via canonicalizeStoredSectionId, so both the
 // seeded bytes and the asserted end states are int here.
-const locatorOf = (id: number, targetId: number | string, extra: Record<string, unknown> = {}) => ({
+const locatorOf = (
+	id: number,
+	targetId: number | string,
+	extra: Record<string, unknown> = {},
+	portal: string = PORTAL,
+) => ({
 	id,
 	type: 'dd151',
 	section_id: canonicalizeStoredSectionId(targetId),
-	section_tipo: TARGET_SECTION,
-	from_component_tipo: PORTAL,
+	section_tipo: targetOf(portal),
+	from_component_tipo: portal,
 	...extra,
 });
 
-async function seedHost(locators: Record<string, unknown>[]): Promise<number> {
+/** locatorOf on the WRITE legs' plain portal. */
+const writeLocatorOf = (
+	id: number,
+	targetId: number | string,
+	extra: Record<string, unknown> = {},
+) => locatorOf(id, targetId, extra, WRITE_PORTAL);
+
+async function seedHost(
+	locators: Record<string, unknown>[],
+	portal: string = PORTAL,
+): Promise<number> {
 	const id = track(HOST_SECTION, await createSectionRecord(HOST_SECTION, -1));
 	if (locators.length > 0) {
 		await sql.unsafe(
 			`UPDATE ${await matrixTableOf(HOST_SECTION)} SET relation = COALESCE(relation, '{}'::jsonb) || jsonb_build_object($1::text, $2::text::jsonb)
 			 WHERE section_tipo = $3 AND section_id = $4`,
-			[PORTAL, JSON.stringify(locators), HOST_SECTION, id],
+			[portal, JSON.stringify(locators), HOST_SECTION, id],
 		);
 	}
 	return id;
@@ -145,7 +176,11 @@ async function portalDataOf(
 	return rows[0]?.v ?? null;
 }
 
-function saveRqo(hostId: number, changedData: Record<string, unknown>[]): Record<string, unknown> {
+function saveRqo(
+	hostId: number,
+	changedData: Record<string, unknown>[],
+	portal: string = PORTAL,
+): Record<string, unknown> {
 	return {
 		action: 'save',
 		dd_api: 'dd_core_api',
@@ -154,7 +189,7 @@ function saveRqo(hostId: number, changedData: Record<string, unknown>[]): Record
 			typo: 'source',
 			type: 'component',
 			model: 'component_portal',
-			tipo: PORTAL,
+			tipo: portal,
 			section_tipo: HOST_SECTION,
 			section_id: String(hostId),
 			mode: 'edit',
@@ -164,9 +199,9 @@ function saveRqo(hostId: number, changedData: Record<string, unknown>[]): Record
 		data: {
 			section_id: String(hostId),
 			section_tipo: HOST_SECTION,
-			tipo: PORTAL,
+			tipo: portal,
 			lang: 'lg-nolan',
-			from_component_tipo: PORTAL,
+			from_component_tipo: portal,
 			changed_data: changedData,
 		},
 	};
@@ -210,7 +245,7 @@ afterAll(async () => {
 			 WHERE section_tipo = 'dd542'
 			   AND string->'dd546'->0->>'value' = ANY($1::text[])
 			   AND misc->'dd551'->0->'value'->>'section_id' = ANY($2::text[])`,
-			[`{${PORTAL},${seed('rsc', 860)}}`, `{${ids.join(',')}}`],
+			[`{${PORTAL},${WRITE_PORTAL},${seed('rsc', 860)}}`, `{${ids.join(',')}}`],
 		);
 	}
 });
@@ -436,37 +471,45 @@ describe('applySortData (PHP sort_data pins)', () => {
 
 describe('portal edit writes, TS-native stored end states', () => {
 	test('picker insert via dispatch: stored bytes, dup ignored, self-link ignored', async () => {
-		const host = await seedHost([]);
+		const host = await seedHost([], WRITE_PORTAL);
 		const pick = () => ({
 			action: 'insert',
 			id: null,
 			value: {
-				section_tipo: TARGET_SECTION,
+				section_tipo: WRITE_TARGET,
 				section_id: 101,
 				paginated_key: 0,
-				from_component_tipo: PORTAL,
+				from_component_tipo: WRITE_PORTAL,
 			},
 		});
-		const response = await tsCall(saveRqo(host, [pick()]));
+		const response = await tsCall(saveRqo(host, [pick()], WRITE_PORTAL));
 		expect((response as { ok?: boolean }).ok).toBe(true);
 		// Differential pin: ONE stored locator, id stamped 1, normalized bytes.
-		expect(await portalDataOf(host)).toEqual([locatorOf(1, 101)]);
+		expect(await portalDataOf(host, WRITE_PORTAL)).toEqual([writeLocatorOf(1, 101)]);
 
 		// Duplicate insert: ignored (pagination.total unchanged on the client).
-		await tsCall(saveRqo(host, [pick()]));
-		expect(await portalDataOf(host)).toEqual([locatorOf(1, 101)]);
+		await tsCall(saveRqo(host, [pick()], WRITE_PORTAL));
+		expect(await portalDataOf(host, WRITE_PORTAL)).toEqual([writeLocatorOf(1, 101)]);
 
 		// Autoreference: a self-link is ignored.
 		await tsCall(
-			saveRqo(host, [
-				{
-					action: 'insert',
-					id: null,
-					value: { section_tipo: HOST_SECTION, section_id: host, from_component_tipo: PORTAL },
-				},
-			]),
+			saveRqo(
+				host,
+				[
+					{
+						action: 'insert',
+						id: null,
+						value: {
+							section_tipo: HOST_SECTION,
+							section_id: host,
+							from_component_tipo: WRITE_PORTAL,
+						},
+					},
+				],
+				WRITE_PORTAL,
+			),
 		);
-		expect(await portalDataOf(host)).toEqual([locatorOf(1, 101)]);
+		expect(await portalDataOf(host, WRITE_PORTAL)).toEqual([writeLocatorOf(1, 101)]);
 	}, 60000);
 
 	test('sort_data locator mismatch via dispatch: refused, stored data untouched', async () => {
@@ -527,25 +570,25 @@ describe('portal edit writes, TS-native stored end states', () => {
 	}, 60000);
 
 	test('add_new_element: creates + links a target with the DEFAULT project filter', async () => {
-		const host = await seedHost([]);
+		const host = await seedHost([], WRITE_PORTAL);
 		const response = await tsCall(
-			saveRqo(host, [{ action: 'add_new_element', id: null, value: TARGET_SECTION }]),
+			saveRqo(host, [{ action: 'add_new_element', id: null, value: WRITE_TARGET }], WRITE_PORTAL),
 		);
 		expect((response as { ok?: boolean }).ok).toBe(true);
 
-		const data = (await portalDataOf(host)) as Record<string, unknown>[];
+		const data = (await portalDataOf(host, WRITE_PORTAL)) as Record<string, unknown>[];
 		expect(data?.length).toBe(1);
 		const newId = Number((data[0] as { section_id: string }).section_id);
-		track(TARGET_SECTION, newId);
+		track(WRITE_TARGET, newId);
 		// link locator shape (differential pin, modulo the counter-assigned id)
-		expect(data[0]).toEqual(locatorOf(1, newId));
+		expect(data[0]).toEqual(writeLocatorOf(1, newId));
 
 		// The created record inherits the DEFAULT project filter (the host twin
 		// is fresh → empty filter → dd153/1 type dd675, the differential's case),
 		// re-stamped with the TARGET's component_filter tipo and id 1.
-		const targetFilterTipo = await getComponentFilterTipo(TARGET_SECTION);
+		const targetFilterTipo = await getComponentFilterTipo(WRITE_TARGET);
 		expect(targetFilterTipo).not.toBeNull();
-		const filter = await portalDataOf(newId, targetFilterTipo as string, TARGET_SECTION);
+		const filter = await portalDataOf(newId, targetFilterTipo as string, WRITE_TARGET);
 		expect(filter).toEqual([
 			{
 				type: 'dd675',
@@ -559,7 +602,7 @@ describe('portal edit writes, TS-native stored end states', () => {
 	}, 60000);
 
 	test('add_new_element: a host WITH a filter re-stamps it onto the target (PHP :3837-3843)', async () => {
-		const host = await seedHost([]);
+		const host = await seedHost([], WRITE_PORTAL);
 		const hostFilterTipo = await getComponentFilterTipo(HOST_SECTION);
 		expect(hostFilterTipo).not.toBeNull();
 		// seed the host's project filter with a NON-default item id (7) so the
@@ -584,15 +627,15 @@ describe('portal edit writes, TS-native stored end states', () => {
 		);
 
 		const response = await tsCall(
-			saveRqo(host, [{ action: 'add_new_element', id: null, value: TARGET_SECTION }]),
+			saveRqo(host, [{ action: 'add_new_element', id: null, value: WRITE_TARGET }], WRITE_PORTAL),
 		);
 		expect((response as { ok?: boolean }).ok).toBe(true);
-		const data = (await portalDataOf(host)) as Record<string, unknown>[];
+		const data = (await portalDataOf(host, WRITE_PORTAL)) as Record<string, unknown>[];
 		const newId = Number((data[0] as { section_id: string }).section_id);
-		track(TARGET_SECTION, newId);
+		track(WRITE_TARGET, newId);
 
-		const targetFilterTipo = await getComponentFilterTipo(TARGET_SECTION);
-		const filter = await portalDataOf(newId, targetFilterTipo as string, TARGET_SECTION);
+		const targetFilterTipo = await getComponentFilterTipo(WRITE_TARGET);
+		const filter = await portalDataOf(newId, targetFilterTipo as string, WRITE_TARGET);
 		expect(filter).toEqual([
 			{
 				type: 'dd675',
@@ -610,20 +653,22 @@ describe('portal edit writes, TS-native stored end states', () => {
 			type: 'dd96',
 			tag_id: '58',
 			section_id: '101',
-			section_tipo: TARGET_SECTION,
+			section_tipo: WRITE_TARGET,
 			section_top_id: '4',
 			section_top_tipo: HOST_SECTION,
 			tag_component_tipo: 'test6225',
-			from_component_tipo: PORTAL,
+			from_component_tipo: WRITE_PORTAL,
 		};
-		const host = await seedHost([]);
+		const host = await seedHost([], WRITE_PORTAL);
 		const response = await tsCall(
-			saveRqo(host, [{ action: 'insert', id: null, value: { ...tagLocator } }]),
+			saveRqo(host, [{ action: 'insert', id: null, value: { ...tagLocator } }], WRITE_PORTAL),
 		);
 		expect((response as { ok?: boolean }).ok).toBe(true);
 		// WC-2026-08-10-section-id-int-canonical: stored address int, the rest
 		// (tag_id, section_top_id) byte-identical.
-		expect(await portalDataOf(host)).toEqual([{ ...tagLocator, section_id: 101, id: 1 }]);
+		expect(await portalDataOf(host, WRITE_PORTAL)).toEqual([
+			{ ...tagLocator, section_id: 101, id: 1 },
+		]);
 	}, 60000);
 });
 
@@ -647,14 +692,14 @@ const deleteLocatorRqo = (
 describe('delete_locator, TS-native (bulk match / strict tag_id / full-union / dd96)', () => {
 	test('bulk removal by tag_id/type property match: result 2, survivors re-cast', async () => {
 		const seed = [
-			locatorOf(1, 101, { tag_id: 7 }),
-			locatorOf(2, 102, { tag_id: 7 }),
-			locatorOf(3, 103, { tag_id: 9 }),
-			locatorOf(4, 104),
+			writeLocatorOf(1, 101, { tag_id: 7 }),
+			writeLocatorOf(2, 102, { tag_id: 7 }),
+			writeLocatorOf(3, 103, { tag_id: 9 }),
+			writeLocatorOf(4, 104),
 		];
-		const host = await seedHost(seed);
+		const host = await seedHost(seed, WRITE_PORTAL);
 		const body = await tsCall(
-			deleteLocatorRqo(PORTAL, HOST_SECTION, host, {
+			deleteLocatorRqo(WRITE_PORTAL, HOST_SECTION, host, {
 				locator: { tag_id: 7, type: 'dd151' },
 				ar_properties: ['tag_id', 'type'],
 			}),
@@ -662,35 +707,35 @@ describe('delete_locator, TS-native (bulk match / strict tag_id / full-union / d
 		expect((body as { data?: unknown }).data).toBe(2);
 		// survivors: the PHP locator class re-persists with tag_id CAST TO STRING
 		// (differential byte-pin) — the tag_id-less locator is untouched.
-		expect(await portalDataOf(host)).toEqual([
-			locatorOf(3, 103, { tag_id: '9' }),
-			locatorOf(4, 104),
+		expect(await portalDataOf(host, WRITE_PORTAL)).toEqual([
+			writeLocatorOf(3, 103, { tag_id: '9' }),
+			writeLocatorOf(4, 104),
 		]);
 	}, 60000);
 
 	test('stored tag_id "7" vs sent 7 does NOT match (strict compare, caseB)', async () => {
-		const seed = [locatorOf(1, 101, { tag_id: '7' }), locatorOf(2, 102, { tag_id: '8' })];
-		const host = await seedHost(seed);
+		const seed = [writeLocatorOf(1, 101, { tag_id: '7' }), writeLocatorOf(2, 102, { tag_id: '8' })];
+		const host = await seedHost(seed, WRITE_PORTAL);
 		const body = await tsCall(
-			deleteLocatorRqo(PORTAL, HOST_SECTION, host, {
+			deleteLocatorRqo(WRITE_PORTAL, HOST_SECTION, host, {
 				locator: { tag_id: 7, type: 'dd151' },
 				ar_properties: ['tag_id', 'type'],
 			}),
 		);
 		expect((body as { data?: unknown }).data).toBe(0);
-		expect(await portalDataOf(host)).toEqual(seed);
+		expect(await portalDataOf(host, WRITE_PORTAL)).toEqual(seed);
 	}, 60000);
 
 	test('OMITTED ar_properties = full-union compare — no over-delete (caseA)', async () => {
 		// two locators to the SAME target, different tag_id: the full locator must
 		// remove exactly its own entry (the 4-field default would destroy both).
-		const seed = [locatorOf(1, 101, { tag_id: '5' }), locatorOf(2, 101, { tag_id: '9' })];
-		const host = await seedHost(seed);
+		const seed = [writeLocatorOf(1, 101, { tag_id: '5' }), writeLocatorOf(2, 101, { tag_id: '9' })];
+		const host = await seedHost(seed, WRITE_PORTAL);
 		const body = await tsCall(
-			deleteLocatorRqo(PORTAL, HOST_SECTION, host, { locator: { ...seed[0] } }),
+			deleteLocatorRqo(WRITE_PORTAL, HOST_SECTION, host, { locator: { ...seed[0] } }),
 		);
 		expect((body as { data?: unknown }).data).toBe(1);
-		expect(await portalDataOf(host)).toEqual([seed[1]]);
+		expect(await portalDataOf(host, WRITE_PORTAL)).toEqual([seed[1]]);
 	}, 60000);
 
 	test(`${seed('rsc', 860)} verbatim tool_indexation payload: own dd96 type honored (caseC)`, async () => {

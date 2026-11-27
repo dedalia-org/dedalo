@@ -315,6 +315,7 @@
 	"error_record_dataframe_unduplicable": "This record cannot be duplicated: its dataframe field '${component_tipo}' frames a record the copy cannot own (${reason})",
 	"error_record_delete_children_refused": "Some child records could not be deleted, so the record was kept: ${not_deleted}",
 	"error_record_delete_failed": "The record could not be deleted",
+	"error_record_derived_slot": "Write refused: this field is calculated from other records; its items can be reordered but not added or removed by hand",
 	"error_record_external_write_refused": "Write refused: the component value is derived from an external service",
 	"error_record_in_use": "The record is being edited by another user",
 	"error_record_lang_not_installed": "Write refused: '${lang}' is not a language this installation declares",

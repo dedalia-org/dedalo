@@ -116,6 +116,15 @@
  *      caller is admitted, root included. The one write let through is the
  *      login-time cost upgrade (same password, re-hashed), recognised by its own
  *      scope. Gate: test/unit/root_password_write_refusal_native.test.ts.
+ *   3k. A COVERED OBSERVER SLOT IS NOT HAND-EDITED (owner ruling 2026-11-27 —
+ *      the dated addendum on WC-2026-09-30-record-write-obligation-ledger): a
+ *      set_dato_external mirror is derived data. A hand write
+ *      (persistRecordKeys) is judged under the row lock — its item MULTISET
+ *      must equal the stored one (a pure reorder lands: the recompute keeps a
+ *      stored order), else `record.derived_slot` and nothing is written; the
+ *      atomic append and the portal unlink refuse it outright. The machinery's
+ *      own doors (mirror, re-save, restore, removal law, birth) are unchanged.
+ *      Gate: test/unit/covered_slot_write_refusal_native.test.ts.
  *   4. THE COMPONENT_IMAGE SVG ENVELOPE — a `media`-column write persists any
  *      `svg_file_data` its items carry to the .svg overlay file BEFORE the row
  *      write (PHP component_image::save → create_svg_file, which likewise
@@ -131,6 +140,7 @@
  * for the mapping of the concept onto TS.
  */
 
+import { incrementCounter } from '../api/counters.ts';
 import { canonicalEquals, canonicalJson } from '../concepts/canonical_json.ts';
 import { ACTIVITY_SECTION_TIPO, AUDIT_TIPOS } from '../concepts/section.ts';
 import { type MatrixJsonbColumn, readMatrixRecord } from '../db/matrix.ts';
@@ -270,7 +280,9 @@ export async function persistRecordKeys(
 		door: 'persistRecordKeys',
 		law: 'save',
 		ledger: true,
-		coveredSlots: 'change',
+		// §3k — a hand write of a COVERED observer slot changes no item (a pure
+		// reorder, or the same value), or it is refused (record.derived_slot).
+		coveredSlots: 'refuse',
 		targets: 'verify',
 	});
 }
@@ -397,12 +409,15 @@ interface KeyWriteMode {
 	/** false = cascade-owned (no ledger entry, no before-image read). */
 	ledger: boolean;
 	/**
-	 * What a written COVERED OBSERVER slot declares: `change` — like any key (an
-	 * ordinary save of a mirror is the curator's value, owner decision pending in
-	 * WC-2026-09-30-record-write-obligation-ledger); `recompute` — a restored past
-	 * derivation: never propagated, recomputed after COMMIT (persistRestoredKeys).
+	 * What a written COVERED OBSERVER slot declares: `change` — like any key (the
+	 * observer machinery's own doors: the mirror recompute, the re-save, the
+	 * removal law's strip/wipe — a derivation, or a removal the death recompute
+	 * re-derives); `recompute` — a restored past derivation: never propagated,
+	 * recomputed after COMMIT (persistRestoredKeys); `refuse` — a HAND write
+	 * (persistRecordKeys, §3k): judged under the row lock, refused
+	 * (`record.derived_slot`) unless its item multiset equals the stored one.
 	 */
-	coveredSlots: 'change' | 'recompute';
+	coveredSlots: 'change' | 'recompute' | 'refuse';
 	/**
 	 * §3h — whether an ADDED locator's target is locked and judged (`verify`), or
 	 * the entry is exempt, with the reason stated where the census reads it.
@@ -439,18 +454,89 @@ async function planKeyObligations(
 	observed: SavePathItem[];
 	indexed: SavePathItem[];
 	recomputed: string[];
+	guarded: string[];
 	targeted: SavePathItem[];
 }> {
 	// A restored covered slot is RECOMPUTED, never declared as a change (see mode.coveredSlots).
 	const recomputed =
 		mode.ledger && mode.coveredSlots === 'recompute' ? await coveredSlotKeys(savePath) : [];
+	// §3k — a hand-written covered slot is JUDGED under the row lock.
+	const guarded = mode.coveredSlots === 'refuse' ? await coveredSlotKeys(savePath) : [];
 	const observed = mode.ledger ? await observedItems(savePath, recomputed) : [];
 	return {
 		observed,
 		indexed: await indexedRelationItems(savePath, mode.law),
 		recomputed,
+		guarded,
 		targeted: targetedItems(savePath, mode),
 	};
+}
+
+/**
+ * §3k — THE DERIVED-SLOT REFUSAL (owner ruling 2026-11-27, the dated addendum on
+ * WC-2026-09-30-record-write-obligation-ledger). A COVERED observer slot is
+ * derived data: the recompute rebuilds its ITEMS from truth, so a hand edit that
+ * adds, removes or swaps one would silently vanish at the next recompute. Each
+ * guarded key's value AS IT WILL BE STORED (after the save rules) is compared
+ * with the stored value, under the row lock, as a MULTISET of canonical items:
+ * equal (the same value, or a pure permutation — the recompute's order-preserving
+ * merge keeps a curator's order, so a reorder never vanishes) passes; anything
+ * else throws `record.derived_slot`, counted `record_derived_slot_refused`, and
+ * the transaction rolls back (no value, no TM row, no activity row).
+ */
+async function assertGuardedKeys(
+	target: RecordWriteTarget,
+	guarded: readonly string[],
+	savePath: readonly SavePathItem[],
+	door: string,
+	befores: ReadonlyMap<string, unknown[]>,
+): Promise<void> {
+	for (const item of savePath) {
+		if (item.column !== 'relation' || !guarded.includes(item.key)) continue;
+		const before =
+			befores.get(keySlot(item.column, item.key)) ?? (await lockedKeyImage(target, item, door));
+		if (sameItemMultiset(before, asItems(item.value))) continue;
+		throw derivedSlotRefusal(target, item.key, door);
+	}
+}
+
+/** Whether two item lists hold the same items, order ignored (canonical bytes per item). */
+function sameItemMultiset(left: readonly unknown[], right: readonly unknown[]): boolean {
+	if (left.length !== right.length) return false;
+	const canonical = (items: readonly unknown[]) => items.map((item) => canonicalJson(item)).sort();
+	const a = canonical(left);
+	const b = canonical(right);
+	return a.every((value, index) => value === b[index]);
+}
+
+/** §3k — the typed refusal of a hand write that changes a covered slot's items (counted). */
+function derivedSlotRefusal(target: RecordWriteTarget, tipo: string, door: string): DedaloError {
+	incrementCounter('record_derived_slot_refused');
+	return new DedaloError('record.derived_slot', {
+		message: `${door}: write refused to the COVERED observer slot '${tipo}' @ ${target.sectionTipo}/${target.sectionId} — derived data (recomputed from the records that reference it); only a reorder of its stored items may be written by hand`,
+		coordinates: {
+			section_tipo: target.sectionTipo,
+			section_id: target.sectionId,
+			tipo,
+		},
+	});
+}
+
+/**
+ * §3k at the doors that never reach writeKeys with a stored value to compare —
+ * the atomic append (an append exists to ADD) and the portal unlink (a removal):
+ * a covered relation key is refused outright. Exported for the unlink door
+ * (relations/save.ts deletePortalLocator).
+ */
+export async function assertNotCoveredSlot(
+	target: RecordWriteTarget,
+	column: MatrixJsonbColumn,
+	tipo: string,
+	door: string,
+): Promise<void> {
+	if (column !== 'relation') return;
+	const { isCoveredObserverTipo } = await import('../section/record/observers.ts');
+	if (await isCoveredObserverTipo(tipo)) throw derivedSlotRefusal(target, tipo, door);
 }
 
 /**
@@ -835,12 +921,18 @@ async function machineNameRuledPath(
  * target to lock, a parent link's cycle check, an image_id stem to judge.
  */
 function needsTransactionPath(
-	plan: { observed: readonly unknown[]; indexed: readonly unknown[]; targeted: readonly unknown[] },
+	plan: {
+		observed: readonly unknown[];
+		indexed: readonly unknown[];
+		targeted: readonly unknown[];
+		guarded: readonly unknown[];
+	},
 	parentLink: boolean,
 	stemRuled: boolean,
 ): boolean {
 	return (
 		plan.observed.length > 0 ||
+		plan.guarded.length > 0 ||
 		plan.indexed.length > 0 ||
 		plan.targeted.length > 0 ||
 		parentLink ||
@@ -970,6 +1062,7 @@ async function writeKeys(
 		await lockAddedTargetsAhead(target, plan.targeted);
 		const befores = new Map<string, unknown[]>();
 		const changes = await observedChanges(target, plan.observed, mode.door, befores);
+		await assertGuardedKeys(target, plan.guarded, storedPath, mode.door, befores);
 		await assertTargetedKeys(target, plan.targeted, mode.door, befores);
 		if (parentLink) await assertParentLinkKeys(target, savePath, 'replace');
 		await assertStemRuledKeys(target, stemRuled, mode.door);
@@ -1033,6 +1126,8 @@ export async function persistAppendedKeyItems(
 	derived: WriteDerivation,
 ): Promise<void> {
 	await refuseRootPasswordChange(target, [key], 'persistAppendedKeyItems');
+	// §3k — an append ADDS: a covered observer slot is never appended to by hand.
+	await assertNotCoveredSlot(target, column, key, 'persistAppendedKeyItems');
 	await assertAppendableKey(target, column, key);
 	await withTransaction(async () => {
 		// §3h — the inserts' targets locked FIRST, before anything locks the row.

@@ -851,6 +851,15 @@ The same node reached along two different branches is a benign diamond,
 deduplicated and counted as `observers_cascade_converged_skipped`. The real
 graph on this install is depth 2 with zero cycles; the budget is a backstop.
 
+Each mirror is recomputed **once per operation** — with one exception. When a
+mirror of a mirror was recomputed while the mirror it reads still held a stale
+value (for example, a link saved in the same transaction that restores a
+deleted record whose old mirror lists that link), and that mirror is then
+corrected, the mirror of the mirror is **recomputed again** in the same
+operation and counted as `observers_cascade_regenerated`. Only a correction
+made by a recompute triggers the second pass; an ordinary save never does, so
+the cost of a plain save is unchanged.
+
 Which branches emit a hop is not uniform, and the asymmetry is deliberate:
 
 - a **`set_dato_external`** recompute emits one only when it actually persisted
@@ -878,6 +887,24 @@ Measured cost: one external-mirror hop p50 1.3 ms, p90 3.1 ms; the widest
 records — mirrors up to 1,189 entries — p50 10.6 ms; the worst real case, 4,547
 referencers, 22 ms. Cost *per entry* falls as fan-out grows (61.8 ms down to
 5.2 ms per 100 entries), so the recompute is sub-linear in practice.
+
+## A mirror is not edited by hand
+
+An external mirror is **derived data**: the next recompute rebuilds its items
+from the records that reference this one. A hand edit that would vanish at the
+next recompute is therefore refused, with the message *"this field is calculated
+from other records"* (`record.derived_slot`):
+
+- **Adding, removing or replacing an item** of a mirror — from the edit form,
+  the API, the assistant, or a portal's unlink action — is refused, and nothing
+  is saved.
+- **Reordering** the items is allowed: the recompute keeps the stored order, so
+  a curator's order survives.
+- **Importing** a file with a column for a mirror reports that column as not
+  imported and imports the rest of the row. The mirror follows from the imported
+  records that reference this one.
+
+To change what a mirror lists, change the records that point at it.
 
 ## Refreshing a mirror by hand
 

@@ -34,6 +34,7 @@ export {
 	type AuditStamp,
 	afterRecordWrite,
 	applyKeySaveRules,
+	assertNotCoveredSlot,
 	buildModifiedAuditWrites,
 	type ChangedKeysDoor,
 	dropCoveredObserverUnits,

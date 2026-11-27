@@ -315,6 +315,7 @@
 	"error_record_dataframe_unduplicable": "Este registo não pode ser duplicado: o seu campo dataframe '${component_tipo}' enquadra um registo que a cópia não pode possuir (${reason})",
 	"error_record_delete_children_refused": "Não foi possível apagar alguns registos filhos, por isso o registo foi mantido: ${not_deleted}",
 	"error_record_delete_failed": "Não foi possível apagar o registo",
+	"error_record_derived_slot": "Escrita recusada: este campo é calculado a partir de outros registos; os seus elementos podem ser reordenados, mas não adicionados nem removidos à mão",
 	"error_record_external_write_refused": "Escrita recusada: o valor do componente provém de um serviço externo",
 	"error_record_in_use": "O registo está a ser editado por outro utilizador",
 	"error_record_lang_not_installed": "Escrita recusada: '${lang}' não é uma língua declarada por esta instalação",

@@ -54,6 +54,10 @@ import { DB_READY } from '../helpers/db_ready.ts';
 const HOST_SECTION = 'test6099';
 const PORTAL = 'test6155';
 const SLOT = 'test6783';
+/** A literal (component_input_text) child of the host section — not a relation. */
+const LITERAL = 'test6110';
+/** The host's COVERED observer slot (a set_dato_external mirror). */
+const MIRROR = 'test6157';
 const PORTAL_TARGET_SECTION = 'test2';
 const FRAME_TARGET_SECTION = 'test6100';
 const USERS = 'dd128';
@@ -543,6 +547,78 @@ describe.if(DB_READY)(
 				await pending?.catch(() => undefined);
 			}
 			expect(verdict).toBe('perm.out_of_scope');
+		});
+
+		/**
+		 * k–m (owner ruling 2026-11-27, WC-2026-10-01-delete-locator-write-door
+		 * addendum): the door unlinks LOCATORS — a tipo whose model is not a
+		 * relation (a literal: test6110, component_input_text) is
+		 * `request.invalid_model` AFTER the write door and BEFORE the row lock; a
+		 * COVERED observer slot (the mirror test6157) is `record.derived_slot`
+		 * (derived data: an unlink would vanish at the next recompute).
+		 */
+		test('k. a writable pair on a LITERAL component → request.invalid_model before the row lock, nothing changed', async () => {
+			const host = await seedHost();
+			const literal = () => snapshot(HOST_TABLE, HOST_SECTION, host, [PORTAL, SLOT, LITERAL]);
+			const seed = await literal();
+			const connection = await sql.reserve();
+			let pending: Promise<unknown> | null = null;
+			let verdict = 'unset';
+			try {
+				await connection.unsafe('BEGIN');
+				await connection.unsafe(
+					`SELECT id FROM "${HOST_TABLE}" WHERE section_tipo = $1 AND section_id = $2 FOR UPDATE`,
+					[HOST_SECTION, host],
+				);
+				pending = unlink(admin, host, L1(), LITERAL);
+				const timeout = new Promise<string>((resolve) => {
+					setTimeout(() => resolve('timed out waiting on the row lock'), 3000);
+				});
+				verdict = await Promise.race([
+					pending.then(
+						(value) => `served: ${JSON.stringify(value)}`,
+						(error: unknown) => (error instanceof DedaloError ? error.code : String(error)),
+					),
+					timeout,
+				]);
+			} finally {
+				await connection.unsafe('ROLLBACK');
+				connection.release();
+				await pending?.catch(() => undefined);
+			}
+			expect(verdict).toBe('request.invalid_model');
+			expect(await literal()).toEqual(seed);
+		});
+
+		test('l. delete_locator on a COVERED mirror → record.derived_slot, the locator kept', async () => {
+			const host = await seedHost();
+			const mirrorItem = relationLocator(MIRROR, FRAME_TARGET_SECTION, frameTargets[0], 'dd151', 1);
+			await sql.unsafe(
+				`UPDATE "${HOST_TABLE}" SET relation = COALESCE(relation, '{}'::jsonb) || $1::text::jsonb
+				 WHERE section_tipo = $2 AND section_id = $3`,
+				[encodeForJsonb({ [MIRROR]: [mirrorItem] }), HOST_SECTION, host],
+			);
+			const mirrorSnapshot = () => snapshot(HOST_TABLE, HOST_SECTION, host, [MIRROR]);
+			await expectRefusedUnchanged(
+				() => unlink(admin, host, mirrorItem, MIRROR),
+				'record.derived_slot',
+				mirrorSnapshot,
+				mirrorSnapshot,
+				MIRROR,
+			);
+			expect((await mirrorSnapshot()).keys[0]).not.toBeNull();
+		});
+
+		test('m. an UNAUTHORIZED caller on the literal → perm.denied (the door first: it learns nothing about the model)', async () => {
+			const host = await seedHost();
+			const literal = () => snapshot(HOST_TABLE, HOST_SECTION, host, [PORTAL, SLOT, LITERAL]);
+			await expectRefusedUnchanged(
+				() => unlink(identities.CONTROL.principal, host, L1(), LITERAL),
+				'perm.denied',
+				literal,
+				literal,
+				LITERAL,
+			);
 		});
 
 		test('j. the locator is checked AFTER the door', async () => {

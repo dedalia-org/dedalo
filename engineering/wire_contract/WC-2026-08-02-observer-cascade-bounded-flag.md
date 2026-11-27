@@ -128,3 +128,20 @@ hop (`outcome.wrote === true`), and pure-drop recomputes now persist where
 before they were withheld. Hop VOLUME therefore rises for removal-shaped
 saves. Still bounded by the same visited set and depth budget; the measured
 real graph remains depth ≤ 2 with zero cycles.
+
+## Addendum 2026-11-27 — execute-once becomes generation-aware (owner ruling S7)
+
+The ledgered divergence from PHP's re-execute-to-fixpoint narrows: a recompute is still done
+once per logical operation, UNLESS its input mirror was written by a DERIVED write after it —
+then it is redone in the same operation (counter `observers_cascade_regenerated`), and a hop
+already emitted is re-emitted only for that newer generation (`CascadeGuard.generations`,
+`inputSeq`). The bound is unchanged: the depth budget (`MAX_CASCADE_DEPTH`), the chain
+cycle check (a node on its own chain is refused whatever its generation), and generations
+count derived writes only — a primary write never bumps one, so the converged diamond of
+relays stays deduplicated (`observers_cascade_converged_skipped`) and the 1,189-owner
+delete loop stays execute-once. Why: a mirror of a mirror recomputed while a restored
+mirror still held its snapshot kept a phantom until `observer_reconcile` (the stated limit
+of WC-2026-09-30-record-write-obligation-ledger, closed by its 2026-11-27 addendum). Gates:
+`test/unit/obligation_ledger_native.test.ts` 17f (redone, converges) and 17g (no redo for
+ordinary saves), `test/unit/observer_cascade_native.test.ts` (converged diamond, cycle,
+depth budget — unchanged).

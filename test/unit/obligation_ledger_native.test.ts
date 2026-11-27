@@ -127,9 +127,10 @@ import { config } from '../../src/config/config.ts';
 import { getCounters } from '../../src/core/api/counters.ts';
 import { readMatrixRecord } from '../../src/core/db/matrix.ts';
 import { isInTransaction, sql, withTransaction } from '../../src/core/db/postgres.ts';
+import { recordBulkPair } from '../../src/core/db/time_machine.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
-import { deletePortalLocator } from '../../src/core/relations/save.ts';
+import { deletePortalLocator, deriveRelationSearch } from '../../src/core/relations/save.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import {
 	deleteSectionData,
@@ -141,7 +142,10 @@ import {
 	clearObserverSubscriptionRegistry,
 	getSubscriptionRegistry,
 } from '../../src/core/section/record/observer_subscriptions.ts';
-import { isCoveredObserverTipo } from '../../src/core/section/record/observers.ts';
+import {
+	isCoveredObserverTipo,
+	propagateToObservers,
+} from '../../src/core/section/record/observers.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
 import { enqueueObservedChange } from '../../src/core/section_record/obligation_ledger.ts';
 import {
@@ -816,23 +820,68 @@ async function saveLink(link: number, hubs: number[]): Promise<void> {
 	);
 }
 
-/** A curator (or bulk run) save of the hub's MIRROR itself — an ordinary save. */
-async function saveHubMirror(
-	hub: number,
-	links: number[],
-	extra: { bulk?: number; skipModifiedStamp?: boolean } = {},
+/**
+ * A LEGACY bulk run's write of a covered MIRROR key: the key's new value written
+ * raw, with the run's undo-log pair. Since 2026-11-27 no door writes a covered
+ * slot by hand (record_write §3k: `record.derived_slot`) — but runs recorded
+ * BEFORE that ruling hold such pairs, and their revert must still keep the
+ * mirror derived. `frames` (a dataframe slot of the main) is composed into the
+ * same pair, as a save of the main composes it (relations/dataframe_slots.ts).
+ * The legacy save's own propagation (the main's change, its dropped items as
+ * `removed`) runs after the write, as that door's post-COMMIT drain did.
+ */
+async function plantLegacyMirrorRun(
+	target: { sectionTipo: string; sectionId: number; tipo: string },
+	after: unknown[],
+	run: number,
+	frames?: { slot: string; after: unknown[] },
 ): Promise<void> {
-	await saveOn(
-		HUB_SECTION,
-		hub,
-		HUB_MIRROR,
-		links.map((link) => ({
-			type: 'dd151',
-			section_tipo: LINK_SECTION,
-			section_id: link,
-			from_component_tipo: HUB_MIRROR,
-		})),
-		extra,
+	const { sectionTipo, sectionId, tipo } = target;
+	const read = async (key: string): Promise<unknown[]> => {
+		const value = await keyOf(sectionTipo, sectionId, 'relation', key);
+		return Array.isArray(value) ? value : [];
+	};
+	const mainBefore = await read(tipo);
+	const before = [...mainBefore, ...(frames ? await read(frames.slot) : [])];
+	const patch: Record<string, unknown> = { [tipo]: after };
+	if (frames) patch[frames.slot] = frames.after;
+	await sql.unsafe(
+		`UPDATE "${TABLE}" SET relation = COALESCE(relation, '{}'::jsonb) || $3::text::jsonb
+		  WHERE section_tipo = $1 AND section_id = $2`,
+		[sectionTipo, sectionId, JSON.stringify(patch)],
+	);
+	const pair = await recordBulkPair({
+		coords: { sectionTipo, sectionId, componentTipo: tipo },
+		lang: 'lg-nolan',
+		userId: USER_ID,
+		bulkId: run,
+		before,
+		after: [...after, ...(frames?.after ?? [])],
+	});
+	expect(pair, 'FLOOR: the legacy run recorded no pair').not.toBeNull();
+	const address = (item: unknown) => {
+		const locator = item as { section_tipo?: unknown; section_id?: unknown };
+		return `${String(locator.section_tipo)}|${String(locator.section_id)}`;
+	};
+	const kept = new Set(after.map(address));
+	await propagateToObservers(
+		tipo,
+		sectionTipo,
+		sectionId,
+		{
+			saved: after,
+			removed: mainBefore.filter((item) => !kept.has(address(item))),
+			origin: 'keys',
+		},
+		USER_ID,
+	);
+}
+
+/** The hub mirror item listing `link`, as stored. */
+async function hubMirrorItem(hub: number, link: number): Promise<unknown> {
+	const bag = await keyOf(HUB_SECTION, hub, 'relation', HUB_MIRROR);
+	return (Array.isArray(bag) ? bag : []).find(
+		(entry) => Number((entry as { section_id: unknown }).section_id) === link,
 	);
 }
 
@@ -1658,15 +1707,9 @@ describe('CORE-2: the observer recompute indexes an _hi mirror by the save law',
 			  WHERE section_tipo = $1 AND section_id = $2`,
 			[DEG_HOST, host, DEG_HI, JSON.stringify(stored)],
 		);
-		// THE ORACLE: what a normal save of the same value indexes, on a twin host.
-		const twin = await createSectionRecord(DEG_HOST, USER_ID);
-		await saveOn(
-			DEG_HOST,
-			twin,
-			DEG_HI,
-			stored.map(({ id: _id, ...rest }) => rest),
-		);
-		const expected = ancestorSet(await keyOf(DEG_HOST, twin, 'relation_search', DEG_HI));
+		// THE ORACLE: what the SAVE law indexes for the same value (a hand save of
+		// the covered slot itself is refused since 2026-11-27 — record_write §3k).
+		const expected = ancestorSet(await deriveRelationSearch(DEG_HI, stored, 'save'));
 		expect(expected.length, 're-read this gate: the save law indexed nothing').toBeGreaterThan(0);
 		expect(await keyOf(DEG_HOST, host, 'relation_search', DEG_HI)).toBeUndefined(); // FLOOR
 
@@ -2157,7 +2200,12 @@ describe('the bulk revert keeps a mirror DERIVED', () => {
 		await saveLink(stays, [hub]);
 		expect(await hubMirrorOf(hub)).toEqual([leaves, stays]); // FLOOR: the cascade built it
 		const run = await newRun();
-		await saveHubMirror(hub, [stays], { bulk: run });
+		// A LEGACY run (recorded before the 2026-11-27 ruling) wrote the mirror down.
+		await plantLegacyMirrorRun(
+			{ sectionTipo: HUB_SECTION, sectionId: hub, tipo: HUB_MIRROR },
+			[await hubMirrorItem(hub, stays)],
+			run,
+		);
 		expect(await hubMirrorOf(hub)).toEqual([stays]);
 		// The referencer leaves AFTER the run: truth is [stays], which the mirror
 		// already holds (a no-drift recompute — the run's pair stays revertable).
@@ -2194,10 +2242,15 @@ describe('the bulk revert keeps a mirror DERIVED', () => {
 		expect(JSON.stringify(stampsBefore)).toContain('1906'); // FLOOR: the sentinel
 		const run = await newRun();
 		// The importer's row shape (a CSV carrying dd201): every save with the stamp
-		// SUPPRESSED — the mirror first, dd201 LAST, so the revert (newest unit
+		// SUPPRESSED — the mirror first (a LEGACY run's write, recorded before the
+		// 2026-11-27 ruling: no stamp), dd201 LAST, so the revert (newest unit
 		// first) restores the stamp BEFORE the mirror unit's recompute drains: a
 		// recompute that stamps is then the last word on the record's stamps.
-		await saveHubMirror(hub, [stays], { bulk: run, skipModifiedStamp: true });
+		await plantLegacyMirrorRun(
+			{ sectionTipo: HUB_SECTION, sectionId: hub, tipo: HUB_MIRROR },
+			[await hubMirrorItem(hub, stays)],
+			run,
+		);
 		await saveOn(
 			HUB_SECTION,
 			hub,
@@ -2260,13 +2313,22 @@ describe('the bulk revert keeps a mirror DERIVED', () => {
 	test('14e: a bulk revert of a COMPOSED unit whose main is a covered mirror (with its dataframe slot) — the main converges on truth, the departed referencer never reaches the mirror’s own observers, the kept item keeps its frame', async () => {
 		const { hub, first: leaves, second: stays, rateSecond } = await framedHub();
 		const run = await newRun();
-		// The run saves the mirror down to `stays` (its item kept as stored) — the
-		// main AND its frame slot in one composed pair (the save's remove cascade
-		// drops `leaves`' frame).
+		// A LEGACY run (recorded before the 2026-11-27 ruling) saved the mirror down
+		// to `stays` (its item kept as stored) — the main AND its frame slot in one
+		// composed pair (that save's remove cascade dropped `leaves`' frame).
 		const staysItem = ((await keyOf(HUBF_SECTION, hub, 'relation', HUBF_MIRROR)) as unknown[]).find(
 			(entry) => Number((entry as { section_id: unknown }).section_id) === stays,
 		);
-		await saveOn(HUBF_SECTION, hub, HUBF_MIRROR, [staysItem], { bulk: run });
+		const staysId = Number((staysItem as { id: unknown }).id);
+		const staysFrames = (
+			(await keyOf(HUBF_SECTION, hub, 'relation', HUBF_FRAME)) as unknown[]
+		).filter((frame) => Number((frame as { id_key: unknown }).id_key) === staysId);
+		await plantLegacyMirrorRun(
+			{ sectionTipo: HUBF_SECTION, sectionId: hub, tipo: HUBF_MIRROR },
+			[staysItem],
+			run,
+			{ slot: HUBF_FRAME, after: staysFrames },
+		);
 		expect(await hubFMirrorOf(hub)).toEqual([stays]);
 		// `leaves` leaves AFTER the run: truth is [stays], which the mirror already
 		// holds (a no-drift recompute — the run's composed pair stays revertable).
@@ -2448,6 +2510,87 @@ describe('the covered UNIT: a mirror and the frames that pair with its items mov
 		).toEqual([]);
 		expect(await framePairing(HUBF_SECTION, f.hub)).toEqual(f.pairing);
 		expect(await backFOf(f.first)).toEqual([f.hub]);
+	}, 90_000);
+});
+
+// ---------------------------------------------------------------------------
+// 17f/17g — the depth-2 back-mirror is GENERATION-aware (owner ruling
+// 2026-11-27, WC-2026-09-30-record-write-obligation-ledger addendum): a
+// recompute whose input mirror was written AFTER it is REDONE in the same
+// operation (counted observers_cascade_regenerated) — never left on a phantom
+// until observer_reconcile. Only DERIVED mirror writes count as generations, so
+// an ordinary save pays no redo (17g).
+// ---------------------------------------------------------------------------
+
+describe('17f/17g: a mirror of a mirror converges in ONE operation (generation-aware dedup)', () => {
+	/** BACK history rows on one link — one per recompute that WROTE it. */
+	async function backHistoryRows(link: number): Promise<number> {
+		return historyRows(LINK_SECTION, link, BACK);
+	}
+
+	test('17f: a link save queued BEFORE the undelete of a hub it left — the back-mirror converges without the phantom hub', async () => {
+		const hub = await newHub();
+		const link = await createSectionRecord(LINK_SECTION, USER_ID);
+		await saveLink(link, [hub]);
+		expect(await hubMirrorOf(hub)).toEqual([link]); // FLOOR
+		expect(await backOf(link)).toEqual([hub]); // FLOOR: the depth-2 cascade runs
+		await deleteSectionRecord(HUB_SECTION, hub, USER_ID);
+		const hubRow = await wholeRecordRow(HUB_SECTION, hub);
+		// FLOOR: the snapshot's mirror lists the link — the phantom once the hub is back.
+		expect(JSON.stringify((hubRow.data as Record<string, unknown>).relation ?? {})).toContain(
+			HUB_MIRROR,
+		);
+		// The link leaves while the hub is gone (raw — nothing propagates).
+		await sql.unsafe(
+			`UPDATE "${TABLE}" SET relation = relation - $3 WHERE section_tipo = $1 AND section_id = $2`,
+			[LINK_SECTION, link, LINK],
+		);
+		const hub2 = await newHub();
+		const regeneratedBefore = getCounters().observers_cascade_regenerated ?? 0;
+		const run = await newRun();
+
+		await withTransaction(async () => {
+			await saveLink(link, [hub2]);
+			const outcome = await undeleteCascadeRecord(markerFor(HUB_SECTION, hub, hubRow), {
+				principal: await resolvePrincipal(USER_ID),
+				userId: USER_ID,
+				newBulkId: run,
+			});
+			expect(outcome.kind).toBe('done');
+		});
+
+		expect(await hubMirrorOf(hub), 'the undeleted hub’s mirror is not truth').toEqual([]);
+		expect(await hubMirrorOf(hub2)).toEqual([link]);
+		expect(
+			await backOf(link),
+			'the back-mirror was recomputed while the undeleted hub’s snapshot still listed the link, and the execute-once dedup swallowed the redo its convergence owed — the phantom hub stays until observer_reconcile',
+		).toEqual([hub2]);
+		expect((getCounters().observers_cascade_regenerated ?? 0) - regeneratedBefore).toBe(1);
+	}, 90_000);
+
+	test('17g: two link saves reaching the same hub in ONE transaction, no restore — no redo, each back-mirror written once', async () => {
+		const hub2 = await newHub();
+		const link = await createSectionRecord(LINK_SECTION, USER_ID);
+		const link2 = await createSectionRecord(LINK_SECTION, USER_ID);
+		const regeneratedBefore = getCounters().observers_cascade_regenerated ?? 0;
+		const historyBefore = [await backHistoryRows(link), await backHistoryRows(link2)];
+		await withTransaction(async () => {
+			await saveLink(link, [hub2]);
+			await saveLink(link2, [hub2]);
+		});
+		expect(await hubMirrorOf(hub2)).toEqual([link, link2]);
+		expect(await backOf(link)).toEqual([hub2]);
+		expect(await backOf(link2)).toEqual([hub2]);
+		expect(
+			(getCounters().observers_cascade_regenerated ?? 0) - regeneratedBefore,
+			'an ordinary save paid a redo — the second entry’s arrival at the hub mirror (no newer DERIVED input) was recomputed again, or generations counted a PRIMARY write',
+		).toBe(0);
+		// ONE recompute write per back-mirror never written before: its history row
+		// plus the first-write baseline row the kernel backfills — a second adds more.
+		expect([await backHistoryRows(link), await backHistoryRows(link2)]).toEqual([
+			(historyBefore[0] as number) + 2,
+			(historyBefore[1] as number) + 2,
+		]);
 	}, 90_000);
 });
 

@@ -315,6 +315,7 @@
 	"error_record_dataframe_unduplicable": "اس ریکارڈ کی نقل نہیں بنائی جا سکتی: اس کی ڈیٹا فریم فیلڈ '${component_tipo}' ایک ایسے ریکارڈ کو فریم کرتی ہے جس کی نقل مالک نہیں ہو سکتی (${reason})",
 	"error_record_delete_children_refused": "کچھ ذیلی ریکارڈ حذف نہیں ہو سکے، اس لیے ریکارڈ برقرار رکھا گیا: ${not_deleted}",
 	"error_record_delete_failed": "ریکارڈ حذف نہیں ہو سکا",
+	"error_record_derived_slot": "لکھنا مسترد: یہ فیلڈ دوسرے ریکارڈز سے شمار کی جاتی ہے؛ اس کے آئٹمز کی ترتیب بدلی جا سکتی ہے لیکن انہیں ہاتھ سے شامل یا ہٹایا نہیں جا سکتا",
 	"error_record_external_write_refused": "لکھنا مسترد: جزو کی قدر ایک بیرونی سروس سے اخذ شدہ ہے",
 	"error_record_in_use": "ریکارڈ میں کوئی دوسرا صارف ترمیم کر رہا ہے",
 	"error_record_lang_not_installed": "لکھنا مسترد: '${lang}' ایسی زبان نہیں جس کا یہ انسٹالیشن اعلان کرتی ہو",

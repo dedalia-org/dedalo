@@ -3389,6 +3389,25 @@ export const ERROR_REGISTRY = {
 		disclosure: 'operator',
 		retryable: false,
 	},
+	'record.derived_slot': {
+		category: 'caller',
+		status: 400,
+		label_key: 'error_record_derived_slot',
+		// A hand write of a COVERED observer slot (a set_dato_external mirror —
+		// derived data, recomputed from the records that reference it) that
+		// changes its item MULTISET: an add, a remove, a swap. Refused by the
+		// record-write chokepoint (persistRecordKeys, persistAppendedKeyItems) and
+		// by the portal unlink door (owner ruling 2026-11-27, the addenda on
+		// WC-2026-09-30-record-write-obligation-ledger and
+		// WC-2026-10-01-delete-locator-write-door): the edit would vanish at the
+		// next recompute. A pure reorder is NOT refused (the recompute keeps a stored
+		// order). Nothing is written; the whole transaction rolls back.
+		message:
+			'Write refused: this field is calculated from other records; its items can be reordered but not added or removed by hand',
+		severity: 'warn',
+		disclosure: 'public',
+		retryable: false,
+	},
 	'record.root_password_write_refused': {
 		category: 'permission',
 		status: 403,

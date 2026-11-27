@@ -1710,8 +1710,8 @@ export interface PortalLocatorRemoval {
  * floor 2 — the dd128-aware PAIR and the record SCOPE) BEFORE any read, lock
  * or write; the effect ({@link removePortalLocatorUnderGrant}) is private and
  * takes the grant, so it cannot be reached with an unauthorized request. The
- * order: address → grammar → section floor 2 → pair 2 → scope → locator →
- * the locked transaction. REFUSES by THROWING (ERRORS_SPEC §4):
+ * order: address → grammar → section floor 2 → pair 2 → scope → model →
+ * locator → the locked transaction. REFUSES by THROWING (ERRORS_SPEC §4):
  *   - `request.invalid_options` — a missing address; once authorized, a
  *     missing / non-object locator;
  *   - `request.invalid`         — a tipo or section_id that is not a target
@@ -1719,7 +1719,11 @@ export interface PortalLocatorRemoval {
  *   - `perm.denied`             — the section below 2 (consultation-capped) or
  *     the (section, portal) pair below 2 (dd128 own-record aware);
  *   - `perm.out_of_scope`       — the record is outside the caller's projects,
- *     or its id is not a record address (non-positive), admins included.
+ *     or its id is not a record address (non-positive), admins included;
+ *   - `request.invalid_model`   — once authorized, a component that stores no
+ *     locators (its model is not a relation-column model, or unknown);
+ *   - `record.derived_slot`     — once authorized, a COVERED observer slot (a
+ *     derived mirror: the unlink would vanish at the next recompute).
  */
 export async function deletePortalLocator(
 	// `isDeveloper` is optional so an existing caller that only knows the
@@ -1756,7 +1760,14 @@ export async function deletePortalLocator(
 		{ section_tipo: sectionTipo, component_tipo: tipo, section_id: sectionId },
 		{ mode: 'write', level: 2, sectionFloor: 2, door: 'relations.delete_portal_locator' },
 	);
-	// 5. The locator — validated only once the caller is authorized (an
+	// 5. THE MODEL (owner ruling 2026-11-27, the dated addendum on
+	// WC-2026-10-01-delete-locator-write-door) — after the door (an unauthorized
+	// caller learns nothing about the model), before anything is read or locked:
+	// this door unlinks LOCATORS, so the component must store in the relation
+	// column; and a COVERED observer slot (a set_dato_external mirror) is derived
+	// data — an unlink would vanish at the next recompute (record.derived_slot).
+	await assertUnlinkableComponent(grant);
+	// 6. The locator — validated only once the caller is authorized (an
 	// unauthorized caller learns nothing about the payload's shape; the
 	// delete_tag precedent).
 	const locator = options.locator;
@@ -1773,6 +1784,34 @@ export async function deletePortalLocator(
 	// tag_id would be destroyed).
 	const properties = Array.isArray(options.ar_properties) ? options.ar_properties : [];
 	return removePortalLocatorUnderGrant(grant, locator, properties);
+}
+
+/**
+ * The unlink door's model law (step 5 of {@link deletePortalLocator}): the
+ * granted component's model is known and stores in the `relation` column, else
+ * `request.invalid_model`; a COVERED observer slot is `record.derived_slot`
+ * (section_record/record_write.ts §3k). Reads only the ontology — no row.
+ */
+async function assertUnlinkableComponent(grant: RecordGrant): Promise<void> {
+	const { componentTipo: tipo, sectionTipo, sectionId } = grant;
+	const { getModelByTipo, getColumnNameByModel, getMatrixTableFromTipo } = await import(
+		'../ontology/resolver.ts'
+	);
+	const model = await getModelByTipo(tipo);
+	if (model === null || getColumnNameByModel(model) !== 'relation') {
+		throw new DedaloError('request.invalid_model', {
+			publicMessage: `delete_locator: '${tipo}' (${model ?? 'unknown model'}) holds no locators`,
+			coordinates: { section_tipo: sectionTipo, tipo, model: model ?? '' },
+		});
+	}
+	const { assertNotCoveredSlot } = await import('../section_record/index.ts');
+	const table = (await getMatrixTableFromTipo(sectionTipo)) ?? 'matrix';
+	await assertNotCoveredSlot(
+		{ table, sectionTipo, sectionId },
+		'relation',
+		tipo,
+		'relations.delete_portal_locator',
+	);
 }
 
 /**

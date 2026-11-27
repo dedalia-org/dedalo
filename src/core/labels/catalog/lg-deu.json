@@ -315,6 +315,7 @@
 	"error_record_dataframe_unduplicable": "Dieser Eintrag kann nicht dupliziert werden: Sein Dataframe-Feld '${component_tipo}' rahmt einen Eintrag, den die Kopie nicht besitzen kann (${reason})",
 	"error_record_delete_children_refused": "Einige untergeordnete Einträge konnten nicht gelöscht werden, daher wurde der Eintrag beibehalten: ${not_deleted}",
 	"error_record_delete_failed": "Der Eintrag konnte nicht gelöscht werden",
+	"error_record_derived_slot": "Schreiben abgelehnt: Dieses Feld wird aus anderen Datensätzen berechnet; seine Einträge können umsortiert, aber nicht von Hand hinzugefügt oder entfernt werden",
 	"error_record_external_write_refused": "Schreiben abgelehnt: Der Wert der Komponente stammt aus einem externen Dienst",
 	"error_record_in_use": "Der Eintrag wird von einem anderen Benutzer bearbeitet",
 	"error_record_lang_not_installed": "Schreiben abgelehnt: '${lang}' ist keine Sprache, die diese Installation deklariert",

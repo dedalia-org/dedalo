@@ -727,7 +727,13 @@ install (a large export) exceeds it; measure first with `DEDALO_SLOW_QUERY_MS`.
   BENIGN sibling: the same observer reached through two branches of one
   cascade (a converged diamond) is dispatched once and the second arrival
   skipped — expected on diamond-shaped ontologies, NOT a cycle; only the
-  cycle counter indicates one. `observers_recompute_lock_slow` ticks when a
+  cycle counter indicates one. `observers_cascade_regenerated` is benign too: a
+  mirror of a mirror recomputed AGAIN in one operation because the mirror it
+  reads was corrected by a later recompute (generation-aware dedup, owner
+  ruling 2026-11-27) — rare (a save and a restore in one transaction); a
+  steady climb on ordinary saves would be a defect. `record_derived_slot_refused`
+  counts hand writes of a covered mirror refused as `record.derived_slot`
+  (a client offering an add/remove on a derived portal). `observers_recompute_lock_slow` ticks when a
   recompute held its target row lock >2s (the D3 closure + uncapped search
   run under the lock) — steady ticks mean editor-visible contention on hot
   terms. `observers_propagation_failed` counts every propagation or

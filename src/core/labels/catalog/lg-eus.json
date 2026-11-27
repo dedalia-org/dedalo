@@ -315,6 +315,7 @@
 	"error_record_dataframe_unduplicable": "Erregistro hau ezin da bikoiztu: bere '${component_tipo}' dataframe eremuak kopiak bere egin ezin duen erregistro bat markoztatzen du (${reason})",
 	"error_record_delete_children_refused": "Erregistro ume batzuk ezin izan dira ezabatu, beraz erregistroa mantendu egin da: ${not_deleted}",
 	"error_record_delete_failed": "Ezin izan da erregistroa ezabatu",
+	"error_record_derived_slot": "Idazketa baztertuta: eremu hau beste erregistro batzuetatik kalkulatzen da; bere elementuak berrordenatu daitezke, baina ezin dira eskuz gehitu edo kendu",
 	"error_record_external_write_refused": "Idazketa baztertuta: osagaiaren balioa kanpoko zerbitzu batetik dator",
 	"error_record_in_use": "Beste erabiltzaile bat erregistroa editatzen ari da",
 	"error_record_lang_not_installed": "Idazketa baztertuta: '${lang}' ez da instalazio honek adierazten duen hizkuntza bat",

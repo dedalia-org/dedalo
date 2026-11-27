@@ -8,7 +8,8 @@
  * (`request.invalid`), or a FIXED dataframe slot (dd560) asked without a valid
  * main (`request.invalid_source`, T0-4). Anything else is not the door's
  * answer about this field and must propagate (the record rolls back, the run
- * reports).
+ * reports). Its sibling for the one field no door call refuses — a COVERED
+ * observer slot — is coveredSlotImportRefusal below.
  */
 
 import { type DedaloError, isDedaloError } from '../errors/index.ts';
@@ -20,4 +21,20 @@ export function isFieldWriteRefusal(error: unknown): error is DedaloError {
 		error.code === 'request.invalid' ||
 		error.code === 'request.invalid_source'
 	);
+}
+
+/**
+ * §3k of the record-write chokepoint, as an importer (owner ruling 2026-11-27,
+ * WC-2026-09-30-record-write-obligation-ledger addendum): a field whose DATA is
+ * a COVERED observer slot (a set_dato_external mirror — derived, recomputed
+ * from the records that reference this one) is REPORTED AND SKIPPED, never a
+ * row failure: the rest of the record lands, and the mirror follows from the
+ * imported referencers. The chokepoint (`record.derived_slot`) stays the
+ * backstop. Answers the IGNORED sentence, or null for any other field.
+ */
+export async function coveredSlotImportRefusal(componentTipo: string): Promise<string | null> {
+	// Dynamic: the observer kernel reaches the write path the importers feed.
+	const { isCoveredObserverTipo } = await import('../section/record/observers.ts');
+	if (!(await isCoveredObserverTipo(componentTipo))) return null;
+	return 'IGNORED: a derived slot (recomputed from the records that reference this one) — the field was NOT imported';
 }

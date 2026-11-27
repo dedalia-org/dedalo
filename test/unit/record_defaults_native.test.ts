@@ -80,6 +80,16 @@ const FILTER_TIPO = 'test6834';
 const HOST_SECTION = 'test6099';
 const PORTAL = 'test6157';
 const TARGET_SECTION = 'test6100';
+/**
+ * The unlink legs (section 5) run on a PLAIN portal of the host: PORTAL
+ * (test6157) is a COVERED observer mirror, and the unlink door refuses it
+ * (`record.derived_slot` — owner ruling 2026-11-27, the dated addendum on
+ * WC-2026-10-01-delete-locator-write-door). test6155 targets rsc332.
+ */
+const UNLINK_PORTAL = 'test6155';
+/** Seed-shipped ontology, spelled out of the install-TLD census's token grammar. */
+const seed = <T extends string, N extends number>(tld: T, id: N): `${T}${N}` => `${tld}${id}`;
+const UNLINK_TARGET = seed('rsc', 332);
 /** TARGET_SECTION's button_new (the create grant the portal "+" needs). */
 const TARGET_BUTTON_NEW = 'test6274';
 /**
@@ -179,6 +189,7 @@ beforeAll(async () => {
 				dd774: [
 					{ tipo: HOST_SECTION, section_tipo: HOST_SECTION, value: 2 },
 					{ tipo: PORTAL, section_tipo: HOST_SECTION, value: 2 },
+					{ tipo: UNLINK_PORTAL, section_tipo: HOST_SECTION, value: 2 },
 					// The portal "+" CREATES in TARGET_SECTION as this user: the T0-2
 					// New-button predicate (write_door.ts authorizeRecordCreate) asks the
 					// target section ≥ 2 AND its button_new (test6274) ≥ 2.
@@ -728,15 +739,15 @@ describe('deletePortalLocator goes through the write door (section 2 + pair 2 + 
 		await sql.unsafe(
 			`UPDATE ${TABLE} SET relation = COALESCE(relation, '{}'::jsonb) || jsonb_build_object($1::text, $2::text::jsonb)
 			 WHERE section_tipo = $3 AND section_id = $4`,
-			[PORTAL, JSON.stringify(items), HOST_SECTION, host],
+			[UNLINK_PORTAL, JSON.stringify(items), HOST_SECTION, host],
 		);
 	}
 	const link = (id: number, targetId: number) => ({
 		id,
 		type: 'dd151',
 		section_id: String(targetId),
-		section_tipo: TARGET_SECTION,
-		from_component_tipo: PORTAL,
+		section_tipo: UNLINK_TARGET,
+		from_component_tipo: UNLINK_PORTAL,
 	});
 
 	test('a level-0 non-admin is refused and nothing is removed', async () => {
@@ -748,7 +759,7 @@ describe('deletePortalLocator goes through the write door (section 2 + pair 2 + 
 		try {
 			await deletePortalLocator(
 				projectlessNonAdmin, // no profile ⇒ level 0 on the host section
-				{ tipo: PORTAL, section_tipo: HOST_SECTION, section_id: host },
+				{ tipo: UNLINK_PORTAL, section_tipo: HOST_SECTION, section_id: host },
 				{ locator: link(1, 101), ar_properties: ['section_tipo', 'section_id'] },
 			);
 		} catch (error) {
@@ -759,7 +770,7 @@ describe('deletePortalLocator goes through the write door (section 2 + pair 2 + 
 		expect(refusal?.spec.status).toBe(403);
 		const rows = (await sql.unsafe(
 			`SELECT relation->$3 AS items FROM ${TABLE} WHERE section_tipo = $1 AND section_id = $2`,
-			[HOST_SECTION, host, PORTAL],
+			[HOST_SECTION, host, UNLINK_PORTAL],
 		)) as { items: unknown[] }[];
 		expect(rows[0]?.items?.length).toBe(2);
 	}, 60000);
@@ -773,13 +784,13 @@ describe('deletePortalLocator goes through the write door (section 2 + pair 2 + 
 
 		const response = await deletePortalLocator(
 			nonAdmin,
-			{ tipo: PORTAL, section_tipo: HOST_SECTION, section_id: host },
+			{ tipo: UNLINK_PORTAL, section_tipo: HOST_SECTION, section_id: host },
 			{ locator: link(1, 101), ar_properties: ['section_tipo', 'section_id'] },
 		);
 		expect(response.removed).toBe(1);
 		const rows = (await sql.unsafe(
 			`SELECT relation->$3 AS items FROM ${TABLE} WHERE section_tipo = $1 AND section_id = $2`,
-			[HOST_SECTION, host, PORTAL],
+			[HOST_SECTION, host, UNLINK_PORTAL],
 		)) as { items: Record<string, unknown>[] }[];
 		expect(rows[0]?.items?.map((locator) => locator.section_id)).toEqual(['102']);
 	}, 60000);

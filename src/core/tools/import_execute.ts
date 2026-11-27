@@ -88,7 +88,7 @@ import {
 } from '../security/write_door.ts';
 import { withLiveBulkRun } from './bulk_run_registry.ts';
 import { type ConformFailure, conformImportData, groupItemsByLang } from './import_data.ts';
-import { isFieldWriteRefusal } from './import_field_refusal.ts';
+import { coveredSlotImportRefusal, isFieldWriteRefusal } from './import_field_refusal.ts';
 import {
 	IRI_LABEL_MODEL,
 	IRI_LABEL_SLOT,
@@ -313,13 +313,15 @@ async function fieldRefusal(
 ): Promise<string | null> {
 	try {
 		await authorizeImportField(principal, sectionTipo, componentTipo, matchedId, frameOf);
-		return null;
 	} catch (error) {
 		if (isFieldWriteRefusal(error)) {
 			return `IGNORED: not writable by the importer (${error.code}) — the field was NOT written`;
 		}
 		throw error;
 	}
+	// A frame (frameOf) never writes the main's data: only a main field can be a
+	// covered observer slot (reported and skipped — coveredSlotImportRefusal).
+	return frameOf === undefined ? coveredSlotImportRefusal(componentTipo) : null;
 }
 
 /** Ask the write door for one field: the section pair for a NEW record, the record door for a matched one. */

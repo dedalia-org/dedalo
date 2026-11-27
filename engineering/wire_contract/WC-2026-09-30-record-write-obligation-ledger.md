@@ -231,3 +231,60 @@
   outcome case; PENDING tree-move / archive rows),
   `test/unit/write_obligations_native.test.ts`, the `observer_*_native` gates,
   `relation_search_coherence_native`, `bulk_revert_*_native`.
+
+## Addendum 2026-11-27 — owner rulings (S7): a covered slot refuses a hand edit; the depth-2 dedup is generation-aware
+
+Owner ruling 2026-11-27 (the rulings sheet, every recommendation accepted). It replaces the
+two stated limits above.
+
+- **A hand write of a COVERED slot is refused.** Replaces "an ordinary SAVE of a covered slot
+  … still stands until the next recompute or reconcile".
+  - Before: a curator's add / remove on a mirror portal, an import column, an MCP
+    `dedalo_field_set` landed, then vanished silently at the next recompute.
+  - After: the chokepoint judges every covered key a hand-write entry carries
+    (`record_write.ts` §3k, `KeyWriteMode.coveredSlots: 'refuse'` on `persistRecordKeys`),
+    under the row lock, as a MULTISET of canonical items against the stored value. Any
+    add, remove or swap throws `record.derived_slot` (caller, 400, public; counter
+    `record_derived_slot_refused`) and the transaction rolls back: no value, no TM row, no
+    activity row. A pure PERMUTATION (or the same value) lands: the recompute's
+    order-preserving merge keeps a stored order, so a reorder never vanishes (drag-reorder,
+    `sort_data`, the declared-order reconcile). The atomic append (`persistAppendedKeyItems`
+    — an append exists to add) refuses a covered key outright.
+  - The machinery is unchanged: the mirror recompute (`persistObserverMirrorKeys`), the
+    re-save (`persistObserverResaveKeys`), the component restore (`persistRestoredKeys`,
+    `recompute`), the removal law (`persistRelationRemovalKeys`: the record delete's
+    inverse strip and the data wipe), the whole-record replace (keeps the live mirror) and
+    the birth (drops it). The portal unlink door refuses a covered tipo itself (see the
+    addendum on WC-2026-10-01-delete-locator-write-door).
+  - Importers REPORT AND SKIP a covered column — the rest of the row lands
+    (`import_field_refusal.ts` `coveredSlotImportRefusal`: tool_import_dedalo_csv
+    `columnAuthorized`, the mapped importers' `fieldRefusal`). A frames-only envelope
+    writes no mirror data and passes. The chokepoint stays the backstop (a row that reaches
+    it rolls back with the refusal in `failed`). Census: the other `saveComponentData`
+    callers with a dynamic key set write fixed non-covered tipos (`data_io` ontology18,
+    `export_hierarchy` hierarchy4) or whole records (replace: the live mirror is kept).
+  - A mirror item's dataframe frames are not covered keys: frame saves still land.
+- **The depth-2 back-mirror is generation-aware.** Replaces the "Stated limit (measured
+  2026-10-01, owner decision open)" above.
+  - Before: execute-once — a mirror of a mirror recomputed while a restored mirror still
+    held its snapshot kept the phantom until `observer_reconcile`.
+  - After: `CascadeGuard.generations` (shared, planted on first use) counts DERIVED mirror
+    writes only. Each recompute that wrote takes the next generation and hops with it
+    (`inputSeq` on the child guard); a slot's recompute is deduplicated only when it ran at
+    or after the generation of the input reaching it — else it is REDONE (counter
+    `observers_cascade_regenerated`). A hop key already emitted is re-emitted only for a
+    newer generation; the chain cycle check and the depth budget are unchanged. A primary
+    write never bumps a generation, so an ordinary save (and the 1,189-owner delete loop)
+    stays execute-once. The forced `always` hop of a no-drift covered-slot recompute takes
+    no new generation: its input (the restore's write) committed before any drain read.
+- **Wire:** a new refusal code on `dd_core_api` save (`set_data`, `insert`, `remove`,
+  `add_new_element`, an MCP field write) addressed to a covered slot; a new `failed` line
+  per covered column in an import report. Success envelopes unchanged.
+- **Gate reconciliation:** no parity fixture records a hand write of a mirror or the depth-2
+  order (`component_datalist_lifecycle_differential.json` records no save; the
+  `info_observer_differential.json` saves write observed source fields, never a mirror). No
+  re-harvest. Gates: `test/unit/covered_slot_write_refusal_native.test.ts` (legs a–h, j),
+  `test/unit/obligation_ledger_native.test.ts` (17f, 17g; 4c's oracle is now the save
+  law's derivation, and 14b/14c/14e plant a LEGACY run's mirror pair — no door writes one
+  by hand any more), `portal_edit_writes_native` and `record_defaults_native` (their
+  insert / add_new_element / unlink legs re-pointed to the plain portal test6155).
