@@ -419,7 +419,10 @@ else {
 			stall_next_get = true;
 			await expect(data_manager.get_local_db_data('k', 'status')).rejects.toThrow(/stalled/);
 			expect(journal.closes).toBeGreaterThan(0);
-			expect(await data_manager.get_local_db_data('k', 'status')).toEqual({ id: 'x', value: { ok: true } });
+			expect(await data_manager.get_local_db_data('k', 'status')).toEqual({
+				id: 'x',
+				value: { ok: true },
+			});
 			expect(journal.opens).toBe(2);
 		}, 10000);
 	});
