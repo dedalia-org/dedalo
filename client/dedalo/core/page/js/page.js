@@ -1462,8 +1462,11 @@ page.prototype.add_events = function() {
 							return
 						}
 					}
-					// active component case
-					if (page_globals.component_active && page_globals.component_active.mode!=='search') {
+					// active component case. A stale one (destroyed, or its node removed,
+				// e.g. a closed tree term editor) must not swallow Enter
+					const component_active = page_globals.component_active
+					if (component_active && component_active.mode!=='search'
+						&& component_active.status!=='destroyed' && component_active.node?.isConnected!==false) {
 						// stop here if a component is active
 						return
 					}

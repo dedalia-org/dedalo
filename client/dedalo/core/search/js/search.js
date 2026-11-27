@@ -1578,8 +1578,10 @@ search.prototype.update_state = async function(options) {
 
 		const self = this
 
-		// race condition prevention - return if already searching
+		// race condition prevention. A search issued while one is in flight is
+		// queued (last wins: the re-run reads the DOM then), never dropped
 		if (self.searching===true) {
+			self.search_pending = true
 			return false
 		}
 		self.searching = true
@@ -1685,6 +1687,10 @@ search.prototype.update_state = async function(options) {
 			return false
 		} finally {
 			self.searching = false
+			if (self.search_pending===true) {
+				self.search_pending = false
+				self.exec_search()
+			}
 		}
 	}//end exec_search
 

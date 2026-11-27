@@ -1387,6 +1387,11 @@ common.prototype.destroy = async function(delete_self=true, delete_dependencies=
 			return result
 		}
 
+	// a destroyed instance can no longer be the active component
+		if (delete_self===true && window.page_globals?.component_active===self) {
+			window.page_globals.component_active = null
+		}
+
 	// delete_dependencies. Destroy all associated instances
 		if(delete_dependencies===true) {
 			result.delete_dependencies = await do_delete_dependencies(self)

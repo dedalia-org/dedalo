@@ -80,6 +80,9 @@ else {
 	let fail_next_open = false;
 	/** set to fire `blocked` on the NEXT open(), then complete it late (real IDB does this) */
 	let block_next_open = false;
+	/** set to make the NEXT open() / get() never fire any event (Safari stall) */
+	let stall_next_open = false;
+	let stall_next_get = false;
 	/** the handle handed to a late, already-abandoned open — test F inspects it */
 	let late_db: FakeDb | null = null;
 	/** the live fake connections, so a test can drive versionchange */
@@ -129,7 +132,13 @@ else {
 					deny_if_readonly('put');
 					return make_req(v);
 				},
-				get: () => make_req({ id: 'x', value: { ok: true } }),
+				get: () => {
+					if (stall_next_get) {
+						stall_next_get = false;
+						return { onsuccess: null, onerror: null, result: null, error: null };
+					}
+					return make_req({ id: 'x', value: { ok: true } });
+				},
 				delete: () => {
 					deny_if_readonly('delete');
 					return make_req(true);
@@ -167,6 +176,10 @@ else {
 			const should_block = block_next_open;
 			fail_next_open = false;
 			block_next_open = false;
+			if (stall_next_open) {
+				stall_next_open = false;
+				return req; // no event, ever
+			}
 			fire(() => {
 				if (should_block) {
 					// 1) tell the caller it is blocked — the request stays PENDING
@@ -255,6 +268,8 @@ else {
 		journal = { opens: 0, closes: 0, deletes: 0, order: [], tx: [] };
 		fail_next_open = false;
 		block_next_open = false;
+		stall_next_open = false;
+		stall_next_get = false;
 		late_db = null;
 		live_dbs = [];
 	});
@@ -387,6 +402,26 @@ else {
 			expect(retry).not.toBe(false);
 			expect(journal.opens).toBe(2);
 		});
+	});
+
+	describe('local db — a stalled open or read never hangs the caller (I)', () => {
+		// Safari can leave an open()/transaction that fires no event at all. An area
+		// build awaits a status read, so a hang killed every later search until reload.
+		test('a stalled open gives up (false) and the next call reopens', async () => {
+			stall_next_open = true;
+			expect(await data_manager.get_local_db()).toBe(false);
+			expect(await data_manager.get_local_db()).not.toBe(false);
+			expect(journal.opens).toBe(2);
+		}, 10000);
+
+		test('a stalled read rejects, drops the memo, and the next read works', async () => {
+			await data_manager.get_local_db();
+			stall_next_get = true;
+			await expect(data_manager.get_local_db_data('k', 'status')).rejects.toThrow(/stalled/);
+			expect(journal.closes).toBeGreaterThan(0);
+			expect(await data_manager.get_local_db_data('k', 'status')).toEqual({ id: 'x', value: { ok: true } });
+			expect(journal.opens).toBe(2);
+		}, 10000);
 	});
 
 	describe('local db — reads do not take a write lock (G)', () => {

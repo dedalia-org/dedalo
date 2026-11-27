@@ -2716,8 +2716,11 @@ const hilite_search_results = function(node_info, hilite_set, total_found, area)
 			}
 
 			// wait one paint frame: the 'element_hilite' styles are on screen
-			// before the caller removes its 'loading' state
-			await new Promise((r) => requestAnimationFrame(() => r(true)))
+			// before the caller removes its 'loading' state. A hidden page fires no
+			// rAF: skip the wait there or the search lock is held while hidden
+			if (!document.hidden) {
+				await new Promise((r) => requestAnimationFrame(() => r(true)))
+			}
 
 			// scroll page to first found element (scroll_to_node itself skips
 			// the scroll when the node is already fully visible)
