@@ -64,6 +64,7 @@ import {
 	DEDALO_VERSION_MAJOR_MINOR,
 	formatVersion,
 } from '../update/version.ts';
+import { isTestFixtureFile, isTestFixtureTld } from './core_tlds.ts';
 import { pickLangValue } from './manifest_lang_pick.ts';
 import {
 	normalizeOntologyDependencies,
@@ -352,6 +353,13 @@ export async function getActiveOntologies(
 	return { ontologies, errors };
 }
 
+/** The census a master advertises: the suite's `test` fixture never reaches an installation. */
+export function advertisedActiveOntologies(
+	entries: readonly OntologyCensusEntry[],
+): ActiveOntologyInfo[] {
+	return activeOntologiesInfo(entries.filter((el) => !isTestFixtureTld(el.tld)));
+}
+
 /**
  * The census → `ontology.json` active_ontologies mapping (PURE): the TLD
  * lowercased, the five metadata fields, and `dependencies` copied ONLY when the
@@ -466,7 +474,7 @@ export async function updateOntologyInfo(userId: number): Promise<boolean> {
 
 	// active ontologies census (PHP ontology::get_active_elements subset)
 	const census = await getActiveOntologies({ activeOnly: true });
-	const activeOntologies = activeOntologiesInfo(census.ontologies);
+	const activeOntologies = advertisedActiveOntologies(census.ontologies);
 
 	const value = {
 		...manifestEnvelope(),
@@ -516,7 +524,9 @@ export async function fileSha256(path: string): Promise<string> {
 export async function exportedFileDigests(ioPath: string): Promise<Record<string, string>> {
 	const digests: Record<string, string> = {};
 	for (const name of (await readdir(ioPath)).sort()) {
-		if (SERVED_COPY_RE.test(name)) digests[name] = await fileSha256(join(ioPath, name));
+		if (SERVED_COPY_RE.test(name) && !isTestFixtureFile(name)) {
+			digests[name] = await fileSha256(join(ioPath, name));
+		}
 	}
 	return digests;
 }
@@ -736,6 +746,12 @@ export async function exportToFile(
 	if (!safeTld(tld)) {
 		response.msg = `Error. Invalid tld: ${tld}`;
 		response.errors.push(`Invalid tld: ${tld}`);
+		return response;
+	}
+	// the suite's fixture never leaves the suite DB (an update refuses it anyway)
+	if (isTestFixtureTld(tld)) {
+		response.msg = 'Error. The test suite fixture tld is never exported';
+		response.errors.push(`Test fixture tld: ${tld}`);
 		return response;
 	}
 

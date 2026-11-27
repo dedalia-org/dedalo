@@ -19,10 +19,11 @@
 // install BINDING from a seed reference, and so the intent is explicit at each site.
 
 import { describe, expect, test } from 'bun:test';
-import { existsSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { buildLlmMap } from '../../src/ai/mcp/tools/llm_map.ts';
 import {
+	advertisedActiveOntologies,
 	exportToFile,
 	isSafeSectionTipo,
 	type OntologyIoResponse,
@@ -115,6 +116,34 @@ describe('COMP-06 identifier validation', () => {
 			expect(response.errors).toEqual([`Invalid tld: ${bad}`]);
 		}
 	});
+
+	test('the advertised census (ontology.json active_ontologies) never names `test`', () => {
+		const entry = (tld: string) => ({
+			target_section_tipo: `${tld}0`,
+			tld,
+			name: tld,
+			name_data: null,
+			typology_id: null,
+			typology_name: null,
+		});
+		expect(
+			advertisedActiveOntologies([entry('aa'), entry('test'), entry('TEST')] as never).map(
+				(el) => el.tld,
+			),
+		).toEqual(['aa']);
+	});
+
+	test('exportToFile refuses the suite fixture tld `test` before any IO', async () => {
+		const base = scratchDir('dd_ontology_io_test');
+		try {
+			const response = await exportToFile('test', { ioBaseDir: base });
+			expect(response.ok).toBe(false);
+			expect(response.errors).toEqual(['Test fixture tld: test']);
+			expect(readdirSync(base)).toEqual([]);
+		} finally {
+			rmSync(base, { recursive: true, force: true });
+		}
+	});
 });
 
 // ---------------------------------------------------------------------------
@@ -175,6 +204,20 @@ describe('runExportOntologies ordering/abort semantics (PHP :301-409)', () => {
 			expect(refusal.publicMessage).toBe('selected_ontologies must be a non-empty array');
 		}
 		expect(calls).toEqual([]);
+	});
+
+	test('the suite fixture `test` is dropped from the selection; alone it is refused before any IO', async () => {
+		const calls: string[] = [];
+		await runExportOntologies(makeContext({ selected_ontologies: ['test', 'aa'] }), makeIo(calls));
+		expect(calls).toContain('export_to_file:aa');
+		expect(calls.some((call) => call === 'export_to_file:test')).toBe(false);
+
+		const lone: string[] = [];
+		const refusal = await refusalOf(
+			runExportOntologies(makeContext({ selected_ontologies: ['test'] }), makeIo(lone)),
+		);
+		expect(refusal.code).toBe('request.invalid_options');
+		expect(lone).toEqual([]);
 	});
 
 	test('happy path runs the five steps (manifest AFTER the dumps, U-41) and counts done', async () => {

@@ -47,3 +47,26 @@
   warning). The installer's internal types (`OntologyCatalogEntry`, `OntologyMatrixDd`,
   `OntologyInstallItem`) carry an optional `sha256`. No HTTP wire change. Gate:
   `test/unit/install_ontology_digest_native.test.ts`.
+
+## Addendum 2026-11-27 — the suite's `test` fixture is never served (data.info no longer strictly verbatim)
+
+A master never publishes the suite fixture TLD `test` (`isTestFixtureTld`, `src/core/ontology/core_tlds.ts`),
+even when a stale export left it in the IO dir:
+- `get_ontology_update_info` (`buildOntologyUpdateInfo`): `data.files` never lists `test.copy.gz`;
+  `data.info` is `ontology.json` MINUS the `test` entry of `active_ontologies` and the
+  `test.copy.gz` key of `files_sha256` (everything else verbatim).
+- The files route answers 404 for `test.copy.gz` (`isServableOntologyIoFile`).
+- The export leg never writes it: `exportToFile('test')` answers `ok:false` (`Test fixture tld: test`),
+  `exportedFileDigests` skips it, `updateOntologyInfo` advertises the census minus `test`
+  (`advertisedActiveOntologies`); `tool_ontology_parser` `export_ontologies` drops it from a mixed
+  selection with an `ar_msg` line and refuses a lone `test` with `request.invalid_options`.
+- The release pull scrubs `test` from the vendored `ontology.json` whatever the manifest listed.
+
+Limit: the files route serves `ontology.json` raw. A master upgraded but not yet re-exported still
+serves a raw file naming `test` (and keeps a stale `test.copy.gz` on disk, hidden and 404); ONE
+re-export rewrites `ontology.json` clean. A consumer on older code pulling from such a master may vendor
+that raw entry — the new consumer scrubs it.
+
+Reason: an update refuses `test` (WC-2026-10-30-update-door-refusals), so a master that offered it made
+every update that ticked it fail. TS-only; no re-harvest. Gates: `test/unit/ontology_ingest.test.ts`,
+`ontology_data_io.test.ts`, `ontology_file_digest_native.test.ts`, `ontology_release_pull.test.ts`.

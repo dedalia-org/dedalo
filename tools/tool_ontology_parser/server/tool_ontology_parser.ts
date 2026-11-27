@@ -30,6 +30,7 @@
  */
 
 import { DedaloError, isDedaloError, ok } from '../../../src/core/errors/index.ts';
+import { isTestFixtureTld } from '../../../src/core/ontology/core_tlds.ts';
 import type { OntologyIoResponse } from '../../../src/core/ontology/data_io.ts';
 import {
 	exportLlmMap,
@@ -296,7 +297,14 @@ export async function runExportOntologies(
 			publicMessage: 'selected_ontologies must be a non-empty array',
 		});
 	}
-	const tlds = selected.map((tld) => String(tld));
+	// The suite's `test` fixture is listed (inspect/rebuild) but never exported.
+	const tlds = selected.map((tld) => String(tld)).filter((tld) => !isTestFixtureTld(tld));
+	const skippedFixture = tlds.length < selected.length;
+	if (tlds.length === 0) {
+		throw new DedaloError('request.invalid_options', {
+			publicMessage: 'the test suite fixture tld is never exported; select another ontology',
+		});
+	}
 
 	try {
 		// 1. Stamp current time/version/active TLDs into dd0/1 ontology18.
@@ -316,7 +324,9 @@ export async function runExportOntologies(
 		// at a time (chunked allSettled) instead of the old strict sequence.
 		// Steps 1,3,4,5 above/below stay sequential — only this step parallelizes.
 		let done = 0;
-		const arMsg: string[] = [];
+		const arMsg: string[] = skippedFixture
+			? ['Skipped test: the test suite fixture tld is never exported']
+			: [];
 		const settled: PromiseSettledResult<OntologyIoResponse>[] = [];
 		for (let i = 0; i < tlds.length; i += EXPORT_CONCURRENCY) {
 			const chunk = tlds.slice(i, i + EXPORT_CONCURRENCY);

@@ -22,7 +22,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { config } from '../../config/config.ts';
 import { DedaloError } from '../errors/index.ts';
-import { isTestFixtureTld } from '../ontology/core_tlds.ts';
+import { isTestFixtureFile, isTestFixtureTld } from '../ontology/core_tlds.ts';
 import {
 	digestRefusal,
 	downloadRemoteOntologyFile,
@@ -192,11 +192,30 @@ async function checkReleaseInfo(
 	if (disagreeing !== undefined) {
 		refuse(`ontology.json disagrees with the manifest on ${disagreeing.name}`);
 	}
-	const unshipped = [...dropped.fixtures, ...dropped.excluded];
-	if (unshipped.length === 0) return;
-	for (const tld of unshipped) delete declared[`${tld}.copy.gz`];
-	info.active_ontologies = (info.active_ontologies ?? []).filter((e) => !isTestFixtureTld(e.tld));
-	await writeFile(infoPath, `${JSON.stringify(info, null, '\t')}\n`);
+	if (scrubUnshipped(info, declared, dropped.excluded)) {
+		await writeFile(infoPath, `${JSON.stringify(info, null, '\t')}\n`);
+	}
+}
+
+/**
+ * Drop from the staged ontology.json the digests of unvendored packages and the suite's `test`
+ * fixture — whatever the manifest listed: a master no longer lists a stale test.copy.gz
+ * (buildOntologyUpdateInfo), but its raw ontology.json may still name it. True when changed.
+ */
+function scrubUnshipped(
+	info: { active_ontologies?: { tld: string }[] },
+	declared: Record<string, string>,
+	excluded: readonly string[],
+): boolean {
+	const unshipped = [
+		...Object.keys(declared).filter(isTestFixtureFile),
+		...excluded.map((tld) => `${tld}.copy.gz`),
+	].filter((name) => Object.hasOwn(declared, name));
+	const active = info.active_ontologies ?? [];
+	const kept = active.filter((e) => !isTestFixtureTld(e.tld));
+	for (const name of unshipped) delete declared[name];
+	info.active_ontologies = kept;
+	return unshipped.length > 0 || kept.length !== active.length;
 }
 
 /** Replace the release dir's packages + ontology.json with the staged ones; returns the removed. */

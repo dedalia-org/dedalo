@@ -39,7 +39,7 @@ import {
 } from '../install/db/migrate.ts';
 import { initRagHooks } from './ai/rag/bootstrap.ts';
 import { refuseBootWhenNotInstalled } from './boot_refusal.ts';
-import { isOntologyIoFileName, recordOntologyDataIoDefault } from './config/catalog/maintenance.ts';
+import { recordOntologyDataIoDefault } from './config/catalog/maintenance.ts';
 import { config } from './config/config.ts';
 import { projectRoot, readEnv } from './config/env.ts';
 import { refuseBootOutsideWritableRoots } from './config/writable_roots.ts';
@@ -100,6 +100,7 @@ import { toErrorEnvelope } from './core/errors/convert.ts';
 import { DedaloError } from './core/errors/dedalo_error.ts';
 import { HIERARCHY_IMPORT_DIR } from './core/install/paths.ts';
 import { SEED_BUILD_URL_PREFIX, serveSeedBuildFile } from './core/install/seed_build_download.ts';
+import { isServableOntologyIoFile } from './core/ontology/data_io_import.ts';
 import { HIERARCHY_MANIFEST_FILE } from './core/ontology/hierarchy_manifest_format.ts';
 import { corsPreflightResponse, corsResponseHeaders } from './core/security/cors.ts';
 import {
@@ -727,7 +728,7 @@ async function serveOntologyIoFile(pathname: string, requestId: string): Promise
 	);
 	if (match === null) return notFound();
 	const [, version, fileName] = match as unknown as [string, string, string];
-	if (!isOntologyIoFileName(fileName)) return notFound();
+	if (!isServableOntologyIoFile(fileName)) return notFound();
 	const baseDir = resolve(config.ops.ontologyDataIoDir, version);
 	const fullPath = resolve(baseDir, fileName);
 	if (!fullPath.startsWith(baseDir + sep)) return notFound();

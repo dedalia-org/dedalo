@@ -32,6 +32,18 @@ Merged since the last release; these ship with the next one.
     The hand-managed guidance is now also written to the server log, and a command whose instance
     could not be told (`--instance <i>`) is shown for you to complete, never as a ready-to-run line.
 
+- **An ontology update no longer fails because the test suite's `test` TLD was offered or selected.**
+
+    `test` is the test suite's own fixture ontology and never belongs on an installation, so an
+    update always refuses it. A master that had exported it still listed it, and an installation
+    with `test` in `ACTIVE_ONTOLOGY_TLDS` had it ticked by default: the whole update was refused
+    ("TLD(s) an update never replaces … test"). Now a master never exports, lists or serves
+    `test`, and the update panel never offers or sends it. If your `ACTIVE_ONTOLOGY_TLDS` names
+    `test`, remove it from the configuration; it has no effect. An ontology master should re-export
+    its ontologies once after updating, so its published `ontology.json` no longer mentions `test`.
+
+    Wire contract: `WC-2026-10-30-ontology-file-digests`, `WC-2026-10-30-update-door-refusals`.
+
 ## 7.0.0-beta.9 — 2026-11-26
 
 704 commits: `git log --no-merges v7.0.0-beta.8..v7.0.0-beta.9`

@@ -173,6 +173,15 @@ describe('update_ontology panel wire key (WC-028)', () => {
 		expect(JSON.parse(boot.stdout)).toEqual(['dd', 'rsc', 'oh', 'ontology', 'ontologytype']);
 	});
 
+	test('the suite fixture `test` in the configured set never reaches the panel default', () => {
+		const boot = bootConfigWith(
+			{ ACTIVE_ONTOLOGY_TLDS: 'dd,test,oh', DEDALO_PREFIX_TIPOS: undefined },
+			READ_PANEL_TLDS,
+		);
+		expect(boot.exitCode).toBe(0);
+		expect(JSON.parse(boot.stdout)).toEqual(['dd', 'oh', 'ontology', 'ontologytype']);
+	});
+
 	test('the panel distinguishes a CONFIGURED list from the engine fallback', () => {
 		// The two states look identical on the wire — both are just a list — so the
 		// panel would otherwise present the engine's fallback as "what this

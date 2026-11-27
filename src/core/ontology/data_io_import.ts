@@ -45,6 +45,7 @@ import {
 import { basename, join, resolve, sep } from 'node:path';
 import { createGunzip } from 'node:zlib';
 import { z } from 'zod';
+import { isOntologyIoFileName } from '../../config/catalog/maintenance.ts';
 import { config } from '../../config/config.ts';
 import { readEnv } from '../../config/env.ts';
 import { isSecureUpdateSource } from '../../config/readers.ts';
@@ -55,6 +56,7 @@ import {
 	runPsql,
 	runPsqlScript,
 } from '../install/pg_exec.ts';
+import { isTestFixtureFile, isTestFixtureTld } from './core_tlds.ts';
 import { fileSha256, isSafeSectionTipo, safeTld } from './data_io.ts';
 import { importedMachineNameMessages } from './machine_name_reconcile.ts';
 import { DATA_NOLAN, ONTOLOGY_MODEL, ONTOLOGY_TLD } from './ontology_tipos.ts';
@@ -214,7 +216,9 @@ export function getOntologyIoPath(baseDir: string, version: readonly number[]): 
  * get_ontology_update_info): `info` = ontology.json verbatim, `files` = one
  * item per `<tld>.copy.gz` with the public download URL. `publicBaseUrl` is
  * the absolute URL prefix the files route serves (the ONTOLOGY_DATA_IO_URL
- * twin), already versioned by the caller.
+ * twin), already versioned by the caller. The suite's `test` fixture is never
+ * served: its file, its `active_ontologies` entry and its digest are dropped
+ * (a stale `test.copy.gz` on disk must not reach an installation).
  */
 export function buildOntologyUpdateInfo(
 	ioPath: string,
@@ -224,7 +228,7 @@ export function buildOntologyUpdateInfo(
 	for (const name of readdirSync(ioPath).sort()) {
 		if (name === 'ontology.json') {
 			try {
-				manifest.info = JSON.parse(readFileSync(join(ioPath, name), 'utf8'));
+				manifest.info = withoutTestFixture(JSON.parse(readFileSync(join(ioPath, name), 'utf8')));
 			} catch {
 				// unreadable metadata stays null (PHP json_decode null)
 			}
@@ -233,6 +237,7 @@ export function buildOntologyUpdateInfo(
 		const match = name.match(/^([a-z_]{2,})\.copy\.gz$/);
 		if (match === null) continue;
 		const tld = match[1] as string;
+		if (isTestFixtureTld(tld)) continue;
 		manifest.files.push({
 			tld,
 			section_tipo: tld === 'matrix' ? 'matrix' : `${tld}0`,
@@ -241,6 +246,33 @@ export function buildOntologyUpdateInfo(
 	}
 	// The manifest IS the payload: it becomes the envelope's `data` at the door.
 	return { data: manifest, msg: 'OK. request done', errors: [] };
+}
+
+/**
+ * The files route's admission: an IO-dir file name it may serve — the shared
+ * grammar (isOntologyIoFileName) minus the suite's `test` fixture, which a stale
+ * export may still hold on disk.
+ */
+export function isServableOntologyIoFile(name: string): boolean {
+	return isOntologyIoFileName(name) && !isTestFixtureFile(name);
+}
+
+/** ontology.json minus the suite fixture's `active_ontologies` entry and digest. */
+function withoutTestFixture(info: unknown): unknown {
+	if (info === null || typeof info !== 'object' || Array.isArray(info)) return info;
+	const out = { ...(info as Record<string, unknown>) };
+	if (Array.isArray(out.active_ontologies)) {
+		out.active_ontologies = out.active_ontologies.filter(
+			(entry) => !isTestFixtureTld(String((entry as { tld?: unknown } | null)?.tld ?? '')),
+		);
+	}
+	const digests = out.files_sha256;
+	if (digests !== null && typeof digests === 'object' && !Array.isArray(digests)) {
+		out.files_sha256 = Object.fromEntries(
+			Object.entries(digests).filter(([name]) => !isTestFixtureFile(name)),
+		);
+	}
+	return out;
 }
 
 // ---------------------------------------------------------------------------

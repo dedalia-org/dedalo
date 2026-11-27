@@ -22,3 +22,11 @@
 - **Reason:** a crafted request must not replace a local TLD (D-6); a code update over an
   un-updated database stacks two data models; a patch must reach the installs it was cut for.
 - **Gate reconciliation:** TS-only; the frozen store holds no update-door interaction. No re-harvest.
+
+## Addendum 2026-11-27 — the panel never offers or sends `test`
+
+`update_ontology` `get_value` `active_ontology_tlds` (the panel default) drops `test` even when
+`ACTIVE_ONTOLOGY_TLDS` names it; the client lists no `test` row (`tld_catalog_rows`) and never sends
+a `test` file (`build_import_files`), so a remembered selection cannot trip item 1's refusal. The door's
+refusal is unchanged. Gates: `test/unit/active_ontology_tlds.test.ts`,
+`client/dedalo/test/client/js/test_update_code.js`.

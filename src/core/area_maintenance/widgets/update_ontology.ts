@@ -129,10 +129,12 @@ async function updateOntologyGetValue(
 	// DEFAULT selection and what the unattended run takes (U-52, ontology_update.ts
 	// assertUpdateTldScope); an operator's pick may take any TLD the picked master
 	// offers (never localontology).
+	// The suite's `test` fixture is never a default: the update door refuses it.
 	const { CORE_UPDATE_TLDS } = await import('../../ontology/ontology_update.ts');
+	const { isTestFixtureTld } = await import('../../ontology/core_tlds.ts');
 	const activeOntologyTlds = [
 		...new Set([...config.ontologyIo.activeOntologyTlds, ...CORE_UPDATE_TLDS]),
-	];
+	].filter((tld) => !isTestFixtureTld(tld));
 
 	const labels = await getLabels(currentApplicationLang());
 

@@ -40,14 +40,20 @@ export function isCoreOntologyTld(tld: string): boolean {
 /**
  * The suite's generic TEST TLD (`test`) — repo-owned fixture definitions the
  * suite builds into its marked database (src/core/test_data/). Project law: an
- * installation receives no test fixture. A master that has `test` registered
- * exports it with everything else, so every door that offers an installation
- * an ontology drops it (install/ontology_catalog.ts, ontology_update.ts
- * admissibleUpdateTlds), and the vendored release
+ * installation receives no test fixture. A master never exports or serves it
+ * (data_io.ts exportToFile / updateOntologyInfo, data_io_import.ts
+ * buildOntologyUpdateInfo, server.ts files route, tool_ontology_parser), every
+ * door that offers an installation an ontology drops it (install/ontology_catalog.ts,
+ * ontology_update.ts admissibleUpdateTlds, the update panel), and the vendored release
  * must not carry it (install_seed_drift_tripwire). The `zz*` scratch TLDs are
  * NOT matched: gates build them through these very doors and tear them down,
  * and they never reach a master (the tripwire holds the release to that too).
  */
 export function isTestFixtureTld(tld: string): boolean {
 	return tld.trim().toLowerCase() === 'test';
+}
+
+/** The suite fixture's export file name (`test.copy.gz`): never served nor digested. */
+export function isTestFixtureFile(name: string): boolean {
+	return name.endsWith('.copy.gz') && isTestFixtureTld(name.slice(0, -'.copy.gz'.length));
 }
