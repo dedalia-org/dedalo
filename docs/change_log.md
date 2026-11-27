@@ -97,10 +97,11 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
-- **A tool restricted to a mode no longer appears in the indexation grid's tool buttons outside that mode.**
+- **The indexation grid's tool buttons no longer open a tool restricted to another mode.**
 
-    A tool restricted to a mode (`properties.mode`) no longer appears in the indexation grid's tool
-    buttons outside that mode, the same rule the toolbars apply.
+    A tool restricted to a mode (`properties.mode`) is no longer bound to the indexation grid's tool
+    buttons outside that mode, the same rule the toolbars apply. The buttons themselves still render,
+    with an empty tool context and no tool name in their label (a click asks to open no tool).
 
     Wire contract: `WC-2026-11-27-indexation-grid-tool-mode`.
 
