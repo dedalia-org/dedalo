@@ -62,3 +62,13 @@
   `test/unit/tool_ontology_scope.test.ts`, `test/unit/ontology_derive_packages_native.test.ts`
   (G1d root under its grouper by name, G1e activation: drifted / converged / no rows). No parity gate replays
   this action; no re-harvest.
+
+## Addendum 2026-11-27 — ONT-Q1 ruled (owner rulings sheet 2026-11-27): stale "Q1 open" text
+
+The `ontology35` bullet above says "owner question Q1 open". Q1 is RULED: a tld is ACTIVE when
+it still has `dd_ontology` rows (the PHP `check_active_tld` definition) — NOT the hierarchy4
+flag. The behaviour this entry already describes is therefore the ruled one, not an interim:
+a tld with no rows is left empty, nothing is retracted by this action, and the
+"retraction and re-activation become real only if activation is keyed on hierarchy4"
+sentence describes a path the ruling declined. No behaviour change; gate unchanged
+(`ontology_projection_guard_native`, `ontology_projection_race_native` R6/R7).

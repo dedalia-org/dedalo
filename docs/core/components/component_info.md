@@ -450,10 +450,12 @@ Ledgered in `WC-2026-11-12-info-live-publication-export`.
 These notes document known limitations and historical context behind some of
 the engine's deliberate divergences:
 
-- **Two `calculation` grant-amount cases refuse until an owner decision** —
-  `calculate_import_major` / `_minor` over zero days, and `final_total`'s
-  major-grant branch for the one section the earlier engine hard-coded, answer
-  `engine.uncovered_scope` instead of a guessed amount.
+- **Two `calculation` grant-amount cases follow an explicit ruling, not a
+  guess.** `calculate_import_major` / `_minor` over zero days (no day value, or
+  days summing to 0) emit NO output — the item is absent, never a computed 0 —
+  and `final_total`'s major-grant branch is taken only by the one section the
+  TLD's own calculation package names; every other caller takes the minor
+  branch.
 - **`user_activity` reports the WHOLE history, not a fixed window.** Earlier
   tooling never fully exercised the saved-stats read, its `who` dimension never
   worked, and the window was hardcoded to the last 365 days — on a decade-old
