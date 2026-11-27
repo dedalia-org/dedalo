@@ -263,7 +263,52 @@ and in `validate_import`'s `failed[]` alike. Still a row skip, still no key/code
 before; mutations red (the previous `parsed !== null` test, digit COUNT for magnitude, the
 grammar dropped, safe integers only, unsafe integers only).
 
-**Still open (measured 2026-11-18, not ruled):** an id above int4 INSIDE a cell — a relation
+**Still open (measured 2026-11-18, not ruled — CLOSED by the addendum 2026-11-27 below):** an id above int4 INSIDE a cell — a relation
 locator's `section_id`, a `component_iri` item's `label_id` — rolls its row back as
 `failed[].msg: 'IGNORED: the row was rolled back — value "2147483648" is out of range for type
 integer'`. The row outcome is already per-row; the sentence is still the database's.
+
+## Addendum 2026-11-27 — CSV-cell RULED (owner): an id outside the record range INSIDE a cell is a typed CELL refusal
+
+Closes the "Still open (measured 2026-11-18)" paragraph above. Before: the cell conformed, the
+row's transaction died in Postgres and `failed[]` carried `IGNORED: the row was rolled back —
+value "2147483648" is out of range for type integer` (the whole row un-written).
+
+- **Where:** at CONFORM (plan time — `validate_import` lists it too), one bound
+  `outsideRecordRange` in `src/core/tools/import_conform.ts` (int4, `INT4_MIN`/`INT4_MAX` of
+  `concepts/section_id.ts`; magnitude, never digit count). Asked of: a relation cell's
+  `section_id` in the SCALAR form (`'1,2147483648'`) and the LOCATOR form when the classifier
+  answers a record address (`kind: 'record'`); a `component_iri` `label_id` in the text form
+  (`'<label_id>, https://…'`) and the JSON form (flat and lang-keyed). `labelRecordId` is
+  tri-state: an over-limit digit run is REFUSED, never reinterpreted as label TEXT (the text
+  form used to find-or-create a label named '2147483648').
+- **Not bounded:** a section_id kept VERBATIM (an external-service remote id such as
+  '001338683', a padded text) — not a record number. `classifyWireSectionId` is unchanged (the
+  read path shares it). (The planner's note that a convertible remote id '2147483648' on an
+  external section "stays verbatim" does not hold: the classifier makes it an int record address,
+  so it is bounded like any record id — it would die in Postgres otherwise.)
+- **Wire (additive, optional on `failed[]` / `validate_import` `failed[]`):** `code`
+  `section_id.out_of_record_range` (registry: caller, 400, warn, operator, never thrown),
+  `label_key` `error_section_id_out_of_record_range` (master + every catalog), `details`
+  `{value, limit}` (`limit` = the bound crossed: 2147483647, or -2147483648 below). `msg`:
+  `IGNORED: the section_id '<v>' in this cell is above the highest record number (2147483647)`
+  (`below the lowest record number (-2147483648)`), `IGNORED: label_id '<v>' is above the highest
+  record number (2147483647)`.
+- **Posture ("row stays per-row"):** the CELL is refused like every other invalid-locator-id
+  conform refusal — the column is skipped, its stored value untouched (no clear), the row's
+  other cells and the other rows are written, the file is never failed, no database text on
+  the wire. Owner may still choose the whole-row skip (open question, non-blocking).
+- **Client:** `render_tool_import_dedalo_csv.js` `issue_text` renders `get_label[label_key]`
+  filled with `details` for a typed issue, else `msg`.
+- No Zotero code or wording on the CSV wire. Other non-CSV doors (an API save of an over-int4
+  locator) still reach Postgres' sentence — outside this ruling.
+- Gates (red before; mutation → red): `import_conform.test.ts` "component_portal — an id outside
+  the record range INSIDE a cell" (scalar above/below, locator number/text, verbatim padded id
+  passes, exact bound); `import_conform_iri_native.test.ts` "a label_id above the highest record
+  number" (text, JSON flat/lang-keyed, exact bound); `import_csv_execute.test.ts` "an id above
+  the highest record number INSIDE a cell" (served: neighbours + other cell written, prior
+  values kept, code/label/details/msg, no PG text; `validate_import` lists it); client
+  `test_tool_import_dedalo_csv.js` "FAILED LINE: a typed refusal reads its label". Mutations: see
+  the commit. Docs: `docs/using/tools/using_import_dedalo_csv.md`,
+  `docs/development/tools/reference/tool_import_dedalo_csv.md`. Fragment
+  `csv-cell-id-above-record-limit`.

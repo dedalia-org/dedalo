@@ -114,6 +114,9 @@ Record 1 gains links to records 4 and 6 (unless it already had them), a new Poin
 !!! warning "A row whose `section_id` is not a record number is skipped"
     The `section_id` cell must be a whole number written in digits, no higher than 2147483647 — the highest record number Dédalo holds. A row whose cell is anything else is **skipped**, and the report names it: `Row 3: SKIPPED — the section_id cell is '2147483648', which is above the highest record number (2147483647)`, or `… is '12abc', which is not a record id`. Only that row is left out; every other row of the file is imported. The check step reports the same rows before anything is written.
 
+!!! warning "A record number above the limit inside a cell is refused — that cell only"
+    The same limit holds for a record number written INSIDE a cell: a portal or other relation cell (`273,418`, or a locator's `section_id`) and the label number of a link cell (`2147483648, https://…`). Such a cell is **refused** and listed under the failed cells with its own message — for example `the record id 2147483648 in this cell is beyond the record number limit (2147483647)`, in your language. The record keeps that field's previous value; the other cells of the row, and the other rows, are imported. The check step lists the same cells before anything is written.
+
 !!! tip "Read the report before moving on"
     The report separates **failed** cells (rejected, the record kept its previous value) from **warnings** (written, but worth a look — for example a language code that is valid but not in the project's configured languages). The *created* and *updated* lists are the actual `section_id`s, and you can copy them straight into a search to inspect what changed.
 

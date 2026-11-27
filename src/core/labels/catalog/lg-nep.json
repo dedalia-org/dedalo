@@ -348,6 +348,7 @@
 	"error_section_bad_locators": "अमान्य वा खाली लोकेटरहरू",
 	"error_section_id_not_an_address": "रेकर्ड id मान्य रेकर्ड ठेगाना होइन",
 	"error_section_id_numeric_shaped": "रेकर्ड id सङ्ख्यात्मक देखिन्छ तर मान्य रेकर्ड ठेगाना होइन",
+	"error_section_id_out_of_record_range": "आयात भएन: यो सेलको रेकर्ड id ${value} रेकर्ड नम्बरको सीमा (${limit}) भन्दा बाहिर छ",
 	"error_section_id_unusable_type": "रेकर्ड id को प्रकार प्रयोगयोग्य छैन",
 	"error_section_no_matrix_table": "खण्डको कुनै matrix तालिका छैन",
 	"error_security_outbound_failed": "बाहिरी अनुरोध पूरा गर्न सकिएन",

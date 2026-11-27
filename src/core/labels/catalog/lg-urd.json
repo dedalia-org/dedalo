@@ -348,6 +348,7 @@
 	"error_section_bad_locators": "غلط یا خالی لوکیٹرز",
 	"error_section_id_not_an_address": "ریکارڈ کی شناخت ریکارڈ کا درست پتہ نہیں",
 	"error_section_id_numeric_shaped": "ریکارڈ کی شناخت عددی لگتی ہے لیکن ریکارڈ کا درست پتہ نہیں",
+	"error_section_id_out_of_record_range": "درآمد نہیں ہوا: اس خانے میں ریکارڈ کی شناخت ${value} ریکارڈ نمبروں کی حد (${limit}) سے باہر ہے",
 	"error_section_id_unusable_type": "ریکارڈ کی شناخت کی قسم ناقابلِ استعمال ہے",
 	"error_section_no_matrix_table": "سیکشن کا کوئی matrix ٹیبل نہیں",
 	"error_security_outbound_failed": "بیرونی درخواست مکمل نہیں ہو سکی",

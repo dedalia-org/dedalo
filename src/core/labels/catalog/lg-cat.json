@@ -348,6 +348,7 @@
 	"error_section_bad_locators": "Localitzadors no vàlids o buits",
 	"error_section_id_not_an_address": "L'id del registre no és una adreça de registre vàlida",
 	"error_section_id_numeric_shaped": "L'id del registre sembla numèric però no és una adreça de registre vàlida",
+	"error_section_id_out_of_record_range": "No importat: l'id de registre ${value} d'aquesta cel·la supera el límit de números de registre (${limit})",
 	"error_section_id_unusable_type": "L'id del registre té un tipus inutilitzable",
 	"error_section_no_matrix_table": "La secció no té taula matrix",
 	"error_security_outbound_failed": "No s'ha pogut completar la petició sortint",

@@ -348,6 +348,7 @@
 	"error_section_bad_locators": "Недопустимые или пустые локаторы",
 	"error_section_id_not_an_address": "Id записи не является допустимым адресом записи",
 	"error_section_id_numeric_shaped": "Id записи выглядит числовым, но не является допустимым адресом записи",
+	"error_section_id_out_of_record_range": "Не импортировано: id записи ${value} в этой ячейке выходит за предел номеров записей (${limit})",
 	"error_section_id_unusable_type": "Id записи имеет непригодный тип",
 	"error_section_no_matrix_table": "У раздела нет таблицы matrix",
 	"error_security_outbound_failed": "Не удалось выполнить исходящий запрос",

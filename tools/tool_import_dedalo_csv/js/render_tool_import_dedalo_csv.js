@@ -1696,6 +1696,31 @@ const render_id_block = (self, parent, label_key, fallback_label, ids) => {
 
 
 /**
+* ISSUE_TEXT
+* The sentence of one failed / warning row. A TYPED refusal (`code` + `label_key`,
+* e.g. section_id.out_of_record_range — an id above the highest record number inside
+* a cell) reads its label in the user's language, filled with `details`
+* ({value, limit}); without the label, or for an untyped issue, the server's `msg`.
+* @param {Object} issue
+* @returns {string}
+*/
+export const issue_text = (issue) => {
+
+	if (typeof issue.code!=='string' || typeof issue.label_key!=='string') {
+		return issue.msg
+	}
+
+	return error_text({
+		code		: issue.code,
+		label_key	: issue.label_key,
+		details		: issue.details || {},
+		message		: issue.msg
+	})
+}//end issue_text
+
+
+
+/**
 * RENDER_ISSUE_BLOCK
 * The failed / warning rows. A failed cell was NOT written (the record kept its
 * previous value); a warning cell WAS written but needs a human look.
@@ -1736,7 +1761,7 @@ const render_issue_block = (self, parent, label_key, fallback_label, issues, css
 		ui.create_dom_element({
 			element_type	: 'div',
 			class_name		: 'failed_container ' + css_class,
-			text_content	: row_label + issue.section_id + ' | ' + issue.component_tipo + ' | ' + issue.msg,
+			text_content	: row_label + issue.section_id + ' | ' + issue.component_tipo + ' | ' + issue_text(issue),
 			parent			: parent
 		})
 		// a notice with no payload (e.g. 'N already present, not added') has

@@ -348,6 +348,7 @@
 	"error_section_bad_locators": "Localizzatori non validi o vuoti",
 	"error_section_id_not_an_address": "L'id del record non è un indirizzo di record valido",
 	"error_section_id_numeric_shaped": "L'id del record sembra numerico ma non è un indirizzo di record valido",
+	"error_section_id_out_of_record_range": "Non importato: l'id del record ${value} in questa cella supera il limite dei numeri di record (${limit})",
 	"error_section_id_unusable_type": "L'id del record ha un tipo non utilizzabile",
 	"error_section_no_matrix_table": "La sezione non ha una tabella matrix",
 	"error_security_outbound_failed": "Non è stato possibile completare la richiesta in uscita",

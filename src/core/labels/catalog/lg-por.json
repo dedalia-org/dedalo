@@ -348,6 +348,7 @@
 	"error_section_bad_locators": "Localizadores inválidos ou vazios",
 	"error_section_id_not_an_address": "O id do registo não é um endereço de registo válido",
 	"error_section_id_numeric_shaped": "O id do registo parece numérico mas não é um endereço de registo válido",
+	"error_section_id_out_of_record_range": "Não importado: o id de registo ${value} nesta célula ultrapassa o limite dos números de registo (${limit})",
 	"error_section_id_unusable_type": "O id do registo tem um tipo inutilizável",
 	"error_section_no_matrix_table": "A secção não tem tabela matrix",
 	"error_security_outbound_failed": "Não foi possível concluir o pedido de saída",

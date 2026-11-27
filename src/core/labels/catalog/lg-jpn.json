@@ -348,6 +348,7 @@
 	"error_section_bad_locators": "ロケーターが無効または空です",
 	"error_section_id_not_an_address": "レコード ID が有効なレコードアドレスではありません",
 	"error_section_id_numeric_shaped": "レコード ID は数値のように見えますが、有効なレコードアドレスではありません",
+	"error_section_id_out_of_record_range": "インポートされませんでした: このセルのレコード ID ${value} はレコード番号の上限（${limit}）を超えています",
 	"error_section_id_unusable_type": "レコード ID の型が使用できません",
 	"error_section_no_matrix_table": "このセクションにはマトリックステーブルがありません",
 	"error_security_outbound_failed": "外部へのリクエストを完了できませんでした",

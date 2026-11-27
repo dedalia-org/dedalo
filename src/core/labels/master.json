@@ -348,6 +348,7 @@
 	"error_section_bad_locators": "Invalid or empty locators",
 	"error_section_id_not_an_address": "The record id is not a valid record address",
 	"error_section_id_numeric_shaped": "The record id looks numeric but is not a valid record address",
+	"error_section_id_out_of_record_range": "Not imported: the record id ${value} in this cell is beyond the record number limit (${limit})",
 	"error_section_id_unusable_type": "The record id has an unusable type",
 	"error_section_no_matrix_table": "The section has no matrix table",
 	"error_security_outbound_failed": "The outbound request could not be completed",

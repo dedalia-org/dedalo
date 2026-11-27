@@ -348,6 +348,7 @@
 	"error_section_bad_locators": "অবৈধ বা খালি লোকেটর",
 	"error_section_id_not_an_address": "রেকর্ড id একটি বৈধ রেকর্ড ঠিকানা নয়",
 	"error_section_id_numeric_shaped": "রেকর্ড id সংখ্যার মতো দেখায় কিন্তু একটি বৈধ রেকর্ড ঠিকানা নয়",
+	"error_section_id_out_of_record_range": "আমদানি হয়নি: এই ঘরের রেকর্ড id ${value} রেকর্ড নম্বরের সীমা (${limit}) ছাড়িয়ে গেছে",
 	"error_section_id_unusable_type": "রেকর্ড id-এর ধরন ব্যবহারযোগ্য নয়",
 	"error_section_no_matrix_table": "বিভাগটির কোনো matrix টেবিল নেই",
 	"error_security_outbound_failed": "বহির্গামী অনুরোধটি সম্পন্ন করা যায়নি",

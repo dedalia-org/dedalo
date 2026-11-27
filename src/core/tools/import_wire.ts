@@ -35,6 +35,14 @@ export interface ImportRowIssue {
 	data: unknown;
 	/** 1-based CSV row number (header is row 1), for "go look at line N". */
 	row?: number;
+	/**
+	 * A TYPED cell refusal's registry code — its label is what the panel renders
+	 * (filled with `details`); `msg` stays the English sentence. Optional, additive:
+	 * today only `section_id.out_of_record_range` (WC-2026-08-27-csv-ingest-refusals).
+	 */
+	code?: string;
+	label_key?: string;
+	details?: Record<string, unknown>;
 }
 
 /** The outcome of importing ONE file. */

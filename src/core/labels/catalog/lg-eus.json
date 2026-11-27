@@ -348,6 +348,7 @@
 	"error_section_bad_locators": "Lokalizatzaile baliogabeak edo hutsak",
 	"error_section_id_not_an_address": "Erregistroaren id-a ez da erregistro-helbide baliozkoa",
 	"error_section_id_numeric_shaped": "Erregistroaren id-ak zenbakizkoa dirudi, baina ez da erregistro-helbide baliozkoa",
+	"error_section_id_out_of_record_range": "Ez da inportatu: gelaxka honetako ${value} erregistro-id-ak erregistro-zenbakien muga (${limit}) gainditzen du",
 	"error_section_id_unusable_type": "Erregistroaren id-ak mota erabilezina du",
 	"error_section_no_matrix_table": "Atalak ez du matrix taularik",
 	"error_security_outbound_failed": "Ezin izan da irteerako eskaera osatu",

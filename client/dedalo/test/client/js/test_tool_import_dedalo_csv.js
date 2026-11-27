@@ -26,6 +26,7 @@ import {create_transfer} from '../../../core/services/service_upload/js/upload_t
 import * as render_module from '../../../tools/tool_import_dedalo_csv/js/render_tool_import_dedalo_csv.js'
 import {
 	import_mode_allowed,
+	issue_text,
 	render_columns_mapper,
 	render_file_info
 } from '../../../tools/tool_import_dedalo_csv/js/render_tool_import_dedalo_csv.js'
@@ -496,3 +497,50 @@ describe('TOOL_IMPORT_DEDALO_CSV READ ERRORS (real server answer)', function() {
 })
 
 // @license-end
+
+
+
+/**
+* A TYPED failed line (CSV-cell, ruling 2026-11-27): an id above the highest record
+* number inside a cell reaches the report as `failed[]` with `code` + `label_key` +
+* `details` {value, limit}. The panel reads the LABEL (the user's language) filled
+* with the details; the English `msg` only when the label is missing or the line is
+* untyped. RED before: the panel printed `msg` whatever the code.
+*/
+describe('TOOL_IMPORT_DEDALO_CSV FAILED LINE: a typed refusal reads its label', function() {
+
+	const KEY = 'error_section_id_out_of_record_range'
+	const typed = {
+		row				: 3,
+		section_id		: 7,
+		component_tipo	: 'test80',
+		code			: 'section_id.out_of_record_range',
+		label_key		: KEY,
+		details			: {value: '2147483648', limit: 2147483647},
+		msg				: "IGNORED: the section_id '2147483648' in this cell is above the highest record number (2147483647)",
+		data			: '2147483648'
+	}
+	let saved
+
+	before(function() {
+		saved = window.get_label[KEY]
+		window.get_label[KEY] = 'Fuera de rango: ${value} (límite ${limit})'
+	})
+	after(function() {
+		if (saved===undefined) delete window.get_label[KEY]
+		else window.get_label[KEY] = saved
+	})
+
+	it('the label, filled with value and limit', function() {
+		assert.equal(issue_text(typed), 'Fuera de rango: 2147483648 (límite 2147483647)')
+	})
+
+	it('no label in the catalog → the server sentence', function() {
+		assert.equal(issue_text({...typed, label_key: 'error_no_such_label_for_this_gate'}), typed.msg)
+	})
+
+	it('an untyped issue → its msg verbatim', function() {
+		assert.equal(issue_text({...typed, code: undefined, label_key: undefined}), typed.msg)
+	})
+})
+

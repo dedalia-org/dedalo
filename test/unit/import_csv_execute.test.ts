@@ -52,6 +52,10 @@ const ZOTERO_FREE_ID = 914230; // the Zotero-limit scope gate: a record the CSV 
 const ZOTERO_KEYLESS_ID = 914231; // …and one that holds none
 const LIMIT_BEFORE_ID = 914232; // the int4-limit row skip: the row written BEFORE the over-limit row
 const LIMIT_AFTER_ID = 914233; // …and the one written AFTER it
+const CELL_BEFORE_ID = 914240; // the in-cell id-range gate: the row before the offending one
+const CELL_OFFENDER_ID = 914241; // …the row whose portal + iri cells carry an id above int4
+const CELL_AFTER_ID = 914242; // …and the row after it
+const IRI = 'test140';
 /** A component_portal of test3 (→ test3): an APPEND main distinct from TEXT. */
 const PORTAL = 'test80';
 /** A component_dataframe of the test3 family (parent test45). */
@@ -88,6 +92,9 @@ afterAll(async () => {
 		ZOTERO_KEYLESS_ID,
 		LIMIT_BEFORE_ID,
 		LIMIT_AFTER_ID,
+		CELL_BEFORE_ID,
+		CELL_OFFENDER_ID,
+		CELL_AFTER_ID,
 	]) {
 		await sql.unsafe('DELETE FROM matrix_test WHERE section_tipo = $1 AND section_id = $2', [
 			SECTION,
@@ -981,5 +988,131 @@ describe("the Zotero import's record-number rules are ZOTERO's; the CSV section_
 		const id = res.data.files[0]?.bulk_process_id ?? null;
 		if (id !== null) bulkProcessIds.push(id);
 		expect(res.notices ?? []).toEqual([]);
+	});
+});
+
+/**
+ * CSV-cell (owner ruling 2026-11-27, WC-2026-08-27-csv-ingest-refusals addendum
+ * 2026-11-27): an id above the highest record number INSIDE a cell — a portal's
+ * section_id, an iri item's label_id — is THAT CELL's refusal, typed
+ * (`section_id.out_of_record_range` + `{value, limit}`), at plan time. RED
+ * before: the cells conformed, and the whole ROW was rolled back with the
+ * database's sentence ('value "2147483648" is out of range for type integer').
+ */
+describe('an id above the highest record number INSIDE a cell', () => {
+	const COLUMNS = [
+		KEY_COLUMN,
+		{ tipo: TEXT, model: 'component_input_text', checked: true, map_to: TEXT },
+		{ tipo: PORTAL, model: 'component_portal', checked: true, map_to: PORTAL },
+		{ tipo: IRI, model: 'component_iri', checked: true, map_to: IRI },
+	];
+	const HEADER = `section_id;${TEXT};${PORTAL};${IRI}`;
+	const stored = async (id: number, tipo: string, column: string): Promise<unknown[]> => {
+		const rows = (await sql.unsafe(
+			`SELECT ${column} -> '${tipo}' AS items FROM matrix_test WHERE section_tipo = $1 AND section_id = $2`,
+			[SECTION, id],
+		)) as { items: unknown[] | null }[];
+		return rows[0]?.items ?? [];
+	};
+	const valuesOf = async (id: number): Promise<unknown[]> =>
+		(await stored(id, TEXT, 'string')).map((item) => (item as { value: unknown }).value);
+	const targetsOf = async (id: number): Promise<unknown[]> =>
+		(await stored(id, PORTAL, 'relation')).map(
+			(item) => (item as { section_id: unknown }).section_id,
+		);
+	const irisOf = async (id: number): Promise<unknown[]> =>
+		(await stored(id, IRI, 'iri')).map((item) => (item as { iri: unknown }).iri);
+
+	test('the offending cells are refused (typed, own sentence), keep their stored value; the row’s other cells and the rows around it are written; no database text', async () => {
+		// The offender's PRIOR values: what a refused cell must leave alone.
+		const prior = await importCsv(
+			`${HEADER}\n${CELL_OFFENDER_ID};"prior text";1;"https://example.org/prior"\n`,
+			COLUMNS,
+		);
+		expect(prior.failed).toEqual([]);
+		expect(await targetsOf(CELL_OFFENDER_ID)).toEqual([1]);
+		const priorIris = await irisOf(CELL_OFFENDER_ID);
+		expect(priorIris).toEqual(['https://example.org/prior']);
+
+		const report = await importCsv(
+			`${HEADER}\n` +
+				`${CELL_BEFORE_ID};"cell before";1;"https://example.org/before"\n` +
+				`${CELL_OFFENDER_ID};"cell offender";2147483648;"2147483648, https://example.org/x"\n` +
+				`${CELL_AFTER_ID};"cell after";2;"https://example.org/after"\n`,
+			COLUMNS,
+		);
+		expect(report.ok).toBe(true);
+		expect(report.errors).toEqual([]);
+		expect(report.created).toEqual([CELL_BEFORE_ID, CELL_AFTER_ID]);
+		expect(report.updated).toEqual([CELL_OFFENDER_ID]);
+		expect(
+			report.failed.map((issue) => [
+				issue.row,
+				issue.section_id,
+				issue.component_tipo,
+				issue.code,
+				issue.details,
+				issue.msg,
+			]),
+		).toEqual([
+			[
+				3,
+				CELL_OFFENDER_ID,
+				PORTAL,
+				'section_id.out_of_record_range',
+				{ value: '2147483648', limit: 2147483647 },
+				"IGNORED: the section_id '2147483648' in this cell is above the highest record number (2147483647)",
+			],
+			[
+				3,
+				CELL_OFFENDER_ID,
+				IRI,
+				'section_id.out_of_record_range',
+				{ value: '2147483648', limit: 2147483647 },
+				"IGNORED: label_id '2147483648' is above the highest record number (2147483647)",
+			],
+		]);
+		// The row's other cell IS written; the refused cells keep their prior value.
+		expect(await valuesOf(CELL_OFFENDER_ID)).toEqual(['cell offender']);
+		expect(await targetsOf(CELL_OFFENDER_ID)).toEqual([1]);
+		expect(await irisOf(CELL_OFFENDER_ID)).toEqual(priorIris);
+		// The rows around it are written whole.
+		expect(await valuesOf(CELL_BEFORE_ID)).toEqual(['cell before']);
+		expect(await targetsOf(CELL_AFTER_ID)).toEqual([2]);
+		expect(await irisOf(CELL_AFTER_ID)).toEqual(['https://example.org/after']);
+		const wire = JSON.stringify(report);
+		expect(report.failed.map((issue) => issue.label_key)).toEqual([
+			'error_section_id_out_of_record_range',
+			'error_section_id_out_of_record_range',
+		]);
+		expect(wire).not.toContain('out of range for type integer');
+		expect(wire).not.toContain('rolled back');
+	});
+
+	test('validate_import lists the refused cells before anything is written', async () => {
+		writeFileSync(
+			resolve(dir, CSV),
+			`${HEADER}\n${CELL_AFTER_ID};"x";1,2147483648;"https://example.org/y"\n`,
+		);
+		const loaded = await getLoadedTool('tool_import_dedalo_csv');
+		const res = (await mustGet(
+			loaded!.module.apiActions.validate_import,
+			'validate_import',
+		).handler({
+			principal: await resolvePrincipal(-1),
+			userId: USER,
+			background: false,
+			options: { files: [{ file: CSV, section_tipo: SECTION, ar_columns_map: COLUMNS }] },
+		})) as {
+			data: {
+				files: {
+					failed: { row: number; component_tipo: string; code?: string; msg: string }[];
+				}[];
+			};
+		};
+		expect(
+			res.data.files[0]?.failed.map((issue) => [issue.row, issue.component_tipo, issue.code]),
+		).toEqual([[2, PORTAL, 'section_id.out_of_record_range']]);
+		expect(await targetsOf(CELL_AFTER_ID)).toEqual([2]);
 	});
 });

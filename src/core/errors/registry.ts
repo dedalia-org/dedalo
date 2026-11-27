@@ -439,6 +439,24 @@ export const ERROR_REGISTRY = {
 		disclosure: 'operator',
 		retryable: false,
 	},
+	/**
+	 * A CELL refusal of the CSV import, never thrown (owner ruling 2026-11-27,
+	 * WC-2026-08-27-csv-ingest-refusals addendum 2026-11-27): a record id INSIDE a
+	 * cell — a relation locator's `section_id`, an iri item's `label_id` — outside
+	 * the int4 range the record store holds. Carried as `failed[].code` +
+	 * `details` `{value, limit}` (the bound crossed); the row's other cells are
+	 * written. External-service remote ids are exempt.
+	 */
+	'section_id.out_of_record_range': {
+		category: 'caller',
+		status: 400,
+		label_key: 'error_section_id_out_of_record_range',
+		message: 'A record id in an import cell is outside the record number range',
+		severity: 'warn',
+		disclosure: 'operator',
+		retryable: false,
+		details_keys: ['value', 'limit'],
+	},
 
 	// ── widget (area_maintenance) ───────────────────────────────────────────
 	'widget.not_defined': {

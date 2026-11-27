@@ -348,6 +348,7 @@
 	"error_section_bad_locators": "定位符无效或为空",
 	"error_section_id_not_an_address": "记录 ID 不是有效的记录地址",
 	"error_section_id_numeric_shaped": "记录 ID 看似数字，但不是有效的记录地址",
+	"error_section_id_out_of_record_range": "未导入：此单元格中的记录 ID ${value} 超出记录编号上限（${limit}）",
 	"error_section_id_unusable_type": "记录 ID 的类型不可用",
 	"error_section_no_matrix_table": "该分区没有矩阵表",
 	"error_security_outbound_failed": "无法完成对外请求",

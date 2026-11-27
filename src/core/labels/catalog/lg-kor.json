@@ -348,6 +348,7 @@
 	"error_section_bad_locators": "로케이터가 유효하지 않거나 비어 있습니다",
 	"error_section_id_not_an_address": "레코드 ID가 유효한 레코드 주소가 아닙니다",
 	"error_section_id_numeric_shaped": "레코드 ID가 숫자처럼 보이지만 유효한 레코드 주소가 아닙니다",
+	"error_section_id_out_of_record_range": "가져오지 않음: 이 셀의 레코드 ID ${value}이(가) 레코드 번호 한도(${limit})를 벗어납니다",
 	"error_section_id_unusable_type": "레코드 ID의 형식을 사용할 수 없습니다",
 	"error_section_no_matrix_table": "이 섹션에는 매트릭스 테이블이 없습니다",
 	"error_security_outbound_failed": "외부 요청을 완료할 수 없습니다",

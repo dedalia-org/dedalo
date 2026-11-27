@@ -348,6 +348,7 @@
 	"error_section_bad_locators": "Localisateurs non valides ou vides",
 	"error_section_id_not_an_address": "L'identifiant d'enregistrement n'est pas une adresse d'enregistrement valide",
 	"error_section_id_numeric_shaped": "L'identifiant d'enregistrement semble numérique mais n'est pas une adresse d'enregistrement valide",
+	"error_section_id_out_of_record_range": "Non importé : l'identifiant d'enregistrement ${value} de cette cellule dépasse la limite des numéros d'enregistrement (${limit})",
 	"error_section_id_unusable_type": "L'identifiant d'enregistrement a un type inutilisable",
 	"error_section_no_matrix_table": "La section n'a pas de table matrix",
 	"error_security_outbound_failed": "La requête sortante n'a pas pu être effectuée",

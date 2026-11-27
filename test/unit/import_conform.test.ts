@@ -329,3 +329,70 @@ describe('component_json — the wrapper is what disambiguates a dato from a val
 		expect(out.errors[0]?.msg).toContain('objects with a value property');
 	});
 });
+
+/**
+ * CSV-cell (owner ruling 2026-11-27): an id above the highest record number —
+ * or below the lowest — INSIDE a cell (a relation section_id, scalar or locator)
+ * is refused AT CONFORM under its own code, never passed to Postgres to die as
+ * "out of range for type integer" (WC-2026-08-27-csv-ingest-refusals, addendum
+ * 2026-11-27). DB-reading (the portal's relation type, the target section), no
+ * writes. RED before: every one of these conformed.
+ */
+describe('component_portal — an id outside the record range INSIDE a cell', () => {
+	const portal = (value: string, columnName = 'test80_test3') =>
+		conformImportData({
+			model: 'component_portal',
+			importValue: value,
+			columnName,
+			sectionTipo: 'test3',
+			sectionId: 7,
+			componentTipo: 'test80',
+			lang: 'lg-nolan',
+			wrapped: false,
+		});
+
+	test('scalar: 2147483648 is refused with its own code and sentence', async () => {
+		const out = await portal('1,2147483648');
+		expect(out.result).toBeNull();
+		expect(out.errors).toHaveLength(1);
+		expect(out.errors[0]?.code).toBe('section_id.out_of_record_range');
+		expect(out.errors[0]?.label_key).toBe('error_section_id_out_of_record_range');
+		expect(out.errors[0]?.details).toEqual({ value: '2147483648', limit: 2147483647 });
+		expect(out.errors[0]?.msg).toBe(
+			"IGNORED: the section_id '2147483648' in this cell is above the highest record number (2147483647)",
+		);
+	});
+
+	test('scalar: -2147483649 is refused as below the lowest', async () => {
+		const out = await portal('-2147483649');
+		expect(out.errors[0]?.code).toBe('section_id.out_of_record_range');
+		expect(out.errors[0]?.details).toEqual({ value: '-2147483649', limit: -2147483648 });
+		expect(out.errors[0]?.msg).toContain('below the lowest record number (-2147483648)');
+	});
+
+	test('locator form: section_id 2147483648 (number or text) is refused', async () => {
+		for (const id of ['2147483648', '"2147483648"']) {
+			const out = await portal(`[{"section_tipo":"test3","section_id":${id}}]`, 'test80');
+			expect(out.result).toBeNull();
+			expect(out.errors[0]?.code).toBe('section_id.out_of_record_range');
+			expect(out.errors[0]?.msg).toContain("'2147483648'");
+		}
+	});
+
+	test('a value kept VERBATIM is not a record number and is never bounded (a padded remote id)', async () => {
+		// test3 is an external-reference section: a non-convertible numeric text is
+		// the remote service's id, stored as written — no record range applies.
+		const out = await portal('[{"section_tipo":"test3","section_id":"002147483648"}]', 'test80');
+		expect(out.errors).toEqual([]);
+		expect((out.result as { section_id: unknown }[])[0]?.section_id).toBe('002147483648');
+	});
+
+	test('the EXACT bound: 2147483647 and -2147483648 conform (scalar and locator)', async () => {
+		const scalar = await portal('2147483647');
+		expect(scalar.errors).toEqual([]);
+		expect((scalar.result as { section_id: number }[])[0]?.section_id).toBe(2147483647);
+		expect((await portal('-2147483648')).errors).toEqual([]);
+		const locator = await portal('[{"section_tipo":"test3","section_id":2147483647}]', 'test80');
+		expect(locator.errors).toEqual([]);
+	});
+});

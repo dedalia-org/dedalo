@@ -73,6 +73,16 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **"CSV import: a record number above the limit inside a cell is refused with its own message, and the rest of the row is imported."**
+
+    A portal (or other relation) cell, or a link cell's label number, that carried a record number
+    above 2147483647 used to make the whole row fail with a database message ("value … is out of
+    range for type integer"). Now only that cell is refused, with a message in your language naming
+    the value and the limit; the field keeps its previous value, and the row's other cells and the
+    other rows are imported. The check step lists such cells before anything is written.
+
+    Wire contract: `WC-2026-08-27-csv-ingest-refusals`.
+
 - **A number search with only one end of the range (5... or ...5) now finds the values on that side.**
 
     In a number field, `5...` now finds the records with a value of 5 or more, and `...5` finds the

@@ -348,6 +348,7 @@
 	"error_section_bad_locators": "Localizadores no válidos o vacíos",
 	"error_section_id_not_an_address": "El id del registro no es una dirección de registro válida",
 	"error_section_id_numeric_shaped": "El id del registro parece numérico pero no es una dirección de registro válida",
+	"error_section_id_out_of_record_range": "No importado: el id de registro ${value} de esta celda supera el límite de números de registro (${limit})",
 	"error_section_id_unusable_type": "El id del registro tiene un tipo que no se puede usar",
 	"error_section_no_matrix_table": "La sección no tiene tabla matrix",
 	"error_security_outbound_failed": "No se pudo completar la petición saliente",

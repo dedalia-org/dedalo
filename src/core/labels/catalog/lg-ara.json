@@ -348,6 +348,7 @@
 	"error_section_bad_locators": "محدّدات المواقع غير صالحة أو فارغة",
 	"error_section_id_not_an_address": "معرّف السجل ليس عنوان سجل صالحًا",
 	"error_section_id_numeric_shaped": "يبدو معرّف السجل رقميًا لكنه ليس عنوان سجل صالحًا",
+	"error_section_id_out_of_record_range": "لم يُستورد: معرّف السجل ${value} في هذه الخلية يتجاوز حد أرقام السجلات (${limit})",
 	"error_section_id_unusable_type": "معرّف السجل من نوع غير قابل للاستخدام",
 	"error_section_no_matrix_table": "لا يملك القسم جدول matrix",
 	"error_security_outbound_failed": "تعذّر إكمال الطلب الصادر",

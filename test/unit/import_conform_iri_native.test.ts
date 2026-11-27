@@ -412,3 +412,42 @@ describe('the ONTOLOGY-CONFIGURED separators bind — not the defaults', () => {
 		expect(out.result).toEqual([{ iri: 'https://a.test/1 | https://a.test/2' }]);
 	});
 });
+
+/**
+ * CSV-cell (owner ruling 2026-11-27): a label_id above the highest record number
+ * is REFUSED under its own code — never reinterpreted as label TEXT (the text
+ * form used to find-or-create a label named '2147483648'), never passed to the
+ * executor to die in Postgres. RED before: both forms conformed.
+ */
+describe('a label_id above the highest record number', () => {
+	test('text form "<label_id>, https://…": refused, code + sentence', async () => {
+		const out = await conform('2147483648, https://example.org/x');
+		expect(out.result).toBeNull();
+		expect(out.errors[0]?.code).toBe('section_id.out_of_record_range');
+		expect(out.errors[0]?.details).toEqual({ value: '2147483648', limit: 2147483647 });
+		expect(out.errors[0]?.msg).toBe(
+			"IGNORED: label_id '2147483648' is above the highest record number (2147483647)",
+		);
+	});
+
+	test('json form label_id 2147483648 (number, or text, flat or lang-keyed): refused', async () => {
+		for (const cell of [
+			'[{"iri":"https://example.org/x","label_id":2147483648}]',
+			'[{"iri":"https://example.org/x","label_id":"2147483648"}]',
+			'{"lg-eng":[{"iri":"https://example.org/x","label_id":99999999999999999999}]}',
+		]) {
+			const out = await conform(cell);
+			expect(out.result, cell).toBeNull();
+			expect(out.errors[0]?.code, cell).toBe('section_id.out_of_record_range');
+		}
+	});
+
+	test('the EXACT bound: label_id 2147483647 is a record id (text and json)', async () => {
+		const text = await conform('2147483647, https://example.org/x');
+		expect(text.errors).toEqual([]);
+		expect(text.derivedFrames).toEqual([intent(0, { section_id: 2147483647 })]);
+		const json = await conform('[{"iri":"https://example.org/x","label_id":2147483647}]');
+		expect(json.errors).toEqual([]);
+		expect(json.derivedFrames).toEqual([intent(0, { section_id: 2147483647 })]);
+	});
+});

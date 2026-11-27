@@ -348,6 +348,7 @@
 	"error_section_bad_locators": "Μη έγκυροι ή κενοί εντοπιστές",
 	"error_section_id_not_an_address": "Το id της εγγραφής δεν είναι έγκυρη διεύθυνση εγγραφής",
 	"error_section_id_numeric_shaped": "Το id της εγγραφής μοιάζει αριθμητικό, αλλά δεν είναι έγκυρη διεύθυνση εγγραφής",
+	"error_section_id_out_of_record_range": "Δεν εισήχθη: το id εγγραφής ${value} σε αυτό το κελί υπερβαίνει το όριο αριθμών εγγραφής (${limit})",
 	"error_section_id_unusable_type": "Το id της εγγραφής έχει μη χρησιμοποιήσιμο τύπο",
 	"error_section_no_matrix_table": "Το τμήμα δεν έχει πίνακα matrix",
 	"error_security_outbound_failed": "Δεν ήταν δυνατή η ολοκλήρωση του εξερχόμενου αιτήματος",

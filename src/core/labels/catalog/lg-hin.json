@@ -348,6 +348,7 @@
 	"error_section_bad_locators": "अमान्य या खाली लोकेटर",
 	"error_section_id_not_an_address": "रिकॉर्ड id एक मान्य रिकॉर्ड पता नहीं है",
 	"error_section_id_numeric_shaped": "रिकॉर्ड id संख्यात्मक दिखता है लेकिन एक मान्य रिकॉर्ड पता नहीं है",
+	"error_section_id_out_of_record_range": "आयात नहीं हुआ: इस सेल का रिकॉर्ड id ${value} रिकॉर्ड संख्या की सीमा (${limit}) से बाहर है",
 	"error_section_id_unusable_type": "रिकॉर्ड id का प्रकार उपयोग योग्य नहीं है",
 	"error_section_no_matrix_table": "अनुभाग की कोई matrix तालिका नहीं है",
 	"error_security_outbound_failed": "बाहरी अनुरोध पूरा नहीं किया जा सका",

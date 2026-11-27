@@ -29,6 +29,7 @@ import {
 	getComponentModel,
 	getImportConformId,
 } from '../components/registry.ts';
+import type { ErrorCode } from '../errors/index.ts';
 import { IMPORT_CONFORM, type ImportConformContext, type JsonCell } from './import_conform.ts';
 
 /**
@@ -211,6 +212,15 @@ export interface ConformFailure {
 	data: unknown;
 	component_tipo: string;
 	msg: string;
+	/**
+	 * A TYPED refusal's registry code, its `label_key` (the label renders `msg` in
+	 * the reader's language) + the label's details. Optional, additive on the wire
+	 * (`failed[].code` / `failed[].label_key` / `failed[].details`); today only
+	 * `section_id.out_of_record_range` (WC-2026-08-27-csv-ingest-refusals).
+	 */
+	code?: ErrorCode;
+	label_key?: string;
+	details?: Record<string, unknown>;
 }
 
 export interface ConformResult {

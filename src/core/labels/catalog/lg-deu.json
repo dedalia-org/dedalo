@@ -348,6 +348,7 @@
 	"error_section_bad_locators": "Ungültige oder leere Locators",
 	"error_section_id_not_an_address": "Die Eintrags-ID ist keine gültige Eintragsadresse",
 	"error_section_id_numeric_shaped": "Die Eintrags-ID sieht numerisch aus, ist aber keine gültige Eintragsadresse",
+	"error_section_id_out_of_record_range": "Nicht importiert: Die Eintrags-ID ${value} in dieser Zelle liegt jenseits der Grenze der Eintragsnummern (${limit})",
 	"error_section_id_unusable_type": "Die Eintrags-ID hat einen unbrauchbaren Typ",
 	"error_section_no_matrix_table": "Die Sektion hat keine Matrix-Tabelle",
 	"error_security_outbound_failed": "Die ausgehende Anfrage konnte nicht abgeschlossen werden",
