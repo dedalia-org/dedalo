@@ -22,7 +22,11 @@
  *     written UNDER the av component claim — a held component writes nothing
  *     (an error line), the component is occupied while ffprobe runs, a claim
  *     reclaimed mid-probe publishes nothing, and the write OVERWRITES a curated
- *     value with the file's truth (the prior value stays in Time Machine).
+ *     value with the file's truth (the prior value stays in Time Machine);
+ *  8. B4-Q2 review: on a TRANSLATABLE av the claim names the lang whose bytes
+ *     are measured (the stored item's), not the request's data lang — a holder
+ *     of the measured lang refuses the write, a holder of the request lang
+ *     does not.
  *
  * SITUATION: a `zzmit` scratch ontology on the suite's matrix_test (an AV section
  * whose component_av declares target_duration, an interview section whose portal
@@ -46,6 +50,7 @@ import { configuredProcessesDir, mediaJobs } from '../../src/core/media/jobs.ts'
 import { resolveMediaPathOptions } from '../../src/core/media/ontology_path.ts';
 import { buildMediaLocation } from '../../src/core/media/path.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
+import { runWithRequestLangs } from '../../src/core/resolve/request_lang.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { deleteSectionRecord } from '../../src/core/section/record/delete_record.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
@@ -69,6 +74,8 @@ const AV = 'zzmit3';
 const DURATION = 'zzmit4';
 const INTERVIEW = 'zzmit10';
 const PORTAL = 'zzmit12';
+/** A TRANSLATABLE av on the tapes (B4-Q2 review: the claim names the lang it measures). */
+const AV_TR = 'zzmit5';
 
 const ONTOLOGY = situation({
 	name: 'media_icons tc',
@@ -88,6 +95,14 @@ const ONTOLOGY = situation({
 			parent: 'zzmit2',
 			model: 'component_av',
 			order_number: 1,
+			properties: { target_duration: DURATION },
+		},
+		{
+			tipo: AV_TR,
+			parent: 'zzmit2',
+			model: 'component_av',
+			order_number: 3,
+			is_translatable: true,
 			properties: { target_duration: DURATION },
 		},
 		{
@@ -571,5 +586,128 @@ describe("B4-Q2: the regenerate's duration runs under the av component claim", (
 			expect(tm.some((r) => Number(r.bulk) === bulk)).toBe(true);
 		},
 		120_000,
+	);
+});
+
+describe('B4-Q2 review: a translatable av claims the lang whose file it measures', () => {
+	const MEASURED_LANG = 'lg-spa';
+	const REQUEST_LANG = 'lg-eng';
+
+	/** A tape whose translatable av holds ONE item, in MEASURED_LANG, its file staged + indexed. */
+	async function newTranslatedTape(): Promise<{ tape: number; items: unknown[] }> {
+		const tape = await newRecord(TAPE);
+		const spec = mustGet(mediaTypeOf('component_av'), 'component_av spec');
+		const location = buildMediaLocation(
+			spec,
+			{ componentTipo: AV_TR, sectionTipo: TAPE, sectionId: tape, lang: MEASURED_LANG },
+			spec.defaultQuality,
+			spec.defaultExtension,
+			await resolveMediaPathOptions(AV_TR, TAPE, tape),
+		);
+		mkdirSync(dirname(location.absolutePath), { recursive: true });
+		mediaFiles.push(location.absolutePath);
+		await runBinary(
+			[
+				config.media.binaries.ffmpeg,
+				'-y',
+				'-f',
+				'lavfi',
+				'-i',
+				'testsrc=duration=2:size=160x120:rate=10',
+				'-t',
+				'2',
+				'-c:v',
+				'libx264',
+				'-pix_fmt',
+				'yuv420p',
+				location.absolutePath,
+			],
+			{ nice: false },
+		);
+		const items = [
+			{
+				id: 1,
+				lang: MEASURED_LANG,
+				files_info: [
+					{
+						quality: spec.defaultQuality,
+						file_exist: true,
+						external: false,
+						file_path: location.relativePath,
+					},
+				],
+			},
+		];
+		await sql.unsafe(
+			`UPDATE "${table}" SET media = COALESCE(media, '{}'::jsonb) || jsonb_build_object($3::text, $4::text::jsonb)
+			  WHERE section_tipo = $1 AND section_id = $2`,
+			[TAPE, tape, AV_TR, JSON.stringify(items)],
+		);
+		return { tape, items };
+	}
+
+	function translatedTarget(tape: number, lang: string) {
+		return avComponentTarget(
+			{ componentTipo: AV_TR, sectionTipo: TAPE, sectionId: tape, lang },
+			'original',
+		);
+	}
+
+	/** The rewrite door as a request whose data lang is REQUEST_LANG. */
+	async function rewriteAsRequest(tape: number, items: unknown[]): Promise<string[]> {
+		return await runWithRequestLangs(
+			{ applicationLang: REQUEST_LANG, dataLang: REQUEST_LANG },
+			async () =>
+				await rewriteDurationCompanion({
+					componentTipo: AV_TR,
+					sectionTipo: TAPE,
+					sectionId: tape,
+					items,
+					userId: USER_ID,
+				}),
+		);
+	}
+
+	test.if(HAVE_FFMPEG)(
+		"a holder of the MEASURED lang refuses the write (the request's lang is not the claim's)",
+		async () => {
+			const { tape, items } = await newTranslatedTape();
+			const holder = mustGet(
+				mediaJobs.claimTarget(translatedTarget(tape, MEASURED_LANG)),
+				'measured-lang upload claim',
+			);
+			try {
+				const errors = await rewriteAsRequest(tape, items);
+				expect(errors.some((l) => /duration/.test(l) && /holds the av component/.test(l))).toBe(
+					true,
+				);
+			} finally {
+				holder.release();
+			}
+			expect(await storedDuration(tape)).toBeNull();
+		},
+		60_000,
+	);
+
+	test.if(HAVE_FFMPEG)(
+		'a holder of only the REQUEST lang does not block the measured lang; the write lands',
+		async () => {
+			const { tape, items } = await newTranslatedTape();
+			const holder = mustGet(
+				mediaJobs.claimTarget(translatedTarget(tape, REQUEST_LANG)),
+				'request-lang upload claim',
+			);
+			let errors: string[];
+			try {
+				errors = await rewriteAsRequest(tape, items);
+			} finally {
+				holder.release();
+			}
+			expect(errors).toEqual([]);
+			expect(await storedDuration(tape)).toEqual([
+				expect.objectContaining({ value: '00:00:02.000' }),
+			]);
+		},
+		60_000,
 	);
 });

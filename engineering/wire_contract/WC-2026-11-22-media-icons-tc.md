@@ -54,3 +54,10 @@
   fill-empty); the prior value stays in Time Machine, and a bulk revert of the run restores it.
 - **Gate:** `test/unit/media_icons_tc_native.test.ts` describe *B4-Q2* — held component (A),
   occupied during the probe (B), reclaimed mid-probe (C), overwrite + TM (D).
+- **Review fix (same day) — the claim names the MEASURED lang.** On a translatable av the claim
+  was keyed on the request's data lang while the locate measured the first stored item's file
+  (any lang); a holder of that other lang was not refused. Now `measuredLangOf` names the lang
+  whose bytes are measured (first item's lang when its files_info locates the file, else the
+  data lang; untranslatable = null), the claim takes that lang, and the locate inside the claim
+  is pinned to it. Gate: describe *B4-Q2 review* (measured-lang holder refuses; request-lang
+  holder does not block).
