@@ -15,7 +15,7 @@
  *  - a second run is refused while one is in flight; a red verify is a failure.
  */
 
-import { afterAll, describe, expect, test } from 'bun:test';
+import { afterAll, describe, expect, spyOn, test } from 'bun:test';
 import { mkdtempSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -42,6 +42,7 @@ import {
 } from '../../src/core/update/run/journal.ts';
 import { ontologyOnlyPlan } from '../../src/core/update/run/plan.ts';
 import { outcomeOrThrow } from '../../src/core/update/run/start.ts';
+import type { PredicateVerdict } from '../../src/core/update/run/verify.ts';
 
 const roots: string[] = [];
 afterAll(() => {
@@ -96,6 +97,7 @@ function processOf(
 		hangAt?: number;
 		fail?: string;
 		verified?: boolean;
+		verdicts?: PredicateVerdict[];
 	} = {},
 ): { effects: RunEffects; reached: Promise<void> } {
 	let reach: () => void = () => {};
@@ -147,7 +149,9 @@ function processOf(
 		},
 		verify: async () => ({
 			verified: options.verified ?? true,
-			verdicts: [{ id: 'data_version', ok: options.verified ?? true, detail: 'planted' }],
+			verdicts: options.verdicts ?? [
+				{ id: 'data_version', ok: options.verified ?? true, detail: 'planted' },
+			],
 		}),
 		confirm: async () => void world.confirmed++,
 		rollbackCode: async () => void world.rolledBack++,
@@ -419,6 +423,31 @@ describe('failure exits', () => {
 		expect(resumed?.journal.state).toBe('NEEDS_DB_RESTORE');
 		expect((await journalOf(w)).verify?.[0]?.ok).toBe(false);
 		expect(w.confirmed).toBe(0);
+	});
+
+	test('an ok verdict with a NOTICE (offer or guidance) is said in the log; the journal keeps the wire verify shape (no notice key)', async () => {
+		const w = world(false);
+		await startUpdateRun(INPUT, processOf(w).effects);
+		const said: string[] = [];
+		const warn = spyOn(console, 'warn').mockImplementation((line: string) => void said.push(line));
+		try {
+			const verdicts: PredicateVerdict[] = [
+				{ id: 'host_units', ok: true, detail: 'hand-managed guidance', notice: true },
+				{ id: 'data_version', ok: true, detail: 'quiet' },
+			];
+			const resumed = await resumeUpdateRun(processOf(w, { booted: '7.1.0', verdicts }).effects);
+			expect(resumed?.journal.state).toBe('CONFIRMED');
+		} finally {
+			warn.mockRestore();
+		}
+		expect(said.filter((line) => line.includes('host_units — hand-managed guidance'))).toHaveLength(
+			1,
+		);
+		expect(said.some((line) => line.includes('quiet'))).toBe(false);
+		expect((await journalOf(w)).verify).toEqual([
+			{ id: 'host_units', ok: true, detail: 'hand-managed guidance' },
+			{ id: 'data_version', ok: true, detail: 'quiet' },
+		]);
 	});
 
 	test('a pre-swap ontology failure is FAILED_PRE_SWAP and restores maintenance', async () => {

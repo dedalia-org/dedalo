@@ -416,12 +416,16 @@ async function runPhase(
 async function verifyAndConfirm(journal: RunJournal, effects: RunEffects): Promise<DriveOutcome> {
 	if (journal.state === 'VERIFIED') return confirmRun(journal, effects);
 	const result = await effects.verify(journal);
-	const verdicts = { ...journal, verify: result.verdicts };
-	// An ok verdict with an OFFER (C33: the host's templates are not this
-	// release's render) is said in the log too — the run names the root command,
-	// never runs it; the journal and `bun run update status` carry it as well.
+	// `notice` is the log's, not the journal's (its verify shape is the wire's)
+	const verdicts = {
+		...journal,
+		verify: result.verdicts.map(({ notice: _, ...verdict }) => verdict),
+	};
+	// An ok verdict with a NOTICE (C33: an offer — the root command the run names,
+	// never runs — or guidance without one, e.g. hand-managed units) is said in
+	// the log too; the journal and `bun run update status` carry it as well.
 	for (const verdict of result.verdicts) {
-		if (verdict.ok && verdict.offer !== undefined) {
+		if (verdict.ok && verdict.notice) {
 			console.warn(`[update run] ${journal.run_id}: ${verdict.id} — ${verdict.detail}`);
 		}
 	}

@@ -48,6 +48,8 @@ export interface PredicateVerdict {
 	detail: string;
 	/** A ROOT command the operator may run — named, never run (an ok verdict with something to do). */
 	offer?: string;
+	/** An ok verdict the operator must read: said in the server log (every offer, and guidance without one). Never journaled. */
+	notice?: true;
 }
 
 /** The install facts the predicates read. */
@@ -127,7 +129,7 @@ function legacyHostUnitsDetail(state: Extract<HostUnitsState, { kind: 'legacy' }
 		state.templates.length === 0
 			? ''
 			: `; templates not this release's render: ${state.templates.join(', ')}`;
-	return `this instance was installed before the writable-roots release: its drop-in names no manifest and opens no ReadWritePaths= (ProtectSystem=strict would run it read-only at its next restart${templates}) — re-render the units as root, then restart the instance: ${state.refresh}${SIBLING_LAW_CLAUSE}`;
+	return `this instance was installed before the writable-roots release: its drop-in names no manifest and opens no ReadWritePaths= (ProtectSystem=strict would run it read-only at its next restart${templates}) — re-render the units as root, then restart the instance: ${state.refresh}${state.named ? '' : ' (the unit this process runs as could not be read: put the instance name in place of <i>)'}${SIBLING_LAW_CLAUSE}`;
 }
 
 /**
@@ -172,11 +174,15 @@ function hostUnitsDetail(state: HostUnitsState): string {
  */
 const hostUnits: Predicate['check'] = async (_journal, reads) => {
 	const state = await reads.hostUnits();
-	const offered = state.kind === 'legacy' || state.kind === 'differs';
+	// a command with the <i> placeholder is no command to run: said, never offered
+	const offered = (state.kind === 'legacy' && state.named) || state.kind === 'differs';
+	const notice =
+		state.kind === 'legacy' || state.kind === 'differs' || state.kind === 'hand_managed';
 	return {
 		ok: true,
 		detail: hostUnitsDetail(state),
 		...(offered ? { offer: state.refresh } : {}),
+		...(notice ? { notice: true as const } : {}),
 	};
 };
 

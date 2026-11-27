@@ -12,3 +12,5 @@ release's `dedalo-ts@.service` (`ProtectSystem=strict`) the instance's own drop-
 open `ReadWritePaths=` for its writable folders, or the instance runs read-only. On an
 installer instance the offered command now names the instance from its running unit, not
 from its folder.
+The hand-managed guidance is now also written to the server log, and a command whose instance
+could not be told (`--instance <i>`) is shown for you to complete, never as a ready-to-run line.

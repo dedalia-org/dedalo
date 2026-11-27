@@ -227,3 +227,12 @@ C11 (measured against `install/db/migrations.lock.json` and the catalog).
   `ReadWritePaths=` in the instance's own drop-in; unit unreadable → `legacy` with the literal
   `--instance <i>` placeholder (cannot tell). Gates: `update_run_state_machine_native` host_units +
   readHostUnitsState; `install_host_steps_native` (refresh refuses `master7.dedalo.dev`, `a-b`, `7abc`).
+- **2026-11-27 (later) — the log says every notice; a placeholder is never an offer.** The server log
+  said only verdicts with an `offer`, so `hand_managed` guidance reached only the journal and
+  `update status`. A verdict now carries `notice` (an offer, or guidance without one: `legacy`,
+  `differs`, `hand_managed`) and the log says every ok notice; `notice` is the log's — stripped before
+  the journal, whose `verify` shape is unchanged. `legacy` carries `named`: unit unreadable →
+  `named: false`, the `--instance <i>` command stays in the sentence (with "put the instance name in
+  place of <i>") but is NOT the `offer` — a pasted `<i>` is a shell redirection, not a command. Gates:
+  `update_run_state_machine_native` host_units (notice/named), `update_run_resume_native` (logged once,
+  journal without `notice`).

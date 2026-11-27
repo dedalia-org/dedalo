@@ -57,9 +57,10 @@ export type HostUnitsState =
 	 * re-render is owed whatever the templates say: a template already upgraded by
 	 * another instance's install would run THIS instance read-only at its next
 	 * restart. `refresh` names the instance of the running `dedalo-ts@<i>` unit
-	 * (`<i>` when the unit cannot be read); `templates` are the ones not this release's.
+	 * (`<i>` and `named: false` when the unit cannot be read — then no offer, only
+	 * the sentence); `templates` are the ones not this release's.
 	 */
-	| { kind: 'legacy'; refresh: string; templates: string[] }
+	| { kind: 'legacy'; refresh: string; named: boolean; templates: string[] }
 	/**
 	 * No manifest, templates on the host, but this process runs under a unit the
 	 * installer never makes (not `dedalo-ts@<i>` with `<i>` of INSTANCE_PATTERN —
@@ -195,12 +196,22 @@ export async function readHostUnitsState(reads: HostUnitsReads = {}): Promise<Ho
 		// the unit, not the install record: /var/lib/dedalo-install/<i>/ is root's 0700, unreadable here
 		const unit = await runningUnit(readText);
 		if (unit === null)
-			return { kind: 'legacy', refresh: legacyRefreshCommand(source, '<i>'), templates };
+			return {
+				kind: 'legacy',
+				refresh: legacyRefreshCommand(source, '<i>'),
+				named: false,
+				templates,
+			};
 		const instance = /^dedalo-ts@(.+)\.service$/.exec(unit)?.[1];
 		if (instance === undefined || !INSTANCE_PATTERN.test(instance)) {
 			return { kind: 'hand_managed', unit, templates };
 		}
-		return { kind: 'legacy', refresh: legacyRefreshCommand(source, instance), templates };
+		return {
+			kind: 'legacy',
+			refresh: legacyRefreshCommand(source, instance),
+			named: true,
+			templates,
+		};
 	}
 	const refresh = await readRefreshCommand(manifestPath, readText);
 	if (typeof refresh !== 'string') return refresh;

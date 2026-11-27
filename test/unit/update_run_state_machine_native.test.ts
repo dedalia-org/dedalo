@@ -473,14 +473,30 @@ describe('post-verify', () => {
 		expect(none).toMatchObject({ ok: true });
 		expect(none.offer).toBeUndefined();
 		expect(none.detail).toContain('not a production systemd instance');
+		expect(none.notice).toBeUndefined();
 		// current: ok, no offer
 		const current = await of({ kind: 'current', refresh });
 		expect(current.ok).toBe(true);
 		expect(current.offer).toBeUndefined();
+		expect(current.notice).toBeUndefined();
 		// legacy (pre-C32 instance, templates current or not): ok, the offer IS the derived command
-		const legacy = await of({ kind: 'legacy', refresh, templates: [] });
+		const legacy = await of({ kind: 'legacy', refresh, named: true, templates: [] });
 		expect(legacy.ok).toBe(true);
 		expect(legacy.offer).toBe(refresh);
+		expect(legacy.notice).toBe(true);
+		expect(legacy.detail).not.toContain('could not be read');
+		// the running unit unreadable: the command carries <i> — said and logged, never OFFERED
+		const unnamed = await of({
+			kind: 'legacy',
+			refresh: refresh.replace('--instance zzhu', '--instance <i>'),
+			named: false,
+			templates: [],
+		});
+		expect(unnamed.ok).toBe(true);
+		expect(unnamed.offer).toBeUndefined();
+		expect(unnamed.notice).toBe(true);
+		expect(unnamed.detail).toContain('--instance <i>');
+		expect(unnamed.detail).toContain('put the instance name in place of <i>');
 		expect(legacy.detail).toContain('before the writable-roots release');
 		// the sibling law, said where the offer is made: on a multi-instance host the
 		// command keeps a shared template until every instance runs this release, and
@@ -496,6 +512,7 @@ describe('post-verify', () => {
 		});
 		expect(differs.ok).toBe(true);
 		expect(differs.offer).toBe(refresh);
+		expect(differs.notice).toBe(true);
 		expect(differs.detail).toContain('dedalo-ts@.service, dedalo-backup@.timer');
 		expect(differs.detail).toContain('ran as the service user');
 		expect(differs.detail).toContain(refresh);
@@ -509,6 +526,8 @@ describe('post-verify', () => {
 		});
 		expect(hand.ok).toBe(true);
 		expect(hand.offer).toBeUndefined();
+		// no command, but guidance the operator must read: logged (RED before: only offers were)
+		expect(hand.notice).toBe(true);
 		expect(hand.detail).not.toContain('host_units_refresh');
 		expect(hand.detail).toContain('hand-managed');
 		expect(hand.detail).toContain('never writes /etc/systemd');
@@ -588,6 +607,7 @@ describe('post-verify', () => {
 		expect(await underUnit('dedalo-ts@zzhu.service')).toMatchObject({
 			kind: 'legacy',
 			refresh: expect.stringContaining('--instance zzhu'),
+			named: true,
 		});
 		// a hand-deployed unit (dots — INSTANCE_PATTERN refuses it, so no install record,
 		// no re-render can serve it) or a foreign unit: `hand_managed`, offered NO command
@@ -605,6 +625,7 @@ describe('post-verify', () => {
 		expect(await readHostUnitsState({ manifestPath: undefined, readText, source })).toMatchObject({
 			kind: 'legacy',
 			refresh: expect.stringContaining('--instance <i>'),
+			named: false,
 		});
 		files.delete(cgroup);
 		files.delete(join(SYSTEMD_DIR, 'dedalo-ts@.service'));
