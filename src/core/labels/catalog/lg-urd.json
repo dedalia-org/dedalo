@@ -319,6 +319,7 @@
 	"error_record_in_use": "ریکارڈ میں کوئی دوسرا صارف ترمیم کر رہا ہے",
 	"error_record_lang_not_installed": "لکھنا مسترد: '${lang}' ایسی زبان نہیں جس کا یہ انسٹالیشن اعلان کرتی ہو",
 	"error_record_remove_without_id": "اس حذف نے ہٹانے والی شے کا نام نہیں بتایا، اس لیے کچھ نہیں ہٹایا گیا",
+	"error_record_root_password_kept": "ریکارڈ بحال کر دیا گیا۔ root پاس ورڈ موجودہ حالت میں رکھا گیا؛ یہ صرف سرور پر تبدیل ہوتا ہے",
 	"error_record_root_password_write_refused": "root کا پاس ورڈ ایپلیکیشن سے تبدیل نہیں کیا جا سکتا۔ انتظامی دستی میں دیا گیا دستی طریقہ کار اختیار کریں",
 	"error_record_temporal_action_refused": "یہ کارروائی عارضی نسخے پر دستیاب نہیں",
 	"error_recovery_artifact_unusable": "بیک اپ فائل بحالی کا قابلِ استعمال نقطہ نہیں؛ کچھ نہیں لکھا گیا",

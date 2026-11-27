@@ -319,6 +319,7 @@
 	"error_record_in_use": "O registo está a ser editado por outro utilizador",
 	"error_record_lang_not_installed": "Escrita recusada: '${lang}' não é uma língua declarada por esta instalação",
 	"error_record_remove_without_id": "Esta eliminação não indicou o elemento a remover, por isso nada foi removido",
+	"error_record_root_password_kept": "O registo foi restaurado. A palavra-passe de root foi mantida como está agora; só é alterada no servidor",
 	"error_record_root_password_write_refused": "A senha de root não pode ser alterada a partir da aplicação. Siga o procedimento manual descrito no manual de administração",
 	"error_record_temporal_action_refused": "A ação não está disponível numa instância temporária",
 	"error_recovery_artifact_unusable": "O artefacto de cópia de segurança não é um ponto de restauro utilizável; nada foi escrito",

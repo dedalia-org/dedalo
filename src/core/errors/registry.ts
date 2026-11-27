@@ -3376,13 +3376,30 @@ export const ERROR_REGISTRY = {
 		// a write that changes the password component (dd133) of the root user
 		// record (dd128/-1), refused by the record-write chokepoint for EVERY
 		// principal, root included, through every door (save, import, tool, Time
-		// Machine). Root's password is changed by the documented manual procedure
-		// only. Nothing is written. Not in the `perm.*` domain on purpose: the
-		// client's policy for that domain replaces the page, and this refusal
-		// answers one field of a record the user may otherwise edit.
+		// Machine). Root's password is changed by the operator command line only
+		// (`bun run root:password` — S07-Q6, WC-2026-11-27-root-account-operator).
+		// Nothing is written. Not in the `perm.*` domain on purpose: the client's
+		// policy for that domain replaces the page, and this refusal answers one
+		// field of a record the user may otherwise edit. (Root's own human save no
+		// longer meets it: its dd133 is stamped read-only — S07-Q1 — so a crafted
+		// save is refused at the level, `perm.denied`.)
 		message:
-			'The root password cannot be changed from the application; follow the documented manual procedure',
+			'The root password cannot be changed from the application; the operator changes it on the server (bun run root:password)',
 		severity: 'warn',
+		disclosure: 'public',
+		retryable: false,
+	},
+	'record.root_password_kept': {
+		category: 'conflict',
+		status: 409,
+		label_key: 'error_record_root_password_kept',
+		// S07-Q7 (owner ruling 2026-11-27, WC-2026-11-27-root-account-operator): a
+		// NOTICE, never a failure — the Time Machine whole-record restore of the root
+		// user record (dd128/-1) restored every field of the snapshot except the
+		// password (dd133), which stays as stored. Carried on an ok:true answer so
+		// the user learns the record is not byte-for-byte the snapshot.
+		message: 'The record was restored; the root password was kept as it is now',
+		severity: 'info',
 		disclosure: 'public',
 		retryable: false,
 	},

@@ -82,6 +82,8 @@ export const PROFILES_SECTION = 'dd234';
 export const SECURITY_ACCESS_COMPONENT = 'dd774';
 const PROFILE_SELECT_COMPONENT = 'dd1725';
 const GLOBAL_ADMIN_COMPONENT = 'dd244';
+/** dd133 — component_password of the users section (root's: read-only on its own record, S07-Q1). */
+const ROOT_PASSWORD_COMPONENT = 'dd133';
 const DEVELOPER_COMPONENT = 'dd515';
 const AREA_MAINTENANCE = 'dd88';
 const TOOLS_REGISTER_SECTION = 'dd1324';
@@ -922,6 +924,13 @@ function ownUserRecordForcedLevel(principal: Principal, tipo: string): number | 
 	// PHP — a global admin may not raise their own global-admin flag either.
 	if (tipo === GLOBAL_ADMIN_COMPONENT) return 1;
 	if (SELF_ELEVATION_GUARDED.has(tipo) && principal.isGlobalAdmin === false) return 1;
+	// ROOT'S OWN PASSWORD IS READ-ONLY (S07-Q1, owner ruling 2026-11-27 —
+	// WC-2026-11-27-root-account-operator). No application door writes it (the
+	// record-write chokepoint refuses it: security/root_password_guard.ts), so the
+	// form shows it read-only instead of editable-then-refused. Changed only by the
+	// operator CLI (`bun run root:password`, security/root_password_reset.ts). Every
+	// other account's own dd133 stays at 2.
+	if (tipo === ROOT_PASSWORD_COMPONENT && principal.userId === SUPERUSER_ID) return 1;
 	if (SELF_EDITABLE_COMPONENTS.has(tipo)) return 2;
 	if (SELF_READABLE_COMPONENTS.has(tipo)) return 1;
 	return null;
@@ -960,8 +969,11 @@ function ownUserRecordForcedLevel(principal: Principal, tipo: string): number | 
  * the EFFECTS. This predicate and the level are unchanged (dd133 stays self-editable
  * for every other account, and root's write still passes this door), but the
  * record-write chokepoint refuses dd133 of dd128/-1 for every caller
- * (security/root_password_guard.ts); the password is changed by the documented
- * manual procedure.
+ * (security/root_password_guard.ts). Since S07-Q1 (owner ruling 2026-11-27,
+ * WC-2026-11-27-root-account-operator) root's own dd133 LEVEL is 1
+ * (ownUserRecordForcedLevel), so root's crafted save of it is refused at the
+ * level (perm.denied) before the record gate; the password is changed by the
+ * operator CLI (`bun run root:password`, security/root_password_reset.ts).
  */
 export function isSelfServiceAccountWrite(
 	principal: Principal,

@@ -643,10 +643,12 @@ describe('the write DOORS refuse section_id < 1 for EVERY caller, admins include
 	test('ROOT CANNOT ROTATE ITS OWN PASSWORD through the save door either (S07)', async () => {
 		// Owner ruling 2026-11-19 (WC-2026-11-21-root-password-write-refused): the
 		// self-service exception still ADMITS root onto its own record (name, email,
-		// image — next case), but the record-write chokepoint refuses dd133 of
-		// dd128/-1 for every caller. The value offered is root's CURRENT hash: even
-		// the byte-identical re-submit is refused. Every door and the sanctioned
-		// writers: root_password_write_refusal_native.
+		// image — next case), but root's own dd133 is stamped READ (S07-Q1, owner
+		// ruling 2026-11-27, WC-2026-11-27-root-account-operator), so the save door
+		// refuses it at the LEVEL — and the record-write chokepoint behind it refuses
+		// dd133 of dd128/-1 for every engine door. The value offered is root's
+		// CURRENT hash: even the byte-identical re-submit is refused. Every door and
+		// the sanctioned writers: root_password_write_refusal_native.
 		const before = await rootPasswordHash();
 		expect(before).toStartWith('$argon2');
 
@@ -658,7 +660,8 @@ describe('the write DOORS refuse section_id < 1 for EVERY caller, admins include
 		);
 
 		expect(outcome.threw).toBe(true);
-		if (outcome.threw) expect(outcome.message).toContain('root password');
+		// The LEVEL refusal (perm.denied): the component grant on (dd128, dd133) is below 2.
+		if (outcome.threw) expect(outcome.message).toContain('(dd128, dd133) is below 2');
 		expect(await rootPasswordHash()).toBe(before);
 	});
 

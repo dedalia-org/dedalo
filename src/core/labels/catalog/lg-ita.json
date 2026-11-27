@@ -319,6 +319,7 @@
 	"error_record_in_use": "Il record è in modifica da parte di un altro utente",
 	"error_record_lang_not_installed": "Scrittura rifiutata: '${lang}' non è una lingua dichiarata da questa installazione",
 	"error_record_remove_without_id": "Questa eliminazione non indicava l'elemento da rimuovere, quindi non è stato rimosso nulla",
+	"error_record_root_password_kept": "Il record è stato ripristinato. La password di root è stata mantenuta com'è ora; si cambia solo sul server",
 	"error_record_root_password_write_refused": "La password di root non può essere cambiata dall'applicazione. Segui la procedura manuale descritta nel manuale di amministrazione",
 	"error_record_temporal_action_refused": "L'azione non è disponibile su un'istanza temporanea",
 	"error_recovery_artifact_unusable": "L'artefatto di backup non è un punto di ripristino utilizzabile; non è stato scritto nulla",

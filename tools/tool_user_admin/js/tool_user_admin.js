@@ -365,8 +365,10 @@ tool_user_admin.prototype.get_ddo_map = function() {
 		},
 		// password . editable (read only for root: a self-change asks no current
 		// password, and root has no emailed recovery — a hijacked root session could
-		// lock the real root out for good. Until a re-authenticated change exists,
-		// root's password is rotated outside this panel)
+		// lock the real root out for good. The server stamps root's own dd133 at
+		// level 1 too (S07-Q1, WC-2026-11-27-root-account-operator); this client
+		// permissions:1 is the belt. Root's password is changed on the server with
+		// the operator command `bun run root:password`)
 		{
 			tipo			: 'dd133',
 			type			: 'component',

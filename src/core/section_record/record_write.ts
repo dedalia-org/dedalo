@@ -213,6 +213,18 @@ export interface WriteDerivation {
 	 * the value it handed in. Key entries only.
 	 */
 	onWritten?: (written: readonly SavePathItem[]) => void;
+	/**
+	 * §3j — WHOLE-RECORD writes only (persistRecordColumns): on the ROOT user record
+	 * (dd128/-1), keep the LIVE password (dd133) instead of writing the image's — the
+	 * Time Machine whole-record restore of root (S07-Q7, owner ruling 2026-11-27,
+	 * WC-2026-11-27-root-account-operator: "strip dd133, restore the rest"). Read
+	 * under the row lock, so a racing operator reset is never undone. Ignored on
+	 * every other target; without it a whole-record write that changes root's
+	 * password is refused exactly as before.
+	 */
+	keepRootPassword?: true;
+	/** Told the component keys `keepRootPassword` actually kept (the image differed from live). */
+	onKept?: (keys: readonly string[]) => void;
 }
 
 /**
@@ -1277,6 +1289,37 @@ async function refuseRootPasswordColumns(
 }
 
 /**
+ * §3j — the Time Machine whole-record restore of root (`derived.keepRootPassword`):
+ * replace the image's dd133 with the LIVE one (or drop the key when live has none),
+ * so the restore writes every other field and leaves the password as stored. Mutates
+ * `values` (the chokepoint's own copy). Answers the kept keys: `['dd133']` when the
+ * image differed from live, else `[]`. A write whose image carries no `string` column
+ * leaves that column untouched — nothing to keep.
+ */
+function keepLiveRootPassword(
+	target: RecordWriteTarget,
+	values: MatrixWriteValues,
+	liveColumns: Record<string, unknown>,
+	derived: WriteDerivation,
+): readonly string[] {
+	if (derived.keepRootPassword !== true || !isRootUserTarget(target)) return [];
+	if (!('string' in values)) return [];
+	const image = bagOf(values.string);
+	const live = bagOf(liveColumns.string);
+	const differs =
+		JSON.stringify(image[ROOT_PASSWORD_KEY]) !== JSON.stringify(live[ROOT_PASSWORD_KEY]);
+	if (!differs) return [];
+	const kept: Record<string, unknown> = { ...image };
+	if (ROOT_PASSWORD_KEY in live) kept[ROOT_PASSWORD_KEY] = live[ROOT_PASSWORD_KEY];
+	else delete kept[ROOT_PASSWORD_KEY];
+	values.string = kept as MatrixWriteValues['string'];
+	return [ROOT_PASSWORD_KEY];
+}
+
+/** dd133 — the password key §3j keeps on a whole-record restore of root. */
+const ROOT_PASSWORD_KEY = 'dd133';
+
+/**
  * The security sections. A plain tipo compare so the hot path of every ordinary write
  * pays two string comparisons and nothing else — no import, no allocation. The tipos
  * are re-asserted against `security/revocation.ts` by
@@ -1731,6 +1774,8 @@ export async function persistRecordColumns(
 		await rederiveHiIndex(values, liveColumns);
 		// 3j. ROOT'S PASSWORD — judged against the LIVE row, under its lock: a
 		//    whole-record write that leaves dd133 as stored is not a password write.
+		//    The Time Machine's restore of root keeps the live one (S07-Q7) first.
+		const keptKeys = keepLiveRootPassword(target, values, liveColumns, derived);
 		await refuseRootPasswordColumns(target, values, liveColumns, 'persistRecordColumns');
 		await askChangedKeysDoor(door, target, audit, values, liveColumns);
 		mergeAuditStamps(values, target.sectionTipo, audit);
@@ -1753,6 +1798,7 @@ export async function persistRecordColumns(
 			},
 			receipt: derived.receipt,
 		});
+		if (keptKeys.length > 0) derived.onKept?.(keptKeys);
 		return 'updated';
 	});
 }

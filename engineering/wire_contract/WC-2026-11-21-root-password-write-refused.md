@@ -81,3 +81,11 @@ a probe is red), the human save door as root and as another principal,
 sanctioned writers driven for real. `root_user_hidden_tripwire`: "root can rotate
 its own password" flipped to the refusal; root's own full-name save added as the
 exception that remains.
+
+## Addendum 2026-11-27 — owner rulings S07-Q1/Q6/Q7
+
+Amended by `WC-2026-11-27-root-account-operator`: root's own `(dd128, dd133)` is now
+stamped 1 (read-only; root's crafted save answers `perm.denied`), the password is
+changed by the operator CLI `bun run root:password` (manual SQL only as the fallback
+when the engine cannot run), and a Time Machine whole-record restore of root keeps
+the stored password and restores every other field (`record.root_password_kept`).

@@ -316,7 +316,10 @@ const TOOLING_SCRIPT_PREFIXES = new Set([
 // is the update run's OPERATOR command line on an installation (its journals, its
 // UPDATE_RUN lock, its master's manifest) — production, covered by
 // test/unit/update_cli_native.test.ts.
-const PRODUCTION_SCRIPT_PREFIXES = new Set(['start', 'dedalo', 'media', 'tls', 'update']);
+// `root` (2026-11-27, S07-Q6/TODO-076): `root:password` — the OPERATOR command that
+// resets the root account's password / ends its sessions on an installation
+// (scripts/root_password.ts); covered by root_password_cli_native.
+const PRODUCTION_SCRIPT_PREFIXES = new Set(['start', 'dedalo', 'media', 'tls', 'update', 'root']);
 
 function scriptPrefix(key: string): string {
 	return key.split(':')[0] as string;

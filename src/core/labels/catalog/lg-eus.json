@@ -319,6 +319,7 @@
 	"error_record_in_use": "Beste erabiltzaile bat erregistroa editatzen ari da",
 	"error_record_lang_not_installed": "Idazketa baztertuta: '${lang}' ez da instalazio honek adierazten duen hizkuntza bat",
 	"error_record_remove_without_id": "Ezabaketa honek ez du kendu beharreko elementua adierazi, beraz ez da ezer kendu",
+	"error_record_root_password_kept": "Erregistroa leheneratu da. root pasahitza orain dagoen bezala mantendu da; zerbitzarian bakarrik aldatzen da",
 	"error_record_root_password_write_refused": "Root-en pasahitza ezin da aplikaziotik aldatu. Jarraitu administrazio-eskuliburuko eskuzko prozedura",
 	"error_record_temporal_action_refused": "Ekintza ez dago erabilgarri instantzia tenporal batean",
 	"error_recovery_artifact_unusable": "Babeskopiaren artefaktua ez da leheneratze-puntu erabilgarria; ez da ezer idatzi",

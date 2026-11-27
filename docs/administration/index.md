@@ -54,7 +54,7 @@ terminal running `bun run`).
 
 ##### Changing Root Password
 
-For security reasons, the root user cannot be managed through the Dédalo web interface. To change the root password, follow [this procedure](users_and_permissions.md#changing-the-root-password).
+For security reasons, the root user cannot be managed through the Dédalo web interface. Its password is changed on the server with `bun run root:password`, which also ends every open root session — see [this procedure](users_and_permissions.md#changing-the-root-password).
 
 #### General admin
 

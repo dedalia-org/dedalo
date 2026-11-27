@@ -319,6 +319,7 @@
 	"error_record_in_use": "Un altre usuari està editant el registre",
 	"error_record_lang_not_installed": "Escriptura rebutjada: '${lang}' no és una llengua que declari aquesta instal·lació",
 	"error_record_remove_without_id": "Aquest esborrat no indicava l'element que calia treure, de manera que no s'ha tret res",
+	"error_record_root_password_kept": "S'ha restaurat el registre. La contrasenya de root s'ha mantingut tal com és ara; només es canvia al servidor",
 	"error_record_root_password_write_refused": "La contrasenya de root no es pot canviar des de l'aplicació. Seguiu el procediment manual del manual d'administració",
 	"error_record_temporal_action_refused": "L'acció no està disponible en una instància temporal",
 	"error_recovery_artifact_unusable": "L'artefacte de còpia de seguretat no és un punt de restauració utilitzable; no s'ha escrit res",

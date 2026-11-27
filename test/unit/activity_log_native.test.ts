@@ -548,6 +548,11 @@ const OPAQUE_ACTIVITY_EMITTERS: Record<string, { count: number; reason: string }
 		count: 1,
 		reason: 'SAVE of a password-conversion run on the maintenance AREA (dd88): no section',
 	},
+	'src/core/security/root_password_reset.ts': {
+		count: 1,
+		reason:
+			'SAVE (a reset: WHERE dd133, data.section_tipo dd128) / LOG OUT (end sessions only: WHERE dd229) of the root operator CLI (S07-Q6), typed by its two callers',
+	},
 	'src/core/area_maintenance/widgets/publication_host_setup.ts': {
 		count: 1,
 		reason: 'SAVE / DELETE (AuditVerb) of a publication-host change on the AREA dd88: no section',

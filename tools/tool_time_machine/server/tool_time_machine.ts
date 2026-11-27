@@ -161,7 +161,7 @@ export async function restoreSection(
 	sectionId: number,
 	userId: number,
 	door?: ChangedKeysDoor,
-): Promise<void> {
+): Promise<{ keptKeys: readonly string[] }> {
 	// THE RECORD AV HOLD (A1-01 review M3), BEFORE anything is written: a build,
 	// upload or av operation live on an av component of the record refuses the
 	// restore (media.build_running, nothing written); held through the file
@@ -171,9 +171,20 @@ export async function restoreSection(
 			? (snapshot as { media?: unknown }).media
 			: undefined;
 	const avHold = await holdRecordAvComponents(sectionTipo, sectionId, snapshotMedia);
+	let keptKeys: readonly string[] = [];
 	try {
 		const columns = await withTransaction(async () => {
-			const written = await restoreSectionRow(snapshot, tmId, sectionTipo, sectionId, userId, door);
+			const written = await restoreSectionRow(
+				snapshot,
+				tmId,
+				sectionTipo,
+				sectionId,
+				userId,
+				door,
+				(keys) => {
+					keptKeys = keys;
+				},
+			);
 			await recordRecoverRow(sectionTipo, sectionId, userId);
 			return written;
 		});
@@ -184,6 +195,7 @@ export async function restoreSection(
 	// The restored TM row is NOT consumed: it stays history, and the recover row
 	// written above takes it off the deleted-records list (see the header). The
 	// session-SQO drop is apply_value's (the caller with a session).
+	return { keptKeys };
 }
 
 /**
@@ -241,6 +253,7 @@ export async function restoreSectionRow(
 	sectionId: number,
 	userId: number,
 	door?: ChangedKeysDoor,
+	onKept?: (keys: readonly string[]) => void,
 ): Promise<Partial<Record<MatrixJsonbColumn, unknown>>> {
 	const image = await snapshotColumns(snapshot, tmId, sectionTipo, sectionId);
 	// THE VALUE GATES (C58, WC-2026-11-17-tm-restore-value-gates): every component
@@ -248,11 +261,15 @@ export async function restoreSectionRow(
 	// refuses the WHOLE restore (typed, before anything is written), a value they
 	// clean is written cleaned, never raw.
 	const columns = await gateReplayedColumns(image.columns);
+	// ROOT'S PASSWORD IS KEPT (S07-Q7, owner ruling 2026-11-27 —
+	// WC-2026-11-27-root-account-operator): a restore of the root user record
+	// writes every field of the snapshot EXCEPT dd133, which stays as stored — read
+	// by the chokepoint under the row lock. Inert on every other record.
 	await persistRecordColumns(
 		{ table: image.table, sectionTipo, sectionId },
 		columns,
 		{ userId },
-		{ actor: userId },
+		{ actor: userId, keepRootPassword: true, ...(onKept === undefined ? {} : { onKept }) },
 		door,
 	);
 	return columns;
@@ -727,7 +744,14 @@ export async function toolTimeMachineApplyValue(context: ToolActionContext): Pro
 		};
 		// Throws on refusal (the dispatch catch converts), so the activity row is
 		// appended only for a restore that actually landed.
-		await restoreSection(tmRow.data, tmRow.id, sectionTipo, sectionId, userId, door);
+		const { keptKeys } = await restoreSection(
+			tmRow.data,
+			tmRow.id,
+			sectionTipo,
+			sectionId,
+			userId,
+			door,
+		);
 		await logRecoverActivity(
 			context,
 			'RECOVER SECTION',
@@ -739,11 +763,18 @@ export async function toolTimeMachineApplyValue(context: ToolActionContext): Pro
 				top_tipo: sectionTipo,
 				table: (await getMatrixTableFromTipo(sectionTipo)) ?? 'matrix',
 				tm_id: matrixId,
+				// S07-Q7: the keys the restore left as stored (root's password) — names only.
+				...(keptKeys.length === 0 ? {} : { kept_keys: [...keptKeys] }),
 			},
 			sectionTipo,
 		);
 		dropRestoredSectionSqo(sectionTipo);
-		return ok(true, { requestId: toolRequestId(context) });
+		// The restore landed, minus root's password: say so (ERRORS_SPEC §3 notices).
+		const keptNotice = 'record.root_password_kept' as const;
+		const { label_key, retryable } = specOf(keptNotice);
+		const notices =
+			keptKeys.length === 0 ? undefined : [{ code: keptNotice, label_key, retryable }];
+		return ok(true, { requestId: toolRequestId(context), notices });
 	}
 
 	// COMPONENT restore.

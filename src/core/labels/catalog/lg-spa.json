@@ -319,6 +319,7 @@
 	"error_record_in_use": "Otro usuario está editando el registro",
 	"error_record_lang_not_installed": "Escritura rechazada: '${lang}' no es un idioma declarado en esta instalación",
 	"error_record_remove_without_id": "Este borrado no indicó el elemento que había que quitar, así que no se quitó nada",
+	"error_record_root_password_kept": "Se ha restaurado el registro. La contraseña de root se ha mantenido tal como está ahora; solo se cambia en el servidor",
 	"error_record_root_password_write_refused": "La contraseña de root no se puede cambiar desde la aplicación. Siga el procedimiento manual del manual de administración",
 	"error_record_temporal_action_refused": "La acción no está disponible en una instancia temporal",
 	"error_recovery_artifact_unusable": "El artefacto de copia de seguridad no es un punto de restauración utilizable; no se escribió nada",

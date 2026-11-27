@@ -319,6 +319,7 @@
 	"error_record_in_use": "该记录正由另一位用户编辑",
 	"error_record_lang_not_installed": "写入被拒绝：'${lang}' 不是此安装所声明的语言",
 	"error_record_remove_without_id": "此删除操作未指明要移除的项目，因此未移除任何内容",
+	"error_record_root_password_kept": "记录已恢复。root 密码保持当前值不变；只能在服务器上更改",
 	"error_record_root_password_write_refused": "无法在应用程序中更改 root 密码。请按照管理手册中的手动步骤操作",
 	"error_record_temporal_action_refused": "此操作在临时实例上不可用",
 	"error_recovery_artifact_unusable": "该备份文件不是可用的还原点；未写入任何内容",

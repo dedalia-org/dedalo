@@ -319,6 +319,7 @@
 	"error_record_in_use": "다른 사용자가 이 레코드를 편집하고 있습니다",
 	"error_record_lang_not_installed": "쓰기가 거부되었습니다: '${lang}'은(는) 이 설치에서 선언한 언어가 아닙니다",
 	"error_record_remove_without_id": "이 삭제 요청에 제거할 항목이 지정되지 않아 아무것도 제거되지 않았습니다",
+	"error_record_root_password_kept": "레코드가 복원되었습니다. root 비밀번호는 현재 상태로 유지되었습니다. 서버에서만 변경할 수 있습니다",
 	"error_record_root_password_write_refused": "root 비밀번호는 애플리케이션에서 변경할 수 없습니다. 관리 매뉴얼의 수동 절차를 따르세요",
 	"error_record_temporal_action_refused": "임시 인스턴스에서는 이 작업을 사용할 수 없습니다",
 	"error_recovery_artifact_unusable": "이 백업 파일은 사용할 수 있는 복원 지점이 아닙니다. 아무것도 기록되지 않았습니다",

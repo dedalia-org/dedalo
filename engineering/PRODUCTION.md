@@ -2551,9 +2551,41 @@ being able to log in and it looks finished.
 
 Root (dd128/-1) is EXEMPT from the dd131 refusal, by design and in parity with the
 frozen PHP: it is the installation's recovery identity, and a mis-clicked radio must
-not lock an installation out of itself. Root's credentials are cut in step 1 like
-anyone else's — root may edit its own password, which is the only in-engine way to
-rotate it.
+not lock an installation out of itself. Root's credentials are NOT cut through the
+application: no door writes root's password (the record-write chokepoint refuses it
+for every principal, root included — WC-2026-11-21-root-password-write-refused), and
+root's own form shows the field read-only. Step 1 for root is the operator CLI, §14.1.
+
+### 14.1 Root's password and sessions: the operator CLI
+
+Shell access to the server is the authority over root's credential
+(WC-2026-11-27-root-account-operator). Run from the installation directory, AS THE
+INSTALLATION'S ACCOUNT (the session store is a 0600 sqlite file under the private dir):
+
+```bash
+bun run root:password                  # asks the new password twice, hidden
+bun run root:password --stdin          # automation: the first line of stdin
+bun run root:password --end-sessions   # end root's open sessions only
+```
+
+A reset checks the engine's password policy, hashes with Argon2id, writes it under
+root's row lock — on a live, sealed install too (unlike the installer's first set,
+which only writes over an empty password) — then ends EVERY open root session with its
+media marker and drops pending recovery codes (`revokeAccountAccess(-1)`), and records
+one activity row (`root_password.reset`, via `cli`, the OS account, the number of
+sessions ended — never the password or its hash). The password is never read from
+argv or the environment. `--end-sessions` writes nothing to the record and logs a
+`root_sessions.end` row: it is the follow-up of the fallback below.
+
+**Fallback when the engine cannot run** (a broken install, no Bun): the manual SQL in
+the administration manual (`docs/administration/users_and_permissions.md` → "Changing
+the root password"), then `bun run root:password --end-sessions` as soon as the engine
+runs again — a password changed by SQL alone leaves open root sessions working.
+
+A Time Machine whole-record restore of root's record restores every field EXCEPT the
+password, which stays as stored (answer notice `record.root_password_kept`, activity
+`kept_keys`). Gates: `root_password_cli_native`, `root_tm_restore_strip_password_native`,
+`root_password_write_refusal_native`.
 
 ## 15. Export artifacts (tool_export at scale)
 

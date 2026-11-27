@@ -287,12 +287,27 @@ The root user password is established during the initial installation process an
 
 Ordinary users do not need this procedure: an administrator sets a new password by editing the user record in the Users section (the write engine hashes it with Argon2id on save — `src/core/section/record/save_component.ts` via `src/core/security/password_hash.ts`), and users can recover a forgotten password themselves from the login screen — see [Password recovery](password_recovery.md).
 
-The root user is different. Its record never appears in the Users section, it is excluded from the self-service recovery flow, and **the application refuses to change its password**: no save, import, tool or Time Machine restore writes it, whoever is logged in — root included. The attempt answers the error `record.root_password_write_refused` and changes nothing (root still edits its own name, email and image). Changing root's password is therefore a manual database task, requiring:
+The root user is different. Its record never appears in the Users section, it is excluded from the self-service recovery flow, and **the application never changes its password**: no save, import, tool or Time Machine restore writes it, whoever is logged in — root included. In root's own account panel the password field is read-only (root still edits its own name, email and image), and a Time Machine restore of root's record restores every other field and keeps the password as it is. Root's password is changed on the server, by the installation's operator.
 
-1. Server access using the GNU/Linux account created for the Dédalo installation.
-2. Privileged access to the Dédalo PostgreSQL database.
+#### With the operator command (the procedure)
 
-#### Steps
+Run it from the installation directory, as the GNU/Linux account created for the Dédalo installation:
+
+```bash
+bun run root:password
+```
+
+It asks for the new password twice (nothing is echoed), checks it against the password policy, stores it as an Argon2id hash, and **ends every root session that is open**, so anyone still logged in as root must log in again with the new password. It prints how many root sessions it ended. The change is recorded in the activity log — who ran it and when, never the password.
+
+For automation, `bun run root:password --stdin` reads the password from the first line of standard input. The password is never accepted as a command-line argument or an environment variable.
+
+To end root's open sessions without changing the password, run `bun run root:password --end-sessions`.
+
+Log in as root with the new password to confirm the change took effect.
+
+#### Fallback: by hand, when the engine cannot run
+
+Only when Dédalo itself cannot start (and so the command above cannot run), the hash can be written with SQL. This requires privileged access to the Dédalo PostgreSQL database.
 
 1. **Compute a fresh Argon2id hash**, using the same algorithm and cost the server uses (`Bun.password`, no external tooling needed). Run it from the installation directory, as the installation's account, and type the password when asked — it is not echoed and never reaches the shell history:
 
@@ -315,10 +330,12 @@ The root user is different. Its record never appears in the Users section, it is
 
     The statement must report `UPDATE 1`.
 
-    !!! warning "Root sessions that are already open stay open"
-        This procedure changes the password only. It does not end a root session that is already open, and restarting the server does not end it either: sessions are stored on disk and outlive a restart. An open root session keeps working with the old login until someone logs out of it, or until it expires — after `SESSION_TTL_SECONDS` without activity, or `SESSION_ABSOLUTE_TTL_SECONDS` after it was created, whichever comes first. If you are changing the password because a root session may be in someone else's hands, log out of every root session you can reach and do not count on the change alone to close the others.
+3. **End root's open sessions** as soon as Dédalo runs again: `bun run root:password --end-sessions`.
 
-3. **Log in as root** with the new password to confirm the change took effect.
+    !!! warning "The SQL alone leaves root sessions open"
+        Writing the hash changes the password only. Sessions are stored on disk and outlive a restart, so a root session that was already open keeps working with the old login until step 3 ends it (or it expires — after `SESSION_TTL_SECONDS` without activity, or `SESSION_ABSOLUTE_TTL_SECONDS` after it was created).
+
+4. **Log in as root** with the new password to confirm the change took effect.
 
 !!! warning "Secure environment required"
     Before beginning this operation, ensure your Dédalo installation is not

@@ -207,6 +207,8 @@ const RAW_CALLER_EXEMPT: Record<string, string> = {
 		'the UPDATE-PROCESS portalize transform (WC-025): a matrix-COLUMN-level relocation with TM relocated and save_tm suppressed by design; execute-gated behind the standalone update engine, never a request-path write.',
 	'scripts/repair_geolocation_studio_default.ts#repairUnit':
 		'a one-shot operator repair of the geolocation studio default: a per-key write inside withTransaction with its own recordTimeMachine row per repaired component; never a request-path save.',
+	'src/core/security/root_password_reset.ts#writeRootHash':
+		'the ROOT PASSWORD OPERATOR RESET (S07-Q6, `bun run root:password`; WC-2026-11-27-root-account-operator): under root’s row lock it replaces dd133 of dd128/-1 with the Argon2id hash of a NEW password — the one writer of root’s credential, by owner ruling (the chokepoint refuses it for every application door). Its obligation is the REVOCATION, discharged by the door itself after COMMIT (revokeAccountAccess(-1): every root session and media marker ended, recovery codes dropped) plus its own activity row. No modified stamp / TM row (the engine writes no TM for a non-positive id), no relation, no RAG text, no observer source.',
 	'src/core/security/legacy_password_migration.ts#writeHash':
 		'the v6 → v7 PASSWORD CONVERSION (operator door: the legacy_passwords maintenance widget and `bun run dedalo:migrate-passwords`): under the row lock it replaces the dd133 value with the Argon2id hash of the SAME password, only over the value that was read. A storage-format conversion, not an edit of the account: no modified stamp (nobody changed the record), no TM row (the account history gains no event), no relation, no RAG text, no observer source, and no session to revoke (an account on a v6 value cannot have logged in).',
 };
@@ -225,6 +227,7 @@ const NON_DERIVED_RAW_WRITERS: Readonly<Record<string, string>> = {
 	'src/core/update/transform/portalize.ts#applyPortalizeRow': 'update transform',
 	'scripts/repair_geolocation_studio_default.ts#repairUnit': 'operator repair script',
 	'src/core/security/legacy_password_migration.ts#writeHash': 'operator password conversion',
+	'src/core/security/root_password_reset.ts#writeRootHash': 'operator root password reset',
 };
 
 /**
@@ -1119,6 +1122,8 @@ const SAVE_RULES_NO_DECLARED_ORDER: Readonly<Record<string, string>> = {
 		'writes the `geo` column of component_geolocation keys only — never a relation key.',
 	'src/core/security/legacy_password_migration.ts#writeHash':
 		'writes the `string` column key of component_password (dd133) only — never a relation key.',
+	'src/core/security/root_password_reset.ts#writeRootHash':
+		'writes the `string` column key of component_password (dd133) of root only — never a relation key.',
 	'src/core/relations/save.ts#removeDataframeDataById':
 		'only REMOVES the frames of a removed main item from the stored dataframe array: what remains keeps its stored order.',
 	'src/core/relations/dataframe.ts#fixDataframeOrphanEntries':

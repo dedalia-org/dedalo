@@ -3,10 +3,16 @@
  * 2026-11-19; WC-2026-11-21-root-password-write-refused).
  *
  * The password component (dd133) of the root user record (dd128/-1) is changed
- * by the documented manual procedure only (docs/administration/
- * users_and_permissions.md → "Changing the root password"). Every application
- * write door refuses to change it — for every principal, root included — with
- * ONE typed refusal, `record.root_password_write_refused`.
+ * by the OPERATOR CLI only — `bun run root:password` (security/
+ * root_password_reset.ts; S07-Q6, owner ruling 2026-11-27,
+ * WC-2026-11-27-root-account-operator), the manual SQL of docs/administration/
+ * users_and_permissions.md as its fallback when the engine cannot run. Every
+ * application write door refuses to change it — for every principal, root
+ * included — with ONE typed refusal, `record.root_password_write_refused`.
+ * (Root's own form stamps the field READ, permissions.ts — S07-Q1 — so the human
+ * save door refuses root at the level first; this refusal is what the engine
+ * doors meet.) A Time Machine whole-record restore of root keeps the LIVE
+ * password and restores the rest (record_write.ts `keepRootPassword`, S07-Q7).
  *
  * WHERE. The rule is asked by the record-write chokepoint
  * (section_record/record_write.ts: the key entries, the atomic append, the
@@ -25,6 +31,8 @@
  *     Without it a root password set by the manual procedure at a lower cost
  *     would stay below target forever.
  *   - the writers that do not pass the chokepoint at all, by design: the
+ *     operator CLI (security/root_password_reset.ts — shell access is the
+ *     authority; ends root's sessions after COMMIT, activity-logged), the
  *     installer's first set (install/root_pw.ts — only over an EMPTY password),
  *     the v6 → v7 conversion door (legacy_password_migration.ts — the same
  *     password re-hashed, only over the value read) and the suite's credential

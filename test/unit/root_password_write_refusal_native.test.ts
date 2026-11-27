@@ -3,7 +3,9 @@
  * WC-2026-11-21-root-password-write-refused).
  *
  * The password component (dd133) of the root user record (dd128/-1) is changed by
- * the documented manual procedure only. Every application write door refuses to
+ * the operator CLI only (`bun run root:password` — S07-Q6, owner ruling 2026-11-27,
+ * WC-2026-11-27-root-account-operator; root's own form stamps it READ, S07-Q1).
+ * Every application write door refuses to
  * change it, for every principal — root included — with ONE typed refusal,
  * `record.root_password_write_refused`, thrown by the record-write chokepoint
  * (section_record/record_write.ts → security/root_password_guard.ts), so no door
@@ -23,7 +25,8 @@
  *      that calls a raw value-writing `matrix_write` primitive outside the
  *      chokepoint is classified here with its reason; a new one is red.
  *   4. WHAT MUST KEEP WORKING, each driven for real: the legacy-password
- *      conversion door on root's own row, the suite's credential setter, the
+ *      conversion door on root's own row, the root operator reset, the suite's
+ *      credential setter, the
  *      login-time cost upgrade of root's hash (the one sanctioned rewrite — same
  *      plaintext, proved a millisecond earlier), any other account's password,
  *      and root's other keys.
@@ -35,6 +38,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
+import { dispatchRqo } from '../../src/core/api/dispatch.ts';
 import { coreApiActions } from '../../src/core/api/handlers/dd_core_api.ts';
 import { readMatrixRecord } from '../../src/core/db/matrix.ts';
 import {
@@ -55,7 +59,9 @@ import {
 import {
 	clearPermissionsCache,
 	clearPrincipalCache,
+	getRecordComponentPermission,
 	type Principal,
+	resolveComponentContextPermission,
 	resolvePrincipal,
 } from '../../src/core/security/permissions.ts';
 import {
@@ -63,6 +69,11 @@ import {
 	runWithoutAccountRevocation,
 } from '../../src/core/security/revocation.ts';
 import { refuseRootPasswordWrite } from '../../src/core/security/root_password_guard.ts';
+import {
+	ROOT_PASSWORD_RESET_ACTION,
+	resetRootPassword,
+} from '../../src/core/security/root_password_reset.ts';
+import { createSession, getSession } from '../../src/core/security/session_store.ts';
 import { ensureSuiteLoginPassword } from '../../src/core/test_data/suite_login.ts';
 import { stripComments } from '../helpers/strip_comments.ts';
 
@@ -125,7 +136,11 @@ async function rootTmRows(): Promise<number> {
 }
 
 /** Run `write`; it must throw THE code, and root's stored password must not move. */
-async function expectRefused(label: string, write: () => Promise<unknown>): Promise<void> {
+async function expectRefused(
+	label: string,
+	write: () => Promise<unknown>,
+	code: string = CODE,
+): Promise<void> {
 	const before = JSON.stringify(await rootPasswordItems());
 	let thrown: unknown = null;
 	try {
@@ -134,7 +149,7 @@ async function expectRefused(label: string, write: () => Promise<unknown>): Prom
 		thrown = error;
 	}
 	expect(thrown, `${label}: the write was NOT refused`).toBeInstanceOf(DedaloError);
-	expect((thrown as DedaloError).code, label).toBe(CODE);
+	expect((thrown as DedaloError).code as string, label).toBe(code);
 	expect(JSON.stringify(await rootPasswordItems()), `${label}: the stored value moved`).toBe(
 		before,
 	);
@@ -459,17 +474,26 @@ describe('the doors above the chokepoint refuse, for every principal', () => {
 		);
 	}
 
-	test('ROOT ITSELF, through the human save door (its own self-service edit)', async () => {
-		await expectRefused('dd_core_api save as root', () =>
-			callSave(superuser, [{ id: 1, value: `Fresh-Root-${RUN_TAG}-9` }]),
+	// S07-Q1 (owner ruling 2026-11-27, WC-2026-11-27-root-account-operator): root's own
+	// dd133 is stamped READ (1), so the human save door refuses it at the LEVEL — the
+	// field is read-only in the form, and only a crafted request reaches this. The
+	// chokepoint code below stays for the engine doors (saveComponentData, importers,
+	// tools), which ask no level.
+	test('ROOT ITSELF, through the human save door: refused at the level (perm.denied)', async () => {
+		await expectRefused(
+			'dd_core_api save as root',
+			() => callSave(superuser, [{ id: 1, value: `Fresh-Root-${RUN_TAG}-9` }]),
+			'perm.denied',
 		);
 		expect(await rootTmRows()).toBe(0);
 	});
 
 	test('root re-submitting its CURRENT hash is refused too (no value is an exception)', async () => {
 		const items = (await rootPasswordItems()) as { value: string }[];
-		await expectRefused('dd_core_api save as root, same hash', () =>
-			callSave(superuser, [{ id: 1, value: items[0]?.value }]),
+		await expectRefused(
+			'dd_core_api save as root, same hash',
+			() => callSave(superuser, [{ id: 1, value: items[0]?.value }]),
+			'perm.denied',
 		);
 	});
 
@@ -501,6 +525,73 @@ describe('the doors above the chokepoint refuse, for every principal', () => {
 });
 
 // ---------------------------------------------------------------------------
+// 2b. ROOT'S OWN PASSWORD FIELD IS READ-ONLY (S07-Q1, owner ruling 2026-11-27)
+// ---------------------------------------------------------------------------
+
+describe('root’s own password field is stamped READ (1), honestly read-only', () => {
+	const SELF_EDITABLE_OTHERS = ['dd452', 'dd134', 'dd522', 'dd1206'];
+
+	test('the write level of (dd128, dd133) on root’s own record is 1', async () => {
+		expect(await getRecordComponentPermission(superuser, USERS, PASSWORD, ROOT_ID)).toBe(1);
+		// A wire id forwarded unparsed addresses the same record.
+		expect(await getRecordComponentPermission(superuser, USERS, PASSWORD, '-1')).toBe(1);
+	});
+
+	test('the context stamp of (dd128, dd133) on root’s own record is 1', async () => {
+		expect(
+			await resolveComponentContextPermission(superuser, USERS, PASSWORD, ROOT_ID, 'edit'),
+		).toBe(1);
+	});
+
+	test('WIRE: the get_data read tool_user_admin sends serves dd133 context at permissions 1', async () => {
+		const token = createSession(ROOT_ID, 'root', true);
+		const session = getSession(token);
+		const result = await dispatchRqo(
+			{
+				action: 'read',
+				dd_api: 'dd_core_api',
+				source: {
+					action: 'get_data',
+					model: 'component_password',
+					tipo: PASSWORD,
+					section_tipo: USERS,
+					section_id: ROOT_ID,
+					mode: 'edit',
+				},
+			} as never,
+			{
+				requestId: RUN_TAG,
+				clientIp: '127.0.0.1',
+				session,
+				csrfCandidate: session?.csrfToken ?? null,
+				principal: superuser,
+			} as never,
+		);
+		const body = result.body as { data?: { context: { tipo: string; permissions: number }[] } };
+		expect(result.status).toBe(200);
+		expect(body.data?.context.find((c) => c.tipo === PASSWORD)?.permissions).toBe(1);
+	});
+
+	test('CONTROL: root’s other self-editable fields stay at WRITE (2)', async () => {
+		for (const tipo of SELF_EDITABLE_OTHERS) {
+			expect(await getRecordComponentPermission(superuser, USERS, tipo, ROOT_ID), tipo).toBe(2);
+			expect(
+				await resolveComponentContextPermission(superuser, USERS, tipo, ROOT_ID, 'edit'),
+				tipo,
+			).toBe(2);
+		}
+	});
+
+	test('CONTROL: ANOTHER account’s own password stays at WRITE (2)', async () => {
+		const other = await resolvePrincipal(scratchUserId);
+		expect(await getRecordComponentPermission(other, USERS, PASSWORD, scratchUserId)).toBe(2);
+		expect(
+			await resolveComponentContextPermission(other, USERS, PASSWORD, scratchUserId, 'edit'),
+		).toBe(2);
+	});
+});
+
+// ---------------------------------------------------------------------------
 // 3. THE WRITERS THAT BYPASS THE CHOKEPOINT
 // ---------------------------------------------------------------------------
 
@@ -519,6 +610,8 @@ const VALUE_WRITERS = [
 const BYPASS_CENSUS: Record<string, string> = {
 	'src/core/security/legacy_password_migration.ts':
 		'sanctioned — the v6 → v7 conversion door (owner ruling: must NOT be blocked): the same password re-hashed, only over the value read. Driven below.',
+	'src/core/security/root_password_reset.ts':
+		'sanctioned — the root OPERATOR CLI (`bun run root:password`, S07-Q6, owner ruling 2026-11-27): shell access is the authority; under the row lock, sessions ended after COMMIT, activity-logged. Driven below (and in root_password_cli_native).',
 	'src/core/test_data/suite_login.ts':
 		'sanctioned — the suite’s own credential setter: refuses any database without the dedalo_test_marker row (assertTestDatabase). Driven below.',
 	'src/core/test_data/seed.ts':
@@ -621,6 +714,24 @@ describe('the sanctioned writers of root’s password still write it', () => {
 				  WHERE section_tipo = 'dd542' AND section_id > $1
 				    AND misc->'dd551'->0->'value'->>'action' = $2`,
 				[activityBase, LEGACY_CONVERSION_ACTION],
+			);
+		}
+	}, 60000);
+
+	test('the root operator reset still writes root’s password (the CLI’s door)', async () => {
+		const keep = await rootPasswordItems();
+		const password = `Operator-Root-${RUN_TAG}-9`;
+		try {
+			await resetRootPassword(password, { userId: ROOT_ID, host: 'gate', via: 'cli' });
+			const items = (await rootPasswordItems()) as { value: string }[];
+			expect(await Bun.password.verify(password, items[0]?.value ?? '')).toBe(true);
+		} finally {
+			await plantRootPassword(keep);
+			await sql.unsafe(
+				`DELETE FROM matrix_activity
+				  WHERE section_tipo = 'dd542' AND string->'dd544'->0->>'value' = 'gate'
+				    AND misc->'dd551'->0->'value'->>'action' = $1`,
+				[ROOT_PASSWORD_RESET_ACTION],
 			);
 		}
 	}, 60000);

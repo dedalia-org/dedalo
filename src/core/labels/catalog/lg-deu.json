@@ -319,6 +319,7 @@
 	"error_record_in_use": "Der Eintrag wird von einem anderen Benutzer bearbeitet",
 	"error_record_lang_not_installed": "Schreiben abgelehnt: '${lang}' ist keine Sprache, die diese Installation deklariert",
 	"error_record_remove_without_id": "Dieser Löschvorgang hat das zu entfernende Element nicht angegeben, daher wurde nichts entfernt",
+	"error_record_root_password_kept": "Der Datensatz wurde wiederhergestellt. Das root-Passwort wurde unverändert beibehalten; es wird nur auf dem Server geändert",
 	"error_record_root_password_write_refused": "Das Root-Passwort kann nicht in der Anwendung geändert werden. Folgen Sie dem manuellen Verfahren im Administrationshandbuch",
 	"error_record_temporal_action_refused": "Die Aktion ist auf einer temporären Instanz nicht verfügbar",
 	"error_recovery_artifact_unusable": "Das Sicherungsartefakt ist kein verwendbarer Wiederherstellungspunkt; es wurde nichts geschrieben",

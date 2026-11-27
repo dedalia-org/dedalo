@@ -319,6 +319,7 @@
 	"error_record_in_use": "يقوم مستخدم آخر بتحرير السجل",
 	"error_record_lang_not_installed": "رُفضت الكتابة: '${lang}' ليست لغة تُعلنها هذه التثبيتة",
 	"error_record_remove_without_id": "لم يحدد هذا الحذف العنصر المراد إزالته، لذا لم يُزل أي شيء",
+	"error_record_root_password_kept": "تمت استعادة السجل. احتُفظ بكلمة مرور root كما هي الآن؛ لا تُغيَّر إلا على الخادم",
 	"error_record_root_password_write_refused": "لا يمكن تغيير كلمة مرور root من التطبيق. اتبع الإجراء اليدوي الموضح في دليل الإدارة",
 	"error_record_temporal_action_refused": "الإجراء غير متاح على نسخة مؤقتة",
 	"error_recovery_artifact_unusable": "ملف النسخة الاحتياطية ليس نقطة استعادة صالحة للاستخدام؛ لم يُكتب أي شيء",

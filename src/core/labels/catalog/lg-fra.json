@@ -319,6 +319,7 @@
 	"error_record_in_use": "L'enregistrement est en cours de modification par un autre utilisateur",
 	"error_record_lang_not_installed": "Écriture refusée : '${lang}' n'est pas une langue déclarée par cette installation",
 	"error_record_remove_without_id": "Cette suppression n'indiquait pas l'élément à retirer, rien n'a donc été retiré",
+	"error_record_root_password_kept": "L'enregistrement a été restauré. Le mot de passe de root a été conservé tel quel ; il ne se modifie que sur le serveur",
 	"error_record_root_password_write_refused": "Le mot de passe root ne peut pas être modifié depuis l'application. Suivez la procédure manuelle décrite dans le manuel d'administration",
 	"error_record_temporal_action_refused": "L'action n'est pas disponible sur une instance temporaire",
 	"error_recovery_artifact_unusable": "L'artefact de sauvegarde n'est pas un point de restauration utilisable ; rien n'a été écrit",

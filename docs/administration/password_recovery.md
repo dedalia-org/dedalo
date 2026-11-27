@@ -11,7 +11,8 @@ it back together with a new password. No password is ever sent by email — only
 the short-lived code.
 
 Recovery is **self-service for ordinary accounts only**. The root user
-(`section_id = -1`) is never recoverable through this flow; see
+(`section_id = -1`) is never recoverable through this flow: its password is
+changed on the server with `bun run root:password` — see
 [Changing root password](users_and_permissions.md#changing-the-root-password). A logged-in user who simply
 wants a different password does not need recovery either — an administrator can
 set a new password by editing the user record in the Users section.

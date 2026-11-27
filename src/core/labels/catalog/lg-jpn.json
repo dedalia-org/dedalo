@@ -319,6 +319,7 @@
 	"error_record_in_use": "このレコードは別のユーザーが編集中です",
 	"error_record_lang_not_installed": "書き込みは拒否されました：'${lang}' はこのインストールで宣言されている言語ではありません",
 	"error_record_remove_without_id": "この削除では削除する項目が指定されていないため、何も削除されませんでした",
+	"error_record_root_password_kept": "レコードを復元しました。root のパスワードは現在のまま保持されました。変更はサーバー上でのみ行えます",
 	"error_record_root_password_write_refused": "root のパスワードはアプリケーションから変更できません。管理マニュアルに記載された手動の手順に従ってください",
 	"error_record_temporal_action_refused": "この操作は一時インスタンスでは利用できません",
 	"error_recovery_artifact_unusable": "このバックアップファイルは使用可能な復元ポイントではありません。何も書き込まれていません",

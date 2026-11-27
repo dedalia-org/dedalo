@@ -42,15 +42,8 @@ export async function setRootPassword(
 	password: string,
 	conn?: DbConnDescriptor,
 ): Promise<SetRootPwResult> {
-	// The engine's ONE password policy (password_policy.ts) — the root credential is
-	// not held to a weaker rule than any other account.
-	const brokenRule = passwordPolicyFailure(password);
-	if (brokenRule !== null) {
-		refuseInstall(
-			'install.invalid_input',
-			`Password does not meet the password policy (${brokenRule})`,
-		);
-	}
+	// Policy first: a refused password must not even probe the database.
+	const hash = await hashRootPassword(password);
 	const connection = conn ?? connFromConfig();
 
 	// Gate: the root user must exist and still have an empty password.
@@ -72,13 +65,9 @@ export async function setRootPassword(
 		refuseInstall('install.state_conflict', 'Root password is already set');
 	}
 
-	// Argon2id hash. The hash charset ($argon2id$v=...$<b64>$<b64>) contains no
-	// single quotes or backslashes, so embedding it in a single-quoted SQL literal
-	// is injection-safe; the SQL is piped via stdin (never on argv).
-	const hash = await Bun.password.hash(password, ARGON2_OPTIONS);
-	if (/['\\]/.test(hash)) {
-		refuseInstall('install.step_failed', 'Unexpected hash format — aborting for safety');
-	}
+	// The hash charset is checked by hashRootPassword, so embedding it in a
+	// single-quoted SQL literal is injection-safe; the SQL is piped via stdin
+	// (never on argv).
 	const updateSql = `UPDATE matrix_users
 		SET string = jsonb_set(
 			coalesce(string, '{}'::jsonb),
@@ -91,6 +80,30 @@ export async function setRootPassword(
 		refuseInstall('install.step_failed', `Failed to set password: ${applied.stderr}`);
 	}
 	return { ok: true, msg: 'Root password set — OK' };
+}
+
+/**
+ * ROOT'S PASSWORD POLICY + HASH — the ONE definition shared by the installer's
+ * first set (above) and the operator reset (security/root_password_reset.ts,
+ * `bun run root:password` — S07-Q6). The engine's ONE password policy
+ * (password_policy.ts): the root credential is not held to a weaker rule than any
+ * other account. Then Argon2id at the engine's parameters, and the charset check
+ * ($argon2id$v=...$<b64>$<b64> carries no quote or backslash). Every refusal
+ * throws, typed (install.invalid_input / install.step_failed).
+ */
+export async function hashRootPassword(password: string): Promise<string> {
+	const brokenRule = passwordPolicyFailure(password);
+	if (brokenRule !== null) {
+		refuseInstall(
+			'install.invalid_input',
+			`Password does not meet the password policy (${brokenRule})`,
+		);
+	}
+	const hash = await Bun.password.hash(password, ARGON2_OPTIONS);
+	if (/['\\]/.test(hash)) {
+		refuseInstall('install.step_failed', 'Unexpected hash format — aborting for safety');
+	}
+	return hash;
 }
 
 /** The root credential as the terminal installer's verify reads it. */

@@ -1446,6 +1446,10 @@ const RAW_WRITERS: Readonly<Record<string, ParentWriteClass>> = {
 	'src/core/relations/dataframe.ts#fixDataframeOrphanEntries': {
 		no_parent_link: 'removes orphan dataframe frames — a removal',
 	},
+	'src/core/security/root_password_reset.ts#writeRootHash': {
+		no_parent_link:
+			'writes root’s password key (dd133, the `string` column): the operator reset’s Argon2id hash',
+	},
 	'src/core/security/legacy_password_migration.ts#writeHash': {
 		no_parent_link:
 			'writes a user record’s password key (dd133, the `string` column): the Argon2id hash over the v6 value it read',

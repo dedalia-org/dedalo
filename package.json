@@ -34,6 +34,7 @@
 		"dedalo:install": "bun run scripts/install.ts",
 		"dedalo:migrate-config": "bun run scripts/migrate_v6_config.ts",
 		"dedalo:migrate-passwords": "bun run scripts/migrate_v6_passwords.ts",
+		"root:password": "bun run scripts/root_password.ts",
 		"dedalo:restore": "bun run scripts/restore.ts",
 		"dedalo:pair-publication-host": "bun run scripts/publication_host_pair.ts",
 		"tls:renew": "bun run scripts/dev_tls.ts renew",
