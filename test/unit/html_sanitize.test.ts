@@ -1306,11 +1306,17 @@ describe('mapRichTextLeaves / mapRichTextStoreChanges — the rich-text STORE wa
 
 	test('every string leaf at any depth is transformed; keys and non-strings are not', () => {
 		const input = {
-			'lg-eng': [{ type: 'text', value: ['a', ['b']] }, { n: 1, ok: true, nil: null }],
+			'lg-eng': [
+				{ type: 'text', value: ['a', ['b']] },
+				{ n: 1, ok: true, nil: null },
+			],
 			'<k>': 'c',
 		};
 		expect(sanitizeModule.mapRichTextLeaves(input, mark)).toEqual({
-			'lg-eng': [{ type: '[text]', value: ['[a]', ['[b]']] }, { n: 1, ok: true, nil: null }],
+			'lg-eng': [
+				{ type: '[text]', value: ['[a]', ['[b]']] },
+				{ n: 1, ok: true, nil: null },
+			],
 			'<k>': '[c]',
 		});
 	});
