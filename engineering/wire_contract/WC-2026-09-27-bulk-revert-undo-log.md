@@ -1446,19 +1446,15 @@ under `lg-nolan` — a translatable's no-language slice — while the history ru
 (`mainIdentity(K, '')`) files the same request's translatable in `currentDataLang()`. The default
 was also a PHP divergence (`dd_core_api::save` is `$source->lang ?? DEDALO_DATA_LANG`).
 
-After: a save request naming no lang speaks the request's DATA lang — `request_lang.ts`
-`saveRequestLang(source.lang)`, ONE rule asked by both save doors (the persisted save and its
-temporal branch, `temporal.ts` `resolveTemporalSave`). That value feeds the write
+After: a save request naming no lang on a TRANSLATABLE main speaks the request's DATA lang —
+`saveRequestLang` (`src/core/section/record/save_request_lang.ts`; see the U10 review correction
+below), ONE rule asked by both save doors (the persisted save and its temporal branch, `temporal.ts`
+`resolveTemporalSave`) and by the temporal scratch address. That value feeds the write
 (`saveComponentData` → `effectiveSaveLang`), the activity row's `data.lang` and the echo. So:
 
-- a translatable main is stored, its TM row filed, and its echo stamped in `currentDataLang()` —
-  the lane history files it in; both rules agree;
-- a transliterable (`with_lang_versions`) or iri main, lang-less, now writes its data-lang
-  VERSION, no longer the `lg-nolan` base (PHP parity; what history files a speaking door in);
-- a plain non-translatable main and every relation stay `lg-nolan` (effectiveSaveLang /
-  the unsliced lane) — unchanged;
-- an unsliced (relation) echo is stamped with the request lang, as for an explicit lang — now
-  the data lang instead of `lg-nolan` when none was named;
+- a translatable main is stored, its TM row filed, its echo stamped and its activity row logged in
+  `currentDataLang()` — the lane history files it in; both rules agree;
+- every other lang-less main — plain, relation, transliterable, iri — speaks `lg-nolan`, unchanged;
 - a request that names `lg-nolan` explicitly is unchanged (still a doorless request).
 
 The browser client always sends `source.lang`, so its wire is unchanged; the change reaches
@@ -1467,8 +1463,8 @@ API / MCP / scripted callers that omit it.
 Residual, named not fixed (not covered by the ruling): internal doors passing an EXPLICIT
 `lg-nolan` to `saveComponentData` (import_execute, tool_import_dedalo_csv,
 tool_propagate_component_data, companion_writes, tool_posterframe…) still file a translatable
-main's save slice in `lg-nolan` while history files `currentDataLang`. Read-side echo defaults
-(`resolve_echo.ts`, `read_facade.ts` `source.lang ?? 'lg-nolan'`) are reads, untouched.
+main's save slice in `lg-nolan` while history files `currentDataLang`. `read_facade.ts`
+`source.lang ?? 'lg-nolan'` is a read default, untouched.
 
 Gate: `test/unit/history_door_lane_agreement_native.test.ts` cell (4) (lang-less dispatch save
 under session data lang `lg-ell`: stored lang, TM save-row lang = `mainIdentity(K1, '').lang`,
@@ -1476,3 +1472,29 @@ echo lang, activity `data.lang`; plain/portal `lg-nolan`) + `test/unit/temporal_
 (lang-less temporal echo). Mutation-proved: the `lg-nolan` default restored at the write, the
 echo, the activity row, or the temporal door; slicedRowLang filing a doorless translatable in
 `lg-nolan`; effectiveSaveLang keeping the request lang for a plain main → red. No fixture change.
+
+### Correction 2026-11-27 (U10 review) — the default is the translatable main's only
+
+The first cut of this addendum (181bc47095) gave EVERY lang-less save the data lang, beyond the
+ruling (which covers translatable saves): a transliterable (`with_lang_versions`) or iri main then
+wrote a data-lang VERSION while a lang-less read still shows its `lg-nolan` base
+(`resolver.ts` `elementLang`: only an EXPLICIT lang selects a version) — the edit looked lost and
+a stray version stayed behind; plain / relation activity rows logged the data lang too. Now:
+
+- a lang-less save of a transliterable or iri main writes its `lg-nolan` BASE again, as before
+  181bc47095 (and as history files a doorless request of it);
+- a plain non-translatable main and every relation (unsliced, whatever its ontology flag) speak
+  `lg-nolan`: write, TM row, echo and activity `data.lang`. The never-write relation doors
+  (`resolve_echo.ts` fallback `source.lang ?? 'lg-nolan'`: the search-mode and external-ref save,
+  the temporal relation branch) therefore stamp what the persisted door stamps — one rule across
+  the save doors (that persisted relation echo is the re-read main item, `lg-nolan`, either way);
+- the temporal scratch address keys a lang-less row by the SAME `saveRequestLang`
+  (`temporal_store.ts` `temporalScratchAddress`, now async — both seams), so the key names the
+  lang its stored items are stamped in: the data lang for a translatable literal, `lg-nolan`
+  otherwise (it was `lg-nolan` for every main while the door stamped the data lang).
+
+Gate: cell (4) now asserts every K against `mainIdentity(K, '')` (K1 `lg-ell`, K2–K5 `lg-nolan`:
+stored, TM, echo incl. the portal, activity) + `test/unit/temporal_scratch_store.test.ts` (lang-less
+address: translatable → request data lang, portal → `lg-nolan`). Mutation-proved: the data-lang
+default applied to every lang-less main → red (K2–K5 + the scratch key); the scratch key back to
+`lg-nolan` → red.

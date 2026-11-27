@@ -419,9 +419,9 @@ async function dataNodeOf(tipo: string): Promise<ResolvedNode | null> {
  * Αύγουστος lg-ell) and for component_iri (which slices by the request lang
  * either way); `lg-nolan` otherwise. The ONE rule of every door that saves a
  * lang slice, echoes it or cuts the slice it will save back — never a local
- * copy. A save request naming no lang speaks the request's data lang
- * (request_lang.ts saveRequestLang — the lang fed in here, never an
- * `lg-nolan` default). That covers every SPEAKING door; a DOORLESS history door (lg-nolan
+ * copy. A save request naming no lang speaks the request's data lang for a
+ * translatable sliced main and `lg-nolan` otherwise
+ * (section/record/save_request_lang.ts saveRequestLang — the lang fed in here). That covers every SPEAKING door; a DOORLESS history door (lg-nolan
  * request) files by dataframe_slots.ts slicedRowLang (gate:
  * test/unit/history_door_lane_agreement_native.test.ts). (A READ asks a
  * different question — which lang the INSTANCE runs in — answered by

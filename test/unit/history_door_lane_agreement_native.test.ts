@@ -24,9 +24,10 @@
  *      and a timeline of a language the key does not hold lists both.
  *   4. THE LANG-LESS SAVE DOOR (owner ruling 2026-11-27, B10 request-lang law):
  *      a dd_core_api save naming no source.lang under session data lang L
- *      stores, files its TM row, echoes and logs activity in
- *      effectiveSaveLang(K, model, L) — for K1 exactly mainIdentity(K1, '')
- *      — with plain / portal mains in lg-nolan.
+ *      stores, files its TM row, echoes and logs activity in L for a
+ *      TRANSLATABLE main (K1) and in lg-nolan for every other — the
+ *      transliterable / iri BASE (K3/K4: the slice a lang-less read shows), a
+ *      plain main, a relation — each exactly mainIdentity(K, '') (U10 review).
  *
  * Mutations that must turn it red (P5): slicedRowLang back to iri-only (cells
  * 1+2, K3); the duplicate's lg-nolan override restored (cell 2, K3+K4); the
@@ -34,7 +35,8 @@
  * branch returning the request lang unconditionally (cells 1+4, K2); the
  * save door's `source.lang ?? 'lg-nolan'` default restored at the write, the
  * echo or the activity row (cell 4); slicedRowLang filing a doorless
- * translatable in lg-nolan (cell 4, K1).
+ * translatable in lg-nolan (cell 4, K1); the lang-less default applied to every
+ * main instead of translatable sliced ones only (cell 4, K3/K4/K5 echo/activity).
  *
  * SITUATION: a `zzdla` scratch section on `test1` (→ matrix_test), five
  * mains + one soft-delete portal/slot pair; records created at runtime; every
@@ -465,7 +467,17 @@ describe('(4) the LANG-LESS save door files where history files (owner ruling 20
 				return [{ id: 1, value: `langless-${tipo}` }];
 		}
 	};
-	const expected: Record<string, string> = { [K1]: L, [K2]: NOLAN, [K3]: L, [K4]: L, [K5]: NOLAN };
+	// ONLY a translatable sliced main speaks L (the ruling is about translatable
+	// saves): a transliterable / iri main keeps its lg-nolan BASE — the slice a
+	// lang-less READ shows (resolver.ts elementLang) — and a relation is unsliced
+	// (U10 review F1/F2).
+	const expected: Record<string, string> = {
+		[K1]: L,
+		[K2]: NOLAN,
+		[K3]: NOLAN,
+		[K4]: NOLAN,
+		[K5]: NOLAN,
+	};
 	for (const [name, tipo] of ALL) {
 		test(`${name}: save with no source.lang under session data lang ${L}`, async () => {
 			const id = await rec();
@@ -491,14 +503,15 @@ describe('(4) the LANG-LESS save door files where history files (owner ruling 20
 			const rows = await visibleRows(id, tipo);
 			expect(rows.length, 'the save wrote a visible row').toBeGreaterThan(0);
 			expect(langSet(rows), `${name} TM save lane`).toEqual([want]);
-			if (tipo === K1) {
-				const identity = await inLang(L, () => mainIdentity(K1, ''));
-				expect(identity.lang, 'both rules agree').toBe(L);
-				expect(langSet(rows)).toEqual([identity.lang]);
-			}
-			// (iii) the echo item is stamped with the slice it saved (sliced K only;
-			// an unsliced relation echo carries the request lang, unchanged).
-			if (tipo !== K5) {
+			// Every main: the history rule's doorless lane for the same request.
+			const identity = await inLang(L, () => mainIdentity(tipo, ''));
+			expect(identity.lang, `${name}: both rules agree`).toBe(want);
+			expect(langSet(rows)).toEqual([identity.lang]);
+			// (iii) the echo item is stamped with the slice it saved; an unsliced
+			// relation echo carries the request lang — lg-nolan when none was
+			// named, the stamp the never-write relation doors (resolve_echo.ts)
+			// give the same lang-less request (U10 review F2).
+			{
 				const data = (response.body as { data: { data: Item[] } }).data.data;
 				const item = data.find((el) => el.tipo === tipo && String(el.section_id) === String(id));
 				expect(item?.lang, `${name} echo lang`).toBe(want);
@@ -514,7 +527,7 @@ describe('(4) the LANG-LESS save door files where history files (owner ruling 20
 			expect(
 				activity.map((row) => row.lang),
 				`${name} activity lang`,
-			).toEqual([L]);
+			).toEqual([want]);
 		}, 30_000);
 	}
 });

@@ -28,11 +28,7 @@ import { DedaloError } from '../../errors/dedalo_error.ts';
 import { specOf } from '../../errors/registry.ts';
 import type { ApiNotice } from '../../errors/schema.ts';
 import type { DataItem } from '../../resolve/component_data.ts';
-import {
-	currentApplicationLang,
-	currentDataLang,
-	saveRequestLang,
-} from '../../resolve/request_lang.ts';
+import { currentApplicationLang, currentDataLang } from '../../resolve/request_lang.ts';
 import { withTimeMachineReadScope } from '../../section/list_definitions/time_machine_list.ts';
 import type { ProducedData } from '../../section/read.ts';
 import { gateTimeMachineRead, routeSectionRead } from '../../section/read_facade.ts';
@@ -41,6 +37,7 @@ import {
 	isLangSlicedModel,
 	saveComponentData,
 } from '../../section/record/save_component.ts';
+import { saveRequestLang } from '../../section/record/save_request_lang.ts';
 import {
 	canOpenAreaPage,
 	getPermissions,
@@ -747,10 +744,11 @@ export const coreApiActions: Record<string, ActionHandler> = {
 			});
 		}
 
-		// The lang this request speaks: source.lang, or the request's data lang
-		// when it names none (B10 request-lang law, owner ruling 2026-11-27 —
-		// one value for the write, the activity row and the echo below).
-		const requestLang = saveRequestLang(source.lang);
+		// The lang this request speaks: source.lang, or — when it names none —
+		// the request's data lang for a translatable main, lg-nolan otherwise
+		// (B10 request-lang law, owner ruling 2026-11-27 — one value for the
+		// write, the activity row and the echo below).
+		const requestLang = await saveRequestLang(source.tipo, source.lang);
 		const outcome = await saveComponentData({
 			componentTipo: source.tipo,
 			sectionTipo: source.section_tipo,

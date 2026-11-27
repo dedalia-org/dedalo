@@ -67,7 +67,6 @@ import {
 	getModelByTipo,
 	getTranslatableByTipo,
 } from '../../ontology/resolver.ts';
-import { saveRequestLang } from '../../resolve/request_lang.ts';
 import type { Principal } from '../../security/permissions.ts';
 import { currentRequestId } from '../../security/request_context.ts';
 import {
@@ -81,6 +80,7 @@ import {
 	isLangSlicedModel,
 	unnamedRemoveRefusal,
 } from './save_component.ts';
+import { saveRequestLang } from './save_request_lang.ts';
 
 /**
  * The record id the client stamps on a temporal instance (component_common.js
@@ -236,7 +236,7 @@ async function readTemporalScratchBase(
 ): Promise<Record<string, unknown>[] | null> {
 	try {
 		const { temporalScratchAddress, readTemporalScratch } = await import('./temporal_store.ts');
-		const address = temporalScratchAddress(source);
+		const address = await temporalScratchAddress(source);
 		if (address === null) return null;
 		const stored = await readTemporalScratch(principal.userId, address);
 		return stored === null ? null : (stored as Record<string, unknown>[]);
@@ -253,7 +253,7 @@ async function persistTemporalScratch(
 ): Promise<void> {
 	try {
 		const { temporalScratchAddress, writeTemporalScratch } = await import('./temporal_store.ts');
-		const address = temporalScratchAddress(source);
+		const address = await temporalScratchAddress(source);
 		if (address === null) return;
 		await writeTemporalScratch(principal.userId, address, entries);
 	} catch (error) {
@@ -416,7 +416,7 @@ export async function resolveTemporalSave(rqo: Rqo, principal: Principal): Promi
 	const componentTipo = source.tipo as string;
 	const sectionTipo = source.section_tipo as string;
 	// B10 request-lang law (owner ruling 2026-11-27): the save door's one default.
-	const lang = saveRequestLang(source.lang);
+	const lang = await saveRequestLang(componentTipo, source.lang);
 
 	const model = await getModelByTipo(componentTipo);
 	if (model === null) {

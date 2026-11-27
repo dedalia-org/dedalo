@@ -642,7 +642,7 @@ export type LaneIdentity = Pick<MainIdentity, 'tipo' | 'lang' | 'sliced' | 'tran
  *
  * The former lang-less asymmetry is RESOLVED (owner ruling 2026-11-27, B10
  * request-lang law): the save door defaults a request naming no lang to
- * currentDataLang (request_lang.ts saveRequestLang), so a lang-less translatable
+ * currentDataLang (section/record/save_request_lang.ts saveRequestLang), so a lang-less translatable
  * save files where this rule files it. A door passing an EXPLICIT `lg-nolan`
  * to saveComponentData is still a doorless request here (residual, ledgered in
  * the WC addendum). Gate: test/unit/history_door_lane_agreement_native.test.ts

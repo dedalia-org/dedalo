@@ -147,21 +147,6 @@ function declaredSessionApplicationLang(stored: string | null | undefined): stri
 }
 
 /**
- * THE LANG A SAVE REQUEST SPEAKS (owner ruling 2026-11-27, B10 request-lang
- * law; WC-2026-09-27-bulk-revert-undo-log addendum 2026-11-27): the request's
- * explicit `source.lang`, or — when it names none — the request's DATA lang
- * (PHP dd_core_api::save `$source->lang ?? DEDALO_DATA_LANG`). Never
- * `lg-nolan` by default: a lang-less translatable save would then write the
- * no-language slice while history files the same request in currentDataLang.
- * Which slice the component actually stores is still effectiveSaveLang's
- * call (a plain non-translatable stays lg-nolan). Asked by both save doors
- * (dd_core_api save and its temporal branch).
- */
-export function saveRequestLang(explicit: unknown): string {
-	return typeof explicit === 'string' && explicit !== '' ? explicit : currentDataLang();
-}
-
-/**
  * The effective interface/label language for the current request, or the
  * installation default when called outside a request scope.
  */

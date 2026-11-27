@@ -14,6 +14,8 @@
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { sql } from '../../src/core/db/postgres.ts';
+import { getModelByTipo, getTranslatableByTipo } from '../../src/core/ontology/resolver.ts';
+import { runWithRequestLangs } from '../../src/core/resolve/request_lang.ts';
 import {
 	clearTemporalScratch,
 	ensureTemporalScratchTable,
@@ -187,9 +189,9 @@ describe('temporal scratch store — TTL sweep keeps the table bounded', () => {
 describe('temporal scratch address — the SCOPE gate (what keeps 4 producers out)', () => {
 	// This is the test that proves tool_propagate_component_data and the two
 	// component_text_area pickers persist NOTHING: no scope on the wire ⇒ no address.
-	test('a temporal source with NO scope yields no address', () => {
+	test('a temporal source with NO scope yields no address', async () => {
 		expect(
-			temporalScratchAddress({
+			await temporalScratchAddress({
 				is_temporal: true,
 				section_tipo: 'test3',
 				tipo: 'test52',
@@ -198,9 +200,9 @@ describe('temporal scratch address — the SCOPE gate (what keeps 4 producers ou
 		).toBeNull();
 	});
 
-	test('a NON-temporal source never yields an address, even with a scope', () => {
+	test('a NON-temporal source never yields an address, even with a scope', async () => {
 		expect(
-			temporalScratchAddress({
+			await temporalScratchAddress({
 				is_temporal: false,
 				temporal_scope: 'tool_import_files',
 				section_tipo: 'test3',
@@ -210,10 +212,10 @@ describe('temporal scratch address — the SCOPE gate (what keeps 4 producers ou
 		).toBeNull();
 	});
 
-	test('a malformed scope is refused rather than keyed on', () => {
+	test('a malformed scope is refused rather than keyed on', async () => {
 		for (const scope of ['', 'Tool Import', '../etc', 'x'.repeat(120), 9 as unknown as string]) {
 			expect(
-				temporalScratchAddress({
+				await temporalScratchAddress({
 					is_temporal: true,
 					temporal_scope: scope,
 					section_tipo: 'test3',
@@ -224,9 +226,9 @@ describe('temporal scratch address — the SCOPE gate (what keeps 4 producers ou
 		}
 	});
 
-	test('a well-formed temporal source yields the full address', () => {
+	test('a well-formed temporal source yields the full address', async () => {
 		expect(
-			temporalScratchAddress({
+			await temporalScratchAddress({
 				is_temporal: true,
 				temporal_scope: 'tool_import_files',
 				section_tipo: 'test3',
@@ -241,14 +243,28 @@ describe('temporal scratch address — the SCOPE gate (what keeps 4 producers ou
 		});
 	});
 
-	test('a missing lang falls back to lg-nolan on BOTH sides (round-trip symmetry)', () => {
+	// A missing lang keys the row by THE lang the save door speaks for that
+	// request (saveRequestLang, B10 request-lang law): the request's data lang
+	// for a translatable sliced main, lg-nolan for anything else (a relation).
+	// Both seams (temporal.ts write, read.ts graft) ask this builder, so the
+	// round trip stays symmetric — and the key names the lang the stored items
+	// are stamped in (U10 review F3/F4: it was lg-nolan for every main).
+	test('a missing lang keys a translatable by the request data lang, a relation by lg-nolan', async () => {
+		const langless = (tipo: string) => ({
+			is_temporal: true,
+			temporal_scope: 'tool_import_files',
+			section_tipo: 'test3',
+			tipo,
+		});
+		// FLOOR: test52 a translatable literal, test80 a portal.
+		expect(await getTranslatableByTipo('test52')).toBe(true);
+		expect(await getModelByTipo('test80')).toBe('component_portal');
+		const langs = { applicationLang: 'lg-eng', dataLang: 'lg-ell' };
 		expect(
-			temporalScratchAddress({
-				is_temporal: true,
-				temporal_scope: 'tool_import_files',
-				section_tipo: 'test3',
-				tipo: 'test52',
-			})?.lang,
+			(await runWithRequestLangs(langs, () => temporalScratchAddress(langless('test52'))))?.lang,
+		).toBe('lg-ell');
+		expect(
+			(await runWithRequestLangs(langs, () => temporalScratchAddress(langless('test80'))))?.lang,
 		).toBe('lg-nolan');
 	});
 });

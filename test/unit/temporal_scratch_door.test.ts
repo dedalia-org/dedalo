@@ -186,7 +186,7 @@ describe('WC-079 door — isolation through the door', () => {
 		const { writeTemporalScratch, temporalScratchAddress } = await import(
 			'../../src/core/section/record/temporal_store.ts'
 		);
-		const address = temporalScratchAddress(src as never);
+		const address = await temporalScratchAddress(src as never);
 		expect(address).not.toBeNull();
 		await clearTemporalScratch(-1, SCOPE);
 		await writeTemporalScratch(OTHER_USER, address as never, [

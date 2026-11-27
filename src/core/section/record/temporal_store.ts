@@ -36,6 +36,7 @@ import { isTemporalSource, type RqoSource } from '../../concepts/rqo.ts';
 import { encodeForJsonb } from '../../db/json_codec.ts';
 import { sql } from '../../db/postgres.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
+import { saveRequestLang } from './save_request_lang.ts';
 
 export const TEMPORAL_SCRATCH_TABLE = 'dedalo_ts_temporal_scratch';
 
@@ -88,13 +89,16 @@ const SCOPE_PATTERN = /^[a-z][a-z0-9_]{0,63}$/;
  *
  * Returns null — meaning "no persistence, behave exactly as before" — unless the
  * source is temporal AND names a well-formed scope AND carries the component
- * identity. `lang` mirrors what the save door stamps (`source.lang ?? lg-nolan`,
- * ./temporal.ts) rather than the read door's `currentDataLang()` fallback, so a
- * round trip is symmetric by construction; every real producer sends a lang.
+ * identity. `lang` is THE lang the save door speaks for the request
+ * (./save_request_lang.ts saveRequestLang — the same call ./temporal.ts makes):
+ * `source.lang`, else the request data lang for a translatable sliced main and
+ * `lg-nolan` for any other. So the key names the lang the stored items are
+ * stamped in, and a round trip is symmetric by construction (both seams ask
+ * here); every real producer sends a lang.
  */
-export function temporalScratchAddress(
+export async function temporalScratchAddress(
 	source: RqoSource | undefined | null,
-): TemporalScratchAddress | null {
+): Promise<TemporalScratchAddress | null> {
 	// Via the EXPORTED predicate, never the wire literal: `is_temporal` has
 	// exactly one reader by tripwire, and a second hand-rolled check here is the
 	// "two subtly different definitions" failure that gate exists to prevent.
@@ -109,7 +113,7 @@ export function temporalScratchAddress(
 		scope,
 		sectionTipo,
 		componentTipo,
-		lang: typeof source.lang === 'string' && source.lang !== '' ? source.lang : 'lg-nolan',
+		lang: await saveRequestLang(componentTipo, source.lang),
 	};
 }
 

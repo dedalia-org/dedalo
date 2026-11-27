@@ -216,6 +216,11 @@ console.error('activity log write failed (swallowed):', error);
 
 ```ts
 import { hostFromClientIp, logActivity } from './activity_log.ts';
+import { saveRequestLang } from '../../section/record/save_request_lang.ts';
+
+// The lang the save request speaks: source.lang, else the request's data lang
+// for a translatable component and lg-nolan for any other.
+const requestLang = await saveRequestLang(source.tipo, source.lang);
 
 await logActivity({
     what: 'SAVE',                 // → dd42 code 5
@@ -224,7 +229,7 @@ await logActivity({
     host: hostFromClientIp(context.clientIp),
     data: {
         msg: 'Saved component data',
-        lang: source.lang ?? 'lg-nolan',
+        lang: requestLang,
         tipo: source.tipo,
     },
 });

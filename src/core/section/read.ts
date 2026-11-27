@@ -2106,7 +2106,7 @@ async function readComponentDataUnflagged(
 		const { temporalScratchAddress, readTemporalScratch } = await import(
 			'./record/temporal_store.ts'
 		);
-		const scratchAddress = temporalScratchAddress(source);
+		const scratchAddress = await temporalScratchAddress(source);
 		if (scratchAddress !== null) {
 			const { currentPrincipal } = await import('../security/request_context.ts');
 			const scratchPrincipal = currentPrincipal();
