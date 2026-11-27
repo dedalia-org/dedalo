@@ -4,10 +4,10 @@
 	"cap": 6,
 	"root": "src/core",
 	"summary": {
-		"files": 955,
-		"functions": 17261,
+		"files": 959,
+		"functions": 17369,
 		"functionsOverCap": 639,
-		"filesOverCap": 251
+		"filesOverCap": 250
 	},
 	"ledger": [
 		{
@@ -265,6 +265,11 @@
 			"generated": "2026-11-22",
 			"functionsOverCap": 639,
 			"filesOverCap": 251
+		},
+		{
+			"generated": "2026-11-27",
+			"functionsOverCap": 639,
+			"filesOverCap": 250
 		}
 	],
 	"files": {
@@ -358,7 +363,6 @@
 		"src/core/install/db_restore.ts": 7,
 		"src/core/install/directories.ts": 12,
 		"src/core/install/media_tree.ts": 20,
-		"src/core/install/root_pw.ts": 8,
 		"src/core/labels/catalog.ts": 8,
 		"src/core/mailer/mailer.ts": 11,
 		"src/core/media/alternate_preflight.ts": 7,

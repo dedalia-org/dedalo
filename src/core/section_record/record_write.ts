@@ -1316,6 +1316,11 @@ function keepLiveRootPassword(
 	return [ROOT_PASSWORD_KEY];
 }
 
+/** Tell the caller (`derived.onKept`) which keys §3j kept — only when it kept any. */
+function notifyKept(derived: WriteDerivation, keptKeys: readonly string[]): void {
+	if (keptKeys.length > 0) derived.onKept?.(keptKeys);
+}
+
 /** dd133 — the password key §3j keeps on a whole-record restore of root. */
 const ROOT_PASSWORD_KEY = 'dd133';
 
@@ -1798,7 +1803,7 @@ export async function persistRecordColumns(
 			},
 			receipt: derived.receipt,
 		});
-		if (keptKeys.length > 0) derived.onKept?.(keptKeys);
+		notifyKept(derived, keptKeys);
 		return 'updated';
 	});
 }

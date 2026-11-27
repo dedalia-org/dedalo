@@ -28,6 +28,7 @@
 // scratch session store (test/preload/session_db.ts); media markers in a marked
 // scratch media root.
 
+import { Database } from 'bun:sqlite';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
@@ -47,7 +48,11 @@ import {
 	resetRootPassword,
 } from '../../src/core/security/root_password_reset.ts';
 import { endUserSessionsDetail } from '../../src/core/security/session_media.ts';
-import { createSession, getSession } from '../../src/core/security/session_store.ts';
+import {
+	createSession,
+	getSession,
+	SESSION_DB_PATH,
+} from '../../src/core/security/session_store.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { markMediaRoot } from '../helpers/media_scratch_root.ts';
 
@@ -245,6 +250,66 @@ describe('resetRootPassword — the operator door', () => {
 		expect(rows).toHaveLength(1);
 		expect(rows[0]?.data).toMatchObject({ via: 'cli', sessions_ended: 2 });
 	});
+});
+
+describe('a revocation that FAILS is loud, never a green tick', () => {
+	/**
+	 * The failure is REAL, not mocked: a second connection holds the session store's
+	 * write lock (the live server mid-write), so the revocation's DELETE answers
+	 * SQLITE_BUSY after the store's busy_timeout. revokeAccountAccess never throws
+	 * (it is best-effort for the write doors) — the operator door must not read its
+	 * zero as "no root session was open".
+	 */
+	async function withStoreLocked<T>(fn: () => Promise<T>): Promise<T> {
+		const blocker = new Database(SESSION_DB_PATH);
+		blocker.exec('BEGIN EXCLUSIVE');
+		try {
+			return await fn();
+		} finally {
+			blocker.exec('ROLLBACK');
+			blocker.close();
+		}
+	}
+
+	async function refusalOf(fn: () => Promise<unknown>): Promise<unknown> {
+		try {
+			await withStoreLocked(fn);
+		} catch (error) {
+			return error;
+		}
+		return null;
+	}
+
+	test('endRootSessions: throws install.step_failed, the sessions are still live, the activity row says it failed', async () => {
+		const sessions = mintSessions();
+		const thrown = await refusalOf(() => endRootSessions(ACTOR));
+		expect(thrown).toBeInstanceOf(DedaloError);
+		expect((thrown as DedaloError).code).toBe('install.step_failed');
+		expect(getSession(sessions.root[0] ?? '')).not.toBeNull();
+		const rows = (await activityRows()).filter(
+			(row) => row.data.action === ROOT_SESSIONS_END_ACTION && row.data.revocation_failed === true,
+		);
+		expect(rows).toHaveLength(1);
+		endUserSessionsDetail(ROOT_ID);
+	}, 60000);
+
+	test('resetRootPassword: the password IS replaced (durable), but the door throws install.step_failed and logs the failure', async () => {
+		const newPlain = `Busy-Root-${RUN_TAG}-9`;
+		const sessions = mintSessions();
+		const thrown = await refusalOf(() => resetRootPassword(newPlain, ACTOR));
+		expect(thrown).toBeInstanceOf(DedaloError);
+		expect((thrown as DedaloError).code).toBe('install.step_failed');
+		expect((thrown as DedaloError).message).toContain('--end-sessions');
+		expect(await Bun.password.verify(newPlain, await rootHash())).toBe(true);
+		expect(getSession(sessions.root[0] ?? '')).not.toBeNull();
+		const rows = (await activityRows()).filter(
+			(row) =>
+				row.data.action === ROOT_PASSWORD_RESET_ACTION && row.data.revocation_failed === true,
+		);
+		expect(rows).toHaveLength(1);
+		expect(JSON.stringify(rows)).not.toContain('$argon2');
+		endUserSessionsDetail(ROOT_ID);
+	}, 60000);
 });
 
 describe('bun run root:password — the command line', () => {

@@ -114,7 +114,11 @@ import {
 	persistRecordColumns,
 	persistRestoredKeys,
 } from '../../../src/core/section_record/index.ts';
-import { principalCanAccessRecord } from '../../../src/core/security/record_scope.ts';
+import { isActorsOwnUserRecord } from '../../../src/core/security/permissions.ts';
+import {
+	assertRecordWriteTarget,
+	principalCanAccessRecord,
+} from '../../../src/core/security/record_scope.ts';
 import { currentRequestContext } from '../../../src/core/security/request_context.ts';
 import { dropSessionSqo } from '../../../src/core/security/session_store.ts';
 import { authorizeRecordAccess, type FrameOf } from '../../../src/core/security/write_door.ts';
@@ -727,6 +731,21 @@ export async function toolTimeMachineApplyValue(context: ToolActionContext): Pro
 				publicMessage: 'dry_run is not supported for a section restore',
 			});
 		}
+		// THE RECORD TARGET of a whole-record restore, asked whatever it changes. The
+		// per-record scope above runs for a positive id only and the component door
+		// below is asked per CHANGED key — so a restore of root (dd128/-1) that changes
+		// nothing (a snapshot equal to live, or one differing only in the password the
+		// chokepoint keeps, S07-Q7) reached the write with no gate at all: a non-root
+		// caller stamped its modified-by on root and ended every root session. The
+		// non-positive-id refusal is the save door's (assertRecordWriteTarget); the
+		// account's OWN record is its one exception, as at every write door.
+		await assertRecordWriteTarget(
+			sectionTipo,
+			sectionId,
+			context.principal,
+			'tool_time_machine.apply_value',
+			{ selfServiceAccountWrite: isActorsOwnUserRecord(context.principal, sectionTipo, sectionId) },
+		);
 		// THE WRITE DOOR of every component the restore CHANGES (cross-write:r3):
 		// the declarative 'tipo' gate read the (section, section) pair, which names
 		// no component — so on dd128 the own-record downgrade never applied, and a

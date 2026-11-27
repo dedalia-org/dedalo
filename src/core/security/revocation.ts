@@ -166,6 +166,13 @@ export interface AccountRevocation {
 	resets: number;
 	/** The token hash kept alive, when the actor revoked their own account. */
 	keptTokenHash: string | null;
+	/**
+	 * The revocation THREW part-way (logged): `sessions`/`resets` are then NOT "none
+	 * were open" — the account's access may still be live. The write doors only log it
+	 * (best-effort, below); a door whose whole job is the revocation (the operator CLI,
+	 * root_password_reset.ts) must surface it.
+	 */
+	failed: boolean;
 }
 
 /**
@@ -195,7 +202,13 @@ export function revokeAccountAccess(
 	reason: string,
 	options: { keepActingSession?: boolean; keepTokenHash?: string | null } = {},
 ): AccountRevocation {
-	const outcome: AccountRevocation = { userId, sessions: 0, resets: 0, keptTokenHash: null };
+	const outcome: AccountRevocation = {
+		userId,
+		sessions: 0,
+		resets: 0,
+		keptTokenHash: null,
+		failed: false,
+	};
 	try {
 		// A non-integer id addresses no account. The seam is reached from write doors
 		// that receive `Number(request.sectionId)`, and the temporal / search-preset
@@ -210,6 +223,7 @@ export function revokeAccountAccess(
 		outcome.resets = deleteUserPasswordResets(userId);
 		reportRevocation(reason, outcome);
 	} catch (error) {
+		outcome.failed = true;
 		console.error(
 			`[revocation] FAILED for user_id=${String(userId)} (${reason}) — the account's sessions, media markers or recovery codes may still be live:`,
 			error,

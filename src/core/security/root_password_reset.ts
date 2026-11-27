@@ -31,8 +31,13 @@
  * run.
  *
  * The session store is the sqlite file under the private dir (mode 0600): run the
- * command as the installation's account, or step 3 fails loudly (stderr) and the
- * activity row reports `sessions_ended: 0`.
+ * command as the installation's account. A revocation that FAILS (a store this
+ * account cannot open throws at import, before anything is written; a busy store
+ * or any other runtime error throws inside revokeAccountAccess, which only logs it)
+ * is surfaced, never read as "no root session was open": the activity row says
+ * `revocation_failed: true`, then the door THROWS `install.step_failed` — the CLI
+ * exits non-zero. A reset's new password is already durable at that point; the
+ * message says to re-run `--end-sessions`.
  *
  * Gate: test/unit/root_password_cli_native.test.ts.
  */
@@ -41,7 +46,7 @@ import { readMatrixKeyForUpdate, updateMatrixKeysData } from '../db/matrix_write
 import { withTransaction } from '../db/postgres.ts';
 import { refuseInstall } from '../install/refuse.ts';
 import { hashRootPassword } from '../install/root_pw.ts';
-import { revokeAccountAccess } from './revocation.ts';
+import { type AccountRevocation, revokeAccountAccess } from './revocation.ts';
 
 const USERS_TABLE = 'matrix_users';
 const USERS_SECTION_TIPO = 'dd128';
@@ -78,29 +83,54 @@ export async function resetRootPassword(
 ): Promise<RootOperatorOutcome> {
 	const hash = await hashRootPassword(password);
 	await writeRootHash(hash);
-	const sessionsEnded = revokeAccountAccess(ROOT_SECTION_ID, 'root_password_reset').sessions;
+	const revocation = revokeAccountAccess(ROOT_SECTION_ID, 'root_password_reset');
 	await recordOperatorRun(actor, 'SAVE', PASSWORD_COMPONENT, {
 		msg: 'Root password reset by the operator command line',
 		action: ROOT_PASSWORD_RESET_ACTION,
 		section_tipo: USERS_SECTION_TIPO,
 		section_id: ROOT_SECTION_ID,
-		sessions_ended: sessionsEnded,
+		...revocationFacts(revocation),
 	});
-	return { sessionsEnded };
+	refuseFailedRevocation(revocation, 'Root password reset, but');
+	return { sessionsEnded: revocation.sessions };
 }
 
 /** End every open root session (and its media marker). Writes no record. */
 export async function endRootSessions(actor: RootOperatorActor): Promise<RootOperatorOutcome> {
-	const sessionsEnded = revokeAccountAccess(ROOT_SECTION_ID, 'root_sessions_end').sessions;
+	const revocation = revokeAccountAccess(ROOT_SECTION_ID, 'root_sessions_end');
 	const { LOGIN_ACTIVITY_TIPO } = await import('./auth.ts');
 	await recordOperatorRun(actor, 'LOG OUT', LOGIN_ACTIVITY_TIPO, {
 		msg: 'Root sessions ended by the operator command line',
 		action: ROOT_SESSIONS_END_ACTION,
 		cause: 'operator',
 		mode: 'operator',
-		sessions_ended: sessionsEnded,
+		...revocationFacts(revocation),
 	});
-	return { sessionsEnded };
+	refuseFailedRevocation(revocation, '');
+	return { sessionsEnded: revocation.sessions };
+}
+
+/** The activity facts of step 3: the count, and — only when it threw — that it FAILED. */
+function revocationFacts(revocation: AccountRevocation): {
+	sessions_ended: number;
+	revocation_failed?: true;
+} {
+	return revocation.failed
+		? { sessions_ended: revocation.sessions, revocation_failed: true }
+		: { sessions_ended: revocation.sessions };
+}
+
+/**
+ * Step 3 failed: refuse loudly (the CLI exits non-zero). revokeAccountAccess never
+ * throws — its zero would otherwise read as "no root session was open".
+ */
+function refuseFailedRevocation(revocation: AccountRevocation, prefix: string): void {
+	if (!revocation.failed) return;
+	const lead = prefix === '' ? 'Ending' : `${prefix} ending`;
+	refuseInstall(
+		'install.step_failed',
+		`${lead} root's sessions FAILED (see the [revocation] line above) — root sessions may still be live. Re-run \`bun run root:password --end-sessions\` as the installation's account.`,
+	);
 }
 
 /** Step 2: the hash under root's row lock. A missing root record is refused, nothing written. */

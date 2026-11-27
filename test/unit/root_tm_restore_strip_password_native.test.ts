@@ -337,9 +337,40 @@ describe('a whole-record restore of root strips the password and restores the re
 		} catch (error) {
 			thrown = error;
 		}
+		// Root's own level on (dd128, dd133) is 1 (S07-Q1): the TM component door asks
+		// level 2, so it refuses BEFORE the chokepoint — perm.denied, not
+		// record.root_password_write_refused (the bare-chokepoint test above pins that one).
 		expect(thrown).toBeInstanceOf(DedaloError);
+		expect((thrown as DedaloError).code).toBe('perm.denied');
 		expect(JSON.stringify((await stringOf(ROOT_ID))[PASSWORD])).toBe(
 			JSON.stringify(liveBefore[PASSWORD]),
 		);
+	}, 60000);
+
+	test('a NON-root caller cannot whole-record-restore root even when only the password differs (nothing else changes, so no component door is asked)', async () => {
+		// After `bun run root:password` (no modified stamps written), root's latest
+		// snapshot equals live except dd133. The kept password leaves ZERO changed
+		// keys — the restore must still be refused for anyone but root itself: it
+		// would stamp the caller's modified-by on root and end every root session.
+		const before = await rootRow();
+		const tmId = await plantSnapshot(ROOT_ID, {
+			...(await stringOf(ROOT_ID)),
+			[PASSWORD]: FOREIGN_ITEMS,
+		});
+		clearPermissionsCache();
+		clearPrincipalCache();
+		const outsider = await resolvePrincipal(scratchUserId);
+		let thrown: unknown = null;
+		try {
+			await applyValue(outsider, ROOT_ID, USERS, tmId);
+		} catch (error) {
+			thrown = error;
+		}
+		expect(thrown).toBeInstanceOf(DedaloError);
+		expect((thrown as DedaloError).code).toBe('perm.out_of_scope');
+		const after = await rootRow();
+		expect(JSON.stringify(after.relation)).toBe(JSON.stringify(before.relation));
+		expect(JSON.stringify(after.date)).toBe(JSON.stringify(before.date));
+		expect(JSON.stringify(after.string)).toBe(JSON.stringify(before.string));
 	}, 60000);
 });

@@ -172,12 +172,13 @@ value is bound as a parameter (`$3`), never interpolated.
     permissions matrix; a `dd244` admin resolves per-element levels through
     their profile like any other user (see [security](security.md)).
 
-    **Root's password is not written by the application.** A write that changes
-    `dd133` of `dd128/-1` is refused by the record-write chokepoint for every
-    caller, root included — save, import, tool and Time Machine doors alike —
-    with `record.root_password_write_refused` (403, nothing written); root's own
-    form serves the field read-only (level 1), and a Time Machine whole-record
-    restore of root keeps the stored password and restores the rest. It is
+    **Root's password is not written by the application.** Root's own form
+    serves `dd133` of `dd128/-1` read-only (level 1), so root's save or Time
+    Machine restore of that field is refused at the level (`perm.denied`); any
+    other door that writes it is refused by the record-write chokepoint for every
+    caller, root included, with `record.root_password_write_refused` (403,
+    nothing written). A Time Machine whole-record restore of root — by root
+    only — keeps the stored password and restores the rest. It is
     changed on the server with the operator command `bun run root:password`,
     which also ends root's open sessions — see
     [Changing the root password](../../administration/users_and_permissions.md#changing-the-root-password).

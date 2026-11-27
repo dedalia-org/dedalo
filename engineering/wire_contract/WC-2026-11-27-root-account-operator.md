@@ -31,9 +31,12 @@
    root is now refused at the LEVEL by the write door: `perm.denied` (403) — chosen
    over keeping `record.root_password_write_refused` because the level IS the rule
    (one rule, one place); no rendered field sends it, so the `perm.*` client policy
-   (page replacement) is only met by a crafted request. The engine doors that ask no
-   level (`saveComponentData`, importers, tools, the Time Machine component restore)
-   still answer `record.root_password_write_refused`.
+   (page replacement) is only met by a crafted request. The Time Machine COMPONENT
+   restore asks level 2 too, so root's `apply_value` of its own `dd133` is also
+   `perm.denied` (every other principal is stopped earlier by the non-positive-id
+   refusal). The engine doors that ask no level (`saveComponentData`, importers,
+   tools) still answer `record.root_password_write_refused`, as does a bare
+   whole-record write without `keepRootPassword`.
 2. **Q6 / TODO-076.** A new sanctioned writer: the operator CLI
    `bun run root:password` (`scripts/root_password.ts` → `security/root_password_reset.ts`).
    Hidden TTY prompt (twice) or `--stdin`; never argv/env. Policy + Argon2id shared
@@ -43,7 +46,11 @@
    — `SAVE`, WHERE `dd133`, `data: {action:'root_password.reset', section_tipo:'dd128',
    section_id:-1, via:'cli', os_user, sessions_ended}` — never the password or hash.
    `--end-sessions` only ends root's sessions (`LOG OUT` row on `dd229`,
-   `action:'root_sessions.end'`). Manual SQL stays as the fallback when the engine
+   `action:'root_sessions.end'`). A revocation that FAILS (`revokeAccountAccess`
+   never throws; it now reports `failed: true`) is never read as "no session was
+   open": the row carries `revocation_failed: true`, the door throws
+   `install.step_failed` and the CLI exits non-zero (a reset's new password is
+   already durable; the message says to re-run `--end-sessions`). Manual SQL stays as the fallback when the engine
    cannot run, followed by `--end-sessions`.
 3. **Q7.** The whole-record restore of `dd128/-1` answers `ok:true`: every field of the
    snapshot is written EXCEPT `dd133`, which stays byte-identical to the live value
@@ -57,8 +64,15 @@
    ```
 
    and the `RECOVER SECTION` activity row carries `kept_keys: ["dd133"]`. A bare
-   whole-record write without the flag, and a component-level `apply_value` of
-   root's `dd133`, are refused exactly as before. Non-root restores are unchanged.
+   whole-record write without the flag still answers
+   `record.root_password_write_refused`; a component-level `apply_value` of root's
+   `dd133` is refused at the level (`perm.denied`, item 1). Only ROOT restores its
+   own record: the section restore asks the record target
+   (`assertRecordWriteTarget`, the account's own record its one exception) whatever
+   it changes, so a non-root caller's restore of `dd128/-1` — even one that changes
+   nothing once the password is kept — is `perm.out_of_scope` (403, nothing
+   written; it used to reach the write with no gate when no key changed). Restores
+   of every other record are unchanged.
 
 ## Reason
 
