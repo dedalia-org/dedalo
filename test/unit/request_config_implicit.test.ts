@@ -30,11 +30,13 @@ import {
 	type RequestConfigContext,
 } from '../../src/core/relations/request_config/explicit.ts';
 import { buildImplicitComponentListConfig } from '../../src/core/relations/request_config/implicit.ts';
+import { runWithRequestContext } from '../../src/core/security/request_context.ts';
 import {
 	dropSituation,
 	ensureSituation,
 	situation,
 } from '../../src/core/test_data/situations/situation.ts';
+import { exportFrontierIdentity } from '../helpers/export_frontier_identity.ts';
 
 const editContext = (ownerTipo: string, ownerSectionTipo: string): RequestConfigContext => ({
 	ownerTipo,
@@ -574,6 +576,56 @@ describe('the implicit walk (zzrqw situation)', () => {
 				ownerIsSection: true,
 			});
 			expect(extractSqoSectionTipos(config[0])).toEqual(['test6101']);
+		});
+
+		// B6 — the STEP-5 permission key (filterAuthorizedRelated) is the OWNER too.
+		// B1-B5 run principal-free, where the per-user drop answers every tipo
+		// without reading the key: only a non-admin principal makes the key bite.
+		// A grant on the owner shows the column; a grant only on the section the
+		// list NAMES (the walk's last section node, the pre-M3b key) does not.
+		describe('B6: a non-admin principal — the per-user drop reads the owner section', () => {
+			const identity = exportFrontierIdentity('request_config_implicit_m3b', 936200);
+			beforeAll(async () => {
+				await identity.install(
+					[
+						{ sectionTipo: LIST_OWNER, tipo: LIST_OWNER, level: 1 },
+						{ sectionTipo: LIST_OWNER, tipo: LIST_OWNER_TEXT, level: 1 },
+						{ sectionTipo: VIRTUAL_LIST_OWNER, tipo: VIRTUAL_LIST_OWNER, level: 1 },
+						{ sectionTipo: VIRTUAL_LIST_OWNER, tipo: LIST_OWNER_TEXT, level: 1 },
+					],
+					[],
+				);
+			});
+			afterAll(async () => {
+				await identity.remove(true);
+			});
+			const scopedBuild = (owner: string, mode: string) =>
+				runWithRequestContext(
+					{ principal: identity.scoped, session: null, requestId: 'zzrqw-m3b', clientIp: '' },
+					() => build(owner, owner, mode, true),
+				);
+
+			test('granted on the owner → the column survives, on the owner (real and virtual)', async () => {
+				for (const owner of [LIST_OWNER, VIRTUAL_LIST_OWNER]) {
+					for (const mode of ['list', 'search']) {
+						const config = await scopedBuild(owner, mode);
+						expect([owner, mode, shown(config)]).toEqual([owner, mode, [LIST_OWNER_TEXT]]);
+						expectOwnTarget(config, owner, LIST_OWNER_TEXT);
+					}
+				}
+			});
+
+			test('granted only on the named sections (the pre-M3b key) → the column is dropped', async () => {
+				await identity.setScopedGrants([
+					{ sectionTipo: TARGET_A, tipo: TARGET_A, level: 1 },
+					{ sectionTipo: TARGET_A, tipo: LIST_OWNER_TEXT, level: 1 },
+					{ sectionTipo: TARGET_B, tipo: TARGET_B, level: 1 },
+					{ sectionTipo: TARGET_B, tipo: LIST_OWNER_TEXT, level: 1 },
+				]);
+				const config = await scopedBuild(LIST_OWNER, 'list');
+				expect(shown(config)).toEqual([]);
+				expect(extractSqoSectionTipos(config[0])).toEqual([LIST_OWNER]);
+			});
 		});
 	});
 
