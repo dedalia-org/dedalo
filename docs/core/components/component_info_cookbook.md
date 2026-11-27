@@ -493,10 +493,9 @@ response item carries WC-026 dual keys.
     Per target: exactly **one** TM row (never the live misc column — the served
     value is derived at read time, so the row is history only). Same-record
     targets additionally ride the save response. Gated in
-    `test/parity/info_observer_differential.test.ts`. An insert save used to
-    double-fire before the cutover, so the frozen fixture data can contain two
-    identical rows per insert — the gate compares TM counts **deduped** to stay
-    robust to that.
+    `test/unit/info_observer_native.test.ts`, which asserts exactly one TM
+    row per save on both chains (the cross-section SQO filter and the
+    same-record state observer).
 
 ---
 

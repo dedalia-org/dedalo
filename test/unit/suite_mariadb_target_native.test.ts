@@ -1974,9 +1974,9 @@ process.exit(0);`;
 
 		// The real maps: shrink-only. INSTALL_BOUND's one row is the e2e the owner retires.
 		expect(INSTALL_BOUND_EXEMPT.size).toBeLessThanOrEqual(1);
-		// NO_CONTACT_IDLE's three rows are the live-PHP-oracle differentials the owner
-		// twins or deletes (integrator request 10).
-		expect(NO_CONTACT_IDLE.size).toBeLessThanOrEqual(3);
+		// NO_CONTACT_IDLE is EMPTY: its three live-PHP-oracle differentials were twinned
+		// and deleted 2026-11-27 (integrator request 10 / Dec-21).
+		expect(NO_CONTACT_IDLE.size).toBeLessThanOrEqual(0);
 		const real = realListing();
 		// Floors bound to the walks: the derivation saw the trees it claims to.
 		expect(real.unit.length).toBeGreaterThan(900);

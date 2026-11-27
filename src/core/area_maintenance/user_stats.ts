@@ -478,7 +478,7 @@ export async function updateUserActivityStats(
 	// today/yesterday are derived from the PROCESS-LOCAL clock, while the widget
 	// that reads these aggregates (widgets/user_activity.ts activityWindow, and
 	// its comment at :54-62) deliberately uses dbTimestamp()'s DEDALO_TIMEZONE
-	// wall clock — the S1-03 lesson, re-learned in get_widget_data_differential
+	// wall clock — the S1-03 lesson, re-learned in the (retired) get_widget_data differential
 	// on 2026-07-11 just after midnight. On a UTC-hosted install in a non-UTC
 	// zone the rebuild's "yesterday" and the widget's "yesterday" disagree for
 	// part of every day. No gate: pinning either clock would freeze the
@@ -947,9 +947,10 @@ export async function foldStatsRows(
 		// the row's user — (!) PHP LIVE DEFECT, mirrored: array_find iterates
 		// the relation COLUMN's first-level values (per-tipo ARRAYS, never
 		// locator objects), so no user ever matches and the `who` dimension is
-		// permanently EMPTY on live PHP (oracle-verified 2026-07-10; pinned in
-		// get_widget_data_differential). When PHP fixes it, scan the flattened
-		// locators for from_component_tipo === dd1522 here and reconcile.
+		// permanently EMPTY on live PHP (oracle-verified 2026-07-10; the PHP pin is
+		// a fossil in the frozen store, the empty `who` is pinned natively in
+		// get_widget_data_native). When PHP fixes it, scan the flattened locators
+		// for from_component_tipo === dd1522 here and reconcile.
 		const relationColumn = row.relation as unknown as Record<string, unknown[]> | null;
 		const relations = (
 			Array.isArray(relationColumn) ? relationColumn : Object.values(relationColumn ?? {})

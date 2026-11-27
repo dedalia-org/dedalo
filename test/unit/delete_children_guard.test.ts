@@ -13,6 +13,14 @@
  * Fixture: the disposable test3 section (matrix_test) — test201 is its
  * component_relation_children, paired to test71 (component_relation_parent).
  * Scratch-write hygiene: every record created here is deleted, TM rows swept.
+ *
+ * TREE-DOOR leg (twin of the retired live-PHP differential, 2026-11-27): the
+ * parent and child are built through the tree's own door (dd_ts_api add_child),
+ * so the guard reads the parent locator the engine REALLY wrote, not a
+ * hand-stamped one; the refusal, then the child-first unwind, is asserted.
+ *
+ * @twin-of      test/parity/delete_children_guard_differential.test.ts
+ * @twin-status  retired
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
@@ -31,7 +39,10 @@ const SECTION = 'test3';
 const TABLE = 'matrix_test';
 const PARENT_COMPONENT = 'test71'; // component_relation_parent of test3
 
-let dbReady = false;
+const DB_READY = await sql`SELECT 1`.then(
+	() => true,
+	() => false,
+);
 let parentId = 0;
 let childId = 0;
 
@@ -72,6 +83,35 @@ async function dispatchDelete(
 	return dispatched.body as DeleteBody;
 }
 
+async function rootSession() {
+	const token = createSession(-1, 'root', true);
+	const session = getSession(token);
+	const principal = await resolvePrincipal(-1);
+	return {
+		requestId: 'del_guard_test',
+		clientIp: '127.0.0.1',
+		session,
+		csrfCandidate: session?.csrfToken ?? null,
+		principal,
+	};
+}
+
+/** dd_ts_api add_child under `parentId` — the tree door; answers the new id. */
+async function treeAddChild(parentId: number): Promise<number> {
+	const dispatched = await dispatchRqo(
+		{
+			action: 'add_child',
+			dd_api: 'dd_ts_api',
+			prevent_lock: true,
+			source: { section_tipo: SECTION, section_id: parentId },
+		} as unknown as Rqo,
+		await rootSession(),
+	);
+	const body = dispatched.body as { ok?: boolean; data?: unknown };
+	expect(body.ok).toBe(true);
+	return Number(body.data);
+}
+
 async function rowExists(sectionId: number): Promise<boolean> {
 	const rows = (await sql.unsafe(
 		`SELECT 1 FROM ${TABLE} WHERE section_tipo = $1 AND section_id = $2`,
@@ -81,13 +121,7 @@ async function rowExists(sectionId: number): Promise<boolean> {
 }
 
 beforeAll(async () => {
-	try {
-		await sql`SELECT 1`;
-		dbReady = true;
-	} catch {
-		dbReady = false;
-		return;
-	}
+	if (!DB_READY) return;
 	const { createSectionRecord } = await import('../../src/core/section/record/create_record.ts');
 	parentId = await createSectionRecord(SECTION, -1);
 	childId = await createSectionRecord(SECTION, -1);
@@ -110,7 +144,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-	if (!dbReady) return;
+	if (!DB_READY) return;
 	// Belt-and-braces cleanup: rows (if a phase failed) + TM audit rows.
 	for (const id of [childId, parentId]) {
 		if (id > 0) {
@@ -119,15 +153,13 @@ afterAll(async () => {
 	}
 });
 
-describe('children-exist delete refusal (PHP sections::delete :535-593)', () => {
+describe.if(DB_READY)('children-exist delete refusal (PHP sections::delete :535-593)', () => {
 	test('fixture floor: test3 declares a component_relation_children; flat test2 does not', async () => {
-		if (!dbReady) return;
 		expect(await getChildrenTipo(SECTION)).toBe('test201');
 		expect(await getChildrenTipo('test2')).toBeNull();
 	});
 
 	test('delete_record on a parent WITH children is refused: row stays, coded notice', async () => {
-		if (!dbReady) return;
 		const body = await dispatchDelete(parentId, 'delete_record');
 		expect(body.ok).toBe(true); // what was deleted (nothing) is still the payload
 		expect(body.data).toEqual([]);
@@ -139,7 +171,6 @@ describe('children-exist delete refusal (PHP sections::delete :535-593)', () => 
 	});
 
 	test('delete_data mode is NOT gated (children present, data still emptied)', async () => {
-		if (!dbReady) return;
 		const body = await dispatchDelete(parentId, 'delete_data');
 		expect(body.notices).toBeUndefined();
 		expect((body.data as string[]).length).toBeGreaterThan(0);
@@ -147,7 +178,6 @@ describe('children-exist delete refusal (PHP sections::delete :535-593)', () => 
 	});
 
 	test('delete_with_children bypasses the guard (caller accepts the orphaning)', async () => {
-		if (!dbReady) return;
 		const body = await dispatchDelete(parentId, 'delete_record', true);
 		expect(body.notices).toBeUndefined();
 		// int-canonical delete result ids (WC-2026-08-10-section-id-int-canonical)
@@ -156,11 +186,73 @@ describe('children-exist delete refusal (PHP sections::delete :535-593)', () => 
 	});
 
 	test('a childless record deletes normally through the same path', async () => {
-		if (!dbReady) return;
 		const body = await dispatchDelete(childId, 'delete_record');
 		expect(body.notices).toBeUndefined();
 		// int-canonical delete result ids (WC-2026-08-10-section-id-int-canonical)
 		expect(body.data).toEqual([childId]);
 		expect(await rowExists(childId)).toBe(false);
+	});
+});
+
+/* --- tree-door subtree (twin of delete_children_guard_differential) -------- */
+
+const tree = { root: 0, parent: 0, child: 0 };
+
+describe.if(DB_READY)('tree-door subtree (twin of delete_children_guard_differential)', () => {
+	beforeAll(async () => {
+		const { createSectionRecord } = await import('../../src/core/section/record/create_record.ts');
+		tree.root = await createSectionRecord(SECTION, -1);
+		tree.parent = await treeAddChild(tree.root);
+		tree.child = await treeAddChild(tree.parent);
+	});
+
+	afterAll(async () => {
+		// Fail-loud sweep: rows (if a phase failed) + every TM row of the subtree.
+		for (const id of [tree.child, tree.parent, tree.root]) {
+			if (id > 0) await cleanScratchRecord(SECTION, id);
+		}
+		for (const id of [tree.child, tree.parent, tree.root]) {
+			if (id > 0) expect(await rowExists(id)).toBe(false);
+		}
+	});
+
+	test('floor: add_child minted both ids and the child names the parent through test71', async () => {
+		expect(tree.parent).toBeGreaterThan(0);
+		expect(tree.child).toBeGreaterThan(0);
+		expect(tree.child).not.toBe(tree.parent);
+		const rows = (await sql.unsafe(
+			`SELECT relation->$1 AS parents FROM ${TABLE} WHERE section_tipo = $2 AND section_id = $3`,
+			[PARENT_COMPONENT, SECTION, tree.child],
+		)) as { parents: { section_tipo: string; section_id: string | number }[] | null }[];
+		const parents = rows[0]?.parents ?? [];
+		expect(
+			parents.some(
+				(locator) =>
+					locator.section_tipo === SECTION && String(locator.section_id) === String(tree.parent),
+			),
+		).toBe(true);
+	});
+
+	test('delete_record on the tree parent is refused: row stays, one coded notice', async () => {
+		const body = await dispatchDelete(tree.parent, 'delete_record');
+		expect(body.ok).toBe(true);
+		expect(body.data).toEqual([]);
+		expect(body.notices?.length).toBe(1);
+		expect(body.notices?.[0]?.code).toBe('record.delete_children_refused');
+		expect(String(body.notices?.[0]?.details?.not_deleted).split(',')).toContain(
+			String(tree.parent),
+		);
+		expect(await rowExists(tree.parent)).toBe(true);
+	});
+
+	test('child-first unwind: the child, then the now-childless parent, delete normally', async () => {
+		const child = await dispatchDelete(tree.child, 'delete_record');
+		expect(child.notices).toBeUndefined();
+		expect(child.data).toEqual([tree.child]);
+		const parent = await dispatchDelete(tree.parent, 'delete_record');
+		expect(parent.notices).toBeUndefined();
+		expect(parent.data).toEqual([tree.parent]);
+		expect(await rowExists(tree.child)).toBe(false);
+		expect(await rowExists(tree.parent)).toBe(false);
 	});
 });

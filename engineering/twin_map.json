@@ -2,11 +2,11 @@
 	"generated_by": "bun run scripts/twin_map.ts",
 	"rule": "The DEC-14b twin map, read from @twin-of/@twin-status directives in each twin's own header (engineering/ORACLE_HARVEST.md keeps the prose; this file is the enforcement). unmapped_reds is SHRINK-ONLY: a parity file with frozen reds and no twin. Status is DERIVED from the tree — retired (the gate is gone), frozen-record (the gate survives WITH frozen reds; this is the portable half), supplement (the gate survives GREEN; the twin adds coverage). A header claim that disagrees with the tree is a gate failure.",
 	"measured": {
-		"twins": 41,
-		"retired": 26,
+		"twins": 44,
+		"retired": 32,
 		"frozen_record": 7,
-		"supplement": 8,
-		"back_links": 12,
+		"supplement": 5,
+		"back_links": 11,
 		"unmapped_red_files": 24,
 		"unmapped_red_tests": 56
 	},
@@ -39,6 +39,11 @@
 		{
 			"file": "test/unit/dataframe_idkey_native.test.ts",
 			"target": "test/parity/dataframe_roundtrip_differential.test.ts",
+			"status": "retired"
+		},
+		{
+			"file": "test/unit/delete_children_guard.test.ts",
+			"target": "test/parity/delete_children_guard_differential.test.ts",
 			"status": "retired"
 		},
 		{
@@ -82,6 +87,11 @@
 			"status": "frozen-record"
 		},
 		{
+			"file": "test/unit/get_widget_data_native.test.ts",
+			"target": "when",
+			"status": "retired"
+		},
+		{
 			"file": "test/unit/has_dataframe_literal_native.test.ts",
 			"target": "test/parity/has_dataframe_literal_differential.test.ts",
 			"status": "retired"
@@ -94,6 +104,11 @@
 		{
 			"file": "test/unit/indexation_grid_av_native.test.ts",
 			"target": "test/parity/indexation_grid_media_av_differential.test.ts",
+			"status": "retired"
+		},
+		{
+			"file": "test/unit/info_observer_native.test.ts",
+			"target": "test/parity/info_observer_differential.test.ts",
 			"status": "retired"
 		},
 		{
@@ -199,17 +214,17 @@
 		{
 			"file": "test/unit/user_stats_interval_native.test.ts",
 			"target": "test/parity/get_widget_data_differential.test.ts",
-			"status": "supplement"
+			"status": "retired"
 		},
 		{
 			"file": "test/unit/user_stats_merge_native.test.ts",
 			"target": "test/parity/get_widget_data_differential.test.ts",
-			"status": "supplement"
+			"status": "retired"
 		},
 		{
 			"file": "test/unit/user_stats_range_native.test.ts",
 			"target": "test/parity/get_widget_data_differential.test.ts",
-			"status": "supplement"
+			"status": "retired"
 		},
 		{
 			"file": "test/unit/widget_request_native.test.ts",
@@ -226,7 +241,7 @@
 		"test/unit/suite_assertion_floor_tripwire.test.ts": "names test/parity/ as the DIRECTORY the parity per-file records must cover and a SYNTHETIC test/parity/zz_planted_new.test.ts in a planted drift fixture — it is the per-file assertion-floor census over both tiers and replaces no parity contract",
 		"test/unit/suite_mariadb_target_native.test.ts": "names test/parity/*_differential.test.ts files as MEMBERS of the MariaDB tier's no-contact population (parity files whose runtime import closure reaches the pool module, asserted to be derived into it) and SYNTHETIC test/parity paths in planted import graphs — census data about which files the armed batch must run, not a twin of any parity gate",
 		"test/unit/tier_assignment_tripwire.test.ts": "names test/parity as a DIRECTORY a CI tier claims — it censuses which tier executes each test file, so it necessarily spells every tier root including the parity one. It asserts nothing about any parity gate's contract and replaces none of them",
-		"test/unit/tier_wiring_tripwire.test.ts": "names test/parity/*_differential.test.ts files as ROWS of its shrink-only VACUOUS_DELIVERY_EXEMPT (claimed files whose frozen floor is all-skipped, each excused by a written reason — no twin admits one) — census data about which delivered files run nothing, not a twin of any parity gate"
+		"test/unit/tier_wiring_tripwire.test.ts": "names the retired test/parity/get_widget_data_differential.test.ts as the REAL-CORPUS target of its no-twin-excuses-a-vacuous-file control (read back from twin_map.json, planted floors) — census data about which delivered files run nothing, not a twin of any parity gate"
 	},
 	"unmapped_reds": {
 		"test/parity/area_dashboard_differential.test.ts": 2,

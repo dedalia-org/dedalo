@@ -507,7 +507,7 @@
 		"numisdata585": "fixture RQO (gate addresses it) — test/unit/external_read_path_consumers_native.test.ts, test/unit/diffusion_export_unified.test.ts",
 		"numisdata587": "code binding in STRUCT test — test/unit/list_definitions.test.ts",
 		"numisdata588": "code binding in STRUCT test — test/unit/list_definitions.test.ts",
-		"numisdata595": "fixture RQO (gate addresses it) — test/unit/info_widget_native.test.ts, test/parity/info_observer_differential.test.ts",
+		"numisdata595": "fixture RQO (gate addresses it) — test/unit/info_widget_native.test.ts, test/unit/info_observer_native.test.ts",
 		"numisdata625": "fixture RQO (gate addresses it) — test/parity/section_tool_start_differential.test.ts, fixture:section_tool_start_differential.json",
 		"numisdata629": "code binding in STRUCT test — test/unit/observer_seed_native.test.ts",
 		"numisdata670": "fixture RQO (gate addresses it) — test/parity/section_tool_start_differential.test.ts, fixture:section_tool_start_differential.json",

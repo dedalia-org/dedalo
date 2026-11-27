@@ -108,3 +108,10 @@ user_activity what chart is non-clickable and renders `label` (falling back to
   `test/unit/user_stats_paging.test.ts`,
   `test/unit/user_stats_rebuild_atomic_native.test.ts`;
   the guard: `test/unit/term_by_tipo_label_guard.test.ts`.
+
+## Addendum 2026-11-27 — gate moved to a TS-native twin
+
+`test/parity/get_widget_data_differential.test.ts` is retired (live-oracle
+only). Its TS pin (a legacy `dd700` what item read as `save`, labelled from the
+catalog) moved to `test/unit/get_widget_data_native.test.ts`; the PHP fossil key
+stays in the kept frozen JSON.

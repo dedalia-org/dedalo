@@ -34,7 +34,7 @@
  *      ≥1 case — reported, not all skipped, and ≥1 `expect` executed (a file whose
  *      `beforeAll` threw reports ONE failed '(unnamed)' case and 0 assertions: it never
  *      reached the code that could open a pool, so it proves nothing) — unless a
- *      reasoned, shrink-only NO_CONTACT_IDLE row says why it runs nothing by
+ *      reasoned, shrink-only NO_CONTACT_IDLE row (empty since 2026-11-27) says why it runs nothing by
  *      construction (a row whose file now runs, or left the population, is red);
  *      partial skips are printed, not judged; its pass/fail is the unit / parity tier's
  *      verdict, not this stage's. A population file that ACQUIRES (through a wrapper
@@ -273,20 +273,9 @@ export const NO_CONTACT_PARITY_FLOOR = 20;
  * import is still seen); only its case bodies are unmeasured. A row whose file is not in
  * the population, or whose file RAN a case in the batch, is red.
  */
-export const NO_CONTACT_IDLE: ReadonlyMap<string, string> = new Map([
-	[
-		'test/parity/delete_children_guard_differential.test.ts',
-		'A LIVE-PHP-oracle differential (describe.if(hasLivePhpOracle())): the oracle is decommissioned, so every case skips forever. Owner decision pending (closure plan integrator request 10): twin it or delete it.',
-	],
-	[
-		'test/parity/get_widget_data_differential.test.ts',
-		'A LIVE-PHP-oracle differential (describe.if(hasLivePhpOracle())): the oracle is decommissioned, so every case skips forever. Owner decision pending (closure plan integrator request 10): twin its uncovered legs or delete it.',
-	],
-	[
-		'test/parity/info_observer_differential.test.ts',
-		'A LIVE-PHP-oracle differential (describe.if(hasLivePhpOracle())): the oracle is decommissioned, so every case skips forever. Owner decision pending (closure plan integrator request 10): twin it or delete it.',
-	],
-]);
+// EMPTY since 2026-11-27: its three rows were the idle live-PHP-oracle differentials,
+// retired with TS-native twins (req-10 / Dec-21). A new row needs its reason.
+export const NO_CONTACT_IDLE: ReadonlyMap<string, string> = new Map<string, string>([]);
 
 /** A product module that imports by a COMPUTED path, and the files that path can name. */
 export interface SeamEdge {

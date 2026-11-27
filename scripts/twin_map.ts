@@ -68,7 +68,7 @@ const NOT_A_TWIN: ReadonlyMap<string, string> = new Map([
 	],
 	[
 		'test/unit/tier_wiring_tripwire.test.ts',
-		'names test/parity/*_differential.test.ts files as ROWS of its shrink-only VACUOUS_DELIVERY_EXEMPT (claimed files whose frozen floor is all-skipped, each excused by a written reason — no twin admits one) — census data about which delivered files run nothing, not a twin of any parity gate',
+		'names the retired test/parity/get_widget_data_differential.test.ts as the REAL-CORPUS target of its no-twin-excuses-a-vacuous-file control (read back from twin_map.json, planted floors) — census data about which delivered files run nothing, not a twin of any parity gate',
 	],
 ]);
 

@@ -141,10 +141,9 @@ const SHARED_SCOPE_BASELINE: readonly {
 	{
 		scope: 'test6099',
 		reason:
-			'the mint-types twin: 12 owners — with test6099 in diffusion_export_unified’s scope it is one of the two bridges that weld the parity and unit clusters',
+			'the mint-types twin: 11 owners — with test6099 in diffusion_export_unified’s scope it is one of the two bridges that weld the parity and unit clusters',
 		owners: [
 			'test/parity/autocomplete_search_differential.test.ts',
-			'test/parity/get_widget_data_differential.test.ts',
 			'test/parity/model_coverage_sweep.test.ts',
 			'test/parity/multihop_order_differential.test.ts',
 			'test/parity/multihop_search_differential.test.ts',
@@ -213,9 +212,8 @@ const SHARED_SCOPE_BASELINE: readonly {
 	},
 	{
 		scope: 'testimmovable1',
-		reason: 'the ts_object family: six parity gates drive the same immovable twin',
+		reason: 'the ts_object family: five parity gates drive the same immovable twin',
 		owners: [
-			'test/parity/delete_children_guard_differential.test.ts',
 			'test/parity/indexation_grid_differential.test.ts',
 			'test/parity/ts_mutations_differential.test.ts',
 			'test/parity/ts_mutations_hardening.test.ts',

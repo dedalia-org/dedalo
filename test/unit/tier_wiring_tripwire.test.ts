@@ -414,28 +414,16 @@ const VACUOUS_DELIVERY_EXEMPT: ReadonlyMap<string, string> = new Map([
 		'test/integration/diffusion_publish_e2e.test.ts',
 		"Unreachable under suite arming BY CONSTRUCTION: it publishes an INSTALLATION's real diffusion element into that element's own database, which the suite MariaDB does not and must not hold. Its portable halves live in diffusion_publish_native. Owner: retire (closure plan integrator request 10).",
 	],
-	[
-		'test/parity/delete_children_guard_differential.test.ts',
-		'A LIVE-PHP-oracle differential (describe.if(hasLivePhpOracle())): the oracle is decommissioned, so it can never run again. It has no TS-native twin in twin_map.json yet. Owner decision pending (closure plan integrator request 10): twin it or delete it.',
-	],
-	[
-		'test/parity/info_observer_differential.test.ts',
-		'A LIVE-PHP-oracle differential (describe.if(hasLivePhpOracle())): the oracle is decommissioned, so it can never run again. It has no TS-native twin in twin_map.json yet. Owner decision pending (closure plan integrator request 10): twin it or delete it.',
-	],
-	[
-		// Was the one twin ADMISSION of record; the admission is gone (see the law above),
-		// so the idle file now says why it is idle instead of borrowing a twin's run.
-		'test/parity/get_widget_data_differential.test.ts',
-		'A LIVE-PHP-oracle differential (describe.if(hasLivePhpOracle())): the oracle is decommissioned, so it can never run again. Its three twin_map twins (user_stats_interval/merge/range_native) are SUPPLEMENTS for the user-activity producers only; the state, archive-weights and refusal legs have no TS-native twin. Owner decision pending (closure plan integrator request 10): twin those legs or delete it.',
-	],
 ]);
 
 /**
- * The exempt rows' ceiling: the four of day one plus get_widget_data, which was excused
- * by a twin admission until that admission was removed — the SAME five idle files as
- * before, now each with a written reason. Lower it with every retired row.
+ * The exempt rows' ceiling: the four of day one plus get_widget_data (excused by a twin
+ * admission until that admission was removed) made five; the three idle live-PHP
+ * differentials retired 2026-11-27 (req-10 / Dec-21: TS-native twins written, files
+ * deleted), and one more earlier, leave diffusion_publish_e2e alone. Lower it with every
+ * retired row.
  */
-const VACUOUS_DELIVERY_CEILING = 5;
+const VACUOUS_DELIVERY_CEILING = 1;
 
 /**
  * SHRINK-ONLY — held, not declared: the baselines whose per-file floors leg B still
@@ -1436,9 +1424,10 @@ describe('tier wiring — every gate is reached by a workflow that executes', ()
 		// NO TWIN EXCUSES A VACUOUS FILE — held HERE, independent of the real-tree legs above
 		// (review 2026-09-30: placed after the real-floor expectations, this control never
 		// executed while those were red, and a re-added twin admission went unseen).
-		// Real corpus: get_widget_data has twin_map twins, and its twins RUN (planted floors,
-		// so the verdict does not wait on recorded ones); without its exempt row, its
-		// all-skipped floor is a fault all the same. The input also carries the twins, so
+		// Real corpus: get_widget_data has twin_map twins (retired 2026-11-27 — the map keeps
+		// the target path), and its twins RUN (planted floors, so the verdict does not wait on
+		// recorded ones); planted all-skipped with no exempt row, its floor is a fault all the
+		// same. The input also carries the twins, so
 		// an admission re-added through either channel (reading the map, or an input field)
 		// turns this red.
 		const twins = (

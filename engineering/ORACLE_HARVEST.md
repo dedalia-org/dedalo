@@ -242,6 +242,33 @@ now the fossil rather than the target — are ledgered in
 `WC-2026-08-14-tm-cells-obey-list-emit-policy` and
 `WC-2026-08-14-tm-ddo-mode-retired`.
 
+## ADDENDUM 2026-11-27 — the three idle live-PHP differentials are RETIRED
+
+`delete_children_guard_differential`, `get_widget_data_differential` and
+`info_observer_differential` were `describe.if(hasLivePhpOracle())` gates: every
+case drove a REAL PHP write, so they ran only against a live oracle, which the
+cutover decommissioned. They skipped forever and were excused, by written row,
+in `tier_wiring_tripwire` (`VACUOUS_DELIVERY_EXEMPT`) and
+`scripts/ci/mariadb_tier.ts` (`NO_CONTACT_IDLE`). Owner ruling 2026-11-27
+(closure plan integrator request 10 / Dec-21): twin each on the generic `test`
+TLD, then delete the gate and its exemptions. A green native may declare
+`@twin-of` without a byte-equal shape when it asserts the same contract.
+
+| Retired gate | Surviving contract | Twin |
+|---|---|---|
+| delete_children_guard_differential | a `delete_record` on a tree parent that still has a child is refused (row kept, `record.delete_children_refused` notice naming it); child-first unwind deletes both | `test/unit/delete_children_guard.test.ts` (tree-door leg: the subtree built through `dd_ts_api add_child`) |
+| get_widget_data_differential | the single-widget channel: state widget totals with `items`, get_archive_weights statistics, `widget.not_defined` / `widget.empty`, user_activity three-tier totals | `test/unit/get_widget_data_native.test.ts` + the producer twins `user_stats_{interval,merge,range}_native` |
+| info_observer_differential | SQO-filter cross-section info observer (one TM row per save, misc untouched, no response item) and the same-record state observer riding the save response with WC-026 dual keys | `test/unit/info_observer_native.test.ts` |
+
+The twins are TIGHTER where PHP forced slack: the differential compared TM
+counts DEDUPED (PHP's insert save double-fired); the native asserts exactly one
+row per save.
+
+**The three fixture JSONs STAY**, byte-unchanged, as fossils (the 2026-08-14 TM
+precedent): `scripts/derive_test_corpus.ts` derives corpus records from them,
+and `test/parity/error_envelope_transform.test.ts` classifies three frozen
+root-false bodies they hold. No fixture changed, so this is not a contract edit.
+
 ## DEC-14b re-expression punch list (audited 2026-07-10)
 
 Per-gate audit of what each of the 23 exempt gates asserts vs existing

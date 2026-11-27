@@ -48,7 +48,7 @@
  * distinguishable from termByTipo's own absent-tipo fallback.
  *
  * @twin-of      test/parity/get_widget_data_differential.test.ts
- * @twin-status  supplement
+ * @twin-status  retired
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';

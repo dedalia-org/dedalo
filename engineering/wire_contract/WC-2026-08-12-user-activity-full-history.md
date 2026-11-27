@@ -139,3 +139,10 @@ row up — the same totals it already pins for each engine.
 
 **No re-harvest.** The frozen store's `get_widget_data` interaction is that same
 scratch fixture; no fixture response changes.
+
+## Addendum 2026-11-27 — gate moved to a TS-native twin
+
+`test/parity/get_widget_data_differential.test.ts` is retired (live-oracle
+only). Its TS pins (the saved stats day two days ago plus today's activity row,
+merged) moved verbatim to `test/unit/get_widget_data_native.test.ts`. The PHP
+tier-1 defect pin is a fossil in the kept frozen JSON.

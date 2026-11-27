@@ -34,3 +34,11 @@
   keeps the PHP shape, and the gate's own normalizer absorbs the divergence.
   The strip is TS-side only and asserts the key exists on at least one total
   item, so the field cannot silently disappear.
+
+## Addendum 2026-11-27 — gate moved to a TS-native twin
+
+`test/parity/get_widget_data_differential.test.ts` (live-oracle only, never ran
+post-cutover) is retired, and its TS-side `items` strip with it. `items` is now
+asserted natively in `test/unit/get_widget_data_native.test.ts`: every `total`
+item carries an integer `items > 0`, and on a non-translatable leaf its value is
+`round(sum(details) / items, 2)`. The frozen fixture is kept unchanged (fossil).

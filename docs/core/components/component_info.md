@@ -389,7 +389,7 @@ own section and the filter path disagree is in
     value is derived at read time, so the TM row is history only and restoring
     it is inert for what is served (see
     [The derived-value rule](#the-derived-value-rule)). Gated in
-    `test/parity/info_observer_differential.test.ts` and
+    `test/unit/info_observer_native.test.ts` and
     `test/unit/write_obligations_native.test.ts`.
 
 ## Render views & modes (client)

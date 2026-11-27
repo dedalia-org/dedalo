@@ -59,3 +59,11 @@ already served it, so a granted user sees no change.
   grammar's `request.invalid`, pinned); the WidgetContext `sectionId` is the int.
 - `test/parity/get_widget_data_differential.test.ts` — permanently skipped (live-oracle only); no
   fixture is touched and no re-harvest is needed.
+
+## Addendum 2026-11-27 — the skipped differential is gone
+
+`test/parity/get_widget_data_differential.test.ts` is retired (owner ruling,
+integrator request 10). The door proof stays in
+`test/unit/widget_data_read_door_native.test.ts` and
+`test/unit/component_info_widget_data_native.test.ts`; the channel's compute
+legs are asserted by `test/unit/get_widget_data_native.test.ts`.
