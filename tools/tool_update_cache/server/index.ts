@@ -30,7 +30,11 @@
  *   ingest/companion_writes.ts rewriteDurationCompanion): the default-quality
  *   file is measured and the time code written into the declared
  *   target_duration, under this run's bulk id. No file = nothing written; an
- *   unreadable one = an error line, never a fabricated 00:00:00.000.
+ *   unreadable one = an error line, never a fabricated 00:00:00.000. The
+ *   measurement AND the write run under the av component claim (B4-Q2): a
+ *   component an upload/build/other av op holds is an error line, nothing
+ *   written, the sweep goes on; overwrite = file truth, the prior value stays
+ *   in Time Machine (a bulk revert restores it).
  * - An EXTERNAL portal (`properties.source.mode === 'external'`, through an
  *   alias too) is RECOMPUTED by its law, never re-saved (PHP
  *   component_portal::regenerate_component's external branch,
@@ -462,6 +466,9 @@ async function updateCache(ctx: ToolActionContext): Promise<ToolResponse> {
 					// stored as a fabricated 00:00:00.000). A measurement, not a curated
 					// value (no read-modify-write); under this run's bulk id, so a revert
 					// restores the BEFORE value. No file on this server = nothing written.
+					// Measured and written UNDER the av component claim (B4-Q2), taken in
+					// rewriteDurationCompanion — called here, AFTER the row-lock transform,
+					// never inside it (lock order claim → row tx, as the ingest).
 					if (model === 'component_av') {
 						const durationErrors = await rewriteDurationCompanion({
 							componentTipo: tipo,

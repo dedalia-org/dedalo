@@ -17,7 +17,12 @@
  *  5. an unreadable file: no tc value on read, and the regenerate writes nothing
  *     (an error line, never `00:00:00.000`);
  *  6. the read-only measurement is probed once per file stamp (path + mtime +
- *     size): a repeat read spawns no ffprobe, a replaced file is re-measured.
+ *     size): a repeat read spawns no ffprobe, a replaced file is re-measured;
+ *  7. B4-Q2 (owner ruling 2026-11-27): the regenerate's duration is measured and
+ *     written UNDER the av component claim — a held component writes nothing
+ *     (an error line), the component is occupied while ffprobe runs, a claim
+ *     reclaimed mid-probe publishes nothing, and the write OVERWRITES a curated
+ *     value with the file's truth (the prior value stays in Time Machine).
  *
  * SITUATION: a `zzmit` scratch ontology on the suite's matrix_test (an AV section
  * whose component_av declares target_duration, an interview section whose portal
@@ -26,19 +31,24 @@
  */
 
 import { afterAll, beforeAll, describe, expect, mock, test } from 'bun:test';
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import { media_icons } from '../../src/core/components/component_info/widgets/oh/media_icons.ts';
 import { mediaTypeOf } from '../../src/core/concepts/media.ts';
 import { sql } from '../../src/core/db/postgres.ts';
+import { avComponentTarget } from '../../src/core/media/av_component_claim.ts';
+import { componentLockFileName } from '../../src/core/media/component_lock.ts';
 import * as ffmpeg from '../../src/core/media/engine/ffmpeg.ts';
 import { runBinary } from '../../src/core/media/engine/spawn.ts';
+import { rewriteDurationCompanion } from '../../src/core/media/ingest/companion_writes.ts';
+import { configuredProcessesDir, mediaJobs } from '../../src/core/media/jobs.ts';
 import { resolveMediaPathOptions } from '../../src/core/media/ontology_path.ts';
 import { buildMediaLocation } from '../../src/core/media/path.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { deleteSectionRecord } from '../../src/core/section/record/delete_record.ts';
+import { saveComponentData } from '../../src/core/section/record/save_component.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import {
 	dropSituation,
@@ -381,6 +391,184 @@ describe('media_icons tc: empty when unknown, measured read-only, stored by the 
 				true,
 			);
 			expect(await storedDuration(tape)).toBeNull();
+		},
+		120_000,
+	);
+});
+
+/** The tape's av component identity (untranslatable: lang null). */
+function tapeIdentity(tapeId: number) {
+	return { componentTipo: AV, sectionTipo: TAPE, sectionId: tapeId, lang: null };
+}
+
+/** Whether the tape's av component is free (a claim on it passes, released at once). */
+function componentFree(tapeId: number): boolean {
+	const probe = mediaJobs.claimTarget(avComponentTarget(tapeIdentity(tapeId), 'probe_free'));
+	probe?.release();
+	return probe !== null;
+}
+
+/** The rewrite door, direct (what the regenerate calls per record). */
+async function rewriteDuration(tapeId: number, bulkProcessId: number | null = null) {
+	return await rewriteDurationCompanion({
+		componentTipo: AV,
+		sectionTipo: TAPE,
+		sectionId: tapeId,
+		userId: USER_ID,
+		bulkProcessId,
+	});
+}
+
+/** TM rows of the tape's duration component. */
+async function durationTmRows(tapeId: number): Promise<{ data: unknown; bulk: number | null }[]> {
+	return (await sql.unsafe(
+		`SELECT data, bulk_process_id AS bulk FROM matrix_time_machine
+		  WHERE section_tipo = $1 AND section_id = $2 AND tipo = $3 ORDER BY id`,
+		[TAPE, tapeId, DURATION],
+	)) as { data: unknown; bulk: number | null }[];
+}
+
+/** Run `body` with probeFormat wrapped by `around` (restored in finally). */
+async function withProbe<T>(
+	around: (source: string, real: typeof ffmpeg.probeFormat) => Promise<unknown>,
+	body: () => Promise<T>,
+): Promise<T> {
+	const REAL_FFMPEG = { ...ffmpeg };
+	mock.module('../../src/core/media/engine/ffmpeg.ts', () => ({
+		...REAL_FFMPEG,
+		probeFormat: async (source: string) => await around(source, REAL_FFMPEG.probeFormat),
+	}));
+	try {
+		return await body();
+	} finally {
+		mock.module('../../src/core/media/engine/ffmpeg.ts', () => REAL_FFMPEG);
+		mock.restore();
+	}
+}
+
+describe("B4-Q2: the regenerate's duration runs under the av component claim", () => {
+	test.if(HAVE_FFMPEG)(
+		'component HELD (an upload claim) → the duration write is refused, reported, nothing stored, no TM row',
+		async () => {
+			const tape = await newTape();
+			await stageVideo(tape);
+			const claim = mustGet(
+				mediaJobs.claimTarget(avComponentTarget(tapeIdentity(tape), 'original')),
+				'upload claim',
+			);
+			try {
+				const direct = await rewriteDuration(tape);
+				expect(direct.some((l) => /duration/.test(l) && /holds the av component/.test(l))).toBe(
+					true,
+				);
+				const { errors } = await regenerate(tape);
+				expect(
+					errors.some(
+						(l) =>
+							l.includes(`${AV}#${tape}`) && /duration/.test(l) && /holds the av component/.test(l),
+					),
+				).toBe(true);
+			} finally {
+				claim.release();
+			}
+			expect(await storedDuration(tape)).toBeNull();
+			expect(await durationTmRows(tape)).toEqual([]);
+		},
+		120_000,
+	);
+
+	test.if(HAVE_FFMPEG)(
+		'while the duration is MEASURED the component is occupied; free again after',
+		async () => {
+			const tape = await newTape();
+			await stageVideo(tape);
+			const seen: { refused: boolean | null } = { refused: null };
+			const errors = await withProbe(
+				async (source, real) => {
+					const competing = mediaJobs.claimTarget(
+						avComponentTarget(tapeIdentity(tape), 'probe_check'),
+					);
+					seen.refused = competing === null;
+					competing?.release();
+					return await real(source);
+				},
+				async () => await rewriteDuration(tape),
+			);
+			expect(seen.refused).toBe(true);
+			expect(errors).toEqual([]);
+			expect(await storedDuration(tape)).toEqual([
+				expect.objectContaining({ value: '00:00:02.000' }),
+			]);
+			expect(componentFree(tape)).toBe(true);
+		},
+		60_000,
+	);
+
+	test.if(HAVE_FFMPEG)(
+		'a claim RECLAIMED by another instance mid-probe → nothing written, the thief lock untouched',
+		async () => {
+			const tape = await newTape();
+			await stageVideo(tape);
+			const lock = join(
+				configuredProcessesDir(),
+				'component_locks',
+				componentLockFileName(`${TAPE}|${tape}|${AV}|`),
+			);
+			const thief = JSON.stringify({
+				key: 'thief',
+				host: 'elsewhere.invalid#boot#1',
+				pid: 1,
+				instance: 'inst-far',
+				token: 'thief',
+				started_at: 0,
+			});
+			const errors = await withProbe(
+				async (source, real) => {
+					const format = await real(source);
+					rmSync(lock, { force: true });
+					mkdirSync(dirname(lock), { recursive: true });
+					writeFileSync(lock, thief);
+					return format;
+				},
+				async () => await rewriteDuration(tape),
+			);
+			try {
+				expect(errors.some((l) => /duration/.test(l) && /nothing was written/.test(l))).toBe(true);
+				expect(await storedDuration(tape)).toBeNull();
+				expect(await durationTmRows(tape)).toEqual([]);
+				expect(readFileSync(lock, 'utf8')).toBe(thief);
+			} finally {
+				rmSync(lock, { force: true });
+			}
+			expect(componentFree(tape)).toBe(true);
+		},
+		60_000,
+	);
+
+	test.if(HAVE_FFMPEG)(
+		'OVERWRITE = file truth: a curated value is replaced by the measurement; the prior value stays in TM',
+		async () => {
+			const tape = await newTape();
+			await stageVideo(tape);
+			const curated = await saveComponentData({
+				componentTipo: DURATION,
+				sectionTipo: TAPE,
+				sectionId: tape,
+				lang: 'lg-nolan',
+				changedData: [
+					{ action: 'set_data', id: null, value: [{ value: '01:02:03.000', lang: 'lg-nolan' }] },
+				],
+				userId: USER_ID,
+			});
+			expect(curated.ok).toBe(true);
+			const { errors, bulk } = await regenerate(tape);
+			expect(errors.filter((line) => /duration/.test(line))).toEqual([]);
+			expect(await storedDuration(tape)).toEqual([
+				expect.objectContaining({ value: '00:00:02.000' }),
+			]);
+			const tm = await durationTmRows(tape);
+			expect(JSON.stringify(tm.map((r) => r.data))).toContain('01:02:03.000');
+			expect(tm.some((r) => Number(r.bulk) === bulk)).toBe(true);
 		},
 		120_000,
 	);

@@ -50,7 +50,9 @@ import { secondsToTc } from '../../resolve/tr_marks.ts';
 import { saveComponentData } from '../../section/record/save_component.ts';
 import { resolvePrincipal } from '../../security/permissions.ts';
 import { authorizeRecordAccess, type RecordGrant } from '../../security/write_door.ts';
+import { withAvComponentClaim } from '../av_component_claim.ts';
 import { probeFormat } from '../engine/ffmpeg.ts';
+import { assertJobHold } from '../job_scope.ts';
 import { resolveMediaPathOptions } from '../ontology_path.ts';
 import { absoluteFromRelative, buildMediaLocation } from '../path.ts';
 
@@ -330,26 +332,65 @@ function rememberMeasurement(stamp: string, pending: Promise<string | null>): vo
  * posture); an empty array = written, or nothing declared. No file on this
  * server = nothing to measure: nothing written, nothing reported (the files_info
  * refresh already states the absence).
+ *
+ * UNDER THE AV COMPONENT CLAIM (owner ruling B4-Q2, 2026-11-27): locate +
+ * measure + write run as ONE body holding the component (av_component_claim.ts),
+ * so the value written is always a measurement of the bytes present while no
+ * upload, build or other av operation can replace them. A component another
+ * holder owns writes NOTHING (one message); a claim another instance reclaimed
+ * while ffprobe ran publishes nothing (assertJobHold, right before the save).
+ * The write OVERWRITES — file truth, not fill-empty; the prior value stays in
+ * Time Machine (a bulk revert restores it). The claim is taken HERE, at the
+ * operation's entry, never in writeDuration: the ingest runs that shared core
+ * under its own upload claim and would refuse itself.
  */
 export async function rewriteDurationCompanion(
 	target: StoredMediaTarget & { userId: number; bulkProcessId?: number | null },
 ): Promise<string[]> {
 	const { durationTipo } = await resolveMediaCompanionTargets(target.componentTipo);
 	if (durationTipo === null) return [];
-	const file = await locateDefaultQualityFile(target);
-	if (file === null) return [];
-	return await writeDuration(
-		{
-			componentTipo: target.componentTipo,
-			sectionTipo: target.sectionTipo,
-			sectionId: target.sectionId,
-			userId: target.userId,
-			originalFileName: '',
-			mediaFilePath: file,
-			bulkProcessId: target.bulkProcessId ?? null,
-		},
-		durationTipo,
-	);
+	const model = await getModelByTipo(target.componentTipo);
+	const spec = model === null ? null : mediaTypeOf(model);
+	if (spec === null) return [];
+	const lang = (await getTranslatableByTipo(target.componentTipo)) ? currentDataLang() : null;
+	const identity = {
+		componentTipo: target.componentTipo,
+		sectionTipo: target.sectionTipo,
+		sectionId: target.sectionId,
+		lang,
+	};
+	try {
+		return await withAvComponentClaim(spec, identity, 'duration', async () => {
+			const file = await locateDefaultQualityFile(target);
+			if (file === null) return [];
+			const measured = await measureDuration(file);
+			if (typeof measured === 'string') {
+				return [`target_duration '${durationTipo}': ${measured} — nothing was written`];
+			}
+			assertJobHold(); // the publication re-check: a lost claim writes nothing
+			return await saveCompanionValue(
+				{
+					componentTipo: target.componentTipo,
+					sectionTipo: target.sectionTipo,
+					sectionId: target.sectionId,
+					userId: target.userId,
+					originalFileName: '',
+					mediaFilePath: file,
+					bulkProcessId: target.bulkProcessId ?? null,
+				},
+				durationTipo,
+				secondsToTc(measured),
+				'target_duration',
+			);
+		});
+	} catch (error) {
+		if (isDedaloError(error) && error.code === 'media.build_running') {
+			return [
+				`target_duration '${durationTipo}': a build or another operation holds the av component — nothing was written`,
+			];
+		}
+		throw error;
+	}
 }
 
 /**

@@ -152,6 +152,17 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **"Update cache: an audiovisual duration is measured and written only while no upload or build is working on that file."**
+
+    When Update cache re-measures the duration of an audiovisual file, it now holds the file the
+    same way uploads and builds do. If an upload, a build or another operation is working on that
+    audiovisual field at the moment, the duration is not written and the run reports it as an
+    error line for that record; run Update cache again later to pick it up. The duration written
+    is always the measurement of the file present at that moment. A stored duration is still
+    replaced by the measured one; the previous value stays in the record's history.
+
+    Wire contract: `WC-2026-11-22-media-icons-tc`.
+
 - **A section's own list always reads from the section itself, and its columns keep the section's mode.**
 
     When a section's list definition (its `section_list`, with no request configuration of its own)

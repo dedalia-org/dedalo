@@ -7,7 +7,8 @@
  * files run synchronously in their request — conform_headers (remux in place),
  * delete_quality / delete_version (move tiers to deleted/, then re-index), the
  * Regenerate pass and the update-cache sweep (mint the posterframe + thumb),
- * the thumb build, the posterframe create/delete. Each of them now holds the
+ * the thumb build, the posterframe create/delete, the update-cache duration
+ * companion (measure + target_duration write — owner ruling B4-Q2). Each of them now holds the
  * SAME component claim for the whole write (and its files_info write-back), so
  * none can run while a build or an upload owns the component, and no build or
  * upload can start while one runs. The claim is the arbiter's own
