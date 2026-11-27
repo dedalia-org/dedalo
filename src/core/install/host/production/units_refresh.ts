@@ -37,6 +37,7 @@
  * templates are rendered).
  */
 
+import { INSTANCE_PATTERN, instanceNameSentence } from '../../instance_name.ts';
 import type { HostPlanCtx } from '../contract.ts';
 import type { HostFs } from '../fs.ts';
 import { hostRefuse } from '../refuse.ts';
@@ -124,8 +125,11 @@ function rewriteInstanceFiles(ctx: HostPlanCtx, deps: UnitsRefreshDeps): string[
 
 /** Re-render the instance's units (see the header). Refuses before writing anything. */
 export function refreshInstanceUnits(instance: string, deps: UnitsRefreshDeps): UnitsRefreshReport {
-	if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(instance)) {
-		hostRefuse('install.state_conflict', `'${instance}' is not an instance name`);
+	if (!INSTANCE_PATTERN.test(instance)) {
+		hostRefuse(
+			'install.state_conflict',
+			`'${instance}' is not an instance name: ${instanceNameSentence(instance)}`,
+		);
 	}
 	const ctx = recordedPlanContext(instance, deps);
 	const { written, upgraded, kept, deferred, blockers, decision } = applyTemplates(ctx, deps);

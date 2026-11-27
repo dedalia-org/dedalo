@@ -146,7 +146,7 @@ refusal at boot with the fix in the line, never an `EROFS` in the middle of an u
 instance's drop-ins + manifest from the frozen plan (`/var/lib/dedalo-install/<i>/`)
 exactly as `host_units` does, writes absent templates, UPGRADES one an earlier release
 shipped, refuses a foreign one, rewrites the instance files, `daemon-reload`s and leaves
-the restart to the operator. **The shipped-digest ledger (owner ruling C33, 2026-11-13)**
+the restart to the operator. A no-manifest instance names `<i>` from its RUNNING unit (`dedalo-ts@<i>`, `/proc/self/cgroup`), never the tree's directory; a unit the installer never makes is `hand_managed` — no command offered (WC-2026-10-30-update-run, 2026-11-27). **The shipped-digest ledger (owner ruling C33, 2026-11-13)**
 — `deploy/systemd/shipped_digests.json` (`host/systemd/shipped_digests.ts`): for every
 template, the sha256 of every render a release ever shipped (one per OS row), append-only.
 `host_units` and the refresh judge an existing template by it: byte-equal → current, a

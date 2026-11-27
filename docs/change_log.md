@@ -13,7 +13,22 @@ shape by the id under which the source tree records each one
 
 ## Unreleased
 
-Nothing yet — no change note has been recorded since the last release.
+Merged since the last release; these ship with the next one.
+
+### For administrators
+
+#### Fixed
+
+- **An update on a hand-deployed instance no longer offers a units re-render command that cannot run.**
+
+    On an instance set up by hand rather than by the installer (its systemd unit, such as
+    `dedalo-ts@example.org`, is not one the installer makes), the update's last check used to offer
+    `host_units_refresh.ts`, which always refused it. It now says the systemd units are managed
+    by hand, that the update never writes `/etc/systemd`, and that before adopting this
+    release's `dedalo-ts@.service` (`ProtectSystem=strict`) the instance's own drop-in must
+    open `ReadWritePaths=` for its writable folders, or the instance runs read-only. On an
+    installer instance the offered command now names the instance from its running unit, not
+    from its folder.
 
 ## 7.0.0-beta.9 — 2026-11-26
 

@@ -17,7 +17,10 @@
  * developer): nothing to judge. Unset WITH the templates on the host: an
  * instance installed before C32 (its drop-in names no manifest and opens no
  * ReadWritePaths=) — the re-render is offered unconditionally, the command
- * derived from the running tree (`legacy`). The templates are root's,
+ * named from the unit this process runs as (`legacy`, the installer's units are
+ * `dedalo-ts@<i>`) — unless that unit is no installer unit (a hand-deployed
+ * `dedalo-ts@master7.dedalo.dev`), then the units are `hand_managed` and
+ * nothing is offered. The templates are root's,
  * world-readable (0644), so the service user reads them.
  *
  * WHY THIS MODULE RENDERS NOTHING THROUGH src/core/install/host/: that tree is
@@ -31,9 +34,10 @@
  */
 
 import { readdir, readFile } from 'node:fs/promises';
-import { basename, dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { projectRoot, readEnv } from '../../../config/env.ts';
 import { parseWritableRootsManifest } from '../../../config/writable_roots.ts';
+import { INSTANCE_PATTERN } from '../../install/instance_name.ts';
 
 /** Where the installer writes the templates (host/systemd/render.ts SYSTEMD_DIR — spelled here to stay off host/). */
 const SYSTEMD_DIR = '/etc/systemd/system';
@@ -52,10 +56,18 @@ export type HostUnitsState =
 	 * predates `ProtectSystem=strict` and carries no `ReadWritePaths=`. The
 	 * re-render is owed whatever the templates say: a template already upgraded by
 	 * another instance's install would run THIS instance read-only at its next
-	 * restart. `refresh` is derived from the running tree (the instance is the
-	 * directory the tree lives in); `templates` are the ones not this release's.
+	 * restart. `refresh` names the instance of the running `dedalo-ts@<i>` unit
+	 * (`<i>` when the unit cannot be read); `templates` are the ones not this release's.
 	 */
 	| { kind: 'legacy'; refresh: string; templates: string[] }
+	/**
+	 * No manifest, templates on the host, but this process runs under a unit the
+	 * installer never makes (not `dedalo-ts@<i>` with `<i>` of INSTANCE_PATTERN —
+	 * e.g. a hand-deployed `dedalo-ts@master7.dedalo.dev.service`): its units are
+	 * hand-managed, no re-render command can serve it, so none is offered.
+	 * `templates` are the ones not this release's.
+	 */
+	| { kind: 'hand_managed'; unit: string; templates: string[] }
 	/** The manifest is named but unreadable or malformed: the engine would not even boot (C32) — said, not hidden. */
 	| { kind: 'manifest_unreadable'; path: string; reason: string }
 	/** Every template is this release's. */
@@ -152,13 +164,24 @@ async function presentTemplates(
 	return present;
 }
 
+/** Where the running process's systemd unit is read (the last `.service` segment of its cgroup). */
+const SELF_CGROUP = '/proc/self/cgroup';
+
 /**
- * The re-render command of an instance whose drop-in names no manifest: the
- * instance is the directory the tree lives in (layout `<instance dir>/<tree>`,
- * writable_roots.ts reads the same), the runtime the one running this engine.
+ * The unit this process runs as, or null when it cannot be told (no /proc, or
+ * not under a service unit). The instance name must come from here, never from
+ * the tree's directory: install_dir is an operator answer (default /home/ded_<i>).
  */
-function legacyRefreshCommand(source: string): string {
-	return `sudo ${process.execPath} run ${join(source, 'scripts/ops/host_units_refresh.ts')} --instance ${basename(dirname(source))}`;
+async function runningUnit(
+	readText: (path: string) => Promise<string | null>,
+): Promise<string | null> {
+	const cgroup = await readText(SELF_CGROUP);
+	return cgroup?.match(/\/([^/\n]+\.service)$/m)?.[1] ?? null;
+}
+
+/** The re-render command of an instance whose drop-in names no manifest, the runtime the one running this engine. */
+function legacyRefreshCommand(source: string, instance: string): string {
+	return `sudo ${process.execPath} run ${join(source, 'scripts/ops/host_units_refresh.ts')} --instance ${instance}`;
 }
 
 /** Judge the host's templates (see the header). Never throws on a host fact: every outcome is a state. */
@@ -168,11 +191,16 @@ export async function readHostUnitsState(reads: HostUnitsReads = {}): Promise<Ho
 		// No manifest: a pre-C32 production instance (templates on the host) or not
 		// a systemd instance at all (none) — told apart by the host, not assumed.
 		if ((await presentTemplates(source, readText)).length === 0) return { kind: 'not_systemd' };
-		return {
-			kind: 'legacy',
-			refresh: legacyRefreshCommand(source),
-			templates: await differingTemplates(source, readText),
-		};
+		const templates = await differingTemplates(source, readText);
+		// the unit, not the install record: /var/lib/dedalo-install/<i>/ is root's 0700, unreadable here
+		const unit = await runningUnit(readText);
+		if (unit === null)
+			return { kind: 'legacy', refresh: legacyRefreshCommand(source, '<i>'), templates };
+		const instance = /^dedalo-ts@(.+)\.service$/.exec(unit)?.[1];
+		if (instance === undefined || !INSTANCE_PATTERN.test(instance)) {
+			return { kind: 'hand_managed', unit, templates };
+		}
+		return { kind: 'legacy', refresh: legacyRefreshCommand(source, instance), templates };
 	}
 	const refresh = await readRefreshCommand(manifestPath, readText);
 	if (typeof refresh !== 'string') return refresh;

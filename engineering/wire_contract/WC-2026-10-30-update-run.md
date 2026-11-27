@@ -216,3 +216,14 @@ C11 (measured against `install/db/migrations.lock.json` and the catalog).
   SIBLING LAW" (remedy per verdict, through the refresh and `siblingTreeVerdict`; corrupt JSON and
   other-schema plan → blocker, own files rendered); `update_run_state_machine_native` host_units
   (the clause).
+- **2026-11-27 — `host_units` on a hand-deployed instance: `hand_managed`, no offer.** A
+  no-manifest instance was `legacy` with `--instance <basename(dirname(tree))>` — but install_dir is
+  an operator answer (default `/home/ded_<i>`), and a hand-deployed `dedalo-ts@master7.dedalo.dev`
+  got a command `units_refresh.ts` always refuses. The instance is now read from the RUNNING UNIT
+  (`/proc/self/cgroup`, `host_units.ts runningUnit`): `dedalo-ts@<i>` with `<i>` of
+  `INSTANCE_PATTERN` (now the leaf `src/core/install/instance_name.ts`, shared with
+  `units_refresh.ts`, whose drifted private regex is gone) → `legacy`, offer `--instance <i>`; any
+  other service unit → `hand_managed` (`unit`, `templates`): `ok`, NO `offer`, guidance to open
+  `ReadWritePaths=` in the instance's own drop-in; unit unreadable → `legacy` with the literal
+  `--instance <i>` placeholder (cannot tell). Gates: `update_run_state_machine_native` host_units +
+  readHostUnitsState; `install_host_steps_native` (refresh refuses `master7.dedalo.dev`, `a-b`, `7abc`).

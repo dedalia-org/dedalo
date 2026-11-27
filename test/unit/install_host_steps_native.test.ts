@@ -1911,6 +1911,14 @@ describe('an abort undoes only what it measured as created (review)', () => {
 		// an unknown instance / a name that is not one: refused before any read
 		expect(() => refreshInstanceUnits('no_such', deps)).toThrow(/no production install record/);
 		expect(() => refreshInstanceUnits('Bad Name', deps)).toThrow(/is not an instance name/);
+		// the installer's own grammar (INSTANCE_PATTERN): a hand-deployed dotted name never had a record
+		expect(() => refreshInstanceUnits('master7.dedalo.dev', deps)).toThrow(
+			/must start with a lowercase letter and contain only a-z, 0-9 and _/,
+		);
+		// names the old private regex took and the shared grammar refuses (pins WHICH grammar)
+		for (const name of ['a-b', '7abc']) {
+			expect(() => refreshInstanceUnits(name, deps)).toThrow(/must start with a lowercase letter/);
+		}
 	});
 
 	/** A record reader over the scratch root for ANY instance (the refresh's seam, the sibling check's too). */

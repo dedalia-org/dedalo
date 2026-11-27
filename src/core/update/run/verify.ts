@@ -150,6 +150,10 @@ function hostUnitsDetail(state: HostUnitsState): string {
 			return `the writable-roots manifest ${state.path} ${state.reason}: the templates could not be judged (the next boot refuses on it — re-render the units as root: scripts/ops/host_units_refresh.ts --instance <i>)`;
 		case 'legacy':
 			return legacyHostUnitsDetail(state);
+		case 'hand_managed':
+			return state.templates.length === 0
+				? `this instance runs as ${state.unit}, no unit this installer makes: its systemd units are hand-managed, already on this release's templates (ProtectSystem=strict) — the update ran as the service user and never writes /etc/systemd; its own drop-in must open ReadWritePaths= for the instance's writable roots, or it runs read-only`
+				: `this instance runs as ${state.unit}, no unit this installer makes: its systemd units are hand-managed (templates not this release's render: ${state.templates.join(', ')}) — the update ran as the service user and never writes /etc/systemd; before adopting this release's dedalo-ts@.service (ProtectSystem=strict), open ReadWritePaths= for the instance's writable roots in its own drop-in, or it runs read-only`;
 		case 'current':
 			return "the host's systemd unit templates are this release's render";
 		case 'differs':
@@ -161,8 +165,10 @@ function hostUnitsDetail(state: HostUnitsState): string {
  * The host's systemd templates vs this release's render (C33). ALWAYS ok: the
  * run has no privilege to rewrite /etc/systemd and gains none; a difference is
  * an OFFER — the instance's own root re-render command, read from the writable-
- * roots manifest the drop-in names (host_units.ts), or derived from the tree on
- * a pre-C32 instance (`legacy`). Not a systemd instance: nothing to judge, said so.
+ * roots manifest the drop-in names (host_units.ts), or named from the running
+ * unit on a pre-C32 instance (`legacy`). Hand-managed units (`hand_managed`): guidance,
+ * no command — ok like `legacy`, since the run cannot and does not touch them.
+ * Not a systemd instance: nothing to judge, said so.
  */
 const hostUnits: Predicate['check'] = async (_journal, reads) => {
 	const state = await reads.hostUnits();
