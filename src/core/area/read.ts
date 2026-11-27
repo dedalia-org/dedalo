@@ -752,7 +752,33 @@ async function confineTreeSearch(
 		}
 		confined.section_tipo = kept;
 	}
-	return { sqo: confined, readFloor: treeSearchFloor(treeScope, scoped), treeScope, scoped };
+	const granted = kept.filter((sectionTipo) => !scoped.has(sectionTipo));
+	const termFloor = await treeTermFloor(granted);
+	return {
+		sqo: confined,
+		readFloor: treeSearchFloor(termFloor, treeScope, scoped),
+		treeScope,
+		scoped,
+	};
+}
+
+/**
+ * THE TREE'S OWN READ FLOOR (SEARCH-ACL, owner rulings sheet 2026-11-27: the
+ * search asks what the read path asks; U07 review): on a section the principal
+ * reads by its SECTION grant, the tree shows each node's term with no
+ * per-component grant (ts_api treeAdmission → buildNodeData), so the search
+ * over that tree may filter on the same term tipos (ts_object.ts
+ * treeTermTipos) — else a user who sees every term finds none of them. Only
+ * the term: an icon / img element shows presence, never the text, and stays
+ * keyed by its own grant. Undefined when no granted section names a term.
+ */
+async function treeTermFloor(granted: readonly string[]): Promise<ReadonlySet<string> | undefined> {
+	const { treeTermTipos } = await import('../ts_object/ts_object.ts');
+	const pairs = new Set<string>();
+	for (const sectionTipo of granted) {
+		for (const tipo of await treeTermTipos(sectionTipo)) pairs.add(`${sectionTipo}_${tipo}`);
+	}
+	return pairs.size === 0 ? undefined : pairs;
 }
 
 /** The named sections a tree search keeps (treeSearchAdmission), and those only the scope opened. */
@@ -839,13 +865,17 @@ function memoizedTreeAdmission(
 	};
 }
 
-/** The read floor of a tree search: none without a scope; the scope's pairs, EXCLUSIVE on `scoped`, with one. */
+/**
+ * The read floor of a tree search: the term floor of the granted sections;
+ * with a scope, plus the scope's pairs, EXCLUSIVE on `scoped`.
+ */
 function treeSearchFloor(
+	termFloor: ReadonlySet<string> | undefined,
 	treeScope: WriterChainScope | null,
 	scoped: ReadonlySet<string>,
 ): ReadonlySet<string> | undefined {
-	if (treeScope === null) return undefined;
-	return withScopedPairs(undefined, { sections: scoped, filterPairs: treeScope.filterPairs });
+	if (treeScope === null) return termFloor;
+	return withScopedPairs(termFloor, { sections: scoped, filterPairs: treeScope.filterPairs });
 }
 
 /**

@@ -203,6 +203,33 @@ async function readDdoMap(sectionTipo: string): Promise<DdoMapEntry[] | null> {
 }
 
 /**
+ * The component tipos whose VALUE a tree node of `sectionTipo` shows on the
+ * SECTION grant alone (buildNodeData asks no per-component grant): every
+ * `term` element's tipos, plus the section_map `machine_name` role when the
+ * map also names `use_machine_name` (termTiposShown may show it instead of the
+ * label). A tree SEARCH floors exactly these (area/read.ts confineTreeSearch —
+ * SEARCH-ACL: the search asks what the read path asks). Never the icon /
+ * img / link elements: they show presence, a count or media, never the text,
+ * so a content search on them would be the oracle the read path refuses.
+ */
+export async function treeTermTipos(sectionTipo: string): Promise<string[]> {
+	const tipos = new Set<string>();
+	for (const entry of (await readDdoMap(sectionTipo)) ?? []) {
+		if (entry.type !== 'term') continue;
+		const declared = Array.isArray(entry.tipo) ? entry.tipo : [entry.tipo];
+		for (const tipo of declared) if (typeof tipo === 'string' && tipo !== '') tipos.add(tipo);
+	}
+	const machineName = await sectionMapRoleTipo(sectionTipo, 'machine_name');
+	if (
+		machineName !== null &&
+		(await sectionMapRoleTipo(sectionTipo, 'use_machine_name')) !== null
+	) {
+		tipos.add(machineName);
+	}
+	return [...tipos];
+}
+
+/**
  * The ddo_map elements to render (PHP get_ar_elements :212). model transform:
  * model===false drops 'link_children_model'; model===true drops 'link_children'
  * for the hierarchy/ontology roots and promotes 'link_children_model'→'link_children'.

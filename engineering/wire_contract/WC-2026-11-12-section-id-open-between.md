@@ -70,3 +70,9 @@
   `number|null|1...9`). No fixture edit (the snapshot has no open-range
   number key), no re-harvest. A v6-era preset `5...` on a number now returns
   rows where v6 returned none — stated in the changelog.
+- U07 review (2026-11-27): `!=...` (and `...` with q_operator `!=`, `!=abc...`)
+  — a neq over the EMPTY range — classifies `none` (no clause) on BOTH paths,
+  like section_id. Before, `classifyNumber` answered `neq`: the shallow path
+  dropped the leaf (twin false) but the deep path kept its has-half alone
+  ("has a value"). `!=...5` / `!=5` keep the neq. Gate: same file,
+  "'!=...' CLASSIFIES 'none'".

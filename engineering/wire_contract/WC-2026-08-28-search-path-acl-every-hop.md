@@ -277,3 +277,16 @@ the OPEN section-level question above.
   arm restored → Cases 1/4/5/6 red; floor dropped → 2/5/6 + select_lang red;
   section grant per hop → 3 red; rule basis accepted → 5 red; cross-principal
   floor cache → module_state_tripwire red.
+- **U07 review (2026-11-27) — the TREE surface keeps its terms.** Dropping the
+  table arm left the thesaurus-area search (area/read.ts → ts_object/search.ts)
+  stricter than the tree it searches: the tree shows a node's term on the
+  SECTION grant alone (ts_api treeAdmission → buildNodeData, no per-component
+  check), but the search needed `<instance>_hierarchy25`. A tree search now
+  floors, on each section it admits by the section grant, the `term` tipos the
+  tree shows (`ts_object.ts treeTermTipos`, section_map machine name included;
+  `area/read.ts treeTermFloor`). Icon / img elements show presence or a count,
+  never text — they stay keyed by their own grant. A scoped (picker) section
+  is still floored exclusively by its scope. Gate:
+  `test/unit/tree_search_term_read_path_native.test.ts` (term HIT != MISS on a
+  section grant — red before; notes HIT == MISS without their grant — red under
+  the all-elements mutation). The general section search (Case 4) is unchanged.

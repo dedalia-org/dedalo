@@ -450,7 +450,7 @@
 		"src/core/search/builders/builder_date.ts": 18,
 		"src/core/search/builders/builder_iri.ts": 20,
 		"src/core/search/builders/builder_json.ts": 20,
-		"src/core/search/builders/builder_number.ts": 9,
+		"src/core/search/builders/builder_number.ts": 8,
 		"src/core/search/builders/builder_relation.ts": 13,
 		"src/core/search/builders/builder_relation_children.ts": 9,
 		"src/core/search/builders/builder_section_id.ts": 13,

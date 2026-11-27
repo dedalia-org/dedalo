@@ -136,3 +136,7 @@ FRONTIER_VISIBLE_TABLES no longer exempts it; the subdatum read floor, the
 standing search-surface grants and dd153 still admit. `rootOrderStepAllowed` no
 longer takes the table. Ledger + gate: WC-2026-08-28-search-path-acl-every-hop
 addendum 2026-11-27 (`test/unit/search_hop_read_path_acl_native.test.ts` Case 4).
+
+The thesaurus TREE search is not this root key's twin: it floors the term tipos
+the tree shows on a section grant (U07 review, WC-2026-08-28 addendum 2026-11-27,
+`test/unit/tree_search_term_read_path_native.test.ts`).

@@ -13,3 +13,4 @@ filter on any field of those sections, even fields Dédalo never showed them, an
 from which records the search returned. A search on a field you cannot see now finds nothing, and
 the answer says that it was narrowed. In the other direction, you can now search by any field a
 portal shows you, even in a related section you have no permission on.
+In the thesaurus, a search by term keeps working for anyone who can see the terms in the tree.

@@ -129,4 +129,22 @@ describe('an open-ended number between keeps the bound that was typed (T1-35 nbr
 	test("'!=...' (neq over an empty range) drops the clause", () => {
 		expect(buildNumberFragment('!=...', null, ctx)).toBe(false);
 	});
+
+	test("'!=...' CLASSIFIES 'none' — the deep path drops it too, never keeps the has-half (U07 review)", () => {
+		// The classifier is the ONE polarity source of both paths (conform.ts
+		// CLASSIFIERS). A 'neq' here made the deep path push its has-half '*'
+		// alone (twin false filtered): '!=...' became "has a value" there while
+		// the shallow path dropped the leaf. section_id answers 'none' already.
+		for (const [q, op] of [
+			['!=...', null],
+			['...', '!='],
+			['!=abc...', null],
+		] as const) {
+			expect(classifyNumber(q, op)).toEqual({ kind: 'pos', op: 'none' });
+			expect(buildNumberFragment(q, op, ctx)).toBe(false);
+		}
+		// control: a bound on either side keeps the neq
+		expect(classifyNumber('!=...5', null).kind).toBe('neq');
+		expect(classifyNumber('!=5', null).kind).toBe('neq');
+	});
 });

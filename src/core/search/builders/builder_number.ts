@@ -62,16 +62,7 @@ export function classifyNumber(rawQ: unknown, qOperator: string | null): Classif
 		return { kind: 'neg', op: 'empty', twin: { q: '*', qOperator: null } };
 	}
 	if (effective === '*') return { kind: 'pos', op: 'notEmpty' };
-	if (effective.startsWith('!=')) {
-		const rest = effective.slice(2);
-		if (rest === '') return { kind: 'pos', op: 'none' };
-		return {
-			kind: 'neq',
-			op: 'different',
-			has: { q: '*', qOperator: null },
-			twin: { q: rest, qOperator: null },
-		};
-	}
+	if (effective.startsWith('!=')) return classifyDifferent(effective.slice(2));
 	if (effective.includes('...')) {
 		// C41 open-range rule (open_range.ts): no digit on either side = empty input.
 		const empty = isEmptyOpenRange(splitOpenRange(effective, coerceNumeric));
@@ -81,6 +72,22 @@ export function classifyNumber(rawQ: unknown, qOperator: string | null): Classif
 		return { kind: 'pos', op: 'compare' };
 	}
 	return { kind: 'pos', op: 'equal' };
+}
+
+/**
+ * '!=' + `rest`: neq(has '*', twin rest). An EMPTY twin ('!=' alone, '!=...' —
+ * the C41 empty range) is an empty input, never a neq: else the shallow path
+ * drops the leaf (twin false) while the deep path keeps only its has-half
+ * (U07 review). section_id answers 'none' for the same input.
+ */
+function classifyDifferent(rest: string): Classified<NumberOp> {
+	if (rest === '' || classifyNumber(rest, null).op === 'none') return { kind: 'pos', op: 'none' };
+	return {
+		kind: 'neq',
+		op: 'different',
+		has: { q: '*', qOperator: null },
+		twin: { q: rest, qOperator: null },
+	};
 }
 
 /** '!=' — has a value AND no value matches the twin (the neq lift, shallow). */
