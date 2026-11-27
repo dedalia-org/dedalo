@@ -148,3 +148,28 @@ publishes the `change_lang` event (sections drop their caches on it) ONLY when t
 the change; on a refusal the selector is reset to the session value (`page_globals[lang_type]`).
 No wire shape change. Gates: `test/unit/menu_data_lang_working.test.ts` (boot legs),
 `test/unit/write_lang_provenance_native.test.ts` (pure leg), client suite `test_menu_change_lang`.
+
+## Addendum 2026-11-27 — CHAIN-c: a stored interface language is clamped on read (owner ruling)
+
+Before: `seedRequestLangs` served a session's stored `application_lang` raw. `change_lang`, the
+sync copy and the cookie door already refused an interface language outside
+`DEDALO_APPLICATION_LANGS` (LOW-5), but a row stored before that rule (or by a door that drifts)
+still labelled every page, `page_globals.dedalo_application_lang` included, and pinned every job
+submitted from it, in an undeclared language.
+
+After: the seed serves the stored value only when `isApplicationLang` holds
+(`request_lang.ts` `declaredSessionApplicationLang`, the twin of the MED-1 data-lang clamp — ONE
+membership rule). Otherwise the session counts as having made NO choice: the pre-auth cookie rung
+(`allowlistedPreauthLang`), then `DEDALO_APPLICATION_LANG`. The stored column is not rewritten
+(as MED-1; login does not repair it — no login twin of `repairSessionDataLang` for the interface
+lang). Every door that seeds a scope (dispatch per RQO, job pinning at submit; the stdio MCP
+server has no session) inherits it, since the seed is the only reader of the column.
+
+Residual, out of this ruling: `DEDALO_APPLICATION_LANG` itself is not checked against
+`DEDALO_APPLICATION_LANGS` at boot; the fallback is assumed declared (the gate floors it on the
+suite install).
+
+Gate: `test/unit/change_lang.test.ts` "CHAIN-c" (stored `lg-zzzq` → menu lang; declared stored
+lang served; clamp + cookie → cookie lang; pure seed leg; column unchanged). Mutation-proved: raw
+column, `isApplicationLang` always true, clamp always null, cookie rung skipped → red. No parity
+fixture covers it; no fixture change.

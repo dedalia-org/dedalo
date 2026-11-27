@@ -222,6 +222,49 @@ describe('change_lang action', () => {
 		).toBe('lg-eng');
 	});
 
+	test('CHAIN-c: a STORED undeclared session application lang is served as the menu application lang', async () => {
+		const { setSessionLangs } = await import('../../src/core/security/session_store.ts');
+		const { config } = await import('../../src/config/config.ts');
+		const { isValidLang } = await import('../../src/core/concepts/ontology.ts');
+		const { isApplicationLang, seedRequestLangs } = await import(
+			'../../src/core/resolve/request_lang.ts'
+		);
+		// FLOOR: grammar-valid (only MEMBERSHIP can clamp it), undeclared as an
+		// interface lang; the fallbacks are declared and distinct from it.
+		expect(isValidLang(UNDECLARED_DATA_LANG)).toBe(true);
+		expect(isApplicationLang(UNDECLARED_DATA_LANG)).toBe(false);
+		expect(isApplicationLang(config.menu.applicationLang)).toBe(true);
+		expect(isApplicationLang('lg-cat')).toBe(true);
+		expect(config.menu.applicationLang).not.toBe(UNDECLARED_DATA_LANG);
+		expect(config.menu.applicationLang).not.toBe('lg-cat');
+		const appLangOf = async (ctx: ApiRequestContext): Promise<unknown> => {
+			const env = await dispatchRqo(
+				{ dd_api: 'dd_core_api', action: 'get_environment' } as Rqo,
+				ctx,
+			);
+			return (env.body.data as { page_globals?: Record<string, unknown> })?.page_globals
+				?.dedalo_application_lang;
+		};
+		// BUILD the legacy situation: the session row ALREADY holds it.
+		setSessionLangs(token, { applicationLang: UNDECLARED_DATA_LANG });
+		expect(getSession(token)?.applicationLang).toBe(UNDECLARED_DATA_LANG);
+		expect(await appLangOf(contextFor(token))).toBe(config.menu.applicationLang);
+		// (d) the read clamp does not rewrite the stored column.
+		expect(getSession(token)?.applicationLang).toBe(UNDECLARED_DATA_LANG);
+		// (b) a clamped choice behaves like NO choice: the pre-auth cookie rung still serves.
+		const withCookie = contextFor(token);
+		withCookie.preauthLang = 'lg-cat';
+		expect(await appLangOf(withCookie)).toBe('lg-cat');
+		// (c) the pure seed.
+		expect(
+			seedRequestLangs({ session: { applicationLang: UNDECLARED_DATA_LANG, dataLang: null } })
+				.applicationLang,
+		).toBe(config.menu.applicationLang);
+		// (a) CONTROL: a declared stored interface lang is served as stored.
+		setSessionLangs(token, { applicationLang: 'lg-cat' });
+		expect(await appLangOf(contextFor(token))).toBe('lg-cat');
+	});
+
 	test('re-review item 2: page_globals.dedalo_data_langs IS the choosable set — every entry change_lang accepts, nothing else', async () => {
 		const { installedDataLangs } = await import('../../src/core/section/record/save_component.ts');
 		const { isChoosableDataLang } = await import('../../src/core/resolve/request_lang.ts');

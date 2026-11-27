@@ -59,7 +59,9 @@ export function allowlistedPreauthLang(raw: string | null | undefined): string |
  * THE membership rule for an interface language — the cookie door above,
  * `change_lang`'s `dedalo_application_lang` and the DEDALO_DATA_LANG_SYNC copy of a data
  * language into the interface one all ask it (re-review LOW-5), so none can
- * store an interface language the install does not serve.
+ * store an interface language the install does not serve — and the seed clamp
+ * (`declaredSessionApplicationLang`, CHAIN-c) asks it on the READ side, so a
+ * row stored before that rule is never served either.
  */
 export function isApplicationLang(lang: string): boolean {
 	return Object.hasOwn(config.lang.applicationLangs, lang);
@@ -79,7 +81,9 @@ export interface StoredSessionLangs {
  * language does this user get".
  *
  * Rungs: the session's stored choice (change_lang, or the pre-auth cookie a
- * login adopted), then the ANONYMOUS pre-auth cookie (login panel; through
+ * login adopted) — each CLAMPED on read (an interface lang outside
+ * DEDALO_APPLICATION_LANGS, a data lang that is not choosable, counts as NO
+ * choice; the stored column is not rewritten) — then the ANONYMOUS pre-auth cookie (login panel; through
  * `allowlistedPreauthLang`, its one door), then the install's MENU langs
  * (`DEDALO_APPLICATION_LANG` / `DEDALO_DATA_LANG` — a session's starting point, resolved
  * against the declared data langs in src/config/). A fresh web login carries
@@ -93,7 +97,7 @@ export function seedRequestLangs(input: {
 }): RequestLangs {
 	return {
 		applicationLang:
-			input.session?.applicationLang ??
+			declaredSessionApplicationLang(input.session?.applicationLang) ??
 			allowlistedPreauthLang(input.preauthLang) ??
 			config.menu.applicationLang,
 		dataLang: declaredSessionDataLang(input.session?.dataLang) ?? config.menu.dataLang,
@@ -127,6 +131,34 @@ export function isChoosableDataLang(lang: string): boolean {
  */
 function declaredSessionDataLang(stored: string | null | undefined): string | null {
 	return typeof stored === 'string' && isChoosableDataLang(stored) ? stored : null;
+}
+
+/**
+ * A session's stored INTERFACE language, or null unless this install serves it
+ * (`isApplicationLang`) — the twin of `declaredSessionDataLang` (owner ruling
+ * 2026-11-27, CHAIN-c). `change_lang` and login adoption refuse/skip such a
+ * code, but a row stored before LOW-5 (or by a door that drifts) would
+ * otherwise label every page, and pin every job, in a language the install
+ * does not declare. A clamped choice behaves exactly like no choice: the
+ * pre-auth cookie rung, then the menu application lang.
+ */
+function declaredSessionApplicationLang(stored: string | null | undefined): string | null {
+	return typeof stored === 'string' && isApplicationLang(stored) ? stored : null;
+}
+
+/**
+ * THE LANG A SAVE REQUEST SPEAKS (owner ruling 2026-11-27, B10 request-lang
+ * law; WC-2026-09-27-bulk-revert-undo-log addendum 2026-11-27): the request's
+ * explicit `source.lang`, or — when it names none — the request's DATA lang
+ * (PHP dd_core_api::save `$source->lang ?? DEDALO_DATA_LANG`). Never
+ * `lg-nolan` by default: a lang-less translatable save would then write the
+ * no-language slice while history files the same request in currentDataLang.
+ * Which slice the component actually stores is still effectiveSaveLang's
+ * call (a plain non-translatable stays lg-nolan). Asked by both save doors
+ * (dd_core_api save and its temporal branch).
+ */
+export function saveRequestLang(explicit: unknown): string {
+	return typeof explicit === 'string' && explicit !== '' ? explicit : currentDataLang();
 }
 
 /**
