@@ -88,7 +88,7 @@
 		},
 		{
 			"file": "test/unit/get_widget_data_native.test.ts",
-			"target": "when",
+			"target": "test/parity/get_widget_data_differential.test.ts",
 			"status": "retired"
 		},
 		{

@@ -79,20 +79,32 @@ export function filesNamingAParityGate(): string[] {
 		.sort();
 }
 
+/**
+ * A directive is a LINE of its own — ` * @twin-of <path>` — never the token
+ * wherever it appears. Prose that MENTIONS a directive ("a native may declare
+ * @twin-of when…") must not be read as one: an unanchored first-match took the
+ * word "when" as get_widget_data_native's target (U13 review), and the map
+ * carried a bogus row the drift check passed as `retired`.
+ */
+function directive(head: string, name: string): string | undefined {
+	return head.match(new RegExp(`^\\s*\\*\\s*@${name}\\s+(.+?)\\s*$`, 'm'))?.[1];
+}
+
+/** Parse ONE header's twin directives (null = not a twin). Exported for the tripwire's synthetic cases. */
+export function parseTwinHeader(file: string, head: string): Twin | null {
+	const of = directive(head, 'twin-of')?.split(/\s+/)[0];
+	if (of === undefined) return null;
+	const status = directive(head, 'twin-status')?.split(/\s+/)[0] as TwinStatus | undefined;
+	const blocked = directive(head, 'twin-blocked-on') ?? null;
+	return { file, target: of, status: status ?? ('retired' as TwinStatus), blockedOn: blocked };
+}
+
 export function parseTwins(): Twin[] {
 	const twins: Twin[] = [];
 	for (const name of unitFiles()) {
 		const head = header(readFileSync(join(UNIT_DIR, name), 'utf8'));
-		const of = head.match(/@twin-of\s+(\S+)/)?.[1];
-		if (of === undefined) continue;
-		const status = head.match(/@twin-status\s+(\S+)/)?.[1] as TwinStatus | undefined;
-		const blocked = head.match(/@twin-blocked-on\s+(.+)/)?.[1]?.trim() ?? null;
-		twins.push({
-			file: `test/unit/${name}`,
-			target: of,
-			status: status ?? ('retired' as TwinStatus),
-			blockedOn: blocked,
-		});
+		const twin = parseTwinHeader(`test/unit/${name}`, head);
+		if (twin !== null) twins.push(twin);
 	}
 	return twins.sort((a, b) => a.file.localeCompare(b.file));
 }
@@ -102,7 +114,7 @@ export function parseBackLinks(): Map<string, string[]> {
 	const links = new Map<string, string[]>();
 	for (const name of readdirSync(PARITY_DIR).filter((n) => n.endsWith('.test.ts'))) {
 		const head = header(readFileSync(join(PARITY_DIR, name), 'utf8'));
-		const named = [...head.matchAll(/@twinned-by\s+(\S+)/g)].map((m) => m[1] as string);
+		const named = [...head.matchAll(/^\s*\*\s*@twinned-by\s+(\S+)/gm)].map((m) => m[1] as string);
 		if (named.length > 0) links.set(`test/parity/${name}`, named.sort());
 	}
 	return links;

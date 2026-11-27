@@ -55,3 +55,40 @@ export async function sweepActivityRows(
 	const { where, params } = filterOf(sectionTipo, ids);
 	await sql.unsafe(`DELETE FROM matrix_activity WHERE ${where}`, params);
 }
+
+/**
+ * BY RECORD ADDRESS, whatever the action: every activity row whose dd551
+ * payload names `sectionTipo`/one of `ids` — the NEW row create_record writes,
+ * a SAVE's row (its WHERE is the COMPONENT tipo, so the dd546 filter above
+ * misses it; its section rides in the payload) and a DELETE's. For a gate that
+ * mints records in a SHARED section and must leave no trace of THEM.
+ */
+const OF_RECORD = `section_tipo = 'dd542'
+	AND misc->'dd551'->0->'value'->>'section_tipo' = $1
+	AND (misc->'dd551'->0->'value'->>'section_id') = ANY(string_to_array($2, ','))`;
+
+/** How many activity rows name one of these records (by payload address). */
+export async function countRecordActivityRows(
+	sectionTipo: string,
+	ids: readonly number[],
+): Promise<number> {
+	if (ids.length === 0) return 0;
+	const rows = (await sql.unsafe(
+		`SELECT count(*)::int AS n FROM matrix_activity WHERE ${OF_RECORD}`,
+		[sectionTipo, ids.map(String).join(',')],
+	)) as { n: number }[];
+	return rows[0]?.n ?? 0;
+}
+
+/** Delete the activity rows naming one of these records (by payload address) on the SUITE database. */
+export async function sweepRecordActivityRows(
+	sectionTipo: string,
+	ids: readonly number[],
+): Promise<void> {
+	if (ids.length === 0) return;
+	await assertTestDatabase('sweepRecordActivityRows');
+	await sql.unsafe(`DELETE FROM matrix_activity WHERE ${OF_RECORD}`, [
+		sectionTipo,
+		ids.map(String).join(','),
+	]);
+}

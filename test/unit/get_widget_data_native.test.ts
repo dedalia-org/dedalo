@@ -24,8 +24,10 @@
  *     today matrix_activity row (WC-2026-08-12-user-activity-full-history).
  *
  * Scratch hygiene: every row is tracked with its RESOLVED table and swept in
- * afterAll with its matrix_time_machine tail; a sweep that deletes nothing is
- * red (a wrong-table delete leaks).
+ * afterAll with its matrix_time_machine tail AND the matrix_activity rows that
+ * name it (create_record's NEW); a sweep that deletes nothing, or leaves an
+ * activity row naming a minted record, is red. The hand-written activity row's
+ * id comes from the table's sequence — no reserved id band.
  *
  * @twin-of      test/parity/get_widget_data_differential.test.ts
  * @twin-status  retired
@@ -44,6 +46,7 @@ import { createSectionRecord } from '../../src/core/section/record/create_record
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { createSession, getSession } from '../../src/core/security/session_store.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
+import { countRecordActivityRows, sweepRecordActivityRows } from '../helpers/activity_rows.ts';
 import { registerSessionCleanup } from '../helpers/session_cleanup.ts';
 
 registerSessionCleanup();
@@ -266,12 +269,14 @@ beforeAll(async () => {
 	// today's live activity row — TODAY computed at run time and the timestamp
 	// in DEDALO_TIMEZONE wall-clock (dbTimestamp, never now(): the S1-03 lesson).
 	const today = new Date();
-	const activityId = 999999901;
-	await sql.unsafe(
-		`INSERT INTO matrix_activity (section_id, section_tipo, timestamp, relation, string, date)
-		 VALUES ($1, 'dd542', $5, $2::text::jsonb, $3::text::jsonb, $4::text::jsonb)`,
+	// The id comes from the table's own sequence (RETURNING), never a picked
+	// constant: there is NO reserved section_id band (AGENTS.md) — a literal id
+	// could collide with, and its sweep delete, a genuine row.
+	const inserted = (await sql.unsafe(
+		`INSERT INTO matrix_activity (section_tipo, timestamp, relation, string, date)
+		 VALUES ('dd542', $4, $1::text::jsonb, $2::text::jsonb, $3::text::jsonb)
+		 RETURNING section_id`,
 		[
-			activityId,
 			JSON.stringify({
 				dd543: userLocator('dd543'),
 				dd545: [
@@ -293,7 +298,9 @@ beforeAll(async () => {
 			}),
 			dbTimestamp(),
 		],
-	);
+	)) as { section_id: number }[];
+	const activityId = Number(inserted[0]?.section_id);
+	expect(activityId).toBeGreaterThan(0);
 	created.push({ table: 'matrix_activity', sectionTipo: 'dd542', sectionId: activityId });
 }, 60_000);
 
@@ -312,6 +319,16 @@ afterAll(async () => {
 		);
 	}
 	if (leaked.length > 0) throw new Error(`Scratch sweep deleted nothing for: ${leaked.join(', ')}`);
+	// Activity residue is residue too: sweep the rows naming each minted record
+	// (create_record's NEW, every save's row), then prove none survives.
+	const minted = created.filter((row) => row.table !== 'matrix_activity');
+	for (const row of minted) await sweepRecordActivityRows(row.sectionTipo, [row.sectionId]);
+	const residue: string[] = [];
+	for (const row of minted) {
+		const n = await countRecordActivityRows(row.sectionTipo, [row.sectionId]);
+		if (n > 0) residue.push(`${row.sectionTipo}/${row.sectionId} ×${n}`);
+	}
+	if (residue.length > 0) throw new Error(`Activity rows survive the sweep: ${residue.join(', ')}`);
 });
 
 interface StateItem {

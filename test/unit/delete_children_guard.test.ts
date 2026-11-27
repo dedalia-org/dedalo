@@ -30,6 +30,7 @@ import { sql } from '../../src/core/db/postgres.ts';
 import { getChildrenTipo } from '../../src/core/relations/children.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { createSession, getSession } from '../../src/core/security/session_store.ts';
+import { countRecordActivityRows, sweepRecordActivityRows } from '../helpers/activity_rows.ts';
 import { registerSessionCleanup } from '../helpers/session_cleanup.ts';
 import { cleanScratchRecord } from '../helpers/test_data.ts';
 
@@ -151,6 +152,10 @@ afterAll(async () => {
 			await cleanScratchRecord(SECTION, id);
 		}
 	}
+	await sweepRecordActivityRows(
+		SECTION,
+		[childId, parentId].filter((id) => id > 0),
+	);
 });
 
 describe.if(DB_READY)('children-exist delete refusal (PHP sections::delete :535-593)', () => {
@@ -211,9 +216,19 @@ describe.if(DB_READY)('tree-door subtree (twin of delete_children_guard_differen
 		for (const id of [tree.child, tree.parent, tree.root]) {
 			if (id > 0) await cleanScratchRecord(SECTION, id);
 		}
+		// …and the activity rows the creates, add_child saves and deletes wrote.
+		await sweepRecordActivityRows(
+			SECTION,
+			[tree.child, tree.parent, tree.root].filter((id) => id > 0),
+		);
 		for (const id of [tree.child, tree.parent, tree.root]) {
 			if (id > 0) expect(await rowExists(id)).toBe(false);
 		}
+		const ids = [tree.child, tree.parent, tree.root].filter((id) => id > 0);
+		expect(
+			await countRecordActivityRows(SECTION, ids),
+			'activity rows of the subtree survive',
+		).toBe(0);
 	});
 
 	test('floor: add_child minted both ids and the child names the parent through test71', async () => {

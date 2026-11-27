@@ -41,6 +41,7 @@ import {
 	derivedStatus,
 	filesNamingAParityGate,
 	parseBackLinks,
+	parseTwinHeader,
 	parseTwins,
 	REPO_ROOT,
 	redFilesFromBaseline,
@@ -61,6 +62,45 @@ describe('twin map tripwire', () => {
 				`${t.file} is @twin-status ${t.status} but ${t.target} does not exist — it is retired`,
 			).toBe(true);
 		}
+	});
+
+	test('a directive is a LINE, never a mention in prose (U13 review)', () => {
+		// get_widget_data_native's header said "a native may declare @twin-of when…"
+		// above its real directive; the unanchored first-match took "when" as the
+		// target and the drift check passed it as `retired`.
+		// built by join, so THIS file never names a parity path (totality would count it)
+		const target = ['test', 'parity', 'x_differential.test.ts'].join('/');
+		const head = [
+			'/**',
+			' * prose: a green native may declare @twin-of when it asserts the contract',
+			' * and @twin-status too, mid-sentence.',
+			' *',
+			` * @twin-of      ${target}`,
+			' * @twin-status  retired',
+		].join('\n');
+		expect(parseTwinHeader('test/unit/x.test.ts', head)).toEqual({
+			file: 'test/unit/x.test.ts',
+			target,
+			status: 'retired',
+			blockedOn: null,
+		});
+		expect(
+			parseTwinHeader('test/unit/y.test.ts', '/**\n * mentions @twin-of here only\n'),
+		).toBeNull();
+	});
+
+	test('drift reds a target that is not a parity-gate path, even when `retired`', () => {
+		const fresh = buildMap();
+		const bogus = {
+			...fresh,
+			twins: [
+				...fresh.twins,
+				{ file: fresh.twins[0]?.file ?? 'x', target: 'when', status: 'retired' as const },
+			],
+		};
+		expect(drift(bogus, loadMap()).some((l) => l.includes('which is not a test/parity/'))).toBe(
+			true,
+		);
 	});
 
 	test('@twin-status matches what the tree says, never what the header wishes', () => {

@@ -124,6 +124,9 @@ export function loadMap(): TwinMap {
 
 export { ARTIFACT, NOT_A_TWIN };
 
+/** The only shape a twin target may have — a missing path is `retired`, so the grammar is what catches garbage. */
+const TWIN_TARGET = /^test\/parity\/[a-z0-9_]+\.test\.ts$/;
+
 /** Every way the tree can disagree with the frozen artifact. */
 export function drift(fresh: TwinMap, frozen: TwinMap): string[] {
 	const out: string[] = [];
@@ -134,6 +137,11 @@ export function drift(fresh: TwinMap, frozen: TwinMap): string[] {
 		const want = derivedStatus(t.target, redSet);
 		if (t.status !== want) {
 			out.push(`${t.file}: @twin-status says ${t.status}, the tree says ${want} (${t.target})`);
+		}
+		if (!TWIN_TARGET.test(t.target)) {
+			out.push(
+				`${t.file}: @twin-of names ${t.target}, which is not a test/parity/<gate>.test.ts path`,
+			);
 		}
 		if (t.status !== 'retired' && !existsSync(join(REPO_ROOT, t.target))) {
 			out.push(`${t.file}: @twin-of names ${t.target}, which does not exist`);
