@@ -8,6 +8,7 @@
  * '!=', '>=', '<=', '>', '<', default '='. Values digit-stripped.
  */
 
+import { isEmptyOpenRange, splitOpenRange } from './open_range.ts';
 import type { BuilderContext, BuilderResult, Classified } from './types.ts';
 import { compound, extractNormalizedQ, fragment } from './types.ts';
 
@@ -45,8 +46,10 @@ export function classifySectionId(
 	const effective = `${qOperator ?? ''}${sectionIdQ(rawQ) ?? ''}`;
 	if (effective === '') return { kind: 'pos', op: 'none' };
 	if (effective.includes('...')) {
-		const { low, high } = parseSectionIdBetween(effective);
-		return { kind: 'pos', op: low === null && high === null ? 'none' : 'between' };
+		return {
+			kind: 'pos',
+			op: isEmptyOpenRange(parseSectionIdBetween(effective)) ? 'none' : 'between',
+		};
 	}
 	if (effective.includes(',')) return { kind: 'pos', op: 'sequence' };
 	if (effective.startsWith('!=')) {
@@ -60,15 +63,12 @@ export function classifySectionId(
 	return { kind: 'pos', op: 'equal' };
 }
 
-/** The two bounds of an 'a...b' q, digits-only; null when that side is empty. */
+/** The two bounds of an 'a...b' q, digits-only; null when that side has no digit (C41, open_range.ts). */
 export function parseSectionIdBetween(effective: string): {
 	low: string | null;
 	high: string | null;
 } {
-	const [lowRaw, highRaw] = effective.split('...');
-	const low = digitsOnly(lowRaw ?? '');
-	const high = digitsOnly(highRaw ?? '');
-	return { low: low === '' ? null : low, high: high === '' ? null : high };
+	return splitOpenRange(effective, digitsOnly);
 }
 
 /**

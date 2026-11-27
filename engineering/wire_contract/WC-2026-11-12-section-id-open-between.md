@@ -46,3 +46,27 @@
 - Neighbour NOT ruled here: `builder_number.ts` open between still coerces an
   empty bound to `'0'` (`5...` → `>= 5 AND <= 0`, matches nothing) — the T1-35
   plan §8 asks for one ruling covering both; owner question kept open.
+
+## Addendum 2026-11-27 — neighbour ruled: builder_number open range
+
+- Owner rulings sheet 2026-11-27 (T1-35 nbr, all recommendations accepted):
+  apply the C41 rule to `component_number`. `5...` = value ≥ 5, `...5` =
+  value ≤ 5 (negatives included); `...`, `abc...` and an empty q with the
+  `...` q_operator classify `none` in `classifyNumber` (no clause). A side
+  with digits that is still malformed keeps the SEARCH-02 `'0'` coercion
+  (`>1...9` → low `0`, unchanged).
+- Shape before: both sides went through `coerceNumeric`, so an empty side
+  became `'0'`: `5...` → `>= 5 AND <= 0` (nothing), `...5` → `>= 0 AND <= 5`,
+  `...` → `>= 0 AND <= 0` (only zero). PHP had the same coercion
+  (`trait.search_component_number`). The neq twin `!=5...` now reads "has a
+  value AND no value ≥ 5" (was: every record with a value).
+- A closed range is byte-identical and stays SAME-ELEMENT (one envelope with
+  both bounds — never two EXISTS); a half-range is one envelope with one bound.
+- One shared parser for both builders: `src/core/search/builders/open_range.ts`
+  (`splitOpenRange` — a side with no digit is absent); `parseSectionIdBetween`
+  delegates to it, section_id SQL unchanged.
+- Gate: `test/unit/search_number_open_between_native.test.ts` (executed rows,
+  exact lists; closed range pinned to the `builder_shallow_snapshot` entry
+  `number|null|1...9`). No fixture edit (the snapshot has no open-range
+  number key), no re-harvest. A v6-era preset `5...` on a number now returns
+  rows where v6 returned none — stated in the changelog.

@@ -11,10 +11,12 @@
  * It used to fall through to the default '=' branch, whose coercion turned
  * '!=5' into '= 0' — a "different from 5" search returned the records whose
  * value is ZERO. Every bound value is cast ::numeric; non-numeric
- * input coerces to '0' (PHP SEARCH-02 hardening).
+ * input coerces to '0' (PHP SEARCH-02 hardening) — except an EMPTY side of
+ * '...', which is absent (open half-range, C41: open_range.ts).
  */
 
 import { DedaloError } from '../../errors/dedalo_error.ts';
+import { isEmptyOpenRange, splitOpenRange } from './open_range.ts';
 import type { BuilderContext, BuilderResult, Classified } from './types.ts';
 import { effectiveOf, fragment } from './types.ts';
 
@@ -70,7 +72,11 @@ export function classifyNumber(rawQ: unknown, qOperator: string | null): Classif
 			twin: { q: rest, qOperator: null },
 		};
 	}
-	if (effective.includes('...')) return { kind: 'pos', op: 'between' };
+	if (effective.includes('...')) {
+		// C41 open-range rule (open_range.ts): no digit on either side = empty input.
+		const empty = isEmptyOpenRange(splitOpenRange(effective, coerceNumeric));
+		return { kind: 'pos', op: empty ? 'none' : 'between' };
+	}
 	if (['>=', '<=', '>', '<'].some((comparison) => effective.startsWith(comparison))) {
 		return { kind: 'pos', op: 'compare' };
 	}
@@ -89,6 +95,37 @@ function buildDifferentFragment(
 	const twin = buildNumberFragment(classified.twin.q, classified.twin.qOperator, context);
 	if (twin === false || twin.kind !== 'fragment') return false;
 	return fragment(`${hasValue(context)} AND NOT (${twin.sentence})`, twin.tokenValues);
+}
+
+/**
+ * '...' between. An OPEN range is an OPEN HALF-RANGE (C41 rule, owner rulings
+ * sheet 2026-11-27 T1-35 nbr; open_range.ts): '5...' = value ≥ 5, '...5' =
+ * value ≤ 5 (negatives included). Before, an empty side coerced to '0' —
+ * '5...' built `>= 5 AND <= 0` and matched nothing. Both bounds present keep
+ * the ONE envelope (the SAME element must satisfy both — never two EXISTS)
+ * and the pre-change SQL byte for byte. A side with digits that is still
+ * malformed keeps the SEARCH-02 '0' coercion. Both sides absent never reach
+ * here (the classifier answers 'none').
+ */
+function buildBetweenFragment(effective: string, context: BuilderContext): BuilderResult {
+	const { low, high } = splitOpenRange(effective, coerceNumeric);
+	if (low !== null && high !== null) {
+		return fragment(
+			numericEnvelope(
+				context,
+				`(elem->>'value')::numeric >= (_Q1_)::numeric AND (elem->>'value')::numeric <= (_Q2_)::numeric`,
+			),
+			{ _Q1_: low, _Q2_: high },
+		);
+	}
+	const [comparison, bound] = low !== null ? ['>=', low] : ['<=', high];
+	if (bound === null) return false;
+	return fragment(
+		numericEnvelope(context, `(elem->>'value')::numeric ${comparison} (_Q1_)::numeric`),
+		{
+			_Q1_: bound,
+		},
+	);
 }
 
 export function buildNumberFragment(
@@ -116,17 +153,9 @@ export function buildNumberFragment(
 		// '!=' — has a value AND no value matches the twin (the neq lift, shallow).
 		case 'different':
 			return buildDifferentFragment(classified, context);
-		// '...' between
-		case 'between': {
-			const [lowRaw, highRaw] = effective.split('...');
-			return fragment(
-				numericEnvelope(
-					context,
-					`(elem->>'value')::numeric >= (_Q1_)::numeric AND (elem->>'value')::numeric <= (_Q2_)::numeric`,
-				),
-				{ _Q1_: coerceNumeric(lowRaw ?? ''), _Q2_: coerceNumeric(highRaw ?? '') },
-			);
-		}
+		// '...' between (open half-range per C41)
+		case 'between':
+			return buildBetweenFragment(effective, context);
 		// Single comparison operators, longest first.
 		case 'compare': {
 			const comparisonOperator = (['>=', '<=', '>', '<'] as const).find((comparison) =>
