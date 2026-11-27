@@ -645,10 +645,11 @@ const render_subtitles = async function(self) {
 				// data, so this IS the sink. The value is rendered by the SERVER's
 				// class of the transcription the subtitles are cut from
 				// (component_text_area: 'html', sanitized on save) — the ONE escaper
-				// (render_escape_tripwire). (!) A subtitle block edited here is
-				// stored back in the subtitles JSON component, which the write
-				// engine does not sanitize: that save door is an open owner question
-				// (T1 C26 report), not a renderer's decision.
+				// (render_escape_tripwire). The subtitles JSON component a block is
+				// stored back in is sanitized at the SERVER save door: every string
+				// leaf, as a text_area save (write_value_gates rich-text store arm,
+				// tools/rich_text_roles.ts — owner ruling 2026-11-27,
+				// WC-2026-11-27-subtitles-store-sanitized).
 					const value_container = ui.create_dom_element({
 						element_type	: 'div',
 						class_name		: 'value_container ' +current_value.type,

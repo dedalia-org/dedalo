@@ -96,3 +96,9 @@ The sanitizer governs the stored value of every writer that reaches
 translation (`translateAndWrite`). The writer set is censused by
 `test/unit/component_value_gate_census_tripwire.test.ts`; Time Machine replays are named
 exemptions there (they restore stored bytes).
+
+## Addendum 2026-11-27 (SUBTITLES) — a new user
+
+The sanitizer (with WC-042's media-src relativize, one shared transform) now also governs every
+string leaf of a tool-declared rich-text store — tool_subtitles' `subtitles_component` JSON —
+through the same `applyWriteValueGates` arm set: `WC-2026-11-27-subtitles-store-sanitized`.

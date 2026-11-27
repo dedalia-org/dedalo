@@ -6214,6 +6214,11 @@
 			"skipped": 0,
 			"assertions": 71
 		},
+		"test/unit/subtitles_store_sanitize_native.test.ts": {
+			"tests": 10,
+			"skipped": 0,
+			"assertions": 134
+		},
 		"test/unit/suite_assertion_floor_tripwire.test.ts": {
 			"tests": 37,
 			"skipped": 2,

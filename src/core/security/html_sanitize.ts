@@ -6,10 +6,13 @@
  * paragraphs, links, images, tables) must survive — an escape-everything pass
  * would destroy every curator's content. This is therefore a targeted DENYLIST
  * that removes only the executable/dangerous constructs and leaves formatting
- * intact. Users: the text_area SAVE gate (`sanitizeRichTextChanges`, from
- * src/core/section/record/save_component.ts), the indexation grid's text
- * fragments (src/core/section/indexation_grid.ts) and tool_pdf_extractor's
- * html payload (tools/tool_pdf_extractor/server/pdf_payload.ts).
+ * intact. Users: the text_area SAVE gate (`mapRichTextChanges`, from
+ * src/core/section/record/write_value_gates.ts), the tool-declared rich-text
+ * store arm of the same gate (`mapRichTextStoreChanges` — tool_subtitles'
+ * subtitles JSON, src/core/tools/rich_text_roles.ts), the indexation grid's
+ * text fragments (src/core/section/indexation_grid.ts) and
+ * tool_pdf_extractor's html payload
+ * (tools/tool_pdf_extractor/server/pdf_payload.ts).
  *
  * A SPEC TOKENIZER, NOT A REGEX. The earlier version rewrote the string with
  * regular expressions, and a regex does not see HTML the way a browser does:
@@ -647,6 +650,41 @@ export function mapRichTextChanges<T extends { value: unknown }>(
 		}
 		return item;
 	};
+	return changes.map((change) =>
+		Array.isArray(change.value)
+			? { ...change, value: change.value.map(applyItem) }
+			: { ...change, value: applyItem(change.value) },
+	);
+}
+
+/**
+ * A NEW structure with `transform` applied to EVERY string leaf of `value`, at
+ * any depth — object keys, numbers, booleans and null untouched; the input is
+ * never mutated. The walk for a rich-text STORE (a JSON whose string content a
+ * tool's client renders as markup): every string leaf is rich text by contract.
+ */
+export function mapRichTextLeaves(value: unknown, transform: (value: string) => string): unknown {
+	if (typeof value === 'string') return transform(value);
+	if (Array.isArray(value)) return value.map((item) => mapRichTextLeaves(item, transform));
+	if (value === null || typeof value !== 'object') return value;
+	const mapped: Record<string, unknown> = {};
+	for (const [key, item] of Object.entries(value)) mapped[key] = mapRichTextLeaves(item, transform);
+	return mapped;
+}
+
+/**
+ * {@link mapRichTextLeaves} over the `value` of every item in a save change set
+ * (an item array or one item, as {@link mapRichTextChanges}). An item that is
+ * not a `{value}` object is walked whole — fail closed, a bare string included.
+ */
+export function mapRichTextStoreChanges<T extends { value: unknown }>(
+	changes: readonly T[],
+	transform: (value: string) => string,
+): T[] {
+	const applyItem = (item: unknown): unknown =>
+		item !== null && typeof item === 'object' && !Array.isArray(item) && 'value' in item
+			? { ...item, value: mapRichTextLeaves((item as { value: unknown }).value, transform) }
+			: mapRichTextLeaves(item, transform);
 	return changes.map((change) =>
 		Array.isArray(change.value)
 			? { ...change, value: change.value.map(applyItem) }

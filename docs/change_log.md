@@ -17,6 +17,20 @@ Merged since the last release; these ship with the next one.
 
 ### For users
 
+#### Security
+
+- **Subtitles stored for the Subtitles tool can no longer carry executable markup**
+
+    The Subtitles tool shows its text blocks as formatted text. Until now the server stored the
+    subtitles exactly as received, so a crafted request could save script or event-handler markup
+    that would run in the browser of anyone opening the tool. The server now cleans every subtitle
+    block on save, the same way it cleans a formatted text field: bold, italics, paragraphs and
+    links are kept, and anything executable is removed. This also applies when a value is restored
+    from the history. Ordinary subtitles are stored unchanged. Values saved before the update are
+    cleaned the next time they are saved or restored.
+
+    Wire contract: `WC-2026-11-27-subtitles-store-sanitized`.
+
 #### Changed
 
 - **Component history and Time Machine lists show who made each change to every user who can read that history**
@@ -62,10 +76,11 @@ Merged since the last release; these ship with the next one.
 
     Before, the **Update data** panel showed "Only root user can do this action" and asked "Empty selection. Continue?" in English, whatever the interface language. Both sentences now come from the label catalogs, like the rest of the panel.
 
-??? note "Wire contract — 3 entries"
+??? note "Wire contract — 4 entries"
 
     - `WC-2026-11-27-login-malformed-argon2-refused`
     - `WC-2026-11-27-root-account-operator`
+    - `WC-2026-11-27-subtitles-store-sanitized`
     - `WC-2026-11-27-tm-history-author-visible`
 
 ## 7.0.0-beta.9 — 2026-11-26

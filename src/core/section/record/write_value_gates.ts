@@ -18,6 +18,13 @@
  * for a class — it has no matrix column either, so the graceful `no matrix
  * column` refusal downstream stays the answer, as it was before.
  *
+ * SUBTITLES (owner ruling 2026-11-27) — a component a TOOL declares, by
+ * ddo_map role, as a rich-text store (`tools/rich_text_roles.ts`; today
+ * tool_subtitles' `subtitles_component` JSON, whose blocks its client renders
+ * as html) gets the same transform on every string leaf. Keyed on the
+ * declaration, never on the model: an undeclared component_json is verbatim.
+ * Gate: `test/unit/subtitles_store_sanitize_native.test.ts`.
+ *
  * T1-40 / O06, OX2 — a component_number value is formatted as its node declares
  * (`properties.type` / `precision`: int truncates, float rounds; untyped kept;
  * a non-integer precision refused loudly, but only for a value it must format)
@@ -52,6 +59,7 @@ import {
 	getModelByTipo,
 	getPropertiesByTipo,
 } from '../../ontology/resolver.ts';
+import { isToolRichTextStore } from '../../tools/rich_text_roles.ts';
 
 /**
  * Gate a list of changes (each carrying a `value`: one item or an item array)
@@ -67,17 +75,36 @@ export async function applyWriteValueGates<T extends { value: unknown }>(
 		return await (await import('../../security/password_hash.ts')).hashPasswordChanges(changes);
 	}
 	if (getComponentModel(model) !== undefined && getRenderClass(model) === 'html') {
-		const { mapRichTextChanges, sanitizeRichText } = await import(
-			'../../security/html_sanitize.ts'
-		);
-		// TODO-067: a media src on an absolute webBase is persisted relative (WC-042).
-		const { relativizeMediaSrc } = await import('../../media/web_base_src.ts');
-		return mapRichTextChanges(changes, (value) => relativizeMediaSrc(sanitizeRichText(value)));
+		const { mapRichTextChanges } = await import('../../security/html_sanitize.ts');
+		return mapRichTextChanges(changes, await richTextTransform());
+	}
+	// SUBTITLES (owner ruling 2026-11-27, WC-2026-11-27-subtitles-store-sanitized):
+	// a component a tool DECLARES, by ddo_map role, as a rich-text store
+	// (tool_subtitles' subtitles JSON — its client renders the blocks as html) is
+	// sanitized like a text_area: EVERY string leaf, at any depth (the client
+	// renders any non-'tc' entry as html, arrays element-wise). Keyed on the
+	// declared role (tools/rich_text_roles.ts), never on the model: an undeclared
+	// component_json is stored verbatim.
+	if (await isToolRichTextStore(componentTipo)) {
+		const { mapRichTextStoreChanges } = await import('../../security/html_sanitize.ts');
+		return mapRichTextStoreChanges(changes, await richTextTransform());
 	}
 	if (getColumnNameByModel(model) === 'number') {
 		return await formatNumberChanges(componentTipo, changes);
 	}
 	return [...changes];
+}
+
+/**
+ * THE rich-text transform of a stored value — one for every arm, so a
+ * tool-declared store and a text_area store byte-equal forms: sanitized
+ * (XSS-01), then a media src on an absolute webBase persisted relative
+ * (TODO-067, WC-042).
+ */
+async function richTextTransform(): Promise<(value: string) => string> {
+	const { sanitizeRichText } = await import('../../security/html_sanitize.ts');
+	const { relativizeMediaSrc } = await import('../../media/web_base_src.ts');
+	return (value) => relativizeMediaSrc(sanitizeRichText(value));
 }
 
 /**

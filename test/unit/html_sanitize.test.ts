@@ -1300,3 +1300,38 @@ describe('G5 — without a verified boundary the value is ESCAPED whole', () => 
 		expect(close(html)).toBe(escapeHtml(html));
 	});
 });
+
+describe('mapRichTextLeaves / mapRichTextStoreChanges — the rich-text STORE walk (SUBTITLES)', () => {
+	const mark = (value: string) => `[${value}]`;
+
+	test('every string leaf at any depth is transformed; keys and non-strings are not', () => {
+		const input = {
+			'lg-eng': [{ type: 'text', value: ['a', ['b']] }, { n: 1, ok: true, nil: null }],
+			'<k>': 'c',
+		};
+		expect(sanitizeModule.mapRichTextLeaves(input, mark)).toEqual({
+			'lg-eng': [{ type: '[text]', value: ['[a]', ['[b]']] }, { n: 1, ok: true, nil: null }],
+			'<k>': '[c]',
+		});
+	});
+
+	test('the input is never mutated', () => {
+		const input = { a: ['x', { b: 'y' }] };
+		const snapshot = structuredClone(input);
+		sanitizeModule.mapRichTextLeaves(input, mark);
+		expect(input).toEqual(snapshot);
+	});
+
+	test('a change set: each item value walked, the item keys (lang, id) kept verbatim', () => {
+		const changes = [
+			{ action: 'set_data', value: [{ id: 1, lang: 'lg-nolan', value: { t: 'x' } }] },
+			{ action: 'update', value: { lang: 'lg-nolan', value: ['y'] } },
+			{ action: 'update', value: 'bare' },
+		];
+		expect(sanitizeModule.mapRichTextStoreChanges(changes, mark)).toEqual([
+			{ action: 'set_data', value: [{ id: 1, lang: 'lg-nolan', value: { t: '[x]' } }] },
+			{ action: 'update', value: { lang: 'lg-nolan', value: ['[y]'] } },
+			{ action: 'update', value: '[bare]' },
+		]);
+	});
+});
