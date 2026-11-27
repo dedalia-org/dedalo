@@ -256,6 +256,11 @@ const SELECT_STORAGE_ONLY = 'zzrqw94';
 const INDEX_WITH_SECTION = 'zzrqw95';
 const STORAGE_LIST_OWNER = 'zzrqw96';
 const STORAGE_LIST_NODE = 'zzrqw97';
+const EXPLICIT_SECTION = 'zzrqw98';
+const SINGLE_OWNER = 'zzrqw99';
+const SINGLE_LIST_NODE = 'zzrqw100';
+const SINGLE_OWNER_TEXT = 'zzrqw101';
+const VIRTUAL_LIST_OWNER = 'zzrqw102';
 
 const selfDdo = (tipo: string) => ({ tipo, section_tipo: 'self', parent: 'self' });
 
@@ -379,6 +384,39 @@ const WALK = situation({
 			order_number: 9,
 			relations: [{ tipo: STORAGE_NODE }],
 		},
+		// a section with an explicit config whose ddo declares no mode (RC-1 stamp A6)
+		{
+			tipo: EXPLICIT_SECTION,
+			parent: 'test1',
+			model: 'section',
+			properties: {
+				source: {
+					request_config: [
+						{
+							sqo: { section_tipo: [{ source: 'section', value: [HOST] }] },
+							show: { ddo_map: [selfDdo(HOST_TEXT)] },
+						},
+					],
+				},
+			},
+		},
+		// a section whose list names ONE other section (M3b B2)
+		{ tipo: SINGLE_OWNER, parent: 'test1', model: 'section' },
+		{ tipo: SINGLE_OWNER_TEXT, parent: SINGLE_OWNER, model: 'component_input_text' },
+		{
+			tipo: SINGLE_LIST_NODE,
+			parent: SINGLE_OWNER,
+			model: 'section_list',
+			order_number: 9,
+			relations: [{ tipo: TARGET_A }, { tipo: SINGLE_OWNER_TEXT }],
+		},
+		// a virtual section of LIST_OWNER with no list of its own (M3b B4)
+		{
+			tipo: VIRTUAL_LIST_OWNER,
+			parent: 'test1',
+			model: 'section',
+			relations: [{ tipo: LIST_OWNER }],
+		},
 		{
 			tipo: EXPLICIT_PORTAL,
 			parent: HOST,
@@ -460,15 +498,6 @@ describe('the implicit walk (zzrqw situation)', () => {
 			for (const ddo of ddoMap) expect(ddo.section_tipo).toBe(TARGET_B);
 		});
 
-		// The section-owner half ships the v6 rule (last wins) until owner ruling M3b.
-		test('section owner (v6 rule until M3b): the last section node of its list is the target', async () => {
-			const config = await build(LIST_OWNER, LIST_OWNER, 'list', true);
-			const ddoMap = config[0]?.show?.ddo_map ?? [];
-			expect(ddoMap.map((ddo) => ddo.tipo)).toEqual([LIST_OWNER_TEXT]);
-			expect(extractSqoSectionTipos(config[0])).toEqual([TARGET_B]);
-			expect(ddoMap[0]?.section_tipo).toBe(TARGET_B);
-		});
-
 		test('the principal-free walk: no section link, one target on every link', async () => {
 			const { implicitComponentChildren, implicitRelationWalk } = await import(
 				'../../src/core/relations/request_config/implicit.ts'
@@ -483,6 +512,111 @@ describe('the implicit walk (zzrqw situation)', () => {
 				{ tipo: TEXT_A, model: 'component_input_text', sectionTipo: TARGET_B },
 				{ tipo: TEXT_C, model: 'component_input_text', sectionTipo: TARGET_B },
 			]);
+		});
+	});
+
+	// M3b (owner ruling 2026-11-27, WC-2026-11-21-implicit-section-node-never-a-column
+	// addendum): a SECTION owner's section nodes are stripped AND ignored for
+	// targeting — the section is where its own columns live. Components keep last-wins.
+	describe("M3b — a section's own list never retargets to a section named in its section_list", () => {
+		const expectOwnTarget = (
+			config: Awaited<ReturnType<typeof build>>,
+			owner: string,
+			text: string,
+		) => {
+			const ddoMap = config[0]?.show?.ddo_map ?? [];
+			expect(ddoMap.map((ddo) => ddo.tipo)).toEqual([text]);
+			expect(ddoMap.filter((ddo) => ddo.model === 'section')).toEqual([]);
+			expect(extractSqoSectionTipos(config[0])).toEqual([owner]);
+			for (const ddo of ddoMap) expect(ddo.section_tipo).toBe(owner);
+		};
+
+		test('B1: two section nodes in the list → the owner is the target, neither is a column', async () => {
+			expectOwnTarget(
+				await build(LIST_OWNER, LIST_OWNER, 'list', true),
+				LIST_OWNER,
+				LIST_OWNER_TEXT,
+			);
+		});
+
+		test('B2: a single section node in the list → the owner is still the target', async () => {
+			expectOwnTarget(
+				await build(SINGLE_OWNER, SINGLE_OWNER, 'list', true),
+				SINGLE_OWNER,
+				SINGLE_OWNER_TEXT,
+			);
+		});
+
+		test('B3: the search-mode walk (section_list source) never retargets either', async () => {
+			expectOwnTarget(
+				await build(LIST_OWNER, LIST_OWNER, 'search', true),
+				LIST_OWNER,
+				LIST_OWNER_TEXT,
+			);
+		});
+
+		test('B4: a virtual section borrowing the real list is its own target', async () => {
+			for (const mode of ['list', 'search']) {
+				const config = await build(VIRTUAL_LIST_OWNER, VIRTUAL_LIST_OWNER, mode, true);
+				expect([mode, extractSqoSectionTipos(config[0])]).toEqual([mode, [VIRTUAL_LIST_OWNER]]);
+				expectOwnTarget(config, VIRTUAL_LIST_OWNER, LIST_OWNER_TEXT);
+			}
+		});
+
+		test('B5 control: component owners keep last-wins; a section-less list keeps the owner', async () => {
+			expect(extractSqoSectionTipos((await build(TWO_SECTIONS, HOST, 'list'))[0])).toEqual([
+				TARGET_B,
+			]);
+			const config = await buildImplicitComponentListConfig('test6315', {
+				ownerTipo: 'test6101',
+				ownerSectionTipo: 'test6101',
+				mode: 'list',
+				ownerIsSection: true,
+			});
+			expect(extractSqoSectionTipos(config[0])).toEqual(['test6101']);
+		});
+	});
+
+	// RC-1 stamp (owner ruling 2026-11-27, WC-2026-11-27-implicit-section-ddo-own-mode):
+	// v6 class.common.php:3876 `$current_mode = ($model!=='section') ? 'list' : $mode`.
+	describe("RC-1 stamp — a section owner's implicit ddos carry its own mode; a component's carry list", () => {
+		const modes = (config: Awaited<ReturnType<typeof build>>) =>
+			(config[0]?.show?.ddo_map ?? []).map((ddo) => ddo.mode);
+
+		test('A1: a section in search → search', async () => {
+			const config = await build(HOST, HOST, 'search', true);
+			expect(shown(config)).toEqual([HOST_TEXT]);
+			expect(modes(config)).toEqual(['search']);
+		});
+
+		test('A2: a section in list_thesaurus (falls to its section_list walk) → list_thesaurus', async () => {
+			const config = await build(LIST_OWNER, LIST_OWNER, 'list_thesaurus', true);
+			expect(shown(config)).toEqual([LIST_OWNER_TEXT]);
+			expect(modes(config)).toEqual(['list_thesaurus']);
+		});
+
+		test('A3/A5 controls: a section in list → list, in edit → edit', async () => {
+			expect(modes(await build(HOST, HOST, 'list', true))).toEqual(['list']);
+			const edit = modes(await build(HOST, HOST, 'edit', true));
+			expect(edit.length).toBeGreaterThan(0);
+			expect(new Set(edit)).toEqual(new Set(['edit']));
+		});
+
+		test('A4: a component owner stamps list in every mode', async () => {
+			for (const mode of ['search', 'solved', 'list', 'edit']) {
+				const ddoModes = modes(await build(SELECT_WITH_LIST, HOST, mode));
+				expect(ddoModes.length).toBeGreaterThan(0);
+				expect([mode, new Set(ddoModes)]).toEqual([mode, new Set(['list'])]);
+			}
+		});
+
+		test('A6: explicit mode-less section ddos and implicit section ddos agree (one predicate)', async () => {
+			for (const mode of ['search', 'list_thesaurus', 'solved']) {
+				const explicit = modes(await build(EXPLICIT_SECTION, EXPLICIT_SECTION, mode, true));
+				const implicit = modes(await build(LIST_OWNER, LIST_OWNER, mode, true));
+				expect([mode, explicit]).toEqual([mode, [mode]]);
+				expect([mode, implicit]).toEqual([mode, explicit]);
+			}
 		});
 	});
 

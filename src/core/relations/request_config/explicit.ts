@@ -46,6 +46,19 @@ import {
 	splitSelfSectionTipoEntry,
 } from './self_depth.ts';
 
+/**
+ * THE ONE ddo-mode default (RC-1 stamp, WC-2026-11-27-implicit-section-ddo-own-mode):
+ * a ddo that declares no mode carries the SECTION owner's own mode, and 'list'
+ * under any other owner — v6 class.common.php:3876 `$current_mode =
+ * ($model!=='section') ? 'list' : $mode`. Shared by the explicit builder (step 7,
+ * mode-less ddos) and the implicit list-family builder, so the two never drift.
+ * 'tm' never reaches it: every section door aliases tm→list first
+ * (WC-2026-08-14-tm-ddo-mode-retired).
+ */
+export function ownerDefaultDdoMode(context: RequestConfigContext): string {
+	return context.ownerIsSection ? context.mode : 'list';
+}
+
 /** The parsing context: who owns the config and where it lives. */
 export interface RequestConfigContext {
 	/** The owning element (portal/section) tipo — 'self' parent resolves here. */
@@ -777,7 +790,7 @@ async function processSingleDdo(
 	// gone with the display mode itself (WC-2026-08-14-tm-ddo-mode-retired): a
 	// Time Machine ddo now arrives as 'list' and takes the ordinary path.
 	const rawMode = rawDdo.mode as string | undefined;
-	const mode = rawMode ?? (context.ownerIsSection ? context.mode : 'list');
+	const mode = rawMode ?? ownerDefaultDdoMode(context);
 
 	// step 5: label enrichment when absent.
 	const label = (rawDdo.label as string | undefined) ?? (await contextLabelOf(tipo));

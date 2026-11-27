@@ -15,15 +15,19 @@
  * Faithful rules ported here:
  * - component_relation_parent/children are NOT resolvable implicitly — throw
  *   (PHP :88; their nodes must carry explicit config);
- * - every 'section'-model relation node is stripped from the ddo list and the
- *   LAST one is the TARGET SECTION (clean_and_extract_related);
+ * - every 'section'-model relation node is stripped from the ddo list; for a
+ *   COMPONENT owner the LAST one is the TARGET SECTION (clean_and_extract_related);
+ *   a SECTION owner is always its own target (M3b law: a section's own list never
+ *   retargets — WC-2026-11-21-implicit-section-node-never-a-column addendum
+ *   2026-11-27; deliberately unlike PHP/v6, where last-wins held for sections too);
  * - 'exclude_elements' marker nodes and the deprecated dd249 security
  *   component are skipped (clean_and_extract_related :531-538);
  * - component_filter always targets the projects section (PHP :261-264);
  * - when a section_list's relation nodes contain NO section, the component's
  *   main 'related' section is used (resolve_ar_related_list_component :454-473)
  *   — exposed as getMainRelatedSectionTipo for the list-cell path too;
- * - non-section callers force ddo mode 'list' (PHP :117);
+ * - ddo mode: a SECTION owner's own mode, 'list' under any other owner (PHP :117,
+ *   v6 class.common.php:3876 — ownerDefaultDdoMode, shared with explicit.ts);
  * - every ddo's VIEW is the CALLER's own properties.children_view, else the
  *   child's own properties.view, else the model default (resolve_view); null
  *   omits the key (build_request_config_v5 :119-121 + build_legacy_ddo_map
@@ -56,6 +60,7 @@ import { contextLabelOf, resolveDefaultView } from '../../resolve/structure_cont
 import type { Principal } from '../../security/permissions.ts';
 import {
 	buildSqoSectionTipoDdos,
+	ownerDefaultDdoMode,
 	type ParsedRequestConfigItem,
 	type ProcessedDdo,
 	type RequestConfigContext,
@@ -237,9 +242,9 @@ export interface ImplicitRelationLink {
  * THE implicit relation walk (PHP clean_and_extract_related + build_legacy_ddo_map),
  * principal-free and ontology-only: every 'section'-model relation node of
  * `sourceTipo` is stripped — a section is never a column — and the LAST one is
- * the TARGET SECTION (T2-RC-4; WC-2026-11-21-implicit-section-node-never-a-column.
- * The same rule serves a SECTION owner's section_list until owner ruling M3b
- * decides whether a section's own list may retarget at all). Marker nodes,
+ * the TARGET SECTION (T2-RC-4; WC-2026-11-21-implicit-section-node-never-a-column).
+ * The walk itself is owner-blind: a SECTION owner's builder ignores the target
+ * it reports (M3b law, buildImplicitComponentListConfig). Marker nodes,
  * inert label nodes and the deprecated dd249 are skipped; everything else
  * survives in ontology order (PHP keeps non-component nodes in the map). Shared by the
  * edit/list builder below (which then applies the per-user STEP 5 filter) and
@@ -329,9 +334,15 @@ export async function implicitComponentChildren(
 /**
  * Implicit config from a node's ontology relation nodes (PHP resolve_ar_related_*
  * + clean_and_extract_related + build_legacy_ddo_map): the section-model
- * nodes are stripped from the map and the last one is the TARGET SECTION, the
- * rest become ddos with mode forced 'list'. `sourceTipo` is the section_list
- * child (list mode) or the COMPONENT ITSELF (edit mode / no section_list).
+ * nodes are stripped from the map; the rest become ddos stamped with
+ * ownerDefaultDdoMode (RC-1 stamp: a section owner's own mode, else 'list').
+ * TARGET: for a component owner the walk's LAST section node (RC-4), then the
+ * resolveImplicitTargetSection ladder. For a SECTION owner the walk's section
+ * nodes are IGNORED — THE M3b LAW: a section's own list never retargets to a
+ * section named in its section_list (owner ruling 2026-11-27); the section,
+ * virtual ones included, is its own target, so sqo, every ddo.section_tipo and
+ * the STEP-5 permission key name it. `sourceTipo` is the section_list child
+ * (list mode) or the COMPONENT ITSELF (edit mode / no section_list).
  */
 export async function buildImplicitComponentListConfig(
 	sourceTipo: string,
@@ -355,26 +366,10 @@ export async function buildImplicitComponentListConfig(
 	if (ownerModel === 'component_filter') return filterProjectsConfig(context);
 
 	const walk = await implicitRelationWalk(sourceTipo);
-	const ddoMap: ProcessedDdo[] = [];
-	for (const link of walk.links) {
-		ddoMap.push(
-			await withImplicitView(
-				{
-					tipo: link.tipo,
-					model: link.model,
-					// Implicit legacy ddos carry a SCALAR section_tipo (build_legacy_ddo_map),
-					// unlike the explicit array form.
-					section_tipo: link.sectionTipo ?? context.ownerSectionTipo,
-					parent: context.ownerTipo,
-					mode: 'list', // PHP trait.request_config_v5.php:117 — non-section callers force list
-					label: await contextLabelOf(link.tipo),
-				},
-				context,
-			),
-		);
-	}
+	const ddoMap = await implicitLinkDdos(walk.links, context);
 	const targetSectionTipo = await resolveImplicitTargetSection(
-		walk.targetSectionTipo,
+		// M3b law: a section owner never takes the walk's section node as target.
+		context.ownerIsSection ? null : walk.targetSectionTipo,
 		ddoMap.length,
 		sourceTipo,
 		ownerModel,
@@ -422,6 +417,35 @@ export async function buildImplicitComponentListConfig(
 			api_config: null, // dedalo engine (PHP emits the key on every item)
 		},
 	];
+}
+
+/**
+ * The walk's links as ddos (PHP build_legacy_ddo_map): SCALAR section_tipo (the
+ * implicit legacy shape, unlike the explicit array form — fixed up to the
+ * resolved target by the caller), mode per ownerDefaultDdoMode (RC-1 stamp —
+ * PHP :117, v6 class.common.php:3876), view per implicitDdoView.
+ */
+async function implicitLinkDdos(
+	links: ImplicitRelationLink[],
+	context: RequestConfigContext,
+): Promise<ProcessedDdo[]> {
+	const ddoMap: ProcessedDdo[] = [];
+	for (const link of links) {
+		ddoMap.push(
+			await withImplicitView(
+				{
+					tipo: link.tipo,
+					model: link.model,
+					section_tipo: link.sectionTipo ?? context.ownerSectionTipo,
+					parent: context.ownerTipo,
+					mode: ownerDefaultDdoMode(context),
+					label: await contextLabelOf(link.tipo),
+				},
+				context,
+			),
+		);
+	}
+	return ddoMap;
 }
 
 /**
