@@ -448,3 +448,39 @@ describe('WC-059 — add_new_element creates the TARGET, never the host', () => 
 		expect(hostAfter[0]?.row_text).toBe(hostBefore[0]?.row_text);
 	});
 });
+
+describe('B10 request-lang law — a lang-less temporal save speaks the request data lang', () => {
+	test('a translatable temporal save with no source.lang echoes currentDataLang, not lg-nolan', async () => {
+		const { getTranslatableByTipo } = await import('../../src/core/ontology/resolver.ts');
+		const { config } = await import('../../src/config/config.ts');
+		const L = 'lg-ell';
+		// FLOOR: a translatable literal, and a data lang that is no install default.
+		expect(await getTranslatableByTipo(LITERAL)).toBe(true);
+		expect([config.menu.dataLang, config.lang.dataLangDefault]).not.toContain(L);
+		const session = tsContext.session as Record<string, unknown>;
+		const response = await dispatchRqo(
+			{
+				action: 'save',
+				dd_api: 'dd_core_api',
+				prevent_lock: true,
+				source: {
+					model: 'component_input_text',
+					tipo: LITERAL,
+					section_tipo: SECTION,
+					section_id: SENTINEL_ID,
+					mode: 'edit',
+					is_temporal: true,
+				},
+				data: {
+					entries: [],
+					changed_data: [{ action: 'set_data', value: [{ id: 1, value: 'x' }] }],
+				},
+			} as unknown as Rqo,
+			{ ...tsContext, session: { ...session, dataLang: L } } as never,
+		);
+		expect(response.status).toBe(200);
+		const body = response.body as { data: { data: Record<string, unknown>[] } };
+		const item = body.data.data.find((entry) => entry.tipo === LITERAL);
+		expect(item?.lang).toBe(L);
+	});
+});

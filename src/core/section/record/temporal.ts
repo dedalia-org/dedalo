@@ -67,6 +67,7 @@ import {
 	getModelByTipo,
 	getTranslatableByTipo,
 } from '../../ontology/resolver.ts';
+import { saveRequestLang } from '../../resolve/request_lang.ts';
 import type { Principal } from '../../security/permissions.ts';
 import { currentRequestId } from '../../security/request_context.ts';
 import {
@@ -414,7 +415,8 @@ export async function resolveTemporalSave(rqo: Rqo, principal: Principal): Promi
 	const changedData = payload.changed_data ?? [];
 	const componentTipo = source.tipo as string;
 	const sectionTipo = source.section_tipo as string;
-	const lang = source.lang ?? 'lg-nolan';
+	// B10 request-lang law (owner ruling 2026-11-27): the save door's one default.
+	const lang = saveRequestLang(source.lang);
 
 	const model = await getModelByTipo(componentTipo);
 	if (model === null) {

@@ -640,10 +640,13 @@ export type LaneIdentity = Pick<MainIdentity, 'tipo' | 'lang' | 'sliced' | 'tran
  *   which files in the request's DATA lang (currentDataLang), the lang the
  *   main's own saves from the same page use.
  *
- * KNOWN ASYMMETRY (open, owner decision): a translatable save from a
- * lang-less request is filed in `lg-nolan` by the save door (effectiveSaveLang
- * keeps the request lang) but in currentDataLang by this rule.
- * Gate: test/unit/history_door_lane_agreement_native.test.ts.
+ * The former lang-less asymmetry is RESOLVED (owner ruling 2026-11-27, B10
+ * request-lang law): the save door defaults a request naming no lang to
+ * currentDataLang (request_lang.ts saveRequestLang), so a lang-less translatable
+ * save files where this rule files it. A door passing an EXPLICIT `lg-nolan`
+ * to saveComponentData is still a doorless request here (residual, ledgered in
+ * the WC addendum). Gate: test/unit/history_door_lane_agreement_native.test.ts
+ * (cell 4).
  */
 async function mainRowLang(tipo: string, model: string, requestLang: string): Promise<string> {
 	if (!isLangSlicedModel(model)) return NOLAN;

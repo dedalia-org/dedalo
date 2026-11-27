@@ -22,11 +22,19 @@
  *      a lang-less orphan of a transliterable / iri main is filed by the
  *      soft-cascade wipe in a lane its bulk-revert undelete also files it in,
  *      and a timeline of a language the key does not hold lists both.
+ *   4. THE LANG-LESS SAVE DOOR (owner ruling 2026-11-27, B10 request-lang law):
+ *      a dd_core_api save naming no source.lang under session data lang L
+ *      stores, files its TM row, echoes and logs activity in
+ *      effectiveSaveLang(K, model, L) — for K1 exactly mainIdentity(K1, '')
+ *      — with plain / portal mains in lg-nolan.
  *
  * Mutations that must turn it red (P5): slicedRowLang back to iri-only (cells
  * 1+2, K3); the duplicate's lg-nolan override restored (cell 2, K3+K4); the
  * wipe filed under mainIdentity(tipo, dataLang) (cell 3); the non-translatable
- * branch returning the request lang unconditionally (cell 1, K2).
+ * branch returning the request lang unconditionally (cells 1+4, K2); the
+ * save door's `source.lang ?? 'lg-nolan'` default restored at the write, the
+ * echo or the activity row (cell 4); slicedRowLang filing a doorless
+ * translatable in lg-nolan (cell 4, K1).
  *
  * SITUATION: a `zzdla` scratch section on `test1` (→ matrix_test), five
  * mains + one soft-delete portal/slot pair; records created at runtime; every
@@ -36,13 +44,19 @@
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { config } from '../../src/config/config.ts';
+import { type ApiRequestContext, dispatchRqo } from '../../src/core/api/dispatch.ts';
+import type { Rqo } from '../../src/core/concepts/rqo.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import {
 	mainIdentity,
 	resolveDataframeSlotTipos,
 } from '../../src/core/relations/dataframe_slots.ts';
-import { currentDataLang, runWithRequestLangs } from '../../src/core/resolve/request_lang.ts';
+import {
+	currentDataLang,
+	isChoosableDataLang,
+	runWithRequestLangs,
+} from '../../src/core/resolve/request_lang.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { duplicateSectionRecord } from '../../src/core/section/record/duplicate_record.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
@@ -260,7 +274,10 @@ afterAll(async () => {
 	await sql.unsafe('DELETE FROM matrix_time_machine WHERE section_tipo = $1', [SECTION]);
 	await sql.unsafe('DELETE FROM dedalo_ts_record_generation WHERE section_tipo = $1', [SECTION]);
 	await sql.unsafe(`DELETE FROM "${TABLE}" WHERE section_tipo = $1`, [SECTION]);
-	await sql.unsafe(`DELETE FROM matrix_activity WHERE data->>'section_tipo' = $1`, [SECTION]);
+	await sql.unsafe(
+		`DELETE FROM matrix_activity WHERE misc->'dd551'->0->'value'->>'section_tipo' = $1`,
+		[SECTION],
+	);
 	expect(await dropSituation(SITUATION)).toBe(0);
 }, 60_000);
 
@@ -403,5 +420,101 @@ describe('(3) the WIPE and its UNDELETE file a lang-less orphan in ONE lane (doo
 				`${name}: undelete row in the ${SPA} timeline`,
 			).toBeGreaterThan(0);
 		}, 60_000);
+	}
+});
+
+// ---------------------------------------------------------------- 4
+
+describe('(4) the LANG-LESS save door files where history files (owner ruling 2026-11-27, B10 request-lang law)', () => {
+	// A save from a request that names NO language (an API/MCP/scripted
+	// consumer; the browser client always sends source.lang) speaks the
+	// request's DATA lang (PHP dd_core_api::save `$source->lang ??
+	// DEDALO_DATA_LANG`): the write, its TM row, its echo and its activity row
+	// all land in currentDataLang() — the lane mainIdentity(K, '') files a
+	// doorless translatable in. Session data lang = L, deliberately NOT the
+	// install's menu data lang, so a door falling back to an install-wide
+	// default is told apart.
+	const L = ELL;
+	const context: ApiRequestContext = {
+		requestId: 'test',
+		clientIp: '127.0.0.1',
+		session: {
+			userId: USER_ID,
+			username: 'root',
+			isGlobalAdmin: true,
+			csrfToken: 'tok',
+			applicationLang: null,
+			dataLang: L,
+		},
+		csrfCandidate: 'tok',
+		principal: { userId: USER_ID, isGlobalAdmin: true, isDeveloper: true },
+	};
+	test(`precondition: ${L} is a choosable data lang and not the menu data lang`, () => {
+		expect(isChoosableDataLang(L)).toBe(true);
+		expect(L).not.toBe(NOLAN);
+		expect(config.menu.dataLang).not.toBe(L);
+	});
+	/** A K value whose items carry NO lang (the save door stamps it). */
+	const langless = (tipo: string): Item[] => {
+		switch (tipo) {
+			case K4:
+				return [{ id: 1, iri: 'http://example.org/langless', title: 'langless' }];
+			case K5:
+				return [{ section_tipo: SECTION, section_id: String(portalTarget) }];
+			default:
+				return [{ id: 1, value: `langless-${tipo}` }];
+		}
+	};
+	const expected: Record<string, string> = { [K1]: L, [K2]: NOLAN, [K3]: L, [K4]: L, [K5]: NOLAN };
+	for (const [name, tipo] of ALL) {
+		test(`${name}: save with no source.lang under session data lang ${L}`, async () => {
+			const id = await rec();
+			const want = expected[tipo] as string;
+			const response = await dispatchRqo(
+				{
+					action: 'save',
+					dd_api: 'dd_core_api',
+					source: { type: 'component', tipo, section_tipo: SECTION, section_id: id },
+					data: { changed_data: [{ action: 'set_data', value: langless(tipo) }] },
+				} as unknown as Rqo,
+				context,
+			);
+			expect(response.status, JSON.stringify(response.body).slice(0, 400)).toBe(200);
+			// (i) the stored items are in the effective lang.
+			if (tipo !== K5) {
+				const items = (await stored(id, COLUMN[tipo] as string, tipo)) as Item[];
+				expect(Array.isArray(items) && items.length > 0, 'the save stored items').toBe(true);
+				expect([...new Set(items.map((item) => item.lang))], `${name} stored lang`).toEqual([want]);
+			}
+			// (ii) the save's TM row is in that lang — and, for every sliced K, in
+			// the lane the history rule files the same request's doorless row.
+			const rows = await visibleRows(id, tipo);
+			expect(rows.length, 'the save wrote a visible row').toBeGreaterThan(0);
+			expect(langSet(rows), `${name} TM save lane`).toEqual([want]);
+			if (tipo === K1) {
+				const identity = await inLang(L, () => mainIdentity(K1, ''));
+				expect(identity.lang, 'both rules agree').toBe(L);
+				expect(langSet(rows)).toEqual([identity.lang]);
+			}
+			// (iii) the echo item is stamped with the slice it saved (sliced K only;
+			// an unsliced relation echo carries the request lang, unchanged).
+			if (tipo !== K5) {
+				const data = (response.body as { data: { data: Item[] } }).data.data;
+				const item = data.find((el) => el.tipo === tipo && String(el.section_id) === String(id));
+				expect(item?.lang, `${name} echo lang`).toBe(want);
+			}
+			// (iv) the activity SAVE row names the request's data lang.
+			const activity = (await sql.unsafe(
+				`SELECT misc->'dd551'->0->'value'->>'lang' AS lang FROM matrix_activity
+				  WHERE misc->'dd551'->0->'value'->>'section_tipo' = $1
+				    AND misc->'dd551'->0->'value'->>'section_id' = $2
+				    AND misc->'dd551'->0->'value'->>'tipo' = $3`,
+				[SECTION, String(id), tipo],
+			)) as { lang: string }[];
+			expect(
+				activity.map((row) => row.lang),
+				`${name} activity lang`,
+			).toEqual([L]);
+		}, 30_000);
 	}
 });

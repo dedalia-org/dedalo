@@ -1435,3 +1435,44 @@ the `unchanged` / `present` judgements that follow it and the typed `failed` + `
 conflicts, lanes and units stands; where it says a BEFORE image is restored "exactly", read: as
 the gates store it (byte-identical for every value that already passed them).
 
+
+## Addendum 2026-11-27 — the lang-less save (owner ruling, B10 request-lang law)
+
+Closes the "Open (owner decision)" paragraph of the 2026-09-30 door-lane addendum (and the
+`mainRowLang` KNOWN ASYMMETRY note in `dataframe_slots.ts`).
+
+Before: a `dd_core_api` `save` naming no `source.lang` wrote, echoed and logged its activity row
+under `lg-nolan` — a translatable's no-language slice — while the history rule
+(`mainIdentity(K, '')`) files the same request's translatable in `currentDataLang()`. The default
+was also a PHP divergence (`dd_core_api::save` is `$source->lang ?? DEDALO_DATA_LANG`).
+
+After: a save request naming no lang speaks the request's DATA lang — `request_lang.ts`
+`saveRequestLang(source.lang)`, ONE rule asked by both save doors (the persisted save and its
+temporal branch, `temporal.ts` `resolveTemporalSave`). That value feeds the write
+(`saveComponentData` → `effectiveSaveLang`), the activity row's `data.lang` and the echo. So:
+
+- a translatable main is stored, its TM row filed, and its echo stamped in `currentDataLang()` —
+  the lane history files it in; both rules agree;
+- a transliterable (`with_lang_versions`) or iri main, lang-less, now writes its data-lang
+  VERSION, no longer the `lg-nolan` base (PHP parity; what history files a speaking door in);
+- a plain non-translatable main and every relation stay `lg-nolan` (effectiveSaveLang /
+  the unsliced lane) — unchanged;
+- an unsliced (relation) echo is stamped with the request lang, as for an explicit lang — now
+  the data lang instead of `lg-nolan` when none was named;
+- a request that names `lg-nolan` explicitly is unchanged (still a doorless request).
+
+The browser client always sends `source.lang`, so its wire is unchanged; the change reaches
+API / MCP / scripted callers that omit it.
+
+Residual, named not fixed (not covered by the ruling): internal doors passing an EXPLICIT
+`lg-nolan` to `saveComponentData` (import_execute, tool_import_dedalo_csv,
+tool_propagate_component_data, companion_writes, tool_posterframe…) still file a translatable
+main's save slice in `lg-nolan` while history files `currentDataLang`. Read-side echo defaults
+(`resolve_echo.ts`, `read_facade.ts` `source.lang ?? 'lg-nolan'`) are reads, untouched.
+
+Gate: `test/unit/history_door_lane_agreement_native.test.ts` cell (4) (lang-less dispatch save
+under session data lang `lg-ell`: stored lang, TM save-row lang = `mainIdentity(K1, '').lang`,
+echo lang, activity `data.lang`; plain/portal `lg-nolan`) + `test/unit/temporal_door_native.test.ts`
+(lang-less temporal echo). Mutation-proved: the `lg-nolan` default restored at the write, the
+echo, the activity row, or the temporal door; slicedRowLang filing a doorless translatable in
+`lg-nolan`; effectiveSaveLang keeping the request lang for a plain main → red. No fixture change.

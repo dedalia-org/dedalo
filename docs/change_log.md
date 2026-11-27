@@ -97,6 +97,15 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-11-12-section-id-open-between`.
 
+- **"An interface language this installation does not offer, left on an old session, is no longer used."**
+
+    A session saved before the interface-language check could still carry a language the
+    installation does not offer, and every page was then labelled in it. Such a session now gets the
+    language chosen on the login page, or the installation's default interface language; picking a
+    language from the menu works as before.
+
+    Wire contract: `WC-2026-11-22-change-lang-declared-data-lang`.
+
 ### For administrators
 
 #### Security
@@ -157,6 +166,19 @@ Merged since the last release; these ship with the next one.
     Before, the **Update data** panel showed "Only root user can do this action" and asked "Empty selection. Continue?" in English, whatever the interface language. Both sentences now come from the label catalogs, like the rest of the panel.
 
 ### For developers
+
+#### Changed
+
+- **"A save request that names no language is saved in the request's data language, not in the no-language slot."**
+
+    A `dd_core_api` `save` (or a temporal save) without `source.lang` now speaks the request's data
+    language: a translatable component is stored, recorded in the history and echoed in
+    that language, and a transliterable or IRI component writes that language's version instead of
+    its `lg-nolan` base. Plain non-translatable components and relations still store `lg-nolan`; a
+    request that names a language, as the browser client always does, is unchanged. API and scripted
+    callers that relied on the `lg-nolan` default must now send `"lang": "lg-nolan"` explicitly.
+
+    Wire contract: `WC-2026-09-27-bulk-revert-undo-log`.
 
 #### Fixed
 

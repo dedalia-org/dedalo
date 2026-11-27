@@ -28,7 +28,11 @@ import { DedaloError } from '../../errors/dedalo_error.ts';
 import { specOf } from '../../errors/registry.ts';
 import type { ApiNotice } from '../../errors/schema.ts';
 import type { DataItem } from '../../resolve/component_data.ts';
-import { currentApplicationLang, currentDataLang } from '../../resolve/request_lang.ts';
+import {
+	currentApplicationLang,
+	currentDataLang,
+	saveRequestLang,
+} from '../../resolve/request_lang.ts';
 import { withTimeMachineReadScope } from '../../section/list_definitions/time_machine_list.ts';
 import type { ProducedData } from '../../section/read.ts';
 import { gateTimeMachineRead, routeSectionRead } from '../../section/read_facade.ts';
@@ -743,11 +747,15 @@ export const coreApiActions: Record<string, ActionHandler> = {
 			});
 		}
 
+		// The lang this request speaks: source.lang, or the request's data lang
+		// when it names none (B10 request-lang law, owner ruling 2026-11-27 —
+		// one value for the write, the activity row and the echo below).
+		const requestLang = saveRequestLang(source.lang);
 		const outcome = await saveComponentData({
 			componentTipo: source.tipo,
 			sectionTipo: source.section_tipo,
 			sectionId,
-			lang: source.lang ?? 'lg-nolan',
+			lang: requestLang,
 			changedData: dataPayload.changed_data,
 			userId: principal.userId,
 			// The actor the relation-insert read-grant gate judges — explicit, so
@@ -786,7 +794,7 @@ export const coreApiActions: Record<string, ActionHandler> = {
 				host,
 				data: {
 					msg: 'Saved component data',
-					lang: source.lang ?? 'lg-nolan',
+					lang: requestLang,
 					tipo: source.tipo,
 					table: (await getMatrixTableFromTipo(source.section_tipo)) ?? 'matrix',
 					// int, repealing the String() minting: a record address is emitted
@@ -815,7 +823,7 @@ export const coreApiActions: Record<string, ActionHandler> = {
 		// term edit repainted "فهرس Inventari Katalog …" (2026-08-03). Same
 		// predicate + effective lang as the write engine itself (isLangSlicedModel
 		// / translatable-or-iri, PHP get_element_lang).
-		const savedLang = source.lang ?? 'lg-nolan';
+		const savedLang = requestLang;
 		// The lang the echo item is STAMPED with: the slice's own lang (the
 		// instance lang a read of this component would carry — a plain
 		// non-translatable is lg-nolan whatever the request said, a
