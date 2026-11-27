@@ -73,3 +73,24 @@
   secret in it, none for a refused caller).
 - **Fixture interaction (DEC-14b):** NO re-harvest — the gates filter the new
   id out of the TS side before diffing.
+
+## Addendum 2026-11-27 — one run, one id (owner ruling LP-Q5)
+
+- **`migrate`** options gain `run_id?`: the id the first batch of this click
+  answered. Absent = a NEW run, minted by the door (`crypto.randomUUID()`); a
+  value that is not a lowercase UUID is refused by its NAME
+  (`maintenance.action_refused`), before anything is read or recorded, and is
+  never echoed. The answer `data` gains `run_id`.
+- **`dd551`** gains `run_id`: THE SAME on every row of one run — every batch of
+  one panel click (Check or Convert; the next click is a new run) and every
+  `part` of one command-line invocation (which also prints it, `run id : …`).
+  "EACH BATCH is its own row" above still holds: the rows of one click are
+  linked by `run_id`.
+- A correlation id, not authority: every row keeps its own actor and host, so
+  a forged id cannot make a row lie about who ran it.
+- Gates: `legacy_password_migration` (the exact key set; one id across the
+  batches of one click, a different one on the next click, dry included; a
+  malformed id refused by name with no row; the parts of one long run share
+  it; the command line's dry and execute runs differ and are printed) and the
+  client suite `test_legacy_passwords.js` (the first batch sends none; the
+  later ones send back the answered id; the next click sends none).

@@ -1,5 +1,5 @@
 // @license magnet:?xt=urn:btih:0b31508aeb0634b347b8270c7bee4d411b5d4109&dn=agpl-3.0.txt AGPL-3.0
-/*global it, describe, assert, get_label */
+/*global it, describe, assert, get_label, page_globals */
 /*eslint no-undef: "error"*/
 
 /**
@@ -238,6 +238,103 @@ describe('UPDATE_DATA_VERSION WIDGET', function () {
 		assert.include(info.textContent, '7.0.1');
 		assert.notInclude(info.textContent, '${');
 		card.remove();
+	});
+
+	// The root-only warning and the empty-selection confirm come from the label
+	// catalog too (owner ruling LP-Q7, 2026-11-27): no English literal in the renderer.
+	describe('root-only warning and empty-selection confirm (owner ruling LP-Q7)', () => {
+		const pending_value = () => {
+			return {
+				update_version: [7, 0, 1],
+				current_version_in_db: [7, 0, 0],
+				dedalo_version: [7, 0, 1],
+				updates: {},
+			};
+		};
+
+		/** Run `fn` with page_globals keys set (restored after). */
+		const with_globals = async (values, fn) => {
+			const before = {};
+			for (const key of Object.keys(values)) {
+				before[key] = { had: Object.hasOwn(page_globals, key), value: page_globals[key] };
+				page_globals[key] = values[key];
+			}
+			try {
+				return await fn();
+			} finally {
+				for (const key of Object.keys(values)) {
+					if (before[key].had) {
+						page_globals[key] = before[key].value;
+					} else {
+						delete page_globals[key];
+					}
+				}
+			}
+		};
+
+		it('both sentences are served labels, whole (no placeholder, no concatenation)', () => {
+			assert.isString(get_label.update_data_root_only, 'update_data_root_only is served');
+			assert.isString(
+				get_label.update_data_empty_selection_continue,
+				'update_data_empty_selection_continue is served',
+			);
+			assert.notInclude(get_label.update_data_root_only, '${');
+			assert.notInclude(get_label.update_data_empty_selection_continue, '${');
+		});
+
+		it('not root: the warning prints the catalog entry', async () => {
+			await with_globals({ is_root: false }, async () => {
+				await with_label('update_data_root_only', 'Solo root puede hacer esto', async () => {
+					const { card, content_data } = await render_in_card(pending_value());
+					const warning = content_data.querySelector('.body_response .warning');
+					assert.ok(warning, 'the warning renders');
+					assert.strictEqual(warning.textContent, 'Solo root puede hacer esto');
+					assert.notInclude(content_data.textContent, 'Only root user');
+					card.remove();
+				});
+			});
+		});
+
+		it('empty selection: the confirm asks the catalog sentence, whole', async () => {
+			const original_confirm = window.confirm;
+			const asked = [];
+			window.confirm = (message) => {
+				asked.push(message);
+				return false; // refused: nothing is sent
+			};
+			try {
+				await with_globals({ is_root: true, maintenance_mode: true }, async () => {
+					await with_label(
+						'update_data_empty_selection_continue',
+						'Selección vacía. ¿Seguir?',
+						async () => {
+							let on_submit = null;
+							const card = document.createElement('div');
+							container.appendChild(card);
+							const self = new update_data_version();
+							self.id = 'test_update_data_version_empty';
+							self.value = pending_value();
+							self.events_tokens = [];
+							self.node = card;
+							self.caller = {
+								init_form: (options) => {
+									on_submit = options.on_submit;
+								},
+							};
+							const content_data = await self.list({ render_level: 'content' });
+							card.appendChild(content_data);
+							assert.isFunction(on_submit, 'the form is offered to root in maintenance mode');
+							on_submit();
+							assert.deepEqual(asked, ['Selección vacía. ¿Seguir?']);
+							assert.notInclude(asked[0], '. Continue?');
+							card.remove();
+						},
+					);
+				});
+			} finally {
+				window.confirm = original_confirm;
+			}
+		});
 	});
 
 	it('an empty notice is no notice (the key is a sentence or absent)', async () => {

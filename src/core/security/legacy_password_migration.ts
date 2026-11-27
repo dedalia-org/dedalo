@@ -40,6 +40,16 @@
  * and ids: never a credential value, a hash, a plaintext or the key material.
  * Like every activity entry it is best-effort: a failed audit write is logged
  * on the server and does not undo (or fail) the conversion.
+ *
+ * ONE RUN, ONE ID (owner ruling LP-Q5, 2026-11-27): a panel click is several
+ * door calls (batches of 25), a long command-line run several entries (parts of
+ * 200 ids). Every entry of one run carries the same `run_id`, so a reader joins
+ * the batches of one click — and tells them from the next click's. The door
+ * mints it when the caller passes none (a new run: the first batch, every CLI
+ * invocation); the panel's later batches hand back the id the first answered.
+ * It is a correlation id, not authority: every row still carries its own actor
+ * and host. A supplied id that is not the door's own form (a lowercase UUID) is
+ * refused before anything is read.
  */
 
 import { AREA_MAINTENANCE_TIPO } from '../concepts/area.ts';
@@ -69,6 +79,8 @@ export interface LegacyPasswordCensus {
 }
 
 export interface LegacyPasswordMigrationReport extends LegacyPasswordCensus {
+	/** The run this call belongs to (see ONE RUN, ONE ID): pass it to the next batch. */
+	run_id: string;
 	/** false = a dry run: nothing was written. */
 	execute: boolean;
 	/** Legacy accounts THIS call looked at (a batch, or all of them). */
@@ -100,6 +112,11 @@ export interface LegacyPasswordMigrationOptions {
 	/** Look at no more than this many legacy accounts (absent = all). */
 	limit?: number;
 	/**
+	 * The run this call continues (a later batch of one panel click). Absent =
+	 * a new run: the door mints the id. Must match {@link LEGACY_CONVERSION_RUN_ID_PATTERN}.
+	 */
+	runId?: string;
+	/**
 	 * TEST SEAM: awaited after an account's hash is computed and before it is
 	 * written — where a concurrent password change lands. Production passes none.
 	 */
@@ -130,6 +147,14 @@ export const LEGACY_CONVERSION_ACTION = 'legacy_passwords.migrate';
  * entries, each complete, instead of one that the ceiling shortens.
  */
 export const LEGACY_CONVERSION_IDS_PER_ENTRY = 200;
+/** A run id as the door mints it (`crypto.randomUUID()`): a lowercase UUID, nothing else. */
+export const LEGACY_CONVERSION_RUN_ID_PATTERN =
+	/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** Whether `value` is a run id the door would have minted. */
+export function isLegacyConversionRunId(value: unknown): value is string {
+	return typeof value === 'string' && LEGACY_CONVERSION_RUN_ID_PATTERN.test(value);
+}
 
 /** What one run did, as its activity entries say it. */
 export interface ConversionRunFacts {
@@ -145,6 +170,8 @@ export interface ConversionRunFacts {
 	/** Legacy accounts left in the table; null when the run did not complete. */
 	remaining: number | null;
 	convertedSectionIds: readonly number[];
+	/** The run every entry of it names (see ONE RUN, ONE ID). */
+	runId: string;
 }
 
 export interface ConversionActivityEntry {
@@ -193,6 +220,7 @@ export function conversionActivityEntries(
 			),
 			part: index + 1,
 			parts,
+			run_id: facts.runId,
 		},
 	}));
 }
@@ -336,6 +364,19 @@ async function convertAccount(
 }
 
 /**
+ * The run this call belongs to: the caller's (a later batch of one click) or a
+ * new one. A supplied id that is not the door's own form is refused — before
+ * anything is read or recorded, and without echoing it.
+ */
+function runIdOf(options: LegacyPasswordMigrationOptions): string {
+	if (options.runId === undefined) return crypto.randomUUID();
+	if (!isLegacyConversionRunId(options.runId)) {
+		throw new Error('legacy password conversion: runId is not a run id the door mints');
+	}
+	return options.runId;
+}
+
+/**
  * Convert (or, dry, only examine) the accounts still on a v6 password value.
  * See the module header for the contract; see {@link LegacyPasswordMigrationReport}
  * for what each count means.
@@ -346,6 +387,7 @@ export async function migrateLegacyPasswords(
 	options: LegacyPasswordMigrationOptions = {},
 ): Promise<LegacyPasswordMigrationReport> {
 	const execute = options.execute === true;
+	const runId = runIdOf(options);
 	const rows = await readPasswordRows();
 	const census = censusOf(rows);
 	const { pending, batch } = selectBatch(rows, options);
@@ -368,6 +410,7 @@ export async function migrateLegacyPasswords(
 			unconverted: outcome.failed.length,
 			remaining,
 			convertedSectionIds: outcome.converted,
+			runId,
 		});
 	let remaining: number;
 	try {
@@ -385,6 +428,7 @@ export async function migrateLegacyPasswords(
 
 	return {
 		...census,
+		run_id: runId,
 		execute,
 		examined: batch.length,
 		recoverable: outcome.recoverable.length,

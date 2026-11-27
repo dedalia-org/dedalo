@@ -423,7 +423,8 @@ const get_content_data = async function(self) {
 				ui.create_dom_element({
 					element_type	: 'div',
 					class_name		: 'warning',
-					inner_html		: 'Only root user can do this action',
+					// worded by the label catalog (owner ruling LP-Q7)
+					text_content	: get_label.update_data_root_only,
 					parent			: body_response
 				})
 				break;
@@ -451,8 +452,8 @@ const get_content_data = async function(self) {
 							// before sending an effectively empty updates_checked payload.
 							const empty_selection = Object.values(updates_checked).every((v) => v === false)
 							if (empty_selection) {
-								const msg = (get_label.empty_selection || 'Empty selection') + '. Continue?'
-								if (!confirm( msg )) {
+								// one whole sentence from the label catalog (owner ruling LP-Q7)
+								if (!confirm( get_label.update_data_empty_selection_continue )) {
 									return
 								}
 							}

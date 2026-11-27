@@ -16,7 +16,8 @@
  *                  batches, and answers a per-run report. Every batch, dry
  *                  or executed, is recorded in the activity log by the door
  *                  (the admin, the converted user ids, the counts, dry/execute
- *                  — owner ruling 2026-11-20).
+ *                  — owner ruling 2026-11-20), the batches of one click
+ *                  linked by one `run_id` (owner ruling LP-Q5).
  *
  * NEVER ON THE WIRE, IN A LOG OR IN A REPORT: a stored password value (old or
  * new), a plaintext, or the key material that was typed (it is read from the
@@ -50,6 +51,21 @@ function keyOption(options: Record<string, unknown>, name: string): string | und
 	if (typeof value !== 'string' || value.length > KEY_MAX_LENGTH) {
 		// The NAME of the option, never its value.
 		refuseAction(`Error. '${name}' must be a text of at most ${KEY_MAX_LENGTH} characters.`);
+	}
+	return value;
+}
+
+/**
+ * The optional `run_id`: the id the run's first batch answered (owner ruling
+ * LP-Q5 — the batches of one click are one run). Absent = a new run.
+ */
+async function runIdOption(options: Record<string, unknown>): Promise<string | undefined> {
+	const value = options.run_id;
+	if (value === undefined || value === null) return undefined;
+	const { isLegacyConversionRunId } = await import('../../security/legacy_password_migration.ts');
+	if (!isLegacyConversionRunId(value)) {
+		// The NAME of the option, never its value.
+		refuseAction("Error. 'run_id' must be the run id a previous batch answered.");
 	}
 	return value;
 }
@@ -91,7 +107,8 @@ async function legacyPasswordsGetValue(): Promise<WidgetResponse> {
  * One batch of the migration. Options: `information` / `info_key` (the v6
  * DEDALO_INFORMATION / DEDALO_INFO_KEY; empty = v6's own defaults), `execute`
  * (true writes; anything else is a dry run), `after` (the previous batch's
- * `next_after`), `limit` (≤ {@link LEGACY_PASSWORDS_BATCH}).
+ * `next_after`), `limit` (≤ {@link LEGACY_PASSWORDS_BATCH}), `run_id` (the
+ * id the first batch of this click answered; absent = a new run).
  */
 async function legacyPasswordsMigrate(
 	options: Record<string, unknown>,
@@ -107,6 +124,7 @@ async function legacyPasswordsMigrate(
 		infoKey: keyOption(options, 'info_key') ?? config.entity,
 	};
 	const after = integerOption(options, 'after');
+	const runId = await runIdOption(options);
 	const limit = Math.min(
 		Math.max(integerOption(options, 'limit') ?? LEGACY_PASSWORDS_BATCH, 1),
 		LEGACY_PASSWORDS_BATCH,
@@ -121,10 +139,13 @@ async function legacyPasswordsMigrate(
 		execute: options.execute === true,
 		limit,
 		...(after === undefined ? {} : { afterSectionId: after }),
+		...(runId === undefined ? {} : { runId }),
 	});
 	recordLegacyPasswordAccounts(report.remaining);
 	return {
 		data: {
+			// The run's id: the next batch of this click sends it back.
+			run_id: report.run_id,
 			execute: report.execute,
 			accounts: report.accounts,
 			argon2: report.argon2,

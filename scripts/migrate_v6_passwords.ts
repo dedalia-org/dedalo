@@ -140,7 +140,9 @@ async function main(): Promise<void> {
 	console.log(`\n\x1b[1m▶ v6 → v7 password migration — ${execute ? 'EXECUTE' : 'DRY-RUN'}\x1b[0m`);
 	console.log(`  users with a password : ${plan.accounts}`);
 	console.log(`  already Argon2id      : ${plan.argon2}`);
-	console.log(`  legacy (v6 AES)       : ${plan.legacy}\n`);
+	console.log(`  legacy (v6 AES)       : ${plan.legacy}`);
+	// The activity log's id for this run (owner ruling LP-Q5): how to find its rows.
+	console.log(`  run id                : ${plan.run_id}\n`);
 
 	if (plan.legacy === 0) {
 		console.log('✔ nothing to do — every user is already on Argon2id.');

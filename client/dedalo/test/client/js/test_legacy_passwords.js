@@ -337,6 +337,50 @@ describe('LEGACY_PASSWORDS WIDGET', function () {
 		});
 	});
 
+	describe('one click is one run (owner ruling LP-Q5)', () => {
+		it('the first batch sends no run_id; the later ones send back the one it answered; the next click starts a new run', async () => {
+			const self = build_self(panel_value(5));
+			const patched = patch_request([
+				ok(batch_report({ examined: 2, recoverable: 2, next_after: 20, run_id: 'r1' })),
+				ok(batch_report({ examined: 2, recoverable: 2, next_after: 31, run_id: 'r1' })),
+				ok(batch_report({ examined: 1, recoverable: 1, next_after: null, run_id: 'r1' })),
+				ok(batch_report({ examined: 1, recoverable: 1, next_after: 40, run_id: 'r2' })),
+				ok(batch_report({ examined: 1, recoverable: 1, next_after: null, run_id: 'r2' })),
+			]);
+			try {
+				const first = await self.migrate({
+					information: INFORMATION,
+					info_key: INFO_KEY,
+					execute: false,
+				});
+				assert.isNull(first.error);
+				assert.strictEqual(patched.sent.length, 3, 'one request per batch');
+				assert.deepEqual(
+					patched.sent.map((body) => body.options.run_id),
+					[undefined, 'r1', 'r1'],
+					'the batches of one click are one run',
+				);
+				assert.notProperty(patched.sent[0].options, 'run_id', 'a new run names no id');
+
+				const second = await self.migrate({
+					information: INFORMATION,
+					info_key: INFO_KEY,
+					execute: true,
+				});
+				assert.isNull(second.error);
+				assert.strictEqual(patched.sent.length, 5);
+				assert.notProperty(
+					patched.sent[3].options,
+					'run_id',
+					'the next click does not continue the previous run',
+				);
+				assert.strictEqual(patched.sent[4].options.run_id, 'r2');
+			} finally {
+				patched.restore();
+			}
+		});
+	});
+
 	describe('convert', () => {
 		const with_confirm = async (answer, run) => {
 			const original = window.confirm;

@@ -29,6 +29,40 @@ export function isArgon2Hash(value: unknown): value is string {
 }
 
 /**
+ * What checking a typed password against a STORED Argon2 value found — THE ONE
+ * verify of a stored dd133 value (owner ruling LP-Q8, 2026-11-27):
+ *   `match`     the password is right;
+ *   `mismatch`  the password is wrong;
+ *   `malformed` the stored value starts `$argon2` but is no hash Bun can read
+ *               (a hand-edited row, a cut restore): `Bun.password.verify`
+ *               THREW. `code` is Bun's own refusal code
+ *               (PASSWORD_INVALID_ENCODING, …) — never its message and never
+ *               the value, so a caller may log it.
+ * Never throws: the login answers a malformed value as a wrong password
+ * (auth.ts) instead of an internal error.
+ */
+export type StoredPasswordCheck =
+	| { outcome: 'match' }
+	| { outcome: 'mismatch' }
+	| { outcome: 'malformed'; code: string };
+
+export async function verifyStoredPassword(
+	password: string,
+	stored: string,
+): Promise<StoredPasswordCheck> {
+	try {
+		return { outcome: (await Bun.password.verify(password, stored)) ? 'match' : 'mismatch' };
+	} catch (error) {
+		const code = (error as { code?: unknown } | null)?.code;
+		// Bun's codes are short upper-case identifiers; anything else is not echoed.
+		return {
+			outcome: 'malformed',
+			code: typeof code === 'string' && /^[A-Z0-9_]{1,64}$/.test(code) ? code : 'UNKNOWN',
+		};
+	}
+}
+
+/**
  * How a stored dd133 value stands with the login — THE ONE DEFINITION of a
  * "legacy account" (T2 B1 review LOW-1: the login, the /health counter and the
  * conversion door each spelled their own):

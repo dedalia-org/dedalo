@@ -27,8 +27,29 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-11-27-root-account-operator`.
 
-??? note "Wire contract — 1 entry"
+#### Changed
 
+- **Every activity-log entry of one password conversion run now carries the same run id.**
+
+    The **Legacy passwords** panel converts accounts 25 at a time, and each batch writes its own entry to the activity log. Until now nothing in those entries showed which ones came from the same click. Now every entry of one run carries the same `run_id`, whether the run is one click on **Check** or **Convert**, or one `bun run dedalo:migrate-passwords` command, and the next click starts a new run with a new id. The command line prints the id, so you can find the run's entries in the log.
+
+    Wire contract: `WC-2026-11-19-maintenance-legacy-passwords-widget`.
+
+#### Fixed
+
+- **A damaged stored password no longer makes the login fail with a server error.**
+
+    Before, if a user's stored password looked like an Argon2 hash but was damaged (for example, edited by hand in the database or cut short in a restore), a login attempt for that account failed with an internal server error. Now the login refuses it with the same message as a wrong password, and the attempt counts towards the failed-login limit. The server log names the account by its id, never the stored value, so you can reset that account's password. Use `bun run root:password` if the account is root.
+
+    Wire contract: `WC-2026-11-27-login-malformed-argon2-refused`.
+
+- **The Update data panel's root-only warning and its empty-selection question are now translated.**
+
+    Before, the **Update data** panel showed "Only root user can do this action" and asked "Empty selection. Continue?" in English, whatever the interface language. Both sentences now come from the label catalogs, like the rest of the panel.
+
+??? note "Wire contract — 2 entries"
+
+    - `WC-2026-11-27-login-malformed-argon2-refused`
     - `WC-2026-11-27-root-account-operator`
 
 ## 7.0.0-beta.9 — 2026-11-26

@@ -479,6 +479,7 @@ describe('the conversion from the server — the legacy_passwords widget and its
 				'next_after',
 				'recoverable',
 				'remaining',
+				'run_id',
 				'skipped',
 			]);
 			expect(report).toMatchObject({
@@ -638,10 +639,13 @@ describe('the conversion from the server — the legacy_passwords widget and its
 			'part',
 			'parts',
 			'remaining',
+			'run_id',
 			'skipped',
 			'unconverted',
 			'via',
 		];
+		/** A run id as the door mints it (owner ruling LP-Q5): a lowercase UUID. */
+		const RUN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 		/** No stored value (old or new), plaintext, typed key or hash of any kind in `text`. */
 		function expectNoSecret(text: string, stored: Iterable<string>, where: string): void {
@@ -662,8 +666,9 @@ describe('the conversion from the server — the legacy_passwords widget and its
 		test('a panel run that executes writes ONE row: the admin, the maintenance area, the converted ids, the counts — and no secret', async () => {
 			const before = await storedPasswords();
 			const report = (await call(migrateRqo({ ...KEYS, execute: true, after: AFTER })))
-				.data as Record<string, number>;
+				.data as Record<string, number> & { run_id: string };
 			const after = await storedPasswords();
+			expect(report.run_id).toMatch(RUN_ID);
 			const rows = await conversionRows(base);
 			expect(rows).toHaveLength(1);
 			const row = rows[0] as ConversionRow;
@@ -686,6 +691,7 @@ describe('the conversion from the server — the legacy_passwords widget and its
 				converted_section_ids: [999_000_781, 999_000_782, 999_000_784],
 				part: 1,
 				parts: 1,
+				run_id: report.run_id,
 			});
 			expectNoSecret(row.raw, [...before.values(), ...after.values()], 'in the activity row');
 			// The accounts are named by id only.
@@ -700,7 +706,8 @@ describe('the conversion from the server — the legacy_passwords widget and its
 			const dry = (await call(migrateRqo({ ...KEYS, after: AFTER }))).data as Record<
 				string,
 				number
-			>;
+			> & { run_id: string };
+			expect(dry.run_id).toMatch(RUN_ID);
 			expect(dry.recoverable).toBe(3);
 			expect(await storedPasswords()).toEqual(before);
 			const rows = await conversionRows(base);
@@ -724,6 +731,7 @@ describe('the conversion from the server — the legacy_passwords widget and its
 				converted_section_ids: [],
 				part: 1,
 				parts: 1,
+				run_id: dry.run_id,
 			});
 			expectNoSecret(row.raw, before.values(), 'in the dry-run activity row');
 			// A dry run with keys that decrypt nobody (a guess) is on record as well.
@@ -774,6 +782,96 @@ describe('the conversion from the server — the legacy_passwords widget and its
 			]);
 		});
 
+		/** One panel click: the cursor loop, threading the run id the first batch answered. */
+		async function click(execute: boolean): Promise<string[]> {
+			const runIds: string[] = [];
+			let after: number | null = AFTER;
+			let runId: string | null = null;
+			for (let guard = 0; after !== null && guard < 10; guard++) {
+				const report = (
+					await call(
+						migrateRqo({
+							...KEYS,
+							execute,
+							after,
+							limit: 1,
+							...(runId === null ? {} : { run_id: runId }),
+						}),
+					)
+				).data as { next_after: number | null; run_id: string };
+				runIds.push(report.run_id);
+				runId = report.run_id;
+				after = report.next_after ?? null;
+			}
+			return runIds;
+		}
+
+		test('the batches of one click share ONE run id; the next click is another (owner ruling LP-Q5)', async () => {
+			const first = await click(true);
+			// FLOOR: a click of several batches.
+			expect(first.length).toBe(4);
+			const firstId = first[0] as string;
+			expect(firstId).toMatch(RUN_ID);
+			expect(new Set(first)).toEqual(new Set([firstId]));
+			const rows = await conversionRows(base);
+			expect(rows).toHaveLength(4);
+			for (const row of rows) expect(row.data.run_id).toBe(firstId);
+
+			await plant();
+			const mid = await activityHighWater();
+			const second = await click(true);
+			const secondId = second[0] as string;
+			expect(secondId).toMatch(RUN_ID);
+			expect(secondId).not.toBe(firstId);
+			expect(new Set(second)).toEqual(new Set([secondId]));
+			const secondRows = await conversionRows(mid);
+			expect(secondRows.length).toBeGreaterThan(0);
+			for (const row of secondRows) expect(row.data.run_id).toBe(secondId);
+
+			// A dry click is a run too: one id across its batches, its own.
+			const dryMid = await activityHighWater();
+			const dry = await click(false);
+			const dryId = dry[0] as string;
+			expect(dryId).toMatch(RUN_ID);
+			expect(new Set(dry)).toEqual(new Set([dryId]));
+			expect([firstId, secondId]).not.toContain(dryId);
+			for (const row of await conversionRows(dryMid)) expect(row.data.run_id).toBe(dryId);
+		});
+
+		test('a malformed run id is refused by NAME, writes nothing and leaves no activity row', async () => {
+			const before = await storedPasswords();
+			const marker = '<script>zz_run</script>';
+			const bodies = [
+				await call(migrateRqo({ ...KEYS, execute: true, after: AFTER, run_id: marker })),
+				await call(migrateRqo({ ...KEYS, execute: true, after: AFTER, run_id: 'x'.repeat(2000) })),
+				await call(migrateRqo({ ...KEYS, execute: true, after: AFTER, run_id: 7 })),
+				// a UUID in the wrong case is not the door's own form
+				await call(
+					migrateRqo({
+						...KEYS,
+						execute: true,
+						after: AFTER,
+						run_id: 'AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE',
+					}),
+				),
+			];
+			for (const body of bodies) {
+				expect(body.ok).toBe(false);
+				const error = body.error as { code: string; message?: string };
+				expect(error.code).toBe('maintenance.action_refused');
+				expect(JSON.stringify(body)).toContain('run_id');
+			}
+			expect(JSON.stringify(bodies)).not.toContain(marker);
+			expect(JSON.stringify(bodies)).not.toContain('x'.repeat(50));
+			expect(await storedPasswords()).toEqual(before);
+			expect(await conversionRows(base)).toEqual([]);
+			// The door refuses one too, before it reads or records anything.
+			await expect(
+				migrateLegacyPasswords(MATERIAL, DOOR_ACTOR, { execute: true, runId: 'zz' }),
+			).rejects.toThrow();
+			expect(await conversionRows(base)).toEqual([]);
+		});
+
 		test('a run that dies half way still records what it wrote', async () => {
 			const run = migrateLegacyPasswords(MATERIAL, DOOR_ACTOR, {
 				execute: true,
@@ -813,6 +911,7 @@ describe('the conversion from the server — the legacy_passwords widget and its
 					unconverted: 2,
 					remaining: 2,
 					convertedSectionIds: ids,
+					runId: '11111111-2222-4333-8444-555555555555',
 				},
 			);
 			expect(entries).toHaveLength(3);
@@ -821,6 +920,12 @@ describe('the conversion from the server — the legacy_passwords widget and its
 				[1, 3],
 				[2, 3],
 				[3, 3],
+			]);
+			// ONE run id across the parts of one run (owner ruling LP-Q5).
+			expect(entries.map((entry) => entry.data.run_id)).toEqual([
+				'11111111-2222-4333-8444-555555555555',
+				'11111111-2222-4333-8444-555555555555',
+				'11111111-2222-4333-8444-555555555555',
 			]);
 			for (const entry of entries) {
 				// what the activity writer stores is the entry itself: nothing shortened or dropped
@@ -865,6 +970,10 @@ describe('the conversion from the server — the legacy_passwords widget and its
 			expect(dryRows).toHaveLength(1);
 			expect(dryRows[0]?.host).toBe('cli');
 			expect(Object.keys(dryRows[0]?.data ?? {}).sort()).toEqual([...DATA_KEYS, 'os_user'].sort());
+			const dryRunId = dryRows[0]?.data.run_id as string;
+			expect(dryRunId).toMatch(RUN_ID);
+			// The command line prints the id, so the operator can find the rows.
+			expect(dry.text).toContain(dryRunId);
 			expect(dryRows[0]?.data).toMatchObject({
 				via: 'cli',
 				execute: false,
@@ -904,6 +1013,9 @@ describe('the conversion from the server — the legacy_passwords widget and its
 				remaining: census.legacy - 3,
 				converted_section_ids: [999_000_781, 999_000_782, 999_000_784],
 			});
+			expect(row.data.run_id).toMatch(RUN_ID);
+			expect(row.data.run_id).not.toBe(dryRunId);
+			expect(run.text).toContain(row.data.run_id as string);
 			expect(typeof row.data.os_user).toBe('string');
 			expect((row.data.os_user as string).length).toBeGreaterThan(0);
 			const stored = [...before.values(), ...after.values()];

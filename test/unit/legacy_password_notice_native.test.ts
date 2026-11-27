@@ -156,6 +156,9 @@ describe('ONE meaning of "legacy account" (the login, the /health counter and th
 			[await Bun.password.hash('Conforming-Passw0rd-2017!', 'argon2id'), 'argon2'],
 			// another Argon2 variant is still a hash the login verifies
 			[await Bun.password.hash('Conforming-Passw0rd-2017!', { algorithm: 'argon2i' }), 'argon2'],
+			// starts like a hash but Bun cannot read it: no v6 value (not counted legacy),
+			// and the login refuses it as a wrong password — no throw (owner ruling LP-Q8)
+			['$argon2id$garbage', 'argon2'],
 			['', 'none'],
 		];
 		// FLOOR: every kind is exercised.

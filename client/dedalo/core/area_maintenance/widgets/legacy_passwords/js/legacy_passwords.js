@@ -150,6 +150,10 @@ export const next_cursor = (previous, batch) => {
 legacy_passwords.prototype.migrate = async (options) => {
 	let report = empty_report(options.execute);
 	let after = null;
+	// ONE click is ONE run (owner ruling LP-Q5): the first batch names no run, the
+	// server mints its id, and every later batch of this click sends it back so the
+	// activity log links them. The next click starts again from null — a new run.
+	let run_id = null;
 
 	// bounded: a run is at most this many requests, whatever the server answers
 	for (let i = 0; i < 100000; i++) {
@@ -169,6 +173,7 @@ legacy_passwords.prototype.migrate = async (options) => {
 					info_key: options.info_key || '',
 					execute: options.execute === true,
 					...(after === null ? {} : { after: after }),
+					...(run_id === null ? {} : { run_id: run_id }),
 				},
 			},
 			retries: 1, // one try only: a batch is never re-sent behind the operator's back
@@ -193,6 +198,9 @@ legacy_passwords.prototype.migrate = async (options) => {
 					message: 'The server answered with an unreadable response',
 				},
 			};
+		}
+		if (typeof batch.run_id === 'string') {
+			run_id = batch.run_id;
 		}
 		report = add_batch(report, batch);
 		if (typeof options.on_progress === 'function') {

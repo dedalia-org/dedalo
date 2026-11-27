@@ -37,7 +37,12 @@ import { config } from '../../config/config.ts';
 import { sql } from '../db/postgres.ts';
 import { ARGON2_OPTIONS, needsPasswordRehash } from './argon2_params.ts';
 import { MIGRATE_PASSWORDS_COMMAND } from './legacy_password_command.ts';
-import { isArgon2Hash, storedPasswordState } from './password_hash.ts';
+import {
+	isArgon2Hash,
+	type StoredPasswordCheck,
+	storedPasswordState,
+	verifyStoredPassword,
+} from './password_hash.ts';
 import { resolvePrincipal } from './permissions.ts';
 import { LOGIN_COST_UPGRADE_SCOPE, runWithoutAccountRevocation } from './revocation.ts';
 import { endUserSessions } from './session_media.ts';
@@ -491,6 +496,56 @@ function announceActiveAccountState(
 }
 
 /**
+ * The verify did not match: a wrong password, or a stored value Bun cannot read
+ * (`refuseMalformedStoredHash`). Both answer the same ambiguous refusal.
+ */
+async function refuseUnverifiedPassword(
+	check: Exclude<StoredPasswordCheck, { outcome: 'match' }>,
+	sectionId: number,
+	attempt: { username: string; password: string; clientIp: string; recordFailure: () => void },
+): Promise<LoginResult> {
+	if (check.outcome === 'malformed') {
+		return refuseMalformedStoredHash(sectionId, check.code, attempt);
+	}
+	attempt.recordFailure();
+	await logLoginActivity('deny', 'wrong password', attempt.username, attempt.clientIp);
+	return { ok: false, message: LOGIN_FAILED_MESSAGE };
+}
+
+/**
+ * A stored value that starts `$argon2` but is no hash Bun can read (owner ruling
+ * LP-Q8, 2026-11-27; WC-2026-11-27-login-malformed-argon2-refused). It used to
+ * make the verify THROW, and the login answered an internal error. Now it is a
+ * WRONG PASSWORD to the caller — the same ambiguous sentence, counted against
+ * the throttle, at the same cost (AUTHZ-03: the throw is instant, so the decoy
+ * verify is spent here) — and LOUD on the server, naming the account by its
+ * id and Bun's refusal code: never the stored value, never the error message.
+ * `storedPasswordState` still calls such a value `argon2` (it is no v6 value),
+ * so the legacy census and its panel do not list it: this line is how an
+ * operator finds it.
+ */
+async function refuseMalformedStoredHash(
+	sectionId: number,
+	code: string,
+	attempt: { username: string; password: string; clientIp: string; recordFailure: () => void },
+): Promise<LoginResult> {
+	await normalizeTiming(attempt.password);
+	attempt.recordFailure();
+	const fix =
+		sectionId === -1 ? 'set a new root password (`bun run root:password`)' : 'reset its password';
+	console.error(
+		`auth: account dd128/${String(sectionId)} has a malformed Argon2 password value (${code}) and cannot log in — ${fix}.`,
+	);
+	await logLoginActivity(
+		'deny',
+		'Malformed stored password hash',
+		attempt.username,
+		attempt.clientIp,
+	);
+	return { ok: false, message: LOGIN_FAILED_MESSAGE };
+}
+
+/**
  * Authenticate and open a session. `clientIp` feeds the throttle key — the
  * HTTP layer passes the proxy-validated address.
  */
@@ -521,11 +576,14 @@ export async function login(
 	if (candidate.user === null) return candidate.refusal;
 	const user = candidate.user;
 
-	const verified = await Bun.password.verify(password, user.passwordHash);
-	if (!verified) {
-		recordFailure();
-		await logLoginActivity('deny', 'wrong password', username, clientIp);
-		return { ok: false, message: LOGIN_FAILED_MESSAGE };
+	const check = await verifyStoredPassword(password, user.passwordHash);
+	if (check.outcome !== 'match') {
+		return refuseUnverifiedPassword(check, user.section_id, {
+			username,
+			password,
+			clientIp,
+			recordFailure,
+		});
 	}
 
 	clearAttempts(throttleKey);
