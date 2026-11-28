@@ -28,6 +28,10 @@
  * tree is this release; "update that instance first" when it is an earlier one
  * — a sibling on an earlier release has no re-render command in its tree, and
  * its own refresh would render its release's drop-ins, never this one's.
+ * A sibling whose record cannot be read blocks (fail closed) — EXCEPT a
+ * hand-installed one (RCD-34: no record + server drop-in stamped 'manual',
+ * `isManualSibling`): it is judged by its BYTES against this release's page
+ * render (`manualSiblingBlocker`, manual_sibling.ts) — equal = ready.
  */
 
 import { readFileSync } from 'node:fs';
