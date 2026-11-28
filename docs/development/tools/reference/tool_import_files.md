@@ -14,7 +14,7 @@ Key behaviours to know:
 
 - **The filename can drive everything.** `get_file_data()` parses each name with one regex into `{section_id, base_name, letter, extension}`. Supported shapes: `73-my image-A.tiff`, `73-A.tiff`, `73.jpg`, `73-my image.tif`, `My image-A.tiff`, `My image.tiff`. The leading digits are the source `section_id` (empty when the name is non-numeric); the trailing `-A`/`-B` letter selects a target field/slot.
 - **The destination is described by a `ddo_map`**, declared in the *target element's* ontology `properties.tool_config.tool_import_files`. Each map entry has a `role` (`target_component`, `target_filename`, `target_date`, `input_component`, `component_option`) that tells the tool what to do with that component.
-- **Existing data is never overwritten.** `target_filename` and `target_date` are only written when the component is empty.
+- **Existing data is never overwritten.** `target_filename` and `target_date` are only written when the component is empty. The emptiness is judged on the destination row under its row lock, in the same transaction as the save (`readMatrixKeyForUpdate`), so a value someone saves while the import runs is waited for and kept.
 - **Date extraction is per media type.** Images use ImageMagick EXIF, AV uses FFmpeg, PDF uses `pdfinfo` (`-rawdates` → CreationDate). A model the tool does not recognise yields no date (logged, not fatal).
 
 ## How it works

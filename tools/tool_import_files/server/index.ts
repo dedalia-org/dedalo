@@ -40,7 +40,8 @@ import { copyFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { MediaTypeSpec } from '../../../src/core/concepts/media.ts';
 import { sanitizeClientSqo } from '../../../src/core/concepts/sqo.ts';
-import { readMatrixRecord } from '../../../src/core/db/matrix.ts';
+import { type MatrixJsonbColumn, readMatrixRecord } from '../../../src/core/db/matrix.ts';
+import { readMatrixKeyForUpdate } from '../../../src/core/db/matrix_write.ts';
 import { withTransaction } from '../../../src/core/db/postgres.ts';
 import { DedaloError, ok } from '../../../src/core/errors/index.ts';
 import { getMediaFileDate, withDedaloTime } from '../../../src/core/media/file_date.ts';
@@ -162,6 +163,42 @@ async function readStoredItems(
 	const model = await getModelByTipo(componentTipo);
 	if (model === null) return [];
 	return readComponentItems(record, componentTipo, model) ?? [];
+}
+
+/**
+ * THE FILL-WHEN-EMPTY DECISION IS TAKEN ON THE LOCKED ROW (RCD-40 twin). The
+ * target_filename / target_date roles write only into an EMPTY component, and
+ * the destination may be a pre-existing record a curator is editing: an
+ * unlocked check let a human save committed between the check and the
+ * `set_data` be overwritten. `readMatrixKeyForUpdate` holds the row to COMMIT
+ * (and refuses outside a transaction, so the lock cannot be silently lost); the
+ * items are then decoded through the read chokepoint on the same connection,
+ * after the lock — the version the save that follows is judged against. A
+ * vanished row reads as empty: the save that follows refuses it (saveRefused).
+ */
+async function readLockedStoredItems(grant: {
+	sectionTipo: string;
+	sectionId: number;
+	componentTipo: string;
+}): Promise<unknown[]> {
+	const { sectionTipo, sectionId, componentTipo } = grant;
+	const table = await getMatrixTableFromTipo(sectionTipo);
+	const model = await getModelByTipo(componentTipo);
+	const column = model === null ? null : getColumnNameByModel(model);
+	if (table === null || model === null || column === null) {
+		throw new DedaloError('request.invalid_tipo', {
+			coordinates: { tipo: componentTipo, section_tipo: sectionTipo },
+		});
+	}
+	const locked = await readMatrixKeyForUpdate(
+		table,
+		sectionTipo,
+		sectionId,
+		column as MatrixJsonbColumn,
+		componentTipo,
+	);
+	const record = locked === null ? null : await readMatrixRecord(table, sectionTipo, sectionId);
+	return record === null ? [] : (readComponentItems(record, componentTipo, model) ?? []);
 }
 
 /** Read the first stored value of a (filename) component on a record. */
@@ -664,28 +701,34 @@ export async function setComponentsData(options: SetComponentsDataOptions): Prom
 				// Fill ONLY when the component is currently empty (PHP :1653-1654) —
 				// re-importing never overwrites a manually edited value. The check is
 				// across ALL langs (readComponentItems raw items): more conservative
-				// than PHP's instance-lang get_data, same protective intent.
-				const existing = await readStoredItems(ddoSectionTipo, destinationSectionId, tipo);
-				if (existing.length > 0) break;
+				// than PHP's instance-lang get_data, same protective intent. ONE
+				// transaction from the locked check to the save (RCD-40 twin): the
+				// save JOINS it, so a curator save committed meanwhile is SEEN.
 				const value = filenameValueFor(currentFileName, ddo.only_basename === true);
-				const save = await saveComponentData({
-					componentTipo: grant.componentTipo,
-					sectionTipo: grant.sectionTipo,
-					sectionId: grant.sectionId,
-					lang,
-					changedData: [{ action: 'set_data', id: null, value: [{ value, lang }] }],
-					userId,
+				await withTransaction(async () => {
+					if ((await readLockedStoredItems(grant)).length > 0) return;
+					const save = await saveComponentData({
+						componentTipo: grant.componentTipo,
+						sectionTipo: grant.sectionTipo,
+						sectionId: grant.sectionId,
+						lang,
+						changedData: [{ action: 'set_data', id: null, value: [{ value, lang }] }],
+						userId,
+					});
+					if (!save.ok) {
+						throw saveRefused(`target_filename save failed on '${tipo}': ${save.message}`, tipo);
+					}
 				});
-				if (!save.ok) {
-					throw saveRefused(`target_filename save failed on '${tipo}': ${save.message}`, tipo);
-				}
 				break;
 			}
 
 			case 'target_date': {
 				// PHP (:1674-1688 + get_media_file_date :421): extract the staged
 				// file's EXIF/container/PDF capture date and fill the component ONLY
-				// when it is currently empty; no readable date SILENTLY SKIPS.
+				// when it is currently empty; no readable date SILENTLY SKIPS. The
+				// unlocked read only spares the date extraction on a filled record;
+				// the DECISION is re-taken on the locked row, in the save's
+				// transaction (RCD-40 twin) — the extraction itself runs unlocked.
 				const existing = await readStoredItems(ddoSectionTipo, destinationSectionId, tipo);
 				if (existing.length > 0) break;
 				const mediaDate =
@@ -695,19 +738,22 @@ export async function setComponentsData(options: SetComponentsDataOptions): Prom
 				if (mediaDate === null) break; // PHP skip-when-empty
 				// Persisted shape (PHP :1683-1686 + component_date::save add_time):
 				// one data element {start: dd_date} with the server-computed 'time'.
-				const save = await saveComponentData({
-					componentTipo: grant.componentTipo,
-					sectionTipo: grant.sectionTipo,
-					sectionId: grant.sectionId,
-					lang,
-					changedData: [
-						{ action: 'set_data', id: null, value: [{ start: withDedaloTime(mediaDate) }] },
-					],
-					userId,
+				await withTransaction(async () => {
+					if ((await readLockedStoredItems(grant)).length > 0) return;
+					const save = await saveComponentData({
+						componentTipo: grant.componentTipo,
+						sectionTipo: grant.sectionTipo,
+						sectionId: grant.sectionId,
+						lang,
+						changedData: [
+							{ action: 'set_data', id: null, value: [{ start: withDedaloTime(mediaDate) }] },
+						],
+						userId,
+					});
+					if (!save.ok) {
+						throw saveRefused(`target_date save failed on '${tipo}': ${save.message}`, tipo);
+					}
 				});
-				if (!save.ok) {
-					throw saveRefused(`target_date save failed on '${tipo}': ${save.message}`, tipo);
-				}
 				break;
 			}
 
