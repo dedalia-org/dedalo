@@ -108,7 +108,10 @@ describe('a section_id bound beyond int4 is answered, never cast (RCD-38)', () =
 		const huge = '9'.repeat(1_000_000);
 		const started = performance.now();
 		expect(await matchingIds(huge)).toEqual([]);
-		expect(await matchingIds(`<${huge}`)).toEqual(ALL);
+		// Floor for the `[]` above: the same reader over the same rows answers non-empty.
+		const below = await matchingIds(`<${huge}`);
+		expect(below.length).toBeGreaterThan(0);
+		expect(below).toEqual(ALL);
 		expect(performance.now() - started).toBeLessThan(2000);
 	});
 

@@ -58,30 +58,30 @@ describe('RCD-08 upgrade instruction names an image-refreshing door', () => {
 			for (const door of doors)
 				expect({ door, images: await reachesImages(door) }).toEqual({ door, images: true });
 		});
-
-		test(`${rel}: a named queue path drains through an image-refreshing dispatch`, async () => {
-			const text = readFileSync(join(ROOT, rel), 'utf8');
-			if (!text.includes('RagQueue.enqueue()')) return;
-			let images = 0;
-			const queue = new RagQueue({} as never).setIndexer({
-				indexRecord: (l) =>
-					RagIndexer.prototype.indexRecord.call(
-						{
-							indexRecordText: async () => true,
-							indexRecordImages: async () => {
-								images++;
-								return true;
-							},
-						} as unknown as RagIndexer,
-						l,
-					),
-				deleteRecord: async () => true,
-			});
-			await (queue as unknown as { indexerIndex(l: unknown): Promise<boolean> }).indexerIndex({
-				sectionTipo: 'test2',
-				sectionId: 1,
-			});
-			expect(images).toBe(1);
-		});
 	}
+
+	// The queue path is the code's property, not the text's: tested unconditionally (a
+	// bare `return` when a text stopped naming it would have been a silent PASS).
+	test('the RagQueue.enqueue() path drains through an image-refreshing dispatch', async () => {
+		let images = 0;
+		const queue = new RagQueue({} as never).setIndexer({
+			indexRecord: (l) =>
+				RagIndexer.prototype.indexRecord.call(
+					{
+						indexRecordText: async () => true,
+						indexRecordImages: async () => {
+							images++;
+							return true;
+						},
+					} as unknown as RagIndexer,
+					l,
+				),
+			deleteRecord: async () => true,
+		});
+		await (queue as unknown as { indexerIndex(l: unknown): Promise<boolean> }).indexerIndex({
+			sectionTipo: 'test2',
+			sectionId: 1,
+		});
+		expect(images).toBe(1);
+	});
 });

@@ -242,7 +242,10 @@ describe('RCD-08 — image context is gated per contributing role component', ()
 	});
 
 	test('a seed whose context holds a 0-grant role is not a query (its context is the hybrid lexical query)', async () => {
-		expect(ids(await similar(SUPERUSER, DENIED, 'hybrid'))).toContain(SHOWN);
+		// Floor for CONTROL's `[]`: the same seed answers the superuser non-empty.
+		const premise = await similar(SUPERUSER, DENIED, 'hybrid');
+		expect(premise.length).toBeGreaterThan(0);
+		expect(ids(premise)).toContain(SHOWN);
 		expect(await similar(control, DENIED, 'hybrid')).toEqual([]);
 	});
 
@@ -258,6 +261,8 @@ describe('RCD-08 — image context is gated per contributing role component', ()
 	test('text search lexical leg: the hidden value is no probe (superuser finds it, CONTROL nothing)', async () => {
 		const found = await semanticSearch(SUPERUSER, GLYPH, 10, [SECTION]);
 		expect(found.map((hit) => hit.section_id)).toContain(DENIED);
+		// Floor for CONTROL's `[]` below: the same query over the same corpus is NOT empty.
+		expect(found.length).toBeGreaterThan(0);
 		const probed = await semanticSearch(control, GLYPH, 10, [SECTION]);
 		expect(probed).toEqual([]);
 	});

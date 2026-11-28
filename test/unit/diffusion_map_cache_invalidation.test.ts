@@ -159,6 +159,9 @@ describe('diffusion_map caches invalidate through the ontology hub (S1-10, RCD-2
 			{ ...PRIMARY_TARGET, table_name: 'zzdmc_second' },
 		]);
 		expect(stripOptional(await getSectionDiffusionTargets(SECTION))).toEqual([PRIMARY_TARGET]);
+		// Floor for the two `[]` verdicts around it: the SAME reader, same caches, answers
+		// non-empty while the situation stands — an empty-everywhere reader is red here.
+		expect((await getSectionDiffusionTargets(SECOND_SECTION)).length).toBeGreaterThan(0);
 
 		// Teardown is a write too: the scratch domain vanishes from both caches.
 		expect(await dropSituation(EXTENDED)).toBe(0);

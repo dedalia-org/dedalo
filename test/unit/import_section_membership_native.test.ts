@@ -276,6 +276,8 @@ describe('CSV import_files — a column outside the target section', () => {
 		);
 		expect(report.ok).toBe(false);
 		expect(report.bulk_process_id).toBeNull();
+		// Positive control for B's `errors: []`: the same channel CARRIES the refusal here.
+		expect((report.errors as string[]).length).toBeGreaterThan(0);
 		expect(String((report.errors as string[]).join(' '))).toContain(CSV_SENTENCE);
 		expect(await bulkRunsFor(file)).toBe(0);
 		const row = await rowText(host);

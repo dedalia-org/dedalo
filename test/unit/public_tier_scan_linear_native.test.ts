@@ -188,6 +188,9 @@ describe('RCD-36 — public-tier scan grouping is linear', () => {
 		expect(last?.path).toBe(
 			path.join(filesRoot, 'markdown', FILE_SERVICE, `${FILE_SECTION}_${FILES}.md`),
 		);
+		// Floor for the `missing: []` verdict: the per-target loop that computes it RAN
+		// (a scan that examined no target reports no missing rows while reading nothing).
+		expect(scan.examined.targets).toBeGreaterThan(0);
 		expect(scan.missing.filter((entry) => entry.section_tipo === FILE_SECTION)).toEqual([]);
 		expect(elapsed).toBeLessThan(SCAN_BOUND_MS);
 	}, 60_000);
