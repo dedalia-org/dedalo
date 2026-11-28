@@ -403,7 +403,10 @@ file that exists with different bytes, and — the cross-installation case — o
 locator that resolves neither to an archived record nor to a record the
 destination holds. Each refusal has an explicit override flag; the dangling
 locators written under `--allow-external` are reported, never silently re-pointed.
-Every restored record receives one whole-record Time Machine row, so the restore
+A restored Users record keeps the two rules every save keeps, and has no override:
+its login name may not be one another account already holds, and root's record is
+never restored with a password other than its current one — either refusal writes
+no record of the archive. Every restored record receives one whole-record Time Machine row, so the restore
 is visible in its history. Archive the sections that link to each other
 **together** and no locator is external.
 

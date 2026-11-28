@@ -19,7 +19,11 @@
  * whole-record write and the birth), never by a door: the human save, the
  * relation and whole-record saves, the importers, the tools, the Time Machine's
  * apply_value / restore / bulk revert all end there, so none has a rule to
- * remember. No principal is read — there is no caller it would admit.
+ * remember. The ONE writer outside it that may carry root's row — the archive
+ * restore's verbatim row write (archive/restore.ts judgeUsersRow) — asks this
+ * same rule against the live row and refuses (it cannot keep-and-restore: its
+ * rows land byte-identical or not at all). No principal is read — there is no
+ * caller it would admit.
  *
  * WHAT IS NOT REFUSED, and why each is not a hole:
  *   - the LOGIN-TIME COST UPGRADE (auth.ts rehashStoredPassword): the SAME

@@ -261,7 +261,8 @@ interface UsernameHolder {
  *
  * A username names ONE account. Every engine write refuses a colliding dd132
  * (record_write §3l, section_record/username_rule.ts,
- * WC-2026-11-28-username-unique-on-save), but a collision can still exist at
+ * WC-2026-11-28-username-unique-on-save — and the archive restore's verbatim
+ * row write, which asks the same rule: archive/restore.ts), but a collision can still exist at
  * rest from OUTSIDE the engine (a PHP-era install, a hand edit in SQL), and a
  * lookup that took "the first" row would let a deactivated
  * account's name be answered by another record holding it. So the lookup reads
@@ -303,11 +304,13 @@ async function findUserByUsername(
 
 /**
  * ROOT'S NAME IS NEVER AMBIGUOUS (RCD-19 review). Since record_write §3l
- * (username_rule.ts) no engine write can give another record root's username,
+ * (username_rule.ts) no engine write — the archive restore included
+ * (archive/restore.ts) — can give another record root's username,
  * but a collision already at rest (PHP-era data, a hand edit in SQL) would,
  * fail-closed, lock root out with no in-engine recovery (the same reason root
- * is exempt from dd131). No door
- * writes root's own record (non-positive section_id), so the name is root's:
+ * is exempt from dd131). No door births root's record (non-positive
+ * section_id) and none changes its password (§3j, root_password_guard.ts — the
+ * archive restore refuses it too), so the name is root's:
  * root (first by ORDER BY section_id) answers, the other holder does not, and
  * the server says so. The other holder cannot use the name: login verifies
  * ROOT's hash. Every other collision still fails closed.

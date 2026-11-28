@@ -36,12 +36,27 @@
  * the RAG index event (a restored record must reach the vector store like any
  * other). Pinned by write_obligations_tripwire.
  *
+ * A USERS ROW IS JUDGED LIKE A SAVE (RC-delta residual, round 4;
+ * WC-2026-11-28-username-unique-on-save addendum). The verbatim passthrough
+ * never reaches record_write's persist* entries, so the chokepoint's two
+ * users-row rules are asked HERE, by the row write itself, with the same
+ * exported verdicts: §3l (username_rule.ts assertUsernamesFree — the dd132
+ * names the archived row ADDS against the LIVE image, under the row's lock and
+ * the claim locks: a restore can make no collision at rest, nor can two rows of
+ * one archive) and §3j (root_password_guard.ts refuseRootPasswordWrite — an
+ * archived row of root, dd128/-1, whose dd133 differs from the live one).
+ * Refused with the rule's own typed error (`resource.conflict` /
+ * `record.root_password_write_refused`) inside the rows' transaction: no row
+ * is written. Gate: test/unit/archive_restore_username_rule_native.test.ts.
+ *
  * REFUSES BEFORE IT WRITES. Everything that can be checked is checked first —
  * digests, the ontology conflict set, the existing-record set, the media
  * target set, and every locator's resolution — and the refusal names what it
  * found. (One check runs at the head of the ontology transaction instead, under
  * the projection lock and before its first write — the derived-tld refusal
- * above: it must see the destination as the lock orders it.) Then the
+ * above: it must see the destination as the lock orders it — and the users-row
+ * rules run at each dd128 row write, under its lock, so a refusal there rolls
+ * every row back.) Then the
  * ontology and the rows (+ the audit stamp) are written; the
  * media copies follow the commit, since the filesystem cannot join it and a
  * half-copied media tree is repairable by re-running the restore, whereas
@@ -81,9 +96,11 @@ import {
 	MATRIX_JSONB_COLUMNS,
 	type MatrixJsonbColumn,
 	readExistingSectionIds,
+	readMatrixRecord,
 } from '../db/matrix.ts';
 import {
 	insertMatrixRecordWithExplicitId,
+	lockMatrixRowsForUpdate,
 	type MatrixWriteValues,
 	updateMatrixRecord,
 } from '../db/matrix_write.ts';
@@ -98,6 +115,16 @@ import { tldHasSourceRecords } from '../ontology/ontology_state.ts';
 import { getMatrixTableFromTipo } from '../ontology/resolver.ts';
 import { getTldFromTipo } from '../ontology/tld.ts';
 import { afterRecordWrite } from '../section_record/record_write.ts';
+import {
+	assertUsernamesFree,
+	USERS_SECTION_TIPO,
+	usernameItemsOfColumns,
+} from '../section_record/username_rule.ts';
+import {
+	isRootUserRecord,
+	ROOT_PASSWORD_COMPONENT,
+	refuseRootPasswordWrite,
+} from '../security/root_password_guard.ts';
 import {
 	type ArchiveAddress,
 	type ArchiveManifest,
@@ -532,6 +559,7 @@ async function writeRecordRow(line: ArchiveRecordLine, ctx: RowWriteContext): Pr
 		await openEpochIfReborn(ctx.sectionTipo, line.section_id);
 		ctx.outcome.records.inserted += 1;
 	}
+	await judgeUsersRow(line, ctx);
 	await updateMatrixRecord(ctx.table, ctx.sectionTipo, line.section_id, values, {
 		rawTextPassthrough: true,
 	});
@@ -559,6 +587,48 @@ async function writeRecordRow(line: ArchiveRecordLine, ctx: RowWriteContext): Pr
 			},
 		},
 	);
+}
+
+/**
+ * The save chokepoint's users-row rules, asked of a restored dd128 row (see A
+ * USERS ROW IS JUDGED LIKE A SAVE above). Runs after the row is minted (a birth
+ * holds the insert's lock) or locked (an overwrite), before its columns land;
+ * the live image is the stored row ({} for a birth). Every other section: nothing.
+ */
+async function judgeUsersRow(line: ArchiveRecordLine, ctx: RowWriteContext): Promise<void> {
+	if (ctx.sectionTipo !== USERS_SECTION_TIPO) return;
+	const target = { table: ctx.table, sectionTipo: ctx.sectionTipo, sectionId: line.section_id };
+	const live = await liveColumnsLocked(target, ctx.existing.has(line.section_id));
+	const image = { string: parseColumn(line.columns.string) };
+	// §3j — root's password is never written by a restore (the operator CLI owns it).
+	if (isRootUserRecord(target.sectionTipo, target.sectionId)) {
+		const changed = passwordOf(image) !== passwordOf(live) ? [ROOT_PASSWORD_COMPONENT] : [];
+		refuseRootPasswordWrite(target, changed, 'restoreArchive');
+	}
+	// §3l — the usernames the row ADDS against the live image are claimed.
+	await assertUsernamesFree(
+		target,
+		usernameItemsOfColumns(image),
+		usernameItemsOfColumns(live),
+		'restoreArchive',
+	);
+}
+
+/** The stored columns of an overwritten row, read under its writer lock; a birth: {}. */
+async function liveColumnsLocked(
+	target: { table: string; sectionTipo: string; sectionId: number },
+	overwrite: boolean,
+): Promise<Record<string, unknown>> {
+	if (!overwrite) return {};
+	await lockMatrixRowsForUpdate([target]);
+	const record = await readMatrixRecord(target.table, target.sectionTipo, target.sectionId);
+	return (record?.columns ?? {}) as Record<string, unknown>;
+}
+
+/** dd133 of a columns image as comparable text (absent → 'null'). */
+function passwordOf(columns: Record<string, unknown>): string {
+	const bag = columns.string as Record<string, unknown> | null | undefined;
+	return JSON.stringify(bag?.[ROOT_PASSWORD_COMPONENT] ?? null);
 }
 
 /**

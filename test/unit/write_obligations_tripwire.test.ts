@@ -723,7 +723,11 @@ const PENDING: Record<string, { closes: string; body: string }> = {
 	// RE-PINNED 2026-10-21 (W4 cross-authz_read:r2): the insert branch now opens the
 	// record-generation epoch (openEpochIfReborn) before the audit row — still a
 	// write past the chokepoint, so still PENDING (gate archive_restore_reborn_epoch_native).
-	'src/core/archive/restore.ts#writeRecordRow': { closes: ARCHIVE, body: '108aaa053809638a' },
+	// RE-PINNED 2026-11-28 (RC-delta residual, username rule): a dd128 row now asks the
+	// chokepoint's §3l/§3j verdicts (judgeUsersRow) before the passthrough — a JUDGE,
+	// not a route through the chokepoint, so still PENDING (gate
+	// archive_restore_username_rule_native).
+	'src/core/archive/restore.ts#writeRecordRow': { closes: ARCHIVE, body: '696f6cd3fe8e56fb' },
 };
 
 const bodyHash = (body: string): string =>

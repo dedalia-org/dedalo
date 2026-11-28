@@ -44,3 +44,27 @@
 - **Gate reconciliation:** no parity gate covers it (the frozen store has no
   colliding save); TS-native only.
 - **Fixture interaction (DEC-14b):** none — no re-harvest.
+
+## Addendum 2026-11-28 — the archive restore asks the same rule (and §3j)
+
+The "Not changed" list named the writers that bypass the chokepoint; one of them is an ENGINE
+door, not an installer or a fixture: the archive restore (`archive/restore.ts`, `scripts/archive.ts
+restore`, incl. `--on-existing-record overwrite`) writes each row verbatim
+(`insertMatrixRecordWithExplicitId` + `updateMatrixRecord{rawTextPassthrough}`), so a restored
+`dd128` row could make a dd132 collision at rest, and an overwrite could rewrite root's dd133.
+Now its row write (`judgeUsersRow`) asks, inside the rows' transaction, after the row is minted
+(birth) or locked `FOR NO KEY UPDATE` (overwrite):
+
+- **§3l:** `assertUsernamesFree` with `stored` = the LIVE row's dd132 (birth: none) — the same
+  verdict, error and claim locks as above; two rows of ONE archive claiming one name are refused
+  too (the second probe sees the first's uncommitted row in the same transaction).
+- **§3j:** a row of root (`dd128/-1`) whose dd133 differs from the live one →
+  `record.root_password_write_refused` (403). Not keep-and-restore like the Time Machine's
+  whole-record restore: an archived row lands byte-identical or not at all.
+- Refused → the rows' transaction rolls back: no row, no TM row, no counter move. (The ontology
+  transaction before it may already have committed new definitions — inert and re-runnable, as the
+  restore's header states.)
+
+Gate: `test/unit/archive_restore_username_rule_native.test.ts` (U1 birth collision, U2 overwrite
+collision judged on the live image, U3 controls land, U4 root password overwrite — run inside an
+always-rolled-back outer transaction).

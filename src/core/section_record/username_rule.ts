@@ -11,7 +11,10 @@
  * WRITTEN: a write that stores a dd132 value some OTHER dd128 record already
  * holds is refused (`resource.conflict`, 409, nothing written), by EVERY entry —
  * the key entries, the atomic append, the whole-record write, the chokepoint's
- * birth and the two INSERT doors' births (assertBirthLocatorTargetsLive). No
+ * birth and the two INSERT doors' births (assertBirthLocatorTargetsLive) — and
+ * by the one writer that does not pass the chokepoint, the archive restore's
+ * verbatim row write (archive/restore.ts judgeUsersRow: same verdict, the LIVE
+ * image as `stored` on an overwrite, under the row lock). No
  * principal is read: the rule is about the data, not the caller.
  *
  * WHAT IS JUDGED. Only the values the write ADDS to the record (a value the
@@ -39,7 +42,8 @@
  * somewhere in the installation. Inherent to a system-wide unique name (login
  * resolves it system-wide); holder ids never reach the wire.
  *
- * Gate: test/unit/username_unique_save_native.test.ts.
+ * Gate: test/unit/username_unique_save_native.test.ts (the archive restore:
+ * test/unit/archive_restore_username_rule_native.test.ts).
  */
 
 import { readOtherSectionIdsHoldingValue } from '../db/matrix.ts';
