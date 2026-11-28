@@ -19,13 +19,23 @@
  * transaction, so a refusal rolls the whole write back. Outside a scope nothing
  * narrows (controls).
  *
+ * NOT BOUNDED, PINNED AS DOCUMENTED: the NESTED post-commit frame cascade. A
+ * frame target B that carries its OWN `delete_target` slot (frames → section D)
+ * is wiped AFTER the caller's commit; under an allowlist that lacks D the
+ * nested policy refuses, the wipe of B rolls back in its own transaction, and
+ * the applier logs B as an orphan target and continues — the write answers
+ * ok:true (the envelope was built; the unlink is committed). The leg pins that
+ * exact posture (WC-2026-11-28-write-scope-inverse-frames, "A NESTED frame
+ * cascade …"), so changing it is a decision, not drift.
+ *
  * SITUATION (built on the reserved scratch TLD `zzwsif`, dropped whole): host
  * section A with a portal main (items → section C) carrying a `delete_target`
- * dataframe slot (frames → section B, one literal). Every judgement reads the
- * seeded records by id — never a global count (sibling lanes write).
+ * dataframe slot (frames → section B, one literal); B carries the same shape
+ * one level down (portal → D, `delete_target` slot → D). Every judgement reads
+ * the seeded records by id — never a global count (sibling lanes write).
  */
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { getToolSpec, type RegistryGates, runTool } from '../../src/ai/mcp/registry.ts';
 import { updateMatrixKeyData } from '../../src/core/db/matrix_write.ts';
 import { sql } from '../../src/core/db/postgres.ts';
@@ -59,6 +69,10 @@ const SLOT = 'zzwsif3'; // component_dataframe, delete_target → B
 const FRAME_SECTION = 'zzwsif4'; // section B
 const FRAME_NOTE = 'zzwsif5'; // component_input_text on B
 const PORTAL_TARGET = 'zzwsif6'; // section C
+const NESTED_MAIN = 'zzwsif7'; // component_portal on B → D
+const NESTED_SLOT = 'zzwsif8'; // component_dataframe on B, delete_target → D
+const NESTED_SECTION = 'zzwsif9'; // section D
+const NESTED_NOTE = 'zzwsif10'; // component_input_text on D
 const USER_ID = SUPERUSER_ID;
 
 const SITUATION = situation({
@@ -107,6 +121,67 @@ const SITUATION = situation({
 								ddo_map: [
 									{
 										tipo: FRAME_NOTE,
+										mode: 'edit',
+										view: 'line',
+										parent: 'self',
+										section_tipo: 'self',
+									},
+								],
+								sqo_config: { limit: 1 },
+							},
+						},
+					],
+				},
+				dataframe: { delete_policy: 'delete_target' },
+			},
+		},
+		{ tipo: NESTED_SECTION, model: 'section', parent: 'dd14' },
+		{
+			tipo: NESTED_NOTE,
+			model: 'component_input_text',
+			parent: NESTED_SECTION,
+			is_translatable: false,
+			order_number: 1,
+		},
+		{
+			tipo: NESTED_MAIN,
+			model: 'component_portal',
+			parent: FRAME_SECTION,
+			order_number: 2,
+			properties: {
+				source: {
+					request_config: [
+						{
+							sqo: { section_tipo: [{ value: [NESTED_SECTION], source: 'section' }] },
+							show: {
+								ddo_map: [
+									{
+										tipo: NESTED_SLOT,
+										mode: 'edit',
+										view: 'line',
+										parent: 'self',
+										section_tipo: FRAME_SECTION,
+									},
+								],
+							},
+						},
+					],
+				},
+			},
+		},
+		{
+			tipo: NESTED_SLOT,
+			model: 'component_dataframe',
+			parent: NESTED_MAIN,
+			properties: {
+				source: {
+					request_config: [
+						{
+							sqo: { section_tipo: [{ value: [NESTED_SECTION], source: 'section' }] },
+							show: {
+								ddo_map: [
+									{
+										tipo: NESTED_NOTE,
 										mode: 'edit',
 										view: 'line',
 										parent: 'self',
@@ -245,6 +320,62 @@ function removeMainItem(s: Seeded) {
 
 const ALL = new Set([HOST, PORTAL_TARGET, FRAME_SECTION]);
 
+/**
+ * The frame target B of a seeded host gets its OWN framed main item: one
+ * NESTED_MAIN item → a fresh D record, framed by the same D record through the
+ * `delete_target` NESTED_SLOT (the frame target IS the portal target: the
+ * cascade needs only one D record to judge).
+ */
+async function seedNested(s: Seeded): Promise<number> {
+	const nestedId = await createSectionRecord(NESTED_SECTION, USER_ID);
+	const saved = await saveComponentData({
+		componentTipo: NESTED_NOTE,
+		sectionTipo: NESTED_SECTION,
+		sectionId: nestedId,
+		lang: 'lg-nolan',
+		changedData: [{ action: 'insert', id: null, value: { value: 'nested' } }],
+		userId: USER_ID,
+	});
+	expect(saved.ok).toBe(true);
+	await updateMatrixKeyData(TABLE, FRAME_SECTION, s.frameId, 'relation', NESTED_MAIN, [
+		{
+			id: 1,
+			type: 'dd151',
+			section_id: nestedId,
+			section_tipo: NESTED_SECTION,
+			from_component_tipo: NESTED_MAIN,
+		},
+	]);
+	await updateMatrixKeyData(TABLE, FRAME_SECTION, s.frameId, 'relation', NESTED_SLOT, [
+		{
+			id: 1,
+			type: 'dd490',
+			section_id: nestedId,
+			section_tipo: NESTED_SECTION,
+			from_component_tipo: NESTED_SLOT,
+			main_component_tipo: NESTED_MAIN,
+			id_key: 1,
+		},
+	]);
+	expect(await nestedState(s, nestedId)).toEqual({ nestedFrames: 1, nestedNote: true });
+	return nestedId;
+}
+
+/** B's own frames and D's note, as the nested judgement reads them. */
+async function nestedState(s: Seeded, nestedId: number) {
+	const rows = (await sql.unsafe(
+		`SELECT section_tipo, relation->$1 AS slot, string->$2 AS note FROM "${TABLE}"
+		 WHERE (section_tipo = $3 AND section_id = $4) OR (section_tipo = $5 AND section_id = $6)`,
+		[NESTED_SLOT, NESTED_NOTE, FRAME_SECTION, s.frameId, NESTED_SECTION, nestedId],
+	)) as { section_tipo: string; slot: unknown[] | null; note: unknown }[];
+	const frame = rows.find((row) => row.section_tipo === FRAME_SECTION);
+	const nested = rows.find((row) => row.section_tipo === NESTED_SECTION);
+	return {
+		nestedFrames: frame?.slot?.length ?? 0,
+		nestedNote: nested?.note !== null && nested?.note !== undefined,
+	};
+}
+
 beforeAll(async () => {
 	await assertTestDatabase('mcp_write_scope_inverse_frames_native');
 	await ensureSituation(SITUATION);
@@ -300,6 +431,57 @@ describe('RCD-30 sibling: the dataframe delete policy asks the scope', () => {
 			portalTarget: true,
 			host: true,
 		});
+	});
+});
+
+describe('NOT bounded, pinned: the nested post-commit frame cascade', () => {
+	test('remove under [A, B, C] (no D): ok:true, B unlinked but left an orphan (logged), D untouched', async () => {
+		const s = await seed();
+		const nestedId = await seedNested(s);
+		const logged: string[] = [];
+		const spy = spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+			logged.push(args.map((arg) => (isDedaloError(arg) ? arg.code : String(arg))).join(' '));
+		});
+		let envelope: { ok: boolean; error?: { code?: string } };
+		try {
+			envelope = await tool(
+				'dedalo_save_component',
+				{ section_tipo: HOST, tipo: MAIN, section_id: s.hostId, action: 'remove', item_id: 1 },
+				{ writableSections: ALL },
+			);
+		} finally {
+			spy.mockRestore();
+		}
+		// the caller's write committed: the main item and its frame are gone
+		expect(envelope.ok).toBe(true);
+		expect(await state(s)).toEqual({
+			mainItems: 0,
+			frames: 0,
+			frameNote: true, // B's wipe rolled back: the orphan target
+			portalTarget: true,
+			host: true,
+		});
+		// the nested policy refused D, so B kept its own frame and D its data
+		expect(await nestedState(s, nestedId)).toEqual({ nestedFrames: 1, nestedNote: true });
+		// … and said so, once, naming B as the orphan and the scope refusal as the cause
+		const orphanLines = logged.filter((line) =>
+			line.includes(`${FRAME_SECTION}/${s.frameId} — the target survives as an orphan`),
+		);
+		expect(orphanLines).toHaveLength(1);
+		expect(orphanLines[0]).toContain('perm.section_not_writable');
+	});
+
+	test('control: [A, B, C, D] wipes B and, nested, D', async () => {
+		const s = await seed();
+		const nestedId = await seedNested(s);
+		const envelope = await tool(
+			'dedalo_save_component',
+			{ section_tipo: HOST, tipo: MAIN, section_id: s.hostId, action: 'remove', item_id: 1 },
+			{ writableSections: new Set([...ALL, NESTED_SECTION]) },
+		);
+		expect(envelope.ok).toBe(true);
+		expect((await state(s)).frameNote).toBe(false);
+		expect(await nestedState(s, nestedId)).toEqual({ nestedFrames: 0, nestedNote: false });
 	});
 });
 
