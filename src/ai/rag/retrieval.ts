@@ -25,13 +25,14 @@ import { getPermissions, type Principal } from '../../core/security/permissions.
 import { RAG_GROUP_PREFIX } from './config.ts';
 import { getEmbeddingProvider } from './embedding_provider.ts';
 import { collapseToRecords, fuse } from './fusion.ts';
-import type { Candidate } from './types.ts';
+import type { Candidate, RecordLocator } from './types.ts';
 import {
 	denseSearch,
 	getRecordVectors,
 	lexicalSearch,
 	parseChunkMeta,
 	type RagHit,
+	type StoredRecordVector,
 } from './vector_store.ts';
 
 /** A store hit → fusion Candidate (fills provenance the store doesn't carry). */
@@ -206,6 +207,47 @@ export async function aclFilterCandidates(
 	return aclGate(principal, candidates, candidates.length, scope);
 }
 
+/**
+ * THE SEED GATE (RCD-07). A similarity search reads a caller-named record's
+ * STORED vectors as its query, so the seed is a record read and passes the
+ * SAME gate as every hit: each seed chunk becomes a candidate and goes through
+ * {@link aclGate} — section read grant, the chunk's own component(s) (a group
+ * chunk: every contributing component), and the per-record projects ACL. Only
+ * the chunks the caller could have read survive; none ⇒ `[]`, which every
+ * caller already answers exactly like an unindexed record (no existence oracle).
+ *
+ * Before this gate only the NEIGHBOURS were filtered: naming a record outside
+ * the caller's scope returned its neighbours, proving it exists and disclosing
+ * what it is about through them (and, in hybrid image mode, its context text
+ * became the lexical query). Order-preserving.
+ */
+export async function gateSeedVectors(
+	principal: Principal,
+	seed: RecordLocator,
+	vectors: StoredRecordVector[],
+): Promise<StoredRecordVector[]> {
+	const candidates = vectors.map((vector) => seedCandidate(seed, vector));
+	const readable = new Set(await aclFilterCandidates(principal, candidates));
+	return vectors.filter((_, index) => readable.has(candidates[index] as Candidate));
+}
+
+/** One stored seed chunk as an ACL candidate (only the gate-relevant fields matter). */
+function seedCandidate(seed: RecordLocator, vector: StoredRecordVector): Candidate {
+	return {
+		sectionTipo: seed.sectionTipo,
+		sectionId: seed.sectionId,
+		componentTipo: vector.componentTipo,
+		lang: '',
+		chunkIndex: vector.chunkIndex,
+		sourceText: null,
+		sourceKind: null,
+		modality: null,
+		egressClass: null,
+		parentKey: null,
+		chunkMeta: vector.chunkMeta,
+	};
+}
+
 /** Per-record projects-ACL existence check (never an existence oracle). */
 async function recordVisibleToPrincipal(
 	principal: Principal,
@@ -369,11 +411,12 @@ export async function similarTo(
 ): Promise<RagSearchHit[]> {
 	const provider = getEmbeddingProvider();
 	const facetTipo = groupStorageTipo(group);
-	const seedVectors = await getRecordVectors(
-		{ sectionTipo, sectionId },
-		provider.model,
-		'text',
-		facetTipo,
+	const seed = { sectionTipo, sectionId };
+	// The seed is gated BEFORE its vectors are used (RCD-07, gateSeedVectors).
+	const seedVectors = await gateSeedVectors(
+		principal,
+		seed,
+		await getRecordVectors(seed, provider.model, 'text', facetTipo),
 	);
 	// This path does NOT embed — it reuses the seed's STORED vectors, so the
 	// AIX-01 hazard (an absent query vector binding SQL NULL) cannot arise here.

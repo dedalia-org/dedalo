@@ -354,7 +354,7 @@ If no permitted, relevant context is found, `runAsk` returns `refusalResult()` �
 
 There is a fourth outcome, the **egress-gated refusal** (`RESTRICTED_MSG = 'external_generation_restricted'`, `restrictedResult()`): at least one grounding passage is a restricted-egress record (a forbidden host or contributing section, or external generation globally off) and no local non-egressing provider is wired, so `runAsk` **makes no external model call** and returns `grounded: false`, `restricted: true`, `citations: []`. Unlike the grounding refusal it **keeps `provenance`** — the withheld sources — so the caller can show what was suppressed rather than pretending nothing matched. The `restricted?` field on `AskResult` flags this reason.
 
-`similar_to` takes `{ section_tipo, section_id, group? }` and returns nearest-neighbour records (the seed excluded), reusing the seed's *already-stored* vectors — it never re-embeds the seed. With `group`, both the seed's vectors and the neighbours narrow to that facet ("similar by profession").
+`similar_to` takes `{ section_tipo, section_id, group? }` and returns nearest-neighbour records (the seed excluded), reusing the seed's *already-stored* vectors — it never re-embeds the seed. With `group`, both the seed's vectors and the neighbours narrow to that facet ("similar by profession"). The seed is ACL-gated like a hit before its vectors are read (section grant, the chunk's own components, per-record project scope); a seed the caller cannot read returns the same empty list as an unindexed record. `similar_objects` and `characterize_object` gate their seed the same way.
 
 ## Ingestion pipeline (text)
 

@@ -18,7 +18,7 @@
 import type { Principal } from '../../core/security/permissions.ts';
 import { collapseToRecords, DEFAULT_ID_KEYS, fuse, tagScore } from './fusion.ts';
 import type { MultimodalEmbeddingProvider } from './multimodal_embedding_provider.ts';
-import { aclFilterCandidates } from './retrieval.ts';
+import { aclFilterCandidates, gateSeedVectors } from './retrieval.ts';
 import type { Candidate, RecordLocator } from './types.ts';
 import { getRecordVectors, lexicalQuery, queryDense } from './vector_store.ts';
 
@@ -54,7 +54,14 @@ export class ObjectRetrieval {
 		scope: ObjectSearchScope,
 	): Promise<Candidate[]> {
 		const model = this.multimodal.model();
-		const selfVectors = await getRecordVectors(locator, model, 'image');
+		// The seed is gated BEFORE its vectors (or its context text, the hybrid
+		// lexical query) are used — RCD-07, retrieval.ts gateSeedVectors. A seed
+		// the caller may not read answers like an unindexed one: [].
+		const selfVectors = await gateSeedVectors(
+			principal,
+			locator,
+			await getRecordVectors(locator, model, 'image'),
+		);
 		if (selfVectors.length === 0) return [];
 
 		const mode = scope.mode ?? 'hybrid';

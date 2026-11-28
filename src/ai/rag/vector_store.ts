@@ -476,6 +476,11 @@ export async function deleteRecord(locator: RecordLocator): Promise<void> {
 /** One stored raw vector of a record (used by similar_to / object retrieval). */
 export interface StoredRecordVector {
 	chunkIndex: number;
+	/** The chunk's component (`rag:<group>` for a group chunk) — the seed gate
+	 * (retrieval.ts gateSeedVectors) authorizes each seed chunk on it. */
+	componentTipo: string;
+	/** Parsed chunk_meta (group contributors, image view) — read by the same gate. */
+	chunkMeta: Record<string, unknown> | null;
 	view: string | null;
 	sourceText: string;
 	embedding: number[];
@@ -500,13 +505,14 @@ export async function getRecordVectors(
 		where += ` AND component_tipo = $${params.length}`;
 	}
 	const rows = (await ragSql.unsafe(
-		`SELECT chunk_index, chunk_meta, source_text, embedding::text AS emb
+		`SELECT chunk_index, component_tipo, chunk_meta, source_text, embedding::text AS emb
 		 FROM rag_embeddings
 		 WHERE ${where}
 		 ORDER BY chunk_index`,
 		params,
 	)) as {
 		chunk_index: number | string;
+		component_tipo: string;
 		chunk_meta: unknown;
 		source_text: string | null;
 		emb: string | null;
@@ -515,6 +521,8 @@ export async function getRecordVectors(
 		const meta = parseChunkMeta(row.chunk_meta);
 		return {
 			chunkIndex: Number(row.chunk_index),
+			componentTipo: row.component_tipo,
+			chunkMeta: meta,
 			view: meta && typeof meta.view === 'string' ? meta.view : null,
 			sourceText: row.source_text ?? '',
 			embedding: parseVectorText(row.emb ?? ''),
