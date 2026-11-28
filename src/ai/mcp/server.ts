@@ -143,12 +143,19 @@ export function buildMcpServer(
 	return server;
 }
 
+/** The Activity host of a stdio call — no client; PHP's CLI/script value. */
+const STDIO_CLIENT_HOST = 'unknown';
+
 /**
  * ONE stdio tool call: re-ask the account's standing, then run the tool with the
  * RE-ASKED principal as the request context's principal — the explicit handler
  * argument and the ambient one are the same identity, so no reader can fall back
  * to the unscoped system posture. Sessionless (a stdio process has none); a fresh
  * correlation id per call, as the HTTP door mints one per request.
+ *
+ * clientIp is 'unknown', NOT '': a stdio process has no client, and the Activity
+ * host (dd544, `hostFromClientIp`) passes any string through — '' stored an
+ * empty host where the pre-scope engine stored PHP's 'unknown' (CLI/scripts).
  */
 async function runToolCall(
 	spec: ToolSpec,
@@ -162,7 +169,7 @@ async function runToolCall(
 		principal: current,
 		session: null,
 		requestId: `mcp-stdio-${crypto.randomUUID()}`,
-		clientIp: '',
+		clientIp: STDIO_CLIENT_HOST,
 	};
 	return runWithRequestContext(context, async () =>
 		asToolResult(await runTool(spec, current, args, gates)),

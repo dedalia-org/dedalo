@@ -5,7 +5,7 @@
   authority, never more" (WC-2026-09-30-mcp-search-section-grant) on the readers that
   ask the AMBIENT principal. Code: `src/ai/mcp/server.ts` (`runToolCall`:
   `runWithRequestContext({principal: <re-asked service principal>, session: null,
-  requestId: 'mcp-stdio-<uuid>', clientIp: ''})` inside the existing request-lang scope).
+  requestId: 'mcp-stdio-<uuid>', clientIp: 'unknown'})` inside the existing request-lang scope).
 - **Doors:** every stdio MCP tool; observed on `dedalo_read_record` (edit mode).
 - **Shape before:** the per-call body opened a request-LANG scope only. Readers that
   take the principal from the request context (`currentPrincipal()`) — the
@@ -22,3 +22,8 @@
   `test/unit/mcp_stdio_request_context_native.test.ts` (real McpServer + MCP client;
   zzmcpctx scratch situation: a scoped persona sees only the in-scope owner, the
   superuser control on the same record sees all three).
+- **Addendum (2026-11-28, review of a6e531af54):** `clientIp` is `'unknown'`, not `''`.
+  `hostFromClientIp` passes any string through, so `''` made every Activity row a stdio
+  create/duplicate/delete writes store an EMPTY host (dd544) where the pre-scope engine
+  stored PHP's CLI/script `'unknown'`. Gate leg: a write-enabled create over the same
+  wire; its NEW row's dd544 is `'unknown'` (red on `''`).

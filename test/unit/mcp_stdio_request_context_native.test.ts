@@ -60,6 +60,9 @@ const OWNER_PORTAL = 'zzmcpctx5';
 const OWNER_FILTER = 'zzmcpctx6';
 const DENIED = 'zzmcpctx7';
 const DENIED_PORTAL = 'zzmcpctx8';
+/** A section the persona may CREATE in (section + button_new at 2) — the Activity host leg. */
+const CREATE = 'zzmcpctx9';
+const CREATE_BUTTON = 'zzmcpctx10';
 
 const PROJECT_IN = 946101;
 const PROJECT_OUT = 946102;
@@ -92,6 +95,8 @@ const S = situation({
 		{ tipo: OWNER_FILTER, parent: OWNER, model: 'component_filter' },
 		{ tipo: DENIED, parent: 'dd14', model: 'section', term: { 'lg-eng': 'MCP ctx denied' } },
 		{ tipo: DENIED_PORTAL, parent: DENIED, model: 'component_portal' },
+		{ tipo: CREATE, parent: 'dd14', model: 'section', term: { 'lg-eng': 'MCP ctx create' } },
+		{ tipo: CREATE_BUTTON, parent: CREATE, model: 'button_new' },
 	],
 	records: [
 		{
@@ -130,6 +135,8 @@ const GRANTS: [string, string, number][] = [
 	[OWNER, OWNER_FILTER, 1],
 	[DENIED, DENIED, 0],
 	[DENIED, DENIED_PORTAL, 0],
+	[CREATE, CREATE, 2],
+	[CREATE, CREATE_BUTTON, 2],
 ];
 
 const OWNED: [string, string, number][] = [
@@ -230,6 +237,43 @@ async function readOverTheWire(principal: Principal): Promise<Record<string, unk
 	}
 }
 
+/** Activity rows this gate made (NEW rows for CREATE), swept in afterAll. */
+async function sweepActivity(): Promise<void> {
+	await assertTestDatabase('mcp_stdio_request_context activity sweep');
+	await sql.unsafe("DELETE FROM matrix_activity WHERE string->'dd546'->0->>'value' = $1", [CREATE]);
+}
+
+/** One dedalo_create_record through a real write-enabled McpServer + MCP client. */
+async function createOverTheWire(principal: Principal): Promise<Record<string, unknown>> {
+	const server = buildMcpServer(principal, { allowWrite: true });
+	const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+	const client = new Client({ name: 'mcp-context-gate', version: '0.0.1' });
+	await server.connect(serverSide);
+	await client.connect(clientSide);
+	try {
+		const result = await client.callTool({
+			name: 'dedalo_create_record',
+			arguments: { section_tipo: CREATE },
+		});
+		return result.structuredContent as Record<string, unknown>;
+	} finally {
+		await client.close();
+		await server.close();
+	}
+}
+
+/** The dd544 host of the NEW Activity row for CREATE §sectionId (undefined = no row). */
+async function newRowHost(sectionId: number): Promise<string | undefined> {
+	const rows = (await sql.unsafe(
+		`SELECT string->'dd544'->0->>'value' AS host FROM matrix_activity
+		 WHERE string->'dd546'->0->>'value' = $1
+		   AND misc->'dd551'->0->'value'->>'section_id' = $2
+		 ORDER BY section_id DESC LIMIT 1`,
+		[CREATE, String(sectionId)],
+	)) as { host: string | null }[];
+	return rows[0] === undefined ? undefined : (rows[0].host ?? 'NULL');
+}
+
 /** The owners the record's component_inverse names, as sorted `tipo|id`. */
 function backlinkOwners(body: Record<string, unknown>): string[] {
 	expect(body.ok).toBe(true);
@@ -248,6 +292,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+	await sweepActivity();
 	await sweepIdentity(true);
 	expect(await dropSituation(S)).toBe(0);
 });
@@ -271,5 +316,16 @@ describe('stdio MCP: ambient-principal readers see the service account (RCD-09)'
 	test('scoped account: only the in-scope owner — no 0-grant section, no out-of-project record', async () => {
 		const owners = backlinkOwners(await readOverTheWire(await resolvePrincipal(USER_ID)));
 		expect(owners).toEqual([`${OWNER}|${OWNER_IN_ID}`]);
+	});
+
+	// A stdio call has no client: the Activity host is PHP's 'unknown' (the value
+	// before the request scope existed), never the empty string a '' clientIp
+	// stores through hostFromClientIp.
+	test("create over stdio: the Activity NEW row's host is 'unknown', never ''", async () => {
+		const body = await createOverTheWire(await resolvePrincipal(USER_ID));
+		expect(body.ok).toBe(true);
+		const sectionId = Number((body.data as { section_id?: unknown })?.section_id);
+		expect(Number.isInteger(sectionId) && sectionId > 0).toBe(true);
+		expect(await newRowHost(sectionId)).toBe('unknown');
 	});
 });
