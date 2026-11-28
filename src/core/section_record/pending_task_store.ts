@@ -45,7 +45,7 @@ import {
 	registerTableWriteCapability,
 	updateMatrixKeysData,
 } from '../db/matrix_write.ts';
-import { sql, sqlStateOf } from '../db/postgres.ts';
+import { sql, sqlStateOf, withTransaction } from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 
 /** The table behind dd1604 (dd1618's machine name). */
@@ -316,6 +316,173 @@ function rowOf(row: {
 		attempts: Number(slotValue(row.number, t.attempts) ?? 0),
 		payload: slotValue(row.misc, t.payload),
 	};
+}
+
+/**
+ * A move of record ADDRESSES an update transform performs on the record tables
+ * (update/transform/{tipos,locators,tables}.ts). Those walks hold no capability,
+ * so they never see this table (db/matrix.ts BULK_WRITABLE_MATRIX_TABLES): the
+ * STORE carries its tasks along, in the transform's own transaction — or a
+ * replayable obligation would keep the old address, and the boot replay would
+ * recompute a record that no longer exists while the moved one stays stale.
+ *
+ *   - `tipo`:    a move_tld rename — every string VALUE equal to `oldTipo` in the
+ *                payload (target, component tipos, locator section_tipo /
+ *                from_component_tipo; never a key) and the Section tipo slot.
+ *   - `section`: a changes_in_locators section move — every ADDRESS of `oldTipo`
+ *                (a locator `{section_tipo, section_id}`, or the engine's
+ *                `{sectionTipo, sectionId}`) becomes `newTipo` with its id +
+ *                `idOffset`, the Section tipo / Section id slots likewise.
+ *   - `table`:   a move_to_table — an address `{table, sectionTipo}` of
+ *                `sectionTipo` in `fromTable` names `toTable`.
+ *
+ * A payload names records ONLY in those two address forms (the ledger's v2
+ * payload: obligation_ledger.ts ObligationPayload) — the store's address law.
+ */
+export type PendingTaskAddressMove =
+	| { kind: 'tipo'; oldTipo: string; newTipo: string }
+	| { kind: 'section'; oldTipo: string; newTipo: string; idOffset: number }
+	| { kind: 'table'; sectionTipo: string; fromTable: string; toTable: string };
+
+/**
+ * The tipos this store itself is made of — the section and every node under it,
+ * dd1604–dd1618 (WC-2026-11-28): a transform never renames them.
+ */
+const OWN_TIPOS: ReadonlySet<string> = new Set(
+	Array.from({ length: 15 }, (_, index) => `dd${1604 + index}`),
+);
+
+/**
+ * CARRY every task the move touches (see {@link PendingTaskAddressMove}). With
+ * `apply`, the rows are read under `FOR UPDATE` and rewritten through this
+ * store's capability inside `withTransaction` — which JOINS the transform's
+ * transaction when one is open (runDefinitionFile always opens one, so the
+ * carry commits or rolls back WITH the move) and opens its own on a bare
+ * executor call; without `apply`, it only counts. The task's own record address
+ * (`section_tipo = 'dd1604'`) is never touched, and a move naming one of this
+ * store's own tipos is refused. Returns the tasks changed (or that would be).
+ */
+export async function carryPendingTaskAddresses(
+	move: PendingTaskAddressMove,
+	apply: boolean,
+): Promise<number> {
+	const named = move.kind === 'table' ? [move.sectionTipo] : [move.oldTipo, move.newTipo];
+	const own = named.find((tipo) => OWN_TIPOS.has(tipo));
+	if (own !== undefined) {
+		throw new DedaloError('internal.invariant', {
+			message: `pending tasks: a transform may not move '${own}' — it is one of the Pending tasks section's own tipos`,
+			coordinates: { table: PENDING_TASK_TABLE, tipo: own },
+		});
+	}
+	return apply
+		? withTransaction(() => carryMatchingTasks(move, true))
+		: carryMatchingTasks(move, false);
+}
+
+/** Read the rows the move can touch (locked when applying) and carry each one. */
+async function carryMatchingTasks(move: PendingTaskAddressMove, apply: boolean): Promise<number> {
+	const needle = move.kind === 'table' ? move.sectionTipo : move.oldTipo;
+	const rows = (await sql.unsafe(
+		`SELECT section_id, "string", "number", misc FROM "${PENDING_TASK_TABLE}"
+		  WHERE section_tipo = $1 AND ("string"::text LIKE $2 OR misc::text LIKE $2)
+		  ORDER BY section_id${apply ? ' FOR UPDATE' : ''}`,
+		[PENDING_TASK_SECTION_TIPO, `%"${needle}"%`],
+	)) as { section_id: number; string: unknown; number: unknown; misc: unknown }[];
+	let changed = 0;
+	for (const row of rows) {
+		const writes = movedTaskWrites(row, move);
+		if (writes.length === 0) continue;
+		changed += 1;
+		if (apply) await writeTaskRow(Number(row.section_id), writes);
+	}
+	return changed;
+}
+
+/** The slot writes that carry ONE task row through a move (none: the row is not touched). */
+function movedTaskWrites(
+	row: { string: unknown; number: unknown; misc: unknown },
+	move: PendingTaskAddressMove,
+): MatrixKeyWrite[] {
+	const t = PENDING_TASK_TIPOS;
+	const writes: MatrixKeyWrite[] = [];
+	const sectionTipo = slotValue(row.string, t.sectionTipo);
+	const sectionId = Number(slotValue(row.number, t.sectionId));
+	if (move.kind !== 'table' && sectionTipo === move.oldTipo) {
+		writes.push({ column: 'string', key: t.sectionTipo, value: textItems(move.newTipo) });
+		if (move.kind === 'section' && move.idOffset !== 0 && Number.isFinite(sectionId)) {
+			writes.push({
+				column: 'number',
+				key: t.sectionId,
+				value: numberItems(sectionId + move.idOffset),
+			});
+		}
+	}
+	const items = (row.misc as Record<string, unknown> | null)?.[t.payload];
+	if (Array.isArray(items) && items.length > 0) {
+		const payload = structuredClone((items[0] as { value?: unknown }).value);
+		if (moveAddressesIn(payload, move)) {
+			const next = structuredClone(items) as { value?: unknown }[];
+			(next[0] as { value?: unknown }).value = payload;
+			writes.push({ column: 'misc', key: t.payload, value: next });
+		}
+	}
+	return writes;
+}
+
+/** Rewrite, in place, every reference the move names inside a payload. True when anything changed. */
+function moveAddressesIn(value: unknown, move: PendingTaskAddressMove): boolean {
+	if (Array.isArray(value)) {
+		let changed = false;
+		for (const [index, item] of value.entries()) {
+			if (move.kind === 'tipo' && item === move.oldTipo) {
+				value[index] = move.newTipo;
+				changed = true;
+			} else if (moveAddressesIn(item, move)) changed = true;
+		}
+		return changed;
+	}
+	if (value === null || typeof value !== 'object') return false;
+	const node = value as Record<string, unknown>;
+	let changed = moveAddressPair(node, move);
+	for (const key of Object.keys(node)) {
+		if (move.kind === 'tipo' && node[key] === move.oldTipo) {
+			node[key] = move.newTipo;
+			changed = true;
+		} else if (moveAddressesIn(node[key], move)) changed = true;
+	}
+	return changed;
+}
+
+/** An address node — `{section_tipo, section_id}` or `{sectionTipo, sectionId}` — moved by a section / table move. */
+function moveAddressPair(node: Record<string, unknown>, move: PendingTaskAddressMove): boolean {
+	if (move.kind === 'tipo') return false;
+	let changed = false;
+	for (const [tipoKey, idKey] of [
+		['section_tipo', 'section_id'],
+		['sectionTipo', 'sectionId'],
+	] as const) {
+		if (move.kind === 'section' && node[tipoKey] === move.oldTipo) {
+			node[tipoKey] = move.newTipo;
+			node[idKey] = offsetId(node[idKey], move.idOffset);
+			changed = true;
+		}
+		if (
+			move.kind === 'table' &&
+			node[tipoKey] === move.sectionTipo &&
+			node.table === move.fromTable
+		) {
+			node.table = move.toTable;
+			changed = true;
+		}
+	}
+	return changed;
+}
+
+/** A section_id + offset, keeping its stored type (int, or a numeric string). */
+function offsetId(id: unknown, offset: number): unknown {
+	if (typeof id === 'number') return id + offset;
+	if (typeof id === 'string' && /^-?\d+$/.test(id)) return String(Number(id) + offset);
+	return id;
 }
 
 /**

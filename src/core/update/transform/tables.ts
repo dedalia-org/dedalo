@@ -9,6 +9,10 @@
 import { BULK_WRITABLE_MATRIX_TABLES } from '../../db/matrix.ts';
 import { MATRIX_COPY_COLUMNS } from '../../db/matrix_write.ts';
 import { sql, withTransaction } from '../../db/postgres.ts';
+import {
+	carryPendingTaskAddresses,
+	PENDING_TASK_TABLE,
+} from '../../section_record/pending_task_store.ts';
 import type { TableMoveItem } from './definitions.ts';
 import type { TransformRecorder } from './report.ts';
 
@@ -71,7 +75,16 @@ export async function executeMoveToTable(
 		const count = countRows[0]?.count ?? 0;
 		if (count === 0) continue;
 
+		const move = { kind: 'table', sectionTipo, fromTable: source, toTable: target } as const;
 		if (recorder.dryRun) {
+			const carried = await carryPendingTaskAddresses(move, false);
+			if (carried > 0)
+				recorder.record({
+					op: 'update',
+					table: PENDING_TASK_TABLE,
+					target: sectionTipo,
+					detail: `pending tasks carried (${carried})`,
+				});
 			recorder.record({
 				op: 'insert',
 				table: target,
@@ -87,13 +100,23 @@ export async function executeMoveToTable(
 			continue;
 		}
 
+		let carried = 0;
 		await withTransaction(async () => {
 			await sql.unsafe(
 				`INSERT INTO "${target}" (${columns}) SELECT ${columns} FROM "${source}" WHERE section_tipo = $1`,
 				[sectionTipo],
 			);
 			await sql.unsafe(`DELETE FROM "${source}" WHERE section_tipo = $1`, [sectionTipo]);
+			// the Pending tasks that address these records now name the new table
+			carried = await carryPendingTaskAddresses(move, true);
 		});
+		if (carried > 0)
+			recorder.record({
+				op: 'update',
+				table: PENDING_TASK_TABLE,
+				target: sectionTipo,
+				detail: `pending tasks carried (${carried})`,
+			});
 		recorder.record({
 			op: 'insert',
 			table: target,

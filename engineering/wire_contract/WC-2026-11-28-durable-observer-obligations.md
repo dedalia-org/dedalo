@@ -91,9 +91,30 @@
     (`db/matrix.ts`: `MATRIX_TABLE_ALLOWLIST` minus `CAPABILITY_GUARDED_MATRIX_TABLES`, the
     owner map `matrix_write.ts` reads). Before: a v6→v7 / ontology `move_tld` or a `move_lang`
     rewrote dd1604 rows raw, and a rewritten `section_tipo` left the obligation outside its
-    store's `section_tipo = 'dd1604'` reach — never replayed, unreported. A dd1604 row carries
-    only engine-owned dd16xx keys a definition file has no reason to move; nothing is lost. The
-    pre-load refusal and the impostor-first load failure are gated in a child process (K).
+    store's `section_tipo = 'dd1604'` reach — never replayed, unreported. The pre-load refusal
+    and the impostor-first load failure are gated in a child process (K).
+  - Addendum 2026-11-28 (sixth review, S2 — CORRECTS the line above, which said "nothing is
+    lost": true of the row's KEYS, false of its VALUES). A replayable row stores its record's
+    ADDRESS as values — `dd1609` section_tipo, `dd1610` section_id — and its payload carries
+    `target`, the component tipos (`changes[].tipo`, `selfRecompute`, `written`) and the saved /
+    removed locators of user sections. Excluding the table from the bulk walks (right: they hold
+    no capability) also stopped move_tld / a section move from carrying those values, so a boot
+    replay would recompute a record that no longer exists and leave the moved one stale. Since:
+    the STORE carries its tasks, in the transform's own transaction
+    (`pending_task_store.ts carryPendingTaskAddresses`, rows read `FOR UPDATE`, written through
+    its capability inside `withTransaction`, which JOINS the transform's transaction —
+    runDefinitionFile always opens one, so a move that rolls back rolls its carry back; a bare
+    executor call gets the carry's own; a move naming one of dd1604–dd1618 refused):
+    move_tld (`tipo`: every string VALUE equal to the old tipo, never a key, + dd1609),
+    changes_in_locators (`section`: every address `{section_tipo, section_id}` /
+    `{sectionTipo, sectionId}` of the old tipo → the new one, id + the base — dd1609/dd1610 too;
+    the `+= base` of dd1610 was missing even before 0094556a83), move_to_table (`table`: an
+    address `{table, sectionTipo}` of the moved section names the new table). Dry runs count and
+    report `pending tasks carried (N)`. The row's own `section_tipo = 'dd1604'` is never
+    touched. move_lang stays excluded with nothing to carry: a payload holds no lang-keyed value
+    (the writer's request langs are values), and every dd1604 slot is lg-nolan.
+    `scripts/migrate_section_id_locators.ts` refuses `--table matrix_pending_task` (dd1604
+    locators are int-canonical already).
   - `dd1604` is consultation-only (every user door refuses it); the counter-lane insert doors
     (`insertMatrixRecordWithCounter`, `insertMatrixRecordWithExplicitId`,
     `insertMatrixRecordIfAbsent`) refuse `matrix_pending_task` — no dd1604 id is ever
@@ -135,7 +156,9 @@
   table-taking matrix_write door refuses the table without the capability or with a forged one,
   nothing written, the store's writes land; the same refusal in a child before the store loads;
   an impostor-first registration fails the store's load; the door census derived from the parsed
-  source; move_lang / move_to_table leave the table alone);
+  source (call graph to the table gate, fail closed); move_lang leaves the table alone,
+  move_to_table refuses it; L: move_tld, changes_in_locators (+ base) and move_to_table CARRY the
+  tasks about the moved section and the replay recomputes the NEW address);
   `test/unit/observer_refresh_data_native.test.ts` (the replayed clear: TM-superseded kept, an
   UNCHANGED stored verdict never clears, the changed twin clears);
   `test/unit/migration_shared_row_tripwire.test.ts` (the new-table exception: every statement

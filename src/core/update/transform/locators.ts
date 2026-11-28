@@ -21,6 +21,11 @@ import { encodeForJsonb } from '../../db/json_codec.ts';
 import { BULK_WRITABLE_MATRIX_TABLES, MATRIX_JSONB_COLUMNS } from '../../db/matrix.ts';
 import { sql } from '../../db/postgres.ts';
 import { ensureRecordGenerationTable } from '../../db/record_generation.ts';
+import {
+	carryPendingTaskAddresses,
+	PENDING_TASK_TABLE,
+	type PendingTaskAddressMove,
+} from '../../section_record/pending_task_store.ts';
 import type { TipoMoveItem } from './definitions.ts';
 import { rebaseLocatorsInValue } from './locator_rewrite.ts';
 import type { TransformRecorder } from './report.ts';
@@ -245,6 +250,12 @@ export async function executeChangesInLocators(
 		await rebaseReferencingLocators('matrix_time_machine', oldTipo, newTipo, base, recorder, [
 			'data',
 		]);
+		// 2b. the Pending tasks: their store carries them (the walks above cannot).
+		await carryPendingTasks(
+			{ kind: 'section', oldTipo, newTipo, idOffset: base },
+			oldTipo,
+			recorder,
+		);
 
 		// 3. set_move_identification_value hooks (append a "Moved from X" locator).
 		for (const hook of entry.add_data_to_new_section ?? []) {
@@ -253,6 +264,28 @@ export async function executeChangesInLocators(
 			}
 		}
 	}
+}
+
+/**
+ * CARRY the Pending tasks (dd1604) through a move of record addresses: the bulk
+ * walk above holds no capability and never sees `matrix_pending_task`, so its
+ * store moves them itself, in THIS transaction (pending_task_store.ts
+ * carryPendingTaskAddresses) — a replayable obligation keeps its record's NEW
+ * address, never the old one. Dry run: counted, nothing written.
+ */
+async function carryPendingTasks(
+	move: PendingTaskAddressMove,
+	label: string,
+	recorder: TransformRecorder,
+): Promise<void> {
+	const carried = await carryPendingTaskAddresses(move, !recorder.dryRun);
+	if (carried > 0)
+		recorder.record({
+			op: 'update',
+			table: PENDING_TASK_TABLE,
+			target: label,
+			detail: `pending tasks carried (${carried})`,
+		});
 }
 
 /**

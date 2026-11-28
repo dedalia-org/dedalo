@@ -737,7 +737,10 @@ describe('T2 — matrix DML confinement (one writer per table family)', () => {
 			'scripts/migrate_section_id_locators.ts',
 		]) {
 			expect(rawWriters, `${file} left the raw-writer lists`).toContain(file);
-			expect(read(file), file).toContain('BULK_WRITABLE_MATRIX_TABLES');
+			// comments stripped: a mention in a comment is not a walk
+			expect(stripComments(read(file)), file).toMatch(
+				/(?<![\w$])BULK_WRITABLE_MATRIX_TABLES(?![\w$])/,
+			);
 		}
 		// planted: an aliased import still spells it; a comment does not count
 		expect(
