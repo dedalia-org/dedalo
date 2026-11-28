@@ -28,7 +28,8 @@ export interface BootRun {
 	 * update abort <note>`). Terminal — nothing resumes it — but it still claims
 	 * the boot's CONFIRMATION: an ok boot of the same tree cannot tell a human's
 	 * repair from a restart (OOM, reboot) of the run's own failure, so it never
-	 * flips the sentinel, pushes the Publication API or prunes restore points.
+	 * flips a `needs_restore` sentinel (no Publication API push, no pruning). A
+	 * `pending` sentinel — the human's code restore — is still confirmed.
 	 */
 	restorePending: boolean;
 }
@@ -41,7 +42,9 @@ export async function readBootRun(root: string = updateRunsRoot()): Promise<Boot
 		console.error(
 			`[update run] the run journal ${blocking.file} cannot be read (${blocking.reason}) — the boot runs its own migrations; no update can start until a human looks at it`,
 		);
-		return null;
+		// RCD-11 review: an unreadable journal must not HIDE a readable unclosed
+		// NEEDS_DB_RESTORE run (blockingRun reports the unreadable one first).
+		return pendingRestoreRun(root);
 	}
 	const ownsBoot = blocking.journal.phases.some((phase) => phase.step.kind === 'code');
 	return { journal: blocking.journal, ownsBoot, restorePending: false };
@@ -62,11 +65,20 @@ export interface BootRunDecision {
 	/** Post-listen: resume the run (it confirms) instead of the direct sentinel confirm. */
 	resumeRun: boolean;
 	/**
-	 * Post-listen: the direct sentinel confirm (confirmBootedCodeUpdate) — only a
-	 * boot no run claims. A run in flight confirms itself; an unclosed
-	 * NEEDS_DB_RESTORE run (RCD-11) waits for the human's `update abort`.
+	 * Post-listen: the direct sentinel confirm (confirmBootedCodeUpdate) — a boot
+	 * no run in flight claims (a run in flight confirms itself). Under an unclosed
+	 * NEEDS_DB_RESTORE run it still confirms a PENDING sentinel: that is the
+	 * human's own remedy (a code restore of the previous release writes one), and
+	 * left pending the watchdog would roll the restore back to the failed tree.
 	 */
 	confirmSentinel: boolean;
+	/**
+	 * The direct confirm may also flip a `needs_restore` sentinel (ok verdict = a
+	 * human repaired forward). False while a NEEDS_DB_RESTORE run is unclosed
+	 * (RCD-11): that boot cannot tell a repair from a restart of the failure; the
+	 * human's `update abort` says it.
+	 */
+	confirmNeedsRestore: boolean;
 }
 
 /**
@@ -82,22 +94,26 @@ export function bootRunDecision(smokeBoot: boolean, bootRun: BootRun | null): Bo
 			onlineMigrations: false,
 			resumeRun: false,
 			confirmSentinel: false,
+			confirmNeedsRestore: false,
 		};
 	}
 	const owns = bootRun?.ownsBoot === true;
+	const inFlight = bootRun !== null && !bootRun.restorePending;
 	return {
 		bootMigrations: !owns,
 		onlineMigrations: !owns,
-		resumeRun: bootRun !== null && !bootRun.restorePending,
-		confirmSentinel: bootRun === null,
+		resumeRun: inFlight,
+		confirmSentinel: !inFlight,
+		confirmNeedsRestore: bootRun === null,
 	};
 }
 
 /**
  * POST-LISTEN, DB reachable (server.ts): the boot's half of the confirmation,
  * following `decision` verbatim — resume the run in flight (its confirm runs
- * `afterConfirmed`), or confirm the sentinel directly, or (RCD-11) neither,
- * said loudly, while a NEEDS_DB_RESTORE run waits for a human. `confirm` is a
+ * `afterConfirmed`), or confirm the sentinel directly — while a NEEDS_DB_RESTORE
+ * run waits for a human (RCD-11), said loudly and a `pending` sentinel only (a
+ * code restore's), never a `needs_restore` one. `confirm` is a
  * test seam (production: confirmBootedCodeUpdate with the production sentinel).
  */
 export async function settleBootConfirmation(
@@ -109,18 +125,21 @@ export async function settleBootConfirmation(
 	confirm: (
 		afterConfirmed: (() => void) | null,
 		verdict: BootSchemaVerdict | null,
-	) => Promise<void> = (hook, schema) =>
-		confirmBootedCodeUpdate(undefined, undefined, undefined, hook, schema),
+		needsRestore: boolean,
+	) => Promise<void> = (hook, schema, needsRestore) =>
+		confirmBootedCodeUpdate(undefined, undefined, undefined, hook, schema, needsRestore),
 ): Promise<void> {
 	if (decision.resumeRun) return resumeBootRun(afterConfirmed, stopping);
-	if (decision.confirmSentinel) return confirm(afterConfirmed, verdict);
 	if (bootRun?.restorePending === true) reportRestorePending(bootRun.journal);
+	if (decision.confirmSentinel) {
+		return confirm(afterConfirmed, verdict, decision.confirmNeedsRestore);
+	}
 }
 
-/** RCD-11: the boot leaves the sentinel alone — a human closes the restore first. */
+/** RCD-11: the boot never confirms a needs_restore sentinel — a human closes the restore first. */
 function reportRestorePending(journal: RunJournal): void {
 	console.error(
-		`[update run] ${journal.run_id} ended NEEDS_DB_RESTORE and no human has closed it: this boot does NOT confirm the code update (sentinel untouched, no Publication API push, no restore-point pruning). Restore the database backup with the previous code, or repair forward, then close the run with: bun run update abort <note>`,
+		`[update run] ${journal.run_id} ended NEEDS_DB_RESTORE and no human has closed it: this boot does NOT confirm a needs_restore sentinel (no Publication API push, no restore-point pruning; a pending sentinel — a code restore — is still confirmed). Restore the database backup with the previous code, or repair forward, then close the run with: bun run update abort <note>`,
 	);
 }
 

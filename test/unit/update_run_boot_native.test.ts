@@ -137,6 +137,7 @@ describe('bootRunDecision: what this boot does, composed with readBootRun', () =
 			onlineMigrations: false,
 			resumeRun: false,
 			confirmSentinel: false,
+			confirmNeedsRestore: false,
 		};
 		expect(bootRunDecision(true, run)).toEqual(nothing);
 		expect(bootRunDecision(true, null)).toEqual(nothing);
@@ -150,6 +151,7 @@ describe('bootRunDecision: what this boot does, composed with readBootRun', () =
 			onlineMigrations: true,
 			resumeRun: false,
 			confirmSentinel: true,
+			confirmNeedsRestore: true,
 		});
 	});
 
@@ -161,6 +163,7 @@ describe('bootRunDecision: what this boot does, composed with readBootRun', () =
 			onlineMigrations: true,
 			resumeRun: true,
 			confirmSentinel: false,
+			confirmNeedsRestore: false,
 		});
 	});
 
@@ -172,6 +175,7 @@ describe('bootRunDecision: what this boot does, composed with readBootRun', () =
 			onlineMigrations: false,
 			resumeRun: true,
 			confirmSentinel: false,
+			confirmNeedsRestore: false,
 		});
 	});
 });
@@ -223,7 +227,8 @@ async function bootOnce(root: string, sentinelPath: string): Promise<{ hookCalls
 			hookCalls++;
 		},
 		() => false,
-		(hook, verdict) => confirmBootedCodeUpdate(sentinelPath, undefined, undefined, hook, verdict),
+		(hook, verdict, needsRestore) =>
+			confirmBootedCodeUpdate(sentinelPath, undefined, undefined, hook, verdict, needsRestore),
 	);
 	return { hookCalls };
 }
@@ -240,7 +245,8 @@ describe('RCD-11: an unclosed NEEDS_DB_RESTORE run is never confirmed by a resta
 			bootMigrations: true,
 			onlineMigrations: true,
 			resumeRun: false,
-			confirmSentinel: false,
+			confirmSentinel: true,
+			confirmNeedsRestore: false,
 		});
 	});
 
@@ -256,6 +262,43 @@ describe('RCD-11: an unclosed NEEDS_DB_RESTORE run is never confirmed by a resta
 			const logged = spy.mock.calls.map((call) => String(call[0])).join('\n');
 			expect(logged).toContain('NEEDS_DB_RESTORE');
 			expect(logged).toContain('update abort');
+		} finally {
+			spy.mockRestore();
+		}
+	});
+
+	test('review: a PENDING sentinel (the code restore remedy) under the unclosed run IS confirmed, hook once', async () => {
+		const root = scratch();
+		await writeRunJournal(root, restoreRun());
+		const sentinel = plantSentinel('pending');
+		const errors = spyOn(console, 'error').mockImplementation(() => {});
+		const logs = spyOn(console, 'log').mockImplementation(() => {});
+		try {
+			const { hookCalls } = await bootOnce(root, sentinel);
+			expect(statusOf(sentinel)).toBe('confirmed');
+			expect(hookCalls).toBe(1);
+			const logged = errors.mock.calls.map((call) => String(call[0])).join('\n');
+			expect(logged).toContain('update abort');
+		} finally {
+			errors.mockRestore();
+			logs.mockRestore();
+		}
+	});
+
+	test('review: an unreadable journal beside the unclosed run does not hide it — needs_restore stays, no hook', async () => {
+		const root = scratch();
+		const journal = restoreRun();
+		await writeRunJournal(root, journal);
+		writeFileSync(join(root, '20261030T000000Z_deadbeef.json'), '{"format":1,"run_id":"2026');
+		const sentinel = plantSentinel('needs_restore');
+		const spy = spyOn(console, 'error').mockImplementation(() => {});
+		try {
+			const run = await readBootRun(root);
+			expect(run?.journal.run_id).toBe(journal.run_id);
+			expect(run?.restorePending).toBe(true);
+			const { hookCalls } = await bootOnce(root, sentinel);
+			expect(statusOf(sentinel)).toBe('needs_restore');
+			expect(hookCalls).toBe(0);
 		} finally {
 			spy.mockRestore();
 		}

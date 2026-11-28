@@ -2555,7 +2555,8 @@ export async function startServer() {
 				// flight drives the rest itself (phases → verify → confirm, same hook);
 				// no run → the direct sentinel confirm with the migration verdict (a
 				// failed run is never confirmed, U-01); an unclosed NEEDS_DB_RESTORE
-				// run → neither, loudly, until a human closes it (RCD-11).
+				// run → loudly, a pending sentinel only (a code restore's), never a
+				// needs_restore one until a human closes it (RCD-11).
 				await settleBootConfirmation(
 					bootDecision,
 					bootRun,
