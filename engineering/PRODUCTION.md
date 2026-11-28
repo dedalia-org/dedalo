@@ -2096,7 +2096,9 @@ not-running one left alone; a DATA-FORMAT service — postgres, mariadb, pgvecto
 (C24) — whose pinned MAJOR differs from the running one, or whose running tag
 spells no major, REFUSES the run, `service_major_mismatch`, before anything
 changes: a major is the documented dump/restore or pg_upgrade migration, never an
-image update) → a
+image update; build mode judges the RELEASE's stack file — the release commit's
+copy when the clone has it, and again on disk after the checkout, before the
+build, a refusal restoring the checkout: RCD-12) → a
 verified `pg_dump` through the `backup` service (`--label pre-image-update`;
 `--no-backup` is the operator's typed waiver) → the running image anchored as
 `<DEDALO_IMAGE>:rollback-<UTC stamp>` → pull (+ when `DEDALO_IMAGE_VERIFY=cosign`:

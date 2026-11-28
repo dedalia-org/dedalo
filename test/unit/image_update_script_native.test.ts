@@ -279,9 +279,16 @@ case "$1" in
 		exit 128
 		;;
 	status) cat "$S/git_dirty" 2>/dev/null || true ;;
-	rev-parse) echo prevsha0000 ;;
+	rev-parse)
+		# ref_after_fetch: the release ref is not in this clone until \`git fetch\` brings it
+		case " $* " in *" --verify "*) [ -e "$S/ref_after_fetch" ] && [ ! -e "$S/fetched" ] && exit 1 ;; esac
+		echo prevsha0000 ;;
 	symbolic-ref) echo master ;;
-	fetch) exit 0 ;;
+	fetch) : > "$S/fetched"; exit 0 ;;
+	cat-file) [ -e "$S/release_stack" ] || [ -e "\${3#*:}" ] || exit 128 ;;
+	show)
+		# <ref>:<file> — the release's stack file ($STUB_STATE/release_stack), else the working one
+		if [ -e "$S/release_stack" ]; then cat "$S/release_stack"; else cat "\${2#*:}"; fi ;;
 	archive)
 		out=''
 		while [ $# -gt 0 ]; do [ "$1" = -o ] && out="$2"; shift; done
@@ -294,9 +301,15 @@ case "$1" in
 	checkout)
 		for ref in "$@"; do :; done
 		printf '%s' "$ref" > "$S/head_ref"
-		if [ "$ref" = master ] || [ "$ref" = prevsha0000 ]; then write_version "$(cat "$S/orig_triple")"; exit 0; fi
+		if [ "$ref" = master ] || [ "$ref" = prevsha0000 ]; then
+			write_version "$(cat "$S/orig_triple")"
+			[ -e "$S/orig_stack" ] && cp "$S/orig_stack" docker-compose.simple.yml
+			exit 0
+		fi
 		[ -e "$S/checkout_fail" ] && exit 1
 		write_version "$(cat "$S/target_triple")"
+		# release_stack: the stack file AS THE RELEASE COMMITS IT — the checkout moves it (RCD-12)
+		[ -e "$S/release_stack" ] && cp "$S/release_stack" docker-compose.simple.yml
 		;;
 esac
 exit 0
@@ -440,8 +453,12 @@ function git(cwd: string, ...args: string[]): void {
  * the repo's REAL build_info.txt placeholder, export-subst as in the repo; then what a live checkout holds and no commit does — an untracked
  * file at the root, one nested in the code tree, and .dedalo.env itself.
  */
-function realGitStack(): Stack {
-	const stack = makeStack({ mode: 'build', image: 'localhost/dedalo' });
+function realGitStack(stacks: { stackFile?: string; releaseStackFile?: string } = {}): Stack {
+	const stack = makeStack({
+		mode: 'build',
+		image: 'localhost/dedalo',
+		...(stacks.stackFile === undefined ? {} : { stackFile: stacks.stackFile }),
+	});
 	rmSync(join(stack.state, '..', 'bin', 'git'));
 	rmSync(join(stack.dir, '.git'), { recursive: true });
 	const { dir } = stack;
@@ -462,6 +479,9 @@ function realGitStack(): Stack {
 		join(dir, 'src', 'core', 'update', 'version.ts'),
 		'export const T = Object.freeze([7, 0, 1]);\n',
 	);
+	if (stacks.releaseStackFile !== undefined) {
+		writeFileSync(join(dir, 'docker-compose.simple.yml'), stacks.releaseStackFile);
+	}
 	git(dir, 'commit', '-q', '-am', '7.0.1');
 	git(dir, 'tag', '-a', 'v7.0.1', '-m', 'release 7.0.1');
 	git(dir, 'checkout', '-q', 'master');
@@ -1718,6 +1738,136 @@ describe("the stack file's third-party service pins (C25)", () => {
 		expect(bashMajorOf(PG_PIN)).toBe('18');
 		expect(bashMajorOf(PGVECTOR_PIN)).toBe('pg18');
 		expect(bashMajorOf(MARIADB_PIN)).toBe('11');
+	});
+});
+
+// RCD-12 — build mode: the checkout MOVES the stack file, so the pins judged are the
+// release's (the stack step 9 brings up), never only the ones the checkout replaces.
+describe("build mode: the RELEASE's stack file pins are the ones judged (RCD-12)", () => {
+	const PG19 = `postgres:19.1@${D('5')}`;
+	const MOVED = `postgres:18.7@${D('6')}`;
+	const buildStack = (release: string, extra: Record<string, string> = {}): Stack => {
+		const current = pinnedStackFile();
+		return makeStack({
+			mode: 'build',
+			image: 'localhost/dedalo',
+			stackFile: current,
+			state: {
+				target_triple: '7.0.1',
+				release_stack: release,
+				orig_stack: current,
+				...running({ postgres: PG_PIN, nginx: NGINX_PIN }),
+				...extra,
+			},
+		});
+	};
+	const nothingRan = (result: Result): void => {
+		expect(
+			result.calls.filter((line) =>
+				/^docker (build|pull)|--no-deps| up -d dedalo|^git checkout -q --detach/.test(line),
+			),
+			result.calls.join('\n'),
+		).toEqual([]);
+	};
+
+	test('the release (in this clone) pins postgres at another MAJOR: refused / service_major_mismatch BEFORE the backup, nothing checked out', () => {
+		const stack = buildStack(pinnedStackFile({ postgres: PG19 }));
+		const result = runUpdate(stack, ['--version', '7.0.1']);
+		expect(result.code).toBe(1);
+		expect(result.outcome).toMatchObject({ status: 'refused', detail: 'service_major_mismatch' });
+		expect(result.env).toBe(stack.envBefore);
+		expect(at(result.calls, /dedalo-db-backup|^docker tag/)).toBe(-1);
+		nothingRan(result);
+		expect(readFileSync(join(stack.dir, 'docker-compose.simple.yml'), 'utf8')).toBe(
+			pinnedStackFile(),
+		);
+		expectStackHygiene(stack, result);
+	});
+
+	test('the release arrives only with the fetch: judged AFTER the checkout, BEFORE the build — refused, the checkout and its stack file restored, nothing built, recreated or re-pinned', () => {
+		const stack = buildStack(pinnedStackFile({ postgres: PG19 }), { ref_after_fetch: '' });
+		const result = runUpdate(stack, ['--version', '7.0.1']);
+		expect(result.code).toBe(1);
+		expect(result.outcome).toMatchObject({ status: 'refused', detail: 'service_major_mismatch' });
+		expect(result.env).toBe(stack.envBefore);
+		expect(result.stderr).toContain(PG19);
+		expect(at(result.calls, /^git checkout -q --detach v7\.0\.1$/)).toBeGreaterThan(-1);
+		expect(result.calls.filter((line) => line.startsWith('git checkout')).at(-1)).toBe(
+			'git checkout -q master',
+		);
+		expect(
+			result.calls.filter((line) => /^docker (build|pull)|--no-deps| up -d /.test(line)),
+		).toEqual([]);
+		expect(readFileSync(join(stack.dir, 'docker-compose.simple.yml'), 'utf8')).toBe(
+			pinnedStackFile(),
+		);
+		expect(existsSync(join(stack.dir, '.dedalo-image-update.pin'))).toBe(false);
+		expectStackHygiene(stack, result);
+	});
+
+	test("a same-major pin the RELEASE moves is reconciled from the release's file (after the checkout and build, before the engine recreation)", () => {
+		for (const extra of [{}, { ref_after_fetch: '' }] as Record<string, string>[]) {
+			const stack = buildStack(pinnedStackFile({ postgres: MOVED }), extra);
+			const result = runUpdate(stack, ['--version', '7.0.1']);
+			expect(result.code, result.stderr).toBe(0);
+			expect(result.outcome).toMatchObject({ status: 'green', mode: 'build' });
+			const order = [
+				at(result.calls, /exec -T backup .*dedalo-db-backup\.sh/),
+				at(result.calls, /^git checkout -q --detach v7\.0\.1$/),
+				at(result.calls, /^docker build --tag localhost\/dedalo:7\.0\.1 /),
+				at(result.calls, new RegExp(`^docker pull ${escapeRegExp(MOVED)}$`)),
+				at(result.calls, /\[DEDALO_VERSION=7\.0\.0\] up -d --no-build --no-deps postgres$/),
+				at(result.calls, /\[DEDALO_VERSION=7\.0\.1\] up -d dedalo backup$/),
+			];
+			expect(
+				order.every((index) => index >= 0),
+				result.calls.join('\n'),
+			).toBe(true);
+			expect([...order].sort((a, b) => a - b)).toEqual(order);
+			expectStackHygiene(stack, result, ['postgres']);
+		}
+	});
+
+	test('REAL git: a release commit whose stack file pins postgres 19 over a running 18 — --check and the run both refuse, the checkout never moves', () => {
+		const stack = realGitStack({
+			stackFile: pinnedStackFile(),
+			releaseStackFile: pinnedStackFile({ postgres: PG19 }),
+		});
+		for (const [name, content] of Object.entries(running({ postgres: PG_PIN, nginx: NGINX_PIN }))) {
+			writeFileSync(join(stack.state, name), content);
+		}
+		const head = Bun.spawnSync(['git', 'rev-parse', 'HEAD'], { cwd: stack.dir }).stdout.toString();
+		const dry = runUpdate(stack, ['--version', '7.0.1', '--check']);
+		expect(dry.code).toBe(1);
+		expect(dry.stderr).toContain('service_major_mismatch');
+		const result = runUpdate(stack, ['--version', '7.0.1']);
+		expect(result.code).toBe(1);
+		expect(result.outcome).toMatchObject({ status: 'refused', detail: 'service_major_mismatch' });
+		expect(at(result.calls, /dedalo-db-backup|^docker (build|pull|tag)| up -d /)).toBe(-1);
+		expect(Bun.spawnSync(['git', 'rev-parse', 'HEAD'], { cwd: stack.dir }).stdout.toString()).toBe(
+			head,
+		);
+		expect(readFileSync(join(stack.dir, 'docker-compose.simple.yml'), 'utf8')).toBe(
+			pinnedStackFile(),
+		);
+	});
+
+	test("REAL git: --check lists the release's same-major pin move (not the replaced file's), moving nothing; the run reconciles it", () => {
+		const stack = realGitStack({
+			stackFile: pinnedStackFile(),
+			releaseStackFile: pinnedStackFile({ postgres: MOVED }),
+		});
+		for (const [name, content] of Object.entries(running({ postgres: PG_PIN, nginx: NGINX_PIN }))) {
+			writeFileSync(join(stack.state, name), content);
+		}
+		const dry = runUpdate(stack, ['--version', '7.0.1', '--check']);
+		expect(dry.code, dry.stderr).toBe(0);
+		expect(dry.stderr).toContain(`check: would also reconcile postgres: ${PG_PIN} -> ${MOVED}`);
+		expect(dry.calls.some((line) => /--no-deps|docker pull|^git checkout/.test(line))).toBe(false);
+		const result = runUpdate(stack, ['--version', '7.0.1']);
+		expect(result.code, result.stderr).toBe(0);
+		expect(result.calls).toContain(`docker pull ${MOVED}`);
+		expectStackHygiene(stack, result, ['postgres']);
 	});
 });
 

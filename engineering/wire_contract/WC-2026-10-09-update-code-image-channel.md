@@ -140,3 +140,17 @@ Before this the panel's whole answer was a refusal.
 - The bash major grammar (`service_major_of`) is held equal to the installer's
   `dataFormatMajorOf` by `image_update_script_native`. Gates:
   `image_update_script_native` (C25 block), `operator_image_pin_tripwire` (4).
+
+## Addendum 2026-11-28 — build mode judges the RELEASE's stack file (RCD-12)
+
+Build mode checks the release out in the stack directory, which REPLACES the stack file step 9
+brings up; the C25 pins were judged only on the file the checkout replaced, and `up -d dedalo
+backup` (no `--no-deps`) then converged postgres to the release's pin — a data-format major
+crossed under an update, outcome `rolled_back` after a refused volume. Now step 4b judges the
+release commit's stack file (`git show <ref>:<stack file>`) when the clone already holds the ref
+(`--check` included), and `build_image` judges the file on disk AGAIN right after the checkout,
+before the build, rebuilding the reconcile queue from it. A major mismatch there is `refused /
+service_major_mismatch` with the previous checkout (and its stack file) restored, nothing built,
+re-pinned or recreated (the dump of step 5 and the rollback tag of step 6 may already exist).
+A same-major pin the release moves is reconciled by step 7b like any other drift. Pull mode
+unchanged. Gate: `image_update_script_native` (RCD-12 block: stub + REAL git cases).

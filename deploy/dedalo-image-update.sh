@@ -72,7 +72,12 @@
 #       running one — or whose running major cannot be read — REFUSES the whole run
 #       (service_major_mismatch): a major is a migration (docs/install/docker.md,
 #       "A new PostgreSQL, pgvector or MariaDB major"), never an image update. A
-#       service that is not running (an opt-in profile) is left alone;
+#       service that is not running (an opt-in profile) is left alone. In BUILD
+#       mode the stack file judged is the RELEASE's (step 7 checks the release out
+#       and so replaces the stack file step 9 brings up — RCD-12): read from the
+#       release commit when this clone already has it, and judged AGAIN on disk
+#       right after the checkout, before the build — a refusal there restores the
+#       checkout and the stack file it carried;
 #    5. a verified database dump through the stack's `backup` service, unless
 #       --no-backup (a waiver the operator types, never the default);
 #    6. the running image is tagged <DEDALO_IMAGE>:rollback-<UTC stamp>;
@@ -575,17 +580,44 @@ SERVICE_RECONCILE=''
 # installer's twin is src/core/install/host/stack/images.ts stackFileServiceImages.
 stack_service_pins() {
 	local svc='' img=''
-	awk '
+	stack_file_text | awk '
 		/^services:/ { in_services = 1; next }
 		/^[^ \t#]/ { in_services = 0 }
 		in_services && /^  [A-Za-z0-9_.-]+:[ \t]*$/ { svc = $1; sub(/:$/, "", svc); next }
 		in_services && svc != "" && /^    image:[ \t]*[^ \t]/ { print svc, $2 }
-	' "$(dedalo_env_get "$ENV_FILE" DEDALO_COMPOSE_FILE)" |
+	' |
 		while read -r svc img; do
 			if [[ "$img" =~ ^[^@[:space:]:]+:[^@[:space:]:/]+@sha256:[0-9a-f]{64}$ ]] && [[ "$img" != *:latest@* ]]; then
 				printf '%s %s\n' "$svc" "$img"
 			fi
 		done
+}
+
+# PINS_REF — the commit whose stack file the pins are judged on; empty = the file
+# on disk. Build mode sets it to the release ref while the checkout has not moved.
+PINS_REF=''
+
+# stack_file_text — the stack file the pins are judged on: the file on disk, or
+# PINS_REF's committed copy (a release that does not track it leaves the one on
+# disk in place, so that one is read).
+stack_file_text() {
+	local file=''
+	file="$(dedalo_env_get "$ENV_FILE" DEDALO_COMPOSE_FILE)"
+	if [ -n "$PINS_REF" ] && git cat-file -e "$PINS_REF:$file" 2>/dev/null; then
+		git show "$PINS_REF:$file"
+	else
+		cat "$file"
+	fi
+}
+
+# release_pins_ref — build mode: the release ref when this clone already holds it
+# (status 0, printed); status 1 otherwise (pull mode, or the fetch brings it).
+release_pins_ref() {
+	local ref=''
+	[ "$MODE" = 'build' ] && dedalo_is_checkout "$(pwd)" || return 1
+	ref="$(build_ref)"
+	git rev-parse --verify -q "$ref^{commit}" >/dev/null || return 1
+	printf '%s' "$ref"
 }
 
 # service_running_image SERVICE — the image reference the RUNNING container of a
@@ -624,14 +656,14 @@ data_format_image() {
 	return 1
 }
 
-# check_service_pins — read-only: queue every pinned third-party service whose
-# running image differs from the stack file's pin; REFUSE when a data-format
-# service's pinned major is not the running one (or the running one cannot be
-# read — fail closed: a volume of an unknown format is never recreated under
-# another server).
-check_service_pins() {
+# judge_service_pins — read-only: queue (SERVICE_RECONCILE) every pinned
+# third-party service whose running image differs from the stack file's pin;
+# status 1 with PIN_REFUSAL set when a data-format service's pinned major is not
+# the running one (or the running one cannot be read — fail closed: a volume of an
+# unknown format is never recreated under another server).
+judge_service_pins() {
 	local svc='' pinned='' running='' want='' have=''
-	SERVICE_RECONCILE=''
+	SERVICE_RECONCILE='' PIN_REFUSAL=''
 	while read -r svc pinned; do
 		[ -n "$svc" ] || continue
 		running="$(service_running_image "$svc")"
@@ -641,14 +673,24 @@ check_service_pins() {
 			want="$(service_major_of "$pinned")"
 			have="$(service_major_of "$running")"
 			if [ -z "$have" ]; then
-				finish refused service_major_mismatch "the running $svc image '$running' spells no readable major, so this run cannot tell whether the stack file's pin ($pinned) is the same on-disk data format — check the service by hand, then run this again"
+				PIN_REFUSAL="the running $svc image '$running' spells no readable major, so this run cannot tell whether the stack file's pin ($pinned) is the same on-disk data format — check the service by hand, then run this again"
+				return 1
 			fi
 			if [ "$want" != "$have" ]; then
-				finish refused service_major_mismatch "the stack file pins $svc at $pinned (major $want) but the running service is $running (major $have): a $(printf '%s' "${pinned%%@*}" | sed 's/:[^/:]*$//') MAJOR is an on-disk data format and never moves with an image update — follow docs/install/docker.md (A new PostgreSQL, pgvector or MariaDB major), then run this again"
+				PIN_REFUSAL="the stack file pins $svc at $pinned (major $want) but the running service is $running (major $have): a $(printf '%s' "${pinned%%@*}" | sed 's/:[^/:]*$//') MAJOR is an on-disk data format and never moves with an image update — follow docs/install/docker.md (A new PostgreSQL, pgvector or MariaDB major), then run this again"
+				return 1
 			fi
 		fi
 		SERVICE_RECONCILE="${SERVICE_RECONCILE}${svc} ${running} ${pinned}"$'\n'
 	done <<<"$(stack_service_pins)"
+}
+
+# check_service_pins — step 4b: the pins judged before anything changes; in build
+# mode on the release's stack file when this clone holds the release (RCD-12).
+check_service_pins() {
+	PINS_REF="$(release_pins_ref || true)"
+	judge_service_pins || finish refused service_major_mismatch "$PIN_REFUSAL"
+	PINS_REF=''
 }
 
 # say_service_pins VERB — one line per queued service ("would also reconcile" in a dry run).
@@ -843,6 +885,12 @@ build_image() {
 	if ! builds_target "$identity"; then
 		restore_checkout
 		finish refused version_refused "$ref is ${identity:-no Dédalo version}, not $TARGET"
+	fi
+	# RCD-12: the checkout replaced the stack file — its pins, not the ones judged
+	# before the fetch, are what step 9 brings up: judged again, the queue rebuilt.
+	if ! judge_service_pins; then
+		restore_checkout
+		finish refused service_major_mismatch "$PIN_REFUSAL"
 	fi
 	if ! dedalo_image_build "$(pwd)" "$IMAGE:$TARGET"; then
 		restore_checkout
