@@ -847,6 +847,26 @@ function hostileTexts(): [string, string][] {
 		'bare index opens, the close on the NEXT line',
 		`${repeatTo('[index-a-1]x', HOSTILE_BYTES)}\n[/index-a-1]`,
 	]);
+	// RCD-02b review: the grid's OWN deleteMarks (GRID_DELETE_SHAPES — the only
+	// bothOptional / labelThenOptional users) runs only on the text BETWEEN an
+	// open and a close of id 1 on ONE line — so the openers sit inside that pair
+	for (const opener of OPENERS) {
+		out.push([
+			`[index-a-1] + ${opener} + [/index-a-1], one line`,
+			`[index-a-1]${repeatTo(opener, HOSTILE_BYTES)}[/index-a-1]`,
+		]);
+	}
+	out.push([
+		'[index-a-1] + mixed + [/index-a-1], one line',
+		`[index-a-1]${repeatTo(mixed, HOSTILE_BYTES)}[/index-a-1]`,
+	]);
+	// RCD-02b review: tagStatistics' PAIRING, not its scan — many TERMINATED
+	// marks whose open and close states never meet (every lookup misses)
+	const half = HOSTILE_BYTES / 2;
+	out.push([
+		'terminated index opens/closes, mismatched states',
+		`${repeatTo('[index-a-1]', half)}${repeatTo('[/index-b-1]', half)}`,
+	]);
 	return out;
 }
 

@@ -239,13 +239,15 @@ export function tagStatistics(rawText: string): TagStatistics {
 	// index tags (PHP's group 2 = the STATE letter, group 3 = the numeric id).
 	const indexIn = scanMarks(rawText, INDEX_IN_SHAPE);
 	const indexOut = scanMarks(rawText, INDEX_OUT_SHAPE);
-	const inStates = indexIn.map((match) => match.state);
-	const outStates = indexOut.map((match) => match.state);
+	// Sets, not arrays: a per-mark `includes` made the pairing O(k_in·k_out)
+	// on terminated marks with mismatched states (RCD-02b review).
+	const inStates = new Set(indexIn.map((match) => match.state));
+	const outStates = new Set(indexOut.map((match) => match.state));
 
 	// "missing" pairs — PHP compares the STATE lists (its group [2]): an out
 	// whose state never opens, an in whose state never closes.
-	const missingIn = indexOut.filter((match) => !inStates.includes(match.state));
-	const missingOut = indexIn.filter((match) => !outStates.includes(match.state));
+	const missingIn = indexOut.filter((match) => !inStates.has(match.state));
+	const missingOut = indexIn.filter((match) => !outStates.has(match.state));
 
 	// distinct index ids across in+out (PHP $ckey=3 → the numeric id)
 	const distinctIds = new Set([...indexIn, ...indexOut].map((match) => match.id));
