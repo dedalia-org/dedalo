@@ -49,9 +49,9 @@
  * record of the same number).
  */
 
-import { existsSync } from 'node:fs';
+import { statSync } from 'node:fs';
 import { resolve, sep } from 'node:path';
-import { DedaloError, ok } from '../../../src/core/errors/index.ts';
+import { DedaloError, isDedaloError, ok } from '../../../src/core/errors/index.ts';
 import { stagingDir } from '../../../src/core/media/ingest/add_file.ts';
 import { resolveStagedName } from '../../../src/core/media/ingest/staged_files.ts';
 import { getToolConfig } from '../../../src/core/tools/config.ts';
@@ -59,6 +59,7 @@ import {
 	type ImportCodeTarget,
 	resolveMappedCodes,
 } from '../../../src/core/tools/import_code_lookup.ts';
+import { CSV_INGEST_MAX_BYTES } from '../../../src/core/tools/import_csv.ts';
 import {
 	importMappedRecords,
 	type MappedField,
@@ -69,6 +70,10 @@ import {
 	formValueFields,
 	type TempDataEntry,
 } from '../../../src/core/tools/import_form_values.ts';
+import {
+	oversizedIngestSentence,
+	readBoundedBytes,
+} from '../../../src/core/tools/ingest_encoding.ts';
 import {
 	applyMarcMap,
 	type MarcMapEntry,
@@ -370,6 +375,148 @@ export function resolveStagedFile(
 	return target;
 }
 
+/**
+ * The byte ceiling of ONE MARC21 run, in BYTES ON DISK summed over every `.mrc`
+ * entry the run reads (RCD-23). The run parses every file and holds every mapped
+ * record before the first write — the batch-duplicate refusal
+ * (import_code_lookup.ts `resolveMappedCodes`) needs the whole set — so the bound
+ * is on the BATCH, not per file: the CSV ceiling (T1-S18), the same number owner
+ * C51 gave the Zotero export. An entry listed twice is read twice and counts
+ * twice; a non-`.mrc` entry is never read and never counts.
+ */
+export const MARC21_BATCH_MAX_BYTES = CSV_INGEST_MAX_BYTES;
+
+/** One `.mrc` entry of the batch: its display name, staged path and size on disk. */
+export interface StagedMarcFile {
+	name: string;
+	path: string;
+	size: number;
+}
+
+/** The client URI-encodes the display name (JSON/HTTP safety); a bare '%' is not an escape. */
+function decodedClientName(rawName: string): string {
+	try {
+		return decodeURIComponent(rawName);
+	} catch {
+		return rawName;
+	}
+}
+
+/** The staged file's size on disk, or null when it is not there. */
+function stagedSize(path: string): number | null {
+	try {
+		return statSync(path).size;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Resolve + measure ONE entry, or null (a per-file error recorded, or not a
+ * MARC21 file at all — PHP filter_marc21_files: other uploads of the same
+ * dropzone batch are silently passed over).
+ */
+function stageMarcEntry(
+	dir: string,
+	file: { name?: string; tmp_name?: string | null },
+	errors: string[],
+): StagedMarcFile | null {
+	const name = decodedClientName(String(file.name ?? ''));
+	if (!name.toLowerCase().endsWith('.mrc')) return null;
+	let path: string | null;
+	try {
+		// tmp_name is the SERVER-assigned staged name, forwarded per entry by this
+		// tool's client; without one the legacy derivation refuses rather than guess.
+		path = resolveStagedFile(dir, name, file.tmp_name ?? null);
+	} catch (error) {
+		errors.push(`${name}: ${(error as Error).message}`);
+		return null;
+	}
+	if (path === null) {
+		errors.push(`${name}: invalid file name`);
+		return null;
+	}
+	const size = stagedSize(path);
+	if (size === null) {
+		errors.push(`${name}: staged file not found`);
+		return null;
+	}
+	return { name, path, size };
+}
+
+/** Every `.mrc` entry of the batch, resolved and measured — nothing read yet. */
+function stageMarcBatch(
+	dir: string,
+	filesData: readonly { name?: string; tmp_name?: string | null }[],
+	errors: string[],
+): StagedMarcFile[] {
+	const staged: StagedMarcFile[] = [];
+	for (const file of filesData) {
+		const entry = stageMarcEntry(dir, file, errors);
+		if (entry !== null) staged.push(entry);
+	}
+	return staged;
+}
+
+/** Refuse a batch over MARC21_BATCH_MAX_BYTES before a byte of it is read. */
+function assertMarcBatchWithinCeiling(staged: readonly StagedMarcFile[]): void {
+	const total = staged.reduce((sum, file) => sum + file.size, 0);
+	if (total <= MARC21_BATCH_MAX_BYTES) return;
+	const only = staged.length === 1 ? staged[0] : undefined;
+	const sentence =
+		only !== undefined
+			? oversizedIngestSentence(only.name, total, MARC21_BATCH_MAX_BYTES)
+			: `The MARC21 batch is too large to import (${total} bytes in ${staged.length} files; ` +
+				`the limit is ${Math.round(MARC21_BATCH_MAX_BYTES / 1024 / 1024)} MB for one import). ` +
+				`Import the files in smaller batches.`;
+	// Public: the operator's own files, their size and the limit — no path.
+	throw new DedaloError('media.too_large', { message: sentence, publicMessage: sentence });
+}
+
+/**
+ * Read ONE staged file through the bounded ingest door, at most `budget` bytes
+ * (what the batch has left): the door, not the pre-check, is the guard — a file
+ * that grew or changed after it was measured is refused there, as a per-file error.
+ */
+async function readStagedMarc(
+	file: StagedMarcFile,
+	budget: number,
+	errors: string[],
+): Promise<Uint8Array | null> {
+	try {
+		return await readBoundedBytes(file.path, file.name, budget);
+	} catch (error) {
+		if (!isDedaloError(error)) throw error;
+		// The door's sentences already name the file.
+		errors.push(error.publicMessage ?? `${file.name}: ${error.code}`);
+		return null;
+	}
+}
+
+/**
+ * Read, parse and map every staged file, within the batch budget. Exported for
+ * the gate (marc21_ingest_ceiling_native): a file that GREW after it was
+ * measured cannot be staged through the handler deterministically.
+ */
+export async function readMarcBatch(
+	staged: readonly StagedMarcFile[],
+	entries: readonly MarcMapEntry[],
+	idSpec: MarcValueSpec | undefined,
+	errors: string[],
+): Promise<MarcMappedRecord[]> {
+	const mapped: MarcMappedRecord[] = [];
+	let budget = MARC21_BATCH_MAX_BYTES;
+	for (const file of staged) {
+		const bytes = await readStagedMarc(file, budget, errors);
+		if (bytes === null) continue;
+		budget -= bytes.length;
+		const { records, errors: parseErrors } = parseMarc(bytes);
+		errors.push(...parseErrors.map((e) => `${file.name}: ${e}`));
+		for (const record of records) mapped.push(applyMarcMap(record, entries, idSpec));
+	}
+	return mapped;
+}
+
 async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 	const o = ctx.options;
 	const sectionTipo = String(o.section_tipo ?? '');
@@ -415,43 +562,11 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 	const dir = stagingDir(ctx.userId, String(o.key_dir ?? ''));
 
 	const errors: string[] = [];
-	const mapped: MarcMappedRecord[] = [];
-	for (const file of filesData) {
-		// The client URI-encodes the display name (JSON/HTTP safety); decode
-		// defensively, since a bare '%' is not a valid escape sequence.
-		const rawName = String(file.name ?? '');
-		let name: string;
-		try {
-			name = decodeURIComponent(rawName);
-		} catch {
-			name = rawName;
-		}
-		// PHP filter_marc21_files: .mrc (binary ISO 2709) only; other uploads in
-		// the same dropzone batch are not MARC21 and are silently passed over.
-		if (!name.toLowerCase().endsWith('.mrc')) continue;
-		let staged: string | null;
-		try {
-			// tmp_name is the SERVER-assigned staged name, forwarded per entry by
-			// this tool's client. An entry without one falls back to the legacy
-			// derivation, which refuses (throws) rather than guess.
-			staged = resolveStagedFile(dir, name, file.tmp_name ?? null);
-		} catch (error) {
-			errors.push(`${name}: ${(error as Error).message}`);
-			continue;
-		}
-		if (staged === null) {
-			errors.push(`${name}: invalid file name`);
-			continue;
-		}
-		if (!existsSync(staged)) {
-			errors.push(`${name}: staged file not found`);
-			continue;
-		}
-		const bytes = new Uint8Array(await Bun.file(staged).arrayBuffer());
-		const { records, errors: parseErrors } = parseMarc(bytes);
-		errors.push(...parseErrors.map((e) => `${name}: ${e}`));
-		for (const record of records) mapped.push(applyMarcMap(record, entries, idSpec));
-	}
+	// Every .mrc entry resolved and MEASURED before a byte is read: a batch over
+	// the ceiling is refused here, having read and written nothing (RCD-23).
+	const staged = stageMarcBatch(dir, filesData, errors);
+	assertMarcBatchWithinCeiling(staged);
+	const mapped = await readMarcBatch(staged, entries, idSpec, errors);
 
 	// The identifiers become addresses HERE, once, before anything is written.
 	// (import_code_lookup.ts resolveMappedCodes: exact, scoped, a batch duplicate refuses the run.)

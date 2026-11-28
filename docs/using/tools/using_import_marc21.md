@@ -54,6 +54,9 @@ The tool attaches to **sections** and surfaces on Publications-style sections on
 !!! warning "Verify a sample before a large load"
     Run a small file first and inspect the created records. A large ILS export is easier to correct while it is a handful of records than after thousands are written.
 
+!!! note "One import reads at most 64 MB"
+    The files of one import may add up to 64 MB. A larger batch is refused before anything is read or written, with a message giving its size and the limit: import the files in smaller batches, or split a larger export in your ILS.
+
 ## Related
 
 - **[CSV import](using_import_dedalo_csv.md)** — CSV import, including Dédalo's own `dedalo_raw` exports.

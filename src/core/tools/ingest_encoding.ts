@@ -182,8 +182,11 @@ function oversized(label: string, size: number, maxBytes: number): DedaloError {
  * asks for one byte more than that size, so a file that grows between the stat
  * and the read is seen growing — and refused if it crossed the bound, or when it
  * changed under us at all (a copy still being written is not the file to import).
+ *
+ * Exported for the binary doors (the MARC21 import reads ISO 2709 bytes, never
+ * text): the same bound, the same refusals, no decode.
  */
-async function readBoundedBytes(
+export async function readBoundedBytes(
 	path: string,
 	label: string,
 	maxBytes: number,
