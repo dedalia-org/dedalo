@@ -252,3 +252,19 @@ C11 (measured against `install/db/migrations.lock.json` and the catalog).
   `needs_restore`, hook uncalled; after `closeRestore` → confirmed, hook once; no-run control
   confirms; facts; crossing names the run). `boot_confirm_after_hook` server wiring pin moved to
   `settleBootConfirmation`.
+
+## Addendum 2026-11-28 (RC delta audit RCD-32) — the `legacy` offer names the registry's instance
+
+- `readHostUnitsState` `legacy` (pre-C32 instance: templates on the host, no manifest named):
+  `refresh`'s `--instance` is the ONE host-registry entry (`/var/lib/dedalo-install/instances/<j>.json`,
+  root 0644) whose `install_dir` (path-normalised) is the tree's parent; the entry's `instance`, or
+  its file name when it has none. Before: `basename(dirname(tree))` — `ded_<i>` on the installer's
+  default `/home/ded_<i>/dedalo`, so the offered refresh refused ("no production install record")
+  on every such instance and the template upgrade never applied.
+- No entry or several: `instance: null`, `--instance <i>` (never a guess), and the `host_units`
+  detail names the registry dir and the install folder and says to put the instance's name.
+- State shape: `legacy` gains `instance: string | null` and `installDir`. Journal `verify[]`
+  (`offer`, `detail`) and `/health` shapes UNCHANGED. New read seam `listDir`.
+- Gate: `update_run_state_machine_native` "RCD-32" (scratch trees at `<scratch>/home/ded_zzrcd32/dedalo`
+  and a custom folder; registry via seams: default layout → `zzrcd32`, custom + trailing slash +
+  no `instance` field → file name, unregistered → `<i>` + sentence, ambiguous → `<i>`).

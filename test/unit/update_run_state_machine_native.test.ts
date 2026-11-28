@@ -16,7 +16,15 @@
  */
 
 import { afterAll, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+	cpSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { migrationSha256 } from '../../install/db/migration_ledger.ts';
@@ -478,7 +486,13 @@ describe('post-verify', () => {
 		expect(current.ok).toBe(true);
 		expect(current.offer).toBeUndefined();
 		// legacy (pre-C32 instance, templates current or not): ok, the offer IS the derived command
-		const legacy = await of({ kind: 'legacy', refresh, templates: [] });
+		const legacy = await of({
+			kind: 'legacy',
+			instance: 'zzhu',
+			installDir: '/home/ded_zzhu',
+			refresh,
+			templates: [],
+		});
 		expect(legacy.ok).toBe(true);
 		expect(legacy.offer).toBe(refresh);
 		expect(legacy.detail).toContain('before the writable-roots release');
@@ -549,13 +563,24 @@ describe('post-verify', () => {
 			kind: 'not_systemd',
 		});
 		// NO manifest but the installer's templates ON the host: an instance installed
-		// before C32 — `legacy`, the offer derived from the tree (the instance = the
-		// directory the tree lives in), whatever the templates' state (RED before: not_systemd)
+		// before C32 — `legacy`, the offer derived from the tree, whatever the templates'
+		// state (RED before: not_systemd); this tree is in no host registry → the instance
+		// is left to the operator (the registry map itself: the RCD-32 test)
 		files.set(join(SYSTEMD_DIR, 'dedalo-ts@.service'), 'an earlier release render');
-		const legacy = await readHostUnitsState({ manifestPath: undefined, readText, source });
-		expect(legacy).toMatchObject({ kind: 'legacy', templates: [...UNIT_TEMPLATES].sort() });
-		expect((legacy as { refresh: string }).refresh).toContain(
-			`${join(source, 'scripts/ops/host_units_refresh.ts')} --instance ${basename(dirname(source))}`,
+		const legacy = await readHostUnitsState({
+			manifestPath: undefined,
+			readText,
+			listDir: async () => [],
+			source,
+		});
+		expect(legacy).toMatchObject({
+			kind: 'legacy',
+			instance: null,
+			installDir: dirname(source),
+			templates: [...UNIT_TEMPLATES].sort(),
+		});
+		expect((legacy as { refresh: string }).refresh).toEndWith(
+			`${join(source, 'scripts/ops/host_units_refresh.ts')} --instance <i>`,
 		);
 		files.delete(join(SYSTEMD_DIR, 'dedalo-ts@.service'));
 		// the manifest itself is read through the seam: absent → unreadable, said
@@ -667,6 +692,81 @@ describe('post-verify', () => {
 		await expect(
 			readHostUnitsState({ manifestPath: manifest, readText: withManifest, source: imageTree }),
 		).rejects.toThrow();
+	});
+
+	test('RCD-32: a pre-C32 instance at the INSTALLER layout (/home/ded_<i>/dedalo) is offered ITS OWN name — the instance the host registry maps the install folder to, never the folder name ded_<i>; unregistered or ambiguous → the name left for the operator, said', async () => {
+		const REGISTRY = '/var/lib/dedalo-install/instances';
+		// a tree that ships this release's templates, at <scratch>/<install dir>/dedalo
+		const treeAt = (installDir: string): string => {
+			const tree = join(installDir, 'dedalo');
+			cpSync(join(REPO_ROOT, 'deploy/systemd'), join(tree, 'deploy/systemd'), { recursive: true });
+			return tree;
+		};
+		const host = scratchRoot();
+		const homeDir = join(host, 'home/ded_zzrcd32');
+		const museumDir = join(host, 'srv/museum');
+		const defaultTree = treeAt(homeDir);
+		const customTree = treeAt(museumDir);
+		const loneTree = treeAt(join(host, 'home/ded_zzrcd32x'));
+		const entry = (instance: string | null, installDir: string) =>
+			JSON.stringify({ ...(instance === null ? {} : { instance }), install_dir: installDir });
+		const files = new Map<string, string>([
+			// a legacy instance: an installer template on the host, no manifest named
+			[join(SYSTEMD_DIR, 'dedalo-ts@.service'), 'an earlier release render'],
+			[`${REGISTRY}/zzrcd32.json`, entry('zzrcd32', homeDir)],
+			// an entry without its `instance` field is named by its file
+			[`${REGISTRY}/zzr32b.json`, entry(null, `${museumDir}/`)],
+			[`${REGISTRY}/zzr32other.json`, entry('zzr32other', join(host, 'home/ded_zzr32other'))],
+			[`${REGISTRY}/broken.json`, '{ not json'],
+		]);
+		const readText = async (path: string) => files.get(path) ?? null;
+		const listDir = async (path: string) =>
+			path === REGISTRY
+				? [...files.keys()].filter((p) => p.startsWith(`${REGISTRY}/`)).map((p) => basename(p))
+				: [];
+		const legacyOf = async (source: string) =>
+			(await readHostUnitsState({ manifestPath: '', readText, listDir, source })) as {
+				kind: string;
+				instance: string | null;
+				refresh: string;
+			};
+		// the installer's default layout: the instance zzrcd32, NOT the folder ded_zzrcd32
+		// (RED before: --instance ded_zzrcd32 — the refresh refuses "no production install record")
+		const atHome = await legacyOf(defaultTree);
+		expect(atHome.kind).toBe('legacy');
+		expect(atHome.instance).toBe('zzrcd32');
+		expect(atHome.refresh).toEndWith(
+			`${join(defaultTree, 'scripts/ops/host_units_refresh.ts')} --instance zzrcd32`,
+		);
+		expect(atHome.refresh).not.toContain('--instance ded_');
+		// a custom install folder (any name): the registry's map, trailing slash normalised
+		const atMuseum = await legacyOf(customTree);
+		expect(atMuseum.instance).toBe('zzr32b');
+		expect(atMuseum.refresh).toEndWith('--instance zzr32b');
+		// a tree the registry does not list: no name guessed — the operator's to give, and said
+		const lone = await legacyOf(loneTree);
+		expect(lone.instance).toBeNull();
+		expect(lone.refresh).toEndWith('--instance <i>');
+		const detailOf = async (source: string) => {
+			const run = await verifyRun(
+				journal,
+				reads({
+					hostUnits: () => readHostUnitsState({ manifestPath: '', readText, listDir, source }),
+				}),
+			);
+			return run.verdicts.find((v) => v.id === 'host_units');
+		};
+		const loneVerdict = await detailOf(loneTree);
+		expect(loneVerdict?.offer).toEndWith('--instance <i>');
+		expect(loneVerdict?.detail).toContain(REGISTRY);
+		expect(loneVerdict?.detail).toContain(dirname(loneTree));
+		expect((await detailOf(defaultTree))?.offer).toEndWith('--instance zzrcd32');
+		expect((await detailOf(defaultTree))?.detail).not.toContain('<i>');
+		// two entries claiming the same folder: ambiguous — never one of them picked
+		files.set(`${REGISTRY}/zzr32dup.json`, entry('zzr32dup', homeDir));
+		const ambiguous = await legacyOf(defaultTree);
+		expect(ambiguous.instance).toBeNull();
+		expect(ambiguous.refresh).toEndWith('--instance <i>');
 	});
 
 	test('a target model the shipped catalog does not know → data_model red, not VERIFIED', async () => {

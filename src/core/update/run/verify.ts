@@ -39,7 +39,12 @@ import { readInstalledDataVersionStrict } from '../../area_maintenance/backup.ts
 import { sql } from '../../db/postgres.ts';
 import { formatVersion } from '../version.ts';
 import { dataModelOf } from '../version_contract.ts';
-import { type HostUnitsState, readHostUnitsState } from './host_units.ts';
+import {
+	HOST_REGISTRY_DIR,
+	type HostUnitsState,
+	readHostUnitsState,
+	UNNAMED_INSTANCE,
+} from './host_units.ts';
 import { failureSentence, type RunJournal } from './journal.ts';
 
 export interface PredicateVerdict {
@@ -121,13 +126,19 @@ const dataModel: Predicate['check'] = async (journal, reads) => {
 	};
 };
 
+/** When the host registry does not tell the instance (RCD-32): where it was looked for, and whose name to give. */
+function unnamedInstanceClause(state: Extract<HostUnitsState, { kind: 'legacy' }>): string {
+	if (state.instance !== null) return '';
+	return ` (no single entry of the host registry ${HOST_REGISTRY_DIR} names this install folder, ${state.installDir}: put the instance's name for ${UNNAMED_INSTANCE})`;
+}
+
 /** The `legacy` sentence: a pre-C32 instance, its templates named when they are not this release's. */
 function legacyHostUnitsDetail(state: Extract<HostUnitsState, { kind: 'legacy' }>): string {
 	const templates =
 		state.templates.length === 0
 			? ''
 			: `; templates not this release's render: ${state.templates.join(', ')}`;
-	return `this instance was installed before the writable-roots release: its drop-in names no manifest and opens no ReadWritePaths= (ProtectSystem=strict would run it read-only at its next restart${templates}) — re-render the units as root, then restart the instance: ${state.refresh}${SIBLING_LAW_CLAUSE}`;
+	return `this instance was installed before the writable-roots release: its drop-in names no manifest and opens no ReadWritePaths= (ProtectSystem=strict would run it read-only at its next restart${templates}) — re-render the units as root, then restart the instance: ${state.refresh}${unnamedInstanceClause(state)}${SIBLING_LAW_CLAUSE}`;
 }
 
 /**

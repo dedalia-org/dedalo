@@ -17,7 +17,9 @@
  * developer): nothing to judge. Unset WITH the templates on the host: an
  * instance installed before C32 (its drop-in names no manifest and opens no
  * ReadWritePaths=) — the re-render is offered unconditionally, the command
- * derived from the running tree (`legacy`). The templates are root's,
+ * derived from the running tree and the HOST REGISTRY (`legacy`, RCD-32: the
+ * instance is the registry entry whose install folder holds the tree, never
+ * the folder's name — the installer's default folder is /home/ded_<i>). The templates are root's,
  * world-readable (0644), so the service user reads them.
  *
  * WHY THIS MODULE RENDERS NOTHING THROUGH src/core/install/host/: that tree is
@@ -31,13 +33,17 @@
  */
 
 import { readdir, readFile } from 'node:fs/promises';
-import { basename, dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { projectRoot, readEnv } from '../../../config/env.ts';
 import { parseWritableRootsManifest } from '../../../config/writable_roots.ts';
 
 /** Where the installer writes the templates (host/systemd/render.ts SYSTEMD_DIR — spelled here to stay off host/). */
 const SYSTEMD_DIR = '/etc/systemd/system';
 const TEMPLATES_DIR = 'deploy/systemd';
+/** The host registry, one root:root 0644 `<i>.json` per installer-made instance (host/registry.ts — spelled here to stay off host/). */
+export const HOST_REGISTRY_DIR = '/var/lib/dedalo-install/instances';
+/** The `--instance` argument of a legacy offer whose instance the registry does not tell: the operator's to give. */
+export const UNNAMED_INSTANCE = '<i>';
 /** The one placeholder a template carries, and what the installer fills it with (an OS row's PostgreSQL unit). */
 const PG_SERVICE_PLACEHOLDER = '@@PG_SERVICE@@';
 const PG_SERVICE_NAME = String.raw`postgresql(?:-\d+)?\.service`;
@@ -52,10 +58,20 @@ export type HostUnitsState =
 	 * predates `ProtectSystem=strict` and carries no `ReadWritePaths=`. The
 	 * re-render is owed whatever the templates say: a template already upgraded by
 	 * another instance's install would run THIS instance read-only at its next
-	 * restart. `refresh` is derived from the running tree (the instance is the
-	 * directory the tree lives in); `templates` are the ones not this release's.
+	 * restart. `refresh` is derived from the running tree; `instance` is the host
+	 * registry entry whose install folder holds the tree, or null when no single
+	 * entry does (unregistered, ambiguous) — then the command carries
+	 * UNNAMED_INSTANCE and the sentence says so; `templates` are the ones not this
+	 * release's.
 	 */
-	| { kind: 'legacy'; refresh: string; templates: string[] }
+	| {
+			kind: 'legacy';
+			instance: string | null;
+			/** The install folder the registry was asked about (the tree's parent). */
+			installDir: string;
+			refresh: string;
+			templates: string[];
+	  }
 	/** The manifest is named but unreadable or malformed: the engine would not even boot (C32) — said, not hidden. */
 	| { kind: 'manifest_unreadable'; path: string; reason: string }
 	/** Every template is this release's. */
@@ -68,6 +84,8 @@ export interface HostUnitsReads {
 	manifestPath?: string | undefined;
 	/** A host file's text, or null when it is not there (the manifest and /etc/systemd/system/<template>). */
 	readText?: (path: string) => Promise<string | null>;
+	/** A host directory's entry names, [] when it cannot be listed (the host registry). */
+	listDir?: (path: string) => Promise<string[]>;
 	/** The tree whose deploy/systemd/ is this release's (default: the running one). */
 	source?: string;
 }
@@ -77,6 +95,14 @@ async function readTextOrNull(path: string): Promise<string | null> {
 		return await readFile(path, 'utf8');
 	} catch {
 		return null;
+	}
+}
+
+async function listDirOrEmpty(path: string): Promise<string[]> {
+	try {
+		return await readdir(path);
+	} catch {
+		return [];
 	}
 }
 
@@ -126,16 +152,23 @@ async function differingTemplates(
 	return templates;
 }
 
+/** The manifest the seam or DEDALO_WRITABLE_ROOTS_MANIFEST names, null when none (blank counts as none). */
+function namedManifest(reads: HostUnitsReads): string | null {
+	const named = reads.manifestPath ?? readEnv('DEDALO_WRITABLE_ROOTS_MANIFEST') ?? '';
+	return named.trim() === '' ? null : named;
+}
+
 /** The seams resolved: the manifest path (or null — not a systemd instance), the reader, the source tree. */
 function resolvedReads(reads: HostUnitsReads): {
 	manifestPath: string | null;
 	readText: (path: string) => Promise<string | null>;
+	listDir: (path: string) => Promise<string[]>;
 	source: string;
 } {
-	const named = reads.manifestPath ?? readEnv('DEDALO_WRITABLE_ROOTS_MANIFEST') ?? '';
 	return {
-		manifestPath: named.trim() === '' ? null : named,
+		manifestPath: namedManifest(reads),
 		readText: reads.readText ?? readTextOrNull,
+		listDir: reads.listDir ?? listDirOrEmpty,
 		source: reads.source ?? projectRoot,
 	};
 }
@@ -170,27 +203,70 @@ async function presentTemplates(
 	return present;
 }
 
+/** The install folder a tree lives in (layout `<install dir>/<tree>`). */
+function installDirOf(source: string): string {
+	return dirname(resolve(source));
+}
+
+/** A registry entry's object, or null when it is not one (unreadable, not JSON, not an object). */
+function parseEntry(text: string | null): Record<string, unknown> | null {
+	try {
+		const entry: unknown = JSON.parse(text ?? 'null');
+		return entry !== null && typeof entry === 'object' ? (entry as Record<string, unknown>) : null;
+	} catch {
+		return null;
+	}
+}
+
+/** One registry entry's instance when its install folder is `installDir` (the file's name when the entry names none), else null. */
+function entryInstance(name: string, text: string | null, installDir: string): string | null {
+	const entry = parseEntry(text);
+	const folder = entry?.install_dir;
+	if (typeof folder !== 'string' || resolve(folder) !== installDir) return null;
+	const instance = entry?.instance;
+	return typeof instance === 'string' && instance !== '' ? instance : name.slice(0, -5);
+}
+
 /**
- * The re-render command of an instance whose drop-in names no manifest: the
- * instance is the directory the tree lives in (layout `<instance dir>/<tree>`,
- * writable_roots.ts reads the same), the runtime the one running this engine.
+ * The instance whose install folder holds the tree (layout `<install dir>/<tree>`,
+ * writable_roots.ts reads the same): the ONE host-registry entry naming that
+ * folder, or null — none (not an installer-made instance) or several (never
+ * one of them guessed).
  */
-function legacyRefreshCommand(source: string): string {
-	return `sudo ${process.execPath} run ${join(source, 'scripts/ops/host_units_refresh.ts')} --instance ${basename(dirname(source))}`;
+async function registeredInstance(
+	source: string,
+	readText: (path: string) => Promise<string | null>,
+	listDir: (path: string) => Promise<string[]>,
+): Promise<string | null> {
+	const installDir = installDirOf(source);
+	const matches: string[] = [];
+	for (const name of (await listDir(HOST_REGISTRY_DIR)).filter((n) => n.endsWith('.json'))) {
+		const instance = entryInstance(name, await readText(join(HOST_REGISTRY_DIR, name)), installDir);
+		if (instance !== null) matches.push(instance);
+	}
+	return matches.length === 1 ? (matches[0] as string) : null;
+}
+
+/** The re-render command of an instance whose drop-in names no manifest (the runtime: the one running this engine). */
+function legacyRefreshCommand(source: string, instance: string | null): string {
+	return `sudo ${process.execPath} run ${join(source, 'scripts/ops/host_units_refresh.ts')} --instance ${instance ?? UNNAMED_INSTANCE}`;
 }
 
 /** Judge the host's templates (see the header). Never throws on a host fact: every outcome is a state. */
 export async function readHostUnitsState(reads: HostUnitsReads = {}): Promise<HostUnitsState> {
-	const { manifestPath, readText, source } = resolvedReads(reads);
+	const { manifestPath, readText, listDir, source } = resolvedReads(reads);
 	if (manifestPath === null) {
 		// No manifest: a pre-C32 production instance (templates on the host) or not
 		// a systemd instance at all (none, or a tree shipping no templates — the
 		// docker image, RCD-10) — told apart by the host, not assumed. A NAMED
 		// manifest with no templates in the tree is a broken tree: it throws below.
 		if ((await presentTemplates(source, readText)).length === 0) return { kind: 'not_systemd' };
+		const instance = await registeredInstance(source, readText, listDir);
 		return {
 			kind: 'legacy',
-			refresh: legacyRefreshCommand(source),
+			instance,
+			installDir: installDirOf(source),
+			refresh: legacyRefreshCommand(source, instance),
 			templates: await differingTemplates(source, readText),
 		};
 	}
