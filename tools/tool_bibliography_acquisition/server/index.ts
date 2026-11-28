@@ -43,17 +43,17 @@ import {
 	type AbstractSkip,
 	planAbstractLangs,
 } from './lib/domain/abstract_langs.ts';
+import {
+	CODE_TIPO,
+	claimPublicationCode,
+	PUBLICATION_TIPO,
+} from './lib/domain/publication_claim.ts';
 import { parseDcDate, splitAuthorName } from './lib/extraction/parser-utils.ts';
 import { ojsOaiAdapter } from './lib/sources/ojs_oai/adapter.ts';
 import type { RawSource } from './lib/sources/types.ts';
 
-// rsc205 is a VIRTUAL section (relations -> rsc3) but real records are stamped section_tipo='rsc205'
-// itself, not rsc3 - confirmed against rsc170 (the coin tool's own virtual image section), whose
-// 1,820 real rows all carry section_tipo='rsc170'.
-const PUBLICATION_TIPO = 'rsc205';
-// Dedup key - the same field tool_import_marc21/tool_import_zotero populate with their own
-// source's item id (Zotero key, MARC control number). We use the OAI <identifier>.
-const CODE_TIPO = 'rsc137'; // component_input_text, "Code"
+// PUBLICATION_TIPO (rsc205) / CODE_TIPO (rsc137, the dedup key) live with the code claim
+// (lib/domain/publication_claim.ts): the identity the mapped importers claim too.
 const TITLE_TIPO = 'rsc140'; // component_input_text, "Title"
 const AUTHORSHIP_RELATION_TIPO = 'rsc139'; // component_autocomplete_hi -> rsc197 (People)
 const PERSONAL_NAME_TIPO = 'rsc349'; // component_input_text, quick-paste author text
@@ -1043,7 +1043,9 @@ async function commitOnePublication(
 	// miss it and both create one (review item C4).
 	const coreResult = await withTransaction(async () => {
 		if (identifier !== null) {
-			await acquireDedupLock(`rsc205:code:${identifier}`);
+			// The importers' claim (RCD-22), not a private key: a concurrent MARC21/Zotero
+			// import of this identifier queues on the same lock (publication_claim.ts).
+			await claimPublicationCode(identifier);
 			const existing = await findExistingPublication(identifier, context);
 			if (existing !== null) {
 				return { created: false as const, sectionId: existing };

@@ -73,9 +73,12 @@ Key behaviours to know:
      local id alone is not unique across independently-hosted OJS installs that happen to share the
      same default repository id, so it's prefixed with the landing page's own hostname instead;
    - checks for an existing `rsc205` record with that Code **before** opening any transaction (the
-     common, no-conflict path), then, inside one transaction, acquires a lock on
-     `rsc205:code:<identifier>` and re-checks under the lock before creating — so two concurrent
-     commits of the same article can't both miss the lookup and both create it;
+     common, no-conflict path), then, inside one transaction, claims the Code
+     (`claimPublicationCode`, `server/lib/domain/publication_claim.ts`: the engine's value-claim
+     lock `acquireValueClaimLock('rsc205', 'rsc137', <trimmed code>)`, the same claim
+     tool_import_marc21 and tool_import_zotero take for their identifiers) and re-checks under it
+     before creating — so two concurrent commits of the same article, or a commit and a concurrent
+     import that carries the same Code, can't both miss the lookup and both create it;
    - on create, writes the record's scalar fields (Code, Title, Pages, Publisher, Series number,
      landing-page URL as a `component_iri` `{id, iri, title}` tuple, a semicolon-joined author-name
      text field, the publication date as a `component_date` `start`-only write), links the
