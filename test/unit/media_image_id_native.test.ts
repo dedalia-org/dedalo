@@ -742,6 +742,60 @@ describe('L13 the sibling is LOCKED while managed files exist under its stem (OD
 		}
 	}, 60_000);
 
+	test("a stored stem naming ANOTHER record whose files those ARE (its own address) does not lock: the files stay that record's; when that record no longer names them, the lock holds (RCD-17 residual)", async () => {
+		// Record A uploaded with an empty sibling: its file sits under its own
+		// identifier. Record B stores A's identifier (written before the grammar
+		// rule). Same bucket, so B's lock probe reaches A's file.
+		let a = await scratchRecord();
+		let b = await scratchRecord();
+		while (bucketOf(a) !== bucketOf(b)) {
+			a = b;
+			b = await scratchRecord();
+		}
+		const aResolved = await resolveMediaPathOptions(IMAGE, SECTION, a);
+		expect(aResolved.fileIdOverride).toBeNull();
+		const aFile = buildMediaLocation(image, identityOf(a), 'original', 'jpg', aResolved);
+		const aStem = buildMediaIdentifier(identityOf(a));
+		expect(aFile.relativePath.endsWith(`/${aStem}.jpg`)).toBe(true);
+		if (existsSync(aFile.absolutePath)) {
+			throw new Error(`refusing to adopt an existing file: ${aFile.absolutePath}`);
+		}
+		mkdirSync(dirname(aFile.absolutePath), { recursive: true });
+		writeFileSync(aFile.absolutePath, 'not-a-jpeg: the lock asks only whether the file exists');
+		try {
+			await setValue(b, STEM_SIBLING, aStem);
+			expect(await readStoredStem(b)).toBe(aStem);
+			// Before: media.stem_locked naming A's file, remedy "rename those files"
+			// — following it would break A's media; B locked while A has media.
+			await setValue(b, STEM_SIBLING, stemFor(b));
+			expect(await resolveFileIdOverride(IMAGE, SECTION, b)).toBe(stemFor(b));
+			expect(existsSync(aFile.absolutePath)).toBe(true);
+			// Control: A names its files by its own stem now, so the file under A's
+			// identifier is no longer A's: B's stored value locks it again.
+			await setValue(b, STEM_SIBLING, aStem);
+			// A's own lock refuses the set while the file sits under its identifier:
+			// moved aside for A's set, then put back.
+			renameSync(aFile.absolutePath, `${aFile.absolutePath}.aside`);
+			try {
+				await setValue(a, STEM_SIBLING, stemFor(a));
+			} finally {
+				renameSync(`${aFile.absolutePath}.aside`, aFile.absolutePath);
+			}
+			expect(await resolveFileIdOverride(IMAGE, SECTION, a)).toBe(stemFor(a));
+			const refusal = await setValue(b, STEM_SIBLING, stemFor(b)).then(
+				() => null,
+				(error: unknown) =>
+					error as { code?: string; message?: string; details?: Record<string, unknown> },
+			);
+			expect(refusal?.code).toBe('media.stem_locked');
+			expect(String(refusal?.details?.files)).toContain(aFile.relativePath);
+			expect(await readStoredStem(b)).toBe(aStem);
+		} finally {
+			rmSync(aFile.absolutePath, { force: true });
+			rmSync(`${aFile.absolutePath}.aside`, { force: true });
+		}
+	}, 60_000);
+
 	test('a record with NO files under its stem renames freely (the lock is the files, not the value)', async () => {
 		const { sectionId, stem } = await stemRecord();
 		await setValue(sectionId, STEM_SIBLING, `${stem}_b`);

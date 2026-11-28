@@ -44,7 +44,7 @@
 import { existsSync } from 'node:fs';
 import { config } from '../../config/config.ts';
 import { mediaTypeOf } from '../concepts/media.ts';
-import { readOtherSectionIdsHoldingValue } from '../db/matrix.ts';
+import { readMatrixRecord, readOtherSectionIdsHoldingValue } from '../db/matrix.ts';
 import { type MatrixWriteValues, readMatrixKeyForUpdate } from '../db/matrix_write.ts';
 import { acquireValueClaimLock, isInTransaction, withTransaction } from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
@@ -68,6 +68,7 @@ import {
 	type MediaIdentity,
 	type MediaPathOptions,
 	mediaFileStemRefusal,
+	stemRecord,
 } from './path.ts';
 import { acquireStemAddressLocks, findStemAddressHolder } from './stem_address.ts';
 
@@ -338,6 +339,8 @@ async function assertNoFilesUnderStem(
  * written before the law narrowed, RCD-17 — or naming another record's files)
  * cannot be reached by the record's media doors, so "delete the media first" is
  * no remedy there: its files are renamed on the media server to the new name.
+ * The named record's OWN files never reach this sentence (filesUnderStem drops
+ * them, namedRecordFiles): only files no other record addresses are named.
  */
 function stemLockedSentence(
 	owner: StemRuleOwner,
@@ -374,7 +377,9 @@ function stemLockedSentence(
  * component_image naming the sibling, on the configured media root. The stored
  * stem is NOT put through the stem law (RCD-17 residual): a value written before
  * the law narrowed (`R&D_1`, `inv#3`) or naming another record's files still has
- * its masters on disk under that name, and a rename would orphan them — only a
+ * its masters on disk under that name, and a rename would orphan them — except
+ * the files the NAMED record addresses itself (namedRecordFiles: they are its
+ * own, not the owner's) — only a
  * value that is no single path segment names no file (and stays replaceable).
  * The locations are spelled by buildStoredStemLocation. The options are
  * the SECTION-scoped ones completed with the record's own bucket and the stored
@@ -407,9 +412,51 @@ async function filesUnderStem(
 			sectionId: owner.sectionId,
 			lang: null,
 		};
-		found.push(...existingSlotFiles(spec, identity, pathOpts, stem));
+		const files = existingSlotFiles(spec, identity, pathOpts, stem);
+		const claimed = stem === null ? [] : await namedRecordFiles(spec, identity, stem);
+		found.push(...files.filter((file) => !claimed.includes(file)));
 	}
 	return found;
+}
+
+/**
+ * The managed files (media-root-relative) the record a stored `stem` NAMES
+ * through the media-protection grammar addresses for the same image through its
+ * OWN record form — empty when the stem names no record, names the owner, or
+ * that record is gone or cannot resolve its form. Such a file is that record's
+ * (every other door reads it so, the web server publishes it with that record's
+ * marker): it is no file of the owner, so it neither locks the owner's rename
+ * nor may the owner's remedy ("rename those files") touch it. A file the named
+ * record does NOT address (it names its files by a stem of its own, or another
+ * bucket) is the owner's legacy master and still locks.
+ */
+async function namedRecordFiles(
+	spec: NonNullable<ReturnType<typeof mediaTypeOf>>,
+	owner: MediaIdentity,
+	stem: string,
+): Promise<string[]> {
+	const named = stemRecord(stem);
+	if (named === null) return [];
+	if (named.sectionTipo === owner.sectionTipo && named.sectionId === owner.sectionId) return [];
+	const table = await getMatrixTableFromTipo(named.sectionTipo);
+	if (table === null) return [];
+	if ((await readMatrixRecord(table, named.sectionTipo, named.sectionId)) === null) return [];
+	const identity: MediaIdentity = { ...owner, ...named };
+	let pathOpts: MediaPathOptions;
+	try {
+		// The RECORD form of the named record (its own stem + bucket).
+		pathOpts = await resolveMediaPathOptions(
+			owner.componentTipo,
+			named.sectionTipo,
+			named.sectionId,
+		);
+	} catch (error) {
+		// The named record's own stored stem is refused by the law: its form
+		// addresses nothing, so no file here is its — the owner's lock holds.
+		if (error instanceof DedaloError && error.code === 'media.invalid_identifier') return [];
+		throw error;
+	}
+	return existingSlotFiles(spec, identity, pathOpts, null);
 }
 
 /**

@@ -332,3 +332,24 @@ orphaned with no trace short of a filesystem diff — the PHP behaviour C22 (c) 
   (`isStoredStemSegment` / `buildStoredStemLocation`, pure). RED before on both L13 legs; mutations
   red (legacy exemption restored, record-form builder, legacy sentence dropped, `/` admitted as a
   segment, stored-stem builder reading `fileIdOverride`). No frozen fixture is affected.
+
+## Addendum 2026-11-28 — a named record's own files are its files (RCD-17 residual follow-up)
+
+The previous addendum's "judged by its files like any other" read a grammar-named stored stem's
+files as the OWNER's even when the record the stem names addresses them itself. Record 7 storing
+`<image>_<section>_5` (pre-grammar), record 5 with an empty sibling and an upload, same bucket:
+record 7's rename answered `media.stem_locked` with "rename those files to the new file name on
+the media server" — record 5's masters — and record 7 stayed locked while record 5 had media.
+
+- **Shape after:** `stem_rules.ts filesUnderStem` drops every file the stem's NAMED record
+  (`path.ts stemRecord`, the media-protection grammar) addresses for the same image through its
+  own record form (`resolveMediaPathOptions` with its section_id: its stem + bucket). Those files
+  are that record's for every other door and for the web server's marker; they neither lock the
+  owner nor appear in its remedy. A file the named record does NOT address (it names its files by
+  a stem of its own, another bucket, the record is gone, or its own stored stem is refused) is the
+  owner's legacy master and still locks with the rename sentence.
+- **Not changed:** the envelope, the sentences, the legacy `& # ? %` case, the identifier case.
+- **Gate:** media_image_id_native L13 "a stored stem naming ANOTHER record whose files those ARE":
+  owner renames, named record's file untouched; control — once the named record sets its own stem
+  the same file locks the owner again. RED before (stem_locked); mutations red (named-record
+  exclusion dropped, named record's address built without its own stem).

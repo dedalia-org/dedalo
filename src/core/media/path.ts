@@ -223,7 +223,7 @@ export function mediaFileStemRefusal(value: string, identity: MediaIdentity): st
  * section tipo can be — no record's marker exists for them, so the web server
  * publishes nothing by them, and no door reads them as another record's file.
  */
-function stemRecord(value: string): { sectionTipo: string; sectionId: number } | null {
+export function stemRecord(value: string): { sectionTipo: string; sectionId: number } | null {
 	const parsed = MEDIA_FILE_RECORD_GRAMMAR.exec(`${value}.x`);
 	const sectionTipo = parsed?.[1] ?? '';
 	if (!isValidTipo(sectionTipo)) return null;
