@@ -33,7 +33,12 @@ import { RELATION_TYPE_PARENT } from '../ontology/ontology_tipos.ts';
 import { getMatrixTableFromTipo } from '../ontology/resolver.ts';
 import { getSectionMap } from '../ontology/section_map.ts';
 import { getSectionIdFromTipo, requiredOntologyTld } from '../ontology/tld.ts';
-import { getChildren, getParentTipo } from '../relations/children.ts';
+import {
+	getChildren,
+	getChildrenTipo,
+	getParentTipo,
+	getRelatedParentTipo,
+} from '../relations/children.ts';
 import {
 	addParent,
 	isAncestor,
@@ -536,6 +541,15 @@ export async function addChild(rqo: Rqo, principal: Principal): Promise<TsApiOut
 	try {
 		newSectionId = await withTreeTransaction(async () => {
 			await acquireNodeLock(sectionTipo, sectionId);
+			// RCD-21 review: the node the term is born under is a live record,
+			// KEY SHARE-locked to COMMIT — before the birth, so nothing is minted.
+			await requireLiveParent(
+				{ sectionTipo, sectionId },
+				{
+					publicMessage: 'The term was not created: the parent term does not exist',
+					coordinates: { section_tipo: sectionTipo, section_id: sectionId, action: 'add_child' },
+				},
+			);
 
 			const createdId = await createSectionRecord(sectionTipo, principal.userId);
 
@@ -626,50 +640,138 @@ interface MoveAddresses {
  *    so a reader of a foreign thesaurus cannot graft into it;
  *  - the moved RECORD inside the caller's projects (record_scope.ts, the target
  *    gate of every record door; a non-positive id is refused for every caller).
- * The old parent is not gated: the move only removes a link the child already
- * holds (moveParent answers from_not_found otherwise), on the child's record.
+ * The old parent's link is removed on the child's record (moveParent answers
+ * from_not_found otherwise); the old parent's REMAINING children are renumbered,
+ * and those writes are judged where they land ({@link authorizeSiblingRenumber}).
  */
 async function authorizeMove(principal: Principal, move: MoveAddresses): Promise<void> {
 	await requireSectionLevel(principal, move.newParentSectionTipo, 2);
 	await assertRecordWriteTarget(move.sectionTipo, move.sectionId, principal, 'update_parent_data');
 }
 
-/** The matrix table the new parent lives in, or null when its address names no node. */
-async function newParentTable(move: MoveAddresses): Promise<string | null> {
-	const sectionTipo: unknown = move.newParentSectionTipo;
-	if (typeof sectionTipo !== 'string' || sectionTipo === '' || move.newParentSectionId < 1) {
+/**
+ * The new parent must be a node whose tree RENDERS the moved term (RCD-21
+ * review). A tree's children are never stored: `getChildren(parent)` searches the
+ * PARENT section's matrix table for locators whose `from_component_tipo` is the
+ * parent component RELATED to the parent section's children component
+ * (relations/children.ts findChildHits). So the term is shown under the new
+ * parent exactly when (1) the new parent's section has a children component
+ * whose related parent component IS the one the term's link is written in, and
+ * (2) the term lives in the new parent's matrix table. Asked of the same
+ * functions the read asks, so the two cannot disagree: a thesaurus term under a
+ * term of any thesaurus sharing its table and machinery (cross-virtual parents
+ * are real heritage structure), an ontology node under any ontology section;
+ * never under a user record, a portal section or a hierarchy registry record —
+ * addresses no tree renders it under, where the term would vanish.
+ */
+async function assertNewParentRendersTerm(parentTipo: string, move: MoveAddresses): Promise<void> {
+	const parentSection = move.newParentSectionTipo;
+	const childrenTipo = await getChildrenTipo(parentSection);
+	const relatedParentTipo =
+		childrenTipo === null ? null : await getRelatedParentTipo(childrenTipo, parentSection);
+	const renders =
+		relatedParentTipo === parentTipo &&
+		(await getMatrixTableFromTipo(parentSection)) ===
+			(await getMatrixTableFromTipo(move.sectionTipo));
+	if (renders) return;
+	throw new DedaloError('relation.insert_refused', {
+		message: `update_parent_data: no tree renders ${move.sectionTipo}/${String(move.sectionId)} (link ${parentTipo}) under '${parentSection}' (children ${String(childrenTipo)}, related parent ${String(relatedParentTipo)})`,
+		coordinates: {
+			tipo: parentTipo,
+			section_tipo: move.sectionTipo,
+			section_id: move.sectionId,
+		},
+		details: { constraint: 'off_target', section_tipo: parentSection },
+	});
+}
+
+/**
+ * The siblings a move renumbers (recalculateSiblingOrders on the OLD parent)
+ * are written on THEIR records, so they are the caller's writes too (RCD-21
+ * review): level 2 on every sibling section and every sibling record inside
+ * the caller's projects — the save_order rule (RCD-20) for the same order
+ * writes. Asked only for the siblings whose order actually changes; one refusal
+ * rolls the whole move back.
+ */
+function authorizeSiblingRenumber(
+	principal: Principal,
+): (siblings: readonly { section_tipo: string; section_id: number }[]) => Promise<void> {
+	return async (siblings) => {
+		for (const sectionTipo of new Set(siblings.map((sibling) => sibling.section_tipo))) {
+			await requireSectionLevel(principal, sectionTipo, 2);
+		}
+		const inScope = new Set(await scopeRecordHits([...siblings], principal));
+		const outside = siblings.find((sibling) => !inScope.has(sibling));
+		if (outside === undefined) return;
+		throw new DedaloError('perm.out_of_scope', {
+			message: `update_parent_data: renumbering ${outside.section_tipo}/${String(outside.section_id)} is outside the caller's scope`,
+			coordinates: {
+				section_tipo: outside.section_tipo,
+				section_id: outside.section_id,
+				operation: 'update_parent_data',
+			},
+		});
+	};
+}
+
+/** A tree node address a mutation hangs a term under. */
+interface ParentAddress {
+	sectionTipo: string;
+	sectionId: number;
+}
+
+/** The matrix table the parent lives in, or null when its address names no node. */
+async function parentTable(parent: ParentAddress): Promise<string | null> {
+	const sectionTipo: unknown = parent.sectionTipo;
+	if (typeof sectionTipo !== 'string' || sectionTipo === '' || parent.sectionId < 1) {
 		return null;
 	}
 	return getMatrixTableFromTipo(sectionTipo);
 }
 
 /**
- * The new parent must be a RECORD, read under `FOR KEY SHARE` held to COMMIT
- * (RCD-21): a never-existed address (exempt from the T1-19 target check, which
- * only refuses DELETED targets) would leave the term under nothing, gone from
- * every tree; and the lock keeps a concurrent delete of the parent from
- * committing between this check and the link (the delete's FOR UPDATE waits,
- * then its inverse search strips the new link). Taken after the advisory node
- * locks and BEFORE the child row — the save door's pre-lock order, deadlock-free
- * against that delete (section_record/locator_targets.ts). A section without a
- * matrix table, or a non-positive id, addresses no node either.
+ * The parent a term is hung under must be a RECORD, read under `FOR KEY SHARE`
+ * held to COMMIT (RCD-21): a never-existed address (exempt from the T1-19 target
+ * check, which only refuses DELETED targets) would leave the term under nothing,
+ * gone from every tree; and the lock keeps a concurrent delete of the parent
+ * from committing between this check and the link (the delete's FOR UPDATE
+ * waits, then its inverse search strips the new link). Taken after the advisory
+ * node locks and BEFORE the child row — the save door's pre-lock order,
+ * deadlock-free against that delete (section_record/locator_targets.ts). A
+ * section without a matrix table, or a non-positive id, addresses no node
+ * either. Both doors that write a parent link ask it: update_parent_data (the
+ * new parent) and add_child (the node the new term is born under).
  */
+async function requireLiveParent(
+	parent: ParentAddress,
+	refusal: { publicMessage: string; coordinates: Record<string, string | number> },
+): Promise<void> {
+	const table = await parentTable(parent);
+	const present =
+		table === null
+			? []
+			: await lockMatrixRowsForKeyShare([
+					{ table, sectionTipo: parent.sectionTipo, sectionId: parent.sectionId },
+				]);
+	if (present.length > 0) return;
+	throw new DedaloError('resource.not_found', refusal);
+}
+
 async function requireLiveNewParent(move: MoveAddresses): Promise<void> {
 	const { newParentSectionTipo: sectionTipo, newParentSectionId: sectionId } = move;
-	const table = await newParentTable(move);
-	const present =
-		table === null ? [] : await lockMatrixRowsForKeyShare([{ table, sectionTipo, sectionId }]);
-	if (present.length > 0) return;
-	throw new DedaloError('resource.not_found', {
-		publicMessage: 'The term was not moved: the new parent term does not exist',
-		coordinates: {
-			section_tipo: move.sectionTipo,
-			section_id: move.sectionId,
-			new_parent_section_tipo: sectionTipo,
-			new_parent_section_id: sectionId,
-			action: 'update_parent_data',
+	await requireLiveParent(
+		{ sectionTipo, sectionId },
+		{
+			publicMessage: 'The term was not moved: the new parent term does not exist',
+			coordinates: {
+				section_tipo: move.sectionTipo,
+				section_id: move.sectionId,
+				new_parent_section_tipo: sectionTipo,
+				new_parent_section_id: sectionId,
+				action: 'update_parent_data',
+			},
 		},
-	});
+	);
 }
 
 export async function updateParentData(rqo: Rqo, principal: Principal): Promise<TsApiOutcome> {
@@ -700,6 +802,7 @@ export async function updateParentData(rqo: Rqo, principal: Principal): Promise<
 			coordinates: { section_tipo: sectionTipo, action: 'update_parent_data' },
 		});
 	}
+	await assertNewParentRendersTerm(parentTipo, move);
 
 	// PRE-mutation cycle guard — a FAST refusal only (unlocked, before the
 	// transaction). The authoritative check is moveParent's locked walk inside
@@ -765,6 +868,7 @@ export async function updateParentData(rqo: Rqo, principal: Principal): Promise<
 				oldParentSectionTipo,
 				oldParentSectionId,
 				principal.userId,
+				authorizeSiblingRenumber(principal),
 			);
 		});
 	} catch (error) {

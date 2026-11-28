@@ -35,6 +35,23 @@
  *      accept the absent target) → resource.not_found: the existence check is
  *      a LOCKED read inside the tree transaction, not a pre-check.
  *                                                           (red before: served)
+ *
+ * REVIEW LEGS (RCD-21 review)
+ *   G  the move renumbers the OLD parent's remaining children, each a write on
+ *      that sibling's record: EDITOR moving CHILD_IN (order 1) past CHILD_OUT
+ *      (order 2, project OUT) → perm.out_of_scope naming CHILD_OUT, nothing
+ *      moved, CHILD_OUT's order untouched; a FOREIGN sibling (editor reads
+ *      zzmov20 only) → perm.denied on zzmov20. Control: superuser renumbers.
+ *                                                (red before: served, CHILD_OUT 2→1)
+ *   H  an EXISTING record no tree renders the term under (a user, a project)
+ *      → relation.insert_refused off_target, nothing moved; the cross-virtual
+ *      parent of E (same table, same parent machinery) stays served.
+ *                                                           (red before: served)
+ *   I  add_child under a never-existed node → resource.not_found, no record
+ *      born; under a live node → served and linked.        (red before: served)
+ *
+ * Default link order (beforeEach): CHILD_OUT (1), CHILD_IN (2) — moving
+ * CHILD_IN renumbers nobody, so A–F judge only the move itself.
  */
 
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
@@ -58,7 +75,7 @@ import {
 	situation,
 } from '../../src/core/test_data/situations/situation.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
-import { updateParentData } from '../../src/core/ts_object/ts_api.ts';
+import { addChild, updateParentData } from '../../src/core/ts_object/ts_api.ts';
 
 const TLD = 'zzmov';
 const REAL = 'zzmov1';
@@ -68,6 +85,7 @@ const CHILDREN = 'zzmov4';
 const ORDER = 'zzmov5';
 const MAP = 'zzmov6';
 const FILTER = 'zzmov7';
+const BUTTON_NEW = 'zzmov8';
 const OWN = 'zzmov10';
 const FOREIGN = 'zzmov20';
 
@@ -89,6 +107,7 @@ const CHILD_IN = 3; // zzmov10, IN
 const CHILD_OUT = 4; // zzmov10, OUT
 const P_FOREIGN = 5; // zzmov20, IN
 const P_GONE = 6; // zzmov10 — inserted and deleted by leg F
+const F_SIBLING = 7; // zzmov20, IN — linked under P_OLD by leg G only
 const NEVER = 999999;
 
 function selfRequestConfig(): Record<string, unknown> {
@@ -160,6 +179,7 @@ const SITUATION = situation({
 			},
 		},
 		{ tipo: FILTER, parent: REAL, model: 'component_filter', order_number: 6 },
+		{ tipo: BUTTON_NEW, parent: REAL, model: 'button_new', order_number: 7 },
 		{ tipo: OWN, parent: 'test1', model: 'section', relations: [{ tipo: REAL }] },
 		{ tipo: FOREIGN, parent: 'test1', model: 'section', relations: [{ tipo: REAL }] },
 	] as never,
@@ -169,6 +189,7 @@ const SITUATION = situation({
 		{ section_tipo: OWN, section_id: CHILD_IN, columns: inProject(PROJECT_IN) },
 		{ section_tipo: OWN, section_id: CHILD_OUT, columns: inProject(PROJECT_OUT) },
 		{ section_tipo: FOREIGN, section_id: P_FOREIGN, columns: inProject(PROJECT_IN) },
+		{ section_tipo: FOREIGN, section_id: F_SIBLING, columns: inProject(PROJECT_IN) },
 	],
 });
 
@@ -317,31 +338,49 @@ async function tmRowsAbove(since: number): Promise<number> {
 	return Number(rows[0]?.n ?? -1);
 }
 
-async function linkUnderOld(childId: number): Promise<void> {
+async function linkUnderOld(childId: number, childSection = OWN): Promise<void> {
 	const added = await withTransaction(() =>
 		addParent(
-			OWN,
+			childSection,
 			childId,
 			PARENT,
 			{ section_tipo: OWN, section_id: P_OLD, from_component_tipo: PARENT, type: 'dd47' },
 			SUPERUSER.userId,
 		),
 	);
-	if (!added) throw new Error(`fixture link ${OWN}/${childId} → P_OLD failed`);
+	if (!added) throw new Error(`fixture link ${childSection}/${childId} → P_OLD failed`);
 }
 
-async function resetLinks(): Promise<void> {
-	for (const id of [CHILD_IN, CHILD_OUT]) {
+/** Unlink every scratch child, then hang `order` under P_OLD in that order (1..n). */
+async function linkInOrder(order: [string, number][]): Promise<void> {
+	for (const [section, id] of [
+		[OWN, CHILD_IN],
+		[OWN, CHILD_OUT],
+		[FOREIGN, F_SIBLING],
+	] as [string, number][]) {
 		await sql.unsafe(
-			`UPDATE "${await tableOf(OWN)}"
+			`UPDATE "${await tableOf(section)}"
 			    SET relation = COALESCE(relation, '{}'::jsonb) - $3,
 			        number = COALESCE(number, '{}'::jsonb) - $4
 			  WHERE section_tipo = $1 AND section_id = $2`,
-			[OWN, id, PARENT, ORDER],
+			[section, id, PARENT, ORDER],
 		);
 	}
-	await linkUnderOld(CHILD_IN);
-	await linkUnderOld(CHILD_OUT);
+	for (const [section, id] of order) await linkUnderOld(id, section);
+}
+
+async function resetLinks(): Promise<void> {
+	await linkInOrder([
+		[OWN, CHILD_OUT],
+		[OWN, CHILD_IN],
+	]);
+}
+
+/** The order value a child's record holds (its per-parent dataframe item). */
+async function orderOf(sectionTipo: string, sectionId: number): Promise<unknown[]> {
+	const record = await readMatrixRecord(await tableOf(sectionTipo), sectionTipo, sectionId);
+	const number = (record?.columns.number ?? null) as Record<string, { value: unknown }[]> | null;
+	return (number?.[ORDER] ?? []).map((item) => item.value);
 }
 
 async function refusal(run: Promise<unknown>): Promise<DedaloError> {
@@ -422,6 +461,9 @@ describe('update_parent_data authorizes the move (RCD-21)', () => {
 		expect(await isRecordInScope(OWN, CHILD_IN, editor)).toBe(true);
 		expect(await isRecordInScope(OWN, CHILD_OUT, editor)).toBe(false);
 		expect(await parentsOf(CHILD_IN)).toEqual([`${OWN}/${P_OLD}`]);
+		// default order: moving CHILD_IN renumbers nobody (A–F judge the move alone).
+		expect(await orderOf(OWN, CHILD_OUT)).toEqual([1]);
+		expect(await orderOf(OWN, CHILD_IN)).toEqual([2]);
 	});
 
 	test('A: a reader of the foreign thesaurus cannot graft a term into it', async () => {
@@ -444,8 +486,6 @@ describe('update_parent_data authorizes the move (RCD-21)', () => {
 		});
 		const admin = await refusal(updateParentData(moveRequest(CHILD_IN, OWN, NEVER), SUPERUSER));
 		expect(admin.code).toBe('resource.not_found');
-		const users = await refusal(updateParentData(moveRequest(CHILD_IN, 'dd128', NEVER), SUPERUSER));
-		expect(users.code).toBe('resource.not_found');
 		await expectUnmoved(CHILD_IN, since);
 	});
 
@@ -511,5 +551,88 @@ describe('update_parent_data authorizes the move (RCD-21)', () => {
 		expect(error).toBeInstanceOf(DedaloError);
 		expect((error as DedaloError).code).toBe('resource.not_found');
 		await expectUnmoved(CHILD_IN, since);
+	});
+
+	test("G: the renumbered siblings of the old parent are the caller's writes too", async () => {
+		await linkInOrder([
+			[OWN, CHILD_IN],
+			[OWN, CHILD_OUT],
+		]);
+		const since = await tmWatermark();
+		const scope = await refusal(updateParentData(moveRequest(CHILD_IN, OWN, P_NEW), editor));
+		expect(scope.code).toBe('perm.out_of_scope');
+		expect(scope.coordinates).toMatchObject({ section_tipo: OWN, section_id: CHILD_OUT });
+		await expectUnmoved(CHILD_IN, since);
+		expect(await orderOf(OWN, CHILD_OUT)).toEqual([2]);
+
+		await linkInOrder([
+			[OWN, CHILD_OUT],
+			[OWN, CHILD_IN],
+			[FOREIGN, F_SIBLING],
+		]);
+		const since2 = await tmWatermark();
+		const level = await refusal(updateParentData(moveRequest(CHILD_IN, OWN, P_NEW), editor));
+		expect(level.code).toBe('perm.denied');
+		expect(level.coordinates).toMatchObject({ section_tipo: FOREIGN, required_level: 2 });
+		await expectUnmoved(CHILD_IN, since2);
+		expect(await orderOf(FOREIGN, F_SIBLING)).toEqual([3]);
+
+		// control: a caller who may write every sibling is served, and they renumber.
+		await linkInOrder([
+			[OWN, CHILD_IN],
+			[OWN, CHILD_OUT],
+		]);
+		expect((await updateParentData(moveRequest(CHILD_IN, OWN, P_NEW), SUPERUSER)).data).toBe(true);
+		expect(await parentsOf(CHILD_IN)).toEqual([`${OWN}/${P_NEW}`]);
+		expect(await orderOf(OWN, CHILD_OUT)).toEqual([1]);
+	});
+
+	test('H: an existing record no tree renders the term under is refused', async () => {
+		const since = await tmWatermark();
+		for (const [tipo, id] of [
+			['dd128', EDITOR_USER],
+			['dd153', PROJECT_IN],
+		] as [string, number][]) {
+			const error = await refusal(updateParentData(moveRequest(CHILD_IN, tipo, id), SUPERUSER));
+			expect(error.code).toBe('relation.insert_refused');
+			expect(error.details).toMatchObject({ constraint: 'off_target', section_tipo: tipo });
+		}
+		await expectUnmoved(CHILD_IN, since);
+	});
+
+	test('I: add_child under a never-existed node births nothing', async () => {
+		const table = await tableOf(OWN);
+		const countOwn = async () =>
+			Number(
+				(
+					(await sql.unsafe(`SELECT count(*)::int AS n FROM "${table}" WHERE section_tipo = $1`, [
+						OWN,
+					])) as { n: number }[]
+				)[0]?.n ?? -1,
+			);
+		const before = await countOwn();
+		const error = await refusal(
+			addChild({ source: { section_tipo: OWN, section_id: NEVER } } as never, SUPERUSER),
+		);
+		expect(error.code).toBe('resource.not_found');
+		expect(error.coordinates).toMatchObject({ section_tipo: OWN, section_id: NEVER });
+		expect(await countOwn()).toBe(before);
+
+		// control: under a live node the term is born and linked.
+		const served = await addChild(
+			{ source: { section_tipo: OWN, section_id: P_NEW } } as never,
+			SUPERUSER,
+		);
+		const newId = Number(served.data);
+		try {
+			expect(await countOwn()).toBe(before + 1);
+			expect(await parentsOf(newId)).toEqual([`${OWN}/${P_NEW}`]);
+		} finally {
+			await deleteMatrixRecord(table, OWN, newId);
+			await sql.unsafe(
+				'DELETE FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = $2',
+				[OWN, newId],
+			);
+		}
 	});
 });

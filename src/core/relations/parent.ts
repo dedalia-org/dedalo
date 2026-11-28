@@ -830,18 +830,58 @@ async function lockSiblingRows(
 	return tables;
 }
 
+/** One sibling's order rewrite, planned before any is written. */
+interface SiblingOrderWrite {
+	table: string;
+	sectionTipo: string;
+	sectionId: number;
+	after: unknown[];
+}
+
+/**
+ * The order rewrite that puts `child` at `position` under the parent, or null
+ * when nothing is written: no row, an unresolvable id_key, no order data, or an
+ * order already correct.
+ */
+async function plannedSiblingOrder(
+	child: { section_tipo: string; section_id: number },
+	table: string | null,
+	position: number,
+	parent: { parentSectionTipo: string; parentSectionId: number; orderTipo: string },
+): Promise<SiblingOrderWrite | null> {
+	if (table === null) return null;
+	const idKey = await resolveParentLinkIdKey(
+		child.section_tipo,
+		child.section_id,
+		parent.parentSectionTipo,
+		parent.parentSectionId,
+	);
+	if (idKey <= 0) return null;
+	const items = await readOrderItems(table, child.section_tipo, child.section_id, parent.orderTipo);
+	const updated = reorderedItems(items, idKey, position);
+	if (items === null || updated === null) return null;
+	return { table, sectionTipo: child.section_tipo, sectionId: child.section_id, after: updated };
+}
+
 /**
  * Renumber the descriptor children of a parent densely 1..n (PHP
  * recalculate_sibling_orders_static :1053). Every child row is locked in ONE
  * sorted batch before the first read. Skips children whose stored order is
  * already correct and children with an unresolvable id_key or no row. Returns
  * false when no order component is configured.
+ *
+ * `authorize` (RCD-21 review) is asked ONCE, with every sibling whose order is
+ * about to change, after the locked reads and BEFORE the first write: each of
+ * them is a write on that sibling's own record, so a door that renumbers on the
+ * caller's behalf judges them as the caller's writes. A throw leaves every row
+ * untouched (the caller's transaction rolls back).
  */
 export async function recalculateSiblingOrders(
 	childSectionTipo: string,
 	parentSectionTipo: string,
 	parentSectionId: number,
 	actor: number,
+	authorize?: (siblings: readonly { section_tipo: string; section_id: number }[]) => Promise<void>,
 ): Promise<boolean> {
 	const orderTipo = await getComponentOrderTipo(childSectionTipo);
 	if (orderTipo === null) return false;
@@ -853,22 +893,24 @@ export async function recalculateSiblingOrders(
 	);
 	const tables = await lockSiblingRows(children);
 
+	const writes: SiblingOrderWrite[] = [];
 	for (const [index, child] of children.entries()) {
-		const table = tables[index] ?? null;
-		if (table === null) continue;
-		const idKey = await resolveParentLinkIdKey(
-			child.section_tipo,
-			child.section_id,
+		const write = await plannedSiblingOrder(child, tables[index] ?? null, index + 1, {
 			parentSectionTipo,
 			parentSectionId,
+			orderTipo,
+		});
+		if (write !== null) writes.push(write);
+	}
+	if (authorize !== undefined && writes.length > 0) {
+		await authorize(
+			writes.map((write) => ({ section_tipo: write.sectionTipo, section_id: write.sectionId })),
 		);
-		if (idKey <= 0) continue;
-		const items = await readOrderItems(table, child.section_tipo, child.section_id, orderTipo);
-		const updated = reorderedItems(items, idKey, index + 1);
-		if (items === null || updated === null) continue;
+	}
+	for (const { table, sectionTipo, sectionId, after } of writes) {
 		await persistTreeKeys(
-			{ table, sectionTipo: child.section_tipo, sectionId: child.section_id },
-			[{ column: 'number', key: orderTipo, after: updated }],
+			{ table, sectionTipo, sectionId },
+			[{ column: 'number', key: orderTipo, after }],
 			actor,
 		);
 	}
