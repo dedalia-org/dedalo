@@ -9,10 +9,18 @@
  * entries and the total number of locators held, evicting least-recently-used
  * entries first (Map insertion order; a hit refreshes the key).
  *
- * An entry heavier than the whole budget is still kept — alone: the caller
- * already holds that list in memory while it publishes it, and the per-column
- * repeats of the SAME hop on the same record ("every mint/type column of one
- * coin repeats the same related-mode query") are what the memo is for.
+ * THE YOUNGEST ENTRY NEVER YIELDS TO THE LOCATOR BUDGET (RCD-35 review). The
+ * walker resolves one record at a time, and two hops on that record with
+ * different granularity (relation_list 'raw' dd_relations vs 'dedup'
+ * dato_full) alternate across its columns: per-column repeats of the SAME hop
+ * ("every mint/type column of one coin repeats the same related-mode query")
+ * are what the memo is for. So an insert evicts oldest-first only while
+ * another entry than the youngest (the last stored or hit) remains: a hub list
+ * heavier than the whole budget survives the next record-local insert, and
+ * alternating hits keep both alive. The bound this buys: locators held stay
+ * <= max(maxLocators, youngest + incoming) — at most two lists, both already
+ * held in memory by the caller while it publishes them. The ENTRY bound has
+ * no such exemption.
  *
  * A pure memo: an evicted entry is recomputed from the same inputs, so
  * eviction costs re-reads, never output. Run-scoped (one instance per
@@ -61,18 +69,22 @@ export class LocatorRunMemo<V> {
 		return value;
 	}
 
-	/** Insert (or refresh) `key`, evicting the oldest entries until both bounds hold. */
+	/**
+	 * Insert (or refresh) `key`, evicting the oldest entries until both bounds
+	 * hold — except that the locator budget never evicts the youngest entry.
+	 */
 	set(key: string, value: V[]): void {
 		this.remove(key);
-		while (this.entries.size > 0 && this.overBudget(value.length)) this.evictOldest();
+		while (this.mustEvict(value.length)) this.evictOldest();
 		this.entries.set(key, value);
 		this.held += value.length;
 	}
 
-	private overBudget(incoming: number): boolean {
-		return (
-			this.entries.size >= this.bounds.maxEntries || this.held + incoming > this.bounds.maxLocators
-		);
+	private mustEvict(incoming: number): boolean {
+		if (this.entries.size === 0) return false;
+		if (this.entries.size >= this.bounds.maxEntries) return true;
+		// size > 1: the oldest is not the youngest (the record-local hop just stored or hit).
+		return this.entries.size > 1 && this.held + incoming > this.bounds.maxLocators;
 	}
 
 	private remove(key: string): void {

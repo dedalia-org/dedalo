@@ -48,16 +48,73 @@ describe('LocatorRunMemo (RCD-35)', () => {
 		}
 	});
 
-	test('C: an entry heavier than the budget is kept, alone, and yields to the next', () => {
+	test('C: an entry heavier than the budget is kept, and survives the next insert', () => {
 		const memo = new LocatorRunMemo<string>({ maxEntries: 100, maxLocators: 10 });
 		memo.set('small', list(2));
 		memo.set('hub', list(25));
-		expect(memo.size).toBe(1);
+		// 'small' was the youngest when the hub arrived: it stays too.
+		expect(memo.size).toBe(2);
+		expect(memo.heldLocators).toBe(27);
 		expect(memo.get('hub')?.length).toBe(25);
-		expect(memo.heldLocators).toBe(25);
+		// The record-local second hop evicts the oldest ('small'), never the youngest (the hub).
 		memo.set('next', list(1));
+		expect(memo.get('small')).toBeUndefined();
+		expect(memo.size).toBe(2);
+		expect(memo.heldLocators).toBe(26);
+		// A third key (next record) evicts the hub: now the oldest, not the youngest.
+		memo.set('third', list(1));
 		expect(memo.get('hub')).toBeUndefined();
-		expect(memo.heldLocators).toBe(1);
+		expect(memo.heldLocators).toBe(2);
+	});
+
+	test('H (RCD-35 review): alternating raw/dedup hops on a hub record stay hits', () => {
+		// Default bounds, a hub above the whole 200k budget: raw hop (hub list),
+		// dato_full hop (small dedup list), then the record's further columns
+		// repeat both. Before: the dedup insert evicted the hub -> every raw repeat
+		// re-ran the full limit:false inverse query.
+		const memo = new LocatorRunMemo<string>();
+		const hub = list(LOCATOR_MEMO_MAX_LOCATORS + 50_000, 'h');
+		const dedup = list(3, 'd');
+		memo.set('test3_1|raw', hub);
+		memo.set('test3_1|dedup', dedup);
+		for (let column = 0; column < 5; column++) {
+			expect(memo.get('test3_1|raw')).toBe(hub);
+			expect(memo.get('test3_1|dedup')).toBe(dedup);
+		}
+		// Mid-size entries (100k-200k) survive a following entry that overflows the rest.
+		const mid = new LocatorRunMemo<string>();
+		const a = list(150_000, 'a');
+		mid.set('test3_2|raw', a);
+		mid.set('test3_2|dedup', list(100_000, 'b'));
+		expect(mid.size).toBe(2);
+		// Leaving the record: the next record's hop evicts the oldest; held returns under the budget.
+		mid.set('test3_3|raw', list(10, 'c'));
+		expect(mid.get('test3_2|raw')).toBeUndefined();
+		expect(mid.heldLocators).toBeLessThanOrEqual(LOCATOR_MEMO_MAX_LOCATORS);
+		// The bound: never more than the youngest + the incoming above the budget.
+		const bound = new LocatorRunMemo<string>({ maxEntries: 100, maxLocators: 10 });
+		let youngest = 0;
+		let overBudgetSeen = 0;
+		for (let i = 0; i < 40; i++) {
+			const incoming = (i * 7) % 23;
+			bound.set(`k${i}`, list(incoming));
+			expect(bound.heldLocators).toBeLessThanOrEqual(Math.max(10, youngest + incoming));
+			if (bound.heldLocators > 10) {
+				overBudgetSeen++;
+				expect(bound.size).toBeLessThanOrEqual(2);
+			}
+			youngest = incoming;
+		}
+		expect(overBudgetSeen).toBeGreaterThan(0);
+	});
+
+	test('I: the entry bound has no youngest exemption (maxEntries 1 holds one)', () => {
+		const memo = new LocatorRunMemo<string>({ maxEntries: 1, maxLocators: 1 });
+		memo.set('a', list(5));
+		memo.set('b', list(5));
+		expect(memo.size).toBe(1);
+		expect(memo.get('b')).toBeDefined();
+		expect(memo.heldLocators).toBe(5);
 	});
 
 	test('D: a hit refreshes the key (LRU, not FIFO)', () => {
