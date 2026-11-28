@@ -16,8 +16,9 @@
  * after): config-less index test25 on test3 (the hierarchy40 twin). Pointers
  * are scratch test3 rows carrying a dd96 locator in slot test54 (column test52
  * — one cell per record) and scratch test1068 rows (slot test1083, column
- * test1071). The suite DB holds no dd96 reference and no test1068 record of
- * its own (both preconditions asserted, loudly), so every count is ours.
+ * test1071). The suite DB holds no dd96 reference to the scratch hosts and no
+ * test1068 record of its own (both preconditions asserted, loudly, before the
+ * pointers are written), so every count is ours.
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
@@ -98,6 +99,11 @@ beforeAll(async () => {
 	// so its representative IS the first test1068 pointer.
 	expect(await getRepresentativeSectionId(secondTable, SECOND_SECTION)).toBeNull();
 	for (const host of [HOST_A, HOST_C, HOST_D]) await createScratchRecord(HOST_SECTION, host, {});
+	// Precondition: no ambient dd96 reference to any scratch host (before ours).
+	for (const host of [HOST_A, HOST_C, HOST_D]) {
+		// An empty page answers no items at all (not even the index item).
+		expect(await read(host, 10, 0)).toEqual([]);
+	}
 	const point = async (ids: number[], host: number): Promise<void> => {
 		for (const id of ids)
 			await createScratchRecord(HOST_SECTION, id, { relation: dd96Pointer(TEST3_SLOT, host) });
