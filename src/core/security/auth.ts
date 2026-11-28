@@ -259,9 +259,11 @@ interface UsernameHolder {
  * parameterized): `null` when none, `{ ambiguous }` when MORE THAN ONE record
  * holds it (RCD-19, WC-2026-11-28-user-duplicate-identity).
  *
- * A username names ONE account. Nothing guarantees it at rest (a PHP-era
- * install, a hand edit, an import — the duplicate engine no longer clones
- * dd132), and a lookup that took "the first" row would let a deactivated
+ * A username names ONE account. Every engine write refuses a colliding dd132
+ * (record_write §3l, section_record/username_rule.ts,
+ * WC-2026-11-28-username-unique-on-save), but a collision can still exist at
+ * rest from OUTSIDE the engine (a PHP-era install, a hand edit in SQL), and a
+ * lookup that took "the first" row would let a deactivated
  * account's name be answered by another record holding it. So the lookup reads
  * up to TWO rows and login FAILS CLOSED on two — the password-recovery
  * resolution (password_reset.ts) refuses the same situation. ONE exception:
@@ -300,10 +302,11 @@ async function findUserByUsername(
 }
 
 /**
- * ROOT'S NAME IS NEVER AMBIGUOUS (RCD-19 review). Nothing keeps dd132 unique at
- * save time, so an account allowed to edit SOME user record could give it
- * root's username — and a fail-closed collision would then lock root out, with
- * no in-engine recovery (the same reason root is exempt from dd131). No door
+ * ROOT'S NAME IS NEVER AMBIGUOUS (RCD-19 review). Since record_write §3l
+ * (username_rule.ts) no engine write can give another record root's username,
+ * but a collision already at rest (PHP-era data, a hand edit in SQL) would,
+ * fail-closed, lock root out with no in-engine recovery (the same reason root
+ * is exempt from dd131). No door
  * writes root's own record (non-positive section_id), so the name is root's:
  * root (first by ORDER BY section_id) answers, the other holder does not, and
  * the server says so. The other holder cannot use the name: login verifies
