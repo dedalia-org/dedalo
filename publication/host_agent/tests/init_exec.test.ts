@@ -11,6 +11,7 @@ import type { ExecProbe, ExecResult, SyncSpawnOptions, SyncSpawner } from '../sr
 import { COMMAND_TIMEOUT_MS, PAIR_SCRIPT, PROVISION_PATH, initExec, provisionExec, provisionSpawner } from '../src/exec';
 import type { PairInvocation } from '../src/provision/exec_contract';
 import { CANDIDATE_UNIT_PATTERNS, PAIR_TIMEOUT_MS, UNIT_SHOW_PROPERTIES } from '../src/provision/exec_contract';
+import { PAIR_CHILD_PATH } from '../src/provision/init/pair';
 
 function recording(answer: (argv: readonly string[]) => ExecResult = () => ({ code: 0, stdout: '', stderr: '' })) {
   const calls: { argv: readonly string[]; options: SyncSpawnOptions }[] = [];
@@ -178,14 +179,23 @@ describe('exact argv through the injected spawner', () => {
 });
 
 describe('pairAsEngine (spec §6 B5)', () => {
+  test("setsid and runuser are absolute: the child's PATH has no sbin, so runuser by name is exit 127", () => {
+    const { spawner, calls } = recording();
+    initExec(spawner, DEBIAN).pairAsEngine(invocation({ dryRun: true }));
+    const [setsid, , runuser] = calls[0]?.argv ?? [];
+    for (const program of [setsid, runuser]) expect(program).toMatch(/^\//);
+    // The outcome the absolute path guards: by name, runuser is not on the child's PATH.
+    expect(PAIR_CHILD_PATH.split(':').some(dir => dir.endsWith('sbin'))).toBe(false);
+    expect(runuser).toBe('/usr/sbin/runuser');
+  });
   test('setsid first, the token on stdin and never in argv or env, the allowlisted env, cwd = checkout, 120 s', () => {
     const { spawner, calls } = recording();
     initExec(spawner, DEBIAN).pairAsEngine(invocation({ dryRun: true }));
     const call = calls[0];
     expect(call?.argv).toEqual([
-      'setsid',
+      '/usr/bin/setsid',
       '--wait',
-      'runuser',
+      '/usr/sbin/runuser',
       '-u',
       'dedalo',
       '--',

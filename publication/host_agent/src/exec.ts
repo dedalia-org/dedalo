@@ -710,10 +710,14 @@ function pairArgv(p: PairInvocation): { argv: string[]; env: Record<string, stri
     if (/[\0\r\n]/.test(value)) throw new Error(`exec: the value of '${key}' holds a NUL or a newline`);
     env[key] = value;
   }
+  // ABSOLUTE programs: setsid execs runuser through the CHILD's PATH (PAIR_CHILD_PATH,
+  // /usr/local/bin:/usr/bin:/bin — no sbin), and runuser lives in /usr/sbin (util-linux, every
+  // supported OS, merged /usr). By name it was `setsid: failed to execute runuser: No such file
+  // or directory`, exit 127, on every pairing (measured: Ubuntu 24.04, C5 2026-11-28).
   const argv = [
-    'setsid',
+    PAIR_SETSID,
     '--wait',
-    'runuser',
+    PAIR_RUNUSER,
     '-u',
     user,
     '--',
@@ -729,6 +733,10 @@ function pairArgv(p: PairInvocation): { argv: string[]; env: Record<string, stri
   ];
   return { argv, env, cwd: checkout };
 }
+
+/** util-linux's setsid and runuser, by absolute path (see pairAsEngine). */
+export const PAIR_SETSID = '/usr/bin/setsid';
+export const PAIR_RUNUSER = '/usr/sbin/runuser';
 
 export function initExec(spawner: SyncSpawner = provisionSpawner, probe: ExecProbe = hostProbe): InitExec {
   const run = (argv: readonly string[]): ExecResult =>

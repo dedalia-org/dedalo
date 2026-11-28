@@ -114,8 +114,8 @@ describe('detection and the invocation', () => {
     initExec(spawner).pairAsEngine({ ...inv, token: TOKEN });
     initExec(spawner).pairAsEngine({ ...inv, verb: 'replace', dryRun: false, token: TOKEN });
     const tail = ['/opt/dedalo/.bun/bin/bun', '--no-install', '/opt/dedalo/master_dedalo/scripts/publication_host_pair.ts'];
-    expect(calls[0]?.argv).toEqual(['setsid', '--wait', 'runuser', '-u', 'dedalo', '--', ...tail, 'add', 'museum_org', '--fragment', UNIX.engineFragmentPath, '--token-stdin', '--dry-run']);
-    expect(calls[1]?.argv).toEqual(['setsid', '--wait', 'runuser', '-u', 'dedalo', '--', ...tail, 'replace', 'museum_org', '--fragment', UNIX.engineFragmentPath, '--token-stdin']);
+    expect(calls[0]?.argv).toEqual(['/usr/bin/setsid', '--wait', '/usr/sbin/runuser', '-u', 'dedalo', '--', ...tail, 'add', 'museum_org', '--fragment', UNIX.engineFragmentPath, '--token-stdin', '--dry-run']);
+    expect(calls[1]?.argv).toEqual(['/usr/bin/setsid', '--wait', '/usr/sbin/runuser', '-u', 'dedalo', '--', ...tail, 'replace', 'museum_org', '--fragment', UNIX.engineFragmentPath, '--token-stdin']);
     for (const call of calls) {
       expect(call.argv.join(' ')).not.toContain(TOKEN);
       expect(Object.values(call.options.env ?? {}).join(' ')).not.toContain(TOKEN);

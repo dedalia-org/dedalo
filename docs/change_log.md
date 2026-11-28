@@ -952,6 +952,14 @@ Merged since the last release; these ship with the next one.
     names the FPM errors, says whether the broken pool belongs to this instance, and gives the
     commands to fix it: `install -d …` for each missing directory, then the FPM binary's `-t` test.
 
+- **provision init pairs again on Ubuntu 24.04 and every other supported system.**
+
+    On a one-machine install, the pairing step of `provision init` failed with
+    *setsid: failed to execute runuser: No such file or directory* (exit 127). The step starts the
+    pairing as the account that runs Dédalo, with a minimal search path that has no `/usr/sbin`, where
+    `runuser` lives. Init now starts it by its full path. Until this fix, the workaround was to run the
+    printed pairing command by hand.
+
 - **The public-site check stays fast on very large publication stores.**
 
     The public-site check (Maintenance → reconcile, and the check after restoring a backup) slowed
