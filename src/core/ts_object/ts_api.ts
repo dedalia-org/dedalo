@@ -45,6 +45,7 @@ import {
 import { createSectionRecord } from '../section/record/create_record.ts';
 import type { Principal } from '../security/permissions.ts';
 import { getPermissions } from '../security/permissions.ts';
+import { assertRecordWriteTarget, scopeRecordHits } from '../security/record_scope.ts';
 import { authorizeRecordCreate } from '../security/write_door.ts';
 import { scopeTargetsSection, type WriterChainScope } from '../security/writer_chain_scope.ts';
 import { withTreeTransaction } from './tree_locks.ts';
@@ -772,6 +773,39 @@ async function requireChildSectionsWrite(
 	}
 }
 
+/**
+ * The section grant is not the whole write right: each child RECORD whose order
+ * is rewritten must also be inside the caller's projects (the record write
+ * target gate every record door applies — record_scope.ts). One out-of-scope
+ * child refuses the whole list, before the transaction. Batched: one scope probe
+ * per (section, chunk), never one per child. The non-positive-id refusal runs
+ * first and for every caller, global admins included (assertRecordWriteTarget's
+ * order). The parent is not gated: it is not written, and the complete-list rule
+ * already makes every child of it in-scope. RCD-20 review,
+ * WC-2026-11-28-save-order-section-binding.
+ */
+async function requireChildRecordsInScope(
+	principal: Principal,
+	arLocators: readonly { section_tipo: string; section_id: number }[],
+): Promise<void> {
+	for (const child of arLocators) {
+		if (child.section_id < 1) {
+			await assertRecordWriteTarget(child.section_tipo, child.section_id, principal, 'save_order');
+		}
+	}
+	const inScope = new Set(await scopeRecordHits([...arLocators], principal));
+	const outside = arLocators.find((child) => !inScope.has(child));
+	if (outside === undefined) return;
+	throw new DedaloError('perm.out_of_scope', {
+		message: `save_order: ${outside.section_tipo}/${String(outside.section_id)} is outside the caller's scope`,
+		coordinates: {
+			section_tipo: outside.section_tipo,
+			section_id: outside.section_id,
+			operation: 'save_order',
+		},
+	});
+}
+
 export async function saveOrder(rqo: Rqo, principal: Principal): Promise<TsApiOutcome> {
 	const source = (rqo.source ?? {}) as Record<string, unknown>;
 	const sectionTipo = source.section_tipo as string;
@@ -808,6 +842,7 @@ export async function saveOrder(rqo: Rqo, principal: Principal): Promise<TsApiOu
 	// RCD-20: the order lands on each CHILD's record, so write is required on
 	// every child section the list names — not only on the request-named one.
 	await requireChildSectionsWrite(principal, arLocators);
+	await requireChildRecordsInScope(principal, arLocators);
 
 	let result: Awaited<ReturnType<typeof sortChildren>>;
 	try {

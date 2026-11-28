@@ -12,7 +12,8 @@ the toponymy thesauri, for example) share one order field, so a user who could
 edit one thesaurus and only read another could rewrite the order of the second,
 and the change was recorded in its history under their name.
 
-Now edit permission is required on every section the reordered terms belong to;
-if one of them is read-only for the user, nothing is reordered and the request is
+Now edit permission is required on every section the reordered terms belong to,
+and every reordered term must be inside the user's projects; if one of them is
+read-only or outside their projects, nothing is reordered and the request is
 refused. Each term's order is also written on its own thesaurus's order field.
 Users who already edit the thesauri they reorder see no change.

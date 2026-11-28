@@ -31,3 +31,15 @@
 - **Gate reconciliation:** no parity gate replays `save_order`; no fixture change. The
   client (`ts_object.save_order`) is unchanged: it always sends children of one tree
   parent, and a refusal already restores the local order.
+- **Addendum 2026-11-28 (RCD-20 review) — record scope on every child.** The section
+  grant is not the whole write right: after the per-section level check, every
+  `ar_locators[*]` record must also be inside the caller's projects (the record write
+  target gate, `security/record_scope.ts`; one batched scope probe per section chunk). A
+  non-positive id is refused for every caller first (`assertRecordWriteTarget` order).
+  One out-of-scope child → `403 perm.out_of_scope` (coordinates `{section_tipo,
+  section_id, operation: 'save_order'}`), before the transaction, nothing written. The
+  parent stays ungated (not written; the complete-list rule makes every child of it
+  in-scope already). Gate legs E (scoped writer, one child in a project it does not
+  hold → refused, nothing moved, no TM row) and F (every child in scope → served) in
+  `ts_save_order_section_binding_native`, on a `component_filter` the `zzsord` real
+  section carries and its virtuals borrow.

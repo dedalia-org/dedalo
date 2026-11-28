@@ -32,6 +32,16 @@
  *      is written on zzsord20's OWN order component zzsord5, and no zzsord35
  *      key is ever created on a zzsord20 record.                 (red before:
  *      served [] — nothing reordered, the request silently dropped)
+ *   E  SCOPED (level 2 on both virtuals, projects = IN only) sends X's complete
+ *      list where Z is in project OUT → perm.out_of_scope on Z, neither child
+ *      moved, no TM row. The section grant is not the record scope.
+ *                                                    (red before: served, Z renumbered)
+ *   F  SCOPED, every child in project IN → served (E's refusal is the scope,
+ *      not a broken door).
+ *
+ * PROJECTS: the real section carries a component_filter (`zzsord7`, borrowed by
+ * the virtuals); X/Y/W are in project IN (947521), Z in OUT (947522). BOTH holds
+ * IN + OUT, SCOPED holds IN only.
  */
 
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
@@ -68,6 +78,7 @@ const V_WRITE = 'zzsord10';
 const V_READ = 'zzsord20';
 const OTHER = 'zzsord30';
 const OTHER_ORDER = 'zzsord35';
+const FILTER = 'zzsord7';
 
 const SUPERUSER: Principal = { userId: -1, isGlobalAdmin: true, isDeveloper: true };
 
@@ -75,6 +86,10 @@ const SPLIT_USER = 947501;
 const BOTH_USER = 947502;
 const SPLIT_PROFILE = 947511;
 const BOTH_PROFILE = 947512;
+const SCOPED_USER = 947503;
+const SCOPED_PROFILE = 947513;
+const PROJECT_IN = 947521;
+const PROJECT_OUT = 947522;
 const IDENTITY_FLOOR = 947500;
 const IDENTITY_CEIL = 947599;
 
@@ -141,6 +156,23 @@ function thesaurusSection(
 	];
 }
 
+/** The record's projects (component_filter → dd153). */
+function inProject(project: number) {
+	return {
+		relation: {
+			[FILTER]: [
+				{
+					id: 1,
+					type: 'dd151',
+					section_id: project,
+					section_tipo: 'dd153',
+					from_component_tipo: FILTER,
+				},
+			],
+		},
+	};
+}
+
 const SITUATION = situation({
 	tld: TLD,
 	name: 'save_order section binding (RCD-20)',
@@ -152,6 +184,7 @@ const SITUATION = situation({
 			order: ORDER,
 			map: MAP,
 		}),
+		{ tipo: FILTER, parent: REAL, model: 'component_filter', order_number: 6 },
 		// the es1/fr1 shape: two virtuals of one real section (relations → model section)
 		{ tipo: V_WRITE, parent: 'test1', model: 'section', relations: [{ tipo: REAL }] },
 		{ tipo: V_READ, parent: 'test1', model: 'section', relations: [{ tipo: REAL }] },
@@ -164,10 +197,10 @@ const SITUATION = situation({
 		}),
 	] as never,
 	records: [
-		{ section_tipo: V_READ, section_id: PARENT_X },
-		{ section_tipo: V_READ, section_id: CHILD_Y },
-		{ section_tipo: V_READ, section_id: CHILD_Z },
-		{ section_tipo: V_WRITE, section_id: CHILD_W },
+		{ section_tipo: V_READ, section_id: PARENT_X, columns: inProject(PROJECT_IN) },
+		{ section_tipo: V_READ, section_id: CHILD_Y, columns: inProject(PROJECT_IN) },
+		{ section_tipo: V_READ, section_id: CHILD_Z, columns: inProject(PROJECT_OUT) },
+		{ section_tipo: V_WRITE, section_id: CHILD_W, columns: inProject(PROJECT_IN) },
 	],
 });
 
@@ -197,8 +230,15 @@ const IDENTITIES = [
 		user: BOTH_USER,
 		profile: BOTH_PROFILE,
 		grants: [grant(1, V_WRITE, 2), grant(2, V_READ, 2), grant(3, OTHER, 2)],
+		projects: [PROJECT_IN, PROJECT_OUT],
 	},
-];
+	{
+		user: SCOPED_USER,
+		profile: SCOPED_PROFILE,
+		grants: [grant(1, V_WRITE, 2), grant(2, V_READ, 2)],
+		projects: [PROJECT_IN],
+	},
+] as { user: number; profile: number; grants: unknown[]; projects?: number[] }[];
 
 async function insertRow(
 	table: string,
@@ -224,6 +264,13 @@ function clearIdentityCaches(): void {
 }
 
 async function purgeIdentities(): Promise<void> {
+	for (const project of [PROJECT_IN, PROJECT_OUT]) {
+		await deleteMatrixRecord('matrix_projects', 'dd153', project);
+		await sql.unsafe(
+			'DELETE FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = $2',
+			['dd153', project],
+		);
+	}
 	for (const identity of IDENTITIES) {
 		for (const [table, tipo, id] of [
 			['matrix_users', 'dd128', identity.user],
@@ -242,6 +289,11 @@ async function purgeIdentities(): Promise<void> {
 async function installIdentities(): Promise<void> {
 	await assertTestDatabase('ts_save_order_section_binding identities');
 	await purgeIdentities();
+	for (const project of [PROJECT_IN, PROJECT_OUT]) {
+		await insertRow('matrix_projects', 'dd153', project, {
+			string: { dd156: [{ id: 1, lang: 'lg-eng', value: `zzsord project ${project}` }] },
+		});
+	}
 	for (const identity of IDENTITIES) {
 		await insertRow('matrix_profiles', 'dd234', identity.profile, {
 			string: { dd237: [{ id: 1, lang: 'lg-eng', value: `zzsord profile ${identity.profile}` }] },
@@ -254,6 +306,14 @@ async function installIdentities(): Promise<void> {
 				dd244: [locator('dd244', 'dd64', 2)],
 				dd515: [locator('dd515', 'dd64', 2)],
 				dd1725: [locator('dd1725', 'dd234', identity.profile)],
+				...(identity.projects === undefined
+					? {}
+					: {
+							dd170: identity.projects.map((project, index) => ({
+								...locator('dd170', 'dd153', project),
+								id: index + 1,
+							})),
+						}),
 			},
 		});
 	}
@@ -351,12 +411,14 @@ function request(sectionTipo: string, children: [string, number][]) {
 
 let split: Principal;
 let both: Principal;
+let scoped: Principal;
 
 beforeAll(async () => {
 	await ensureSituation(SITUATION);
 	await installIdentities();
 	split = await resolvePrincipal(SPLIT_USER);
 	both = await resolvePrincipal(BOTH_USER);
+	scoped = await resolvePrincipal(SCOPED_USER);
 });
 
 afterAll(async () => {
@@ -379,6 +441,12 @@ describe('save_order authorizes the sections it writes (RCD-20)', () => {
 		expect(await getPermissions(split, V_READ, V_READ)).toBe(1);
 		expect(await getPermissions(both, V_READ, V_READ)).toBe(2);
 		expect(await getPermissions(both, OTHER, OTHER)).toBe(2);
+		expect(scoped.isGlobalAdmin).toBe(false);
+		expect(await getPermissions(scoped, V_READ, V_READ)).toBe(2);
+		const { isRecordInScope } = await import('../../src/core/security/record_scope.ts');
+		expect(await isRecordInScope(V_READ, CHILD_Y, scoped)).toBe(true);
+		expect(await isRecordInScope(V_READ, CHILD_Z, scoped)).toBe(false);
+		expect(await isRecordInScope(V_READ, CHILD_Z, both)).toBe(true);
 	});
 
 	test('A: naming the writable virtual does not let a reader renumber the other one', async () => {
@@ -462,5 +530,47 @@ describe('save_order authorizes the sections it writes (RCD-20)', () => {
 		expect(await orderValue(V_READ, CHILD_Y)).toBe(2);
 		expect(await numberKey(V_READ, CHILD_Y, OTHER_ORDER)).toBeNull();
 		expect(await numberKey(V_READ, CHILD_Z, OTHER_ORDER)).toBeNull();
+	});
+
+	test('E: a section writer cannot renumber a child record outside their projects', async () => {
+		await linkUnderX(V_READ, CHILD_Y);
+		await linkUnderX(V_READ, CHILD_Z);
+		const beforeY = await numberKey(V_READ, CHILD_Y, ORDER);
+		const beforeZ = await numberKey(V_READ, CHILD_Z, ORDER);
+		expect(beforeZ).not.toBeNull();
+		const since = await tmWatermark();
+
+		const error = await refusal(
+			saveOrder(
+				request(V_READ, [
+					[V_READ, CHILD_Z],
+					[V_READ, CHILD_Y],
+				]),
+				scoped,
+			),
+		);
+		expect(error.code).toBe('perm.out_of_scope');
+		expect(error.coordinates).toMatchObject({ section_tipo: V_READ, section_id: CHILD_Z });
+		expect(await numberKey(V_READ, CHILD_Y, ORDER)).toEqual(beforeY as OrderItem[]);
+		expect(await numberKey(V_READ, CHILD_Z, ORDER)).toEqual(beforeZ as OrderItem[]);
+		expect(await tmRowsAbove(since)).toBe(0);
+	});
+
+	test('F: the scoped writer is served when every child is inside their projects', async () => {
+		await linkUnderX(V_READ, CHILD_Y);
+		await linkUnderX(V_WRITE, CHILD_W);
+		expect(await orderValue(V_READ, CHILD_Y)).toBe(1);
+		expect(await orderValue(V_WRITE, CHILD_W)).toBe(2);
+
+		const response = await saveOrder(
+			request(V_READ, [
+				[V_WRITE, CHILD_W],
+				[V_READ, CHILD_Y],
+			]),
+			scoped,
+		);
+		expect((response.data as unknown[]).length).toBe(2);
+		expect(await orderValue(V_WRITE, CHILD_W)).toBe(1);
+		expect(await orderValue(V_READ, CHILD_Y)).toBe(2);
 	});
 });
