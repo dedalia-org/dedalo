@@ -24,7 +24,7 @@
  */
 
 import type { Rqo } from '../concepts/rqo.ts';
-import { type JobRecord, type JobStatusFrame, mediaJobs } from '../media/jobs.ts';
+import { JOB_ID_PATTERN, type JobRecord, type JobStatusFrame, mediaJobs } from '../media/jobs.ts';
 import type { Principal } from '../security/permissions.ts';
 import { type ApiResult, streamResult } from './response.ts';
 
@@ -64,8 +64,8 @@ export function terminalStream(frame: Record<string, unknown>): ApiResult {
 	);
 }
 
-/** Job id chars as minted by MediaJobManager/backup.ts — nothing path-like. */
-export const JOB_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
+/** Job id chars as minted by MediaJobManager — ONE law, owned by media/jobs.ts (RCD-15). */
+export { JOB_ID_PATTERN };
 
 /**
  * May this caller stream this job? See the SECURITY note in the header: an owned

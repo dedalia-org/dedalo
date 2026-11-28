@@ -14,15 +14,15 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 
 const scratchDir = mkdtempSync(join(tmpdir(), 'dedalo_job_status_'));
 process.env.DEDALO_MEDIA_PROCESSES_DIR = markProcessesDir(scratchDir);
 
 // Import AFTER the env override so the mediaJobs singleton persists to scratch.
-const { mediaJobs } = await import('../../src/core/media/jobs.ts');
+const { JOB_ID_PATTERN, jobFilePath, mediaJobs } = await import('../../src/core/media/jobs.ts');
 const { dispatchToolRequest } = await import('../../src/core/tools/dispatch.ts');
 const { scheduleBackground, resetBackgroundJobs } = await import(
 	'../../src/core/tools/background.ts'
@@ -66,6 +66,7 @@ afterAll(() => {
 	// assigning undefined coerces to the STRING "undefined"
 	delete process.env.DEDALO_MEDIA_PROCESSES_DIR;
 	rmSync(scratchDir, { recursive: true, force: true });
+	rmSync(outsideDir, { recursive: true, force: true });
 });
 
 describe('media job status through the tool dispatch (DEC-22a)', () => {
@@ -133,6 +134,74 @@ describe('media job status through the tool dispatch (DEC-22a)', () => {
 			dispatchToolRequest(SUPERUSER, -1, { model: 'tool_upload', action: 'get_job_status' }, {}),
 		);
 		expect(missing?.code).toBe('request.invalid');
+	});
+});
+
+/**
+ * RCD-15: the job id is CALLER INPUT that becomes a filesystem path
+ * (`<processes dir>/<id>.json`). A `../` id must never reach outside the
+ * processes dir — not to read (existence oracle, disclosure of another JSON's
+ * `data`/`errors`) and not to WRITE (the lazy reconcile rewrites a stale
+ * live-shaped record to 'interrupted'). The planted file is a SIBLING of the
+ * scratch processes dir, live-shaped under a dead owner pid, so the unfixed
+ * door both disclosed its payload and rewrote it.
+ */
+const outsideDir = `${scratchDir}_outside`;
+const PLANTED = {
+	id: 'planted',
+	kind: 'test_probe',
+	status: 'running',
+	owner_pid: 999999901,
+	data: { secret: 'RCD15_SENTINEL' },
+	errors: [],
+	createdAt: 0,
+	updatedAt: 0,
+};
+const plantedBytes = JSON.stringify(PLANTED);
+const traversalId = `../${basename(outsideDir)}/planted`;
+
+describe('get_job_status refuses path-shaped job ids (RCD-15)', () => {
+	beforeAll(() => {
+		mkdirSync(outsideDir, { recursive: true });
+		writeFileSync(join(outsideDir, 'planted.json'), plantedBytes);
+	});
+
+	test('a ../ id answers tool.job_not_found and the outside file is untouched', async () => {
+		const refusal = await refusalOf(() =>
+			dispatchToolRequest(
+				SUPERUSER,
+				-1,
+				{ model: 'tool_upload', action: 'get_job_status' },
+				{ job_id: traversalId },
+			),
+		);
+		expect(refusal?.code).toBe('tool.job_not_found');
+		expect(readFileSync(join(outsideDir, 'planted.json'), 'utf-8')).toBe(plantedBytes);
+	});
+
+	test('the registry chokepoint answers null for every path-shaped id (all callers)', () => {
+		for (const id of [traversalId, `${outsideDir}/planted`, '..', '.hidden', 'a/b', 'a\\b', '']) {
+			expect(mediaJobs.status(id)).toBeNull();
+			expect(mediaJobs.frame(id)).toBeNull();
+			expect(mediaJobs.ownerOf(id)).toBeUndefined();
+		}
+		expect(readFileSync(join(outsideDir, 'planted.json'), 'utf-8')).toBe(plantedBytes);
+	});
+
+	test('jobFilePath refuses a path-shaped id instead of joining it', () => {
+		expect(() => jobFilePath(traversalId)).toThrow();
+		expect(() => jobFilePath('a/b')).toThrow();
+		// A minted-shaped id still lands INSIDE the processes dir.
+		expect(jobFilePath('test_probe_1_2')).toBe(join(scratchDir, 'test_probe_1_2.json'));
+		expect(JOB_ID_PATTERN.test('test_probe_1_2')).toBe(true);
+	});
+
+	test('a kind that would mint a path-shaped id is refused at submit', () => {
+		// Refused AT THE MINT (the kind law), not later by the pfile door: nothing
+		// is registered, no mirror is attempted.
+		expect(() => mediaJobs.submit('../escape', async () => null, { lane: 'media' })).toThrow(
+			/job kind '\.\.\/escape'/,
+		);
 	});
 });
 

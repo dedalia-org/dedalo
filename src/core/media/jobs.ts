@@ -727,8 +727,31 @@ function assertProcessesDirDeclared(dir: string, door: string): void {
 	});
 }
 
-/** The pfile path for a job id. */
+/**
+ * Job id chars as minted by {@link MediaJobManager} (`<kind>_<pid>_<counter>`,
+ * claims `claim_<pid>_<counter>`): nothing path-like — no separator, no leading
+ * dot. THE law for every id that becomes a pfile name (RCD-15): a status
+ * caller's id is REQUEST INPUT, and `join()` would resolve `../x` outside the
+ * processes dir. Re-exported by the SSE door (api/job_stream.ts) and the
+ * process-status door.
+ */
+export const JOB_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
+
+/** Whether `id` is shaped like a minted job id (see {@link JOB_ID_PATTERN}). */
+export function isJobId(id: string): boolean {
+	return JOB_ID_PATTERN.test(id);
+}
+
+/**
+ * The pfile path for a job id. A path-shaped id is REFUSED, never joined: the
+ * mirror must not read or write outside the processes dir (RCD-15).
+ */
 export function jobFilePath(id: string): string {
+	if (!isJobId(id)) {
+		throw new DedaloError('media.invalid_path', {
+			message: `job id '${id}' is not a job id (${JOB_ID_PATTERN}) — refused before it became a path`,
+		});
+	}
 	return join(processesDir(), `${id}.json`);
 }
 
@@ -1107,6 +1130,14 @@ export class MediaJobManager {
 
 	/** Allocate a deterministic job id (no Date/Math.random — resume-safe). */
 	private nextId(kind: string): string {
+		// The kind is the id's head: a kind that would mint a path-shaped id
+		// (whose pfile mirror would land outside the processes dir) is refused
+		// loud before anything is registered (RCD-15).
+		if (!isJobId(kind)) {
+			throw new DedaloError('media.invalid_path', {
+				message: `job kind '${kind}' would mint a path-shaped job id — refused`,
+			});
+		}
 		this.counter += 1;
 		return `${kind}_${process.pid}_${this.counter}`;
 	}
@@ -2088,6 +2119,9 @@ export class MediaJobManager {
 
 	/** Current record, or null (in-memory first, then the pfile mirror). */
 	status(id: string): JobRecord | null {
+		// Caller input (RCD-15): a path-shaped id is no job — the same answer an
+		// unknown id gets, before it can become a path (no oracle, no write).
+		if (!isJobId(id)) return null;
 		const record = this.registry.get(id);
 		if (record) return record;
 		const file = jobFilePath(id);
