@@ -5984,7 +5984,8 @@ out the empty entry a stock v6 configuration ships.
 
 Empty by default: no buttons are shown. The codes are only sent to global administrators,
 the only users who can open the maintenance area. The publication server API v2 is configured in its own `.env`;
-its documentation button comes from `DEDALO_PUBLICATION_API_V2_URL`.
+its documentation buttons come from the paired publication hosts (or
+`DEDALO_PUBLICATION_API_V2_URL` for an API not paired through the panel).
 
 ```bash
 API_WEB_USER_CODE_MULTIPLE=[{"db_name":"web_my_entity","code":"my_api_code"}]
@@ -6203,16 +6204,21 @@ DEDALO_DIFFUSION_SCHEDULER_ENABLED=false
 
 DEDALO_PUBLICATION_API_V2_URL `string` *optional*
 
-The address of the publication server API v2 (`publication/server_api/v2`), its
-`BASE_PATH` included — the same address a client of the API uses, e.g.
-`https://pub.example.org/publication/server_api/v2`. The maintenance dashboard
-(Publication → Publication server API) shows one "Open API v2 docs" button opening
+An explicit address for a publication server API v2 that was NOT paired through the
+Publication hosts panel: its `BASE_PATH` included — the same address a client of the API
+uses, e.g. `https://pub.example.org/publication/server_api/v2`. The maintenance dashboard
+(Publication → Publication server API) then shows an "Open API v2 docs" button opening
 `<address>/docs`, the API's own interactive documentation (Swagger UI and Scalar).
 
-The v2 API is a separate application with its own `.env`; Dédalo does not serve it and
-does not probe it, so the button works only when that address answers. Only an
-`http(s)://` or a root-relative address is accepted; anything else is ignored and reported
-at boot. A trailing `/` is dropped. Unset by default: no v2 button is shown.
+A PAIRED publication host needs nothing here: the same panel shows one button per paired
+host, built from the public address recorded at pairing and the API path that host's
+draft derives (`/dedalo/publication/server_api/v2` by default).
+
+Dédalo does not serve the v2 API and does not probe it, so the button works only when that
+address answers. Only an absolute `http(s)://` address is accepted. A root-relative value
+(`/dedalo/publication/server_api/v2`) is refused and reported at boot: the browser would
+open it on this work server, which never serves the v2 API. A trailing `/` is dropped.
+Unset by default.
 
 ```bash
 DEDALO_PUBLICATION_API_V2_URL=https://pub.example.org/publication/server_api/v2

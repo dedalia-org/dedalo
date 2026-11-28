@@ -49,7 +49,16 @@
 *     code    : string,  // authentication token for the publication API
 *     api_ui  : string|null // optional override URL for the Swagger UI; null → use default
 *   }>,
-*   publication_api_v2_url : string|null, // DEDALO_PUBLICATION_API_V2_URL (BASE_PATH included); null → no v2 button
+*   publication_api_docs : Array<{   // one entry per PAIRED publication host (registry)
+*     name        : string,       // registry name of the host
+*     public_url  : string|null,  // the host's public origin; null → no button
+*     v2_docs_url : string|null,  // <origin><v2 path>/docs
+*     v1_docs_url : string|null,  // <origin><v1 path>/docu/ui/; null → the host serves no v1 (or unknown)
+*     paths_from  : 'draft'|'default' // API paths derived from the paired panel draft, or the agent defaults
+*   }>,
+*   publication_api_docs_problem : {store:'registry'|'drafts', reason:string}|null, // unreadable store
+*   publication_api_v2_url : string|null, // DEDALO_PUBLICATION_API_V2_URL override (absolute http(s)); null → no override button
+*   (WC-2026-11-28-publication-api-docs-from-pairing)
 *   diffusion_map: Object  // result of diffusion_utils::get_diffusion_map() with connection status
 * }
 *
@@ -112,12 +121,78 @@ render_publication_api.prototype.list = async function(options) {
 
 
 /**
+* RENDER_PUBLICATION_API_DOCS
+* Appends the API docs launchers to `parent`: one v2 (and, when served, one v1) button per
+* paired publication host (`value.publication_api_docs`), the DEDALO_PUBLICATION_API_V2_URL
+* override button (`value.publication_api_v2_url`), and a note when a store could not be read
+* (`value.publication_api_docs_problem`). Every label is text, never HTML.
+* @param {Object} value - the widget value
+* @param {HTMLElement} parent
+* @returns {HTMLElement[]} the created buttons, in order
+*/
+export const render_publication_api_docs = function(value, parent) {
+
+	const buttons = []
+	const add_button = (text, url) => {
+		const button = ui.create_dom_element({
+			element_type	: 'button',
+			class_name		: 'light',
+			text_content	: text,
+			parent			: parent
+		})
+		button.dataset.url = url
+		button.addEventListener('click', (e) => {
+			e.stopPropagation()
+			window.open(url)
+		})
+		buttons.push(button)
+	}
+
+	const docs = Array.isArray(value.publication_api_docs) ? value.publication_api_docs : []
+	for (const host of docs) {
+		if (!host || !host.v2_docs_url) {
+			continue
+		}
+		const assumed = host.paths_from === 'default' ? ' (default path)' : ''
+		add_button(`Open API v2 docs ${host.name} ${host.public_url}${assumed}`, host.v2_docs_url)
+		if (host.v1_docs_url) {
+			const lang = (typeof page_globals!=='undefined' && page_globals.dedalo_application_lang)
+				? '?' + object_to_url_vars({lang : page_globals.dedalo_application_lang})
+				: ''
+			add_button(`Open API v1 docs ${host.name} ${host.public_url}`, host.v1_docs_url + lang)
+		}
+	}
+
+	if (value.publication_api_v2_url) {
+		add_button(
+			`Open API v2 docs ${value.publication_api_v2_url}`,
+			value.publication_api_v2_url + '/docs'
+		)
+	}
+
+	const problem = value.publication_api_docs_problem
+	if (problem && problem.store) {
+		ui.create_dom_element({
+			element_type	: 'div',
+			class_name		: 'error',
+			text_content	: `Publication hosts ${problem.store} could not be read (${problem.reason}): API docs buttons may be missing or use default paths.`,
+			parent			: parent
+		})
+	}
+
+	return buttons
+}//end render_publication_api_docs
+
+
+
+/**
 * GET_CONTENT_DATA_EDIT
 * Builds the inner content DOM for the publication_api widget.
 *
 * Produces a <div> containing:
-*   - One "Open API v2 docs" button when `self.value.publication_api_v2_url`
-*     is set, opening `<url>/docs` (the v2 API's own Swagger UI / Scalar page).
+*   - The API docs launchers (render_publication_api_docs): per paired
+*     publication host, "Open API v2 docs" (+ v1 when served), plus the
+*     DEDALO_PUBLICATION_API_V2_URL override button.
 *   - One "Open Swagger UI <db_name>" button for each entry in
 *     `self.value.api_web_user_code_multiple`. Clicking a button builds a
 *     query-string from the entry's `code`, `db_name`, and the current
@@ -161,20 +236,11 @@ const get_content_data_edit = async function(self) {
 			class_name	 : 'content_data'
 		})
 
-	// publication_api_v2_url
-	// The v2 API serves its own docs page (Swagger UI / Scalar) at <BASE_PATH>/docs.
-		if (value.publication_api_v2_url) {
-			const button_v2 = ui.create_dom_element({
-				element_type	: 'button',
-				class_name		: 'light',
-				text_content	: 'Open API v2 docs',
-				parent			: content_data
-			})
-			button_v2.addEventListener('click', (e) => {
-				e.stopPropagation()
-				window.open(value.publication_api_v2_url + '/docs')
-			})
-		}
+	// publication_api_docs
+	// One "Open API v2 docs" button per PAIRED publication host, built server-side from the
+	// host's public origin + its v2 mount path (the v2 API serves its own Swagger UI / Scalar
+	// page at <BASE_PATH>/docs), plus "Open API v1 docs" when that host serves v1.
+		render_publication_api_docs(value, content_data)
 
 	// api_web_user_code_multiple iterate
 	// Each entry represents one configured publication database endpoint; we

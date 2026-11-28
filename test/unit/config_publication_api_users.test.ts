@@ -177,20 +177,27 @@ describe('readPublicationApiV2Url', () => {
 		}
 	};
 
-	test('http(s) and root-relative pass, trailing slash dropped', () => {
+	test('absolute http(s) passes, trailing slash dropped', () => {
 		expect(readV2('https://pub.example.org/publication/server_api/v2/')).toEqual({
 			url: 'https://pub.example.org/publication/server_api/v2',
 			logged: 0,
 		});
-		expect(readV2('/publication/server_api/v2')).toEqual({
-			url: '/publication/server_api/v2',
-			logged: 0,
-		});
 	});
 
-	test('unset/empty → null silently; unsafe → null loudly', () => {
+	// Root-relative is REFUSED since 2026-11-28 (WC-2026-11-28-publication-api-docs-from-pairing):
+	// the browser resolves it against the work host, which never serves the v2 API.
+	test('unset/empty → null silently; root-relative and unsafe → null loudly', () => {
 		expect(readV2('')).toEqual({ url: null, logged: 0 });
-		for (const bad of ['javascript:alert(1)', 'data:text/html,x', '//evil.example/', '/', '///']) {
+		for (const bad of [
+			'/publication/server_api/v2',
+			'javascript:alert(1)',
+			'data:text/html,x',
+			'//evil.example/',
+			'/',
+			'///',
+			'https://',
+			'https:///x',
+		]) {
 			expect(readV2(bad)).toEqual({ url: null, logged: 1 });
 		}
 	});

@@ -501,19 +501,26 @@ function isBrowserAddress(value: string): boolean {
 }
 
 /**
- * Publication server API v2 base URL (BASE_PATH included, no trailing slash). The browser
- * opens `<url>/docs`, so only an http(s) or root-relative address survives — anything else
- * is ignored, loudly, and the panel shows no v2 button.
+ * Publication server API v2 base URL (BASE_PATH included, no trailing slash): the explicit
+ * override for a v2 API that was not paired through the panel. The browser opens
+ * `<url>/docs`, so only an ABSOLUTE http(s) address survives. A root-relative value is
+ * refused, loudly: the browser resolves it against the WORK host, which never serves the v2
+ * API (the measured 404 of 2026-11-28) — a paired host's button comes from the pairing
+ * (area_maintenance/widgets/publication_api.ts). Anything else is ignored the same way.
  */
 export function readPublicationApiV2Url(key: string): string | null {
 	const value = raw(key)?.trim();
 	if (value === undefined || value === '') return null;
-	const url = value.replace(/\/+$/, '');
-	// '/' alone strips to '' — the origin root is Dédalo's own, never the v2 API.
-	if (!isBrowserAddress(value) || url === '') {
+	if (value.startsWith('/') && !value.startsWith('//')) {
 		console.error(
-			`[config] ${key} is not an http(s) or root-relative address — ignoring the value.`,
+			`[config] ${key} is root-relative ('${value}') — ignoring the value. It would open the v2 docs on THIS (work) host, which never serves the v2 API; set the absolute https:// address of the publication host, or leave it unset when the host is paired (the panel derives its button from the pairing).`,
 		);
+		return null;
+	}
+	const url = value.replace(/\/+$/, '');
+	// The host must survive the strip: `https://` alone is no address.
+	if (!/^https?:\/\/[^/]/i.test(url)) {
+		console.error(`[config] ${key} is not an absolute http(s) address — ignoring the value.`);
 		return null;
 	}
 	return url;

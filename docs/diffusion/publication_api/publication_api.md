@@ -133,11 +133,15 @@ The panel shows one button per entry of `API_WEB_USER_CODE_MULTIPLE` in Dédalo'
 API_WEB_USER_CODE_MULTIPLE=[{"db_name":"web_my_entity","code":"My_API_code","api_ui":"https://my_domain.org/dedalo/publication/server_api/v1/docu/ui/"}]
 ```
 
-The publication server API v2 serves its own documentation (Swagger UI and Scalar) at `<BASE_PATH>/docs`. Set `DEDALO_PUBLICATION_API_V2_URL` to the v2 address, `BASE_PATH` included, and the same panel shows an "Open API v2 docs" button opening that page:
+The publication server API v2 serves its own documentation (Swagger UI and Scalar) at `<BASE_PATH>/docs`. The same panel shows one "Open API v2 docs" button per paired publication host (Maintenance › Publication hosts), named after the host and its public address, opening `<public address><v2 path>/docs` on that host; a host that serves the API v1 also gets an "Open API v1 docs" button. The v2 path is the one the host's draft gives it, `/dedalo/publication/server_api/v2` by default; a host paired without a draft from this panel is shown with the default path and marked "(default path)". If the panel cannot read its list of hosts, it says so above the buttons.
+
+For a v2 API that was not paired through the panel, set `DEDALO_PUBLICATION_API_V2_URL` to its absolute address, `BASE_PATH` included, and the panel adds an "Open API v2 docs" button for it:
 
 ```bash
 DEDALO_PUBLICATION_API_V2_URL=https://my_domain.org/publication/server_api/v2
 ```
+
+Only an absolute `https://` (or `http://`) address is accepted. A root-relative value such as `/dedalo/publication/server_api/v2` is refused at start-up, with the reason in the log: the browser would open it on this work server, which does not serve the v2 API.
 
 !!! warning
     If you have problems with getting data review the [public api configuration](server_config_api.md),and MariaDB / MySQL installation.
