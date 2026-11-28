@@ -22,7 +22,8 @@ import {add_instance, delete_instance, get_instance_by_id, key_instances_builder
 import {printf} from '../../../core/common/js/utils/util.js'
 import {load_component} from '../../../core/tools_common/js/tool_common.js'
 import {bulk_revert_summary_message} from '../../../tools/tool_time_machine/js/render_tool_time_machine.js'
-import {tool_time_machine} from '../../../tools/tool_time_machine/js/tool_time_machine.js'
+import {data_manager} from '../../../core/common/js/data_manager.js'
+import {tool_time_machine, bulk_process_label_from_response} from '../../../tools/tool_time_machine/js/tool_time_machine.js'
 
 
 
@@ -308,6 +309,62 @@ describe('TOOL_TIME_MACHINE CLIENT TEST', function() {
 				msg,
 				'Revertidos: 2. Sin cambios: 5. Proceso 40.\n\nNO exacta.\n\n1 NO revertidos:\n- interleaved_write: 1\n\n1 inexactos:\n- legacy_born_in_run: 1'
 			)
+		})
+	})
+
+
+	// RCD-42: the bulk-process label is a COMPONENT get_data read of dd800/dd796
+	// (never an unrouted action that falls to the generic section read and
+	// releases the admin's edit locks), and the label is a STRING, not the
+	// read envelope ("[object Object]"). Server twin: tm_bulk_label_read_native.
+	describe('get_bulk_process_label', function() {
+
+		// the real component get_data response shape (WC-2026-11-28-tm-bulk-label-read)
+		const response_with = function(entries) {
+			return {
+				ok		: true,
+				data	: {
+					context	: [],
+					data	: [{section_id: 12, section_tipo: 'dd800', tipo: 'dd796', lang: 'lg-nolan', entries}]
+				}
+			}
+		}
+
+		it('extracts the label text of the dd796 item', function() {
+			const label = bulk_process_label_from_response(
+				response_with([{id: 1, lang: 'lg-nolan', value: 'Import | test3'}])
+			)
+			assert.strictEqual(label, 'Import | test3')
+		})
+
+		it('answers null, never an object, when there is no label', function() {
+			assert.strictEqual(bulk_process_label_from_response(response_with([])), null)
+			assert.strictEqual(bulk_process_label_from_response(response_with([{id: 1, value: '  '}])), null)
+			assert.strictEqual(bulk_process_label_from_response({ok: true, data: {context: [], data: []}}), null)
+			assert.strictEqual(bulk_process_label_from_response({ok: false, error: {code: 'perm.denied'}}), null)
+			assert.strictEqual(bulk_process_label_from_response(undefined), null)
+		})
+
+		it('sends a component get_data read with the model and resolves the string', async function() {
+			const original_request = data_manager.request
+			let sent = null
+			data_manager.request = async (options) => {
+				sent = options.body
+				return response_with([{id: 1, lang: 'lg-nolan', value: 'Propagate | add'}])
+			}
+			try {
+				const label = await new tool_time_machine().get_bulk_process_label({bulk_process_id: 12})
+				assert.strictEqual(label, 'Propagate | add')
+			} finally {
+				data_manager.request = original_request
+			}
+			assert.equal(sent.dd_api, 'dd_core_api')
+			assert.equal(sent.action, 'read')
+			assert.equal(sent.source.action, 'get_data')
+			assert.equal(sent.source.model, 'component_input_text')
+			assert.equal(sent.source.tipo, 'dd796')
+			assert.equal(sent.source.section_tipo, 'dd800')
+			assert.equal(sent.source.section_id, 12)
 		})
 	})
 

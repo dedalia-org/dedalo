@@ -538,6 +538,24 @@ async function getDataRecordGateAdmits(
 	return true;
 }
 
+/**
+ * PHP's stale-lock release (`case 'search'`, dd_core_api:2322): a read whose
+ * `source.action ?? 'search'` is `search` frees every edit lock its reader
+ * holds. Best-effort — a lock subsystem hiccup must never fail a read.
+ */
+async function releaseStaleLocksOnSearchRead(
+	source: NonNullable<Rqo['source']>,
+	principal: Principal,
+): Promise<void> {
+	if ((source.action ?? 'search') !== 'search') return;
+	try {
+		const { forceUnlockAllComponents } = await import('./locks.ts');
+		await forceUnlockAllComponents(principal.userId);
+	} catch {
+		// non-critical; TTL expiry + blur release still apply
+	}
+}
+
 /** Route a permission-gated dd_core_api read RQO to its read strategy. */
 export async function routeSectionRead(
 	rqo: Rqo,
@@ -684,14 +702,13 @@ export async function routeSectionRead(
 
 	// Release the reader's own stale edit locks on a section list read
 	// (PHP force_unlock_all_components, dd_core_api:2321): navigating to a
-	// list means the user is no longer editing. Best-effort — a lock
-	// subsystem hiccup must never fail a read.
-	try {
-		const { forceUnlockAllComponents } = await import('./locks.ts');
-		await forceUnlockAllComponents(principal.userId);
-	} catch {
-		// non-critical; TTL expiry + blur release still apply
-	}
+	// list means the user is no longer editing. ONLY on PHP's door for it —
+	// `case 'search'`, i.e. `source.action ?? 'search'` (dd_core_api:2050) —
+	// never on an unrouted action that falls through to the generic read:
+	// RCD-42, a TM label probe with action 'get_value' released every lock
+	// the admin held in other tabs.
+	// Gate: tm_bulk_label_read_native.
+	await releaseStaleLocksOnSearchRead(source, principal);
 
 	// Pass the principal so the per-record projects filter applies
 	// (non-admins never over-see records on a gated section, §7.4).

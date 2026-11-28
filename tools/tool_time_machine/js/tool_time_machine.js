@@ -77,6 +77,11 @@
 // media query.
 const STACKED_LAYOUT_MAX_VIEWPORT = 1024
 
+// The bulk-process section (DEDALO_BULK_PROCESS_SECTION_TIPO) and its label
+// component (DEDALO_BULK_PROCESS_LABEL_TIPO, a component_input_text).
+const BULK_PROCESS_SECTION_TIPO	= 'dd800'
+const BULK_PROCESS_LABEL_TIPO		= 'dd796'
+
 
 
 /**
@@ -240,7 +245,9 @@ tool_time_machine.prototype.init = async function(options) {
 					: self.get_tool_label('info_revert_bulk_process') || 'To revert this bulk process contact an administrator.'
 
 
-				self.label_bulk_revert_process.innerHTML = label_bulk_revert_text
+				// textContent, never innerHTML: the label is record DATA (any
+				// user-entered process name), not markup.
+				self.label_bulk_revert_process.textContent = label_bulk_revert_text || ''
 
 
 				self.label_bulk_revert_process.classList.remove('hide','lock')
@@ -791,65 +798,75 @@ tool_time_machine.prototype.bulk_revert_process = function(options) {
 *   - dd796       = DEDALO_BULK_PROCESS_LABEL_TIPO, a component_input_text that
 *                   holds the operation's human-readable name
 *
-* The method bypasses tool_request and calls `dd_core_api` directly with
-* action='read' and a manually constructed source object, because the label
-* lives in a standard core component — no tool-specific dispatch is needed.
+* The label lives in a standard core component, so this is the ordinary
+* COMPONENT get_data read (dd_core_api read, source action 'get_data' + the
+* component model) — the server's component door, gated per record and per
+* component. Never an unrouted action: that fell through to the generic
+* section read, answered a whole read envelope (rendered "[object Object]")
+* and released every edit lock the admin held (RCD-42).
 *
 * The source object here is built inline rather than through `create_source()`
 * because this reads a different section/component than the one the tool is
 * managing; `create_source()` would populate the wrong tipo/section_tipo.
 *
-* (!) SHOW_DEVELOPER is a page-global not listed in the file /*global*\/ annotation;
-* the reference on line 710 will produce an eslint no-undef warning at lint time.
-*
 * @param {Object} options                    - Options
 * @param {number} options.bulk_process_id    - The bulk-process id (dd1371 value); used
-*                                             as both the filter value and as section_id
-*                                             when reading the dd800 record
-* @returns {Promise<string|null>} Resolves with the label text, or null/false when
-*                                 the record is not found or the API call fails
+*                                             as the dd800 record section_id
+* @returns {Promise<string|null>} Resolves with the label text, or null when
+*                                 the record has no label or the call fails
 */
 tool_time_machine.prototype.get_bulk_process_label = async function(options){
 
-	const self = this
+	const bulk_process_id = options.bulk_process_id
 
-	const bulk_process_id	= options.bulk_process_id
-	// dd800 = DEDALO_BULK_PROCESS_SECTION_TIPO; dd796 = DEDALO_BULK_PROCESS_LABEL_TIPO
-	const section_tipo		= 'dd800'
-	const component_tipo	= 'dd796'
+	const source = {
+		typo			: 'source',
+		type			: 'component',
+		action			: 'get_data',
+		model			: 'component_input_text',
+		tipo			: BULK_PROCESS_LABEL_TIPO,
+		section_tipo	: BULK_PROCESS_SECTION_TIPO,
+		section_id		: bulk_process_id,
+		mode			: 'list',
+		lang			: 'lg-nolan'
+	}
 
-	// source. Note that second argument is the name of the function to manage the tool request like 'apply_value'
-	// this generates a call as my_tool_name::my_function_name(options)
-		// (!) source is built inline — not via create_source() — because we are
-		// reading from a different section (dd800) than the tool's own target.
-		const source = {
-			typo			: 'source',
-			type			: 'component',
-			action			: 'get_value',
-			tipo			: component_tipo,
-			section_tipo	: section_tipo,
-			section_id		: bulk_process_id,
-		}
-
-	// rqo
-		const rqo = {
+	const api_response = await data_manager.request({
+		body : {
 			dd_api	: 'dd_core_api',
 			action	: 'read',
 			source	: source
 		}
+	})
+	if(SHOW_DEVELOPER===true) {
+		dd_console('-> get_bulk_process_label API response:', 'DEBUG', api_response);
+	}
 
-	// call to the API, fetch data and get response
-		const api_response = await data_manager.request({
-			body : rqo
-		})
-		if(SHOW_DEVELOPER===true) {
-			console.log("-------------> get_value:",'DEBUG', response_data(api_response));
-		}
-
-
-	// Returns the raw result value: a string label, or null/false on failure
-	return response_data(api_response)
+	return bulk_process_label_from_response(api_response)
 }//end get_bulk_process_label
+
+
+
+/**
+* BULK_PROCESS_LABEL_FROM_RESPONSE
+* Extracts the dd796 label text from a component get_data read response
+* ({ok, data:{context, data:[item]}}). The dd796 item carries `entries`
+* ([{id, lang, value}]); the first non-empty text value wins.
+* @param {Object|null} api_response
+* @returns {string|null} label text, or null when there is none
+*/
+export const bulk_process_label_from_response = function(api_response) {
+
+	const items = response_data(api_response)?.data
+	if (!Array.isArray(items)) {
+		return null
+	}
+	const item		= items.find(el => el && el.tipo===BULK_PROCESS_LABEL_TIPO)
+	const entries	= Array.isArray(item?.entries) ? item.entries : []
+	const found		= entries.find(entry => typeof entry?.value==='string' && entry.value.trim()!=='')
+
+	return found ? found.value : null
+}//end bulk_process_label_from_response
 
 
 
