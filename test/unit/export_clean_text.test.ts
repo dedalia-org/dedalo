@@ -132,6 +132,200 @@ describe('cleanTextValue — text_area tag marks are stripped to plain text (C43
 	});
 });
 
+describe('stripTagMarks is LINEAR and match-identical to the C43 regex (RCD-02)', () => {
+	// THE ORACLE: the one-regex form shipped by 8a5c7d0d25 (C43). Its matches are
+	// the contract; its lazy payload is O(n²) on unterminated openers, so it lives
+	// HERE only, run on small fuzz inputs.
+	const C43_TAG_MARK =
+		/\[(?:TC_[0-9]{1,2}:[0-9]{1,2}:[0-9]{1,2}(?:\.[0-9]{1,3})?_TC|\/?index-[a-z]-[0-9]{1,6}(?:-[^-\]]{0,22})?(?:-data:[\s\S]*?:data)?|(?:geo|page|note|lang|draw|svg)-[a-z]-[0-9]{1,6}(?:-[^-\]]{0,22})?(?:-data:[\s\S]*?:data)?|person-[a-z]-[0-9]{0,6}-[^-\]]{0,22}(?:-data:[\s\S]*?:data)?)\]/g;
+	const FRAGMENTS = [
+		'[',
+		']',
+		'-',
+		'/',
+		':',
+		'index',
+		'person',
+		'svg',
+		'draw',
+		'lang',
+		'note',
+		'geo',
+		'page',
+		'TC_00:01:02_TC',
+		'TC_1:2:3.45_TC',
+		'a',
+		'n',
+		'N',
+		'1',
+		'12',
+		'1234567',
+		'-data:',
+		':data',
+		':data]',
+		'data',
+		'x',
+		'\n',
+		' ',
+		'label',
+		'abcdefghijklmnopqrstuvwxyz',
+		'{"k":"v-w"}',
+		'[index-a-1',
+		'[/index-n-12',
+		'[person-a--',
+		'[person-b-7-JD',
+		'[person-a-1',
+		'[svg-a-3',
+		'[TC_',
+		'[[',
+	];
+	test('20 000 seeded random texts: same output as the regex', () => {
+		let seed = 0x5eed;
+		const next = (bound: number): number => {
+			seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
+			return (seed >>> 8) % bound;
+		};
+		const mismatches: string[] = [];
+		let stripped = 0;
+		for (let run = 0; run < 20_000; run++) {
+			const parts: string[] = [];
+			const count = 1 + next(14);
+			for (let part = 0; part < count; part++)
+				parts.push(FRAGMENTS[next(FRAGMENTS.length)] as string);
+			const text = parts.join('');
+			const expected = text.replace(C43_TAG_MARK, '');
+			if (expected !== text) stripped++;
+			if (stripTagMarks(text) !== expected) mismatches.push(JSON.stringify(text));
+		}
+		expect(mismatches.slice(0, 10)).toEqual([]);
+		// non-vacuity: the fuzz really produces marks (measured ≈ 18% of runs)
+		expect(stripped).toBeGreaterThan(1000);
+	});
+	test('label edges against the oracle: 22-char cap, payload after a capped label, dash inside payload', () => {
+		for (const text of [
+			`[index-a-1-${'x'.repeat(22)}]`,
+			`[index-a-1-${'x'.repeat(23)}]`,
+			`[index-a-1-${'x'.repeat(22)}-data:{}:data]`,
+			'[index-a-1-data:x-y:data]',
+			'[index-a-1-data:x:data]',
+			'[index-a-1-data:data]',
+			'[index-a-1--data:z:data]',
+			'[person-a--data:p:data]',
+			'[person-a-1]',
+			'[person-a-1-data:p:data]',
+			`[person-a-1-data:${'x'.repeat(30)}:data]`,
+			`[index-a-1-data:${'x'.repeat(30)}:data]`,
+			'[svg-a-1-data:\n{"a":1}\n:data] tail :data]',
+			'[index-a-1-data: open [index-b-2] :data]',
+			// the closer search starts AFTER `-data:` (its `:` is not a closer's)
+			'[index-a-1-ab-data:data]',
+			`[index-a-1-${'x'.repeat(22)}-data:data]`,
+			'[index-a-1-data::data]',
+			// the id is at most 6 digits (person: 0..6)
+			'[index-a-123456]',
+			'[index-a-1234567]',
+			'[person-a-123456-x]',
+			'[person-a-1234567-x]',
+			'[TC_123:01:02_TC]',
+			'[TC_00:01:02.1234_TC]',
+		]) {
+			expect(stripTagMarks(text)).toBe(text.replace(C43_TAG_MARK, ''));
+		}
+	});
+	// The regex has no `u` flag: `[^-\]]` is ONE UTF-16 code unit (a lone
+	// surrogate, `\r`, `\n` included) — the label cap counts units, not code points.
+	const UNICODE_FRAGMENTS = [
+		...FRAGMENTS,
+		'😀',
+		'\ud83d',
+		'\ude00',
+		'é',
+		'é',
+		'\r',
+		'\r\n',
+		'TC_',
+		'_TC',
+		'.',
+		'.123',
+		'00:01:02',
+		'0',
+		'[TC_00:01:02',
+		'[TC_1:2:3.4567_TC]',
+		'[/index-z-999999',
+		'[geo-n-2-',
+		']]',
+		'x'.repeat(21),
+		'x'.repeat(22),
+		'-data:[index-a-2]:data]',
+		'[person-a-1-data:',
+		'[index-a-1-data:',
+		'[index-a-1-😀',
+		'[person-a--\ude00',
+		'[TC_00:01:02_TC]',
+	];
+	test('5 000 seeded LONG texts (unicode, TC pieces, overlapping/adjacent marks): same output as the regex', () => {
+		let seed = 0xc43;
+		const next = (bound: number): number => {
+			seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
+			return (seed >>> 8) % bound;
+		};
+		const mismatches: string[] = [];
+		const seen = { stripped: 0, surrogate: 0, payload: 0, person: 0, tc: 0 };
+		for (let run = 0; run < 5_000; run++) {
+			const parts: string[] = [];
+			const count = 1 + next(30);
+			for (let part = 0; part < count; part++)
+				parts.push(UNICODE_FRAGMENTS[next(UNICODE_FRAGMENTS.length)] as string);
+			const text = parts.join('');
+			const expected = text.replace(C43_TAG_MARK, '');
+			if (expected !== text) {
+				seen.stripped++;
+				const removed = text.match(C43_TAG_MARK) ?? [];
+				if (removed.some((mark) => /[\ud800-\udfff]/.test(mark))) seen.surrogate++;
+				if (removed.some((mark) => mark.includes('-data:'))) seen.payload++;
+				if (removed.some((mark) => mark.startsWith('[person'))) seen.person++;
+				if (removed.some((mark) => mark.startsWith('[TC_'))) seen.tc++;
+			}
+			if (stripTagMarks(text) !== expected) mismatches.push(JSON.stringify(text));
+		}
+		expect(mismatches.slice(0, 10)).toEqual([]);
+		// non-vacuity: every edge class is really exercised by a stripped mark
+		expect(seen.stripped).toBeGreaterThan(1000);
+		// measured: stripped 2496, surrogate 585, payload 827, person 824, tc 903
+		for (const count of [seen.surrogate, seen.payload, seen.person, seen.tc])
+			expect(count).toBeGreaterThan(100);
+	});
+	test('astral label cap edges: the cap counts UTF-16 units, as the regex', () => {
+		const cases: Array<[string, boolean]> = [
+			[`[index-a-1-${'😀'.repeat(11)}]`, true], // 22 units
+			[`[index-a-1-${'😀'.repeat(11)}x]`, false], // 23 units
+			[`[index-a-1-${'x'.repeat(21)}😀]`, false], // 23 units, cap splits the pair
+			[`[index-a-1-${'x'.repeat(21)}\ud83d]`, true], // 22 units, lone surrogate
+			[`[person-a--${'😀'.repeat(12)}]`, false],
+			[`[person-a--${'😀'.repeat(11)}-data:{}:data]`, true],
+		];
+		for (const [text, stripsAll] of cases) {
+			const expected = text.replace(C43_TAG_MARK, '');
+			expect(expected === '').toBe(stripsAll);
+			expect(stripTagMarks(text)).toBe(expected);
+		}
+	});
+	test('2 MB of unterminated payload openers cleans in well under a second (regex: minutes)', () => {
+		const hostile = '[index-a-1-data:'.repeat(131_072); // 2 MiB
+		const started = performance.now();
+		expect(cleanTextValue(hostile)).toBe(hostile);
+		const terminatedAtEnd = `${hostile}:data]`;
+		expect(stripTagMarks(terminatedAtEnd)).toBe('');
+		const person = '[person-a-1-data:'.repeat(131_072);
+		expect(stripTagMarks(person)).toBe(person);
+		const closerless = '[index-a-1-data::data'.repeat(100_000);
+		expect(stripTagMarks(closerless)).toBe(closerless);
+		const labelled = `${'[index-a-1-'.repeat(200_000)}${':data'.repeat(100_000)}`;
+		expect(stripTagMarks(labelled)).toBe(labelled);
+		expect(performance.now() - started).toBeLessThan(1000);
+	});
+});
+
 describe('cleanupInertJson — a json export cell the cleanup cannot rewrite (T1-39 review)', () => {
 	// every rule of the cleanup, inside JSON strings (and a backslash before a
 	// `/`, which must stay one escaped backslash + one escaped slash)

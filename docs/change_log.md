@@ -90,6 +90,16 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **Exporting a text with many unfinished tag marks no longer freezes the server; the exported cells are unchanged.**
+
+    When an export reached a text field holding many tag openers that never close (for example a
+    long run of `[index-a-1-data:`), removing the tag marks from that cell could keep the server
+    busy for minutes, and every other user waited. The same cells now export in milliseconds. What
+    an export writes is unchanged: the same tag marks are removed and the rest of the text is kept as
+    stored.
+
+    Wire contract: `WC-2026-11-13-export-tag-marks-plain-text`.
+
 - **"CSV import: a record number above the limit inside a cell is refused with its own message, and the rest of the row is imported."**
 
     A portal (or other relation) cell, or a link cell's label number, that carried a record number

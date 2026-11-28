@@ -67,3 +67,26 @@ badge was the browser's rendering leaking into a file.
 `export_clean_text` C43 cases would be RED on the previous `cleanTextValue`
 (marks kept); `tool_export_coverage_native` C4 unchanged (its text holds no
 mark). No frozen fixture replays an exported text_area with marks.
+
+## Addendum 2026-11-28 — RCD-02: the matcher is linear; matches unchanged
+
+The one-regex `TAG_MARK` above was O(n²): its lazy `-data:[\s\S]*?:data`
+payload made every unterminated `[index-a-1-data:` opener scan to the end of
+the text (2 MiB of openers: 157 s of event loop per export cell). `stripTagMarks`
+is now a hand matcher (`clean_text.ts`): a bounded sticky head regex (TC whole,
+or type-state-id, person id 0–6 digits), a bounded label scan (≤ 22 UTF-16
+units, no `-`/`]`, greedy — a shorter label is always followed by a label char,
+so only the maximal run can match), the payload end = the first `:data]`
+starting at or after the payload start (closers collected in ONE pass, binary
+search), payload tried before `]`, then the label-less form (never for
+`person`); left-to-right, non-overlapping. `TAG_MARK` no longer exists in the
+code.
+
+- **Shape:** UNCHANGED — the removed marks are exactly the C43 regex's. No wire
+  change, no fixture change.
+- **Gate:** `export_clean_text.test.ts` keeps the C43 regex as the differential
+  ORACLE: 20 000 short + 5 000 long seeded texts (unicode: astral, lone
+  surrogates, combining marks, `\r`; TC pieces; overlapping/adjacent marks;
+  non-vacuity counters per class), label/id/closer edges, astral cap edges (the
+  regex has no `u` flag: the cap counts code units), and a hostile timing case
+  (< 1 s; red on the regex at 157 s).
