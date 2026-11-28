@@ -59,7 +59,8 @@ import { readMatrixRecord } from '../../db/matrix.ts';
 import { getEffectivePropertiesByTipo } from '../../ontology/alias.ts';
 import { getMatrixTableFromTipo } from '../../ontology/resolver.ts';
 import { currentDataLang } from '../../resolve/request_lang.ts';
-import { NOTE_PATTERN } from '../../resolve/tr_marks.ts';
+import { scanMarks } from '../../resolve/tr_mark_scan.ts';
+import { NOTE_SHAPE } from '../../resolve/tr_marks.ts';
 import { noteFrontierRefusal } from '../../security/frontier_scope.ts';
 import type { Principal } from '../../security/permissions.ts';
 import { doorComponentAllowed, type ReadDoorScope } from '../../security/read_door.ts';
@@ -276,11 +277,8 @@ async function buildAnnotations(
 	const withheld: StoredSectionId[] = [];
 	for (const rawValue of rawValues) {
 		if (typeof rawValue !== 'string' || rawValue === '') continue;
-		NOTE_PATTERN.lastIndex = 0;
-		let match = NOTE_PATTERN.exec(rawValue);
-		while (match !== null) {
-			const payload = match[6] ?? '';
-			match = NOTE_PATTERN.exec(rawValue);
+		for (const match of scanMarks(rawValue, NOTE_SHAPE)) {
+			const payload = match.payload ?? '';
 			if (payload === '') continue;
 			let stored: Record<string, unknown>;
 			try {

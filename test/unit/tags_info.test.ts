@@ -39,7 +39,8 @@ import {
 	insertMatrixRecordWithCounter,
 } from '../../src/core/db/matrix_write.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
-import { NOTE_PATTERN } from '../../src/core/resolve/tr_marks.ts';
+import { scanMarks } from '../../src/core/resolve/tr_mark_scan.ts';
+import { NOTE_SHAPE } from '../../src/core/resolve/tr_marks.ts';
 import {
 	dropSituation,
 	ensureSituation,
@@ -302,16 +303,10 @@ describe('buildTagsInfo — gating and honesty', () => {
 	});
 });
 
-describe('NOTE_PATTERN', () => {
-	test('group 6 is the data payload of every note state', () => {
+describe('NOTE_SHAPE', () => {
+	test('the payload of every note state (PHP group 6)', () => {
 		const text = `a${noteMark(1, 5)}b[note-b-2-lbl-data:{'x':'y'}:data]c`;
-		NOTE_PATTERN.lastIndex = 0;
-		const payloads: string[] = [];
-		let match = NOTE_PATTERN.exec(text);
-		while (match !== null) {
-			payloads.push(match[6] ?? '');
-			match = NOTE_PATTERN.exec(text);
-		}
+		const payloads = scanMarks(text, NOTE_SHAPE).map((match) => match.payload ?? '');
 		expect(payloads).toHaveLength(2);
 		expect(JSON.parse(payloads[0]!.replace(/'/g, '"')).section_id).toBe('5');
 		expect(payloads[1]).toBe("{'x':'y'}");

@@ -4,9 +4,9 @@
 	"cap": 6,
 	"root": "src/core",
 	"summary": {
-		"files": 963,
-		"functions": 17456,
-		"functionsOverCap": 638,
+		"files": 964,
+		"functions": 17490,
+		"functionsOverCap": 637,
 		"filesOverCap": 250
 	},
 	"ledger": [
@@ -274,6 +274,11 @@
 		{
 			"generated": "2026-11-27",
 			"functionsOverCap": 638,
+			"filesOverCap": 250
+		},
+		{
+			"generated": "2026-11-28",
+			"functionsOverCap": 637,
 			"filesOverCap": 250
 		}
 	],

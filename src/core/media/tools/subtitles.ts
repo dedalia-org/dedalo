@@ -30,7 +30,7 @@
  */
 
 import { stripTagsExcept } from '../../resolve/html_text.ts';
-import { secondsToTc, tcToSeconds } from '../../resolve/tr_marks.ts';
+import { deleteMarks, secondsToTc, tcToSeconds } from '../../resolve/tr_marks.ts';
 
 // ---------------------------------------------------------------------------
 // context (PHP class statics)
@@ -48,24 +48,6 @@ interface SubtitleContext {
 // ---------------------------------------------------------------------------
 
 /**
- * TR::deleteMarks patterns for deleteTC=false — every mark family EXCEPT the
- * timecode tags (index, svg, draw, geo, page, person, note, reference, lang).
- * Twin of resolve/tr_marks.ts DELETE_PATTERNS (which is file-private and
- * includes TC); duplicated here rather than widening that module's surface.
- */
-const NON_TC_MARK_PATTERNS: readonly RegExp[] = [
-	/\[\/{0,1}(index)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\]/g,
-	/\[(svg)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\]/g,
-	/\[(draw)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\]/g,
-	/\[(geo)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\]/g,
-	/\[(page)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\]/g,
-	/\[(person)-([a-z])-([0-9]{0,6})-([^-]{0,22})-data:(.*?):data\]/g,
-	/\[(note)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\]/g,
-	/\[\/{0,1}(reference)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\]/g,
-	/\[(lang)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\]/g,
-];
-
-/**
  * PHP subtitles::clean_text_for_subtitles — strip html except <br><strong><em>,
  * normalize strong/em to b/i, unify nbsp to space, delete every non-TC mark.
  * (PHP calls html_entity_decode without using the result — preserved as no-op.)
@@ -80,10 +62,9 @@ export function cleanTextForSubtitles(text: string): string {
 	// unify spaces: '&nbsp;' + the UTF-8 non-break space (PHP "\xc2\xa0" and
 	// the ~\x{00a0}~ regex both target U+00A0).
 	out = out.replace(/&nbsp;| /g, ' ');
-	for (const pattern of NON_TC_MARK_PATTERNS) {
-		out = out.replace(pattern, '');
-	}
-	return out;
+	// TR::deleteMarks(deleteTC=false): every non-TC family, the shared linear
+	// scanner (RCD-02b — the lazy-payload regexes were O(n²)).
+	return deleteMarks(out, { keepTimecodes: true });
 }
 
 // ---------------------------------------------------------------------------

@@ -72,6 +72,17 @@ import { decodeHtmlSpecialChars } from '../resolve/html_text.ts';
 import { optimizeTcIn, optimizeTcOut, secondsToTc, tcToSeconds } from '../resolve/optimize_tc.ts';
 import { currentApplicationLang, currentDataLang } from '../resolve/request_lang.ts';
 import {
+	createMarkIndex,
+	lastIndexAtOrBefore,
+	lineEndFrom,
+	type MarkIndex,
+	type MarkMatch,
+	type MarkShape,
+	markAt,
+	markShape,
+	stripMarks,
+} from '../resolve/tr_mark_scan.ts';
+import {
 	findInverseReferenceLocators,
 	findInverseReferenceLocatorsPast,
 	type RelatedLocatorFilter,
@@ -750,7 +761,15 @@ async function atomsCell(
 // ---------------------------------------------------------------------------
 
 /**
- * PHP TR::get_mark_pattern indexIn/indexOut with id + the (.*) fragment.
+ * PHP TR::get_mark_pattern indexIn/indexOut with id + the (.*) fragment — the
+ * retired composite regex (non-global, the FIRST match):
+ *   `(\\[index-[a-z]-ID(-[^-]{0,22}-data:.*?:data)?\\])(.*)(\\[\\/index-[a-z]-ID(-[^-]{0,22}-data:.*?:data)?\\])`
+ * Linear here (RCD-02b; the regex was O(n²) on a line of opens with no close):
+ * the open candidates are tried left to right, each one's middle `(.*)` runs to
+ * the end of ITS line (JS `.`), and the greedy middle makes the close the LAST
+ * one starting in `[openEnd, lineEnd]` — found by binary search over the close
+ * positions collected once. A later payload closer of the same open only
+ * shrinks that window (same line), so the open's first success decides.
  * Exported for its outcome gate (server_codeql_hardening_native: the fragment
  * text is decoded ONCE — `&amp;lt;` stays `&lt;`, CodeQL #7936).
  */
@@ -765,25 +784,52 @@ export function fragmentFromTag(
 	tag_out: string | null;
 } | null {
 	if (tagId === '' || rawText === '') return null;
-	const escaped = tagId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-	const pattern = new RegExp(
-		`(\\[index-[a-z]-${escaped}(-[^-]{0,22}-data:.*?:data)?\\])(.*)(\\[\\/index-[a-z]-${escaped}(-[^-]{0,22}-data:.*?:data)?\\])`,
-	);
-	const match = pattern.exec(rawText);
-	if (match === null || match[3] === undefined) return null;
-	let text = match[3];
+	const index = createMarkIndex(rawText);
+	const found = firstTaggedSpan(index, tagId);
+	if (found === null) return null;
+	let text = rawText.slice(found.open.end, found.close.start);
 	if (text !== '') {
 		text = deleteMarks(text);
 		text = decodeHtmlSpecialChars(text);
 	}
-	const tagInPos = match.index;
 	return {
 		text,
-		tag_in_pos: tagInPos,
-		tag_out_pos: tagInPos + match[0].length,
-		tag_in: match[1] ?? null,
-		tag_out: match[4] ?? null,
+		tag_in_pos: found.open.start,
+		tag_out_pos: found.close.end,
+		tag_in: found.open.mark,
+		tag_out: found.close.mark,
 	};
+}
+
+/** The composite's first match: an open of `tagId` and the last close on its line. */
+function firstTaggedSpan(
+	index: MarkIndex,
+	tagId: string,
+): { open: MarkMatch; close: MarkMatch } | null {
+	const openShape = markShape({ types: ['index'], slash: 'none', id: tagId, tail: 'group' });
+	const closeShape = markShape({ types: ['index'], slash: 'required', id: tagId, tail: 'group' });
+	const closes = closesAtEveryStart(index, closeShape);
+	if (closes.length === 0) return null;
+	const closeStarts = closes.map((close) => close.start);
+	const { text } = index;
+	for (let at = text.indexOf('[index-'); at !== -1; at = text.indexOf('[index-', at + 1)) {
+		const open = markAt(index, at, openShape);
+		if (open === null) continue;
+		const close = closes[lastIndexAtOrBefore(closeStarts, lineEndFrom(index, open.end))];
+		if (close !== undefined && close.start >= open.end) return { open, close };
+	}
+	return null;
+}
+
+/** The close mark at EVERY start where one matches (non-global: no overlap rule), ascending. */
+function closesAtEveryStart(index: MarkIndex, closeShape: MarkShape): MarkMatch[] {
+	const closes: MarkMatch[] = [];
+	const { text } = index;
+	for (let at = text.indexOf('[/index-'); at !== -1; at = text.indexOf('[/index-', at + 1)) {
+		const close = markAt(index, at, closeShape);
+		if (close !== null) closes.push(close);
+	}
+	return closes;
 }
 
 /** PHP's untagged-fragment preview length (get_fragment_text_from_tag fallback). */
@@ -812,10 +858,10 @@ export async function servedFragmentText(
 ): Promise<string> {
 	if (tagged !== null) return appServedMediaSrc(tagged.text);
 	if (rawText === '') return '';
-	// DOS-01 (B5 review M1): bound the source BEFORE deleteMarks — its lazy
-	// `(-data:.*?:data)?` bodies are quadratic on unterminated openers (320 KB
-	// ≈ 3 s, per grid row). A 220-char preview needs far less than the same
-	// prefix every served preview sees.
+	// DOS-01 (B5 review M1): bound the source BEFORE deleteMarks. The mark
+	// scan is linear since RCD-02b; the cap stays as defence in depth (the
+	// served preview's other passes) — a 220-char preview needs far less than
+	// the same prefix every served preview sees.
 	const capped = rawText.length > LIST_SOURCE_CAP ? rawText.slice(0, LIST_SOURCE_CAP) : rawText;
 	const known = previews?.get(capped);
 	if (known !== undefined) return known;
@@ -824,17 +870,33 @@ export async function servedFragmentText(
 	return preview;
 }
 
-/** PHP TR::deleteMarks — strip every Dédalo [tag] mark family. */
+/**
+ * The grid's OWN deleteMarks grammar (PHP component_text_area_value's twin of
+ * TR::deleteMarks): label and payload INDEPENDENTLY optional, `/` allowed on
+ * every family — distinct from tr_marks.ts's DELETE families on purpose
+ * (unifying them would change what a fragment shows). The retired regexes:
+ *   `\\[\\/?(index|geo|page|note|draw|reference)-[a-z]-[0-9]{1,6}(-[^-]{0,22})?(-data:.*?:data)?\\]`
+ *   `\\[\\/?person-[a-z]-[0-9]{0,6}-[^-]{0,22}(-data:.*?:data)?\\]`
+ *   `\\[\\/?lang-[a-z]-[0-9]{1,6}-[^-]{0,22}(-data:.*?:data)?\\]`
+ *   `\\[\\/?svg-[a-z]-[0-9]{1,6}(-[^-]{0,22})?(-data:.*?:data)?\\]`
+ * now shapes of the linear scanner (RCD-02b), one pass each, in that order.
+ */
+const GRID_DELETE_SHAPES: readonly MarkShape[] = [
+	markShape({
+		types: ['index', 'geo', 'page', 'note', 'draw', 'reference'],
+		slash: 'optional',
+		tail: 'bothOptional',
+	}),
+	markShape({ types: ['person'], slash: 'optional', idMinDigits: 0, tail: 'labelThenOptional' }),
+	markShape({ types: ['lang'], slash: 'optional', tail: 'labelThenOptional' }),
+	markShape({ types: ['svg'], slash: 'optional', tail: 'bothOptional' }),
+];
+
+/** PHP TR::deleteMarks (the grid's grammar) — strip every Dédalo [tag] mark family. */
 function deleteMarks(text: string): string {
-	return text
-		.replace(/\[TC_[0-9]{1,2}:[0-9]{1,2}:[0-9]{1,2}(\.[0-9]{1,3})?_TC\]/g, '')
-		.replace(
-			/\[\/?(index|geo|page|note|draw|reference)-[a-z]-[0-9]{1,6}(-[^-]{0,22})?(-data:.*?:data)?\]/g,
-			'',
-		)
-		.replace(/\[\/?person-[a-z]-[0-9]{0,6}-[^-]{0,22}(-data:.*?:data)?\]/g, '')
-		.replace(/\[\/?lang-[a-z]-[0-9]{1,6}-[^-]{0,22}(-data:.*?:data)?\]/g, '')
-		.replace(/\[\/?svg-[a-z]-[0-9]{1,6}(-[^-]{0,22})?(-data:.*?:data)?\]/g, '');
+	let clean = text.replace(/\[TC_[0-9]{1,2}:[0-9]{1,2}:[0-9]{1,2}(\.[0-9]{1,3})?_TC\]/g, '');
+	for (const shape of GRID_DELETE_SHAPES) clean = stripMarks(clean, shape);
+	return clean;
 }
 
 /**

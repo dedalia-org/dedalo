@@ -43,10 +43,12 @@ describe('DOS-02 — subtitle line wrap always terminates', () => {
 });
 
 describe('DOS-01 — text_area EDIT fallback is bounded before deleteMarks / stripTags', () => {
-	// tr_marks DELETE_PATTERNS carry a lazy `(.*?):data` body: every UNTERMINATED
-	// opener scans to the end of the string, so the uncapped pass is quadratic
-	// (measured 2026-11-21: 200 KB of `[svg-a-1-data:` ≈ 1.25 s, 1 MB ≈ 30 s).
-	// The edit placeholder is 700 chars, so the source is capped like the list.
+	// tr_marks' mark families were lazy `(.*?):data` regexes: every UNTERMINATED
+	// opener scanned to the end of the string, so the uncapped pass was
+	// quadratic (measured 2026-11-21: 200 KB of `[svg-a-1-data:` ≈ 1.25 s, 1 MB
+	// ≈ 30 s). Linear since RCD-02b (tr_mark_scan_native); the cap is kept as
+	// defence in depth — the edit placeholder is 700 chars, so the source is
+	// capped like the list.
 	test('1 MB of unterminated mark openers in the fallback completes fast', async () => {
 		const { shapeEditFallback } = await import(
 			'../../src/core/components/component_text_area/emit.ts'

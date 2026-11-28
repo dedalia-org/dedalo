@@ -219,7 +219,7 @@ export const componentTextAreaApiActions: Record<string, ActionHandler> = {
 				userId: principal.userId,
 			});
 		} catch (error) {
-			// markPatternById throws on a malformed tag_id — a rejected request,
+			// markShapeById throws on a malformed tag_id — a rejected request,
 			// not a server fault. Its message names the offending id: LOG-ONLY.
 			throw new DedaloError('request.invalid_options', {
 				cause: error,

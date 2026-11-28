@@ -31,10 +31,16 @@
  * `test/unit/translation_pipeline_native.test.ts`.
  */
 
+import { type MarkShape, replaceMarks } from '../resolve/tr_mark_scan.ts';
 import {
-	INDEX_IN_PATTERN,
-	INDEX_OUT_PATTERN,
-	NOTE_PATTERN,
+	GEO_SHAPE,
+	INDEX_IN_SHAPE,
+	INDEX_OUT_SHAPE,
+	NOTE_SHAPE,
+	PAGE_SHAPE,
+	PERSON_SHAPE,
+	REFERENCE_SHAPE,
+	SVG_SHAPE,
 	TC_PATTERN,
 } from '../resolve/tr_marks.ts';
 
@@ -43,39 +49,30 @@ import {
 // ---------------------------------------------------------------------------
 
 /**
- * The mark families `tr_marks.ts` does not export yet — byte-ports of the same
- * `TR::get_mark_pattern` branches its private DELETE_PATTERNS list carries
- * (class.TR.php:136-196). They live here rather than being re-derived per call
- * site; when `tr_marks.ts` exports them, delete these four and import instead
- * (they must stay ONE grammar).
- */
-const SVG_PATTERN = /\[(svg)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\]/g;
-const GEO_PATTERN = /\[(geo)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\]/g;
-const PAGE_PATTERN = /\[(page)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\]/g;
-const PERSON_PATTERN = /\[(person)-([a-z])-([0-9]{0,6})-([^-]{0,22})-data:(.*?):data\]/g;
-/** reference, open AND close in one pattern — exactly PHP's 'reference' branch. */
-const REFERENCE_PATTERN =
-	/\[\/{0,1}(reference)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\]/g;
-
-/**
  * The protected families, in PHP's declaration order (class.TR.php:447-457):
- * indexIn, indexOut, tc, svg, geo, page, person, note, reference.
+ * indexIn, indexOut, tc, svg, geo, page, person, note, reference (open AND
+ * close in one family — exactly PHP's 'reference' branch). The mark shapes are
+ * tr_marks.ts's — ONE grammar, scanned linearly (RCD-02b).
  *
  * `lang` and `draw` marks are deliberately ABSENT — PHP does not protect them
  * either, and adding a family here silently changes what an installed Apertium
  * box receives. Any change to this list is a wire change (WC entry), not a tidy-up.
+ * ONE PASS PER FAMILY, in this order: a pass sees the wrappers the earlier ones
+ * inserted, exactly as PHP's sequential preg_replace did.
  */
-const BABEL_PROTECTED_PATTERNS: readonly RegExp[] = [
-	INDEX_IN_PATTERN,
-	INDEX_OUT_PATTERN,
+const BABEL_PROTECTED_FAMILIES: readonly (MarkShape | RegExp)[] = [
+	INDEX_IN_SHAPE,
+	INDEX_OUT_SHAPE,
 	TC_PATTERN,
-	SVG_PATTERN,
-	GEO_PATTERN,
-	PAGE_PATTERN,
-	PERSON_PATTERN,
-	NOTE_PATTERN,
-	REFERENCE_PATTERN,
+	SVG_SHAPE,
+	GEO_SHAPE,
+	PAGE_SHAPE,
+	PERSON_SHAPE,
+	NOTE_SHAPE,
+	REFERENCE_SHAPE,
 ];
+
+const notrans = (mark: string): string => `<apertium-notrans>${mark}</apertium-notrans>`;
 
 /**
  * Wrap every Dédalo mark in `<apertium-notrans>` so the engine leaves it alone
@@ -83,11 +80,13 @@ const BABEL_PROTECTED_PATTERNS: readonly RegExp[] = [
  */
 export function addBabelNotransTags(text: string): string {
 	let out = text;
-	for (const pattern of BABEL_PROTECTED_PATTERNS) {
+	for (const family of BABEL_PROTECTED_FAMILIES) {
 		// PHP: preg_replace($pattern, '<apertium-notrans>$0</apertium-notrans>').
-		// `String.replace` with a /g regex resets lastIndex itself, so sharing the
-		// module-level patterns with tr_marks.ts carries no state between calls.
-		out = out.replace(pattern, '<apertium-notrans>$&</apertium-notrans>');
+		// `String.replace` with a /g regex resets lastIndex itself (the TC family).
+		out =
+			family instanceof RegExp
+				? out.replace(family, notrans)
+				: replaceMarks(out, family, (match) => notrans(match.mark));
 	}
 	return out;
 }

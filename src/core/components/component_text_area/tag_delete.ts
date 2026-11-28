@@ -26,7 +26,8 @@
 import { readMatrixRecord } from '../../db/matrix.ts';
 import { getMatrixTableFromTipo, getModelByTipo } from '../../ontology/resolver.ts';
 import { filterItemsByLang, readComponentItems } from '../../resolve/component_data.ts';
-import { type IdTargetedMarkType, markPatternById } from '../../resolve/tr_marks.ts';
+import { scanMarks, stripMarks } from '../../resolve/tr_mark_scan.ts';
+import { type IdTargetedMarkType, markShapeById } from '../../resolve/tr_marks.ts';
 import { saveComponentData } from '../../section/record/save_component.ts';
 
 export interface DeleteTagRequest {
@@ -34,7 +35,7 @@ export interface DeleteTagRequest {
 	componentTipo: string;
 	sectionTipo: string;
 	sectionId: number;
-	/** Numeric tag id as it appears in the mark (validated by markPatternById). */
+	/** Numeric tag id as it appears in the mark (validated by markShapeById). */
 	tagId: string;
 	tagType: IdTargetedMarkType;
 	userId: number;
@@ -62,7 +63,7 @@ export async function deleteTagFromAllLangs(request: DeleteTagRequest): Promise<
 	const { componentTipo, sectionTipo, sectionId, tagId, tagType, userId } = request;
 
 	// Throws on a bad type/id BEFORE any read — the validation is the guard.
-	const pattern = markPatternById(tagType, tagId);
+	const shape = markShapeById(tagType, tagId);
 
 	const model = await getModelByTipo(componentTipo);
 	const table = await getMatrixTableFromTipo(sectionTipo);
@@ -95,11 +96,10 @@ export async function deleteTagFromAllLangs(request: DeleteTagRequest): Promise<
 		const newSlice = slice.map((item) => {
 			const value = (item as { value?: unknown } | null)?.value;
 			if (typeof value !== 'string' || value === '') return item;
-			pattern.lastIndex = 0;
-			const matches = value.match(pattern);
-			if (matches === null) return item;
-			langRemoved += matches.length;
-			return { ...(item as Record<string, unknown>), value: value.replace(pattern, '') };
+			const matches = scanMarks(value, shape).length;
+			if (matches === 0) return item;
+			langRemoved += matches;
+			return { ...(item as Record<string, unknown>), value: stripMarks(value, shape) };
 		});
 		if (langRemoved === 0) continue;
 

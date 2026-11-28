@@ -118,3 +118,16 @@ neither the text_area's own grant nor any grant on the records the tags point at
 - every HOP is gated with the same principal: note records (dropped + named in
   `withheld_notes`), the host tag-source component of index/reference, and the
   persons inverse search (scoped).
+
+## Addendum 2026-11-28 — RCD-02b: the mark regexes became scanner shapes (text-only)
+
+`NOTE_PATTERN` and `markPatternById` above no longer exist: every server mark
+family is a shape of ONE linear scanner (`src/core/resolve/tr_mark_scan.ts`;
+the lazy `-data:(.*?):data` regexes were O(n²) on a line of unterminated
+openers). `get_annotations` scans with `NOTE_SHAPE`; `delete_tag` with
+`markShapeById(type, id)`, which keeps the SAME refusals (`request.invalid` for
+a type outside `ID_TARGETED_MARK_TYPES` or an id outside `TAG_ID_SHAPE`).
+
+- **Shape:** UNCHANGED — every door's output is byte-identical (gate:
+  `tr_mark_scan_native.test.ts`, the retired regexes verbatim as the oracle).
+  No wire change, no fixture change.

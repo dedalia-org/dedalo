@@ -120,10 +120,11 @@ export function shapeEditFallback(entries: unknown[]): unknown[] {
 		if (entry === null || typeof entry !== 'object') return entry;
 		const text = itemText(entry);
 		if (text === null) return { ...(entry as object), value: null };
-		// DOS-01 (B3 review M1): bound the source BEFORE the mark/tag passes —
-		// tr_marks DELETE_PATTERNS' lazy `(.*?):data` bodies are quadratic on
-		// unterminated openers (1 MB froze the loop ~27 s). The placeholder is
-		// 700 chars, so the same 16 KB prefix the list preview sees is plenty.
+		// DOS-01 (B3 review M1): bound the source BEFORE the mark/tag passes.
+		// The mark scan is linear since RCD-02b (it froze the loop ~27 s on 1 MB
+		// of unterminated openers); the cap stays as defence in depth for the
+		// other passes. The placeholder is 700 chars, so the same 16 KB prefix
+		// the list preview sees is plenty.
 		const capped = text.length > LIST_SOURCE_CAP ? text.slice(0, LIST_SOURCE_CAP) : text;
 		const value = truncatePlainText(
 			stripTags(deleteMarks(capped)),

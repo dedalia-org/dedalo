@@ -38,7 +38,8 @@ import {
 import { sql } from '../../src/core/db/postgres.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { readComponentItems } from '../../src/core/resolve/component_data.ts';
-import { markPatternById } from '../../src/core/resolve/tr_marks.ts';
+import { stripMarks } from '../../src/core/resolve/tr_mark_scan.ts';
+import { markShapeById } from '../../src/core/resolve/tr_marks.ts';
 import { SUPERUSER_ID } from '../../src/core/security/permissions.ts';
 import { refusalOfSync } from '../helpers/refusal.ts';
 
@@ -317,28 +318,26 @@ describe('dd_component_text_area_api::delete_tag envelope', () => {
 	});
 });
 
-describe('markPatternById — the id is validated, never interpolated raw', () => {
+describe('markShapeById — the id is validated, never interpolated raw', () => {
 	test('matches the open AND close mark of one id, any state', () => {
 		const text = `${indexed(7, 'a')}${indexed(70, 'b')}[index-d-7-x-data::data]`;
-		const cleaned = text.replace(markPatternById('index', '7'), '');
+		const cleaned = stripMarks(text, markShapeById('index', '7'));
 		// Both id-7 marks gone (state n AND state d) while their INNER TEXT stays;
 		// id 70 must NOT be touched by the id-7 pattern (no prefix matching).
 		expect(cleaned).toBe(`a${indexed(70, 'b')}`);
 	});
 
 	test('a non-numeric or injected id throws (PHP interpolated it raw)', () => {
-		expect(() => markPatternById('index', 'abc')).toThrow(/not a valid tag id/);
-		expect(() => markPatternById('index', '7|.*')).toThrow(/not a valid tag id/);
-		expect(() => markPatternById('index', '')).toThrow(/not a valid tag id/);
-		expect(() => markPatternById('index', '1234567')).toThrow(/not a valid tag id/);
+		expect(() => markShapeById('index', 'abc')).toThrow(/not a valid tag id/);
+		expect(() => markShapeById('index', '7|.*')).toThrow(/not a valid tag id/);
+		expect(() => markShapeById('index', '')).toThrow(/not a valid tag id/);
+		expect(() => markShapeById('index', '1234567')).toThrow(/not a valid tag id/);
 		// The guard is a TYPED caller refusal (ERRORS_SPEC §7) — client input.
-		expect(refusalOfSync(() => markPatternById('index', '7|.*')).code).toBe('request.invalid');
+		expect(refusalOfSync(() => markShapeById('index', '7|.*')).code).toBe('request.invalid');
 	});
 
 	test('a type outside the allowlist throws', () => {
-		expect(() => markPatternById('note' as 'index', '3')).toThrow(/not deletable by id/);
-		expect(refusalOfSync(() => markPatternById('note' as 'index', '3')).code).toBe(
-			'request.invalid',
-		);
+		expect(() => markShapeById('note' as 'index', '3')).toThrow(/not deletable by id/);
+		expect(refusalOfSync(() => markShapeById('note' as 'index', '3')).code).toBe('request.invalid');
 	});
 });

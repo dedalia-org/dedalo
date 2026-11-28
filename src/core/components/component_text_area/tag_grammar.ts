@@ -37,6 +37,14 @@
 import type { StoredSectionId } from '../../concepts/locator.ts';
 import { canonicalizeStoredSectionId } from '../../concepts/section_id.ts';
 import { stripTags } from '../../resolve/html_text.ts';
+import { type MarkShape, markShape, scanMarks } from '../../resolve/tr_mark_scan.ts';
+import {
+	DRAW_SHAPE,
+	GEO_SHAPE,
+	LANG_SHAPE,
+	NOTE_SHAPE,
+	SVG_SHAPE,
+} from '../../resolve/tr_marks.ts';
 
 /** Fixed <img> widths the client requests per type (tr.js). Height is always 15. */
 export const TAG_WIDTHS = {
@@ -311,15 +319,27 @@ export const LOCATOR_TAG_TYPES: readonly string[] = Object.freeze([
 ]);
 
 /**
- * Per-type data-bearing marker patterns — PHP TR::get_mark_pattern($type)
- * (standalone, no id, no state; shared/class.TR.php), reduced to the one
- * capture used: the payload. `page` requires its label when data is present
- * (PHP's `(-label-data:…:data)?` group); the others make the label optional.
+ * `page` WITH its payload: `\\[page-[a-z]-[0-9]{1,6}-[^-]{0,22}-data:(.*?):data\\]`
+ * — the label is required when data is present (PHP's `(-label-data:…:data)?`
+ * group, the payload capture made mandatory).
  */
-function dataMarkerPattern(type: string): RegExp {
-	const label = type === 'page' ? '-[^-]{0,22}' : '(?:-[^-]{0,22})?';
-	return new RegExp(`\\[${type}-[a-z]-[0-9]{1,6}${label}-data:(.*?):data\\]`, 'g');
-}
+const PAGE_PAYLOAD_SHAPE = markShape({ types: ['page'], slash: 'none', tail: 'labelRequired' });
+
+/**
+ * Per-type data-bearing marker shapes — PHP TR::get_mark_pattern($type)
+ * (standalone, no id, no state; shared/class.TR.php), reduced to the one
+ * capture used: the payload. `page` requires its label when data is present;
+ * the others make the label optional. Scanned linearly (tr_mark_scan.ts,
+ * RCD-02b: the lazy `-data:(.*?):data` regex was O(n²) on every save).
+ */
+const LOCATOR_MARK_SHAPES: Readonly<Record<string, MarkShape>> = Object.freeze({
+	svg: SVG_SHAPE,
+	draw: DRAW_SHAPE,
+	geo: GEO_SHAPE,
+	page: PAGE_PAYLOAD_SHAPE,
+	note: NOTE_SHAPE,
+	lang: LANG_SHAPE,
+});
 
 /** One locator read out of a tag payload: canonical address + its other keys. */
 export interface TagLocator {
@@ -366,13 +386,20 @@ export function extractTagLocators(text: string, tags: readonly string[]): TagLo
 	return locators;
 }
 
-/** Every data payload of the locator-bearing `tags` in `text`, in document order. */
-function tagPayloadHits(text: string, tags: readonly string[]): { at: number; payload: string }[] {
+/**
+ * Every data payload of the locator-bearing `tags` in `text`, in document order.
+ * Exported for its outcome gate (tr_mark_scan_native: the regex differential).
+ */
+export function tagPayloadHits(
+	text: string,
+	tags: readonly string[],
+): { at: number; payload: string }[] {
 	const hits: { at: number; payload: string }[] = [];
 	for (const type of tags) {
-		if (!LOCATOR_TAG_TYPES.includes(type)) continue;
-		for (const match of text.matchAll(dataMarkerPattern(type))) {
-			hits.push({ at: match.index ?? 0, payload: match[1] ?? '' });
+		const shape = LOCATOR_TAG_TYPES.includes(type) ? LOCATOR_MARK_SHAPES[type] : undefined;
+		if (shape === undefined) continue;
+		for (const match of scanMarks(text, shape)) {
+			hits.push({ at: match.start, payload: match.payload ?? '' });
 		}
 	}
 	return hits.sort((left, right) => left.at - right.at);

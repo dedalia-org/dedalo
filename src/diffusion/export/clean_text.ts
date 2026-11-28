@@ -33,6 +33,7 @@
  */
 
 import { decodeLegacyClientEntities } from '../../core/resolve/html_text.ts';
+import { firstAtOrAfter, positionsOf } from '../../core/resolve/tr_mark_scan.ts';
 
 /** The leading paragraph opener (PCRE `/^<p>/`, no m flag). */
 const LEADING_P = /^<p>/;
@@ -41,7 +42,7 @@ const TRAILING_P = /<\/p>(?=\n?$)/;
 
 /**
  * EVERY in-text tag mark of the text_area grammar (tag_grammar.ts RE_TC,
- * RE_INDEX … RE_DRAW and the `svg` locator mark of dataMarkerPattern), as ONE
+ * RE_INDEX … RE_DRAW and the `svg` locator mark, tr_marks SVG_SHAPE), as ONE
  * global alternation over the FULL in-text form — state letter, numeric id, the
  * optional `-label` (up to 22 chars, no `-`) and the optional `-data:…:data`
  * payload (lazy to the FIRST `:data]`, newlines included: a draw's paper data
@@ -59,7 +60,10 @@ const TRAILING_P = /<\/p>(?=\n?$)/;
 // regex, kept there as the oracle) without a payload scan per opener: the HEAD
 // (type, state, id) is a bounded sticky regex, the label a bounded scan, and
 // the payload end is the first `:data]` at or after the payload start, found
-// by binary search over the closers collected in ONE pass.
+// by binary search over the closers collected in ONE pass — the closer
+// primitives of the shared linear mark scanner (core/resolve/tr_mark_scan.ts,
+// RCD-02b). Its payload is `[\s\S]` (crosses lines) and its label excludes
+// `]`, so it keeps its own head rather than a scanner shape.
 
 /** The bounded mark head: TC whole, or `type-state-id` (person: id may be empty). */
 const MARK_HEAD =
@@ -68,35 +72,10 @@ const LABEL_MAX = 22;
 const DATA_OPEN = '-data:';
 const DATA_CLOSE = ':data]';
 
-/** Every `:data]` start, ascending (the closer cannot overlap itself). */
-function closerPositions(text: string): number[] {
-	const positions: number[] = [];
-	for (
-		let at = text.indexOf(DATA_CLOSE);
-		at !== -1;
-		at = text.indexOf(DATA_CLOSE, at + DATA_CLOSE.length)
-	) {
-		positions.push(at);
-	}
-	return positions;
-}
-
-/** The first closer start ≥ `from`, or -1 (binary search). */
-function firstCloserFrom(closers: number[], from: number): number {
-	let low = 0;
-	let high = closers.length;
-	while (low < high) {
-		const middle = (low + high) >> 1;
-		if ((closers[middle] as number) < from) low = middle + 1;
-		else high = middle;
-	}
-	return low < closers.length ? (closers[low] as number) : -1;
-}
-
 /** End (exclusive) of `-data:…:data]` or `]` at `at`, the regex's order: payload first. */
-function tailEnd(text: string, at: number, closers: number[]): number {
+function tailEnd(text: string, at: number, closers: readonly number[]): number {
 	if (text.startsWith(DATA_OPEN, at)) {
-		const closer = firstCloserFrom(closers, at + DATA_OPEN.length);
+		const closer = firstAtOrAfter(closers, at + DATA_OPEN.length);
 		if (closer !== -1) return closer + DATA_CLOSE.length;
 	}
 	return text[at] === ']' ? at + 1 : -1;
@@ -116,7 +95,7 @@ function labelEnd(text: string, at: number): number {
  * a label char, never by `-` or `]`, so it never matches), then — label
  * optional except for person — no label.
  */
-function markEnd(text: string, start: number, closers: number[]): number {
+function markEnd(text: string, start: number, closers: readonly number[]): number {
 	MARK_HEAD.lastIndex = start;
 	const head = MARK_HEAD.exec(text);
 	if (head === null) return -1;
@@ -140,7 +119,7 @@ function markEnd(text: string, start: number, closers: number[]): number {
 export function stripTagMarks(value: string): string {
 	let open = value.indexOf('[');
 	if (open === -1) return value;
-	const closers = value.includes(DATA_CLOSE) ? closerPositions(value) : [];
+	const closers = value.includes(DATA_CLOSE) ? positionsOf(value, DATA_CLOSE) : [];
 	const parts: string[] = [];
 	let kept = 0;
 	while (open !== -1) {

@@ -3,6 +3,9 @@
  * class.OptimizeTC.php) — the exact regexes the tags widget statistics run
  * over transcription text.
  *
+ * Every mark family is a shape of the ONE linear scanner (tr_mark_scan.ts);
+ * the lazy-payload regexes they replace were O(n²) on unterminated openers.
+ *
  * Tag grammar (Dédalo transcription marks):
  *   [TC_HH:MM:SS.mmm_TC]                      timecode
  *   [index-<state>-<id>(-<label>-data:…:data)] index open  (state n|d|r)
@@ -12,23 +15,86 @@
 
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { decodeHtmlSpecialChars, stripTags } from './html_text.ts';
+import { type MarkShape, markShape, scanMarks, stripMarks } from './tr_mark_scan.ts';
 
-/** [TC_…_TC] full-tag pattern; group 1 = full tag, group 2 = timecode value. */
+/** [TC_…_TC] full-tag pattern; group 1 = full tag, group 2 = timecode value. Bounded: linear. */
 export const TC_PATTERN = /\[TC_([0-9]{1,2}:[0-9]{1,2}:[0-9]{1,2}(\.[0-9]{1,3})?)_TC\]/g;
 
-/** indexIn (open tag): groups 1 full, 2 'index', 3 state, 4 id (PHP capture 1-4). */
-export const INDEX_IN_PATTERN =
-	/(\[(index)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\])/g;
+/** The standalone timecode mark (deleteMarks' first family). Bounded: linear. */
+const TC_MARK = /\[TC_[0-9]{1,2}:[0-9]{1,2}:[0-9]{1,2}(\.[0-9]{1,3})?_TC\]/g;
 
-/** indexOut (close tag): same group layout as indexIn. */
-export const INDEX_OUT_PATTERN =
-	/(\[\/(index)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\])/g;
+// ---------------------------------------------------------------------------
+// THE MARK FAMILIES — TR::get_mark_pattern's branches as declarative shapes of
+// the ONE linear scanner (tr_mark_scan.ts, RCD-02b). The regex each replaces is
+// quoted verbatim; test/unit/tr_mark_scan_native.test.ts runs it as the oracle.
+// The lazy `(.*?):data` regex form is O(n²) on a line of unterminated openers;
+// Part C of that gate times every door on such input.
+// ---------------------------------------------------------------------------
+
+/** indexIn: `(\[(index)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\])` */
+export const INDEX_IN_SHAPE = markShape({ types: ['index'], slash: 'none', tail: 'group' });
+/** indexOut: `(\[\/(index)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\])` */
+export const INDEX_OUT_SHAPE = markShape({ types: ['index'], slash: 'required', tail: 'group' });
+/** index, open AND close: `\[\/{0,1}(index)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\]` */
+export const INDEX_SHAPE = markShape({ types: ['index'], slash: 'optional', tail: 'group' });
+/** referenceIn: `(\[(reference)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\])` */
+export const REFERENCE_IN_SHAPE = markShape({ types: ['reference'], slash: 'none', tail: 'group' });
+/** referenceOut: `(\[\/(reference)-…(-([^-]{0,22})-data:(.*?):data)?\])` */
+export const REFERENCE_OUT_SHAPE = markShape({
+	types: ['reference'],
+	slash: 'required',
+	tail: 'group',
+});
+/** reference, open AND close: `\[\/{0,1}(reference)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\]` */
+export const REFERENCE_SHAPE = markShape({
+	types: ['reference'],
+	slash: 'optional',
+	tail: 'group',
+});
+/** page: `\[(page)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\]` */
+export const PAGE_SHAPE = markShape({ types: ['page'], slash: 'none', tail: 'group' });
+/** svg: `\[(svg)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\]` */
+export const SVG_SHAPE = markShape({ types: ['svg'], slash: 'none', tail: 'labelOptional' });
+/** draw: `\[(draw)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\]` */
+export const DRAW_SHAPE = markShape({ types: ['draw'], slash: 'none', tail: 'labelOptional' });
+/** geo: `\[(geo)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\]` */
+export const GEO_SHAPE = markShape({ types: ['geo'], slash: 'none', tail: 'labelOptional' });
+/**
+ * note of ANY state, WITH its data payload (PHP get_mark_pattern('note',
+ * standalone=true) — the pattern get_annotations scans with):
+ * `\[(note)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\]`
+ */
+export const NOTE_SHAPE = markShape({ types: ['note'], slash: 'none', tail: 'labelOptional' });
+/** lang: `\[(lang)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\]` */
+export const LANG_SHAPE = markShape({ types: ['lang'], slash: 'none', tail: 'labelOptional' });
+/** person (empty id allowed, label required): `\[(person)-([a-z])-([0-9]{0,6})-([^-]{0,22})-data:(.*?):data\]` */
+export const PERSON_SHAPE = markShape({
+	types: ['person'],
+	slash: 'none',
+	idMinDigits: 0,
+	tail: 'labelRequired',
+});
+
+/** index by STATE, open or close (PHP get_mark_pattern('index', true, false, false, state)). */
+function indexStateShape(state: string): MarkShape {
+	return markShape({ types: ['index'], slash: 'optional', state, tail: 'group' });
+}
+
+/** note by STATE (PHP get_mark_pattern('note', false, false, false, state)). */
+function noteStateShape(state: string): MarkShape {
+	return markShape({ types: ['note'], slash: 'none', state, tail: 'labelOptional' });
+}
+
+const INDEX_DELETED_SHAPE = indexStateShape('d');
+const INDEX_TO_REVIEW_SHAPE = indexStateShape('r');
+const NOTE_PRIVATE_SHAPE = noteStateShape('a');
+const NOTE_PUBLIC_SHAPE = noteStateShape('b');
 
 /**
  * Tag types deletable BY ID: the paired (open + close) mark families, which are
  * the ones PHP's id-targeted `get_mark_pattern` branches cover with a real UI
  * flow behind them (class.TR.php:52-89). Deliberately NOT the whole grammar —
- * a `markPatternById('note', …)` would strip a note's mark and orphan the note
+ * a `markShapeById('note', …)` would strip a note's mark and orphan the note
  * RECORD, and no client asks for that (WC-077).
  */
 export const ID_TARGETED_MARK_TYPES = ['index', 'reference'] as const;
@@ -38,76 +104,55 @@ export type IdTargetedMarkType = (typeof ID_TARGETED_MARK_TYPES)[number];
 export const TAG_ID_SHAPE = /^[0-9]{1,6}$/;
 
 /**
- * ONE tag's marks, open AND close, any state — the pattern PHP builds for
+ * ONE tag's marks, open AND close, any state — the family PHP builds for
  * `delete_tag_from_text` (get_mark_pattern($type, standalone, $id, false),
- * class.TR.php:53-54).
+ * class.TR.php:53-54): `\[\/{0,1}<type>-[a-z]-<id>(-[^-]{0,22}-data:.*?:data)?\]`.
  *
  * SECURITY: PHP interpolated `$id` into the regex source RAW. `tagId` here must
  * match the grammar's own numeric id shape and THROWS otherwise — one check
- * that is simultaneously the pattern-injection guard, the ReDoS guard, and the
- * grammar rule. Callers pass client input, so this must never be relaxed into
- * an escape-and-continue.
+ * that is simultaneously the injection guard and the grammar rule. Callers
+ * pass client input, so this must never be relaxed into an escape-and-continue.
  */
-export function markPatternById(type: IdTargetedMarkType, tagId: string): RegExp {
+export function markShapeById(type: IdTargetedMarkType, tagId: string): MarkShape {
 	if (!ID_TARGETED_MARK_TYPES.includes(type)) {
 		throw new DedaloError('request.invalid', {
-			message: `markPatternById: tag type '${type}' is not deletable by id`,
+			message: `markShapeById: tag type '${type}' is not deletable by id`,
 			publicMessage: `Only ${ID_TARGETED_MARK_TYPES.join('/')} marks can be deleted by id`,
 			coordinates: { tag_type: String(type) },
 		});
 	}
 	if (!TAG_ID_SHAPE.test(tagId)) {
 		throw new DedaloError('request.invalid', {
-			message: `markPatternById: tag_id '${tagId}' is not a valid tag id (1-6 digits)`,
+			message: `markShapeById: tag_id '${tagId}' is not a valid tag id (1-6 digits)`,
 			publicMessage: 'A tag id must be 1-6 digits',
 		});
 	}
-	return new RegExp(`\\[\\/{0,1}${type}-[a-z]-${tagId}(-[^-]{0,22}-data:.*?:data)?\\]`, 'g');
+	return markShape({ types: [type], slash: 'optional', id: tagId, tail: 'group' });
 }
 
-/** index by STATE, open or close (PHP get_mark_pattern('index', true, false, false, state)). */
-export function indexStatePattern(state: string): RegExp {
-	return new RegExp(
-		`\\[\\/{0,1}(index)-${state}-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\\]`,
-		'g',
-	);
-}
-
-/**
- * note of ANY state, WITH its data payload (PHP get_mark_pattern('note',
- * standalone=true) — the pattern get_annotations scans with).
- * Groups: 1 'note', 2 state, 3 id, 5 label (optional), 6 the JSON payload
- * (PHP's `$matches[7]`, whose delimiting outer paren is a group there).
- */
-export const NOTE_PATTERN = /\[(note)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\]/g;
-
-/** note by STATE (PHP get_mark_pattern('note', false, false, false, state)). */
-export function noteStatePattern(state: string): RegExp {
-	return new RegExp(`(\\[(note)-(${state})-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\\])`, 'g');
-}
-
-/** All standalone mark patterns deleteMarks strips before counting chars. */
-const DELETE_PATTERNS: RegExp[] = [
-	/\[TC_[0-9]{1,2}:[0-9]{1,2}:[0-9]{1,2}(\.[0-9]{1,3})?_TC\]/g,
-	/\[\/{0,1}(index)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\]/g,
-	/\[(svg)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\]/g,
-	/\[(draw)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\]/g,
-	/\[(geo)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\]/g,
-	/\[(page)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\]/g,
-	/\[(person)-([a-z])-([0-9]{0,6})-([^-]{0,22})-data:(.*?):data\]/g,
-	/\[(note)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\]/g,
-	/\[\/{0,1}(reference)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\]/g,
-	/\[(lang)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\]/g,
+/** Every mark family deleteMarks strips except the timecode, in PHP's order (class.TR.php). */
+const NON_TC_DELETE_SHAPES: readonly MarkShape[] = [
+	INDEX_SHAPE,
+	SVG_SHAPE,
+	DRAW_SHAPE,
+	GEO_SHAPE,
+	PAGE_SHAPE,
+	PERSON_SHAPE,
+	NOTE_SHAPE,
+	REFERENCE_SHAPE,
+	LANG_SHAPE,
 ];
 
 /**
- * PHP TR::deleteMarks (every family, its defaults): the text without its
- * Dédalo bracket marks — what a plain-text face of a transcript shows.
+ * PHP TR::deleteMarks (every family, its defaults; `keepTimecodes` = PHP
+ * deleteTC=false, the subtitles build): the text without its Dédalo bracket
+ * marks — what a plain-text face of a transcript shows. One pass per family,
+ * timecodes first, in PHP's order.
  */
-export function deleteMarks(text: string): string {
-	let clean = text;
-	for (const pattern of DELETE_PATTERNS) {
-		clean = clean.replace(pattern, '');
+export function deleteMarks(text: string, options: { keepTimecodes?: boolean } = {}): string {
+	let clean = options.keepTimecodes === true ? text : text.replace(TC_MARK, '');
+	for (const shape of NON_TC_DELETE_SHAPES) {
+		clean = stripMarks(clean, shape);
 	}
 	return clean;
 }
@@ -191,40 +236,33 @@ export function tagStatistics(rawText: string): TagStatistics {
 		previousSeconds = seconds;
 	}
 
-	// index tags. (!) PHP's standalone=false patterns are delimited by their
-	// OUTER PARENTHESES (PHP preg accepts () as delimiters), so PHP group 2 is
-	// the STATE LETTER and group 3 the numeric id — in these JS regexes (where
-	// the outer paren IS a group) that is match[3] and match[4] respectively.
-	const indexIn = matchAll(INDEX_IN_PATTERN, rawText);
-	const indexOut = matchAll(INDEX_OUT_PATTERN, rawText);
-	const inStates = indexIn.map((match) => match[3] ?? '');
-	const outStates = indexOut.map((match) => match[3] ?? '');
-	const inIds = indexIn.map((match) => match[4] ?? '');
-	const outIds = indexOut.map((match) => match[4] ?? '');
+	// index tags (PHP's group 2 = the STATE letter, group 3 = the numeric id).
+	const indexIn = scanMarks(rawText, INDEX_IN_SHAPE);
+	const indexOut = scanMarks(rawText, INDEX_OUT_SHAPE);
+	const inStates = indexIn.map((match) => match.state);
+	const outStates = indexOut.map((match) => match.state);
 
 	// "missing" pairs — PHP compares the STATE lists (its group [2]): an out
 	// whose state never opens, an in whose state never closes.
-	const missingIn = indexOut.filter((match) => !inStates.includes(match[3] ?? ''));
-	const missingOut = indexIn.filter((match) => !outStates.includes(match[3] ?? ''));
+	const missingIn = indexOut.filter((match) => !inStates.includes(match.state));
+	const missingOut = indexIn.filter((match) => !outStates.includes(match.state));
 
 	// distinct index ids across in+out (PHP $ckey=3 → the numeric id)
-	const distinctIds = new Set([...inIds, ...outIds]);
+	const distinctIds = new Set([...indexIn, ...indexOut].map((match) => match.id));
 	const totalIndex = distinctIds.size;
 
 	// deleted (blue) tags: state 'd', open or close, distinct by id
-	const deleted = new Set(matchAll(indexStatePattern('d'), rawText).map((match) => match[2] ?? ''));
+	const deleted = new Set(scanMarks(rawText, INDEX_DELETED_SHAPE).map((match) => match.id));
 	const totalMissingTags = missingIn.length + missingOut.length + deleted.size;
 
 	// to-review (red) tags: distinct by capture 1 (PHP quirk: group [1] is the
 	// literal 'index' for every match → at most ONE distinct entry)
-	const toReview = new Set(
-		matchAll(indexStatePattern('r'), rawText).map((match) => match[1] ?? ''),
-	);
+	const toReview = new Set(scanMarks(rawText, INDEX_TO_REVIEW_SHAPE).map((match) => match.type));
 	const totalToReviewTags = toReview.size;
 
 	// annotations
-	const totalPrivateNotes = matchAll(noteStatePattern('a'), rawText).length;
-	const totalPublicNotes = matchAll(noteStatePattern('b'), rawText).length;
+	const totalPrivateNotes = scanMarks(rawText, NOTE_PRIVATE_SHAPE).length;
+	const totalPublicNotes = scanMarks(rawText, NOTE_PUBLIC_SHAPE).length;
 
 	const chars = charsInfo(rawText);
 	const totalRealChars = [...rawText].length;

@@ -23,3 +23,15 @@
   `test/unit/text_area_media_src_split_origin.test.ts` (grid leg: split and same origin,
   tagged + untagged, no mark left); `test/unit/dos_bounds.test.ts` (1 MB adversarial source
   bounded; 300 rows on one text = one computation).
+
+## Addendum 2026-11-28 — RCD-02b: deleteMarks is linear; the cap stays
+
+The cap's stated reason above ("deleteMarks is quadratic on unterminated
+`-data:`") no longer holds: the grid's `deleteMarks` and the tagged
+`fragmentFromTag` composite run on the linear mark scanner
+(`src/core/resolve/tr_mark_scan.ts`). `LIST_SOURCE_CAP` is KEPT as defence in
+depth (the served preview's other passes, e.g. the HTML truncate).
+
+- **Shape:** UNCHANGED — fragment text, positions and tags byte-identical
+  (gate: `tr_mark_scan_native.test.ts` Part B, the retired composite regex as
+  the oracle). No wire change.

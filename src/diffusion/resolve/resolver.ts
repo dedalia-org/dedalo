@@ -80,6 +80,8 @@ import {
 	readComponentItems,
 	readStoredComponentItems,
 } from '../../core/resolve/component_data.ts';
+import { scanMarks } from '../../core/resolve/tr_mark_scan.ts';
+import { REFERENCE_SHAPE } from '../../core/resolve/tr_marks.ts';
 import {
 	findInverseReferenceLocators,
 	findInverseReferences,
@@ -1129,16 +1131,6 @@ export async function resolveComponentFnAtoms(
 	}
 }
 
-/**
- * v6/v5 REFERENCE TAG PATTERN — TR::get_mark_pattern('reference', true)
- * (v7_php_frozen shared/class.TR.php :61+). Matches the IN tag and the OUT tag
- * (`\/{0,1}`) alike, which is what makes the oracle's even/odd pairing work:
- * match 0 is an in-tag, match 1 its out-tag, and so on.
- * Groups: 1 mark · 2 state letter · 3 tag id · 5 label · 6 data.
- */
-const REFERENCE_TAG_PATTERN =
-	/\[\/{0,1}(reference)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\]/g;
-
 /** A stored tags_reference locator: the companion portal's saved rows. */
 interface ReferenceTagLocator {
 	tag_id?: unknown;
@@ -1198,10 +1190,13 @@ async function v5ReferencesHtmlAtoms(
 
 		let value = raw;
 		if (tagsReferenceTipo !== null) {
-			const matches = [...raw.matchAll(REFERENCE_TAG_PATTERN)];
+			// TR::get_mark_pattern('reference', true): the IN tag and the OUT tag
+			// (`\/{0,1}`) alike, which is what makes the oracle's even/odd pairing
+			// work — match 0 an in-tag, match 1 its out-tag (linear scan, RCD-02b).
+			const matches = scanMarks(raw, REFERENCE_SHAPE);
 			for (let index = 0; index < matches.length; index += 2) {
 				const inMatch = matches[index];
-				const tagId = inMatch?.[3];
+				const tagId = inMatch?.id;
 				if (inMatch === undefined || tagId === undefined) continue;
 				const locator = locators.find(
 					(candidate) =>
@@ -1225,13 +1220,13 @@ async function v5ReferencesHtmlAtoms(
 				}
 				const dataString = JSON.stringify(publishedLocator).replaceAll('"', "'");
 				value = value.replace(
-					inMatch[0],
+					inMatch.mark,
 					`[reference-n-${tagId}-reference ${tagId}-data:[${dataString}]:data]`,
 				);
 				const outMatch = matches[index + 1];
-				if (outMatch?.[0].startsWith('[/reference') === true) {
+				if (outMatch?.mark.startsWith('[/reference') === true) {
 					value = value.replace(
-						outMatch[0],
+						outMatch.mark,
 						`[/reference-n-${tagId}-reference ${tagId}-data:[${dataString}]:data]`,
 					);
 				}
