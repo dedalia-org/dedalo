@@ -641,6 +641,16 @@ const DOORS: readonly { name: string; run: () => Promise<unknown> }[] = [
 		run: async () => (await import('../helpers/authz_door_fixture.ts')).removeAuthzDoorFixture(),
 	},
 	{
+		name: 'installAuthzTreeDoorFixture',
+		run: async () =>
+			(await import('../helpers/authz_tree_door_fixture.ts')).installAuthzTreeDoorFixture(),
+	},
+	{
+		name: 'removeAuthzTreeDoorFixture',
+		run: async () =>
+			(await import('../helpers/authz_tree_door_fixture.ts')).removeAuthzTreeDoorFixture(),
+	},
+	{
 		name: 'createDoorRecord',
 		run: async () =>
 			(await import('../helpers/authz_door_fixture.ts')).createDoorRecord('test3', 944021),
