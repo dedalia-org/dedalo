@@ -35,6 +35,7 @@ import { privateDir, readEnv } from '../../config/env.ts';
 import { readString } from '../../config/readers.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { dropAuthMarker } from '../media/protection.ts';
+import { throttleSource } from './throttle_source.ts';
 
 /** Session cookie name — TS-native, distinct from any PHP cookie. */
 export const SESSION_COOKIE = 'dedalo_ts_session';
@@ -703,9 +704,14 @@ export function throttleIdentity(identity: string): string {
  * caller-written, so its LENGTH is the caller's too — up to Bun's ~16 KiB header
  * cap — and it lands in `login_attempts.attempt_key` + `idx_attempts_key` on
  * every denial: the same row+index amplification, on the other axis.
+ *
+ * The source is first CANONICALIZED (`throttleSource`): one bucket per IPv4 address
+ * (an IPv4-mapped `::ffff:a.b.c.d` included) and per IPv6 /64, whatever the
+ * spelling — so rotating the low bits of one end site's allocation cannot mint a
+ * fresh bucket per attempt (RC delta 2026-11-27, the engine twin of RCD-25).
  */
 export function buildThrottleKey(namespace: string, username: string, ip: string): string {
-	return `${namespace}|${throttleIdentity(username)}|${throttleIdentity(ip)}`;
+	return `${namespace}|${throttleIdentity(username)}|${throttleIdentity(throttleSource(ip))}`;
 }
 
 /**
@@ -729,9 +735,11 @@ export function buildAccountThrottleKey(namespace: string, username: string): st
  * count above the real proxy depth, a spoofed hop mints fresh buckets on all
  * three. What this bound guarantees is that rotating it stays cheap for the
  * ENGINE — a bounded key per attempt, self-pruned at the window + lockout.)
+ * Canonicalized like `buildThrottleKey`'s source: an IPv6 caller is bounded per
+ * /64, or this volume bound would be one rotated address away from nothing.
  */
 export function buildSourceThrottleKey(namespace: string, ip: string): string {
-	return `${namespace}|src|${throttleIdentity(ip)}`;
+	return `${namespace}|src|${throttleIdentity(throttleSource(ip))}`;
 }
 
 /**

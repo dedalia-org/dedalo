@@ -219,7 +219,14 @@ algorithm and no "try the old scheme" branch.
 ### Brute-force throttle (SEC-019)
 
 Failed attempts are rows in the sqlite `login_attempts` table, keyed by
-`buildThrottleKey('login', username, ip)` = `namespace|lower(username)|ip`.
+`buildThrottleKey('login', username, ip)` = `namespace|lower(username)|source`.
+The source is the client address in canonical form (`throttleSource`,
+`src/core/security/throttle_source.ts`): an IPv4 address as its dotted quad (an
+IPv4-mapped `::ffff:a.b.c.d` included), an IPv6 address as its /64 network
+(`v6:h:h:h:h::/64`), so rotating the low bits of one site's allocation cannot mint
+a fresh bucket per attempt; any other text verbatim. The account-global
+(`buildAccountThrottleKey`) and source-global (`buildSourceThrottleKey`, same
+canonical source) keys are the other two dimensions.
 Defaults (env-overridable via `../private/.env`): `LOGIN_MAX_ATTEMPTS` = 10,
 `LOGIN_ATTEMPT_WINDOW` = 900s, `LOGIN_LOCKOUT_SECONDS` = 900s. `isThrottled()`
 locks the key when the count over the sliding window is reached; a locked login
