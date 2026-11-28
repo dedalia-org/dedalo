@@ -88,7 +88,8 @@ function ask(noteId: number): Promise<number> {
 beforeAll(async () => {
 	await assertTestDatabase('tm_note_facts_cache_bound_native');
 	const resolved = await getMatrixTableFromTipo(TM_NOTES_SECTION_TIPO);
-	if (resolved === null) throw new Error('rsc832 has no matrix table in the suite db');
+	if (resolved === null)
+		throw new Error(`${TM_NOTES_SECTION_TIPO} has no matrix table in the suite db`);
 	table = resolved;
 	// Absent ids: minted (so the allocator has issued them) then deleted — never
 	// re-minted, so they name no record for the rest of the run.

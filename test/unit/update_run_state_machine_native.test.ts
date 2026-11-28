@@ -733,20 +733,20 @@ describe('post-verify', () => {
 			return tree;
 		};
 		const host = scratchRoot();
-		const homeDir = join(host, 'home/ded_zzrcd32');
+		const homeDir = join(host, 'home/ded_rcdi32');
 		const museumDir = join(host, 'srv/museum');
 		const defaultTree = treeAt(homeDir);
 		const customTree = treeAt(museumDir);
-		const loneTree = treeAt(join(host, 'home/ded_zzrcd32x'));
+		const loneTree = treeAt(join(host, 'home/ded_rcdi32x'));
 		const entry = (instance: string | null, installDir: string) =>
 			JSON.stringify({ ...(instance === null ? {} : { instance }), install_dir: installDir });
 		const files = new Map<string, string>([
 			// a legacy instance: an installer template on the host, no manifest named
 			[join(SYSTEMD_DIR, 'dedalo-ts@.service'), 'an earlier release render'],
-			[`${REGISTRY}/zzrcd32.json`, entry('zzrcd32', homeDir)],
+			[`${REGISTRY}/rcdi32.json`, entry('rcdi32', homeDir)],
 			// an entry without its `instance` field is named by its file
-			[`${REGISTRY}/zzr32b.json`, entry(null, `${museumDir}/`)],
-			[`${REGISTRY}/zzr32other.json`, entry('zzr32other', join(host, 'home/ded_zzr32other'))],
+			[`${REGISTRY}/rcdj32b.json`, entry(null, `${museumDir}/`)],
+			[`${REGISTRY}/rcdj32other.json`, entry('rcdj32other', join(host, 'home/ded_rcdj32other'))],
 			[`${REGISTRY}/broken.json`, '{ not json'],
 		]);
 		const readText = async (path: string) => files.get(path) ?? null;
@@ -760,19 +760,19 @@ describe('post-verify', () => {
 				instance: string | null;
 				refresh: string;
 			};
-		// the installer's default layout: the instance zzrcd32, NOT the folder ded_zzrcd32
-		// (RED before: --instance ded_zzrcd32 — the refresh refuses "no production install record")
+		// the installer's default layout: the instance rcdi32, NOT the folder ded_rcdi32
+		// (RED before: --instance ded_rcdi32 — the refresh refuses "no production install record")
 		const atHome = await legacyOf(defaultTree);
 		expect(atHome.kind).toBe('legacy');
-		expect(atHome.instance).toBe('zzrcd32');
+		expect(atHome.instance).toBe('rcdi32');
 		expect(atHome.refresh).toEndWith(
-			`${join(defaultTree, 'scripts/ops/host_units_refresh.ts')} --instance zzrcd32`,
+			`${join(defaultTree, 'scripts/ops/host_units_refresh.ts')} --instance rcdi32`,
 		);
 		expect(atHome.refresh).not.toContain('--instance ded_');
 		// a custom install folder (any name): the registry's map, trailing slash normalised
 		const atMuseum = await legacyOf(customTree);
-		expect(atMuseum.instance).toBe('zzr32b');
-		expect(atMuseum.refresh).toEndWith('--instance zzr32b');
+		expect(atMuseum.instance).toBe('rcdj32b');
+		expect(atMuseum.refresh).toEndWith('--instance rcdj32b');
 		// a tree the registry does not list: no name guessed — the operator's to give, and said
 		const lone = await legacyOf(loneTree);
 		expect(lone.instance).toBeNull();
@@ -790,10 +790,10 @@ describe('post-verify', () => {
 		expect(loneVerdict?.offer).toEndWith('--instance <i>');
 		expect(loneVerdict?.detail).toContain(REGISTRY);
 		expect(loneVerdict?.detail).toContain(dirname(loneTree));
-		expect((await detailOf(defaultTree))?.offer).toEndWith('--instance zzrcd32');
+		expect((await detailOf(defaultTree))?.offer).toEndWith('--instance rcdi32');
 		expect((await detailOf(defaultTree))?.detail).not.toContain('<i>');
 		// two entries claiming the same folder: ambiguous — never one of them picked
-		files.set(`${REGISTRY}/zzr32dup.json`, entry('zzr32dup', homeDir));
+		files.set(`${REGISTRY}/rcdj32dup.json`, entry('rcdj32dup', homeDir));
 		const ambiguous = await legacyOf(defaultTree);
 		expect(ambiguous.instance).toBeNull();
 		expect(ambiguous.refresh).toEndWith('--instance <i>');
@@ -803,22 +803,22 @@ describe('post-verify', () => {
 		const REGISTRY = '/var/lib/dedalo-install/instances';
 		const host = realpathSync(scratchRoot());
 		// the real folders (realHome = /var/home on Fedora Atomic, a data disk elsewhere)
-		const realInstall = join(host, 'var/home/ded_zzr32ln');
+		const realInstall = join(host, 'var/home/ded_rcdj32ln');
 		const tree = join(realInstall, 'dedalo');
 		cpSync(join(REPO_ROOT, 'deploy/systemd'), join(tree, 'deploy/systemd'), { recursive: true });
 		// /home -> var/home
 		symlinkSync(join(host, 'var/home'), join(host, 'home'));
-		const linkedInstall = join(host, 'home/ded_zzr32ln');
+		const linkedInstall = join(host, 'home/ded_rcdj32ln');
 		const files = new Map<string, string>([
 			[join(SYSTEMD_DIR, 'dedalo-ts@.service'), 'an earlier release render'],
 			[
-				`${REGISTRY}/zzr32ln.json`,
-				JSON.stringify({ instance: 'zzr32ln', install_dir: linkedInstall }),
+				`${REGISTRY}/rcdj32ln.json`,
+				JSON.stringify({ instance: 'rcdj32ln', install_dir: linkedInstall }),
 			],
 			// an entry whose folder is not on this disk: compared as written, never matched
 			[
-				`${REGISTRY}/zzr32gone.json`,
-				JSON.stringify({ instance: 'zzr32gone', install_dir: join(host, 'gone/x') }),
+				`${REGISTRY}/rcdj32gone.json`,
+				JSON.stringify({ instance: 'rcdj32gone', install_dir: join(host, 'gone/x') }),
 			],
 		]);
 		const readText = async (path: string) => files.get(path) ?? null;
@@ -836,21 +836,21 @@ describe('post-verify', () => {
 		// (RED before: lexical compare → instance null, --instance <i>)
 		const realSide = await stateOf(tree);
 		expect(realSide.kind).toBe('legacy');
-		expect(realSide.instance).toBe('zzr32ln');
-		expect(realSide.refresh).toEndWith('--instance zzr32ln');
+		expect(realSide.instance).toBe('rcdj32ln');
+		expect(realSide.refresh).toEndWith('--instance rcdj32ln');
 		// the reverse: the entry real, the tree reached through the link
 		files.set(
-			`${REGISTRY}/zzr32ln.json`,
-			JSON.stringify({ instance: 'zzr32ln', install_dir: realInstall }),
+			`${REGISTRY}/rcdj32ln.json`,
+			JSON.stringify({ instance: 'rcdj32ln', install_dir: realInstall }),
 		);
-		expect((await stateOf(join(linkedInstall, 'dedalo'))).instance).toBe('zzr32ln');
+		expect((await stateOf(join(linkedInstall, 'dedalo'))).instance).toBe('rcdj32ln');
 		// control: a symlink to ANOTHER folder is not the same folder
-		const otherInstall = join(host, 'var/home/ded_zzr32other');
+		const otherInstall = join(host, 'var/home/ded_rcdj32other');
 		mkdirSync(otherInstall, { recursive: true });
 		symlinkSync(otherInstall, join(host, 'other_link'));
 		files.set(
-			`${REGISTRY}/zzr32ln.json`,
-			JSON.stringify({ instance: 'zzr32ln', install_dir: join(host, 'other_link') }),
+			`${REGISTRY}/rcdj32ln.json`,
+			JSON.stringify({ instance: 'rcdj32ln', install_dir: join(host, 'other_link') }),
 		);
 		expect((await stateOf(tree)).instance).toBeNull();
 	});

@@ -192,6 +192,12 @@ export const ROW_CONTRACT: ReadonlyMap<string, RowContract> = new Map<string, Ro
 	],
 	[MEASURE_SELF_GATE, { rises: ['rows_inserted', 'rows_deleted'] }],
 	[
+		'test/unit/publication_api_v2_statement_timeout_native.test.ts',
+		{
+			none: 'RCD-26 (2026-11-28): the Publication API v2 pool runs SELECT SLEEP(n) and one bound SELECT through the suite server to prove the per-statement and request-deadline bounds kill the statement; no table is read or written',
+		},
+	],
+	[
 		'test/unit/diffusion_row_size_native.test.ts',
 		{
 			none: "Its live legs calibrate the plan compile's row-width rule against the server: CREATE TABLE at the 65535-byte boundary (one accepted, one refused 1118) and DROP of those scratch tables — DDL only, no row is written",

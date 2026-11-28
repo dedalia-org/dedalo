@@ -112,7 +112,7 @@ describe('RCD-39: tesseract --list-langs probe is single-flight + TTL-memoized',
 		const bin = countingTesseract('tess_copy', LIST);
 		const first = await installedTesseractModels(bin.path);
 		first.delete('spa');
-		first.add('zzz');
+		first.add('poison');
 		const second = await installedTesseractModels(bin.path);
 		expect([...second].sort()).toEqual(['eng', 'osd', 'spa']);
 		expect(bin.spawns()).toBe(1);

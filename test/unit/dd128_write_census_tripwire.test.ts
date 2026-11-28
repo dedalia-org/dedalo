@@ -278,6 +278,11 @@ const CENSUS: Record<string, CensusRow> = {
 		reason:
 			'record delete primitive; it carries its own non-positive-id refusal (both modes) and no component tipo.',
 	},
+	'src/core/section/record/delete_door.ts': {
+		verdict: 'engine',
+		reason:
+			'the ONE record-delete orchestration (RCD-05): registry cascade, children refusal, the delete primitives, Activity row, then the revocation seam (revokeDeletedAccountAccess) for every deleted record. Whole-record, no component tipo; every target was already authorized by the CALLER’s record door (dd_core_api delete, MCP dedalo_delete_record), which the census lists as delegates.',
+	},
 	'src/core/section/record/duplicate_record.ts': {
 		verdict: 'engine',
 		reason: 'record duplication primitive; whole-record, no component tipo.',

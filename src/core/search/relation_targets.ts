@@ -45,7 +45,7 @@
  *
  * BOUNDED BY ONE WHOLE-CENSUS DEADLINE: the census runs in one transaction; the
  * deadline is fixed once (RELATION_TARGETS_BUDGET_MS, never above the request
- * pool's own ceiling DB_STATEMENT_TIMEOUT_MS, whose default 0 is NO bound) and
+ * pool's own ceiling DB_STATEMENT_TIMEOUT_MS, default 60000; 0 is NO bound) and
  * before EACH statement `SET LOCAL statement_timeout` is set to the time LEFT —
  * so N statements can never sum past the budget; none left = the typed refusal
  * without sending the statement. The door answers while a person waits and the

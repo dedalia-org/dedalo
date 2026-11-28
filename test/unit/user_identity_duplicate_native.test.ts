@@ -18,7 +18,7 @@
  *     cannot use the name, the server names it.
  *
  * Situation: scratch dd128 records born through the engine on the marked suite
- * database, usernames `zzrcd19_*` (unique per run), swept after.
+ * database, usernames `rcdu19_*` (unique per run), swept after.
  */
 
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
@@ -117,7 +117,7 @@ async function readRow(id: number): Promise<{
 }
 
 function newUsername(tag: string): string {
-	const name = `zzrcd19_${tag}_${RUN}`;
+	const name = `rcdu19_${tag}_${RUN}`;
 	usernames.push(name);
 	return name;
 }

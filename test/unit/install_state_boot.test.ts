@@ -275,18 +275,18 @@ describe("the writable roots: a configured path outside the unit's roots refuses
  */
 describe('RCD-33: the writable-roots refusal names a remedy that fixes the cause', () => {
 	const REFRESH =
-		'sudo /opt/dedalo/bun/1.4.4/bun run /home/ded_zzrcd33/dedalo/scripts/ops/host_units_refresh.ts --instance zzrcd33';
+		'sudo /opt/dedalo/bun/1.4.4/bun run /home/ded_rcdi33/dedalo/scripts/ops/host_units_refresh.ts --instance rcdi33';
 	const PLANNED = {
-		MEDIA_PATH: '/srv/dedalo/zzrcd33/dedalo/media',
-		DEDALO_BACKUP_DIR: '/home/ded_zzrcd33/backups',
-		SERVER_UNIX_SOCKET: '/run/dedalo-zzrcd33/dedalo_ts.sock',
+		MEDIA_PATH: '/srv/dedalo/rcdi33/dedalo/media',
+		DEDALO_BACKUP_DIR: '/home/ded_rcdi33/backups',
+		SERVER_UNIX_SOCKET: '/run/dedalo-rcdi33/dedalo_ts.sock',
 	};
 	const manifestText = (over: Record<string, unknown> = {}) =>
 		JSON.stringify({
 			format: 1,
-			instance: 'zzrcd33',
+			instance: 'rcdi33',
 			stamp: 'abcdef0123456789',
-			read_write_paths: ['/home/ded_zzrcd33', '/srv/dedalo/zzrcd33', '/run/dedalo-zzrcd33', '/tmp'],
+			read_write_paths: ['/home/ded_rcdi33', '/srv/dedalo/rcdi33', '/run/dedalo-rcdi33', '/tmp'],
 			refresh: REFRESH,
 			planned: PLANNED,
 			...over,
@@ -303,12 +303,12 @@ describe('RCD-33: the writable-roots refusal names a remedy that fixes the cause
 		value,
 	});
 	const base: ConfiguredWritablePath[] = [
-		{ label: 'the private directory', path: '/home/ded_zzrcd33/private' },
+		{ label: 'the private directory', path: '/home/ded_rcdi33/private' },
 		{
 			label: 'SERVER_UNIX_SOCKET (its directory)',
-			path: '/run/dedalo-zzrcd33',
+			path: '/run/dedalo-rcdi33',
 			key: 'SERVER_UNIX_SOCKET',
-			value: '/run/dedalo-zzrcd33/dedalo_ts.sock',
+			value: '/run/dedalo-rcdi33/dedalo_ts.sock',
 		},
 	];
 
@@ -318,19 +318,19 @@ describe('RCD-33: the writable-roots refusal names a remedy that fixes the cause
 			media('/data/museum/dedalo/media'),
 		]) as string;
 		expect(refusal).toContain('MEDIA_PATH /data/museum/dedalo/media lies outside');
-		expect(refusal).toContain('MEDIA_PATH=/srv/dedalo/zzrcd33/dedalo/media in .env again');
-		expect(refusal).toContain('mount it at /srv/dedalo/zzrcd33/dedalo/media');
+		expect(refusal).toContain('MEDIA_PATH=/srv/dedalo/rcdi33/dedalo/media in .env again');
+		expect(refusal).toContain('mount it at /srv/dedalo/rcdi33/dedalo/media');
 		// the command that cannot fix it is NOT offered
 		expect(refusal).not.toContain('host_units_refresh.ts');
 	});
 
 	test('the planned key compares by resolved value (a trailing slash is the planned place, not a move)', () => {
-		expect(violationClass(media('/srv/dedalo/zzrcd33/dedalo/media'), PLANNED)).toBe('unrendered');
+		expect(violationClass(media('/srv/dedalo/rcdi33/dedalo/media'), PLANNED)).toBe('unrendered');
 		expect(
 			violationClass(
-				{ ...media('/srv/dedalo/zzrcd33/dedalo/media'), value: '/srv/dedalo/zzrcd33/dedalo/media' },
+				{ ...media('/srv/dedalo/rcdi33/dedalo/media'), value: '/srv/dedalo/rcdi33/dedalo/media' },
 				{
-					MEDIA_PATH: '/srv/dedalo/zzrcd33/dedalo/media/',
+					MEDIA_PATH: '/srv/dedalo/rcdi33/dedalo/media/',
 				},
 			),
 		).toBe('unrendered');
@@ -346,7 +346,7 @@ describe('RCD-33: the writable-roots refusal names a remedy that fixes the cause
 		const refusal = writableRootsRefusal(
 			file(
 				'stale.json',
-				manifestText({ read_write_paths: ['/home/ded_zzrcd33', '/run/dedalo-zzrcd33', '/tmp'] }),
+				manifestText({ read_write_paths: ['/home/ded_rcdi33', '/run/dedalo-rcdi33', '/tmp'] }),
 			),
 			[...base, media(PLANNED.MEDIA_PATH)],
 		) as string;
@@ -378,8 +378,8 @@ describe('RCD-33: the writable-roots refusal names a remedy that fixes the cause
 			{ label: 'DEDALO_GEOIP_DIR', path: '/data/geoip' },
 		]) as string;
 		expect(refusal).toContain('lie outside');
-		expect(refusal).toContain('MEDIA_PATH=/srv/dedalo/zzrcd33/dedalo/media in .env again');
-		expect(refusal).toContain('DEDALO_BACKUP_DIR=/home/ded_zzrcd33/backups in .env again');
+		expect(refusal).toContain('MEDIA_PATH=/srv/dedalo/rcdi33/dedalo/media in .env again');
+		expect(refusal).toContain('DEDALO_BACKUP_DIR=/home/ded_rcdi33/backups in .env again');
 		expect(refusal).toContain('Move DEDALO_GEOIP_DIR back under a listed root');
 		expect(refusal.indexOf('MEDIA_PATH=/srv')).toBeLessThan(
 			refusal.indexOf('Move DEDALO_GEOIP_DIR'),

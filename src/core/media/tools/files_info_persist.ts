@@ -154,9 +154,9 @@ export interface MediaItemsTransformResult {
  * How a transform's row-lock WAIT is bounded — declared by every caller:
  *  - `per-record`: a door that visits MANY records (tool_update_cache, the
  *    files_info sweep) bounds each wait itself, on whatever pool it runs — the
- *    request pool bounds no lock wait (DB_STATEMENT_TIMEOUT_MS defaults to 0 =
- *    wait forever; a configured ceiling cancels the wait as a statement timeout,
- *    which no per-record outcome classifies). `SET LOCAL lock_timeout` to the
+ *    request pool bounds no lock wait as a lock wait (DB_STATEMENT_TIMEOUT_MS,
+ *    default 60000, 0 = wait forever, cancels it as a STATEMENT timeout, which
+ *    no per-record outcome classifies). `SET LOCAL lock_timeout` to the
  *    maintenance bound (MAINTENANCE_LOCK_TIMEOUT) — or, under a request ceiling
  *    shorter than that, to half the ceiling, so the WAIT always ends first, as
  *    55P03 — makes one held row the `locked` outcome of that record alone.

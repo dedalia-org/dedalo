@@ -230,6 +230,7 @@ HERMETIC_TRIPWIRES=(
 	# --- static-scan tier, same change: DB-less and previously ungated ---
 	test/unit/config_census_tripwire.test.ts
 	test/unit/config_docs_tripwire.test.ts
+	test/unit/production_doc_defaults_tripwire.test.ts
 	test/unit/labels_tripwire.test.ts
 	test/unit/tool_header_contract_tripwire.test.ts
 	test/unit/tool_phone_tripwire.test.ts

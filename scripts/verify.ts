@@ -59,6 +59,7 @@ const TRIPWIRES = [
 	'test/unit/proxy_trust_tripwire.test.ts',
 	'test/unit/password_cost_tripwire.test.ts',
 	'test/unit/config_docs_tripwire.test.ts',
+	'test/unit/production_doc_defaults_tripwire.test.ts',
 	'test/unit/module_state_tripwire.test.ts',
 	'test/unit/diffusion_boundaries.test.ts',
 	'test/unit/diffusion_dispatch_gate.test.ts',
