@@ -139,8 +139,12 @@ steps 3–4 above — lives in `client/dedalo/core/component_security_access/`.
     Duplicating a Users record copies its profile, projects, active flag and the
     rest — but never the login name (`dd132`), the password (`dd133`) or the
     email (`dd134`): the new record cannot log in until you give it its own.
-    Each login name must belong to one account: a name that more than one
-    record holds is refused at login, and the server log names the records
+    Each login name must belong to one account. Saving a login name that
+    another Users record already holds is refused (*The username '…' is
+    already used by another account: choose another one*) — from the form,
+    an import, a tool or a Time Machine restore alike. A name that more than
+    one record already holds (an older installation, a direct SQL edit) is
+    refused at login, and the server log names the records
     (`auth: username '…' is held by more than one account (dd128/…, dd128/…)`).
     One exception: the root account's name. If another record is given root's
     login name, root still logs in (with root's password) and the other record

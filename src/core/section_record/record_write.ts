@@ -126,6 +126,15 @@
  *      atomic append and the portal unlink refuse it outright. The machinery's
  *      own doors (mirror, re-save, restore, removal law, birth) are unchanged.
  *      Gate: test/unit/covered_slot_write_refusal_native.test.ts.
+ *   3l. A USERNAME NAMES ONE ACCOUNT (RCD-19 sibling —
+ *      WC-2026-11-28-username-unique-on-save; username_rule.ts): a write onto a
+ *      users record (dd128) that ADDS a dd132 value another dd128 record holds is
+ *      refused (`resource.conflict`, 409, nothing written) by EVERY entry — the
+ *      key entries (own transaction: added targets, then the owner row, then the
+ *      value's claim lock), the atomic append, the whole-record write, the birth
+ *      and the INSERT doors' birth judge (assertBirthLocatorTargetsLive). Login
+ *      fails closed on a shared name, so a collision written was a lockout.
+ *      Gate: test/unit/username_unique_save_native.test.ts.
  *   4. THE COMPONENT_IMAGE SVG ENVELOPE — a `media`-column write persists any
  *      `svg_file_data` its items carry to the .svg overlay file BEFORE the row
  *      write (PHP component_image::save → create_svg_file, which likewise
@@ -184,6 +193,7 @@ import {
 } from './obligation_ledger.ts';
 import { projectOntologyRecordLifecycle } from './ontology_projection.ts';
 import { fireRagRecordEvent, fireSaveEvent } from './save_event.ts';
+import { assertUsernamesFree, isUsernameKey, usernameItemsOfColumns } from './username_rule.ts';
 
 /** The record a write targets. The table comes from the ontology (getMatrixTableFromTipo). */
 export interface RecordWriteTarget {
@@ -989,7 +999,32 @@ async function writeKeyEntry(
 		});
 		return;
 	}
-	await writeKeys(target, ruledPath, audit, derived, mode);
+	await writeUsernameRuledKeys(target, ruledPath, mode, () =>
+		writeKeys(target, ruledPath, audit, derived, mode),
+	);
+}
+
+/**
+ * §3l — a key write that names a users record's username (dd128 dd132) runs in
+ * ONE transaction with its verdict: the added targets locked first (§3h's one
+ * order), then the owner row (the stored names — what the write does not ADD),
+ * then the claim of every added name (username_rule.ts); a refusal rolls the
+ * write back. Every other write: `write` as is.
+ */
+async function writeUsernameRuledKeys(
+	target: RecordWriteTarget,
+	savePath: readonly SavePathItem[],
+	mode: KeyWriteMode,
+	write: () => Promise<void>,
+): Promise<void> {
+	const item = savePath.find((entry) => isUsernameKey(target.sectionTipo, entry.column, entry.key));
+	if (item === undefined) return write();
+	await withTransaction(async () => {
+		await lockAddedTargetsAhead(target, targetedItems(savePath, mode));
+		const stored = await lockedKeyImage(target, item, mode.door);
+		await assertUsernamesFree(target, item.value, stored, mode.door);
+		await write();
+	});
 }
 
 /** §3g scope: an ontology node record write the rules read, on an ontology that defines them. */
@@ -1087,13 +1122,17 @@ async function stemRuledPath(
  * (`relation.target_deleted` — the insert rolls back with the counter, as a
  * `tree.cycle` refusal does). MUST run inside the insert's transaction. The
  * chokepoint's own birth entry (persistRecordBirth — an undelete, history
- * verbatim) stays exempt as persistRestoredKeys is.
+ * verbatim) stays exempt as persistRestoredKeys is. The same birth judge
+ * carries §3l (a born users record's username is claimed — username_rule.ts),
+ * so the two INSERT doors have no second rule to remember.
  */
 export async function assertBirthLocatorTargetsLive(
 	target: RecordWriteTarget,
 	values: MatrixWriteValues,
 	door: string,
 ): Promise<void> {
+	// §3l — the born row's username (dd128 only), claimed under the insert's row lock.
+	await assertUsernamesFree(target, usernameItemsOfColumns(values), undefined, door);
 	const bag = relationBagOf(values);
 	if (bag === null) return;
 	for (const [key, value] of Object.entries(bag)) {
@@ -1246,6 +1285,10 @@ export async function persistAppendedKeyItems(
 			inserts,
 		);
 		assertRecordStillExists(appended, target, 'persistAppendedKeyItems');
+		// §3l — an appended username is an added one (the append's UPDATE holds the row).
+		if (isUsernameKey(target.sectionTipo, column, key)) {
+			await assertUsernamesFree(target, inserts, undefined, 'persistAppendedKeyItems');
+		}
 		const { changes, indexWrites } = await appendDerivations(
 			target,
 			column,
@@ -1979,6 +2022,13 @@ export async function persistRecordColumns(
 		//    The Time Machine's restore of root keeps the live one (S07-Q7) first.
 		const keptKeys = keepLiveRootPassword(target, values, liveColumns, derived);
 		await refuseRootPasswordColumns(target, values, liveColumns, 'persistRecordColumns');
+		// §3l — the names the image ADDS against the live row, under its lock.
+		await assertUsernamesFree(
+			target,
+			usernameItemsOfColumns(values),
+			usernameItemsOfColumns(liveColumns),
+			'persistRecordColumns',
+		);
 		await askChangedKeysDoor(door, target, audit, values, liveColumns);
 		mergeAuditStamps(values, target.sectionTipo, audit);
 		const changes = wholeRecordChanges(values, liveColumns, pinned);
@@ -2202,6 +2252,8 @@ async function writeBirth(
 		return null;
 	}
 	await assertRelationBagAcyclic(target, values.relation, 'birth');
+	// §3l — a born username (an undelete of a user) is claimed under the insert's row lock.
+	await assertUsernamesFree(target, usernameItemsOfColumns(values), undefined, door);
 	// THE ONTOLOGY NODE comes back with its record (ONT-3): an undelete of a
 	// `<tld>0` record re-projects `<tld><id>` (only into a projected tld, never
 	// into another tld's namespace), an override's undelete re-projects the node

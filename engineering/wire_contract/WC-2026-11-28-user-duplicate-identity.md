@@ -44,6 +44,8 @@
   account holding that name (audited in Time Machine, reversible by any user
   manager); root is exempt (above). Closing it is save-side dd132 uniqueness
   under a users-section lock (record chokepoint, not this entry's files).
+  **Addendum 2026-11-28:** CLOSED by WC-2026-11-28-username-unique-on-save —
+  the chokepoint refuses a write that adds a dd132 another record holds.
 - **Reason:** a username names ONE account; a lookup that takes "the first" of
   several lets a deactivated account be answered by another record.
 - **Gate reconciliation:** no parity gate covers a duplicated username (the
