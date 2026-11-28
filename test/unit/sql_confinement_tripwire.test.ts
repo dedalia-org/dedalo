@@ -706,6 +706,46 @@ describe('T2 — matrix DML confinement (one writer per table family)', () => {
 		expect(counts.size).toBeGreaterThanOrEqual(Object.keys(T2_DML_OUTSIDE_WRITER).length);
 	});
 
+	/**
+	 * RCD-24 (fifth review #2): a module that issues its OWN matrix DML over a set of
+	 * tables holds no table capability, so it may never walk MATRIX_TABLE_ALLOWLIST —
+	 * that list holds the capability-guarded tables (matrix_pending_task) a raw
+	 * rewrite would take out of their owner's reach. It walks
+	 * BULK_WRITABLE_MATRIX_TABLES (db/matrix.ts) instead.
+	 */
+	const namesFullAllowlist = (code: string): boolean =>
+		/(?<![\w$])MATRIX_TABLE_ALLOWLIST(?![\w$])/.test(stripComments(code));
+	test('no raw-DML module walks MATRIX_TABLE_ALLOWLIST (the guarded tables are not theirs to rewrite)', () => {
+		const rawWriters = [
+			...Object.keys(T2_DML_OUTSIDE_WRITER),
+			...Object.keys(T2_PSQL_WRITE_CHANNEL),
+			...Object.keys(T2_UNRESOLVED_OWNER_TARGETS),
+		];
+		const violations = rawWriters.filter(
+			(file) => existsSync(join(REPO_ROOT, file)) && namesFullAllowlist(read(file)),
+		);
+		expect(
+			violations,
+			`walk BULK_WRITABLE_MATRIX_TABLES, never MATRIX_TABLE_ALLOWLIST: ${violations.join(', ')}`,
+		).toEqual([]);
+		// FLOOR: the walks this rule exists for are enumerated raw writers that walk the bulk list
+		for (const file of [
+			'src/core/update/transform/lang.ts',
+			'src/core/update/transform/locators.ts',
+			'src/core/update/transform/tipos.ts',
+			'src/core/update/transform/tables.ts',
+			'scripts/migrate_section_id_locators.ts',
+		]) {
+			expect(rawWriters, `${file} left the raw-writer lists`).toContain(file);
+			expect(read(file), file).toContain('BULK_WRITABLE_MATRIX_TABLES');
+		}
+		// planted: an aliased import still spells it; a comment does not count
+		expect(
+			namesFullAllowlist("import { MATRIX_TABLE_ALLOWLIST as all } from '../../db/matrix.ts';"),
+		).toBe(true);
+		expect(namesFullAllowlist('// MATRIX_TABLE_ALLOWLIST is not ours\nconst x = 1;')).toBe(false);
+	});
+
 	test('the enumerated lists stay honest (staleness self-test: shrink-only, exact, owners are T4 owners)', () => {
 		const stale: string[] = [];
 		for (const file of Object.keys(T2_DML_OUTSIDE_WRITER)) {

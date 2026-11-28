@@ -18,7 +18,7 @@
  */
 
 import { encodeForJsonb } from '../../db/json_codec.ts';
-import { MATRIX_JSONB_COLUMNS, MATRIX_TABLE_ALLOWLIST } from '../../db/matrix.ts';
+import { BULK_WRITABLE_MATRIX_TABLES, MATRIX_JSONB_COLUMNS } from '../../db/matrix.ts';
 import { sql } from '../../db/postgres.ts';
 import { ensureRecordGenerationTable } from '../../db/record_generation.ts';
 import type { TipoMoveItem } from './definitions.ts';
@@ -195,7 +195,7 @@ export async function executeChangesInLocators(
 		const touched: string[] = [];
 
 		// 1. move the primary records: section_tipo→new, section_id += base.
-		for (const table of MATRIX_TABLE_ALLOWLIST) {
+		for (const table of BULK_WRITABLE_MATRIX_TABLES) {
 			if (table === 'matrix_counter' || table === 'matrix_counter_dd') continue;
 			if (recorder.dryRun) {
 				const count = await scalarCount(
@@ -236,7 +236,7 @@ export async function executeChangesInLocators(
 
 		// 2. rebase referencing locators in every jsonb column of every table
 		//    (app-layer walk — the id offset is per-reference).
-		for (const table of MATRIX_TABLE_ALLOWLIST) {
+		for (const table of BULK_WRITABLE_MATRIX_TABLES) {
 			if (table === 'matrix_counter' || table === 'matrix_counter_dd') continue;
 			await rebaseReferencingLocators(table, oldTipo, newTipo, base, recorder);
 		}

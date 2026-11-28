@@ -12,7 +12,7 @@
  */
 
 import { config } from '../../../config/config.ts';
-import { MATRIX_JSONB_COLUMNS, MATRIX_TABLE_ALLOWLIST } from '../../db/matrix.ts';
+import { BULK_WRITABLE_MATRIX_TABLES, MATRIX_JSONB_COLUMNS } from '../../db/matrix.ts';
 import { sql } from '../../db/postgres.ts';
 import type { LangMoveItem } from './definitions.ts';
 import type { TransformRecorder } from './report.ts';
@@ -46,7 +46,7 @@ export async function executeMoveLang(
 		// Component data lives in one of the typed columns keyed by tipo → lang.
 		// Re-key the lang property inside that per-tipo object across every
 		// matrix table that could carry it. jsonb path: <column> -> tipo -> lang.
-		for (const table of MATRIX_TABLE_ALLOWLIST) {
+		for (const table of BULK_WRITABLE_MATRIX_TABLES) {
 			if (table === 'matrix_counter' || table === 'matrix_counter_dd') continue;
 			for (const column of MATRIX_JSONB_COLUMNS) {
 				await rekeyLang(table, column, tipo, fromLang, toLang, recorder);

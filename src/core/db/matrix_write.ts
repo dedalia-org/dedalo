@@ -40,7 +40,12 @@ import {
 	pruneStepResult,
 } from './batched_prune.ts';
 import { asRawJsonText, encodeForJsonb, type RawJsonText } from './json_codec.ts';
-import { assertMatrixTable, MATRIX_JSONB_COLUMNS, type MatrixJsonbColumn } from './matrix.ts';
+import {
+	assertMatrixTable,
+	CAPABILITY_GUARDED_MATRIX_TABLES,
+	MATRIX_JSONB_COLUMNS,
+	type MatrixJsonbColumn,
+} from './matrix.ts';
 import { isInTransaction, sql } from './postgres.ts';
 import { ensureRecordGenerationTable } from './record_generation.ts';
 
@@ -113,10 +118,7 @@ function toBoundParameter(value: MatrixColumnWrite, treatStringsAsRaw: boolean):
  * loads, nothing is registered and every guarded call is refused (fail closed).
  * Raw DML on the table outside the writer homes stays sql_confinement T2's.
  */
-const CAPABILITY_GUARDED_TABLES: Readonly<Record<string, string>> = {
-	// dd1604 Pending tasks: one writer (the obligation store; the table's shape law).
-	matrix_pending_task: 'src/core/section_record/pending_task_store.ts',
-};
+const CAPABILITY_GUARDED_TABLES = CAPABILITY_GUARDED_MATRIX_TABLES;
 
 /** The registered capability of matrix_pending_task (the ONE guarded table today). */
 let pendingTaskWriteCapability: symbol | undefined;

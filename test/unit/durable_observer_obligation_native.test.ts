@@ -41,8 +41,10 @@ import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { chmodSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { parse } from '@babel/parser';
 import { config } from '../../src/config/config.ts';
 import { getCounters } from '../../src/core/api/counters.ts';
+import { BULK_WRITABLE_MATRIX_TABLES, MATRIX_TABLE_ALLOWLIST } from '../../src/core/db/matrix.ts';
 import {
 	absorbComponentItemIds,
 	allocateComponentItemId,
@@ -91,6 +93,9 @@ import {
 	pendingTaskHighWater,
 } from '../../src/core/section_record/pending_task_store.ts';
 import { currentPrincipal } from '../../src/core/security/request_context.ts';
+import { executeMoveLang } from '../../src/core/update/transform/lang.ts';
+import { TransformRecorder } from '../../src/core/update/transform/report.ts';
+import { executeMoveToTable } from '../../src/core/update/transform/tables.ts';
 import { childDriver, driverResult, repoModule } from '../helpers/child_driver.ts';
 import { holdRows, waitUntilBlockedBy } from '../helpers/lock_wait.ts';
 import { moduleRuntimeExports } from '../helpers/matrix_writer_closure.ts';
@@ -289,6 +294,50 @@ afterAll(async () => {
 	expect(await dropObserverTerm(), 'zzot residue after drop').toBe(0);
 	driver.dispose();
 }, 120_000);
+
+/**
+ * The exported FUNCTIONS of a module, read off its parsed source: is it a DOOR
+ * (ASYNC — a statement can only run awaited — with a parameter naming a table:
+ * `tableName`, or a `MatrixRowRef` row set), and does it declare the capability
+ * (`capability?: symbol`)? A synchronous helper taking a table name (a name
+ * derivation, an SQL-fragment builder, the registration) issues no statement.
+ */
+function exportedSignatures(
+	source: string,
+): Map<string, { takesTable: boolean; capable: boolean }> {
+	type Node = { type: string; [key: string]: unknown };
+	const program = (
+		parse(source, { sourceType: 'module', plugins: ['typescript'] }) as unknown as {
+			program: { body: Node[] };
+		}
+	).program;
+	const out = new Map<string, { takesTable: boolean; capable: boolean }>();
+	for (const statement of program.body) {
+		if (statement.type !== 'ExportNamedDeclaration') continue;
+		const fn = statement.declaration as Node | null;
+		if (fn?.type !== 'FunctionDeclaration') continue;
+		let takesTable = false;
+		let capable = false;
+		for (const raw of fn.params as Node[]) {
+			const param = (raw.type === 'AssignmentPattern' ? raw.left : raw) as Node;
+			const annotation = JSON.stringify(
+				(param.typeAnnotation as Node | undefined)?.typeAnnotation ?? null,
+			);
+			if (param.name === 'tableName' || annotation.includes('"MatrixRowRef"')) takesTable = true;
+			if (
+				param.name === 'capability' &&
+				param.optional === true &&
+				annotation.includes('TSSymbolKeyword')
+			)
+				capable = true;
+		}
+		out.set((fn.id as { name: string }).name, {
+			takesTable: takesTable && fn.async === true,
+			capable,
+		});
+	}
+	return out;
+}
 
 describe('A: a crash between COMMIT and drain is replayed by the next boot', () => {
 	test('the child dies after COMMIT, before the drain; the replay recomputes the mirror and deletes the row', async () => {
@@ -707,7 +756,7 @@ describe("K: ONE writer, at run time — every matrix_write door refuses matrix_
 	/** The doors whose signature carries a capability (the store's three). */
 	const CAPABLE = ['updateMatrixKeysData', 'insertMatrixRowSequenceId', 'deleteMatrixRecord'];
 
-	test('the door list is TOTAL: every runtime export of matrix_write that takes a table is called', () => {
+	test("the door list is TOTAL and DERIVED: the table-taking exports, the capable doors, the exemptions — all read off matrix_write's parsed source", () => {
 		const source = readFileSync(
 			join(import.meta.dir, '..', '..', 'src', 'core', 'db', 'matrix_write.ts'),
 			'utf8',
@@ -720,15 +769,182 @@ describe("K: ONE writer, at run time — every matrix_write door refuses matrix_
 			'counterFloorExpression', // pure SQL fragment
 			'appendMatrixUpdateRow', // fixed table matrix_updates, no table argument
 			'asRawJsonText', // json_codec marker
-			'registerTableWriteCapability', // judged below
+			'registerTableWriteCapability', // judged by its own legs
 		]);
-		const listed = new Set(doors(1).map(([name]) => name));
-		const missing = moduleRuntimeExports(source).filter(
-			(name) => !NOT_A_TABLE_DOOR.has(name) && !listed.has(name),
+		const signatures = exportedSignatures(source);
+		const exported = moduleRuntimeExports(source);
+		const listed = doors(1).map(([name]) => name);
+		// FLOOR the derivation itself: it sees every name this gate calls or exempts
+		for (const name of [...listed, ...NOT_A_TABLE_DOOR]) {
+			expect(exported, `the derived export list lost '${name}'`).toContain(name);
+		}
+		// every export is a called door or a reasoned exemption, never neither
+		expect(
+			exported.filter((name) => !NOT_A_TABLE_DOOR.has(name) && !listed.includes(name)),
+			'a matrix_write export this gate does not call',
+		).toEqual([]);
+		// the table-taking functions, read off their PARAMETERS, are exactly the called doors
+		const takesTable = [...signatures]
+			.filter(([, signature]) => signature.takesTable)
+			.map(([name]) => name);
+		expect(new Set(takesTable), 'table-taking exports ≠ the doors this gate calls').toEqual(
+			new Set(listed),
 		);
-		expect(missing, 'a matrix_write export this gate does not call').toEqual([]);
-		expect(listed.size).toBeGreaterThanOrEqual(16);
+		// an exemption is never a door (async + a table parameter): a stale one is red here
+		for (const name of NOT_A_TABLE_DOOR) {
+			expect(signatures.get(name)?.takesTable ?? false, `exempt '${name}' is a door`).toBe(false);
+		}
+		// the capable doors, read off `capability?: symbol`, are exactly the hand list
+		expect(
+			new Set([...signatures].filter(([, signature]) => signature.capable).map(([name]) => name)),
+			'the doors declaring a capability parameter ≠ CAPABLE',
+		).toEqual(new Set(CAPABLE));
+		expect(listed.length).toBeGreaterThanOrEqual(16);
+		// the reader is not blind: a synthetic table door and a capable door are seen
+		const synthetic = exportedSignatures(
+			'export async function zzDoor(tableName: string, id: number, capability?: symbol): Promise<void> {}\nexport function zzPure(tableName: string): string { return tableName; }\nexport async function zzRows(rows: readonly MatrixRowRef[]): Promise<void> {}',
+		);
+		expect(synthetic.get('zzDoor')).toEqual({ takesTable: true, capable: true });
+		expect(synthetic.get('zzPure')).toEqual({ takesTable: false, capable: false });
+		expect(synthetic.get('zzRows')).toEqual({ takesTable: true, capable: false });
 	});
+
+	test('BEFORE the store loads (a child that imports ONLY matrix_write): every capable door refuses — no token, explicit undefined — nothing registered, nothing written', async () => {
+		const id = await plantRecomputeTask(T58);
+		const before = await snapshot(id);
+		expect(before.row, 'FLOOR: the planted row').toBeDefined();
+		const child = await driver.run(
+			'pre_store_doors.ts',
+			`
+const mw = await import(${repoModule('src/core/db/matrix_write.ts')});
+const { withTransaction } = await import(${repoModule('src/core/db/postgres.ts')});
+const T = ${JSON.stringify(T)};
+const id = ${id};
+const calls = {
+	updateMatrixKeysData: (...extra) => mw.updateMatrixKeysData(T, 'dd1604', id, [{ column: 'string', key: 'dd1608', value: [{ value: 'failed' }] }], ...extra),
+	insertMatrixRowSequenceId: (...extra) => mw.insertMatrixRowSequenceId(T, 'dd1604', { string: { dd1608: [] } }, ...extra),
+	deleteMatrixRecord: (...extra) => mw.deleteMatrixRecord(T, 'dd1604', id, ...extra),
+};
+const refusals = [];
+for (const [door, run] of Object.entries(calls)) {
+	for (const [mode, extra] of [['omitted', []], ['explicit undefined', [undefined]]]) {
+		try {
+			await withTransaction(() => run(...extra));
+			refusals.push({ door, mode, landed: true });
+		} catch (error) {
+			refusals.push({ door, mode, code: error?.code, message: String(error?.message), coordinates: error?.coordinates });
+		}
+	}
+}
+// nothing was registered in this process: the store never loaded
+let registrable = false;
+try { mw.registerTableWriteCapability(T, Symbol('probe')); registrable = true; } catch {}
+console.log('RESULT ' + JSON.stringify({ refusals, registrable }));
+process.exit(0);
+`,
+			{},
+		);
+		const result = driverResult<{
+			refusals: {
+				door: string;
+				mode: string;
+				landed?: boolean;
+				code?: string;
+				message?: string;
+				coordinates?: Record<string, unknown>;
+			}[];
+			registrable: boolean;
+		}>(child.stdout, child.stderr);
+		expect(result.registrable, 'FLOOR: the child had no capability registered').toBe(true);
+		expect(result.refusals).toHaveLength(CAPABLE.length * 2);
+		for (const refusal of result.refusals) {
+			const label = `${refusal.door} (${refusal.mode})`;
+			expect(refusal.landed, `${label} landed before the store loaded`).toBeUndefined();
+			expect(refusal.code, label).toBe('internal.invariant');
+			expect(refusal.message, label).toContain(OWNER);
+			expect(refusal.coordinates, label).toMatchObject({
+				table: T,
+				door: refusal.door,
+				owner: OWNER,
+			});
+		}
+		expect(await snapshot(id), 'a pre-load door call wrote').toEqual(before);
+		await deletePendingTask(id);
+	}, 60_000);
+
+	test('an IMPOSTOR that registers first makes the store fail to load — loudly', async () => {
+		const child = await driver.run(
+			'impostor_first.ts',
+			`
+const mw = await import(${repoModule('src/core/db/matrix_write.ts')});
+mw.registerTableWriteCapability(${JSON.stringify(T)}, Symbol());
+let outcome;
+try {
+	await import(${repoModule('src/core/section_record/pending_task_store.ts')});
+	outcome = { loaded: true };
+} catch (error) {
+	outcome = { loaded: false, code: error?.code, message: String(error?.message) };
+}
+console.log('RESULT ' + JSON.stringify(outcome));
+process.exit(0);
+`,
+			{},
+		);
+		const outcome = driverResult<{ loaded: boolean; code?: string; message?: string }>(
+			child.stdout,
+			child.stderr,
+		);
+		expect(outcome.loaded, 'the store loaded under an impostor capability').toBe(false);
+		expect(outcome.code).toBe('internal.invariant');
+		expect(outcome.message).toContain('already has its capability');
+	}, 60_000);
+
+	test('the raw-SQL update transforms never rewrite the guarded table: move_lang leaves a pending row, move_to_table refuses it', async () => {
+		const id = await plantRecomputeTask(T58);
+		const r = await newRef();
+		const KEY = 'zzx9';
+		const plant = `UPDATE "%s" SET misc = COALESCE(misc, '{}'::jsonb) || jsonb_build_object('${KEY}', jsonb_build_object('lg-zzf', '"probe"'::jsonb)) WHERE section_tipo = $1 AND section_id = $2`;
+		await sql.unsafe(plant.replace('%s', T), ['dd1604', id]);
+		await sql.unsafe(plant.replace('%s', TABLE), [REF_SECTION, r]);
+		const before = await snapshot(id);
+		const keysOf = async (table: string, tipo: string, sectionId: number) =>
+			(
+				(await sql.unsafe(
+					`SELECT misc->'${KEY}' AS v FROM "${table}" WHERE section_tipo = $1 AND section_id = $2`,
+					[tipo, sectionId],
+				)) as { v: unknown }[]
+			)[0]?.v;
+		try {
+			const recorder = new TransformRecorder(false);
+			await executeMoveLang(
+				[{ component_tipo: KEY, from_lang: 'lg-zzf', to_lang: 'lg-zzt' }],
+				recorder,
+			);
+			// FLOOR: the transform ran — the ordinary record was re-keyed
+			expect(await keysOf(TABLE, REF_SECTION, r)).toEqual({ 'lg-zzt': 'probe' });
+			expect(await snapshot(id), 'move_lang rewrote a dd1604 row').toEqual(before);
+			const moves = new TransformRecorder(false);
+			for (const item of [
+				{ source_section: 'dd1604', source_table: T, target_table: TABLE },
+				{ source_section: REF_SECTION, source_table: TABLE, target_table: T },
+			]) {
+				await executeMoveToTable([item], moves);
+			}
+			expect(moves.errors, 'move_to_table took the guarded table').toHaveLength(2);
+			expect(await snapshot(id)).toEqual(before);
+		} finally {
+			await sql.unsafe(
+				`UPDATE "${TABLE}" SET misc = misc - '${KEY}' WHERE section_tipo = $1 AND section_id = $2`,
+				[REF_SECTION, r],
+			);
+			await deletePendingTask(id);
+		}
+		expect(BULK_WRITABLE_MATRIX_TABLES).not.toContain(T);
+		expect(
+			MATRIX_TABLE_ALLOWLIST,
+			'FLOOR: the table is still an addressable matrix table',
+		).toContain(T);
+	}, 60_000);
 
 	test('no token, or a FORGED Symbol of the same description: refused, typed, naming the store — nothing written', async () => {
 		const id = await plantRecomputeTask(T58);

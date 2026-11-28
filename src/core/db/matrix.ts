@@ -106,6 +106,34 @@ export function isMatrixTable(tableName: string): boolean {
 	return MATRIX_TABLE_ALLOWLIST.includes(tableName);
 }
 
+/**
+ * The CAPABILITY-GUARDED matrix tables (RCD-24): table → its ONE writer module.
+ * Every matrix_write.ts door refuses such a table unless the call carries the
+ * owner's capability Symbol (matrix_write.ts assertWritableTable). A raw-SQL walk
+ * over the record tables (the update transforms, the locator sweep script) holds
+ * no capability, so it walks {@link BULK_WRITABLE_MATRIX_TABLES} instead — a
+ * rewritten section_tipo would drop a dd1604 row out of its store's reach, and
+ * the obligation it records would never be replayed (gate: sql_confinement T2).
+ */
+export const CAPABILITY_GUARDED_MATRIX_TABLES: Readonly<Record<string, string>> = Object.freeze({
+	matrix_pending_task: 'src/core/section_record/pending_task_store.ts',
+});
+
+/** Is `tableName` one only its owner may write (see CAPABILITY_GUARDED_MATRIX_TABLES)? */
+export function isCapabilityGuardedTable(tableName: string): boolean {
+	return Object.hasOwn(CAPABILITY_GUARDED_MATRIX_TABLES, tableName);
+}
+
+/**
+ * The record tables a bulk RAW-SQL walk may rewrite: the allowlist minus the
+ * capability-guarded tables. Every module that issues its own matrix DML over a
+ * set of tables (sql_confinement T2_DML_OUTSIDE_WRITER / the psql channel) walks
+ * THIS list, never MATRIX_TABLE_ALLOWLIST (gate: sql_confinement T2).
+ */
+export const BULK_WRITABLE_MATRIX_TABLES: readonly string[] = Object.freeze(
+	MATRIX_TABLE_ALLOWLIST.filter((table) => !isCapabilityGuardedTable(table)),
+);
+
 /** Throws unless tableName is a known matrix table (identifier gate). */
 export function assertMatrixTable(tableName: string): void {
 	if (!MATRIX_TABLE_ALLOWLIST.includes(tableName)) {

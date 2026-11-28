@@ -12,7 +12,7 @@
  * generalized across the jsonb columns — schema-agnostic and faithful.
  */
 
-import { MATRIX_JSONB_COLUMNS, MATRIX_TABLE_ALLOWLIST } from '../../db/matrix.ts';
+import { BULK_WRITABLE_MATRIX_TABLES, MATRIX_JSONB_COLUMNS } from '../../db/matrix.ts';
 import { sql } from '../../db/postgres.ts';
 import { ensureRecordGenerationTable } from '../../db/record_generation.ts';
 import { requiredOntologyTld } from '../../ontology/tld.ts';
@@ -24,7 +24,7 @@ const TIPO_RE = /^[a-z]+[0-9]+$/;
 
 /** Tables that carry section_tipo + jsonb columns to rewrite (counter/TM handled apart). */
 function rewritableTables(): string[] {
-	return MATRIX_TABLE_ALLOWLIST.filter(
+	return BULK_WRITABLE_MATRIX_TABLES.filter(
 		(table) => table !== 'matrix_counter' && table !== 'matrix_counter_dd',
 	);
 }

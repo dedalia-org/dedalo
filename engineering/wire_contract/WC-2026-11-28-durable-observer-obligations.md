@@ -84,6 +84,16 @@
     identity: a forged one of the same description is refused. Before the store loads nothing is
     registered and every call is refused. Raw SQL on the table outside the writer homes stays
     `sql_confinement_tripwire` T2's.
+  - Addendum 2026-11-28 (fifth review): the raw-SQL bulk walks hold no capability, so they
+    no longer see the table — the update transforms (`update/transform/{lang,locators,tipos,
+    tables}.ts`, move_to_table refuses it as source and target) and
+    `scripts/migrate_section_id_locators.ts` walk `BULK_WRITABLE_MATRIX_TABLES`
+    (`db/matrix.ts`: `MATRIX_TABLE_ALLOWLIST` minus `CAPABILITY_GUARDED_MATRIX_TABLES`, the
+    owner map `matrix_write.ts` reads). Before: a v6→v7 / ontology `move_tld` or a `move_lang`
+    rewrote dd1604 rows raw, and a rewritten `section_tipo` left the obligation outside its
+    store's `section_tipo = 'dd1604'` reach — never replayed, unreported. A dd1604 row carries
+    only engine-owned dd16xx keys a definition file has no reason to move; nothing is lost. The
+    pre-load refusal and the impostor-first load failure are gated in a child process (K).
   - `dd1604` is consultation-only (every user door refuses it); the counter-lane insert doors
     (`insertMatrixRecordWithCounter`, `insertMatrixRecordWithExplicitId`,
     `insertMatrixRecordIfAbsent`) refuse `matrix_pending_task` — no dd1604 id is ever
@@ -123,7 +133,9 @@
   logged mark equals the pre-listen high water, an orphan replayed after listen, a later row
   untouched, SIGTERM waits; I: a group of 201 rows marked whole before page 1 drains; K: every
   table-taking matrix_write door refuses the table without the capability or with a forged one,
-  nothing written, the store's writes land);
+  nothing written, the store's writes land; the same refusal in a child before the store loads;
+  an impostor-first registration fails the store's load; the door census derived from the parsed
+  source; move_lang / move_to_table leave the table alone);
   `test/unit/observer_refresh_data_native.test.ts` (the replayed clear: TM-superseded kept, an
   UNCHANGED stored verdict never clears, the changed twin clears);
   `test/unit/migration_shared_row_tripwire.test.ts` (the new-table exception: every statement

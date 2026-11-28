@@ -6,7 +6,7 @@
  * PHP legacy `datos` (WC-025 functional port).
  */
 
-import { MATRIX_TABLE_ALLOWLIST } from '../../db/matrix.ts';
+import { BULK_WRITABLE_MATRIX_TABLES } from '../../db/matrix.ts';
 import { MATRIX_COPY_COLUMNS } from '../../db/matrix_write.ts';
 import { sql, withTransaction } from '../../db/postgres.ts';
 import type { TableMoveItem } from './definitions.ts';
@@ -36,8 +36,8 @@ function validateTableMoveItem(item: TableMoveItem): string | null {
 	const target = item.target_table;
 	if (
 		!TIPO_RE.test(sectionTipo ?? '') ||
-		!MATRIX_TABLE_ALLOWLIST.includes(source) ||
-		!MATRIX_TABLE_ALLOWLIST.includes(target)
+		!BULK_WRITABLE_MATRIX_TABLES.includes(source) ||
+		!BULK_WRITABLE_MATRIX_TABLES.includes(target)
 	) {
 		return `move_to_table: invalid item ${sectionTipo} ${source}→${target}`;
 	}

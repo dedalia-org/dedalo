@@ -55,7 +55,7 @@
 import '../src/core/components/registry.ts';
 import { backfillSearchStores } from '../src/core/db/db_assets.ts';
 import { encodeForJsonb } from '../src/core/db/json_codec.ts';
-import { MATRIX_JSONB_COLUMNS, MATRIX_TABLE_ALLOWLIST } from '../src/core/db/matrix.ts';
+import { BULK_WRITABLE_MATRIX_TABLES, MATRIX_JSONB_COLUMNS } from '../src/core/db/matrix.ts';
 import { appendMatrixUpdateRow } from '../src/core/db/matrix_write.ts';
 import { sql, withTransaction, withUnboundedStatements } from '../src/core/db/postgres.ts';
 import {
@@ -121,7 +121,7 @@ export function parseArgs(argv: string[]): Args {
 		} else if (arg === '--table') {
 			const value = argv[++index] ?? usage('--table needs a table name');
 			const known =
-				MATRIX_TABLE_ALLOWLIST.includes(value) ||
+				BULK_WRITABLE_MATRIX_TABLES.includes(value) ||
 				EXTRA_SURFACES.some((surface) => surface.table === value);
 			if (!known) usage(`table '${value}' is not in the sweep set`);
 			tables.push(value);
@@ -357,7 +357,7 @@ async function run(args: Args): Promise<number> {
 	const surfaces: { table: string; column: string; pk: string }[] = [];
 	const wantTable = (table: string): boolean =>
 		args.tables === 'all' || args.tables.includes(table);
-	for (const table of MATRIX_TABLE_ALLOWLIST) {
+	for (const table of BULK_WRITABLE_MATRIX_TABLES) {
 		if (!wantTable(table)) continue;
 		for (const column of MATRIX_JSONB_COLUMNS) surfaces.push({ table, column, pk: 'id' });
 	}
