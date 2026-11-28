@@ -5,7 +5,8 @@
 - Code: `src/core/api/handlers/activity_log.ts` (`UNKNOWN_ACTIVITY_HOST`, `hostFromClientIp`,
   `logActivity`).
 - **Shape before (TS):** the self-opened request scopes (reconcile scheduler, RAG image/embed
-  source, read_floor, media jobs, export grid, stdio MCP) carry `clientIp: ''`;
+  source, read_floor, media jobs, export grid) carry `clientIp: ''` (stdio MCP already carried
+  `'unknown'` since WC-2026-11-28-mcp-stdio-request-context — not changed here);
   `hostFromClientIp` mapped only `null`/`undefined` to `'unknown'`, so their dd542 rows stored
   `string.dd544 = [{lang:'lg-nolan', value:''}]`. An emitter passing `host` literally was stored
   verbatim, blank included.

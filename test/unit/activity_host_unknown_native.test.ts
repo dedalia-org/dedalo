@@ -2,8 +2,8 @@
  * RCD-09 residual — an Activity row (dd542) NEVER stores an empty dd544 host.
  *
  * The scopes that open their own request context (reconcile scheduler, RAG
- * image/embed source, read_floor, media jobs, export grid, stdio MCP) carry
- * `clientIp: ''` — "no client". Before this gate the empty string passed
+ * image/embed source, read_floor, media jobs, export grid) carry
+ * `clientIp: ''` (stdio MCP already sets 'unknown' itself) — "no client". Before this gate the empty string passed
  * through hostFromClientIp (`?? 'unknown'` catches only null/undefined) and the
  * row stored dd544 = '' — an IP column that says nothing, spelled differently
  * from the CLI/script rows ('unknown', delete_door / create_record docs).

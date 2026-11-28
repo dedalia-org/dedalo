@@ -102,7 +102,8 @@ export const ANONYMOUS_USER_ID = -666;
 /**
  * The dd544 value of a row with no client: CLI/scripts/provisioning, and every
  * self-opened scope (reconcile scheduler, RAG sources, read_floor, media jobs,
- * export grid, stdio MCP) whose context carries `clientIp: ''` (RCD-09).
+ * export grid) whose context carries `clientIp: ''` (RCD-09). stdio MCP sets it
+ * explicitly (`STDIO_CLIENT_HOST`).
  */
 export const UNKNOWN_ACTIVITY_HOST = 'unknown';
 
