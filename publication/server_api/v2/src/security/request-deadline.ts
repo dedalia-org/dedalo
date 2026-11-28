@@ -29,8 +29,8 @@ const deadlineStore = new AsyncLocalStorage<number>();
 
 /** Run `fn` with its database work bounded by `deadline` (epoch ms). An open scope is kept. */
 export function withRequestDeadline<T>(deadline: number, fn: () => T): T {
-  if (deadlineStore.getStore() !== undefined) return fn();
-  return deadlineStore.run(deadline, fn);
+	if (deadlineStore.getStore() !== undefined) return fn();
+	return deadlineStore.run(deadline, fn);
 }
 
 /**
@@ -38,6 +38,6 @@ export function withRequestDeadline<T>(deadline: number, fn: () => T): T {
  * null when no request deadline is in force.
  */
 export function remainingRequestMs(now: number = Date.now()): number | null {
-  const deadline = deadlineStore.getStore();
-  return deadline === undefined ? null : deadline - now;
+	const deadline = deadlineStore.getStore();
+	return deadline === undefined ? null : deadline - now;
 }

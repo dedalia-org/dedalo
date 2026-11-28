@@ -5,7 +5,10 @@
  * Comparison is case-insensitive, as RFC 9110 defines field names.
  */
 export function appendVary(headers: Headers, token: string): void {
-  const current = (headers.get('Vary') || '').split(',').map(t => t.trim()).filter(Boolean);
-  if (current.some(t => t === '*' || t.toLowerCase() === token.toLowerCase())) return;
-  headers.set('Vary', [...current, token].join(', '));
+	const current = (headers.get('Vary') || '')
+		.split(',')
+		.map((t) => t.trim())
+		.filter(Boolean);
+	if (current.some((t) => t === '*' || t.toLowerCase() === token.toLowerCase())) return;
+	headers.set('Vary', [...current, token].join(', '));
 }

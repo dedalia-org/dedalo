@@ -17,10 +17,10 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { dbNames } from '../src/config';
 import { __setTestDbExecute, mapStatementError } from '../src/db/pool';
-import { BudgetExceededError, TimeoutError, isRequestStop } from '../src/errors';
+import { BudgetExceededError, isRequestStop, TimeoutError } from '../src/errors';
 import { handleToolCall } from '../src/mcp/tools';
-import { resolveInverseRelations, resolveRelations } from '../src/services/resolve.service';
 import { getAvIndexationFragment } from '../src/services/av-indexation.service';
+import { resolveInverseRelations, resolveRelations } from '../src/services/resolve.service';
 
 const DB = dbNames[0];
 
@@ -31,148 +31,166 @@ const TARGET = 'zz_stop_target';
 const NESTED = 'zz_stop_nested';
 
 /** What the real driver path throws for a statement MariaDB killed at its time limit. */
-const killed = () => mapStatementError(Object.assign(new Error('Query execution was interrupted'), { errno: 1969 }));
+const killed = () =>
+	mapStatementError(Object.assign(new Error('Query execution was interrupted'), { errno: 1969 }));
 
 afterEach(() => {
-  __setTestDbExecute(null);
+	__setTestDbExecute(null);
 });
 
 /** Seam: statements naming `victim` fail with `failure()`; everything else answers `rows(sql)`. */
-function killStatementsOn(victim: string, failure: () => unknown, rows: (sql: string) => Record<string, unknown>[] = () => []) {
-  const sent: string[] = [];
-  __setTestDbExecute(async (_db, sql) => {
-    sent.push(sql);
-    if (sql.includes(`\`${victim}\``)) throw failure();
-    return rows(sql);
-  });
-  return sent;
+function killStatementsOn(
+	victim: string,
+	failure: () => unknown,
+	rows: (sql: string) => Record<string, unknown>[] = () => [],
+) {
+	const sent: string[] = [];
+	__setTestDbExecute(async (_db, sql) => {
+		sent.push(sql);
+		if (sql.includes(`\`${victim}\``)) throw failure();
+		return rows(sql);
+	});
+	return sent;
 }
 
 async function rejection(run: () => Promise<unknown>): Promise<unknown> {
-  try {
-    await run();
-    return null;
-  } catch (error) {
-    return error;
-  }
+	try {
+		await run();
+		return null;
+	} catch (error) {
+		return error;
+	}
 }
 
 describe('isRequestStop — the errors no best-effort catch may skip', () => {
-  test('budget 429 and timeout 504 stop the request; anything else does not', () => {
-    expect(isRequestStop(new BudgetExceededError('x'))).toBe(true);
-    expect(isRequestStop(new TimeoutError())).toBe(true);
-    expect(isRequestStop(killed())).toBe(true);
-    expect(isRequestStop(new Error('no such table'))).toBe(false);
-  });
+	test('budget 429 and timeout 504 stop the request; anything else does not', () => {
+		expect(isRequestStop(new BudgetExceededError('x'))).toBe(true);
+		expect(isRequestStop(new TimeoutError())).toBe(true);
+		expect(isRequestStop(killed())).toBe(true);
+		expect(isRequestStop(new Error('no such table'))).toBe(false);
+	});
 });
 
 describe('a killed resolution statement surfaces as 504, never as an unresolved 200', () => {
-  test('forward resolution (resolve_relations)', async () => {
-    const sent = killStatementsOn(TARGET, killed);
-    const thrown = await rejection(() =>
-      resolveRelations(DB, [{ section_id: 1, image: '[7]' }], JSON.stringify({ image: TARGET })),
-    );
-    expect(sent.some(sql => sql.includes(`\`${TARGET}\``))).toBe(true);
-    expect(thrown).toBeInstanceOf(TimeoutError);
-    expect((thrown as TimeoutError).status).toBe(504);
-  });
+	test('forward resolution (resolve_relations)', async () => {
+		const sent = killStatementsOn(TARGET, killed);
+		const thrown = await rejection(() =>
+			resolveRelations(DB, [{ section_id: 1, image: '[7]' }], JSON.stringify({ image: TARGET })),
+		);
+		expect(sent.some((sql) => sql.includes(`\`${TARGET}\``))).toBe(true);
+		expect(thrown).toBeInstanceOf(TimeoutError);
+		expect((thrown as TimeoutError).status).toBe(504);
+	});
 
-  test('nested resolution (dot notation, one level down)', async () => {
-    killStatementsOn(NESTED, killed, sql =>
-      sql.includes(`\`${TARGET}\``) ? [{ section_id: 7, docs: '[9]' }] : [],
-    );
-    const thrown = await rejection(() =>
-      resolveRelations(
-        DB,
-        [{ section_id: 1, image: '[7]' }],
-        JSON.stringify({ image: TARGET, 'image.docs': NESTED }),
-      ),
-    );
-    expect(thrown).toBeInstanceOf(TimeoutError);
-  });
+	test('nested resolution (dot notation, one level down)', async () => {
+		killStatementsOn(NESTED, killed, (sql) =>
+			sql.includes(`\`${TARGET}\``) ? [{ section_id: 7, docs: '[9]' }] : [],
+		);
+		const thrown = await rejection(() =>
+			resolveRelations(
+				DB,
+				[{ section_id: 1, image: '[7]' }],
+				JSON.stringify({ image: TARGET, 'image.docs': NESTED }),
+			),
+		);
+		expect(thrown).toBeInstanceOf(TimeoutError);
+	});
 
-  test('inverse resolution (resolve_inverse_relations)', async () => {
-    killStatementsOn(TARGET, killed);
-    const thrown = await rejection(() =>
-      resolveInverseRelations(
-        DB,
-        [{ section_id: 1, dd_relations: JSON.stringify([{ section_tipo: 'test3', section_id: 5 }]) }],
-        JSON.stringify({ test3: TARGET }),
-      ),
-    );
-    expect(thrown).toBeInstanceOf(TimeoutError);
-  });
+	test('inverse resolution (resolve_inverse_relations)', async () => {
+		killStatementsOn(TARGET, killed);
+		const thrown = await rejection(() =>
+			resolveInverseRelations(
+				DB,
+				[
+					{
+						section_id: 1,
+						dd_relations: JSON.stringify([{ section_tipo: 'test3', section_id: 5 }]),
+					},
+				],
+				JSON.stringify({ test3: TARGET }),
+			),
+		);
+		expect(thrown).toBeInstanceOf(TimeoutError);
+	});
 
-  test('a past-deadline refusal (TimeoutError before the statement) is a stop too', async () => {
-    killStatementsOn(TARGET, () => new TimeoutError());
-    const thrown = await rejection(() =>
-      resolveRelations(DB, [{ section_id: 1, image: '[7]' }], JSON.stringify({ image: TARGET })),
-    );
-    expect(thrown).toBeInstanceOf(TimeoutError);
-  });
+	test('a past-deadline refusal (TimeoutError before the statement) is a stop too', async () => {
+		killStatementsOn(TARGET, () => new TimeoutError());
+		const thrown = await rejection(() =>
+			resolveRelations(DB, [{ section_id: 1, image: '[7]' }], JSON.stringify({ image: TARGET })),
+		);
+		expect(thrown).toBeInstanceOf(TimeoutError);
+	});
 
-  test('AV indexation: a killed terms lookup is not "no thesaurus tables"', async () => {
-    // The fragment row itself loads; only the terms statement (the UNION over the thesaurus
-    // tables, the one with the LIKE pattern) is killed.
-    __setTestDbExecute(async (_db, sql) => {
-      if (sql.includes('indexation LIKE')) throw killed();
-      return [{ section_id: 3, transcription: '', video: null, image: null, name: null, surname: null }];
-    });
-    const thrown = await rejection(() =>
-      getAvIndexationFragment(DB, {
-        section_id: 3,
-        section_tipo: 'test3',
-        component_tipo: 'test17',
-        tag_id: 1,
-      } as Parameters<typeof getAvIndexationFragment>[1]),
-    );
-    expect(thrown).toBeInstanceOf(TimeoutError);
-  });
+	test('AV indexation: a killed terms lookup is not "no thesaurus tables"', async () => {
+		// The fragment row itself loads; only the terms statement (the UNION over the thesaurus
+		// tables, the one with the LIKE pattern) is killed.
+		__setTestDbExecute(async (_db, sql) => {
+			if (sql.includes('indexation LIKE')) throw killed();
+			return [
+				{ section_id: 3, transcription: '', video: null, image: null, name: null, surname: null },
+			];
+		});
+		const thrown = await rejection(() =>
+			getAvIndexationFragment(DB, {
+				section_id: 3,
+				section_tipo: 'test3',
+				component_tipo: 'test17',
+				tag_id: 1,
+			} as Parameters<typeof getAvIndexationFragment>[1]),
+		);
+		expect(thrown).toBeInstanceOf(TimeoutError);
+	});
 });
 
 describe('MCP — the path with no request race: a killed statement fails the tool call', () => {
-  test('get_record with resolve_relations answers an error result, not the raw ids', async () => {
-    killStatementsOn(TARGET, killed, sql => {
-      if (sql.includes('INFORMATION_SCHEMA.COLUMNS')) {
-        return [
-          { TABLE_NAME: SOURCE, COLUMN_NAME: 'section_id', DATA_TYPE: 'int' },
-          { TABLE_NAME: SOURCE, COLUMN_NAME: 'image', DATA_TYPE: 'text' },
-        ];
-      }
-      if (sql.includes('INFORMATION_SCHEMA.TABLES')) return [{ TABLE_NAME: SOURCE, TABLE_ROWS: 1 }];
-      if (sql.includes(`\`${SOURCE}\``)) return [{ section_id: 1, image: '[7]' }];
-      return [];
-    });
-    const result = await handleToolCall('get_record', {
-      db: DB,
-      table: SOURCE,
-      section_id: 1,
-      resolve_relations: JSON.stringify({ image: TARGET }),
-    });
-    const text = result.content[0]?.text ?? '';
-    expect(text.startsWith('Error:')).toBe(true);
-    expect(text).toContain('time limit');
-  });
+	test('get_record with resolve_relations answers an error result, not the raw ids', async () => {
+		killStatementsOn(TARGET, killed, (sql) => {
+			if (sql.includes('INFORMATION_SCHEMA.COLUMNS')) {
+				return [
+					{ TABLE_NAME: SOURCE, COLUMN_NAME: 'section_id', DATA_TYPE: 'int' },
+					{ TABLE_NAME: SOURCE, COLUMN_NAME: 'image', DATA_TYPE: 'text' },
+				];
+			}
+			if (sql.includes('INFORMATION_SCHEMA.TABLES')) return [{ TABLE_NAME: SOURCE, TABLE_ROWS: 1 }];
+			if (sql.includes(`\`${SOURCE}\``)) return [{ section_id: 1, image: '[7]' }];
+			return [];
+		});
+		const result = await handleToolCall('get_record', {
+			db: DB,
+			table: SOURCE,
+			section_id: 1,
+			resolve_relations: JSON.stringify({ image: TARGET }),
+		});
+		const text = result.content[0]?.text ?? '';
+		expect(text.startsWith('Error:')).toBe(true);
+		expect(text).toContain('time limit');
+	});
 });
 
 describe('control — the decoration contract still holds for an ordinary failure', () => {
-  test('a non-stop error on the same statement is skipped; the cell keeps its raw ids', async () => {
-    killStatementsOn(TARGET, () => new Error('Table does not exist'));
-    const rows = await resolveRelations(DB, [{ section_id: 1, image: '[7]' }], JSON.stringify({ image: TARGET }));
-    expect(rows[0].image).toBe('[7]');
-  });
+	test('a non-stop error on the same statement is skipped; the cell keeps its raw ids', async () => {
+		killStatementsOn(TARGET, () => new Error('Table does not exist'));
+		const rows = await resolveRelations(
+			DB,
+			[{ section_id: 1, image: '[7]' }],
+			JSON.stringify({ image: TARGET }),
+		);
+		expect(rows[0].image).toBe('[7]');
+	});
 
-  test('AV terms: an ordinary failure still serves the fragment without terms', async () => {
-    __setTestDbExecute(async (_db, sql) => {
-      if (sql.includes('indexation LIKE')) throw new Error('Table does not exist');
-      return [{ section_id: 3, transcription: '', video: null, image: null, name: null, surname: null }];
-    });
-    const fragment = await getAvIndexationFragment(DB, {
-      section_id: 3,
-      section_tipo: 'test3',
-      component_tipo: 'test17',
-      tag_id: 1,
-    } as Parameters<typeof getAvIndexationFragment>[1]);
-    expect(fragment.terms).toEqual([]);
-  });
+	test('AV terms: an ordinary failure still serves the fragment without terms', async () => {
+		__setTestDbExecute(async (_db, sql) => {
+			if (sql.includes('indexation LIKE')) throw new Error('Table does not exist');
+			return [
+				{ section_id: 3, transcription: '', video: null, image: null, name: null, surname: null },
+			];
+		});
+		const fragment = await getAvIndexationFragment(DB, {
+			section_id: 3,
+			section_tipo: 'test3',
+			component_tipo: 'test17',
+			tag_id: 1,
+		} as Parameters<typeof getAvIndexationFragment>[1]);
+		expect(fragment.terms).toEqual([]);
+	});
 });
