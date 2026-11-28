@@ -12,3 +12,6 @@ language in between was replaced by the machine text.
 
 The write now waits for any edit in progress on the record and checks the field as it
 stands: a transcript saved meanwhile is kept, and the job reports that it skipped the save.
+
+The check also looks at the language the transcript is actually stored in: on a field that is
+not translatable, an existing transcript is now kept whatever language the job ran in.

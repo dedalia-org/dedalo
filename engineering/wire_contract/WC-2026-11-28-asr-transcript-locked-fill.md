@@ -21,3 +21,12 @@
   slice left alone). Red before A1. `tool_lossless_writeback_tripwire` evidence moved to
   `#saveIfSliceEmpty`, its "honest limit" retired. No parity gate reads this path; no fixture
   change, no re-harvest.
+- **Addendum 2026-11-28 (review round 2):** (1) the check reads the slice the save WRITES —
+  `effectiveSaveLang` (`src/core/ontology/resolver.ts`): a non-translatable target without lang
+  versions stores `lg-nolan`, so the request-lang check never saw a stored transcript there and the
+  id-1 update replaced it (pre-existing). (2) the door owns the refusal rollback: the save joins
+  the door's transaction, so `runSaveAtomically`'s ok:false rollback no longer applied; an ok:false
+  save now THROWS `TranscriptSaveRefused` inside the transaction (rolled back) and is mapped back to
+  `{saved:false, msg:<save message>}` outside — the pdf_transcription `TranscriptionRefused` shape.
+  Outcome messages unchanged. Gate legs A5 (lg-nolan curator stands vs an lg-eng job) + A5c
+  control, A6 (a forced post-write refusal leaves nothing committed). Red before A5, A6.

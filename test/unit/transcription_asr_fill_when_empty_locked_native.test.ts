@@ -23,15 +23,28 @@
  *      the transcript (the locked decision is per lang slice) — both stand.
  *   A3 control: an empty record receives the transcript as item id 1.
  *   A4 control: an already-filled slice is left alone (the plain skip).
+ *   A5 non-translatable target: the check reads the slice the save WRITES
+ *      (effectiveSaveLang → lg-nolan), not the request lang — an lg-nolan
+ *      curator transcript stands against an lg-eng ASR job (A5c: the empty
+ *      lg-nolan target still receives it).
+ *   A6 a REFUSED save leaves no trace: the save joins the door's transaction,
+ *      so the door itself must roll back on ok:false (what runSaveAtomically
+ *      did when the save owned its transaction). A forced refusal that wrote
+ *      first must leave nothing committed.
  *
  * SITUATION: test3 records created at runtime (test17 component_text_area,
  * translatable), swept with their TM and activity rows.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { sql, withTransaction } from '../../src/core/db/postgres.ts';
-import { getMatrixTableFromTipo, getModelByTipo } from '../../src/core/ontology/resolver.ts';
+import {
+	effectiveSaveLang,
+	getMatrixTableFromTipo,
+	getModelByTipo,
+} from '../../src/core/ontology/resolver.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
+import * as saveModule from '../../src/core/section/record/save_component.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
@@ -45,6 +58,7 @@ import { cleanScratchRecord } from '../helpers/test_data.ts';
 const SECTION = 'test3';
 const TABLE = 'matrix_test';
 const TEXT = 'test17'; // component_text_area, translatable
+const NOLAN_TEXT = 'test98'; // component_text_area, NOT translatable, no lang versions → lg-nolan
 const ROOT: Principal = { userId: -1, isGlobalAdmin: true, isDeveloper: true };
 const ASR_LANG = 'lg-eng';
 const CURATOR_TEXT = 'curator transcript';
@@ -64,18 +78,18 @@ async function newRecord(): Promise<number> {
 	return id;
 }
 
-async function storedItems(sectionId: number): Promise<StoredItem[]> {
+async function storedItems(sectionId: number, tipo: string = TEXT): Promise<StoredItem[]> {
 	const rows = (await sql.unsafe(
 		`SELECT "string"->$3 AS items FROM "${TABLE}" WHERE section_tipo = $1 AND section_id = $2`,
-		[SECTION, sectionId, TEXT],
+		[SECTION, sectionId, tipo],
 	)) as { items: StoredItem[] | null }[];
 	if (rows.length === 0) throw new Error(`record ${sectionId} vanished`);
 	return rows[0]?.items ?? [];
 }
 
-async function curatorSave(sectionId: number, lang: string): Promise<void> {
+async function curatorSave(sectionId: number, lang: string, tipo: string = TEXT): Promise<void> {
 	const saved = await saveComponentData({
-		componentTipo: TEXT,
+		componentTipo: tipo,
 		sectionTipo: SECTION,
 		sectionId,
 		lang,
@@ -85,10 +99,10 @@ async function curatorSave(sectionId: number, lang: string): Promise<void> {
 	if (!saved.ok) throw new Error(`curator save refused: ${saved.message}`);
 }
 
-async function asrSave(sectionId: number): Promise<TranscriptionSaveOutcome> {
+async function asrSave(sectionId: number, tipo: string = TEXT): Promise<TranscriptionSaveOutcome> {
 	return await saveTranscriptionResult({
 		lang: ASR_LANG,
-		transcriptionDdo: { component_tipo: TEXT, section_tipo: SECTION, section_id: sectionId },
+		transcriptionDdo: { component_tipo: tipo, section_tipo: SECTION, section_id: sectionId },
 		segments: [{ start: 0, end: 2, text: ` ${MACHINE_TEXT}` }],
 		principal: ROOT,
 	});
@@ -146,6 +160,8 @@ beforeAll(async () => {
 	await assertTestDatabase('transcription_asr_fill_when_empty_locked_native');
 	expect(await getMatrixTableFromTipo(SECTION)).toBe(TABLE);
 	expect(await getModelByTipo(TEXT)).toBe('component_text_area');
+	expect(await getModelByTipo(NOLAN_TEXT)).toBe('component_text_area');
+	expect(await effectiveSaveLang(NOLAN_TEXT, 'component_text_area', ASR_LANG)).toBe('lg-nolan');
 }, 60_000);
 
 afterAll(async () => {
@@ -195,5 +211,50 @@ describe('RCD-40 twin — the ASR transcript fill-when-empty is decided on the l
 		expect(outcome.saved).toBe(false);
 		expect(outcome.msg).toContain('already has data');
 		expect(valuesIn(await storedItems(id), ASR_LANG)).toEqual([CURATOR_TEXT]);
+	}, 30_000);
+
+	test('A5 non-translatable target: an lg-nolan curator transcript stands against an lg-eng job', async () => {
+		const id = await newRecord();
+		await curatorSave(id, 'lg-nolan', NOLAN_TEXT);
+		const outcome = await asrSave(id, NOLAN_TEXT);
+		expect(valuesIn(await storedItems(id, NOLAN_TEXT), 'lg-nolan')).toEqual([CURATOR_TEXT]);
+		expect(outcome.saved).toBe(false);
+		expect(outcome.msg).toContain('already has data');
+	}, 30_000);
+
+	test('A5c control: an empty non-translatable target receives the transcript in lg-nolan', async () => {
+		const id = await newRecord();
+		const outcome = await asrSave(id, NOLAN_TEXT);
+		expect(outcome.saved).toBe(true);
+		const items = await storedItems(id, NOLAN_TEXT);
+		expect(items).toHaveLength(1);
+		expect(items[0]?.lang).toBe('lg-nolan');
+		expect(items[0]?.value).toContain(MACHINE_TEXT);
+	}, 30_000);
+
+	test('A6 a refused save leaves no trace: what it wrote before refusing is rolled back', async () => {
+		const id = await newRecord();
+		const original = saveModule.saveComponentData;
+		let forced = 0;
+		// The forced refusal WRITES FIRST (the real save, joining the door's
+		// transaction), then answers ok:false — the shape of any post-write
+		// refusal the save engine may grow.
+		const spy = spyOn(saveModule, 'saveComponentData').mockImplementation(async (input) => {
+			if (input.componentTipo !== TEXT || input.sectionId !== id) return original(input);
+			forced++;
+			const wrote = await original(input);
+			if (!wrote.ok) throw new Error(`forced refusal could not write first: ${wrote.message}`);
+			return { ok: false, message: 'zz forced post-write refusal' } as never;
+		});
+		let outcome: TranscriptionSaveOutcome;
+		try {
+			outcome = await asrSave(id);
+		} finally {
+			spy.mockRestore();
+		}
+		expect(forced, 'the forced refusal was never met (vacuous leg)').toBe(1);
+		expect(outcome.saved).toBe(false);
+		expect(outcome.msg).toBe('zz forced post-write refusal');
+		expect(valuesIn(await storedItems(id), ASR_LANG)).toHaveLength(0);
 	}, 30_000);
 });
