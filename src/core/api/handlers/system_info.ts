@@ -17,10 +17,10 @@
  * `pdf_ocr_langs` lists the application languages whose Tesseract model is
  * INSTALLED (`tesseract --list-langs`, mapped through media/engine/ocr_langs.ts —
  * the same map the OCR door and the installer read), so the upload panel never
- * offers a language the OCR would refuse. Computed per request, no module cache:
- * the listing costs ~25 ms (measured, Homebrew tesseract 5) on a call made once
- * per upload panel, and a per-request answer sees a language pack installed
- * after boot.
+ * offers a language the OCR would refuse. The listing is single-flight and
+ * memoized per binary for TESSERACT_LIST_LANGS_TTL_MS (RCD-39): one fork per
+ * call let N parallel authenticated calls fork N processes; a language pack
+ * installed after boot is still seen within that TTL.
  */
 
 import { statSync } from 'node:fs';

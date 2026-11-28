@@ -250,6 +250,11 @@ const ALLOWLISTED_MODULE_LET = new Set<string>([
 	// request path. Deliberately not the parsed bodies — a stale body could report
 	// a dead job as running.
 	'core/media/jobs.ts:mirrorScan',
+	// Single-flight TTL memo of `tesseract --list-langs` (RCD-39): ONE slot holding
+	// the binary path, a start time and the probe promise — a HOST fact (which
+	// models are installed), never a user, a session or a language. Replaced when
+	// the path changes or the TTL lapses; bounds get_system_info to one fork/minute.
+	'core/media/engine/ocr_langs.ts:lastListLangsProbe',
 	'core/section/locks.ts:tableReady',
 	// Bootstrap memo for the temporal scratch table (WC-079): a boolean, no
 	// request identity. Cleared only by a process restart, which is correct —
