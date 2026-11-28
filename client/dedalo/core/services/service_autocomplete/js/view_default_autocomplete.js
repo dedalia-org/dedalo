@@ -34,6 +34,8 @@
 	// component_external so a state never gets two different words.
 	import {source_status_label} from '../../../component_external/js/external_render.js'
 	import {request_failed, response_data} from '../../../common/js/api_error.js'
+	// the ONE escaper at the render boundary (render_escape_tripwire)
+	import {render_value} from '../../../common/js/utils/render_escape.js'
 
 
 
@@ -941,7 +943,7 @@ export const run_search = async function(self) {
 * @param {Object} self - The service_autocomplete instance
 * @returns {HTMLElement} The populated filters_container div
 */
-const render_filters_selector = function(self) {
+export const render_filters_selector = function(self) {
 
 	const ar_id = []
 
@@ -1047,6 +1049,10 @@ const render_filters_selector = function(self) {
 							format 			: 'relation'
 						},
 						label	: current_datalist.label,
+						// the filter component's own class (server-stamped on its
+						// context): a datalist label is RECORD text, escaped unless
+						// the server says the model is sanitized markup (RCD-41)
+						render_class	: current_filter.context.render_class,
 						change	: function(input_node){
 
 							// reset search cache
@@ -1222,6 +1228,7 @@ const safe_json_parse = function(key) {
 *
 * @param {Object} self          - The service_autocomplete instance
 * @param {Object} datalist_item - Filter item descriptor with id, value, label, change
+*   and optional render_class (absent → the label is escaped as text)
 * @returns {HTMLElement} The assembled `<li>` element
 */
 const render_option_checkbox = function(self, datalist_item) {
@@ -1236,10 +1243,11 @@ const render_option_checkbox = function(self, datalist_item) {
 			element_type : 'li'
 		})
 
-	// label
+	// label. A filter_by_list label is a target RECORD's value (RCD-41): it
+	// enters the sink through the ONE escaper, never raw
 		const section_label = ui.create_dom_element({
 			element_type	: 'label',
-			inner_html		: label,
+			inner_html		: render_value(label, datalist_item.render_class),
 			title			: label,
 			parent			: li
 		})
@@ -1394,7 +1402,7 @@ const render_inputs_list = function(self) {
 			// label
 			ui.create_dom_element({
 				element_type	: 'label',
-				inner_html		: component_label,
+				text_content	: component_label,
 				parent			: input_group
 			})
 

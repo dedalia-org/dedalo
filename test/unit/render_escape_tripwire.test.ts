@@ -1139,6 +1139,14 @@ const RENDER_SURFACE_EXEMPTIONS: ReadonlyArray<{ file: string; expr: string; rea
 // propagate, indexation, lang/lang_multi, import_csv): 20 files left the map,
 // search 5→3 and subtitles 8→6. What remains is label-/config-fed or static
 // the classifier cannot prove.
+// 2026-11-28 (RCD-41): that claim was not true — the count says HOW MANY sinks a
+// file has, never WHERE their values come from. Two record-fed files had stayed:
+// service_autocomplete (filter_by_list datalist labels = target record values)
+// left the map 2→0, tool_ontology_parser (registry tld, hierarchy13 typology
+// name, ontology name) 11→7; tool_time_machine (bulk-process label, RCD-42)
+// left 1→0. A provenance column here would be one more claim
+// nothing verifies; the OUTCOME gate is the client suite instead
+// (test_client_xss_escapes.js drives both renderers with a markup payload).
 const REMAINDER_RATCHET: Readonly<Record<string, number>> = {
 	'client/dedalo/core/area_maintenance/js/render_area_maintenance.js': 6,
 	'client/dedalo/core/area_maintenance/widgets/ai_models/js/render_ai_models.js': 2,
@@ -1178,7 +1186,6 @@ const REMAINDER_RATCHET: Readonly<Record<string, number>> = {
 	'client/dedalo/core/section_record/js/view_mini_section_record.js': 1,
 	'client/dedalo/core/section_record/js/view_text_section_record.js': 2,
 	'client/dedalo/core/section_tab/js/render_section_tab.js': 1,
-	'client/dedalo/core/services/service_autocomplete/js/view_default_autocomplete.js': 2,
 	'client/dedalo/core/services/service_ckeditor/js/render_text_editor.js': 2,
 	'client/dedalo/core/services/service_upload/js/render_edit_service_upload.js': 2,
 	'tools/tool_assistant/js/chat_render.js': 2,
@@ -1193,7 +1200,7 @@ const REMAINDER_RATCHET: Readonly<Record<string, number>> = {
 	'tools/tool_lang/js/render_tool_lang.js': 7,
 	'tools/tool_media_versions/js/render_tool_media_versions.js': 8,
 	'tools/tool_ontology/js/render_tool_ontology.js': 1,
-	'tools/tool_ontology_parser/js/render_tool_ontology_parser.js': 11,
+	'tools/tool_ontology_parser/js/render_tool_ontology_parser.js': 7,
 	'tools/tool_pdf_extractor/js/render_tool_pdf_extractor.js': 5,
 	'tools/tool_posterframe/js/render_tool_posterframe.js': 2,
 	'tools/tool_qr/js/render_tool_qr.js': 1,
@@ -1201,7 +1208,6 @@ const REMAINDER_RATCHET: Readonly<Record<string, number>> = {
 	'tools/tool_subtitles/js/render_tool_subtitles.js': 6,
 	'tools/tool_tc/js/render_tool_tc.js': 1,
 	'tools/tool_time_machine/js/render_tool_time_machine.js': 3,
-	'tools/tool_time_machine/js/tool_time_machine.js': 1,
 	'tools/tool_transcription/js/render_tool_transcription.js': 23,
 	'tools/tool_transcription/js/tool_transcription.js': 5,
 	'tools/tool_update_cache/js/render_tool_update_cache.js': 7,

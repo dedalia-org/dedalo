@@ -7,6 +7,8 @@
 * TEST_CLIENT_XSS_ESCAPES
 * A RECORD / USER value is TEXT at the sinks CodeQL found (alert 7930, alert 7940, alert 7941)
 * and at the speaker binding dialog of tool_transcription (people records),
+* the autocomplete filter checkboxes (filter_by_list labels = target records)
+* and the ontology parser's list (registry tld, hierarchy13 typology names) (RCD-41),
 * and a query-string / typed-query key cannot re-parent an object (alert 8032,
 * alert 8033, alert 8105).
 *
@@ -23,7 +25,8 @@ import {search} from '../../../core/search/js/search.js'
 import {extract_node_fields} from '../../../core/section/js/build_graph_data.js'
 import {url_vars_to_object} from '../../../core/common/js/utils/index.js'
 import {service_autocomplete} from '../../../core/services/service_autocomplete/js/service_autocomplete.js'
-import {execute_search_render} from '../../../core/services/service_autocomplete/js/view_default_autocomplete.js'
+import {execute_search_render, render_filters_selector} from '../../../core/services/service_autocomplete/js/view_default_autocomplete.js'
+import {render_ontologies_list} from '../../../tools/tool_ontology_parser/js/render_tool_ontology_parser.js'
 import {tool_transcription} from '../../../tools/tool_transcription/js/tool_transcription.js'
 import {ui} from '../../../core/common/js/ui.js'
 
@@ -172,6 +175,76 @@ describe('CLIENT XSS ESCAPES (record values are text)', function() {
 		assert.equal(service.search_cache.get('__proto__'), answer, 'the answer is cached under the typed key')
 		await search()
 		assert.equal(requests, 1, 'the repeated search is served from the cache')
+	})
+
+	it('service_autocomplete: a filter_by_list datalist label (a target RECORD value) and a section label are TEXT (RCD-41)', function() {
+
+		const id_base	= 'xss_filters_' + Date.now()
+		const self		= {
+			id_base					: id_base,
+			list_name				: 'xss_sections',
+			ar_search_section_tipo	: ['test3'],
+			request_config_object	: { sqo : { section_tipo : [{ tipo : 'test3', label : 'S ' + XSS }] } },
+			ar_filter_by_list		: [],
+			rqo_search				: { sqo_options : { filter_by_list : [{
+				// a text-class filter component: its labels are escaped
+				context		: { section_tipo : 'test3', tipo : 'test88', label : 'F', render_class : 'text' },
+				datalist	: [{ section_id : 1, label : XSS, value : { section_tipo : 'test3', section_id : 1 } }]
+			}, {
+				// no class on the context at all: the escaper's default is text
+				context		: { section_tipo : 'test3', tipo : 'test89', label : 'N' },
+				datalist	: [{ section_id : 2, label : '<b>two</b>', value : { section_tipo : 'test3', section_id : 2 } }]
+			}, {
+				// an html-class component (sanitized on save): its markup is honoured
+				context		: { section_tipo : 'test3', tipo : 'test17', label : 'H', render_class : 'html' },
+				datalist	: [{ section_id : 3, label : '<em>three</em>', value : { section_tipo : 'test3', section_id : 3 } }]
+			}] } }
+		}
+		const container = render_filters_selector(self)
+		document.body.appendChild(container)
+		try {
+			const labels = [...container.querySelectorAll('li:not(.all_selector) > label')]
+			assert.equal(labels.length, 4, 'one section + three datalist options')
+			assert.equal(container.querySelector('img'), null, 'no record label may be parsed as markup')
+			assert.equal(labels[0].textContent, 'S ' + XSS, 'the exact section label expected as text')
+			assert.equal(labels[1].textContent, XSS, 'the exact datalist label expected as text')
+			assert.ok(labels[1].querySelector('input[type=checkbox]'), 'the checkbox still sits in its label')
+			assert.equal(labels[2].querySelector('b'), null, 'a text-class label never becomes an element')
+			assert.equal(labels[2].textContent, '<b>two</b>')
+			assert.ok(labels[3].querySelector('em'), 'an html-class label (server-sanitized) keeps its markup')
+			assert.equal(window.__xss_fired, undefined, 'no payload may run')
+		} finally {
+			container.remove()
+			localStorage.removeItem('service_autocomplete_' + id_base)
+		}
+	})
+
+	it('tool_ontology_parser: a tld, an ontology name and a typology name with markup are TEXT in the list (RCD-41)', function() {
+
+		const self = {
+			selected_ontologies	: [],
+			ontologies			: [
+				{ tld : XSS, name : 'plain | x', typology_id : 'zzxss_typology', typology_name : XSS },
+				{ tld : 'zzxss', name : XSS + ' | rest', typology_id : 'zzxss_typology', typology_name : XSS }
+			]
+		}
+		const { fragment, groups } = render_ontologies_list(self)
+		const holder = document.createElement('div')
+		holder.appendChild(fragment)
+		document.body.appendChild(holder)
+		try {
+			assert.equal(groups.length, 1, 'one typology group')
+			assert.equal(holder.querySelector('img'), null, 'no record value may be parsed as markup')
+			assert.equal(groups[0].label.textContent, XSS, 'the exact typology name expected as text')
+			const items = groups[0].items
+			assert.equal(items.length, 2)
+			const by_tld = (tld) => items.find(el => el.tld===tld).label
+			assert.ok(by_tld(XSS).textContent.startsWith(XSS), 'the exact tld expected as text')
+			assert.equal(by_tld('zzxss').querySelector('.item_label_name').textContent, XSS, 'the exact name expected as text')
+			assert.equal(window.__xss_fired, undefined, 'no payload may run')
+		} finally {
+			holder.remove()
+		}
 	})
 
 	it('tool_transcription: a person name / role with markup is TEXT in the speaker binding dialog', async function() {

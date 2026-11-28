@@ -183,7 +183,7 @@ const paint_status = async function(self, container) {
 		ui.create_dom_element({
 			element_type	: 'span',
 			class_name		: 'check_label',
-			inner_html		: String(state.tld ?? '?'),
+			text_content	: String(state.tld ?? '?'), // a registry record value: text (RCD-41)
 			parent			: item
 		})
 		const detail_node = ui.create_dom_element({
@@ -825,7 +825,7 @@ const get_content_data = async function(self) {
 * check/uncheck sequences do not thrash storage.
 *
 * Ontology item label display logic:
-*   - The `tld` value is always the primary visible text (set as inner_html of
+*   - The `tld` value is always the primary visible text (set as text_content of
 *     the label and as its title attribute for overflow tooltip).
 *   - If the first segment of `name` (before ' | ') differs from `tld`, a child
 *     <span class="item_label_name"> is appended with the human-readable name.
@@ -842,7 +842,7 @@ const get_content_data = async function(self) {
 *   toggles classes on these nodes instead of re-rendering, so checkbox state (and therefore
 *   self.selected_ontologies) is never disturbed by a search.
 */
-const render_ontologies_list = function (self, options) {
+export const render_ontologies_list = function (self, options) {
 
 	const on_selection_change = options?.on_selection_change || (() => {})
 
@@ -888,7 +888,8 @@ const render_ontologies_list = function (self, options) {
 			const typology_label = ui.create_dom_element({
 				element_type	: 'label',
 				class_name		: 'item_label typology_label unselectable icon_arrow',
-				inner_html		: typology_item.typology_name || 'Without typology',
+				// typology_name is a hierarchy13 RECORD value: text, never markup (RCD-41)
+				text_content	: typology_item.typology_name || 'Without typology',
 				parent			: fragment
 			})
 			// Prevent the label's native click behaviour (which would toggle the
@@ -975,7 +976,7 @@ const render_ontologies_list = function (self, options) {
 				const item_label = ui.create_dom_element({
 					element_type	: 'label',
 					class_name		: 'item_label unselectable',
-					inner_html		: child.tld,
+					text_content	: child.tld, // record value: text (RCD-41)
 					title			: child.tld,
 					parent			: children_container
 				})
@@ -991,7 +992,7 @@ const render_ontologies_list = function (self, options) {
 					 ui.create_dom_element({
 						element_type	: 'span',
 						class_name		: 'item_label_name',
-						inner_html		: name_first_part,
+						text_content	: name_first_part, // record value: text (RCD-41)
 						parent			: item_label
 					})
 				}
