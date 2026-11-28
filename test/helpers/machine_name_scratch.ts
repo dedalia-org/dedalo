@@ -96,12 +96,28 @@ export function scratchColumns(
 	return { string, relation };
 }
 
-/** Insert the records into `<tld>0` (suite database only). */
+/**
+ * Insert the records into `<tld>0` (suite database only), with the `<tld>0` root node
+ * every installed TLD carries (virtual of ontology1): the save door judges membership
+ * through it (RCD-50 save twin), so a root-less scratch TLD would refuse every write
+ * an installation's TLD accepts.
+ */
 export async function seedMachineNameScratch(
 	tld: string,
 	records: readonly ScratchRecord[],
 ): Promise<void> {
 	await assertTestDatabase('seedMachineNameScratch');
+	await sql.unsafe(
+		`INSERT INTO dd_ontology (tipo, tld, model, model_tipo, is_main, relations, term)
+		 SELECT $1::varchar, $2::varchar, 'section', 'dd6', true, $3::text::jsonb, $4::text::jsonb
+		  WHERE NOT EXISTS (SELECT 1 FROM dd_ontology WHERE tipo = $1::varchar)`,
+		[
+			`${tld}0`,
+			tld,
+			JSON.stringify([{ tipo: 'ontology1' }, { tipo: 'dd1201' }]),
+			JSON.stringify({ 'lg-spa': tld }),
+		],
+	);
 	for (const record of records) {
 		const { string, relation } = scratchColumns(tld, record);
 		await sql.unsafe(
