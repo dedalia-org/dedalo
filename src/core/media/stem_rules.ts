@@ -19,6 +19,11 @@
  *       the same media ADDRESS — the path carries no section, so a virtual of
  *       the same real section, or an unrelated section whose images share the
  *       folder, would overwrite it — is refused too (stem_address.ts).
+ *       The ADDRESS includes the record's named bucket (`additional_path`), so a
+ *       write of an image_id image's BUCKET sibling is ruled too (RCD-37 review):
+ *       the record's stem (stored, or the one the same write stores) is claimed
+ *       at the address the new bucket names; a same-write stem + bucket change is
+ *       judged at the NEW bucket.
  *   C22 (c) LOCKED — a NON-EMPTY sibling is not CHANGED while any managed file
  *       (file_ops.ts managedFileSlots — the delete/restore/duplicate census)
  *       exists under its current stem (`media.stem_locked`, naming the files and
@@ -45,9 +50,14 @@ import { acquireValueClaimLock, isInTransaction, withTransaction } from '../db/p
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { getMatrixTableFromTipo } from '../ontology/resolver.ts';
 import { managedFileSlots } from './file_ops.ts';
-import { type ImageIdSibling, imageIdSiblingsOf } from './image_id_siblings.ts';
+import {
+	type ImageIdSibling,
+	imageIdBucketSiblingsOf,
+	imageIdSiblingsOf,
+} from './image_id_siblings.ts';
 import {
 	flatItemsValue,
+	normalizeAdditionalPath,
 	resolveAdditionalPathOverride,
 	resolveMediaPathOptions,
 } from './ontology_path.ts';
@@ -66,17 +76,29 @@ export interface StemRuleOwner {
 	table: string;
 	sectionTipo: string;
 	sectionId: number;
+	/** The bucket values this write stores (stem_address.ts StemAddressOwner). */
+	pendingBuckets?: ReadonlyMap<string, unknown>;
 }
 
-/** A key of a savePath that is an image_id sibling, with the value it will store. */
+/**
+ * A key of a savePath the stem rules judge, with the value it will store: an
+ * image_id sibling (`role: 'stem'`) or the `additional_path` sibling of an
+ * image_id image (`role: 'bucket'` — part of the file's address, RCD-37 review).
+ */
 export interface StemRuledKey {
 	sibling: ImageIdSibling;
 	value: unknown;
+	role: 'stem' | 'bucket';
 }
 
-/** Whether `key` is an image_id sibling on `sectionTipo` (the save door's routing question). */
+/**
+ * Whether `key` is a STEM-RULED key on `sectionTipo` — an image_id sibling or
+ * an image_id image's bucket sibling (the save door's routing question: neither
+ * takes the atomic append, both are judged against the stored row).
+ */
 export async function isImageIdSibling(sectionTipo: string, key: string): Promise<boolean> {
-	return (await imageIdSiblingsOf(sectionTipo)).has(key);
+	if ((await imageIdSiblingsOf(sectionTipo)).has(key)) return true;
+	return (await imageIdBucketSiblingsOf(sectionTipo)).has(key);
 }
 
 /** The items of a savePath (or bag) that write an image_id sibling, with the value as it will be stored. */
@@ -87,12 +109,23 @@ export async function stemRuledKeys(
 	if (items.length === 0) return [];
 	const siblings = await imageIdSiblingsOf(sectionTipo);
 	if (siblings.size === 0) return [];
-	const ruled: StemRuledKey[] = [];
-	for (const item of items) {
-		const sibling = siblings.get(item.key);
-		if (sibling !== undefined) ruled.push({ sibling, value: item.value });
-	}
-	return ruled;
+	const buckets = await imageIdBucketSiblingsOf(sectionTipo);
+	return items.flatMap((item) => ruledEntriesOf(item.key, item.value, siblings, buckets));
+}
+
+/** The ruled entries one written key makes: a stem entry, a bucket entry, both, or none. */
+function ruledEntriesOf(
+	key: string,
+	value: unknown,
+	siblings: ReadonlyMap<string, ImageIdSibling>,
+	buckets: ReadonlyMap<string, ImageIdSibling>,
+): StemRuledKey[] {
+	const entries: StemRuledKey[] = [];
+	const sibling = siblings.get(key);
+	if (sibling !== undefined) entries.push({ sibling, value, role: 'stem' });
+	const bucket = buckets.get(key);
+	if (bucket !== undefined) entries.push({ sibling: bucket, value, role: 'bucket' });
+	return entries;
 }
 
 /**
@@ -105,7 +138,8 @@ export async function stemRuledKeys(
  * engine itself. Storing the stem makes the stored value WHAT THE PROBE READS.
  * Returns the items with every ruled key's string item values trimmed (other
  * items and non-string values untouched), and the ruled keys as they will be
- * stored. A section with no sibling returns the items as given.
+ * stored. A section with no sibling returns the items as given. A BUCKET sibling
+ * is ruled as given (the path resolver normalises it itself).
  */
 export async function normalizeStemRuledItems<T extends { key: string; value: unknown }>(
 	sectionTipo: string,
@@ -114,18 +148,13 @@ export async function normalizeStemRuledItems<T extends { key: string; value: un
 	if (items.length === 0) return { items: [...items], ruled: [] };
 	const siblings = await imageIdSiblingsOf(sectionTipo);
 	if (siblings.size === 0) return { items: [...items], ruled: [] };
-	const normalized: T[] = [];
-	const ruled: StemRuledKey[] = [];
-	for (const item of items) {
-		const sibling = siblings.get(item.key);
-		if (sibling === undefined) {
-			normalized.push(item);
-			continue;
-		}
-		const value = trimmedStringItems(item.value);
-		normalized.push({ ...item, value });
-		ruled.push({ sibling, value });
-	}
+	const buckets = await imageIdBucketSiblingsOf(sectionTipo);
+	const normalized = items.map((item) =>
+		siblings.has(item.key) ? { ...item, value: trimmedStringItems(item.value) } : item,
+	);
+	const ruled = normalized.flatMap((item) =>
+		ruledEntriesOf(item.key, item.value, siblings, buckets),
+	);
 	return { items: normalized, ruled };
 }
 
@@ -160,20 +189,115 @@ export async function assertImageIdStemRules(
 	ruled: readonly StemRuledKey[],
 	door: string,
 ): Promise<void> {
-	for (const { sibling, value } of ruled) {
-		const after = stemOf(value);
-		const stored = await readMatrixKeyForUpdate(
-			owner.table,
-			owner.sectionTipo,
-			owner.sectionId,
-			sibling.column,
-			sibling.tipo,
-		);
-		const before = stemOf(stored);
-		if (before === after) continue;
-		// C22: files under the CURRENT address — the stored stem, or the identifier.
-		await assertNoFilesUnderStem(owner, sibling, before === '' ? null : before, door);
-		if (after !== '') await claimStem(owner, sibling, after, door);
+	const moved = await movedBuckets(owner, ruled);
+	const claimant = { ...owner, pendingBuckets: pendingBucketsOf(moved) };
+	const claimed = new Set<string>();
+	for (const { sibling, value } of ruled.filter(isStemKey)) {
+		if (await judgeStemChange(claimant, sibling, value, door)) claimed.add(sibling.tipo);
+	}
+	await claimMovedStems(claimant, ruled, moved, claimed, door);
+}
+
+/** Whether a ruled key is a stem (not a bucket) key. */
+function isStemKey(key: StemRuledKey): boolean {
+	return key.role === 'stem';
+}
+
+/** bucket tipo → the value the write stores, for every moved bucket. */
+function pendingBucketsOf(moved: readonly StemRuledKey[]): Map<string, unknown> {
+	return new Map(moved.map(({ sibling, value }) => [sibling.tipo, value]));
+}
+
+/**
+ * One stem key of the write: unchanged → false; changed → C22 on the CURRENT
+ * address (the stored stem, or the identifier), then the claim of a non-empty
+ * new stem at the address the write LEAVES (its own bucket change included).
+ */
+async function judgeStemChange(
+	claimant: StemRuleOwner,
+	sibling: ImageIdSibling,
+	value: unknown,
+	door: string,
+): Promise<boolean> {
+	const after = stemOf(value);
+	const before = stemOf(await readStoredKey(claimant, sibling));
+	if (before === after) return false;
+	await assertNoFilesUnderStem(claimant, sibling, before === '' ? null : before, door);
+	if (after !== '') await claimStem(claimant, sibling, after, door);
+	return true;
+}
+
+/** The owner's stored value of a ruled key, under the row lock. */
+function readStoredKey(owner: StemRuleOwner, sibling: ImageIdSibling): Promise<unknown> {
+	return readMatrixKeyForUpdate(
+		owner.table,
+		owner.sectionTipo,
+		owner.sectionId,
+		sibling.column,
+		sibling.tipo,
+	);
+}
+
+/** A bucket value as the path reads it ('' = none), or null when the path law refuses it. */
+function bucketOf(value: unknown): string | null {
+	try {
+		return normalizeAdditionalPath(flatItemsValue(value));
+	} catch {
+		return null;
+	}
+}
+
+/** The write's bucket keys whose folder differs from the stored one (RCD-37 review). */
+async function movedBuckets(
+	owner: StemRuleOwner,
+	ruled: readonly StemRuledKey[],
+): Promise<StemRuledKey[]> {
+	const moved: StemRuledKey[] = [];
+	for (const key of ruled) {
+		if (key.role !== 'bucket') continue;
+		const before = bucketOf(await readStoredKey(owner, key.sibling));
+		if (before === null || before !== bucketOf(key.value)) moved.push(key);
+	}
+	return moved;
+}
+
+/** The stem `sibling` names after the write: the one it stores, else the stored one. */
+async function stemAfterWrite(
+	owner: StemRuleOwner,
+	sibling: ImageIdSibling,
+	ruled: readonly StemRuledKey[],
+): Promise<string> {
+	const written = ruled.find((key) => isStemKey(key) && key.sibling.tipo === sibling.tipo);
+	return stemOf(written !== undefined ? written.value : await readStoredKey(owner, sibling));
+}
+
+/**
+ * RCD-37 review — a moved BUCKET re-addresses the record's stem: every image_id
+ * sibling naming a moved image, not already claimed by this write's stem change,
+ * has its stem (the one this write stores, else the stored one) claimed at the
+ * address the new bucket names. The section rule is not re-run (it is
+ * bucket-agnostic and already held for that stem); only the images whose bucket
+ * moved are judged (an unchanged address is not this write's change). An empty
+ * stem names the record's identifier, section in it: nothing can collide.
+ */
+async function claimMovedStems(
+	claimant: StemRuleOwner,
+	ruled: readonly StemRuledKey[],
+	moved: readonly StemRuledKey[],
+	claimed: ReadonlySet<string>,
+	door: string,
+): Promise<void> {
+	if (moved.length === 0) return;
+	const movedImages = new Set(moved.flatMap(({ sibling }) => sibling.imageTipos));
+	for (const sibling of (await imageIdSiblingsOf(claimant.sectionTipo)).values()) {
+		if (claimed.has(sibling.tipo)) continue;
+		const imageTipos = sibling.imageTipos.filter((tipo) => movedImages.has(tipo));
+		if (imageTipos.length === 0) continue;
+		const stem = await stemAfterWrite(claimant, sibling, ruled);
+		if (stem === '') continue;
+		const narrowed = { ...sibling, imageTipos };
+		await acquireStemAddressLocks(claimant, narrowed, stem);
+		await assertStemAddressFree(claimant, narrowed, stem, door);
 	}
 }
 

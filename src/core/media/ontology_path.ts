@@ -321,8 +321,12 @@ export async function resolveAdditionalPathOverride(
 export function normalizeAdditionalPath(raw: string): string {
 	let value = raw.trim();
 	if (value === '') return '';
+	// Every refusal is TYPED (RCD-37 review): the address probe skips a holder the
+	// path law refuses by its code, and an untyped arm turned it into a 500.
 	if (value.includes('\0')) {
-		throw new Error('additional_path value contains a NUL byte');
+		throw new DedaloError('media.invalid_identifier', {
+			message: 'additional_path value contains a NUL byte',
+		});
 	}
 	// The folder reaches HTML attributes VERBATIM: a glyph URL is an `<img src>`,
 	// and the published render html-entity-decodes its whole output (PHP parity),
@@ -345,7 +349,9 @@ export function normalizeAdditionalPath(raw: string): string {
 	if (value === '') return '';
 	for (const segment of value.slice(1).split('/')) {
 		if (segment === '.' || segment === '..') {
-			throw new Error(`additional_path value '${raw}' escapes the media tree`);
+			throw new DedaloError('media.invalid_identifier', {
+				message: `additional_path value '${raw}' escapes the media tree`,
+			});
 		}
 	}
 	return value;

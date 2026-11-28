@@ -259,13 +259,30 @@ unchanged (bucket-agnostic, as ruled).
 - **Claims serialise across sections:** besides the section claim lock, the claim takes
   `pg_advisory_xact_lock(hashtext('claim:media:<address>:<stem>'))` for every address the stem would
   name, sorted (one order for every claimant), before either probe.
+- **The bucket write is ruled too (review 2026-11-28):** the bucket is part of the address, so a
+  write of an image_id image's `additional_path` sibling (`imageIdBucketSiblingsOf`) is judged like
+  a stem write: when its folder changes, the record's stem (the one the same write stores, else the
+  stored one) is claimed at the address the NEW folder names (address locks + address probe, only
+  the images whose folder moved; the section rule is bucket-agnostic and not re-run; an empty stem
+  names the identifier and cannot collide). A write changing the stem AND the folder is judged at
+  the new folder (`pendingBuckets`), never the stored row's. The bucket key takes the stem-ruled
+  full-array persist (no atomic append). Same refusal (`media.stem_in_use`).
+- **Every holder is read (review 2026-11-28):** the per-peer holder census is keyset-paged to the
+  end (`readOtherSectionIdsHoldingValue` `afterSectionId`), never a capped first page.
+- **Typed path law (review 2026-11-28):** every `normalizeAdditionalPath` refusal (`.`/`..` segment,
+  NUL) is `media.invalid_identifier` (was an untyped 500 for those two); a holder whose stored
+  bucket is refused is no holder.
 - **Not changed:** different `initial_media_path` or a different bucket are different addresses and
   stay free; C22 (lock) and C20 (b) (duplicate clears) as before. Delete still moves the record's own
   stem files: for a PHP-era cross-section pair that already shares a stem those are the shared files,
   as before — the rule stops new pairs and refuses an upload to either record of an existing one.
 - **Data already written:** a PHP-era pair sharing an address keeps its files and its values (never
   moved, never rewritten); an upload to either record is refused before the staged file moves.
-- **Gate:** `test/unit/media_stem_address_native.test.ts` — real ↔ virtual (both directions),
+- **Gate:** `test/unit/media_stem_address_native.test.ts` — A6 named folder (another free, same
+  refused, named '0' vs numbered), A7 bucket move refused/control + same-write stem+bucket judged at
+  the new folder (both ways), A8 '..'-bucket holder is no holder, A9 holder past page 1 found;
+  red before A7/A8/A9, mutations red (named arm dropped, moved-bucket claim dropped, pending bucket
+  dropped, bucket census dropped, untyped '..', one page). Earlier legs: real ↔ virtual (both directions),
   unrelated section sharing the folder, sentence, controls (another `initial_media_path`, another
   bucket), concurrent claims (exactly one commits), PHP-era pair upload refused with the holder's
   master byte-identical. RED before on every refusal leg; mutations red (no address check, no address

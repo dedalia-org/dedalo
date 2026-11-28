@@ -13,6 +13,12 @@
  * as ruled). Controls: a different initial_media_path and a different bucket are
  * different addresses and save.
  *
+ * RCD-37 review legs: the NAMED bucket (`additional_path`) is part of the address
+ * (A6); a write of the bucket sibling itself — alone, or together with the stem —
+ * is judged at the bucket it leaves (A7); a holder whose stored bucket the path
+ * law refuses is no holder, never a 500 (A8); every holder is read, never a
+ * capped first page (A9).
+ *
  * Scratch discipline: scratch TLD `zzmiaddr` (swept after); its images live
  * under their own initial_media_path `/zzmiaddr…`, so no other gate's stems
  * share an address with these; every record is created at runtime; the upload
@@ -30,18 +36,22 @@ import { runBinary } from '../../src/core/media/engine/spawn.ts';
 import { stagingDir } from '../../src/core/media/ingest/add_file.ts';
 import { processUploadedFile } from '../../src/core/media/ingest/process_uploaded_file.ts';
 import {
+	resolveAdditionalPathOverride,
 	resolveFileIdOverride,
 	resolveMediaPathOptions,
 } from '../../src/core/media/ontology_path.ts';
+import { HOLDER_PAGE_SIZE } from '../../src/core/media/stem_address.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { deleteSectionRecord } from '../../src/core/section/record/delete_record.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
+import { persistRecordKeys } from '../../src/core/section_record/index.ts';
 import {
 	dropSituation,
 	ensureSituation,
 	situation,
 } from '../../src/core/test_data/situations/situation.ts';
+import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { magickTestEnv } from '../helpers/magick_test_env.ts';
 import { resetMediaRoot } from '../helpers/media_scratch_root.ts';
 import { scratchDir } from '../helpers/scratch_dir.ts';
@@ -71,6 +81,61 @@ const PEER_SIB = 'zzmiaddr10';
 const BUCKETED = 'zzmiaddr11';
 const BUCKETED_IMG = 'zzmiaddr13';
 const BUCKETED_SIB = 'zzmiaddr14';
+/** REAL section N: image NAMED_IMG names its files by NAMED_SIB, its folder by NAMED_BUCKET. */
+const NAMED = 'zzmiaddr15';
+const NAMED_IMG = 'zzmiaddr17';
+const NAMED_SIB = 'zzmiaddr18';
+const NAMED_BUCKET = 'zzmiaddr19';
+/** VIRTUALS of N, same initial_media_path (two: the section rule is bucket-agnostic). */
+const NAMED_V = 'zzmiaddr20';
+const NAMED_V2 = 'zzmiaddr26';
+/** REAL section PG, named buckets too: raw-planted PHP-era holders (A9; never createSectionRecord). */
+const PAGED = 'zzmiaddr21';
+const PAGED_IMG = 'zzmiaddr23';
+const PAGED_SIB = 'zzmiaddr24';
+const PAGED_BUCKET = 'zzmiaddr25';
+
+/** A real section whose image_id image also names its folder by a bucket sibling (additional_path). */
+function namedImageNodes(
+	section: string,
+	group: string,
+	img: string,
+	sib: string,
+	bucket: string,
+	order: number,
+) {
+	return [
+		{
+			tipo: section,
+			parent: 'test1',
+			model: 'section',
+			order_number: order,
+			properties: { initial_media_path: { [img]: SHARED_PATH } },
+		},
+		{ tipo: group, parent: section, model: 'section_group', order_number: 1 },
+		{
+			tipo: img,
+			parent: group,
+			model: 'component_image',
+			order_number: 1,
+			properties: { max_items_folder: ONE_BUCKET, image_id: sib, additional_path: bucket },
+		},
+		{ tipo: sib, parent: group, model: 'component_input_text', order_number: 2 },
+		{ tipo: bucket, parent: group, model: 'component_input_text', order_number: 3 },
+	];
+}
+
+/** A virtual of `real` at the shared initial_media_path of `img`. */
+function virtualNode(tipo: string, real: string, img: string, order: number) {
+	return {
+		tipo,
+		parent: 'test1',
+		model: 'section',
+		order_number: order,
+		relations: [{ tipo: real }, { tipo: 'test24' }],
+		properties: { initial_media_path: { [img]: SHARED_PATH } },
+	};
+}
 
 const ONTOLOGY = situation({
 	name: 'image_id stem media address',
@@ -145,6 +210,10 @@ const ONTOLOGY = situation({
 			model: 'component_input_text',
 			order_number: 2,
 		},
+		...namedImageNodes(NAMED, 'zzmiaddr16', NAMED_IMG, NAMED_SIB, NAMED_BUCKET, 98),
+		virtualNode(NAMED_V, NAMED, NAMED_IMG, 99),
+		virtualNode(NAMED_V2, NAMED, NAMED_IMG, 101),
+		...namedImageNodes(PAGED, 'zzmiaddr22', PAGED_IMG, PAGED_SIB, PAGED_BUCKET, 100),
 	],
 });
 
@@ -217,6 +286,10 @@ afterAll(async () => {
 		} catch (error) {
 			failures.push(`${sectionTipo}/${sectionId}: ${(error as Error).message}`);
 		}
+	}
+	const pagedTable = await getMatrixTableFromTipo(PAGED);
+	if (pagedTable !== null) {
+		await sql.unsafe(`DELETE FROM "${pagedTable}" WHERE section_tipo = $1`, [PAGED]);
 	}
 	rmSync(ROOT, { recursive: true, force: true });
 	expect(await dropSituation(ONTOLOGY)).toBe(0);
@@ -365,4 +438,130 @@ describe('A5 the upload door: a PHP-era cross-section pair never overwrites the 
 		expect(existsSync(`${ROOT}/image${SHARED_PATH}/original/0/deleted`)).toBe(false);
 		expect(existsSync(staged)).toBe(true);
 	}, 60_000);
+});
+
+/** A text value as the sibling stores it. */
+function textItems(value: string) {
+	return [{ id: 1, value, lang: 'lg-nolan' }];
+}
+
+/** A record of `sectionTipo` with `bucket` saved on `bucketTipo` and, when given, `stem` on `sibling`. */
+async function placedRecord(
+	sectionTipo: string,
+	bucketTipo: string,
+	bucket: string,
+	sibling: string,
+	stem: string | null,
+): Promise<number> {
+	const id = await scratchRecord(sectionTipo);
+	expect(await saveStem(sectionTipo, id, bucketTipo, bucket)).toBeNull();
+	if (stem !== null) expect(await saveStem(sectionTipo, id, sibling, stem)).toBeNull();
+	return id;
+}
+
+describe('A6 the NAMED bucket (additional_path) is part of the address', () => {
+	test('another named folder is free; the same named folder is refused', async () => {
+		const stem = freshStem();
+		const n = await placedRecord(NAMED, NAMED_BUCKET, '/fa', NAMED_SIB, stem);
+		expect(await resolveAdditionalPathOverride(NAMED_IMG, NAMED, n)).toBe('/fa');
+		const other = await placedRecord(NAMED_V, NAMED_BUCKET, '/fb', NAMED_SIB, null);
+		expect(await saveStem(NAMED_V, other, NAMED_SIB, stem)).toBeNull();
+		const same = await placedRecord(NAMED_V2, NAMED_BUCKET, '/fa', NAMED_SIB, null);
+		const refusal = await saveStem(NAMED_V2, same, NAMED_SIB, stem);
+		expect(refusal?.code).toBe('media.stem_in_use');
+		expect(refusal?.details?.section_tipo).toBe(NAMED);
+		expect(refusal?.details?.section_id).toBe(n);
+	}, 60_000);
+
+	test("a named folder spelling the numeric bucket ('0') collides with a numbered record", async () => {
+		const stem = freshStem();
+		const r = await scratchRecord(REAL);
+		expect(await saveStem(REAL, r, SIB, stem)).toBeNull();
+		const v = await placedRecord(NAMED_V, NAMED_BUCKET, '0', NAMED_SIB, null);
+		const refusal = await saveStem(NAMED_V, v, NAMED_SIB, stem);
+		expect(refusal?.code).toBe('media.stem_in_use');
+		expect(refusal?.details?.section_tipo).toBe(REAL);
+		expect(refusal?.details?.section_id).toBe(r);
+	}, 60_000);
+});
+
+describe('A7 a write of the BUCKET sibling is judged at the bucket it leaves', () => {
+	test("moving a record's bucket onto a folder where another record holds its stem is refused", async () => {
+		const stem = freshStem();
+		const n = await placedRecord(NAMED, NAMED_BUCKET, '/ma', NAMED_SIB, stem);
+		const v = await placedRecord(NAMED_V, NAMED_BUCKET, '/mb', NAMED_SIB, stem);
+		const refusal = await saveStem(NAMED, n, NAMED_BUCKET, '/mb');
+		expect(refusal?.code).toBe('media.stem_in_use');
+		expect(refusal?.details?.section_tipo).toBe(NAMED_V);
+		expect(refusal?.details?.section_id).toBe(v);
+		expect(await resolveAdditionalPathOverride(NAMED_IMG, NAMED, n)).toBe('/ma');
+		// Control: a free folder moves.
+		expect(await saveStem(NAMED, n, NAMED_BUCKET, '/mc')).toBeNull();
+		expect(await resolveAdditionalPathOverride(NAMED_IMG, NAMED, n)).toBe('/mc');
+	}, 60_000);
+
+	test('one write setting the stem AND the bucket is judged at the NEW bucket (both ways)', async () => {
+		const stem = freshStem();
+		const table = (await getMatrixTableFromTipo(NAMED)) as string;
+		await placedRecord(NAMED_V, NAMED_BUCKET, '/sb', NAMED_SIB, stem);
+		const write = (id: number, bucket: string) =>
+			persistRecordKeys(
+				{ table, sectionTipo: NAMED, sectionId: id },
+				[
+					{ column: 'string', key: NAMED_SIB, value: textItems(stem) },
+					{ column: 'string', key: NAMED_BUCKET, value: textItems(bucket) },
+				],
+				false,
+				{ actor: USER_ID },
+			).then(
+				() => null,
+				(error: unknown) => error as Refusal,
+			);
+		// Stored '/sa' (free), written '/sb' (held): refused.
+		const onto = await placedRecord(NAMED, NAMED_BUCKET, '/sa', NAMED_SIB, null);
+		const refusal = await write(onto, '/sb');
+		expect(refusal?.code).toBe('media.stem_in_use');
+		expect(refusal?.details?.section_tipo).toBe(NAMED_V);
+		expect(await resolveFileIdOverride(NAMED_IMG, NAMED, onto)).toBeNull();
+		// Stored '/sb' (held), written '/sc' (free): saved.
+		const away = await placedRecord(NAMED, NAMED_BUCKET, '/sb', NAMED_SIB, null);
+		expect(await write(away, '/sc')).toBeNull();
+		expect(await resolveFileIdOverride(NAMED_IMG, NAMED, away)).toBe(stem);
+	}, 60_000);
+});
+
+describe('A8 a holder whose stored bucket the path law refuses is no holder (never a 500)', () => {
+	test("a PHP-era '..' bucket on the holder lets another record's claim save", async () => {
+		const stem = freshStem();
+		const n = await placedRecord(NAMED, NAMED_BUCKET, '/pa', NAMED_SIB, stem);
+		const table = (await getMatrixTableFromTipo(NAMED)) as string;
+		await updateMatrixKeyData(table, NAMED, n, 'string', NAMED_BUCKET, textItems('a/../b'));
+		const v = await placedRecord(NAMED_V, NAMED_BUCKET, '/pa', NAMED_SIB, null);
+		expect(await saveStem(NAMED_V, v, NAMED_SIB, stem)).toBeNull();
+	}, 60_000);
+});
+
+describe('A9 every holder is read: one past the first page still refuses', () => {
+	test(`a holder at position ${HOLDER_PAGE_SIZE + 1} of one stem in a peer is found`, async () => {
+		await assertTestDatabase('media_stem_address_native A9');
+		const stem = freshStem();
+		const table = (await getMatrixTableFromTipo(PAGED)) as string;
+		const hit = HOLDER_PAGE_SIZE + 1;
+		// PG is raw-planted only (never createSectionRecord): a killed run's rows are swept first.
+		await sql.unsafe(`DELETE FROM "${table}" WHERE section_tipo = $1`, [PAGED]);
+		await sql.unsafe(
+			`INSERT INTO "${table}" (section_tipo, section_id, string)
+			 SELECT $1, g, jsonb_build_object(
+			   $2::text, jsonb_build_array(jsonb_build_object('id', 1, 'value', $3::text, 'lang', 'lg-nolan')),
+			   $4::text, jsonb_build_array(jsonb_build_object('id', 1, 'lang', 'lg-nolan',
+			     'value', CASE WHEN g = $5 THEN '/pg_hit' ELSE '/pg_other' END)))
+			 FROM generate_series(1, $5) AS g`,
+			[PAGED, PAGED_SIB, stem, PAGED_BUCKET, hit],
+		);
+		const n = await placedRecord(NAMED, NAMED_BUCKET, '/pg_hit', NAMED_SIB, null);
+		const refusal = await saveStem(NAMED, n, NAMED_SIB, stem);
+		expect(refusal?.code).toBe('media.stem_in_use');
+		expect(refusal?.details?.section_tipo).toBe(PAGED);
+		expect(refusal?.details?.section_id).toBe(hit);
+	}, 120_000);
 });

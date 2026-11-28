@@ -231,6 +231,9 @@ export async function readSectionIdsByFoldedValue(
  * NO PRINCIPAL, NO PROJECT FILTER: a uniqueness check must see every record of
  * the section, whatever the curator may read — it answers ids only, never a
  * stored value.
+ *
+ * `afterSectionId` (keyset page, RCD-37 review): only ids above it — the
+ * address probe reads EVERY holder page by page instead of a silent cap.
  */
 export async function readOtherSectionIdsHoldingValue(
 	tableName: string,
@@ -240,6 +243,7 @@ export async function readOtherSectionIdsHoldingValue(
 	value: string,
 	exceptSectionId: number | null,
 	limit = 5,
+	afterSectionId: number | null = null,
 ): Promise<number[]> {
 	assertMatrixTable(tableName);
 	if (!(MATRIX_JSONB_COLUMNS as readonly string[]).includes(column)) {
@@ -257,9 +261,10 @@ export async function readOtherSectionIdsHoldingValue(
 		  WHERE m.section_tipo = $1
 		    AND m."${column}" @> $2::text::jsonb
 		    AND ($3::integer IS NULL OR m.section_id <> $3::integer)
+		    AND ($4::integer IS NULL OR m.section_id > $4::integer)
 		  ORDER BY m.section_id
 		  LIMIT ${Math.max(1, Math.trunc(limit))}`,
-		[sectionTipo, probe, exceptSectionId],
+		[sectionTipo, probe, exceptSectionId, afterSectionId],
 	)) as { section_id: number }[];
 	return rows.map((row) => Number(row.section_id));
 }

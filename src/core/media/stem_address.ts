@@ -28,6 +28,15 @@
  * THE LOCK: one claim lock per address the stem would name, in sorted order, so
  * two claimants of one address in two sections serialise like two claimants in
  * one section do.
+ *
+ * THE OWNER'S BUCKET is the one the write leaves (RCD-37 review): a write that
+ * also changes the record's `additional_path` sibling passes it as
+ * `pendingBuckets`, so the owner's address is the one its files will have after
+ * the UPDATE, never the stored row's.
+ *
+ * EVERY HOLDER is read (keyset pages), never a capped first page: a PHP-era
+ * placeholder stem shared by thousands of records of one peer may hold the
+ * owner's bucket on any page.
  */
 
 import { mediaTypeOf } from '../concepts/media.ts';
@@ -43,8 +52,17 @@ import {
 	getSectionRealTipo,
 	listSectionNodes,
 } from '../ontology/resolver.ts';
-import { type ImageIdSibling, imageIdSiblingsOf } from './image_id_siblings.ts';
-import { resolveAdditionalPathOverride, resolveMediaPathOptions } from './ontology_path.ts';
+import {
+	declaredAdditionalPathOf,
+	type ImageIdSibling,
+	imageIdSiblingsOf,
+} from './image_id_siblings.ts';
+import {
+	flatItemsValue,
+	normalizeAdditionalPath,
+	resolveAdditionalPathOverride,
+	resolveMediaPathOptions,
+} from './ontology_path.ts';
 import { additionalPath } from './path.ts';
 
 /** The record whose stem is judged (stem_rules.ts StemRuleOwner's shape). */
@@ -52,6 +70,11 @@ export interface StemAddressOwner {
 	table: string;
 	sectionTipo: string;
 	sectionId: number;
+	/**
+	 * The `additional_path` sibling values THIS write stores (bucket tipo → items,
+	 * as stored): the owner's address is the post-write one. Absent: the stored row's.
+	 */
+	pendingBuckets?: ReadonlyMap<string, unknown>;
 }
 
 /** Another record whose image names a file at one of the owner's addresses. */
@@ -71,26 +94,49 @@ interface AddressPeer {
 }
 
 /**
- * At most this many holders of one stem are read per peer section. The section
- * rule keeps an engine-written section at one holder per stem; only a PHP-era
- * residue of one stem shared by more records of one section could exceed it.
+ * One keyset page of holders of one stem in one peer section. EVERY page is read
+ * (peerHolderIds): the section rule keeps an engine-written section at one holder
+ * per stem, but a PHP-era residue can share one stem across any number.
  */
-const HOLDER_SCAN_LIMIT = 1000;
+export const HOLDER_PAGE_SIZE = 1000;
 
 /** The claim-lock namespace of an address (never a tipo: a tipo carries digits). */
 const ADDRESS_LOCK_SCOPE = 'media';
 
 const PEER_REGISTRY = createOntologyCache<'peers', AddressPeer[]>();
 
+/**
+ * The named bucket of `imageTipo` on the record: the value the write stores when
+ * `pendingBuckets` carries the image's `additional_path` sibling (the
+ * resolver's own flat + normalise rule), else the stored one.
+ */
+async function namedBucketOf(
+	imageTipo: string,
+	sectionTipo: string,
+	sectionId: number,
+	pendingBuckets: ReadonlyMap<string, unknown> | undefined,
+): Promise<string | null> {
+	const bucketTipo =
+		pendingBuckets === undefined || pendingBuckets.size === 0
+			? null
+			: await declaredAdditionalPathOf(imageTipo);
+	if (bucketTipo === null || pendingBuckets?.has(bucketTipo) !== true) {
+		return resolveAdditionalPathOverride(imageTipo, sectionTipo, sectionId);
+	}
+	// The resolver's own rule on the written value (the owner is a live record: id > 0).
+	return normalizeAdditionalPath(flatItemsValue(pendingBuckets.get(bucketTipo)));
+}
+
 /** The quality-free directory of `imageTipo`'s files of record `sectionTipo/sectionId`. */
 async function addressOf(
 	imageTipo: string,
 	sectionTipo: string,
 	sectionId: number,
+	pendingBuckets?: ReadonlyMap<string, unknown>,
 ): Promise<string> {
 	const folder = mediaTypeOf('component_image')?.folder ?? '/image';
 	const options = await resolveMediaPathOptions(imageTipo, sectionTipo);
-	const named = await resolveAdditionalPathOverride(imageTipo, sectionTipo, sectionId);
+	const named = await namedBucketOf(imageTipo, sectionTipo, sectionId, pendingBuckets);
 	const bucket =
 		named !== null && named !== '' ? named : additionalPath(sectionId, options.maxItemsFolder);
 	return `${folder}${options.initialMediaPath}${bucket}`;
@@ -100,6 +146,9 @@ async function addressOf(
  * A holder's address, or null when its record names none: a stored
  * `additional_path` the path law refuses addresses no file (every media door
  * refuses it), so it cannot collide — and must not block another record's claim.
+ * The path law's refusals are all typed `media.*` (ontology_path.ts
+ * normalizeAdditionalPath, every arm — RCD-37 review); anything else is a real
+ * failure and propagates.
  */
 async function holderAddressOf(
 	imageTipo: string,
@@ -118,7 +167,9 @@ async function holderAddressOf(
 async function ownerAddresses(owner: StemAddressOwner, sibling: ImageIdSibling): Promise<string[]> {
 	const addresses = new Set<string>();
 	for (const imageTipo of sibling.imageTipos) {
-		addresses.add(await addressOf(imageTipo, owner.sectionTipo, owner.sectionId));
+		addresses.add(
+			await addressOf(imageTipo, owner.sectionTipo, owner.sectionId, owner.pendingBuckets),
+		);
 	}
 	return [...addresses].sort();
 }
@@ -172,7 +223,10 @@ function isSectionRulePeer(
 	return peer.sectionTipo === owner.sectionTipo && peer.sibling.tipo === sibling.tipo;
 }
 
-/** The records of a peer's section holding `stem` on the peer's sibling (one probe per section+sibling). */
+/**
+ * EVERY record of a peer's section holding `stem` on the peer's sibling,
+ * ascending — keyset pages until a short one (one census per section+sibling).
+ */
 async function peerHolderIds(
 	peer: AddressPeer,
 	stem: string,
@@ -181,15 +235,23 @@ async function peerHolderIds(
 	const key = `${peer.table}\u0000${peer.sectionTipo}\u0000${peer.sibling.tipo}`;
 	const known = probed.get(key);
 	if (known !== undefined) return known;
-	const ids = await readOtherSectionIdsHoldingValue(
-		peer.table,
-		peer.sectionTipo,
-		peer.sibling.column,
-		peer.sibling.tipo,
-		stem,
-		null,
-		HOLDER_SCAN_LIMIT,
-	);
+	const ids: number[] = [];
+	let after: number | null = null;
+	for (;;) {
+		const page = await readOtherSectionIdsHoldingValue(
+			peer.table,
+			peer.sectionTipo,
+			peer.sibling.column,
+			peer.sibling.tipo,
+			stem,
+			null,
+			HOLDER_PAGE_SIZE,
+			after,
+		);
+		ids.push(...page);
+		if (page.length < HOLDER_PAGE_SIZE) break;
+		after = page[page.length - 1] as number;
+	}
 	probed.set(key, ids);
 	return ids;
 }

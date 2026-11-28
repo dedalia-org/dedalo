@@ -32,6 +32,9 @@ export interface ImageIdSibling {
 /** section tipo → sibling tipo → the sibling (cleared on every ontology write). */
 const SIBLINGS_BY_SECTION = createOntologyCache<string, Map<string, ImageIdSibling>>();
 
+/** section tipo → bucket sibling tipo → the sibling (cleared on every ontology write). */
+const BUCKETS_BY_SECTION = createOntologyCache<string, Map<string, ImageIdSibling>>();
+
 /**
  * Every image_id sibling a section declares, keyed by the sibling's tipo. A
  * section with no component_image declaring the property has an empty map (the
@@ -47,6 +50,39 @@ export async function imageIdSiblingsOf(sectionTipo: string): Promise<Map<string
 	}
 	SIBLINGS_BY_SECTION.set(sectionTipo, siblings);
 	return siblings;
+}
+
+/**
+ * Every BUCKET sibling of a section's image_id images (RCD-37 review): the
+ * component an image_id component_image names its named folder by
+ * (`properties.additional_path`). Part of the file's ADDRESS as surely as the
+ * stem is, so a write of it is judged too (stem_rules.ts). Keyed by the bucket
+ * sibling's tipo; `imageTipos` = the image_id images naming it. An image without
+ * `image_id` names its files by the record's identifier (section in it), so its
+ * bucket can never collide across sections and is not enrolled.
+ */
+export async function imageIdBucketSiblingsOf(
+	sectionTipo: string,
+): Promise<Map<string, ImageIdSibling>> {
+	const cached = BUCKETS_BY_SECTION.get(sectionTipo);
+	if (cached !== undefined) return cached;
+	const buckets = new Map<string, ImageIdSibling>();
+	for (const component of await declaredSectionComponents(sectionTipo)) {
+		if ((await declaredImageIdOf(component)) === null) continue;
+		const bucketTipo = await declaredAdditionalPathOf(component.tipo);
+		if (bucketTipo !== null) await enrolSibling(buckets, bucketTipo, component.tipo);
+	}
+	BUCKETS_BY_SECTION.set(sectionTipo, buckets);
+	return buckets;
+}
+
+/** The `additional_path` sibling tipo a component declares (a non-empty tipo), or null. */
+export async function declaredAdditionalPathOf(componentTipo: string): Promise<string | null> {
+	const properties = ((await getNode(componentTipo))?.properties ?? {}) as {
+		additional_path?: unknown;
+	};
+	const bucketTipo = properties.additional_path;
+	return typeof bucketTipo === 'string' && bucketTipo !== '' ? bucketTipo : null;
 }
 
 /** The `image_id` a component_image declares (a non-empty tipo), or null for any other node. */

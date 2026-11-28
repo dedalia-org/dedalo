@@ -33,7 +33,6 @@
 		"src/core/media/ingest/add_file.ts": 1,
 		"src/core/media/ingest/staging_gc.ts": 1,
 		"src/core/media/ingest/upload.ts": 1,
-		"src/core/media/ontology_path.ts": 2,
 		"src/core/media/path.ts": 1,
 		"src/core/media/protection.ts": 2,
 		"src/core/media/svg_overlay.ts": 1,
@@ -66,7 +65,7 @@
 		"src/server.ts": 1
 	},
 	"summary": {
-		"files": 62,
-		"total": 118
+		"files": 61,
+		"total": 116
 	}
 }
