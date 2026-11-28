@@ -74,7 +74,7 @@ Every variable below is read by `src/config.ts`. The **Default** column is the v
 | `API_KEYS` | string | _(empty)_ | Comma-separated API keys. **Empty = open access.** When set, requests must present a matching `X-API-Key` (timing-safe comparison); otherwise `401`. |
 | `RATE_LIMIT_RPM` | int | `100` | Token-bucket requests-per-minute per client. Exceeding it returns `429`. |
 | `RATE_LIMIT_IPV6_PREFIX` | int (16–128) | `64` | IPv6 network length counted as ONE client: every address in the same `/64` shares one bucket. Lower it (`56`, `48`) to group harder. IPv4 clients are one bucket per address, including when the socket reports them as `::ffff:a.b.c.d`. |
-| `RATE_LIMIT_MAX_BUCKETS` | int | `100000` | Most clients metered at once (the limiter's memory bound). Beyond it, clients without a bucket share one overflow bucket until idle buckets are reclaimed (one minute after a client goes quiet). |
+| `RATE_LIMIT_MAX_BUCKETS` | int | `100000` | Most clients metered at once (the limiter's memory bound). Beyond it, a client without a bucket takes the slot of a client that has been idle for a full minute; if there is none, it shares one overflow bucket. A client that sends at least one request per minute keeps its bucket. |
 | `CORS_ORIGIN` | string | `*` | Value sent in `Access-Control-Allow-Origin`. |
 | `MAX_BODY_SIZE` | int (bytes) | `65536` | Maximum request body size accepted by the server (`Bun.serve` `maxRequestBodySize`). Caps `POST /batch` payloads. |
 

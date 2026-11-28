@@ -145,7 +145,7 @@ describe('RCD-25: the bucket map is bounded', () => {
     expect(() => limiter.check(fromSocket('2001:db8:4001::1'))).not.toThrow();
   });
 
-  test('the sweep reclaims buckets as soon as they would refill to full', () => {
+  test('the sweep reclaims buckets once idle for a whole window (they would refill to full)', () => {
     const limiter = createRateLimiter({ maxTokens: 5, maxBuckets: 50, ipv6Prefix: 64 });
     for (let i = 0; i < 50; i++) limiter.check(fromSocket(`10.25.0.${i}`));
     expect(limiter.size()).toBe(50);
@@ -157,6 +157,66 @@ describe('RCD-25: the bucket map is bounded', () => {
     setSystemTime(new Date(Date.now() + 31_000));
     limiter.sweep();
     expect(limiter.size()).toBe(0);
+  });
+
+  test('an ACTIVE client survives the sweep while the map is under pressure (review of RCD-25)', () => {
+    // A client is active (well under quota) across one window while a flood holds every other
+    // slot. Reclaiming by lastRefill dropped it at the sweep; the flood then refilled the map and
+    // the client fell into the drained shared overflow.
+    const limiter = createRateLimiter({ maxTokens: 100, maxBuckets: 50, ipv6Prefix: 64 });
+    const legit = () => fromSocket('198.51.100.77');
+    const t0 = Date.now();
+    limiter.check(legit());
+    for (let i = 0; i < 49; i++) limiter.check(fromSocket(`2001:db8:${(0x5000 + i).toString(16)}::1`));
+    for (const dt of [20_000, 40_000, 59_000]) {
+      setSystemTime(new Date(t0 + dt));
+      limiter.check(legit());
+    }
+
+    setSystemTime(new Date(t0 + 61_000));
+    limiter.sweep();
+    expect(limiter.size()).toBe(1); // the idle flood is gone, the active client is not
+
+    // a fresh flood fills the map and drains the overflow
+    admitted(
+      1000 + 200,
+      i => fromSocket(`2001:db8:${(0x6000 + i).toString(16)}::1`),
+      req => limiter.check(req),
+    );
+    expect(limiter.size()).toBe(50);
+    expect(() => limiter.check(legit())).not.toThrow();
+  });
+
+  test('at the cap a newcomer takes the least-recently-seen slot when it is idle, without waiting for the sweep', () => {
+    const limiter = createRateLimiter({ maxTokens: 5, maxBuckets: 50, ipv6Prefix: 64 });
+    const t0 = Date.now();
+    // the FIRST inserted entry stays active; the other 49 go idle
+    limiter.check(fromSocket('198.51.100.78'));
+    for (let i = 0; i < 49; i++) limiter.check(fromSocket(`10.26.0.${i}`));
+    setSystemTime(new Date(t0 + 59_000));
+    limiter.check(fromSocket('198.51.100.78'));
+
+    // no sweep: two newcomers each get their OWN bucket (10 admitted, not the overflow's 5)
+    setSystemTime(new Date(t0 + 61_000));
+    const okA = admitted(5, () => fromSocket('2001:db8:7000::1'), req => limiter.check(req));
+    const okB = admitted(5, () => fromSocket('2001:db8:7001::1'), req => limiter.check(req));
+    expect(okA + okB).toBe(10);
+    expect(limiter.size()).toBe(50);
+
+    // the active client was not the slot taken: it still has its own (partly spent) bucket
+    expect(admitted(5, () => fromSocket('198.51.100.78'), req => limiter.check(req))).toBe(5);
+  });
+
+  test('at the cap a newcomer never takes a slot that is not idle for a window', () => {
+    const limiter = createRateLimiter({ maxTokens: 3, maxBuckets: 2, ipv6Prefix: 64 });
+    const t0 = Date.now();
+    const a = () => fromSocket('2001:db8:2527::1');
+    admitted(3, a, req => limiter.check(req));
+    limiter.check(fromSocket('2001:db8:2528::1'));
+    setSystemTime(new Date(t0 + 59_000));
+    admitted(10, i => fromSocket(`2001:db8:${(0x8000 + i).toString(16)}::1`), req => limiter.check(req));
+    expect(limiter.size()).toBe(2);
+    expect(() => limiter.check(a())).toThrow(RateLimitError); // still exhausted, not laundered
   });
 
   test('an exhausted client stays exhausted while the map is full (overflow does not launder state)', () => {

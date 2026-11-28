@@ -29,6 +29,8 @@ import { rateLimitKey } from './rate-limit-key';
 interface TokenBucket {
   tokens: number;
   lastRefill: number;
+  /** Last request that touched this bucket. NOT lastRefill: that only moves once a window. */
+  lastSeen: number;
 }
 
 export interface RateLimiterOptions {
@@ -64,12 +66,15 @@ function refillBucket(bucket: TokenBucket, maxTokens: number, now: number): void
 }
 
 /**
- * A bucket whose next touch would refill it to full is indistinguishable from the fresh one
- * its caller would get instead, so dropping it forgives nothing. This — not a guessed idle
- * time — is the eviction rule, and it reclaims memory one window after a caller goes quiet.
+ * A bucket untouched for a whole window would refill to full on its next touch (lastRefill is
+ * never later than lastSeen), so it is indistinguishable from the fresh one its caller would get
+ * instead and dropping it forgives nothing. This — not a guessed idle time — is the eviction
+ * rule. It is keyed on lastSeen, never lastRefill: lastRefill stands still while a client is
+ * active inside a window, so keying on it reclaimed ACTIVE clients every minute and, under cap
+ * pressure, pushed them into the shared overflow (RCD-25 review).
  */
 function isReclaimable(bucket: TokenBucket, now: number): boolean {
-  return now - bucket.lastRefill >= REFILL_INTERVAL;
+  return now - bucket.lastSeen >= REFILL_INTERVAL;
 }
 
 /**
@@ -78,31 +83,49 @@ function isReclaimable(bucket: TokenBucket, now: number): boolean {
  * sizes a gate can reach.
  *
  * The map is CAPPED (RCD-25). When it is full, a caller without a bucket does not get one:
- * every such caller shares ONE overflow bucket until the sweep frees room. That keeps both
- * bounds an attacker could otherwise break — memory (the map never exceeds the cap) and
- * quota (a flood of new identities earns one quota between them, not one each). Callers
- * already in the map keep their own state; evicting them instead (LRU) would let a flood
- * reset an exhausted bucket to full, and refusing outright would lock every newcomer out.
+ * every such caller shares ONE overflow bucket until room is free. That keeps both bounds an
+ * attacker could otherwise break — memory (the map never exceeds the cap) and quota (a flood
+ * of new identities earns one quota between them, not one each). Callers already in the map
+ * keep their own state for as long as they stay active; evicting a live bucket would let a
+ * flood reset an exhausted bucket to full, and refusing outright would lock every newcomer out.
+ *
+ * Room is freed LAZILY as well as by the sweep: the map is kept in last-seen order (a touch
+ * re-inserts the key), so its first entry is the least recently seen; a newcomer at the cap
+ * takes that slot when — and only when — it is reclaimable. O(1) per request, and no newcomer
+ * waits for the sweep timer while an idle slot exists.
  */
 export function createRateLimiter(options: RateLimiterOptions): RateLimiter {
   const buckets = new Map<string, TokenBucket>();
-  const overflow: TokenBucket = { tokens: options.maxTokens, lastRefill: Date.now() };
+  const start = Date.now();
+  const overflow: TokenBucket = { tokens: options.maxTokens, lastRefill: start, lastSeen: start };
+
+  /** Free the least recently seen slot if it is reclaimable; true when room was made. */
+  function reclaimOldest(now: number): boolean {
+    const oldest = buckets.entries().next();
+    if (oldest.done || !isReclaimable(oldest.value[1], now)) return false;
+    buckets.delete(oldest.value[0]);
+    return true;
+  }
 
   function bucketFor(req: Request): TokenBucket {
     const key = rateLimitKey(clientIp(req), options.ipv6Prefix);
     const now = Date.now();
     let bucket = buckets.get(key);
 
-    if (!bucket) {
-      if (buckets.size >= options.maxBuckets) {
+    if (bucket) {
+      // keep the map in last-seen order: the first entry is always the least recently seen
+      buckets.delete(key);
+    } else {
+      if (buckets.size >= options.maxBuckets && !reclaimOldest(now)) {
         refillBucket(overflow, options.maxTokens, now);
         return overflow;
       }
-      bucket = { tokens: options.maxTokens, lastRefill: now };
-      buckets.set(key, bucket);
+      bucket = { tokens: options.maxTokens, lastRefill: now, lastSeen: now };
     }
+    buckets.set(key, bucket);
 
     refillBucket(bucket, options.maxTokens, now);
+    bucket.lastSeen = now;
     return bucket;
   }
 
@@ -141,7 +164,7 @@ export function createRateLimiter(options: RateLimiterOptions): RateLimiter {
       bucket.tokens -= count;
     },
 
-    /** Drop every bucket that would come back full anyway (isReclaimable). */
+    /** Drop every bucket idle for a whole window — it would come back full anyway (isReclaimable). */
     sweep() {
       const now = Date.now();
       for (const [key, bucket] of buckets.entries()) {
@@ -174,7 +197,7 @@ export function chargeRateLimit(req: Request, count: number): void {
 let cleanupInterval: ReturnType<typeof setInterval> | null = null;
 
 /**
- * Drop buckets that would refill to full on their next touch. Without this the Map grows one
+ * Drop buckets idle for a whole window (they would refill to full on their next touch). Without this the Map grows one
  * entry per distinct client ever seen; the cap bounds it, the sweep keeps the cap for the
  * clients that are actually active.
  */

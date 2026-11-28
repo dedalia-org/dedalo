@@ -154,9 +154,12 @@ those requests a fresh quota. Spellings of one address (zero-padded, compressed,
 
 The number of buckets is capped (`RATE_LIMIT_MAX_BUCKETS`). When the cap is reached, clients that do
 not yet have a bucket share **one** overflow bucket until room is freed; clients that already have a
-bucket keep it. A bucket is reclaimed one minute after its client goes quiet, when it would have
-refilled to full anyway. A flood of new addresses can therefore neither grow the server's memory
-nor earn a quota per address.
+bucket keep it for as long as they send at least one request per minute. A bucket can be reclaimed
+once its client has sent nothing for a full minute, because it would have refilled to full anyway.
+A new client at the cap takes the slot of the client idle the longest, if that client has been idle
+for a minute; otherwise it uses the overflow bucket. A sweep every minute also frees idle buckets.
+A flood of new addresses can therefore neither grow the server's memory, nor earn a quota per
+address, nor push an active client out of its bucket.
 
 !!! note "A batch costs one token per sub-query"
     `POST /batch` runs up to 20 queries in a single HTTP request, so it is charged for **all of
