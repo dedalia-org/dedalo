@@ -25,7 +25,11 @@
 
 import { readEnv } from '../../config/env.ts';
 import { sql } from '../db/postgres.ts';
-import { registerOntologyCacheClearer } from '../ontology/cache_invalidation.ts';
+import {
+	currentOntologyGeneration,
+	mayMemoizeAt,
+	registerOntologyCacheClearer,
+} from '../ontology/cache_invalidation.ts';
 import { getOrderedSubtree, type OntologySubtreeNode } from '../ontology/resolver.ts';
 import {
 	type DiffusionGraph,
@@ -131,22 +135,20 @@ async function createDbDiffusionGraph(): Promise<DiffusionGraph> {
 /** Sections with diffusion (the map keys). Cached per process. */
 export async function getSectionDiffusionMap(): Promise<Set<string>> {
 	if (mapCache !== null) return mapCache;
+	const generation = currentOntologyGeneration();
+	const map = await buildSectionDiffusionMap();
+	if (mayMemoizeAt(generation)) mapCache = map;
+	return map;
+}
 
+/** The uncached map build (empty without a configured or resolvable domain). */
+async function buildSectionDiffusionMap(): Promise<Set<string>> {
 	const domainName = readEnv('DEDALO_DIFFUSION_DOMAIN');
-	if (domainName === undefined || domainName === '') {
-		mapCache = new Set<string>();
-		return mapCache;
-	}
-
+	if (domainName === undefined || domainName === '') return new Set<string>();
 	const graph = await createDbDiffusionGraph();
 	const domainTipo = await resolveDomainTipo(graph, DIFFUSION_ROOT, domainName);
-	if (domainTipo === null) {
-		mapCache = new Set<string>();
-		return mapCache;
-	}
-
-	mapCache = await walkDiffusionSections(graph, domainTipo);
-	return mapCache;
+	if (domainTipo === null) return new Set<string>();
+	return walkDiffusionSections(graph, domainTipo);
 }
 
 /** tool_diffusion::is_available — sections only, O(1) map lookup. */
@@ -172,10 +174,7 @@ export function clearDiffusionTargetsCache(): void {
 export async function getSectionDiffusionTargets(
 	sectionTipo: string,
 ): Promise<DiffusionSqlTarget[]> {
-	if (targetsCache === null) {
-		targetsCache = await buildDiffusionTargets();
-	}
-	return targetsCache.get(sectionTipo) ?? [];
+	return (await cachedDiffusionTargets()).get(sectionTipo) ?? [];
 }
 
 /**
@@ -187,10 +186,7 @@ export async function getSectionDiffusionTargets(
 export async function getAllSectionDiffusionTargets(): Promise<
 	ReadonlyMap<string, readonly DiffusionSqlTarget[]>
 > {
-	if (targetsCache === null) {
-		targetsCache = await buildDiffusionTargets();
-	}
-	return targetsCache;
+	return cachedDiffusionTargets();
 }
 
 /**
@@ -199,10 +195,16 @@ export async function getAllSectionDiffusionTargets(): Promise<
  * The selection rule itself is pure: ./diffusion_graph.ts selectMediaIndexTargets.
  */
 export async function getAllMediaIndexTargets(): Promise<MediaIndexTarget[]> {
-	if (targetsCache === null) {
-		targetsCache = await buildDiffusionTargets();
-	}
-	return selectMediaIndexTargets(targetsCache);
+	return selectMediaIndexTargets(await cachedDiffusionTargets());
+}
+
+/** The per-section target map, memoized under the hub generation (RCD-45). */
+async function cachedDiffusionTargets(): Promise<Map<string, DiffusionSqlTarget[]>> {
+	if (targetsCache !== null) return targetsCache;
+	const generation = currentOntologyGeneration();
+	const targets = await buildDiffusionTargets();
+	if (mayMemoizeAt(generation)) targetsCache = targets;
+	return targets;
 }
 
 async function buildDiffusionTargets(): Promise<Map<string, DiffusionSqlTarget[]>> {

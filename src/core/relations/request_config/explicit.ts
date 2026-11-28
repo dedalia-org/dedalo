@@ -29,7 +29,11 @@ import { assertMatrixTable } from '../../db/matrix.ts';
 import { sql } from '../../db/postgres.ts';
 import type { ApiNotice } from '../../errors/schema.ts';
 import { createOntologyCache } from '../../ontology/cache_factory.ts';
-import { registerOntologyCacheClearer } from '../../ontology/cache_invalidation.ts';
+import {
+	currentOntologyGeneration,
+	memoizeAtGeneration,
+	registerOntologyCacheClearer,
+} from '../../ontology/cache_invalidation.ts';
 import { getModelSectionForSection } from '../../ontology/model_section.ts';
 import { getModelByTipo, getNode } from '../../ontology/resolver.ts';
 import { contextLabelOf } from '../../resolve/structure_context.ts';
@@ -384,6 +388,7 @@ export async function resolveHierarchySectionsFromTypes(typeIds: number[]): Prom
 	const cached = hierarchySectionsCache.get(cacheKey);
 	if (cached !== undefined) return cached;
 	if (typeIds.length === 0) return [];
+	const generation = currentOntologyGeneration();
 
 	const { sql } = await import('../../db/postgres.ts');
 	// Both typed forms of every probed section_id
@@ -419,7 +424,7 @@ export async function resolveHierarchySectionsFromTypes(typeIds: number[]): Prom
 	const sections = rows
 		.map((row) => row.target)
 		.filter((target): target is string => typeof target === 'string' && target !== '');
-	hierarchySectionsCache.set(cacheKey, sections);
+	memoizeAtGeneration(hierarchySectionsCache, cacheKey, sections, generation);
 	return sections;
 }
 
@@ -452,6 +457,7 @@ registerSectionDataListener((sectionTipo) => {
 export async function resolveOntologySections(): Promise<string[]> {
 	const cached = ontologySectionsCache.get('all');
 	if (cached !== undefined) return cached;
+	const generation = currentOntologyGeneration();
 	const rows = (await sql`
 		SELECT COALESCE(data->'hierarchy53', string->'hierarchy53')->0->>'value' AS target
 		FROM matrix_ontology_main
@@ -461,7 +467,7 @@ export async function resolveOntologySections(): Promise<string[]> {
 	const sections = rows
 		.map((row) => row.target)
 		.filter((target): target is string => typeof target === 'string' && target !== '');
-	ontologySectionsCache.set('all', sections);
+	memoizeAtGeneration(ontologySectionsCache, 'all', sections, generation);
 	return sections;
 }
 

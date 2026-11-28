@@ -49,7 +49,11 @@
 import { getResolveDataId } from '../components/registry.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { createOntologyCache } from '../ontology/cache_factory.ts';
-import { registerOntologyCacheClearer } from '../ontology/cache_invalidation.ts';
+import {
+	currentOntologyGeneration,
+	memoizeAtGeneration,
+	registerOntologyCacheClearer,
+} from '../ontology/cache_invalidation.ts';
 import { findFirstDescendantTipoByModel, getModelByTipo } from '../ontology/resolver.ts';
 import {
 	type RawConfigDdo,
@@ -110,12 +114,13 @@ registerOntologyCacheClearer(clearConfigChildrenCache);
 export async function configChildrenArePerLocator(tipo: string): Promise<boolean> {
 	const cached = perLocatorCache.get(tipo);
 	if (cached !== undefined) return cached;
+	const generation = currentOntologyGeneration();
 	const model = await getModelByTipo(tipo);
 	const perLocator =
 		model !== null &&
 		getResolveDataId(model) === 'relation_index' &&
 		(await resolveOwnConfigMap(tipo)).rawDdos === null;
-	perLocatorCache.set(tipo, perLocator);
+	memoizeAtGeneration(perLocatorCache, tipo, perLocator, generation);
 	return perLocator;
 }
 
@@ -192,8 +197,9 @@ async function memoizedChildren(
 ): Promise<readonly RawConfigDdo[]> {
 	const cached = childrenCache.get(cacheKey);
 	if (cached !== undefined) return cached;
+	const generation = currentOntologyGeneration();
 	const children = await compute();
-	childrenCache.set(cacheKey, children);
+	memoizeAtGeneration(childrenCache, cacheKey, children, generation);
 	return children;
 }
 

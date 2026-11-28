@@ -82,7 +82,11 @@ import {
 import { DD_ONTOLOGY_SIBLING_ORDER_SQL } from '../db/dd_ontology.ts';
 import { isInTransaction, sql } from '../db/postgres.ts';
 import { createOntologyCache } from '../ontology/cache_factory.ts';
-import { registerOntologyCacheClearer } from '../ontology/cache_invalidation.ts';
+import {
+	currentOntologyGeneration,
+	memoizeAtGeneration,
+	registerOntologyCacheClearer,
+} from '../ontology/cache_invalidation.ts';
 import { resolveLabel } from '../ontology/labels.ts';
 import {
 	getModelByTipo,
@@ -163,12 +167,13 @@ const childrenOfCache = createOntologyCache<string, string[]>();
 async function getChildrenOfThis(tipo: string): Promise<string[]> {
 	const cached = childrenOfCache.get(tipo);
 	if (cached !== undefined) return cached;
+	const generation = currentOntologyGeneration();
 	const rows = (await sql.unsafe(
 		`SELECT tipo FROM dd_ontology WHERE parent = $1 ORDER BY ${DD_ONTOLOGY_SIBLING_ORDER_SQL}`,
 		[tipo],
 	)) as { tipo: string }[];
 	const result = rows.map((row) => row.tipo);
-	if (!isInTransaction()) childrenOfCache.set(tipo, result);
+	memoizeAtGeneration(childrenOfCache, tipo, result, generation);
 	return result;
 }
 

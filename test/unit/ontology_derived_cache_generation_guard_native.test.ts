@@ -22,17 +22,32 @@
  *             uncommitted rows): served, never memoized — the re-read after
  *             the raw change sees the NEW answer.
  *
- * Census — the hub registrants that do NOT take the guard yet, pinned exactly
- * (a new unguarded registrant, or an entry that adopted it, is red) so the
- * cache_invalidation.ts header cannot claim more than is true.
+ * RCD-45 residual (2026-11-28): the probes now also cover the hub registrants
+ * that still built-then-set unguarded — section_map, section_id_component,
+ * related_list, section_list (dataframe children), relation_list (both
+ * separator caches) and dd_ontology's two single-slot TLD caches.
+ *
+ * Census — the hub registrants that take NONE of the guard names, pinned
+ * exactly with a reason each (own equivalent guard, or nothing
+ * ontology-derived): a new unguarded registrant, or an entry that adopted the
+ * guard, is red. Below it the per-site sweep: in every other registrant a
+ * factory cache is never written by a bare `.set(` (named exceptions only), and
+ * a single-slot `let` cache is only assigned on a `mayMemoizeAt(` line — so a
+ * file that names the guard once cannot leave a second cache racing.
  *
  * Scratch: tld `zzocg` (this file alone): zzocg1 section with a button_new
- * zzocg2 and a relation_list zzocg3; zzocg4 component_alias of zzocg5
- * (component_input_text). Swept before/after, zero residue asserted.
+ * zzocg2, a relation_list zzocg3 (→ zzocg5), a section_map zzocg6 and a
+ * component_section_id zzocg7; zzocg4 component_alias of zzocg5
+ * (component_input_text, dataframe child zzocg8); zzocg9 a component_portal
+ * declaring separators. Swept before/after, zero residue asserted.
  */
 
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
-import { upsertDdOntologyNode } from '../../src/core/db/dd_ontology.ts';
+import {
+	getActiveTlds,
+	getPopulatedTlds,
+	upsertDdOntologyNode,
+} from '../../src/core/db/dd_ontology.ts';
 import { isInTransaction, sql, withTransaction } from '../../src/core/db/postgres.ts';
 import {
 	getEffectivePropertiesByTipo,
@@ -44,8 +59,16 @@ import {
 } from '../../src/core/ontology/cache_invalidation.ts';
 import { getOntologyTermLabel, labelByTipo, termByTipo } from '../../src/core/ontology/labels.ts';
 import { clearOntologyCaches } from '../../src/core/ontology/resolver.ts';
+import { getSectionIdComponentTipo } from '../../src/core/ontology/section_id_component.ts';
+import { getSectionMap } from '../../src/core/ontology/section_map.ts';
+import {
+	componentFieldsSeparator,
+	componentSeparators,
+} from '../../src/core/resolve/relation_list.ts';
 import { runWithRequestLangs } from '../../src/core/resolve/request_lang.ts';
 import { sectionButtonRows, sectionRelationListTipo } from '../../src/core/section/buttons.ts';
+import { getDataframeChildTipos } from '../../src/core/section/list_definitions/section_list.ts';
+import { sectionRelationListTipos } from '../../src/core/section/related_list.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 
 const TLD = 'zzocg';
@@ -54,6 +77,15 @@ const BUTTON = 'zzocg2';
 const RELATION_LIST = 'zzocg3';
 const ALIAS = 'zzocg4';
 const TARGET = 'zzocg5';
+const SECTION_MAP = 'zzocg6';
+const ID_COMPONENT = 'zzocg7';
+const FRAME = 'zzocg8';
+const PORTAL = 'zzocg9';
+const SECTION_MAP_PROPERTIES = { thesaurus: { term: TARGET } };
+const PORTAL_PROPERTIES = {
+	fields_separator: ' ~ ',
+	source: { request_config: [{ api_engine: 'dedalo', show: { fields_separator: ' | ' } }] },
+};
 const TERM = 'zzocg term';
 const RENAMED = 'zzocg renamed';
 const LANGS = ['lg-eng', 'lg-spa', 'lg-cat', 'lg-fra', 'lg-deu', 'lg-ita'];
@@ -89,6 +121,7 @@ async function plant(): Promise<void> {
 		parent: SECTION,
 		order_number: 2,
 		model: 'relation_list',
+		relations: [{ tipo: TARGET }],
 		term: termIn('zzocg relation list'),
 	});
 	await upsertDdOntologyNode({
@@ -109,10 +142,44 @@ async function plant(): Promise<void> {
 		properties: { alias_of: TARGET, own: 'kept' },
 		term: termIn('zzocg alias'),
 	});
+	await upsertDdOntologyNode({
+		...base,
+		tipo: SECTION_MAP,
+		parent: SECTION,
+		order_number: 5,
+		model: 'section_map',
+		properties: SECTION_MAP_PROPERTIES,
+		term: termIn('zzocg section map'),
+	});
+	await upsertDdOntologyNode({
+		...base,
+		tipo: ID_COMPONENT,
+		parent: SECTION,
+		order_number: 6,
+		model: 'component_section_id',
+		term: termIn('zzocg id'),
+	});
+	await upsertDdOntologyNode({
+		...base,
+		tipo: FRAME,
+		parent: TARGET,
+		order_number: 1,
+		model: 'component_dataframe',
+		term: termIn('zzocg frame'),
+	});
+	await upsertDdOntologyNode({
+		...base,
+		tipo: PORTAL,
+		parent: SECTION,
+		order_number: 7,
+		model: 'component_portal',
+		properties: PORTAL_PROPERTIES,
+		term: termIn('zzocg portal'),
+	});
 	await clearOntologyDerivedCaches();
 }
 
-const JSONB_COLUMNS = new Set(['properties', 'term']);
+const JSONB_COLUMNS = new Set(['properties', 'relations', 'term']);
 
 /**
  * A raw column change the hub never hears about, then resolver.ts's own caches
@@ -136,6 +203,14 @@ interface Probe {
 }
 
 const renameTarget = () => rawSet(TARGET, 'term', JSON.stringify(termIn(RENAMED)));
+
+/** The whole scratch tld gone behind the hub's back (generation untouched). */
+async function rawDropTld(): Promise<void> {
+	await sql.unsafe('DELETE FROM dd_ontology WHERE tld = $1', [TLD]);
+	const generation = currentOntologyGeneration();
+	clearOntologyCaches();
+	expect(currentOntologyGeneration()).toBe(generation);
+}
 
 const PROBES: Probe[] = [
 	{
@@ -190,6 +265,62 @@ const PROBES: Probe[] = [
 		before: { probe: 1, own: 'kept' },
 		after: { probe: 2, own: 'kept' },
 	},
+	{
+		name: 'getSectionMap',
+		read: () => getSectionMap(SECTION),
+		change: () => rawSet(SECTION_MAP, 'properties', '{"thesaurus":{"term":"zzocg7"}}'),
+		before: SECTION_MAP_PROPERTIES,
+		after: { thesaurus: { term: ID_COMPONENT } },
+	},
+	{
+		name: 'getSectionIdComponentTipo',
+		read: () => getSectionIdComponentTipo(SECTION),
+		change: () => rawSet(ID_COMPONENT, 'parent', null),
+		before: ID_COMPONENT,
+		after: null,
+	},
+	{
+		name: 'sectionRelationListTipos',
+		read: () => sectionRelationListTipos(SECTION),
+		change: () => rawSet(RELATION_LIST, 'relations', '[]'),
+		before: [TARGET],
+		after: [],
+	},
+	{
+		name: 'getDataframeChildTipos',
+		read: () => getDataframeChildTipos(TARGET),
+		change: () => rawSet(FRAME, 'parent', null),
+		before: [FRAME],
+		after: [],
+	},
+	{
+		name: 'componentFieldsSeparator',
+		read: () => componentFieldsSeparator(PORTAL),
+		change: () => rawSet(PORTAL, 'properties', '{}'),
+		before: ' | ',
+		after: ', ',
+	},
+	{
+		name: 'componentSeparators',
+		read: () => componentSeparators(PORTAL, false),
+		change: () => rawSet(PORTAL, 'properties', '{}'),
+		before: { fields: ' ~ ', records: null },
+		after: { fields: null, records: null },
+	},
+	{
+		name: 'getActiveTlds',
+		read: async () => (await getActiveTlds()).includes(TLD),
+		change: rawDropTld,
+		before: true,
+		after: false,
+	},
+	{
+		name: 'getPopulatedTlds',
+		read: async () => (await getPopulatedTlds()).includes(TLD),
+		change: rawDropTld,
+		before: true,
+		after: false,
+	},
 ];
 
 beforeAll(async () => {
@@ -243,57 +374,100 @@ describe('RCD-45 derived caches: a read overlapping an ontology write is not mem
  * the entry; a new unguarded registrant → guard it or list it with a reason.
  */
 const UNGUARDED_REGISTRANTS: Record<string, string> = {
-	'src/core/api/handlers/menu.ts': 'RCD-45 residue, unaudited',
-	'src/core/area/tree.ts': 'RCD-45 residue, unaudited',
-	'src/core/db/dd_ontology.ts': 'RCD-45 residue, unaudited',
-	'src/core/diffusion_bridge/diffusion_map.ts': 'RCD-45 residue, unaudited',
-	'src/core/identify/profile_source.ts': 'RCD-45 residue, unaudited',
-	'src/core/labels/catalog.ts': 'RCD-45 residue, unaudited',
+	'src/core/labels/catalog.ts':
+		'reads deploy-immutable label files, never dd_ontology: a raced build is still current',
 	'src/core/ontology/cache_factory.ts': 'the factory itself: constructs caches, reads nothing',
 	'src/core/ontology/model_section.ts': 'own pairingEpoch guard (same shape)',
-	'src/core/ontology/section_id_component.ts': 'RCD-45 residue: await then cache.set',
-	'src/core/ontology/section_map.ts': 'RCD-45 residue: sectionMapCache.set',
-	'src/core/relations/children.ts': 'RCD-45 residue: await then sectionComponentCache.set',
-	'src/core/relations/config_children.ts': 'RCD-45 residue, unaudited',
-	'src/core/relations/datalist.ts': 'RCD-45 residue, unaudited',
-	'src/core/relations/filter_projects.ts': 'RCD-45 residue, unaudited',
-	'src/core/relations/request_config/explicit.ts': 'RCD-45 residue, unaudited',
-	'src/core/resolve/dd_info.ts': 'RCD-45 residue, unaudited',
-	'src/core/resolve/relation_list.ts': 'RCD-45 residue, unaudited',
-	'src/core/resolve/security_access_datalist.ts':
-		'RCD-45 residue: childrenOfCache in-tx skip only, no generation (permissions datalist)',
-	'src/core/search/search_related.ts': 'RCD-45 residue, unaudited',
-	'src/core/section/list_definitions/section_list.ts': 'RCD-45 residue, unaudited',
-	'src/core/section/record/observer_subscriptions.ts': 'RCD-45 residue, unaudited',
-	'src/core/section/record/record_defaults.ts': 'RCD-45 residue, unaudited',
-	'src/core/section/related_list.ts': 'RCD-45 residue, unaudited',
-	'src/core/ts_object/term_resolver.ts': 'RCD-45 residue, unaudited',
+	'src/core/section/record/observer_subscriptions.ts':
+		'own seed-race build token (planted before the reads, wiped by every clear) + in-tx memo',
 	'src/diffusion/plan/cache.ts': 'revision counter bump, not a build-then-set cache',
 };
 
+/**
+ * Bare `.set(` on a factory cache in a GUARDED registrant — each a write that
+ * is not a build answer, or one already behind the guard. `file#cache`.
+ */
+const BARE_SET_EXCEPTIONS: Record<string, string> = {
+	'src/core/relations/datalist.ts#datalistKeysBySection':
+		'eviction index, written only inside the mayMemoizeAt-guarded store block',
+	'src/core/ontology/resolver.ts#nodeCache':
+		"cacheSet: resolver's own door, in-tx + generation checked before the set",
+};
+
+const ROOT = `${import.meta.dir}/../..`;
+const REGISTRANT = /registerOntologyCacheClearer\(|createOntologyCache\(|createDataCache\(/;
+const GUARD = /currentOntologyGeneration|memoizeAtGeneration|memoizeOntologyRead|mayMemoizeAt/;
+
+async function registrantTexts(): Promise<Map<string, string>> {
+	const texts = new Map<string, string>();
+	for await (const path of new Bun.Glob('{src,tools}/**/*.ts').scan({ cwd: ROOT })) {
+		const text = await Bun.file(`${ROOT}/${path}`).text();
+		if (REGISTRANT.test(text)) texts.set(path, text);
+	}
+	return texts;
+}
+
+/** `file#cache` for every bare `<cache>.set(` on a factory-created cache. */
+function bareFactorySets(path: string, text: string): string[] {
+	const caches = [...text.matchAll(/const (\w+) = create(?:Ontology|Data)Cache\b/g)].map(
+		(match) => match[1] as string,
+	);
+	return caches
+		.filter((cache) => new RegExp(`\\b${cache}\\.set\\(`).test(text))
+		.map((cache) => `${path}#${cache}`);
+}
+
+/** `file#slot` for every single-slot cache assignment not on a mayMemoizeAt( line. */
+function unguardedSlotWrites(path: string, text: string): string[] {
+	const slots = [...text.matchAll(/^let (\w+)Cache(?::[^=\n]+)? = null;$/gm)].map(
+		(match) => `${match[1]}Cache`,
+	);
+	const lines = text.split('\n');
+	return slots
+		.filter((slot) =>
+			lines.some(
+				(line) =>
+					new RegExp(`\\b${slot} = (?!null;)`).test(line) &&
+					!line.includes('mayMemoizeAt(') &&
+					!line.trimStart().startsWith('let '),
+			),
+		)
+		.map((slot) => `${path}#${slot}`);
+}
+
 describe('RCD-45 census: unguarded hub registrants are pinned', () => {
 	test('the set of registrants without the generation guard equals the pinned list', async () => {
-		const registrant = /registerOntologyCacheClearer\(|createOntologyCache\(/;
-		const guard = /currentOntologyGeneration|memoizeAtGeneration|memoizeOntologyRead/;
-		const root = `${import.meta.dir}/../..`;
-		const registrants: string[] = [];
-		const unguarded: string[] = [];
-		for await (const path of new Bun.Glob('{src,tools}/**/*.ts').scan({ cwd: root })) {
-			const text = await Bun.file(`${root}/${path}`).text();
-			if (!registrant.test(text)) continue;
-			registrants.push(path);
-			if (!guard.test(text)) unguarded.push(path);
-		}
+		const texts = await registrantTexts();
+		const unguarded = [...texts].filter(([, text]) => !GUARD.test(text)).map(([path]) => path);
 		// floor: the scan sees the adopters too (not a vacuous empty walk)
 		for (const adopter of [
 			'src/core/ontology/resolver.ts',
 			'src/core/ontology/labels.ts',
-			'src/core/ontology/alias.ts',
-			'src/core/section/buttons.ts',
+			'src/core/ontology/section_map.ts',
+			'src/core/relations/children.ts',
+			'src/core/db/dd_ontology.ts',
 		]) {
-			expect(registrants).toContain(adopter);
+			expect([...texts.keys()]).toContain(adopter);
 			expect(unguarded).not.toContain(adopter);
 		}
 		expect(unguarded.sort()).toEqual(Object.keys(UNGUARDED_REGISTRANTS).sort());
+	});
+
+	test('a guarded registrant writes no factory cache by a bare .set( and no slot unguarded', async () => {
+		const texts = await registrantTexts();
+		const bare: string[] = [];
+		const slots: string[] = [];
+		let slotCaches = 0;
+		for (const [path, text] of texts) {
+			if (Object.hasOwn(UNGUARDED_REGISTRANTS, path)) continue;
+			bare.push(...bareFactorySets(path, text));
+			slots.push(...unguardedSlotWrites(path, text));
+			slotCaches += [...text.matchAll(/^let \w+Cache(?::[^=\n]+)? = null;$/gm)].length;
+		}
+		// floor: the slot sweep sees the five slot caches (dd_ontology ×2,
+		// diffusion_map ×2, search_related) — not a vacuous pattern
+		expect(slotCaches).toBeGreaterThanOrEqual(5);
+		expect(bare.sort()).toEqual(Object.keys(BARE_SET_EXCEPTIONS).sort());
+		expect(slots).toEqual([]);
 	});
 });

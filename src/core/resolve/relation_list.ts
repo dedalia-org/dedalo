@@ -46,7 +46,11 @@ import { sql } from '../db/postgres.ts';
 import { memoizedReadMatrixRecord } from '../db/record_memo.ts';
 import { servedGeoEntry } from '../geo/entry_siblings.ts';
 import { createOntologyCache } from '../ontology/cache_factory.ts';
-import { registerOntologyCacheClearer } from '../ontology/cache_invalidation.ts';
+import {
+	currentOntologyGeneration,
+	memoizeAtGeneration,
+	registerOntologyCacheClearer,
+} from '../ontology/cache_invalidation.ts';
 import { termByTipo } from '../ontology/labels.ts';
 import {
 	getColumnNameByModel,
@@ -1323,6 +1327,7 @@ export async function componentSeparators(
 	const cacheKey = `${componentTipo}|${withShow ? 1 : 0}`;
 	const cached = componentSeparatorsCache.get(cacheKey);
 	if (cached !== undefined) return cached;
+	const generation = currentOntologyGeneration();
 	const properties = ((await getNode(componentTipo))?.properties ?? null) as {
 		source?: { request_config?: unknown };
 		fields_separator?: unknown;
@@ -1349,7 +1354,7 @@ export async function componentSeparators(
 		fields: pick(show?.fields_separator, properties?.fields_separator),
 		records: pick(show?.records_separator, properties?.records_separator),
 	};
-	componentSeparatorsCache.set(cacheKey, separators);
+	memoizeAtGeneration(componentSeparatorsCache, cacheKey, separators, generation);
 	return separators;
 }
 registerOntologyCacheClearer(clearFieldsSeparatorCache);
@@ -1357,6 +1362,7 @@ registerOntologyCacheClearer(clearFieldsSeparatorCache);
 export async function componentFieldsSeparator(componentTipo: string): Promise<string> {
 	const cached = cellFieldsSeparatorCache.get(componentTipo);
 	if (cached !== undefined) return cached;
+	const generation = currentOntologyGeneration();
 	const rows = (await sql.unsafe(
 		`SELECT properties->'source'->'request_config' AS rc FROM dd_ontology WHERE tipo = $1`,
 		[componentTipo],
@@ -1376,7 +1382,7 @@ export async function componentFieldsSeparator(componentTipo: string): Promise<s
 	);
 	const separator =
 		typeof main?.show?.fields_separator === 'string' ? main.show.fields_separator : ', ';
-	cellFieldsSeparatorCache.set(componentTipo, separator);
+	memoizeAtGeneration(cellFieldsSeparatorCache, componentTipo, separator, generation);
 	return separator;
 }
 

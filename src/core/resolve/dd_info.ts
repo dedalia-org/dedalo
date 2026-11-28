@@ -16,7 +16,11 @@
 import { canonicalizeStoredSectionId } from '../concepts/section_id.ts';
 import { sql } from '../db/postgres.ts';
 import { createOntologyCache } from '../ontology/cache_factory.ts';
-import { registerOntologyCacheClearer } from '../ontology/cache_invalidation.ts';
+import {
+	currentOntologyGeneration,
+	memoizeAtGeneration,
+	registerOntologyCacheClearer,
+} from '../ontology/cache_invalidation.ts';
 import { getMatrixTableFromTipo } from '../ontology/resolver.ts';
 
 /** Generic thesaurus components (PHP hierarchyNN family defaults). */
@@ -40,6 +44,7 @@ registerOntologyCacheClearer(clearDdInfoCache);
 async function getThesaurusMap(sectionTipo: string): Promise<ThesaurusMapConfig> {
 	const cached = mapCache.get(sectionTipo);
 	if (cached !== undefined) return cached;
+	const generation = currentOntologyGeneration();
 	// Canonical (virtual-aware, cached) section_map accessor — S2-27: the raw
 	// `WHERE parent = tipo` copy missed virtual sections' real-section map.
 	const { getSectionMap } = await import('../ontology/section_map.ts');
@@ -57,7 +62,7 @@ async function getThesaurusMap(sectionTipo: string): Promise<ThesaurusMapConfig>
 					? term
 					: [term],
 	};
-	mapCache.set(sectionTipo, resolved);
+	memoizeAtGeneration(mapCache, sectionTipo, resolved, generation);
 	return resolved;
 }
 

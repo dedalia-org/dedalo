@@ -48,7 +48,11 @@ import { sql } from '../db/postgres.ts';
 import { memoizedReadMatrixRecord } from '../db/record_memo.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { createOntologyCache } from '../ontology/cache_factory.ts';
-import { registerOntologyCacheClearer } from '../ontology/cache_invalidation.ts';
+import {
+	currentOntologyGeneration,
+	memoizeAtGeneration,
+	registerOntologyCacheClearer,
+} from '../ontology/cache_invalidation.ts';
 import {
 	findFirstDescendantTipoByModel,
 	getMatrixTableFromTipo,
@@ -108,8 +112,9 @@ async function findSectionComponentByModel(
 	const cacheKey = `${sectionTipo}|${model}`;
 	const cached = sectionComponentCache.get(cacheKey);
 	if (cached !== undefined) return cached;
+	const generation = currentOntologyGeneration();
 	const found = await findFirstDescendantTipoByModel(sectionTipo, model);
-	sectionComponentCache.set(cacheKey, found);
+	memoizeAtGeneration(sectionComponentCache, cacheKey, found, generation);
 	return found;
 }
 
@@ -723,8 +728,9 @@ async function planSection(
 	const cacheKey = `${sectionTipo}|${componentTipo ?? ''}`;
 	const cached = sectionPlanCache.get(cacheKey);
 	if (cached !== undefined) return cached;
+	const generation = currentOntologyGeneration();
 	const plan = await computeSectionPlan(sectionTipo, componentTipo);
-	sectionPlanCache.set(cacheKey, plan);
+	memoizeAtGeneration(sectionPlanCache, cacheKey, plan, generation);
 	return plan;
 }
 

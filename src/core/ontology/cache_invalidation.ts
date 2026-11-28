@@ -100,12 +100,14 @@ export function isOntologyCacheClearerRegistered(clearer: CacheClearer): boolean
  * it (stale-after-edit until the next ontology write). Same shape as
  * model_section.ts pairingEpoch; single-threaded, compared for equality only.
  * ADOPTED BY (RCD-45): resolver.ts through its own cacheWrite/cacheSet;
- * section/buttons.ts, ontology/labels.ts, ontology/alias.ts through
- * memoizeAtGeneration / memoizeOntologyRead below; structure_context buildCore
- * (TODO-080). NOT YET by the other hub registrants — those still race; the
- * exact list (with reasons) is pinned by the census in
- * test/unit/ontology_derived_cache_generation_guard_native.test.ts. Gates:
- * test/unit/{ontology,resolver,ontology_derived_cache}_generation_guard_native.test.ts.
+ * structure_context buildCore (TODO-080); EVERY other build-then-set hub
+ * registrant through memoizeAtGeneration / memoizeOntologyRead (Map caches) or
+ * mayMemoizeAt (single-slot `let` caches). The registrants that take none of
+ * them carry their own equivalent guard or read nothing ontology-derived — the
+ * exact list, each with its reason, is pinned by the census in
+ * test/unit/ontology_derived_cache_generation_guard_native.test.ts, which also
+ * refuses a bare `.set(` on a factory cache and an unguarded slot assignment.
+ * Gates: test/unit/{ontology,resolver,ontology_derived_cache}_generation_guard_native.test.ts.
  */
 let ontologyGeneration = 0;
 
@@ -128,9 +130,17 @@ export function memoizeAtGeneration<K, V>(
 	value: V,
 	generation: number,
 ): void {
-	if (isInTransaction()) return;
-	if (generation !== ontologyGeneration) return;
-	cache.set(key, value);
+	if (mayMemoizeAt(generation)) cache.set(key, value);
+}
+
+/**
+ * May an answer read under `generation` (captured BEFORE the read's first
+ * await) be memoized now? No when an ontology write cleared the caches
+ * meanwhile, nor inside an open transaction (S1-14) — the memoizeAtGeneration
+ * rule, for a single-slot cache (`let x: T | null`) that has no Map to hand it.
+ */
+export function mayMemoizeAt(generation: number): boolean {
+	return !isInTransaction() && generation === ontologyGeneration;
 }
 
 /**

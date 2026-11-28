@@ -89,7 +89,11 @@
  */
 
 import { createOntologyCache } from '../ontology/cache_factory.ts';
-import { registerOntologyCacheClearer } from '../ontology/cache_invalidation.ts';
+import {
+	currentOntologyGeneration,
+	memoizeAtGeneration,
+	registerOntologyCacheClearer,
+} from '../ontology/cache_invalidation.ts';
 import { getNode, getSectionRealTipo } from '../ontology/resolver.ts';
 import {
 	ProfileError,
@@ -210,8 +214,9 @@ export async function loadProfileForSection(
 
 	const cached = profileCache.get(sectionTipo);
 	if (cached !== undefined) return unwrap(cached);
+	const generation = currentOntologyGeneration();
 	const outcome = await resolveProfile(sectionTipo, defaultProfileSourcePort());
-	profileCache.set(sectionTipo, outcome);
+	memoizeAtGeneration(profileCache, sectionTipo, outcome, generation);
 	return unwrap(outcome);
 }
 

@@ -28,7 +28,11 @@ import { canonicalizeStoredSectionId } from '../concepts/section_id.ts';
 import { sql } from '../db/postgres.ts';
 import { memoizedReadMatrixRecord } from '../db/record_memo.ts';
 import { createOntologyCache } from '../ontology/cache_factory.ts';
-import { registerOntologyCacheClearer } from '../ontology/cache_invalidation.ts';
+import {
+	currentOntologyGeneration,
+	memoizeAtGeneration,
+	registerOntologyCacheClearer,
+} from '../ontology/cache_invalidation.ts';
 import { getMatrixTableFromTipo, getModelByTipo } from '../ontology/resolver.ts';
 import { resolveComponentValue, shownItems } from '../resolve/component_data.ts';
 import { currentDataLang } from '../resolve/request_lang.ts';
@@ -231,8 +235,9 @@ export async function getUserAuthorizedProjects(): Promise<readonly AuthorizedPr
 	const cacheKey = projectsScopeKey(scope, dataLang);
 	const cached = authorizedProjectsCache.get(cacheKey);
 	if (cached !== undefined) return cached;
+	const generation = currentOntologyGeneration();
 	const projects = await buildAuthorizedProjects(scope, dataLang);
-	authorizedProjectsCache.set(cacheKey, projects);
+	memoizeAtGeneration(authorizedProjectsCache, cacheKey, projects, generation);
 	return projects;
 }
 

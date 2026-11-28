@@ -32,7 +32,11 @@
  */
 
 import { createOntologyCache } from '../ontology/cache_factory.ts';
-import { registerOntologyCacheClearer } from '../ontology/cache_invalidation.ts';
+import {
+	currentOntologyGeneration,
+	memoizeAtGeneration,
+	registerOntologyCacheClearer,
+} from '../ontology/cache_invalidation.ts';
 import { LABEL_NODE_MODEL } from '../ontology/label_node_guard.ts';
 import { labelByTipo } from '../ontology/labels.ts';
 import { getModelByTipo, getNode } from '../ontology/resolver.ts';
@@ -88,11 +92,12 @@ registerOntologyCacheClearer(clearRelatedListCache);
 export async function sectionRelationListTipos(sectionTipo: string): Promise<string[]> {
 	const cached = relationListTiposCache.get(sectionTipo);
 	if (cached !== undefined) return cached;
+	const generation = currentOntologyGeneration();
 	const node = await findSectionChildByModel(sectionTipo, 'relation_list');
 	const tipos = (node?.relations ?? [])
 		.map((link) => link.tipo)
 		.filter((tipo): tipo is string => typeof tipo === 'string');
-	relationListTiposCache.set(sectionTipo, tipos);
+	memoizeAtGeneration(relationListTiposCache, sectionTipo, tipos, generation);
 	return tipos;
 }
 

@@ -52,7 +52,11 @@
 import { assertMatrixTable } from '../db/matrix.ts';
 import { sql } from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
-import { registerOntologyCacheClearer } from '../ontology/cache_invalidation.ts';
+import {
+	currentOntologyGeneration,
+	mayMemoizeAt,
+	registerOntologyCacheClearer,
+} from '../ontology/cache_invalidation.ts';
 import { nameOrLabelOf } from '../ontology/labels.ts';
 import { getMatrixTableFromTipo } from '../ontology/resolver.ts';
 import { assertValidTipo, VALID_DATA_COLUMNS } from './identifier_gate.ts';
@@ -146,6 +150,7 @@ registerOntologyCacheClearer(clearRelatedTablesCache);
  */
 export async function getRelationTables(): Promise<string[]> {
 	if (relationTablesCache !== null) return relationTablesCache;
+	const generation = currentOntologyGeneration();
 	// The table name is the matrix_table node's MACHINE NAME (a name model —
 	// ontology/machine_name.ts), never a label lang: the same reading as
 	// resolver.ts relatedMatrixTable (labels.ts nameOrLabelOf, which also
@@ -176,7 +181,7 @@ export async function getRelationTables(): Promise<string[]> {
 		// default list could hide an ontology-read failure).
 		throw new Error('search_related: no relation-capable tables resolved from the ontology');
 	}
-	relationTablesCache = tables;
+	if (mayMemoizeAt(generation)) relationTablesCache = tables;
 	return tables;
 }
 

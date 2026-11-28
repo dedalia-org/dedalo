@@ -61,7 +61,11 @@ import {
 import { DD_ONTOLOGY_SIBLING_ORDER_SQL } from '../../db/dd_ontology.ts';
 import { sql } from '../../db/postgres.ts';
 import { createOntologyCache } from '../../ontology/cache_factory.ts';
-import { registerOntologyCacheClearer } from '../../ontology/cache_invalidation.ts';
+import {
+	currentOntologyGeneration,
+	memoizeAtGeneration,
+	registerOntologyCacheClearer,
+} from '../../ontology/cache_invalidation.ts';
 import { resolveLabel } from '../../ontology/labels.ts';
 import { compareSiblingOrder, getModelByTipo } from '../../ontology/resolver.ts';
 import { canAccessMaintenanceArea, canAccessOntologyArea } from '../../security/permissions.ts';
@@ -182,6 +186,7 @@ registerOntologyCacheClearer(clearAreaWalkCache);
 export async function collectAreaRows(): Promise<OntologyAreaRow[]> {
 	const cached = areaWalkCache.get('walk');
 	if (cached !== undefined) return cached;
+	const generation = currentOntologyGeneration();
 
 	// One bulk read of every node that can appear in (or be a root of) the menu,
 	// then walk it in memory — far cheaper than a query per node.
@@ -236,7 +241,7 @@ export async function collectAreaRows(): Promise<OntologyAreaRow[]> {
 		await walkChildren(rootRow.tipo);
 	}
 
-	areaWalkCache.set('walk', collected);
+	memoizeAtGeneration(areaWalkCache, 'walk', collected, generation);
 	return collected;
 }
 

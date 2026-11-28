@@ -24,7 +24,11 @@
 
 import { sql } from '../../db/postgres.ts';
 import { createOntologyCache } from '../../ontology/cache_factory.ts';
-import { registerOntologyCacheClearer } from '../../ontology/cache_invalidation.ts';
+import {
+	currentOntologyGeneration,
+	memoizeAtGeneration,
+	registerOntologyCacheClearer,
+} from '../../ontology/cache_invalidation.ts';
 import { findFirstChildByModel, getModelByTipo } from '../../ontology/resolver.ts';
 import { type ConfigDdoMapSource, flattenConfigDdoMaps } from '../../relations/config_ddo_map.ts';
 import { selectLocalConfigItem } from '../../relations/request_config/engine_select.ts';
@@ -129,6 +133,7 @@ registerOntologyCacheClearer(clearListCellConfigCache);
 export async function resolveListCellMap(tipo: string): Promise<ListCellMap> {
 	const cached = cellMapCache.get(tipo);
 	if (cached !== undefined) return cached;
+	const generation = currentOntologyGeneration();
 
 	// The FIRST section_list child in sibling order (a component may hold
 	// several; an unordered pick made the cell columns depend on write order).
@@ -164,7 +169,7 @@ export async function resolveListCellMap(tipo: string): Promise<ListCellMap> {
 						cellLimit: null,
 					};
 	}
-	cellMapCache.set(tipo, resolved);
+	memoizeAtGeneration(cellMapCache, tipo, resolved, generation);
 	return resolved;
 }
 
@@ -178,12 +183,13 @@ const frameChildrenCache = createOntologyCache<string, string[]>();
 export async function getDataframeChildTipos(tipo: string): Promise<string[]> {
 	const cached = frameChildrenCache.get(tipo);
 	if (cached !== undefined) return cached;
+	const generation = currentOntologyGeneration();
 	const rows = (await sql.unsafe(
 		`SELECT tipo FROM dd_ontology WHERE parent = $1 AND model = 'component_dataframe'`,
 		[tipo],
 	)) as { tipo: string }[];
 	const tipos = rows.map((row) => row.tipo);
-	frameChildrenCache.set(tipo, tipos);
+	memoizeAtGeneration(frameChildrenCache, tipo, tipos, generation);
 	return tipos;
 }
 
@@ -221,6 +227,7 @@ const ownMapCache = createOntologyCache<string, ListCellMap>();
 export async function resolveOwnConfigMap(tipo: string): Promise<ListCellMap> {
 	const cached = ownMapCache.get(tipo);
 	if (cached !== undefined) return cached;
+	const generation = currentOntologyGeneration();
 	const rows = (await sql.unsafe('SELECT properties, relations FROM dd_ontology WHERE tipo = $1', [
 		tipo,
 	])) as { properties: unknown; relations: { tipo?: unknown }[] | null }[];
@@ -235,6 +242,6 @@ export async function resolveOwnConfigMap(tipo: string): Promise<ListCellMap> {
 						.filter((t): t is string => typeof t === 'string'),
 					cellLimit: null,
 				};
-	ownMapCache.set(tipo, resolved);
+	memoizeAtGeneration(ownMapCache, tipo, resolved, generation);
 	return resolved;
 }

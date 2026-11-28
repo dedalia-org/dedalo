@@ -58,7 +58,12 @@ import { memoizedReadMatrixRecord } from '../db/record_memo.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { getLabels } from '../labels/catalog.ts';
 import { createOntologyCache } from '../ontology/cache_factory.ts';
-import { registerOntologyCacheClearer } from '../ontology/cache_invalidation.ts';
+import {
+	currentOntologyGeneration,
+	mayMemoizeAt,
+	memoizeAtGeneration,
+	registerOntologyCacheClearer,
+} from '../ontology/cache_invalidation.ts';
 import { registerPairingChangeListener } from '../ontology/model_section.ts';
 import { getMatrixTableFromTipo, getModelByTipo, getNode } from '../ontology/resolver.ts';
 import { resolveComponentValue, shownItems } from '../resolve/component_data.ts';
@@ -988,6 +993,8 @@ async function getTargetSectionDatalist(
 	owner: DatalistOwner,
 	lang: string,
 ): Promise<DatalistItem[]> {
+	// Captured BEFORE the ontology reads that shape the key and the list (RCD-45).
+	const generation = currentOntologyGeneration();
 	const sources = await resolveDatalistSources(componentTipo, componentProperties, owner, lang);
 	const statements = await buildTargetStatements(sources, currentPrincipal());
 	// Owner section is part of the key — see the datalistCache doc-block: the
@@ -1065,9 +1072,11 @@ async function getTargetSectionDatalist(
 
 	// Store + index in ONE synchronous block (no await in between): an eviction
 	// event landing mid-populate must never leave a cached list the section
-	// index cannot reach (see datalistKeysBySection).
+	// index cannot reach (see datalistKeysBySection). A build an ontology write
+	// overlapped (or an in-tx one) is served, never stored (RCD-45).
+	if (!mayMemoizeAt(generation)) return items;
 	if (datalistCache.size >= MAX_DATALIST_CACHE_ENTRIES) clearDatalistCache();
-	datalistCache.set(cacheKey, items);
+	memoizeAtGeneration(datalistCache, cacheKey, items, generation);
 	for (const targetSection of targetSections) {
 		let keysOfSection = datalistKeysBySection.get(targetSection);
 		if (keysOfSection === undefined) {

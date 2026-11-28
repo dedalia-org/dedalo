@@ -15,7 +15,11 @@
  */
 
 import { createOntologyCache } from './cache_factory.ts';
-import { registerOntologyCacheClearer } from './cache_invalidation.ts';
+import {
+	currentOntologyGeneration,
+	memoizeAtGeneration,
+	registerOntologyCacheClearer,
+} from './cache_invalidation.ts';
 import { findFirstChildByModel, getSectionRealTipo } from './resolver.ts';
 
 /** PHP section_map::SCOPE_FALLBACK chain. */
@@ -33,6 +37,7 @@ registerOntologyCacheClearer(clearSectionMapCache);
 export async function getSectionMap(sectionTipo: string): Promise<Record<string, unknown> | null> {
 	const cached = sectionMapCache.get(sectionTipo);
 	if (cached !== undefined) return cached;
+	const generation = currentOntologyGeneration();
 	// The FIRST section_map child in sibling order (findFirstChildByModel): a
 	// section may hold two, and an unordered pick answered either.
 	let node = await findFirstChildByModel(sectionTipo, 'section_map');
@@ -43,7 +48,7 @@ export async function getSectionMap(sectionTipo: string): Promise<Record<string,
 		if (real !== sectionTipo) node = await findFirstChildByModel(real, 'section_map');
 	}
 	const map = node?.properties ?? null;
-	sectionMapCache.set(sectionTipo, map);
+	memoizeAtGeneration(sectionMapCache, sectionTipo, map, generation);
 	return map;
 }
 

@@ -104,7 +104,11 @@ import { canonicalizeStoredSectionId } from '../../concepts/section_id.ts';
 import type { MatrixJsonbColumn } from '../../db/matrix.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import { createOntologyCache } from '../../ontology/cache_factory.ts';
-import { registerOntologyCacheClearer } from '../../ontology/cache_invalidation.ts';
+import {
+	currentOntologyGeneration,
+	memoizeAtGeneration,
+	registerOntologyCacheClearer,
+} from '../../ontology/cache_invalidation.ts';
 import { DATA_NOLAN, ONTOLOGY_TLD } from '../../ontology/ontology_tipos.ts';
 import { editScopeComponents } from '../../ontology/virtual_scope.ts';
 
@@ -417,6 +421,7 @@ export async function normalizeDefaultItems(
 export async function getSectionDefaultsSpec(sectionTipo: string): Promise<SectionDefaultsSpec> {
 	const cached = sectionDefaultsSpecCache.get(sectionTipo);
 	if (cached !== undefined) return cached;
+	const generation = currentOntologyGeneration();
 
 	const { getColumnNameByModel, getComponentFilterTipo, getModelByTipo } = await import(
 		'../../ontology/resolver.ts'
@@ -460,7 +465,7 @@ export async function getSectionDefaultsSpec(sectionTipo: string): Promise<Secti
 		items,
 		ontologyTld: requiredOntologyTld(sectionTipo),
 	};
-	sectionDefaultsSpecCache.set(sectionTipo, spec);
+	memoizeAtGeneration(sectionDefaultsSpecCache, sectionTipo, spec, generation);
 	return spec;
 }
 

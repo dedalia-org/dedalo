@@ -64,7 +64,11 @@ import { readMatrixRecord } from '../db/matrix.ts';
 import { sql } from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { createDataCache } from '../ontology/cache_factory.ts';
-import { registerOntologyCacheClearer } from '../ontology/cache_invalidation.ts';
+import {
+	currentOntologyGeneration,
+	memoizeAtGeneration,
+	registerOntologyCacheClearer,
+} from '../ontology/cache_invalidation.ts';
 import {
 	getColumnNameByModel,
 	getMatrixTableFromTipo,
@@ -236,6 +240,7 @@ export async function getMainLang(sectionTipo: string): Promise<string> {
 	if (sectionTipo === 'lg1') return 'lg-eng';
 	const cached = mainLangCache.get(sectionTipo);
 	if (cached !== undefined) return cached;
+	const generation = currentOntologyGeneration();
 
 	let mainLang: string | null = null;
 	const tld = (getTldFromTipo(sectionTipo) ?? '').toLowerCase();
@@ -267,7 +272,7 @@ export async function getMainLang(sectionTipo: string): Promise<string> {
 		else if (sectionTipo === 'hierarchy1') mainLang = config.lang.dataLangDefault;
 		else mainLang = 'lg-eng';
 	}
-	mainLangCache.set(sectionTipo, mainLang);
+	memoizeAtGeneration(mainLangCache, sectionTipo, mainLang, generation);
 	return mainLang;
 }
 
@@ -537,6 +542,7 @@ export async function getTermTextByLocator(
 
 	const scopeKey = scope ?? '';
 	const cacheUid = `${sectionTipo}_${sectionId}_${scopeKey}_${lang}`;
+	const generation = currentOntologyGeneration();
 	const termTipos = await getTermTipos(sectionTipo, scope);
 	// A term crossing into other records never touches the cache (T1-32).
 	const cacheable = !(await termCrossesRecords(sectionTipo, termTipos));
@@ -554,7 +560,7 @@ export async function getTermTextByLocator(
 						await getFieldsSeparator(sectionTipo, scope),
 					),
 				);
-	if (cacheable) storeTerm(cacheUid, value);
+	if (cacheable) storeTerm(cacheUid, value, generation);
 	return value;
 }
 
@@ -590,10 +596,13 @@ async function termParts(
 	return fragments;
 }
 
-/** Bounded content-keyed store (PHP's O(1) whole-cache drop on overflow). */
-function storeTerm(cacheUid: string, value: TermText): void {
+/**
+ * Bounded content-keyed store (PHP's O(1) whole-cache drop on overflow), under
+ * the hub generation the read started at (RCD-45: never re-seeds a cleared cache).
+ */
+function storeTerm(cacheUid: string, value: TermText, generation: number): void {
 	if (termByLocatorCache.size >= 1000) termByLocatorCache.clear();
-	termByLocatorCache.set(cacheUid, value);
+	memoizeAtGeneration(termByLocatorCache, cacheUid, value, generation);
 }
 
 /**
@@ -654,6 +663,7 @@ export async function getDdoValueByLocator(
 	if (tipos.length === 0) return '';
 
 	const cacheUid = `${sectionTipo}_${sectionId}_ddo:${tipos.join('+')}_${lang}`;
+	const generation = currentOntologyGeneration();
 	const cacheable = !(await termCrossesRecords(sectionTipo, tipos));
 	const cached = cacheable ? termByLocatorCache.get(cacheUid) : undefined;
 	if (cached !== undefined) return cached.text;
@@ -661,6 +671,6 @@ export async function getDdoValueByLocator(
 	const value = await joinCrossingGuarded(cacheable, cacheUid, async () =>
 		joinParts(await termParts(sectionTipo, sectionId, tipos, lang, opts), fieldsSeparator),
 	);
-	if (cacheable) storeTerm(cacheUid, value);
+	if (cacheable) storeTerm(cacheUid, value, generation);
 	return value.text;
 }

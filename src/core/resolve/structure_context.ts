@@ -41,6 +41,7 @@ import { resolveDataTipo } from '../ontology/alias.ts';
 import { createOntologyCache } from '../ontology/cache_factory.ts';
 import {
 	currentOntologyGeneration,
+	memoizeAtGeneration,
 	registerOntologyCacheClearer,
 } from '../ontology/cache_invalidation.ts';
 import { labelByTipo, resolveLabel, termByTipo } from '../ontology/labels.ts';
@@ -538,8 +539,9 @@ async function buildCore(
 		sectionListChildView,
 	};
 	// skip memoizing a core built across an ontology write (it may hold the
-	// pre-edit css/properties): the caller still gets it
-	if (generation === currentOntologyGeneration()) coreCache.set(cacheKey, core);
+	// pre-edit css/properties) or inside a transaction (S1-14): the caller
+	// still gets it
+	memoizeAtGeneration(coreCache, cacheKey, core, generation);
 	return core;
 }
 
