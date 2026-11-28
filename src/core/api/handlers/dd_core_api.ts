@@ -1336,9 +1336,6 @@ export const coreApiActions: Record<string, ActionHandler> = {
 		const { authorizeSectionRecord, authorizeSectionTarget } = await import(
 			'../../security/write_door.ts'
 		);
-		const { deleteSectionRecord, deleteSectionData } = await import(
-			'../../section/record/delete_record.ts'
-		);
 		// Targets: the explicit section_id, or the SQO's matched records
 		// (PHP sections::delete runs the search then deletes each row).
 		// Multi-record deletes are a GLOBAL-ADMIN operation (fail closed).
@@ -1414,128 +1411,21 @@ export const coreApiActions: Record<string, ActionHandler> = {
 				.filter((row) => row.section_tipo === sectionTipo)
 				.map((row) => Number(row.section_id));
 		}
-		// Int addresses (WC-2026-08-10-section-id-int-canonical).
-		const deleted: number[] = [];
-		const { logActivity, hostFromClientIp } = await import('./activity_log.ts');
-		const { getMatrixTableFromTipo: tableOf } = await import('../../ontology/resolver.ts');
-		const activityHost = hostFromClientIp(context.clientIp);
-		// HIERARCHY/ONTOLOGY registry records cascade: deleting one
-		// uninstalls its whole TLD (dd_ontology nodes + main + node
-		// records — PHP ontology::delete_main, fired before the record
-		// delete). Global-admin only, matching the structural blast radius.
-		{
-			const { ONTOLOGY_MAIN_SECTIONS, assertRegistryCascadeAllowed, deleteOntologyMain } =
-				await import('../../ontology/ontology_delete.ts');
-			if (ONTOLOGY_MAIN_SECTIONS.has(sectionTipo) && deleteMode === 'delete_record') {
-				if (!principal.isGlobalAdmin) {
-					throw new DedaloError('perm.denied', {
-						message: 'delete: ontology-main cascade requires global admin',
-						coordinates: { section_tipo: sectionTipo, operation: 'delete_ontology_main' },
-					});
-				}
-				const { deleteSectionRecord: cascadeDelete } = await import(
-					'../../section/record/delete_record.ts'
-				);
-				// HIER-REBUILD: every target's cascade is admitted BEFORE the first
-				// one runs (a protected TLD, or a TLD another registry record still
-				// declares → ontology.teardown_refused), so a multi-delete refuses
-				// whole instead of half-uninstalling (WC-2026-11-10-hierarchy-rebuild-ownership).
-				for (const targetId of targets) {
-					await assertRegistryCascadeAllowed(sectionTipo, targetId);
-				}
-				// Int addresses, matching the plain-delete echo below
-				// (WC-2026-08-10-section-id-int-canonical — String() minting repealed).
-				const cascaded: number[] = [];
-				for (const targetId of targets) {
-					const cascade = await deleteOntologyMain(sectionTipo, targetId, (st, id) =>
-						cascadeDelete(st, id, principal.userId),
-					);
-					if (!cascade.ok) {
-						throw new DedaloError('record.delete_failed', {
-							message: `delete: ontology cascade failed (${cascade.errors.join('; ')})`,
-							coordinates: { section_tipo: sectionTipo, section_id: targetId },
-						});
-					}
-					cascaded.push(targetId);
-				}
-				return { status: 200, body: ok(cascaded, { requestId: context.requestId }) };
-			}
-		}
-		// Children-exist refusal (PHP sections::delete :535-593): a delete_record
-		// on a tree/thesaurus parent that still has children is SKIPPED so its
-		// subtree is never orphaned. Bypassed by options.delete_with_children;
-		// never applies in delete_data mode. Lives HERE (the orchestrator), not
-		// the engine — the ontology-main cascade above legitimately tears down
-		// whole trees through deleteSectionRecord. Resolve the section's
-		// component_relation_children tipo ONCE (PHP get_children_tipo).
-		let relationChildrenTipo: string | null = null;
-		if (!deleteWithChildren && deleteMode === 'delete_record') {
-			const { getChildrenTipo } = await import('../../relations/children.ts');
-			relationChildrenTipo = await getChildrenTipo(sectionTipo);
-		}
-		/** Parents kept because they still have children (the notice's `not_deleted`). */
-		const skippedIds: number[] = [];
-		for (const targetId of targets) {
-			if (relationChildrenTipo !== null) {
-				// PHP reads component_relation_children->get_data() — the COMPUTED
-				// inverse getChildren(), never a stored value (:574-593). The error
-				// enumerates the child ids like PHP; the record is skipped, not
-				// deleted and not audited.
-				const { getChildren } = await import('../../relations/children.ts');
-				const children = await getChildren(targetId, sectionTipo, relationChildrenTipo);
-				if (children.length > 0) {
-					const childIds = children.map((child) => child.section_id).join(',');
-					console.warn(
-						`[delete] skipped record deletion because it has children : ${targetId} [${childIds}]`,
-					);
-					skippedIds.push(targetId);
-					continue;
-				}
-			}
-			const outcome =
-				deleteMode === 'delete_record'
-					? await deleteSectionRecord(sectionTipo, targetId, principal.userId)
-					: await deleteSectionData(sectionTipo, targetId, principal.userId);
-			deleted.push(...outcome.deleted);
-			if (outcome.deleted.length > 0) {
-				// Activity audit (PHP 'DELETE' code 4). PHP QUIRK mirrored: the
-				// delete_data logger hardcodes delete_mode 'delete_record' too.
-				await logActivity({
-					what: 'DELETE',
-					tipo: sectionTipo,
-					userId: principal.userId,
-					host: activityHost,
-					data: {
-						msg:
-							deleteMode === 'delete_record'
-								? 'DEBUG INFO section_record::delete Deleted section record and its own references. Full deleted record'
-								: 'Empty section record and children data',
-						tipo: sectionTipo,
-						table: (await tableOf(sectionTipo)) ?? 'matrix',
-						section_id: targetId,
-						delete_mode: 'delete_record',
-						section_tipo: sectionTipo,
-					},
-				});
-			}
-		}
-		// Security-cache invalidation (SEC): deleting a user or profile record can
-		// change grants/assignments in ways a per-component save never sees. Drop
-		// the affected caches so access reflects the deletion on the next request.
-		if (deleted.length > 0) {
-			const { invalidateSecurityCachesForSection } = await import('../../security/permissions.ts');
-			invalidateSecurityCachesForSection(sectionTipo);
-			// THE REVOCATION SEAM (P1-4, SEC-08). Dropping the caches is not
-			// revocation: deleting a user left the session row and its media marker
-			// untouched, so the token kept resolving and the cookie kept reading the
-			// whole media tree. `delete_data` counts too — it empties dd133, which is
-			// the same "this account is over" transition without the row removal.
-			// A no-op for every non-users section.
-			const { revokeDeletedAccountAccess } = await import('../../security/revocation.ts');
-			for (const deletedId of deleted) {
-				revokeDeletedAccountAccess(sectionTipo, deletedId, `${sectionTipo} record delete`);
-			}
-		}
+		// THE RECORD-DELETE DOOR (RCD-05, WC-2026-11-28-record-delete-one-door):
+		// the registry cascade (global admin), the children-exist refusal, the
+		// engine, the Activity row, cache invalidation and revocation — ONE
+		// orchestration shared with the MCP / agent delete tool. Int addresses
+		// (WC-2026-08-10-section-id-int-canonical).
+		const { deleteRecordsThroughDoor } = await import('../../section/record/delete_door.ts');
+		const { deleted, notDeleted: skippedIds } = await deleteRecordsThroughDoor({
+			principal,
+			sectionTipo,
+			targets,
+			mode: deleteMode,
+			deleteWithChildren,
+			clientIp: context.clientIp,
+			revocationReason: `${sectionTipo} record delete`,
+		});
 		// PHP keeps msg 'OK. Request done' even when records were skipped (its
 		// :681 errors check tests an undefined local — always false); the skip
 		// reasons travel in `errors` (PHP response->errors passthrough).

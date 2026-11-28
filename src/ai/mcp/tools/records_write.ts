@@ -197,6 +197,14 @@ export async function createRecord(
 /**
  * Delete one record (delete_record mode: Time Machine snapshot first, then row
  * removal — recoverable through the TM history, like the human delete action).
+ *
+ * THE RECORD-DELETE DOOR (RCD-05, WC-2026-11-28-record-delete-one-door): after
+ * the record door, the SAME orchestration as the human delete — a registry
+ * record (hierarchy1 / ontology35) is a TLD uninstall, global admin only and
+ * ownership-checked; a tree parent with children is refused
+ * (`record.delete_children_refused`, nothing deleted — an agent never orphans
+ * a subtree); every deletion writes its Activity row and runs the account
+ * revocation seam. This door never accepts orphaning.
  */
 export async function deleteRecord(
 	principal: Principal,
@@ -208,15 +216,23 @@ export async function deleteRecord(
 		{ section_tipo: sectionTipo, section_id: input.section_id },
 		'mcp.delete',
 	);
-	const { deleteSectionRecord } = await import('../../../core/section/record/delete_record.ts');
-	const outcome = await deleteSectionRecord(grant.sectionTipo, grant.sectionId, principal.userId);
-	// THE REVOCATION SEAM (P1-4, SEC-08): deleting a user record ends that account's
-	// sessions, media markers and pending recovery codes. A no-op for any other section.
-	if (outcome.deleted.length > 0) {
-		const { revokeDeletedAccountAccess } = await import('../../../core/security/revocation.ts');
-		for (const deletedId of outcome.deleted) {
-			revokeDeletedAccountAccess(sectionTipo, deletedId, 'mcp delete_record');
-		}
+	const { deleteRecordsThroughDoor } = await import('../../../core/section/record/delete_door.ts');
+	const { currentRequestContext } = await import('../../../core/security/request_context.ts');
+	const outcome = await deleteRecordsThroughDoor({
+		principal,
+		sectionTipo: grant.sectionTipo,
+		targets: [grant.sectionId],
+		mode: 'delete_record',
+		deleteWithChildren: false,
+		clientIp: currentRequestContext()?.clientIp,
+		revocationReason: 'mcp delete_record',
+	});
+	if (outcome.notDeleted.length > 0) {
+		throw new DedaloError('record.delete_children_refused', {
+			message: `mcp.delete: ${grant.sectionTipo}/${grant.sectionId} still has children; not deleted`,
+			coordinates: { section_tipo: grant.sectionTipo, section_id: grant.sectionId },
+			details: { not_deleted: outcome.notDeleted.join(',') },
+		});
 	}
 	return { deleted: outcome.deleted };
 }
@@ -310,7 +326,9 @@ export const RECORDS_WRITE_SPECS: ToolSpec[] = [
 		description:
 			'Delete one record as the configured user (write permission enforced ' +
 			'server-side). A full Time Machine snapshot is stored first, so the ' +
-			'record remains recoverable.',
+			'record remains recoverable. A record that still has children is refused ' +
+			'(record.delete_children_refused); a hierarchy/ontology registry record ' +
+			'(hierarchy1, ontology35) uninstalls its whole TLD and needs a global admin.',
 		tier: 'primitive',
 		write: true,
 		annotations: {
