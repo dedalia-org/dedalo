@@ -17,9 +17,90 @@
  *   - the prototype is wired with the common + tool-specific lifecycle methods.
  *
  * This is the locked client template (layer 1: module-load + construct + wiring).
+ *
+ * Plus the "Assign speakers" person-tag scan (collect_person_tags): it runs
+ * tr's LINEAR `person_tag` mark, not the inline lazy regex that was O(n²) on a
+ * line of unterminated openers and froze the tab. Pinned two ways: a hostile
+ * line stays under a time bound the old regex misses (~860 ms on 190 KB), and
+ * on benign seeded texts the scan equals the old regex VERBATIM (the oracle).
  */
 
-import {tool_transcription} from '../../../tools/tool_transcription/js/tool_transcription.js'
+import * as transcription_module from '../../../tools/tool_transcription/js/tool_transcription.js'
+
+const {tool_transcription} = transcription_module
+
+// the retired inline scan, verbatim (assign_speakers before the linear mark)
+const OLD_TAG_RE_SOURCE = /\[person-([a-z])-([0-9]{1,6})-([^-]{0,22}?)-data:(.*?):data\]/g
+
+// the retired loop, verbatim, over the oracle regex
+const old_collect = function( value ) {
+	const TAG_RE	= new RegExp(OLD_TAG_RE_SOURCE.source, OLD_TAG_RE_SOURCE.flags)
+	const found		= new Map()
+	let match
+	while ((match = TAG_RE.exec( value ))!==null) {
+		const tag = match[0]
+		let entry = found.get( tag )
+		if (!entry) {
+			entry = { tag: tag, label: match[3], data: match[4], count: 0, indexes: [] }
+			found.set( tag, entry )
+		}
+		entry.count++
+		if (entry.indexes.length<2) {
+			entry.indexes.push( match.index )
+		}
+	}
+	return found
+}
+
+// seeded benign texts (mulberry32): real tags, placeholders, near-misses
+const mulberry32 = (seed) => {
+	let state = seed >>> 0
+	return () => {
+		state = (state + 0x6d2b79f5) >>> 0
+		let t = state
+		t = Math.imul(t ^ (t >>> 15), t | 1)
+		t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+		return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+	}
+}
+const PIECES = [
+	"[person-a-1-P1-data::data]",
+	"[person-a-2-P2-data::data]",
+	"[person-a-1-Ana-data:{'section_tipo':'test3','section_id':'1'}:data]",
+	"[person-b-12-Joan Ros-data:{'section_tipo':'test3','section_id':'2'}:data]",
+	"[person-a-123456-" + 'L'.repeat(22) + "-data:x:data]",
+	"[person-a-1-" + 'L'.repeat(23) + "-data:x:data]",
+	"[person-a-1234567-X-data::data]",
+	"[person-a--X-data::data]",
+	"[person-A-1-X-data::data]",
+	"[person-a-1-a-b-data::data]",
+	"[person-a-1--data::data]",
+	"[person-a-1-X-data:a]b:data]",
+	"[person-a-1-X-data:",
+	":data]",
+	"[TC_00:01:02.500_TC]",
+	"<p>",
+	"</p>",
+	" texto ",
+	"-",
+	"[",
+	"]",
+	"\n",
+]
+const seeded_texts = (seed, count) => {
+	const random = mulberry32(seed)
+	const texts = []
+	for (let i = 0; i < count; i++) {
+		let text = ''
+		const pieces = 1 + Math.floor(random() * 14)
+		for (let j = 0; j < pieces; j++) {
+			text += PIECES[Math.floor(random() * PIECES.length)]
+		}
+		texts.push(text)
+	}
+	return texts
+}
+const as_rows = (found) => [...found.values()].map( e => [e.tag, e.label, e.data, e.count, ...e.indexes] )
 
 
 
@@ -68,6 +149,30 @@ describe('TOOL_TRANSCRIPTION CLIENT TEST', function() {
 		assert.equal(typeof tool_transcription.prototype.automatic_transcription, 'function', 'expected automatic_transcription defined')
 		assert.equal(typeof tool_transcription.prototype.automatic_transcription_server, 'function', 'expected automatic_transcription_server defined')
 		assert.equal(typeof tool_transcription.prototype.check_server_transcriber_status, 'function', 'expected check_server_transcriber_status defined')
+	})
+
+	it('collect_person_tags equals the retired regex on benign seeded texts', function() {
+		const collect = transcription_module.collect_person_tags
+		assert.equal(typeof collect, 'function', 'expected collect_person_tags exported')
+		let matched = 0
+		for (const text of seeded_texts(20261128, 3000)) {
+			const expected = as_rows(old_collect(text))
+			assert.deepEqual(as_rows(collect(text)), expected, `scan differs on ${JSON.stringify(text)}`)
+			matched += expected.length
+		}
+		// a dead scan (nothing ever matched) must not pass as "equal"
+		assert.isAbove(matched, 1000, 'expected the seeded texts to carry real tags')
+	})
+
+	it('"Assign speakers" scan is linear on a line of unterminated person openers', async function() {
+		const BOUND_MS	= 300
+		const hostile	= '[person-a-1-x-data:'.repeat(10000) // 190 KB, no closer
+		const self		= { transcription_component: { data: { tags_persons: [], entries: [] } } }
+		const start		= performance.now()
+		const result	= await tool_transcription.prototype.assign_speakers.call(self, { value: hostile })
+		const elapsed	= performance.now() - start
+		assert.strictEqual(result, false, 'no tag closes: nothing to offer')
+		assert.isBelow(elapsed, BOUND_MS, `assign_speakers took ${Math.round(elapsed)} ms on ${hostile.length} chars`)
 	})
 
 })

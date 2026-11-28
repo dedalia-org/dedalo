@@ -78,6 +78,7 @@
 	import { render_tool_transcription } from './render_tool_transcription.js'
 	import { parse_transcript, segments_to_html, tc_to_seconds } from '../transcribers/lib/paragraphs.js'
 	import { ui } from '../../../core/common/js/ui.js'
+	import { tr } from '../../../core/common/js/tr.js'
 	import { installed_answer, MODEL_STATES, model_state_of } from './transcription_report.js'
 
 
@@ -1612,6 +1613,42 @@ export const build_placeholder_tag = function( n ) {
 
 
 /**
+* COLLECT_PERSON_TAGS
+* Every DISTINCT person tag in a transcription text, in first-seen order. The
+* label field never carries '-' (the tag field separator) and the data payload
+* uses single quotes, so this scan is exact.
+* (!) The scan is tr's shared `person_tag` mark — the LINEAR scanner, never an
+* inline lazy `-data:(.*?):data` regex: that was O(n²) on a line of
+* unterminated openers and froze the tab on "Assign speakers"
+* (gate: test_tool_transcription, hostile bound + equivalence with the old regex).
+*
+* @param {string} value - the stored html
+* @returns {Map<string,Object>} tag string -> {tag, label, data, count, indexes (first two)}
+*/
+export const collect_person_tags = function( value ) {
+
+	const pattern	= tr.get_mark_pattern('person_tag')
+	const found		= new Map()
+	let match
+	while ((match = pattern.exec( value ))!==null) {
+		const tag = match[0]
+		let entry = found.get( tag )
+		if (!entry) {
+			entry = { tag: tag, label: match[3], data: match[4], count: 0, indexes: [] }
+			found.set( tag, entry )
+		}
+		entry.count++
+		if (entry.indexes.length<2) {
+			entry.indexes.push( match.index )
+		}
+	}
+
+	return found
+}//end collect_person_tags
+
+
+
+/**
 * ASSIGN_SPEAKERS
 * Bind identities to the speaker tags of the STORED transcription — any time,
 * not only right after a run.
@@ -1659,24 +1696,8 @@ tool_transcription.prototype.assign_speakers = function( options ) {
 		? opts.value
 		: ((entries[key] || {}).value || '')
 
-	// Every DISTINCT person tag in the stored text. The label field never
-	// carries '-' (the tag field separator) and the data payload uses single
-	// quotes, so this scan is exact.
-	const TAG_RE	= /\[person-([a-z])-([0-9]{1,6})-([^-]{0,22}?)-data:(.*?):data\]/g
-	const found		= new Map() // tag string -> descriptor
-	let match
-	while ((match = TAG_RE.exec( value ))!==null) {
-		const tag = match[0]
-		let entry = found.get( tag )
-		if (!entry) {
-			entry = { tag: tag, label: match[3], data: match[4], count: 0, indexes: [] }
-			found.set( tag, entry )
-		}
-		entry.count++
-		if (entry.indexes.length<2) {
-			entry.indexes.push( match.index )
-		}
-	}
+	// Every DISTINCT person tag in the stored text (linear scan).
+	const found = collect_person_tags( value )
 	if (found.size===0 || persons.length===0) {
 		return Promise.resolve( false )
 	}
