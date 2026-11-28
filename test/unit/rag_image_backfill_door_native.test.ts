@@ -1,0 +1,87 @@
+/**
+ * RCD-08 review — the upgrade instruction must name a door that REFRESHES IMAGES.
+ *
+ * WC-2026-11-28-rag-image-context-acl withholds every pre-law image row from every caller
+ * until its record is re-indexed. The operator-facing instruction (the changelog fragment and
+ * the WC entry) once said "run the image backfill", a procedure that does not exist; the only
+ * documented direct backfill (`indexRecordText`) re-embeds text alone, so following it left
+ * image search empty install-wide.
+ *
+ * Outcome, not spelling: every `RagIndexer.<method>(` the two texts name is INVOKED here with
+ * spied halves and must reach `indexRecordImages`; a named `RagQueue.enqueue()` path must
+ * drain through a dispatch that reaches it too. At least one door must be named.
+ */
+import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { RagIndexer } from '../../src/ai/rag/indexer.ts';
+import { RagQueue } from '../../src/ai/rag/queue.ts';
+
+const ROOT = join(import.meta.dir, '..', '..');
+const TEXTS = [
+	'changes/unreleased/rag-image-context-acl.md',
+	'engineering/wire_contract/WC-2026-11-28-rag-image-context-acl.md',
+];
+
+/** Every `RagIndexer.<method>(` the text names. */
+function namedIndexerDoors(text: string): string[] {
+	const names = new Set<string>();
+	for (const m of text.matchAll(/`RagIndexer\.([A-Za-z_]+)\(/g)) names.add(m[1] as string);
+	return [...names];
+}
+
+/** Invoke a RagIndexer prototype method with spied halves; true when images were refreshed. */
+async function reachesImages(method: string): Promise<boolean> {
+	const fn = (RagIndexer.prototype as unknown as Record<string, unknown>)[method];
+	if (typeof fn !== 'function') throw new Error(`RagIndexer.${method} does not exist`);
+	let images = 0;
+	const self = {
+		indexRecordText: async () => true,
+		indexRecordImages: async () => {
+			images++;
+			return true;
+		},
+	};
+	await (fn as (this: unknown, l: unknown) => Promise<unknown>).call(self, {
+		sectionTipo: 'test2',
+		sectionId: 1,
+	});
+	return images > 0;
+}
+
+describe('RCD-08 upgrade instruction names an image-refreshing door', () => {
+	for (const rel of TEXTS) {
+		test(`${rel}: every named RagIndexer door refreshes images`, async () => {
+			const text = readFileSync(join(ROOT, rel), 'utf8');
+			const doors = namedIndexerDoors(text);
+			expect(doors.length).toBeGreaterThan(0);
+			for (const door of doors)
+				expect({ door, images: await reachesImages(door) }).toEqual({ door, images: true });
+		});
+
+		test(`${rel}: a named queue path drains through an image-refreshing dispatch`, async () => {
+			const text = readFileSync(join(ROOT, rel), 'utf8');
+			if (!text.includes('RagQueue.enqueue()')) return;
+			let images = 0;
+			const queue = new RagQueue({} as never).setIndexer({
+				indexRecord: (l) =>
+					RagIndexer.prototype.indexRecord.call(
+						{
+							indexRecordText: async () => true,
+							indexRecordImages: async () => {
+								images++;
+								return true;
+							},
+						} as unknown as RagIndexer,
+						l,
+					),
+				deleteRecord: async () => true,
+			});
+			await (queue as unknown as { indexerIndex(l: unknown): Promise<boolean> }).indexerIndex({
+				sectionTipo: 'test2',
+				sectionId: 1,
+			});
+			expect(images).toBe(1);
+		});
+	}
+});

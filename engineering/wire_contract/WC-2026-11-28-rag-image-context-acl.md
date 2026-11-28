@@ -32,8 +32,11 @@ could probe it through the hybrid lexical legs.
   `gateSeedVectors`, `semanticSearch` / `retrievePassages`).
 - **Pre-law rows:** an image row (`chunk_meta.media_tipo`) with context text and NO
   `contributors` key cannot say what wrote its text → withheld from EVERY caller (global admin
-  included) until re-indexed. Operators: run the image backfill after upgrading (rag.md
-  *Backfill*); image rows with an empty context are unaffected.
+  included) until re-indexed. Operators: after upgrading, re-index every record with images
+  through `RagIndexer.indexRecord(locator)` (text AND images), or `RagQueue.enqueue()` + drain
+  (`src/ai/rag/cli/rag_drain.ts`, whose dispatch is `indexRecord`). NOT `indexRecordText`: it
+  re-embeds text only and leaves every pre-law image row withheld. Image rows with an empty
+  context are unaffected.
 - Consumer-visible: fewer hits for roles lacking a role component; the hit / object shape is
   unchanged.
 
