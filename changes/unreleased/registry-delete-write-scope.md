@@ -12,5 +12,5 @@ nodes. With `DEDALO_MCP_WRITE_SECTIONS` or `DEDALO_AGENT_WRITE_SECTIONS` set, an
 MCP delete of such a record checked only the registry section it named, so it also removed
 records in sections outside the list. Now the ontology registry and the TLD's node section
 must be listed too. If one is missing, the delete is refused with `perm.section_not_writable`
-before anything is locked or changed. The web client is not affected, because the allowlist
-applies only to the assistant and the MCP server.
+before any teardown row is locked or anything is changed. The web client is not affected,
+because the allowlist applies only to the assistant and the MCP server.
