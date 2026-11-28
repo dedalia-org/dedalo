@@ -286,7 +286,8 @@ function ownUserName(): string | null {
  * Are the agent's production dependencies present in the tree (`bun run hostagent:install`
  * ran)? Every `dependencies` entry of the agent's package.json must have its own package.json
  * under the agent's node_modules; no development package may be there (init's own rule,
- * AGENT_DEV_DEPENDENCIES: init refuses such a source); and Bun's in-tree cache must be absent
+ * AGENT_DEV_DEPENDENCIES: init refuses such a source; read from the package.json's
+ * devDependencies, which that list is held equal to); and Bun's in-tree cache must be absent
  * (AGENT_IN_TREE_CACHE: its absolute links make install.sh refuse the whole source). A tree
  * failing either is NOT ready — the block's step 2 then reinstalls node_modules afresh. An unreadable package.json is `false`: the
  * block then installs them, and the install is what reports a broken tree. Async (request path).
@@ -294,25 +295,25 @@ function ownUserName(): string | null {
 export async function agentDepsInstalled(root: string): Promise<boolean> {
 	const { access, lstat, readFile } = await import('node:fs/promises');
 	const { AGENT_IN_TREE_CACHE } = await import('../../publication_host/drafts.ts');
-	const { AGENT_DEV_DEPENDENCIES } = await import(
-		'../../../../publication/host_agent/src/provision/plan.ts'
-	);
 	const agentDir = join(root, 'publication', 'host_agent');
+	// The development packages are the judged tree's OWN devDependencies — the list init's
+	// AGENT_DEV_DEPENDENCIES is held equal to (tests/provision_plan.test.ts) — read here, not
+	// imported: the engine reaches the agent package only through its admitted leaves.
+	let devNames: string[];
 	try {
 		const manifest = JSON.parse(await readFile(join(agentDir, 'package.json'), 'utf8')) as {
 			dependencies?: Record<string, string>;
+			devDependencies?: Record<string, string>;
 		};
 		const names = Object.keys(manifest.dependencies ?? {});
+		devNames = Object.keys(manifest.devDependencies ?? {});
 		await Promise.all(
 			names.map((name) => access(join(agentDir, 'node_modules', name, 'package.json'))),
 		);
 	} catch {
 		return false;
 	}
-	const forbidden = [
-		AGENT_IN_TREE_CACHE,
-		...AGENT_DEV_DEPENDENCIES.map((name) => join('node_modules', name)),
-	];
+	const forbidden = [AGENT_IN_TREE_CACHE, ...devNames.map((name) => join('node_modules', name))];
 	for (const rel of forbidden) {
 		try {
 			await lstat(join(agentDir, rel));
