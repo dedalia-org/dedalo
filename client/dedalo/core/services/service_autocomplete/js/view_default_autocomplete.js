@@ -34,8 +34,6 @@
 	// component_external so a state never gets two different words.
 	import {source_status_label} from '../../../component_external/js/external_render.js'
 	import {request_failed, response_data} from '../../../common/js/api_error.js'
-	// the ONE escaper at the render boundary (render_escape_tripwire)
-	import {render_value} from '../../../common/js/utils/render_escape.js'
 
 
 
@@ -1048,11 +1046,11 @@ export const render_filters_selector = function(self) {
 							path			: path,
 							format 			: 'relation'
 						},
+						// a datalist label is RECORD text built from the TARGET
+						// section's show ddos (datalist.ts resolveDdoLabel, joined
+						// ' | '): always TEXT. The filter component's own
+						// render_class says nothing about those values (RCD-41)
 						label	: current_datalist.label,
-						// the filter component's own class (server-stamped on its
-						// context): a datalist label is RECORD text, escaped unless
-						// the server says the model is sanitized markup (RCD-41)
-						render_class	: current_filter.context.render_class,
 						change	: function(input_node){
 
 							// reset search cache
@@ -1228,7 +1226,7 @@ const safe_json_parse = function(key) {
 *
 * @param {Object} self          - The service_autocomplete instance
 * @param {Object} datalist_item - Filter item descriptor with id, value, label, change
-*   and optional render_class (absent → the label is escaped as text)
+*   (the label is record text: always escaped)
 * @returns {HTMLElement} The assembled `<li>` element
 */
 const render_option_checkbox = function(self, datalist_item) {
@@ -1247,7 +1245,7 @@ const render_option_checkbox = function(self, datalist_item) {
 	// enters the sink through the ONE escaper, never raw
 		const section_label = ui.create_dom_element({
 			element_type	: 'label',
-			inner_html		: render_value(label, datalist_item.render_class),
+			text_content	: String(label ?? ''),
 			title			: label,
 			parent			: li
 		})

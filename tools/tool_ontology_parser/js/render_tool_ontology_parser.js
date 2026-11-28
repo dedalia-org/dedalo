@@ -72,7 +72,7 @@ const _render_msg_lines = (target, lines) => {
 * @param {HTMLElement} container
 * @returns {Promise<void>}
 */
-const paint_status = async function(self, container) {
+export const paint_status = async function(self, container) {
 
 	container.replaceChildren()
 	container.classList.remove('ok', 'incomplete')

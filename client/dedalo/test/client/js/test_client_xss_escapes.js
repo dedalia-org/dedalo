@@ -26,7 +26,7 @@ import {extract_node_fields} from '../../../core/section/js/build_graph_data.js'
 import {url_vars_to_object} from '../../../core/common/js/utils/index.js'
 import {service_autocomplete} from '../../../core/services/service_autocomplete/js/service_autocomplete.js'
 import {execute_search_render, render_filters_selector} from '../../../core/services/service_autocomplete/js/view_default_autocomplete.js'
-import {render_ontologies_list} from '../../../tools/tool_ontology_parser/js/render_tool_ontology_parser.js'
+import {render_ontologies_list, paint_status} from '../../../tools/tool_ontology_parser/js/render_tool_ontology_parser.js'
 import {tool_transcription} from '../../../tools/tool_transcription/js/tool_transcription.js'
 import {ui} from '../../../core/common/js/ui.js'
 
@@ -195,7 +195,8 @@ describe('CLIENT XSS ESCAPES (record values are text)', function() {
 				context		: { section_tipo : 'test3', tipo : 'test89', label : 'N' },
 				datalist	: [{ section_id : 2, label : '<b>two</b>', value : { section_tipo : 'test3', section_id : 2 } }]
 			}, {
-				// an html-class component (sanitized on save): its markup is honoured
+				// an html-class FILTER component: its class says nothing about the
+				// label (built from the TARGET section's show ddos) — still text
 				context		: { section_tipo : 'test3', tipo : 'test17', label : 'H', render_class : 'html' },
 				datalist	: [{ section_id : 3, label : '<em>three</em>', value : { section_tipo : 'test3', section_id : 3 } }]
 			}] } }
@@ -211,7 +212,8 @@ describe('CLIENT XSS ESCAPES (record values are text)', function() {
 			assert.ok(labels[1].querySelector('input[type=checkbox]'), 'the checkbox still sits in its label')
 			assert.equal(labels[2].querySelector('b'), null, 'a text-class label never becomes an element')
 			assert.equal(labels[2].textContent, '<b>two</b>')
-			assert.ok(labels[3].querySelector('em'), 'an html-class label (server-sanitized) keeps its markup')
+			assert.equal(labels[3].querySelector('em'), null, 'the filter component class never makes a record label markup')
+			assert.equal(labels[3].textContent, '<em>three</em>')
 			assert.equal(window.__xss_fired, undefined, 'no payload may run')
 		} finally {
 			container.remove()
@@ -244,6 +246,29 @@ describe('CLIENT XSS ESCAPES (record values are text)', function() {
 			assert.equal(window.__xss_fired, undefined, 'no payload may run')
 		} finally {
 			holder.remove()
+		}
+	})
+
+	it('tool_ontology_parser: a registry tld with markup is TEXT in the status checklist (RCD-41)', async function() {
+
+		const self = {
+			selected_ontologies	: ['zzxss'],
+			get_tool_label		: () => null,
+			inspect_ontologies	: async () => ({ ok : true, data : { states : [
+				{ tld : XSS, inSync : true, matrixNodes : 1, mainNodeOk : true, drift : [] }
+			] } })
+		}
+		const container = document.createElement('div')
+		document.body.appendChild(container)
+		try {
+			await paint_status(self, container)
+			const label = container.querySelector('.status_checks .check_label')
+			assert.ok(label, 'the tld check line is painted')
+			assert.equal(container.querySelector('img'), null, 'no record value may be parsed as markup')
+			assert.equal(label.textContent, XSS, 'the exact tld expected as text')
+			assert.equal(window.__xss_fired, undefined, 'no payload may run')
+		} finally {
+			container.remove()
 		}
 	})
 
