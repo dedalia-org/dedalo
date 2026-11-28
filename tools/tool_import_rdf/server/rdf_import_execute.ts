@@ -32,7 +32,11 @@
  *     the ddo_map branch — creators → person → URI) is found among the records
  *     the target already links to, by walking the ddo_map path down to the
  *     resource's identifier; v6 answered null for an existing one and so skipped
- *     its children — here it is bound, and its children run.
+ *     its children — here it is bound, and its children run. A term's lookup
+ *     runs UNDER ITS CLAIM (RCD-22, `claimTermIdentifiers`): the value claim
+ *     lock of every identifier the plan's terms name, taken first in the IRI's
+ *     transaction, sorted — two concurrent imports linking one new term create
+ *     ONE record.
  *   - EVERY WRITE ASKS THE WRITE DOOR, as the importing principal: an existing
  *     record's component through `authorizeRecordAccess` (section floor, the
  *     dd128-aware pair, the write scope — `assertRecordWriteTarget` — of a record
@@ -75,7 +79,11 @@
 import { getComponentModel, getImportAppendPolicy } from '../../../src/core/components/registry.ts';
 import { compareLocators, type Locator } from '../../../src/core/concepts/locator.ts';
 import { readMatrixRecord } from '../../../src/core/db/matrix.ts';
-import { withSavepoint, withTransaction } from '../../../src/core/db/postgres.ts';
+import {
+	acquireValueClaimLock,
+	withSavepoint,
+	withTransaction,
+} from '../../../src/core/db/postgres.ts';
 import { DedaloError, isDedaloError, spec } from '../../../src/core/errors/dedalo_error.ts';
 import {
 	getColumnNameByModel,
@@ -877,6 +885,50 @@ function bornMatch(run: IriRun, op: RdfFindOrCreateOp): TermMatch {
 	return matchOfRecords(op, ids);
 }
 
+/** One identifier a term of the plan claims: `value` in `component_tipo` of `section_tipo`. */
+interface TermClaim {
+	readonly section_tipo: string;
+	readonly component_tipo: string;
+	readonly value: string;
+}
+
+/** The claims of one op: every identifier a find_or_create looks its term up by, none for any other op. */
+function opClaims(op: RdfImportOp): TermClaim[] {
+	if (op.op !== 'find_or_create') return [];
+	return identityOf(op)
+		.filter((value) => value !== '')
+		.map((value) => ({
+			section_tipo: op.section_tipo,
+			component_tipo: op.match_component_tipo,
+			value,
+		}));
+}
+
+/** Every claim of `ops`, deduped, in ONE order (the sorted claim key) whatever the plan's order. */
+function termClaims(ops: readonly RdfImportOp[]): TermClaim[] {
+	const byKey = new Map<string, TermClaim>();
+	for (const claim of ops.flatMap(opClaims)) {
+		byKey.set(`${claim.section_tipo}\u0000${claim.component_tipo}\u0000${claim.value}`, claim);
+	}
+	return [...byKey.keys()].sort().map((key) => byKey.get(key) as TermClaim);
+}
+
+/**
+ * THE TERM CLAIM (RCD-22, the law of the mapped importers — import_execute.ts
+ * `claimedRecord`): FIRST in the IRI's transaction, before any op, the value
+ * claim lock of every identifier every find_or_create names (its own, each
+ * equivalent, the http/https twins), sorted. The lookup then runs under it: a
+ * term a concurrent import is creating is waited on and FOUND, never created a
+ * second time (two records holding one IRI make every later lookup a
+ * conflict). All taken up front in one order, so two runs naming the same
+ * terms in different orders never deadlock. Released at COMMIT/ROLLBACK.
+ */
+async function claimTermIdentifiers(ops: readonly RdfImportOp[]): Promise<void> {
+	for (const claim of termClaims(ops)) {
+		await acquireValueClaimLock(claim.section_tipo, claim.component_tipo, claim.value);
+	}
+}
+
 /**
  * Bind the record the lookup found (`born:false`: any write into it passes the
  * importer's record scope). Found by an EQUIVALENT, it is given the term's own
@@ -1367,7 +1419,8 @@ async function applyIsolated(run: IriRun, op: RdfImportOp): Promise<void> {
 // ---------------------------------------------------------------------------
 
 /**
- * The IRI's ops, in ONE transaction, each under its own savepoint
+ * The IRI's ops, in ONE transaction, the term claims first
+ * ({@link claimTermIdentifiers}), each op under its own savepoint
  * ({@link applyIsolated}): a refused op is a skip, the rest commits. The target
  * check runs first, outside the transaction (rdf_import_prune.ts): a link the
  * ontology maps off target is skipped before anything is found or created. A
@@ -1388,6 +1441,7 @@ async function runIri(
 	const mintedBefore = bulk.id;
 	try {
 		await withTransaction(async () => {
+			await claimTermIdentifiers(onTarget.ops);
 			for (const op of onTarget.ops) await applyIsolated(run, op);
 			reportUnrealized(run);
 		});
