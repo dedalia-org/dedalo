@@ -1,0 +1,39 @@
+# WC-2026-11-28-locator-id-int4 — a locator id past int4 matches no row, never cast (locator_position order, related search)
+
+- **Date:** 2026-11-28 (RC delta audit, RCD-38 sibling).
+- **Decision:** none needed — the old behaviour was an internal error, not a shape; the answer
+  follows from the int4 id columns, the law WC-2026-11-28-section-id-int4-bound already applies
+  to the Id search leaf.
+
+## Shape before (TS, the defect)
+
+- `sql_assembler.ts` `{mode:'locator_position'}` order: pins checked only `Number.isSafeInteger`,
+  then inlined as `array_position(ARRAY[…]::int[], …)`. A `filter_by_locators` pin like
+  `3000000000` aborted the WHOLE search with 22003 → `internal.unexpected` 500 (rows, count).
+- `search_related.ts` `locatorIndexClause` (find, breakdown, count, the past probes): every
+  locator id bound as `$n::int` against `matrix_relation_index.target_section_id` — 22003 past
+  int4, 22P02 for a non-integer id (`'abc'`, `1.5`) → the same 500.
+
+## Shape after (TS)
+
+One law, `src/core/search/int4_id.ts` `fitsInt4Id` (integer within `INT4_MIN..INT4_MAX`):
+
+- locator_position: a pin outside int4 is left out of the inlined rank array (it can match no
+  row; the relative rank of the in-range pins is unchanged; none left → `ARRAY[]::int[]`, ranks
+  nothing). A non-safe-integer pin is still the typed `search.invalid_sqo` refusal.
+- related search: such a locator's id predicate is `FALSE` — under OR the other locators' owners
+  are kept, under AND no owner qualifies, the count is 0. Never a cast, never a dropped clause.
+
+In-range SQL is byte-identical.
+
+## Reason
+
+A pasted or stale external id in a pin list must not turn a ranked list or a related search into
+a 500.
+
+## Gate reconciliation
+
+No frozen-fixture gate carries an out-of-int4 locator id; no fixture edit. Gate:
+`test/unit/search_locator_id_int4_native.test.ts` (situation `zzlpi`: executed rank rows with pins
+past both int4 ends and at the exact edge, the count path, all-out-of-range; related find OR/AND,
+breakdown, count over past-int4, string, non-integer ids).

@@ -56,6 +56,7 @@ import { registerOntologyCacheClearer } from '../ontology/cache_invalidation.ts'
 import { nameOrLabelOf } from '../ontology/labels.ts';
 import { getMatrixTableFromTipo } from '../ontology/resolver.ts';
 import { assertValidTipo, VALID_DATA_COLUMNS } from './identifier_gate.ts';
+import { fitsInt4Id } from './int4_id.ts';
 import { requireRelationIndex } from './search_store.ts';
 
 /** One inverse-reference hit: the record that HOLDS the pointing locator. */
@@ -205,7 +206,12 @@ function locatorIndexClause(
 			publicMessage: 'A related-search locator needs a section_id or a type',
 		});
 	}
-	parts.push(`r.target_section_id = ${push(sectionId)}::int`);
+	// int4 law (RCD-38 sibling, int4_id.ts): an id outside int4 (or not an
+	// integer) equals no target_section_id — answered FALSE, never cast
+	// (`::int` would 22003 / 22P02 the whole question).
+	parts.push(
+		fitsInt4Id(Number(sectionId)) ? `r.target_section_id = ${push(sectionId)}::int` : 'FALSE',
+	);
 	if (typeof locator.from_component_tipo === 'string' && locator.from_component_tipo !== '') {
 		parts.push(
 			`r.from_component_tipo = ${push(assertValidTipo(locator.from_component_tipo, 'search_related.fct'))}::text`,

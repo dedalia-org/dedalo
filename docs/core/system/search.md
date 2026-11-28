@@ -187,6 +187,8 @@ Load-bearing details, all enforced in the assembler:
   `Number.isSafeInteger`, never a bound `$n` parameter — the count path reuses
   the same SQO but emits no `ORDER BY`, so an order-time bind would leave a
   `$n` with no placeholder in the count SQL and fail every paginator count.
+  A pin outside the int4 range of the `section_id` column names no record and
+  is left out of the array (never cast — the other pins keep their rank).
 - **Single-tipo pin lists only** in v1 — a mixed-tipo pin list throws; an empty
   pin list is a silent no-op (a session-merged leftover order without pins).
 - `sanitizeClientSqo` clamps `filter_by_locators` to

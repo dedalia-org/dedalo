@@ -59,6 +59,7 @@ import type { ConformedFilter } from './conform.ts';
 import { conformFilter } from './conform.ts';
 import { composeContains, relationProbeGroups } from './containment.ts';
 import { planDeepFilters } from './deep_path.ts';
+import { fitsInt4Id } from './int4_id.ts';
 import {
 	assertValidDataColumn,
 	assertValidLang,
@@ -306,7 +307,8 @@ async function buildOrderClauses(
 		// windowed wrapper strips only a LEADING alias prefix (stripAliasPrefix),
 		// so a raw array_position(..., alias.section_id) clause would reference an
 		// out-of-scope table there ("missing FROM-clause entry"). Ids are inlined
-		// as Number.isSafeInteger-validated literals — NEVER a registered bind:
+		// as Number.isSafeInteger-validated, int4-fitting literals (a pin past
+		// int4 matches no row and is skipped) — NEVER a registered bind:
 		// the count path reuses this sqo but emits no ORDER BY, so an order-time
 		// bind would arrive with no $N in the SQL text and 500 every paginator
 		// count (documented deviation from bind-everything; only validated
@@ -327,7 +329,9 @@ async function buildOrderClauses(
 						publicMessage: 'A locator_position order pin needs an integer section_id',
 					});
 				}
-				ids.push(id);
+				// int4 law (RCD-38 sibling, int4_id.ts): a pin past int4 names no
+				// row — skipped, never inlined (`::int[]` would 22003 the search).
+				if (fitsInt4Id(id)) ids.push(id);
 			}
 			if (tipos.size > 1) {
 				throw new DedaloError('engine.uncovered_scope', {

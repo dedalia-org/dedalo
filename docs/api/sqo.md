@@ -1394,7 +1394,7 @@ Defines the component or components used to order the records found. order is se
 
 Definition: `array of objects` sets the order of the records; every object in the array is a column with its paths and direction **optional** `[{"direction": "ASC", "path":[{ddo},{ddo}]}]]`
 
-A special order entry `{"mode": "locator_position"}` (2026-07-22, WC-047) orders the rows by their POSITION in [`filter_by_locators`](#filter_by_locators) — the mechanism behind ranked semantic-search results: the pins arrive best-first and the rank survives pagination, counts and exports. Rules: a no-op when the SQO carries no pins (a session-merged leftover never errors); the pin list must be single-section (a multi-tipo list is refused loudly); pin ids must be integers (refused loudly otherwise).
+A special order entry `{"mode": "locator_position"}` (2026-07-22, WC-047) orders the rows by their POSITION in [`filter_by_locators`](#filter_by_locators) — the mechanism behind ranked semantic-search results: the pins arrive best-first and the rank survives pagination, counts and exports. Rules: a no-op when the SQO carries no pins (a session-merged leftover never errors); the pin list must be single-section (a multi-tipo list is refused loudly); pin ids must be integers (refused loudly otherwise); an integer pin too large (or too small) to be a record id names no record and is ignored, the other pins keep their rank.
 
 ```json
 {
