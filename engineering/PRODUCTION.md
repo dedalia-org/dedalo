@@ -1893,6 +1893,13 @@ flips it to `"needs_restore"` — the old code cannot be trusted on that schema,
 so the watchdog does NOT roll back or restart, logs "needs a human", and the
 operator restores the pre-update database backup together with the tree
 (automatic rollback stays within one data model, owner decision D-2).
+A `needs_restore` sentinel is confirmed by a later ok boot of the same tree
+(the database repaired forward) ONLY when no update run that ENDED
+`NEEDS_DB_RESTORE` is unclosed (RCD-11, `run/boot.ts settleBootConfirmation`):
+such a run claims the boot's confirmation — no flip, no Publication API push, no
+restore-point pruning, the run kept on `/health` — until `bun run update abort
+<note>` closes it. The crossing writes the run's id into the sentinel
+(`needs_restore_run`).
 `/health` also reports `data_version` (`ok|pending|ahead|unreachable|unknown`
 against the code's declared data version): `pending` is reported, not red (run
 "Update data"); `ahead` — old code over a newer database — is red; `unreachable`

@@ -10,14 +10,32 @@
  *    compose: a smoke boot does nothing; no run → boot + online migrations, no
  *    resume; a pre-swap run → migrations AND a resume; a run owning the boot →
  *    no boot runner, no online lane, a resume.
+ *  - RCD-11: a run that ENDED NEEDS_DB_RESTORE and no human closed claims the
+ *    boot's CONFIRMATION (not its migrations): the next restart of the same tree
+ *    (ok verdict) leaves the needs_restore sentinel untouched, runs no
+ *    post-confirm hook (the Publication API push), keeps the run on /health;
+ *    after `update abort` (closeRestore) the same boot confirms.
  */
 
 import { afterAll, describe, expect, spyOn, test } from 'bun:test';
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { type BootRun, bootRunDecision, readBootRun } from '../../src/core/update/run/boot.ts';
 import {
+	type CodeUpdateSentinel,
+	confirmBootedCodeUpdate,
+	markCrossingSentinel,
+} from '../../src/core/update/boot_confirm.ts';
+import { DEDALO_ENGINE_VERSION } from '../../src/core/update/build_stamp.ts';
+import { INSTALLED_DIGEST } from '../../src/core/update/install_stamp.ts';
+import {
+	type BootRun,
+	bootRunDecision,
+	readBootRun,
+	settleBootConfirmation,
+} from '../../src/core/update/run/boot.ts';
+import {
+	closeRestore,
 	createRunJournal,
 	finishPhase,
 	type RunJournal,
@@ -114,7 +132,12 @@ describe('bootRunDecision: what this boot does, composed with readBootRun', () =
 	test('smoke boot → nothing at all, even when a run owns the boot', async () => {
 		const { run } = await bootRunOf(runAt(2));
 		expect(run?.ownsBoot).toBe(true);
-		const nothing = { bootMigrations: false, onlineMigrations: false, resumeRun: false };
+		const nothing = {
+			bootMigrations: false,
+			onlineMigrations: false,
+			resumeRun: false,
+			confirmSentinel: false,
+		};
 		expect(bootRunDecision(true, run)).toEqual(nothing);
 		expect(bootRunDecision(true, null)).toEqual(nothing);
 	});
@@ -126,6 +149,7 @@ describe('bootRunDecision: what this boot does, composed with readBootRun', () =
 			bootMigrations: true,
 			onlineMigrations: true,
 			resumeRun: false,
+			confirmSentinel: true,
 		});
 	});
 
@@ -136,6 +160,7 @@ describe('bootRunDecision: what this boot does, composed with readBootRun', () =
 			bootMigrations: true,
 			onlineMigrations: true,
 			resumeRun: true,
+			confirmSentinel: false,
 		});
 	});
 
@@ -146,6 +171,148 @@ describe('bootRunDecision: what this boot does, composed with readBootRun', () =
 			bootMigrations: false,
 			onlineMigrations: false,
 			resumeRun: true,
+			confirmSentinel: false,
 		});
 	});
 });
+
+/** A run that crossed the model at its schema phase and ENDED NEEDS_DB_RESTORE. */
+function restoreRun(): RunJournal {
+	const failed = finishPhase(startPhase(runAt(2)), 'failed', { error: 'data rung failed' });
+	return transition(failed, 'NEEDS_DB_RESTORE', 'the data model was crossed');
+}
+
+/** A sentinel of THIS tree at `status`, in a scratch backup root. */
+function plantSentinel(status: CodeUpdateSentinel['status']): string {
+	const path = join(scratch(), 'last_code_update.json');
+	const sentinel: CodeUpdateSentinel = {
+		version: DEDALO_ENGINE_VERSION,
+		previousVersion: '7.0.1',
+		updateMode: 'tree_swap',
+		stamp: '20261128T000000Z',
+		backupDir: '/nonexistent/backup',
+		...(INSTALLED_DIGEST === null ? {} : { installDigest: INSTALLED_DIGEST }),
+		status,
+		rollback_attempted: false,
+	};
+	writeFileSync(path, JSON.stringify(sentinel));
+	return path;
+}
+
+function statusOf(path: string): string {
+	return (JSON.parse(readFileSync(path, 'utf8')) as CodeUpdateSentinel).status;
+}
+
+const OK_VERDICT = {
+	state: 'ok',
+	applied: [],
+	deferred: [],
+	schemaMoved: false,
+	error: null,
+} as const;
+
+/** The boot's post-listen confirmation over scratch roots, as server.ts drives it. */
+async function bootOnce(root: string, sentinelPath: string): Promise<{ hookCalls: number }> {
+	const run = await readBootRun(root);
+	let hookCalls = 0;
+	await settleBootConfirmation(
+		bootRunDecision(false, run),
+		run,
+		{ ...OK_VERDICT, applied: [], deferred: [] },
+		() => {
+			hookCalls++;
+		},
+		() => false,
+		(hook, verdict) => confirmBootedCodeUpdate(sentinelPath, undefined, undefined, hook, verdict),
+	);
+	return { hookCalls };
+}
+
+describe('RCD-11: an unclosed NEEDS_DB_RESTORE run is never confirmed by a restart', () => {
+	test('readBootRun: the unclosed restore run claims the confirmation, not the migrations', async () => {
+		const journal = restoreRun();
+		expect(journal.state).toBe('NEEDS_DB_RESTORE');
+		const { run } = await bootRunOf(journal);
+		expect(run?.journal.run_id).toBe(journal.run_id);
+		expect(run?.restorePending).toBe(true);
+		expect(run?.ownsBoot).toBe(false);
+		expect(bootRunDecision(false, run)).toEqual({
+			bootMigrations: true,
+			onlineMigrations: true,
+			resumeRun: false,
+			confirmSentinel: false,
+		});
+	});
+
+	test('a restart of the same tree (ok verdict): sentinel stays needs_restore, no hook', async () => {
+		const root = scratch();
+		await writeRunJournal(root, restoreRun());
+		const sentinel = plantSentinel('needs_restore');
+		const spy = spyOn(console, 'error').mockImplementation(() => {});
+		try {
+			const { hookCalls } = await bootOnce(root, sentinel);
+			expect(statusOf(sentinel)).toBe('needs_restore');
+			expect(hookCalls).toBe(0);
+			const logged = spy.mock.calls.map((call) => String(call[0])).join('\n');
+			expect(logged).toContain('NEEDS_DB_RESTORE');
+			expect(logged).toContain('update abort');
+		} finally {
+			spy.mockRestore();
+		}
+	});
+
+	test('after `update abort` (closeRestore) the same boot confirms and runs the hook once', async () => {
+		const root = scratch();
+		const journal = restoreRun();
+		await writeRunJournal(root, closeRestore(journal, 'repaired forward'));
+		expect(await readBootRun(root)).toBeNull();
+		const sentinel = plantSentinel('needs_restore');
+		const spy = spyOn(console, 'log').mockImplementation(() => {});
+		try {
+			const { hookCalls } = await bootOnce(root, sentinel);
+			expect(statusOf(sentinel)).toBe('confirmed');
+			expect(hookCalls).toBe(1);
+		} finally {
+			spy.mockRestore();
+		}
+	});
+
+	test('control: no run at all → a needs_restore sentinel is confirmed (human repair, no run)', async () => {
+		const sentinel = plantSentinel('needs_restore');
+		const spy = spyOn(console, 'log').mockImplementation(() => {});
+		try {
+			const { hookCalls } = await bootOnce(scratch(), sentinel);
+			expect(statusOf(sentinel)).toBe('confirmed');
+			expect(hookCalls).toBe(1);
+		} finally {
+			spy.mockRestore();
+		}
+	});
+
+	test('/health keeps the run: facts of the unclosed restore run, owning no boot', async () => {
+		const { run } = await bootOnce_facts();
+		expect(run?.state).toBe('NEEDS_DB_RESTORE');
+		expect(run?.owns_boot).toBe(false);
+	});
+
+	test('the crossing sentinel names the run that set needs_restore', async () => {
+		const sentinel = plantSentinel('pending');
+		const spy = spyOn(console, 'log').mockImplementation(() => {});
+		try {
+			await markCrossingSentinel('20261128T000000000Z_rcd11', '7.0.2 schema', sentinel);
+		} finally {
+			spy.mockRestore();
+		}
+		const written = JSON.parse(readFileSync(sentinel, 'utf8')) as CodeUpdateSentinel;
+		expect(written.status).toBe('needs_restore');
+		expect(written.needs_restore_run).toBe('20261128T000000000Z_rcd11');
+	});
+});
+
+/** The /health facts the boot records for the unclosed restore run (server.ts: runFactsOf). */
+async function bootOnce_facts() {
+	const { runFactsOf } = await import('../../src/core/update/run/production.ts');
+	const { run } = await bootRunOf(restoreRun());
+	if (run === null) throw new Error('the unclosed restore run must claim the boot');
+	return { run: runFactsOf(run.journal) };
+}

@@ -48,6 +48,7 @@ import { type PhaseResult, type RunEffects, runsTargetTree } from './executor.ts
 import { failureSentence, type RunJournal, updateRunsRoot } from './journal.ts';
 import { tryAcquireUpdateRunLock } from './lock.ts';
 import { runOntologyPhase } from './ontology_phase.ts';
+import { isTerminal } from './states.ts';
 import { verifyRun } from './verify.ts';
 
 /**
@@ -197,7 +198,10 @@ export function runFactsOf(journal: RunJournal): Parameters<typeof recordUpdateR
 		run_id: journal.run_id,
 		state: journal.state,
 		target: journal.to.release,
-		owns_boot: journal.phases.some((phase) => phase.step.kind === 'code'),
+		// A terminal run owns no boot (RCD-11: an unclosed NEEDS_DB_RESTORE run is
+		// still reported, but the boot runner applied this boot's migrations).
+		owns_boot:
+			!isTerminal(journal.state) && journal.phases.some((phase) => phase.step.kind === 'code'),
 		on_target: runsTargetTree(journal, {
 			release: DEDALO_ENGINE_VERSION,
 			digest: INSTALLED_DIGEST,

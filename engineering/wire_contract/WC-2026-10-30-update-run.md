@@ -230,3 +230,25 @@ C11 (measured against `install/db/migrations.lock.json` and the catalog).
   systemd tree, never folded into `not_systemd`: still RED. Journal/`/health` shapes UNCHANGED.
 - Gate: `update_run_state_machine_native` "RCD-10" (scratch tree without `deploy/`: state + the
   whole `verifyRun`; `deploy/systemd` as a file → throws; manifest named + no templates → throws).
+
+## Addendum 2026-11-28 (RC delta audit RCD-11) — an unclosed `NEEDS_DB_RESTORE` run is never confirmed by a restart
+
+- `readBootRun` (run/boot.ts): with no run in flight, an unclosed `NEEDS_DB_RESTORE`
+  run (`unclosedRestore`) is the boot's run, `restorePending: true`, owning NO migration (the boot
+  runner runs as before). `bootRunDecision` gains `confirmSentinel` (true only when no run claims
+  the boot); `resumeRun` is false for it. `settleBootConfirmation` (server.ts's one post-listen
+  call) resumes, confirms directly, or — for that run — does neither and logs the `update abort`
+  instruction. Before: the terminal run claimed nothing, the next ok boot of the same tree
+  (OOM, reboot) confirmed the `needs_restore` sentinel, ran the Publication API push, pruned
+  restore points and dropped `update_run` from `/health`.
+- `/health` `update_run` keeps reporting that run across restarts (`state: "NEEDS_DB_RESTORE"`);
+  `owns_boot` (internal facts) is false for any terminal run (`runFactsOf`).
+- Sentinel: `markCrossingSentinel` writes `needs_restore_run: <run_id>` with `needs_restore`
+  (new optional field; absent on a failed-boot-migration `needs_restore` and on older sentinels;
+  the rollback script reads only `status`).
+- Unchanged: a `needs_restore` sentinel with NO unclosed run (a boot-migration failure outside a
+  run, or after `update abort`) is confirmed by the next ok boot of the same tree (human repair).
+- Gate: `update_run_boot_native` "RCD-11" (scratch runs root + sentinel: restart → sentinel stays
+  `needs_restore`, hook uncalled; after `closeRestore` → confirmed, hook once; no-run control
+  confirms; facts; crossing names the run). `boot_confirm_after_hook` server wiring pin moved to
+  `settleBootConfirmation`.

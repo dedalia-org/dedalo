@@ -113,15 +113,18 @@ describe('server.ts wiring', () => {
 		// this block — it refuses to start (boot_refusal.ts; held by
 		// no_install_surface_tripwire), so smoke boot is the only skip.
 		const guard = source.lastIndexOf('if (!smokeBoot) {', call);
-		const confirmImport = source.indexOf("import('./core/update/boot_confirm.ts')", guard);
+		// RCD-11: one call settles the boot's confirmation (run/boot.ts
+		// settleBootConfirmation: resume / direct confirm / neither while a
+		// NEEDS_DB_RESTORE run is unclosed) — handed the ONE hook, the decision,
+		// the boot's run and the migration verdict, after the hook is built.
+		const settle = source.indexOf('settleBootConfirmation(', call);
 		expect(guard).toBeGreaterThan(-1);
-		expect(confirmImport).toBeGreaterThan(call);
-		// the classic confirm AND the update run's resume both hand over the ONE hook
+		expect(settle).toBeGreaterThan(call);
 		expect(source).toMatch(
-			/confirmBootedCodeUpdate\(\s*undefined,\s*undefined,\s*undefined,\s*afterConfirmed,\s*bootSchemaVerdict\(\)/,
+			/settleBootConfirmation\(\s*bootDecision,\s*bootRun,\s*bootSchemaVerdict\(\),\s*afterConfirmed,/,
 		);
-		// (the second argument is the shutdown probe: a phase the drain kills stays resumable)
-		expect(source).toMatch(/resumeBootRun\(\s*afterConfirmed\s*[,)]/);
+		// the direct confirm and the resume live in boot.ts only (no second path here)
+		expect(source).not.toMatch(/confirmBootedCodeUpdate\(|resumeBootRun\(/);
 	});
 
 	test('the publication-host module loads INSIDE the hook, its failure caught — one import only', () => {

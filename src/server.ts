@@ -134,7 +134,7 @@ import { DEDALO_ENGINE_VERSION, RELEASE_IDENTITY } from './core/update/build_sta
 import { ensureCodeFilesDirAtBoot } from './core/update/code_files_dir.ts';
 import { CODE_RELEASE_URL_PREFIX, serveCodeReleaseRequest } from './core/update/code_serving.ts';
 import { INSTALLED_DIGEST } from './core/update/install_stamp.ts';
-import { bootRunDecision, readBootRun, resumeBootRun } from './core/update/run/boot.ts';
+import { bootRunDecision, readBootRun, settleBootConfirmation } from './core/update/run/boot.ts';
 import { runFactsOf } from './core/update/run/production.ts';
 
 /**
@@ -2551,20 +2551,17 @@ export async function startServer() {
 		};
 		void (async () => {
 			if (await checkDbHealth()) {
-				// A run in flight drives the rest itself (phases → verify → confirm),
-				// and its confirm runs the same hook (run/production.ts).
-				if (bootDecision.resumeRun) {
-					await resumeBootRun(afterConfirmed, () => shuttingDown);
-					return;
-				}
-				const { confirmBootedCodeUpdate } = await import('./core/update/boot_confirm.ts');
-				await confirmBootedCodeUpdate(
-					undefined,
-					undefined,
-					undefined,
-					afterConfirmed,
-					// The migration verdict: a failed run is never confirmed (U-01).
+				// run/boot.ts settleBootConfirmation follows the decision: a run in
+				// flight drives the rest itself (phases → verify → confirm, same hook);
+				// no run → the direct sentinel confirm with the migration verdict (a
+				// failed run is never confirmed, U-01); an unclosed NEEDS_DB_RESTORE
+				// run → neither, loudly, until a human closes it (RCD-11).
+				await settleBootConfirmation(
+					bootDecision,
+					bootRun,
 					bootSchemaVerdict(),
+					afterConfirmed,
+					() => shuttingDown,
 				);
 			} else {
 				console.warn('[code update] boot confirmation deferred: DB ping failed at boot');
