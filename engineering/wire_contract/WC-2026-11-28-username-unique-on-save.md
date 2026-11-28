@@ -73,4 +73,6 @@ Gate: `test/unit/archive_restore_username_rule_native.test.ts` (U1 birth collisi
 collision judged on the live image, U3 controls land, U4 root password overwrite — run inside an
 always-rolled-back outer transaction, root's row and TM read inside it before the rollback, U5 two
 lines claiming one fresh name refused (two births; a birth + an overwrite) with a distinct-names
-control, and the swap leg that lands).
+control, and the swap leg that lands; U6 two CONCURRENT restores adding the same two names in
+opposite line order, interleave forced by a held claim lock — one lands, the other `resource.conflict`,
+never 40P01: red with the sort or the section-wide pre-acquire removed).

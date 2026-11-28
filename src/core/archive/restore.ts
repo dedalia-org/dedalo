@@ -634,7 +634,7 @@ async function judgeUsersRow(line: ArchiveRecordLine, ctx: RowWriteContext): Pro
  * half-written section, so a consistent archive that swaps or moves names
  * (5:X/6:Y → 5:Y/6:X) was always refused. Now every row is written first; then
  * the claim lock of every name ANY row adds is taken, sorted, across the whole
- * section (no two restores wait in a cycle); then each row's added names are
+ * section (no two restores wait in a cycle — gate U6); then each row's added names are
  * probed by the save rule itself (assertUsernamesFree — its own re-acquire of a
  * held transaction-scoped advisory lock is immediate) against the now-final
  * rows, the claimant excluded. Two rows claiming one name see each other. A

@@ -26,7 +26,12 @@
  *   U5 the names are judged on the archive's FINAL image: two lines claiming one
  *      fresh name (two births; a birth + an overwrite) are refused, every row
  *      absent / unchanged, no TM row; distinct names land both; a consistent
- *      SWAP of two names (5:X/6:Y → 5:Y/6:X) lands.
+ *      SWAP of two names (5:X/6:Y → 5:Y/6:X) lands;
+ *   U6 two CONCURRENT restores adding the same two fresh names in opposite line
+ *      order (interleave forced by a held claim lock, pg_blocking_pids): the one
+ *      queued first lands, the other is refused `resource.conflict` and leaves
+ *      nothing — never a deadlock (40P01): the claim locks are taken sorted,
+ *      section-wide, before any probe.
  *
  * Situation: scratch dd128 records on the marked suite database (dd128 is
  * seed-shipped; no `test` twin), usernames `rcdar_*` unique per run. The archive is
@@ -47,7 +52,7 @@ import {
 } from '../../src/core/archive/manifest.ts';
 import { restoreArchive } from '../../src/core/archive/restore.ts';
 import { insertMatrixRecordWithCounter } from '../../src/core/db/matrix_write.ts';
-import { sql, withTransaction } from '../../src/core/db/postgres.ts';
+import { acquireValueClaimLock, sql, withTransaction } from '../../src/core/db/postgres.ts';
 import { ensureRecordGenerationTable } from '../../src/core/db/record_generation.ts';
 import { isDedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
@@ -173,6 +178,47 @@ let swapA = 0;
 let swapB = 0;
 let swapNameA = '';
 let swapNameB = '';
+// U6 subjects: archive A overwrites raceIds[0..1], archive B raceIds[2..3].
+const raceIds: number[] = [];
+
+/** How many backends wait on a lock `pid` holds (identity, not a sleep). */
+async function waitersOn(pid: number): Promise<number> {
+	const rows = (await sql.unsafe(
+		`SELECT count(*)::int AS n FROM pg_stat_activity
+		  WHERE wait_event_type = 'Lock' AND $1::int = ANY(pg_blocking_pids(pid))`,
+		[String(pid)],
+	)) as { n: number }[];
+	return Number(rows[0]?.n ?? 0);
+}
+
+/** Poll until `n` backends wait on `pid`'s locks (false on timeout). */
+async function untilWaiters(pid: number, n: number, timeoutMs = 10_000): Promise<boolean> {
+	const deadline = Date.now() + timeoutMs;
+	while (Date.now() < deadline) {
+		if ((await waitersOn(pid)) >= n) return true;
+		await new Promise((r) => setTimeout(r, 25));
+	}
+	return false;
+}
+
+/** A transaction holding the claim lock of `name` until released; answers its backend pid. */
+function holdClaim(name: string) {
+	let signal: (pid: number) => void = () => {};
+	let release: () => void = () => {};
+	const ready = new Promise<number>((resolve) => {
+		signal = resolve;
+	});
+	const held = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	const done = withTransaction(async () => {
+		const rows = (await sql.unsafe('SELECT pg_backend_pid() AS pid')) as { pid: number }[];
+		await acquireValueClaimLock(USERS, NAME, name);
+		signal(Number(rows[0]?.pid ?? 0));
+		await held;
+	});
+	return { ready, release: () => release(), done };
+}
 
 /** An archive line whose dd132 is `name` (the rest of its columns verbatim). */
 function withName(line: ArchiveRecordLine, name: string): ArchiveRecordLine {
@@ -197,6 +243,7 @@ beforeAll(async () => {
 	swapA = await scratchUser(swapNameA);
 	swapNameB = newUsername('swapB');
 	swapB = await scratchUser(swapNameB);
+	for (let i = 0; i < 4; i += 1) raceIds.push(await scratchUser(newUsername(`race${i}`)));
 	await extractArchive({ sectionTipos: [USERS], outDir: FULL, mediaRoot });
 }, 60_000);
 
@@ -316,6 +363,57 @@ describe('the archive restore asks the save chokepoint’s users-row rules', () 
 		expect(outcome.records.inserted).toBe(2);
 		expect(await storedString(pairBirthA)).toContain(nameA);
 		expect(await storedString(pairBirthB)).toContain(nameB);
+	}, 60_000);
+
+	test('U6 two concurrent restores adding the same two names in OPPOSITE line order: one lands, the other is refused — never a deadlock', async () => {
+		// N1 < N2 by code unit: the sorted claim order takes N1 first.
+		const n1 = newUsername('u6n1');
+		const n2 = newUsername('u6n2');
+		const [a1, a2, b3, b4] = raceIds as [number, number, number, number];
+		const archiveA = trimmedArchive([a1, a2], (line) =>
+			withName(line, line.section_id === a1 ? n1 : n2),
+		);
+		const archiveB = trimmedArchive([b3, b4], (line) =>
+			withName(line, line.section_id === b3 ? n2 : n1),
+		);
+		const before = new Map<number, [string | null, number]>();
+		for (const id of raceIds) before.set(id, [await storedString(id), await tmRows(id)]);
+		// THE INTERLEAVE, forced: a third transaction holds N1. A starts first and
+		// queues on N1; then B starts and queues on N1 too. Taken in SORTED order
+		// across the section, B holds nothing while it waits. Unsorted (or per row),
+		// B has already taken N2 — released, A gets N1 (FIFO), wants N2: a cycle.
+		const hold = holdClaim(n1);
+		const holderPid = await hold.ready;
+		expect(holderPid).toBeGreaterThan(0);
+		let runA: Promise<unknown> = Promise.resolve();
+		let runB: Promise<unknown> = Promise.resolve();
+		try {
+			runA = restore(archiveA, 'overwrite');
+			expect(await untilWaiters(holderPid, 1)).toBe(true);
+			runB = restore(archiveB, 'overwrite');
+			expect(await untilWaiters(holderPid, 2)).toBe(true);
+		} finally {
+			hold.release();
+			await hold.done;
+		}
+		const [settledA, settledB] = await Promise.allSettled([runA, runB]);
+		const codeOf = (settled: PromiseSettledResult<unknown>): string => {
+			if (settled.status === 'fulfilled') return 'landed';
+			const error = settled.reason as { code?: unknown; errno?: unknown; message?: unknown };
+			return isDedaloError(error)
+				? error.code
+				: `${String(error.errno ?? error.code)} ${String(error.message)}`;
+		};
+		// A queued first, so A lands; B meets A's committed names.
+		expect([codeOf(settledA), codeOf(settledB)]).toEqual(['landed', 'resource.conflict']);
+		expect(await storedString(a1)).toContain(n1);
+		expect(await storedString(a2)).toContain(n2);
+		// no residue of the refused restore
+		for (const id of [b3, b4]) {
+			expect([await storedString(id), await tmRows(id)]).toEqual(
+				before.get(id) as [string | null, number],
+			);
+		}
 	}, 60_000);
 
 	test('U5 swap: a consistent archive that swaps two names lands (judged on the FINAL image)', async () => {
