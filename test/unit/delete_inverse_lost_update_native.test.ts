@@ -836,8 +836,19 @@ const DELETING_ROW_LOCKS: Readonly<Record<string, { count: number; reason: strin
 			'conflicting half of the locator-target protocol (T1-19)',
 	},
 	'src/core/ontology/hierarchy_state.ts': {
-		count: 2,
-		reason: 'lockTeardownRows: the <tld>0 records and the ontology35 row the teardown DELETES',
+		count: 3,
+		reason:
+			'lockTeardownRows (2): the <tld>0 records and the ontology35 row the teardown DELETES; ' +
+			'lockRootLink (1, RCD-46): the target section matrix_counter row, waited on so an ' +
+			'in-flight create commits first — a counter row, never a locator target',
+	},
+	'src/core/ontology/ontology_delete.ts': {
+		count: 5,
+		reason:
+			'RCD-44 registry cascade, every lock on a row the SAME transaction DELETES: ' +
+			"readRegistryTld's lockClause type + its 2 FOR UPDATE callers (the hierarchy1/ontology35 " +
+			'registry record removed by the cascade) and lockTldTeardownRows (2: the <tld>0 records and ' +
+			'the ontology35 rows the teardown deletes) — the rebuild lock order',
 	},
 	'src/diffusion/jobs/queue.ts': {
 		count: 2,
