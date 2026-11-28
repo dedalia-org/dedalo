@@ -93,6 +93,11 @@
   judged structurally: the value is the one shell word the shell binds, and every path operand in
   it goes through the same operand judge (`SRC=/home/x # from $REL` and `SRC=/opt/a; ls "$REL"` red);
   the manual's layout rows fail closed (a renamed label throws, never a narrower judged set).
+- **Addendum 5 (2026-11-28, fifth review of 77b2663a8b):** gates only — the structural binding
+  judge is replaced by an EXACT ALLOWLIST of binding spellings (the manual's forms, blank-folded,
+  stale entry red; any other spelling of `SRC`/`REL`/`ROOT_BIN_DIR`/REL's `I` red, sound or not); a
+  safe-rooted sudo operand refuses `..` and any further expansion; bare `cd` / `popd` move the
+  judged directory off the safe root.
 - **Not changed:** the update run still never writes `/etc/systemd` (it offers, root runs); the
   `/health` wire view; a pre-RCD-04 manifest keeps its old `refresh` bytes until the verb re-renders it
   (harmless — nothing reads it).

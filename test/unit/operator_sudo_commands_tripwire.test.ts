@@ -44,7 +44,7 @@ import {
 	writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, normalize, relative } from 'node:path';
+import { join, normalize, relative } from 'node:path';
 import { unitsRefreshCommand } from '../../src/config/units_refresh_command.ts';
 import {
 	type ConfiguredWritablePath,
@@ -117,7 +117,12 @@ interface SudoCommand {
 }
 
 const SUDO_AT = /(?:^|[\s`'"(])sudo\s/g;
-const CD = /(?:^|[;&|]\s*|\s)cd\s+("[^"]+"|'[^']+'|[^\s;&|]+)/g;
+/**
+ * A directory change: `cd`/`pushd <dir>` sets it as written; a bare `cd` is the
+ * operator's HOME (`~`, never a safe root); `popd` returns to a place the text
+ * does not say (null).
+ */
+const CD = /(?:^|[;&|(]\s*|\s)(cd|pushd|popd)(?:\s+("[^"]+"|'[^']+'|[^\s;&|)]+))?(?=$|[\s;&|)])/g;
 
 /**
  * Every `sudo …` command in `text`, with its working directory. Shell `\`
@@ -131,10 +136,10 @@ function sudoCommandsIn(text: string): SudoCommand[] {
 	let cwd: string | null = null;
 	for (const line of text.replace(/\\\n\s*/g, ' ').split('\n')) {
 		if (/^\s*```/.test(line)) cwd = null;
-		const events: { at: number; cd?: string }[] = [
+		const events: { at: number; cd?: string | null }[] = [
 			...[...line.matchAll(CD)].map((m) => ({
 				at: m.index ?? 0,
-				cd: (m[1] as string).replace(/^["']|["']$/g, ''),
+				cd: m[1] === 'popd' ? null : (m[2] ?? '~').replace(/^["']|["']$/g, ''),
 			})),
 			...[...line.matchAll(SUDO_AT)].map((m) => ({ at: (m.index ?? 0) + m[0].indexOf('sudo') })),
 		].sort((x, y) => x.at - y.at);
@@ -185,7 +190,9 @@ function namedPaths({ tokens, cwd }: SudoCommand): string[] {
 		.map((token) => {
 			if (token.startsWith('/')) return normalize(token);
 			if (/^(?:[$<@~]|[A-Z][A-Z0-9_]*(?:\/|$))/.test(token)) return token;
-			return cwd === null ? `?${token}` : `${cwd.replace(/\/+$/, '')}/${token}`;
+			if (cwd === null) return `?${token}`;
+			const joined = `${cwd.replace(/\/+$/, '')}/${token}`;
+			return joined.startsWith('/') ? normalize(joined) : joined;
 		});
 }
 
@@ -470,123 +477,124 @@ const SAFE_ROOTS: Readonly<Record<string, string>> = {
 };
 
 /**
- * A safe root is trusted only through what the pages BIND it to — every
- * `<KEY>=<value>` of one in the corpus is judged:
- *   - `SRC` must be built from `$REL` (the verified hand-over dir) or name the
- *     installer's verified stage root;
- *   - `REL` must sit under the installer's root-owned state root (the parent of
- *     VERIFIED_STAGE_ROOT, /var/lib/dedalo-install);
- *   - `ROOT_BIN_DIR` must be an absolute path the account cannot write.
- * Each key must be bound somewhere (a root nobody binds is trusted on prose alone).
+ * A safe root is trusted only through what the pages BIND it to, and a binding
+ * is trusted only as one of these EXACT spellings — compared byte for byte after
+ * whitespace runs fold to one blank, no shell parsed. Any other binding of a
+ * bound key (`KEY=`, `KEY+=`, a quoted assignment, `read … KEY`, `for KEY in`,
+ * `printf -v KEY`) is red, sound or not: fail closed. A listed spelling no page
+ * uses is red too (stale). `I` (the instance name REL embeds) is judged on every
+ * page that binds REL.
  */
-const STATE_ROOT = dirname(VERIFIED_STAGE_ROOT);
 const BOUND_KEYS = ['SRC', 'REL', 'ROOT_BIN_DIR'] as const;
-type BoundKey = (typeof BOUND_KEYS)[number];
+type BindingKey = (typeof BOUND_KEYS)[number] | 'I';
 
-/**
- * Where each key's operands may root: the named roots (`$REL` / `${REL}`) and the
- * absolute prefix (judged by operandOffence, the same judge every sudo operand gets).
- */
-const BINDING_RULES: Readonly<
-	Record<BoundKey, { roots: Readonly<Record<string, string>>; under: string }>
-> = {
-	SRC: {
-		roots: { $REL: 'the verified hand-over dir (its own binding judged)' },
-		under: VERIFIED_STAGE_ROOT,
+const BINDING_SPELLINGS: readonly { spelling: string; reason: string }[] = [
+	{
+		spelling: 'I=prado',
+		reason:
+			"the manual's example instance name: a bare word, so REL stays one directory under the state root",
 	},
-	REL: { roots: {}, under: STATE_ROOT },
-	ROOT_BIN_DIR: { roots: {}, under: '/' },
-};
+	{
+		spelling: 'REL=/var/lib/dedalo-install/release-$I',
+		reason:
+			"the root-owned hand-over directory, under the installer's state root (manual_install.md host_runtime)",
+	},
+	{
+		spelling:
+			'SRC=$(dirname "$(dirname "$(ls "$REL"/tree/scripts/install.ts "$REL"/tree/*/scripts/install.ts 2>/dev/null)")")',
+		reason:
+			'the release tree unpacked in $REL after its sha256 check: the directory holding scripts/install.ts',
+	},
+	{
+		spelling: 'ROOT_BIN_DIR=/opt/dedalo/bin',
+		reason:
+			"root's bin directory, outside every instance directory (the single-unit table; PRODUCTION.md)",
+	},
+];
 
-/**
- * The ONE shell word an assignment's value is — what the shell binds: it ends at
- * an unquoted, top-level blank, `;`, `&`, `|`, a backtick or `)` (a `#`
- * starts a comment only after a blank). Quotes and
- * `$( … )` nest (a `"` inside `$(` opens a new quote), `\` escapes one character.
- */
-function shellWord(text: string): string {
-	const stack: string[] = [];
-	for (let at = 0; at < text.length; at += 1) {
-		const c = text[at] as string;
-		const top = stack.at(-1);
-		if (c === '\\') {
-			at += 1;
-			continue;
-		}
-		if (top === "'") {
-			if (c === "'") stack.pop();
-			continue;
-		}
-		if (c === '$' && text[at + 1] === '(') {
-			stack.push('$(');
-			at += 1;
-			continue;
-		}
-		if (top === '"') {
-			if (c === '"') stack.pop();
-			continue;
-		}
-		if (c === '"' || c === "'") stack.push(c);
-		else if (c === '(') stack.push('(');
-		else if (c === ')' && top !== undefined) stack.pop();
-		else if (top === undefined && /[\s;&|`)]/.test(c)) return text.slice(0, at);
-	}
-	return text;
+const KEY = '(SRC|REL|ROOT_BIN_DIR|I)';
+/** Every form that binds a key: an assignment (no identifier char before it), `read`, `for`, `printf -v`. */
+const BINDING_FORMS = new RegExp(
+	[
+		`(?<![A-Za-z0-9_$\\{])${KEY}\\+?=`,
+		`(?:^|[;&|(]\\s*)read(?:\\s+-\\S+)*(?:\\s+[A-Za-z_][A-Za-z0-9_]*)*?\\s+${KEY}\\b`,
+		`(?:^|[;&|(]\\s*)for\\s+${KEY}\\s+in\\b`,
+		`\\bprintf\\s+-v\\s+${KEY}\\b`,
+	].join('|'),
+	'gm',
+);
+
+interface Binding {
+	key: BindingKey;
+	value: string;
+	spelling: string | null;
+	offence: string | null;
 }
 
-/** The operands a word names: every path-like or `$`-rooted token (quotes and `$( )` flattened). */
-function wordOperands(word: string): string[] {
-	return word
-		.replace(/["']/g, '')
-		.replace(/\$\(|\)/g, ' ')
-		.split(/[\s;&|]+/)
-		.filter((token) => (token.includes('/') || token.startsWith('$')) && !NOT_A_PATH.test(token))
-		.map((token) => (token.startsWith('/') ? normalize(token) : token));
-}
-
-/** The binding's offence, or null: every operand judged by the key's rule, at least one. */
-function bindingOffence(key: BoundKey, value: string): string | null {
-	const rule = BINDING_RULES[key];
-	const operands = wordOperands(shellWord(value));
-	if (operands.length === 0) return `${key} binds no place`;
-	const bad = operands
-		.map((path) => operandOffence(path, accountWritable(), rule.roots, rule.under))
-		.filter((offence) => offence !== null);
-	return bad.length === 0 ? null : `${key}: ${bad.join(', ')}`;
-}
-
-/** Every binding of a bound key in `text`, with its offence (null: sound). */
-function bindingsIn(text: string): { key: BoundKey; value: string; offence: string | null }[] {
-	const found: { key: BoundKey; value: string; offence: string | null }[] = [];
-	for (const m of text.matchAll(/(?:^|[\s;(`])(SRC|REL|ROOT_BIN_DIR)=([^\n]*)/g)) {
-		const key = m[1] as BoundKey;
-		const value = m[2] as string;
-		found.push({ key, value: shellWord(value), offence: bindingOffence(key, value) });
+/** Every binding of a key in `text`: the listed spelling it IS (byte-exact, then a blank/backtick/end), or an offence. */
+function bindingsIn(text: string): Binding[] {
+	const joined = text.replace(/\\\n\s*/g, ' ');
+	const found: Binding[] = [];
+	for (const m of joined.matchAll(BINDING_FORMS)) {
+		const key = (m[1] ?? m[2] ?? m[3] ?? m[4]) as BindingKey;
+		const at = (m.index ?? 0) + m[0].lastIndexOf(key);
+		const rest = (joined.slice(at).split('\n')[0] as string).replace(/\s+/g, ' ').trimEnd();
+		const value = rest.length > 160 ? `${rest.slice(0, 160)}…` : rest;
+		const quoted = /["']/.test(joined[at - 1] ?? '');
+		const assignment = m[1] !== undefined && !quoted;
+		const listed = assignment
+			? BINDING_SPELLINGS.find(
+					({ spelling }) =>
+						rest.startsWith(spelling) && /^(?:$|[ `])/.test(rest.slice(spelling.length)),
+				)
+			: undefined;
+		found.push({
+			key,
+			value,
+			spelling: listed?.spelling ?? null,
+			offence: listed === undefined ? `${key} bound by an unlisted spelling` : null,
+		});
 	}
 	return found;
 }
 
-/** The root a non-absolute operand starts from: `$X`, `${X…}` → `$X`, else its first segment. */
+/** The listed spellings no binding in `bindings` uses (each one is a stale entry). */
+function staleSpellings(bindings: readonly Binding[]): string[] {
+	const used = new Set(bindings.map(({ spelling }) => spelling));
+	return BINDING_SPELLINGS.map(({ spelling }) => spelling).filter(
+		(spelling) => !used.has(spelling),
+	);
+}
+
+/** A page's judged bindings: SRC / REL / ROOT_BIN_DIR always, `I` where the page binds REL. */
+function judgedBindings(text: string): Binding[] {
+	const all = bindingsIn(text);
+	const bindsRel = all.some(({ key }) => key === 'REL');
+	return all.filter(({ key }) => key !== 'I' || bindsRel);
+}
+
+/** The root a non-absolute operand starts from: `$X`, exactly `${X}` → `$X`, else its first segment. */
 function operandRoot(path: string): string {
-	const braced = /^\$\{([A-Za-z_][A-Za-z0-9_]*)/.exec(path);
+	const braced = /^\$\{([A-Za-z_][A-Za-z0-9_]*)\}/.exec(path);
 	if (braced !== null) return `$${braced[1]}`;
 	return path.split('/')[0] as string;
 }
 
-/** One operand's offence, or null: unknown directory; inside an instance folder; an unlisted root. */
-function operandOffence(
-	path: string,
-	judged: AccountWritable,
-	roots: Readonly<Record<string, string>> = SAFE_ROOTS,
-	under = '/',
-): string | null {
+/**
+ * One operand's offence, or null: unknown directory; inside an account-writable
+ * place; an unlisted root; or, after a listed root, a `..` segment (it climbs out)
+ * or any further expansion (`${X:-…}`, `$(…)`, `$Y`, a backtick — its value is
+ * not the root's).
+ */
+function operandOffence(path: string, judged: AccountWritable): string | null {
 	if (path.startsWith('?')) return `${path.slice(1)} (no cd said)`;
-	if (path.startsWith('/')) {
-		if (underAccountWritable(path, judged)) return path;
-		return pathUnderRoot(path, under) ? null : `${path} (not under ${under})`;
-	}
+	if (path.startsWith('/')) return underAccountWritable(path, judged) ? path : null;
 	const root = operandRoot(path);
-	return root in roots ? null : `${path} (root ${root} is not a root-owned place)`;
+	if (!(root in SAFE_ROOTS)) return `${path} (root ${root} is not a root-owned place)`;
+	const after = path.slice(path.startsWith('${') ? root.length + 2 : root.length);
+	if (after.split('/').includes('..')) return `${path} (climbs out of ${root})`;
+	if (/[$`]/.test(after)) return `${path} (an expansion after ${root})`;
+	return null;
 }
 
 /**
@@ -1015,7 +1023,7 @@ describe('RCD-04: no operator sudo command runs a file of the instance dir as ro
 			}
 		}
 		const bindings = files.flatMap((path) =>
-			bindingsIn(readFileSync(path, 'utf8')).map((binding) => ({
+			judgedBindings(readFileSync(path, 'utf8')).map((binding) => ({
 				...binding,
 				page: relative(REPO_ROOT, path),
 			})),
@@ -1028,41 +1036,68 @@ describe('RCD-04: no operator sudo command runs a file of the instance dir as ro
 		expect(
 			bindings
 				.filter(({ offence }) => offence !== null)
-				.map(({ page, key, value, offence }) => `${page}: ${key}=${value} — ${offence}`),
+				.map(({ page, value, offence }) => `${page}: ${value} — ${offence}`),
 		).toEqual([]);
+		// a listed spelling no page uses is stale
+		expect(staleSpellings(bindings)).toEqual([]);
+		expect(staleSpellings(bindingsIn('I=prado\nROOT_BIN_DIR=/opt/dedalo/bin'))).toHaveLength(2);
+		for (const { reason } of BINDING_SPELLINGS) expect(reason.length).toBeGreaterThan(10);
 		// every `$`-root of SAFE_ROOTS is one of the bound keys
 		for (const root of Object.keys(SAFE_ROOTS))
 			expect(BOUND_KEYS as readonly string[]).toContain(root.replace(/^\$/, ''));
-		// controls: a rebinding into an account-writable place, or off the verified copy, is red
-		expect(bindingsIn('ROOT_BIN_DIR=/opt/dedalo/app/bin')[0]?.offence).not.toBeNull();
-		expect(bindingsIn('ROOT_BIN_DIR=/home/my_domain.org/bin')[0]?.offence).not.toBeNull();
-		expect(bindingsIn('SRC=/home/ded_x/dedalo')[0]?.offence).not.toBeNull();
-		expect(bindingsIn('REL=/home/ded_x/rel')[0]?.offence).not.toBeNull();
-		expect(bindingsIn('ROOT_BIN_DIR=/opt/dedalo/bin')[0]?.offence).toBeNull();
-		// STRUCTURAL: `$REL` elsewhere on the line is no binding from it
-		expect(bindingsIn('SRC=/home/x/dedalo # from $REL')[0]?.offence).not.toBeNull();
-		expect(bindingsIn('SRC=/opt/a; ls "$REL"')[0]?.offence).not.toBeNull();
-		expect(bindingsIn('SRC=/opt/a && echo "$REL"')[0]?.offence).not.toBeNull();
-		expect(bindingsIn('SRC=$(cd "$REL"; cd /home/x; pwd)')[0]?.offence).not.toBeNull();
-		expect(bindingsIn('SRC=$(echo $HOME)')[0]?.offence).not.toBeNull();
-		expect(bindingsIn('SRC=')[0]?.offence).not.toBeNull();
-		// the manual's own form, and the braced spelling, are sound
+		// a red control must SEE the binding (an unseen one is no binding judged)
+		const offence = (text: string) => bindingsIn(text)[0]?.offence;
+		// the listed spellings, byte-exact (blank runs folded), end at a blank, backtick or the line end
+		for (const { spelling } of BINDING_SPELLINGS) expect(offence(spelling)).toBeNull();
+		expect(offence('`ROOT_BIN_DIR=/opt/dedalo/bin`), FROM')).toBeNull();
+		expect(offence('REL=/var/lib/dedalo-install/release-$I   # the dir')).toBeNull();
+		// fail closed: every other spelling is red — the reviews' climbs and expansions…
+		expect(offence('SRC="$REL"/../../home/x')).toBeString();
+		expect(offence('SRC=$(cd "$REL"; cd ~ded_x; pwd)')).toBeString();
+		expect(offence('SRC=$(cd "$REL"; cd; pwd)')).toBeString();
+		expect(offence('SRC=${REL:-/home/x}/tree')).toBeString();
+		expect(offence('SRC=/home/x/dedalo # from $REL')).toBeString();
+		expect(offence('SRC=/opt/a; ls "$REL"')).toBeString();
+		expect(offence('ROOT_BIN_DIR=/opt/dedalo/bin/../../../home/ded_x')).toBeString();
+		expect(offence('ROOT_BIN_DIR=/opt/dedalo/bin;/home/ded_x/run')).toBeString();
+		expect(offence('REL=/var/lib/dedalo-install/release-$I/../../home/x')).toBeString();
+		// …and an UNLISTED but sound spelling too
+		expect(offence('SRC="$REL"/tree')).toBeString();
+		expect(offence('ROOT_BIN_DIR=/usr/local/sbin')).toBeString();
+		// every binding form is seen: +=, quoted, export, read, for, printf -v
+		expect(offence('SRC+=/x')).toBeString();
+		expect(offence('export "ROOT_BIN_DIR=/opt/dedalo/bin"')).toBeString();
+		expect(offence('export "ROOT_BIN_DIR=/opt/dedalo/bin /home/ded_x"')).toBeString();
+		expect(offence('read -r ROOT_BIN_DIR=/opt/dedalo/bin')).toBeString();
+		expect(offence('export ROOT_BIN_DIR=/opt/dedalo/bin')).toBeNull();
+		expect(offence('read -r SRC')).toBeString();
+		expect(offence('for SRC in /home/x; do')).toBeString();
+		expect(offence('printf -v SRC %s /home/x')).toBeString();
+		expect(bindingsIn('DEDALO_SRC=/x MY_REL=/y $SRC=z')).toEqual([]);
+		// I is judged where REL is bound, nowhere else
 		expect(
-			bindingsIn(
-				'SRC=$(dirname "$(dirname "$(ls "$REL"/tree/scripts/install.ts 2>/dev/null)")")',
-			)[0]?.offence,
-		).toBeNull();
-		expect(bindingsIn('SRC=${REL}/tree')[0]?.offence).toBeNull();
-		expect(bindingsIn(`SRC=${VERIFIED_STAGE_ROOT}/${'a'.repeat(64)}/tree`)[0]?.offence).toBeNull();
-		// the word ends where the shell ends it
-		expect(bindingsIn('SRC="$REL"/tree # not /home/x')[0]?.offence).toBeNull();
-		expect(bindingsIn('ROOT_BIN_DIR=/opt/dedalo/bin; ls /home/x')[0]?.offence).toBeNull();
-		expect(bindingsIn('ROOT_BIN_DIR=/opt/dedalo/bin && cp /home/x/a .')[0]?.offence).toBeNull();
-		expect(bindingsIn('ROOT_BIN_DIR=/opt/dedalo/bin;/home/ded_x/run')[0]?.offence).toBeNull();
-		expect(bindingsIn('ROOT_BIN_DIR=/opt/dedalo/bin&&/home/ded_x/run')[0]?.offence).toBeNull();
-		expect(bindingsIn('ROOT_BIN_DIR=/opt/dedalo/bin|/home/ded_x/run')[0]?.offence).toBeNull();
-		expect(shellWord('/opt/dedalo/bin`), FROM a copy')).toBe('/opt/dedalo/bin');
-		expect(shellWord('"$(a "b c")" d')).toBe('"$(a "b c")"');
+			judgedBindings('I=x\nREL=/var/lib/dedalo-install/release-$I')[0]?.offence,
+		).not.toBeNull();
+		expect(judgedBindings('I=${I:-$(head -1)}')).toEqual([]);
+	});
+
+	test('(e) a safe-rooted operand may not climb out of its root or expand further', () => {
+		expect(docsOffences('p', 'sudo sh "$SRC"/deploy/x.sh')).toEqual([]);
+		expect(docsOffences('p', 'sudo sh "${SRC}"/deploy/x.sh')).toEqual([]);
+		expect(docsOffences('p', 'sudo sh $SRC/../x')).toHaveLength(1);
+		expect(docsOffences('p', 'sudo sh $SRC/deploy/../../x')).toHaveLength(1);
+		expect(docsOffences('p', 'sudo sh ${SRC:-/home/ded_x}/x.sh')).toHaveLength(1);
+		expect(docsOffences('p', 'sudo sh ${SRC#/x}/x.sh')).toHaveLength(1);
+		expect(docsOffences('p', 'sudo sh $SRC/$(echo y)/x.sh')).toHaveLength(1);
+		expect(docsOffences('p', 'sudo sh $SRC/$HOME/x.sh')).toHaveLength(1);
+		expect(docsOffences('p', 'sudo install $ROOT_BIN_DIR/../x /b/')).toHaveLength(1);
+		// the directory a relative operand resolves in: climbs, bare cd, popd
+		expect(docsOffences('p', 'cd "$SRC"\nsudo sh ../x.sh')).toHaveLength(1);
+		expect(docsOffences('p', 'cd /opt\nsudo sh ../home/ded_x/x.sh')).toHaveLength(1);
+		expect(docsOffences('p', 'cd "$SRC"\ncd\nsudo sh deploy/x.sh')).toHaveLength(1);
+		expect(docsOffences('p', 'cd "$SRC"; cd; sudo sh deploy/x.sh')).toHaveLength(1);
+		expect(docsOffences('p', 'pushd "$SRC"\npopd\nsudo sh deploy/x.sh')).toHaveLength(1);
+		expect(docsOffences('p', 'pushd "$SRC"\nsudo sh deploy/x.sh')).toEqual([]);
 	});
 
 	test('(f) census: every file naming a sudo command is enrolled or exempt with a reason', () => {
