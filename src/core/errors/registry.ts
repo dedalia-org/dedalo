@@ -2649,11 +2649,14 @@ export const ERROR_REGISTRY = {
 		details_keys: ['count', 'section_ids', 'variable'],
 	},
 	// An RDF/XML document past the graph reader's bounds (src/core/tools/rdf_graph.ts:
-	// element nesting deeper than maxDepth, or more than maxTriples statements). A
-	// remote linked-data answer is untrusted input: the bound stops a hostile or
-	// runaway document before it costs the server, and the same document is
-	// refused every time — `caller`, not retryable. The bound that tripped rides
-	// `coordinates.bound` (log-only); `limit` is its value.
+	// element nesting deeper than maxDepth, or more than maxTriples statements), or
+	// an IRI whose terms name more identifiers to claim than one IRI may take
+	// (tools/tool_import_rdf/server/rdf_import_execute.ts claimTermIdentifiers,
+	// RDF_MAX_IRI_CLAIMS — refused before any claim). A remote linked-data answer
+	// is untrusted input: the bound stops a hostile or runaway document before it
+	// costs the server, and the same document is refused every time — `caller`,
+	// not retryable. The bound that tripped rides `coordinates.bound` (log-only:
+	// `depth` | `triples` | `term_claims`); `limit` is its value.
 	'tool.rdf_graph_too_large': {
 		category: 'caller',
 		status: 400,

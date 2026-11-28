@@ -1,12 +1,15 @@
 /**
- * Full-record RAG indexer (TEXT path). 2026-07-22: extraction is GROUP-based —
- * the section_map `rag.embed` descriptor (config.ts) names ddo_map GROUPS, and
- * embed_source.ts resolves each into ONE composite document per (group, lang)
- * through the read path's request_config machinery (deep relation resolution
- * included), under the system index-time context. The IMAGE/multimodal path is
- * a later brick and is not built here.
+ * Full-record RAG indexer — TEXT and IMAGE halves. indexRecord(locator) runs
+ * both, independently (indexRecordText, indexRecordImages: the record succeeds
+ * only when both do, so either failing keeps the queue marker). Text: since
+ * 2026-07-22 extraction is GROUP-based — the section_map `rag.embed` descriptor
+ * (config.ts) names ddo_map GROUPS, and embed_source.ts resolves each into ONE
+ * composite document per (group, lang) through the read path's request_config
+ * machinery (deep relation resolution included), under the system index-time
+ * context. Images: one vector per declared media component, in the multimodal
+ * model's own partition (image_source.ts; see indexRecordImages).
  *
- * indexRecord(locator) orchestrates one record's text ingestion:
+ * The TEXT half (indexRecordText):
  *   1. gate on the section's descriptor (RagConfig.getEmbedGroups — virtual-aware),
  *   2. RESOLVE each group's per-lang document (embed_source.resolveEmbedDocs),
  *   3. chunk (structure-aware semantic; chunker.ts) under the group's config,

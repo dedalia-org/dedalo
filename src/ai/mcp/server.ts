@@ -42,6 +42,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { readEnv } from '../../config/env.ts';
 import { readOptionalList } from '../../config/readers.ts';
+import { UNKNOWN_ACTIVITY_HOST } from '../../core/api/handlers/activity_log.ts';
 import { toStructuredErr } from '../../core/errors/convert.ts';
 import { DedaloError } from '../../core/errors/dedalo_error.ts';
 import {
@@ -144,7 +145,7 @@ export function buildMcpServer(
 }
 
 /** The Activity host of a stdio call — no client; PHP's CLI/script value. */
-const STDIO_CLIENT_HOST = 'unknown';
+const STDIO_CLIENT_HOST = UNKNOWN_ACTIVITY_HOST;
 
 /**
  * ONE stdio tool call: re-ask the account's standing, then run the tool with the
@@ -153,9 +154,10 @@ const STDIO_CLIENT_HOST = 'unknown';
  * to the unscoped system posture. Sessionless (a stdio process has none); a fresh
  * correlation id per call, as the HTTP door mints one per request.
  *
- * clientIp is 'unknown', NOT '': a stdio process has no client, and the Activity
- * host (dd544, `hostFromClientIp`) passes any string through — '' stored an
- * empty host where the pre-scope engine stored PHP's 'unknown' (CLI/scripts).
+ * clientIp is UNKNOWN_ACTIVITY_HOST: a stdio process has no client. The Activity
+ * host (dd544, `hostFromClientIp`) maps an absent or blank IP to the same value
+ * (RCD-09), so this names explicitly what the mapping would store anyway —
+ * PHP's CLI/scripts 'unknown'.
  */
 async function runToolCall(
 	spec: ToolSpec,
