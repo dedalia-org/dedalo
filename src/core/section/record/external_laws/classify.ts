@@ -35,8 +35,11 @@
 
 import { incrementCounter } from '../../../api/counters.ts';
 import { LOCATOR_TAG_TYPES } from '../../../components/component_text_area/tag_grammar.ts';
-import { isInTransaction } from '../../../db/postgres.ts';
 import { createOntologyCache } from '../../../ontology/cache_factory.ts';
+import {
+	currentOntologyGeneration,
+	memoizeAtGeneration,
+} from '../../../ontology/cache_invalidation.ts';
 import { getNode } from '../../../ontology/resolver.ts';
 import type {
 	ExternalLaw,
@@ -312,14 +315,16 @@ const externalLawCache = createOntologyCache<string, ExternalLaw>();
 export async function getExternalLaw(tipo: string): Promise<ExternalLaw> {
 	const cached = externalLawCache.get(tipo);
 	if (cached !== undefined) return cached;
+	const generation = currentOntologyGeneration();
 	const node = await getNode(tipo);
 	const law = deepFreeze(
 		structuredClone(
 			resolveExternalLaw(node === null ? null : { tipo, properties: node.properties }, tipo),
 		),
 	);
-	// S1-14: an in-transaction node read may be uncommitted — never seed from it.
-	if (!isInTransaction()) externalLawCache.set(tipo, law);
+	// S1-14: an in-transaction node read may be uncommitted — never seed from
+	// it; RCD-45: nor from a read an ontology write overlapped.
+	memoizeAtGeneration(externalLawCache, tipo, law, generation);
 	return law;
 }
 

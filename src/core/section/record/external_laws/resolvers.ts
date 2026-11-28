@@ -48,8 +48,11 @@
  */
 
 import { incrementCounter } from '../../../api/counters.ts';
-import { isInTransaction } from '../../../db/postgres.ts';
 import { createOntologyCache } from '../../../ontology/cache_factory.ts';
+import {
+	currentOntologyGeneration,
+	memoizeAtGeneration,
+} from '../../../ontology/cache_invalidation.ts';
 import { getNode } from '../../../ontology/resolver.ts';
 import { declaredSectionComponents } from '../declared_components.ts';
 import { type ClassifiableNode, isStoredExternalLaw, resolveExternalLaw } from './classify.ts';
@@ -237,6 +240,7 @@ export async function sectionDeclaresComponent(
 ): Promise<boolean> {
 	let members = declaredComponentCache.get(sectionTipo);
 	if (members === undefined) {
+		const generation = currentOntologyGeneration();
 		// getSectionRealTipo resolves models through getModelByTipo, whose alias
 		// lookup the component registry registers (standalone scripts — the
 		// reconciler — reach here without the server's preload).
@@ -246,7 +250,7 @@ export async function sectionDeclaresComponent(
 			record[component.tipo] = true;
 		}
 		members = Object.freeze(record);
-		if (!isInTransaction()) declaredComponentCache.set(sectionTipo, members);
+		memoizeAtGeneration(declaredComponentCache, sectionTipo, members, generation);
 	}
 	return members[componentTipo] === true;
 }

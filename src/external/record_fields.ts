@@ -46,12 +46,17 @@
  * edits, added/removed components), so an ontology write drops it, exactly like
  * the row cache whose key it feeds, and like config.ts's binding cache (the
  * same lifecycle, same exposure: src/external may not import the db layer —
- * external_write_refusal_tripwire — so it cannot ask isInTransaction(); no
- * record read runs inside an ontology-write transaction, and the hub's
- * post-COMMIT clear drops whatever an in-flight read memoized).
+ * external_write_refusal_tripwire — so it asks the hub's memoizeAtGeneration,
+ * never the db layer: an answer read in a transaction, or one an ontology
+ * write overlapped (RCD-45 — the hub's clear ran while it was in flight), is
+ * served but never memoized).
  */
 
 import { createOntologyCache } from '../core/ontology/cache_factory.ts';
+import {
+	currentOntologyGeneration,
+	memoizeAtGeneration,
+} from '../core/ontology/cache_invalidation.ts';
 import { getOrderedSubtree, getSectionRealTipo } from '../core/ontology/resolver.ts';
 import { getExternalServiceForSection } from './config.ts';
 import type { ExternalServiceModel, FieldsMapEntry } from './descriptor_types.ts';
@@ -81,6 +86,7 @@ export async function sectionMappedRemoteFields(
 	const cacheKey = `${model.service}|${sectionTipo}`;
 	const cached = mappedFieldsBySection.get(cacheKey);
 	if (cached !== undefined) return cached;
+	const generation = currentOntologyGeneration();
 	const roots = [sectionTipo];
 	const realTipo = await getSectionRealTipo(sectionTipo);
 	if (realTipo !== sectionTipo) roots.push(realTipo);
@@ -109,7 +115,7 @@ export async function sectionMappedRemoteFields(
 			}
 		}
 	}
-	mappedFieldsBySection.set(cacheKey, fields);
+	memoizeAtGeneration(mappedFieldsBySection, cacheKey, fields, generation);
 	return fields;
 }
 
@@ -169,6 +175,7 @@ export async function isExternalReferenceSection(sectionTipo: string): Promise<b
 	if ((await getExternalServiceForSection(sectionTipo)) === null) return false;
 	const cached = ownsExternalBySection.get(sectionTipo);
 	if (cached !== undefined) return cached;
+	const generation = currentOntologyGeneration();
 	const roots = [sectionTipo];
 	const realTipo = await getSectionRealTipo(sectionTipo);
 	if (realTipo !== sectionTipo) roots.push(realTipo);
@@ -182,7 +189,7 @@ export async function isExternalReferenceSection(sectionTipo: string): Promise<b
 		}
 		if (owns) break;
 	}
-	ownsExternalBySection.set(sectionTipo, owns);
+	memoizeAtGeneration(ownsExternalBySection, sectionTipo, owns, generation);
 	return owns;
 }
 

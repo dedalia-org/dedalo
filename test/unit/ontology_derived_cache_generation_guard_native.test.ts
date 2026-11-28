@@ -27,6 +27,13 @@
  * related_list, section_list (dataframe children), relation_list (both
  * separator caches) and dd_ontology's two single-slot TLD caches.
  *
+ * RCD-45 residual r2 (2026-11-28): the census pattern saw only an untyped
+ * `createOntologyCache(` — every `createOntologyCache<K, V>()` registrant was
+ * invisible to it (16 files, 12 of them build-then-set unguarded). It now
+ * matches the typed call; the probes add findSectionListChild and
+ * getExternalLaw (observer propagation's law). createDataCache is NOT a hub
+ * registrant (record-write channel, no ontology generation) — out of scope.
+ *
  * Census — the hub registrants that take NONE of the guard names, pinned
  * exactly with a reason each (own equivalent guard, or nothing
  * ontology-derived): a new unguarded registrant, or an entry that adopted the
@@ -39,7 +46,8 @@
  * zzocg2, a relation_list zzocg3 (→ zzocg5), a section_map zzocg6 and a
  * component_section_id zzocg7; zzocg4 component_alias of zzocg5
  * (component_input_text, dataframe child zzocg8); zzocg9 a component_portal
- * declaring separators. Swept before/after, zero residue asserted.
+ * declaring separators; zzocg10 a section_list child of zzocg1. Swept
+ * before/after, zero residue asserted.
  */
 
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
@@ -61,6 +69,7 @@ import { getOntologyTermLabel, labelByTipo, termByTipo } from '../../src/core/on
 import { clearOntologyCaches } from '../../src/core/ontology/resolver.ts';
 import { getSectionIdComponentTipo } from '../../src/core/ontology/section_id_component.ts';
 import { getSectionMap } from '../../src/core/ontology/section_map.ts';
+import { findSectionListChild } from '../../src/core/relations/request_config/build.ts';
 import {
 	componentFieldsSeparator,
 	componentSeparators,
@@ -68,6 +77,7 @@ import {
 import { runWithRequestLangs } from '../../src/core/resolve/request_lang.ts';
 import { sectionButtonRows, sectionRelationListTipo } from '../../src/core/section/buttons.ts';
 import { getDataframeChildTipos } from '../../src/core/section/list_definitions/section_list.ts';
+import { getExternalLaw } from '../../src/core/section/record/external_laws/classify.ts';
 import { sectionRelationListTipos } from '../../src/core/section/related_list.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 
@@ -81,6 +91,7 @@ const SECTION_MAP = 'zzocg6';
 const ID_COMPONENT = 'zzocg7';
 const FRAME = 'zzocg8';
 const PORTAL = 'zzocg9';
+const SECTION_LIST = 'zzocg10';
 const SECTION_MAP_PROPERTIES = { thesaurus: { term: TARGET } };
 const PORTAL_PROPERTIES = {
 	fields_separator: ' ~ ',
@@ -175,6 +186,14 @@ async function plant(): Promise<void> {
 		model: 'component_portal',
 		properties: PORTAL_PROPERTIES,
 		term: termIn('zzocg portal'),
+	});
+	await upsertDdOntologyNode({
+		...base,
+		tipo: SECTION_LIST,
+		parent: SECTION,
+		order_number: 8,
+		model: 'section_list',
+		term: termIn('zzocg list'),
 	});
 	await clearOntologyDerivedCaches();
 }
@@ -308,6 +327,23 @@ const PROBES: Probe[] = [
 		after: { fields: null, records: null },
 	},
 	{
+		name: 'findSectionListChild',
+		read: () => findSectionListChild(SECTION),
+		change: () => rawSet(SECTION_LIST, 'parent', null),
+		before: SECTION_LIST,
+		after: null,
+	},
+	{
+		name: 'getExternalLaw',
+		read: async () => {
+			const law = await getExternalLaw(TARGET);
+			return law.kind === 'refused' ? law.reason : law.kind;
+		},
+		change: () => rawSet(TARGET, 'properties', '{"source":{}}'),
+		before: 'source_not_object',
+		after: 'component_to_search_missing',
+	},
+	{
 		name: 'getActiveTlds',
 		read: async () => (await getActiveTlds()).includes(TLD),
 		change: rawDropTld,
@@ -381,6 +417,15 @@ const UNGUARDED_REGISTRANTS: Record<string, string> = {
 	'src/core/section/record/observer_subscriptions.ts':
 		'own seed-race build token (planted before the reads, wiped by every clear) + in-tx memo',
 	'src/diffusion/plan/cache.ts': 'revision counter bump, not a build-then-set cache',
+	'src/external/cache.ts':
+		'own guard: a fetched row is stored only when the binding identity is unchanged after the fetch',
+	'src/core/ontology/label_node_guard.ts': 'log-once dedup set synchronously, no build',
+	'src/core/relations/request_config/search_display_paths.ts':
+		'warn-once dedup set synchronously, no build',
+	'src/core/section/record/stored_members.ts':
+		'promise memo set before the first await: the hub clear (post COMMIT/ROLLBACK) evicts an in-flight build',
+	'src/core/test_data/test_database_marker.ts':
+		'caches the test-marker DDL row, nothing ontology-derived (factory used only to own the Map)',
 };
 
 /**
@@ -395,7 +440,9 @@ const BARE_SET_EXCEPTIONS: Record<string, string> = {
 };
 
 const ROOT = `${import.meta.dir}/../..`;
-const REGISTRANT = /registerOntologyCacheClearer\(|createOntologyCache\(|createDataCache\(/;
+// The typed call `createOntologyCache<K, V>()` is the common spelling: `[<(]`.
+// createDataCache is not a hub registrant (record-write channel).
+const REGISTRANT = /registerOntologyCacheClearer\s*\(|createOntologyCache\s*[<(]/;
 const GUARD = /currentOntologyGeneration|memoizeAtGeneration|memoizeOntologyRead|mayMemoizeAt/;
 
 async function registrantTexts(): Promise<Map<string, string>> {
@@ -409,7 +456,7 @@ async function registrantTexts(): Promise<Map<string, string>> {
 
 /** `file#cache` for every bare `<cache>.set(` on a factory-created cache. */
 function bareFactorySets(path: string, text: string): string[] {
-	const caches = [...text.matchAll(/const (\w+) = create(?:Ontology|Data)Cache\b/g)].map(
+	const caches = [...text.matchAll(/const (\w+) = createOntologyCache\b/g)].map(
 		(match) => match[1] as string,
 	);
 	return caches
@@ -446,6 +493,10 @@ describe('RCD-45 census: unguarded hub registrants are pinned', () => {
 			'src/core/ontology/section_map.ts',
 			'src/core/relations/children.ts',
 			'src/core/db/dd_ontology.ts',
+			// typed-call registrants (createOntologyCache<K, V>()): the census sees them
+			'src/core/relations/request_config/build.ts',
+			'src/core/search/conform.ts',
+			'src/external/config.ts',
 		]) {
 			expect([...texts.keys()]).toContain(adopter);
 			expect(unguarded).not.toContain(adopter);

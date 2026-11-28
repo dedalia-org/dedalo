@@ -38,6 +38,10 @@
  */
 
 import { createOntologyCache } from '../core/ontology/cache_factory.ts';
+import {
+	currentOntologyGeneration,
+	memoizeAtGeneration,
+} from '../core/ontology/cache_invalidation.ts';
 import { getPropertiesByTipo } from '../core/ontology/resolver.ts';
 import type {
 	ExternalApiConfig,
@@ -307,18 +311,19 @@ export async function getExternalServiceForSection(
 ): Promise<ResolvedExternalService | null> {
 	const cached = resolvedBySection.get(sectionTipo);
 	if (cached !== undefined) return cached;
+	const generation = currentOntologyGeneration();
 	const properties = await getPropertiesByTipo(sectionTipo);
 	const raw =
 		typeof properties === 'object' && properties !== null
 			? (properties as Record<string, unknown>).api_config
 			: undefined;
 	if (raw === undefined || raw === null) {
-		resolvedBySection.set(sectionTipo, null);
+		memoizeAtGeneration(resolvedBySection, sectionTipo, null, generation);
 		return null;
 	}
 	const apiConfig = parseApiConfig(raw, { sectionTipo });
 	const model = getExternalService(apiConfig.entity, { sectionTipo });
 	const resolved: ResolvedExternalService = { sectionTipo, model, apiConfig };
-	resolvedBySection.set(sectionTipo, resolved);
+	memoizeAtGeneration(resolvedBySection, sectionTipo, resolved, generation);
 	return resolved;
 }

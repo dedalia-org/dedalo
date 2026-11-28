@@ -52,7 +52,11 @@ import { insertMatrixRecordWithExplicitId } from '../../db/matrix_write.ts';
 import { sql, withTransaction } from '../../db/postgres.ts';
 import { DedaloError } from '../../errors/index.ts';
 import { createOntologyCache } from '../../ontology/cache_factory.ts';
-import { clearOntologyDerivedCaches } from '../../ontology/cache_invalidation.ts';
+import {
+	clearOntologyDerivedCaches,
+	currentOntologyGeneration,
+	memoizeAtGeneration,
+} from '../../ontology/cache_invalidation.ts';
 import { deriveLegacyMachineName, modelNameOf } from '../../ontology/machine_name.ts';
 import { getMatrixTableFromTipo } from '../../ontology/resolver.ts';
 import { assertTestDatabase } from '../test_database_marker.ts';
@@ -107,23 +111,27 @@ function refuse(message: string, coordinates: Record<string, string | number> = 
 const modelTipoCache = createOntologyCache<string, string>();
 
 /**
- * Fill the model → model_tipo map from the `dd` model nodes (first name wins). A
+ * Build the model → model_tipo map from the `dd` model nodes (first name wins). A
  * model's name is its machine name (machine_name.ts modelNameOf — the same rule
- * the parser projects `model` by, legacy lg-spa rung included).
+ * the parser projects `model` by, legacy lg-spa rung included). Memoized only
+ * when no ontology write overlapped the build and no transaction is open
+ * (RCD-45 / S1-14); the built map answers this call either way.
  */
-async function fillModelTipoCache(): Promise<void> {
+async function buildModelTipoMap(): Promise<Map<string, string>> {
+	const generation = currentOntologyGeneration();
+	const built = new Map<string, string>();
 	const modelTipos = await searchDdOntology({ tld: 'dd', is_model: true });
 	for (const tipo of modelTipos) {
 		const name = modelNameOf(await readDdOntologyRow(tipo)).model;
-		if (typeof name === 'string' && name !== '' && !modelTipoCache.has(name)) {
-			modelTipoCache.set(name, tipo);
-		}
+		if (typeof name === 'string' && name !== '' && !built.has(name)) built.set(name, tipo);
 	}
+	for (const [name, tipo] of built) memoizeAtGeneration(modelTipoCache, name, tipo, generation);
+	return built;
 }
 
 export async function modelTipoFor(model: string): Promise<string> {
-	if (modelTipoCache.size === 0) await fillModelTipoCache();
-	const tipo = modelTipoCache.get(model);
+	const map = modelTipoCache.size === 0 ? await buildModelTipoMap() : modelTipoCache;
+	const tipo = map.get(model);
 	if (tipo === undefined) {
 		refuse(`no dd model node for model '${model}' (is_model=true, machine name)`, { model });
 	}

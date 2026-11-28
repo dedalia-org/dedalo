@@ -44,6 +44,7 @@ import { readOtherSectionIdsHoldingValue } from '../db/matrix.ts';
 import { acquireValueClaimLock } from '../db/postgres.ts';
 import { isDedaloError } from '../errors/dedalo_error.ts';
 import { createOntologyCache } from '../ontology/cache_factory.ts';
+import { currentOntologyGeneration, memoizeAtGeneration } from '../ontology/cache_invalidation.ts';
 import {
 	getAncestorSectionTipo,
 	getMatrixTableFromTipo,
@@ -200,6 +201,7 @@ async function imageIdSections(): Promise<string[]> {
 async function addressPeers(): Promise<AddressPeer[]> {
 	const cached = PEER_REGISTRY.get('peers');
 	if (cached !== undefined) return cached;
+	const generation = currentOntologyGeneration();
 	const peers: AddressPeer[] = [];
 	for (const sectionTipo of await imageIdSections()) {
 		const table = await getMatrixTableFromTipo(sectionTipo);
@@ -210,7 +212,7 @@ async function addressPeers(): Promise<AddressPeer[]> {
 			}
 		}
 	}
-	PEER_REGISTRY.set('peers', peers);
+	memoizeAtGeneration(PEER_REGISTRY, 'peers', peers, generation);
 	return peers;
 }
 

@@ -26,6 +26,7 @@
 
 import { resolveDataTipo } from '../ontology/alias.ts';
 import { createOntologyCache } from '../ontology/cache_factory.ts';
+import { currentOntologyGeneration, memoizeAtGeneration } from '../ontology/cache_invalidation.ts';
 import { getNodesWithProperty } from '../ontology/resolver.ts';
 import { listEffectiveToolConfigurationOverrides, toolConfigGeneration } from './config.ts';
 
@@ -114,6 +115,7 @@ async function ontologyBags(): Promise<ToolDdoMapBag[]> {
 
 async function richTextStoreIndex(): Promise<ReadonlySet<string>> {
 	const generation = toolConfigGeneration();
+	const ontologyGeneration = currentOntologyGeneration();
 	const cached = richTextStoreCache.get('index');
 	if (cached !== undefined && cached.generation === generation) return cached.tipos;
 
@@ -122,7 +124,8 @@ async function richTextStoreIndex(): Promise<ReadonlySet<string>> {
 	const tipos = new Set<string>();
 	for (const tipo of named) tipos.add(await resolveDataTipo(tipo));
 
-	richTextStoreCache.set('index', { generation, tipos });
+	// RCD-45: an ontology write that overlapped the build leaves it unmemoized.
+	memoizeAtGeneration(richTextStoreCache, 'index', { generation, tipos }, ontologyGeneration);
 	return tipos;
 }
 

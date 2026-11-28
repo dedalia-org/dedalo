@@ -25,6 +25,7 @@ import { sectionIdAddressSqlValue } from '../concepts/section_id.ts';
 import { isReferencedByLeaf, type SqoFilterLeaf, type SqoFilterNode } from '../concepts/sqo.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { createOntologyCache } from '../ontology/cache_factory.ts';
+import { currentOntologyGeneration, memoizeAtGeneration } from '../ontology/cache_invalidation.ts';
 import {
 	getColumnNameByModel,
 	getModelByTipo,
@@ -755,6 +756,7 @@ const relationComponentsCache = createOntologyCache<string, readonly string[]>()
 async function relationComponentsOf(sectionTipo: string): Promise<readonly string[]> {
 	const cached = relationComponentsCache.get(sectionTipo);
 	if (cached !== undefined) return cached;
+	const generation = currentOntologyGeneration();
 	const { getSectionRealTipo } = await import('../ontology/resolver.ts');
 	const realTipo = await getSectionRealTipo(sectionTipo);
 	const roots = realTipo === sectionTipo ? [sectionTipo] : [realTipo, sectionTipo];
@@ -764,7 +766,7 @@ async function relationComponentsOf(sectionTipo: string): Promise<readonly strin
 	}
 	for (const tipo of await metadataRelationTipos()) tipos.add(tipo);
 	const list = Object.freeze([...tipos]);
-	relationComponentsCache.set(sectionTipo, list);
+	memoizeAtGeneration(relationComponentsCache, sectionTipo, list, generation);
 	return list;
 }
 

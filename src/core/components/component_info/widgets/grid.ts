@@ -6,6 +6,10 @@
 
 import { readMatrixRecord } from '../../../db/matrix.ts';
 import { createOntologyCache } from '../../../ontology/cache_factory.ts';
+import {
+	currentOntologyGeneration,
+	memoizeAtGeneration,
+} from '../../../ontology/cache_invalidation.ts';
 import { getMatrixTableFromTipo, getModelByTipo, getNode } from '../../../ontology/resolver.ts';
 import { resolveComponentValue } from '../../../resolve/component_data.ts';
 import { currentApplicationLang } from '../../../resolve/request_lang.ts';
@@ -75,6 +79,7 @@ export async function resolveGridColumns(
 	const cacheKey = `${componentTipo}_${ownerSectionTipo}_${appLang}`;
 	const cached = gridColumnsCache.get(cacheKey);
 	if (cached !== undefined) return cached;
+	const generation = currentOntologyGeneration();
 
 	const node = await getNode(componentTipo);
 	const rawConfig = (
@@ -136,7 +141,7 @@ export async function resolveGridColumns(
 			}
 		}
 	}
-	gridColumnsCache.set(cacheKey, columns);
+	memoizeAtGeneration(gridColumnsCache, cacheKey, columns, generation);
 	return columns;
 }
 

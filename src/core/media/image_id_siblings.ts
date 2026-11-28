@@ -13,6 +13,7 @@
 
 import type { MatrixJsonbColumn } from '../db/matrix.ts';
 import { createOntologyCache } from '../ontology/cache_factory.ts';
+import { currentOntologyGeneration, memoizeAtGeneration } from '../ontology/cache_invalidation.ts';
 import { getColumnNameByModel, getModelByTipo, getNode } from '../ontology/resolver.ts';
 import {
 	type DeclaredComponent,
@@ -43,12 +44,13 @@ const BUCKETS_BY_SECTION = createOntologyCache<string, Map<string, ImageIdSiblin
 export async function imageIdSiblingsOf(sectionTipo: string): Promise<Map<string, ImageIdSibling>> {
 	const cached = SIBLINGS_BY_SECTION.get(sectionTipo);
 	if (cached !== undefined) return cached;
+	const generation = currentOntologyGeneration();
 	const siblings = new Map<string, ImageIdSibling>();
 	for (const component of await declaredSectionComponents(sectionTipo)) {
 		const siblingTipo = await declaredImageIdOf(component);
 		if (siblingTipo !== null) await enrolSibling(siblings, siblingTipo, component.tipo);
 	}
-	SIBLINGS_BY_SECTION.set(sectionTipo, siblings);
+	memoizeAtGeneration(SIBLINGS_BY_SECTION, sectionTipo, siblings, generation);
 	return siblings;
 }
 
@@ -66,13 +68,14 @@ export async function imageIdBucketSiblingsOf(
 ): Promise<Map<string, ImageIdSibling>> {
 	const cached = BUCKETS_BY_SECTION.get(sectionTipo);
 	if (cached !== undefined) return cached;
+	const generation = currentOntologyGeneration();
 	const buckets = new Map<string, ImageIdSibling>();
 	for (const component of await declaredSectionComponents(sectionTipo)) {
 		if ((await declaredImageIdOf(component)) === null) continue;
 		const bucketTipo = await declaredAdditionalPathOf(component.tipo);
 		if (bucketTipo !== null) await enrolSibling(buckets, bucketTipo, component.tipo);
 	}
-	BUCKETS_BY_SECTION.set(sectionTipo, buckets);
+	memoizeAtGeneration(BUCKETS_BY_SECTION, sectionTipo, buckets, generation);
 	return buckets;
 }
 

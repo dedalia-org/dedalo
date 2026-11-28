@@ -32,6 +32,7 @@ import type { DataframePairing } from '../concepts/subdatum.ts';
 import { memoizedReadMatrixRecord } from '../db/record_memo.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { createOntologyCache } from '../ontology/cache_factory.ts';
+import { currentOntologyGeneration, memoizeAtGeneration } from '../ontology/cache_invalidation.ts';
 import {
 	getColumnNameByModel,
 	getMatrixTableFromTipo,
@@ -508,6 +509,7 @@ function addPairToIndex(
  */
 async function toolDeclaredTargetIndex(): Promise<Map<string, string[]>> {
 	const generation = toolConfigGeneration();
+	const ontologyGeneration = currentOntologyGeneration();
 	const cached = toolDeclaredTargetsCache.get('index');
 	// Rebuilt when EITHER source moved: a dd_ontology write clears the ontology
 	// cache; a dd996 / dd1324 write bumps the tool-config generation stamped here.
@@ -517,7 +519,8 @@ async function toolDeclaredTargetIndex(): Promise<Map<string, string[]>> {
 	await indexOntologyToolConfigs(index);
 	await indexOverrideToolConfigs(index);
 
-	toolDeclaredTargetsCache.set('index', { generation, index });
+	// RCD-45: an ontology write that overlapped the build leaves it unmemoized.
+	memoizeAtGeneration(toolDeclaredTargetsCache, 'index', { generation, index }, ontologyGeneration);
 	return index;
 }
 

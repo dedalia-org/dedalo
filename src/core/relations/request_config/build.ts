@@ -19,8 +19,11 @@
 
 import { config as dedaloConfig } from '../../../config/config.ts';
 import { selectRequestConfigStrategy } from '../../concepts/request_config.ts';
-import { isInTransaction } from '../../db/postgres.ts';
 import { createOntologyCache } from '../../ontology/cache_factory.ts';
+import {
+	currentOntologyGeneration,
+	memoizeAtGeneration,
+} from '../../ontology/cache_invalidation.ts';
 import { RETIRED_PROPERTY_KEYS } from '../../ontology/property_census.ts';
 import { findFirstChildByModel, getModelByTipo, getNode } from '../../ontology/resolver.ts';
 import { getSectionRealTipo } from '../../resolve/security_access_datalist.ts';
@@ -63,11 +66,12 @@ export async function findSectionListChild(
 	const cacheKey = `${ownerTipo}|${model}`;
 	const cached = sectionListChildCache.get(cacheKey);
 	if (cached !== undefined) return cached;
+	const generation = currentOntologyGeneration();
 	const found = (await findFirstChildByModel(ownerTipo, model))?.tipo ?? null;
-	// Not written from inside a transaction: an uncommitted ontology write must
-	// not be able to publish its answer process-wide (the resolver's own
-	// cacheWrite rule).
-	if (!isInTransaction()) sectionListChildCache.set(cacheKey, found);
+	// Not written from inside a transaction (an uncommitted ontology write must
+	// not publish its answer process-wide) nor when an ontology write cleared
+	// the cache mid-read (RCD-45: a pre-write answer would hold until the next).
+	memoizeAtGeneration(sectionListChildCache, cacheKey, found, generation);
 	return found;
 }
 

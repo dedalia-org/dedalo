@@ -105,8 +105,11 @@ export function isOntologyCacheClearerRegistered(clearer: CacheClearer): boolean
  * mayMemoizeAt (single-slot `let` caches). The registrants that take none of
  * them carry their own equivalent guard or read nothing ontology-derived — the
  * exact list, each with its reason, is pinned by the census in
- * test/unit/ontology_derived_cache_generation_guard_native.test.ts, which also
- * refuses a bare `.set(` on a factory cache and an unguarded slot assignment.
+ * test/unit/ontology_derived_cache_generation_guard_native.test.ts (it matches
+ * the typed `createOntologyCache<K, V>()` call, and floors on typed-call
+ * registrants so a blind pattern is red), which also refuses a bare `.set(` on
+ * a factory cache and an unguarded slot assignment. createDataCache caches are
+ * not hub registrants (record-write channel) and are outside this rule.
  * Gates: test/unit/{ontology,resolver,ontology_derived_cache}_generation_guard_native.test.ts.
  */
 let ontologyGeneration = 0;
