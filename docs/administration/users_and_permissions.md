@@ -135,6 +135,14 @@ steps 3–4 above — lives in `client/dedalo/core/component_security_access/`.
    only the records inside their projects (layer-2 scope, below).
 6. Optionally promote to global admin and/or developer (above).
 
+!!! note "Duplicating a user gives a template, not a second login"
+    Duplicating a Users record copies its profile, projects, active flag and the
+    rest — but never the login name (`dd132`), the password (`dd133`) or the
+    email (`dd134`): the new record cannot log in until you give it its own.
+    Each login name must belong to one account: a name that more than one
+    record holds is refused at login, and the server log names the records
+    (`auth: username '…' is held by more than one account (dd128/…, dd128/…)`).
+
 !!! warning "Gap: password hashing on save is not implemented"
     The `component_password` descriptor
     (`src/core/components/component_password/descriptor.ts`) is currently a

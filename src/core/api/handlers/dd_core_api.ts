@@ -1261,8 +1261,10 @@ export const coreApiActions: Record<string, ActionHandler> = {
 		// admin included — may duplicate a non-positive section_id. SEC-05's second
 		// consequence lived here: duplicating dd128/-1 copies the whole `string`
 		// column, minting a positive-id user record carrying ROOT's Argon2 hash and
-		// root's username, and duplicate bypasses saveComponentData so dd132's
-		// `unique` check never runs.
+		// root's username. (A dd128 duplicate no longer carries any account's
+		// dd132/dd133/dd134 — duplicate_record.ts step 1d, RCD-19 — and login
+		// fails closed on a username two records hold; this gate still refuses
+		// the non-positive source outright.)
 		{
 			const { authorizeSectionRecord } = await import('../../security/write_door.ts');
 			await authorizeSectionRecord(

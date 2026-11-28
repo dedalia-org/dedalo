@@ -164,7 +164,9 @@ created/modified metadata, rebuilds the per-component `meta` counter
 (`[{count: maxItemId}]`), copies media files for every copied media component
 (`duplicateMediaFiles` / `refreshStoredFilesInfo`), and writes two Time Machine
 rows per copied component (a backfill-repair row, then the save row). Returns
-the new `section_id`.
+the new `section_id`. A Users (`dd128`) duplicate never carries the source's
+login identity — username `dd132`, password `dd133`, email `dd134` are left out
+of the copy and of its Time Machine rows.
 
 ---
 

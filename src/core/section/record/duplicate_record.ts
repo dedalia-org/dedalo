@@ -192,6 +192,38 @@ function relationKeyWrites(relation: unknown): ParentKeyWrite[] {
 	}));
 }
 
+/** The users section (DEDALO_SECTION_USERS_TIPO). */
+const USERS_SECTION_TIPO = 'dd128';
+
+/**
+ * The components that ARE one account's login identity: dd132 username, dd133
+ * password hash, dd134 recovery email. Each names ONE person — login resolves
+ * the username to exactly one record, password recovery the username or email
+ * to exactly one — so a clone carrying them would make the name ambiguous (and
+ * a deactivated source's name answerable by its active clone). The clone is a
+ * template: an administrator gives it its own identity.
+ */
+const ACCOUNT_IDENTITY_TIPOS: readonly string[] = ['dd132', 'dd133', 'dd134'];
+
+/**
+ * Step 1d. On a dd128 duplicate, drop {@link ACCOUNT_IDENTITY_TIPOS} from every
+ * copied column and from the copied list (no meta counter, no history row,
+ * no touched key). Any other section: untouched.
+ */
+function stripAccountIdentity(
+	sectionTipo: string,
+	values: Partial<Record<MatrixJsonbColumn, unknown>>,
+	copied: CopiedComponent[],
+): void {
+	if (sectionTipo !== USERS_SECTION_TIPO) return;
+	for (const columnData of Object.values(values)) {
+		if (columnData === null || typeof columnData !== 'object') continue;
+		for (const tipo of ACCOUNT_IDENTITY_TIPOS) delete (columnData as Record<string, unknown>)[tipo];
+	}
+	const kept = copied.filter((component) => !ACCOUNT_IDENTITY_TIPOS.includes(component.tipo));
+	copied.splice(0, copied.length, ...kept);
+}
+
 /** Columns whose content is NOT copied wholesale (rebuilt or system-managed). */
 const SKIP_COPY_COLUMNS: ReadonlySet<string> = new Set(['data', 'meta', 'relation_search']);
 
@@ -317,6 +349,10 @@ export async function duplicateSectionRecord(
 		}
 	}
 
+	// 1d. A USER's login identity is never cloned (RCD-19,
+	//     WC-2026-11-28-user-duplicate-identity): see stripAccountIdentity.
+	stripAccountIdentity(sectionTipo, values, copied);
+
 	// 2. Fresh audit metadata: created AND modified stamps (stampDuplicateAudit).
 	await stampDuplicateAudit(values, sectionTipo, userId, now);
 	// 3. meta counters + the source's relation_search as the BASE (copyMetaAndIndexBase).
@@ -428,7 +464,8 @@ export async function duplicateSectionRecord(
 	//    tool's name AND active flag into the registry: without this the tool
 	//    is wrong in every user's menu until restart (no TTL since the
 	//    cutover). The touched keys are every copied component tipo — a
-	//    duplicated dd128 record carries its source's dd131/dd133, and the
+	//    duplicated dd128 record carries its source's dd131 (never its
+	//    dd132/dd133/dd134 — step 1d), and the
 	//    security reaction judges them exactly as it would a save. Not
 	//    tx-wrapped here, and every obligation self-defers if a caller wraps us
 	//    in one.

@@ -243,33 +243,45 @@ export interface LoginResult {
  */
 export type ActiveAccountState = 'active' | 'inactive' | 'missing';
 
-/**
- * Find a user row by exact username (jsonb containment — indexed, parameterized).
- *
- * `relation` is read in the SAME select as `string`, deliberately: a SECOND lookup for
- * the flag could check one row's flag and verify another row's hash on an install with a
- * duplicated username. dd132 declares `unique`, but `duplicate_record.ts` bypasses
- * `saveComponentData` and therefore the unique check, so duplicates are reachable — and
- * this query has no ORDER BY (a deliberate difference from password_reset's
- * USER_ROW_SELECT, which needs determinism because it resolves ALL matches).
- */
-async function findUserByUsername(username: string): Promise<{
+/** The ONE row a username resolves to, as login reads it. */
+interface UsernameHolder {
 	section_id: number;
 	/** The stored dd133 value AS STORED — a text in real data, but nothing here assumes it. */
 	passwordHash: unknown;
 	activeAccount: ActiveAccountState;
-} | null> {
+}
+
+/**
+ * Find the user row holding an exact username (jsonb containment — indexed,
+ * parameterized): `null` when none, `{ ambiguous }` when MORE THAN ONE record
+ * holds it (RCD-19, WC-2026-11-28-user-duplicate-identity).
+ *
+ * A username names ONE account. Nothing guarantees it at rest (a PHP-era
+ * install, a hand edit, an import — the duplicate engine no longer clones
+ * dd132), and a lookup that took "the first" row would let a deactivated
+ * account's name be answered by another record holding it. So the lookup reads
+ * up to TWO rows and login FAILS CLOSED on two — the password-recovery
+ * resolution (password_reset.ts) refuses the same situation.
+ *
+ * `relation` is read in the SAME select as `string`, deliberately: a SECOND
+ * lookup for the flag could check one row's flag and verify another's hash.
+ */
+async function findUserByUsername(
+	username: string,
+): Promise<UsernameHolder | { ambiguous: number[] } | null> {
 	const rows = (await sql.unsafe(
 		`SELECT section_id, string, relation FROM matrix_users
 		 WHERE section_tipo = $1
 		   AND string->$2 @> $3::text::jsonb
-		 LIMIT 1`,
+		 ORDER BY section_id
+		 LIMIT 2`,
 		[USERS_SECTION_TIPO, USERNAME_COMPONENT, JSON.stringify([{ value: username }])],
 	)) as {
 		section_id: number;
 		string: Record<string, { value?: unknown }[]> | null;
 		relation: Record<string, { section_id?: unknown }[] | undefined> | null;
 	}[];
+	if (rows.length > 1) return { ambiguous: rows.map((row) => row.section_id) };
 	const row = rows[0];
 	if (row === undefined) return null;
 	return {
@@ -277,6 +289,31 @@ async function findUserByUsername(username: string): Promise<{
 		passwordHash: row.string?.[PASSWORD_COMPONENT]?.[0]?.value ?? null,
 		activeAccount: readActiveAccountState(row.relation?.[ACTIVE_ACCOUNT_COMPONENT]),
 	};
+}
+
+/**
+ * Refuse a username MORE THAN ONE record holds (RCD-19): the same ambiguous
+ * sentence at the same cost, counted against the throttle — and LOUD on the
+ * server, naming the holders by id (the first two) so an operator can give
+ * each its own name. Never the stored values.
+ */
+async function refuseAmbiguousUsername(
+	holderIds: number[],
+	attempt: { username: string; password: string; clientIp: string; recordFailure: () => void },
+): Promise<{ user: null; refusal: LoginResult }> {
+	await normalizeTiming(attempt.password);
+	attempt.recordFailure();
+	const holders = holderIds.map((id) => `dd128/${String(id)}`).join(', ');
+	console.error(
+		`auth: username '${attempt.username}' is held by more than one account (${holders}) and cannot log in — give each account its own username.`,
+	);
+	await logLoginActivity(
+		'deny',
+		'Username held by more than one account',
+		attempt.username,
+		attempt.clientIp,
+	);
+	return { user: null, refusal: { ok: false, message: LOGIN_FAILED_MESSAGE } };
 }
 
 /**
@@ -384,9 +421,19 @@ function warnMissingActiveAccountDatum(username: string, userId: number): void {
 	})();
 }
 
+/** A lockout on ANY of the three login throttle dimensions (see `login`). */
+function isLoginThrottled(throttleKey: string, accountKey: string, sourceKey: string): boolean {
+	return (
+		isThrottled(throttleKey) ||
+		isThrottled(accountKey, LOGIN_ACCOUNT_MAX_ATTEMPTS) ||
+		isThrottled(sourceKey, LOGIN_SOURCE_MAX_ATTEMPTS)
+	);
+}
+
 /**
- * EVERY REFUSAL THAT PRECEDES THE PASSWORD VERIFY, in one place: the two throttle
- * dimensions, the unknown account, and the legacy pre-Argon2 hash.
+ * EVERY REFUSAL THAT PRECEDES THE PASSWORD VERIFY, in one place: the throttle
+ * dimensions, the unknown account, a username more than one record holds (RCD-19),
+ * and the legacy pre-Argon2 hash.
  *
  * Extracted from `login()` for readability and to keep that function under the
  * complexity ratchet, NOT to change it: the order, the ambiguous message, the activity
@@ -411,11 +458,7 @@ async function resolveLoginCandidate(
 	const { username, password, clientIp, throttleKey, accountKey, sourceKey } = request;
 	const refusal = { user: null, refusal: { ok: false, message: LOGIN_FAILED_MESSAGE } } as const;
 
-	if (
-		isThrottled(throttleKey) ||
-		isThrottled(accountKey, LOGIN_ACCOUNT_MAX_ATTEMPTS) ||
-		isThrottled(sourceKey, LOGIN_SOURCE_MAX_ATTEMPTS)
-	) {
+	if (isLoginThrottled(throttleKey, accountKey, sourceKey)) {
 		// Same ambiguous message: lockout must not confirm the account exists.
 		// (No PHP twin — v6 had no throttle. Logged anyway: a lockout is exactly
 		// the event an operator reviewing the audit trail wants to see.)
@@ -423,7 +466,16 @@ async function resolveLoginCandidate(
 		return refusal;
 	}
 
-	const user = await findUserByUsername(username);
+	const found = await findUserByUsername(username);
+	if (found !== null && 'ambiguous' in found) {
+		return refuseAmbiguousUsername(found.ambiguous, {
+			username,
+			password,
+			clientIp,
+			recordFailure,
+		});
+	}
+	const user = found;
 	// ONE definition of none / argon2 / legacy (password_hash.ts) — the same the
 	// /health count and the conversion door read.
 	const stored = user === null ? 'none' : storedPasswordState(user.passwordHash);
