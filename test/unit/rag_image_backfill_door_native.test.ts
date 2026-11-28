@@ -7,7 +7,7 @@
  * documented direct backfill (`indexRecordText`) re-embeds text alone, so following it left
  * image search empty install-wide.
  *
- * Outcome, not spelling: every `RagIndexer.<method>(` the two texts name is INVOKED here with
+ * Outcome, not spelling: every `RagIndexer.<method>(` the listed texts name is INVOKED here with
  * spied halves and must reach `indexRecordImages`; a named `RagQueue.enqueue()` path must
  * drain through a dispatch that reaches it too. At least one door must be named.
  */
@@ -21,7 +21,24 @@ const ROOT = join(import.meta.dir, '..', '..');
 const TEXTS = [
 	'changes/unreleased/rag-image-context-acl.md',
 	'engineering/wire_contract/WC-2026-11-28-rag-image-context-acl.md',
+	// the manual's Operations › Backfill (RCD-08 docs: it once named indexRecordText alone)
+	'docs/administration/ai/rag.md',
 ];
+
+/**
+ * The backfill instruction of a long page: its `- **Backfill.**` bullet (the page also
+ * names doors that are not backfills, e.g. `RagIndexer.reconcileSection(`). A page that
+ * lost the bullet THROWS — never an empty, vacuously-green slice.
+ */
+const BACKFILL_BULLET: Record<string, true> = { 'docs/administration/ai/rag.md': true };
+
+function instructionOf(rel: string, text: string): string {
+	if (BACKFILL_BULLET[rel] !== true) return text;
+	const start = text.indexOf('- **Backfill.**');
+	if (start < 0) throw new Error(`${rel}: no '- **Backfill.**' bullet`);
+	const end = text.indexOf('\n- ', start + 1);
+	return text.slice(start, end < 0 ? undefined : end);
+}
 
 /** Every `RagIndexer.<method>(` the text names. */
 function namedIndexerDoors(text: string): string[] {
@@ -52,7 +69,7 @@ async function reachesImages(method: string): Promise<boolean> {
 describe('RCD-08 upgrade instruction names an image-refreshing door', () => {
 	for (const rel of TEXTS) {
 		test(`${rel}: every named RagIndexer door refreshes images`, async () => {
-			const text = readFileSync(join(ROOT, rel), 'utf8');
+			const text = instructionOf(rel, readFileSync(join(ROOT, rel), 'utf8'));
 			const doors = namedIndexerDoors(text);
 			expect(doors.length).toBeGreaterThan(0);
 			for (const door of doors)

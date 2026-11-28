@@ -171,7 +171,12 @@ has no re-render command in its tree and its own refresh renders its release's d
 the LAST instance brought to this release upgrades the template; a sibling whose record cannot
 be read — absent, corrupt or of another schema; a throwing reader is caught in `siblingBlocker`
 — blocks too (fail closed), and never stops the refreshing instance's own files being
-rewritten. `host_units`' verify accepts a deferred template as what the run
+rewritten. ONE exception (RCD-34): a sibling `docs/install/manual_install.md` built by hand has
+no record by construction, so no record (null, or a reader that throws) plus a server drop-in whose first line is the
+page's stamp (`# dedalo-install <i> manual`, `isManualSibling`) is judged by its BYTES instead —
+this release's page render for it (`manualSiblingBlocker`, `host/production/manual_sibling.ts`):
+equal = ready; differing = blocked, remedy "rewrite the named files from this release's page,
+`daemon-reload`" (never a re-render command, which would read the record it lacks). `host_units`' verify accepts a deferred template as what the run
 meant; the Review still lists every template write (the deferral is the run's). Gate:
 `install_host_steps_native` "THE SIBLING LAW" (two instances, one legacy — refresh and step). **The update
 run OFFERS, never runs**: it runs as the service user and gains no privilege; its
@@ -1904,7 +1909,13 @@ A `needs_restore` sentinel is confirmed by a later ok boot of the same tree
 such a run claims the boot's confirmation — no flip, no Publication API push, no
 restore-point pruning, the run kept on `/health` — until `bun run update abort
 <note>` closes it. The crossing writes the run's id into the sentinel
-(`needs_restore_run`).
+(`needs_restore_run`). The block covers ONLY a `needs_restore` sentinel
+(`BootRunDecision.confirmNeedsRestore`, WC-2026-11-28-restore-pending-confirm-scope):
+a `pending` one — the code restore of the previous release, the documented
+remedy's second step, writes it for the restored tree — is still confirmed under
+the open run (same-tree check as any boot), or the watchdog's next red `/health`
+would roll the restore back to the failed tree. An unreadable journal beside the
+open run does not hide it (`readBootRun`).
 `/health` also reports `data_version` (`ok|pending|ahead|unreachable|unknown`
 against the code's declared data version): `pending` is reported, not red (run
 "Update data"); `ahead` — old code over a newer database — is red; `unreachable`

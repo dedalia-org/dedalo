@@ -418,7 +418,8 @@ const rows = (await sql.unsafe(
 )) as { section_id: number }[];
 
 for (const { section_id } of rows) {
-  const ok = await indexer.indexRecordText({ sectionTipo: 'oh1', sectionId: section_id });
+  // indexRecord = text AND images (indexRecordText alone leaves image rows stale)
+  const ok = await indexer.indexRecord({ sectionTipo: 'oh1', sectionId: section_id });
   console.log(`oh1/${section_id}: ${ok ? 'indexed' : 'retry-later'}`);
 }
 ```

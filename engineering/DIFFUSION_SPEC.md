@@ -396,9 +396,17 @@ hop tipo). This is load-bearing, not cosmetic: an index hop on a hub record and
 a `section_map`-ordered children hop each cost real queries per call, and a
 publication revisits the same record through several fields. The three memos
 are `LocatorRunMemo` instances (`src/diffusion/resolve/locator_memo.ts`,
-RCD-35): bounded in entries AND total locators held, LRU eviction, so a
+RCD-35): bounded in entries AND total locators held (defaults 8000 /
+200,000), LRU eviction (a hit refreshes the key), so a
 hundreds-of-thousands-record run cannot grow them without limit (gate
-`test/unit/diffusion_locator_memo.test.ts`). Locator
+`test/unit/diffusion_locator_memo.test.ts`). EXEMPTION (RCD-35 review): the
+locator budget never evicts the YOUNGEST entry (the last stored or hit) — an
+insert evicts oldest-first only while another entry remains, so a hub list
+heavier than the whole budget (or any list under a budget of 0) survives the
+next record-local insert, and two hops alternating on one record's columns
+keep both alive. Bound: held <= max(maxLocators, youngest + incoming). An
+empty list weighs 0 locators and is bounded by the entry cap only; the ENTRY
+cap has no exemption. Locator
 `section_id` is the canonical INT
 (`engineering/wire_contract/WC-2026-08-10-section-id-int-canonical.md`);
 `relation_list`'s `String()` is a pinned frozen-consumer edge and is NOT copied

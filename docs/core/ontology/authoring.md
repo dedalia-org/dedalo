@@ -462,15 +462,27 @@ After that the TLD's first node is created from
 
 Deleting a TLD is **trigger-based, not a standalone call**: deleting a record of
 the `hierarchy1`/`ontology35` registry sections cascades through
-`deleteOntologyMain()` (`src/core/ontology/ontology_delete.ts`). It purges every
-`dd_ontology` node of that TLD (parameterized on the validated TLD, refusing on
-an empty/unsafe value), deletes the registry record itself, then every node
-record of the TLD's `<tld>0` section — through the normal per-record delete
-pipeline, Time Machine snapshots included. Global-admin gated. The whole cascade
-is ONE transaction, with the registry record locked first: a failure part-way
-rolls every step back, so a TLD is never left half uninstalled. Deleting several
-registry records in one request is still ONE transaction for all of them: an error
-on any record leaves every TLD of the selection installed.
+`deleteOntologyMains()` (`src/core/ontology/ontology_delete.ts`). Global-admin
+gated. For each registry record, in this order: every `dd_ontology` node of the
+record's TLD is purged (parameterized on the validated TLD, refusing on an
+empty/unsafe value); the TLD's `ontology35` registry record is deleted (unless it
+is the record being deleted); every node record of the TLD's `<tld>0` section is
+deleted; and last the registry record itself. Every record deletion goes through
+the normal per-record delete pipeline, Time Machine snapshots included.
+
+The whole cascade is ONE transaction, and nothing is written before every row it
+will delete is locked and every record is admitted (a core or `test` TLD, or a
+TLD another registry record also declares, refuses the whole request). The locks
+follow one order: the `hierarchy1` records being deleted (ascending id), then for
+each TLD (ascending) its `<tld>0` records and then its `ontology35` record(s),
+then the ontology projection. A `hierarchy1` record is locked first and its TLD
+read under that lock. An `ontology35` record is one of the `ontology35` rows that
+rank after the `<tld>0` rows, so its TLD is read before locking, then read again
+under the lock (a TLD that changed in between is retried, then refused as
+`resource.conflict`). A failure part-way rolls every step back, so a TLD is never
+left half uninstalled. Deleting several registry records in one request is still
+ONE transaction for all of them: an error on any record leaves every TLD of the
+selection installed.
 
 ## How changes apply live
 
