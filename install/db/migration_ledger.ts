@@ -96,7 +96,8 @@ export function ledgerMismatch(
  * whole statement (comments stripped, whitespace collapsed), anchored at both
  * ends. Every shape leaves the previous code's reads and writes valid: an index
  * (never UNIQUE — that rejects writes), dropping one, statistics, a comment, a
- * new table, a nullable column with no default, a session setting.
+ * new table (with its new sequences and their ownership), a nullable column
+ * with no default, a session setting.
  */
 const COMPATIBLE_SHAPES: readonly RegExp[] = [
 	/^SET LOCAL [a-z_]+ ?(?:=|TO) ?[^;]+$/i,
@@ -105,6 +106,11 @@ const COMPATIBLE_SHAPES: readonly RegExp[] = [
 	/^ANALYZE(?: [a-z0-9_."]+(?: ?\( ?[a-z0-9_" ,]+\))?)?$/i,
 	/^COMMENT ON [^;]+$/i,
 	/^CREATE TABLE IF NOT EXISTS [^;]+$/i,
+	// a new sequence (the id / section_id default of a new table) and its
+	// ownership by that table's column: neither touches an existing object's
+	// reads or writes (0016_matrix_pending_task.sql)
+	/^CREATE SEQUENCE IF NOT EXISTS [a-z0-9_."]+(?: (?:START WITH \d+|INCREMENT BY \d+|NO MINVALUE|NO MAXVALUE|MINVALUE \d+|CACHE \d+))*$/i,
+	/^ALTER SEQUENCE [a-z0-9_."]+ OWNED BY [a-z0-9_."]+$/i,
 	/^ALTER TABLE (?:IF EXISTS )?[a-z0-9_."]+ ADD COLUMN IF NOT EXISTS "?[a-z_][a-z0-9_]*"? [a-z][a-z0-9_]*(?: ?\( ?\d+ ?\))?(?: NULL)?$/i,
 ];
 

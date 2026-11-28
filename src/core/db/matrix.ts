@@ -78,6 +78,10 @@ export const MATRIX_TABLE_ALLOWLIST: readonly string[] = [
 	'matrix_notes',
 	'matrix_ontology',
 	'matrix_ontology_main',
+	// dd1604 Pending tasks (RCD-24): the activity shape — section_id from its
+	// OWN sequence (matrix_write.ts SEQUENCE_ID_MATRIX_TABLES), never a counter;
+	// one writer, db/pending_task_store.ts
+	'matrix_pending_task',
 	'matrix_profiles',
 	'matrix_projects',
 	'matrix_stats',

@@ -75,6 +75,11 @@
 			"sha256": "194ee2934d598706d0cba765b94769a49d8dbd5229c62d0f85b989b1e35f5bdd",
 			"class": "incompatible",
 			"release": "7.0.0"
+		},
+		"0016_matrix_pending_task.sql": {
+			"sha256": "24587dd3296815585064af34aeff460fc34e63301d532d339623c2461615ef65",
+			"class": "compatible",
+			"release": "7.0.0"
 		}
 	}
 }

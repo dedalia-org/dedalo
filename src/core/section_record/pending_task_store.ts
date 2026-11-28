@@ -1,0 +1,302 @@
+/**
+ * PENDING TASKS — the ONE writer of section dd1604 (table `matrix_pending_task`,
+ * install/db/migrations/0016_matrix_pending_task.sql; RCD-24).
+ *
+ * A pending task is engine-owed work that must survive a restart: written in
+ * the transaction that creates the obligation (a rollback leaves none), deleted
+ * once the work is done, replayed by the next boot when the process died in
+ * between. The section is the standard Dédalo shape — one record per task, its
+ * values in ordinary component slots (all read-only in the UI) — never a
+ * bespoke table:
+ *
+ *   string.dd1607  Kind          ('observer_obligation' — obligation_ledger.ts)
+ *   string.dd1608  State         pending | running | failed
+ *   string.dd1609  section_tipo  of the record the task is about
+ *   number.dd1610  section_id    of that record
+ *   misc.dd1611    Payload       the kind's own JSON (opaque here)
+ *   number.dd1612  Attempts      failed drains so far
+ *   date.dd1613    Created
+ *   date.dd1614    Last attempt
+ *   string.dd1616  Last error
+ *   relation.dd1615 Who          the actor (dd128 user locator)
+ *
+ * THE DOOR IS INTERNAL. No TM row, no Activity row: a task is bookkeeping of
+ * the engine, not a curator's write (dd1604 is consultation-only — every user
+ * door refuses it). Its section_id comes from the table's OWN sequence
+ * (matrix_write.ts insertMatrixRowSequenceId — the activity shape): a
+ * matrix_counter allocation would hold the dd1604 counter row lock until the
+ * CALLER's transaction commits, so every observed save of the instance would
+ * queue behind any long import (owner ruling 2026-11-28; the counter doors
+ * refuse this table outright — matrix_write.ts assertCounterLaneTable).
+ *
+ * TRANSACTION. Every function runs on the `sql` proxy: inside a caller's
+ * transaction the INSERT is part of it (its fate is the caller's COMMIT), and
+ * outside one each statement autocommits.
+ */
+
+import { ddDateToSeconds } from '../concepts/dd_date_time.ts';
+import { PENDING_TASK_SECTION_TIPO } from '../concepts/section.ts';
+import {
+	deleteMatrixRecord,
+	insertMatrixRowSequenceId,
+	type MatrixKeyWrite,
+	updateMatrixKeysData,
+} from '../db/matrix_write.ts';
+import { sql, sqlStateOf } from '../db/postgres.ts';
+import { DedaloError } from '../errors/dedalo_error.ts';
+
+/** The table behind dd1604 (dd1618's machine name). */
+export const PENDING_TASK_TABLE = 'matrix_pending_task';
+
+/** The dd1604 component tipos (see the header). */
+export const PENDING_TASK_TIPOS = {
+	kind: 'dd1607',
+	state: 'dd1608',
+	sectionTipo: 'dd1609',
+	sectionId: 'dd1610',
+	payload: 'dd1611',
+	attempts: 'dd1612',
+	created: 'dd1613',
+	lastAttempt: 'dd1614',
+	who: 'dd1615',
+	lastError: 'dd1616',
+} as const;
+
+/** A task's lifecycle state (dd1608). */
+export type PendingTaskState = 'pending' | 'running' | 'failed';
+
+/**
+ * Failed drains after which a task stops being replayed (state `failed`): a
+ * task that failed this often fails for a reason a restart does not cure, and
+ * is left — visible in dd1604 — for the operator's reconcile.
+ */
+export const PENDING_TASK_MAX_ATTEMPTS = 5;
+
+/** The longest last-error text stored (a stack is not an answer). */
+const LAST_ERROR_MAX_CHARS = 2000;
+
+/** One task as a replay reads it back. */
+export interface PendingTaskRow {
+	sectionId: number;
+	kind: string;
+	state: PendingTaskState;
+	attempts: number;
+	payload: unknown;
+}
+
+/** SQLSTATE undefined_table — the table of a database migration 0016 never reached. */
+const UNDEFINED_TABLE = '42P01';
+
+/** A dd_date `start` for `now` (the audit-date shape, virtual-calendar seconds). */
+function dateItem(now: Date): Record<string, unknown> {
+	const start = {
+		year: now.getFullYear(),
+		month: now.getMonth() + 1,
+		day: now.getDate(),
+		hour: now.getHours(),
+		minute: now.getMinutes(),
+		second: now.getSeconds(),
+	};
+	return { id: 1, lang: 'lg-nolan', start: { ...start, time: ddDateToSeconds(start) } };
+}
+
+/** A one-item non-translatable string slot. */
+function textItems(value: string): unknown[] {
+	return [{ id: 1, lang: 'lg-nolan', value }];
+}
+
+/** A one-item number slot. */
+function numberItems(value: number): unknown[] {
+	return [{ id: 1, value }];
+}
+
+/** The `meta` item counters of a freshly written record (one item per slot). */
+function itemCounters(tipos: readonly string[]): Record<string, unknown> {
+	return Object.fromEntries(tipos.map((tipo) => [tipo, [{ count: 1 }]]));
+}
+
+/** What a new task names. */
+export interface NewPendingTask {
+	kind: string;
+	/** The record the task is about. */
+	target: { sectionTipo: string; sectionId: number };
+	payload: unknown;
+	actor: number;
+	now: Date;
+}
+
+/**
+ * WRITE a new task (state `pending`, 0 attempts) and return its section_id.
+ * Inside a transaction it is part of it. A database without the table
+ * (migration 0016 not applied) refuses loudly — a durable obligation that
+ * cannot be recorded is not silently downgraded to a memory-only one.
+ */
+export async function insertPendingTask(task: NewPendingTask): Promise<number> {
+	const t = PENDING_TASK_TIPOS;
+	const values = {
+		string: {
+			[t.kind]: textItems(task.kind),
+			[t.state]: textItems('pending'),
+			[t.sectionTipo]: textItems(task.target.sectionTipo),
+		},
+		number: {
+			[t.sectionId]: numberItems(task.target.sectionId),
+			[t.attempts]: numberItems(0),
+		},
+		misc: { [t.payload]: [{ id: 1, value: task.payload }] },
+		date: { [t.created]: [dateItem(task.now)] },
+		relation: {
+			[t.who]: [
+				{
+					id: 1,
+					type: 'dd151',
+					section_id: String(task.actor),
+					section_tipo: 'dd128',
+					from_component_tipo: t.who,
+				},
+			],
+		},
+		meta: itemCounters([
+			t.kind,
+			t.state,
+			t.sectionTipo,
+			t.sectionId,
+			t.attempts,
+			t.payload,
+			t.created,
+			t.who,
+		]),
+	};
+	try {
+		return await insertMatrixRowSequenceId(PENDING_TASK_TABLE, PENDING_TASK_SECTION_TIPO, values);
+	} catch (error) {
+		if (sqlStateOf(error) !== UNDEFINED_TABLE) throw error;
+		throw new DedaloError('internal.invariant', {
+			message: `pending tasks: table '${PENDING_TASK_TABLE}' is missing — migration 0016_matrix_pending_task.sql has not run on this database; a ${task.kind} cannot be recorded durably`,
+			coordinates: { table: PENDING_TASK_TABLE, migration: '0016_matrix_pending_task.sql' },
+		});
+	}
+}
+
+/**
+ * THE raw write of an EXISTING task row — its delete (`writes` null) or a key
+ * update — so the raw-writer census (write_obligations_tripwire) names ONE unit
+ * for dd1604 after the insert. Returns the rows touched by a delete (1 for an
+ * update).
+ */
+async function writeTaskRow(sectionId: number, writes: MatrixKeyWrite[] | null): Promise<number> {
+	if (writes === null) {
+		return deleteMatrixRecord(PENDING_TASK_TABLE, PENDING_TASK_SECTION_TIPO, sectionId);
+	}
+	await updateMatrixKeysData(PENDING_TASK_TABLE, PENDING_TASK_SECTION_TIPO, sectionId, writes);
+	return 1;
+}
+
+/** DELETE a done task. Returns whether a row went (a replay may race a live drain). */
+export async function deletePendingTask(sectionId: number): Promise<boolean> {
+	return (await writeTaskRow(sectionId, null)) > 0;
+}
+
+/** The key writes of a state change (+ the attempt stamp). */
+function stateWrites(state: PendingTaskState, now: Date): MatrixKeyWrite[] {
+	const t = PENDING_TASK_TIPOS;
+	return [
+		{ column: 'string', key: t.state, value: textItems(state) },
+		{ column: 'date', key: t.lastAttempt, value: [dateItem(now)] },
+	];
+}
+
+/** CLAIM a task for a replay drain (state `running`, attempt stamped). */
+export async function markPendingTaskRunning(sectionId: number, now: Date): Promise<void> {
+	await writeTaskRow(sectionId, stateWrites('running', now));
+}
+
+/**
+ * RECORD a failed drain: attempts + 1, the last error, the attempt stamp; state
+ * `failed` once the attempts reach PENDING_TASK_MAX_ATTEMPTS, else back to
+ * `pending` (the next boot replays it). Returns the state written.
+ */
+export async function recordPendingTaskFailure(
+	sectionId: number,
+	attemptsBefore: number,
+	lastError: string,
+	now: Date,
+): Promise<PendingTaskState> {
+	const t = PENDING_TASK_TIPOS;
+	const attempts = attemptsBefore + 1;
+	const state: PendingTaskState = attempts >= PENDING_TASK_MAX_ATTEMPTS ? 'failed' : 'pending';
+	await writeTaskRow(sectionId, [
+		...stateWrites(state, now),
+		{ column: 'number', key: t.attempts, value: numberItems(attempts) },
+		{
+			column: 'string',
+			key: t.lastError,
+			value: textItems(lastError.slice(0, LAST_ERROR_MAX_CHARS)),
+		},
+	]);
+	return state;
+}
+
+/** The first item's `value` of a slot in a column bag. */
+function slotValue(bag: unknown, tipo: string): unknown {
+	if (bag === null || typeof bag !== 'object') return undefined;
+	const items = (bag as Record<string, unknown>)[tipo];
+	return Array.isArray(items) ? (items[0] as { value?: unknown } | undefined)?.value : undefined;
+}
+
+/** A stored row as a {@link PendingTaskRow}. */
+function rowOf(row: {
+	section_id: number;
+	string: unknown;
+	number: unknown;
+	misc: unknown;
+}): PendingTaskRow {
+	const t = PENDING_TASK_TIPOS;
+	return {
+		sectionId: Number(row.section_id),
+		kind: String(slotValue(row.string, t.kind) ?? ''),
+		state: String(slotValue(row.string, t.state) ?? 'pending') as PendingTaskState,
+		attempts: Number(slotValue(row.number, t.attempts) ?? 0),
+		payload: slotValue(row.misc, t.payload),
+	};
+}
+
+/**
+ * The highest task id now (0 when none, or when the table does not exist yet —
+ * an update run that owns the boot applies 0016 after listen). A boot reads it
+ * BEFORE the listener binds: every task at or below it is an orphan of a
+ * previous process, every task above it belongs to this one.
+ */
+export async function pendingTaskHighWater(): Promise<number> {
+	try {
+		const rows = (await sql.unsafe(
+			`SELECT COALESCE(MAX(section_id), 0) AS high FROM "${PENDING_TASK_TABLE}" WHERE section_tipo = $1`,
+			[PENDING_TASK_SECTION_TIPO],
+		)) as { high: number | string }[];
+		return Number(rows[0]?.high ?? 0);
+	} catch (error) {
+		if (sqlStateOf(error) === UNDEFINED_TABLE) return 0;
+		throw error;
+	}
+}
+
+/**
+ * Every REPLAYABLE task of `kind` (state pending or running — a `running` one
+ * is a replay a previous process died in) up to `highWater`, in id order (=
+ * write order: the ids come from one sequence).
+ */
+export async function listReplayablePendingTasks(
+	kind: string,
+	highWater: number,
+): Promise<PendingTaskRow[]> {
+	if (highWater <= 0) return [];
+	const rows = (await sql.unsafe(
+		`SELECT section_id, "string", "number", misc FROM "${PENDING_TASK_TABLE}"
+		 WHERE section_tipo = $1 AND section_id <= $2
+		 ORDER BY section_id`,
+		[PENDING_TASK_SECTION_TIPO, highWater],
+	)) as { section_id: number; string: unknown; number: unknown; misc: unknown }[];
+	return rows
+		.map(rowOf)
+		.filter((row) => row.kind === kind && (row.state === 'pending' || row.state === 'running'));
+}

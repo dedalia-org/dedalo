@@ -759,7 +759,20 @@ install (a large export) exceeds it; measure first with `DEDALO_SLOW_QUERY_MS`.
   `scripts/observer_reconcile.ts` repairs the drift. It should stay at zero;
   the residual deadlock window documented in `observers.ts` lands here. (The
   former `observers_propagation_failed_in_tx` sibling is retired with the
-  in-transaction rethrow lane.) `observers_resave_failed` counts a relay /
+  in-transaction rethrow lane.) Each such obligation is also a dd1604 **Pending
+  task** (table `matrix_pending_task`, migration 0016, RCD-24 —
+  `WC-2026-11-28-durable-observer-obligations`), written in the save transaction and
+  deleted when its drain settles, so a restart between COMMIT and drain loses
+  nothing: the boot replays what a dead process left (high-water id read pre-listen,
+  replay post-listen, logged `[boot] observer obligations a previous process left`),
+  and graceful shutdown waits for the drains in flight inside the same grace.
+  `observers_obligation_replayed` counts boot-replayed rows (non-zero after an
+  unclean stop is expected); `observers_obligation_failed` a drain that failed and
+  kept its row (attempts + 1, last error in the record); `observers_obligation_abandoned`
+  a row that reached 5 attempts (state `failed`, never replayed again; the record stays
+  as the trace of the failure — repair the mirrors with `scripts/observer_reconcile.ts`); `observers_obligation_settle_failed`
+  a drain whose row could not be deleted or updated (it stays pending and is
+  replayed). All but the first should stay at zero. `observers_resave_failed` counts a relay /
   order-derived edge's re-save through the save rules (a declared-order host
   re-sorted after a linked record's ordering value changed) that THREW for one
   target — isolated per target, so the hop, the other targets and the save's

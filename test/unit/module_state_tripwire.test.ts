@@ -500,6 +500,10 @@ const ALLOWLISTED_MODULE_MAPSET = new Set<string>([
 	// download/repair claim currently running, so a second request refuses instead
 	// of racing. Cleared in the `finally` of the job it guards.
 	'tools/tool_transcription/server/index.ts:modelJobsInFlight',
+	// PROCESS-level drain liveness (RCD-24), not request state: the durable
+	// observer-obligation drains running now, so a graceful shutdown waits for
+	// them before closing the pool. Each promise removes itself in its `finally`.
+	'core/section_record/obligation_ledger.ts:inFlightDrains',
 	// --- invalidation/registration infrastructure (the channels the factory
 	// registers into; registration-only, grow with module loads, never cleared
 	// by design) --------------------------------------------------------------

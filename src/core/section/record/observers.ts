@@ -257,6 +257,22 @@ export interface CascadeGuard {
 	inputSeq?: number;
 	/** Per-branch human-readable path (`tipo@section/id`) for loud failures. */
 	chain: string[];
+	/**
+	 * The DRAIN's failure sink (RCD-24 — obligation_ledger.ts durable store):
+	 * every swallowed propagation / hop / re-save failure below this guard
+	 * pushes its message here (noteGuardFailure), so the drain of a durable
+	 * obligation knows whether it SETTLED — a failed one keeps its dd1604 row
+	 * (attempts + 1, last error) instead of being deleted as done. A deliberate
+	 * refusal (cycle, depth budget, shrink) is an answer, not a failure: a retry
+	 * gives the same one, so it is never pushed. SHARED by reference like
+	 * `visited`; absent = nobody listens (the swallow stays loud and counted).
+	 */
+	failures?: string[];
+}
+
+/** Push a swallowed failure onto the guard's drain sink (CascadeGuard.failures). */
+function noteGuardFailure(guard: CascadeGuard | undefined, what: string, error: unknown): void {
+	guard?.failures?.push(`${what}: ${error instanceof Error ? error.message : String(error)}`);
 }
 
 /** The shared generation clock of one logical operation (CascadeGuard.generations). */
@@ -369,6 +385,7 @@ export async function emitCascadeHop(
 		inputSeq: hopGeneration,
 		depth: nextDepth,
 		chain: [...guard.chain, chainLabel],
+		failures: guard.failures,
 	};
 	const hop = () =>
 		runObserverCascadeHop(observerTipo, sectionTipo, sectionId, userId, now, childGuard, removed);
@@ -478,6 +495,7 @@ export async function runObserverCascadeHop(
 			error,
 		);
 		incrementCounter('observers_cascade_hop_failed');
+		noteGuardFailure(guard, `cascade hop '${observerTipo}' @ ${sectionTipo}/${sectionId}`, error);
 	}
 }
 
@@ -868,6 +886,11 @@ export async function propagateToObservers(
 			error,
 		);
 		incrementCounter('observers_propagation_failed');
+		noteGuardFailure(
+			cascade,
+			`propagation of '${observedTipo}' @ ${sectionTipo}/${sectionId}`,
+			error,
+		);
 	}
 	return observersData;
 }
@@ -1091,6 +1114,11 @@ async function resaveIsolated(
 			error,
 		);
 		incrementCounter('observers_resave_failed');
+		noteGuardFailure(
+			guard,
+			`re-save '${observerTipo}' @ ${address.section_tipo}/${address.section_id}`,
+			error,
+		);
 	}
 }
 

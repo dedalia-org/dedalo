@@ -759,6 +759,7 @@ export async function insertMatrixRecordWithCounter(
 ): Promise<number> {
 	assertNotReadOnlyRequest('insertMatrixRecordWithCounter');
 	assertMatrixTable(tableName);
+	assertCounterLaneTable(tableName, 'insertMatrixRecordWithCounter');
 	// '_dd' ontology tables use the master-managed counter (PHP DB-01).
 	const counterTable = counterTableFor(tableName);
 
@@ -872,6 +873,7 @@ async function insertExplicitIdRow(
 	tolerateConflict: boolean,
 ): Promise<number | undefined> {
 	assertMatrixTable(tableName);
+	assertCounterLaneTable(tableName, 'insertExplicitIdRow');
 	const counterTable = counterTableFor(tableName);
 
 	// $1 = section_tipo, $2 = section_id, then each provided jsonb column.
@@ -1050,6 +1052,25 @@ export async function appendMatrixKeyItems(
 }
 
 /**
+ * REFUSE a counter-lane insert (insertMatrixRecordWithCounter, the explicit-id
+ * doors) into a table whose section_id is its OWN sequence. Such a row never
+ * owns a matrix_counter value: a counter allocation (or the explicit-id doors'
+ * GREATEST raise) would mint ids the sequence later collides with, and — the
+ * reason matrix_pending_task has the sequence (RCD-24) — would hold the
+ * section's counter row lock until the caller's transaction commits. ONE
+ * chokepoint under every door that could try (create, duplicate, import, a TM
+ * undelete, an archive restore, a tool register): the sections themselves are
+ * also consultation-only, this is the belt under those suspenders.
+ */
+function assertCounterLaneTable(tableName: string, door: string): void {
+	if (!SEQUENCE_ID_MATRIX_TABLES.includes(tableName)) return;
+	throw new DedaloError('internal.invariant', {
+		message: `${door}: '${tableName}' allocates its section_id from its own sequence — a matrix_counter allocation or an explicit id is refused (insertMatrixRowSequenceId is its door)`,
+		coordinates: { table: tableName },
+	});
+}
+
+/**
  * Insert a row whose section_id the TABLE allocates from its own sequence —
  * the activity log shape (matrix_activity.section_id DEFAULT nextval(…)), where
  * the row is an append-only event and no counter row exists for the tipo.
@@ -1059,7 +1080,12 @@ export async function appendMatrixKeyItems(
  *
  * Returns the allocated section_id. Every jsonb value goes through json_codec.
  */
-export const SEQUENCE_ID_MATRIX_TABLES: readonly string[] = ['matrix_activity'];
+export const SEQUENCE_ID_MATRIX_TABLES: readonly string[] = [
+	'matrix_activity',
+	// dd1604 Pending tasks (RCD-24, 0016): a row written INSIDE a caller's save
+	// transaction must not hold a matrix_counter row lock until its COMMIT
+	'matrix_pending_task',
+];
 
 export async function insertMatrixRowSequenceId(
 	tableName: string,

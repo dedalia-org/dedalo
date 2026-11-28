@@ -2924,6 +2924,74 @@ COMMENT ON COLUMN public.matrix_ontology_main.meta IS 'Component metadata, used 
 
 
 --
+-- Name: matrix_pending_task_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.matrix_pending_task_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: matrix_pending_task_section_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.matrix_pending_task_section_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: matrix_pending_task; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.matrix_pending_task (
+    id integer DEFAULT nextval('public.matrix_pending_task_id_seq'::regclass) NOT NULL,
+    "timestamp" timestamp without time zone DEFAULT now(),
+    section_id integer DEFAULT nextval('public.matrix_pending_task_section_id_seq'::regclass),
+    section_tipo character varying DEFAULT 'dd1604'::character varying NOT NULL,
+    data jsonb,
+    relation jsonb,
+    string jsonb,
+    date jsonb,
+    iri jsonb,
+    geo jsonb,
+    number jsonb,
+    media jsonb,
+    misc jsonb,
+    relation_search jsonb,
+    meta jsonb
+);
+
+
+--
+-- Name: TABLE matrix_pending_task; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON TABLE public.matrix_pending_task IS 'Pending tasks (dd1604): durable engine work owed after a COMMIT, deleted when done';
+
+
+--
+-- Name: matrix_pending_task_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.matrix_pending_task_id_seq OWNED BY public.matrix_pending_task.id;
+
+
+--
+-- Name: matrix_pending_task_section_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.matrix_pending_task_section_id_seq OWNED BY public.matrix_pending_task.section_id;
+
+
+--
 -- Name: matrix_profiles; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -4393,6 +4461,22 @@ ALTER TABLE ONLY public.matrix_ontology
 
 ALTER TABLE ONLY public.matrix
     ADD CONSTRAINT matrix_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: matrix_pending_task matrix_pending_task_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.matrix_pending_task
+    ADD CONSTRAINT matrix_pending_task_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: matrix_pending_task matrix_pending_task_section_id_section_tipo_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.matrix_pending_task
+    ADD CONSTRAINT matrix_pending_task_section_id_section_tipo_key UNIQUE (section_id, section_tipo);
 
 
 --

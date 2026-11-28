@@ -122,7 +122,7 @@ export const MATRIX_WRITE_NON_DML: Record<string, string> = {
 	counterTableFor: 'a pure name derivation (matrix table → its counter table).',
 	counterFloorExpression: 'a pure SQL fragment builder for the counter floor.',
 	insertMatrixRowSequenceId:
-		'DML on a SEQUENCE-ID table (matrix_activity — the door refuses any other, SEQUENCE_ID_MATRIX_TABLES): an audit row, not a curated record — no component value, no stamp, no TM, no RAG obligation. Moved into the writer home by P1-15 (T2), classified here so the census stays TOTAL over the module.',
+		'DML on a SEQUENCE-ID table (matrix_activity, matrix_pending_task — the door refuses any other, SEQUENCE_ID_MATRIX_TABLES): an audit row or an engine pending task, not a curated record — no component value, no stamp, no TM, no RAG obligation. Moved into the writer home by P1-15 (T2), classified here so the census stays TOTAL over the module.',
 	appendMatrixUpdateRow:
 		'DML on matrix_updates (the update-process version / marker rows): system bookkeeping, not a curated record — no component value, no stamp, no TM, no RAG obligation. Moved into the writer home by P1-15 (T2).',
 	MATRIX_COPY_COLUMNS:

@@ -129,6 +129,16 @@ export const ACTIVITY_WHEN_TIPO = 'dd547';
 /** The Time Machine section (dd15) — the audit-history log, consultation-only. */
 export const TIME_MACHINE_SECTION_TIPO = 'dd15';
 
+/**
+ * The Pending tasks section (dd1604, under dd32; table matrix_pending_task via
+ * dd1618) — durable engine work owed after a COMMIT (RCD-24: the observer
+ * obligation ledger). Consultation-only: its ONE writer is
+ * db/pending_task_store.ts; no user door may create, duplicate, import, restore
+ * or delete one (its section_id comes from the table's own sequence, never
+ * matrix_counter).
+ */
+export const PENDING_TASK_SECTION_TIPO = 'dd1604';
+
 /** The per-user EDITING search preset (PHP DEDALO_TEMP_PRESET_SECTION_TIPO). */
 export const TEMP_PRESET_SECTION_TIPO = 'dd655';
 
@@ -259,8 +269,9 @@ export const BULK_PROCESS_TIPOS = {
 
 /**
  * CONSULTATION-ONLY (read-only) sections — records a user may READ but NEVER
- * modify: the system logs (Activity dd542, Time Machine dd15) and any future
- * section that must be strictly read-only. This is the SINGLE source of truth;
+ * modify: the system logs (Activity dd542, Time Machine dd15), the engine's
+ * Pending tasks (dd1604) and any future section that must be strictly read-only.
+ * This is the SINGLE source of truth;
  * to make a new section consultation-only, add its tipo here.
  *
  * Read-only is enforced at two independent layers, both keyed on this set:
@@ -289,6 +300,7 @@ export const BULK_PROCESS_TIPOS = {
 export const CONSULTATION_ONLY_SECTIONS: ReadonlySet<string> = new Set([
 	TIME_MACHINE_SECTION_TIPO, // dd15
 	ACTIVITY_SECTION_TIPO, // dd542
+	PENDING_TASK_SECTION_TIPO, // dd1604 — engine-written only (RCD-24)
 ]);
 
 /** True when a section is consultation-only (read-only for every caller). */

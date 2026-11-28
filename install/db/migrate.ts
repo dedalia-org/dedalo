@@ -48,6 +48,24 @@
  *   4. the column's meaning is documented in its writer home and ledgered in
  *      engineering/wire_contract/.
  *
+ * SECOND NAMED SCHEMA EXCEPTION — a "shared-schema new matrix table"
+ * (2026-11-28, first instance 0016_matrix_pending_task.sql: the dd1604 Pending
+ * tasks store, RCD-24). A section the master ontology adds with its OWN matrix
+ * table reaches an existing install (seed-restored once, or v6-migrated with no
+ * seed at all) only through this lane. Such a file may CREATE a shared table
+ * under FOUR constraints, gated by the same tripwire:
+ *   1. the file carries the tag comment `-- SHARED-SCHEMA NEW MATRIX TABLE:`
+ *      with its reason, and bounds its lock wait with `SET LOCAL lock_timeout`;
+ *   2. EVERY statement is the seed's own (install/db/seed/schema.sql, whitespace-
+ *      normalized): its CREATE SEQUENCEs and CREATE TABLE spelled `IF NOT
+ *      EXISTS` (the seed's constraints inline under the seed's names), its
+ *      COMMENT ON TABLE, its ALTER SEQUENCE … OWNED BY — nothing else, so a
+ *      migrated install and a fresh one hold the SAME table;
+ *   3. the seed carries no index or trigger on the table (the boot lane cannot
+ *      build one; db_assets declares any it needs, outside this file);
+ *   4. the table's writer and meaning are documented in its writer home and
+ *      ledgered in engineering/wire_contract/.
+ *
  * Model (boring on purpose):
  * - migrations/ holds numbered files `NNNN_name.sql`, applied in filename
  *   order inside one transaction each;

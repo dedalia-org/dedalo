@@ -1609,6 +1609,36 @@ function echoRuntimeVersion(): void {
 	}
 }
 
+/** The dd1604 high-water mark (pending_task_store.ts pendingTaskHighWater); 0 on failure. */
+async function readObligationHighWater(): Promise<number> {
+	try {
+		const { pendingTaskHighWater } = await import('./core/section_record/pending_task_store.ts');
+		return await pendingTaskHighWater();
+	} catch (error) {
+		console.error(
+			'[boot] reading the pending observer obligations failed (replay deferred):',
+			error,
+		);
+		return 0;
+	}
+}
+
+/** Replay the orphaned observer obligations (obligation_ledger.ts); logged, never thrown. */
+async function replayOrphanedObligations(highWater: number): Promise<void> {
+	try {
+		const { replayPendingObligations } = await import('./core/section_record/obligation_ledger.ts');
+		const outcome = await replayPendingObligations(highWater);
+		const total = outcome.replayed + outcome.failed + outcome.unreadable;
+		if (total > 0) {
+			console.warn(
+				`[boot] observer obligations a previous process left: ${outcome.replayed} replayed, ${outcome.failed} failed again, ${outcome.unreadable} unreadable (dd1604)`,
+			);
+		}
+	} catch (error) {
+		console.error('[boot] replaying the pending observer obligations failed:', error);
+	}
+}
+
 /** Idempotency latch for the signal handlers (a repeated SIGTERM must not re-drain). */
 let shuttingDown = false;
 
@@ -1679,6 +1709,20 @@ async function shutdownGracefully(
 		}
 	} catch (error) {
 		console.error('[shutdown] draining reconcile scheduler failed:', error);
+	}
+	// Durable observer-obligation drains in flight (RCD-24) finish inside the
+	// same deadline, before the pool closes; an unfinished one keeps its dd1604
+	// row and the next boot replays it — nothing is lost, only deferred.
+	try {
+		const { awaitObligationDrains } = await import('./core/section_record/obligation_ledger.ts');
+		const left = await awaitObligationDrains(deadline);
+		if (left > 0) {
+			console.warn(
+				`[shutdown] ${left} observer-obligation drain(s) still running at deadline — their pending tasks are replayed by the next boot`,
+			);
+		}
+	} catch (error) {
+		console.error('[shutdown] waiting for observer-obligation drains failed:', error);
 	}
 	// Mark undrained media transcodes 'interrupted' in their pfiles so the poll
 	// wire never reports a dead job as running (S2-15/S2-17).
@@ -1941,6 +1985,14 @@ export async function startServer() {
 			);
 		}
 	}
+
+	// PENDING OBLIGATIONS (RCD-24): the high-water mark of the dd1604 Pending
+	// tasks BEFORE the listener binds — every row at or below it is an orphan of
+	// a previous process (a restart between a COMMIT and its observer drain),
+	// replayed post-listen; every row above it belongs to this process. A smoke
+	// boot is read-only and replays nothing. Never fatal: a failure only defers
+	// the replay to the next boot.
+	const obligationHighWater = smokeBoot ? 0 : await readObligationHighWater();
 
 	// Timers this boot armed that the shutdown drain stops (handles stay local
 	// to this boot, never module state).
@@ -2506,6 +2558,10 @@ export async function startServer() {
 	// runner (smoke boot: read-only by construction).
 	// …unless a run owns the boot: its confirm starts the online lane (post-VERIFIED).
 	if (bootDecision.onlineMigrations) void startOnlineMigrations();
+
+	// The orphaned observer obligations (read pre-listen above) drain in the
+	// background: a recompute reads committed truth, so serving meanwhile is safe.
+	if (obligationHighWater > 0) void replayOrphanedObligations(obligationHighWater);
 
 	// MACHINE-NAME DERIVE (migration 0015, ontology_state.ts deriveUnderivedMachineNames):
 	// rows from before the dd_ontology machine_name / use_machine_name columns read NULL

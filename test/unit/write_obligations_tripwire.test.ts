@@ -209,6 +209,8 @@ const RAW_CALLER_EXEMPT: Record<string, string> = {
 		'a one-shot operator repair of the geolocation studio default: a per-key write inside withTransaction with its own recordTimeMachine row per repaired component; never a request-path save.',
 	'src/core/security/root_password_reset.ts#writeRootHash':
 		'the ROOT PASSWORD OPERATOR RESET (S07-Q6, `bun run root:password`; WC-2026-11-27-root-account-operator): under root’s row lock it replaces dd133 of dd128/-1 with the Argon2id hash of a NEW password — the one writer of root’s credential, by owner ruling (the chokepoint refuses it for every application door). Its obligation is the REVOCATION, discharged by the door itself after COMMIT (revokeAccountAccess(-1): every root session and media marker ended, recovery codes dropped) plus its own activity row. No modified stamp / TM row (the engine writes no TM for a non-positive id), no relation, no RAG text, no observer source.',
+	'src/core/section_record/pending_task_store.ts#writeTaskRow':
+		'the dd1604 PENDING TASKS store (RCD-24, WC-2026-11-28-durable-observer-obligations): the state / attempts / last-error update and the DELETE of an engine-owned task row of `matrix_pending_task` (a sequence-id table, consultation-only section). Bookkeeping of the obligation ledger, not a curated record: no stamp, no TM, no RAG text, no observer source — the obligation it carries IS the propagation, discharged by its own drain.',
 	'src/core/security/legacy_password_migration.ts#writeHash':
 		'the v6 → v7 PASSWORD CONVERSION (operator door: the legacy_passwords maintenance widget and `bun run dedalo:migrate-passwords`): under the row lock it replaces the dd133 value with the Argon2id hash of the SAME password, only over the value that was read. A storage-format conversion, not an edit of the account: no modified stamp (nobody changed the record), no TM row (the account history gains no event), no relation, no RAG text, no observer source, and no session to revoke (an account on a v6 value cannot have logged in).',
 };
@@ -228,6 +230,7 @@ const NON_DERIVED_RAW_WRITERS: Readonly<Record<string, string>> = {
 	'scripts/repair_geolocation_studio_default.ts#repairUnit': 'operator repair script',
 	'src/core/security/legacy_password_migration.ts#writeHash': 'operator password conversion',
 	'src/core/security/root_password_reset.ts#writeRootHash': 'operator root password reset',
+	'src/core/section_record/pending_task_store.ts#writeTaskRow': 'engine pending-task bookkeeping',
 };
 
 /**
@@ -243,9 +246,11 @@ const RAW_CALLER_EXEMPT_PREFIXES = ['src/core/test_data/', MATRIX_WRITE];
  * reach the one writer through the locked transform, the relation_search
  * index is derived INSIDE the chokepoints, and persistRecordKeys no longer
  * writes raw itself (its DML lives in the shared key write, record_write.ts
- * writeKeys — a chokepoint unit, sanctioned by rule).
+ * writeKeys — a chokepoint unit, sanctioned by rule). 26 → 27 (RCD-24,
+ * 2026-11-28): the dd1604 pending-task store's ONE raw unit (writeTaskRow) —
+ * deliberate, a new engine-owned sequence-id table, not a curated record.
  */
-const RAW_CALLER_EXEMPT_COUNT = 26;
+const RAW_CALLER_EXEMPT_COUNT = 27;
 
 interface CensusVerdict {
 	unreached: string[];
@@ -1128,6 +1133,8 @@ const SAVE_RULES_NO_DECLARED_ORDER: Readonly<Record<string, string>> = {
 		'writes the `string` column key of component_password (dd133) only — never a relation key.',
 	'src/core/security/root_password_reset.ts#writeRootHash':
 		'writes the `string` column key of component_password (dd133) of root only — never a relation key.',
+	'src/core/section_record/pending_task_store.ts#writeTaskRow':
+		'writes the dd1604 task slots (string state / last error, number attempts, date last attempt) or deletes the row — never a relation key.',
 	'src/core/relations/save.ts#removeDataframeDataById':
 		'only REMOVES the frames of a removed main item from the stored dataframe array: what remains keeps its stored order.',
 	'src/core/relations/dataframe.ts#fixDataframeOrphanEntries':

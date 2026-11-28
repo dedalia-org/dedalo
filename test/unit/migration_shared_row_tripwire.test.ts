@@ -35,6 +35,23 @@
  * `SET LOCAL lock_timeout`. Every other ALTER — DROP/RENAME/ALTER COLUMN, a
  * default, a validated constraint, an untagged or unbounded file — stays red.
  *
+ * THE SECOND SCHEMA EXCEPTION (2026-11-28, 0016_matrix_pending_task.sql,
+ * RCD-24): a "SHARED-SCHEMA NEW MATRIX TABLE". A section the master ontology
+ * adds with its own matrix table (dd1604 → dd1618 `matrix_pending_task`) has
+ * no other road onto an existing install either. A file tagged
+ * `-- SHARED-SCHEMA NEW MATRIX TABLE:` that bounds its lock wait may CREATE a
+ * shared table, and is admitted ONLY when EVERY statement of the file is one of:
+ * `SET LOCAL lock_timeout`, the seed's own `CREATE SEQUENCE` of a sequence the
+ * table's defaults name (spelled `IF NOT EXISTS`), the seed's `CREATE TABLE`
+ * (spelled `IF NOT EXISTS`, the seed's constraints inline under the seed's
+ * names), the seed's `COMMENT ON TABLE`, the seed's `ALTER SEQUENCE … OWNED
+ * BY`. "The seed's" = install/db/seed/schema.sql, statement for statement
+ * (whitespace-normalized): a migrated install and a fresh one hold the SAME
+ * table. The seed may carry no index or trigger on such a table (the migration
+ * could not build it; db_assets declares none). And matrix_pending_task itself
+ * is pinned to the EXACT matrix_activity shape (owner ruling: own section_id
+ * sequence, never matrix_counter — see the migration header).
+ *
  * ANTI-VACUITY: 0004 is pinned as the positive control (it must be found, it
  * must be tagged, its UPDATEs must be `@>`-pinned), and every matcher fires on
  * a synthetic offender.
@@ -55,6 +72,12 @@ const SHARED_ROW_CORRECTION_TAG = '-- SHARED-ROW SEED CORRECTION:';
 
 /** The tag a shared-schema additive-column file MUST carry (verbatim). */
 const ADDITIVE_COLUMN_TAG = '-- SHARED-SCHEMA ADDITIVE COLUMN:';
+
+/** The tag a shared-schema new-matrix-table file MUST carry (verbatim). */
+const NEW_TABLE_TAG = '-- SHARED-SCHEMA NEW MATRIX TABLE:';
+
+/** The seed schema a new-table file is judged against, statement for statement. */
+const SEED_SCHEMA = join(REPO, 'install', 'db', 'seed', 'schema.sql');
 
 /** The shared-schema tables the TS-owned lane does not own. */
 const SHARED_TABLE = String.raw`(?:public\.)?(?:matrix_[a-z0-9_]*|matrix|dd_ontology[a-z0-9_]*)`;
@@ -144,6 +167,160 @@ function isAdmittedAdditive(raw: string, body: string, index: number, verb: stri
 	return ADDITIVE_SHAPES.some((shape) => shape.test(statement));
 }
 
+/** Whitespace-normalized statement text (runs collapse; none around `(`, `)`, `,`). */
+function normalizeStatement(text: string): string {
+	return text
+		.replace(/\s+/g, ' ')
+		.replace(/\s*([(),])\s*/g, '$1')
+		.trim();
+}
+
+/** A regex-safe literal. */
+function escapeRegex(text: string): string {
+	return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/** What the seed declares for ONE table, as the normalized statements a new-table file must spell. */
+interface SeedTableShape {
+	/** `CREATE TABLE IF NOT EXISTS public.<t> (<columns>, CONSTRAINT …)` — null when the seed has no such table. */
+	create: string | null;
+	/** The column lines of the seed's CREATE TABLE, verbatim order (normalized). */
+	columns: string[];
+	/** `CONSTRAINT <name> <definition>` per seed constraint, seed order. */
+	constraints: string[];
+	/** Sequence name → `CREATE SEQUENCE IF NOT EXISTS public.<seq> …` for every sequence the defaults name. */
+	sequences: Map<string, string>;
+	/** The seed's `COMMENT ON TABLE` and `ALTER SEQUENCE … OWNED BY` statements on the table. */
+	extras: string[];
+	/** Index / trigger DDL the seed puts on the table (a migrated install could not have it). */
+	assets: string[];
+}
+
+/** Parse the seed's declaration of `table` (pure over the seed text, so probes reuse it). */
+function seedTableShape(seed: string, table: string): SeedTableShape {
+	const name = escapeRegex(table);
+	const createMatch = new RegExp(String.raw`CREATE TABLE public\.${name} \(\n([\s\S]*?)\n\);`).exec(
+		seed,
+	);
+	const columns = (createMatch?.[1] ?? '')
+		.split(',\n')
+		.map((line) => normalizeStatement(line))
+		.filter((line) => line !== '');
+	const constraints = [
+		...seed.matchAll(
+			new RegExp(
+				String.raw`ALTER TABLE ONLY public\.${name}\n\s+ADD CONSTRAINT (\S+) ([^;]+);`,
+				'g',
+			),
+		),
+	].map((hit) => normalizeStatement(`CONSTRAINT ${hit[1]} ${hit[2]}`));
+	const sequences = new Map<string, string>();
+	for (const hit of (createMatch?.[1] ?? '').matchAll(/nextval\('public\.([a-z0-9_]+)'/g)) {
+		const sequence = hit[1] ?? '';
+		const body = new RegExp(
+			String.raw`CREATE SEQUENCE public\.${escapeRegex(sequence)}\n([^;]*);`,
+		).exec(seed);
+		if (body !== null) {
+			sequences.set(
+				sequence,
+				normalizeStatement(`CREATE SEQUENCE IF NOT EXISTS public.${sequence} ${body[1]}`),
+			);
+		}
+	}
+	const extras = [
+		...seed.matchAll(new RegExp(String.raw`COMMENT ON TABLE public\.${name} IS '[^']*';`, 'g')),
+		...seed.matchAll(
+			new RegExp(
+				String.raw`ALTER SEQUENCE public\.[a-z0-9_]+ OWNED BY public\.${name}\.[a-z_]+;`,
+				'g',
+			),
+		),
+	].map((hit) => normalizeStatement(hit[0].replace(/;$/, '')));
+	const assets = [
+		...seed.matchAll(
+			new RegExp(
+				String.raw`CREATE (?:UNIQUE )?(?:INDEX|TRIGGER) [^;]*\bON public\.${name}\b[^;]*;`,
+				'g',
+			),
+		),
+	].map((hit) => hit[0]);
+	const create =
+		createMatch === null
+			? null
+			: `CREATE TABLE IF NOT EXISTS public.${table}(${[...columns, ...constraints].join(',')})`;
+	return { create, columns, constraints, sequences, extras, assets };
+}
+
+/** The tables a new-table file CREATEs (comment-stripped body). */
+function createdTables(body: string): string[] {
+	return [
+		...body.matchAll(/\bCREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+(?:public\.)?([a-z0-9_]+)/gi),
+	].map((hit) => hit[1] ?? '');
+}
+
+/** Every normalized statement a tagged new-table file may hold, for the tables it creates. */
+function admissibleNewTableStatements(
+	seed: string,
+	tables: readonly string[],
+): {
+	admissible: Set<string>;
+	violations: string[];
+} {
+	const admissible = new Set<string>();
+	const violations: string[] = [];
+	for (const table of tables) {
+		const shape = seedTableShape(seed, table);
+		if (shape.create === null) {
+			violations.push(`creates '${table}', which install/db/seed/schema.sql does not declare`);
+			continue;
+		}
+		if (shape.assets.length > 0) {
+			violations.push(
+				`the seed puts index/trigger DDL on '${table}' that the boot lane cannot build: ${shape.assets.join(' | ')}`,
+			);
+		}
+		admissible.add(normalizeStatement(shape.create));
+		for (const statement of [...shape.sequences.values(), ...shape.extras])
+			admissible.add(statement);
+	}
+	return { admissible, violations };
+}
+
+/**
+ * Judge a file tagged as a NEW MATRIX TABLE: every statement is admissible (see
+ * the header). Returns the tables it may create and the violations (both empty
+ * for an untagged file — the ordinary matchers then judge it).
+ */
+function judgeNewTableFile(
+	file: string,
+	raw: string,
+	body: string,
+	seed: string,
+): { tables: string[]; violations: string[] } {
+	if (!raw.includes(NEW_TABLE_TAG)) return { tables: [], violations: [] };
+	const tables = createdTables(body);
+	const { admissible, violations } = admissibleNewTableStatements(seed, tables);
+	const named = violations.map((violation) => `${file}: ${violation}`);
+	if (tables.length === 0) named.push(`${file}: tagged '${NEW_TABLE_TAG}' but creates no table`);
+	if (!/\bSET\s+LOCAL\s+lock_timeout\b/i.test(body)) {
+		named.push(`${file}: a new-table file must bound its lock wait (SET LOCAL lock_timeout)`);
+	}
+	for (const statement of body.split(';').map((part) => normalizeStatement(part))) {
+		if (
+			statement === '' ||
+			/^SET LOCAL lock_timeout='[^']+'$/i.test(statement.replace(/ = /, '='))
+		) {
+			continue;
+		}
+		if (!admissible.has(statement)) {
+			named.push(
+				`${file}: '${statement.slice(0, 100)}' is not the seed's own statement for the table it creates`,
+			);
+		}
+	}
+	return { tables: named.length === 0 ? tables : [], violations: named };
+}
+
 /** Strip `--` line comments (the only comment form these files use). */
 function stripSqlComments(sql: string): string {
 	return sql
@@ -163,19 +340,27 @@ interface FileVerdict {
 	sharedUpdates: number;
 	/** ALTERs admitted as shared-schema additive statements. */
 	additives: number;
+	/** Tables admitted as shared-schema new matrix tables. */
+	newTables: string[];
 	violations: string[];
 }
 
 /** Judge ONE migration file's text against the rule. Pure, so the anti-vacuity probes reuse it. */
-function judgeMigration(file: string, raw: string): FileVerdict {
-	const violations: string[] = [];
+function judgeMigration(
+	file: string,
+	raw: string,
+	seed: string = readFileSync(SEED_SCHEMA, 'utf8'),
+): FileVerdict {
 	const body = stripSqlComments(raw);
+	const newTable = judgeNewTableFile(file, raw, body, seed);
+	const violations: string[] = [...newTable.violations];
 	let additives = 0;
 	for (const hit of body.matchAll(FORBIDDEN_DML)) {
 		if (isAdmittedAdditive(raw, body, hit.index ?? 0, hit[1] ?? '')) {
 			additives += 1;
 			continue;
 		}
+		if (isAdmittedNewTable(newTable.tables, hit[0], hit[1] ?? '')) continue;
 		violations.push(
 			`${file}: '${hit[0].trim()}' — only an UPDATE may correct a shared row, and only a tagged, lock-bounded ADD COLUMN IF NOT EXISTS (nullable, no default) or ADD CONSTRAINT … NOT VALID may extend a shared table`,
 		);
@@ -201,7 +386,14 @@ function judgeMigration(file: string, raw: string): FileVerdict {
 			);
 		}
 	}
-	return { file, sharedUpdates: updates.length, additives, violations };
+	return { file, sharedUpdates: updates.length, additives, newTables: newTable.tables, violations };
+}
+
+/** A CREATE TABLE hit naming a table its tagged file was admitted to create. */
+function isAdmittedNewTable(tables: readonly string[], hit: string, verb: string): boolean {
+	if (!/^CREATE\s+TABLE$/i.test(verb.trim())) return false;
+	const table = /([a-z0-9_]+)"?\s*$/i.exec(hit.trim())?.[1] ?? '';
+	return tables.includes(table);
 }
 
 function migrationFiles(): string[] {
@@ -239,6 +431,75 @@ describe('migration shared-row tripwire — install/db/migrations/*.sql', () => 
 		expect(header).toContain('seed-defect correction');
 		expect(header).toContain(ADDITIVE_COLUMN_TAG.replace('-- ', ''));
 		expect(header).toContain('shared-schema additive column');
+		expect(header).toContain(NEW_TABLE_TAG.replace('-- ', ''));
+		expect(header).toContain('shared-schema new matrix table');
+	});
+
+	test('anti-vacuity: the positive control 0016 is scanned and IS an admitted new matrix table', () => {
+		const control = verdicts.find((v) => v.file === '0016_matrix_pending_task.sql');
+		expect(control).toBeDefined();
+		expect(control?.newTables).toEqual(['matrix_pending_task']);
+		expect(control?.violations).toEqual([]);
+	});
+
+	test('matrix_pending_task is the EXACT matrix_activity shape in the seed (own sequence, never matrix_counter)', () => {
+		const seed = readFileSync(SEED_SCHEMA, 'utf8');
+		const pending = seedTableShape(seed, 'matrix_pending_task');
+		const activity = seedTableShape(seed, 'matrix_activity');
+		expect(activity.columns.length).toBeGreaterThan(10);
+		const asPending = (line: string): string =>
+			line.replaceAll('matrix_activity', 'matrix_pending_task').replace("'dd542'", "'dd1604'");
+		expect(pending.columns).toEqual(activity.columns.map(asPending));
+		expect(pending.constraints).toEqual(activity.constraints.map(asPending));
+		// the section_id default is the table's OWN sequence (the activity lane)
+		expect(pending.columns).toContain(
+			"section_id integer DEFAULT nextval('public.matrix_pending_task_section_id_seq'::regclass)",
+		);
+		expect([...pending.sequences.keys()].sort()).toEqual([
+			'matrix_pending_task_id_seq',
+			'matrix_pending_task_section_id_seq',
+		]);
+		expect(pending.assets).toEqual([]);
+	});
+
+	test('anti-vacuity: the new-table exception admits ONLY the seed statements of the table', () => {
+		const raw = readFileSync(join(MIGRATIONS_DIR, '0016_matrix_pending_task.sql'), 'utf8');
+		const variants: [string, string][] = [
+			['untagged', raw.replace(NEW_TABLE_TAG, '-- NOTE:')],
+			['no lock_timeout', raw.replace(/SET LOCAL lock_timeout = '5s';/, '')],
+			['column dropped', raw.replace('    meta jsonb,\n', '')],
+			['column type changed', raw.replace('misc jsonb,', 'misc json,')],
+			[
+				'counter allocation (no section_id default)',
+				raw.replace(/section_id integer DEFAULT nextval\([^)]*\)/, 'section_id integer'),
+			],
+			[
+				'constraint renamed',
+				raw.replace('CONSTRAINT matrix_pending_task_pkey', 'CONSTRAINT probe_pkey'),
+			],
+			[
+				'constraint dropped',
+				raw.replace(
+					/,\n\s+CONSTRAINT matrix_pending_task_section_id_section_tipo_key UNIQUE \(section_id, section_tipo\)/,
+					'',
+				),
+			],
+			['sequence differs', raw.replace('CACHE 1;\n\nCREATE TABLE', 'CACHE 5;\n\nCREATE TABLE')],
+			['extra statement', `${raw}\nALTER TABLE matrix_pending_task ADD COLUMN probe integer;`],
+			['extra index', `${raw}\nCREATE INDEX probe_idx ON matrix_pending_task (section_id);`],
+			['other table created', raw.replaceAll('matrix_pending_task', 'matrix_probe_table')],
+			['without IF NOT EXISTS', raw.replace('CREATE TABLE IF NOT EXISTS', 'CREATE TABLE')],
+		];
+		for (const [label, text] of variants) {
+			expect(text, `variant '${label}' did not change the file`).not.toBe(raw);
+			const judged = judgeMigration('9999_probe.sql', text);
+			expect(judged.violations.length, `admitted: ${label}`).toBeGreaterThan(0);
+		}
+		// a seed that puts an index on the table refuses the file too
+		const seed = readFileSync(SEED_SCHEMA, 'utf8');
+		const indexed = `${seed}\nCREATE INDEX probe_idx ON public.matrix_pending_task USING btree (section_id);\n`;
+		expect(judgeMigration('9999_probe.sql', raw, indexed).violations.length).toBeGreaterThan(0);
+		expect(judgeMigration('9999_probe.sql', raw).violations).toEqual([]);
 	});
 
 	test('anti-vacuity: the additive-column exception admits ONLY its exact shape', () => {
