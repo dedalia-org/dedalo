@@ -254,6 +254,32 @@ export async function addressHasTimeMachineHistory(
 }
 
 /**
+ * Whether the slot `tipo` of a record has a Time Machine row stamped AT or
+ * AFTER `since` (any lang, any role) — i.e. somebody wrote it since then. The
+ * observer-obligation REPLAY asks it before re-running a `refresh_data` clear
+ * (observers.ts applyRefreshDataClear, RCD-24): a slot written since the
+ * original save (the curator's new value, or the original drain's own clear,
+ * whose row is stamped at that save's `now`) is not cleared again from a stale
+ * payload. A backfill row (stamped `now − BACKFILL_LEAD_MS`) never answers.
+ * One indexed EXISTS (matrix_time_machine_search_default_idx).
+ */
+export async function slotHasTimeMachineRowSince(
+	sectionTipo: string,
+	sectionId: number,
+	tipo: string,
+	since: Date,
+): Promise<boolean> {
+	const rows = (await sql.unsafe(
+		`SELECT EXISTS (
+			SELECT 1 FROM matrix_time_machine
+			 WHERE section_id = $1 AND section_tipo = $2 AND tipo = $3 AND "timestamp" >= $4::timestamp
+		 ) AS present`,
+		[sectionId, sectionTipo, tipo, dbTimestamp(since)],
+	)) as { present: boolean }[];
+	return rows[0]?.present === true;
+}
+
+/**
  * THE BACKFILL PROBE (PHP tm_record::create's `search({section_id,
  * section_tipo, tipo, lang}, 1)`): whether the record living at the address
  * already has a VISIBLE history row of `tipo` in `lane`. Every backfill door

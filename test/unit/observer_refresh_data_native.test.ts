@@ -60,7 +60,16 @@ import {
 	refreshDataTrigger,
 } from '../../src/core/section/record/refresh_data.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
-import { DECLARATION_KINDS } from '../../src/core/section_record/obligation_ledger.ts';
+import {
+	DECLARATION_KINDS,
+	OBSERVER_OBLIGATION_KIND,
+	replayPendingObligations,
+} from '../../src/core/section_record/obligation_ledger.ts';
+import {
+	deletePendingTask,
+	insertPendingTask,
+	PENDING_TASK_TABLE,
+} from '../../src/core/section_record/pending_task_store.ts';
 import { persistRecordColumns } from '../../src/core/section_record/record_write.ts';
 import {
 	dropSituation,
@@ -640,4 +649,78 @@ describe('the clear, end to end through the save door', () => {
 			),
 		).toEqual({ kind: 'absent' });
 	});
+	test('the clear unit, REPLAY (RCD-24): a slot written since the original save is not cleared from the stale payload (TM-proven, counted); one untouched since is', async () => {
+		await setMilestone(milestone1);
+		const replayGuard = () => ({
+			depth: 0,
+			maxDepth: MAX_CASCADE_DEPTH,
+			visited: new Set<string>(),
+			recomputed: new Set<string>(),
+			resaved: new Set<string>(),
+			chain: ['gate'],
+			replay: true as const,
+		});
+		const host1 = { section_tipo: HOST, section_id: host };
+		// the original save happened BEFORE the milestone was picked: the curator's value stands
+		const supersededBefore = counter('observers_refresh_data_replay_superseded');
+		const earlier = new Date(Date.now() - 120_000);
+		expect(
+			await applyRefreshDataClear(MILESTONE_FIELD, host1, USER_ID, earlier, replayGuard()),
+		).toEqual({ kind: 'replay_superseded' });
+		expect(counter('observers_refresh_data_replay_superseded') - supersededBefore).toBe(1);
+		expect(await milestoneOnHost()).toEqual([expect.objectContaining({ section_id: milestone1 })]);
+		// a replay of a save made AFTER the slot's last write: cleared (FLOOR — the probe is not a blanket skip)
+		await Bun.sleep(1100); // TM stamps are second-grained: the next save is strictly after the pick
+		const later = new Date();
+		const outcome = await applyRefreshDataClear(
+			MILESTONE_FIELD,
+			host1,
+			USER_ID,
+			later,
+			replayGuard(),
+		);
+		expect(outcome.kind, 'a replay of a save made AFTER the last write of the slot clears it').toBe(
+			'cleared',
+		);
+		expect(await milestoneOnHost()).toEqual([]);
+	}, 60_000);
+
+	test('the REPLAY end to end (RCD-24): a stored person-change obligation replayed after the curator picked a new milestone keeps it', async () => {
+		await savePerson([locator(PERSON_FIELD, PERSON, personB)]);
+		// the obligation a person B → A save records, captured inside its transaction, then rolled back
+		let payload: Record<string, unknown> | undefined;
+		await withTransaction(async () => {
+			await savePerson([locator(PERSON_FIELD, PERSON, personA)]);
+			const rows = (await sql.unsafe(
+				`SELECT misc->'dd1611'->0->'value' AS payload FROM "${PENDING_TASK_TABLE}"
+				  WHERE section_tipo = 'dd1604' AND string->'dd1609'->0->>'value' = $1
+				    AND (number->'dd1610'->0->>'value')::int = $2
+				  ORDER BY section_id DESC LIMIT 1`,
+				[HOST, host],
+			)) as { payload: Record<string, unknown> }[];
+			payload = rows[0]?.payload;
+			throw new Error('rollback');
+		}).catch((error: Error) => expect(error.message).toBe('rollback'));
+		expect(payload, 'the save recorded no obligation').toBeDefined();
+		// the process died before the drain; the curator then picked a milestone
+		await setMilestone(milestone2);
+		const original = new Date(Date.now() - 120_000);
+		const now = original;
+		const id = await insertPendingTask({
+			kind: OBSERVER_OBLIGATION_KIND,
+			target: { sectionTipo: HOST, sectionId: host },
+			payload: { ...payload, now: original.toISOString() },
+			actor: USER_ID,
+			now,
+		});
+		try {
+			await replayPendingObligations(id);
+			expect(
+				await milestoneOnHost(),
+				'the replay wiped a value written after the original save',
+			).toEqual([expect.objectContaining({ section_id: milestone2 })]);
+		} finally {
+			await deletePendingTask(id);
+		}
+	}, 60_000);
 });

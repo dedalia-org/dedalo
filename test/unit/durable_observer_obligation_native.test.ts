@@ -47,6 +47,7 @@ import {
 import { sql, withTransaction } from '../../src/core/db/postgres.ts';
 import { SEED_DUMP_PATH } from '../../src/core/install/paths.ts';
 import type { DbConnDescriptor } from '../../src/core/install/pg_exec.ts';
+import { currentApplicationLang, currentDataLang } from '../../src/core/resolve/request_lang.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { deleteSectionRecord } from '../../src/core/section/record/delete_record.ts';
 import { duplicateSectionRecord } from '../../src/core/section/record/duplicate_record.ts';
@@ -60,10 +61,12 @@ import {
 import {
 	deletePendingTask,
 	insertPendingTask,
+	markPendingTaskRunning,
 	PENDING_TASK_MAX_ATTEMPTS,
 	PENDING_TASK_TABLE,
 	pendingTaskHighWater,
 } from '../../src/core/section_record/pending_task_store.ts';
+import { currentPrincipal } from '../../src/core/security/request_context.ts';
 import { childDriver, driverResult, repoModule } from '../helpers/child_driver.ts';
 import {
 	dropObserverTerm,
@@ -169,7 +172,10 @@ async function taskById(id: number): Promise<StoredTask | undefined> {
 }
 
 /** Plant a `recompute` obligation of the term's MIRROR (a covered-slot recompute entry). */
-async function plantRecomputeTask(term: number): Promise<number> {
+async function plantRecomputeTask(
+	term: number,
+	extra: Record<string, unknown> = {},
+): Promise<number> {
 	const now = new Date();
 	const id = await insertPendingTask({
 		kind: OBSERVER_OBLIGATION_KIND,
@@ -185,6 +191,8 @@ async function plantRecomputeTask(term: number): Promise<number> {
 			written: [],
 			actor: USER_ID,
 			now: now.toISOString(),
+			langs: { applicationLang: 'lg-eng', dataLang: 'lg-eng' },
+			...extra,
 		},
 		actor: USER_ID,
 		now,
@@ -321,6 +329,68 @@ describe('C: a failed drain keeps its row, bounded', () => {
 			await replayPendingObligations(id);
 			expect(spy.mock.calls.length, 'a FAILED task was replayed again').toBe(calls);
 			expect((await taskById(id))?.attempts).toBe(PENDING_TASK_MAX_ATTEMPTS);
+		} finally {
+			spy.mockRestore();
+		}
+	}, 60_000);
+
+	test('the CLAIM spends the attempt before the drain runs (a drain that kills its process still counts); a row at the bound is abandoned undrained', async () => {
+		const id = await plantRecomputeTask(T58);
+		let seenDuringDrain: StoredTask | undefined;
+		const spy = spyOn(observers, 'recomputeMirrorAndHop').mockImplementation(async () => {
+			seenDuringDrain = await taskById(id);
+			throw new Error('durable_obligation: injected recompute failure');
+		});
+		try {
+			await replayPendingObligations(id);
+			expect(seenDuringDrain?.state, 'claimed before the drain').toBe('running');
+			expect(seenDuringDrain?.attempts, 'the attempt counted BEFORE the drain').toBe(1);
+			expect((await taskById(id))?.attempts, 'the failure does not count it twice').toBe(1);
+			// a process that died DURING its last allowed attempt: the claim counted it
+			await markPendingTaskRunning(id, PENDING_TASK_MAX_ATTEMPTS, new Date());
+			const calls = spy.mock.calls.length;
+			const outcome = await replayPendingObligations(id);
+			expect(spy.mock.calls.length, 'a spent row was drained again').toBe(calls);
+			expect(outcome.failed).toBeGreaterThanOrEqual(1);
+			const task = await taskById(id);
+			expect(task?.state).toBe('failed');
+			expect(task?.last_error ?? '').toContain('died during drain attempt');
+		} finally {
+			spy.mockRestore();
+		}
+	}, 60_000);
+
+	test("a row ABOVE the high-water mark (this process's own) is left alone by the replay", async () => {
+		const id = await plantRecomputeTask(T58);
+		await replayPendingObligations(id - 1);
+		const task = await taskById(id);
+		expect(task?.state, 'a live row was claimed by the replay').toBe('pending');
+		expect(task?.attempts).toBe(0);
+		await replayPendingObligations(id); // FLOOR: at the mark it IS replayed (and settles)
+		expect(await taskById(id)).toBeUndefined();
+	}, 60_000);
+
+	test("the replay drains under the WRITER's snapshotted identity (principal + langs), not the boot's empty scope", async () => {
+		const id = await plantRecomputeTask(T58, {
+			principal: { userId: -1, isGlobalAdmin: true, isDeveloper: false },
+			langs: { applicationLang: 'lg-spa', dataLang: 'lg-cat' },
+		});
+		let seen: { principal: unknown; dataLang: string; applicationLang: string } | undefined;
+		const spy = spyOn(observers, 'recomputeMirrorAndHop').mockImplementation(async () => {
+			seen = {
+				principal: currentPrincipal(),
+				dataLang: currentDataLang(),
+				applicationLang: currentApplicationLang(),
+			};
+		});
+		try {
+			expect(currentPrincipal(), 'FLOOR: the gate itself runs with no principal').toBeUndefined();
+			await replayPendingObligations(id);
+			expect(seen).toEqual({
+				principal: { userId: -1, isGlobalAdmin: true, isDeveloper: false },
+				dataLang: 'lg-cat',
+				applicationLang: 'lg-spa',
+			});
 		} finally {
 			spy.mockRestore();
 		}

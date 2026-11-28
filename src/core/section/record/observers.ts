@@ -110,7 +110,7 @@ import { incrementCounter } from '../../api/counters.ts';
 import { MATRIX_JSONB_COLUMNS, type MatrixJsonbColumn } from '../../db/matrix.ts';
 import { readMatrixKeyForUpdate } from '../../db/matrix_write.ts';
 import { isInTransaction, registerCommitAction, sql, withTransaction } from '../../db/postgres.ts';
-import { recordTimeMachine } from '../../db/time_machine.ts';
+import { recordTimeMachine, slotHasTimeMachineRowSince } from '../../db/time_machine.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import {
 	getColumnNameByModel,
@@ -268,6 +268,15 @@ export interface CascadeGuard {
 	 * `visited`; absent = nobody listens (the swallow stays loud and counted).
 	 */
 	failures?: string[];
+	/**
+	 * A BOOT REPLAY of a durable obligation (obligation_ledger.ts
+	 * replayPendingObligations, RCD-24): the change it carries is a STORED
+	 * payload, possibly old. The recomputes read truth and are idempotent; the
+	 * one edge-triggered effect — the `refresh_data` clear — is re-run only on
+	 * a slot nobody wrote since the original save (applyRefreshDataClear).
+	 * SHARED by reference with every child guard, like `failures`.
+	 */
+	replay?: true;
 }
 
 /** Push a swallowed failure onto the guard's drain sink (CascadeGuard.failures). */
@@ -386,6 +395,7 @@ export async function emitCascadeHop(
 		depth: nextDepth,
 		chain: [...guard.chain, chainLabel],
 		failures: guard.failures,
+		...(guard.replay === true ? { replay: true as const } : {}),
 	};
 	const hop = () =>
 		runObserverCascadeHop(observerTipo, sectionTipo, sectionId, userId, now, childGuard, removed);
@@ -1326,6 +1336,23 @@ async function dispatchRefreshData(
 	}
 }
 
+/**
+ * A REPLAYED clear (guard.replay) whose slot was written since the original
+ * save (`now` — the payload's): the TM says so (time_machine.ts
+ * slotHasTimeMachineRowSince — the curator's later value, or the original
+ * drain's own clear). Read under the slot's row lock, so no save slips between
+ * the probe and the clear.
+ */
+async function replaySuperseded(
+	guard: CascadeGuard,
+	target: { section_tipo: string; section_id: number },
+	observerTipo: string,
+	now: Date,
+): Promise<boolean> {
+	if (guard.replay !== true) return false;
+	return slotHasTimeMachineRowSince(target.section_tipo, target.section_id, observerTipo, now);
+}
+
 /** What one refresh_data clear did (applyRefreshDataClear) — the gates read it. */
 export type RefreshDataClearOutcome =
 	/** This operation already cleared the slot (the guard's `resaved` set, own namespace). */
@@ -1338,6 +1365,8 @@ export type RefreshDataClearOutcome =
 	| { readonly kind: 'absent' }
 	/** The slot holds nothing: no write, no TM row (PHP saved anyway — elided). */
 	| { readonly kind: 'already_empty' }
+	/** A REPLAY (guard.replay) and the slot was written since the original save: not cleared from a stale payload (counted observers_refresh_data_replay_superseded). */
+	| { readonly kind: 'replay_superseded' }
 	/** The slot was cleared; `cleared` = the value it held (the hop's removed set). */
 	| { readonly kind: 'cleared'; readonly cleared: readonly unknown[] };
 
@@ -1405,6 +1434,10 @@ export async function applyRefreshDataClear(
 		// null = no row; [] = the key is absent or already empty: nothing to clear.
 		if (stored === null) return { kind: 'absent' };
 		if (stored.length === 0) return { kind: 'already_empty' };
+		if (await replaySuperseded(guard, target, observerTipo, now)) {
+			incrementCounter('observers_refresh_data_replay_superseded');
+			return { kind: 'replay_superseded' };
+		}
 		const stamp = verbatimStampOptions(guard, sectionTipo, sectionId);
 		await auditedObserverWrite(writeTarget, observerTipo, stored, userId, now, () =>
 			persistObserverResaveKeys(

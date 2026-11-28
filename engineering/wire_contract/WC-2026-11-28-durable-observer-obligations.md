@@ -36,7 +36,16 @@
   - Boot: the dd1604 high-water id is read BEFORE the listener binds; after listen the rows at
     or below it in state `pending`/`running` are replayed in the background, one shared
     `CascadeGuard` per original transaction (every entry marked first, as at enqueue), in
-    write order, each claimed `running` first. A smoke boot replays nothing.
+    write order, under the WRITER's snapshotted identity (payload `principal` + `langs`, the
+    job manager's pattern). Each row is CLAIMED first: state `running` AND attempts + 1 before
+    the drain, so a drain that kills or hangs its process still spends its attempt; a row
+    whose attempts are already spent is abandoned `failed` undrained. A smoke boot replays
+    nothing.
+  - The one edge-triggered effect, the `refresh_data` clear, is re-run by a replay only on a
+    slot with no Time Machine row at or after the original save's `now`
+    (`time_machine.ts slotHasTimeMachineRowSince`, probed under the slot's row lock): a value
+    the curator wrote since, or the original drain's own clear, stands (counted
+    `observers_refresh_data_replay_superseded`). The recomputes read truth and re-run.
   - Graceful shutdown waits for the drains in flight within the same grace deadline; what it
     cannot wait for keeps its row and is replayed by the next boot.
   - `dd1604` is consultation-only (every user door refuses it); the counter-lane insert doors
@@ -48,11 +57,18 @@
     carries it for a fresh one. No GIN, no search-store triggers (a handful of transient rows
     read by address).
 - **Stated limits:** a replay re-runs work the dead process may have half done: the
-  recompute reads truth and is idempotent. A `refresh_data` clear is replayed too, so an edit
-  of its target made AFTER the crash and BEFORE the replay drains would be cleared; the
-  replay starts right after listen, so that window is the replay's own duration. A rolling
-  restart that overlaps a still-draining old process can drain one row twice (two idempotent
-  drains, one deletion). A replay guard is rebuilt from the rows that SURVIVED (a settled
+  recompute reads truth and is idempotent; the `refresh_data` clear is TM-guarded (above;
+  the probe is second-grained, so a curator write in the save's own second also counts as
+  "since" — the conservative side). The high-water rule is PER PROCESS: another live writer
+  process on the same database (the MCP stdio server, a CLI script, a rolling restart's old
+  process still draining) owns rows at or below a booting server's mark, and the replay can
+  drain such a row a second time — two idempotent recomputes, the second clear superseded by
+  the first's TM row, one deletion (the loser's settle is a no-op or a counted
+  `observers_obligation_settle_failed`); an info-widget recompute writes its TM row twice.
+  While an update run owns the boot, the listener binds before the run's schema phase
+  applies 0016: in that window (maintenance mode — root only) an observed save REFUSES
+  loudly (`internal.invariant` naming 0016) rather than record its obligation in memory
+  only. A replay guard is rebuilt from the rows that SURVIVED (a settled
   sibling's `verbatim`/`written` marks left with its row): a replayed covered-slot recompute
   of a verbatim undelete whose sibling had already settled stamps the record like a live one.
 - **Reason:** a committed write whose derived mirrors silently stay stale is lost integrity of

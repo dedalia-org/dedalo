@@ -206,24 +206,38 @@ function stateWrites(state: PendingTaskState, now: Date): MatrixKeyWrite[] {
 	];
 }
 
-/** CLAIM a task for a replay drain (state `running`, attempt stamped). */
-export async function markPendingTaskRunning(sectionId: number, now: Date): Promise<void> {
-	await writeTaskRow(sectionId, stateWrites('running', now));
+/**
+ * CLAIM a task for a replay drain: state `running`, the attempt stamped AND
+ * COUNTED (attempts = `attempts`, the caller's attemptsBefore + 1) before the
+ * drain starts — a drain that kills or hangs the process still spends its
+ * attempt, so a poison task reaches PENDING_TASK_MAX_ATTEMPTS instead of
+ * replaying at every boot.
+ */
+export async function markPendingTaskRunning(
+	sectionId: number,
+	attempts: number,
+	now: Date,
+): Promise<void> {
+	await writeTaskRow(sectionId, [
+		...stateWrites('running', now),
+		{ column: 'number', key: PENDING_TASK_TIPOS.attempts, value: numberItems(attempts) },
+	]);
 }
 
 /**
- * RECORD a failed drain: attempts + 1, the last error, the attempt stamp; state
- * `failed` once the attempts reach PENDING_TASK_MAX_ATTEMPTS, else back to
- * `pending` (the next boot replays it). Returns the state written.
+ * RECORD a failed drain: `attempts` = the attempts spent INCLUDING this one
+ * (a live drain's first = 1; a replay's = what its claim counted), the last
+ * error, the attempt stamp; state `failed` once the attempts reach
+ * PENDING_TASK_MAX_ATTEMPTS, else back to `pending` (the next boot replays it).
+ * Returns the state written.
  */
 export async function recordPendingTaskFailure(
 	sectionId: number,
-	attemptsBefore: number,
+	attempts: number,
 	lastError: string,
 	now: Date,
 ): Promise<PendingTaskState> {
 	const t = PENDING_TASK_TIPOS;
-	const attempts = attemptsBefore + 1;
 	const state: PendingTaskState = attempts >= PENDING_TASK_MAX_ATTEMPTS ? 'failed' : 'pending';
 	await writeTaskRow(sectionId, [
 		...stateWrites(state, now),
@@ -290,11 +304,16 @@ export async function listReplayablePendingTasks(
 	highWater: number,
 ): Promise<PendingTaskRow[]> {
 	if (highWater <= 0) return [];
+	const t = PENDING_TASK_TIPOS;
+	// kind and state filtered IN SQL: `failed` rows stay in the table for the
+	// operator and are never read back by a boot.
 	const rows = (await sql.unsafe(
 		`SELECT section_id, "string", "number", misc FROM "${PENDING_TASK_TABLE}"
 		 WHERE section_tipo = $1 AND section_id <= $2
+		   AND "string"->'${t.kind}'->0->>'value' = $3
+		   AND "string"->'${t.state}'->0->>'value' IN ('pending', 'running')
 		 ORDER BY section_id`,
-		[PENDING_TASK_SECTION_TIPO, highWater],
+		[PENDING_TASK_SECTION_TIPO, highWater, kind],
 	)) as { section_id: number; string: unknown; number: unknown; misc: unknown }[];
 	return rows
 		.map(rowOf)

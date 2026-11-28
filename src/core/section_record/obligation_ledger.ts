@@ -77,12 +77,21 @@ import { incrementCounter } from '../api/counters.ts';
 import { DATAFRAME_RELATION_TYPE } from '../concepts/subdatum.ts';
 import { getTransactionMemo, isInTransaction, registerCommitAction, sql } from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
+import {
+	currentApplicationLang,
+	currentDataLang,
+	type RequestLangs,
+	runWithRequestLangs,
+} from '../resolve/request_lang.ts';
 import type { CascadeGuard } from '../section/record/observers.ts';
+import type { Principal } from '../security/permissions.ts';
+import { currentPrincipal, runWithRequestContext } from '../security/request_context.ts';
 import {
 	deletePendingTask,
 	insertPendingTask,
 	listReplayablePendingTasks,
 	markPendingTaskRunning,
+	PENDING_TASK_MAX_ATTEMPTS,
 	recordPendingTaskFailure,
 } from './pending_task_store.ts';
 import type { RecordWriteTarget } from './record_write.ts';
@@ -510,11 +519,11 @@ export async function enqueueObservedChange(
 		// Registered FIRST (a closed lane refuses before any row is written), the
 		// row second: a failed insert throws into the caller's transaction, whose
 		// rollback discards the registration with it.
-		const durable: DurableTask = { taskId: undefined, attempts: 0 };
+		const durable: DurableTask = { taskId: undefined, attempts: 1 };
 		queueOnCommit(entry, guard, durable);
 		durable.taskId = await persistEntry(entry, await transactionGroup());
 	} else {
-		const durable: DurableTask = { taskId: await persistEntry(entry, inlineGroup()), attempts: 0 };
+		const durable: DurableTask = { taskId: await persistEntry(entry, inlineGroup()), attempts: 1 };
 		await settleEntry(entry, guard, durable);
 	}
 }
@@ -631,10 +640,11 @@ function errorText(error: unknown): string {
 // DURABLE OBLIGATIONS (RCD-24 — see DURABLE in the header)
 // ---------------------------------------------------------------------------
 
-/** The dd1604 row an entry is recorded in, and its failed drains so far. */
+/** The dd1604 row an entry is recorded in, and the attempts its drain spends. */
 interface DurableTask {
 	/** Set once the row is written (after the commit registration, see enqueue). */
 	taskId: number | undefined;
+	/** Attempts INCLUDING the drain about to run (a live drain's = 1; a replay's = what its claim counted). */
 	attempts: number;
 }
 
@@ -652,6 +662,16 @@ interface ObligationPayload {
 	actor: number;
 	/** ISO instant of the write (LedgerEntry.now). */
 	now: string;
+	/**
+	 * The writing request's IDENTITY, snapshotted (the job manager's pattern —
+	 * media/jobs.ts JobRunScope): the principal (a plain userId / admin /
+	 * developer triple) and both request languages. A replay drains under
+	 * them, so a recompute that reads the ambient scope (the info widgets'
+	 * lang / isAdmin) computes what the live drain would have. Absent = the
+	 * write ran with no principal (a CLI / installer door).
+	 */
+	principal?: Principal;
+	langs: RequestLangs;
 }
 
 /** Transaction-memo key of the transaction's group id. */
@@ -675,6 +695,19 @@ function inlineGroup(): string {
 	return `inline:${crypto.randomUUID()}`;
 }
 
+/** The ambient principal as a plain triple (no live reference stored), or nothing. */
+function principalSnapshot(): { principal?: Principal } {
+	const principal = currentPrincipal();
+	if (principal === undefined) return {};
+	return {
+		principal: {
+			userId: principal.userId,
+			isGlobalAdmin: principal.isGlobalAdmin,
+			isDeveloper: principal.isDeveloper,
+		},
+	};
+}
+
 /** Write the entry's dd1604 row (inside the ambient transaction, when there is one). */
 function persistEntry(entry: LedgerEntry, group: string): Promise<number> {
 	const payload: ObligationPayload = {
@@ -688,6 +721,8 @@ function persistEntry(entry: LedgerEntry, group: string): Promise<number> {
 		written: entry.written,
 		actor: entry.actor,
 		now: entry.now.toISOString(),
+		...principalSnapshot(),
+		langs: { applicationLang: currentApplicationLang(), dataLang: currentDataLang() },
 	};
 	return insertPendingTask({
 		kind: OBSERVER_OBLIGATION_KIND,
@@ -800,15 +835,23 @@ function entryOfPayload(payload: ObligationPayload): LedgerEntry {
 
 /** Is a stored payload one this version writes? (A foreign shape is left, loudly.) */
 function isObligationPayload(value: unknown): value is ObligationPayload {
-	const payload = value as Partial<ObligationPayload> | null;
+	if (value === null || typeof value !== 'object') return false;
+	const payload = value as Partial<ObligationPayload>;
+	return payload.v === 1 && hasObligationShape(payload) && isRequestLangs(payload.langs);
+}
+
+/** The v1 payload's addressing fields: its group, its target, its changes. */
+function hasObligationShape(payload: Partial<ObligationPayload>): boolean {
 	return (
-		payload !== null &&
-		typeof payload === 'object' &&
-		payload.v === 1 &&
 		typeof payload.group === 'string' &&
 		typeof payload.target?.sectionTipo === 'string' &&
 		Array.isArray(payload.changes)
 	);
+}
+
+/** Does a stored payload carry both request languages? */
+function isRequestLangs(langs: Partial<RequestLangs> | undefined): boolean {
+	return typeof langs?.dataLang === 'string' && typeof langs.applicationLang === 'string';
 }
 
 /** One replayable row, decoded. */
@@ -833,7 +876,7 @@ function groupReplayItems(items: readonly ReplayItem[]): ReplayItem[][] {
 export interface ObligationReplayOutcome {
 	/** Rows drained clean (deleted). */
 	replayed: number;
-	/** Rows whose drain failed again (attempts + 1). */
+	/** Rows whose drain failed again, or whose attempts were already spent (a drain that died). */
 	failed: number;
 	/** Rows whose payload this version cannot read (left untouched). */
 	unreadable: number;
@@ -863,9 +906,28 @@ export async function replayPendingObligations(
 			`[obligation_ledger] pending task ${row.sectionId}: unreadable observer_obligation payload — left in dd1604 for the operator`,
 		);
 	}
-	for (const group of groupReplayItems(items)) await replayGroup(group, outcome);
+	for (const group of groupReplayItems(items)) {
+		await inWriterScope(group[0]?.payload as ObligationPayload, () => replayGroup(group, outcome));
+	}
 	if (items.length > 0) incrementCounter('observers_obligation_replayed', outcome.replayed);
 	return outcome;
+}
+
+/**
+ * Run a replay under the WRITING request's snapshotted identity (principal +
+ * langs — ObligationPayload). Every entry of a group came from one
+ * transaction, so the group's first payload speaks for all of it.
+ */
+function inWriterScope<T>(payload: ObligationPayload, work: () => Promise<T>): Promise<T> {
+	return runWithRequestContext(
+		{
+			...(payload.principal === undefined ? {} : { principal: payload.principal }),
+			session: null,
+			requestId: `obligation-replay:${payload.group}`,
+			clientIp: '',
+		},
+		() => runWithRequestLangs(payload.langs, work),
+	);
 }
 
 /** Replay ONE original transaction's entries under one shared guard. */
@@ -874,18 +936,44 @@ async function replayGroup(
 	outcome: ObligationReplayOutcome,
 ): Promise<void> {
 	const guard = await rootGuard(`ledger:replay:${group[0]?.payload.group ?? ''}`);
+	guard.replay = true;
 	const entries = group.map((item) => entryOfPayload(item.payload));
 	for (const entry of entries) markEntry(entry, guard);
 	for (const [index, item] of group.entries()) {
 		const entry = entries[index] as LedgerEntry;
-		const durable: DurableTask = { taskId: item.taskId, attempts: item.attempts };
-		try {
-			await markPendingTaskRunning(item.taskId, new Date());
-		} catch (error) {
-			console.error(`[obligation_ledger] claiming pending task ${item.taskId} failed:`, error);
-			continue;
-		}
-		if (await settleEntry(entry, guard, durable)) outcome.replayed += 1;
+		if (await replayItem(item, entry, guard)) outcome.replayed += 1;
 		else outcome.failed += 1;
 	}
+}
+
+/**
+ * Replay ONE row: a row whose attempts are already spent (a drain at the bound
+ * that killed or hung its process — its claim counted it) is abandoned
+ * `failed` without a drain; any other is CLAIMED (state `running`, attempts
+ * + 1 BEFORE the drain — markPendingTaskRunning) and settled. True = drained
+ * clean.
+ */
+async function replayItem(
+	item: ReplayItem,
+	entry: LedgerEntry,
+	guard: CascadeGuard,
+): Promise<boolean> {
+	const now = new Date();
+	try {
+		if (item.attempts >= PENDING_TASK_MAX_ATTEMPTS) {
+			await recordPendingTaskFailure(
+				item.taskId,
+				item.attempts,
+				`abandoned: the process died during drain attempt ${item.attempts}`,
+				now,
+			);
+			incrementCounter('observers_obligation_abandoned');
+			return false;
+		}
+		await markPendingTaskRunning(item.taskId, item.attempts + 1, now);
+	} catch (error) {
+		console.error(`[obligation_ledger] claiming pending task ${item.taskId} failed:`, error);
+		return false;
+	}
+	return settleEntry(entry, guard, { taskId: item.taskId, attempts: item.attempts + 1 });
 }
