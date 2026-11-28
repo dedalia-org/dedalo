@@ -382,6 +382,7 @@ describe('edit read — the repair reaches the wire', () => {
 			callerTipo: ZZTAGS_SECTION,
 			emission: new EmissionContext([item as never]),
 			door: 'save_echo',
+			principal: undefined,
 		});
 		expect(item.entries[0]?.value).toBe(REPAIRED_TEXT);
 	});

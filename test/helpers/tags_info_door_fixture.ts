@@ -20,15 +20,19 @@
  *   937315 matrix_profiles  NO_NOTE_COMPONENT CONTROL with zztags6 (note body) = 0
  *   937316 matrix_profiles  NO_TAG_SOURCE     CONTROL with zztags3 (tags_index source) = 0
  *   937317 matrix_profiles  NO_PERSONS_COMPONENT CONTROL with zztags9 (tags_persons source) = 0
- *   937321..937327 matrix_users  one per profile above, same order, all → project IN
+ *   937318 matrix_profiles  EDITOR            every zztags grant = 2 (the save leg)
+ *   937319 matrix_profiles  EDITOR_NO_PERSONS EDITOR with zztags9 (tags_persons source) = 0
+ *   937321..937329 matrix_users  one per profile above, same order, all → project IN
  *
  *   zztags1/937331  the host: lg-spa transcription with an index mark and TWO
  *                   note marks (937341 in scope, 937342 out), an index locator
  *                   (→ test3/1), filter → IN
  *   zztags4/937341  a real NOTE, filter → IN (title / body / publishable)
  *   zztags4/937342  a real NOTE, filter → OUT
- *   zztags4/937351  a RELATED record (zztags9 → the host + zztags1/937391), filter → OUT
- *   zztags4/937352  a RELATED record (zztags9 → the host + zztags1/937392), filter → IN
+ *   zztags4/937351  a RELATED record (zztags9 → the host + zztags1/937391), filter → OUT,
+ *                   title (zztags5) = TAGS_RELATED_OUT_TITLE — the hidden-record SENTINEL
+ *   zztags4/937352  a RELATED record (zztags9 → the host + zztags1/937392), filter → IN,
+ *                   title (zztags5) = TAGS_RELATED_IN_TITLE
  *
  * The zero grants are EXPLICIT rows (present-but-zero), never absent ones, so a
  * reader that tested `!== undefined` instead of `>= 1` is caught.
@@ -63,7 +67,10 @@ import {
 export const TAGS_PROJECT_IN = 937301;
 export const TAGS_PROJECT_OUT = 937302;
 
-/** The persona → the ONE grant it differs from CONTROL on (null = CONTROL itself). */
+/**
+ * The persona → the ONE grant it differs from CONTROL on (null = CONTROL
+ * itself); `level` is every non-zero grant's value (1 = read, EDITOR's 2 = write).
+ */
 export const TAGS_PERSONAS = {
 	CONTROL: { userId: 937321, profileId: 937311, zero: null },
 	NO_SECTION: { userId: 937322, profileId: 937312, zero: ZZTAGS_SECTION },
@@ -72,7 +79,19 @@ export const TAGS_PERSONAS = {
 	NO_NOTE_COMPONENT: { userId: 937325, profileId: 937315, zero: ZZTAGS_NOTE_BODY },
 	NO_TAG_SOURCE: { userId: 937326, profileId: 937316, zero: ZZTAGS_TAGS_INDEX },
 	NO_PERSONS_COMPONENT: { userId: 937327, profileId: 937317, zero: ZZTAGS_PERSONS_PORTAL },
+	EDITOR: { userId: 937328, profileId: 937318, zero: null, level: 2 },
+	EDITOR_NO_PERSONS: {
+		userId: 937329,
+		profileId: 937319,
+		zero: ZZTAGS_PERSONS_PORTAL,
+		level: 2,
+	},
 } as const;
+
+/** The non-zero grant value a persona carries (read-only unless it declares `level`). */
+function personaLevel(persona: (typeof TAGS_PERSONAS)[keyof typeof TAGS_PERSONAS]): number {
+	return 'level' in persona ? persona.level : 1;
+}
 
 export const TAGS_HOST_ID = 937331;
 export const TAGS_NOTE_IN_ID = 937341;
@@ -81,6 +100,9 @@ export const TAGS_RELATED_OUT_ID = 937351;
 export const TAGS_RELATED_IN_ID = 937352;
 export const TAGS_PERSON_OF_OUT = 937391;
 export const TAGS_PERSON_OF_IN = 937392;
+/** The out-of-scope related record's title — a string no in-scope payload may carry. */
+export const TAGS_RELATED_OUT_TITLE = 'rcd03-hidden-related-OUT';
+export const TAGS_RELATED_IN_TITLE = 'rcd03 related in';
 
 const USERS_SECTION = 'dd128';
 const PROFILES_SECTION = 'dd234';
@@ -120,7 +142,7 @@ function grant(id: number, sectionTipo: string, tipo: string, value: number) {
 }
 
 /** Every grant a persona carries; the ONE `zero` tipo is an explicit 0. */
-function grantsFor(zero: string | null) {
+function grantsFor(zero: string | null, level: number) {
 	const pairs: [string, string][] = [
 		[ZZTAGS_SECTION, ZZTAGS_SECTION],
 		[ZZTAGS_SECTION, ZZTAGS_TEXT_AREA],
@@ -134,7 +156,7 @@ function grantsFor(zero: string | null) {
 		[ZZTAGS_NOTE_SECTION, ZZTAGS_NOTE_FILTER],
 	];
 	return pairs.map(([section, tipo], index) =>
-		grant(index + 1, section, tipo, tipo === zero ? 0 : 1),
+		grant(index + 1, section, tipo, tipo === zero ? 0 : level),
 	);
 }
 
@@ -222,7 +244,7 @@ export async function installTagsInfoDoorFixture(): Promise<void> {
 	for (const [name, persona] of Object.entries(TAGS_PERSONAS)) {
 		await insertRecord('matrix_profiles', PROFILES_SECTION, persona.profileId, {
 			string: { dd237: [{ id: 1, lang: 'lg-eng', value: `zztags door ${name}` }] },
-			misc: { dd774: grantsFor(persona.zero) },
+			misc: { dd774: grantsFor(persona.zero, personaLevel(persona)) },
 		});
 		await insertRecord('matrix_users', USERS_SECTION, persona.userId, {
 			string: { dd132: [{ id: 1, lang: 'lg-nolan', value: `zztags_door_${name.toLowerCase()}` }] },
@@ -258,11 +280,12 @@ export async function installTagsInfoDoorFixture(): Promise<void> {
 			},
 		});
 	}
-	for (const [id, project, person] of [
-		[TAGS_RELATED_OUT_ID, TAGS_PROJECT_OUT, TAGS_PERSON_OF_OUT],
-		[TAGS_RELATED_IN_ID, TAGS_PROJECT_IN, TAGS_PERSON_OF_IN],
+	for (const [id, project, person, title] of [
+		[TAGS_RELATED_OUT_ID, TAGS_PROJECT_OUT, TAGS_PERSON_OF_OUT, TAGS_RELATED_OUT_TITLE],
+		[TAGS_RELATED_IN_ID, TAGS_PROJECT_IN, TAGS_PERSON_OF_IN, TAGS_RELATED_IN_TITLE],
 	] as const) {
 		await insertRecord(noteTable, ZZTAGS_NOTE_SECTION, id, {
+			string: { [ZZTAGS_NOTE_TITLE]: [{ id: 1, lang: 'lg-nolan', value: title }] },
 			relation: {
 				[ZZTAGS_PERSONS_PORTAL]: [
 					locator(ZZTAGS_PERSONS_PORTAL, ZZTAGS_SECTION, TAGS_HOST_ID, 1),

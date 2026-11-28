@@ -19,6 +19,18 @@ Merged since the last release; these ship with the next one.
 
 #### Security
 
+- **A transcription's persons helper no longer shows records or people from projects you cannot read.**
+
+    When a transcription is opened for editing, and again after it is saved, the editor lists the records
+    that refer to the interview and the people they name (the persons button, the persons list, the tools'
+    parent-record selector). That list used to include records of every project, with their titles and
+    persons, whatever projects you have access to. It now follows the same rules as the rest of the
+    application: records outside your projects are left out, and the people of a record whose persons field
+    you may not read are left out with a notice that the list is incomplete. Administrators see the same list
+    as before.
+
+    Wire contract: `WC-2026-11-28-text-area-emit-persons-scoped`.
+
 - **Searching through a related field now needs the same permission as seeing it.**
 
     A search filter or sort on a field of a thesaurus, the languages list, the tools register or the
@@ -247,7 +259,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-11-27-indexation-grid-tool-mode`.
 
-??? note "Wire contract — 7 entries"
+??? note "Wire contract — 8 entries"
 
     - `WC-2026-11-27-implicit-section-ddo-own-mode`
     - `WC-2026-11-27-indexation-grid-tool-mode`
@@ -256,6 +268,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-11-27-subtitles-store-sanitized`
     - `WC-2026-11-27-tm-history-author-visible`
     - `WC-2026-11-28-relation-index-pool-dump-linear`
+    - `WC-2026-11-28-text-area-emit-persons-scoped`
 
 ## 7.0.0-beta.9 — 2026-11-26
 

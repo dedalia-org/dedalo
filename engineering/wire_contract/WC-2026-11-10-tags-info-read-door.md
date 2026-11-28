@@ -84,3 +84,9 @@ RED on the code before rule (ii)).
 `text_area_tags_info_action_native` re-pinned: authz before options; `section_id 0` →
 `perm.out_of_scope`; its superuser is root (-1), whose section/pair grants answer by rule.
 No parity fixture records `get_tags_info` (the action was ported after the harvest froze).
+
+## Addendum 2026-11-28 — the emit twin matches this door's persons hop
+
+The text_area EDIT emit feed (same producer, `tags_persons.ts`) now runs this door's persons hop: the
+inverse search scoped to the caller, each owner's persons component pair-gated, one `perm.out_of_scope`
+notice on a refusal. See WC-2026-11-28-text-area-emit-persons-scoped.

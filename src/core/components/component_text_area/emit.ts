@@ -15,12 +15,15 @@
  *   component_select_lang, e.g. rsc263), equivalence-aware.
  */
 
+import type { StoredSectionId } from '../../concepts/locator.ts';
 import { appServedMediaSrc } from '../../media/web_base_src.ts';
 import type { DataItem } from '../../resolve/component_data.ts';
 import { readComponentItems } from '../../resolve/component_data.ts';
 import { stripTags } from '../../resolve/html_text.ts';
+import type { RelatedSectionsResult } from '../../resolve/related_sections.ts';
 import { deleteMarks } from '../../resolve/tr_marks.ts';
 import { truncateHtml } from '../../resolve/truncate_html.ts';
+import type { Principal } from '../../security/permissions.ts';
 import type { ComponentEmitHook, EmitHookContext } from '../emit_hooks.ts';
 import { getOriginalLang, resolveRecordTextLang } from './original_lang.ts';
 import {
@@ -235,6 +238,15 @@ function hasTagPointers(props: TextAreaEditProperties | null): boolean {
  * carry the transcription person helpers (PHP component_text_area_json.php:
  * 130-189): `tags_persons` (the per-person insert buttons / Ctrl+<n> feed) and
  * `related_sections` (the persons modal's record grouping + the print header).
+ *
+ * SCOPED to the reader (RCD-03, WC-2026-11-28-text-area-emit-persons-scoped) —
+ * the SAME producer and scope as its gated twins, related_search
+ * (WC-2026-10-22-related-search-one-scope) and get_tags_info
+ * (WC-2026-11-10-tags-info-read-door): a referencing record outside the
+ * reader's scope is absent (pointer and cells, cut in SQL); each owner's
+ * persons component needs its pair grant (a refused owner is skipped and the
+ * response owes one perm.out_of_scope notice). No principal = FAIL CLOSED: the
+ * WC-065 sections item with `value: []` and no persons — never an unscoped read.
  */
 async function attachTagsPersons(
 	item: DataItem,
@@ -242,11 +254,38 @@ async function attachTagsPersons(
 	context: EmitHookContext,
 ): Promise<void> {
 	if (props?.tags_persons === undefined || props.tags_persons === null) return;
+	const principal = context.principal;
+	if (principal === undefined) {
+		item.related_sections = closedRelatedSections(context.row.section_tipo);
+		item.tags_persons = [];
+		return;
+	}
+	const { related, locators } = await scopedRelatedSections(context, principal);
+	const { buildTagsPersons } = await import('./tags_persons.ts');
+	const { currentFrontierRefusals } = await import('../../security/frontier_scope.ts');
+	const refusalsBefore = currentFrontierRefusals().length;
+	item.related_sections = related;
+	item.tags_persons = await buildTagsPersons(
+		props.tags_persons,
+		context.row,
+		context.record,
+		locators,
+		{ principal, door: TAGS_PERSONS_EMIT_DOOR },
+	);
+	await notePersonsNarrowing(context, refusalsBefore);
+}
+
+/** The host's referencing records within the reader's scope + their locators. */
+async function scopedRelatedSections(
+	context: EmitHookContext,
+	principal: Principal,
+): Promise<{
+	related: RelatedSectionsResult;
+	// Canonical ids (WC-2026-08-10-section-id-int-canonical); the persons feed
+	// re-canonicalizes anyway, so pre-sweep strings arriving here are harmless.
+	locators: { section_tipo: string; section_id: StoredSectionId }[];
+}> {
 	const { buildRelatedSections } = await import('../../resolve/related_sections.ts');
-	// NOTE the emit path carries no principal (EmitHookContext has none), so
-	// this embedded related_sections is unscoped — ledgered in
-	// rewrite/LEDGER.md; the dispatch route (read_facade related_search) IS
-	// principal-scoped.
 	const related = await buildRelatedSections(
 		[{ section_tipo: context.row.section_tipo, section_id: context.row.section_id }],
 		{
@@ -254,34 +293,37 @@ async function attachTagsPersons(
 			lang: context.defaultLang,
 			sectionTipos: 'all',
 			limit: false,
+			principal,
 		},
 	);
 	const sectionsEntry = related.data.find(
 		(entry) => (entry as { typo?: string }).typo === 'sections',
-	) as
-		| {
-				value?: {
-					section_tipo: string;
-					// Canonical ids (WC-2026-08-10-section-id-int-canonical); the
-					// persons feed re-canonicalizes anyway, so pre-sweep strings
-					// arriving here are harmless.
-					section_id: import('../../concepts/locator.ts').StoredSectionId;
-				}[];
-		  }
-		| undefined;
+	) as { value?: { section_tipo: string; section_id: StoredSectionId }[] } | undefined;
+	return { related, locators: sectionsEntry?.value ?? [] };
+}
 
-	const { buildTagsPersons } = await import('./tags_persons.ts');
-	item.related_sections = related;
-	item.tags_persons = await buildTagsPersons(
-		props.tags_persons,
-		context.row,
-		context.record,
-		sectionsEntry?.value ?? [],
-		// Internal read, unchanged: EmitHookContext carries no principal (same
-		// ledgered gap as the unscoped related_sections above) — the gated
-		// persons feed is dd_component_text_area_api.get_tags_info.
-		undefined,
+/** A refused persons owner narrowed the feed: never silently — one notice per response. */
+async function notePersonsNarrowing(
+	context: EmitHookContext,
+	refusalsBefore: number,
+): Promise<void> {
+	const { currentFrontierRefusals, frontierRefusalNotice } = await import(
+		'../../security/frontier_scope.ts'
 	);
+	if (currentFrontierRefusals().length === refusalsBefore) return;
+	const notice = frontierRefusalNotice();
+	if (notice !== undefined) context.emission.nodes.addNotices([notice]);
+}
+
+/** The frontier door name of the emit persons hop (log line + refusal record). */
+const TAGS_PERSONS_EMIT_DOOR = 'section.emit.text_area_tags_persons';
+
+/** The fail-closed related_sections: WC-065's always-present sections item, no hits. */
+function closedRelatedSections(callerTipo: string): RelatedSectionsResult {
+	return {
+		context: [],
+		data: [{ typo: 'sections', tipo: callerTipo, section_tipo: [], value: [] }],
+	};
 }
 
 export const textAreaEmitHook: ComponentEmitHook = {

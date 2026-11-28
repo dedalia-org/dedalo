@@ -28,6 +28,10 @@
  *     zztags9  component_portal       the tags_persons source (a zztags4 record
  *                                     pointing at the host IS a related record)
  *     zztags10 component_filter       the note section's projects filter
+ *     zztags12 relation_list          the note section's relation_list
+ *                                     (columns: zztags5) — the cells the
+ *                                     text_area's embedded related_sections
+ *                                     carries (text_area_emit_persons_scope_native)
  *
  * A section is PROJECT-GATED by having a component_filter (resolver.ts
  * getComponentFilterTipo); without one the record-scope gate has nothing to
@@ -47,6 +51,7 @@ export const ZZTAGS_HOST_FILTER = 'zztags8';
 export const ZZTAGS_PERSONS_PORTAL = 'zztags9';
 export const ZZTAGS_NOTE_FILTER = 'zztags10';
 export const ZZTAGS_DRAW_PORTAL = 'zztags11';
+export const ZZTAGS_NOTE_RELATION_LIST = 'zztags12';
 
 export const ZZTAGS_SITUATION = situation({
 	tld: 'zztags',
@@ -107,5 +112,11 @@ export const ZZTAGS_SITUATION = situation({
 		},
 		{ tipo: ZZTAGS_PERSONS_PORTAL, model: 'component_portal', parent: ZZTAGS_NOTE_SECTION },
 		{ tipo: ZZTAGS_NOTE_FILTER, model: 'component_filter', parent: ZZTAGS_NOTE_SECTION },
+		{
+			tipo: ZZTAGS_NOTE_RELATION_LIST,
+			model: 'relation_list',
+			parent: ZZTAGS_NOTE_SECTION,
+			relations: [{ tipo: ZZTAGS_NOTE_TITLE }],
+		},
 	],
 });

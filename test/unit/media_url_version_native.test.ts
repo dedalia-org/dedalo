@@ -65,6 +65,7 @@ async function emitPosterframeUrl(): Promise<unknown> {
 		callerTipo: SECTION_TIPO,
 		emission,
 		door: 'read',
+		principal: undefined,
 	});
 	return (emission.items[0] as { posterframe_url?: unknown }).posterframe_url;
 }

@@ -95,6 +95,7 @@ async function emitOne(
 		callerTipo: SECTION,
 		emission,
 		door: 'read',
+		principal: undefined,
 	});
 	expect(emission.items).toHaveLength(1);
 	return emission.items[0] as DataItem;
@@ -282,6 +283,7 @@ describe("'misconfigured' rather than a bare []", () => {
 			callerTipo: UNBOUND_SECTION,
 			emission,
 			door: 'read',
+			principal: undefined,
 		});
 		const item = emission.items[0] as DataItem;
 		expect(item.entries).toEqual([]);

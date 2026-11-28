@@ -58,6 +58,66 @@ import { relationTargetsAction } from './relation_targets.ts';
 import { normalizeTermLocators } from './section_terms.ts';
 import { admitTermLocators } from './section_terms_access.ts';
 
+/**
+ * SCALAR save echo: dispatch the model's emit-hook decorateItem on the echoed
+ * item (registry facet, no model conditional — S2-24), the same decoration the
+ * edit read applies. Without it the echo REPLACES the client's data with an
+ * undecorated item and every per-model extra silently vanishes on save — found
+ * live 2026-07-29: component_text_area's tags_persons/related_sections feed
+ * disappeared after the first save, killing the person button (and tag
+ * insertion with it) until a full reload. Relation saves reuse the full
+ * get_data pipeline, hooks included. Best effort: a decoration hiccup never
+ * fails a durable save. Hooks see door:'save_echo' and may omit edit-READ-only
+ * payload the client already holds (security_access datalist,
+ * WC-2026-11-09-security-access-save-echo-no-datalist), and the caller's
+ * principal, so a cross-record hop is scoped exactly as on the read (RCD-03).
+ * Returns the notices the decoration owes the save envelope (a refused
+ * persons owner, WC-2026-11-28-text-area-emit-persons-scoped).
+ */
+async function decorateScalarSaveEcho(
+	item: DataItem,
+	echo: {
+		model: string;
+		source: { tipo: string; section_tipo: string };
+		sectionId: number;
+		lang: string;
+		principal: Principal;
+	},
+): Promise<ApiNotice[]> {
+	try {
+		const { getEmitHook } = await import('../../components/emit_hooks.ts');
+		const hook = getEmitHook(echo.model);
+		if (hook?.decorateItem === undefined) return [];
+		const { getMatrixTableFromTipo: tableFromTipo } = await import('../../ontology/resolver.ts');
+		const { readMatrixRecord } = await import('../../db/matrix.ts');
+		const { EmissionContext } = await import('../../resolve/component_data.ts');
+		const { source, sectionId, lang } = echo;
+		const table = await tableFromTipo(source.section_tipo);
+		const record =
+			table === null ? null : await readMatrixRecord(table, source.section_tipo, sectionId);
+		if (record === null) return [];
+		const emission = new EmissionContext([item]);
+		await hook.decorateItem(item, {
+			ddo: { tipo: source.tipo, section_tipo: source.section_tipo, mode: 'edit' } as never,
+			record,
+			row: { section_tipo: source.section_tipo, section_id: sectionId },
+			model: echo.model,
+			ddoMode: 'edit',
+			ddoLang: lang,
+			defaultMode: 'edit',
+			defaultLang: lang,
+			callerTipo: source.section_tipo,
+			emission,
+			door: 'save_echo',
+			principal: echo.principal,
+		});
+		return emission.nodes.notices();
+	} catch (error) {
+		console.error('[save] emit-hook decoration of the save echo failed (echo kept bare):', error);
+		return [];
+	}
+}
+
 /** PHP safe_tipo grammar (shared/core_functions.php:2296). */
 const SAFE_TIPO = /^[a-z]{2,}[0-9]+$/;
 
@@ -1009,59 +1069,17 @@ export const coreApiActions: Record<string, ActionHandler> = {
 					principal,
 				));
 			}
-			// SCALAR saves: dispatch the model's emit-hook decorateItem on the
-			// echoed item (registry facet, no model conditional — S2-24), the
-			// same decoration the edit read applies. Without it the echo
-			// REPLACES the client's data with an undecorated item and every
-			// per-model extra silently vanishes on save — found live 2026-07-29:
-			// component_text_area's tags_persons/related_sections feed
-			// disappeared after the first save, killing the person button (and
-			// tag insertion with it) until a full reload. Relation saves above
-			// already reuse the full get_data pipeline, hooks included. Best
-			// effort: a decoration hiccup never fails a durable save. Hooks see
-			// door:'save_echo' and may omit edit-READ-only payload the client
-			// already holds (security_access datalist,
-			// WC-2026-11-09-security-access-save-echo-no-datalist).
-			if (!isRelationSave) {
-				try {
-					const { getEmitHook } = await import('../../components/emit_hooks.ts');
-					const hook = savedModel !== null ? getEmitHook(savedModel) : undefined;
-					if (hook?.decorateItem !== undefined) {
-						const { getMatrixTableFromTipo: tableFromTipo } = await import(
-							'../../ontology/resolver.ts'
-						);
-						const { readMatrixRecord } = await import('../../db/matrix.ts');
-						const { EmissionContext } = await import('../../resolve/component_data.ts');
-						const table = await tableFromTipo(source.section_tipo);
-						const record =
-							table === null ? null : await readMatrixRecord(table, source.section_tipo, sectionId);
-						if (record !== null) {
-							const lang = echoItemLang;
-							await hook.decorateItem(savedDataItem as never, {
-								ddo: {
-									tipo: source.tipo,
-									section_tipo: source.section_tipo,
-									mode: 'edit',
-								} as never,
-								record,
-								row: { section_tipo: source.section_tipo, section_id: sectionId },
-								model: savedModel as string,
-								ddoMode: 'edit',
-								ddoLang: lang,
-								defaultMode: 'edit',
-								defaultLang: lang,
-								callerTipo: source.section_tipo,
-								emission: new EmissionContext([savedDataItem as never]),
-								door: 'save_echo',
-							});
-						}
-					}
-				} catch (error) {
-					console.error(
-						'[save] emit-hook decoration of the save echo failed (echo kept bare):',
-						error,
-					);
-				}
+			// SCALAR saves: the edit read's emit-hook decoration on the echo
+			// (decorateScalarSaveEcho — why, and the save_echo door law).
+			if (!isRelationSave && savedModel !== null) {
+				const hookNotices = await decorateScalarSaveEcho(savedDataItem as DataItem, {
+					model: savedModel,
+					source: { tipo: source.tipo as string, section_tipo: source.section_tipo as string },
+					sectionId,
+					lang: echoItemLang,
+					principal,
+				});
+				if (hookNotices.length > 0) echoNotices = [...(echoNotices ?? []), ...hookNotices];
 			}
 		}
 		// PHP observers_data merge (:1503): the same-record recomputed observer

@@ -51,3 +51,10 @@ shape rather than PHP's mixed one:
 
 Gates: `test/unit/tags_persons.test.ts`,
 `test/unit/read_facade_routing.test.ts` (related_search block).
+
+## Addendum 2026-11-28 — the embedded related_sections is principal-scoped
+
+The `related_sections` / `tags_persons` the text_area emit hook embeds in EDIT data (read and save echo)
+now take the reader's scope, as `related_search` does: out-of-scope referencing records are absent, and
+with no principal the sections item fails closed to `value: []` (still data[0], per this entry). See
+WC-2026-11-28-text-area-emit-persons-scoped.

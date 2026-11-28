@@ -26,6 +26,7 @@ import type { Ddo } from '../concepts/ddo.ts';
 import type { MatrixRecord } from '../db/matrix.ts';
 import { mediaEmitHook } from '../media/component_emit.ts';
 import type { DataItem, EmissionContext } from '../resolve/component_data.ts';
+import type { Principal } from '../security/permissions.ts';
 import { externalEmitHook } from './component_external/emit.ts';
 import { filterRecordsEmitHook } from './component_filter_records/emit.ts';
 import { geoEmitHook } from './component_geolocation/emit.ts';
@@ -70,6 +71,16 @@ export interface EmitHookContext {
 	 * (WC-2026-11-09-security-access-save-echo-no-datalist).
 	 */
 	door: 'read' | 'save_echo';
+	/**
+	 * The reader this emission is FOR (RCD-03). REQUIRED, so every construction
+	 * site states it and no hook can forget it: the section read passes the
+	 * request principal (ALS currentPrincipal — the one every other emitter of
+	 * that read answers to), the save echo its resolved caller. `undefined` = no
+	 * principal: a hook that hops to OTHER records' content must fail CLOSED on
+	 * it, never read unscoped (component_text_area's persons feed,
+	 * WC-2026-11-28-text-area-emit-persons-scoped).
+	 */
+	principal: Principal | undefined;
 }
 
 /** One model's emit-time particularity (see the module doc for the surface). */

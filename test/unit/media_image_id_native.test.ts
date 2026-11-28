@@ -379,6 +379,7 @@ describe('L6 emit: the edit view finds the <stem>.svg envelope (base_svg_url)', 
 				callerTipo: SECTION,
 				emission,
 				door: 'read',
+				principal: undefined,
 			});
 			const url = (emission.items[0] as { base_svg_url?: unknown }).base_svg_url;
 			expect(typeof url).toBe('string');

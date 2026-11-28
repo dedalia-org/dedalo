@@ -4108,6 +4108,10 @@ async function emitDdoDataUnbound(
 		callerTipo,
 		emission,
 		door: 'read',
+		// The ALS principal, as every other emitter of this read (relation
+		// resolvers, implicit columns, authorizedRelationListColumns) — so a
+		// hook's record scope and the cell-column filter answer for ONE reader.
+		principal: (await import('../security/request_context.ts')).currentPrincipal(),
 	};
 	if (emitHook?.emitItem !== undefined) {
 		await emitHook.emitItem(hookContext);

@@ -53,8 +53,9 @@ export interface RelatedSectionsOptions {
 	 * The caller (AUTHZ-05). When present, referencing records outside the
 	 * caller's scope are excluded by the related search's SQL scope (D1) before
 	 * the window is cut — no label or value of one is ever emitted.
-	 * Undefined (internal callers) applies NO filter — the dispatch route
-	 * ALWAYS passes it (the emit-hook path is ledgered, see rewrite/LEDGER.md).
+	 * Undefined (internal walks only) applies NO filter — every READER door
+	 * passes one: related_search, get_tags_info and the text_area emit hook
+	 * (which fails closed instead of calling here without one — RCD-03).
 	 */
 	principal?: Principal;
 }

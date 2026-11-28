@@ -5,7 +5,7 @@
 	"root": "src/core",
 	"summary": {
 		"files": 964,
-		"functions": 17490,
+		"functions": 17494,
 		"functionsOverCap": 637,
 		"filesOverCap": 250
 	},
@@ -290,7 +290,7 @@
 		"src/core/api/handlers/dd_component_3d_api.ts": 13,
 		"src/core/api/handlers/dd_component_info.ts": 11,
 		"src/core/api/handlers/dd_component_text_area_api.ts": 17,
-		"src/core/api/handlers/dd_core_api.ts": 58,
+		"src/core/api/handlers/dd_core_api.ts": 56,
 		"src/core/api/handlers/dd_external_api.ts": 26,
 		"src/core/api/handlers/dd_identify_api.ts": 48,
 		"src/core/api/handlers/dd_mcp_api.ts": 41,

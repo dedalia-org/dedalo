@@ -170,6 +170,7 @@ async function emitOver(
 		callerTipo: SECTION,
 		emission,
 		door: 'read',
+		principal: undefined,
 	});
 	return emission.items[0] as DataItem;
 }

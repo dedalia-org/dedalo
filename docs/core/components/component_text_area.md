@@ -313,6 +313,10 @@ keyed by the notes `section_tipo`; each entry is a `ddo_map` of
 people `section_tipo`; each entry lists `{ state, section_tipo, component_tipo,
 parent, section_id? }` describing which related person components become available
 as insertable speaker tags. Person labels are built from name/surname.
+The edit data (and the save answer) embed this feed with the records that refer to
+the transcription; both follow the reader's access: records outside the user's
+projects are left out, and a record whose person component the user may not read
+contributes no persons (the answer then carries a `perm.out_of_scope` notice).
 
 !!! note "Geolocation tags are derived, not configured"
     `[geo-…]` tags exist in the text, but their geometry is **not** stored in the

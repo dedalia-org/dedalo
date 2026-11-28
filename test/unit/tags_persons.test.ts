@@ -49,6 +49,7 @@ import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { ElementNodeRegistry } from '../../src/core/relations/element_registry.ts';
 import { buildRelatedSections } from '../../src/core/resolve/related_sections.ts';
 import { buildGetDataContext, readSection } from '../../src/core/section/read.ts';
+import { runWithRequestContext } from '../../src/core/security/request_context.ts';
 import {
 	dropSituation,
 	ensureSituation,
@@ -402,7 +403,18 @@ describe('emit gating: EDIT data carries the helpers, LIST never does', () => {
 	}
 
 	test('EDIT: the text_area item carries tags_persons + related_sections', async () => {
-		const { data } = await readSection(sectionRqo('edit'));
+		// The feed answers to a READER (RCD-03): a superuser request sees every
+		// owner; outside any request the hook fails closed (scope gate:
+		// text_area_emit_persons_scope_native).
+		const { data } = await runWithRequestContext(
+			{
+				principal: { userId: -1, isGlobalAdmin: true, isDeveloper: true },
+				session: null,
+				requestId: 'tags_persons_emit_gating',
+				clientIp: '127.0.0.1',
+			},
+			() => readSection(sectionRqo('edit')),
+		);
 		const item = textAreaItem(data);
 		expect(item).toBeDefined();
 		// The shipped rsc36 config resolves: informants A,B (via the scratch oh1)
