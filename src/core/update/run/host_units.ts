@@ -32,7 +32,7 @@
  * installer's OS rows substitute exactly that, so no host fact is needed.
  */
 
-import { readdir, readFile } from 'node:fs/promises';
+import { readdir, readFile, realpath } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { projectRoot, readEnv } from '../../../config/env.ts';
 import { parseWritableRootsManifest } from '../../../config/writable_roots.ts';
@@ -218,11 +218,29 @@ function parseEntry(text: string | null): Record<string, unknown> | null {
 	}
 }
 
-/** One registry entry's instance when its install folder is `installDir` (the file's name when the entry names none), else null. */
-function entryInstance(name: string, text: string | null, installDir: string): string | null {
+/**
+ * A folder as the disk names it: realpath, else (not on this disk) the lexical
+ * resolve. Both sides of the registry match go through it — the running tree is
+ * already realpath-resolved (import.meta.dir), an entry is written as typed, so a
+ * symlinked component (/home -> var/home) must not make one folder two spellings.
+ */
+async function canonicalFolder(path: string): Promise<string> {
+	try {
+		return await realpath(resolve(path));
+	} catch {
+		return resolve(path);
+	}
+}
+
+/** One registry entry's instance when its install folder is `installDir` (canonical; the file's name when the entry names none), else null. */
+async function entryInstance(
+	name: string,
+	text: string | null,
+	installDir: string,
+): Promise<string | null> {
 	const entry = parseEntry(text);
 	const folder = entry?.install_dir;
-	if (typeof folder !== 'string' || resolve(folder) !== installDir) return null;
+	if (typeof folder !== 'string' || (await canonicalFolder(folder)) !== installDir) return null;
 	const instance = entry?.instance;
 	return typeof instance === 'string' && instance !== '' ? instance : name.slice(0, -5);
 }
@@ -238,10 +256,14 @@ async function registeredInstance(
 	readText: (path: string) => Promise<string | null>,
 	listDir: (path: string) => Promise<string[]>,
 ): Promise<string | null> {
-	const installDir = installDirOf(source);
+	const installDir = await canonicalFolder(installDirOf(source));
 	const matches: string[] = [];
 	for (const name of (await listDir(HOST_REGISTRY_DIR)).filter((n) => n.endsWith('.json'))) {
-		const instance = entryInstance(name, await readText(join(HOST_REGISTRY_DIR, name)), installDir);
+		const instance = await entryInstance(
+			name,
+			await readText(join(HOST_REGISTRY_DIR, name)),
+			installDir,
+		);
 		if (instance !== null) matches.push(instance);
 	}
 	return matches.length === 1 ? (matches[0] as string) : null;

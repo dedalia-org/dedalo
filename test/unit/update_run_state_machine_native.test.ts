@@ -22,7 +22,9 @@ import {
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
+	realpathSync,
 	rmSync,
+	symlinkSync,
 	writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -767,6 +769,62 @@ describe('post-verify', () => {
 		const ambiguous = await legacyOf(defaultTree);
 		expect(ambiguous.instance).toBeNull();
 		expect(ambiguous.refresh).toEndWith('--instance <i>');
+	});
+
+	test('RCD-32 review: the registry match compares the SAME FOLDER, not the same spelling — a symlinked component on either side (the running tree is realpath-resolved, the entry is written as the operator typed it) still names the one instance', async () => {
+		const REGISTRY = '/var/lib/dedalo-install/instances';
+		const host = realpathSync(scratchRoot());
+		// the real folders (realHome = /var/home on Fedora Atomic, a data disk elsewhere)
+		const realInstall = join(host, 'var/home/ded_zzr32ln');
+		const tree = join(realInstall, 'dedalo');
+		cpSync(join(REPO_ROOT, 'deploy/systemd'), join(tree, 'deploy/systemd'), { recursive: true });
+		// /home -> var/home
+		symlinkSync(join(host, 'var/home'), join(host, 'home'));
+		const linkedInstall = join(host, 'home/ded_zzr32ln');
+		const files = new Map<string, string>([
+			[join(SYSTEMD_DIR, 'dedalo-ts@.service'), 'an earlier release render'],
+			[
+				`${REGISTRY}/zzr32ln.json`,
+				JSON.stringify({ instance: 'zzr32ln', install_dir: linkedInstall }),
+			],
+			// an entry whose folder is not on this disk: compared as written, never matched
+			[
+				`${REGISTRY}/zzr32gone.json`,
+				JSON.stringify({ instance: 'zzr32gone', install_dir: join(host, 'gone/x') }),
+			],
+		]);
+		const readText = async (path: string) => files.get(path) ?? null;
+		const listDir = async (path: string) =>
+			path === REGISTRY
+				? [...files.keys()].filter((p) => p.startsWith(`${REGISTRY}/`)).map((p) => basename(p))
+				: [];
+		const stateOf = async (source: string) =>
+			(await readHostUnitsState({ manifestPath: '', readText, listDir, source })) as {
+				kind: string;
+				instance: string | null;
+				refresh: string;
+			};
+		// the running tree is the realpath (import.meta.dir), the entry the symlinked spelling
+		// (RED before: lexical compare → instance null, --instance <i>)
+		const realSide = await stateOf(tree);
+		expect(realSide.kind).toBe('legacy');
+		expect(realSide.instance).toBe('zzr32ln');
+		expect(realSide.refresh).toEndWith('--instance zzr32ln');
+		// the reverse: the entry real, the tree reached through the link
+		files.set(
+			`${REGISTRY}/zzr32ln.json`,
+			JSON.stringify({ instance: 'zzr32ln', install_dir: realInstall }),
+		);
+		expect((await stateOf(join(linkedInstall, 'dedalo'))).instance).toBe('zzr32ln');
+		// control: a symlink to ANOTHER folder is not the same folder
+		const otherInstall = join(host, 'var/home/ded_zzr32other');
+		mkdirSync(otherInstall, { recursive: true });
+		symlinkSync(otherInstall, join(host, 'other_link'));
+		files.set(
+			`${REGISTRY}/zzr32ln.json`,
+			JSON.stringify({ instance: 'zzr32ln', install_dir: join(host, 'other_link') }),
+		);
+		expect((await stateOf(tree)).instance).toBeNull();
 	});
 
 	test('a target model the shipped catalog does not know → data_model red, not VERIFIED', async () => {
