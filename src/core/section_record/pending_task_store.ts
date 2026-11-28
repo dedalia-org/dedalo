@@ -241,22 +241,40 @@ export async function deletePendingTask(sectionId: number): Promise<boolean> {
 	return (await writeTaskRow(sectionId, null)) > 0;
 }
 
-/** How a settle ended: the row went, a transform CARRIED it meanwhile (left pending), or none was there. */
-export type PendingTaskSettle = 'deleted' | 'carried' | 'absent';
+/** What a drain asks its settle to do: delete the done task, or record its failure. */
+export type PendingTaskDrainOutcome =
+	| { kind: 'done' }
+	| { kind: 'failed'; lastError: string; now: Date };
+
+/**
+ * How a settle ended: the row went (`deleted`), its failure was recorded
+ * (`recorded`, with the state written), a transform CARRIED it meanwhile
+ * (`carried`: left replayable, its attempt given back), or none was there.
+ */
+export type PendingTaskSettle =
+	| { result: 'deleted' | 'carried' | 'absent' }
+	| { result: 'recorded'; state: PendingTaskState };
 
 /**
  * SETTLE a drained task — FENCED against a transform that carried it while
- * the drain ran (RCD-24 seventh review): the row is read `FOR UPDATE` (a carry
- * in flight holds that lock until its transform commits) and deleted ONLY
- * when its payload still equals `startedFrom`, the payload the drain
- * recomputed from. A carried task names the NEW address, which this drain
- * never recomputed: it stays (pending, or `running` from a replay's claim —
- * both replayable) for the next replay. Compared in SQL as jsonb, so key
- * order cannot fake a change.
+ * the drain ran (RCD-24 seventh + eighth reviews). ONE transaction: the row is
+ * read `FOR UPDATE` (a carry in flight holds that lock until its transform
+ * commits, so this read waits and sees the carried payload — never the stale
+ * one with the delete queued behind the lock) and compared, as jsonb, with
+ * `startedFrom`, the payload the drain recomputed from.
+ *  - unchanged: a done drain DELETES it; a failed one records the failure
+ *    (`attempts` = this drain's, state `failed` at the bound) — under the same
+ *    lock, so nothing can carry it between the check and the write;
+ *  - CARRIED: the drain's work is stale for the new address — done or failed,
+ *    the task is left REPLAYABLE: state `pending`, attempts given back to
+ *    `attempts - 1` (what it had before this drain claimed one), so a carried
+ *    task is neither charged for nor abandoned over work on its old address.
  */
 export async function settlePendingTask(
 	sectionId: number,
 	startedFrom: unknown,
+	attempts: number,
+	outcome: PendingTaskDrainOutcome,
 ): Promise<PendingTaskSettle> {
 	return withTransaction(async () => {
 		const rows = (await sql.unsafe(
@@ -264,9 +282,28 @@ export async function settlePendingTask(
 			   FROM "${PENDING_TASK_TABLE}" WHERE section_tipo = $1 AND section_id = $2 FOR UPDATE`,
 			[PENDING_TASK_SECTION_TIPO, sectionId, encodeForJsonb(startedFrom ?? null)],
 		)) as { same: boolean | null }[];
-		if (rows.length === 0) return 'absent';
-		if (rows[0]?.same !== true) return 'carried';
-		return (await writeTaskRow(sectionId, null)) > 0 ? 'deleted' : 'absent';
+		if (rows.length === 0) return { result: 'absent' };
+		if (rows[0]?.same !== true) {
+			await writeTaskRow(sectionId, [
+				{ column: 'string', key: PENDING_TASK_TIPOS.state, value: textItems('pending') },
+				{
+					column: 'number',
+					key: PENDING_TASK_TIPOS.attempts,
+					value: numberItems(Math.max(0, attempts - 1)),
+				},
+			]);
+			return { result: 'carried' };
+		}
+		if (outcome.kind === 'failed') {
+			const state = await recordPendingTaskFailure(
+				sectionId,
+				attempts,
+				outcome.lastError,
+				outcome.now,
+			);
+			return { result: 'recorded', state };
+		}
+		return { result: (await writeTaskRow(sectionId, null)) > 0 ? 'deleted' : 'absent' };
 	});
 }
 

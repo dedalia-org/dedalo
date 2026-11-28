@@ -125,6 +125,17 @@
     next replay recomputes the NEW address. Every carry rewrites the payload (a section / table
     move rewrites `target`, a tipo move the tipo values), so the payload alone fences it. The
     live drain fences on the payload its persistEntry wrote; a replay on the payload it loaded.
+    Eighth review: the fence is ONE door for every drain outcome —
+    `settlePendingTask(id, startedFrom, attempts, done | failed)`, one transaction, the row read
+    `FOR UPDATE` (a carry still uncommitted on another connection makes it WAIT, then it sees the
+    carried payload; without the lock a READ COMMITTED read saw the stale payload and the delete,
+    queued behind the carry's lock, removed the carried row on re-check). Unchanged: a done drain
+    deletes, a failed one records its failure under the same lock. CARRIED (done or failed): state
+    back to `pending`, attempts back to `attempts - 1` — a carried task is never charged for, failed
+    over, or abandoned ('process died') because of work on its old address. The delete stays the
+    capability door's plain delete: it runs under the lock the check took, in the same
+    transaction, so nothing can carry the row between the two (a payload-predicated delete would
+    need a raw DML outside the capability doors).
     The ADDRESS LAW is now a census, not a sentence: every leaf of a payload the ledger writes
     whose value is a planted record's section tipo or id sits in a `{section_tipo, section_id}` /
     `{sectionTipo, sectionId}` node or on a named component-tipo field (`changes[].tipo`,

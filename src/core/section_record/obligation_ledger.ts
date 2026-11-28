@@ -918,24 +918,28 @@ async function settleTask(
 	const verdict: SettleOutcome = failures.length === 0 ? 'settled' : 'failed';
 	if (taskId === undefined) return verdict;
 	try {
-		if (verdict === 'settled') {
-			if ((await store.settlePendingTask(taskId, durable.payload)) !== 'carried') return verdict;
+		const settle = await store.settlePendingTask(
+			taskId,
+			durable.payload,
+			durable.attempts,
+			verdict === 'settled'
+				? { kind: 'done' }
+				: { kind: 'failed', lastError: failures.join(' | '), now: new Date() },
+		);
+		if (settle.result === 'carried') {
 			// a transform carried the task to a new address while this drain ran:
-			// that address was never recomputed — the row stays for the next replay
+			// that address was never recomputed — the row stays for the next replay,
+			// its attempt given back (pending_task_store settlePendingTask)
 			console.warn(
 				`[obligation_ledger] pending task ${taskId} was carried by an update transform during its drain — left for the next replay`,
 			);
 			incrementCounter('observers_obligation_carried_in_flight');
 			return 'unsettled';
 		}
-		const state = await recordPendingTaskFailure(
-			taskId,
-			durable.attempts,
-			failures.join(' | '),
-			new Date(),
-		);
+		if (verdict === 'settled') return verdict;
 		incrementCounter('observers_obligation_failed');
-		if (state === 'failed') incrementCounter('observers_obligation_abandoned');
+		if (settle.result === 'recorded' && settle.state === 'failed')
+			incrementCounter('observers_obligation_abandoned');
 		return verdict;
 	} catch (error) {
 		console.error(

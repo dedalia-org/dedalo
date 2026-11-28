@@ -1819,22 +1819,36 @@ describe('L: a section move carries its Pending tasks — the store rebases them
 		carry: () => Promise<unknown>,
 		highWater: number,
 		at: number,
-	): Promise<boolean> {
+	): Promise<{ carried: boolean; outcome: ObligationReplayOutcome; counted: number }> {
 		const real = store.settlePendingTask;
 		let carried = false;
-		const spy = spyOn(store, 'settlePendingTask').mockImplementation(async (id, startedFrom) => {
-			if (id === at && !carried) {
-				carried = true;
-				await carry();
-			}
-			return real(id, startedFrom);
-		});
+		const spy = spyOn(store, 'settlePendingTask').mockImplementation(
+			async (id, startedFrom, attempts, drained) => {
+				if (id === at && !carried) {
+					carried = true;
+					await carry();
+				}
+				return real(id, startedFrom, attempts, drained);
+			},
+		);
+		const before = getCounters().observers_obligation_carried_in_flight ?? 0;
+		let outcome: ObligationReplayOutcome;
 		try {
-			await replayPendingObligations(highWater);
+			outcome = await replayPendingObligations(highWater);
 		} finally {
 			spy.mockRestore();
 		}
-		return carried;
+		const counted = (getCounters().observers_obligation_carried_in_flight ?? 0) - before;
+		return { carried, outcome, counted };
+	}
+
+	/** The fenced settle's own report: the drain answered `unsettled`, counted exactly once. */
+	function expectFencedReport(run: { outcome: ObligationReplayOutcome; counted: number }): void {
+		expect(
+			run.outcome.unsettled,
+			'the carried drain was not reported unsettled',
+		).toBeGreaterThanOrEqual(1);
+		expect(run.counted, 'observers_obligation_carried_in_flight').toBe(1);
 	}
 
 	/**
@@ -2217,12 +2231,13 @@ describe('L: a section move carries its Pending tasks — the store rebases them
 		const situation = await situationOnMoved();
 		const item = { old: MOVED, new: DESTINATION, type: 'section' };
 		try {
-			const carried = await carryDuringSettle(
+			const run = await carryDuringSettle(
 				() => withTransaction(() => executeChangesInTipos([item], new TransformRecorder(false))),
 				Math.max(situation.self, situation.pointer),
 				situation.pointer,
 			);
-			expect(carried, 'FLOOR: the carry ran between the drain and its settle').toBe(true);
+			expect(run.carried, 'FLOOR: the carry ran between the drain and its settle').toBe(true);
+			expectFencedReport(run);
 			expect(await recordCount(DESTINATION, situation.term), 'FLOOR: the record moved').toBe(1);
 			await expectFencedPointer(situation, situation.term);
 		} finally {
@@ -2238,18 +2253,142 @@ describe('L: a section move carries its Pending tasks — the store rebases them
 		const id = situation.term + Number(counter[0]?.value ?? 0);
 		const item = { old: MOVED, new: DESTINATION, type: 'section' };
 		try {
-			const carried = await carryDuringSettle(
+			const run = await carryDuringSettle(
 				() => withTransaction(() => executeChangesInLocators([item], new TransformRecorder(false))),
 				Math.max(situation.self, situation.pointer),
 				situation.pointer,
 			);
-			expect(carried, 'FLOOR: the carry ran between the drain and its settle').toBe(true);
+			expect(run.carried, 'FLOOR: the carry ran between the drain and its settle').toBe(true);
+			expectFencedReport(run);
 			expect(await recordCount(DESTINATION, id), 'FLOOR: the record moved, id + base').toBe(1);
 			await expectFencedPointer(situation, id);
 		} finally {
 			await removeMoved(id);
 		}
 	}, 120_000);
+
+	test('the settle WAITS for a carry in flight (FOR UPDATE): a carry still uncommitted on another connection is seen once it commits — never the stale payload with the delete queued behind its lock', async () => {
+		await sweepFixtureTasks();
+		const now = new Date();
+		const id = await insertPendingTask({
+			kind: OBSERVER_OBLIGATION_KIND,
+			target: { sectionTipo: MOVED, sectionId: 424242 },
+			payload: {
+				v: 2,
+				group: `gate:${crypto.randomUUID()}`,
+				target: { table: TABLE, sectionTipo: MOVED, sectionId: 424242 },
+				changes: [],
+				selfRecompute: [MIRROR],
+				verbatim: false,
+				origin: 'recompute',
+				written: [],
+				actor: USER_ID,
+				now: now.toISOString(),
+				langs: { applicationLang: 'lg-eng', dataLang: 'lg-eng' },
+			},
+			actor: USER_ID,
+			now,
+		});
+		planted.push(id);
+		const startedFrom = (await taskAddress(id))?.payload;
+		let release: () => void = () => {};
+		const hold = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		let carriedUncommitted: () => void = () => {};
+		const carrying = new Promise<void>((resolve) => {
+			carriedUncommitted = resolve;
+		});
+		let carrierPid = 0;
+		const carrier = withTransaction(async () => {
+			const pid = (await sql.unsafe('SELECT pg_backend_pid() AS pid')) as { pid: number }[];
+			carrierPid = Number(pid[0]?.pid ?? 0);
+			expect(
+				await carryPendingTaskAddresses(
+					{ kind: 'tipo', oldTipo: MOVED, newTipo: DESTINATION },
+					true,
+				),
+				'FLOOR: the carry rewrote the task',
+			).toBe(1);
+			carriedUncommitted();
+			await hold;
+		});
+		try {
+			await carrying;
+			const settle = store.settlePendingTask(id, startedFrom, 1, { kind: 'done' });
+			const blocked = await blockedBy(carrierPid, 15_000);
+			release();
+			await carrier;
+			expect(blocked, 'the settle did not wait on the carry holding the row').toBeGreaterThan(0);
+			expect(await settle).toEqual({ result: 'carried' });
+			const task = await taskAddress(id);
+			expect([task?.section_tipo, task?.tipo], 'the carried task is gone').toEqual([
+				'dd1604',
+				DESTINATION,
+			]);
+		} finally {
+			release();
+			await carrier.catch(() => undefined);
+			await sweepFixtureTasks();
+		}
+	}, 60_000);
+
+	/**
+	 * A REPLAY at its last attempt (attempts MAX - 1, claimed to MAX) carried in
+	 * flight — its drain clean, or failing: either way the task is given its
+	 * attempt back and left PENDING on the new address (never charged, never
+	 * `failed`, never abandoned at the next boot); the next replay recomputes it.
+	 */
+	for (const failing of [false, true]) {
+		test(`a replay at its LAST attempt carried in flight (${failing ? 'a FAILING drain' : 'a clean drain'}): attempt given back, pending on the new address, the next replay recomputes it`, async () => {
+			const situation = await situationOnMoved();
+			await deletePendingTask(situation.self);
+			await markPendingTaskRunning(situation.pointer, PENDING_TASK_MAX_ATTEMPTS - 1, new Date());
+			const item = { old: MOVED, new: DESTINATION, type: 'section' };
+			const spy = failing
+				? spyOn(observers, 'recomputeMirrorAndHop').mockImplementation(async () => {
+						throw new Error('durable_obligation: injected recompute failure');
+					})
+				: null;
+			try {
+				let run: Awaited<ReturnType<typeof carryDuringSettle>>;
+				try {
+					run = await carryDuringSettle(
+						() =>
+							withTransaction(() => executeChangesInTipos([item], new TransformRecorder(false))),
+						situation.pointer,
+						situation.pointer,
+					);
+				} finally {
+					spy?.mockRestore();
+				}
+				expect(run.carried, 'FLOOR: the carry ran between the drain and its settle').toBe(true);
+				expectFencedReport(run);
+				expect(run.outcome.failed, 'the stale drain was counted failed').toBe(0);
+				const task = await taskById(situation.pointer);
+				expect(
+					[task?.state, task?.attempts],
+					'the carried task was charged for its old address',
+				).toEqual(['pending', PENDING_TASK_MAX_ATTEMPTS - 1]);
+				expect(
+					(
+						(await taskAddress(situation.pointer))?.payload.changes as {
+							saved: { section_tipo: string }[];
+						}[]
+					)[0]?.saved[0]?.section_tipo,
+				).toBe(DESTINATION);
+				expect(await mirrorAt(DESTINATION, situation.term), 'FLOOR: nothing mirrored yet').toEqual(
+					[],
+				);
+				const next = await replayPendingObligations(situation.pointer);
+				expect(next.failed, 'the carried task was abandoned').toBe(0);
+				expect(await mirrorAt(DESTINATION, situation.term)).toContain(situation.r);
+				expect(await taskById(situation.pointer)).toBeUndefined();
+			} finally {
+				await removeMoved(situation.term);
+			}
+		}, 120_000);
+	}
 
 	test('move_tld of a COMPONENT tipo: the payload VALUES naming it are rewritten, a KEY spelled like it is not (the raw walk never reached the table)', async () => {
 		const OLD = 'zzot96';
