@@ -56,73 +56,83 @@ export async function executeMoveToTable(
 	recorder: TransformRecorder,
 ): Promise<void> {
 	const items = Array.isArray(rawItems) ? (rawItems as TableMoveItem[]) : [];
-	const columns = MATRIX_COPY_COLUMNS.map((column: string) => `"${column}"`).join(',');
-
 	for (const item of items) {
-		const sectionTipo = item.source_section;
-		const source = item.source_table;
-		const target = item.target_table;
 		const invalid = validateTableMoveItem(item);
-		if (invalid !== null) {
-			recorder.error(invalid);
-			continue;
-		}
-
-		const countRows = (await sql.unsafe(
-			`SELECT count(*)::int AS count FROM "${source}" WHERE section_tipo = $1`,
-			[sectionTipo],
-		)) as { count: number }[];
-		const count = countRows[0]?.count ?? 0;
-		if (count === 0) continue;
-
-		const move = { kind: 'table', sectionTipo, fromTable: source, toTable: target } as const;
-		if (recorder.dryRun) {
-			const carried = await carryPendingTaskAddresses(move, false);
-			if (carried > 0)
-				recorder.record({
-					op: 'update',
-					table: PENDING_TASK_TABLE,
-					target: sectionTipo,
-					detail: `pending tasks carried (${carried})`,
-				});
-			recorder.record({
-				op: 'insert',
-				table: target,
-				target: sectionTipo,
-				detail: `${count} rows from ${source}`,
-			});
-			recorder.record({
-				op: 'delete',
-				table: source,
-				target: sectionTipo,
-				detail: `${count} rows`,
-			});
-			continue;
-		}
-
-		let carried = 0;
-		await withTransaction(async () => {
-			await sql.unsafe(
-				`INSERT INTO "${target}" (${columns}) SELECT ${columns} FROM "${source}" WHERE section_tipo = $1`,
-				[sectionTipo],
-			);
-			await sql.unsafe(`DELETE FROM "${source}" WHERE section_tipo = $1`, [sectionTipo]);
-			// the Pending tasks that address these records now name the new table
-			carried = await carryPendingTaskAddresses(move, true);
-		});
-		if (carried > 0)
-			recorder.record({
-				op: 'update',
-				table: PENDING_TASK_TABLE,
-				target: sectionTipo,
-				detail: `pending tasks carried (${carried})`,
-			});
-		recorder.record({
-			op: 'insert',
-			table: target,
-			target: sectionTipo,
-			detail: `${count} rows from ${source}`,
-		});
-		recorder.record({ op: 'delete', table: source, target: sectionTipo, detail: `${count} rows` });
+		if (invalid !== null) recorder.error(invalid);
+		else await moveSectionTable(item, recorder);
 	}
+}
+
+/** Move ONE valid item's rows (dry run: count and report only). */
+async function moveSectionTable(item: TableMoveItem, recorder: TransformRecorder): Promise<void> {
+	const sectionTipo = item.source_section;
+	const source = item.source_table;
+	const target = item.target_table;
+	const count = await sectionRowCount(source, sectionTipo);
+	if (count === 0) return;
+	const move = { kind: 'table', sectionTipo, fromTable: source, toTable: target } as const;
+	const carried = recorder.dryRun
+		? await carryPendingTaskAddresses(move, false)
+		: await moveRowsWithTasks(move);
+	recordTableMove(recorder, move, count, carried);
+}
+
+/** The rows of a section in one table. */
+async function sectionRowCount(table: string, sectionTipo: string): Promise<number> {
+	const rows = (await sql.unsafe(
+		`SELECT count(*)::int AS count FROM "${table}" WHERE section_tipo = $1`,
+		[sectionTipo],
+	)) as { count: number }[];
+	return rows[0]?.count ?? 0;
+}
+
+/**
+ * ONE transaction: copy the section's rows to the target table, delete them
+ * from the source, and carry the Pending tasks that address them to the new
+ * table (pending_task_store carryPendingTaskAddresses). Returns the tasks carried.
+ */
+async function moveRowsWithTasks(move: {
+	kind: 'table';
+	sectionTipo: string;
+	fromTable: string;
+	toTable: string;
+}): Promise<number> {
+	const columns = MATRIX_COPY_COLUMNS.map((column: string) => `"${column}"`).join(',');
+	return withTransaction(async () => {
+		await sql.unsafe(
+			`INSERT INTO "${move.toTable}" (${columns}) SELECT ${columns} FROM "${move.fromTable}" WHERE section_tipo = $1`,
+			[move.sectionTipo],
+		);
+		await sql.unsafe(`DELETE FROM "${move.fromTable}" WHERE section_tipo = $1`, [move.sectionTipo]);
+		// the Pending tasks that address these records now name the new table
+		return carryPendingTaskAddresses(move, true);
+	});
+}
+
+/** The report of one table move (dry run or applied — the same lines). */
+function recordTableMove(
+	recorder: TransformRecorder,
+	move: { sectionTipo: string; fromTable: string; toTable: string },
+	count: number,
+	carried: number,
+): void {
+	if (carried > 0)
+		recorder.record({
+			op: 'update',
+			table: PENDING_TASK_TABLE,
+			target: move.sectionTipo,
+			detail: `pending tasks carried (${carried})`,
+		});
+	recorder.record({
+		op: 'insert',
+		table: move.toTable,
+		target: move.sectionTipo,
+		detail: `${count} rows from ${move.fromTable}`,
+	});
+	recorder.record({
+		op: 'delete',
+		table: move.fromTable,
+		target: move.sectionTipo,
+		detail: `${count} rows`,
+	});
 }

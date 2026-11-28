@@ -922,25 +922,9 @@ async function settleTask(
 			taskId,
 			durable.payload,
 			durable.attempts,
-			verdict === 'settled'
-				? { kind: 'done' }
-				: { kind: 'failed', lastError: failures.join(' | '), now: new Date() },
+			drainOutcome(failures),
 		);
-		if (settle.result === 'carried') {
-			// a transform carried the task to a new address while this drain ran:
-			// that address was never recomputed — the row stays for the next replay,
-			// its attempt given back (pending_task_store settlePendingTask)
-			console.warn(
-				`[obligation_ledger] pending task ${taskId} was carried by an update transform during its drain — left for the next replay`,
-			);
-			incrementCounter('observers_obligation_carried_in_flight');
-			return 'unsettled';
-		}
-		if (verdict === 'settled') return verdict;
-		incrementCounter('observers_obligation_failed');
-		if (settle.result === 'recorded' && settle.state === 'failed')
-			incrementCounter('observers_obligation_abandoned');
-		return verdict;
+		return settle.result === 'carried' ? reportCarried(taskId) : countSettle(verdict, settle);
 	} catch (error) {
 		console.error(
 			`[obligation_ledger] settling pending task ${taskId} (${entry.target.sectionTipo}/${String(entry.target.sectionId)}) failed — it stays pending and is replayed by the next boot:`,
@@ -949,6 +933,35 @@ async function settleTask(
 		incrementCounter('observers_obligation_settle_failed');
 		return 'unsettled';
 	}
+}
+
+/** What the drain asks its settle: delete the done task, or record the failures. */
+function drainOutcome(failures: readonly string[]): store.PendingTaskDrainOutcome {
+	return failures.length === 0
+		? { kind: 'done' }
+		: { kind: 'failed', lastError: failures.join(' | '), now: new Date() };
+}
+
+/**
+ * A transform carried the task to a new address while this drain ran: that
+ * address was never recomputed — the row stays for the next replay, its attempt
+ * given back (pending_task_store settlePendingTask).
+ */
+function reportCarried(taskId: number): SettleOutcome {
+	console.warn(
+		`[obligation_ledger] pending task ${taskId} was carried by an update transform during its drain — left for the next replay`,
+	);
+	incrementCounter('observers_obligation_carried_in_flight');
+	return 'unsettled';
+}
+
+/** Count a settle the fence let through: a failed drain, and an abandoned one at the bound. */
+function countSettle(verdict: SettleOutcome, settle: store.PendingTaskSettle): SettleOutcome {
+	if (verdict === 'settled') return verdict;
+	incrementCounter('observers_obligation_failed');
+	if (settle.result === 'recorded' && settle.state === 'failed')
+		incrementCounter('observers_obligation_abandoned');
+	return verdict;
 }
 
 /**

@@ -89,15 +89,15 @@ const EXEMPT_TM_READERS: Readonly<
 			'The epoch MINT itself: it reads the address’s existing rows to place the boundary. It is what the other readers are narrowed BY.',
 	},
 	'src/core/db/time_machine.ts': {
-		reads: 8,
-		// A MIXED file: exempt for its two deliberately un-narrowed statements, but
+		reads: 9,
+		// A MIXED file: exempt for its three deliberately un-narrowed statements, but
 		// its six withTmHistory readers are pinned too — hasVisibleLaneHistory, the
 		// backfill write-gate probe of every door, among them (T1-21 review). A
 		// swap of one of them to tmVisiblePredicate() alone (visibility, no epoch
-		// fence) keeps `reads` at 8 and moves only this count.
+		// fence) keeps `reads` at 9 and moves only this count.
 		narrowSites: 6,
 		reason:
-			"readTimeMachineRow is a PK read whose CALLERS carry the identity check (tool_time_machine apply_value, section/read.ts preview — both narrowed); it is VISIBILITY-narrowed (tmVisiblePredicate) but deliberately not epoch-narrowed, so a dead-generation id answers the specific \"does not belong\" refusal. readTimeMachineHistory, readOtherLangItemIds (the frame pairing law's input) and newestRowAt (the two-lane as-of reader: readFrameStateRowAt / readLaneRowAt), nextVisibleRow (the TM preview bound: nextVisibleRowAfter, and the record-lifecycle probe nextVisibleRecordRowAfter) and readKeyLanesAt (the per-lane as-of reader of frame targets) are narrowed with withTmHistory (epoch AND visible), as is hasVisibleLaneHistory — THE backfill write-gate probe of every door (the history writer's save-before, the delete and observer backfills; T1-21), so a dead generation's rows never suppress the reborn record's backfill. addressHasTimeMachineHistory (WC-2026-11-10-save-never-creates) is an EXISTS over EVERY generation, deliberately: it answers \"did a record ever live at this address\" for the save door's absent-row refusal sentence, never a history view — a dead generation is exactly what it looks for.",
+			"readTimeMachineRow is a PK read whose CALLERS carry the identity check (tool_time_machine apply_value, section/read.ts preview — both narrowed); it is VISIBILITY-narrowed (tmVisiblePredicate) but deliberately not epoch-narrowed, so a dead-generation id answers the specific \"does not belong\" refusal. readTimeMachineHistory, readOtherLangItemIds (the frame pairing law's input) and newestRowAt (the two-lane as-of reader: readFrameStateRowAt / readLaneRowAt), nextVisibleRow (the TM preview bound: nextVisibleRowAfter, and the record-lifecycle probe nextVisibleRecordRowAfter) and readKeyLanesAt (the per-lane as-of reader of frame targets) are narrowed with withTmHistory (epoch AND visible), as is hasVisibleLaneHistory — THE backfill write-gate probe of every door (the history writer's save-before, the delete and observer backfills; T1-21), so a dead generation's rows never suppress the reborn record's backfill. addressHasTimeMachineHistory (WC-2026-11-10-save-never-creates) is an EXISTS over EVERY generation, deliberately: it answers \"did a record ever live at this address\" for the save door's absent-row refusal sentence, never a history view — a dead generation is exactly what it looks for. slotHasTimeMachineRowSince (RCD-24) is an EXISTS over EVERY row of the slot stamped since a save, deliberately un-narrowed: it decides whether an obligation REPLAY may re-run a refresh_data clear, and any row since then — hidden undo-log, a dead generation's — only makes it SKIP the clear (the conservative side); narrowing it could let a stale payload wipe a value written since. It serves no row.",
 	},
 	'src/core/update/transform/locators.ts': {
 		reads: 2,

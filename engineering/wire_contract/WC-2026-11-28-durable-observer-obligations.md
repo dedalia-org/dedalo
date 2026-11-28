@@ -101,7 +101,7 @@
     no capability) also stopped move_tld / a section move from carrying those values, so a boot
     replay would recompute a record that no longer exists and leave the moved one stale. Since:
     the STORE carries its tasks, in the transform's own transaction
-    (`pending_task_store.ts carryPendingTaskAddresses`, rows read `FOR UPDATE`, written through
+    (`pending_task_store.ts carryPendingTaskAddresses`, rows read `FOR NO KEY UPDATE` — the carry rewrites slots, never the key, per the lock-mode law; the settle's `FOR UPDATE` still waits on it — written through
     its capability inside `withTransaction`, which JOINS the transform's transaction —
     runDefinitionFile always opens one, so a move that rolls back rolls its carry back; a bare
     executor call gets the carry's own; a move naming one of dd1604–dd1618 refused):

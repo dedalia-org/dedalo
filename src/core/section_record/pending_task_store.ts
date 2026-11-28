@@ -277,34 +277,55 @@ export async function settlePendingTask(
 	outcome: PendingTaskDrainOutcome,
 ): Promise<PendingTaskSettle> {
 	return withTransaction(async () => {
-		const rows = (await sql.unsafe(
-			`SELECT (misc->'${PENDING_TASK_TIPOS.payload}'->0->'value') = $3::text::jsonb AS same
-			   FROM "${PENDING_TASK_TABLE}" WHERE section_tipo = $1 AND section_id = $2 FOR UPDATE`,
-			[PENDING_TASK_SECTION_TIPO, sectionId, encodeForJsonb(startedFrom ?? null)],
-		)) as { same: boolean | null }[];
-		if (rows.length === 0) return { result: 'absent' };
-		if (rows[0]?.same !== true) {
-			await writeTaskRow(sectionId, [
-				{ column: 'string', key: PENDING_TASK_TIPOS.state, value: textItems('pending') },
-				{
-					column: 'number',
-					key: PENDING_TASK_TIPOS.attempts,
-					value: numberItems(Math.max(0, attempts - 1)),
-				},
-			]);
-			return { result: 'carried' };
-		}
-		if (outcome.kind === 'failed') {
-			const state = await recordPendingTaskFailure(
-				sectionId,
-				attempts,
-				outcome.lastError,
-				outcome.now,
-			);
-			return { result: 'recorded', state };
-		}
-		return { result: (await writeTaskRow(sectionId, null)) > 0 ? 'deleted' : 'absent' };
+		const same = await payloadStillEquals(sectionId, startedFrom);
+		if (same === undefined) return { result: 'absent' };
+		if (!same) return giveBackClaim(sectionId, attempts);
+		return settleUnchanged(sectionId, attempts, outcome);
 	});
+}
+
+/** The row's payload vs `startedFrom` under FOR UPDATE (jsonb equality); undefined = no row. */
+async function payloadStillEquals(
+	sectionId: number,
+	startedFrom: unknown,
+): Promise<boolean | undefined> {
+	const rows = (await sql.unsafe(
+		`SELECT (misc->'${PENDING_TASK_TIPOS.payload}'->0->'value') = $3::text::jsonb AS same
+		   FROM "${PENDING_TASK_TABLE}" WHERE section_tipo = $1 AND section_id = $2 FOR UPDATE`,
+		[PENDING_TASK_SECTION_TIPO, sectionId, encodeForJsonb(startedFrom ?? null)],
+	)) as { same: boolean | null }[];
+	return rows.length === 0 ? undefined : rows[0]?.same === true;
+}
+
+/** A CARRIED task: replayable again (`pending`), the attempt this drain claimed given back. */
+async function giveBackClaim(sectionId: number, attempts: number): Promise<PendingTaskSettle> {
+	await writeTaskRow(sectionId, [
+		{ column: 'string', key: PENDING_TASK_TIPOS.state, value: textItems('pending') },
+		{
+			column: 'number',
+			key: PENDING_TASK_TIPOS.attempts,
+			value: numberItems(Math.max(0, attempts - 1)),
+		},
+	]);
+	return { result: 'carried' };
+}
+
+/** An UNCHANGED task: a done drain deletes it, a failed one records its failure. */
+async function settleUnchanged(
+	sectionId: number,
+	attempts: number,
+	outcome: PendingTaskDrainOutcome,
+): Promise<PendingTaskSettle> {
+	if (outcome.kind === 'failed') {
+		const state = await recordPendingTaskFailure(
+			sectionId,
+			attempts,
+			outcome.lastError,
+			outcome.now,
+		);
+		return { result: 'recorded', state };
+	}
+	return { result: (await writeTaskRow(sectionId, null)) > 0 ? 'deleted' : 'absent' };
 }
 
 /** The key writes of a state change (+ the attempt stamp). */
@@ -421,7 +442,9 @@ const OWN_TIPOS: ReadonlySet<string> = new Set(
 
 /**
  * CARRY every task the move touches (see {@link PendingTaskAddressMove}). With
- * `apply`, the rows are read under `FOR UPDATE` and rewritten through this
+ * `apply`, the rows are read under `FOR NO KEY UPDATE` (the carry rewrites slots,
+ * never the row's key — the lock-mode law; the settle's `FOR UPDATE` still waits
+ * on it) and rewritten through this
  * store's capability inside `withTransaction` — which JOINS the transform's
  * transaction when one is open (runDefinitionFile always opens one, so the
  * carry commits or rolls back WITH the move) and opens its own on a bare
@@ -452,7 +475,7 @@ async function carryMatchingTasks(move: PendingTaskAddressMove, apply: boolean):
 	const rows = (await sql.unsafe(
 		`SELECT section_id, "string", "number", misc FROM "${PENDING_TASK_TABLE}"
 		  WHERE section_tipo = $1 AND ("string"::text LIKE $2 OR misc::text LIKE $2)
-		  ORDER BY section_id${apply ? ' FOR UPDATE' : ''}`,
+		  ORDER BY section_id${apply ? ' FOR NO KEY UPDATE' : ''}`,
 		[PENDING_TASK_SECTION_TIPO, `%"${needle}"%`],
 	)) as { section_id: number; string: unknown; number: unknown; misc: unknown }[];
 	let changed = 0;
@@ -470,79 +493,113 @@ function movedTaskWrites(
 	row: { string: unknown; number: unknown; misc: unknown },
 	move: PendingTaskAddressMove,
 ): MatrixKeyWrite[] {
+	return [...movedAddressWrites(row, move), ...movedPayloadWrites(row, move)];
+}
+
+/** The task's own address slots (dd1609 / dd1610) when they name the moved section. */
+function movedAddressWrites(
+	row: { string: unknown; number: unknown },
+	move: PendingTaskAddressMove,
+): MatrixKeyWrite[] {
+	if (move.kind === 'table') return [];
 	const t = PENDING_TASK_TIPOS;
-	const writes: MatrixKeyWrite[] = [];
-	const sectionTipo = slotValue(row.string, t.sectionTipo);
+	if (slotValue(row.string, t.sectionTipo) !== move.oldTipo) return [];
+	const writes: MatrixKeyWrite[] = [
+		{ column: 'string', key: t.sectionTipo, value: textItems(move.newTipo) },
+	];
 	const sectionId = Number(slotValue(row.number, t.sectionId));
-	if (move.kind !== 'table' && sectionTipo === move.oldTipo) {
-		writes.push({ column: 'string', key: t.sectionTipo, value: textItems(move.newTipo) });
-		if (move.kind === 'section' && move.idOffset !== 0 && Number.isFinite(sectionId)) {
-			writes.push({
-				column: 'number',
-				key: t.sectionId,
-				value: numberItems(sectionId + move.idOffset),
-			});
-		}
-	}
-	const items = (row.misc as Record<string, unknown> | null)?.[t.payload];
-	if (Array.isArray(items) && items.length > 0) {
-		const payload = structuredClone((items[0] as { value?: unknown }).value);
-		if (moveAddressesIn(payload, move)) {
-			const next = structuredClone(items) as { value?: unknown }[];
-			(next[0] as { value?: unknown }).value = payload;
-			writes.push({ column: 'misc', key: t.payload, value: next });
-		}
+	if (move.kind === 'section' && move.idOffset !== 0 && Number.isFinite(sectionId)) {
+		writes.push({
+			column: 'number',
+			key: t.sectionId,
+			value: numberItems(sectionId + move.idOffset),
+		});
 	}
 	return writes;
 }
 
+/** The payload slot (dd1611), rewritten when any reference in it names what moved. */
+function movedPayloadWrites(
+	row: { misc: unknown },
+	move: PendingTaskAddressMove,
+): MatrixKeyWrite[] {
+	const items = (row.misc as Record<string, unknown> | null)?.[PENDING_TASK_TIPOS.payload];
+	if (!Array.isArray(items) || items.length === 0) return [];
+	const payload = structuredClone((items[0] as { value?: unknown }).value);
+	if (!moveAddressesIn(payload, move)) return [];
+	const next = structuredClone(items) as { value?: unknown }[];
+	(next[0] as { value?: unknown }).value = payload;
+	return [{ column: 'misc', key: PENDING_TASK_TIPOS.payload, value: next }];
+}
+
 /** Rewrite, in place, every reference the move names inside a payload. True when anything changed. */
 function moveAddressesIn(value: unknown, move: PendingTaskAddressMove): boolean {
-	if (Array.isArray(value)) {
-		let changed = false;
-		for (const [index, item] of value.entries()) {
-			if (move.kind === 'tipo' && item === move.oldTipo) {
-				value[index] = move.newTipo;
-				changed = true;
-			} else if (moveAddressesIn(item, move)) changed = true;
-		}
-		return changed;
-	}
+	if (Array.isArray(value))
+		return moveChildren(value as unknown as Record<number, unknown>, value.keys(), move);
 	if (value === null || typeof value !== 'object') return false;
 	const node = value as Record<string, unknown>;
-	let changed = moveAddressPair(node, move);
-	for (const key of Object.keys(node)) {
-		if (move.kind === 'tipo' && node[key] === move.oldTipo) {
-			node[key] = move.newTipo;
-			changed = true;
-		} else if (moveAddressesIn(node[key], move)) changed = true;
-	}
+	const pair = moveAddressPair(node, move);
+	return moveChildren(node, Object.keys(node), move) || pair;
+}
+
+/** Move each child of a container (array items or object values); true when any changed. */
+function moveChildren(
+	container: Record<string | number, unknown>,
+	keys: Iterable<string | number>,
+	move: PendingTaskAddressMove,
+): boolean {
+	let changed = false;
+	for (const key of keys) if (moveChild(container, key, move)) changed = true;
 	return changed;
 }
+
+/**
+ * One child: a tipo move rewrites a string VALUE equal to the old tipo (a key
+ * is never an address); anything else is walked for the references inside it.
+ */
+function moveChild(
+	container: Record<string | number, unknown>,
+	key: string | number,
+	move: PendingTaskAddressMove,
+): boolean {
+	if (move.kind === 'tipo' && container[key] === move.oldTipo) {
+		container[key] = move.newTipo;
+		return true;
+	}
+	return moveAddressesIn(container[key], move);
+}
+
+/** The address node shapes a payload names records in. */
+const ADDRESS_KEY_PAIRS = [
+	['section_tipo', 'section_id'],
+	['sectionTipo', 'sectionId'],
+] as const;
 
 /** An address node — `{section_tipo, section_id}` or `{sectionTipo, sectionId}` — moved by a section / table move. */
 function moveAddressPair(node: Record<string, unknown>, move: PendingTaskAddressMove): boolean {
 	if (move.kind === 'tipo') return false;
 	let changed = false;
-	for (const [tipoKey, idKey] of [
-		['section_tipo', 'section_id'],
-		['sectionTipo', 'sectionId'],
-	] as const) {
-		if (move.kind === 'section' && node[tipoKey] === move.oldTipo) {
-			node[tipoKey] = move.newTipo;
-			node[idKey] = offsetId(node[idKey], move.idOffset);
-			changed = true;
-		}
-		if (
-			move.kind === 'table' &&
-			node[tipoKey] === move.sectionTipo &&
-			node.table === move.fromTable
-		) {
-			node.table = move.toTable;
-			changed = true;
-		}
-	}
+	for (const [tipoKey, idKey] of ADDRESS_KEY_PAIRS)
+		if (moveOnePair(node, tipoKey, idKey, move)) changed = true;
 	return changed;
+}
+
+/** One address pair of a node through a section move (tipo + id offset) or a table move (its table). */
+function moveOnePair(
+	node: Record<string, unknown>,
+	tipoKey: string,
+	idKey: string,
+	move: Exclude<PendingTaskAddressMove, { kind: 'tipo' }>,
+): boolean {
+	if (move.kind === 'section') {
+		if (node[tipoKey] !== move.oldTipo) return false;
+		node[tipoKey] = move.newTipo;
+		node[idKey] = offsetId(node[idKey], move.idOffset);
+		return true;
+	}
+	if (node[tipoKey] !== move.sectionTipo || node.table !== move.fromTable) return false;
+	node.table = move.toTable;
+	return true;
 }
 
 /** A section_id + offset, keeping its stored type (int, or a numeric string). */

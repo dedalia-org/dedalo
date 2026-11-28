@@ -842,6 +842,13 @@ const DELETING_ROW_LOCKS: Readonly<Record<string, { count: number; reason: strin
 			'lockRootLink (1, RCD-46): the target section matrix_counter row, waited on so an ' +
 			'in-flight create commits first — a counter row, never a locator target',
 	},
+	'src/core/section_record/pending_task_store.ts': {
+		count: 1,
+		reason:
+			'settlePendingTask (RCD-24): the dd1604 task row a done drain DELETES in the same transaction ' +
+			'(a carried / failed one is updated under the same lock instead); its FOR UPDATE is also the ' +
+			'fence a carry in flight (FOR NO KEY UPDATE) makes wait — a bookkeeping row, never a locator target',
+	},
 	'src/core/ontology/ontology_delete.ts': {
 		count: 5,
 		reason:

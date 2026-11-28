@@ -1,5 +1,5 @@
 /**
- * restoreSeedRaw (test/helpers/seed_contract.ts) stages the plain seed SQL in a
+ * restoreSeedRaw (test/helpers/seed_raw_restore.ts, re-exported by seed_contract.ts) stages the plain seed SQL in a
  * PRIVATE directory, never at a predictable name in the shared tmpdir.
  *
  * The defect: `join(tmpdir(), dedalo_seed_contract_<pid>_<Date.now()>.sql)` — pid and
@@ -26,7 +26,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import type { DbConnDescriptor } from '../../src/core/install/pg_exec.ts';
-import { restoreSeedRaw } from '../helpers/seed_contract.ts';
+import { restoreSeedRaw } from '../helpers/seed_raw_restore.ts';
 
 const PINNED_NOW = 1_700_000_000_123;
 const PREFIX = 'dedalo_seed_contract_';

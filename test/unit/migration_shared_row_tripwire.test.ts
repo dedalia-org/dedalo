@@ -726,7 +726,9 @@ describe('migration shared-row tripwire — install/db/migrations/*.sql', () => 
 			['returned by a function', `${store}\nexport function handle() { return ${CAP}; }`],
 			['an arrow body', `${store}\nexport const handle = () => ${CAP};`],
 			['a property of an exported object', `${store}\nexport const box = { ${CAP} };`],
-			['assigned onto globalThis', `${store}\n(globalThis as never as { c: symbol }).c = ${CAP};`],
+			// a leak onto globalThis — spelled as a call so mock_isolation's assignment scan
+			// (a real global stub needs teardown) does not read this probe TEXT as one
+			['assigned onto globalThis', `${store}\nObject.assign(globalThis, { c: ${CAP} });`],
 			[
 				'handed to a non-door callback',
 				`${store}\nexport function give(f: (s: symbol) => void) { f(${CAP}); }`,

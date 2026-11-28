@@ -102,7 +102,7 @@ import { executeMoveToTable } from '../../src/core/update/transform/tables.ts';
 import { executeChangesInTipos } from '../../src/core/update/transform/tipos.ts';
 import { childDriver, driverResult, repoModule } from '../helpers/child_driver.ts';
 import { holdRows, waitUntilBlockedBy } from '../helpers/lock_wait.ts';
-import { moduleRuntimeExports } from '../helpers/matrix_writer_closure.ts';
+import { moduleRuntimeExports } from '../helpers/module_exports.ts';
 import {
 	dropObserverTerm,
 	ensureObserverTerm,
@@ -113,7 +113,7 @@ import {
 	TERM_SECTION_B,
 } from '../helpers/observer_term_seed.ts';
 import { sweepOrphanScratchDatabases } from '../helpers/scratch_database.ts';
-import { column, restoreSeedRaw } from '../helpers/seed_contract.ts';
+import { column, restoreSeedRaw } from '../helpers/seed_raw_restore.ts';
 import { markProcessesDir } from '../helpers/test_media_root.ts';
 
 const TABLE = 'matrix_test';
@@ -1124,7 +1124,7 @@ process.exit(0);
 		// langs as VALUES, never a lang-keyed value object — there is nothing to carry
 		const id = await plantRecomputeTask(T58);
 		const r = await newRef();
-		const KEY = 'zzx9';
+		const KEY = 'zzdurob9';
 		const plant = `UPDATE "%s" SET misc = COALESCE(misc, '{}'::jsonb) || jsonb_build_object('${KEY}', jsonb_build_object('lg-zzf', '"probe"'::jsonb)) WHERE section_tipo = $1 AND section_id = $2`;
 		await sql.unsafe(plant.replace('%s', T), ['dd1604', id]);
 		await sql.unsafe(plant.replace('%s', TABLE), [REF_SECTION, r]);
@@ -1281,28 +1281,31 @@ describe('G: what a row stores, and the settle / inline edges', () => {
 	test('a stored change holds ADDRESSES and the verdict — never a value (a dd1604 reader sees no content)', async () => {
 		const locator = {
 			type: 'dd151',
-			section_tipo: 'zzx1',
+			section_tipo: 'zzdurob1',
 			section_id: 7,
-			from_component_tipo: 'zzx2',
+			from_component_tipo: 'zzdurob2',
 			tag_id: '3',
 			label: 'durable_obligation secret label',
 		};
 		const changed = await storedChangeOf({
-			tipo: 'zzx3',
+			tipo: 'zzdurob3',
 			saved: [{ id: 1, lang: 'lg-spa', value: 'durable_obligation secret after' }, locator],
 			removed: [],
 			before: [{ id: 1, lang: 'lg-spa', value: 'durable_obligation secret before' }],
 		});
 		expect(changed).toEqual({
-			tipo: 'zzx3',
-			saved: [{ type: 'dd151', section_tipo: 'zzx1', section_id: 7, from_component_tipo: 'zzx2' }],
+			tipo: 'zzdurob3',
+			saved: [
+				{ type: 'dd151', section_tipo: 'zzdurob1', section_id: 7, from_component_tipo: 'zzdurob2' },
+			],
 			removed: [],
 			unchanged: false,
 		});
 		expect(JSON.stringify(changed)).not.toContain('secret');
 		const same = [{ id: 1, lang: 'lg-spa', value: 'durable_obligation secret' }];
 		expect(
-			(await storedChangeOf({ tipo: 'zzx3', saved: same, removed: [], before: same })).unchanged,
+			(await storedChangeOf({ tipo: 'zzdurob3', saved: same, removed: [], before: same }))
+				.unchanged,
 			'an unchanged literal re-save lost its verdict',
 		).toBe(true);
 	});
@@ -1677,7 +1680,7 @@ const { runBootSchema } = await import(${repoModule('install/db/migrate.ts')});
 const { sql, withTransaction } = await import(${repoModule('src/core/db/postgres.ts')});
 const store = await import(${repoModule('src/core/section_record/pending_task_store.ts')});
 const verdict = await runBootSchema();
-const task = (now) => ({ kind: 'observer_obligation', target: { sectionTipo: 'zz1', sectionId: 1 }, payload: { v: 1 }, actor: -1, now });
+const task = (now) => ({ kind: 'observer_obligation', target: { sectionTipo: 'zzdurob8', sectionId: 1 }, payload: { v: 1 }, actor: -1, now });
 const committed = await withTransaction(() => store.insertPendingTask(task(new Date())));
 let undone = null;
 await withTransaction(async () => {
@@ -2411,7 +2414,11 @@ describe('L: a section move carries its Pending tasks — the store rebases them
 		await sql.unsafe(
 			`UPDATE "${TABLE}" SET "string" = COALESCE("string", '{}'::jsonb) || $3::text::jsonb
 			  WHERE section_tipo = $1 AND section_id = $2`,
-			[MOVED, record, JSON.stringify({ [OLD]: [{ id: 1, lang: 'lg-nolan', value: 'zz' }] })],
+			[
+				MOVED,
+				record,
+				JSON.stringify({ [OLD]: [{ id: 1, lang: 'lg-nolan', value: 'a probe value' }] }),
+			],
 		);
 		const now = new Date();
 		const id = await insertPendingTask({

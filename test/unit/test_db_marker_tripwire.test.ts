@@ -199,8 +199,8 @@ const EXEMPT_WRITERS: Readonly<Record<string, string>> = {
 		"WRITES NO DATA — the ONE door to OS-temp scratch space: `mkdtempSync` (atomic, random suffix, 0700) and the removal of a `dedalo_*` dir directly under the temp dir (refusing any other path). It creates and removes empty directories only, holds no database connection and imports no config; what a gate writes INTO a scratch dir goes through that gate's own guarded doors. Its own gate is test/unit/predictable_tmp_tripwire.test.ts.",
 	'test/helpers/media_scratch_root.ts':
 		"WRITES NO DATA — it plants the `.dedalo_test_media` marker in a gate's scratch directory so the media doors will write there. Filesystem only, no database.",
-	'test/helpers/seed_contract.ts':
-		"WRITES NO SUITE DATA — `restoreSeedRaw` restores an install seed into a scratch database the CALLING gate created moments before (`dedalo_seedcheck_<pid>` / `dedalo_seedcommitted_<pid>`, swept and FORCE-dropped by that gate), via a plain-SQL temp file in tmpdir it removes; it never connects to the suite database. The suite database cannot be its target: a restore refuses a non-empty database (the seed's CREATE TABLEs collide).",
+	'test/helpers/seed_raw_restore.ts':
+		"WRITES NO SUITE DATA — `restoreSeedRaw` (split from seed_contract.ts, which re-exports it) restores an install seed into a scratch database the CALLING gate created moments before (`dedalo_seedcheck_<pid>` / `dedalo_seedcommitted_<pid>`, swept and FORCE-dropped by that gate), via a plain-SQL temp file in tmpdir it removes; it never connects to the suite database. The suite database cannot be its target: a restore refuses a non-empty database (the seed's CREATE TABLEs collide).",
 	'test/helpers/install_host_scratch.ts':
 		"WRITES NO DATA — `plantOwned` plants a directory or file with an OWNER into the CALLER's own installer scratch host (a mkdtemp root marked `.dedalo_install_scratch`, host/scratch.ts): the real path and the scratch HostFs owners sidecar. No database connection; the installer's host gates never touch the suite database.",
 	'test/helpers/refresh_units_scene.ts':

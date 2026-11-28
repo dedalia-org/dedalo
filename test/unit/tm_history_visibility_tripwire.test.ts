@@ -161,7 +161,11 @@ const NARROWED_READERS: Readonly<Record<string, { reads: number; visible: number
 	// addressHasTimeMachineHistory, is an existence probe over EVERY row (hidden and
 	// dead generations included) — "did a record ever live here", the save door's
 	// absent-row refusal sentence (WC-2026-11-10-save-never-creates); it serves no row.
-	'src/core/db/time_machine.ts': { reads: 8, visible: 7 },
+	// The 9th, slotHasTimeMachineRowSince (RCD-24), is the replay's "was this slot
+	// written since the save" EXISTS over EVERY row: a hidden or dead-generation row
+	// only makes the replay SKIP a refresh_data clear — the conservative side; it
+	// serves no row.
+	'src/core/db/time_machine.ts': { reads: 9, visible: 7 },
 	'tools/tool_time_machine/server/bulk_revert_legacy.ts': { reads: 3, visible: 3 },
 	'scripts/detect_csv_import_damage.ts': { reads: 1, visible: 1 },
 };
