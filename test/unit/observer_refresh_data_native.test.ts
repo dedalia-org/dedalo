@@ -224,6 +224,17 @@ async function relationKey(sectionTipo: string, sectionId: number, key: string):
 
 const milestoneOnHost = () => relationKey(HOST, host, MILESTONE_FIELD);
 
+/** The dd1604 rows naming the host record (RCD-24 replay legs). */
+async function tasksOfHost(): Promise<number[]> {
+	const rows = (await sql.unsafe(
+		`SELECT section_id FROM "${PENDING_TASK_TABLE}"
+		  WHERE section_tipo = 'dd1604' AND string->'dd1609'->0->>'value' = $1
+		    AND (number->'dd1610'->0->>'value')::int = $2`,
+		[HOST, host],
+	)) as { section_id: number }[];
+	return rows.map((row) => Number(row.section_id));
+}
+
 interface TmRow {
 	user_id: number;
 	data: unknown;
@@ -704,23 +715,37 @@ describe('the clear, end to end through the save door', () => {
 		expect(payload, 'the save recorded no obligation').toBeDefined();
 		// the process died before the drain; the curator then picked a milestone
 		await setMilestone(milestone2);
-		const original = new Date(Date.now() - 120_000);
-		const now = original;
-		const id = await insertPendingTask({
-			kind: OBSERVER_OBLIGATION_KIND,
-			target: { sectionTipo: HOST, sectionId: host },
-			payload: { ...payload, now: original.toISOString() },
-			actor: USER_ID,
-			now,
-		});
+		const plant = async (at: Date): Promise<number> =>
+			insertPendingTask({
+				kind: OBSERVER_OBLIGATION_KIND,
+				target: { sectionTipo: HOST, sectionId: host },
+				payload: { ...payload, now: at.toISOString() },
+				actor: USER_ID,
+				now: at,
+			});
+		const id = await plant(new Date(Date.now() - 120_000));
+		const supersededBefore = counter('observers_refresh_data_replay_superseded');
 		try {
-			await replayPendingObligations(id);
+			const outcome = await replayPendingObligations(id);
+			// POSITIVE CONTROL: the replay RAN this row and reached the clear's probe
+			expect(outcome).toMatchObject({ replayed: 1, failed: 0, unsettled: 0, unreadable: 0 });
+			expect(counter('observers_refresh_data_replay_superseded') - supersededBefore).toBe(1);
+			expect(await tasksOfHost(), 'the replayed row did not settle').toEqual([]);
 			expect(
 				await milestoneOnHost(),
 				'the replay wiped a value written after the original save',
 			).toEqual([expect.objectContaining({ section_id: milestone2 })]);
 		} finally {
 			await deletePendingTask(id);
+		}
+		// FLOOR TWIN: the same payload, its save AFTER the pick, clears — the payload IS a clearing one
+		await Bun.sleep(1100); // TM stamps are second-grained
+		const twin = await plant(new Date());
+		try {
+			expect((await replayPendingObligations(twin)).replayed).toBe(1);
+			expect(await milestoneOnHost(), 'the twin replay did not clear').toEqual([]);
+		} finally {
+			await deletePendingTask(twin);
 		}
 	}, 60_000);
 });

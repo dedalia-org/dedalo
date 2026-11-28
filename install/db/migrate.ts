@@ -64,7 +64,8 @@
  *   3. the seed carries no index or trigger on the table (the boot lane cannot
  *      build one; db_assets declares any it needs, outside this file);
  *   4. the table's writer and meaning are documented in its writer home and
- *      ledgered in engineering/wire_contract/.
+ *      ledgered in engineering/wire_contract/ — the tripwire's NEW_TABLE_LEDGER
+ *      row names both, and the WC entry must name the table and the file.
  *
  * Model (boring on purpose):
  * - migrations/ holds numbered files `NNNN_name.sql`, applied in filename

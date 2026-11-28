@@ -24,9 +24,23 @@
   - Each such entry is ALSO written as a dd1604 record (kind `observer_obligation`,
     `pending_task_store.ts` — the ONE writer, no Time Machine or Activity row) INSIDE the
     transaction that creates it: a rollback leaves none, a savepoint rollback drops exactly
-    its own (as the commit queue's truncation). Payload (`dd1611`): the entry minus its
-    receipt plus `group` = the transaction's `pg_current_xact_id()` (`inline:<uuid>` for a
-    write with no transaction, whose row autocommits before its inline drain).
+    its own (as the commit queue's truncation). Payload (`dd1611`, v2): the entry's
+    ADDRESSES — target, `group` = the transaction's `pg_current_xact_id()` (`inline:<uuid>`
+    for a write with no transaction), selfRecompute / written slot keys, origin, actor, now,
+    the writer's principal + langs — and per observed change ONLY the saved / removed
+    LOCATORS projected to `section_tipo`/`section_id`/`type`/`from_component_tipo` plus the
+    `refresh_data` trigger's verdict at write time (`unchanged`). NEVER A VALUE (review
+    2026-11-28, S2): a dd1604 record is read back through the ordinary section read, and a
+    literal's before/after is the content of a record its reader may not read. Chosen over
+    an engine-only read floor because it holds for EVERY reader by construction: what is not
+    stored cannot leak. Pointers stay, by the owner's pointer law (inverse relations show
+    every pointer; only content is withheld) — and they are all propagation needs
+    (observers.ts asTargets); every recompute reads truth. The `Who` locator (`dd1615`)
+    stores an int section_id (the int-canonical locator law).
+  - A write with NO transaction whose row cannot be written (a database 0016 has not
+    reached, a lost connection) still drains in memory — its record write already
+    committed, so it is never answered as an error — logged and counted
+    `observers_obligation_unrecorded`.
   - The drain SETTLES it: no swallowed failure (`CascadeGuard.failures` — propagation, hop
     and re-save failures; deliberate refusals such as cycle/depth/shrink are answers, not
     failures) deletes the row; otherwise attempts + 1, last error (`dd1616`: the step + the DedaloError code + "the error text is in the server log" — never the raw exception text, SEC-18; `pending_task_store.ts failureSentence`), last attempt; state
@@ -46,8 +60,12 @@
     (`time_machine.ts slotHasTimeMachineRowSince`, probed under the slot's row lock): a value
     the curator wrote since, or the original drain's own clear, stands (counted
     `observers_refresh_data_replay_superseded`). The recomputes read truth and re-run.
-  - Graceful shutdown waits for the drains in flight within the same grace deadline; what it
-    cannot wait for keeps its row and is replayed by the next boot.
+  - Graceful shutdown waits for the drains in flight within the same grace deadline — a boot
+    replay counts as ONE unit for its whole run (between two rows no drain is in flight), and
+    it stops claiming rows once shutdown starts (`stopping`); what it cannot wait for keeps
+    its row and is replayed by the next boot. The replay lists (id, group) only and loads
+    payloads per group in pages of 200; a drain whose row could not be deleted is counted
+    `unsettled`, never `replayed`.
   - `dd1604` is consultation-only (every user door refuses it); the counter-lane insert doors
     (`insertMatrixRecordWithCounter`, `insertMatrixRecordWithExplicitId`,
     `insertMatrixRecordIfAbsent`) refuse `matrix_pending_task` — no dd1604 id is ever

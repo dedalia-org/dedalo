@@ -38,7 +38,11 @@
  */
 
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import { chmodSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { config } from '../../src/config/config.ts';
+import { getCounters } from '../../src/core/api/counters.ts';
 import {
 	insertMatrixRecordIfAbsent,
 	insertMatrixRecordWithCounter,
@@ -55,9 +59,12 @@ import * as observers from '../../src/core/section/record/observers.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
 import {
 	awaitObligationDrains,
+	enqueueObservedChange,
 	OBSERVER_OBLIGATION_KIND,
 	replayPendingObligations,
+	storedChangeOf,
 } from '../../src/core/section_record/obligation_ledger.ts';
+import * as store from '../../src/core/section_record/pending_task_store.ts';
 import {
 	deletePendingTask,
 	insertPendingTask,
@@ -68,6 +75,7 @@ import {
 } from '../../src/core/section_record/pending_task_store.ts';
 import { currentPrincipal } from '../../src/core/security/request_context.ts';
 import { childDriver, driverResult, repoModule } from '../helpers/child_driver.ts';
+import { holdRows, waitUntilBlockedBy } from '../helpers/lock_wait.ts';
 import {
 	dropObserverTerm,
 	ensureObserverTerm,
@@ -78,6 +86,7 @@ import {
 } from '../helpers/observer_term_seed.ts';
 import { sweepOrphanScratchDatabases } from '../helpers/scratch_database.ts';
 import { column, restoreSeedRaw } from '../helpers/seed_contract.ts';
+import { markProcessesDir } from '../helpers/test_media_root.ts';
 
 const TABLE = 'matrix_test';
 const USER_ID = -1;
@@ -181,7 +190,7 @@ async function plantRecomputeTask(
 		kind: OBSERVER_OBLIGATION_KIND,
 		target: { sectionTipo: TERM_SECTION, sectionId: term },
 		payload: {
-			v: 1,
+			v: 2,
 			group: `gate:${crypto.randomUUID()}`,
 			target: { table: TABLE, sectionTipo: TERM_SECTION, sectionId: term },
 			changes: [],
@@ -282,6 +291,24 @@ describe('B: the row rides the save transaction', () => {
 					(await tasksFor(REF_SECTION, r)).length,
 					'no row INSIDE the save transaction — it is not written with the obligation',
 				).toBe(1);
+				const [row] = (await sql.unsafe(
+					`SELECT relation->'dd1615'->0 AS who, misc->'dd1611'->0->'value' AS payload
+					   FROM "${PENDING_TASK_TABLE}"
+					  WHERE section_tipo = 'dd1604' AND string->'dd1609'->0->>'value' = $1
+					    AND (number->'dd1610'->0->>'value')::int = $2`,
+					[REF_SECTION, r],
+				)) as { who: { section_id: unknown }; payload: { changes: Record<string, unknown>[] } }[];
+				// the int-canonical locator law (WC-2026-08-10-section-id-int-canonical)
+				expect(typeof row?.who.section_id, 'dd1615 section_id is not an int').toBe('number');
+				// ADDRESSES only: the saved locators projected, the verdict, no before-image
+				expect(row?.payload.changes).toEqual([
+					{
+						tipo: INDEXER,
+						saved: [indexerLocator(T58)],
+						removed: [],
+						unchanged: false,
+					},
+				]);
 				throw new Error('durable_obligation: injected rollback');
 			}),
 		).rejects.toThrow('injected rollback');
@@ -415,26 +442,96 @@ describe('C: a failed drain keeps its row, bounded', () => {
 describe('D: graceful shutdown waits for the drains in flight', () => {
 	test('a slow drain is awaited inside the deadline; a tight deadline reports it', async () => {
 		const original = observers.recomputeMirrorAndHop;
+		const started = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
 		const spy = spyOn(observers, 'recomputeMirrorAndHop').mockImplementation(
 			async (...args: Parameters<typeof original>) => {
-				await Bun.sleep(400);
+				started.resolve();
+				await release.promise;
 				return original(...args);
 			},
 		);
 		try {
 			const tight = await plantRecomputeTask(T58);
 			const slowA = replayPendingObligations(tight);
-			await Bun.sleep(50);
+			await started.promise; // the drain is in flight NOW — no wall-clock guess
+			setTimeout(() => release.resolve(), 300);
 			expect(
 				await awaitObligationDrains(Date.now() + 10),
-				'the drain in flight was not counted',
-			).toBe(1);
+				'the drain in flight was not counted (the replay unit + its row drain)',
+			).toBe(2);
 			expect(await awaitObligationDrains(Date.now() + 10_000)).toBe(0);
 			await slowA;
 			expect(await taskById(tight), 'the awaited drain did not settle').toBeUndefined();
 		} finally {
+			release.resolve();
 			spy.mockRestore();
 		}
+	}, 60_000);
+
+	test('a REPLAY is tracked as one unit and stops claiming once stopping: the unclaimed row keeps its state', async () => {
+		// ONE original transaction: the stop is asked between rows of a group, not only between groups
+		const group = `gate:${crypto.randomUUID()}`;
+		const first = await plantRecomputeTask(T58, { group });
+		const second = await plantRecomputeTask(T58, { group });
+		let stopping = false;
+		const started = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const original = observers.recomputeMirrorAndHop;
+		const spy = spyOn(observers, 'recomputeMirrorAndHop').mockImplementation(
+			async (...args: Parameters<typeof original>) => {
+				started.resolve();
+				await release.promise;
+				return original(...args);
+			},
+		);
+		try {
+			const replay = replayPendingObligations(second, () => stopping);
+			await started.promise;
+			stopping = true; // SIGTERM while the first row drains
+			setTimeout(() => release.resolve(), 200);
+			expect(
+				await awaitObligationDrains(Date.now() + 30_000),
+				'shutdown returned while the replay still ran',
+			).toBe(0);
+			const outcome = await replay;
+			expect(outcome.stopped).toBeGreaterThanOrEqual(1);
+			expect(await taskById(first), 'the row in flight did not settle').toBeUndefined();
+			const left = await taskById(second);
+			expect(left?.state, 'a stopping replay claimed a new row').toBe('pending');
+			expect(left?.attempts).toBe(0);
+		} finally {
+			release.resolve();
+			spy.mockRestore();
+		}
+		await replayPendingObligations(second); // the next boot drains it
+		expect(await taskById(second)).toBeUndefined();
+	}, 60_000);
+
+	test('between two rows (no drain in flight) shutdown still waits: the replay itself is tracked', async () => {
+		const first = await plantRecomputeTask(T58);
+		const second = await plantRecomputeTask(T58);
+		// the SECOND row's claim waits on its own dd1604 row: the first has settled, nothing drains
+		const holder = await holdRows([
+			{ table: PENDING_TASK_TABLE, sectionTipo: 'dd1604', sectionId: second },
+		]);
+		let released = false;
+		try {
+			const replay = replayPendingObligations(second);
+			expect(await waitUntilBlockedBy(holder.pid, 1, 30_000), 'the claim never waited').toBe(true);
+			expect(await taskById(first), 'FLOOR: the first row settled').toBeUndefined();
+			expect(
+				await awaitObligationDrains(Date.now() + 200),
+				'shutdown saw nothing in flight between two rows of a replay',
+			).toBe(1);
+			await holder.release();
+			released = true;
+			expect((await replay).replayed).toBeGreaterThanOrEqual(2);
+			expect(await awaitObligationDrains(Date.now() + 10_000)).toBe(0);
+		} finally {
+			if (!released) await holder.release();
+		}
+		expect(await taskById(second)).toBeUndefined();
 	}, 60_000);
 });
 
@@ -462,6 +559,8 @@ describe('E: no dd1604 id through matrix_counter (consultation-only, sequence-on
 
 	test('every user door refuses dd1604; no matrix_counter row exists for it', async () => {
 		const id = await plantRecomputeTask(T58);
+		const before = await taskById(id);
+		expect(before?.state, 'FLOOR: the planted row').toBe('pending');
 		await expect(createSectionRecord('dd1604', USER_ID)).rejects.toThrow('consultation-only');
 		await expect(duplicateSectionRecord('dd1604', id, USER_ID)).rejects.toThrow(
 			'consultation-only',
@@ -476,12 +575,175 @@ describe('E: no dd1604 id through matrix_counter (consultation-only, sequence-on
 			changedData: [{ action: 'set_data', id: null, value: [{ value: 'failed' }] }] as never,
 		}).catch((error: unknown) => ({ ok: false, message: String(error) }));
 		expect(saved.ok).toBe(false);
-		expect(await taskById(id)).toBeDefined();
+		// the save door's read-only-section refusal (consultation-only sections), not a shape / permission one
+		expect(saved.message ?? '', 'the save refused for another reason').toContain(
+			"Illegal save to read-only section 'dd1604'",
+		);
+		expect(await taskById(id), 'a refused door changed the row').toEqual(before);
 		const counters = (await sql.unsafe(
 			"SELECT count(*)::int AS n FROM matrix_counter WHERE tipo = 'dd1604'",
 		)) as { n: number }[];
 		expect(counters[0]?.n, 'a dd1604 id was allocated through matrix_counter').toBe(0);
 	}, 60_000);
+});
+
+describe('G: what a row stores, and the settle / inline edges', () => {
+	test('a stored change holds ADDRESSES and the verdict — never a value (a dd1604 reader sees no content)', async () => {
+		const locator = {
+			type: 'dd151',
+			section_tipo: 'zzx1',
+			section_id: 7,
+			from_component_tipo: 'zzx2',
+			tag_id: '3',
+			label: 'durable_obligation secret label',
+		};
+		const changed = await storedChangeOf({
+			tipo: 'zzx3',
+			saved: [{ id: 1, lang: 'lg-spa', value: 'durable_obligation secret after' }, locator],
+			removed: [],
+			before: [{ id: 1, lang: 'lg-spa', value: 'durable_obligation secret before' }],
+		});
+		expect(changed).toEqual({
+			tipo: 'zzx3',
+			saved: [{ type: 'dd151', section_tipo: 'zzx1', section_id: 7, from_component_tipo: 'zzx2' }],
+			removed: [],
+			unchanged: false,
+		});
+		expect(JSON.stringify(changed)).not.toContain('secret');
+		const same = [{ id: 1, lang: 'lg-spa', value: 'durable_obligation secret' }];
+		expect(
+			(await storedChangeOf({ tipo: 'zzx3', saved: same, removed: [], before: same })).unchanged,
+			'an unchanged literal re-save lost its verdict',
+		).toBe(true);
+	});
+
+	test('a clean drain whose row cannot be deleted counts UNSETTLED, not replayed; the row stays', async () => {
+		const id = await plantRecomputeTask(T58);
+		const spy = spyOn(store, 'deletePendingTask').mockImplementation(async () => {
+			throw new Error('durable_obligation: injected delete failure');
+		});
+		let outcome: Awaited<ReturnType<typeof replayPendingObligations>>;
+		let deletes = 0;
+		try {
+			outcome = await replayPendingObligations(id);
+			deletes = spy.mock.calls.length;
+		} finally {
+			spy.mockRestore();
+		}
+		expect(deletes, 'FLOOR: the delete was attempted').toBeGreaterThanOrEqual(1);
+		expect(outcome.unsettled).toBeGreaterThanOrEqual(1);
+		expect(outcome.replayed, 'an unsettled row was counted replayed').toBe(0);
+		expect((await taskById(id))?.state).toBe('running');
+	}, 60_000);
+
+	test('an INLINE write (no transaction) whose row cannot be written still drains in memory, counted, never thrown', async () => {
+		const r = await newRef();
+		await saveIndexer(r, [T58]);
+		await plantMirrorDrift(T58, r);
+		expect(await mirrorOf(T58)).not.toContain(r); // FLOOR
+		const unrecorded = getCounters().observers_obligation_unrecorded ?? 0;
+		const spy = spyOn(store, 'insertPendingTask').mockImplementation(async () => {
+			throw new Error('durable_obligation: injected insert failure');
+		});
+		let inserts = 0;
+		try {
+			await enqueueObservedChange(
+				{ table: TABLE, sectionTipo: TERM_SECTION, sectionId: T58 },
+				{ kind: 'recompute', slots: [MIRROR], actor: USER_ID },
+			);
+			inserts = spy.mock.calls.length;
+		} finally {
+			spy.mockRestore();
+		}
+		expect(inserts, 'FLOOR: the insert was attempted').toBe(1);
+		expect(await mirrorOf(T58), 'the committed write lost its propagation').toContain(r);
+		expect((getCounters().observers_obligation_unrecorded ?? 0) - unrecorded).toBe(1);
+	}, 60_000);
+});
+
+describe('H: THROUGH THE REAL SERVER (server.ts boot + graceful shutdown)', () => {
+	const ROOT = resolve(import.meta.dir, '../..');
+
+	async function healthy(socket: string): Promise<boolean> {
+		try {
+			return (await fetch('http://localhost/health', { unix: socket })).status === 200;
+		} catch {
+			return false;
+		}
+	}
+
+	test('the boot replays an orphan AFTER listen; a row written after the high-water read is left alone; SIGTERM waits for the drain in flight', async () => {
+		// the earlier legs' rows (a `running` unsettled one among them) would be replayed FIRST
+		for (const id of planted.splice(0)) await deletePendingTask(id);
+		// the orphan: a committed write whose mirror is stale, its obligation pending
+		const r = await newRef();
+		await saveIndexer(r, [T58]);
+		await plantMirrorDrift(T58, r);
+		expect(await mirrorOf(T58)).not.toContain(r); // FLOOR
+		const orphan = await plantRecomputeTask(T58);
+		// the drain will WAIT on the term row: shutdown has something in flight to wait for
+		const holder = await holdRows([{ table: TABLE, sectionTipo: TERM_SECTION, sectionId: T58 }]);
+		const scratch = mkdtempSync(join(tmpdir(), 'zzdo_')); // short: macOS caps socket paths at 104 bytes
+		chmodSync(scratch, 0o700);
+		const socket = join(scratch, 's.sock');
+		const server = Bun.spawn([process.execPath, 'run', 'src/server.ts'], {
+			cwd: ROOT,
+			env: {
+				...(process.env as Record<string, string>),
+				SERVER_UNIX_SOCKET: socket,
+				SERVER_TCP_PORT: '',
+				SERVER_TCP_TLS_CERT_FILE: '',
+				SERVER_TCP_TLS_KEY_FILE: '',
+				SERVER_SHUTDOWN_GRACE_MS: '30000',
+				DEDALO_SUPERVISED: 'true',
+				DEDALO_DIFFUSION_SCHEDULER_ENABLED: 'false',
+				DEDALO_MEDIA_PROCESSES_DIR: markProcessesDir(join(scratch, 'processes')),
+			},
+			stdout: 'pipe',
+			stderr: 'pipe',
+		});
+		let released = false;
+		let late = 0;
+		try {
+			const deadline = Date.now() + 90_000;
+			while (Date.now() < deadline && !(await healthy(socket))) {
+				if (server.exitCode !== null) throw new Error(`server exited ${server.exitCode}`);
+				await Bun.sleep(100);
+			}
+			expect(await healthy(socket), 'the server never answered /health').toBe(true);
+			// written AFTER listen: above the mark this boot read — never this boot's orphan
+			late = await plantRecomputeTask(T58);
+			// the boot replay claimed the orphan and its drain waits on the held row
+			expect(await waitUntilBlockedBy(holder.pid, 1, 60_000), 'no replay drain waited').toBe(true);
+			expect((await taskById(orphan))?.state).toBe('running');
+			server.kill('SIGTERM');
+			await Bun.sleep(1500); // the server is now shutting down WITH the drain in flight
+			expect(server.exitCode, 'shutdown did not wait for the drain in flight').toBeNull();
+			await holder.release();
+			released = true;
+			const killer = setTimeout(() => server.kill('SIGKILL'), 60_000);
+			const code = await server.exited;
+			clearTimeout(killer);
+			expect(code).toBe(0);
+		} finally {
+			if (!released) await holder.release();
+			if (server.exitCode === null) {
+				server.kill('SIGKILL');
+				await server.exited;
+			}
+			rmSync(scratch, { recursive: true, force: true });
+		}
+		expect(
+			await taskById(orphan),
+			'the drain did not settle before the pool closed',
+		).toBeUndefined();
+		expect(await mirrorOf(T58), 'the boot replay did not recompute the mirror').toContain(r);
+		const left = await taskById(late);
+		expect(left?.state, 'the boot replayed a row written after its high-water read').toBe(
+			'pending',
+		);
+		expect(left?.attempts).toBe(0);
+	}, 240_000);
 });
 
 describe('F: a database lacking the table (pre-0016) migrates and works', () => {
@@ -542,9 +804,9 @@ await withTransaction(async () => {
 	throw new Error('rollback');
 }).catch(() => undefined);
 const high = await store.pendingTaskHighWater();
-const listed = (await store.listReplayablePendingTasks('observer_obligation', high)).map((row) => row.sectionId);
+const listed = [...(await store.listReplayableTaskGroups('observer_obligation', high)).values()].flat();
 const deleted = await store.deletePendingTask(committed);
-const after = await store.listReplayablePendingTasks('observer_obligation', high);
+const after = [...(await store.listReplayableTaskGroups('observer_obligation', high)).values()].flat();
 console.log('RESULT ' + JSON.stringify({ state: verdict.state, applied: verdict.applied, committed, undone, listed, deleted, after: after.length }));
 await sql.close?.();
 process.exit(0);

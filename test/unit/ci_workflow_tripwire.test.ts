@@ -794,6 +794,10 @@ const NOT_HERMETIC: ReadonlyMap<string, string> = new Map([
 		'Every case builds the zzot / zzoh observer fixtures on the suite database, drives a real restore, undelete, bulk revert, create, duplicate or delete door, and reads back the stored mirrors, relation_search and Time Machine rows after COMMIT; the ledger it tests drains through the transaction commit lane, which exists only on a live suite Postgres.',
 	],
 	[
+		'test/unit/durable_observer_obligation_native.test.ts',
+		'Its dd1604 matrix_pending_task rows are written INSIDE suite-Postgres save transactions and read back across rollback and savepoint; leg A crashes a real child process between COMMIT and drain and the boot legs spawn the real server on the suite database to replay them; leg F restores the committed seed into a scratch database and runs the real boot migration lane on it. None of it exists without a live suite Postgres.',
+	],
+	[
 		'test/unit/media_files_info_lost_update_native.test.ts',
 		'Its legs are two-connection interleaves on the suite database: a second session holds an uncommitted write on the zzmu row while the update_cache and files_info doors run, and the wait is proven by pg_blocking_pids and a real 55P03 lock timeout, so the lost update it gates cannot be reproduced without a live suite Postgres.',
 	],

@@ -1627,11 +1627,13 @@ async function readObligationHighWater(): Promise<number> {
 async function replayOrphanedObligations(highWater: number): Promise<void> {
 	try {
 		const { replayPendingObligations } = await import('./core/section_record/obligation_ledger.ts');
-		const outcome = await replayPendingObligations(highWater);
-		const total = outcome.replayed + outcome.failed + outcome.unreadable;
+		// A shutdown stops the replay claiming rows (awaitObligationDrains waits for it).
+		const outcome = await replayPendingObligations(highWater, () => shuttingDown);
+		const total =
+			outcome.replayed + outcome.failed + outcome.unsettled + outcome.unreadable + outcome.stopped;
 		if (total > 0) {
 			console.warn(
-				`[boot] observer obligations a previous process left: ${outcome.replayed} replayed, ${outcome.failed} failed again, ${outcome.unreadable} unreadable (dd1604)`,
+				`[boot] observer obligations a previous process left: ${outcome.replayed} replayed, ${outcome.failed} failed again, ${outcome.unsettled} unsettled, ${outcome.unreadable} unreadable, ${outcome.stopped} left for the next boot (dd1604)`,
 			);
 		}
 	} catch (error) {

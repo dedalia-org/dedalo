@@ -76,6 +76,57 @@ const ADDITIVE_COLUMN_TAG = '-- SHARED-SCHEMA ADDITIVE COLUMN:';
 /** The tag a shared-schema new-matrix-table file MUST carry (verbatim). */
 const NEW_TABLE_TAG = '-- SHARED-SCHEMA NEW MATRIX TABLE:';
 
+/**
+ * CONSTRAINT 4 of the new-table exception (migrate.ts header): every table the
+ * lane creates is LEDGERED — its wire-contract entry (engineering/wire_contract/,
+ * which must name the table and the migration file) and its WRITER HOME (the one
+ * module that writes it, which must name the table). A new-table file whose
+ * table has no row here is refused, whatever its statements.
+ */
+interface NewTableLedger {
+	wc: string;
+	writer: string;
+}
+const NEW_TABLE_LEDGER: Readonly<Record<string, NewTableLedger>> = {
+	matrix_pending_task: {
+		wc: 'WC-2026-11-28-durable-observer-obligations',
+		writer: 'src/core/section_record/pending_task_store.ts',
+	},
+};
+
+/** Constraint 4 for one created table (see {@link NEW_TABLE_LEDGER}). */
+function ledgerViolations(
+	file: string,
+	table: string,
+	ledger: Readonly<Record<string, NewTableLedger>>,
+): string[] {
+	const entry = ledger[table];
+	if (entry === undefined) {
+		return [
+			`${file}: new table '${table}' has no NEW_TABLE_LEDGER row (its WC entry + writer home)`,
+		];
+	}
+	const read = (path: string): string | null => {
+		try {
+			return readFileSync(join(REPO, path), 'utf8');
+		} catch {
+			return null;
+		}
+	};
+	const violations: string[] = [];
+	const wc = read(join('engineering', 'wire_contract', `${entry.wc}.md`));
+	if (wc === null || !wc.includes(table) || !wc.includes(file)) {
+		violations.push(`${file}: '${entry.wc}' is missing or does not name '${table}' and '${file}'`);
+	}
+	const writer = read(entry.writer);
+	if (writer === null || !writer.includes(`'${table}'`)) {
+		violations.push(
+			`${file}: writer home '${entry.writer}' is missing or does not name '${table}'`,
+		);
+	}
+	return violations;
+}
+
 /** The seed schema a new-table file is judged against, statement for statement. */
 const SEED_SCHEMA = join(REPO, 'install', 'db', 'seed', 'schema.sql');
 
@@ -296,11 +347,13 @@ function judgeNewTableFile(
 	raw: string,
 	body: string,
 	seed: string,
+	ledger: Readonly<Record<string, NewTableLedger>>,
 ): { tables: string[]; violations: string[] } {
 	if (!raw.includes(NEW_TABLE_TAG)) return { tables: [], violations: [] };
 	const tables = createdTables(body);
 	const { admissible, violations } = admissibleNewTableStatements(seed, tables);
 	const named = violations.map((violation) => `${file}: ${violation}`);
+	for (const table of tables) named.push(...ledgerViolations(file, table, ledger));
 	if (tables.length === 0) named.push(`${file}: tagged '${NEW_TABLE_TAG}' but creates no table`);
 	if (!/\bSET\s+LOCAL\s+lock_timeout\b/i.test(body)) {
 		named.push(`${file}: a new-table file must bound its lock wait (SET LOCAL lock_timeout)`);
@@ -350,9 +403,10 @@ function judgeMigration(
 	file: string,
 	raw: string,
 	seed: string = readFileSync(SEED_SCHEMA, 'utf8'),
+	ledger: Readonly<Record<string, NewTableLedger>> = NEW_TABLE_LEDGER,
 ): FileVerdict {
 	const body = stripSqlComments(raw);
-	const newTable = judgeNewTableFile(file, raw, body, seed);
+	const newTable = judgeNewTableFile(file, raw, body, seed, ledger);
 	const violations: string[] = [...newTable.violations];
 	let additives = 0;
 	for (const hit of body.matchAll(FORBIDDEN_DML)) {
@@ -495,11 +549,29 @@ describe('migration shared-row tripwire — install/db/migrations/*.sql', () => 
 			const judged = judgeMigration('9999_probe.sql', text);
 			expect(judged.violations.length, `admitted: ${label}`).toBeGreaterThan(0);
 		}
+		// constraint 4: an unledgered table, a WC entry that does not name it, a writer home that does not
+		const zero = '0016_matrix_pending_task.sql';
+		const ledgered = NEW_TABLE_LEDGER.matrix_pending_task as NewTableLedger;
+		for (const [label, ledger] of [
+			['no ledger row', {}],
+			['WC entry missing', { matrix_pending_task: { ...ledgered, wc: 'WC-1999-01-01-probe' } }],
+			[
+				'WC entry names another table',
+				{ matrix_pending_task: { ...ledgered, wc: 'WC-2026-11-28-username-unique-on-save' } },
+			],
+			[
+				'writer home names another table',
+				{ matrix_pending_task: { ...ledgered, writer: 'src/core/db/postgres.ts' } },
+			],
+		] as [string, Record<string, NewTableLedger>][]) {
+			const judged = judgeMigration(zero, raw, readFileSync(SEED_SCHEMA, 'utf8'), ledger);
+			expect(judged.violations.length, `admitted: ${label}`).toBeGreaterThan(0);
+		}
 		// a seed that puts an index on the table refuses the file too
 		const seed = readFileSync(SEED_SCHEMA, 'utf8');
 		const indexed = `${seed}\nCREATE INDEX probe_idx ON public.matrix_pending_task USING btree (section_id);\n`;
 		expect(judgeMigration('9999_probe.sql', raw, indexed).violations.length).toBeGreaterThan(0);
-		expect(judgeMigration('9999_probe.sql', raw).violations).toEqual([]);
+		expect(judgeMigration('0016_matrix_pending_task.sql', raw).violations).toEqual([]);
 	});
 
 	test('anti-vacuity: the additive-column exception admits ONLY its exact shape', () => {

@@ -150,7 +150,7 @@ export async function insertPendingTask(task: NewPendingTask): Promise<number> {
 				{
 					id: 1,
 					type: 'dd151',
-					section_id: String(task.actor),
+					section_id: task.actor,
 					section_tipo: 'dd128',
 					from_component_tipo: t.who,
 				},
@@ -305,28 +305,55 @@ export async function pendingTaskHighWater(): Promise<number> {
 	}
 }
 
+/** The replayable-row predicate (kind `$1`; state pending or running; id up to `$2`). */
+function replayableWhere(): string {
+	const t = PENDING_TASK_TIPOS;
+	return `section_tipo = '${PENDING_TASK_SECTION_TIPO}' AND section_id <= $2
+		   AND "string"->'${t.kind}'->0->>'value' = $1
+		   AND "string"->'${t.state}'->0->>'value' IN ('pending', 'running')`;
+}
+
 /**
  * Every REPLAYABLE task of `kind` (state pending or running — a `running` one
- * is a replay a previous process died in) up to `highWater`, in id order (=
- * write order: the ids come from one sequence).
+ * is a replay a previous process died in) up to `highWater`, as its payload's
+ * `group` → task ids in id order (= write order: the ids come from one
+ * sequence); groups in the order of their first id. Ids and groups only — a
+ * replay loads the payloads page by page ({@link loadPendingTasks}). Kind and
+ * state are filtered IN SQL: `failed` rows stay for the operator, never read.
+ * A payload with no `group` is its own group (`task:<id>`).
  */
-export async function listReplayablePendingTasks(
+export async function listReplayableTaskGroups(
 	kind: string,
 	highWater: number,
-): Promise<PendingTaskRow[]> {
-	if (highWater <= 0) return [];
-	const t = PENDING_TASK_TIPOS;
-	// kind and state filtered IN SQL: `failed` rows stay in the table for the
-	// operator and are never read back by a boot.
+): Promise<Map<string, number[]>> {
+	const groups = new Map<string, number[]>();
+	if (highWater <= 0) return groups;
+	const rows = (await sql.unsafe(
+		`SELECT section_id, misc->'${PENDING_TASK_TIPOS.payload}'->0->'value'->>'group' AS task_group
+		   FROM "${PENDING_TASK_TABLE}"
+		  WHERE ${replayableWhere()}
+		  ORDER BY section_id`,
+		[kind, highWater],
+	)) as { section_id: number; task_group: string | null }[];
+	for (const row of rows) {
+		const id = Number(row.section_id);
+		const group = row.task_group ?? `task:${id}`;
+		const ids = groups.get(group);
+		if (ids === undefined) groups.set(group, [id]);
+		else ids.push(id);
+	}
+	return groups;
+}
+
+/** The tasks of `ids` (one page of a replay), in id order. */
+export async function loadPendingTasks(ids: readonly number[]): Promise<PendingTaskRow[]> {
+	if (ids.length === 0) return [];
 	const rows = (await sql.unsafe(
 		`SELECT section_id, "string", "number", misc FROM "${PENDING_TASK_TABLE}"
-		 WHERE section_tipo = $1 AND section_id <= $2
-		   AND "string"->'${t.kind}'->0->>'value' = $3
-		   AND "string"->'${t.state}'->0->>'value' IN ('pending', 'running')
-		 ORDER BY section_id`,
-		[PENDING_TASK_SECTION_TIPO, highWater, kind],
+		  WHERE section_tipo = $1 AND section_id = ANY($2::int[])
+		  ORDER BY section_id`,
+		// an int array literal of numbers (the ids this store listed) — bound, never interpolated
+		[PENDING_TASK_SECTION_TIPO, `{${ids.map((id) => Math.trunc(id)).join(',')}}`],
 	)) as { section_id: number; string: unknown; number: unknown; misc: unknown }[];
-	return rows
-		.map(rowOf)
-		.filter((row) => row.kind === kind && (row.state === 'pending' || row.state === 'running'));
+	return rows.map(rowOf);
 }
