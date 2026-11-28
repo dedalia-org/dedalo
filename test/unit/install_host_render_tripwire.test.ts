@@ -70,8 +70,10 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { CONFIG_CATALOG } from '../../src/config/catalog/index.ts';
 import {
+	PLANNED_KEYS,
 	parseWritableRootsManifest,
 	type WritableRootsManifest,
+	writableRootsRefusal,
 	writableRootsViolations,
 } from '../../src/config/writable_roots.ts';
 import type { HostCommand, HostPlanCtx } from '../../src/core/install/host/contract.ts';
@@ -804,6 +806,36 @@ describe('the writable roots: ReadWritePaths= covers every answered path; the ma
 						{ label: 'MEDIA_PATH', path: '/data/elsewhere/dedalo/media' },
 					]),
 				).toEqual(['MEDIA_PATH /data/elsewhere/dedalo/media']);
+				// RCD-33: the plan's places, by .env key — exactly the engine's planned keys
+				expect(Object.keys(manifest.planned).sort()).toEqual([...PLANNED_KEYS].sort());
+				expect(manifest.planned).toEqual({
+					MEDIA_PATH: paths.media,
+					DEDALO_BACKUP_DIR: paths.backupDir,
+					SERVER_UNIX_SOCKET: paths.socket,
+				});
+				// … and the render's own planned places pass the engine's judge
+				const planned = PLANNED_KEYS.map((key) => {
+					const value = manifest.planned[key] as string;
+					const path = key === 'SERVER_UNIX_SOCKET' ? dirname(value) : value;
+					return { label: key, path, key, value };
+				});
+				expect(writableRootsViolations(manifest.read_write_paths, planned)).toEqual([]);
+				// RCD-33 end to end: MEDIA_PATH moved in .env → the re-render (the SAME answers)
+				// renders the SAME manifest, so the remedy is the plan's value, not the re-render
+				const again = instanceManifests(paths, answers, stampOf(ctx))[0]?.content;
+				expect(again).toBe(manifests[0]?.content);
+				const scratchManifest = join(
+					mkdtempSync(join(tmpdir(), 'dedalo_zzrcd33_render_')),
+					'roots.json',
+				);
+				writeFileSync(scratchManifest, again ?? '');
+				const moved = '/data/elsewhere/dedalo/media';
+				const refusal = writableRootsRefusal(scratchManifest, [
+					{ label: 'MEDIA_PATH', path: moved, key: 'MEDIA_PATH', value: moved },
+				]);
+				rmSync(dirname(scratchManifest), { recursive: true, force: true });
+				expect(refusal).toContain(`MEDIA_PATH=${paths.media} in .env again`);
+				expect(refusal).not.toContain(manifest.refresh);
 			});
 		}
 	}

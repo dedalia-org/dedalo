@@ -17,10 +17,14 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { config } from '../../src/config/config.ts';
 import {
 	type ConfiguredWritablePath,
+	configuredWritablePaths,
+	PLANNED_KEYS,
 	parseWritableRootsManifest,
 	pathUnderRoot,
+	violationClass,
 	writableRootsRefusal,
 	writableRootsViolations,
 } from '../../src/config/writable_roots.ts';
@@ -201,14 +205,17 @@ describe("the writable roots: a configured path outside the unit's roots refuses
 		expect(writableRootsRefusal('', inside)).toBeNull();
 	});
 
-	test('a path outside every root → the refusal names the path, the roots and the re-render command', () => {
+	test('a path outside every root → the refusal names the path, the roots and a remedy', () => {
 		const moved = [...inside, { label: 'MEDIA_PATH', path: '/data/museum/dedalo/media' }];
 		const refusal = writableRootsRefusal(file('moved.json', manifest()), moved);
 		expect(refusal).not.toBeNull();
 		expect(refusal).toContain('MEDIA_PATH /data/museum/dedalo/media');
 		expect(refusal).toContain('ProtectSystem=strict');
 		expect(refusal).toContain('/home/ded_zzisb /srv/dedalo/zzisb /run/dedalo-zzisb /tmp');
-		expect(refusal).toContain('host_units_refresh.ts --instance zzisb');
+		// RCD-33: no `planned` map in this manifest → the remedy is to move it under a root,
+		// never the re-render (which renders the plan again, not .env)
+		expect(refusal).toContain('Move MEDIA_PATH back under a listed root in .env');
+		expect(refusal).not.toContain('host_units_refresh.ts');
 		// the paths that ARE under a root are not named
 		expect(refusal).not.toContain('/srv/dedalo/zzisb/dedalo/media');
 	});
@@ -250,6 +257,186 @@ describe("the writable roots: a configured path outside the unit's roots refuses
 		const parsed = parseWritableRootsManifest(manifest());
 		expect(typeof parsed).toBe('object');
 		expect((parsed as { instance: string }).instance).toBe('zzisb');
+	});
+});
+
+/**
+ * RCD-33 (2026-11-28): THE REMEDY FIXES THE CAUSE. The re-render command
+ * renders the install's PLAN (frozen answers), never `.env` — so for a
+ * MEDIA_PATH / DEDALO_BACKUP_DIR / SERVER_UNIX_SOCKET moved in `.env` it renders
+ * the very same roots and the next boot refuses again (exit 78 → refresh →
+ * exit 78, the instance down until the operator guesses the revert). The
+ * manifest now carries the plan's places (`planned`); the refusal names, per
+ * path, the remedy that works: put a moved planned key back (other storage is
+ * mounted at the planned place), re-render only a planned place the units
+ * predate, move any other path under a listed root.
+ */
+describe('RCD-33: the writable-roots refusal names a remedy that fixes the cause', () => {
+	const REFRESH =
+		'sudo /opt/dedalo/bun/1.4.4/bun run /home/ded_zzrcd33/dedalo/scripts/ops/host_units_refresh.ts --instance zzrcd33';
+	const PLANNED = {
+		MEDIA_PATH: '/srv/dedalo/zzrcd33/dedalo/media',
+		DEDALO_BACKUP_DIR: '/home/ded_zzrcd33/backups',
+		SERVER_UNIX_SOCKET: '/run/dedalo-zzrcd33/dedalo_ts.sock',
+	};
+	const manifestText = (over: Record<string, unknown> = {}) =>
+		JSON.stringify({
+			format: 1,
+			instance: 'zzrcd33',
+			stamp: 'abcdef0123456789',
+			read_write_paths: ['/home/ded_zzrcd33', '/srv/dedalo/zzrcd33', '/run/dedalo-zzrcd33', '/tmp'],
+			refresh: REFRESH,
+			planned: PLANNED,
+			...over,
+		});
+	const file = (name: string, text: string): string => {
+		const path = join(SCRATCH, `rcd33_${name}`);
+		writeFileSync(path, text);
+		return path;
+	};
+	const media = (value: string): ConfiguredWritablePath => ({
+		label: 'MEDIA_PATH',
+		path: value,
+		key: 'MEDIA_PATH',
+		value,
+	});
+	const base: ConfiguredWritablePath[] = [
+		{ label: 'the private directory', path: '/home/ded_zzrcd33/private' },
+		{
+			label: 'SERVER_UNIX_SOCKET (its directory)',
+			path: '/run/dedalo-zzrcd33',
+			key: 'SERVER_UNIX_SOCKET',
+			value: '/run/dedalo-zzrcd33/dedalo_ts.sock',
+		},
+	];
+
+	test('MEDIA_PATH moved in .env: the remedy is to set it back to the planned place (or mount there) — NOT the re-render, which renders the same roots', () => {
+		const refusal = writableRootsRefusal(file('moved.json', manifestText()), [
+			...base,
+			media('/data/museum/dedalo/media'),
+		]) as string;
+		expect(refusal).toContain('MEDIA_PATH /data/museum/dedalo/media lies outside');
+		expect(refusal).toContain('MEDIA_PATH=/srv/dedalo/zzrcd33/dedalo/media in .env again');
+		expect(refusal).toContain('mount it at /srv/dedalo/zzrcd33/dedalo/media');
+		// the command that cannot fix it is NOT offered
+		expect(refusal).not.toContain('host_units_refresh.ts');
+	});
+
+	test('the planned key compares by resolved value (a trailing slash is the planned place, not a move)', () => {
+		expect(violationClass(media('/srv/dedalo/zzrcd33/dedalo/media'), PLANNED)).toBe('unrendered');
+		expect(
+			violationClass(
+				{ ...media('/srv/dedalo/zzrcd33/dedalo/media'), value: '/srv/dedalo/zzrcd33/dedalo/media' },
+				{
+					MEDIA_PATH: '/srv/dedalo/zzrcd33/dedalo/media/',
+				},
+			),
+		).toBe('unrendered');
+		expect(violationClass(media('/data/m'), PLANNED)).toBe('moved');
+		expect(violationClass(media('/data/m'), {})).toBe('moved');
+		expect(violationClass({ label: 'MEDIA_PATH', path: '/data/m' }, PLANNED)).toBe('unplanned');
+		expect(violationClass({ label: 'DEDALO_GEOIP_DIR', path: '/data/geoip' }, PLANNED)).toBe(
+			'unplanned',
+		);
+	});
+
+	test('a planned place the units predate (value = plan, roots lack it): the re-render IS the remedy', () => {
+		const refusal = writableRootsRefusal(
+			file(
+				'stale.json',
+				manifestText({ read_write_paths: ['/home/ded_zzrcd33', '/run/dedalo-zzrcd33', '/tmp'] }),
+			),
+			[...base, media(PLANNED.MEDIA_PATH)],
+		) as string;
+		expect(refusal).toContain(`MEDIA_PATH ${PLANNED.MEDIA_PATH} lies outside`);
+		expect(refusal).toContain(`re-render them as root — ${REFRESH}`);
+		expect(refusal).not.toContain('in .env again');
+	});
+
+	test('an unplanned path (an export dir moved): move it under a listed root; the re-render is said NOT to open it', () => {
+		const refusal = writableRootsRefusal(file('unplanned.json', manifestText()), [
+			...base,
+			{ label: 'DEDALO_EXPORT_ARTIFACTS_DIR', path: '/data/exports' },
+		]) as string;
+		expect(refusal).toContain('Move DEDALO_EXPORT_ARTIFACTS_DIR back under a listed root in .env');
+		expect(refusal).toContain('a re-render cannot open a new place');
+		expect(refusal).not.toContain(REFRESH);
+	});
+
+	test('several classes at once: each path gets its own remedy, moved first', () => {
+		const refusal = writableRootsRefusal(file('mixed.json', manifestText()), [
+			...base,
+			media('/data/m'),
+			{
+				label: 'DEDALO_BACKUP_DIR',
+				path: '/data/b',
+				key: 'DEDALO_BACKUP_DIR',
+				value: '/data/b',
+			},
+			{ label: 'DEDALO_GEOIP_DIR', path: '/data/geoip' },
+		]) as string;
+		expect(refusal).toContain('lie outside');
+		expect(refusal).toContain('MEDIA_PATH=/srv/dedalo/zzrcd33/dedalo/media in .env again');
+		expect(refusal).toContain('DEDALO_BACKUP_DIR=/home/ded_zzrcd33/backups in .env again');
+		expect(refusal).toContain('Move DEDALO_GEOIP_DIR back under a listed root');
+		expect(refusal.indexOf('MEDIA_PATH=/srv')).toBeLessThan(
+			refusal.indexOf('Move DEDALO_GEOIP_DIR'),
+		);
+		expect(refusal.endsWith('Then start the instance again')).toBe(true);
+	});
+
+	test('a manifest before `planned` (2026-11-13 render): still parsed; a moved planned key is still told to go BACK (value unknown), never the useless re-render', () => {
+		const { planned: _dropped, ...legacy } = JSON.parse(manifestText()) as Record<string, unknown>;
+		const parsed = parseWritableRootsManifest(JSON.stringify(legacy));
+		expect(typeof parsed).toBe('object');
+		expect((parsed as { planned: unknown }).planned).toEqual({});
+		const refusal = writableRootsRefusal(file('legacy.json', JSON.stringify(legacy)), [
+			...base,
+			media('/data/m'),
+		]) as string;
+		expect(refusal).toContain(
+			'MEDIA_PATH is an install answer (the plan puts it at the value the install wrote;',
+		);
+		expect(refusal).toContain(
+			'set MEDIA_PATH in .env back to the value the install wrote — to use other storage, mount it at that place',
+		);
+		expect(refusal).not.toContain('Move MEDIA_PATH');
+		expect(refusal).not.toContain(REFRESH);
+	});
+
+	test('a malformed `planned` refuses (fail closed)', () => {
+		for (const planned of [[], 'x', null, { MEDIA_PATH: 'relative/media' }, { MEDIA_PATH: 3 }]) {
+			expect(parseWritableRootsManifest(manifestText({ planned })), JSON.stringify(planned)).toBe(
+				'planned is not a map of absolute paths',
+			);
+		}
+	});
+
+	test('the engine tags exactly the planned keys among its configured paths, with their configured values', () => {
+		const keyed = configuredWritablePaths().filter((entry) => entry.key !== undefined);
+		for (const entry of keyed)
+			expect(PLANNED_KEYS as readonly string[]).toContain(entry.key as string);
+		const mediaEntry = keyed.find((entry) => entry.key === 'MEDIA_PATH');
+		if (config.media.rootPath !== null) {
+			expect(mediaEntry?.value).toBe(resolve(config.media.rootPath));
+		}
+		// every planned key the config sets is tagged (none silently judged as 'unplanned')
+		const expected = [
+			config.media.rootPath ? 'MEDIA_PATH' : null,
+			config.ops.backupDir ? 'DEDALO_BACKUP_DIR' : null,
+			config.server.unixSocketPath !== '' ? 'SERVER_UNIX_SOCKET' : null,
+		].filter((key) => key !== null);
+		expect(keyed.map((entry) => entry.key).sort()).toEqual(expected.sort());
+		expect(expected.length).toBeGreaterThan(0);
+		const socket = keyed.find((entry) => entry.key === 'SERVER_UNIX_SOCKET');
+		if (socket !== undefined) {
+			expect(socket.value).toBe(resolve(config.server.unixSocketPath));
+			expect(socket.path).toBe(resolve(config.server.unixSocketPath, '..'));
+		}
+		// untagged: no key without a value
+		for (const entry of configuredWritablePaths().filter((e) => e.key === undefined)) {
+			expect(entry.value).toBeUndefined();
+		}
 	});
 });
 

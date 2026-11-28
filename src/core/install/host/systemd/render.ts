@@ -31,6 +31,7 @@
  */
 
 import { dirname } from 'node:path';
+import type { PlannedKey } from '../../../../config/writable_roots.ts';
 import type { InstallAnswers } from '../../install_plan.ts';
 import { LOCAL_PG_SOCKET_DIR } from '../../install_plan.ts';
 import type { InstancePaths } from '../layout.ts';
@@ -178,7 +179,7 @@ export function unitsRefreshCommand(
  */
 export const UNITS_REFRESH_SCRIPT = 'scripts/ops/host_units_refresh.ts';
 
-/** The manifest's JSON (format 1): the instance, the stamp, the roots, the re-render command. */
+/** The manifest's JSON (format 1): the instance, the stamp, the roots, the re-render command, the planned places. */
 export function writableRootsManifest(
 	paths: InstancePaths,
 	answers: InstallAnswers,
@@ -191,6 +192,12 @@ export function writableRootsManifest(
 			stamp: stamp.replace(/^# dedalo-install \S+ /, ''),
 			read_write_paths: writableRoots(paths, answers),
 			refresh: unitsRefreshCommand(paths),
+			// The plan's places by .env key (RCD-33): a re-render renders these, never .env.
+			planned: {
+				MEDIA_PATH: paths.media,
+				DEDALO_BACKUP_DIR: paths.backupDir,
+				SERVER_UNIX_SOCKET: paths.socket,
+			} satisfies Record<PlannedKey, string>,
 		},
 		null,
 		'\t',

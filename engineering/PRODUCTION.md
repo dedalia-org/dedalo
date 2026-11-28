@@ -130,13 +130,17 @@ is dropped), one quoted assignment per root (L8); the single-instance
 `deploy/dedalo-ts.service` carries the same list with its placeholders. The installer
 writes the SAME list as a JSON manifest beside the drop-in
 (`dedalo-writable-roots.json`: instance, stamp, `read_write_paths`, `refresh` = the
-root re-render command) and names it in the drop-in's
+root re-render command, `planned` = the plan's `MEDIA_PATH` / `DEDALO_BACKUP_DIR` /
+`SERVER_UNIX_SOCKET`) and names it in the drop-in's
 `DEDALO_WRITABLE_ROOTS_MANIFEST`; at boot, before any listener, the engine
 (`src/config/writable_roots.ts`, `startServer`) checks every path it is configured
 to write — the private dir, `MEDIA_PATH`, `DEDALO_BACKUP_DIR`, the export / ontology
 IO / transform / geoip dirs, the client publish dir, the socket dir, the instance
 dir the swap renames in, the temp dir — against the roots and REFUSES (exit 78,
-never restarted) naming the path and the command when one lies outside; a named
+never restarted) naming the path and THE REMEDY THAT FIXES IT when one lies outside
+(RCD-33 — the re-render renders the plan, never `.env`: a planned key moved in `.env` →
+set it back / mount other storage at the planned place; a planned place at its value but
+uncovered → the re-render command; any other path → move it under a listed root); a named
 manifest that is missing or malformed refuses too (fail closed). Unset manifest
 (docker, trial, developer): no check. So a `.env` path moved outside the roots is a
 refusal at boot with the fix in the line, never an `EROFS` in the middle of an upload.
