@@ -6,8 +6,10 @@
  *
  * File input is a `source` union:
  *   {kind:'path',   path}            — stdio/local agents; the path must
- *     resolve INSIDE DEDALO_MCP_MEDIA_IMPORT_DIR (realpath-checked, symlink
- *     escapes rejected); unset dir ⇒ the path source is DISABLED (fail-closed).
+ *     resolve INSIDE DEDALO_MCP_MEDIA_IMPORT_DIR (lexically first, then
+ *     realpath-checked, symlink escapes rejected; every unreadable path is ONE
+ *     undifferentiated refusal, no path echo — RCD-31); unset dir ⇒ the path
+ *     source is DISABLED (fail-closed).
  *   {kind:'base64', data, filename}  — in-app/remote agents; capped at
  *     DEDALO_MCP_MEDIA_MAX_BYTES (default 10 MB) BEFORE decode.
  *
@@ -17,7 +19,7 @@
  * payload dies in staging.
  */
 
-import { realpathSync } from 'node:fs';
+import { realpathSync, statSync } from 'node:fs';
 import { isAbsolute, resolve, sep } from 'node:path';
 import { z } from 'zod';
 import { config } from '../../../config/config.ts';
@@ -43,6 +45,49 @@ export type MediaSource =
 	| { kind: 'path'; path: string }
 	| { kind: 'base64'; data: string; filename: string };
 
+/**
+ * The ONE refusal of every path that is not a readable regular file inside the
+ * import dir (RCD-31). A missing file, a `..` traversal, a symlink escape, a
+ * directory and an outside file that EXISTS all answer these same bytes, and
+ * the sentence never echoes the path: a caller of the tool (the HTTP bridge
+ * included) cannot use it to learn what exists on the server's filesystem.
+ * `resource.not_found`, because from the caller's side that is the one true
+ * statement: there is no readable file of that name in the drop-box.
+ */
+function unreadableImportPath(): DedaloError {
+	return new DedaloError('resource.not_found', {
+		publicMessage:
+			'media source.path is not a readable file inside the media import directory (DEDALO_MCP_MEDIA_IMPORT_DIR).',
+	});
+}
+
+/** `candidate` is `root` or lies beneath it (both already normalized). */
+function isWithin(root: string, candidate: string): boolean {
+	return candidate === root || candidate.startsWith(root.endsWith(sep) ? root : root + sep);
+}
+
+/**
+ * Resolve `requested` to the real path of a regular file contained in
+ * `importDir`, or throw {@link unreadableImportPath}.
+ *
+ * LEXICAL containment FIRST: a path that does not even name a location under
+ * the import dir is refused before any filesystem call, so nothing outside the
+ * drop-box is ever stat'ed on a caller's behalf. Only then are BOTH sides
+ * realpath'ed — a symlink inside the dir pointing outside must not escape —
+ * and the target must be a regular file. Every failure is the same refusal.
+ */
+function containedImportFile(importDir: string, requested: string): string {
+	if (!isWithin(resolve(importDir), resolve(requested))) throw unreadableImportPath();
+	try {
+		const realRoot = realpathSync(resolve(importDir));
+		const realFile = realpathSync(resolve(requested));
+		if (isWithin(realRoot, realFile) && statSync(realFile).isFile()) return realFile;
+	} catch {
+		// missing / unreadable: the same refusal, below
+	}
+	throw unreadableImportPath();
+}
+
 /** Gate + load the bytes of a media source (fail-closed on every branch). */
 export async function loadMediaSource(
 	source: MediaSource,
@@ -65,23 +110,7 @@ export async function loadMediaSource(
 				publicMessage: 'media source.path must be absolute.',
 			});
 		}
-		// Realpath BOTH sides: a symlink inside the import dir pointing outside
-		// must not escape; a `..` traversal must not either.
-		let realRoot: string;
-		let realFile: string;
-		try {
-			realRoot = realpathSync(resolve(importDir));
-			realFile = realpathSync(resolve(source.path));
-		} catch {
-			throw new DedaloError('resource.not_found', {
-				publicMessage: `media source.path does not exist: ${source.path}`,
-			});
-		}
-		if (realFile !== realRoot && !realFile.startsWith(realRoot + sep)) {
-			throw new DedaloError('request.invalid', {
-				publicMessage: 'media source.path escapes DEDALO_MCP_MEDIA_IMPORT_DIR.',
-			});
-		}
+		const realFile = containedImportFile(importDir, source.path);
 		const file = Bun.file(realFile);
 		if (file.size > maxBytes) {
 			throw new DedaloError('mcp.media_too_large', {
