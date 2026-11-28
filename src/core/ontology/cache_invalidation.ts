@@ -99,10 +99,12 @@ export function isOntologyCacheClearerRegistered(clearer: CacheClearer): boolean
  * build that read the pre-write row must not re-seed a just-cleared cache with
  * it (stale-after-edit until the next ontology write). Same shape as
  * model_section.ts pairingEpoch; single-threaded, compared for equality only.
- * EVERY build-then-set ontology cache takes it (RCD-45): resolver.ts through
- * its own cacheWrite/cacheSet; the caches outside it (section/buttons.ts,
- * ontology/labels.ts, ontology/alias.ts) through memoizeAtGeneration /
- * memoizeOntologyRead below; structure_context buildCore (TODO-080). Gates:
+ * ADOPTED BY (RCD-45): resolver.ts through its own cacheWrite/cacheSet;
+ * section/buttons.ts, ontology/labels.ts, ontology/alias.ts through
+ * memoizeAtGeneration / memoizeOntologyRead below; structure_context buildCore
+ * (TODO-080). NOT YET by the other hub registrants — those still race; the
+ * exact list (with reasons) is pinned by the census in
+ * test/unit/ontology_derived_cache_generation_guard_native.test.ts. Gates:
  * test/unit/{ontology,resolver,ontology_derived_cache}_generation_guard_native.test.ts.
  */
 let ontologyGeneration = 0;
