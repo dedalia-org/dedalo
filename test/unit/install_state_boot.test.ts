@@ -18,6 +18,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { config } from '../../src/config/config.ts';
+import { unitsRefreshClause } from '../../src/config/units_refresh_command.ts';
 import {
 	type ConfiguredWritablePath,
 	configuredWritablePaths,
@@ -217,7 +218,7 @@ describe("the writable roots: a configured path outside the unit's roots refuses
 		// RCD-33: no `planned` map in this manifest → the remedy is to move it under a root,
 		// never the re-render (which renders the plan again, not .env)
 		expect(refusal).toContain('Move MEDIA_PATH back under a listed root in .env');
-		expect(refusal).not.toContain('host_units_refresh.ts');
+		expect(refusal).not.toContain('--refresh-units');
 		// the paths that ARE under a root are not named
 		expect(refusal).not.toContain('/srv/dedalo/zzisb/dedalo/media');
 	});
@@ -234,7 +235,9 @@ describe("the writable roots: a configured path outside the unit's roots refuses
 	test('a manifest that is named but missing, not JSON, or malformed → refused (fail closed), naming the re-render script', () => {
 		const missing = writableRootsRefusal(join(SCRATCH, 'no_such_manifest.json'), inside);
 		expect(missing).toMatch(/cannot be read \(ENOENT\)/);
-		expect(missing).toContain('host_units_refresh.ts');
+		// RCD-04: the installer's verb, never a script of the instance's tree
+		expect(missing).toContain('--refresh-units');
+		expect(missing).not.toContain('host_units_refresh');
 		expect(writableRootsRefusal(file('bad.json', '{ not json'), inside)).toMatch(
 			/malformed \(not JSON\)/,
 		);
@@ -274,8 +277,10 @@ describe("the writable roots: a configured path outside the unit's roots refuses
  * predate, move any other path under a listed root.
  */
 describe('RCD-33: the writable-roots refusal names a remedy that fixes the cause', () => {
+	// what a manifest rendered before RCD-04 holds — the refusal DERIVES the verb instead (OFFERED)
 	const REFRESH =
 		'sudo /opt/dedalo/bun/1.4.4/bun run /home/ded_rcdi33/dedalo/scripts/ops/host_units_refresh.ts --instance rcdi33';
+	const OFFERED = unitsRefreshClause('rcdi33');
 	const PLANNED = {
 		MEDIA_PATH: '/srv/dedalo/rcdi33/dedalo/media',
 		DEDALO_BACKUP_DIR: '/home/ded_rcdi33/backups',
@@ -321,7 +326,7 @@ describe('RCD-33: the writable-roots refusal names a remedy that fixes the cause
 		expect(refusal).toContain('MEDIA_PATH=/srv/dedalo/rcdi33/dedalo/media in .env again');
 		expect(refusal).toContain('mount it at /srv/dedalo/rcdi33/dedalo/media');
 		// the command that cannot fix it is NOT offered
-		expect(refusal).not.toContain('host_units_refresh.ts');
+		expect(refusal).not.toContain('--refresh-units');
 	});
 
 	test('the planned key compares by resolved value (a trailing slash is the planned place, not a move)', () => {
@@ -351,7 +356,7 @@ describe('RCD-33: the writable-roots refusal names a remedy that fixes the cause
 			[...base, media(PLANNED.MEDIA_PATH)],
 		) as string;
 		expect(refusal).toContain(`MEDIA_PATH ${PLANNED.MEDIA_PATH} lies outside`);
-		expect(refusal).toContain(`re-render them as root — ${REFRESH}`);
+		expect(refusal).toContain(`re-render them as root — ${OFFERED}`);
 		expect(refusal).not.toContain('in .env again');
 	});
 
@@ -362,7 +367,7 @@ describe('RCD-33: the writable-roots refusal names a remedy that fixes the cause
 		]) as string;
 		expect(refusal).toContain('Move DEDALO_EXPORT_ARTIFACTS_DIR back under a listed root in .env');
 		expect(refusal).toContain('a re-render cannot open a new place');
-		expect(refusal).not.toContain(REFRESH);
+		expect(refusal).not.toContain('--refresh-units');
 	});
 
 	test('several classes at once: each path gets its own remedy, moved first', () => {
@@ -406,7 +411,7 @@ describe('RCD-33: the writable-roots refusal names a remedy that fixes the cause
 		// the value is unknown to this manifest: the re-render writes the plan's places in, and the
 		// next start names it (RED before: no re-render named, the operator left with no value)
 		expect(refusal).toContain(
-			`(this manifest predates the plan's places, so it cannot name that value: re-render the units as root — ${REFRESH} — and the next start names it)`,
+			`(this manifest predates the plan's places, so it cannot name that value: re-render the units as root — ${OFFERED} — and the next start names it)`,
 		);
 		expect(manifestCarriesPlan(parsed as WritableRootsManifest)).toBe(false);
 		// a partial map is not the plan either (the render writes every planned key)
@@ -417,7 +422,7 @@ describe('RCD-33: the writable-roots refusal names a remedy that fixes the cause
 			...base,
 			media('/data/m'),
 		]) as string;
-		expect(current).not.toContain(REFRESH);
+		expect(current).not.toContain('--refresh-units');
 		expect(current).not.toContain('predates');
 	});
 

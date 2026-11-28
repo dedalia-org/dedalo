@@ -531,6 +531,10 @@ HERMETIC_TRIPWIRES=(
 	test/unit/install_host_resume_drill.test.ts
 	test/unit/install_host_render_tripwire.test.ts
 	test/unit/install_host_privilege_tripwire.test.ts
+	# --- 2026-11-28 (RCD-04, the --refresh-units verb). DB-free (re-verified with DB_HOST=127.0.0.1
+	#     DB_PORT=59999 DB_NAME=ci_hermetic_no_db): the same scratch seam + recording runner.
+	test/unit/operator_sudo_commands_tripwire.test.ts
+	test/unit/refresh_units_verb_native.test.ts
 	test/unit/install_host_selinux_native.test.ts
 	test/unit/install_host_identity_native.test.ts
 	test/unit/install_stack_steps_native.test.ts

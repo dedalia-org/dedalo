@@ -116,7 +116,6 @@ import {
 	instanceManifests,
 	renderTemplate,
 	UNIT_TEMPLATES,
-	UNITS_REFRESH_SCRIPT,
 	WRITABLE_ROOTS_MANIFEST,
 	writableRootsManifestPath,
 } from '../../src/core/install/host/systemd/render.ts';
@@ -1710,7 +1709,7 @@ describe('a unit that REFUSED to boot stops the first-boot wait at once (phase 5
 		// Past the engine steps (campaign 3e E3): the ✖ hint names the salt's read command, never the value.
 		const hint = outcome.hint.join('\n');
 		expect(hint).toContain('(DEDALO_SALT_STRING)');
-		expect(hint).toContain('read it with: sudo grep ^DEDALO_SALT_STRING=');
+		expect(hint).toContain(`read it with: sudo -u ded_${INSTANCE} grep ^DEDALO_SALT_STRING=`);
 		expect(hint).not.toContain('scratch-salt-value');
 		expect(outcome.message).toContain(`dedalo-ts@${INSTANCE}.service refused to boot (exit 78`);
 		expect(outcome.message).toContain(`journalctl -u dedalo-ts@${INSTANCE}.service`);
@@ -2015,7 +2014,7 @@ describe('an abort undoes only what it measured as created (review)', () => {
 		expect(deferred.deferred).toEqual([SERVER_TEMPLATE]);
 		expect(deferred.kept.length).toBe(UNIT_TEMPLATES.length - 1);
 		expect(deferred.blockers.map((b) => b.instance)).toEqual(['other']);
-		expect(deferred.blockers[0]?.refresh).toContain('host_units_refresh.ts --instance other');
+		expect(deferred.blockers[0]?.refresh).toContain('--instance other --refresh-units');
 		expect(deferred.blockers[0]?.reason).toContain(
 			`dedalo-ts@other.service.d/10-dedalo-install.conf`,
 		);
@@ -2031,29 +2030,23 @@ describe('an abort undoes only what it measured as created (review)', () => {
 			expect(readFileSync(join(host.root, path), 'utf8')).not.toContain('ReadWritePaths=');
 		}
 		expect(existsSync(join(host.root, writableRootsManifestPath('other')))).toBe(false);
-		// THE REMEDY is judged on the sibling's TREE. `other` has no tree here (as
-		// every instance installed from a release before the re-render command
-		// existed: the named script is a MISSING FILE there, and an earlier release's
-		// own refresh renders ITS drop-ins, never this release's) — so the remedy
-		// says to update that instance first, THEN run its command. RED before: the
-		// sentence named the command alone.
+		// THE REMEDY is judged on the sibling's TREE. `other` has no tree here: no
+		// build stamp to compare (RCD-04: the verb refuses an archive of another
+		// release than the instance runs, so the remedy says to make sure it runs
+		// this release first, THEN run its command).
 		const otherTree = recordedPlanContext('other', {
 			fs: hostFs(host.root, join(host.root, SCRATCH_DIR, 'owners.json')),
 			readRecord: readRecordOver(host),
 			source: host.source,
 		}).paths.tree;
-		expect(deferred.blockers[0]?.remedy).toContain('update that instance to this release first');
-		expect(deferred.blockers[0]?.remedy).toContain(`no ${UNITS_REFRESH_SCRIPT} in it`);
+		expect(deferred.blockers[0]?.remedy).toContain('cannot be compared');
 		expect(deferred.blockers[0]?.remedy).toContain(deferred.blockers[0]?.refresh ?? 'absent');
-		expect(deferred.next).toContain('update that instance to this release first');
-		// Its tree IS this release (the re-render command there, the same build
-		// stamp as this source tree): the remedy is its command alone.
+		expect(deferred.next).toContain('cannot be compared');
+		// Its tree IS this release (the same build stamp as this source tree): the
+		// remedy is its command alone.
 		const stamp = (sha: string) => `${sha} 2026-11-14T00:00:00+00:00 v7.0.0-beta.9\n`;
 		const plantTree = (buildInfo: string) => {
-			for (const [relative, content] of [
-				[UNITS_REFRESH_SCRIPT, '// the re-render command\n'],
-				[BUILD_INFO_PATH, buildInfo],
-			]) {
+			for (const [relative, content] of [[BUILD_INFO_PATH, buildInfo]]) {
 				const real = join(host.root, otherTree, relative as string);
 				mkdirSync(dirname(real), { recursive: true });
 				writeFileSync(real, content as string);
@@ -2081,7 +2074,7 @@ describe('an abort undoes only what it measured as created (review)', () => {
 			'cannot be compared',
 		);
 		rmSync(join(host.root, otherTree), { recursive: true, force: true });
-		expect(siblingTreeVerdict(deps.fs, otherTree, host.source)).toBe('no_command');
+		expect(siblingTreeVerdict(deps.fs, otherTree, host.source)).toBe('unknown');
 		// every refresh above reloaded once and wrote nothing of the sibling's
 		expect(calls.every((argv) => argv.join(' ') === 'daemon-reload')).toBe(true);
 		for (const path of legacyDropins) {
@@ -2158,7 +2151,7 @@ describe('an abort undoes only what it measured as created (review)', () => {
 		expect(readFileSync(join(host2.root, SERVER_TEMPLATE), 'utf8')).toBe(older2);
 		const transcript = run.transcript.lines.join('\n');
 		expect(transcript).toContain('KEPT (dedalo-ts@.service)');
-		expect(transcript).toContain('host_units_refresh.ts --instance other');
+		expect(transcript).toContain('--instance other --refresh-units');
 		expect(transcript).not.toContain('upgraded to this one');
 		expect(readStateFile(join(host2.root, RUN_DIR))?.created.host?.units).toEqual([]);
 		// the Review's command list is unchanged (the deferral is the run's, said in its line)
@@ -2645,7 +2638,7 @@ describe('the HOST owns the one-time salt display (C3-18)', () => {
 		expect(first.transcript.shown).toEqual([]);
 		expect(first.transcript.lines.join('\n')).not.toContain('scratch-salt-value');
 		expect(first.transcript.lines.join('\n')).toContain(
-			`read it with: sudo grep ^DEDALO_SALT_STRING= /home/ded_${INSTANCE}/private/.env`,
+			`read it with: sudo -u ded_${INSTANCE} grep ^DEDALO_SALT_STRING= /home/ded_${INSTANCE}/private/.env`,
 		);
 		expect(readStateFile(join(host.root, RUN_DIR))?.created.host?.salt_shown).toBe(false);
 		// A resume on a terminal (the install is complete: nothing runs) shows it, once.

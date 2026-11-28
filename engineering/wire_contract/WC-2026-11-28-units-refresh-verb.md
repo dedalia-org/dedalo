@@ -1,0 +1,55 @@
+# WC-2026-11-28-units-refresh-verb — every operator re-render command is the installer's `--refresh-units` verb; root never runs a file of the instance folder
+
+- **Date:** 2026-11-28 (RC delta audit RCD-04).
+- **Decision:** owner ruling 2026-11-28, OPTION 1 — the installer's contract "installs, does not
+  maintain" is AMENDED by one maintenance verb. F2/Q4 law: root never runs a file the service user
+  can replace; the instance folder (tree, `.env`, install stamp) is the service user's.
+- **Shape before:** every engine-emitted re-render offer was
+  `sudo <bun> run <tree>/scripts/ops/host_units_refresh.ts --instance <i>` — root executing a script
+  of the instance's own (service-user-writable) tree. Emitters: the writable-roots manifest's
+  `refresh` (written by the render, echoed verbatim by the boot refusal and by the update run's
+  `host_units` offer/detail), the `legacy` offer, the runtime step's re-stage line, the sibling
+  remedy (`no_command` when the sibling's tree lacked the script). The closing To-do's salt read was
+  `sudo grep ^DEDALO_SALT_STRING= <private>/.env`.
+- **Shape after:**
+  - **the verb** (one spelling, `src/config/units_refresh_command.ts`):
+    `sudo sh install.sh --release "$URL" --release-sha256 "$SHA" -- --route production --instance <i> --refresh-units`,
+    with the recipe `UNITS_REFRESH_RECIPE` (URL = the release archive of the version the instance
+    runs, from the official code server; SHA from its published `.sha256`, compared with the GitHub
+    release listing; `install.sh` a downloaded copy, never one inside the instance folder).
+    `"$URL"` / `"$SHA"` are shell variables, never pre-filled: the engine's own inputs are
+    service-user-writable, so it must not choose root's archive.
+  - **the run** (`host/production/refresh_units_verb.ts`): only from a stage install.sh verified and
+    extracted as root — `realpath` = the path, under `/var/lib/dedalo-install/release/<64 hex>/tree`,
+    every stage dir a real directory owned by root (uid 0), not group/other-writable; the stage's
+    `build_info.txt` must be the instance tree's release (both named on refusal). Then it renders
+    the units from the STAGE (templates judged by the stage's ledger, the sibling law unchanged),
+    re-stages every `ROOT_RUN_SCRIPTS` copy into `/opt/dedalo/instances/<i>/bin/` from the stage, one
+    `daemon-reload`, and stops. Every refusal precedes every write and every systemctl.
+  - **the flag** (`install_plan.ts`): `--refresh-units` takes exactly `--route production --instance
+    <i>` and nothing else; not root → exit 77; refused → exit 1 with the recipe.
+  - **the manifest's `refresh`** (`dedalo-writable-roots.json`, `format` stays 1) now holds the verb
+    and is INFORMATIONAL: the boot refusal (`writable_roots.ts`) and the update run's `host_units`
+    (`differs` / `manifest_predates_plan` / `legacy` / `manifest_unreadable` — `offer` and detail)
+    DERIVE the command from the manifest's `instance` (an unreadable manifest or a non-instance name
+    → the literal `<i>`), never echo `refresh` — a pre-RCD-04 manifest names the in-tree script.
+    Details end with the recipe clause.
+  - **the sibling verdict** (`units.ts siblingTreeVerdict`): `no_command` is gone; a sibling is
+    judged by its `build_info.txt` sha alone (`same_release` / `other_release` / `unknown`, a missing
+    tree `unknown`).
+  - **removed:** `scripts/ops/host_units_refresh.ts`.
+  - **the salt read** (closing To-do, ✖ block, hint lines): `sudo -u <service user> grep
+    ^DEDALO_SALT_STRING= <private>/.env`.
+- **Supersedes:** the `offer`/`refresh` spellings of WC-2026-10-30-update-run (§ host_units and the
+  2026-11-14 addendum's `no_command`) and the `<refresh>` echo of WC-2026-11-28-writable-roots-remedy;
+  their classes, states and sentences otherwise stand.
+- **Gate reconciliation:** TS-only; no parity gate or fixture touched (no re-harvest). New gates:
+  `operator_sudo_commands_tripwire` (every emitted `sudo` command measured from the real emitters
+  resolves nowhere inside an instance folder as root; every re-render offer IS the verb; census of
+  `sudo` emitters) and `refresh_units_verb_native` (each stage refusal before any write, the run,
+  the flag, the CLI wiring). Updated: `install_state_boot`, `update_run_state_machine_native`,
+  `update_cli_native`, `install_host_steps_native`, `install_host_render_tripwire`,
+  `install_production_docs_native` (D3 salt command).
+- **Not changed:** the update run still never writes `/etc/systemd` (it offers, root runs); the
+  `/health` wire view; a pre-RCD-04 manifest keeps its old `refresh` bytes until the verb re-renders it
+  (harmless — nothing reads it).

@@ -130,7 +130,8 @@ is dropped), one quoted assignment per root (L8); the single-instance
 `deploy/dedalo-ts.service` carries the same list with its placeholders. The installer
 writes the SAME list as a JSON manifest beside the drop-in
 (`dedalo-writable-roots.json`: instance, stamp, `read_write_paths`, `refresh` = the
-root re-render command, `planned` = the plan's `MEDIA_PATH` / `DEDALO_BACKUP_DIR` /
+root re-render command as written — INFORMATIONAL, the engine derives the command from
+`instance` (RCD-04: a pre-RCD-04 manifest names a script inside the instance's tree), `planned` = the plan's `MEDIA_PATH` / `DEDALO_BACKUP_DIR` /
 `SERVER_UNIX_SOCKET`) and names it in the drop-in's
 `DEDALO_WRITABLE_ROOTS_MANIFEST`; at boot, before any listener, the engine
 (`src/config/writable_roots.ts`, `startServer`) checks every path it is configured
@@ -144,9 +145,17 @@ uncovered → the re-render command; any other path → move it under a listed r
 manifest that is missing or malformed refuses too (fail closed). Unset manifest
 (docker, trial, developer): no check. So a `.env` path moved outside the roots is a
 refusal at boot with the fix in the line, never an `EROFS` in the middle of an upload.
-**The re-render command** —
-`sudo /opt/dedalo/bun/<pin>/bun run <tree>/scripts/ops/host_units_refresh.ts --instance <i>`
-(`host/production/units_refresh.ts`) — renders this release's templates and the
+**The re-render command** — THE INSTALLER'S ONE MAINTENANCE VERB (RCD-04, owner ruling
+2026-11-28; amends "the installer installs, does not maintain" by exactly this verb):
+`sudo sh install.sh --release "$URL" --release-sha256 "$SHA" -- --route production --instance <i> --refresh-units`
+(one spelling: `src/config/units_refresh_command.ts`; `host/production/refresh_units_verb.ts`
+→ `units_refresh.ts`). Root runs ONLY the release install.sh verified against the operator's
+sha (taken from the master's `<archive>.sha256`, never filled in by the engine — its tree,
+stamp and `.env` are the service user's) and staged root-owned at
+`/var/lib/dedalo-install/release/<sha256>/tree/`: the verb MEASURES that stage (the path
+grammar, no symlink, every dir root-owned and writable by root alone) and refuses a checkout,
+the instance's tree, or an archive of another release than the instance's (`build_info.txt`
+stamps). It re-stages `bin/` (`runtime.ts scriptWrites`), then renders this release's templates and the
 instance's drop-ins + manifest from the frozen plan (`/var/lib/dedalo-install/<i>/`)
 exactly as `host_units` does, writes absent templates, UPGRADES one an earlier release
 shipped, refuses a foreign one, rewrites the instance files, `daemon-reload`s and leaves
@@ -164,10 +173,10 @@ rendered from its own frozen record (`host/production/instance_record.ts`, the o
 derivation the refresh uses too) and byte-equal on disk. Otherwise the upgrade is DEFERRED:
 the earlier template is kept, the step's line / the refresh's report name each blocking
 instance with its REMEDY (`UnitsRefreshReport.deferred` + `blockers[].remedy`, judged on the
-sibling's TREE by `siblingTreeVerdict`: its own re-render command when the tree holds the
-script and the same `build_info.txt` sha as this source; "update that instance to this release
-first, then …" when the script is absent or the stamps differ — a sibling on an earlier release
-has no re-render command in its tree and its own refresh renders its release's drop-ins), and
+sibling's TREE by `siblingTreeVerdict`: its own re-render command when its `build_info.txt` sha
+equals this source's; "update that instance to this release first, then …" when the stamps
+differ — the verb refuses an archive of another release than the instance runs, and an earlier
+release renders its own drop-ins; "cannot be compared" when a stamp is missing), and
 the LAST instance brought to this release upgrades the template; a sibling whose record cannot
 be read — absent, corrupt or of another schema; a throwing reader is caught in `siblingBlocker`
 — blocks too (fail closed), and never stops the refreshing instance's own files being

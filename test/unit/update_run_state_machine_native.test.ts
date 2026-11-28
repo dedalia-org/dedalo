@@ -30,6 +30,7 @@ import {
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { migrationSha256 } from '../../install/db/migration_ledger.ts';
+import { unitsRefreshCommand } from '../../src/config/units_refresh_command.ts';
 import { OS_ROWS } from '../../src/core/install/host/os_support.ts';
 import {
 	renderTemplate,
@@ -472,8 +473,7 @@ describe('post-verify', () => {
 	});
 
 	test("host_units (C33): the host's templates vs this release's render — ALWAYS ok; a difference is an OFFER (the root re-render command), never a failure", async () => {
-		const refresh =
-			'sudo /opt/dedalo/bun/1.4.4/bun run /home/ded_zzhu/dedalo/scripts/ops/host_units_refresh.ts --instance zzhu';
+		const refresh = unitsRefreshCommand('zzhu');
 		const of = async (state: HostUnitsState) =>
 			(await verifyRun(journal, reads({ hostUnits: async () => state }))).verdicts.find(
 				(v) => v.id === 'host_units',
@@ -564,7 +564,7 @@ describe('post-verify', () => {
 		expect(unreadable.ok).toBe(true);
 		expect(unreadable.offer).toBeUndefined();
 		expect(unreadable.detail).toContain('not JSON');
-		expect(unreadable.detail).toContain('host_units_refresh.ts');
+		expect(unreadable.detail).toContain('--refresh-units');
 		// RCD-33 review: templates current but the manifest predates `planned` → ok, the
 		// re-render OFFERED (it rewrites the manifest; a boot refusal could not name the value)
 		const predates = await of({
@@ -591,8 +591,11 @@ describe('post-verify', () => {
 	test("readHostUnitsState (C33): no manifest named → not_systemd; the manifest's refresh is the offer; a template absent or of other bytes differs, this release's render (any OS row) is current", async () => {
 		const host = scratchRoot();
 		const manifest = join(host, 'dedalo-writable-roots.json');
-		const refresh =
+		// a manifest rendered BEFORE RCD-04 names a script inside the instance's tree:
+		// the read DERIVES the verb from `instance`, never echoes this (RED before: echoed)
+		const oldInTree =
 			'sudo /opt/dedalo/bun/1.4.4/bun run /home/ded_zzhu/dedalo/scripts/ops/host_units_refresh.ts --instance zzhu';
+		const refresh = unitsRefreshCommand('zzhu');
 		writeFileSync(
 			manifest,
 			JSON.stringify({
@@ -600,7 +603,7 @@ describe('post-verify', () => {
 				instance: 'zzhu',
 				stamp: 'x',
 				read_write_paths: ['/home/ded_zzhu'],
-				refresh,
+				refresh: oldInTree,
 				planned: {
 					MEDIA_PATH: '/srv/dedalo/zzhu/dedalo/media',
 					DEDALO_BACKUP_DIR: '/home/ded_zzhu/backups',
@@ -637,9 +640,7 @@ describe('post-verify', () => {
 			installDir: dirname(source),
 			templates: [...UNIT_TEMPLATES].sort(),
 		});
-		expect((legacy as { refresh: string }).refresh).toEndWith(
-			`${join(source, 'scripts/ops/host_units_refresh.ts')} --instance <i>`,
-		);
+		expect((legacy as { refresh: string }).refresh).toBe(unitsRefreshCommand('<i>'));
 		const cgroup = '/proc/self/cgroup';
 		const underUnit = async (unit: string) => {
 			files.set(cgroup, `0::/system.slice/system-dedalo\\x2dts.slice/${unit}\n`);
@@ -837,18 +838,16 @@ describe('post-verify', () => {
 		const atHome = await legacyOf(defaultTree);
 		expect(atHome.kind).toBe('legacy');
 		expect(atHome.instance).toBe('rcdi32');
-		expect(atHome.refresh).toEndWith(
-			`${join(defaultTree, 'scripts/ops/host_units_refresh.ts')} --instance rcdi32`,
-		);
+		expect(atHome.refresh).toBe(unitsRefreshCommand('rcdi32'));
 		expect(atHome.refresh).not.toContain('--instance ded_');
 		// a custom install folder (any name): the registry's map, trailing slash normalised
 		const atMuseum = await legacyOf(customTree);
 		expect(atMuseum.instance).toBe('rcdj32b');
-		expect(atMuseum.refresh).toEndWith('--instance rcdj32b');
+		expect(atMuseum.refresh).toBe(unitsRefreshCommand('rcdj32b'));
 		// a tree the registry does not list: no name guessed — the operator's to give, and said
 		const lone = await legacyOf(loneTree);
 		expect(lone.instance).toBeNull();
-		expect(lone.refresh).toEndWith('--instance <i>');
+		expect(lone.refresh).toBe(unitsRefreshCommand('<i>'));
 		const detailOf = async (source: string) => {
 			const run = await verifyRun(
 				journal,
@@ -864,13 +863,13 @@ describe('post-verify', () => {
 		expect(loneVerdict?.detail).toContain('--instance <i>');
 		expect(loneVerdict?.detail).toContain(REGISTRY);
 		expect(loneVerdict?.detail).toContain(dirname(loneTree));
-		expect((await detailOf(defaultTree))?.offer).toEndWith('--instance rcdi32');
+		expect((await detailOf(defaultTree))?.offer).toBe(unitsRefreshCommand('rcdi32'));
 		expect((await detailOf(defaultTree))?.detail).not.toContain('<i>');
 		// two entries claiming the same folder: ambiguous — never one of them picked
 		files.set(`${REGISTRY}/rcdj32dup.json`, entry('rcdj32dup', homeDir));
 		const ambiguous = await legacyOf(defaultTree);
 		expect(ambiguous.instance).toBeNull();
-		expect(ambiguous.refresh).toEndWith('--instance <i>');
+		expect(ambiguous.refresh).toBe(unitsRefreshCommand('<i>'));
 	});
 
 	test('RCD-32 review: the registry match compares the SAME FOLDER, not the same spelling — a symlinked component on either side (the running tree is realpath-resolved, the entry is written as the operator typed it) still names the one instance', async () => {
@@ -911,7 +910,7 @@ describe('post-verify', () => {
 		const realSide = await stateOf(tree);
 		expect(realSide.kind).toBe('legacy');
 		expect(realSide.instance).toBe('rcdj32ln');
-		expect(realSide.refresh).toEndWith('--instance rcdj32ln');
+		expect(realSide.refresh).toBe(unitsRefreshCommand('rcdj32ln'));
 		// the reverse: the entry real, the tree reached through the link
 		files.set(
 			`${REGISTRY}/rcdj32ln.json`,

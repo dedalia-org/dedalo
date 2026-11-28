@@ -247,9 +247,13 @@ export function childFailure(
 	return `${what}${said} — ${consequence} (exit ${result.exitCode})`;
 }
 
-/** The command that reads the salt back (the instance's .env is 0600, its user's). */
+/**
+ * The command that reads the salt back (the instance's .env is 0600, its user's)
+ * — AS that user: root never reads a path inside the instance dir, which the
+ * service user controls (RCD-04: operator_sudo_commands_tripwire).
+ */
 function saltCommand(ctx: HostPlanCtx): string {
-	return `sudo grep ^DEDALO_SALT_STRING= ${ctx.paths.privateDir}/.env`;
+	return `sudo -u ${ctx.paths.user} grep ^DEDALO_SALT_STRING= ${ctx.paths.privateDir}/.env`;
 }
 
 /**

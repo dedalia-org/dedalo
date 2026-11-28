@@ -35,6 +35,7 @@ import {
 	readMigrationLedger,
 } from '../../../../install/db/migration_ledger.ts';
 import { isOnlineMigration } from '../../../../install/db/online_migration.ts';
+import { UNITS_REFRESH_RECIPE, unitsRefreshClause } from '../../../config/units_refresh_command.ts';
 import { readInstalledDataVersionStrict } from '../../area_maintenance/backup.ts';
 import { sql } from '../../db/postgres.ts';
 import { formatVersion } from '../version.ts';
@@ -128,6 +129,11 @@ const dataModel: Predicate['check'] = async (journal, reads) => {
 	};
 };
 
+/** An offered command with where its `$URL` / `$SHA` come from (units_refresh_command.ts). */
+function unitsRefreshClauseOf(command: string): string {
+	return `${command} (${UNITS_REFRESH_RECIPE})`;
+}
+
 /** When neither the running unit nor the host registry tells the instance (RCD-32): where it was looked for, and whose name to give. */
 function unnamedInstanceClause(state: Extract<HostUnitsState, { kind: 'legacy' }>): string {
 	if (state.instance !== null) return '';
@@ -140,7 +146,7 @@ function legacyHostUnitsDetail(state: Extract<HostUnitsState, { kind: 'legacy' }
 		state.templates.length === 0
 			? ''
 			: `; templates not this release's render: ${state.templates.join(', ')}`;
-	return `this instance was installed before the writable-roots release: its drop-in names no manifest and opens no ReadWritePaths= (ProtectSystem=strict would run it read-only at its next restart${templates}) — re-render the units as root, then restart the instance: ${state.refresh}${unnamedInstanceClause(state)}${SIBLING_LAW_CLAUSE}`;
+	return `this instance was installed before the writable-roots release: its drop-in names no manifest and opens no ReadWritePaths= (ProtectSystem=strict would run it read-only at its next restart${templates}) — re-render the units as root, then restart the instance: ${unitsRefreshClauseOf(state.refresh)}${unnamedInstanceClause(state)}${SIBLING_LAW_CLAUSE}`;
 }
 
 /**
@@ -169,14 +175,14 @@ const HOST_UNITS_DETAIL: {
 } = {
 	not_systemd: () => 'not a production systemd instance: no unit templates to compare',
 	manifest_unreadable: (state) =>
-		`the writable-roots manifest ${state.path} ${state.reason}: the templates could not be judged (the next boot refuses on it — re-render the units as root: scripts/ops/host_units_refresh.ts --instance <i>)`,
+		`the writable-roots manifest ${state.path} ${state.reason}: the templates could not be judged (the next boot refuses on it — re-render the units as root: ${unitsRefreshClause(UNNAMED_INSTANCE)})`,
 	legacy: legacyHostUnitsDetail,
 	hand_managed: handManagedDetail,
 	manifest_predates_plan: (state) =>
-		`the host's systemd unit templates are this release's render, but the writable-roots manifest ${state.path} predates the plan's places (no \`planned\`): a start refused on a moved MEDIA_PATH, DEDALO_BACKUP_DIR or SERVER_UNIX_SOCKET could not name the value to put back — re-render the units as root (it rewrites the manifest from the install's plan), then restart the instance: ${state.refresh}`,
+		`the host's systemd unit templates are this release's render, but the writable-roots manifest ${state.path} predates the plan's places (no \`planned\`): a start refused on a moved MEDIA_PATH, DEDALO_BACKUP_DIR or SERVER_UNIX_SOCKET could not name the value to put back — re-render the units as root (it rewrites the manifest from the install's plan), then restart the instance: ${unitsRefreshClauseOf(state.refresh)}`,
 	current: () => "the host's systemd unit templates are this release's render",
 	differs: (state) =>
-		`the host's systemd unit templates are not this release's render (${state.templates.join(', ')}): the update ran as the service user and never writes /etc/systemd — re-render them as root, then restart the instance: ${state.refresh}${SIBLING_LAW_CLAUSE}`,
+		`the host's systemd unit templates are not this release's render (${state.templates.join(', ')}): the update ran as the service user and never writes /etc/systemd — re-render them as root, then restart the instance: ${unitsRefreshClauseOf(state.refresh)}${SIBLING_LAW_CLAUSE}`,
 };
 
 function hostUnitsDetail(state: HostUnitsState): string {

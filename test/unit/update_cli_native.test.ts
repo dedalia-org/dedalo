@@ -78,7 +78,7 @@ describe('status', () => {
 	test("status prints the post-verify verdicts, and an ok verdict's OFFER (C33) as its own root line", async () => {
 		const root = scratch();
 		const refresh =
-			'sudo /opt/dedalo/bun/1.4.4/bun run /home/ded_zzhu/dedalo/scripts/ops/host_units_refresh.ts --instance zzhu';
+			'sudo sh install.sh --release "$URL" --release-sha256 "$SHA" -- --route production --instance zzhu --refresh-units';
 		const verified = {
 			...runAt(3),
 			verify: [

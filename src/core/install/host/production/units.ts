@@ -24,10 +24,11 @@
  * upgrade is DEFERRED and the earlier template kept — `siblingUnitsBlockers`,
  * `templateUpgradeDecision`. A shared-template upgrade can never make a sibling
  * read-only at its next restart. Each blocker's REMEDY is judged on that
- * sibling's TREE (`siblingTreeVerdict`): its own re-render command when the
- * tree is this release; "update that instance first" when it is an earlier one
- * — a sibling on an earlier release has no re-render command in its tree, and
- * its own refresh would render its release's drop-ins, never this one's.
+ * sibling's TREE (`siblingTreeVerdict`): its own re-render command (the
+ * installer's verb, RCD-04) when the tree is this release; "update that
+ * instance first" when it is an earlier one — the verb refuses an archive that
+ * is not the release the instance runs, and an earlier release renders its own
+ * drop-ins, never this one's.
  * A sibling whose record cannot be read blocks (fail closed) — EXCEPT a
  * hand-installed one (RCD-34: no record + server drop-in stamped 'manual',
  * `isManualSibling`): it is judged by its BYTES against this release's page
@@ -54,7 +55,6 @@ import {
 	renderTemplate,
 	SYSTEMD_DIR,
 	UNIT_TEMPLATES,
-	UNITS_REFRESH_SCRIPT,
 	type UnitTemplate,
 	unitsRefreshCommand,
 } from '../systemd/render.ts';
@@ -194,21 +194,20 @@ export interface SiblingBlocker {
 	/**
 	 * What brings it to this release's render, as a sentence: the command alone
 	 * when its tree IS this release; `update … first, then …` when its tree is an
-	 * earlier release (the command is a missing file there, and an earlier
-	 * release renders ITS OWN drop-ins, which never byte-equal this render).
+	 * earlier release (the verb refuses an archive of another release than the
+	 * instance runs, and an earlier release renders ITS OWN drop-ins, which never
+	 * byte-equal this render).
 	 */
 	readonly remedy?: string;
 }
 
 /** What a sibling's TREE is, judged for the remedy (siblingTreeVerdict). */
 export type SiblingTreeVerdict =
-	/** No re-render command in it: a release before 2026-11-13 (or no tree at all). */
-	| 'no_command'
 	/** Both build stamps read and equal: the same source, the same render. */
 	| 'same_release'
 	/** Both build stamps read and differ: another release. */
 	| 'other_release'
-	/** A stamp missing or unexpanded (a checkout): the trees cannot be compared. */
+	/** A stamp missing or unexpanded (a checkout, no tree at all): the trees cannot be compared. */
 	| 'unknown';
 
 /** This tree's build sha (build_info.txt), or null on a checkout / a tree without the stamp. */
@@ -222,13 +221,11 @@ function sourceBuildSha(source: string): string | null {
 
 /**
  * Judge another instance's tree (through the host fs — a scratch root in a
- * gate) against this source tree: does the re-render command exist there, and
- * is it the SAME SOURCE (the archive's commit sha in build_info.txt — the one
+ * gate) against this source tree: is it the SAME SOURCE (the archive's commit sha in build_info.txt — the one
  * per-source identity both a release and a dev-channel build carry; a checkout
  * holds the placeholder and compares with nothing).
  */
 export function siblingTreeVerdict(fs: HostFs, tree: string, source: string): SiblingTreeVerdict {
-	if (!fs.exists(`${tree}/${UNITS_REFRESH_SCRIPT}`)) return 'no_command';
 	const sibling = parseBuildInfo(fs.readText(`${tree}/${BUILD_INFO_PATH}`) ?? '').sha;
 	const ours = sourceBuildSha(source);
 	if (sibling === null || ours === null) return 'unknown';
@@ -242,8 +239,6 @@ function siblingRemedy(verdict: SiblingTreeVerdict, tree: string, refresh: strin
 			return `re-render it as root: ${refresh}`;
 		case 'unknown':
 			return `make sure ${tree} runs this release (its build cannot be compared with this tree's: no build stamp), then re-render it as root: ${refresh}`;
-		case 'no_command':
-			return `its tree ${tree} is an earlier release (no ${UNITS_REFRESH_SCRIPT} in it) — update that instance to this release first (its Maintenance panel), then re-render it as root: ${refresh}`;
 		case 'other_release':
 			return `its tree ${tree} is another release's build (an earlier release renders its own drop-ins, never this release's) — update that instance to this release first (its Maintenance panel), then re-render it as root: ${refresh}`;
 	}
@@ -261,8 +256,8 @@ function siblingRemedy(verdict: SiblingTreeVerdict, tree: string, refresh: strin
  * and the sibling is named, never the exception's text). Each blocker carries
  * that instance's own re-render command AND the remedy that makes it apply:
  * the command alone when its tree is this release; an update of that instance
- * first when its tree is an earlier one (the command is a missing file there,
- * and its own refresh renders ITS release's drop-ins). Running the remedies
+ * first when its tree is an earlier one (the verb refuses an archive of another
+ * release, and its own refresh renders ITS release's drop-ins). Running the remedies
  * judges the others in turn, so the LAST instance brought to this release
  * upgrades the template.
  */

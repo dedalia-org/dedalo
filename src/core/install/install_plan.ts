@@ -2003,6 +2003,8 @@ export const INSTALL_CLI_FLAGS: readonly {
 	{ flag: '--json', key: null, kind: 'bool' },
 	{ flag: '--events-jsonl', key: null, kind: 'bool' },
 	{ flag: '--request-stdin', key: null, kind: 'bool' },
+	// The one maintenance verb (RCD-04): re-stage bin/ and re-render the units of an installed instance.
+	{ flag: '--refresh-units', key: null, kind: 'bool' },
 ]);
 
 const FLAGS_BY_NAME: ReadonlyMap<string, (typeof INSTALL_CLI_FLAGS)[number]> = new Map(
@@ -2070,6 +2072,13 @@ export interface CliInstallInvocation {
 	 * answers AND the secrets without a file or an argv (phase 4, critique B10).
 	 */
 	requestStdin: boolean;
+	/**
+	 * --refresh-units (with `--route production --instance <i>` and nothing else):
+	 * re-stage the instance's root-run scripts and re-render its systemd units from
+	 * its frozen plan, from the sha-verified staged release only (RCD-04 —
+	 * host/production/refresh_units_verb.ts).
+	 */
+	refreshUnits: boolean;
 	/** The argv secret flags given (each earns a stderr warning). */
 	argvSecretFlags: string[];
 	errors: string[];
@@ -2118,6 +2127,7 @@ const FRONT_END_SETTERS: ReadonlyMap<string, FrontEndSetter> = new Map<string, F
 	['--json', (invocation) => (invocation.json = true)],
 	['--events-jsonl', (invocation) => (invocation.eventsJsonl = true)],
 	['--request-stdin', (invocation) => (invocation.requestStdin = true)],
+	['--refresh-units', (invocation) => (invocation.refreshUnits = true)],
 ]);
 
 /** Apply one parsed flag to the invocation. */
@@ -2206,6 +2216,7 @@ const HEADLESS_SOURCES: readonly ((invocation: CliInstallInvocation) => boolean)
 	(invocation) => invocation.status,
 	(invocation) => invocation.eventsJsonl,
 	(invocation) => invocation.requestStdin,
+	(invocation) => invocation.refreshUnits,
 ];
 
 /** Headless for a reason other than --resume (the one run control --plain may join: it prompts the secrets). */
@@ -2232,6 +2243,7 @@ const RUN_CONTROL_FLAGS: readonly {
 	{ sets: (invocation) => invocation.status, flag: '--status' },
 	{ sets: (invocation) => invocation.eventsJsonl, flag: '--events-jsonl' },
 	{ sets: (invocation) => invocation.requestStdin, flag: '--request-stdin' },
+	{ sets: (invocation) => invocation.refreshUnits, flag: '--refresh-units' },
 ];
 
 /** The flag an answer key sets: its registered flag, else the key spelled with dashes. */
@@ -2303,7 +2315,30 @@ const COMBINATION_RULES: readonly {
 		error:
 			'--request-stdin carries the answers and the secrets: it takes no answer flag, --answers or --secrets-stdin',
 	},
+	{
+		refuses: (invocation) => invocation.refreshUnits && !refreshUnitsAlone(invocation),
+		error:
+			'--refresh-units takes exactly --route production --instance <i> (sudo sh install.sh --release <archive> --release-sha256 <sha256> -- --route production --instance <i> --refresh-units) and no other flag',
+	},
 ]);
+
+/** What --refresh-units may NOT be joined by (each a flag the verb has no use for). */
+const REFRESH_UNITS_EXCLUDES: readonly ((invocation: CliInstallInvocation) => boolean)[] = [
+	(invocation) =>
+		RUN_CONTROL_FLAGS.some(({ sets, flag }) => flag !== '--refresh-units' && sets(invocation)),
+	continuing,
+	(invocation) => invocation.plain || invocation.json,
+	(invocation) => invocation.confirmDatabase !== undefined,
+	(invocation) => invocation.writeAnswersPath !== undefined,
+	(invocation) => invocation.argvSecretFlags.length > 0,
+];
+
+/** Is --refresh-units given with `--route production --instance <i>` and nothing else? */
+function refreshUnitsAlone(invocation: CliInstallInvocation): boolean {
+	const keys = Object.keys(invocation.raw).sort().join(',');
+	if (keys !== 'instance,route' || invocation.raw.route !== 'production') return false;
+	return !REFRESH_UNITS_EXCLUDES.some((excluded) => excluded(invocation));
+}
 
 /** The run-control combinations that cannot mean anything, as parser errors. */
 function combinationErrors(invocation: CliInstallInvocation): string[] {
@@ -2337,6 +2372,7 @@ export function answersFromCliArgs(argv: readonly string[]): CliInstallInvocatio
 		json: false,
 		eventsJsonl: false,
 		requestStdin: false,
+		refreshUnits: false,
 		argvSecretFlags: [],
 		errors: [],
 	};

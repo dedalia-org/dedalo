@@ -32,10 +32,15 @@
  *    existing account may run processes that could swap a path under it).
  *  - THE ROOT-RUN SCRIPTS (backup, watchdog, rollback, alert) copied to
  *    /opt/dedalo/instances/<i>/bin, root:root 0755 (F2). An update of the
- *    instance's code does not refresh them (it runs as the instance): a later
- *    installer run does — told on Done (critique A8).
+ *    instance's code does not refresh them (it runs as the instance): the
+ *    installer's `--refresh-units` verb does, from a verified release (RCD-04,
+ *    refresh_units_verb.ts) — told on Done (critique A8).
  */
 
+import {
+	UNITS_REFRESH_RECIPE,
+	unitsRefreshCommand,
+} from '../../../../config/units_refresh_command.ts';
 import type {
 	ExecCommand,
 	HostCommand,
@@ -274,7 +279,7 @@ async function runRuntime(ctx: HostCtx) {
 	updateEntry(ctx.fs, ctx.paths, { bun_pin: pinOf(ctx) });
 	return ran(`Bun ${pinOf(ctx)} at ${ctx.paths.bun}; release at ${ctx.paths.tree}`, {
 		told: [
-			`the root-run scripts in ${ctx.paths.binDir} are copies, root-owned: an in-app code update does not refresh them — a release that changes deploy/*.sh says what to do in its release notes`,
+			`the root-run scripts in ${ctx.paths.binDir} are copies, root-owned: an in-app code update does not refresh them — after a release that changes deploy/*.sh, re-stage them as root: ${unitsRefreshCommand(ctx.paths.instance)} (${UNITS_REFRESH_RECIPE})`,
 		],
 	});
 }

@@ -33,9 +33,23 @@
 import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, resolve } from 'node:path';
+import { INSTANCE_PATTERN } from '../core/install/instance_name.ts';
 import { config } from './config.ts';
 import { privateDir, projectRoot, readEnv } from './env.ts';
 import { NOT_INSTALLED_EXIT_CODE } from './install_state.ts';
+import { unitsRefreshClause } from './units_refresh_command.ts';
+
+/** The `--instance` of a refusal that cannot tell the instance (the manifest unreadable): the operator's to give. */
+const UNNAMED = '<i>';
+
+/**
+ * The re-render clause for this manifest's instance — DERIVED, never the
+ * manifest's own `refresh` (RCD-04): one rendered before 2026-11-28 names a
+ * script inside the instance's tree, which its service user can rewrite.
+ */
+function refreshOf(manifest: Pick<WritableRootsManifest, 'instance'>): string {
+	return unitsRefreshClause(INSTANCE_PATTERN.test(manifest.instance) ? manifest.instance : UNNAMED);
+}
 
 export const WRITABLE_ROOTS_MANIFEST_FORMAT = 1;
 
@@ -45,7 +59,12 @@ export interface WritableRootsManifest {
 	stamp: string;
 	/** The roots the unit's ReadWritePaths= opened, absolute, as the installer derived them. */
 	read_write_paths: string[];
-	/** The ROOT command that re-renders the units (and this manifest) from the install's plan. */
+	/**
+	 * The ROOT command that re-renders the units (and this manifest), as the
+	 * installer wrote it. INFORMATIONAL: the engine derives the command from
+	 * `instance` (refreshOf) — a manifest older than RCD-04 names a script inside
+	 * the instance's tree here.
+	 */
 	refresh: string;
 	/**
 	 * The places the install's PLAN fixes, by .env key (RCD-33): MEDIA_PATH,
@@ -222,7 +241,7 @@ function remedySentence(
 	const named = entries.map(({ label }) => label).join(', ');
 	if (kind === 'unrendered') {
 		const [is, it] = entries.length === 1 ? ['is', 'it'] : ['are', 'them'];
-		return `${named} ${is} where the install's plan puts ${it}, but the units predate the roots that cover ${it}: re-render them as root — ${manifest.refresh}`;
+		return `${named} ${is} where the install's plan puts ${it}, but the units predate the roots that cover ${it}: re-render them as root — ${refreshOf(manifest)}`;
 	}
 	return `move ${named} back under a listed root in .env (or mount the other storage under one): the units' roots are rendered from the install's plan, not from .env, so a re-render cannot open a new place`;
 }
@@ -251,7 +270,7 @@ function movedSentence(entry: ConfiguredWritablePath, manifest: WritableRootsMan
 	// RCD-33 review: a manifest older than `planned` cannot say the value — the
 	// re-render writes the plan's places into it (it opens nothing new: the next
 	// start still refuses, now naming the value to set back)
-	return `${sentence} (this manifest predates the plan's places, so it cannot name that value: re-render the units as root — ${manifest.refresh} — and the next start names it)`;
+	return `${sentence} (this manifest predates the plan's places, so it cannot name that value: re-render the units as root — ${refreshOf(manifest)} — and the next start names it)`;
 }
 
 /** The refusal of the configured paths outside every root, each class with the remedy that fixes it. */
@@ -290,11 +309,11 @@ export function writableRootsRefusal(
 	try {
 		text = readFileSync(manifestPath, 'utf8');
 	} catch (error) {
-		return `writable-roots manifest ${manifestPath} (DEDALO_WRITABLE_ROOTS_MANIFEST) cannot be read (${(error as { code?: string }).code ?? 'error'}): the service unit runs under ProtectSystem=strict and this engine cannot tell which paths it may write. Re-render the units as root from the install's plan (scripts/ops/host_units_refresh.ts --instance <i>), then start it again`;
+		return `writable-roots manifest ${manifestPath} (DEDALO_WRITABLE_ROOTS_MANIFEST) cannot be read (${(error as { code?: string }).code ?? 'error'}): the service unit runs under ProtectSystem=strict and this engine cannot tell which paths it may write. Re-render the units as root from the install's plan — ${unitsRefreshClause(UNNAMED)} — then start it again`;
 	}
 	const manifest = parseWritableRootsManifest(text);
 	if (typeof manifest === 'string') {
-		return `writable-roots manifest ${manifestPath} is malformed (${manifest}): re-render the units as root from the install's plan (scripts/ops/host_units_refresh.ts --instance <i>), then start it again`;
+		return `writable-roots manifest ${manifestPath} is malformed (${manifest}): re-render the units as root from the install's plan — ${unitsRefreshClause(UNNAMED)} — then start it again`;
 	}
 	const configured = typeof paths === 'function' ? paths() : paths;
 	const outside = outsideEveryRoot(manifest.read_write_paths, configured);

@@ -236,7 +236,7 @@ By hand: [Install by hand › `host_runtime`](manual_install.md#manual-host_runt
 !!! danger "Never `bun upgrade` on a production server"
     The engine is coupled to version-specific runtime behaviour — JSONB parameter inference in `Bun.sql` above all — and a silent drift there is a data-corruption class, not a performance regression. The server echoes its runtime at boot and warns loudly when it does not match the pin. The rationale is in `engineering/PRODUCTION.md` §1.
 
-- **Verify:** `/opt/dedalo/bun/<pin>/bun --version` equals `sudo cat <dir>/dedalo/.bun-version` (the install folder is `0750`); `stat -c '%U %n' /opt/dedalo/bun/<pin>/bun` is `root`; `ls /opt/dedalo/instances/<i>/bin/`.
+- **Verify:** `/opt/dedalo/bun/<pin>/bun --version` equals `sudo -u <service user> cat <dir>/dedalo/.bun-version` (the install folder is `0750`; read it as its user — root never reads a file the service user controls); `stat -c '%U %n' /opt/dedalo/bun/<pin>/bun` is `root`; `ls /opt/dedalo/instances/<i>/bin/`.
 - **Repair:** `--resume`. `--abort` removes the release and the scripts, and Bun only when no other instance uses that pin.
 
 ### `host_database` — the role and the database
@@ -402,7 +402,7 @@ Runs the backup set once (`systemctl start --wait dedalo-backup@<i>`) and verifi
 
 ## Done
 
-The Done screen shows the generated `DEDALO_SALT_STRING` **once** — keep it with your backups — and what comes next. A `--resume` that completes the install shows it too, when no earlier run did. Every run that completes the install, whichever run showed the salt, lists under *To do on this host* the command that reads it back: `sudo grep ^DEDALO_SALT_STRING= <install folder>/private/.env`. A run that stops after the engine steps generated the salt — a failure, or a Ctrl-C that leaves the full screen without its card — names the same command in its ✖ block. The instance is running under systemd and starts at boot; the watchdog and the nightly backup are armed.
+The Done screen shows the generated `DEDALO_SALT_STRING` **once** — keep it with your backups — and what comes next. A `--resume` that completes the install shows it too, when no earlier run did. Every run that completes the install, whichever run showed the salt, lists under *To do on this host* the command that reads it back: `sudo -u <service user> grep ^DEDALO_SALT_STRING= <install folder>/private/.env` (read as the service user, who owns the file: root runs nothing of the instance folder). A run that stops after the engine steps generated the salt — a failure, or a Ctrl-C that leaves the full screen without its card — names the same command in its ✖ block. The instance is running under systemd and starts at boot; the watchdog and the nightly backup are armed.
 
 With a **local CA**, the *To do on this host* list names the authority's file, `/opt/dedalo/instances/<i>/tls/dedalo-local-ca.pem`, and its SHA-256 fingerprint. Copy the file to each computer that uses Dédalo, check the fingerprint there, and trust it once:
 
@@ -523,9 +523,9 @@ These are the installed defaults. Check that nothing has changed them, because e
 
 ## What the installer does not do after the install
 
-The installer installs; it does not maintain. It refuses to run over a sealed instance, and `--abort` never takes apart an instance that has served. An instance counts as served once its unit has run: `host_first_boot` started it, or `--abort` measures that systemd ever ran the unit or that the engine answers on its socket. An interruption that stopped the start before the unit ran, even inside that step, is not a served instance. After that, `--abort` undoes only the host steps after `host_engine`, and `--resume` puts them back. Before that, `--abort` removes the instance completely, even when its engine install finished. Three things are therefore manual today, with no installer support:
+The installer installs; it does not maintain, with one exception. `--refresh-units` copies the root-run scripts again and re-renders an installed instance's systemd units, from a release archive verified as root ([Re-rendering the units](multi_instance.md#re-rendering-the-units)). It refuses to run over a sealed instance, and `--abort` never takes apart an instance that has served. An instance counts as served once its unit has run: `host_first_boot` started it, or `--abort` measures that systemd ever ran the unit or that the engine answers on its socket. An interruption that stopped the start before the unit ran, even inside that step, is not a served instance. After that, `--abort` undoes only the host steps after `host_engine`, and `--resume` puts them back. Before that, `--abort` removes the instance completely, even when its engine install finished. Two things are therefore manual today, with no installer support. A third needs one root command:
 
-- **The root-run scripts** in `/opt/dedalo/instances/<i>/bin/` are not refreshed by an in-app code update, which runs as the instance. When a release changes a script under `deploy/`, its release notes say so.
+- **The root-run scripts** in `/opt/dedalo/instances/<i>/bin/` are not refreshed by an in-app code update, which runs as the instance. When a release changes a script under `deploy/`, its release notes say so, and `--refresh-units` copies them again.
 - **A new Bun pin.** The code update panel refuses a release whose `.bun-version` differs from the running runtime, and the runtime is root-owned at `/opt/dedalo/bun/<pin>/`. The procedure is [Updating the Bun runtime](bun_runtime.md).
 - **Removing an instance that has served.** No command removes it. [Removing an instance](multi_instance.md#removing-an-instance) lists what to remove by hand.
 

@@ -338,6 +338,24 @@ async function printStatus(): Promise<never> {
 
 if (invocation.status && invocation.errors.length === 0) await printStatus();
 
+// ── --refresh-units (RCD-04: the one maintenance verb, from the verified stage only) ──
+
+/**
+ * `sudo sh install.sh --release <archive> --release-sha256 <sha> -- --route
+ * production --instance <i> --refresh-units`: re-stage the instance's root-run
+ * scripts and re-render its units from its frozen plan, then exit (0 done, 1
+ * refused, 77 not root). The logic and every refusal:
+ * src/core/install/host/production/refresh_units_verb.ts.
+ */
+async function refreshUnits(): Promise<never> {
+	const { runRefreshUnitsCli } = await import(
+		'../src/core/install/host/production/refresh_units_cli.ts'
+	);
+	process.exit(runRefreshUnitsCli(String(invocation.raw.instance)));
+}
+
+if (invocation.refreshUnits && invocation.errors.length === 0) await refreshUnits();
+
 // ── which front end (before ANY read or write) ───────────────────────────────
 
 /**

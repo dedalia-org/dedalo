@@ -594,6 +594,28 @@ longer equal the ones the run showed is refused) and **abort** (reverse order,
 only what `created` lists — and once the engine child completed, only the host
 steps after it: a live install is never taken apart).
 
+**The one maintenance verb (RCD-04, owner ruling 2026-11-28).** "The installer
+installs, does not maintain" holds with ONE amendment: `--refresh-units`
+(`sudo sh install.sh --release "$URL" --release-sha256 "$SHA" -- --route production
+--instance <i> --refresh-units`) re-stages `/opt/dedalo/instances/<i>/bin/` and
+re-renders the instance's units from its record, then exits — no run record, no
+state change. The law it exists for: **root never executes a file the service user
+can replace**, and the instance dir (its tree included) is the service user's, so
+the verb runs only from the release install.sh verified against `--release-sha256`
+and staged root-owned at `/var/lib/dedalo-install/release/<sha256>/tree/`.
+`host/production/refresh_units_verb.ts` MEASURES that stage before reading the
+host (path grammar, no symlink, every directory root-owned and writable by root
+alone), refuses the instance's tree and an archive of another release
+(`build_info.txt`), then runs `runtime.ts scriptWrites` and `units_refresh.ts
+refreshInstanceUnits`. Every emitted `sudo` command — the manifest, the boot
+refusal, the update run's `host_units` offer, the sibling remedies, the docs — is
+the ONE spelling of `src/config/units_refresh_command.ts`, with `"$URL"` / `"$SHA"`
+the operator fills from the official code server (never the engine: everything it
+could fill them from is the service user's). Gate:
+`test/unit/operator_sudo_commands_tripwire.test.ts` (commands collected from the
+real emitters; no root-run token inside an instance dir) +
+`test/unit/refresh_units_verb_native.test.ts` (every refusal, then the run).
+
 | Module | What it owns |
 | --- | --- |
 | `host/contract.ts` | what a host step is: a PURE `commands(ctx)` (plan + frozen facts → the exact commands), `run`, `verify`, `undo`, `intent`, `created`. **Review equals run**: the Review lists `commands()`, the run executes exactly them; an `unless` probe makes a re-run after a kill converge. Nothing secret is in a command — a secret reaches a child only as `stdin: {secrets}` |

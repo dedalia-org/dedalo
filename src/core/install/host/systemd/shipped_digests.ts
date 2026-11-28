@@ -11,7 +11,7 @@
  * installed before a template changed kept the OLD unit for ever AND refused a
  * second instance as "foreign". With the ledger, a template whose on-disk bytes
  * hash to a shipped digest is the installer's own — an EARLIER release's — and
- * is UPGRADED in place (host_units run, scripts/ops/host_units_refresh.ts); a
+ * is UPGRADED in place (host_units run, the `--refresh-units` verb); a
  * digest no release shipped (a hand edit, another installer) is still refused.
  *
  * The ledger is APPEND-ONLY: every template edit adds the new render's digests

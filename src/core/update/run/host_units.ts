@@ -7,13 +7,16 @@
  * templates a host runs are whatever release installed them (or the last
  * re-render). After a swap this read tells whether they are this release's,
  * and when they are not, the run OFFERS the one root command that re-renders
- * them from the install's plan (scripts/ops/host_units_refresh.ts) — it never
+ * them from the install's plan — the installer's `--refresh-units` verb from a
+ * sha-verified release (RCD-04, src/config/units_refresh_command.ts) — it never
  * runs it, and gains no privilege (the owner's C33 boundary).
  *
  * How the run knows it is a production systemd instance and which command to
  * name: the server drop-in sets DEDALO_WRITABLE_ROOTS_MANIFEST (C32), and the
- * manifest beside the drop-in carries `refresh`, the instance's own re-render
- * command. Unset AND no installer template on the host (docker, trial,
+ * manifest beside the drop-in names the instance. The command is DERIVED from
+ * that name, never read from the manifest's `refresh`: a manifest rendered
+ * before RCD-04 names a script inside the instance's own tree, which its
+ * service user can rewrite — echoing it would hand root that file. Unset AND no installer template on the host (docker, trial,
  * developer): nothing to judge. Unset WITH the templates on the host: an
  * instance installed before C32 (its drop-in names no manifest and opens no
  * ReadWritePaths=) — the re-render is offered unconditionally, the command
@@ -38,6 +41,7 @@
 import { readdir, readFile, realpath } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { projectRoot, readEnv } from '../../../config/env.ts';
+import { unitsRefreshCommand } from '../../../config/units_refresh_command.ts';
 import {
 	manifestCarriesPlan,
 	parseWritableRootsManifest,
@@ -66,7 +70,7 @@ export type HostUnitsState =
 	 * predates `ProtectSystem=strict` and carries no `ReadWritePaths=`. The
 	 * re-render is owed whatever the templates say: a template already upgraded by
 	 * another instance's install would run THIS instance read-only at its next
-	 * restart. `refresh` is derived from the running tree; `instance` is the
+	 * restart. `refresh` is the verb for `instance`; `instance` is the
 	 * running `dedalo-ts@<i>` unit's `<i>`, else (unit unreadable) the host
 	 * registry entry whose install folder holds the tree, or null when neither
 	 * tells (unregistered, ambiguous) — then the command carries UNNAMED_INSTANCE,
@@ -294,9 +298,9 @@ async function registeredInstance(
 	return matches.length === 1 ? (matches[0] as string) : null;
 }
 
-/** The re-render command of an instance whose drop-in names no manifest (the runtime: the one running this engine). */
-function legacyRefreshCommand(source: string, instance: string | null): string {
-	return `sudo ${process.execPath} run ${join(source, 'scripts/ops/host_units_refresh.ts')} --instance ${instance ?? UNNAMED_INSTANCE}`;
+/** The re-render command of an instance whose drop-in names no manifest: the verb, `<i>` when the instance is not known. */
+function legacyRefreshCommand(instance: string | null): string {
+	return unitsRefreshCommand(instance ?? UNNAMED_INSTANCE);
 }
 
 /** Where the running process's systemd unit is read (the last `.service` segment of its cgroup). */
@@ -343,7 +347,7 @@ async function unmanifestedState(
 		kind: 'legacy',
 		instance,
 		installDir: installDirOf(source),
-		refresh: legacyRefreshCommand(source, instance),
+		refresh: legacyRefreshCommand(instance),
 		templates,
 	};
 }
@@ -354,7 +358,10 @@ export async function readHostUnitsState(reads: HostUnitsReads = {}): Promise<Ho
 	if (manifestPath === null) return unmanifestedState(source, readText, listDir);
 	const manifest = await readManifest(manifestPath, readText);
 	if ('kind' in manifest) return manifest;
-	const { refresh } = manifest;
+	// derived from the instance, never the manifest's own `refresh` (see the header)
+	const refresh = unitsRefreshCommand(
+		INSTANCE_PATTERN.test(manifest.instance) ? manifest.instance : UNNAMED_INSTANCE,
+	);
 	const templates = await differingTemplates(source, readText);
 	if (templates.length > 0) return { kind: 'differs', refresh, templates };
 	return manifestCarriesPlan(manifest)

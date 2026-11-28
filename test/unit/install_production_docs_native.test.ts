@@ -289,7 +289,7 @@ describe("D16: the removal list removes the instance's Bun when unused, and a gp
 describe('D3: production.md quotes the salt read command the closing To-do prints', () => {
 	test('the command, for the page’s own placeholder', async () => {
 		const lines = (await host_engine.afterComplete?.({
-			paths: { privateDir: '<install folder>/private' },
+			paths: { privateDir: '<install folder>/private', user: '<service user>' },
 			created: { salt_shown: true },
 		} as unknown as HostCtx)) as string[];
 		const command = /read it with: (.+)$/.exec(lines.join('\n'))?.[1];

@@ -1,9 +1,11 @@
 /**
  * RE-RENDER AN INSTANCE'S UNITS FROM ITS FROZEN PLAN (owner rulings C32 / C33,
- * 2026-11-13) — THE ROOT COMMAND the writable-roots manifest, the engine's boot
- * refusal and the update run's post-verify offer all name:
+ * 2026-11-13) — the units half of THE ROOT COMMAND the writable-roots manifest,
+ * the engine's boot refusal and the update run's post-verify offer all name, the
+ * installer's `--refresh-units` verb (RCD-04, refresh_units_verb.ts: it runs this
+ * from the sha-verified staged release only, never the instance's tree):
  *
- *   sudo /opt/dedalo/bun/<pin>/bun run <tree>/scripts/ops/host_units_refresh.ts --instance <i>
+ *   sudo sh install.sh --release "$URL" --release-sha256 "$SHA" -- --route production --instance <i> --refresh-units
  *
  * What it does, from the record host_units wrote (/var/lib/dedalo-install/<i>/:
  * the plan's answers, the preflight's frozen facts) and the host registry's bun

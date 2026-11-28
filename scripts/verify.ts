@@ -438,6 +438,8 @@ const TRIPWIRES = [
 	'test/unit/install_host_resume_drill.test.ts',
 	'test/unit/install_host_render_tripwire.test.ts',
 	'test/unit/install_host_privilege_tripwire.test.ts',
+	'test/unit/operator_sudo_commands_tripwire.test.ts',
+	'test/unit/refresh_units_verb_native.test.ts',
 	'test/unit/install_host_selinux_native.test.ts',
 	'test/unit/install_host_identity_native.test.ts',
 	'test/unit/install_stack_steps_native.test.ts',

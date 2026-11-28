@@ -785,11 +785,9 @@ describe('the writable roots: ReadWritePaths= covers every answered path; the ma
 				expect(manifest.instance).toBe(paths.instance);
 				expect(manifest.refresh).toBe(unitsRefreshCommand(paths));
 				expect(manifest.refresh).toContain(`--instance ${paths.instance}`);
-				expect(
-					manifest.refresh.startsWith(
-						`sudo ${paths.bun} run ${paths.tree}/scripts/ops/host_units_refresh.ts`,
-					),
-				).toBe(true);
+				// RCD-04: the installer's verb, never a file of the instance's tree
+				expect(manifest.refresh).toContain('--refresh-units');
+				expect(manifest.refresh).not.toContain(paths.instanceDir);
 				// the drop-in names the manifest for the engine
 				expect(unitEnvironment(unit).get('DEDALO_WRITABLE_ROOTS_MANIFEST')).toBe(
 					manifests[0]?.path,

@@ -31,6 +31,7 @@
  */
 
 import { dirname } from 'node:path';
+import { unitsRefreshCommand as refreshUnitsVerb } from '../../../../config/units_refresh_command.ts';
 import type { PlannedKey } from '../../../../config/writable_roots.ts';
 import type { InstallAnswers } from '../../install_plan.ts';
 import { LOCAL_PG_SOCKET_DIR } from '../../install_plan.ts';
@@ -161,23 +162,16 @@ export function writableRootsManifestPath(instance: string): string {
 }
 
 /**
- * The ROOT command that re-renders this instance's units from its frozen plan
- * (scripts/ops/host_units_refresh.ts → host/production/units_refresh.ts): the
- * pinned root-owned runtime, the instance's own tree. Named by the manifest,
- * by the engine's boot refusal and by the update run's post-verify offer.
+ * The ROOT command that re-renders this instance's units from its frozen plan:
+ * THE INSTALLER'S VERB (`--refresh-units`, RCD-04) run from a sha-verified,
+ * root-owned staged release — never a file of the instance's tree, which its
+ * service user can write. One spelling: src/config/units_refresh_command.ts.
+ * Named by the manifest, by the engine's boot refusal, by the update run's
+ * post-verify offer and by the sibling law's remedies.
  */
-export function unitsRefreshCommand(
-	paths: Pick<InstancePaths, 'bun' | 'tree' | 'instance'>,
-): string {
-	return `sudo ${paths.bun} run ${paths.tree}/${UNITS_REFRESH_SCRIPT} --instance ${paths.instance}`;
+export function unitsRefreshCommand(paths: Pick<InstancePaths, 'instance'>): string {
+	return refreshUnitsVerb(paths.instance);
 }
-
-/**
- * The re-render command's script, relative to a tree root. A tree of a release
- * before 2026-11-13 has no such file — the sibling law judges another
- * instance's tree by it (production/units.ts siblingTreeVerdict).
- */
-export const UNITS_REFRESH_SCRIPT = 'scripts/ops/host_units_refresh.ts';
 
 /** The manifest's JSON (format 1): the instance, the stamp, the roots, the re-render command, the planned places. */
 export function writableRootsManifest(

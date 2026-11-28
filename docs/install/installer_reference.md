@@ -1368,13 +1368,14 @@ listing and CGI off again after it.
 
 ### What changes after the install
 
-The installer installs; it does not maintain. A fresh run refuses a host whose
+The installer installs; it does not maintain — with ONE exception, the
+`--refresh-units` verb below (RCD-04). A fresh run refuses a host whose
 instance record exists, the engine refuses a sealed private directory, and
 `--abort` never takes a completed install apart. So:
 
 - The root-run scripts in `/opt/dedalo/instances/<i>/bin` are not refreshed by an
-  in-app code update, which runs as the instance. There is no installer command
-  that refreshes them on a live instance today.
+  in-app code update, which runs as the instance. `--refresh-units` copies them
+  from a verified release again.
 - Bun is root-owned at the release's pin. The code update panel refuses a release
   whose pin differs from the running runtime, and there is no installer command
   that installs a new pin on a live instance today.
@@ -1393,6 +1394,36 @@ instance record exists, the engine refuses a sealed private directory, and
 - `--abort` asks for `--confirm-database <db>` BEFORE it undoes anything that
   touches the database (the engine's own reset included); without it nothing is
   undone.
+
+### `--refresh-units`: the one maintenance verb
+
+```shell
+URL=https://master7.dedalo.dev/dedalo/install/code/<X.Y.Z>/<release>.zip
+SHA=$(curl -fsSL --proto =https "$URL.sha256" | cut -c1-64)
+sudo sh install.sh --release "$URL" --release-sha256 "$SHA" -- --route production --instance <i> --refresh-units
+```
+
+It copies the root-run scripts into `/opt/dedalo/instances/<i>/bin/` again,
+re-renders the instance's systemd templates, drop-ins and writable-roots manifest
+from its install record (see [Re-rendering the units](multi_instance.md#re-rendering-the-units)),
+runs `systemctl daemon-reload`, and stops. It does not restart the instance. It
+takes exactly `--route production --instance <i>`, with no other flag, and
+refuses, before it reads or writes anything:
+
+- when it does not run as root;
+- when the installer does not run from a release the bootstrap verified against
+  `--release-sha256` and staged root-owned under
+  `/var/lib/dedalo-install/release/<sha256>/`. A checkout is refused, and so is
+  the instance's own tree;
+- when the archive is a different release from the one the instance runs (it
+  names both).
+
+Why an archive and not a file on the host: the instance folder belongs to the
+service user. A file there that root runs could be rewritten by anyone who gains
+that user's rights, for example through a flaw in the engine, and then root
+would run it. `install.sh` is likewise a copy you downloaded, never the one
+inside the instance folder. The engine, the update panel and the docs name this
+command wherever a re-render is needed, and the boot refusal does too.
 
 ## Docker and trial host steps
 
