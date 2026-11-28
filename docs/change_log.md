@@ -19,6 +19,13 @@ Merged since the last release; these ship with the next one.
 
 #### Security
 
+- **Record values in the autocomplete filters and the ontology parser are shown as plain text.**
+
+    The filter checkboxes of an autocomplete search showed the names of the records they filter by
+    as live markup, so a record name containing a link or other markup was rendered as that markup
+    for every user who opened the search. The ontology parser tool did the same with ontology names,
+    TLDs and typology names. These values are now shown as plain text.
+
 - **A transcription's persons helper no longer shows records or people from projects you cannot read.**
 
     When a transcription is opened for editing, and again after it is saved, the editor lists the records
@@ -102,6 +109,17 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **Media folder names may no longer contain & # ? % or a backslash.**
+
+    When a media field stores its files in a folder named by another field of the record (the
+    additional_path property), a folder name containing `#`, `?`, `%`, `\` or a tab or line break
+    produced links that pointed at the wrong place or failed, and one containing `&` broke the image's
+    vector layer in the edit view. Such a folder name is now refused like `"`, `<` and `>` already
+    were: the media tools stop before writing anything. Choose a name without these characters, for
+    example `R-D` instead of `R&D`.
+
+    Wire contract: `WC-2026-11-12-image-id-media-file-stem`.
+
 - **A CSV import in append mode no longer freezes the server on a text cell full of unfinished tags.**
 
     Before appending imported text, the import checks the cell for Dédalo tags. On a long cell holding
@@ -110,6 +128,15 @@ Merged since the last release; these ship with the next one.
     milliseconds and accepts and refuses exactly the same values as before.
 
     Wire contract: `WC-2026-09-27-csv-import-append-mode`.
+
+- **Exports that spread related values into many columns no longer keep the server busy for minutes.**
+
+    An export with the "columns" breakdown gives every related value its own column. When a field
+    holds very many related records (for example the index of a heavily referenced term), the export
+    could mint tens of thousands of columns, and placing each new column in order took longer the
+    more columns already existed: minutes of server time before the first row. Placing a column now
+    costs almost nothing however many exist; 80,000 columns are placed in well under a second. The
+    exported columns, their order and every cell are unchanged.
 
 - **Exporting a text with many unfinished tag marks no longer freezes the server; the exported cells are unchanged.**
 
@@ -121,6 +148,67 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-11-13-export-tag-marks-plain-text`.
 
+- **An image file name already used in the same media folder by a record of another section is refused.**
+
+    When an image field names its files by another field of the record (the image_id property), a
+    file name was only checked against the other records of the same section. But a virtual section
+    and its real section, or two sections whose images are stored in the same folder, write their
+    files to the same place: a record in one could take a name a record in the other already used, and
+    the next upload replaced that other record's image (the original went to the deleted folder).
+    Such a name is now refused when saved and at upload. The server's message names the record that
+    uses it with its section (for example rsc170/5); the page still shows the shorter label naming only
+    the record number. The folder counts in full: changing a record's named folder (its additional path)
+    onto a folder where another record already uses the same file name is refused too, also when the
+    name and the folder change in one save. Names in different folders (another initial media path,
+    another numbered sub-folder, or another named folder) are not affected. Two records that already share a name keep their files, and an upload
+    to either is refused, so the existing image is never replaced.
+
+    Wire contract: `WC-2026-11-12-image-id-media-file-stem`.
+
+- **Image file names may no longer contain & # ? or %.**
+
+    When an image takes its file name from another field of the record (the image_id property, for
+    example the Filename field of Images), a name containing `#`, `?` or `%` produced links that
+    pointed at the wrong file or failed, and a name containing `&` broke the image's vector layer in
+    the edit view. Such a name is now refused like the other characters that cannot appear in a file
+    name (`/`, `\`, `"`, `<`, `>`): the upload and the media tools stop before writing anything, with
+    a message naming the record. Choose a name without these characters, for example `R-D_1`
+    instead of `R&D_1`.
+
+    Wire contract: `WC-2026-11-12-image-id-media-file-stem`.
+
+- **Importing the same Zotero or MARC21 file twice at once no longer creates duplicate records.**
+
+    When the same export was imported twice at the same time (two background imports running
+    together, for example), both runs could create a record for the same Zotero key or MARC21
+    control number. After that, every import that carried that identifier was refused as ambiguous
+    until the two records were merged by hand. Each run now checks the identifier again just before
+    it creates a record, and waits for any other import that is writing the same identifier. The
+    second run updates the record the first one created. A Zotero item whose call-number names a
+    record, while its key now belongs to another record, is refused and reported instead of
+    giving the key to a second record.
+
+    Wire contract: `WC-2026-11-28-import-identifier-claim`.
+
+- **Uploading a file into a JSON field is limited to 64 MB.**
+
+    A file uploaded into a JSON field was read whole into the server's memory, up to the general
+    2 GB upload limit, which could stall the server for everyone. A JSON file larger than 64 MB is
+    now refused before it is read, with a message naming the file, its size and the limit, and
+    nothing is written. Smaller files are imported as before.
+
+    Wire contract: `WC-2026-11-28-json-upload-ceiling`.
+
+- **A MARC21 import now reads at most 64 MB of files at once.**
+
+    The MARC21 import read every file of an import completely into memory, whatever its size and
+    however many there were, so a few very large exports could exhaust the server for every user. The
+    files of one import may now add up to 64 MB, the same limit as the CSV and Zotero imports. A larger
+    import is refused before anything is read or written, with a message giving its size and the limit:
+    import the files in smaller batches, or split a larger export in your ILS.
+
+    Wire contract: `WC-2026-11-28-marc21-batch-size-ceiling`.
+
 - **Opening the indexation list of a heavily referenced record no longer stalls the server.**
 
     A record that many other records point at (a place or a person indexed hundreds of times) shows
@@ -130,6 +218,16 @@ Merged since the last release; these ship with the next one.
     record is now sent once. The list shows the same rows, columns and totals as before.
 
     Wire contract: `WC-2026-11-28-relation-index-pool-dump-linear`.
+
+- **Searching the Id field with a number too large for a record id no longer breaks the list.**
+
+    Typing a very long number in the Id filter (for example `5...99999999999` or `=99999999999`) made the
+    search fail with an internal error, and because the filter is remembered, the list kept failing every
+    time it was opened. Such a number is now answered like any other: an equal-to or from-value search
+    past the largest possible record id finds nothing, an up-to or not-equal search finds every record,
+    and a list of ids simply ignores the ones that cannot exist.
+
+    Wire contract: `WC-2026-11-28-section-id-int4-bound`.
 
 - **A transcription with many unfinished tag marks no longer freezes the server; what every view shows is unchanged.**
 
@@ -141,6 +239,38 @@ Merged since the last release; these ship with the next one.
     rendered, protected and removed as before.
 
     Wire contract: `WC-077`.
+
+- **Shifting all timecodes no longer undoes a transcription edit saved at the same moment.**
+
+    The timecode tool rewrites every paragraph of a transcription language at once. It read the
+    text first and wrote it back later, so an edit someone else (or an autosave) stored in between
+    was silently lost, and the change history showed it as made by the timecode tool.
+
+    The tool now waits for any edit in progress on the record, reads the text as it stands, and
+    shifts the timecodes of that text — the other edit is kept and shifted too. If the record is
+    deleted while the tool runs, it reports the record as not found and writes nothing.
+
+    Wire contract: `WC-2026-11-28-tool-tc-locked-rewrite`.
+
+- **Automatic translation only writes a language the installation uses, into a translatable field.**
+
+    The automatic translation of the language tools accepted any target language. A request naming a
+    language the installation does not declare stored a translation no screen could show, and a
+    field that is not translatable could receive a language-tagged copy. Such a request is now
+    refused before the translation service is called, and nothing is written. Translating into the
+    installation's languages, and the language versions of a transliterable field, work as before.
+
+    Wire contract: `WC-2026-11-28-translation-target-lang-law`.
+
+- **A Zotero import now reads at most 64 MB of exports at once.**
+
+    Each Zotero export was already limited to 64 MB, but an import of many exports read them all into
+    memory before writing anything, so a large upload could exhaust the server for every user. The
+    exports of one import may now add up to 64 MB, the same limit as the CSV and MARC21 imports. A
+    larger import is refused before anything is read or written, with a message giving its size and the
+    limit: import the exports in smaller batches.
+
+    Wire contract: `WC-2026-11-28-zotero-batch-size-ceiling`.
 
 - **"CSV import: a record number above the limit inside a cell is refused with its own message, and the rest of the row is imported."**
 
@@ -176,6 +306,191 @@ Merged since the last release; these ship with the next one.
 
 #### Security
 
+- **A job-status request can no longer read or change files outside the job folder.**
+
+    The upload tool's job-status request named the job by an id the browser sends, and the server
+    built the job's status-file name from it unchecked. A crafted id such as `../other/file` reached
+    outside the job folder: the answer revealed whether that JSON file existed and returned part of
+    its content, and a file shaped like a running job could be rewritten as interrupted. Every job id
+    is now checked against the shape the server itself gives job ids before it becomes a file name;
+    any other id gets the same "job not found" answer as an unknown job, and nothing is read or
+    written. Real job ids are unaffected.
+
+    Wire contract: `WC-2026-11-28-job-status-path-shaped-id`.
+
+- **Publication API v2 responses behind API keys are no longer cacheable by shared proxies.**
+
+    With `API_KEYS` set, the API used to answer `Cache-Control: public, max-age=60`. A CDN or a reverse-proxy cache in front of it could then hand a response fetched with a key to a client without one, for up to a minute. A keyed deployment now answers `private` and `Vary: Accept-Encoding, X-API-Key`, so only the client's own cache stores the response. An open API (no keys) is unchanged. If you relied on a shared cache in front of a keyed API, it no longer stores those responses.
+
+    Wire contract: `WC-2026-11-28-keyed-api-cache-private`.
+
+- **The AI assistant and MCP record delete now obey the same rules as deleting in the web client.**
+
+    With assistant or MCP write mode enabled, `dedalo_delete_record` skipped the checks the web
+    client's delete runs. A user who could edit the hierarchy registry could delete a hierarchy
+    or ontology record without being a global administrator, and the deletion left that TLD's
+    ontology and thesaurus records behind; a thesaurus term with children was deleted and its
+    subtree orphaned; no Activity entry was written. The tool now uses the web client's delete:
+    deleting a registry record uninstalls its TLD and needs a global administrator, a record that
+    still has children is refused, and every deletion is logged in Activity.
+
+    Wire contract: `WC-2026-11-28-record-delete-one-door`.
+
+- **The MCP media upload no longer reveals which files exist on the server.**
+
+    When `DEDALO_MCP_MEDIA_IMPORT_DIR` is set, `dedalo_upload_media` can read a file by path from
+    that directory. Before, a path outside the directory got one answer when the file existed and
+    another one, which repeated the path, when it did not. A caller could use this to find out
+    which files exist anywhere on the server. Now a path that is not a readable file inside the
+    import directory always gets the same "not found" answer, and the answer does not repeat the
+    path. A path that does not name a location under the import directory is refused before the
+    server looks at the disk.
+
+    Wire contract: `WC-2026-11-28-mcp-media-path-one-refusal`.
+
+- **An MCP service account no longer reads backlinks it has no grant on.**
+
+    With the MCP server run for a least-privilege user (`DEDALO_MCP_USER_ID`), reading a
+    record in edit mode could list, in its backlink (inverse) and relation-index fields,
+    records from sections that user may not open and records outside its projects. The
+    same read in the web client was already limited to what the user may see. Every MCP
+    tool call now runs with the configured user's own permissions throughout, so the
+    answer is the same as that user's web session. A global-admin account sees no change.
+
+    Wire contract: `WC-2026-11-28-mcp-stdio-request-context`.
+
+- **The AI write allowlist now also covers the child records a children field changes.**
+
+    `DEDALO_MCP_WRITE_SECTIONS` and `DEDALO_AGENT_WRITE_SECTIONS` were checked only against the
+    section a write names. Saving a children field (component_relation_children) changes the
+    parent link of each child record, and a child can belong to another section of the same
+    thesaurus table. With the allowlist set to one section, clearing or removing the children of
+    one of its terms rewrote records in a section outside the list. Now every child record the
+    save adds or removes must be in a listed section too. If one is not, the whole save is
+    refused with `perm.section_not_writable` and nothing is written. The web client and imports
+    are not affected, because the allowlist applies only to the assistant and the MCP server.
+
+    Wire contract: `WC-2026-11-28-mcp-write-scope-children`.
+
+- **Opening upload panels no longer starts one Tesseract process per request.**
+
+    To list the OCR languages it offers, the server asked Tesseract which language models are installed
+    on every upload-panel opening and every OCR upload, one process each time, so many requests at once
+    started many processes. The answer is now shared: requests arriving together wait for the same
+    check, and its result is reused for one minute. A language model installed while the server runs
+    appears in the upload panel within that minute, without a restart.
+
+    Wire contract: `WC-2026-11-28-ocr-langs-probe-memo`.
+
+- **Publication API v2: an IPv6 network can no longer bypass the rate limit, and the limiter's memory is bounded.**
+
+    The public Publication API (v2) limits each client to `RATE_LIMIT_RPM` requests per minute.
+    It counted each IPv6 *address* as a separate client. An IPv6 site is given at least a `/64`,
+    so anyone could use a new address for every request and was never limited. Each new address
+    also added an entry in memory.
+
+    Now an IPv6 client is its `/64` network (`RATE_LIMIT_IPV6_PREFIX`, default `64`). Different
+    spellings of one address count as one client, and an IPv4 client reported as
+    `::ffff:a.b.c.d` counts as that IPv4 address. At most `RATE_LIMIT_MAX_BUCKETS` clients
+    (default `100000`) are metered at once. Beyond that, a new client takes the place of one that
+    has sent nothing for a full minute, or, when there is none, shares one quota with the other
+    new clients. A client that sends at least one request per minute keeps its own quota.
+
+    Nothing to change for most installs. If several real users share one `/64` (some campus or
+    carrier networks), raise `RATE_LIMIT_RPM` or `RATE_LIMIT_IPV6_PREFIX`.
+
+- **Publication API v2 time limits now stop slow database statements, MCP included.**
+
+    A slow query used to keep running on its database connection after the client got its `504`, and on the MCP endpoint nothing limited it at all. Repeated slow anonymous requests could use up the connection pool. Each statement now carries a MariaDB time limit: the new `DB_STATEMENT_TIMEOUT_MS` (default `10000`), or what is left of `REQUEST_TIMEOUT_MS` if that is shorter. MariaDB stops a statement that runs past it, the connection is freed, and the client gets `504`. Set `DB_STATEMENT_TIMEOUT_MS=0` to turn the per-statement limit off.
+
+    Wire contract: `WC-2026-11-28-publication-statement-timeout`.
+
+- **Image search no longer shows descriptive fields the user's profile hides.**
+
+    Image similarity, text-to-image search and identification by image return a short description of
+    each object built from the section's descriptive fields (typology, period…). That description was
+    returned to anyone allowed to see the image, even when their profile hid one of those fields, and
+    a text search could match it too. A result is now returned only when the user can read every field
+    its description was built from. Image vectors indexed before this release are held back from every
+    user until their records are indexed again. After upgrading, re-index every record that has images
+    through the full door, `RagIndexer.indexRecord(locator)` (text AND images), or enqueue the records
+    with `RagQueue.enqueue()` and drain them (`bun run src/ai/rag/cli/rag_drain.ts`). Re-indexing
+    text alone (`indexRecordText`) leaves every old image vector held back.
+
+    Wire contract: `WC-2026-11-28-rag-image-context-acl`.
+
+- **Similarity searches no longer reveal records outside the caller's access.**
+
+    "Records like this one", "similar objects" and object characterization start from a record the
+    caller names. Until now only the results were checked against the caller's permissions, not that
+    starting record: a user could name a record outside their projects, or one whose indexed field
+    their profile hides, and the neighbours that came back confirmed it existed and hinted at what it
+    contains. The starting record is now checked exactly like a result. A record the caller cannot
+    read gives the same empty answer as a record that was never indexed. Users who can read the
+    record see no difference.
+
+    Wire contract: `WC-2026-11-28-rag-seed-acl-gated`.
+
+- **Reordering thesaurus terms now requires edit permission on the section the terms belong to.**
+
+    Saving a new order of sibling terms in the thesaurus tree checked edit permission
+    only on the section named by the request. Thesauri that share one structure (all
+    the toponymy thesauri, for example) share one order field, so a user who could
+    edit one thesaurus and only read another could rewrite the order of the second,
+    and the change was recorded in its history under their name.
+
+    Now edit permission is required on every section the reordered terms belong to,
+    and every reordered term must be inside the user's projects; if one of them is
+    read-only or outside their projects, nothing is reordered and the request is
+    refused. Each term's order is also written on its own thesaurus's order field.
+    Users who already edit the thesauri they reorder see no change.
+
+    Wire contract: `WC-2026-11-28-save-order-section-binding`.
+
+- **Moving a thesaurus term now requires edit permission where it lands, and a parent that exists.**
+
+    Moving a term to another parent in the thesaurus tree checked edit permission
+    only on the moved term's thesaurus. A user could therefore move a term outside
+    their projects, move a term into a thesaurus they can only read, or attach it to
+    a parent that does not exist, after which the term disappeared from the tree.
+
+    Now edit permission is also required on the thesaurus of the new parent, the
+    moved term must be inside the user's projects, and the new parent must exist.
+    Otherwise nothing is moved and the request is refused. Users who already edit
+    the thesauri they move terms between see no change.
+
+    Wire contract: `WC-2026-11-28-update-parent-authz`.
+
+- **Moving or adding a thesaurus term now also checks the siblings it renumbers and that the parent can show it.**
+
+    Moving a term renumbers the terms left behind under its old parent. That
+    renumbering wrote to those terms even when the user could not edit them. Now
+    the move is refused unless the user may edit every term whose position changes.
+
+    A term could also be moved under a record that no tree displays, such as a user
+    or a project, after which it disappeared from the tree. The new parent must now
+    be a term whose tree shows the moved term. Adding a new term under a parent
+    that does not exist is refused too, and no record is created.
+
+    Wire contract: `WC-2026-11-28-update-parent-authz`.
+
+- **Duplicating a user no longer copies its username, password or email**
+
+    Duplicating a record in Users now gives a template account: the new record has no username, no password and no email, so an administrator sets its own before it can log in. Before, the copy shared the original's login, and deactivating the original did not stop that name from logging in. A username that more than one account holds now cannot log in at all; the server log names the accounts so each can be given its own username. The one exception is the root account: if another record is given root's username, root still logs in and the other record cannot use that name.
+
+    Wire contract: `WC-2026-11-28-user-duplicate-identity`.
+
+- **The AI write allowlist now also covers the frame records a duplicate copies.**
+
+    Duplicating a record also copies the records its dataframe fields point at, and those records
+    live in another section. With `DEDALO_MCP_WRITE_SECTIONS` or `DEDALO_AGENT_WRITE_SECTIONS` set
+    to the record's section only, the assistant or the MCP server could create copies in that
+    other section. Now each of those sections must be in the list too. If one is not, the duplicate
+    is refused with `perm.section_not_writable` and nothing is created. The web client and imports
+    are not affected.
+
+    Wire contract: `WC-2026-11-28-write-scope-duplicate-frames`.
+
 - **Root's password is changed on the server with `bun run root:password`, which also ends root's open sessions.**
 
     Before, the only way to change the root password on a running installation was to compute an Argon2id hash by hand and write it into the database with SQL, and doing so left any root session that was already open still working. Now `bun run root:password`, run on the server as the installation's account, asks the new password twice, checks it against the password policy, stores it, and ends every open root session; `bun run root:password --end-sessions` only ends them. Each run is recorded in the activity log, never with the password. If ending the sessions fails, the command says so and exits with an error, and the log entry records the failure. The manual SQL stays documented as a fallback for when Dédalo itself cannot start — see [Changing the root password](./administration/users_and_permissions.md#changing-the-root-password).
@@ -203,6 +518,231 @@ Merged since the last release; these ship with the next one.
     Wire contract: `WC-2026-11-19-maintenance-legacy-passwords-widget`.
 
 #### Fixed
+
+- **Removing a very large number of records from the public site no longer fails.**
+
+    When the public-site check found tens of thousands of records that should no longer be
+    published in one table (for example after restoring a backup or unpublishing a large batch),
+    applying it failed every time and those records stayed online: the database refuses a single
+    removal that names more than about 65,000 records.
+
+    The removal now runs in batches of 500 records inside one transaction. The table is reported
+    cleaned only when every batch succeeded; if one batch fails, nothing is removed and the records
+    stay pending for the next attempt, as before.
+
+    Wire contract: `WC-2026-11-28-unpublish-delete-chunked`.
+
+- **"Updates on a Docker install no longer end as failed after their work landed."**
+
+    On a Docker install, every update run (an ontology-only update included) ended as failed at
+    its final check, although the update itself had been applied: the check that compares the
+    host's systemd unit templates looked for template files the container image does not ship.
+    A container is not a systemd instance, so that check now reports "no unit templates to
+    compare" and the run is verified normally. A systemd installation whose code tree is missing
+    its unit templates is still reported as a failed check.
+
+    Wire contract: `WC-2026-10-30-update-run`.
+
+- **Two publication elements can no longer silently overwrite each other's rows in a shared global table.**
+
+    A global (aggregate) table holds one row per record and language. When two publication
+    elements whose databases have the same name published the same section through different
+    tables mapped into the same global table, both wrote that one row: whichever published last
+    won, and a column only one of the tables provides (for example the coin list an alias adds)
+    was emptied by the other. Nothing reported it.
+
+    Such an element is now refused when its publication is prepared: the validate report names
+    the global table, the database, the section and both tables. Give the elements different
+    databases, or keep the global map on only one of the tables. Two different tables count as two
+    writers even when they share a name. Elements in different databases,
+    or publishing different sections, are unaffected.
+
+    Wire contract: `WC-2026-11-28-global-row-one-writer`.
+
+- **On a host with an instance installed by hand, the shared systemd templates are upgraded again.**
+
+    A shared unit template is upgraded only once every other instance on the host runs this release's
+    drop-ins. An instance installed with the Install by hand page has no install record, so the
+    installer said its record could not be read and kept the earlier template on every run, and none
+    of the steps it named could fix that. The installer now compares that instance's drop-ins and
+    manifest with what this release's Install by hand page writes for it. When they match, the template
+    is upgraded. When they do not, the `host_units` line and the re-render command name the files to
+    rewrite from the page, then `systemctl daemon-reload`.
+
+    Wire contract: `WC-2026-11-28-hand-install-sibling-judged-by-bytes`.
+
+- **Pressing Generate twice on a hierarchy no longer creates two root terms.**
+
+    The hierarchy tool's Generate button (and the installer's activation) checks the
+    hierarchy and creates whatever is missing, including the root term the thesaurus tree
+    hangs on. Two runs at the same time on the same hierarchy, for example a double click,
+    could each find the terms section empty and each create a root, leaving two roots and a
+    "root ambiguous" warning on every later check. Now each run locks the hierarchy record
+    first and does all of its work in one database transaction: a second run waits for the
+    first and keeps the root it created. An error during a run undoes that run's changes.
+    The same holds across two hierarchy records that point at the same terms section, and
+    for a term being created in that section at the same moment: the run waits and links
+    the existing term.
+
+    Wire contract: `WC-2026-11-28-hierarchy-ensure-serialized`.
+
+- **The Docker image updater in build mode checks the new release's service pins before it moves anything.**
+
+    In build mode (`DEDALO_IMAGE_MODE=build`) the image updater checks the release out in the stack
+    directory, which replaces the stack file. It used to compare the running PostgreSQL, MariaDB and
+    pgvector services with the stack file from before that checkout, so a release pinning a new
+    PostgreSQL major was not refused: the engine restart then started the new PostgreSQL on the old
+    data volume, which it cannot read, and the update ended rolled back after an outage. The updater
+    now reads the release's own stack file, before the backup when the checkout already has the
+    release and again right after checking it out, before building. A new major is refused as
+    *service_major_mismatch* and the previous checkout is put back; a minor or digest change the
+    release brings is reconciled as usual. `--check` reports what the release's stack file implies.
+
+    Wire contract: `WC-2026-10-09-update-code-image-channel`.
+
+- **Imports refuse columns and map entries that are not fields of the target section.**
+
+    A CSV import whose column map pointed a column at a field of ANOTHER section (for example a map
+    reused from a different section) was refused by the check step but, when run anyway, wrote that
+    column into the records as hidden data that no form, list or publication shows. A MARC21 or
+    Zotero configuration with a map entry pointing at another section's field did the same. The
+    import now refuses the whole file before writing anything, naming each column or field that does
+    not belong to the section. Fields the section stores without showing them in its form (fields
+    kept in a hidden box, such as a code field) and the record information fields (for
+    administrators) are still accepted. Fix the column map or the configuration and import again.
+
+    Wire contract: `WC-2026-11-28-import-section-membership`.
+
+- **"The unit re-render command offered after an update names the right instance."**
+
+    After updating a production instance installed before the writable-roots release, the update
+    offered a root command to re-render its systemd units, but named the instance after its install
+    folder (`ded_<i>` for the installer's default `/home/ded_<i>`), so the command refused with no
+    install record and the units were never upgraded. The instance is now the one the host registry
+    (`/var/lib/dedalo-install/instances/`) records for that install folder. When no single registry
+    entry names the folder, the command keeps `<i>` and the check says to put the instance's name
+    there.
+
+    Wire contract: `WC-2026-10-30-update-run`.
+
+- **A momentary Tesseract failure no longer breaks the upload panel for a minute.**
+
+    If Tesseract could not be started at the moment the server checked its installed language
+    models (for example while a system package upgrade was replacing it), the shared one-minute answer
+    was an error, so system information and OCR uploads failed until it expired. The failure now counts
+    as "no OCR languages" for that minute, as a failing Tesseract always did. The minute is also
+    measured on a clock that system time changes cannot move back.
+
+    Wire contract: `WC-2026-11-28-ocr-langs-probe-never-rejects`.
+
+- **An ontology edit is no longer undone in the server's memory by a page that was loading at the same moment.**
+
+    The server keeps answers derived from the ontology in memory (which real section a
+    virtual section uses, which section a component belongs to, a section's table and
+    projects filter, the list of sections) and drops them after every ontology change. A
+    request reading the ontology while a change was being saved could put the old answer
+    back after the drop, and the server then used it, for example to accept or refuse a
+    save, until the next ontology change. An answer read across a change is now used for
+    that request only and never kept.
+
+- **The public-site check stays fast on very large publication stores.**
+
+    The public-site check (Maintenance → reconcile, and the check after restoring a backup) slowed
+    down far faster than the number of published records grew: one table holding hundreds of
+    thousands of published records of one section could keep the check busy for hours.
+
+    The check now takes time in proportion to what it reads; 60,000 records of one section are
+    compared in well under a second. What it reports and removes is unchanged.
+
+- **Publishing a large, heavily cited section no longer grows server memory for the whole run.**
+
+    A publication run remembered every inverse-relation, relation-index and children list it computed
+    until the run ended, so publishing a section of hundreds of thousands of records whose records are
+    cited by many others could exhaust the server's memory and fail on every retry. These lists are
+    now kept within a fixed bound (entries and total references), oldest first out; a dropped list is
+    recomputed when needed. Published output is unchanged.
+
+- **Publication API v2 relation resolution no longer hides a database time limit as a success.**
+
+    A request that resolves relations (`resolve_relations`, `resolve_inverse_relations`), or an AV indexation fragment's thesaurus terms, used to answer as a success when one of those database statements hit its time limit. The relations stayed unresolved or the terms were left out, with no sign that anything had gone wrong. The request now answers `504`, and on MCP the tool call fails. Running past the query budget always answers `429`, and that now holds for the terms lookup too. Other resolution failures are still skipped, as before.
+
+    Wire contract: `WC-2026-11-28-publication-statement-timeout`.
+
+- **Publishing records that cite very many thesaurus terms no longer grows server memory for the whole run.**
+
+    A publication run also remembered the term, ancestor chain and root-hierarchy lookup of every
+    distinct thesaurus record it reached until the run ended. These are now kept within the same fixed
+    bound as the run's other record caches, least recently used first out; a dropped entry is looked up
+    again when needed. Published output is unchanged.
+
+- **Deleting a hierarchy or ontology registry record now uninstalls its TLD all at once, or not at all.**
+
+    Deleting a record of the hierarchy or ontology registry removes the TLD it declares:
+    its ontology nodes, its ontology registry row and every node record. Before, each of
+    those steps was saved on its own, so an error halfway through left the TLD half
+    uninstalled: nodes gone, some records gone, the registry record still there, and a
+    forced rebuild refusing the result. Now the whole removal is one database
+    transaction: an error undoes all of it and the delete reports the failure, with
+    nothing changed. While it runs, the registry record is locked, so a concurrent edit
+    of its TLD waits for the removal to finish.
+
+    Wire contract: `WC-2026-11-28-registry-delete-cascade-atomic`.
+
+- **Reordering thesaurus terms no longer changes the order of ontology nodes.**
+
+    Dragging terms into a new order in a thesaurus, for example the children of
+    Spain in the toponymy, could also change the order of unrelated ontology nodes
+    whose codes happened to match the terms' numbers. Now a reorder copies the new
+    order into the ontology only when the reordered items are ontology nodes.
+
+    Wire contract: `WC-2026-11-28-save-order-ontology-mirror-address`.
+
+- **Time Machine shows the bulk-process name again and no longer releases your edit locks.**
+
+    Selecting a Time Machine row that belongs to a bulk process (an import or a propagation) showed
+    "[object Object]" instead of the process name, and released every field you were editing in other
+    tabs, so another user could take them over. The name is shown as plain text again, and selecting a
+    row leaves your edit locks alone. Edit locks are still released when you go to a list.
+
+    Wire contract: `WC-2026-11-28-tm-bulk-label-read`.
+
+- **A restart no longer confirms an update that is waiting for a database restore.**
+
+    When an update run ended in `NEEDS_DB_RESTORE` and the server restarted before anyone acted (a
+    reboot, an out-of-memory restart), the new code booted, confirmed the update as healthy, pushed its
+    Publication API to every publication host, pruned older restore points and stopped reporting the run
+    in `/health`. Now the restart leaves the update unconfirmed: the rollback sentinel stays
+    `needs_restore`, `/health` keeps the run, and nothing is pushed or pruned, until you restore the
+    database (or repair it forward) and close the run with `bun run update abort <note>`. The sentinel
+    also records which run marked it.
+
+    Wire contract: `WC-2026-10-30-update-run`.
+
+- **Restoring the previous code while an update waits for a database restore is no longer undone.**
+
+    While an update run that ended in `NEEDS_DB_RESTORE` was still open, the server also left the
+    code restore of the previous release unconfirmed, so the watchdog could roll that restore back to
+    the failed code at the next unhealthy check. A restored release is now confirmed when it starts, as
+    usual; only the failed update itself stays unconfirmed until you close the run with
+    `bun run update abort <note>`. An unreadable file among the run journals no longer hides the open
+    run either.
+
+    Wire contract: `WC-2026-11-28-restore-pending-confirm-scope`.
+
+- **A production instance that refuses to start because a path in `.env` is outside its writable roots now names the fix that works.**
+
+    When `MEDIA_PATH`, `DEDALO_BACKUP_DIR` or `SERVER_UNIX_SOCKET` was changed in `.env` to a folder
+    the service unit does not allow, the engine refused to start and told you to re-render the units.
+    The re-render reads the install's answers, not `.env`, so it put back the same folders and the next
+    start was refused again. The message now tells you to set the key back to the installed value, and
+    to mount other storage at that path if you need more space. For any other path it tells you to move
+    it under one of the allowed folders. The re-render command is named only when it fixes the problem:
+    when the units are older than the release you run. On units rendered before this release the message
+    cannot print the installed value: it says "the value the install wrote" and names the re-render,
+    which records the value so the next start prints it. The update's `host_units` check offers that
+    re-render too, so you can run it before anything goes wrong.
+
+    Wire contract: `WC-2026-11-28-writable-roots-remedy`.
 
 - **"Update cache: an audiovisual duration is measured and written only while no upload or build is working on that file."**
 
@@ -268,7 +808,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-11-27-indexation-grid-tool-mode`.
 
-??? note "Wire contract — 8 entries"
+??? note "Wire contract — 40 entries"
 
     - `WC-2026-11-27-implicit-section-ddo-own-mode`
     - `WC-2026-11-27-indexation-grid-tool-mode`
@@ -276,8 +816,40 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-11-27-root-account-operator`
     - `WC-2026-11-27-subtitles-store-sanitized`
     - `WC-2026-11-27-tm-history-author-visible`
+    - `WC-2026-11-28-global-row-one-writer`
+    - `WC-2026-11-28-hand-install-sibling-judged-by-bytes`
+    - `WC-2026-11-28-hierarchy-ensure-serialized`
+    - `WC-2026-11-28-import-identifier-claim`
+    - `WC-2026-11-28-import-section-membership`
+    - `WC-2026-11-28-job-status-path-shaped-id`
+    - `WC-2026-11-28-json-upload-ceiling`
+    - `WC-2026-11-28-keyed-api-cache-private`
+    - `WC-2026-11-28-marc21-batch-size-ceiling`
+    - `WC-2026-11-28-mcp-media-path-one-refusal`
+    - `WC-2026-11-28-mcp-stdio-request-context`
+    - `WC-2026-11-28-mcp-write-scope-children`
+    - `WC-2026-11-28-ocr-langs-probe-memo`
+    - `WC-2026-11-28-ocr-langs-probe-never-rejects`
+    - `WC-2026-11-28-publication-statement-timeout`
+    - `WC-2026-11-28-rag-image-context-acl`
+    - `WC-2026-11-28-rag-seed-acl-gated`
+    - `WC-2026-11-28-record-delete-one-door`
+    - `WC-2026-11-28-registry-delete-cascade-atomic`
     - `WC-2026-11-28-relation-index-pool-dump-linear`
+    - `WC-2026-11-28-restore-pending-confirm-scope`
+    - `WC-2026-11-28-save-order-ontology-mirror-address`
+    - `WC-2026-11-28-save-order-section-binding`
+    - `WC-2026-11-28-section-id-int4-bound`
     - `WC-2026-11-28-text-area-emit-persons-scoped`
+    - `WC-2026-11-28-tm-bulk-label-read`
+    - `WC-2026-11-28-tool-tc-locked-rewrite`
+    - `WC-2026-11-28-translation-target-lang-law`
+    - `WC-2026-11-28-unpublish-delete-chunked`
+    - `WC-2026-11-28-update-parent-authz`
+    - `WC-2026-11-28-user-duplicate-identity`
+    - `WC-2026-11-28-writable-roots-remedy`
+    - `WC-2026-11-28-write-scope-duplicate-frames`
+    - `WC-2026-11-28-zotero-batch-size-ceiling`
 
 ## 7.0.0-beta.9 — 2026-11-26
 
