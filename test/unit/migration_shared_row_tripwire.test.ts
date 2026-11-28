@@ -63,10 +63,12 @@ import { describe, expect, test } from 'bun:test';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
+	importBindings,
 	MATRIX_WRITE,
 	moduleRuntimeExports,
 	rawCallsIn,
 } from '../helpers/matrix_writer_closure.ts';
+import { stripComments } from '../helpers/strip_comments.ts';
 
 const REPO = join(import.meta.dir, '..', '..');
 const MIGRATIONS_DIR = join(REPO, 'install', 'db', 'migrations');
@@ -109,30 +111,67 @@ const NEW_TABLE_LEDGER: Readonly<Record<string, NewTableLedger>> = {
 	},
 };
 
-/** Every engine module (src/, tools/, scripts/ — .ts), comments stripped, by repo path. */
+/** The engine's module roots — everything the server, its tools, its scripts and its installer run. */
+const ENGINE_ROOTS = ['src', 'tools', 'scripts', 'install'] as const;
+
+/** Every engine module (.ts under {@link ENGINE_ROOTS}, tests excluded), raw source by repo path. */
 function engineCorpus(): ReadonlyMap<string, string> {
 	const corpus = new Map<string, string>();
-	for (const root of ['src', 'tools', 'scripts']) {
+	for (const root of ENGINE_ROOTS) {
 		for (const path of new Bun.Glob('**/*.ts').scanSync(join(REPO, root))) {
+			if (path.endsWith('.test.ts') || path.includes('node_modules/')) continue;
 			const file = `${root}/${path}`;
-			const source = readFileSync(join(REPO, file), 'utf8');
-			corpus.set(
-				file,
-				source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"`])\/\/.*$/gm, '$1'),
-			);
+			corpus.set(file, readFileSync(join(REPO, file), 'utf8'));
 		}
 	}
 	return corpus;
 }
 let ENGINE_CORPUS: ReadonlyMap<string, string> | undefined;
 
-/** DML on a table spelled through `name` (`"${name}"`) in a raw SQL string. */
-const dmlThrough = (body: string, name: string): boolean =>
-	new RegExp(`(?:INSERT\\s+INTO|UPDATE|DELETE\\s+FROM)\\s+"\\$\\{${name}\\}"`).test(body);
+/** Comment-stripped source, memoized (the census judges the same corpus many times). */
+const STRIPPED = new Map<string, string>();
+function codeOf(source: string): string {
+	let code = STRIPPED.get(source);
+	if (code === undefined) {
+		code = stripComments(source);
+		STRIPPED.set(source, code);
+	}
+	return code;
+}
 
-/** `source` mentions the identifier `name` (not as a property, not inside a longer name). */
-const mentions = (source: string, name: string): boolean =>
-	new RegExp(`(?<![.\\w$])${name}(?![\\w$])`).test(source);
+/** `source` (comments stripped) names the table as a bare identifier, in ANY quoting or none. */
+const namesTable = (source: string, table: string): boolean =>
+	source.includes(table) && new RegExp(`(?<![\\w$])${table}(?![\\w$])`).test(codeOf(source));
+
+/**
+ * `path` reaches the writer's `constant` — its import bindings resolved by the
+ * closure's own resolver (aliases, re-exports, a namespace import read as
+ * `ns.CONSTANT`). A local re-binding needs that import first, so the import IS
+ * the evidence: the name belongs to the writer home alone.
+ */
+function reachesConstant(
+	path: string,
+	source: string,
+	writer: string,
+	constant: string,
+	files: ReadonlySet<string>,
+): boolean {
+	if (!source.includes(constant)) return false;
+	const code = codeOf(source);
+	// Sound prefilter: every way to reach the constant (an import, an alias, a
+	// namespace read, a re-export a later module imports) spells its name in SOME
+	// module on the way — and that module is judged here too.
+	if (!code.includes(constant)) return false;
+	for (const [local, target] of importBindings(path, source, files)) {
+		if (!('ns' in target)) {
+			if (target.file === writer && target.name === constant) return true;
+			continue;
+		}
+		const read = new RegExp(`(?<![\\w$])${local}\\s*\\.\\s*${constant}(?![\\w$])`);
+		if (target.ns === writer && read.test(code)) return true;
+	}
+	return false;
+}
 
 /** Every matrix_write door (its runtime exports — the raw primitives AND the id-lane doors). */
 const MATRIX_WRITE_DOORS = moduleRuntimeExports(readFileSync(join(REPO, MATRIX_WRITE), 'utf8'));
@@ -167,19 +206,17 @@ function writerViolations(
 			`${file}: writer home '${entry.writer}' calls no raw matrix_write primitive with ${constant}`,
 		);
 	}
+	const files = new Set(corpus.keys());
 	for (const [path, source] of corpus) {
 		if (path === entry.writer) continue;
-		if (source.includes(`'${table}'`) && entry.listedBy[path] === undefined) {
+		if (namesTable(source, table) && entry.listedBy[path] === undefined) {
 			violations.push(
 				`${file}: '${path}' names '${table}' — only its writer home '${entry.writer}' may (or a listedBy table list)`,
 			);
 		}
-		const throughConstant =
-			mentions(source, constant) &&
-			(dmlThrough(source, constant) || rawCallsOn(path, source, constant).length > 0);
-		if (throughConstant) {
+		if (reachesConstant(path, source, entry.writer, constant, files)) {
 			violations.push(
-				`${file}: '${path}' writes '${table}' through ${constant} — the writer home is '${entry.writer}'`,
+				`${file}: '${path}' reaches ${constant} — the table's name belongs to its writer home '${entry.writer}' alone`,
 			);
 		}
 	}
@@ -658,32 +695,70 @@ describe('migration shared-row tripwire — install/db/migrations/*.sql', () => 
 		}
 		// the writer is MEASURED: a second module naming the table, or writing through its constant, is red
 		const corpus = new Map(engineCorpus());
+		// the corpus spans every engine root — the installer's boot code included
+		for (const module of ['src/server.ts', 'install/db/migrate.ts']) {
+			expect(corpus.has(module), `engine corpus lacks ${module}`).toBe(true);
+		}
+		for (const root of ENGINE_ROOTS) {
+			expect(
+				[...corpus.keys()].some((file) => file.startsWith(`${root}/`)),
+				`no module under ${root}/`,
+			).toBe(true);
+		}
 		expect(
 			writerViolations(zero, 'matrix_pending_task', ledgered, corpus),
 			'the shipped tree',
 		).toEqual([]);
-		for (const [label, path, source] of [
+		const STORE = "'./section_record/pending_task_store.ts'";
+		const probes: readonly (readonly [string, string, string])[] = [
+			['single-quoted literal', 'src/core/probe_a.ts', "export const T = 'matrix_pending_task';"],
+			['double-quoted literal', 'src/core/probe_b.ts', 'export const T = "matrix_pending_task";'],
 			[
-				'a module names the table',
-				'src/core/probe_a.ts',
-				"export const T = 'matrix_pending_task';",
-			],
-			[
-				'a module writes through the constant (raw primitive)',
-				'src/core/probe_b.ts',
-				"import { PENDING_TASK_TABLE } from './section_record/pending_task_store.ts';\nimport { insertMatrixRowSequenceId } from './db/matrix_write.ts';\nexport async function probe() {\n\treturn insertMatrixRowSequenceId(PENDING_TASK_TABLE, 'dd1604', {});\n}\n",
-			],
-			[
-				'a module writes through the constant (raw SQL)',
+				'backtick raw SQL',
 				'src/core/probe_c.ts',
-				'import { PENDING_TASK_TABLE } from \'./section_record/pending_task_store.ts\';\nexport async function probe() {\n\tawait sql.unsafe(`DELETE FROM "${PENDING_TASK_TABLE}" WHERE true`);\n}\n',
+				'export const q = () => sql.unsafe(`SELECT section_id FROM matrix_pending_task WHERE true`);',
 			],
-		] as const) {
+			[
+				'template-literal door argument',
+				'src/core/probe_d.ts',
+				"import { deleteMatrixRecord } from './db/matrix_write.ts';\nexport const d = () => deleteMatrixRecord(`matrix_pending_task`, 'dd1604', 1);",
+			],
+			[
+				'the constant imported (door call)',
+				'src/core/probe_e.ts',
+				`import { PENDING_TASK_TABLE } from ${STORE};\nimport { insertMatrixRowSequenceId } from './db/matrix_write.ts';\nexport const e = () => insertMatrixRowSequenceId(PENDING_TASK_TABLE, 'dd1604', {});`,
+			],
+			[
+				'an ALIASED constant re-bound locally',
+				'src/core/probe_f.ts',
+				`import { PENDING_TASK_TABLE as hidden } from ${STORE};\nconst t = hidden;\nexport const f = () => sql.unsafe(\`DELETE FROM "\${t}" WHERE true\`);`,
+			],
+			[
+				'a namespace read of the constant',
+				'src/core/probe_g.ts',
+				`import * as tasks from ${STORE};\nexport const g = () => sql.unsafe(\`DELETE FROM "\${tasks.PENDING_TASK_TABLE}"\`);`,
+			],
+			[
+				'an install/db module',
+				'install/db/probe_h.ts',
+				'export const h = (run: (q: string) => void) => run("DELETE FROM matrix_pending_task");',
+			],
+		];
+		for (const [label, path, source] of probes) {
 			const planted = new Map(corpus).set(path, source);
+			const found = writerViolations(zero, 'matrix_pending_task', ledgered, planted);
 			expect(
-				writerViolations(zero, 'matrix_pending_task', ledgered, planted).length,
-				`admitted: ${label}`,
-			).toBeGreaterThan(0);
+				found.some((violation) => violation.includes(`'${path}'`)),
+				`admitted: ${label} — ${found.join(' | ')}`,
+			).toBe(true);
+		}
+		// not over-broad: a COMMENT naming the table, or a longer identifier, is no violation
+		for (const source of [
+			'// rows of matrix_pending_task are transient\nexport const x = 1;',
+			"export const x = 'matrix_pending_task_archive';",
+		]) {
+			const planted = new Map(corpus).set('src/core/probe_z.ts', source);
+			expect(writerViolations(zero, 'matrix_pending_task', ledgered, planted), source).toEqual([]);
 		}
 		// the writer home that no longer writes (its raw call removed) is red too
 		const writerPath = ledgered.writer;

@@ -96,11 +96,40 @@ const USER_ID = -1;
 const T58 = 58;
 const driver = childDriver('durable_obligation');
 
-/** The store's own refusal on a database 0016 has not reached (pending_task_store.ts insertPendingTask). */
-async function missingTable(): Promise<number> {
-	throw new DedaloError('internal.invariant', {
-		message: `pending tasks: table '${PENDING_TASK_TABLE}' is missing — migration 0016_matrix_pending_task.sql has not run on this database; a observer_obligation cannot be recorded durably`,
+/**
+ * The store's REAL refusal on a database 0016 has not reached: the real
+ * insertPendingTask, run inside a transaction that first renames the table
+ * away — then rolled back, the table back under its name. Captured once
+ * (beforeAll); the caller-side legs' stubs throw THIS error, never a copy.
+ */
+let realMissingTable: unknown;
+
+async function captureMissingTableRefusal(): Promise<unknown> {
+	let caught: unknown;
+	await withTransaction(async () => {
+		await sql.unsafe(
+			`ALTER TABLE "${PENDING_TASK_TABLE}" RENAME TO "${PENDING_TASK_TABLE}_gate_hidden"`,
+		);
+		caught = await insertPendingTask({
+			kind: OBSERVER_OBLIGATION_KIND,
+			target: { sectionTipo: TERM_SECTION, sectionId: T58 },
+			payload: { v: 2 },
+			actor: USER_ID,
+			now: new Date(),
+		}).then(
+			(id) => new Error(`durable_obligation: the store wrote row ${id} into a missing table`),
+			(error: unknown) => error,
+		);
+		throw new Error('durable_obligation: rollback the rename');
+	}).catch((error: Error) => {
+		if (error.message !== 'durable_obligation: rollback the rename') throw error;
 	});
+	return caught;
+}
+
+/** A stubbed insert that refuses as the real store does on a pre-0016 database. */
+async function missingTable(): Promise<number> {
+	throw realMissingTable;
 }
 
 /** Every pending row id this file planted (deleted in afterAll whatever happened). */
@@ -222,6 +251,7 @@ async function plantRecomputeTask(
 
 beforeAll(async () => {
 	await ensureObserverTerm();
+	realMissingTable = await captureMissingTableRefusal();
 	// Drain whatever an earlier run left (rows are this suite DB's own), so the
 	// failure legs below only touch the rows they plant.
 	await replayPendingObligations(await pendingTaskHighWater());
@@ -550,6 +580,8 @@ describe('D: graceful shutdown waits for the drains in flight', () => {
 	}, 60_000);
 
 	test('a stop that begins inside a group loads NO further page of it (the flag is asked between pages)', async () => {
+		// leftovers below these ids would take the one load and skip this group whole
+		await sweepFixtureTasks();
 		const group = `gate:stop-page:${crypto.randomUUID()}`;
 		const ids: number[] = [];
 		for (let index = 0; index <= REPLAY_PAGE; index += 1) {
@@ -565,6 +597,8 @@ describe('D: graceful shutdown waits for the drains in flight', () => {
 				() => spy.mock.calls.length >= 1,
 			);
 			loads = spy.mock.calls.length;
+			// the one load is THIS group's first page: the stop falls BETWEEN its pages
+			expect(spy.mock.calls[0]?.[0]).toEqual(ids.slice(0, REPLAY_PAGE));
 		} finally {
 			spy.mockRestore();
 		}
@@ -732,6 +766,23 @@ describe('G: what a row stores, and the settle / inline edges', () => {
 		expect(row?.value ?? null, 'the refused save left its value').toBeNull();
 		expect(await mirrorOf(T58)).not.toContain(r);
 		expect((getCounters().observers_obligation_unrecorded ?? 0) - unrecorded).toBe(0);
+	}, 60_000);
+});
+
+describe('J: the store REFUSES a database 0016 has not reached (the real insert, no stub)', () => {
+	test('insertPendingTask on a missing table throws internal.invariant naming the table + 0016; the rename rolled back', async () => {
+		const refusal = realMissingTable as DedaloError;
+		expect(refusal, `not a DedaloError: ${String(refusal)}`).toBeInstanceOf(DedaloError);
+		expect(refusal.code).toBe('internal.invariant');
+		expect(refusal.coordinates).toEqual({
+			table: PENDING_TASK_TABLE,
+			migration: '0016_matrix_pending_task.sql',
+		});
+		expect(refusal.message).toContain('0016_matrix_pending_task.sql');
+		// FLOOR: the table is back under its name, and the same insert now writes
+		const id = await plantRecomputeTask(T58);
+		expect(await taskById(id)).toMatchObject({ state: 'pending', attempts: 0 });
+		await deletePendingTask(id);
 	}, 60_000);
 });
 

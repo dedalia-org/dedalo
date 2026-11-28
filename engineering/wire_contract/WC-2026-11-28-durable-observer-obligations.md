@@ -108,7 +108,8 @@
   repairs a planted drift; D: shutdown wait, no page loaded / row claimed once stopping; E: counter-lane and user doors refuse dd1604, no
   matrix_counter row; F: a seed-restored scratch DB with 0016 undone is migrated by the real
   `runBootSchema` and the store round-trips, shape equal to the suite DB's; G: no value stored, the
-  unsettled / inline-unrecorded / transactional-refusal edges; H: the REAL server — the
+  unsettled / inline-unrecorded / transactional-refusal edges; J: the real store refusal on a
+  missing table (rolled-back rename), its code + coordinates; H: the REAL server — the
   logged mark equals the pre-listen high water, an orphan replayed after listen, a later row
   untouched, SIGTERM waits; I: a group of 201 rows marked whole before page 1 drains);
   `test/unit/observer_refresh_data_native.test.ts` (the replayed clear: TM-superseded kept, an
