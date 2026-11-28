@@ -1605,10 +1605,10 @@ else {
 				// for the principal resolved NOW, then calls saveTranscriptionResult itself.
 				saveTranscriptionResult: {
 					verdict: 'refuses',
-					evidence: 'src/core/tools/transcription_asr.ts#saveTranscriptionResult',
+					evidence: 'src/core/tools/transcription_asr.ts#saveIfSliceEmpty',
 					must_contain: 'hasExistingTranscription(',
 					reason:
-						'the server twin of save_transcription, through the poll’s re-gated save seam: a finished ASR job writes the transcript only when the target language slice is EMPTY — saveTranscriptionResult refuses ("delete the existing data to re-transcribe") when hasExistingTranscription finds any item there, so a curator’s transcript is never replaced; the seam can add an authorization refusal in front of it but never a write past it. Honest limit: the emptiness check reads outside a lock. Behaviour-tethered by the transcription tether, which drives the poll with that same writer as its save.',
+						'the server twin of save_transcription, through the poll’s re-gated save seam: a finished ASR job writes the transcript only when the target language slice is EMPTY — saveTranscriptionResult → saveIfSliceEmpty refuses ("delete the existing data to re-transcribe") when hasExistingTranscription finds any item there, so a curator’s transcript is never replaced; the seam can add an authorization refusal in front of it but never a write past it. The emptiness check is taken on the LOCKED row in the save’s own transaction (RCD-40 twin; gate transcription_asr_fill_when_empty_locked_native). Behaviour-tethered by the transcription tether, which drives the poll with that same writer as its save.',
 				},
 			},
 		},
