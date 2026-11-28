@@ -28,6 +28,7 @@ const MARK_SHAPES = Object.freeze({
 	'geo_full'     : mark_shape({type:'geo', slash:'none', tail:'label_optional', layout:'full_label'}),
 	'page'         : mark_shape({type:'page', slash:'none', tail:'group', layout:'wrapped_group'}),
 	'person'       : mark_shape({type:'person', slash:'none', id_min:0, tail:'label_required', layout:'wrapped_person'}),
+	'person_tag'   : mark_shape({type:'person', slash:'none', tail:'label_required', layout:'bare_person'}),
 	'note'         : mark_shape({type:'note', slash:'none', tail:'label_optional', layout:'wrapped_label'}),
 	'lang'         : mark_shape({type:'lang', slash:'none', tail:'label_optional', layout:'wrapped_label'}),
 })
@@ -131,6 +132,8 @@ export const tr = {
 	*   'page'            — PDF page reference tag
 	*   'person'          — transcription speaker tag (note: group 5 = label,
 	*                       not group 6, because the optional outer group is absent)
+	*   'person_tag'      — strict speaker tag (id 1-6 digits): g1 state, g2 id,
+	*                       g3 label, g4 data (tool_transcription assign_speakers)
 	*   'note'            — transcription annotation tag
 	*   'lang'            — transcription language-change tag
 	*   'p'               — bare `<p>` / `</p>` HTML elements
@@ -227,6 +230,11 @@ export const tr = {
 			// PERSON (transcription spoken person) like [person-a-number-data:{"section_tipo":"dd15","section_id":"5"}:data]
 			case 'person' :
 				reg_ex = linear('person', /(\[(person)-([a-z])-([0-9]{0,6})-([^-]{0,22})-data:(.*?):data\])/g);
+				break;
+
+			// PERSON_TAG (strict: id 1-6 digits; groups state/id/label/data) — tool_transcription assign_speakers
+			case 'person_tag' :
+				reg_ex = linear('person_tag', /\[person-([a-z])-([0-9]{1,6})-([^-]{0,22}?)-data:(.*?):data\]/g);
 				break;
 
 			// NOTE (transcription annotations) like [note-n-number-data:{"section_tipo":"dd15","section_id":"5"}:data]

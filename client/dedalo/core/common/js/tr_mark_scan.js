@@ -232,6 +232,8 @@ const LAYOUTS = Object.freeze({
 	full_label: (m) => [m.mark, label_capture(m), m.payload],
 	// (\[(person)-([a-z])-([0-9]{0,6})-([^-]{0,22})-data:(.*?):data\])
 	wrapped_person: (m) => [m.mark, m.type, m.state, m.id, m.label, m.payload],
+	// \[person-([a-z])-([0-9]{1,6})-([^-]{0,22}?)-data:(.*?):data\] (lazy label = the whole run: `-` follows)
+	bare_person: (m) => [m.state, m.id, m.label, m.payload],
 });
 
 /**

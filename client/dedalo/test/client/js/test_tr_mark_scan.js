@@ -37,6 +37,8 @@ const ORACLE = Object.freeze({
 	geo_full: /(\[geo-[a-z]-[0-9]{1,6}(-[^-]{0,22})?-data:(.*?):data\])/g,
 	page: /(\[(page)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\])/g,
 	person: /(\[(person)-([a-z])-([0-9]{0,6})-([^-]{0,22})-data:(.*?):data\])/g,
+	// tool_transcription assign_speakers' own scan (was inline there, lazy payload)
+	person_tag: /\[person-([a-z])-([0-9]{1,6})-([^-]{0,22}?)-data:(.*?):data\]/g,
 	note: /(\[(note)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\])/g,
 	lang: /(\[(lang)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\])/g,
 });
@@ -190,7 +192,7 @@ describe('TR MARK SCAN (linear tag-mark matcher, regex-identical)', function () 
 			}
 			// non-vacuous: the family matches, and (where the grammar has an optional group) both branches occur
 			assert.isAtLeast(matched, 150, `${key} matched ${matched}`);
-			if (key !== 'person') {
+			if (!key.startsWith('person')) {
 				assert.isAtLeast(
 					undefined_capture,
 					10,
@@ -260,7 +262,7 @@ describe('TR MARK SCAN (linear tag-mark matcher, regex-identical)', function () 
 			);
 		}
 		for (const key of KEYS) {
-			const type = key.replace(/(In|Out|_full)$/, '');
+			const type = key.replace(/(In|Out|_full|_tag)$/, '');
 			const slash = key.endsWith('Out') ? '/' : '';
 			const hostile = `[${slash}${type}-n-1-a-data:`.repeat(10000);
 			const started = performance.now();
