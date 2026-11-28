@@ -54,6 +54,36 @@ const EXCLUDED_GROUPER = 'test45';
 const EXCLUDED_GEO = 'test100'; // component_geolocation under test45
 /** The fixed IRI label slot (component_iri descriptor) — a `dd` node no section carries. */
 const IRI_LABEL_SLOT = 'dd560';
+/**
+ * Scratch REAL section (review of RCD-50): one member component, a grouper
+ * holding a component and a box container with a box-parked component, a
+ * section_list, a button and a NESTED section with its own component; plus a
+ * VIRTUAL of it that excludes the grouper.
+ */
+const REAL = `${TLD}30`;
+const REAL_TEXT = `${TLD}31`;
+const REAL_GROUPER = `${TLD}32`;
+const GROUPED_TEXT = `${TLD}33`;
+const REAL_BOX = `${TLD}34`;
+const GROUPED_BOXED = `${TLD}35`;
+const REAL_LIST = `${TLD}36`;
+const REAL_BUTTON = `${TLD}37`;
+const NESTED_SECTION = `${TLD}38`;
+const NESTED_TEXT = `${TLD}39`;
+const REAL_VIRTUAL = `${TLD}40`;
+/** [tipo, parent, model] of the scratch real section's tree. */
+const REAL_TREE: readonly [string, string, string][] = [
+	[REAL, `${TLD}999999`, 'section'],
+	[REAL_TEXT, REAL, 'component_input_text'],
+	[REAL_GROUPER, REAL, 'section_group'],
+	[GROUPED_TEXT, REAL_GROUPER, 'component_input_text'],
+	[REAL_BOX, REAL_GROUPER, 'box elements'],
+	[GROUPED_BOXED, REAL_BOX, 'component_input_text'],
+	[REAL_LIST, REAL, 'section_list'],
+	[REAL_BUTTON, REAL, 'button_new'],
+	[NESTED_SECTION, REAL, 'section'],
+	[NESTED_TEXT, NESTED_SECTION, 'component_input_text'],
+];
 
 const dir = resolve(config.media.rootPath ?? '', 'import/files', String(USER));
 const created: number[] = [];
@@ -169,6 +199,41 @@ beforeAll(async () => {
 		is_translatable: false,
 		is_main: false,
 		relations: [{ tipo: EXCLUDED_GROUPER }],
+	});
+	for (const [order, [tipo, parent, model]] of REAL_TREE.entries()) {
+		await upsertDdOntologyNode({
+			tipo,
+			parent,
+			model,
+			tld: TLD,
+			term: { 'lg-spa': `scratch import membership ${model}` },
+			is_model: false,
+			is_translatable: false,
+			is_main: false,
+			order_number: order + 1,
+		});
+	}
+	await upsertDdOntologyNode({
+		tipo: REAL_VIRTUAL,
+		parent: `${TLD}999999`,
+		model: 'section',
+		tld: TLD,
+		term: { 'lg-spa': 'scratch import membership virtual of the scratch real' },
+		is_model: false,
+		is_translatable: false,
+		is_main: false,
+		relations: [{ tipo: REAL }],
+	});
+	await upsertDdOntologyNode({
+		tipo: `${TLD}41`,
+		parent: REAL_VIRTUAL,
+		model: 'exclude_elements',
+		tld: TLD,
+		term: { 'lg-spa': 'excluir' },
+		is_model: false,
+		is_translatable: false,
+		is_main: false,
+		relations: [{ tipo: REAL_GROUPER }],
 	});
 	await clearOntologyDerivedCaches();
 }, 30000);
@@ -372,5 +437,35 @@ describe('membership of a VIRTUAL section', () => {
 		expect(
 			await foreignComponentTipos([TEXT, EXCLUDED_GEO, BOXED, CREATED_DATE], VIRTUAL, admin),
 		).toEqual([TEXT, EXCLUDED_GEO]);
+	}, 60000);
+});
+
+describe('membership is components only; exclusion reaches box-parked nodes', () => {
+	test('K: groupers, box containers, lists, buttons and a nested section (and its components) are not members', async () => {
+		const admin = await resolvePrincipal(-1);
+		expect(
+			await foreignComponentTipos(
+				[
+					REAL_TEXT,
+					GROUPED_TEXT,
+					GROUPED_BOXED,
+					REAL_GROUPER,
+					REAL_BOX,
+					REAL_LIST,
+					REAL_BUTTON,
+					NESTED_SECTION,
+					NESTED_TEXT,
+				],
+				REAL,
+				admin,
+			),
+		).toEqual([REAL_GROUPER, REAL_BOX, REAL_LIST, REAL_BUTTON, NESTED_SECTION, NESTED_TEXT]);
+	}, 60000);
+
+	test("L: a virtual's excluded grouper takes its box-parked component with it", async () => {
+		const admin = await resolvePrincipal(-1);
+		expect(
+			await foreignComponentTipos([REAL_TEXT, GROUPED_TEXT, GROUPED_BOXED], REAL_VIRTUAL, admin),
+		).toEqual([GROUPED_TEXT, GROUPED_BOXED]);
 	}, 60000);
 });

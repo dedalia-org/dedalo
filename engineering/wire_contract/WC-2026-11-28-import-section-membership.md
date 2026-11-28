@@ -12,7 +12,9 @@
 - **Shape after (TS):** one membership rule, `importSectionStoredTipos`
   (`src/core/tools/import_section_members.ts`): the REAL section's definitions walk
   (`getSectionDefinitionTipos` — box-elements subtrees included: a box-parked code field is a
-  stored key), minus a virtual's excluded subtrees (`pruneExcludedSubtrees`), plus a
+  stored key), COMPONENTS ONLY (runtime model `component_*`; a grouper, list, button, box container
+  or nested `section` tipo is not a member — review addendum below), minus a virtual's excluded
+  subtrees (each pruned by the definitions walk rooted at it, so box-parked descendants go too), plus a
   `component_dataframe` slot a member main declares (`resolveDataframeSlotTipos` — `dd560` for a
   `component_iri`), plus the section-info components for a GLOBAL ADMIN only (when the section has
   stored keys). Doors:
@@ -36,3 +38,11 @@
   `test34` (members, outside test3's edit form); `bulk_process_id_tripwire` per-record failure
   now a mapper `refusal` field (an unknown tipo no longer reaches the record loop). No parity
   fixture reads these doors; no fixture change, no re-harvest.
+- **Addendum (same day, RCD-50 review):** the first cut took every node of the definitions walk,
+  so a column mapped to a section's grouper, `section_list`, button or box container validated
+  clean (then failed per row, `no matrix column`), and a NESTED `section` tipo was a member with a
+  write path (column `data` → an invisible `data-><nested>` key; latent, no shipped ontology nests
+  one). And the virtual's excluded-subtree pruning came from the section walk, which never lists
+  box-parked nodes, so a box-parked component under an excluded grouper stayed a member. Both fixed
+  in `importSectionStoredTipos`; gate cases K (scratch real section `zzimem30`) and L (its virtual
+  `zzimem40` excluding the grouper), red before.

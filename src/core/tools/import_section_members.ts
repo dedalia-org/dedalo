@@ -37,7 +37,7 @@ import {
 	getOrderedSubtree,
 	getSectionDefinitionTipos,
 } from '../ontology/resolver.ts';
-import { pruneExcludedSubtrees, resolveVirtualEditScope } from '../ontology/virtual_scope.ts';
+import { resolveVirtualEditScope } from '../ontology/virtual_scope.ts';
 import { sectionInfoComponents } from '../resolve/section_elements_context.ts';
 import type { Principal } from '../security/permissions.ts';
 
@@ -82,17 +82,29 @@ export function foreignComponentSentence(tipo: string, sectionTipo: string): str
  * component, e.g. a code field a MARC21/Zotero map fills, is a stored key of
  * the section's records, never a foreign one), minus a virtual's excluded
  * subtrees, plus the section-info components for a global admin (the rule
- * above). A nested section's components are not members.
+ * above). COMPONENTS ONLY (runtime model `component_*`): a grouper, list,
+ * button, section_map or box container is no stored key, and a NESTED SECTION
+ * (returned by the walk, not entered) is neither a member nor are its
+ * components — its tipo would land as an invisible `data` key.
+ *
+ * (!) The excluded subtrees are pruned BY THE SAME WALK: the definitions walk
+ * rooted at each excluded tipo, so a box-parked component under an excluded
+ * grouper goes too (the section walk never lists box-parked nodes).
  */
 export async function importSectionStoredTipos(
 	sectionTipo: string,
 	principal: Principal,
 ): Promise<Set<string>> {
 	const { realTipo, excludeSet } = await resolveVirtualEditScope(sectionTipo);
-	const { pruned } = pruneExcludedSubtrees(await getOrderedSubtree(realTipo), excludeSet);
-	const stored = (await getSectionDefinitionTipos(realTipo)).filter(
-		(tipo) => !excludeSet.has(tipo) && !pruned.has(tipo),
-	);
+	const pruned = new Set(excludeSet);
+	for (const excluded of excludeSet) {
+		for (const tipo of await getSectionDefinitionTipos(excluded)) pruned.add(tipo);
+	}
+	const stored: string[] = [];
+	for (const tipo of await getSectionDefinitionTipos(realTipo)) {
+		if (pruned.has(tipo)) continue;
+		if ((await getModelByTipo(tipo))?.startsWith('component_') === true) stored.push(tipo);
+	}
 	const info =
 		stored.length > 0 && principal.isGlobalAdmin ? await sectionInfoComponents(sectionTipo) : [];
 	return new Set([...stored, ...info.map((component) => component.tipo)]);
