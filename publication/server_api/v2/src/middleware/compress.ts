@@ -13,6 +13,8 @@
  * the `text/event-stream` reply of the MCP endpoint, which matches the `text/` test.
  */
 
+import { appendVary } from './vary';
+
 // Under a kilobyte, gzip spends CPU and a header to save little or nothing.
 const MIN_SIZE = 1024;
 
@@ -50,7 +52,8 @@ export function withCompression(handler: (req: Request) => Promise<Response>): (
       const compressed = Bun.gzipSync(new Uint8Array(body));
       const headers = new Headers(res.headers);
       headers.set('Content-Encoding', 'gzip');
-      headers.set('Vary', 'Accept-Encoding');
+      // Append, never set: the inner http-cache layer may already name X-API-Key (RCD-29).
+      appendVary(headers, 'Accept-Encoding');
       return new Response(compressed, {
         status: res.status,
         statusText: res.statusText,

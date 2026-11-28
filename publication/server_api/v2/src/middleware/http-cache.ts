@@ -15,9 +15,16 @@
  * Two endpoints are deliberately never cacheable: /health (its only value is being fresh — it
  * reports live pool connectivity and can answer 503) and the MCP endpoint (a streamed JSON-RPC
  * reply, not a resource with a representation).
+ *
+ * KEYED DEPLOYMENTS (API_KEYS set) ARE NOT PUBLIC. A shared cache treats `X-API-Key` as an
+ * ordinary header, not as `Authorization`, so `public, max-age=N` let a CDN or proxy_cache hand
+ * a keyed body to a keyless client for N seconds (RCD-29). With auth required the directive is
+ * `private` (only the client's own cache may store it; ETag/304 keep working) and `Vary` also
+ * names `X-API-Key`, so even a private cache never reuses one key's answer for another request.
  */
 
-import { config } from '../config';
+import { config, isAuthRequired } from '../config';
+import { appendVary } from './vary';
 
 const CACHEABLE_TYPES = ['application/json', 'application/yaml', 'text/html'];
 
@@ -60,7 +67,22 @@ function etagMatches(ifNoneMatch: string, etag: string): boolean {
   return ifNoneMatch.split(',').some(tag => normalize(tag) === normalize(etag));
 }
 
-export function withHttpCache(handler: (req: Request) => Promise<Response>): (req: Request) => Promise<Response> {
+/** `Cache-Control` for a cacheable 200: shared-cacheable only when the API is open. */
+export function cacheControlFor(authRequired: boolean, maxAge: number): string {
+  const scope = authRequired ? 'private' : 'public';
+  if (maxAge > 0) return `${scope}, max-age=${maxAge}`;
+  return authRequired ? 'private, no-cache' : 'no-cache';
+}
+
+export interface HttpCacheOptions {
+  /** Whether the X-API-Key gate is armed. Defaults to the configured API_KEYS. */
+  authRequired?: boolean;
+}
+
+export function withHttpCache(
+  handler: (req: Request) => Promise<Response>,
+  { authRequired = isAuthRequired }: HttpCacheOptions = {},
+): (req: Request) => Promise<Response> {
   return async (req: Request) => {
     const res = await handler(req);
 
@@ -74,13 +96,11 @@ export function withHttpCache(handler: (req: Request) => Promise<Response>): (re
     // `no-cache` does not mean "do not store": it means "store, but always revalidate". A
     // CACHE_MAX_AGE of 0 therefore keeps the ETag round trip alive (and its cheap 304s) while
     // guaranteeing the client never serves a published record without asking us first.
-    headers.set(
-      'Cache-Control',
-      config.CACHE_MAX_AGE > 0 ? `public, max-age=${config.CACHE_MAX_AGE}` : 'no-cache',
-    );
+    headers.set('Cache-Control', cacheControlFor(authRequired, config.CACHE_MAX_AGE));
     // Set here as well as in the compression layer, so a body that never gets compressed
     // (under 1 KB, or an identity client) still tells shared caches to key on the encoding.
-    headers.set('Vary', 'Accept-Encoding');
+    appendVary(headers, 'Accept-Encoding');
+    if (authRequired) appendVary(headers, 'X-API-Key');
 
     const ifNoneMatch = req.headers.get('if-none-match');
     if (ifNoneMatch && etagMatches(ifNoneMatch, etag)) {

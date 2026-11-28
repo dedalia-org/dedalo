@@ -127,7 +127,7 @@ If no route matches the path at all, the API raises `404 Not Found` (`Route not 
 
 ## Caching — `Cache-Control`, weak `ETag`, and `304`
 
-Every cacheable response — a `GET` returning `200` with a JSON, YAML, or HTML body — receives three headers: `Cache-Control`, a weak `ETag`, and `Vary: Accept-Encoding`. The `/health` and MCP endpoints are explicitly excluded and never cached.
+Every cacheable response — a `GET` returning `200` with a JSON, YAML, or HTML body — receives three headers: `Cache-Control`, a weak `ETag`, and `Vary: Accept-Encoding` (plus `X-API-Key` when keys are configured, see below). The `/health` and MCP endpoints are explicitly excluded and never cached.
 
 ```bash
 curl -s -i "http://localhost:3100/publication/server_api/v2/dedalo_web/tables" | grep -iE '^(cache-control|etag|vary):'
@@ -141,10 +141,12 @@ Vary: Accept-Encoding
 
 `Cache-Control` is driven by `CACHE_MAX_AGE` (default `60` seconds). Setting it to `0` switches the directive to `no-cache`:
 
-| `CACHE_MAX_AGE` | `Cache-Control` value |
-|-----------------|-----------------------|
-| `> 0` | `public, max-age=<CACHE_MAX_AGE>` |
-| `0` | `no-cache` |
+| `CACHE_MAX_AGE` | `Cache-Control` (open API) | `Cache-Control` (`API_KEYS` set) |
+|-----------------|----------------------------|----------------------------------|
+| `> 0` | `public, max-age=<CACHE_MAX_AGE>` | `private, max-age=<CACHE_MAX_AGE>` |
+| `0` | `no-cache` | `private, no-cache` |
+
+When `API_KEYS` is set, a response belongs to the client that presented the key, not to the public. A CDN or a reverse-proxy cache treats `X-API-Key` as an ordinary header, not as `Authorization`, so `public` would let it hand a keyed answer to a client without a key. A keyed deployment therefore answers `private`: only the client's own cache may store the response, and `ETag` revalidation keeps working. `Vary` also names the key, `Vary: Accept-Encoding, X-API-Key`, so a cache never reuses the answer to one key for a request with another key, or with none.
 
 The `ETag` is **weak** (`W/"…"`), a hash of the response body. It is weak by design because the outer compression layer changes the exact bytes per content-encoding while the resource stays semantically identical.
 
