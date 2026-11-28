@@ -55,7 +55,7 @@ Options read by `automatic_translation` (same contract as `tool_lang`, one targe
 | `section_tipo` | string (req.) | Section type of the component. Write-gated. Missing → `invalid_request`. |
 | `section_id` | int | Record id holding the component; adds the per-record scope assert. |
 | `source_lang` | string | Source language code; defaults to `DEDALO_DATA_LANG`. |
-| `target_lang` | string | Target language code; the translated value is saved here. |
+| `target_lang` | string | Target language code; the translated value is saved here. A declared data language of the installation, never `lg-nolan`; refused (`request.invalid_options`) on a non-translatable component — see [tool_lang](tool_lang.md). |
 | `translator` | string | Engine name resolved against the `tool_lang` config (`'babel'` default). |
 | `config` | object | Optional translator-config object from the client; the server prefers the stored config. |
 

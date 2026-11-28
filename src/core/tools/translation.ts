@@ -353,6 +353,47 @@ async function gateOrRefuse(
 }
 
 /**
+ * THE TARGET-LANGUAGE LAW of automatic translation (RCD-18). The writer goes
+ * through `persistRecordKeys`, not the save door, so the save door's P0-7 rule
+ * (`assertInstalledWriteLang`) never ran here: `target_lang` was checked for
+ * non-emptiness only. Refused, before any read, provider call or write
+ * (`request.invalid_options`):
+ *   - `lg-nolan` — no translator produces it, and on a transliterable it is the
+ *     BASE the versions are made from, never a translation of it;
+ *   - a code this installation does not declare (`assertInstalledDataLang`, THE
+ *     membership rule) — no read reaches that slice, and later saves would be
+ *     admitted into it by the stored-slice allowance;
+ *   - a component whose every save is `lg-nolan` (`savesInRequestLang` false:
+ *     neither translatable nor `with_lang_versions`) — a language-tagged slice
+ *     there is unreachable bytes.
+ * The SOURCE language is NOT asserted: it is only read, and a stored slice in a
+ * since-undeclared language is exactly what one may want to translate out of.
+ */
+export async function assertTranslationTarget(
+	componentTipo: string,
+	model: string,
+	targetLang: string,
+): Promise<void> {
+	if (targetLang === 'lg-nolan') {
+		throw new DedaloError('request.invalid_options', {
+			message: 'automatic translation: target_lang lg-nolan is not a translation language',
+			publicMessage: "target_lang 'lg-nolan' is not a translation language",
+			coordinates: { lang: targetLang },
+		});
+	}
+	const { assertInstalledDataLang } = await import('../section/record/save_component.ts');
+	assertInstalledDataLang(targetLang, 'target_lang');
+	const { savesInRequestLang } = await import('../ontology/resolver.ts');
+	if (!(await savesInRequestLang(componentTipo, model))) {
+		throw new DedaloError('request.invalid_options', {
+			message: `automatic translation: ${componentTipo} is not translatable (every save is lg-nolan)`,
+			publicMessage: 'This component is not translatable',
+			coordinates: { tipo: componentTipo },
+		});
+	}
+}
+
+/**
  * Read a component's source-lang items, translate them, and write the target-lang
  * slot (PHP automatic_translation save path). Empty source → nothing saved. Uses
  * the verified direct-write path (persistRecordKeys + recordMainHistory
@@ -409,6 +450,8 @@ export async function translateAndWrite(
 			coordinates: { section_tipo: grant.sectionTipo, section_id: grant.sectionId },
 		});
 	}
+	// THE TARGET-LANGUAGE LAW (RCD-18) — before any read, provider call or write.
+	await assertTranslationTarget(grant.componentTipo, options.model, options.targetLang);
 	const input = {
 		...options,
 		componentTipo: grant.componentTipo,
