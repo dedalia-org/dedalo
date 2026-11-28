@@ -7,7 +7,7 @@
   twice counts twice, D a non-`.json` entry never counts, E an export over the
   ceiling on its own stays the C51 per-file error and does not count, F a missing
   entry, G the bounded door refuses an export that grew after it was measured, at
-  the batch's remaining budget — sparse all-NUL fixtures, so a refusal without a
+  the batch's remaining budget, with the stated limit and advice pinned — sparse all-NUL fixtures, so a refusal without a
   per-file parse error proves it happened before the read).
 - Code: `tools/tool_import_zotero/server/index.ts` (`ZOTERO_BATCH_MAX_BYTES`,
   `stageExports`, `assertExportsWithinCeiling`, `readStagedExports`).
@@ -33,7 +33,14 @@
   import). Import the exports in smaller batches.`
 - Each export is read through `readBoundedBytes` at the batch's REMAINING budget,
   then decoded (`decodeIngestBytes`); one that grew or changed after it was
-  measured is a per-file `errors` line (the door's sentence), never buffered whole.
+  measured is a per-file `errors` line, never buffered whole. The line states the
+  REAL limit (RCD-49 review): refused at a reduced remainder, the door's own
+  sentence would name the remainder as "the limit" and advise splitting the file,
+  so it is replaced — an export now over 64 MB on its own gets the C51 sentence at
+  64 MB; one that only overran what the batch had left gets `<name>: the Zotero
+  batch is too large to import (this export is <n> bytes; <r> bytes were left of
+  the 64 MB limit for one import). Import the exports in smaller batches.` Any
+  other door refusal (a file that changed) keeps the door's sentence.
 - Unchanged: the report shape; a missing staged file is `<name>: staged file not
   found`.
 

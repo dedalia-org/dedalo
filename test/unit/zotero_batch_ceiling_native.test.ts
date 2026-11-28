@@ -186,6 +186,8 @@ describe('Zotero import: the batch byte ceiling (RCD-49)', () => {
 		expect(grown.consumed).toEqual([]);
 		expect(grown.errors).toHaveLength(1);
 		expect(grown.errors[0]).toContain('grown.json: the file is too large to import');
+		// Alone, the door's bound IS the ceiling: the stated limit is the real one.
+		expect(grown.errors[0]).toContain(`the limit is ${LIMIT / 1024 / 1024} MB`);
 		// half_a spends HALF; half_plus is LIMIT - HALF + 1 on disk, one byte over
 		// what is left, though it was "measured" small.
 		const budget = await readStagedExports(
@@ -197,8 +199,28 @@ describe('Zotero import: the batch byte ceiling (RCD-49)', () => {
 			new Map(),
 		);
 		expect(wasRead(budget.errors, 'half_a.json')).toBe(true);
-		expect(budget.errors.some((e) => e.startsWith('half_plus.json: the file is too large'))).toBe(
-			true,
+		// The refusal names the BATCH as the problem — the real ceiling and what
+		// was left — never the remainder as the file's limit with "split it" advice.
+		const overrun = budget.errors.filter((e) => e.startsWith('half_plus.json: '));
+		expect(overrun).toEqual([
+			`half_plus.json: the Zotero batch is too large to import (this export is ${LIMIT - HALF + 1} bytes; ` +
+				`${LIMIT - HALF} bytes were left of the ${LIMIT / 1024 / 1024} MB limit for one import). ` +
+				'Import the exports in smaller batches.',
+		]);
+		// An export that grew past the ceiling ON ITS OWN, after the batch spent
+		// some: the C51 sentence at the real per-file limit.
+		const alone = await readStagedExports(
+			[
+				{ name: 'half_a.json', path: at('half_a.json'), size: HALF },
+				{ name: 'grown.json', path: at('big.json'), size: 1 },
+			],
+			cfg,
+			new Map(),
 		);
+		const grownAlone = alone.errors.filter((e) => e.startsWith('grown.json: '));
+		expect(grownAlone).toHaveLength(1);
+		expect(grownAlone[0]).toContain('grown.json: the file is too large to import');
+		expect(grownAlone[0]).toContain(`the limit is ${LIMIT / 1024 / 1024} MB`);
+		expect(grownAlone[0]).toContain('Split it into smaller files');
 	});
 });

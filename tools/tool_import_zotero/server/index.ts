@@ -320,6 +320,25 @@ function assertExportsWithinCeiling(staged: readonly StagedExport[]): void {
 }
 
 /**
+ * The door refused an export at the batch's REMAINING budget: its own sentence
+ * would state that remainder as "the limit" and advise splitting the file. Say
+ * what is true instead — an export now over the ceiling on its own gets the C51
+ * sentence at the real per-file limit; one that only overran what the batch had
+ * left gets the batch advice (smaller batches), naming both numbers.
+ */
+function batchOverrunSentence(file: StagedExport, budget: number): string {
+	const size = stagedSize(file.path) ?? file.size;
+	if (size > ZOTERO_BATCH_MAX_BYTES) {
+		return oversizedIngestSentence(file.name, size, ZOTERO_BATCH_MAX_BYTES);
+	}
+	return (
+		`${file.name}: the Zotero batch is too large to import (this export is ${size} bytes; ` +
+		`${budget} bytes were left of the ${Math.round(ZOTERO_BATCH_MAX_BYTES / 1024 / 1024)} MB ` +
+		`limit for one import). Import the exports in smaller batches.`
+	);
+}
+
+/**
  * Read ONE staged export through the bounded ingest door, at most `budget` bytes
  * (what the batch has left): the door, not the pre-check, is the guard — an
  * export that grew or changed after it was measured is refused there, as a
@@ -339,7 +358,11 @@ async function readExport(
 		// The door's refusal is a DedaloError with a public sentence; anything
 		// else is an engine fault and is not laundered into a report line.
 		if (!isDedaloError(error)) throw error;
-		batch.errors.push(error.publicMessage ?? `${file.name}: ${error.code}`);
+		batch.errors.push(
+			error.code === 'media.too_large' && budget < ZOTERO_BATCH_MAX_BYTES
+				? batchOverrunSentence(file, budget)
+				: (error.publicMessage ?? `${file.name}: ${error.code}`),
+		);
 		return 0;
 	}
 	mapExport(file, bytes, cfg, kindOf, batch);
