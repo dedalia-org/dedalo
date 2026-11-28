@@ -288,3 +288,14 @@ unchanged (bucket-agnostic, as ruled).
   master byte-identical. RED before on every refusal leg; mutations red (no address check, no address
   lock, bucket or initial path dropped from the address, virtual sections dropped from the peers,
   address comparison dropped). No frozen fixture is affected; no re-harvest.
+
+## Addendum 2026-11-28 — the follow-up is closed: `details.section_tipo` reaches the wire, the label names the holder's section (RCD-37 residual)
+
+The examples above (`details:{section_id:7}`, `details:{section_id:5}`) and the "reported to the
+errors/labels owner, not changed here" note are superseded. The registry now lists
+`details_keys: ['section_tipo', 'section_id']`, so both refusals carry
+`details:{section_tipo:'rsc29', section_id:7}` / `details:{section_tipo:'rsc170', section_id:5}`;
+the label `error_media_stem_in_use` reads "already used by record ${section_tipo}/${section_id}"
+(no "of this section", false for a cross-section holder). The `message` sentences are unchanged.
+Entry of record: WC-2026-11-28-media-stem-in-use-holder-section (gate
+`media_stem_in_use_wire_native`).

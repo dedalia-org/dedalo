@@ -21,4 +21,7 @@
   another one" — true for both the same-section and the cross-section holder; all 17 lang catalogs
   re-translated with the same placeholders. Registry fallback `message` drops "of the section"
   (both throw sites set a `publicMessage`, so it is not the served text).
+- **Reason:** the client renders the label, so a holder of another section was reported as a
+  record "of this section" (wrong target to go and fix); `details.section_tipo` lets a consumer
+  address the holder without parsing `message`.
 - **Gate reconciliation:** TS-native only; no frozen fixture replays a stem refusal.
