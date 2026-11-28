@@ -225,3 +225,15 @@ model", the built `zzcsvd` situation, "dd1596 … not listed, refused as derived
 if hand-mapped") — server-side only: the client case feeds a stubbed list, so
 it pins only client behaviour (an unlisted header stays unmapped), never the
 server's offer.
+
+**Addendum 2026-11-28 — the `text_paragraphs` tag refusal is linear (no wire
+change).** `containsDedaloTag` (append_merge.ts) gives the SAME yes/no answer as
+before on every text, but no longer rescans to the end of the cell from each
+unterminated opener: the bracket form's tail `(?:-[^\]]*)?\]` is answered by one
+`lastIndexOf(']')`, and the rendered `<img … data-type=` form judges each
+`>`-delimited span once with a forward-only cached attribute search. The retired
+detectors were O(n²) on one crafted CSV cell in APPEND mode (256 KB: 2.8 s
+bracket / 12 s `<img`, event loop blocked). Gate: test/unit/append_merge.test.ts
+"containsDedaloTag is linear and answer-identical to the retired regexes" — the
+retired regexes kept verbatim as oracle (20k seeded texts + edges), hostile 2 MiB
+inputs under 300 ms (hung > 280 s on the old detectors).

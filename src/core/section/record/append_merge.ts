@@ -755,18 +755,79 @@ const TAG_FAMILIES = [
 	'reference',
 ];
 
-const TAG_DETECTORS: readonly RegExp[] = [
-	new RegExp(TC_PATTERN.source),
-	new RegExp(`\\[\\/?(?:${TAG_FAMILIES.join('|')})-[a-z]-[0-9]{0,6}(?:-[^\\]]*)?\\]`),
-	// the rendered forms (tag_html.ts addTagImgOnTheFly), in case a file
-	// carries editor HTML rather than stored markup
-	/<img\b[^>]*\bdata-type\s*=/i,
-	/<\/?reference\b/i,
-];
+/**
+ * The bracket form's HEAD: `[`, optional `/`, family, state, 0-6 digits, then
+ * `]` (a bare tag) or `-` (a tail). The retired detector read the tail as
+ * `(?:-[^\]]*)?\]` — as a yes/no question that is just "is there a `]`
+ * anywhere after the `-`", so the tail is answered by ONE lastIndexOf instead
+ * of a rescan to the end of the text from every unterminated opener (O(n²);
+ * RC delta audit, RCD-02b residual, 2026-11-28).
+ */
+const BRACKET_TAG_HEAD = new RegExp(
+	`\\[\\/?(?:${TAG_FAMILIES.join('|')})-[a-z]-[0-9]{0,6}(\\]|-)`,
+	'g',
+);
 
-/** Whether a text carries any Dédalo tag (bracket or rendered form). */
+function containsBracketTag(text: string): boolean {
+	const lastClose = text.lastIndexOf(']');
+	if (lastClose === -1) return false;
+	BRACKET_TAG_HEAD.lastIndex = 0;
+	const head = BRACKET_TAG_HEAD.exec(text);
+	if (head === null) return false;
+	// The FIRST head decides: a `]` form is a tag; a `-` form is one iff some
+	// `]` follows it — and if none does, no later head can hold a `]` either.
+	return head[1] === ']' || head.index + head[0].length <= lastClose;
+}
+
+// The rendered forms (tag_html.ts addTagImgOnTheFly), in case a file carries
+// editor HTML rather than stored markup: an `<img` whose attributes (up to
+// its `>`) carry `data-type=`. The retired `<img\b[^>]*\bdata-type\s*=`
+// rescanned from every unclosed `<img` (O(n²)). Here each `>`-delimited span
+// is judged once, by its FIRST `<img` (a later one in the same span sees a
+// subset of the same attribute text), and the next `data-type=` position is
+// cached — it only moves forward.
+const IMG_OPEN = /<img\b/gi;
+const DATA_TYPE_ATTR = /\bdata-type\s*=/gi;
+const RENDERED_REFERENCE = /<\/?reference\b/i;
+
+/** The first `data-type=` at or after a start; cached, since starts only grow. */
+function dataTypeAttrFinder(text: string): (start: number) => number {
+	let at = -1; // Infinity: none left
+	return (start) => {
+		if (at === -1 || start > at) {
+			DATA_TYPE_ATTR.lastIndex = start;
+			const attr = DATA_TYPE_ATTR.exec(text);
+			at = attr === null ? Number.POSITIVE_INFINITY : attr.index;
+		}
+		return at;
+	};
+}
+
+function containsRenderedTagImg(text: string): boolean {
+	const nextAttr = dataTypeAttrFinder(text);
+	IMG_OPEN.lastIndex = 0;
+	for (let open = IMG_OPEN.exec(text); open !== null; open = IMG_OPEN.exec(text)) {
+		const bodyStart = open.index + open[0].length;
+		const attrAt = nextAttr(bodyStart);
+		if (attrAt === Number.POSITIVE_INFINITY) return false;
+		const close = text.indexOf('>', bodyStart);
+		// an unclosed `<img` spans to the end, so any later `data-type=` is inside
+		if (close === -1 || attrAt < close) return true;
+		IMG_OPEN.lastIndex = close + 1;
+	}
+	return false;
+}
+
+const TC_DETECTOR = new RegExp(TC_PATTERN.source);
+
+/** Whether a text carries any Dédalo tag (bracket or rendered form). Linear. */
 export function containsDedaloTag(text: string): boolean {
-	return TAG_DETECTORS.some((detector) => detector.test(text));
+	return (
+		TC_DETECTOR.test(text) ||
+		containsBracketTag(text) ||
+		containsRenderedTagImg(text) ||
+		RENDERED_REFERENCE.test(text)
+	);
 }
 
 function mergeTextParagraphs(input: AppendMergeInput): AppendMergeResult {

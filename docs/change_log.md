@@ -102,6 +102,15 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **A CSV import in append mode no longer freezes the server on a text cell full of unfinished tags.**
+
+    Before appending imported text, the import checks the cell for Dédalo tags. On a long cell holding
+    many tag openers that never close (for example a long run of `[index-a-1-` or `<img `), that check
+    could keep the server busy for seconds to minutes, and every other user waited. The check now takes
+    milliseconds and accepts and refuses exactly the same values as before.
+
+    Wire contract: `WC-2026-09-27-csv-import-append-mode`.
+
 - **Exporting a text with many unfinished tag marks no longer freezes the server; the exported cells are unchanged.**
 
     When an export reached a text field holding many tag openers that never close (for example a

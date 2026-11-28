@@ -825,3 +825,130 @@ describe('ids of a new translation (lang-sliced literals)', () => {
 		expect(literalDuplicateIds(stored, { value: 'tres' }, 'string', 'lg-spa')).toEqual([]);
 	});
 });
+
+/**
+ * containsDedaloTag is LINEAR and answer-identical to the regex detectors it
+ * replaced (RC delta audit residual of RCD-02b, 2026-11-28). The bracket form
+ * `(?:-[^\]]*)?\]` and the rendered `<img\b[^>]*\bdata-type\s*=` rescanned to
+ * the end of the text from every unterminated opener: O(n²) on one CSV cell
+ * (256 KB: 2.8 s / 12 s event-loop freeze). The retired detectors stay here,
+ * verbatim, as the oracle.
+ */
+describe('containsDedaloTag is linear and answer-identical to the retired regexes', () => {
+	const FAMILIES = ['index', 'geo', 'page', 'person', 'note', 'lang', 'draw', 'svg', 'reference'];
+	const ORACLE: readonly RegExp[] = [
+		/\[TC_([0-9]{1,2}:[0-9]{1,2}:[0-9]{1,2}(\.[0-9]{1,3})?)_TC\]/,
+		new RegExp(`\\[\\/?(?:${FAMILIES.join('|')})-[a-z]-[0-9]{0,6}(?:-[^\\]]*)?\\]`),
+		/<img\b[^>]*\bdata-type\s*=/i,
+		/<\/?reference\b/i,
+	];
+	const oracle = (text: string): boolean => ORACLE.some((detector) => detector.test(text));
+
+	const FRAGMENTS = [
+		'[index-a-1',
+		'[/index-n-12',
+		'[person-b-',
+		'[svg-c-1234567',
+		'[reference-n-1',
+		'[geo-A-1',
+		'[note-a-',
+		'[lang-z-999999',
+		'[draw-n-3',
+		'[page-x-0',
+		'[TC_00:00:0',
+		'_TC]',
+		'[TC_1:2:3.45_TC]',
+		'-',
+		']',
+		'-label',
+		'-data:x:data',
+		'[',
+		'x',
+		' ',
+		'\n',
+		'7',
+		'a',
+		'<img',
+		'<IMG',
+		'<imgx',
+		' data-type',
+		'data-type=',
+		'Data-Type =',
+		'xdata-type=',
+		'>',
+		'=',
+		'<reference',
+		'</Reference',
+		'<referencex',
+		'<p>',
+	];
+
+	test('20k seeded texts: same answer as the retired detectors', () => {
+		let seed = 0x5eed_2026;
+		const next = (bound: number): number => {
+			seed = (Math.imul(seed, 1_103_515_245) + 12_345) >>> 0;
+			return seed % bound;
+		};
+		const mismatches: string[] = [];
+		let positives = 0;
+		for (let index = 0; index < 20_000; index++) {
+			const parts: string[] = [];
+			const length = 1 + next(12);
+			for (let part = 0; part < length; part++) parts.push(FRAGMENTS[next(FRAGMENTS.length)] ?? '');
+			const text = parts.join('');
+			const expected = oracle(text);
+			if (expected) positives++;
+			if (containsDedaloTag(text) !== expected && mismatches.length < 10)
+				mismatches.push(JSON.stringify(text));
+		}
+		expect(mismatches).toEqual([]);
+		// non-vacuity: both answers occur in volume
+		expect(positives).toBeGreaterThan(2_000);
+		expect(positives).toBeLessThan(18_000);
+	});
+
+	test.each([
+		['[index-a-1-label', false],
+		['[index-a-1-label]', true],
+		['[index-a-1-x\n\n]', true],
+		['[index-a-1-', false],
+		['[index-a-1- ] later', true],
+		['[index-a-1234567]', false],
+		['[index-a-123456]', true],
+		['[index-a-]', true],
+		['[index-A-1]', false],
+		['[/index-a-1-x', false],
+		['[index-a-1-x[index-a-2]', true],
+		['<img data-type="x">', true],
+		['<img src=x> data-type=', false],
+		['<img src=x data-type   =1', true],
+		['<imgdata-type=', false],
+		['<img xdata-type=', false],
+		['<img <img data-type=', true],
+		['<img > <img data-type=', true],
+		['<img\ndata-type=', true],
+		['<IMG DATA-TYPE=', true],
+		['<referencex', false],
+		['</reference>', true],
+	])('edge %j → %p (identical to the retired regex)', (text, expected) => {
+		expect(oracle(text)).toBe(expected);
+		expect(containsDedaloTag(text)).toBe(expected);
+	});
+
+	test.each([
+		['[index-a-1-'],
+		['[person-b-12-'],
+		['<img '],
+		['<img data-type'],
+		['<img x'],
+		['<img data-type '],
+	])('hostile 2 MiB of %j: under 300 ms', (unit) => {
+		const text = unit.repeat(Math.ceil((2 * 1024 * 1024) / unit.length));
+		const started = performance.now();
+		containsDedaloTag(text);
+		containsDedaloTag(`${text}]`);
+		containsDedaloTag(`${text}>`);
+		containsDedaloTag(`${text}> data-type=`);
+		expect(performance.now() - started).toBeLessThan(300);
+	});
+});
