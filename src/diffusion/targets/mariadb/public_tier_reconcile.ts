@@ -195,6 +195,18 @@ async function publishableIds(sectionTipo: string): Promise<number[]> {
 	return ids.filter((id) => verdicts.get(id) === 'publishable');
 }
 
+/**
+ * Append `value` to the `key` group IN PLACE (RCD-36). The scan groups every
+ * marker / per-record file of a store by section: a spread-copy append
+ * (`set(k, [...(get(k) ?? []), x])`) made one section of n entries cost n²/2
+ * copies — 300k markers ≈ 4.5e10, hours for a post-restore dry run.
+ */
+export function appendToGroup<K, V>(groups: Map<K, V[]>, key: K, value: V): void {
+	const group = groups.get(key);
+	if (group === undefined) groups.set(key, [value]);
+	else group.push(value);
+}
+
 async function readdirQuiet(dir: string): Promise<string[]> {
 	try {
 		return await fs.readdir(dir);
@@ -345,7 +357,7 @@ export async function scanPublicTier(scope?: readonly string[]): Promise<PublicT
 					const sectionTipo = match[1] as string;
 					if (inScope !== null && !inScope.has(sectionTipo)) continue;
 					scan.examined.markers++;
-					byTipo.set(sectionTipo, [...(byTipo.get(sectionTipo) ?? []), Number(match[2])]);
+					appendToGroup(byTipo, sectionTipo, Number(match[2]));
 				}
 				for (const [sectionTipo, ids] of byTipo) {
 					const verdicts = await verdictOf(sectionTipo, ids);
@@ -417,10 +429,7 @@ export async function scanPublicTier(scope?: readonly string[]): Promise<PublicT
 					if (parsed === null) continue;
 					if (inScope !== null && !inScope.has(parsed.sectionTipo)) continue;
 					scan.examined.files++;
-					byTipo.set(parsed.sectionTipo, [
-						...(byTipo.get(parsed.sectionTipo) ?? []),
-						{ id: parsed.sectionId, name },
-					]);
+					appendToGroup(byTipo, parsed.sectionTipo, { id: parsed.sectionId, name });
 				}
 				for (const [fileTipo, entries] of byTipo) {
 					const verdicts = await verdictOf(
@@ -616,12 +625,7 @@ export async function unpublishGhosts(
 	const outcome = { removed: 0, failed: [] as string[] };
 	const deadline = Date.now() + (options.boundMs ?? OPERATOR_FENCE_BOUND_MS);
 	const byTarget = new Map<string, PublicTierGhost[]>();
-	for (const ghost of ghosts) {
-		const lockKey = ghostLockKey(ghost);
-		const group = byTarget.get(lockKey);
-		if (group === undefined) byTarget.set(lockKey, [ghost]);
-		else group.push(ghost);
-	}
+	for (const ghost of ghosts) appendToGroup(byTarget, ghostLockKey(ghost), ghost);
 	for (const lockKey of [...byTarget.keys()].sort()) {
 		const group = byTarget.get(lockKey) as PublicTierGhost[];
 		// SHARED (a delete-only door): excludes a writing runner, not a record delete.
