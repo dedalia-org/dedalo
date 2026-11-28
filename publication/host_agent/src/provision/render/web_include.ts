@@ -5,6 +5,17 @@
  * agent's media rules, the v1 API (its own FPM pool, decision A — only when the declaration has the
  * v1 block: a v2-only instance's include carries no Alias and no PHP handler) and the v2 API
  * (loopback proxy).
+ *
+ * THE v2 PROXY KEEPS THE MOUNT PATH. `site.api_paths.v2` reaches the v2 process unchanged
+ * (`ProxyPass http://127.0.0.1:<port><v2 path>/`; nginx `proxy_pass http://127.0.0.1:<port><v2 path>/;`)
+ * and the v2 units start the process with `BASE_PATH=<v2 path>` (render/unit_v2.ts), both read from
+ * ONE function, `v2MountPath` — so the include and the process cannot disagree. v2 builds every
+ * self-link (docs pages, their assets, the spec URL, openapi `servers`) from BASE_PATH; a proxy
+ * that stripped the prefix left BASE_PATH at v2's default, and the docs linked to paths the site
+ * does not serve (measured 2026-11-28: /docs loaded, Swagger blank, every link a 404). nginx gets the
+ * explicit URI rather than none: with a URI nginx passes the NORMALIZED path it matched the location
+ * against (dot segments resolved, slashes merged), so v2 routes exactly the path nginx judged; without
+ * one it would pass the client's raw request line.
  * Effect `reload_web`, validator `web`: apply.ts renames it into place under the host web lock,
  * runs the server's configtest, restores the previous bytes on failure, and reloads only after a
  * passing configtest (with the post-reload active poll).
@@ -64,6 +75,16 @@ function checked(field: string, pattern: RegExp, value: string): string {
   return value;
 }
 
+/**
+ * The v2 API's public mount path, `site.api_paths.v2`, grammar-checked: the include's proxy location
+ * and target AND the v2 units' `BASE_PATH=` (render/unit_v2.ts) — the one source both read.
+ * null without a site: no include is rendered, and v2's BASE_PATH is then the operator's (v2.env).
+ */
+export function v2MountPath(layout: AgentLayout): string | null {
+  if (layout.site === null) return null;
+  return checked('site.api_paths.v2', API_PATH_PATTERN, layout.site.v2ApiPath);
+}
+
 function values(layout: AgentLayout) {
   const site = layout.site;
   if (site === null) throw new Error('render(web_include): the declaration has no site. Nothing was rendered.');
@@ -87,7 +108,7 @@ function values(layout: AgentLayout) {
   return {
     rules: checked('the rules directory', ABSOLUTE_PATH_PATTERN, layout.state.rules),
     v1,
-    v2Path: checked('site.api_paths.v2', API_PATH_PATTERN, site.v2ApiPath),
+    v2Path: v2MountPath(layout) as string,
     v2Port,
   };
 }
@@ -147,10 +168,10 @@ export function apacheWebInclude(layout: AgentLayout): string {
     `IncludeOptional ${v.rules}/${MEDIA_RULES_FILE_PREFIX}.apache.conf`,
     '',
     ...(v.v1 === null ? [] : apacheV1(v.v1)),
-    `# Publication API v2, on 127.0.0.1:${v.v2Port}.`,
+    `# Publication API v2, on 127.0.0.1:${v.v2Port}. The path passes unchanged: v2 runs with BASE_PATH=${v.v2Path}.`,
     `<Location ${v.v2Path}/>`,
-    `    ProxyPass        http://127.0.0.1:${v.v2Port}/`,
-    `    ProxyPassReverse http://127.0.0.1:${v.v2Port}/`,
+    `    ProxyPass        http://127.0.0.1:${v.v2Port}${v.v2Path}/`,
+    `    ProxyPassReverse http://127.0.0.1:${v.v2Port}${v.v2Path}/`,
     '</Location>',
     '',
   ].join('\n');
@@ -165,9 +186,9 @@ export function nginxWebInclude(layout: AgentLayout): string {
     `include ${zeroMatchGlob(`${v.rules}/${MEDIA_RULES_FILE_PREFIX}.nginx.conf`)};`,
     '',
     ...(v.v1 === null ? [] : nginxV1(v.v1)),
-    `# Publication API v2, on 127.0.0.1:${v.v2Port}.`,
+    `# Publication API v2, on 127.0.0.1:${v.v2Port}. The path passes unchanged: v2 runs with BASE_PATH=${v.v2Path}.`,
     `location ${v.v2Path}/ {`,
-    `    proxy_pass http://127.0.0.1:${v.v2Port}/;`,
+    `    proxy_pass http://127.0.0.1:${v.v2Port}${v.v2Path}/;`,
     '    proxy_set_header Host $host;',
     '    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;',
     '    proxy_set_header X-Forwarded-Proto $scheme;',

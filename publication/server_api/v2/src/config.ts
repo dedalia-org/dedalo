@@ -90,14 +90,28 @@ export const envBooleanDefault = (fallback: boolean) =>
 /** `envBoolean`, left undefined when absent or empty (the caller derives the meaning). */
 export const envBooleanOptional = z.preprocess(emptyToUndefined, envBoolean.optional());
 
+/**
+ * BASE_PATH's grammar: empty, or `/seg[/seg…]` — no trailing slash, no empty, `.` or `..`
+ * segment, only unreserved URL characters. EXPORTED FOR THE TESTS (zod 4 does not re-validate
+ * a default, see sqlIdentifier above).
+ */
+export const basePathSchema = z
+  .string()
+  .regex(/^(?:\/[A-Za-z0-9._~-]+)*$/, "must be empty or '/segment[/segment…]' (letters, digits, . _ ~ -), no trailing '/'")
+  .refine(value => !value.split('/').some(segment => segment === '.' || segment === '..'), "must not contain a '.' or '..' segment");
+
 const envSchema = z.object({
   DEPLOYMENT_MODE: z.enum(['apache', 'nginx', 'standalone']).default('apache'),
   PORT: z.coerce.number().default(3100),
   // Loopback by default: the expected deployment is behind Apache or nginx, so binding
   // 0.0.0.0 would publish the origin alongside the proxy rather than behind it.
   HOST: z.string().default('127.0.0.1'),
-  // The subpath the proxy mounts us under; router.ts strips it before matching.
-  BASE_PATH: z.string().default('/publication/server_api/v2'),
+  // The public subpath the API is served under (utils/base-path.ts): stripped from a request
+  // that carries it, and the prefix of every self-link (docs, spec URL, openapi `servers`).
+  // Empty = served from the root. The grammar is not cosmetic: the value is interpolated into
+  // the docs HTML (attributes and an inline script string) and the spec's YAML, so a quote,
+  // a space or a `..` segment would be markup or a different path, not a prefix.
+  BASE_PATH: basePathSchema.default('/publication/server_api/v2'),
   // Whether X-Forwarded-For / X-Real-IP may be believed when identifying the caller. The
   // headers are attacker-controlled, so believing them without a proxy in front is a
   // rate-limit bypass, not a rate limit (audit 2026-08-26, PUB-09) — and the rate limiter

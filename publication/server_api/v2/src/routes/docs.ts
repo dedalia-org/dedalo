@@ -33,6 +33,7 @@ import { readFileSync, existsSync } from 'fs';
 import { join } from 'path';
 import { config } from '../config';
 import { html, yaml, binary, json } from '../utils/response';
+import { stripBasePath } from '../utils/base-path';
 
 /** Extension → Content-Type for the renderer bundles. Unknown types fall back to
  *  octet-stream: a served asset never guesses a type it cannot vouch for. */
@@ -114,7 +115,7 @@ function serveStaticFile(packageName: string, filename: string): Response {
 /**
  * URL tail → the ONE asset filename it may name.
  *
- * Strips the deployment's BASE_PATH and the route prefix, then rejects anything
+ * Strips the deployment's BASE_PATH (utils/base-path.ts, as the router) and the route prefix, then rejects anything
  * still containing `..` OR `/`. That leaves a flat filename with no directory
  * component at all: not "traversal is filtered out" but "a path is not
  * expressible in the first place". It reads the raw `url.pathname`, which is
@@ -124,11 +125,8 @@ function serveStaticFile(packageName: string, filename: string): Response {
  *
  * Throws rather than returning a Response so callers cannot forget to handle it.
  */
-function extractAssetFilename(pathname: string, basePath: string, prefix: string): string {
-  let path = pathname;
-  if (basePath && path.startsWith(basePath)) {
-    path = path.slice(basePath.length);
-  }
+function extractAssetFilename(pathname: string, prefix: string): string {
+  let path = stripBasePath(pathname);
   if (path.startsWith(prefix)) {
     path = path.slice(prefix.length);
   }
@@ -144,11 +142,12 @@ function extractAssetFilename(pathname: string, basePath: string, prefix: string
  * Self-contained by construction: the CSS is inline and the logo is read off
  * disk and embedded as a base64 data: URI, so the page needs no asset route of
  * its own and survives with no network. A missing/unreadable logo degrades to
- * no logo — documentation is still worth serving without its picture.
+ * no logo — documentation is still worth serving without its picture. Its links
+ * are BASE_PATH-built (BASE_PATH + route path), like every self-link.
  */
-export async function handleDocs(req: Request): Promise<Response> {
+export async function handleDocs(_req: Request): Promise<Response> {
   const basePath = config.BASE_PATH || '';
-  
+
   let logoBase64 = '';
   try {
     // NOTE: the directory really is spelled "asests" on disk.
@@ -425,13 +424,11 @@ export async function handleDocs(req: Request): Promise<Response> {
  * fetched by the BROWSER, so every URL in here must be one the browser can
  * reach — i.e. prefixed with the path the API is actually mounted at.
  */
-export async function handleSwaggerUI(req: Request): Promise<Response> {
-  const url = new URL(req.url);
-  // The mount prefix is recovered from the request path itself rather than read
-  // from config.BASE_PATH (which is what the other two pages do). Under a normal
-  // deployment the two agree, since this handler only runs at BASE_PATH + the
-  // suffix being stripped here.
-  const basePath = url.pathname.replace(/\/docs\/swagger$/, '');
+export async function handleSwaggerUI(_req: Request): Promise<Response> {
+  // From BASE_PATH, as every self-link — NEVER from the request path: behind a proxy that
+  // strips the mount prefix the request path no longer carries the prefix the browser needs,
+  // and the page loaded with every asset and the spec at the site root (404, a blank page).
+  const basePath = config.BASE_PATH || '';
 
   return html(`<!DOCTYPE html>
 <html lang="en">
@@ -522,7 +519,7 @@ export async function handleScalarUI(_req: Request): Promise<Response> {
 export async function handleSwaggerAssets(req: Request): Promise<Response> {
   const url = new URL(req.url);
   try {
-    const filename = extractAssetFilename(url.pathname, config.BASE_PATH, '/docs/swagger/');
+    const filename = extractAssetFilename(url.pathname, '/docs/swagger/');
     return serveStaticFile('swagger-ui-dist', filename);
   } catch {
     return json({ error: 'Invalid asset path', status: 400 }, 400);
@@ -544,7 +541,7 @@ export async function handleSwaggerAssets(req: Request): Promise<Response> {
 export async function handleScalarAssets(req: Request): Promise<Response> {
   const url = new URL(req.url);
   try {
-    const filename = extractAssetFilename(url.pathname, config.BASE_PATH, '/docs/scalar/');
+    const filename = extractAssetFilename(url.pathname, '/docs/scalar/');
 
     if (filename === 'style.css') {
       return serveStaticFile('@scalar/api-reference', 'dist/style.css');
@@ -567,11 +564,33 @@ export async function handleScalarAssets(req: Request): Promise<Response> {
  * exposed as a first-class route rather than hidden behind /docs.
  */
 export async function handleOpenApiSpec(_req: Request): Promise<Response> {
+  let spec: string;
   try {
     const specPath = join(import.meta.dir, '..', 'docs', 'openapi.yaml');
-    const spec = readFileSync(specPath, 'utf-8');
-    return yaml(spec);
+    spec = readFileSync(specPath, 'utf-8');
   } catch {
     return json({ error: 'OpenAPI spec not found', status: 500 }, 500);
   }
+  try {
+    return yaml(withDeploymentServers(spec));
+  } catch {
+    return json({ error: 'OpenAPI spec has no servers block to place this deployment in', status: 500 }, 500);
+  }
+}
+
+/** The spec file's `servers:` block: one entry, the default deployment. Matched exactly, once. */
+const SERVERS_BLOCK = /^servers:\n  - url: [^\n]*\n    description: [^\n]*$/gm;
+
+/**
+ * The spec with `servers` naming THIS deployment's mount path (BASE_PATH, `/` when served
+ * from the root) instead of the file's default: "Try it out" in both renderers, and any
+ * client generated from the served spec, address the API where it actually is. The value
+ * passes config.ts basePathSchema (unreserved URL characters only), so it is a plain YAML
+ * scalar. A spec whose servers block changed shape throws: the replacement must never
+ * silently leave the file's default in place.
+ */
+export function withDeploymentServers(spec: string, basePath: string = config.BASE_PATH): string {
+  const found = spec.match(SERVERS_BLOCK) ?? [];
+  if (found.length !== 1) throw new Error(`openapi.yaml: expected exactly one servers block, found ${found.length}`);
+  return spec.replace(SERVERS_BLOCK, `servers:\n  - url: ${basePath || '/'}\n    description: This deployment (BASE_PATH)`);
 }

@@ -12,6 +12,13 @@
  * web server and its media rules. env(1) sets NODE_ENV/HOST/PORT after every file is loaded,
  * the same override the scratch template unit below applies to a release under test.
  *
+ * BASE_PATH TOO, on an instance with a site: v2 builds every self-link (docs, their assets, the
+ * spec URL, openapi `servers`) from BASE_PATH, and the web include (./web_include.ts) proxies
+ * `site.api_paths.v2` to v2 unchanged. Both read web_include.ts v2MountPath, so the process and the
+ * include name one mount path; a BASE_PATH in v2.env (operator state, written once by init) cannot
+ * make them disagree. No site, no include: BASE_PATH is then the operator's (v2.env), and the
+ * ExecStart carries none.
+ *
  * ENABLED, NEVER STARTED BY THE PROVISIONER (service.start = false): until the first
  * release.install promotes one, `current` does not exist and AssertPathIsDirectory= would fail
  * the start. The agent's polkit-granted `restart` starts it then.
@@ -34,6 +41,7 @@ import { join } from 'node:path';
 import type { AgentLayout } from '../layout';
 import { HOME_TREES } from '../layout';
 import { checkDirectives } from './systemd_floors';
+import { v2MountPath } from './web_include';
 import type { Artifact, RenderFacts, Renderer, UnitGroups } from './types';
 import { artifact } from './types';
 
@@ -51,7 +59,10 @@ export const ENV_BIN = '/usr/bin/env';
  * first v2 push). A file entry needs no shim.
  */
 export function v2ExecStart(layout: AgentLayout, port: string = String(layout.v2.port)): string {
-  return `${ENV_BIN} NODE_ENV=production HOST=${V2_LOOPBACK_HOST} PORT=${port} ${layout.bunBin} ${V2_ENTRY}`;
+  // API_PATH_PATTERN ([A-Za-z0-9._/-], no '..'): no '%' specifier, no quote, no '$', no space — a bare word to systemd.
+  const mount = v2MountPath(layout);
+  const basePath = mount === null ? '' : ` BASE_PATH=${mount}`;
+  return `${ENV_BIN} NODE_ENV=production HOST=${V2_LOOPBACK_HOST} PORT=${port}${basePath} ${layout.bunBin} ${V2_ENTRY}`;
 }
 
 /** Both v2 units' groups (./types.ts UnitGroups): Group=<v2.group>, no SupplementaryGroups=. plan.ts judges v2 with it. */
@@ -140,7 +151,8 @@ export const v2UnitRenderer: Renderer = {
       `WorkingDirectory=${current}`,
       `# State outside the code (spec §3), read by systemd as root.`,
       `EnvironmentFile=${envFile}`,
-      `# NODE_ENV/HOST/PORT set by env(1) AFTER the file: v2.env cannot move v2 off loopback.`,
+      `# NODE_ENV/HOST/PORT (and BASE_PATH, the web include's mount path) set by env(1) AFTER the file:`,
+      `# v2.env cannot move v2 off loopback, nor off the path the web include proxies.`,
       `ExecStart=${v2ExecStart(layout)}`,
       ``,
       ...v2Sandbox(layout),
@@ -197,7 +209,7 @@ export const v2ScratchUnitRenderer: Renderer = {
       `# The release under test (the agent's scratch symlink), never the agent's own uid.`,
       `WorkingDirectory=${scratch}`,
       `EnvironmentFile=${envFile}`,
-      `# NODE_ENV/HOST/PORT set by env(1) AFTER the file: v2.env cannot move it off loopback.`,
+      `# NODE_ENV/HOST/PORT (and BASE_PATH, as the v2 unit) set by env(1) AFTER the file: v2.env cannot move it off loopback.`,
       `ExecStart=${v2ExecStart(layout, '%i')}`,
       `# No LoadCredential=: the scratch boot holds no secret of the agent.`,
       ``,

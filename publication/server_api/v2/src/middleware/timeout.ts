@@ -13,6 +13,7 @@
 import { config } from '../config';
 import { TimeoutError } from '../errors';
 import { withRequestDeadline } from '../security/request-deadline';
+import { stripBasePath } from '../utils/base-path';
 
 // The MCP endpoint is exempt: its reply is a `text/event-stream` that stays open for the life
 // of an agent's JSON-RPC exchange, so a deadline would not bound a hang — it would guillotine
@@ -22,11 +23,7 @@ function isStreamingPath(req: Request): boolean {
   if (!config.MCP_ENABLED) return false;
   try {
     const url = new URL(req.url);
-    let pathname = url.pathname;
-    if (config.BASE_PATH && pathname.startsWith(config.BASE_PATH)) {
-      pathname = pathname.slice(config.BASE_PATH.length) || '/';
-    }
-    return pathname === config.MCP_PATH;
+    return stripBasePath(url.pathname) === config.MCP_PATH;
   } catch {
     return false;
   }

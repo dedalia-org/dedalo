@@ -66,8 +66,8 @@ describe('Apache', () => {
     expect(lines).toContain('Alias /dedalo/publication/server_api/v1 /srv/dedalo_publication/publication_api/v1/current');
     expect(lines).toContain('<Directory /srv/dedalo_publication/publication_api/v1>');
     expect(lines).toContain('<Location /dedalo/publication/server_api/v2/>');
-    expect(lines).toContain('ProxyPass        http://127.0.0.1:3100/');
-    expect(lines).toContain('ProxyPassReverse http://127.0.0.1:3100/');
+    expect(lines).toContain('ProxyPass        http://127.0.0.1:3100/dedalo/publication/server_api/v2/');
+    expect(lines).toContain('ProxyPassReverse http://127.0.0.1:3100/dedalo/publication/server_api/v2/');
     expect(at('IncludeOptional')).toBeLessThan(at('Alias'));
     expect(at('Alias')).toBeLessThan(at('<Location'));
     for (const directive of ['Options FollowSymLinks', 'AllowOverride None', 'Require all granted']) expect(lines).toContain(directive);
@@ -145,7 +145,7 @@ describe('nginx', () => {
     expect(lines).toContain('fastcgi_param SCRIPT_FILENAME $request_filename;');
     expect(lines).toContain('fastcgi_pass unix:/run/php/dedalo-test-v1.sock;');
     expect(lines).toContain('location /dedalo/publication/server_api/v2/ {');
-    expect(lines).toContain('proxy_pass http://127.0.0.1:3100/;');
+    expect(lines).toContain('proxy_pass http://127.0.0.1:3100/dedalo/publication/server_api/v2/;');
     for (const header of ['Host $host', 'X-Forwarded-For $proxy_add_x_forwarded_for', 'X-Forwarded-Proto $scheme']) {
       expect(lines).toContain(`proxy_set_header ${header};`);
     }

@@ -150,6 +150,7 @@ describe('v2 unit', () => {
 
   test('loopback + port are set by env(1) in ExecStart — EnvironmentFile= would beat any Environment=', () => {
     const d = directives(v2Unit(UNIX).body);
+    // No site in this declaration: no web include, so no BASE_PATH (v2.env's). With a site: provision_render_v2_mount_path.test.ts.
     expect(d).toContain(`ExecStart=${ENV_BIN} NODE_ENV=production HOST=127.0.0.1 PORT=3100 /usr/local/bin/bun src/index.ts`);
     expect(d).toContain(`AssertFileIsExecutable=${ENV_BIN}`);
     expect(d.filter(line => line.startsWith('Environment='))).toEqual([]);

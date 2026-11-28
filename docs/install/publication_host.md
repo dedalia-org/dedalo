@@ -1623,7 +1623,8 @@ Edit `publication_api/v2/shared/v2.env`: the `DB_*` keys name the site's read-on
 user; the other keys are in the
 [environment reference](../diffusion/publication_api/v2/deployment.md#environment-reference).
 `HOST`, `PORT` and `NODE_ENV` are set by the service after the file is read, so their values
-here are ignored. The agent only checks that the file exists, and a release may not ship its
+here are ignored. On a site, so is `BASE_PATH`: the service sets it to `site.api_paths.v2`, the
+path the web include passes on to v2. The agent only checks that the file exists, and a release may not ship its
 own `.env`.
 
 **v1 (v1 only).** `shared/` is `root:root 0711`: `museum_org_v1` reaches its file by name but cannot list
@@ -1978,10 +1979,10 @@ Alias /dedalo/publication/server_api/v1 /home/museum.org/dedalo/publication_api/
     </FilesMatch>
 </Directory>
 
-# Publication API v2, on 127.0.0.1:3100.
+# Publication API v2, on 127.0.0.1:3100. The path passes unchanged: v2 runs with BASE_PATH=/dedalo/publication/server_api/v2.
 <Location /dedalo/publication/server_api/v2/>
-    ProxyPass        http://127.0.0.1:3100/
-    ProxyPassReverse http://127.0.0.1:3100/
+    ProxyPass        http://127.0.0.1:3100/dedalo/publication/server_api/v2/
+    ProxyPassReverse http://127.0.0.1:3100/dedalo/publication/server_api/v2/
 </Location>
 ```
 
@@ -1995,10 +1996,10 @@ no PHP handler:
 # The agent's media rules: before any other /dedalo alias. Absent until the first push.
 IncludeOptional /home/museum.org/dedalo/rules/dedalo_media_publication.apache.conf
 
-# Publication API v2, on 127.0.0.1:3100.
+# Publication API v2, on 127.0.0.1:3100. The path passes unchanged: v2 runs with BASE_PATH=/dedalo/publication/server_api/v2.
 <Location /dedalo/publication/server_api/v2/>
-    ProxyPass        http://127.0.0.1:3100/
-    ProxyPassReverse http://127.0.0.1:3100/
+    ProxyPass        http://127.0.0.1:3100/dedalo/publication/server_api/v2/
+    ProxyPassReverse http://127.0.0.1:3100/dedalo/publication/server_api/v2/
 </Location>
 ```
 
@@ -2037,8 +2038,9 @@ php_admin_value[error_log] = /var/lib/dedalo_publication_host/museum_org/v1/log/
   so no PHP file of the v1 tree reaches another handler (on RHEL, `conf.d/php.conf`'s
   server-wide `<FilesMatch>` handler loses to it, because `<If>` merges last); with `mod_php` loaded, the module is switched off
   there, so v1 never runs as the web server's user.
-- **v2.** The proxy removes the public prefix before passing the request on, and the v2 API
-  then serves it whatever its `BASE_PATH` is. The
+- **v2.** The proxy passes the request on with its path unchanged, and the v2 service runs
+  with `BASE_PATH` set to the same `site.api_paths.v2`, so the links of the v2 documentation
+  pages (`…/v2/docs`, Swagger, Scalar, the spec) point where the site serves them. The
   [Publication API v2 deployment](../diffusion/publication_api/v2/deployment.md) page covers
   the rest of the proxy (the MCP endpoint, headers, timeouts).
 - **nginx.** The include is `/etc/dedalo_publication_host/museum_org/web.nginx.conf`, and the

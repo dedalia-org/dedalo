@@ -40,6 +40,7 @@ import { validateApiKey } from './security/auth';
 import { checkRateLimit } from './security/rate-limiter';
 import { noContent } from './utils/response';
 import { withRequestBudget } from './security/request-budget';
+import { stripBasePath } from './utils/base-path';
 
 export type RouteHandler = (
   req: Request,
@@ -177,14 +178,12 @@ export async function routeRequest(req: Request): Promise<Response> {
     await validateApiKey(req);
 
     const url = new URL(req.url);
-    let pathname = url.pathname;
 
     // The routing table is written in deployment-independent terms (`/databases`, not
     // `/publication/server_api/v2/databases`). BASE_PATH — the subpath Apache or nginx mounts
-    // us under — is peeled off here, once, so relocating the API never touches a route.
-    if (config.BASE_PATH && pathname.startsWith(config.BASE_PATH)) {
-      pathname = pathname.slice(config.BASE_PATH.length) || '/';
-    }
+    // us under — is peeled off here, once, so relocating the API never touches a route. A
+    // path without it is routed as it is (direct access, a prefix-stripping proxy).
+    const pathname = stripBasePath(url.pathname);
 
     // MCP and the doc assets are handled ahead of findRoute because they are not exact-arity
     // segment matches: MCP_PATH is configurable (it need not be a single segment), and the

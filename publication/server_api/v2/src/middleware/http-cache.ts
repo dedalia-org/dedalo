@@ -25,18 +25,12 @@
 
 import { config, isAuthRequired } from '../config';
 import { appendVary } from './vary';
+import { stripBasePath } from '../utils/base-path';
 
 const CACHEABLE_TYPES = ['application/json', 'application/yaml', 'text/html'];
 
 // The exclusions below are written against route paths, and the router matches after stripping
-// the deployment prefix — so the comparison has to happen on the same stripped form.
-function stripBasePath(pathname: string): string {
-  if (config.BASE_PATH && pathname.startsWith(config.BASE_PATH)) {
-    return pathname.slice(config.BASE_PATH.length) || '/';
-  }
-  return pathname;
-}
-
+// the deployment prefix — so the comparison happens on the same stripped form (utils/base-path.ts).
 function isCacheable(req: Request, res: Response): boolean {
   // Only a successful GET is a representation worth revalidating. Caching a 404, a 429 or a
   // 5xx would pin a transient failure into every proxy between here and the client.
