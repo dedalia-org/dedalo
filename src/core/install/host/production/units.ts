@@ -37,6 +37,7 @@
 
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { unitsRefreshClause } from '../../../../config/units_refresh_command.ts';
 import { BUILD_INFO_PATH, parseBuildInfo } from '../../../update/release_identity.ts';
 import type {
 	HostCommand,
@@ -308,7 +309,7 @@ function siblingBlocker(
 		remedy: siblingRemedy(
 			siblingTreeVerdict(fs, sibling.paths.tree, ctx.source),
 			sibling.paths.tree,
-			refresh,
+			unitsRefreshClause(instance),
 		),
 	};
 }
@@ -388,7 +389,7 @@ export function deferredTemplateSentence(
 	const who = decision.blockers
 		.map((b) => `${b.instance}: ${b.reason}${b.remedy === undefined ? '' : ` — ${b.remedy}`}`)
 		.join('; ');
-	return `${decision.deferred.length} template(s) of an earlier release KEPT (${names}): a shared template is upgraded only once every instance on this host runs this release's drop-ins, and these do not — ${who}. The last instance brought to this release upgrades the template; then re-render this one: ${unitsRefreshCommand(ctx.paths)}`;
+	return `${decision.deferred.length} template(s) of an earlier release KEPT (${names}): a shared template is upgraded only once every instance on this host runs this release's drop-ins, and these do not — ${who}. The last instance brought to this release upgrades the template; then re-render this one: ${unitsRefreshClause(ctx.paths.instance)}`;
 }
 
 /** The step's decision; a template present with bytes no release shipped is someone else's: refused, never overwritten. */

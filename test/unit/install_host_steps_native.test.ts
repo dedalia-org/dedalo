@@ -69,6 +69,7 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { NOT_INSTALLED_EXIT_CODE } from '../../src/config/install_state.ts';
+import { unitsRefreshClause, unitsRefreshCommand } from '../../src/config/units_refresh_command.ts';
 import type {
 	HostCommand,
 	HostPlanCtx,
@@ -2040,7 +2041,9 @@ describe('an abort undoes only what it measured as created (review)', () => {
 			source: host.source,
 		}).paths.tree;
 		expect(deferred.blockers[0]?.remedy).toContain('cannot be compared');
-		expect(deferred.blockers[0]?.remedy).toContain(deferred.blockers[0]?.refresh ?? 'absent');
+		// the remedy names the verb with its recipe (the rule its last words), the field the rule-bearing line
+		expect(deferred.blockers[0]?.remedy).toContain(unitsRefreshClause('other'));
+		expect(deferred.blockers[0]?.refresh).toBe(unitsRefreshCommand('other'));
 		expect(deferred.next).toContain('cannot be compared');
 		// Its tree IS this release (the same build stamp as this source tree): the
 		// remedy is its command alone.
@@ -2058,7 +2061,7 @@ describe('an abort undoes only what it measured as created (review)', () => {
 		expect(siblingTreeVerdict(deps.fs, otherTree, host.source)).toBe('same_release');
 		const sameRelease = refreshInstanceUnits(INSTANCE, deps);
 		expect(sameRelease.blockers[0]?.remedy).toBe(
-			`re-render it as root: ${sameRelease.blockers[0]?.refresh}`,
+			`re-render it as root: ${unitsRefreshClause('other')}`,
 		);
 		expect(sameRelease.next).not.toContain('update that instance');
 		// Another release's build: update first. A checkout's placeholder (or no

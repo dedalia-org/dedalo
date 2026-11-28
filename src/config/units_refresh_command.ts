@@ -6,7 +6,12 @@
  * (update/run/host_units.ts → verify.ts), the sibling law's remedies
  * (install/host/production/units.ts) and the docs.
  *
- *   sudo sh install.sh --release "$URL" --release-sha256 "$SHA" -- --route production --instance <i> --refresh-units
+ *   sudo sh install.sh --release "$URL" --release-sha256 "$SHA" -- --route production --instance <i> --refresh-units  # <BOOTSTRAP_RULE>
+ *
+ * The verb IS a production bootstrap line, so it always carries the rule
+ * (tenth review #1): `unitsRefreshCommand` as its trailing shell comment,
+ * `unitsRefreshClause` through the recipe that ends with it. No emitter gets the
+ * bare verb.
  *
  * WHY THIS SHAPE. Root must never execute a file the instance's service user
  * can replace (layout.ts F2/Q4). The instance dir (`<install_dir>`, the tree
@@ -53,9 +58,12 @@ function withArgs(args: string): string {
 	return args === '' ? INSTALLER : `${INSTALLER} ${args}`;
 }
 
-/** A production (root) command LINE: `sudo sh install.sh <args>`, the rule as its trailing shell comment, so the line stays pasteable. */
+/** The rule as a production line's trailing shell comment (the line stays pasteable). */
+const RULE_COMMENT = `  # ${BOOTSTRAP_RULE}`;
+
+/** A production (root) command LINE: `sudo sh install.sh <args>`, the rule as its trailing shell comment. */
 export function bootstrapCommand(args = ''): string {
-	return `sudo ${withArgs(args)}  # ${BOOTSTRAP_RULE}`;
+	return `sudo ${withArgs(args)}${RULE_COMMENT}`;
 }
 
 /** The production (root) bootstrap named at the END of a sentence: `sudo sh install.sh <args> — <rule>`. */
@@ -76,15 +84,29 @@ export function routeInstallerCommand(route: string, args = ''): string {
 /** The installer flag of the verb (install_plan.ts INSTALL_CLI_FLAGS). */
 export const REFRESH_UNITS_FLAG = '--refresh-units';
 
-/** The verb for one instance (`instance` as given — the `<i>` placeholder when the caller cannot tell it). */
+/** The verb's arguments for one instance (`instance` as given — the `<i>` placeholder when the caller cannot tell it). */
+function verbArgs(instance: string): string {
+	return `--release "$URL" --release-sha256 "$SHA" -- --route production --instance ${instance} ${REFRESH_UNITS_FLAG}`;
+}
+
+/** The verb for one instance, as a command LINE: always with the rule (its trailing comment). */
 export function unitsRefreshCommand(instance: string): string {
-	return `sudo ${withArgs(`--release "$URL" --release-sha256 "$SHA" -- --route production --instance ${instance} ${REFRESH_UNITS_FLAG}`)}`;
+	return bootstrapCommand(verbArgs(instance));
 }
 
 /** Where `$URL` and `$SHA` come from — said beside every offer of the verb (the bootstrap rule its last words). */
 export const UNITS_REFRESH_RECIPE = `URL is the release archive of the version this instance runs, from the official code server (https://master7.dedalo.dev/dedalo/install/code/<X.Y.Z>/<release>.zip); SHA=$(curl -fsSL --proto =https "$URL.sha256" | cut -c1-64), compared with the release listing on GitHub; ${BOOTSTRAP_RULE}`;
 
-/** The verb and its recipe, as one clause of a sentence. */
+/** The verb and its recipe (the rule its last words), as one clause of a sentence. */
 export function unitsRefreshClause(instance: string): string {
-	return `${unitsRefreshCommand(instance)} (${UNITS_REFRESH_RECIPE})`;
+	return `sudo ${withArgs(verbArgs(instance))} (${UNITS_REFRESH_RECIPE})`;
+}
+
+/**
+ * An offered verb LINE (`unitsRefreshCommand`'s) as a clause: its rule comment
+ * becomes the recipe, which ends with the rule — never the rule twice.
+ */
+export function unitsRefreshClauseOf(command: string): string {
+	const bare = command.endsWith(RULE_COMMENT) ? command.slice(0, -RULE_COMMENT.length) : command;
+	return `${bare} (${UNITS_REFRESH_RECIPE})`;
 }

@@ -30,7 +30,7 @@ import {
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { migrationSha256 } from '../../install/db/migration_ledger.ts';
-import { unitsRefreshCommand } from '../../src/config/units_refresh_command.ts';
+import { unitsRefreshClause, unitsRefreshCommand } from '../../src/config/units_refresh_command.ts';
 import { OS_ROWS } from '../../src/core/install/host/os_support.ts';
 import {
 	renderTemplate,
@@ -532,7 +532,7 @@ describe('post-verify', () => {
 		expect(differs.notice).toBe(true);
 		expect(differs.detail).toContain('dedalo-ts@.service, dedalo-backup@.timer');
 		expect(differs.detail).toContain('ran as the service user');
-		expect(differs.detail).toContain(refresh);
+		expect(differs.detail).toContain(unitsRefreshClause('zzhu'));
 		expect(differs.detail).toContain('several instances');
 		expect(differs.detail).toContain('update it, then its own re-render');
 		// hand-managed (no installer instance name): ok like legacy, guidance but NO command
@@ -575,7 +575,7 @@ describe('post-verify', () => {
 		expect(predates.ok).toBe(true);
 		expect(predates.offer).toBe(refresh);
 		expect(predates.detail).toContain('predates the plan');
-		expect(predates.detail).toContain(refresh);
+		expect(predates.detail).toContain(unitsRefreshClause('zzhu'));
 		// a differing host never un-verifies the run: the other predicates decide
 		const run = await verifyRun(
 			journal,

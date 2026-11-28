@@ -486,7 +486,7 @@ render > "/etc/systemd/system/dedalo-ts@$I.service.d/dedalo-writable-roots.json"
 		"/tmp",
 		"/var/tmp"
 	],
-	"refresh": "sudo sh install.sh --release \"$URL\" --release-sha256 \"$SHA\" -- --route production --instance @@INSTANCE@@ --refresh-units",
+	"refresh": "sudo sh install.sh --release \"$URL\" --release-sha256 \"$SHA\" -- --route production --instance @@INSTANCE@@ --refresh-units  # `install.sh` is a copy you downloaded, never the one inside the instance folder.",
 	"planned": {
 		"MEDIA_PATH": "/srv/dedalo/@@INSTANCE@@/dedalo/media",
 		"DEDALO_BACKUP_DIR": "@@BACKUP_DIR@@",

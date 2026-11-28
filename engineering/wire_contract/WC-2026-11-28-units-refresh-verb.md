@@ -167,6 +167,31 @@
   never root — fail closed by construction) plus a census of those pages' `$DIR`/`$BIN`
   bindings. Until that rewrite lands the two pages carry a page-scoped, named, stale-checked
   `ROOT_SHELL_PAGES` exemption; any other `sudo -i` is red.
+- **Addendum 12 (2026-11-28, tenth review of 01621ed9d4):** THE VERB IS A BOOTSTRAP LINE.
+  `unitsRefreshCommand` now returns it with the rule as its trailing shell comment
+  (`… --refresh-units  # <rule>`), so every printing carries it: the manifest's `refresh`, the
+  update run's offer, a sibling blocker's `refresh`. The sibling remedies, the deferred-template
+  note and the root-scripts note use `unitsRefreshClause`, the verb plus the recipe that ends with
+  the rule. `unitsRefreshClauseOf` turns an offered line into a clause without repeating the rule.
+  The gate reds the verb without the rule in a page or an emitted text. A manifest written before
+  this addendum differs by those bytes, so the sibling law calls it stale until it is re-rendered.
+  The emitter set is DERIVED from the door: its exported root names (the declarations that reach
+  a `sudo ` literal), their direct callers under the emitter roots (aliases followed), and one hop
+  through a caller's exported wrapper functions. The census is exact per file and name, and each
+  file must be registered by a leg that judged what it printed. The literal census folds `+`
+  chains, template expressions, same-file `const` strings and `[…].join()` before matching, and
+  walks the label catalogs too: the master catalog, every language catalog and every tool's
+  `register.json`, with `publication_hosts_kit_next` (the kit's own installer) exempt per key.
+  Rule C: stdin to an interpreter or a shell is red whatever its operands, and so are a `-`,
+  `/dev/stdin`, `/dev/fd/0` or `/proc/self/fd/0` operand. A doc placeholder (`<instance>`) is
+  no redirection, and in a markdown table row a bare `|` is a cell border, not a pipe.
+  `bun_runtime.md` is rewritten to per-line `sudo` with absolute, root-owned paths. Its checksum
+  table moved from `mktemp` into the root-owned pin folder, and `PIN` is typed and checked
+  against the archive, never read from it unverified. The page left `ROOT_SHELL_PAGES`.
+  **OPEN residual, owner-visible:** `manual_install.md` still runs in one `sudo -i` root shell,
+  and 48 links from other pages hand work into it. They are listed EXACT as
+  `ROOT_SHELL_DELEGATIONS`, so a new delegation into a root-shell page is red. The page's
+  per-line rewrite (a separate task) empties the list.
 - **Not changed:** the update run still never writes `/etc/systemd` (it offers, root runs); the
   `/health` wire view; a pre-RCD-04 manifest keeps its old `refresh` bytes until the verb re-renders it
   (harmless — nothing reads it).

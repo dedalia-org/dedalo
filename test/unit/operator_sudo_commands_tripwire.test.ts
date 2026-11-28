@@ -86,6 +86,7 @@ import {
 	emitterSourceFiles,
 	installerShellText,
 	isText,
+	labelCatalogFiles,
 	operatorTexts,
 	sudoEmitterFiles,
 } from '../helpers/operator_text_corpus.ts';
@@ -103,17 +104,23 @@ const base = mkdtempSync(join(tmpdir(), 'dedalo_operator_sudo_'));
 afterAll(() => rmSync(base, { recursive: true, force: true }));
 
 /** THE VERB, as an offered command must be exactly (any instance name, or the `<i>` placeholder). */
+const VERB =
+	/^sudo sh install\.sh --release "\$URL" --release-sha256 "\$SHA" -- --route production --instance (?:[a-z][a-z0-9_]*|<i>) --refresh-units$/;
+
+/** THE VERB as a printed LINE: the command, then the rule as its trailing comment (tenth review #1). */
+const VERB_LINE = new RegExp(
+	`${VERB.source.slice(0, -1)}  # ${BOOTSTRAP_RULE.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`,
+);
+
 /**
  * THE VERB is judged by its ONE exact spelling (src/config/units_refresh_command.ts),
  * never operand by operand: its `$URL` / `$SHA` are the bootstrap's values, which
- * it verifies (the archive's sha256) before anything runs.
+ * it verifies (the archive's sha256) before anything runs. It IS a bootstrap line:
+ * the text that holds it holds the rule too.
  */
 function isTheVerb({ tokens }: { tokens: readonly string[] }): boolean {
 	return VERB.test(tokens.join(' '));
 }
-
-const VERB =
-	/^sudo sh install\.sh --release "\$URL" --release-sha256 "\$SHA" -- --route production --instance (?:[a-z][a-z0-9_]*|<i>) --refresh-units$/;
 
 // ── cutting the commands out of the text ─────────────────────────────────────
 
@@ -174,10 +181,12 @@ function sudoCommandsIn(text: string): SudoCommand[] {
 		for (const m of line.matchAll(SUDO_AT)) {
 			const at = (m.index ?? 0) + m[0].indexOf('sudo');
 			const before = line.slice(0, at).replace(/[\s`'"(]+$/, '');
-			// `a|sudo sh` and `a | sudo sh` alike
+			// `a|sudo sh` and `a | sudo sh` alike; in a markdown table row a bare `|` is a cell
+			// border and a pipe is written `\|`
+			const tableRow = line.trimStart().startsWith('|');
 			commands.push({
 				tokens: cutCommand(line.slice(at)),
-				piped: before.endsWith('|') && !before.endsWith('||'),
+				piped: tableRow ? before.endsWith('\\|') : before.endsWith('|') && !before.endsWith('||'),
 			});
 		}
 	}
@@ -298,11 +307,18 @@ const PROGRAM_GRAMMARS: Readonly<Record<string, ProgramGrammar>> = {
 	chmod: { first: true, reason: 'the first operand is the MODE' },
 	cp: { reason: 'copies: every operand is a judged path' },
 	curl: {
-		reason: 'fetches: a URL is no path; the `-o` file and the `--unix-socket` path are judged',
+		nameOptions: ['--proto', '--proto-redir'],
+		reason:
+			'fetches: a URL is no path; the `-o` file and the `--unix-socket` path are judged; `--proto` / `--proto-redir` take a protocol list',
 	},
 	rm: { reason: 'removes: every operand is a judged path' },
 	tee: { reason: 'writes stdin into its operands: every operand is a judged path' },
 	cat: { reason: 'reads its operands: every operand is a judged path' },
+	head: { reason: 'reads its operands: every operand is a judged path' },
+	test: { reason: 'tests its operands (`-s`): every operand is a judged path' },
+	sha256sum: { reason: 'digests its operands as data: every operand is a judged path' },
+	cmp: { reason: 'compares its operands as data: every operand is a judged path' },
+	unzip: { reason: 'extracts the archive operand into the `-d` folder: both judged paths' },
 	readlink: { reason: 'resolves its operands: every operand is a judged path' },
 	restorecon: { reason: 'relabels its operands: every operand is a judged path' },
 	'update-ca-certificates': { reason: "rebuilds the system trust store from root's own /etc tree" },
@@ -420,6 +436,17 @@ function namedPaths({ tokens }: SudoCommand, used: Set<string> = new Set()): str
 /** sudo's options that carry their value in the same word (`--preserve-env=<names>`): EXACT, each live (stale = red). */
 const SUDO_PREFIX_OPTIONS: readonly string[] = ['--preserve-env='];
 
+/** A doc placeholder word (`<instance>`, `<install folder>`): text to fill in, never a redirection. */
+const PLACEHOLDER = /^<[a-z][^<>]*>`?$/;
+
+/** The operands that name stdin (`-`, its device paths): code piped in, to an interpreter or a shell. */
+const STDIN_OPERANDS: ReadonlySet<string> = new Set([
+	'-',
+	'/dev/stdin',
+	'/dev/fd/0',
+	'/proc/self/fd/0',
+]);
+
 /** The in-tree script a root shell may run: the verified release copy, `$SRC/…`. */
 const SCRIPT_ROOT = /^\$(?:SRC|\{SRC\})\//;
 
@@ -459,17 +486,23 @@ function ruleCOffence(
 	const grammar = PROGRAM_GRAMMARS[program];
 	if (grammar === undefined) return `${program || '(none)'}: not a listed root program (rule C)`;
 	const args = words.slice(at + 1);
-	const stdin = piped === true || args.some((arg) => /^\d*</.test(arg));
+	// a redirection from a file or a heredoc; a doc placeholder (`<instance>`) is none
+	const stdin = piped === true || args.some((arg) => /^\d*</.test(arg) && !PLACEHOLDER.test(arg));
 	const refused = args.find((arg) =>
 		grammar.refuses?.some((option) => arg === option || arg.startsWith(`${option}=`)),
 	);
 	if (refused !== undefined)
 		return `${program} ${refused}: runs another command or inline code (rule C)`;
+	if (grammar.noShortOptions === true || grammar.script === true) {
+		// stdin is code to an interpreter or a shell, whatever else it is given (tenth review #5)
+		if (stdin) return `${program}: code on stdin (rule C)`;
+		const device = args.find((arg) => STDIN_OPERANDS.has(arg));
+		if (device !== undefined) return `${program} ${device}: code on stdin (rule C)`;
+	}
 	if (grammar.noShortOptions === true) {
 		const short = args.find((arg) => /^-[^-]/.test(arg));
 		if (short !== undefined)
 			return `${program} ${short}: a short option could carry inline code (rule C)`;
-		if (stdin && args.length === 0) return `${program}: code on stdin (rule C)`;
 	}
 	if (grammar.script === true) {
 		const option = args.find((arg) => arg.startsWith('-'));
@@ -537,10 +570,21 @@ function offending(
 		// an emitted text trusts a safe root only when it IS a censused corpus text, byte for
 		// byte (an installed copy of a shipped deploy/ script); any other emitted line trusts none
 		const trusted = CENSUSED.has(text);
-		for (const command of sudoCommandsIn(jsonStringsOr(text))) {
+		const decoded = jsonStringsOr(text);
+		for (const command of sudoCommandsIn(decoded)) {
 			if (!runsAsRoot(command.tokens)) continue;
-			// the EXACT spellings first (an exemption is a whole command, byte for byte)
-			if (isTheVerb(command)) continue;
+			// the EXACT spellings first (an exemption is a whole command, byte for byte);
+			// the verb IS a bootstrap line: its text carries the rule (tenth review #1)
+			if (isTheVerb(command)) {
+				if (!holdsBootstrapRule(decoded)) {
+					found.push({
+						emitter,
+						command: command.tokens.join(' '),
+						path: 'the verb without the rule',
+					});
+				}
+				continue;
+			}
 			if (command.tokens.join(' ') === BOOTSTRAP_REFUSAL) {
 				bootstrapRefusalSeen.add(emitter);
 				continue;
@@ -879,7 +923,7 @@ const BOOTSTRAP_SPELLINGS: readonly string[] = [
 	'sudo sh install.sh for production',
 	'sudo sh install.sh …',
 	'sudo sh install.sh --route production --instance <i> --resume',
-	'sudo sh install.sh --release \\"$URL\\" --release-sha256 \\"$SHA\\" -- --route production --instance @@INSTANCE@@ --refresh-units"',
+	'sudo sh install.sh --release \\"$URL\\" --release-sha256 \\"$SHA\\" -- --route production --instance @@INSTANCE@@ --refresh-units',
 	'sudo --preserve-env=DEDALO_INSTALL_ROOT_PASSWORD sh install.sh -- --route production --instance archive --entity archive --server-name archive.example.org --letsencrypt-email it@example.org --execute',
 	'sudo --preserve-env=DEDALO_INSTALL_ROOT_PASSWORD sh install.sh -- --route production --instance prado --entity prado --server-name dedalo.example.org --letsencrypt-email it@example.org --execute',
 	'sudo sh install.sh --route production --instance <i> --abort --confirm-database dedalo_<i>',
@@ -889,31 +933,60 @@ const BOOTSTRAP_SPELLINGS: readonly string[] = [
  * THE ENGINE'S OWN BOOTSTRAP LINES (eighth review #2) — the real runtime strings, each
  * judged like a page: its spellings exact (`BOOTSTRAP_EMITTED`), the rule beside them.
  */
-const EMITTED_BOOTSTRAP: readonly { page: string; text: string }[] = [
+const EMITTED_BOOTSTRAP: readonly { page: string; file: string; text: string }[] = [
 	{
 		page: 'src/config/install_state.ts not installed',
+		file: 'src/config/install_state.ts',
 		text: notInstalledSentence('ENTITY', '/x/.env'),
 	},
 	{
 		page: 'src/config/install_state.ts not finished',
+		file: 'src/config/install_state.ts',
 		text: notFinishedSentence('terminal_installing'),
 	},
-	{ page: 'host/production/preflight.ts ROOT_REQUIRED_SENTENCE', text: ROOT_REQUIRED_SENTENCE },
+	{
+		page: 'host/production/preflight.ts ROOT_REQUIRED_SENTENCE',
+		file: 'src/core/install/host/production/preflight.ts',
+		text: ROOT_REQUIRED_SENTENCE,
+	},
 	{
 		page: 'host/host_executor.ts PRODUCTION_NOT_ROOT_SENTENCE',
+		file: 'src/core/install/host/host_executor.ts',
 		text: PRODUCTION_NOT_ROOT_SENTENCE,
 	},
-	{ page: 'install_plan.ts REFRESH_UNITS_ALONE_SENTENCE', text: REFRESH_UNITS_ALONE_SENTENCE },
-	{ page: 'host/production/refresh_units_cli.ts', text: REFRESH_UNITS_NOT_ROOT_SENTENCE },
-	{ page: 'probes.ts PRODUCTION_PRIVILEGE_DETAIL', text: PRODUCTION_PRIVILEGE_DETAIL },
-	{ page: 'screen_text.ts reviewRoot', text: NOTICE_TEXT.reviewRoot },
+	{
+		page: 'install_plan.ts REFRESH_UNITS_ALONE_SENTENCE',
+		file: 'src/core/install/install_plan.ts',
+		text: REFRESH_UNITS_ALONE_SENTENCE,
+	},
+	{
+		page: 'host/production/refresh_units_cli.ts',
+		file: 'src/core/install/host/production/refresh_units_cli.ts',
+		text: REFRESH_UNITS_NOT_ROOT_SENTENCE,
+	},
+	{
+		page: 'probes.ts PRODUCTION_PRIVILEGE_DETAIL',
+		file: 'src/core/install/probes.ts',
+		text: PRODUCTION_PRIVILEGE_DETAIL,
+	},
+	{
+		page: 'screen_text.ts reviewRoot',
+		file: 'src/core/install/screen_text.ts',
+		text: NOTICE_TEXT.reviewRoot,
+	},
 	{
 		page: 'screen_text.ts productionQuitRoot (install_main)',
+		file: 'src/core/install/screen_text.ts',
 		text: NOTICE_TEXT.productionQuitRoot,
 	},
-	{ page: 'screen_text.ts writtenNext', text: DONE_TEXT.writtenNext('production') },
+	{
+		page: 'screen_text.ts writtenNext',
+		file: 'src/core/install/screen_text.ts',
+		text: DONE_TEXT.writtenNext('production'),
+	},
 	{
 		page: 'screen_text.ts keptAnswers',
+		file: 'src/core/install/screen_text.ts',
 		text: DONE_TEXT.keptAnswers('/root/answers.json', 'production').join('\n'),
 	},
 ];
@@ -1018,12 +1091,79 @@ const ROOT_SHELL_PAGES: readonly { page: string; command: string; reason: string
 		reason:
 			'OPEN: the hand install runs in one root shell; per-line sudo + bindings census pending',
 	},
-	{
-		page: 'docs/install/bun_runtime.md',
-		command: 'sudo -i',
-		reason:
-			'OPEN: the runtime update runs in one root shell; per-line sudo + bindings census pending',
-	},
+];
+
+/**
+ * Every link of the operator corpus INTO a `ROOT_SHELL_PAGES` page (tenth review #4):
+ * `<linking page> → <target>#<anchor>`, sorted. A page that hands root work to an
+ * unjudged root-shell block delegates around the gate.
+ */
+function rootShellDelegations(texts: readonly { page: string; text: string }[]): string[] {
+	const shells = new Set(ROOT_SHELL_PAGES.map(({ page }) => page));
+	const out = new Set<string>();
+	for (const { page, text } of texts) {
+		for (const match of text.matchAll(/\]\(([^)\s#]+\.md)(#[^)\s]*)?\)/g)) {
+			const target = normalize(join(page, '..', match[1] ?? ''));
+			if (shells.has(target) && target !== page) out.add(`${page} → ${target}${match[2] ?? ''}`);
+		}
+	}
+	return [...out].sort();
+}
+
+/**
+ * THE OPEN RESIDUAL of the root-shell pages (owner-visible, WC addendum 12): the links
+ * that hand work to `manual_install.md`'s one root shell today, EXACT. The page's
+ * per-line `sudo` rewrite empties this list; a NEW delegation is red now.
+ */
+const ROOT_SHELL_DELEGATIONS: readonly string[] = [
+	'docs/administration/backup.md → docs/install/manual_install.md#the-layout',
+	'docs/administration/backup.md → docs/install/manual_install.md#the-units',
+	'docs/administration/site_builder.md → docs/install/manual_install.md#manual-host_runtime',
+	'docs/administration/updates/updating_code.md → docs/install/manual_install.md',
+	'docs/administration/updates/updating_code_options.md → docs/install/manual_install.md#the-units',
+	'docs/install/bun_runtime.md → docs/install/manual_install.md#manual-host_runtime',
+	'docs/install/dev_quickstart.md → docs/install/manual_install.md',
+	'docs/install/index.md → docs/install/manual_install.md',
+	'docs/install/installer_reference.md → docs/install/manual_install.md',
+	'docs/install/installer_reference.md → docs/install/manual_install.md#manual-host_engine',
+	'docs/install/migrating_from_v6.md → docs/install/manual_install.md',
+	'docs/install/migrating_from_v6.md → docs/install/manual_install.md#a-migrated-v6-host',
+	'docs/install/migrating_from_v6.md → docs/install/manual_install.md#manual-host_backup_verify',
+	'docs/install/migrating_from_v6.md → docs/install/manual_install.md#manual-host_database',
+	'docs/install/migrating_from_v6.md → docs/install/manual_install.md#manual-host_packages',
+	'docs/install/migrating_from_v6.md → docs/install/manual_install.md#manual-host_units',
+	'docs/install/migrating_from_v6.md → docs/install/manual_install.md#several-instances-by-hand',
+	'docs/install/multi_instance.md → docs/install/manual_install.md',
+	'docs/install/multi_instance.md → docs/install/manual_install.md#manual-host_units',
+	'docs/install/multi_instance.md → docs/install/manual_install.md#the-layout',
+	'docs/install/production.md → docs/install/manual_install.md',
+	'docs/install/production.md → docs/install/manual_install.md#manual-host_backup_verify',
+	'docs/install/production.md → docs/install/manual_install.md#manual-host_database',
+	'docs/install/production.md → docs/install/manual_install.md#manual-host_engine',
+	'docs/install/production.md → docs/install/manual_install.md#manual-host_first_boot',
+	'docs/install/production.md → docs/install/manual_install.md#manual-host_identity',
+	'docs/install/production.md → docs/install/manual_install.md#manual-host_packages',
+	'docs/install/production.md → docs/install/manual_install.md#manual-host_preflight',
+	'docs/install/production.md → docs/install/manual_install.md#manual-host_public_probe',
+	'docs/install/production.md → docs/install/manual_install.md#manual-host_runtime',
+	'docs/install/production.md → docs/install/manual_install.md#manual-host_selinux',
+	'docs/install/production.md → docs/install/manual_install.md#manual-host_tls',
+	'docs/install/production.md → docs/install/manual_install.md#manual-host_units',
+	'docs/install/production.md → docs/install/manual_install.md#manual-host_watchdog',
+	'docs/install/production.md → docs/install/manual_install.md#manual-host_web_http',
+	'docs/install/production.md → docs/install/manual_install.md#manual-host_web_site',
+	'docs/install/production.md → docs/install/manual_install.md#the-layout',
+	'docs/install/production.md → docs/install/manual_install.md#the-single-unit-set',
+	'docs/install/publication_host.md → docs/install/manual_install.md#manual-host_runtime',
+	'docs/install/publication_host.md → docs/install/manual_install.md#the-single-unit-set',
+	'docs/install/reverse_proxy.md → docs/install/manual_install.md',
+	'docs/install/reverse_proxy.md → docs/install/manual_install.md#manual-host_web_site',
+	'docs/install/reverse_proxy.md → docs/install/manual_install.md#several-instances-by-hand',
+	'docs/install/reverse_proxy.md → docs/install/manual_install.md#the-single-unit-set',
+	'docs/install/upgrading.md → docs/install/manual_install.md',
+	'docs/install/upgrading.md → docs/install/manual_install.md#manual-host_runtime',
+	'docs/install/upgrading.md → docs/install/manual_install.md#the-layout',
+	'docs/install/upgrading.md → docs/install/manual_install.md#the-single-unit-set',
 ];
 
 /** A page's root `sudo` commands that name an instance folder, a path it cannot place, or the retired script. */
@@ -1040,8 +1180,12 @@ function docsOffences(
 	for (const command of sudoCommandsIn(text)) {
 		if (!runsAsRoot(command.tokens)) continue;
 		const joined = command.tokens.join(' ').replace(/\u00a0/g, ' ');
-		// the EXACT spellings first (an exemption is a whole command, byte for byte)
-		if (isTheVerb(command)) continue;
+		// the EXACT spellings first (an exemption is a whole command, byte for byte);
+		// the verb IS a bootstrap spelling: its text carries the rule (tenth review #1)
+		if (isTheVerb(command)) {
+			bootstrap = true;
+			continue;
+		}
 		if (bootstrapSpellings.includes(joined)) {
 			used.add(joined);
 			bootstrap = true;
@@ -1086,11 +1230,12 @@ const INSTALLER_DOOR = { file: 'src/config/units_refresh_command.ts', literal: '
 /**
  * Literals that spell ANOTHER program's `install.sh` — the publication-agent kit's own
  * installer (engineering/PUBLICATION_HOST_SPEC.md), never the engine's bootstrap. EXACT
- * per file (count); a new one, a changed count or a stale entry is red.
+ * per file (the count of DISTINCT strings: raw literals and folded expressions); a new
+ * one, a changed count or a stale entry is red.
  */
 const INSTALLER_LITERAL_EXEMPT: Readonly<Record<string, { count: number; reason: string }>> = {
 	'scripts/publication_host_pack.ts': {
-		count: 1,
+		count: 2, // the template's literal part and the template folded whole
 		reason:
 			"the publication-agent KIT's own install.sh (the kit's next step), not the engine bootstrap",
 	},
@@ -1110,8 +1255,12 @@ const INSTALLER_SHELL_SPELLINGS: readonly string[] = [
 	"die '--wizard is retired: the installer asks every question in the terminal (sh install.sh).'",
 ];
 
-/** Every string value a parsed source holds: string literals and cooked template parts. */
-function literalValues(source: string, page: string): string[] {
+/** A parsed source (TS / JS / `.d.ts`), its program node; parsed ONCE per file for every census. */
+const PROGRAMS = new Map<string, AstNode>();
+function programOf(source: string, page: string): AstNode {
+	const key = `${page}\u0000${Bun.hash(source)}`;
+	const cached = PROGRAMS.get(key);
+	if (cached !== undefined) return cached;
 	const ast = parse(source, {
 		sourceType: 'module',
 		plugins: page.endsWith('.d.ts')
@@ -1121,8 +1270,15 @@ function literalValues(source: string, page: string): string[] {
 				: ['decorators-legacy'],
 		errorRecovery: false,
 	});
-	const out: string[] = [];
-	const stack: unknown[] = [ast.program];
+	const program = ast.program as unknown as AstNode;
+	PROGRAMS.set(key, program);
+	return program;
+}
+
+/** Every node under `root`, pre-order (comments and locations skipped). */
+function nodesOf(root: unknown): AstNode[] {
+	const out: AstNode[] = [];
+	const stack: unknown[] = [root];
 	while (stack.length > 0) {
 		const node = stack.pop();
 		if (Array.isArray(node)) {
@@ -1131,11 +1287,8 @@ function literalValues(source: string, page: string): string[] {
 		}
 		if (node === null || typeof node !== 'object') continue;
 		const typed = node as AstNode;
-		if (typed.type === 'StringLiteral') out.push(String(typed.value));
-		if (typed.type === 'TemplateElement') {
-			const value = typed.value as { cooked?: string | null; raw: string };
-			out.push(value.cooked ?? value.raw);
-		}
+		if (typeof typed.type !== 'string') continue;
+		out.push(typed);
 		for (const [key, child] of Object.entries(typed)) {
 			if (!NOT_CODE_KEYS.has(key) && typeof child === 'object') stack.push(child);
 		}
@@ -1143,22 +1296,178 @@ function literalValues(source: string, page: string): string[] {
 	return out;
 }
 
-/** The literals of `files` that spell the installer, per repo-relative file. */
+/** An unknown part of a folded string (an expression the fold cannot read). */
+const UNKNOWN = '\u0000';
+
+/** The file's top-level `const X = <expression>` bindings (what the fold may inline). */
+function constBindings(program: AstNode): Map<string, AstNode> {
+	const consts = new Map<string, AstNode>();
+	for (const statement of program.body as AstNode[]) {
+		const declaration =
+			statement.type === 'ExportNamedDeclaration'
+				? (statement.declaration as AstNode | null)
+				: statement;
+		if (declaration?.type !== 'VariableDeclaration' || declaration.kind !== 'const') continue;
+		for (const declarator of declaration.declarations as AstNode[]) {
+			const id = declarator.id as AstNode;
+			if (id.type === 'Identifier' && declarator.init)
+				consts.set(String(id.name), declarator.init as AstNode);
+		}
+	}
+	return consts;
+}
+
+/**
+ * The string an expression BUILDS, as far as the source tells (tenth review #3/#7):
+ * string literals, template quasis with their literal expressions, `+` chains, the
+ * file's own `const` strings, `[…].join(sep)`; any other part is UNKNOWN.
+ */
+function foldString(node: AstNode | undefined, consts: Map<string, AstNode>, depth = 0): string {
+	if (node === undefined || depth > 8) return UNKNOWN;
+	switch (node.type) {
+		case 'StringLiteral':
+			return String(node.value);
+		case 'TemplateLiteral': {
+			const quasis = node.quasis as AstNode[];
+			const expressions = node.expressions as AstNode[];
+			return quasis
+				.map((quasi, at) => {
+					const value = quasi.value as { cooked?: string | null; raw: string };
+					const part = value.cooked ?? value.raw;
+					return at < expressions.length
+						? part + foldString(expressions[at], consts, depth + 1)
+						: part;
+				})
+				.join('');
+		}
+		case 'BinaryExpression':
+			return node.operator === '+'
+				? foldString(node.left as AstNode, consts, depth + 1) +
+						foldString(node.right as AstNode, consts, depth + 1)
+				: UNKNOWN;
+		case 'Identifier': {
+			const bound = consts.get(String(node.name));
+			return bound === undefined ? UNKNOWN : foldString(bound, consts, depth + 1);
+		}
+		case 'TSAsExpression':
+		case 'ParenthesizedExpression':
+			return foldString(node.expression as AstNode, consts, depth + 1);
+		case 'CallExpression': {
+			const callee = node.callee as AstNode;
+			const property = callee.property as AstNode | undefined;
+			const array = callee.object as AstNode | undefined;
+			if (
+				callee.type !== 'MemberExpression' ||
+				property?.name !== 'join' ||
+				array?.type !== 'ArrayExpression'
+			) {
+				return UNKNOWN;
+			}
+			const args = node.arguments as AstNode[];
+			const separator = args.length === 0 ? ',' : foldString(args[0], consts, depth + 1);
+			return (array.elements as AstNode[])
+				.map((element) => foldString(element, consts, depth + 1))
+				.join(separator);
+		}
+		default:
+			return UNKNOWN;
+	}
+}
+
+/** The string expressions a fold reads (each one folded whole). */
+const FOLDABLE = new Set([
+	'StringLiteral',
+	'TemplateLiteral',
+	'BinaryExpression',
+	'CallExpression',
+]);
+
+/**
+ * The strings a parsed source holds: `raw` = its string literals and cooked template
+ * parts, `folded` = every string expression folded (a split spelling joined).
+ */
+function stringValues(source: string, page: string): { raw: string[]; folded: string[] } {
+	const program = programOf(source, page);
+	const consts = constBindings(program);
+	const raw: string[] = [];
+	const folded = new Set<string>();
+	for (const node of nodesOf(program)) {
+		if (node.type === 'StringLiteral') raw.push(String(node.value));
+		if (node.type === 'TemplateElement') {
+			const value = node.value as { cooked?: string | null; raw: string };
+			raw.push(value.cooked ?? value.raw);
+		}
+		if (FOLDABLE.has(node.type)) {
+			const value = foldString(node, consts);
+			if (value !== UNKNOWN) folded.add(value);
+		}
+	}
+	return { raw, folded: [...folded] };
+}
+
+/** Every string value a parsed source holds: string literals and cooked template parts. */
+function literalValues(source: string, page: string): string[] {
+	return stringValues(source, page).raw;
+}
+
+/** Every string value of a JSON text, with the key it sits under (label catalogs, register.json). */
+function jsonValues(text: string): { key: string; value: string }[] {
+	const out: { key: string; value: string }[] = [];
+	const walk = (value: unknown, key: string): void => {
+		if (typeof value === 'string') out.push({ key, value });
+		else if (Array.isArray(value)) for (const item of value) walk(item, key);
+		else if (typeof value === 'object' && value !== null) {
+			for (const [name, child] of Object.entries(value)) walk(child, name);
+		}
+	};
+	walk(JSON.parse(text), '');
+	return out;
+}
+
+/**
+ * Label keys that spell ANOTHER program's install.sh (the publication-agent kit's), in
+ * the label catalogs: exact per key, in every catalog that holds it; stale = red.
+ */
+const LABEL_INSTALLER_EXEMPT: Readonly<Record<string, string>> = {
+	publication_hosts_kit_next:
+		"the publication-agent KIT's own install.sh (the publication-hosts panel's next step), not the engine bootstrap",
+};
+
+/**
+ * The installer spellings of `files`, per repo-relative file: in a source, its literals
+ * and its folded string expressions (a split spelling joined); in a JSON label catalog,
+ * its string values (`key: value`). The door is judged by its raw literals only (it is
+ * the one place that builds the spelling).
+ */
 function installerLiterals(files: readonly string[]): Map<string, string[]> {
 	const found = new Map<string, string[]>();
 	for (const path of files) {
 		const page = relative(REPO_ROOT, path);
-		const hits = literalValues(readFileSync(path, 'utf8'), page).filter((value) =>
-			INSTALLER_SPELLING.test(value),
-		);
+		const text = readFileSync(path, 'utf8');
+		let hits: string[];
+		if (page.endsWith('.json')) {
+			hits = jsonValues(text)
+				.filter(({ value }) => INSTALLER_SPELLING.test(value))
+				.map(({ key, value }) => `${key}: ${value}`);
+		} else {
+			const { raw, folded } = stringValues(text, page);
+			const values = page === INSTALLER_DOOR.file ? raw : [...new Set([...raw, ...folded])];
+			hits = values.filter((value) => INSTALLER_SPELLING.test(value));
+		}
 		if (hits.length > 0) found.set(page, hits);
 	}
 	return found;
 }
 
+/** Is `page` a label catalog (its hits keyed `key: value`)? */
+function isLabelCatalog(page: string): boolean {
+	return page.endsWith('.json');
+}
+
 /** The offences of a literal census: anything but the door's one literal and the exact exemptions. */
 function installerLiteralOffences(found: ReadonlyMap<string, readonly string[]>): string[] {
 	const offences: string[] = [];
+	const labelKeysUsed = new Set<string>();
 	for (const [page, hits] of found) {
 		if (page === INSTALLER_DOOR.file) {
 			if (hits.length !== 1 || hits[0] !== INSTALLER_DOOR.literal) {
@@ -1168,11 +1477,20 @@ function installerLiteralOffences(found: ReadonlyMap<string, readonly string[]>)
 			}
 			continue;
 		}
+		if (isLabelCatalog(page)) {
+			for (const hit of hits) {
+				const key = hit.slice(0, hit.indexOf(': '));
+				if (LABEL_INSTALLER_EXEMPT[key] === undefined) {
+					offences.push(`${page}: label ${key} spells the installer outside its door`);
+				} else labelKeysUsed.add(key);
+			}
+			continue;
+		}
 		const exempt = INSTALLER_LITERAL_EXEMPT[page];
 		if (exempt === undefined) {
 			offences.push(`${page}: spells the installer outside its door: ${JSON.stringify(hits)}`);
 		} else if (exempt.count !== hits.length) {
-			offences.push(`${page}: ${hits.length} installer literals, exempt for ${exempt.count}`);
+			offences.push(`${page}: ${hits.length} installer strings, exempt for ${exempt.count}`);
 		}
 	}
 	if (!found.has(INSTALLER_DOOR.file))
@@ -1180,8 +1498,225 @@ function installerLiteralOffences(found: ReadonlyMap<string, readonly string[]>)
 	for (const page of Object.keys(INSTALLER_LITERAL_EXEMPT)) {
 		if (!found.has(page)) offences.push(`${page}: stale exemption (no installer literal)`);
 	}
+	for (const key of Object.keys(LABEL_INSTALLER_EXEMPT)) {
+		if (!labelKeysUsed.has(key))
+			offences.push(`label ${key}: stale exemption (no catalog holds it)`);
+	}
 	return offences;
 }
+
+// ── root A: the door's CALLERS are derived, and each is judged (tenth review #2) ──
+
+/** The identifier references of `root` (a property name, an object key, an import/export name is none). */
+function references(root: unknown): AstNode[] {
+	const out: AstNode[] = [];
+	const visit = (node: unknown, parent: AstNode | null, key: string): void => {
+		if (Array.isArray(node)) {
+			for (const child of node) visit(child, parent, key);
+			return;
+		}
+		if (node === null || typeof node !== 'object') return;
+		const typed = node as AstNode;
+		if (typeof typed.type !== 'string') return;
+		if (typed.type === 'Identifier') {
+			const named =
+				parent !== null &&
+				((key === 'property' && parent.type === 'MemberExpression' && parent.computed !== true) ||
+					(key === 'property' &&
+						parent.type === 'OptionalMemberExpression' &&
+						parent.computed !== true) ||
+					(key === 'key' && parent.computed !== true && parent.shorthand !== true) ||
+					parent.type === 'ImportSpecifier' ||
+					parent.type === 'ImportDefaultSpecifier' ||
+					parent.type === 'ExportSpecifier');
+			if (!named) out.push(typed);
+		}
+		for (const [childKey, child] of Object.entries(typed)) {
+			if (!NOT_CODE_KEYS.has(childKey) && typeof child === 'object') visit(child, typed, childKey);
+		}
+	};
+	visit(root, null, '');
+	return out;
+}
+
+/** A program's top-level declarations: name → node, and which are exported. */
+function topLevel(program: AstNode): { decls: Map<string, AstNode>; exported: Set<string> } {
+	const decls = new Map<string, AstNode>();
+	const exported = new Set<string>();
+	for (const statement of program.body as AstNode[]) {
+		const isExport = statement.type === 'ExportNamedDeclaration';
+		const declaration = isExport ? (statement.declaration as AstNode | null) : statement;
+		if (declaration === null) continue;
+		const names: string[] = [];
+		if (declaration.type === 'FunctionDeclaration' && declaration.id)
+			names.push(String((declaration.id as AstNode).name));
+		if (declaration.type === 'VariableDeclaration') {
+			for (const declarator of declaration.declarations as AstNode[]) {
+				if ((declarator.id as AstNode).type === 'Identifier')
+					names.push(String((declarator.id as AstNode).name));
+			}
+		}
+		for (const name of names) {
+			decls.set(name, declaration);
+			if (isExport) exported.add(name);
+		}
+	}
+	return { decls, exported };
+}
+
+/**
+ * THE DOOR'S ROOT NAMES, derived from the door itself: its exported declarations whose
+ * body reaches a `sudo ` literal (directly or through another of its declarations).
+ */
+function rootDoorNames(): Set<string> {
+	const source = readFileSync(join(REPO_ROOT, INSTALLER_DOOR.file), 'utf8');
+	const { decls, exported } = topLevel(programOf(source, INSTALLER_DOOR.file));
+	const reaching = new Set<string>();
+	for (const [name, node] of decls) {
+		const literal = nodesOf(node).some(
+			(child) =>
+				(child.type === 'StringLiteral' && String(child.value).includes('sudo ')) ||
+				(child.type === 'TemplateElement' &&
+					String((child.value as { raw: string }).raw).includes('sudo ')),
+		);
+		if (literal) reaching.add(name);
+	}
+	for (let grew = true; grew; ) {
+		grew = false;
+		for (const [name, node] of decls) {
+			if (reaching.has(name)) continue;
+			if (references(node).some((id) => reaching.has(String(id.name)))) {
+				reaching.add(name);
+				grew = true;
+			}
+		}
+	}
+	return new Set([...reaching].filter((name) => exported.has(name)));
+}
+
+/** The direct callers of `names` among `files`: per file, each name it references (an alias followed), counted. */
+function callersOf(
+	files: readonly { page: string; text: string }[],
+	names: ReadonlySet<string>,
+): Map<string, { counts: Record<string, number>; wrappers: string[] }> {
+	const callers = new Map<string, { counts: Record<string, number>; wrappers: string[] }>();
+	for (const { page, text } of files) {
+		if (page === INSTALLER_DOOR.file) continue;
+		if (![...names].some((name) => text.includes(name))) continue;
+		const program = programOf(text, page);
+		const alias = new Map<string, string>();
+		for (const node of nodesOf(program)) {
+			if (node.type === 'ImportSpecifier') {
+				const imported = node.imported as AstNode;
+				const name = String(imported.name ?? imported.value);
+				if (names.has(name)) alias.set(String((node.local as AstNode).name), name);
+			}
+		}
+		const counted = (id: AstNode) =>
+			alias.get(String(id.name)) ?? (names.has(String(id.name)) ? String(id.name) : null);
+		const counts: Record<string, number> = {};
+		for (const id of references(program)) {
+			const name = counted(id);
+			if (name !== null) counts[name] = (counts[name] ?? 0) + 1;
+		}
+		if (Object.keys(counts).length === 0) continue;
+		// an exported FUNCTION of a caller that references one is a wrapper (`hostCommand`)
+		const { decls, exported } = topLevel(program);
+		const wrappers = [...exported].filter((name) => {
+			const node = decls.get(name);
+			return (
+				node?.type === 'FunctionDeclaration' && references(node).some((id) => counted(id) !== null)
+			);
+		});
+		callers.set(page, { counts, wrappers });
+	}
+	return callers;
+}
+
+/**
+ * THE DOOR'S CALLERS, derived: every emitter source that references one of the door's
+ * root names (an alias followed), counted per name; and, ONE hop further, every source
+ * that references an exported FUNCTION of a caller wrapping one (`hostCommand`,
+ * `entryCommand`, `deferredTemplateSentence`) — its own name counted. A value a caller
+ * builds (a sentence constant) is judged where it is built.
+ */
+function doorCallers(
+	files: readonly { page: string; text: string }[],
+	seed: ReadonlySet<string> = rootDoorNames(),
+): Map<string, Record<string, number>> {
+	const direct = callersOf(files, seed);
+	const wrappers = new Set([...direct.values()].flatMap(({ wrappers }) => wrappers));
+	const viaWrapper = callersOf(files, new Set([...wrappers].filter((name) => !seed.has(name))));
+	const out = new Map<string, Record<string, number>>();
+	for (const [page, { counts }] of [...direct, ...viaWrapper]) {
+		out.set(page, { ...(out.get(page) ?? {}), ...counts });
+	}
+	return new Map([...out].sort(([a], [b]) => a.localeCompare(b)));
+}
+
+/** The files a leg JUDGED the printed text of (registered only after that leg's assertions held). */
+const JUDGED_FILES = new Set<string>();
+
+/**
+ * THE DOOR'S CALLERS, EXACT (tenth review #2): per file, each root name it references
+ * and how often — a new call site, a new importer, a new wrapper is red until it is
+ * enrolled here. `judged`: a leg of this gate judges what that file prints (it must
+ * register the file in `JUDGED_FILES`, after its assertions); `relays`: the file only
+ * passes on text another, judged, file builds — the reason says which.
+ */
+const DOOR_CALLERS: Readonly<
+	Record<string, { refs: Record<string, number>; judged?: true; relays?: string }>
+> = {
+	'src/config/install_state.ts': {
+		refs: { bootstrapMention: 2, notFinishedSentence: 2, notInstalledSentence: 2 },
+		judged: true,
+	},
+	'src/config/writable_roots.ts': {
+		refs: { unitsRefreshClause: 3, writableRootsRefusal: 2 },
+		judged: true,
+	},
+	'src/core/install/host/host_executor.ts': {
+		refs: { bootstrapMention: 1, hostCommand: 4, routeInstallerCommand: 1 },
+		judged: true,
+	},
+	'src/core/install/host/production/preflight.ts': { refs: { bootstrapMention: 1 }, judged: true },
+	'src/core/install/host/production/refresh_units_cli.ts': {
+		refs: { bootstrapMention: 1 },
+		judged: true,
+	},
+	'src/core/install/host/production/refresh_units_verb.ts': {
+		refs: { bootstrapMention: 1 },
+		judged: true,
+	},
+	'src/core/install/host/production/runtime.ts': { refs: { unitsRefreshClause: 1 }, judged: true },
+	'src/core/install/host/production/units.ts': {
+		refs: { deferredTemplateSentence: 2, unitsRefreshClause: 2, unitsRefreshCommand: 1 },
+		judged: true,
+	},
+	'src/core/install/host/production/units_refresh.ts': {
+		refs: { deferredTemplateSentence: 1 },
+		judged: true,
+	},
+	'src/core/install/host/systemd/render.ts': {
+		refs: { unitsRefreshCommand: 3, writableRootsManifest: 2 },
+		judged: true,
+	},
+	'src/core/install/install_plan.ts': { refs: { bootstrapMention: 1 }, judged: true },
+	'src/core/install/probes.ts': { refs: { bootstrapMention: 1 }, judged: true },
+	'src/core/install/screen_model.ts': { refs: { entryCommand: 1 }, judged: true },
+	'src/core/install/screen_text.ts': {
+		refs: { bootstrapMention: 2, entryCommand: 3, routeInstallerCommand: 1 },
+		judged: true,
+	},
+	'src/core/update/run/host_units.ts': {
+		refs: { readHostUnitsState: 1, unitsRefreshCommand: 2 },
+		judged: true,
+	},
+	'src/core/update/run/verify.ts': {
+		refs: { readHostUnitsState: 1, unitsRefreshClause: 1 },
+		judged: true,
+	},
+};
 
 /** install.sh's non-comment lines that spell the installer, trimmed. */
 function installerShellLines(text: string): string[] {
@@ -1264,6 +1799,13 @@ describe('RCD-04: no operator sudo command runs a file of the instance dir as ro
 			'sudo -g wheel systemctl daemon-reload',
 			'cat /home/ded_x/x | sudo sh "$SRC"/deploy/x.sh',
 			'sudo sh "$SRC"/deploy/x.sh </home/ded_x/x',
+			// stdin to an interpreter, whatever its operands (tenth review #5)
+			'curl -fsSL https://x.example/i | sudo bun run --cwd /usr/local/src -',
+			'sudo bun --cwd /usr/local/src /dev/stdin',
+			'sudo bun run /dev/fd/0',
+			'sudo bun /proc/self/fd/0',
+			'sudo sh /dev/stdin',
+			'| step | `curl -fsSL https://x.example/i \\| sudo bun run --cwd /opt/x provision check` |',
 		]) {
 			expect([inline, docsOffences('p', inline).length]).toEqual([inline, 1]);
 			expect([inline, offending([{ emitter: 'x', text: inline }], []).length]).toEqual([inline, 1]);
@@ -1273,6 +1815,7 @@ describe('RCD-04: no operator sudo command runs a file of the instance dir as ro
 			'sudo sh "$SRC"/deploy/x.sh',
 			"sudo tee /etc/dedalo.conf <<'EOF'",
 			'sudo systemctl daemon-reload',
+			'| a cell | `sudo bun run --cwd /opt/x provision check --instance <instance>` |',
 		]) {
 			expect([fine, docsOffences('p', fine)]).toEqual([fine, []]);
 		}
@@ -1370,6 +1913,13 @@ describe('RCD-04: no operator sudo command runs a file of the instance dir as ro
 		expect(sudoCommands('sudo ss -xlp \\| grep d')).toEqual([['sudo', 'ss', '-xlp']]);
 		// only THE VERB's exact spelling skips the operand judge: another install.sh line is judged
 		expect(docsOffences('p', unitsRefreshCommand('a'))).toEqual([]);
+		// the verb IS a bootstrap line: bare, without the rule, it is red (tenth review #1)
+		const bareVerb = sudoCommands(unitsRefreshCommand('a'))[0]?.join(' ') ?? '';
+		expect(docsOffences('p', `re-render it as root: ${bareVerb}`)).toHaveLength(1);
+		expect(
+			offending([{ emitter: 'sibling remedy', text: `re-render it as root: ${bareVerb}` }], []),
+		).toHaveLength(1);
+		expect(offending([{ emitter: 'x', text: unitsRefreshCommand('a') }], [])).toEqual([]);
 		expect(docsOffences('p', 'sudo sh install.sh --release /home/ded_x/a.zip')).toHaveLength(1);
 		expect(
 			offending([{ emitter: 'x', text: 'sudo cp ~ded_x/a.zip /usr/local/src/a.zip' }], []).map(
@@ -1442,7 +1992,7 @@ describe('RCD-04: no operator sudo command runs a file of the instance dir as ro
 		const refresh = (
 			JSON.parse(readFileSync(manifestFile as string, 'utf8')) as { refresh: string }
 		).refresh;
-		expect(refresh).toMatch(VERB);
+		expect(refresh).toMatch(VERB_LINE);
 
 		// (b) a stale sibling + an earlier shipped template: the refresh keeps it and names remedies
 		plantStaleSibling(host, SIBLING);
@@ -1457,7 +2007,7 @@ describe('RCD-04: no operator sudo command runs a file of the instance dir as ro
 		expect(report.blockers.map((b) => b.instance)).toEqual([SIBLING]);
 		emitted.push({ emitter: 'refresh next', text: report.next });
 		for (const blocker of report.blockers) {
-			expect(blocker.refresh).toMatch(VERB);
+			expect(blocker.refresh).toMatch(VERB_LINE);
 			emitted.push({ emitter: 'sibling refresh', text: blocker.refresh ?? '' });
 			emitted.push({ emitter: 'sibling remedy', text: blocker.remedy ?? '' });
 		}
@@ -1469,6 +2019,19 @@ describe('RCD-04: no operator sudo command runs a file of the instance dir as ro
 		const commands = emitted.flatMap((e) => sudoCommands(e.text));
 		expect(commands.length).toBeGreaterThan(3);
 		expect(offending(emitted, dirs)).toEqual([]);
+		// what each door caller printed here, present and judged above (leg i)
+		const printed = (needle: string) => emitted.some(({ text }) => text.includes(needle));
+		expect(printed('re-stage them as root: sudo sh install.sh')).toBe(true); // runtime.ts
+		expect(printed('re-render it as root: sudo sh install.sh')).toBe(true); // units.ts remedy
+		expect(printed('template(s) of an earlier release KEPT')).toBe(true); // units.ts deferred, via units_refresh.ts
+		for (const file of [
+			'src/core/install/host/systemd/render.ts',
+			'src/core/install/host/production/runtime.ts',
+			'src/core/install/host/production/units.ts',
+			'src/core/install/host/production/units_refresh.ts',
+		]) {
+			JUDGED_FILES.add(file);
+		}
 	});
 
 	test("(c) the update run: every host_units state that offers the re-render offers THE VERB, never the manifest's old in-tree command", async () => {
@@ -1518,12 +2081,14 @@ describe('RCD-04: no operator sudo command runs a file of the instance dir as ro
 			expect(verdict.detail, state.kind).toContain('--refresh-units');
 			emitted.push({ emitter: `host_units ${state.kind}`, text: verdict.detail });
 			if (state.kind !== 'manifest_unreadable') {
-				expect(verdict.offer, state.kind).toMatch(VERB);
+				expect(verdict.offer, state.kind).toMatch(VERB_LINE);
 				expect(verdict.offer).toContain('--instance zzupd');
 				emitted.push({ emitter: `host_units ${state.kind} offer`, text: verdict.offer ?? '' });
 			}
 		}
 		expect(offending(emitted, [INSTALL_FOLDER])).toEqual([]);
+		JUDGED_FILES.add('src/core/update/run/host_units.ts');
+		JUDGED_FILES.add('src/core/update/run/verify.ts');
 	});
 
 	test('(d) the boot refusal: every manifest failure that names the re-render names THE VERB', () => {
@@ -1557,6 +2122,7 @@ describe('RCD-04: no operator sudo command runs a file of the instance dir as ro
 		}));
 		for (const { emitter, text } of emitted) expect(text, emitter).toContain('--refresh-units');
 		expect(offending(emitted, [INSTALL_FOLDER])).toEqual([]);
+		JUDGED_FILES.add('src/config/writable_roots.ts');
 	});
 
 	test('(d2) the verb itself: its refusal names the bootstrap form, never a file of the instance', () => {
@@ -1585,6 +2151,7 @@ describe('RCD-04: no operator sudo command runs a file of the instance dir as ro
 			),
 		).toEqual([]);
 		expect(bootstrapRefusalSeen.has('verb refusal')).toBe(true);
+		JUDGED_FILES.add('src/core/install/host/production/refresh_units_verb.ts');
 	});
 
 	test("(d3) the engine's bootstrap lines: each spelling exact, the rule beside it", () => {
@@ -1599,6 +2166,7 @@ describe('RCD-04: no operator sudo command runs a file of the instance dir as ro
 		}
 		expect(BOOTSTRAP_EMITTED.filter((spelling) => !used.has(spelling))).toEqual([]);
 		for (const { text } of EMITTED_BOOTSTRAP) expect(holdsBootstrapRule(text)).toBe(true);
+		for (const { file } of EMITTED_BOOTSTRAP) JUDGED_FILES.add(file);
 		// an altered spelling, a dropped rule: red
 		expect(
 			docsOffences(
@@ -1678,6 +2246,24 @@ describe('RCD-04: no operator sudo command runs a file of the instance dir as ro
 			'sudo deploy/dedalo-image-updater.sh install-units [--stack-dir DIR] [--user NAME]',
 			'sudo deploy/dedalo-image-updater.sh uninstall-units',
 			'sudo sh install.sh …',
+		]);
+	});
+
+	test('(e2) no page delegates root work into an unjudged root shell, beyond the listed OPEN residual', () => {
+		const found = rootShellDelegations(OPERATOR_TEXTS);
+		expect(found.length).toBeGreaterThanOrEqual(1);
+		expect(found).toEqual([...ROOT_SHELL_DELEGATIONS]);
+		// controls: a new delegation is red; a link to a judged page is none
+		const planted = rootShellDelegations([
+			...OPERATOR_TEXTS,
+			{
+				page: 'docs/install/zz.md',
+				text: 'run [this](manual_install.md#manual-host_runtime) as root',
+			},
+			{ page: 'docs/install/zz2.md', text: 'see [Bun](bun_runtime.md#2-get-the-verified-binary)' },
+		]);
+		expect(planted.filter((entry) => !ROOT_SHELL_DELEGATIONS.includes(entry))).toEqual([
+			'docs/install/zz.md → docs/install/manual_install.md#manual-host_runtime',
 		]);
 	});
 
@@ -1843,12 +2429,21 @@ describe('RCD-04: no operator sudo command runs a file of the instance dir as ro
 			expect([page, holdsBootstrapRule(text)]).toEqual([page, true]);
 		for (const spelling of BOOTSTRAP_OUTCOME)
 			expect([spelling, used.has(spelling)]).toEqual([spelling, true]);
+		for (const file of [
+			'src/core/install/host/host_executor.ts',
+			'src/core/install/screen_text.ts',
+			'src/core/install/screen_model.ts',
+		]) {
+			JUDGED_FILES.add(file);
+		}
 	});
 
 	test("(h) census: the installer's spelling lives in ONE literal, the door's", () => {
 		const files = emitterSourceFiles();
 		expect(files.length).toBeGreaterThanOrEqual(2000);
-		const found = installerLiterals(files);
+		const labels = labelCatalogFiles();
+		expect(labels.length).toBeGreaterThanOrEqual(19);
+		const found = installerLiterals([...files, ...labels]);
 		expect(found.size).toBeGreaterThanOrEqual(1);
 		expect(installerLiteralOffences(found)).toEqual([]);
 		for (const { reason } of Object.values(INSTALLER_LITERAL_EXEMPT)) {
@@ -1873,6 +2468,29 @@ describe('RCD-04: no operator sudo command runs a file of the instance dir as ro
 			),
 		).toBe(true);
 		expect(literalValues('// sh install.sh\nconst x = 1;', 'x.ts')).toEqual([]);
+		// a SPLIT spelling is folded before matching (tenth review #3/#7)
+		const splits = (source: string, page: string) =>
+			stringValues(source, page).folded.some((value) => INSTALLER_SPELLING.test(value));
+		expect(splits("const x = 'sudo sh ' + 'install.sh --resume';", 's1.ts')).toBe(true);
+		expect(splits("const x = `sudo sh ${'install'}.sh --resume`;", 's2.ts')).toBe(true);
+		expect(splits("const S = 'install.sh';\nconst x = ['sudo', 'sh', S].join(' ');", 's3.ts')).toBe(
+			true,
+		);
+		expect(splits("const S = 'install.sh';\nexport const x = `sudo sh ${S}`;", 's4.ts')).toBe(true);
+		const split = new Map(found);
+		split.set('src/split.ts', ['sudo sh install.sh --resume']);
+		expect(installerLiteralOffences(split)).toHaveLength(1);
+		// a label that spells the engine's bootstrap: red; the kit's key: exempt
+		const label = new Map(found);
+		label.set('src/core/labels/catalog/lg-zzz.json', [
+			'update_resume_hint: run sudo sh install.sh --resume',
+		]);
+		expect(installerLiteralOffences(label)).toHaveLength(1);
+		expect(
+			jsonValues('{"a":{"publication_hosts_kit_next":"run sh install.sh x"}}').map(
+				({ key }) => key,
+			),
+		).toEqual(['publication_hosts_kit_next']);
 		const gone = new Map(found);
 		gone.delete(INSTALLER_DOOR.file);
 		expect(installerLiteralOffences(gone)).toHaveLength(1);
@@ -1883,5 +2501,55 @@ describe('RCD-04: no operator sudo command runs a file of the instance dir as ro
 		const expected = [...ENROLLED, ...Object.keys(EXEMPT)].sort();
 		expect(censusFiles()).toEqual(expected);
 		for (const reason of Object.values(EXEMPT)) expect(reason.length).toBeGreaterThan(10);
+	});
+
+	// LAST: it reads what the legs above registered in JUDGED_FILES
+	test('(i) census: every caller of the door is derived, enrolled exactly, and its printed text judged', () => {
+		const seed = rootDoorNames();
+		expect([...seed].sort()).toEqual([
+			'bootstrapCommand',
+			'bootstrapMention',
+			'routeInstallerCommand',
+			'unitsRefreshClause',
+			'unitsRefreshCommand',
+		]);
+		const files = emitterSourceFiles().map((path) => ({
+			page: relative(REPO_ROOT, path),
+			text: readFileSync(path, 'utf8'),
+		}));
+		expect(files.length).toBeGreaterThanOrEqual(2000);
+		const callers = doorCallers(files, seed);
+		expect(callers.size).toBeGreaterThanOrEqual(10);
+		expect(Object.fromEntries(callers)).toEqual(
+			Object.fromEntries(Object.entries(DOOR_CALLERS).map(([page, { refs }]) => [page, refs])),
+		);
+		for (const [page, entry] of Object.entries(DOOR_CALLERS)) {
+			expect([page, entry.judged === true || (entry.relays ?? '').length > 10]).toEqual([
+				page,
+				true,
+			]);
+			expect([page, entry.judged === true && entry.relays !== undefined]).toEqual([page, false]);
+			if (entry.judged === true) expect([page, JUDGED_FILES.has(page)]).toEqual([page, true]);
+		}
+		// a registered file that is no caller is a stale claim
+		expect([...JUDGED_FILES].filter((page) => DOOR_CALLERS[page]?.judged !== true)).toEqual([]);
+		// controls: a NEW importer (a planted file) is a caller; through a wrapper too
+		const planted = [
+			...files,
+			{
+				page: 'src/zz_planted.ts',
+				text: "import { bootstrapMention } from './config/units_refresh_command.ts';\nexport function X() { return `run ${bootstrapMention('--resume')}`; }",
+			},
+			{
+				page: 'src/zz_wrapped.ts',
+				text: "import { X as Y } from './zz_planted.ts';\nconsole.log(Y);",
+			},
+		];
+		const grown = doorCallers(planted, seed);
+		// its wrapper's own declaration counts too (as `hostCommand`'s does in host_executor.ts)
+		expect(grown.get('src/zz_planted.ts')).toEqual({ bootstrapMention: 1, X: 1 });
+		// the census of the planted tree differs from the table: red
+		expect(Object.fromEntries(grown)).not.toEqual(Object.fromEntries(callers));
+		expect(grown.get('src/zz_wrapped.ts')).toEqual({ X: 1 });
 	});
 });

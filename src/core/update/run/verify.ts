@@ -35,7 +35,7 @@ import {
 	readMigrationLedger,
 } from '../../../../install/db/migration_ledger.ts';
 import { isOnlineMigration } from '../../../../install/db/online_migration.ts';
-import { UNITS_REFRESH_RECIPE, unitsRefreshClause } from '../../../config/units_refresh_command.ts';
+import { unitsRefreshClause, unitsRefreshClauseOf } from '../../../config/units_refresh_command.ts';
 import { readInstalledDataVersionStrict } from '../../area_maintenance/backup.ts';
 import { sql } from '../../db/postgres.ts';
 import { formatVersion } from '../version.ts';
@@ -128,11 +128,6 @@ const dataModel: Predicate['check'] = async (journal, reads) => {
 		detail: `database on model ${named}, target model ${journal.to.model}`,
 	};
 };
-
-/** An offered command with where its `$URL` / `$SHA` come from (units_refresh_command.ts). */
-function unitsRefreshClauseOf(command: string): string {
-	return `${command} (${UNITS_REFRESH_RECIPE})`;
-}
 
 /** When neither the running unit nor the host registry tells the instance (RCD-32): where it was looked for, and whose name to give. */
 function unnamedInstanceClause(state: Extract<HostUnitsState, { kind: 'legacy' }>): string {

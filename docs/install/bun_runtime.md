@@ -65,7 +65,7 @@ The update panel refuses a release whose pin differs from the running runtime, s
 ## Before you start
 
 - **A published release, not an announced one.** The [change log](../change_log.md) has an *Unreleased* section: a pin described there is merged but not installable yet, and every archive the panel can download still pins the old Bun — so moving now leaves you with releases the panel refuses. Move the runtime when the release carrying the pin is published.
-- **One root shell.** Every block on this page creates or edits root-owned files (`/var/lib/dedalo-install/`, `/opt/dedalo/`, `/etc/systemd/system/`), and shell variables do not survive `sudo`. Open `sudo -i` once and run the whole page in it, step 1 included.
+- **One shell, `sudo` on every root line.** Every root command on this page carries its own `sudo` and names what it touches by an absolute, root-owned path (`/var/lib/dedalo-install/`, `/opt/dedalo/`, `/etc/systemd/system/`). Run the whole page in ONE ordinary shell of your own account, step 1 included: the variables (`I`, `PIN`, `ASSET`…) live in that shell, and a line without `sudo` runs as you, never as root.
 - **The target pin**, named in the release notes' *Action needed* box.
 - **A maintenance window of a minute.** Restarting the server is a few seconds; the host's watchdog probes `/health` every 30 seconds, so a restart is seen as a normal blip, not an outage.
 - **A recent, proven database backup if a code update follows.** The runtime step touches no data, but the update run refuses a stale or unproven backup unless you tick the panel's waive-backup box, and it is the moment to have one anyway ([backup](../administration/backup.md)).
@@ -136,20 +136,21 @@ The `bun_pin` in the registry is the value the installer recorded at install tim
 
 The release's table `.bun-sha256` is the authority: it carries the pin on its first line, the signing key it was derived from on its second, and one row per asset. Take the rows from **the release you are installing**, not from the running tree — the tree still holds the previous release's table, which cannot verify the new zip.
 
-If you already have the release archive (the installer's hand-over directory, or the file you downloaded), read the pin and the table out of it. The commands try the flat layout first and the one-directory layout second, so they work on either kind of archive:
+Read the pin and the table out of the release archive (the installer's hand-over directory, or the file you downloaded). The commands try the flat layout first and the one-directory layout second, so they work on either kind of archive. The table goes into a root-owned folder of its own: it is what the binary is checked against, so no other account may write it.
 
 ```bash
 ARCHIVE=/path/to/7.0.0-beta.8.zip          # the release zip you downloaded
+PIN=1.4.4                                  # the pin the release notes name: the one value you type
 unzip -l "$ARCHIVE" | grep -E '\.bun-(version|sha256)$'
-unzip -p "$ARCHIVE" .bun-version 2>/dev/null \
-  || unzip -p "$ARCHIVE" '*/.bun-version'                          # the pin that release needs
-SHA=$(mktemp) || exit 1
-unzip -p "$ARCHIVE" .bun-sha256 2>/dev/null > "$SHA" \
-  || unzip -p "$ARCHIVE" '*/.bun-sha256' > "$SHA"
-head -2 "$SHA"
+[ "$(unzip -p "$ARCHIVE" .bun-version 2>/dev/null || unzip -p "$ARCHIVE" '*/.bun-version')" = "$PIN" ] \
+  && echo "pin: $PIN" || echo "STOP: the archive does not pin $PIN — check PIN and the archive"
+sudo install -d -o root -g root -m 0700 "/var/lib/dedalo-install/bun/$PIN"
+{ unzip -p "$ARCHIVE" .bun-sha256 2>/dev/null || unzip -p "$ARCHIVE" '*/.bun-sha256'; } \
+  | sudo tee "/var/lib/dedalo-install/bun/$PIN/bun-sha256" >/dev/null
+sudo head -2 "/var/lib/dedalo-install/bun/$PIN/bun-sha256"
 ```
 
-For the release that carries `1.4.4`, the table begins with the version it was generated for and the key it was derived from:
+`PIN` is typed, never read from the archive before anything is verified: it becomes a path root writes to. For the release that carries `1.4.4`, the check prints `pin: 1.4.4` and the table begins with the version it was generated for and the key it was derived from:
 
 ```console
 # bun-v1.4.4
@@ -164,23 +165,23 @@ The table names exactly three Linux assets; anything else is not the release's. 
 | x86_64 with AVX2 | `bun-linux-x64.zip` | `grep -qw avx2 /proc/cpuinfo` succeeds |
 | x86_64 without AVX2 (some virtual machines) | `bun-linux-x64-baseline.zip` | the grep above fails |
 
-Then download and verify it. `PIN` is the only value you type:
+Then download and verify it, into the same root-owned folder:
 
 ```bash
-PIN=1.4.4
 case "$(uname -m)" in
   aarch64) ASSET=bun-linux-aarch64.zip ;;
   *) grep -qw avx2 /proc/cpuinfo && ASSET=bun-linux-x64.zip || ASSET=bun-linux-x64-baseline.zip ;;
 esac
 echo "asset: $ASSET"
 
-install -d -o root -g root -m 0700 "/var/lib/dedalo-install/bun/$PIN"
-cd "/var/lib/dedalo-install/bun/$PIN"
 # a previous install at this pin leaves the verified zip here; re-checking it is free
-test -s "$ASSET" || curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 \
-  --remove-on-error -o "$ASSET" \
-  "https://github.com/oven-sh/bun/releases/download/bun-v$PIN/$ASSET"
-grep " $ASSET\$" "$SHA" | sha256sum -c -
+sudo test -s "/var/lib/dedalo-install/bun/$PIN/$ASSET" \
+  || sudo curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --remove-on-error \
+       -o "/var/lib/dedalo-install/bun/$PIN/$ASSET" \
+       "https://github.com/oven-sh/bun/releases/download/bun-v$PIN/$ASSET"
+WANT=$(sudo grep " $ASSET\$" "/var/lib/dedalo-install/bun/$PIN/bun-sha256" | cut -d' ' -f1)
+GOT=$(sudo sha256sum "/var/lib/dedalo-install/bun/$PIN/$ASSET" | cut -d' ' -f1)
+[ -n "$WANT" ] && [ "$WANT" = "$GOT" ] && echo "$ASSET: OK" || echo "STOP: $ASSET is not the release's"
 ```
 
 The check must print `OK` and nothing else:
@@ -189,20 +190,19 @@ The check must print `OK` and nothing else:
 bun-linux-x64.zip: OK
 ```
 
-Anything else — a missing row, a `FAILED`, a different asset name — stops here. An unverified zip is not the release's runtime. If an earlier attempt was interrupted mid-download, delete the partial file and fetch it again: `rm -f "$ASSET"` before the `curl` line.
+Anything else — a missing row, a `STOP`, a different asset name — stops here. An unverified zip is not the release's runtime. If an earlier attempt was interrupted mid-download, delete the partial file and fetch it again: `sudo rm -f "/var/lib/dedalo-install/bun/$PIN/$ASSET"` before the `curl` line.
 
 ## 3. Install it beside the old one
 
 ```bash
-cd "/var/lib/dedalo-install/bun/$PIN"
-rm -rf extract
-unzip -q -o "$ASSET" -d extract
-install -d -o root -g root -m 0755 "/opt/dedalo/bun/$PIN"
-NEW="extract/${ASSET%.zip}/bun"
+sudo rm -rf "/var/lib/dedalo-install/bun/$PIN/extract"
+sudo unzip -q -o "/var/lib/dedalo-install/bun/$PIN/$ASSET" -d "/var/lib/dedalo-install/bun/$PIN/extract"
+sudo install -d -o root -g root -m 0755 "/opt/dedalo/bun/$PIN"
 # the installer never replaces a pin another instance is running; neither should you
-cmp -s "$NEW" "/opt/dedalo/bun/$PIN/bun" \
-  || install -D -m 0755 -o root -g root "$NEW" "/opt/dedalo/bun/$PIN/bun"
-rm -rf extract
+sudo cmp -s "/var/lib/dedalo-install/bun/$PIN/extract/${ASSET%.zip}/bun" "/opt/dedalo/bun/$PIN/bun" \
+  || sudo install -D -m 0755 -o root -g root \
+       "/var/lib/dedalo-install/bun/$PIN/extract/${ASSET%.zip}/bun" "/opt/dedalo/bun/$PIN/bun"
+sudo rm -rf "/var/lib/dedalo-install/bun/$PIN/extract"
 ```
 
 Prove both: the version the new binary reports, and that it is root's.

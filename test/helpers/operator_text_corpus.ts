@@ -94,6 +94,20 @@ export function emitterSourceFiles(): string[] {
 	).sort();
 }
 
+/**
+ * The label catalogs (tenth review #6): the UI strings the client prints through
+ * get_label — the master catalog, every language catalog, every tool's register.json
+ * — absolute, sorted. Their string values are operator text too.
+ */
+export function labelCatalogFiles(): string[] {
+	const labels = join(REPO_ROOT, 'src/core/labels');
+	return [
+		join(labels, 'master.json'),
+		...filesUnder(join(labels, 'catalog'), (name) => /^lg-[a-z]+\.json$/.test(name)),
+		...filesUnder(join(REPO_ROOT, 'tools'), (name) => name === 'register.json'),
+	].sort();
+}
+
 /** The bootstrap itself (repo root `install.sh`): its own lines print to the operator too. */
 export function installerShellText(): OperatorText {
 	return { page: 'install.sh', text: readFileSync(join(REPO_ROOT, 'install.sh'), 'utf8') };

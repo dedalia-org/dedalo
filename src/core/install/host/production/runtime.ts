@@ -37,10 +37,7 @@
  *    refresh_units_verb.ts) — told on Done (critique A8).
  */
 
-import {
-	UNITS_REFRESH_RECIPE,
-	unitsRefreshCommand,
-} from '../../../../config/units_refresh_command.ts';
+import { unitsRefreshClause } from '../../../../config/units_refresh_command.ts';
 import type {
 	ExecCommand,
 	HostCommand,
@@ -279,7 +276,7 @@ async function runRuntime(ctx: HostCtx) {
 	updateEntry(ctx.fs, ctx.paths, { bun_pin: pinOf(ctx) });
 	return ran(`Bun ${pinOf(ctx)} at ${ctx.paths.bun}; release at ${ctx.paths.tree}`, {
 		told: [
-			`the root-run scripts in ${ctx.paths.binDir} are copies, root-owned: an in-app code update does not refresh them — after a release that changes deploy/*.sh, re-stage them as root: ${unitsRefreshCommand(ctx.paths.instance)} (${UNITS_REFRESH_RECIPE})`,
+			`the root-run scripts in ${ctx.paths.binDir} are copies, root-owned: an in-app code update does not refresh them — after a release that changes deploy/*.sh, re-stage them as root: ${unitsRefreshClause(ctx.paths.instance)}`,
 		],
 	});
 }
