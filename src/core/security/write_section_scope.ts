@@ -19,6 +19,14 @@
  * a section absent from the set is refused. An EMPTY set narrows to nothing, the
  * same reading runTool gives it. ALS, not a module flag: concurrent requests of
  * this process never share it. No exit: code inside the scope cannot leave it.
+ *
+ * DOORS THAT ASK IT: children write-through (children_write.ts), duplicate
+ * re-mint (duplicate_record.ts), inverse-reference rewrite (delete_record.ts),
+ * dataframe delete policy (dataframe.ts), and the TLD-uninstall cascade of a
+ * registry delete (ontology_delete.ts deleteOntologyMains: caller section,
+ * ontology35 and `<tld>0` as declared, before the first lock). NOT bounded:
+ * observer propagation and the nested post-commit frame cascade
+ * (WC-2026-11-28-write-scope-inverse-frames).
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks';

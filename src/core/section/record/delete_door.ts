@@ -18,7 +18,9 @@
  *     target's cascade admitted before the first write (protected TLD, or a TLD
  *     another registry record declares → `ontology.teardown_refused`), all
  *     targets in ONE `deleteOntologyMains` transaction (a failure at any target
- *     rolls every target back). Nothing else of this door runs on it.
+ *     rolls every target back). Nothing else of this door runs on it. Inside an
+ *     agent/MCP write-section scope the cascade's whole footprint (caller section,
+ *     ontology35, `<tld>0`) must be listed (`perm.section_not_writable`, RCD-30).
  *  2. CHILDREN REFUSAL (PHP sections::delete :535-593) — a `delete_record` on a
  *     tree parent with children is SKIPPED (returned in `notDeleted`) unless
  *     the caller accepted orphaning (`deleteWithChildren`).

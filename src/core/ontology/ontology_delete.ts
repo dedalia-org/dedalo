@@ -50,12 +50,21 @@
  * (shared with rebuildHierarchy, B3): delete_record's post-transaction media
  * move / unpublish settle are not undone by a rollback; ontology node records
  * carry neither today.
+ *
+ * WRITE SCOPE (RCD-30 residual, WC-2026-11-28-mcp-write-scope-children addendum):
+ * inside an agent/MCP write-section scope the cascade's footprint is asserted
+ * AS DECLARED, not as found — the caller section before any lock, then per
+ * admitted target ontology35 and `<tld>0` (the dd_ontology nodes are that
+ * section's projection) before its teardown rows are locked, re-asserted under
+ * the locks. A scope missing any of them never uninstalls a TLD, whether or not
+ * rows exist there. Outside a scope nothing changes.
  */
 
 import { lockOntologyProjection } from '../db/dd_ontology.ts';
 import { encodeForJsonb } from '../db/json_codec.ts';
 import { isInTransaction, sql, withTransaction } from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
+import { assertSectionInWriteScope } from '../security/write_section_scope.ts';
 import { clearOntologyDerivedCaches } from './cache_invalidation.ts';
 import { retractOntology } from './ontology_state.ts';
 import { ONTOLOGY_MAIN_SECTION } from './ontology_tipos.ts';
@@ -314,6 +323,8 @@ export async function deleteOntologyMains(
 ): Promise<OntologyDeleteOutcome> {
 	// Ascending ids: the registry rows are locked in one order by every caller.
 	const ids = [...new Set(sectionIds)].sort((left, right) => left - right);
+	// Before the first lock: the caller's own rows are the cascade's first write.
+	assertSectionInWriteScope(sectionTipo, CASCADE_SCOPE_DOOR);
 	try {
 		return await withTransaction(() => deleteOntologyMainsLocked(sectionTipo, ids, deleteRecord));
 	} catch (error) {
@@ -354,8 +365,22 @@ async function readRegistryTlds(
  * (deleteOntologyMainsLocked).
  */
 async function admitTargets(sectionTipo: string, tlds: ReadonlyMap<number, string>): Promise<void> {
-	for (const [sectionId, tld] of tlds)
+	for (const [sectionId, tld] of tlds) {
+		assertTeardownInWriteScope(tld);
 		await assertRegistryCascadeAllowed(sectionTipo, sectionId, tld);
+	}
+}
+
+/** The door name a write-scope refusal of this cascade carries. */
+const CASCADE_SCOPE_DOOR = 'deleteOntologyMains';
+
+/**
+ * A tld teardown's declared footprint inside a write-section scope (RCD-30): its
+ * ontology35 row and its `<tld>0` records — no read, so no lock and no race.
+ */
+function assertTeardownInWriteScope(tld: string): void {
+	assertSectionInWriteScope(ONTOLOGY_MAIN_SECTION, CASCADE_SCOPE_DOOR);
+	assertSectionInWriteScope(mapTldToTargetSectionTipo(tld), CASCADE_SCOPE_DOOR);
 }
 
 /** The teardown rows of every distinct tld, in ascending tld order (one order for every multi-cascade). */

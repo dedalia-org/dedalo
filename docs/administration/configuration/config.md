@@ -4337,8 +4337,10 @@ in — a cataloguing section, say, and nothing else. A plan naming any other sec
 before it reaches the database. The list also bounds three kinds of record a write reaches
 WITHOUT naming it: the child records a children field saves through, the frame records a
 duplicate re-creates or a `delete_target` dataframe slot empties, and the records whose links
-to a deleted record are stripped. If one of those lives in a section outside the list, the
-whole write is refused and nothing is changed. Two things stay outside that bound: derived
+to a deleted record are stripped. Deleting a hierarchy or ontology registry record uninstalls
+its TLD, so it needs the ontology registry and the TLD's node section (`<tld>0`) listed too. If
+one of those lives in a section outside the list, the whole write is refused and nothing is
+changed. Two things stay outside that bound: derived
 values an observer field mirrors into records of other sections, and a `delete_target` frame
 record's OWN `delete_target` frames, emptied after the write commits — one of those in an
 unlisted section is left in place and logged as an orphan, and the write itself still
@@ -4459,10 +4461,11 @@ DEDALO_MCP_WRITE_SECTIONS `string[]`
 
 A comma-separated list of section `tipo`s the stand-alone tool server's write tools may
 target. A write call addressing any other section is refused before the engine is reached.
-The same bound holds for three kinds of record the write reaches without naming it — children
+The same bound holds for the records the write reaches without naming it — children
 saved through, dataframe frame records re-created or emptied, links stripped from other records
-when a record is deleted: one of those outside the list refuses the whole write, nothing
-changed. Observer mirrors (derived values written into records of other sections) are not
+when a record is deleted, and the ontology registry and node section (`<tld>0`) a deleted
+hierarchy or ontology registry record uninstalls: one of those outside the list refuses the
+whole write, nothing changed. Observer mirrors (derived values written into records of other sections) are not
 bounded, and neither is a frame record's own `delete_target` cascade, which runs after the
 write commits: an unlisted record there is left in place and logged as an orphan, and the
 write still succeeds.
