@@ -461,14 +461,14 @@ systemctl cat dedalo-ts@<i>    # what the unit and its drop-ins actually say
 
     ```shell
     sudo groupadd <name> && sudo usermod -g <name> <service user>
-    sudo chown -R <service user>:<name> /home/ded_<i> /srv/dedalo/<i>/dedalo/media
+    # now hand the install folder and MEDIA_PATH to <service user>:<name> (Phase E, below)
     sudo usermod -aG <name> www-data && sudo systemctl restart apache2
     ```
 
-    The two folders are the installer's defaults (the install folder and `MEDIA_PATH`); name yours.
-
-    On an upgraded install this is a documented migration step, with the reasoning:
-    [Phase E](migrating_from_v6.md#82-give-the-adopted-user-its-own-group).
+    The folders to hand over are this host's own: on an upgraded install, the v6
+    install folder and `MEDIA_PATH`, wherever they are. The migration's
+    [Phase E](migrating_from_v6.md#82-give-the-adopted-user-its-own-group) does
+    this step with them, with the reasoning and the checks that follow it.
 
 2. **Point `Group=` at the group that exists** (`systemctl edit <unit>`).
    Unblocks a test box; on a shared host it hands socket access to every member

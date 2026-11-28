@@ -30,6 +30,15 @@
  * Gate: operator_sudo_commands_tripwire.
  */
 
+/**
+ * THE BOOTSTRAP RULE (owner 2026-11-28, "keep as-is, exempt"): `sudo sh install.sh …`
+ * names the bootstrap RELATIVELY, so every text that prints such a spelling also
+ * says WHICH install.sh — never the instance tree's own copy (its service user can
+ * rewrite it, and root would run it). Gate: operator_sudo_commands_tripwire.
+ */
+export const BOOTSTRAP_RULE =
+	'`install.sh` is a copy you downloaded, never the one inside the instance folder.';
+
 /** The installer flag of the verb (install_plan.ts INSTALL_CLI_FLAGS). */
 export const REFRESH_UNITS_FLAG = '--refresh-units';
 

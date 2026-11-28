@@ -229,6 +229,7 @@ import {
 	type Secrets,
 	secretsFromEnv,
 } from '../src/core/install/run_files.ts';
+import { NOTICE_TEXT } from '../src/core/install/screen_text.ts';
 import { ABORT_AND_START_AGAIN } from '../src/core/install/step_loop.ts';
 import { plainReporter as plainRunReporter } from '../src/core/install/ui_plain/reporter.ts';
 
@@ -1477,7 +1478,7 @@ async function interactiveInstall(
 			plan.answers.route === 'production' &&
 			process.geteuid?.() !== 0 &&
 			(processEnvValue('DEDALO_INSTALL_HOST_ROOT') ?? '') === ''
-				? 'the production route runs as root: quit, then sudo sh install.sh (the same arguments)'
+				? NOTICE_TEXT.productionQuitRoot
 				: null,
 		...(invocation.writeAnswersPath === undefined
 			? {}

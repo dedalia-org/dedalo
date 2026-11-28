@@ -65,9 +65,13 @@ sudo curl --fail --unix-socket /run/dedalo/dedalo_ts.sock http://localhost/healt
 **1. The runtime pin.** Before the new code, compare `.bun-version` (`git diff HEAD..<target-ref> -- .bun-version`). If it moved: on this hand-built layout, install the new runtime into the path the unit names, as root — the one command below; on an installer instance, follow [Updating the Bun runtime](bun_runtime.md), which installs beside the old pin and repoints the unit.
 
 ```shell
-curl -fsSL https://bun.sh/install | sudo BUN_INSTALL=/opt/dedalo bash -s "bun-v<the new pin>"
+sudo install -d -o root -g root -m 0755 /usr/local/src/bun-install
+sudo curl -fsSL --proto =https -o /usr/local/src/bun-install/install.sh https://bun.sh/install
+sudo BUN_INSTALL=/opt/dedalo bash /usr/local/src/bun-install/install.sh "bun-v<the new pin>"
 /opt/dedalo/bin/bun --version
 ```
+
+Root runs the installer from a file it downloaded into a root-owned folder, never a script piped into its shell.
 
 Because `ExecStart` names that absolute path, installing into it *is* the runtime upgrade.
 

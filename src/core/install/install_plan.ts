@@ -78,6 +78,7 @@
  */
 
 import { resolve } from 'node:path';
+import { BOOTSTRAP_RULE } from '../../config/units_refresh_command.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { type DevCertificatePlan, devCertificatePlan } from './dev_certificate.ts';
 import { type DevListenerPlan, devListenerPlan, devListenerWarnings } from './dev_listener.ts';
@@ -2262,6 +2263,9 @@ const plainRefusal = (flags: readonly string[]): string =>
 	`${flags.join(', ')} cannot be combined with --plain: give the answers on the interactive screens — --plain is the interactive front end and takes no answer flag, --answers, --plan, --list-*, --secrets-stdin, --execute or --root-password`;
 
 /** The run-control combinations that cannot mean anything — each a parser error. */
+/** The verb's flag rule (its bootstrap spelling and rule: operator_sudo_commands_tripwire). */
+export const REFRESH_UNITS_ALONE_SENTENCE = `--refresh-units takes exactly --route production --instance <i> (sudo sh install.sh --release <archive> --release-sha256 <sha256> -- --route production --instance <i> --refresh-units) and no other flag. ${BOOTSTRAP_RULE}`;
+
 const COMBINATION_RULES: readonly {
 	refuses: (invocation: CliInstallInvocation) => boolean;
 	/** A sentence, or one built from the invocation (the refusal names the offending flags). */
@@ -2317,8 +2321,7 @@ const COMBINATION_RULES: readonly {
 	},
 	{
 		refuses: (invocation) => invocation.refreshUnits && !refreshUnitsAlone(invocation),
-		error:
-			'--refresh-units takes exactly --route production --instance <i> (sudo sh install.sh --release <archive> --release-sha256 <sha256> -- --route production --instance <i> --refresh-units) and no other flag',
+		error: REFRESH_UNITS_ALONE_SENTENCE,
 	},
 ]);
 

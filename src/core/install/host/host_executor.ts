@@ -33,6 +33,7 @@
 import { appendFileSync, existsSync, readdirSync, rmdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Subprocess } from 'bun';
+import { BOOTSTRAP_RULE } from '../../../config/units_refresh_command.ts';
 import { isDedaloError } from '../../errors/dedalo_error.ts';
 import { DEDALO_DATA_VERSION, formatVersion } from '../../update/version.ts';
 import {
@@ -191,6 +192,9 @@ export function readHostRecord(
 }
 
 /** The command a resume/abort is typed as (production: as root, through the bootstrap). */
+/** The refusal of a production run without root (its bootstrap spelling and rule: operator_sudo_commands_tripwire). */
+export const PRODUCTION_NOT_ROOT_SENTENCE = `the production route installs packages, a user, units and a site: run it as root — sudo sh install.sh (the same arguments). ${BOOTSTRAP_RULE}`;
+
 export function hostCommandPrefix(answers: Partial<InstallAnswers>): string {
 	return answers.route === 'production' ? 'sudo sh install.sh' : 'sh install.sh';
 }
@@ -468,10 +472,7 @@ function assertPrivilege(plan: PlanFile, skip: boolean): void {
 		);
 	}
 	if (process.geteuid?.() !== 0) {
-		hostRefuse(
-			'install.invalid_input',
-			'the production route installs packages, a user, units and a site: run it as root — sudo sh install.sh (the same arguments)',
-		);
+		hostRefuse('install.invalid_input', PRODUCTION_NOT_ROOT_SENTENCE);
 	}
 }
 

@@ -261,11 +261,12 @@ describe('D3: every completing host run names the salt’s read command', () => 
 			'run --rm --no-deps dedalo grep ^DEDALO_SALT_STRING= /private/.env',
 		);
 		const production = (await host_engine.afterComplete?.({
-			paths: { privateDir: '/home/ded_museo/private' },
+			paths: { privateDir: '/home/ded_museo/private', user: 'ded_museo' },
 			created: { salt_shown: true },
 		} as unknown as HostCtx)) as string[];
+		// RCD-04: read as the service user, never root
 		expect(production.join('\n')).toContain(
-			'sudo grep ^DEDALO_SALT_STRING= /home/ded_museo/private/.env',
+			'sudo -u ded_museo grep ^DEDALO_SALT_STRING= /home/ded_museo/private/.env',
 		);
 	});
 });

@@ -134,6 +134,17 @@
   `install.sh` resolves in the operator's working directory; an operator who runs it from inside
   an instance tree runs, as root, a file the service user can write. No gate can prevent that
   from a page; the prose rule carries it.
+- **Addendum 10 (2026-11-28, eighth review of 475e6afc01):** RULE C — root never runs an inline
+  script (a shell's `-c`/`-s`/stdin, an interpreter's inline code or piped stdin, `eval`, sudo's
+  `-s`/`-i` with a command): red whatever the script says, so the unquoted cutter can hide
+  nothing. The Bun runtime upgrade on a hand-built host downloads the installer into a root-owned
+  folder and runs that file (before: `curl … | sudo … bash -s`). The engine's own bootstrap lines
+  (the boot refusals, the not-root refusals of the installer, the TUI and the verb, the verb's flag
+  rule, the answers-file next steps) now end with the bootstrap rule sentence
+  (`BOOTSTRAP_RULE`, one constant), and the gate judges those runtime strings exactly. The manual's
+  executable check is judged against what its install line places. The v6 group fix in
+  troubleshooting names no installer default: it hands this host's own folders over, as the
+  migration's Phase E shows.
 - **Not changed:** the update run still never writes `/etc/systemd` (it offers, root runs); the
   `/health` wire view; a pre-RCD-04 manifest keeps its old `refresh` bytes until the verb re-renders it
   (harmless — nothing reads it).

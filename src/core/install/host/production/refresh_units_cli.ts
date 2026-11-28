@@ -6,7 +6,7 @@
 
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { UNITS_REFRESH_RECIPE } from '../../../../config/units_refresh_command.ts';
+import { BOOTSTRAP_RULE, UNITS_REFRESH_RECIPE } from '../../../../config/units_refresh_command.ts';
 import { acquireRunLock, type LockNotes, releaseRunLock } from '../../run_files_core.ts';
 import { hostFs } from '../fs.ts';
 import { hostRunDirOf, readHostRecord } from '../host_executor.ts';
@@ -80,11 +80,14 @@ export function realDeps(seam: ReturnType<typeof readHostRootSeam>): RefreshUnit
 	};
 }
 
+/** The verb's refusal without root (its bootstrap spelling and rule: operator_sudo_commands_tripwire). */
+export const REFRESH_UNITS_NOT_ROOT_SENTENCE = `--refresh-units runs as root: sudo sh install.sh … (the same arguments). ${BOOTSTRAP_RULE}`;
+
 /** Run the verb for `instance`; answers the exit code (0 done, 1 refused or failed, 77 not root). */
 export function runRefreshUnitsCli(instance: string): number {
 	const seam = readHostRootSeam();
 	if (seam === null && process.getuid?.() !== 0) {
-		console.error('✖ --refresh-units runs as root: sudo sh install.sh … (the same arguments)');
+		console.error(`✖ ${REFRESH_UNITS_NOT_ROOT_SENTENCE}`);
 		return 77;
 	}
 	try {

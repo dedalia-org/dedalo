@@ -17,6 +17,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { privateDir, readEnv } from './env.ts';
+import { BOOTSTRAP_RULE } from './units_refresh_command.ts';
 
 /**
  * The four keys whose absence means "nothing has been configured yet".
@@ -92,6 +93,16 @@ function envFileHasContent(envPath: string): boolean {
  *     the install's yet, and boot migrations must not run over it.)
  *   - otherwise                            → null.
  */
+/** The boot refusal of an install that never ran (its bootstrap spelling and rule: operator_sudo_commands_tripwire). */
+export function notInstalledSentence(keys: string, envPath: string): string {
+	return `not installed: ${keys} are unset (environment and ${envPath}). Run the installer: sh install.sh (sudo sh install.sh for production), or bun run dedalo:install in a checkout. ${BOOTSTRAP_RULE}`;
+}
+
+/** The boot refusal of an install that stopped part-way. */
+export function notFinishedSentence(status: string): string {
+	return `install not finished (install_status '${status}'): finish it with the installer's --resume (production: sudo sh install.sh --route production --instance <i> --resume; docker/trial: sh install.sh --route <r> --resume; developer: bun run dedalo:install --resume). ${BOOTSTRAP_RULE}`;
+}
+
 export function notInstalledRefusal(): string | null {
 	const status = rawInstallStatus();
 	const keys = REQUIRED_CONFIG_KEYS.join(', ');
@@ -103,10 +114,8 @@ export function notInstalledRefusal(): string | null {
 		if (envFileHasContent(envPath)) {
 			return `configuration incomplete: ${envPath} exists but names none of ${keys}. Complete it or restore it from backup — do not reinstall over an existing configuration`;
 		}
-		return `not installed: ${keys} are unset (environment and ${envPath}). Run the installer: sh install.sh (sudo sh install.sh for production), or bun run dedalo:install in a checkout`;
+		return notInstalledSentence(keys, envPath);
 	}
-	if (status !== undefined && status !== 'sealed') {
-		return `install not finished (install_status '${status}'): finish it with the installer's --resume (production: sudo sh install.sh --route production --instance <i> --resume; docker/trial: sh install.sh --route <r> --resume; developer: bun run dedalo:install --resume)`;
-	}
+	if (status !== undefined && status !== 'sealed') return notFinishedSentence(status);
 	return null;
 }

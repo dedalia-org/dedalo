@@ -1321,18 +1321,46 @@ function renderManualUnit(
 const SYSTEM_BIN_DIRS = ['/usr/bin/', '/usr/sbin/', '/bin/', '/sbin/'];
 
 /**
+ * What the manual PLACES in the root bin directory (eighth review #3): the basenames
+ * of its ONE `sudo install … "$ROOT_BIN_DIR/"` line's operands, plus `bun`, which its
+ * layout table names there ("runtime `bun` and root-run scripts"). Derived from the
+ * manual, never spelled.
+ */
+function manualPlacedBasenames(manual: string): Set<string> {
+	const lines = manual
+		.replace(/\\\n\s*/g, ' ')
+		.split('\n')
+		.filter((line) => /sudo install -m 0755 .*"\$ROOT_BIN_DIR\/"/.test(line));
+	expect(lines).toHaveLength(1);
+	const placed = new Set(
+		[...(lines[0] ?? '').matchAll(/"\$SRC"\/deploy\/([^ "]+)/g)].map((m) => m[1] ?? ''),
+	);
+	if (manual.includes('runtime `bun` and root-run scripts')) placed.add('bun');
+	return placed;
+}
+
+/**
  * The manual's post-render executable check, mirrored: the first word of every
  * `Exec…=` line (its `-+@:!` prefixes stripped, as the manual's `sed -n` line
- * strips them) must be an
- * absolute path under the root bin directory or a system bin dir —
- * what `[ -x "$x" ]` proves on the host. A half-render (`@/opt/dedalo/bin@/x.sh`,
- * the OLD whole-word sed on the new token) fails it.
+ * strips them) must be a file the manual placed in the root bin directory
+ * (`placed`) or an absolute path under a system bin dir — what `[ -x "$x" ]`
+ * proves on the host. A half-render (`@/opt/dedalo/bin@/x.sh`, the OLD whole-word
+ * sed on the new token) fails it, and so does a unit naming a script the install
+ * line never places.
  */
-function execProblems(name: string, text: string, layout: ManualLayout): string[] {
+function execProblems(
+	name: string,
+	text: string,
+	layout: ManualLayout,
+	placed: ReadonlySet<string> = manualPlacedBasenames(read('docs/install/manual_install.md')),
+): string[] {
+	const binDir = `${layout.rootBinDir}/`;
 	return [...text.matchAll(/^Exec[A-Za-z]*=[-+@:!]*([^ \n]*)/gm)]
 		.map((m) => m[1] ?? '')
-		.filter(
-			(word) => ![`${layout.rootBinDir}/`, ...SYSTEM_BIN_DIRS].some((dir) => word.startsWith(dir)),
+		.filter((word) =>
+			word.startsWith(binDir)
+				? !placed.has(word.slice(binDir.length))
+				: !SYSTEM_BIN_DIRS.some((dir) => word.startsWith(dir)),
 		)
 		.map((word) => `${name}: ${word} is not executable`);
 }
@@ -1502,6 +1530,19 @@ describe('no reference unit runs as root on anything DEDALO_USER can write (E2)'
 		expect(UNRENDERED.test(half)).toBe(false);
 		expect(execProblems('dedalo-ts.service', half, layout)).toEqual([
 			'dedalo-ts.service: /opt/dedalo/bin@/bun is not executable',
+		]);
+		// the PLACED set is the manual's install line: a script dropped from it is red
+		const placed = manualPlacedBasenames(manual);
+		expect([...placed].sort()).toContain('dedalo-backup-alert.sh');
+		expect(placed.has('bun')).toBe(true);
+		const dropped = manual.replace(' "$SRC"/deploy/dedalo-backup-alert.sh', '');
+		expect(dropped).not.toBe(manual);
+		const alert = renderManualUnit(read('deploy/dedalo-backup-alert@.service'), layout);
+		expect(execProblems('dedalo-backup-alert@.service', alert, layout)).toEqual([]);
+		expect(
+			execProblems('dedalo-backup-alert@.service', alert, layout, manualPlacedBasenames(dropped)),
+		).toEqual([
+			'dedalo-backup-alert@.service: /opt/dedalo/bin/dedalo-backup-alert.sh is not executable',
 		]);
 		// the manual RUNS that check after its grep
 		expect(manual).toContain(
