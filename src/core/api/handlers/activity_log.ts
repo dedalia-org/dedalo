@@ -100,12 +100,22 @@ const ACTIVITY_EXCLUDED_SECTIONS: ReadonlySet<string> = TM_EXCLUDED_SECTIONS;
 export const ANONYMOUS_USER_ID = -666;
 
 /**
+ * The dd544 value of a row with no client: CLI/scripts/provisioning, and every
+ * self-opened scope (reconcile scheduler, RAG sources, read_floor, media jobs,
+ * export grid, stdio MCP) whose context carries `clientIp: ''` (RCD-09).
+ */
+export const UNKNOWN_ACTIVITY_HOST = 'unknown';
+
+/**
  * The dd544 (IP) value. Loopback resolves to the literal 'localhost' — PHP
- * normalizes '::1' the same way, and the existing rows depend on it.
+ * normalizes '::1' the same way, and the existing rows depend on it. Absent OR
+ * blank → UNKNOWN_ACTIVITY_HOST: an empty IP column says nothing. Idempotent,
+ * so logActivity re-applies it to every entry (the ONE place the law holds).
  */
 export function hostFromClientIp(clientIp: string | null | undefined): string {
 	if (clientIp === '127.0.0.1' || clientIp === '::1') return 'localhost';
-	return clientIp ?? 'unknown';
+	const host = (clientIp ?? '').trim();
+	return host === '' ? UNKNOWN_ACTIVITY_HOST : host;
 }
 
 export interface ActivityEntry {
@@ -230,7 +240,7 @@ export async function logActivity(entry: ActivityEntry, now: Date = new Date()):
 		// client host, which comes from a proxy header hop, and dd546 is a tipo.
 		// A field a caller can influence at all is a field that carries a ceiling.
 		const stringColumn = {
-			dd544: [{ lang: 'lg-nolan', value: truncateField(entry.host) }],
+			dd544: [{ lang: 'lg-nolan', value: truncateField(hostFromClientIp(entry.host)) }],
 			dd546: [{ lang: 'lg-nolan', value: truncateField(entry.tipo) }],
 		};
 		const dateColumn = { dd547: [{ start: virtualDateNow(now) }] };

@@ -45,7 +45,7 @@ Each action is recorded as six typed columns:
 
 | field | component tipo | matrix column | source |
 | --- | --- | --- | --- |
-| IP / host | `dd544` | `string` | the resolved client host (`::1` / `127.0.0.1` → `localhost`) |
+| IP / host | `dd544` | `string` | the resolved client host (`::1` / `127.0.0.1` → `localhost`; no client → `unknown`, never empty) |
 | WHO | `dd543` | `relation` | a locator into the Users section (`dd128`) for the acting user |
 | WHAT | `dd545` | `relation` | a locator into `dd42` — the event code |
 | WHERE | `dd546` | `string` | the `tipo` being acted on |
@@ -152,7 +152,7 @@ including any added later — inherits it.
 | `logActivity(entry, now?)` | Append one `matrix_activity` row. Returns early — no write — when `entry.what` has no mapped `dd42` code, when the tipo is empty, when the tipo is the activity section's own, or when the action's section keeps no history. **Never throws.** |
 | `activitySectionOf(entry)` | The action's section: `data.section_tipo` when set, else the WHERE tipo. What the history-free skip reads. |
 | `ActivityEntry` | The input shape: `{ what, tipo, userId, host, data }`. |
-| `hostFromClientIp(clientIp)` | Resolve the `dd544` host value: loopback becomes `localhost`, a missing address becomes `unknown`. Use it rather than re-deriving the rule. |
+| `hostFromClientIp(clientIp)` | Resolve the `dd544` host value: loopback becomes `localhost`, a missing or blank address (a background scope's `clientIp: ''`) becomes `UNKNOWN_ACTIVITY_HOST` (`unknown`). Use it rather than re-deriving the rule; `logActivity` applies it again to every entry, so no row stores an empty host. |
 | `ANONYMOUS_USER_ID` | The WHO used when no one is authenticated (`-666`). |
 
 `ActivityEntry` fields:
