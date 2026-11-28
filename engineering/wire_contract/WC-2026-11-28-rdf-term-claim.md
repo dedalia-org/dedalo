@@ -32,3 +32,23 @@ lands in (linked instead of created).
   first, the later claim is free and nothing is born); two concurrent runs linking one new term
   leave one record linked by both; two runs naming two new terms in opposite orders finish with
   no deadlock and one record each. No parity gate is affected; no re-harvest.
+
+## Follow-up (same day, review of 9397ff3c1e)
+
+- **The claim is BOUNDED.** Each claim is one advisory lock held to COMMIT in Postgres's shared
+  lock table, and the equivalents are remote content: unbounded, one fetched document could
+  exhaust the table (`out of shared memory`) for every session. A term naming more than
+  `RDF_MAX_TERM_IDENTIFIERS` (128) identifiers (own + equivalents + twins) is REFUSED as a skip
+  (never claimed, matched or created; the rest of the IRI imports). An IRI whose terms name more
+  than `RDF_MAX_IRI_CLAIMS` (1024) claims FAILS CLOSED before any claim with the existing
+  `tool.rdf_graph_too_large` (`details.limit` = 1024, `coordinates.bound` = `term_claims`) as its
+  per-URI error — never a prefix of the claims. New skip reason; no new code.
+- **The intermediate sibling.** An intermediate linked from the CALLER (found by reading the
+  caller's links, created on none) had no claim when its path ends in a value: two imports into one
+  caller both created one. When the plan has such an op, the caller's `acquireNodeLock` is taken
+  FIRST in the IRI's transaction (before the term claims; one per run, so no cycle). Intermediates
+  under a term are serialized by its claim; under an intermediate, by its root's.
+- Gate: same file — per-term refusal, at-bound control, IRI cap fail-closed, an intermediate run
+  waiting on a caller holder then finding its intermediate, two concurrent runs into one caller
+  leaving one intermediate (4/5 red before; mutations red: `>=` bound, no per-term refusal, no IRI
+  cap, no caller claim, inverted caller condition).

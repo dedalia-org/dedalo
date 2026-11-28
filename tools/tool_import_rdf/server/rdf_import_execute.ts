@@ -80,6 +80,7 @@ import { getComponentModel, getImportAppendPolicy } from '../../../src/core/comp
 import { compareLocators, type Locator } from '../../../src/core/concepts/locator.ts';
 import { readMatrixRecord } from '../../../src/core/db/matrix.ts';
 import {
+	acquireNodeLock,
 	acquireValueClaimLock,
 	withSavepoint,
 	withTransaction,
@@ -842,6 +843,7 @@ export async function findTermRecord(
 async function identifierRefusal(op: RdfFindOrCreateOp): Promise<string | null> {
 	const value = op.match_value.trim();
 	if (value === '') return 'no identifier — not matched, not created';
+	if (overClaimed(op)) return TOO_MANY_IDENTIFIERS;
 	const model = await getModelByTipo(op.match_component_tipo);
 	return model === 'component_iri' && !isWebIri(value) ? UNSUPPORTED_IRI : null;
 }
@@ -892,9 +894,37 @@ interface TermClaim {
 	readonly value: string;
 }
 
+/**
+ * How many identifiers ONE term may be claimed by (its own, its equivalents,
+ * the http/https twin of each). Each is one advisory lock held to the IRI's
+ * COMMIT, in Postgres's SHARED lock table (max_locks_per_transaction ×
+ * max_connections slots for the whole server): the equivalents are REMOTE
+ * content, so an unbounded claim would let one fetched document exhaust it
+ * ('out of shared memory') for every session. 128: a live Nomisma term names 7
+ * equivalents (16 identifiers); a place or mint rarely more than a dozen.
+ */
+export const RDF_MAX_TERM_IDENTIFIERS = 128;
+
+/**
+ * How many claims ONE IRI may take in all (its terms, deduped). Past it the IRI
+ * is REFUSED before any claim — `tool.rdf_graph_too_large`, bound `term_claims`
+ * — fail closed, never a prefix of the claims (an unclaimed term is the RCD-22
+ * race again). 1024: 32 fetched terms of 16 identifiers each is 512.
+ */
+export const RDF_MAX_IRI_CLAIMS = 1024;
+
+const TOO_MANY_IDENTIFIERS =
+	`more than ${RDF_MAX_TERM_IDENTIFIERS} identifiers (its own, its equivalents and their ` +
+	'http/https twins) — not matched, not created';
+
+/** Does the term name more identifiers than one term may claim? (refused, never claimed) */
+function overClaimed(op: TermLookupOp): boolean {
+	return identityOf(op).length > RDF_MAX_TERM_IDENTIFIERS;
+}
+
 /** The claims of one op: every identifier a find_or_create looks its term up by, none for any other op. */
 function opClaims(op: RdfImportOp): TermClaim[] {
-	if (op.op !== 'find_or_create') return [];
+	if (op.op !== 'find_or_create' || overClaimed(op)) return [];
 	return identityOf(op)
 		.filter((value) => value !== '')
 		.map((value) => ({
@@ -924,9 +954,35 @@ function termClaims(ops: readonly RdfImportOp[]): TermClaim[] {
  * terms in different orders never deadlock. Released at COMMIT/ROLLBACK.
  */
 async function claimTermIdentifiers(ops: readonly RdfImportOp[]): Promise<void> {
-	for (const claim of termClaims(ops)) {
+	const claims = termClaims(ops);
+	if (claims.length > RDF_MAX_IRI_CLAIMS) {
+		throw new DedaloError('tool.rdf_graph_too_large', {
+			message: `tool_import_rdf: the IRI's terms name ${claims.length} identifiers to claim`,
+			details: { limit: RDF_MAX_IRI_CLAIMS },
+			coordinates: { bound: 'term_claims' },
+		});
+	}
+	for (const claim of claims) {
 		await acquireValueClaimLock(claim.section_tipo, claim.component_tipo, claim.value);
 	}
+}
+
+/**
+ * THE CALLER CLAIM (the intermediate sibling of RCD-22): an intermediate linked
+ * from the CALLER is found by reading the caller's links (see
+ * {@link linkedIntermediate}) and, when none leads to the resource, created —
+ * no identifier claim covers it (its path may end in a plain value, no term).
+ * Two imports into ONE caller would both see none and both create one: two
+ * intermediates for one resource, and every later run binds whichever matches
+ * first. So, when the plan has one, the caller's node lock
+ * (`acquireNodeLock`) is taken FIRST in the IRI's transaction — before the
+ * term claims, one per run, so no cycle — and the second import waits for the
+ * first's COMMIT, then FINDS its intermediate. An intermediate under a term is
+ * serialized by that term's claim; one under an intermediate, by its root's.
+ */
+async function claimCaller(caller: RdfCallerLocator, ops: readonly RdfImportOp[]): Promise<void> {
+	const fromCaller = ops.some((op) => op.op === 'intermediate' && op.target.kind === 'caller');
+	if (fromCaller) await acquireNodeLock(caller.section_tipo, caller.section_id);
 }
 
 /**
@@ -1441,6 +1497,7 @@ async function runIri(
 	const mintedBefore = bulk.id;
 	try {
 		await withTransaction(async () => {
+			await claimCaller(caller, onTarget.ops);
 			await claimTermIdentifiers(onTarget.ops);
 			for (const op of onTarget.ops) await applyIsolated(run, op);
 			reportUnrealized(run);

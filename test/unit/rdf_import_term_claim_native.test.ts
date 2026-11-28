@@ -26,7 +26,12 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { acquireValueClaimLock, sql, withTransaction } from '../../src/core/db/postgres.ts';
+import {
+	acquireNodeLock,
+	acquireValueClaimLock,
+	sql,
+	withTransaction,
+} from '../../src/core/db/postgres.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
@@ -34,13 +39,18 @@ import type { Principal } from '../../src/core/security/permissions.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import {
 	executeRdfImport,
+	RDF_MAX_IRI_CLAIMS,
+	RDF_MAX_TERM_IDENTIFIERS,
 	type RdfImportReport,
 } from '../../tools/tool_import_rdf/server/rdf_import_execute.ts';
 import type {
+	RdfDdoStep,
 	RdfFindOrCreateOp,
 	RdfImportOp,
 	RdfImportPlan,
+	RdfIntermediateOp,
 	RdfLinkOp,
+	RdfSetOp,
 } from '../../tools/tool_import_rdf/server/rdf_import_plan.ts';
 import { countActivityRows, sweepActivityRows } from '../helpers/activity_rows.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
@@ -90,6 +100,46 @@ function linkTo(key: string): RdfLinkOp {
 		to: { kind: 'found_or_created', key },
 		to_section_tipo: SECTION,
 	};
+}
+
+/** caller.test80 → intermediate (test3) .test140 = the resource IRI: a path ending in a VALUE, no term. */
+const LEAF_PATH: RdfDdoStep[] = [
+	{ section_tipo: SECTION, component_tipo: PORTAL, parent: SECTION },
+	{ section_tipo: SECTION, component_tipo: IRI, parent: PORTAL },
+];
+
+function intermediate(key: string, resource: string): RdfIntermediateOp {
+	touchedIris.add(resource);
+	return {
+		...BASE,
+		op: 'intermediate',
+		key,
+		target: CALLER,
+		section_tipo: SECTION,
+		component_tipo: PORTAL,
+		model: null,
+		intermediate_section_tipo: SECTION,
+		match_value: resource,
+		path: LEAF_PATH,
+	};
+}
+
+function setIri(key: string, resource: string): RdfSetOp {
+	return {
+		...BASE,
+		op: 'set',
+		target: { kind: 'found_or_created', key },
+		section_tipo: SECTION,
+		component_tipo: IRI,
+		model: 'component_iri',
+		lang: 'lg-nolan',
+		value: [{ iri: resource }],
+	};
+}
+
+/** `count` distinct equivalents of `name` (each also has its twin: 2 identifiers apiece). */
+function manyEquivalents(name: string, count: number): string[] {
+	return Array.from({ length: count }, (_, index) => iriOf(`${name}-eq${index}`));
 }
 
 function plan(name: string, ops: RdfImportOp[]): RdfImportPlan {
@@ -332,5 +382,149 @@ describe.if(DB_READY)('RCD-22 sibling: tool_import_rdf find_or_create claims und
 		expect(reports.map((report) => report.iris[0]?.error ?? null)).toEqual([null, null]);
 		expect(await holdersOf(a)).toHaveLength(1);
 		expect(await holdersOf(b)).toHaveLength(1);
+	});
+
+	// --- the claim is BOUNDED: remote equivalents never exhaust the lock table ---
+
+	test('a term naming more identifiers than one term may claim is REFUSED: never claimed, matched or created; the rest imports', async () => {
+		const huge = iriOf('huge');
+		const plain = iriOf('huge-plain');
+		const equivalents = manyEquivalents('huge', RDF_MAX_TERM_IDENTIFIERS / 2);
+		const caller = await newCaller();
+		const report = await run(caller, [
+			plan('huge', [
+				term('huge', huge, equivalents),
+				term('plain', plain),
+				linkTo('huge'),
+				linkTo('plain'),
+			]),
+		]);
+		expect(report.iris[0]?.error ?? null).toBeNull();
+		expect(report.created.map((entry) => entry.label)).toEqual([plain]);
+		expect(await holdersOf(huge)).toEqual([]);
+		const refused = report.skipped.filter((entry) => entry.reason.includes('identifiers'));
+		expect(refused).toHaveLength(1);
+		expect(refused[0]?.component_tipo).toBe(IRI);
+		expect(await linkedFrom(caller)).toEqual(await holdersOf(plain));
+	});
+
+	test('a term AT the per-term bound is claimed and created (the bound is not off by one)', async () => {
+		const own = iriOf('atbound');
+		// own + twin + (n equivalents × 2) = the bound exactly.
+		const equivalents = manyEquivalents('atbound', RDF_MAX_TERM_IDENTIFIERS / 2 - 1);
+		const caller = await newCaller();
+		const report = await run(caller, [plan('atbound', [term('t', own, equivalents), linkTo('t')])]);
+		expect(report.iris[0]?.error ?? null).toBeNull();
+		expect(report.created.map((entry) => entry.label)).toEqual([own]);
+		expect(await holdersOf(own)).toHaveLength(1);
+	});
+
+	test('an IRI whose terms name more claims than one IRI may take FAILS CLOSED (typed, nothing written), before any claim', async () => {
+		const perTerm = RDF_MAX_TERM_IDENTIFIERS / 2 - 1; // each term at its bound
+		const terms = Math.floor(RDF_MAX_IRI_CLAIMS / RDF_MAX_TERM_IDENTIFIERS) + 1;
+		const ops: RdfImportOp[] = [];
+		const owns: string[] = [];
+		for (let index = 0; index < terms; index++) {
+			const own = iriOf(`iricap-${index}`);
+			owns.push(own);
+			ops.push(
+				term(`t${index}`, own, manyEquivalents(`iricap-${index}`, perTerm)),
+				linkTo(`t${index}`),
+			);
+		}
+		const caller = await newCaller();
+		const report = await run(caller, [plan('iricap', ops)]);
+		const failure = report.iris[0]?.failure as
+			| { code?: string; details?: { limit?: number } }
+			| undefined;
+		expect(failure?.code).toBe('tool.rdf_graph_too_large');
+		expect(failure?.details?.limit).toBe(RDF_MAX_IRI_CLAIMS);
+		expect(report.created).toEqual([]);
+		for (const own of owns) expect(await holdersOf(own)).toEqual([]);
+		expect(await linkedFrom(caller)).toEqual([]);
+	});
+
+	// --- the INTERMEDIATE sibling: one caller, one intermediate per resource ---
+
+	test('an intermediate run WAITS on another import holding the caller, then FINDS the intermediate it committed', async () => {
+		const resource = iriOf('inter-wait');
+		const caller = await newCaller();
+		let release: () => void = () => {};
+		const hold = new Promise<void>((resolveHold) => {
+			release = resolveHold;
+		});
+		let signalReady: (value: { pid: number; holder: number }) => void = () => {};
+		const ready = new Promise<{ pid: number; holder: number }>((resolveReady) => {
+			signalReady = resolveReady;
+		});
+		// ANOTHER IMPORT, mid-flight: it holds the caller and has created + linked
+		// the intermediate holding the resource, uncommitted.
+		const done = withTransaction(async () => {
+			const pidRows = (await sql.unsafe('SELECT pg_backend_pid() AS pid')) as { pid: number }[];
+			await acquireNodeLock(SECTION, caller);
+			const holder = await createSectionRecord(SECTION, -1, new Date());
+			records.add(holder);
+			const leaf = await saveComponentData({
+				componentTipo: IRI,
+				sectionTipo: SECTION,
+				sectionId: holder,
+				lang: 'lg-nolan',
+				changedData: [{ action: 'set_data', id: null, value: [{ iri: resource }] }],
+				userId: -1,
+			});
+			const link = await saveComponentData({
+				componentTipo: PORTAL,
+				sectionTipo: SECTION,
+				sectionId: caller,
+				lang: 'lg-nolan',
+				changedData: [
+					{
+						action: 'set_data',
+						id: null,
+						value: [
+							{
+								type: 'dd151',
+								section_tipo: SECTION,
+								section_id: holder,
+								from_component_tipo: PORTAL,
+							},
+						],
+					},
+				],
+				userId: -1,
+			});
+			expect(leaf.ok && link.ok).toBe(true);
+			signalReady({ pid: Number(pidRows[0]?.pid ?? 0), holder });
+			await hold;
+		});
+		const { pid, holder } = await ready;
+		const importing = run(caller, [
+			plan('inter-wait', [intermediate('i', resource), setIri('i', resource)]),
+		]);
+		const blocked = await waitUntilBlockedBy(pid, 15_000);
+		release();
+		await done;
+		const report = await importing;
+		expect(blocked).toBe(true);
+		expect(report.iris[0]?.error ?? null).toBeNull();
+		expect(report.created).toEqual([]);
+		expect(await linkedFrom(caller)).toEqual([holder]);
+		expect(await holdersOf(resource)).toEqual([holder]);
+	});
+
+	test('two CONCURRENT runs into ONE caller, one intermediate resource: exactly one intermediate, linked once', async () => {
+		const resource = iriOf('inter-concurrent');
+		const caller = await newCaller();
+		const reports = await Promise.all(
+			[0, 1].map((index) =>
+				run(caller, [
+					plan(`inter-concurrent-${index}`, [intermediate('i', resource), setIri('i', resource)]),
+				]),
+			),
+		);
+		expect(reports.map((report) => report.iris[0]?.error ?? null)).toEqual([null, null]);
+		const holders = await holdersOf(resource);
+		expect(holders).toHaveLength(1);
+		expect(await linkedFrom(caller)).toEqual(holders);
 	});
 });

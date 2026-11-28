@@ -12,3 +12,8 @@ own record for it. After that, every import that linked the term was refused as 
 the two records were merged by hand. Each import now reserves the term's identifiers, and the
 identifiers it is known by, before it looks the term up. The second import waits for the first
 one, then finds and links the record the first one created.
+Two imports into the same record at the same time also no longer both add the same in-between
+record (a creator, an issuer) for one resource: the second waits and finds the first one's. A
+linked term that names an extreme number of equivalent identifiers is now skipped and reported
+instead of imported, and a document naming too many of them in all is refused as too large, so
+a remote document cannot exhaust the database's lock memory.
