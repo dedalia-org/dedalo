@@ -3,13 +3,19 @@
  * sources that can tell them: the gates of RCD-04 (operator_sudo_commands_tripwire)
  * judge every `sudo` line in it.
  *
+ * ONE corpus for both of that gate's rules: rule A (which root operands are
+ * safe) and rule B (the census of the safe roots' bindings) both read
+ * `operatorTexts()`, so the texts whose `$SRC/…` is trusted are exactly the texts
+ * whose bindings are censused. A text outside it (install.sh, an emitted line)
+ * trusts no safe root at all.
+ *
  * `census_derivation_tripwire` refuses a gate that chooses its own walk root
  * in-file. The roots live HERE; every lister is zero-argument on purpose — a
  * parameterized lister hands the root choice back to the caller.
  */
 
 import { readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..');
 
@@ -28,22 +34,39 @@ function filesUnder(dir: string, keep: (name: string) => boolean): string[] {
 /** The generated changelog quotes history verbatim: it tells no one to run anything. */
 const notChangeLog = (name: string) => name !== 'change_log.md';
 
-/** The manual's pages (`docs/**\/*.md`, the generated changelog excepted), absolute, sorted. */
-export function docsPages(): string[] {
-	return filesUnder(
-		join(REPO_ROOT, 'docs'),
-		(name) => name.endsWith('.md') && notChangeLog(name),
-	).sort();
+/** A text file: no NUL byte (an image, an archive, a `.pages` bundle holds one). */
+export function isText(bytes: Uint8Array): boolean {
+	return !bytes.includes(0);
 }
 
-/** Every file of the manual's tree (`docs/**`, the changelog excepted), absolute, sorted. */
-export function docsFiles(): string[] {
-	return filesUnder(join(REPO_ROOT, 'docs'), notChangeLog).sort();
+/** A text of the corpus: its repo-relative page and its content. */
+export interface OperatorText {
+	page: string;
+	text: string;
 }
 
-/** Every shipped deploy file (`deploy/**`), absolute, sorted. */
-export function deployFiles(): string[] {
-	return filesUnder(join(REPO_ROOT, 'deploy'), () => true).sort();
+/** The text files among `paths` (binary ones dropped ONCE, here), repo-relative, sorted. */
+function textsOf(paths: readonly string[]): OperatorText[] {
+	return paths
+		.map((path) => ({ path, bytes: readFileSync(path) }))
+		.filter(({ bytes }) => isText(bytes))
+		.map(({ path, bytes }) => ({ page: relative(REPO_ROOT, path), text: bytes.toString('utf8') }))
+		.sort((a, b) => a.page.localeCompare(b.page));
+}
+
+/**
+ * The operator corpus: every text file of the manual (`docs/**`, the generated
+ * changelog excepted), every shipped deploy file (`deploy/**`), and the two
+ * engineering pages that tell an operator what to run as root
+ * (engineering/PRODUCTION.md, engineering/TRIPWIRES.md).
+ */
+export function operatorTexts(): OperatorText[] {
+	return textsOf([
+		...filesUnder(join(REPO_ROOT, 'docs'), notChangeLog),
+		...filesUnder(join(REPO_ROOT, 'deploy'), () => true),
+		join(REPO_ROOT, 'engineering/PRODUCTION.md'),
+		join(REPO_ROOT, 'engineering/TRIPWIRES.md'),
+	]);
 }
 
 /** The engine's source trees that may EMIT a `sudo` line to an operator. */

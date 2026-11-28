@@ -68,12 +68,7 @@ import {
 	scratchFilePaths,
 	systemdTemplateNames,
 } from '../helpers/install_host_scratch.ts';
-import {
-	deployFiles,
-	docsFiles,
-	docsPages,
-	sudoEmitterFiles,
-} from '../helpers/operator_text_corpus.ts';
+import { isText, operatorTexts, sudoEmitterFiles } from '../helpers/operator_text_corpus.ts';
 import {
 	plantEarlierShipped,
 	plantStaleSibling,
@@ -205,10 +200,16 @@ function offending(
 ): { emitter: string; command: string; path: string }[] {
 	const found: { emitter: string; command: string; path: string }[] = [];
 	for (const { emitter, text } of emitted) {
+		// an emitted text trusts a safe root only when it IS a censused corpus text, byte for
+		// byte (an installed copy of a shipped deploy/ script); any other emitted line trusts none
+		const trusted = CENSUSED.has(text);
 		for (const command of sudoCommandsIn(text)) {
 			if (!runsAsRoot(command.tokens) || isTheVerb(command)) continue;
 			for (const path of namedPaths(command)) {
-				if (rootedOffence(path) !== null || instanceDirs.some((dir) => pathUnderRoot(path, dir))) {
+				if (
+					rootedOffence(path, trusted) !== null ||
+					instanceDirs.some((dir) => pathUnderRoot(path, dir))
+				) {
 					found.push({ emitter, command: command.tokens.join(' '), path });
 				}
 			}
@@ -439,9 +440,11 @@ const SAFE_ROOTS: Readonly<Record<string, string>> = {
 		"the root bin directory (root's, outside the instance directory — the single-unit set)",
 };
 
-/** A non-absolute operand's offence under rule A, or null (an absolute one: null — judged elsewhere). */
-function rootedOffence(path: string): string | null {
+/** A non-absolute operand's offence under rule A, or null (an absolute one: null — judged elsewhere); `trusted` only for a text of the census corpus. */
+function rootedOffence(path: string, trusted = true): string | null {
 	if (path.startsWith('/')) return null;
+	// outside the census corpus no binding is judged, so no safe root is trusted
+	if (!trusted) return `${path} (a text outside the census corpus trusts no safe root)`;
 	const start = /^(\$([A-Z_]+)|\$\{([A-Z_]+)\})\//.exec(path);
 	const root = start === null ? null : `$${start[2] ?? start[3]}`;
 	if (start === null || root === null || !(root in SAFE_ROOTS))
@@ -453,9 +456,9 @@ function rootedOffence(path: string): string | null {
 }
 
 /** One operand's offence, or null: inside an account-writable place, or rule A. */
-function operandOffence(path: string, judged: AccountWritable): string | null {
+function operandOffence(path: string, judged: AccountWritable, trusted = true): string | null {
 	if (path.startsWith('/')) return underAccountWritable(path, judged) ? path : null;
-	return rootedOffence(path);
+	return rootedOffence(path, trusted);
 }
 
 /**
@@ -575,7 +578,12 @@ const DOCS_EXEMPT: readonly { commands: readonly string[]; reason: string }[] = 
 ];
 
 /** A page's root `sudo` commands that name an instance folder, a path it cannot place, or the retired script. */
-function docsOffences(page: string, text: string, used: Set<string> = new Set()): string[] {
+function docsOffences(
+	page: string,
+	text: string,
+	used: Set<string> = new Set(),
+	trusted = true,
+): string[] {
 	const found = text.includes('host_units_refresh') ? [`${page}: host_units_refresh`] : [];
 	const judged = accountWritable();
 	for (const command of sudoCommandsIn(text)) {
@@ -586,12 +594,17 @@ function docsOffences(page: string, text: string, used: Set<string> = new Set())
 			continue;
 		}
 		const bad = namedPaths(command)
-			.map((path) => operandOffence(path, judged))
+			.map((path) => operandOffence(path, judged, trusted))
 			.filter((offence) => offence !== null);
 		if (bad.length > 0) found.push(`${page}: ${joined} [${bad.join(', ')}]`);
 	}
 	return found;
 }
+
+/** THE corpus both rules read (rule A's trusted texts = rule B's censused texts). */
+const OPERATOR_TEXTS = operatorTexts();
+/** The censused texts, by content: an emitted copy of one is that text. */
+const CENSUSED = new Set(OPERATOR_TEXTS.map(({ text }) => text));
 
 describe('RCD-04: no operator sudo command runs a file of the instance dir as root', () => {
 	test('the cutter: a clause, a quoted command, `sudo -u`, an absolute path inside the dir', () => {
@@ -633,9 +646,13 @@ describe('RCD-04: no operator sudo command runs a file of the instance dir as ro
 		expect(docsOffences('p', 'cd "$SRC" && sudo sh deploy/x.sh')).toHaveLength(1);
 		// named from the safe root instead: sound
 		expect(docsOffences('p', 'sudo install -m 0755 "$SRC"/deploy/x.sh /opt/bin/')).toEqual([]);
+		// an EMITTED line is outside the census corpus: it trusts no safe root
 		expect(
-			offending([{ emitter: 'x', text: 'sudo install "$SRC"/deploy/x.sh /opt/bin/' }], []),
-		).toEqual([]);
+			offending(
+				[{ emitter: 'x', text: 'SRC=/home/ded_x\nsudo install "$SRC"/deploy/x.sh /opt/bin/' }],
+				[],
+			),
+		).toHaveLength(1);
 		// an ALLOWLIST: a `~` form, an unlisted variable, a placeholder root, the old bare placeholder
 		expect(docsOffences('p', 'sudo install ~ded_a/dedalo/deploy/x.sh /b/')).toHaveLength(1);
 		expect(docsOffences('p', 'sudo install "$DEDALO_DIR"/deploy/x.sh /b/')).toHaveLength(1);
@@ -859,15 +876,9 @@ describe('RCD-04: no operator sudo command runs a file of the instance dir as ro
 	});
 
 	test('(e) the docs: no sudo command runs a file of an instance folder, and none names the retired in-tree script', () => {
-		const docs: string[] = [
-			join(REPO_ROOT, 'engineering/PRODUCTION.md'),
-			join(REPO_ROOT, 'engineering/TRIPWIRES.md'),
-			...docsPages(),
-		];
+		const docs = OPERATOR_TEXTS.filter(({ page }) => !page.startsWith('deploy/'));
 		const used = new Set<string>();
-		const found = docs.flatMap((path) =>
-			docsOffences(relative(REPO_ROOT, path), readFileSync(path, 'utf8'), used),
-		);
+		const found = docs.flatMap(({ page, text }) => docsOffences(page, text, used));
 		expect(docs.length).toBeGreaterThan(50);
 		expect(found).toEqual([]);
 		expect(
@@ -880,10 +891,8 @@ describe('RCD-04: no operator sudo command runs a file of the instance dir as ro
 	});
 
 	test('(g) the shipped deploy/ files and install.sh: every operator sudo line in them, judged like the docs', () => {
-		const files = [join(REPO_ROOT, 'install.sh'), ...deployFiles()];
-		const texts = files
-			.map((path) => ({ page: relative(REPO_ROOT, path), text: readFileSync(path, 'utf8') }))
-			.filter(({ text }) => !text.includes('\u0000'));
+		const texts = OPERATOR_TEXTS.filter(({ page }) => page.startsWith('deploy/'));
+		expect(texts.length).toBeGreaterThan(10);
 		// the anti-vacuity: the headers that tell an operator to copy a script in are read
 		const commands = texts
 			.flatMap(({ text }) => sudoCommandsIn(text))
@@ -891,6 +900,13 @@ describe('RCD-04: no operator sudo command runs a file of the instance dir as ro
 		expect(commands.filter((c) => c.tokens[1] === 'install').length).toBeGreaterThan(5);
 		const used = new Set<string>();
 		expect(texts.flatMap(({ page, text }) => docsOffences(page, text, used))).toEqual([]);
+		// install.sh is OUTSIDE the census corpus (its own SRC is the script's variable):
+		// it trusts no safe root — judged untrusted, and a safe-rooted operand in it is red
+		expect(
+			docsOffences('install.sh', readFileSync(join(REPO_ROOT, 'install.sh'), 'utf8'), used, false),
+		).toEqual([]);
+		expect(docsOffences('x', 'sudo sh "$SRC"/deploy/x.sh', new Set(), false)).toHaveLength(1);
+		expect(docsOffences('x', 'sudo sh "$SRC"/deploy/x.sh')).toEqual([]);
 		expect([...used].sort()).toEqual([
 			'sudo deploy/dedalo-image-updater.sh install-units [--stack-dir DIR] [--user NAME]',
 			'sudo deploy/dedalo-image-updater.sh uninstall-units',
@@ -898,18 +914,9 @@ describe('RCD-04: no operator sudo command runs a file of the instance dir as ro
 	});
 
 	test('(e+g) the allowlist is live: every safe root is one some root operand of the docs or deploy/ starts from', () => {
-		const files = [
-			join(REPO_ROOT, 'install.sh'),
-			join(REPO_ROOT, 'engineering/PRODUCTION.md'),
-			...docsFiles(),
-			...deployFiles(),
-		];
-		expect(files.length).toBeGreaterThan(100);
+		expect(OPERATOR_TEXTS.length).toBeGreaterThan(100);
 		const roots = new Set(
-			files
-				.map((path) => readFileSync(path, 'utf8'))
-				.filter((text) => !text.includes('\u0000'))
-				.flatMap((text) => sudoCommandsIn(text))
+			OPERATOR_TEXTS.flatMap(({ text }) => sudoCommandsIn(text))
 				.filter((command) => runsAsRoot(command.tokens))
 				.flatMap((command) => namedPaths(command))
 				.filter((path) => !path.startsWith('/') && rootedOffence(path) === null)
@@ -920,21 +927,15 @@ describe('RCD-04: no operator sudo command runs a file of the instance dir as ro
 	});
 
 	test('(e+g) the safe roots are judged by their bindings: each bound somewhere, every binding root-owned', () => {
-		// install.sh's own SRC is the script's variable (its tree), never an operator binding:
-		// excluded — and so it may hold no root operand that starts from a safe root
-		const bootstrap = readFileSync(join(REPO_ROOT, 'install.sh'), 'utf8');
-		expect(
-			sudoCommandsIn(bootstrap)
-				.filter((command) => runsAsRoot(command.tokens))
-				.flatMap((command) => namedPaths(command))
-				.filter((path) => !path.startsWith('/') && rootedOffence(path) === null),
-		).toEqual([]);
-		const files = [join(REPO_ROOT, 'engineering/PRODUCTION.md'), ...docsFiles(), ...deployFiles()];
-		expect(files.length).toBeGreaterThan(100);
-		const census = files.map((path) => ({
-			page: relative(REPO_ROOT, path),
-			...keyCensus(readFileSync(path, 'utf8')),
-		}));
+		// THE SAME corpus rule A trusts (operator_text_corpus.ts): every text whose `$SRC/…` is
+		// trusted has its bindings censused; install.sh and the emitted lines trust none (leg g, offending)
+		expect(OPERATOR_TEXTS.some(({ page }) => page === 'engineering/TRIPWIRES.md')).toBe(true);
+		const census = OPERATOR_TEXTS.map(({ page, text }) => ({ page, ...keyCensus(text) }));
+		expect(census.length).toBeGreaterThan(100);
+		// binary files are dropped ONCE, in the corpus: a NUL-holding buffer is not text
+		expect(isText(new Uint8Array([0x89, 0x53, 0x52, 0x43, 0x00]))).toBe(false);
+		expect(isText(new TextEncoder().encode('SRC=/x'))).toBe(true);
+		expect(OPERATOR_TEXTS.some(({ page }) => page.endsWith('.png'))).toBe(false);
 		expect(
 			census.flatMap(({ page, offences }) => offences.map((line) => `${page}:${line}`)),
 		).toEqual([]);

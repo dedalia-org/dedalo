@@ -656,9 +656,9 @@ const SHARED_LISTERS: Readonly<Record<string, SharedLister>> = {
 			'the prose a reader is told to act on — every *.md under docs/ (the manual, exclude_docs included: a page can still be read) and engineering/ (the definitions), for gates that census the fenced blocks those pages hand an operator (supervision_declaration_tripwire: every documented systemd unit that runs the server)',
 	},
 	'test/helpers/operator_text_corpus.ts': {
-		roots: [['docs'], ['docs'], ['deploy'], ['src', 'scripts', 'tools', 'client/dedalo/core']],
+		roots: [['docs'], ['deploy'], ['src', 'scripts', 'tools', 'client/dedalo/core']],
 		scope:
-			"what an operator is told to run as root and the sources that can tell them (operator_sudo_commands_tripwire, RCD-04): the manual's pages and files (docs/, the generated changelog excepted), every shipped deploy/ file, and the engine trees whose .ts/.js/.sh text holds a `sudo `",
+			"what an operator is told to run as root and the sources that can tell them (operator_sudo_commands_tripwire, RCD-04): ONE corpus for both rules — the manual's text files (docs/, the generated changelog excepted), every shipped deploy/ file, engineering/PRODUCTION.md + TRIPWIRES.md, binary files dropped once — and the engine trees whose .ts/.js/.sh text holds a `sudo `",
 	},
 	'test/helpers/client_suite_census.ts': {
 		roots: [['client/dedalo/test/client/js']],

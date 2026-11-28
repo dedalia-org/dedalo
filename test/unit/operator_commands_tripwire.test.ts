@@ -1252,28 +1252,89 @@ type ManualLayout = (typeof MANUAL_LAYOUTS)[number];
  * — a token no shell variable can be spelled as, so the operator's `$ROOT_BIN_DIR`
  * and the template's placeholder are never the same word.
  */
-const WORD_PLACEHOLDERS = ['DEDALO_USER', 'INSTANCE_DIR'] as const;
-const ROOT_BIN_PLACEHOLDER = '@ROOT_BIN_DIR@';
-/** The sed expressions of the manual's unit loop, each EXACT (the render below is them). */
-const MANUAL_SED_EXPRESSIONS = [
-	'-e "s|\\<DEDALO_USER\\>|$DEDALO_USER|g"',
-	'-e "s|\\<INSTANCE_DIR\\>|$INSTANCE_DIR|g"',
-	'-e "s|@ROOT_BIN_DIR@|$ROOT_BIN_DIR|g"',
-] as const;
 /** Any autoconf-style placeholder: a rendered unit holding one was not rendered. */
 const UNRENDERED = /@[A-Z_]+@/;
 
-/** A shipped unit rendered for a layout — the manual's sed, expression for expression. */
-function renderManualUnit(text: string, layout: ManualLayout): string {
-	const values: Record<(typeof WORD_PLACEHOLDERS)[number], string> = {
-		DEDALO_USER: layout.user,
-		INSTANCE_DIR: layout.instanceDir,
-	};
-	return WORD_PLACEHOLDERS.reduce(
-		(out, name) =>
-			out.replace(new RegExp(`(?<![A-Za-z0-9_])${name}(?![A-Za-z0-9_])`, 'g'), values[name]),
+/** The shell variables the manual's sed expressions read, by layout field. */
+const SED_VARIABLES: Record<string, (layout: ManualLayout) => string> = {
+	DEDALO_USER: (layout) => layout.user,
+	INSTANCE_DIR: (layout) => layout.instanceDir,
+	ROOT_BIN_DIR: (layout) => layout.rootBinDir,
+};
+
+/** One parsed `-e "s|PATTERN|$VAR|g"` of the manual: a GNU basic regex as a JS one + its variable. */
+interface SedExpression {
+	pattern: RegExp;
+	variable: string;
+}
+
+/** GNU sed's word anchors in JS: `\<` = a word char follows, none precedes; `\>` the mirror. */
+const GNU_WORD_START = '(?<![A-Za-z0-9_])(?=[A-Za-z0-9_])';
+const GNU_WORD_END = '(?<=[A-Za-z0-9_])(?![A-Za-z0-9_])';
+
+/**
+ * Parse one sed expression of the manual's unit loop. Only what it spells is
+ * modelled — `s|…|…|g`, literal `[A-Za-z0-9_@]`, `\<` / `\>`, a replacement that is
+ * exactly one known `$VAR` — and anything else THROWS: an expression the parser
+ * does not understand is never rendered by guess.
+ */
+function parseSedExpression(expression: string): SedExpression {
+	const shape = /^-e "s\|((?:[A-Za-z0-9_@]|\\<|\\>)+)\|\$([A-Z_]+)\|g"$/.exec(expression);
+	const variable = shape?.[2] ?? '';
+	if (shape === null || SED_VARIABLES[variable] === undefined) {
+		throw new Error(`manual sed expression not modelled: ${expression}`);
+	}
+	const source = (shape[1] ?? '').replaceAll('\\<', GNU_WORD_START).replaceAll('\\>', GNU_WORD_END);
+	return { pattern: new RegExp(source, 'g'), variable };
+}
+
+/** The manual's unit loop line (continuations joined): `sed -e … "$unit" | sudo tee …`. */
+function manualUnitLoop(manual: string): string {
+	const loop = manual
+		.replace(/\\\n\s*/g, ' ')
+		.split('\n')
+		.find((line) => line.includes('| sudo tee "/etc/systemd/system/'));
+	if (loop === undefined) throw new Error('manual_install.md: no unit render loop');
+	return loop;
+}
+
+/** The manual's own sed expressions, parsed in order. */
+function manualSedExpressions(manual: string): SedExpression[] {
+	return [...manualUnitLoop(manual).matchAll(/-e "[^"]*"/g)].map((m) => parseSedExpression(m[0]));
+}
+
+/** A shipped unit rendered for a layout BY THE MANUAL'S sed expressions, in their order. */
+function renderManualUnit(
+	text: string,
+	layout: ManualLayout,
+	expressions: readonly SedExpression[] = manualSedExpressions(
+		read('docs/install/manual_install.md'),
+	),
+): string {
+	return expressions.reduce(
+		(out, { pattern, variable }) => out.replace(pattern, SED_VARIABLES[variable]?.(layout) ?? ''),
 		text,
-	).replaceAll(ROOT_BIN_PLACEHOLDER, layout.rootBinDir);
+	);
+}
+
+/** The system directories a rendered unit may execute from besides the root bin directory. */
+const SYSTEM_BIN_DIRS = ['/usr/bin/', '/usr/sbin/', '/bin/', '/sbin/'];
+
+/**
+ * The manual's post-render executable check, mirrored: the first word of every
+ * `Exec…=` line (its `-+@:!` prefixes stripped, as the manual's `sed -n` line
+ * strips them) must be an
+ * absolute path under the root bin directory or a system bin dir —
+ * what `[ -x "$x" ]` proves on the host. A half-render (`@/opt/dedalo/bin@/x.sh`,
+ * the OLD whole-word sed on the new token) fails it.
+ */
+function execProblems(name: string, text: string, layout: ManualLayout): string[] {
+	return [...text.matchAll(/^Exec[A-Za-z]*=[-+@:!]*([^ \n]*)/gm)]
+		.map((m) => m[1] ?? '')
+		.filter(
+			(word) => ![`${layout.rootBinDir}/`, ...SYSTEM_BIN_DIRS].some((dir) => word.startsWith(dir)),
+		)
+		.map((word) => `${name}: ${word} is not executable`);
 }
 
 /** The role layout a render of `layout` is judged against. */
@@ -1385,6 +1446,8 @@ describe('no reference unit runs as root on anything DEDALO_USER can write (E2)'
 					)
 					.map(({ name }) => name),
 			).toEqual([]);
+			// the manual's executable check: every Exec* first word resolves (no half-render)
+			expect(rendered.flatMap(({ name, text }) => execProblems(name, text, layout))).toEqual([]);
 			const rooted = rendered.flatMap(({ text }) => rootLines(text).root);
 			// rollback's restart, watchdog, restart, the site-builder store: root lines exist, so the rule bites.
 			expect(rooted.length).toBeGreaterThanOrEqual(4);
@@ -1415,19 +1478,41 @@ describe('no reference unit runs as root on anything DEDALO_USER can write (E2)'
 	});
 
 	test('the render IS the manual: its unit loop runs exactly these sed expressions', () => {
-		const loop = read('docs/install/manual_install.md')
-			.replace(/\\\n\s*/g, ' ')
-			.split('\n')
-			.find((line) => line.includes('| sudo tee "/etc/systemd/system/'));
-		expect(loop).toBeDefined();
-		const expressions = [...(loop ?? '').matchAll(/-e "[^"]*"/g)].map((m) => m[0]);
-		expect(expressions).toEqual([...MANUAL_SED_EXPRESSIONS]);
-		// positive control: a render that forgot the root bin dir leaves its placeholder
-		const forgot = read('deploy/dedalo-ts.service').replace(/\bINSTANCE_DIR\b/g, '/x');
-		expect(UNRENDERED.test(forgot)).toBe(true);
-		expect(
-			UNRENDERED.test(renderManualUnit(read('deploy/dedalo-ts.service'), MANUAL_LAYOUTS[0])),
-		).toBe(false);
+		const manual = read('docs/install/manual_install.md');
+		// the render E2 judges IS the manual's loop: its expressions, parsed, one per placeholder
+		expect(manualSedExpressions(manual).map(({ variable }) => variable)).toEqual([
+			'DEDALO_USER',
+			'INSTANCE_DIR',
+			'ROOT_BIN_DIR',
+		]);
+		const unit = read('deploy/dedalo-ts.service');
+		const layout = MANUAL_LAYOUTS[0];
+		expect(UNRENDERED.test(renderManualUnit(unit, layout))).toBe(false);
+		expect(execProblems('dedalo-ts.service', renderManualUnit(unit, layout), layout)).toEqual([]);
+		// a manual expression that leaves the token unrendered → the placeholder survives
+		const anchored = manual.replace('-e "s|@ROOT_BIN_DIR@|', '-e "s|\\<@ROOT_BIN_DIR@\\>|');
+		expect(anchored).not.toBe(manual);
+		expect(UNRENDERED.test(renderManualUnit(unit, layout, manualSedExpressions(anchored)))).toBe(
+			true,
+		);
+		// the OLD whole-word sed half-renders the new token: grep's `@[A-Z_]+@` misses
+		// `@/opt/dedalo/bin@/bun`, the executable check catches it
+		const old = manual.replace('-e "s|@ROOT_BIN_DIR@|', '-e "s|\\<ROOT_BIN_DIR\\>|');
+		const half = renderManualUnit(unit, layout, manualSedExpressions(old));
+		expect(UNRENDERED.test(half)).toBe(false);
+		expect(execProblems('dedalo-ts.service', half, layout)).toEqual([
+			'dedalo-ts.service: /opt/dedalo/bin@/bun is not executable',
+		]);
+		// the manual RUNS that check after its grep
+		expect(manual).toContain(
+			`sed -n 's/^Exec[A-Za-z]*=[-+@:!]*\\([^ ][^ ]*\\).*/\\1/p' "$f" | while read -r x; do [ -x "$x" ] || echo "$f: $x is not executable"; done`,
+		);
+		// GNU `\\<` / `\\>` are word anchors: a longer word is never rendered, either side
+		expect(renderManualUnit('X=MY_INSTANCE_DIR INSTANCE_DIRS INSTANCE_DIR', layout)).toBe(
+			`X=MY_INSTANCE_DIR INSTANCE_DIRS ${layout.instanceDir}`,
+		);
+		// an expression the parser does not model throws, never renders by guess
+		expect(() => parseSedExpression('-e "s|DEDALO_.*|$DEDALO_USER|g"')).toThrow(/not modelled/);
 	});
 
 	test("the installer's renders: no template renders with a placeholder left, on any OS row", () => {

@@ -109,6 +109,13 @@
   `-e "s|@ROOT_BIN_DIR@|$ROOT_BIN_DIR|g"`, and an unrendered `@…@` is red. Installed hosts are
   unaffected: their units carry the substituted path, and only the templates changed. The
   installer's templates (`deploy/systemd/`) are untouched.
+- **Addendum 7 (2026-11-28, seventh review of ab12110a4d):** gates + one manual line. Rules A and
+  B read ONE corpus (`test/helpers/operator_text_corpus.ts`: docs/, deploy/, PRODUCTION.md,
+  TRIPWIRES.md; binary files dropped once by a shared `isText`): a text outside it — install.sh,
+  an emitted line that is not a byte-identical corpus copy — trusts no safe root. The E2 render
+  parses and runs the manual's own sed expressions. The manual's unit block gains a post-render
+  check: each unit's `Exec` programs through `test -x`, which also catches a unit rendered by the
+  pre-addendum-6 whole-word expression (`@/opt/dedalo/bin@/bun`, missed by the `grep`).
 - **Not changed:** the update run still never writes `/etc/systemd` (it offers, root runs); the
   `/health` wire view; a pre-RCD-04 manifest keeps its old `refresh` bytes until the verb re-renders it
   (harmless — nothing reads it).
