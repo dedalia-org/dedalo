@@ -446,7 +446,7 @@ export async function saveTranscriptionResult(
 	} catch (error) {
 		// The refused save rolled back with the door's transaction; the caller
 		// still gets the save's own message, never a throw.
-		if (error instanceof TranscriptSaveRefused) return { saved: false, msg: error.message };
+		if (error instanceof TranscriptSaveRefused) return { saved: false, msg: error.refusal };
 		throw error;
 	}
 }
@@ -458,7 +458,12 @@ export async function saveTranscriptionResult(
  * whatever the refused save wrote, map back to an outcome outside (the
  * pdf_transcription TranscriptionRefused shape).
  */
-class TranscriptSaveRefused extends Error {}
+class TranscriptSaveRefused extends Error {
+	/** The save door's own public refusal (its ok:false message), carried as data. */
+	constructor(readonly refusal: string) {
+		super(refusal);
+	}
+}
 
 /** The locked write's coordinates: the grant, its resolved table/model, the slice and the text. */
 interface LockedTranscriptWrite {

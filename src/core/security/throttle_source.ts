@@ -30,6 +30,7 @@
  * callers we cannot tell apart. The caller still bounds the result's length.
  */
 
+import { DedaloError } from '../errors/dedalo_error.ts';
 import {
 	extractRfc6052Ipv4,
 	formatIpv4,
@@ -56,7 +57,11 @@ function stripDecorations(text: string): string {
 /** The /96 prefixes whose low 32 bits ARE the client's IPv4 (mapped, NAT64 well-known). */
 const IPV4_CARRYING_PREFIXES = ['::ffff:0:0/96', '64:ff9b::/96'].map((cidr) => {
 	const block = packCidr(cidr);
-	if (block === null) throw new Error(`throttle_source: unparsable prefix ${cidr}`);
+	if (block === null) {
+		throw new DedaloError('internal.invariant', {
+			message: `throttle_source: constant prefix ${cidr} does not parse`,
+		});
+	}
 	return block;
 });
 
