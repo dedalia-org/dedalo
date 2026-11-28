@@ -58,14 +58,15 @@ Every variable below is read by `src/config.ts`. The **Default** column is the v
     The API opens **one connection pool per entry in `DB_NAMES`** (`src/db/pool.ts`), because a MariaDB session binds the `database` at connect time and schema queries rely on `DATABASE()`. The worst-case number of open connections is therefore `DB_NAMES.length × DB_POOL_MAX`. Size `DB_POOL_MAX` and your MariaDB `max_connections` accordingly.
 
 !!! note "Driver"
-    The API talks to MariaDB through Bun's native `Bun.sql` (`mariadb` adapter) — the same driver the Dédalo engine uses for its diffusion targets. There is no third-party database client to install. A request is bounded end to end by `REQUEST_TIMEOUT_MS` (a slow query answers `504`), which is what caps a runaway statement.
+    The API talks to MariaDB through Bun's native `Bun.sql` (`mariadb` adapter) — the same driver the Dédalo engine uses for its diffusion targets. There is no third-party database client to install. Every statement is sent with a MariaDB time limit (`max_statement_time`): the smaller of `DB_STATEMENT_TIMEOUT_MS` and what is left of the request's `REQUEST_TIMEOUT_MS`. MariaDB kills a statement that outruns it, the connection returns to the pool, and the client gets `504`.
 
 ### HTTP caching &amp; timeouts
 
 | Variable | Type | Default | Description |
 | --- | --- | --- | --- |
 | `CACHE_MAX_AGE` | int (s) | `60` | `max-age` for cacheable responses. `0` emits `Cache-Control: no-cache`. Must be ≥ 0. With `API_KEYS` set the directive is `private` instead of `public`, and `Vary` adds `X-API-Key`. |
-| `REQUEST_TIMEOUT_MS` | int (ms) | `10000` | Request-level timeout; a request exceeding it returns `504`. Must be ≥ 0. |
+| `REQUEST_TIMEOUT_MS` | int (ms) | `10000` | Request-level timeout; a request exceeding it returns `504`, and every statement it sends is limited to the time left, so the database stops too. `0` disables it. Must be ≥ 0. |
+| `DB_STATEMENT_TIMEOUT_MS` | int (ms) | `10000` | Per-statement limit MariaDB enforces (`max_statement_time`); a statement running longer is killed and answers `504`. The only time bound on the MCP endpoint. `0` disables it. Must be ≥ 0. |
 
 ### Security
 
@@ -148,8 +149,11 @@ DB_POOL_MAX=10
 
 # HTTP caching and timeouts
 CACHE_MAX_AGE=60
-# Bounds a request end to end (a slow query answers 504 rather than hanging).
+# Bounds a request end to end (a slow query answers 504 rather than hanging); every
+# statement the request sends is limited to what is left of it, so MariaDB stops too.
 REQUEST_TIMEOUT_MS=10000
+# Per-statement limit MariaDB enforces (max_statement_time); the only bound on /mcp.
+DB_STATEMENT_TIMEOUT_MS=10000
 
 # Security
 API_KEYS=
@@ -278,7 +282,7 @@ The API is designed so that most repeat traffic never touches MariaDB.
 - **COUNT only on demand.** Record listing and search skip the extra `COUNT(*)` query unless `count=true` is passed. `pagination.total` is present only when counted; use `limit=0&count=true` for a count-only request.
 - **ETag / 304.** Cacheable JSON responses carry `Cache-Control: public, max-age=N` (from `CACHE_MAX_AGE`; `0` → `no-cache`; `private` instead of `public`, plus `Vary: X-API-Key`, when `API_KEYS` is set) and a weak `ETag`. A matching `If-None-Match` short-circuits to `304 Not Modified` before compression, so unchanged data costs no body transfer. The `meta.response_time_ms` timing value is excluded from the ETag, so it never disturbs `304` validation.
 - **Gzip ≥ 1 KB.** Responses of at least **1024 bytes** are gzip-compressed when the client sends `Accept-Encoding: gzip` (`src/middleware/compress.ts`). The ETag is computed on the uncompressed body.
-- **Request timeout.** `REQUEST_TIMEOUT_MS` bounds the whole request, returning `504` on overrun. Every query runs inside a request, so this is what caps a runaway statement.
+- **Request and statement timeouts.** `REQUEST_TIMEOUT_MS` bounds the whole request, returning `504` on overrun; `DB_STATEMENT_TIMEOUT_MS` bounds each statement. Both reach MariaDB as `max_statement_time`, so a runaway statement is killed and its connection released rather than left running behind the `504`.
 
 Verify caching from the command line:
 

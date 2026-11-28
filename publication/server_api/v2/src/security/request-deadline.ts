@@ -1,0 +1,43 @@
+/**
+ * The instant ONE request's database work must stop by — the server half of
+ * REQUEST_TIMEOUT_MS (RCD-26, audit 2026-11-27).
+ *
+ * middleware/timeout.ts answers 504 when the deadline passes, but a Promise.race cannot
+ * cancel the handler it abandoned: that handler keeps running, keeps its pooled
+ * connection, and keeps issuing statements. So the deadline is ALSO carried here, in an
+ * AsyncLocalStorage scope the middleware opens around the handler, and db/pool.ts
+ * `dbExecute` reads it before every statement:
+ *
+ *   - a statement is sent with a MariaDB time limit no longer than what is LEFT of the
+ *     request, so the server kills it at the deadline and the connection returns to the
+ *     pool (db/pool.ts `statementBoundMs`);
+ *   - once the deadline has passed, no further statement is sent at all — the abandoned
+ *     handler fails at its next query instead of spending the database on an answer
+ *     nobody will read.
+ *
+ * Request-scoped on purpose: requests interleave in one Bun process, so a module-level
+ * deadline would let one request cut short another. A /batch envelope re-enters the router
+ * in-process and stays inside the SAME scope, so its sub-queries share the one deadline of
+ * the HTTP request that carried them. OUTSIDE a scope (the MCP streaming endpoint, which
+ * the race exempts; a script) there is no request deadline, and the per-statement bound
+ * DB_STATEMENT_TIMEOUT_MS alone applies.
+ */
+
+import { AsyncLocalStorage } from 'node:async_hooks';
+
+const deadlineStore = new AsyncLocalStorage<number>();
+
+/** Run `fn` with its database work bounded by `deadline` (epoch ms). An open scope is kept. */
+export function withRequestDeadline<T>(deadline: number, fn: () => T): T {
+  if (deadlineStore.getStore() !== undefined) return fn();
+  return deadlineStore.run(deadline, fn);
+}
+
+/**
+ * Milliseconds left before the current request's deadline (≤ 0 once it has passed), or
+ * null when no request deadline is in force.
+ */
+export function remainingRequestMs(now: number = Date.now()): number | null {
+  const deadline = deadlineStore.getStore();
+  return deadline === undefined ? null : deadline - now;
+}

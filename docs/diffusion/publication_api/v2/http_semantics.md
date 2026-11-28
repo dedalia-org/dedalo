@@ -67,7 +67,7 @@ Each problem `type` maps to a fixed status and title:
 | `429` | `rate-limit-exceeded` | Too Many Requests | Per-IP rate limit exceeded. |
 | `429` | `request-budget-exceeded` | Request Budget Exceeded | One request asked for more database statements than its budget allows (page size × resolve keys × related rows × depth). See the DoS bounds in [security.md](security.md). |
 | `500` | `internal-error` | Internal Server Error | Unexpected server-side failure. |
-| `504` | `timeout` | Gateway Timeout | Request exceeded `REQUEST_TIMEOUT_MS`. |
+| `504` | `timeout` | Gateway Timeout | Request exceeded `REQUEST_TIMEOUT_MS`, or a database statement exceeded its time limit (`DB_STATEMENT_TIMEOUT_MS`). |
 
 !!! note "401 only when keys are configured"
     Authentication is optional. When `API_KEYS` is empty the API is open and never returns `401`. When keys are set, a missing key yields `detail: "Missing API key. Provide X-API-Key header."` and a wrong key yields `detail: "Invalid API key"`.

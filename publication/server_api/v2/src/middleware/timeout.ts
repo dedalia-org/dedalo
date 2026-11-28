@@ -2,20 +2,22 @@
  * The wall-clock bound on a request: past REQUEST_TIMEOUT_MS the caller gets a 504 instead of
  * an open connection. Set REQUEST_TIMEOUT_MS=0 to disable it.
  *
- * READ THIS BEFORE TRUSTING IT: a Promise.race only ABANDONS the loser, it cannot cancel it.
- * The handler keeps running to completion — still holding its pooled connection, still waiting
- * on its statement — and only its result is discarded. This bounds what the *client* waits for,
- * not what the *server* does. The bound that actually stops a runaway statement is the per-query
- * timeout in the DB layer; the two are meant to be read together (see the "Denial-of-service
- * bounds" table in docs/diffusion/publication_api/v2/security.md).
+ * A Promise.race only ABANDONS the loser, it cannot cancel it. So the same deadline is also
+ * opened as a request scope (security/request-deadline.ts) that the DB layer reads before
+ * every statement: each statement is sent with a MariaDB time limit no longer than what is
+ * left of the request, and none is sent once the deadline has passed (db/pool.ts). The 504
+ * and the end of the database work therefore coincide (RCD-26). The per-statement limit
+ * DB_STATEMENT_TIMEOUT_MS applies under it, and alone on the exempt MCP path.
  */
 
 import { config } from '../config';
 import { TimeoutError } from '../errors';
+import { withRequestDeadline } from '../security/request-deadline';
 
 // The MCP endpoint is exempt: its reply is a `text/event-stream` that stays open for the life
 // of an agent's JSON-RPC exchange, so a deadline would not bound a hang — it would guillotine
-// a healthy session. The BASE_PATH strip mirrors the router's, since MCP_PATH is a route path.
+// a healthy session. Its statements stay bounded one by one (DB_STATEMENT_TIMEOUT_MS).
+// The BASE_PATH strip mirrors the router's, since MCP_PATH is a route path.
 function isStreamingPath(req: Request): boolean {
   if (!config.MCP_ENABLED) return false;
   try {
@@ -41,9 +43,10 @@ export async function raceWithTimeout(req: Request, run: () => Promise<Response>
   }
 
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = Date.now() + config.REQUEST_TIMEOUT_MS;
   try {
     return await Promise.race([
-      run(),
+      withRequestDeadline(deadline, run),
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new TimeoutError()), config.REQUEST_TIMEOUT_MS);
       }),

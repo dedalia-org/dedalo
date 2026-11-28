@@ -155,9 +155,14 @@ const envSchema = z.object({
   // hold it; 0 switches Cache-Control to no-cache (revalidate every time), which is the
   // escape hatch for a publication that is being actively re-diffused.
   CACHE_MAX_AGE: z.coerce.number().int().min(0).default(60),
-  // The per-request bound. Every query runs inside a request, so this is what
-  // actually caps a slow statement's blast radius (504 + the connection released).
+  // The per-request bound: past it the client gets a 504, and every statement the request
+  // still sends is limited to what is left of it (db/pool.ts statementBoundMs), so the
+  // database stops too. 0 disables the request deadline.
   REQUEST_TIMEOUT_MS: z.coerce.number().int().min(0).default(10000),
+  // The per-STATEMENT bound, enforced by MariaDB itself (max_statement_time): a statement
+  // running longer is killed, its connection returns to the pool, the caller gets a 504.
+  // The only bound on the MCP endpoint, which the request deadline exempts. 0 disables it.
+  DB_STATEMENT_TIMEOUT_MS: z.coerce.number().int().min(0).default(10000),
 
   // Empty means the API is OPEN — see isAuthRequired below. That is the intended state for
   // a public publication; listing any key flips the whole surface to key-required.

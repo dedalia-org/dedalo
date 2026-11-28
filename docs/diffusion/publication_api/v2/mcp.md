@@ -23,9 +23,9 @@ The server wraps the same services that back the REST routes, so the data, the s
 The endpoint is `POST {BASE_PATH}{MCP_PATH}` — with the defaults, `POST /publication/server_api/v2/mcp`. The router dispatches it *before* the static and `/:db/...` routes, so it can never be shadowed by a database named `mcp`.
 
 !!! note "Caching and timeouts are bypassed"
-    The MCP path is excluded from the HTTP cache layer and is exempt from the request-level timeout middleware (`REQUEST_TIMEOUT_MS`). Per-query database timeouts still apply inside each tool.
+    The MCP path is excluded from the HTTP cache layer and is exempt from the request-level timeout middleware (`REQUEST_TIMEOUT_MS`). Every statement a tool sends is still limited by `DB_STATEMENT_TIMEOUT_MS` (default `10000`), which MariaDB enforces: a slower statement is killed and the tool call fails with a timeout.
 
-    Sources: `src/router.ts`, `src/config.ts`, `src/middleware/http-cache.ts`, `src/middleware/timeout.ts`.
+    Sources: `src/router.ts`, `src/config.ts`, `src/middleware/http-cache.ts`, `src/middleware/timeout.ts`, `src/db/pool.ts`.
 
 The transport is an HTTP streamable transport, served **statelessly**: every request gets its own
 server instance and no session id is issued. All tools are independent reads against the published

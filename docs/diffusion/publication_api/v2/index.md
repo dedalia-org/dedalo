@@ -104,6 +104,7 @@ Edit `.env`. The most important variables (all read from the process environment
 | `TRUSTED_PROXY_HOPS` | `1` | How many `X-Forwarded-For` entries your own proxies append; the caller is read that many entries from the right |
 | `CACHE_MAX_AGE` | `60` | `Cache-Control: max-age` seconds (`0` → `no-cache`; `private` when `API_KEYS` is set) |
 | `REQUEST_TIMEOUT_MS` | `10000` | Request-level timeout (`0` disables) |
+| `DB_STATEMENT_TIMEOUT_MS` | `10000` | Per-statement MariaDB time limit, also on MCP (`0` disables) |
 | `API_KEYS` | _(empty)_ | Comma-separated keys; empty = open access |
 | `RATE_LIMIT_RPM` | `100` | Token-bucket rate limit per client, per minute |
 | `RATE_LIMIT_IPV6_PREFIX` | `64` | IPv6 network length counted as one client |

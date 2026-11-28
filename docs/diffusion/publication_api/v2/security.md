@@ -76,6 +76,7 @@ Several independent caps keep a single request (or a flood of them) from monopol
 | Resolve-map keys | `10` columns per request (`MAX_RESOLVE_KEYS`) | request `resolve_*` param |
 | Database statements per request | `500` (`MAX_QUERIES_PER_REQUEST`) → `429` | — |
 | Request timeout | `REQUEST_TIMEOUT_MS`, default `10000` | env var |
+| Statement timeout | `DB_STATEMENT_TIMEOUT_MS`, default `10000` (MariaDB `max_statement_time`) | env var |
 
 Every one of these is declared **once**, in `src/validators.ts` / `src/constants.ts`, and parsed by
 **both** entry layers — the REST routes and the MCP tools — then clamped again at the SQL boundary.
@@ -99,10 +100,13 @@ where statements are actually issued:
 A `POST /batch` envelope shares ONE budget with its sub-queries — re-entering the router does not
 buy a fresh one.
 
-`REQUEST_TIMEOUT_MS` races the whole handler: if a request is still running after the deadline it returns `504`. Every query runs inside a request, so this is the bound that caps a slow statement's blast radius. Setting `REQUEST_TIMEOUT_MS=0` disables the race (the MCP streaming endpoint is always exempt so long-lived agent sessions are not cut off).
+`REQUEST_TIMEOUT_MS` races the whole handler: if a request is still running after the deadline it returns `504`. A race can only abandon a handler, not cancel it, so the deadline also reaches the database: every statement is sent with a MariaDB `max_statement_time` of the smaller of `DB_STATEMENT_TIMEOUT_MS` and what is left of the request, and no statement is sent once the deadline has passed. A slow statement (a FULLTEXT search, an unindexed filter) is therefore killed when its client gets the `504`, and its connection returns to the pool. A statement MariaDB kills answers the same `504`.
+
+The MCP streaming endpoint is always exempt from the race, so long-lived agent sessions are not cut off; there `DB_STATEMENT_TIMEOUT_MS` alone bounds each statement a tool sends. Setting either variable to `0` disables that bound; with both at `0` nothing limits a statement.
 
 ```env
-REQUEST_TIMEOUT_MS=10000   # ms, bounds the whole request; 0 = disabled
+REQUEST_TIMEOUT_MS=10000        # ms, bounds the whole request; 0 = disabled
+DB_STATEMENT_TIMEOUT_MS=10000   # ms, bounds each statement (MariaDB max_statement_time); 0 = disabled
 ```
 
 Requesting more than the page cap is a validation error, not a silent clamp:

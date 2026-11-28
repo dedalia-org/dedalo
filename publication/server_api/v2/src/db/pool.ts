@@ -17,8 +17,9 @@
 
 import { SQL } from 'bun';
 import { config, dbNameSet } from '../config';
-import { NotFoundError } from '../errors';
+import { NotFoundError, TimeoutError } from '../errors';
 import { chargeQuery } from '../security/request-budget';
+import { remainingRequestMs } from '../security/request-deadline';
 import type { DbRow } from './types';
 
 /**
@@ -83,8 +84,56 @@ export function normalizeValues(rows: DbRow[]): DbRow[] {
   return rows;
 }
 
-/** The one function a test may stand in for: SQL text in, canned rows out. */
-type DbExecuteFn = (db: string, sql: string, params: unknown[]) => Promise<DbRow[]>;
+/**
+ * THE STATEMENT TIME LIMIT (RCD-26). The request deadline (middleware/timeout.ts) can only
+ * abandon a handler, never cancel it, so without a bound the DATABASE enforces, a slow read
+ * (FULLTEXT, an unindexed LIKE, a CAST range) or an MCP tool call — which the race exempts
+ * entirely — held its pooled connection for as long as MariaDB cared to run it: anonymous
+ * slow reads, repeated, exhaust the pool.
+ *
+ * Every statement is therefore sent with a MariaDB `max_statement_time` of the SMALLER of
+ *   - DB_STATEMENT_TIMEOUT_MS (0 = no per-statement limit), and
+ *   - what is left of the current request's deadline (security/request-deadline.ts),
+ * so the server kills it no later than the moment its client was told 504. null = no limit.
+ */
+export function statementBoundMs(
+  remaining: number | null = remainingRequestMs(),
+  perStatement: number = config.DB_STATEMENT_TIMEOUT_MS,
+): number | null {
+  const limits = [remaining, perStatement > 0 ? perStatement : null].filter(
+    (limit): limit is number => limit !== null,
+  );
+  return limits.length === 0 ? null : Math.min(...limits);
+}
+
+/**
+ * The statement as sent: `SET STATEMENT max_statement_time=<s> FOR <sql>` — a per-statement
+ * override, so no session state survives on the pooled connection. Seconds with millisecond
+ * resolution, rounded UP: a positive limit never becomes 0, which MariaDB reads as "no limit"
+ * (dbExecute refuses a non-positive one before it gets here).
+ */
+export function boundStatementSql(sql: string, limitMs: number | null): string {
+  if (limitMs === null) return sql;
+  const seconds = (Math.ceil(limitMs) / 1000).toFixed(3);
+  return `SET STATEMENT max_statement_time=${seconds} FOR ${sql}`;
+}
+
+/** MariaDB ER_STATEMENT_TIMEOUT: "Query execution was interrupted (max_statement_time exceeded)". */
+const ER_STATEMENT_TIMEOUT = 1969;
+
+/** A statement MariaDB killed at its time limit is a timeout (504), not an internal error. */
+export function mapStatementError(error: unknown): unknown {
+  const errno = (error as { errno?: unknown } | null)?.errno;
+  return errno === ER_STATEMENT_TIMEOUT
+    ? new TimeoutError('A database statement exceeded its time limit')
+    : error;
+}
+
+/**
+ * The one function a test may stand in for: SQL text in, canned rows out. `limitMs` is the
+ * time limit the real path would have sent the statement with (null = none).
+ */
+type DbExecuteFn = (db: string, sql: string, params: unknown[], limitMs: number | null) => Promise<DbRow[]>;
 
 let testExecute: DbExecuteFn | null = null;
 
@@ -117,14 +166,24 @@ export async function dbExecute<T extends DbRow[] = DbRow[]>(
   // below, so a gate can count exactly what production would spend. See
   // security/request-budget.ts for why the budget is per REQUEST and not per service call.
   chargeQuery();
+  // Past the request's deadline the client already has its 504: an abandoned handler stops
+  // here, at its next statement, instead of spending the database on an unread answer.
+  const limitMs = statementBoundMs();
+  if (limitMs !== null && limitMs <= 0) throw new TimeoutError();
   if (testExecute !== null) {
     // Normalized like the real path, so a fake cannot hand tests a shape production never
     // produces (a Date where every real caller sees an ISO string).
-    return normalizeValues(await testExecute(db, sql, params)) as T;
+    return normalizeValues(await testExecute(db, sql, params, limitMs)) as T;
   }
-  const pool = getPool(db);
-  const rows = (await pool.unsafe(sql, params)) as DbRow[];
-  return normalizeValues(rows) as T;
+  return normalizeValues(await runBounded(getPool(db), sql, params, limitMs)) as T;
+}
+
+async function runBounded(pool: SQL, sql: string, params: unknown[], limitMs: number | null): Promise<DbRow[]> {
+  try {
+    return (await pool.unsafe(boundStatementSql(sql, limitMs), params)) as DbRow[];
+  } catch (error) {
+    throw mapStatementError(error);
+  }
 }
 
 export async function closePools(): Promise<void> {
