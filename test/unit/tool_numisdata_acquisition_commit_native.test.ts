@@ -43,6 +43,8 @@ import { sql } from '../../src/core/db/postgres.ts';
 import type { HarvestDeps } from '../../src/core/harvest/harvest.ts';
 import { stagingDir } from '../../src/core/media/ingest/add_file.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
+import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
+import { deleteSectionRecord } from '../../src/core/section/record/delete_record.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import type { PinnedHopRequest, PinnedHopResponse } from '../../src/core/security/ssrf_guard.ts';
 import {
@@ -53,6 +55,7 @@ import {
 import type { ToolActionContext } from '../../src/core/tools/module.ts';
 import {
 	type AcquisitionTargets,
+	removeCreatedImageRecords,
 	tool,
 	withAcquisitionSeamForTests,
 } from '../../tools/tool_numisdata_acquisition/server/index.ts';
@@ -434,5 +437,26 @@ describe('commit_lots writes through the engine, once per lot', () => {
 		expect(
 			await relationOf(TARGETS.object, result?.section_id as number, TARGETS.obversePortal),
 		).toEqual([]);
+	}, 120000);
+
+	test('(e) cleanup of an image record a CONCURRENT delete already removed: not orphaned', async () => {
+		const live = await createSectionRecord(TARGETS.imageSection, USER_ID);
+		const gone = await createSectionRecord(TARGETS.imageSection, USER_ID);
+		// The concurrent delete: the row is gone before the cleanup reaches it.
+		expect((await deleteSectionRecord(TARGETS.imageSection, gone, USER_ID)).deleted).toEqual([
+			gone,
+		]);
+		const imagesBefore = await idsOf(TARGETS.imageSection);
+		expect(imagesBefore).toContain(live);
+		expect(imagesBefore).not.toContain(gone);
+		const orphaned = await withAcquisitionSeamForTests(
+			{ targets: TARGETS, harvest: scriptedSite() },
+			async () => removeCreatedImageRecords(await contextFor({}), [gone, live]),
+		);
+		// Neither is orphaned: one was already gone, the other the door removed now.
+		expect(orphaned).toEqual([]);
+		expect(await idsOf(TARGETS.imageSection)).toEqual(imagesBefore.filter((id) => id !== live));
+		expect(await deleteActivityRows(TARGETS.imageSection, live)).toBe(1);
+		expect(await deleteActivityRows(TARGETS.imageSection, gone)).toBe(0);
 	}, 120000);
 });

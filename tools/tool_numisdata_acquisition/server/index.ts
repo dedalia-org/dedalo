@@ -525,8 +525,10 @@ type ImageImportResult =
  * record that was born and never says it is gone. Returns the ids whose deletion failed or was
  * refused. Best-effort by design (the face failure is what the caller reports), but never silent:
  * each failure is logged with its coordinates for the operator, and the id reaches the summary.
+ * A record already gone (a concurrent delete) is not orphaned: cleanup's goal is reached.
+ * Exported for tool_numisdata_acquisition_commit_native only.
  */
-async function removeCreatedImageRecords(
+export async function removeCreatedImageRecords(
 	context: ToolActionContext,
 	sectionIds: readonly number[],
 ): Promise<number[]> {
@@ -558,6 +560,10 @@ async function removeCreatedImageRecord(
 			revocationReason: 'numisdata acquisition image cleanup',
 		});
 		if (outcome.deleted.includes(imageSectionId)) return true;
+		// Neither removed nor KEPT (notDeleted: a tree parent with children): the engine
+		// found no row — a concurrent delete got there first. Gone is what cleanup wants;
+		// reporting it as orphaned would name a record that no longer exists.
+		if (!outcome.notDeleted.includes(imageSectionId)) return true;
 		console.error('[tool_numisdata_acquisition] image record cleanup refused', coordinates);
 	} catch (cleanupError) {
 		console.error(

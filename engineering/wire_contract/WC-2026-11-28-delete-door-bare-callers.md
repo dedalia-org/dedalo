@@ -12,10 +12,13 @@
 - **Shape after (TS):**
   - `tool_numisdata_acquisition` `removeCreatedImageRecords` → `deleteRecordsThroughDoor`
     (`delete_record`, no orphaning): the image record and its lot locator go as before, and
-    one Activity DELETE row per removed record is written. A record the door does not delete
-    is reported in `images_orphaned`, as before.
+    one Activity DELETE row per removed record is written. A record the door keeps
+    (`notDeleted`) or whose delete throws is reported in `images_orphaned`, as before; one
+    already gone (a concurrent delete — neither deleted nor kept) is NOT: cleanup's goal is
+    reached (review follow-up, gate case (e)).
   - Kept direct, each NAMED in `BARE_DELETE_CALLERS` with its one allowed function and a
-    reason (exact, derived from the write-path corpus — a new bare caller is red):
+    reason (exact, derived from the write-path corpus — a new bare caller is red, and so is
+    a renamed binding of the two engine names or a module-level call outside an import):
     `tool_time_machine` `deleteIfSafe` (D2: the revert's bulk id + locked precondition the
     door carries neither of; `referenced` subsumes the children refusal; audit = the role-4
     TM twin), `tool_hierarchy` `toolHierarchyGenerateVirtualSection` (force-rebuild TLD

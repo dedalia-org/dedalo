@@ -1265,7 +1265,7 @@ const BARE_DELETE_CALLERS: Record<string, { fns: string[]; reason: string }> = {
 	'tools/tool_time_machine/server/bulk_revert_records.ts': {
 		fns: ['deleteIfSafe'],
 		reason:
-			'D2 of a bulk revert: the delete of a record the reverted run BORE, under the revert’s bulk id and a LOCKED precondition (foreign value / referenced) the door carries neither of. `referenced` subsumes the children refusal (a child’s parent locator is an inverse reference: kept); its audit is the role-4 TM twin under the bulk id, as for every key the revert writes (none writes an Activity row); it calls the revocation seam itself.',
+			'D2 of a bulk revert: the delete of a record the reverted run BORE, under the revert’s bulk id and a LOCKED precondition (foreign value / referenced) the door carries neither of. `referenced` subsumes the children refusal (a child’s parent locator is an inverse reference: kept); its audit is the role-4 TM twin under the bulk id, as for every key the revert writes (none writes an Activity row); it calls the revocation seam itself; the door’s security-cache clear is the engine’s own (deleteSectionRecord’s fireSaveEvent → the dd128/dd234 data listeners of the permissions/projects/principal caches).',
 	},
 };
 
@@ -1310,11 +1310,26 @@ describe('S. spelling checks (source text — labelled, not proof)', () => {
 
 	test('every BARE delete-engine caller is named, in its one named function (exact)', () => {
 		const engine = /\bdeleteSection(?:Record|Data)\b/;
+		// The census matches by NAME, so a renamed binding would carry a call past it:
+		// `import { deleteSectionRecord as drop }`, `export { … as … }`, or a renamed
+		// destructure (`const { deleteSectionRecord: drop } = await import(…)`).
+		const aliased = /\bdeleteSection(?:Record|Data)\s*(?:\bas\b|:)/;
+		// Module-level code is a caller too: the `<module>` block minus its import
+		// statements (an import names the engine without calling it).
+		const importStatement = /^import\b[\s\S]*?\bfrom\s*['"][^'"]+['"];?/gm;
 		const derived: Record<string, string[]> = {};
 		for (const file of CORPUS) {
 			if (file === DELETE_RECORD || !engine.test(code(file))) continue;
+			expect(
+				code(file),
+				`${file} renames a delete-engine binding — the census cannot see it`,
+			).not.toMatch(aliased);
 			derived[file] = topLevelBlocks(code(file))
-				.filter((block) => block.name !== '<module>' && engine.test(block.body))
+				.filter((block) =>
+					engine.test(
+						block.name === '<module>' ? block.body.replace(importStatement, '') : block.body,
+					),
+				)
 				.map((block) => block.name)
 				.sort();
 		}
