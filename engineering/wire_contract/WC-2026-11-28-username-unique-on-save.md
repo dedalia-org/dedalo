@@ -25,8 +25,15 @@
     bytes (`@>` on `value`, the comparison login makes); `''` names nobody.
   - **race:** every added name takes the value claim lock
     (`acquireValueClaimLock('dd128','dd132',<name>)`, sorted, after the owner
-    row lock; key entries: added targets → owner row → claims) before its probe;
-    a second concurrent claimant waits for the first COMMIT and is refused.
+    row lock; key entries: added targets → owner row → claims; births: born
+    row → claims → relation-target KEY SHARE, no cycle — KEY SHARE conflicts
+    only with a target DELETE / key update, which takes no claim) before its
+    probe; a second concurrent claimant waits for the first COMMIT and is refused.
+  - **disclosure (accepted):** the probe spans every `dd128` record, not the
+    caller's scope — a refusal tells a scoped user-record editor that the name
+    exists somewhere in the installation (before: only the client `find_equal`
+    signalled it). Inherent to a system-wide unique name; holder ids stay
+    server-side.
   - root: its name is held by root, so renaming anyone to it is refused too.
 - **Not changed:** writers that bypass the chokepoint by design (installer
   seed, operator CLI, suite fixtures, raw SQL) are not judged; no dedicated

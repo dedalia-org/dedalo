@@ -26,9 +26,18 @@
  * each would miss the other's uncommitted write. Every claim therefore takes the
  * value's claim lock first (db/postgres.ts acquireValueClaimLock — the image_id
  * stem's lock, one key per (dd128, dd132, value)), in sorted order, AFTER the
- * owner row lock (one order everywhere: added targets → owner row → claims), and
- * probes under it: the second claimant waits for the first's COMMIT and sees the
- * holder. Callable only inside the write's transaction.
+ * owner row lock, and probes under it: the second claimant waits for the first's
+ * COMMIT and sees the holder. Callable only inside the write's transaction.
+ * LOCK ORDER. Key entries: added targets → owner row → claims. The two BIRTH
+ * paths (writeBirth, the INSERT doors' assertBirthLocatorTargetsLive) are the
+ * exception: born row (the insert) → claims → the relation bag's target KEY
+ * SHARE locks. No cycle: a KEY SHARE conflicts only with a DELETE / key update
+ * of the target, and no such writer takes a username claim.
+ *
+ * DISCLOSURE (accepted). The probe spans every dd128 record, not the caller's
+ * scope, so a refusal tells a scoped user-record editor that a name exists
+ * somewhere in the installation. Inherent to a system-wide unique name (login
+ * resolves it system-wide); holder ids never reach the wire.
  *
  * Gate: test/unit/username_unique_save_native.test.ts.
  */
