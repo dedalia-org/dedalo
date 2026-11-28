@@ -653,7 +653,14 @@ describe('C: a failed drain keeps its row, bounded', () => {
 		});
 		try {
 			for (let attempt = 1; attempt <= PENDING_TASK_MAX_ATTEMPTS; attempt += 1) {
+				const before = getCounters();
 				await replayPendingObligations(id);
+				const after = getCounters();
+				const delta = (name: string) => (after[name] ?? 0) - (before[name] ?? 0);
+				expect(delta('observers_obligation_failed'), `attempt ${attempt}: failed`).toBe(1);
+				expect(delta('observers_obligation_abandoned'), `attempt ${attempt}: abandoned`).toBe(
+					attempt === PENDING_TASK_MAX_ATTEMPTS ? 1 : 0,
+				);
 				const task = await taskById(id);
 				expect(task?.attempts, `attempt ${attempt}`).toBe(attempt);
 				// the step and the code — never the raw exception text (SEC-18; it is in the log)
@@ -2314,7 +2321,8 @@ describe('L: a section move carries its Pending tasks — the store rebases them
 			await hold;
 		});
 		try {
-			await carrying;
+			// the carrier's own failure (its FLOOR) ends the wait too — never a hang to the timeout
+			await Promise.race([carrying, carrier]);
 			const settle = store.settlePendingTask(id, startedFrom, 1, { kind: 'done' });
 			const blocked = await blockedBy(carrierPid, 15_000);
 			release();
@@ -2352,6 +2360,7 @@ describe('L: a section move carries its Pending tasks — the store rebases them
 				: null;
 			try {
 				let run: Awaited<ReturnType<typeof carryDuringSettle>>;
+				const before = getCounters();
 				try {
 					run = await carryDuringSettle(
 						() =>
@@ -2365,6 +2374,9 @@ describe('L: a section move carries its Pending tasks — the store rebases them
 				expect(run.carried, 'FLOOR: the carry ran between the drain and its settle').toBe(true);
 				expectFencedReport(run);
 				expect(run.outcome.failed, 'the stale drain was counted failed').toBe(0);
+				const after = getCounters();
+				for (const name of ['observers_obligation_failed', 'observers_obligation_abandoned'])
+					expect((after[name] ?? 0) - (before[name] ?? 0), name).toBe(0);
 				const task = await taskById(situation.pointer);
 				expect(
 					[task?.state, task?.attempts],
