@@ -5,7 +5,14 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { guarded } from '../src/provision/cli';
-import { REDACTED, countLine, redactLine, renderLists, renderNeedsAction, sanitizeLine } from '../src/provision/init/report';
+import {
+  leftLine,
+  REDACTED,
+  redactLine,
+  renderLists,
+  renderNeedsAction,
+  sanitizeLine,
+} from '../src/provision/init/report';
 import type { Item } from '../src/provision/init/types';
 
 const SECRET = 'Zq7pX2kN9wLm4vRt';
@@ -85,28 +92,60 @@ describe('renderLists: three lists, whole, in order', () => {
       operatorFile: true,
       blocking: true,
       diff: { path: '/etc/apache2/sites-enabled/museum.conf', unified: `@@ -1 +1,2 @@\n SetEnv DB_PASSWORD ${SECRET}\n+Include /etc/x.conf\n` },
+      why: 'the site serves the APIs only once its vhost loads the include',
       options: [
-        { id: 'act', label: 'do it', resolves: 'act' },
-        { id: 'manual', label: 'by hand', resolves: 'manual' },
+        {
+          id: 'act',
+          label: 'do it',
+          resolves: 'act',
+          effect: 'init adds the line\nand reloads the web server',
+        },
+        { id: 'manual', label: 'by hand', resolves: 'manual', effect: 'you add the line yourself' },
       ],
       defaultOption: 'act',
     }),
-    item('selinux.home_traverse', 'decision', { hostWide: true, optional: true, options: [{ id: 'boolean', label: 'setsebool', resolves: 'act' }] }),
+    item('selinux.home_traverse', 'decision', {
+      title: 'let httpd into the home',
+      hostWide: true,
+      optional: true,
+      options: [
+        { id: 'boolean', label: 'setsebool', resolves: 'act', effect: 'every home is opened' },
+      ],
+    }),
   ];
 
-  test('the headers carry the counts; each item prints its id, flags, facts, commands, diff and options', () => {
+  test('the headers carry the counts; lists 1 and 2 keep the id as their tag; a DECISION prints its title, flags in words, why, numbered options with their effect, and its id only in the --decide hint', () => {
     const lines = renderLists(items, { answers: new Map([['web.vhost_reference', 'manual']]), interactive: true });
     expect(lines.filter(line => /^[123]\. /.test(line))).toEqual(['1. already right (1)', '2. will change (1)', '3. needs your decision (2)']);
     expect(lines).toContain('  [host.os] Debian 12');
     expect(lines).toContain('      - debian 12: supported');
     expect(lines).toContain('      $ useradd --system demo_agent');
-    expect(lines).toContain('  [web.vhost_reference] reference the include from the vhost (blocking, edits your file)');
+    expect(lines).toContain(
+      '  reference the include from the vhost (nothing is changed until this is settled; changes a file of yours)',
+    );
     expect(lines).toContain('      diff /etc/apache2/sites-enabled/museum.conf:');
     expect(lines).toContain(`         SetEnv DB_PASSWORD ${REDACTED}`);
     expect(lines).toContain('        +Include /etc/x.conf');
-    expect(lines).toContain('      act: do it (default)');
-    expect(lines).toContain('      manual: by hand (answered)');
-    expect(lines).toContain('  [selinux.home_traverse] selinux.home_traverse (optional, host-wide)');
+    expect(lines).toContain(
+      '      Why: the site serves the APIs only once its vhost loads the include',
+    );
+    expect(lines).toContain('      1) do it (recommended)');
+    expect(lines).toContain('           init adds the line');
+    expect(lines).toContain('           and reloads the web server');
+    expect(lines).toContain('      2) by hand (your answer)');
+    expect(lines).toContain('           you add the line yourself');
+    expect(lines).toContain(
+      '      to answer it without being asked: --decide web.vhost_reference=<act | manual>',
+    );
+    expect(lines).toContain(
+      '  let httpd into the home (optional; affects every site on this server)',
+    );
+    expect(lines).toContain(
+      '      to answer it without being asked: --decide selinux.home_traverse=boolean',
+    );
+    // The id of a decision appears ONCE, in its hint; an option's code never heads a line.
+    expect(lines.filter((line) => line.includes('web.vhost_reference'))).toHaveLength(1);
+    expect(lines.some((line) => /^\s+(act|manual|boolean): /.test(line))).toBe(false);
     expect(lines.join('\n')).not.toContain(SECRET);
     // Order: list 1 before list 2 before list 3.
     const at = (text: string) => lines.findIndex(line => line.includes(text));
@@ -121,9 +160,27 @@ describe('renderLists: three lists, whole, in order', () => {
     expect(lines).toContain('        second');
   });
 
-  test('empty lists still print their headers; countLine counts each list', () => {
+  test('empty lists still print their headers', () => {
     expect(renderLists([], { interactive: true })).toEqual(['1. already right (0)', '2. will change (0)', '3. needs your decision (0)']);
-    expect(countLine(items, true)).toBe('1 right, 1 to change, 2 to decide');
+  });
+
+  test('leftLine names what is left by title, in words — never an id, never a bare count', () => {
+    const line = leftLine(items, true);
+    expect(line).toBe(
+      'init will do: create the agent user. you decide: reference the include from the vhost; let httpd into the home',
+    );
+    for (const row of items) expect(line).not.toContain(row.id);
+    expect(line).not.toMatch(/\d/);
+    expect(leftLine([items[0] as Item], true)).toBe(
+      'everything is already right: nothing is left to do',
+    );
+    // A long list names the first five and says how many more: the report above lists them all.
+    const many = Array.from({ length: 8 }, (_unused, n) =>
+      item(`a.b${n}`, 'change', { title: `step ${'abcdefgh'[n]}` }),
+    );
+    expect(leftLine(many, true)).toBe(
+      'init will do: step a; step b; step c; step d; step e; and 3 more (listed above)',
+    );
   });
 });
 
@@ -133,19 +190,29 @@ describe('P2: list 4 "needs your action", the typed hint, the end-of-run summary
     blocking: true,
     facts: [`SetEnv DB_PASSWORD ${SECRET}`],
     commands: ['create the vhost'],
-    options: [{ id: 'manual', label: 'by hand', resolves: 'manual' }],
+    why: 'init never creates a vhost',
+    options: [
+      { id: 'manual', label: 'by hand', resolves: 'manual', effect: 'what choosing it does' },
+    ],
     defaultOption: 'manual',
   });
   const typed = item('web.vhost.0123abcd', 'decision', {
+    title: 'add the include',
     operatorFile: true,
     options: [
-      { id: 'act', label: 'do it', resolves: 'act', confirm: 'typed' },
-      { id: 'manual', label: 'by hand', resolves: 'manual' },
+      {
+        id: 'act',
+        label: 'do it',
+        resolves: 'act',
+        confirm: 'typed',
+        effect: 'what choosing it does',
+      },
+      { id: 'manual', label: 'by hand', resolves: 'manual', effect: 'what choosing it does' },
     ],
     defaultOption: 'act',
   });
 
-  test('a manual-only decision is printed under list 4, without options; a typed one says Enter takes nothing', () => {
+  test('a manual-only decision is printed under list 4, without options, with its why; an option that asks for a typed yes says so', () => {
     const lines = renderLists([manualOnly, typed], { interactive: true });
     expect(lines.filter(line => /^[1234]\. /.test(line))).toEqual([
       '1. already right (0)',
@@ -154,32 +221,40 @@ describe('P2: list 4 "needs your action", the typed hint, the end-of-run summary
       '4. needs your action (1) — init cannot do these; they are not asked',
     ]);
     const at = (text: string) => lines.findIndex(line => line.includes(text));
-    expect(at('[declaration.vhost]')).toBeGreaterThan(at('4. needs your action'));
-    expect(at('[web.vhost.0123abcd]')).toBeLessThan(at('4. needs your action'));
+    expect(at('the vhost that serves example.org')).toBeGreaterThan(at('4. needs your action'));
+    expect(at('--decide web.vhost.0123abcd=')).toBeLessThan(at('4. needs your action'));
+    expect(lines).toContain('      Why: init never creates a vhost');
     expect(lines).toContain('      init cannot do this: do it by hand (the commands above), then run init again');
-    expect(lines).not.toContain('      manual: by hand (default)');
-    expect(lines).toContain('      type the option: this changes your files or the whole host, so Enter takes nothing');
+    expect(lines.some((line) => line.includes('1) by hand'))).toBe(false);
+    expect(lines).toContain('      1) do it (recommended, asks you to type yes)');
     expect(lines.join('\n')).not.toContain(SECRET);
-    expect(countLine([manualOnly, typed], true)).toBe('0 right, 0 to change, 1 to decide, 1 need your action');
+    expect(leftLine([manualOnly, typed], true)).toBe(
+      'you decide: add the include. only you can do: the vhost that serves example.org',
+    );
   });
 
   test('without a terminal a manual-only decision stays in list 3 with its options and its --decide: --yes resolves no decision, so "they are not asked" would be false (review lane A)', () => {
     const lines = renderLists([manualOnly, typed], { interactive: false });
     expect(lines.filter(line => /^[1234]\. /.test(line))).toEqual(['1. already right (0)', '2. will change (0)', '3. needs your decision (2)']);
     expect(lines.join('\n')).not.toContain('needs your action');
-    expect(lines).toContain('      manual: by hand (default)');
     expect(lines).toContain(
-      '      init cannot do this: do it by hand (the commands above), then run init again; without a terminal it stays open until --decide declaration.vhost=manual',
+      '      init cannot do this: do it by hand (the commands above), then run init again',
+    );
+    expect(lines).toContain(
+      '      without a terminal it stays open until: --decide declaration.vhost=manual',
     );
     expect(lines.join('\n')).not.toContain(SECRET);
-    expect(countLine([manualOnly, typed], false)).toBe('0 right, 0 to change, 2 to decide');
+    expect(leftLine([manualOnly, typed], false)).toBe(
+      'you decide: the vhost that serves example.org; add the include',
+    );
   });
 
   test('renderNeedsAction: each item with its (redacted) facts and commands, then the re-run command; nothing for none', () => {
     const lines = renderNeedsAction([manualOnly], 'sh /home/example.org/host_agent/deploy/install.sh test');
     expect(lines).toEqual([
       'needs your action (1) — init cannot do these; do them, then run init again:',
-      '  [declaration.vhost] the vhost that serves example.org',
+      '  the vhost that serves example.org',
+      '      Why: init never creates a vhost',
       `      - SetEnv DB_PASSWORD ${REDACTED}`,
       '      $ create the vhost',
       'then re-run: sh /home/example.org/host_agent/deploy/install.sh test',

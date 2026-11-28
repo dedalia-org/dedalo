@@ -42,22 +42,37 @@
  * imports src/config.ts.
  */
 import { join } from 'node:path';
-import { hostTreeReader, hostTreeWriter, type TreeReader, type TreeWriter } from './tree_copy';
-import { observeHost as observeProvisionHost } from '../apply';
-import { EXIT, SecretOutputRefused, declarationTrustProblems, guarded, hostDeps, run as runProvision, siblingProblems } from '../cli';
-import type { ProvisionDeps } from '../cli';
-import type { BunAsset } from '../exec_contract';
 import { initExec, provisionExec } from '../../exec';
+import { observeHost as observeProvisionHost } from '../apply';
+import type { ProvisionDeps } from '../cli';
+import {
+  declarationTrustProblems,
+  EXIT,
+  guarded,
+  hostDeps,
+  run as runProvision,
+  SecretOutputRefused,
+  siblingProblems,
+} from '../cli';
+import type { BunAsset } from '../exec_contract';
 import { flockIo } from '../flock';
 import type { AgentLayout, HostDeclaration } from '../layout';
-import { DEFAULT_PATHS, PUBHOST_GROUP, canonicalDeclaration } from '../layout';
+import { canonicalDeclaration, DEFAULT_PATHS, PUBHOST_GROUP } from '../layout';
 import type { LockHandle, LockState } from '../lock';
-import { INIT_BASE, LockBusy, LockRefused, acquireHostLockSync, acquireInstanceLockSync, describeHolder, peekInstanceLock } from '../lock';
+import {
+  acquireHostLockSync,
+  acquireInstanceLockSync,
+  describeHolder,
+  INIT_BASE,
+  LockBusy,
+  LockRefused,
+  peekInstanceLock,
+} from '../lock';
 import type { HostState } from '../plan';
 import { judgeAncestors, trustProblem } from '../plan';
 import { FINGERPRINT_PENDING } from '../render/engine_fragment';
 import { DeclarationError, parseDeclaration } from '../schema';
-import { REMOVABLE_SELINUX_TYPES, escapeSpec } from '../selinux';
+import { escapeSpec, REMOVABLE_SELINUX_TYPES } from '../selinux';
 import type { Sibling } from '../siblings';
 import type { ActContext, ActPorts, ActReport, PortResult } from './act';
 import { cleanupAfterSuccess, executeItems, resumeOpen } from './act';
@@ -67,29 +82,60 @@ import { initUsageLines, parseInitArgs } from './args';
 import { BunInstallFailed, BunInstallRefused, installBun } from './bun_install';
 import type { ComparedItem } from './compare';
 import { compare, isKnownItemId, unknownAnswers } from './compare';
+import {
+  BUN_CONFIG_FLAG_PREFIX,
+  BUN_HANDOVER_FLAGS,
+  EMPTY_BUNFIG_NAME,
+  KEPT_DIR_NAME,
+  MARIADB_SOCKET_CANDIDATES,
+  MARIADB_TCP_HOST,
+  MARIADB_TCP_PORT,
+  RERUN_ENV_NAME,
+} from './constants';
 import { classifyDecision } from './decision_class';
-import { BUN_CONFIG_FLAG_PREFIX, BUN_HANDOVER_FLAGS, EMPTY_BUNFIG_NAME, KEPT_DIR_NAME, MARIADB_SOCKET_CANDIDATES, MARIADB_TCP_HOST, MARIADB_TCP_PORT, RERUN_ENV_NAME } from './constants';
 import type { DraftCompletion, DraftDeclaration } from './draft';
 import { completeDraft } from './draft';
 import { DraftError, parseDraft } from './draft_schema';
 import { initHostIo } from './host_io';
 import type { Journal } from './journal';
 import { JOURNAL_NAME, openJournal } from './journal';
-import { JournalFormatError, decodeJournal, unfinished as unfinishedOf } from './journal_format';
+import { decodeJournal, JournalFormatError, unfinished as unfinishedOf } from './journal_format';
 import type { DeclaredPorts, ObserveFs } from './observe';
 import { hostObserveFs, observeDeclared, observeHostWide } from './observe';
-import { PACKAGE_REMOVE, engineContactSince, pairItem, pairOneMachine, pairPlan, pairPortResult, twoMachineInstructions, writePairingPackage, writtenPackageItem } from './pair';
+import {
+  engineContactSince,
+  PACKAGE_REMOVE,
+  pairItem,
+  pairOneMachine,
+  pairPlan,
+  pairPortResult,
+  twoMachineInstructions,
+  writePairingPackage,
+  writtenPackageItem,
+} from './pair';
 import { fsTypeOf } from './parse/mounts';
 import { parseSelinuxContext } from './parse/selinux';
-import { countLine, renderLists, renderNeedsAction, sanitizeLine } from './report';
-import { SourceRefused, confirmedDigestProblem, readStagedSource } from './source';
+import { decideHint, leftLine, renderLists, renderNeedsAction, sanitizeLine } from './report';
+import { confirmedDigestProblem, readStagedSource, SourceRefused } from './source';
+import { hostTreeReader, hostTreeWriter, type TreeReader, type TreeWriter } from './tree_copy';
 import { ttyPrompter } from './tty';
-import type { DeclaredFacts, HostFacts, InitAction, InitArgs, InitPorts, Item, JournalRecord, KeptRef, Prompter, StagedSource } from './types';
+import type {
+  DeclaredFacts,
+  HostFacts,
+  InitAction,
+  InitArgs,
+  InitPorts,
+  Item,
+  JournalRecord,
+  KeptRef,
+  Prompter,
+  StagedSource,
+} from './types';
 import type { HealthFetch } from './verify';
 import { verifyAgent, verifyPortResult } from './verify';
-import { editOperatorFile, seedNginxMap } from './web_txn';
-import type { WebTxnPorts } from './web_txn';
 import { insertApacheReference, insertNginxReference, removeManualLines } from './web_edit';
+import type { WebTxnPorts } from './web_txn';
+import { editOperatorFile, seedNginxMap } from './web_txn';
 
 /* ── the world ───────────────────────────────────────────────────────────────────── */
 
@@ -590,9 +636,16 @@ function heldBackByManual(acts: readonly Item[], manual: readonly Item[], items:
   return acts.filter(item => waiting.has(item.id));
 }
 
-/** The `manual` items `item` (transitively) waits for, by id. */
-function manualPrerequisites(item: Item, manual: readonly Item[], items: readonly Item[]): string[] {
-  return manual.filter(row => row.blocking && !row.optional && waitingFor([row], items).has(item.id)).map(row => row.id);
+/** The `manual` items `item` (transitively) waits for. */
+function manualPrerequisites(item: Item, manual: readonly Item[], items: readonly Item[]): Item[] {
+  return manual.filter(
+    (row) => row.blocking && !row.optional && waitingFor([row], items).has(item.id),
+  );
+}
+
+/** Items named to the operator: by title, never by id (an id belongs in a `--decide` hint only). */
+function titles(items: readonly Item[]): string {
+  return items.map((item) => item.title).join('; ');
 }
 
 /* ── the secrets (spec §5.8) ─────────────────────────────────────────────────────── */
@@ -802,7 +855,7 @@ function actContext(a: ActWorld): ActContext {
         lockHeld: a.lock,
       }),
     declarationProblems: body => declarationProblems(a, body),
-    verifyAgent: () => a.verified ?? { outcome: 'failed', reason: 'the agent check (B4) did not run' },
+    verifyAgent: () => a.verified ?? { outcome: 'failed', reason: 'the agent check did not run' },
     pair: () => pairNow(a),
     pairPackage: action => pairPackageNow(a, action),
   };
@@ -868,7 +921,7 @@ async function act(a: ActWorld, items: readonly Item[]): Promise<ActReport> {
  */
 function printReport(sinks: Sinks, items: readonly Item[], answers: ReadonlyMap<string, string>, terminal: boolean): void {
   for (const line of renderLists(items, { answers, interactive: terminal })) sinks.out(line);
-  sinks.out(`provision init: ${countLine(items, terminal)}`);
+  sinks.out(`provision init: ${leftLine(items, terminal)}`);
 }
 
 /**
@@ -1056,8 +1109,9 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
       computed = await askDecisions(world, inputs, computed, answers, observe, unasked);
       for (const [id, option] of unasked.auto) {
         // The label of the option as the final list shows it (a recompute may have reworded it).
-        const label = computed.items.find(row => row.id === id)?.options?.find(row => row.id === option)?.label ?? option;
-        sinks.out(`[${id}] auto: the only option — ${option}: ${label}`);
+        const row = computed.items.find((candidate) => candidate.id === id);
+        const label = row?.options?.find((candidate) => candidate.id === option)?.label ?? option;
+        sinks.out(`${row?.title ?? id}: auto: the only option — ${label}`);
       }
       if (answers.size !== before.size) {
         sinks.out('provision init: the report with your answers:');
@@ -1072,7 +1126,9 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     }
     const nonOptionalDropped = resolution.dropped.filter(item => !item.optional);
     if (nonOptionalDropped.length > 0) {
-      throw refuse(`provision init: skipping leaves required items undone: ${nonOptionalDropped.map(item => item.id).join(', ')}`);
+      throw refuse(
+        `provision init: skipping leaves required items undone: ${titles(nonOptionalDropped)}`,
+      );
     }
     const blockingOpen = resolution.open.filter(item => item.blocking);
     // The decisions init can do nothing about (needs_action: answered manual WITHOUT asking). A
@@ -1092,15 +1148,23 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
       throw refuse(
         ...(blockingOpen.length > 0
           ? [
-              `provision init: ${blockingOpen.length} item(s) need your decision before anything is done: ${blockingOpen.map(item => item.id).join(', ')}`,
-              ...blockingOpen.flatMap(item => item.commands.map(command => `  $ ${command}`)),
+              `provision init: these need your decision before anything is done: ${titles(blockingOpen)}`,
+              // The one place a refusal names an id: how each is answered without a terminal.
+              ...blockingOpen.flatMap((item) => [
+                `  ${item.title} — ${decideHint(item)}`,
+                ...item.commands.map((command) => `  $ ${command}`),
+              ]),
               ...(manualOnlyOpen.length > 0
-                ? [`provision init: init cannot do ${manualOnlyOpen.map(item => item.id).join(', ')}: do it by hand (the commands above), then: ${rerun()}`]
+                ? [
+                    `provision init: init cannot do this for you (${titles(manualOnlyOpen)}): do it by hand (the commands above), then: ${rerun()}`,
+                  ]
                 : []),
             ]
           : []),
         ...(blockingAction.length > 0
-          ? [`provision init: ${blockingAction.length} item(s) need your action before anything is done: ${blockingAction.map(item => item.id).join(', ')} — do them (the commands are above), then: ${rerun()}`]
+          ? [
+              `provision init: these need your action before anything is done: ${titles(blockingAction)} — do them (the commands are above), then: ${rerun()}`,
+            ]
           : []),
       );
     }
@@ -1122,7 +1186,13 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
           ? await typeV2(world, action?.kind === 'v2_env' ? action.socket : null)
           : await typeV1(world, action?.kind === 'v1_config' ? action.transport : 'tcp', action?.kind === 'v1_config' ? action.socket : null);
       if (typed === null) {
-        secretOpen.push(Object.freeze({ ...item, list: 'decision', title: `${item.title}: create it on a terminal or by hand (guide §5)` }) as Item);
+        secretOpen.push(
+          Object.freeze({
+            ...item,
+            list: 'decision',
+            title: `${item.title}: create it on a terminal, or by hand as the install guide describes`,
+          }) as Item,
+        );
         continue;
       }
       try {
@@ -1170,9 +1240,19 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     // 8. Still to do; cleanup.
     const still = [
       ...report.stillToDo.map(line => `$ ${line}`),
-      ...resolution.manual.filter(item => !unasked.needsAction.has(item.id)).flatMap(item => [`[${item.id}] ${item.title}`, ...item.commands.map(command => `  $ ${command}`)]),
-      ...stillOpen.map(item => `[${item.id}] ${item.title} (${item.optional ? 'optional' : 'needs your decision'})`),
-      ...notReached.map(item => `[${item.id}] ${item.title} (not done: it runs after ${manualPrerequisites(item, resolution.manual, computed.items).join(', ')})`),
+      ...resolution.manual
+        .filter((item) => !unasked.needsAction.has(item.id))
+        .flatMap((item) => [
+          `${item.title} (yours to do by hand)`,
+          ...item.commands.map((command) => `  $ ${command}`),
+        ]),
+      ...stillOpen.map(
+        (item) => `${item.title} (${item.optional ? 'optional' : 'needs your decision'})`,
+      ),
+      ...notReached.map(
+        (item) =>
+          `${item.title} (not done: it waits for ${titles(manualPrerequisites(item, resolution.manual, computed.items))})`,
+      ),
     ];
     if (still.length > 0) {
       sinks.out('still to do:');
@@ -1185,15 +1265,18 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     if (!report.ok) return report.exit;
     const requiredOpen = stillOpen.filter(item => !item.optional);
     if (requiredOpen.length > 0) {
-      sinks.err(`provision init: REFUSED — still open: ${requiredOpen.map(item => item.id).join(', ')}`);
+      // An id is named only where a script needs it: the --decide hint of each open decision.
+      for (const item of requiredOpen.filter((row) => (row.options?.length ?? 0) > 0))
+        sinks.err(`  ${item.title} — ${decideHint(item)}`);
+      sinks.err(`provision init: REFUSED — still open: ${titles(requiredOpen)}`);
       return EXIT.REFUSED;
     }
     const requiredNotReached = notReached.filter(item => !item.optional);
     if (requiredNotReached.length > 0) {
       const first = [...new Set(requiredNotReached.flatMap(item => manualPrerequisites(item, resolution.manual, computed.items)))];
       sinks.err(
-        `provision init: REFUSED — not done: ${requiredNotReached.map(item => item.id).join(', ')}; ` +
-          `they run after ${first.join(', ')}, answered manual: do it (the commands are above), then run init again`,
+        `provision init: REFUSED — not done: ${titles(requiredNotReached)}; ` +
+          `they wait for ${titles(first)}, which you chose to do by hand: do it (the commands are above), then run init again`,
       );
       return EXIT.REFUSED;
     }

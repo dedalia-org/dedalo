@@ -42,6 +42,7 @@ import { ABSOLUTE_PATH_PATTERN } from '../layout';
 import { INIT_BASE } from '../lock';
 import { FINGERPRINT_PENDING } from '../render/engine_fragment';
 import { newPassphrase, PairingPackageRefused, sealPairingPackage } from '../pairing_package';
+import { BY_HAND_ONLY, whyOf } from './item_text';
 import type { GroupRow, HostFacts, InitArgs, InitIo, Item, ItemOption, PairInvocation, PasswdRow, WorkUnit } from './types';
 import { DRAFT_WORK_UNIT } from './types';
 import { checkedItem } from './item_rules';
@@ -156,7 +157,7 @@ export function pairPreconditions(unit: WorkUnit, layout: AgentLayout, accounts:
   const engineGroup = layout.identity.engineGroup;
   if (engineGroup !== null && !inGroup(accounts, user, engineGroup)) {
     problems.push(
-      `'${unit.user}' is not in engine_group '${engineGroup}', so it cannot open the agent's socket: declare the group the work system runs with (${draft ? `id -gn ${unit.user}` : `systemctl show -p Group --value ${unit.unit}`})`,
+      `'${unit.user}', the account that runs Dédalo, is not in the group '${engineGroup}' this install was given (engine_group), so it cannot open the agent's socket. The group has to be one that account already has (init never creates it and never adds an account to it): \`${draft ? `id -gn ${unit.user}` : `systemctl show -p Group --value ${unit.unit}`}\` prints it; put that name in the draft`,
     );
   }
   if (unit.fragmentPending === null) {
@@ -265,6 +266,7 @@ export function writtenPackageItem(
   return checkedItem(Object.freeze({
     ...planned,
     list: 'decision',
+      why: whyOf('pair.package'),
     title:
       state.contact === null
         ? `remove the sealed pairing package (${path})`
@@ -275,9 +277,22 @@ export function writtenPackageItem(
     ],
     commands: [],
     options: [
-      // Typed (decision_class.ts): removing the package is never taken by Enter.
-      { id: PACKAGE_REMOVE, label: `remove ${path}`, resolves: 'act' as const, confirm: 'typed' as const },
-      { id: PACKAGE_KEEP, label: 'keep it', resolves: 'skip' as const },
+        // Typed (decision_class.ts): removing a secret is confirmed by typing.
+        {
+          id: PACKAGE_REMOVE,
+          label: `Remove ${path}`,
+          resolves: 'act' as const,
+          confirm: 'typed' as const,
+          effect:
+            'init deletes the file. Right once the work system is paired: nothing needs the package after that',
+        },
+        {
+          id: PACKAGE_KEEP,
+          label: 'Keep it for now',
+          resolves: 'skip' as const,
+          effect:
+            'the file stays, with the access token and the TLS key sealed inside it. Right only while the work system is not paired yet; init asks again on its next run',
+        },
     ],
     defaultOption: PACKAGE_REMOVE,
     action: { kind: 'pair_package_remove' as const, path },
@@ -349,7 +364,13 @@ export function unitOptionId(unit: string): string {
   return unit.toLowerCase().replace(/[^a-z0-9_-]/g, '_');
 }
 
-const MANUAL: ItemOption = Object.freeze({ id: 'manual', label: 'pair by hand later (the commands are printed)', resolves: 'manual' });
+/** Pairing is never required for the run to finish (the item is optional), so "by hand" never stops it. */
+const MANUAL: ItemOption = Object.freeze({
+  ...BY_HAND_ONLY,
+  label: "I'll pair by hand",
+  effect:
+    'init does not pair. It finishes everything else and shows the pairing commands again at the end; nothing can be published to this server until you run them',
+});
 
 /** The §4.3 item 19 the report shows: `pair.engine` (one machine) or `pair.instructions`. */
 export function pairItem(plan: PairPlan, layout: AgentLayout): Item {
@@ -365,6 +386,7 @@ function pairItemUnchecked(plan: PairPlan, layout: AgentLayout): Item {
         id: 'pair.instructions',
         list: 'decision',
         title: 'pair the agent with the work system (by hand)',
+        why: whyOf('pair.instructions'),
         facts: [plan.reason],
         commands: plan.lines,
         options: [MANUAL],
@@ -390,6 +412,7 @@ function pairItemUnchecked(plan: PairPlan, layout: AgentLayout): Item {
         id: 'pair.engine',
         list: 'decision',
         title: `pairing through ${workUnitLabel(plan.unit)} cannot run yet`,
+        why: whyOf('pair.engine'),
         facts: plan.problems,
         commands: plan.lines,
         options: [MANUAL],
@@ -400,10 +423,25 @@ function pairItemUnchecked(plan: PairPlan, layout: AgentLayout): Item {
         ...base,
         id: 'pair.engine',
         list: 'decision',
-        title: `${plan.unit.unit}.service reads an EnvironmentFile init never reads`,
-        facts: [`EnvironmentFile: ${plan.files.join(', ')}`, 'pairing with the unit\'s Environment= entries only may miss a key the pairing command needs (DEDALO_PRIVATE_DIR)'],
+        title: `${workUnitLabel(plan.unit)} reads an EnvironmentFile init never reads`,
+        why: whyOf('pair.engine'),
+        facts: [
+          `EnvironmentFile: ${plan.files.join(', ')}`,
+          "init pairs with the settings written in the service file itself (its Environment= lines). A setting that exists only in that other file is not seen: if it moves the work system's private directory (DEDALO_PRIVATE_DIR), the pairing would be recorded in the wrong place",
+        ],
         commands: plan.lines,
-        options: [{ id: 'act', label: "pair with the unit's Environment only", resolves: 'act' }, MANUAL],
+        options: [
+          {
+            id: 'act',
+            label: 'Pair now',
+            resolves: 'act',
+            effect:
+              'init pairs with the settings in the service file only. Right when that other file does not set DEDALO_PRIVATE_DIR',
+          },
+          MANUAL,
+        ],
+        noRecommendation:
+          "init cannot tell which is right without reading that file, and it holds the work system's secrets",
         action: { kind: 'pair', invocation: plan.invocation },
       };
     case 'invoke':
@@ -590,8 +628,21 @@ export function pairOneMachine(
           kind: 'decision',
           id: 'replace',
           options: [
-            { id: 'replace', label: `re-pair '${invocation.name}' (replace keeps its public URL, qualities and probe files)`, resolves: 'replace', confirm: 'typed' },
-            { id: 'skip', label: 'leave the existing registration', resolves: 'skip' },
+            {
+              id: 'replace',
+              label: `Pair '${invocation.name}' again`,
+              resolves: 'replace',
+              confirm: 'typed',
+              effect:
+                "the work system replaces the access token and address it holds for this name with this agent's. Its public URL, qualities and probe files are kept",
+            },
+            {
+              id: 'skip',
+              label: 'Leave the existing registration',
+              resolves: 'skip',
+              effect:
+                'nothing is changed on the work system: it keeps what it already holds for this name',
+            },
             MANUAL,
           ],
           lines: collected,
@@ -604,7 +655,15 @@ export function pairOneMachine(
           kind: 'decision',
           id: 'twin',
           twin,
-          options: [MANUAL, { id: 'skip', label: `keep it registered as '${twin}'`, resolves: 'skip' }],
+          options: [
+            MANUAL,
+            {
+              id: 'skip',
+              label: `Keep it registered as '${twin}'`,
+              resolves: 'skip',
+              effect: `nothing is changed on the work system: this agent stays registered under the name '${twin}'`,
+            },
+          ],
           commands: [
             `${pairCmd} remove ${twin}`,
             `sudo cat ${layout.serviceTokenPath} | (${pairCmd} add ${invocation.name} --fragment ${invocation.fragment} --token-stdin)`,
@@ -648,7 +707,11 @@ export function pairPortResult(outcome: PairOutcome): PairPortResult {
       return { outcome: 'refused', reason: outcome.lines.at(-1) ?? 'the pairing command refused' };
     case 'decision':
       return outcome.id === 'replace'
-        ? { outcome: 'refused', reason: 'this name is already registered: answer replace, skip or manual (re-run with --decide pair.engine=replace)' }
+        ? {
+            outcome: 'refused',
+            reason:
+              'this name is already registered on the work system. To pair it again, replacing what is registered, re-run with --decide pair.engine=replace',
+          }
         : { outcome: 'refused', reason: `this agent is already registered as '${outcome.twin}': ${outcome.commands.join(' ; then ')}` };
   }
 }

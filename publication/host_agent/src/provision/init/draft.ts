@@ -48,6 +48,7 @@ import {
   layoutPaths,
 } from '../layout';
 import { labelScope } from '../selinux';
+import { BY_HAND, BY_HAND_ONLY_STOP, SOCKET_GROUP_WHY } from './item_text';
 import { unitOptionId, workUnitLabel } from './pair';
 import { isNetworkFs, mountOf } from './parse/mounts';
 import { sandboxHides } from './parse/systemd';
@@ -183,7 +184,11 @@ export interface DraftDecision {
   readonly facts: readonly string[];
   readonly commands: readonly string[];
   readonly options: readonly ItemOption[];
+  /** Why it matters, when this decision's differs from its item's (item_text.ts whyOf). */
+  readonly why?: string;
+  /** The recommended option; a decision without one says why (`noRecommendation`). */
   readonly defaultOption?: string;
+  readonly noRecommendation?: string;
   /** No option lets init continue (only `manual`), or the choice is unsafe to default. */
   readonly blocking: boolean;
 }
@@ -337,7 +342,9 @@ export function modeText(mode: number): string {
 
 /* ── completeDraft ────────────────────────────────────────────────────────────────────── */
 
-const MANUAL: ItemOption = Object.freeze({ id: 'manual', label: 'I will settle this by hand (the commands are printed)', resolves: 'manual' });
+/** "By hand" as the only answer to a stop / beside an option init could take (item_text.ts). */
+const MANUAL_ONLY = BY_HAND_ONLY_STOP;
+const MANUAL = BY_HAND;
 
 function pickFpm(candidates: readonly FpmInstall[], vhost: Vhost | null): FpmInstall | null {
   const socket = socketOf(vhost?.fpmHandler ?? null);
@@ -436,7 +443,16 @@ function chooseVhost(domain: string, facts: HostFacts, answer: string | undefine
   const blocking = (facts_: string[]): VhostChoice => ({
     vhost: null,
     twins: [],
-    decision: { id: 'declaration.vhost', area: 'declaration', title, facts: facts_, commands: [], options: [MANUAL], defaultOption: 'manual', blocking: true },
+    decision: {
+      id: 'declaration.vhost',
+      area: 'declaration',
+      title,
+      facts: facts_,
+      commands: [],
+      options: [MANUAL_ONLY],
+      defaultOption: 'manual',
+      blocking: true,
+    },
   });
   if (exact.length === 0) {
     const server = facts.web.server ?? 'web server';
@@ -472,7 +488,12 @@ function chooseVhost(domain: string, facts: HostFacts, answer: string | undefine
     return { vhost: site.primary, twins: site.twins, decision: null };
   }
   const optionId = (site: VhostSite) => `v-${vhostSha8(site.primary)}`;
-  const options = sites.map(site => ({ id: optionId(site), label: describeSite(site), resolves: 'act' as const }));
+  const options = sites.map((site) => ({
+    id: optionId(site),
+    label: describeSite(site),
+    resolves: 'act' as const,
+    effect: `init adds its two lines to this block (${site.primary.realpath}, after asking once more): the Publication APIs are then served on port ${site.primary.port}${site.primary.ssl ? ', over TLS' : ', without TLS'}`,
+  }));
   const tls = sites.filter(site => site.primary.ssl && site.primary.port !== 80);
   const proposed = tls.length === 1 ? (tls[0] as VhostSite) : null;
   const answered = sites.find(site => answer === optionId(site)) ?? null;
@@ -487,7 +508,11 @@ function chooseVhost(domain: string, facts: HostFacts, answer: string | undefine
       facts: [`${sites.length} vhosts have ServerName ${domain}; the include goes into one`, ...sites.map(describeSite), ...redirectFacts],
       commands: [],
       options,
-      ...(proposed === null ? {} : { defaultOption: optionId(proposed) }),
+      ...(proposed === null
+        ? {
+            noRecommendation: `init cannot tell which of these blocks is the public site: ${tls.length === 0 ? 'none of them uses TLS' : 'several of them use TLS'}`,
+          }
+        : { defaultOption: optionId(proposed) }),
       blocking: false,
     },
   };
@@ -536,20 +561,32 @@ export function completeDraft(draft: DraftDeclaration, facts: HostFacts, options
   if (server === undefined) {
     const candidates = facts.web.candidates;
     if (candidates.length === 0) {
-      unfilled.push({ field: 'web.server', reason: 'no apache or nginx unit was found (host.web)' });
+      unfilled.push({ field: 'web.server', reason: 'no apache or nginx unit was found' });
     } else if (candidates.length === 1) {
       server = fill('web.server', undefined, candidates[0], `the only web server unit (${facts.web.unit ?? candidates[0]})`);
     } else {
       const answered = candidates.find(candidate => answers.get('host.web') === candidate);
       const proposed = facts.web.server ?? (candidates[0] as WebServer);
-      server = fill('web.server', undefined, answered ?? proposed, answered === undefined ? 'proposed (host.web is open)' : 'answered (host.web)');
+      server = fill(
+        'web.server',
+        undefined,
+        answered ?? proposed,
+        answered === undefined
+          ? 'proposed: the web server question is still open'
+          : 'your answer to the web server question',
+      );
       decisions.push({
         id: 'host.web',
         area: 'host',
         title: 'which web server serves the site',
         facts: [`both ${candidates.join(' and ')} are installed; init configures one`],
         commands: [],
-        options: candidates.map(candidate => ({ id: candidate, label: candidate, resolves: 'act' as const })),
+        options: candidates.map((candidate) => ({
+          id: candidate,
+          label: candidate === 'apache' ? 'Apache' : 'nginx',
+          resolves: 'act' as const,
+          effect: `init reads ${candidate}'s configuration, looks for the site in it and adds its lines there. The other web server is left alone`,
+        })),
         defaultOption: proposed,
         blocking: false,
       });
@@ -588,7 +625,7 @@ export function completeDraft(draft: DraftDeclaration, facts: HostFacts, options
       siteFpm = { ...site.fpm };
       fpm = facts.fpm.find(install => install.flavor === site.fpm?.flavor && install.version === site.fpm.version) ?? null;
     } else if (candidates.length === 0) {
-      unfilled.push({ field: 'site.fpm', reason: `no PHP-FPM ≥ ${V1_PHP_FLOOR} is installed (host.fpm_install)` });
+      unfilled.push({ field: 'site.fpm', reason: `no PHP-FPM ≥ ${V1_PHP_FLOOR} is installed` });
     } else {
       const proposed = pickFpm([...candidates], vhost) as FpmInstall;
       const answered = candidates.find(install => answers.get('declaration.fpm') === fpmOptionId(install)) ?? null;
@@ -596,7 +633,11 @@ export function completeDraft(draft: DraftDeclaration, facts: HostFacts, options
       siteFpm = { flavor: fpm.flavor, version: fpm.version };
       sources.set(
         'site.fpm',
-        candidates.length === 1 ? `the only PHP-FPM ≥ ${V1_PHP_FLOOR} (${fpm.unit})` : answered !== null ? 'answered (declaration.fpm)' : 'proposed (declaration.fpm is open)',
+        candidates.length === 1
+          ? `the only PHP-FPM ≥ ${V1_PHP_FLOOR} (${fpm.unit})`
+          : answered !== null
+            ? 'your answer to the PHP-FPM question'
+            : 'proposed: the PHP-FPM question is still open',
       );
       if (candidates.length > 1) {
         decisions.push({
@@ -605,7 +646,12 @@ export function completeDraft(draft: DraftDeclaration, facts: HostFacts, options
           title: "the PHP-FPM install v1's own pool runs in",
           facts: candidates.map(install => `${install.flavor} PHP ${install.version}: ${install.unit}${install.cli === null ? ' (no CLI)' : ''}`),
           commands: [],
-          options: candidates.map(install => ({ id: fpmOptionId(install), label: `${install.flavor} PHP ${install.version} (${install.unit})`, resolves: 'act' as const })),
+          options: candidates.map((install) => ({
+            id: fpmOptionId(install),
+            label: `${install.flavor} PHP ${install.version} (${install.unit})`,
+            resolves: 'act' as const,
+            effect: `the v1 API gets a pool of its own in ${install.unit} and runs on PHP ${install.version}. The pools already there are not touched`,
+          })),
           defaultOption: fpmOptionId(proposed),
           blocking: false,
         });
@@ -692,21 +738,31 @@ export function completeDraft(draft: DraftDeclaration, facts: HostFacts, options
         area: 'declaration',
         title: 'the account v1 runs as',
         facts: [
-          `v1.user '${v1User}' is a web or catch-all account: v1 runs in its own pool under its own account (decision A)`,
+          `v1.user '${v1User}' is a web or catch-all account: v1 runs in its own pool under its own account`,
           ...(proposalOk ? [`proposed: a new account '${v1Proposal}' that runs only the v1 pool`] : []),
         ],
         commands: [],
-        options: proposalOk ? [{ id: 'act', label: `use '${v1Proposal}'`, resolves: 'replace' }, MANUAL] : [MANUAL],
+        options: proposalOk
+          ? [
+              {
+                id: 'act',
+                label: `Use a new account, '${v1Proposal}'`,
+                resolves: 'replace',
+                effect: `init creates the locked system account '${v1Proposal}' and v1 runs under it, alone. '${v1User}' is not touched`,
+              },
+              MANUAL,
+            ]
+          : [MANUAL_ONLY],
         defaultOption: proposalOk ? 'act' : 'manual',
         blocking: true,
       });
       if (proposalOk && answers.get('declaration.v1_user') === 'act') {
         v1User = v1Proposal;
-        sources.set('v1.user', "answered (declaration.v1_user): the instance's own v1 account");
+        sources.set('v1.user', "your answer: the instance's own v1 account");
       }
     } else if (proposalOk) {
       v1User = v1Proposal;
-      sources.set('v1.user', 'proposed: a new account that runs only the v1 pool (decision A)');
+      sources.set('v1.user', 'proposed: a new account that runs only the v1 pool');
     } else {
       unfilled.push({ field: 'v1.user', reason: `the proposed name '${v1Proposal}' does not match ${UNIX_NAME_PATTERN.source}; name it in the draft` });
       decisions.push({
@@ -715,7 +771,7 @@ export function completeDraft(draft: DraftDeclaration, facts: HostFacts, options
         title: 'the account v1 runs as',
         facts: [`'${v1Proposal}' is too long for an account name: name v1.user in the draft`],
         commands: [],
-        options: [MANUAL],
+        options: [MANUAL_ONLY],
         defaultOption: 'manual',
         blocking: true,
       });
@@ -737,7 +793,12 @@ export function completeDraft(draft: DraftDeclaration, facts: HostFacts, options
         title: 'the Dédalo work engine this instance pairs with',
         facts: units.map(unit => `${unit.unit}: user ${unit.user}, group ${unit.group}, ${unit.checkout}`),
         commands: [],
-        options: units.map(unit => ({ id: unitOptionId(unit.unit), label: unit.unit, resolves: 'act' as const })),
+        options: units.map((unit) => ({
+          id: unitOptionId(unit.unit),
+          label: workUnitLabel(unit),
+          resolves: 'act' as const,
+          effect: `this server is published to by the Dédalo in ${unit.checkout}: init pairs with it as ${unit.user} and lets its group, ${unit.group}, open the agent's socket`,
+        })),
         defaultOption: unitOptionId(proposed.unit),
         blocking: false,
       });
@@ -747,15 +808,24 @@ export function completeDraft(draft: DraftDeclaration, facts: HostFacts, options
         engineGroup = workUnit.group;
         sources.set('engine_group', `the group of ${workUnitLabel(workUnit)}`);
       } else {
-        unfilled.push({ field: 'engine_group', reason: 'no Dédalo work unit runs here; name the group of the account that runs Dédalo' });
+        unfilled.push({
+          field: 'engine_group',
+          reason:
+            'no Dédalo service runs here to read it from: name the group the account that runs Dédalo already has (init never creates it)',
+        });
         if (units.length === 0) {
           decisions.push({
             id: 'declaration.work_unit',
             area: 'declaration',
-            title: 'the group of the account that runs Dédalo (engine_group)',
-            facts: ['no dedalo-ts unit was found; a unix listener needs the engine group (the socket is 0660 with it)'],
+            title: 'the group of the account that runs Dédalo',
+            why: SOCKET_GROUP_WHY,
+            facts: [
+              'init found no Dédalo service on this server to read that account from, and the draft names no group (engine_group)',
+              'it is not a group to create: find the account that runs Dédalo (the one its service runs as, or the one you start it with); the command shown prints its group',
+              'put that name in the draft as engine_group and run install.sh again',
+            ],
             commands: ['id -gn <the account that runs Dédalo>'],
-            options: [MANUAL],
+            options: [MANUAL_ONLY],
             defaultOption: 'manual',
             blocking: true,
           });
@@ -786,16 +856,27 @@ export function completeDraft(draft: DraftDeclaration, facts: HostFacts, options
         ...(proposal === null ? ['no free, untyped port found above it'] : [`proposed: ${proposal} (free and untyped)`]),
       ],
       commands: [],
-      options: proposal === null ? [MANUAL] : [{ id: `port-${proposal}`, label: `use ${proposal}`, resolves: 'act' }, MANUAL],
+      options:
+        proposal === null
+          ? [MANUAL_ONLY]
+          : [
+              {
+                id: `port-${proposal}`,
+                label: `Use port ${proposal}`,
+                resolves: 'act',
+                effect: `the Publication API v2 listens on 127.0.0.1:${proposal}, and the web server is pointed at it. Nothing outside this machine reaches that port`,
+              },
+              MANUAL,
+            ],
       defaultOption: proposal === null ? 'manual' : `port-${proposal}`,
       blocking: proposal === null,
     });
     if (answered !== null && answered >= 1 && answered <= 65535) {
       v2Port = answered;
-      sources.set('v2.port', 'answered (declaration.v2_port)');
+      sources.set('v2.port', 'your answer to the port question');
     } else if (proposal !== null && givenPort === undefined) {
       v2Port = proposal;
-      sources.set('v2.port', 'proposed (declaration.v2_port is open)');
+      sources.set('v2.port', 'proposed: the port question is still open');
     }
   }
   const v2 = {
@@ -824,13 +905,13 @@ export function completeDraft(draft: DraftDeclaration, facts: HostFacts, options
         siteFpm !== undefined && server !== undefined
           ? fpmLayout(instance, siteFpm.flavor, siteFpm.version, server).cli
           : (fpmCandidates(facts).find(install => install.cli !== null)?.cli ?? DEFAULTS.phpBin),
-        siteFpm !== undefined ? "the site's PHP-FPM install (S5)" : 'the installed PHP CLI',
+        siteFpm !== undefined ? "the site's PHP-FPM install" : 'the installed PHP CLI',
       ) as string);
   // The family a v2-only site's logs follow (layout.ts OsFamily): no FPM flavour to derive it from.
   const osFamily: OsFamily | undefined =
     site === undefined || servesV1
       ? site?.os_family
-      : fill('site.os_family', site.os_family, webFlavor, `the host's ${webFlavor} family (host.os)`);
+      : fill('site.os_family', site.os_family, webFlavor, `the host's ${webFlavor} family`);
 
   /* assemble */
   const layoutDecision = (finalKind: LayoutKind | null): void => {
@@ -938,7 +1019,15 @@ export function layoutDecisionFor(input: {
       title: `where this instance lives (${home} cannot be given to root)`,
       facts: [...reasons, `system layout: ${systemPathsFact(instance)}`],
       commands: [],
-      options: [{ id: 'system', label: 'the system layout (/srv + /opt)', resolves: 'act' }, MANUAL],
+      options: [
+        {
+          id: 'system',
+          label: 'Use the system directories (/srv and /opt)',
+          resolves: 'act',
+          effect: SYSTEM_LAYOUT_EFFECT,
+        },
+        MANUAL,
+      ],
       defaultOption: 'system',
       blocking: true,
     };
@@ -947,12 +1036,25 @@ export function layoutDecisionFor(input: {
     return {
       id: 'declaration.layout',
       area: 'declaration',
-      title: 'where this instance lives (decision B)',
-      facts: [`home layout: ${homePathsFact(home)}; then ${home} is made root:root (home.root)`, `system layout: ${systemPathsFact(instance)}`],
+      title: 'where this instance lives',
+      facts: [
+        `home layout: ${homePathsFact(home)}; then ${home} is made root:root`,
+        `system layout: ${systemPathsFact(instance)}`,
+      ],
       commands: [],
       options: [
-        { id: 'home', label: `the per-site home ${home}`, resolves: 'act' },
-        { id: 'system', label: 'the system layout (/srv + /opt)', resolves: 'act' },
+        {
+          id: 'home',
+          label: `Inside the site's home, ${home}`,
+          resolves: 'act',
+          effect: `everything this install owns sits under ${home}, beside the website. For that ${home} itself becomes root's (root:root); the entries inside it keep their owners`,
+        },
+        {
+          id: 'system',
+          label: 'In the system directories (/srv and /opt)',
+          resolves: 'act',
+          effect: SYSTEM_LAYOUT_EFFECT,
+        },
       ],
       defaultOption: 'home',
       blocking: false,
@@ -960,6 +1062,9 @@ export function layoutDecisionFor(input: {
   }
   return null;
 }
+
+const SYSTEM_LAYOUT_EFFECT =
+  "everything this install owns sits under /srv and /opt. The site's home directory is not touched and keeps its owner";
 
 function homePathsFact(home: string): string {
   const paths = layoutPaths('home', 'x', home);

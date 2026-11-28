@@ -848,11 +848,11 @@ function step(ctx: ActContext, item: Item, action: InitAction, state: RunState):
     case 'keep_ref':
       return keepRef(ctx, action);
     case 'verify_agent':
-      return fromPort(ctx.ports.verifyAgent(), 'the agent check (B4)');
+      return fromPort(ctx.ports.verifyAgent(), 'the agent check');
     case 'pair':
-      return fromPort(ctx.ports.pair(action.invocation), 'pairing (B5)');
+      return fromPort(ctx.ports.pair(action.invocation), 'pairing');
     case 'pair_package':
-      return fromPort(ctx.ports.pairPackage(action), 'the sealed pairing package (B5)');
+      return fromPort(ctx.ports.pairPackage(action), 'the sealed pairing package');
     case 'pair_package_remove':
       return removePairingPackage(ctx, action);
     default: {

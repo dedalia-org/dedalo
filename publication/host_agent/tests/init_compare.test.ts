@@ -7,36 +7,53 @@
  * edits as {path, beforeSha, edit}, the declaration body = canonicalDeclaration.
  */
 import { describe, expect, test } from 'bun:test';
-import { HOME_ROOT_MODE } from '../src/provision/layout';
-import type { HostDeclaration } from '../src/provision/layout';
+import { stamp } from '../src/provision/hash';
 import { parseInitArgs } from '../src/provision/init/args';
 import type { ComparedItem } from '../src/provision/init/compare';
-import { assertNoSkipTrap } from '../src/provision/init/item_rules';
-import { ITEM_IDS, compare, isKnownItemId, unknownAnswers } from '../src/provision/init/compare';
-import { TYPED_ACTION_KINDS, classifyDecision, typedMarkProblems } from '../src/provision/init/decision_class';
+import {
+  compare,
+  ITEM_ID_FAMILIES,
+  ITEM_IDS,
+  isKnownItemId,
+  shellWord,
+  unknownAnswers,
+} from '../src/provision/init/compare';
+import {
+  classifyDecision,
+  TYPED_ACTION_KINDS,
+  typedMarkProblems,
+} from '../src/provision/init/decision_class';
 import type { DraftDeclaration } from '../src/provision/init/draft';
 import { completeDraft, vhostSha8 } from '../src/provision/init/draft';
+import {
+  assertExplained,
+  assertNoSkipTrap,
+  explainProblems,
+  skipTrapChains,
+} from '../src/provision/init/item_rules';
+import { BY_HAND, WHY_KEYS, whyOf } from '../src/provision/init/item_text';
 import type { CompareCtx, DeclaredFacts, HostFacts, InitAction } from '../src/provision/init/types';
 import { insertApacheReference, insertNginxReference } from '../src/provision/init/web_edit';
-import { canonicalDeclaration } from '../src/provision/schema';
-import { stamp } from '../src/provision/hash';
+import type { HostDeclaration } from '../src/provision/layout';
+import { HOME_ROOT_MODE } from '../src/provision/layout';
 import type { HostState } from '../src/provision/plan';
+import { canonicalDeclaration } from '../src/provision/schema';
 import type { SelinuxModuleObserved } from '../src/provision/selinux_module';
-import { SELINUX_MODULE_KIND, renderSelinuxModule } from '../src/provision/selinux_module';
+import { renderSelinuxModule, SELINUX_MODULE_KIND } from '../src/provision/selinux_module';
 import {
-  DOMAIN,
-  HOME,
-  INSTANCE,
-  PIN,
   appStreamFpm,
   args,
   compareCtx,
+  DOMAIN,
   debianFpm,
   debianHost,
   declaredConverged,
   declaredFresh,
   draft,
   elHost,
+  HOME,
+  INSTANCE,
+  PIN,
   remiFpm,
   stagedSource,
   v2Draft,
@@ -44,6 +61,7 @@ import {
   withInstanceAccounts,
   workUnit,
 } from './fixtures/init_drafts';
+import { itemJargon, jargonIn } from './fixtures/init_jargon';
 
 /* ── the harness ─────────────────────────────────────────────────────────────────────── */
 
@@ -58,6 +76,14 @@ interface Scn {
 }
 
 const ALL: ComparedItem[] = [];
+/**
+ * The item_text.ts WHY keys no scenario of this file reaches as a decision using the table's
+ * sentence (shrink-only: a new scenario that reaches one removes it here). The pairing keys are
+ * proved in tests/init_pair.test.ts.
+ */
+const UNPROVED_WHY: readonly string[] = ['account.agent_user', 'account.v2_user', 'pair.package'];
+/** Every list compare returned, whole (the cross-item laws read a list, not a pile of items). */
+const LISTS: ComparedItem[][] = [];
 
 /** declaredFresh() whose observed host holds this policy module (selinux.v2_policy). */
 function withModule(module: SelinuxModuleObserved): DeclaredFacts {
@@ -77,6 +103,7 @@ function run(scn: Scn = {}) {
   const completion = completeDraft(scn.draft ?? draft(), facts, { ...options, declared });
   const items = compare(facts, completion, declared, compareCtx(scn.ctx));
   ALL.push(...items);
+  LISTS.push(items);
   return { items, completion, get: (id: string) => items.find(row => row.id === id) };
 }
 
@@ -221,7 +248,27 @@ const ROWS: readonly (readonly [string, () => Scn, string, Expect])[] = [
   ['kernel below the floor', () => ({ facts: { ...elHost(), kernel: { release: '4.18.0-553.el8_10.x86_64', meetsFloor: false } } }), 'host.kernel', { blocking: true, fact: /below Bun's documented floor 5\.1/ }],
   // host.noexec
   ['noexec /opt under system', () => ({ draft: draft({ layout: 'system' }), facts: { ...debianHost(), mounts: [...debianHost().mounts, { mountPoint: '/opt', fsType: 'ext4', readOnly: false, noexec: true, seclabel: false, context: null }] } }), 'host.noexec', { blocking: true, fact: /noexec/, command: /findmnt -T/ }],
-  ['noexec INIT_BASE', () => ({ facts: { ...debianHost(), mounts: [...debianHost().mounts, { mountPoint: '/var', fsType: 'ext4', readOnly: false, noexec: true, seclabel: false, context: null }] } }), 'host.noexec', { blocking: true, fact: /INIT_BASE/ }],
+  [
+    'noexec INIT_BASE',
+    () => ({
+      facts: {
+        ...debianHost(),
+        mounts: [
+          ...debianHost().mounts,
+          {
+            mountPoint: '/var',
+            fsType: 'ext4',
+            readOnly: false,
+            noexec: true,
+            seclabel: false,
+            context: null,
+          },
+        ],
+      },
+    }),
+    'host.noexec',
+    { blocking: true, fact: /init's own directory \/var\/lib/ },
+  ],
   ['noexec home under home layout: a layout reason, not this item', () => ({ draft: draft({ layout: 'home' }), facts: { ...debianHost(), mounts: [...debianHost().mounts, { mountPoint: '/home', fsType: 'ext4', readOnly: false, noexec: true, seclabel: false, context: null }] } }), 'host.noexec', { list: 'right' }],
   ['noexec home → layout system/manual', () => ({ facts: { ...debianHost(), mounts: [...debianHost().mounts, { mountPoint: '/home', fsType: 'ext4', readOnly: false, noexec: true, seclabel: false, context: null }] } }), 'declaration.layout', { list: 'decision', blocking: true, options: ['system', 'manual'] }],
   // host.fapolicyd, host.fapolicyd_integrity (owner decision 2026-10-09): the trust is AUTOMATIC
@@ -276,7 +323,12 @@ const ROWS: readonly (readonly [string, () => Scn, string, Expect])[] = [
   // host.selinux / tools / root context
   ['selinux absent', () => ({}), 'host.selinux', { list: 'right', fact: /no labels needed/ }],
   ['selinux disabled with the store', () => ({ facts: withSelinux(elHost(), { mode: 'disabled' }) }), 'host.selinux', { list: 'right', fact: /registered for a later enable/ }],
-  ['selinux enforcing el', () => ({ facts: elHost() }), 'host.selinux', { list: 'right', fact: /labels will be managed/ }],
+  [
+    'selinux enforcing el',
+    () => ({ facts: elHost() }),
+    'host.selinux',
+    { list: 'right', fact: /init manages the labels/ },
+  ],
   ['selinux enforcing debian', () => ({ facts: withSelinux(debianHost(), { mode: 'enforcing', policy: 'default' }) }), 'host.selinux', { blocking: true, fact: /debian system: not supported/ }],
   ['selinux mls', () => ({ facts: withSelinux(elHost(), { policy: 'mls' }) }), 'host.selinux', { blocking: true, fact: /mls/ }],
   ['selinux tools missing', () => ({ facts: withSelinux(elHost(), { tools: { semanage: false, restorecon: false, getsebool: true } }) }), 'host.selinux_tools', { blocking: true, command: /policycoreutils-python-utils/ }],
@@ -305,7 +357,12 @@ const ROWS: readonly (readonly [string, () => Scn, string, Expect])[] = [
   ['home documentroot elsewhere', () => ({ facts: { ...debianHost(), web: { ...debianHost().web, vhosts: [vhost({ documentRoot: '/var/www/example' })] } } }), 'declaration.home', { list: 'right', fact: /outside/ }],
   ['home forbidden', () => ({ draft: draft({ site: { domain: DOMAIN, home: '/srv' }, layout: 'system' }) }), 'declaration.home', { blocking: true, fact: /holds other sites/ }],
   ['v1 user www-data', () => ({ draft: draft({ v1: { user: 'www-data' } }) }), 'declaration.v1_user', { blocking: true, options: ['act', 'manual'] }],
-  ['v1 user right', () => ({}), 'declaration.v1_user', { list: 'right', fact: /decision A/ }],
+  [
+    'v1 user right',
+    () => ({}),
+    'declaration.v1_user',
+    { list: 'right', fact: /in its own PHP-FPM pool/ },
+  ],
   ['state root foreign (home)', () => ({ draft: draft({ layout: 'home' }), declared: { ...declaredFresh(), stateRoot: 'foreign' } }), 'declaration.state_root', { blocking: true, options: ['relocate', 'manual'], defaultOption: 'relocate', fact: /dedalo_publication/ }],
   ['state root foreign (system)', () => ({ draft: draft({ layout: 'system' }), declared: { ...declaredFresh(), stateRoot: 'foreign' } }), 'declaration.state_root', { blocking: true, options: ['manual'] }],
   ['state root right', () => ({}), 'declaration.state_root', { list: 'right' }],
@@ -395,13 +452,68 @@ const ROWS: readonly (readonly [string, () => Scn, string, Expect])[] = [
   // declaration.write
   ['declaration new', () => ({}), 'declaration.write', { list: 'change', action: 'write_declaration' }],
   ['declaration up to date', () => converged(), 'declaration.write', { list: 'right' }],
-  ['declaration draft differs from the host', () => ({ existing: { ...(completeDraft(draft(), debianHost()).declaration as HostDeclaration), releases_retained: 5 } }), 'declaration.write', { list: 'decision', options: ['act', 'manual'], action: 'write_declaration', fact: /run init again WITHOUT --draft/ }],
+  [
+    'declaration draft differs from the host',
+    () => ({
+      existing: {
+        ...(completeDraft(draft(), debianHost()).declaration as HostDeclaration),
+        releases_retained: 5,
+      },
+    }),
+    'declaration.write',
+    {
+      list: 'decision',
+      options: ['act', 'manual'],
+      blocking: true,
+      action: 'write_declaration',
+      fact: /run init again WITHOUT --draft/,
+    },
+  ],
   ['declaration changed without a draft', () => ({ existing: { ...(completeDraft(draft(), debianHost()).declaration as HostDeclaration), releases_retained: 5 }, ctx: { args: args({ draft: null }) } }), 'declaration.write', { list: 'change' }],
   // provision.apply
   ['apply pending', () => ({}), 'provision.apply', { list: 'change', action: 'provision_apply', after: ['declaration.write'] }],
   ['apply nothing to do', () => converged(), 'provision.apply', { list: 'right' }],
   ['apply steps', () => ({ declared: { ...declaredFresh(), plan: [{ op: 'daemon-reload' }, { op: 'restart', unit: 'x' }], selinuxPending: [{ path: '/a', from: 'var_t', to: 'usr_t' }] } }), 'provision.apply', { list: 'change', fact: /relabel \/a: var_t → usr_t/ }],
-  ['apply hand-edited artifact', () => ({ declared: { ...declaredFresh(), plan: { reasons: ["'/etc/x' (web_include) was edited by hand since the provisioner wrote it — move it aside or restore it"] } as never } }), 'provision.apply', { list: 'decision', options: ['manual'], blocking: false }],
+  [
+    'apply hand-edited artifact',
+    () => ({
+      declared: {
+        ...declaredFresh(),
+        plan: {
+          reasons: [
+            "'/etc/x' (web_include) was edited by hand since the provisioner wrote it — move it aside or restore it",
+          ],
+        } as never,
+      },
+    }),
+    'provision.apply',
+    {
+      list: 'decision',
+      options: ['manual'],
+      blocking: true,
+      fact: /a file init wrote was changed afterwards/,
+    },
+  ],
+  [
+    'apply: a file that is not ours in the way',
+    () => ({
+      declared: {
+        ...declaredFresh(),
+        plan: {
+          reasons: [
+            "'/etc/x' exists and was not written by this provisioner (no stamp) — move it aside",
+          ],
+        } as never,
+      },
+    }),
+    'provision.apply',
+    {
+      list: 'decision',
+      options: ['manual'],
+      blocking: true,
+      fact: /a file init did not write sits at a path this install needs/,
+    },
+  ],
   ['apply selinux refusal', () => ({ declared: { ...declaredFresh(), plan: { reasons: ["an operator fcontext rule on '/x' has type var_t"] } as never } }), 'provision.apply', { blocking: true, command: /semanage fcontext -l -C/ }],
   ['apply refusal before the accounts', () => ({ declared: { ...declaredFresh(), plan: { reasons: ["user 'demo_agent' does not exist"] } as never } }), 'provision.apply', { list: 'change', fact: /recomputed after/ }],
   ['apply refusal on a converged host', () => converged(undefined, { plan: { reasons: ['something else'] } as never }), 'provision.apply', { blocking: true }],
@@ -458,7 +570,12 @@ const ROWS: readonly (readonly [string, () => Scn, string, Expect])[] = [
   // web.nginx_map / web.logs
   ['nginx map conf_d', () => ({ facts: nginx() }), 'web.nginx_map', { list: 'right', fact: /one map serves every instance/ }],
   ['nginx map none', () => ({ facts: nginx({ confDInHttp: false }) }), 'web.nginx_map', { list: 'decision', optional: true, blocking: false, command: /^include \/etc\/nginx\/conf\.d\/dedalo_media_map\.conf;$/ }],
-  ['nginx map none by choice', () => ({ facts: nginx(), draft: draft({ web: { nginx_map: 'none' } }) }), 'web.nginx_map', { list: 'right', fact: /operator's/ }],
+  [
+    'nginx map none by choice',
+    () => ({ facts: nginx(), draft: draft({ web: { nginx_map: 'none' } }) }),
+    'web.nginx_map',
+    { list: 'right', fact: /stays yours/ },
+  ],
   ['logs outside', () => ({ facts: { ...debianHost(), web: { ...debianHost().web, vhosts: [vhost({ errorLog: '/var/log/apache2/example.err' })] } } }), 'web.logs', { list: 'decision', optional: true, after: ['provision.apply'] }],
   ['logs right', () => ({}), 'web.logs', { list: 'right', fact: /logrotate\.d\/dedalo_demo_web rotates \/var\/log\/apache2\/example\.org/ }],
   // owner decision 1(c): a log under the home is never the default; under a sandboxed unit (Ubuntu 26.04's
@@ -611,15 +728,425 @@ describe('compare: a dual-stack site (address-family twins, draft.ts vhostTwins)
 
 describe('compare: no trap answer', () => {
   test('a required item offering skip is refused where it is built; an optional one may offer it', () => {
-    const skip = { id: 'skip', label: 'leave it', resolves: 'skip' as const };
+    const skip = {
+      id: 'skip',
+      label: 'leave it',
+      resolves: 'skip' as const,
+      effect: 'what choosing it does',
+    };
     expect(() => assertNoSkipTrap('web.logs', [skip], false)).toThrow(/required yet offers 'skip'/);
     expect(() => assertNoSkipTrap('web.logs', [skip], true)).not.toThrow();
-    expect(() => assertNoSkipTrap('x.y', [{ id: 'keep', label: 'keep', resolves: 'skip' }], false)).toThrow(/'keep'/);
+    expect(() =>
+      assertNoSkipTrap(
+        'x.y',
+        [{ id: 'keep', label: 'keep', resolves: 'skip', effect: 'what choosing it does' }],
+        false,
+      ),
+    ).toThrow(/'keep'/);
   });
   test('over every scenario of this file: no required item offers an option that resolves skip', () => {
     const traps = ALL.filter(row => !row.optional && (row.options ?? []).some(option => option.resolves === 'skip')).map(row => row.id);
     expect(ALL.length).toBeGreaterThan(100); // the census is not vacuous
     expect([...new Set(traps)]).toEqual([]);
+  });
+});
+
+describe('compare: no trap answer, across items (review of 1f882bd3bb)', () => {
+  const skip = {
+    id: 'skip',
+    label: 'leave it',
+    resolves: 'skip' as const,
+    effect: 'nothing is changed',
+  };
+  const row = (
+    id: string,
+    optional: boolean,
+    after: string[] = [],
+    options: readonly (typeof BY_HAND)[] = [BY_HAND],
+  ) => ({ id, optional, after, options });
+
+  test('a required item running after a skippable optional one is a trap — directly or through another item', () => {
+    const logs = row('web.logs', true, [], [BY_HAND, skip]);
+    expect(skipTrapChains([logs, row('init.keep_ref', false, ['web.logs'])])).toEqual([
+      "required 'init.keep_ref' runs after optional 'web.logs', which may be skipped: skipping it would refuse the whole run",
+    ]);
+    // Through an optional item that is not itself skippable: run.ts drops it too, and the required one after it.
+    expect(
+      skipTrapChains([
+        logs,
+        row('pair.engine', true, ['web.logs']),
+        row('init.keep_ref', false, ['pair.engine']),
+      ]),
+    ).toHaveLength(1);
+    // Not a trap: an optional item after it; a required item after an optional one that cannot be skipped.
+    expect(skipTrapChains([logs, row('pair.engine', true, ['web.logs'])])).toEqual([]);
+    expect(
+      skipTrapChains([row('pair.engine', true), row('init.keep_ref', false, ['pair.engine'])]),
+    ).toEqual([]);
+  });
+
+  test('over every list of this file: no required item runs after a skippable one (and skippable items ARE emitted)', () => {
+    expect(LISTS.length).toBeGreaterThan(100);
+    expect([...new Set(LISTS.flatMap((list) => skipTrapChains(list)))]).toEqual([]);
+    const skippable = new Set(
+      ALL.filter(
+        (item) =>
+          item.optional && (item.options ?? []).some((option) => option.resolves === 'skip'),
+      ).map((item) => item.id),
+    );
+    for (const id of ['web.logs', 'host.fapolicyd_integrity', 'web.nginx_map'])
+      expect(skippable).toContain(id);
+  });
+});
+
+describe('compare: every question explains itself (clarity plan §3.2)', () => {
+  const decisions = () => ALL.filter((row) => row.list === 'decision');
+
+  test('where an item is built: a decision without a why, an option without an effect, or no recommended option is refused', () => {
+    const option = { id: 'act', label: 'Do it', resolves: 'act' as const, effect: 'init does it' };
+    const ok = {
+      id: 'x.y',
+      list: 'decision' as const,
+      title: 'a thing to settle',
+      why: 'it matters because',
+      options: [option],
+      defaultOption: 'act',
+    };
+    expect(explainProblems(ok)).toEqual([]);
+    expect(() => assertExplained(ok)).not.toThrow();
+    expect(() => assertExplained({ ...ok, why: undefined })).toThrow(
+      /'x\.y' does not explain itself: a decision must say why it matters/,
+    );
+    expect(() => assertExplained({ ...ok, why: '  ' })).toThrow(/why it matters/);
+    expect(() => assertExplained({ ...ok, why: 'A thing to settle' })).toThrow(
+      /only repeats its title/,
+    );
+    expect(() => assertExplained({ ...ok, options: [{ ...option, effect: '' }] })).toThrow(
+      /option 'act' does not say what choosing it does/,
+    );
+    expect(() => assertExplained({ ...ok, options: [{ ...option, effect: 'do it' }] })).toThrow(
+      /only repeats its label/,
+    );
+    expect(() => assertExplained({ ...ok, defaultOption: undefined })).toThrow(
+      /marks no recommended option and does not say why/,
+    );
+    expect(() => assertExplained({ ...ok, defaultOption: 'other' })).toThrow(
+      /'other' is not one of its options/,
+    );
+    expect(() => assertExplained({ ...ok, noRecommendation: 'init cannot tell' })).toThrow(
+      /both recommends an option and says it recommends none/,
+    );
+    expect(() =>
+      assertExplained({ ...ok, defaultOption: undefined, noRecommendation: 'init cannot tell' }),
+    ).not.toThrow();
+    // An option on a `change` item explains itself too; a `right` item needs no why.
+    expect(() =>
+      assertExplained({
+        ...ok,
+        list: 'change',
+        why: undefined,
+        options: [{ ...option, effect: ' ' }],
+      }),
+    ).toThrow(/effect/);
+    expect(() => assertExplained({ id: 'x.y', list: 'right', title: 't' })).not.toThrow();
+  });
+
+  test('compare REFUSES to build a list holding a question that does not explain itself (the rule runs where items are built, not only in this census)', () => {
+    const facts = debianHost();
+    const completion = completeDraft(draft(), facts, {
+      existing: null,
+      answers: new Map(),
+      declared: declaredFresh(),
+    });
+    const port = {
+      id: 'declaration.v2_port' as const,
+      area: 'declaration' as const,
+      title: 'the port',
+      facts: [],
+      commands: [],
+      blocking: false,
+    };
+    const option = {
+      id: 'port-3101',
+      label: 'Use port 3101',
+      resolves: 'act' as const,
+      effect: 'v2 listens on 3101',
+    };
+    const withDecision = (decision: object) => () =>
+      compare(
+        facts,
+        { ...completion, decisions: [decision as never] },
+        declaredFresh(),
+        compareCtx(),
+      );
+    expect(withDecision({ ...port, options: [option], defaultOption: 'port-3101' })).not.toThrow();
+    expect(
+      withDecision({ ...port, options: [{ ...option, effect: '' }], defaultOption: 'port-3101' }),
+    ).toThrow(
+      /'declaration\.v2_port' does not explain itself: option 'port-3101' does not say what choosing it does/,
+    );
+    expect(withDecision({ ...port, options: [option] })).toThrow(
+      /marks no recommended option and does not say why/,
+    );
+    expect(
+      withDecision({ ...port, why: ' ', options: [option], defaultOption: 'port-3101' }),
+    ).toThrow(/a decision must say why it matters/);
+  });
+
+  test('over every scenario of this file: every decision has its why, every option its effect, and exactly one recommended option or the reason there is none', () => {
+    expect(decisions().length).toBeGreaterThan(150); // the census is not vacuous
+    expect([
+      ...new Set(
+        ALL.flatMap((row) => explainProblems(row).map((problem) => `${row.id}: ${problem}`)),
+      ),
+    ]).toEqual([]);
+    // What the contract MEANS, measured on the items themselves (not through explainProblems):
+    for (const row of decisions()) {
+      expect((row.why ?? '').length, `${row.id} why`).toBeGreaterThan(30);
+      for (const option of row.options ?? [])
+        expect(option.effect.length, `${row.id}=${option.id} effect`).toBeGreaterThan(30);
+      const recommended = (row.options ?? []).filter((option) => option.id === row.defaultOption);
+      expect(
+        recommended.length + (row.noRecommendation === undefined ? 0 : 1),
+        `${row.id} recommended`,
+      ).toBe(1);
+    }
+    // The only decision that recommends nothing: several vhosts and no single TLS one to prefer.
+    const twoTls = run({
+      facts: {
+        ...debianHost(),
+        web: {
+          ...debianHost().web,
+          vhosts: [
+            vhost(),
+            vhost({ port: 8443, realpath: '/etc/apache2/sites-enabled/other.conf' }),
+          ],
+        },
+      },
+    }).get('declaration.vhost');
+    expect(twoTls).toMatchObject({
+      list: 'decision',
+      noRecommendation:
+        'init cannot tell which of these blocks is the public site: several of them use TLS',
+    });
+    expect(twoTls?.defaultOption).toBeUndefined();
+    expect(classifyDecision(twoTls as ComparedItem)).toEqual({ kind: 'choose', enter: null });
+    expect([
+      ...new Set(
+        decisions()
+          .filter((row) => row.noRecommendation !== undefined)
+          .map((row) => row.id),
+      ),
+    ]).toEqual(['declaration.vhost']);
+    // Every kind of answer is exercised: an acting choice, by hand, leave it, a typed confirmation.
+    const options = decisions().flatMap((row) => row.options ?? []);
+    for (const resolves of ['act', 'manual', 'skip', 'relocate', 'replace'])
+      expect(
+        options.some((option) => option.resolves === resolves),
+        resolves,
+      ).toBe(true);
+    expect(options.some((option) => option.confirm === 'typed')).toBe(true);
+  });
+
+  test('the why table has no stale key, and every decision this file produced found its why there or stated its own', () => {
+    for (const key of WHY_KEYS) {
+      const known = key.endsWith('.')
+        ? (ITEM_ID_FAMILIES as readonly string[]).includes(key)
+        : (ITEM_IDS as readonly string[]).includes(key);
+      expect(known, `item_text.ts WHY key '${key}'`).toBe(true);
+    }
+    const used = new Set(
+      decisions()
+        .filter((row) => row.why === whyOf(row.id))
+        .map((row) => ITEM_ID_FAMILIES.find((prefix) => row.id.startsWith(prefix)) ?? row.id),
+    );
+    // A key no scenario reaches as a decision is not proved by this census: name them, shrink-only.
+    const unproved = WHY_KEYS.filter((key) => !used.has(key)).sort();
+    expect(unproved).toEqual([...UNPROVED_WHY]);
+  });
+
+  test("the group question (measured 2026-11-28: \"engine_group 'x' does not exist\" — a new group? the work system's? must I create it?)", () => {
+    const missing = run({ draft: draft({ engine_group: 'nosuch' }) }).get('account.engine_group');
+    if (missing === undefined) throw new Error('account.engine_group not emitted');
+    const text = [missing.title, missing.why, ...missing.facts].join('\n');
+    // Which group it is, that init never creates it, and the account to read it from.
+    expect(missing.title).toBe('the group of the account that runs Dédalo (nosuch)');
+    expect(text).toContain('the group the account that runs Dédalo already has');
+    expect(text).toContain('init never creates it');
+    expect(text).toContain(`the account that runs Dédalo here is ${workUnit().user}`);
+    expect(text).toContain(`\`id -gn ${workUnit().user}\` prints its group`);
+    expect(missing.commands).toContain(`id -nG ${workUnit().user}`);
+    // …and it is a stop init cannot settle: one by-hand answer, saying nothing is changed meanwhile.
+    expect(missing.options?.map((option) => option.id)).toEqual(['manual']);
+    expect(missing.options?.[0]?.effect).toContain(
+      'changes nothing on this server until it is done',
+    );
+  });
+});
+
+describe('compare: internal words stay internal (clarity plan §3.4)', () => {
+  test('over every scenario of this file: no title, fact, why, option label or effect holds a word of the closed list', () => {
+    expect(ALL.length).toBeGreaterThan(100);
+    expect([...new Set(ALL.flatMap(itemJargon))]).toEqual([]);
+  });
+
+  test('a planted word goes red in each place an operator reads (the gate is not blind to any field)', () => {
+    const vhostItem = run().get(`web.vhost.${vhostSha8(vhost())}`);
+    if (vhostItem === undefined || vhostItem.options === undefined)
+      throw new Error('web.vhost not emitted');
+    expect(itemJargon(vhostItem)).toEqual([]);
+    const first = vhostItem.options[0] as NonNullable<typeof vhostItem.options>[number];
+    const planted: ComparedItem[] = [
+      { ...vhostItem, title: `${vhostItem.title} (init.keep_ref)` },
+      { ...vhostItem, facts: [...vhostItem.facts, 'recommended, not required: skip keeps it'] },
+      { ...vhostItem, why: `${vhostItem.why} (decision A)` },
+      {
+        ...vhostItem,
+        options: [{ ...first, label: "answer 'act'" }, ...vhostItem.options.slice(1)],
+      },
+      {
+        ...vhostItem,
+        options: [
+          { ...first, effect: `${first.effect}; then answer manual` },
+          ...vhostItem.options.slice(1),
+        ],
+      },
+      { ...vhostItem, noRecommendation: 'see B5' },
+    ];
+    for (const item of planted)
+      expect(itemJargon(item).length, JSON.stringify(item).slice(0, 80)).toBeGreaterThan(0);
+    // The one place an id and a code belong is left alone.
+    expect(
+      jargonIn(`to answer it without being asked: --decide ${vhostItem.id}=<act | manual>`),
+    ).toEqual([]);
+    expect(
+      jargonIn('remove it once the work host is paired: --decide pair.package=remove'),
+    ).toEqual([]);
+  });
+});
+
+describe('compare: the review of 1f882bd3bb', () => {
+  const existing = () => ({
+    ...(completeDraft(draft(), debianHost()).declaration as HostDeclaration),
+    releases_retained: 5,
+  });
+
+  test('declaration.write, draft ≠ host: BLOCKING, so "keep the file" holds back everything planned from the draft; no prose printed as a command', () => {
+    const { items, get } = run({ existing: existing() });
+    const write = get('declaration.write');
+    expect(write).toMatchObject({
+      list: 'decision',
+      blocking: true,
+      optional: false,
+      defaultOption: 'act',
+      commands: [],
+    });
+    expect(write?.options?.find((option) => option.id === 'manual')?.effect).toContain(
+      'does nothing that depends on it',
+    );
+    // What waits for it (transitively): provision apply and every step computed from the draft.
+    const waiting = new Set(['declaration.write']);
+    for (const row of items) if (row.after.some((id) => waiting.has(id))) waiting.add(row.id);
+    for (const id of [
+      'provision.apply',
+      'api_config.v2_env',
+      `web.vhost.${vhostSha8(vhost())}`,
+      'provision.restart',
+      'verify.agent',
+      'pair.engine',
+    ])
+      expect(waiting, id).toContain(id);
+  });
+
+  test('provision.apply: a hand-edited or foreign file is BLOCKING (init never answers it for the operator and goes on); a fresh host never lands there', () => {
+    const fresh = run().get('provision.apply');
+    expect(fresh).toMatchObject({ list: 'change', blocking: false });
+    for (const [reason, title] of [
+      [
+        "'/etc/x' (web_include) was edited by hand since the provisioner wrote it — move it aside or restore it",
+        'a provisioned file was edited by hand',
+      ],
+      [
+        "'/etc/x' exists and was not written by this provisioner (no stamp) — move it aside",
+        'a file is in the way of provision apply',
+      ],
+      ["'/etc/x' is stamped for instance 'other'", 'a file is in the way of provision apply'],
+    ] as const) {
+      const row = run({
+        declared: { ...declaredFresh(), plan: { reasons: [reason] } as never },
+      }).get('provision.apply');
+      expect(row).toMatchObject({
+        list: 'decision',
+        blocking: true,
+        optional: false,
+        title,
+        commands: [],
+      });
+      expect(row?.options?.map((option) => option.id)).toEqual(['manual']);
+      expect(classifyDecision(row as ComparedItem).kind).toBe('needs_action');
+      expect(row?.facts[0]).toBe(reason);
+    }
+  });
+
+  test('host.fpm_config_test: a missing directory is printed as ONE shell word; a path with a control character is never printed as a command', () => {
+    expect(shellWord('/home/example.org/dedalo/v1')).toBe('/home/example.org/dedalo/v1');
+    expect(shellWord('/srv/my site/v1')).toBe("'/srv/my site/v1'");
+    expect(shellWord("/srv/it's; rm -rf $HOME/v1")).toBe("'/srv/it'\\''s; rm -rf $HOME/v1'");
+    expect(shellWord('/srv/a\x1b[2Jb')).toBeNull();
+    expect(shellWord('/srv/a\tb')).toBeNull();
+    const failing = (paths: string[]) =>
+      run({
+        facts: {
+          ...debianHost(),
+          fpm: [
+            debianFpm('8.2', {
+              pools: [],
+              configTestFailure: {
+                exit: 78,
+                errors: ['ERROR: FPM initialization failed'],
+                missingChdirs: paths.map((path) => ({ pool: 'dedalo_demo_v1', path })),
+              },
+            } as never),
+          ],
+        },
+      }).get('host.fpm_config_test');
+    const row = failing(['/srv/my site; touch /tmp/x', '/srv/ok', '/srv/bad\x1b[31m']);
+    expect(row).toMatchObject({ list: 'decision', blocking: true });
+    expect(row?.commands).toEqual([
+      "install -d -o root -g root -m 0755 '/srv/my site; touch /tmp/x'",
+      'install -d -o root -g root -m 0755 /srv/ok',
+      '/usr/sbin/php-fpm8.2 -t',
+    ]);
+    expect(row?.commands.join('\n')).not.toContain('\x1b');
+    expect(row?.facts.join('\n')).toContain(
+      '1 missing directory cannot be shown as a command (its path holds control characters)',
+    );
+  });
+
+  test('host.fpm_config_test with no PHP-FPM chosen: every failing install is named, and none of them stops the run by itself', () => {
+    const broken = (version: string) =>
+      debianFpm(version, {
+        pools: [],
+        configTestFailure: {
+          exit: 78,
+          errors: [`ERROR: pool of ${version} is broken`],
+          missingChdirs: [],
+        },
+      } as never);
+    // The draft declares 8.4, which is not installed: nothing is chosen (host.fpm_install says so and stops).
+    const { get } = run({
+      facts: { ...debianHost(), fpm: [broken('8.2'), broken('8.3')] },
+      draft: draft({ site: { domain: DOMAIN, fpm: { flavor: 'debian', version: '8.4' } } }),
+    });
+    expect(get('host.fpm_install')).toMatchObject({ list: 'decision', blocking: true });
+    const row = get('host.fpm_config_test');
+    expect(row).toMatchObject({ list: 'right', blocking: false });
+    expect(
+      row?.facts.filter((fact) => fact.includes('-tt refuses its configuration')),
+    ).toHaveLength(2);
+    expect(row?.facts.join('\n')).toContain('pool of 8.2 is broken');
+    expect(row?.facts.join('\n')).toContain('pool of 8.3 is broken');
+    expect(row?.facts.at(-1)).toContain('only if a failing one is the one chosen');
   });
 });
 
@@ -680,7 +1207,7 @@ describe('compare: laws', () => {
     }
   });
 
-  test('P2 typed law: every acting option that edits an operator file, sets a boolean or is host-wide is marked typed AT THE PRODUCER', () => {
+  test('P2 typed law: every acting option that edits an operator file is marked typed AT THE PRODUCER, and nothing else is (an SELinux boolean is a numbered choice)', () => {
     const problems = [...new Set(ALL.flatMap(row => typedMarkProblems(row)))];
     expect(problems).toEqual([]);
     // Anti-vacuity: the scenarios really emit each compare-side typed kind as a decision option.
@@ -692,6 +1219,16 @@ describe('compare: laws', () => {
       }
     }
     for (const kind of TYPED_ACTION_KINDS.filter(kind => kind !== 'pair_package_remove')) expect(seen).toContain(kind);
+    // An SELinux boolean IS offered (the narrowing is measured, not vacuous) and carries no mark.
+    const booleans = ALL.flatMap((row) =>
+      (row.options ?? []).filter(
+        (option) =>
+          (row.optionActions?.[option.id] ?? row.action)?.kind === 'sebool' &&
+          option.resolves === 'act',
+      ),
+    );
+    expect(booleans.length).toBeGreaterThan(0);
+    expect(booleans.filter((option) => option.confirm === 'typed')).toEqual([]);
     // And such a decision is never resolved by Enter nor as "the only option".
     for (const row of ALL.filter(row => row.list === 'decision' && (row.options ?? []).some(option => option.confirm === 'typed'))) {
       const kind = classifyDecision(row).kind;

@@ -729,6 +729,47 @@ Merged since the last release; these ship with the next one.
 
 #### Changed
 
+- **Publication host: the guided install's questions explain themselves and are answered with a number.**
+
+    `provision init`, the guided install of a publication host, used to ask its questions in its own
+    vocabulary: an internal name in brackets (`[web.vhost.3fa9…]`), answers to type as codes (`act`,
+    `manual`, `skip`), no word on what each answer did, and summaries made of counts and of those
+    names (*skipping leaves required items undone: web.logs, init.keep_ref*).
+
+    Now every question states **why it matters** and lists its answers **numbered**, each with
+    **what choosing it does**, and marks the recommended one (long lines are wrapped here):
+
+    ```text
+    add the instance's include to /etc/apache2/sites-enabled/museum.org.conf
+      Why: the site serves the Publication APIs, and protects unpublished media, only once its
+           web server block loads the file init manages. This is the one edit init makes to a
+           file of yours: two lines
+      1) Add the two lines (recommended, asks you to type yes)
+           init adds the two lines shown above to /etc/apache2/sites-enabled/museum.org.conf,
+           keeps a backup, tests the web server's configuration and reloads it. If the test
+           fails the file is put back exactly as it was
+      2) I'll do it by hand
+           you add the two lines yourself (they are shown above) and reload the web server.
+           init does everything else now; run it again afterwards so it can check the result
+    Your choice [1-2, Enter = 1]:
+    ```
+
+    - **Type the number, or press Enter** for the recommended answer. A question init cannot
+      recommend an answer to says so, and waits for a number.
+    - **A typed `yes` is asked only** before init edits a file of yours (the vhost, hand-written
+      lines in it, a hand-placed nginx map, the label of your media directory) and before it removes
+      the sealed pairing package. An SELinux boolean or a fapolicyd setting is now an ordinary
+      numbered choice: its text says that it applies to every site on the server.
+    - **The summary names what is left**, by title: *init will do: … . you decide: … . only you can
+      do: …*. Refusals name the things too, and give the `--decide` line for each open question.
+    - **The group question** now says which group it is: the group the account that runs Dédalo
+      already has. It says that init never creates it, and names the account to read it from.
+
+    **Scripts:** `--decide <item>=<answer>` and `--yes` work as before, with the same item names and
+    answer codes; each question prints its own `--decide` line. A script that drives the terminal
+    prompt itself must answer the new prompt (`Your choice [1-2, Enter = 1]:`, then `type yes to
+    confirm` where it is asked) instead of typing a code after `choose … (default …)`.
+
 - **A publication job already queued for an element that is then excluded is no longer run**
 
     A publication job that was already waiting in the queue when its diffusion element was added to
@@ -981,6 +1022,27 @@ Merged since the last release; these ship with the next one.
     uses the same install arguments as the kit build. A tree that still holds the old cache is
     shown as not ready, and the step removes it. If you already hit the error, copy the block
     again and run it.
+
+- **Publication host: an answer of "by hand" to the settings file or to a refused apply no longer lets the rest of the install run.**
+
+    Two questions of `provision init`, the guided install of a publication host, could be answered
+    "by hand" while the install went on as if they were settled:
+
+    - **The draft differs from the settings file on the server.** Answering "keep the file on this
+      server" left the file alone, but the rest of the run (the service files, the API
+      configuration, the vhost lines, the restart, the pairing) had been planned from the draft. The
+      server ended with a mix of both. Now that answer stops everything that depends on the file, and
+      says how to go on with the server's own settings: run init again without `--draft`.
+    - **`provision apply` refused because a file it manages was edited by hand, or because a file it
+      did not write is in its way.** init took the "by hand" answer itself and continued with the
+      restart. Now it stops before it changes anything, and lists the file under *needs your action*
+      with the command to run init again. The two cases have their own titles and instructions.
+
+    Also, for a host that serves the v1 API: when the FPM service refuses its own configuration
+    because a pool's directory is missing, the `install -d` command init shows is quoted, so a path
+    with a space or a shell character is safe to paste; the service's error lines are shown without
+    control characters; and a failing FPM install that is not the one the site uses no longer stops
+    the install.
 
 - **On one machine, provision init pairs with the work system even when no dedalo-ts service runs it.**
 

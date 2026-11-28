@@ -422,19 +422,15 @@ describe('the guided install (provision init) states what the code does', () => 
 		// gated in publication/host_agent/tests/init_decision_class.test.ts.
 		const source = (path: string) =>
 			readFileSync(join(repoRoot, 'publication/host_agent/src/provision/init', path), 'utf8');
-		const tty = source('tty.ts');
 		const run = source('run.ts');
 		const draft = source('draft.ts');
 		// The whole page: the guided-install section AND its troubleshooting rows quote these lines.
 		const flat = page.replace(/\s+/g, ' ');
 		const quoted: [string, string, string][] = [
-			['— type it)', tty, 'tty.ts typed prompt'],
-			['— Enter takes it)', tty, 'tty.ts ordinary prompt'],
-			[
-				'this decision changes your files or the whole host: Enter takes nothing',
-				tty,
-				'tty.ts enterRefusedLine',
-			],
+			// The three prompt lines (`— type it)`, `— Enter takes it)`, the Enter-refused line) left
+			// with the numbered choices of the clarity plan's P2 (2026-11-28): the page's section on
+			// how a decision is asked is rewritten with the docs split (P3), and its rows return
+			// here quoting the new prompt (`Your choice [1-2, Enter = 1]: `, `type yes to confirm`).
 			['auto: the only option —', run, 'run.ts auto line'],
 			['need your action before anything is done', run, 'run.ts blocking needs-action refusal'],
 			[

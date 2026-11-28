@@ -445,11 +445,17 @@ export interface ItemOption {
   readonly label: string;
   readonly resolves: 'act' | 'skip' | 'manual' | 'relocate' | 'replace';
   /**
-   * 'typed' ⇒ this option edits an operator file, replaces a pairing, removes something, or sets an
-   * SELinux boolean / mount option: a decision offering it is answered only by TYPING an option id —
-   * Enter never takes its default, and it is never resolved as "the only option" (decision_class.ts).
-   * Set by the PRODUCER (compare.ts, pair.ts), never inferred from a label; the agreement with the
-   * action kinds is gated (decision_class.ts typedMarkProblems).
+   * WHAT CHOOSING IT DOES, in the operator's words (item_rules.ts assertExplained: never blank,
+   * never the label again). The terminal prints it under the numbered option.
+   */
+  readonly effect: string;
+  /**
+   * 'typed' ⇒ this option edits a file of the operator's, removes a secret or replaces a pairing
+   * (owner decision 2026-11-28: nothing else): choosing it — by number, by id or by Enter on the
+   * recommended one — asks for a typed `yes` before it counts, and it is never resolved as "the
+   * only option" (decision_class.ts). Set by the PRODUCER (compare.ts, pair.ts), never inferred
+   * from a label; the agreement with the action kinds is gated BOTH ways (decision_class.ts
+   * typedMarkProblems).
    */
   readonly confirm?: 'typed';
 }
@@ -465,8 +471,19 @@ export interface Item {
   readonly facts: readonly string[];
   readonly commands: readonly string[];
   readonly diff?: { readonly path: string; readonly unified: string };
+  /**
+   * WHY IT MATTERS, in the operator's words. Required on every decision (item_rules.ts
+   * assertExplained, checked where the item is built); absent on `right` and `change` items.
+   */
+  readonly why?: string;
   readonly options?: readonly ItemOption[];
+  /** The RECOMMENDED option: marked in the report and the prompt, and what Enter takes. */
   readonly defaultOption?: string;
+  /**
+   * Why init recommends none (it cannot tell which is right from the host alone). A decision
+   * carries EXACTLY ONE of `defaultOption` and this; the terminal prints it and Enter takes nothing.
+   */
+  readonly noRecommendation?: string;
   /** Ids of the items this one runs after. */
   readonly after: readonly string[];
   readonly action?: InitAction;

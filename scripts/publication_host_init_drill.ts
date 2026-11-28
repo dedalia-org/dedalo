@@ -45,7 +45,7 @@
  * red, but a REQUIRED leg was skipped — never 'OK' over a property nobody measured.
  *
  * THE PROMPT TABLE (`PROMPTS`) is the one place that knows how init's terminal asks: the
- * source-digest confirmation, `Apply these N changes? [y/N]`, a decision's typed option, the
+ * source-digest confirmation, `Apply these N changes? [y/N]`, a decision's numbered choice, the
  * hidden secrets asked twice. The secret steps run through a pty (`script -qec`), as the
  * spec requires; the pre-created-API-files variant runs without one (`--yes`).
  */
@@ -264,13 +264,19 @@ const PROMPT_RULES: PromptRule[] = [
 		pattern: /API_WEB_USER_CODE[^\n]*:\s*$/,
 		answer: (_m, s) => s.apiWebUserCode,
 	},
-	// A decision with a default — init/tty.ts prints `choose a | b (default a — type it): ` for a
-	// typed one (init/decision_class.ts) and `(default a — Enter takes it)` for the rest. The drill
-	// TYPES the default in both cases (it answers by id, never by Enter). Decisions whose only answer
-	// is manual, or that have one option, are not asked at all (init/run.ts askDecisions).
+	// A decision with a recommended option — init/tty.ts prints its numbered options and then
+	// `Your choice [1-2, Enter = <n>]: `. The drill TYPES that number (never a bare Enter). An option
+	// that edits a file of the operator's then asks `<label>: type yes to confirm, …: `. Decisions
+	// whose only answer is by hand, or that have one option, are not asked at all (init/run.ts
+	// askDecisions); one that recommends no option has no rule here, so the drill goes red on it.
 	{
-		name: 'decision (default)',
-		pattern: /^choose [^\n]*\(default ([a-z0-9_-]+) — (?:type it|Enter takes it)\):\s*$/m,
+		name: 'decision (confirm an edit of an operator file)',
+		pattern: /: type yes to confirm[^\n]*:\s*$/,
+		answer: () => 'yes',
+	},
+	{
+		name: 'decision (recommended)',
+		pattern: /^Your choice \[[^\]\n]*Enter = (\d+)\]:\s*$/m,
 		answer: (m) => m[1] ?? null,
 	},
 	// The visible values with NO default (init/run.ts SECRET_PROMPTS): the drill's own (no database is reached).

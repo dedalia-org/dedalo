@@ -8,29 +8,31 @@
  * The fake exec is a Proxy that throws on any command it was not given and records every
  * call: discovery must be READ-ONLY. Seam: ObservePorts / DeclaredPorts (no host is touched).
  */
-import { createHash } from 'node:crypto';
+
 import { describe, expect, test } from 'bun:test';
+import { createHash } from 'node:crypto';
 import type { InitExec, ProvisionExec } from '../src/provision/exec_contract';
+import { completeDraft } from '../src/provision/init/draft';
+import { hasControl } from '../src/provision/init/item_rules';
+import type { DeclaredPorts, ObserveFs, ObservePorts } from '../src/provision/init/observe';
+import {
+  declaredWritePaths,
+  ENGINE_FRAGMENT_NAME,
+  hostObserveFs,
+  OUR_MAP_VARIABLES,
+  observeDeclared,
+  observeHostWide,
+} from '../src/provision/init/observe';
+import { sandboxHides } from '../src/provision/init/parse/systemd';
+import type { TreeReader } from '../src/provision/init/tree_copy';
+import { treeDigest } from '../src/provision/init/tree_copy';
+import type { ExecResult, HostFacts } from '../src/provision/init/types';
 import { DEFAULT_PATHS, derive } from '../src/provision/layout';
 import type { HostState, PathFacts } from '../src/provision/plan';
 import { PlanRefused } from '../src/provision/plan';
 import { FINGERPRINT_PENDING } from '../src/provision/render/engine_fragment';
 import { parseDeclaration } from '../src/provision/schema';
 import { HOME_TRAVERSE_TYPE } from '../src/provision/selinux';
-import type { DeclaredPorts, ObserveFs, ObservePorts } from '../src/provision/init/observe';
-import {
-  ENGINE_FRAGMENT_NAME,
-  OUR_MAP_VARIABLES,
-  declaredWritePaths,
-  hostObserveFs,
-  observeDeclared,
-  observeHostWide,
-} from '../src/provision/init/observe';
-import { completeDraft } from '../src/provision/init/draft';
-import type { TreeReader } from '../src/provision/init/tree_copy';
-import { treeDigest } from '../src/provision/init/tree_copy';
-import type { ExecResult, HostFacts } from '../src/provision/init/types';
-import { sandboxHides } from '../src/provision/init/parse/systemd';
 import { fixture } from './fixtures/init/load';
 
 type AnyExec = ProvisionExec & InitExec;
@@ -480,6 +482,26 @@ describe('observeHostWide — SELinux branches and loud failures', () => {
     expect(observeHostWide(EL_DRAFT, ports(chdir)).fpm.find(row => row.configTestFailure !== undefined)?.configTestFailure?.missingChdirs).toEqual([
       { pool: 'dedalo_museum_org_v1', path: '/home/museum.org/dedalo/publication_api/v1' },
     ]);
+    // The ERROR lines are another program's output shown as facts: no control character survives
+    // (an escape sequence in a pool name or path must not reach the terminal; review of 1f882bd3bb).
+    const hostile = elHost();
+    hostile.handlers.fpmDump = () =>
+      r('', 78, '[28-Nov-2026 18:57:42] ERROR: [pool x] bad \x1b[2J\x07value\x9b31m here\n');
+    const hostileErrors =
+      observeHostWide(EL_DRAFT, ports(hostile)).fpm.find(
+        (row) => row.configTestFailure !== undefined,
+      )?.configTestFailure?.errors ?? [];
+    expect(hostileErrors).toEqual(['ERROR: [pool x] bad [2Jvalue31m here']);
+    expect(hasControl(hostileErrors.join(''))).toBe(false);
+    const noErrorLine = elHost();
+    noErrorLine.handlers.fpmDump = () => r('', 70, 'boom \x1b]52;c;AAAA\x07 end');
+    expect(
+      hasControl(
+        observeHostWide(EL_DRAFT, ports(noErrorLine))
+          .fpm.find((row) => row.configTestFailure !== undefined)
+          ?.configTestFailure?.errors.join('') ?? '\x1b',
+      ),
+    ).toBe(false);
     const semanage = elHost();
     semanage.handlers.semanageLocal = () => r('', 1, 'ValueError: SELinux policy is not managed');
     expect(() => observeHostWide(EL_DRAFT, ports(semanage))).toThrow('semanage fcontext -l -C exited 1');

@@ -3,8 +3,10 @@
  * rendered WHOLE before the first journal `begin`:
  *   1. already right — nothing to do;
  *   2. will change   — the exact commands and the (redacted) diffs;
- *   3. needs your decision — one block per item, its options (the default marked; whether Enter
- *      takes it is decision_class.ts's rule, stated beside a `typed` decision);
+ *   3. needs your decision — one block per item: its title, why it matters, its facts, and its
+ *      options NUMBERED, each with what choosing it does, the recommended one marked (item_rules.ts
+ *      holds that every decision carries them). The item's id appears ONCE, in the `--decide`
+ *      hint: the only place an operator needs it (clarity plan §3.4);
  *   4. needs your action — the decisions whose every option is `manual` (decision_class.ts
  *      `needs_action`): init can do nothing about them, so they are not asked; their facts and
  *      commands are what the operator does. Printed only when there is one, and only for a run on
@@ -121,32 +123,73 @@ function bullet(prefix: string, text: string): string[] {
     .map((line, index) => `${index === 0 ? prefix : ' '.repeat(prefix.length)}${line}`);
 }
 
-function itemLines(item: Item, answers: ReadonlyMap<string, string>, interactive: boolean): string[] {
+/** The flags of an item in the operator's words (never the field names). */
+function flagWords(item: Item): string[] {
+  return [
+    item.blocking ? 'nothing is changed until this is settled' : null,
+    item.optional ? 'optional' : null,
+    item.hostWide ? 'affects every site on this server' : null,
+    item.operatorFile ? 'changes a file of yours' : null,
+  ].filter((flag): flag is string => flag !== null);
+}
+
+/** The words that mark the recommended option, in the report and at the prompt. */
+export const RECOMMENDED_MARK = 'recommended';
+/** Beside an option whose choice is confirmed by typing (decision_class.ts isTypedOption). */
+export const TYPED_MARK = 'asks you to type yes';
+
+/**
+ * A decision as the operator reads it, in the report and at the prompt (tty.ts) — ONE rendering,
+ * so the two cannot drift: why it matters, then the options numbered from 1, each with its marks
+ * and, under it, what choosing it does; then why init recommends none, when it does not.
+ */
+export function decisionLines(item: Item, indent: string, answered?: string): string[] {
   const lines: string[] = [];
-  const flags = [item.blocking ? 'blocking' : null, item.optional ? 'optional' : null, item.hostWide ? 'host-wide' : null, item.operatorFile ? 'edits your file' : null]
-    .filter((flag): flag is string => flag !== null);
-  lines.push(`  [${item.id}] ${sanitizeLine(item.title)}${flags.length > 0 ? ` (${flags.join(', ')})` : ''}`);
+  if (item.why !== undefined) lines.push(...bullet(`${indent}Why: `, item.why));
+  (item.options ?? []).forEach((option, index) => {
+    const marks = [
+      option.id === item.defaultOption ? RECOMMENDED_MARK : null,
+      option.confirm === 'typed' ? TYPED_MARK : null,
+      option.id === answered ? 'your answer' : null,
+    ].filter(Boolean);
+    lines.push(`${indent}${index + 1}) ${sanitizeLine(option.label)}${marks.length > 0 ? ` (${marks.join(', ')})` : ''}`);
+    lines.push(...bullet(`${indent}     `, option.effect));
+  });
+  if (item.noRecommendation !== undefined) lines.push(...bullet(`${indent}No option is recommended: `, item.noRecommendation));
+  return lines;
+}
+
+/** The one line that names an item's id: how to answer it without being asked. */
+export function decideHint(item: Item): string {
+  const ids = (item.options ?? []).map(option => option.id);
+  return `to answer it without being asked: --decide ${item.id}=${ids.length === 1 ? ids[0] : `<${ids.join(' | ')}>`}`;
+}
+
+function itemLines(item: Item, answers: ReadonlyMap<string, string>): string[] {
+  const lines: string[] = [];
+  const flags = flagWords(item);
+  const decision = item.list === 'decision' && item.options !== undefined;
+  // A decision is headed by its title alone; lists 1 and 2 keep the id as their reference tag (the
+  // outcome lines and the journal name the same id).
+  lines.push(`  ${decision ? '' : `[${item.id}] `}${sanitizeLine(item.title)}${flags.length > 0 ? ` (${flags.join('; ')})` : ''}`);
   for (const fact of item.facts) lines.push(...bullet('      - ', fact));
   for (const command of item.commands) lines.push(`      $ ${sanitizeLine(command)}`);
   if (item.diff !== undefined) {
     lines.push(`      diff ${sanitizeLine(item.diff.path)}:`);
     for (const line of item.diff.unified.replace(/\n$/, '').split('\n')) lines.push(`        ${factLine(line)}`);
   }
-  if (item.list === 'decision' && item.options !== undefined) {
+  if (decision) {
     const { kind, enter } = classifyDecision(item);
-    if (kind === 'needs_action' && interactive) {
+    if (kind === 'needs_action') {
+      // Nothing to choose: why it matters, then what to do. Without a terminal it stays an open
+      // decision (run.ts), so the hint says how a script acknowledges it.
+      if (item.why !== undefined) lines.push(...bullet('      Why: ', item.why));
       lines.push('      init cannot do this: do it by hand (the commands above), then run init again');
+      lines.push(`      without a terminal it stays open until: --decide ${item.id}=${enter ?? 'manual'}`);
       return lines;
     }
-    const answered = answers.get(item.id);
-    for (const option of item.options) {
-      const marks = [option.id === item.defaultOption ? 'default' : null, option.id === answered ? 'answered' : null].filter(Boolean);
-      lines.push(`      ${option.id}: ${sanitizeLine(option.label)}${marks.length > 0 ? ` (${marks.join(', ')})` : ''}`);
-    }
-    if (kind === 'typed') lines.push('      type the option: this changes your files or the whole host, so Enter takes nothing');
-    if (kind === 'needs_action') {
-      lines.push(`      init cannot do this: do it by hand (the commands above), then run init again; without a terminal it stays open until --decide ${item.id}=${enter ?? 'manual'}`);
-    }
+    lines.push(...decisionLines(item, '      ', answers.get(item.id)));
+    lines.push(`      ${decideHint(item)}`);
   }
   return lines;
 }
@@ -169,23 +212,44 @@ export function renderLists(items: readonly Item[], options: RenderOptions): str
   const action = items.filter(item => needsAction(item, interactive));
   const lines: string[] = [];
   lines.push(`1. already right (${right.length})`);
-  for (const item of right) lines.push(...itemLines(item, answers, interactive));
+  for (const item of right) lines.push(...itemLines(item, answers));
   lines.push(`2. will change (${change.length})`);
-  for (const item of change) lines.push(...itemLines(item, answers, interactive));
+  for (const item of change) lines.push(...itemLines(item, answers));
   lines.push(`3. needs your decision (${decision.length})`);
-  for (const item of decision) lines.push(...itemLines(item, answers, interactive));
+  for (const item of decision) lines.push(...itemLines(item, answers));
   if (action.length > 0) {
     lines.push(`4. needs your action (${action.length}) — init cannot do these; they are not asked`);
-    for (const item of action) lines.push(...itemLines(item, answers, interactive));
+    for (const item of action) lines.push(...itemLines(item, answers));
   }
   return lines;
 }
 
-/** One summary line per list (the count the confirmation question quotes); `interactive` as RenderOptions. */
-export function countLine(items: readonly Item[], interactive: boolean): string {
-  const count = (list: Item['list']) => items.filter(item => item.list === list && !needsAction(item, interactive)).length;
-  const action = items.filter(item => needsAction(item, interactive)).length;
-  return `${count('right')} right, ${count('change')} to change, ${count('decision')} to decide${action > 0 ? `, ${action} need your action` : ''}`;
+/** How many titles a summary line names before it says "and N more". */
+const NAMED_IN_SUMMARY = 5;
+
+function named(items: readonly Item[]): string {
+  const titles = items.slice(0, NAMED_IN_SUMMARY).map(item => sanitizeLine(item.title));
+  const more = items.length - titles.length;
+  return `${titles.join('; ')}${more > 0 ? `; and ${more} more (listed above)` : ''}`;
+}
+
+/**
+ * WHAT IS LEFT, IN WORDS (clarity plan P2): the summary under the report names the things — by
+ * their titles, never by an id, and never as bare counts ("3 to change, 2 to decide" told the
+ * operator nothing about what the run would do). `interactive` as RenderOptions.
+ */
+export function leftLine(items: readonly Item[], interactive: boolean): string {
+  const change = items.filter(item => item.list === 'change');
+  const decide = items.filter(item => item.list === 'decision' && !needsAction(item, interactive));
+  const action = items.filter(item => needsAction(item, interactive));
+  if (change.length === 0 && decide.length === 0 && action.length === 0) return 'everything is already right: nothing is left to do';
+  return [
+    change.length > 0 ? `init will do: ${named(change)}` : null,
+    decide.length > 0 ? `you decide: ${named(decide)}` : null,
+    action.length > 0 ? `only you can do: ${named(action)}` : null,
+  ]
+    .filter((part): part is string => part !== null)
+    .join('. ');
 }
 
 /**
@@ -196,7 +260,8 @@ export function renderNeedsAction(items: readonly Item[], rerun: string): string
   if (items.length === 0) return [];
   const lines = [`needs your action (${items.length}) — init cannot do these; do them, then run init again:`];
   for (const item of items) {
-    lines.push(`  [${item.id}] ${sanitizeLine(item.title)}`);
+    lines.push(`  ${sanitizeLine(item.title)}`);
+    if (item.why !== undefined) lines.push(...bullet('      Why: ', item.why));
     for (const fact of item.facts) lines.push(...bullet('      - ', fact));
     for (const command of item.commands) lines.push(`      $ ${sanitizeLine(command)}`);
   }

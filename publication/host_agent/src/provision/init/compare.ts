@@ -23,29 +23,44 @@
  */
 import { createHash } from 'node:crypto';
 import { basename, dirname, join, posix } from 'node:path';
-import { APACHE_MODULES, BUN_ASSETS, NOLOGIN_SHELLS } from '../exec_contract';
 import type { SelinuxBoolean } from '../exec_contract';
+import { APACHE_MODULES, BUN_ASSETS, NOLOGIN_SHELLS } from '../exec_contract';
 import type { AgentLayout, HostDeclaration } from '../layout';
 import {
   BUN_KERNEL_FLOOR,
+  canonicalDeclaration,
   DEFAULT_PATHS,
   FAPOLICYD_CONF,
   FAPOLICYD_TRUST_DIR,
-  TRUST_UNIT_PREFIX,
-  trustFileName,
   HOME_RELOCATED_NAMES,
   HOME_ROOT_MODE,
   MODES,
   NGINX_FLOOR,
   PUBHOST_GROUP,
   SYSTEMD_FLOOR,
+  TRUST_UNIT_PREFIX,
+  trustFileName,
   V1_PHP_FLOOR,
-  canonicalDeclaration,
 } from '../layout';
 import { INIT_BASE } from '../lock';
-import { HOME_TRAVERSE_TYPE, HTTPD_READABLE_TYPES, escapeSpec, isHomeLayout, moduleNeeded } from '../selinux';
-import { FOREIGN_MODULE_HINT, SELINUX_MODULE_NAME, SELINUX_MODULE_PRIORITY, V2_TREE_TYPE, installedModule, selinuxModulePath } from '../selinux_module';
-import { unifiedDiff, lineEditDiff } from './diff';
+import { rotatedWebLog, rotatedWebLogName, WEB_LOG_SUFFIX } from '../render/logrotate';
+import {
+  escapeSpec,
+  HOME_TRAVERSE_TYPE,
+  HTTPD_READABLE_TYPES,
+  isHomeLayout,
+  moduleNeeded,
+} from '../selinux';
+import {
+  FOREIGN_MODULE_HINT,
+  installedModule,
+  SELINUX_MODULE_NAME,
+  SELINUX_MODULE_PRIORITY,
+  selinuxModulePath,
+  V2_TREE_TYPE,
+} from '../selinux_module';
+import { MARIADB_SOCKET_CANDIDATES, MARIADB_TCP_HOST, MARIADB_TCP_PORT } from './constants';
+import { lineEditDiff, unifiedDiff } from './diff';
 import type { DraftCompletion, DraftDecision } from './draft';
 import {
   describeVhost,
@@ -60,13 +75,12 @@ import {
   versionAtLeast,
   vhostSha8,
 } from './draft';
+import { assertExplained, assertNoSkipTrap, hasControl, skipTrapChains } from './item_rules';
+import { BY_HAND, BY_HAND_LABEL, BY_HAND_ONLY_STOP, leaveIt, whyOf } from './item_text';
 import { pairItem, pairPlan, workUnitLabel } from './pair';
-import { REFERENCE_MARKER } from './web_edit';
-import { assertNoSkipTrap } from './item_rules';
-import { WEB_LOG_SUFFIX, rotatedWebLog, rotatedWebLogName } from '../render/logrotate';
 import { soleMemberProblem } from './parse/accounts';
-import { unsupportedReason } from './parse/os';
 import { STRICT_INTEGRITY } from './parse/fapolicyd';
+import { unsupportedReason } from './parse/os';
 import { POLKIT_DBUS_SERVICE, POLKIT_JS_FLOOR, POLKIT_UNIT } from './parse/polkit';
 import type {
   Action,
@@ -83,7 +97,7 @@ import type {
   Vhost,
 } from './types';
 import { ITEM_ID_PATTERN } from './types';
-import { MARIADB_SOCKET_CANDIDATES, MARIADB_TCP_HOST, MARIADB_TCP_PORT } from './constants';
+import { REFERENCE_MARKER } from './web_edit';
 
 /**
  * What allow_filesystem_mark = 1 does to polkit (measured, RHEL 10.2 two-machine drill, 2026-10-09):
@@ -207,22 +221,34 @@ export function unknownAnswers(items: readonly Item[], answers: ReadonlyMap<stri
 
 /* ── builders ─────────────────────────────────────────────────────────────────────── */
 
+/** "By hand" beside an option init could take, with what THIS item's by-hand answer means. */
+function byHand(effect: string, label = BY_HAND_LABEL): ItemOption {
+  return Object.freeze({ ...BY_HAND, label, effect });
+}
 
-const MANUAL: ItemOption = Object.freeze({ id: 'manual', label: 'I will do it by hand (the commands are printed)', resolves: 'manual' });
-const ACT: ItemOption = Object.freeze({ id: 'act', label: 'do it', resolves: 'act' });
-const SKIP: ItemOption = Object.freeze({ id: 'skip', label: 'leave it as it is', resolves: 'skip' });
+/** The option init carries out itself (id `act`): its own label and what it does. */
+function act(label: string, effect: string): ItemOption {
+  return Object.freeze({ id: 'act', label, resolves: 'act', effect });
+}
+
 /**
- * `act`, answered only by typing it (decision_class.ts): the option edits an operator file or sets
- * an SELinux boolean / label on the operator's path — Enter never takes it as a default.
+ * `act` on a file of the operator's (decision_class.ts): choosing it asks for a typed `yes`.
+ * Owner decision 2026-11-28: only an edit of the operator's own file (or the removal of a secret)
+ * is confirmed by typing; an SELinux boolean is an ordinary numbered choice.
  */
-const ACT_TYPED: ItemOption = Object.freeze({ ...ACT, confirm: 'typed' });
+function actOnYourFile(label: string, effect: string): ItemOption {
+  return Object.freeze({ ...act(label, effect), confirm: 'typed' });
+}
 
 type Draft = { -readonly [K in keyof ComparedItem]: ComparedItem[K] };
 
 function item(id: string, area: ItemArea, list: ItemList, title: string, extra: Partial<Draft> = {}): ComparedItem {
   if (!ITEM_ID_PATTERN.test(id)) throw new Error(`compare: item id '${id}' breaks ${ITEM_ID_PATTERN.source}`);
   assertNoSkipTrap(id, extra.options, extra.optional === true);
-  return Object.freeze({
+  // Why it matters: the call site's own sentence, else the item's (item_text.ts). A decision
+  // without one is refused HERE (item_rules.ts), as is an option that does not say what it does.
+  const why = extra.why ?? (list === 'decision' ? whyOf(id) : undefined);
+  const row = {
     id,
     area,
     list,
@@ -235,7 +261,10 @@ function item(id: string, area: ItemArea, list: ItemList, title: string, extra: 
     operatorFile: false,
     hostWide: false,
     ...extra,
-  });
+    ...(why === undefined ? {} : { why }),
+  };
+  assertExplained(row);
+  return Object.freeze(row);
 }
 
 function right(id: string, area: ItemArea, title: string, facts: readonly string[] = [], extra: Partial<Draft> = {}): ComparedItem {
@@ -247,7 +276,7 @@ function blocked(id: string, area: ItemArea, title: string, facts: readonly stri
   return item(id, area, 'decision', title, {
     facts: [...facts],
     commands: [...commands],
-    options: [MANUAL],
+    options: [BY_HAND_ONLY_STOP],
     defaultOption: 'manual',
     blocking: true,
     ...extra,
@@ -259,10 +288,25 @@ function fromDecision(decision: DraftDecision, after: readonly string[] = []): C
     facts: [...decision.facts],
     commands: [...decision.commands],
     options: [...decision.options],
+    ...(decision.why === undefined ? {} : { why: decision.why }),
     ...(decision.defaultOption === undefined ? {} : { defaultOption: decision.defaultOption }),
+    ...(decision.noRecommendation === undefined
+      ? {}
+      : { noRecommendation: decision.noRecommendation }),
     blocking: decision.blocking,
     after: [...after],
   });
+}
+
+/**
+ * `text` as ONE word of a POSIX shell command an operator may paste: itself when it is plain,
+ * single-quoted otherwise (a `'` as `'\''`). null when it holds a control character: no quoting
+ * makes that safe to print, so the caller states it as a fact instead of a command.
+ */
+export function shellWord(text: string): string | null {
+  if (hasControl(text)) return null;
+  if (/^[A-Za-z0-9_\/.:@%+=,-]+$/.test(text)) return text;
+  return `'${text.replace(/'/g, `'\\''`)}'`;
 }
 
 function sha8(text: string): string {
@@ -327,7 +371,9 @@ function fapolicydItems(facts: HostFacts, layout: AgentLayout | null, decl: Host
         'host.fapolicyd',
         'host',
         'fapolicyd',
-        [`fapolicyd's trust = ${conf.trust.join(',') || '(empty)'} has no 'file' backend: it never reads ${FAPOLICYD_TRUST_DIR}, so the agent and its releases would stay untrusted — add it, then answer manual`],
+        [
+          `fapolicyd's trust = ${conf.trust.join(',') || '(empty)'} has no 'file' backend: it never reads ${FAPOLICYD_TRUST_DIR}, so the agent and its releases would stay untrusted. Add it, then run init again`,
+        ],
         [`sed -i -E 's/^([[:space:]]*trust[[:space:]]*=[[:space:]]*)(.*)$/\\1\\2,file/' ${FAPOLICYD_CONF}`, 'systemctl try-restart fapolicyd'],
         { hostWide: true },
       ),
@@ -351,7 +397,15 @@ function fapolicydItems(facts: HostFacts, layout: AgentLayout | null, decl: Host
           FAPOLICYD_POLKIT_FACT,
         ],
         commands: [...FAPOLICYD_MOUNTS_COMMANDS],
-        options: [MANUAL, SKIP],
+        options: [
+          byHand(
+            'you set allow_filesystem_mark = 1 yourself with the two commands shown (it changes fapolicyd for the whole server). init goes on with the install meanwhile',
+            "I'll change it by hand",
+          ),
+          leaveIt(
+            'fapolicyd stays as it is: the agent and the Publication API keep running without being checked by it. Everything else is installed normally',
+          ),
+        ],
         defaultOption: 'manual',
         optional: true,
         hostWide: true,
@@ -368,7 +422,15 @@ function fapolicydItems(facts: HostFacts, layout: AgentLayout | null, decl: Host
           'integrity = sha256 makes fapolicyd hash a trusted file when it is opened and deny it on any change (recommended; a host-wide setting — every trusted program pays the first hash)',
         ],
         commands: [...FAPOLICYD_INTEGRITY_COMMANDS],
-        options: [MANUAL, SKIP],
+        options: [
+          byHand(
+            'you set integrity = sha256 yourself with the two commands shown (it changes fapolicyd for the whole server). init goes on with the install meanwhile',
+            "I'll change it by hand",
+          ),
+          leaveIt(
+            `fapolicyd keeps re-checking trusted files by ${conf.integrity === 'size' ? 'size' : 'path'} only. Everything else is installed normally`,
+          ),
+        ],
         defaultOption: 'manual',
         optional: true,
         hostWide: true,
@@ -463,7 +525,15 @@ export function compare(
   items.push(...tailItems(env, items));
   // `after` names only items this run emits (an absent dependency is no dependency).
   const ids = new Set(items.map(row => row.id));
-  return items.map(row => (row.after.every(id => ids.has(id)) ? row : Object.freeze({ ...row, after: row.after.filter(id => ids.has(id)) })));
+  const list = items.map((row) =>
+    row.after.every((id) => ids.has(id))
+      ? row
+      : Object.freeze({ ...row, after: row.after.filter((id) => ids.has(id)) }),
+  );
+  // No trap answer, across items (item_rules.ts): a required item never runs after a skippable one.
+  const chains = skipTrapChains(list);
+  if (chains.length > 0) throw new Error(`compare: ${chains.join('; ')}`);
+  return list;
 }
 
 /* ── 1. host.* (never acted on) ───────────────────────────────────────────────────── */
@@ -552,7 +622,7 @@ function hostItems(env: Env): ComparedItem[] {
     if (facts.web.phpModuleOnly) {
       phpFacts.push(
         'mod_php runs under prefork with no FPM handler: `php_admin_flag engine off` in our <Directory> keeps it off the v1 tree; v1 runs in its own FPM pool',
-        'proxy_fcgi must be loaded (10-proxy_h2.conf/00-proxy.conf); web.modules checks it',
+        'proxy_fcgi must be loaded (10-proxy_h2.conf/00-proxy.conf); the Apache modules are checked further down',
       );
     } else if (facts.web.phpModule) {
       phpFacts.push('v1 runs in its own FPM pool alongside mod_php; proxy_fcgi required; the v1 <Directory> turns the module\'s engine off');
@@ -574,7 +644,15 @@ function hostItems(env: Env): ComparedItem[] {
     const declaredFpm = decl?.site?.fpm;
     if (facts.fpm.length === 0) {
       // EL 9's default AppStream PHP is 8.0, below the floor: the module stream is the only command that works
-      out.push(blocked('host.fpm_install', 'host', 'PHP-FPM', ['no PHP-FPM is installed: v1 runs in its own PHP-FPM pool (decision A)'], el ? [fpmInstallCommand('el', V1_PHP_FLOOR, env.dnfModules)] : [install('php-fpm')]));
+      out.push(
+        blocked(
+          'host.fpm_install',
+          'host',
+          'PHP-FPM',
+          ['no PHP-FPM is installed: v1 runs in its own PHP-FPM pool'],
+          el ? [fpmInstallCommand('el', V1_PHP_FLOOR, env.dnfModules)] : [install('php-fpm')],
+        ),
+      );
     } else if (candidates.length === 0) {
       out.push(
         blocked(
@@ -684,16 +762,35 @@ function hostItems(env: Env): ComparedItem[] {
   // host.fpm_config_test (v1): PHP-FPM's own configuration test must pass before init can read its
   // pools. A failure is a stop with its fix, never an abort (measured 2026-11-28).
   if (env.v1) {
-    const judged = env.fpm !== null ? [env.fpm] : fpmCandidates(facts);
-    const failing = judged.filter(row => row.configTestFailure !== undefined);
-    if (failing.length === 0 && judged.length > 0) {
-      out.push(right('host.fpm_config_test', 'host', "PHP-FPM's configuration test", judged.map(row => `${row.bin} -tt passes`)));
-    }
-    for (const row of failing.slice(0, 1)) {
-      const failure = row.configTestFailure as NonNullable<FpmInstall['configTestFailure']>;
+    const title = "PHP-FPM's configuration test";
+    if (env.fpm === null) {
+      // No PHP-FPM is chosen yet (another item says why and stops the run): a failing install is
+      // NAMED, every one of them, and blocks nothing by itself — it matters only once it is the
+      // one v1 runs in, and the run that chooses it judges it then.
+      const failing = fpmCandidates(facts).filter((row) => row.configTestFailure !== undefined);
+      if (failing.length > 0) {
+        out.push(
+          right('host.fpm_config_test', 'host', title, [
+            ...failing.map(
+              (row) =>
+                `${row.flavor} PHP ${row.version}: ${row.bin} -tt refuses its configuration (exit ${row.configTestFailure?.exit}): ${row.configTestFailure?.errors[0] ?? ''}`,
+            ),
+            'no PHP-FPM is chosen for v1 yet: this stops the install only if a failing one is the one chosen',
+          ]),
+        );
+      }
+    } else if (env.fpm.configTestFailure === undefined) {
+      out.push(right('host.fpm_config_test', 'host', title, [`${env.fpm.bin} -tt passes`]));
+    } else {
+      const row = env.fpm;
+      const failure = env.fpm.configTestFailure;
       const ownPool = layout?.site?.v1?.fpm.pool ?? `dedalo_${env.ctx.args.instance}_v1`;
       const chdirs = failure.missingChdirs;
-      const ours = chdirs.length > 0 && chdirs.every(missing => ownPool !== undefined && missing.pool === ownPool);
+      const ours = chdirs.length > 0 && chdirs.every((missing) => missing.pool === ownPool);
+      // A directory is created by a command only when its path can be written as ONE shell word
+      // (shellWord): a path holding a control character is named as a fact and left to the operator.
+      const creatable = chdirs.filter((missing) => shellWord(missing.path) !== null);
+      const unprintable = chdirs.length - creatable.length;
       out.push(
         blocked(
           'host.fpm_config_test',
@@ -707,8 +804,18 @@ function hostItems(env: Env): ComparedItem[] {
               : ours
                 ? [`the pool '${ownPool}' is THIS instance's own v1 pool, left by an earlier run; its directories are missing. Create them (provision apply sets their final owner and mode), then run init again`]
                 : ['a pool names a working directory (chdir) that does not exist: create it, or fix that pool, then run init again']),
+            ...(unprintable > 0
+              ? [
+                  `${plural(unprintable, 'missing directory')} cannot be shown as a command (its path holds control characters): read the path in the pool file and create it by hand`,
+                ]
+              : []),
           ],
-          [...chdirs.map(missing => `install -d -o root -g root -m 0755 ${missing.path}`), `${row.bin} -t`],
+          [
+            ...creatable.map(
+              (missing) => `install -d -o root -g root -m 0755 ${shellWord(missing.path)}`,
+            ),
+            `${row.bin} -t`,
+          ],
         ),
       );
     }
@@ -730,7 +837,16 @@ function hostItems(env: Env): ComparedItem[] {
 
   // host.tools: unzip is blocking only when bun.install must extract an archive.
   if (facts.tools.unzip) out.push(right('host.tools', 'host', 'tools', ['unzip present']));
-  else if (bunNeedsInstall(env)) out.push(blocked('host.tools', 'host', 'tools', ['unzip is missing: bun.install extracts the verified archive with it'], [install('unzip')]));
+  else if (bunNeedsInstall(env))
+    out.push(
+      blocked(
+        'host.tools',
+        'host',
+        'tools',
+        ['unzip is missing: the Bun install extracts the verified archive with it'],
+        [install('unzip')],
+      ),
+    );
   else out.push(right('host.tools', 'host', 'tools', ['unzip is missing; nothing needs it in this run']));
   // chattr: provision apply makes the audit trail append-only (chattr +a) on every run that creates it.
   if (!facts.tools.chattr) {
@@ -743,7 +859,7 @@ function hostItems(env: Env): ComparedItem[] {
     right('host.nss', 'host', 'account databases (NSS)', [
       filesOnly
         ? 'passwd and group come from local files'
-        : `passwd/group come from a directory service${facts.nss.sssDomains ? ' (sssd with domains)' : ''}: every account is looked up by name before it is created; the engine group is checked by hand`,
+        : `passwd/group come from a directory service${facts.nss.sssDomains ? ' (sssd with domains)' : ''}: every account is looked up by name before it is created; the group of the account that runs Dédalo is checked by hand`,
     ]),
   );
 
@@ -757,7 +873,11 @@ function hostItems(env: Env): ComparedItem[] {
       ]),
     );
   } else if (el && facts.selinux.policy === 'targeted') {
-    out.push(right('host.selinux', 'host', 'SELinux', [`SELinux ${mode}, policy targeted: labels will be managed (S9)`]));
+    out.push(
+      right('host.selinux', 'host', 'SELinux', [
+        `SELinux ${mode}, policy targeted: init manages the labels`,
+      ]),
+    );
     const missing: string[] = [];
     if (!facts.selinux.tools.semanage) missing.push('dnf install policycoreutils-python-utils');
     if (!facts.selinux.tools.restorecon || !facts.selinux.tools.getsebool) missing.push('dnf install policycoreutils libselinux-utils');
@@ -809,7 +929,7 @@ function noexecItem(env: Env): ComparedItem {
   const { facts, layout, decl } = env;
   const bun = layout?.bunBin ?? decl?.bun_bin ?? null;
   const agent = layout?.agentDir ?? decl?.agent_dir ?? null;
-  const paths: [string, string][] = [['INIT_BASE', INIT_BASE]];
+  const paths: [string, string][] = [["init's own directory", INIT_BASE]];
   if (bun !== null) paths.push(["bun_bin's directory", bun.slice(0, bun.lastIndexOf('/')) || '/']);
   if (agent !== null) paths.push(['agent_dir', agent]);
   const hits: string[] = [];
@@ -939,7 +1059,12 @@ function declarationItems(env: Env): ComparedItem[] {
   // declaration.v1_user
   const v1 = decision('declaration.v1_user');
   if (v1 !== undefined) out.push(fromDecision(v1));
-  else if (decl?.v1 !== undefined) out.push(right('declaration.v1_user', 'declaration', 'the v1 account', [`v1 runs as ${decl.v1.user}, in its own PHP-FPM pool (decision A)`]));
+  else if (decl?.v1 !== undefined)
+    out.push(
+      right('declaration.v1_user', 'declaration', 'the v1 account', [
+        `v1 runs as ${decl.v1.user}, in its own PHP-FPM pool`,
+      ]),
+    );
 
   // declaration.state_root
   if (decl !== null && declared !== null) {
@@ -949,7 +1074,17 @@ function declarationItems(env: Env): ComparedItem[] {
       out.push(
         item('declaration.state_root', 'declaration', 'decision', 'the state root', {
           facts: [`${decl.state_root} exists and is not an agent state tree: it is never taken over`, ...(relocatable ? [`proposed: ${proposal}`] : [])],
-          options: relocatable ? [{ id: 'relocate', label: `use ${proposal}`, resolves: 'relocate' }, MANUAL] : [MANUAL],
+          options: relocatable
+            ? [
+                {
+                  id: 'relocate',
+                  label: `Use ${proposal} instead`,
+                  resolves: 'relocate',
+                  effect: `this install keeps its state in ${proposal}. ${decl.state_root} is left exactly as it is. init recomputes the plan and shows it again`,
+                },
+                BY_HAND,
+              ]
+            : [BY_HAND_ONLY_STOP],
           defaultOption: relocatable ? 'relocate' : 'manual',
           blocking: true,
         }),
@@ -976,7 +1111,16 @@ function declarationItems(env: Env): ComparedItem[] {
         ? right('declaration.layout_dirs', 'declaration', 'the home layout directories', ['no existing directory is in the way'])
         : item('declaration.layout_dirs', 'declaration', 'decision', 'the home layout directories', {
             facts: foreign,
-            options: [{ id: 'relocate', label: 'use the relocated names', resolves: 'relocate' }, MANUAL],
+              options: [
+                {
+                  id: 'relocate',
+                  label: 'Use the other directory names',
+                  resolves: 'relocate',
+                  effect:
+                    "Bun and the agent's code are installed under the names shown above. The directories that already exist are left exactly as they are",
+                },
+                BY_HAND,
+              ],
             defaultOption: 'relocate',
             blocking: true,
           }),
@@ -990,7 +1134,16 @@ function declarationItems(env: Env): ComparedItem[] {
       out.push(
         item('declaration.shared_code', 'declaration', 'decision', 'code shared with other instances', {
           facts: sharing.map(row => `${row.source} uses the same ${row.layout.agentDir === decl.agent_dir ? `agent_dir ${decl.agent_dir}` : `bun_bin ${decl.bun_bin}`}: its agent ${row.layout.agentUnitName} runs the code this run installs`),
-          options: [{ id: 'act', label: 'restart them after the update', resolves: 'act' }, MANUAL],
+            options: [
+              act(
+                'Restart them too',
+                "after installing the new code init also restarts the other installs' agents, so every agent on this server runs the same code",
+              ),
+              byHand(
+                "init restarts only this install's agent. The others keep running the old code until you restart their agents yourself",
+                "I'll restart them myself",
+              ),
+            ],
           defaultOption: 'manual',
         }),
       );
@@ -1066,20 +1219,42 @@ function accountItems(env: Env): ComparedItem[] {
     const ours = [agentUser, ...(v1User === null ? [] : [v1User]), v2User];
     const group = groupNamed(engineGroup);
     const problems: string[] = [];
-    if (group === undefined) problems.push(`group '${engineGroup}' does not exist: init never creates the engine group; name the group the work system runs with`);
-    else {
+    // Measured 2026-11-28: "engine_group 'x' does not exist" left the operator asking whether it
+    // is a new group, the work system's, or one to create. So the text says which group it is,
+    // that init never creates it, and which account to read it from.
+    const whose =
+      workUser === null
+        ? 'the account that runs Dédalo is the one its service runs as (or the one you start it with)'
+        : `the account that runs Dédalo here is ${workUser}: \`id -gn ${workUser}\` prints its group`;
+    if (group === undefined) {
+      problems.push(
+        `the draft names the group '${engineGroup}', and no group of that name exists on this server`,
+        `it is not a group to create: it has to be the group the account that runs Dédalo already has, and init never creates it (${whose})`,
+        "put that group's name in the draft (engine_group) and run install.sh again",
+      );
+    } else {
       const held = ours.filter(name => group.members.includes(name) || users.find(user => user.name === name)?.gid === group.gid);
-      if (held.length > 0) problems.push(`${held.join(', ')} ${held.length === 1 ? 'is' : 'are'} in '${engineGroup}': our accounts must not open the agent's socket`);
+      if (held.length > 0) {
+        problems.push(
+          `${held.join(', ')} ${held.length === 1 ? 'is' : 'are'} in '${engineGroup}': the accounts of this install must stay out of the group of the account that runs Dédalo (its members can open the agent's socket)`,
+        );
+      }
       if (workUser !== null) {
         const sole = soleMemberProblem(engineGroup, workUser, users, groups);
         if (sole !== null) problems.push(sole);
       }
     }
-    if (!filesOnly) problems.push(`passwd/group come from a directory service: '${engineGroup}' is checked by hand`);
+    if (!filesOnly)
+      problems.push(
+        `accounts and groups come from a directory service here, so init cannot read who is in '${engineGroup}': check it with the commands shown (${whose})`,
+      );
+    const title = `the group of the account that runs Dédalo (${engineGroup})`;
     out.push(
       problems.length === 0
-        ? right('account.engine_group', 'account', `the engine group ${engineGroup}`, [`${engineGroup}: the work system's group, holding no account of ours`])
-        : blocked('account.engine_group', 'account', `the engine group ${engineGroup}`, problems, checks),
+        ? right('account.engine_group', 'account', title, [
+            `${engineGroup}: the group the account that runs Dédalo already has${workUser === null ? '' : ` (${workUser})`}; no account of this install is in it`,
+          ])
+        : blocked('account.engine_group', 'account', title, problems, checks),
     );
   }
   return out;
@@ -1111,7 +1286,9 @@ function homeItems(env: Env): ComparedItem[] {
     const nameOf = (uid: number) => facts.accounts.users.find(row => row.uid === uid)?.name ?? `uid ${uid}`;
     const groupOf = (gid: number) => facts.accounts.groups.find(row => row.gid === gid)?.name ?? `gid ${gid}`;
     const why = own.uid === 0 ? `the instance's accounts cannot traverse it` : 'root runs bun_bin and agent_dir from beneath it';
-    const homeFacts = [`${home} is ${nameOf(own.uid)}:${groupOf(own.gid)} ${modeText(own.mode)}; ${why}, so it becomes root:root ${mode} (decision B)`];
+    const homeFacts = [
+      `${home} is ${nameOf(own.uid)}:${groupOf(own.gid)} ${modeText(own.mode)}; ${why}, so it becomes root:root ${mode}`,
+    ];
     if ((HOME_ROOT_MODE & ~own.mode & 0o077) !== 0) {
       homeFacts.push(
         `the mode widens from ${modeText(own.mode)} to ${mode}: other local accounts, including other sites' PHP-FPM users, gain r-x on ${home}: its listing and every file whose own mode allows it become reachable`,
@@ -1173,14 +1350,29 @@ function selinuxItems(env: Env): ComparedItem[] {
             facts: [
               `an exact rule on the directory ${home} only (${HOME_TRAVERSE_TYPE}); files under it keep their labels; local rules take precedence over the home-directory templates`,
               'applied by provision apply and monitored by provision check',
-              'option boolean: httpd_enable_homedirs lets httpd search every home directory and read httpd_user_content_t content in all of them (host-wide)',
-              'option relocate: switch this instance to the system layout (the completion is recomputed and the diff shown)',
+              'the alternative, turning on httpd_enable_homedirs, lets httpd search every home directory on this server and read httpd_user_content_t content in all of them',
+              'or this install can live in the system directories instead of the home',
             ],
             commands: [`semanage fcontext -a -f d -t ${HOME_TRAVERSE_TYPE} '${escapeSpec(home)}'`, `restorecon -v ${home}`],
             options: [
-              { id: 'act', label: `an exact ${HOME_TRAVERSE_TYPE} rule on ${home}`, resolves: 'act' },
-              { id: 'boolean', label: 'setsebool -P httpd_enable_homedirs on (every home, host-wide)', resolves: 'act', confirm: 'typed' },
-              { id: 'relocate', label: 'use the system layout instead', resolves: 'relocate' },
+              act(
+                `Label only ${home}`,
+                `the web server may pass through this one directory (an exact ${HOME_TRAVERSE_TYPE} rule on it). Files under it keep their labels and no other home is affected`,
+              ),
+              {
+                id: 'boolean',
+                label: 'Turn on httpd_enable_homedirs',
+                resolves: 'act',
+                effect:
+                  'the web server may search every home directory on this server and read web content in all of them: more than this install needs',
+              },
+              {
+                id: 'relocate',
+                label: 'Use the system directories instead',
+                resolves: 'relocate',
+                effect:
+                  'this install is kept under /srv and /opt and the home is not touched. init recomputes the plan and shows it again',
+              },
             ],
             defaultOption: 'act',
             optionActions: { boolean: sebool(env, 'httpd_enable_homedirs') },
@@ -1202,12 +1394,24 @@ function selinuxItems(env: Env): ComparedItem[] {
       } else {
         out.push(
           item('selinux.proxy_connect', 'selinux', 'decision', 'let httpd proxy to v2', {
-            facts: [`httpd connects to 127.0.0.1:${port} (${type ?? 'http_port_t after provision apply'}); neither httpd_graceful_shutdown nor httpd_can_network_relay is on`, 'option connect: httpd_can_network_connect lets httpd connect to any port (host-wide)'],
+            facts: [
+              `httpd connects to 127.0.0.1:${port} (${type ?? 'http_port_t after provision apply'}); neither httpd_graceful_shutdown nor httpd_can_network_relay is on`,
+              'httpd_can_network_connect would do it too, but it lets httpd connect to any port',
+            ],
             commands: ['setsebool -P httpd_can_network_relay on'],
             options: [
-              { id: 'act', label: 'setsebool -P httpd_can_network_relay on', resolves: 'act', confirm: 'typed' },
-              { id: 'connect', label: 'setsebool -P httpd_can_network_connect on (any port)', resolves: 'act', confirm: 'typed' },
-              MANUAL,
+              act(
+                'Turn on httpd_can_network_relay',
+                'the web server may connect to the ports labelled for web traffic, which is how it reaches the API. The setting applies to every site on this server',
+              ),
+              {
+                id: 'connect',
+                label: 'Turn on httpd_can_network_connect',
+                resolves: 'act',
+                effect:
+                  'the web server may connect to any port on any machine: more than the API needs. The setting applies to every site on this server',
+              },
+              BY_HAND,
             ],
             defaultOption: 'act',
             action: sebool(env, 'httpd_can_network_relay'),
@@ -1233,13 +1437,31 @@ function selinuxItems(env: Env): ComparedItem[] {
             ? `a local MariaDB socket: ${found}`
             : `no local MariaDB socket (looked at ${MARIADB_SOCKET_CANDIDATES.join(', ')}); the default is TCP ${MARIADB_TCP_HOST}:${MARIADB_TCP_PORT}`,
           ...(found === null
-            ? [facts.mariadb.tcp3306 ? `TCP ${MARIADB_TCP_PORT} is listening on this host` : `nothing listens on TCP ${MARIADB_TCP_PORT} here: if MariaDB is on another host, choose tcp and type its host and port`]
+            ? [
+                facts.mariadb.tcp3306
+                  ? `TCP ${MARIADB_TCP_PORT} is listening on this host`
+                  : `nothing listens on TCP ${MARIADB_TCP_PORT} here: if MariaDB is on another host, choose TCP and type its host and port`,
+              ]
             : []),
-          'socket: the MariaDB unix socket; tcp: host and port (never `localhost`: the v1 PHP driver reads it as the socket)',
+          'over TCP, give the host as an address or as a name other than `localhost`: the v1 PHP driver reads `localhost` as "use the socket file"',
         ],
         options: [
-          { id: 'socket', label: 'the unix socket', resolves: 'act' },
-          { id: 'tcp', label: 'TCP (host and port)', resolves: 'act' },
+          {
+            id: 'socket',
+            label: 'Through the local socket file',
+            resolves: 'act',
+            effect:
+              found !== null
+                ? `v1 connects through ${found}: no network and no port. Right when MariaDB runs on this machine`
+                : 'v1 connects through a socket file whose path you type with the database account. Right only when MariaDB runs on this machine',
+          },
+          {
+            id: 'tcp',
+            label: 'Over TCP (host and port)',
+            resolves: 'act',
+            effect:
+              'v1 connects to a host and port you type with the database account. Needed when MariaDB runs on another machine',
+          },
         ],
         defaultOption: found !== null ? 'socket' : 'tcp',
       }),
@@ -1253,9 +1475,17 @@ function selinuxItems(env: Env): ComparedItem[] {
         on('httpd_can_network_connect_db')
           ? right('selinux.db_connect', 'selinux', 'v1 may reach MariaDB over TCP', ['httpd_can_network_connect_db is on'])
           : item('selinux.db_connect', 'selinux', 'decision', 'let v1 reach MariaDB over TCP', {
-              facts: ['the v1 pool runs as httpd_t: a TCP connection to MariaDB needs httpd_can_network_connect_db (host-wide)'],
+              facts: [
+                'the v1 pool runs as httpd_t: a TCP connection to MariaDB needs httpd_can_network_connect_db',
+              ],
               commands: ['setsebool -P httpd_can_network_connect_db on'],
-              options: [ACT_TYPED, MANUAL],
+              options: [
+                act(
+                  'Turn on httpd_can_network_connect_db',
+                  'PHP run by the web server may connect to database servers over the network. The setting applies to every site on this server',
+                ),
+                BY_HAND,
+              ],
               defaultOption: 'act',
               action: sebool(env, 'httpd_can_network_connect_db'),
               hostWide: true,
@@ -1324,16 +1554,25 @@ function mediaAccessItem(env: Env, root: string, mount: ReturnType<typeof mountO
     return item('selinux.media_access', 'selinux', 'decision', title, {
       facts: [
         `${root} is on ${mount.mountPoint} (${mount.fsType}) without seclabel: httpd_t reads it only through the mount's context= or a boolean`,
-        `option boolean: ${boolean} lets httpd read every ${mount.fsType} mount on this host (host-wide)`,
+        `the alternative, turning on ${boolean}, lets httpd read every ${mount.fsType} mount on this server`,
       ],
       commands: [
         `in /etc/fstab, add context="system_u:object_r:httpd_sys_content_t:s0" to the options of ${mount.mountPoint} (it labels only that mount), then: umount ${mount.mountPoint} && mount ${mount.mountPoint}`,
       ],
       options: [
-        // Both typed: a mount option (done by hand, but a choice about the operator's fstab) and a
-        // host-wide boolean are never taken by Enter.
-        { id: 'mount', label: 'add the context= mount option (only this mount)', resolves: 'manual', confirm: 'typed' },
-        { id: 'boolean', label: `setsebool -P ${boolean} on (every ${mount.fsType} mount)`, resolves: 'act', confirm: 'typed' },
+        {
+          id: 'mount',
+          label: "Label only this mount (I'll edit /etc/fstab)",
+          resolves: 'manual',
+          effect:
+            'you add the context= option shown to this mount in /etc/fstab and remount it: only this mount becomes readable to the web server. init goes on with the install meanwhile',
+        },
+        {
+          id: 'boolean',
+          label: `Turn on ${boolean}`,
+          resolves: 'act',
+          effect: `the web server may read every ${mount.fsType} mount on this server, this one and any added later`,
+        },
       ],
       defaultOption: 'mount',
       optionActions: { boolean: sebool(env, boolean) },
@@ -1351,9 +1590,17 @@ function mediaAccessItem(env: Env, root: string, mount: ReturnType<typeof mountO
     ]);
   }
   return item('selinux.media_access', 'selinux', 'decision', title, {
-    facts: [`${root} is ${label ?? 'unlabelled'}: labels the operator's media directory ${root} httpd_sys_content_t (provision apply registers the rule)`],
+    facts: [
+      `${root} is ${label === null ? 'not labelled' : `labelled ${label}`}: the web server cannot read it. It is your media directory, so init asks before it relabels it`,
+    ],
     commands: [`semanage fcontext -a -f a -t httpd_sys_content_t '${escapeSpec(root)}(/.*)?'`, `restorecon -R -v ${root}`],
-    options: [ACT_TYPED, MANUAL],
+    options: [
+      actOnYourFile(
+        `Label ${root} for the web server`,
+        'everything under it is labelled httpd_sys_content_t (the rule is registered, so it survives a relabel). The files, their owners and their permissions are not changed',
+      ),
+      BY_HAND,
+    ],
     defaultOption: 'act',
     hostWide: true,
     operatorFile: true,
@@ -1445,11 +1692,25 @@ function codeItems(env: Env, earlier: readonly ComparedItem[]): ComparedItem[] {
               'the draft given with --draft and the declaration on the host differ: the diff shows what changes',
               'to keep the declaration on the host instead, run init again WITHOUT --draft (it then reads the host\'s own)',
             ],
-            commands: [`${ctx.args.instance}: re-run init without --draft to keep ${path}`],
             diff,
             // No `skip` (owner decision 2026-11-28): skipping a required item refused the whole run.
-            options: [{ id: 'act', label: 'write the draft', resolves: 'act' }, MANUAL],
+            options: [
+              act(
+                'Use the draft',
+                `${path} is rewritten with the draft's settings (the differences are shown above) and the rest of this run follows them`,
+              ),
+              byHand(
+                `init does not rewrite ${path}, and does nothing that depends on it: the rest of this run was planned from the draft. To go on with the settings this server already has, run init again without --draft`,
+                'Stop and keep the file on this server',
+              ),
+            ],
             defaultOption: 'act',
+            // BLOCKING: every later step (provision apply, the API configuration, the vhost include,
+            // the restart, the pairing) was computed from the DRAFT's layout, while provision apply
+            // reads the file on the host. Answered "keep the file", a non-blocking item held nothing
+            // back and the two mixed on one host (review of 1f882bd3bb); a blocking one holds back
+            // everything that runs after it (run.ts heldBackByManual).
+            blocking: true,
             action,
             after: prior,
           })
@@ -1461,7 +1722,10 @@ function codeItems(env: Env, earlier: readonly ComparedItem[]): ComparedItem[] {
 
 /* ── 9-10. provision.apply, provision.restart ─────────────────────────────────────── */
 
-const HAND_EDIT = /edited by hand|not written by this provisioner|is stamped for/;
+/** A provisioned file whose bytes no longer match its stamp. */
+const HAND_EDIT = /edited by hand/;
+/** A file at a path the provisioner owns that it did not write (another instance's, or unstamped). */
+const FOREIGN_FILE = /not written by this provisioner|is stamped for/;
 const SELINUX_REFUSAL = /fcontext|semanage|typed /;
 
 function applyItems(env: Env, earlier: readonly ComparedItem[]): ComparedItem[] {
@@ -1469,7 +1733,11 @@ function applyItems(env: Env, earlier: readonly ComparedItem[]): ComparedItem[] 
   if (decl === null || layout === null) return [];
   const out: ComparedItem[] = [];
   const instance = decl.instance;
-  const pending = earlier.filter(row => row.list !== 'right' && /^(account|home|bun|code|declaration\.write)/.test(row.id)).map(row => row.id);
+  const pending = earlier
+    .filter(
+      (row) => row.list !== 'right' && /^(account|home|bun|code|declaration\.write)/.test(row.id),
+    )
+    .map((row) => row.title);
   const after = ['declaration.write'];
   const command = `provision apply ${instance}`;
   const plan = declared?.plan ?? null;
@@ -1486,7 +1754,9 @@ function applyItems(env: Env, earlier: readonly ComparedItem[]): ComparedItem[] 
     );
   } else if (!Array.isArray(plan)) {
     const reasons = (plan as { readonly reasons: readonly string[] }).reasons;
-    const handEdits = reasons.filter(reason => HAND_EDIT.test(reason));
+    const handEdits = reasons.filter(
+      (reason) => HAND_EDIT.test(reason) || FOREIGN_FILE.test(reason),
+    );
     const selinux = reasons.filter(reason => SELINUX_REFUSAL.test(reason));
     const rest = reasons.filter(reason => !handEdits.includes(reason) && !selinux.includes(reason));
     if (selinux.length > 0) {
@@ -1494,7 +1764,10 @@ function applyItems(env: Env, earlier: readonly ComparedItem[]): ComparedItem[] 
     } else if (rest.length > 0 && pending.length > 0) {
       out.push(
         item('provision.apply', 'provision', 'change', 'provision apply (after the steps above)', {
-          facts: [`the plan refuses today, before ${pending.join(', ')}: it is recomputed after them, and a refusal then stops the run`, ...reasons],
+          facts: [
+            `the plan refuses today, before these steps: ${pending.join('; ')}. It is recomputed after them, and a refusal then stops the run`,
+            ...reasons,
+          ],
           commands: [command],
           action: { kind: 'provision_apply', instance },
           after,
@@ -1503,15 +1776,27 @@ function applyItems(env: Env, earlier: readonly ComparedItem[]): ComparedItem[] 
     } else if (rest.length > 0) {
       out.push(blocked('provision.apply', 'provision', 'provision apply is refused', reasons, [command]));
     } else {
+      // BLOCKING (review of 1f882bd3bb): a manual-only item that is not blocking is answered by
+      // init itself and holds nothing back — the restart then ran code provision apply had not
+      // trusted. blocked() stops the run before anything is done. No `skip` (owner decision
+      // 2026-11-28): leaving apply out dropped every item after it.
+      const foreign = handEdits.some((reason) => FOREIGN_FILE.test(reason));
       out.push(
-        item('provision.apply', 'provision', 'decision', 'a provisioned file was edited by hand', {
-          facts: handEdits,
-          commands: ['move it aside or restore it, then re-run'],
-          // No `skip` (owner decision 2026-11-28): leaving apply out dropped every item after it.
-          options: [MANUAL],
-          defaultOption: 'manual',
-          after,
-        }),
+        blocked(
+          'provision.apply',
+          'provision',
+          foreign
+            ? 'a file is in the way of provision apply'
+            : 'a provisioned file was edited by hand',
+          [
+            ...handEdits,
+            foreign
+              ? 'a file init did not write sits at a path this install needs: it is never overwritten. Move it aside (or choose another name in the declaration), then run init again'
+              : 'a file init wrote was changed afterwards: it is never overwritten. Move it aside to have it written again, or restore it, then run init again',
+          ],
+          [],
+          { after },
+        ),
       );
     }
   } else {
@@ -1764,7 +2049,15 @@ function webItems(env: Env): ComparedItem[] {
         : item(id, 'web', 'decision', `remove the hand-written Dédalo lines from ${lead.realpath}`, {
             facts: [`${plural(manualLines.length, 'line')} from the manual guide; the provisioned include replaces them`],
             diff: { path: lead.realpath, unified: lineEditDiff(lead.realpath, { removed: manualLines }) },
-            options: [ACT_TYPED, MANUAL],
+              options: [
+                actOnYourFile(
+                  'Remove them',
+                  `init removes those lines from ${lead.realpath} (the change is shown above), keeps a backup, tests the web server's configuration and reloads it. If the test fails the file is put back exactly as it was`,
+                ),
+                byHand(
+                  'you remove the lines yourself and reload the web server. init does everything else now; run it again afterwards so it can check the result',
+                ),
+              ],
             defaultOption: 'act',
             action: { kind: 'vhost_manual_removal', path: lead.realpath, beforeSha: lead.fileSha, server, edit: 'remove_manual', lines: manualLines.map(row => row.line) },
             operatorFile: true,
@@ -1796,7 +2089,15 @@ function webItems(env: Env): ComparedItem[] {
           item(id, 'web', 'decision', `move the media map from ${file} into the host map`, {
             facts: [why, first.standalone === true ? `${file} holds only those maps: it is removed (backed up)` : `the three map blocks are removed from ${file} (backed up)`],
             commands: [`one configtest and reload under the host web lock; on failure ${file} is restored`],
-            options: [ACT_TYPED, MANUAL],
+            options: [
+              actOnYourFile(
+                'Move it',
+                `in one step init takes the map out of ${file} (a backup is kept), loads the one it manages, tests nginx's configuration and reloads it. On any failure ${file} is put back exactly as it was`,
+              ),
+              byHand(
+                'you take the map out of that file yourself and reload nginx. init does everything else now; run it again afterwards so it can check the result',
+              ),
+            ],
             defaultOption: 'act',
             action: { kind: 'nginx_map_seed', path: file, beforeSha: first.fileSha, standalone: first.standalone === true },
             operatorFile: true,
@@ -1834,7 +2135,15 @@ function webItems(env: Env): ComparedItem[] {
           ],
           commands: lines,
           diff: { path: lead.realpath, unified: lineEditDiff(lead.realpath, { inserted: pending.map(row => ({ after: row.line, lines })) }) },
-          options: [ACT_TYPED, MANUAL],
+          options: [
+            actOnYourFile(
+              'Add the two lines',
+              `init adds the two lines shown above to ${lead.realpath}, keeps a backup, tests the web server's configuration and reloads it. If the test fails the file is put back exactly as it was`,
+            ),
+            byHand(
+              'you add the two lines yourself (they are shown above) and reload the web server. init does everything else now; run it again afterwards so it can check the result',
+            ),
+          ],
           defaultOption: 'act',
           action: {
             kind: 'vhost_reference',
@@ -1861,12 +2170,25 @@ function webItems(env: Env): ComparedItem[] {
         item('web.nginx_map', 'web', 'decision', 'the host-wide nginx media map', {
           facts: ['conf.d is not included inside http{}: put the one line there, then re-run (init never edits nginx.conf)', shared],
           commands: [`include ${layout.host.nginxMapInclude};`],
-          options: [MANUAL, SKIP],
+          options: [
+            byHand(
+              'you add the one line shown to nginx.conf, inside http { }, and run init again. Until then the shared media map is not loaded',
+              "I'll add the line",
+            ),
+            leaveIt(
+              'nothing is changed: nginx does not load the shared media map, so media rules applied from the Dédalo panel do not reach this server until it does',
+            ),
+          ],
           defaultOption: 'manual',
           optional: true,
         }),
       );
-    } else out.push(right('web.nginx_map', 'web', 'the host-wide nginx media map', ["web.nginx_map is 'none': the hand-placed map stays the operator's"]));
+    } else
+      out.push(
+        right('web.nginx_map', 'web', 'the host-wide nginx media map', [
+          "the declaration sets the nginx map to 'none': the map you placed by hand stays yours",
+        ]),
+      );
   }
 
   // web.logs (home layout; owner decision 1(c)): OUTSIDE the home, in the distribution's log
@@ -1910,12 +2232,23 @@ function webItems(env: Env): ComparedItem[] {
                 ? [
                     sandboxed
                       ? `${facts.web.unit ?? 'the web server'} runs with ProtectHome=: a log under the home passes the configtest, then the unit cannot start`
-                      : 'a log under the home is a file root opens in a directory the site account controls (it can replace it with a link); recommended, not required: skip keeps it and the web server still runs',
+                      : 'a log under the home is a file root opens in a directory the site account controls (it can replace it with a link); moving it is recommended, not required: left where it is, the web server still runs',
                   ]
                 : []),
             ],
             commands: unrotated.map(file => `${file} → ${targets.get(file)}`),
-            options: required ? [MANUAL] : [MANUAL, SKIP],
+            options: required
+              ? [BY_HAND_ONLY_STOP]
+              : [
+                  byHand(
+                    'you change the log paths in the vhost to the ones shown (init never edits them) and reload the web server. init goes on with the install meanwhile',
+                    "I'll move them",
+                  ),
+                  leaveIt(
+                    'nothing is changed: the site keeps logging where it does now, and those files are not covered by the rotation this install sets up',
+                    'Leave the logs where they are',
+                  ),
+                ],
             defaultOption: inHome.length > 0 ? 'manual' : 'skip',
             optional: !required,
             blocking: required,

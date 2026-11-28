@@ -63,6 +63,8 @@ const ZERO_DEP = [
   // How a decision is asked (P2): report.ts and tty.ts read it.
   'init/decision_class.ts',
   'init/item_rules.ts',
+  // The words every question shares (clarity plan P2): compare.ts, draft.ts and pair.ts read it.
+  'init/item_text.ts',
   ...readdirSync(join(PROVISION, 'render'))
     .filter(name => name.endsWith('.ts'))
     .map(name => `render/${name}`),

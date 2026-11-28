@@ -9,11 +9,14 @@
  *     "aborted by operator; nothing was written for this item"). Raw mode is restored in `finally`
  *     and on SIGINT (a signal sent from outside while a question is open).
  *   - A secret is asked twice and must match; three mismatches abort.
- *   - A decision shows its options. How it is answered is decision_class.ts classifyDecision's
- *     (the one rule): Enter takes the shown default of an ordinary decision; a `typed` one (it edits
- *     an operator file, replaces a pairing, removes something, sets an SELinux boolean or a mount
- *     option) must be TYPED — an empty answer asks again, naming why. A decision with no default
- *     takes nothing on Enter either. (run.ts never asks a `needs_action` or `auto` decision.)
+ *   - A decision is shown as report.ts decisionLines renders it: its title, why it matters, and its
+ *     options NUMBERED with what each does, the recommended one marked. The operator answers with
+ *     a number, or Enter for the recommended option (an option's own id is accepted too); a
+ *     decision that recommends none takes nothing on Enter, saying why. Choosing an option marked
+ *     `confirm: 'typed'` (it edits a file of the operator's, removes a secret or replaces a
+ *     pairing — owner decision 2026-11-28, nothing else) then asks for a typed `yes`; anything
+ *     else returns to the choices. The item's id is never shown here.
+ *     (run.ts never asks a `needs_action` or `auto` decision.)
  *   - Prompts are our own sentences; an item's title and option labels pass sanitizeLine.
  *
  * `scriptedPrompter(answers)` is the same contract with answers given in advance (init_run's
@@ -21,8 +24,8 @@
  *
  * I/O: the streams are injected (production: process.stdin/stdout); nothing else is touched.
  */
-import { classifyDecision } from './decision_class';
-import { sanitizeLine } from './report';
+import { classifyDecision, isTypedOption } from './decision_class';
+import { decisionLines, sanitizeLine } from './report';
 import type { Item, Prompter } from './types';
 
 /** The input side of a terminal (process.stdin's shape). */
@@ -236,22 +239,34 @@ export function ttyPrompter(streams: TtyStreams = { input: process.stdin, output
     choose: (item: Item) =>
       ask(async reader => {
         const options = item.options ?? [];
-        write(`[${item.id}] ${item.title}\n`);
-        for (const option of options) {
-          write(`  ${option.id}: ${option.label}${option.id === item.defaultOption ? ' (default)' : ''}\n`);
-        }
+        // The decision explains itself here too (report.ts decisionLines, the same rendering as
+        // the report): its title, why it matters, the numbered options with what each does. The
+        // item's id is NOT shown: an operator answers with a number, a script with --decide.
+        write(`\n${item.title}\n`);
+        for (const line of decisionLines(item, '  ')) write(`${line}\n`);
         const ids = options.map(option => option.id);
-        const enter = enterAnswer(item);
+        const recommended = options.findIndex(option => option.id === item.defaultOption);
+        const range = options.length === 1 ? '1' : `1-${options.length}`;
         // The prompt's wording is a contract: scripts/publication_host_init_drill.ts PROMPTS reads
-        // `(default <id> — type it)` and `(default <id> — Enter takes it)`.
-        const hint =
-          item.defaultOption === undefined ? '' : enter === null ? ` (default ${item.defaultOption} — type it)` : ` (default ${enter} — Enter takes it)`;
+        // `Your choice [… Enter = <n>]: ` and `type yes to confirm`.
+        const prompt = `Your choice [${range}${recommended < 0 ? '' : `, Enter = ${recommended + 1}`}]: `;
         for (;;) {
-          write(`choose ${ids.join(' | ')}${hint}: `);
+          write(prompt);
           const answer = (await readLine(reader, streams.output, true)).trim();
-          if (ids.includes(answer)) return answer;
-          if (answer === '' && enter !== null) return enter;
-          write(answer === '' ? `${enterRefusedLine(item)}\n` : `'${answer}' is not one of ${ids.join(', ')}\n`);
+          // A number, Enter for the recommended one, or (for whoever knows it) the option's own id.
+          const index = /^\d+$/.test(answer) ? Number(answer) - 1 : answer === '' ? recommended : ids.indexOf(answer);
+          const picked = index >= 0 ? options[index] : undefined;
+          if (picked === undefined) {
+            write(answer === '' ? `${enterRefusedLine(item)}\n` : `'${answer}' is not one of the choices: type a number from 1 to ${options.length}\n`);
+            continue;
+          }
+          if (!isTypedOption(picked)) return picked.id;
+          // An edit of the operator's own file, or the removal of a secret: confirmed by typing
+          // (owner decision 2026-11-28 — the only typed answer left).
+          write(`${picked.label}: ${TYPED_CONFIRM_PROMPT}: `);
+          const confirmed = (await readLine(reader, streams.output, true)).trim();
+          if (/^yes$/i.test(confirmed)) return picked.id;
+          write('not confirmed: nothing was chosen\n');
         }
       }),
     visible: (label, defaultValue) =>
@@ -276,21 +291,23 @@ export function ttyPrompter(streams: TtyStreams = { input: process.stdin, output
   };
 }
 
+/** What the terminal asks before it takes an option marked `confirm: 'typed'` (after its label). */
+export const TYPED_CONFIRM_PROMPT = 'type yes to confirm, anything else to go back';
+
 /**
- * What an empty answer (Enter) takes for `item`: the shown default of a `choose` decision, else
- * null (a `typed` one, or one without a default). Both prompters use it, so the TTY and the scripted
- * gates cannot disagree.
+ * What Enter ALONE settles for `item`: the recommended option of a `choose` decision, else null —
+ * a decision that recommends none, or a `typed` one (on a terminal Enter picks its recommended
+ * option and then a `yes` must be typed; a script cannot type it, so the scripted prompter gives
+ * up there and a gate names the option instead).
  */
 export function enterAnswer(item: Item): string | null {
   const prompt = classifyDecision(item);
   return prompt.kind === 'choose' ? prompt.enter : null;
 }
 
-/** Why Enter took nothing (the operator reads it before typing again). */
+/** Why Enter took nothing: the decision recommends no option (the operator reads it before answering again). */
 export function enterRefusedLine(item: Item): string {
-  return classifyDecision(item).kind === 'typed'
-    ? 'this decision changes your files or the whole host: Enter takes nothing, type an option'
-    : 'this decision has no default: type an option';
+  return `no option is recommended${item.noRecommendation === undefined ? '' : ` (${item.noRecommendation})`}: type a number`;
 }
 
 /* ── scripted ─────────────────────────────────────────────────────────────────────── */
@@ -303,8 +320,8 @@ export interface ScriptedAnswers {
   readonly confirm?: boolean;
   /**
    * Decision id → option id. A decision not listed is aborted (null). SCRIPTED_ENTER ('') is Enter:
-   * it takes what the terminal's Enter takes (enterAnswer), and where Enter takes nothing the
-   * scripted operator gives up (null) — the terminal would ask again, a script cannot.
+   * it takes what Enter alone settles (enterAnswer), and where it settles nothing — no recommended
+   * option, or one that then asks for a typed `yes` — the scripted operator gives up (null).
    */
   readonly choices?: Readonly<Record<string, string>>;
   /** Visible prompt label → value; a label not listed takes the default, or aborts without one. */

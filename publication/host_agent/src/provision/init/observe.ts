@@ -25,8 +25,15 @@
  *
  * I/O: imports anything but src/config.ts (init/* never does).
  */
-import { realpathSync, readdirSync } from 'node:fs';
+import { readdirSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import {
+  contributionOf,
+  isMapRefusal,
+  MAP_BLOCKS,
+  parseNginxMap,
+  SEED_CONTRIBUTION,
+} from '../../rules/directives';
 import type { InitExec, ProvisionExec, RestoreconTarget } from '../exec_contract';
 import { SELINUX_BOOLEANS } from '../exec_contract';
 import { MAP_RENDERER_VERSION_FILE, parseRendererVersion } from '../host_map_renderer';
@@ -37,27 +44,39 @@ import {
   FAPOLICYD_CLI,
   FAPOLICYD_CONF,
   HOST_BASE,
+  markerContent,
   NGINX_MAP_INCLUDE_NAME,
   PUBHOST_GROUP,
-  SECRET_LOOKING_KEY,
-  markerContent,
   pickConfigtestBinary,
+  SECRET_LOOKING_KEY,
 } from '../layout';
 import type { HostState, PathFacts } from '../plan';
-import { PlanRefused, ancestorsBelow, plan, trustProblem } from '../plan';
+import { ancestorsBelow, PlanRefused, plan, trustProblem } from '../plan';
 import { FINGERPRINT_PENDING, renderFacts } from '../render/engine_fragment';
 import { parseDeclaration } from '../schema';
 import type { SelinuxRuleFacts } from '../selinux';
-import { DEFAULT_RULE_FACTS, HOME_TRAVERSE_TYPE, isHomeLayout, restoreconTargets } from '../selinux';
+import {
+  DEFAULT_RULE_FACTS,
+  HOME_TRAVERSE_TYPE,
+  isHomeLayout,
+  restoreconTargets,
+} from '../selinux';
 import type { Sibling } from '../siblings';
 import { anySiblingHomeBound } from '../siblings';
 import { webIncludePath, webReferenceInclude } from '../web_reference';
-import { MAP_BLOCKS, SEED_CONTRIBUTION, contributionOf, isMapRefusal, parseNginxMap } from '../../rules/directives';
 import type { ForeignMapFacts } from './compare';
+import { MARIADB_SOCKET_CANDIDATES, MARIADB_TCP_PORT } from './constants';
 import type { DraftApis } from './draft';
 import { draftServesV1 } from './draft';
-import { handMapLines } from './web_txn';
 import { lstatFacts } from './host_io';
+import { stripControls } from './item_rules';
+import {
+  nssFilesOnly,
+  parseGroup,
+  parseNsswitch,
+  parsePasswd,
+  sssdHasDomains,
+} from './parse/accounts';
 import {
   hasPhpModule,
   ifModuleActive,
@@ -69,11 +88,18 @@ import {
   parseWebVersion,
   readVhostBlock,
 } from './parse/apache';
-import { nssFilesOnly, parseGroup, parseNsswitch, parsePasswd, sssdHasDomains } from './parse/accounts';
 import { parseCpu } from './parse/cpu';
 import { parseFapolicydConf } from './parse/fapolicyd';
 import type { FpmDumpPool } from './parse/fpm';
-import { POOL_PATH_KEYS, fpmFlavors, isPhpCliPath, minorOf, parseFpmTT, parsePhpVersion, parsePoolSections } from './parse/fpm';
+import {
+  fpmFlavors,
+  isPhpCliPath,
+  minorOf,
+  POOL_PATH_KEYS,
+  parseFpmTT,
+  parsePhpVersion,
+  parsePoolSections,
+} from './parse/fpm';
 import { isNetworkFs, mountOf, parseMountinfo } from './parse/mounts';
 import { parseProcNetTcp } from './parse/net';
 import {
@@ -99,13 +125,18 @@ import {
   singlePorts,
   tcpPortTypes,
 } from './parse/selinux';
-import { SUDO_BIN, policyIncludesDir, sudoFlavor, sudoPolicyFile } from './parse/sudoers';
+import { policyIncludesDir, SUDO_BIN, sudoFlavor, sudoPolicyFile } from './parse/sudoers';
 import type { ListedUnit } from './parse/systemd';
-import { parseEnvironmentProp, parseExecStart, parseSystemdVersion, parseUnitList, parseUnitShow, unitSandbox } from './parse/systemd';
+import {
+  parseEnvironmentProp,
+  parseExecStart,
+  parseSystemdVersion,
+  parseUnitList,
+  parseUnitShow,
+  unitSandbox,
+} from './parse/systemd';
 import type { TreeReader } from './tree_copy';
 import { treeDigest } from './tree_copy';
-import { MARIADB_SOCKET_CANDIDATES, MARIADB_TCP_PORT } from './constants';
-import { DRAFT_WORK_UNIT } from './types';
 import type {
   DeclaredFacts,
   ExecResult,
@@ -120,6 +151,8 @@ import type {
   Vhost,
   WorkUnit,
 } from './types';
+import { DRAFT_WORK_UNIT } from './types';
+import { handMapLines } from './web_txn';
 
 /* ── the doors ───────────────────────────────────────────────────────────────────── */
 
@@ -801,12 +834,18 @@ function fpmConfigFailure(result: ExecResult): NonNullable<FpmInstall['configTes
   for (const line of both(result).split('\n')) {
     const at = line.indexOf('ERROR:');
     if (at < 0) continue;
-    const text = line.slice(at).trim().slice(0, 200);
+    // The lines are another program's output, shown to the operator as facts: no control
+    // character (C0, DEL, C1 — an escape sequence starts with one) survives into them.
+    const text = stripControls(line.slice(at)).trim().slice(0, 200);
     if (errors.length < 10 && !errors.includes(text)) errors.push(text);
     const chdir = FPM_CHDIR_MISSING.exec(line);
     if (chdir !== null && !missingChdirs.some(row => row.path === chdir[2])) missingChdirs.push({ pool: chdir[1] as string, path: chdir[2] as string });
   }
-  if (errors.length === 0) errors.push(`exit ${result.code}: ${(result.stderr.trim() || result.stdout.trim()).split('\n')[0]?.slice(0, 200) ?? ''}`);
+  if (errors.length === 0) {
+    errors.push(
+      `exit ${result.code}: ${stripControls((result.stderr.trim() || result.stdout.trim()).split('\n')[0] ?? '').slice(0, 200)}`,
+    );
+  }
   return Object.freeze({ exit: result.code, errors: Object.freeze(errors), missingChdirs: Object.freeze(missingChdirs) });
 }
 

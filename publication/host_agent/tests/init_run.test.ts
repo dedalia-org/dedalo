@@ -8,35 +8,44 @@
  * LockIo's clock, a scripted prompter (tty.ts scriptedPrompter), a fake health fetch, and two
  * hooks on the fake exec (a configtest that fails, a master that dies on reload).
  */
+
+import { describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { describe, expect, test } from 'bun:test';
 import type { ProvisionDeps } from '../src/provision/cli';
 import { EXIT, run } from '../src/provision/cli';
 import type { ExecResult } from '../src/provision/exec_contract';
-import type { AgentLayout, HostDeclaration } from '../src/provision/layout';
-import { canonicalDeclaration, derive } from '../src/provision/layout';
-import type { HostState, SelinuxObserved } from '../src/provision/plan';
-import { ruleFacts } from '../src/provision/plan';
-import { restoreconTargets, selinuxRules } from '../src/provision/selinux';
-import { INIT_BASE, acquireInstanceLockSync, instanceLockPath } from '../src/provision/lock';
-import { instanceFingerprint } from '../src/security/pairing';
 import type { DraftDeclaration } from '../src/provision/init/draft';
 import { vhostSha8 } from '../src/provision/init/draft';
 import { encodeRecord } from '../src/provision/init/journal_format';
-import { NGINX_MAP_PINS, envelopePcre } from '../src/rules/directives';
-import { renderHostMap } from '../src/rules/host_map';
 import { parseRestoreconDryRun } from '../src/provision/init/parse/selinux';
-import { footgunProblems, initHostDeps, productionWorld, rerunCommand, runInit, SECRET_PROMPTS, settleDecisions } from '../src/provision/init/run';
-import type { Unasked } from '../src/provision/init/run';
-import type { InitWorld } from '../src/provision/init/run';
+import type { InitWorld, Unasked } from '../src/provision/init/run';
+import {
+  footgunProblems,
+  initHostDeps,
+  productionWorld,
+  rerunCommand,
+  runInit,
+  SECRET_PROMPTS,
+  settleDecisions,
+} from '../src/provision/init/run';
 import { sourceDigest } from '../src/provision/init/source';
-import { openPairingPackage } from '../src/provision/pairing_package';
 import type { ScriptedAnswers } from '../src/provision/init/tty';
 import { SCRIPTED_ENTER, scriptedPrompter } from '../src/provision/init/tty';
 import type { Item, ItemOption, MountRow, Prompter } from '../src/provision/init/types';
+import type { AgentLayout, HostDeclaration } from '../src/provision/layout';
+import { canonicalDeclaration, derive } from '../src/provision/layout';
+import { acquireInstanceLockSync, INIT_BASE, instanceLockPath } from '../src/provision/lock';
+import { openPairingPackage } from '../src/provision/pairing_package';
+import type { HostState, SelinuxObserved } from '../src/provision/plan';
+import { ruleFacts } from '../src/provision/plan';
+import { restoreconTargets, selinuxRules } from '../src/provision/selinux';
+import { envelopePcre, NGINX_MAP_PINS } from '../src/rules/directives';
+import { renderHostMap } from '../src/rules/host_map';
+import { instanceFingerprint } from '../src/security/pairing';
 import { fixture } from './fixtures/init/load';
+import { jargonIn } from './fixtures/init_jargon';
 import type { FakeOs } from './support/provision_fake_host';
 import { FAKE_TOKEN, FakeInitHost } from './support/provision_fake_host';
 
@@ -494,8 +503,21 @@ function hostMutations(w: World): string[] {
   return w.host.calls.filter(call => (MUTATING.test(call) || call === 'daemon-reload') && !call.startsWith(`removeTree ${STAGE}`));
 }
 
+/**
+ * EVERY line every scenario of this file prints, for the census at the end of the file (clarity
+ * plan §3.4: internal words stay internal). Collected here, in the one door every case runs init
+ * through, so a new case is judged without asking for it.
+ */
+const PRINTED = new Set<string>();
+
 async function init(w: World, argv: readonly string[]): Promise<number> {
-  return runInit(argv, { out: line => w.out.push(line), err: line => w.err.push(line), world: () => w.world });
+  const code = await runInit(argv, {
+    out: (line) => w.out.push(line),
+    err: (line) => w.err.push(line),
+    world: () => w.world,
+  });
+  for (const line of [...w.out, ...w.err]) PRINTED.add(line);
+  return code;
 }
 
 const vhostId = (w: World) => `web.vhost.${vhostSha8({ realpath: w.profile.vhost, port: 443, serverName: 'example.org' })}`;
@@ -520,9 +542,24 @@ function useOperator(w: World, choices: Record<string, string> = {}): void {
   w.prompter = scriptedPrompter(operator(w, choices));
 }
 
+/**
+ * Where an item's block starts in the printed report. Lists 1 and 2 tag a block with `[id]`; a
+ * DECISION is headed by its title alone and names its id once, in its `--decide` line (clarity
+ * plan §3.4) — so its block is found from that line, walking back to the heading.
+ */
+function blockStart(w: World, id: string): number {
+  const tagged = w.out.findIndex((line) => line.startsWith(`  [${id}]`));
+  if (tagged >= 0) return tagged;
+  const hint = w.out.findIndex(
+    (line) => line.startsWith('      ') && line.includes(`--decide ${id}=`),
+  );
+  for (let at = hint; at >= 0; at -= 1) if (!(w.out[at] as string).startsWith('      ')) return at;
+  return -1;
+}
+
 /** The lines of one item in the printed report. */
 function reportOf(w: World, id: string): string[] {
-  const start = w.out.findIndex(line => line.startsWith(`  [${id}]`));
+  const start = blockStart(w, id);
   if (start < 0) return [];
   const end = w.out.findIndex((line, index) => index > start && !line.startsWith('      '));
   return w.out.slice(start, end < 0 ? undefined : end);
@@ -530,7 +567,7 @@ function reportOf(w: World, id: string): string[] {
 
 /** Which list an item was printed in (1, 2, 3 or 4 — "needs your action", P2), or null. */
 function listOf(w: World, id: string): 1 | 2 | 3 | 4 | null {
-  const at = w.out.findIndex(line => line.startsWith(`  [${id}]`));
+  const at = blockStart(w, id);
   if (at < 0) return null;
   const header = w.out.slice(0, at).reverse().find(line => /^[1234]\. /.test(line));
   return header === undefined ? null : (Number(header[0]) as 1 | 2 | 3 | 4);
@@ -660,7 +697,7 @@ describe("case 1c: an optional decision answered with its default `skip` holds n
     expect(w.err.join('\n')).not.toContain('skipping leaves required items undone');
     // Without a terminal the typed secrets stay open: exit 3 names them (keep_ref waits for them, as it should).
     expect(code).toBe(EXIT.REFUSED);
-    expect(w.err.at(-1) ?? '').toContain('api_config.v2_env');
+    expect(w.err.at(-1) ?? '').toContain(`write ${join(w.layout.state.apis.v2.shared, 'v2.env')}`);
     // Everything before them ran: the vhost include is in, the logs left as they are.
     expect(w.host.body(w.profile.vhost)).toContain(`IncludeOptional ${w.layout.instanceDir}/web.apache.conf`);
   });
@@ -747,7 +784,13 @@ describe('case 4: --yes without a TTY', () => {
       expect(w.host.lstat(join(w.layout.state.apis.v2.shared, 'v2.env'))).toBeNull();
       const refusal = w.err.at(-1) ?? '';
       expect(refusal).toStartWith('provision init: REFUSED — still open:');
-      for (const id of [vhostId(w), 'api_config.v1_db_transport', 'api_config.v2_env']) expect(refusal).toContain(id);
+      // Named by TITLE; an id appears only where a script needs it — each open decision's --decide line.
+      expect(refusal).toContain('how v1 reaches MariaDB');
+      expect(refusal).toContain(`write ${join(w.layout.state.apis.v2.shared, 'v2.env')}`);
+      for (const id of [vhostId(w), 'api_config.v1_db_transport', 'api_config.v2_env'])
+        expect(refusal).not.toContain(id);
+      for (const id of [vhostId(w), 'api_config.v1_db_transport'])
+        expect(w.err.join('\n')).toContain(`--decide ${id}=<`);
     });
   }
 });
@@ -882,7 +925,7 @@ describe('case 9: an aborted prompt writes nothing for that item', () => {
     expect(await init(w, firstRun(w))).toBe(EXIT.REFUSED);
     expect(w.host.lstat(join(w.layout.state.apis.v2.shared, 'v2.env'))).toBeNull();
     expect(journalText(w)).not.toContain('api_config.v2_env');
-    expect(w.err.at(-1)).toContain('api_config.v2_env');
+    expect(w.err.at(-1)).toContain(`write ${join(w.layout.state.apis.v2.shared, 'v2.env')}`);
   });
 
   test('a decision aborted: the vhost is not edited', async () => {
@@ -926,8 +969,10 @@ describe('case 9b: a refused provision apply answered `manual` stops what depend
     expect(w.host.lstat(join(w.layout.state.apis.v2.shared, 'v2.env'))).toBeNull();
     expect(journalText(w)).not.toContain('api_config.v2_env');
     const refusal = w.err.at(-1) ?? '';
-    expect(refusal).toContain('api_config.v2_env');
-    expect(refusal).toContain('provision.apply');
+    expect(refusal).toContain(`not done: write ${join(w.layout.state.apis.v2.shared, 'v2.env')}`);
+    expect(refusal).toContain(
+      'they wait for provision apply is refused, which you chose to do by hand',
+    );
   });
 });
 
@@ -1023,8 +1068,13 @@ describe('case 13: an alias-only vhost match', () => {
     w.host.seedFile(w.profile.vhost, '<VirtualHost *:443>\n  ServerName other.org\n  ServerAlias example.org\n  SSLEngine on\n</VirtualHost>\n');
     expect(await init(w, firstRun(w, DRAFT, ['--yes']))).toBe(EXIT.REFUSED);
     expect(listOf(w, 'declaration.vhost')).toBe(3); // no terminal: manual-only stays an open decision (--yes resolves none; review lane A)
-    expect(reportOf(w, 'declaration.vhost')[0]).toContain('(blocking');
-    expect(w.err[0]).toContain('declaration.vhost');
+    expect(reportOf(w, 'declaration.vhost')[0]).toContain(
+      '(nothing is changed until this is settled',
+    );
+    expect(w.err[0]).toContain(
+      'need your decision before anything is done: the vhost that serves example.org',
+    );
+    expect(w.err.join('\n')).toContain('--decide declaration.vhost=manual');
     expect(hostMutations(w)).toEqual([]);
   });
 });
@@ -1041,7 +1091,7 @@ describe('case 13b: PHP-FPM refuses its own configuration (an earlier run left o
     expect(await init(w, firstRun(w, DRAFT, ['--yes']))).toBe(EXIT.REFUSED);
     expect(w.err.join('\n')).not.toContain('FAILED: init observe');
     const report = reportOf(w, 'host.fpm_config_test').join('\n');
-    expect(report).toContain('(blocking');
+    expect(report).toContain('(nothing is changed until this is settled');
     expect(report).toContain(`install -d -o root -g root -m 0755 ${chdir}`);
     expect(report).toContain("THIS instance's own v1 pool");
     expect(hostMutations(w)).toEqual([]);
@@ -1055,7 +1105,8 @@ describe('case 14: a home on nfs4', () => {
     const draft: DraftDeclaration = { ...DRAFT, layout: undefined };
     expect(await init(w, firstRun(w, draft, ['--dry-run']))).toBe(EXIT.DRIFT);
     const layoutItem = reportOf(w, 'declaration.layout');
-    expect(layoutItem.filter(line => /^ {6}[a-z]+: /.test(line)).map(line => line.trim().split(':')[0])).toEqual(['system', 'manual']);
+    expect(layoutItem.filter((line) => /^ {6}\d\) /.test(line))).toHaveLength(2);
+    expect(layoutItem.join('\n')).toContain('--decide declaration.layout=<system | manual>');
     expect(layoutItem.join('\n')).toContain('nfs4');
     w.out.length = 0;
     expect(await init(w, firstRun(w, draft, ['--dry-run', '--decide', 'declaration.layout=system']))).toBe(EXIT.DRIFT);
@@ -1225,7 +1276,7 @@ describe('case 17b: apache2 and nginx both installed (measured: Ubuntu 24.04 kee
     useOperator(w, { 'host.web': 'nginx' });
     expect(await init(w, firstRun(w))).toBe(EXIT.OK);
     expect(w.out.join('\n')).toMatch(/both apache and nginx are installed/);
-    expect(w.out).toContain('      nginx: nginx (default)');
+    expect(w.out.some((line) => /^ {6}\d\) nginx \(recommended\)$/.test(line))).toBe(true);
     expect(declared(w).web).toMatchObject({ server: 'nginx', unit: 'nginx' });
   });
 
@@ -1260,7 +1311,7 @@ describe('case 18: hardened hosts', () => {
     w.host.mounts.push({ mountPoint: '/opt', fsType: 'ext4', readOnly: false, noexec: true, seclabel: false, context: null });
     expect(await init(w, firstRun(w, { ...DRAFT, layout: 'system' }, ['--yes']))).toBe(EXIT.REFUSED);
     expect(listOf(w, 'host.noexec')).toBe(3); // no terminal: manual-only stays an open decision (--yes resolves none; review lane A)
-    expect(reportOf(w, 'host.noexec')[0]).toContain('(blocking');
+    expect(reportOf(w, 'host.noexec')[0]).toContain('(nothing is changed until this is settled');
     expect(hostMutations(w)).toEqual([]);
   });
 
@@ -1352,7 +1403,7 @@ describe('case 19: an EL 8 host (unsupported: systemd 239, kernel 4.18)', () => 
     expect(listOf(w, 'host.os')).toBe(3); // no terminal: manual-only stays an open decision (--yes resolves none; review lane A)
     expect(reportOf(w, 'host.os').join('\n')).toContain('upgrade to RHEL, Rocky or Alma 9 or 10');
     expect(listOf(w, 'host.kernel')).toBe(3); // no terminal: manual-only stays an open decision (--yes resolves none; review lane A)
-    expect(reportOf(w, 'host.kernel')[0]).toContain('(blocking');
+    expect(reportOf(w, 'host.kernel')[0]).toContain('(nothing is changed until this is settled');
   });
 });
 
@@ -1473,7 +1524,7 @@ describe("B5 without a unit: the draft's work block, written by the work system'
     await init(w, firstRun(w, { ...DRAFT, work: { ...WORK, user: 'other' } }));
     expect(w.host.pairCalls).toEqual([]);
     const out = w.out.join('\n');
-    expect(out).toContain("not in engine_group 'dedalo'");
+    expect(out).toContain("'other', the account that runs Dédalo, is not in the group 'dedalo'");
     expect(out).toContain(`cd ${WORK.checkout} && sudo -u other env DEDALO_PRIVATE_DIR=${WORK.private_dir} ${WORK.bun} run dedalo:pair-publication-host add test`);
   });
 });
@@ -1710,13 +1761,47 @@ describe('the kit install.sh was given: offered for removal once the install con
 /* ── P2: how a decision is asked (decision_class.ts, run.ts settleDecisions) ─────── */
 
 describe('P2: settleDecisions asks only what has a real choice', () => {
-  const MANUAL_ONLY: ItemOption = { id: 'manual', label: 'by hand', resolves: 'manual' };
+  const MANUAL_ONLY: ItemOption = {
+    id: 'manual',
+    label: 'by hand',
+    resolves: 'manual',
+    effect: 'what choosing it does',
+  };
   const base = { list: 'decision' as const, area: 'declaration' as const, title: 't', facts: [], commands: [], after: [], blocking: false, optional: false, operatorFile: false, hostWide: false };
   const items: Item[] = [
     { ...base, id: 'declaration.v2_port', title: 'a port only you can free', options: [MANUAL_ONLY], defaultOption: 'manual', blocking: true },
-    { ...base, id: 'host.web', options: [{ id: 'apache', label: 'apache', resolves: 'act' }] },
-    { ...base, id: 'declaration.layout', options: [{ id: 'home', label: 'home', resolves: 'act' }, { id: 'system', label: 'system', resolves: 'act' }], defaultOption: 'home' },
-    { ...base, id: 'web.vhost.0123abcd', options: [{ id: 'act', label: 'do it', resolves: 'act', confirm: 'typed' }, MANUAL_ONLY], defaultOption: 'act', operatorFile: true },
+    {
+      ...base,
+      id: 'host.web',
+      options: [
+        { id: 'apache', label: 'apache', resolves: 'act', effect: 'what choosing it does' },
+      ],
+    },
+    {
+      ...base,
+      id: 'declaration.layout',
+      options: [
+        { id: 'home', label: 'home', resolves: 'act', effect: 'what choosing it does' },
+        { id: 'system', label: 'system', resolves: 'act', effect: 'what choosing it does' },
+      ],
+      defaultOption: 'home',
+    },
+    {
+      ...base,
+      id: 'web.vhost.0123abcd',
+      options: [
+        {
+          id: 'act',
+          label: 'do it',
+          resolves: 'act',
+          confirm: 'typed',
+          effect: 'what choosing it does',
+        },
+        MANUAL_ONLY,
+      ],
+      defaultOption: 'act',
+      operatorFile: true,
+    },
   ];
   async function settle(choices: Record<string, string>) {
     const prompter = scriptedPrompter({ choices });
@@ -1794,11 +1879,13 @@ describe('P2 in a whole run', () => {
     // Init answered it, not the operator: nothing is done this time (no confirmation even asked).
     expect(hostMutations(w).length).toBe(mutationsBefore);
     expect(w.prompter.asked?.some(line => line.startsWith('confirm '))).toBe(false);
-    expect(w.err.at(-1)).toContain('1 item(s) need your action before anything is done: provision.apply');
+    expect(w.err.at(-1)).toContain(
+      'these need your action before anything is done: provision apply is refused',
+    );
     const at = w.out.findIndex(line => line.startsWith('needs your action ('));
     expect(at).toBeGreaterThanOrEqual(0);
     const summary = w.out.slice(at);
-    expect(summary.some(line => line.startsWith('  [provision.apply] '))).toBe(true);
+    expect(summary).toContain('  provision apply is refused');
     expect(summary.join('\n')).toContain(`parent directory '${dirname(missing)}' of '${missing}' does not exist`);
     expect(summary.at(-1)).toStartWith('then re-run: sh ');
     expect(summary.at(-1)).toContain(' test');
@@ -1818,9 +1905,9 @@ describe('P2 in a whole run', () => {
     expect(hostMutations(w)).toEqual([]);
     expect(w.out.join('\n')).not.toContain('converged');
     const at = w.out.findIndex(line => line.startsWith('needs your action ('));
-    expect(w.out.slice(at).some(line => line.startsWith('  [declaration.vhost] '))).toBe(true);
+    expect(w.out.slice(at)).toContain('  the vhost that serves example.org');
     // A non-blocking needs-action item (the optional pairing by hand) is listed with it.
-    expect(w.out.slice(at).some(line => line.startsWith('  [pair.instructions] '))).toBe(true);
+    expect(w.out.slice(at)).toContain('  pair the agent with the work system (by hand)');
   });
 
   test('without a terminal nothing is answered for the operator (--yes resolves no decision): the blocking manual-only decision stays open', async () => {
@@ -1828,17 +1915,28 @@ describe('P2 in a whole run', () => {
     w.serverLine = 'other.org';
     w.host.seedFile(w.profile.vhost, '<VirtualHost *:443>\n  ServerName other.org\n  ServerAlias example.org\n  SSLEngine on\n</VirtualHost>\n');
     expect(await init(w, firstRun(w, DRAFT, ['--yes']))).toBe(EXIT.REFUSED);
-    expect(w.err[0]).toContain('need your decision before anything is done: declaration.vhost');
+    expect(w.err[0]).toContain(
+      'need your decision before anything is done: the vhost that serves example.org',
+    );
     expect(w.out.some(line => line.startsWith('needs your action ('))).toBe(false);
     expect(hostMutations(w)).toEqual([]);
     // The report says the same as the refusal (review lane A): an open decision in list 3, never
-    // "4. needs your action … they are not asked"; counted under "to decide"; the refusal names
+    // "4. needs your action … they are not asked"; named under "you decide"; the refusal names
     // the by-hand work and the re-run command.
     expect(listOf(w, 'declaration.vhost')).toBe(3);
     expect(w.out.some(line => line.startsWith('4. '))).toBe(false);
-    expect(w.out.find(line => line.startsWith('provision init: ') && line.includes(' to decide'))).not.toContain('need your action');
+    // The summary names it under what the operator decides, never under "only you can do".
+    const left =
+      w.out.find((line) => line.startsWith('provision init: ') && line.includes('you decide: ')) ??
+      '';
+    expect(left).toContain('the vhost that serves example.org');
+    expect(left).not.toContain('only you can do');
     expect(reportOf(w, 'declaration.vhost').join('\n')).toContain('--decide declaration.vhost=manual');
-    const cannot = w.err.find(line => line.startsWith('provision init: init cannot do declaration.vhost'));
+    const cannot = w.err.find((line) =>
+      line.startsWith(
+        'provision init: init cannot do this for you (the vhost that serves example.org)',
+      ),
+    );
     expect(cannot).toContain('then: sh install.sh test');
   });
 
@@ -1862,5 +1960,151 @@ describe('P2 in a whole run', () => {
     expect(w.host.body(w.profile.vhost)).toBe(before);
     expect(code).toBe(EXIT.REFUSED);
     expect(w.err.join('\n')).toContain(vhostId(w));
+  });
+});
+
+/* ── the review of 1f882bd3bb: what "by hand" holds back ─────────────────────────── */
+
+describe('declaration.write answered "keep the file on this server" (the draft differs from the host)', () => {
+  const DECLARATION = '/etc/dedalo_publication_host/test.json';
+  /** A draft whose v2 port differs: every later step would be planned from ANOTHER layout than the host's. */
+  const OTHER: DraftDeclaration = { ...DRAFT, v2: { port: 3177 } };
+
+  async function rerunWithDraft(answer: 'manual' | 'act') {
+    const w = await converged();
+    const declared = w.host.body(DECLARATION);
+    sourceMode(w);
+    useOperator(w, { 'declaration.write': answer });
+    const before = hostMutations(w).length;
+    const code = await init(w, firstRun(w, OTHER));
+    return { w, declared, code, mutations: hostMutations(w).slice(before) };
+  }
+
+  test('nothing planned from the draft runs: no provision apply, no API configuration, no vhost edit, no restart, no pairing — REFUSED, in words', async () => {
+    const { w, declared, code, mutations } = await rerunWithDraft('manual');
+    expect(code).toBe(EXIT.REFUSED);
+    // The file is the host's own, byte for byte, and no dependent acted on the draft's layout.
+    expect(w.host.body(DECLARATION)).toBe(declared);
+    expect(
+      mutations.filter(
+        (call) =>
+          /^(restart|reload|start|enable|daemon-reload|pair|setsebool|a2enmod|semanage import) /.test(
+            call,
+          ) || call === 'daemon-reload',
+      ),
+    ).toEqual([]);
+    expect(
+      mutations.filter(
+        (call) =>
+          call.includes('/etc/dedalo_publication_host/') ||
+          call.includes('/etc/systemd/') ||
+          call.includes('/etc/apache2/'),
+      ),
+    ).toEqual([]);
+    expect(w.host.pairCalls).toEqual([]);
+    const refusal = w.err.at(-1) ?? '';
+    expect(refusal).toStartWith('provision init: REFUSED — not done: ');
+    expect(refusal).toContain(
+      `they wait for the draft differs from ${DECLARATION}, which you chose to do by hand`,
+    );
+    // The block says how to keep the host's file: a fact, never prose printed as a `$` command.
+    const block = reportOf(w, 'declaration.write');
+    expect(block.join('\n')).toContain('run init again WITHOUT --draft');
+    expect(block.filter((line) => line.trimStart().startsWith('$ '))).toEqual([]);
+    expect(block[0]).toContain('(nothing is changed until this is settled)');
+  });
+
+  test('control — answered "use the draft", the same run DOES rewrite the file and apply it (the hold-back is the answer\'s, not the scenario\'s)', async () => {
+    const { w, declared, code, mutations } = await rerunWithDraft('act');
+    expect(code).toBe(EXIT.OK);
+    expect(w.host.body(DECLARATION)).not.toBe(declared);
+    expect(w.host.body(DECLARATION)).toContain('3177');
+    expect(mutations.length).toBeGreaterThan(0);
+  });
+
+  test('without a terminal and without an answer nothing is done at all: the question is named with its --decide', async () => {
+    const w = await converged();
+    const declared = w.host.body(DECLARATION);
+    sourceMode(w);
+    w.prompter = scriptedPrompter({ interactive: false });
+    const before = hostMutations(w).length;
+    expect(await init(w, firstRun(w, OTHER, ['--yes']))).toBe(EXIT.REFUSED);
+    expect(hostMutations(w).length).toBe(before);
+    expect(w.host.body(DECLARATION)).toBe(declared);
+    expect(w.err[0]).toContain(
+      `these need your decision before anything is done: the draft differs from ${DECLARATION}`,
+    );
+    expect(w.err.join('\n')).toContain('--decide declaration.write=<act | manual>');
+  });
+});
+
+describe('provision.apply refused by a hand-edited file: init never answers it and goes on', () => {
+  test('on a terminal: not asked, nothing done (no restart, no pairing), listed under "needs your action" — REFUSED', async () => {
+    const w = await converged();
+    // A provisioned file changed after it was written: the plan refuses with "edited by hand".
+    const unit = w.layout.agentUnitPath;
+    w.host.seedFile(unit, `${w.host.body(unit)}\n# changed by hand\n`);
+    useOperator(w);
+    const before = hostMutations(w).length;
+    const code = await init(w, ['test']);
+    expect(reportOf(w, 'provision.apply').join('\n')).toContain('edited by hand');
+    expect(listOf(w, 'provision.apply')).toBe(4);
+    expect(code).toBe(EXIT.REFUSED);
+    expect(hostMutations(w).length).toBe(before);
+    expect(w.prompter.asked?.some((line) => line.includes('provision.apply'))).toBe(false);
+    expect(w.err.at(-1)).toContain(
+      'these need your action before anything is done: a provisioned file was edited by hand',
+    );
+  });
+});
+
+/* ── internal words stay internal: every line every case above printed ────────────── */
+
+describe('clarity plan §3.4: what a whole run prints', () => {
+  /**
+   * The id an item is TAGGED with is not prose: lists 1 and 2 head a block with `[id]`, an outcome
+   * line is `[status] id: detail`, a resume line `resume: [phase] id: detail`, and a shell command
+   * (`$ …`) is pasted as it is. The tag is removed and the rest of the line judged.
+   */
+  const prose = (line: string): string | null => {
+    if (/^\s*\$ /.test(line)) return null;
+    // What ANOTHER program said, relayed line by line: `provision apply` (its own module and its
+    // own wording) and the work system's pairing command. Not init's sentences.
+    if (/^\s*(?:apply|pair): /.test(line)) return null;
+    return line
+      .replace(/^\[[a-z_]+\] [a-z0-9_.-]+: /, '')
+      .replace(/^(\s*)\[[a-z0-9_.-]+\] /, '$1')
+      .replace(/^resume: (?:\[[a-z_]+\] )?[a-z0-9_.-]+(?::| is)/, 'resume:');
+  };
+
+  test('no summary, refusal, question or fact of any case holds a word of the closed list', () => {
+    expect(PRINTED.size).toBeGreaterThan(500); // every case above ran through init()
+    const refusals = [...PRINTED].filter((line) => line.startsWith('provision init: '));
+    expect(refusals.some((line) => line.includes('REFUSED — still open: '))).toBe(true);
+    expect(refusals.some((line) => line.includes('need your action before anything is done'))).toBe(
+      true,
+    );
+    expect(refusals.some((line) => line.includes('you decide: '))).toBe(true);
+    const found = [...PRINTED].flatMap((line) => {
+      const text = prose(line);
+      return text === null ? [] : jargonIn(text);
+    });
+    expect([...new Set(found)]).toEqual([]);
+  });
+
+  test('planted: the refusals init printed before P2 are caught by the same reading', () => {
+    for (const line of [
+      'provision init: skipping leaves required items undone: web.logs, init.keep_ref',
+      'provision init: REFUSED — still open: web.vhost.5e816c0f, api_config.v2_env',
+      'provision init: 1 item(s) need your action before anything is done: provision.apply — do them',
+      '      act: do it (default)',
+    ]) {
+      expect(jargonIn(prose(line) ?? '').length, line).toBeGreaterThan(0);
+    }
+    // …and the tag of a list-2 block or of an outcome line is not what is judged.
+    expect(jargonIn(prose('  [account.v2_group] create the group test_api') ?? '')).toEqual([]);
+    expect(jargonIn(prose('[done] account.v2_group: groupadd --system test_api') ?? '')).toEqual(
+      [],
+    );
   });
 });
