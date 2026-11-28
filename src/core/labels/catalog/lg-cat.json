@@ -266,7 +266,7 @@
 	"error_media_invalid_timecode": "Interval de codi de temps multimèdia no vàlid",
 	"error_media_not_configured": "L'emmagatzematge multimèdia no està configurat en aquest servidor",
 	"error_media_operation_failed": "Ha fallat l'operació multimèdia",
-	"error_media_stem_in_use": "Aquest nom de fitxer ja l'usa el registre ${section_id} d'aquesta secció: trieu-ne un altre",
+	"error_media_stem_in_use": "Aquest nom de fitxer ja l'usa el registre ${section_tipo}/${section_id}: trieu-ne un altre",
 	"error_media_stem_locked": "El nom de fitxer no es pot canviar mentre hi haja fitxers de mitjans amb aquest nom (${files}): esborreu primer els mitjans i després canvieu el nom",
 	"error_media_too_large": "El fitxer supera la mida màxima permesa",
 	"error_media_unsupported_operation": "Aquesta operació multimèdia no és compatible amb aquest component",

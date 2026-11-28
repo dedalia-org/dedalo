@@ -266,7 +266,7 @@
 	"error_media_invalid_timecode": "无效的媒体时间码范围",
 	"error_media_not_configured": "此服务器未配置媒体存储",
 	"error_media_operation_failed": "媒体操作失败",
-	"error_media_stem_in_use": "此文件名已被本分区的记录 ${section_id} 使用：请另选一个",
+	"error_media_stem_in_use": "此文件名已被记录 ${section_tipo}/${section_id} 使用：请另选一个",
 	"error_media_stem_locked": "在该文件名下仍有媒体文件时 (${files})，无法更改文件名：请先删除媒体，再重命名",
 	"error_media_too_large": "文件大于允许的最大值",
 	"error_media_unsupported_operation": "此组件不支持该媒体操作",

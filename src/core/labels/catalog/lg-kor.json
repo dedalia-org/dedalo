@@ -266,7 +266,7 @@
 	"error_media_invalid_timecode": "잘못된 미디어 타임코드 범위",
 	"error_media_not_configured": "이 서버에 미디어 저장소가 설정되어 있지 않습니다",
 	"error_media_operation_failed": "미디어 작업이 실패했습니다",
-	"error_media_stem_in_use": "이 파일 이름은 이 섹션의 레코드 ${section_id}에서 이미 사용 중입니다. 다른 이름을 선택하세요",
+	"error_media_stem_in_use": "이 파일 이름은 레코드 ${section_tipo}/${section_id}에서 이미 사용 중입니다. 다른 이름을 선택하세요",
 	"error_media_stem_locked": "이 이름으로 된 미디어 파일이 있는 동안에는 파일 이름을 변경할 수 없습니다 (${files}). 먼저 미디어를 삭제한 다음 이름을 변경하세요",
 	"error_media_too_large": "파일이 허용된 최대 크기보다 큽니다",
 	"error_media_unsupported_operation": "이 구성 요소에서는 이 미디어 작업을 지원하지 않습니다",

@@ -266,7 +266,7 @@
 	"error_media_invalid_timecode": "無効なメディアのタイムコード範囲",
 	"error_media_not_configured": "このサーバーではメディアストレージが設定されていません",
 	"error_media_operation_failed": "メディア操作が失敗しました",
-	"error_media_stem_in_use": "このファイル名は、このセクションのレコード ${section_id} ですでに使用されています。別の名前を選んでください",
+	"error_media_stem_in_use": "このファイル名は、レコード ${section_tipo}/${section_id} ですでに使用されています。別の名前を選んでください",
 	"error_media_stem_locked": "このファイル名のメディアファイルが存在する間は、ファイル名を変更できません (${files})。先にメディアを削除してから名前を変更してください",
 	"error_media_too_large": "ファイルが許可されている最大サイズを超えています",
 	"error_media_unsupported_operation": "このメディア操作はこのコンポーネントではサポートされていません",

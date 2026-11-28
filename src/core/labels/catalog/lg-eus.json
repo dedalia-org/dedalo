@@ -266,7 +266,7 @@
 	"error_media_invalid_timecode": "Multimediaren denbora-kode tarte baliogabea",
 	"error_media_not_configured": "Multimedia-biltegia ez dago konfiguratuta zerbitzari honetan",
 	"error_media_operation_failed": "Multimedia-eragiketak huts egin du",
-	"error_media_stem_in_use": "Fitxategi-izen hau atal honetako ${section_id} erregistroak erabiltzen du dagoeneko: aukeratu beste bat",
+	"error_media_stem_in_use": "Fitxategi-izen hau ${section_tipo}/${section_id} erregistroak erabiltzen du dagoeneko: aukeratu beste bat",
 	"error_media_stem_locked": "Fitxategi-izena ezin da aldatu izen horrekin multimedia-fitxategiak dauden bitartean (${files}): ezabatu lehenik multimedia, eta gero aldatu izena",
 	"error_media_too_large": "Fitxategia onartutako gehienekoa baino handiagoa da",
 	"error_media_unsupported_operation": "Multimedia-eragiketa hau ez da onartzen osagai honetarako",

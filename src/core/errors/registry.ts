@@ -3290,20 +3290,23 @@ export const ERROR_REGISTRY = {
 		retryable: true,
 		details_keys: ['assembled_bytes'],
 	},
-	// A `properties.image_id` FILE STEM another record of the same section already
-	// holds (T1-10 OD-1, owner ruling 2026-11-13 c: refuse — two records naming
-	// the same files is a silent cross-record overwrite/delete). Refused on the
-	// sibling's save (record_write.ts §3i, media/stem_rules.ts) and at the upload
-	// door, before any write. `section_id` is the record that holds the stem.
+	// A `properties.image_id` FILE STEM another record already holds — of the same
+	// section, or of any section whose files land at the same media address
+	// (T1-10 OD-1, owner ruling 2026-11-13 c: refuse — two records naming the same
+	// files is a silent cross-record overwrite/delete; RCD-37 the address). Refused
+	// on the sibling's save (record_write.ts §3i, media/stem_rules.ts) and at the
+	// upload door, before any write. `section_tipo`/`section_id` is the holder.
 	'media.stem_in_use': {
 		category: 'conflict',
 		status: 409,
 		label_key: 'error_media_stem_in_use',
-		message: 'This file name is already used by another record of the section',
+		message: 'This file name is already used by another record',
 		severity: 'info',
 		disclosure: 'public',
 		retryable: false,
-		details_keys: ['section_id'],
+		// The holder may be of ANOTHER section sharing the media folder (RCD-37):
+		// the label names it `${section_tipo}/${section_id}`.
+		details_keys: ['section_tipo', 'section_id'],
 	},
 	// A `properties.image_id` sibling CHANGED while managed media files exist
 	// under its current value (T1-10 OD-3, owner ruling 2026-11-13 c: lock — a

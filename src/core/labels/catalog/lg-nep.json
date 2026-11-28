@@ -266,7 +266,7 @@
 	"error_media_invalid_timecode": "अमान्य मिडिया टाइमकोड दायरा",
 	"error_media_not_configured": "यो सर्भरमा मिडिया भण्डारण कन्फिगर गरिएको छैन",
 	"error_media_operation_failed": "मिडिया कार्य असफल भयो",
-	"error_media_stem_in_use": "यो फाइल नाम यस खण्डको रेकर्ड ${section_id} ले पहिले नै प्रयोग गरिरहेको छ: अर्को छान्नुहोस्",
+	"error_media_stem_in_use": "यो फाइल नाम रेकर्ड ${section_tipo}/${section_id} ले पहिले नै प्रयोग गरिरहेको छ: अर्को छान्नुहोस्",
 	"error_media_stem_locked": "यस नाममा मिडिया फाइलहरू रहेसम्म फाइल नाम परिवर्तन गर्न सकिँदैन (${files}): पहिले मिडिया मेटाउनुहोस्, अनि नाम परिवर्तन गर्नुहोस्",
 	"error_media_too_large": "फाइल अनुमति दिइएको अधिकतमभन्दा ठूलो छ",
 	"error_media_unsupported_operation": "यो मिडिया कार्य यो कम्पोनेन्टका लागि समर्थित छैन",

@@ -266,7 +266,7 @@
 	"error_media_invalid_timecode": "Plage de codes temporels du média non valide",
 	"error_media_not_configured": "Le stockage des médias n'est pas configuré sur ce serveur",
 	"error_media_operation_failed": "L'opération sur le média a échoué",
-	"error_media_stem_in_use": "Ce nom de fichier est déjà utilisé par l'enregistrement ${section_id} de cette section : choisissez-en un autre",
+	"error_media_stem_in_use": "Ce nom de fichier est déjà utilisé par l'enregistrement ${section_tipo}/${section_id} : choisissez-en un autre",
 	"error_media_stem_locked": "Le nom de fichier ne peut pas être modifié tant que des fichiers média existent sous ce nom (${files}) : supprimez d'abord les médias, puis renommez",
 	"error_media_too_large": "Le fichier dépasse la taille maximale autorisée",
 	"error_media_unsupported_operation": "Cette opération sur le média n'est pas prise en charge pour ce composant",

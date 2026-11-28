@@ -266,7 +266,7 @@
 	"error_media_invalid_timecode": "Intervallo di timecode multimediale non valido",
 	"error_media_not_configured": "L'archiviazione multimediale non è configurata su questo server",
 	"error_media_operation_failed": "L'operazione sul file multimediale non è riuscita",
-	"error_media_stem_in_use": "Questo nome di file è già usato dal registro ${section_id} di questa sezione: scegline un altro",
+	"error_media_stem_in_use": "Questo nome di file è già usato dal registro ${section_tipo}/${section_id}: scegline un altro",
 	"error_media_stem_locked": "Il nome del file non può essere cambiato finché esistono file multimediali con quel nome (${files}): elimina prima i media, poi rinomina",
 	"error_media_too_large": "Il file supera la dimensione massima consentita",
 	"error_media_unsupported_operation": "Questa operazione multimediale non è supportata per questo componente",

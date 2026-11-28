@@ -266,7 +266,7 @@
 	"error_media_invalid_timecode": "Rango de código de tiempo de medios no válido",
 	"error_media_not_configured": "El almacenamiento de medios no está configurado en este servidor",
 	"error_media_operation_failed": "La operación de medios falló",
-	"error_media_stem_in_use": "Este nombre de fichero ya lo usa el registro ${section_id} de esta sección: elija otro",
+	"error_media_stem_in_use": "Este nombre de fichero ya lo usa el registro ${section_tipo}/${section_id}: elija otro",
 	"error_media_stem_locked": "El nombre de fichero no se puede cambiar mientras existan ficheros de medios con ese nombre (${files}): borre primero los medios y después cambie el nombre",
 	"error_media_too_large": "El fichero supera el máximo permitido",
 	"error_media_unsupported_operation": "Esta operación de medios no está admitida para este componente",

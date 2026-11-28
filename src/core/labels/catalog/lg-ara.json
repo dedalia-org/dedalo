@@ -266,7 +266,7 @@
 	"error_media_invalid_timecode": "نطاق الرمز الزمني للوسائط غير صالح",
 	"error_media_not_configured": "تخزين الوسائط غير مُهيّأ على هذا الخادم",
 	"error_media_operation_failed": "فشلت عملية الوسائط",
-	"error_media_stem_in_use": "اسم الملف هذا مستخدم بالفعل في السجل ${section_id} من هذا القسم: اختر اسمًا آخر",
+	"error_media_stem_in_use": "اسم الملف هذا مستخدم بالفعل في السجل ${section_tipo}/${section_id}: اختر اسمًا آخر",
 	"error_media_stem_locked": "لا يمكن تغيير اسم الملف ما دامت توجد ملفات وسائط بهذا الاسم (${files}): احذف الوسائط أولًا ثم غيّر الاسم",
 	"error_media_too_large": "الملف أكبر من الحدّ الأقصى المسموح به",
 	"error_media_unsupported_operation": "عملية الوسائط هذه غير مدعومة لهذا المكوّن",

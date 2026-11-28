@@ -266,7 +266,7 @@
 	"error_media_invalid_timecode": "Недопустимый диапазон тайм-кода медиа",
 	"error_media_not_configured": "Хранилище медиа не настроено на этом сервере",
 	"error_media_operation_failed": "Операция с медиа не выполнена",
-	"error_media_stem_in_use": "Это имя файла уже используется записью ${section_id} этого раздела: выберите другое",
+	"error_media_stem_in_use": "Это имя файла уже используется записью ${section_tipo}/${section_id}: выберите другое",
 	"error_media_stem_locked": "Имя файла нельзя изменить, пока под ним существуют медиафайлы (${files}): сначала удалите медиафайлы, затем переименуйте",
 	"error_media_too_large": "Файл больше допустимого максимума",
 	"error_media_unsupported_operation": "Эта операция с медиа не поддерживается для этого компонента",

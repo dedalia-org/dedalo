@@ -266,7 +266,7 @@
 	"error_media_invalid_timecode": "মিডিয়ার অবৈধ টাইমকোড পরিসর",
 	"error_media_not_configured": "এই সার্ভারে মিডিয়া স্টোরেজ কনফিগার করা নেই",
 	"error_media_operation_failed": "মিডিয়া অপারেশনটি ব্যর্থ হয়েছে",
-	"error_media_stem_in_use": "এই ফাইল নামটি এই বিভাগের রেকর্ড ${section_id} ইতিমধ্যে ব্যবহার করছে: অন্য একটি বেছে নিন",
+	"error_media_stem_in_use": "এই ফাইল নামটি রেকর্ড ${section_tipo}/${section_id} ইতিমধ্যে ব্যবহার করছে: অন্য একটি বেছে নিন",
 	"error_media_stem_locked": "এই নামে মিডিয়া ফাইল থাকা অবস্থায় ফাইলের নাম পরিবর্তন করা যায় না (${files}): আগে মিডিয়া মুছুন, তারপর নাম পরিবর্তন করুন",
 	"error_media_too_large": "ফাইলটি অনুমোদিত সর্বোচ্চ আকারের চেয়ে বড়",
 	"error_media_unsupported_operation": "এই মিডিয়া অপারেশনটি এই উপাদানের জন্য সমর্থিত নয়",

@@ -266,7 +266,7 @@
 	"error_media_invalid_timecode": "میڈیا ٹائم کوڈ کی غلط حد",
 	"error_media_not_configured": "اس سرور پر میڈیا اسٹوریج ترتیب نہیں دی گئی",
 	"error_media_operation_failed": "میڈیا کا عمل ناکام ہو گیا",
-	"error_media_stem_in_use": "یہ فائل نام اس سیکشن کے ریکارڈ ${section_id} میں پہلے سے استعمال ہو رہا ہے: کوئی دوسرا منتخب کریں",
+	"error_media_stem_in_use": "یہ فائل نام ریکارڈ ${section_tipo}/${section_id} میں پہلے سے استعمال ہو رہا ہے: کوئی دوسرا منتخب کریں",
 	"error_media_stem_locked": "جب تک اس نام سے میڈیا فائلیں موجود ہیں (${files})، فائل کا نام تبدیل نہیں کیا جا سکتا: پہلے میڈیا حذف کریں، پھر نام تبدیل کریں",
 	"error_media_too_large": "فائل اجازت شدہ زیادہ سے زیادہ حد سے بڑی ہے",
 	"error_media_unsupported_operation": "یہ میڈیا عمل اس جزو کے لیے معاون نہیں",

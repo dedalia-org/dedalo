@@ -266,7 +266,7 @@
 	"error_media_invalid_timecode": "Ungültiger Timecode-Bereich der Mediendatei",
 	"error_media_not_configured": "Der Medienspeicher ist auf diesem Server nicht konfiguriert",
 	"error_media_operation_failed": "Der Medienvorgang ist fehlgeschlagen",
-	"error_media_stem_in_use": "Dieser Dateiname wird bereits von Eintrag ${section_id} dieser Sektion verwendet: Wählen Sie einen anderen",
+	"error_media_stem_in_use": "Dieser Dateiname wird bereits von Eintrag ${section_tipo}/${section_id} verwendet: Wählen Sie einen anderen",
 	"error_media_stem_locked": "Der Dateiname kann nicht geändert werden, solange Mediendateien unter diesem Namen existieren (${files}): Löschen Sie zuerst die Medien und benennen Sie dann um",
 	"error_media_too_large": "Die Datei ist größer als das erlaubte Maximum",
 	"error_media_unsupported_operation": "Dieser Medienvorgang wird für diese Komponente nicht unterstützt",

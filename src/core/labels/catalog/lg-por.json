@@ -266,7 +266,7 @@
 	"error_media_invalid_timecode": "Intervalo de código de tempo multimédia inválido",
 	"error_media_not_configured": "O armazenamento multimédia não está configurado neste servidor",
 	"error_media_operation_failed": "A operação multimédia falhou",
-	"error_media_stem_in_use": "Este nome de ficheiro já é usado pelo registo ${section_id} desta secção: escolha outro",
+	"error_media_stem_in_use": "Este nome de ficheiro já é usado pelo registo ${section_tipo}/${section_id}: escolha outro",
 	"error_media_stem_locked": "O nome do ficheiro não pode ser alterado enquanto existirem ficheiros multimédia com esse nome (${files}): elimine primeiro os ficheiros multimédia e depois altere o nome",
 	"error_media_too_large": "O ficheiro é maior do que o máximo permitido",
 	"error_media_unsupported_operation": "Esta operação multimédia não é suportada para este componente",
