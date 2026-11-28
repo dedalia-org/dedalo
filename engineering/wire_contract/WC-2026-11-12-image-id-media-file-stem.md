@@ -193,6 +193,7 @@ and `&` starts an XML entity (`R&D_1` → envelope not well-formed, edit view pa
   its files stay on disk under the old name (never moved, never deleted). The stem lock treats
   such a stored value as no file name (`isMediaFileStemName`), so the curator can replace it
   without first deleting media; the old files are then orphans to re-upload, as before for `"<>`.
+  **Superseded the same day** (addendum *legacy stems lock their files* below): the lock sees them.
 - **Not changed:** the sibling's own SAVE still admits any value (the refusal is at the media
   doors, as for the original set).
 - **Gate:** media_image_id_native L14 — every printable-ASCII stem the law admits must give an
@@ -299,3 +300,35 @@ the label `error_media_stem_in_use` reads "already used by record ${section_tipo
 (no "of this section", false for a cross-section holder). The `message` sentences are unchanged.
 Entry of record: WC-2026-11-28-media-stem-in-use-holder-section (gate
 `media_stem_in_use_wire_native`).
+
+## Addendum 2026-11-28 — legacy stems lock their files (RCD-17 residual)
+
+The RCD-17 addendum's "the stem lock treats such a stored value as no file name" is superseded.
+That exemption let a curator replace a pre-RCD-17 stem (`R&D_1`, `inv#3`, a PHP-era `"`) while its
+masters sat on disk under it: the save committed, nothing listed the record, and the masters were
+orphaned with no trace short of a filesystem diff — the PHP behaviour C22 (c) was ruled to close.
+
+- **Shape after:** C22 judges a stored stem by its FILES alone. Only a value that is no single path
+  segment (`''`, `.`, `..`, `/`, NUL — `path.ts isStoredStemSegment`) names no file and stays
+  replaceable; any other stored value — one the stem law now refuses, or one naming another
+  record's files under the media-protection grammar — is probed on disk through
+  `buildStoredStemLocation` (no stem law, still confined to the media root). Files present →
+  `media.stem_locked`, status 409, `details.files`, with a remedy sentence for that case (the
+  record's media doors refuse the name, so "delete the media first" is no remedy):
+
+  ```
+  {ok:false, error:{code:'media.stem_locked', status:409,
+    message:"The file name 'R&D_1' is no longer a valid file name and media files exist under it (/image/original/0/R&D_1.jpg): rename those files to the new file name on the media server, then set it",
+    details:{files:'/image/original/0/R&D_1.jpg'}}}
+  ```
+- **Also fixed:** a stored stem naming another record's files (`x_test3_5`) made the lock itself
+  throw `media.invalid_identifier` (the record-form builder re-asserted it) — the value could not be
+  replaced even with no files under it. It is now judged by its files like any other.
+- **Not changed:** the sibling's save admits any value; a valid stem's sentence and remedy; the
+  identifier case. No census of affected records exists yet (owner question, see the residual's
+  report): the refusal is the per-record detection.
+- **Gate:** media_image_id_native L13 (legacy `& # ? %` stems lock a planted master, sentence, the
+  on-disk rename remedy saves; grammar-named / non-segment stored stems with no files rename) and L9
+  (`isStoredStemSegment` / `buildStoredStemLocation`, pure). RED before on both L13 legs; mutations
+  red (legacy exemption restored, record-form builder, legacy sentence dropped, `/` admitted as a
+  segment, stored-stem builder reading `fileIdOverride`). No frozen fixture is affected.

@@ -63,9 +63,11 @@ import {
 } from './ontology_path.ts';
 import {
 	buildMediaLocation,
-	isMediaFileStemName,
+	buildStoredStemLocation,
+	isStoredStemSegment,
 	type MediaIdentity,
 	type MediaPathOptions,
+	mediaFileStemRefusal,
 } from './path.ts';
 import { acquireStemAddressLocks, findStemAddressHolder } from './stem_address.ts';
 
@@ -316,12 +318,7 @@ async function assertNoFilesUnderStem(
 	const found = await filesUnderStem(owner, sibling, storedStem);
 	if (found.length === 0) return;
 	const files = found.join(', ');
-	const sentence =
-		storedStem === null
-			? `The file name cannot be set while media files exist under the record's identifier ` +
-				`(${files}): delete the media first, then set the file name and upload again`
-			: `The file name '${storedStem}' cannot be changed while media files exist under it ` +
-				`(${files}): delete the media first, then rename`;
+	const sentence = stemLockedSentence(owner, sibling, storedStem, files);
 	throw new DedaloError('media.stem_locked', {
 		message: `${door}: ${owner.sectionTipo}/${owner.sectionId} ${sibling.tipo} → ${sentence}`,
 		publicMessage: sentence,
@@ -337,11 +334,49 @@ async function assertNoFilesUnderStem(
 }
 
 /**
+ * The remedy sentence of a C22 refusal. A stored stem the stem law refuses (one
+ * written before the law narrowed, RCD-17 — or naming another record's files)
+ * cannot be reached by the record's media doors, so "delete the media first" is
+ * no remedy there: its files are renamed on the media server to the new name.
+ */
+function stemLockedSentence(
+	owner: StemRuleOwner,
+	sibling: ImageIdSibling,
+	storedStem: string | null,
+	files: string,
+): string {
+	if (storedStem === null) {
+		return (
+			`The file name cannot be set while media files exist under the record's identifier ` +
+			`(${files}): delete the media first, then set the file name and upload again`
+		);
+	}
+	const identity = {
+		componentTipo: sibling.imageTipos[0] ?? sibling.tipo,
+		sectionTipo: owner.sectionTipo,
+		sectionId: owner.sectionId,
+		lang: null,
+	};
+	if (mediaFileStemRefusal(storedStem, identity) !== null) {
+		return (
+			`The file name '${storedStem}' is no longer a valid file name and media files exist under it ` +
+			`(${files}): rename those files to the new file name on the media server, then set it`
+		);
+	}
+	return (
+		`The file name '${storedStem}' cannot be changed while media files exist under it ` +
+		`(${files}): delete the media first, then rename`
+	);
+}
+
+/**
  * The managed files (media-root-relative) that exist under `stem` for every
  * component_image naming the sibling, on the configured media root. The stored
- * stem is NOT put through the stem law: a value that is no file name has no
- * files (and a curator must be able to replace one); one that names another
- * record's files is that record's problem, not this rename's. The options are
+ * stem is NOT put through the stem law (RCD-17 residual): a value written before
+ * the law narrowed (`R&D_1`, `inv#3`) or naming another record's files still has
+ * its masters on disk under that name, and a rename would orphan them — only a
+ * value that is no single path segment names no file (and stays replaceable).
+ * The locations are spelled by buildStoredStemLocation. The options are
  * the SECTION-scoped ones completed with the record's own bucket and the stored
  * stem itself — the record-scoped resolver would re-assert the very value being
  * replaced (SECTION_SCOPED_PATH_OPTION_CALLERS names this site).
@@ -353,7 +388,7 @@ async function filesUnderStem(
 ): Promise<string[]> {
 	const spec = mediaTypeOf('component_image');
 	if (config.media.rootPath === null || spec === null) return [];
-	if (stem !== null && !isMediaFileStemName(stem)) return [];
+	if (stem !== null && !isStoredStemSegment(stem)) return [];
 	const found: string[] = [];
 	for (const imageTipo of sibling.imageTipos) {
 		const pathOpts = {
@@ -372,20 +407,27 @@ async function filesUnderStem(
 			sectionId: owner.sectionId,
 			lang: null,
 		};
-		found.push(...existingSlotFiles(spec, identity, pathOpts));
+		found.push(...existingSlotFiles(spec, identity, pathOpts, stem));
 	}
 	return found;
 }
 
-/** The managed slots of one identity that exist on disk, media-root-relative. */
+/**
+ * The managed slots of one identity that exist on disk, media-root-relative,
+ * named by the stored `stem` — or, null, by the identifier (pathOpts' null stem).
+ */
 function existingSlotFiles(
 	spec: NonNullable<ReturnType<typeof mediaTypeOf>>,
 	identity: MediaIdentity,
 	pathOpts: MediaPathOptions,
+	stem: string | null,
 ): string[] {
 	const existing: string[] = [];
 	for (const [quality, extension] of managedFileSlots(spec)) {
-		const location = buildMediaLocation(spec, identity, quality, extension, pathOpts);
+		const location =
+			stem === null
+				? buildMediaLocation(spec, identity, quality, extension, pathOpts)
+				: buildStoredStemLocation(spec, identity, stem, quality, extension, pathOpts);
 		if (existsSync(location.absolutePath)) existing.push(location.relativePath);
 	}
 	return existing;

@@ -25,7 +25,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { mediaTypeOf } from '../../src/core/concepts/media.ts';
 import { type MatrixRecord, readMatrixRecord } from '../../src/core/db/matrix.ts';
@@ -43,6 +43,7 @@ import { stagingDir } from '../../src/core/media/ingest/add_file.ts';
 import { processUploadedFile } from '../../src/core/media/ingest/process_uploaded_file.ts';
 import {
 	completeMediaPathOptions,
+	flatItemsValue,
 	normalizeAdditionalPath,
 	resolveFileIdOverride,
 	resolveMediaPathOptions,
@@ -51,7 +52,9 @@ import {
 	assertMediaFileStem,
 	buildMediaIdentifier,
 	buildMediaLocation,
+	buildStoredStemLocation,
 	isMediaFileStemName,
+	isStoredStemSegment,
 	type MediaIdentity,
 	type MediaPathOptions,
 	mediaUrlOf,
@@ -169,6 +172,12 @@ async function readRecord(sectionId: number): Promise<MatrixRecord> {
 	const record = await readMatrixRecord(table, SECTION, sectionId);
 	if (record === null) throw new Error(`record ${SECTION}/${sectionId} missing`);
 	return record;
+}
+
+/** The sibling's STORED value, read raw (the record form would re-assert a refused stem). */
+async function readStoredStem(sectionId: number): Promise<string> {
+	const strings = (await readRecord(sectionId)).columns.string as Record<string, unknown> | null;
+	return flatItemsValue(strings?.[STEM_SIBLING]).trim();
 }
 
 function identityOf(sectionId: number, componentTipo = IMAGE): MediaIdentity {
@@ -664,6 +673,75 @@ describe('L13 the sibling is LOCKED while managed files exist under its stem (OD
 		}
 	}, 60_000);
 
+	test('a LEGACY stem the law now refuses (& # ? %, RCD-17) still LOCKS the files under it; the remedy is renaming them on disk (RCD-17 residual)', async () => {
+		// The save admits any value (the law is at the media doors), so a pre-RCD-17
+		// stem is stored the way it was then. Its master sits on disk under that
+		// name; the record-form builder refuses the name, so the path is spelled
+		// from a VALID stem's location with the last segment swapped.
+		for (const char of ['&', '#', '?', '%']) {
+			const sectionId = await scratchRecord();
+			const legacy = `R${char}D_${sectionId}`;
+			await setValue(sectionId, STEM_SIBLING, legacy);
+			const valid = stemFor(sectionId);
+			// Section-scoped (the record form re-asserts the legacy stem); the
+			// numeric bucket needs no record.
+			const resolved = {
+				...(await resolveMediaPathOptions(IMAGE, SECTION)),
+				fileIdOverride: valid,
+			};
+			const validFile = buildMediaLocation(
+				image,
+				identityOf(sectionId),
+				'original',
+				'jpg',
+				resolved,
+			);
+			const legacyRelative = validFile.relativePath.replace(`/${valid}.jpg`, `/${legacy}.jpg`);
+			const legacyAbsolute = validFile.absolutePath.replace(`/${valid}.jpg`, `/${legacy}.jpg`);
+			expect(legacyRelative.endsWith(`/${legacy}.jpg`)).toBe(true);
+			for (const path of [legacyAbsolute, validFile.absolutePath]) {
+				if (existsSync(path)) throw new Error(`refusing to adopt an existing file: ${path}`);
+			}
+			mkdirSync(dirname(legacyAbsolute), { recursive: true });
+			writeFileSync(legacyAbsolute, 'not-a-jpeg: the lock asks only whether the file exists');
+			try {
+				// Before: filesUnderStem answered [] for any value failing the stem
+				// law, the rename saved and the master was orphaned under the old name.
+				const refusal = await setValue(sectionId, STEM_SIBLING, valid).then(
+					() => null,
+					(error: unknown) =>
+						error as { code?: string; message?: string; details?: Record<string, unknown> },
+				);
+				expect(refusal?.code).toBe('media.stem_locked');
+				expect(String(refusal?.details?.files)).toContain(legacyRelative);
+				expect(String(refusal?.message)).toContain('rename those files');
+				expect(await readStoredStem(sectionId)).toBe(legacy);
+				expect(existsSync(legacyAbsolute)).toBe(true);
+				// The remedy the sentence names: rename the files on disk, then set it.
+				renameSync(legacyAbsolute, validFile.absolutePath);
+				await setValue(sectionId, STEM_SIBLING, valid);
+				expect(await resolveFileIdOverride(IMAGE, SECTION, sectionId)).toBe(valid);
+				expect(existsSync(validFile.absolutePath)).toBe(true);
+			} finally {
+				rmSync(legacyAbsolute, { force: true });
+				rmSync(validFile.absolutePath, { force: true });
+			}
+		}
+	}, 60_000);
+
+	test("a stored stem that names ANOTHER record's file, or is no path segment, is judged by the files alone: none → it renames", async () => {
+		// 'x_test3_5' parses as test3/5's file (the media-protection grammar): the
+		// record form refuses it, but the lock asks only whether files exist under
+		// it. A value that is no single path segment ('..', 'a/b') can name no file.
+		for (const stored of ['x_test3_5', '..', 'a/b']) {
+			const sectionId = await scratchRecord();
+			await setValue(sectionId, STEM_SIBLING, stored);
+			expect(await readStoredStem(sectionId)).toBe(stored);
+			await setValue(sectionId, STEM_SIBLING, stemFor(sectionId));
+			expect(await resolveFileIdOverride(IMAGE, SECTION, sectionId)).toBe(stemFor(sectionId));
+		}
+	}, 60_000);
+
 	test('a record with NO files under its stem renames freely (the lock is the files, not the value)', async () => {
 		const { sectionId, stem } = await stemRecord();
 		await setValue(sectionId, STEM_SIBLING, `${stem}_b`);
@@ -684,6 +762,22 @@ describe('L9 refusals: a stem that is no file name, or names another record, is 
 		expect(assertMediaFileStem(`${IMAGE}_${SECTION}_7`, own)).toBe(`${IMAGE}_${SECTION}_7`);
 		expect(assertMediaFileStem('photo_2', own)).toBe('photo_2');
 		expect(assertMediaFileStem(`scan_${SECTION}_7`, own)).toBe(`scan_${SECTION}_7`);
+	});
+
+	test('the stem LOCK spells a refused STORED stem as one path segment, never as a folder (RCD-17 residual)', () => {
+		const own = identityOf(7);
+		const opts = { maxItemsFolder: 1000, initialMediaPath: '', mediaRoot: ROOT };
+		for (const legacy of ['R&D_1', 'inv#3', 'a?b', '50%_off', 'x"y', 'a\\b', 'x_zzother1_7']) {
+			expect(isStoredStemSegment(legacy)).toBe(true);
+			const location = buildStoredStemLocation(image, own, legacy, 'original', 'jpg', opts);
+			expect(location.relativePath).toBe(`${image.folder}/original/0/${legacy}.jpg`);
+		}
+		for (const bad of ['', '.', '..', 'a/b', '/x', 'a\0b']) {
+			expect(isStoredStemSegment(bad)).toBe(false);
+			expect(() => buildStoredStemLocation(image, own, bad, 'original', 'jpg', opts)).toThrow(
+				/no single path segment/,
+			);
+		}
 	});
 
 	test('a refused stem stops the upload before anything is written', async () => {

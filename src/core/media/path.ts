@@ -158,7 +158,7 @@ export function buildMediaIdentifier(identity: MediaIdentity): string {
  *   is accepted; one that does not parse at all stays login-only by design.
  */
 export function assertMediaFileStem(value: string, identity: MediaIdentity): string {
-	const why = stemRefusal(value, identity);
+	const why = mediaFileStemRefusal(value, identity);
 	if (why !== null) {
 		throw new DedaloError('media.invalid_identifier', {
 			message: `image_id file name '${value}' for ${identity.componentTipo} on ${identity.sectionTipo}/${identity.sectionId} ${why}`,
@@ -183,8 +183,25 @@ export function isMediaFileStemName(value: string): boolean {
 	return !NOT_A_FILE_STEM.test(value);
 }
 
-/** Why a stem is refused (see assertMediaFileStem), or null when it is a file name of THIS record. */
-function stemRefusal(value: string, identity: MediaIdentity): string | null {
+/**
+ * Whether a STORED value can name a file in a folder at all — one path segment:
+ * not empty, `.` or `..`, no `/` and no NUL. Wider than the stem law on purpose
+ * (RCD-17 residual): a stem written before the law narrowed (`R&D_1`, `inv#3`,
+ * a PHP-era `"`) is refused at every media door, yet its masters are on disk
+ * under exactly that name. The stem LOCK must still SEE them
+ * ({@link buildStoredStemLocation}), or a rename silently orphans them.
+ */
+export function isStoredStemSegment(value: string): boolean {
+	return !NOT_A_PATH_SEGMENT.test(value);
+}
+
+/**
+ * Why a stem is refused (see assertMediaFileStem), or null when it is a file name
+ * of THIS record — pure. The stem lock asks it to word its refusal: files under a
+ * refused stored stem cannot be reached by the record's media doors, so their
+ * remedy is not "delete the media first".
+ */
+export function mediaFileStemRefusal(value: string, identity: MediaIdentity): string | null {
 	if (NOT_A_FILE_STEM.test(value)) {
 		return 'is not a file name (empty, a path segment, a control character or one of / \\ " < > & # ? %)';
 	}
@@ -226,6 +243,10 @@ function stemRecord(value: string): { sectionTipo: string; sectionId: number } |
  */
 // biome-ignore lint/suspicious/noControlCharactersInRegex: the control range IS the refusal
 const NOT_A_FILE_STEM = /^\.{0,2}$|[/\\\u0000-\u001f\u007f"<>&#?%]/;
+
+/** What can be no single path segment (see isStoredStemSegment). */
+// biome-ignore lint/suspicious/noControlCharactersInRegex: NUL IS the refusal
+const NOT_A_PATH_SEGMENT = /^\.{0,2}$|[/\u0000]/;
 
 /** The media-protection filename grammar, anchored (see assertMediaFileStem). */
 const MEDIA_FILE_RECORD_GRAMMAR = new RegExp(`^${MEDIA_FILENAME_GRAMMAR}`);
@@ -269,8 +290,47 @@ export function buildMediaLocation(
 	extension: string,
 	opts: MediaPathOptions,
 ): MediaLocation {
+	return locationNamed(spec, identity, quality, extension, opts, () => mediaFileId(identity, opts));
+}
+
+/**
+ * The location of a file named by a STORED image_id stem, WITHOUT the stem law —
+ * for the stem LOCK alone (media/stem_rules.ts filesUnderStem), which asks
+ * whether files exist under the value a save is about to replace. That value may
+ * be one the law now refuses (written before it narrowed, RCD-17) or one naming
+ * another record's files; its files are still on disk under it. Only a value
+ * that is no single path segment is refused here (`media.invalid_identifier`),
+ * and the result is confined to the media root like every location.
+ * `opts.fileIdOverride` is ignored: the stem is the argument.
+ */
+export function buildStoredStemLocation(
+	spec: MediaTypeSpec,
+	identity: MediaIdentity,
+	stem: string,
+	quality: string,
+	extension: string,
+	opts: MediaPathOptions,
+): MediaLocation {
+	if (!isStoredStemSegment(stem)) {
+		throw new DedaloError('media.invalid_identifier', {
+			message: `stored image_id value '${stem}' for ${identity.componentTipo} on ${identity.sectionTipo}/${identity.sectionId} is no single path segment`,
+			coordinates: { section_tipo: identity.sectionTipo, section_id: identity.sectionId },
+		});
+	}
+	return locationNamed(spec, identity, quality, extension, opts, () => stem);
+}
+
+/** One location grammar for both builders; `nameOf` is asked after the quality check (error order). */
+function locationNamed(
+	spec: MediaTypeSpec,
+	identity: MediaIdentity,
+	quality: string,
+	extension: string,
+	opts: MediaPathOptions,
+	nameOf: () => string,
+): MediaLocation {
 	const safeQuality = assertValidQuality(spec, quality);
-	const identifier = mediaFileId(identity, opts);
+	const identifier = nameOf();
 	const cleanExtension = String(extension).replace(/^\./, '');
 	if (!/^[A-Za-z0-9]+$/.test(cleanExtension)) {
 		throw new DedaloError('media.invalid_extension', {
