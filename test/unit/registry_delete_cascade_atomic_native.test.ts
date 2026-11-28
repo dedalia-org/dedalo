@@ -22,6 +22,20 @@
  *   A4  the lock order: while the cascade runs, the registry record is held
  *       FOR UPDATE — a concurrent hierarchy6 rewrite waits for the cascade
  *       (it cannot move the tld under the teardown).
+ *   B   the ONTOLOGY35 caller (the same tld declared by a hierarchy1 AND an
+ *       ontology35 record — the normal thesaurus shape; both are admitted, the
+ *       sole-declarer check is per registry):
+ *   B1  a failure on its LAST delete (the ontology35 record itself, the 4th
+ *       call: 3 node records + itself, the by-tld sweep skips it) rolls back.
+ *   B2  control: nodes, `<tld>0` records and the ontology35 row go; the
+ *       hierarchy1 record stays.
+ *   B3  ONE global lock order (review of RCD-44): the ontology35 row is locked
+ *       AFTER the `<tld>0` rows, as the rebuild / hierarchy1 cascade lock them
+ *       (registry hierarchy1 row, `<tld>0` rows, ontology35 rows). A holder in
+ *       the rebuild's order (hierarchy1 row, `<tld>0` rows, then — once the
+ *       ontology35 cascade is waiting — the ontology35 row) completes and the
+ *       cascade then succeeds; the old order (ontology35 row first) was a
+ *       cycle Postgres broke with 40P01.
  *
  * THE SITUATION, built here through the engine's own writers (never the ambient
  * DB): a hierarchy1 record at an explicit id in matrix_hierarchy_main declaring
@@ -205,6 +219,17 @@ function failingDeleteRecord(failOn: number) {
 const realDelete = (sectionTipo: string, sectionId: number) =>
 	deleteSectionRecord(sectionTipo, sectionId, ROOT);
 
+/** The ontology35 record the situation built for the tld. */
+async function ontologyMainId(): Promise<number> {
+	const rows = (await sql.unsafe(
+		`SELECT section_id FROM "${ONTOLOGY_MAIN_TABLE}"
+		  WHERE section_tipo = $1 AND string @> $2::text::jsonb ORDER BY section_id`,
+		[ONTOLOGY_MAIN, encodeForJsonb({ hierarchy6: [{ value: TLD }] })],
+	)) as { section_id: number }[];
+	if (rows.length !== 1) throw new Error(`setup: expected one ontology35 row, got ${rows.length}`);
+	return Number(rows[0]?.section_id);
+}
+
 describe.if(DB_READY)('registry-record delete cascade — one transaction (RCD-44)', () => {
 	beforeEach(build);
 	afterAll(sweep);
@@ -341,5 +366,74 @@ describe.if(DB_READY)('registry-record delete cascade — one transaction (RCD-4
 		expect(outcome.ok).toBe(true);
 		// 55P03 lock_not_available: both rows were held by the cascade.
 		expect(probes).toEqual(['55P03', '55P03']);
+	});
+
+	test('B1 ontology35 caller: a failure on its last delete (itself, the 4th call) rolls the whole cascade back', async () => {
+		const mainId = await ontologyMainId();
+		const before = await snapshot();
+		const run = deleteOntologyMain(ONTOLOGY_MAIN, mainId, failingDeleteRecord(4));
+		await expect(run).rejects.toThrow('injected failure on delete #4');
+		await clearOntologyDerivedCaches();
+		expect(await snapshot()).toBe(before);
+	});
+
+	test('B2 ontology35 caller control: nodes, <tld>0 records and the ontology35 row go; hierarchy1 stays', async () => {
+		const mainId = await ontologyMainId();
+		const outcome = await deleteOntologyMain(ONTOLOGY_MAIN, mainId, realDelete);
+		expect(outcome.ok).toBe(true);
+		expect(outcome.deletedRecords).toBe(4);
+		expect(await counts()).toEqual({ nodes: 0, records: 0, main: 0, registry: 1 });
+	});
+
+	test('B3 ontology35 caller locks in the rebuild order — a rebuild-order holder does not deadlock with it', async () => {
+		const mainId = await ontologyMainId();
+		const holder = await sql.reserve();
+		let holderResult = 'pending';
+		let cascadeResult = 'pending';
+		let cascade: Promise<unknown> = Promise.resolve();
+		try {
+			await holder.unsafe('BEGIN');
+			await holder.unsafe("SET LOCAL lock_timeout = '8s'");
+			// The rebuild's order (hierarchy_state.ts lockAndAdmitRebuild): registry row, <tld>0 rows…
+			await holder.unsafe(
+				`SELECT section_id FROM "${REGISTRY_TABLE}" WHERE section_tipo = $1 AND section_id = $2 FOR NO KEY UPDATE`,
+				[REGISTRY, REGISTRY_ID],
+			);
+			await holder.unsafe(
+				`SELECT section_id FROM "${NODE_TABLE}" WHERE section_tipo = $1 ORDER BY section_id FOR UPDATE`,
+				[NODES_SECTION],
+			);
+			cascade = deleteOntologyMain(ONTOLOGY_MAIN, mainId, realDelete).then(
+				(outcome) => {
+					cascadeResult = outcome.ok ? 'ok' : 'not ok';
+				},
+				(error: unknown) => {
+					cascadeResult = `error ${String((error as { errno?: string }).errno ?? (error as Error).message)}`;
+				},
+			);
+			// Let the cascade reach its first blocked lock.
+			await Bun.sleep(400);
+			// …then the tld's ontology35 row(s): the cascade must not be holding it.
+			holderResult = await holder
+				.unsafe(
+					`SELECT section_id FROM "${ONTOLOGY_MAIN_TABLE}"
+					  WHERE section_tipo = $1 AND string @> $2::text::jsonb ORDER BY section_id FOR UPDATE`,
+					[ONTOLOGY_MAIN, encodeForJsonb({ hierarchy6: [{ value: TLD }] })],
+				)
+				.then(
+					() => 'locked',
+					(error: unknown) =>
+						`error ${String((error as { errno?: string }).errno ?? (error as Error).message)}`,
+				);
+		} finally {
+			await holder.unsafe('ROLLBACK').catch(() => {});
+			holder.release();
+		}
+		await cascade;
+		expect({ holderResult, cascadeResult }).toEqual({
+			holderResult: 'locked',
+			cascadeResult: 'ok',
+		});
+		expect(await counts()).toEqual({ nodes: 0, records: 0, main: 0, registry: 1 });
 	});
 });

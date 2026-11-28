@@ -30,3 +30,29 @@
   `delete_record`'s post-transaction media move / unpublish settle is not undone by a
   rollback; ontology node records carry neither today.
 - **Gate reconciliation:** no parity gate replays a registry delete; no fixture change.
+
+## Addendum 2026-11-28 — one global lock order (ontology35 caller)
+
+- **Shape before:** an `ontology35` caller locked ITS OWN row first (`FOR UPDATE`, tld
+  read under it), then the `<tld>0` rows, then the tld's `ontology35` rows. The rebuild
+  (`hierarchy_state.ts` lockAndAdmitRebuild) and the `hierarchy1` cascade lock the
+  `hierarchy1` row, the `<tld>0` rows, THEN the `ontology35` rows. A thesaurus TLD is
+  normally declared by one record of each registry and both doors are admitted (the
+  sole-declarer check is per registry), so an `ontology35` cascade concurrent with a
+  rebuild / `hierarchy1` cascade of the same tld was a cycle: Postgres aborted one side
+  with 40P01. No data harm (whole rollback), but the "rebuild's order" claim was false
+  for this caller.
+- **Shape after:** ONE global order for every tld teardown — `hierarchy1` row →
+  `<tld>0` rows → `ontology35` rows → projection lock. An `ontology35` caller reads its
+  tld unlocked, locks the teardown rows (its own row among the `ontology35` ones),
+  re-reads the tld under that lock; a tld that moved in between is retried (3 attempts),
+  then refused `resource.conflict`, nothing written. A missing/unsafe tld answers
+  `ok:false` with nothing locked or written. `hierarchy1` caller unchanged.
+- **Gate:** `registry_delete_cascade_atomic_native` B1 (ontology35 caller, failure on its
+  last delete → byte-identical), B2 (control: hierarchy1 stays), B3 (a holder in the
+  rebuild's order takes the `ontology35` row while the cascade waits; both succeed —
+  red before: cascade 40P01). Mutations red (B3): ontology35 branch dropped (caller row
+  first), teardown-row lock dropped from the ontology35 branch. Not mutation-pinned: the
+  re-read/retry (a tld moving between the unlocked read and the lock has no
+  deterministic seam).
+- **Gate reconciliation:** no parity gate; no fixture change.
