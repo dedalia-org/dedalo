@@ -4334,11 +4334,15 @@ DEDALO_AGENT_WRITE_SECTIONS `string[]`
 A comma-separated list of section `tipo`s the assistant's change plans may touch. It
 narrows write mode to the part of the repository you are willing to let a model propose edits
 in — a cataloguing section, say, and nothing else. A plan naming any other section is refused
-before it reaches the database. The list also bounds every record a write reaches WITHOUT
-naming it: the child records a children field saves through, the frame records a duplicate
-re-creates or a `delete_target` dataframe slot empties, and the records whose links to a
-deleted record are stripped. If any of those lives in a section outside the list, the whole
-write is refused and nothing is changed.
+before it reaches the database. The list also bounds three kinds of record a write reaches
+WITHOUT naming it: the child records a children field saves through, the frame records a
+duplicate re-creates or a `delete_target` dataframe slot empties, and the records whose links
+to a deleted record are stripped. If one of those lives in a section outside the list, the
+whole write is refused and nothing is changed. Two things stay outside that bound: derived
+values an observer field mirrors into records of other sections, and a `delete_target` frame
+record's OWN `delete_target` frames, emptied after the write commits — one of those in an
+unlisted section is left in place and logged as an orphan, and the write itself still
+succeeds.
 
 Read the default carefully. **UNSET means no narrowing at all** — with
 `DEDALO_AGENT_ALLOW_WRITE=true` and this key absent, a confirmed plan may write to any
@@ -4392,8 +4396,9 @@ the media store itself. A requested path must be written UNDER THIS SETTING'S OW
 is compared as text first, so a path through another name for the same directory (a symbolic
 link to it, `/private/tmp` for `/tmp` on macOS) is refused. Only then is it resolved to its
 real location, which must also land inside this directory — a `..` traversal or a symbolic
-link that points outside is refused, not followed. Every refusal is the same "not a readable
-file" answer, whether or not the file exists.
+link that points outside is refused, not followed. The path must be absolute (a relative one
+is refused as such, before any lookup); every refusal of an absolute path is the same "not a
+readable file" answer, whether or not the file exists.
 
 ```bash
 DEDALO_MCP_MEDIA_IMPORT_DIR="/var/dedalo/ingest"
@@ -4454,9 +4459,13 @@ DEDALO_MCP_WRITE_SECTIONS `string[]`
 
 A comma-separated list of section `tipo`s the stand-alone tool server's write tools may
 target. A write call addressing any other section is refused before the engine is reached.
-The same bound holds for every record the write reaches without naming it — children saved
-through, dataframe frame records re-created or emptied, links stripped from other records when
-a record is deleted: one of those outside the list refuses the whole write, nothing changed.
+The same bound holds for three kinds of record the write reaches without naming it — children
+saved through, dataframe frame records re-created or emptied, links stripped from other records
+when a record is deleted: one of those outside the list refuses the whole write, nothing
+changed. Observer mirrors (derived values written into records of other sections) are not
+bounded, and neither is a frame record's own `delete_target` cascade, which runs after the
+write commits: an unlisted record there is left in place and logged as an orphan, and the
+write still succeeds.
 
 As with the assistant's twin setting, **UNSET means no narrowing**: with
 `DEDALO_MCP_ALLOW_WRITE=true` and this key absent, the tool server may write to every section

@@ -12,5 +12,8 @@ every other record that points at it, in any section. Removing a framed item (or
 record) empties the frame records of a dataframe slot set to `delete_target`, which live in the
 slot's own section. With the allowlist set, both still changed records in sections outside the
 list. Now each of those records must be in a listed section too. If one is not, the whole
-write is refused with `perm.section_not_writable` and nothing is changed. The web client and
+write is refused with `perm.section_not_writable` and nothing is changed. One case stays
+outside: when an emptied frame record has its own `delete_target` frames, those are emptied
+after the write commits, so one in an unlisted section is left in place and logged, and the
+write still succeeds. Observer mirrors are not bounded by the allowlist. The web client and
 imports are not affected, because the allowlist applies only to the assistant and the MCP server.

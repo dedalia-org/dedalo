@@ -2,9 +2,12 @@
 
 - **Date:** 2026-11-28 (RCD-30 sibling sinks).
 - **Decision:** none new — closes the two sinks WC-2026-11-28-write-scope-duplicate-frames listed
-  as STILL UNSCOPED. With this entry every door that writes a record the request does not name
-  asks the write-section scope (`src/core/security/write_section_scope.ts`): children
-  write-through, duplicate re-mint, inverse-reference rewrite, dataframe delete policy.
+  as STILL UNSCOPED. With this entry four doors that write a record the request does not name
+  ask the write-section scope (`src/core/security/write_section_scope.ts`), inside the
+  caller's transaction: children write-through, duplicate re-mint, inverse-reference rewrite,
+  dataframe delete policy (first level). NOT bounded (no decision taken): observer propagation
+  (`observers.ts` persistObserverMirrorKeys / persistObserverResaveKeys write derived keys into
+  other sections), and the nested post-commit frame cascade (below).
   Code: `src/core/section/record/delete_record.ts removeAllInverseReferences` calls
   `assertSectionInWriteScope(group.ownerSection, …)` per rewritten owner (relation-column holders,
   before its locked read); `src/core/relations/dataframe.ts assertFrameTargetWriteGrant` calls
