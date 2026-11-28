@@ -21,10 +21,12 @@ import { config } from '../../src/config/config.ts';
 import {
 	type ConfiguredWritablePath,
 	configuredWritablePaths,
+	manifestCarriesPlan,
 	PLANNED_KEYS,
 	parseWritableRootsManifest,
 	pathUnderRoot,
 	violationClass,
+	type WritableRootsManifest,
 	writableRootsRefusal,
 	writableRootsViolations,
 } from '../../src/config/writable_roots.ts';
@@ -385,7 +387,7 @@ describe('RCD-33: the writable-roots refusal names a remedy that fixes the cause
 		expect(refusal.endsWith('Then start the instance again')).toBe(true);
 	});
 
-	test('a manifest before `planned` (2026-11-13 render): still parsed; a moved planned key is still told to go BACK (value unknown), never the useless re-render', () => {
+	test('a manifest before `planned` (2026-11-13 render): still parsed; a moved planned key is still told to go BACK, and — the value unknown to it — the re-render that writes the value into the manifest is named (RCD-33 review)', () => {
 		const { planned: _dropped, ...legacy } = JSON.parse(manifestText()) as Record<string, unknown>;
 		const parsed = parseWritableRootsManifest(JSON.stringify(legacy));
 		expect(typeof parsed).toBe('object');
@@ -401,7 +403,22 @@ describe('RCD-33: the writable-roots refusal names a remedy that fixes the cause
 			'set MEDIA_PATH in .env back to the value the install wrote — to use other storage, mount it at that place',
 		);
 		expect(refusal).not.toContain('Move MEDIA_PATH');
-		expect(refusal).not.toContain(REFRESH);
+		// the value is unknown to this manifest: the re-render writes the plan's places in, and the
+		// next start names it (RED before: no re-render named, the operator left with no value)
+		expect(refusal).toContain(
+			`(this manifest predates the plan's places, so it cannot name that value: re-render the units as root — ${REFRESH} — and the next start names it)`,
+		);
+		expect(manifestCarriesPlan(parsed as WritableRootsManifest)).toBe(false);
+		// a partial map is not the plan either (the render writes every planned key)
+		expect(manifestCarriesPlan({ planned: { MEDIA_PATH: PLANNED.MEDIA_PATH } })).toBe(false);
+		expect(manifestCarriesPlan({ planned: PLANNED })).toBe(true);
+		// a manifest WITH the plan never names the re-render for a moved key (it would render the same roots)
+		const current = writableRootsRefusal(file('current.json', manifestText()), [
+			...base,
+			media('/data/m'),
+		]) as string;
+		expect(current).not.toContain(REFRESH);
+		expect(current).not.toContain('predates');
 	});
 
 	test('a malformed `planned` refuses (fail closed)', () => {

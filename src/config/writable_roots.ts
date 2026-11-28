@@ -227,6 +227,17 @@ function remedySentence(
 	return `move ${named} back under a listed root in .env (or mount the other storage under one): the units' roots are rendered from the install's plan, not from .env, so a re-render cannot open a new place`;
 }
 
+/**
+ * Does the manifest carry every place the plan fixes (PLANNED_KEYS)? A manifest
+ * rendered before RCD-33 (2026-11-14..11-27 releases) carries none: a refusal on
+ * it cannot name the value to put back, and only a re-render writes them in.
+ * Read by the boot refusal (movedSentence) and by the update run's host_units
+ * post-verify (update/run/host_units.ts), which offers that re-render.
+ */
+export function manifestCarriesPlan(manifest: Pick<WritableRootsManifest, 'planned'>): boolean {
+	return PLANNED_KEYS.every((key) => manifest.planned[key] !== undefined);
+}
+
 /** The remedy of one planned key moved in .env: back to the plan's value; other storage is MOUNTED there. */
 function movedSentence(entry: ConfiguredWritablePath, manifest: WritableRootsManifest): string {
 	const planned = manifest.planned[entry.key as string];
@@ -235,7 +246,12 @@ function movedSentence(entry: ConfiguredWritablePath, manifest: WritableRootsMan
 		planned === undefined
 			? `set ${entry.key} in .env back to ${place}`
 			: `set ${entry.key}=${planned} in .env again`;
-	return `${entry.key} is an install answer (the plan puts it at ${place}; the units, the web server and the backup units follow the plan, and a re-render renders that place again, never .env): ${back} — to use other storage, mount it at ${planned ?? 'that place'}`;
+	const sentence = `${entry.key} is an install answer (the plan puts it at ${place}; the units, the web server and the backup units follow the plan, and a re-render renders that place again, never .env): ${back} — to use other storage, mount it at ${planned ?? 'that place'}`;
+	if (planned !== undefined) return sentence;
+	// RCD-33 review: a manifest older than `planned` cannot say the value — the
+	// re-render writes the plan's places into it (it opens nothing new: the next
+	// start still refuses, now naming the value to set back)
+	return `${sentence} (this manifest predates the plan's places, so it cannot name that value: re-render the units as root — ${manifest.refresh} — and the next start names it)`;
 }
 
 /** The refusal of the configured paths outside every root, each class with the remedy that fixes it. */

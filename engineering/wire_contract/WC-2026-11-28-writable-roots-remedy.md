@@ -16,10 +16,16 @@
   per class (`src/config/writable_roots.ts violationClass`):
   - **moved** (a planned key whose value is not the plan's): `<KEY> is an install answer (the plan puts
     it at <p>; the units, the web server and the backup units follow the plan, and a re-render renders
-    that place again, never .env): set <KEY>=<p> in .env again — to use other storage, mount it at <p>`;
+    that place again, never .env): set <KEY>=<p> in .env again — to use other storage, mount it at <p>`.
+    Under a manifest without `planned` (a 2026-11-14..11-27 render) a planned key is **moved** too,
+    its value unknown: `<p>` reads `the value the install wrote` / `that place`, and the sentence
+    ends `(this manifest predates the plan's places, so it cannot name that value: re-render the
+    units as root — <refresh> — and the next start names it)` — the re-render writes `planned`;
   - **unrendered** (a planned key at the plan's value, still uncovered — units older than the release's
-    roots): `… re-render them as root — <refresh>` — the ONLY class that names the re-render;
-  - **unplanned** (any other path, or any path under a manifest without `planned`): `Move <labels> back
+    roots): `… re-render them as root — <refresh>` — the only class whose remedy IS the re-render.
+    Defensive: a render writes `planned` and `read_write_paths` from the same answers, so a rendered
+    manifest never holds it; only a hand-edited one or a future release whose roots narrow;
+  - **unplanned** (a path with no planned key — an export / IO / geoip dir…): `Move <labels> back
     under a listed root in .env (or mount the other storage under one): the units' roots are rendered
     from the install's plan, not from .env, so a re-render cannot open a new place`.
   The line ends `Then start the instance again`. The supported way to put media or backups on other
@@ -31,3 +37,11 @@
   keyed paths) and `install_host_render_tripwire` (i: `planned` = the render's places = `PLANNED_KEYS`;
   a re-render of the same answers is byte-equal and the moved-MEDIA_PATH refusal names the plan's value,
   not `refresh`); `docs_manual_install_tripwire` holds the hand-install manifest block.
+- **Addendum (2026-11-28, RCD-33 review):** a manifest without `planned` (or with only some of
+  `PLANNED_KEYS` — `manifestCarriesPlan`) also changes the update run's `host_units` post-verify:
+  templates current → new state `manifest_predates_plan` `{path, refresh}` (was `current`), `ok`
+  with `offer: <refresh>` and a detail naming the manifest — the templates alone never showed the
+  manifest stale, so the re-render that writes `planned` was never offered. Gates:
+  `install_state_boot` (legacy manifest names the re-render; with `planned` it does not),
+  `update_run_state_machine_native` (readHostUnitsState legacy manifest → `manifest_predates_plan`;
+  the predicate offers it).

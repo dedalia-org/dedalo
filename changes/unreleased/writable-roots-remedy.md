@@ -12,6 +12,7 @@ The re-render reads the install's answers, not `.env`, so it put back the same f
 start was refused again. The message now tells you to set the key back to the installed value, and
 to mount other storage at that path if you need more space. For any other path it tells you to move
 it under one of the allowed folders. The re-render command is named only when it fixes the problem:
-when the units are older than the release you run. Until the units are re-rendered by this release
-(`host_units_refresh.ts`), the message cannot print the installed value and says "the value the
-install wrote" instead.
+when the units are older than the release you run. On units rendered before this release the message
+cannot print the installed value: it says "the value the install wrote" and names the re-render,
+which records the value so the next start prints it. The update's `host_units` check offers that
+re-render too, so you can run it before anything goes wrong.

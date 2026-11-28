@@ -35,7 +35,11 @@
 import { readdir, readFile, realpath } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { projectRoot, readEnv } from '../../../config/env.ts';
-import { parseWritableRootsManifest } from '../../../config/writable_roots.ts';
+import {
+	manifestCarriesPlan,
+	parseWritableRootsManifest,
+	type WritableRootsManifest,
+} from '../../../config/writable_roots.ts';
 
 /** Where the installer writes the templates (host/systemd/render.ts SYSTEMD_DIR — spelled here to stay off host/). */
 const SYSTEMD_DIR = '/etc/systemd/system';
@@ -74,6 +78,14 @@ export type HostUnitsState =
 	  }
 	/** The manifest is named but unreadable or malformed: the engine would not even boot (C32) — said, not hidden. */
 	| { kind: 'manifest_unreadable'; path: string; reason: string }
+	/**
+	 * Every template is this release's, but the manifest predates the plan's
+	 * places (`planned`, RCD-33 — a 2026-11-14..11-27 render): a boot refused on
+	 * a moved MEDIA_PATH / DEDALO_BACKUP_DIR / SERVER_UNIX_SOCKET could not name
+	 * the value to put back. The re-render rewrites the manifest from the plan —
+	 * offered like a template difference (the templates alone never show it).
+	 */
+	| { kind: 'manifest_predates_plan'; path: string; refresh: string }
 	/** Every template is this release's. */
 	| { kind: 'current'; refresh: string }
 	/** Templates that are not this release's (absent counts), and the root command that re-renders them. */
@@ -122,11 +134,11 @@ export function isReleaseRender(templateSource: string, onDisk: string): boolean
 	return pattern.test(onDisk);
 }
 
-/** The manifest's `refresh` command, or the state that says why it could not be read. */
-async function readRefreshCommand(
+/** The manifest, or the state that says why it could not be read. */
+async function readManifest(
 	manifestPath: string,
 	readText: (path: string) => Promise<string | null>,
-): Promise<string | Extract<HostUnitsState, { kind: 'manifest_unreadable' }>> {
+): Promise<WritableRootsManifest | Extract<HostUnitsState, { kind: 'manifest_unreadable' }>> {
 	const text = await readText(manifestPath);
 	if (text === null) {
 		return { kind: 'manifest_unreadable', path: manifestPath, reason: 'cannot be read' };
@@ -135,7 +147,7 @@ async function readRefreshCommand(
 	if (typeof manifest === 'string') {
 		return { kind: 'manifest_unreadable', path: manifestPath, reason: manifest };
 	}
-	return manifest.refresh;
+	return manifest;
 }
 
 /** The templates whose host file is absent or not this release's render, by name. */
@@ -292,10 +304,12 @@ export async function readHostUnitsState(reads: HostUnitsReads = {}): Promise<Ho
 			templates: await differingTemplates(source, readText),
 		};
 	}
-	const refresh = await readRefreshCommand(manifestPath, readText);
-	if (typeof refresh !== 'string') return refresh;
+	const manifest = await readManifest(manifestPath, readText);
+	if ('kind' in manifest) return manifest;
+	const { refresh } = manifest;
 	const templates = await differingTemplates(source, readText);
-	return templates.length === 0
+	if (templates.length > 0) return { kind: 'differs', refresh, templates };
+	return manifestCarriesPlan(manifest)
 		? { kind: 'current', refresh }
-		: { kind: 'differs', refresh, templates };
+		: { kind: 'manifest_predates_plan', path: manifestPath, refresh };
 }

@@ -152,21 +152,33 @@ function legacyHostUnitsDetail(state: Extract<HostUnitsState, { kind: 'legacy' }
 const SIBLING_LAW_CLAUSE =
 	". On a host with several instances the command upgrades a shared template only once every instance runs this release's drop-ins: until then it keeps the earlier template and names each instance to bring to this release first (update it, then its own re-render) — this offer stands until the last one is re-rendered";
 
-/** One sentence per host-units state (the verdict's `detail`). */
+type HostUnitsKind = HostUnitsState['kind'];
+
+/** One sentence per host-units state (the verdict's `detail`), by kind — a table, not a branch per kind. */
+const HOST_UNITS_DETAIL: {
+	[K in HostUnitsKind]: (state: Extract<HostUnitsState, { kind: K }>) => string;
+} = {
+	not_systemd: () => 'not a production systemd instance: no unit templates to compare',
+	manifest_unreadable: (state) =>
+		`the writable-roots manifest ${state.path} ${state.reason}: the templates could not be judged (the next boot refuses on it — re-render the units as root: scripts/ops/host_units_refresh.ts --instance <i>)`,
+	legacy: legacyHostUnitsDetail,
+	manifest_predates_plan: (state) =>
+		`the host's systemd unit templates are this release's render, but the writable-roots manifest ${state.path} predates the plan's places (no \`planned\`): a start refused on a moved MEDIA_PATH, DEDALO_BACKUP_DIR or SERVER_UNIX_SOCKET could not name the value to put back — re-render the units as root (it rewrites the manifest from the install's plan), then restart the instance: ${state.refresh}`,
+	current: () => "the host's systemd unit templates are this release's render",
+	differs: (state) =>
+		`the host's systemd unit templates are not this release's render (${state.templates.join(', ')}): the update ran as the service user and never writes /etc/systemd — re-render them as root, then restart the instance: ${state.refresh}${SIBLING_LAW_CLAUSE}`,
+};
+
 function hostUnitsDetail(state: HostUnitsState): string {
-	switch (state.kind) {
-		case 'not_systemd':
-			return 'not a production systemd instance: no unit templates to compare';
-		case 'manifest_unreadable':
-			return `the writable-roots manifest ${state.path} ${state.reason}: the templates could not be judged (the next boot refuses on it — re-render the units as root: scripts/ops/host_units_refresh.ts --instance <i>)`;
-		case 'legacy':
-			return legacyHostUnitsDetail(state);
-		case 'current':
-			return "the host's systemd unit templates are this release's render";
-		case 'differs':
-			return `the host's systemd unit templates are not this release's render (${state.templates.join(', ')}): the update ran as the service user and never writes /etc/systemd — re-render them as root, then restart the instance: ${state.refresh}${SIBLING_LAW_CLAUSE}`;
-	}
+	return (HOST_UNITS_DETAIL[state.kind] as (state: HostUnitsState) => string)(state);
 }
+
+/** The states whose detail carries the root re-render command as the verdict's OFFER. */
+const OFFERED_HOST_UNITS: ReadonlySet<HostUnitsKind> = new Set([
+	'legacy',
+	'differs',
+	'manifest_predates_plan',
+]);
 
 /**
  * The host's systemd templates vs this release's render (C33). ALWAYS ok: the
@@ -177,11 +189,11 @@ function hostUnitsDetail(state: HostUnitsState): string {
  */
 const hostUnits: Predicate['check'] = async (_journal, reads) => {
 	const state = await reads.hostUnits();
-	const offered = state.kind === 'legacy' || state.kind === 'differs';
+	const offer = OFFERED_HOST_UNITS.has(state.kind) ? (state as { refresh: string }).refresh : null;
 	return {
 		ok: true,
 		detail: hostUnitsDetail(state),
-		...(offered ? { offer: state.refresh } : {}),
+		...(offer !== null ? { offer } : {}),
 	};
 };
 

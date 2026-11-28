@@ -527,6 +527,17 @@ describe('post-verify', () => {
 		expect(unreadable.offer).toBeUndefined();
 		expect(unreadable.detail).toContain('not JSON');
 		expect(unreadable.detail).toContain('host_units_refresh.ts');
+		// RCD-33 review: templates current but the manifest predates `planned` → ok, the
+		// re-render OFFERED (it rewrites the manifest; a boot refusal could not name the value)
+		const predates = await of({
+			kind: 'manifest_predates_plan',
+			path: '/etc/systemd/system/dedalo-ts@zzhu.service.d/dedalo-writable-roots.json',
+			refresh,
+		});
+		expect(predates.ok).toBe(true);
+		expect(predates.offer).toBe(refresh);
+		expect(predates.detail).toContain('predates the plan');
+		expect(predates.detail).toContain(refresh);
 		// a differing host never un-verifies the run: the other predicates decide
 		const run = await verifyRun(
 			journal,
@@ -552,6 +563,11 @@ describe('post-verify', () => {
 				stamp: 'x',
 				read_write_paths: ['/home/ded_zzhu'],
 				refresh,
+				planned: {
+					MEDIA_PATH: '/srv/dedalo/zzhu/dedalo/media',
+					DEDALO_BACKUP_DIR: '/home/ded_zzhu/backups',
+					SERVER_UNIX_SOCKET: '/run/dedalo-zzhu/dedalo_ts.sock',
+				},
 			}),
 		);
 		// the "host": every template at its /etc/systemd/system path, in a map the read consults
@@ -611,6 +627,18 @@ describe('post-verify', () => {
 			kind: 'current',
 			refresh,
 		});
+		// RCD-33 review: the same host with a manifest rendered BEFORE `planned` (2026-11-14..27):
+		// the templates alone say current, but the re-render is owed — it writes the plan's
+		// places the boot refusal needs (RED before: `current`, never offered)
+		const withPlan = files.get(manifest) as string;
+		const { planned: _dropped, ...beforePlan } = JSON.parse(withPlan) as Record<string, unknown>;
+		files.set(manifest, JSON.stringify(beforePlan));
+		expect(await readHostUnitsState({ manifestPath: manifest, readText, source })).toEqual({
+			kind: 'manifest_predates_plan',
+			path: manifest,
+			refresh,
+		});
+		files.set(manifest, withPlan);
 		// the placeholder law: a render for ANY PostgreSQL unit name is this release's; another
 		// unit name, or one extra byte, is not (no host fact decides)
 		const serverSource = readFileSync(join(source, 'deploy/systemd/dedalo-ts@.service'), 'utf8');
