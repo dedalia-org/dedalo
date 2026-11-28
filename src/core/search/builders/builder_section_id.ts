@@ -5,12 +5,69 @@
  * The q may carry the operator as a prefix (PHP prepends q_operator to q).
  *
  * Operators: '...' between (as an $and compound), ',' sequence (= ANY array),
- * '!=', '>=', '<=', '>', '<', default '='. Values digit-stripped.
+ * '!=', '>=', '<=', '>', '<', default '='. Values digit-stripped, and every
+ * bound is answered EXACTLY against the int4 column, never cast past it
+ * (RCD-38, int4Comparison).
  */
 
+import { INT4_MAX } from '../../concepts/section_id.ts';
 import { isEmptyOpenRange, splitOpenRange } from './open_range.ts';
-import type { BuilderContext, BuilderResult, Classified } from './types.ts';
+import type { BuilderContext, BuilderResult, Classified, Fragment } from './types.ts';
 import { compound, extractNormalizedQ, fragment } from './types.ts';
+
+const INT4_MAX_TEXT = String(INT4_MAX);
+
+/**
+ * True when a digits-only string fits int4. Leading zeros are magnitude-neutral
+ * (int4in accepts them); a length test first, so a megabyte of digits costs one
+ * linear scan — no BigInt, no Number rounding.
+ */
+export function digitsFitInt4(digits: string): boolean {
+	const significant = digits.replace(/^0+(?=\d)/, '');
+	return (
+		significant.length < INT4_MAX_TEXT.length ||
+		(significant.length === INT4_MAX_TEXT.length && significant <= INT4_MAX_TEXT)
+	);
+}
+
+/** The comparison operators a section_id leaf binds. */
+type Int4Operator = '=' | '!=' | '>=' | '<=' | '>' | '<';
+
+/**
+ * ONE comparison of the int4 id column with a digit bound (RCD-38). A bound
+ * past INT4_MAX would make `$n::integer` abort the WHOLE search with 22003 (an
+ * internal 500, re-thrown on every list load of a session-saved SQO), so it is
+ * answered exactly instead: no id lies above INT4_MAX, hence '=' / '>' / '>='
+ * past it match NO id (`col > INT4_MAX`) and '<' / '<=' / '!=' past it match
+ * EVERY id (`col <= INT4_MAX`). Both keep a column predicate (NULL semantics,
+ * index use) and never drop the clause — a dropped leaf WIDENS the result.
+ * Digits-only (no minus) means a bound can never fall below INT4_MIN.
+ */
+function int4Comparison(idColumnSql: string, operator: Int4Operator, digits: string): Fragment {
+	if (digitsFitInt4(digits)) {
+		return fragment(`${idColumnSql} ${operator} _Q1_::integer`, { _Q1_: digits });
+	}
+	const matchesNoId = operator === '=' || operator === '>' || operator === '>=';
+	return fragment(`${idColumnSql} ${matchesNoId ? '>' : '<='} _Q1_::integer`, {
+		_Q1_: INT4_MAX_TEXT,
+	});
+}
+
+/**
+ * ',' sequence → = ANY('{a,b,c}'::integer[]). A member past int4 matches no id
+ * and would abort the array cast, so it is left out; a sequence with NO member
+ * in range matches no row (int4Comparison's '=' answer), never a dropped leaf.
+ */
+function buildSequence(effective: string, idColumnSql: string): BuilderResult {
+	const ids = effective
+		.split(',')
+		.map(digitsOnly)
+		.filter((id) => id !== '');
+	if (ids.length === 0) return false;
+	const inRange = ids.filter(digitsFitInt4);
+	if (inRange.length === 0) return int4Comparison(idColumnSql, '=', ids[0] as string);
+	return fragment(`${idColumnSql} = ANY(_Q1_::integer[])`, { _Q1_: `{${inRange.join(',')}}` });
+}
 
 /** Strip everything but digits (PHP preg_replace('/[^0-9]/','')). */
 function digitsOnly(value: string): string {
@@ -85,15 +142,10 @@ export function parseSectionIdBetween(effective: string): {
 function buildBetween(
 	bounds: { low: string | null; high: string | null },
 	idColumnSql: string,
-	INT: string,
 ): BuilderResult {
 	const predicates: BuilderResult[] = [];
-	if (bounds.low !== null) {
-		predicates.push(fragment(`${idColumnSql} >= _Q1_${INT}`, { _Q1_: bounds.low }));
-	}
-	if (bounds.high !== null) {
-		predicates.push(fragment(`${idColumnSql} <= _Q1_${INT}`, { _Q1_: bounds.high }));
-	}
+	if (bounds.low !== null) predicates.push(int4Comparison(idColumnSql, '>=', bounds.low));
+	if (bounds.high !== null) predicates.push(int4Comparison(idColumnSql, '<=', bounds.high));
 	if (predicates.length === 2) return compound('$and', predicates);
 	return predicates[0] ?? false;
 }
@@ -113,31 +165,21 @@ export function buildSectionIdFragment(
 	// own cast. Bun.sql sends a JS string as `text`, and Postgres has no
 	// `integer = text` operator, so an uncast placeholder fails the whole query
 	// with "operator does not exist: integer = text" — the search does not
-	// return zero rows, it 500s. (The ANY branch below already casts, which is
-	// why the ',' sequence was the one form that worked.) Digits-only is
-	// enforced above, so the cast can never fail at runtime.
-	const INT = '::integer';
-
-	if (op === 'between') return buildBetween(parseSectionIdBetween(effective), idColumnSql, INT);
-	// ',' sequence → = ANY('{a,b,c}'::integer[])
-	if (op === 'sequence') {
-		const ids = effective
-			.split(',')
-			.map(digitsOnly)
-			.filter((id) => id !== '');
-		if (ids.length === 0) return false;
-		return fragment(`${idColumnSql} = ANY(_Q1_::integer[])`, { _Q1_: `{${ids.join(',')}}` });
-	}
+	// return zero rows, it 500s. Digits-only is enforced above, and a bound
+	// past int4 never reaches a cast (int4Comparison / buildSequence, RCD-38),
+	// so the cast cannot fail at runtime.
+	if (op === 'between') return buildBetween(parseSectionIdBetween(effective), idColumnSql);
+	if (op === 'sequence') return buildSequence(effective, idColumnSql);
 	// Comparison operators, longest first.
 	for (const comparisonOperator of ['!=', '>=', '<=', '>', '<'] as const) {
 		if ((op === 'notEqual' || op === 'compare') && effective.startsWith(comparisonOperator)) {
 			const value = digitsOnly(effective.slice(comparisonOperator.length));
 			if (value === '') return false;
-			return fragment(`${idColumnSql} ${comparisonOperator} _Q1_${INT}`, { _Q1_: value });
+			return int4Comparison(idColumnSql, comparisonOperator, value);
 		}
 	}
 	// Default '='
 	const value = digitsOnly(effective);
 	if (value === '') return false;
-	return fragment(`${idColumnSql} = _Q1_${INT}`, { _Q1_: value });
+	return int4Comparison(idColumnSql, '=', value);
 }
