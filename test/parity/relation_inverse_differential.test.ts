@@ -43,6 +43,7 @@ import { dropTestCorpus, ensureTestCorpus } from '../../src/core/test_data/test_
 import {
 	adoptEntriesArrayContract,
 	adoptTipoIdMap,
+	collapseRelationIndexPoolDump,
 	installTokensIn,
 	normalizeSectionIdTypes,
 } from './normalize.ts';
@@ -165,7 +166,11 @@ describe.if(hasPhpCredentials())('inverse/indexation family differential (spec g
 
 	test('indexation get_data: relation_index on the cloned tree §1024 — tag-carrying dd96 inverse page', async () => {
 		const rqo = getDataRqo('component_relation_index', 'hierarchy40', TREE_SECTION, '1024', 5);
-		const { php: phpItems, ts: tsItems } = await compareGetData(rqo);
+		const { php: phpDump, ts: tsItems } = await compareGetData(rqo);
+		// WC-2026-11-28-relation-index-pool-dump-linear: PHP's per-locator pool
+		// re-dumps collapsed to its last pass (proved pure repeats; TS emits
+		// each pool record once).
+		const phpItems = collapseRelationIndexPoolDump(phpDump).items;
 		expect(tsItems.length).toBeGreaterThan(0);
 		// The inverse locator MUST surface the tag anchors (tag_id +
 		// section_top_id/tipo + from_component_top_tipo) — the stored

@@ -949,3 +949,58 @@ export function stripCorpusScaleFields<T>(value: T, gate: string): T {
 	}
 	return clone;
 }
+
+/**
+ * DELIBERATE WIRE DIVERGENCE — relation_index get_data emits each pool record
+ * ONCE (WC-2026-11-28-relation-index-pool-dump-linear; the WC-001
+ * gate-side-transform pattern — the frozen fixtures are NOT edited).
+ *
+ * PHP's per-locator loop re-dumped the whole related_list record pool on every
+ * pass (pass i = every pool record so far), so its `data[]` was
+ * `[index item, pass 1, pass 2, …, pass N]` and the LAST pass held each pool
+ * record once, in pool order. TS emits `[index item, last pass]`. This
+ * collapses a PHP `data[]` (already projected by the caller) to that shape:
+ * the suffix of length U = the number of DISTINCT items after the index item.
+ * PROVED, not trusted — it throws unless the suffix is itself duplicate-free
+ * and every dropped item is identical to one in the suffix, so the projection
+ * can only remove pure repeats (a real missing/extra/misordered item still
+ * reddens the positional diff). A body with no repeats is returned unchanged.
+ * Returns the collapsed items and how many it dropped.
+ */
+export function collapseRelationIndexPoolDump<T>(items: readonly T[]): {
+	items: T[];
+	dropped: number;
+} {
+	if (items.length === 0) return { items: [], dropped: 0 };
+	const [index, ...rest] = items;
+	const serialized = rest.map((item) => JSON.stringify(item));
+	const distinct = new Set(serialized).size;
+	const suffix = serialized.slice(serialized.length - distinct);
+	const suffixSet = new Set(suffix);
+	if (suffixSet.size !== suffix.length) {
+		throw new Error(
+			'collapseRelationIndexPoolDump: the last pass repeats an item — this body is not a pool dump; the projection would hide drift.',
+		);
+	}
+	// The dropped head must be the earlier passes: successive runs, each a
+	// PREFIX of the last pass, of non-decreasing length (the pool only grows).
+	// The last pass is duplicate-free, so a run ends exactly where the next
+	// pass restarts at its first item.
+	const head = serialized.slice(0, serialized.length - distinct);
+	let previousRun = 0;
+	for (let at = 0; at < head.length; ) {
+		let run = 0;
+		while (at + run < head.length && run < suffix.length && head[at + run] === suffix[run]) run++;
+		if (run === 0 || run < previousRun) {
+			throw new Error(
+				`collapseRelationIndexPoolDump: item ${at + 1} does not continue a pool pass (a prefix of the last pass, non-decreasing) — not a pure repeat; the projection would hide drift.`,
+			);
+		}
+		previousRun = run;
+		at += run;
+	}
+	return {
+		items: [index as T, ...rest.slice(rest.length - distinct)],
+		dropped: rest.length - distinct,
+	};
+}

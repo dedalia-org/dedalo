@@ -1749,7 +1749,7 @@ async function relationListLocators(
  * inverse index computed per read from matrix_relation_index ("who points at
  * me?"), so the stored-slice read yields [] and the field would publish NULL
  * silently. This is the SAME computed flow the read path runs
- * (readRelationIndexData, core/relations/models/relation_index.ts :310-333 —
+ * (readRelationIndexData, core/relations/models/relation_index.ts —
  * PHP class.component_relation_index.php get_data :160 /
  * search_related::get_referenced_locators :489), reusing its two engines:
  * resolveIndexConfig for the component's inverse question (relation type =

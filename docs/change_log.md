@@ -100,6 +100,16 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-11-13-export-tag-marks-plain-text`.
 
+- **Opening the indexation list of a heavily referenced record no longer stalls the server.**
+
+    A record that many other records point at (a place or a person indexed hundreds of times) shows
+    those records in its indexation list. Reading a large page of that list made the server repeat
+    every row already sent once per row, so a page of a thousand references could grow to millions
+    of entries and keep the server busy, or exhaust its memory, for every user. Each referencing
+    record is now sent once. The list shows the same rows, columns and totals as before.
+
+    Wire contract: `WC-2026-11-28-relation-index-pool-dump-linear`.
+
 - **A transcription with many unfinished tag marks no longer freezes the server; what every view shows is unchanged.**
 
     A text field holding a long run of tag openers that never close (for example many
@@ -237,7 +247,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-11-27-indexation-grid-tool-mode`.
 
-??? note "Wire contract — 6 entries"
+??? note "Wire contract — 7 entries"
 
     - `WC-2026-11-27-implicit-section-ddo-own-mode`
     - `WC-2026-11-27-indexation-grid-tool-mode`
@@ -245,6 +255,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-11-27-root-account-operator`
     - `WC-2026-11-27-subtitles-store-sanitized`
     - `WC-2026-11-27-tm-history-author-visible`
+    - `WC-2026-11-28-relation-index-pool-dump-linear`
 
 ## 7.0.0-beta.9 — 2026-11-26
 

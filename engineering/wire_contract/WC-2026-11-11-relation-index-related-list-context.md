@@ -120,3 +120,9 @@ an untagged child would be read at the subdatum floor (0 raised to 1). Gates add
 that had none: `relation_index_context_native.test.ts` *per viewer, flat-reader door*;
 `tool_export_value_relation_native.test.ts` *D6 — config-less: a 0-grant related_list column of a
 readable pointing section* (export value/grid_value + interactive reader).
+
+## Addendum 2026-11-28 — data side deduplicated too (RCD-01)
+
+D3's "PHP repeated them once per locator pass" now holds for the DATA as well: the get_data door
+emits each pool record's related_list cells once (PHP's last pass), not one full pool re-dump per
+locator — WC-2026-11-28-relation-index-pool-dump-linear. Context shape unchanged.

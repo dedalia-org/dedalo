@@ -1,8 +1,10 @@
 /**
  * Phase 6 gate: relation_index get_data differential — offset-aware inverse
- * paging + the pool-accumulation child quirk (locator pass i re-emits every
- * pool record so far; offset 0 seeds the pool with the pointing section's
- * representative record, later pages don't).
+ * paging + the record pool's children (offset 0 seeds the pool with the
+ * pointing section's representative record, later pages don't). PHP re-emitted
+ * every pool record so far on each locator pass; TS emits each pool record
+ * once — PHP's last pass (WC-2026-11-28-relation-index-pool-dump-linear, PHP
+ * side collapsed by collapseRelationIndexPoolDump, fixture untouched).
  */
 // GENERIC-TLD MIGRATED 2026-08-19 (phase 4 pilot, WC-2026-08-19-test-tld-replay).
 // The RQO names the CLONED thesaurus term (testcult1/1) and its cloned
@@ -20,6 +22,7 @@ import { dropTestCorpus, ensureTestCorpus } from '../../src/core/test_data/test_
 import {
 	adoptEntriesArrayContract,
 	adoptTipoIdMap,
+	collapseRelationIndexPoolDump,
 	normalizeSectionIdTypes,
 	stripCorpusScaleFields,
 } from './normalize.ts';
@@ -34,9 +37,15 @@ const INDEX_COMPONENT = 'testcult1020';
  */
 const CORPUS_SCOPE = [SECTION, `${'rsc'}205`];
 
+/**
+ * `phpRaw` / `collapsed`: the frozen PHP data[] length and its length once the
+ * pool re-dumps are collapsed (WC-2026-11-28-relation-index-pool-dump-linear:
+ * index item + 3 columns × (2+3) / (1+2+3) pool passes → index item + 3 × 3).
+ * Pinned so the projection can neither go vacuous nor silently widen.
+ */
 const CASES = [
-	{ name: 'offset 0', limit: 2, offset: 0 },
-	{ name: 'offset 2', limit: 3, offset: 2 },
+	{ name: 'offset 0', limit: 2, offset: 0, phpRaw: 16, collapsed: 10 },
+	{ name: 'offset 2', limit: 3, offset: 2, phpRaw: 19, collapsed: 10 },
 ];
 
 function rqoOf(limit: number, offset: number): Record<string, unknown> {
@@ -244,10 +253,14 @@ describe.if(hasPhpCredentials())(
 				// record. Without them the index would resolve 0 items here.)
 				expect((pair?.php ?? []).length).toBeGreaterThan(1);
 				expect((pair?.ts ?? []).length).toBeGreaterThan(1);
-				const phpItems = stripCorpusScaleFields((pair?.php ?? []).map(comparable), gate);
+				const phpDump = stripCorpusScaleFields((pair?.php ?? []).map(comparable), gate);
 				const tsItems = stripCorpusScaleFields((pair?.ts ?? []).map(comparable), gate);
-				expect(phpItems.length).toBeGreaterThan(1);
-				// ORDER matters here: the pool-accumulation duplicates are positional.
+				expect(phpDump.length).toBe(testCase.phpRaw);
+				// WC-2026-11-28-relation-index-pool-dump-linear: PHP's per-pass
+				// re-dumps collapsed to its last pass (proved pure repeats).
+				const phpItems = collapseRelationIndexPoolDump(phpDump).items;
+				expect(phpItems.length).toBe(testCase.collapsed);
+				// ORDER matters here: pool order (representative, then the page).
 				expect(tsItems).toEqual(phpItems);
 			});
 			test(`${testCase.name}: related_list column context matches PHP`, () => {

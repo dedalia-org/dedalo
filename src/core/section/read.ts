@@ -2308,8 +2308,10 @@ async function readComponentDataUnflagged(
 		dedaloConfig.features.maxRowsPerPage,
 	);
 
-	// relation_index: COMPUTED inverse page (offset-aware) + pool-accumulated
-	// related_list children — its own flow, no stored locators to expand.
+	// relation_index: COMPUTED inverse page (offset-aware) + the record pool's
+	// related_list children, each record once
+	// (WC-2026-11-28-relation-index-pool-dump-linear) — its own flow, no stored
+	// locators to expand.
 	if (model === 'component_relation_index') {
 		const { readRelationIndexData } = await import('../relations/models/relation_index.ts');
 		// related_list children resolve in the CURRENT data lang (PHP

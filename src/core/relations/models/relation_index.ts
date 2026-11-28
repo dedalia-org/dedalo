@@ -814,15 +814,16 @@ async function emitRelationIndexData(
 
 /**
  * relation_index get_data (PHP component_relation_index_json through the
- * component read): offset-aware inverse page + pool-accumulated children.
- * PHP's per-locator loop calls get_json on the SAME cached related_list
- * section instance, whose record pool only grows — so locator pass i emits
- * the related_list components of EVERY pool record so far (duplicates and
- * all: limit 3 → 3+6+9 child items). offset 0 seeds the pool with each
- * pointing section's representative record (get_related_section_context);
- * later pages skip it. Children: mode 'related_list', row/parent stamped
- * with the TARGET record (row_section_id = target id, parent_tipo = the
- * pointing section tipo).
+ * component read): offset-aware inverse page + the record pool's children,
+ * each pool record ONCE (linear in the page). The pool = (offset 0 only) each
+ * pointing section's representative record (get_related_section_context),
+ * then the page hits — unique, insertion order. PHP's per-locator loop called
+ * get_json on the SAME cached related_list section instance, whose pool only
+ * grew, so pass i re-emitted every pool record so far (limit 3 → 3+6+9 child
+ * items); TS emits its last pass only
+ * (WC-2026-11-28-relation-index-pool-dump-linear). Children: mode
+ * 'related_list', row/parent stamped with the TARGET record (row_section_id =
+ * target id, parent_tipo = the pointing section tipo).
  */
 export async function readRelationIndexData(
 	tipo: string,
@@ -863,7 +864,7 @@ export async function readRelationIndexData(
 
 	// Own-request_config strategy: delegate to the portal machinery over a
 	// synthetic record holding the computed page (see emitOwnConfigIndexData);
-	// no representative seeding, no pool quirk (PHP get_subdatum branch).
+	// no representative seeding, no record pool (PHP get_subdatum branch).
 	if (config.hasRequestConfig) {
 		return readOwnConfigIndexData(
 			{ tipo, sectionTipo, sectionId, limit, offset, requestLang, emitDdo, mode, nodes },
@@ -906,12 +907,14 @@ export async function readRelationIndexData(
 	if (offset === 0) {
 		await seedRepresentatives(counted.totals_group, poolAdd, getRepresentativeSectionId);
 	}
-	for (const hit of page) {
-		poolAdd(hit.section_tipo, hit.section_id);
-		// One FULL pool dump per locator pass (the PHP instance-cache quirk).
-		for (const entry of pool) {
-			await emitPoolEntry(emission, entry, relatedLists, tipo, requestLang, emitDdo);
-		}
+	for (const hit of page) poolAdd(hit.section_tipo, hit.section_id);
+	// Each pool record ONCE, in pool order — PHP's LAST locator pass. PHP
+	// re-dumped the whole pool on every pass (its cached related_list section
+	// instance only grew: ≈N²/2 × columns items, N ≤ CLIENT_MAX_LIMIT); the
+	// earlier passes were pure repeats no client reads
+	// (WC-2026-11-28-relation-index-pool-dump-linear).
+	for (const entry of pool) {
+		await emitPoolEntry(emission, entry, relatedLists, tipo, requestLang, emitDdo);
 	}
 	return emission.items as DataItem[];
 }
@@ -932,7 +935,7 @@ interface IndexDataRequest {
 /**
  * Own-request_config strategy of readRelationIndexData: delegate to the portal
  * machinery over a synthetic record holding the computed page (see
- * emitOwnConfigIndexData); no representative seeding, no pool quirk (PHP
+ * emitOwnConfigIndexData); no representative seeding, no record pool (PHP
  * get_subdatum branch).
  */
 async function readOwnConfigIndexData<Hit extends { section_tipo: string }>(
@@ -1050,12 +1053,12 @@ async function emitPoolEntry(
 			1,
 		);
 		stampDirectRelatedListCell(emission, before, childTipo, entry.sectionTipo, tipo);
-		markPoolDumpParent(emission, before, tipo);
+		markPoolEntryParent(emission, before, tipo);
 	}
 }
 
-/** PHP sub_value->parent: every item of the dump (grandchildren too) belongs to the index — the section path stamps the same. */
-function markPoolDumpParent(emission: EmissionContext, from: number, tipo: string): void {
+/** PHP sub_value->parent: every item of a pool entry (grandchildren too) belongs to the index — the section path stamps the same. */
+function markPoolEntryParent(emission: EmissionContext, from: number, tipo: string): void {
 	for (let i = from; i < emission.items.length; i++) {
 		const child = emission.items[i] as DataItem & { parent?: string };
 		child.parent = tipo;

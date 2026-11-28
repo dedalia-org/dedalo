@@ -231,7 +231,7 @@
 		"test/parity/component_geolocation_features_differential.test.ts": {
 			"tests": 1,
 			"skipped": 0,
-			"assertions": 5
+			"assertions": 7
 		},
 		"test/parity/component_image_context_differential.test.ts": {
 			"tests": 5,
@@ -276,7 +276,7 @@
 		"test/parity/dedalo_files_differential.test.ts": {
 			"tests": 7,
 			"skipped": 0,
-			"assertions": 2166
+			"assertions": 2211
 		},
 		"test/parity/default_ddo_map_differential.test.ts": {
 			"tests": 3,
@@ -296,7 +296,7 @@
 		"test/parity/environment_differential.test.ts": {
 			"tests": 3,
 			"skipped": 0,
-			"assertions": 68
+			"assertions": 84
 		},
 		"test/parity/error_envelope_transform.test.ts": {
 			"tests": 9,
@@ -311,7 +311,7 @@
 		"test/parity/get_element_context_differential.test.ts": {
 			"tests": 1,
 			"skipped": 0,
-			"assertions": 13
+			"assertions": 16
 		},
 		"test/parity/get_ontologies_differential.test.ts": {
 			"tests": 5,
@@ -411,7 +411,7 @@
 		"test/parity/relation_index_get_data_differential.test.ts": {
 			"tests": 4,
 			"skipped": 0,
-			"assertions": 20
+			"assertions": 22
 		},
 		"test/parity/relation_inverse_differential.test.ts": {
 			"tests": 4,
@@ -496,7 +496,7 @@
 		"test/parity/tool_element_context_differential.test.ts": {
 			"tests": 3,
 			"skipped": 0,
-			"assertions": 25
+			"assertions": 43
 		},
 		"test/parity/tool_export_breakdown_differential.test.ts": {
 			"tests": 21,
