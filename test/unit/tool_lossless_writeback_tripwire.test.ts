@@ -1161,12 +1161,12 @@ else {
 				},
 			},
 		},
-		'tools/tool_numisdata_acquisition/server/index.ts :: removeCreatedImageRecords': {
+		'tools/tool_numisdata_acquisition/server/index.ts :: removeCreatedImageRecord': {
 			doors: {
-				deleteSectionRecord: {
+				deleteRecordsThroughDoor: {
 					verdict: 'new-record',
 					reason:
-						'the all-or-nothing undo of a failed face pair: deletes ONLY the IMAGE_SECTION_TIPO records this same importImagePair call created (ids pushed from its own add_new_element created_section_id, never a lookup or the payload); the delete door also strips their locators from the lot born in this call. A failed delete is logged and reported as images_orphaned. HONEST LIMIT: no holdsForeignValue-style precondition — a locator a curator added to the fresh IMAGE_SECTION_TIPO record in the seconds since its birth would be stripped with it.',
+						'the all-or-nothing undo of a failed face pair: deletes ONLY the IMAGE_SECTION_TIPO records this same importImagePair call created (ids pushed from its own add_new_element created_section_id, never a lookup or the payload); one record per call of THE record-delete door (deleteRecordsThroughDoor, RCD-05 sibling), which also strips their locators from the lot born in this call. A failed or refused delete is logged and reported as images_orphaned; a record already gone (concurrent delete) is cleanup reached, not orphaned. HONEST LIMIT: no holdsForeignValue-style precondition — a locator a curator added to the fresh IMAGE_SECTION_TIPO record in the seconds since its birth would be stripped with it.',
 				},
 			},
 		},
