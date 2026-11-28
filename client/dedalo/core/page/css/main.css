@@ -31340,6 +31340,30 @@ dd-modal > .text_area_draw_selector .layer_selector_container .layer_ul > li:hov
   border-bottom-left-radius: 0;
   border-bottom-right-radius: 0;
 }
+:root[data-active_style="lift"] .wrapper_component.edit.active:not(.hilite_element):not(.wrapper_tool *):not(:where(.component_section_id)).modified::after,
+:root[data-active_style="lift"] .wrapper_component.edit.active:not(.hilite_element):not(.wrapper_tool *):not(:where(.component_section_id)).save_success::before {
+  left: 10px;
+  width: calc(100% - 20px);
+}
+:root[data-active_style="lift"] .wrapper_component.edit.active:not(.hilite_element):not(.wrapper_tool *):not(:where(.component_section_id)):not(.tab_lifted):not(.component_text_area):not(.fullscreen).modified::after,
+:root[data-active_style="lift"] .wrapper_component.edit.active:not(.hilite_element):not(.wrapper_tool *):not(:where(.component_section_id)):not(.tab_lifted):not(.component_text_area):not(.fullscreen).save_success::before {
+  top: calc(-1 * var(--lift_rise));
+}
+:root[data-active_style="lift"] .wrapper_component.edit.active:not(.hilite_element):not(.wrapper_tool *):not(:where(.component_section_id)).tab_lifted:not(.fullscreen):has(>.buttons_container>*).modified::after,
+:root[data-active_style="lift"] .wrapper_component.edit.active:not(.hilite_element):not(.wrapper_tool *):not(:where(.component_section_id)).component_text_area:not(.view_line):not(.fullscreen):has(>.buttons_container>*).modified::after,
+:root[data-active_style="lift"] .wrapper_component.edit.active:not(.hilite_element):not(.wrapper_tool *):not(:where(.component_section_id)).tab_lifted:not(.fullscreen):has(>.buttons_container>*).save_success::before,
+:root[data-active_style="lift"] .wrapper_component.edit.active:not(.hilite_element):not(.wrapper_tool *):not(:where(.component_section_id)).component_text_area:not(.view_line):not(.fullscreen):has(>.buttons_container>*).save_success::before {
+  top: calc(-1 * var(--lift_band_height));
+}
+:root[data-active_style="lift"] .wrapper_component.edit.active:not(.hilite_element):not(.wrapper_tool *):not(:where(.component_section_id)).component_text_area.tab_lifted:not(.view_line):not(.fullscreen):has(>.buttons_container>*).modified::after,
+:root[data-active_style="lift"] .wrapper_component.edit.active:not(.hilite_element):not(.wrapper_tool *):not(:where(.component_section_id)).component_text_area.tab_lifted:not(.view_line):not(.fullscreen):has(>.buttons_container>*).save_success::before {
+  top: calc(-1 * (var(--lift_band_height) + var(--component_label_height)));
+}
+:root[data-active_style="lift"] .wrapper_component.edit.active:not(.hilite_element):not(.wrapper_tool *):not(:where(.component_section_id)).fullscreen.modified::after,
+:root[data-active_style="lift"] .wrapper_component.edit.active:not(.hilite_element):not(.wrapper_tool *):not(:where(.component_section_id)).fullscreen.save_success::before {
+  left: 0;
+  width: 100%;
+}
 :root[data-active_style="lift"] .wrapper_component.edit.active:not(.hilite_element):not(.wrapper_tool *):not(:where(.component_section_id)).fullscreen {
   border-radius: 0;
   box-shadow: none;
