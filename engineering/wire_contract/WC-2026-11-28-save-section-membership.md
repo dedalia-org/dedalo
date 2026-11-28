@@ -43,3 +43,12 @@
   `media_timecode` (tool_tc) writes test3's translatable `test17` instead of `dd1005` on test2;
   `media_ingest_properties_native`'s av section composes the shared filename target in its own
   request_config (on the install both media components live in ONE real section, rsc2). No parity fixture reads these doors; no fixture change, no re-harvest.
+- **Addendum (translation twin, same day):** automatic translation (`tool_lang` /
+  `tool_lang_multi` `automatic_translation` → `translateAndWrite`) writes through
+  `persistRecordKeys`, not `saveComponentData`, so it now asks `assertSectionStoresTipo` itself,
+  before any read or provider call: a foreign tipo on a record holding a legacy key under it was
+  given a new target-language slice. Refusal `request.invalid_data`, nothing written, no TM row.
+  Gate `test/unit/translation_section_membership_native.test.ts` (zztlm; M1 red before).
+  `translation_pipeline_native` translates `test52` (composed by test2) instead of `testmint1002`.
+  NOT yet asked: Time Machine restore / bulk revert (`persistRecordKeys` of a history row's tipo)
+  — open, it restores a key the record already carried.

@@ -452,6 +452,14 @@ export async function translateAndWrite(
 	}
 	// THE TARGET-LANGUAGE LAW (RCD-18) — before any read, provider call or write.
 	await assertTranslationTarget(grant.componentTipo, options.model, options.targetLang);
+	// THE SECTION-MEMBERSHIP LAW (stored_members.ts; RCD-50 translation twin,
+	// WC-2026-11-28-save-section-membership). This writer bypasses the save
+	// chokepoint, and its door is level-only (a global admin holds 3 on every
+	// tipo): a foreign tipo on a record holding a legacy key under it would get a
+	// new slice of data of nothing. No alias hop here — the key written IS the
+	// grant's tipo. Before any read, provider call or write.
+	const { assertSectionStoresTipo } = await import('../section/record/stored_members.ts');
+	await assertSectionStoresTipo(grant.sectionTipo, [grant.componentTipo], grant.sectionId);
 	const input = {
 		...options,
 		componentTipo: grant.componentTipo,

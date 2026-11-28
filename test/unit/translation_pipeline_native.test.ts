@@ -42,7 +42,7 @@
  *    pair in half. See WC-2026-08-09-provider-message-truncation-boundary.
  *
  * DB surface: the scratch section `test2` (→ matrix_test) at reserved
- * 9174xx ids, with a REAL translatable component (testmint1002, input_text,
+ * 9174xx ids, with a REAL translatable component (test52, input_text,
  * translatable → the `string` column). Rows + TM audit rows are cleaned before
  * and after.
  */
@@ -85,7 +85,9 @@ const URI = 'https://93.184.216.34/translate';
 const TEST_TABLE = 'matrix_test';
 const SECTION_TIPO = 'test2';
 /** input_text, translatable → 'string' column, one item per language. */
-const COMPONENT_TIPO = 'testmint1002';
+// A key test2 STORES (its composed form names test52): automatic translation
+// asks the section-membership law, so a foreign tipo is refused before any write.
+const COMPONENT_TIPO = 'test52';
 const MODEL = 'component_input_text';
 const ERROR_ID = 917481;
 const RACE_ID = 917482;
