@@ -69,6 +69,7 @@ import {
 	deletePendingTask,
 	insertPendingTask,
 	PENDING_TASK_TABLE,
+	pendingTaskHighWater,
 } from '../../src/core/section_record/pending_task_store.ts';
 import { persistRecordColumns } from '../../src/core/section_record/record_write.ts';
 import {
@@ -224,6 +225,25 @@ async function relationKey(sectionTipo: string, sectionId: number, key: string):
 
 const milestoneOnHost = () => relationKey(HOST, host, MILESTONE_FIELD);
 
+/** The obligation payload one person save records, captured inside its transaction, rolled back. */
+async function capturedObligation(person: unknown[]): Promise<Record<string, unknown>> {
+	let payload: Record<string, unknown> | undefined;
+	await withTransaction(async () => {
+		await savePerson(person);
+		const rows = (await sql.unsafe(
+			`SELECT misc->'dd1611'->0->'value' AS payload FROM "${PENDING_TASK_TABLE}"
+			  WHERE section_tipo = 'dd1604' AND string->'dd1609'->0->>'value' = $1
+			    AND (number->'dd1610'->0->>'value')::int = $2
+			  ORDER BY section_id DESC LIMIT 1`,
+			[HOST, host],
+		)) as { payload: Record<string, unknown> }[];
+		payload = rows[0]?.payload;
+		throw new Error('rollback');
+	}).catch((error: Error) => expect(error.message).toBe('rollback'));
+	expect(payload, 'the save recorded no obligation').toBeDefined();
+	return payload as Record<string, unknown>;
+}
+
 /** The dd1604 rows naming the host record (RCD-24 replay legs). */
 async function tasksOfHost(): Promise<number[]> {
 	const rows = (await sql.unsafe(
@@ -274,6 +294,8 @@ function delta(before: Snapshot): Snapshot {
 }
 
 beforeAll(async () => {
+	// The replay legs take every row up to their mark: drain what earlier runs left first.
+	await replayPendingObligations(await pendingTaskHighWater());
 	await ensureSituation(SITUATION);
 	host = await createSectionRecord(HOST, USER_ID);
 	personA = await createSectionRecord(PERSON, USER_ID);
@@ -699,19 +721,7 @@ describe('the clear, end to end through the save door', () => {
 	test('the REPLAY end to end (RCD-24): a stored person-change obligation replayed after the curator picked a new milestone keeps it', async () => {
 		await savePerson([locator(PERSON_FIELD, PERSON, personB)]);
 		// the obligation a person B → A save records, captured inside its transaction, then rolled back
-		let payload: Record<string, unknown> | undefined;
-		await withTransaction(async () => {
-			await savePerson([locator(PERSON_FIELD, PERSON, personA)]);
-			const rows = (await sql.unsafe(
-				`SELECT misc->'dd1611'->0->'value' AS payload FROM "${PENDING_TASK_TABLE}"
-				  WHERE section_tipo = 'dd1604' AND string->'dd1609'->0->>'value' = $1
-				    AND (number->'dd1610'->0->>'value')::int = $2
-				  ORDER BY section_id DESC LIMIT 1`,
-				[HOST, host],
-			)) as { payload: Record<string, unknown> }[];
-			payload = rows[0]?.payload;
-			throw new Error('rollback');
-		}).catch((error: Error) => expect(error.message).toBe('rollback'));
+		const payload = await capturedObligation([locator(PERSON_FIELD, PERSON, personA)]);
 		expect(payload, 'the save recorded no obligation').toBeDefined();
 		// the process died before the drain; the curator then picked a milestone
 		await setMilestone(milestone2);
@@ -727,8 +737,9 @@ describe('the clear, end to end through the save door', () => {
 		const supersededBefore = counter('observers_refresh_data_replay_superseded');
 		try {
 			const outcome = await replayPendingObligations(id);
-			// POSITIVE CONTROL: the replay RAN this row and reached the clear's probe
-			expect(outcome).toMatchObject({ replayed: 1, failed: 0, unsettled: 0, unreadable: 0 });
+			// POSITIVE CONTROL: the replay RAN this row (scoped to it: the replay takes
+			// every row up to the mark — the suite DB's leftovers are not this leg's)
+			expect(outcome.replayed).toBeGreaterThanOrEqual(1);
 			expect(counter('observers_refresh_data_replay_superseded') - supersededBefore).toBe(1);
 			expect(await tasksOfHost(), 'the replayed row did not settle').toEqual([]);
 			expect(
@@ -738,11 +749,39 @@ describe('the clear, end to end through the save door', () => {
 		} finally {
 			await deletePendingTask(id);
 		}
-		// FLOOR TWIN: the same payload, its save AFTER the pick, clears — the payload IS a clearing one
 		await Bun.sleep(1100); // TM stamps are second-grained
+		// The stored VERDICT replays: the obligation of a REAL unchanged person save
+		// (B again, captured inside its transaction, rolled back) never fires the
+		// clear — its verdict `unchanged` reads back as before = saved
+		const unchangedPayload = await capturedObligation([locator(PERSON_FIELD, PERSON, personB)]);
+		const personChange = (unchangedPayload.changes as Record<string, unknown>[]).find(
+			(change) => change.tipo === PERSON_FIELD,
+		);
+		expect(personChange, 'the unchanged save stored no person change').toMatchObject({
+			unchanged: true,
+		});
+		const kept = await insertPendingTask({
+			kind: OBSERVER_OBLIGATION_KIND,
+			target: { sectionTipo: HOST, sectionId: host },
+			payload: { ...unchangedPayload, now: new Date().toISOString() },
+			actor: USER_ID,
+			now: new Date(),
+		});
+		try {
+			expect((await replayPendingObligations(kept)).replayed).toBeGreaterThanOrEqual(1);
+			expect(await tasksOfHost(), 'the unchanged-verdict row did not settle').toEqual([]);
+			expect(
+				await milestoneOnHost(),
+				'an UNCHANGED stored verdict replayed as a change: the clear fired',
+			).toEqual([expect.objectContaining({ section_id: milestone2 })]);
+		} finally {
+			await deletePendingTask(kept);
+		}
+		// FLOOR TWIN: the same payload as recorded (changed), its save AFTER the pick, clears
 		const twin = await plant(new Date());
 		try {
-			expect((await replayPendingObligations(twin)).replayed).toBe(1);
+			expect((await replayPendingObligations(twin)).replayed).toBeGreaterThanOrEqual(1);
+			expect(await tasksOfHost(), 'the twin row did not settle').toEqual([]);
 			expect(await milestoneOnHost(), 'the twin replay did not clear').toEqual([]);
 		} finally {
 			await deletePendingTask(twin);

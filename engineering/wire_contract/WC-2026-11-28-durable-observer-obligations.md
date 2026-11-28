@@ -37,10 +37,13 @@
     every pointer; only content is withheld) — and they are all propagation needs
     (observers.ts asTargets); every recompute reads truth. The `Who` locator (`dd1615`)
     stores an int section_id (the int-canonical locator law).
-  - A write with NO transaction whose row cannot be written (a database 0016 has not
-    reached, a lost connection) still drains in memory — its record write already
-    committed, so it is never answered as an error — logged and counted
-    `observers_obligation_unrecorded`.
+  - A row that cannot be written (a database 0016 has not reached, a lost connection):
+    the store ALWAYS refuses; the lane decides what that means. Inside a transaction (every
+    component save, every import row) the refusal aborts the write with it — no committed
+    write without its obligation. A write with NO transaction has already autocommitted and
+    cannot be refused: it drains in memory, logged and counted
+    `observers_obligation_unrecorded` (review 2026-11-28 second pass, S3: a deliberate
+    split, gated both ways — durable G).
   - The drain SETTLES it: no swallowed failure (`CascadeGuard.failures` — propagation, hop
     and re-save failures; deliberate refusals such as cycle/depth/shrink are answers, not
     failures) deletes the row; otherwise attempts + 1, last error (`dd1616`: the step + the DedaloError code + "the error text is in the server log" — never the raw exception text, SEC-18; `pending_task_store.ts failureSentence`), last attempt; state
@@ -62,10 +65,15 @@
     `observers_refresh_data_replay_superseded`). The recomputes read truth and re-run.
   - Graceful shutdown waits for the drains in flight within the same grace deadline — a boot
     replay counts as ONE unit for its whole run (between two rows no drain is in flight), and
-    it stops claiming rows once shutdown starts (`stopping`); what it cannot wait for keeps
-    its row and is replayed by the next boot. The replay lists (id, group) only and loads
-    payloads per group in pages of 200; a drain whose row could not be deleted is counted
-    `unsettled`, never `replayed`.
+    once shutdown starts (`stopping`, asked before every page and every claim) it neither
+    loads another page nor claims another row; what it cannot wait for keeps its row and is
+    replayed by the next boot. The replay LISTS every row's id + the payload's marking fields
+    (`group`, `target`, `verbatim`, `written` — `listReplayableTasks`), marks the WHOLE group
+    on its guard, then loads payloads per group in pages of 200 and drains (review second
+    pass, S2: marking per page let a page-1 drain stamp a record born verbatim on a later
+    page). A payload with no `group` is not v2: listed under its own `task:<id>`, then counted
+    unreadable and left. A drain whose row could not be deleted is counted `unsettled`, never
+    `replayed`. The boot logs the mark it replays up to.
   - `dd1604` is consultation-only (every user door refuses it); the counter-lane insert doors
     (`insertMatrixRecordWithCounter`, `insertMatrixRecordWithExplicitId`,
     `insertMatrixRecordIfAbsent`) refuse `matrix_pending_task` — no dd1604 id is ever
@@ -85,9 +93,9 @@
   the first's TM row, one deletion (the loser's settle is a no-op or a counted
   `observers_obligation_settle_failed`); an info-widget recompute writes its TM row twice.
   While an update run owns the boot, the listener binds before the run's schema phase
-  applies 0016: in that window (maintenance mode — root only) an observed save REFUSES
-  loudly (`internal.invariant` naming 0016) rather than record its obligation in memory
-  only. A replay guard is rebuilt from the rows that SURVIVED (a settled
+  applies 0016: in that window (maintenance mode — root only) a transactional observed save
+  REFUSES loudly (`internal.invariant` naming 0016) rather than record its obligation in
+  memory only; a no-transaction write drains in memory, counted unrecorded (above). A replay guard is rebuilt from the rows that SURVIVED (a settled
   sibling's `verbatim`/`written` marks left with its row): a replayed covered-slot recompute
   of a verbatim undelete whose sibling had already settled stamps the record like a live one.
 - **Reason:** a committed write whose derived mirrors silently stay stale is lost integrity of
@@ -97,9 +105,14 @@
   commit action queued ahead of the ledger's — committed write, stale mirror, pending row;
   the replay recomputes and deletes; B: rollback / savepoint rollback / committed drain leave
   no row, the row visible inside the save transaction; C: failure bound + clean replay
-  repairs a planted drift; D: shutdown wait; E: counter-lane and user doors refuse dd1604, no
+  repairs a planted drift; D: shutdown wait, no page loaded / row claimed once stopping; E: counter-lane and user doors refuse dd1604, no
   matrix_counter row; F: a seed-restored scratch DB with 0016 undone is migrated by the real
-  `runBootSchema` and the store round-trips, shape equal to the suite DB's);
+  `runBootSchema` and the store round-trips, shape equal to the suite DB's; G: no value stored, the
+  unsettled / inline-unrecorded / transactional-refusal edges; H: the REAL server — the
+  logged mark equals the pre-listen high water, an orphan replayed after listen, a later row
+  untouched, SIGTERM waits; I: a group of 201 rows marked whole before page 1 drains);
+  `test/unit/observer_refresh_data_native.test.ts` (the replayed clear: TM-superseded kept, an
+  UNCHANGED stored verdict never clears, the changed twin clears);
   `test/unit/migration_shared_row_tripwire.test.ts` (the new-table exception: every statement
   the seed's own, the exact matrix_activity shape pinned, synthetic offenders red);
   `test/unit/migration_content_hash_tripwire.test.ts` (sequence shapes provable compatible).

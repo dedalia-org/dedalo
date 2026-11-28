@@ -62,6 +62,11 @@
 import { describe, expect, test } from 'bun:test';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import {
+	MATRIX_WRITE,
+	moduleRuntimeExports,
+	rawCallsIn,
+} from '../helpers/matrix_writer_closure.ts';
 
 const REPO = join(import.meta.dir, '..', '..');
 const MIGRATIONS_DIR = join(REPO, 'install', 'db', 'migrations');
@@ -79,26 +84,114 @@ const NEW_TABLE_TAG = '-- SHARED-SCHEMA NEW MATRIX TABLE:';
 /**
  * CONSTRAINT 4 of the new-table exception (migrate.ts header): every table the
  * lane creates is LEDGERED — its wire-contract entry (engineering/wire_contract/,
- * which must name the table and the migration file) and its WRITER HOME (the one
- * module that writes it, which must name the table). A new-table file whose
+ * which must name the table and the migration file) and its WRITER HOME. The
+ * writer is MEASURED, not spelled: it exports the table name as a constant, a
+ * raw matrix_write primitive it calls is bound to that constant, and no other
+ * engine module names the table at all (except the `listedBy` table lists, each
+ * with its reason) nor writes through the constant. A new-table file whose
  * table has no row here is refused, whatever its statements.
  */
 interface NewTableLedger {
 	wc: string;
 	writer: string;
+	/** Modules that name the table in a TABLE LIST, never a write (path → why). */
+	listedBy: Readonly<Record<string, string>>;
 }
 const NEW_TABLE_LEDGER: Readonly<Record<string, NewTableLedger>> = {
 	matrix_pending_task: {
 		wc: 'WC-2026-11-28-durable-observer-obligations',
 		writer: 'src/core/section_record/pending_task_store.ts',
+		listedBy: {
+			'src/core/db/matrix.ts': 'the matrix-table allowlist (a table the engine may address)',
+			'src/core/db/matrix_write.ts':
+				'SEQUENCE_ID_MATRIX_TABLES (its id lane) + COUNTER_LANE_REFUSED_TABLES (the doors that refuse it)',
+		},
 	},
 };
+
+/** Every engine module (src/, tools/, scripts/ — .ts), comments stripped, by repo path. */
+function engineCorpus(): ReadonlyMap<string, string> {
+	const corpus = new Map<string, string>();
+	for (const root of ['src', 'tools', 'scripts']) {
+		for (const path of new Bun.Glob('**/*.ts').scanSync(join(REPO, root))) {
+			const file = `${root}/${path}`;
+			const source = readFileSync(join(REPO, file), 'utf8');
+			corpus.set(
+				file,
+				source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"`])\/\/.*$/gm, '$1'),
+			);
+		}
+	}
+	return corpus;
+}
+let ENGINE_CORPUS: ReadonlyMap<string, string> | undefined;
+
+/** DML on a table spelled through `name` (`"${name}"`) in a raw SQL string. */
+const dmlThrough = (body: string, name: string): boolean =>
+	new RegExp(`(?:INSERT\\s+INTO|UPDATE|DELETE\\s+FROM)\\s+"\\$\\{${name}\\}"`).test(body);
+
+/** `source` mentions the identifier `name` (not as a property, not inside a longer name). */
+const mentions = (source: string, name: string): boolean =>
+	new RegExp(`(?<![.\\w$])${name}(?![\\w$])`).test(source);
+
+/** Every matrix_write door (its runtime exports — the raw primitives AND the id-lane doors). */
+const MATRIX_WRITE_DOORS = moduleRuntimeExports(readFileSync(join(REPO, MATRIX_WRITE), 'utf8'));
+
+/** A matrix_write door call whose FIRST argument (the table) is `name`. */
+const rawCallsOn = (path: string, source: string, name: string) =>
+	rawCallsIn(path, source, MATRIX_WRITE_DOORS).filter((call) =>
+		new RegExp(`(?<![.\\w$])${call.primitive}\\(\\s*${name}(?![\\w$])`).test(call.body),
+	);
+
+/** The measured writer verdict of one ledgered table (see {@link NEW_TABLE_LEDGER}). */
+function writerViolations(
+	file: string,
+	table: string,
+	entry: NewTableLedger,
+	corpus: ReadonlyMap<string, string>,
+): string[] {
+	const writer = corpus.get(entry.writer);
+	const constant =
+		writer === undefined
+			? undefined
+			: new RegExp(`export const ([A-Z_][A-Z0-9_]*) = '${table}';`).exec(writer)?.[1];
+	if (writer === undefined || constant === undefined) {
+		return [
+			`${file}: writer home '${entry.writer}' is missing or exports no constant bound to '${table}'`,
+		];
+	}
+	const violations: string[] = [];
+	const writes = rawCallsOn(entry.writer, writer, constant);
+	if (writes.length === 0) {
+		violations.push(
+			`${file}: writer home '${entry.writer}' calls no raw matrix_write primitive with ${constant}`,
+		);
+	}
+	for (const [path, source] of corpus) {
+		if (path === entry.writer) continue;
+		if (source.includes(`'${table}'`) && entry.listedBy[path] === undefined) {
+			violations.push(
+				`${file}: '${path}' names '${table}' — only its writer home '${entry.writer}' may (or a listedBy table list)`,
+			);
+		}
+		const throughConstant =
+			mentions(source, constant) &&
+			(dmlThrough(source, constant) || rawCallsOn(path, source, constant).length > 0);
+		if (throughConstant) {
+			violations.push(
+				`${file}: '${path}' writes '${table}' through ${constant} — the writer home is '${entry.writer}'`,
+			);
+		}
+	}
+	return violations;
+}
 
 /** Constraint 4 for one created table (see {@link NEW_TABLE_LEDGER}). */
 function ledgerViolations(
 	file: string,
 	table: string,
 	ledger: Readonly<Record<string, NewTableLedger>>,
+	corpus?: ReadonlyMap<string, string>,
 ): string[] {
 	const entry = ledger[table];
 	if (entry === undefined) {
@@ -118,12 +211,8 @@ function ledgerViolations(
 	if (wc === null || !wc.includes(table) || !wc.includes(file)) {
 		violations.push(`${file}: '${entry.wc}' is missing or does not name '${table}' and '${file}'`);
 	}
-	const writer = read(entry.writer);
-	if (writer === null || !writer.includes(`'${table}'`)) {
-		violations.push(
-			`${file}: writer home '${entry.writer}' is missing or does not name '${table}'`,
-		);
-	}
+	ENGINE_CORPUS ??= engineCorpus();
+	violations.push(...writerViolations(file, table, entry, corpus ?? ENGINE_CORPUS));
 	return violations;
 }
 
@@ -567,6 +656,45 @@ describe('migration shared-row tripwire — install/db/migrations/*.sql', () => 
 			const judged = judgeMigration(zero, raw, readFileSync(SEED_SCHEMA, 'utf8'), ledger);
 			expect(judged.violations.length, `admitted: ${label}`).toBeGreaterThan(0);
 		}
+		// the writer is MEASURED: a second module naming the table, or writing through its constant, is red
+		const corpus = new Map(engineCorpus());
+		expect(
+			writerViolations(zero, 'matrix_pending_task', ledgered, corpus),
+			'the shipped tree',
+		).toEqual([]);
+		for (const [label, path, source] of [
+			[
+				'a module names the table',
+				'src/core/probe_a.ts',
+				"export const T = 'matrix_pending_task';",
+			],
+			[
+				'a module writes through the constant (raw primitive)',
+				'src/core/probe_b.ts',
+				"import { PENDING_TASK_TABLE } from './section_record/pending_task_store.ts';\nimport { insertMatrixRowSequenceId } from './db/matrix_write.ts';\nexport async function probe() {\n\treturn insertMatrixRowSequenceId(PENDING_TASK_TABLE, 'dd1604', {});\n}\n",
+			],
+			[
+				'a module writes through the constant (raw SQL)',
+				'src/core/probe_c.ts',
+				'import { PENDING_TASK_TABLE } from \'./section_record/pending_task_store.ts\';\nexport async function probe() {\n\tawait sql.unsafe(`DELETE FROM "${PENDING_TASK_TABLE}" WHERE true`);\n}\n',
+			],
+		] as const) {
+			const planted = new Map(corpus).set(path, source);
+			expect(
+				writerViolations(zero, 'matrix_pending_task', ledgered, planted).length,
+				`admitted: ${label}`,
+			).toBeGreaterThan(0);
+		}
+		// the writer home that no longer writes (its raw call removed) is red too
+		const writerPath = ledgered.writer;
+		const unwritten = new Map(corpus).set(
+			writerPath,
+			(corpus.get(writerPath) as string).replace(/(\w+)\(\s*PENDING_TASK_TABLE\b/g, '$1(OTHER'),
+		);
+		expect(
+			writerViolations(zero, 'matrix_pending_task', ledgered, unwritten).length,
+			'admitted: a writer that writes nothing',
+		).toBeGreaterThan(0);
 		// a seed that puts an index on the table refuses the file too
 		const seed = readFileSync(SEED_SCHEMA, 'utf8');
 		const indexed = `${seed}\nCREATE INDEX probe_idx ON public.matrix_pending_task USING btree (section_id);\n`;

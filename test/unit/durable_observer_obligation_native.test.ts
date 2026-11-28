@@ -49,6 +49,7 @@ import {
 	insertMatrixRecordWithExplicitId,
 } from '../../src/core/db/matrix_write.ts';
 import { sql, withTransaction } from '../../src/core/db/postgres.ts';
+import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { SEED_DUMP_PATH } from '../../src/core/install/paths.ts';
 import type { DbConnDescriptor } from '../../src/core/install/pg_exec.ts';
 import { currentApplicationLang, currentDataLang } from '../../src/core/resolve/request_lang.ts';
@@ -60,7 +61,9 @@ import { saveComponentData } from '../../src/core/section/record/save_component.
 import {
 	awaitObligationDrains,
 	enqueueObservedChange,
+	type ObligationReplayOutcome,
 	OBSERVER_OBLIGATION_KIND,
+	REPLAY_PAGE,
 	replayPendingObligations,
 	storedChangeOf,
 } from '../../src/core/section_record/obligation_ledger.ts';
@@ -92,6 +95,13 @@ const TABLE = 'matrix_test';
 const USER_ID = -1;
 const T58 = 58;
 const driver = childDriver('durable_obligation');
+
+/** The store's own refusal on a database 0016 has not reached (pending_task_store.ts insertPendingTask). */
+async function missingTable(): Promise<number> {
+	throw new DedaloError('internal.invariant', {
+		message: `pending tasks: table '${PENDING_TASK_TABLE}' is missing — migration 0016_matrix_pending_task.sql has not run on this database; a observer_obligation cannot be recorded durably`,
+	});
+}
 
 /** Every pending row id this file planted (deleted in afterAll whatever happened). */
 const planted: number[] = [];
@@ -217,8 +227,9 @@ beforeAll(async () => {
 	await replayPendingObligations(await pendingTaskHighWater());
 }, 120_000);
 
-afterAll(async () => {
-	for (const id of planted) await deletePendingTask(id);
+/** Delete every pending row naming this file's fixture records (planted or left by a drain). */
+async function sweepFixtureTasks(): Promise<void> {
+	for (const id of planted.splice(0)) await deletePendingTask(id);
 	for (const id of (await sql.unsafe(
 		`SELECT section_id FROM "${PENDING_TASK_TABLE}"
 		  WHERE section_tipo = 'dd1604' AND string->'dd1609'->0->>'value' IN ($1, $2)`,
@@ -226,6 +237,10 @@ afterAll(async () => {
 	)) as { section_id: number }[]) {
 		await deletePendingTask(Number(id.section_id));
 	}
+}
+
+afterAll(async () => {
+	await sweepFixtureTasks();
 	expect(await dropObserverTerm(), 'zzot residue after drop').toBe(0);
 	driver.dispose();
 }, 120_000);
@@ -533,6 +548,34 @@ describe('D: graceful shutdown waits for the drains in flight', () => {
 		}
 		expect(await taskById(second)).toBeUndefined();
 	}, 60_000);
+
+	test('a stop that begins inside a group loads NO further page of it (the flag is asked between pages)', async () => {
+		const group = `gate:stop-page:${crypto.randomUUID()}`;
+		const ids: number[] = [];
+		for (let index = 0; index <= REPLAY_PAGE; index += 1) {
+			ids.push(await plantRecomputeTask(T58, { group, selfRecompute: [] }));
+		}
+		const spy = spyOn(store, 'loadPendingTasks');
+		let loads = 0;
+		let outcome: ObligationReplayOutcome | undefined;
+		try {
+			// the stop begins once the first page has been loaded
+			outcome = await replayPendingObligations(
+				ids.at(-1) as number,
+				() => spy.mock.calls.length >= 1,
+			);
+			loads = spy.mock.calls.length;
+		} finally {
+			spy.mockRestore();
+		}
+		expect(loads, 'a page was loaded after the stop began').toBe(1);
+		expect(outcome?.replayed).toBe(0);
+		expect(outcome?.stopped).toBeGreaterThanOrEqual(REPLAY_PAGE + 1);
+		for (const id of [ids[0] as number, ids.at(-1) as number]) {
+			expect(await taskById(id)).toMatchObject({ state: 'pending', attempts: 0 });
+		}
+		for (const id of ids) await deletePendingTask(id);
+	}, 120_000);
 });
 
 describe('E: no dd1604 id through matrix_counter (consultation-only, sequence-only)', () => {
@@ -642,9 +685,7 @@ describe('G: what a row stores, and the settle / inline edges', () => {
 		await plantMirrorDrift(T58, r);
 		expect(await mirrorOf(T58)).not.toContain(r); // FLOOR
 		const unrecorded = getCounters().observers_obligation_unrecorded ?? 0;
-		const spy = spyOn(store, 'insertPendingTask').mockImplementation(async () => {
-			throw new Error('durable_obligation: injected insert failure');
-		});
+		const spy = spyOn(store, 'insertPendingTask').mockImplementation(missingTable);
 		let inserts = 0;
 		try {
 			await enqueueObservedChange(
@@ -659,6 +700,148 @@ describe('G: what a row stores, and the settle / inline edges', () => {
 		expect(await mirrorOf(T58), 'the committed write lost its propagation').toContain(r);
 		expect((getCounters().observers_obligation_unrecorded ?? 0) - unrecorded).toBe(1);
 	}, 60_000);
+
+	test('a TRANSACTIONAL save whose row cannot be written (0016 missing) REFUSES: no value, no row, nothing counted unrecorded', async () => {
+		const r = await newRef();
+		const unrecorded = getCounters().observers_obligation_unrecorded ?? 0;
+		const spy = spyOn(store, 'insertPendingTask').mockImplementation(missingTable);
+		let inserts = 0;
+		let refusal = '';
+		try {
+			const result = await saveComponentData({
+				componentTipo: INDEXER,
+				sectionTipo: REF_SECTION,
+				sectionId: r,
+				lang: 'lg-nolan',
+				userId: USER_ID,
+				changedData: [{ action: 'set_data', id: null, value: [indexerLocator(T58)] }] as never,
+			}).catch((error: Error) => ({ ok: false, message: error.message }));
+			refusal = result.ok ? '' : String(result.message);
+			inserts = spy.mock.calls.length;
+		} finally {
+			spy.mockRestore();
+		}
+		expect(inserts, 'FLOOR: the insert was attempted').toBe(1);
+		expect(refusal, 'the save committed a write whose obligation was never recorded').toContain(
+			'0016',
+		);
+		const [row] = (await sql.unsafe(
+			`SELECT relation->$3 AS value FROM "${TABLE}" WHERE section_tipo = $1 AND section_id = $2`,
+			[REF_SECTION, r, INDEXER],
+		)) as { value: unknown }[];
+		expect(row?.value ?? null, 'the refused save left its value').toBeNull();
+		expect(await mirrorOf(T58)).not.toContain(r);
+		expect((getCounters().observers_obligation_unrecorded ?? 0) - unrecorded).toBe(0);
+	}, 60_000);
+});
+
+describe('I: a replay marks the WHOLE group before its first drain (paging never splits the marks)', () => {
+	/** The term's modified date (dd201) as stored. */
+	async function modifiedOf(term: number): Promise<unknown> {
+		const rows = (await sql.unsafe(
+			`SELECT date->'dd201' AS stamp FROM "${TABLE}" WHERE section_tipo = $1 AND section_id = $2`,
+			[TERM_SECTION, term],
+		)) as { stamp: unknown }[];
+		return rows[0]?.stamp ?? null;
+	}
+
+	const OLD_STAMP = [
+		{
+			id: 1,
+			start: { day: 1, hour: 0, time: 64_281_600_000, year: 2000, month: 1, minute: 0, second: 0 },
+		},
+	];
+
+	/**
+	 * One group of REPLAY_PAGE + 1 rows: row 1 recomputes the term's drifted
+	 * MIRROR (a covered-slot write), rows 2..REPLAY_PAGE are no-op entries, the
+	 * LAST row (page 2) is the term's verbatim birth. `lastGroup` names the last
+	 * row's group: the shared one, another one, or none at all (a payload with
+	 * no `group` is not v2: listed under its own `task:<id>` key, then counted
+	 * unreadable and left — it must neither mark nor break its neighbours).
+	 */
+	async function replayScene(lastGroup: 'shared' | 'other' | null): Promise<{
+		stamp: unknown;
+		repaired: boolean;
+		left: number[];
+		outcome: ObligationReplayOutcome;
+		last: number;
+	}> {
+		// the earlier legs' rows on these records (an unsettled `running` one among them) would
+		// replay FIRST, in their own groups, and stamp the term
+		await sweepFixtureTasks();
+		const r = await newRef();
+		await saveIndexer(r, [T58]);
+		await plantMirrorDrift(T58, r);
+		await sql.unsafe(
+			`UPDATE "${TABLE}" SET date = jsonb_set(COALESCE(date, '{}'::jsonb), '{dd201}', $3::text::jsonb)
+			  WHERE section_tipo = $1 AND section_id = $2`,
+			[TERM_SECTION, T58, JSON.stringify(OLD_STAMP)],
+		);
+		const group = `gate:paged:${crypto.randomUUID()}`;
+		const ids = [await plantRecomputeTask(T58, { group })];
+		for (let index = 1; index < REPLAY_PAGE; index += 1) {
+			ids.push(await plantRecomputeTask(T58, { group, selfRecompute: [] }));
+		}
+		const last = await plantRecomputeTask(T58, {
+			selfRecompute: [],
+			verbatim: true,
+			group: lastGroup === 'other' ? `${group}:other` : group,
+		});
+		if (lastGroup === null) {
+			await sql.unsafe(
+				`UPDATE "${PENDING_TASK_TABLE}" SET misc = misc #- '{dd1611,0,value,group}'
+				  WHERE section_tipo = 'dd1604' AND section_id = $1`,
+				[last],
+			);
+		}
+		ids.push(last);
+		expect(ids.length).toBe(REPLAY_PAGE + 1);
+		const outcome = await replayPendingObligations(last);
+		const left: number[] = [];
+		for (const id of ids) if ((await taskById(id)) !== undefined) left.push(id);
+		return {
+			stamp: await modifiedOf(T58),
+			repaired: (await mirrorOf(T58)).includes(r),
+			left,
+			outcome,
+			last,
+		};
+	}
+
+	test('a verbatim birth on the LAST page keeps a first-page covered-slot recompute unstamped', async () => {
+		const scene = await replayScene('shared');
+		expect(scene.left, 'rows of the group were not replayed').toEqual([]);
+		expect(scene.repaired, 'the first-page recompute did not write — the leg is vacuous').toBe(
+			true,
+		);
+		expect(
+			scene.stamp,
+			'page 1 drained before page 2 marked the verbatim birth: the recompute stamped a verbatim undelete',
+		).toEqual(OLD_STAMP);
+	}, 180_000);
+
+	test('FLOOR: the verbatim birth in ANOTHER group does not cover the recompute — it stamps', async () => {
+		const scene = await replayScene('other');
+		expect(scene.left).toEqual([]);
+		expect(scene.repaired).toBe(true);
+		expect(scene.stamp, 'the floor is vacuous: the recompute never stamps').not.toEqual(OLD_STAMP);
+	}, 180_000);
+
+	test('no-group fallback: a row naming no group is left unreadable, marks nothing, its neighbours replay', async () => {
+		const scene = await replayScene(null);
+		expect(scene.outcome).toMatchObject({
+			replayed: REPLAY_PAGE,
+			unreadable: 1,
+			failed: 0,
+			unsettled: 0,
+		});
+		expect(scene.left, 'only the ungrouped row stays').toEqual([scene.last]);
+		expect(await taskById(scene.last)).toMatchObject({ state: 'pending', attempts: 0 });
+		expect(scene.repaired).toBe(true);
+		expect(scene.stamp, 'an unreadable row marked the group').not.toEqual(OLD_STAMP);
+		await deletePendingTask(scene.last);
+	}, 180_000);
 });
 
 describe('H: THROUGH THE REAL SERVER (server.ts boot + graceful shutdown)', () => {
@@ -672,6 +855,15 @@ describe('H: THROUGH THE REAL SERVER (server.ts boot + graceful shutdown)', () =
 		}
 	}
 
+	/** Read a child's pipe to the end into `sink.text` (never left full: a full pipe blocks the child). */
+	async function drainPipe(
+		stream: ReadableStream<Uint8Array>,
+		sink: { text: string },
+	): Promise<void> {
+		const decoder = new TextDecoder();
+		for await (const chunk of stream) sink.text += decoder.decode(chunk, { stream: true });
+	}
+
 	test('the boot replays an orphan AFTER listen; a row written after the high-water read is left alone; SIGTERM waits for the drain in flight', async () => {
 		// the earlier legs' rows (a `running` unsettled one among them) would be replayed FIRST
 		for (const id of planted.splice(0)) await deletePendingTask(id);
@@ -681,6 +873,9 @@ describe('H: THROUGH THE REAL SERVER (server.ts boot + graceful shutdown)', () =
 		await plantMirrorDrift(T58, r);
 		expect(await mirrorOf(T58)).not.toContain(r); // FLOOR
 		const orphan = await plantRecomputeTask(T58);
+		// the mark the boot must take: the high water BEFORE it listens (nothing else writes dd1604 here)
+		const expectedMark = await pendingTaskHighWater();
+		expect(expectedMark).toBeGreaterThanOrEqual(orphan);
 		// the drain will WAIT on the term row: shutdown has something in flight to wait for
 		const holder = await holdRows([{ table: TABLE, sectionTipo: TERM_SECTION, sectionId: T58 }]);
 		const scratch = mkdtempSync(join(tmpdir(), 'zzdo_')); // short: macOS caps socket paths at 104 bytes
@@ -702,29 +897,48 @@ describe('H: THROUGH THE REAL SERVER (server.ts boot + graceful shutdown)', () =
 			stdout: 'pipe',
 			stderr: 'pipe',
 		});
+		const out = { text: '' };
+		const err = { text: '' };
+		const pipes = Promise.all([drainPipe(server.stdout, out), drainPipe(server.stderr, err)]);
+		/** The server's own output, for every failure message of this leg. */
+		const tails = () =>
+			`\n--- server stdout (tail) ---\n${out.text.slice(-3000)}\n--- server stderr (tail) ---\n${err.text.slice(-3000)}`;
 		let released = false;
 		let late = 0;
 		try {
 			const deadline = Date.now() + 90_000;
 			while (Date.now() < deadline && !(await healthy(socket))) {
-				if (server.exitCode !== null) throw new Error(`server exited ${server.exitCode}`);
+				if (server.exitCode !== null) throw new Error(`server exited ${server.exitCode}${tails()}`);
 				await Bun.sleep(100);
 			}
-			expect(await healthy(socket), 'the server never answered /health').toBe(true);
+			expect(await healthy(socket), `the server never answered /health${tails()}`).toBe(true);
 			// written AFTER listen: above the mark this boot read — never this boot's orphan
 			late = await plantRecomputeTask(T58);
 			// the boot replay claimed the orphan and its drain waits on the held row
-			expect(await waitUntilBlockedBy(holder.pid, 1, 60_000), 'no replay drain waited').toBe(true);
-			expect((await taskById(orphan))?.state).toBe('running');
+			expect(
+				await waitUntilBlockedBy(holder.pid, 1, 60_000),
+				`no replay drain waited${tails()}`,
+			).toBe(true);
+			expect((await taskById(orphan))?.state, tails()).toBe('running');
+			// the boot's mark, as it logged it: exactly the pre-listen high water (not 0, not
+			// "everything", not one read after listen)
+			const logged = /observer obligation replay: dd1604 rows up to id (\d+)/.exec(out.text);
+			expect(Number(logged?.[1]), `the boot logged no / another high-water mark${tails()}`).toBe(
+				expectedMark,
+			);
+			expect(late, 'the late row is not above the mark — the leg proves nothing').toBeGreaterThan(
+				expectedMark,
+			);
 			server.kill('SIGTERM');
 			await Bun.sleep(1500); // the server is now shutting down WITH the drain in flight
-			expect(server.exitCode, 'shutdown did not wait for the drain in flight').toBeNull();
+			expect(server.exitCode, `shutdown did not wait for the drain in flight${tails()}`).toBeNull();
 			await holder.release();
 			released = true;
 			const killer = setTimeout(() => server.kill('SIGKILL'), 60_000);
 			const code = await server.exited;
 			clearTimeout(killer);
-			expect(code).toBe(0);
+			await pipes;
+			expect(code, tails()).toBe(0);
 		} finally {
 			if (!released) await holder.release();
 			if (server.exitCode === null) {
@@ -733,11 +947,14 @@ describe('H: THROUGH THE REAL SERVER (server.ts boot + graceful shutdown)', () =
 			}
 			rmSync(scratch, { recursive: true, force: true });
 		}
+		await pipes;
 		expect(
 			await taskById(orphan),
-			'the drain did not settle before the pool closed',
+			`the drain did not settle before the pool closed${tails()}`,
 		).toBeUndefined();
-		expect(await mirrorOf(T58), 'the boot replay did not recompute the mirror').toContain(r);
+		expect(await mirrorOf(T58), `the boot replay did not recompute the mirror${tails()}`).toContain(
+			r,
+		);
 		const left = await taskById(late);
 		expect(left?.state, 'the boot replayed a row written after its high-water read').toBe(
 			'pending',
@@ -804,9 +1021,9 @@ await withTransaction(async () => {
 	throw new Error('rollback');
 }).catch(() => undefined);
 const high = await store.pendingTaskHighWater();
-const listed = [...(await store.listReplayableTaskGroups('observer_obligation', high)).values()].flat();
+const listed = [...(await store.listReplayableTasks('observer_obligation', high, [])).map((row) => row.sectionId)];
 const deleted = await store.deletePendingTask(committed);
-const after = [...(await store.listReplayableTaskGroups('observer_obligation', high)).values()].flat();
+const after = [...(await store.listReplayableTasks('observer_obligation', high, [])).map((row) => row.sectionId)];
 console.log('RESULT ' + JSON.stringify({ state: verdict.state, applied: verdict.applied, committed, undone, listed, deleted, after: after.length }));
 await sql.close?.();
 process.exit(0);

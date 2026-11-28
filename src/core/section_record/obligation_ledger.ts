@@ -91,8 +91,8 @@ import { currentPrincipal, runWithRequestContext } from '../security/request_con
 import * as store from './pending_task_store.ts';
 import {
 	failureSentence,
-	listReplayableTaskGroups,
-	loadPendingTasks,
+	type ListedPendingTask,
+	listReplayableTasks,
 	markPendingTaskRunning,
 	PENDING_TASK_MAX_ATTEMPTS,
 	recordPendingTaskFailure,
@@ -544,10 +544,22 @@ function owesPropagation(entry: LedgerEntry): boolean {
  * `written` (CascadeGuard.written — the refresh_data clear's self-write shield).
  */
 function markEntry(entry: LedgerEntry, guard: CascadeGuard): CascadeGuard {
-	const { sectionTipo, sectionId } = entry.target;
-	if (entry.verbatim) guard.verbatim?.add(verbatimAddress(sectionTipo, sectionId));
+	return markSlots(guard, entry);
+}
+
+/** What an entry marks on its guard: its record, whether verbatim, the slots it wrote. */
+interface EntryMarks {
+	target: { sectionTipo: string; sectionId: number };
+	verbatim: boolean;
+	written: readonly string[];
+}
+
+/** {@link markEntry} over the marking fields alone (a replay marks a whole group from its listing). */
+function markSlots(guard: CascadeGuard, marks: EntryMarks): CascadeGuard {
+	const { sectionTipo, sectionId } = marks.target;
+	if (marks.verbatim) guard.verbatim?.add(verbatimAddress(sectionTipo, sectionId));
 	guard.written ??= new Set();
-	for (const tipo of entry.written) guard.written.add(writtenSlotKey(tipo, sectionTipo, sectionId));
+	for (const tipo of marks.written) guard.written.add(writtenSlotKey(tipo, sectionTipo, sectionId));
 	return guard;
 }
 
@@ -996,17 +1008,17 @@ export interface ObligationReplayOutcome {
 	stopped: number;
 }
 
-/** Payloads loaded per query while a group replays (a bulk transaction's group is large). */
-const REPLAY_PAGE = 200;
+/** Payloads loaded per query while a group replays (a bulk transaction's group is large). Exported for the gate. */
+export const REPLAY_PAGE = 200;
 
 /**
  * BOOT REPLAY: drain every replayable `observer_obligation` row a previous
  * process left (ids up to `highWater` — pending_task_store.ts
  * pendingTaskHighWater, read BEFORE the listener binds, so this process's own
  * rows are never taken for orphans). The rows are read as (id, group,
- * attempts) first; payloads load per group in pages of REPLAY_PAGE. One shared
- * guard per original transaction, every entry of a page marked before it
- * drains (verbatim/written — as at enqueue), entries in write order, under the
+ * marks) first; payloads load per group in pages of REPLAY_PAGE. One shared
+ * guard per original transaction, EVERY entry of the group marked before its
+ * first drain (verbatim/written — as at enqueue), entries in write order, under the
  * writer's identity. Each row is claimed first (state `running`, attempt
  * counted). `stopping` is asked before every claim: a stopping process leaves
  * the rest for the next boot. The whole replay is tracked by
@@ -1017,6 +1029,45 @@ export function replayPendingObligations(
 	stopping: () => boolean = () => false,
 ): Promise<ObligationReplayOutcome> {
 	return tracked(replayAll(highWater, stopping));
+}
+
+/** The payload fields a replay LISTS for every row: its group and what it marks. */
+const REPLAY_LIST_FIELDS = ['group', 'target', 'verbatim', 'written'] as const;
+
+/** One original transaction's rows: ids in write order, and their marks. */
+interface ReplayGroupRows {
+	ids: number[];
+	marks: EntryMarks[];
+}
+
+/** A listed row's marks, or null when its fields are not a v2 payload's (it reads unreadable later). */
+function marksOf(fields: Readonly<Record<string, unknown>>): EntryMarks | null {
+	const target = fields.target as Partial<EntryMarks['target']> | null | undefined;
+	if (typeof target?.sectionTipo !== 'string' || typeof target.sectionId !== 'number') return null;
+	const written = Array.isArray(fields.written) ? fields.written.map(String) : [];
+	return {
+		target: { sectionTipo: target.sectionTipo, sectionId: target.sectionId },
+		verbatim: fields.verbatim === true,
+		written,
+	};
+}
+
+/** The listed rows by original transaction (`task:<id>` for a row naming none), write order kept. */
+function groupListedRows(rows: readonly ListedPendingTask[]): Map<string, ReplayGroupRows> {
+	const groups = new Map<string, ReplayGroupRows>();
+	for (const row of rows) {
+		const key =
+			typeof row.fields.group === 'string' ? row.fields.group : `task:${String(row.sectionId)}`;
+		let group = groups.get(key);
+		if (group === undefined) {
+			group = { ids: [], marks: [] };
+			groups.set(key, group);
+		}
+		group.ids.push(row.sectionId);
+		const marks = marksOf(row.fields);
+		if (marks !== null) group.marks.push(marks);
+	}
+	return groups;
 }
 
 /** {@link replayPendingObligations}' work. */
@@ -1031,13 +1082,13 @@ async function replayAll(
 		unreadable: 0,
 		stopped: 0,
 	};
-	const groups = await listReplayableTaskGroups(OBSERVER_OBLIGATION_KIND, highWater);
-	for (const ids of groups.values()) {
+	const rows = await listReplayableTasks(OBSERVER_OBLIGATION_KIND, highWater, REPLAY_LIST_FIELDS);
+	for (const [key, group] of groupListedRows(rows)) {
 		if (stopping()) {
-			outcome.stopped += ids.length;
+			outcome.stopped += group.ids.length;
 			continue;
 		}
-		await replayGroup(ids, outcome, stopping);
+		await replayGroup(key, group, outcome, stopping);
 	}
 	if (outcome.replayed > 0) incrementCounter('observers_obligation_replayed', outcome.replayed);
 	return outcome;
@@ -1049,7 +1100,7 @@ async function readReplayPage(
 	outcome: ObligationReplayOutcome,
 ): Promise<ReplayItem[]> {
 	const items: ReplayItem[] = [];
-	for (const row of await loadPendingTasks(ids)) {
+	for (const row of await store.loadPendingTasks(ids)) {
 		if (isObligationPayload(row.payload)) {
 			items.push({ taskId: row.sectionId, attempts: row.attempts, payload: row.payload });
 			continue;
@@ -1079,38 +1130,45 @@ function inWriterScope<T>(payload: ObligationPayload, work: () => Promise<T>): P
 	);
 }
 
-/** Replay ONE original transaction's rows (`ids`, write order) under one shared guard. */
+/**
+ * Replay ONE original transaction's rows under one shared guard: EVERY row of
+ * the group is marked first (from the listing — as enqueue marks every entry
+ * of a transaction before COMMIT drains any), then the payloads load and drain
+ * page by page. `stopping` is asked before every page and every claim.
+ */
 async function replayGroup(
-	ids: readonly number[],
+	key: string,
+	group: ReplayGroupRows,
 	outcome: ObligationReplayOutcome,
 	stopping: () => boolean,
 ): Promise<void> {
-	let guard: CascadeGuard | undefined;
+	const guard = await replayGuard(key);
+	for (const marks of group.marks) markSlots(guard, marks);
+	const { ids } = group;
 	for (let start = 0; start < ids.length; start += REPLAY_PAGE) {
+		if (stopping()) {
+			outcome.stopped += ids.length - start;
+			return;
+		}
 		const items = await readReplayPage(ids.slice(start, start + REPLAY_PAGE), outcome);
-		const first = items[0];
-		if (first === undefined) continue;
-		guard ??= await replayGuard(first.payload.group);
 		await replayPage(items, guard, outcome, stopping);
 	}
 }
 
-/** Replay one decoded page of a group: every entry marked first, then each row in order. */
+/** Replay one decoded page of a group, each row in order (the group is already marked). */
 async function replayPage(
 	items: readonly ReplayItem[],
 	guard: CascadeGuard,
 	outcome: ObligationReplayOutcome,
 	stopping: () => boolean,
 ): Promise<void> {
-	const entries = items.map((item) => entryOfPayload(item.payload));
-	for (const entry of entries) markEntry(entry, guard);
 	for (const [index, item] of items.entries()) {
 		if (stopping()) {
 			outcome.stopped += items.length - index;
 			return;
 		}
 		const settled = await inWriterScope(item.payload, () =>
-			replayItem(item, entries[index] as LedgerEntry, guard),
+			replayItem(item, entryOfPayload(item.payload), guard),
 		);
 		outcome[settled === 'settled' ? 'replayed' : settled] += 1;
 	}

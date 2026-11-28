@@ -128,8 +128,11 @@ export interface NewPendingTask {
 /**
  * WRITE a new task (state `pending`, 0 attempts) and return its section_id.
  * Inside a transaction it is part of it. A database without the table
- * (migration 0016 not applied) refuses loudly — a durable obligation that
- * cannot be recorded is not silently downgraded to a memory-only one.
+ * (migration 0016 not applied) refuses loudly, ALWAYS — what the refusal
+ * means is the caller's: inside a transaction it aborts the write with it (no
+ * committed write without its obligation); an inline caller, whose record
+ * write already autocommitted, cannot refuse that write and drains in memory,
+ * counted (obligation_ledger.ts persistInline).
  */
 export async function insertPendingTask(task: NewPendingTask): Promise<number> {
 	const t = PENDING_TASK_TIPOS;
@@ -313,36 +316,52 @@ function replayableWhere(): string {
 		   AND "string"->'${t.state}'->0->>'value' IN ('pending', 'running')`;
 }
 
+/** One listed replayable task: its id and the payload fields the lister asked for. */
+export interface ListedPendingTask {
+	sectionId: number;
+	/** The named top-level payload fields present on the row (absent ones omitted). */
+	fields: Readonly<Record<string, unknown>>;
+}
+
 /**
  * Every REPLAYABLE task of `kind` (state pending or running — a `running` one
- * is a replay a previous process died in) up to `highWater`, as its payload's
- * `group` → task ids in id order (= write order: the ids come from one
- * sequence); groups in the order of their first id. Ids and groups only — a
- * replay loads the payloads page by page ({@link loadPendingTasks}). Kind and
- * state are filtered IN SQL: `failed` rows stay for the operator, never read.
- * A payload with no `group` is its own group (`task:<id>`).
+ * is a replay a previous process died in) up to `highWater`, in id order (=
+ * write order: the ids come from one sequence), each with ONLY the named
+ * top-level payload `fields` (a replay groups and marks from these, then loads
+ * whole payloads page by page — {@link loadPendingTasks}). Kind and state are
+ * filtered IN SQL: `failed` rows stay for the operator, never read. Field
+ * names are bound, never interpolated.
  */
-export async function listReplayableTaskGroups(
+export async function listReplayableTasks(
 	kind: string,
 	highWater: number,
-): Promise<Map<string, number[]>> {
-	const groups = new Map<string, number[]>();
-	if (highWater <= 0) return groups;
+	fields: readonly string[],
+): Promise<ListedPendingTask[]> {
+	if (highWater <= 0) return [];
 	const rows = (await sql.unsafe(
-		`SELECT section_id, misc->'${PENDING_TASK_TIPOS.payload}'->0->'value'->>'group' AS task_group
+		`SELECT section_id,
+		        (SELECT jsonb_object_agg(field.key, field.value)
+		           FROM jsonb_each(CASE WHEN jsonb_typeof(misc->'${PENDING_TASK_TIPOS.payload}'->0->'value') = 'object'
+		                                THEN misc->'${PENDING_TASK_TIPOS.payload}'->0->'value' ELSE '{}'::jsonb END) AS field
+		          WHERE field.key = ANY($3::text[])) AS fields
 		   FROM "${PENDING_TASK_TABLE}"
 		  WHERE ${replayableWhere()}
 		  ORDER BY section_id`,
-		[kind, highWater],
-	)) as { section_id: number; task_group: string | null }[];
-	for (const row of rows) {
-		const id = Number(row.section_id);
-		const group = row.task_group ?? `task:${id}`;
-		const ids = groups.get(group);
-		if (ids === undefined) groups.set(group, [id]);
-		else ids.push(id);
-	}
-	return groups;
+		[
+			kind,
+			highWater,
+			`{${fields.map((field) => `"${field.replace(/[^A-Za-z0-9_]/g, '')}"`).join(',')}}`,
+		],
+	)) as { section_id: number; fields: unknown }[];
+	return rows.map((row) => ({
+		sectionId: Number(row.section_id),
+		fields: isFieldRecord(row.fields) ? row.fields : {},
+	}));
+}
+
+/** A decoded jsonb object (the listing's field map). */
+function isFieldRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 /** The tasks of `ids` (one page of a replay), in id order. */

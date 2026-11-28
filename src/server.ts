@@ -1627,6 +1627,11 @@ async function readObligationHighWater(): Promise<number> {
 async function replayOrphanedObligations(highWater: number): Promise<void> {
 	try {
 		const { replayPendingObligations } = await import('./core/section_record/obligation_ledger.ts');
+		// The mark this boot took BEFORE listen (its own rows are above it) — logged, so the
+		// boundary is observable (durable_observer_obligation_native H).
+		console.log(
+			`[boot] observer obligation replay: dd1604 rows up to id ${highWater} are a previous process's`,
+		);
 		// A shutdown stops the replay claiming rows (awaitObligationDrains waits for it).
 		const outcome = await replayPendingObligations(highWater, () => shuttingDown);
 		const total =
