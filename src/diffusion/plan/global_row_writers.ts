@@ -17,9 +17,13 @@
  * The compile refuses the element instead (plan/global_tables.ts failure
  * policy: an ontology defect is fixed, never published as a race). Each
  * element of the pair is refused on its own compile, naming the other writer.
- * One SOURCE table shared by two elements (same name, same database) is one
- * writer identity — its global rows are what its source rows are — and is
- * not this law's concern.
+ * Writer identity is the source table NODE (tipo), never its name: the global
+ * row's content is decided per carrier tipo (project/global_table.ts compares
+ * `sourceCarriers` against `section.tableTipo`) and by the node's own fields
+ * and maps, so two nodes sharing one label are still two writers (an alias
+ * relabelled to its real table's name, two reals with one name and different
+ * maps). Only the SAME node reached by two elements (a diffusion_element_alias
+ * resolving to its real element's table) is one writer and passes.
  *
  * Scope: the domain tree (the one the install publishes — the carriers'
  * scope, compile.ts globalTableCarriersOf).
@@ -114,7 +118,7 @@ async function conflictsOfNode(
 	const lines: string[] = [];
 	for (const globalName of await globalTableNamesOf(tree.index, maps)) {
 		const claim = claims.get(claimKey(sectionTipo, globalName));
-		if (claim === undefined || claim.section.tableName === sqlNameOf(node.label)) continue;
+		if (claim === undefined || claim.section.tableTipo === node.tipo) continue;
 		lines.push(conflictLine(claim, database, other, node));
 	}
 	return lines;
@@ -123,7 +127,7 @@ async function conflictsOfNode(
 /**
  * The compile errors of RCD-13: one line per (section, global table) this
  * element writes that another element of the same database also writes
- * through a different source table. [] when the element writes no global table.
+ * through a different source table node. [] when the element writes no global table.
  */
 export async function globalRowWriterErrors(
 	tree: VirtualDiffusionTree,

@@ -32,8 +32,15 @@
  *   A2. one database, DIFFERENT sections (numisdata701/845 real-world shape:
  *       the alias publishes another section): compiles — distinct keys.
  *   A3. one database, same section, different global table names: compiles.
- *   A4. one database, same section, SAME source table name (one source table,
- *       one writer identity): compiles.
+ *   R4. two REAL tables sharing one NAME, identical maps (two nodes = two
+ *       writers: identity is the carrier tipo, never the label): refused.
+ *   R5. the audit shape with the alias RELABELLED to its real table's name
+ *       (the clobber survives the label; review of RCD-13): BOTH refused.
+ *   R6. two REAL tables sharing one NAME, only one mapping the coins column
+ *       (one writes NULL where the other writes the value): refused.
+ *   A4. one database, the SAME table node reached by two elements (a
+ *       diffusion_element_alias resolving to its real element's table — one
+ *       carrier, one writer identity): compiles.
  *   P.  the premise, pure: both elements' global rows of one record share the
  *       key, and the real table's row carries NULL where the alias's carries
  *       the value (what the refusal prevents from reaching one row).
@@ -99,6 +106,8 @@ interface TableSpec {
 interface ElementSpec {
 	tipo: string;
 	database: string;
+	/** A diffusion_element_alias of this element tipo (its nodes also belong to it). */
+	aliasOf?: string;
 	tables: TableSpec[];
 }
 
@@ -113,8 +122,14 @@ function rawNode(tipo: string, spec: RawSpec): RawOntologyNode {
 	};
 }
 
-function elementItem(tipo: string): VirtualPathItem {
-	return { tipo, model: 'diffusion_element', label: tipo, realTipo: null, type: 'sql' };
+function elementItem(tipo: string, aliasOf?: string): VirtualPathItem {
+	return {
+		tipo,
+		model: aliasOf !== undefined ? 'diffusion_element_alias' : 'diffusion_element',
+		label: tipo,
+		realTipo: aliasOf ?? null,
+		type: 'sql',
+	};
 }
 
 /** A two-element (or more) synthetic domain: element → database → tables. */
@@ -144,11 +159,11 @@ function makeDomain(elements: ElementSpec[]): VirtualDiffusionTree {
 	for (const element of elements) {
 		const elementNode: VirtualTreeNode = {
 			tipo: element.tipo,
-			model: 'diffusion_element',
+			model: element.aliasOf !== undefined ? 'diffusion_element_alias' : 'diffusion_element',
 			label: element.tipo,
 			properties: { diffusion: { type: 'sql' } },
-			realTipo: null,
-			isAlias: false,
+			realTipo: element.aliasOf ?? null,
+			isAlias: element.aliasOf !== undefined,
 			parents: [],
 			childrenTipos: [],
 			directChildrenTipos: [],
@@ -167,7 +182,7 @@ function makeDomain(elements: ElementSpec[]): VirtualDiffusionTree {
 			model: 'database',
 			label: element.database,
 			properties: null,
-			parents: [elementItem(element.tipo)],
+			parents: [elementItem(element.tipo, element.aliasOf)],
 		});
 		for (const table of element.tables) {
 			const real = allTables.find((candidate) => candidate.tipo === table.realTipo);
@@ -179,7 +194,7 @@ function makeDomain(elements: ElementSpec[]): VirtualDiffusionTree {
 				properties: ownBag ?? real?.own ?? null,
 				realTipo: table.realTipo ?? null,
 				isAlias: table.realTipo !== undefined,
-				parents: [databaseItem, elementItem(element.tipo)],
+				parents: [databaseItem, elementItem(element.tipo, element.aliasOf)],
 				childrenTipos: table.children,
 				directChildrenTipos: table.children,
 				relatedSections: [table.section],
@@ -190,7 +205,11 @@ function makeDomain(elements: ElementSpec[]): VirtualDiffusionTree {
 }
 
 /** The audit shape: E1 real table (title), E2 its alias (title + the alias-only `coins`). */
-function auditShape(databaseOfE2: string, aliasSection = SECTION_A): ElementSpec[] {
+function auditShape(
+	databaseOfE2: string,
+	aliasSection = SECTION_A,
+	aliasLabel = 'gow_coins_alias',
+): ElementSpec[] {
 	return [
 		{
 			tipo: E1,
@@ -211,7 +230,7 @@ function auditShape(databaseOfE2: string, aliasSection = SECTION_A): ElementSpec
 			tables: [
 				{
 					tipo: 'zzgow6',
-					label: 'gow_coins_alias',
+					label: aliasLabel,
 					section: aliasSection,
 					own: null,
 					realTipo: 'zzgow3',
@@ -225,7 +244,7 @@ function auditShape(databaseOfE2: string, aliasSection = SECTION_A): ElementSpec
 /** Two elements, one table each, both REAL with their own maps. */
 function twoReals(
 	databaseOfE2: string,
-	second: Partial<Pick<TableSpec, 'label' | 'section' | 'own'>>,
+	second: Partial<Pick<TableSpec, 'label' | 'section' | 'own' | 'children'>>,
 ): ElementSpec[] {
 	return [
 		{
@@ -250,7 +269,7 @@ function twoReals(
 					label: second.label ?? 'gow_coins_bis',
 					section: second.section ?? SECTION_A,
 					own: second.own ?? mapsInto('zzgow20'),
-					children: ['zzgow9'],
+					children: second.children ?? ['zzgow9'],
 				},
 			],
 		},
@@ -304,6 +323,46 @@ describe('RCD-13 — refused: one global row with two writers in one database', 
 		expect(writerLines(report.errors)).toHaveLength(1);
 		expect(writerLines(report.errors)[0]).toContain("global table 'gow_global'");
 	});
+
+	test('R4 two REAL tables sharing one NAME, identical maps (two nodes = two writers): refused', async () => {
+		const tree = makeDomain(twoReals('gow_web', { label: 'gow_coins' }));
+		for (const elementTipo of [E1, E2]) {
+			const report = await validate(tree, elementTipo);
+			expect(report.result).toBeNull();
+			expect(writerLines(report.errors)).toHaveLength(1);
+		}
+	});
+
+	test('R5 the audit shape, alias RELABELLED to the real table name: BOTH refused', async () => {
+		const tree = makeDomain(auditShape('gow_web', SECTION_A, 'gow_coins'));
+		for (const [elementTipo, other] of [
+			[E1, E2],
+			[E2, E1],
+		] as const) {
+			const report = await validate(tree, elementTipo);
+			expect(report.result).toBeNull();
+			const lines = writerLines(report.errors);
+			expect(lines).toHaveLength(1);
+			expect(lines[0]).toContain('(zzgow3)');
+			expect(lines[0]).toContain('(zzgow6)');
+			expect(lines[0]).toContain(`element '${other}'`);
+		}
+	});
+
+	test('R6 two REAL tables sharing one NAME, only one maps coins: refused', async () => {
+		const tree = makeDomain(
+			twoReals('gow_web', {
+				label: 'gow_coins',
+				own: mapsInto('zzgow20', true),
+				children: ['zzgow9', 'zzgow8'],
+			}),
+		);
+		for (const elementTipo of [E1, E2]) {
+			const report = await validate(tree, elementTipo);
+			expect(report.result).toBeNull();
+			expect(writerLines(report.errors)).toHaveLength(1);
+		}
+	});
 });
 
 describe('RCD-13 — compiles: the global rows cannot meet', () => {
@@ -315,8 +374,24 @@ describe('RCD-13 — compiles: the global rows cannot meet', () => {
 			twoReals('gow_web', { own: mapsInto('zzgow40') }),
 		],
 		[
-			'A4 one database, same section, the SAME source table',
-			twoReals('gow_web', { label: 'gow_coins' }),
+			'A4 one database, the SAME table node reached by an element and its alias element',
+			[
+				{ tipo: E1, database: 'gow_web', tables: [] },
+				{
+					tipo: E2,
+					database: 'gow_web',
+					aliasOf: E1,
+					tables: [
+						{
+							tipo: 'zzgow3',
+							label: 'gow_coins',
+							section: SECTION_A,
+							own: mapsInto('zzgow20'),
+							children: ['zzgow9'],
+						},
+					],
+				},
+			],
 		],
 	];
 	for (const [name, elements] of accepted) {
