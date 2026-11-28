@@ -38,15 +38,29 @@
  */
 
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
-import { chmodSync, mkdtempSync, rmSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import { getCounters } from '../../src/core/api/counters.ts';
 import {
+	absorbComponentItemIds,
+	allocateComponentItemId,
+	appendMatrixKeyItems,
+	deleteMatrixRecord,
 	insertMatrixRecordIfAbsent,
 	insertMatrixRecordWithCounter,
 	insertMatrixRecordWithExplicitId,
+	insertMatrixRowSequenceId,
+	lockMatrixRowsForKeyShare,
+	lockMatrixRowsForUpdate,
+	pruneMatrixEventRowsByAge,
+	readMatrixKeyForShare,
+	readMatrixKeyForUpdate,
+	registerTableWriteCapability,
+	updateMatrixKeyData,
+	updateMatrixKeysData,
+	updateMatrixRecord,
 } from '../../src/core/db/matrix_write.ts';
 import { sql, withTransaction } from '../../src/core/db/postgres.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
@@ -61,8 +75,8 @@ import { saveComponentData } from '../../src/core/section/record/save_component.
 import {
 	awaitObligationDrains,
 	enqueueObservedChange,
-	type ObligationReplayOutcome,
 	OBSERVER_OBLIGATION_KIND,
+	type ObligationReplayOutcome,
 	REPLAY_PAGE,
 	replayPendingObligations,
 	storedChangeOf,
@@ -79,6 +93,7 @@ import {
 import { currentPrincipal } from '../../src/core/security/request_context.ts';
 import { childDriver, driverResult, repoModule } from '../helpers/child_driver.ts';
 import { holdRows, waitUntilBlockedBy } from '../helpers/lock_wait.ts';
+import { moduleRuntimeExports } from '../helpers/matrix_writer_closure.ts';
 import {
 	dropObserverTerm,
 	ensureObserverTerm,
@@ -580,36 +595,191 @@ describe('D: graceful shutdown waits for the drains in flight', () => {
 	}, 60_000);
 
 	test('a stop that begins inside a group loads NO further page of it (the flag is asked between pages)', async () => {
-		// leftovers below these ids would take the one load and skip this group whole
-		await sweepFixtureTasks();
+		// INDEPENDENT of ambient rows (fourth review #5): another file's leftover
+		// obligation below these ids may replay first — the stop is keyed on THIS
+		// group's first page, and only this group's loads are judged
 		const group = `gate:stop-page:${crypto.randomUUID()}`;
 		const ids: number[] = [];
 		for (let index = 0; index <= REPLAY_PAGE; index += 1) {
 			ids.push(await plantRecomputeTask(T58, { group, selfRecompute: [] }));
 		}
+		const own = new Set(ids);
 		const spy = spyOn(store, 'loadPendingTasks');
-		let loads = 0;
+		const ownLoads = (): (readonly number[])[] =>
+			spy.mock.calls.map((call) => call[0]).filter((page) => page.some((id) => own.has(id)));
+		let loads: (readonly number[])[] = [];
 		let outcome: ObligationReplayOutcome | undefined;
 		try {
-			// the stop begins once the first page has been loaded
-			outcome = await replayPendingObligations(
-				ids.at(-1) as number,
-				() => spy.mock.calls.length >= 1,
-			);
-			loads = spy.mock.calls.length;
-			// the one load is THIS group's first page: the stop falls BETWEEN its pages
-			expect(spy.mock.calls[0]?.[0]).toEqual(ids.slice(0, REPLAY_PAGE));
+			// the stop begins once THIS group's first page has been loaded
+			outcome = await replayPendingObligations(ids.at(-1) as number, () => ownLoads().length >= 1);
+			loads = ownLoads().map((page) => [...page]);
 		} finally {
 			spy.mockRestore();
 		}
-		expect(loads, 'a page was loaded after the stop began').toBe(1);
-		expect(outcome?.replayed).toBe(0);
+		// exactly one load of this group, its FIRST page: the stop fell BETWEEN its pages
+		expect(loads, 'a page of the group was loaded after the stop began').toEqual([
+			ids.slice(0, REPLAY_PAGE),
+		]);
 		expect(outcome?.stopped).toBeGreaterThanOrEqual(REPLAY_PAGE + 1);
-		for (const id of [ids[0] as number, ids.at(-1) as number]) {
-			expect(await taskById(id)).toMatchObject({ state: 'pending', attempts: 0 });
-		}
+		const left = (await sql.unsafe(
+			`SELECT count(*)::int AS n FROM "${PENDING_TASK_TABLE}"
+			  WHERE section_tipo = 'dd1604' AND section_id = ANY($1::int[])
+			    AND string->'dd1608'->0->>'value' = 'pending'
+			    AND (number->'dd1612'->0->>'value')::int = 0`,
+			[ids],
+		)) as { n: number }[];
+		expect(left[0]?.n, 'a row of the stopped group was claimed or drained').toBe(ids.length);
 		for (const id of ids) await deletePendingTask(id);
 	}, 120_000);
+});
+
+describe("K: ONE writer, at run time — every matrix_write door refuses matrix_pending_task without the store's capability", () => {
+	/** The whole row (or undefined) + the table's row count: "nothing written" is measured. */
+	async function snapshot(id: number): Promise<{ row: unknown; count: number }> {
+		const rows = (await sql.unsafe(
+			`SELECT to_jsonb(t) AS row FROM "${PENDING_TASK_TABLE}" t WHERE section_tipo = 'dd1604' AND section_id = $1`,
+			[id],
+		)) as { row: unknown }[];
+		const counted = (await sql.unsafe(
+			`SELECT count(*)::int AS n FROM "${PENDING_TASK_TABLE}"`,
+		)) as { n: number }[];
+		return { row: rows[0]?.row, count: counted[0]?.n ?? -1 };
+	}
+
+	const T = PENDING_TASK_TABLE;
+	const OWNER = 'src/core/section_record/pending_task_store.ts';
+	/** Every door of matrix_write that takes a table — called as a module that is NOT the store. */
+	const doors = (id: number, token?: symbol): [string, () => Promise<unknown>][] => [
+		['updateMatrixRecord', () => updateMatrixRecord(T, 'dd1604', id, { misc: {} })],
+		[
+			'updateMatrixKeyData',
+			() => updateMatrixKeyData(T, 'dd1604', id, 'string', 'dd1608', [{ value: 'failed' }]),
+		],
+		[
+			'updateMatrixKeysData',
+			() =>
+				updateMatrixKeysData(
+					T,
+					'dd1604',
+					id,
+					[{ column: 'string', key: 'dd1608', value: [{ value: 'failed' }] }],
+					token,
+				),
+		],
+		['readMatrixKeyForUpdate', () => readMatrixKeyForUpdate(T, 'dd1604', id, 'string', 'dd1608')],
+		['readMatrixKeyForShare', () => readMatrixKeyForShare(T, 'dd1604', id, 'string', 'dd1608')],
+		[
+			'lockMatrixRowsForUpdate',
+			() => lockMatrixRowsForUpdate([{ table: T, sectionTipo: 'dd1604', sectionId: id }]),
+		],
+		[
+			'lockMatrixRowsForKeyShare',
+			() => lockMatrixRowsForKeyShare([{ table: T, sectionTipo: 'dd1604', sectionId: id }]),
+		],
+		['allocateComponentItemId', () => allocateComponentItemId(T, 'dd1604', id, 'dd1608')],
+		[
+			'absorbComponentItemIds',
+			() => absorbComponentItemIds(T, 'dd1604', id, 'dd1608', [{ id: 99 }]),
+		],
+		['insertMatrixRecordWithCounter', () => insertMatrixRecordWithCounter(T, 'dd1604', {})],
+		[
+			'insertMatrixRecordWithExplicitId',
+			() => insertMatrixRecordWithExplicitId(T, 'dd1604', id + 1_000_000, {}),
+		],
+		[
+			'insertMatrixRecordIfAbsent',
+			() => insertMatrixRecordIfAbsent(T, 'dd1604', id + 1_000_001, {}),
+		],
+		[
+			'appendMatrixKeyItems',
+			() => appendMatrixKeyItems(T, 'dd1604', id, 'string', 'dd1608', [{ value: 'x' }]),
+		],
+		[
+			'insertMatrixRowSequenceId',
+			() => insertMatrixRowSequenceId(T, 'dd1604', { string: { dd1608: [] } }, token),
+		],
+		[
+			'pruneMatrixEventRowsByAge',
+			() => pruneMatrixEventRowsByAge(T, '2999-01-01T00:00:00Z', { apply: true } as never),
+		],
+		['deleteMatrixRecord', () => deleteMatrixRecord(T, 'dd1604', id, token)],
+	];
+	/** The doors whose signature carries a capability (the store's three). */
+	const CAPABLE = ['updateMatrixKeysData', 'insertMatrixRowSequenceId', 'deleteMatrixRecord'];
+
+	test('the door list is TOTAL: every runtime export of matrix_write that takes a table is called', () => {
+		const source = readFileSync(
+			join(import.meta.dir, '..', '..', 'src', 'core', 'db', 'matrix_write.ts'),
+			'utf8',
+		);
+		const NOT_A_TABLE_DOOR = new Set([
+			'MATRIX_COPY_COLUMNS',
+			'SEQUENCE_ID_MATRIX_TABLES',
+			'AGE_PRUNABLE_MATRIX_TABLES',
+			'counterTableFor', // pure name derivation
+			'counterFloorExpression', // pure SQL fragment
+			'appendMatrixUpdateRow', // fixed table matrix_updates, no table argument
+			'asRawJsonText', // json_codec marker
+			'registerTableWriteCapability', // judged below
+		]);
+		const listed = new Set(doors(1).map(([name]) => name));
+		const missing = moduleRuntimeExports(source).filter(
+			(name) => !NOT_A_TABLE_DOOR.has(name) && !listed.has(name),
+		);
+		expect(missing, 'a matrix_write export this gate does not call').toEqual([]);
+		expect(listed.size).toBeGreaterThanOrEqual(16);
+	});
+
+	test('no token, or a FORGED Symbol of the same description: refused, typed, naming the store — nothing written', async () => {
+		const id = await plantRecomputeTask(T58);
+		const before = await snapshot(id);
+		expect(before.row, 'FLOOR: the planted row').toBeDefined();
+		const forged = Symbol('matrix_pending_task write capability');
+		for (const [label, token] of [
+			['no token', undefined],
+			['forged', forged],
+		] as [string, symbol | undefined][]) {
+			for (const [door, run] of doors(id, token)) {
+				if (label === 'forged' && !CAPABLE.includes(door)) continue;
+				let refusal: unknown;
+				await withTransaction(run).catch((error: unknown) => {
+					refusal = error;
+				});
+				expect(refusal, `${label}: ${door} was not refused`).toBeInstanceOf(DedaloError);
+				expect((refusal as DedaloError).code, `${label}: ${door}`).toBe('internal.invariant');
+				const counterLane = door.startsWith('insertMatrixRecord');
+				const allowlisted = door === 'pruneMatrixEventRowsByAge';
+				if (!counterLane && !allowlisted) {
+					expect((refusal as DedaloError).message, `${label}: ${door}`).toContain(OWNER);
+					expect((refusal as DedaloError).coordinates, `${label}: ${door}`).toMatchObject({
+						table: T,
+						door: door === 'updateMatrixKeyData' ? 'updateMatrixKeysData' : expect.any(String),
+						owner: OWNER,
+					});
+				}
+				expect(await snapshot(id), `${label}: ${door} wrote`).toEqual(before);
+			}
+		}
+		await deletePendingTask(id);
+	}, 60_000);
+
+	test('a second registration is refused (a module that is not the store can never install its own)', () => {
+		const attempt = (): void =>
+			registerTableWriteCapability(T, Symbol('matrix_pending_task write capability'));
+		expect(attempt).toThrow('already has its capability');
+		expect(() => registerTableWriteCapability('matrix_test', Symbol('x'))).toThrow(
+			'is not a capability-guarded table',
+		);
+	});
+
+	test('through the STORE every write lands: insert, claim, failure, delete', async () => {
+		const id = await plantRecomputeTask(T58);
+		expect((await taskById(id))?.state).toBe('pending');
+		await markPendingTaskRunning(id, 1, new Date());
+		expect(await taskById(id)).toMatchObject({ state: 'running', attempts: 1 });
+		expect(await deletePendingTask(id)).toBe(true);
+		expect(await taskById(id)).toBeUndefined();
+	}, 60_000);
 });
 
 describe('E: no dd1604 id through matrix_counter (consultation-only, sequence-only)', () => {

@@ -99,6 +99,66 @@ function toBoundParameter(value: MatrixColumnWrite, treatStringsAsRaw: boolean):
 	return encodeForJsonb(value);
 }
 
+/**
+ * CAPABILITY-GUARDED TABLES (RCD-24 fourth review, 2026-11-28). A table with ONE
+ * writer module is enforced HERE, at run time, not by scanning source for who
+ * names it (four review rounds showed a static census never converges: barrel
+ * re-exports, `export *`, `await import()`, a computed name…). Every door of this
+ * module that takes a table name refuses a guarded table unless the call carries
+ * the table's CAPABILITY — a `Symbol` its owning module declares, keeps
+ * unexported, and registers ONCE at load (`registerTableWriteCapability`). A
+ * Symbol is unique by identity, so `Symbol('same description')` is not it; a
+ * second registration is refused, so a module that registered first would make
+ * the owner fail to load — loudly, never a silent second writer. Before the owner
+ * loads, nothing is registered and every guarded call is refused (fail closed).
+ * Raw DML on the table outside the writer homes stays sql_confinement T2's.
+ */
+const CAPABILITY_GUARDED_TABLES: Readonly<Record<string, string>> = {
+	// dd1604 Pending tasks: one writer (the obligation store; the table's shape law).
+	matrix_pending_task: 'src/core/section_record/pending_task_store.ts',
+};
+
+/** The registered capability of matrix_pending_task (the ONE guarded table today). */
+let pendingTaskWriteCapability: symbol | undefined;
+
+/**
+ * Register a guarded table's capability — called ONCE, by its owning module, at
+ * load. A table that is not guarded, a value that is not a Symbol, or a second
+ * registration is refused (internal.invariant).
+ */
+export function registerTableWriteCapability(tableName: string, capability: symbol): void {
+	const owner = CAPABILITY_GUARDED_TABLES[tableName];
+	if (owner === undefined || typeof capability !== 'symbol') {
+		throw new DedaloError('internal.invariant', {
+			message: `registerTableWriteCapability: '${tableName}' is not a capability-guarded table (or the capability is not a Symbol)`,
+			coordinates: { table: tableName },
+		});
+	}
+	if (pendingTaskWriteCapability !== undefined) {
+		throw new DedaloError('internal.invariant', {
+			message: `registerTableWriteCapability: '${tableName}' already has its capability — only ${owner} registers it, once`,
+			coordinates: { table: tableName, owner },
+		});
+	}
+	pendingTaskWriteCapability = capability;
+}
+
+/**
+ * The table gate of every door: the allowlist (assertMatrixTable), then — for a
+ * capability-guarded table — the registered capability, by identity. A call
+ * without it is refused naming the owning module; nothing is written.
+ */
+function assertWritableTable(tableName: string, door: string, capability?: symbol): void {
+	assertMatrixTable(tableName);
+	const owner = CAPABILITY_GUARDED_TABLES[tableName];
+	if (owner === undefined) return;
+	if (pendingTaskWriteCapability !== undefined && capability === pendingTaskWriteCapability) return;
+	throw new DedaloError('internal.invariant', {
+		message: `${door}: '${tableName}' is written only through ${owner} — this call carries no capability for it`,
+		coordinates: { table: tableName, door, owner },
+	});
+}
+
 /** Options for updateMatrixRecord. */
 export interface MatrixWriteOptions {
 	/**
@@ -122,7 +182,7 @@ export async function updateMatrixRecord(
 	options: MatrixWriteOptions = {},
 ): Promise<'updated' | 'inserted'> {
 	assertNotReadOnlyRequest('updateMatrixRecord');
-	assertMatrixTable(tableName);
+	assertWritableTable(tableName, 'updateMatrixRecord');
 
 	const columnNames = Object.keys(values) as MatrixJsonbColumn[];
 	if (columnNames.length === 0) {
@@ -243,9 +303,10 @@ export async function updateMatrixKeysData(
 	sectionTipo: string,
 	sectionId: number,
 	writes: readonly MatrixKeyWrite[],
+	capability?: symbol,
 ): Promise<number> {
 	assertNotReadOnlyRequest('updateMatrixKeysData');
-	assertMatrixTable(tableName);
+	assertWritableTable(tableName, 'updateMatrixKeysData', capability);
 	if (writes.length === 0) {
 		throw new DedaloError('internal.invariant', {
 			message: 'updateMatrixKeysData: empty writes payload',
@@ -380,7 +441,7 @@ function assertLockedKeyRead(
 	key: string,
 	coordinates: { section_tipo: string; section_id: number },
 ): void {
-	assertMatrixTable(tableName);
+	assertWritableTable(tableName, door);
 	if (!MATRIX_JSONB_COLUMNS.includes(columnName)) {
 		throw new DedaloError('internal.invariant', {
 			message: `${door}: column '${columnName}' is not allowlisted (spec §7.6)`,
@@ -523,7 +584,7 @@ function groupRowsForLocking(
 ): { table: string; sectionTipo: string; ids: number[] }[] {
 	const groups = new Map<string, { table: string; sectionTipo: string; ids: Set<number> }>();
 	for (const row of rows) {
-		assertMatrixTable(row.table);
+		assertWritableTable(row.table, 'matrix row lock');
 		const id = Math.trunc(Number(row.sectionId));
 		if (!Number.isSafeInteger(id)) {
 			throw new DedaloError('internal.invariant', {
@@ -570,7 +631,7 @@ export async function allocateComponentItemId(
 	// The counter is a real UPDATE of `meta`: a resend of a read-only action would bump it
 	// again, so it is a write door like the value primitives (security/read_only_scope.ts).
 	assertNotReadOnlyRequest('allocateComponentItemId');
-	assertMatrixTable(tableName);
+	assertWritableTable(tableName, 'allocateComponentItemId');
 	if (!/^[a-z]+[0-9]+$/.test(componentTipo)) {
 		throw new DedaloError('internal.invariant', {
 			message: `allocateComponentItemId: key '${componentTipo}' fails the tipo grammar (spec §7.6)`,
@@ -644,7 +705,7 @@ export async function absorbComponentItemIds(
 ): Promise<void> {
 	// Raises the same `meta` counter (an UPDATE): a write door under the read-only scope.
 	assertNotReadOnlyRequest('absorbComponentItemIds');
-	assertMatrixTable(tableName);
+	assertWritableTable(tableName, 'absorbComponentItemIds');
 	if (!/^[a-z]+[0-9]+$/.test(componentTipo)) {
 		throw new DedaloError('internal.invariant', {
 			message: `absorbComponentItemIds: key '${componentTipo}' fails the tipo grammar (spec §7.6)`,
@@ -758,8 +819,9 @@ export async function insertMatrixRecordWithCounter(
 	depth = 0,
 ): Promise<number> {
 	assertNotReadOnlyRequest('insertMatrixRecordWithCounter');
-	assertMatrixTable(tableName);
+	// the counter lane first: no capability makes it legal for a sequence table
 	assertCounterLaneTable(tableName, 'insertMatrixRecordWithCounter');
+	assertWritableTable(tableName, 'insertMatrixRecordWithCounter');
 	// '_dd' ontology tables use the master-managed counter (PHP DB-01).
 	const counterTable = counterTableFor(tableName);
 
@@ -872,8 +934,9 @@ async function insertExplicitIdRow(
 	jsonbColumns: Partial<Record<MatrixJsonbColumn, unknown>>,
 	tolerateConflict: boolean,
 ): Promise<number | undefined> {
-	assertMatrixTable(tableName);
+	// the counter lane first: no capability makes it legal for a sequence table
 	assertCounterLaneTable(tableName, 'insertExplicitIdRow');
+	assertWritableTable(tableName, 'insertExplicitIdRow');
 	const counterTable = counterTableFor(tableName);
 
 	// $1 = section_tipo, $2 = section_id, then each provided jsonb column.
@@ -1018,7 +1081,7 @@ export async function appendMatrixKeyItems(
 	items: readonly unknown[],
 ): Promise<number> {
 	assertNotReadOnlyRequest('appendMatrixKeyItems');
-	assertMatrixTable(tableName);
+	assertWritableTable(tableName, 'appendMatrixKeyItems');
 	if (!MATRIX_JSONB_COLUMNS.includes(column)) {
 		throw new DedaloError('internal.invariant', {
 			message: `appendMatrixKeyItems: column '${column}' is not allowlisted (spec §7.6)`,
@@ -1100,9 +1163,10 @@ export async function insertMatrixRowSequenceId(
 	tableName: string,
 	sectionTipo: string,
 	values: MatrixWriteValues,
+	capability?: symbol,
 ): Promise<number> {
 	assertNotReadOnlyRequest('insertMatrixRowSequenceId');
-	assertMatrixTable(tableName);
+	assertWritableTable(tableName, 'insertMatrixRowSequenceId', capability);
 	if (!SEQUENCE_ID_MATRIX_TABLES.includes(tableName)) {
 		throw new DedaloError('internal.invariant', {
 			message: `insertMatrixRowSequenceId: '${tableName}' allocates no section_id sequence — use insertMatrixRecordWithCounter`,
@@ -1177,7 +1241,7 @@ export async function pruneMatrixEventRowsByAge(
 	options: PruneBatchOptions,
 ): Promise<PruneBatchOutcome> {
 	assertNotReadOnlyRequest('pruneMatrixEventRowsByAge');
-	assertMatrixTable(tableName);
+	assertWritableTable(tableName, 'pruneMatrixEventRowsByAge');
 	if (!AGE_PRUNABLE_MATRIX_TABLES.includes(tableName)) {
 		throw new DedaloError('internal.invariant', {
 			message: `pruneMatrixEventRowsByAge: '${tableName}' is not an append-only event table — records are deleted by a curator, not by a clock`,
@@ -1237,9 +1301,10 @@ export async function deleteMatrixRecord(
 	tableName: string,
 	sectionTipo: string,
 	sectionId: number,
+	capability?: symbol,
 ): Promise<number> {
 	assertNotReadOnlyRequest('deleteMatrixRecord');
-	assertMatrixTable(tableName);
+	assertWritableTable(tableName, 'deleteMatrixRecord', capability);
 	const deleted = (await sql.unsafe(
 		`DELETE FROM "${tableName}" WHERE section_tipo = $1 AND section_id = $2 RETURNING id`,
 		[sectionTipo, sectionId],

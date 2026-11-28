@@ -74,6 +74,16 @@
     page). A payload with no `group` is not v2: listed under its own `task:<id>`, then counted
     unreadable and left. A drain whose row could not be deleted is counted `unsettled`, never
     `replayed`. The boot logs the mark it replays up to.
+  - ONE WRITER, AT RUN TIME (review 2026-11-28 fourth pass, S2: a source census of who names
+    the table never converged — barrels, `export *`, `await import()`): every
+    `db/matrix_write.ts` door that takes a table refuses `matrix_pending_task`
+    (`internal.invariant`, naming `pending_task_store.ts`; coordinates {table, door, owner}) unless
+    the call carries the store's CAPABILITY — a `Symbol` the store declares, never exports and
+    registers once at load (`registerTableWriteCapability`; a second registration is refused, so
+    an impostor registering first makes the store fail to load, loudly). A Symbol is unique by
+    identity: a forged one of the same description is refused. Before the store loads nothing is
+    registered and every call is refused. Raw SQL on the table outside the writer homes stays
+    `sql_confinement_tripwire` T2's.
   - `dd1604` is consultation-only (every user door refuses it); the counter-lane insert doors
     (`insertMatrixRecordWithCounter`, `insertMatrixRecordWithExplicitId`,
     `insertMatrixRecordIfAbsent`) refuse `matrix_pending_task` — no dd1604 id is ever
@@ -111,9 +121,12 @@
   unsettled / inline-unrecorded / transactional-refusal edges; J: the real store refusal on a
   missing table (rolled-back rename), its code + coordinates; H: the REAL server — the
   logged mark equals the pre-listen high water, an orphan replayed after listen, a later row
-  untouched, SIGTERM waits; I: a group of 201 rows marked whole before page 1 drains);
+  untouched, SIGTERM waits; I: a group of 201 rows marked whole before page 1 drains; K: every
+  table-taking matrix_write door refuses the table without the capability or with a forged one,
+  nothing written, the store's writes land);
   `test/unit/observer_refresh_data_native.test.ts` (the replayed clear: TM-superseded kept, an
   UNCHANGED stored verdict never clears, the changed twin clears);
   `test/unit/migration_shared_row_tripwire.test.ts` (the new-table exception: every statement
-  the seed's own, the exact matrix_activity shape pinned, synthetic offenders red);
+  the seed's own, the exact matrix_activity shape pinned, synthetic offenders red; constraint 4:
+  the store declares its capability unexported and lets it out only as a door's last argument);
   `test/unit/migration_content_hash_tripwire.test.ts` (sequence shapes provable compatible).

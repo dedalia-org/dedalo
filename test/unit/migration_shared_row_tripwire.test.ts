@@ -62,13 +62,7 @@
 import { describe, expect, test } from 'bun:test';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import {
-	importBindings,
-	MATRIX_WRITE,
-	moduleRuntimeExports,
-	rawCallsIn,
-} from '../helpers/matrix_writer_closure.ts';
-import { stripComments } from '../helpers/strip_comments.ts';
+import { parse } from '@babel/parser';
 
 const REPO = join(import.meta.dir, '..', '..');
 const MIGRATIONS_DIR = join(REPO, 'install', 'db', 'migrations');
@@ -86,139 +80,156 @@ const NEW_TABLE_TAG = '-- SHARED-SCHEMA NEW MATRIX TABLE:';
 /**
  * CONSTRAINT 4 of the new-table exception (migrate.ts header): every table the
  * lane creates is LEDGERED — its wire-contract entry (engineering/wire_contract/,
- * which must name the table and the migration file) and its WRITER HOME. The
- * writer is MEASURED, not spelled: it exports the table name as a constant, a
- * raw matrix_write primitive it calls is bound to that constant, and no other
- * engine module names the table at all (except the `listedBy` table lists, each
- * with its reason) nor writes through the constant. A new-table file whose
- * table has no row here is refused, whatever its statements.
+ * which must name the table and the migration file) and its WRITER HOME.
+ *
+ * "One writer" is enforced at RUN TIME, not by this scan (RCD-24 fourth review:
+ * four rounds showed a source census of who names the table never converges —
+ * barrel re-exports, `export *`, `await import()`). Every matrix_write door
+ * refuses the table unless the call carries its CAPABILITY, a Symbol only the
+ * writer holds (matrix_write.ts assertWritableTable; the behavioural gate is
+ * durable_observer_obligation_native K). What THIS gate claims, and all it
+ * claims, is the static half that makes the runtime check mean something: the
+ * writer home declares the capability (`const X = Symbol(…)`), registers it for
+ * the table (`registerTableWriteCapability(<table>, X)`), and never lets it out —
+ * every other use of X is the LAST argument of a call to a door it imports from
+ * matrix_write.ts. An export (any form), a return, an assignment, a property, a
+ * call to anything else is red. Raw SQL on the table outside the writer homes
+ * is sql_confinement_tripwire T2's. A new-table file whose table has no row here
+ * is refused, whatever its statements.
  */
 interface NewTableLedger {
 	wc: string;
 	writer: string;
-	/** Modules that name the table in a TABLE LIST, never a write (path → why). */
-	listedBy: Readonly<Record<string, string>>;
 }
 const NEW_TABLE_LEDGER: Readonly<Record<string, NewTableLedger>> = {
 	matrix_pending_task: {
 		wc: 'WC-2026-11-28-durable-observer-obligations',
 		writer: 'src/core/section_record/pending_task_store.ts',
-		listedBy: {
-			'src/core/db/matrix.ts': 'the matrix-table allowlist (a table the engine may address)',
-			'src/core/db/matrix_write.ts':
-				'SEQUENCE_ID_MATRIX_TABLES (its id lane) + COUNTER_LANE_REFUSED_TABLES (the doors that refuse it)',
-		},
 	},
 };
 
-/** The engine's module roots — everything the server, its tools, its scripts and its installer run. */
-const ENGINE_ROOTS = ['src', 'tools', 'scripts', 'install'] as const;
+/** The matrix_write door that records a table's capability. */
+const REGISTER_CAPABILITY = 'registerTableWriteCapability';
 
-/** Every engine module (.ts under {@link ENGINE_ROOTS}, tests excluded), raw source by repo path. */
-function engineCorpus(): ReadonlyMap<string, string> {
-	const corpus = new Map<string, string>();
-	for (const root of ENGINE_ROOTS) {
-		for (const path of new Bun.Glob('**/*.ts').scanSync(join(REPO, root))) {
-			if (path.endsWith('.test.ts') || path.includes('node_modules/')) continue;
-			const file = `${root}/${path}`;
-			corpus.set(file, readFileSync(join(REPO, file), 'utf8'));
+/** A Babel AST node, as far as the walk needs it. */
+type AstNode = { type: string; [key: string]: unknown };
+
+const isAstNode = (value: unknown): value is AstNode =>
+	typeof value === 'object' && value !== null && typeof (value as AstNode).type === 'string';
+
+/** Every node of `root` with its parent (pre-order). */
+function walkAst(root: AstNode, visit: (node: AstNode, parent: AstNode | null) => void): void {
+	const stack: [AstNode, AstNode | null][] = [[root, null]];
+	while (stack.length > 0) {
+		const [node, parent] = stack.pop() as [AstNode, AstNode | null];
+		visit(node, parent);
+		for (const [key, value] of Object.entries(node)) {
+			if (key === 'loc' || key === 'start' || key === 'end' || key.endsWith('Comments')) continue;
+			for (const child of Array.isArray(value) ? value : [value]) {
+				if (isAstNode(child)) stack.push([child, node]);
+			}
 		}
 	}
-	return corpus;
 }
-let ENGINE_CORPUS: ReadonlyMap<string, string> | undefined;
 
-/** Comment-stripped source, memoized (the census judges the same corpus many times). */
-const STRIPPED = new Map<string, string>();
-function codeOf(source: string): string {
-	let code = STRIPPED.get(source);
-	if (code === undefined) {
-		code = stripComments(source);
-		STRIPPED.set(source, code);
+/** The local names `source` imports from db/matrix_write.ts. */
+function matrixWriteImports(program: AstNode): Set<string> {
+	const names = new Set<string>();
+	for (const statement of program.body as AstNode[]) {
+		if (statement.type !== 'ImportDeclaration') continue;
+		if (!String((statement.source as { value: string }).value).endsWith('db/matrix_write.ts'))
+			continue;
+		for (const specifier of statement.specifiers as AstNode[]) {
+			if (specifier.type === 'ImportSpecifier')
+				names.add((specifier.local as { name: string }).name);
+		}
 	}
-	return code;
+	return names;
 }
 
-/** `source` (comments stripped) names the table as a bare identifier, in ANY quoting or none. */
-const namesTable = (source: string, table: string): boolean =>
-	source.includes(table) && new RegExp(`(?<![\\w$])${table}(?![\\w$])`).test(codeOf(source));
+/** The top-level `const NAME = '<table>'` names of a module (the table's constant, if any). */
+function tableConstants(program: AstNode, table: string): Set<string> {
+	const names = new Set<string>();
+	for (const statement of program.body as AstNode[]) {
+		const declaration =
+			statement.type === 'ExportNamedDeclaration'
+				? (statement.declaration as AstNode | null)
+				: statement;
+		if (declaration?.type !== 'VariableDeclaration' || declaration.kind !== 'const') continue;
+		for (const declarator of declaration.declarations as AstNode[]) {
+			const init = declarator.init as AstNode | null;
+			const id = declarator.id as AstNode;
+			if (id.type === 'Identifier' && init?.type === 'StringLiteral' && init.value === table)
+				names.add(id.name as string);
+		}
+	}
+	return names;
+}
 
 /**
- * `path` reaches the writer's `constant` — its import bindings resolved by the
- * closure's own resolver (aliases, re-exports, a namespace import read as
- * `ns.CONSTANT`). A local re-binding needs that import first, so the import IS
- * the evidence: the name belongs to the writer home alone.
+ * The capability verdict of one writer home (see {@link NEW_TABLE_LEDGER}): the
+ * module source is parsed, never pattern-matched.
  */
-function reachesConstant(
-	path: string,
-	source: string,
-	writer: string,
-	constant: string,
-	files: ReadonlySet<string>,
-): boolean {
-	if (!source.includes(constant)) return false;
-	const code = codeOf(source);
-	// Sound prefilter: every way to reach the constant (an import, an alias, a
-	// namespace read, a re-export a later module imports) spells its name in SOME
-	// module on the way — and that module is judged here too.
-	if (!code.includes(constant)) return false;
-	for (const [local, target] of importBindings(path, source, files)) {
-		if (!('ns' in target)) {
-			if (target.file === writer && target.name === constant) return true;
-			continue;
-		}
-		const read = new RegExp(`(?<![\\w$])${local}\\s*\\.\\s*${constant}(?![\\w$])`);
-		if (target.ns === writer && read.test(code)) return true;
+function writerViolations(file: string, table: string, writer: string, source: string): string[] {
+	let program: AstNode;
+	try {
+		program = (
+			parse(source, { sourceType: 'module', plugins: ['typescript'] }) as unknown as AstNode
+		).program as AstNode;
+	} catch (error) {
+		return [`${file}: writer home '${writer}' does not parse: ${String(error)}`];
 	}
-	return false;
-}
-
-/** Every matrix_write door (its runtime exports — the raw primitives AND the id-lane doors). */
-const MATRIX_WRITE_DOORS = moduleRuntimeExports(readFileSync(join(REPO, MATRIX_WRITE), 'utf8'));
-
-/** A matrix_write door call whose FIRST argument (the table) is `name`. */
-const rawCallsOn = (path: string, source: string, name: string) =>
-	rawCallsIn(path, source, MATRIX_WRITE_DOORS).filter((call) =>
-		new RegExp(`(?<![.\\w$])${call.primitive}\\(\\s*${name}(?![\\w$])`).test(call.body),
-	);
-
-/** The measured writer verdict of one ledgered table (see {@link NEW_TABLE_LEDGER}). */
-function writerViolations(
-	file: string,
-	table: string,
-	entry: NewTableLedger,
-	corpus: ReadonlyMap<string, string>,
-): string[] {
-	const writer = corpus.get(entry.writer);
-	const constant =
-		writer === undefined
-			? undefined
-			: new RegExp(`export const ([A-Z_][A-Z0-9_]*) = '${table}';`).exec(writer)?.[1];
-	if (writer === undefined || constant === undefined) {
+	// the capability: a TOP-LEVEL, UNEXPORTED `const X = Symbol(…)`
+	const declared: string[] = [];
+	for (const statement of program.body as AstNode[]) {
+		if (statement.type !== 'VariableDeclaration' || statement.kind !== 'const') continue;
+		for (const declarator of statement.declarations as AstNode[]) {
+			const init = declarator.init as AstNode | null;
+			const callee = init?.type === 'CallExpression' ? (init.callee as AstNode) : null;
+			const id = declarator.id as AstNode;
+			if (id.type === 'Identifier' && callee?.type === 'Identifier' && callee.name === 'Symbol')
+				declared.push(id.name as string);
+		}
+	}
+	if (declared.length !== 1) {
 		return [
-			`${file}: writer home '${entry.writer}' is missing or exports no constant bound to '${table}'`,
+			`${file}: writer home '${writer}' declares ${declared.length} top-level unexported \`const … = Symbol(…)\` capabilities — exactly one`,
 		];
 	}
+	const capability = declared[0] as string;
+	const doors = matrixWriteImports(program);
+	const tableNames = tableConstants(program, table);
 	const violations: string[] = [];
-	const writes = rawCallsOn(entry.writer, writer, constant);
-	if (writes.length === 0) {
+	let registered = 0;
+	walkAst(program, (node, parent) => {
+		if (node.type !== 'Identifier' || node.name !== capability || parent === null) return;
+		if (parent.type === 'VariableDeclarator' && parent.id === node) return; // the declaration
+		const call = parent.type === 'CallExpression' ? parent : null;
+		const callee = call?.callee as AstNode | undefined;
+		const args = (call?.arguments as AstNode[] | undefined) ?? [];
+		const isLastArgument = args.at(-1) === node;
+		if (callee?.type === 'Identifier' && doors.has(callee.name as string) && isLastArgument) {
+			if (callee.name !== REGISTER_CAPABILITY) return; // a door call carrying it
+			const named = args[0];
+			const forTable =
+				(named?.type === 'StringLiteral' && named.value === table) ||
+				(named?.type === 'Identifier' && tableNames.has(named.name as string));
+			if (forTable && args.length === 2) registered += 1;
+			else
+				violations.push(
+					`${file}: '${writer}' registers ${capability} for something that is not '${table}'`,
+				);
+			return;
+		}
+		const line = (node.loc as { start: { line: number } } | undefined)?.start.line;
 		violations.push(
-			`${file}: writer home '${entry.writer}' calls no raw matrix_write primitive with ${constant}`,
+			`${file}: '${writer}':${line} lets ${capability} out (${parent.type}) — it may only be the LAST argument of a matrix_write door call`,
 		);
-	}
-	const files = new Set(corpus.keys());
-	for (const [path, source] of corpus) {
-		if (path === entry.writer) continue;
-		if (namesTable(source, table) && entry.listedBy[path] === undefined) {
-			violations.push(
-				`${file}: '${path}' names '${table}' — only its writer home '${entry.writer}' may (or a listedBy table list)`,
-			);
-		}
-		if (reachesConstant(path, source, entry.writer, constant, files)) {
-			violations.push(
-				`${file}: '${path}' reaches ${constant} — the table's name belongs to its writer home '${entry.writer}' alone`,
-			);
-		}
+	});
+	if (registered !== 1) {
+		violations.push(
+			`${file}: '${writer}' registers ${capability} for '${table}' ${registered} time(s) through ${REGISTER_CAPABILITY} — exactly once`,
+		);
 	}
 	return violations;
 }
@@ -228,7 +239,7 @@ function ledgerViolations(
 	file: string,
 	table: string,
 	ledger: Readonly<Record<string, NewTableLedger>>,
-	corpus?: ReadonlyMap<string, string>,
+	writerSource?: string,
 ): string[] {
 	const entry = ledger[table];
 	if (entry === undefined) {
@@ -248,8 +259,12 @@ function ledgerViolations(
 	if (wc === null || !wc.includes(table) || !wc.includes(file)) {
 		violations.push(`${file}: '${entry.wc}' is missing or does not name '${table}' and '${file}'`);
 	}
-	ENGINE_CORPUS ??= engineCorpus();
-	violations.push(...writerViolations(file, table, entry, corpus ?? ENGINE_CORPUS));
+	const writer = writerSource ?? read(entry.writer);
+	if (writer === null) {
+		violations.push(`${file}: writer home '${entry.writer}' is missing`);
+		return violations;
+	}
+	violations.push(...writerViolations(file, table, entry.writer, writer));
 	return violations;
 }
 
@@ -693,82 +708,73 @@ describe('migration shared-row tripwire — install/db/migrations/*.sql', () => 
 			const judged = judgeMigration(zero, raw, readFileSync(SEED_SCHEMA, 'utf8'), ledger);
 			expect(judged.violations.length, `admitted: ${label}`).toBeGreaterThan(0);
 		}
-		// the writer is MEASURED: a second module naming the table, or writing through its constant, is red
-		const corpus = new Map(engineCorpus());
-		// the corpus spans every engine root — the installer's boot code included
-		for (const module of ['src/server.ts', 'install/db/migrate.ts']) {
-			expect(corpus.has(module), `engine corpus lacks ${module}`).toBe(true);
-		}
-		for (const root of ENGINE_ROOTS) {
-			expect(
-				[...corpus.keys()].some((file) => file.startsWith(`${root}/`)),
-				`no module under ${root}/`,
-			).toBe(true);
-		}
-		expect(
-			writerViolations(zero, 'matrix_pending_task', ledgered, corpus),
-			'the shipped tree',
-		).toEqual([]);
-		const STORE = "'./section_record/pending_task_store.ts'";
-		const probes: readonly (readonly [string, string, string])[] = [
-			['single-quoted literal', 'src/core/probe_a.ts', "export const T = 'matrix_pending_task';"],
-			['double-quoted literal', 'src/core/probe_b.ts', 'export const T = "matrix_pending_task";'],
-			[
-				'backtick raw SQL',
-				'src/core/probe_c.ts',
-				'export const q = () => sql.unsafe(`SELECT section_id FROM matrix_pending_task WHERE true`);',
-			],
-			[
-				'template-literal door argument',
-				'src/core/probe_d.ts',
-				"import { deleteMatrixRecord } from './db/matrix_write.ts';\nexport const d = () => deleteMatrixRecord(`matrix_pending_task`, 'dd1604', 1);",
-			],
-			[
-				'the constant imported (door call)',
-				'src/core/probe_e.ts',
-				`import { PENDING_TASK_TABLE } from ${STORE};\nimport { insertMatrixRowSequenceId } from './db/matrix_write.ts';\nexport const e = () => insertMatrixRowSequenceId(PENDING_TASK_TABLE, 'dd1604', {});`,
-			],
-			[
-				'an ALIASED constant re-bound locally',
-				'src/core/probe_f.ts',
-				`import { PENDING_TASK_TABLE as hidden } from ${STORE};\nconst t = hidden;\nexport const f = () => sql.unsafe(\`DELETE FROM "\${t}" WHERE true\`);`,
-			],
-			[
-				'a namespace read of the constant',
-				'src/core/probe_g.ts',
-				`import * as tasks from ${STORE};\nexport const g = () => sql.unsafe(\`DELETE FROM "\${tasks.PENDING_TASK_TABLE}"\`);`,
-			],
-			[
-				'an install/db module',
-				'install/db/probe_h.ts',
-				'export const h = (run: (q: string) => void) => run("DELETE FROM matrix_pending_task");',
-			],
-		];
-		for (const [label, path, source] of probes) {
-			const planted = new Map(corpus).set(path, source);
-			const found = writerViolations(zero, 'matrix_pending_task', ledgered, planted);
-			expect(
-				found.some((violation) => violation.includes(`'${path}'`)),
-				`admitted: ${label} — ${found.join(' | ')}`,
-			).toBe(true);
-		}
-		// not over-broad: a COMMENT naming the table, or a longer identifier, is no violation
-		for (const source of [
-			'// rows of matrix_pending_task are transient\nexport const x = 1;',
-			"export const x = 'matrix_pending_task_archive';",
-		]) {
-			const planted = new Map(corpus).set('src/core/probe_z.ts', source);
-			expect(writerViolations(zero, 'matrix_pending_task', ledgered, planted), source).toEqual([]);
-		}
-		// the writer home that no longer writes (its raw call removed) is red too
+		// the writer holds its capability and never lets it out: the shipped store is clean
 		const writerPath = ledgered.writer;
-		const unwritten = new Map(corpus).set(
-			writerPath,
-			(corpus.get(writerPath) as string).replace(/(\w+)\(\s*PENDING_TASK_TABLE\b/g, '$1(OTHER'),
-		);
+		const store = readFileSync(join(REPO, writerPath), 'utf8');
 		expect(
-			writerViolations(zero, 'matrix_pending_task', ledgered, unwritten).length,
-			'admitted: a writer that writes nothing',
+			writerViolations(zero, 'matrix_pending_task', writerPath, store),
+			'the shipped writer home',
+		).toEqual([]);
+		const CAP = 'PENDING_TASK_WRITE_CAPABILITY';
+		const declaration = /const PENDING_TASK_WRITE_CAPABILITY = Symbol\([^)]*\);/;
+		expect(store, 'FLOOR: the store declares its capability').toMatch(declaration);
+		const leaks: readonly (readonly [string, string])[] = [
+			['exported at its declaration', store.replace(declaration, (d) => `export ${d}`)],
+			['an export specifier', `${store}\nexport { ${CAP} };`],
+			['an aliased export specifier', `${store}\nexport { ${CAP} as handle };`],
+			['a default export', `${store}\nexport default ${CAP};`],
+			['returned by a function', `${store}\nexport function handle() { return ${CAP}; }`],
+			['an arrow body', `${store}\nexport const handle = () => ${CAP};`],
+			['a property of an exported object', `${store}\nexport const box = { ${CAP} };`],
+			['assigned onto globalThis', `${store}\n(globalThis as never as { c: symbol }).c = ${CAP};`],
+			[
+				'handed to a non-door callback',
+				`${store}\nexport function give(f: (s: symbol) => void) { f(${CAP}); }`,
+			],
+			[
+				'a door call, not as the last argument',
+				`${store}\nvoid deleteMatrixRecord(PENDING_TASK_TABLE, ${CAP} as never, 1);`,
+			],
+			[
+				'registered a second time',
+				`${store}\nregisterTableWriteCapability(PENDING_TASK_TABLE, ${CAP});`,
+			],
+			[
+				'registered for another table',
+				store.replace(
+					'registerTableWriteCapability(PENDING_TASK_TABLE,',
+					"registerTableWriteCapability('matrix_activity',",
+				),
+			],
+			['never registered', store.replace(/^registerTableWriteCapability\(.*\);$/m, '')],
+			[
+				'no capability declared',
+				store.replace(declaration, '').replace(/^registerTableWriteCapability\(.*\);$/m, ''),
+			],
+			['a second capability', `${store}\nconst OTHER_CAPABILITY = Symbol('x');`],
+		];
+		for (const [label, source] of leaks) {
+			expect(source, `FLOOR: the probe '${label}' changed the source`).not.toBe(store);
+			expect(
+				writerViolations(zero, 'matrix_pending_task', writerPath, source).length,
+				`admitted: ${label}`,
+			).toBeGreaterThan(0);
+		}
+		// not over-broad: a comment naming it, or a door call carrying it last, is clean
+		for (const source of [
+			`${store}\n// ${CAP} never leaves this module`,
+			`${store}\nexport const settle = (id: number) => deleteMatrixRecord(PENDING_TASK_TABLE, 'dd1604', id, ${CAP});`,
+		]) {
+			expect(writerViolations(zero, 'matrix_pending_task', writerPath, source)).toEqual([]);
+		}
+		// the whole ledger judges the writer too (a leaked store refuses the migration file)
+		expect(
+			ledgerViolations(
+				zero,
+				'matrix_pending_task',
+				NEW_TABLE_LEDGER,
+				`${store}\nexport { ${CAP} };`,
+			).length,
 		).toBeGreaterThan(0);
 		// a seed that puts an index on the table refuses the file too
 		const seed = readFileSync(SEED_SCHEMA, 'utf8');

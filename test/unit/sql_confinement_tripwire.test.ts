@@ -919,6 +919,27 @@ describe('T2 — matrix DML confinement (one writer per table family)', () => {
 			),
 		).toBe('dedalo_test_marker');
 		expect(dmlSitesOf('src/core/section/locks.ts')).toEqual([]);
+		// RCD-24: raw DML on matrix_pending_task outside a writer home is a site — a literal
+		// target, and the store's own constant (resolved one import hop) both name it; the
+		// matrix_write doors refuse it at run time without the store's capability
+		// (durable_observer_obligation_native K), this is the raw-SQL half
+		expect(
+			dmlSitesOf('src/zz_planted.ts', [
+				{ text: 'DELETE FROM matrix_pending_task WHERE true', line: 1 },
+			]).map((site) => site.table),
+		).toEqual(['matrix_pending_task']);
+		expect(
+			resolveInterpolatedIdentifier(
+				'src/core/section_record/pending_task_store.ts',
+				'PENDING_TASK_TABLE',
+			),
+		).toBe('matrix_pending_task');
+		expect(
+			dmlSitesOf('src/zz_planted.ts', [
+				{ text: 'UPDATE "${PENDING_TASK_TABLE}" SET misc = NULL', line: 1 },
+			]),
+			'an unresolved interpolated target is still a site (fail-closed)',
+		).toHaveLength(1);
 		// Non-matrix literal targets are never sites.
 		expect(dmlSitesOf('src/zz_planted.ts', [{ text: 'DELETE FROM dedalo_ts_x', line: 1 }])).toEqual(
 			[],

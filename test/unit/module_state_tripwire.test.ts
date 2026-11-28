@@ -96,6 +96,10 @@ const SRC_DIR = join(import.meta.dir, '..', '..', 'src');
  * it here WITH justification that it carries no request identity.
  */
 const ALLOWLISTED_MODULE_LET = new Set<string>([
+	// The ONE write capability of matrix_pending_task (RCD-24 fourth review): a Symbol
+	// pending_task_store.ts registers once at module load; a second registration is
+	// refused. Process-lifetime, set once, never per request — no user, session or lang.
+	'core/db/matrix_write.ts:pendingTaskWriteCapability',
 	// The last "ts_state.json is unreadable — failing closed" line said (path + why),
 	// so a per-request read of a torn file logs once per damage, not once per call.
 	// A fact about one FILE on disk: no identity, no request state.

@@ -119,6 +119,8 @@ export const MATRIX_WRITE_NON_DML: Record<string, string> = {
 		'an UPDATE of the per-component item COUNTER in `meta` (a real write, but never a component value; the value write that consumes the id is a primitive). Not a curated-record primitive for the writer closure, yet a write door for the read-only scope: it calls assertNotReadOnlyRequest and is pinned by tool_read_only_action_tripwire (CLASSIFIED_WRITERS).',
 	absorbComponentItemIds:
 		'an UPDATE that raises the same item counter after a value write (a real write, no component value). Same treatment as allocateComponentItemId: a read-only-scope door, pinned by tool_read_only_action_tripwire (CLASSIFIED_WRITERS).',
+	registerTableWriteCapability:
+		'records the ONE capability Symbol of a capability-guarded table (RCD-24: matrix_pending_task, registered once by pending_task_store.ts at load); module state, no SQL — the doors that check it are the primitives.',
 	counterTableFor: 'a pure name derivation (matrix table → its counter table).',
 	counterFloorExpression: 'a pure SQL fragment builder for the counter floor.',
 	insertMatrixRowSequenceId:

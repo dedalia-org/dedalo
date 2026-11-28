@@ -27,7 +27,9 @@
  * matrix_counter allocation would hold the dd1604 counter row lock until the
  * CALLER's transaction commits, so every observed save of the instance would
  * queue behind any long import (owner ruling 2026-11-28; the counter doors
- * refuse this table outright — matrix_write.ts assertCounterLaneTable).
+ * refuse this table outright — matrix_write.ts assertCounterLaneTable — and EVERY
+ * door refuses it without this module's capability: matrix_write.ts
+ * assertWritableTable).
  *
  * TRANSACTION. Every function runs on the `sql` proxy: inside a caller's
  * transaction the INSERT is part of it (its fate is the caller's COMMIT), and
@@ -40,6 +42,7 @@ import {
 	deleteMatrixRecord,
 	insertMatrixRowSequenceId,
 	type MatrixKeyWrite,
+	registerTableWriteCapability,
 	updateMatrixKeysData,
 } from '../db/matrix_write.ts';
 import { sql, sqlStateOf } from '../db/postgres.ts';
@@ -47,6 +50,16 @@ import { DedaloError } from '../errors/dedalo_error.ts';
 
 /** The table behind dd1604 (dd1618's machine name). */
 export const PENDING_TASK_TABLE = 'matrix_pending_task';
+
+/**
+ * THE ONE-WRITER LAW, at run time (RCD-24 fourth review): every matrix_write door
+ * refuses matrix_pending_task unless the call carries this Symbol, registered
+ * once below. It is NEVER exported (the static half of the gate:
+ * migration_shared_row_tripwire) — a module that is not this one cannot hold it,
+ * and a forged `Symbol('…')` of the same description is a different value.
+ */
+const PENDING_TASK_WRITE_CAPABILITY = Symbol('matrix_pending_task write capability');
+registerTableWriteCapability(PENDING_TASK_TABLE, PENDING_TASK_WRITE_CAPABILITY);
 
 /** The dd1604 component tipos (see the header). */
 export const PENDING_TASK_TIPOS = {
@@ -171,7 +184,12 @@ export async function insertPendingTask(task: NewPendingTask): Promise<number> {
 		]),
 	};
 	try {
-		return await insertMatrixRowSequenceId(PENDING_TASK_TABLE, PENDING_TASK_SECTION_TIPO, values);
+		return await insertMatrixRowSequenceId(
+			PENDING_TASK_TABLE,
+			PENDING_TASK_SECTION_TIPO,
+			values,
+			PENDING_TASK_WRITE_CAPABILITY,
+		);
 	} catch (error) {
 		if (sqlStateOf(error) !== UNDEFINED_TABLE) throw error;
 		throw new DedaloError('internal.invariant', {
@@ -189,9 +207,20 @@ export async function insertPendingTask(task: NewPendingTask): Promise<number> {
  */
 async function writeTaskRow(sectionId: number, writes: MatrixKeyWrite[] | null): Promise<number> {
 	if (writes === null) {
-		return deleteMatrixRecord(PENDING_TASK_TABLE, PENDING_TASK_SECTION_TIPO, sectionId);
+		return deleteMatrixRecord(
+			PENDING_TASK_TABLE,
+			PENDING_TASK_SECTION_TIPO,
+			sectionId,
+			PENDING_TASK_WRITE_CAPABILITY,
+		);
 	}
-	await updateMatrixKeysData(PENDING_TASK_TABLE, PENDING_TASK_SECTION_TIPO, sectionId, writes);
+	await updateMatrixKeysData(
+		PENDING_TASK_TABLE,
+		PENDING_TASK_SECTION_TIPO,
+		sectionId,
+		writes,
+		PENDING_TASK_WRITE_CAPABILITY,
+	);
 	return 1;
 }
 
