@@ -119,6 +119,7 @@ import {
 	runOwnsRecordStamps,
 } from './bulk_revert_plan.ts';
 import { applyDataframeRestore } from './dataframe_restore.ts';
+import { assertRestoredKeysStored } from './restore_common.ts';
 
 const DATAFRAME_MODEL = 'component_dataframe';
 
@@ -509,6 +510,8 @@ async function writeRevertedKey(
 	];
 	// THE PARENT-LINK RULE (relations/parent_link_rule.ts, RCD-21 sibling) — under the unit's lock.
 	await assertRestoredParentLinksAllowed(context, writeTarget, savePath);
+	// THE SECTION-MEMBERSHIP LAW (restore_common.ts, RCD-50 TM twin) — a refusal rolls the unit back.
+	await assertRestoredKeysStored(writeTarget, savePath);
 	await persistRestoredKeys(writeTarget, savePath, stamp, { actor: context.userId });
 	// Restored items carry explicit ids; raise the counter so a later insert
 	// cannot mint a duplicate (a duplicated main id breaks the id_key pairing).
@@ -653,6 +656,8 @@ export async function writeComposedUnit(
 		}));
 		// THE PARENT-LINK RULE (relations/parent_link_rule.ts, RCD-21 sibling) — under the unit's lock.
 		await assertRestoredParentLinksAllowed(context, target, savePath);
+		// THE SECTION-MEMBERSHIP LAW (restore_common.ts, RCD-50 TM twin) — every key the unit writes.
+		await assertRestoredKeysStored(target, savePath);
 		await persistRestoredKeys(
 			target,
 			savePath,

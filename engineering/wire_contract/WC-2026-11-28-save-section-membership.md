@@ -50,5 +50,20 @@
   given a new target-language slice. Refusal `request.invalid_data`, nothing written, no TM row.
   Gate `test/unit/translation_section_membership_native.test.ts` (zztlm; M1 red before).
   `translation_pipeline_native` translates `test52` (composed by test2) instead of `testmint1002`.
-  NOT yet asked: Time Machine restore / bulk revert (`persistRecordKeys` of a history row's tipo)
-  — open, it restores a key the record already carried.
+  Time Machine restore / bulk revert: see the TM addendum below.
+- **Addendum (Time Machine twin, same day):** the KEY restores (`apply_value` component branch,
+  bulk revert `writeRevertedKey` / `writeComposedUnit`) write a history row's tipo through
+  `persistRestoredKeys`, so they now ask `assertRestoredKeysStored`
+  (`tools/tool_time_machine/server/restore_common.ts`) per written key, in the restore's
+  transaction beside the parent-link judgement: a VALUE under a key the record's section does not
+  store (nor reaches through a member `component_alias` — the key is the alias's data tipo) →
+  `request.invalid_data`, same sentence and coordinates as the save door, rolled back, no TM row;
+  a bulk unit → `skipped[{reason:'failed', code:'request.invalid_data'}]`. A key REMOVAL (null — an
+  absent image: reverting a legacy run that added the foreign key) is served. NOT asked, by
+  decision: whole-record images (section restore `persistRecordColumns`, undelete
+  `persistRecordBirth`, the wiped record's `writeWipedKey`) — the record's own image goes back as
+  it was; a per-key refusal there makes a record with one legacy key unrecoverable. Gate
+  `test/unit/tm_restore_section_membership_native.test.ts` (zztmm; T1/T3/T5/T6 red before;
+  T7 alias door). Fixture reconciliation: `tm_bulk_revert` writes `test52` (composed by test2)
+  instead of `testmint1002`; `tm_malformed_relation_restore_native` restores test65's own
+  `test55` instead of test3's `test91`. No parity fixture; no fixture change.

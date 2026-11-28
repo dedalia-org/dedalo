@@ -146,6 +146,7 @@ import {
 	type FrameSlice,
 	planDataframeRestore,
 } from './dataframe_restore.ts';
+import { assertRestoredKeysStored } from './restore_common.ts';
 
 /**
  * SECTION restore (PHP apply_value model==='section'): the snapshot is a full
@@ -995,6 +996,9 @@ export async function toolTimeMachineApplyValue(context: ToolActionContext): Pro
 			writeTarget,
 			savePath,
 		);
+		// THE SECTION-MEMBERSHIP LAW (restore_common.ts, RCD-50 TM twin): a value
+		// under a key the record's section does not store is never written back.
+		await assertRestoredKeysStored(writeTarget, savePath);
 		await persistRestoredKeys(writeTarget, savePath, { userId }, { actor: userId });
 		// Restored items carry explicit ids; raise the counter so a later insert
 		// cannot mint a duplicate (PHP raises on every set_data). For a

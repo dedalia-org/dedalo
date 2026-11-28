@@ -22,7 +22,7 @@
  * minted through `recordTimeMachine`; activity + TM rows of the record swept
  * after, loudly.
  *
- *   test91  component_select → dd64 (1 = Sí, 2 = No)
+ *   test55  component_select → dd64 (1 = Sí, 2 = No) — a key test65 stores
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
@@ -38,7 +38,7 @@ import { createScratchRecord } from '../helpers/test_data.ts';
 
 const SECTION_TIPO = 'test65';
 const SECTION_ID = 936102; // this gate's own scratch record, swept by exact address
-const SELECT_TIPO = 'test91';
+const SELECT_TIPO = 'test55'; // a component_select test65 stores (dd64 target), WC-2026-11-28-save-section-membership
 const ADMIN: Principal = { userId: -1, isGlobalAdmin: true, isDeveloper: true };
 
 type Item = Record<string, unknown>;

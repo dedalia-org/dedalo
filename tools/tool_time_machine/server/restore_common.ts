@@ -26,10 +26,31 @@
  * relations/parent_link_rule.ts assertRestoredParentLinksAllowed with the keys it
  * puts back (gate test/unit/parent_link_rule_doors_native.test.ts, whose census
  * counts one judgement per restore write).
+ *
+ * AND THE SAVE DOOR'S SECTION-MEMBERSHIP LAW (RCD-50 TM twin,
+ * WC-2026-11-28-save-section-membership addendum): every KEY restore
+ * (apply_value's component restore, the bulk unit's writeRevertedKey and
+ * writeComposedUnit) asks assertRestoredKeysStored with the keys it writes,
+ * beside the parent-link judgement — a history row of a component the record's
+ * section does not store (a legacy foreign key) is never written back as a
+ * value: `request.invalid_data`, the transaction rolls back, no TM row. A key
+ * write REMOVING such a key (null — an absent image) is served: absence is no
+ * data of nothing. NOT asked of a whole-record IMAGE (persistRecordColumns /
+ * persistRecordBirth, the wiped record's writeWipedKey): the record's own past
+ * image is put back as it was, and refusing a legacy key in it would make the
+ * record unrecoverable. Gate test/unit/tm_restore_section_membership_native.test.ts.
  */
 
 import type { MatrixJsonbColumn } from '../../../src/core/db/matrix.ts';
 import { readMatrixRecord } from '../../../src/core/db/matrix.ts';
+import { resolveDataTipo } from '../../../src/core/ontology/alias.ts';
+import { getNode } from '../../../src/core/ontology/resolver.ts';
+import {
+	assertSectionStoresTipo,
+	isSectionStoredTipo,
+	sectionStoredTipos,
+} from '../../../src/core/section/record/stored_members.ts';
+import type { RecordWriteTarget, SavePathItem } from '../../../src/core/section_record/index.ts';
 
 /** The stored items of one component key (`[]` when the record or key is absent). */
 export async function readComponentItems(
@@ -45,4 +66,37 @@ export async function readComponentItems(
 	const value = (bag as Record<string, unknown>)[componentTipo];
 	if (value === null || value === undefined) return [];
 	return Array.isArray(value) ? value : [value];
+}
+
+/**
+ * The member ALIASES of `sectionTipo` whose data lands under `key` — a stored
+ * key reached only through a component_alias door (the alias is the member,
+ * its target's tipo is the key the record carries).
+ */
+async function aliasDoorsOf(sectionTipo: string, key: string): Promise<string[]> {
+	const doors: string[] = [];
+	for (const member of await sectionStoredTipos(sectionTipo)) {
+		// The NODE's model (stored_members.ts isComponentTipo's reasoning).
+		if ((await getNode(member))?.model !== 'component_alias') continue;
+		if ((await resolveDataTipo(member)) === key) doors.push(member);
+	}
+	return doors;
+}
+
+/**
+ * THE MEMBERSHIP LAW OF A KEY RESTORE (see the header): refuse a write of a
+ * VALUE under a key the target record's section does not store (nor reaches
+ * through a member alias). A removal (null) passes. Throws the save door's
+ * `request.invalid_data` — inside the restore's transaction, which rolls back.
+ */
+export async function assertRestoredKeysStored(
+	target: RecordWriteTarget,
+	savePath: readonly SavePathItem[],
+): Promise<void> {
+	for (const write of savePath) {
+		if (write.value === null || write.value === undefined) continue;
+		if (await isSectionStoredTipo(target.sectionTipo, write.key)) continue;
+		const doors = await aliasDoorsOf(target.sectionTipo, write.key);
+		await assertSectionStoresTipo(target.sectionTipo, [write.key, ...doors], target.sectionId);
+	}
 }
