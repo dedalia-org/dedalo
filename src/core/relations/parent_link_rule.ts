@@ -2,9 +2,16 @@
  * THE PARENT-LINK RULE — what every door that ADDS a `component_relation_parent`
  * link `child → P` must judge about P (RCD-21, WC-2026-11-28-update-parent-authz;
  * the save door: WC-2026-11-28-save-parent-link-authz). The home of the rule, so
- * the edit-form save of the parent component (save_component) and the tree move
- * (dd_ts_api update_parent_data, which asks the same two checks) cannot answer
- * the same link differently:
+ * every door that adds a parent link answers it the same way:
+ *
+ * OPEN (2026-11-28 review — not yet one implementation, nothing gates parity):
+ *  - the tree move (ts_object/ts_api.ts authorizeMove / assertNewParentRendersTerm)
+ *    still runs its OWN copy of both checks; it must call
+ *    requireParentSectionWrite + assertParentRendersChild instead;
+ *  - the Time Machine restore doors (apply_value component + section restore,
+ *    bulk revert / undo — they bypass save_component) do not ask the rule at all;
+ *    each must call assertAddedParentLinksAllowed under its row lock with its
+ *    principal, the live key as `before` and the restored key as `after`.
  *
  *  - THE GRANT — level 2 on P's section. Hanging a term under P edits P's
  *    children (the right P's edit form's children component asks), so a reader
