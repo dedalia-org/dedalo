@@ -3,7 +3,7 @@
  * in-process"; old engine lib/delete_handler.ts semantics).
  *
  * Replaces the socket hop to the external engine's delete_record action:
- * per-target transactional DELETE with the oracle's tolerances — a missing
+ * per-target transactional DELETE (chunked, one transaction — RCD-14) with the oracle's tolerances — a missing
  * table (errno 1146) or missing/denied database (1049/1044) is an idempotent
  * no-op success (the record was never published there), and one target's
  * failure never aborts the rest (per-target isolation).
@@ -88,22 +88,44 @@ export async function executeSqlDeleteTargets(
 	return result;
 }
 
+/**
+ * Max section_ids per DELETE statement (RCD-14): MariaDB refuses a prepared
+ * statement past 65,535 placeholders (errno 1390), and the reconcile apply hands
+ * every ghost of a (table, section) to one call — the writer's own batch size.
+ */
+export const DELETE_CHUNK_IDS = 500;
+
+/**
+ * The target's rows, removed in chunks of DELETE_CHUNK_IDS inside ONE
+ * transaction: a chunk that fails rolls every earlier chunk back, so a target is
+ * either wholly unpublished (then confirmed) or untouched (pending, the retry
+ * re-runs the same idempotent DELETE) — never half-removed.
+ */
+async function deleteRowsInChunks(target: SqlDeleteTarget): Promise<void> {
+	const statementOf = (count: number): string =>
+		// Lock-wait bounded: a row another session holds must not keep this
+		// door's (shared) target lock — nor the record-delete request — waiting.
+		boundSqlTargetStatement(
+			`DELETE FROM ${escapeSqlIdentifier(target.table_name)} WHERE section_id IN (${Array(count).fill('?').join(', ')})`,
+		);
+	await getTargetPool(target.database_name).begin(async (transaction) => {
+		for (let offset = 0; offset < target.section_ids.length; offset += DELETE_CHUNK_IDS) {
+			const chunk = target.section_ids.slice(offset, offset + DELETE_CHUNK_IDS);
+			// Oracle posture: section ids bind as strings.
+			await transaction.unsafe(
+				statementOf(chunk.length),
+				chunk.map((id) => String(id)),
+			);
+		}
+	});
+}
+
 /** One target's DELETE + marker drop (per-target isolation: failures land in `result.errors`). */
 async function deleteOneTarget(target: SqlDeleteTarget, result: SqlDeleteResult): Promise<void> {
 	const key = `${target.database_name}|${target.table_name}`;
 	let confirmed = false;
 	try {
-		const pool = getTargetPool(target.database_name);
-		const placeholders = target.section_ids.map(() => '?').join(', ');
-		// Lock-wait bounded: a row another session holds must not keep this
-		// door's (shared) target lock — nor the record-delete request — waiting.
-		await pool.unsafe(
-			boundSqlTargetStatement(
-				`DELETE FROM ${escapeSqlIdentifier(target.table_name)} WHERE section_id IN (${placeholders})`,
-			),
-			// Oracle posture: section ids bind as strings.
-			target.section_ids.map((id) => String(id)),
-		);
+		await deleteRowsInChunks(target);
 		confirmed = true;
 	} catch (error) {
 		if (isMissingTableError(error) || isMissingDatabaseError(error)) {

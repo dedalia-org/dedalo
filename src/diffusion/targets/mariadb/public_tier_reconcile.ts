@@ -618,7 +618,9 @@ export async function unpublishGhosts(
 	const byTarget = new Map<string, PublicTierGhost[]>();
 	for (const ghost of ghosts) {
 		const lockKey = ghostLockKey(ghost);
-		byTarget.set(lockKey, [...(byTarget.get(lockKey) ?? []), ghost]);
+		const group = byTarget.get(lockKey);
+		if (group === undefined) byTarget.set(lockKey, [ghost]);
+		else group.push(ghost);
 	}
 	for (const lockKey of [...byTarget.keys()].sort()) {
 		const group = byTarget.get(lockKey) as PublicTierGhost[];
@@ -651,7 +653,8 @@ async function unpublishTargetGhosts(
 	outcome: { removed: number; failed: string[] },
 ): Promise<void> {
 	// MariaDB rows: one executor call per (db|table, section), the record
-	// delete's own executor — it also drops the markers of the ids it removes
+	// delete's own executor — it chunks the ids (any count: RCD-14) in one
+	// transaction and also drops the markers of the ids it removes
 	// (its own fence is re-entrant: this unit already holds the database).
 	const rowsByTarget = new Map<string, { target: PublicTierGhost; ids: number[] }>();
 	for (const ghost of ghosts) {
