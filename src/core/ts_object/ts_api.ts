@@ -26,6 +26,7 @@ import type { Rqo } from '../concepts/rqo.ts';
 import { coerceSectionId } from '../concepts/section_id.ts';
 import { clampClientLimit } from '../concepts/sqo.ts';
 import { readMatrixRecord } from '../db/matrix.ts';
+import { lockMatrixRowsForKeyShare } from '../db/matrix_write.ts';
 import { acquireNodeLock } from '../db/postgres.ts';
 import { DedaloError, isDedaloError, SectionIdRefused } from '../errors/index.ts';
 import { RELATION_TYPE_PARENT } from '../ontology/ontology_tipos.ts';
@@ -607,6 +608,70 @@ export async function addChild(rqo: Rqo, principal: Principal): Promise<TsApiOut
 // ===========================================================================
 // UPDATE_PARENT_DATA (PHP :627).
 // ===========================================================================
+
+/** The addresses a move names (door-coerced). */
+interface MoveAddresses {
+	sectionTipo: string;
+	sectionId: number;
+	newParentSectionTipo: string;
+	newParentSectionId: number;
+}
+
+/**
+ * The write right of a move, judged BEFORE the transaction (RCD-21,
+ * WC-2026-11-28-update-parent-authz). The moved term's section is already at
+ * level 2 (SEC-11); on top of it:
+ *  - the NEW parent's section ≥ 2 — attaching a term under a node edits that
+ *    node's children (the same right its edit form's children component asks),
+ *    so a reader of a foreign thesaurus cannot graft into it;
+ *  - the moved RECORD inside the caller's projects (record_scope.ts, the target
+ *    gate of every record door; a non-positive id is refused for every caller).
+ * The old parent is not gated: the move only removes a link the child already
+ * holds (moveParent answers from_not_found otherwise), on the child's record.
+ */
+async function authorizeMove(principal: Principal, move: MoveAddresses): Promise<void> {
+	await requireSectionLevel(principal, move.newParentSectionTipo, 2);
+	await assertRecordWriteTarget(move.sectionTipo, move.sectionId, principal, 'update_parent_data');
+}
+
+/** The matrix table the new parent lives in, or null when its address names no node. */
+async function newParentTable(move: MoveAddresses): Promise<string | null> {
+	const sectionTipo: unknown = move.newParentSectionTipo;
+	if (typeof sectionTipo !== 'string' || sectionTipo === '' || move.newParentSectionId < 1) {
+		return null;
+	}
+	return getMatrixTableFromTipo(sectionTipo);
+}
+
+/**
+ * The new parent must be a RECORD, read under `FOR KEY SHARE` held to COMMIT
+ * (RCD-21): a never-existed address (exempt from the T1-19 target check, which
+ * only refuses DELETED targets) would leave the term under nothing, gone from
+ * every tree; and the lock keeps a concurrent delete of the parent from
+ * committing between this check and the link (the delete's FOR UPDATE waits,
+ * then its inverse search strips the new link). Taken after the advisory node
+ * locks and BEFORE the child row — the save door's pre-lock order, deadlock-free
+ * against that delete (section_record/locator_targets.ts). A section without a
+ * matrix table, or a non-positive id, addresses no node either.
+ */
+async function requireLiveNewParent(move: MoveAddresses): Promise<void> {
+	const { newParentSectionTipo: sectionTipo, newParentSectionId: sectionId } = move;
+	const table = await newParentTable(move);
+	const present =
+		table === null ? [] : await lockMatrixRowsForKeyShare([{ table, sectionTipo, sectionId }]);
+	if (present.length > 0) return;
+	throw new DedaloError('resource.not_found', {
+		publicMessage: 'The term was not moved: the new parent term does not exist',
+		coordinates: {
+			section_tipo: move.sectionTipo,
+			section_id: move.sectionId,
+			new_parent_section_tipo: sectionTipo,
+			new_parent_section_id: sectionId,
+			action: 'update_parent_data',
+		},
+	});
+}
+
 export async function updateParentData(rqo: Rqo, principal: Principal): Promise<TsApiOutcome> {
 	const source = (rqo.source ?? {}) as Record<string, unknown>;
 	const sectionTipo = source.section_tipo as string;
@@ -625,6 +690,8 @@ export async function updateParentData(rqo: Rqo, principal: Principal): Promise<
 		source.new_parent_section_id,
 		'update_parent_data.new_parent_section_id',
 	);
+	const move: MoveAddresses = { sectionTipo, sectionId, newParentSectionTipo, newParentSectionId };
+	await authorizeMove(principal, move);
 
 	const parentTipo = await getParentTipo(sectionTipo);
 	if (parentTipo === null) {
@@ -663,6 +730,8 @@ export async function updateParentData(rqo: Rqo, principal: Principal): Promise<
 			for (const [tipo, id] of lockKeys) {
 				await acquireNodeLock(tipo, id);
 			}
+			// RCD-21: the new parent is a live record, KEY SHARE-locked to COMMIT.
+			await requireLiveNewParent(move);
 
 			const moved = await moveParent(
 				sectionTipo,

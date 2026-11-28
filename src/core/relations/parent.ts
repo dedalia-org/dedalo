@@ -201,7 +201,8 @@ export async function isAncestor(
 //     ancestors take compatible share locks: moves do not queue on the root.
 //  3. Only ADDED links are checked, so a curator can still cut an existing
 //     loop and add links that do not touch it (loop repair).
-//  4. Order inside one transaction: advisory node locks (ts_api) → child row
+//  4. Order inside one transaction: advisory node locks (ts_api) → [a move's
+//     new-parent FOR KEY SHARE, ts_api requireLiveNewParent — RCD-21] → child row
 //     → ancestor share locks → sibling rows in ONE sorted batch
 //     (`lockMatrixRowsForUpdate`).
 //  5. The WRITE goes through the record-write chokepoint, in the same

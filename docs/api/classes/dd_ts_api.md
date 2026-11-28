@@ -14,7 +14,7 @@ Registered actions (`src/core/api/handlers/dd_ts_api.ts`): `get_node_data`, `get
 ## Common contract
 
 - **`section_id` is an int.** Every `section_id` in this API's body addresses a tree node, i.e. a matrix record, and is canonicalized at one door. A legacy numeric string still coerces (counted, deprecated); anything that is not an address — a synthetic token, a zero-padded external id — refuses as `section_id.not_an_address`.
-- **Permission** is the section grant on `source.section_tipo`: reads need level ≥ 1, writes level ≥ 2. `save_order` also needs level ≥ 2 on every section its `ar_locators` name, and every one of those records inside the caller's projects, because the order is written on each child's record.
+- **Permission** is the section grant on `source.section_tipo`: reads need level ≥ 1, writes level ≥ 2. `save_order` also needs level ≥ 2 on every section its `ar_locators` name, and every one of those records inside the caller's projects, because the order is written on each child's record. `update_parent_data` also needs level ≥ 2 on the new parent's section, the moved record inside the caller's projects, and a new parent that exists.
 - **Envelope v2.** Success is `{ ok: true, request_id, data, … }`; the payload the tree client consumes is `data`. A refusal is `{ ok: false, request_id, error: { code, category, message, label_key, retryable } }` carrying the registry's HTTP status — a failure is no longer an HTTP-200 body with `result: false`, and there is no `result` key (the v1 `{ result, msg, errors }` shape was removed on 2026-08-16).
 - **Non-fatal findings** ride as the top-level `errors` extension key (an incomplete `section_map`, for instance). An empty set emits no key at all. A warning never becomes a refusal: `add_child` still creates the node.
 
@@ -25,7 +25,8 @@ Registered actions (`src/core/api/handlers/dd_ts_api.ts`): `get_node_data`, `get
 | `request.invalid_source` | the RQO carries no `source`. |
 | `section_id.not_an_address` | a `section_id` in the body is not a record address. |
 | `perm.denied` | section permission below the action's level. |
-| `perm.out_of_scope` | `save_order` names a child record outside the caller's projects; nothing is reordered. |
+| `perm.out_of_scope` | `save_order` names a child record outside the caller's projects, or `update_parent_data` moves one; nothing is written. |
+| `resource.not_found` | `update_parent_data` names a new parent that is not a record (never created, or deleted while the move waited); nothing is moved. |
 | `tree.parent_unresolved` | the section has no `component_relation_parent` to hang the node from. |
 | `tree.cycle` | `update_parent_data` would make a node its own ancestor (self-target included) — also when a concurrent move committed first and the two together would close a loop. |
 | `tree.node_write_failed` | the mutation's transaction rolled back; nothing was written (including a deadlock victim whose retries ran out). |
@@ -170,6 +171,8 @@ Move a node from one parent to another.
 ### Returns
 
 `data` is `true`.
+
+Permission: level ≥ 2 on `section_tipo` **and** on `new_parent_section_tipo` (attaching a term under a node changes that node's children), and the moved record inside the caller's projects (`perm.out_of_scope` otherwise). The old parent is not gated: the move only removes a link the term already holds. The new parent must be an existing record, checked under a lock inside the transaction, so a parent deleted while the move waits is refused too (`resource.not_found`).
 
 !!! warning
     A cycle is refused and nothing is written: moving a node onto itself, or onto one of its own descendants, answers `tree.cycle`. The check runs twice: once before the transaction (the fast answer) and once inside it, on locked rows, so two concurrent moves that would *together* close a loop cannot both commit — the later one answers `tree.cycle`. See [the thesaurus lock law](../../core/thesaurus/index.md#the-lock-law-no-lost-update-no-stored-cycle).
