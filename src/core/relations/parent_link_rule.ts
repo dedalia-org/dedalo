@@ -14,6 +14,13 @@
  *    restore's transaction with the live key read under the row lock as
  *    `before` (a birth: nothing) and the restored key as `after`. A stale
  *    history row (before a regraft, a grant change) is judged like a save.
+ *    The key writes go through the tool's one judged write
+ *    (restore_common.ts persistJudgedRestoredKeys: same target + savePath);
+ *  - the record DUPLICATION (section/record/duplicate_record.ts — a birth that
+ *    copies the source's parent key) → {@link assertBornParentLinksAllowed},
+ *    before anything is written: every copied link is ADDED (an undelete of the
+ *    same image is judged the same way). A link the source keeps legitimately
+ *    under a parent the duplicating user only reads is NOT inherited by the copy.
  *
  *  - THE GRANT — level 2 on P's section. Hanging a term under P edits P's
  *    children (the right P's edit form's children component asks), so a reader
@@ -226,4 +233,20 @@ export async function assertRestoredParentLinksAllowed(
 			after: itemsOf(item.value),
 		});
 	}
+}
+
+/**
+ * THE BIRTH DOORS' ENTRY (the duplication): every component_relation_parent key
+ * of a whole-record image about to be BORN — every link it carries is added, so
+ * every link is judged. `target` names the record the image is judged for (the
+ * duplication names its SOURCE: the clone has no id before the insert, and the
+ * judgement must run before anything — re-minted frame targets included — is
+ * written). No row read, no transaction needed.
+ */
+export async function assertBornParentLinksAllowed(
+	judge: RestoreJudge,
+	target: RestoreTarget,
+	columns: Readonly<Record<string, unknown>>,
+): Promise<void> {
+	await assertRestoredParentLinksAllowed(judge, target, restoredRelationKeys(columns), true);
 }

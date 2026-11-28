@@ -153,6 +153,7 @@ import {
 } from '../../relations/dataframe_slots.ts';
 import { NOLAN } from '../../relations/main_lanes.ts';
 import { assertParentLinkKeysAcyclic, type ParentKeyWrite } from '../../relations/parent.ts';
+import { assertBornParentLinksAllowed } from '../../relations/parent_link_rule.ts';
 import { currentDataLang } from '../../resolve/request_lang.ts';
 import {
 	afterRecordWrite,
@@ -377,6 +378,17 @@ export async function duplicateSectionRecord(
 	copyMetaAndIndexBase(values, source, copied);
 	// 3a. ...minus the source's identity counters (step 1d's meta half).
 	stripAccountIdentityMeta(sectionTipo, values);
+
+	// 3a'. THE PARENT-LINK RULE (relations/parent_link_rule.ts, RCD-21 birth
+	//     twin): the clone ADDS every parent link it copies — each must pass the
+	//     grant (level 2 on the parent's section, as the duplicating user) and
+	//     the render check, exactly as an undelete of the same image. Before 3b,
+	//     so a refusal writes nothing at all (no re-minted frame target either).
+	await assertBornParentLinksAllowed(
+		{ principal: undefined, userId },
+		{ table, sectionTipo, sectionId: sourceSectionId },
+		values as Record<string, unknown>,
+	);
 
 	// 3b. Dataframe frame targets: RE-MINT or REFUSE, before the duplicate
 	//     exists. Runs AFTER relation_search is attached so the census covers

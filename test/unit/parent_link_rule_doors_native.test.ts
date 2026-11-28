@@ -37,6 +37,17 @@
  *   G  wiring census: every Time Machine restore write (persistRestoredKeys /
  *      persistRecordColumns / persistRecordBirth) has its judgement; the tree
  *      move holds no copy of the rule (it calls the shared one).
+ *   H  the record DUPLICATION (a birth copying the parent key) judges every
+ *      copied link: a foreign parent → EDITOR perm.denied, no clone; BOTH served
+ *      with the link; a no-tree parent → off_target for the superuser; an own
+ *      parent only → EDITOR served.                          (red before: served)
+ *   I  the COMPOSED unit's write (writeComposedUnit, called directly with the
+ *      plan a composed revert hands it — the gate has no slotted parent main)
+ *      judges the image it WRITES: a foreign link added → EDITOR perm.denied,
+ *      nothing written; a no-tree one → off_target for the superuser; BOTH
+ *      lands it; a link KEPT on this record's live key is not re-judged.
+ *   J  the WIPED key's write (writeWipedKey, the soft-cascade restore's, called
+ *      directly over a wiped key): the same answers.
  */
 
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
@@ -50,6 +61,7 @@ import { DedaloError } from '../../src/core/errors/index.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { addParent } from '../../src/core/relations/parent.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
+import { duplicateSectionRecord } from '../../src/core/section/record/duplicate_record.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
 import {
 	clearPermissionsCache,
@@ -66,6 +78,8 @@ import {
 } from '../../src/core/test_data/situations/situation.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { toolTimeMachineBulkRevert } from '../../tools/tool_time_machine/server/bulk_revert.ts';
+import { writeWipedKey } from '../../tools/tool_time_machine/server/bulk_revert_records.ts';
+import { writeComposedUnit } from '../../tools/tool_time_machine/server/bulk_revert_undo.ts';
 import {
 	restoreAbsentSectionRow,
 	toolTimeMachineApplyValue,
@@ -538,6 +552,153 @@ describe('the Time Machine restore doors ask the parent-link rule (RCD-21 siblin
 		expect(await parentsOf(CHILD)).toEqual(WITH_FOREIGN);
 	}, 60_000);
 
+	test('H: the DUPLICATION judges every parent link the clone copies', async () => {
+		const ownRecords = async () =>
+			Number(
+				(
+					(await sql.unsafe(
+						`SELECT count(*)::int AS n FROM "${childTable}" WHERE section_tipo = $1`,
+						[OWN],
+					)) as { n: number }[]
+				)[0]?.n,
+			);
+		const clones: number[] = [];
+		const duplicate = async (userId: number) => {
+			const id = await duplicateSectionRecord(OWN, CHILD, userId);
+			clones.push(id);
+			return id;
+		};
+		try {
+			const floor = await ownRecords();
+			expect(floor).toBeGreaterThanOrEqual(2);
+			// Control: an own parent only — the editor's duplicate is served.
+			expect(await parentsOf(await duplicate(EDITOR_USER))).toEqual(UNLINKED);
+			// A foreign parent (kept legitimately on the source): not inherited by the reader's copy.
+			await link(CHILD, FOREIGN, P_FOREIGN);
+			expectDenied(await refusal(duplicate(EDITOR_USER)));
+			expect(await ownRecords()).toBe(floor + 1);
+			expect(await parentsOf(await duplicate(BOTH_USER))).toEqual(WITH_FOREIGN);
+			// A no-tree parent (only SQL can store it today): off_target, even for the superuser.
+			await sql.unsafe(
+				`UPDATE "${childTable}" SET relation = jsonb_set(relation, ARRAY[$3::text], $4::text::jsonb)
+				  WHERE section_tipo = $1 AND section_id = $2`,
+				[OWN, CHILD, PARENT, encodeForJsonb([parentLocator(NO_TREE, P_NO_TREE, 1)])],
+			);
+			expectOffTarget(await refusal(duplicate(SUPERUSER.userId)));
+			expect(await ownRecords()).toBe(floor + 2);
+			expect(clones).toHaveLength(2);
+		} finally {
+			for (const id of clones) await deleteMatrixRecord(childTable, OWN, id);
+		}
+	}, 60_000);
+
+	/** A revert run id for a direct write leg (swept in afterAll). */
+	const directRun = async (): Promise<number> => {
+		const run = await createSectionRecord('dd800', SUPERUSER.userId);
+		runs.push(run);
+		return run;
+	};
+	const childTarget = () => ({ table: childTable, sectionTipo: OWN, sectionId: CHILD });
+	const FOREIGN_IMAGE = () => [parentLocator(OWN, P_OLD, 1), parentLocator(FOREIGN, P_FOREIGN, 2)];
+	const NO_TREE_IMAGE = () => [parentLocator(OWN, P_OLD, 1), parentLocator(NO_TREE, P_NO_TREE, 2)];
+
+	test('I: the COMPOSED unit judges the image it writes (not the one it replaces)', async () => {
+		const run = await directRun();
+		const composed = (who: Principal, after: unknown[]) =>
+			withTransaction(() =>
+				writeComposedUnit(
+					[{ tipo: PARENT, column: 'relation', before: [parentLocator(OWN, P_OLD, 1)], after }],
+					{
+						live: [parentLocator(OWN, P_OLD, 1)],
+						liveSlots: { slots: [], images: {} },
+						lang: 'lg-nolan',
+						valueLanes: ['lg-nolan'],
+					},
+					{
+						key: {
+							sectionTipo: OWN,
+							sectionId: CHILD,
+							tipo: PARENT,
+							model: 'component_relation_parent',
+							sliced: false,
+							lang: 'lg-nolan',
+							rows: [],
+							exact: true,
+							composed: true,
+							framed: false,
+						},
+						target: childTarget(),
+						column: 'relation',
+					},
+					{
+						principal: who,
+						userId: who.userId,
+						newBulkId: run,
+						runCreatedDate: null,
+						bulkId: run,
+						keyAddresses: new Set(),
+						goneBorn: new Set(),
+					},
+				),
+			);
+		expectDenied(await refusal(composed(editor, FOREIGN_IMAGE())));
+		expect(await parentsOf(CHILD)).toEqual(UNLINKED);
+		expectOffTarget(await refusal(composed(SUPERUSER, NO_TREE_IMAGE())));
+		expect(await parentsOf(CHILD)).toEqual(UNLINKED);
+		await composed(both, FOREIGN_IMAGE());
+		expect(await parentsOf(CHILD)).toEqual(WITH_FOREIGN);
+		// KEPT, judged against THIS record's live key: the foreign link is live now,
+		// so the editor's image keeping it (dropping the own one) is served.
+		await composed(editor, [parentLocator(FOREIGN, P_FOREIGN, 2)]);
+		expect(await parentsOf(CHILD)).toEqual([`${FOREIGN}/${P_FOREIGN}`]);
+	}, 60_000);
+
+	test('J: the WIPED key write judges every link it puts back over the wiped key', async () => {
+		const run = await directRun();
+		const wipe = () =>
+			sql.unsafe(
+				`UPDATE "${childTable}" SET relation = relation - $3::text, relation_search = COALESCE(relation_search, '{}'::jsonb) - $3::text
+				  WHERE section_tipo = $1 AND section_id = $2`,
+				[OWN, CHILD, PARENT],
+			);
+		const wiped = (who: Principal, value: unknown[]) =>
+			withTransaction(() =>
+				writeWipedKey(
+					{ sectionTipo: OWN, sectionId: CHILD, row: { id: 0 } as never },
+					childTable,
+					{
+						column: 'relation',
+						tipo: PARENT,
+						model: 'component_relation_parent',
+						live: undefined,
+						value,
+					},
+					{ principal: who, userId: who.userId, newBulkId: run },
+				),
+			);
+		await wipe();
+		expect(await parentsOf(CHILD)).toEqual([]);
+		expectDenied(await refusal(wiped(editor, FOREIGN_IMAGE())));
+		expect(await parentsOf(CHILD)).toEqual([]);
+		expectOffTarget(await refusal(wiped(SUPERUSER, NO_TREE_IMAGE())));
+		expect(await parentsOf(CHILD)).toEqual([]);
+		// Control: the editor's own parent alone comes back; the writer of both gets the whole image.
+		await wiped(editor, [parentLocator(OWN, P_OLD, 1)]);
+		expect(await parentsOf(CHILD)).toEqual(UNLINKED);
+		await wipe();
+		await wiped(both, FOREIGN_IMAGE());
+		expect(await parentsOf(CHILD)).toEqual(WITH_FOREIGN);
+		// KEPT, judged against THIS record's live key (a partly wiped key): the
+		// foreign link is live, so the editor putting it back with the own one is served.
+		await sql.unsafe(
+			`UPDATE "${childTable}" SET relation = jsonb_set(relation, ARRAY[$3::text], $4::text::jsonb)
+			  WHERE section_tipo = $1 AND section_id = $2`,
+			[OWN, CHILD, PARENT, encodeForJsonb([parentLocator(FOREIGN, P_FOREIGN, 2)])],
+		);
+		await wiped(editor, FOREIGN_IMAGE());
+		expect(await parentsOf(CHILD)).toEqual(WITH_FOREIGN);
+	}, 60_000);
+
 	test('G: wiring census — every restore write is judged; the tree move holds no copy of the rule', () => {
 		const dir = join(REPO_ROOT, 'tools/tool_time_machine/server');
 		const files = readdirSync(dir).filter((name) => name.endsWith('.ts'));
@@ -560,7 +721,8 @@ describe('the Time Machine restore doors ask the parent-link rule (RCD-21 siblin
 			}
 		}
 		// FLOOR: the doors this gate names (apply_value component + section + undelete,
-		// the bulk unit + composed unit, the wiped key) — each write judged once.
+		// the bulk unit + composed unit, the wiped key) — each write judged once; the
+		// composed unit's and the wiped key's judgement measured by legs I and J.
 		expect(census).toEqual({
 			'bulk_revert_records.ts': { writes: 1, judged: 1 },
 			'bulk_revert_undo.ts': { writes: 2, judged: 2 },

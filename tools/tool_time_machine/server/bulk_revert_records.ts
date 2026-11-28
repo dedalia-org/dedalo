@@ -698,7 +698,7 @@ export function cascadeGroup(
 }
 
 /** One key a soft-cascade restore writes back. */
-interface WipedKey {
+export interface WipedKey {
 	column: MatrixJsonbColumn;
 	tipo: string;
 	model: string;
@@ -1042,9 +1042,11 @@ function stampsOf(marker: RecordMarker, context: RecordContext): { userId: numbe
  * Write one wiped key back (its undo pairs are recordWipedHistory's). What is
  * written is the END state of the sequential steps (wipedKeyState) — the
  * pre-wipe items, with each language region placed as its own save would place
- * it — so the key and its pairs agree byte for byte.
+ * it — so the key and its pairs agree byte for byte. Exported for the
+ * parent-link rule gate's direct leg (parent_link_rule_doors_native J); the
+ * revert's only caller is restoreWipedRecord.
  */
-async function writeWipedKey(
+export async function writeWipedKey(
 	marker: RecordMarker,
 	table: string,
 	key: WipedKey,
