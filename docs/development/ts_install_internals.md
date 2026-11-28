@@ -592,7 +592,7 @@ existing record; production refuses without root, naming the `sudo sh install.sh
 form), **resume** (the saved plan and the frozen facts; a step whose commands no
 longer equal the ones the run showed is refused) and **abort** (reverse order,
 only what `created` lists — and once the engine child completed, only the host
-steps after it: a live install is never taken apart).
+steps after it: a live install is never taken apart). `install.sh` is a copy you downloaded, never the one inside the instance folder.
 
 **The one maintenance verb (RCD-04, owner ruling 2026-11-28).** "The installer
 installs, does not maintain" holds with ONE amendment: `--refresh-units`

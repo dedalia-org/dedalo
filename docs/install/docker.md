@@ -89,10 +89,11 @@ No `sudo` on Debian? See [Get Dédalo](index.md#get-dedalo): a Debian installed 
 
 ```shell
 VERSION=v3.1.4
-curl -sSLO "https://github.com/sigstore/cosign/releases/download/${VERSION}/cosign-linux-amd64"
-curl -sSLO "https://github.com/sigstore/cosign/releases/download/${VERSION}/cosign_checksums.txt"
-grep ' cosign-linux-amd64$' cosign_checksums.txt | sha256sum -c -
-sudo install -m 0755 cosign-linux-amd64 /usr/local/bin/cosign
+sudo install -d -o root -g root -m 0755 /usr/local/src/cosign
+sudo curl -sSLo /usr/local/src/cosign/cosign-linux-amd64 "https://github.com/sigstore/cosign/releases/download/${VERSION}/cosign-linux-amd64"
+sudo curl -sSLo /usr/local/src/cosign/cosign_checksums.txt "https://github.com/sigstore/cosign/releases/download/${VERSION}/cosign_checksums.txt"
+(cd /usr/local/src/cosign && grep ' cosign-linux-amd64$' cosign_checksums.txt | sha256sum -c -)
+sudo install -m 0755 /usr/local/src/cosign/cosign-linux-amd64 /usr/local/bin/cosign
 ```
 
 The other installation methods are listed in the [Sigstore installation guide](https://docs.sigstore.dev/cosign/system_config/installation/).
@@ -128,14 +129,14 @@ The install's last step checks the site with this host's `curl`, against the sys
 Debian and Ubuntu:
 
 ```shell
-sudo cp <ca>.crt /usr/local/share/ca-certificates/<name>.crt
+sudo cp /path/to/<ca>.crt /usr/local/share/ca-certificates/<name>.crt
 sudo update-ca-certificates
 ```
 
 RHEL family:
 
 ```shell
-sudo cp <ca>.crt /etc/pki/ca-trust/source/anchors/
+sudo cp /path/to/<ca>.crt /etc/pki/ca-trust/source/anchors/
 sudo update-ca-trust
 ```
 

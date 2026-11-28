@@ -60,8 +60,8 @@ every step still says which role the command plays.
 
 | Machine | Account | Runs, or owns | Why it is separate |
 | --- | --- | --- | --- |
-| publication host | `root` | runs `provision`; owns the declarations, `/etc/dedalo_publication_host/`, `/home/museum.org`, `host_agent/`, `.bun/` and the state root | whoever could replace one of these would inherit the agent's sudo and polkit grants |
-| publication host | `museum_org_agent` | runs the agent service; holds the token, the TLS server key and the sudo and polkit grants | it never runs code the work system pushed. It only **reads** its own code, never owns it |
+| publication host | `root` | runs `provision`; owns the declarations, `/etc/dedalo_publication_host/`, `/home/museum.org`, `host_agent/`, `.bun/` and the state root | whoever could replace one of these would inherit the agent's `sudo` and polkit grants |
+| publication host | `museum_org_agent` | runs the agent service; holds the token, the TLS server key and the `sudo` and polkit grants | it never runs code the work system pushed. It only **reads** its own code, never owns it |
 | publication host | `museum_org_v1` **(v1 only)** | runs the v1 API in its own PHP-FPM pool (`v1.user`); owns the v1 configuration | it is the only account that can read the v1 configuration, which holds the site's database credentials. Never the web server's user, never the website's own pool: a flaw in the website's PHP cannot read it |
 | publication host | `museum_site` | the website: owns `httpdocs/` and runs the website's own pool, as before | Dédalo changes nothing about it |
 | publication host | `museum_org_api` (user and group) | runs the v2 service and the scratch copy that tests each new v2 release | pushed v2 code runs here, never as the agent. Its group reads `v2.env` |
@@ -184,7 +184,7 @@ directories. The provisioner grants it exactly two things:
 
 | Grant | Allows | Why |
 | --- | --- | --- |
-| a sudo rule | the web server's configuration test (`apache2ctl -t`, `apachectl -t` or `nginx -t`), nothing else | the test must read TLS keys only root can read |
+| a `sudo` rule | the web server's configuration test (`apache2ctl -t`, `apachectl -t` or `nginx -t`), nothing else | the test must read TLS keys only root can read |
 | a polkit rule | reloading the web server's unit, restarting the Publication API v2 unit, starting and stopping a scratch copy of the v2 unit on a high local port; on nginx with the shared media map (step 9), starting `dedalo-pubhost-map`, the root service that renders that map; on a host with fapolicyd, starting `dedalo-pubhost-trust-<instance>`, the root service that refreshes this instance's fapolicyd trust | applying rules, testing and switching v2 releases need them |
 
 Neither grant lets the work system reach root through the agent:
@@ -340,7 +340,7 @@ init reads the host before it proposes anything, and writes nothing while it loo
 - **the system**: the OS release and kernel, a hosting panel, SELinux and its tools,
   `fapolicyd`, the mounts (`noexec`, network filesystems), systemd, polkit (installed and
   startable: the system bus starts it on the first request, so an idle host shows it stopped),
-  sudo and the policy file the installed sudo reads (`/etc/sudoers`; with sudo-rs, Ubuntu 26.04's
+  `sudo` and the policy file the installed `sudo` reads (`/etc/sudoers`; with sudo-rs, Ubuntu 26.04's
   `sudo`, `/etc/sudoers-rs` when it exists), `chattr`, the CPU (for the Bun archive), and how
   accounts are resolved (`/etc/nsswitch.conf`);
 - **the web server**: Apache or nginx, its unit and version, its modules, the virtual hosts
@@ -961,7 +961,7 @@ the step here.
 | 1. Prepare the code and the site's Bun | work host, then publication host | `dedalo`, then `root` | `publication/host_agent/node_modules/`; `/home/museum.org/host_agent/`, `/home/museum.org/.bun/` |
 | 2. Declare the instance | publication host | `root` | `/etc/dedalo_publication_host/museum_org.json` |
 | 3. Create the accounts | publication host | `root` | `museum_org_agent`, `museum_org_v1` (v1 only), `museum_org_api`, the `dedalo_pubhost` group |
-| 4. Provision | publication host | `root` | the state root, the units, the sudo and polkit rules, the token, the certificates, the v1 pool (v1 only) and the site's web include |
+| 4. Provision | publication host | `root` | the state root, the units, the `sudo` and polkit rules, the token, the certificates, the v1 pool (v1 only) and the site's web include |
 | 5. Create the API configuration files | publication host | `root` | `v2.env`, `server_config_api.php` (v1 only) |
 | 6. Carry the engine bundle (two machines only) | publication host, then work host | `root` | a private copy of the bundle on the work host |
 | 7. Check the agent answers | work host (and publication host for the fingerprint) | `dedalo` (`root`) | nothing |
@@ -1180,7 +1180,7 @@ over SSH from the work host, to the same destination path), then run the `chown`
 every group and other write bit **and** adds the read the agent needs: the service runs as
 `museum_org_agent` and only reads this tree.
 
-Not even `museum_org_agent` owns it. The agent holds the sudo and polkit grants and the
+Not even `museum_org_agent` owns it. The agent holds the `sudo` and polkit grants and the
 token, and root runs `provision` from this copy, so code the agent could rewrite would run as
 root at the next `apply`. Step 4's `check` therefore requires:
 
@@ -1268,7 +1268,7 @@ root with `umask 022` into a root-owned home, but nothing checks the bytes it ru
 checksum form above is the documented one.
 
 Unlike on the work system, this copy belongs to **root**, not to the site's user: it runs
-the agent, which holds the sudo and polkit grants, so whoever could replace it would inherit
+the agent, which holds the `sudo` and polkit grants, so whoever could replace it would inherit
 them. `check` refuses a Bun binary, or a directory above it, that anyone but root owns or can
 write. It also refuses one that an account running it cannot read and execute, the agent or
 `museum_org_api`, or a directory above it that account cannot traverse. Installed with mode
@@ -1485,7 +1485,7 @@ exact command, in the order to run them.
 
 **On:** the publication host · **As:** `root`
 
-**Changes:** the state root, the agent's settings, the two services, the sudo and polkit
+**Changes:** the state root, the agent's settings, the two services, the `sudo` and polkit
 rules, the token, the certificates (two machines), the engine fragment; with `site`, the v1
 API's own PHP-FPM pool and its directory under `/var/lib/dedalo_publication_host/` (v1 only), the
 site's web include and, in the home layout, the site's log directory
@@ -1501,7 +1501,7 @@ with the site's Bun, from the site's copy of the code. The `cd` is part of the c
 # publication host, as root
 cd /home/museum.org/host_agent
 /home/museum.org/.bun/bin/bun run provision check museum_org    # what would change; writes nothing
-/home/museum.org/.bun/bin/bun run provision apply museum_org    # directories, units, sudo and polkit rules, certificates, the token (not the media rules: the panel applies those)
+/home/museum.org/.bun/bin/bun run provision apply museum_org    # directories, units, `sudo` and polkit rules, certificates, the token (not the media rules: the panel applies those)
 ```
 
 On a fresh host, `check` lists one `would: …` line per change and ends with *N action(s)
@@ -1535,7 +1535,7 @@ be read (id -G …)*.
 `dedalo-publication-api-v2-museum_org`, but leaves it stopped until the first v2 release
 arrives (step 10). A later `apply` restarts the agent when its settings, its unit, the
 certificate authority or its server certificate change, and v2 when its unit changes; a
-panel action in progress is cut off. The sudo rule is validated with `visudo` before it is
+panel action in progress is cut off. The `sudo` rule is validated with `visudo` before it is
 kept. `apply` reloads the web server or PHP-FPM only after a passing configuration test of a
 file it wrote itself (the web include, the v1 pool, the nginx map include). A failing test puts
 the previous file back and reloads nothing; a server that dies on the reload gets its previous
@@ -1566,7 +1566,7 @@ systemctl reset-failed dedalo-publication-host-museum_org && systemctl restart d
 The same applies to the v2 service once it runs.
 
 **Only a declaration that root alone can change is acted on.** Root grants permissions
-from the declaration (the sudo and polkit rules, the units, the accounts they name), so
+from the declaration (the `sudo` and polkit rules, the units, the accounts they name), so
 whoever could edit or replace it could make the next `apply` grant root-reachable
 permissions to an account of their choice. Before reading the declaration, `check` and
 `apply` refuse it unless:
@@ -1581,7 +1581,7 @@ belongs to alice: a declaration and every directory above it must be root's. Kee
 `/etc/dedalo_publication_host/` (step 2).
 
 `bun run provision render museum_org` prints every generated configuration file: the agent's
-settings, the units, the sudo and polkit rules and the engine fragment. It does not print
+settings, the units, the `sudo` and polkit rules and the engine fragment. It does not print
 directories, the token or the certificates. It needs no root and writes nothing; without
 root, the fragment shows a pending fingerprint. A declaration at another path is passed with
 `--declaration <file>`, from anywhere. Every generated file carries a hash of its own
@@ -2101,7 +2101,7 @@ The provisioner names these after the instance, so two instances never share the
 | the token, the TLS files, the agent's settings | `/etc/dedalo_publication_host/<instance>/` |
 | the agent's service | `dedalo-publication-host-<instance>` |
 | the local socket (one machine) | `/run/dedalo_publication_host/<instance>/` |
-| the sudo rule and the polkit rule | one file each, named after the instance |
+| the `sudo` rule and the polkit rule | one file each, named after the instance |
 | the fapolicyd trust (fapolicyd hosts) | `/etc/fapolicyd/trust.d/dedalo_<instance>`, refreshed by `dedalo-pubhost-trust-<instance>` |
 | the v1 API's PHP-FPM pool, its socket and its `/var/lib/dedalo_publication_host/<instance>/v1/` | `dedalo_<instance>_v1`, `dedalo-<instance>-v1.sock` |
 | the site's web include | `/etc/dedalo_publication_host/<instance>/web.<server>.conf` |
@@ -2499,7 +2499,7 @@ The commands below use the example names; `provision` runs as in step 4.
 | `install.sh` says *another install.sh (or its init) is running for this instance* | a second `install.sh` was started while the first is still at its prompt or inside init | wait for the first one to finish; the lock disappears with its process |
 | `host.polkit` says polkit *is masked*, or that *the system bus cannot start it* | polkit is D-Bus-activated (an idle host runs no `polkitd`, and that is fine); here nothing can start it: the unit is masked, or the package's activation file `/usr/share/dbus-1/system-services/org.freedesktop.PolicyKit1.service` is missing or names another unit | `systemctl unmask polkit.service`; or reinstall the package (`apt reinstall polkitd` / `dnf reinstall polkit`), then run init again |
 | `host.sudo` says *`/etc/sudoers-rs` (the policy sudo-rs reads) does not include /etc/sudoers.d* | the installed `sudo` is sudo-rs (Ubuntu 26.04's default), and an `/etc/sudoers-rs` exists: sudo-rs then reads that file, never `/etc/sudoers` | `visudo -f /etc/sudoers-rs` and add `@includedir /etc/sudoers.d`, or delete `/etc/sudoers-rs` if it is not yours |
-| `host.sudo` lists a file as *not followed* | a file the policy includes is not owned by root, or others can write it (sudo itself does not read such a file), or its name holds `%h` (the host name, which init does not expand) | `chown root:root` and `chmod 0440` the file, or move the `@includedir /etc/sudoers.d` line into the policy file itself (`visudo -f` it) |
+| `host.sudo` lists a file as *not followed* | a file the policy includes is not owned by root, or others can write it (`sudo` itself does not read such a file), or its name holds `%h` (the host name, which init does not expand) | `chown root:root` and `chmod 0440` the file, or move the `@includedir /etc/sudoers.d` line into the policy file itself (`visudo -f` it) |
 | `host.chattr` stops init | `chattr` (the `e2fsprogs` package) is missing, which minimal images leave out; `apply` makes the audit trail append-only with it | `apt install e2fsprogs` / `dnf install e2fsprogs` |
 | `web.logs` asks to move the logs, or blocks naming `ProtectHome=` | the virtual host logs under the home; with a sandboxed web server unit (Ubuntu 26.04's `apache2.service`) it cannot even start that way | point `ErrorLog`/`CustomLog` (nginx: `error_log`/`access_log`) at `/var/log/apache2/museum.org/` (RHEL `/var/log/httpd/…`, nginx `/var/log/nginx/…`), test, reload, run init again |
 | `apply` refuses: *the web server's log directory … does not exist*, or *… is logrotate installed?* | the web server package (its `/var/log/<server>/`) or `logrotate` (its `/etc/logrotate.d/`) is not installed | install it, then run init (or `apply`) again |
@@ -2558,7 +2558,7 @@ The commands below use the example names; `provision` runs as in step 4.
 | the agent's journal says `STATE_ROOT` "belongs to another instance" | `state_root` names another instance's tree | give this instance its own state root (step 2) |
 | the agent's journal says its socket or address "is already accepting connections" | another agent already serves this instance or that address | stop the other agent; two instances never share a `listen` port |
 | the agent does not start, naming the client certificate authority, the certificate or the key | the file is missing, unreadable, not a PEM file of the right type, or the key is accessible to others | run `provision apply museum_org` again; never disable client verification |
-| `provision check` says a file "exists and was not written by this provisioner (no stamp) — move it aside", or "is stamped for …" | a file is already at a path the provisioner owns: for example `v2.unit` names an existing service, or an older sudo or polkit file sits there | choose another name in the declaration, or move the file aside |
+| `provision check` says a file "exists and was not written by this provisioner (no stamp) — move it aside", or "is stamped for …" | a file is already at a path the provisioner owns: for example `v2.unit` names an existing service, or an older `sudo` or polkit file sits there | choose another name in the declaration, or move the file aside |
 | `provision check` refuses a file "edited by hand" | a generated file no longer matches its own hash | move it aside or restore it; change the declaration instead and run `apply` again |
 | `provision check` says a retired file or tree "is not removed" | the declaration dropped something (the v1 pool, its log rotation, a v1 tree) and what is on disk is no longer what `apply` left: edited, unstamped, another instance's, or another owner or mode | inspect it; move it aside (or remove it yourself) and run `apply` again |
 

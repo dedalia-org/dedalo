@@ -75,11 +75,19 @@ Two consequences worth stating plainly, because both used to be manual steps:
 
 ### The commands
 
-All of them run from the daemon's package directory, as root:
+All of them run as root, so they run from a **root-owned** copy of the package, never from an engine checkout: its service user can rewrite that tree (its `node_modules` included), and root would run what they wrote. Copy it from `$SRC`, the release copy verified against its checksum in [Installing by hand › host_runtime](../install/manual_install.md#manual-host_runtime), once per release:
 
 ```bash
-cd /opt/dedalo/master_dedalo/publication/site_builder
-sudo bun run provision <verb> --instance <instance> [options]
+sudo install -d -o root -g root -m 0755 /opt/dedalo/provision
+sudo rm -rf /opt/dedalo/provision/site_builder
+sudo cp -R "$SRC"/publication/site_builder /opt/dedalo/provision/site_builder
+sudo bun install --cwd /opt/dedalo/provision/site_builder --frozen-lockfile --production --ignore-scripts
+```
+
+Every command then names that copy:
+
+```bash
+sudo bun run --cwd /opt/dedalo/provision/site_builder provision <verb> --instance <instance> [options]
 ```
 
 | Verb | What it does |
@@ -250,8 +258,7 @@ first and place the files afterwards; it will name exactly what it is waiting fo
 ### 3. Dry-run it
 
 ```bash
-cd /opt/dedalo/master_dedalo/publication/site_builder
-sudo bun run provision check --instance museum-d
+sudo bun run --cwd /opt/dedalo/provision/site_builder provision check --instance museum-d
 ```
 
 `check` writes nothing. It prints one line per pending action with the reason for it, and
@@ -276,7 +283,7 @@ the host no longer matches its declaration.
 ### 4. Apply
 
 ```bash
-sudo bun run provision apply --instance museum-d
+sudo bun run --cwd /opt/dedalo/provision/site_builder provision apply --instance museum-d
 ```
 
 It writes only what drifted, creates the group before the user, stamps each root's marker
@@ -362,7 +369,7 @@ such file, says which are enabled, and exits `1`; `apply` lists them and exits `
 a single site is a manual, deliberate act — remove its enabled link, `nginx -t && systemctl
 reload nginx`, then move its webspace aside — and the run tells you exactly which paths.
 
-Then `sudo bun run provision apply --instance museum-d`, and add the DNS record. TLS follows
+Then `sudo bun run --cwd /opt/dedalo/provision/site_builder provision apply --instance museum-d`, and add the DNS record. TLS follows
 `serving.prod.tls.mode`: `letsencrypt` (with `account_email`), `files` (with `certificate`
 and `key` paths), or `none` for a museum behind an upstream terminator. There is no default
 — a public heritage site is not a place to guess which of the three was meant.
@@ -401,11 +408,10 @@ own password file when `serving.preprod.auth.mode` is `htpasswd`.
 ## Checking for drift
 
 ```bash
-cd /opt/dedalo/master_dedalo/publication/site_builder
-sudo bun run provision check --all       # exit 1 if anything has drifted
-sudo bun run provision list --all        # what is declared here, and what each serves
-sudo bun run provision render --instance museum-d           # every artifact, to stdout
-sudo bun run provision render --instance museum-d --engine  # the pairing fragment alone
+sudo bun run --cwd /opt/dedalo/provision/site_builder provision check --all       # exit 1 if anything has drifted
+sudo bun run --cwd /opt/dedalo/provision/site_builder provision list --all        # what is declared here, and what each serves
+sudo bun run --cwd /opt/dedalo/provision/site_builder provision render --instance museum-d           # every artifact, to stdout
+sudo bun run --cwd /opt/dedalo/provision/site_builder provision render --instance museum-d --engine  # the pairing fragment alone
 ```
 
 `check` compares the body-hash stamp of every generated file against a fresh render, and the
@@ -425,8 +431,7 @@ matters — **live sites**. `adopt` turns that host into instance number one of 
 mechanism, moving as little as the new layout allows and telling you exactly what that is.
 
 ```bash
-cd /opt/dedalo/master_dedalo/publication/site_builder
-sudo bun run provision adopt --instance museum-a \
+sudo bun run --cwd /opt/dedalo/provision/site_builder provision adopt --instance museum-a \
   --from /opt/dedalo/master_dedalo/publication/site_builder \
   --declare /root/museum-a-extra.json
 ```
@@ -527,7 +532,7 @@ disagrees rather than quietly re-pointing the install.
 ## Decommissioning a museum
 
 ```bash
-sudo bun run provision remove --instance museum-a
+sudo bun run --cwd /opt/dedalo/provision/site_builder provision remove --instance museum-a
 ```
 
 It takes the whole tenancy off this host: it stops and disables the daemon, **removes the
@@ -600,11 +605,11 @@ treat the whole backup tree as secret material.
 2. Restore the bytes — the workspaces root, each webspace, the audit directory —
    **including hidden entries**. The `.dedalo_site_instance` markers and the `.releases`
    stores are dot-prefixed, and a root that comes back non-empty and unmarked is refused.
-3. `sudo bun run provision apply --instance <instance>` — this recreates the user and group,
+3. `sudo bun run --cwd /opt/dedalo/provision/site_builder provision apply --instance <instance>` — this recreates the user and group,
    re-asserts every ownership and mode, and rewrites every generated artifact. It creates a
    served symlink only when one is missing and never re-points an existing one, which is why
    the bytes go back first.
-4. `sudo bun run provision check --instance <instance>` must exit `0`.
+4. `sudo bun run --cwd /opt/dedalo/provision/site_builder provision check --instance <instance>` must exit `0`.
 
 Then **reconcile**, because a converged host is not a serving host: for each site, the
 served symlink must resolve, its target must be a non-empty directory, and the release it

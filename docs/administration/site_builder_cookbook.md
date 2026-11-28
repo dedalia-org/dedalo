@@ -51,9 +51,8 @@ Note what is *not* in there: no credential values, only the paths of root-owned 
 **2. Place the credentials** those paths name, then dry-run and apply:
 
 ```bash
-cd /opt/dedalo/master_dedalo/publication/site_builder
-sudo bun run provision check --instance museum-d    # writes nothing; exit 1 = drift
-sudo bun run provision apply --instance museum-d
+sudo bun run --cwd /opt/dedalo/provision/site_builder provision check --instance museum-d    # writes nothing; exit 1 = drift
+sudo bun run --cwd /opt/dedalo/provision/site_builder provision apply --instance museum-d
 ```
 
 `apply` mints the shared bearer into `secrets/SERVICE_TOKEN` itself. You never type it, and
@@ -300,7 +299,7 @@ host to write and no document root to point anywhere.
 - `sites[].webspace` overrides where the site's directory lives, for a museum whose site is
   already served from somewhere the host's convention does not cover.
 
-Then `sudo bun run provision apply --instance <instance>` and add the DNS record. TLS follows
+Then `sudo bun run --cwd /opt/dedalo/provision/site_builder provision apply --instance <instance>` and add the DNS record. TLS follows
 `serving.prod.tls.mode` — `letsencrypt`, `files` or `none` — and has no default. You can run
 as many sites as the declaration's `limits.max_sites` allows.
 
@@ -311,9 +310,9 @@ as many sites as the declaration's `limits.max_sites` allows.
 | Symptom | Likely cause | What to do |
 |---|---|---|
 | The **Site builder** panel shows "Not configured" | The engine's pairing keys are unset, or only some of them are — a transport with no instance or no token resolves to no transport at all | Append the pairing fragment with `scripts/site_builder_pair.ts`, restart the engine, register the tool. |
-| The panel shows "Configured, but not reachable" | The daemon is down, or the socket is not readable by the engine's group | `systemctl status dedalo-site-builder@<instance>`, then `sudo bun run provision check --instance <instance>` — a wrong `engine.group` in the declaration is exactly this symptom. |
+| The panel shows "Configured, but not reachable" | The daemon is down, or the socket is not readable by the engine's group | `systemctl status dedalo-site-builder@<instance>`, then `sudo bun run --cwd /opt/dedalo/provision/site_builder provision check --instance <instance>` — a wrong `engine.group` in the declaration is exactly this symptom. |
 | Everything answers, but every call is refused as an instance mismatch | This engine's `.env` names a different instance or a different token than the daemon it is talking to | The two must be one pairing. Re-read the daemon's fragment; a `.env` copied from another museum's server is the case this refusal exists to catch. |
-| The host stops matching what you think you configured | Somebody edited a generated file | `sudo bun run provision check --instance <instance>` names every drifted artifact; `apply` restores them. Change the declaration, never the generated file. |
+| The host stops matching what you think you configured | Somebody edited a generated file | `sudo bun run --cwd /opt/dedalo/provision/site_builder provision check --instance <instance>` names every drifted artifact; `apply` restores them. Change the declaration, never the generated file. |
 | The launcher is missing entirely | You are not an admin/developer, or the tool is not granted | The launcher lives in Area maintenance (admin/developer). For build access, grant `tool_sitebuilder` in the user's profile. |
 | A build fails | The agent's code does not build | Read the build log in the chat; ask the agent to fix the specific error it reports. |
 | The preview is blank | The site fetched no data, or a runtime error | Ask the agent to handle empty results and check the browser console; confirm the table and column names with `get_schema`. |

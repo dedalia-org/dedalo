@@ -92,7 +92,7 @@ fi
 U=$(sudo systemctl show -p User --value "dedalo-ts@$I")
 DIR=$(sudo systemctl show -p WorkingDirectory --value "dedalo-ts@$I")
 F="/etc/systemd/system/dedalo-ts@$I.service.d/10-dedalo-install.conf"
-PIN_NOW=$(sudo sed -n 's#^ExecStart=/opt/dedalo/bun/\([^/]*\)/bun.*#\1#p' "$F" | head -1)
+PIN_NOW=$(sudo sed -n 's#^ExecStart=/opt/dedalo/bun/\([^/]*\)/bun.*#\1#p' "/etc/systemd/system/dedalo-ts@$I.service.d/10-dedalo-install.conf" | head -1)
 printf 'instance=%s user=%s tree=%s\n' "$I" "$U" "$DIR"
 printf 'drop-in=%s runtime-pin=%s code-pin=%s\n' "$F" "$PIN_NOW" "$(sudo -u "$U" cat "$DIR/.bun-version")"
 [ -n "$PIN_NOW" ] || echo "STOP: no ExecStart in $F — this is not an installer instance"
@@ -233,7 +233,7 @@ The old directory is untouched, which is the point: it is the rollback, and any 
 The unit is a copy taken at install time: no update rewrites it, which is why this step is manual. The interpreter line lives in the instance's drop-in — `$F`, set in step 1 — one line containing the version you are replacing.
 
 ```bash
-sudo grep -n '^ExecStart' "$F"
+sudo grep -n '^ExecStart' "/etc/systemd/system/dedalo-ts@$I.service.d/10-dedalo-install.conf"
 ```
 
 On the example host those lines read:
@@ -249,8 +249,8 @@ Rewrite the version in the path, keeping the empty `ExecStart=` line above it, a
 if [ -z "$PIN" ] || [ -z "$PIN_NOW" ] || [ ! -f "$F" ]; then
   echo "STOP: PIN, PIN_NOW or F is missing — re-run steps 1 and 2 in THIS shell"
 else
-  sudo sed -i "s#^ExecStart=/opt/dedalo/bun/$PIN_NOW/bun#ExecStart=/opt/dedalo/bun/$PIN/bun#" "$F"
-  sudo grep -n '^ExecStart' "$F"
+  sudo sed -i "s#^ExecStart=/opt/dedalo/bun/$PIN_NOW/bun#ExecStart=/opt/dedalo/bun/$PIN/bun#" "/etc/systemd/system/dedalo-ts@$I.service.d/10-dedalo-install.conf"
+  sudo grep -n '^ExecStart' "/etc/systemd/system/dedalo-ts@$I.service.d/10-dedalo-install.conf"
 fi
 ```
 
@@ -350,7 +350,7 @@ The runtime step has an undo as small as itself: point the unit back and restart
 if [ -z "$PIN" ] || [ -z "$PIN_NOW" ] || [ ! -f "$F" ]; then
   echo "STOP: PIN, PIN_NOW or F is missing — re-run steps 1 and 2 in THIS shell"
 else
-  sudo sed -i "s#^ExecStart=/opt/dedalo/bun/$PIN/bun#ExecStart=/opt/dedalo/bun/$PIN_NOW/bun#" "$F"
+  sudo sed -i "s#^ExecStart=/opt/dedalo/bun/$PIN/bun#ExecStart=/opt/dedalo/bun/$PIN_NOW/bun#" "/etc/systemd/system/dedalo-ts@$I.service.d/10-dedalo-install.conf"
   sudo systemctl daemon-reload
   sudo systemctl restart "dedalo-ts@$I"
 fi

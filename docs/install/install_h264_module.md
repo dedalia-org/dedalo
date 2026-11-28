@@ -79,20 +79,23 @@ dnf groupinstall "Development Tools"           # the RHEL family
 dnf install httpd-devel
 ```
 
+Build it as root, in a root-owned directory (`make install` runs as root what the build wrote, so no other account may write there). Unpack the source tree into `/usr/local/src/mod_h264_streaming-3.0.0` as root, then:
+
 ```shell
-cd mod_h264_streaming-3.0.0
-./configure
-make
-sudo make install
+cd /usr/local/src/mod_h264_streaming-3.0.0
+sudo /usr/local/src/mod_h264_streaming-3.0.0/configure
+sudo make -C /usr/local/src/mod_h264_streaming-3.0.0
+sudo make -C /usr/local/src/mod_h264_streaming-3.0.0 install
 ```
 
 ??? tip "macOS"
     Apple removed `apxs` in 10.13+, so point `configure` at Homebrew's copy:
 
     ```shell
-    ./configure --with-apxs='/opt/homebrew/Cellar/httpd/2.4.57_1/bin/apxs'
-    make
-    sudo make install
+    cd /usr/local/src/mod_h264_streaming-3.0.0
+    sudo /usr/local/src/mod_h264_streaming-3.0.0/configure --with-apxs='/opt/homebrew/Cellar/httpd/2.4.57_1/bin/apxs'
+    sudo make -C /usr/local/src/mod_h264_streaming-3.0.0
+    sudo make -C /usr/local/src/mod_h264_streaming-3.0.0 install
     ```
 
 ## It composes with the media access gate

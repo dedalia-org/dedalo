@@ -56,7 +56,7 @@ A few resources are installed once per host and used by every instance. The inst
 
 ## Adding an instance
 
-Run the installer again, choose **Production**, and type another instance name (for example `archive`) on the first screen:
+Run the installer again, choose **Production**, and type another instance name (for example `archive`) on the first screen. `install.sh` is a copy you downloaded, never the one inside the instance folder.
 
 ```shell
 sudo sh install.sh
@@ -119,7 +119,7 @@ SHA=$(curl -fsSL --proto =https "$URL.sha256" | cut -c1-64)
 sudo sh install.sh --release "$URL" --release-sha256 "$SHA" -- --route production --instance <i> --refresh-units
 ```
 
-`install.sh` is a copy you downloaded (the archive carries one), never the one inside the instance folder. Compare `$SHA` with the digest listed for the release on GitHub before the last line ([Get Dédalo](index.md#get-dedalo)). The bootstrap hashes the archive and refuses it when the digest differs, then stages it root-owned under `/var/lib/dedalo-install/release/<sha256>/`. The installer runs `--refresh-units` only from that staged release. It never runs a file of the instance folder: that folder belongs to the service user, and a file there that root runs could be replaced by anyone who gains the service user's rights. The command also refuses an archive of a different release than the one the instance runs, naming both.
+`install.sh` is a copy you downloaded, never the one inside the instance folder. The archive carries one. Compare `$SHA` with the digest listed for the release on GitHub before the last line ([Get Dédalo](index.md#get-dedalo)). The bootstrap hashes the archive and refuses it when the digest differs, then stages it root-owned under `/var/lib/dedalo-install/release/<sha256>/`. The installer runs `--refresh-units` only from that staged release. It never runs a file of the instance folder: that folder belongs to the service user, and a file there that root runs could be replaced by anyone who gains the service user's rights. The command also refuses an archive of a different release than the one the instance runs, naming both.
 
 - **The manifest does not record the plan's places.** The update's `host_units` check offers this command when the manifest has no `planned` entry, even when every template is current. A start refused on a moved `MEDIA_PATH`, `DEDALO_BACKUP_DIR` or `SERVER_UNIX_SOCKET` under such a manifest names the command too (see above).
 - **The release you updated to changed a unit template.** The update's post-verification check `host_units` compares the host's templates with the release's render and, when they differ, records this command in the run's journal, in `bun run update status` (the *to do (as root)* line) and in the server log. It never runs it. On an instance installed before the writable-roots release (its drop-in names no manifest) the command is offered after every update, and its `<i>` is the instance of the `dedalo-ts@<i>` unit the server runs as, or, when that unit cannot be read, the instance the host registry `/var/lib/dedalo-install/instances/` records for the install folder. When neither tells, the check shows the command with `<i>` and says so, but offers no command: put the instance's name there. A server running under a unit the installer does not make (a hand-deployed unit) is offered no command at all.

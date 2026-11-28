@@ -496,6 +496,8 @@ render > "/etc/systemd/system/dedalo-ts@$I.service.d/dedalo-writable-roots.json"
 EOF
 ```
 
+Its `refresh` line is the command that re-renders the units; `install.sh` is a copy you downloaded, never the one inside the instance folder.
+
 The backup set: three stores — the database, the media and the private directory — each from the root-owned bin directory, all run as the service user, with the `.env` as their environment:
 
 ```shell

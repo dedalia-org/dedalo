@@ -63,7 +63,7 @@ The socket's directory is the instance's own (`0750`): `curl` reaches it as root
 
 | Refusal | Fix |
 | --- | --- |
-| `the production route must run as root: sudo sh install.sh …` | run it with `sudo` |
+| `the production route must run as root: sudo sh install.sh …` | run it with `sudo`. `install.sh` is a copy you downloaded, never the one inside the instance folder. |
 | `account <u> is a system account (uid <n>) — …` | a leftover of an earlier install (`ded_<i>` created as a system account) or a system account: remove it with `userdel`, or choose another `--service-user` |
 | `service user <u> is already the service user of instance <j> (<file>) — …`, the same for the group | one account and one group per instance: choose another, or remove the stale `<file>` |
 | `install folder <d> overlaps instance <j>'s folder <dj> (…) — …` | choose a folder of its own (`--install-dir`) |
@@ -114,8 +114,8 @@ The Docker and Trial routes are different: Docker publishes their ports with its
 **Fix.** Install the CA's certificate in this machine's trust store, then run the same command again (or `--resume`):
 
 ```shell
-sudo cp <your CA>.crt /usr/local/share/ca-certificates/ && sudo update-ca-certificates   # Debian, Ubuntu
-sudo cp <your CA>.crt /etc/pki/ca-trust/source/anchors/ && sudo update-ca-trust          # RHEL family
+sudo cp /path/to/<your CA>.crt /usr/local/share/ca-certificates/ && sudo update-ca-certificates   # Debian, Ubuntu
+sudo cp /path/to/<your CA>.crt /etc/pki/ca-trust/source/anchors/ && sudo update-ca-trust          # RHEL family
 ```
 
 Every computer that opens the site needs the same CA, or its browser warns.
@@ -461,9 +461,11 @@ systemctl cat dedalo-ts@<i>    # what the unit and its drop-ins actually say
 
     ```shell
     sudo groupadd <name> && sudo usermod -g <name> <service user>
-    sudo chown -R <service user>:<name> <install home> <media path>
+    sudo chown -R <service user>:<name> /home/ded_<i> /srv/dedalo/<i>/dedalo/media
     sudo usermod -aG <name> www-data && sudo systemctl restart apache2
     ```
+
+    The two folders are the installer's defaults (the install folder and `MEDIA_PATH`); name yours.
 
     On an upgraded install this is a documented migration step, with the reasoning:
     [Phase E](migrating_from_v6.md#82-give-the-adopted-user-its-own-group).

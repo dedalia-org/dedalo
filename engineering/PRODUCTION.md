@@ -1496,6 +1496,8 @@ writes ONE line to stderr (one journal line) and exits **78**
 | none of the four, but `install_status` is `sealed` | `configuration missing: … Restore .env from backup — do not reinstall over it` |
 | `install_status` is anything but `sealed` (the installer writes `terminal_installing` while it runs) | `install not finished … finish it with the installer's --resume (production: sudo sh install.sh --route production --instance <i> --resume; …)` |
 
+In every `sudo sh install.sh` form above, `install.sh` is a copy you downloaded, never the one inside the instance folder.
+
 A PARTIAL configuration (one to three of the four keys) is misconfigured, not
 unconfigured: the config import throws the precise missing-key error and the
 process exits 1, bounded by the unit's start limit.

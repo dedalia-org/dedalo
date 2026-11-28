@@ -35,7 +35,7 @@ The Production route installs from a **release archive** — or from a git check
 | a release archive (Production) | the official code server publishes each release at `https://master7.dedalo.dev/dedalo/install/code/<version>/<version>.zip`, and its sha256 beside it, at the same address with `.sha256` added. The releases are also listed at `https://github.com/dedalia-org/dedalo/releases` |
 | a checkout (Docker, Trial, Developer — or Production at a release tag) | `git clone https://github.com/dedalia-org/dedalo.git`, then `git checkout v<version>` for a release. Keep the git remote: a Docker update builds from the release's tag. Under `sudo`, the bootstrap installs the installer's dependencies as the checkout's owner: root never writes in it |
 
-Unpack the archive and run `install.sh` from it, or let the bootstrap fetch and check it for you:
+Unpack the archive and run `install.sh` from it, or let the bootstrap fetch and check it for you. `install.sh` is a copy you downloaded, never the one inside the instance folder.
 
 ```shell
 sudo sh install.sh --release https://master7.dedalo.dev/dedalo/install/code/<version>/<version>.zip \
@@ -65,7 +65,7 @@ A Debian installed with a root password has no `sudo`, and these pages assume it
 
 ## One command
 
-Every install starts the same way, from the release (or the checkout) of Dédalo:
+Every install starts the same way, from the release (or the checkout) of Dédalo. `install.sh` is a copy you downloaded, never the one inside the instance folder.
 
 ```shell
 sudo sh install.sh        # production: it changes the host, so it runs as root

@@ -38,7 +38,7 @@
 #      install the instance runtime from this same verified zip;
 #   4. the installer's own dependencies (a release carries no node_modules):
 #      `bun install --frozen-lockfile --production --ignore-scripts`, only when
-#      the tree has none. Under sudo in a checkout that is NOT root's (an
+#      the tree has none. Run as root in a checkout that is NOT root's (an
 #      operator's clone), they are installed BY THAT CHECKOUT'S OWNER (runuser,
 #      a root-owned copy of the verified Bun it can run): root never writes in
 #      a user's tree (campaign 3 C3-24 — a root-owned node_modules the user
@@ -54,6 +54,7 @@
 # 0755; bun/<pin>/ and release/<sha256>/ under it 0700); otherwise
 # ${XDG_CACHE_HOME:-~/.cache}/dedalo-install (0700). Production needs root:
 # `sudo sh install.sh …` (the installer itself says so when it is not).
+# `install.sh` is a copy you downloaded, never the one inside the instance folder.
 #
 # Library mode (the gates): `set -- --lib; . ./install.sh` defines the
 # functions and runs nothing. POSIX sh: no bash-isms, no `local`. Functions

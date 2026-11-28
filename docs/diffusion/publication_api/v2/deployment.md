@@ -253,8 +253,10 @@ PORT=80
 BASE_PATH=
 ```
 
+Binding port 80 needs root, and root then runs the service's code: run it from a **root-owned** copy of `publication/server_api/v2` (here `/opt/dedalo/publication_api_v2`, its `.env` included), never from a tree another account can write:
+
 ```bash
-sudo bun run start   # root needed to bind port 80
+sudo bun run --cwd /opt/dedalo/publication_api_v2 start
 ```
 
 With `BASE_PATH=` the API is served at the root (`GET /`, `GET /databases`, …). There is no trusted proxy here, so `TRUST_PROXY` derives to `false` and forwarding headers are ignored for rate limiting — nothing to set. Forcing it on (`TRUST_PROXY=true`) is refused at startup unless `TRUST_PROXY_IN_STANDALONE=true` states that a proxy you control terminates every request.

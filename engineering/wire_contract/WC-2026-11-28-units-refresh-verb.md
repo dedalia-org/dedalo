@@ -116,6 +116,24 @@
   parses and runs the manual's own sed expressions. The manual's unit block gains a post-render
   check: each unit's `Exec` programs through `test -x`, which also catches a unit rendered by the
   pre-addendum-6 whole-word expression (`@/opt/dedalo/bin@/bun`, missed by the `grep`).
+- **Addendum 8 (2026-11-28, seventh review #2):** rule A judges EVERY operand of a root command,
+  a bare word included; only an exact per-program grammar (`PROGRAM_GRAMMARS`) makes a word a
+  name, and a program that resolves its file in the working directory must name it (`make -C`,
+  `bun --cwd`). The pages name root's files absolutely: the site builder's provisioner runs from a
+  root-owned copy (`/opt/dedalo/provision/site_builder`, copied from the verified `$SRC`, deps
+  installed as root) through `bun run --cwd`; the Publication API v2 standalone mode from a
+  root-owned `/opt/dedalo/publication_api_v2`; the H.264 module builds in a root-owned
+  `/usr/local/src/…` through `make -C`; cosign downloads into a root-owned dir; a CA certificate and
+  the media-rules source are named by absolute paths; prose `sudo` is backticked.
+- **Addendum 9 (2026-11-28, owner decision on the bootstrap spelling, "keep as-is, exempt"):**
+  `sudo sh install.sh …` stays RELATIVE, as approved; rule A exempts each spelling EXACT
+  (`BOOTSTRAP_SPELLINGS`, and the verb refusal's `BOOTSTRAP_REFUSAL`): a new or altered spelling is
+  red, a listed one no text holds is red. Every text holding one (the pages, install.sh, the verb
+  refusal) also states the rule: "`install.sh` is a copy you downloaded, never the one inside the
+  instance folder." — the refusal text gains that sentence. **OWNER-ACCEPTED RISK:** a relative
+  `install.sh` resolves in the operator's working directory; an operator who runs it from inside
+  an instance tree runs, as root, a file the service user can write. No gate can prevent that
+  from a page; the prose rule carries it.
 - **Not changed:** the update run still never writes `/etc/systemd` (it offers, root runs); the
   `/health` wire view; a pre-RCD-04 manifest keeps its old `refresh` bytes until the verb re-renders it
   (harmless — nothing reads it).

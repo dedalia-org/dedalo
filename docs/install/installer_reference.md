@@ -1286,7 +1286,7 @@ removed — only the ones that appeared since the install started.
 ## Production host steps
 
 On `--route production` the installer runs as **root** (`sudo sh install.sh …`; a
-production run without root is refused with that command) and does the whole
+production run without root is refused with that command; `install.sh` is a copy you downloaded, never the one inside the instance folder) and does the whole
 host, as named steps with the same plan, state, resume and abort as the engine
 steps. Its record lives in `/var/lib/dedalo-install/<instance>/` (`0700`, root's);
 the engine steps run in ONE child, **as the instance user**, with their own
@@ -1354,7 +1354,7 @@ copies. After you change the media access mode, refresh them (the installer
 prints this command on Done):
 
 ```shell
-sudo /opt/dedalo/instances/<i>/bin/dedalo-media-rules.sh --source <MEDIA_PATH> \
+sudo /opt/dedalo/instances/<i>/bin/dedalo-media-rules.sh --source /srv/dedalo/<i>/dedalo/media \
   --dest /etc/nginx/dedalo/<i> --reload /usr/sbin/nginx nginx
 ```
 
@@ -1423,7 +1423,7 @@ refuses, before it reads or writes anything:
 Why an archive and not a file on the host: the instance folder belongs to the
 service user. A file there that root runs could be rewritten by anyone who gains
 that user's rights, for example through a flaw in the engine, and then root
-would run it. `install.sh` is likewise a copy you downloaded, never the one
+would run it. Likewise, `install.sh` is a copy you downloaded, never the one
 inside the instance folder. The engine, the update panel and the docs name this
 command wherever a re-render is needed, and the boot refusal does too.
 

@@ -113,7 +113,7 @@ How the two rules work is in [The web server site](reverse_proxy.md#how-the-medi
 
 ## Run the installer
 
-From the release of Dédalo ([Get Dédalo](index.md#get-dedalo)), as root:
+From the release of Dédalo ([Get Dédalo](index.md#get-dedalo)), as root. `install.sh` is a copy you downloaded, never the one inside the instance folder.
 
 ```shell
 sudo sh install.sh
