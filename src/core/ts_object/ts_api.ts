@@ -753,6 +753,25 @@ async function assertCompleteSiblingList(
 	});
 }
 
+/**
+ * save_order rewrites the order component ON EACH CHILD RECORD
+ * (`locator.section_tipo`, sortChildren), and the children of one parent may
+ * live in a section other than the request-named `source.section_tipo` (every
+ * hierarchy20 virtual shares one order component). So write (2) is required
+ * on EVERY distinct child section, refused up front, before the transaction:
+ * one unwritable section refuses the whole list — never half-applied. The
+ * parent record itself is not written, so its section is not gated here.
+ * RCD-20, WC-2026-11-28-save-order-section-binding.
+ */
+async function requireChildSectionsWrite(
+	principal: Principal,
+	arLocators: readonly { section_tipo: string }[],
+): Promise<void> {
+	for (const childSectionTipo of new Set(arLocators.map((locator) => locator.section_tipo))) {
+		await requireSectionLevel(principal, childSectionTipo, 2);
+	}
+}
+
 export async function saveOrder(rqo: Rqo, principal: Principal): Promise<TsApiOutcome> {
 	const source = (rqo.source ?? {}) as Record<string, unknown>;
 	const sectionTipo = source.section_tipo as string;
@@ -786,6 +805,9 @@ export async function saveOrder(rqo: Rqo, principal: Principal): Promise<TsApiOu
 		});
 	}
 	const parentSectionId = coercedParentSectionId;
+	// RCD-20: the order lands on each CHILD's record, so write is required on
+	// every child section the list names — not only on the request-named one.
+	await requireChildSectionsWrite(principal, arLocators);
 
 	let result: Awaited<ReturnType<typeof sortChildren>>;
 	try {

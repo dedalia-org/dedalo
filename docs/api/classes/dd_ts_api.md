@@ -14,7 +14,7 @@ Registered actions (`src/core/api/handlers/dd_ts_api.ts`): `get_node_data`, `get
 ## Common contract
 
 - **`section_id` is an int.** Every `section_id` in this API's body addresses a tree node, i.e. a matrix record, and is canonicalized at one door. A legacy numeric string still coerces (counted, deprecated); anything that is not an address — a synthetic token, a zero-padded external id — refuses as `section_id.not_an_address`.
-- **Permission** is the section grant on `source.section_tipo`: reads need level ≥ 1, writes level ≥ 2.
+- **Permission** is the section grant on `source.section_tipo`: reads need level ≥ 1, writes level ≥ 2. `save_order` also needs level ≥ 2 on every section its `ar_locators` name, because the order is written on each child's record.
 - **Envelope v2.** Success is `{ ok: true, request_id, data, … }`; the payload the tree client consumes is `data`. A refusal is `{ ok: false, request_id, error: { code, category, message, label_key, retryable } }` carrying the registry's HTTP status — a failure is no longer an HTTP-200 body with `result: false`, and there is no `result` key (the v1 `{ result, msg, errors }` shape was removed on 2026-08-16).
 - **Non-fatal findings** ride as the top-level `errors` extension key (an incomplete `section_map`, for instance). An empty set emits no key at all. A warning never becomes a refusal: `add_child` still creates the node.
 
@@ -210,7 +210,7 @@ Write the sibling order of a parent's children.
 
 - `source`: object (required)
     - `section_tipo`: string (required) — the children's section.
-    - `ar_locators`: array (required) — the siblings **in their new order**, each `{ section_tipo, section_id }`. The order value is the position in this array; there is no `order` key on a locator.
+    - `ar_locators`: array (required) — the siblings **in their new order**, each `{ section_tipo, section_id }`. The order value is the position in this array; there is no `order` key on a locator. Every distinct `section_tipo` in the list must be writable (level ≥ 2): one read-only section refuses the whole call with `perm.denied` and nothing is written. Each sibling's order is stored on its own section's order component (`section_map.thesaurus.order`). See `WC-2026-11-28-save-order-section-binding`.
     - `parent_section_tipo`: string (required) and `parent_section_id`: int (required) — the parent whose children are being ordered. Both are mandatory: without them the write has no node to lock and no relation to resolve.
 
 ### Returns
