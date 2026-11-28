@@ -183,6 +183,13 @@ export const ROW_CONTRACT: ReadonlyMap<string, RowContract> = new Map<string, Ro
 		'test/unit/diffusion_global_table_native.test.ts',
 		{ rises: ['rows_inserted', 'rows_deleted', 'rows_updated'] },
 	],
+	// RCD-14 (2026-11-28): each leg fills its dedalo_ts_zzdelchunk_* table with literal
+	// INSERTs (70,001 ghosts) and the chunked unpublish DELETEs them; C3's locked chunk
+	// rolls back, then its retry deletes.
+	[
+		'test/unit/diffusion_delete_chunked_native.test.ts',
+		{ rises: ['rows_inserted', 'rows_deleted'] },
+	],
 	[MEASURE_SELF_GATE, { rises: ['rows_inserted', 'rows_deleted'] }],
 	[
 		'test/unit/diffusion_row_size_native.test.ts',
