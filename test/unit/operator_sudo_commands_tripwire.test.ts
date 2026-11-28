@@ -36,7 +36,7 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, normalize, relative } from 'node:path';
+import { dirname, join, normalize, relative } from 'node:path';
 import { parse } from '@babel/parser';
 import { notFinishedSentence, notInstalledSentence } from '../../src/config/install_state.ts';
 import { BOOTSTRAP_RULE, unitsRefreshCommand } from '../../src/config/units_refresh_command.ts';
@@ -56,7 +56,7 @@ import {
 	VERIFIED_STAGE_ROOT,
 } from '../../src/core/install/host/production/refresh_units_verb.ts';
 import { refreshInstanceUnits } from '../../src/core/install/host/production/units_refresh.ts';
-import type { CommandRunner } from '../../src/core/install/host/runner.ts';
+import type { CommandRunner, RecordedResponse } from '../../src/core/install/host/runner.ts';
 import { writableRoots } from '../../src/core/install/host/systemd/render.ts';
 import type { InstallAnswers } from '../../src/core/install/install_plan.ts';
 import {
@@ -74,6 +74,7 @@ import { type AstNode, NOT_CODE_KEYS } from '../helpers/ast_walk.ts';
 import {
 	BUN_PIN,
 	freshRequest,
+	hostResponses,
 	INSTANCE,
 	productionPlan,
 	REPO_ROOT,
@@ -81,6 +82,7 @@ import {
 	SCRATCH_DIR,
 	scratchFilePaths,
 	systemdTemplateNames,
+	UNIT_RAN,
 } from '../helpers/install_host_scratch.ts';
 import {
 	emitterSourceFiles,
@@ -933,60 +935,49 @@ const BOOTSTRAP_SPELLINGS: readonly string[] = [
  * THE ENGINE'S OWN BOOTSTRAP LINES (eighth review #2) — the real runtime strings, each
  * judged like a page: its spellings exact (`BOOTSTRAP_EMITTED`), the rule beside them.
  */
-const EMITTED_BOOTSTRAP: readonly { page: string; file: string; text: string }[] = [
+const EMITTED_BOOTSTRAP: readonly { page: string; text: string }[] = [
 	{
 		page: 'src/config/install_state.ts not installed',
-		file: 'src/config/install_state.ts',
 		text: notInstalledSentence('ENTITY', '/x/.env'),
 	},
 	{
 		page: 'src/config/install_state.ts not finished',
-		file: 'src/config/install_state.ts',
 		text: notFinishedSentence('terminal_installing'),
 	},
 	{
 		page: 'host/production/preflight.ts ROOT_REQUIRED_SENTENCE',
-		file: 'src/core/install/host/production/preflight.ts',
 		text: ROOT_REQUIRED_SENTENCE,
 	},
 	{
 		page: 'host/host_executor.ts PRODUCTION_NOT_ROOT_SENTENCE',
-		file: 'src/core/install/host/host_executor.ts',
 		text: PRODUCTION_NOT_ROOT_SENTENCE,
 	},
 	{
 		page: 'install_plan.ts REFRESH_UNITS_ALONE_SENTENCE',
-		file: 'src/core/install/install_plan.ts',
 		text: REFRESH_UNITS_ALONE_SENTENCE,
 	},
 	{
 		page: 'host/production/refresh_units_cli.ts',
-		file: 'src/core/install/host/production/refresh_units_cli.ts',
 		text: REFRESH_UNITS_NOT_ROOT_SENTENCE,
 	},
 	{
 		page: 'probes.ts PRODUCTION_PRIVILEGE_DETAIL',
-		file: 'src/core/install/probes.ts',
 		text: PRODUCTION_PRIVILEGE_DETAIL,
 	},
 	{
 		page: 'screen_text.ts reviewRoot',
-		file: 'src/core/install/screen_text.ts',
 		text: NOTICE_TEXT.reviewRoot,
 	},
 	{
 		page: 'screen_text.ts productionQuitRoot (install_main)',
-		file: 'src/core/install/screen_text.ts',
 		text: NOTICE_TEXT.productionQuitRoot,
 	},
 	{
 		page: 'screen_text.ts writtenNext',
-		file: 'src/core/install/screen_text.ts',
 		text: DONE_TEXT.writtenNext('production'),
 	},
 	{
 		page: 'screen_text.ts keptAnswers',
-		file: 'src/core/install/screen_text.ts',
 		text: DONE_TEXT.keptAnswers('/root/answers.json', 'production').join('\n'),
 	},
 ];
@@ -999,10 +990,12 @@ const BOOTSTRAP_EMITTED: readonly string[] = [
 	'sudo sh install.sh --answers /root/answers.json',
 ];
 
-/** The spellings a failed production run's hint and the kept-answers command print (leg d4, outcome). */
+/** The spellings a failed production run's hint (unserved and served) and the kept-answers command print (leg d4, outcome). */
 const BOOTSTRAP_OUTCOME: readonly string[] = [
 	'sudo sh install.sh --route production --instance demo --resume',
 	'sudo sh install.sh --route production --instance demo --abort --confirm-database dedalo_demo',
+	// the served branch's partial undo (eleventh review #1: driven, so judged)
+	'sudo sh install.sh --route production --instance demo --abort',
 	'sudo sh install.sh --route=production --instance=demo --entity=demo --langs=lg-eng --app-lang=lg-eng --data-lang=lg-eng --web-server=nginx --server-name=demo.example.org --letsencrypt-email=ops@example.org',
 ];
 
@@ -1505,7 +1498,7 @@ function installerLiteralOffences(found: ReadonlyMap<string, readonly string[]>)
 	return offences;
 }
 
-// ── root A: the door's CALLERS are derived, and each is judged (tenth review #2) ──
+// ── the door's ROOT NAMES, derived from the door (tenth review #2) ──
 
 /** The identifier references of `root` (a property name, an object key, an import/export name is none). */
 function references(root: unknown): AstNode[] {
@@ -1594,129 +1587,552 @@ function rootDoorNames(): Set<string> {
 	return new Set([...reaching].filter((name) => exported.has(name)));
 }
 
-/** The direct callers of `names` among `files`: per file, each name it references (an alias followed), counted. */
-function callersOf(
+// ── leg (i): the door's CALL SITES are derived, and each site's printed text is judged ──
+//
+// Eleventh review: the census is per CALL SITE, not per file (#1); a namespace import,
+// a dynamic import or a re-export of the door is refused outright, a member access
+// (`x.name`, `x['name']`) and a destructured rename count, and wrappers and bindings
+// are followed to a fixpoint (#2/#3); leg (i) runs the judging legs ITSELF (#4).
+// Why no runtime spy recording each call's file:line: JSC drops a frame from
+// `Error().stack` at a proper tail call (`return routeInstallerCommand(…)` — the
+// door's callers are mostly that shape), so a stack-recorded site is not the site.
+// The site's own SOURCE is: its template text must appear in a text a leg judged.
+
+/** The repo-relative file an import / export source of `page` names; null = a package. */
+function resolvedSource(page: string, source: string): string | null {
+	if (!source.startsWith('.')) return null;
+	const path = normalize(join(dirname(page), source));
+	return /\.(ts|js)$/.test(path) ? path : `${path}.ts`;
+}
+
+/** Every node of `root` with its ancestors (outermost first) and the key it sits under. */
+function walkWithAncestors(
+	root: AstNode,
+	visit: (node: AstNode, ancestors: readonly AstNode[], key: string) => void,
+): void {
+	const ancestors: AstNode[] = [];
+	const go = (node: unknown, key: string): void => {
+		if (Array.isArray(node)) {
+			for (const child of node) go(child, key);
+			return;
+		}
+		if (node === null || typeof node !== 'object') return;
+		const typed = node as AstNode;
+		if (typeof typed.type !== 'string') return;
+		visit(typed, ancestors, key);
+		ancestors.push(typed);
+		for (const [childKey, child] of Object.entries(typed)) {
+			if (!NOT_CODE_KEYS.has(childKey) && typeof child === 'object') go(child, childKey);
+		}
+		ancestors.pop();
+	};
+	go(root, '');
+}
+
+/** Parents under which an identifier is a declaration, a binding or a type, never a read. */
+const NOT_A_READ = new Set([
+	'ImportSpecifier',
+	'ImportDefaultSpecifier',
+	'ImportNamespaceSpecifier',
+	'ExportSpecifier',
+	'ArrayPattern',
+	'RestElement',
+	'LabeledStatement',
+	'BreakStatement',
+	'ContinueStatement',
+]);
+
+/** The name `node` READS: an identifier, or a member's property (`x.name`, `x['name']`); null = none. */
+function readName(node: AstNode, ancestors: readonly AstNode[], key: string): string | null {
+	const parent = ancestors.at(-1);
+	if (node.type === 'MemberExpression' || node.type === 'OptionalMemberExpression') {
+		const property = node.property as AstNode;
+		if (node.computed !== true && property.type === 'Identifier') return String(property.name);
+		if (node.computed === true && property.type === 'StringLiteral') return String(property.value);
+		return null;
+	}
+	if (node.type !== 'Identifier' || parent === undefined) return null;
+	if (key === 'id' || key === 'params' || key === 'label') return null;
+	if (
+		NOT_A_READ.has(parent.type) ||
+		(parent.type.startsWith('TS') && !TS_EXPRESSIONS.has(parent.type))
+	)
+		return null;
+	if (
+		(parent.type === 'MemberExpression' || parent.type === 'OptionalMemberExpression') &&
+		key === 'property'
+	)
+		return null;
+	if (key === 'key' && parent.computed !== true) return null;
+	if (parent.type === 'AssignmentPattern' && key === 'left') return null;
+	// `{ name: local }` in a destructuring: a binding (its rename is followed, below)
+	if (
+		key === 'value' &&
+		parent.type === 'ObjectProperty' &&
+		ancestors.at(-2)?.type === 'ObjectPattern'
+	)
+		return null;
+	return String(node.name);
+}
+
+/** TS nodes that hold an expression (a read inside one IS a read). */
+const TS_EXPRESSIONS = new Set(['TSAsExpression', 'TSNonNullExpression', 'TSSatisfiesExpression']);
+
+/** What a site's value passes through on its way to the printed text (folded where foldable). */
+const CARRIERS = new Set([
+	'CallExpression',
+	'OptionalCallExpression',
+	'TemplateLiteral',
+	'BinaryExpression',
+	'ArrayExpression',
+	'SpreadElement',
+	'ConditionalExpression',
+	'LogicalExpression',
+	'AwaitExpression',
+	'ParenthesizedExpression',
+	...TS_EXPRESSIONS,
+]);
+
+/** A site's fingerprint needs this many letters of its own template text (fewer: no fingerprint). */
+const FINGERPRINT_LETTERS = 12;
+
+/** A tracked name: the door's (anywhere), a wrapper's (its file, or an importer of it), a binding's (its scope). */
+interface Tracked {
+	name: string;
+	page: string | null;
+	exported?: boolean;
+	scope?: AstNode;
+}
+
+/**
+ * One door call site, by `page › top-level declaration › name#k`: `text` = its value
+ * reaches a template whose own text (`pattern`, unknown parts `UNKNOWN`) is the site's
+ * fingerprint; `wrapper` / `binding` = it is returned by a named function / bound to a
+ * name, whose own sites are followed; `bare` = none of these (listed with a needle).
+ */
+interface DoorSite {
+	key: string;
+	line: number;
+	kind: 'text' | 'wrapper' | 'binding' | 'bare';
+	pattern?: string;
+	/** The tracked name the site reads; the one it hands its value to (wrapper / binding). */
+	via: string;
+	hands?: string;
+}
+
+/** A scope's identity, stable for a cached parse. */
+const SCOPE_IDS = new WeakMap<AstNode, number>();
+let scopeCount = 0;
+
+/** A tracked name's identity: its file, its name, its scope. */
+function trackedId(tracked: Tracked): string {
+	let scope = 0;
+	if (tracked.scope !== undefined) {
+		if (!SCOPE_IDS.has(tracked.scope)) {
+			scopeCount += 1;
+			SCOPE_IDS.set(tracked.scope, scopeCount);
+		}
+		scope = SCOPE_IDS.get(tracked.scope) ?? 0;
+	}
+	return `${tracked.page ?? '(door)'} ${tracked.name} ${scope}`;
+}
+
+const FUNCTIONS = new Set([
+	'FunctionDeclaration',
+	'FunctionExpression',
+	'ArrowFunctionExpression',
+	'ObjectMethod',
+	'ClassMethod',
+]);
+
+/** The innermost function among `ancestors` (outermost first); undefined = module level. */
+function innermostFunction(ancestors: readonly AstNode[]): AstNode | undefined {
+	for (let at = ancestors.length - 1; at >= 0; at -= 1) {
+		if (FUNCTIONS.has((ancestors[at] as AstNode).type)) return ancestors[at];
+	}
+	return undefined;
+}
+
+/** The named function a `return` / an arrow body hands the site to, as a tracked name; null = unnamed. */
+function wrapperOf(fn: AstNode, ancestors: readonly AstNode[], page: string): Tracked | null {
+	const at = ancestors.indexOf(fn);
+	const parent = ancestors[at - 1];
+	if (fn.type === 'FunctionDeclaration' && fn.id) {
+		return {
+			name: String((fn.id as AstNode).name),
+			page,
+			exported: parent?.type === 'ExportNamedDeclaration',
+		};
+	}
+	const declarator = parent;
+	if (
+		declarator?.type === 'VariableDeclarator' &&
+		(declarator.id as AstNode).type === 'Identifier'
+	) {
+		return {
+			name: String((declarator.id as AstNode).name),
+			page,
+			exported: ancestors[at - 3]?.type === 'ExportNamedDeclaration',
+		};
+	}
+	return null;
+}
+
+/** Where a site's value goes: a fingerprinted template, a wrapper's return, a binding, or nowhere known. */
+function classify(
+	site: AstNode,
+	ancestors: readonly AstNode[],
+	page: string,
+	consts: Map<string, AstNode>,
+): { kind: DoorSite['kind']; pattern?: string; tracked?: Tracked } {
+	let node = site;
+	for (let at = ancestors.length - 1; at >= 0; at -= 1) {
+		const up = ancestors[at] as AstNode;
+		if (CARRIERS.has(up.type)) {
+			node = up;
+			if (!FOLDABLE.has(up.type)) continue;
+			const folded = foldString(up, consts);
+			if (
+				folded
+					.split(UNKNOWN)
+					.join('')
+					.replace(/[^A-Za-z]/g, '').length >= FINGERPRINT_LETTERS
+			)
+				return { kind: 'text', pattern: folded };
+			continue;
+		}
+		const inner = ancestors.slice(0, at + 1);
+		if (
+			up.type === 'ReturnStatement' ||
+			(up.type === 'ArrowFunctionExpression' && up.body === node)
+		) {
+			const fn = up.type === 'ReturnStatement' ? innermostFunction(inner) : up;
+			const tracked = fn === undefined ? null : wrapperOf(fn, inner, page);
+			return tracked === null ? { kind: 'bare' } : { kind: 'wrapper', tracked };
+		}
+		if (
+			up.type === 'VariableDeclarator' &&
+			up.init === node &&
+			(up.id as AstNode).type === 'Identifier'
+		) {
+			const name = String((up.id as AstNode).name);
+			const scope = innermostFunction(inner);
+			// a module-level binding is a page-level name: an exported one is followed into its importers
+			const tracked: Tracked =
+				scope === undefined
+					? { name, page, exported: ancestors[at - 2]?.type === 'ExportNamedDeclaration' }
+					: { name, page, scope };
+			return { kind: 'binding', tracked };
+		}
+		return { kind: 'bare' };
+	}
+	return { kind: 'bare' };
+}
+
+/** The top-level declaration a node sits in, by name ('module' = none). */
+function declarationName(ancestors: readonly AstNode[]): string {
+	let statement = ancestors[1];
+	if (
+		statement?.type === 'ExportNamedDeclaration' ||
+		statement?.type === 'ExportDefaultDeclaration'
+	)
+		statement = (statement.declaration as AstNode | null) ?? undefined;
+	if (statement?.type === 'FunctionDeclaration' && statement.id)
+		return String((statement.id as AstNode).name);
+	if (statement?.type === 'VariableDeclaration') {
+		const id = ((statement.declarations as AstNode[])[0] as AstNode).id as AstNode;
+		if (id.type === 'Identifier') return String(id.name);
+	}
+	return 'module';
+}
+
+/** A dynamic import / require of `node`: the folded source it names; null = not one. */
+function dynamicSource(node: AstNode): string | null {
+	if (node.type === 'ImportExpression') return foldString(node.source as AstNode, new Map());
+	if (node.type !== 'CallExpression') return null;
+	const callee = node.callee as AstNode;
+	if (callee.type !== 'Import' && !(callee.type === 'Identifier' && callee.name === 'require'))
+		return null;
+	return foldString((node.arguments as AstNode[])[0], new Map());
+}
+
+/** One pass over `files` with the names tracked so far: the sites, what they hand on, the refusals. */
+function sitesPass(
 	files: readonly { page: string; text: string }[],
-	names: ReadonlySet<string>,
-): Map<string, { counts: Record<string, number>; wrappers: string[] }> {
-	const callers = new Map<string, { counts: Record<string, number>; wrappers: string[] }>();
+	tracked: readonly Tracked[],
+): { sites: DoorSite[]; found: Tracked[]; refusals: string[] } {
+	const sites: DoorSite[] = [];
+	const found: Tracked[] = [];
+	const refusals: string[] = [];
+	const door = INSTALLER_DOOR.file;
+	const seed = new Set(tracked.filter((t) => t.page === null).map((t) => t.name));
+	const exported = tracked.filter((t) => t.exported === true);
+	const wrapperPages = new Set(exported.map((t) => t.page));
+	const doorStem = door.replace(/^.*\//, '').replace(/\.ts$/, '');
 	for (const { page, text } of files) {
-		if (page === INSTALLER_DOOR.file) continue;
-		if (![...names].some((name) => text.includes(name))) continue;
+		if (page === door) continue;
+		if (!tracked.some((t) => text.includes(t.name)) && !text.includes(doorStem)) continue;
 		const program = programOf(text, page);
-		const alias = new Map<string, string>();
-		for (const node of nodesOf(program)) {
-			if (node.type === 'ImportSpecifier') {
-				const imported = node.imported as AstNode;
-				const name = String(imported.name ?? imported.value);
-				if (names.has(name)) alias.set(String((node.local as AstNode).name), name);
+		const consts = constBindings(program);
+		const alias = new Map<string, Tracked>();
+		const seedOf = (name: string) => tracked.find((t) => t.page === null && t.name === name);
+		for (const statement of program.body as AstNode[]) {
+			const source = statement.source as AstNode | null | undefined;
+			const from = source ? resolvedSource(page, String(source.value)) : null;
+			if (statement.type === 'ExportAllDeclaration' && (from === door || wrapperPages.has(from)))
+				refusals.push(`${page}: \`export *\` from ${from} (re-exports the door's names unseen)`);
+			if (statement.type === 'ExportNamedDeclaration' && from === door)
+				refusals.push(`${page}: re-exports the door (${door})`);
+			for (const spec of (statement.specifiers as AstNode[] | undefined) ?? []) {
+				const local = spec.local as AstNode | undefined;
+				if (statement.type === 'ImportDeclaration') {
+					if (from === door && spec.type !== 'ImportSpecifier')
+						refusals.push(
+							`${page}: imports the door as a ${spec.type === 'ImportNamespaceSpecifier' ? 'namespace' : 'default'}`,
+						);
+					if (spec.type !== 'ImportSpecifier') continue;
+					const imported = spec.imported as AstNode;
+					const name = String(imported.name ?? imported.value);
+					const target = seedOf(name) ?? exported.find((t) => t.name === name && t.page === from);
+					if (target !== undefined) alias.set(String(local?.name), target);
+				}
+				if (statement.type === 'ExportNamedDeclaration' && spec.type === 'ExportSpecifier') {
+					const name = String(local?.name);
+					// from a source: the door's or that file's wrapper; without: this page's name, an import, the door's
+					const reaches = from
+						? from === door || exported.some((t) => t.name === name && t.page === from)
+						: alias.has(name) ||
+							seed.has(name) ||
+							tracked.some((t) => t.page === page && t.name === name);
+					if (reaches)
+						refusals.push(
+							`${page}: re-exports ${name}${from ? ` from ${from}` : ''} (a new name the census cannot follow)`,
+						);
+				}
 			}
 		}
-		const counted = (id: AstNode) =>
-			alias.get(String(id.name)) ?? (names.has(String(id.name)) ? String(id.name) : null);
-		const counts: Record<string, number> = {};
-		for (const id of references(program)) {
-			const name = counted(id);
-			if (name !== null) counts[name] = (counts[name] ?? 0) + 1;
-		}
-		if (Object.keys(counts).length === 0) continue;
-		// an exported FUNCTION of a caller that references one is a wrapper (`hostCommand`)
-		const { decls, exported } = topLevel(program);
-		const wrappers = [...exported].filter((name) => {
-			const node = decls.get(name);
-			return (
-				node?.type === 'FunctionDeclaration' && references(node).some((id) => counted(id) !== null)
-			);
+		const ordinal = new Map<string, number>();
+		walkWithAncestors(program, (node, ancestors, key) => {
+			const source = dynamicSource(node);
+			if (source?.includes(doorStem))
+				refusals.push(
+					`${page}:${(node.loc as { start: { line: number } }).start.line}: imports the door dynamically`,
+				);
+			// `const { name: local } = …` / `{ name }`: a rename of a tracked member name
+			if (node.type === 'ObjectProperty' && ancestors.at(-1)?.type === 'ObjectPattern') {
+				const k = node.key as AstNode;
+				const v = node.value as AstNode;
+				const name = String(k.name ?? k.value);
+				const target = seedOf(name) ?? exported.find((t) => t.name === name);
+				if (target !== undefined && v.type === 'Identifier') alias.set(String(v.name), target);
+			}
+			const name = readName(node, ancestors, key);
+			if (name === null) return;
+			const resolved =
+				node.type === 'Identifier'
+					? // a name of this page (it shadows an import of the same name), an import, the door's
+						(tracked.find(
+							(t) =>
+								t.page === page &&
+								t.name === name &&
+								(t.scope === undefined || ancestors.includes(t.scope)),
+						) ??
+						alias.get(name) ??
+						seedOf(name))
+					: (seedOf(name) ?? exported.find((t) => t.name === name));
+			if (resolved === undefined) return;
+			const where = `${page} › ${declarationName(ancestors)} › ${resolved.name}`;
+			const k = (ordinal.get(where) ?? 0) + 1;
+			ordinal.set(where, k);
+			const verdict = classify(node, ancestors, page, consts);
+			if (verdict.tracked) found.push(verdict.tracked);
+			sites.push({
+				key: `${where}#${k}`,
+				line: (node.loc as { start: { line: number } }).start.line,
+				kind: verdict.kind,
+				via: trackedId(resolved),
+				...(verdict.tracked === undefined ? {} : { hands: trackedId(verdict.tracked) }),
+				...(verdict.pattern === undefined ? {} : { pattern: verdict.pattern }),
+			});
 		});
-		callers.set(page, { counts, wrappers });
 	}
-	return callers;
+	return { sites, found, refusals };
 }
 
 /**
- * THE DOOR'S CALLERS, derived: every emitter source that references one of the door's
- * root names (an alias followed), counted per name; and, ONE hop further, every source
- * that references an exported FUNCTION of a caller wrapping one (`hostCommand`,
- * `entryCommand`, `deferredTemplateSentence`) — its own name counted. A value a caller
- * builds (a sentence constant) is judged where it is built.
+ * THE DOOR'S CALL SITES, derived to a fixpoint: every read of a door root name (an
+ * import alias, a member access, a destructured rename followed), and of every named
+ * function that returns one and every name bound to one, in turn — until no site
+ * hands its value to a name not yet followed.
  */
-function doorCallers(
+function doorSites(
 	files: readonly { page: string; text: string }[],
 	seed: ReadonlySet<string> = rootDoorNames(),
-): Map<string, Record<string, number>> {
-	const direct = callersOf(files, seed);
-	const wrappers = new Set([...direct.values()].flatMap(({ wrappers }) => wrappers));
-	const viaWrapper = callersOf(files, new Set([...wrappers].filter((name) => !seed.has(name))));
-	const out = new Map<string, Record<string, number>>();
-	for (const [page, { counts }] of [...direct, ...viaWrapper]) {
-		out.set(page, { ...(out.get(page) ?? {}), ...counts });
+): { sites: DoorSite[]; refusals: string[] } {
+	let tracked: Tracked[] = [...seed].map((name) => ({ name, page: null }));
+	const id = trackedId;
+	for (;;) {
+		const pass = sitesPass(files, tracked);
+		const known = new Set(tracked.map(id));
+		const grown = pass.found.filter((t) => !known.has(id(t)));
+		if (grown.length === 0) {
+			const sites = pass.sites.sort((a, b) => a.key.localeCompare(b.key));
+			return { sites, refusals: [...new Set(pass.refusals)] };
+		}
+		tracked = [
+			...tracked,
+			...grown.filter((t, at) => grown.findIndex((u) => id(u) === id(t)) === at),
+		];
 	}
-	return new Map([...out].sort(([a], [b]) => a.localeCompare(b)));
 }
 
-/** The files a leg JUDGED the printed text of (registered only after that leg's assertions held). */
-const JUDGED_FILES = new Set<string>();
+/**
+ * Does `text` hold the fingerprint — its own text parts exact, in order, each unknown
+ * part any text between? (Leftmost-first is exact for this shape; no regex backtracking.)
+ */
+function holdsFingerprint(pattern: string, text: string): boolean {
+	let from = 0;
+	for (const part of pattern.split(UNKNOWN)) {
+		const at = text.indexOf(part, from);
+		if (at < 0) return false;
+		from = at + part.length;
+	}
+	return true;
+}
 
 /**
- * THE DOOR'S CALLERS, EXACT (tenth review #2): per file, each root name it references
- * and how often — a new call site, a new importer, a new wrapper is red until it is
- * enrolled here. `judged`: a leg of this gate judges what that file prints (it must
- * register the file in `JUDGED_FILES`, after its assertions); `relays`: the file only
- * passes on text another, judged, file builds — the reason says which.
+ * The sites whose printed text NO judged text holds: a `text` site whose fingerprint
+ * matches none, a `bare` site not listed in DOOR_SITES or whose needle none holds, and a
+ * `wrapper` / `binding` site whose name NO site reads (its value goes nowhere the census
+ * sees); any other wrapper / binding hands its value on, to sites judged in turn.
  */
-const DOOR_CALLERS: Readonly<
-	Record<string, { refs: Record<string, number>; judged?: true; relays?: string }>
-> = {
-	'src/config/install_state.ts': {
-		refs: { bootstrapMention: 2, notFinishedSentence: 2, notInstalledSentence: 2 },
-		judged: true,
-	},
-	'src/config/writable_roots.ts': {
-		refs: { unitsRefreshClause: 3, writableRootsRefusal: 2 },
-		judged: true,
-	},
-	'src/core/install/host/host_executor.ts': {
-		refs: { bootstrapMention: 1, hostCommand: 4, routeInstallerCommand: 1 },
-		judged: true,
-	},
-	'src/core/install/host/production/preflight.ts': { refs: { bootstrapMention: 1 }, judged: true },
-	'src/core/install/host/production/refresh_units_cli.ts': {
-		refs: { bootstrapMention: 1 },
-		judged: true,
-	},
-	'src/core/install/host/production/refresh_units_verb.ts': {
-		refs: { bootstrapMention: 1 },
-		judged: true,
-	},
-	'src/core/install/host/production/runtime.ts': { refs: { unitsRefreshClause: 1 }, judged: true },
-	'src/core/install/host/production/units.ts': {
-		refs: { deferredTemplateSentence: 2, unitsRefreshClause: 2, unitsRefreshCommand: 1 },
-		judged: true,
-	},
-	'src/core/install/host/production/units_refresh.ts': {
-		refs: { deferredTemplateSentence: 1 },
-		judged: true,
-	},
-	'src/core/install/host/systemd/render.ts': {
-		refs: { unitsRefreshCommand: 3, writableRootsManifest: 2 },
-		judged: true,
-	},
-	'src/core/install/install_plan.ts': { refs: { bootstrapMention: 1 }, judged: true },
-	'src/core/install/probes.ts': { refs: { bootstrapMention: 1 }, judged: true },
-	'src/core/install/screen_model.ts': { refs: { entryCommand: 1 }, judged: true },
-	'src/core/install/screen_text.ts': {
-		refs: { bootstrapMention: 2, entryCommand: 3, routeInstallerCommand: 1 },
-		judged: true,
-	},
-	'src/core/update/run/host_units.ts': {
-		refs: { readHostUnitsState: 1, unitsRefreshCommand: 2 },
-		judged: true,
-	},
-	'src/core/update/run/verify.ts': {
-		refs: { readHostUnitsState: 1, unitsRefreshClause: 1 },
-		judged: true,
-	},
-};
+function unjudgedSites(sites: readonly DoorSite[], texts: readonly string[]): string[] {
+	const read = new Set(sites.map(({ via }) => via));
+	return sites
+		.filter(({ key, kind, pattern, hands }) => {
+			if (kind === 'wrapper' || kind === 'binding') return !read.has(hands ?? '');
+			if (kind === 'text') {
+				return !texts.some((text) => holdsFingerprint(pattern ?? UNKNOWN, text));
+			}
+			const entry = DOOR_SITES[key];
+			return typeof entry !== 'object' || !texts.some((text) => text.includes(entry.needle));
+		})
+		.map(({ key }) => key);
+}
+
+/**
+ * THE DOOR'S CALL SITES, EXACT (eleventh review #1): every site, by kind — a new site,
+ * a moved one, a new wrapper or binding is red until enrolled here. A `bare` site (its
+ * value reaches no template of its own: an object field, a remedy argument) carries
+ * the `needle` a judged text must hold, and why that is its text.
+ */
+const DOOR_SITES: Readonly<Record<string, DoorSite['kind'] | { needle: string; reason: string }>> =
+	{
+		'scripts/install_main.ts › freshInstall › keptAnswers#1': {
+			needle: 'sudo sh install.sh --route=production --instance=demo --entity=demo',
+			reason:
+				'the kept-answers lines (front_end.ts keptAnswersLines): DONE_TEXT.keptAnswers or keptAsCommand(sameAsCommand) — judged by (d3) keptAnswers and (d4) keptAsCommand',
+		},
+		'scripts/install_main.ts › freshInstall › keptAnswers#2': {
+			needle: 'sudo sh install.sh --route=production --instance=demo --entity=demo',
+			reason:
+				'the kept-answers lines (front_end.ts keptAnswersLines): DONE_TEXT.keptAnswers or keptAsCommand(sameAsCommand) — judged by (d3) keptAnswers and (d4) keptAsCommand',
+		},
+		'scripts/install_main.ts › hostFreshInstall › keptAnswers#1': {
+			needle: 'sudo sh install.sh --route=production --instance=demo --entity=demo',
+			reason:
+				'the kept-answers lines (front_end.ts keptAnswersLines): DONE_TEXT.keptAnswers or keptAsCommand(sameAsCommand) — judged by (d3) keptAnswers and (d4) keptAsCommand',
+		},
+		'scripts/install_main.ts › hostFreshInstall › keptAnswers#2': {
+			needle: 'sudo sh install.sh --route=production --instance=demo --entity=demo',
+			reason:
+				'the kept-answers lines (front_end.ts keptAnswersLines): DONE_TEXT.keptAnswers or keptAsCommand(sameAsCommand) — judged by (d3) keptAnswers and (d4) keptAsCommand',
+		},
+		'scripts/install_main.ts › keptAnswers › sameAsCommand#1': 'wrapper',
+		'src/config/install_state.ts › notFinishedSentence › bootstrapMention#1': 'text',
+		'src/config/install_state.ts › notInstalledSentence › bootstrapMention#1': 'text',
+		'src/config/writable_roots.ts › movedSentence › refreshOf#1': 'text',
+		'src/config/writable_roots.ts › refreshOf › unitsRefreshClause#1': 'wrapper',
+		'src/config/writable_roots.ts › remedySentence › refreshOf#1': 'text',
+		'src/config/writable_roots.ts › writableRootsRefusal › unitsRefreshClause#1': 'text',
+		'src/config/writable_roots.ts › writableRootsRefusal › unitsRefreshClause#2': 'text',
+		'src/core/install/host/host_executor.ts › PRODUCTION_NOT_ROOT_SENTENCE › bootstrapMention#1':
+			'text',
+		'src/core/install/host/host_executor.ts › hostCommand › routeInstallerCommand#1': 'wrapper',
+		'src/core/install/host/host_executor.ts › hostHint › hostCommand#1': 'text',
+		'src/core/install/host/host_executor.ts › undoHint › hostCommand#1': 'text',
+		'src/core/install/host/host_executor.ts › undoHint › hostCommand#2': 'text',
+		'src/core/install/host/production/preflight.ts › ROOT_REQUIRED_SENTENCE › bootstrapMention#1':
+			'text',
+		'src/core/install/host/production/refresh_units_cli.ts › REFRESH_UNITS_NOT_ROOT_SENTENCE › bootstrapMention#1':
+			'text',
+		'src/core/install/host/production/refresh_units_verb.ts › refuseStage › bootstrapMention#1':
+			'text',
+		'src/core/install/host/production/runtime.ts › runRuntime › unitsRefreshClause#1': 'text',
+		'src/core/install/host/production/units.ts › deferredTemplateSentence › unitsRefreshClause#1':
+			'text',
+		'src/core/install/host/production/units.ts › siblingBlocker › refresh#1': {
+			needle: '--instance zzother --refresh-units',
+			reason:
+				"a sibling blocker's `refresh` field: (a)+(b) judges every blocker's refresh (the stale sibling zzother)",
+		},
+		'src/core/install/host/production/units.ts › siblingBlocker › unitsRefreshClause#1': {
+			needle: 're-render it as root: sudo sh install.sh',
+			reason:
+				"siblingRemedy's clause argument: (a)+(b) judges the blocker's remedy, which embeds it",
+		},
+		'src/core/install/host/production/units.ts › siblingBlocker › unitsRefreshCommand#1': 'binding',
+		'src/core/install/host/systemd/render.ts › unitsRefreshCommand › unitsRefreshCommand#1':
+			'wrapper',
+		'src/core/install/host/systemd/render.ts › writableRootsManifest › unitsRefreshCommand#1': {
+			needle: '--instance demo --refresh-units',
+			reason:
+				"the manifest's `refresh` field: (a)+(b) judges the written manifest file (its JSON strings decoded)",
+		},
+		'src/core/install/install_plan.ts › REFRESH_UNITS_ALONE_SENTENCE › bootstrapMention#1': 'text',
+		'src/core/install/install_session.ts › reviewRound › sameAsCommand#1': {
+			needle: 'sudo sh install.sh --route=production --instance=demo --entity=demo',
+			reason:
+				"the review view's `command` IS sameAsCommand(answers) verbatim — the very string (d4) judges through keptAsCommand",
+		},
+		'src/core/install/probes.ts › PRODUCTION_PRIVILEGE_DETAIL › bootstrapMention#1': 'text',
+		'src/core/install/screen_model.ts › reviewLines › sameAsCommand#1': {
+			needle: 'sudo sh install.sh --route=production --instance=demo --entity=demo',
+			reason:
+				"the review row's value IS sameAsCommand(answers) verbatim — the very string (d4) judges through keptAsCommand",
+		},
+		'src/core/install/screen_model.ts › sameAsCommand › entryCommand#1': 'wrapper',
+		'src/core/install/screen_text.ts › DONE_TEXT › entryCommand#1': 'text',
+		'src/core/install/screen_text.ts › DONE_TEXT › entryCommand#2': {
+			needle: 'sudo sh install.sh --answers /root/answers.json',
+			reason:
+				"keptAnswers' command line (indent only, no text of its own): (d3) judges DONE_TEXT.keptAnswers('/root/answers.json')",
+		},
+		'src/core/install/screen_text.ts › NOTICE_TEXT › bootstrapMention#1': 'text',
+		'src/core/install/screen_text.ts › NOTICE_TEXT › bootstrapMention#2': 'text',
+		'src/core/install/screen_text.ts › entryCommand › routeInstallerCommand#1': 'wrapper',
+		'src/core/update/run/host_units.ts › legacyRefreshCommand › unitsRefreshCommand#1': 'wrapper',
+		'src/core/update/run/host_units.ts › readHostUnitsState › refresh#1': {
+			needle: '--instance zzupd --refresh-units',
+			reason: "the `differs` state's refresh: (c) judges the offer verify.ts builds from it",
+		},
+		'src/core/update/run/host_units.ts › readHostUnitsState › refresh#2': {
+			needle: '--instance zzupd --refresh-units',
+			reason:
+				"the `current` state's refresh (nothing is offered for it): the same door value (c) judges for the other states",
+		},
+		'src/core/update/run/host_units.ts › readHostUnitsState › refresh#3': {
+			needle: '--instance zzupd --refresh-units',
+			reason:
+				"the `manifest_predates_plan` state's refresh: (c) judges the offer verify.ts builds from it",
+		},
+		'src/core/update/run/host_units.ts › readHostUnitsState › unitsRefreshCommand#1': 'binding',
+		'src/core/update/run/host_units.ts › unmanifestedState › legacyRefreshCommand#1': {
+			needle: '--instance zzupd --refresh-units',
+			reason: "the `legacy` state's refresh: (c) judges the offer verify.ts builds from it",
+		},
+		'src/core/update/run/verify.ts › HOST_UNITS_DETAIL › unitsRefreshClause#1': 'text',
+	};
 
 /** install.sh's non-comment lines that spell the installer, trimmed. */
 function installerShellLines(text: string): string[] {
@@ -1734,6 +2150,270 @@ function engineChildFails(inner: CommandRunner): CommandRunner {
 				? { exitCode: 9, stdout: '', stderr: 'the seed restore failed', timedOut: false }
 				: inner.run(request),
 	};
+}
+
+// ── the legs' emit-and-judge: each helper judges, then returns the texts it judged ──
+// (eleventh review #4: leg (i) calls them itself — nothing depends on test order)
+
+/** (a)+(b): a production install, then the root units refresh with a stale sibling. */
+async function judgeInstallAndRefresh(root: string): Promise<string[]> {
+	const host = sceneHost(root);
+	const { outcome, transcript } = await runHost(
+		host,
+		freshRequest(productionPlan(VARIANT).planFile),
+	);
+	expect(outcome.result).toBe('complete');
+	const emitted: Emitted[] = [
+		...[...transcript.lines, ...transcript.told].map((text) => ({ emitter: 'install run', text })),
+		...transcript.shown.map((text) => ({ emitter: 'install show-once', text })),
+	];
+	const written = scratchFilePaths(host.root).filter(
+		(path) => !path.includes(`/${SCRATCH_DIR}/`) && statSync(path).size < 1_000_000,
+	);
+	for (const path of written) {
+		emitted.push({ emitter: relative(host.root, path), text: readFileSync(path, 'utf8') });
+	}
+	// the manifest names the verb (the boot refusal and the update read it from there)
+	const manifestFile = written.find((path) => path.endsWith('dedalo-writable-roots.json'));
+	expect(manifestFile).toBeDefined();
+	const refresh = (JSON.parse(readFileSync(manifestFile as string, 'utf8')) as { refresh: string })
+		.refresh;
+	expect(refresh).toMatch(VERB_LINE);
+
+	// (b) a stale sibling + an earlier shipped template: the refresh keeps it and names remedies
+	plantStaleSibling(host, SIBLING);
+	plantEarlierShipped(host);
+	const deps = {
+		fs: hostFs(host.root, join(host.root, SCRATCH_DIR, 'owners.json')),
+		readRecord: readRecordOver(host),
+		systemctl: () => undefined,
+		source: host.source,
+	};
+	const report = refreshInstanceUnits(INSTANCE, deps);
+	expect(report.blockers.map((b) => b.instance)).toEqual([SIBLING]);
+	emitted.push({ emitter: 'refresh next', text: report.next });
+	for (const blocker of report.blockers) {
+		expect(blocker.refresh).toMatch(VERB_LINE);
+		emitted.push({ emitter: 'sibling refresh', text: blocker.refresh ?? '' });
+		emitted.push({ emitter: 'sibling remedy', text: blocker.remedy ?? '' });
+	}
+	expect(report.next).toContain('--refresh-units');
+	const dirs = [INSTANCE, SIBLING].map((name) => recordedPlanContext(name, deps).paths.instanceDir);
+	expect(dirs).toEqual([`/home/ded_${INSTANCE}`, `/home/ded_${SIBLING}`]);
+	expect(emitted.flatMap((e) => sudoCommands(e.text)).length).toBeGreaterThan(3);
+	expect(offending(emitted, dirs)).toEqual([]);
+	return emitted.map(({ text }) => text);
+}
+
+/** (c): every host_units state of the update run, over a real tree; its details and offers. */
+async function judgeHostUnits(): Promise<string[]> {
+	const names = plantTree();
+	const manifestPath = join(base, 'zzupd-manifest.json');
+	const templateOnHost = (stale: boolean) => async (path: string) => {
+		if (path === manifestPath) return readFileSync(manifestPath, 'utf8');
+		if (path === '/proc/self/cgroup') return '0::/system.slice/dedalo-ts@zzupd.service\n';
+		const name = path.startsWith('/etc/systemd/system/') ? path.slice(20) : '';
+		if (!names.includes(name)) return null;
+		return stale
+			? '# an earlier render\n'
+			: readFileSync(join(TREE, 'deploy/systemd', name), 'utf8').replaceAll(
+					'@@PG_SERVICE@@',
+					'postgresql.service',
+				);
+	};
+	const states: HostUnitsState[] = [];
+	writeFileSync(manifestPath, manifest());
+	states.push(
+		await readHostUnitsState({ manifestPath, readText: templateOnHost(true), source: TREE }),
+	);
+	writeFileSync(manifestPath, manifest({ planned: undefined }));
+	states.push(
+		await readHostUnitsState({ manifestPath, readText: templateOnHost(false), source: TREE }),
+	);
+	states.push(
+		await readHostUnitsState({ manifestPath: '', readText: templateOnHost(true), source: TREE }),
+	);
+	states.push(
+		await readHostUnitsState({
+			manifestPath: join(base, 'absent.json'),
+			readText: async (path) => (path.endsWith('absent.json') ? null : templateOnHost(true)(path)),
+			source: TREE,
+		}),
+	);
+	expect(states.map((s) => s.kind)).toEqual([
+		'differs',
+		'manifest_predates_plan',
+		'legacy',
+		'manifest_unreadable',
+	]);
+	const emitted: Emitted[] = [];
+	for (const state of states) {
+		const verdict = await hostUnitsEmitted(state);
+		expect(verdict.detail, state.kind).toContain('--refresh-units');
+		emitted.push({ emitter: `host_units ${state.kind}`, text: verdict.detail });
+		if (state.kind !== 'manifest_unreadable') {
+			expect(verdict.offer, state.kind).toMatch(VERB_LINE);
+			expect(verdict.offer).toContain('--instance zzupd');
+			emitted.push({ emitter: `host_units ${state.kind} offer`, text: verdict.offer ?? '' });
+		}
+	}
+	expect(offending(emitted, [INSTALL_FOLDER])).toEqual([]);
+	return emitted.map(({ text }) => text);
+}
+
+/** (d): every boot refusal of the writable-roots manifest that names the re-render. */
+function judgeBootRefusals(): string[] {
+	const file = (name: string, text: string) => {
+		const path = join(base, name);
+		writeFileSync(path, text);
+		return path;
+	};
+	const media = (value: string): ConfiguredWritablePath => ({
+		label: 'MEDIA_PATH',
+		path: value,
+		key: 'MEDIA_PATH',
+		value,
+	});
+	const refusals = [
+		writableRootsRefusal(join(base, 'no_such.json'), []),
+		writableRootsRefusal(file('bad.json', '{ not json'), []),
+		// planned place the units predate (unrendered)
+		writableRootsRefusal(
+			file('unrendered.json', manifest({ read_write_paths: [INSTALL_FOLDER] })),
+			[media('/srv/dedalo/zzupd/dedalo/media')],
+		),
+		// a manifest older than `planned`: the re-render writes the places in
+		writableRootsRefusal(file('predates.json', manifest({ planned: undefined })), [
+			media('/data/elsewhere/media'),
+		]),
+	];
+	const emitted = refusals.map((text, at) => ({ emitter: `boot refusal ${at}`, text: text ?? '' }));
+	for (const { emitter, text } of emitted) expect(text, emitter).toContain('--refresh-units');
+	expect(offending(emitted, [INSTALL_FOLDER])).toEqual([]);
+	return emitted.map(({ text }) => text);
+}
+
+/** (d2): the verb's own refusal (no verified stage). */
+function judgeVerbRefusal(root: string): string[] {
+	const host = sceneHost(root);
+	let refusal = '';
+	try {
+		refreshUnitsVerb(INSTANCE, {
+			fs: hostFs(host.root, join(host.root, SCRATCH_DIR, 'owners.json')),
+			readRecord: readRecordOver(host),
+			systemctl: () => undefined,
+			source: host.source,
+			stageRoot: join(host.root, VERIFIED_STAGE_ROOT),
+			stageUid: process.getuid?.() ?? 0,
+			lockRun: () => () => undefined,
+		});
+	} catch (error) {
+		refusal = (error as Error).message;
+	}
+	expect(refusal).toContain('sudo sh install.sh --release');
+	// the owner-approved relative spelling, exact, and the rule next to it
+	expect(holdsBootstrapRule(refusal)).toBe(true);
+	expect(
+		offending([{ emitter: 'verb refusal', text: refusal }], [`/home/ded_${INSTANCE}`, host.source]),
+	).toEqual([]);
+	expect(bootstrapRefusalSeen.has('verb refusal')).toBe(true);
+	return [refusal];
+}
+
+/** (d3): the engine's bootstrap lines, each spelling exact, the rule beside it. */
+function judgeEmittedBootstrap(): string[] {
+	const used = new Set<string>();
+	const found = EMITTED_BOOTSTRAP.flatMap(({ page, text }) =>
+		docsOffences(page, text, used, false, BOOTSTRAP_EMITTED),
+	);
+	expect(found).toEqual([]);
+	// every line names the bootstrap (none is vacuous), and every listed spelling is live
+	for (const { page, text } of EMITTED_BOOTSTRAP) {
+		expect([page, sudoCommandsIn(text).length > 0]).toEqual([page, true]);
+	}
+	expect(BOOTSTRAP_EMITTED.filter((spelling) => !used.has(spelling))).toEqual([]);
+	for (const { text } of EMITTED_BOOTSTRAP) expect(holdsBootstrapRule(text)).toBe(true);
+	return EMITTED_BOOTSTRAP.map(({ text }) => text);
+}
+
+/** The host's first start fails, but systemd RAN the unit: the instance has served (C3-11). */
+function startRanButFailed(): RecordedResponse[] {
+	return [
+		{
+			match: `/usr/bin/systemctl start dedalo-ts@${INSTANCE}.service`,
+			exit: 1,
+			stderr: `Job for dedalo-ts@${INSTANCE}.service canceled.`,
+		},
+		{
+			match: '/usr/bin/curl -s -o /dev/null -w %{http_code} --max-time 10 --unix-socket',
+			exit: 7,
+			stdout: '000',
+		},
+		{
+			match: `/usr/bin/systemctl show -p ExecMainStartTimestampMonotonic -p ActiveEnterTimestampMonotonic dedalo-ts@${INSTANCE}.service`,
+			stdout: UNIT_RAN,
+		},
+	];
+}
+
+/**
+ * (d4): a failed production run's hint, BOTH undo branches — unserved (the full undo)
+ * and served (the partial undo, eleventh review #1) — and the kept-answers command.
+ */
+async function judgeOutcome(root: string): Promise<string[]> {
+	const { plan, planFile } = productionPlan(VARIANT);
+	const unserved = await runHost(sceneHost(root), freshRequest(planFile), {
+		wrapRunner: engineChildFails,
+	});
+	expect(unserved.outcome.result).toBe('failed');
+	const servedHost = sceneHost(root);
+	writeFileSync(
+		join(servedHost.root, SCRATCH_DIR, 'responses.json'),
+		JSON.stringify([...startRanButFailed(), ...hostResponses(SCENE_VARIANT)]),
+	);
+	const served = await runHost(servedHost, freshRequest(planFile));
+	expect([served.outcome.result, served.outcome.failedStep]).toEqual(['failed', 'host_first_boot']);
+	const hints = [unserved.outcome.hint, served.outcome.hint];
+	const count = (hint: readonly string[], needle: string) =>
+		hint.filter((line) => line.includes(needle)).length;
+	expect(hints.map((hint) => [count(hint, '--resume'), count(hint, '--abort')])).toEqual([
+		[1, 1],
+		[1, 1],
+	]);
+	expect(hints.map((hint) => count(hint, 'the instance has served'))).toEqual([0, 1]);
+	const kept = DONE_TEXT.keptAsCommand('x', sameAsCommand(plan.answers as InstallAnswers));
+	const lines = [
+		...hints.flatMap((hint, run) =>
+			hint.map((text, i) => ({ page: `failed run ${run} hint ${i}`, text })),
+		),
+		...kept.map((text, i) => ({ page: `keptAsCommand ${i}`, text })),
+	].filter(({ text }) => sudoCommandsIn(text).length > 0);
+	expect(lines.length).toBeGreaterThanOrEqual(5);
+	const used = new Set<string>();
+	const found = lines.flatMap(({ page, text }) =>
+		docsOffences(page, text, used, false, BOOTSTRAP_OUTCOME),
+	);
+	expect(found).toEqual([]);
+	// each bootstrap line carries the rule itself (a hint line is pasted alone)
+	// (the served hint's salt line is a `sudo -u` service-user read, no bootstrap: judged above, no rule)
+	for (const { page, text } of lines.filter(({ text }) => INSTALLER_SPELLING.test(text)))
+		expect([page, holdsBootstrapRule(text)]).toEqual([page, true]);
+	for (const spelling of BOOTSTRAP_OUTCOME)
+		expect([spelling, used.has(spelling)]).toEqual([spelling, true]);
+	return lines.map(({ text }) => text);
+}
+
+/** Every text the judging legs judge, each leg run afresh under `root` (leg i). */
+async function judgedTexts(root: string): Promise<string[]> {
+	const texts = [
+		...(await judgeInstallAndRefresh(join(root, 'ab'))),
+		...(await judgeHostUnits()),
+		...judgeBootRefusals(),
+		...judgeVerbRefusal(join(root, 'd2')),
+		...judgeEmittedBootstrap(),
+		...(await judgeOutcome(join(root, 'd4'))),
+	];
+	return texts.flatMap((text) => [text, jsonStringsOr(text)]);
 }
 
 describe('RCD-04: no operator sudo command runs a file of the instance dir as root', () => {
@@ -1967,206 +2647,23 @@ describe('RCD-04: no operator sudo command runs a file of the instance dir as ro
 	});
 
 	test('(a)+(b) the installer: a production install and the root units refresh', async () => {
-		const host = sceneHost(base);
-		const { outcome, transcript } = await runHost(
-			host,
-			freshRequest(productionPlan(VARIANT).planFile),
-		);
-		expect(outcome.result).toBe('complete');
-		const emitted: Emitted[] = [
-			...[...transcript.lines, ...transcript.told].map((text) => ({
-				emitter: 'install run',
-				text,
-			})),
-			...transcript.shown.map((text) => ({ emitter: 'install show-once', text })),
-		];
-		const written = scratchFilePaths(host.root).filter(
-			(path) => !path.includes(`/${SCRATCH_DIR}/`) && statSync(path).size < 1_000_000,
-		);
-		for (const path of written) {
-			emitted.push({ emitter: relative(host.root, path), text: readFileSync(path, 'utf8') });
-		}
-		// the manifest names the verb (the boot refusal and the update read it from there)
-		const manifestFile = written.find((path) => path.endsWith('dedalo-writable-roots.json'));
-		expect(manifestFile).toBeDefined();
-		const refresh = (
-			JSON.parse(readFileSync(manifestFile as string, 'utf8')) as { refresh: string }
-		).refresh;
-		expect(refresh).toMatch(VERB_LINE);
-
-		// (b) a stale sibling + an earlier shipped template: the refresh keeps it and names remedies
-		plantStaleSibling(host, SIBLING);
-		plantEarlierShipped(host);
-		const deps = {
-			fs: hostFs(host.root, join(host.root, SCRATCH_DIR, 'owners.json')),
-			readRecord: readRecordOver(host),
-			systemctl: () => undefined,
-			source: host.source,
-		};
-		const report = refreshInstanceUnits(INSTANCE, deps);
-		expect(report.blockers.map((b) => b.instance)).toEqual([SIBLING]);
-		emitted.push({ emitter: 'refresh next', text: report.next });
-		for (const blocker of report.blockers) {
-			expect(blocker.refresh).toMatch(VERB_LINE);
-			emitted.push({ emitter: 'sibling refresh', text: blocker.refresh ?? '' });
-			emitted.push({ emitter: 'sibling remedy', text: blocker.remedy ?? '' });
-		}
-		expect(report.next).toContain('--refresh-units');
-		const dirs = [INSTANCE, SIBLING].map(
-			(name) => recordedPlanContext(name, deps).paths.instanceDir,
-		);
-		expect(dirs).toEqual([`/home/ded_${INSTANCE}`, `/home/ded_${SIBLING}`]);
-		const commands = emitted.flatMap((e) => sudoCommands(e.text));
-		expect(commands.length).toBeGreaterThan(3);
-		expect(offending(emitted, dirs)).toEqual([]);
-		// what each door caller printed here, present and judged above (leg i)
-		const printed = (needle: string) => emitted.some(({ text }) => text.includes(needle));
-		expect(printed('re-stage them as root: sudo sh install.sh')).toBe(true); // runtime.ts
-		expect(printed('re-render it as root: sudo sh install.sh')).toBe(true); // units.ts remedy
-		expect(printed('template(s) of an earlier release KEPT')).toBe(true); // units.ts deferred, via units_refresh.ts
-		for (const file of [
-			'src/core/install/host/systemd/render.ts',
-			'src/core/install/host/production/runtime.ts',
-			'src/core/install/host/production/units.ts',
-			'src/core/install/host/production/units_refresh.ts',
-		]) {
-			JUDGED_FILES.add(file);
-		}
+		expect((await judgeInstallAndRefresh(join(base, 'ab'))).length).toBeGreaterThan(3);
 	});
 
 	test("(c) the update run: every host_units state that offers the re-render offers THE VERB, never the manifest's old in-tree command", async () => {
-		const names = plantTree();
-		const manifestPath = join(base, 'zzupd-manifest.json');
-		const templateOnHost = (stale: boolean) => async (path: string) => {
-			if (path === manifestPath) return readFileSync(manifestPath, 'utf8');
-			if (path === '/proc/self/cgroup') return '0::/system.slice/dedalo-ts@zzupd.service\n';
-			const name = path.startsWith('/etc/systemd/system/') ? path.slice(20) : '';
-			if (!names.includes(name)) return null;
-			return stale
-				? '# an earlier render\n'
-				: readFileSync(join(TREE, 'deploy/systemd', name), 'utf8').replaceAll(
-						'@@PG_SERVICE@@',
-						'postgresql.service',
-					);
-		};
-		const states: HostUnitsState[] = [];
-		writeFileSync(manifestPath, manifest());
-		states.push(
-			await readHostUnitsState({ manifestPath, readText: templateOnHost(true), source: TREE }),
-		);
-		writeFileSync(manifestPath, manifest({ planned: undefined }));
-		states.push(
-			await readHostUnitsState({ manifestPath, readText: templateOnHost(false), source: TREE }),
-		);
-		states.push(
-			await readHostUnitsState({ manifestPath: '', readText: templateOnHost(true), source: TREE }),
-		);
-		states.push(
-			await readHostUnitsState({
-				manifestPath: join(base, 'absent.json'),
-				readText: async (path) =>
-					path.endsWith('absent.json') ? null : templateOnHost(true)(path),
-				source: TREE,
-			}),
-		);
-		expect(states.map((s) => s.kind)).toEqual([
-			'differs',
-			'manifest_predates_plan',
-			'legacy',
-			'manifest_unreadable',
-		]);
-		const emitted: Emitted[] = [];
-		for (const state of states) {
-			const verdict = await hostUnitsEmitted(state);
-			expect(verdict.detail, state.kind).toContain('--refresh-units');
-			emitted.push({ emitter: `host_units ${state.kind}`, text: verdict.detail });
-			if (state.kind !== 'manifest_unreadable') {
-				expect(verdict.offer, state.kind).toMatch(VERB_LINE);
-				expect(verdict.offer).toContain('--instance zzupd');
-				emitted.push({ emitter: `host_units ${state.kind} offer`, text: verdict.offer ?? '' });
-			}
-		}
-		expect(offending(emitted, [INSTALL_FOLDER])).toEqual([]);
-		JUDGED_FILES.add('src/core/update/run/host_units.ts');
-		JUDGED_FILES.add('src/core/update/run/verify.ts');
+		expect(await judgeHostUnits()).toHaveLength(7);
 	});
 
 	test('(d) the boot refusal: every manifest failure that names the re-render names THE VERB', () => {
-		const file = (name: string, text: string) => {
-			const path = join(base, name);
-			writeFileSync(path, text);
-			return path;
-		};
-		const media = (value: string): ConfiguredWritablePath => ({
-			label: 'MEDIA_PATH',
-			path: value,
-			key: 'MEDIA_PATH',
-			value,
-		});
-		const refusals = [
-			writableRootsRefusal(join(base, 'no_such.json'), []),
-			writableRootsRefusal(file('bad.json', '{ not json'), []),
-			// planned place the units predate (unrendered)
-			writableRootsRefusal(
-				file('unrendered.json', manifest({ read_write_paths: [INSTALL_FOLDER] })),
-				[media('/srv/dedalo/zzupd/dedalo/media')],
-			),
-			// a manifest older than `planned`: the re-render writes the places in
-			writableRootsRefusal(file('predates.json', manifest({ planned: undefined })), [
-				media('/data/elsewhere/media'),
-			]),
-		];
-		const emitted = refusals.map((text, at) => ({
-			emitter: `boot refusal ${at}`,
-			text: text ?? '',
-		}));
-		for (const { emitter, text } of emitted) expect(text, emitter).toContain('--refresh-units');
-		expect(offending(emitted, [INSTALL_FOLDER])).toEqual([]);
-		JUDGED_FILES.add('src/config/writable_roots.ts');
+		expect(judgeBootRefusals()).toHaveLength(4);
 	});
 
 	test('(d2) the verb itself: its refusal names the bootstrap form, never a file of the instance', () => {
-		const host = sceneHost(base);
-		let refusal = '';
-		try {
-			refreshUnitsVerb(INSTANCE, {
-				fs: hostFs(host.root, join(host.root, SCRATCH_DIR, 'owners.json')),
-				readRecord: readRecordOver(host),
-				systemctl: () => undefined,
-				source: host.source,
-				stageRoot: join(host.root, VERIFIED_STAGE_ROOT),
-				stageUid: process.getuid?.() ?? 0,
-				lockRun: () => () => undefined,
-			});
-		} catch (error) {
-			refusal = (error as Error).message;
-		}
-		expect(refusal).toContain('sudo sh install.sh --release');
-		// the owner-approved relative spelling, exact, and the rule next to it
-		expect(holdsBootstrapRule(refusal)).toBe(true);
-		expect(
-			offending(
-				[{ emitter: 'verb refusal', text: refusal }],
-				[`/home/ded_${INSTANCE}`, host.source],
-			),
-		).toEqual([]);
-		expect(bootstrapRefusalSeen.has('verb refusal')).toBe(true);
-		JUDGED_FILES.add('src/core/install/host/production/refresh_units_verb.ts');
+		expect(judgeVerbRefusal(join(base, 'd2'))).toHaveLength(1);
 	});
 
 	test("(d3) the engine's bootstrap lines: each spelling exact, the rule beside it", () => {
-		const used = new Set<string>();
-		const found = EMITTED_BOOTSTRAP.flatMap(({ page, text }) =>
-			docsOffences(page, text, used, false, BOOTSTRAP_EMITTED),
-		);
-		expect(found).toEqual([]);
-		// every line names the bootstrap (none is vacuous), and every listed spelling is live
-		for (const { page, text } of EMITTED_BOOTSTRAP) {
-			expect([page, sudoCommandsIn(text).length > 0]).toEqual([page, true]);
-		}
-		expect(BOOTSTRAP_EMITTED.filter((spelling) => !used.has(spelling))).toEqual([]);
-		for (const { text } of EMITTED_BOOTSTRAP) expect(holdsBootstrapRule(text)).toBe(true);
-		for (const { file } of EMITTED_BOOTSTRAP) JUDGED_FILES.add(file);
+		expect(judgeEmittedBootstrap()).toHaveLength(EMITTED_BOOTSTRAP.length);
 		// an altered spelling, a dropped rule: red
 		expect(
 			docsOffences(
@@ -2403,39 +2900,8 @@ describe('RCD-04: no operator sudo command runs a file of the instance dir as ro
 			expect(docsOffences('p', `sudo install ${operand} /b/`), operand).toHaveLength(1);
 	});
 
-	test("(d4) outcome: a failed production run's hint and the kept-answers command go through the door", async () => {
-		const host = sceneHost(join(base, 'd4'));
-		const { plan, planFile } = productionPlan(VARIANT);
-		const { outcome } = await runHost(host, freshRequest(planFile), {
-			wrapRunner: engineChildFails,
-		});
-		expect(outcome.result).toBe('failed');
-		const resume = outcome.hint.filter((line) => line.includes('--resume'));
-		const abort = outcome.hint.filter((line) => line.includes('--abort'));
-		expect([resume.length, abort.length]).toEqual([1, 1]);
-		const kept = DONE_TEXT.keptAsCommand('x', sameAsCommand(plan.answers as InstallAnswers));
-		const lines = [
-			...outcome.hint.map((text, i) => ({ page: `failed run hint ${i}`, text })),
-			...kept.map((text, i) => ({ page: `keptAsCommand ${i}`, text })),
-		].filter(({ text }) => sudoCommandsIn(text).length > 0);
-		expect(lines.length).toBeGreaterThanOrEqual(3);
-		const used = new Set<string>();
-		const found = lines.flatMap(({ page, text }) =>
-			docsOffences(page, text, used, false, BOOTSTRAP_OUTCOME),
-		);
-		expect(found).toEqual([]);
-		// each line carries the rule itself (a hint line is pasted alone)
-		for (const { page, text } of lines)
-			expect([page, holdsBootstrapRule(text)]).toEqual([page, true]);
-		for (const spelling of BOOTSTRAP_OUTCOME)
-			expect([spelling, used.has(spelling)]).toEqual([spelling, true]);
-		for (const file of [
-			'src/core/install/host/host_executor.ts',
-			'src/core/install/screen_text.ts',
-			'src/core/install/screen_model.ts',
-		]) {
-			JUDGED_FILES.add(file);
-		}
+	test("(d4) outcome: a failed production run's hint (unserved AND served) and the kept-answers command go through the door", async () => {
+		expect((await judgeOutcome(join(base, 'd4'))).length).toBeGreaterThanOrEqual(5);
 	});
 
 	test("(h) census: the installer's spelling lives in ONE literal, the door's", () => {
@@ -2503,8 +2969,7 @@ describe('RCD-04: no operator sudo command runs a file of the instance dir as ro
 		for (const reason of Object.values(EXEMPT)) expect(reason.length).toBeGreaterThan(10);
 	});
 
-	// LAST: it reads what the legs above registered in JUDGED_FILES
-	test('(i) census: every caller of the door is derived, enrolled exactly, and its printed text judged', () => {
+	test('(i) census: every CALL SITE of the door is derived, and its printed text is judged by a leg run here', async () => {
 		const seed = rootDoorNames();
 		expect([...seed].sort()).toEqual([
 			'bootstrapCommand',
@@ -2518,38 +2983,109 @@ describe('RCD-04: no operator sudo command runs a file of the instance dir as ro
 			text: readFileSync(path, 'utf8'),
 		}));
 		expect(files.length).toBeGreaterThanOrEqual(2000);
-		const callers = doorCallers(files, seed);
-		expect(callers.size).toBeGreaterThanOrEqual(10);
-		expect(Object.fromEntries(callers)).toEqual(
-			Object.fromEntries(Object.entries(DOOR_CALLERS).map(([page, { refs }]) => [page, refs])),
+		const { sites, refusals } = doorSites(files, seed);
+		expect(refusals).toEqual([]);
+		expect(sites.length).toBeGreaterThanOrEqual(20);
+		expect(Object.fromEntries(sites.map(({ key, kind }) => [key, kind]))).toEqual(
+			Object.fromEntries(
+				Object.entries(DOOR_SITES).map(([key, entry]) => [
+					key,
+					typeof entry === 'string' ? entry : 'bare',
+				]),
+			),
 		);
-		for (const [page, entry] of Object.entries(DOOR_CALLERS)) {
-			expect([page, entry.judged === true || (entry.relays ?? '').length > 10]).toEqual([
-				page,
-				true,
-			]);
-			expect([page, entry.judged === true && entry.relays !== undefined]).toEqual([page, false]);
-			if (entry.judged === true) expect([page, JUDGED_FILES.has(page)]).toEqual([page, true]);
+		for (const entry of Object.values(DOOR_SITES)) {
+			if (typeof entry !== 'string') expect(entry.reason.length).toBeGreaterThan(10);
 		}
-		// a registered file that is no caller is a stale claim
-		expect([...JUDGED_FILES].filter((page) => DOOR_CALLERS[page]?.judged !== true)).toEqual([]);
-		// controls: a NEW importer (a planted file) is a caller; through a wrapper too
-		const planted = [
-			...files,
-			{
-				page: 'src/zz_planted.ts',
-				text: "import { bootstrapMention } from './config/units_refresh_command.ts';\nexport function X() { return `run ${bootstrapMention('--resume')}`; }",
-			},
-			{
-				page: 'src/zz_wrapped.ts',
-				text: "import { X as Y } from './zz_planted.ts';\nconsole.log(Y);",
-			},
-		];
-		const grown = doorCallers(planted, seed);
-		// its wrapper's own declaration counts too (as `hostCommand`'s does in host_executor.ts)
-		expect(grown.get('src/zz_planted.ts')).toEqual({ bootstrapMention: 1, X: 1 });
-		// the census of the planted tree differs from the table: red
-		expect(Object.fromEntries(grown)).not.toEqual(Object.fromEntries(callers));
-		expect(grown.get('src/zz_wrapped.ts')).toEqual({ X: 1 });
+		// the legs run HERE, afresh: every site's text is among what they judged
+		const texts = await judgedTexts(join(base, 'i'));
+		expect(unjudgedSites(sites, texts)).toEqual([]);
+
+		// controls — an unexercised site in an already-judged file (#1): red
+		const executor = 'src/core/install/host/host_executor.ts';
+		const grownFile = files.map((file) =>
+			file.page === executor
+				? {
+						page: file.page,
+						text: `${file.text}\nexport function zzHint(a: InstallAnswers): string {\n\treturn \`  Or a planted branch no leg drives: \${hostCommand(a, '--zz')}\`;\n}\n`,
+					}
+				: file,
+		);
+		expect(unjudgedSites(doorSites(grownFile, seed).sites, texts)).toEqual([
+			`${executor} › zzHint › hostCommand#1`,
+		]);
+		// every shape that reaches the door (#2/#3): refused, or followed to its site
+		const plant = (page: string, text: string) => ({ page, text });
+		const planted = doorSites(
+			[
+				...files,
+				plant(
+					'src/zz_ns.ts',
+					"import * as door from './config/units_refresh_command.ts';\nexport const N = door.bootstrapMention('n');",
+				),
+				plant(
+					'src/zz_dyn.ts',
+					"export async function D() {\n\treturn (await import('./config/units_refresh_command.ts')).bootstrapMention('d');\n}",
+				),
+				plant(
+					'src/zz_reexport.ts',
+					"export { bootstrapMention as bm } from './config/units_refresh_command.ts';",
+				),
+				plant('src/zz_star.ts', "export * from './config/units_refresh_command.ts';"),
+				plant(
+					'src/zz_local_reexport.ts',
+					"import { bootstrapMention } from './config/units_refresh_command.ts';\nexport { bootstrapMention as other };",
+				),
+				plant(
+					'src/zz_a.ts',
+					"import { bootstrapMention } from './config/units_refresh_command.ts';\nexport const zzWrap = (x: string) => bootstrapMention(x);",
+				),
+				plant(
+					'src/zz_b.ts',
+					"import { zzWrap } from './zz_a.ts';\nexport function zzHop(x: string) {\n\treturn zzWrap(x);\n}",
+				),
+				plant(
+					'src/zz_c.ts',
+					"import { zzHop as h } from './zz_b.ts';\nexport const C = `a planted sentence nobody prints: ${h('--zz')}`;",
+				),
+				plant(
+					'src/zz_member.ts',
+					"import * as hx from './core/install/host/host_executor.ts';\nexport const M = `a planted computed member line: ${hx['hostCommand']({}, '')}`;\nexport async function R() {\n\tconst { hostCommand: hc } = await import('./core/install/host/host_executor.ts');\n\tconst line = hc({}, '');\n\treturn `a planted destructured rename: ${line}`;\n}",
+				),
+			],
+			seed,
+		);
+		expect(planted.refusals.map((refusal) => refusal.replace(/:\d+:/, ':')).sort()).toEqual([
+			'src/zz_dyn.ts: imports the door dynamically',
+			'src/zz_local_reexport.ts: re-exports bootstrapMention (a new name the census cannot follow)',
+			'src/zz_ns.ts: imports the door as a namespace',
+			'src/zz_reexport.ts: re-exports bootstrapMention from src/config/units_refresh_command.ts (a new name the census cannot follow)',
+			'src/zz_reexport.ts: re-exports the door (src/config/units_refresh_command.ts)',
+			"src/zz_star.ts: `export *` from src/config/units_refresh_command.ts (re-exports the door's names unseen)",
+		]);
+		const kinds = Object.fromEntries(
+			planted.sites
+				.filter(({ key }) => key.startsWith('src/zz_'))
+				.map(({ key, kind }) => [key, kind]),
+		);
+		expect(kinds).toEqual({
+			'src/zz_a.ts › zzWrap › bootstrapMention#1': 'wrapper',
+			'src/zz_b.ts › zzHop › zzWrap#1': 'wrapper',
+			'src/zz_c.ts › C › zzHop#1': 'text',
+			'src/zz_dyn.ts › D › bootstrapMention#1': 'wrapper',
+			'src/zz_member.ts › M › hostCommand#1': 'text',
+			'src/zz_member.ts › R › hostCommand#1': 'binding',
+			'src/zz_member.ts › R › line#1': 'text',
+			'src/zz_ns.ts › N › bootstrapMention#1': 'binding',
+		});
+		// the multi-hop sentence and the member lines no leg printed, a wrapper and a binding
+		// nothing reads (their value goes where the census cannot see): red
+		expect(unjudgedSites(planted.sites, texts).filter((key) => key.startsWith('src/zz_'))).toEqual([
+			'src/zz_c.ts › C › zzHop#1',
+			'src/zz_dyn.ts › D › bootstrapMention#1',
+			'src/zz_member.ts › M › hostCommand#1',
+			'src/zz_member.ts › R › line#1',
+			'src/zz_ns.ts › N › bootstrapMention#1',
+		]);
 	});
 });

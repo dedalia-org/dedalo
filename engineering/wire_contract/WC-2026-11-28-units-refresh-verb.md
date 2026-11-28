@@ -192,6 +192,31 @@
   and 48 links from other pages hand work into it. They are listed EXACT as
   `ROOT_SHELL_DELEGATIONS`, so a new delegation into a root-shell page is red. The page's
   per-line rewrite (a separate task) empties the list.
+- **Addendum 13 (2026-11-28, eleventh review of 839df6ff91):** THE DOOR'S CALLERS ARE CENSUSED
+  PER CALL SITE, not per file. A site is `file › top-level declaration › name#k`. Its value is
+  followed upward: through calls, templates, `+` chains, arrays and conditionals. A template whose
+  own text has 12 letters or more becomes its FINGERPRINT (its text parts exact and in order, any
+  text where an expression sits). A site returned by a named function or bound to a name hands its
+  value to that name. Wrappers (function declarations, `const` arrow and function expressions) and
+  bindings (function-scoped, or module-level and followed into importers when exported) are
+  followed to a fixpoint. A page-local name shadows an import of the same name. A member access
+  (`x.name`, `x['name']`) and a destructured rename count as reads. A namespace or default import,
+  a dynamic `import()` / `require` of the door, a re-export of it, an `export *` from it or from a
+  wrapper's file, and a re-export of a tracked name are refused outright. Every fingerprint must
+  be found in a text the judging legs judged. A site with no fingerprint of its own (an object
+  field, a remedy argument, an indent-only line) is listed EXACT in `DOOR_SITES` with the needle a
+  judged text must hold and a reason. A wrapper or binding that no site reads is red. The census
+  is exact (`DOOR_SITES`). Leg (i) RUNS the judging legs itself, each extracted into a helper that
+  judges and returns its texts, so it depends on no test order; `JUDGED_FILES` and
+  `DOOR_CALLERS` are gone. The outcome leg now drives the SERVED branch too: a first start that
+  fails after systemd ran the unit. Its partial undo
+  `sudo sh install.sh --route production --instance demo --abort` joins `BOOTSTRAP_OUTCOME`, and
+  the served hint's salt line (a `sudo -u` read) is judged but carries no rule. The fixpoint found
+  callers the one-hop census missed: `scripts/install_main.ts` (the kept-answers lines through
+  `sameAsCommand`), the review screen's `command` (`install_session.ts`) and row
+  (`screen_model.ts`), all judged through the strings they print. A runtime spy recording each
+  call's file:line was ruled out: JSC drops a frame from `Error().stack` at a proper tail call,
+  and most door callers end in `return door(…)`. No engine text changed.
 - **Not changed:** the update run still never writes `/etc/systemd` (it offers, root runs); the
   `/health` wire view; a pre-RCD-04 manifest keeps its old `refresh` bytes until the verb re-renders it
   (harmless — nothing reads it).
