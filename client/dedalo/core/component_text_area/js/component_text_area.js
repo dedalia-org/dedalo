@@ -758,7 +758,9 @@ component_text_area.prototype.preprocess_text_to_save = async function(html_valu
 	const self = this
 
 	// clone text. Avoid interactions between html nodes
-		const cloned_text = document.createElement('div')
+		// Inert document: a detached div of the live document still fetches every
+		// tag badge <img> (thousands on a long transcription, on every edit).
+		const cloned_text = document.implementation.createHTMLDocument('').createElement('div')
 			  cloned_text.insertAdjacentHTML('afterbegin', render_value(html_value, self.context.render_class));
 
 	// reference tags

@@ -132,4 +132,42 @@ describe(`COMPONENT_TEXT_AREA SEARCH`, function() {
 		assert.equal(component.node,null)
 	});
 });
+describe(`COMPONENT_TEXT_AREA EDITOR TAG IMAGES LAZY`, function() {
+	this.timeout(10000);
+	let component
+	let editor
+	it(`first render keeps loading="lazy" on every tag badge`, async function() {
+		const options = Object.assign({}, component_options, {section_id:section_id,mode:'edit',view:'default',tipo:'test17',section_tipo:section_tipo,permissions:2});
+		component = await get_instance(options)
+		await component.build(true)
+		// local value only (never saved): the editor is created from this rendered DOM
+		component.data.entries = [{id:1, value:'[TC_00:00:01.000_TC] a [index-n-1-zz-data::data]b[/index-n-1-zz-data::data]', lang:component.lang}]
+		component.auto_init_editor = true
+		const node = await component.render()
+		component_container.appendChild(node)
+		// editor creation is deferred (idle callback): poll, bounded
+		const started = Date.now()
+		while (!component.text_editor?.[0]?.editor && Date.now() - started < 8000) {
+			await new Promise(resolve => setTimeout(resolve, 50))
+		}
+		editor = component.text_editor?.[0]?.editor
+		assert.ok(editor, 'editor not initialised')
+		// no setData: this is the editor's FIRST editing render
+		const imgs = [...editor.editing.view.getDomRoot().querySelectorAll('img')]
+		assert.equal(imgs.length, 3, 'expected tc + indexIn + indexOut badges')
+		imgs.forEach(img => {
+			assert.equal(img.getAttribute('loading'), 'lazy', `badge ${img.alt} not lazy`)
+			// the fetch starts when src is set: loading must already be there or a cold load is eager
+			const names = img.getAttributeNames()
+			assert.ok(names.indexOf('loading') < names.indexOf('src'), `badge ${img.alt}: loading set after src`)
+		})
+	});
+	it(`getData has no loading attribute (saved value unchanged)`, async function() {
+		assert.equal(editor.getData().includes('loading='), false)
+	});
+	it(`destroy`, async function() {
+		await component.destroy(true)
+		assert.equal(component.status,'destroyed')
+	});
+});
 // @license-end

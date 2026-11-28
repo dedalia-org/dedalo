@@ -19,6 +19,10 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **Editing a text with thousands of tags no longer freezes the page for seconds.**
+
+    When a transcription or description field opened its editor, every tag badge (time codes, index marks…) was loaded at once, and each one forced the editor to recalculate its layout: with 3000 tags the page froze for about 11 seconds. Badges now load only as they scroll into view, also when the text is saved. The saved text is unchanged.
+
 - **Thesaurus and Ontology tree search no longer stops working until reload (Safari).**
 
     After working with search results (opening terms, opening records in another window), a new

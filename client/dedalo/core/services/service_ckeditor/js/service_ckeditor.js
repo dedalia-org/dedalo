@@ -89,6 +89,45 @@ export const schedule_ckeditor_preload = function() {
 
 
 /**
+* LAZY_TAG_IMAGES_PLUGIN
+* CKEditor function plugin (config.extraPlugins): re-stamps loading="lazy" on
+* every tag badge <img> of the EDITING view. The imageInline converter drops the
+* attribute tr.add_tag_img_on_the_fly() sets, so every badge (one URL per tag)
+* loads eagerly and each load fires ImageLoadObserver → EditorUI.update
+* (3000 tags: ~11 s frame vs ~0.5 s lazy).
+* Editing downcast ONLY: the data pipeline (getData / saved value) is untouched.
+* A plugin, not a post-create() hook, because the editor renders the existing
+* container content during create() — a later listener misses the first render.
+* src is re-set AFTER loading: DomConverter copies view attributes to the live
+* <img> in insertion order and the fetch starts at src, so a loading set after
+* src would not defer the cold-cache loads of the first render.
+* @param {Object} editor - CKEditor instance
+* @returns {void}
+*/
+const lazy_tag_images_plugin = function(editor) {
+	editor.editing.downcastDispatcher.on('insert:imageInline', (evt, data, api) => {
+		const view_element = api.mapper.toViewElement(data.item)
+		if (!view_element) {
+			return
+		}
+		for (const child of view_element.getChildren()) {
+			if (child.name === 'img') {
+				const src = child.getAttribute('src')
+				if (src !== undefined) {
+					api.writer.removeAttribute('src', child)
+				}
+				api.writer.setAttribute('loading', 'lazy', child)
+				if (src !== undefined) {
+					api.writer.setAttribute('src', src, child)
+				}
+			}
+		}
+	}, { priority: 'low' })
+}//end lazy_tag_images_plugin
+
+
+
+/**
 * SERVICE_CKEDITOR
 *
 * Constructor-based service adapter that wraps CKEditor 5 for use inside
@@ -395,7 +434,8 @@ export const service_ckeditor = function() {
 						component_tipo	: self.caller.tipo
 					})
 				},
-				placeholder: self.fallback_value
+				placeholder: self.fallback_value,
+				extraPlugins: [lazy_tag_images_plugin]
 			})
 			.then( editor => {
 
@@ -523,7 +563,8 @@ export const service_ckeditor = function() {
 		// ckEditor is initialized without user interface
 			const editor = await ckeditor.ddEditor.create( self.value_container, {
 				// initialData: value
-				placeholder: self.fallback_value
+				placeholder: self.fallback_value,
+				extraPlugins: [lazy_tag_images_plugin]
 			})
 
 		// fix the instance
