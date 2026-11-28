@@ -78,6 +78,11 @@
   - **the gate** (`operator_sudo_commands_tripwire`) judges RELATIVE operands against the `cd`
     before them (`\` continuations joined; none said → an offence), the hand layout's spellings,
     `engineering/TRIPWIRES.md`, every deploy/ file and install.sh; named docs exemptions with reasons.
+- **Addendum 2 (2026-11-28, second review of e35b3cd497):** the verb's lock says what it reclaims
+  (a stale or unreadable lock: `note`/`⚠` lines, as the installer prints them); its release on a
+  refusal while held is gated. Gates only otherwise: the root closure of `--refresh-units` is
+  walked (no forbidden module, no computed import); the docs/deploy judge is an allowlist with
+  derived instance folders and exact-command exemptions.
 - **Not changed:** the update run still never writes `/etc/systemd` (it offers, root runs); the
   `/health` wire view; a pre-RCD-04 manifest keeps its old `refresh` bytes until the verb re-renders it
   (harmless — nothing reads it).

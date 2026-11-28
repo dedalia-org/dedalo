@@ -58,6 +58,7 @@ import {
 	VERIFIED_STAGE_ROOT,
 } from '../../src/core/install/host/production/refresh_units_verb.ts';
 import { refreshInstanceUnits } from '../../src/core/install/host/production/units_refresh.ts';
+import { productionIdentityDefaults } from '../../src/core/install/install_plan.ts';
 import type { HostUnitsState } from '../../src/core/update/run/host_units.ts';
 import { readHostUnitsState } from '../../src/core/update/run/host_units.ts';
 import type { RunJournal } from '../../src/core/update/run/journal.ts';
@@ -174,7 +175,9 @@ function namedPaths({ tokens, cwd }: SudoCommand): string[] {
 			token
 				.replace(/\u00a0/g, ' ')
 				.replace(/^[^=/]*=/, '')
-				.replace(/["')]+$|^["']/g, ''),
+				.replace(/\)+$/, '')
+				// shell quoting is no part of the path: `"$SRC"/deploy/x` is `$SRC/deploy/x`
+				.replace(/["']/g, ''),
 		)
 		.filter((token) => token.includes('/') && !NOT_A_PATH.test(token))
 		.map((token) => {
@@ -356,64 +359,110 @@ function censusFiles(): string[] {
 // ── the gate ─────────────────────────────────────────────────────────────────
 
 /**
- * The docs' spellings of an instance folder: the installer's placeholders, its
- * default layout, the hand layout's (manual_install.md's single-unit table:
- * `/opt/dedalo/app`, `/home/my_domain.org`) and the variables the pages bind to
- * one (`$INSTANCE_DIR`, `$DIR` = the install folder, `$TREE`).
+ * The instance folders a page may name, DERIVED, never spelled: the installer's
+ * default (install_plan.ts productionIdentityDefaults, as the prefix every
+ * instance's default shares) and the hand layout's, read from manual_install.md's
+ * own layout table (its "instance directory (service user's)" row).
  */
-const INSTANCE_FOLDER_SPELLINGS =
-	/^(?:<tree>|<dir>|<install_dir>|<install folder>|@@DIR@@|\/home\/ded_|\/home\/my_domain\.org|\/opt\/dedalo\/app(?:\/|$)|\$\{?(?:INSTANCE_DIR|DIR|TREE)\b|(?:INSTANCE_DIR|APP_DIR)\b)/;
+const PROBE = 'zzprobe';
+const DEFAULT_FOLDER_PREFIX = productionIdentityDefaults(PROBE).install_dir.slice(0, -PROBE.length);
+
+function handLayoutFolders(): string[] {
+	const page = readFileSync(join(REPO_ROOT, 'docs/install/manual_install.md'), 'utf8');
+	const row = page
+		.split('\n')
+		.find((line) => line.includes("| instance directory (service user's) |"));
+	return [...(row ?? '').matchAll(/`(\/[^`]+)`/g)].map((m) => (m[1] as string).replace(/\/+$/, ''));
+}
+
+function underInstanceFolder(path: string, handFolders: readonly string[]): boolean {
+	return (
+		path.startsWith(DEFAULT_FOLDER_PREFIX) || handFolders.some((dir) => pathUnderRoot(path, dir))
+	);
+}
+
+/**
+ * The ONLY non-absolute roots a root operand may start from (an ALLOWLIST: any other
+ * variable, placeholder or `~` form is an offence, as an unknown directory is) —
+ * each bound by the pages to a root-owned place.
+ */
+const SAFE_ROOTS: Readonly<Record<string, string>> = {
+	$SRC: 'the release copy verified against its sha256, root-owned (manual_install.md host_runtime)',
+	ROOT_BIN_DIR:
+		"the root bin directory (root's, outside the instance directory — the single-unit table)",
+	$ROOT_BIN_DIR: 'the same, as the render block binds it',
+};
+
+/** The root a non-absolute operand starts from: `$X`, `${X…}` → `$X`, else its first segment. */
+function operandRoot(path: string): string {
+	const braced = /^\$\{([A-Za-z_][A-Za-z0-9_]*)/.exec(path);
+	if (braced !== null) return `$${braced[1]}`;
+	return path.split('/')[0] as string;
+}
+
+/** One operand's offence, or null: unknown directory; inside an instance folder; an unlisted root. */
+function operandOffence(path: string, handFolders: readonly string[]): string | null {
+	if (path.startsWith('?')) return `${path.slice(1)} (no cd said)`;
+	if (path.startsWith('/')) return underInstanceFolder(path, handFolders) ? path : null;
+	const root = operandRoot(path);
+	return root in SAFE_ROOTS ? null : `${path} (root ${root} is not a root-owned place)`;
+}
 
 /**
  * Docs commands that name such a path as root but no PRODUCTION instance folder —
- * each with why. A listed command no page holds is red too (stale exemption).
+ * each EXACT command (an operand added to one is judged again) with why. A listed
+ * command no page holds is red too (stale exemption).
  */
-const DOCS_EXEMPT: readonly { command: string; reason: string }[] = [
+const DOCS_EXEMPT: readonly { commands: readonly string[]; reason: string }[] = [
 	{
-		command: 'sudo ./deploy/dedalo-image-updater.sh',
+		commands: [
+			'sudo ./deploy/dedalo-image-updater.sh install-units',
+			'sudo ./deploy/dedalo-image-updater.sh uninstall-units',
+			'sudo ./deploy/dedalo-image-updater.sh',
+		],
 		reason:
 			'the docker route: run from the stack checkout, the operator account that owns it (its units run User=<that owner>); no instance service account exists on that route',
 	},
 	{
-		command: 'sudo deploy/dedalo-image-updater.sh',
+		commands: [
+			'sudo deploy/dedalo-image-updater.sh install-units [--stack-dir DIR] [--user NAME]',
+			'sudo deploy/dedalo-image-updater.sh uninstall-units',
+		],
 		reason: "the same docker-route command, in the script's own usage header (leg g)",
 	},
 	{
-		command: 'sudo cp apache/dedalo_api.conf',
+		commands: [
+			'sudo cp apache/dedalo_api.conf /etc/apache2/conf-available/',
+			'sudo cp nginx/dedalo_api.conf /etc/nginx/conf.d/',
+		],
 		reason:
 			'the publication API v2 checkout (publication/server_api/v2/), a web-server config copied from its own deployment — no Dédalo instance folder',
 	},
 	{
-		command: 'sudo cp nginx/dedalo_api.conf',
-		reason: 'the same publication API v2 checkout, its nginx variant',
-	},
-	{
-		command: 'sudo install -d -o dedalo -g dedalo -m 0750 /opt/dedalo/app',
-		reason:
-			'the one-time move INTO the hand layout: root creates the empty instance folder — nothing in it is opened or run',
-	},
-	{
-		command:
+		commands: [
+			'sudo install -d -o dedalo -g dedalo -m 0750 /opt/dedalo/app',
 			'sudo mv /opt/dedalo/master_dedalo /opt/dedalo/private /opt/dedalo/backups /opt/dedalo/app/',
+		],
 		reason:
-			'the same move: root renames the old root-owned tree into the folder it just created, before the service user owns anything in it',
+			'the one-time move INTO the hand layout: root creates the empty instance folder and renames the old root-owned tree into it, before the service user owns anything in it — nothing in it is opened or run',
 	},
 ];
 
 /** A page's root `sudo` commands that name an instance folder, a path it cannot place, or the retired script. */
 function docsOffences(page: string, text: string, used: Set<string> = new Set()): string[] {
 	const found = text.includes('host_units_refresh') ? [`${page}: host_units_refresh`] : [];
+	const handFolders = handLayoutFolders();
 	for (const command of sudoCommandsIn(text)) {
 		if (!runsAsRoot(command.tokens)) continue;
-		const exempt = DOCS_EXEMPT.find((entry) => command.tokens.join(' ').startsWith(entry.command));
-		if (exempt !== undefined) {
-			used.add(exempt.command);
+		const joined = command.tokens.join(' ');
+		if (DOCS_EXEMPT.some(({ commands }) => commands.includes(joined))) {
+			used.add(joined);
 			continue;
 		}
-		const bad = namedPaths(command).filter(
-			(path) => path.startsWith('?') || INSTANCE_FOLDER_SPELLINGS.test(path),
-		);
-		if (bad.length > 0) found.push(`${page}: ${command.tokens.join(' ')} [${bad.join(', ')}]`);
+		const bad = namedPaths(command)
+			.map((path) => operandOffence(path, handFolders))
+			.filter((offence) => offence !== null);
+		if (bad.length > 0) found.push(`${page}: ${joined} [${bad.join(', ')}]`);
 	}
 	return found;
 }
@@ -464,6 +513,30 @@ describe('RCD-04: no operator sudo command runs a file of the instance dir as ro
 			docsOffences('p', 'cd /opt/dedalo/app/master_dedalo\nsudo install deploy/x.sh /b/'),
 		).toHaveLength(1);
 		expect(docsOffences('p', 'cd "$SRC"\nsudo install deploy/x.sh /b/')).toHaveLength(0);
+		// an ALLOWLIST: a `~` form, an unlisted variable, a placeholder root — each an offence
+		expect(docsOffences('p', 'cd ~ded_a/dedalo\nsudo install deploy/x.sh /b/')).toHaveLength(1);
+		expect(docsOffences('p', 'cd "$DEDALO_DIR"\nsudo install deploy/x.sh /b/')).toHaveLength(1);
+		expect(docsOffences('p', 'sudo install "$HOME"/dedalo/deploy/x.sh /b/')).toHaveLength(1);
+		expect(docsOffences('p', 'sudo cat <dir>/private/.env')).toHaveLength(1);
+		// the instance folders are derived: the installer's default, the hand layout's table
+		expect(DEFAULT_FOLDER_PREFIX).toBe('/home/ded_');
+		expect(docsOffences('p', 'sudo grep k /home/ded_x/private/.env')).toHaveLength(1);
+		expect(docsOffences('p', 'sudo grep k /opt/dedalo/app/private/.env')).toHaveLength(1);
+		expect(docsOffences('p', 'sudo grep k /etc/x.conf')).toHaveLength(0);
+		expect(handLayoutFolders()).toEqual(['/opt/dedalo/app', '/home/my_domain.org/dedalo']);
+		// an exemption is the EXACT command: an operand added to one is judged again
+		expect(
+			docsOffences('p', 'sudo cp apache/dedalo_api.conf /etc/apache2/conf-available/'),
+		).toEqual([]);
+		expect(
+			docsOffences('p', 'sudo cp apache/dedalo_api.conf /home/ded_x/dedalo/deploy/'),
+		).toHaveLength(1);
+		expect(
+			docsOffences(
+				'p',
+				'sudo install -d -o dedalo -g dedalo -m 0750 /opt/dedalo/app /opt/dedalo/app/master_dedalo/deploy/x',
+			),
+		).toHaveLength(1);
 	});
 
 	test('(a)+(b) the installer: a production install and the root units refresh', async () => {
@@ -654,8 +727,11 @@ describe('RCD-04: no operator sudo command runs a file of the instance dir as ro
 		expect(docs.length).toBeGreaterThan(50);
 		expect(found).toEqual([]);
 		expect(
-			DOCS_EXEMPT.map(({ command }) => command).filter((command) => !used.has(command)),
-		).toEqual(['sudo deploy/dedalo-image-updater.sh']);
+			DOCS_EXEMPT.flatMap(({ commands }) => commands).filter((command) => !used.has(command)),
+		).toEqual([
+			'sudo deploy/dedalo-image-updater.sh install-units [--stack-dir DIR] [--user NAME]',
+			'sudo deploy/dedalo-image-updater.sh uninstall-units',
+		]);
 		for (const { reason } of DOCS_EXEMPT) expect(reason.length).toBeGreaterThan(10);
 	});
 
@@ -677,7 +753,35 @@ describe('RCD-04: no operator sudo command runs a file of the instance dir as ro
 		expect(commands.filter((c) => c.tokens[1] === 'install').length).toBeGreaterThan(5);
 		const used = new Set<string>();
 		expect(texts.flatMap(({ page, text }) => docsOffences(page, text, used))).toEqual([]);
-		expect([...used]).toEqual(['sudo deploy/dedalo-image-updater.sh']);
+		expect([...used].sort()).toEqual([
+			'sudo deploy/dedalo-image-updater.sh install-units [--stack-dir DIR] [--user NAME]',
+			'sudo deploy/dedalo-image-updater.sh uninstall-units',
+		]);
+	});
+
+	test('(e+g) the allowlist is live: every safe root is one some root operand of the docs or deploy/ starts from', () => {
+		const files = [join(REPO_ROOT, 'install.sh'), join(REPO_ROOT, 'engineering/PRODUCTION.md')];
+		for (const dir of ['docs', 'deploy']) {
+			for (const entry of readdirSync(join(REPO_ROOT, dir), {
+				recursive: true,
+				withFileTypes: true,
+			})) {
+				if (entry.isFile() && entry.name !== 'change_log.md')
+					files.push(join(entry.parentPath, entry.name));
+			}
+		}
+		const roots = new Set(
+			files
+				.map((path) => readFileSync(path, 'utf8'))
+				.filter((text) => !text.includes('\u0000'))
+				.flatMap((text) => sudoCommandsIn(text))
+				.filter((command) => runsAsRoot(command.tokens))
+				.flatMap((command) => namedPaths(command))
+				.filter((path) => !path.startsWith('/') && !path.startsWith('?'))
+				.map((path) => operandRoot(path)),
+		);
+		expect(Object.keys(SAFE_ROOTS).filter((root) => !roots.has(root))).toEqual([]);
+		for (const reason of Object.values(SAFE_ROOTS)) expect(reason.length).toBeGreaterThan(10);
 	});
 
 	test('(f) census: every file naming a sudo command is enrolled or exempt with a reason', () => {

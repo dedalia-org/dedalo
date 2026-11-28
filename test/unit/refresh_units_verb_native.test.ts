@@ -73,7 +73,16 @@ const UID = process.getuid?.() ?? 0;
 const SERVER_TEMPLATE = '/etc/systemd/system/dedalo-ts@.service';
 
 /** A completed install; the stage a copy of its source; both trees stamped with `sha`. */
-async function installedScene(): Promise<{ host: ScratchHost; stage: string; calls: string[][] }> {
+interface Scene {
+	host: ScratchHost;
+	stage: string;
+	calls: string[][];
+	/** What the run lock said (a reclaim): `note:` / `warn:` lines. */
+	said: string[];
+	notes: { note: (line: string) => void; warn: (line: string) => void };
+}
+
+async function installedScene(): Promise<Scene> {
 	const host = sceneHost(base);
 	const done = await runHost(host, freshRequest(productionPlan(SCENE_VARIANT).planFile));
 	expect(done.outcome.result).toBe('complete');
@@ -82,7 +91,12 @@ async function installedScene(): Promise<{ host: ScratchHost; stage: string; cal
 	cpSync(host.source, stage, { recursive: true });
 	stamp(stage, STAMP('c'.repeat(40)));
 	stamp(join(host.root, `/home/ded_${INSTANCE}/dedalo`), STAMP('c'.repeat(40)));
-	return { host, stage, calls: [] };
+	const said: string[] = [];
+	const notes = {
+		note: (line: string) => void said.push(`note: ${line}`),
+		warn: (line: string) => void said.push(`warn: ${line}`),
+	};
+	return { host, stage, calls: [], said, notes };
 }
 
 function stamp(tree: string, content: string): void {
@@ -90,10 +104,7 @@ function stamp(tree: string, content: string): void {
 	writeFileSync(join(tree, BUILD_INFO_PATH), content);
 }
 
-function depsOf(
-	scene: { host: ScratchHost; stage: string; calls: string[][] },
-	over: Partial<RefreshUnitsVerbDeps> = {},
-): RefreshUnitsVerbDeps {
+function depsOf(scene: Scene, over: Partial<RefreshUnitsVerbDeps> = {}): RefreshUnitsVerbDeps {
 	return {
 		fs: hostFs(scene.host.root, join(scene.host.root, SCRATCH_DIR, 'owners.json')),
 		readRecord: readRecordOver(scene.host),
@@ -101,7 +112,7 @@ function depsOf(
 		source: scene.stage,
 		stageRoot: join(scene.host.root, VERIFIED_STAGE_ROOT),
 		stageUid: UID,
-		lockRun: instanceRunLock(scene.host.root),
+		lockRun: instanceRunLock(scene.host.root, scene.notes),
 		...over,
 	};
 }
@@ -141,6 +152,8 @@ describe('RCD-04: the --refresh-units verb runs only from a verified, root-owned
 		expect(refusal({ source: short })).toContain('is not a verified stage');
 		// a folder below the staged tree (its deploy/), not the tree itself
 		expect(refusal({ source: join(scene.stage, 'deploy') })).toContain('is not a verified stage');
+		// the lock is taken AFTER the stage is judged: a stage refusal never held it
+		expect(existsSync(lockFileOf(scene.host))).toBe(false);
 		// a stage reached through a symbolic link
 		const link = join(base, `link_${Date.now()}`);
 		symlinkSync(scene.stage, link);
@@ -158,6 +171,8 @@ describe('RCD-04: the --refresh-units verb runs only from a verified, root-owned
 		expect(other).toContain('is not the release the instance runs');
 		expect(other).toContain(`v7.0.0-beta.9 at ${'d'.repeat(12)}`);
 		expect(other).toContain(`v7.0.0-beta.9 at ${'c'.repeat(12)}`);
+		// refused WHILE holding the lock: released all the same (the finally)
+		expect(existsSync(lockFileOf(scene.host))).toBe(false);
 		stamp(scene.stage, STAMP('c'.repeat(40)));
 		// a release that cannot be compared is refused too (`unknown`, never let through):
 		// a checkout's placeholder stamp, a stage or an instance tree with no stamp at all
@@ -172,15 +187,17 @@ describe('RCD-04: the --refresh-units verb runs only from a verified, root-owned
 			const unknown = refusal({});
 			expect(unknown, `${tree}: ${content}`).toContain('is not the release the instance runs');
 			expect(unknown).toContain('no build stamp');
+			expect(existsSync(lockFileOf(scene.host))).toBe(false);
 			stamp(tree, STAMP('c'.repeat(40)));
 		}
 		// another run of this instance holds its run lock (a live process: this test's parent)
-		writeFileSync(
-			lockFileOf(scene.host),
-			`${JSON.stringify({ pid: process.ppid, host: hostname(), started_at: 'x', mode: 'resume' })}\n`,
-		);
+		const held = `${JSON.stringify({ pid: process.ppid, host: hostname(), started_at: 'x', mode: 'resume' })}\n`;
+		writeFileSync(lockFileOf(scene.host), held);
 		expect(refusal({})).toContain('another install is running');
+		// …and that run's lock is left as it was (never released by the refused verb)
+		expect(readFileSync(lockFileOf(scene.host), 'utf8')).toBe(held);
 		rmSync(lockFileOf(scene.host));
+		expect(scene.said).toEqual([]);
 		// a name that is no instance; an instance with no record
 		expect(refusal({}, 'Bad Name')).toContain('is not an instance name');
 		expect(refusal({}, 'zznorecord')).toContain('no production install record');
@@ -198,7 +215,16 @@ describe('RCD-04: the --refresh-units verb runs only from a verified, root-owned
 		const stagedScript = join(scene.stage, 'deploy/dedalo-ts-watchdog.sh');
 		writeFileSync(stagedScript, `${readFileSync(stagedScript, 'utf8')}# staged\n`);
 		plantEarlierShipped(scene.host, scene.stage);
+		// an interrupted run's stale lock (its process gone): reclaimed, and SAID
+		const dead = Bun.spawnSync(['/bin/sh', '-c', 'echo $$']).stdout.toString().trim();
+		writeFileSync(
+			lockFileOf(scene.host),
+			`${JSON.stringify({ pid: Number(dead), host: hostname(), started_at: 'x', mode: 'resume' })}\n`,
+		);
 		const report = refreshUnitsVerb(INSTANCE, depsOf(scene));
+		expect(scene.said).toEqual([
+			`note: the earlier, interrupted run's install lock was released (process ${dead} is no longer running)`,
+		]);
 		expect(report.stage).toBe(scene.stage);
 		expect(report.scripts).toEqual(ROOT_RUN_SCRIPTS.map((name) => `${bin}/${name}`));
 		for (const name of ROOT_RUN_SCRIPTS) {
@@ -214,8 +240,10 @@ describe('RCD-04: the --refresh-units verb runs only from a verified, root-owned
 		expect(scene.calls).toEqual([['daemon-reload']]);
 		// the run lock was taken and released: none left behind
 		expect(existsSync(lockFileOf(scene.host))).toBe(false);
-		// a second run changes no template
+		// a second run changes no template; an unreadable lock (a run that died writing it) is warned
+		writeFileSync(lockFileOf(scene.host), '');
 		expect(refreshUnitsVerb(INSTANCE, depsOf(scene)).upgraded).toEqual([]);
+		expect(scene.said.at(-1)).toBe('warn: reclaimed an unreadable install lock');
 		// the report as the operator reads it: every path once, with its label, `next` last
 		const lines = refreshUnitsLines(report);
 		expect(lines[0]).toBe(`from the verified release ${scene.stage}`);

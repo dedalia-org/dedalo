@@ -7,7 +7,7 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { UNITS_REFRESH_RECIPE } from '../../../../config/units_refresh_command.ts';
-import { acquireRunLock, releaseRunLock } from '../../run_files_core.ts';
+import { acquireRunLock, type LockNotes, releaseRunLock } from '../../run_files_core.ts';
 import { hostFs } from '../fs.ts';
 import { hostRunDirOf, readHostRecord } from '../host_executor.ts';
 import { hostRefuse } from '../refuse.ts';
@@ -39,15 +39,11 @@ export function refreshUnitsLines(report: RefreshUnitsVerbReport): string[] {
  * the scratch root's under the seam). No record dir: nothing to lock — the verb's
  * record read refuses next.
  */
-export function instanceRunLock(root: string): (instance: string) => () => void {
+export function instanceRunLock(root: string, notes: LockNotes): (instance: string) => () => void {
 	return (instance) => {
 		const dir = hostFs(root).real(hostRunDirOf({ route: 'production', instance }));
 		if (!existsSync(dir)) return () => undefined;
-		const lock = acquireRunLock(
-			'refresh_units',
-			{ note: () => undefined, warn: () => undefined },
-			dir,
-		);
+		const lock = acquireRunLock('refresh_units', notes, dir);
 		if (!lock.ok) {
 			const { pid, host, started_at: since } = lock.holder;
 			hostRefuse(
@@ -58,6 +54,12 @@ export function instanceRunLock(root: string): (instance: string) => () => void 
 		return () => releaseRunLock(dir);
 	};
 }
+
+/** A reclaimed lock is said, as the installer says it (host_executor lockRunDir). */
+const LOCK_NOTES: LockNotes = {
+	note: (line) => console.log(`  ${line}`),
+	warn: (line) => console.error(`  ⚠ ${line}`),
+};
 
 function systemctl(argv: readonly string[]): void {
 	const run = Bun.spawnSync(['systemctl', ...argv], { stdout: 'inherit', stderr: 'inherit' });
@@ -74,7 +76,7 @@ function realDeps(seam: ReturnType<typeof readHostRootSeam>): RefreshUnitsVerbDe
 		source: sourceTreeRoot(),
 		stageRoot: seam === null ? VERIFIED_STAGE_ROOT : join(seam.root, VERIFIED_STAGE_ROOT),
 		stageUid: seam === null ? 0 : uid,
-		lockRun: instanceRunLock(seam?.root ?? ''),
+		lockRun: instanceRunLock(seam?.root ?? '', LOCK_NOTES),
 	};
 }
 
