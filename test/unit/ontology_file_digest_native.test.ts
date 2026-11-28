@@ -211,6 +211,8 @@ describe('U-41 export leg — digests of the bytes ON DISK', () => {
 		writeFileSync(join(io, 'zzdig.copy.gz'), COPY_GZ);
 		writeFileSync(join(io, 'matrix_dd.copy.gz'), 'private lists');
 		writeFileSync(join(io, 'zzdig.copy.gz.tmp-abc123'), 'in-flight export');
+		// a stale suite-fixture export is never digested (never served either)
+		writeFileSync(join(io, 'test.copy.gz'), 'suite fixture');
 		writeFileSync(join(io, 'ontology.json'), '{}');
 		mkdirSync(join(io, 'sub'));
 		const digests = await exportedFileDigests(io);

@@ -187,6 +187,12 @@ To update the shared ontology on its own, enter into the Maintenance panel in th
 
 The control panel shows the installed ontology, the masters to pick from, and the ontologies the picked master offers. The update takes **exactly the ticked ontologies from the picked master** — any it offers, `matrix_dd` (the shared value lists) only when ticked — and never the installation's own local ontology overrides (`localontology`).
 
+The test suite's own ontology, `test`, is never offered and never sent: it belongs to the suite's
+test database, never to an installation. A master does not export, list or serve it, and the panel
+drops it from the default selection even when `ACTIVE_ONTOLOGY_TLDS` names it (remove it from
+`../private/.env`; it has no effect). A master that exported `test` before this rule should
+**Export** once more, so its published `ontology.json` no longer mentions it.
+
 ### Database backup
 
 An ontology update is refused without a recent, verified database backup (newer than `DEDALO_BACKUP_TIME_RANGE` hours, and proven restorable). The check happens in the confirmation dialog that **Replace selected ontologies** opens, the same dialog shape as a code update. The dialog shows the version change, the ontologies that will be replaced and the server they come from, then:
@@ -240,7 +246,8 @@ Before anything is downloaded, the server reads the master's ontology list itsel
 * the master's ontology was exported for a data model this installation is not on. A master on a newer line needs a code update here first.
 * this installation's database is not yet on the data model of its code. Run "Update data" first.
 * the master does not list a requested tld.
-* a requested tld is the installation's own local ontology overrides (`localontology`).
+* a requested tld is the installation's own local ontology overrides (`localontology`) or the
+  test suite's `test` ontology (*TLD(s) an update never replaces*).
 
 **Fixing the automatic update's sources (`tlds`).** The panel takes from whichever master you pick. The automatic update of a code update has no one to pick, so with several masters it needs to know where each shared tld comes from: by default everything from the first master. To split, give entries a `tlds` list — the tlds this installation takes from that master, `matrix_dd` (the shared value lists) in exactly one. Then only the declaring masters are sources of the automatic update, each for its list: a tld that no declaring master lists, or that two list, is refused. Entries without `tlds` stay available in the panel. Masters must be reached over `https://`.
 

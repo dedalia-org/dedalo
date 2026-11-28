@@ -1789,6 +1789,16 @@ describe('UPDATE_ONTOLOGY import file list (build_import_files)', () => {
 		);
 	});
 
+	it('the suite fixture `test` is never offered nor sent, even when selected (the door refuses it)', () => {
+		const given = manifest();
+		given.files.push({ tld: 'test', url: 'test.copy.gz' });
+		assert.deepEqual(
+			build_import_files(given, ['zza', 'test']).map((file) => file.tld),
+			['zza'],
+		);
+		assert.isFalse(tld_catalog_rows(given, [], [], 'lg-eng').some((row) => row.tld === 'test'));
+	});
+
 	it('the manifest it was given is not mutated', () => {
 		const given = manifest();
 		build_import_files(given, ['zza', 'zzb', 'zzc']);

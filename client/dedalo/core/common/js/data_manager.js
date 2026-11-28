@@ -1574,6 +1574,13 @@ data_manager.get_page_element = async function(options) {
 */
 let local_db_promise = null
 
+/**
+* @const {number} LOCAL_DB_TIMEOUT_MS
+* Max wait for an IndexedDB open or read. The local db is a UI-state cache: a
+* stalled one must degrade to "no cache", never block the caller.
+*/
+const LOCAL_DB_TIMEOUT_MS = 3000
+
 
 
 /**
@@ -1675,6 +1682,16 @@ data_manager.get_local_db = async function() {
 		// to remove. This flag lets `success` recognise that case and close it.
 			let settled = false
 
+		// stall case. Safari can leave an open() that never fires any event; memoized,
+		// it would hang every later caller (an area build, so every search) until reload.
+			const stall_timer = setTimeout(function(){
+				if (settled===false) {
+					console.error('[get_local_db] open stalled: giving up, running without cache');
+					settled = true
+					reject(false)
+				}
+			}, LOCAL_DB_TIMEOUT_MS)
+
 		// open db. Let us open our database (name, version)
 			const db_request = current_indexedDB.open('dedalo', 11);
 
@@ -1687,6 +1704,7 @@ data_manager.get_local_db = async function() {
 				}
 
 				settled = true
+				clearTimeout(stall_timer)
 				reject(false)
 			};
 
@@ -1696,6 +1714,7 @@ data_manager.get_local_db = async function() {
 			db_request.onblocked = function(event) {
 				console.error("[get_local_db] Upgrade blocked by another open tab. Close the other Dédalo tabs and reload.", event.target);
 				settled = true
+				clearTimeout(stall_timer)
 				reject(false)
 			};
 
@@ -1718,6 +1737,7 @@ data_manager.get_local_db = async function() {
 				}
 
 				settled = true
+				clearTimeout(stall_timer)
 				resolve(db)
 			};
 
@@ -1925,7 +1945,16 @@ data_manager.get_local_db_data = async function(id, table, use_cache=false) {
 		// (!) READONLY: overlapping readwrite transactions on a store are serialised,
 		// readonly ones run concurrently — a pure get must not queue behind every
 		// other lookup and write-through on the busiest stores.
-		const result = await new Promise(function(resolve, reject){
+		const result = await new Promise(function(settle_resolve, settle_reject){
+			// a transaction that stalls silently (no success/error/abort) must not hang
+			// the caller: give up and drop the memo so the next call reopens
+			const stall_timer = setTimeout(function(){
+				close_local_db()
+				settle_reject(new Error(`local db read stalled on '${table}'`))
+			}, LOCAL_DB_TIMEOUT_MS)
+			const done = (fn) => (value) => { clearTimeout(stall_timer); fn(value) }
+			const resolve = done(settle_resolve)
+			const reject = done(settle_reject)
 			local_db_transaction(table, 'readonly', reject)
 			.then(function(transaction){
 				if (!transaction) {

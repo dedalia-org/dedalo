@@ -43,7 +43,7 @@ The tool is restricted to the **Ontology section**, where it appears as the *Ont
 | **Refresh status** | Inspects the selected hierarchies and reports drift (missing / stale / orphaned nodes). Read-only. |
 | **Repair TLDs** | Rewrites a record's TLD back to its section's. The only action that edits SOURCE records. |
 | **Regenerate** | Wipes and rebuilds a hierarchy's runtime nodes from the source, in one transaction per hierarchy. The fix for any drift. |
-| **Export** | Writes the ontology definition files (JSON and per-hierarchy dumps) for sharing between installations. |
+| **Export** | Writes the ontology definition files (JSON and per-hierarchy dumps) for sharing between installations. The test suite's `test` ontology is never exported: it is skipped from a selection (the result says so), and a selection of only `test` is refused. |
 
 !!! tip "Look before you rebuild"
     **Refresh status** changes nothing, so run it first — it tells you which nodes are off and by how much. Regenerate is safe to run on an in-sync hierarchy too: it rebuilds inside a single transaction, so anyone using the application keeps seeing the current ontology until the new one is complete.

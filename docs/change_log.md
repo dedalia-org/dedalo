@@ -120,6 +120,38 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-11-12-image-id-media-file-stem`.
 
+- **A server transcription no longer replaces a transcript someone saves at the same moment.**
+
+    A server-side automatic transcription writes its result only into an empty transcription
+    field. It checked the field first and wrote it later, so a transcript someone saved in that
+    language in between was replaced by the machine text.
+
+    The write now waits for any edit in progress on the record and checks the field as it
+    stands: a transcript saved meanwhile is kept, and the job reports that it skipped the save.
+
+    The check also looks at the language the transcript is actually stored in: on a field that is
+    not translatable, an existing transcript is now kept whatever language the job ran in.
+
+    Wire contract: `WC-2026-11-28-asr-transcript-locked-fill`.
+
+- **A bibliography acquisition and a Zotero or MARC21 import of the same publication at the same time no longer create two records.**
+
+    When the bibliography acquisition tool created a publication while a Zotero or MARC21 import
+    carrying the same Code was running, the two did not wait for each other: both could find no
+    record and both create one, leaving two publications with one Code (and every later import of
+    that Code refused as ambiguous). The acquisition now waits for any import writing the same Code,
+    and the import for any acquisition, so the second one finds the record the first created.
+    The same holds for a new Series: an acquisition and a Zotero import whose container title names
+    the same Series wait for each other, so the Series is created once.
+
+- **Opening a record whose text holds many unfinished tag marks no longer freezes the browser tab; the tags render as before.**
+
+    A text field holding a long run of tag openers that never close (for example many
+    `[index-a-1-data:` in one line) froze the browser tab of anyone who opened, listed or printed that
+    record, while the browser looked for the tags to draw; a translation in the browser was slowed the
+    same way. The browser now finds the tags in milliseconds. Nothing visible changes: the same tags
+    are drawn, translated and printed as before.
+
 - **A CSV import in append mode no longer freezes the server on a text cell full of unfinished tags.**
 
     Before appending imported text, the import checks the cell for Dédalo tags. On a long cell holding
@@ -190,6 +222,17 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-11-12-image-id-media-file-stem`.
 
+- **Importing files no longer overwrites a filename or date someone saves at the same moment.**
+
+    The file import writes the original filename and the capture date into a record only when
+    those fields are empty. It checked the field first and wrote it later, so a value someone
+    saved on the same record in between was replaced by the imported one.
+
+    The import now waits for any edit in progress on the record and checks the field as it
+    stands: a value saved meanwhile is kept, and the import writes nothing into that field.
+
+    Wire contract: `WC-2026-11-28-import-files-locked-fill`.
+
 - **Importing the same Zotero or MARC21 file twice at once no longer creates duplicate records.**
 
     When the same export was imported twice at the same time (two background imports running
@@ -203,6 +246,28 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-11-28-import-identifier-claim`.
 
+- **Importing RDF no longer overwrites a field someone saves at the same moment.**
+
+    The RDF import writes a value into a record only when that field is empty. It checked the
+    field first and wrote it later, so a choice someone saved on the same record in between was
+    replaced by the imported one, and a text saved in between got the imported text added
+    beside it.
+
+    The import now waits for any edit in progress on the record and checks the field as it
+    stands: a value saved meanwhile is kept, and the import writes nothing into that field.
+
+    Wire contract: `WC-2026-11-28-import-rdf-locked-fill`.
+
+- **Thesaurus indexation thumbnails use the media folder's naming rule.**
+
+    In a term's indexations list, an image whose files live in a folder named by another field of the
+    record (the additional_path property) now points at the folder the file was actually saved in. A
+    folder name the media tools refuse (one containing `&`, `#`, `?`, `%`, `\`, `"`, `<`, `>`, a tab, a
+    line break or a `..` step) no longer produces a broken link there: that one thumbnail is left
+    empty and the rest of the list is shown. Rename the folder value to show it again.
+
+    Wire contract: `WC-2026-11-28-indexation-grid-media-folder`.
+
 - **Uploading a file into a JSON field is limited to 64 MB.**
 
     A file uploaded into a JSON field was read whole into the server's memory, up to the general
@@ -211,6 +276,29 @@ Merged since the last release; these ship with the next one.
     nothing is written. Smaller files are imported as before.
 
     Wire contract: `WC-2026-11-28-json-upload-ceiling`.
+
+- **An image file name stored before & # ? % were refused can no longer be changed while its files exist.**
+
+    When an image field names its files by another field of the record (the image_id property), a name
+    saved before `&`, `#`, `?` and `%` became refused (for example `R&D_1`) still has its image files
+    on disk under that name. Changing that name was accepted, and the files were left behind with no
+    record pointing to them. The change is now refused while those files exist, and the message names
+    the files: rename them on the media server to the new file name, then save the new name. A name
+    with no files under it can be changed as before. A name that is another record's file name (for example `rsc29_rsc170_5` on record 7) is
+    not locked by that other record's own files: those stay the other record's, and the name can be
+    changed.
+
+    Wire contract: `WC-2026-11-12-image-id-media-file-stem`.
+
+- **A semantic-search ranking or a related-records search naming a record id too large to exist no longer fails.**
+
+    A list ranked in the order of a semantic search, or a search for the records that point at a given
+    record, failed with an internal error when one of the record ids it named was a number larger than
+    any record id can be (or, for the related search, not a whole number). Such an id is now simply
+    treated as naming no record: the other records keep their order, and the related search finds the
+    records pointing at the ids that can exist.
+
+    Wire contract: `WC-2026-11-28-locator-id-int4`.
 
 - **A MARC21 import now reads at most 64 MB of files at once.**
 
@@ -221,6 +309,28 @@ Merged since the last release; these ship with the next one.
     import the files in smaller batches, or split a larger export in your ILS.
 
     Wire contract: `WC-2026-11-28-marc21-batch-size-ceiling`.
+
+- **A refused image file name now names the record that holds it with its section**
+
+    When an image file name is refused because another record already uses it, the message now names that record as `section/id` (for example `rsc170/5`). It used to say "record 5 of this section", which was wrong when the record belongs to another section whose images share the same folder.
+
+    Wire contract: `WC-2026-11-28-media-stem-in-use-holder-section`.
+
+- **Two RDF imports linking the same new term at once no longer create duplicate term records.**
+
+    When two RDF imports ran at the same time (two records citing the same mint, or two background
+    imports running together) and both linked a term that did not exist yet, each could create its
+    own record for it. After that, every import that linked the term was refused as ambiguous until
+    the two records were merged by hand. Each import now reserves the term's identifiers, and the
+    identifiers it is known by, before it looks the term up. The second import waits for the first
+    one, then finds and links the record the first one created.
+    Two imports into the same record at the same time also no longer both add the same in-between
+    record (a creator, an issuer) for one resource: the second waits and finds the first one's. A
+    linked term that names an extreme number of equivalent identifiers is now skipped and reported
+    instead of imported, and a document naming too many of them in all is refused as too large, so
+    a remote document cannot exhaust the database's lock memory.
+
+    Wire contract: `WC-2026-11-28-rdf-term-claim`.
 
 - **Opening the indexation list of a heavily referenced record no longer stalls the server.**
 
@@ -306,6 +416,16 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-11-12-section-id-open-between`.
 
+- **Thesaurus and Ontology tree search no longer stops working until reload (Safari).**
+
+    After working with search results (opening terms, opening records in another window), a new
+    search could do nothing until the page was reloaded, mostly in Safari. Three causes are fixed:
+    the browser's local storage (IndexedDB) could stop answering and the search waited for it
+    forever, so it now gives up after 3 seconds and the search runs without it (the Ontology tree no
+    longer reads it at all); a search started while the previous one was still running was dropped,
+    and is now run as soon as that one ends; and Enter was ignored after a term editor had been
+    closed, which it no longer is.
+
 - **"An interface language this installation does not offer, left on an old session, is no longer used."**
 
     A session saved before the interface-language check could still carry a language the
@@ -318,6 +438,21 @@ Merged since the last release; these ship with the next one.
 ### For administrators
 
 #### Security
+
+- **The login and password-recovery throttles count an IPv6 client by its /64 network.**
+
+    Before, the login throttle (per user name and address, and per address whatever the user
+    name) and the password-recovery throttle counted each client address exactly as it was
+    written. One IPv6 site holds at least a /64 network and can change the rest of its address
+    at every request, so it got a fresh count each time and never reached the per-address
+    limits; the same address written two ways, or an IPv4 client seen as `::ffff:a.b.c.d`, was
+    also counted twice. Now an IPv6 client is counted by its /64 network, one address is one
+    count however it is written, and an IPv4-mapped address counts as its IPv4 address. So
+    does an IPv4 client reached through a NAT64 translator (`64:ff9b::a.b.c.d`): before, every
+    such client shared one count, so failures from any of them could lock all of them out. A
+    client port that a proxy appends to the forwarded address (`a.b.c.d:port`, `[v6]:port`) is
+    ignored. IPv4 counts are unchanged. Lockouts already running for an IPv6 address start again from zero
+    once after the update.
 
 - **A job-status request can no longer read or change files outside the job folder.**
 
@@ -460,6 +595,32 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-11-28-save-order-section-binding`.
 
+- **Setting a term's parent in its edit form now checks the new parent the way a move does.**
+
+    Moving a term in the thesaurus tree already required permission to edit the
+    new parent's thesaurus, and refused a parent that no tree can show the term
+    under. Setting the parent from the term's own edit form skipped both checks.
+    A user who could only read another thesaurus could still hang a term inside
+    it, or hang it somewhere it then disappeared from every tree. Both edits now
+    follow the same rules. Parents a term already has are not checked again, so
+    saving a term never removes one.
+
+    Wire contract: `WC-2026-11-28-save-parent-link-authz`.
+
+- **Restoring a term's parent from the Time Machine now checks the parent the way a move does.**
+
+    Moving a term, or setting its parent in the edit form, already required
+    permission to edit the new parent's thesaurus and refused a parent no tree can
+    show the term under. Restoring from the Time Machine skipped both checks: an
+    old history entry could put a term back inside a thesaurus the user can only
+    read, or somewhere it then disappeared from every tree. Restoring a value, a
+    whole record or a deleted record, and reverting a bulk process, now follow the
+    same rules. Parents the term still has are not checked again.
+    Duplicating a term follows them too: the copy may only keep parents the user
+    can edit and that a tree shows it under.
+
+    Wire contract: `WC-2026-11-28-tm-restore-parent-link-rule`, `WC-2026-11-28-duplicate-parent-link-rule`.
+
 - **Moving a thesaurus term now requires edit permission where it lands, and a parent that exists.**
 
     Moving a term to another parent in the thesaurus tree checked edit permission
@@ -493,6 +654,12 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-11-28-user-duplicate-identity`.
 
+- **A login name already used by another account can no longer be saved**
+
+    Saving a Users record with a login name that another account already holds is now refused with "The username '…' is already used by another account: choose another one", and nothing is saved. This applies to every way a record is written: the edit form, imports, tools and Time Machine restores. Before, anyone allowed to edit a user record could give it another account's login name, and that account could then no longer log in, because a name that two accounts hold is refused at login. Login names that two records already shared before this change are left as they are: saving one of those records again is not refused, but the shared name still cannot log in until one of the accounts gets a different name.
+
+    Wire contract: `WC-2026-11-28-username-unique-on-save`.
+
 - **The AI write allowlist now also covers the frame records a duplicate copies.**
 
     Duplicating a record also copies the records its dataframe fields point at, and those records
@@ -503,6 +670,22 @@ Merged since the last release; these ship with the next one.
     are not affected.
 
     Wire contract: `WC-2026-11-28-write-scope-duplicate-frames`.
+
+- **The AI write allowlist now also covers links stripped by a delete and dataframe records it empties.**
+
+    `DEDALO_MCP_WRITE_SECTIONS` and `DEDALO_AGENT_WRITE_SECTIONS` did not cover two kinds of
+    record a write changes without naming them. Deleting a record removes the links to it from
+    every other record that points at it, in any section. Removing a framed item (or deleting its
+    record) empties the frame records of a dataframe slot set to `delete_target`, which live in the
+    slot's own section. With the allowlist set, both still changed records in sections outside the
+    list. Now each of those records must be in a listed section too. If one is not, the whole
+    write is refused with `perm.section_not_writable` and nothing is changed. One case stays
+    outside: when an emptied frame record has its own `delete_target` frames, those are emptied
+    after the write commits, so one in an unlisted section is left in place and logged, and the
+    write still succeeds. Observer mirrors are not bounded by the allowlist. The web client and
+    imports are not affected, because the allowlist applies only to the assistant and the MCP server.
+
+    Wire contract: `WC-2026-11-28-write-scope-inverse-frames`.
 
 - **Root's password is changed on the server with `bun run root:password`, which also ends root's open sessions.**
 
@@ -532,6 +715,15 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **Activity entries written by background work show the IP as unknown instead of leaving it blank.**
+
+    Entries in Activity recorded by work that has no browser behind it — scheduled maintenance, the
+    image and text indexing for AI search, media processing jobs and exports — had an empty IP
+    column. They now show `unknown`, the same value already used for command-line scripts and the AI
+    assistant's command-line connection, so every entry says where it came from.
+
+    Wire contract: `WC-2026-11-28-activity-host-unknown`.
+
 - **Removing a very large number of records from the public site no longer fails.**
 
     When the public-site check found tens of thousands of records that should no longer be
@@ -544,6 +736,15 @@ Merged since the last release; these ship with the next one.
     stay pending for the next attempt, as before.
 
     Wire contract: `WC-2026-11-28-unpublish-delete-chunked`.
+
+- **The numismatic acquisition tool now logs the image records it removes after a failed coin import.**
+
+    When importing a lot's coin images failed on the second face, the acquisition tool deleted the
+    image record it had just created for the first face, but wrote no Activity entry for it: Activity
+    showed the record being created and never said it was gone. The cleanup now goes through the same
+    delete as the web client, and each removed image record has its Activity deletion entry.
+
+    Wire contract: `WC-2026-11-28-delete-door-bare-callers`.
 
 - **"Updates on a Docker install no longer end as failed after their work landed."**
 
@@ -613,6 +814,17 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-10-09-update-code-image-channel`.
 
+- **RDF and media-file imports no longer write fields of another section.**
+
+    The RDF import and the media-file import could write a value into a field that does not belong
+    to the record's section — an external ontology mapping a property to another section's field, or
+    a media import configuration naming one — where it was stored as hidden data that no form, list
+    or publication shows. The RDF import now skips such a property and says why in its report (fix
+    the ontology node it names); the rest of the import goes ahead. The media-file import refuses the
+    whole run before creating any record, naming the field and the section.
+
+    Wire contract: `WC-2026-11-28-import-membership-rdf-files`.
+
 - **Imports refuse columns and map entries that are not fields of the target section.**
 
     A CSV import whose column map pointed a column at a field of ANOTHER section (for example a map
@@ -631,10 +843,10 @@ Merged since the last release; these ship with the next one.
     After updating a production instance installed before the writable-roots release, the update
     offered a root command to re-render its systemd units, but named the instance after its install
     folder (`ded_<i>` for the installer's default `/home/ded_<i>`), so the command refused with no
-    install record and the units were never upgraded. The instance is now the one the host registry
-    (`/var/lib/dedalo-install/instances/`) records for that install folder. When no single registry
-    entry names the folder, the command keeps `<i>` and the check says to put the instance's name
-    there.
+    install record and the units were never upgraded. The instance is now the one the server runs
+    as (its `dedalo-ts@<i>` unit), or, when that cannot be read, the one the host registry
+    (`/var/lib/dedalo-install/instances/`) records for that install folder. When neither tells, the
+    check shows the command with `<i>` and says to put the instance's name there.
 
     Wire contract: `WC-2026-10-30-update-run`.
 
@@ -648,6 +860,21 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-11-28-ocr-langs-probe-never-rejects`.
 
+- **Every remaining ontology-derived answer the server keeps in memory is now protected from a concurrent ontology change.**
+
+    The protection the previous fixes gave the core ontology lookups, labels, buttons and
+    aliases now covers the rest of what the server remembers from the ontology: section
+    maps, the id and children components of a section, list and dataframe columns, value
+    separators, datalists and project lists, the menu and thesaurus trees, the permissions
+    tree, record defaults, the relations list, the installed ontologies, the diffusion map
+    and its publication targets, identification profiles, thesaurus terms, list columns of
+    relation lists, grid columns, search relation columns, observer laws, external-service
+    bindings and fields, image-id siblings and tool-declared targets. Before, a
+    request reading one of these while an ontology change was being saved could put the old
+    answer back after the change, and the server kept using it until the next ontology
+    change. Such an answer is now used for that request only and never kept; the same holds
+    for an answer read inside a transaction that has not committed yet.
+
 - **An ontology edit is no longer undone in the server's memory by a page that was loading at the same moment.**
 
     The server keeps answers derived from the ontology in memory (which real section a
@@ -657,6 +884,16 @@ Merged since the last release; these ship with the next one.
     back after the drop, and the server then used it, for example to accept or refuse a
     save, until the next ontology change. An answer read across a change is now used for
     that request only and never kept.
+
+- **Ontology labels, section buttons and aliases no longer keep an old answer read while an ontology change was being saved.**
+
+    The same protection now covers the remaining answers the server keeps in memory from
+    the ontology: element labels and terms, a section's buttons (including the New button
+    that decides whether a user may create records) and its relations list, and which
+    element an alias points at with its merged properties. Before, a request reading one of
+    these while an ontology change was being saved could put the old answer back after the
+    change, and the server used it until the next ontology change. Such an answer is now
+    used for that request only and never kept.
 
 - **The public-site check stays fast on very large publication stores.**
 
@@ -701,6 +938,18 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-11-28-registry-delete-cascade-atomic`.
 
+- **Deleting several hierarchy or ontology registry records at once now uninstalls all their TLDs, or none.**
+
+    Deleting a record of the hierarchy or ontology registry uninstalls the TLD it
+    declares. When several such records were deleted in one request, each TLD was
+    removed in its own transaction, so an error on the second record left the first
+    TLD already uninstalled while the request reported a failure. Now the whole
+    selection is one database transaction: every record is checked and locked before
+    anything is removed, and an error on any of them undoes all of them. A record
+    listed twice in the same request is deleted once.
+
+    Wire contract: `WC-2026-11-28-registry-delete-multi-target-atomic`.
+
 - **Reordering thesaurus terms no longer changes the order of ontology nodes.**
 
     Dragging terms into a new order in a thesaurus, for example the children of
@@ -710,6 +959,19 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-11-28-save-order-ontology-mirror-address`.
 
+- **Saving and propagating refuse a field that does not belong to the record's section.**
+
+    A save, or a "Propagate component data" run, that named a field of ANOTHER section was accepted
+    for an administrator and wrote that field into the records as hidden data that no form, list or
+    publication shows; a propagate run did it to every matched record. Every save now refuses such a
+    field before writing anything, naming the field and the section. A propagate run whose field
+    does not belong to the chosen section is refused before it starts; a matched record of another
+    section that does not have the field is listed in the run's warnings and left untouched. Fields
+    the section stores without showing them in its form, the fields its own form layout names, and
+    the record information fields are still accepted.
+
+    Wire contract: `WC-2026-11-28-save-section-membership`.
+
 - **Time Machine shows the bulk-process name again and no longer releases your edit locks.**
 
     Selecting a Time Machine row that belongs to a bulk process (an import or a propagation) showed
@@ -718,6 +980,16 @@ Merged since the last release; these ship with the next one.
     row leaves your edit locks alone. Edit locks are still released when you go to a list.
 
     Wire contract: `WC-2026-11-28-tm-bulk-label-read`.
+
+- **Time Machine restores refuse a field that does not belong to the record's section.**
+
+    Restoring a value from the Time Machine, or reverting a bulk process, could write back a field
+    of ANOTHER section that an old record still carried as hidden data, and add a new history entry
+    for it. Such a restore is now refused, naming the field and the section, and nothing is written;
+    in a bulk revert that record is listed as failed and left untouched. A revert that removes such a
+    hidden field, or only part of it (one language), is still applied, and restoring or undeleting a whole record puts it back as it was.
+
+    Wire contract: `WC-2026-11-28-save-section-membership`.
 
 - **A restart no longer confirms an update that is waiting for a database restore.**
 
@@ -768,6 +1040,19 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-11-22-media-icons-tc`.
 
+- **An update on a hand-deployed instance no longer offers a units re-render command that cannot run.**
+
+    On an instance set up by hand rather than by the installer (its systemd unit, such as
+    `dedalo-ts@example.org`, is not one the installer makes), the update's last check used to offer
+    `host_units_refresh.ts`, which always refused it. It now says the systemd units are managed
+    by hand, that the update never writes `/etc/systemd`, and that before adopting this
+    release's `dedalo-ts@.service` (`ProtectSystem=strict`) the instance's own drop-in must
+    open `ReadWritePaths=` for its writable folders, or the instance runs read-only. On an
+    installer instance the offered command now names the instance from its running unit, not
+    from its folder.
+    The hand-managed guidance is now also written to the server log, and a command whose instance
+    could not be told (`--instance <i>`) is shown for you to complete, never as a ready-to-run line.
+
 - **A section's own list always reads from the section itself, and its columns keep the section's mode.**
 
     When a section's list definition (its `section_list`, with no request configuration of its own)
@@ -790,6 +1075,18 @@ Merged since the last release; these ship with the next one.
     Before, if a user's stored password looked like an Argon2 hash but was damaged (for example, edited by hand in the database or cut short in a restore), a login attempt for that account failed with an internal server error. Now the login refuses it with the same message as a wrong password, and the attempt counts towards the failed-login limit. The server log names the account by its id, never the stored value, so you can reset that account's password. Use `bun run root:password` if the account is root.
 
     Wire contract: `WC-2026-11-27-login-malformed-argon2-refused`.
+
+- **An ontology update no longer fails because the test suite's `test` TLD was offered or selected.**
+
+    `test` is the test suite's own fixture ontology and never belongs on an installation, so an
+    update always refuses it. A master that had exported it still listed it, and an installation
+    with `test` in `ACTIVE_ONTOLOGY_TLDS` had it ticked by default: the whole update was refused
+    ("TLD(s) an update never replaces … test"). Now a master never exports, lists or serves
+    `test`, and the update panel never offers or sends it. If your `ACTIVE_ONTOLOGY_TLDS` names
+    `test`, remove it from the configuration; it has no effect. An ontology master should re-export
+    its ontologies once after updating, so its published `ontology.json` no longer mentions `test`.
+
+    Wire contract: `WC-2026-10-30-ontology-file-digests`, `WC-2026-10-30-update-door-refusals`.
 
 - **The Update data panel's root-only warning and its empty-selection question are now translated.**
 
@@ -821,7 +1118,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-11-27-indexation-grid-tool-mode`.
 
-??? note "Wire contract — 41 entries"
+??? note "Wire contract — 58 entries"
 
     - `WC-2026-11-27-implicit-section-ddo-own-mode`
     - `WC-2026-11-27-indexation-grid-tool-mode`
@@ -829,40 +1126,57 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-11-27-root-account-operator`
     - `WC-2026-11-27-subtitles-store-sanitized`
     - `WC-2026-11-27-tm-history-author-visible`
+    - `WC-2026-11-28-activity-host-unknown`
+    - `WC-2026-11-28-asr-transcript-locked-fill`
+    - `WC-2026-11-28-delete-door-bare-callers`
     - `WC-2026-11-28-diffusion-record-slot-key`
+    - `WC-2026-11-28-duplicate-parent-link-rule`
     - `WC-2026-11-28-global-row-one-writer`
     - `WC-2026-11-28-hand-install-sibling-judged-by-bytes`
     - `WC-2026-11-28-hierarchy-ensure-serialized`
+    - `WC-2026-11-28-import-files-locked-fill`
     - `WC-2026-11-28-import-identifier-claim`
+    - `WC-2026-11-28-import-membership-rdf-files`
+    - `WC-2026-11-28-import-rdf-locked-fill`
     - `WC-2026-11-28-import-section-membership`
+    - `WC-2026-11-28-indexation-grid-media-folder`
     - `WC-2026-11-28-job-status-path-shaped-id`
     - `WC-2026-11-28-json-upload-ceiling`
     - `WC-2026-11-28-keyed-api-cache-private`
+    - `WC-2026-11-28-locator-id-int4`
     - `WC-2026-11-28-marc21-batch-size-ceiling`
     - `WC-2026-11-28-mcp-media-path-one-refusal`
     - `WC-2026-11-28-mcp-stdio-request-context`
     - `WC-2026-11-28-mcp-write-scope-children`
+    - `WC-2026-11-28-media-stem-in-use-holder-section`
     - `WC-2026-11-28-ocr-langs-probe-memo`
     - `WC-2026-11-28-ocr-langs-probe-never-rejects`
     - `WC-2026-11-28-publication-statement-timeout`
     - `WC-2026-11-28-rag-image-context-acl`
     - `WC-2026-11-28-rag-seed-acl-gated`
+    - `WC-2026-11-28-rdf-term-claim`
     - `WC-2026-11-28-record-delete-one-door`
     - `WC-2026-11-28-registry-delete-cascade-atomic`
+    - `WC-2026-11-28-registry-delete-multi-target-atomic`
     - `WC-2026-11-28-relation-index-pool-dump-linear`
     - `WC-2026-11-28-restore-pending-confirm-scope`
     - `WC-2026-11-28-save-order-ontology-mirror-address`
     - `WC-2026-11-28-save-order-section-binding`
+    - `WC-2026-11-28-save-parent-link-authz`
+    - `WC-2026-11-28-save-section-membership`
     - `WC-2026-11-28-section-id-int4-bound`
     - `WC-2026-11-28-text-area-emit-persons-scoped`
     - `WC-2026-11-28-tm-bulk-label-read`
+    - `WC-2026-11-28-tm-restore-parent-link-rule`
     - `WC-2026-11-28-tool-tc-locked-rewrite`
     - `WC-2026-11-28-translation-target-lang-law`
     - `WC-2026-11-28-unpublish-delete-chunked`
     - `WC-2026-11-28-update-parent-authz`
     - `WC-2026-11-28-user-duplicate-identity`
+    - `WC-2026-11-28-username-unique-on-save`
     - `WC-2026-11-28-writable-roots-remedy`
     - `WC-2026-11-28-write-scope-duplicate-frames`
+    - `WC-2026-11-28-write-scope-inverse-frames`
     - `WC-2026-11-28-zotero-batch-size-ceiling`
 
 ## 7.0.0-beta.9 — 2026-11-26

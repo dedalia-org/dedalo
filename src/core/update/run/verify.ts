@@ -53,6 +53,8 @@ export interface PredicateVerdict {
 	detail: string;
 	/** A ROOT command the operator may run — named, never run (an ok verdict with something to do). */
 	offer?: string;
+	/** An ok verdict the operator must read: said in the server log (every offer, and guidance without one). Never journaled. */
+	notice?: true;
 }
 
 /** The install facts the predicates read. */
@@ -126,10 +128,10 @@ const dataModel: Predicate['check'] = async (journal, reads) => {
 	};
 };
 
-/** When the host registry does not tell the instance (RCD-32): where it was looked for, and whose name to give. */
+/** When neither the running unit nor the host registry tells the instance (RCD-32): where it was looked for, and whose name to give. */
 function unnamedInstanceClause(state: Extract<HostUnitsState, { kind: 'legacy' }>): string {
 	if (state.instance !== null) return '';
-	return ` (no single entry of the host registry ${HOST_REGISTRY_DIR} names this install folder, ${state.installDir}: put the instance's name for ${UNNAMED_INSTANCE})`;
+	return ` (the unit this process runs as could not be read and no single entry of the host registry ${HOST_REGISTRY_DIR} names this install folder, ${state.installDir}: put the instance name in place of ${UNNAMED_INSTANCE})`;
 }
 
 /** The `legacy` sentence: a pre-C32 instance, its templates named when they are not this release's. */
@@ -154,6 +156,13 @@ const SIBLING_LAW_CLAUSE =
 
 type HostUnitsKind = HostUnitsState['kind'];
 
+/** A hand-managed unit's guidance: never a command (the run cannot touch it). */
+function handManagedDetail(state: Extract<HostUnitsState, { kind: 'hand_managed' }>): string {
+	return state.templates.length === 0
+		? `this instance runs as ${state.unit}, no unit this installer makes: its systemd units are hand-managed, already on this release's templates (ProtectSystem=strict) — the update ran as the service user and never writes /etc/systemd; its own drop-in must open ReadWritePaths= for the instance's writable roots, or it runs read-only`
+		: `this instance runs as ${state.unit}, no unit this installer makes: its systemd units are hand-managed (templates not this release's render: ${state.templates.join(', ')}) — the update ran as the service user and never writes /etc/systemd; before adopting this release's dedalo-ts@.service (ProtectSystem=strict), open ReadWritePaths= for the instance's writable roots in its own drop-in, or it runs read-only`;
+}
+
 /** One sentence per host-units state (the verdict's `detail`), by kind — a table, not a branch per kind. */
 const HOST_UNITS_DETAIL: {
 	[K in HostUnitsKind]: (state: Extract<HostUnitsState, { kind: K }>) => string;
@@ -162,6 +171,7 @@ const HOST_UNITS_DETAIL: {
 	manifest_unreadable: (state) =>
 		`the writable-roots manifest ${state.path} ${state.reason}: the templates could not be judged (the next boot refuses on it — re-render the units as root: scripts/ops/host_units_refresh.ts --instance <i>)`,
 	legacy: legacyHostUnitsDetail,
+	hand_managed: handManagedDetail,
 	manifest_predates_plan: (state) =>
 		`the host's systemd unit templates are this release's render, but the writable-roots manifest ${state.path} predates the plan's places (no \`planned\`): a start refused on a moved MEDIA_PATH, DEDALO_BACKUP_DIR or SERVER_UNIX_SOCKET could not name the value to put back — re-render the units as root (it rewrites the manifest from the install's plan), then restart the instance: ${state.refresh}`,
 	current: () => "the host's systemd unit templates are this release's render",
@@ -173,27 +183,43 @@ function hostUnitsDetail(state: HostUnitsState): string {
 	return (HOST_UNITS_DETAIL[state.kind] as (state: HostUnitsState) => string)(state);
 }
 
-/** The states whose detail carries the root re-render command as the verdict's OFFER. */
+/**
+ * The host's systemd templates vs this release's render (C33). ALWAYS ok: the
+ * run has no privilege to rewrite /etc/systemd and gains none; a difference is
+ * an OFFER — the instance's own root re-render command, read from the writable-
+ * roots manifest the drop-in names (host_units.ts), or derived on a pre-C32
+ * instance (`legacy`: named from the running unit, else the host registry).
+ * Hand-managed units (`hand_managed`): guidance, no command — ok like `legacy`,
+ * since the run cannot and does not touch them. Not a systemd instance: nothing
+ * to judge, said so.
+ */
+/** The states whose detail carries the root re-render command as the verdict's OFFER (`legacy` only when named). */
 const OFFERED_HOST_UNITS: ReadonlySet<HostUnitsKind> = new Set([
 	'legacy',
 	'differs',
 	'manifest_predates_plan',
 ]);
 
-/**
- * The host's systemd templates vs this release's render (C33). ALWAYS ok: the
- * run has no privilege to rewrite /etc/systemd and gains none; a difference is
- * an OFFER — the instance's own root re-render command, read from the writable-
- * roots manifest the drop-in names (host_units.ts), or derived from the tree on
- * a pre-C32 instance (`legacy`). Not a systemd instance: nothing to judge, said so.
- */
+/** The host-units states that carry a notice (an offer or guidance for the operator). */
+const NOTICE_HOST_UNITS_KINDS: ReadonlySet<HostUnitsKind> = new Set([
+	...OFFERED_HOST_UNITS,
+	'hand_managed',
+]);
+
+/** The root re-render command to offer, if any: a command with the <i> placeholder is no command to run — said, never offered. */
+function offeredRefresh(state: HostUnitsState): { offer: string } | Record<string, never> {
+	if (!OFFERED_HOST_UNITS.has(state.kind)) return {};
+	if (state.kind === 'legacy' && state.instance === null) return {};
+	return { offer: (state as { refresh: string }).refresh };
+}
+
 const hostUnits: Predicate['check'] = async (_journal, reads) => {
 	const state = await reads.hostUnits();
-	const offer = OFFERED_HOST_UNITS.has(state.kind) ? (state as { refresh: string }).refresh : null;
 	return {
 		ok: true,
 		detail: hostUnitsDetail(state),
-		...(offer !== null ? { offer } : {}),
+		...offeredRefresh(state),
+		...(NOTICE_HOST_UNITS_KINDS.has(state.kind) ? { notice: true as const } : {}),
 	};
 };
 

@@ -483,10 +483,12 @@ describe('post-verify', () => {
 		expect(none).toMatchObject({ ok: true });
 		expect(none.offer).toBeUndefined();
 		expect(none.detail).toContain('not a production systemd instance');
+		expect(none.notice).toBeUndefined();
 		// current: ok, no offer
 		const current = await of({ kind: 'current', refresh });
 		expect(current.ok).toBe(true);
 		expect(current.offer).toBeUndefined();
+		expect(current.notice).toBeUndefined();
 		// legacy (pre-C32 instance, templates current or not): ok, the offer IS the derived command
 		const legacy = await of({
 			kind: 'legacy',
@@ -497,6 +499,21 @@ describe('post-verify', () => {
 		});
 		expect(legacy.ok).toBe(true);
 		expect(legacy.offer).toBe(refresh);
+		expect(legacy.notice).toBe(true);
+		expect(legacy.detail).not.toContain('could not be read');
+		// the running unit unreadable: the command carries <i> — said and logged, never OFFERED
+		const unnamed = await of({
+			kind: 'legacy',
+			instance: null,
+			installDir: '/home/ded_zzhu',
+			refresh: refresh.replace('--instance zzhu', '--instance <i>'),
+			templates: [],
+		});
+		expect(unnamed.ok).toBe(true);
+		expect(unnamed.offer).toBeUndefined();
+		expect(unnamed.notice).toBe(true);
+		expect(unnamed.detail).toContain('--instance <i>');
+		expect(unnamed.detail).toContain('put the instance name in place of <i>');
 		expect(legacy.detail).toContain('before the writable-roots release');
 		// the sibling law, said where the offer is made: on a multi-instance host the
 		// command keeps a shared template until every instance runs this release, and
@@ -512,11 +529,32 @@ describe('post-verify', () => {
 		});
 		expect(differs.ok).toBe(true);
 		expect(differs.offer).toBe(refresh);
+		expect(differs.notice).toBe(true);
 		expect(differs.detail).toContain('dedalo-ts@.service, dedalo-backup@.timer');
 		expect(differs.detail).toContain('ran as the service user');
 		expect(differs.detail).toContain(refresh);
 		expect(differs.detail).toContain('several instances');
 		expect(differs.detail).toContain('update it, then its own re-render');
+		// hand-managed (no installer instance name): ok like legacy, guidance but NO command
+		const hand = await of({
+			kind: 'hand_managed',
+			unit: 'dedalo-ts@master7.dedalo.dev.service',
+			templates: ['dedalo-ts@.service'],
+		});
+		expect(hand.ok).toBe(true);
+		expect(hand.offer).toBeUndefined();
+		// no command, but guidance the operator must read: logged (RED before: only offers were)
+		expect(hand.notice).toBe(true);
+		expect(hand.detail).not.toContain('host_units_refresh');
+		expect(hand.detail).toContain('hand-managed');
+		expect(hand.detail).toContain('never writes /etc/systemd');
+		expect(hand.detail).toContain('ReadWritePaths=');
+		expect(hand.detail).toContain('before adopting');
+		// templates already this release's: the drop-in must ALREADY open them, no "before adopting"
+		const handCurrent = await of({ kind: 'hand_managed', unit: 'x.service', templates: [] });
+		expect(handCurrent.offer).toBeUndefined();
+		expect(handCurrent.detail).toContain('already on this release');
+		expect(handCurrent.detail).not.toContain('before adopting');
 		// the manifest named but unreadable: ok, no command to offer (the engine names the script)
 		const unreadable = await of({
 			kind: 'manifest_unreadable',
@@ -582,8 +620,10 @@ describe('post-verify', () => {
 		});
 		// NO manifest but the installer's templates ON the host: an instance installed
 		// before C32 — `legacy`, the offer derived from the tree, whatever the templates'
-		// state (RED before: not_systemd); this tree is in no host registry → the instance
-		// is left to the operator (the registry map itself: the RCD-32 test)
+		// state (RED before: not_systemd); the instance named from the RUNNING UNIT first,
+		// never the tree's directory (an operator answer: /home/ded_<i>/dedalo,
+		// /home/my_domain.org/dedalo…); unit unreadable (no /proc) and this tree in no host
+		// registry → the instance is left to the operator (the registry map: the RCD-32 test)
 		files.set(join(SYSTEMD_DIR, 'dedalo-ts@.service'), 'an earlier release render');
 		const legacy = await readHostUnitsState({
 			manifestPath: undefined,
@@ -600,6 +640,38 @@ describe('post-verify', () => {
 		expect((legacy as { refresh: string }).refresh).toEndWith(
 			`${join(source, 'scripts/ops/host_units_refresh.ts')} --instance <i>`,
 		);
+		const cgroup = '/proc/self/cgroup';
+		const underUnit = async (unit: string) => {
+			files.set(cgroup, `0::/system.slice/system-dedalo\\x2dts.slice/${unit}\n`);
+			const state = await readHostUnitsState({ manifestPath: undefined, readText, source });
+			files.delete(cgroup);
+			return state;
+		};
+		// an installer unit on a dotted install_dir: still `legacy`, named by the unit
+		expect(await underUnit('dedalo-ts@zzhu.service')).toMatchObject({
+			kind: 'legacy',
+			instance: 'zzhu',
+			refresh: expect.stringContaining('--instance zzhu'),
+		});
+		// a hand-deployed unit (dots — INSTANCE_PATTERN refuses it, so no install record,
+		// no re-render can serve it) or a foreign unit: `hand_managed`, offered NO command
+		expect(await underUnit('dedalo-ts@master7.dedalo.dev.service')).toEqual({
+			kind: 'hand_managed',
+			unit: 'dedalo-ts@master7.dedalo.dev.service',
+			templates: [...UNIT_TEMPLATES].sort(),
+		});
+		expect(await underUnit('dedalo.service')).toMatchObject({
+			kind: 'hand_managed',
+			unit: 'dedalo.service',
+		});
+		// a shell session scope (no service unit): cannot tell — legacy with the placeholder
+		files.set(cgroup, '0::/user.slice/user-1000.slice/session-3.scope\n');
+		expect(await readHostUnitsState({ manifestPath: undefined, readText, source })).toMatchObject({
+			kind: 'legacy',
+			instance: null,
+			refresh: expect.stringContaining('--instance <i>'),
+		});
+		files.delete(cgroup);
 		files.delete(join(SYSTEMD_DIR, 'dedalo-ts@.service'));
 		// the manifest itself is read through the seam: absent → unreadable, said
 		expect(await readHostUnitsState({ manifestPath: manifest, readText, source })).toEqual({
@@ -787,7 +859,9 @@ describe('post-verify', () => {
 			return run.verdicts.find((v) => v.id === 'host_units');
 		};
 		const loneVerdict = await detailOf(loneTree);
-		expect(loneVerdict?.offer).toEndWith('--instance <i>');
+		// the `<i>` command is said, never OFFERED (a pasted `<i>` is a shell redirection)
+		expect(loneVerdict?.offer).toBeUndefined();
+		expect(loneVerdict?.detail).toContain('--instance <i>');
 		expect(loneVerdict?.detail).toContain(REGISTRY);
 		expect(loneVerdict?.detail).toContain(dirname(loneTree));
 		expect((await detailOf(defaultTree))?.offer).toEndWith('--instance rcdi32');

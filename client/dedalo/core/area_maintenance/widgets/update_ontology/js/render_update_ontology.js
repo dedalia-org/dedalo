@@ -288,8 +288,9 @@ export const build_import_files = function (manifest, ar_active_ontology_tlds) {
 	const active_ontologies	= Array.isArray(manifest?.info?.active_ontologies) ? manifest.info.active_ontologies : []
 
 	const files_filtered = files
-		// matrix_dd is placed first below, once, when selected
-		.filter(el => el.tld!=='matrix_dd' && ar_active_ontology_tlds.includes(el.tld))
+		// matrix_dd is placed first below, once, when selected; `test` is the suite's
+		// fixture, refused by the server (assertUpdateTldScope) — never sent
+		.filter(el => el.tld!=='matrix_dd' && el.tld!=='test' && ar_active_ontology_tlds.includes(el.tld))
 		.map(el => {
 			const file_item	= {...el}
 			const found		= active_ontologies.find(item => item.tld===file_item.tld)
@@ -500,8 +501,9 @@ export const tld_catalog_rows = function (manifest, installed, tracked, lang) {
 	const seen = new Set()
 	for (const file of files) {
 		const tld = file?.tld
-		// `matrix` is the export's data dump, never an ontology
-		if (typeof tld!=='string' || tld==='matrix' || seen.has(tld)) {
+		// `matrix` is the export's data dump, never an ontology; `test` is the
+		// suite's fixture, which an update never replaces (assertUpdateTldScope)
+		if (typeof tld!=='string' || tld==='matrix' || tld==='test' || seen.has(tld)) {
 			continue
 		}
 		seen.add(tld)

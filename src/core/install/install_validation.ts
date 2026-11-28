@@ -55,15 +55,10 @@ import {
 } from './host/stack/layout.ts';
 import type { InstallAnswers } from './install_plan.ts';
 import { imageSourceRefusedFor, installerIdentity } from './installer_identity.ts';
+import { INSTANCE_PATTERN, instanceNameSentence } from './instance_name.ts';
 
-/**
- * The INSTANCE name of a production install (multi-instance hosts —
- * docs/install/multi_instance.md): it must be valid inside the DEFAULT service
- * user name (`ded_` + the name: 32 characters at most, so 28 here), a systemd
- * instance (`dedalo-ts@<i>`), a path segment and a PostgreSQL identifier
- * (`dedalo_<i>`) — hence lowercase.
- */
-export const INSTANCE_PATTERN = /^[a-z][a-z0-9_]{0,27}$/;
+/** The instance-name grammar lives in a leaf module (instance_name.ts); re-exported for the plan's readers. */
+export { INSTANCE_PATTERN };
 
 /**
  * The media access modes DEDALO_MEDIA_ACCESS_MODE reads ('' = not written).
@@ -348,12 +343,7 @@ function offProductionIdentityErrors(a: InstallAnswers, problems: Problems): voi
 /** The instance name's shape (INSTANCE_PATTERN). */
 function instanceShapeErrors(a: InstallAnswers, problems: Problems): void {
 	if (a.instance === '' || INSTANCE_PATTERN.test(a.instance)) return;
-	problems.push(
-		problem(
-			'instance',
-			`instance '${a.instance}' must start with a lowercase letter and contain only a-z, 0-9 and _ (28 characters at most)`,
-		),
-	);
+	problems.push(problem('instance', instanceNameSentence(a.instance)));
 }
 
 // ── the host-step answers (phase 4, 2026-10-12) ─────────────────────────────

@@ -124,6 +124,36 @@ describe('pullOntologyRelease', () => {
 		expect(result.warnings.join(' ')).toContain('test');
 	});
 
+	test('a stale ontology.json naming the test fixture is scrubbed even when the manifest no longer lists it', async () => {
+		const dir = releaseDir();
+		const base = deps(dir);
+		const staleInfo = {
+			version: formatVersion(DEDALO_DATA_VERSION),
+			active_ontologies: [{ tld: 'dd' }, { tld: 'test' }],
+			files_sha256: {
+				'dd.copy.gz': 'abc',
+				'zzpull.copy.gz': 'abc',
+				'matrix_dd.copy.gz': 'abc',
+				'test.copy.gz': 'abc',
+			},
+		};
+		await pullOntologyRelease('m', {
+			...base,
+			download: async (options) => {
+				if (options.expectedBasename !== 'ontology.json') return base.download!(options);
+				writeFileSync(join(options.targetDir, 'ontology.json'), JSON.stringify(staleInfo));
+				return { ok: true, msg: 'OK', errors: [] };
+			},
+		});
+		const vendored = JSON.parse(await Bun.file(join(dir, 'ontology.json')).text());
+		expect(vendored.active_ontologies).toEqual([{ tld: 'dd' }]);
+		expect(Object.keys(vendored.files_sha256).sort()).toEqual([
+			'dd.copy.gz',
+			'matrix_dd.copy.gz',
+			'zzpull.copy.gz',
+		]);
+	});
+
 	test('an excluded package (RELEASE_EXCLUDED_TLDS) is not vendored: no file, no digest, entry kept', async () => {
 		const excludedTld = Object.keys(RELEASE_EXCLUDED_TLDS)[0]!;
 		const dir = releaseDir();

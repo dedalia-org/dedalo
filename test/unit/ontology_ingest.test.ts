@@ -26,6 +26,7 @@ import { MATRIX_COPY_COLUMNS } from '../../src/core/db/matrix_write.ts';
 import { installDbFromSeed } from '../../src/core/install/db_restore.ts';
 import type { DbConnDescriptor } from '../../src/core/install/pg_exec.ts';
 import { runPsql } from '../../src/core/install/pg_exec.ts';
+import { isTestFixtureFile } from '../../src/core/ontology/core_tlds.ts';
 import {
 	buildOntologyUpdateInfo,
 	checkRemoteServer,
@@ -36,6 +37,7 @@ import {
 	getOntologyIoPath,
 	gunzipWithCaps,
 	importFromCopyFile,
+	isServableOntologyIoFile,
 } from '../../src/core/ontology/data_io_import.ts';
 import {
 	saveSimpleSchemaFile,
@@ -256,6 +258,63 @@ describe('buildOntologyUpdateInfo (manifest from a local IO dir)', () => {
 				url: 'http://master.example/dedalo/install/import/ontology/9.9/matrix.copy.gz',
 			},
 		]);
+	});
+
+	test('the files route admits the IO grammar minus the suite fixture `test` (any case)', () => {
+		for (const name of ['es.copy.gz', 'matrix_dd.copy.gz', 'zztest.copy.gz', 'testx.copy.gz']) {
+			expect(isServableOntologyIoFile(name)).toBe(true);
+		}
+		for (const name of ['test.copy.gz', '../es.copy.gz', 'es.json']) {
+			expect(isServableOntologyIoFile(name)).toBe(false);
+		}
+		expect(isTestFixtureFile('TEST.copy.gz')).toBe(true);
+		expect(isTestFixtureFile('test.json')).toBe(false);
+	});
+
+	test('the files route answers 404 for a stale test.copy.gz on disk, 200 for its zz* twin', () => {
+		const ioRoot = join(SCRATCH_ROOT, 'route_io');
+		const version = join(ioRoot, '7.0');
+		mkdirSync(version, { recursive: true });
+		writeFileSync(join(version, 'test.copy.gz'), 'x');
+		writeFileSync(join(version, 'zzroute.copy.gz'), 'x');
+		// config is frozen at import: a child boots with the ontology-server env
+		const snippet =
+			"const { handleRequest } = await import('./src/server.ts');" +
+			"const ctx = { requestId: 'r', startedAt: 0 };" +
+			"const get = async (n) => (await handleRequest(new Request('http://localhost/dedalo/install/import/ontology/7.0/' + n), ctx)).status;" +
+			"console.log(JSON.stringify([await get('test.copy.gz'), await get('zzroute.copy.gz')]));" +
+			'process.exit(0);';
+		const child = Bun.spawnSync(['bun', '-e', snippet], {
+			cwd: process.cwd(),
+			env: { ...process.env, IS_AN_ONTOLOGY_SERVER: 'true', ONTOLOGY_DATA_IO_DIR: ioRoot },
+			stdout: 'pipe',
+			stderr: 'pipe',
+		});
+		const last = child.stdout.toString().trim().split('\n').pop() ?? '';
+		expect(JSON.parse(last), child.stderr.toString()).toEqual([404, 200]);
+	});
+
+	test('the suite fixture `test` is never served: file, active_ontologies entry and digest dropped', () => {
+		const io = join(SCRATCH_ROOT, 'io_fixture', '9.9');
+		mkdirSync(io, { recursive: true });
+		writeFileSync(
+			join(io, 'ontology.json'),
+			JSON.stringify({
+				version: '9.9.0',
+				active_ontologies: [{ tld: 'es' }, { tld: 'test' }],
+				files_sha256: { 'es.copy.gz': 'a', 'test.copy.gz': 'b' },
+			}),
+		);
+		writeFileSync(join(io, 'es.copy.gz'), 'x');
+		writeFileSync(join(io, 'test.copy.gz'), 'x');
+
+		const manifest = buildOntologyUpdateInfo(io, 'http://master.example/o/9.9');
+		expect(manifest.data.files.map((file) => file.tld)).toEqual(['es']);
+		expect(manifest.data.info).toEqual({
+			version: '9.9.0',
+			active_ontologies: [{ tld: 'es' }],
+			files_sha256: { 'es.copy.gz': 'a' },
+		});
 	});
 });
 

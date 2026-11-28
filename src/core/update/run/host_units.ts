@@ -17,9 +17,12 @@
  * developer): nothing to judge. Unset WITH the templates on the host: an
  * instance installed before C32 (its drop-in names no manifest and opens no
  * ReadWritePaths=) — the re-render is offered unconditionally, the command
- * derived from the running tree and the HOST REGISTRY (`legacy`, RCD-32: the
+ * named from the unit this process runs as when it is an installer unit
+ * (`dedalo-ts@<i>`), else from the HOST REGISTRY (`legacy`, RCD-32: the
  * instance is the registry entry whose install folder holds the tree, never
- * the folder's name — the installer's default folder is /home/ded_<i>). The templates are root's,
+ * the folder's name — the installer's default folder is /home/ded_<i>) — unless
+ * the unit is no installer unit (a hand-deployed `dedalo-ts@master7.dedalo.dev`),
+ * then the units are `hand_managed` and nothing is offered. The templates are root's,
  * world-readable (0644), so the service user reads them.
  *
  * WHY THIS MODULE RENDERS NOTHING THROUGH src/core/install/host/: that tree is
@@ -40,6 +43,7 @@ import {
 	parseWritableRootsManifest,
 	type WritableRootsManifest,
 } from '../../../config/writable_roots.ts';
+import { INSTANCE_PATTERN } from '../../install/instance_name.ts';
 
 /** Where the installer writes the templates (host/systemd/render.ts SYSTEMD_DIR — spelled here to stay off host/). */
 const SYSTEMD_DIR = '/etc/systemd/system';
@@ -62,11 +66,12 @@ export type HostUnitsState =
 	 * predates `ProtectSystem=strict` and carries no `ReadWritePaths=`. The
 	 * re-render is owed whatever the templates say: a template already upgraded by
 	 * another instance's install would run THIS instance read-only at its next
-	 * restart. `refresh` is derived from the running tree; `instance` is the host
-	 * registry entry whose install folder holds the tree, or null when no single
-	 * entry does (unregistered, ambiguous) — then the command carries
-	 * UNNAMED_INSTANCE and the sentence says so; `templates` are the ones not this
-	 * release's.
+	 * restart. `refresh` is derived from the running tree; `instance` is the
+	 * running `dedalo-ts@<i>` unit's `<i>`, else (unit unreadable) the host
+	 * registry entry whose install folder holds the tree, or null when neither
+	 * tells (unregistered, ambiguous) — then the command carries UNNAMED_INSTANCE,
+	 * the sentence says so and it is NOT offered (a pasted `<i>` is a shell
+	 * redirection); `templates` are the ones not this release's.
 	 */
 	| {
 			kind: 'legacy';
@@ -76,6 +81,14 @@ export type HostUnitsState =
 			refresh: string;
 			templates: string[];
 	  }
+	/**
+	 * No manifest, templates on the host, but this process runs under a unit the
+	 * installer never makes (not `dedalo-ts@<i>` with `<i>` of INSTANCE_PATTERN —
+	 * e.g. a hand-deployed `dedalo-ts@master7.dedalo.dev.service`): its units are
+	 * hand-managed, no re-render command can serve it, so none is offered.
+	 * `templates` are the ones not this release's.
+	 */
+	| { kind: 'hand_managed'; unit: string; templates: string[] }
 	/** The manifest is named but unreadable or malformed: the engine would not even boot (C32) — said, not hidden. */
 	| { kind: 'manifest_unreadable'; path: string; reason: string }
 	/**
@@ -286,24 +299,59 @@ function legacyRefreshCommand(source: string, instance: string | null): string {
 	return `sudo ${process.execPath} run ${join(source, 'scripts/ops/host_units_refresh.ts')} --instance ${instance ?? UNNAMED_INSTANCE}`;
 }
 
+/** Where the running process's systemd unit is read (the last `.service` segment of its cgroup). */
+const SELF_CGROUP = '/proc/self/cgroup';
+
+/**
+ * The unit this process runs as, or null when it cannot be told (no /proc, or
+ * not under a service unit). The instance name comes from here first (the host
+ * registry only when it cannot be read), never from the tree's directory:
+ * install_dir is an operator answer (default /home/ded_<i>).
+ */
+async function runningUnit(
+	readText: (path: string) => Promise<string | null>,
+): Promise<string | null> {
+	const cgroup = await readText(SELF_CGROUP);
+	return cgroup?.match(/\/([^/\n]+\.service)$/m)?.[1] ?? null;
+}
+
+/** The instance name of a `dedalo-ts@<i>.service` unit this installer makes, else null. */
+function installerInstance(unit: string): string | null {
+	const instance = /^dedalo-ts@(.+)\.service$/.exec(unit)?.[1];
+	return instance !== undefined && INSTANCE_PATTERN.test(instance) ? instance : null;
+}
+
+/**
+ * No manifest: a pre-C32 production instance (templates on the host) or not a
+ * systemd instance at all (none, or a tree shipping no templates — the docker
+ * image, RCD-10) — told apart by the host, not assumed. A NAMED manifest with no
+ * templates in the tree is a broken tree: it throws in the caller's path.
+ */
+async function unmanifestedState(
+	source: string,
+	readText: (path: string) => Promise<string | null>,
+	listDir: (path: string) => Promise<string[]>,
+): Promise<HostUnitsState> {
+	if ((await presentTemplates(source, readText)).length === 0) return { kind: 'not_systemd' };
+	const templates = await differingTemplates(source, readText);
+	// the running unit first (it IS the instance); the registry when it cannot be read
+	const unit = await runningUnit(readText);
+	const fromUnit = unit === null ? null : installerInstance(unit);
+	if (unit !== null && fromUnit === null) return { kind: 'hand_managed', unit, templates };
+	const instance = fromUnit ?? (await registeredInstance(source, readText, listDir));
+	return {
+		kind: 'legacy',
+		instance,
+		installDir: installDirOf(source),
+		refresh: legacyRefreshCommand(source, instance),
+		templates,
+	};
+}
+
 /** Judge the host's templates (see the header). Never throws on a host fact: every outcome is a state. */
 export async function readHostUnitsState(reads: HostUnitsReads = {}): Promise<HostUnitsState> {
 	const { manifestPath, readText, listDir, source } = resolvedReads(reads);
-	if (manifestPath === null) {
-		// No manifest: a pre-C32 production instance (templates on the host) or not
-		// a systemd instance at all (none, or a tree shipping no templates — the
-		// docker image, RCD-10) — told apart by the host, not assumed. A NAMED
-		// manifest with no templates in the tree is a broken tree: it throws below.
-		if ((await presentTemplates(source, readText)).length === 0) return { kind: 'not_systemd' };
-		const instance = await registeredInstance(source, readText, listDir);
-		return {
-			kind: 'legacy',
-			instance,
-			installDir: installDirOf(source),
-			refresh: legacyRefreshCommand(source, instance),
-			templates: await differingTemplates(source, readText),
-		};
-	}
+	if (manifestPath === null) return unmanifestedState(source, readText, listDir);
 	const manifest = await readManifest(manifestPath, readText);
 	if ('kind' in manifest) return manifest;
 	const { refresh } = manifest;

@@ -835,8 +835,12 @@ area_thesaurus.prototype.build = async function(autoload=true) {
 
 	// show_models. Thesaurus default is false, but Ontology default is true.
 	// Persisted in the local db 'status' table (localStorage read kept one
-	// release as legacy fallback; see init migration)
-		const show_models_status = await data_manager.get_local_db_data('show_models', 'status')
+	// release as legacy fallback; see init migration). Ontology needs no read
+	// (always true). A failed read is non-fatal: it must never abort the build,
+	// or the search that triggered it dies with it.
+		const show_models_status = self.model==='area_ontology'
+			? null
+			: await data_manager.get_local_db_data('show_models', 'status').catch(() => null)
 		// (!) Legacy localStorage.getItem('show_models') check is intentionally kept
 		// for one-release backward compatibility; it is cleaned up in init()'s migration.
 		window.page_globals.show_models = (self.model==='area_ontology'
