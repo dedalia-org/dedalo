@@ -1052,18 +1052,27 @@ export async function appendMatrixKeyItems(
 }
 
 /**
+ * The sequence-id tables the counter-lane doors REFUSE outright (RCD-24): a
+ * dd1604 pending task never owns a matrix_counter value — a counter allocation
+ * would hold the section's counter row lock until the caller's transaction
+ * commits (the reason the table has its own sequence), and an explicit-id
+ * GREATEST raise would mint ids the sequence later collides with.
+ * matrix_activity is NOT listed: the suite corpus plants its frozen activity
+ * rows at their recorded ids through the explicit-id door
+ * (test_data/test_corpus/ensure.ts) — a pre-existing lane this change leaves
+ * as it was.
+ */
+const COUNTER_LANE_REFUSED_TABLES: readonly string[] = ['matrix_pending_task'];
+
+/**
  * REFUSE a counter-lane insert (insertMatrixRecordWithCounter, the explicit-id
- * doors) into a table whose section_id is its OWN sequence. Such a row never
- * owns a matrix_counter value: a counter allocation (or the explicit-id doors'
- * GREATEST raise) would mint ids the sequence later collides with, and — the
- * reason matrix_pending_task has the sequence (RCD-24) — would hold the
- * section's counter row lock until the caller's transaction commits. ONE
- * chokepoint under every door that could try (create, duplicate, import, a TM
- * undelete, an archive restore, a tool register): the sections themselves are
- * also consultation-only, this is the belt under those suspenders.
+ * doors) into a COUNTER_LANE_REFUSED_TABLES table. ONE chokepoint under every
+ * door that could try (create, duplicate, import, a TM undelete, an archive
+ * restore, a tool register): the section itself is also consultation-only,
+ * this is the belt under those suspenders.
  */
 function assertCounterLaneTable(tableName: string, door: string): void {
-	if (!SEQUENCE_ID_MATRIX_TABLES.includes(tableName)) return;
+	if (!COUNTER_LANE_REFUSED_TABLES.includes(tableName)) return;
 	throw new DedaloError('internal.invariant', {
 		message: `${door}: '${tableName}' allocates its section_id from its own sequence — a matrix_counter allocation or an explicit id is refused (insertMatrixRowSequenceId is its door)`,
 		coordinates: { table: tableName },

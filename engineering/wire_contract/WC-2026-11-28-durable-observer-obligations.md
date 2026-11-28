@@ -50,8 +50,9 @@
     cannot wait for keeps its row and is replayed by the next boot.
   - `dd1604` is consultation-only (every user door refuses it); the counter-lane insert doors
     (`insertMatrixRecordWithCounter`, `insertMatrixRecordWithExplicitId`,
-    `insertMatrixRecordIfAbsent`) refuse every sequence-id table (`matrix_activity`,
-    `matrix_pending_task`) — no dd1604 id is ever allocated through matrix_counter.
+    `insertMatrixRecordIfAbsent`) refuse `matrix_pending_task` — no dd1604 id is ever
+    allocated through matrix_counter (matrix_activity keeps its pre-existing explicit-id lane:
+    the suite corpus plants frozen activity rows at their recorded ids).
   - Migration `0016_matrix_pending_task.sql` creates the table on an existing install
     (v6-migrated databases included: v7's first boot runs the boot lane, like 0010); the seed
     carries it for a fresh one. No GIN, no search-store triggers (a handful of transient rows
