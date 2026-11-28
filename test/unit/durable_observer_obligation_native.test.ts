@@ -322,7 +322,11 @@ describe('C: a failed drain keeps its row, bounded', () => {
 				await replayPendingObligations(id);
 				const task = await taskById(id);
 				expect(task?.attempts, `attempt ${attempt}`).toBe(attempt);
-				expect(task?.last_error ?? '').toContain('injected recompute failure');
+				// the step and the code — never the raw exception text (SEC-18; it is in the log)
+				expect(task?.last_error ?? '').toContain(
+					"recompute of 'zzot4' failed (internal.unexpected)",
+				);
+				expect(task?.last_error ?? '').not.toContain('injected recompute failure');
 				expect(task?.state).toBe(attempt < PENDING_TASK_MAX_ATTEMPTS ? 'pending' : 'failed');
 			}
 			const calls = spy.mock.calls.length;

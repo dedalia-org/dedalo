@@ -29,7 +29,7 @@
     write with no transaction, whose row autocommits before its inline drain).
   - The drain SETTLES it: no swallowed failure (`CascadeGuard.failures` — propagation, hop
     and re-save failures; deliberate refusals such as cycle/depth/shrink are answers, not
-    failures) deletes the row; otherwise attempts + 1, last error, last attempt; state
+    failures) deletes the row; otherwise attempts + 1, last error (`dd1616`: the step + the DedaloError code + "the error text is in the server log" — never the raw exception text, SEC-18; `pending_task_store.ts failureSentence`), last attempt; state
     `failed` at 5 attempts (left for the operator). Counters `observers_obligation_failed`,
     `observers_obligation_abandoned`, `observers_obligation_settle_failed`,
     `observers_obligation_replayed`.

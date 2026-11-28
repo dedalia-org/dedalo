@@ -88,6 +88,7 @@ import type { Principal } from '../security/permissions.ts';
 import { currentPrincipal, runWithRequestContext } from '../security/request_context.ts';
 import {
 	deletePendingTask,
+	failureSentence,
 	insertPendingTask,
 	listReplayablePendingTasks,
 	markPendingTaskRunning,
@@ -600,7 +601,7 @@ async function drainEntry(entry: LedgerEntry, guard: CascadeGuard): Promise<void
 				error,
 			);
 			incrementCounter('observers_propagation_failed');
-			sink?.push(`propagation of '${change.tipo}': ${errorText(error)}`);
+			sink?.push(failureSentence(`propagation of '${change.tipo}'`, error));
 		}
 	}
 	for (const observerTipo of entry.selfRecompute) {
@@ -626,14 +627,9 @@ async function drainEntry(entry: LedgerEntry, guard: CascadeGuard): Promise<void
 				error,
 			);
 			incrementCounter('observers_propagation_failed');
-			sink?.push(`recompute of '${observerTipo}': ${errorText(error)}`);
+			sink?.push(failureSentence(`recompute of '${observerTipo}'`, error));
 		}
 	}
-}
-
-/** An error's message (a non-Error as its string). */
-function errorText(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
 }
 
 // ---------------------------------------------------------------------------

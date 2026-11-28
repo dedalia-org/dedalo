@@ -192,6 +192,17 @@ async function writeTaskRow(sectionId: number, writes: MatrixKeyWrite[] | null):
 	return 1;
 }
 
+/**
+ * The LAST-ERROR sentence of a failed drain step (dd1616). Never the raw
+ * exception text (SEC-18 — a dd1604 record is read back through the ordinary
+ * section read): the step, the error's CODE when it is a DedaloError, and where
+ * the text is — the swallow site logs it, with its stack, when it happens.
+ */
+export function failureSentence(what: string, error: unknown): string {
+	const code = error instanceof DedaloError ? error.code : 'internal.unexpected';
+	return `${what} failed (${code}) — the error text is in the server log`;
+}
+
 /** DELETE a done task. Returns whether a row went (a replay may race a live drain). */
 export async function deletePendingTask(sectionId: number): Promise<boolean> {
 	return (await writeTaskRow(sectionId, null)) > 0;

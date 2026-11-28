@@ -119,6 +119,7 @@ import {
 	getNode,
 } from '../../ontology/resolver.ts';
 import { mayDeclareOrder } from '../../relations/order_locators.ts';
+import { failureSentence } from '../../section_record/pending_task_store.ts';
 import { dbTimestamp } from './create_record.ts';
 // type-only: the law registry (external_laws/) is reached by DYNAMIC import on
 // the compute path; these erase at build.
@@ -281,7 +282,7 @@ export interface CascadeGuard {
 
 /** Push a swallowed failure onto the guard's drain sink (CascadeGuard.failures). */
 function noteGuardFailure(guard: CascadeGuard | undefined, what: string, error: unknown): void {
-	guard?.failures?.push(`${what}: ${error instanceof Error ? error.message : String(error)}`);
+	guard?.failures?.push(failureSentence(what, error));
 }
 
 /** The shared generation clock of one logical operation (CascadeGuard.generations). */
