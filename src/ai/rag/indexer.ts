@@ -35,6 +35,7 @@ import {
 	buildImageContextSummary,
 	type ExtractedImage,
 	extractImageForEmbedding,
+	type ImageContextSummary,
 	imageSourceHash,
 } from './image_source.ts';
 import {
@@ -112,7 +113,7 @@ export interface RagImageDeps {
 		sectionId: number;
 		metadata: Record<string, string>;
 		dataLang: string;
-	}) => Promise<string>;
+	}) => Promise<ImageContextSummary>;
 	/** Longest-side cap for the encoder input. */
 	maxPx: number;
 	/** Whether this install permits images to reach an EXTERNAL provider. */
@@ -176,10 +177,10 @@ export class RagIndexer {
 		const metadata = await this.deps.config.getContextMetadata(locator.sectionTipo);
 
 		let existingHashes: Map<string, string>;
-		let contextSummary: string;
+		let context: ImageContextSummary;
 		try {
 			existingHashes = await this.deps.store.diffHashes(locator, model, 'image');
-			contextSummary = await image.contextSummary({
+			context = await image.contextSummary({
 				sectionTipo: locator.sectionTipo,
 				sectionId: locator.sectionId,
 				metadata,
@@ -216,7 +217,7 @@ export class RagIndexer {
 				continue;
 			}
 
-			const sourceHash = imageSourceHash(extracted.bytesHash, contextSummary, extracted.thumbPath);
+			const sourceHash = imageSourceHash(extracted.bytesHash, context, extracted.thumbPath);
 			const key = `${componentTipo}|${lang}|0`;
 			if (existingHashes.get(key) === sourceHash) {
 				// Unchanged: no provider call, no write — just keep it alive.
@@ -244,7 +245,7 @@ export class RagIndexer {
 				embedding: vector,
 				sourceHash,
 				// The only text an image row carries — the hybrid lexical leg.
-				sourceText: contextSummary,
+				sourceText: context.text,
 				tokenCount: null,
 				modality: 'image',
 				sourceKind: 'image_visual',
@@ -262,6 +263,10 @@ export class RagIndexer {
 					thumb_path: extracted.thumbPath,
 					width: extracted.width,
 					height: extracted.height,
+					// RCD-08: the role components whose values wrote source_text, in
+					// the group-chunk contributor shape — the ACL gate requires ≥1 on
+					// each before the row (and so its context) reaches a caller.
+					contributors: imageContextContributors(locator.sectionTipo, context),
 				},
 			});
 			pendingStale.push([componentTipo, lang, 1]);
@@ -511,6 +516,22 @@ export class RagIndexer {
 			return '';
 		}
 	}
+}
+
+/**
+ * An image row's `chunk_meta.contributors`: one entry per role component that
+ * wrote its context — the SAME shape a group chunk stores, so the one ACL gate
+ * (retrieval.ts aclGate) reads both. A role is read from the host record only
+ * (component_text.ts: no deep resolution), so its section is the host section.
+ */
+export function imageContextContributors(
+	sectionTipo: string,
+	context: ImageContextSummary,
+): { componentTipo: string; sectionTipos: string[] }[] {
+	return context.contributors.map((componentTipo) => ({
+		componentTipo,
+		sectionTipos: [sectionTipo],
+	}));
 }
 
 /** The production vector-store bundle (functional exports as one object). */

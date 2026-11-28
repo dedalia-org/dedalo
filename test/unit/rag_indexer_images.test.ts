@@ -77,7 +77,10 @@ function fakeImageDeps(
 			height: 600,
 			bytesHash: `hash:${componentTipo}`,
 		}),
-		contextSummary: async () => 'typology: Amphora · period: Roman',
+		contextSummary: async () => ({
+			text: 'typology: Amphora · period: Roman',
+			contributors: ['test40', 'test41'],
+		}),
 		maxPx: 512,
 		allowExternal: false,
 		...overrides,
@@ -180,6 +183,12 @@ describe('indexRecordImages', () => {
 		// T2-D03-c: the thumb is stored as its IDENTITY (media-root-relative path);
 		// the URL — frozen on today's media web base — is never persisted.
 		expect(row.chunkMeta?.thumb_path).toBe('/image/thumb/0/x.jpg');
+		// RCD-08: the role components that wrote source_text, in the group-chunk
+		// contributor shape the ACL gate reads.
+		expect(row.chunkMeta?.contributors).toEqual([
+			{ componentTipo: 'test40', sectionTipos: ['test3'] },
+			{ componentTipo: 'test41', sectionTipos: ['test3'] },
+		]);
 		expect(Object.keys(row.chunkMeta ?? {})).not.toContain('thumb_url');
 	});
 
@@ -194,7 +203,7 @@ describe('indexRecordImages', () => {
 		const { imageSourceHash } = await import('../../src/ai/rag/image_source.ts');
 		const stored = imageSourceHash(
 			(extracted as NonNullable<typeof extracted>).bytesHash,
-			'typology: Amphora · period: Roman',
+			{ text: 'typology: Amphora · period: Roman', contributors: ['test40', 'test41'] },
 			(extracted as NonNullable<typeof extracted>).thumbPath,
 		);
 

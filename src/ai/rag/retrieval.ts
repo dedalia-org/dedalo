@@ -80,7 +80,8 @@ export function contributorSectionTipos(chunkMeta: Record<string, unknown> | nul
  * ddo entries of the group, from chunk_meta.contributors). Each is a component
  * of the chunk's host section, so it gates via getPermissions(principal,
  * sectionTipo, componentTipo) — the per-ddo parity of the human read
- * (ddoIsAuthorized). Empty for pre-group / image-path chunks. RAG-01.
+ * (ddoIsAuthorized). RAG-01. An image row records here the role components
+ * that wrote its context (RCD-08); empty for pre-group chunks.
  */
 export function contributorComponentTipos(chunkMeta: Record<string, unknown> | null): string[] {
 	const raw = chunkMeta?.contributors;
@@ -149,12 +150,10 @@ async function aclGate(
 		//    0. Contributors are always written by the indexer for a stored group
 		//    chunk (a doc with no harvested text is never indexed), so an empty set
 		//    is anomalous → fail CLOSED. A per-component (image-path) chunk gates
-		//    its ONE component.
-		const isGroupChunk = candidate.componentTipo.startsWith(RAG_GROUP_PREFIX);
-		const gateTipos = isGroupChunk
-			? contributorComponentTipos(candidate.chunkMeta)
-			: [candidate.componentTipo];
-		if (isGroupChunk && gateTipos.length === 0) continue; // fail closed
+		//    its ONE component AND the role components that wrote its context
+		//    (RCD-08) — see chunkGateTipos.
+		const gateTipos = chunkGateTipos(candidate);
+		if (gateTipos === null) continue; // fail closed
 		// EVERY chunk additionally requires the section read grant beside its
 		// components (the human read shows the record only when section ≥ 1).
 		// Until P1-3 (SEC-11, 2026-09-03) only a GROUP chunk did: an image chunk
@@ -192,6 +191,43 @@ async function aclGate(
 		out.push(candidate);
 	}
 	return out;
+}
+
+/**
+ * The COMPONENT tipos a chunk is authorized on (beside its section), or null
+ * when the chunk cannot say what fed it (fail closed).
+ *
+ *  - a `rag:<group>` chunk: every contributing host-section component (RAG-01);
+ *    none recorded is anomalous → null.
+ *  - any other chunk: its own component, plus every contributor it records. An
+ *    IMAGE row records the role components whose values wrote its context
+ *    (`source_text`, composed under the system principal — RCD-08): without
+ *    them a role allowed the image but holding 0 on a role received that
+ *    role's value as `context` / a lexical `snippet`, and could probe it through
+ *    the lexical legs. A row that is all or nothing is the group-chunk law: the
+ *    context is one text, so a caller who may not read every part of it does
+ *    not get the row.
+ *  - an image row written before that law (media_tipo + context text, no
+ *    contributors key) cannot say which roles wrote its text → null until the
+ *    next index pass rewrites it (IMAGE_HASH_VERSION img_v3).
+ */
+function chunkGateTipos(candidate: Candidate): string[] | null {
+	const contributors = contributorComponentTipos(candidate.chunkMeta);
+	if (candidate.componentTipo.startsWith(RAG_GROUP_PREFIX)) {
+		return contributors.length > 0 ? contributors : null;
+	}
+	if (isPreLawImageContext(candidate)) return null;
+	return [candidate.componentTipo, ...contributors];
+}
+
+/** An image row carrying context text but no contributors record (pre-RCD-08). */
+function isPreLawImageContext(candidate: Candidate): boolean {
+	const meta = candidate.chunkMeta;
+	return (
+		typeof meta?.media_tipo === 'string' &&
+		!Array.isArray(meta.contributors) &&
+		(candidate.sourceText ?? '') !== ''
+	);
 }
 
 /**
@@ -239,7 +275,9 @@ function seedCandidate(seed: RecordLocator, vector: StoredRecordVector): Candida
 		componentTipo: vector.componentTipo,
 		lang: '',
 		chunkIndex: vector.chunkIndex,
-		sourceText: null,
+		// The seed's context text is its hybrid lexical query: the gate must see
+		// it to fail a pre-law image row closed (chunkGateTipos).
+		sourceText: vector.sourceText,
 		sourceKind: null,
 		modality: null,
 		egressClass: null,

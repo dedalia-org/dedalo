@@ -93,41 +93,56 @@ describe('embeddingMediaIdentity (which media components are indexable at all)',
 
 describe('imageSourceHash', () => {
 	const bytes = 'a'.repeat(64);
+	const ctx = (text: string, contributors: string[] = []) => ({ text, contributors });
 
 	test('is stable for the same bytes and summary', () => {
-		expect(imageSourceHash(bytes, 'period: Roman', null)).toBe(
-			imageSourceHash(bytes, 'period: Roman', null),
+		expect(imageSourceHash(bytes, ctx('period: Roman'), null)).toBe(
+			imageSourceHash(bytes, ctx('period: Roman'), null),
 		);
-		expect(imageSourceHash(bytes, '', null)).toHaveLength(64);
+		expect(imageSourceHash(bytes, ctx(''), null)).toHaveLength(64);
 	});
 
 	test('changes when the pixels change', () => {
-		expect(imageSourceHash(bytes, 'x', null)).not.toBe(imageSourceHash('b'.repeat(64), 'x', null));
+		expect(imageSourceHash(bytes, ctx('x'), null)).not.toBe(
+			imageSourceHash('b'.repeat(64), ctx('x'), null),
+		);
 	});
 
 	test('changes when the context summary changes', () => {
 		// The summary rides the row as source_text, so it is part of what the
 		// vector asserts — an edited typology must re-embed.
-		expect(imageSourceHash(bytes, 'period: Roman', null)).not.toBe(
-			imageSourceHash(bytes, 'period: Iberian', null),
+		expect(imageSourceHash(bytes, ctx('period: Roman'), null)).not.toBe(
+			imageSourceHash(bytes, ctx('period: Iberian'), null),
 		);
 	});
 
 	test('is versioned, so the tag can force a corpus-wide re-embed', () => {
 		const tagged = new Bun.CryptoHasher('sha256')
-			.update(`${IMAGE_HASH_VERSION}|${bytes}|s|/image/thumb/0/x.jpg`)
+			.update(`${IMAGE_HASH_VERSION}|${bytes}|s|/image/thumb/0/x.jpg|test40,test41`)
 			.digest('hex');
-		expect(imageSourceHash(bytes, 's', '/image/thumb/0/x.jpg')).toBe(tagged);
+		expect(imageSourceHash(bytes, ctx('s', ['test40', 'test41']), '/image/thumb/0/x.jpg')).toBe(
+			tagged,
+		);
 	});
 
 	test('changes when the stored thumb identity changes (T2-D03-c)', () => {
 		// The row stores chunk_meta.thumb_path, so a thumb generated (or removed)
 		// after indexing must refresh the row — and a v1 row (frozen thumb_url)
 		// is rewritten by the version bump.
-		expect(imageSourceHash(bytes, 's', null)).not.toBe(
-			imageSourceHash(bytes, 's', '/image/thumb/0/x.jpg'),
+		expect(imageSourceHash(bytes, ctx('s'), null)).not.toBe(
+			imageSourceHash(bytes, ctx('s'), '/image/thumb/0/x.jpg'),
 		);
 		expect(IMAGE_HASH_VERSION).not.toBe('img_v1');
+	});
+
+	test('changes when a role is remapped to another component (RCD-08)', () => {
+		// Same text, other contributor: the row is gated on its contributors, so
+		// a stale list would authorize the context on the wrong component — and
+		// a v2 row (no contributors) is rewritten by the img_v3 bump.
+		expect(imageSourceHash(bytes, ctx('period: Roman', ['test40']), null)).not.toBe(
+			imageSourceHash(bytes, ctx('period: Roman', ['test41']), null),
+		);
+		expect(IMAGE_HASH_VERSION).toBe('img_v3');
 	});
 });
 

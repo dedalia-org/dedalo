@@ -422,7 +422,7 @@ function imageIndexer(vectors: number[][], store: RagStore) {
 			height: 600,
 			bytesHash: `hash:${componentTipo}`,
 		}),
-		contextSummary: async () => 'typology: Amphora',
+		contextSummary: async () => ({ text: 'typology: Amphora', contributors: [] }),
 		maxPx: 512,
 		allowExternal: false,
 	};

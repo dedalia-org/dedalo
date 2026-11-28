@@ -71,8 +71,11 @@ import { RAG_SYSTEM_PRINCIPAL } from './embed_source.ts';
  * img_v2 (T2-D03-c): the thumb IDENTITY joined the key, and a v1 row stored the
  * thumb as a frozen URL (`chunk_meta.thumb_url`, now ignored) — the bump makes
  * the next index pass rewrite every v1 row with its `thumb_path`.
+ * img_v3 (RCD-08): the context's contributing role components joined the key
+ * and the row (`chunk_meta.contributors`); the bump rewrites every v2 row, which
+ * the ACL gate withholds until then (it cannot say what fed its context).
  */
-export const IMAGE_HASH_VERSION = 'img_v2';
+export const IMAGE_HASH_VERSION = 'img_v3';
 
 /** One media component of one record, ready to embed. */
 export interface ExtractedImage {
@@ -336,21 +339,38 @@ export function storedThumbUrl(meta: Record<string, unknown> | null | undefined)
 
 /**
  * The staleness key of an image vector: the encoder bytes, the context summary
- * that rides with them as `source_text`, and the thumb identity the row stores
- * (`chunk_meta.thumb_path`, null when no thumb existed). Editing a typology or
- * period therefore re-embeds the image — correct, because the summary is part
- * of what the row asserts, even though the pixels did not change — and so does
- * a thumb generated (or removed) after the row was written, which would
- * otherwise never reach it.
+ * that rides with them as `source_text`, the role components that wrote it
+ * (`chunk_meta.contributors`, the ACL gate's input — RCD-08), and the thumb
+ * identity the row stores (`chunk_meta.thumb_path`, null when no thumb
+ * existed). Editing a typology or period therefore re-embeds the image —
+ * correct, because the summary is part of what the row asserts, even though the
+ * pixels did not change — and so does a role remapped to another component with
+ * the same value (the row would otherwise be gated on the old one), and a thumb
+ * generated (or removed) after the row was written, which would otherwise never
+ * reach it.
  */
 export function imageSourceHash(
 	bytesHash: string,
-	contextSummary: string,
+	context: ImageContextSummary,
 	thumbPath: string | null,
 ): string {
 	return new Bun.CryptoHasher('sha256')
-		.update(`${IMAGE_HASH_VERSION}|${bytesHash}|${contextSummary}|${thumbPath ?? ''}`)
+		.update(
+			`${IMAGE_HASH_VERSION}|${bytesHash}|${context.text}|${thumbPath ?? ''}|${context.contributors.join(',')}`,
+		)
 		.digest('hex');
+}
+
+/**
+ * An image row's context: the summary text (`source_text`) and the role
+ * component tipos whose value ENTERED it, in role order. The contributors are
+ * what the ACL gate authorizes the row's context on (RCD-08): the text is
+ * composed under the system principal, so it holds values a reader may hold
+ * level 0 on. An empty role contributed nothing and is not listed.
+ */
+export interface ImageContextSummary {
+	text: string;
+	contributors: string[];
 }
 
 /** Separator between context-summary parts — readable, and rare in real values. */
@@ -368,16 +388,18 @@ const SUMMARY_SEPARATOR = ' · ';
  * COHERENCE: resolved under the frozen RAG system principal and an EXPLICIT
  * data lang, exactly like the text path. A vector is a property of the record,
  * never of whoever happened to trigger indexing — reading it as the saver would
- * bake that user's visibility into a shared artifact.
+ * bake that user's visibility into a shared artifact. Which is exactly why the
+ * contributing role components are returned beside the text: the READ of the
+ * row is per caller, and the ACL gate requires ≥1 on each of them (RCD-08).
  */
 export async function buildImageContextSummary(input: {
 	sectionTipo: string;
 	sectionId: number;
 	metadata: Record<string, string>;
 	dataLang: string;
-}): Promise<string> {
+}): Promise<ImageContextSummary> {
 	const roles = Object.entries(input.metadata);
-	if (roles.length === 0) return '';
+	if (roles.length === 0) return { text: '', contributors: [] };
 
 	return runWithRequestContext(
 		{
@@ -393,6 +415,7 @@ export async function buildImageContextSummary(input: {
 				async () => {
 					const matrixTable = (await getMatrixTableFromTipo(input.sectionTipo)) ?? 'matrix';
 					const parts: string[] = [];
+					const contributors: string[] = [];
 					for (const [role, componentTipo] of roles) {
 						try {
 							const model = await getModelByTipo(componentTipo);
@@ -408,12 +431,14 @@ export async function buildImageContextSummary(input: {
 							// Only genuinely empty values are dropped: a metadata value of
 							// "0" is a real value (a count, a year, a rank) and is kept.
 							const value = text.trim();
-							if (value !== '') parts.push(`${role}: ${value}`);
+							if (value === '') continue;
+							parts.push(`${role}: ${value}`);
+							contributors.push(componentTipo);
 						} catch {
 							// One unreadable role must not cost the record its summary.
 						}
 					}
-					return parts.join(SUMMARY_SEPARATOR);
+					return { text: parts.join(SUMMARY_SEPARATOR), contributors };
 				},
 			),
 	);

@@ -143,6 +143,8 @@ function fakeCandidate(sectionId: number, distance: number): Candidate {
 			view: 'obverse',
 			thumb_path: '/image/thumb/test99_test3_1.jpg',
 			media_tipo: 'test99',
+			// RCD-08: the role component that wrote the context (the ACL gate reads it).
+			contributors: [{ componentTipo: 'test52', sectionTipos: ['test3'] }],
 		},
 		distance,
 	};
@@ -695,6 +697,8 @@ async function seedVector(sectionId: number, bytes: Uint8Array): Promise<void> {
 			view: 'obverse',
 			thumb_path: `/image/thumb/test99_${SECTION_TIPO}_${sectionId}.jpg`,
 			media_tipo: 'test99',
+			// RCD-08: the role component that wrote the context (the ACL gate reads it).
+			contributors: [{ componentTipo: 'test52', sectionTipos: [SECTION_TIPO] }],
 		},
 	};
 	await upsertEmbeddingRows([row]);
