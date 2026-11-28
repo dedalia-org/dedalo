@@ -75,6 +75,7 @@ import {
 	withJsonFileLock,
 	writeJsonFileAtomic,
 } from '../files/atomic_json.ts';
+import { V2_DEPS_INSTALL_ARGS } from './api_bundles.ts';
 import {
 	HOST_NAME,
 	type PublicationHostRecord,
@@ -816,10 +817,13 @@ export function shellWord(value: string): string {
  * paths filled in —
  *   1. the draft written as a root-only file (install.sh refuses a `--draft` another account
  *      can write: root never runs config a non-root account can change);
- *   2. ONLY when the tree lacks them, the agent's production dependencies, installed in the
- *      release tree as the account that runs Dédalo (`hostagent:install`, by the pinned Bun
- *      named outright, so no PATH decides which Bun runs) — `node_modules` is tolerated by the
- *      publication manifest, so this never drifts the release the kit builder verifies;
+ *   2. ONLY when the tree is not ready (agentDepsInstalled: init's own source rules), the
+ *      agent's production dependencies, installed afresh in the release tree as the account that runs Dédalo, by the
+ *      pinned Bun named outright (no PATH decides which Bun runs), with the kit builder's own
+ *      arguments (V2_DEPS_INSTALL_ARGS: the same tree either way) and Bun's install cache in
+ *      a throwaway directory OUTSIDE the tree (agentDepsInstallCommand) — `node_modules` is
+ *      tolerated by the publication manifest, so this never drifts the release the kit
+ *      builder verifies;
  *   3. install.sh from the release tree with `--source` = that tree. It shows the source digest
  *      and asks before any of it runs as root. On one machine provision init then pairs the
  *      host itself (it runs this work system's pairing command): no kit, no package. A draft
@@ -862,15 +866,37 @@ export function oneMachineInstall(
 	};
 }
 
+/**
+ * Bun's in-tree cache fallback: with no usable global cache (the account that runs Dédalo is
+ * created `--no-create-home`, so `~/.bun/install/cache` cannot be made), `bun install` keeps
+ * its cache in `node_modules/.cache/` — ABSOLUTE symlinks (`zod/4.6.7@@@1 → /…/zod@4.6.7@@@1`)
+ * that install.sh's staging refuses, rightly: root never runs a tree with a link out of it.
+ */
+export const AGENT_IN_TREE_CACHE = 'node_modules/.cache';
+
+/**
+ * Step 2's shell line (run by `sh -c` as the account that runs Dédalo): drop `node_modules`
+ * WHOLE (a stale in-tree cache, and development packages a `--production` install over a
+ * development one does not remove — init refuses both), install with the cache in a fresh
+ * `mktemp -d` directory (BUN_INSTALL_CACHE_DIR), then remove that directory whatever the
+ * install answered, and exit with the install's status.
+ */
+export function agentDepsInstallCommand(source: InstallSource): string {
+	const agentDir = `${source.root}/publication/host_agent`;
+	const args = V2_DEPS_INSTALL_ARGS.map(shellWord).join(' ');
+	return (
+		`cd ${shellWord(agentDir)} && rm -rf node_modules && c=$(mktemp -d) || exit 1; ` +
+		`BUN_INSTALL_CACHE_DIR="$c" ${shellWord(source.bun)} ${args}; s=$?; rm -rf "$c"; exit $s`
+	);
+}
+
 /** Step 2 of the block: nothing when the dependencies are there, else their install. */
 function agentDepsLines(source: InstallSource): string[] {
 	if (source.agentDeps) return [];
-	const agentDir = `${source.root}/publication/host_agent`;
-	// what `bun run hostagent:install` runs (package.json), with the pinned Bun named outright
-	const install = `cd ${shellWord(agentDir)} && exec ${shellWord(source.bun)} install --frozen-lockfile --production`;
+	const install = agentDepsInstallCommand(source);
 	if (source.user === null) {
 		return [
-			"# 2. The agent's production dependencies are missing from the release tree. Install them",
+			"# 2. The agent's dependencies in the release tree are not ready (missing, a development tree, or Bun's in-tree cache). Install them",
 			'#    as the account that runs Dédalo (this server runs it under a uid with no name):',
 			`#    ${install}`,
 		];

@@ -383,8 +383,9 @@ const ROWS: readonly (readonly [string, () => Scn, string, Expect])[] = [
   ['code right', () => ({ declared: { ...declaredFresh(), agentTreeDigest: 'd'.repeat(64) } }), 'code.install', { list: 'right' }],
   ['code differs', () => ({ declared: { ...declaredFresh(), agentTreeDigest: 'e'.repeat(64) } }), 'code.install', { list: 'change', action: 'code_install', fact: /installed eeeeeeeeeeee/ }],
   ['code no source', () => ({ ctx: { source: null } }), 'code.install', { list: 'right' }],
-  ['code dev deps', () => ({ ctx: { source: stagedSource({ devDependenciesPresent: ['typescript'] }) } }), 'code.install', { blocking: true, command: /rm -rf node_modules && sudo -u .* bun install --frozen-lockfile --production/ }],
-  ['code missing deps', () => ({ ctx: { source: stagedSource({ missingDependencies: ['zod'] }) } }), 'code.install', { blocking: true, fact: /zod/ }],
+  ['code dev deps', () => ({ ctx: { source: stagedSource({ devDependenciesPresent: ['typescript'] }) } }), 'code.install', { blocking: true, command: /sudo -u .* sh -c 'rm -rf node_modules && c=\$\(mktemp -d\) \|\| exit 1; BUN_INSTALL_CACHE_DIR="\$c" <the pinned bun> install --frozen-lockfile --production --linker hoisted --ignore-scripts; s=\$\?; rm -rf "\$c"; exit \$s'/ }],
+  // the same line for missing deps: node_modules afresh, Bun's cache never inside the tree
+  ['code missing deps', () => ({ ctx: { source: stagedSource({ missingDependencies: ['zod'] }) } }), 'code.install', { blocking: true, fact: /zod/, command: /rm -rf node_modules && c=\$\(mktemp -d\).*BUN_INSTALL_CACHE_DIR="\$c"/ }],
   // declaration.write
   ['declaration new', () => ({}), 'declaration.write', { list: 'change', action: 'write_declaration' }],
   ['declaration up to date', () => converged(), 'declaration.write', { list: 'right' }],

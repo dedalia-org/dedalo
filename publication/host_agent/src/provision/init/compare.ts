@@ -1364,10 +1364,13 @@ function codeItems(env: Env, earlier: readonly ComparedItem[]): ComparedItem[] {
       ...(source.devDependenciesPresent.length > 0 ? [`development dependencies present: ${source.devDependenciesPresent.join(', ')}`] : []),
       ...(source.testScratchPresent ? ['the source holds publication/host_agent/.test-tmp'] : []),
     ];
-    const prefix = source.devDependenciesPresent.length > 0 ? 'rm -rf node_modules && ' : '';
+    // node_modules afresh (a --production install over a development one keeps the dev packages),
+    // and Bun's cache OUTSIDE the tree: an account with no home of its own (the Dédalo service
+    // user) makes Bun keep it in node_modules/.cache, absolute links install.sh refuses. The same
+    // line as the panel's install block (src/core/publication_host/drafts.ts agentDepsInstallCommand).
     out.push(
       blocked('code.install', 'code', 'agent code', why, [
-        `cd <the work checkout>/publication/host_agent && ${prefix}sudo -u <the checkout's owner> bun install --frozen-lockfile --production`,
+        `cd <the work checkout>/publication/host_agent && sudo -u <the checkout's owner> sh -c 'rm -rf node_modules && c=$(mktemp -d) || exit 1; BUN_INSTALL_CACHE_DIR="$c" <the pinned bun> install --frozen-lockfile --production --linker hoisted --ignore-scripts; s=$?; rm -rf "$c"; exit $s'`,
         'then re-run install.sh with --source',
       ]),
     );

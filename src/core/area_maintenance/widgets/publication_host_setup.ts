@@ -285,11 +285,18 @@ function ownUserName(): string | null {
 /**
  * Are the agent's production dependencies present in the tree (`bun run hostagent:install`
  * ran)? Every `dependencies` entry of the agent's package.json must have its own package.json
- * under the agent's node_modules. An unreadable package.json is `false`: the block then
- * installs them, and the install is what reports a broken tree. Async (request path).
+ * under the agent's node_modules; no development package may be there (init's own rule,
+ * AGENT_DEV_DEPENDENCIES: init refuses such a source); and Bun's in-tree cache must be absent
+ * (AGENT_IN_TREE_CACHE: its absolute links make install.sh refuse the whole source). A tree
+ * failing either is NOT ready — the block's step 2 then reinstalls node_modules afresh. An unreadable package.json is `false`: the
+ * block then installs them, and the install is what reports a broken tree. Async (request path).
  */
 export async function agentDepsInstalled(root: string): Promise<boolean> {
-	const { access, readFile } = await import('node:fs/promises');
+	const { access, lstat, readFile } = await import('node:fs/promises');
+	const { AGENT_IN_TREE_CACHE } = await import('../../publication_host/drafts.ts');
+	const { AGENT_DEV_DEPENDENCIES } = await import(
+		'../../../../publication/host_agent/src/provision/plan.ts'
+	);
 	const agentDir = join(root, 'publication', 'host_agent');
 	try {
 		const manifest = JSON.parse(await readFile(join(agentDir, 'package.json'), 'utf8')) as {
@@ -299,10 +306,23 @@ export async function agentDepsInstalled(root: string): Promise<boolean> {
 		await Promise.all(
 			names.map((name) => access(join(agentDir, 'node_modules', name, 'package.json'))),
 		);
-		return true;
 	} catch {
 		return false;
 	}
+	const forbidden = [
+		AGENT_IN_TREE_CACHE,
+		...AGENT_DEV_DEPENDENCIES.map((name) => join('node_modules', name)),
+	];
+	for (const rel of forbidden) {
+		try {
+			await lstat(join(agentDir, rel));
+			return false; // present (a file, a directory or a link): install.sh or init refuses the tree
+		} catch (error) {
+			// absent is ready; any other answer (EACCES…) is not proven absent: the block reinstalls
+			if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return false;
+		}
+	}
+	return true;
 }
 
 /** The name of group `gid` in an /etc/group text, or null. */

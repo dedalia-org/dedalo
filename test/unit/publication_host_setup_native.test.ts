@@ -42,6 +42,7 @@ import {
 	realpathSync,
 	rmSync,
 	statSync,
+	symlinkSync,
 	writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -62,7 +63,9 @@ import {
 	savedDraftSentence,
 } from '../../src/core/area_maintenance/widgets/publication_host_setup.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
+import { V2_DEPS_INSTALL_ARGS } from '../../src/core/publication_host/api_bundles.ts';
 import {
+	agentDepsInstallCommand,
 	DRAFT_HEREDOC_END,
 	DraftInvalid,
 	deriveDraft,
@@ -508,7 +511,12 @@ describe('the one-machine install: ONE block, run here as root (§1.1)', () => {
 		const su = lines.findIndex((line) => line.startsWith('su '));
 		const sh = lines.findIndex((line) => line.startsWith('sh '));
 		expect(lines[su]).toBe(
-			"su -s /bin/sh dedalo -c 'cd /opt/dedalo/master_dedalo/publication/host_agent && exec /opt/dedalo/.bun/bin/bun install --frozen-lockfile --production'",
+			`su -s /bin/sh dedalo -c ${shellWord(agentDepsInstallCommand({ ...SOURCE, agentDeps: false }))}`,
+		);
+		// the kit builder's own arguments, the pinned Bun named outright, the cache OUTSIDE the tree
+		expect(agentDepsInstallCommand(SOURCE)).toBe(
+			'cd /opt/dedalo/master_dedalo/publication/host_agent && rm -rf node_modules && c=$(mktemp -d) || exit 1; ' +
+				'BUN_INSTALL_CACHE_DIR="$c" /opt/dedalo/.bun/bin/bun install --frozen-lockfile --production --linker hoisted --ignore-scripts; s=$?; rm -rf "$c"; exit $s',
 		);
 		expect(su).toBeLessThan(sh); // before install.sh stages the source
 		expect(lines).toContain(
@@ -521,9 +529,7 @@ describe('the one-machine install: ONE block, run here as root (§1.1)', () => {
 			user: null,
 		});
 		expect(nameless.command).not.toMatch(/^su /m);
-		expect(nameless.command).toContain(
-			'#    cd /opt/dedalo/master_dedalo/publication/host_agent && exec',
-		);
+		expect(nameless.command).toContain(`#    ${agentDepsInstallCommand(SOURCE)}`);
 		expect(spawnSync('sh', ['-n'], { input: nameless.command }).status).toBe(0);
 	});
 
@@ -575,6 +581,57 @@ describe('the one-machine install: ONE block, run here as root (§1.1)', () => {
 		expect(statSync(target).mode & 0o777).toBe(0o600); // install.sh refuses group/other write
 	});
 
+	test("RUN, step 2: Bun's cache lives in a throwaway dir OUTSIDE the tree, a stale in-tree cache is dropped, the install's status is the line's", () => {
+		for (const status of [0, 7]) {
+			const root = mkdtempSync(join(scratch, 'agent_install_'));
+			const agent = join(root, 'publication', 'host_agent');
+			// the stale fallback cache Bun left in the tree: an ABSOLUTE link (what install.sh refuses)
+			mkdirSync(join(agent, 'node_modules', '.cache', 'zod'), { recursive: true });
+			symlinkSync(
+				'/nonexistent/zod@4.6.7@@@1',
+				join(agent, 'node_modules', '.cache', 'zod', '4.6.7@@@1'),
+			);
+			// a fake pinned Bun: records its args, cwd and cache dir, fills the cache, answers `status`
+			const record = join(root, 'record');
+			const bun = join(root, 'fake bun');
+			writeFileSync(
+				bun,
+				`#!/bin/sh\nprintf '%s\\n' "$PWD" "$BUN_INSTALL_CACHE_DIR" "$*" > '${record}'\n` +
+					`mkdir -p "$BUN_INSTALL_CACHE_DIR/zod" && : > "$BUN_INSTALL_CACHE_DIR/zod/x"\nexit ${status}\n`,
+				{ mode: 0o755 },
+			);
+			const ran = spawnSync('sh', ['-c', agentDepsInstallCommand({ ...SOURCE, root, bun })], {
+				encoding: 'utf8',
+				env: { PATH: '/usr/bin:/bin', TMPDIR: scratch },
+			});
+			expect(ran.status, ran.stderr).toBe(status);
+			const [cwd, cache, args] = readFileSync(record, 'utf8').trimEnd().split('\n');
+			expect(realpathSync(cwd as string)).toBe(realpathSync(agent));
+			expect(args).toBe(V2_DEPS_INSTALL_ARGS.join(' '));
+			expect(cache?.startsWith(`${realpathSync(agent)}/`)).toBe(false); // never inside the tree
+			expect(cache?.startsWith(`${realpathSync(root)}/`)).toBe(false);
+			expect(existsSync(cache as string)).toBe(false); // removed, success or failure
+			expect(existsSync(join(agent, 'node_modules'))).toBe(false); // dropped whole: no stale cache, no dev packages
+		}
+	});
+
+	test('RUN, step 2: a tree that cannot be entered exits 1 before any install runs', () => {
+		const root = mkdtempSync(join(scratch, 'agent_absent_'));
+		const record = join(root, 'record');
+		const bun = join(root, 'bun');
+		writeFileSync(bun, `#!/bin/sh\n: > '${record}'\n`, { mode: 0o755 });
+		const ran = spawnSync(
+			'sh',
+			['-c', agentDepsInstallCommand({ ...SOURCE, root: join(root, 'absent'), bun })],
+			{
+				encoding: 'utf8',
+				env: { PATH: '/usr/bin:/bin', TMPDIR: scratch },
+			},
+		);
+		expect(ran.status).toBe(1);
+		expect(existsSync(record)).toBe(false);
+	});
+
 	test('agentDepsInstalled reads the agent package: every production dependency present, or false', async () => {
 		const tree = mkdtempSync(join(scratch, 'agent_deps_'));
 		const agent = join(tree, 'publication', 'host_agent');
@@ -586,6 +643,19 @@ describe('the one-machine install: ONE block, run here as root (§1.1)', () => {
 		expect(await agentDepsInstalled(tree)).toBe(false); // the directory, not the package
 		writeFileSync(join(agent, 'node_modules', 'zod', 'package.json'), '{}');
 		expect(await agentDepsInstalled(tree)).toBe(true); // dev dependencies are not asked for
+		// Bun's in-tree cache fallback: install.sh refuses its absolute links, so NOT ready
+		mkdirSync(join(agent, 'node_modules', '.cache'));
+		expect(await agentDepsInstalled(tree)).toBe(false);
+		rmSync(join(agent, 'node_modules', '.cache'), { recursive: true });
+		symlinkSync('/nonexistent', join(agent, 'node_modules', '.cache')); // a dangling link counts too
+		expect(await agentDepsInstalled(tree)).toBe(false);
+		rmSync(join(agent, 'node_modules', '.cache'));
+		expect(await agentDepsInstalled(tree)).toBe(true);
+		// a development package (init refuses the source): NOT ready, step 2 reinstalls afresh
+		mkdirSync(join(agent, 'node_modules', 'typescript'));
+		expect(await agentDepsInstalled(tree)).toBe(false);
+		rmSync(join(agent, 'node_modules', 'typescript'), { recursive: true });
+		expect(await agentDepsInstalled(tree)).toBe(true);
 		expect(await agentDepsInstalled(join(tree, 'absent'))).toBe(false);
 	});
 });

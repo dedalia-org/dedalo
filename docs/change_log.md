@@ -15,6 +15,10 @@ shape by the id under which the source tree records each one
 
 Merged since the last release; these ship with the next one.
 
+!!! warning "Action needed when you update"
+
+    - Re-rendering an instance's units is the installer's `--refresh-units` verb: root never runs a file of the instance folder.
+
 ### For users
 
 #### Security
@@ -149,7 +153,8 @@ Merged since the last release; these ship with the next one.
     A text field holding a long run of tag openers that never close (for example many
     `[index-a-1-data:` in one line) froze the browser tab of anyone who opened, listed or printed that
     record, while the browser looked for the tags to draw; a translation in the browser was slowed the
-    same way. The browser now finds the tags in milliseconds. Nothing visible changes: the same tags
+    same way, and so was **Assign speakers** in the transcription tool, which reads every speaker tag of
+    the text. The browser now finds the tags in milliseconds. Nothing visible changes: the same tags
     are drawn, translated and printed as before.
 
 - **A CSV import in append mode no longer freezes the server on a text cell full of unfinished tags.**
@@ -439,6 +444,12 @@ Merged since the last release; these ship with the next one.
 
 #### Security
 
+- **Restoring an archive can no longer give a Users record another account's login name, nor change root's password**
+
+    `bun run scripts/archive.ts restore` writes every archived record exactly as it was archived, and so it skipped two rules every save keeps. A restored Users record could carry a login name another account already held — and a name two accounts hold cannot log in — and `--on-existing-record overwrite` could put another password on the root account. The restore now refuses both, with the same messages a save gives ("The username '…' is already used by another account: choose another one"; root's password is changed only with `bun run root:password`), and no record of the archive is written. The names are checked as they stand once the whole archive is in place, so an archive whose accounts swap or pass on login names among themselves restores, while two archived accounts carrying the same name are refused. Rename the colliding account, or leave root's record out of the archive, and run the restore again.
+
+    Wire contract: `WC-2026-11-28-username-unique-on-save`.
+
 - **The login and password-recovery throttles count an IPv6 client by its /64 network.**
 
     Before, the login throttle (per user name and address, and per address whatever the user
@@ -578,6 +589,12 @@ Merged since the last release; these ship with the next one.
     record see no difference.
 
     Wire contract: `WC-2026-11-28-rag-seed-acl-gated`.
+
+- **Re-rendering an instance's units is the installer's `--refresh-units` verb: root never runs a file of the instance folder.** *(action needed)*
+
+    Before, the commands the engine told an administrator to run as root — re-rendering the systemd units after an update, re-staging the root-run backup and watchdog scripts — ran a script from the instance's own folder, which the instance's service user can change. Root now runs only a release archive that the installer verified against its published checksum and staged in a folder only root can write: `sudo sh install.sh --release "$URL" --release-sha256 "$SHA" -- --route production --instance <i> --refresh-units`. The verb refuses an archive of another release than the instance runs. The Maintenance panel's update check, the boot refusal and the installer all name this command. The salt read-back command is now run as the service user (`sudo -u <service user> grep …`). On a host set up by hand, the pages now copy the root-run scripts and the unit files from a root-owned copy of the release verified against its checksum, never from the instance's folder. **Action needed:** replace any saved or scripted `sudo bun run <dir>/dedalo/scripts/ops/host_units_refresh.ts` with the verb; that script is removed. **Hosts set up by hand from the single-unit set** (`deploy/*.service`): those templates now write the root bin directory as `@ROOT_BIN_DIR@`, so rendering them by hand needs the new substitution `-e "s|@ROOT_BIN_DIR@|$ROOT_BIN_DIR|g"` (see [Installing by hand](./install/manual_install.md)); its new last check runs each unit's programs through `test -x`, which also catches a unit rendered with the old substitution. Units already installed carry the real path and need nothing. See [Running several instances](./install/multi_instance.md) and the [installer reference](./install/installer_reference.md).
+
+    Wire contract: `WC-2026-11-28-units-refresh-verb`.
 
 - **The AI write allowlist now also covers the TLD a deleted registry record uninstalls.**
 
@@ -863,6 +880,12 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-10-30-update-run`.
 
+- **A restart right after a save no longer leaves automatic lists out of date.**
+
+    Saving a record also updates the automatic lists that depend on it (for example a thesaurus term that lists every object indexed with it). That update runs just after the save is committed. If the server restarted at that moment (an update, a crash, a stop that outlasted the shutdown grace), the update was lost and the lists stayed out of date until someone ran the observer reconcile. Each pending update is now recorded with the save itself, in the new *Pending tasks* section (read-only), and removed once it has run. A pending update that a restart interrupted runs again when the server starts, and a graceful stop waits for the updates in progress. An update that keeps failing stays listed there, with its last error, after five attempts. The table behind the section, `matrix_pending_task`, is created automatically on the first start after the update.
+
+    Wire contract: `WC-2026-11-28-durable-observer-obligations`.
+
 - **A momentary Tesseract failure no longer breaks the upload panel for a minute.**
 
     If Tesseract could not be started at the moment the server checked its installed language
@@ -916,6 +939,19 @@ Merged since the last release; these ship with the next one.
 
     The check now takes time in proportion to what it reads; 60,000 records of one section are
     compared in well under a second. What it reports and removes is unchanged.
+
+- **The one-machine publication-host install no longer fails with *a symlink is absolute, dangling or leaves the source* under node_modules/.cache.**
+
+    On a work system installed by the code updater, the **Install on this server** block of
+    **Maintenance › Publication hosts** first installs the agent's dependencies. That step let
+    Bun keep its download cache inside the tree (`publication/host_agent/node_modules/.cache/`),
+    because the account that runs Dédalo has no home of its own. The cache is made of absolute
+    symbolic links, so `install.sh` refused the whole source.
+
+    The step now keeps the cache in a temporary directory outside the tree and removes it, and
+    uses the same install arguments as the kit build. A tree that still holds the old cache is
+    shown as not ready, and the step removes it. If you already hit the error, copy the block
+    again and run it.
 
 - **Publishing a large, heavily cited section no longer grows server memory for the whole run.**
 
@@ -1131,7 +1167,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-11-27-indexation-grid-tool-mode`.
 
-??? note "Wire contract — 58 entries"
+??? note "Wire contract — 60 entries"
 
     - `WC-2026-11-27-implicit-section-ddo-own-mode`
     - `WC-2026-11-27-indexation-grid-tool-mode`
@@ -1144,6 +1180,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-11-28-delete-door-bare-callers`
     - `WC-2026-11-28-diffusion-record-slot-key`
     - `WC-2026-11-28-duplicate-parent-link-rule`
+    - `WC-2026-11-28-durable-observer-obligations`
     - `WC-2026-11-28-global-row-one-writer`
     - `WC-2026-11-28-hand-install-sibling-judged-by-bytes`
     - `WC-2026-11-28-hierarchy-ensure-serialized`
@@ -1183,6 +1220,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-11-28-tm-restore-parent-link-rule`
     - `WC-2026-11-28-tool-tc-locked-rewrite`
     - `WC-2026-11-28-translation-target-lang-law`
+    - `WC-2026-11-28-units-refresh-verb`
     - `WC-2026-11-28-unpublish-delete-chunked`
     - `WC-2026-11-28-update-parent-authz`
     - `WC-2026-11-28-user-duplicate-identity`

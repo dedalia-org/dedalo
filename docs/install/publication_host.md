@@ -245,8 +245,16 @@ block then adds that step, run as the account that runs Dédalo:
 
 ```bash
 # publication host (= the work host), as root — only when the block shows this step
-su -s /bin/sh dedalo -c 'cd /opt/dedalo/master_dedalo/publication/host_agent && exec /opt/dedalo/.bun/bin/bun install --frozen-lockfile --production'
+su -s /bin/sh dedalo -c 'cd /opt/dedalo/master_dedalo/publication/host_agent && rm -rf node_modules && c=$(mktemp -d) || exit 1; BUN_INSTALL_CACHE_DIR="$c" /opt/dedalo/.bun/bin/bun install --frozen-lockfile --production --linker hoisted --ignore-scripts; s=$?; rm -rf "$c"; exit $s'
 ```
+
+The step deletes `node_modules/` first and installs it from scratch. Bun's download cache goes
+to a temporary directory outside the tree, which the step removes afterwards. The account that
+runs Dédalo has no home of its own, so without this Bun keeps its cache in `node_modules/.cache/`. That cache is made of absolute symbolic links, and `install.sh`
+refuses the whole source because of them (*a symlink is absolute, dangling or leaves the
+source*). The arguments are the ones the kit build uses, so both paths install the same tree.
+A tree that still holds `node_modules/.cache/` or a development package counts as not ready:
+the panel shows this step, which reinstalls `node_modules/`.
 
 #### Two machines: the kit {#the-kit}
 
@@ -1131,20 +1139,22 @@ prints `root:root 755 /home/museum.org`, `museum_site:www-data 750 /home/museum.
 The publication host never downloads the agent's packages. They are installed once, in the
 work system's checkout.
 
-**On the work host, as `dedalo`.** If `bun run hostagent:install:dev` or the agent's own test
-suite (`bun run hostagent:test`) ever ran in this checkout, delete
-`publication/host_agent/node_modules/` first: a production install over a development one
-does **not** remove the development packages, and `check` refuses them. Then:
+**On the work host, as `dedalo`.** The command deletes `publication/host_agent/node_modules/`
+first: a production install over a development one (`bun run hostagent:install:dev`, the
+agent's test suite) does **not** remove the development packages, and `check` refuses them. It
+keeps Bun's download cache in a temporary directory outside the tree, because `dedalo` has no
+home of its own: otherwise Bun writes it to `node_modules/.cache/`, whose absolute symbolic
+links `install.sh` refuses.
 
 ```bash
 # work host, as root (the command runs as dedalo)
-sudo -u dedalo bash -c 'cd /opt/dedalo/master_dedalo && /opt/dedalo/.bun/bin/bun run hostagent:install'
+sudo -u dedalo sh -c 'cd /opt/dedalo/master_dedalo/publication/host_agent && rm -rf node_modules && c=$(mktemp -d) || exit 1; BUN_INSTALL_CACHE_DIR="$c" /opt/dedalo/.bun/bin/bun install --frozen-lockfile --production --linker hoisted --ignore-scripts; s=$?; rm -rf "$c"; exit $s'
 ```
 
 On a work system installed by the installer ([production layout](production.md#overview)), use that
 instance's user, `/home/ded_<i>/dedalo` and `/opt/dedalo/bun/<pin>/bun`.
 
-This runs `bun install --frozen-lockfile --production` in `publication/host_agent/`, the
+This is `bun install --frozen-lockfile --production` in `publication/host_agent/`, the
 same locked install as the [work system's own](manual_install.md#manual-host_runtime):
 
 - it installs exactly the versions in the committed `publication/host_agent/bun.lock` and
@@ -2152,14 +2162,14 @@ Bun, as in step 4.
 
 ### Upgrading the agent's code
 
-**Guided:** on the work host, run step 1's `hostagent:install` again, then run `install.sh`
+**Guided:** on the work host, run step 1's install command again, then run `install.sh`
 with `--source` as on the first run (on two machines, copy the source's five entries again
 first). init shows the new code's digest, installs it beside the old one, swaps them, and
 restarts the agent (and every instance sharing that code, if you choose); the old code comes
 back if the restart fails. **By hand:**
 
-1. On the work host, run step 1's `hostagent:install` again (delete `node_modules/` first if a
-   development install ever ran there).
+1. On the work host, run step 1's install command again (it deletes `node_modules/` first, so
+   no development package survives).
 2. On the publication host, copy the tree again with the same `rsync`, `chown` and `chmod`
    as in step 1.
 3. Run `provision check museum_org`, then `provision apply museum_org`.
@@ -2514,7 +2524,7 @@ The commands below use the example names; `provision` runs as in step 4.
 | `provision check` refuses `bun_bin`, or a directory above it, as not root-owned or writable | Bun was installed by the site's user, or into a home directory that user owns | install the site's Bun as root (step 1, [the site's Bun](#one-bun-per-site)), and give the home directory to root (step 0) |
 | `provision check` refuses `agent_dir`, `php_bin` or `bun_bin` as a symlink | the declaration names a link | declare the path the refusal prints in brackets (the same as `realpath <path>`) |
 | `provision check` refuses "a test scratch tree" `.test-tmp` | the copy came from a checkout where the agent suite ran | delete `.test-tmp/` from the copy on the publication host |
-| `provision check` refuses "agent_dir holds development dependencies" | the copy came from a checkout prepared with `hostagent:install:dev`, or where the agent suite ran | on the work host, delete `publication/host_agent/node_modules/`, run `hostagent:install` (step 1), and copy that tree again |
+| `provision check` refuses "agent_dir holds development dependencies" | the copy came from a checkout prepared with `hostagent:install:dev`, or where the agent suite ran | on the work host, run step 1's install command (it deletes `publication/host_agent/node_modules/` first), and copy that tree again |
 
 ### Declaration and runtimes
 
