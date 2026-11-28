@@ -108,6 +108,7 @@ import {
 	wireSegment,
 } from './atoms.ts';
 import { cleanTextValue } from './clean_text.ts';
+import { createOrderedInsertList } from './column_order.ts';
 import type { ExportDdoInput } from './compile_columns.ts';
 import { compileExportPlan } from './compile_columns.ts';
 import {
@@ -246,7 +247,8 @@ function createTabulator(options: {
 }) {
 	const { dataFormat, breakdown, fillTheGaps, lang } = options;
 	const columns = new Map<string, TabColumn>();
-	const order: string[] = [];
+	// display order: logarithmic insert + predecessor (RCD-51, column_order.ts)
+	const order = createOrderedInsertList<TabColumn>((a, b) => compareColumns(a, b));
 	const byOrdinal = new Map<number, TabColumn>();
 	let nextOrdinal = 0;
 	let nextSeq = 0;
@@ -339,18 +341,8 @@ function createTabulator(options: {
 		columns.set(key, column);
 		byOrdinal.set(column.i, column);
 
-		// ordered insert (deterministic display order)
-		let insertPos = order.length;
-		for (let i = 0; i < order.length; i++) {
-			const other = columns.get(order[i] as string) as TabColumn;
-			if (compareColumns(column, other) < 0) {
-				insertPos = i;
-				break;
-			}
-		}
-		order.splice(insertPos, 0, key);
-		const after =
-			insertPos > 0 ? (columns.get(order[insertPos - 1] as string) as TabColumn).i : null;
+		// ordered insert (deterministic display order); `after` = the predecessor
+		const after = order.insert(column)?.i ?? null;
 
 		newColLines.push({
 			t: 'col',
@@ -729,7 +721,7 @@ function createTabulator(options: {
 	/** PHP end_line: the AUTHORITATIVE display order. */
 	const endLine = (): Record<string, unknown> => ({
 		t: 'end',
-		columns: order.map((key) => (columns.get(key) as TabColumn).i),
+		columns: order.values().map((column) => column.i),
 		rows: rowsEmitted,
 		records: recordsCount,
 	});
