@@ -67,7 +67,7 @@ function systemctl(argv: readonly string[]): void {
 }
 
 /** The real seams: the host (or the gates' scratch seam), the CLI's record reader, systemctl. */
-function realDeps(seam: ReturnType<typeof readHostRootSeam>): RefreshUnitsVerbDeps {
+export function realDeps(seam: ReturnType<typeof readHostRootSeam>): RefreshUnitsVerbDeps {
 	const uid = process.getuid?.() ?? 0;
 	return {
 		fs: seam === null ? hostFs('') : hostFs(seam.root, join(seam.markerDir, 'owners.json')),

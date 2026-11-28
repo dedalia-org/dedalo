@@ -83,6 +83,12 @@
   refusal while held is gated. Gates only otherwise: the root closure of `--refresh-units` is
   walked (no forbidden module, no computed import); the docs/deploy judge is an allowlist with
   derived instance folders and exact-command exemptions.
+- **Addendum 3 (2026-11-28, third review of 32c90b3d79):** gates only — the CLI's own lock
+  notes are measured on stdout/stderr through `realDeps`; the stage-then-lock order by a lock spy;
+  the docs/deploy judge covers every account-writable place (the render's writable roots, the
+  manual's layout tables — an account-owned parent included) and trusts `$SRC` / `ROOT_BIN_DIR`
+  only through their judged bindings. Two root commands newly seen are exempted by exact text with
+  reasons (the v6 migration's `chown -R` of the media root; the account-removal `find` inspection).
 - **Not changed:** the update run still never writes `/etc/systemd` (it offers, root runs); the
   `/health` wire view; a pre-RCD-04 manifest keeps its old `refresh` bytes until the verb re-renders it
   (harmless — nothing reads it).

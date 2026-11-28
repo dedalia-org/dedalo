@@ -18,7 +18,7 @@
  *     (a checkout is no stage) with exit 1, nothing written.
  */
 
-import { afterAll, describe, expect, test } from 'bun:test';
+import { afterAll, describe, expect, spyOn, test } from 'bun:test';
 import {
 	chmodSync,
 	cpSync,
@@ -36,6 +36,7 @@ import { dirname, join } from 'node:path';
 import { hostFs } from '../../src/core/install/host/fs.ts';
 import {
 	instanceRunLock,
+	realDeps,
 	refreshUnitsLines,
 } from '../../src/core/install/host/production/refresh_units_cli.ts';
 import {
@@ -152,7 +153,16 @@ describe('RCD-04: the --refresh-units verb runs only from a verified, root-owned
 		expect(refusal({ source: short })).toContain('is not a verified stage');
 		// a folder below the staged tree (its deploy/), not the tree itself
 		expect(refusal({ source: join(scene.stage, 'deploy') })).toContain('is not a verified stage');
-		// the lock is taken AFTER the stage is judged: a stage refusal never held it
+		// the lock is taken AFTER the stage is judged: a stage refusal never asks for it
+		const asked: string[] = [];
+		const spy = (instance: string) => {
+			asked.push(instance);
+			return () => undefined;
+		};
+		for (const source of [scene.host.source, REPO_ROOT, short, join(scene.stage, 'deploy')]) {
+			expect(refusal({ source, lockRun: spy })).toContain('is not a verified stage');
+		}
+		expect(asked).toEqual([]);
 		expect(existsSync(lockFileOf(scene.host))).toBe(false);
 		// a stage reached through a symbolic link
 		const link = join(base, `link_${Date.now()}`);
@@ -269,6 +279,39 @@ describe('RCD-04: the --refresh-units verb runs only from a verified, root-owned
 					report.scripts,
 				].flat().length,
 		);
+	});
+
+	test("the CLI's own deps (realDeps): its run lock says a reclaim on the operator's stdout/stderr, as the installer does", async () => {
+		const scene = await installedScene();
+		const seam = { root: scene.host.root, markerDir: join(scene.host.root, SCRATCH_DIR) };
+		const deps = {
+			...realDeps(seam),
+			source: scene.stage,
+			readRecord: readRecordOver(scene.host),
+			systemctl: (argv: readonly string[]) => void scene.calls.push([...argv]),
+		};
+		const out: string[] = [];
+		const err: string[] = [];
+		const log = spyOn(console, 'log').mockImplementation((line: string) => void out.push(line));
+		const error = spyOn(console, 'error').mockImplementation((line: string) => void err.push(line));
+		const dead = Bun.spawnSync(['/bin/sh', '-c', 'echo $$']).stdout.toString().trim();
+		try {
+			writeFileSync(
+				lockFileOf(scene.host),
+				`${JSON.stringify({ pid: Number(dead), host: hostname(), started_at: 'x', mode: 'resume' })}\n`,
+			);
+			refreshUnitsVerb(INSTANCE, deps);
+			writeFileSync(lockFileOf(scene.host), '');
+			refreshUnitsVerb(INSTANCE, deps);
+		} finally {
+			log.mockRestore();
+			error.mockRestore();
+		}
+		expect(out).toContain(
+			`  the earlier, interrupted run's install lock was released (process ${dead} is no longer running)`,
+		);
+		expect(err).toEqual(['  ⚠ reclaimed an unreadable install lock']);
+		expect(existsSync(lockFileOf(scene.host))).toBe(false);
 	});
 
 	test('the flag takes exactly --route production --instance <i>', () => {

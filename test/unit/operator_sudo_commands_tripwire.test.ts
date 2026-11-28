@@ -44,7 +44,7 @@ import {
 	writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, normalize, relative } from 'node:path';
+import { dirname, join, normalize, relative } from 'node:path';
 import { unitsRefreshCommand } from '../../src/config/units_refresh_command.ts';
 import {
 	type ConfiguredWritablePath,
@@ -52,12 +52,14 @@ import {
 	writableRootsRefusal,
 } from '../../src/config/writable_roots.ts';
 import { hostFs } from '../../src/core/install/host/fs.ts';
+import { instancePaths } from '../../src/core/install/host/layout.ts';
 import { recordedPlanContext } from '../../src/core/install/host/production/instance_record.ts';
 import {
 	refreshUnitsVerb,
 	VERIFIED_STAGE_ROOT,
 } from '../../src/core/install/host/production/refresh_units_verb.ts';
 import { refreshInstanceUnits } from '../../src/core/install/host/production/units_refresh.ts';
+import { writableRoots } from '../../src/core/install/host/systemd/render.ts';
 import { productionIdentityDefaults } from '../../src/core/install/install_plan.ts';
 import type { HostUnitsState } from '../../src/core/update/run/host_units.ts';
 import { readHostUnitsState } from '../../src/core/update/run/host_units.ts';
@@ -100,7 +102,7 @@ function cutCommand(line: string): string[] {
 		placeholder.replace(/ /g, '\u00a0'),
 	);
 	for (const raw of joined.split(/[ \t]+/)) {
-		if (raw === '—' || raw === '…' || raw === 'then' || raw.startsWith('(')) break;
+		if (raw === '—' || raw === '…' || raw === 'then' || raw === '#' || raw.startsWith('(')) break;
 		const token = raw.replace(/[`),.;:]+$/, '');
 		if (token !== '') tokens.push(token);
 		if (token !== raw) break;
@@ -359,25 +361,79 @@ function censusFiles(): string[] {
 // ── the gate ─────────────────────────────────────────────────────────────────
 
 /**
- * The instance folders a page may name, DERIVED, never spelled: the installer's
- * default (install_plan.ts productionIdentityDefaults, as the prefix every
- * instance's default shares) and the hand layout's, read from manual_install.md's
- * own layout table (its "instance directory (service user's)" row).
+ * EVERY PLACE THE SERVICE ACCOUNT CAN WRITE, DERIVED, never spelled — a root
+ * command may name none of them (it would run, read or write what the account
+ * can replace):
+ *   - the installer's own render (render.ts writableRoots over a production plan:
+ *     the install folder, the backup dir, the web/media root, the client publish
+ *     dir, the socket dir…), each with the plan's instance name as a wildcard, plus
+ *     the default install folder's prefix (productionIdentityDefaults);
+ *   - the manual's own layout tables (manual_install.md): the install folder, an
+ *     account-owned parent ("(the account's)"), the release tree, MEDIA_PATH, and
+ *     the single-unit set's instance directory, code and MEDIA_PATH.
+ * The shared temp dirs (`/tmp`, `/var/tmp`) and the PostgreSQL socket dir are in
+ * the render too: every account can write them, so they are judged the same way.
  */
 const PROBE = 'zzprobe';
 const DEFAULT_FOLDER_PREFIX = productionIdentityDefaults(PROBE).install_dir.slice(0, -PROBE.length);
 
-function handLayoutFolders(): string[] {
-	const page = readFileSync(join(REPO_ROOT, 'docs/install/manual_install.md'), 'utf8');
-	const row = page
-		.split('\n')
-		.find((line) => line.includes("| instance directory (service user's) |"));
-	return [...(row ?? '').matchAll(/`(\/[^`]+)`/g)].map((m) => (m[1] as string).replace(/\/+$/, ''));
+/** The render's writable roots, the instance name a wildcard: `^<root>(/|$)`. */
+function renderedWritable(): RegExp[] {
+	const { plan } = productionPlan(VARIANT);
+	const instance = plan.answers.instance;
+	return writableRoots(instancePaths(plan.answers, BUN_PIN), plan.answers).map((root) => {
+		const parts = root.split(instance).map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+		return new RegExp(`^${parts.join('[a-z][a-z0-9_]*')}(?:/|$)`);
+	});
 }
 
-function underInstanceFolder(path: string, handFolders: readonly string[]): boolean {
+/** The manual's layout-table rows that name a place the account owns (labels as the tables write them). */
+const ACCOUNT_ROWS = [
+	'install folder `DIR`',
+	'its parent',
+	'the release tree',
+	'`MEDIA_PATH`',
+	"instance directory (service user's)",
+	'the code',
+];
+
+function manualWritable(): string[] {
+	const page = readFileSync(join(REPO_ROOT, 'docs/install/manual_install.md'), 'utf8');
+	const folders: string[] = [];
+	for (const line of page.split('\n')) {
+		const cells = line
+			.trim()
+			.split('|')
+			.map((cell) => cell.trim());
+		if (!ACCOUNT_ROWS.includes(cells[1] ?? '')) continue;
+		for (const cell of cells.slice(2)) {
+			// a parent counts only where the table says the account owns it
+			if (cells[1] === 'its parent' && !cell.includes("(the account's)")) continue;
+			for (const m of cell.matchAll(/`(\/[^`]+)`/g))
+				folders.push((m[1] as string).replace(/\/+$/, ''));
+		}
+	}
+	return [...new Set(folders)];
+}
+
+interface AccountWritable {
+	patterns: RegExp[];
+	folders: string[];
+}
+
+let derived: AccountWritable | null = null;
+
+/** Derived once per run (the plan build is not free). */
+function accountWritable(): AccountWritable {
+	derived ??= { patterns: renderedWritable(), folders: manualWritable() };
+	return derived;
+}
+
+function underAccountWritable(path: string, judged: AccountWritable): boolean {
 	return (
-		path.startsWith(DEFAULT_FOLDER_PREFIX) || handFolders.some((dir) => pathUnderRoot(path, dir))
+		path.startsWith(DEFAULT_FOLDER_PREFIX) ||
+		judged.patterns.some((pattern) => pattern.test(path)) ||
+		judged.folders.some((dir) => pathUnderRoot(path, dir))
 	);
 }
 
@@ -393,6 +449,47 @@ const SAFE_ROOTS: Readonly<Record<string, string>> = {
 	$ROOT_BIN_DIR: 'the same, as the render block binds it',
 };
 
+/**
+ * A safe root is trusted only through what the pages BIND it to — every
+ * `<KEY>=<value>` of one in the corpus is judged:
+ *   - `SRC` must be built from `$REL` (the verified hand-over dir) or name the
+ *     installer's verified stage root;
+ *   - `REL` must sit under the installer's root-owned state root (the parent of
+ *     VERIFIED_STAGE_ROOT, /var/lib/dedalo-install);
+ *   - `ROOT_BIN_DIR` must be an absolute path the account cannot write.
+ * Each key must be bound somewhere (a root nobody binds is trusted on prose alone).
+ */
+const STATE_ROOT = dirname(VERIFIED_STAGE_ROOT);
+const BOUND_KEYS = ['SRC', 'REL', 'ROOT_BIN_DIR'] as const;
+type BoundKey = (typeof BOUND_KEYS)[number];
+
+function bindingOffence(key: BoundKey, value: string): string | null {
+	const first = (value.split(/\s+/)[0] ?? '').replace(/["'`]/g, '');
+	switch (key) {
+		case 'SRC':
+			return value.includes('$REL') || first.startsWith(VERIFIED_STAGE_ROOT)
+				? null
+				: 'SRC is not built from $REL or the verified stage';
+		case 'REL':
+			return first.startsWith(`${STATE_ROOT}/`) ? null : `REL is not under ${STATE_ROOT}`;
+		case 'ROOT_BIN_DIR':
+			return first.startsWith('/') && !underAccountWritable(first, accountWritable())
+				? null
+				: `ROOT_BIN_DIR=${first} is not a root-owned absolute place`;
+	}
+}
+
+/** Every binding of a bound key in `text`, with its offence (null: sound). */
+function bindingsIn(text: string): { key: BoundKey; value: string; offence: string | null }[] {
+	const found: { key: BoundKey; value: string; offence: string | null }[] = [];
+	for (const m of text.matchAll(/(?:^|[\s;(`])(SRC|REL|ROOT_BIN_DIR)=([^\n]*)/g)) {
+		const key = m[1] as BoundKey;
+		const value = m[2] as string;
+		found.push({ key, value, offence: bindingOffence(key, value) });
+	}
+	return found;
+}
+
 /** The root a non-absolute operand starts from: `$X`, `${X…}` → `$X`, else its first segment. */
 function operandRoot(path: string): string {
 	const braced = /^\$\{([A-Za-z_][A-Za-z0-9_]*)/.exec(path);
@@ -401,9 +498,9 @@ function operandRoot(path: string): string {
 }
 
 /** One operand's offence, or null: unknown directory; inside an instance folder; an unlisted root. */
-function operandOffence(path: string, handFolders: readonly string[]): string | null {
+function operandOffence(path: string, judged: AccountWritable): string | null {
 	if (path.startsWith('?')) return `${path.slice(1)} (no cd said)`;
-	if (path.startsWith('/')) return underInstanceFolder(path, handFolders) ? path : null;
+	if (path.startsWith('/')) return underAccountWritable(path, judged) ? path : null;
 	const root = operandRoot(path);
 	return root in SAFE_ROOTS ? null : `${path} (root ${root} is not a root-owned place)`;
 }
@@ -439,6 +536,16 @@ const DOCS_EXEMPT: readonly { commands: readonly string[]; reason: string }[] = 
 			'the publication API v2 checkout (publication/server_api/v2/), a web-server config copied from its own deployment — no Dédalo instance folder',
 	},
 	{
+		commands: ['sudo chown -R _dedalo_user:_dedalo_user /srv/dedalo/media'],
+		reason:
+			'the v6 migration hands the media root TO the service account (chown -R does not follow links: -P is its default) — nothing in it is opened or run',
+	},
+	{
+		commands: ['sudo find / /tmp /var/tmp -xdev -user <user> -print -quit'],
+		reason:
+			'inspection before removing an account: lists the first file it still owns (no -exec, no -delete) — nothing is opened or run',
+	},
+	{
 		commands: [
 			'sudo install -d -o dedalo -g dedalo -m 0750 /opt/dedalo/app',
 			'sudo mv /opt/dedalo/master_dedalo /opt/dedalo/private /opt/dedalo/backups /opt/dedalo/app/',
@@ -451,7 +558,7 @@ const DOCS_EXEMPT: readonly { commands: readonly string[]; reason: string }[] = 
 /** A page's root `sudo` commands that name an instance folder, a path it cannot place, or the retired script. */
 function docsOffences(page: string, text: string, used: Set<string> = new Set()): string[] {
 	const found = text.includes('host_units_refresh') ? [`${page}: host_units_refresh`] : [];
-	const handFolders = handLayoutFolders();
+	const judged = accountWritable();
 	for (const command of sudoCommandsIn(text)) {
 		if (!runsAsRoot(command.tokens)) continue;
 		const joined = command.tokens.join(' ');
@@ -460,7 +567,7 @@ function docsOffences(page: string, text: string, used: Set<string> = new Set())
 			continue;
 		}
 		const bad = namedPaths(command)
-			.map((path) => operandOffence(path, handFolders))
+			.map((path) => operandOffence(path, judged))
 			.filter((offence) => offence !== null);
 		if (bad.length > 0) found.push(`${page}: ${joined} [${bad.join(', ')}]`);
 	}
@@ -523,7 +630,15 @@ describe('RCD-04: no operator sudo command runs a file of the instance dir as ro
 		expect(docsOffences('p', 'sudo grep k /home/ded_x/private/.env')).toHaveLength(1);
 		expect(docsOffences('p', 'sudo grep k /opt/dedalo/app/private/.env')).toHaveLength(1);
 		expect(docsOffences('p', 'sudo grep k /etc/x.conf')).toHaveLength(0);
-		expect(handLayoutFolders()).toEqual(['/opt/dedalo/app', '/home/my_domain.org/dedalo']);
+		// every place the account can write: the account-owned parent of a hosting account,
+		// the media root, the socket dir — not only the instance tree (the 32c90b3d79 regression)
+		expect(manualWritable()).toContain('/home/my_domain.org');
+		expect(manualWritable()).not.toContain('/home');
+		expect(docsOffences('p', 'sudo sh /home/my_domain.org/x.sh')).toHaveLength(1);
+		expect(docsOffences('p', 'sudo sh /srv/dedalo/zzx/dedalo/media/x.sh')).toHaveLength(1);
+		expect(docsOffences('p', 'sudo sh /run/dedalo-zzx/x.sh')).toHaveLength(1);
+		expect(docsOffences('p', 'sudo sh /tmp/x.sh')).toHaveLength(1);
+		expect(docsOffences('p', 'sudo sh /home/other/x.sh')).toHaveLength(0);
 		// an exemption is the EXACT command: an operand added to one is judged again
 		expect(
 			docsOffences('p', 'sudo cp apache/dedalo_api.conf /etc/apache2/conf-available/'),
@@ -782,6 +897,53 @@ describe('RCD-04: no operator sudo command runs a file of the instance dir as ro
 		);
 		expect(Object.keys(SAFE_ROOTS).filter((root) => !roots.has(root))).toEqual([]);
 		for (const reason of Object.values(SAFE_ROOTS)) expect(reason.length).toBeGreaterThan(10);
+	});
+
+	test('(e+g) the safe roots are judged by their bindings: each bound somewhere, every binding root-owned', () => {
+		// install.sh's own SRC is the script's variable (its tree), never an operator binding:
+		// excluded — and so it may hold no root operand that starts from a safe root
+		const bootstrap = readFileSync(join(REPO_ROOT, 'install.sh'), 'utf8');
+		expect(
+			sudoCommandsIn(bootstrap)
+				.filter((command) => runsAsRoot(command.tokens))
+				.flatMap((command) => namedPaths(command))
+				.filter((path) => operandRoot(path) in SAFE_ROOTS),
+		).toEqual([]);
+		const files = [join(REPO_ROOT, 'engineering/PRODUCTION.md')];
+		for (const dir of ['docs', 'deploy']) {
+			for (const entry of readdirSync(join(REPO_ROOT, dir), {
+				recursive: true,
+				withFileTypes: true,
+			})) {
+				if (entry.isFile() && entry.name !== 'change_log.md')
+					files.push(join(entry.parentPath, entry.name));
+			}
+		}
+		const bindings = files.flatMap((path) =>
+			bindingsIn(readFileSync(path, 'utf8')).map((binding) => ({
+				...binding,
+				page: relative(REPO_ROOT, path),
+			})),
+		);
+		for (const key of BOUND_KEYS)
+			expect(
+				bindings.some((binding) => binding.key === key),
+				key,
+			).toBe(true);
+		expect(
+			bindings
+				.filter(({ offence }) => offence !== null)
+				.map(({ page, key, value, offence }) => `${page}: ${key}=${value} — ${offence}`),
+		).toEqual([]);
+		// every `$`-root of SAFE_ROOTS is one of the bound keys
+		for (const root of Object.keys(SAFE_ROOTS))
+			expect(BOUND_KEYS as readonly string[]).toContain(root.replace(/^\$/, ''));
+		// controls: a rebinding into an account-writable place, or off the verified copy, is red
+		expect(bindingsIn('ROOT_BIN_DIR=/opt/dedalo/app/bin')[0]?.offence).not.toBeNull();
+		expect(bindingsIn('ROOT_BIN_DIR=/home/my_domain.org/bin')[0]?.offence).not.toBeNull();
+		expect(bindingsIn('SRC=/home/ded_x/dedalo')[0]?.offence).not.toBeNull();
+		expect(bindingsIn('REL=/home/ded_x/rel')[0]?.offence).not.toBeNull();
+		expect(bindingsIn('ROOT_BIN_DIR=/opt/dedalo/bin')[0]?.offence).toBeNull();
 	});
 
 	test('(f) census: every file naming a sudo command is enrolled or exempt with a reason', () => {
