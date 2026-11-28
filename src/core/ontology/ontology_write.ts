@@ -97,7 +97,6 @@ import {
 	SI_NO_YES,
 	YES_NO_SECTION,
 } from './ontology_tipos.ts';
-import { getTermIdFromLocator } from './parser.ts';
 import { type ReleaseTldDefinition, releaseTldDefinition } from './release_definition.ts';
 import { getMatrixTableFromTipo } from './resolver.ts';
 import {
@@ -1201,6 +1200,15 @@ export async function setRecordsInDdOntology(
  * reordered parent are touched; missing/mismatched/unchanged rows are skipped.
  * Returns the number of rows actually updated.
  *
+ * ADDRESSING (RCD-43, INV-A): the parent and every child are addressed by the
+ * projection rule — only a governed record `<tld>0/<id>` names the node
+ * `<tld><id>` (ontologyNodeAddress). A thesaurus record `es1/3` composes the
+ * same string `es3` as an ontology node (whose dd_ontology parent is `es1`, the
+ * string the thesaurus root `es1/1` composes too), so composing the term-id
+ * (getTermIdFromLocator) overwrote ontology order on a thesaurus reorder. Any
+ * locator outside a `<tld>0` section mirrors nothing. Gate:
+ * test/unit/ontology_order_mirror_address_native.test.ts.
+ *
  * EXPORTED WITH THIS EXACT SIGNATURE — the tree's save_order (Workstream A5)
  * imports it; do not change the shape.
  */
@@ -1212,17 +1220,17 @@ export async function syncOrderToDdOntology(
 	if (changed.length === 0) {
 		return 0;
 	}
-	const parentTermId = await getTermIdFromLocator({
-		section_tipo: parentSectionTipo,
-		section_id: parentSectionId,
-	});
-	if (parentTermId === null || parentTermId === '') {
+	const parentTermId = ontologyNodeAddress(parentSectionTipo, parentSectionId)?.tipo;
+	if (parentTermId === undefined) {
 		return 0;
 	}
 	let updated = 0;
 	for (const item of changed) {
-		const childTermId = await getTermIdFromLocator(item.locator);
-		if (childTermId === null || childTermId === '') continue;
+		const childTermId = ontologyNodeAddress(
+			item.locator.section_tipo,
+			item.locator.section_id,
+		)?.tipo;
+		if (childTermId === undefined) continue;
 		const row = await readDdOntologyRow(childTermId);
 		if (row === null) continue; // not an ontology node
 		if ((row.parent ?? null) !== parentTermId) continue;

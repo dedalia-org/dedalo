@@ -152,9 +152,11 @@ describe('getPopulatedTlds (package CONTENT, not mere declaration)', () => {
 
 describe('syncOrderToDdOntology (parent-match + unchanged guards)', () => {
 	test('updates only children whose parent matches, skips unchanged', async () => {
-		await upsertDdOntologyNode(node({ tipo: 'zzt0', is_main: true }));
-		await upsertDdOntologyNode(node({ tipo: 'zzt5', parent: 'zzt0', order_number: 1 }));
-		await upsertDdOntologyNode(node({ tipo: 'zzt6', parent: 'zzt0', order_number: 2 }));
+		// Parent = the governed record zzt0/1 (node zzt1): only a `<tld>0/<id>` locator
+		// addresses a node (RCD-43, INV-A) — `zzt0/0` (the root) has no source record.
+		await upsertDdOntologyNode(node({ tipo: 'zzt1', parent: 'zzt0' }));
+		await upsertDdOntologyNode(node({ tipo: 'zzt5', parent: 'zzt1', order_number: 1 }));
+		await upsertDdOntologyNode(node({ tipo: 'zzt6', parent: 'zzt1', order_number: 2 }));
 		await upsertDdOntologyNode(node({ tipo: 'zzt7', parent: 'zzt99', order_number: 9 }));
 
 		const changed = [
@@ -162,7 +164,7 @@ describe('syncOrderToDdOntology (parent-match + unchanged guards)', () => {
 			{ value: 2, locator: { section_tipo: 'zzt0', section_id: 6 } }, // zzt6 → 2 (unchanged, skip)
 			{ value: 3, locator: { section_tipo: 'zzt0', section_id: 7 } }, // zzt7 parent mismatch, skip
 		];
-		const updated = await syncOrderToDdOntology(changed, 'zzt0', 0);
+		const updated = await syncOrderToDdOntology(changed, 'zzt0', 1);
 		expect(updated).toBe(1);
 		expect((await readDdOntologyRow('zzt5'))?.order_number).toBe(5);
 		expect((await readDdOntologyRow('zzt7'))?.order_number).toBe(9); // untouched
