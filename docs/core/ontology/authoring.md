@@ -466,7 +466,9 @@ the `hierarchy1`/`ontology35` registry sections cascades through
 `dd_ontology` node of that TLD (parameterized on the validated TLD, refusing on
 an empty/unsafe value), deletes the registry record itself, then every node
 record of the TLD's `<tld>0` section — through the normal per-record delete
-pipeline, Time Machine snapshots included. Global-admin gated.
+pipeline, Time Machine snapshots included. Global-admin gated. The whole cascade
+is ONE transaction, with the registry record locked first: a failure part-way
+rolls every step back, so a TLD is never left half uninstalled.
 
 ## How changes apply live
 
