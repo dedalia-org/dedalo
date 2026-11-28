@@ -15,6 +15,10 @@
  *   C20 (c) UNIQUE — a stem another record of the same section stores on that
  *       sibling is refused (`media.stem_in_use`, naming the record). ONE
  *       indexed containment probe (db/matrix.ts readOtherSectionIdsHoldingValue).
+ *       And (RCD-37) a stem another record of ANY section names a file with at
+ *       the same media ADDRESS — the path carries no section, so a virtual of
+ *       the same real section, or an unrelated section whose images share the
+ *       folder, would overwrite it — is refused too (stem_address.ts).
  *   C22 (c) LOCKED — a NON-EMPTY sibling is not CHANGED while any managed file
  *       (file_ops.ts managedFileSlots — the delete/restore/duplicate census)
  *       exists under its current stem (`media.stem_locked`, naming the files and
@@ -26,35 +30,22 @@
  * reach them: it CLEARS the clone's sibling instead (C20 b, stripImageIdSiblings)
  * so the clone's files land under its own identifier.
  *
- * Which siblings are ruled is an ontology fact: every component_image the
- * section declares (section/record/declared_components.ts — own ∪ real subtree)
- * whose `image_id` names the key. Cached per section until the ontology changes
- * (createOntologyCache), so the hot path of every other key write pays one Map
- * lookup. Any other model's `image_id` is inert (PHP: image-only).
+ * Which siblings are ruled is an ontology fact (image_id_siblings.ts).
  *
  * Gate: test/unit/media_image_id_native.test.ts L12 (unique: save + upload),
- * L13 (locked), L8 (duplicate clears).
+ * L13 (locked), L8 (duplicate clears); media_stem_address_native (the address).
  */
 
 import { existsSync } from 'node:fs';
 import { config } from '../../config/config.ts';
 import { mediaTypeOf } from '../concepts/media.ts';
-import { type MatrixJsonbColumn, readOtherSectionIdsHoldingValue } from '../db/matrix.ts';
+import { readOtherSectionIdsHoldingValue } from '../db/matrix.ts';
 import { type MatrixWriteValues, readMatrixKeyForUpdate } from '../db/matrix_write.ts';
 import { acquireValueClaimLock, isInTransaction, withTransaction } from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
-import { createOntologyCache } from '../ontology/cache_factory.ts';
-import {
-	getColumnNameByModel,
-	getMatrixTableFromTipo,
-	getModelByTipo,
-	getNode,
-} from '../ontology/resolver.ts';
-import {
-	type DeclaredComponent,
-	declaredSectionComponents,
-} from '../section/record/declared_components.ts';
+import { getMatrixTableFromTipo } from '../ontology/resolver.ts';
 import { managedFileSlots } from './file_ops.ts';
+import { type ImageIdSibling, imageIdSiblingsOf } from './image_id_siblings.ts';
 import {
 	flatItemsValue,
 	resolveAdditionalPathOverride,
@@ -66,16 +57,9 @@ import {
 	type MediaIdentity,
 	type MediaPathOptions,
 } from './path.ts';
+import { acquireStemAddressLocks, findStemAddressHolder } from './stem_address.ts';
 
-/** A sibling component a section's component_image(s) name their files by. */
-export interface ImageIdSibling {
-	/** The sibling's tipo (the `image_id` value). */
-	tipo: string;
-	/** The matrix column the sibling stores in (its model's). */
-	column: MatrixJsonbColumn;
-	/** Every component_image of the section declaring `image_id: <tipo>`. */
-	imageTipos: string[];
-}
+export { type ImageIdSibling, imageIdSiblingsOf } from './image_id_siblings.ts';
 
 /** The record a rule judges (RecordWriteTarget's shape, restated to stay a leaf). */
 export interface StemRuleOwner {
@@ -88,59 +72,6 @@ export interface StemRuleOwner {
 export interface StemRuledKey {
 	sibling: ImageIdSibling;
 	value: unknown;
-}
-
-/** section tipo → sibling tipo → the sibling (cleared on every ontology write). */
-const SIBLINGS_BY_SECTION = createOntologyCache<string, Map<string, ImageIdSibling>>();
-
-/**
- * Every image_id sibling a section declares, keyed by the sibling's tipo. A
- * section with no component_image declaring the property has an empty map (the
- * common case — cached too, so the lookup stays one Map read).
- */
-export async function imageIdSiblingsOf(sectionTipo: string): Promise<Map<string, ImageIdSibling>> {
-	const cached = SIBLINGS_BY_SECTION.get(sectionTipo);
-	if (cached !== undefined) return cached;
-	const siblings = new Map<string, ImageIdSibling>();
-	for (const component of await declaredSectionComponents(sectionTipo)) {
-		const siblingTipo = await declaredImageIdOf(component);
-		if (siblingTipo !== null) await enrolSibling(siblings, siblingTipo, component.tipo);
-	}
-	SIBLINGS_BY_SECTION.set(sectionTipo, siblings);
-	return siblings;
-}
-
-/** The `image_id` a component_image declares (a non-empty tipo), or null for any other node. */
-async function declaredImageIdOf(component: DeclaredComponent): Promise<string | null> {
-	if (component.model !== 'component_image') return null;
-	const properties = ((await getNode(component.tipo))?.properties ?? {}) as { image_id?: unknown };
-	const siblingTipo = properties.image_id;
-	return typeof siblingTipo === 'string' && siblingTipo !== '' ? siblingTipo : null;
-}
-
-/**
- * Record one image → sibling declaration. A sibling the ontology does not resolve
- * (no model, no column) stores nothing a rule can read — the resolver answers the
- * identifier for it (resolveFileIdOverride) — and is not enrolled.
- */
-async function enrolSibling(
-	siblings: Map<string, ImageIdSibling>,
-	siblingTipo: string,
-	imageTipo: string,
-): Promise<void> {
-	const known = siblings.get(siblingTipo);
-	if (known !== undefined) {
-		known.imageTipos.push(imageTipo);
-		return;
-	}
-	const model = await getModelByTipo(siblingTipo);
-	const column = model === null ? null : getColumnNameByModel(model);
-	if (column === null) return;
-	siblings.set(siblingTipo, {
-		tipo: siblingTipo,
-		column: column as MatrixJsonbColumn,
-		imageTipos: [imageTipo],
-	});
 }
 
 /** Whether `key` is an image_id sibling on `sectionTipo` (the save door's routing question). */
@@ -242,10 +173,7 @@ export async function assertImageIdStemRules(
 		if (before === after) continue;
 		// C22: files under the CURRENT address — the stored stem, or the identifier.
 		await assertNoFilesUnderStem(owner, sibling, before === '' ? null : before, door);
-		if (after !== '') {
-			await acquireValueClaimLock(owner.sectionTipo, sibling.tipo, after);
-			await assertStemNotHeldElsewhere(owner, sibling, after, door);
-		}
+		if (after !== '') await claimStem(owner, sibling, after, door);
 	}
 }
 
@@ -340,6 +268,59 @@ function existingSlotFiles(
 }
 
 /**
+ * C20 (c) — THE CLAIM of `stem` by the owner's sibling: under the value's claim
+ * lock of the section AND of every media address the stem would name (RCD-37 —
+ * a claimant in another section whose files land in the same folder serialises
+ * on the address lock), the stem is held by no other record of the section, and
+ * no other record's image names a file at one of those addresses. Locks first
+ * (section, then addresses in sorted order — one order, so no claimant waits in
+ * a cycle), then the probes, so the second claimant sees the first's COMMIT.
+ */
+async function claimStem(
+	owner: StemRuleOwner,
+	sibling: ImageIdSibling,
+	stem: string,
+	door: string,
+): Promise<void> {
+	await acquireValueClaimLock(owner.sectionTipo, sibling.tipo, stem);
+	await acquireStemAddressLocks(owner, sibling, stem);
+	await assertStemNotHeldElsewhere(owner, sibling, stem, door);
+	await assertStemAddressFree(owner, sibling, stem, door);
+}
+
+/**
+ * RCD-37 — the stem names no file another record's image already names: the
+ * section rule cannot see a record of ANOTHER section (a virtual of the same
+ * real section, or an unrelated section whose images share the folder), and the
+ * media path carries no section. The holder is named with its section.
+ */
+async function assertStemAddressFree(
+	owner: StemRuleOwner,
+	sibling: ImageIdSibling,
+	stem: string,
+	door: string,
+): Promise<void> {
+	const holder = await findStemAddressHolder(owner, sibling, stem);
+	if (holder === null) return;
+	const sentence =
+		`The file name '${stem}' is already used by record ${holder.sectionTipo}/${holder.sectionId}, ` +
+		'whose media files share this folder: choose another one';
+	throw new DedaloError('media.stem_in_use', {
+		message: `${door}: ${owner.sectionTipo}/${owner.sectionId} ${sibling.tipo} → ${sentence} (${holder.directory})`,
+		publicMessage: sentence,
+		details: { section_tipo: holder.sectionTipo, section_id: holder.sectionId },
+		coordinates: {
+			section_tipo: owner.sectionTipo,
+			section_id: owner.sectionId,
+			tipo: sibling.tipo,
+			stem,
+			holder: `${holder.sectionTipo}/${holder.sectionId}`,
+			door,
+		},
+	});
+}
+
+/**
  * C20 (c) — the stem is held by NO other record of the section on this sibling.
  * One indexed probe; the first holder is named (the curator fixes one record at
  * a time — the others are listed in the log coordinates).
@@ -366,7 +347,7 @@ async function assertStemNotHeldElsewhere(
 	throw new DedaloError('media.stem_in_use', {
 		message: `${door}: ${owner.sectionTipo}/${owner.sectionId} ${sibling.tipo} → ${sentence}`,
 		publicMessage: sentence,
-		details: { section_id: holder },
+		details: { section_tipo: owner.sectionTipo, section_id: holder },
 		coordinates: {
 			section_tipo: owner.sectionTipo,
 			section_id: owner.sectionId,
@@ -398,8 +379,7 @@ export async function assertUploadStemFree(identity: MediaIdentity, stem: string
 	// Under the value's claim lock (a save claiming this stem on another record
 	// at the same moment waits, or is waited for — never both admitted).
 	const judge = async (): Promise<void> => {
-		await acquireValueClaimLock(identity.sectionTipo, sibling.tipo, stem);
-		await assertStemNotHeldElsewhere(owner, sibling, stem, 'processUploadedFile');
+		await claimStem(owner, sibling, stem, 'processUploadedFile');
 	};
 	if (isInTransaction()) await judge();
 	else await withTransaction(judge);

@@ -216,7 +216,9 @@ export async function readSectionIdsByFoldedValue(
 }
 
 /**
- * The OTHER records of `sectionTipo` (never `exceptSectionId`) whose component
+ * The records of `sectionTipo` (never `exceptSectionId`; `null` excepts none —
+ * the media-address probe of media/stem_address.ts, where the owner's OWN record
+ * under another sibling is a holder too) whose component
  * `componentTipo` stores an item whose `value` is `value` BYTE-EXACT, ascending,
  * at most `limit`. The one read behind the `properties.image_id` stem
  * uniqueness rule (media/stem_rules.ts): ONE containment probe on the whole
@@ -236,7 +238,7 @@ export async function readOtherSectionIdsHoldingValue(
 	column: MatrixJsonbColumn,
 	componentTipo: string,
 	value: string,
-	exceptSectionId: number,
+	exceptSectionId: number | null,
 	limit = 5,
 ): Promise<number[]> {
 	assertMatrixTable(tableName);
@@ -253,11 +255,11 @@ export async function readOtherSectionIdsHoldingValue(
 		`SELECT m.section_id
 		   FROM "${tableName}" AS m
 		  WHERE m.section_tipo = $1
-		    AND m.section_id <> $2
-		    AND m."${column}" @> $3::text::jsonb
+		    AND m."${column}" @> $2::text::jsonb
+		    AND ($3::integer IS NULL OR m.section_id <> $3::integer)
 		  ORDER BY m.section_id
 		  LIMIT ${Math.max(1, Math.trunc(limit))}`,
-		[sectionTipo, exceptSectionId, probe],
+		[sectionTipo, probe, exceptSectionId],
 	)) as { section_id: number }[];
 	return rows.map((row) => Number(row.section_id));
 }

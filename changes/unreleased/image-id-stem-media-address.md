@@ -1,0 +1,17 @@
+---
+title: An image file name already used in the same media folder by a record of another section is refused.
+type: fixed
+audience: user
+date: 2026-11-28
+wc: WC-2026-11-12-image-id-media-file-stem
+---
+When an image field names its files by another field of the record (the image_id property), a
+file name was only checked against the other records of the same section. But a virtual section
+and its real section, or two sections whose images are stored in the same folder, write their
+files to the same place: a record in one could take a name a record in the other already used, and
+the next upload replaced that other record's image (the original went to the deleted folder).
+Such a name is now refused when saved and at upload, naming the record that uses it, for example
+"The file name 'inv001' is already used by record rsc170/5, whose media files share this folder:
+choose another one". Names in different folders (another initial media path, or another numbered
+sub-folder) are not affected. Two records that already share a name keep their files, and an upload
+to either is refused, so the existing image is never replaced.

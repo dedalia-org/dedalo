@@ -1,0 +1,246 @@
+/**
+ * THE MEDIA ADDRESS OF AN IMAGE_ID STEM (RCD-37,
+ * WC-2026-11-12-image-id-media-file-stem, addendum 2026-11-28).
+ *
+ * C20 (c) refuses a stem another record of the SAME SECTION holds. But the file
+ * a stem names is `folder + initial_media_path + /<quality> + bucket +
+ * /<stem>.<ext>` (path.ts buildMediaLocation) — no section in it. So a real
+ * section and its virtual (one component_image, one sibling, one folder), or two
+ * unrelated sections whose images share a folder, could each hold `inv001` in
+ * bucket 0, and an upload to one moved the other's master to `deleted/` and
+ * replaced it. This module answers the address half: which OTHER record's image
+ * names a file in a directory the owner's stem would name.
+ *
+ * THE ADDRESS is the quality-free directory `folder + initial_media_path +
+ * bucket` (every quality and extension of one stem shares it, so one
+ * comparison covers the whole ladder); the bucket is the record's (the named
+ * `additional_path` folder, else the numeric one) — exactly buildMediaLocation's
+ * rule, so two records collide here iff their files do.
+ *
+ * THE PEERS are every (section, sibling, image) of the installation whose image
+ * declares `image_id`: the homes of the `image_id` nodes and every section whose
+ * real section is one of them, each through the stem rules' own census
+ * (imageIdSiblingsOf). Built once per ontology generation (createOntologyCache).
+ * The owner's own (section, sibling) is the section rule's (bucket-agnostic, as
+ * ruled) and is skipped here; the owner's OWN record under ANOTHER sibling is a
+ * holder like any other (two images of one record would share one file).
+ *
+ * THE LOCK: one claim lock per address the stem would name, in sorted order, so
+ * two claimants of one address in two sections serialise like two claimants in
+ * one section do.
+ */
+
+import { mediaTypeOf } from '../concepts/media.ts';
+import { readOtherSectionIdsHoldingValue } from '../db/matrix.ts';
+import { acquireValueClaimLock } from '../db/postgres.ts';
+import { isDedaloError } from '../errors/dedalo_error.ts';
+import { createOntologyCache } from '../ontology/cache_factory.ts';
+import {
+	getAncestorSectionTipo,
+	getMatrixTableFromTipo,
+	getModelByTipo,
+	getNodesWithProperty,
+	getSectionRealTipo,
+	listSectionNodes,
+} from '../ontology/resolver.ts';
+import { type ImageIdSibling, imageIdSiblingsOf } from './image_id_siblings.ts';
+import { resolveAdditionalPathOverride, resolveMediaPathOptions } from './ontology_path.ts';
+import { additionalPath } from './path.ts';
+
+/** The record whose stem is judged (stem_rules.ts StemRuleOwner's shape). */
+export interface StemAddressOwner {
+	table: string;
+	sectionTipo: string;
+	sectionId: number;
+}
+
+/** Another record whose image names a file at one of the owner's addresses. */
+export interface StemAddressHolder {
+	sectionTipo: string;
+	sectionId: number;
+	/** The shared quality-free directory (log coordinates). */
+	directory: string;
+}
+
+/** One image of one section that names its files by a sibling. */
+interface AddressPeer {
+	table: string;
+	sectionTipo: string;
+	sibling: ImageIdSibling;
+	imageTipo: string;
+}
+
+/**
+ * At most this many holders of one stem are read per peer section. The section
+ * rule keeps an engine-written section at one holder per stem; only a PHP-era
+ * residue of one stem shared by more records of one section could exceed it.
+ */
+const HOLDER_SCAN_LIMIT = 1000;
+
+/** The claim-lock namespace of an address (never a tipo: a tipo carries digits). */
+const ADDRESS_LOCK_SCOPE = 'media';
+
+const PEER_REGISTRY = createOntologyCache<'peers', AddressPeer[]>();
+
+/** The quality-free directory of `imageTipo`'s files of record `sectionTipo/sectionId`. */
+async function addressOf(
+	imageTipo: string,
+	sectionTipo: string,
+	sectionId: number,
+): Promise<string> {
+	const folder = mediaTypeOf('component_image')?.folder ?? '/image';
+	const options = await resolveMediaPathOptions(imageTipo, sectionTipo);
+	const named = await resolveAdditionalPathOverride(imageTipo, sectionTipo, sectionId);
+	const bucket =
+		named !== null && named !== '' ? named : additionalPath(sectionId, options.maxItemsFolder);
+	return `${folder}${options.initialMediaPath}${bucket}`;
+}
+
+/**
+ * A holder's address, or null when its record names none: a stored
+ * `additional_path` the path law refuses addresses no file (every media door
+ * refuses it), so it cannot collide — and must not block another record's claim.
+ */
+async function holderAddressOf(
+	imageTipo: string,
+	sectionTipo: string,
+	sectionId: number,
+): Promise<string | null> {
+	try {
+		return await addressOf(imageTipo, sectionTipo, sectionId);
+	} catch (error) {
+		if (isDedaloError(error) && error.code.startsWith('media.')) return null;
+		throw error;
+	}
+}
+
+/** The owner's addresses for `stem`'s sibling: one per image the sibling names, sorted, distinct. */
+async function ownerAddresses(owner: StemAddressOwner, sibling: ImageIdSibling): Promise<string[]> {
+	const addresses = new Set<string>();
+	for (const imageTipo of sibling.imageTipos) {
+		addresses.add(await addressOf(imageTipo, owner.sectionTipo, owner.sectionId));
+	}
+	return [...addresses].sort();
+}
+
+/** The home section of every component_image declaring `image_id`. */
+async function imageIdHomes(): Promise<Set<string>> {
+	const homes = new Set<string>();
+	for (const node of await getNodesWithProperty('image_id')) {
+		if ((await getModelByTipo(node.tipo)) !== 'component_image') continue;
+		const home = await getAncestorSectionTipo(node.tipo);
+		if (home !== null) homes.add(home);
+	}
+	return homes;
+}
+
+/** The sections an `image_id` image is declared in: its home sections and every virtual of one. */
+async function imageIdSections(): Promise<string[]> {
+	const homes = await imageIdHomes();
+	if (homes.size === 0) return [];
+	const sections: string[] = [];
+	for (const { tipo } of await listSectionNodes()) {
+		if (homes.has(tipo) || homes.has(await getSectionRealTipo(tipo))) sections.push(tipo);
+	}
+	return sections;
+}
+
+/** Every (section, sibling, image) of the installation, through the stem rules' own census. */
+async function addressPeers(): Promise<AddressPeer[]> {
+	const cached = PEER_REGISTRY.get('peers');
+	if (cached !== undefined) return cached;
+	const peers: AddressPeer[] = [];
+	for (const sectionTipo of await imageIdSections()) {
+		const table = await getMatrixTableFromTipo(sectionTipo);
+		if (table === null) continue;
+		for (const sibling of (await imageIdSiblingsOf(sectionTipo)).values()) {
+			for (const imageTipo of sibling.imageTipos) {
+				peers.push({ table, sectionTipo, sibling, imageTipo });
+			}
+		}
+	}
+	PEER_REGISTRY.set('peers', peers);
+	return peers;
+}
+
+/** The section rule's own ground: the owner's section on the owner's sibling. */
+function isSectionRulePeer(
+	peer: AddressPeer,
+	owner: StemAddressOwner,
+	sibling: ImageIdSibling,
+): boolean {
+	return peer.sectionTipo === owner.sectionTipo && peer.sibling.tipo === sibling.tipo;
+}
+
+/** The records of a peer's section holding `stem` on the peer's sibling (one probe per section+sibling). */
+async function peerHolderIds(
+	peer: AddressPeer,
+	stem: string,
+	probed: Map<string, number[]>,
+): Promise<number[]> {
+	const key = `${peer.table}\u0000${peer.sectionTipo}\u0000${peer.sibling.tipo}`;
+	const known = probed.get(key);
+	if (known !== undefined) return known;
+	const ids = await readOtherSectionIdsHoldingValue(
+		peer.table,
+		peer.sectionTipo,
+		peer.sibling.column,
+		peer.sibling.tipo,
+		stem,
+		null,
+		HOLDER_SCAN_LIMIT,
+	);
+	probed.set(key, ids);
+	return ids;
+}
+
+/** The first holder of `stem` in one peer whose image names a file at one of `addresses`. */
+async function peerHolderAt(
+	peer: AddressPeer,
+	stem: string,
+	addresses: readonly string[],
+	probed: Map<string, number[]>,
+): Promise<StemAddressHolder | null> {
+	for (const sectionId of await peerHolderIds(peer, stem, probed)) {
+		const directory = await holderAddressOf(peer.imageTipo, peer.sectionTipo, sectionId);
+		if (directory !== null && addresses.includes(directory)) {
+			return { sectionTipo: peer.sectionTipo, sectionId, directory };
+		}
+	}
+	return null;
+}
+
+/**
+ * The first record — of any section other than the section rule's own ground —
+ * whose image names a file at an address the owner's `stem` would name, or null.
+ * Read under the address locks (acquireStemAddressLocks) inside the claim's
+ * transaction.
+ */
+export async function findStemAddressHolder(
+	owner: StemAddressOwner,
+	sibling: ImageIdSibling,
+	stem: string,
+): Promise<StemAddressHolder | null> {
+	const addresses = await ownerAddresses(owner, sibling);
+	const probed = new Map<string, number[]>();
+	for (const peer of await addressPeers()) {
+		if (isSectionRulePeer(peer, owner, sibling)) continue;
+		const holder = await peerHolderAt(peer, stem, addresses, probed);
+		if (holder !== null) return holder;
+	}
+	return null;
+}
+
+/**
+ * The claim lock of every address the owner's `stem` would name, in sorted order
+ * (one order for every claimant). Inside the claim's transaction.
+ */
+export async function acquireStemAddressLocks(
+	owner: StemAddressOwner,
+	sibling: ImageIdSibling,
+	stem: string,
+): Promise<void> {
+	for (const address of await ownerAddresses(owner, sibling)) {
+		await acquireValueClaimLock(ADDRESS_LOCK_SCOPE, address, stem);
+	}
+}

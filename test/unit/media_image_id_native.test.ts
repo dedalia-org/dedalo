@@ -799,8 +799,9 @@ describe('L11 camera / inventory names are stems: only a TIPO-shaped token names
  */
 describe('L14 an admitted stem is URL- and XML-safe where it is spelled raw (RCD-17)', () => {
 	const own = identityOf(7);
-	const spec = mediaTypeOf('component_image');
-	if (spec === null) throw new Error('component_image spec missing');
+	// The module-level spec (narrowed at load): a describe-local null check does
+	// not narrow inside the helper functions below.
+	const spec = image;
 	const pathOpts: MediaPathOptions = {
 		initialMediaPath: '',
 		maxItemsFolder: 1000,

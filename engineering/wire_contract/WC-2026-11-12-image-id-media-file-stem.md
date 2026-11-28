@@ -220,3 +220,54 @@ asks for `a/b`; a tab / CR / LF is dropped by the URL parser.
 - **Gate:** media_image_id_native L14 — every ASCII `additional_path` folder the law admits must
   give an unsplit, round-tripping URL and a well-formed href (outcome); RED before on
   `a#b a%b a&b a?b a\b` + tab/LF/CR. No frozen fixture is affected.
+
+## Addendum 2026-11-28 — the stem is unique at its MEDIA ADDRESS too, not only in its section (RCD-37)
+
+C20 (c) judged "a stem is UNIQUE in its section" and "uniqueness is a section fact". But the file a
+stem names is `folder + initial_media_path + /<quality> + bucket + /<stem>.<ext>`: the path carries
+no section. A virtual section and its real section (one component_image, one sibling, one folder —
+`rsc170` → `rsc2`, `rsc29` / `rsc34`), or two unrelated sections whose images share a folder (no
+`initial_media_path` on either), could each hold `inv001` in bucket 0, and an upload to one moved
+the other's master to `deleted/` and replaced it — the shared-files state C20 refuses. The ruled
+answer (c, refuse) applied at the scope where the files actually collide; the section rule itself is
+unchanged (bucket-agnostic, as ruled).
+
+- **Shape after:** besides the section probe, the save of an image_id sibling and the upload door
+  refuse a stem another record of ANY section names a file with at the same ADDRESS — the
+  quality-free directory `folder + initial_media_path + bucket` (bucket = the record's
+  `additional_path` folder, else its `max_items_folder` bucket: buildMediaLocation's own rule, so
+  two records collide here iff their files do). The owner's own record under ANOTHER sibling counts
+  (two images of one record at one address). Same code, a new sentence naming the holder's section:
+
+  ```
+  {ok:false, error:{code:'media.stem_in_use', status:409,
+    message:"The file name 'inv001' is already used by record rsc170/5, whose media files share this folder: choose another one",
+    details:{section_id:5}}}
+  ```
+
+  The same-section sentence is unchanged. The thrown error also carries `details.section_tipo`
+  (both cases); it reaches the wire once the registry lists it (`details_keys`, together with the
+  label `error_media_stem_in_use`, whose `${section_id} of this section` reads wrong for a holder
+  of another section) — reported to the errors/labels owner, not changed here.
+- **Peers:** every (section, sibling, image) of the installation whose image declares `image_id`:
+  the home sections of the `image_id` nodes and every section whose real section is one of them,
+  through the stem rules' own census (`imageIdSiblingsOf`); cached per ontology generation
+  (`src/core/media/stem_address.ts`). One containment probe per peer (section, sibling) —
+  `readOtherSectionIdsHoldingValue` with no excepted id — then the holder's address is computed and
+  compared. A holder whose stored `additional_path` the path law refuses addresses no file and is no
+  holder.
+- **Claims serialise across sections:** besides the section claim lock, the claim takes
+  `pg_advisory_xact_lock(hashtext('claim:media:<address>:<stem>'))` for every address the stem would
+  name, sorted (one order for every claimant), before either probe.
+- **Not changed:** different `initial_media_path` or a different bucket are different addresses and
+  stay free; C22 (lock) and C20 (b) (duplicate clears) as before. Delete still moves the record's own
+  stem files: for a PHP-era cross-section pair that already shares a stem those are the shared files,
+  as before — the rule stops new pairs and refuses an upload to either record of an existing one.
+- **Data already written:** a PHP-era pair sharing an address keeps its files and its values (never
+  moved, never rewritten); an upload to either record is refused before the staged file moves.
+- **Gate:** `test/unit/media_stem_address_native.test.ts` — real ↔ virtual (both directions),
+  unrelated section sharing the folder, sentence, controls (another `initial_media_path`, another
+  bucket), concurrent claims (exactly one commits), PHP-era pair upload refused with the holder's
+  master byte-identical. RED before on every refusal leg; mutations red (no address check, no address
+  lock, bucket or initial path dropped from the address, virtual sections dropped from the peers,
+  address comparison dropped). No frozen fixture is affected; no re-harvest.
