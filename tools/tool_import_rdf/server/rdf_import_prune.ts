@@ -170,7 +170,11 @@ function linkedSection(op: EdgeOp): string {
 }
 
 /** The section of the record holding the component: the caller's, else the plan's. */
-function hostSection(ref: RecordRef, op: EdgeOp, callerSection: string): string {
+export function hostSection(
+	ref: RecordRef,
+	op: { readonly section_tipo: string },
+	callerSection: string,
+): string {
 	return ref.kind === 'caller' ? callerSection : op.section_tipo;
 }
 
@@ -232,14 +236,21 @@ async function offTargetEdges(
 	return verdicts;
 }
 
+/** A refused op, mapped to the reason the operator is told. */
+export type PruneVerdicts = ReadonlyMap<RdfImportOp, string>;
+
 /**
- * The records that die with their off-target edges: an off-target
- * intermediate, and a term this list emits that NO on-target link reaches (a
- * term linked validly elsewhere is still bound; only the bad link goes).
+ * The records that die with their refused ops: a refused intermediate or term
+ * (the record itself is refused), and a term this list emits that NO
+ * unrefused link reaches (a term linked validly elsewhere is still bound; only
+ * the bad link goes).
  */
-function deadKeys(ops: readonly RdfImportOp[], verdicts: ReadonlyMap<EdgeOp, string>): Set<string> {
+function deadKeys(ops: readonly RdfImportOp[], verdicts: PruneVerdicts): Set<string> {
 	const dead = new Set(
-		ops.flatMap((op) => (op.op === 'intermediate' && verdicts.has(op) ? [op.key] : [])),
+		ops.flatMap((op) => {
+			const own = verdicts.has(op) ? identityOf(op) : null;
+			return own === null ? [] : [own.key];
+		}),
 	);
 	const { offLinked, onLinked } = linkedKeys(ops, verdicts);
 	const emitted = new Set(ops.filter((op) => op.op === 'find_or_create').map((op) => op.key));
@@ -252,7 +263,7 @@ function deadKeys(ops: readonly RdfImportOp[], verdicts: ReadonlyMap<EdgeOp, str
 /** The records links reach: through an off-target link, through an on-target one. */
 function linkedKeys(
 	ops: readonly RdfImportOp[],
-	verdicts: ReadonlyMap<EdgeOp, string>,
+	verdicts: PruneVerdicts,
 ): { offLinked: Set<string>; onLinked: Set<string> } {
 	const offLinked = new Set<string>();
 	const onLinked = new Set<string>();
@@ -277,14 +288,46 @@ function refKey(ref: RecordRef): string {
 }
 
 /** The skip of every removed op but a dead term's own find_or_create (its link says why). */
-function dependentSkips(removed: readonly RdfImportOp[], dead: ReadonlySet<string>): PrunedSkip[] {
+function dependentSkips(
+	removed: readonly RdfImportOp[],
+	dead: ReadonlySet<string>,
+	code: string,
+): PrunedSkip[] {
 	const skips: PrunedSkip[] = [];
 	for (const op of removed) {
 		if (op.op === 'find_or_create') continue;
 		const reason = dependsOn(blamedKey(op, dead));
-		skips.push({ component_tipo: op.component_tipo ?? '', reason, code: OFF_TARGET_CODE });
+		skips.push({ component_tipo: op.component_tipo ?? '', reason, code });
 	}
 	return skips;
+}
+
+/** The component a refused op addressed (a term's: its identifier). */
+function prunedComponent(op: RdfImportOp): string {
+	return op.op === 'find_or_create' ? op.match_component_tipo : (op.component_tipo ?? '');
+}
+
+/**
+ * The ops without every op `verdicts` refuses (each skipped with its reason
+ * and `code`), and the records only those ops reached or emitted — never
+ * looked up, fetched or created — with every op on them, each skipped as
+ * depending on it. The one pruning tail of every pre-write check.
+ */
+export function pruneByVerdicts(
+	ops: readonly RdfImportOp[],
+	verdicts: PruneVerdicts,
+	code: string,
+): { ops: RdfImportOp[]; skipped: PrunedSkip[] } {
+	if (verdicts.size === 0) return { ops: [...ops], skipped: [] };
+	const skipped: PrunedSkip[] = [...verdicts].map(([op, reason]) => ({
+		component_tipo: prunedComponent(op),
+		reason,
+		code,
+	}));
+	const dead = deadKeys(ops, verdicts);
+	const live = ops.filter((op) => !verdicts.has(op));
+	const { kept, removed } = withoutKey(live, dead);
+	return { ops: kept, skipped: [...skipped, ...dependentSkips(removed, dead, code)] };
 }
 
 /**
@@ -297,15 +340,5 @@ export async function pruneOffTarget(
 	ops: readonly RdfImportOp[],
 	callerSection: string,
 ): Promise<{ ops: RdfImportOp[]; skipped: PrunedSkip[] }> {
-	const verdicts = await offTargetEdges(ops, callerSection);
-	if (verdicts.size === 0) return { ops: [...ops], skipped: [] };
-	const skipped: PrunedSkip[] = [...verdicts].map(([op, reason]) => ({
-		component_tipo: op.component_tipo,
-		reason,
-		code: OFF_TARGET_CODE,
-	}));
-	const dead = deadKeys(ops, verdicts);
-	const live = ops.filter((op) => !(isEdge(op) && verdicts.has(op)));
-	const { kept, removed } = withoutKey(live, dead);
-	return { ops: kept, skipped: [...skipped, ...dependentSkips(removed, dead)] };
+	return pruneByVerdicts(ops, await offTargetEdges(ops, callerSection), OFF_TARGET_CODE);
 }

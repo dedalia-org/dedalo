@@ -112,7 +112,7 @@ const TEXT_AREA = 'test17'; // component_text_area (html), translatable
 const FILTER = 'test101'; // component_filter → dd153 (the control writes it)
 const NUMBER = 'test211'; // component_number (the `number` column)
 const ROOT: Principal = { userId: -1, isGlobalAdmin: true, isDeveloper: true };
-/** Scratch TLD of the capped portal node (orphan parent: no section walk reaches it). */
+/** Scratch TLD of the capped portal node (box-parked in test3: a member, never in the edit form). */
 const CAP_TLD = 'zzrdfcap';
 const CAPPED = `${CAP_TLD}1`; // component_portal, data_limit 1, targets test3
 /** A TREE-PICKER portal (properties.view 'tree') on test3 targeting zzrdfhost1 — the insert door asks the read grant there. */
@@ -377,7 +377,9 @@ describe.if(DB_READY)(
 			await deleteTldNodes(CAP_TLD);
 			await upsertDdOntologyNode({
 				tipo: CAPPED,
-				parent: `${CAP_TLD}999999`, // orphan: a valid tipo no node carries
+				// Box-parked in test3 (test115 → test34): a MEMBER of test3 (the import
+				// membership law, RCD-50), invisible to the edit form.
+				parent: 'test34',
 				model: 'component_portal',
 				tld: CAP_TLD,
 				term: { 'lg-spa': 'scratch rdf capped portal' },
@@ -397,7 +399,7 @@ describe.if(DB_READY)(
 			for (const tipo of [TREE_PICKER, TREE_PICKER_2]) {
 				await upsertDdOntologyNode({
 					tipo,
-					parent: `${CAP_TLD}999999`,
+					parent: 'test34', // box-parked member of test3 (see CAPPED)
 					model: 'component_portal',
 					tld: CAP_TLD,
 					term: { 'lg-spa': 'scratch rdf tree picker' },
@@ -714,12 +716,14 @@ describe.if(DB_READY)(
 			expect(report.created).toEqual([]);
 			expect(report.written).toEqual([]);
 			expect(reasons(report)).toEqual([
+				// An unknown tipo (no node) is no member of test3: the membership check
+				// (rdf_import_membership.ts, RCD-50) skips it before the transaction.
+				"'zzrdfexec9' is not a component of section 'test3' — ontology zzrdfexec1 maps it; fix the ontology node",
 				'no identifier — not matched, not created',
 				"record 'blank' not resolved",
 				"record 'blank' not resolved",
 				"record 'nowhere' not resolved",
 				'language lg-xxx is not installed',
-				'unknown component',
 				'data_map_no_match (zz:predicate)',
 			]);
 			expect(report.skipped[6]?.component_tipo).toBe('');

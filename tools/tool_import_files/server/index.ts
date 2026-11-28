@@ -54,11 +54,8 @@ import {
 	getColumnNameByModel,
 	getMatrixTableFromTipo,
 	getModelByTipo,
-	getNode,
 	getTranslatableByTipo,
 } from '../../../src/core/ontology/resolver.ts';
-import { buildRequestConfigForElement } from '../../../src/core/relations/request_config/build.ts';
-import { extractSqoSectionTipos } from '../../../src/core/relations/request_config/explicit.ts';
 import { toolAddNewElementAccess } from '../../../src/core/relations/save.ts';
 import { readComponentItems } from '../../../src/core/resolve/component_data.ts';
 import { currentDataLang } from '../../../src/core/resolve/request_lang.ts';
@@ -91,6 +88,11 @@ import {
 	type WriteTarget,
 } from '../../../src/core/tools/module.ts';
 import { parseFilename } from './filename_grammar.ts';
+import {
+	assertImportedComponentMember,
+	assertImportFilesMembers,
+	portalTargetSectionTipo,
+} from './import_files_members.ts';
 
 // Registered at module load — the tool loader imports this module once, so
 // this runs exactly once per process. Keeps the SEC-053 allowlist model
@@ -621,6 +623,14 @@ export async function setComponentsData(options: SetComponentsDataOptions): Prom
 			);
 		}
 
+		// THE MEMBERSHIP LAW (RCD-50): the role write lands in a record of
+		// `ddoSectionTipo`, so its component must be one of that section's.
+		await assertImportedComponentMember(
+			ddoSectionTipo,
+			tipo,
+			principal,
+			`tool_import_files.import_files.${role}`,
+		);
 		const translatable = await getTranslatableByTipo(tipo);
 		// PHP :1630: translatable → DEDALO_DATA_LANG (threaded by importFiles from
 		// request scope — see SetComponentsDataOptions.dataLang), else lg-nolan.
@@ -751,29 +761,6 @@ export async function setComponentsData(options: SetComponentsDataOptions): Prom
 	}
 }
 
-/**
- * The portal's first target section tipo (PHP get_ar_target_section_tipo()[0],
- * :1214): resolved from the portal's request_config sqo targets.
- */
-async function portalTargetSectionTipo(
-	portalTipo: string,
-	portalSectionTipo: string,
-): Promise<string | null> {
-	const node = await getNode(portalTipo);
-	const config = await buildRequestConfigForElement(node?.properties ?? null, {
-		ownerTipo: portalTipo,
-		ownerSectionTipo: portalSectionTipo,
-		mode: 'list',
-		ownerIsSection: false,
-	});
-	for (const item of config) {
-		const tipos = extractSqoSectionTipos(item);
-		const first = tipos[0];
-		if (first !== undefined && first !== '') return first;
-	}
-	return null;
-}
-
 interface ImportFileData {
 	name?: string;
 	tmp_name?: string;
@@ -878,6 +865,14 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 		});
 	}
 
+	// THE MEMBERSHIP LAW, static half (RCD-50, import_files_members.ts): every
+	// pair the request names whose section is known now — refused whole, before
+	// the first file and before any record is created.
+	await assertImportFilesMembers(
+		{ sectionTipo, componentTipo, ddoMap, importMode, nameMode },
+		ctx.principal,
+	);
+
 	// (No pre-flight refusal of translatable input_components: the
 	// setComponentsData input_component branch now saves them per-lang from the
 	// client payload. The old check rejected the ENTIRE batch before touching a
@@ -945,6 +940,9 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 		const key = `${recordKey(recordSectionTipo, recordSectionId)}/${componentTipo}`;
 		if (writableComponents.has(key)) return;
 		const door = 'tool_import_files.import_files';
+		// THE MEMBERSHIP LAW (RCD-50) at the write: a component bound at run time
+		// (a processor's portal, the media target of a resolved portal) too.
+		await assertImportedComponentMember(recordSectionTipo, componentTipo, ctx.principal, door);
 		if (bornRecords.has(recordKey(recordSectionTipo, recordSectionId))) {
 			await authorizeSectionTarget(
 				ctx.principal,
@@ -1827,7 +1825,8 @@ export function importFilesTargets(options: Record<string, unknown>): WriteTarge
  * so the declarative extractor above cannot name it. Before the handler
  * creates a record there (the portal's add_new_element) and ingests the file
  * into `targetComponentTipo` on it, the caller must hold write on that section
- * AND on the pair — the same two checks the 'targets' gate would have run.
+ * AND on the pair — the same two checks the 'targets' gate would have run —
+ * and the component must be a MEMBER of that section (RCD-50).
  */
 export async function assertPortalTargetWritable(
 	principal: Principal,
@@ -1842,6 +1841,9 @@ export async function assertPortalTargetWritable(
 			message: `import_files: no write grant on the portal target ${targetSectionTipo}/${targetComponentTipo}`,
 		});
 	}
+	// And the media component must be one of the target section's (RCD-50) —
+	// asked here, before the portal's child record is born.
+	await assertImportedComponentMember(targetSectionTipo, targetComponentTipo, principal);
 }
 
 export const tool: ToolServerModule = {

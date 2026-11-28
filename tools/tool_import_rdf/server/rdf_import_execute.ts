@@ -47,6 +47,10 @@
  *   - THE TARGET CHECK FIRST (rdf_import_prune.ts): a link into a section its
  *     component does not target — an ontology node mapping the wrong section —
  *     is skipped with that reason before anything is found, fetched or created.
+ *     Then THE MEMBERSHIP CHECK (rdf_import_membership.ts, RCD-50): an op whose
+ *     component is not a member of its record's section is skipped the same way
+ *     (`request.invalid_data`) — the write door cannot see it (a global admin
+ *     holds level 3 on every tipo).
  *   - ONE TRANSACTION PER IRI, ONE SAVEPOINT PER OP. A partial failure is
  *     partial: an op the engine REFUSES (a caller/permission/conflict error —
  *     `relation.insert_refused`, `perm.denied`, `request.invalid_data`,
@@ -113,6 +117,7 @@ import {
 	itemAsText,
 } from '../../../src/core/tools/import_code_lookup.ts';
 import { createBulkProcessRecord } from '../../../src/core/tools/import_execute.ts';
+import { pruneWritable } from './rdf_import_membership.ts';
 import {
 	isWebIri,
 	RDF_GEO_TAG,
@@ -127,7 +132,7 @@ import {
 	type RdfSkipOp,
 	type RecordRef,
 } from './rdf_import_plan.ts';
-import { dependsOn, pruneOffTarget } from './rdf_import_prune.ts';
+import { dependsOn } from './rdf_import_prune.ts';
 
 // ---------------------------------------------------------------------------
 // The request and the report
@@ -1489,7 +1494,7 @@ async function runIri(
 	bulk: LazyBulk,
 ): Promise<RdfIriReport> {
 	const report = emptyIriReport(plan.subject);
-	const onTarget = await pruneOffTarget(plan.ops, caller.section_tipo);
+	const onTarget = await pruneWritable(plan.ops, caller.section_tipo, principal);
 	report.skipped.push(...onTarget.skipped);
 	const callerRecord: BoundRecord = { ...caller, born: false };
 	const refs = new Map<string, BoundRecord>([[refName({ kind: 'caller' }), callerRecord]]);

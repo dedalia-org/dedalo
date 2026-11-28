@@ -15,6 +15,10 @@
  *     3b. THE TARGET CHECK (rdf_import_prune.ts): a link the ontology maps into a
  *        section its component does not target is skipped with the ontology's
  *        reason, and the term only it reached is never looked up nor fetched;
+ *     3c. THE MEMBERSHIP CHECK (rdf_import_membership.ts, RCD-50): an op writing
+ *        a component its record's section does not carry is skipped the same
+ *        way (`request.invalid_data`) — a term with a foreign identifier is
+ *        never looked up, fetched nor created;
  *     4. resolve the LINKED TERMS the plan could not describe (`needs_fetch_iri`):
  *        MATCH FIRST — a term some record already carries is linked, never
  *        fetched; only an unknown term is dereferenced, through the same fetch,
@@ -52,6 +56,7 @@ import {
 	type RdfWrittenEntry,
 	schemeTwin,
 } from './rdf_import_execute.ts';
+import { pruneWritable } from './rdf_import_membership.ts';
 import {
 	emittedKeys,
 	planRdfImport,
@@ -63,7 +68,7 @@ import {
 	type RdfPlanLangs,
 	type RdfSetOp,
 } from './rdf_import_plan.ts';
-import { type PrunedSkip, pruneOffTarget, withoutKey } from './rdf_import_prune.ts';
+import { type PrunedSkip, withoutKey } from './rdf_import_prune.ts';
 
 // ---------------------------------------------------------------------------
 // Input and result
@@ -182,9 +187,10 @@ async function prepareUri(
 	result.rdf.push({ uri, subjects: parseRdfXml(text).subjects });
 	const graph = parseRdfGraph(text, { baseIri: uri });
 	const mapped = await mappedPlan(uri, graph, input);
-	// THE TARGET CHECK first: a link the ontology maps off target costs no lookup,
-	// no fetch and no record (rdf_import_prune.ts).
-	const onTarget = await pruneOffTarget(mapped.ops, input.caller.section_tipo);
+	// THE TARGET + MEMBERSHIP CHECKS first: a link the ontology maps off target, or
+	// a component outside its record's section, costs no lookup, no fetch and no
+	// record (rdf_import_prune.ts, rdf_import_membership.ts).
+	const onTarget = await pruneWritable(mapped.ops, input.caller.section_tipo, input.principal);
 	const plan = { ...mapped, ops: onTarget.ops };
 	const linked = await resolveLinkedTerms(plan, { ...input, deadline, clock });
 	return {
@@ -390,7 +396,7 @@ async function fetchedTerm(
 		langs: env.langs,
 		known_keys: emittedKeys(ops),
 	});
-	const onTarget = await pruneOffTarget(planned, env.caller.section_tipo);
+	const onTarget = await pruneWritable(planned, env.caller.section_tipo, env.principal);
 	return { ops: onTarget.ops, pruned: onTarget.skipped };
 }
 
