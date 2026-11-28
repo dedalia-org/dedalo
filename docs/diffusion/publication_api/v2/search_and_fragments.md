@@ -231,7 +231,7 @@ These endpoints follow the same conventions as the rest of the API (see [HTTP se
 
 - **Validation** (`400`) — missing/oversized `q` or `terms`, unknown `column`, a column without a FULLTEXT index, malformed `lang`, out-of-range `max_characters` / `max_occurrences`, or AV fragments / AV indexation on a database whose AV tables are missing or lack the `AV_*` columns (a non-AV publication). The body is RFC 9457 Problem Details, with an `errors:[{ pointer, message }]` array.
 - **Not found** (`404`) — unknown db/table, or a record/section that does not exist.
-- **Caching** — successful responses carry `Cache-Control: public, max-age=N` and a weak `ETag`; `If-None-Match` yields `304`. `meta.response_time_ms` (mirrored as the `X-Response-Time` header) is excluded from the ETag.
+- **Caching** — successful responses carry `Cache-Control: public, max-age=N` (`private, max-age=N`, or `private, no-cache` when `CACHE_MAX_AGE` is `0`, plus `Vary: X-API-Key`, when `API_KEYS` is set) and a weak `ETag`; `If-None-Match` yields `304`. `meta.response_time_ms` (mirrored as the `X-Response-Time` header) is excluded from the ETag.
 - **Pagination** — only the `search` endpoint paginates (`limit`/`offset`/`count` + `Link` header); the per-record fragment endpoints return all extracted fragments inline.
 
 ---

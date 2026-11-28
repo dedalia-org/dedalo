@@ -220,7 +220,7 @@ Statuses: `400` validation, `401` missing/invalid API key, `404` unknown databas
 
 ### Caching — ETag / 304
 
-Every cacheable response includes `Cache-Control: public, max-age=N` (configurable via `CACHE_MAX_AGE`, `0` → `no-cache`) and a weak `ETag`:
+Every cacheable response includes `Cache-Control: public, max-age=N` (configurable via `CACHE_MAX_AGE`, `0` → `no-cache`) and a weak `ETag`. With `API_KEYS` set the directive is `private, max-age=N` (`private, no-cache` at `0`) and `Vary` adds `X-API-Key`, so a CDN or proxy cache never hands a keyed answer to another client:
 
 ```bash
 curl -sI .../dedalo_web/tables | grep -i etag        # ETag: W/"a1b2c3"

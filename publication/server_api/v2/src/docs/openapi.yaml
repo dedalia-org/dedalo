@@ -60,7 +60,12 @@ info:
     `rel="prev"` URLs when more pages exist.
 
     ## Caching
-    Responses include `Cache-Control: public, max-age=N` and a weak `ETag`.
+    Responses include `Cache-Control: public, max-age=N` (`CACHE_MAX_AGE`;
+    `0` gives `no-cache`) and a weak `ETag`. When `API_KEYS` is set the
+    response belongs to the key holder, not the public: `Cache-Control` is
+    `private, max-age=N` (`private, no-cache` when `CACHE_MAX_AGE` is `0`)
+    and `Vary` names `X-API-Key`, so no shared cache serves one key's answer
+    to another request.
     Conditional requests with `If-None-Match` are answered with `304 Not Modified`.
 
     ## Response timing
@@ -696,7 +701,7 @@ components:
       description: Weak entity tag for conditional requests (`If-None-Match`).
       schema: { type: string }
     CacheControl:
-      description: '`public, max-age=N` (configurable).'
+      description: '`public, max-age=N` (`CACHE_MAX_AGE`; `0` gives `no-cache`). With `API_KEYS` set: `private, max-age=N` (`private, no-cache` at `0`), and `Vary` adds `X-API-Key`.'
       schema: { type: string }
 
   schemas:
