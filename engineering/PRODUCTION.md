@@ -668,7 +668,7 @@ Census of the legitimately long statements (who is unbounded, and how):
 | Retention scheduler (`src/core/retention/scheduler.ts`, after boot then daily, from a bare timer): `pruneMatrixEventRowsByAge` on `matrix_activity` and the dd1758 ledger prune `pruneSettledLedgerRows` | BATCHED, not unbounded (owner ruling 2026-11-11): keyset steps of `RETENTION_PRUNE_BATCH_ROWS` (10 000; ~48 ms per apply step measured on a 500 000-row ledger) in `("timestamp", id)` order, each ONE autocommit statement — dry and apply share the predicate, progress persists across a timeout, lock conflict or restart. Refused inside a transaction. SIGTERM aborts the pass BETWEEN steps (`stopRetentionScheduler`). Gate: `retention_prune_batched_native`. |
 | Diffusion runners | Stay bounded (their containers already run at 60 s); measured separately. |
 | `psql` / `pg_restore` / `pg_dump` children | Never receive the startup GUC. The hierarchy import/reset unit (`src/core/install/hierarchy_import.ts`) bounds itself: after `BEGIN`, `SET LOCAL lock_timeout` = `HIERARCHY_UNIT_LOCK_TIMEOUT` (pinned equal to `MAINTENANCE_LOCK_TIMEOUT` by `hierarchy_import_lock_bound_native`) + `SET LOCAL statement_timeout = 0`; a 55P03 rolls the unit back and it is retried WHOLE (1/2/4/8 s, abortable); an `installHierarchies` `signal` kills it at once and its outcome is READ by `pg_xact_status` (committed / rolled back / unknown), never assumed. No caller passes a signal yet (add_hierarchy is not a stoppable job). |
-| Request traffic, and requests waiting behind a maintenance lock | Bounded — a typed 503 by design. Two request paths carry their OWN budget under the pool ceiling, so they stay bounded even at its default 0: the `relation_targets` census (one 30 s whole-census deadline) and every search statement a `referenced_by` leaf rendered into (30 s per statement, wherever it runs — all search statements go through the ONE executor `src/core/search/search_statement.ts`, inside a caller's transaction too; the export selection cursor arms it as its `transaction_timeout`) — see WC-2026-10-30-search-referenced-by-leaf. |
+| Request traffic, and requests waiting behind a maintenance lock | Bounded — a typed 503 by design. Two request paths carry their OWN budget under the pool ceiling, so they stay bounded even when `DB_STATEMENT_TIMEOUT_MS` is set to `0` (its default is 60000, above): the `relation_targets` census (one 30 s whole-census deadline) and every search statement a `referenced_by` leaf rendered into (30 s per statement, wherever it runs — all search statements go through the ONE executor `src/core/search/search_statement.ts`, inside a caller's transaction too; the export selection cursor arms it as its `transaction_timeout`) — see WC-2026-10-30-search-referenced-by-leaf. |
 
 **The typed failures.** A 57014 is mapped to `db.statement_timeout` only when
 it IS the ceiling: the lane's ceiling is known and positive and the statement
@@ -1394,7 +1394,8 @@ quoting of list keys and the mangled value then outranks the file).
   before the seal existed). A boot file never builds an index on a
   shared table — that is the ONLINE lane (`migration_shared_row_tripwire`).
   Subsystem lazy `CREATE TABLE IF NOT EXISTS` bootstraps remain as fallback.
-  Every file's lock WAIT is bounded (`SET LOCAL lock_timeout`, default 5s) and
+  Every file's lock WAIT is bounded (`SET LOCAL lock_timeout` = `MIGRATION_LOCK_TIMEOUT` of
+  `install/db/migrate.ts`, 5 s) and
   a lock timeout (SQLSTATE 55P03) is retried with backoff before the run gives
   up, so a boot migration never queues forever behind a long reader of a big
   table. The shared schema is touched only in the three shapes
