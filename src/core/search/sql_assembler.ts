@@ -59,7 +59,6 @@ import type { ConformedFilter } from './conform.ts';
 import { conformFilter } from './conform.ts';
 import { composeContains, relationProbeGroups } from './containment.ts';
 import { planDeepFilters } from './deep_path.ts';
-import { fitsInt4Id } from './int4_id.ts';
 import {
 	assertValidDataColumn,
 	assertValidLang,
@@ -67,6 +66,7 @@ import {
 	assertValidTipoOrColumn,
 	resolveSqlDataTipo,
 } from './identifier_gate.ts';
+import { fitsInt4Id } from './int4_id.ts';
 import {
 	NamedTokenCollector,
 	ParamsCollector,
