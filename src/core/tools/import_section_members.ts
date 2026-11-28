@@ -96,18 +96,28 @@ export async function importSectionStoredTipos(
 	principal: Principal,
 ): Promise<Set<string>> {
 	const { realTipo, excludeSet } = await resolveVirtualEditScope(sectionTipo);
-	const pruned = new Set(excludeSet);
-	for (const excluded of excludeSet) {
-		for (const tipo of await getSectionDefinitionTipos(excluded)) pruned.add(tipo);
-	}
+	const pruned = await prunedExcludedSubtrees(excludeSet);
 	const stored: string[] = [];
 	for (const tipo of await getSectionDefinitionTipos(realTipo)) {
-		if (pruned.has(tipo)) continue;
-		if ((await getModelByTipo(tipo))?.startsWith('component_') === true) stored.push(tipo);
+		if (!pruned.has(tipo) && (await isComponentTipo(tipo))) stored.push(tipo);
 	}
 	const info =
 		stored.length > 0 && principal.isGlobalAdmin ? await sectionInfoComponents(sectionTipo) : [];
 	return new Set([...stored, ...info.map((component) => component.tipo)]);
+}
+
+/** Each excluded tipo plus its whole definitions-walk subtree (box-parked included). */
+async function prunedExcludedSubtrees(excludeSet: Iterable<string>): Promise<Set<string>> {
+	const pruned = new Set(excludeSet);
+	for (const excluded of [...pruned]) {
+		for (const tipo of await getSectionDefinitionTipos(excluded)) pruned.add(tipo);
+	}
+	return pruned;
+}
+
+/** A runtime `component_*` model: the only node kind that is a stored record key. */
+async function isComponentTipo(tipo: string): Promise<boolean> {
+	return (await getModelByTipo(tipo))?.startsWith('component_') === true;
 }
 
 /**

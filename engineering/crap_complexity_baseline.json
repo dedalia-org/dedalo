@@ -4,9 +4,9 @@
 	"cap": 6,
 	"root": "src/core",
 	"summary": {
-		"files": 964,
-		"functions": 17494,
-		"functionsOverCap": 637,
+		"files": 970,
+		"functions": 17655,
+		"functionsOverCap": 636,
 		"filesOverCap": 250
 	},
 	"ledger": [
@@ -280,6 +280,11 @@
 			"generated": "2026-11-28",
 			"functionsOverCap": 637,
 			"filesOverCap": 250
+		},
+		{
+			"generated": "2026-11-28",
+			"functionsOverCap": 636,
+			"filesOverCap": 250
 		}
 	],
 	"files": {
@@ -419,7 +424,7 @@
 		"src/core/ontology/ontology_update_target.ts": 11,
 		"src/core/ontology/ontology_write.ts": 13,
 		"src/core/ontology/parser.ts": 16,
-		"src/core/ontology/resolver.ts": 13,
+		"src/core/ontology/resolver.ts": 12,
 		"src/core/ontology/section_map.ts": 9,
 		"src/core/reconcile/registry.ts": 9,
 		"src/core/relations/children.ts": 12,
@@ -463,7 +468,7 @@
 		"src/core/search/builders/builder_number.ts": 8,
 		"src/core/search/builders/builder_relation.ts": 13,
 		"src/core/search/builders/builder_relation_children.ts": 9,
-		"src/core/search/builders/builder_section_id.ts": 13,
+		"src/core/search/builders/builder_section_id.ts": 12,
 		"src/core/search/builders/builder_string.ts": 32,
 		"src/core/search/builders/types.ts": 7,
 		"src/core/search/conform.ts": 30,
@@ -475,7 +480,7 @@
 		"src/core/section/list_definitions/section_list.ts": 8,
 		"src/core/section/locks.ts": 15,
 		"src/core/section/read.ts": 70,
-		"src/core/section/read_facade.ts": 21,
+		"src/core/section/read_facade.ts": 20,
 		"src/core/section/read_source.ts": 11,
 		"src/core/section/record/delete_record.ts": 25,
 		"src/core/section/record/duplicate_record.ts": 19,
