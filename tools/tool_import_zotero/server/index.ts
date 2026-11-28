@@ -43,7 +43,10 @@
  *
  * SIZE: an export is read through the ONE ingest door bounded at
  * CSV_INGEST_MAX_BYTES (64 MB — owner C51: the same ceiling as a CSV), after a
- * size pre-check that refuses an oversized file without opening it.
+ * size pre-check that refuses an oversized file without opening it. The same
+ * 64 MB bounds the BATCH (RCD-49, ZOTERO_BATCH_MAX_BYTES): every export is held
+ * before the first write, so their sizes on disk are summed before any is read
+ * and a batch over it is refused whole.
  *
  * Divergences from PHP, each deliberate: WC-2026-11-12-zotero-csl-json-import.
  */
@@ -88,8 +91,9 @@ import {
 	type TempDataEntry,
 } from '../../../src/core/tools/import_form_values.ts';
 import {
+	decodeIngestBytes,
 	oversizedIngestSentence,
-	readIngestTextFile,
+	readBoundedBytes,
 } from '../../../src/core/tools/ingest_encoding.ts';
 import {
 	type ToolActionContext,
@@ -224,7 +228,7 @@ async function targetKinds(cfg: ZoteroConfig): Promise<Map<string, TargetKind>> 
 // ---------------------------------------------------------------------------
 
 /** What reading the batch's exports produced. */
-interface ReadBatch {
+export interface ReadBatch {
 	mapped: ZoteroMappedRecord[];
 	errors: string[];
 	/** Items the run refused (the call-number rules), typed — never a file error — and what to warn of. */
@@ -235,44 +239,161 @@ interface ReadBatch {
 	names: string[];
 }
 
-/** Read + map ONE staged export into `batch`. */
+/**
+ * The byte ceiling of ONE Zotero run, in BYTES ON DISK summed over every `.json`
+ * export the run reads (RCD-49). The run parses every export and holds every
+ * mapped item before the first write — the whole-batch key lookup
+ * (`resolveMappedCodesInWholeSection`) needs the set — so the bound is on the
+ * BATCH, not per file: the CSV ceiling (T1-S18, owner C51), the same number the
+ * MARC21 batch carries. An entry listed twice is read twice and counts twice; a
+ * non-`.json` entry (an attachment) is never buffered as an export and never
+ * counts; an export over the ceiling on its own is the C51 per-file error, never
+ * read, and does not count.
+ */
+export const ZOTERO_BATCH_MAX_BYTES = CSV_INGEST_MAX_BYTES;
+
+/** One `.json` export of the batch: its display name, staged path and size on disk. */
+export interface StagedExport {
+	name: string;
+	path: string;
+	size: number;
+}
+
+/** The staged file's size on disk, or null when it is not there (any more). */
+function stagedSize(path: string): number | null {
+	try {
+		return statSync(path).size;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Resolve + measure ONE entry, or null: not an export (an attachment), or a
+ * per-file error recorded — an unresolvable / missing file, or one over the
+ * ceiling on its own (C51: refused by its size on disk, never opened).
+ */
+function stageExport(dir: string, entry: FileEntry, errors: string[]): StagedExport | null {
+	const name = displayName(entry);
+	if (!name.toLowerCase().endsWith('.json')) return null;
+	const staged = stagedPath(dir, name, entry.tmp_name ?? null);
+	if (typeof staged !== 'string') {
+		errors.push(staged.error);
+		return null;
+	}
+	const size = stagedSize(staged);
+	if (size === null) {
+		errors.push(`${name}: staged file not found`);
+		return null;
+	}
+	if (size > ZOTERO_BATCH_MAX_BYTES) {
+		errors.push(oversizedIngestSentence(name, size, ZOTERO_BATCH_MAX_BYTES));
+		return null;
+	}
+	return { name, path: staged, size };
+}
+
+/** Every `.json` export of the batch, resolved and measured — nothing read yet. */
+function stageExports(
+	filesData: readonly FileEntry[],
+	dir: string,
+	errors: string[],
+): StagedExport[] {
+	const staged: StagedExport[] = [];
+	for (const entry of filesData) {
+		const file = stageExport(dir, entry, errors);
+		if (file !== null) staged.push(file);
+	}
+	return staged;
+}
+
+/** Refuse a batch over ZOTERO_BATCH_MAX_BYTES before a byte of it is read. */
+function assertExportsWithinCeiling(staged: readonly StagedExport[]): void {
+	const total = staged.reduce((sum, file) => sum + file.size, 0);
+	if (total <= ZOTERO_BATCH_MAX_BYTES) return;
+	const sentence =
+		`The Zotero batch is too large to import (${total} bytes in ${staged.length} exports; ` +
+		`the limit is ${Math.round(ZOTERO_BATCH_MAX_BYTES / 1024 / 1024)} MB for one import). ` +
+		`Import the exports in smaller batches.`;
+	// Public: the operator's own files, their size and the limit — no path.
+	throw new DedaloError('media.too_large', { message: sentence, publicMessage: sentence });
+}
+
+/**
+ * Read ONE staged export through the bounded ingest door, at most `budget` bytes
+ * (what the batch has left): the door, not the pre-check, is the guard — an
+ * export that grew or changed after it was measured is refused there, as a
+ * per-file error. Answers the bytes read (0 when refused).
+ */
 async function readExport(
-	staged: string,
-	name: string,
+	file: StagedExport,
+	budget: number,
 	cfg: ZoteroConfig,
 	kindOf: ReadonlyMap<string, TargetKind>,
 	batch: ReadBatch,
-): Promise<void> {
-	// The CSV ceiling (owner C51: the same 64 MB for a CSL-JSON export — the whole
-	// text is buffered and parsed in this process). The pre-check refuses an
-	// oversized file by its size on disk without opening it; the door below
-	// enforces the same bound on what it actually reads (T1-S18: the door, not
-	// the pre-check, is the guard).
-	const size = statSync(staged).size;
-	if (size > CSV_INGEST_MAX_BYTES) {
-		batch.errors.push(oversizedIngestSentence(name, size, CSV_INGEST_MAX_BYTES));
-		return;
+): Promise<number> {
+	let bytes: Uint8Array;
+	try {
+		bytes = await readBoundedBytes(file.path, file.name, budget);
+	} catch (error) {
+		// The door's refusal is a DedaloError with a public sentence; anything
+		// else is an engine fault and is not laundered into a report line.
+		if (!isDedaloError(error)) throw error;
+		batch.errors.push(error.publicMessage ?? `${file.name}: ${error.code}`);
+		return 0;
 	}
+	mapExport(file, bytes, cfg, kindOf, batch);
+	return bytes.length;
+}
+
+/** Decode, parse and map ONE export's bytes into `batch`. */
+function mapExport(
+	file: StagedExport,
+	bytes: Uint8Array,
+	cfg: ZoteroConfig,
+	kindOf: ReadonlyMap<string, TargetKind>,
+	batch: ReadBatch,
+): void {
 	let text: string;
 	try {
-		const decoded = await readIngestTextFile(staged, name, CSV_INGEST_MAX_BYTES);
+		const decoded = decodeIngestBytes(bytes, file.name);
 		text = decoded.text;
 		if (decoded.notice !== null) batch.notices.push(decoded.notice);
 	} catch (error) {
-		// The decoder's refusal is a DedaloError with a public sentence; anything
-		// else is an engine fault and is not laundered into a report line.
 		if (!isDedaloError(error)) throw error;
-		batch.errors.push(`${name}: ${error.publicMessage ?? error.code}`);
+		batch.errors.push(`${file.name}: ${error.publicMessage ?? error.code}`);
 		return;
 	}
 	const parsed = parseCslJson(text);
 	if (parsed.error !== null) {
-		batch.errors.push(`${name}: ${parsed.error}`);
+		batch.errors.push(`${file.name}: ${parsed.error}`);
 		return;
 	}
 	batch.mapped.push(...parsed.items.map((item) => mapCslItem(item, cfg, { kindOf })));
-	batch.consumed.push(staged);
-	batch.names.push(name);
+	batch.consumed.push(file.path);
+	batch.names.push(file.name);
+}
+
+/** An empty read batch. */
+function emptyBatch(errors: string[] = []): ReadBatch {
+	return { mapped: [], errors, refusals: refusalLedger(), notices: [], consumed: [], names: [] };
+}
+
+/**
+ * Read, parse and map every staged export, within the batch budget. Exported
+ * for the gate (zotero_batch_ceiling_native): an export that GREW after it was
+ * measured cannot be staged through the handler deterministically.
+ */
+export async function readStagedExports(
+	staged: readonly StagedExport[],
+	cfg: ZoteroConfig,
+	kindOf: ReadonlyMap<string, TargetKind>,
+	errors: string[] = [],
+): Promise<ReadBatch> {
+	const batch = emptyBatch(errors);
+	let budget = ZOTERO_BATCH_MAX_BYTES;
+	for (const file of staged) budget -= await readExport(file, budget, cfg, kindOf, batch);
+	return batch;
 }
 
 /**
@@ -351,29 +472,21 @@ async function resolveItems(
 	return addressRecords(screened, byKey, scope, batch.refusals);
 }
 
-/** Every `.json` entry of the batch, read and mapped (PHP: the batch filtered to .json). */
+/**
+ * Every `.json` entry of the batch, read and mapped (PHP: the batch filtered to
+ * .json). Every export is resolved and MEASURED before a byte is read: a batch
+ * over the ceiling is refused here, having read and written nothing (RCD-49).
+ */
 async function readBatch(
 	filesData: readonly FileEntry[],
 	dir: string,
 	cfg: ZoteroConfig,
 	kindOf: ReadonlyMap<string, TargetKind>,
 ): Promise<ReadBatch> {
-	const batch: ReadBatch = {
-		mapped: [],
-		errors: [],
-		refusals: refusalLedger(),
-		notices: [],
-		consumed: [],
-		names: [],
-	};
-	for (const entry of filesData) {
-		const name = displayName(entry);
-		if (!name.toLowerCase().endsWith('.json')) continue;
-		const staged = stagedPath(dir, name, entry.tmp_name ?? null);
-		if (typeof staged !== 'string') batch.errors.push(staged.error);
-		else await readExport(staged, name, cfg, kindOf, batch);
-	}
-	return batch;
+	const errors: string[] = [];
+	const staged = stageExports(filesData, dir, errors);
+	assertExportsWithinCeiling(staged);
+	return readStagedExports(staged, cfg, kindOf, errors);
 }
 
 /** The run's notices: the per-item ones (named by the item's key) and the unmapped variables, once. */

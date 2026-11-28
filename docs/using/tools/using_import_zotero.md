@@ -54,6 +54,8 @@ The import never stops at the first problem: a reference it can read is written,
 - **Attachments** — a PDF that was not uploaded with the export, or whose cover could not be rendered.
 - **Notices** — what was not imported and why: Zotero fields the map does not name (listed once), the end of a date range when the target date is not a range, a Zotero "season" that is not a time of day.
 
+One exception to "never stops": the exports of one import may add up to 64 MB. A larger import is refused before anything is read or written, with a message giving its size and the limit — import the exports in smaller batches.
+
 ## How a reference finds its record
 
 A reference is matched by its **Zotero identity**: its key together with the library it belongs to — the item's Zotero URI (`http://zotero.org/users/…/items/<key>` or `…/groups/…/items/<key>`), stored in the code field. Found → that record is updated; not found → a new record is created. The same key in two libraries (your personal library and a group library, for instance) names two different references, and gives two records. If two references of one import carry the same key in the same library, or two records already hold it, nothing is imported and the report says so — fix the file or the duplicate codes first.
