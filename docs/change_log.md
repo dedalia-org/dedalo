@@ -592,7 +592,7 @@ Merged since the last release; these ship with the next one.
 
 - **Re-rendering an instance's units is the installer's `--refresh-units` verb: root never runs a file of the instance folder.** *(action needed)*
 
-    Before, the commands the engine told an administrator to run as root — re-rendering the systemd units after an update, re-staging the root-run backup and watchdog scripts — ran a script from the instance's own folder, which the instance's service user can change. Root now runs only a release archive that the installer verified against its published checksum and staged in a folder only root can write: `sudo sh install.sh --release "$URL" --release-sha256 "$SHA" -- --route production --instance <i> --refresh-units`. The verb refuses an archive of another release than the instance runs. The Maintenance panel's update check, the boot refusal and the installer all name this command. The salt read-back command is now run as the service user (`sudo -u <service user> grep …`). On a host set up by hand, the pages now copy the root-run scripts and the unit files from a root-owned copy of the release verified against its checksum, never from the instance's folder. **Action needed:** replace any saved or scripted `sudo bun run <dir>/dedalo/scripts/ops/host_units_refresh.ts` with the verb; that script is removed. **Hosts set up by hand from the single-unit set** (`deploy/*.service`): those templates now write the root bin directory as `@ROOT_BIN_DIR@`, so rendering them by hand needs the new substitution `-e "s|@ROOT_BIN_DIR@|$ROOT_BIN_DIR|g"` (see [Installing by hand](./install/manual_install.md)); its new last check runs each unit's programs through `test -x`, which also catches a unit rendered with the old substitution. Units already installed carry the real path and need nothing. See [Running several instances](./install/multi_instance.md) and the [installer reference](./install/installer_reference.md).
+    Before, the commands the engine told an administrator to run as root — re-rendering the systemd units after an update, re-staging the root-run backup and watchdog scripts — ran a script from the instance's own folder, which the instance's service user can change. Root now runs only a release archive that the installer verified against its published checksum and staged in a folder only root can write: `sudo sh install.sh --release "$URL" --release-sha256 "$SHA" -- --route production --instance <i> --refresh-units`. The verb refuses an archive of another release than the instance runs. The Maintenance panel's update check, the boot refusal and the installer all name this command. The salt read-back command is now run as the service user (`sudo -u <service user> grep …`). On a host set up by hand, the pages now copy the root-run scripts and the unit files from a root-owned copy of the release verified against its checksum, never from the instance's folder. **Action needed:** replace any saved or scripted `sudo bun run <dir>/dedalo/scripts/ops/host_units_refresh.ts` with the verb; that script is removed. **Hosts set up by hand from the single-unit set** (`deploy/*.service`): those templates now write the root bin directory as `@ROOT_BIN_DIR@`, so rendering them by hand needs the new substitution `-e "s|@ROOT_BIN_DIR@|$ROOT_BIN_DIR|g"` (see [Installing by hand](./install/manual_install.md)); its new last check runs each unit's programs through `test -x`, which also catches a unit rendered with the old substitution. Units already installed carry the real path and need nothing. **The other root commands of the manual name what root runs by an absolute, root-owned path:** the [site builder's provisioner](./administration/site_builder.md) runs from a root-owned copy of its package (`sudo bun run --cwd /opt/dedalo/provision/site_builder provision …`), never from an engine checkout — make that copy once per release; the Publication API v2 standalone mode runs from a root-owned copy; the H.264 module is built in a root-owned directory (`make -C`). Run `sudo sh install.sh` only from the copy you downloaded, never from the one inside an instance folder: root would run a file the service user can change; the pages and the installer's own messages now say so. No page pipes a script into a root shell any more: updating Bun on a hand-built host downloads the Bun installer into a root-owned folder and runs that file. See [Running several instances](./install/multi_instance.md) and the [installer reference](./install/installer_reference.md).
 
     Wire contract: `WC-2026-11-28-units-refresh-verb`.
 
@@ -952,6 +952,25 @@ Merged since the last release; these ship with the next one.
     uses the same install arguments as the kit build. A tree that still holds the old cache is
     shown as not ready, and the step removes it. If you already hit the error, copy the block
     again and run it.
+
+- **provision init no longer refuses the run when you answer skip to web.logs, and suggests log names that are rotated.**
+
+    In the home layout, when the virtual host wrote its logs under the site's home, `provision init`
+    offered `skip` for `web.logs` but treated the item as required. Answering `skip` then refused the
+    whole run: *skipping leaves required items undone: web.logs, init.keep_ref*.
+
+    Now `skip` keeps the logs where they are and the run goes on, unless the web server unit is
+    sandboxed with `ProtectHome=`. In that case the server cannot start with such a log, and init
+    offers only the manual move. Moving the logs is still recommended: root opens them in a
+    directory the site account controls.
+
+    The suggested targets also changed. Init used to keep Apache's `error_log` and `access_log`
+    names, which `/etc/logrotate.d/dedalo_<instance>_web` never rotates, because it matches `*.log`
+    only. It now suggests `error.log` and `access.log`. Two logs are never moved to the same file.
+    A log already in the site's directory under a name that is not rotated is no longer reported as
+    right.
+    A log destination that is not a file (a pipe, `syslog:`) is listed and left as it is, never
+    offered as a move.
 
 - **Publishing a large, heavily cited section no longer grows server memory for the whole run.**
 

@@ -639,6 +639,19 @@ describe("case 1c: an optional decision answered with its default `skip` holds n
     // The vhost's own log lines were left as they are.
     expect(w.host.body(w.profile.vhost)).toContain('ErrorLog /var/log/apache2/example.org-error.log');
   });
+  // Measured 2026-11-28 (a Debian site, unsandboxed apache2): the vhost logged under the home, so
+  // web.logs was REQUIRED yet offered `skip`; the answer refused the run naming web.logs and
+  // init.keep_ref. Unsandboxed, the server runs: skip is a recommendation declined, nothing held back.
+  test('logs under the home, unsandboxed: skip converges, the templates are kept', async () => {
+    const w = makeWorld();
+    w.host.seedFile(w.profile.vhost, LOGGED.replace('/var/log/apache2/example.org-error.log', `${HOME}/logs/error_log`).replace('/var/log/apache2/example.org-access.log', `${HOME}/logs/access_log`));
+    useOperator(w, { 'web.logs': 'skip' });
+    const code = await init(w, firstRun(w));
+    expect(w.err.join('\n')).not.toContain('skipping leaves required items undone');
+    expect(code).toBe(EXIT.OK);
+    expect(w.host.body(`${INIT}/test/rerun.env`)).toBe(`BUN=${w.layout.bunBin}\nAGENT=${w.layout.agentDir}\n`);
+    expect(w.host.body(w.profile.vhost)).toContain(`ErrorLog ${HOME}/logs/error_log`);
+  });
   test('--yes --decide web.logs=skip (no terminal) converges too', async () => {
     const w = makeWorld();
     w.host.seedFile(w.profile.vhost, LOGGED);

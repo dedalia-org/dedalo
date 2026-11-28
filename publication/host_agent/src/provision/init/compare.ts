@@ -22,7 +22,7 @@
  * helpers it reuses (draft.ts, diff.ts, parse/*, pair.ts's planners).
  */
 import { createHash } from 'node:crypto';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, posix } from 'node:path';
 import { APACHE_MODULES, BUN_ASSETS, NOLOGIN_SHELLS } from '../exec_contract';
 import type { SelinuxBoolean } from '../exec_contract';
 import type { AgentLayout, HostDeclaration } from '../layout';
@@ -62,6 +62,7 @@ import {
 } from './draft';
 import { pairItem, pairPlan } from './pair';
 import { REFERENCE_MARKER } from './web_edit';
+import { WEB_LOG_SUFFIX, rotatedWebLog, rotatedWebLogName } from '../render/logrotate';
 import { soleMemberProblem } from './parse/accounts';
 import { unsupportedReason } from './parse/os';
 import { STRICT_INTEGRITY } from './parse/fapolicyd';
@@ -1835,38 +1836,81 @@ function webItems(env: Env): ComparedItem[] {
     for (const row of [vhost, ...env.vhostTwins]) {
       for (const file of [row.errorLog, ...row.accessLogs]) if (file !== null && !logOf.has(file)) logOf.set(file, row);
     }
-    const logs = [...logOf.keys()];
-    const outside = logs.filter(file => !file.startsWith(`${logsDir}/`));
-    const inHome = outside.filter(file => file === layout.site?.home || file.startsWith(`${layout.site?.home}/`));
+    // A pipe (`|rotatelogs …`), syslog, nginx's stderr or memory buffer is no file in a directory:
+    // the operator's own handling, listed, never "moved".
+    const notFiles = [...logOf.keys()].filter(file => !isLogFile(file));
+    const logs = [...logOf.keys()].filter(isLogFile);
+    // "Right" is ROTATED, not merely inside the directory: the stanza globs `<dir>/*.log` one level
+    // (render/logrotate.ts rotatedWebLog), so Apache's own `error_log` there grows unrotated.
+    const unrotated = logs.filter(file => !rotatedWebLog(logsDir, file));
+    const inHome = unrotated.filter(file => file === layout.site?.home || file.startsWith(`${layout.site?.home}/`));
     const sandboxed = facts.web.unitSandbox !== null && facts.web.unitSandbox.protectHome !== 'no' && facts.web.unitSandbox.protectHome !== '';
+    // Only a sandboxed unit with a log under the home cannot run: that alone is required (MANUAL
+    // only, blocking). Everything else is a recommendation the operator may skip — and a skippable
+    // item is OPTIONAL, or `skip` drops init.keep_ref and refuses the whole run (measured, a Debian
+    // site with its vhost logs under the home, 2026-11-28).
+    const required = inHome.length > 0 && sandboxed;
+    const targets = webLogTargets(logsDir, logs, unrotated);
     out.push(
-      outside.length === 0
+      unrotated.length === 0
         ? right('web.logs', 'web', 'the site logs', [
-            logs.length === 0 ? `the vhost names no log of its own; ${logsDir} is ready for it` : `the vhost logs into ${logsDir}`,
-            `${layout.logrotatePath} rotates ${logsDir}/*.log (the distribution's own rotation reads one level only)`,
+            logs.length === 0 ? `the vhost names no log file of its own; ${logsDir} is ready for it` : `the vhost logs into ${logsDir}`,
+            ...notFiles.map(file => `${file}: not a file — the operator's own handling`),
+            `${layout.logrotatePath} rotates ${logsDir}/*${WEB_LOG_SUFFIX} (the distribution's own rotation reads one level only)`,
           ])
         : item('web.logs', 'web', 'decision', `move the vhost logs to ${logsDir}`, {
             facts: [
-              `${logsDir}: root's, created by provision apply, rotated by ${layout.logrotatePath}; init never edits log destinations`,
-              ...outside.map(file => `${(logOf.get(file) ?? vhost).realpath}: ${file}`),
+              `${logsDir}: root's, created by provision apply; ${layout.logrotatePath} rotates ${logsDir}/*${WEB_LOG_SUFFIX} only; init never edits log destinations`,
+              ...unrotated.map(file => `${(logOf.get(file) ?? vhost).realpath}: ${file}${unrotatedReason(logsDir, file)}`),
+              ...notFiles.map(file => `${file}: not a file — the operator's own handling, left as it is`),
               ...(inHome.length > 0
                 ? [
                     sandboxed
                       ? `${facts.web.unit ?? 'the web server'} runs with ProtectHome=: a log under the home passes the configtest, then the unit cannot start`
-                      : 'a log under the home is a file root opens in a directory the home layout reserves for the site; logs stay outside it',
+                      : 'a log under the home is a file root opens in a directory the site account controls (it can replace it with a link); recommended, not required: skip keeps it and the web server still runs',
                   ]
                 : []),
             ],
-            commands: outside.map(file => `${file} → ${join(logsDir, basename(file))}`),
-            // A sandboxed unit cannot start with a log under the home: nothing to skip. Otherwise the
-            // home is no place for root-opened logs, but the server runs: a recommendation.
-            options: inHome.length > 0 && sandboxed ? [MANUAL] : [MANUAL, SKIP],
+            commands: unrotated.map(file => `${file} → ${targets.get(file)}`),
+            options: required ? [MANUAL] : [MANUAL, SKIP],
             defaultOption: inHome.length > 0 ? 'manual' : 'skip',
-            optional: inHome.length === 0,
-            blocking: inHome.length > 0 && sandboxed,
+            optional: !required,
+            blocking: required,
             after: ['provision.apply'],
           }),
     );
+  }
+  return out;
+}
+
+/** A log destination that is a file path: not a pipe, syslog, nginx's stderr or memory buffer. */
+function isLogFile(destination: string): boolean {
+  return !/^(\||syslog(:|$)|stderr$|memory:)/.test(destination.trim());
+}
+
+/** Why a log inside the site directory is not rotated ('' for one outside it: the move says why). */
+function unrotatedReason(logsDir: string, file: string): string {
+  const path = posix.normalize(file);
+  if (!path.startsWith(`${posix.normalize(logsDir)}/`)) return '';
+  if (posix.dirname(path) !== posix.normalize(logsDir)) return ' — not rotated: the rotation reads the directory itself, not one below it';
+  return ` — not rotated: the rotation matches *${WEB_LOG_SUFFIX} names that do not start with a dot`;
+}
+
+/**
+ * Where each unrotated log goes: `<logsDir>/<name the stanza rotates>` (render/logrotate.ts
+ * rotatedWebLogName), never onto a log the site already writes there nor onto another moved log's
+ * target — two logs never merge into one file (`-2`, `-3`… before the suffix).
+ */
+function webLogTargets(logsDir: string, logs: readonly string[], unrotated: readonly string[]): Map<string, string> {
+  const taken = new Set(logs.filter(file => !unrotated.includes(file)));
+  const out = new Map<string, string>();
+  for (const file of unrotated) {
+    const name = rotatedWebLogName(basename(file));
+    const stem = name.slice(0, -WEB_LOG_SUFFIX.length);
+    let target = join(logsDir, name);
+    for (let n = 2; taken.has(target); n++) target = join(logsDir, `${stem}-${n}${WEB_LOG_SUFFIX}`);
+    taken.add(target);
+    out.set(file, target);
   }
   return out;
 }

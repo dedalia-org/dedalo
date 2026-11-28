@@ -457,7 +457,16 @@ const ROWS: readonly (readonly [string, () => Scn, string, Expect])[] = [
   ['logs right', () => ({}), 'web.logs', { list: 'right', fact: /logrotate\.d\/dedalo_demo_web rotates \/var\/log\/apache2\/example\.org/ }],
   // owner decision 1(c): a log under the home is never the default; under a sandboxed unit (Ubuntu 26.04's
   // ProtectHome=read-only apache2.service) the unit cannot start, so nothing can be skipped.
-  ['logs in the home', () => ({ facts: { ...debianHost(), web: { ...debianHost().web, vhosts: [vhost({ errorLog: `${HOME}/logs/error.log` })] } } }), 'web.logs', { list: 'decision', optional: false, defaultOption: 'manual', options: ['manual', 'skip'], fact: /reserves for the site/ }],
+  // Not sandboxed, the server runs: a recommendation, so OPTIONAL — `skip` must never drop init.keep_ref
+  // (a skippable required item refused the whole run, measured 2026-11-28).
+  ['logs in the home', () => ({ facts: { ...debianHost(), web: { ...debianHost().web, vhosts: [vhost({ errorLog: `${HOME}/logs/error.log` })] } } }), 'web.logs', { list: 'decision', optional: true, blocking: false, defaultOption: 'manual', options: ['manual', 'skip'], fact: /site account controls.*recommended, not required/ }],
+  // Every target is a name the stanza's `*.log` glob rotates: Apache's `error_log` becomes `error.log`.
+  ['logs in the home, apache names', () => ({ facts: { ...debianHost(), web: { ...debianHost().web, vhosts: [vhost({ errorLog: `${HOME}/logs/error_log`, accessLogs: [`${HOME}/logs/access_log`] })] } } }), 'web.logs', { command: /^\/home\/example\.org\/logs\/error_log → \/var\/log\/apache2\/example\.org\/error\.log$/ }],
+  // Inside the site directory under a name the glob misses: not rotated, so not right.
+  ['logs in the dir, unrotated name', () => ({ facts: { ...debianHost(), web: { ...debianHost().web, vhosts: [vhost({ errorLog: '/var/log/apache2/example.org/error_log' })] } } }), 'web.logs', { list: 'decision', optional: true, defaultOption: 'skip', fact: /error_log — not rotated/, command: /^\/var\/log\/apache2\/example\.org\/error_log → \/var\/log\/apache2\/example\.org\/error\.log$/ }],
+  ['logs in a subdirectory of the dir', () => ({ facts: { ...debianHost(), web: { ...debianHost().web, vhosts: [vhost({ errorLog: '/var/log/apache2/example.org/old/error.log' })] } } }), 'web.logs', { list: 'decision', fact: /not one below it/, command: /→ \/var\/log\/apache2\/example\.org\/error\.log$/ }],
+  ['logs piped and to syslog: not files, never moved', () => ({ facts: { ...debianHost(), web: { ...debianHost().web, vhosts: [vhost({ errorLog: 'syslog:local1', accessLogs: ['/var/log/apache2/example.org/access.log', '|/usr/bin/rotatelogs /x/%Y.log 86400'] })] } } }), 'web.logs', { list: 'right', fact: /syslog:local1: not a file/ }],
+  ['logs normalized path', () => ({ facts: { ...debianHost(), web: { ...debianHost().web, vhosts: [vhost({ errorLog: '/var/log/apache2/example.org//error.log' })] } } }), 'web.logs', { list: 'right' }],
   ['logs in the home, sandboxed unit', () => ({ facts: { ...debianHost(), web: { ...debianHost().web, unitSandbox: { ...SANDBOX, protectHome: 'read-only' }, vhosts: [vhost({ errorLog: `${HOME}/logs/error.log` })] } } }), 'web.logs', { list: 'decision', blocking: true, options: ['manual'], fact: /ProtectHome=.*cannot start/ }],
   // verify / pair / keep_ref
   ['verify after changes', () => ({}), 'verify.agent', { list: 'change', action: 'verify_agent' }],
@@ -574,6 +583,17 @@ describe('compare: a dual-stack site (address-family twins, draft.ts vhostTwins)
     const logs = run(site(v4(), v6({ errorLog: '/var/log/apache2/example.err' }))).get('web.logs');
     expect(logs?.list).toBe('decision');
     expect(logs?.facts).toContain(`${V6}: /var/log/apache2/example.err`);
+  });
+
+  test('web.logs: moved logs never merge — not with each other, not with a log the site already writes there', () => {
+    const scn = (errorLog: string, accessLogs: string[]) => ({ facts: { ...debianHost(), web: { ...debianHost().web, vhosts: [vhost({ errorLog, accessLogs })] } } });
+    const both = run(scn(`${HOME}/logs/error_log`, [`${HOME}/logs/error.log`])).get('web.logs');
+    expect(both?.commands).toEqual([`${HOME}/logs/error_log → /var/log/apache2/example.org/error.log`, `${HOME}/logs/error.log → /var/log/apache2/example.org/error-2.log`]);
+    const kept = run(scn(`${HOME}/logs/error_log`, ['/var/log/apache2/example.org/error.log'])).get('web.logs');
+    expect(kept?.commands).toEqual([`${HOME}/logs/error_log → /var/log/apache2/example.org/error-2.log`]);
+    // A name with no log suffix at all gets one.
+    const bare = run(scn('/var/log/apache2/example.err', [])).get('web.logs');
+    expect(bare?.commands).toEqual(['/var/log/apache2/example.err → /var/log/apache2/example.org/example.err.log']);
   });
 
   test('a :80 redirect-only block beside the site gets nothing', () => {

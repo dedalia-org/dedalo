@@ -8,7 +8,7 @@ import { describe, expect, test } from 'bun:test';
 import { parseStamp } from '../src/provision/hash';
 import type { HostDeclaration } from '../src/provision/layout';
 import { derive } from '../src/provision/layout';
-import { logrotateBody, logrotateRenderer, v1LogrotateBody, v1LogrotateRenderer } from '../src/provision/render/logrotate';
+import { logrotateBody, logrotateRenderer, rotatedWebLog, rotatedWebLogName, v1LogrotateBody, v1LogrotateRenderer } from '../src/provision/render/logrotate';
 import { PENDING_FACTS } from '../src/provision/render/types';
 import { unixDeclaration } from './fixtures/provision_declaration';
 
@@ -102,5 +102,49 @@ describe("B5: the v1 pool's own log (logrotate_v1)", () => {
   test('a value outside its grammar renders nothing', () => {
     expect(() => v1LogrotateBody({ ...SYSTEM, v1: { ...SYSTEM.v1!, user: 'root; x' } })).toThrow('render(logrotate): v1.user');
     expect(() => v1LogrotateBody(derive(unixDeclaration()))).toThrow('no site');
+  });
+});
+
+describe("which logs the site stanza rotates (compare's web.logs reads the same predicate)", () => {
+  const dir = '/var/log/apache2/museum.example.org';
+  // logrotate expands the stanza with glob(3): `*` never matches a leading dot, one level only.
+  // (Bun.Glob is a different engine — it matches `.x.log` — so the table is logrotate's, written out.)
+  test('the rendered stanza globs <dir>/*.log', () => {
+    expect(logrotateBody(DEBIAN)).toContain(`\n${dir}/*.log {\n`);
+  });
+  test.each([
+    ['error.log', true],
+    ['access.log', true],
+    ['error_log', false],
+    ['access_log', false],
+    ['example.err', false],
+    ['old/error.log', false],
+    ['error.log.1', false],
+    ['x.LOG', false],
+    ['.log', false],
+    ['.hidden.log', false],
+  ] as const)('%s → rotated %p', (name, rotated) => {
+    expect(rotatedWebLog(dir, `${dir}/${name}`)).toBe(rotated);
+  });
+  test('paths are normalized: // and /./ name the same file', () => {
+    expect(rotatedWebLog(dir, `${dir}//error.log`)).toBe(true);
+    expect(rotatedWebLog(`${dir}/`, `/var/log/apache2/./museum.example.org/error.log`)).toBe(true);
+  });
+  test('a log outside the directory is never rotated by it', () => {
+    expect(rotatedWebLog(dir, '/home/museum.example.org/logs/error.log')).toBe(false);
+    expect(rotatedWebLog(dir, `${dir}-other/error.log`)).toBe(false);
+  });
+  test.each([
+    ['error_log', 'error.log'],
+    ['access_log', 'access.log'],
+    ['error.log', 'error.log'],
+    ['example.err', 'example.err.log'],
+    ['_log', '_log.log'],
+    ['.error_log', 'error.log'],
+    ['.log', 'log.log'],
+    ['..', 'site.log'],
+  ])('%s → %s, and the stanza rotates the result', (name, renamed) => {
+    expect(rotatedWebLogName(name)).toBe(renamed);
+    expect(rotatedWebLog(dir, `${dir}/${renamed}`)).toBe(true);
   });
 });

@@ -1051,7 +1051,10 @@ the directory: give it back to root.
 one directory per site. Root opens them, and a log under `/home` breaks the server on a host
 whose web server unit is sandboxed: Ubuntu 26.04's `apache2.service` runs with
 `ProtectHome=read-only`, so an `ErrorLog` under `/home/museum.org` passes `apache2ctl -t` and the
-unit then fails to start. Point the virtual host at the site's directory (step 9 shows it):
+unit then fails to start. Without that sandbox the server still runs, but root opens the files in a
+directory the site account controls (it could replace a log with a link to a system file), so
+`provision init` recommends the move and accepts `skip` there; with the sandbox it stops until the
+logs are moved. Point the virtual host at the site's directory (step 9 shows it):
 
 | Web server | The site's log directory |
 | --- | --- |
@@ -1062,7 +1065,9 @@ unit then fails to start. Point the virtual host at the site's directory (step 9
 `provision apply` (step 4) creates it, `root:root 0755`, and writes
 `/etc/logrotate.d/dedalo_museum_org_web`, which rotates its `*.log` files daily: the
 distribution's own `logrotate` files only reach the files directly in `/var/log/apache2/` (or
-`httpd/`, `nginx/`), never a directory below. On SELinux the directory is `httpd_log_t` by the
+`httpd/`, `nginx/`), never a directory below. Only names ending in `.log`, directly in the
+site's directory, are rotated: Apache's own `error_log` and `access_log` names are not, so
+`provision init` suggests `error.log` and `access.log` instead. On SELinux the directory is `httpd_log_t` by the
 policy's own rules. The v2 API and the agent log to the systemd journal (`journalctl -u <unit>`);
 the agent's audit trail is in `dedalo/audit/`; the v1 API's PHP errors go to
 `/var/lib/dedalo_publication_host/museum_org/v1/log/error.log`, rotated daily by
@@ -2501,7 +2506,7 @@ The commands below use the example names; `provision` runs as in step 4.
 | `host.sudo` says *`/etc/sudoers-rs` (the policy sudo-rs reads) does not include /etc/sudoers.d* | the installed `sudo` is sudo-rs (Ubuntu 26.04's default), and an `/etc/sudoers-rs` exists: sudo-rs then reads that file, never `/etc/sudoers` | `visudo -f /etc/sudoers-rs` and add `@includedir /etc/sudoers.d`, or delete `/etc/sudoers-rs` if it is not yours |
 | `host.sudo` lists a file as *not followed* | a file the policy includes is not owned by root, or others can write it (`sudo` itself does not read such a file), or its name holds `%h` (the host name, which init does not expand) | `chown root:root` and `chmod 0440` the file, or move the `@includedir /etc/sudoers.d` line into the policy file itself (`visudo -f` it) |
 | `host.chattr` stops init | `chattr` (the `e2fsprogs` package) is missing, which minimal images leave out; `apply` makes the audit trail append-only with it | `apt install e2fsprogs` / `dnf install e2fsprogs` |
-| `web.logs` asks to move the logs, or blocks naming `ProtectHome=` | the virtual host logs under the home; with a sandboxed web server unit (Ubuntu 26.04's `apache2.service`) it cannot even start that way | point `ErrorLog`/`CustomLog` (nginx: `error_log`/`access_log`) at `/var/log/apache2/museum.org/` (RHEL `/var/log/httpd/…`, nginx `/var/log/nginx/…`), test, reload, run init again |
+| `web.logs` asks to move the logs, or blocks naming `ProtectHome=` | the virtual host logs under the home, outside the site's log directory, or under a name that is not rotated (`error_log`); with a sandboxed web server unit (Ubuntu 26.04's `apache2.service`) it cannot even start with a log under the home | point `ErrorLog`/`CustomLog` (nginx: `error_log`/`access_log`) at `.log` files in `/var/log/apache2/museum.org/` (RHEL `/var/log/httpd/…`, nginx `/var/log/nginx/…`), test, reload, run init again; or answer `skip` to keep them (not offered with the sandbox) |
 | `apply` refuses: *the web server's log directory … does not exist*, or *… is logrotate installed?* | the web server package (its `/var/log/<server>/`) or `logrotate` (its `/etc/logrotate.d/`) is not installed | install it, then run init (or `apply`) again |
 | `host.os` stops init on Ubuntu 22.04 | its polkit 0.105 does not read the agent's JavaScript rules file | upgrade to Ubuntu 24.04 or 26.04, or Debian 12/13, or follow the manual install on a supported host |
 | init stops with *'<file>' changed since shown; re-run* | the file changed between the report and the change (by you, or by an earlier change of the same run to the same vhost file) | nothing was written to it; run init again, which reads the file afresh |
