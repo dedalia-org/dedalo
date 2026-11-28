@@ -72,6 +72,7 @@ import { NOLAN } from '../../relations/main_lanes.ts';
 import { enqueueObservedChange } from '../../section_record/obligation_ledger.ts';
 import { projectOntologyRecordLifecycle } from '../../section_record/ontology_projection.ts';
 import { fireRagRecordEvent, fireSaveEvent } from '../../section_record/save_event.ts';
+import { assertSectionInWriteScope } from '../../security/write_section_scope.ts';
 import { bulkIdOf } from './bulk_capture.ts';
 
 /** The bulk-run context a cascade hands the delete doors (relations/dataframe.ts). */
@@ -664,6 +665,12 @@ async function removeAllInverseReferences(
 	for (const group of byOwner.values()) {
 		const model = await getModelByTipo(group.component);
 		if (model === null || getColumnNameByModel(model) !== 'relation') continue; // PHP skips non-relation holders
+		// THE WRITE-SECTION SCOPE (audit RCD-30 sibling,
+		// WC-2026-11-28-write-scope-inverse-frames): an MCP/agent delete names the
+		// DELETED record's section; every owner rewritten here may live in any
+		// other. Under an allowlist that lacks the owner's section the whole delete
+		// is refused (inside its transaction: nothing is rewritten, nothing removed).
+		assertSectionInWriteScope(group.ownerSection, 'removeAllInverseReferences');
 		// LOCKED READ (DATA-02). This loop is a read-modify-write of ANOTHER
 		// record's component key: it reads the owner's bag, filters the target
 		// out in JS, and re-persists the WHOLE key below. The delete's

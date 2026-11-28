@@ -34,6 +34,7 @@ import { type MatrixKeyWrite, updateMatrixKeysData } from '../db/matrix_write.ts
 import { isInTransaction, registerCommitAction, sql, withTransaction } from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { getNode } from '../ontology/resolver.ts';
+import { assertSectionInWriteScope } from '../security/write_section_scope.ts';
 
 /** The caller context one frame operation is scoped to (PHP dataframe_caller). */
 export interface DataframeCaller {
@@ -409,6 +410,11 @@ async function assertFrameTargetWriteGrant(
 	const { getSectionPermissions, resolvePrincipal } = await import('../security/permissions.ts');
 	const principal = await resolvePrincipal(userId);
 	for (const sectionTipo of new Set(targets.map((target) => target.section_tipo))) {
+		// THE WRITE-SECTION SCOPE (audit RCD-30 sibling,
+		// WC-2026-11-28-write-scope-inverse-frames): an MCP/agent write names the
+		// HOST; the frame target's section is discovered here. Under an allowlist
+		// that lacks it the request is refused before anything is queued.
+		assertSectionInWriteScope(sectionTipo, 'applyDataframeDeletePolicy');
 		if ((await getSectionPermissions(principal, sectionTipo)) < 2) {
 			throw new DedaloError('perm.denied', {
 				message:
