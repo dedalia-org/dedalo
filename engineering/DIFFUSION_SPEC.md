@@ -389,12 +389,16 @@ values), `add_parents`, and the parser chain. A computed model must never grow a
 resolution special case borrowed from another model's shape — the node defines
 how its chain resolves, and resolution obeys THAT definition.
 
-Both computed sources are memoized in per-run `RunContext` maps beside
+Both computed sources are memoized in per-run `RunContext` memos beside
 `relationListCache`, keyed by record identity plus every resolved filter the
 query depends on (index: hop tipo + relation type + target sections; children:
 hop tipo). This is load-bearing, not cosmetic: an index hop on a hub record and
 a `section_map`-ordered children hop each cost real queries per call, and a
-publication revisits the same record through several fields. Locator
+publication revisits the same record through several fields. The three memos
+are `LocatorRunMemo` instances (`src/diffusion/resolve/locator_memo.ts`,
+RCD-35): bounded in entries AND total locators held, LRU eviction, so a
+hundreds-of-thousands-record run cannot grow them without limit (gate
+`test/unit/diffusion_locator_memo.test.ts`). Locator
 `section_id` is the canonical INT
 (`engineering/wire_contract/WC-2026-08-10-section-id-int-canonical.md`);
 `relation_list`'s `String()` is a pinned frozen-consumer edge and is NOT copied

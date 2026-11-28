@@ -142,6 +142,7 @@ import {
 	recordKey,
 } from './frontier_ledger.ts';
 import { type InfoPublicationEnv, infoPublicationAtoms } from './info_value.ts';
+import { LocatorRunMemo } from './locator_memo.ts';
 import { buildRdfRecordGraph, type RdfGraphEnv, rdfReportSentence } from './rdf_graph.ts';
 import type { RdfGraph, RdfRecordDocument } from './rdf_graph_ir.ts';
 import type { FieldIR, RecordIR, ResolvedLink } from './record_ir.ts';
@@ -319,8 +320,9 @@ export interface RunContext {
 	ancestorCache: Map<string, ResolvedLink[]>;
 	/** `${record}|${section_filter}|${component_filter}` → inverse-ref locators
 	 * (relation_list::get_data — every mint/type column of one coin repeats
-	 * the SAME related-mode query, so this cache is load-bearing). */
-	relationListCache: Map<string, StoredLocator[]>;
+	 * the SAME related-mode query, so this cache is load-bearing). BOUNDED in
+	 * entries AND total locators (LocatorRunMemo, RCD-35) — like the two below. */
+	relationListCache: LocatorRunMemo<StoredLocator>;
 	/** `${section_tipo}|${section_id}` → hierarchy1 root-term parent id (null = none).
 	 * RUN-SCOPED on purpose: a module-level Map would outlive an edit to the
 	 * hierarchy45 root-term portal and serve a stale parent for the process's
@@ -337,12 +339,12 @@ export interface RunContext {
 	 * Keyed per hop tipo AND resolved filters: unlike relation_list, the query
 	 * depends on the component (a section can carry several index components
 	 * with different relation types / target scopes). */
-	relationIndexCache: Map<string, StoredLocator[]>;
+	relationIndexCache: LocatorRunMemo<StoredLocator>;
 	/** `${record}|${hop_tipo}` → computed child locators (relation_children
 	 * hops — see relationChildrenLocators). Load-bearing, not cosmetic:
 	 * getChildren sibling-orders IN PROCESS (one record read per child) when
 	 * the section_map declares a thesaurus order. */
-	relationChildrenCache: Map<string, StoredLocator[]>;
+	relationChildrenCache: LocatorRunMemo<StoredLocator>;
 	/** section_tipo → section_map thesaurus 'model' element tipo (typology). */
 	typologyElementCache: Map<string, { tipo: string; model: string } | null>;
 	/** section_tipo → dd_ontology term translations (section-label hop fn). */
@@ -3009,11 +3011,11 @@ export async function* resolvePublication(
 		recordCache: new Map(),
 		termCache: new Map(),
 		ancestorCache: new Map(),
-		relationListCache: new Map(),
+		relationListCache: new LocatorRunMemo(),
 		rootHierarchyParentCache: new Map(),
 		relationIndexConfigCache: new Map(),
-		relationIndexCache: new Map(),
-		relationChildrenCache: new Map(),
+		relationIndexCache: new LocatorRunMemo(),
+		relationChildrenCache: new LocatorRunMemo(),
 		typologyElementCache: new Map(),
 		sectionLabelCache: new Map(),
 		geoPairCache: new Map(),
