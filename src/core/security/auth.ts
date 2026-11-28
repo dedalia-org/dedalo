@@ -243,6 +243,9 @@ export interface LoginResult {
  */
 export type ActiveAccountState = 'active' | 'inactive' | 'missing';
 
+/** The root user record (dd128/-1): the install's recovery identity. */
+const ROOT_USER_SECTION_ID = -1;
+
 /** The ONE row a username resolves to, as login reads it. */
 interface UsernameHolder {
 	section_id: number;
@@ -261,7 +264,8 @@ interface UsernameHolder {
  * dd132), and a lookup that took "the first" row would let a deactivated
  * account's name be answered by another record holding it. So the lookup reads
  * up to TWO rows and login FAILS CLOSED on two — the password-recovery
- * resolution (password_reset.ts) refuses the same situation.
+ * resolution (password_reset.ts) refuses the same situation. ONE exception:
+ * a collision with ROOT resolves to root ({@link announceRootUsernameCollision}).
  *
  * `relation` is read in the SAME select as `string`, deliberately: a SECOND
  * lookup for the flag could check one row's flag and verify another's hash.
@@ -281,14 +285,34 @@ async function findUserByUsername(
 		string: Record<string, { value?: unknown }[]> | null;
 		relation: Record<string, { section_id?: unknown }[] | undefined> | null;
 	}[];
-	if (rows.length > 1) return { ambiguous: rows.map((row) => row.section_id) };
 	const row = rows[0];
 	if (row === undefined) return null;
+	if (rows.length > 1) {
+		if (row.section_id !== ROOT_USER_SECTION_ID)
+			return { ambiguous: rows.map((holder) => holder.section_id) };
+		announceRootUsernameCollision(username, rows[1]?.section_id);
+	}
 	return {
 		section_id: row.section_id,
 		passwordHash: row.string?.[PASSWORD_COMPONENT]?.[0]?.value ?? null,
 		activeAccount: readActiveAccountState(row.relation?.[ACTIVE_ACCOUNT_COMPONENT]),
 	};
+}
+
+/**
+ * ROOT'S NAME IS NEVER AMBIGUOUS (RCD-19 review). Nothing keeps dd132 unique at
+ * save time, so an account allowed to edit SOME user record could give it
+ * root's username — and a fail-closed collision would then lock root out, with
+ * no in-engine recovery (the same reason root is exempt from dd131). No door
+ * writes root's own record (non-positive section_id), so the name is root's:
+ * root (first by ORDER BY section_id) answers, the other holder does not, and
+ * the server says so. The other holder cannot use the name: login verifies
+ * ROOT's hash. Every other collision still fails closed.
+ */
+function announceRootUsernameCollision(username: string, otherId: number | undefined): void {
+	console.error(
+		`auth: username '${username}' of the ROOT account (dd128/-1) is also held by dd128/${String(otherId)} — root keeps it and logs in; that record cannot log in by this name. Give it its own username.`,
+	);
 }
 
 /**

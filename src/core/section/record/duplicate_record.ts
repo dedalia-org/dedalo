@@ -207,8 +207,9 @@ const ACCOUNT_IDENTITY_TIPOS: readonly string[] = ['dd132', 'dd133', 'dd134'];
 
 /**
  * Step 1d. On a dd128 duplicate, drop {@link ACCOUNT_IDENTITY_TIPOS} from every
- * copied column and from the copied list (no meta counter, no history row,
- * no touched key). Any other section: untouched.
+ * copied column and from the copied list (no history row, no touched key);
+ * their inherited meta counters go in step 3a ({@link stripAccountIdentityMeta}).
+ * Any other section: untouched.
  */
 function stripAccountIdentity(
 	sectionTipo: string,
@@ -222,6 +223,23 @@ function stripAccountIdentity(
 	}
 	const kept = copied.filter((component) => !ACCOUNT_IDENTITY_TIPOS.includes(component.tipo));
 	copied.splice(0, copied.length, ...kept);
+}
+
+/**
+ * Step 3a. The meta half of step 1d: copyMetaAndIndexBase starts the clone's
+ * meta from the SOURCE's whole meta column, so the source's dd132/dd133/dd134
+ * item counters would survive on a clone holding none of those values. Run
+ * after step 3 (meta is built there); `values.meta` is that fresh object.
+ */
+function stripAccountIdentityMeta(
+	sectionTipo: string,
+	values: Partial<Record<MatrixJsonbColumn, unknown>>,
+): void {
+	if (sectionTipo !== USERS_SECTION_TIPO) return;
+	const meta = values.meta as Record<string, unknown> | undefined;
+	if (meta === undefined || meta === null) return;
+	for (const tipo of ACCOUNT_IDENTITY_TIPOS) delete meta[tipo];
+	if (Object.keys(meta).length === 0) Reflect.deleteProperty(values, 'meta');
 }
 
 /** Columns whose content is NOT copied wholesale (rebuilt or system-managed). */
@@ -357,6 +375,8 @@ export async function duplicateSectionRecord(
 	await stampDuplicateAudit(values, sectionTipo, userId, now);
 	// 3. meta counters + the source's relation_search as the BASE (copyMetaAndIndexBase).
 	copyMetaAndIndexBase(values, source, copied);
+	// 3a. ...minus the source's identity counters (step 1d's meta half).
+	stripAccountIdentityMeta(sectionTipo, values);
 
 	// 3b. Dataframe frame targets: RE-MINT or REFUSE, before the duplicate
 	//     exists. Runs AFTER relation_search is attached so the census covers

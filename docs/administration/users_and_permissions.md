@@ -142,6 +142,9 @@ steps 3–4 above — lives in `client/dedalo/core/component_security_access/`.
     Each login name must belong to one account: a name that more than one
     record holds is refused at login, and the server log names the records
     (`auth: username '…' is held by more than one account (dd128/…, dd128/…)`).
+    One exception: the root account's name. If another record is given root's
+    login name, root still logs in (with root's password) and the other record
+    cannot use that name; the server log names it so you can rename it.
 
 !!! warning "Gap: password hashing on save is not implemented"
     The `component_password` descriptor

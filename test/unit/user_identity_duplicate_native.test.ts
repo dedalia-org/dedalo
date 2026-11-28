@@ -8,11 +8,14 @@
  *
  * Gates:
  *  A. the duplicate engine (every door: API, MCP, agent) leaves dd132/dd133/dd134
- *     out of the clone, keeps the rest (dd131 copied — the control that the
+ *     out of the clone (values, meta counters, TM rows), keeps the rest (dd131 copied — the control that the
  *     duplicate is still a copy), and a deactivated source stays refused;
  *  B. login FAILS CLOSED on a username held by more than one record: the same
  *     ambiguous sentence, a deny row 'Username held by more than one account',
- *     a server line naming the ids; the control (one holder) logs in.
+ *     a server line naming the ids; the control (one holder) logs in;
+ *  C. EXCEPT root's name: another record given root's username (no save-side
+ *     dd132 uniqueness) must not lock root out — root logs in, the other holder
+ *     cannot use the name, the server names it.
  *
  * Situation: scratch dd128 records born through the engine on the marked suite
  * database, usernames `zzrcd19_*` (unique per run), swept after.
@@ -29,6 +32,10 @@ import {
 	buildThrottleKey,
 	clearAttempts,
 } from '../../src/core/security/session_store.ts';
+import {
+	ensureSuiteLoginPassword,
+	SUITE_LOGIN_PASSWORD,
+} from '../../src/core/test_data/suite_login.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { registerSessionCleanup } from '../helpers/session_cleanup.ts';
 
@@ -65,9 +72,16 @@ async function scratchUser(username: string, hash: string): Promise<number> {
 	const rows = (await sql.unsafe(
 		`UPDATE matrix_users
 		    SET string = COALESCE(string, '{}'::jsonb) || $2::text::jsonb,
-		        relation = COALESCE(relation, '{}'::jsonb) || $3::text::jsonb
+		        relation = COALESCE(relation, '{}'::jsonb) || $3::text::jsonb,
+		        meta = COALESCE(meta, '{}'::jsonb) || $4::text::jsonb
 		  WHERE section_tipo = 'dd128' AND section_id = $1 RETURNING section_id`,
-		[id, JSON.stringify(identity), JSON.stringify({ dd131: [flag('dd131', YES)] })],
+		[
+			id,
+			JSON.stringify(identity),
+			JSON.stringify({ dd131: [flag('dd131', YES)] }),
+			// the per-component item counters a saved identity carries
+			JSON.stringify({ dd132: [{ count: 7 }], dd133: [{ count: 7 }], dd134: [{ count: 7 }] }),
+		],
 	)) as unknown[];
 	expect(rows).toHaveLength(1);
 	return id;
@@ -81,17 +95,24 @@ async function setActive(id: number, target: number): Promise<void> {
 	);
 }
 
-async function readRow(
-	id: number,
-): Promise<{ string: Record<string, unknown> | null; relation: Record<string, unknown> | null }> {
+async function readRow(id: number): Promise<{
+	string: Record<string, unknown> | null;
+	relation: Record<string, unknown> | null;
+	meta: Record<string, unknown> | null;
+}> {
 	const rows = (await sql.unsafe(
-		`SELECT string, relation FROM matrix_users WHERE section_tipo = 'dd128' AND section_id = $1`,
+		`SELECT string, relation, meta FROM matrix_users WHERE section_tipo = 'dd128' AND section_id = $1`,
 		[id],
-	)) as { string: Record<string, unknown> | null; relation: Record<string, unknown> | null }[];
+	)) as {
+		string: Record<string, unknown> | null;
+		relation: Record<string, unknown> | null;
+		meta: Record<string, unknown> | null;
+	}[];
 	expect(rows).toHaveLength(1);
 	return rows[0] as {
 		string: Record<string, unknown> | null;
 		relation: Record<string, unknown> | null;
+		meta: Record<string, unknown> | null;
 	};
 }
 
@@ -170,6 +191,8 @@ describe('A. duplicating a user never clones its login identity', () => {
 		const cloned = await readRow(clone);
 		for (const tipo of ['dd132', 'dd133', 'dd134']) {
 			expect([tipo, cloned.string?.[tipo]]).toEqual([tipo, undefined]);
+			// nor its item counter (the source's meta is the clone's base)
+			expect([tipo, cloned.meta?.[tipo]]).toEqual([tipo, undefined]);
 		}
 		// nor in the clone's history (a TM row would hold the source's hash)
 		const tm = (await sql.unsafe(
@@ -183,7 +206,9 @@ describe('A. duplicating a user never clones its login identity', () => {
 		// control: the duplicate is still a copy (the active flag came along)
 		expect(cloned.relation?.dd131).toBeDefined();
 		// and the SOURCE kept its identity
-		expect((await readRow(source)).string?.dd132).toBeDefined();
+		const sourceRow = await readRow(source);
+		expect(sourceRow.string?.dd132).toBeDefined();
+		expect(sourceRow.meta?.dd132).toEqual([{ count: 7 }]); // floor: the counter WAS there to inherit
 
 		// the failure the finding names: deactivate the source, log in by its name
 		await setActive(source, NO);
@@ -219,5 +244,41 @@ describe('B. login fails closed on a username held by more than one record', () 
 		const single = await login(username, PASSWORD, IP);
 		expect(single.ok).toBe(true);
 		expect(single.userId).toBe(first);
+	}, 60_000);
+});
+
+describe("C. a record given ROOT's username never locks root out", () => {
+	test('root logs in, the squatter cannot use the name, the server names it', async () => {
+		const rows = (await sql.unsafe(
+			`SELECT string->'dd132'->0->>'value' AS name FROM matrix_users
+			  WHERE section_tipo = 'dd128' AND section_id = -1`,
+		)) as { name: string | null }[];
+		const rootName = rows[0]?.name;
+		expect(typeof rootName).toBe('string');
+		const name = rootName as string;
+		await ensureSuiteLoginPassword(name, SUITE_LOGIN_PASSWORD);
+		const squatter = await scratchUser(name, hash);
+		const clearRoot = () => {
+			clearAttempts(buildThrottleKey('login', name, IP));
+			clearAttempts(buildAccountThrottleKey('login', name));
+		};
+		try {
+			let rootLogin: Awaited<ReturnType<typeof login>> | undefined;
+			const lines = await capturedErrors(async () => {
+				rootLogin = await login(name, SUITE_LOGIN_PASSWORD, IP);
+			});
+			expect(rootLogin?.ok).toBe(true);
+			expect(rootLogin?.userId).toBe(-1);
+			expect(lines.some((line) => line.includes(`dd128/${squatter}`))).toBe(true);
+			// the squatter's own password does not open root's name
+			const squat = await login(name, PASSWORD, IP);
+			expect(squat).toEqual({ ok: false, message: LOGIN_FAILED_MESSAGE });
+		} finally {
+			clearRoot();
+			await sql.unsafe(
+				`DELETE FROM matrix_users WHERE section_tipo = 'dd128' AND section_id = $1`,
+				[squatter],
+			);
+		}
 	}, 60_000);
 });
