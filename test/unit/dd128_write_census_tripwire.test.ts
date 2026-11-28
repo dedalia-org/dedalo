@@ -1125,8 +1125,6 @@ const REACH_EXEMPT: Record<string, string> = {
 		'a repo-owned test fixture builder that deletes its own scratch hierarchy records under the test-database marker guard; it names no users section.',
 	'tools/tool_hierarchy/server/tool_hierarchy.ts':
 		'hierarchy provisioning behind permission:’section’ — it deletes hierarchy section records, never a dd128 one.',
-	'tools/tool_numisdata_acquisition/server/index.ts':
-		'its only caller-owned delete is removeCreatedImageRecords: deleteSectionRecord on the HARD-BOUND IMAGE_SECTION_TIPO image section (IMAGE_SECTION_TIPO, never the users section), the all-or-nothing cleanup of a failed coin-face pair. The ids come ONLY from the created_section_id of this same importImagePair call’s own portal add_new_element saves — never the payload, never a lookup — and IMAGE_SECTION_TIPO is a declared commit_lots target (section level 2).',
 };
 
 /**

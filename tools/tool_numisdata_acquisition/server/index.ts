@@ -38,7 +38,7 @@ import { currentDataLang } from '../../../src/core/resolve/request_lang.ts';
 import { runSearch } from '../../../src/core/search/search_statement.ts';
 import { buildSearchSql } from '../../../src/core/search/sql_assembler.ts';
 import { createSectionRecord } from '../../../src/core/section/record/create_record.ts';
-import { deleteSectionRecord } from '../../../src/core/section/record/delete_record.ts';
+import { deleteRecordsThroughDoor } from '../../../src/core/section/record/delete_door.ts';
 import { saveComponentData } from '../../../src/core/section/record/save_component.ts';
 import { isRecordInScope } from '../../../src/core/security/record_scope.ts';
 import {
@@ -519,8 +519,10 @@ type ImageImportResult =
 
 /**
  * Deletes the rsc170 records one importImagesForLot call created (ids taken only from that call's
- * own save results - never a lookup), through the engine's delete door, which also strips the
- * portal locators pointing at them from the lot. Returns the ids whose deletion failed or was
+ * own save results - never a lookup), through the RECORD-DELETE DOOR (RCD-05, delete_door.ts):
+ * the engine strips the portal locators pointing at them from the lot, and the door writes the
+ * Activity DELETE row that pairs each record's NEW row - without it the Activity log names a
+ * record that was born and never says it is gone. Returns the ids whose deletion failed or was
  * refused. Best-effort by design (the face failure is what the caller reports), but never silent:
  * each failure is logged with its coordinates for the operator, and the id reaches the summary.
  */
@@ -530,30 +532,41 @@ async function removeCreatedImageRecords(
 ): Promise<number[]> {
 	const orphaned: number[] = [];
 	for (const imageSectionId of sectionIds) {
-		try {
-			const deleted = await deleteSectionRecord(T().imageSection, imageSectionId, context.userId);
-			if (deleted.refused !== undefined) {
-				console.error('[tool_numisdata_acquisition] image record cleanup refused', {
-					section_tipo: T().imageSection,
-					section_id: imageSectionId,
-					request_id: toolRequestId(context),
-				});
-				orphaned.push(imageSectionId);
-			}
-		} catch (cleanupError) {
-			console.error(
-				'[tool_numisdata_acquisition] image record cleanup failed',
-				{
-					section_tipo: T().imageSection,
-					section_id: imageSectionId,
-					request_id: toolRequestId(context),
-				},
-				cleanupError,
-			);
-			orphaned.push(imageSectionId);
-		}
+		if (!(await removeCreatedImageRecord(context, imageSectionId))) orphaned.push(imageSectionId);
 	}
 	return orphaned;
+}
+
+/** One removeCreatedImageRecords step: true when the door deleted the record (else logged). */
+async function removeCreatedImageRecord(
+	context: ToolActionContext,
+	imageSectionId: number,
+): Promise<boolean> {
+	const coordinates = {
+		section_tipo: T().imageSection,
+		section_id: imageSectionId,
+		request_id: toolRequestId(context),
+	};
+	try {
+		const outcome = await deleteRecordsThroughDoor({
+			principal: context.principal,
+			sectionTipo: T().imageSection,
+			targets: [imageSectionId],
+			mode: 'delete_record',
+			deleteWithChildren: false,
+			clientIp: context.clientIp,
+			revocationReason: 'numisdata acquisition image cleanup',
+		});
+		if (outcome.deleted.includes(imageSectionId)) return true;
+		console.error('[tool_numisdata_acquisition] image record cleanup refused', coordinates);
+	} catch (cleanupError) {
+		console.error(
+			'[tool_numisdata_acquisition] image record cleanup failed',
+			coordinates,
+			cleanupError,
+		);
+	}
+	return false;
 }
 
 /**

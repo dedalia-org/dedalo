@@ -13,7 +13,8 @@
  * door's own `hop` seam (no network). Everything else is the production path:
  * createSectionRecord, saveComponentData, the principal-scoped SQO dedup
  * searches under their advisory locks, cropCoinPair (ImageMagick), the media
- * ingest into the lane's marked suite media root, deleteSectionRecord.
+ * ingest into the lane's marked suite media root, the record-delete door
+ * (deleteRecordsThroughDoor, RCD-05).
  *
  * Cases:
  *  (a) one lot → exactly ONE object record, linked to ONE Auction (created with
@@ -23,11 +24,15 @@
  *  (c) a search batch ('Multiple auction houses') whose category does not
  *      split creates NO Entity and NO Auction (no sentinel junk records);
  *  (d) a failure on the SECOND face deletes the first face's image record and
- *      strips its portal locator — the pair is all-or-nothing.
+ *      strips its portal locator — the pair is all-or-nothing — THROUGH THE
+ *      RECORD-DELETE DOOR: the record's NEW Activity row is paired by a DELETE
+ *      row (the bare engine wrote none: an Activity log naming a record that was
+ *      born and never saying it is gone).
  *
  * SCRATCH HYGIENE: `zzna` situation (→ matrix_test), records created at
- * runtime, swept by dropSituation (asserted 0 residue); media files named
- * `zzna…` swept from the lane's suite media root.
+ * runtime, swept by dropSituation (asserted 0 residue); the image section's
+ * activity rows swept (and counted 0); media files named `zzna…` swept from
+ * the lane's suite media root.
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
@@ -51,6 +56,7 @@ import {
 	tool,
 	withAcquisitionSeamForTests,
 } from '../../tools/tool_numisdata_acquisition/server/index.ts';
+import { countActivityRows, sweepActivityRows } from '../helpers/activity_rows.ts';
 
 const TLD = 'zzna';
 const USER_ID = -1;
@@ -247,6 +253,19 @@ async function relationOf(
 	return Array.isArray(items) ? items : [];
 }
 
+/** The Activity DELETE rows (a dd551 payload carrying delete_mode) naming one record. */
+async function deleteActivityRows(sectionTipo: string, sectionId: number): Promise<number> {
+	const rows = (await sql.unsafe(
+		`SELECT count(*)::int AS n FROM matrix_activity
+		  WHERE section_tipo = 'dd542'
+		    AND string->'dd546'->0->>'value' = $1
+		    AND misc->'dd551'->0->'value'->>'section_id' = $2
+		    AND misc->'dd551'->0->'value'->>'delete_mode' IS NOT NULL`,
+		[sectionTipo, String(sectionId)],
+	)) as { n: number }[];
+	return rows[0]?.n ?? -1;
+}
+
 /** Remove every file this gate's ingest put under the lane's suite media root. */
 function sweepMedia(dir: string | null): void {
 	if (dir === null) return;
@@ -306,6 +325,8 @@ afterAll(async () => {
 	sweepMedia(config.media.rootPath);
 	// The tool's own staging directory under the suite root (its `.names` map included).
 	rmSync(stagingDir(USER_ID, 'numisdata_acquisition'), { recursive: true, force: true });
+	await sweepActivityRows(TARGETS.imageSection);
+	expect(await countActivityRows(TARGETS.imageSection)).toBe(0);
 	expect(await dropSituation(SITUATION)).toBe(0);
 });
 
@@ -406,6 +427,8 @@ describe('commit_lots writes through the engine, once per lot', () => {
 		// Anti-vacuity: the obverse record WAS minted (the failure is the second face's,
 		// not an early crop/fetch refusal that never reached a record)…
 		expect(await mintedImageIds()).toBe(mintedBefore + 1);
+		// …through the record-delete door: its Activity DELETE row exists, exactly one.
+		expect(await deleteActivityRows(TARGETS.imageSection, mintedBefore + 1)).toBe(1);
 		// …and no image record survives the failed pair, nor the lot's obverse locator.
 		expect(await idsOf(TARGETS.imageSection)).toEqual(imagesBefore);
 		expect(

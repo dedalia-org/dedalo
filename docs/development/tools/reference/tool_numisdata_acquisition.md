@@ -123,9 +123,11 @@ Key behaviours to know:
      the `numisdata164`/`numisdata165` portals, and persists each half as its own `rsc170` image
      record. **The pair is all-or-nothing:** if either half fails after an `rsc170` record was
      already created by the portal link, every `rsc170` record this call created (ids taken only from
-     its own save results) is deleted again through `deleteSectionRecord`, which also strips the
-     portal locators, and transcodes start only once both halves are in. A cleanup deletion that
-     itself fails is logged (`[tool_numisdata_acquisition] image record cleanup failed`, with
+     its own save results) is deleted again through the record-delete door
+     (`deleteRecordsThroughDoor`), which also strips the portal locators and writes the Activity
+     DELETE row pairing the record's NEW row, and transcodes start only once both halves are in. A
+     cleanup deletion that itself fails or is refused is logged
+     (`[tool_numisdata_acquisition] image record cleanup failed` / `… refused`, with
      `section_tipo`/`section_id`) and its id is reported in the lot's `images_orphaned`, so the
      summary says which record may remain without media.
 

@@ -1222,10 +1222,52 @@ const DOOR_ACTIVITY: { home: string; what: string; callers: string[]; reason: st
 	{
 		home: DELETE_DOOR,
 		what: 'DELETE',
-		callers: [DD_CORE_API, 'src/ai/mcp/tools/records_write.ts'],
-		reason: 'delete_mode + section WHERE, the oracle shape; one door for API + MCP (RCD-05).',
+		callers: [
+			DD_CORE_API,
+			'src/ai/mcp/tools/records_write.ts',
+			'tools/tool_numisdata_acquisition/server/index.ts',
+		],
+		reason:
+			'delete_mode + section WHERE, the oracle shape; one door for API + MCP + the numisdata image cleanup (RCD-05).',
 	},
 ];
+
+/**
+ * THE BARE DELETE-ENGINE CALLERS, NAMED (RCD-05 sibling, 2026-11-28): every
+ * write-path file that names `deleteSectionRecord` / `deleteSectionData` outside
+ * the engine itself, and the ONE top-level function per file allowed to. A bare
+ * call skips the door's children refusal and its Activity DELETE row, so each
+ * row says why this delete is not a user-named one the door must see. DERIVED
+ * from the corpus and compared EXACTLY: a new bare caller (a new file, or a new
+ * function in a listed file) is red until it routes through
+ * deleteRecordsThroughDoor or earns a row here.
+ */
+const BARE_DELETE_CALLERS: Record<string, { fns: string[]; reason: string }> = {
+	[DELETE_DOOR]: {
+		fns: ['cascadeRegistryRecords', 'deleteOneAndAudit'],
+		reason: 'the door itself: its registry cascade and its one audited engine step.',
+	},
+	'src/core/relations/dataframe.ts': {
+		fns: ['deleteDataframeTargets'],
+		reason:
+			'the slot `delete_target` policy: a SOFT wipe (deleteSectionData, row kept) of the frame-private targets a host write unlinked — a cascade of THAT write under its bulk id, never a record a caller named; no tree, so no children to refuse.',
+	},
+	'src/core/test_data/synthetic_hierarchy_fixture.ts': {
+		fns: ['dropSyntheticHierarchies'],
+		reason:
+			'test-fixture teardown of the suite’s own synthetic hierarchies, behind assertTestDatabase; it also sweeps their audit tail, so an Activity row would be residue.',
+	},
+	'tools/tool_hierarchy/server/tool_hierarchy.ts': {
+		fns: ['toolHierarchyGenerateVirtualSection'],
+		reason:
+			'force_to_create: rebuildHierarchy’s deliberate TLD teardown (owned case-1 hierarchies only, classifyHierarchyRebuild) — it removes the WHOLE provisioned tree, so a children refusal would refuse it by construction; the same teardown the door’s own registry cascade runs without a per-record Activity row.',
+	},
+	'tools/tool_time_machine/server/bulk_revert_records.ts': {
+		fns: ['deleteIfSafe'],
+		reason:
+			'D2 of a bulk revert: the delete of a record the reverted run BORE, under the revert’s bulk id and a LOCKED precondition (foreign value / referenced) the door carries neither of. `referenced` subsumes the children refusal (a child’s parent locator is an inverse reference: kept); its audit is the role-4 TM twin under the bulk id, as for every key the revert writes (none writes an Activity row); it calls the revocation seam itself.',
+	},
+};
 
 describe('S. spelling checks (source text — labelled, not proof)', () => {
 	test("the 'NEW' activity row is written by the two record-birth engines and by NO door", () => {
@@ -1264,6 +1306,28 @@ describe('S. spelling checks (source text — labelled, not proof)', () => {
 		}
 		expect(code(DD_CORE_API)).not.toContain("what: 'NEW'");
 		expect(code(DELETE_DOOR)).not.toContain("what: 'NEW'");
+	});
+
+	test('every BARE delete-engine caller is named, in its one named function (exact)', () => {
+		const engine = /\bdeleteSection(?:Record|Data)\b/;
+		const derived: Record<string, string[]> = {};
+		for (const file of CORPUS) {
+			if (file === DELETE_RECORD || !engine.test(code(file))) continue;
+			derived[file] = topLevelBlocks(code(file))
+				.filter((block) => block.name !== '<module>' && engine.test(block.body))
+				.map((block) => block.name)
+				.sort();
+		}
+		const declared = Object.fromEntries(
+			Object.entries(BARE_DELETE_CALLERS).map(([file, row]) => [file, [...row.fns].sort()]),
+		);
+		expect(Object.keys(derived).length).toBeGreaterThanOrEqual(5);
+		expect(derived).toEqual(declared);
+		for (const [file, row] of Object.entries(BARE_DELETE_CALLERS)) {
+			expect(row.reason.length, `${file}: the reason is too short to be a reason`).toBeGreaterThan(
+				60,
+			);
+		}
 	});
 
 	test('every record-birth door funnels into createSectionRecord or duplicateSectionRecord (so it inherits the row)', () => {
