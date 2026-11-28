@@ -164,6 +164,11 @@ async function readManifest(
 	if (typeof manifest === 'string') {
 		return { kind: 'manifest_unreadable', path: manifestPath, reason: manifest };
 	}
+	// RCD-04: the offered command names the instance — a name that is none is no command
+	if (!INSTANCE_PATTERN.test(manifest.instance)) {
+		const reason = `its instance '${manifest.instance}' is not an instance name`;
+		return { kind: 'manifest_unreadable', path: manifestPath, reason };
+	}
 	return manifest;
 }
 
@@ -359,9 +364,7 @@ export async function readHostUnitsState(reads: HostUnitsReads = {}): Promise<Ho
 	const manifest = await readManifest(manifestPath, readText);
 	if ('kind' in manifest) return manifest;
 	// derived from the instance, never the manifest's own `refresh` (see the header)
-	const refresh = unitsRefreshCommand(
-		INSTANCE_PATTERN.test(manifest.instance) ? manifest.instance : UNNAMED_INSTANCE,
-	);
+	const refresh = unitsRefreshCommand(manifest.instance);
 	const templates = await differingTemplates(source, readText);
 	if (templates.length > 0) return { kind: 'differs', refresh, templates };
 	return manifestCarriesPlan(manifest)

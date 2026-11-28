@@ -685,6 +685,15 @@ describe('post-verify', () => {
 			kind: 'manifest_unreadable',
 			reason: 'not JSON',
 		});
+		// RCD-04 review: an instance that is no instance name cannot be named in a command —
+		// unreadable (said, no offer), never an offer carrying the `<i>` placeholder
+		const real = JSON.parse(readFileSync(manifest, 'utf8')) as Record<string, unknown>;
+		files.set(manifest, JSON.stringify({ ...real, instance: 'Foo_1' }));
+		expect(await readHostUnitsState({ manifestPath: manifest, readText, source })).toEqual({
+			kind: 'manifest_unreadable',
+			path: manifest,
+			reason: "its instance 'Foo_1' is not an instance name",
+		});
 		files.set(manifest, readFileSync(manifest, 'utf8'));
 		// no template on the host: every one differs (absent counts)
 		const empty = await readHostUnitsState({ manifestPath: manifest, readText, source });

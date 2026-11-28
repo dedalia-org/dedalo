@@ -261,6 +261,29 @@ describe('the production root process loads no engine module and leaks no secret
 		expect(child?.stdin).toBe(true);
 	});
 
+	test('scripts/install.ts --refresh-units (RCD-04, the root maintenance verb): config, pg_exec, server_state never evaluated', async () => {
+		const host = scratchHost();
+		const run = await runDumped(
+			host.base,
+			['scripts/install.ts', '--route', 'production', '--instance', INSTANCE, '--refresh-units'],
+			{ DEDALO_INSTALL_HOST_ROOT: host.root },
+			'',
+		);
+		// It REACHED the verb (the anti-vacuity): its stage check refused this checkout, and
+		// the verb's whole static closure (no dynamic import below the CLI) was evaluated.
+		expect(run.out).toContain('is not a verified stage');
+		expect(run.exitCode).toBe(1);
+		for (const module of [
+			'src/core/install/host/production/refresh_units_cli.ts',
+			'src/core/install/host/production/refresh_units_verb.ts',
+			'src/core/install/host/production/units_refresh.ts',
+			'src/core/install/host/production/runtime.ts',
+		]) {
+			expect(run.modules).toContain(module);
+		}
+		expect(FORBIDDEN.filter((module) => run.modules.includes(module))).toEqual([]);
+	});
+
 	test('positive control: a process that DOES load the configuration shows it in the same dump', async () => {
 		const host = scratchHost();
 		const driver = join(host.base, 'loads_config.ts');

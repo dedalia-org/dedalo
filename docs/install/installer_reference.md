@@ -896,7 +896,7 @@ The screens are the steps listed above, plus:
   *To do on this host* list of every run that completes the install — the one
   that showed it, a later `--resume`, or one that could not show it on a
   terminal — names the command that reads it back
-  (production: `sudo grep ^DEDALO_SALT_STRING= <install folder>/private/.env`;
+  (production: `sudo -u <service user> grep ^DEDALO_SALT_STRING= <install folder>/private/.env`;
   docker and trial: `docker compose … run --rm --no-deps dedalo grep ^DEDALO_SALT_STRING= /private/.env`). Then what comes next, per route: on production the
   instance is already running under systemd with its watchdog and backup timer
   armed; on docker and trial the stack is up; on developer, start the server
@@ -1071,7 +1071,7 @@ at the end of the run that completes the install
 finishes it. Keep it with your backups. It is shown only on a terminal and never
 written into a log: when no run could show it there (its output redirected to a
 file), the end of the run prints the command that reads it back instead —
-`sudo grep ^DEDALO_SALT_STRING= <install folder>/private/.env` on production,
+`sudo -u <service user> grep ^DEDALO_SALT_STRING= <install folder>/private/.env` on production,
 `docker compose -f <stack file> -f compose.override.yaml --env-file .dedalo.env run --rm --no-deps dedalo grep ^DEDALO_SALT_STRING= /private/.env`
 on docker and trial, `<private>/.env` (`0600`) on developer.
 
@@ -1416,7 +1416,9 @@ refuses, before it reads or writes anything:
   `/var/lib/dedalo-install/release/<sha256>/`. A checkout is refused, and so is
   the instance's own tree;
 - when the archive is a different release from the one the instance runs (it
-  names both).
+  names both), or when either side has no build stamp to compare;
+- when another installer run of the same instance is still going (a `--resume`,
+  an `--abort`, or a second `--refresh-units`): run it again when that one ends.
 
 Why an archive and not a file on the host: the instance folder belongs to the
 service user. A file there that root runs could be rewritten by anyone who gains

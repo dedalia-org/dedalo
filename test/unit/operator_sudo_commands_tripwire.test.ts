@@ -20,10 +20,13 @@
  *       carrying an OLD in-tree `refresh` (what hosts rendered before RCD-04 hold);
  *   (d) the engine's boot refusal for every manifest failure that names it, and
  *       the verb's own refusal;
- *   (e) the operator docs (docs/, engineering/PRODUCTION.md).
- * Each `sudo` command is cut out of the text, and every token that is an
- * absolute path must lie outside every instance dir of the scene; a command run
- * as another user (`sudo -u <user>`) is not root's. Every emitter that offers a
+ *   (e) the operator docs (docs/, engineering/PRODUCTION.md, engineering/TRIPWIRES.md)
+ *       and (g) every shipped deploy/ file + install.sh.
+ * Each `sudo` command is cut out of the text (`\` continuations joined); an
+ * absolute operand must lie outside every instance dir of the scene, a RELATIVE
+ * one is resolved against the `cd` before it (no `cd` said: an offence — the
+ * operator may stand in the tree); a command run as another user (`sudo -u
+ * <user>`) is not root's. Every emitter that offers a
  * re-render names THE VERB, and an offered command IS the verb.
  * (f) Completeness: the files whose text holds a `sudo ` are exactly the
  * enrolled emitters above plus named exemptions (each with why it cannot name
@@ -88,30 +91,97 @@ const VERB =
 
 // ── cutting the commands out of the text ─────────────────────────────────────
 
-/** Every `sudo …` command in `text`, as its tokens (to the end of the clause it sits in). */
-function sudoCommands(text: string): string[][] {
-	const commands: string[][] = [];
-	for (const match of text.matchAll(/(?:^|[\s`'"(])sudo\s/g)) {
-		const start = (match.index ?? 0) + match[0].indexOf('sudo');
-		const line = text.slice(start).split('\n')[0] as string;
-		const tokens: string[] = [];
-		for (const raw of line.split(/\s+/)) {
-			if (raw === '—' || raw === '…' || raw === 'then' || raw.startsWith('(')) break;
-			const token = raw.replace(/[`),.;:]+$/, '');
-			if (token !== '') tokens.push(token);
-			if (token !== raw) break;
+/** The tokens of the `sudo …` command `line` starts with (to the end of its clause). */
+function cutCommand(line: string): string[] {
+	const tokens: string[] = [];
+	// a placeholder with a space (`<install folder>`) is one token
+	const joined = line.replace(/<[a-z][^<>\n]*>/g, (placeholder) =>
+		placeholder.replace(/ /g, '\u00a0'),
+	);
+	for (const raw of joined.split(/[ \t]+/)) {
+		if (raw === '—' || raw === '…' || raw === 'then' || raw.startsWith('(')) break;
+		const token = raw.replace(/[`),.;:]+$/, '');
+		if (token !== '') tokens.push(token);
+		if (token !== raw) break;
+	}
+	return tokens;
+}
+
+/** A `sudo` command and the directory the text last `cd`-ed into before it (null: none said). */
+interface SudoCommand {
+	tokens: string[];
+	cwd: string | null;
+}
+
+const SUDO_AT = /(?:^|[\s`'"(])sudo\s/g;
+const CD = /(?:^|[;&|]\s*|\s)cd\s+("[^"]+"|'[^']+'|[^\s;&|]+)/g;
+
+/**
+ * Every `sudo …` command in `text`, with its working directory. Shell `\`
+ * continuations are joined first (a path on the next line is still the
+ * command's); a `cd <dir>` sets the directory for what follows it in the same
+ * code block (a fence resets it) — so a relative `deploy/x.sh` is judged where
+ * the operator is standing.
+ */
+function sudoCommandsIn(text: string): SudoCommand[] {
+	const commands: SudoCommand[] = [];
+	let cwd: string | null = null;
+	for (const line of text.replace(/\\\n\s*/g, ' ').split('\n')) {
+		if (/^\s*```/.test(line)) cwd = null;
+		const events: { at: number; cd?: string }[] = [
+			...[...line.matchAll(CD)].map((m) => ({
+				at: m.index ?? 0,
+				cd: (m[1] as string).replace(/^["']|["']$/g, ''),
+			})),
+			...[...line.matchAll(SUDO_AT)].map((m) => ({ at: (m.index ?? 0) + m[0].indexOf('sudo') })),
+		].sort((x, y) => x.at - y.at);
+		for (const event of events) {
+			if (event.cd !== undefined) cwd = event.cd;
+			else commands.push({ tokens: cutCommand(line.slice(event.at)), cwd });
 		}
-		commands.push(tokens);
 	}
 	return commands;
 }
 
-/** The absolute paths a command's tokens name (`--flag=/path` included), quotes stripped. */
-function pathTokens(tokens: readonly string[]): string[] {
-	return tokens
-		.map((token) => token.replace(/^[^=]*=/, '').replace(/^["']|["']$/g, ''))
-		.filter((token) => token.startsWith('/'))
-		.map((token) => normalize(token));
+/** A flag, a redirection (`>/dev/null`, `2>…`), a URL, a port list (`80,443/tcp`). */
+const NOT_A_PATH = /^(?:-|\d*>|[a-z]+:\/\/|\d)/;
+
+/** The tokens after `sudo` that may name a file: `grep`'s first operand is its PATTERN, not a path. */
+function operands(tokens: readonly string[]): string[] {
+	const rest = tokens.slice(1);
+	if (rest[0] !== 'grep') return rest;
+	const at = rest.findIndex((token, i) => i > 0 && (!token.startsWith('-') || token === '--'));
+	const pattern = rest[at] === '--' ? at + 1 : at;
+	return at < 0 ? rest : rest.filter((_, i) => i !== pattern);
+}
+
+/** Every `sudo …` command in `text`, as its tokens (to the end of the clause it sits in). */
+function sudoCommands(text: string): string[][] {
+	return sudoCommandsIn(text).map(({ tokens }) => tokens);
+}
+
+/**
+ * The paths a command's tokens name (`--flag=/path` included), quotes stripped:
+ * an absolute one as it is; a RELATIVE one (a `/` in it) joined to the `cd`
+ * before it — or, when the text said no `cd`, `?<token>`: the operator's
+ * directory is unknown (it may be the instance's tree), so it cannot be shown
+ * outside the instance dir and is an offence. Variables and placeholders
+ * (`$X/…`, `<x>/…`, `@@X@@/…`) stay as written: the docs leg judges them.
+ */
+function namedPaths({ tokens, cwd }: SudoCommand): string[] {
+	return operands(tokens)
+		.map((token) =>
+			token
+				.replace(/\u00a0/g, ' ')
+				.replace(/^[^=/]*=/, '')
+				.replace(/["')]+$|^["']/g, ''),
+		)
+		.filter((token) => token.includes('/') && !NOT_A_PATH.test(token))
+		.map((token) => {
+			if (token.startsWith('/')) return normalize(token);
+			if (/^(?:[$<@~]|[A-Z][A-Z0-9_]*(?:\/|$))/.test(token)) return token;
+			return cwd === null ? `?${token}` : `${cwd.replace(/\/+$/, '')}/${token}`;
+		});
 }
 
 /**
@@ -143,11 +213,11 @@ function offending(
 ): { emitter: string; command: string; path: string }[] {
 	const found: { emitter: string; command: string; path: string }[] = [];
 	for (const { emitter, text } of emitted) {
-		for (const tokens of sudoCommands(text)) {
-			if (!runsAsRoot(tokens)) continue;
-			for (const path of pathTokens(tokens)) {
-				if (instanceDirs.some((dir) => pathUnderRoot(path, dir))) {
-					found.push({ emitter, command: tokens.join(' '), path });
+		for (const command of sudoCommandsIn(text)) {
+			if (!runsAsRoot(command.tokens)) continue;
+			for (const path of namedPaths(command)) {
+				if (path.startsWith('?') || instanceDirs.some((dir) => pathUnderRoot(path, dir))) {
+					found.push({ emitter, command: command.tokens.join(' '), path });
 				}
 			}
 		}
@@ -285,6 +355,69 @@ function censusFiles(): string[] {
 
 // ── the gate ─────────────────────────────────────────────────────────────────
 
+/**
+ * The docs' spellings of an instance folder: the installer's placeholders, its
+ * default layout, the hand layout's (manual_install.md's single-unit table:
+ * `/opt/dedalo/app`, `/home/my_domain.org`) and the variables the pages bind to
+ * one (`$INSTANCE_DIR`, `$DIR` = the install folder, `$TREE`).
+ */
+const INSTANCE_FOLDER_SPELLINGS =
+	/^(?:<tree>|<dir>|<install_dir>|<install folder>|@@DIR@@|\/home\/ded_|\/home\/my_domain\.org|\/opt\/dedalo\/app(?:\/|$)|\$\{?(?:INSTANCE_DIR|DIR|TREE)\b|(?:INSTANCE_DIR|APP_DIR)\b)/;
+
+/**
+ * Docs commands that name such a path as root but no PRODUCTION instance folder —
+ * each with why. A listed command no page holds is red too (stale exemption).
+ */
+const DOCS_EXEMPT: readonly { command: string; reason: string }[] = [
+	{
+		command: 'sudo ./deploy/dedalo-image-updater.sh',
+		reason:
+			'the docker route: run from the stack checkout, the operator account that owns it (its units run User=<that owner>); no instance service account exists on that route',
+	},
+	{
+		command: 'sudo deploy/dedalo-image-updater.sh',
+		reason: "the same docker-route command, in the script's own usage header (leg g)",
+	},
+	{
+		command: 'sudo cp apache/dedalo_api.conf',
+		reason:
+			'the publication API v2 checkout (publication/server_api/v2/), a web-server config copied from its own deployment — no Dédalo instance folder',
+	},
+	{
+		command: 'sudo cp nginx/dedalo_api.conf',
+		reason: 'the same publication API v2 checkout, its nginx variant',
+	},
+	{
+		command: 'sudo install -d -o dedalo -g dedalo -m 0750 /opt/dedalo/app',
+		reason:
+			'the one-time move INTO the hand layout: root creates the empty instance folder — nothing in it is opened or run',
+	},
+	{
+		command:
+			'sudo mv /opt/dedalo/master_dedalo /opt/dedalo/private /opt/dedalo/backups /opt/dedalo/app/',
+		reason:
+			'the same move: root renames the old root-owned tree into the folder it just created, before the service user owns anything in it',
+	},
+];
+
+/** A page's root `sudo` commands that name an instance folder, a path it cannot place, or the retired script. */
+function docsOffences(page: string, text: string, used: Set<string> = new Set()): string[] {
+	const found = text.includes('host_units_refresh') ? [`${page}: host_units_refresh`] : [];
+	for (const command of sudoCommandsIn(text)) {
+		if (!runsAsRoot(command.tokens)) continue;
+		const exempt = DOCS_EXEMPT.find((entry) => command.tokens.join(' ').startsWith(entry.command));
+		if (exempt !== undefined) {
+			used.add(exempt.command);
+			continue;
+		}
+		const bad = namedPaths(command).filter(
+			(path) => path.startsWith('?') || INSTANCE_FOLDER_SPELLINGS.test(path),
+		);
+		if (bad.length > 0) found.push(`${page}: ${command.tokens.join(' ')} [${bad.join(', ')}]`);
+	}
+	return found;
+}
+
 describe('RCD-04: no operator sudo command runs a file of the instance dir as root', () => {
 	test('the cutter: a clause, a quoted command, `sudo -u`, an absolute path inside the dir', () => {
 		expect(
@@ -302,6 +435,35 @@ describe('RCD-04: no operator sudo command runs a file of the instance dir as ro
 		expect(
 			offending([{ emitter: 'x', text: 'sudo grep k /home/ded_a2/private/.env' }], ['/home/ded_a']),
 		).toHaveLength(0);
+		// a RELATIVE path is judged where the operator stands: after a cd into the tree…
+		const cdInto =
+			'```shell\ncd /home/ded_a/dedalo\nsudo install -m 0755 \\\n  deploy/x.sh /opt/bin/\n```\n';
+		expect(offending([{ emitter: 'x', text: cdInto }], ['/home/ded_a'])).toEqual([
+			{
+				emitter: 'x',
+				command: 'sudo install -m 0755 deploy/x.sh /opt/bin/',
+				path: '/home/ded_a/dedalo/deploy/x.sh',
+			},
+		]);
+		// …or nowhere said (it may be the tree): an offence; a cd into a root-owned copy is not
+		expect(
+			offending([{ emitter: 'x', text: 'sudo install deploy/x.sh /opt/bin/' }], ['/home/ded_a']),
+		).toHaveLength(1);
+		expect(
+			offending(
+				[{ emitter: 'x', text: 'cd /var/lib/rel/tree && sudo install deploy/x.sh /opt/bin/' }],
+				['/home/ded_a'],
+			),
+		).toHaveLength(0);
+		// the fence resets the directory; the docs' spellings of an instance folder
+		expect(sudoCommandsIn('cd /a\n```\nsudo x\n')[0]?.cwd).toBeNull();
+		expect(
+			docsOffences('p', 'cd "$INSTANCE_DIR/master_dedalo"\nsudo install deploy/x.sh /b/'),
+		).toHaveLength(1);
+		expect(
+			docsOffences('p', 'cd /opt/dedalo/app/master_dedalo\nsudo install deploy/x.sh /b/'),
+		).toHaveLength(1);
+		expect(docsOffences('p', 'cd "$SRC"\nsudo install deploy/x.sh /b/')).toHaveLength(0);
 	});
 
 	test('(a)+(b) the installer: a production install and the root units refresh', async () => {
@@ -458,6 +620,7 @@ describe('RCD-04: no operator sudo command runs a file of the instance dir as ro
 				source: host.source,
 				stageRoot: join(host.root, VERIFIED_STAGE_ROOT),
 				stageUid: process.getuid?.() ?? 0,
+				lockRun: () => () => undefined,
 			});
 		} catch (error) {
 			refusal = (error as Error).message;
@@ -472,7 +635,10 @@ describe('RCD-04: no operator sudo command runs a file of the instance dir as ro
 	});
 
 	test('(e) the docs: no sudo command runs a file of an instance folder, and none names the retired in-tree script', () => {
-		const docs: string[] = [join(REPO_ROOT, 'engineering/PRODUCTION.md')];
+		const docs: string[] = [
+			join(REPO_ROOT, 'engineering/PRODUCTION.md'),
+			join(REPO_ROOT, 'engineering/TRIPWIRES.md'),
+		];
 		for (const entry of readdirSync(join(REPO_ROOT, 'docs'), {
 			recursive: true,
 			withFileTypes: true,
@@ -481,22 +647,37 @@ describe('RCD-04: no operator sudo command runs a file of the instance dir as ro
 				docs.push(join(entry.parentPath, entry.name));
 			}
 		}
-		// the docs' spellings of an instance folder (placeholders and the default layout)
-		const INSTANCE_FOLDER_SPELLINGS = /^(?:<tree>|<dir>|<install_dir>|@@DIR@@|\/home\/ded_)/;
-		const found: string[] = [];
-		for (const path of docs) {
-			const text = readFileSync(path, 'utf8');
-			if (text.includes('host_units_refresh'))
-				found.push(`${relative(REPO_ROOT, path)}: host_units_refresh`);
-			for (const tokens of sudoCommands(text)) {
-				if (!runsAsRoot(tokens)) continue;
-				const bad = tokens
-					.map((t) => t.replace(/^[^=]*=/, '').replace(/^["']|["']$/g, ''))
-					.filter((t) => INSTANCE_FOLDER_SPELLINGS.test(t));
-				if (bad.length > 0) found.push(`${relative(REPO_ROOT, path)}: ${tokens.join(' ')}`);
-			}
-		}
+		const used = new Set<string>();
+		const found = docs.flatMap((path) =>
+			docsOffences(relative(REPO_ROOT, path), readFileSync(path, 'utf8'), used),
+		);
+		expect(docs.length).toBeGreaterThan(50);
 		expect(found).toEqual([]);
+		expect(
+			DOCS_EXEMPT.map(({ command }) => command).filter((command) => !used.has(command)),
+		).toEqual(['sudo deploy/dedalo-image-updater.sh']);
+		for (const { reason } of DOCS_EXEMPT) expect(reason.length).toBeGreaterThan(10);
+	});
+
+	test('(g) the shipped deploy/ files and install.sh: every operator sudo line in them, judged like the docs', () => {
+		const files = [join(REPO_ROOT, 'install.sh')];
+		for (const entry of readdirSync(join(REPO_ROOT, 'deploy'), {
+			recursive: true,
+			withFileTypes: true,
+		})) {
+			if (entry.isFile()) files.push(join(entry.parentPath, entry.name));
+		}
+		const texts = files
+			.map((path) => ({ page: relative(REPO_ROOT, path), text: readFileSync(path, 'utf8') }))
+			.filter(({ text }) => !text.includes('\u0000'));
+		// the anti-vacuity: the headers that tell an operator to copy a script in are read
+		const commands = texts
+			.flatMap(({ text }) => sudoCommandsIn(text))
+			.filter((c) => runsAsRoot(c.tokens));
+		expect(commands.filter((c) => c.tokens[1] === 'install').length).toBeGreaterThan(5);
+		const used = new Set<string>();
+		expect(texts.flatMap(({ page, text }) => docsOffences(page, text, used))).toEqual([]);
+		expect([...used]).toEqual(['sudo deploy/dedalo-image-updater.sh']);
 	});
 
 	test('(f) census: every file naming a sudo command is enrolled or exempt with a reason', () => {

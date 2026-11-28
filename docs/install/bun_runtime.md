@@ -94,7 +94,7 @@ DIR=$(sudo systemctl show -p WorkingDirectory --value "dedalo-ts@$I")
 F="/etc/systemd/system/dedalo-ts@$I.service.d/10-dedalo-install.conf"
 PIN_NOW=$(sudo sed -n 's#^ExecStart=/opt/dedalo/bun/\([^/]*\)/bun.*#\1#p' "$F" | head -1)
 printf 'instance=%s user=%s tree=%s\n' "$I" "$U" "$DIR"
-printf 'drop-in=%s runtime-pin=%s code-pin=%s\n' "$F" "$PIN_NOW" "$(sudo cat "$DIR/.bun-version")"
+printf 'drop-in=%s runtime-pin=%s code-pin=%s\n' "$F" "$PIN_NOW" "$(sudo -u "$U" cat "$DIR/.bun-version")"
 [ -n "$PIN_NOW" ] || echo "STOP: no ExecStart in $F — this is not an installer instance"
 ```
 

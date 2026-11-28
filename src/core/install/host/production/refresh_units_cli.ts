@@ -4,10 +4,13 @@
  * systemctl — and the report as lines. The logic: refresh_units_verb.ts.
  */
 
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { UNITS_REFRESH_RECIPE } from '../../../../config/units_refresh_command.ts';
+import { acquireRunLock, releaseRunLock } from '../../run_files_core.ts';
 import { hostFs } from '../fs.ts';
-import { readHostRecord } from '../host_executor.ts';
+import { hostRunDirOf, readHostRecord } from '../host_executor.ts';
+import { hostRefuse } from '../refuse.ts';
 import { readHostRootSeam } from '../scratch.ts';
 import { sourceTreeRoot } from '../source.ts';
 import {
@@ -31,6 +34,31 @@ export function refreshUnitsLines(report: RefreshUnitsVerbReport): string[] {
 	];
 }
 
+/**
+ * The instance's installer run lock, in its record dir (`/var/lib/dedalo-install/<i>`,
+ * the scratch root's under the seam). No record dir: nothing to lock — the verb's
+ * record read refuses next.
+ */
+export function instanceRunLock(root: string): (instance: string) => () => void {
+	return (instance) => {
+		const dir = hostFs(root).real(hostRunDirOf({ route: 'production', instance }));
+		if (!existsSync(dir)) return () => undefined;
+		const lock = acquireRunLock(
+			'refresh_units',
+			{ note: () => undefined, warn: () => undefined },
+			dir,
+		);
+		if (!lock.ok) {
+			const { pid, host, started_at: since } = lock.holder;
+			hostRefuse(
+				'install.state_conflict',
+				`another install is running (pid ${pid} on ${host}, since ${since}) — nothing was written; run --refresh-units again when it ends`,
+			);
+		}
+		return () => releaseRunLock(dir);
+	};
+}
+
 function systemctl(argv: readonly string[]): void {
 	const run = Bun.spawnSync(['systemctl', ...argv], { stdout: 'inherit', stderr: 'inherit' });
 	if (run.exitCode !== 0) throw new Error(`systemctl ${argv.join(' ')} exited ${run.exitCode}`);
@@ -46,6 +74,7 @@ function realDeps(seam: ReturnType<typeof readHostRootSeam>): RefreshUnitsVerbDe
 		source: sourceTreeRoot(),
 		stageRoot: seam === null ? VERIFIED_STAGE_ROOT : join(seam.root, VERIFIED_STAGE_ROOT),
 		stageUid: seam === null ? 0 : uid,
+		lockRun: instanceRunLock(seam?.root ?? ''),
 	};
 }
 

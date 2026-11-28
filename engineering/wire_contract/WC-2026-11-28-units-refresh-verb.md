@@ -50,6 +50,34 @@
   the flag, the CLI wiring). Updated: `install_state_boot`, `update_run_state_machine_native`,
   `update_cli_native`, `install_host_steps_native`, `install_host_render_tripwire`,
   `install_production_docs_native` (D3 salt command).
+- **Addendum (2026-11-28, adversarial review of db7048102a):**
+  - **the run lock:** the verb takes the instance's installer run lock (`install.lock` in
+    `/var/lib/dedalo-install/<i>/`, holder `mode: 'refresh_units'` — `LockMode` widens `RunMode`
+    for the lock only) after the stage check, before the record read; another live run → refused
+    `install.state_conflict` "another install is running (pid …) — nothing was written; run
+    --refresh-units again when it ends". Released in a `finally`.
+  - **`unknown` release:** a stage or instance tree whose build stamp is absent or a checkout
+    placeholder is refused like another release (`no build stamp` named) — now gated.
+  - **the stage modes:** install.sh `stage_release` makes `<cache>/release` 0700 and strips
+    group/other write from the extracted tree (`chmod -R go-w`): the stage the verb judges is the
+    one install.sh guarantees under any umask (before: a 0002 umask left `release/` and the
+    archive's directories 0775 → every run refused).
+  - **a manifest instance that is no instance name** → `host_units` state `manifest_unreadable`
+    (`reason: its instance '<x>' is not an instance name`, said, no offer) — before: an offer
+    carrying the `<i>` placeholder (a shell input redirection when pasted).
+  - **the root process's closure:** the verb no longer imports `src/config/writable_roots.ts`
+    (which loads `src/config/config.ts`): `pathUnderRoot` from the installer's own
+    `host/systemd/render.ts`; `install_host_privilege_tripwire` runs the real `--refresh-units`
+    entry under its module dump.
+  - **operator docs + deploy headers:** every root `install`/`cp` of `deploy/*` (the hand layout in
+    `docs/install/upgrading.md`, `manual_install.md`'s single-unit set, `engineering/PRODUCTION.md`,
+    the deploy/*.sh / *.service usage headers) copies from `$SRC`, the root-owned release copy
+    verified as in manual_install `host_runtime` — never from the instance's tree (before: `cd
+    <instance dir>/master_dedalo` then `sudo install deploy/…`, the same escalation class). The
+    salt read in installer_reference and `.bun-version` in bun_runtime run as the service user.
+  - **the gate** (`operator_sudo_commands_tripwire`) judges RELATIVE operands against the `cd`
+    before them (`\` continuations joined; none said → an offence), the hand layout's spellings,
+    `engineering/TRIPWIRES.md`, every deploy/ file and install.sh; named docs exemptions with reasons.
 - **Not changed:** the update run still never writes `/etc/systemd` (it offers, root runs); the
   `/health` wire view; a pre-RCD-04 manifest keeps its old `refresh` bytes until the verb re-renders it
   (harmless — nothing reads it).

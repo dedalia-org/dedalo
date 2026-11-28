@@ -511,6 +511,39 @@ describe('the bootstrap refuses, exit 3, nothing exec’d (b)', () => {
 		expect(present.stdout).toContain('reached');
 	});
 
+	test('the stage is writable by root alone whatever the umask and the archive modes (RCD-04: the --refresh-units verb judges it)', () => {
+		// A 0775 directory in the archive, extracted under umask 0002: every directory
+		// from <cache>/release down, and every file, must still carry no group/other write.
+		const archive = release('c'.repeat(64), (tree) => {
+			mkdirSync(join(tree, 'deploy'));
+			writeFileSync(join(tree, 'deploy/x.sh'), '#!/bin/sh\n');
+			chmodSync(join(tree, 'deploy'), 0o775);
+			chmodSync(join(tree, 'deploy/x.sh'), 0o775);
+			chmodSync(tree, 0o775);
+		});
+		const cache = dir('umask_cache');
+		const staged = run(
+			[
+				'sh',
+				'-c',
+				`umask 0002; set -- --lib; . "${INSTALL_SH}"; resolve_sha256; stage_release "${archive}" "${sha256File(archive)}" "${cache}"`,
+			],
+			{ cwd: scratch },
+		);
+		expect(staged.code, staged.stderr).toBe(0);
+		const tree = staged.stdout.trim();
+		expect(tree.endsWith('/tree/dedalo_code')).toBe(true);
+		const paths = [
+			join(cache, 'release'),
+			join(cache, 'release', sha256File(archive)),
+			join(cache, 'release', sha256File(archive), 'tree'),
+			tree,
+			join(tree, 'deploy'),
+			join(tree, 'deploy/x.sh'),
+		];
+		expect(paths.filter((path) => (statMode(path) & 0o022) !== 0)).toEqual([]);
+	});
+
 	test('an archive naming a member outside itself is refused before extraction (the member check)', () => {
 		const stage = dir('evil');
 		// The archive's member list, as stage_release lists it, judged before anything is extracted.

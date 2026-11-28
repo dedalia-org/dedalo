@@ -41,11 +41,11 @@
 import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
 import { REFRESH_UNITS_FLAG } from '../../../../config/units_refresh_command.ts';
-import { pathUnderRoot } from '../../../../config/writable_roots.ts';
 import { BUILD_INFO_PATH, parseBuildInfo } from '../../../update/release_identity.ts';
 import { INSTANCE_PATTERN, instanceNameSentence } from '../../instance_name.ts';
 import type { HostCommand } from '../contract.ts';
 import { hostRefuse } from '../refuse.ts';
+import { pathUnderRoot } from '../systemd/render.ts';
 import { recordedPlanContext } from './instance_record.ts';
 import { scriptWrites } from './runtime.ts';
 import { siblingTreeVerdict } from './units.ts';
@@ -67,6 +67,13 @@ export interface RefreshUnitsVerbDeps extends UnitsRefreshDeps {
 	readonly stageRoot?: string;
 	/** The uid that must own the stage (default 0, root; the test process's under the seam). */
 	readonly stageUid?: number;
+	/**
+	 * Take the instance's installer run lock (the one every --resume / --abort takes)
+	 * or refuse when another run holds it; answers its release. Taken after the
+	 * stage is judged, before the record is read: no other run of this instance
+	 * rewrites (or removes) its units, record or bin/ while the verb renders them.
+	 */
+	readonly lockRun: (instance: string) => () => void;
 }
 
 export interface RefreshUnitsVerbReport extends UnitsRefreshReport {
@@ -197,10 +204,15 @@ export function refreshUnitsVerb(
 		);
 	}
 	const stage = assertVerifiedStage(deps.source, deps.stageRoot, deps.stageUid);
-	const ctx = recordedPlanContext(instance, { ...deps, source: stage });
-	assertSameRelease(deps, ctx.paths.tree, stage);
-	const writes = scriptWrites(ctx);
-	const report = refreshInstanceUnits(instance, { ...deps, source: stage });
-	const scripts = restageScripts(deps, writes, ctx.paths.binDir);
-	return { ...report, scripts, stage };
+	const release = deps.lockRun(instance);
+	try {
+		const ctx = recordedPlanContext(instance, { ...deps, source: stage });
+		assertSameRelease(deps, ctx.paths.tree, stage);
+		const writes = scriptWrites(ctx);
+		const report = refreshInstanceUnits(instance, { ...deps, source: stage });
+		const scripts = restageScripts(deps, writes, ctx.paths.binDir);
+		return { ...report, scripts, stage };
+	} finally {
+		release();
+	}
 }

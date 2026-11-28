@@ -33,8 +33,10 @@
 # The destination holds root-owned 0600 credentials: it is created 0700 root:root
 # (UMask below) and the whole backup tree is secret material.
 #
-#   sudo install -m 0755 deploy/dedalo-backup-step.sh deploy/dedalo-site-builder-backup.sh ROOT_BIN_DIR/
-#   sudo cp deploy/dedalo-backup-site-builder.service /etc/systemd/system/
+#   sudo install -m 0755 "$SRC"/deploy/dedalo-backup-step.sh "$SRC"/deploy/dedalo-site-builder-backup.sh ROOT_BIN_DIR/
+#   sudo cp "$SRC"/deploy/dedalo-backup-site-builder.service /etc/systemd/system/
+#   (SRC: a root-owned copy of the release verified against its sha256 — the
+#   installer refreshes these with --refresh-units; never the instance's own tree)
 
 [Unit]
 Description=Dedalo nightly backup — site-builder instances (host-wide, root)

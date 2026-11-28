@@ -22,6 +22,7 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import {
 	chmodSync,
 	cpSync,
+	existsSync,
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
@@ -30,9 +31,13 @@ import {
 	symlinkSync,
 	writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { hostname, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { hostFs } from '../../src/core/install/host/fs.ts';
+import {
+	instanceRunLock,
+	refreshUnitsLines,
+} from '../../src/core/install/host/production/refresh_units_cli.ts';
 import {
 	type RefreshUnitsVerbDeps,
 	refreshUnitsVerb,
@@ -96,8 +101,14 @@ function depsOf(
 		source: scene.stage,
 		stageRoot: join(scene.host.root, VERIFIED_STAGE_ROOT),
 		stageUid: UID,
+		lockRun: instanceRunLock(scene.host.root),
 		...over,
 	};
+}
+
+/** The instance's run lock file under the scratch root (the installer's record dir). */
+function lockFileOf(host: ScratchHost): string {
+	return join(host.root, `/var/lib/dedalo-install/${INSTANCE}/install.lock`);
 }
 
 /** Every file of the scratch root with its bytes (outside the stage and the marker): what a refusal must leave. */
@@ -148,6 +159,28 @@ describe('RCD-04: the --refresh-units verb runs only from a verified, root-owned
 		expect(other).toContain(`v7.0.0-beta.9 at ${'d'.repeat(12)}`);
 		expect(other).toContain(`v7.0.0-beta.9 at ${'c'.repeat(12)}`);
 		stamp(scene.stage, STAMP('c'.repeat(40)));
+		// a release that cannot be compared is refused too (`unknown`, never let through):
+		// a checkout's placeholder stamp, a stage or an instance tree with no stamp at all
+		const instanceTree = join(scene.host.root, `/home/ded_${INSTANCE}/dedalo`);
+		for (const [tree, content] of [
+			[scene.stage, '$Format:%H %cI %(describe:tags)$\n'],
+			[scene.stage, null],
+			[instanceTree, null],
+		] as const) {
+			if (content === null) rmSync(join(tree, BUILD_INFO_PATH));
+			else stamp(tree, content);
+			const unknown = refusal({});
+			expect(unknown, `${tree}: ${content}`).toContain('is not the release the instance runs');
+			expect(unknown).toContain('no build stamp');
+			stamp(tree, STAMP('c'.repeat(40)));
+		}
+		// another run of this instance holds its run lock (a live process: this test's parent)
+		writeFileSync(
+			lockFileOf(scene.host),
+			`${JSON.stringify({ pid: process.ppid, host: hostname(), started_at: 'x', mode: 'resume' })}\n`,
+		);
+		expect(refusal({})).toContain('another install is running');
+		rmSync(lockFileOf(scene.host));
 		// a name that is no instance; an instance with no record
 		expect(refusal({}, 'Bad Name')).toContain('is not an instance name');
 		expect(refusal({}, 'zznorecord')).toContain('no production install record');
@@ -179,8 +212,35 @@ describe('RCD-04: the --refresh-units verb runs only from a verified, root-owned
 		);
 		expect(report.dropins.length).toBeGreaterThan(0);
 		expect(scene.calls).toEqual([['daemon-reload']]);
+		// the run lock was taken and released: none left behind
+		expect(existsSync(lockFileOf(scene.host))).toBe(false);
 		// a second run changes no template
 		expect(refreshUnitsVerb(INSTANCE, depsOf(scene)).upgraded).toEqual([]);
+		// the report as the operator reads it: every path once, with its label, `next` last
+		const lines = refreshUnitsLines(report);
+		expect(lines[0]).toBe(`from the verified release ${scene.stage}`);
+		expect(lines.at(-1)).toBe(report.next);
+		for (const [label, paths] of [
+			['upgraded  ', report.upgraded],
+			['rendered  ', report.dropins],
+			['staged    ', report.scripts],
+			['written   ', report.written],
+			['current   ', report.kept],
+		] as const) {
+			for (const path of paths)
+				expect(lines.filter((line) => line === `${label}${path}`)).toHaveLength(1);
+		}
+		expect(lines).toHaveLength(
+			2 +
+				[
+					report.written,
+					report.upgraded,
+					report.kept,
+					report.deferred,
+					report.dropins,
+					report.scripts,
+				].flat().length,
+		);
 	});
 
 	test('the flag takes exactly --route production --instance <i>', () => {
@@ -233,4 +293,28 @@ describe('RCD-04: the --refresh-units verb runs only from a verified, root-owned
 		expect(stderr).toContain('is not a verified stage');
 		expect(snapshot(scene.host)).toEqual(before);
 	});
+
+	test.if(process.getuid?.() !== 0)(
+		'the wiring, not root (skipped as root: it IS root): exit 77, the bootstrap form named, nothing read',
+		() => {
+			const { DEDALO_INSTALL_HOST_ROOT: _seam, ...env } = process.env;
+			const run = Bun.spawnSync(
+				[
+					process.execPath,
+					'--no-env-file',
+					join(REPO_ROOT, 'scripts/install.ts'),
+					'--route',
+					'production',
+					'--instance',
+					INSTANCE,
+					'--refresh-units',
+				],
+				{ env, stdout: 'pipe', stderr: 'pipe' },
+			);
+			const stderr = run.stderr.toString();
+			expect(run.exitCode, stderr).toBe(77);
+			expect(stderr).toContain('--refresh-units runs as root: sudo sh install.sh');
+			expect(stderr).not.toContain('is not a verified stage');
+		},
+	);
 });

@@ -1217,11 +1217,11 @@ Hosts set up by hand before this page used a different unit set: `deploy/dedalo-
     | `INSTANCE_DIR` | the instance directory (the service user's) |
     | `ROOT_BIN_DIR` | the root bin directory (root's, outside the instance directory) |
 
-    Install the root-run scripts into the root bin directory, then render the units, substituting all three placeholders as whole words:
+    Install the root-run scripts into the root bin directory, then render the units, substituting all three placeholders as whole words. Both come from `$SRC`, the root-owned release copy verified in [`host_runtime`](#manual-host_runtime) — never from the instance directory: its service user can rewrite those files, and root runs them:
 
     ```shell
     DEDALO_USER=dedalo INSTANCE_DIR=/opt/dedalo/app ROOT_BIN_DIR=/opt/dedalo/bin
-    cd "$INSTANCE_DIR/master_dedalo"
+    cd "$SRC"
     sudo install -m 0755 deploy/dedalo-code-rollback.sh deploy/dedalo-ts-watchdog.sh \
       deploy/dedalo-backup-step.sh deploy/dedalo-db-backup.sh deploy/dedalo-tree-backup.sh \
       deploy/dedalo-site-builder-backup.sh deploy/dedalo-backup-alert.sh "$ROOT_BIN_DIR/"

@@ -11,8 +11,10 @@
 # every night failed in silence, and a silent backup is believed. See
 # deploy/dedalo-backup-alert.sh for what it does and why those channels.
 #
-#   sudo install -m 0755 deploy/dedalo-backup-alert.sh ROOT_BIN_DIR/
-#   sudo cp deploy/dedalo-backup-alert@.service /etc/systemd/system/
+#   sudo install -m 0755 "$SRC"/deploy/dedalo-backup-alert.sh ROOT_BIN_DIR/
+#   sudo cp "$SRC"/deploy/dedalo-backup-alert@.service /etc/systemd/system/
+#   (SRC: a root-owned copy of the release verified against its sha256 — the
+#   installer refreshes these with --refresh-units; never the instance's own tree)
 #
 # It runs as DEDALO_USER, like the backup's own stores (2026-10-12; it ran as root
 # from the app tree before — a script DEDALO_USER could edit, run as root, writing

@@ -238,6 +238,9 @@ export function answerDifferences(
 export type StepStatus = 'pending' | 'running' | 'done' | 'failed';
 export type RunMode = 'fresh' | 'resume' | 'abort';
 
+/** What holds a run lock: a run, or the --refresh-units verb (RCD-04), which runs no step. */
+export type LockMode = RunMode | 'refresh_units';
+
 export interface StepRecord {
 	status: StepStatus;
 	attempts: number;
@@ -496,7 +499,7 @@ export interface LockInfo {
 	pid: number;
 	host: string;
 	started_at: string;
-	mode: RunMode;
+	mode: LockMode;
 	/**
 	 * Where the holder ran (campaign 3d C3d-F3: "container or host <id>"): a
 	 * container's hostname is its id, so the reclaim note says which. Absent on
@@ -551,7 +554,7 @@ export interface LockNotes {
  * lock, not by this file.
  */
 export function acquireRunLock(
-	mode: RunMode,
+	mode: LockMode,
 	notes: LockNotes,
 	dir: string,
 ): { ok: true } | { ok: false; holder: LockInfo } {

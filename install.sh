@@ -281,6 +281,9 @@ stage_release() {
 	printf '%s\n' "$2" | grep -Eq "$SHA256_RE" \
 		|| die "--release-sha256 takes the 64 hex digits of the release's sha256, not '$2' — the first field of <archive>.sha256 (curl -fsSL <archive url>.sha256 | cut -c1-64)"
 	_kind=$(archive_kind "$1") || exit 3
+	# The stage is writable by root alone, whatever the umask: the --refresh-units verb
+	# (refresh_units_verb.ts) refuses a stage dir a group or other could write.
+	private_dir "$3/release"
 	_stage=$3/release/$2
 	private_dir "$_stage"
 	_archive=$_stage/release.$_kind
@@ -298,6 +301,8 @@ stage_release() {
 	rm -rf "$_stage/tree"
 	private_dir "$_stage/tree"
 	extract_members "$_kind" "$_archive" "$_stage/tree"
+	# The archive's modes and the umask never leave a group/other-writable member.
+	chmod -R go-w "$_stage/tree" || die "cannot make $_stage/tree root's alone"
 	tree_root "$_stage/tree"
 }
 

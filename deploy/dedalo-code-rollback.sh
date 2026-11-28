@@ -10,7 +10,9 @@
 # crash window it exists for (old tree renamed away, new tree not yet in — no
 # tree at APP_DIR, no script for systemd's OnFailure= to run). The units point
 # at the out-of-tree copy; refresh it after updating (PRODUCTION.md §12):
-#   sudo install -m 0755 deploy/dedalo-code-rollback.sh /opt/dedalo/bin/
+#   sudo install -m 0755 "$SRC"/deploy/dedalo-code-rollback.sh /opt/dedalo/bin/
+#   (SRC: a root-owned copy of the release verified against its sha256 — the
+#   installer refreshes these with --refresh-units; never the instance's own tree)
 #
 # EVERY MOVE STAYS INSIDE THE INSTANCE DIR (engineering/PRODUCTION.md §2.2): the
 # app tree is an entry of the instance dir (the service user's), the backup it

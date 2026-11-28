@@ -71,10 +71,10 @@ curl -fsSL https://bun.sh/install | sudo BUN_INSTALL=/opt/dedalo bash -s "bun-v<
 
 Because `ExecStart` names that absolute path, installing into it *is* the runtime upgrade.
 
-**2. The root-run scripts.** A code update does not refresh the copies in the root bin directory (`/opt/dedalo/bin/`). After an update that changed `deploy/*.sh`:
+**2. The root-run scripts.** A code update does not refresh the copies in the root bin directory (`/opt/dedalo/bin/`). After an update that changed `deploy/*.sh`, copy them from a root-owned copy of the release you updated to, verified against its published sha256 (`$SRC`, made as in [`host_runtime`](manual_install.md#manual-host_runtime)) — never from the instance's tree: the service user can rewrite that, and root runs these copies:
 
 ```shell
-cd /opt/dedalo/app/master_dedalo
+cd "$SRC"
 sudo install -m 0755 deploy/dedalo-code-rollback.sh deploy/dedalo-ts-watchdog.sh \
   deploy/dedalo-backup-step.sh deploy/dedalo-db-backup.sh deploy/dedalo-tree-backup.sh \
   deploy/dedalo-site-builder-backup.sh deploy/dedalo-backup-alert.sh \

@@ -1971,9 +1971,13 @@ rollback script would vanish exactly when `OnFailure=` needs it. The units
 therefore execute the INSTALLED copies in the root-owned `ROOT_BIN_DIR`
 (§2.2: outside the instance dir, next to the pinned runtime `ROOT_BIN_DIR/bun`),
 never the shipped copies inside `deploy/`. One-time install (worked example:
-`ROOT_BIN_DIR=/opt/dedalo/bin`):
+`ROOT_BIN_DIR=/opt/dedalo/bin`), FROM a root-owned copy of the release verified
+against its sha256 (`$SRC`, docs/install/manual_install.md `host_runtime`) — never
+from the instance dir, which the service user can rewrite (RCD-04; the installer's
+instances re-stage with `--refresh-units`):
 
 ```sh
+cd "$SRC"
 sudo install -d -o root -g root -m 0755 /opt/dedalo/bin
 sudo install -m 0755 deploy/dedalo-code-rollback.sh /opt/dedalo/bin/
 sudo install -m 0755 deploy/dedalo-ts-watchdog.sh   /opt/dedalo/bin/
