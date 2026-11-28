@@ -183,7 +183,7 @@ export function isMediaFileStemName(value: string): boolean {
 /** Why a stem is refused (see assertMediaFileStem), or null when it is a file name of THIS record. */
 function stemRefusal(value: string, identity: MediaIdentity): string | null {
 	if (NOT_A_FILE_STEM.test(value)) {
-		return 'is not a file name (empty, a path segment, a control character or one of / \\ " < >)';
+		return 'is not a file name (empty, a path segment, a control character or one of / \\ " < > & # ? %)';
 	}
 	const owner = stemRecord(value);
 	if (owner === null) return null;
@@ -213,10 +213,16 @@ function stemRecord(value: string): { sectionTipo: string; sectionId: number } |
 /**
  * What a file stem may not be: empty, `.` or `..`, or carry a separator, NUL or
  * any C0 control / DEL (a control character IS the refusal, hence the lint
- * suppression), or the T0-10 attribute set.
+ * suppression), the T0-10 attribute set, or a character that changes what the
+ * stem MEANS where it is spelled raw (RCD-17): `#` `?` end a URL path (every
+ * media URL — mediaUrlOf, defaultRasterUrl, the client — is a plain
+ * concatenation), `%` starts an escape (`a%20b` would address `a b`), and `&`
+ * starts an XML entity in the SVG envelope's xlink:href. The stem is a FILE
+ * NAME the curator types, so one law here — refused at every door — is the
+ * whole fix; no URL producer escapes it.
  */
 // biome-ignore lint/suspicious/noControlCharactersInRegex: the control range IS the refusal
-const NOT_A_FILE_STEM = /^\.{0,2}$|[/\\\u0000-\u001f\u007f"<>]/;
+const NOT_A_FILE_STEM = /^\.{0,2}$|[/\\\u0000-\u001f\u007f"<>&#?%]/;
 
 /** The media-protection filename grammar, anchored (see assertMediaFileStem). */
 const MEDIA_FILE_RECORD_GRAMMAR = new RegExp(`^${MEDIA_FILENAME_GRAMMAR}`);

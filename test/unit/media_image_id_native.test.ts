@@ -50,11 +50,17 @@ import {
 	assertMediaFileStem,
 	buildMediaIdentifier,
 	buildMediaLocation,
+	isMediaFileStemName,
 	type MediaIdentity,
 	type MediaPathOptions,
+	mediaUrlOf,
 } from '../../src/core/media/path.ts';
 import { regenerateMediaDerivatives, rescanMediaItems } from '../../src/core/media/repair.ts';
-import { svgOverlayLocation } from '../../src/core/media/svg_overlay.ts';
+import {
+	buildDefaultSvgString,
+	defaultRasterUrl,
+	svgOverlayLocation,
+} from '../../src/core/media/svg_overlay.ts';
 import { resolveMediaToolContext } from '../../src/core/media/tool_support.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { EmissionContext } from '../../src/core/resolve/component_data.ts';
@@ -680,7 +686,7 @@ describe('L9 refusals: a stem that is no file name, or names another record, is 
 	});
 
 	test('a refused stem stops the upload before anything is written', async () => {
-		for (const bad of ['a/b', '..', 'x"y']) {
+		for (const bad of ['a/b', '..', 'x"y', 'R&D_1', 'inv#3']) {
 			const sectionId = await scratchRecord();
 			await setValue(sectionId, STEM_SIBLING, bad);
 			await expect(resolveFileIdOverride(IMAGE, SECTION, sectionId)).rejects.toThrow(
@@ -779,5 +785,88 @@ describe('L11 camera / inventory names are stems: only a TIPO-shaped token names
 			section_id: sectionId,
 		});
 		expect(ctx.pathOpts.fileIdOverride).toBe('IMG_20230512_142233');
+	});
+});
+
+/**
+ * RCD-17 — every stem the law ADMITS must survive the two places it is spelled
+ * raw: the media URL (mediaUrlOf / defaultRasterUrl concatenate, the client does
+ * too) and the SVG envelope's xlink:href attribute. Measured as an OUTCOME over
+ * every printable ASCII character, not as a list of spellings: an admitted stem
+ * whose URL parses to another path (`%`), loses its tail to a fragment (`#`) or
+ * a query (`?`), or whose envelope is not well-formed XML (`&`), is a red.
+ */
+describe('L14 an admitted stem is URL- and XML-safe where it is spelled raw (RCD-17)', () => {
+	const own = identityOf(7);
+	const spec = mediaTypeOf('component_image');
+	if (spec === null) throw new Error('component_image spec missing');
+	const pathOpts: MediaPathOptions = {
+		initialMediaPath: '',
+		maxItemsFolder: 1000,
+		mediaRoot: ROOT,
+	};
+	const candidates: string[] = [];
+	for (let code = 0x20; code <= 0x7e; code++) candidates.push(`a${String.fromCharCode(code)}b`);
+
+	function urlDefect(stem: string): string | null {
+		const opts = { ...pathOpts, fileIdOverride: stem };
+		for (const url of [
+			mediaUrlOf(buildMediaLocation(spec, own, spec.defaultQuality, 'jpg', opts).relativePath),
+			defaultRasterUrl(spec, own, opts),
+		]) {
+			const parsed = new URL(url, 'http://media.invalid');
+			if (parsed.search !== '' || parsed.hash !== '') return `${url} splits (query/fragment)`;
+			let decoded: string;
+			try {
+				decoded = decodeURIComponent(parsed.pathname);
+			} catch {
+				return `${url} does not decode`;
+			}
+			if (!decoded.endsWith(url)) return `${url} decodes to ${decoded}`;
+		}
+		return null;
+	}
+
+	function xmlDefect(stem: string): string | null {
+		const href = defaultRasterUrl(spec, own, { ...pathOpts, fileIdOverride: stem });
+		const svg = buildDefaultSvgString(10, 10, href);
+		const attr = /xlink:href="([^"]*)"\/>/.exec(svg)?.[1];
+		if (attr !== href) return `href attribute torn: ${svg}`;
+		if (/[<&]/.test(attr)) return `href attribute not well-formed XML: ${attr}`;
+		return null;
+	}
+
+	test('every admitted printable-ASCII stem yields an unsplit URL and a well-formed envelope', () => {
+		const defects: string[] = [];
+		for (const stem of candidates) {
+			if (!isMediaFileStemName(stem)) continue;
+			expect(assertMediaFileStem(stem, own)).toBe(stem);
+			const why = urlDefect(stem) ?? xmlDefect(stem);
+			if (why !== null) defects.push(`'${stem}': ${why}`);
+		}
+		expect(defects).toEqual([]);
+	});
+
+	test('& # ? % are refused by the law, with the refusal naming them', () => {
+		for (const bad of ['R&D_1', 'inv#3', 'a?b', '50%_off', '%2e%2e']) {
+			expect(isMediaFileStemName(bad)).toBe(false);
+			expect(() => assertMediaFileStem(bad, own)).toThrow(/& # \? %/);
+		}
+	});
+
+	test('the law still admits the ordinary inventory spellings', () => {
+		for (const name of [
+			'R-D_1',
+			'inv 3',
+			"o'brien",
+			'coin(2)',
+			'a+b',
+			'a;b',
+			'a=b',
+			'a,b',
+			'año_1',
+		]) {
+			expect(assertMediaFileStem(name, own)).toBe(name);
+		}
 	});
 });

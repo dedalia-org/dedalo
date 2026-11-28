@@ -176,3 +176,26 @@ ruling is touched — each is the ruled rule applied where it was not:
 
 Gates: media_image_id_native L12 (padded holder refused — RED before), L13 (identifier files lock
 the first stem — RED before). No frozen fixture is affected; no re-harvest.
+
+## Addendum 2026-11-28 — `& # ? %` refused in the stem (RCD-17)
+
+The stem is spelled raw in every media URL (`mediaUrlOf`, `defaultRasterUrl`, the client's
+`DEDALO_MEDIA_URL + file_path`) and in the SVG envelope's `xlink:href`. Four characters the law
+admitted changed what it MEANT there: `#` and `?` end the URL path (the browser asked for
+`R` of `R#1.jpg`), `%` starts a percent escape (`a%20b.jpg` addressed `a b.jpg`, `50%_off` → 400)
+and `&` starts an XML entity (`R&D_1` → envelope not well-formed, edit view parser error).
+
+- **Shape after:** `NOT_A_FILE_STEM` (src/core/media/path.ts) also refuses `&`, `#`, `?`, `%`.
+  Same answer as every other refused stem: `media.invalid_identifier` (sentence lists the
+  characters) at upload / tools before any write; `base_svg_url: null` in the edit view; that ONE
+  grid cell `''`. One law, no per-producer escaping: the value is a file name a curator types.
+- **Data already written:** a PHP-era stem carrying one of the four is now refused like a `"` one;
+  its files stay on disk under the old name (never moved, never deleted). The stem lock treats
+  such a stored value as no file name (`isMediaFileStemName`), so the curator can replace it
+  without first deleting media; the old files are then orphans to re-upload, as before for `"<>`.
+- **Not changed:** the sibling's own SAVE still admits any value (the refusal is at the media
+  doors, as for the original set).
+- **Gate:** media_image_id_native L14 — every printable-ASCII stem the law admits must give an
+  unsplit, round-tripping URL and a well-formed envelope href (outcome, not spellings); RED before
+  on exactly `a#b a%b a&b a?b`. L9 upload/resolve refusal extended (`R&D_1`, `inv#3`). No frozen
+  fixture is affected.
