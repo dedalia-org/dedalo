@@ -1086,7 +1086,15 @@ interface TmNoteFacts {
  * (T0-4 fix 7): it is hidden or purged by writes that are no rsc832 write, so a
  * cached "bound section" kept granting the note after its change was gone — one
  * primary-key read per ask instead. TTL backstop as the per-user caches.
+ *
+ * BOUNDED (RCD-47): the key is the note id the CALLER names, so only a note
+ * that EXISTS is kept (an absent id answers "no facts" and is dropped once
+ * settled — its creation is an rsc832 write anyway), and the map is cleared on
+ * reaching {@link TM_NOTE_FACTS_MAX_ENTRIES}. Before, a loop over ids 1..N
+ * grew the heap linearly until the next rsc832 write.
+ * Gate: test/unit/tm_note_facts_cache_bound_native.test.ts.
  */
+export const TM_NOTE_FACTS_MAX_ENTRIES = 5_000;
 const tmNoteFactsCache = createDataCache<number, CacheEntry<Promise<TmNoteFacts>>>(
 	(cache, sectionTipo) => {
 		if (sectionTipo === TM_NOTES_SECTION_TIPO) cache.clear();
@@ -1096,6 +1104,11 @@ const tmNoteFactsCache = createDataCache<number, CacheEntry<Promise<TmNoteFacts>
 /** Clear the TM-note facts cache (tests; the save event is the production eviction). */
 export function clearTmNoteFactsCache(): void {
 	tmNoteFactsCache.clear();
+}
+
+/** The cache's entry count (the RCD-47 bound gate). */
+export function tmNoteFactsCacheSize(): number {
+	return tmNoteFactsCache.size;
 }
 
 /** The first locator's section_id of a relation item list, as an int (else null). */
@@ -1115,12 +1128,15 @@ function firstNumberValue(items: unknown): number | null {
 	return Number.isSafeInteger(value) && value > 0 ? value : null;
 }
 
-/** Read one note record's facts from the db layer (one record read). */
-async function readTmNoteFacts(noteId: number): Promise<TmNoteFacts> {
+/** The facts of a note id naming no record (never cached — RCD-47). */
+const ABSENT_NOTE_FACTS: TmNoteFacts = Object.freeze({ creatorId: null, tmRowId: null });
+
+/** Read one note record's facts from the db layer (one record read); null = no record. */
+async function readTmNoteFacts(noteId: number): Promise<TmNoteFacts | null> {
 	const table = await getMatrixTableFromTipo(TM_NOTES_SECTION_TIPO);
 	const record =
 		table === null ? null : await readMatrixRecord(table, TM_NOTES_SECTION_TIPO, noteId);
-	if (record === null) return { creatorId: null, tmRowId: null };
+	if (record === null) return null;
 	const relation = record.columns.relation as Record<string, unknown> | null | undefined;
 	const numbers = record.columns.number as Record<string, unknown> | null | undefined;
 	return {
@@ -1133,13 +1149,21 @@ async function readTmNoteFacts(noteId: number): Promise<TmNoteFacts> {
 function tmNoteFacts(noteId: number): Promise<TmNoteFacts> {
 	const cached = readFresh(tmNoteFactsCache, noteId);
 	if (cached !== undefined) return cached;
-	const pending = readTmNoteFacts(noteId);
-	storeEntry(tmNoteFactsCache, noteId, pending);
-	// A failed read is not an answer: drop it (only if it is still the entry).
-	pending.catch(() => {
-		if (tmNoteFactsCache.get(noteId)?.value === pending) tmNoteFactsCache.delete(noteId);
+	const pending = readTmNoteFacts(noteId).then((facts) => {
+		// No record is no answer worth keeping (the key is caller-chosen).
+		if (facts === null) dropTmNoteFactsEntry(noteId, pending);
+		return facts ?? ABSENT_NOTE_FACTS;
 	});
+	if (tmNoteFactsCache.size >= TM_NOTE_FACTS_MAX_ENTRIES) tmNoteFactsCache.clear();
+	storeEntry(tmNoteFactsCache, noteId, pending);
+	// A failed read is not an answer: drop it.
+	pending.catch(() => dropTmNoteFactsEntry(noteId, pending));
 	return pending;
+}
+
+/** Drop `noteId`'s entry only if it is still `pending` (a newer read keeps its own). */
+function dropTmNoteFactsEntry(noteId: number, pending: Promise<TmNoteFacts>): void {
+	if (tmNoteFactsCache.get(noteId)?.value === pending) tmNoteFactsCache.delete(noteId);
 }
 
 /** A positive int record id, or null (absent / synthetic / garbage → no record). */
