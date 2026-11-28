@@ -413,7 +413,7 @@ async function filesUnderStem(
 			lang: null,
 		};
 		const files = existingSlotFiles(spec, identity, pathOpts, stem);
-		const claimed = stem === null ? [] : await namedRecordFiles(spec, identity, stem);
+		const claimed = await namedRecordFiles(spec, identity, stem);
 		found.push(...files.filter((file) => !claimed.includes(file)));
 	}
 	return found;
@@ -422,7 +422,7 @@ async function filesUnderStem(
 /**
  * The managed files (media-root-relative) the record a stored `stem` NAMES
  * through the media-protection grammar addresses for the same image through its
- * OWN record form — empty when the stem names no record, names the owner, or
+ * OWN record form — empty when there is no stem, it names no record, names the owner, or
  * that record is gone or cannot resolve its form. Such a file is that record's
  * (every other door reads it so, the web server publishes it with that record's
  * marker): it is no file of the owner, so it neither locks the owner's rename
@@ -433,30 +433,48 @@ async function filesUnderStem(
 async function namedRecordFiles(
 	spec: NonNullable<ReturnType<typeof mediaTypeOf>>,
 	owner: MediaIdentity,
-	stem: string,
+	stem: string | null,
 ): Promise<string[]> {
-	const named = stemRecord(stem);
+	if (stem === null) return [];
+	const named = await namedOtherLiveRecord(stem, owner);
 	if (named === null) return [];
-	if (named.sectionTipo === owner.sectionTipo && named.sectionId === owner.sectionId) return [];
-	const table = await getMatrixTableFromTipo(named.sectionTipo);
-	if (table === null) return [];
-	if ((await readMatrixRecord(table, named.sectionTipo, named.sectionId)) === null) return [];
 	const identity: MediaIdentity = { ...owner, ...named };
-	let pathOpts: MediaPathOptions;
+	const pathOpts = await namedRecordPathOptions(owner.componentTipo, named);
+	return pathOpts === null ? [] : existingSlotFiles(spec, identity, pathOpts, null);
+}
+
+/**
+ * The record `stem` names through the media-protection grammar when it is
+ * ANOTHER record than the owner and that record still exists — else null.
+ */
+async function namedOtherLiveRecord(
+	stem: string,
+	owner: MediaIdentity,
+): Promise<{ sectionTipo: string; sectionId: number } | null> {
+	const named = stemRecord(stem);
+	if (named === null) return null;
+	if (named.sectionTipo === owner.sectionTipo && named.sectionId === owner.sectionId) return null;
+	const table = await getMatrixTableFromTipo(named.sectionTipo);
+	if (table === null) return null;
+	const row = await readMatrixRecord(table, named.sectionTipo, named.sectionId);
+	return row === null ? null : named;
+}
+
+/**
+ * The RECORD form of the named record (its own stem + bucket) — null when its
+ * own stored stem is refused by the law: its form addresses nothing, so no
+ * file is its and the owner's lock holds.
+ */
+async function namedRecordPathOptions(
+	componentTipo: string,
+	named: { sectionTipo: string; sectionId: number },
+): Promise<MediaPathOptions | null> {
 	try {
-		// The RECORD form of the named record (its own stem + bucket).
-		pathOpts = await resolveMediaPathOptions(
-			owner.componentTipo,
-			named.sectionTipo,
-			named.sectionId,
-		);
+		return await resolveMediaPathOptions(componentTipo, named.sectionTipo, named.sectionId);
 	} catch (error) {
-		// The named record's own stored stem is refused by the law: its form
-		// addresses nothing, so no file here is its — the owner's lock holds.
-		if (error instanceof DedaloError && error.code === 'media.invalid_identifier') return [];
+		if (error instanceof DedaloError && error.code === 'media.invalid_identifier') return null;
 		throw error;
 	}
-	return existingSlotFiles(spec, identity, pathOpts, null);
 }
 
 /**
