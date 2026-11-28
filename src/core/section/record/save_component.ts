@@ -74,6 +74,7 @@ import {
 	dataframeTargetsOf,
 } from '../../relations/dataframe.ts';
 import { componentDeclaresOrder } from '../../relations/order_locators.ts';
+import { assertAddedParentLinksAllowed } from '../../relations/parent_link_rule.ts';
 import {
 	adoptStoredLocatorIds,
 	applyAddNewElement,
@@ -1115,7 +1116,9 @@ export function applyUpdate(
  * Save component data changes. AUTHORIZATION is the caller's responsibility —
  * dispatch enforces both the permission level (>= 2 on the component) AND the
  * per-record projects scope (isRecordInScope) with the request principal before
- * calling here. This function performs no authorization of its own.
+ * calling here. This function authorizes nothing about the record it writes; it
+ * judges only what a VALUE adds beyond it — a relation's target (the insert
+ * door), a parent link's new node (relations/parent_link_rule.ts, RCD-21).
  *
  * TRANSACTIONAL (S1-02 / DEC-01): the whole change application runs in ONE
  * transaction, so the FOR UPDATE row lock holds to COMMIT and the data write +
@@ -2363,6 +2366,23 @@ async function applySaveComponentData(
 		rewrites: hasRemovals || hasReorders || hasReplacingInserts,
 	});
 	items = collapse.items;
+
+	// THE PARENT-LINK RULE (relations/parent_link_rule.ts, RCD-21 — the rule the
+	// tree move asks): every component_relation_parent link this save ADDS over
+	// the key read under the lock (`items` carries the atomic appends too) needs
+	// level 2 on the new parent's section and a node whose tree renders the
+	// term. After every branch settled the items, before the write. Any other
+	// model answers at once.
+	await assertAddedParentLinksAllowed({
+		model,
+		componentTipo,
+		sectionTipo,
+		sectionId,
+		principal: request.principal,
+		userId,
+		before: storedValue,
+		after: items,
+	});
 
 	const hasUpdates = await needsFullArrayWrite(changedData, collapse.rewrites, () =>
 		declaredOrderInserts(atomicInserts, column, componentTipo, sectionTipo),
