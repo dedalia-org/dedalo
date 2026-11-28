@@ -124,3 +124,9 @@ of its `table_alias` numisdata845, which shares the maps.
   element `zzdif190`, its own database): the real run writes NULL, the alias run fills, both
   tables are owed and withdrawn. RED before: the hermetic case warned instead of refusing, the
   zzdif map was not compiled.
+
+## Addendum 2026-11-28 — one writer per global row (RCD-13)
+
+The alias "fills" the real table's rows only when the two sit in different MariaDB databases.
+Two elements of one database publishing the same section through different source tables into
+the same global table name are now refused at compile: `WC-2026-11-28-global-row-one-writer`.

@@ -84,6 +84,7 @@ import {
 } from '../targets/mariadb/sql_generator.ts';
 import { currentOntologyRevision } from './cache.ts';
 import { KNOWN_FORMATS, TABLE_FORMATS } from './formats.ts';
+import { globalRowWriterErrors } from './global_row_writers.ts';
 import {
 	compileGlobalTables,
 	type GlobalTableCarrier,
@@ -1291,6 +1292,12 @@ export async function compileElementPlan(
 			if (violation !== null) diagnostics.errors.push(violation);
 		}
 		diagnostics.errors.push(...globalTableElementErrors(sections));
+		// RCD-13: one global row, one writer per database (plan/global_row_writers.ts).
+		if (target?.kind === 'table') {
+			diagnostics.errors.push(
+				...(await globalRowWriterErrors(tree, elementTipo, target.database, sections)),
+			);
+		}
 	}
 	const publicationSchema = sqlTarget
 		? buildPublicationSchema(elementNode.properties, sections, diagnostics)
