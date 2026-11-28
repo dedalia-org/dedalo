@@ -54,7 +54,10 @@
  * BEFORE any is written, and everything runs in ONE transaction under this
  * record's tree node lock, so a refusal or a failure leaves nothing half-done.
  * The order value rides its link (the paired dataframe of the link, as a frame
- * rides its main) and is not asked separately.
+ * rides its main) and is not asked separately. Under an agent/MCP write
+ * allowlist (security/write_section_scope.ts, audit RCD-30) every child's
+ * section — joining (an add_new_element child included: it joins, and the
+ * refusal rolls its creation back) and leaving — must be in it too.
  */
 
 import { compareLocators, type Locator } from '../concepts/locator.ts';
@@ -72,6 +75,7 @@ import {
 import type { Principal } from '../security/permissions.ts';
 import { currentPrincipal } from '../security/request_context.ts';
 import { authorizeRecordAccess } from '../security/write_door.ts';
+import { assertSectionInWriteScope } from '../security/write_section_scope.ts';
 import { invalidateNode } from '../ts_object/ts_object.ts';
 import {
 	getChildren,
@@ -100,6 +104,9 @@ interface HostContext {
 	/** The host's matrix table — the read searches children only there. */
 	table: string;
 }
+
+/** The door name a write-section scope refusal carries. */
+const CHILDREN_WRITE_DOOR = 'component_relation_children write';
 
 /** The locator properties that address a record. */
 const RECORD_ADDRESS = ['section_tipo', 'section_id'] as const;
@@ -312,12 +319,17 @@ function actorOf(host: HostContext): Principal {
 	});
 }
 
-/** Every child is asked of the human save door BEFORE any is written. */
+/**
+ * Every child is asked of the human save door BEFORE any is written — and of the
+ * request's write-section scope (audit RCD-30): an agent allowlisted to the
+ * host's section may not re-parent a child that lives in another one.
+ */
 async function authorizeChildren(
 	host: HostContext,
 	principal: Principal,
 	children: readonly ChildRef[],
 ): Promise<void> {
+	for (const child of children) assertSectionInWriteScope(child.section_tipo, CHILDREN_WRITE_DOOR);
 	for (const child of children) {
 		await authorizeRecordAccess(
 			principal,

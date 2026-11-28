@@ -18,6 +18,7 @@
 import { z } from 'zod';
 import { toStructuredErr } from '../../core/errors/convert.ts';
 import { DedaloError } from '../../core/errors/dedalo_error.ts';
+import { runWithWritableSections } from '../../core/security/write_section_scope.ts';
 import type { AgentToolDefinition } from '../agent/llm_provider.ts';
 import { ok, Page, type Structured } from './envelope.ts';
 import type { ToolSpec } from './tool_spec.ts';
@@ -49,7 +50,11 @@ export const TOOL_REGISTRY: ToolSpec[] = [
 export interface RegistryGates {
 	/** Expose write tools (fail-closed: default false). */
 	allowWrite?: boolean;
-	/** When non-empty, write tools may only target these section tipos. */
+	/**
+	 * When set, write tools may only touch these section tipos (empty = none):
+	 * the named section here, every discovered record through the write-section
+	 * scope (core/security/write_section_scope.ts).
+	 */
 	writableSections?: Set<string>;
 }
 
@@ -107,11 +112,28 @@ export async function runTool(
 		// Handlers return raw payloads and THROW on refusal; the envelope is
 		// applied here, once (a save outcome's own ok/message stays inside data).
 		// A Page result carries its pagination up to the envelope top level.
-		const result = await spec.handler(principal, parsed.data as Record<string, unknown>);
+		const result = await runHandlerInScope(spec, principal, parsed.data, gates);
 		return result instanceof Page ? ok(result.data, result.pagination) : ok(result);
 	} catch (error) {
 		return toStructuredErr(error);
 	}
+}
+
+/**
+ * The handler, run inside the write-section scope when the allowlist is set
+ * (audit RCD-30): the check above sees only the NAMED section, the scope reaches
+ * every record the write discovers on the way (a children save's child records,
+ * relations/children_write.ts). A read tool, or no allowlist, runs bare.
+ */
+function runHandlerInScope(
+	spec: ToolSpec,
+	principal: RegistryPrincipal,
+	data: unknown,
+	gates: RegistryGates,
+): Promise<unknown> {
+	const run = () => spec.handler(principal, data as Record<string, unknown>);
+	if (!spec.write || gates.writableSections === undefined) return run();
+	return runWithWritableSections(gates.writableSections, run);
 }
 
 /**

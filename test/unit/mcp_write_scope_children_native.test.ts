@@ -1,0 +1,305 @@
+/**
+ * RCD-30 — the agent/MCP write allowlist (DEDALO_MCP_WRITE_SECTIONS /
+ * DEDALO_AGENT_WRITE_SECTIONS) reaches EVERY record a write touches, not only
+ * the section the tool input names (WC-2026-11-28-mcp-write-scope-children).
+ *
+ * THE DEFECT: runTool checked the parsed `section_tipo` only. A save on a
+ * component_relation_children field is a set of saves on each CHILD record
+ * (relations/children_write.ts), and a child may live in another section of
+ * the same table — every virtual section over hierarchy20 shares
+ * matrix_hierarchy and its parent component. With allowlist [A], a `clear` of
+ * an A term's children rewrote the parent pointer of a record in excluded
+ * section B; an `insert` linked a B record.
+ *
+ * THE LAW: under an allowlist, every joining / leaving child's section and an
+ * add_new_element target must be in it (security/write_section_scope.ts,
+ * opened by runTool around a write handler). Outside it nothing narrows.
+ *
+ * SITUATION: two virtual hierarchy sections of the generic `test` TLD
+ * (test1020 = A, test1023 = B — both over hierarchy20, asserted below), fresh
+ * records created at runtime as the superuser, swept after. Every refusal
+ * reads the child's raw stored parent links (anti-vacuity: the link is shown
+ * present before a refused clear, absent before a refused insert).
+ */
+
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { getToolSpec, type RegistryGates, runTool } from '../../src/ai/mcp/registry.ts';
+import { sql } from '../../src/core/db/postgres.ts';
+import { isDedaloError } from '../../src/core/errors/dedalo_error.ts';
+import { getMatrixTableFromTipo, getSectionRealTipo } from '../../src/core/ontology/resolver.ts';
+import { getChildrenTipo, getParentTipo } from '../../src/core/relations/children.ts';
+import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
+import { saveComponentData } from '../../src/core/section/record/save_component.ts';
+import {
+	type Principal,
+	resolvePrincipal,
+	SUPERUSER_ID,
+} from '../../src/core/security/permissions.ts';
+import {
+	assertSectionInWriteScope,
+	runWithWritableSections,
+} from '../../src/core/security/write_section_scope.ts';
+import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
+import { mustGet } from '../helpers/assert.ts';
+import { cleanScratchRecord } from '../helpers/test_data.ts';
+
+const SECTION_A = 'test1020';
+const SECTION_B = 'test1023';
+
+let principal: Principal;
+let table = '';
+let childrenTipo = '';
+let parentTipo = '';
+const created: { section_tipo: string; section_id: number }[] = [];
+
+async function newRecord(sectionTipo: string): Promise<number> {
+	const id = await createSectionRecord(sectionTipo, SUPERUSER_ID);
+	created.push({ section_tipo: sectionTipo, section_id: id });
+	return id;
+}
+
+/** The child's raw stored parent links that point at `hostId` of section A. */
+async function linksTo(childSection: string, childId: number, hostId: number): Promise<number> {
+	const rows = (await sql.unsafe(
+		`SELECT relation -> $3::text AS links FROM "${table}" WHERE section_tipo = $1 AND section_id = $2`,
+		[childSection, childId, parentTipo],
+	)) as { links: unknown }[];
+	const raw = rows[0]?.links;
+	const links = (typeof raw === 'string' ? JSON.parse(raw) : raw) as
+		| { section_tipo?: string; section_id?: unknown }[]
+		| null;
+	return (links ?? []).filter(
+		(l) => l.section_tipo === SECTION_A && Number(l.section_id) === hostId,
+	).length;
+}
+
+/**
+ * Store a B child's parent link to host A/`hostId` by direct SQL. The engine's
+ * own insert refuses it (hierarchy36 targets its own section only:
+ * relation.insert_refused off_target), but the READ calls it a child (target +
+ * from_component_tipo) — a PHP-era / imported link, or a parent component whose
+ * targets span sections — and a clear/remove unlinks it: that is the bypass.
+ */
+async function seedForeignLink(childId: number, hostId: number): Promise<void> {
+	const link = {
+		id: 1,
+		type: 'dd47',
+		section_tipo: SECTION_A,
+		section_id: hostId,
+		from_component_tipo: parentTipo,
+	};
+	await sql.unsafe(
+		`UPDATE "${table}"
+		    SET relation = jsonb_set(COALESCE(relation, '{}'::jsonb), ARRAY[$3::text], $4::text::jsonb)
+		  WHERE section_tipo = $1 AND section_id = $2`,
+		[SECTION_B, childId, parentTipo, JSON.stringify([link])],
+	);
+	expect(await linksTo(SECTION_B, childId, hostId)).toBe(1);
+}
+
+/** Link `child` under host A/`hostId` through the engine, unscoped (the fixture). */
+async function seedChild(hostId: number, child: { section_tipo: string; section_id: number }) {
+	const outcome = await saveComponentData({
+		componentTipo: childrenTipo,
+		sectionTipo: SECTION_A,
+		sectionId: hostId,
+		lang: 'lg-nolan',
+		changedData: [{ action: 'insert', id: null, value: child }],
+		userId: principal.userId,
+		principal,
+	});
+	expect(outcome.ok).toBe(true);
+	expect(await linksTo(child.section_tipo, child.section_id, hostId)).toBe(1);
+}
+
+function saveTool(
+	hostId: number,
+	action: 'insert' | 'remove' | 'clear',
+	gates: RegistryGates,
+	value?: unknown,
+) {
+	return runTool(
+		mustGet(getToolSpec('dedalo_save_component'), 'dedalo_save_component spec'),
+		principal,
+		{
+			section_tipo: SECTION_A,
+			section_id: hostId,
+			tipo: childrenTipo,
+			action,
+			...(value === undefined ? {} : { value }),
+		},
+		{ allowWrite: true, ...gates },
+	);
+}
+
+const onlyA = (): RegistryGates => ({ writableSections: new Set([SECTION_A]) });
+
+function errorCode(envelope: unknown): string | null {
+	const e = envelope as { ok: boolean; error?: { code?: string } };
+	return e.ok ? null : (e.error?.code ?? 'unknown');
+}
+
+beforeAll(async () => {
+	await assertTestDatabase('mcp_write_scope_children_native');
+	// The premise: A and B are DIFFERENT sections sharing one table and one parent
+	// component, so the write-through accepts a B child under an A host.
+	expect(await getSectionRealTipo(SECTION_A)).toBe('hierarchy20');
+	expect(await getSectionRealTipo(SECTION_B)).toBe('hierarchy20');
+	table = mustGet(await getMatrixTableFromTipo(SECTION_A), 'table of A');
+	expect(await getMatrixTableFromTipo(SECTION_B)).toBe(table);
+	parentTipo = mustGet(await getParentTipo(SECTION_A), 'parent tipo of A');
+	expect(await getParentTipo(SECTION_B)).toBe(parentTipo);
+	childrenTipo = mustGet(await getChildrenTipo(SECTION_A), 'children tipo of A');
+	principal = await resolvePrincipal(SUPERUSER_ID);
+});
+
+afterAll(async () => {
+	for (const record of created.reverse()) {
+		await cleanScratchRecord(record.section_tipo, record.section_id, table);
+	}
+});
+
+describe('RCD-30: the write allowlist bounds every child a children save touches', () => {
+	test('clear under [A] refuses when a child lives in B — the B child keeps its link', async () => {
+		const host = await newRecord(SECTION_A);
+		const childB = { section_tipo: SECTION_B, section_id: await newRecord(SECTION_B) };
+		await seedForeignLink(childB.section_id, host);
+		expect(errorCode(await saveTool(host, 'clear', onlyA()))).toBe('perm.section_not_writable');
+		expect(await linksTo(SECTION_B, childB.section_id, host)).toBe(1);
+	});
+
+	test('clear under [A] refuses WHOLE: an in-scope A sibling is not unlinked either', async () => {
+		const host = await newRecord(SECTION_A);
+		const childA = { section_tipo: SECTION_A, section_id: await newRecord(SECTION_A) };
+		const childB = { section_tipo: SECTION_B, section_id: await newRecord(SECTION_B) };
+		await seedChild(host, childA);
+		await seedForeignLink(childB.section_id, host);
+		expect(errorCode(await saveTool(host, 'clear', onlyA()))).toBe('perm.section_not_writable');
+		expect(await linksTo(SECTION_A, childA.section_id, host)).toBe(1);
+		expect(await linksTo(SECTION_B, childB.section_id, host)).toBe(1);
+	});
+
+	test('remove of a B child under [A] refuses — the link stays', async () => {
+		const host = await newRecord(SECTION_A);
+		const childB = { section_tipo: SECTION_B, section_id: await newRecord(SECTION_B) };
+		await seedForeignLink(childB.section_id, host);
+		expect(errorCode(await saveTool(host, 'remove', onlyA(), childB))).toBe(
+			'perm.section_not_writable',
+		);
+		expect(await linksTo(SECTION_B, childB.section_id, host)).toBe(1);
+	});
+
+	test('insert of a B child under [A] answers the allowlist — no link is written', async () => {
+		const host = await newRecord(SECTION_A);
+		const childB = { section_tipo: SECTION_B, section_id: await newRecord(SECTION_B) };
+		expect(errorCode(await saveTool(host, 'insert', onlyA(), childB))).toBe(
+			'perm.section_not_writable',
+		);
+		expect(await linksTo(SECTION_B, childB.section_id, host)).toBe(0);
+	});
+
+	test('an empty allowlist narrows children to nothing (insert of an A child refused)', async () => {
+		const host = await newRecord(SECTION_A);
+		const childA = { section_tipo: SECTION_A, section_id: await newRecord(SECTION_A) };
+		// The named section is refused first by runTool itself; the scope says the same.
+		expect(errorCode(await saveTool(host, 'insert', { writableSections: new Set() }, childA))).toBe(
+			'perm.section_not_writable',
+		);
+		expect(await linksTo(SECTION_A, childA.section_id, host)).toBe(0);
+	});
+
+	test('CONTROL: an in-scope A child links and clears under [A]', async () => {
+		const host = await newRecord(SECTION_A);
+		const childA = { section_tipo: SECTION_A, section_id: await newRecord(SECTION_A) };
+		expect(errorCode(await saveTool(host, 'insert', onlyA(), childA))).toBeNull();
+		expect(await linksTo(SECTION_A, childA.section_id, host)).toBe(1);
+		expect(errorCode(await saveTool(host, 'clear', onlyA()))).toBeNull();
+		expect(await linksTo(SECTION_A, childA.section_id, host)).toBe(0);
+	});
+
+	test('CONTROL: [A, B] admits the B child (clear unlinks it)', async () => {
+		const host = await newRecord(SECTION_A);
+		const childB = { section_tipo: SECTION_B, section_id: await newRecord(SECTION_B) };
+		await seedForeignLink(childB.section_id, host);
+		const both = { writableSections: new Set([SECTION_A, SECTION_B]) };
+		expect(errorCode(await saveTool(host, 'clear', both))).toBeNull();
+		expect(await linksTo(SECTION_B, childB.section_id, host)).toBe(0);
+	});
+
+	test('CONTROL: no allowlist (unset) does not narrow — clear of a B child succeeds', async () => {
+		const host = await newRecord(SECTION_A);
+		const childB = { section_tipo: SECTION_B, section_id: await newRecord(SECTION_B) };
+		await seedForeignLink(childB.section_id, host);
+		expect(errorCode(await saveTool(host, 'clear', {}))).toBeNull();
+		expect(await linksTo(SECTION_B, childB.section_id, host)).toBe(0);
+	});
+
+	test('add_new_element into B inside an [A] scope refuses — the created B record is rolled back', async () => {
+		const host = await newRecord(SECTION_A);
+		const maxB = async () =>
+			Number(
+				(
+					(await sql.unsafe(
+						`SELECT COALESCE(MAX(section_id), 0)::int AS id FROM "${table}" WHERE section_tipo = $1`,
+						[SECTION_B],
+					)) as { id: number }[]
+				)[0]?.id ?? 0,
+			);
+		const before = await maxB();
+		let code: string | null = null;
+		try {
+			await runWithWritableSections(new Set([SECTION_A]), () =>
+				saveComponentData({
+					componentTipo: childrenTipo,
+					sectionTipo: SECTION_A,
+					sectionId: host,
+					lang: 'lg-nolan',
+					changedData: [{ action: 'add_new_element', id: null, value: SECTION_B }],
+					userId: principal.userId,
+					principal,
+				}),
+			);
+		} catch (error) {
+			code = isDedaloError(error) ? error.code : String(error);
+		}
+		expect(code).toBe('perm.section_not_writable');
+		expect(await maxB()).toBe(before);
+	});
+});
+
+describe('the write-section scope (pure)', () => {
+	test('outside a scope nothing is narrowed', () => {
+		expect(() => assertSectionInWriteScope('test3', 'probe')).not.toThrow();
+	});
+
+	test('concurrent scopes do not bleed', async () => {
+		const probe = (sections: string[], section: string) =>
+			runWithWritableSections(new Set(sections), async () => {
+				await Bun.sleep(5);
+				try {
+					assertSectionInWriteScope(section, 'probe');
+					return true;
+				} catch {
+					return false;
+				}
+			});
+		expect(
+			await Promise.all([probe(['test3'], 'test3'), probe(['test2'], 'test3'), probe([], 'test3')]),
+		).toEqual([true, false, false]);
+	});
+
+	test('the scope copies its set: a caller mutating its own Set later does not widen it', async () => {
+		const sections = new Set(['test3']);
+		const allowed = await runWithWritableSections(sections, async () => {
+			sections.add('test2');
+			await Bun.sleep(1);
+			try {
+				assertSectionInWriteScope('test2', 'probe');
+				return true;
+			} catch {
+				return false;
+			}
+		});
+		expect(allowed).toBe(false);
+	});
+});
