@@ -82,7 +82,8 @@
 
 import { getComponentModel, getImportAppendPolicy } from '../../../src/core/components/registry.ts';
 import { compareLocators, type Locator } from '../../../src/core/concepts/locator.ts';
-import { readMatrixRecord } from '../../../src/core/db/matrix.ts';
+import { type MatrixJsonbColumn, readMatrixRecord } from '../../../src/core/db/matrix.ts';
+import { readMatrixKeyForUpdate } from '../../../src/core/db/matrix_write.ts';
 import {
 	acquireNodeLock,
 	acquireValueClaimLock,
@@ -504,6 +505,42 @@ async function literalWritePlan(
 		: { items, reason: null };
 }
 
+/**
+ * THE NEVER-OVERWRITE DECISION IS TAKEN ON THE LOCKED ROW (RCD-40 twin). The
+ * plan below fills only an EMPTY slice (a single choice only an empty one), and
+ * the target may be a pre-existing record a curator is editing: an unlocked read
+ * saw an uncommitted curator save as empty, the save then waited on the
+ * curator's row lock and, once it committed, REPLACED the curator's choice (or
+ * appended a remote value into the now-filled slice). `readMatrixKeyForUpdate`
+ * holds the row to the IRI's COMMIT (and refuses outside a transaction — every
+ * op runs inside the IRI's, so the lock cannot be silently lost); the items are
+ * then decoded through the read chokepoint on the same connection, after the
+ * lock — the version the save that follows is judged against. A vanished row
+ * reads as empty: the save that follows refuses it.
+ */
+async function lockedStoredItems(
+	record: { section_tipo: string; section_id: number },
+	componentTipo: string,
+	model: string,
+): Promise<unknown[]> {
+	const table = await getMatrixTableFromTipo(record.section_tipo);
+	const column = getColumnNameByModel(model);
+	if (table === null || column === null) {
+		throw new DedaloError('request.invalid_tipo', {
+			coordinates: { tipo: componentTipo, section_tipo: record.section_tipo },
+		});
+	}
+	const locked = await readMatrixKeyForUpdate(
+		table,
+		record.section_tipo,
+		record.section_id,
+		column as MatrixJsonbColumn,
+		componentTipo,
+	);
+	if (locked === null) return [];
+	return storedItems(record, componentTipo, model);
+}
+
 async function writePlanFor(
 	record: BoundRecord,
 	componentTipo: string,
@@ -511,7 +548,7 @@ async function writePlanFor(
 	lang: string,
 	items: RdfPlanItem[],
 ): Promise<WritePlan> {
-	const stored = await storedItems(record, componentTipo, model);
+	const stored = await lockedStoredItems(record, componentTipo, model);
 	if (getColumnNameByModel(model) === 'relation') return relationWritePlan(model, stored, items);
 	if (model === 'component_iri') return iriWritePlan(stored, items);
 	return literalWritePlan(componentTipo, model, lang, stored, items);
