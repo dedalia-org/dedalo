@@ -2147,7 +2147,10 @@ function treeDoorProbes(): Map<string, Probe> {
 		// add_child BIRTHS a record: the create predicate (section 2 AND button_new 2 —
 		// NO_COMPONENT holds the button at 0), then the parent must be a live node
 		// (ADMIN_ID0's -1 is none: nothing minted). The parent is not written, so
-		// its record scope is not this door's question (no OUT_OF_SCOPE column).
+		// its record scope is not this door's question (no OUT_OF_SCOPE column) —
+		// the parent-link ruling: the section grant binds where a term may be
+		// attached, never the parent RECORD's scope (WC-2026-11-28-update-parent-authz
+		// "Not gated, deliberately"; relations/parent_link_rule.ts THE GRANT).
 		[
 			'dd_ts_api:add_child',
 			treeProbe(

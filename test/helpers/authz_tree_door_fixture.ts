@@ -16,7 +16,9 @@
  *   READ_ONLY     944204   1       1                    P
  *   OUT_OF_SCOPE  944205   2       2                    Q   (every record is in P)
  *
- * (ADMIN_ID0 is the matrix's own global admin — no grant to install.)
+ * (ADMIN_ID0 is played by the SUPERUSER, not the matrix's dd128 global admin —
+ * that admin holds no zzatd grant; see treePrincipalFor in the matrix. No grant
+ * to install.)
  *
  * RECORDS (zzatd1, explicit ids, all in project P — swept with the TLD):
  *   1  the add_child parent
@@ -179,23 +181,41 @@ function clearIdentityCaches(): void {
 	clearPermissionsCache();
 }
 
-/** Delete every tree identity row; answers how many rows were actually removed. */
-async function sweepTreeIdentities(): Promise<number> {
-	let removed = 0;
-	for (const { user } of Object.values(TREE_IDENTITIES)) {
-		for (const [table, tipo, id] of [
-			['matrix_users', 'dd128', user],
-			['matrix_profiles', 'dd234', profileOf(user)],
-		] as const) {
-			removed += await deleteMatrixRecord(table, tipo, id);
-			await sql.unsafe(
-				'DELETE FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = $2',
-				[tipo, id],
-			);
-		}
+/** Every (table, tipo, id) row a tree identity owns: its dd128 user and dd234 profile. */
+function treeIdentityRows(): (readonly [string, string, number])[] {
+	return Object.values(TREE_IDENTITIES).flatMap(({ user }) => [
+		['matrix_users', 'dd128', user] as const,
+		['matrix_profiles', 'dd234', profileOf(user)] as const,
+	]);
+}
+
+/** Delete every tree identity row (and its Time Machine rows). */
+async function sweepTreeIdentities(): Promise<void> {
+	for (const [table, tipo, id] of treeIdentityRows()) {
+		await deleteMatrixRecord(table, tipo, id);
+		await sql.unsafe(
+			'DELETE FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = $2',
+			[tipo, id],
+		);
 	}
 	clearIdentityCaches();
-	return removed;
+}
+
+/**
+ * The identity RESIDUE, counted by id per table (and their Time Machine rows):
+ * whatever the sweep's own answer, a surviving row is counted here.
+ */
+async function countTreeIdentityRows(): Promise<number> {
+	let residue = 0;
+	for (const [table, tipo, id] of treeIdentityRows()) {
+		const [row] = await sql.unsafe(
+			`SELECT (SELECT count(*) FROM "${table}" WHERE section_tipo = $1 AND section_id = $2)
+			      + (SELECT count(*) FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = $2) AS n`,
+			[tipo, id],
+		);
+		residue += Number((row as { n: unknown }).n);
+	}
+	return residue;
 }
 
 async function installTreeIdentity(column: TreeColumn): Promise<void> {
@@ -261,7 +281,7 @@ export async function installAuthzTreeDoorFixture(): Promise<void> {
 	}
 }
 
-/** Tear everything down; answers the residue (0 = clean, activity rows included). */
+/** Tear everything down; answers the residue (0 = clean: identities, activity rows and the situation). */
 export async function removeAuthzTreeDoorFixture(): Promise<number> {
 	await assertTestDatabase('removeAuthzTreeDoorFixture');
 	await sweepTreeIdentities();
@@ -270,7 +290,11 @@ export async function removeAuthzTreeDoorFixture(): Promise<number> {
 		TREE_SECTION,
 	]);
 	await sweepActivityRows(TREE_SECTION);
-	return (await countActivityRows(TREE_SECTION)) + (await dropSituation(SITUATION));
+	return (
+		(await countTreeIdentityRows()) +
+		(await countActivityRows(TREE_SECTION)) +
+		(await dropSituation(SITUATION))
+	);
 }
 
 /** The principal standing in for one matrix column — THROWS before install. */
