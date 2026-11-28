@@ -16,7 +16,7 @@
  */
 
 import { afterAll, describe, expect, test } from 'bun:test';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { migrationSha256 } from '../../install/db/migration_ledger.ts';
@@ -620,6 +620,53 @@ describe('post-verify', () => {
 			refresh,
 			templates: ['dedalo-ts@.service'],
 		});
+	});
+
+	test('RCD-10: the IMAGE layout (a tree with no deploy/ — the Dockerfile allowlist omits it, OPS-01) and no manifest → not_systemd, host_units ok; a manifest-named tree missing its templates stays loud', async () => {
+		// the docker image's tree: src/ etc. but NO deploy/ (RED before: readdir ENOENT
+		// → host_units "could not be read" → every docker update run FAILED post-verify)
+		const imageTree = scratchRoot();
+		writeFileSync(join(imageTree, 'package.json'), '{}');
+		const noHost = async () => null;
+		for (const manifestPath of [undefined, '']) {
+			expect(
+				await readHostUnitsState({ manifestPath, readText: noHost, source: imageTree }),
+			).toEqual({ kind: 'not_systemd' });
+		}
+		// the whole predicate run on that layout: host_units is ok and says not systemd
+		const run = await verifyRun(
+			journal,
+			reads({
+				hostUnits: () =>
+					readHostUnitsState({ manifestPath: '', readText: noHost, source: imageTree }),
+			}),
+		);
+		const verdict = run.verdicts.find((v) => v.id === 'host_units');
+		expect(verdict?.ok).toBe(true);
+		expect(verdict?.offer).toBeUndefined();
+		expect(verdict?.detail).not.toContain('could not be read');
+		// only ABSENCE is the image layout: deploy/systemd that is not a directory is a
+		// broken tree, still red (never folded into not_systemd)
+		const brokenTree = scratchRoot();
+		mkdirSync(join(brokenTree, 'deploy'));
+		writeFileSync(join(brokenTree, 'deploy/systemd'), 'not a directory');
+		await expect(
+			readHostUnitsState({ manifestPath: '', readText: noHost, source: brokenTree }),
+		).rejects.toThrow();
+		// a manifest-named (systemd) instance whose tree lacks its templates is NOT the
+		// image layout: never silently not_systemd — the read throws, the predicate is red
+		const manifest = join(imageTree, 'dedalo-writable-roots.json');
+		const manifestText = JSON.stringify({
+			format: 1,
+			instance: 'zzhu',
+			stamp: 'x',
+			read_write_paths: ['/home/ded_zzhu'],
+			refresh: 'sudo x',
+		});
+		const withManifest = async (path: string) => (path === manifest ? manifestText : null);
+		await expect(
+			readHostUnitsState({ manifestPath: manifest, readText: withManifest, source: imageTree }),
+		).rejects.toThrow();
 	});
 
 	test('a target model the shipped catalog does not know → data_model red, not VERIFIED', async () => {

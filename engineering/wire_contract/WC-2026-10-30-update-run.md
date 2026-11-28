@@ -216,3 +216,17 @@ C11 (measured against `install/db/migrations.lock.json` and the catalog).
   SIBLING LAW" (remedy per verdict, through the refresh and `siblingTreeVerdict`; corrupt JSON and
   other-schema plan → blocker, own files rendered); `update_run_state_machine_native` host_units
   (the clause).
+
+## Addendum 2026-11-28 (RC delta audit RCD-10) — `host_units` on the container image layout
+
+- A tree that ships NO `deploy/systemd/` (the container image: the Dockerfile COPY allowlist
+  omits `deploy/`, audit OPS-01) with no `DEDALO_WRITABLE_ROOTS_MANIFEST` named is "not a systemd
+  instance": `readHostUnitsState` answers `not_systemd` and the predicate is `ok`, "no unit
+  templates to compare". Before: the template listing threw ENOENT, the predicate was RED
+  ("post-verify host_units could not be read") and EVERY run on a docker install (ontology-only
+  included) ended `FAILED_PRE_SWAP` after its work had actually landed.
+- Only ABSENCE is that layout: any other read failure of `deploy/systemd` (not a directory, no
+  permission) still throws → RED. A NAMED manifest whose tree lacks the templates is a broken
+  systemd tree, never folded into `not_systemd`: still RED. Journal/`/health` shapes UNCHANGED.
+- Gate: `update_run_state_machine_native` "RCD-10" (scratch tree without `deploy/`: state + the
+  whole `verifyRun`; `deploy/systemd` as a file → throws; manifest named + no templates → throws).

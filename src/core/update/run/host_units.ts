@@ -140,13 +140,31 @@ function resolvedReads(reads: HostUnitsReads): {
 	};
 }
 
-/** Which of this release's templates are present on the host at all (a pre-C32 instance is known by them). */
+/**
+ * The template names this tree ships, or null when it ships NO deploy/systemd/
+ * at all — the container image's layout (the Dockerfile COPY allowlist omits
+ * deploy/, audit OPS-01; RCD-10). Only absence is that layout: any other read
+ * failure (not a directory, no permission) is a broken tree and throws.
+ */
+async function shippedTemplateNamesIfAny(source: string): Promise<string[] | null> {
+	try {
+		return await shippedTemplateNames(source);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') return null;
+		throw error;
+	}
+}
+
+/**
+ * Which of this release's templates are present on the host at all (a pre-C32
+ * instance is known by them). A tree that ships none (the image) has none present.
+ */
 async function presentTemplates(
 	source: string,
 	readText: (path: string) => Promise<string | null>,
 ): Promise<string[]> {
 	const present: string[] = [];
-	for (const name of await shippedTemplateNames(source)) {
+	for (const name of (await shippedTemplateNamesIfAny(source)) ?? []) {
 		if ((await readText(join(SYSTEMD_DIR, name))) !== null) present.push(name);
 	}
 	return present;
@@ -166,7 +184,9 @@ export async function readHostUnitsState(reads: HostUnitsReads = {}): Promise<Ho
 	const { manifestPath, readText, source } = resolvedReads(reads);
 	if (manifestPath === null) {
 		// No manifest: a pre-C32 production instance (templates on the host) or not
-		// a systemd instance at all (none) — told apart by the host, not assumed.
+		// a systemd instance at all (none, or a tree shipping no templates — the
+		// docker image, RCD-10) — told apart by the host, not assumed. A NAMED
+		// manifest with no templates in the tree is a broken tree: it throws below.
 		if ((await presentTemplates(source, readText)).length === 0) return { kind: 'not_systemd' };
 		return {
 			kind: 'legacy',
