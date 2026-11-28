@@ -1,0 +1,45 @@
+# WC-2026-11-28-save-section-membership — every save writes only a component its record's section stores
+
+- **Date:** 2026-11-28 (RCD-50 sibling, rc delta audit 2026-11-27 completeness pass).
+- **Decision:** none new — the ruling of WC-2026-11-28-import-section-membership ("a foreign key
+  is data of nothing; the principal's level cannot decide membership") applied to the general
+  write doors, which it named the import doors only.
+- **Shape before (TS):** `saveComponentData` never asked whether `componentTipo` belongs to
+  `sectionTipo`. The write door is level only and a global admin holds level 3 on every tipo, so a
+  crafted `dd_core_api.save` (or an MCP / tool write) of another section's component on a record
+  answered ok and stored an invisible key; `tool_propagate_component_data` wrote it into EVERY
+  matched record, and a row the SQO reached in another section (TOOLS-01) got the same.
+- **Shape after (TS):** `saveComponentData` asks `assertSectionStoresTipo`
+  (`src/core/section/record/stored_members.ts`) after the alias hop, before the transaction:
+  `request.invalid_data`, publicMessage `'<tipo>' is not a component of section '<s>' — nothing
+  was written`, coordinates `{section_tipo, section_id, tipo}` — the dispatcher's 400. STORED
+  tipos = the REAL section's definitions walk (box-elements subtrees included, nested sections
+  not entered, `component_*` nodes only) ∪ the COMPOSED form (the section's / its real section's
+  own `properties.source.request_config[].show.ddo_map` entries on its own record — `test2` shows
+  `test52`) ∪ the section-info components (when it stores any; the level decides who writes them)
+  ∪ a member main's dataframe slot (`resolveDataframeSlotTipos` — `dd560` for a component_iri)
+  ∪ a dataframe slot its main (the slot's parent) ANCHORS on this section (ddo `section_tipo`,
+  `numisdata261` → `numisdata4`; tm_record/frame_as_of.ts sibling bags).
+  An alias door passes when the ALIAS or its data tipo is stored. NO exclude_elements
+  subtraction (the import doors keep theirs): a virtual's records share the real section's keys
+  and its list inherits the real section_list verbatim. An unknown tipo (no node) is now this
+  refusal. `tool_propagate_component_data` asks the same of the DECLARED pair up front, before
+  the search and the dd800 mint (the run throws, no run record); a matched row of a section that
+  does not store it is a per-row `errors` line carrying the same sentence, never written.
+- **Reason:** a key no form, list, export or diffusion reads is unrevertable by hand and
+  invisible to the curator; level is not membership.
+- **Census (app dev DB, read-only):** every stored key of every matrix table checked against the
+  rule — the misses are legacy keys of a retired ontology (component_filter of another section,
+  `numisdata261` frames on numisdata3), uninstalled TLDs (`qdp0`, `mdcat*`) and suite scratch; no
+  current engine write path writes one.
+- **Gate reconciliation:** `test/unit/save_section_membership_native.test.ts` (A–G, red before
+  A/B/C/D). Fixtures that wrote orphan components onto `test3` records now box-park them under
+  `test34` (`relation_insert_target_native` zzwt, `portal_order_native` zzpdo portals + aliases,
+  `save_append_import_native` zzapx1); `tm_emit_row_context_native` writes `test65`'s own
+  `test167` instead of `test3`'s `test52`; `ontology_tld_native` layer 2 gives `zztl0` the
+  `ontology1` relation every installed `<tld>0` carries; `tool_propagate_component_data_drive`'s
+  mono-value probe uses `test6265` (a text area test2 composes) instead of an arbitrary install
+  text area; `ws_a_write_path` writes `test52` (composed by test2) instead of `testmint1002`;
+  `media_timecode` (tool_tc) writes test3's translatable `test17` instead of `dd1005` on test2;
+  `media_ingest_properties_native`'s av section composes the shared filename target in its own
+  request_config (on the install both media components live in ONE real section, rsc2). No parity fixture reads these doors; no fixture change, no re-harvest.

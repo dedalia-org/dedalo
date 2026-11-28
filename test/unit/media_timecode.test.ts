@@ -216,9 +216,11 @@ describe('tool_tc change_all_timecodes validation', () => {
  * pass by coincidence.
  */
 describe('tool_tc change_all_timecodes — the write', () => {
-	const SECTION_TIPO = 'test2';
+	const SECTION_TIPO = 'test3';
 	const TABLE = 'matrix_test';
-	const COMPONENT_TIPO = 'dd1005'; // component_text_area, ontology-translatable, string column
+	// component_text_area of test3, ontology-translatable, string column — a key the
+	// section STORES (the save door refuses a foreign one, WC-2026-11-28-save-section-membership)
+	const COMPONENT_TIPO = 'test17';
 	const SECTION_ID = 906101;
 	const principal: Principal = { userId: -1, isGlobalAdmin: true, isDeveloper: true };
 

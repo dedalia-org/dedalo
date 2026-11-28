@@ -43,7 +43,7 @@
  *
  * Scratch surface: test3 records created at runtime (the generic `test` TLD:
  * `test52` component_input_text is the ordering column) and two scratch portal
- * nodes on a `zz` TLD (orphan parent, torn down after): `zzpdo1` declares
+ * nodes on a `zz` TLD (box-parked under test3's test34, torn down after): `zzpdo1` declares
  * `order: asc` + `sort_by_column` on test52, `zzpdo2` only `sort_by_column`.
  * The observer re-sort legs add host-declared portals (a host portal must be DECLARED by
  * its host section — an orphan portal hosts nothing): `zzpdo10` host section,
@@ -243,11 +243,11 @@ async function stored(sectionId: number, tipo: string): Promise<unknown[]> {
 	return rows[0]?.value ?? [];
 }
 
-/** A scratch (orphan) portal node with the given request_config. */
+/** A scratch portal node (box-parked under test3) with the given request_config. */
 async function upsertScratchPortal(tipo: string, requestConfig: unknown[]): Promise<void> {
 	await upsertDdOntologyNode({
 		tipo,
-		parent: `${TLD}999999`, // orphan: a valid tipo no node carries (SURF-1 grammar)
+		parent: 'test34', // box-parked under test3 (test34 `box elements`): a stored key of test3 records, outside every section walk (WC-2026-11-28-save-section-membership)
 		model: 'component_portal',
 		tld: TLD,
 		term: { 'lg-spa': `scratch portal order ${tipo}` },
@@ -837,7 +837,7 @@ describe('alias — the declared order is asked by the DATA tipo: context, refus
 	const aliasNode = (tipo: string, target: string, declared: boolean) =>
 		upsertDdOntologyNode({
 			tipo,
-			parent: `${TLD}999999`,
+			parent: 'test34', // box-parked under test3: the alias door is a stored key of its records
 			model: 'component_alias',
 			tld: TLD,
 			term: { 'lg-spa': `scratch alias ${tipo}` },

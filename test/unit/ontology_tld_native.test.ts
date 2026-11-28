@@ -172,6 +172,20 @@ describe('layer 1 — the birth stamp', () => {
 // ---------------------------------------------------------------------------
 
 describe('layer 2 — the save refusal', () => {
+	// The `<tld>0` node as every installed one carries it (relations → ontology1, the
+	// section whose components its records store): the save door refuses a component
+	// the record's section does not store (WC-2026-11-28-save-section-membership), and
+	// `ontology7` is stored by `zztl0` only through that relation.
+	beforeEach(async () => {
+		await sql.unsafe(
+			`INSERT INTO dd_ontology (tipo, tld, model, is_main, term, relations)
+			 VALUES ($1, $2, 'section', true, $3::text::jsonb, $4::text::jsonb)
+			 ON CONFLICT (tipo) DO NOTHING`,
+			[SECTION, TLD, JSON.stringify({ 'lg-eng': TLD }), JSON.stringify([{ tipo: 'ontology1' }])],
+		);
+		await clearOntologyDerivedCaches();
+	});
+
 	const save = (changedData: { action: string; value: unknown }[], sectionId = 1) =>
 		saveComponentData({
 			componentTipo: TLD_COMPONENT,

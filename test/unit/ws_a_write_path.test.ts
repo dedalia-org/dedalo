@@ -53,12 +53,12 @@ const RAG_SAVE_ID = 917032;
 /** Scratch counter tipo for the self-heal scenario (rows + counter cleaned). */
 const COUNTER_TIPO = 'zztws1';
 
-/** Seed a matrix_test record whose string column carries two testmint1002 items. */
+/** Seed a matrix_test record whose string column carries two test52 items. */
 async function seedTwoItemRecord(sectionId: number): Promise<void> {
 	await cleanScratchRecord(TEST_SECTION_TIPO, sectionId);
 	await createScratchRecord(TEST_SECTION_TIPO, sectionId, {
 		string: {
-			testmint1002: [
+			test52: [
 				{ id: 1, lang: 'lg-spa', value: 'first-original' },
 				{ id: 2, lang: 'lg-spa', value: 'second-original' },
 			],
@@ -82,7 +82,7 @@ describe('S1-02 — tx-wrapped save (DEC-01: stronger than the PHP oracle)', () 
 
 		const saveItem = (id: number, value: string) =>
 			saveComponentData({
-				componentTipo: 'testmint1002', // input_text → string column, translatable
+				componentTipo: 'test52', // input_text → string column, translatable
 				sectionTipo: TEST_SECTION_TIPO,
 				sectionId: LOST_UPDATE_ID,
 				lang: 'lg-spa',
@@ -101,7 +101,7 @@ describe('S1-02 — tx-wrapped save (DEC-01: stronger than the PHP oracle)', () 
 
 		const after = await readMatrixRecord(TEST_TABLE, TEST_SECTION_TIPO, LOST_UPDATE_ID);
 		const items = (after?.columns.string as Record<string, { id: number; value: string }[]>)
-			?.testmint1002;
+			?.test52;
 		const byId = new Map((items ?? []).map((item) => [Number(item.id), item.value]));
 		// BOTH edits survived — the lost-update window is closed.
 		expect(byId.get(1)).toBe('first-UPDATED');
@@ -192,12 +192,12 @@ describe('S2-02 — delete atomicity and racing-writer detection', () => {
 	test('updateMatrixKeysData reports 1 for a live record, 0 for a vanished one', async () => {
 		await seedTwoItemRecord(LOST_UPDATE_ID);
 		const hit = await updateMatrixKeysData(TEST_TABLE, TEST_SECTION_TIPO, LOST_UPDATE_ID, [
-			{ column: 'string', key: 'testmint1002', value: [{ id: 1, lang: 'lg-spa', value: 'x' }] },
+			{ column: 'string', key: 'test52', value: [{ id: 1, lang: 'lg-spa', value: 'x' }] },
 		]);
 		expect(hit).toBe(1);
 		await cleanScratchRecord(TEST_SECTION_TIPO, LOST_UPDATE_ID);
 		const miss = await updateMatrixKeysData(TEST_TABLE, TEST_SECTION_TIPO, LOST_UPDATE_ID, [
-			{ column: 'string', key: 'testmint1002', value: [{ id: 1, lang: 'lg-spa', value: 'x' }] },
+			{ column: 'string', key: 'test52', value: [{ id: 1, lang: 'lg-spa', value: 'x' }] },
 		]);
 		expect(miss).toBe(0); // concurrently-deleted record is DETECTABLE (S2-02)
 	}, 30000);
@@ -248,7 +248,7 @@ describe('S2-13 — RAG record events fire from the write/delete pipelines', () 
 		try {
 			await seedTwoItemRecord(RAG_SAVE_ID);
 			const saved = await saveComponentData({
-				componentTipo: 'testmint1002',
+				componentTipo: 'test52',
 				sectionTipo: TEST_SECTION_TIPO,
 				sectionId: RAG_SAVE_ID,
 				lang: 'lg-spa',

@@ -84,7 +84,7 @@ const DUP_TEXT_NOTE_ID = 935004;
 const LANG = 'lg-spa';
 const SELECT_TIPO = 'test91'; // component_select   → SELECT family
 const PORTAL_TIPO = 'test80'; // component_portal   → PORTAL family
-const SCALAR_TIPO = 'test52'; // component_input_text → scalar cell
+const SCALAR_TIPO = 'test167'; // component_input_text of test65 → scalar cell (a stored key: the save door refuses a foreign one, WC-2026-11-28-save-section-membership)
 const ADMIN: Principal = { userId: -1, isGlobalAdmin: true, isDeveloper: true };
 
 type Item = Record<string, unknown>;
@@ -573,7 +573,7 @@ describe('emitTmRow — the per-component history surface', () => {
 			{ id: 1, lang: 'lg-nolan', value: `select [${SELECT_TIPO}]` },
 		]);
 		expect(itemOf(data, historyScalarRowId, 'dd577').entries).toEqual([
-			{ id: 1, lang: 'lg-nolan', value: `input_text [${SCALAR_TIPO}]` },
+			{ id: 1, lang: 'lg-nolan', value: `input text 9 [${SCALAR_TIPO}]` },
 		]);
 		// Cross-talk floor: a history row carries ONLY its own component's value.
 		expect(itemOf(data, historySelectRowId, SCALAR_TIPO).entries).toEqual([]);

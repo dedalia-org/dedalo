@@ -32,13 +32,16 @@
  */
 
 import { DedaloError } from '../errors/dedalo_error.ts';
-import {
-	getModelByTipo,
-	getOrderedSubtree,
-	getSectionDefinitionTipos,
-} from '../ontology/resolver.ts';
+import { getOrderedSubtree, getSectionDefinitionTipos } from '../ontology/resolver.ts';
 import { resolveVirtualEditScope } from '../ontology/virtual_scope.ts';
 import { sectionInfoComponents } from '../resolve/section_elements_context.ts';
+import {
+	composedComponentTipos,
+	definitionComponentTipos,
+	isAnchoredDataframeSlot,
+	isMemberDataframeSlot,
+	sectionInfoTipos,
+} from '../section/record/stored_members.ts';
 import type { Principal } from '../security/permissions.ts';
 
 /** One importable component of a section: its tipo and its listed model. */
@@ -80,7 +83,9 @@ export function foreignComponentSentence(tipo: string, sectionTipo: string): str
  * (importSectionComponents): THE DEFINITIONS WALK of the real section
  * (getSectionDefinitionTipos — box-elements subtrees INCLUDED: a box-parked
  * component, e.g. a code field a MARC21/Zotero map fills, is a stored key of
- * the section's records, never a foreign one), minus a virtual's excluded
+ * the section's records, never a foreign one) plus a COMPOSED form's own
+ * request_config components (the save door's walks, stored_members.ts — one
+ * reading of "stored key", the import narrowing it below), minus a virtual's excluded
  * subtrees, plus the section-info components for a global admin (the rule
  * above). COMPONENTS ONLY (runtime model `component_*`): a grouper, list,
  * button, section_map or box container is no stored key, and a NESTED SECTION
@@ -97,13 +102,13 @@ export async function importSectionStoredTipos(
 ): Promise<Set<string>> {
 	const { realTipo, excludeSet } = await resolveVirtualEditScope(sectionTipo);
 	const pruned = await prunedExcludedSubtrees(excludeSet);
-	const stored: string[] = [];
-	for (const tipo of await getSectionDefinitionTipos(realTipo)) {
-		if (!pruned.has(tipo) && (await isComponentTipo(tipo))) stored.push(tipo);
-	}
-	const info =
-		stored.length > 0 && principal.isGlobalAdmin ? await sectionInfoComponents(sectionTipo) : [];
-	return new Set([...stored, ...info.map((component) => component.tipo)]);
+	const composed = await composedComponentTipos([sectionTipo, realTipo]);
+	const stored = [
+		...(await definitionComponentTipos(realTipo, pruned)),
+		...composed.filter((tipo) => !pruned.has(tipo)),
+	];
+	const info = principal.isGlobalAdmin ? await sectionInfoTipos(sectionTipo, stored.length) : [];
+	return new Set([...stored, ...info]);
 }
 
 /** Each excluded tipo plus its whole definitions-walk subtree (box-parked included). */
@@ -115,14 +120,11 @@ async function prunedExcludedSubtrees(excludeSet: Iterable<string>): Promise<Set
 	return pruned;
 }
 
-/** A runtime `component_*` model: the only node kind that is a stored record key. */
-async function isComponentTipo(tipo: string): Promise<boolean> {
-	return (await getModelByTipo(tipo))?.startsWith('component_') === true;
-}
-
 /**
  * The tipos of `tipos` that are NOT members of `sectionTipo`
- * (importSectionStoredTipos), in input order, de-duplicated.
+ * (importSectionStoredTipos), in input order, de-duplicated. A DATAFRAME SLOT
+ * outside the walk is a member when a member main declares it, or when its main
+ * anchors it on this section (stored_members.ts — the save door's same rule).
  */
 export async function foreignComponentTipos(
 	tipos: Iterable<string>,
@@ -133,26 +135,10 @@ export async function foreignComponentTipos(
 	const outside = [...new Set(tipos)].filter((tipo) => !members.has(tipo));
 	const foreign: string[] = [];
 	for (const tipo of outside) {
-		if (!(await isMemberDataframeSlot(tipo, members))) foreign.push(tipo);
+		if (await isMemberDataframeSlot(tipo, members)) continue;
+		if (!(await isAnchoredDataframeSlot(sectionTipo, tipo))) foreign.push(tipo);
 	}
 	return foreign;
-}
-
-/**
- * A DATAFRAME SLOT outside the section's subtree is still a stored key of its
- * records when a member MAIN declares it (resolveDataframeSlotTipos: a child, an
- * own-config ddo, or the model's fixed frame — component_iri → dd560, a `dd`
- * node no section carries): its frames live in the record's relation bag. Asked
- * only of a non-member whose model IS component_dataframe.
- */
-async function isMemberDataframeSlot(tipo: string, members: ReadonlySet<string>): Promise<boolean> {
-	if ((await getModelByTipo(tipo)) !== 'component_dataframe') return false;
-	// Dynamic: the slot module reaches the time machine and the write path.
-	const { resolveDataframeSlotTipos } = await import('../relations/dataframe_slots.ts');
-	for (const main of members) {
-		if ((await resolveDataframeSlotTipos(main)).includes(tipo)) return true;
-	}
-	return false;
 }
 
 /**

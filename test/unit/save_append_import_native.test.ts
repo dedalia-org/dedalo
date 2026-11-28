@@ -232,7 +232,7 @@ beforeAll(async () => {
 	await deleteTldNodes(CAP_TLD);
 	await upsertDdOntologyNode({
 		tipo: CAPPED,
-		parent: `${CAP_TLD}999999`, // orphan: a valid tipo no node carries (SURF-1 grammar)
+		parent: 'test34', // box-parked under test3 (test34 `box elements`): a stored key of test3 records, outside every section walk (WC-2026-11-28-save-section-membership)
 		model: 'component_portal',
 		tld: CAP_TLD,
 		term: { 'lg-spa': 'scratch append cap portal' },

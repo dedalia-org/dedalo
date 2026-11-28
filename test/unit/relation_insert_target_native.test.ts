@@ -207,8 +207,11 @@ async function buildCallerNode(
 		 VALUES ($1, $2, $6, $3, $4::text::jsonb, false, false, false, $5::text::jsonb)`,
 		[
 			tipo,
-			// Orphan parent: no section walk can reach these nodes.
-			`${CALLER_TLD}999999`, // a valid tipo no node carries (SURF-1 grammar)
+			// Box-parked under test3 (test34 `box elements`): no section walk reaches
+			// them, yet they are stored keys of test3 records — the save door refuses
+			// a component the record's section does not store
+			// (WC-2026-11-28-save-section-membership).
+			'test34',
 			CALLER_TLD,
 			JSON.stringify({ 'lg-spa': `scratch insert caller ${tipo}` }),
 			JSON.stringify(properties),

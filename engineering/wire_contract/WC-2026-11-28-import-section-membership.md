@@ -46,3 +46,9 @@
   box-parked nodes, so a box-parked component under an excluded grouper stayed a member. Both fixed
   in `importSectionStoredTipos`; gate cases K (scratch real section `zzimem30`) and L (its virtual
   `zzimem40` excluding the grouper), red before.
+- **Addendum (same day, save-door sibling — WC-2026-11-28-save-section-membership):** the walks
+  moved to `src/core/section/record/stored_members.ts`, shared with the save door. The import
+  membership now also admits a COMPOSED form's components (the section's / its real section's own
+  `request_config` show.ddo_map entries on its own record — `test2` composes `test52`; was:
+  refused as foreign though the section's form edits it) and a dataframe slot its main ANCHORS on
+  this section (ddo `section_tipo`). Exclusion pruning and the admin-only section info unchanged.

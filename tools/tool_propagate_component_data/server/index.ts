@@ -18,6 +18,11 @@
  *     the dd128-aware pair, the write scope) on the row's OWN coordinates — the
  *     SQO may reach another section than the declared one (TOOLS-01) — and the
  *     row's GRANT addresses the write. A refused row is reported, never written.
+ * LEVEL IS NOT MEMBERSHIP (a global admin holds 3 on every tipo): the declared
+ * component must be one the declared section STORES (stored_members.ts,
+ * refused up front), and the save door asks the same of every row's own
+ * section, so a row of a section that does not store it is reported, never
+ * written (RCD-50 sibling, WC-2026-11-28-save-section-membership).
  * The hand-rolled per-row pair + scope check it replaces is gone.
  *
  * BACKGROUND: the handler publishes a throttled progress frame per record (the
@@ -76,6 +81,7 @@ import {
 	isLangSlicedModel,
 	saveComponentData,
 } from '../../../src/core/section/record/save_component.ts';
+import { assertSectionStoresTipo } from '../../../src/core/section/record/stored_members.ts';
 import { canonicalStoredItems } from '../../../src/core/section/record/value_shape.ts';
 import { isFixedDataframeSlot, type Principal } from '../../../src/core/security/permissions.ts';
 import {
@@ -286,6 +292,13 @@ async function propagateComponentData(ctx: ToolActionContext): Promise<ToolRespo
 		{ section_tipo: sectionTipo, tipo: componentTipo },
 		{ level: 2, door: PROPAGATE_DOOR },
 	);
+
+	// THE DECLARED TARGET'S MEMBERSHIP (stored_members.ts; RCD-50 sibling): a
+	// component the declared section does not store would land as a foreign key
+	// in every matched record — refused before the search and the dd800 mint.
+	// Each row's own section is asked again by the save door (a row of another
+	// section is reported, never written).
+	await assertSectionStoresTipo(sectionTipo, [componentTipo, await resolveDataTipo(componentTipo)]);
 
 	const model = await getModelByTipo(componentTipo);
 	if (model === null) {

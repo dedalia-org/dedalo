@@ -107,6 +107,7 @@ import type { AppendMergeResult, RelationAppendValidator } from './append_merge.
 import { beginSaveHistory, finishSaveHistory } from './bulk_capture.ts';
 import { iriLabelIdRefusal } from './iri_label_guard.ts';
 import { applyItemGate } from './item_gates.ts';
+import { assertSectionStoresTipo } from './stored_members.ts';
 import { valueShapeRefusal } from './value_shape.ts';
 import { applyWriteValueGates } from './write_value_gates.ts';
 
@@ -1170,6 +1171,17 @@ export async function saveComponentData(request: SaveRequest): Promise<SaveResul
 	// there is nothing to roll back and no row to lock (see assertNotExternalWrite).
 	// After the alias hop, so an alias door onto an external tipo is refused too.
 	await assertNotExternalWrite(effectiveRequest.componentTipo, effectiveRequest.sectionTipo);
+	// THE SECTION-MEMBERSHIP LAW (stored_members.ts; RCD-50 sibling,
+	// WC-2026-11-28-save-section-membership): a tipo the record's section does not
+	// store is data of nothing — a foreign key no form, list or diffusion reads —
+	// and no LEVEL can refuse it (a global admin holds 3 on every tipo). Same
+	// pre-transaction reasoning: a property of the ontology. The alias door is a
+	// member when the ALIAS is (its data tipo lands wherever the target lives).
+	await assertSectionStoresTipo(
+		effectiveRequest.sectionTipo,
+		[request.componentTipo, dataTipo],
+		effectiveRequest.sectionId,
+	);
 	// ONT-TLD, same pre-transaction reasoning: the required value is a property of
 	// the section, so nothing to roll back and no row to lock.
 	const tldRefusal = ontologyTldRefusal(effectiveRequest);

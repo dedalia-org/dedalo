@@ -24,6 +24,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { config } from '../../src/config/config.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { termByTipo } from '../../src/core/ontology/labels.ts';
+import { getModelByTipo } from '../../src/core/ontology/resolver.ts';
 import { runWithRequestLangs } from '../../src/core/resolve/request_lang.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
@@ -146,14 +147,12 @@ describe('propagate_component_data — gates', () => {
 
 	test("'add' is refused on a mono-value model", async () => {
 		const run = await handler();
-		// component_select declares the `monovalue` facet; test2 has no select child,
-		// so use the section's own dd-level select if present — otherwise assert
-		// the guard through a model that IS mono-value on this install.
-		const monoTipo = (await sql`
-			SELECT tipo FROM dd_ontology WHERE model = 'component_text_area' LIMIT 1
-		`) as { tipo: string }[];
-		const tipo = monoTipo[0]?.tipo;
-		expect(typeof tipo).toBe('string');
+		// component_text_area declares the `monovalue` facet. A text area test2
+		// STORES (its own request_config shows test6265 on its record): the
+		// membership refusal runs first, so an arbitrary install text area would
+		// answer `request.invalid_data` instead (WC-2026-11-28-save-section-membership).
+		const tipo = 'test6265';
+		expect(await getModelByTipo(tipo)).toBe('component_text_area');
 		const refusal = await refusalOf(
 			run(contextOf(optionsFor({ component_tipo: tipo, action: 'add' }))),
 		);

@@ -119,6 +119,9 @@ if (image === null) throw new Error('component_image spec missing');
  * The filename target is deliberately ONE component shared by both media
  * components — that is the install shape the audit describes, and it is what makes
  * `resolveMediaCompanionTargets(IMAGE_COMPONENT).filenameTipo` equal the av one.
+ * (On the install both media components live in ONE real section; here the av
+ * section composes the shared target in its own request_config, so it is a stored
+ * key of its records.)
  */
 const IMAGE_SECTION = 'zzmip1';
 const IMAGE_COMPONENT = 'zzmip3';
@@ -176,6 +179,24 @@ const ONTOLOGY = situation({
 			order_number: 91,
 			term: { 'lg-eng': 'Ingest properties — av section' },
 			relations: [{ tipo: 'test24' }],
+			// Its form COMPOSES the shared filename target (a node of the image
+			// section): without it the target is no key of an av record and the save
+			// door refuses the companion write (WC-2026-11-28-save-section-membership).
+			properties: {
+				source: {
+					request_config: [
+						{
+							show: {
+								ddo_map: [AV_COMPONENT, AV_DURATION_TARGET, AV_FILENAME_TARGET].map((tipo) => ({
+									tipo,
+									parent: 'self',
+									section_tipo: 'self',
+								})),
+							},
+						},
+					],
+				},
+			},
 		},
 		{ tipo: 'zzmip11', parent: AV_SECTION, model: 'section_group', order_number: 1 },
 		{
