@@ -689,15 +689,31 @@
 	>.debug_info_bar {
 		contain: content;
 		background-color: @color_grey_4_light;
-		width: 100%;
+		// width:0 + min-width:100%: the nowrap line adds NOTHING to the
+		// ancestors' intrinsic width (width:100% still counts its content
+		// there and widened the page), yet the bar fills the menu
+		width: 0;
+		min-width: 100%;
 		margin: 0px;
 		padding: 0.35rem;
 		padding-left: 0px;
 		padding-bottom: 0.5rem;
 		display: flex;
-		flex-wrap: wrap;
 		flex-basis: 100%;
 		align-items: center;
+		// ONE line at every width: when the values do not fit, the line scrolls
+		// sideways (same as the compact view below) instead of wrapping to 2-3
+		// lines and pushing the page down.
+		flex-wrap: nowrap;
+		overflow-x: auto;
+		overflow-y: hidden;
+		white-space: nowrap;
+		-webkit-overflow-scrolling: touch;
+		scrollbar-width: none;
+
+		&::-webkit-scrollbar {
+			display: none; // the line scrolls by swipe/shift+wheel; a bar would add height
+		}
 		// line-height: var(--menu_heigth);
 		line-height: 1.3rem;
 		min-height: var(--menu_heigth);
@@ -710,6 +726,7 @@
 		}
 
 		>div {
+			flex: 0 0 auto; // keep each value whole; the line scrolls instead
 			padding-left: 1em;
 			color: var(--debug_info_bar_text);
 			font-size: 94%;
@@ -754,15 +771,11 @@
 			}
 		}
 
+		// pushed right while there is room; scrolls with the line when not
+		// (absolute would overlap the other values on a full line)
 		.ip_server {
-			position: absolute;
-			right: 1rem;
-
-			@media screen and (max-width: @width_break_point_3) {
-				// 1185px
-				position: relative;
-				margin-left: 1rem;
-			}
+			margin-left: auto;
+			padding-right: 1rem;
 		}
 
 		// COMPACT (tablet + phone). The strip is developer chrome; left to wrap
@@ -771,26 +784,11 @@
 		// reachable and nothing is hidden.
 		@media screen and (max-width: @width_break_point_0) {
 			min-height: 0;
-			// the strip is a flex item of the (flex) menu: without min-width:0
-			// its nowrap content would force the whole menu wider than the phone
-			min-width: 0;
 			max-width: 100vw;
 			padding: 0.1rem 0.5rem;
 			font-size: 0.8rem;
 			line-height: 1.4rem;
-			flex-wrap: nowrap;
-			overflow-x: auto;
-			overflow-y: hidden;
-			white-space: nowrap;
-			-webkit-overflow-scrolling: touch;
-			scrollbar-width: none;
-
-			&::-webkit-scrollbar {
-				display: none; // the line scrolls by swipe; a bar would add height
-			}
-
 			>div {
-				flex: 0 0 auto; // keep each value whole; the line scrolls instead
 				padding-left: 0.75rem;
 			}
 
