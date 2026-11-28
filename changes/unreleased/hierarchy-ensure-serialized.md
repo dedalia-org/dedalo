@@ -12,3 +12,6 @@ could each find the terms section empty and each create a root, leaving two root
 "root ambiguous" warning on every later check. Now each run locks the hierarchy record
 first and does all of its work in one database transaction: a second run waits for the
 first and keeps the root it created. An error during a run undoes that run's changes.
+The same holds across two hierarchy records that point at the same terms section, and
+for a term being created in that section at the same moment: the run waits and links
+the existing term.

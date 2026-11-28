@@ -76,7 +76,7 @@
 
 import { compareLocators } from '../concepts/locator.ts';
 import { lockOntologyProjection } from '../db/dd_ontology.ts';
-import { updateMatrixKeyData } from '../db/matrix_write.ts';
+import { counterTableFor, updateMatrixKeyData } from '../db/matrix_write.ts';
 import { isInTransaction, sql, withTransaction } from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import type { ReconcileDefinition } from '../reconcile/registry.ts';
@@ -293,6 +293,48 @@ type RootPick =
 	| { kind: 'empty' }
 	| { kind: 'one'; sectionId: number }
 	| { kind: 'ambiguous'; parentless: 'several' | 'none' };
+
+/**
+ * The advisory-lock class (int4) of the per-TARGET-SECTION root-link lock: the
+ * key is (class, hashtext(section tipo)). See {@link lockRootLink}.
+ */
+export const HIERARCHY_ROOT_LINK_LOCK_CLASS = 17580006;
+
+/**
+ * Serialize the root link rule's check-then-mint on the TARGET section (RCD-46
+ * review): the registry row lock orders two ensures of ONE registry record, but
+ * two records may declare the same target (a doubled registry, a foreign
+ * pairing — see isOwnProvisionedSection), and an ordinary New-button create may
+ * be in flight there. Taken inside the ensure's transaction, BEFORE
+ * pickRootRecord, in this order:
+ *   1. the advisory lock (HIERARCHY_ROOT_LINK_LOCK_CLASS, target) — every ensure
+ *      of the section, whatever registry record, waits for the one holding it
+ *      (also when the section has no counter row yet);
+ *   2. the section's counter row FOR UPDATE — the allocator holds it from a
+ *      create's insert to its COMMIT, so an in-flight create commits first and
+ *      pickRootRecord's next statement sees its record ('one': linked, not a
+ *      second mint).
+ * Residual (documented): the FIRST create ever in a section (no counter row to
+ * wait on) racing an ensure can still leave two parentless records.
+ */
+async function lockRootLink(targetSectionTipo: string): Promise<void> {
+	if (!isInTransaction()) {
+		throw new DedaloError('internal.invariant', {
+			message:
+				'lockRootLink: called outside a transaction; the lock would be ineffective (call inside withTransaction)',
+			coordinates: { section_tipo: targetSectionTipo },
+		});
+	}
+	await sql.unsafe('SELECT pg_advisory_xact_lock($1::int, hashtext($2))', [
+		HIERARCHY_ROOT_LINK_LOCK_CLASS,
+		targetSectionTipo,
+	]);
+	const table = await getMatrixTableFromTipo(targetSectionTipo);
+	if (table === null) return;
+	await sql.unsafe(`SELECT 1 FROM ${counterTableFor(table)} WHERE tipo = $1 FOR UPDATE`, [
+		targetSectionTipo,
+	]);
+}
 
 async function pickRootRecord(sectionTipo: string): Promise<RootPick> {
 	if (!(await sectionHasRecords(sectionTipo))) return { kind: 'empty' };
@@ -1269,6 +1311,7 @@ async function ensureRootTerm(
 			if (restamped) changed.push(`${componentTipo}: locator normalized`);
 		}
 	} else {
+		await lockRootLink(targetSectionTipo);
 		const pick = await pickRootRecord(targetSectionTipo);
 		if (pick.kind === 'ambiguous') {
 			return {

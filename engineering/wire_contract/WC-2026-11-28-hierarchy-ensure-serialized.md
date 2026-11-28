@@ -21,3 +21,19 @@
   to a caller's transaction (`rebuildHierarchy`, the installer) both are the caller's.
   Answer shapes unchanged.
 - **Gate reconciliation:** no parity gate replays an ensure; no fixture change.
+
+## Addendum 2026-11-28 — the root link rule also locks the TARGET section (RCD-46 review)
+
+The registry row lock orders two ensures of ONE `hierarchy1` record only. Two records
+declaring the same target section (a genuinely doubled registry, a foreign pairing —
+`isOwnProvisionedSection`) both read "empty" and both minted; so did an ensure racing an
+ordinary create in flight there. Now `ensureRootTerm`, before `pickRootRecord`, takes
+`lockRootLink(target)`: the two-int advisory lock (`HIERARCHY_ROOT_LINK_LOCK_CLASS`
+17580006, `hashtext(target)`), then the target's counter row `FOR UPDATE` (the allocator
+holds it from a create's insert to its COMMIT, so the ensure then sees that record and
+LINKS it). Lock order: registry row → target advisory → target counter row. Residual: the
+first create ever in a section (no counter row yet) racing an ensure. Answer shapes
+unchanged. Gate: the same file — two registry twins (900046/900047, same TLD) × 2 racers
+with no counter rows → one root, both records link it; an uncommitted create held while
+an ensure runs → the ensure blocks, then links that record. The gate's sweep now purges
+the scratch records' activity rows and counter rows and asserts zero residue.
