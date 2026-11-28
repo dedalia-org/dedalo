@@ -17,27 +17,70 @@
  * identifier never waits. The wiring half pins that the create path takes that claim
  * and that the importers' shipped configs name the same section + code component.
  *
- * No record is written: the gate measures the lock queue only (rsc205 is not in the
- * suite DB, and the race is decided by the lock, before any write).
+ * THE SERIES TWIN (review residual, same day). The acquisition also creates rsc212
+ * Series by their name (rsc214) under a private key (`rsc212:name:<folded>`) while
+ * the Zotero `container-title` link finds-or-creates the same Series under the
+ * link lock (import_link.ts `lockRecordName`, `rsc212_name:rsc214:<trimmed>`):
+ * disjoint again. The acquisition now takes that lock (`claimSeriesName`).
+ *
+ * THE IMPORT SIDE IS THE IMPORTERS' OWN CODE, never a copy of their key: the
+ * shipped Zotero config read by `readZoteroConfig`, the item mapped by
+ * `mapCslItem`, the code spelled by `claimSpellings` and locked by `lockCodeClaim`
+ * (the doors import_execute.ts `claimedRecord` takes), the link locked by
+ * `lockLinkNames` (the door `writeMappedRecord` takes). An importer that changed
+ * its key or spelling reds here instead of splitting the doors silently.
+ *
+ * No record is written: the gate measures the lock queue only (rsc205/rsc212 are
+ * not in the suite DB, and the race is decided by the lock, before any write).
  */
 
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { acquireValueClaimLock, sql, withTransaction } from '../../src/core/db/postgres.ts';
+import { sql, withTransaction } from '../../src/core/db/postgres.ts';
+import { claimSpellings } from '../../src/core/tools/import_code_lookup.ts';
+import { lockCodeClaim } from '../../src/core/tools/import_execute.ts';
+import { lockLinkNames } from '../../src/core/tools/import_link.ts';
+import { mapCslItem, readZoteroConfig } from '../../src/core/tools/zotero_map.ts';
 import {
 	CODE_TIPO,
 	claimPublicationCode,
+	claimSeriesName,
 	PUBLICATION_TIPO,
+	SERIES_NAME_TIPO,
+	SERIES_SECTION_TIPO,
 } from '../../tools/tool_bibliography_acquisition/server/lib/domain/publication_claim.ts';
 
 const ROOT = resolve(import.meta.dir, '../..');
 const RUN = `rcd22bib${Date.now().toString(36)}`;
 const id = (name: string) => `revistas.example.test/${RUN}-${name}`;
 
-/** The importers' claim of one code (import_execute.ts claimedRecord, after claimOf's trim). */
+const read = (path: string) => readFileSync(resolve(ROOT, path), 'utf8');
+
+/** The shipped Zotero config, as the importer's server reads it (`getToolConfig`, flat). */
+const ZOTERO = readZoteroConfig(
+	(
+		JSON.parse(read('tools/tool_import_zotero/sample_config.json')) as Record<string, unknown>[]
+	)[0] ?? {},
+);
+const ZOTERO_ID = ZOTERO.idTarget;
+
+/** The importers' claim of one code: their spelling (`claimSpellings`), their lock (`lockCodeClaim`). */
 const importClaim = (code: string) =>
-	acquireValueClaimLock(PUBLICATION_TIPO, CODE_TIPO, code.trim());
+	lockCodeClaim({
+		sectionTipo: ZOTERO.mainSectionTipo ?? '',
+		componentTipo: ZOTERO_ID?.componentTipo ?? '',
+		codes: claimSpellings(code),
+	});
+
+/** The Zotero import's link lock for an item whose `container-title` names `series`. */
+function importSeries(series: string) {
+	const mapped = mapCslItem({ id: id('zotero-item'), 'container-title': series } as never, ZOTERO, {
+		kindOf: new Map(),
+	});
+	expect(mapped.links.length).toBe(1);
+	return () => lockLinkNames(mapped.links);
+}
 
 /** A transaction that holds `claim` until `release()`; `ready` resolves with its pid. */
 function holding(claim: () => Promise<void>) {
@@ -134,6 +177,14 @@ describe('RCD-22 sibling: the acquisition and the importers share one code claim
 		);
 	});
 
+	test('the spelling is the importers: an importer padding its code claims it trimmed', async () => {
+		const code = id('import-padded');
+		await expectQueued(
+			() => claimPublicationCode(code),
+			() => importClaim(` ${code}  `),
+		);
+	});
+
 	test('contrast: another identifier does not wait', async () => {
 		const holder = holding(() => importClaim(id('held')));
 		await holder.ready;
@@ -148,22 +199,30 @@ describe('RCD-22 sibling: the acquisition and the importers share one code claim
 	});
 
 	test('the claim is the importers identity: their shipped configs map the code on this section', () => {
-		for (const tool of ['tool_import_marc21', 'tool_import_zotero']) {
-			const config = JSON.parse(
-				readFileSync(resolve(ROOT, `tools/${tool}/sample_config.json`), 'utf8'),
-			) as unknown;
-			expect(ddoMapEntries(config)).toContainEqual({
-				tipo: CODE_TIPO,
-				section_tipo: PUBLICATION_TIPO,
-			});
-		}
+		expect(ZOTERO.mainSectionTipo).toBe(PUBLICATION_TIPO);
+		expect(ZOTERO_ID?.componentTipo).toBe(CODE_TIPO);
+		const marc21 = JSON.parse(read('tools/tool_import_marc21/sample_config.json')) as unknown;
+		expect(ddoMapEntries(marc21)).toContainEqual({
+			tipo: CODE_TIPO,
+			section_tipo: PUBLICATION_TIPO,
+		});
+	});
+
+	test('wiring: the importers take their claim through the shared spelling + lock', () => {
+		const execute = read('src/core/tools/import_execute.ts');
+		const claimed = execute.slice(execute.indexOf('async function claimedRecord('));
+		expect(claimed.slice(0, claimed.indexOf('\n}\n'))).toContain('await lockCodeClaim(claim);');
+		// The executor's one value-claim door: no second spelling of the lock beside it.
+		expect(execute.split('acquireValueClaimLock(').length - 1).toBe(1);
+		const lookup = read('src/core/tools/import_code_lookup.ts');
+		const claimOf = lookup.slice(lookup.indexOf('function claimOf('));
+		expect(claimOf.slice(0, claimOf.indexOf('\n}\n'))).toContain(
+			'codes: claimSpellings(record.code, record.altCodes),',
+		);
 	});
 
 	test('wiring: the create path claims the code, under the lock, before its re-check', () => {
-		const source = readFileSync(
-			resolve(ROOT, 'tools/tool_bibliography_acquisition/server/index.ts'),
-			'utf8',
-		);
+		const source = read('tools/tool_bibliography_acquisition/server/index.ts');
 		expect(source).not.toContain(`${PUBLICATION_TIPO}:code:`);
 		const body = source.slice(source.indexOf('async function commitOnePublication('));
 		const tx = body.indexOf('const coreResult = await withTransaction(async () => {');
@@ -171,6 +230,55 @@ describe('RCD-22 sibling: the acquisition and the importers share one code claim
 		const claim = body.indexOf('await claimPublicationCode(identifier);', tx);
 		const recheck = body.indexOf('await findExistingPublication(identifier, context);', tx);
 		const create = body.indexOf('await createSectionRecord(PUBLICATION_TIPO', tx);
+		expect(claim).toBeGreaterThan(tx);
+		expect(recheck).toBeGreaterThan(claim);
+		expect(create).toBeGreaterThan(recheck);
+	});
+});
+
+describe('Series twin: the acquisition and the Zotero container-title link share one name lock', () => {
+	test('the link target is this Series name: the shipped Zotero config links container-title there', () => {
+		const link = ZOTERO.entries.find((entry) => entry.name === 'container-title')?.link;
+		expect(link).toEqual({ sectionTipo: SERIES_SECTION_TIPO, componentTipo: SERIES_NAME_TIPO });
+	});
+
+	test('an import holding the series link lock makes the acquisition wait', async () => {
+		const name = `Series ${RUN} import-first`;
+		await expectQueued(importSeries(name), () => claimSeriesName(name));
+	});
+
+	test('an acquisition holding the series name makes the import wait', async () => {
+		const name = `Series ${RUN} acq-first`;
+		await expectQueued(() => claimSeriesName(name), importSeries(name));
+	});
+
+	test('the spelling is the importers: padded names on either side lock trimmed', async () => {
+		const name = `Series ${RUN} padded`;
+		await expectQueued(importSeries(`  ${name} `), () => claimSeriesName(`\t${name}  `));
+	});
+
+	test('contrast: another series name does not wait', async () => {
+		const holder = holding(importSeries(`Series ${RUN} held`));
+		await holder.ready;
+		try {
+			const contender = contending(() => claimSeriesName(`Series ${RUN} other`));
+			await contender.done;
+			expect(contender.state.acquired).toBe(true);
+		} finally {
+			holder.release();
+		}
+		await holder.done;
+	});
+
+	test('wiring: the Series create claims the name, under the lock, before its re-check', () => {
+		const source = read('tools/tool_bibliography_acquisition/server/index.ts');
+		expect(source).not.toContain(`${SERIES_SECTION_TIPO}:name:`);
+		const body = source.slice(source.indexOf('async function findOrCreateSeries('));
+		const tx = body.indexOf('return withTransaction(async () => {');
+		expect(tx).toBeGreaterThan(0);
+		const claim = body.indexOf('await claimSeriesName(name);', tx);
+		const recheck = body.indexOf('await findExistingSeries(name, context);', tx);
+		const create = body.indexOf('await createSectionRecord(SERIES_SECTION_TIPO', tx);
 		expect(claim).toBeGreaterThan(tx);
 		expect(recheck).toBeGreaterThan(claim);
 		expect(create).toBeGreaterThan(recheck);

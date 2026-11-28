@@ -756,6 +756,18 @@ async function resolveBatch(
 }
 
 /**
+ * The SPELLINGS an identifier is claimed under (`CodeClaim.codes`): the code and
+ * its `altCodes`, trimmed, blanks dropped. The ONE derivation — every door that
+ * creates a record keyed by a code claims through it (import_execute.ts
+ * `lockCodeClaim`), the bibliography acquisition included
+ * (tools/tool_bibliography_acquisition/server/lib/domain/publication_claim.ts), so
+ * two doors keying one section + component can never spell one identifier apart.
+ */
+export function claimSpellings(code: string, altCodes: readonly string[] = []): string[] {
+	return [code, ...altCodes].map((spelling) => spelling.trim()).filter((s) => s !== '');
+}
+
+/**
  * The record's identifier CLAIM for the executor (`MappedRecord.codeClaim`,
  * RCD-22): the plan was made outside any transaction, so a record planned as a
  * create or an address claims its spellings and asks THIS lookup again, in its
@@ -764,12 +776,11 @@ async function resolveBatch(
 function claimOf(record: CodedRecord, lookup: BatchLookup): { codeClaim?: CodeClaim } {
 	const target = lookup.target;
 	if (target === undefined || record.code === null) return {};
-	const codes = [record.code, ...(record.altCodes ?? [])].map((code) => code.trim());
 	return {
 		codeClaim: {
 			sectionTipo: target.sectionTipo,
 			componentTipo: target.componentTipo,
-			codes: codes.filter((code) => code !== ''),
+			codes: claimSpellings(record.code, record.altCodes),
 			holder: () => holderOfRecord(record, target, lookup.search),
 			...(lookup.unscoped ? { unscoped: true as const } : {}),
 		},

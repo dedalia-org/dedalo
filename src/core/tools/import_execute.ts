@@ -814,10 +814,24 @@ async function claimedRecord(
 ): Promise<MappedRecord> {
 	const claim = record.codeClaim;
 	if (claim === undefined || record.sectionId !== null) return record;
+	await lockCodeClaim(claim);
+	return reconciledRecord(record, claim, await claim.holder(), { sectionTipo, issues });
+}
+
+/**
+ * Take a code claim's value-claim locks — every spelling once, SORTED (one global
+ * order: no crossed-order deadlock between two claimants of overlapping spellings).
+ * The ONE door every creator keyed by a code queues on: the mapped importers here,
+ * and the bibliography acquisition's Publication create (publication_claim.ts) —
+ * a private key beside it is a second queue, i.e. two records for one key.
+ * Inside the claiming transaction (the primitive refuses outside one).
+ */
+export async function lockCodeClaim(
+	claim: Pick<CodeClaim, 'sectionTipo' | 'componentTipo' | 'codes'>,
+): Promise<void> {
 	for (const code of [...new Set(claim.codes)].sort()) {
 		await acquireValueClaimLock(claim.sectionTipo, claim.componentTipo, code);
 	}
-	return reconciledRecord(record, claim, await claim.holder(), { sectionTipo, issues });
 }
 
 /**

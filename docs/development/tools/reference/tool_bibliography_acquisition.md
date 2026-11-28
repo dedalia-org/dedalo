@@ -74,9 +74,10 @@ Key behaviours to know:
      same default repository id, so it's prefixed with the landing page's own hostname instead;
    - checks for an existing `rsc205` record with that Code **before** opening any transaction (the
      common, no-conflict path), then, inside one transaction, claims the Code
-     (`claimPublicationCode`, `server/lib/domain/publication_claim.ts`: the engine's value-claim
-     lock `acquireValueClaimLock('rsc205', 'rsc137', <trimmed code>)`, the same claim
-     tool_import_marc21 and tool_import_zotero take for their identifiers) and re-checks under it
+     (`claimPublicationCode`, `server/lib/domain/publication_claim.ts`: the importers' own claim
+     door, `lockCodeClaim` over `claimSpellings` — the value-claim lock on
+     `('rsc205', 'rsc137', <trimmed code>)` tool_import_marc21 and tool_import_zotero take for
+     their identifiers) and re-checks under it
      before creating — so two concurrent commits of the same article, or a commit and a concurrent
      import that carries the same Code, can't both miss the lookup and both create it;
    - on create, writes the record's scalar fields (Code, Title, Pages, Publisher, Series number,
@@ -87,8 +88,10 @@ Key behaviours to know:
      recognizes) when the source's `dc:type`/ISSN values match, and writes the **Abstract** once per
      language variant the source actually carries (see below);
    - **before** that transaction, resolves what the links need: the Series (`findOrCreateSeries`,
-     cached per batch by name, same locked-and-rechecked create pattern as the Auction/Entity case
-     in the numismatic tool), each Author as a Person (`findOrCreatePerson`, cached per batch by
+     cached per batch by name, locked and re-checked before creating — the lock is
+     `claimSeriesName`, the importers' `lockRecordName` on `('rsc212', 'rsc214', <trimmed name>)`,
+     the same lock a Zotero import takes when its `container-title` names that Series, so an
+     acquisition and a concurrent import cannot both create it), each Author as a Person (`findOrCreatePerson`, cached per batch by
      `(surname, given name)`) — each find-or-create in its own locked transaction, returning ids —
      and the PDF URL (`pdfUrlForPublication`, which may fetch the landing page; a network fetch
      never holds a transaction open);
@@ -148,7 +151,8 @@ commit/rollback. `foldNameForLock(name)` NFD-decomposes a name, lowercases it, a
 combining-diacritical-marks block (U+0300–U+036F) by code point — the SAME equivalence class
 Postgres's own `f_unaccent` gives the engine's `==` search operator — so e.g. "Martín" and "Martin"
 take the SAME lock instead of two different ones that would otherwise both miss the lookup and both
-create a Person. `findExistingSeries` and `findExistingPerson` additionally never trust the loose accent-insensitive
+create a Person (People only: no importer creates `rsc197` records, so that key has no second door;
+the Series lock is the importers' name lock, above). `findExistingSeries` and `findExistingPerson` additionally never trust the loose accent-insensitive
 search alone: they widen the candidate window past 1 (`LOOKALIKE_WINDOW`, 10) and compare every
 stored item of each candidate's name (surname/given name) **byte-exact** (trimmed) before accepting a
 match, so two genuinely different series or people who happen to share an accent-folded name are

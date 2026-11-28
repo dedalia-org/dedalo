@@ -29,14 +29,35 @@ import { createSectionRecord } from '../section/record/create_record.ts';
 import { saveComponentData } from '../section/record/save_component.ts';
 import type { Principal } from '../security/permissions.ts';
 import { authorizeSectionTarget } from '../security/write_door.ts';
-import { findSectionIdByCode, textAsParagraph } from './import_code_lookup.ts';
+import {
+	findSectionIdByCode,
+	type ImportCodeTarget,
+	textAsParagraph,
+} from './import_code_lookup.ts';
 import type { ConformFailure } from './import_data.ts';
 import type { LinkField, MappedField } from './import_execute.ts';
 import { isFieldWriteRefusal } from './import_field_refusal.ts';
 
+/** The advisory-lock key of one NAME of a target section's name component (trimmed: the lookup's equality). */
+function nameLockKey(componentTipo: string, text: string): string {
+	return `name:${componentTipo}:${text.trim()}`;
+}
+
 /** The link's advisory-lock key (its own key space in the target section). */
 function linkLockKey(link: LinkField): string {
-	return `name:${link.target.componentTipo}:${link.text}`;
+	return nameLockKey(link.target.componentTipo, link.text);
+}
+
+/**
+ * Lock ONE name of `target` — the key every find-or-create of a record BY ITS
+ * NAME queues on: the links here, and the bibliography acquisition's Series
+ * create (tools/tool_bibliography_acquisition, `claimSeriesName`), which makes the
+ * same rsc212 records by the same rsc214 name the Zotero `container-title` link
+ * names. A private key beside it is a second queue: both miss, both create.
+ * Inside the creating transaction (acquireNodeLock refuses outside one).
+ */
+export async function lockRecordName(target: ImportCodeTarget, text: string): Promise<void> {
+	await acquireNodeLock(target.sectionTipo, nameLockKey(target.componentTipo, text));
 }
 
 /**
@@ -49,7 +70,7 @@ export async function lockLinkNames(links: readonly LinkField[]): Promise<void> 
 	for (const link of links) keys.set(`${link.target.sectionTipo}\u0000${linkLockKey(link)}`, link);
 	for (const key of [...keys.keys()].sort()) {
 		const link = keys.get(key) as LinkField;
-		await acquireNodeLock(link.target.sectionTipo, linkLockKey(link));
+		await lockRecordName(link.target, link.text);
 	}
 }
 

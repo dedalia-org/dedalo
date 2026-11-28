@@ -46,7 +46,10 @@ import {
 import {
 	CODE_TIPO,
 	claimPublicationCode,
+	claimSeriesName,
 	PUBLICATION_TIPO,
+	SERIES_NAME_TIPO,
+	SERIES_SECTION_TIPO,
 } from './lib/domain/publication_claim.ts';
 import { parseDcDate, splitAuthorName } from './lib/extraction/parser-utils.ts';
 import { ojsOaiAdapter } from './lib/sources/ojs_oai/adapter.ts';
@@ -88,9 +91,6 @@ const ISSN_TYPE_SECTION_ID = 2;
 const PEOPLE_SECTION_TIPO = 'rsc197'; // also virtual (relations -> rsc75); same storage rule applies
 const PERSON_SURNAME_TIPO = 'rsc86';
 const PERSON_GIVEN_NAME_TIPO = 'rsc85';
-
-const SERIES_SECTION_TIPO = 'rsc212'; // also virtual (relations -> dd22); same storage rule applies
-const SERIES_NAME_TIPO = 'rsc214';
 
 const RELATION_TYPE_LINK = 'dd151';
 const IMPORT_KEY_DIR = 'bibliography_acquisition';
@@ -466,7 +466,9 @@ async function findOrCreateSeries(
 	if (found !== null) return { sectionId: found, created: false };
 
 	return withTransaction(async () => {
-		await acquireDedupLock(`rsc212:name:${foldNameForLock(name)}`);
+		// The importers' name lock (import_link.ts), not a private key: a concurrent Zotero import
+		// whose container-title names this series queues on the same lock (publication_claim.ts).
+		await claimSeriesName(name);
 		const existing = await findExistingSeries(name, context);
 		if (existing !== null) return { sectionId: existing, created: false };
 		const sectionId = await createSectionRecord(SERIES_SECTION_TIPO, context.userId);
