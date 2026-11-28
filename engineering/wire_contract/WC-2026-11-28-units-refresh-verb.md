@@ -89,6 +89,10 @@
   manual's layout tables — an account-owned parent included) and trusts `$SRC` / `ROOT_BIN_DIR`
   only through their judged bindings. Two root commands newly seen are exempted by exact text with
   reasons (the v6 migration's `chown -R` of the media root; the account-removal `find` inspection).
+- **Addendum 4 (2026-11-28, fourth review of 764e352b3b):** gates only — a safe root's binding is
+  judged structurally: the value is the one shell word the shell binds, and every path operand in
+  it goes through the same operand judge (`SRC=/home/x # from $REL` and `SRC=/opt/a; ls "$REL"` red);
+  the manual's layout rows fail closed (a renamed label throws, never a narrower judged set).
 - **Not changed:** the update run still never writes `/etc/systemd` (it offers, root runs); the
   `/health` wire view; a pre-RCD-04 manifest keeps its old `refresh` bytes until the verb re-renders it
   (harmless — nothing reads it).
