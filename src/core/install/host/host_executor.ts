@@ -33,7 +33,7 @@
 import { appendFileSync, existsSync, readdirSync, rmdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Subprocess } from 'bun';
-import { BOOTSTRAP_RULE } from '../../../config/units_refresh_command.ts';
+import { bootstrapMention, routeInstallerCommand } from '../../../config/units_refresh_command.ts';
 import { isDedaloError } from '../../errors/dedalo_error.ts';
 import { DEDALO_DATA_VERSION, formatVersion } from '../../update/version.ts';
 import {
@@ -191,12 +191,12 @@ export function readHostRecord(
 	return plan === null ? null : { plan, state: readStateFile(dir) };
 }
 
-/** The command a resume/abort is typed as (production: as root, through the bootstrap). */
-/** The refusal of a production run without root (its bootstrap spelling and rule: operator_sudo_commands_tripwire). */
-export const PRODUCTION_NOT_ROOT_SENTENCE = `the production route installs packages, a user, units and a site: run it as root — sudo sh install.sh (the same arguments). ${BOOTSTRAP_RULE}`;
+/** The refusal of a production run without root (its bootstrap line: units_refresh_command.ts, the one door). */
+export const PRODUCTION_NOT_ROOT_SENTENCE = `the production route installs packages, a user, units and a site: run it as root, with the same arguments: ${bootstrapMention()}`;
 
-export function hostCommandPrefix(answers: Partial<InstallAnswers>): string {
-	return answers.route === 'production' ? 'sudo sh install.sh' : 'sh install.sh';
+/** The command a resume/abort is typed as (production: as root, through the bootstrap door). */
+export function hostCommand(answers: Partial<InstallAnswers>, args: string): string {
+	return routeInstallerCommand(String(answers.route), args);
 }
 
 /** `--route <r> [--instance <i>]` — what names the record on a resume/abort line. */
@@ -210,23 +210,23 @@ function recordFlags(answers: Partial<InstallAnswers>): string {
  * instance served it removes what the install created, its database included;
  * after, it only partly undoes and keeps the instance.
  */
-function undoHint(ctx: HostRunContext, prefix: string): string {
+function undoHint(ctx: HostRunContext, answers: Partial<InstallAnswers>): string {
+	const flags = recordFlags(answers);
 	if (instanceServed(ctx)) {
-		return `  Or partly undo it:           ${prefix} --abort  (the instance has served: ${keptWhat(ctx)})`;
+		return `  Or partly undo it (the instance has served: ${keptWhat(ctx)}):  ${hostCommand(answers, `${flags} --abort`)}`;
 	}
 	const db = String((ctx.plan as PlanFile).answers.db_database ?? '<db>');
-	return `  Or undo this install:        ${prefix} --abort --confirm-database ${db}  (deletes the database this install created)`;
+	return `  Or undo this install (deletes the database this install created):  ${hostCommand(answers, `${flags} --abort --confirm-database ${db}`)}`;
 }
 
 /** The hint after a failure. */
 function hostHint(ctx: HostRunContext): string[] {
 	const plan = ctx.plan;
 	if (plan === null || ctx.state === null || ctx.request.mode === 'abort') return [];
-	const prefix = `${hostCommandPrefix(plan.answers)} ${recordFlags(plan.answers)}`;
 	return [
 		`  Progress saved: ${join(ctx.runDir, STATE_FILE)} (plan: ${PLAN_FILE}, log: ${LOG_FILE})`,
-		`  Fix the cause, then resume:  ${prefix} --resume`,
-		undoHint(ctx, prefix),
+		`  Fix the cause, then resume:  ${hostCommand(plan.answers, `${recordFlags(plan.answers)} --resume`)}`,
+		undoHint(ctx, plan.answers),
 		...stepHintLines(ctx, plan),
 	];
 }

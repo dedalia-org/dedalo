@@ -85,7 +85,7 @@ import {
 } from './ontology_choice.ts';
 import type { SecretKey } from './run_files.ts';
 import {
-	ENTRY_COMMAND,
+	entryCommand,
 	HELP_LINKS,
 	MARK_TEXT,
 	NOTICE_TEXT,
@@ -2179,13 +2179,12 @@ export function equivalentCommand(answers: InstallAnswers): string[] {
 
 /**
  * The whole "same as" command line of a plan, as the operator types it: the
- * route's own entry command (ENTRY_COMMAND — `sh install.sh` on docker and
- * trial, `sudo sh install.sh` on production, bun on developer), then the
- * flags. Display only; never a secret.
+ * route's own entry command (screen_text.ts entryCommand — the bootstrap door's line
+ * on the host routes, the root one carrying the bootstrap rule; bun on developer),
+ * the flags its arguments. Display only; never a secret.
  */
 export function sameAsCommand(answers: InstallAnswers): string {
-	const entry = (ENTRY_COMMAND[answers.route] ?? ENTRY_COMMAND.developer ?? '').split(' ');
-	return [...entry, ...equivalentCommand(answers).map(shellQuote)].join(' ');
+	return entryCommand(answers.route, equivalentCommand(answers).map(shellQuote).join(' '));
 }
 
 /** One argv token quoted for a POSIX shell (display only). */

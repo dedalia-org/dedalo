@@ -145,6 +145,28 @@
   executable check is judged against what its install line places. The v6 group fix in
   troubleshooting names no installer default: it hands this host's own folders over, as the
   migration's Phase E shows.
+- **Addendum 11 (2026-11-28, ninth review of bc336d5063):** ONE DOOR for the installer's
+  spelling — `src/config/units_refresh_command.ts` holds the only literal `sh install.sh`;
+  `bootstrapCommand` / `bootstrapMention` (production: always with `BOOTSTRAP_RULE`),
+  `installerCommand`, `routeInstallerCommand` build every line. The failed-run hint's resume/abort
+  lines (`hostCommand`, was `hostCommandPrefix`), the TUI's entry command (`entryCommand`, was
+  `ENTRY_COMMAND`), the kept-answers command and the catalog's prose route through it, so a
+  production resume/abort/kept line now carries the rule (`… --resume  # <rule>`). Gate: a Babel
+  census of every string literal and template part under src/, scripts/, tools/ and the client
+  (plus install.sh's own lines) — the spelling outside the door is red, except the
+  publication-agent kit's own install.sh (exact per file); outcome legs drive a failed production
+  run and the kept-answers command through the exact-spelling judgement. RULE C is now an
+  ALLOWLIST: a closed set of sudo options (`-u`, `--preserve-env=`), a program table (exact
+  names or paths, each with its grammar, stale-checked), refused options (`find -exec…`),
+  interpreters without short options, and a root shell that runs only a `$SRC/…` script with no
+  option and no stdin (a downloaded script under /usr/local/src is red); `sudo` is found after
+  `|`, `;`, `&` too. Upgrading's Bun step is now a link to the one verified recipe
+  (`bun_runtime.md`, sha256-checked binary), no second recipe. **OPEN, owner-visible:** the hand
+  install and the runtime update run in one `sudo -i` root shell, whose lines this gate cannot
+  see; the fix chosen is per-line `sudo` (a line the gate cannot see then runs as the operator,
+  never root — fail closed by construction) plus a census of those pages' `$DIR`/`$BIN`
+  bindings. Until that rewrite lands the two pages carry a page-scoped, named, stale-checked
+  `ROOT_SHELL_PAGES` exemption; any other `sudo -i` is red.
 - **Not changed:** the update run still never writes `/etc/systemd` (it offers, root runs); the
   `/health` wire view; a pre-RCD-04 manifest keeps its old `refresh` bytes until the verb re-renders it
   (harmless — nothing reads it).

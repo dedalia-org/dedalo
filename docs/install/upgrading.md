@@ -62,16 +62,7 @@ sudo curl --fail --unix-socket /run/dedalo/dedalo_ts.sock http://localhost/healt
 
 `--frozen-lockfile` refuses to resolve a dependency tree different from the one that was tested: if it errors, the lockfile and `package.json` disagree — fix that upstream, never drop the flag. Three things are yours on such a host, whichever way the code arrives:
 
-**1. The runtime pin.** Before the new code, compare `.bun-version` (`git diff HEAD..<target-ref> -- .bun-version`). If it moved: on this hand-built layout, install the new runtime into the path the unit names, as root — the one command below; on an installer instance, follow [Updating the Bun runtime](bun_runtime.md), which installs beside the old pin and repoints the unit.
-
-```shell
-sudo install -d -o root -g root -m 0755 /usr/local/src/bun-install
-sudo curl -fsSL --proto =https -o /usr/local/src/bun-install/install.sh https://bun.sh/install
-sudo BUN_INSTALL=/opt/dedalo bash /usr/local/src/bun-install/install.sh "bun-v<the new pin>"
-/opt/dedalo/bin/bun --version
-```
-
-Root runs the installer from a file it downloaded into a root-owned folder, never a script piped into its shell.
+**1. The runtime pin.** Before the new code, compare `.bun-version` (`git diff HEAD..<target-ref> -- .bun-version`). If it moved, install the new runtime before the code, as root, by the ONE verified recipe — never a script fetched and run: [Updating the Bun runtime › Get the verified binary](bun_runtime.md#2-get-the-verified-binary) fetches the pinned asset, checks it with `sha256sum -c` against the TARGET release's `.bun-sha256` (stop on anything but `OK`) and installs it root-owned (`install -o root -m 0755`). On an installer instance follow that page to the end: it installs beside the old pin and repoints the unit. On this hand-built layout, install the verified binary into the path the unit names, `/opt/dedalo/bin/bun`, then check `/opt/dedalo/bin/bun --version`.
 
 Because `ExecStart` names that absolute path, installing into it *is* the runtime upgrade.
 

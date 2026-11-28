@@ -39,17 +39,50 @@
 export const BOOTSTRAP_RULE =
 	'`install.sh` is a copy you downloaded, never the one inside the instance folder.';
 
+/**
+ * THE INSTALLER BOOTSTRAP DOOR (RCD-04, ninth review): the ONE literal that spells the
+ * installer's command. Every line the engine, the installer or a script prints that
+ * names it is built here — a production one ALWAYS with `BOOTSTRAP_RULE` — and no other
+ * string literal under src/, scripts/, tools/ or the client may hold the spelling
+ * (operator_sudo_commands_tripwire's literal census).
+ */
+const INSTALLER = 'sh install.sh';
+
+/** The installer and its arguments. */
+function withArgs(args: string): string {
+	return args === '' ? INSTALLER : `${INSTALLER} ${args}`;
+}
+
+/** A production (root) command LINE: `sudo sh install.sh <args>`, the rule as its trailing shell comment, so the line stays pasteable. */
+export function bootstrapCommand(args = ''): string {
+	return `sudo ${withArgs(args)}  # ${BOOTSTRAP_RULE}`;
+}
+
+/** The production (root) bootstrap named at the END of a sentence: `sudo sh install.sh <args> — <rule>`. */
+export function bootstrapMention(args = ''): string {
+	return `sudo ${withArgs(args)} — ${BOOTSTRAP_RULE}`;
+}
+
+/** A docker / trial installer command: the operator's own account, never root (so no rule). */
+export function installerCommand(args = ''): string {
+	return withArgs(args);
+}
+
+/** The installer command of a route: root's bootstrap on production, the operator's own otherwise. */
+export function routeInstallerCommand(route: string, args = ''): string {
+	return route === 'production' ? bootstrapCommand(args) : installerCommand(args);
+}
+
 /** The installer flag of the verb (install_plan.ts INSTALL_CLI_FLAGS). */
 export const REFRESH_UNITS_FLAG = '--refresh-units';
 
 /** The verb for one instance (`instance` as given — the `<i>` placeholder when the caller cannot tell it). */
 export function unitsRefreshCommand(instance: string): string {
-	return `sudo sh install.sh --release "$URL" --release-sha256 "$SHA" -- --route production --instance ${instance} ${REFRESH_UNITS_FLAG}`;
+	return `sudo ${withArgs(`--release "$URL" --release-sha256 "$SHA" -- --route production --instance ${instance} ${REFRESH_UNITS_FLAG}`)}`;
 }
 
-/** Where `$URL` and `$SHA` come from — said beside every offer of the verb. */
-export const UNITS_REFRESH_RECIPE =
-	'URL is the release archive of the version this instance runs, from the official code server (https://master7.dedalo.dev/dedalo/install/code/<X.Y.Z>/<release>.zip); SHA=$(curl -fsSL --proto =https "$URL.sha256" | cut -c1-64), compared with the release listing on GitHub; install.sh is a copy you downloaded (the archive carries it), never one inside the instance folder';
+/** Where `$URL` and `$SHA` come from — said beside every offer of the verb (the bootstrap rule its last words). */
+export const UNITS_REFRESH_RECIPE = `URL is the release archive of the version this instance runs, from the official code server (https://master7.dedalo.dev/dedalo/install/code/<X.Y.Z>/<release>.zip); SHA=$(curl -fsSL --proto =https "$URL.sha256" | cut -c1-64), compared with the release listing on GitHub; ${BOOTSTRAP_RULE}`;
 
 /** The verb and its recipe, as one clause of a sentence. */
 export function unitsRefreshClause(instance: string): string {

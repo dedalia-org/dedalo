@@ -38,7 +38,7 @@
  * it has no undo; done once, a resume skips it (the frozen facts stand).
  */
 
-import { BOOTSTRAP_RULE } from '../../../../config/units_refresh_command.ts';
+import { bootstrapMention } from '../../../../config/units_refresh_command.ts';
 import type { HostCtx, HostPlanCtx, HostRunResult, HostStepDefinition } from '../contract.ts';
 import { gatherHostFacts, type HostFacts } from '../facts.ts';
 import { type FirewallVerdict, firewallVerdict } from '../firewall.ts';
@@ -72,7 +72,7 @@ function refuseAll(problems: readonly string[]): void {
 }
 
 /** The refusal of a production run without root (also what --plan, run as a normal user, leaves out). */
-export const ROOT_REQUIRED_SENTENCE = `the production route must run as root: sudo sh install.sh … — ${BOOTSTRAP_RULE}`;
+export const ROOT_REQUIRED_SENTENCE = `the production route must run as root: ${bootstrapMention('…')}`;
 
 /** The system itself: supported, systemd, root. */
 function systemProblems(facts: HostFacts): string[] {

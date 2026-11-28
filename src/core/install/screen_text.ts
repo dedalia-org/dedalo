@@ -10,13 +10,13 @@
  * and lives in src/core/labels/master.json (`password_rule_*`) — read there,
  * never copied (screen_model.ts passwordFeedback).
  *
- * Plain data: no imports but the leaf BOOTSTRAP_RULE, no logic beyond string templates. Every value is
+ * Plain data: no imports but the leaf bootstrap door (units_refresh_command.ts), no logic beyond string templates. Every value is
  * passed through the plain UI's sanitizer before it reaches a terminal; what
  * comes from a catalog (an ontology server's names) is untrusted and is never
  * part of this file.
  */
 
-import { BOOTSTRAP_RULE } from '../../config/units_refresh_command.ts';
+import { bootstrapMention, routeInstallerCommand } from '../../config/units_refresh_command.ts';
 
 /** The docs the Install-type and Review screens link (the docs site's own URLs). */
 export const HELP_LINKS = Object.freeze({
@@ -398,18 +398,19 @@ export const ACKNOWLEDGE_TEXT = Object.freeze({
 });
 
 /**
- * The command each route's install is run with — what a "same as" line and an
- * answers file's next step print (campaign 3 C3-53: never `bun run …` on a
- * route whose host has no Bun on its PATH). The host routes' words are the
- * bootstrap's, as host_executor.ts hostCommandPrefix types a resume (gated
- * equal: install_screen_model_tripwire).
+ * The command each route's install is run with, its arguments included — what a
+ * "same as" line and an answers file's next step print (campaign 3 C3-53: never
+ * `bun run …` on a route whose host has no Bun on its PATH). The host routes'
+ * lines come from the bootstrap door (units_refresh_command.ts), as
+ * host_executor.ts hostCommand types a resume (gated equal:
+ * install_plain_parity_tripwire); production's carries the bootstrap rule.
  */
-export const ENTRY_COMMAND: Readonly<Record<string, string>> = Object.freeze({
-	production: 'sudo sh install.sh',
-	docker: 'sh install.sh',
-	trial: 'sh install.sh',
-	developer: 'bun run scripts/install.ts',
-});
+export function entryCommand(route: string, args = ''): string {
+	if (route === 'production' || route === 'docker' || route === 'trial') {
+		return routeInstallerCommand(route, args);
+	}
+	return args === '' ? 'bun run scripts/install.ts' : `bun run scripts/install.ts ${args}`;
+}
 
 /** The route options. */
 export const ROUTE_TEXT = Object.freeze({
@@ -639,10 +640,10 @@ export const NOTICE_TEXT = Object.freeze({
 	identityProbe: (msg: string) => `Install folder and service account: ${msg}`,
 	reviewEnvHelp:
 		'The .env keys below are written to <private>/.env (0600); the values are never shown here.',
-	reviewRoot: `The production route runs as root (sudo sh install.sh); the engine steps then run as the service user. ${BOOTSTRAP_RULE}`,
+	reviewRoot: `The engine steps run as the service user; the production route itself runs as root: ${bootstrapMention()}`,
 	reviewInstallOffered: 'Type install to start, or edit a step.',
 	/** The TUI's refusal of a production run without root (scripts/install_main.ts routeRefusal). */
-	productionQuitRoot: `the production route runs as root: quit, then sudo sh install.sh (the same arguments). ${BOOTSTRAP_RULE}`,
+	productionQuitRoot: `the production route runs as root: quit, then run it again with the same arguments: ${bootstrapMention()}`,
 	/** A word a failed check's prompt does not offer (campaign 3c D19: one plain sentence). */
 	notOffered: (word: string, prompt: string) => `'${word}' is not offered here — type ${prompt}`,
 	/**
@@ -783,7 +784,7 @@ export const DONE_TEXT = Object.freeze({
 	notWritten: (path: string) =>
 		`answers not written to ${path}: the session ended before the Review showed a valid plan (--write-answers writes at a valid Review)`,
 	writtenNext: (route: string) =>
-		`Run the install from them with: ${ENTRY_COMMAND[route] ?? ENTRY_COMMAND.developer} --answers <file> (the passwords via DEDALO_INSTALL_* or --secrets-stdin).${route === 'production' ? ` ${BOOTSTRAP_RULE}` : ''}`,
+		`Run the install from them (the passwords via DEDALO_INSTALL_* or --secrets-stdin): ${entryCommand(route, '--answers <file>')}`,
 	saltStored: "A generated secret is also stored in the install's private .env (0600).",
 	/**
 	 * A run refused after the typed yes (campaign 3c D2): the reviewed answers
@@ -791,9 +792,8 @@ export const DONE_TEXT = Object.freeze({
 	 */
 	keptAnswers: (path: string, route: string): string[] => [
 		`  Your answers are kept in ${path} (no secret is in it). Fix the cause, then run the install from them:`,
-		`    ${ENTRY_COMMAND[route] ?? ENTRY_COMMAND.developer} --answers ${path}`,
+		`    ${entryCommand(route, `--answers ${path}`)}`,
 		'  (the root password is asked again on a terminal; other passwords via DEDALO_INSTALL_* or --secrets-stdin)',
-		...(route === 'production' ? [`  ${BOOTSTRAP_RULE}`] : []),
 	],
 	/** The answers could not be written: the equivalent command line keeps them. */
 	keptAsCommand: (refusal: string, command: string): string[] => [

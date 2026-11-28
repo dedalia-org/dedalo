@@ -71,7 +71,8 @@ export function operatorTexts(): OperatorText[] {
 
 /** The engine's source trees that may EMIT a `sudo` line to an operator. */
 const EMITTER_ROOTS = ['src', 'scripts', 'tools', 'client/dedalo/core'];
-const SUDO_AT = /(?:^|[\s`'"(])sudo\s/;
+/** A `sudo ` at a command position: line start, whitespace, a quote, a paren, a backtick, or a control operator (`|` `;` `&`). */
+const SUDO_AT = /(?:^|[\s`'"(|;&])sudo\s/;
 
 /** Every `.ts` / `.js` / `.sh` under the emitter roots whose text holds a `sudo `, absolute, sorted. */
 export function sudoEmitterFiles(): string[] {
@@ -80,4 +81,20 @@ export function sudoEmitterFiles(): string[] {
 	)
 		.filter((path) => SUDO_AT.test(readFileSync(path, 'utf8')))
 		.sort();
+}
+
+/**
+ * The installer-spelling census corpus (RCD-04 ninth review, root A): every `.ts` /
+ * `.js` under the emitter roots — a string literal of any of them may spell the
+ * installer's command — absolute, sorted. The gate parses each one; it is the census.
+ */
+export function emitterSourceFiles(): string[] {
+	return EMITTER_ROOTS.flatMap((root) =>
+		filesUnder(join(REPO_ROOT, root), (name) => /\.(ts|js)$/.test(name)),
+	).sort();
+}
+
+/** The bootstrap itself (repo root `install.sh`): its own lines print to the operator too. */
+export function installerShellText(): OperatorText {
+	return { page: 'install.sh', text: readFileSync(join(REPO_ROOT, 'install.sh'), 'utf8') };
 }

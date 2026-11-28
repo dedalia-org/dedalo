@@ -384,7 +384,9 @@ describe('RCD-04: the --refresh-units verb runs only from a verified, root-owned
 			);
 			const stderr = run.stderr.toString();
 			expect(run.exitCode, stderr).toBe(77);
-			expect(stderr).toContain('--refresh-units runs as root: sudo sh install.sh');
+			expect(stderr).toContain(
+				'--refresh-units runs as root, with the same arguments: sudo sh install.sh',
+			);
 			expect(stderr).not.toContain('is not a verified stage');
 		},
 	);

@@ -70,7 +70,7 @@ Check that Docker answers without `sudo`:
 docker info
 ```
 
-Membership of `docker` is root-equivalent — exactly what `sudo docker` already was.
+Membership of `docker` is root-equivalent — exactly what running docker through `sudo` already was.
 
 ### 3. Host tools
 

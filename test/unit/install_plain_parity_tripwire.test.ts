@@ -54,7 +54,7 @@ import {
 	reviewDecisions,
 	reviewedDecisionsRefusal,
 } from '../../src/core/install/front_end.ts';
-import { hostCommandPrefix } from '../../src/core/install/host/host_executor.ts';
+import { hostCommand } from '../../src/core/install/host/host_executor.ts';
 import {
 	answersFileOf,
 	answersFromAnswersFile,
@@ -74,7 +74,7 @@ import { BACK, QUIT, type ScreenView } from '../../src/core/install/prompter_con
 import { buildScreens, ROUTE_FIXED, sameAsCommand } from '../../src/core/install/screen_model.ts';
 import {
 	DONE_TEXT,
-	ENTRY_COMMAND,
+	entryCommand,
 	NOTICE_TEXT,
 	REVIEW_TEXT,
 } from '../../src/core/install/screen_text.ts';
@@ -826,15 +826,14 @@ describe('campaign 3: the session’s words and files (C3-36, C3-48, C3-53, C3-6
 			const sameAs = prompter.said.find((line) => line.startsWith(REVIEW_TEXT.sameAs)) ?? '';
 			expect(sameAs.slice(REVIEW_TEXT.sameAs.length).trim(), name).toStartWith(`${start} `);
 			expect(sameAsCommand(flags.answers), name).toStartWith(`${start} `);
-			const entry = ENTRY_COMMAND[flags.answers.route] as string;
 			expect(prompter.said, name).toContain(DONE_TEXT.writtenNext(flags.answers.route));
 			expect(DONE_TEXT.writtenNext(flags.answers.route), name).toContain(
-				`${entry} --answers <file>`,
+				entryCommand(flags.answers.route, '--answers <file>'),
 			);
 		}
-		// The host routes' words ARE the resume line's (host_executor.ts hostCommandPrefix).
+		// The host routes' lines ARE the resume line's (host_executor.ts hostCommand: one door).
 		for (const route of ['production', 'docker', 'trial'] as const) {
-			expect(ENTRY_COMMAND[route]).toBe(hostCommandPrefix({ route }));
+			expect(entryCommand(route, '--resume')).toBe(hostCommand({ route }, '--resume'));
 		}
 	}, 60_000);
 

@@ -36,7 +36,8 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, join, normalize, relative } from 'node:path';
+import { join, normalize, relative } from 'node:path';
+import { parse } from '@babel/parser';
 import { notFinishedSentence, notInstalledSentence } from '../../src/config/install_state.ts';
 import { BOOTSTRAP_RULE, unitsRefreshCommand } from '../../src/config/units_refresh_command.ts';
 import {
@@ -55,17 +56,21 @@ import {
 	VERIFIED_STAGE_ROOT,
 } from '../../src/core/install/host/production/refresh_units_verb.ts';
 import { refreshInstanceUnits } from '../../src/core/install/host/production/units_refresh.ts';
+import type { CommandRunner } from '../../src/core/install/host/runner.ts';
 import { writableRoots } from '../../src/core/install/host/systemd/render.ts';
+import type { InstallAnswers } from '../../src/core/install/install_plan.ts';
 import {
 	productionIdentityDefaults,
 	REFRESH_UNITS_ALONE_SENTENCE,
 } from '../../src/core/install/install_plan.ts';
 import { PRODUCTION_PRIVILEGE_DETAIL } from '../../src/core/install/probes.ts';
+import { sameAsCommand } from '../../src/core/install/screen_model.ts';
 import { DONE_TEXT, NOTICE_TEXT } from '../../src/core/install/screen_text.ts';
 import type { HostUnitsState } from '../../src/core/update/run/host_units.ts';
 import { readHostUnitsState } from '../../src/core/update/run/host_units.ts';
 import type { RunJournal } from '../../src/core/update/run/journal.ts';
 import { RUN_VERIFY_PREDICATES, type VerifyReads } from '../../src/core/update/run/verify.ts';
+import { type AstNode, NOT_CODE_KEYS } from '../helpers/ast_walk.ts';
 import {
 	BUN_PIN,
 	freshRequest,
@@ -77,7 +82,13 @@ import {
 	scratchFilePaths,
 	systemdTemplateNames,
 } from '../helpers/install_host_scratch.ts';
-import { isText, operatorTexts, sudoEmitterFiles } from '../helpers/operator_text_corpus.ts';
+import {
+	emitterSourceFiles,
+	installerShellText,
+	isText,
+	operatorTexts,
+	sudoEmitterFiles,
+} from '../helpers/operator_text_corpus.ts';
 import {
 	plantEarlierShipped,
 	plantStaleSibling,
@@ -150,7 +161,7 @@ interface SudoCommand {
 	piped?: boolean;
 }
 
-const SUDO_AT = /(?:^|[\s`'"(])sudo\s/g;
+const SUDO_AT = /(?:^|[\s`'"(|;&])sudo\s/g;
 
 /**
  * Every `sudo …` command in `text`. Shell `\` continuations are joined first (a
@@ -163,6 +174,7 @@ function sudoCommandsIn(text: string): SudoCommand[] {
 		for (const m of line.matchAll(SUDO_AT)) {
 			const at = (m.index ?? 0) + m[0].indexOf('sudo');
 			const before = line.slice(0, at).replace(/[\s`'"(]+$/, '');
+			// `a|sudo sh` and `a | sudo sh` alike
 			commands.push({
 				tokens: cutCommand(line.slice(at)),
 				piped: before.endsWith('|') && !before.endsWith('||'),
@@ -227,6 +239,16 @@ interface ProgramGrammar {
 	first?: true;
 	/** The option naming the directory the program resolves its file in (`make -C`, `bun --cwd`): required. */
 	cwdOption?: string;
+	/**
+	 * A shell (rule C): it runs ONE script operand, which must be a judged in-tree file
+	 * (`$SRC/…`, the verified release copy) — no option at all (`-c`, `-s`, `-o x -c`…),
+	 * no stdin (a pipe, a heredoc), no other script (a downloaded one included).
+	 */
+	script?: true;
+	/** An interpreter whose short options could carry inline code (`-e`, `-pe`): every short option red, and no code on stdin. */
+	noShortOptions?: true;
+	/** Options that make it run another command or inline code (`find -exec`, `bun --eval`): red. */
+	refuses?: readonly string[];
 	reason: string;
 }
 
@@ -273,9 +295,39 @@ const PROGRAM_GRAMMARS: Readonly<Record<string, ProgramGrammar>> = {
 	nginx: { names: true, reason: '`-s` signal names' },
 	install: { nameOptions: ['-o', '-g'], reason: "`-o` / `-g` take the owner's and group's names" },
 	chown: { first: true, reason: 'the first operand is the OWNER[:GROUP] spec' },
+	chmod: { first: true, reason: 'the first operand is the MODE' },
+	cp: { reason: 'copies: every operand is a judged path' },
 	curl: {
-		nameOptions: ['--proto'],
-		reason: '`--proto` takes a protocol list (`=https`); the `-o` file is judged',
+		reason: 'fetches: a URL is no path; the `-o` file and the `--unix-socket` path are judged',
+	},
+	rm: { reason: 'removes: every operand is a judged path' },
+	tee: { reason: 'writes stdin into its operands: every operand is a judged path' },
+	cat: { reason: 'reads its operands: every operand is a judged path' },
+	readlink: { reason: 'resolves its operands: every operand is a judged path' },
+	restorecon: { reason: 'relabels its operands: every operand is a judged path' },
+	'update-ca-certificates': { reason: "rebuilds the system trust store from root's own /etc tree" },
+	'update-ca-trust': { reason: "rebuilds the system trust store from root's own /etc tree" },
+	ss: { names: true, reason: 'socket statistics: its operands are filter words' },
+	apachectl: {
+		names: true,
+		reason: "Apache's control: its operands are its own subcommands (`-t`)",
+	},
+	semodule: { names: true, reason: 'SELinux module names (a module FILE is named with a `/`)' },
+	sh: {
+		script: true,
+		reason: 'a shell: rule C lets it run only a `$SRC/…` script, with no option and no stdin',
+	},
+	find: {
+		refuses: ['-exec', '-execdir', '-ok', '-okdir', '-delete'],
+		reason: 'lists paths; never runs or deletes',
+	},
+	'/usr/local/src/mod_h264_streaming-3.0.0/configure': {
+		reason:
+			"the H.264 module's configure script, in the root-owned build directory the page creates",
+	},
+	'/usr/share/postgresql-common/pgdg/apt.postgresql.org.sh': {
+		reason:
+			"the PGDG repository script the distribution's postgresql-common package installs (root's own /usr tree)",
 	},
 	grep: { first: true, reason: 'the first operand is the PATTERN' },
 	sed: { first: true, reason: 'the first operand is the SCRIPT' },
@@ -295,6 +347,8 @@ const PROGRAM_GRAMMARS: Readonly<Record<string, ProgramGrammar>> = {
 			'[options]',
 		],
 		nameOptions: ['--instance'],
+		noShortOptions: true,
+		refuses: ['--eval', '--print'],
 		cwdOption: '--cwd',
 		reason:
 			'bun subcommands and package.json script names, resolved in the `--cwd` it names (a root-owned copy), and the provisioner verbs; `--instance` takes an instance name',
@@ -303,11 +357,6 @@ const PROGRAM_GRAMMARS: Readonly<Record<string, ProgramGrammar>> = {
 		words: ['install'],
 		cwdOption: '-C',
 		reason: 'a make target, resolved in the `-C` directory it names',
-	},
-	bash: {
-		words: ['bun-v<the new pin>'],
-		reason:
-			"the Bun installer's own argument (the release tag, `bash <root-owned install.sh> <tag>`), not a file",
 	},
 	'/usr/pgsql-18/bin/postgresql-18-setup': {
 		words: ['initdb'],
@@ -368,73 +417,67 @@ function namedPaths({ tokens }: SudoCommand, used: Set<string> = new Set()): str
 	return paths.map((path) => (path.startsWith('/') ? normalize(path) : path));
 }
 
+/** sudo's options that carry their value in the same word (`--preserve-env=<names>`): EXACT, each live (stale = red). */
+const SUDO_PREFIX_OPTIONS: readonly string[] = ['--preserve-env='];
+
+/** The in-tree script a root shell may run: the verified release copy, `$SRC/…`. */
+const SCRIPT_ROOT = /^\$(?:SRC|\{SRC\})\//;
+
 /**
- * RULE C (eighth review #1/#5) — ROOT NEVER RUNS AN INLINE SCRIPT, whatever it says.
- * Fail closed by construction: the cutter does not model quoting, so a script handed
- * over inline (`sh -c '… && …'`, `bun -e`, a heredoc, a pipe into a shell) is never
- * read — it is red. A root command is an offence when its program (through `env` /
- * `xargs` / `nohup` / `exec` / `command`, their options and assignments skipped) is
- * `eval`, a shell given `-c`/`-s` or no script operand (it reads its script from
- * stdin), or an interpreter given an inline-code option or, with no operand, a pipe
- * or a redirection for its stdin. sudo's own `-s` / `-i` given a command or a piped
- * script run root's shell on it: red too.
+ * RULE C (ninth review: an ALLOWLIST, fail closed by construction) — ROOT RUNS ONLY A
+ * LISTED PROGRAM, AND NEVER AN INLINE SCRIPT. After sudo's own options (a CLOSED set:
+ * `SUDO_VALUE_OPTIONS`, `SUDO_PREFIX_OPTIONS`; any other — `-i`, `-s`, `--shell`, `-Es` —
+ * is red) and its assignments, the program must be a key of `PROGRAM_GRAMMARS`, exactly
+ * (an absolute path or a listed name); any other is red — so a program that runs another
+ * command (`timeout`, `nice`, `env`, `su`, `xargs`, `chroot`, `runuser -u root`…) is red
+ * by being absent. A listed program may still refuse options (`find -exec`), and a shell
+ * runs only a `$SRC/…` script with no option and no stdin. The cutter models no quoting,
+ * so nothing a script hides inside quotes can reach root unjudged.
  * A command run as another user (`sudo -u <user> sh -c …`) is no root command.
  */
-const SHELLS: ReadonlySet<string> = new Set(['sh', 'bash', 'dash', 'zsh', 'ksh']);
-const INLINE_CODE: Readonly<Record<string, readonly string[]>> = {
-	bun: ['-e', '--eval', '-p', '--print'],
-	node: ['-e', '--eval', '-p', '--print'],
-	deno: ['eval'],
-	python: ['-c'],
-	python3: ['-c'],
-	perl: ['-e', '-E'],
-	ruby: ['-e'],
-	php: ['-r'],
-};
-const WRAPPERS: ReadonlySet<string> = new Set(['env', 'xargs', 'nohup', 'exec', 'command']);
-
-/** The operand index of `args` (a word that is no option and no redirection), -1 when none. */
-function firstOperand(args: readonly string[]): number {
-	return args.findIndex((arg) => !arg.startsWith('-') && !/^\d*[<>]/.test(arg));
-}
-
-function inlineScriptOffence({ tokens, piped }: SudoCommand): string | null {
-	const words = tokens.map(shellWord);
-	let at = programIndex(tokens);
-	// sudo's own `-s` / `-i` with a command or a script on stdin: root's shell runs it inline
-	// (an interactive `sudo -i` alone is the operator typing, judged nowhere else either)
-	if (
-		words.slice(1, at).some((word) => word === '-s' || word === '-i') &&
-		(at < words.length || piped === true)
-	) {
-		return 'sudo -s/-i: root runs a shell (rule C)';
-	}
-	while (WRAPPERS.has(basename(words[at] ?? ''))) {
-		at += 1;
-		while ((words[at] ?? '').startsWith('-') || ASSIGNMENT.test(words[at] ?? '')) at += 1;
-	}
-	const program = basename(words[at] ?? '');
-	const args = words.slice(at + 1);
-	const operand = firstOperand(args);
-	const options = operand === -1 ? args : args.slice(0, operand);
-	const stdin = piped === true || args.some((arg) => /^\d*</.test(arg));
-	if (program === 'eval') return 'eval: an inline script as root (rule C)';
-	if (SHELLS.has(program)) {
-		if (operand === -1 || options.some((option) => /^-[A-Za-z]*[cs][A-Za-z]*$/.test(option))) {
-			return `${program}: an inline script as root (rule C)`;
+function ruleCOffence(
+	{ tokens, piped }: SudoCommand,
+	used: Set<string> = new Set(),
+): string | null {
+	const at = programIndex(tokens);
+	for (let index = 1; index < at; index += 1) {
+		const option = tokens[index] ?? '';
+		if (ASSIGNMENT.test(option)) continue;
+		if (SUDO_VALUE_OPTIONS.has(option)) {
+			index += 1;
+			continue;
 		}
-		return null;
+		const prefix = SUDO_PREFIX_OPTIONS.find((allowed) => option.startsWith(allowed));
+		if (prefix !== undefined) {
+			used.add(`sudo ${prefix}`);
+			continue;
+		}
+		return `sudo ${option}: not an allowed sudo option (rule C)`;
 	}
-	const inline = INLINE_CODE[program];
-	if (inline === undefined) return null;
-	if (
-		options.some((option) =>
-			inline.some((flag) => option === flag || option.startsWith(`${flag}=`)),
-		) ||
-		(program === 'deno' && args[operand] === 'eval') ||
-		(operand === -1 && stdin)
-	) {
-		return `${program}: an inline script as root (rule C)`;
+	const words = tokens.map(shellWord);
+	const program = words[at] ?? '';
+	const grammar = PROGRAM_GRAMMARS[program];
+	if (grammar === undefined) return `${program || '(none)'}: not a listed root program (rule C)`;
+	const args = words.slice(at + 1);
+	const stdin = piped === true || args.some((arg) => /^\d*</.test(arg));
+	const refused = args.find((arg) =>
+		grammar.refuses?.some((option) => arg === option || arg.startsWith(`${option}=`)),
+	);
+	if (refused !== undefined)
+		return `${program} ${refused}: runs another command or inline code (rule C)`;
+	if (grammar.noShortOptions === true) {
+		const short = args.find((arg) => /^-[^-]/.test(arg));
+		if (short !== undefined)
+			return `${program} ${short}: a short option could carry inline code (rule C)`;
+		if (stdin && args.length === 0) return `${program}: code on stdin (rule C)`;
+	}
+	if (grammar.script === true) {
+		const option = args.find((arg) => arg.startsWith('-'));
+		if (option !== undefined) return `${program} ${option}: a root shell takes no option (rule C)`;
+		if (stdin) return `${program}: a script on stdin (rule C)`;
+		if (!SCRIPT_ROOT.test(args[0] ?? '')) {
+			return `${program} ${args[0] ?? '(stdin)'}: a root shell runs only a $SRC/… script (rule C)`;
+		}
 	}
 	return null;
 }
@@ -496,14 +539,15 @@ function offending(
 		const trusted = CENSUSED.has(text);
 		for (const command of sudoCommandsIn(jsonStringsOr(text))) {
 			if (!runsAsRoot(command.tokens)) continue;
-			const inline = inlineScriptOffence(command);
-			if (inline !== null) {
-				found.push({ emitter, command: command.tokens.join(' '), path: inline });
-				continue;
-			}
+			// the EXACT spellings first (an exemption is a whole command, byte for byte)
 			if (isTheVerb(command)) continue;
 			if (command.tokens.join(' ') === BOOTSTRAP_REFUSAL) {
 				bootstrapRefusalSeen.add(emitter);
+				continue;
+			}
+			const inline = ruleCOffence(command);
+			if (inline !== null) {
+				found.push({ emitter, command: command.tokens.join(' '), path: inline });
 				continue;
 			}
 			for (const path of namedPaths(command)) {
@@ -572,17 +616,12 @@ async function hostUnitsEmitted(
 
 /** The files whose text names a sudo command, enrolled above (each leg collects them). */
 const ENROLLED: readonly string[] = [
-	'src/config/install_state.ts',
 	'src/config/units_refresh_command.ts',
 	'src/core/install/host/host_executor.ts',
 	'src/core/install/host/production/engine_delegate.ts',
-	'src/core/install/host/production/preflight.ts',
-	'src/core/install/host/production/refresh_units_cli.ts',
 	'src/core/install/host/production/refresh_units_verb.ts',
 	'src/core/install/host/production/units_refresh.ts',
-	'src/core/install/install_plan.ts',
 	'src/core/install/probes.ts',
-	'src/core/install/screen_text.ts',
 	'scripts/install_main.ts',
 ];
 
@@ -602,7 +641,6 @@ const EXEMPT: Readonly<Record<string, string>> = {
 	'src/core/install/dev_certificate.ts':
 		'developer route: the system CA tools (no instance dir exists)',
 	'src/core/install/dev_serve.ts': 'developer route: `sudo … --resume` of the installer',
-	'src/core/install/screen_model.ts': '`sudo sh install.sh` — the installer the operator started',
 	'src/core/install/install_probe_client.ts': 'a comment on a sudo-run installer (no command)',
 	'src/core/install/host/production/tls.ts':
 		'the system CA tools (update-ca-certificates / update-ca-trust)',
@@ -882,15 +920,21 @@ const EMITTED_BOOTSTRAP: readonly { page: string; text: string }[] = [
 /** Their spellings, EXACT (a new or altered one is red; a listed one no line holds is red). */
 const BOOTSTRAP_EMITTED: readonly string[] = [
 	'sudo sh install.sh',
-	'sudo sh install.sh for production',
 	'sudo sh install.sh --route production --instance <i> --resume',
 	'sudo sh install.sh --release <archive> --release-sha256 <sha256> -- --route production --instance <i> --refresh-units',
 	'sudo sh install.sh --answers <file>',
 	'sudo sh install.sh --answers /root/answers.json',
 ];
 
+/** The spellings a failed production run's hint and the kept-answers command print (leg d4, outcome). */
+const BOOTSTRAP_OUTCOME: readonly string[] = [
+	'sudo sh install.sh --route production --instance demo --resume',
+	'sudo sh install.sh --route production --instance demo --abort --confirm-database dedalo_demo',
+	'sudo sh install.sh --route=production --instance=demo --entity=demo --langs=lg-eng --app-lang=lg-eng --data-lang=lg-eng --web-server=nginx --server-name=demo.example.org --letsencrypt-email=ops@example.org',
+];
+
 /** The verb refusal's own bootstrap spelling (leg d2: an emitted text, not a page). */
-const BOOTSTRAP_REFUSAL = 'sudo sh install.sh --release <archive> --release-sha256 <sha256> -- …';
+const BOOTSTRAP_REFUSAL = 'sudo sh install.sh --release <archive> --release-sha256 <sha256> --';
 
 /** Does `text` state the bootstrap rule (whitespace and shell-comment markers folded)? */
 function holdsBootstrapRule(text: string): boolean {
@@ -906,6 +950,15 @@ function holdsBootstrapRule(text: string): boolean {
  * command no page holds is red too (stale exemption).
  */
 const DOCS_EXEMPT: readonly { commands: readonly string[]; reason: string }[] = [
+	{
+		commands: ['sudo <your user>'],
+		reason: 'the `sudo` GROUP in `usermod -aG sudo <your user>` (Debian without sudo): no command',
+	},
+	{
+		commands: ['sudo -v'],
+		reason:
+			"refreshes sudo's own credential cache before the one-machine commands: runs no program",
+	},
 	{
 		commands: [
 			'sudo ./deploy/dedalo-image-updater.sh install-units',
@@ -950,6 +1003,29 @@ const DOCS_EXEMPT: readonly { commands: readonly string[]; reason: string }[] = 
 	},
 ];
 
+/**
+ * THE ROOT SHELLS a page opens (`sudo -i`), each PAGE + command exact. OPEN (ninth
+ * review, RCD-04): the commands typed inside one carry no `sudo`, so no rule here
+ * judges them. The fix is per-line `sudo` on those pages (a line the gate cannot see
+ * then runs as the operator, never root — fail closed by construction), with a rule-B
+ * census of their instance variables ($DIR, $BIN, …); a page here is that open item,
+ * and a NEW page opening a root shell is red.
+ */
+const ROOT_SHELL_PAGES: readonly { page: string; command: string; reason: string }[] = [
+	{
+		page: 'docs/install/manual_install.md',
+		command: 'sudo -i',
+		reason:
+			'OPEN: the hand install runs in one root shell; per-line sudo + bindings census pending',
+	},
+	{
+		page: 'docs/install/bun_runtime.md',
+		command: 'sudo -i',
+		reason:
+			'OPEN: the runtime update runs in one root shell; per-line sudo + bindings census pending',
+	},
+];
+
 /** A page's root `sudo` commands that name an instance folder, a path it cannot place, or the retired script. */
 function docsOffences(
 	page: string,
@@ -964,11 +1040,7 @@ function docsOffences(
 	for (const command of sudoCommandsIn(text)) {
 		if (!runsAsRoot(command.tokens)) continue;
 		const joined = command.tokens.join(' ').replace(/\u00a0/g, ' ');
-		const inline = inlineScriptOffence(command);
-		if (inline !== null) {
-			found.push(`${page}: ${joined} [${inline}]`);
-			continue;
-		}
+		// the EXACT spellings first (an exemption is a whole command, byte for byte)
 		if (isTheVerb(command)) continue;
 		if (bootstrapSpellings.includes(joined)) {
 			used.add(joined);
@@ -977,6 +1049,15 @@ function docsOffences(
 		}
 		if (DOCS_EXEMPT.some(({ commands }) => commands.includes(joined))) {
 			used.add(joined);
+			continue;
+		}
+		if (ROOT_SHELL_PAGES.some((shell) => shell.page === page && shell.command === joined)) {
+			used.add(`${page} ${joined}`);
+			continue;
+		}
+		const inline = ruleCOffence(command);
+		if (inline !== null) {
+			found.push(`${page}: ${joined} [${inline}]`);
 			continue;
 		}
 		const bad = namedPaths(command)
@@ -993,6 +1074,132 @@ function docsOffences(
 const OPERATOR_TEXTS = operatorTexts();
 /** The censused texts, by content: an emitted copy of one is that text. */
 const CENSUSED = new Set(OPERATOR_TEXTS.map(({ text }) => text));
+
+// ── root A: the installer's spelling has ONE door (ninth review) ─────────────
+
+/** The installer's command spelled in a literal (`sh install.sh`, any run of spaces). */
+const INSTALLER_SPELLING = /\bsh\s+install\.sh\b/;
+
+/** The door: the one file, and the one literal value it may hold. */
+const INSTALLER_DOOR = { file: 'src/config/units_refresh_command.ts', literal: 'sh install.sh' };
+
+/**
+ * Literals that spell ANOTHER program's `install.sh` — the publication-agent kit's own
+ * installer (engineering/PUBLICATION_HOST_SPEC.md), never the engine's bootstrap. EXACT
+ * per file (count); a new one, a changed count or a stale entry is red.
+ */
+const INSTALLER_LITERAL_EXEMPT: Readonly<Record<string, { count: number; reason: string }>> = {
+	'scripts/publication_host_pack.ts': {
+		count: 1,
+		reason:
+			"the publication-agent KIT's own install.sh (the kit's next step), not the engine bootstrap",
+	},
+	'scripts/publication_host_init_drill.ts': {
+		count: 1,
+		reason: "the drill's case text naming the publication-agent KIT's own install.sh",
+	},
+	'client/dedalo/core/area_maintenance/widgets/publication_hosts/js/render_new_host.js': {
+		count: 1,
+		reason:
+			"the publication-agent KIT's own install.sh (the panel's next step; the client cannot import the door)",
+	},
+};
+
+/** install.sh's own non-comment lines that spell itself, EXACT (its die texts). */
+const INSTALLER_SHELL_SPELLINGS: readonly string[] = [
+	"die '--wizard is retired: the installer asks every question in the terminal (sh install.sh).'",
+];
+
+/** Every string value a parsed source holds: string literals and cooked template parts. */
+function literalValues(source: string, page: string): string[] {
+	const ast = parse(source, {
+		sourceType: 'module',
+		plugins: page.endsWith('.d.ts')
+			? [['typescript', { dts: true }], 'decorators-legacy']
+			: page.endsWith('.ts')
+				? ['typescript', 'decorators-legacy']
+				: ['decorators-legacy'],
+		errorRecovery: false,
+	});
+	const out: string[] = [];
+	const stack: unknown[] = [ast.program];
+	while (stack.length > 0) {
+		const node = stack.pop();
+		if (Array.isArray(node)) {
+			stack.push(...node);
+			continue;
+		}
+		if (node === null || typeof node !== 'object') continue;
+		const typed = node as AstNode;
+		if (typed.type === 'StringLiteral') out.push(String(typed.value));
+		if (typed.type === 'TemplateElement') {
+			const value = typed.value as { cooked?: string | null; raw: string };
+			out.push(value.cooked ?? value.raw);
+		}
+		for (const [key, child] of Object.entries(typed)) {
+			if (!NOT_CODE_KEYS.has(key) && typeof child === 'object') stack.push(child);
+		}
+	}
+	return out;
+}
+
+/** The literals of `files` that spell the installer, per repo-relative file. */
+function installerLiterals(files: readonly string[]): Map<string, string[]> {
+	const found = new Map<string, string[]>();
+	for (const path of files) {
+		const page = relative(REPO_ROOT, path);
+		const hits = literalValues(readFileSync(path, 'utf8'), page).filter((value) =>
+			INSTALLER_SPELLING.test(value),
+		);
+		if (hits.length > 0) found.set(page, hits);
+	}
+	return found;
+}
+
+/** The offences of a literal census: anything but the door's one literal and the exact exemptions. */
+function installerLiteralOffences(found: ReadonlyMap<string, readonly string[]>): string[] {
+	const offences: string[] = [];
+	for (const [page, hits] of found) {
+		if (page === INSTALLER_DOOR.file) {
+			if (hits.length !== 1 || hits[0] !== INSTALLER_DOOR.literal) {
+				offences.push(
+					`${page}: the door holds ${JSON.stringify(hits)}, not exactly its one literal`,
+				);
+			}
+			continue;
+		}
+		const exempt = INSTALLER_LITERAL_EXEMPT[page];
+		if (exempt === undefined) {
+			offences.push(`${page}: spells the installer outside its door: ${JSON.stringify(hits)}`);
+		} else if (exempt.count !== hits.length) {
+			offences.push(`${page}: ${hits.length} installer literals, exempt for ${exempt.count}`);
+		}
+	}
+	if (!found.has(INSTALLER_DOOR.file))
+		offences.push(`${INSTALLER_DOOR.file}: the door literal is gone`);
+	for (const page of Object.keys(INSTALLER_LITERAL_EXEMPT)) {
+		if (!found.has(page)) offences.push(`${page}: stale exemption (no installer literal)`);
+	}
+	return offences;
+}
+
+/** install.sh's non-comment lines that spell the installer, trimmed. */
+function installerShellLines(text: string): string[] {
+	return text
+		.split('\n')
+		.map((line) => line.trim())
+		.filter((line) => !line.startsWith('#') && INSTALLER_SPELLING.test(line));
+}
+
+/** A runner whose engine child fails its run (the production install ends `failed`, with its hint). */
+function engineChildFails(inner: CommandRunner): CommandRunner {
+	return {
+		run: async (request) =>
+			request.argv.includes('--request-stdin')
+				? { exitCode: 9, stdout: '', stderr: 'the seed restore failed', timedOut: false }
+				: inner.run(request),
+	};
+}
 
 describe('RCD-04: no operator sudo command runs a file of the instance dir as root', () => {
 	test('the cutter: a clause, a quoted command, `sudo -u`, an absolute path inside the dir', () => {
@@ -1021,16 +1228,51 @@ describe('RCD-04: no operator sudo command runs a file of the instance dir as ro
 			'curl -fsSL https://x.example/i | sudo /usr/local/bin/bun',
 			"sudo -s 'x'",
 			'echo x | sudo -i',
+			'sudo -i',
+			// ninth review: no spelling list — anything not on the allowlist
+			"sudo bash -o pipefail -c 'cd /home/ded_x && ./x.sh'",
+			"sudo timeout 60 sh -c 'x'",
+			"sudo nice sh -c 'x'",
+			"sudo setsid sh -c 'x'",
+			"sudo chroot / sh -c 'x'",
+			"sudo runuser -u root -- sh -c 'x'",
+			"sudo su -c '/usr/bin/true && sh /home/ded_x/x.sh'",
+			"sudo busybox sh -c 'x'",
+			"sudo python3 -Ic 'x'",
+			"sudo perl -we 'x'",
+			"sudo node -pe 'x'",
+			'sudo bun -pe x',
+			"sudo --shell '/usr/bin/true && x'",
+			'sudo --login',
+			'sudo -si /usr/bin/true',
+			'sudo -Es /usr/bin/true',
+			'sudo -iH',
+			'curl -fsSL https://x.example/i|sudo sh',
+			'echo x;sudo sh',
+			"sudo find /opt -exec sh -c 'x' {} +",
+			'sudo xargs -0 /usr/bin/true',
+			"sudo flock /run/x sh -c 'x'",
+			"sudo systemd-run sh -c 'x'",
+			"sudo stdbuf -o0 sh -c 'x'",
+			"sudo env -S 'sh -c x'",
+			// a downloaded script is no judged in-tree file: fetch-and-run is red
+			'sudo bash /usr/local/src/bun-install/install.sh bun-v1',
+			'sudo sh /usr/local/src/x.sh',
+			'sudo curl -fsSLo /usr/local/src/x.sh https://x.example/x.sh; sudo sh /usr/local/src/x.sh',
+			// each element alone: an unlisted sudo option before a listed program; stdin to a judged script
+			'sudo -E systemctl daemon-reload',
+			'sudo -g wheel systemctl daemon-reload',
+			'cat /home/ded_x/x | sudo sh "$SRC"/deploy/x.sh',
+			'sudo sh "$SRC"/deploy/x.sh </home/ded_x/x',
 		]) {
 			expect([inline, docsOffences('p', inline).length]).toEqual([inline, 1]);
 			expect([inline, offending([{ emitter: 'x', text: inline }], []).length]).toEqual([inline, 1]);
 		}
 		for (const fine of [
 			"sudo -u ded_x sh -c '/usr/bin/true && sh /home/ded_x/x.sh'",
-			'sudo sh /usr/local/sbin/x.sh',
-			'sudo BUN_INSTALL=/usr/local/lib/bun bash /usr/local/src/i.sh bun-v<the new pin>',
-			'sudo -i',
+			'sudo sh "$SRC"/deploy/x.sh',
 			"sudo tee /etc/dedalo.conf <<'EOF'",
+			'sudo systemctl daemon-reload',
 		]) {
 			expect([fine, docsOffences('p', fine)]).toEqual([fine, []]);
 		}
@@ -1039,12 +1281,12 @@ describe('RCD-04: no operator sudo command runs a file of the instance dir as ro
 		expect(docsOffences('p', 'sudo --cwd=/usr/local/src bun run start')).toHaveLength(1);
 		expect(docsOffences('p', 'sudo bun run --cwd /usr/local/src start')).toEqual([]);
 		// pre-program assignments are judged; sudo's value options are skipped (#8)
-		expect(
-			docsOffences('p', 'sudo BUN_INSTALL=/home/ded_a/x bash /usr/local/sbin/i.sh'),
-		).toHaveLength(1);
-		expect(
-			docsOffences('p', 'sudo BUN_INSTALL=/usr/local/lib/bun bash /usr/local/sbin/i.sh'),
-		).toEqual([]);
+		expect(docsOffences('p', 'sudo BUN_INSTALL=/home/ded_a/x sh "$SRC"/deploy/i.sh')).toHaveLength(
+			1,
+		);
+		expect(docsOffences('p', 'sudo BUN_INSTALL=/usr/local/lib/bun sh "$SRC"/deploy/i.sh')).toEqual(
+			[],
+		);
 		expect(namedPaths({ tokens: ['sudo', '-u', 'root', 'grep', 'k', '/etc/x'] })).toEqual([
 			'/etc/x',
 		]);
@@ -1084,8 +1326,8 @@ describe('RCD-04: no operator sudo command runs a file of the instance dir as ro
 			).toHaveLength(1);
 			expect(docsOffences('p', before + relative_), before).toHaveLength(1);
 		}
-		expect(docsOffences('p', '(cd "$SRC"); sudo sh deploy/x.sh')).toHaveLength(1);
-		expect(docsOffences('p', 'cd "$SRC" && sudo sh deploy/x.sh')).toHaveLength(1);
+		expect(docsOffences('p', '(cd "$SRC"); sudo cat deploy/x.sh')).toHaveLength(1);
+		expect(docsOffences('p', 'cd "$SRC" && sudo cat deploy/x.sh')).toHaveLength(1);
 		// named from the safe root instead: sound
 		expect(docsOffences('p', 'sudo install -m 0755 "$SRC"/deploy/x.sh /opt/bin/')).toEqual([]);
 		// an EMITTED line is outside the census corpus: it trusts no safe root
@@ -1105,7 +1347,7 @@ describe('RCD-04: no operator sudo command runs a file of the instance dir as ro
 		expect(docsOffences('p', 'sudo install /opt/x.sh "$ROOT_BIN_DIR"/')).toEqual([]);
 		// #2: EVERY operand is judged — a relative one with no `/` too
 		expect(docsOffences('p', 'sudo install x.sh "$ROOT_BIN_DIR"/')).toHaveLength(1);
-		expect(docsOffences('p', 'cd /home/ded_a/deploy && sudo sh x.sh')).toHaveLength(1);
+		expect(docsOffences('p', 'cd /home/ded_a/deploy && sudo cat x.sh')).toHaveLength(1);
 		expect(docsOffences('p', 'sudo cp ca.crt /etc/pki/ca-trust/source/anchors/')).toHaveLength(1);
 		// a name by its program's grammar is no path; a `/` in it makes it one again
 		expect(docsOffences('p', 'sudo systemctl restart dedalo-ts@a')).toEqual([]);
@@ -1115,7 +1357,7 @@ describe('RCD-04: no operator sudo command runs a file of the instance dir as ro
 		expect(docsOffences('p', 'sudo install -o x/y /opt/z')).toHaveLength(1);
 		expect(docsOffences('p', 'sudo chown -R a:b /srv/x')).toEqual([]);
 		// a listed word belongs to ITS program only
-		expect(docsOffences('p', 'sudo sh install /opt/x')).toHaveLength(1);
+		expect(docsOffences('p', 'sudo cat install /opt/x')).toHaveLength(1);
 		// a program that resolves its file in the working directory must name it
 		expect(docsOffences('p', 'sudo make install')).toHaveLength(1);
 		expect(docsOffences('p', 'sudo make -C /usr/local/src/x install')).toEqual([]);
@@ -1130,7 +1372,7 @@ describe('RCD-04: no operator sudo command runs a file of the instance dir as ro
 		expect(docsOffences('p', unitsRefreshCommand('a'))).toEqual([]);
 		expect(docsOffences('p', 'sudo sh install.sh --release /home/ded_x/a.zip')).toHaveLength(1);
 		expect(
-			offending([{ emitter: 'x', text: 'sudo sh install.sh --release ~ded_x/a.zip' }], []).map(
+			offending([{ emitter: 'x', text: 'sudo cp ~ded_x/a.zip /usr/local/src/a.zip' }], []).map(
 				({ path }) => path,
 			),
 		).toContain('~ded_x/a.zip');
@@ -1154,11 +1396,11 @@ describe('RCD-04: no operator sudo command runs a file of the instance dir as ro
 		expect(() => manualWritableOf(page.replaceAll("(the account's)", '(owned)'))).toThrow(
 			'names no',
 		);
-		expect(docsOffences('p', 'sudo sh /home/my_domain.org/x.sh')).toHaveLength(1);
-		expect(docsOffences('p', 'sudo sh /srv/dedalo/zzx/dedalo/media/x.sh')).toHaveLength(1);
-		expect(docsOffences('p', 'sudo sh /run/dedalo-zzx/x.sh')).toHaveLength(1);
-		expect(docsOffences('p', 'sudo sh /tmp/x.sh')).toHaveLength(1);
-		expect(docsOffences('p', 'sudo sh /home/other/x.sh')).toHaveLength(0);
+		expect(docsOffences('p', 'sudo cat /home/my_domain.org/x.sh')).toHaveLength(1);
+		expect(docsOffences('p', 'sudo cat /srv/dedalo/zzx/dedalo/media/x.sh')).toHaveLength(1);
+		expect(docsOffences('p', 'sudo cat /run/dedalo-zzx/x.sh')).toHaveLength(1);
+		expect(docsOffences('p', 'sudo cat /tmp/x.sh')).toHaveLength(1);
+		expect(docsOffences('p', 'sudo cat /home/other/x.sh')).toHaveLength(0);
 		// an exemption is the EXACT command: an operand added to one is judged again
 		expect(
 			docsOffences('p', 'sudo cp apache/dedalo_api.conf /etc/apache2/conf-available/'),
@@ -1403,7 +1645,16 @@ describe('RCD-04: no operator sudo command runs a file of the instance dir as ro
 			1,
 		);
 		expect(docsOffences('x', `sudo sh ./install.sh\n${BOOTSTRAP_RULE}`)).toHaveLength(1);
-		expect(BOOTSTRAP_SPELLINGS.filter((spelling) => !used.has(spelling))).toEqual([]);
+		expect(
+			BOOTSTRAP_SPELLINGS.filter((spelling) => !used.has(spelling)),
+			BOOTSTRAP_REASON,
+		).toEqual([]);
+		expect(
+			ROOT_SHELL_PAGES.filter(({ page, command }) => !used.has(`${page} ${command}`)).map(
+				({ page }) => page,
+			),
+		).toEqual([]);
+		expect(docsOffences('docs/x.md', 'sudo -i')).toHaveLength(1);
 	});
 
 	test('(g) the shipped deploy/ files and install.sh: every operator sudo line in them, judged like the docs', () => {
@@ -1452,7 +1703,10 @@ describe('RCD-04: no operator sudo command runs a file of the instance dir as ro
 		for (const command of commands) namedPaths(command, used);
 		// sudo's value options over EVERY command (`sudo -u <user>` is no root command)
 		for (const { text } of OPERATOR_TEXTS) {
-			for (const { tokens } of sudoCommandsIn(text)) programIndex(tokens, used);
+			for (const command of sudoCommandsIn(text)) {
+				programIndex(command.tokens, used);
+				ruleCOffence(command, used);
+			}
 		}
 		const listed = [
 			...Object.entries(PROGRAM_GRAMMARS).flatMap(([program, { words, nameOptions }]) => [
@@ -1461,6 +1715,7 @@ describe('RCD-04: no operator sudo command runs a file of the instance dir as ro
 				...(nameOptions ?? []).map((option) => `${program} ${option}`),
 			]),
 			...[...SUDO_VALUE_OPTIONS].map((option) => `sudo ${option}`),
+			...SUDO_PREFIX_OPTIONS.map((option) => `sudo ${option}`),
 		];
 		expect(listed.filter((entry) => !used.has(entry))).toEqual([]);
 		for (const { reason } of Object.values(PROGRAM_GRAMMARS))
@@ -1559,7 +1814,69 @@ describe('RCD-04: no operator sudo command runs a file of the instance dir as ro
 			'$SRCX/x.sh',
 			'$ROOT_BIN_DIR/../x',
 		])
-			expect(docsOffences('p', `sudo sh ${operand} /b/`), operand).toHaveLength(1);
+			expect(docsOffences('p', `sudo install ${operand} /b/`), operand).toHaveLength(1);
+	});
+
+	test("(d4) outcome: a failed production run's hint and the kept-answers command go through the door", async () => {
+		const host = sceneHost(join(base, 'd4'));
+		const { plan, planFile } = productionPlan(VARIANT);
+		const { outcome } = await runHost(host, freshRequest(planFile), {
+			wrapRunner: engineChildFails,
+		});
+		expect(outcome.result).toBe('failed');
+		const resume = outcome.hint.filter((line) => line.includes('--resume'));
+		const abort = outcome.hint.filter((line) => line.includes('--abort'));
+		expect([resume.length, abort.length]).toEqual([1, 1]);
+		const kept = DONE_TEXT.keptAsCommand('x', sameAsCommand(plan.answers as InstallAnswers));
+		const lines = [
+			...outcome.hint.map((text, i) => ({ page: `failed run hint ${i}`, text })),
+			...kept.map((text, i) => ({ page: `keptAsCommand ${i}`, text })),
+		].filter(({ text }) => sudoCommandsIn(text).length > 0);
+		expect(lines.length).toBeGreaterThanOrEqual(3);
+		const used = new Set<string>();
+		const found = lines.flatMap(({ page, text }) =>
+			docsOffences(page, text, used, false, BOOTSTRAP_OUTCOME),
+		);
+		expect(found).toEqual([]);
+		// each line carries the rule itself (a hint line is pasted alone)
+		for (const { page, text } of lines)
+			expect([page, holdsBootstrapRule(text)]).toEqual([page, true]);
+		for (const spelling of BOOTSTRAP_OUTCOME)
+			expect([spelling, used.has(spelling)]).toEqual([spelling, true]);
+	});
+
+	test("(h) census: the installer's spelling lives in ONE literal, the door's", () => {
+		const files = emitterSourceFiles();
+		expect(files.length).toBeGreaterThanOrEqual(2000);
+		const found = installerLiterals(files);
+		expect(found.size).toBeGreaterThanOrEqual(1);
+		expect(installerLiteralOffences(found)).toEqual([]);
+		for (const { reason } of Object.values(INSTALLER_LITERAL_EXEMPT)) {
+			expect(reason.length).toBeGreaterThan(10);
+		}
+		expect(installerShellLines(installerShellText().text)).toEqual([...INSTALLER_SHELL_SPELLINGS]);
+		// controls: a bare literal elsewhere, a second door literal, an escaped spelling, a template part
+		const control = new Map(found);
+		control.set('src/x.ts', literalValues("const x = 'sudo sh  install.sh --resume';", 'src/x.ts'));
+		expect(installerLiteralOffences(control)).toHaveLength(1);
+		const door = new Map(found);
+		door.set(INSTALLER_DOOR.file, ['sh install.sh', 'sudo sh install.sh']);
+		expect(installerLiteralOffences(door)).toHaveLength(1);
+		expect(
+			literalValues("const x = 'sh install\\x2esh';", 'x.ts').some((v) =>
+				INSTALLER_SPELLING.test(v),
+			),
+		).toBe(true);
+		expect(
+			literalValues('const x = `${a} sh install.sh ${b}`;', 'x.ts').some((v) =>
+				INSTALLER_SPELLING.test(v),
+			),
+		).toBe(true);
+		expect(literalValues('// sh install.sh\nconst x = 1;', 'x.ts')).toEqual([]);
+		const gone = new Map(found);
+		gone.delete(INSTALLER_DOOR.file);
+		expect(installerLiteralOffences(gone)).toHaveLength(1);
+		expect(installerShellLines("die 'x (sh install.sh)'\n# sh install.sh\n")).toHaveLength(1);
 	});
 
 	test('(f) census: every file naming a sudo command is enrolled or exempt with a reason', () => {

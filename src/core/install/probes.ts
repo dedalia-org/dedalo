@@ -19,7 +19,7 @@
 
 import { accessSync, constants, existsSync, readFileSync } from 'node:fs';
 import { dirname, isAbsolute, resolve } from 'node:path';
-import { BOOTSTRAP_RULE } from '../../config/units_refresh_command.ts';
+import { bootstrapMention } from '../../config/units_refresh_command.ts';
 import type { TargetDatabaseState } from './db_restore.ts';
 import type { CatalogProbeResult } from './front_end.ts';
 import { type FirewallFacts, firewallVerdict } from './host/firewall.ts';
@@ -107,8 +107,8 @@ export function firewallRow(facts: FirewallFacts): SystemCheckRow {
 	return { state: warn ? 'warn' : 'ok', label: FIREWALL_ROW_LABEL, detail: verdict.line };
 }
 
-/** The Privilege row without root (its bootstrap spelling and rule: operator_sudo_commands_tripwire). */
-export const PRODUCTION_PRIVILEGE_DETAIL = `the production route runs as root: sudo sh install.sh (same arguments). ${BOOTSTRAP_RULE}`;
+/** The Privilege row without root (its bootstrap line: units_refresh_command.ts, the one door). */
+export const PRODUCTION_PRIVILEGE_DETAIL = `the production route runs as root, with the same arguments: ${bootstrapMention()}`;
 
 /** The production route's own rows: a supported OS, root (the sudo form when not), the firewall. */
 function productionHostRows(host: HostMeasures): SystemCheckRow[] {

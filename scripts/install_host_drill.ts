@@ -64,6 +64,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { installerCommand } from '../src/config/units_refresh_command.ts';
 import { apacheModuleCommand } from '../src/core/install/host/web/apache.ts';
 
 const REPO_ROOT = resolve(import.meta.dir, '..');
@@ -411,12 +412,12 @@ async function installer(
 	fault: string | null,
 	log: string[],
 ): Promise<Ran> {
-	const run = await sh(`cd ${SRC} && sh install.sh -- ${args} </dev/null`, {
+	const run = await sh(`cd ${SRC} && ${installerCommand(`-- ${args}`)} </dev/null`, {
 		env: fault === null ? ENV : { ...ENV, DEDALO_INSTALL_FAULT: `${fault}:after` },
 		timeoutMs: 3 * 3_600_000,
 	});
 	log.push(
-		`$ sh install.sh -- ${args}${fault === null ? '' : `   [DEDALO_INSTALL_FAULT=${fault}:after]`}`,
+		`$ ${installerCommand(`-- ${args}`)}${fault === null ? '' : `   [DEDALO_INSTALL_FAULT=${fault}:after]`}`,
 		run.out,
 		run.err,
 		`(exit ${run.code})`,

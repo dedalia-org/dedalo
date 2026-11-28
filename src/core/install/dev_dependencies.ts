@@ -33,6 +33,7 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { liveProcessEnv, projectRoot } from '../../config/env.ts';
+import { installerCommand } from '../../config/units_refresh_command.ts';
 import { refuseInstall } from './refuse.ts';
 
 /** The argv after the bun binary: the bootstrap's flags minus `--production`. */
@@ -123,7 +124,7 @@ export function describeGaps(gaps: readonly DevDependencyGap[]): string {
  */
 export function ownerRefusal(euid: number | null, treeOwnerUid: number): string | null {
 	if (euid !== 0 || treeOwnerUid === 0) return null;
-	return `the developer route runs as the checkout's owner (uid ${treeOwnerUid}), not root: root never writes in a user's tree (its node_modules, its ../private/.env). Quit, then run sh install.sh as that user, without sudo`;
+	return `the developer route runs as the checkout's owner (uid ${treeOwnerUid}), not root: root never writes in a user's tree (its node_modules, its ../private/.env). Quit, then run ${installerCommand()} as that user, without sudo`;
 }
 
 /**

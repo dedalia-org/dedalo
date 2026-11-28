@@ -40,7 +40,7 @@
 
 import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
-import { REFRESH_UNITS_FLAG } from '../../../../config/units_refresh_command.ts';
+import { bootstrapMention, REFRESH_UNITS_FLAG } from '../../../../config/units_refresh_command.ts';
 import { BUILD_INFO_PATH, parseBuildInfo } from '../../../update/release_identity.ts';
 import { INSTANCE_PATTERN, instanceNameSentence } from '../../instance_name.ts';
 import type { HostCommand } from '../contract.ts';
@@ -86,7 +86,7 @@ export interface RefreshUnitsVerbReport extends UnitsRefreshReport {
 function refuseStage(source: string, why: string): never {
 	return hostRefuse(
 		'install.state_conflict',
-		`${REFRESH_UNITS_FLAG} runs only from a release install.sh verified and staged as root (sudo sh install.sh --release <archive> --release-sha256 <sha256> -- …): ${source} ${why} — nothing was read or written. \`install.sh\` is a copy you downloaded, never the one inside the instance folder.`,
+		`${REFRESH_UNITS_FLAG} runs only from a release install.sh verified and staged as root: ${source} ${why} — nothing was read or written. Run it as ${bootstrapMention('--release <archive> --release-sha256 <sha256> -- …')}`,
 	);
 }
 

@@ -26,6 +26,7 @@
  */
 
 import { join } from 'node:path';
+import { installerCommand } from '../../../../config/units_refresh_command.ts';
 import type { InstallAnswers } from '../../install_plan.ts';
 import type {
 	ExecCommand,
@@ -194,7 +195,9 @@ function buildFailed(result: RunResult): never {
 /** The command that resumes this install on its route (the stalled pull's way out). */
 function resumeCommandOf(ctx: HostCtx): string {
 	const instance = String(ctx.answers.instance ?? '');
-	return `sh install.sh --route ${String(ctx.answers.route)}${instance === '' ? '' : ` --instance ${instance}`} --resume`;
+	return installerCommand(
+		`--route ${String(ctx.answers.route)}${instance === '' ? '' : ` --instance ${instance}`} --resume`,
+	);
 }
 
 /**
