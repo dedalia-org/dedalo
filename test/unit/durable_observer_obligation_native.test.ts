@@ -308,13 +308,75 @@ interface ExportClass {
 	capable: boolean;
 }
 
+/** The record-address pairs the store's carry moves (pending_task_store.ts moveAddressPair). */
+const ADDRESS_PAIRS = [
+	['section_tipo', 'section_id'],
+	['sectionTipo', 'sectionId'],
+] as const;
+
+/**
+ * Payload fields that hold COMPONENT tipos by design (the tipo kind of the carry
+ * rewrites them as values) — never a record address. Named, with the reason,
+ * so a new field is a decision, not an accident.
+ */
+const TIPO_VALUED_PATHS: readonly RegExp[] = [
+	/^\.changes\[\d+\]\.tipo$/, // the observed component
+	/^\.selfRecompute\[\d+\]$/, // covered slots to recompute
+	/^\.written\[\d+\]$/, // slots the write declared
+];
+
+/**
+ * THE ADDRESS LAW's census: walk every leaf of a payload; a value equal to a
+ * planted record's section tipo or id must sit in an {@link ADDRESS_PAIRS} node
+ * (under one of the pair's keys, both present) or on a {@link TIPO_VALUED_PATHS}
+ * field. Anything else is a record address the carry would leave behind.
+ */
+function addressCensus(
+	payload: unknown,
+	planted: { tipos: ReadonlySet<string>; ids: ReadonlySet<number> },
+): { seen: number; violations: string[] } {
+	const out = { seen: 0, violations: [] as string[] };
+	const isPlanted = (value: unknown) =>
+		(typeof value === 'string' && (planted.tipos.has(value) || planted.ids.has(Number(value)))) ||
+		(typeof value === 'number' && planted.ids.has(value));
+	const inPair = (parent: Record<string, unknown>, key: string) =>
+		ADDRESS_PAIRS.some(
+			([tipoKey, idKey]) =>
+				(key === tipoKey || key === idKey) && tipoKey in parent && idKey in parent,
+		);
+	const walk = (
+		node: unknown,
+		path: string,
+		parent: Record<string, unknown> | null,
+		key: string,
+	) => {
+		if (Array.isArray(node)) {
+			for (const [index, item] of node.entries()) walk(item, `${path}[${index}]`, null, '');
+			return;
+		}
+		if (node !== null && typeof node === 'object') {
+			for (const [childKey, child] of Object.entries(node))
+				walk(child, `${path}.${childKey}`, node as Record<string, unknown>, childKey);
+			return;
+		}
+		if (!isPlanted(node)) return;
+		out.seen += 1;
+		const allowed =
+			(parent !== null && inPair(parent, key)) || TIPO_VALUED_PATHS.some((re) => re.test(path));
+		if (!allowed) out.violations.push(path);
+	};
+	walk(payload, '', null, '');
+	return out;
+}
+
 /** The table gate a door reaches (matrix_write.ts). */
 const TABLE_GATE = 'assertWritableTable';
 
 /**
  * Classify EVERY runtime export of a module from its parsed source (Babel) — and
  * FAIL CLOSED: an export form it cannot classify (`export default`, `export *`,
- * a destructured export, a function-valued export it cannot read) throws.
+ * a destructured export, a const whose initializer is neither a literal nor a
+ * function literal — `wrap(async (t) => …)` may be a door in disguise) throws.
  * A function is a DOOR when its body reaches {@link TABLE_GATE} through the
  * module's own call graph (any depth: a door through a private helper counts),
  * whatever its parameters are called; `sql` when it reaches the `sql` client
@@ -334,6 +396,8 @@ function classifyExports(source: string): Map<string, ExportClass> {
 		['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression'].includes(node.type);
 	/** Every top-level function (exported or not), by name. */
 	const functions = new Map<string, Node>();
+	/** Every top-level const that is NOT a function literal, by name → its initializer. */
+	const values = new Map<string, Node | null>();
 	const imported = new Set<string>();
 	const declarationOf = (statement: Node): Node | null =>
 		statement.type === 'ExportNamedDeclaration'
@@ -351,8 +415,10 @@ function classifyExports(source: string): Map<string, ExportClass> {
 		if (declaration?.type === 'VariableDeclaration') {
 			for (const declarator of declaration.declarations as Node[]) {
 				const id = declarator.id as Node;
-				if (id.type === 'Identifier' && isFunctionNode(declarator.init))
+				if (id.type !== 'Identifier') continue;
+				if (isFunctionNode(declarator.init))
 					functions.set(id.name as string, declarator.init as Node);
+				else values.set(id.name as string, (declarator.init as Node | null) ?? null);
 			}
 		}
 	}
@@ -414,6 +480,26 @@ function classifyExports(source: string): Map<string, ExportClass> {
 	const refuse = (what: string): never => {
 		throw new Error(`classifyExports: cannot classify ${what} — export it by name`);
 	};
+	/** A plain literal (array / object / scalar, through `as` / `satisfies`): data. Anything else may BE a door. */
+	const isLiteral = (node: Node | null): boolean => {
+		if (node === null) return true;
+		if (['TSAsExpression', 'TSSatisfiesExpression', 'TSTypeAssertion'].includes(node.type))
+			return isLiteral(node.expression as Node);
+		if (node.type === 'ArrayExpression')
+			return (node.elements as (Node | null)[]).every((element) => isLiteral(element));
+		if (node.type === 'ObjectExpression')
+			return (node.properties as Node[]).every(
+				(property) => property.type === 'ObjectProperty' && isLiteral(property.value as Node),
+			);
+		if (node.type === 'TemplateLiteral') return (node.expressions as Node[]).length === 0;
+		return ['StringLiteral', 'NumericLiteral', 'BooleanLiteral', 'NullLiteral'].includes(node.type);
+	};
+	/** A non-function const: data when its initializer is a literal, else unreadable (a wrapped function is a door in disguise). */
+	const valueClass = (name: string): ExportClass => {
+		if (!isLiteral(values.get(name) ?? null))
+			refuse(`\`${name}\` (a const whose initializer is neither a literal nor a function literal)`);
+		return { kind: 'data', capable: false };
+	};
 	for (const statement of program.body) {
 		if (statement.type === 'ExportDefaultDeclaration') refuse('`export default`');
 		if (statement.type === 'ExportAllDeclaration') refuse('`export *`');
@@ -427,7 +513,7 @@ function classifyExports(source: string): Map<string, ExportClass> {
 				if (statement.source !== null || imported.has(local))
 					out.set(exported, { kind: 'reexport', capable: false });
 				else if (functions.has(local)) out.set(exported, classOf(local));
-				else out.set(exported, { kind: 'data', capable: false });
+				else out.set(exported, valueClass(local));
 			}
 			continue;
 		}
@@ -441,7 +527,7 @@ function classifyExports(source: string): Map<string, ExportClass> {
 				const id = declarator.id as Node;
 				if (id.type !== 'Identifier') refuse('a destructured export');
 				const name = id.name as string;
-				out.set(name, functions.has(name) ? classOf(name) : { kind: 'data', capable: false });
+				out.set(name, functions.has(name) ? classOf(name) : valueClass(name));
 			}
 			continue;
 		}
@@ -927,6 +1013,8 @@ describe("K: ONE writer, at run time — every matrix_write door refuses matrix_
 			'export default async function (t: string) {}',
 			"export * from './x.ts';",
 			'export const { a, b } = { a: 1, b: 2 };',
+			'export const zzWrapped = wrap(async (t: string) => {});',
+			'const zzHidden = wrap(async (t: string) => {});\nexport { zzHidden };',
 		]) {
 			expect(() => classifyExports(unreadable), unreadable).toThrow('cannot classify');
 		}
@@ -1214,7 +1302,7 @@ describe('G: what a row stores, and the settle / inline edges', () => {
 
 	test('a clean drain whose row cannot be deleted counts UNSETTLED, not replayed; the row stays', async () => {
 		const id = await plantRecomputeTask(T58);
-		const spy = spyOn(store, 'deletePendingTask').mockImplementation(async () => {
+		const spy = spyOn(store, 'settlePendingTask').mockImplementation(async () => {
 			throw new Error('durable_obligation: injected delete failure');
 		});
 		let outcome: Awaited<ReturnType<typeof replayPendingObligations>>;
@@ -1664,6 +1752,91 @@ describe('L: a section move carries its Pending tasks — the store rebases them
 			)) as { n: number }[]
 		)[0]?.n;
 
+	const TO_NOTES = { source_section: MOVED, source_table: TABLE, target_table: 'matrix_notes' };
+	const FROM_NOTES = { source_section: MOVED, source_table: 'matrix_notes', target_table: TABLE };
+
+	/** A task's payload target (its table, after a table move). */
+	const tableIn = async (id: number) =>
+		(await taskAddress(id))?.payload.target as
+			| { table?: string; sectionTipo?: string; sectionId?: number }
+			| undefined;
+
+	/** The zzot7 rows in matrix_notes (dropSituation sweeps only zzot7's own table). */
+	const notesRows = async () =>
+		(
+			(await sql.unsafe('SELECT count(*)::int AS n FROM matrix_notes WHERE section_tipo = $1', [
+				MOVED,
+			])) as { n: number }[]
+		)[0]?.n;
+
+	/** Both tasks' stored addresses + payloads. */
+	const addressesOf = async (situation: { self: number; pointer: number }) => ({
+		self: await taskAddress(situation.self),
+		pointer: await taskAddress(situation.pointer),
+	});
+
+	/** The dry run's carry report lines. */
+	const carriedReport = (recorder: TransformRecorder) =>
+		recorder.sample
+			.filter((delta) => delta.table === PENDING_TASK_TABLE)
+			.map((delta) => delta.detail);
+
+	/** Remove a record left in zzot7 (either table) + its TM tail, and the fixture tasks. */
+	async function removeLeftInMoved(id: number): Promise<void> {
+		for (const table of [TABLE, 'matrix_notes'])
+			await sql.unsafe(`DELETE FROM "${table}" WHERE section_tipo = $1 AND section_id = $2`, [
+				MOVED,
+				id,
+			]);
+		await sql.unsafe(
+			'DELETE FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = $2',
+			[MOVED, id],
+		);
+		await sweepFixtureTasks();
+	}
+
+	/** The backend waiting on a lock `pid` holds (0 = none by the deadline). */
+	async function blockedBy(pid: number, timeoutMs: number): Promise<number> {
+		const deadline = Date.now() + timeoutMs;
+		while (Date.now() < deadline) {
+			const rows = (await sql.unsafe(
+				`SELECT pid FROM pg_stat_activity
+				  WHERE wait_event_type = 'Lock' AND $1::int = ANY(pg_blocking_pids(pid))`,
+				[String(pid)],
+			)) as { pid: number }[];
+			if (rows.length > 0) return Number(rows[0]?.pid);
+			await new Promise((resolve) => setTimeout(resolve, 25));
+		}
+		return 0;
+	}
+
+	/**
+	 * Replay up to `highWater` with `carry` run between task `at`'s drain and its
+	 * settle (the real settle follows): the interleave of a maintenance move with
+	 * a drain in flight — `at` drained the OLD address. True when the carry ran.
+	 */
+	async function carryDuringSettle(
+		carry: () => Promise<unknown>,
+		highWater: number,
+		at: number,
+	): Promise<boolean> {
+		const real = store.settlePendingTask;
+		let carried = false;
+		const spy = spyOn(store, 'settlePendingTask').mockImplementation(async (id, startedFrom) => {
+			if (id === at && !carried) {
+				carried = true;
+				await carry();
+			}
+			return real(id, startedFrom);
+		});
+		try {
+			await replayPendingObligations(highWater);
+		} finally {
+			spy.mockRestore();
+		}
+		return carried;
+	}
+
 	/**
 	 * The situation: a zzot7 term record (id above anything zzot1 holds), a
 	 * referencer whose INDEXER points at it, and two replayable obligations — a
@@ -1793,6 +1966,43 @@ describe('L: a section move carries its Pending tasks — the store rebases them
 		expect(await taskById(situation.pointer)).toBeUndefined();
 	}
 
+	/**
+	 * The in-flight fence's outcome: the pointer task drained the OLD address
+	 * (nothing to recompute there), the carry moved it meanwhile — its settle
+	 * left it, carried; the next replay recomputes the moved record. (The
+	 * recompute task settled BEFORE the carry: its row is rightly gone.)
+	 */
+	async function expectFencedPointer(
+		situation: { r: number; self: number; pointer: number },
+		id: number,
+	): Promise<void> {
+		const pointer = await taskAddress(situation.pointer);
+		expect(pointer, 'the in-flight settle deleted the carried task').toBeDefined();
+		expect([pointer?.section_tipo, pointer?.tipo, pointer?.sid]).toEqual([
+			'dd1604',
+			REF_SECTION,
+			situation.r,
+		]);
+		expect(
+			(pointer?.payload.changes as { saved: { section_tipo: string; section_id: number }[] }[])[0]
+				?.saved[0],
+			'the task left in flight was not carried',
+		).toMatchObject({ section_tipo: DESTINATION, section_id: id });
+		expect(
+			await taskById(situation.self),
+			'FLOOR: the task settled before the carry',
+		).toBeUndefined();
+		expect(await mirrorAt(DESTINATION, id), 'FLOOR: nothing mirrored before the replay').toEqual(
+			[],
+		);
+		await replayPendingObligations(situation.pointer);
+		expect(
+			await mirrorAt(DESTINATION, id),
+			'the replay did not recompute the moved record',
+		).toContain(situation.r);
+		expect(await taskById(situation.pointer)).toBeUndefined();
+	}
+
 	/** Remove what a leg moved into the destination (records + TM tail). */
 	async function removeMoved(id: number): Promise<void> {
 		await sql.unsafe(`DELETE FROM "${TABLE}" WHERE section_tipo = $1 AND section_id = $2`, [
@@ -1897,7 +2107,17 @@ describe('L: a section move carries its Pending tasks — the store rebases them
 		const base = Number(counter[0]?.value ?? 0);
 		expect(base, 'FLOOR: a real offset').toBeGreaterThan(0);
 		const id = situation.term + base;
+		const item = { old: MOVED, new: DESTINATION, type: 'section' };
 		try {
+			// DRY RUN: both tasks counted (the recompute OF it, the locator AT it), nothing written
+			const before = await addressesOf(situation);
+			const dry = new TransformRecorder(true);
+			await executeChangesInLocators([item], dry);
+			expect(carriedReport(dry), 'the dry run did not report the carried tasks').toEqual([
+				'pending tasks carried (2)',
+			]);
+			expect(await addressesOf(situation), 'a DRY RUN wrote the tasks').toEqual(before);
+			expect(await recordCount(MOVED, situation.term), 'a DRY RUN moved the record').toBe(1);
 			await withTransaction(() =>
 				executeChangesInLocators(
 					[{ old: MOVED, new: DESTINATION, type: 'section' }],
@@ -1914,16 +2134,20 @@ describe('L: a section move carries its Pending tasks — the store rebases them
 
 	test('move_to_table zzot7 matrix_test → matrix_notes and back: the tasks about the section name the table it now lives in', async () => {
 		const situation = await situationOnMoved();
-		const there = { source_section: MOVED, source_table: TABLE, target_table: 'matrix_notes' };
-		const back = { source_section: MOVED, source_table: 'matrix_notes', target_table: TABLE };
-		const tableIn = async (id: number) => (await taskAddress(id))?.payload.target;
 		try {
-			await withTransaction(() => executeMoveToTable([there], new TransformRecorder(false)));
-			const moved = (await sql.unsafe(
-				'SELECT count(*)::int AS n FROM matrix_notes WHERE section_tipo = $1 AND section_id = $2',
-				[MOVED, situation.term],
-			)) as { n: number }[];
-			expect(moved[0]?.n, 'FLOOR: the record moved table').toBe(1);
+			// DRY RUN: the task about the section counted, nothing written (the pointer's
+			// locator names no table: a table move never touches it)
+			const before = await addressesOf(situation);
+			const dry = new TransformRecorder(true);
+			await executeMoveToTable([TO_NOTES], dry);
+			expect(dry.errors).toEqual([]);
+			expect(carriedReport(dry), 'the dry run did not report the carried task').toEqual([
+				'pending tasks carried (1)',
+			]);
+			expect(await addressesOf(situation), 'a DRY RUN wrote the tasks').toEqual(before);
+			expect(await notesRows(), 'a DRY RUN moved the record').toBe(0);
+			await withTransaction(() => executeMoveToTable([TO_NOTES], new TransformRecorder(false)));
+			expect(await notesRows(), 'FLOOR: the record moved table').toBe(1);
 			expect(await tableIn(situation.self)).toEqual({
 				table: 'matrix_notes',
 				sectionTipo: MOVED,
@@ -1934,18 +2158,202 @@ describe('L: a section move carries its Pending tasks — the store rebases them
 				sectionTipo: REF_SECTION,
 				sectionId: situation.r,
 			});
+			await withTransaction(() => executeMoveToTable([FROM_NOTES], new TransformRecorder(false)));
+			expect(await recordCount(MOVED, situation.term), 'the record did not come back').toBe(1);
+			expect((await tableIn(situation.self))?.table).toBe(TABLE);
 		} finally {
-			await withTransaction(() => executeMoveToTable([back], new TransformRecorder(false)));
+			await removeLeftInMoved(situation.term);
 		}
-		expect(await recordCount(MOVED, situation.term), 'the record did not come back').toBe(1);
-		expect((await tableIn(situation.self)) as { table?: string } | undefined).toMatchObject({
-			table: TABLE,
+		expect(await notesRows(), 'a zzot7 row stranded in matrix_notes').toBe(0);
+	}, 60_000);
+
+	test('move_to_table is ONE transaction with its carry: a carry that fails rolls the record move back too', async () => {
+		const situation = await situationOnMoved();
+		// a second connection holds the task's row lock; the carry blocks on it and
+		// is CANCELLED (pg_cancel_backend of the backend it blocks — identity, never
+		// a sleep). Run BARE (no outer transaction): only the executor's own
+		// transaction can keep the INSERT / DELETE and the carry together.
+		let release: () => void = () => {};
+		const hold = new Promise<void>((resolve) => {
+			release = resolve;
 		});
-		await sql.unsafe(`DELETE FROM "${TABLE}" WHERE section_tipo = $1 AND section_id = $2`, [
-			MOVED,
-			situation.term,
-		]);
+		let locked: () => void = () => {};
+		const lockTaken = new Promise<void>((resolve) => {
+			locked = resolve;
+		});
+		let holderPid = 0;
+		const holder = withTransaction(async () => {
+			const pid = (await sql.unsafe('SELECT pg_backend_pid() AS pid')) as { pid: number }[];
+			holderPid = Number(pid[0]?.pid ?? 0);
+			await sql.unsafe(
+				`SELECT 1 FROM "${PENDING_TASK_TABLE}" WHERE section_tipo = 'dd1604' AND section_id = $1 FOR UPDATE`,
+				[situation.self],
+			);
+			locked();
+			await hold;
+		});
+		try {
+			await lockTaken;
+			const run = executeMoveToTable([TO_NOTES], new TransformRecorder(false));
+			const settledRun = run.then(
+				() => 'resolved',
+				(error: unknown) => String(error),
+			);
+			const blocked = await blockedBy(holderPid, 15_000);
+			expect(blocked, 'FLOOR: the carry never waited on the held task row').toBeGreaterThan(0);
+			await sql.unsafe('SELECT pg_cancel_backend($1::int)', [String(blocked)]);
+			expect(await settledRun).toContain('cancel');
+			expect(await notesRows(), 'the record moved while its carry failed').toBe(0);
+			expect(await recordCount(MOVED, situation.term), 'the record left its table').toBe(1);
+			expect((await tableIn(situation.self))?.table, 'the task names a table').toBe(TABLE);
+		} finally {
+			release();
+			await holder;
+			await removeLeftInMoved(situation.term);
+		}
+	}, 60_000);
+
+	test('a drain IN FLIGHT while move_tld carries its task: the settle is fenced — the task survives on the new address, the next replay recomputes it', async () => {
+		const situation = await situationOnMoved();
+		const item = { old: MOVED, new: DESTINATION, type: 'section' };
+		try {
+			const carried = await carryDuringSettle(
+				() => withTransaction(() => executeChangesInTipos([item], new TransformRecorder(false))),
+				Math.max(situation.self, situation.pointer),
+				situation.pointer,
+			);
+			expect(carried, 'FLOOR: the carry ran between the drain and its settle').toBe(true);
+			expect(await recordCount(DESTINATION, situation.term), 'FLOOR: the record moved').toBe(1);
+			await expectFencedPointer(situation, situation.term);
+		} finally {
+			await removeMoved(situation.term);
+		}
+	}, 120_000);
+
+	test('a drain IN FLIGHT while changes_in_locators carries its task: fenced the same way (id + base)', async () => {
+		const situation = await situationOnMoved();
+		const counter = (await sql.unsafe('SELECT value FROM matrix_counter WHERE tipo = $1', [
+			DESTINATION,
+		])) as { value: number }[];
+		const id = situation.term + Number(counter[0]?.value ?? 0);
+		const item = { old: MOVED, new: DESTINATION, type: 'section' };
+		try {
+			const carried = await carryDuringSettle(
+				() => withTransaction(() => executeChangesInLocators([item], new TransformRecorder(false))),
+				Math.max(situation.self, situation.pointer),
+				situation.pointer,
+			);
+			expect(carried, 'FLOOR: the carry ran between the drain and its settle').toBe(true);
+			expect(await recordCount(DESTINATION, id), 'FLOOR: the record moved, id + base').toBe(1);
+			await expectFencedPointer(situation, id);
+		} finally {
+			await removeMoved(id);
+		}
+	}, 120_000);
+
+	test('move_tld of a COMPONENT tipo: the payload VALUES naming it are rewritten, a KEY spelled like it is not (the raw walk never reached the table)', async () => {
+		const OLD = 'zzot96';
+		const NEW = 'zzot97';
 		await sweepFixtureTasks();
+		const record = await createSectionRecord(MOVED, USER_ID);
+		// an ordinary record holding the component: the walk's floor
+		await sql.unsafe(
+			`UPDATE "${TABLE}" SET "string" = COALESCE("string", '{}'::jsonb) || $3::text::jsonb
+			  WHERE section_tipo = $1 AND section_id = $2`,
+			[MOVED, record, JSON.stringify({ [OLD]: [{ id: 1, lang: 'lg-nolan', value: 'zz' }] })],
+		);
+		const now = new Date();
+		const id = await insertPendingTask({
+			kind: OBSERVER_OBLIGATION_KIND,
+			target: { sectionTipo: MOVED, sectionId: record },
+			payload: {
+				v: 2,
+				group: `gate:${crypto.randomUUID()}`,
+				target: { table: TABLE, sectionTipo: MOVED, sectionId: record },
+				changes: [{ tipo: OLD, saved: [], removed: [], unchanged: false }],
+				selfRecompute: [OLD],
+				verbatim: false,
+				origin: 'keys',
+				written: [OLD],
+				actor: USER_ID,
+				now: now.toISOString(),
+				langs: { applicationLang: 'lg-eng', dataLang: 'lg-eng' },
+				[OLD]: OLD,
+			},
+			actor: USER_ID,
+			now,
+		});
+		planted.push(id);
+		try {
+			await withTransaction(() =>
+				executeChangesInTipos(
+					[{ old: OLD, new: NEW, type: 'component' }],
+					new TransformRecorder(false),
+				),
+			);
+			const keys = (await sql.unsafe(
+				`SELECT "string" ? $3 AS old_key, "string" ? $4 AS new_key FROM "${TABLE}"
+				  WHERE section_tipo = $1 AND section_id = $2`,
+				[MOVED, record, OLD, NEW],
+			)) as { old_key: boolean; new_key: boolean }[];
+			expect(keys[0], 'FLOOR: the walk renamed the ordinary record').toEqual({
+				old_key: false,
+				new_key: true,
+			});
+			const task = await taskAddress(id);
+			expect([task?.section_tipo, task?.tipo, task?.sid], 'the task left its address').toEqual([
+				'dd1604',
+				MOVED,
+				record,
+			]);
+			const payload = task?.payload as Record<string, unknown>;
+			expect(payload.written).toEqual([NEW]);
+			expect(payload.selfRecompute).toEqual([NEW]);
+			expect((payload.changes as { tipo: string }[])[0]?.tipo).toBe(NEW);
+			// a KEY is never an address: the value under it moves, the key does not —
+			// which a raw text walk over the table would have renamed too
+			expect(payload[OLD], 'the value under the key').toBe(NEW);
+			expect(payload[NEW], 'the KEY was renamed').toBeUndefined();
+		} finally {
+			await removeLeftInMoved(record);
+			await sql.unsafe('DELETE FROM matrix_time_machine WHERE tipo = $1', [NEW]);
+		}
+	}, 60_000);
+
+	test('THE ADDRESS LAW: every record address in a payload the ledger WRITES sits in a pair the carry moves', async () => {
+		// a real payload, built by the ledger's own writer (a save, inside a
+		// transaction that is rolled back — the row is read inside it)
+		const r = await newRef();
+		const payloads: unknown[] = [];
+		const high = await pendingTaskHighWater();
+		await expect(
+			withTransaction(async () => {
+				await saveIndexer(r, [T58]);
+				const rows = (await sql.unsafe(
+					`SELECT misc->'dd1611'->0->'value' AS payload FROM "${PENDING_TASK_TABLE}"
+					  WHERE section_tipo = 'dd1604' AND section_id > $1`,
+					[high],
+				)) as { payload: unknown }[];
+				payloads.push(...rows.map((row) => row.payload));
+				throw new Error('zz: address census rollback');
+			}),
+		).rejects.toThrow('address census rollback');
+		expect(payloads.length, 'FLOOR: the save wrote no task').toBeGreaterThan(0);
+		const planted = { tipos: new Set([REF_SECTION, DESTINATION]), ids: new Set([r, T58]) };
+		let seen = 0;
+		for (const payload of payloads) {
+			const census = addressCensus(payload, planted);
+			seen += census.seen;
+			expect(census.violations, 'an address outside the pairs the carry moves').toEqual([]);
+		}
+		expect(seen, 'FLOOR: the walk met the planted addresses').toBeGreaterThanOrEqual(4);
+		// the checker is not vacuous: an address in another shape is named
+		expect(
+			addressCensus(
+				{ target: { sectionTipo: REF_SECTION, sectionId: r }, other: { tipo: REF_SECTION, id: r } },
+				planted,
+			).violations,
+		).toEqual(['.other.tipo', '.other.id']);
 	}, 60_000);
 
 	test('the locator sweep script refuses the guarded table (runtime), and still takes an ordinary one', async () => {

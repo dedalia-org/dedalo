@@ -781,7 +781,10 @@ install (a large export) exceeds it; measure first with `DEDALO_SLOW_QUERY_MS`.
   a row that reached 5 attempts (state `failed`, never replayed again; the record stays
   as the trace of the failure — repair the mirrors with `scripts/observer_reconcile.ts`); `observers_obligation_settle_failed`
   a drain whose row could not be deleted or updated (it stays pending and is
-  replayed). All but the first should stay at zero. `observers_resave_failed` counts a relay /
+  replayed); `observers_obligation_carried_in_flight` a drain whose task an update
+  transform carried to a new address meanwhile (it stays, the next replay
+  recomputes the new address — non-zero only beside a maintenance move). All but
+  the first and the last should stay at zero. `observers_resave_failed` counts a relay /
   order-derived edge's re-save through the save rules (a declared-order host
   re-sorted after a linked record's ordering value changed) that THREW for one
   target — isolated per target, so the hop, the other targets and the save's

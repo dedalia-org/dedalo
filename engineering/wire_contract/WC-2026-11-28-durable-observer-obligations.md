@@ -115,6 +115,21 @@
     (the writer's request langs are values), and every dd1604 slot is lg-nolan.
     `scripts/migrate_section_id_locators.ts` refuses `--table matrix_pending_task` (dd1604
     locators are int-canonical already).
+  - Addendum 2026-11-28 (seventh review). THE SETTLE IS FENCED against a carry: a drain
+    recomputes the address its payload named when it started, so a transform that carries the
+    task meanwhile makes that drain's work stale for the new address. `settlePendingTask(id,
+    startedFrom)` reads the row `FOR UPDATE` (a carry holds it until its transform commits) and
+    deletes it only when the stored payload still equals `startedFrom` (jsonb equality in SQL);
+    otherwise the task stays — `pending`, or `running` from a replay's claim, both replayable —
+    the drain counts `observers_obligation_carried_in_flight` and returns `unsettled`, and the
+    next replay recomputes the NEW address. Every carry rewrites the payload (a section / table
+    move rewrites `target`, a tipo move the tipo values), so the payload alone fences it. The
+    live drain fences on the payload its persistEntry wrote; a replay on the payload it loaded.
+    The ADDRESS LAW is now a census, not a sentence: every leaf of a payload the ledger writes
+    whose value is a planted record's section tipo or id sits in a `{section_tipo, section_id}` /
+    `{sectionTipo, sectionId}` node or on a named component-tipo field (`changes[].tipo`,
+    `selfRecompute[]`, `written[]`) — a field that names a record in another shape is red until
+    the carry learns it.
   - `dd1604` is consultation-only (every user door refuses it); the counter-lane insert doors
     (`insertMatrixRecordWithCounter`, `insertMatrixRecordWithExplicitId`,
     `insertMatrixRecordIfAbsent`) refuse `matrix_pending_task` — no dd1604 id is ever

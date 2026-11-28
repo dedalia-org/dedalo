@@ -527,9 +527,9 @@ export async function enqueueObservedChange(
 		// rollback discards the registration with it.
 		const durable: DurableTask = { taskId: undefined, attempts: 1 };
 		queueOnCommit(entry, guard, durable);
-		durable.taskId = await persistEntry(entry, await transactionGroup());
+		Object.assign(durable, await persistEntry(entry, await transactionGroup()));
 	} else {
-		await settleEntry(entry, guard, { taskId: await persistInline(entry), attempts: 1 });
+		await settleEntry(entry, guard, { ...(await persistInline(entry)), attempts: 1 });
 	}
 }
 
@@ -658,6 +658,8 @@ interface DurableTask {
 	taskId: number | undefined;
 	/** Attempts INCLUDING the drain about to run (a live drain's = 1; a replay's = what its claim counted). */
 	attempts: number;
+	/** The payload the drain recomputes from — the settle's fence (pending_task_store settlePendingTask). */
+	payload?: ObligationPayload;
 }
 
 /**
@@ -798,8 +800,11 @@ function principalSnapshot(): { principal?: Principal } {
 	};
 }
 
-/** Write the entry's dd1604 row (inside the ambient transaction, when there is one). */
-async function persistEntry(entry: LedgerEntry, group: string): Promise<number> {
+/** Write the entry's dd1604 row (inside the ambient transaction, when there is one): its id + the payload stored. */
+async function persistEntry(
+	entry: LedgerEntry,
+	group: string,
+): Promise<{ taskId: number; payload: ObligationPayload }> {
 	const changes: StoredChange[] = [];
 	for (const change of entry.changes) changes.push(await storedChangeOf(change));
 	const payload: ObligationPayload = {
@@ -816,13 +821,14 @@ async function persistEntry(entry: LedgerEntry, group: string): Promise<number> 
 		...principalSnapshot(),
 		langs: { applicationLang: currentApplicationLang(), dataLang: currentDataLang() },
 	};
-	return store.insertPendingTask({
+	const taskId = await store.insertPendingTask({
 		kind: OBSERVER_OBLIGATION_KIND,
 		target: { sectionTipo: entry.target.sectionTipo, sectionId: entry.target.sectionId },
 		payload,
 		actor: entry.actor,
 		now: entry.now,
 	});
+	return { taskId, payload };
 }
 
 /**
@@ -832,7 +838,9 @@ async function persistEntry(entry: LedgerEntry, group: string): Promise<number> 
  * memory (as before RCD-24), loudly and counted `observers_obligation_unrecorded`
  * — never an error answered for a write that committed. undefined = no row.
  */
-async function persistInline(entry: LedgerEntry): Promise<number | undefined> {
+async function persistInline(
+	entry: LedgerEntry,
+): Promise<{ taskId: number; payload: ObligationPayload } | { taskId: undefined }> {
 	try {
 		return await persistEntry(entry, inlineGroup());
 	} catch (error) {
@@ -841,7 +849,7 @@ async function persistInline(entry: LedgerEntry): Promise<number | undefined> {
 			error,
 		);
 		incrementCounter('observers_obligation_unrecorded');
-		return undefined;
+		return { taskId: undefined };
 	}
 }
 
@@ -911,8 +919,14 @@ async function settleTask(
 	if (taskId === undefined) return verdict;
 	try {
 		if (verdict === 'settled') {
-			await store.deletePendingTask(taskId);
-			return verdict;
+			if ((await store.settlePendingTask(taskId, durable.payload)) !== 'carried') return verdict;
+			// a transform carried the task to a new address while this drain ran:
+			// that address was never recomputed — the row stays for the next replay
+			console.warn(
+				`[obligation_ledger] pending task ${taskId} was carried by an update transform during its drain — left for the next replay`,
+			);
+			incrementCounter('observers_obligation_carried_in_flight');
+			return 'unsettled';
 		}
 		const state = await recordPendingTaskFailure(
 			taskId,
@@ -1209,5 +1223,9 @@ async function replayItem(
 		console.error(`[obligation_ledger] claiming pending task ${item.taskId} failed:`, error);
 		return 'unsettled';
 	}
-	return settleEntry(entry, guard, { taskId: item.taskId, attempts: item.attempts + 1 });
+	return settleEntry(entry, guard, {
+		taskId: item.taskId,
+		attempts: item.attempts + 1,
+		payload: item.payload,
+	});
 }

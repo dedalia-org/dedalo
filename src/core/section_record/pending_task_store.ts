@@ -38,6 +38,7 @@
 
 import { ddDateToSeconds } from '../concepts/dd_date_time.ts';
 import { PENDING_TASK_SECTION_TIPO } from '../concepts/section.ts';
+import { encodeForJsonb } from '../db/json_codec.ts';
 import {
 	deleteMatrixRecord,
 	insertMatrixRowSequenceId,
@@ -235,9 +236,38 @@ export function failureSentence(what: string, error: unknown): string {
 	return `${what} failed (${code}) — the error text is in the server log`;
 }
 
-/** DELETE a done task. Returns whether a row went (a replay may race a live drain). */
+/** DELETE a task unconditionally (cleanup; a DRAIN settles through {@link settlePendingTask}). */
 export async function deletePendingTask(sectionId: number): Promise<boolean> {
 	return (await writeTaskRow(sectionId, null)) > 0;
+}
+
+/** How a settle ended: the row went, a transform CARRIED it meanwhile (left pending), or none was there. */
+export type PendingTaskSettle = 'deleted' | 'carried' | 'absent';
+
+/**
+ * SETTLE a drained task — FENCED against a transform that carried it while
+ * the drain ran (RCD-24 seventh review): the row is read `FOR UPDATE` (a carry
+ * in flight holds that lock until its transform commits) and deleted ONLY
+ * when its payload still equals `startedFrom`, the payload the drain
+ * recomputed from. A carried task names the NEW address, which this drain
+ * never recomputed: it stays (pending, or `running` from a replay's claim —
+ * both replayable) for the next replay. Compared in SQL as jsonb, so key
+ * order cannot fake a change.
+ */
+export async function settlePendingTask(
+	sectionId: number,
+	startedFrom: unknown,
+): Promise<PendingTaskSettle> {
+	return withTransaction(async () => {
+		const rows = (await sql.unsafe(
+			`SELECT (misc->'${PENDING_TASK_TIPOS.payload}'->0->'value') = $3::text::jsonb AS same
+			   FROM "${PENDING_TASK_TABLE}" WHERE section_tipo = $1 AND section_id = $2 FOR UPDATE`,
+			[PENDING_TASK_SECTION_TIPO, sectionId, encodeForJsonb(startedFrom ?? null)],
+		)) as { same: boolean | null }[];
+		if (rows.length === 0) return 'absent';
+		if (rows[0]?.same !== true) return 'carried';
+		return (await writeTaskRow(sectionId, null)) > 0 ? 'deleted' : 'absent';
+	});
 }
 
 /** The key writes of a state change (+ the attempt stamp). */
