@@ -43,7 +43,7 @@ import type {
 import { executeCommands } from '../execute.ts';
 import { type HostFs, sha256Text } from '../fs.ts';
 import { hostRefuse } from '../refuse.ts';
-import { otherEntries, updateEntry } from '../registry.ts';
+import { type InstanceEntry, otherEntries, updateEntry } from '../registry.ts';
 import {
 	instanceDropins,
 	instanceManifests,
@@ -61,6 +61,7 @@ import {
 } from '../systemd/shipped_digests.ts';
 import { exec, probe, probeOk, ran, remember, stampOf, systemctl, verdictOf } from './common.ts';
 import { type RecordReader, readRecordVia, recordedPlanContext } from './instance_record.ts';
+import { isManualSibling, manualSiblingBlocker } from './manual_sibling.ts';
 
 /** The template writes (0644 root). */
 export function templateWrites(ctx: HostPlanCtx): WriteCommand[] {
@@ -269,32 +270,32 @@ export function siblingUnitsBlockers(
 	const blockers: SiblingBlocker[] = [];
 	for (const entry of otherEntries(fs, ctx.paths)) {
 		if (!entry.templates) continue;
-		const blocker = siblingBlocker(entry.instance, ctx, fs, readRecord);
+		const blocker = siblingBlocker(entry, ctx, fs, readRecord);
 		if (blocker !== null) blockers.push(blocker);
 	}
 	return blockers;
 }
 
-/** ONE sibling's judgment: null = ready (its instance files are this release's render). */
+/**
+ * ONE sibling's judgment: null = ready (its instance files are this release's
+ * render). No install record + the hand-install stamp: an instance
+ * manual_install.md built, judged by its bytes (manual_sibling.ts, RCD-34).
+ */
 function siblingBlocker(
-	instance: string,
+	entry: InstanceEntry,
 	ctx: HostPlanCtx,
 	fs: HostFs,
 	readRecord: RecordReader,
 ): SiblingBlocker | null {
+	const instance = entry.instance;
 	// Classified BEFORE the render, so the blocker's reason is this module's own
 	// sentence (never an exception's text): no record, or no measured facts.
 	const record = readRecordOrNull(readRecord, instance);
-	const facts = record?.state?.preflight.host?.facts;
-	if (record === null || facts === undefined || facts.os === null) {
-		return {
-			instance,
-			reason:
-				record === null
-					? `its install record cannot be read (/var/lib/dedalo-install/${instance}/) — finish, abort or re-render that instance first`
-					: `its install record holds no measured host facts (the System check never ran to completion) — finish or abort that install first`,
-		};
+	if (record === null && isManualSibling(fs, instance)) {
+		return manualSiblingBlocker(entry, ctx, fs);
 	}
+	const unjudgeable = recordBlocker(instance, record);
+	if (unjudgeable !== null) return unjudgeable;
 	const sibling = recordedPlanContext(instance, { fs, readRecord, source: ctx.source });
 	const stale = dropinWrites(sibling)
 		.filter((write) => fs.readText(write.path) !== write.content)
@@ -310,6 +311,22 @@ function siblingBlocker(
 			sibling.paths.tree,
 			refresh,
 		),
+	};
+}
+
+/** A record the render cannot use (none, or no measured facts): the blocker; null = usable. */
+function recordBlocker(instance: string, record: ReturnType<RecordReader>): SiblingBlocker | null {
+	if (record === null) {
+		return {
+			instance,
+			reason: `its install record cannot be read (/var/lib/dedalo-install/${instance}/) — finish or abort that install first (its own units refresh reads that record)`,
+		};
+	}
+	const facts = record.state?.preflight.host?.facts;
+	if (facts !== undefined && facts.os !== null) return null;
+	return {
+		instance,
+		reason: `its install record holds no measured host facts (the System check never ran to completion) — finish or abort that install first`,
 	};
 }
 
