@@ -33,7 +33,6 @@ import { resolveDataTipo } from '../../../src/core/ontology/alias.ts';
 import { termByTipo } from '../../../src/core/ontology/labels.ts';
 import { getModelByTipo, getTranslatableByTipo } from '../../../src/core/ontology/resolver.ts';
 import { currentApplicationLang, currentDataLang } from '../../../src/core/resolve/request_lang.ts';
-import { sectionInfoComponents } from '../../../src/core/resolve/section_elements_context.ts';
 import { createSectionRecord } from '../../../src/core/section/record/create_record.ts';
 import { saveComponentData } from '../../../src/core/section/record/save_component.ts';
 import type { Principal } from '../../../src/core/security/permissions.ts';
@@ -48,6 +47,10 @@ import {
 	planCsvImport,
 } from '../../../src/core/tools/import_csv.ts';
 import { executeCsvImport } from '../../../src/core/tools/import_csv_execute.ts';
+import {
+	foreignComponentTipos,
+	importSectionComponents,
+} from '../../../src/core/tools/import_section_members.ts';
 import type {
 	ImportFileReport,
 	ImportProgressFrame,
@@ -169,45 +172,52 @@ function safeImportFile(dir: string, fileName: string): string {
 }
 
 /**
- * All component tipos of a section (PHP get_ar_children_tipo_by_model_name_in_section
- * with recursive=true and **resolve_virtual=true**), not crossing child sections,
- * PLUS the common section-info components (dd196's children — PHP
- * get_section_components_list appended get_ar_children(DEDALO_SECTION_INFO_SECTION_GROUP)).
- *
- * (!) VIRTUAL SECTIONS. A virtual section has NO components of its own: its node's
- * relations[0].tipo points at the REAL section that owns them, minus the tipos its
- * exclude_elements child names. A plain subtree walk therefore returns an EMPTY list
- * for one — which is silent here, because the client renders an empty <select> and
- * simply auto-detects nothing (an empty array is truthy, so its `!ar_components`
- * error branch never fires). resolveVirtualEditScope is the canonical resolver the
- * rest of the engine already uses for exactly this (ontology/virtual_scope.ts).
- *
- * SECTION INFO (dd199/dd200/dd197/dd201 audit stamps, dd271, dd1223-5, dd1596).
- * Appended only when the section has components of its own and does not
- * suppress the group (dd542, dd15) — the buildSectionElementsContext rule, from
- * the same source (sectionInfoComponents). And only for a GLOBAL ADMIN: PHP
- * forces their permission for admins only, so every other principal's column on
- * them is refused per row at the write door (componentRefusal: IGNORED). This
- * list feeds the mapper AND the preflight, so a non-admin is never offered — nor
- * validated clean on — a column the door would then drop.
+ * Every mapped column whose target is NOT a component of `sectionTipo`, as one
+ * sentence each (RCD-50; PHP verify_csv_map). The superuser holds level 3 on
+ * every tipo, so the write door would let such a column land as an invisible
+ * foreign key in section records: membership is the import door's own check,
+ * reported by validate_import and refusing the file in import_files.
  */
-async function sectionComponentTipos(
+async function foreignColumnErrors(
+	columns: readonly (CsvColumn | null)[],
 	sectionTipo: string,
 	principal: Principal,
-): Promise<{ tipo: string; model: string }[]> {
-	const { getOrderedSubtree } = await import('../../../src/core/ontology/resolver.ts');
-	const { resolveVirtualEditScope } = await import('../../../src/core/ontology/virtual_scope.ts');
-	const { realTipo, excludeSet } = await resolveVirtualEditScope(sectionTipo);
-	const nodes = await getOrderedSubtree(realTipo);
-	const own = nodes
-		.filter((node) => node.model?.startsWith('component_') === true)
-		.filter((node) => !excludeSet.has(node.tipo))
-		.map((node) => ({ tipo: node.tipo, model: node.model as string }));
-	if (own.length === 0 || !principal.isGlobalAdmin) return own;
-	// No de-duplication against `own`: a tipo has ONE parent, dd196's children
-	// hang under dd196 (parent dd193, a `tools` node, never inside a section),
-	// so no section subtree can contain them.
-	return [...own, ...(await sectionInfoComponents(sectionTipo))];
+): Promise<string[]> {
+	const mapped = columns.filter(
+		(column): column is CsvColumn => column !== null && column.model !== 'component_section_id',
+	);
+	const foreign = new Set(
+		await foreignComponentTipos(
+			mapped.map((column) => column.tipo),
+			sectionTipo,
+			principal,
+		),
+	);
+	return mapped
+		.filter((column) => foreign.has(column.tipo))
+		.map(
+			(column) =>
+				`Column '${column.columnName}' maps to '${column.tipo}', which is not a component of section '${sectionTipo}'`,
+		);
+}
+
+/**
+ * import_files' file refusals, BEFORE the dd800 record exists (a refusal
+ * leaves no trace): a refused APPEND (never downgraded to replace), no mapped
+ * column, a column outside the target section.
+ */
+async function assertImportableColumns(
+	columns: readonly (CsvColumn | null)[],
+	refusals: readonly string[],
+	sectionTipo: string,
+	principal: Principal,
+): Promise<void> {
+	if (refusals.length > 0) throw invalidRequest(refusals.join('; '));
+	if (!columns.some((column) => column !== null && column.model !== 'component_section_id')) {
+		throw invalidRequest('No column is mapped for import');
+	}
+	const foreign = await foreignColumnErrors(columns, sectionTipo, principal);
+	if (foreign.length > 0) throw invalidRequest(`${foreign.join('; ')} — nothing was written`);
 }
 
 /**
@@ -296,14 +306,14 @@ async function wireAppendPolicy(
  * _relation_index, _external — and an alias whose TARGET is one) are NOT
  * offered: the door refuses a column on them in EVERY mode (resolveMappedColumns
  * derivedRefusal), and the mapper never offers a column the door refuses
- * (user decision 2026-10-07). Membership (sectionComponentTipos) still holds
+ * (user decision 2026-10-07). Membership (importSectionComponents) still holds
  * them, so a hand-crafted map onto one gets the precise derived refusal, not
  * "not a component of section".
  */
 async function getSectionComponentsList(ctx: ToolActionContext): Promise<ToolResponse> {
 	const sectionTipo = String(ctx.options.section_tipo ?? '');
 	if (sectionTipo === '') throw invalidRequest('Missing section_tipo');
-	const members = await sectionComponentTipos(sectionTipo, ctx.principal);
+	const members = await importSectionComponents(sectionTipo, ctx.principal);
 	const derived = await Promise.all(
 		members.map(async (t) => isDerivedModel(await doorModel(t.tipo, t.model))),
 	);
@@ -795,17 +805,7 @@ async function validateImport(ctx: ToolActionContext): Promise<ToolResponse> {
 			errors.push(...refusals);
 
 			// Every mapped target must be a component of THIS section (PHP verify_csv_map).
-			const sectionTipos = new Set(
-				(await sectionComponentTipos(sectionTipo, ctx.principal)).map((c) => c.tipo),
-			);
-			for (const column of columns) {
-				if (column === null || column.model === 'component_section_id') continue;
-				if (!sectionTipos.has(column.tipo)) {
-					errors.push(
-						`Column '${column.columnName}' maps to '${column.tipo}', which is not a component of section '${sectionTipo}'`,
-					);
-				}
-			}
+			errors.push(...(await foreignColumnErrors(columns, sectionTipo, ctx.principal)));
 
 			const mapped = columns.filter(
 				(column) => column !== null && column.model !== 'component_section_id',
@@ -954,12 +954,8 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 				? (current.ar_columns_map as (CsvColumnMapEntry | null)[])
 				: [];
 			const { columns, refusals } = await resolveMappedColumns(header, columnsMap, errors);
-			// A refused APPEND refuses the whole file HERE — before the dd800 record
-			// below exists, so a refusal leaves no trace. Never downgraded to replace.
-			if (refusals.length > 0) throw invalidRequest(refusals.join('; '));
-			if (!columns.some((column) => column !== null && column.model !== 'component_section_id')) {
-				throw invalidRequest('No column is mapped for import');
-			}
+			// Refused HERE — before the dd800 record below exists.
+			await assertImportableColumns(columns, refusals, sectionTipo, ctx.principal);
 
 			bulkProcessId = await createBulkProcessRecord(
 				fileName,

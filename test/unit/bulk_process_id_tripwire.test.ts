@@ -327,12 +327,17 @@ describe('the shared import executor attributes every TM row it writes', () => {
 
 	test('a per-record failure is REPORTED, not thrown away with the whole run', async () => {
 		requireReady();
-		// A component tipo that resolves no model: the record itself still writes,
-		// and the run keeps its report — the executor used to let an engine fault
-		// escape and discard createdIds with it.
+		// A field the mapper refused: the record itself still writes, and the run
+		// keeps its report — the executor used to let a per-record fault escape and
+		// discard createdIds with it. (An UNKNOWN tipo no longer reaches the record
+		// loop: it is not a member of the section, so the whole run is refused
+		// before the dd800 mint — RCD-50, import_section_membership_native.)
 		const report = await importMappedRecords(
 			[
-				{ sectionId: IMPORT_ID, fields: [{ component_tipo: 'test999999', values: ['x'] }] },
+				{
+					sectionId: IMPORT_ID,
+					fields: [{ component_tipo: TEXT, values: ['x'], refusal: 'refused by the gate mapper' }],
+				},
 				{ sectionId: CREATED_MARKER_ID, fields: [{ component_tipo: TEXT, values: ['survivor'] }] },
 			],
 			SECTION,

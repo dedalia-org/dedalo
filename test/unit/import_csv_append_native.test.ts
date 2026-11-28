@@ -29,8 +29,8 @@
  *    undo-log's job (WC-…-bulk-revert-undo-log), not this gate's.
  *
  * Scratch surface: test3 records created at runtime (createSectionRecord, the
- * generic `test` TLD playground), one orphan zz scratch node (a capped
- * portal), a per-user import dir under the (marked) test media root. Every
+ * generic `test` TLD playground), zz scratch nodes box-parked in test3 (a
+ * capped portal, a mono text, two aliases), a per-user import dir under the (marked) test media root. Every
  * record, TM row, dd800 run and the node are swept after; residue asserted.
  */
 
@@ -64,14 +64,22 @@ const IMAGE = 'test99'; // component_image (media)
 const SELECT = 'test91'; // component_select
 const RADIO = 'test87'; // component_radio_button
 const CREATED_DATE = 'dd199'; // audit tipo, component_date
-/** Orphan scratch node: a portal with data_limit 1 targeting test3. */
+/**
+ * Where the scratch nodes hang: test34, the section_group inside test3's
+ * `box elements` container (test115). An import writes only a member of its
+ * target section (RCD-50, import_section_members.ts) and a box-parked node IS
+ * one (a stored key), while staying out of test3's edit form and section walk —
+ * so the concurrently running gates that read test3's structure never see them.
+ */
+const SCRATCH_PARENT = 'test34';
+/** Scratch node: a portal with data_limit 1 targeting test3. */
 const CAP_TLD = 'zzcsvap';
 const CAPPED = `${CAP_TLD}1`;
-/** Orphan scratch node: a NON-translatable component_input_text (one lg-nolan slice). */
+/** Scratch node: a NON-translatable component_input_text (one lg-nolan slice). */
 const MONO_TEXT = `${CAP_TLD}2`;
-/** Orphan scratch node: a component_alias of the translatable input_text (TEXT). */
+/** Scratch node: a component_alias of the translatable input_text (TEXT). */
 const TEXT_ALIAS = `${CAP_TLD}3`;
-/** Orphan scratch node: a component_alias of the created-date audit tipo. */
+/** Scratch node: a component_alias of the created-date audit tipo. */
 const CREATED_DATE_ALIAS = `${CAP_TLD}4`;
 
 const dir = resolve(config.media.rootPath ?? '', 'import/files', String(USER));
@@ -192,7 +200,7 @@ beforeAll(async () => {
 	await deleteTldNodes(CAP_TLD);
 	await upsertDdOntologyNode({
 		tipo: CAPPED,
-		parent: `${CAP_TLD}999999`, // orphan: a valid tipo no node carries (SURF-1 grammar)
+		parent: SCRATCH_PARENT,
 		model: 'component_portal',
 		tld: CAP_TLD,
 		term: { 'lg-spa': 'scratch csv append cap portal' },
@@ -208,7 +216,7 @@ beforeAll(async () => {
 	});
 	await upsertDdOntologyNode({
 		tipo: MONO_TEXT,
-		parent: `${CAP_TLD}999999`, // orphan: a valid tipo no node carries (SURF-1 grammar)
+		parent: SCRATCH_PARENT,
 		model: 'component_input_text',
 		tld: CAP_TLD,
 		term: { 'lg-spa': 'scratch csv append non-translatable text' },
@@ -223,7 +231,7 @@ beforeAll(async () => {
 	] as const) {
 		await upsertDdOntologyNode({
 			tipo,
-			parent: `${CAP_TLD}999999`, // orphan: a valid tipo no node carries (SURF-1 grammar)
+			parent: SCRATCH_PARENT,
 			model: 'component_alias',
 			tld: CAP_TLD,
 			term: { 'lg-spa': `scratch csv append alias of ${target}` },

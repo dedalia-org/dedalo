@@ -101,6 +101,7 @@ import {
 	resolveIriLabels,
 } from './import_iri_label.ts';
 import { lockLinkNames, resolveLinkFields } from './import_link.ts';
+import { assertSectionMembers } from './import_section_members.ts';
 
 export interface MappedField {
 	component_tipo: string;
@@ -1119,6 +1120,14 @@ async function assertNoDerivedField(
 	}
 }
 
+/** Every component tipo a run writes INTO its records: the fields and the link slots. */
+function writtenTipos(records: readonly MappedRecord[]): string[] {
+	return records.flatMap((record) => [
+		...record.fields.map((field) => field.component_tipo),
+		...(record.links ?? []).map((link) => link.component_tipo),
+	]);
+}
+
 /** The id a mapped record names before it is written: its address, else its matched id. */
 function addressOf(record: MappedRecord): number | null {
 	return record.address?.sectionId ?? record.sectionId;
@@ -1337,6 +1346,12 @@ export async function importMappedRecords(
 	// DERIVED FIELDS ARE REFUSED, THE RUN BEFORE ANY WRITE (the CSV door's
 	// posture). Ahead of the dd800 mint, so a refused run files no event.
 	await assertNoDerivedField(records, sectionTipo);
+
+	// EVERY FIELD A MEMBER OF THE TARGET SECTION (RCD-50) — the run, before the
+	// dd800 mint and any write. The write door cannot see it (a global admin
+	// holds level 3 on every tipo): a MARC map entry onto another section's
+	// component would land as an invisible key in this section's records.
+	await assertSectionMembers(writtenTipos(records), sectionTipo, principal, 'importMappedRecords');
 
 	// REFUSE rather than proceed: a throw here reaches the caller before a single
 	// data row is touched, which is the whole point of creating it first.
