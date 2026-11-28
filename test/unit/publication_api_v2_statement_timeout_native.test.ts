@@ -76,7 +76,7 @@ await closePools();
 `;
 
 async function runLeg(leg: 'S' | 'R' | 'C', env: Record<string, string>): Promise<LegResult> {
-	const child = Bun.spawn(['bun', '-e', DRIVER], {
+	const child = Bun.spawn([process.execPath, '-e', DRIVER], {
 		cwd: API_DIR,
 		env: {
 			...process.env,

@@ -917,7 +917,7 @@ describe('REWIRE — the inline logic is GONE from the call sites', () => {
 		expect(map.includes("from './diffusion_graph.ts'")).toBe(true);
 		expect(map.includes('walkDiffusionSections(graph, domainTipo)')).toBe(true);
 		expect(map.includes('walkDiffusionTargets(graph, domainTipo)')).toBe(true);
-		expect(map.includes('selectMediaIndexTargets(targetsCache)')).toBe(true);
+		expect(map.includes('selectMediaIndexTargets(await cachedDiffusionTargets())')).toBe(true);
 		expect(map.includes('resolveDomainTipo(graph, DIFFUSION_ROOT, domainName)')).toBe(true);
 		// the inline markers are DELETED (a revert cannot silently un-wire this)
 		expect(map.includes('const resolveAlias =')).toBe(false);
