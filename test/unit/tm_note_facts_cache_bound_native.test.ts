@@ -12,11 +12,22 @@
  *      distinct existing notes never leaves more than the cap in the map.
  *   C3 a present note IS still cached (the cache is not just disabled).
  *
- * Situation: raw rsc832 rows in the SUITE db at a high scratch id band
- * (assertTestDatabase first), swept afterAll. Root principal: no fixture users.
+ * Situation (SUITE db, assertTestDatabase first): every note id is minted by
+ * the engine's own allocator (`insertMatrixRecordWithCounter`) — there is NO
+ * reserved section_id band (AGENTS.md), so no hard-coded id is ever "free".
+ * ABSENT ids are allocator-minted then deleted: P0-14 (an id is never
+ * re-minted) is what guarantees they name no record while the gate asks them.
+ * C1's "later record" is a recovery of one of those ids at its own address
+ * (`insertMatrixRecordWithExplicitId`, the restore door). Teardown deletes
+ * EXACTLY the ids this gate owns and asserts the count — never a range.
+ * Root principal: no fixture users.
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import {
+	insertMatrixRecordWithCounter,
+	insertMatrixRecordWithExplicitId,
+} from '../../src/core/db/matrix_write.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import {
@@ -30,26 +41,44 @@ import { assertTestDatabase } from '../../src/core/test_data/test_database_marke
 import { TM_NOTES_SECTION_TIPO, TM_NOTES_TEXT } from '../../src/core/tm_record/tm_record.ts';
 
 const ROOT: Principal = Object.freeze({ userId: -1, isGlobalAdmin: true, isDeveloper: true });
-/** Scratch band: far above any real note counter; rows swept afterAll. */
-const BAND_LOW = 1_947_470_000;
-const ABSENT_LOW = BAND_LOW + 500_000;
 const PRESENT_COUNT = TM_NOTE_FACTS_MAX_ENTRIES + 1;
+const ABSENT_COUNT = 2_100;
+/** Concurrent allocator calls per chunk (the counter UPSERT serialises them). */
+const MINT_CHUNK = 50;
 
 let table = '';
+/** Every note id currently live in the table because THIS gate wrote it. */
+const ownedLive = new Set<number>();
+let absentIds: number[] = [];
 
-async function sweep(): Promise<void> {
-	await sql.unsafe(
-		`DELETE FROM "${table}" WHERE section_tipo = $1 AND section_id >= $2 AND section_id < $3`,
-		[TM_NOTES_SECTION_TIPO, BAND_LOW, BAND_LOW + 1_000_000],
-	);
+/** Mint `count` empty rsc832 notes through the allocator; returns their ids. */
+async function mintNotes(count: number): Promise<number[]> {
+	const ids: number[] = [];
+	for (let offset = 0; offset < count; offset += MINT_CHUNK) {
+		const size = Math.min(MINT_CHUNK, count - offset);
+		const chunk = await Promise.all(
+			Array.from({ length: size }, () =>
+				insertMatrixRecordWithCounter(table, TM_NOTES_SECTION_TIPO, {}),
+			),
+		);
+		for (const id of chunk) {
+			ownedLive.add(id);
+			ids.push(id);
+		}
+	}
+	return ids;
 }
 
-async function insertNotes(low: number, count: number): Promise<void> {
-	await sql.unsafe(
-		`INSERT INTO "${table}" (section_id, section_tipo)
-		 SELECT g, $1 FROM generate_series($2::bigint, $3::bigint) AS g`,
-		[TM_NOTES_SECTION_TIPO, low, low + count - 1],
-	);
+/** Delete exactly `ids` (all owned); throws unless every one was deleted. */
+async function deleteOwned(ids: number[]): Promise<void> {
+	const deleted = (await sql.unsafe(
+		`DELETE FROM "${table}" WHERE section_tipo = $1 AND section_id = ANY($2::bigint[])
+		 RETURNING section_id`,
+		[TM_NOTES_SECTION_TIPO, ids],
+	)) as unknown[];
+	for (const id of ids) ownedLive.delete(id);
+	if (deleted.length !== ids.length)
+		throw new Error(`owned-note sweep deleted ${deleted.length} of ${ids.length} rows`);
 }
 
 function ask(noteId: number): Promise<number> {
@@ -61,39 +90,43 @@ beforeAll(async () => {
 	const resolved = await getMatrixTableFromTipo(TM_NOTES_SECTION_TIPO);
 	if (resolved === null) throw new Error('rsc832 has no matrix table in the suite db');
 	table = resolved;
-	await sweep();
-});
+	// Absent ids: minted (so the allocator has issued them) then deleted — never
+	// re-minted, so they name no record for the rest of the run.
+	absentIds = await mintNotes(ABSENT_COUNT);
+	await deleteOwned(absentIds);
+}, 120_000);
 
 afterAll(async () => {
 	clearTmNoteFactsCache();
-	if (table !== '') await sweep();
+	if (table !== '') await deleteOwned([...ownedLive]);
 });
 
 describe('RCD-47 tmNoteFactsCache bound', () => {
 	test('C1 absent note ids are never kept; a later record is seen', async () => {
 		clearTmNoteFactsCache();
-		const levels = await Promise.all(
-			Array.from({ length: 2_000 }, (_, index) => ask(ABSENT_LOW + index)),
-		);
+		const levels = await Promise.all(absentIds.slice(0, 2_000).map((noteId) => ask(noteId)));
 		const sequential: number[] = [];
-		for (let index = 2_000; index < 2_100; index += 1)
-			sequential.push(await ask(ABSENT_LOW + index));
+		for (const noteId of absentIds.slice(2_000)) sequential.push(await ask(noteId));
 		expect(new Set([...levels, ...sequential]).size).toBe(1);
 		expect(tmNoteFactsCacheSize()).toBe(0);
-		// The id becomes a record (raw insert: no save event) — the next ask reads it.
-		await insertNotes(ABSENT_LOW, 1);
-		await ask(ABSENT_LOW);
+		// The id becomes a record again (recovery at its own address, no save
+		// event reaching the cache) — the next ask reads it.
+		const revived = absentIds[0] as number;
+		await insertMatrixRecordWithExplicitId(table, TM_NOTES_SECTION_TIPO, revived, {});
+		ownedLive.add(revived);
+		await ask(revived);
 		expect(tmNoteFactsCacheSize()).toBe(1);
 	});
 
 	test('C2/C3 present notes are cached, capped at TM_NOTE_FACTS_MAX_ENTRIES', async () => {
 		clearTmNoteFactsCache();
-		await insertNotes(BAND_LOW, PRESENT_COUNT);
-		await ask(BAND_LOW);
+		const presentIds = await mintNotes(PRESENT_COUNT);
+		clearTmNoteFactsCache();
+		await ask(presentIds[0] as number);
 		expect(tmNoteFactsCacheSize()).toBe(1);
 		let peak = 0;
-		for (let index = 0; index < PRESENT_COUNT; index += 1) {
-			await ask(BAND_LOW + index);
+		for (const noteId of presentIds) {
+			await ask(noteId);
 			peak = Math.max(peak, tmNoteFactsCacheSize());
 		}
 		expect(peak).toBeLessThanOrEqual(TM_NOTE_FACTS_MAX_ENTRIES);
