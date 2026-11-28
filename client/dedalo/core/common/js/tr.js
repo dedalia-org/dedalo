@@ -4,6 +4,47 @@
 
 
 
+import {mark_regexp, mark_shape} from './tr_mark_scan.js'
+
+
+
+/**
+* MARK_SHAPES
+* The linear-scanner shape of every mark whose regex ends in the lazy
+* `-data:(.*?):data` payload (O(n²) on unterminated openers — a stored hostile
+* text_area froze the tab). Each shape reproduces its regex below exactly;
+* gate: test/client/js/test_tr_mark_scan.js (the verbatim regexes are its oracle).
+*/
+const MARK_SHAPES = Object.freeze({
+	'index'        : mark_shape({type:'index', slash:'optional', tail:'group', layout:'bare_group'}),
+	'indexIn'      : mark_shape({type:'index', slash:'none', tail:'group', layout:'wrapped_group'}),
+	'indexOut'     : mark_shape({type:'index', slash:'required', tail:'group', layout:'wrapped_group'}),
+	'reference'    : mark_shape({type:'reference', slash:'optional', tail:'group', layout:'bare_group'}),
+	'referenceIn'  : mark_shape({type:'reference', slash:'none', tail:'group', layout:'wrapped_group'}),
+	'referenceOut' : mark_shape({type:'reference', slash:'required', tail:'group', layout:'wrapped_group'}),
+	'svg'          : mark_shape({type:'svg', slash:'none', tail:'label_optional', layout:'wrapped_label'}),
+	'draw'         : mark_shape({type:'draw', slash:'none', tail:'label_optional', layout:'wrapped_label'}),
+	'geo'          : mark_shape({type:'geo', slash:'none', tail:'label_optional', layout:'wrapped_label'}),
+	'geo_full'     : mark_shape({type:'geo', slash:'none', tail:'label_optional', layout:'full_label'}),
+	'page'         : mark_shape({type:'page', slash:'none', tail:'group', layout:'wrapped_group'}),
+	'person'       : mark_shape({type:'person', slash:'none', id_min:0, tail:'label_required', layout:'wrapped_person'}),
+	'note'         : mark_shape({type:'note', slash:'none', tail:'label_optional', layout:'wrapped_label'}),
+	'lang'         : mark_shape({type:'lang', slash:'none', tail:'label_optional', layout:'wrapped_label'}),
+})
+
+
+
+/**
+* LINEAR
+* The verbatim regex (same source/flags) whose matcher is the linear scanner.
+* @param {string} mark - MARK_SHAPES key
+* @param {RegExp} regex - the verbatim grammar
+* @returns {RegExp} mark_regexp
+*/
+const linear = (mark, regex) => new mark_regexp(regex, undefined, MARK_SHAPES[mark])
+
+
+
 /**
 * TR
 * Client-side counterpart of the PHP `TR` class: manages inline markup tags
@@ -134,68 +175,68 @@ export const tr = {
 
 			// INDEX
 			case 'index' :
-				reg_ex = /\[\/{0,1}(index)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\]/g;
+				reg_ex = linear('index', /\[\/{0,1}(index)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\]/g);
 				break;
 
 			case 'indexIn' :
-				reg_ex = /(\[(index)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\])/g;
+				reg_ex = linear('indexIn', /(\[(index)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\])/g);
 				break;
 
 			case 'indexOut':
-				reg_ex = /(\[\/(index)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\])/g;
+				reg_ex = linear('indexOut', /(\[\/(index)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\])/g);
 				break;
 
 			// REFERENCE
 			case 'reference' :
-				reg_ex = /\[\/{0,1}(reference)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\]/g;
+				reg_ex = linear('reference', /\[\/{0,1}(reference)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\]/g);
 				break;
 
 			case 'referenceIn' :
-				reg_ex = /(\[(reference)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\])/g;
+				reg_ex = linear('referenceIn', /(\[(reference)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\])/g);
 				break;
 
 			case 'referenceOut' :
-				reg_ex = /(\[\/(reference)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\])/g;
+				reg_ex = linear('referenceOut', /(\[\/(reference)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\])/g);
 				break;
 
 			// SVG (From now 18-05-2018 v4.9.0, will be used to manage tags from the component component_svg)
 			case 'svg' :
-				reg_ex = /(\[(svg)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\])/g;
+				reg_ex = linear('svg', /(\[(svg)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\])/g);
 				break;
 
 			// DRAW (Old svg renamed 18-05-2018. Pre 4.9.0 . Until 01-02-2024 manage images over draws js paper data. now only layer id is referred)
 			case 'draw' :
-				reg_ex = /(\[(draw)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\])/g;
+				reg_ex = linear('draw', /(\[(draw)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\])/g);
 				break;
 
 			// GEO
 			case 'geo' :
-				reg_ex = /(\[(geo)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\])/g;
+				reg_ex = linear('geo', /(\[(geo)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\])/g);
 				break;
 
 			// GEO_FULL . Select complete tag
 			case 'geo_full' :
-				reg_ex = /(\[geo-[a-z]-[0-9]{1,6}(-[^-]{0,22})?-data:(.*?):data\])/g;
+				reg_ex = linear('geo_full', /(\[geo-[a-z]-[0-9]{1,6}(-[^-]{0,22})?-data:(.*?):data\])/g);
 				break;
 
 			// PAGE (pdf) [page-n-1--1-data:[1]:data]
 			case 'page' :
-				reg_ex = /(\[(page)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\])/g;
+				reg_ex = linear('page', /(\[(page)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\])/g);
 				break;
 
 			// PERSON (transcription spoken person) like [person-a-number-data:{"section_tipo":"dd15","section_id":"5"}:data]
 			case 'person' :
-				reg_ex = /(\[(person)-([a-z])-([0-9]{0,6})-([^-]{0,22})-data:(.*?):data\])/g;
+				reg_ex = linear('person', /(\[(person)-([a-z])-([0-9]{0,6})-([^-]{0,22})-data:(.*?):data\])/g);
 				break;
 
 			// NOTE (transcription annotations) like [note-n-number-data:{"section_tipo":"dd15","section_id":"5"}:data]
 			case 'note' :
-				reg_ex = /(\[(note)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\])/g;
+				reg_ex = linear('note', /(\[(note)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\])/g);
 				break;
 
 			// LANG (transcription languages) like [lang-n-number-data:"lg-spa":data]
 			case 'lang' :
-				reg_ex = /(\[(lang)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\])/g;
+				reg_ex = linear('lang', /(\[(lang)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\])/g);
 				break;
 
 			// OTHERS
