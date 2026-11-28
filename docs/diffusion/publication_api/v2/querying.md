@@ -227,6 +227,8 @@ curl "http://localhost:3100/publication/server_api/v2/dedalo_web/tables/intervie
 
 After resolution the `dd_relations` column holds the resolved rows. Locators whose `section_tipo` is not in the mapping, or whose target row cannot be fetched, are skipped silently.
 
+Two failures are never skipped, in forward or inverse resolution: a request that runs out of its query budget answers `429`, and a database statement stopped at its time limit answers `504` (on MCP the tool call fails). The response never comes back as a success with those relations left unresolved. See [security.md](security.md).
+
 ## Putting it together
 
 A realistic listing query — English variants of interviews coded `OH-*`, newest first, three columns, first page of ten, with the total:

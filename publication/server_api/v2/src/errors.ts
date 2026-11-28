@@ -155,3 +155,15 @@ export class TimeoutError extends ApiError {
     this.name = 'TimeoutError';
   }
 }
+
+/**
+ * An error that STOPS the request — the per-request query budget (429) or a time limit
+ * (504: a statement MariaDB killed at max_statement_time, or one refused past the request
+ * deadline; db/pool.ts). Best-effort code ("resolution is decoration", the AV terms
+ * lookup) may skip a cell it cannot resolve, but never one of these: swallowing them
+ * answers 200 with silently missing data where the documented status is 429/504
+ * (PUB-05 for the budget; RCD-26 review for the timeout).
+ */
+export function isRequestStop(error: unknown): boolean {
+  return error instanceof BudgetExceededError || error instanceof TimeoutError;
+}

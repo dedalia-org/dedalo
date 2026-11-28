@@ -24,3 +24,18 @@
   MariaDB, pool of 1: killed statement → `504` and the connection free at once, both via the
   per-statement limit and via the request deadline). No parity gate covers v2; no fixture change,
   no re-harvest.
+
+## Addendum 2026-11-28 — a killed statement is not "resolution is decoration" (RCD-26 review)
+
+- **Shape before:** the best-effort catches in `src/services/resolve.service.ts` (forward, nested,
+  inverse resolution) and the thesaurus terms lookup in `src/services/av-indexation.service.ts`
+  rethrew only `BudgetExceededError` (the terms lookup: nothing). A resolution statement killed at
+  its time limit (errno 1969), or refused past the deadline, was skipped like an unresolvable
+  cell: `200` / a successful MCP tool call with raw ids left in place. The `504` / failed tool
+  call this entry states was unreachable on those paths.
+- **Shape after:** every such catch rethrows a request stop (`isRequestStop` in `src/errors.ts`:
+  `BudgetExceededError` 429 or `TimeoutError` 504). Any other failure is still skipped and the
+  cell kept as it was. The AV terms lookup also stops swallowing the budget `429`.
+- **Gate:** `publication/server_api/v2/tests/request-stop.test.ts`: forward, nested, inverse,
+  past-deadline refusal, AV terms, MCP `get_record` + `resolve_relations` → error result;
+  controls: an ordinary failure is still skipped. Red before (helper budget-only → 7 legs).

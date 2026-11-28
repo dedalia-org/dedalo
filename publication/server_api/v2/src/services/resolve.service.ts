@@ -22,7 +22,8 @@
  * CONTRACT — resolution is DECORATION, never a failure mode. A cell that cannot be
  * resolved (unparseable, wrong shape, target table absent, query fails) is left exactly as
  * it was, and the request still succeeds with the rest of its data. Every `catch` in this
- * file is that promise, not a swallowed bug. Consequently a client must always be prepared
+ * file is that promise, not a swallowed bug — EXCEPT a request stop (isRequestStop: the
+ * query budget's 429, a statement time limit's 504), which every catch rethrows. Consequently a client must always be prepared
  * to see the raw id array it asked to have expanded.
  *
  * BOUNDS — resolution is client-directed fan-out, so it is capped in every dimension it
@@ -42,7 +43,7 @@
 import { dbExecute } from '../db/pool';
 import { validateTableName, validateColumnName } from '../db/query-builder';
 import { parseJsonStrings } from '../utils/parse-json';
-import { BudgetExceededError, ValidationError, isNoSuchTableError } from '../errors';
+import { ValidationError, isNoSuchTableError, isRequestStop } from '../errors';
 import { COLUMNS, PUBLICATION_SCHEMA_TABLE, PUBLICATION_SCHEMA_ID, MAX_RESOLVE_DEPTH, MAX_RESOLVE_ROWS, MAX_RESOLVE_KEYS } from '../constants';
 import { TTLCache } from '../db/schema-cache';
 import type { DbRow } from '../db/types';
@@ -244,11 +245,11 @@ export async function resolveRelations(
           depth,
         );
       } catch (error) {
-        // The per-request query budget is NOT an unresolvable column: it is the request
-        // being stopped. Swallowing it here returned 200 with silently truncated columns —
-        // the DoS bound held, but the documented 429 was unreachable on the only path that
-        // can actually spend the budget (audit 2026-08-26, PUB-05).
-        if (error instanceof BudgetExceededError) throw error;
+        // The per-request query budget and a statement time limit are NOT an unresolvable
+        // column: they are the request being stopped. Swallowing them here returned 200 with
+        // silently truncated columns — the documented 429 (PUB-05) / 504 (a statement
+        // MariaDB killed, RCD-26) was unreachable on the path that spends the most.
+        if (isRequestStop(error)) throw error;
         // skip unresolvable columns, leave original value
       }
     }
@@ -401,7 +402,7 @@ async function resolveColumn(
             depth + 1,
           );
         } catch (error) {
-          if (error instanceof BudgetExceededError) throw error;
+          if (isRequestStop(error)) throw error;
           // skip unresolvable child columns
         }
       }
@@ -542,7 +543,7 @@ export async function resolveInverseRelations(
         const fetched = await fetchRows(db, targetTable, [sectionId]);
         resolved.push(...fetched);
       } catch (error) {
-        if (error instanceof BudgetExceededError) throw error;
+        if (isRequestStop(error)) throw error;
         // skip unresolvable locators
       }
     }

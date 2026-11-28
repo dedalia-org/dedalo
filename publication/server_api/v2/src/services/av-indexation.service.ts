@@ -21,7 +21,7 @@
 
 import { dbExecute } from '../db/pool';
 import { avSchema, config } from '../config';
-import { NotFoundError, ValidationError, isMissingTableOrColumnError } from '../errors';
+import { NotFoundError, ValidationError, isMissingTableOrColumnError, isRequestStop } from '../errors';
 import { COLUMNS } from '../constants';
 import { parseJsonStrings } from '../utils/parse-json';
 import type { Locator, AvIndexationFragment, Speaker } from '../db/types';
@@ -197,6 +197,9 @@ async function getTermsForLocator(
       term: row.term,
     }));
   } catch (error) {
+    // A request stop (budget 429 / statement time limit 504) is not a missing thesaurus:
+    // serving the fragment without terms would turn it into a silent 200.
+    if (isRequestStop(error)) throw error;
     // Best-effort by contract: a publication need not have thesaurus tables at
     // all, and a fragment is still worth serving without its terms. Report it —
     // a silent empty list is exactly how the bug above survived.
