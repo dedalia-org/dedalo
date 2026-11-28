@@ -62,6 +62,7 @@ const ZERO_DEP = [
   'init/report.ts',
   // How a decision is asked (P2): report.ts and tty.ts read it.
   'init/decision_class.ts',
+  'init/item_rules.ts',
   ...readdirSync(join(PROVISION, 'render'))
     .filter(name => name.endsWith('.ts'))
     .map(name => `render/${name}`),

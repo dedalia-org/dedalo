@@ -44,6 +44,7 @@ import { FINGERPRINT_PENDING } from '../render/engine_fragment';
 import { newPassphrase, PairingPackageRefused, sealPairingPackage } from '../pairing_package';
 import type { GroupRow, HostFacts, InitArgs, InitIo, Item, ItemOption, PairInvocation, PasswdRow, WorkUnit } from './types';
 import { DRAFT_WORK_UNIT } from './types';
+import { checkedItem } from './item_rules';
 
 /** The work engine's units (spec §6 B5 step 1). */
 export const WORK_UNIT_PATTERN = /^dedalo-ts(@[A-Za-z0-9_.-]{1,64})?$/;
@@ -261,7 +262,7 @@ export function writtenPackageItem(
       action: undefined,
     });
   }
-  return Object.freeze({
+  return checkedItem(Object.freeze({
     ...planned,
     list: 'decision',
     title:
@@ -280,7 +281,7 @@ export function writtenPackageItem(
     ],
     defaultOption: PACKAGE_REMOVE,
     action: { kind: 'pair_package_remove' as const, path },
-  });
+  }));
 }
 
 /** The file name of the sealed package under `<INIT_BASE>/<instance>/`. */
@@ -352,6 +353,10 @@ const MANUAL: ItemOption = Object.freeze({ id: 'manual', label: 'pair by hand la
 
 /** The §4.3 item 19 the report shows: `pair.engine` (one machine) or `pair.instructions`. */
 export function pairItem(plan: PairPlan, layout: AgentLayout): Item {
+  return checkedItem(pairItemUnchecked(plan, layout));
+}
+
+function pairItemUnchecked(plan: PairPlan, layout: AgentLayout): Item {
   const base = { area: 'pair' as const, after: ['verify.agent'], blocking: false, optional: true, operatorFile: false, hostWide: false };
   switch (plan.kind) {
     case 'instructions':

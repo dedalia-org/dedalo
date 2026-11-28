@@ -769,7 +769,11 @@ function observeFpm(ports: ObservePorts, units: readonly ListedUnit[]): FpmInsta
       const path = join(found.poolDir, name);
       for (const section of parsePoolSections(io.readRootFile(path) ?? '')) if (!sections.has(section)) sections.set(section, path);
     }
-    const pools = parseFpmTT(both(must(exec.fpmDump(found.bin), `${found.bin} -tt`)), sections);
+    // A refused configuration is a FACT, never an abort (measured 2026-11-28: an earlier run's v1
+    // pool whose chdir directory was missing stopped init before it could say anything useful).
+    const dump = exec.fpmDump(found.bin);
+    const failure = dump.code === 0 ? null : fpmConfigFailure(dump);
+    const pools = failure === null ? parseFpmTT(both(dump), sections) : [];
     return Object.freeze({
       flavor: found.flavor,
       version,
@@ -783,8 +787,27 @@ function observeFpm(ports: ObservePorts, units: readonly ListedUnit[]): FpmInsta
       cli,
       cliVersion,
       pools: Object.freeze(pools),
+      ...(failure === null ? {} : { configTestFailure: failure }),
     });
   });
+}
+
+const FPM_CHDIR_MISSING = /\[pool ([^\]\s]{1,64})\] the chdir path '(\/[^'\0\n]{1,4096})' does not exist/;
+
+/** `php-fpm -tt` refused: its ERROR lines (timestamps dropped, 200 chars each, 10 at most) and missing chdirs. */
+function fpmConfigFailure(result: ExecResult): NonNullable<FpmInstall['configTestFailure']> {
+  const errors: string[] = [];
+  const missingChdirs: { pool: string; path: string }[] = [];
+  for (const line of both(result).split('\n')) {
+    const at = line.indexOf('ERROR:');
+    if (at < 0) continue;
+    const text = line.slice(at).trim().slice(0, 200);
+    if (errors.length < 10 && !errors.includes(text)) errors.push(text);
+    const chdir = FPM_CHDIR_MISSING.exec(line);
+    if (chdir !== null && !missingChdirs.some(row => row.path === chdir[2])) missingChdirs.push({ pool: chdir[1] as string, path: chdir[2] as string });
+  }
+  if (errors.length === 0) errors.push(`exit ${result.code}: ${(result.stderr.trim() || result.stdout.trim()).split('\n')[0]?.slice(0, 200) ?? ''}`);
+  return Object.freeze({ exit: result.code, errors: Object.freeze(errors), missingChdirs: Object.freeze(missingChdirs) });
 }
 
 /* ── the work engine (B5) ────────────────────────────────────────────────────────── */

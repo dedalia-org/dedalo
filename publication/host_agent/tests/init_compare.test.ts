@@ -11,6 +11,7 @@ import { HOME_ROOT_MODE } from '../src/provision/layout';
 import type { HostDeclaration } from '../src/provision/layout';
 import { parseInitArgs } from '../src/provision/init/args';
 import type { ComparedItem } from '../src/provision/init/compare';
+import { assertNoSkipTrap } from '../src/provision/init/item_rules';
 import { ITEM_IDS, compare, isKnownItemId, unknownAnswers } from '../src/provision/init/compare';
 import { TYPED_ACTION_KINDS, classifyDecision, typedMarkProblems } from '../src/provision/init/decision_class';
 import type { DraftDeclaration } from '../src/provision/init/draft';
@@ -248,6 +249,11 @@ const ROWS: readonly (readonly [string, () => Scn, string, Expect])[] = [
   ['remi label broken', () => ({ facts: { ...elHost(), fpm: [appStreamFpm(), remiFpm('8.4', { socketDirLabel: 'var_t' })] } }), 'host.remi_label', { blocking: true, command: /restorecon -Rv \/var\/opt\/remi\/php84\/run/ }],
   ['remi label right', () => ({ facts: elHost() }), 'host.remi_label', { list: 'right' }],
   ['remi label not on debian', () => ({}), 'host.remi_label', { absent: true }],
+  // host.fpm_config_test: a refused PHP-FPM configuration is a stop with its fix, never an abort
+  ['fpm config test passes', () => ({}), 'host.fpm_config_test', { list: 'right', fact: /-tt passes/ }],
+  ['fpm config test: our own pool lost its directories', () => ({ facts: { ...debianHost(), fpm: [debianFpm('8.2', { pools: [], configTestFailure: { exit: 78, errors: ["ERROR: [pool dedalo_demo_v1] the chdir path '/home/example.org/dedalo/publication_api/v1' does not exist or is not a directory"], missingChdirs: [{ pool: 'dedalo_demo_v1', path: '/home/example.org/dedalo/publication_api/v1' }] } } as never)] } }), 'host.fpm_config_test', { list: 'decision', blocking: true, options: ['manual'], fact: /THIS instance's own v1 pool, left by an earlier run/, command: /^install -d -o root -g root -m 0755 \/home\/example\.org\/dedalo\/publication_api\/v1$/ }],
+  ['fpm config test: a foreign broken pool', () => ({ facts: { ...debianHost(), fpm: [debianFpm('8.2', { pools: [], configTestFailure: { exit: 78, errors: ["ERROR: [/etc/php/8.2/fpm/pool.d/x.conf:3] unknown entry 'usr'"], missingChdirs: [] } } as never)] } }), 'host.fpm_config_test', { blocking: true, fact: /unknown entry 'usr'/, command: /-t$/ }],
+  ['fpm config test: v2 only, no PHP', () => ({ draft: draft({ apis: 'v2_only' }) }), 'host.fpm_config_test', { absent: true }],
   // host.fpm_cli
   ['fpm cli missing', () => ({ facts: { ...debianHost(), fpm: [debianFpm('8.2', { cli: null })] } }), 'host.fpm_cli', { blocking: true, command: /apt install php8\.2-cli/ }],
   ['fpm cli missing remi', () => ({ facts: { ...elHost(), fpm: [remiFpm('8.4', { cli: null })] } }), 'host.fpm_cli', { blocking: true, command: /dnf install php84-php-cli/ }],
@@ -389,13 +395,13 @@ const ROWS: readonly (readonly [string, () => Scn, string, Expect])[] = [
   // declaration.write
   ['declaration new', () => ({}), 'declaration.write', { list: 'change', action: 'write_declaration' }],
   ['declaration up to date', () => converged(), 'declaration.write', { list: 'right' }],
-  ['declaration draft differs from the host', () => ({ existing: { ...(completeDraft(draft(), debianHost()).declaration as HostDeclaration), releases_retained: 5 } }), 'declaration.write', { list: 'decision', options: ['act', 'skip'], action: 'write_declaration' }],
+  ['declaration draft differs from the host', () => ({ existing: { ...(completeDraft(draft(), debianHost()).declaration as HostDeclaration), releases_retained: 5 } }), 'declaration.write', { list: 'decision', options: ['act', 'manual'], action: 'write_declaration', fact: /run init again WITHOUT --draft/ }],
   ['declaration changed without a draft', () => ({ existing: { ...(completeDraft(draft(), debianHost()).declaration as HostDeclaration), releases_retained: 5 }, ctx: { args: args({ draft: null }) } }), 'declaration.write', { list: 'change' }],
   // provision.apply
   ['apply pending', () => ({}), 'provision.apply', { list: 'change', action: 'provision_apply', after: ['declaration.write'] }],
   ['apply nothing to do', () => converged(), 'provision.apply', { list: 'right' }],
   ['apply steps', () => ({ declared: { ...declaredFresh(), plan: [{ op: 'daemon-reload' }, { op: 'restart', unit: 'x' }], selinuxPending: [{ path: '/a', from: 'var_t', to: 'usr_t' }] } }), 'provision.apply', { list: 'change', fact: /relabel \/a: var_t → usr_t/ }],
-  ['apply hand-edited artifact', () => ({ declared: { ...declaredFresh(), plan: { reasons: ["'/etc/x' (web_include) was edited by hand since the provisioner wrote it — move it aside or restore it"] } as never } }), 'provision.apply', { list: 'decision', options: ['manual', 'skip'], blocking: false }],
+  ['apply hand-edited artifact', () => ({ declared: { ...declaredFresh(), plan: { reasons: ["'/etc/x' (web_include) was edited by hand since the provisioner wrote it — move it aside or restore it"] } as never } }), 'provision.apply', { list: 'decision', options: ['manual'], blocking: false }],
   ['apply selinux refusal', () => ({ declared: { ...declaredFresh(), plan: { reasons: ["an operator fcontext rule on '/x' has type var_t"] } as never } }), 'provision.apply', { blocking: true, command: /semanage fcontext -l -C/ }],
   ['apply refusal before the accounts', () => ({ declared: { ...declaredFresh(), plan: { reasons: ["user 'demo_agent' does not exist"] } as never } }), 'provision.apply', { list: 'change', fact: /recomputed after/ }],
   ['apply refusal on a converged host', () => converged(undefined, { plan: { reasons: ['something else'] } as never }), 'provision.apply', { blocking: true }],
@@ -600,6 +606,20 @@ describe('compare: a dual-stack site (address-family twins, draft.ts vhostTwins)
     const redirect = vhost({ port: 80, ssl: false, redirectOnly: true, addresses: ['*', '[::]'], realpath: '/etc/apache2/sites-available/example.org.conf' });
     const { items } = run(site(redirect, vhost({ addresses: ['*', '[::]'] })));
     expect(items.filter(row => row.id.startsWith('web.vhost.')).map(row => row.id)).toEqual([`web.vhost.${vhostSha8(vhost())}`]);
+  });
+});
+
+describe('compare: no trap answer', () => {
+  test('a required item offering skip is refused where it is built; an optional one may offer it', () => {
+    const skip = { id: 'skip', label: 'leave it', resolves: 'skip' as const };
+    expect(() => assertNoSkipTrap('web.logs', [skip], false)).toThrow(/required yet offers 'skip'/);
+    expect(() => assertNoSkipTrap('web.logs', [skip], true)).not.toThrow();
+    expect(() => assertNoSkipTrap('x.y', [{ id: 'keep', label: 'keep', resolves: 'skip' }], false)).toThrow(/'keep'/);
+  });
+  test('over every scenario of this file: no required item offers an option that resolves skip', () => {
+    const traps = ALL.filter(row => !row.optional && (row.options ?? []).some(option => option.resolves === 'skip')).map(row => row.id);
+    expect(ALL.length).toBeGreaterThan(100); // the census is not vacuous
+    expect([...new Set(traps)]).toEqual([]);
   });
 });
 

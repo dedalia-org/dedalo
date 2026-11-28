@@ -119,6 +119,12 @@ export interface FpmInstall {
   readonly cli: string | null;
   readonly cliVersion: string | null;
   readonly pools: readonly FpmPool[];
+  /**
+   * `<bin> -tt` refused the configuration (its pools are then unknown: `pools` is empty). Only the
+   * ERROR lines are kept (no configuration value), and the `chdir` paths it names as missing — a
+   * pool init itself rendered whose directories are gone is repaired by creating them. Absent = passed.
+   */
+  readonly configTestFailure?: { readonly exit: number; readonly errors: readonly string[]; readonly missingChdirs: readonly { readonly pool: string; readonly path: string }[] };
 }
 
 /** An nginx `map` that defines one of our variables outside our files (web.nginx_manual_map). */

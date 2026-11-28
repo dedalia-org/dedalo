@@ -452,16 +452,34 @@ describe('observeHostWide — SELinux branches and loud failures', () => {
     expect(observeHostWide(EL_DRAFT, ports(host)).selinux.rootContext).toBeNull();
   });
 
-  test('loud: a getent that fails, an unreadable kernel release, a failed -tt, a failing semanage', () => {
+  test('loud: a getent that fails, an unreadable kernel release, a failing semanage; a failed -tt is a fact', () => {
     const failing = elHost();
     failing.handlers.passwdDb = () => r('', 2, 'getent: boom');
     expect(() => observeHostWide(EL_DRAFT, ports(failing))).toThrow('getent passwd exited 2: getent: boom');
     const noKernel = elHost();
     noKernel.proc.delete('/proc/sys/kernel/osrelease');
     expect(() => observeHostWide(EL_DRAFT, ports(noKernel))).toThrow('osrelease is unreadable');
+    // A refused PHP-FPM configuration is a FACT (compare's host.fpm_config_test stops with its fix),
+    // never an abort: the operator must see WHY and WHAT to do (measured 2026-11-28).
     const brokenFpm = elHost();
     brokenFpm.handlers.fpmDump = () => r('', 78, fixture('typed/fpm/fpm_tt_failed.txt'));
-    expect(() => observeHostWide(EL_DRAFT, ports(brokenFpm))).toThrow('-tt exited 78');
+    const broken = observeHostWide(EL_DRAFT, ports(brokenFpm)).fpm.find(row => row.configTestFailure !== undefined);
+    expect(broken?.pools).toEqual([]);
+    expect(broken?.configTestFailure).toEqual({
+      exit: 78,
+      errors: [
+        "ERROR: [/etc/php-fpm.d/broken.conf:3] unknown entry 'usr'",
+        "ERROR: failed to load configuration file '/etc/php-fpm.conf'",
+        'ERROR: FPM initialization failed',
+      ],
+      missingChdirs: [],
+    });
+    const chdir = elHost();
+    chdir.handlers.fpmDump = () =>
+      r('', 78, "[28-Nov-2026 18:57:42] ERROR: [pool dedalo_museum_org_v1] the chdir path '/home/museum.org/dedalo/publication_api/v1' does not exist or is not a directory\n[28-Nov-2026 18:57:42] ERROR: FPM initialization failed\n");
+    expect(observeHostWide(EL_DRAFT, ports(chdir)).fpm.find(row => row.configTestFailure !== undefined)?.configTestFailure?.missingChdirs).toEqual([
+      { pool: 'dedalo_museum_org_v1', path: '/home/museum.org/dedalo/publication_api/v1' },
+    ]);
     const semanage = elHost();
     semanage.handlers.semanageLocal = () => r('', 1, 'ValueError: SELinux policy is not managed');
     expect(() => observeHostWide(EL_DRAFT, ports(semanage))).toThrow('semanage fcontext -l -C exited 1');

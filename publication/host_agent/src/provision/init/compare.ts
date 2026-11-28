@@ -62,6 +62,7 @@ import {
 } from './draft';
 import { pairItem, pairPlan, workUnitLabel } from './pair';
 import { REFERENCE_MARKER } from './web_edit';
+import { assertNoSkipTrap } from './item_rules';
 import { WEB_LOG_SUFFIX, rotatedWebLog, rotatedWebLogName } from '../render/logrotate';
 import { soleMemberProblem } from './parse/accounts';
 import { unsupportedReason } from './parse/os';
@@ -124,6 +125,7 @@ export const ITEM_IDS = Object.freeze([
   'host.fapolicyd_mounts',
   'host.unit_sandbox',
   'host.remi_label',
+  'host.fpm_config_test',
   'host.fpm_cli',
   'host.cpu',
   'host.tools',
@@ -205,6 +207,7 @@ export function unknownAnswers(items: readonly Item[], answers: ReadonlyMap<stri
 
 /* ── builders ─────────────────────────────────────────────────────────────────────── */
 
+
 const MANUAL: ItemOption = Object.freeze({ id: 'manual', label: 'I will do it by hand (the commands are printed)', resolves: 'manual' });
 const ACT: ItemOption = Object.freeze({ id: 'act', label: 'do it', resolves: 'act' });
 const SKIP: ItemOption = Object.freeze({ id: 'skip', label: 'leave it as it is', resolves: 'skip' });
@@ -218,6 +221,7 @@ type Draft = { -readonly [K in keyof ComparedItem]: ComparedItem[K] };
 
 function item(id: string, area: ItemArea, list: ItemList, title: string, extra: Partial<Draft> = {}): ComparedItem {
   if (!ITEM_ID_PATTERN.test(id)) throw new Error(`compare: item id '${id}' breaks ${ITEM_ID_PATTERN.source}`);
+  assertNoSkipTrap(id, extra.options, extra.optional === true);
   return Object.freeze({
     id,
     area,
@@ -672,6 +676,39 @@ function hostItems(env: Env): ComparedItem[] {
           "Remi's PHP-FPM socket directory label",
           [`${env.fpm.socketDir} is labelled ${env.fpm.socketDirLabel ?? '(unread)'}, not httpd_var_run_t: the package's label is broken, and it is not ours to override`],
           [`restorecon -Rv /var/opt/remi/php${nn}/run`, `dnf reinstall php${nn}-php-fpm   # when restorecon does not fix it`],
+        ),
+      );
+    }
+  }
+
+  // host.fpm_config_test (v1): PHP-FPM's own configuration test must pass before init can read its
+  // pools. A failure is a stop with its fix, never an abort (measured 2026-11-28).
+  if (env.v1) {
+    const judged = env.fpm !== null ? [env.fpm] : fpmCandidates(facts);
+    const failing = judged.filter(row => row.configTestFailure !== undefined);
+    if (failing.length === 0 && judged.length > 0) {
+      out.push(right('host.fpm_config_test', 'host', "PHP-FPM's configuration test", judged.map(row => `${row.bin} -tt passes`)));
+    }
+    for (const row of failing.slice(0, 1)) {
+      const failure = row.configTestFailure as NonNullable<FpmInstall['configTestFailure']>;
+      const ownPool = layout?.site?.v1?.fpm.pool ?? `dedalo_${env.ctx.args.instance}_v1`;
+      const chdirs = failure.missingChdirs;
+      const ours = chdirs.length > 0 && chdirs.every(missing => ownPool !== undefined && missing.pool === ownPool);
+      out.push(
+        blocked(
+          'host.fpm_config_test',
+          'host',
+          "PHP-FPM's configuration test fails",
+          [
+            `${row.bin} -tt refuses the configuration (exit ${failure.exit}), so init cannot read the PHP-FPM pools, and ${row.unit} would not restart either`,
+            ...failure.errors,
+            ...(chdirs.length === 0
+              ? ['fix what the lines above name (a pool file under ' + row.poolDir + '), then run init again']
+              : ours
+                ? [`the pool '${ownPool}' is THIS instance's own v1 pool, left by an earlier run; its directories are missing. Create them (provision apply sets their final owner and mode), then run init again`]
+                : ['a pool names a working directory (chdir) that does not exist: create it, or fix that pool, then run init again']),
+          ],
+          [...chdirs.map(missing => `install -d -o root -g root -m 0755 ${missing.path}`), `${row.bin} -t`],
         ),
       );
     }
@@ -1404,9 +1441,14 @@ function codeItems(env: Env, earlier: readonly ComparedItem[]): ComparedItem[] {
     out.push(
       existing !== null && ctx.args.draft !== null
         ? item('declaration.write', 'declaration', 'decision', `the draft differs from ${path}`, {
-            facts: ['the draft given with --draft and the declaration on the host differ: the diff shows what changes'],
+            facts: [
+              'the draft given with --draft and the declaration on the host differ: the diff shows what changes',
+              'to keep the declaration on the host instead, run init again WITHOUT --draft (it then reads the host\'s own)',
+            ],
+            commands: [`${ctx.args.instance}: re-run init without --draft to keep ${path}`],
             diff,
-            options: [{ id: 'act', label: 'write the draft', resolves: 'act' }, { id: 'skip', label: 'keep the declaration on the host', resolves: 'skip' }],
+            // No `skip` (owner decision 2026-11-28): skipping a required item refused the whole run.
+            options: [{ id: 'act', label: 'write the draft', resolves: 'act' }, MANUAL],
             defaultOption: 'act',
             action,
             after: prior,
@@ -1465,7 +1507,8 @@ function applyItems(env: Env, earlier: readonly ComparedItem[]): ComparedItem[] 
         item('provision.apply', 'provision', 'decision', 'a provisioned file was edited by hand', {
           facts: handEdits,
           commands: ['move it aside or restore it, then re-run'],
-          options: [MANUAL, { id: 'skip', label: 'leave provision apply out of this run', resolves: 'skip' }],
+          // No `skip` (owner decision 2026-11-28): leaving apply out dropped every item after it.
+          options: [MANUAL],
           defaultOption: 'manual',
           after,
         }),

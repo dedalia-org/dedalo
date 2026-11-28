@@ -1029,6 +1029,25 @@ describe('case 13: an alias-only vhost match', () => {
   });
 });
 
+describe('case 13b: PHP-FPM refuses its own configuration (an earlier run left our pool, its directory gone)', () => {
+  test('a blocking item with the directory to create, never "FAILED: init observe"; nothing is done', async () => {
+    const w = makeWorld();
+    const chdir = '/home/example.org/dedalo/publication_api/v1';
+    w.host.outputs.set(`fpm -tt ${w.profile.fpm.bin}`, {
+      code: 78,
+      stdout: '',
+      stderr: `[28-Nov-2026 10:00:00] ERROR: [pool dedalo_test_v1] the chdir path '${chdir}' does not exist or is not a directory\n[28-Nov-2026 10:00:00] ERROR: failed to post process the configuration\n[28-Nov-2026 10:00:00] ERROR: FPM initialization failed\n`,
+    });
+    expect(await init(w, firstRun(w, DRAFT, ['--yes']))).toBe(EXIT.REFUSED);
+    expect(w.err.join('\n')).not.toContain('FAILED: init observe');
+    const report = reportOf(w, 'host.fpm_config_test').join('\n');
+    expect(report).toContain('(blocking');
+    expect(report).toContain(`install -d -o root -g root -m 0755 ${chdir}`);
+    expect(report).toContain("THIS instance's own v1 pool");
+    expect(hostMutations(w)).toEqual([]);
+  });
+});
+
 describe('case 14: a home on nfs4', () => {
   test('declaration.layout offers system and manual only; system yields the system paths and no home.root', async () => {
     const w = makeWorld();

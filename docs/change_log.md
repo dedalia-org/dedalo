@@ -931,6 +931,19 @@ Merged since the last release; these ship with the next one.
     change, and the server used it until the next ontology change. Such an answer is now
     used for that request only and never kept.
 
+- **provision init no longer offers a skip that refuses the run, and a PHP-FPM configuration that fails its own test is a step with its fix, not a crash.**
+
+    Two required items offered `skip`: writing the declaration (with `--draft`) and the hand edit of
+    `provision apply`. Answering `skip` refused the whole run. They now offer only what works: do it,
+    or do it by hand. To keep the declaration already on the host, run `provision init` again without
+    `--draft`. A gate now refuses any required item that offers a skip.
+
+    When `php-fpm -tt` failed, init stopped with *FAILED: init observe*. This happened, for example,
+    when an earlier run had left this instance's v1 pool and its directory was then removed. Init now
+    shows the new item `host.fpm_config_test`. It names the PHP-FPM errors, says whether the broken
+    pool belongs to this instance, and gives the commands to fix it: `install -d …` for each missing
+    directory, then `php-fpm -t`.
+
 - **The public-site check stays fast on very large publication stores.**
 
     The public-site check (Maintenance → reconcile, and the check after restoring a backup) slowed
