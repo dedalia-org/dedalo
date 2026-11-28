@@ -67,3 +67,11 @@
   T7 alias door). Fixture reconciliation: `tm_bulk_revert` writes `test52` (composed by test2)
   instead of `testmint1002`; `tm_malformed_relation_restore_native` restores test65's own
   `test55` instead of test3's `test91`. No parity fixture; no fixture change.
+- **Addendum r2 (TM twin, same day):** a SHRINK is a removal too — a key write whose every item
+  deep-equals a distinct item of the locked live key (multiset: a duplicate is new data; e.g. one
+  language lane of a foreign translatable key reverted while its older lanes stay) is served; was
+  refused `request.invalid_data` although it adds nothing. And a MALFORMED member alias
+  (`resolveDataTipo` → `ontology.invalid_node`) is no door: was its error replacing an unrelated
+  foreign key's `request.invalid_data` (bulk `skipped` code wrong). Gate legs T8 (shrink served via
+  bulk revert + composed unit; changed / duplicated kept item refused) and T9 (malformed alias),
+  red before. No fixture change.

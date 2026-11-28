@@ -35,7 +35,13 @@
  * section does not store (a legacy foreign key) is never written back as a
  * value: `request.invalid_data`, the transaction rolls back, no TM row. A key
  * write REMOVING such a key (null — an absent image) is served: absence is no
- * data of nothing. NOT asked of a whole-record IMAGE (persistRecordColumns /
+ * data of nothing. So is a SHRINK of it — every item written is an item the
+ * locked live key already holds (a multiset: a duplicate is new data), e.g. a
+ * language lane removed while the others stay: it removes, it adds nothing.
+ * A member alias whose own node is malformed (resolveDataTipo throws
+ * `ontology.invalid_node`) is no door — its own saves are refused where it is
+ * resolved, and it must not turn an unrelated key's refusal into its error
+ * (stored_members.ts isComponentTipo's reasoning). NOT asked of a whole-record IMAGE (persistRecordColumns /
  * persistRecordBirth, the wiped record's writeWipedKey): the record's own past
  * image is put back as it was, and refusing a legacy key in it would make the
  * record unrecoverable. Gate test/unit/tm_restore_section_membership_native.test.ts.
@@ -43,6 +49,7 @@
 
 import type { MatrixJsonbColumn } from '../../../src/core/db/matrix.ts';
 import { readMatrixRecord } from '../../../src/core/db/matrix.ts';
+import { DedaloError } from '../../../src/core/errors/dedalo_error.ts';
 import { resolveDataTipo } from '../../../src/core/ontology/alias.ts';
 import { getNode } from '../../../src/core/ontology/resolver.ts';
 import {
@@ -78,15 +85,47 @@ async function aliasDoorsOf(sectionTipo: string, key: string): Promise<string[]>
 	for (const member of await sectionStoredTipos(sectionTipo)) {
 		// The NODE's model (stored_members.ts isComponentTipo's reasoning).
 		if ((await getNode(member))?.model !== 'component_alias') continue;
-		if ((await resolveDataTipo(member)) === key) doors.push(member);
+		if ((await aliasDataTipo(member)) === key) doors.push(member);
 	}
 	return doors;
+}
+
+/** An alias member's data tipo; null when its node is malformed (no door — see the header). */
+async function aliasDataTipo(member: string): Promise<string | null> {
+	try {
+		return await resolveDataTipo(member);
+	} catch (error) {
+		if (error instanceof DedaloError && error.code === 'ontology.invalid_node') return null;
+		throw error;
+	}
+}
+
+/**
+ * A SHRINK: every written item deep-equals a distinct item the live key holds
+ * (read inside the restore's transaction, under its lock) — the write adds nothing.
+ */
+async function isShrinkOfLive(target: RecordWriteTarget, write: SavePathItem): Promise<boolean> {
+	const live = await readComponentItems(
+		target.table,
+		target.sectionTipo,
+		target.sectionId,
+		write.column,
+		write.key,
+	);
+	const written = Array.isArray(write.value) ? write.value : [write.value];
+	const unmatched = [...live];
+	for (const item of written) {
+		const at = unmatched.findIndex((candidate) => Bun.deepEquals(candidate, item, true));
+		if (at === -1) return false;
+		unmatched.splice(at, 1);
+	}
+	return true;
 }
 
 /**
  * THE MEMBERSHIP LAW OF A KEY RESTORE (see the header): refuse a write of a
  * VALUE under a key the target record's section does not store (nor reaches
- * through a member alias). A removal (null) passes. Throws the save door's
+ * through a member alias). A removal (null) or a shrink of the live key passes. Throws the save door's
  * `request.invalid_data` — inside the restore's transaction, which rolls back.
  */
 export async function assertRestoredKeysStored(
@@ -96,6 +135,7 @@ export async function assertRestoredKeysStored(
 	for (const write of savePath) {
 		if (write.value === null || write.value === undefined) continue;
 		if (await isSectionStoredTipo(target.sectionTipo, write.key)) continue;
+		if (await isShrinkOfLive(target, write)) continue;
 		const doors = await aliasDoorsOf(target.sectionTipo, write.key);
 		await assertSectionStoresTipo(target.sectionTipo, [write.key, ...doors], target.sectionId);
 	}

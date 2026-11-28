@@ -26,7 +26,13 @@
  *      foreign key (counter 1);
  *   T5 the COMPOSED unit writing a value under the foreign key → refused,
  *      nothing written; removing it → served;                 (red before)
- *   T6 wiring census: every key restore write of the module is judged.
+ *   T6 wiring census: every key restore write of the module is judged;
+ *   T7 an alias door: a key reached through a member alias is restored;
+ *   T8 a SHRINK (a lane removed, every kept item as live) is served — the bulk
+ *      revert of a run that ADDED a lane to a foreign key whose other lane
+ *      predates it; a changed or duplicated kept item is refused;   (red before)
+ *   T9 a MALFORMED member alias (a retired v5 key) does not turn the foreign
+ *      refusal into its ontology error.                              (red before)
  *
  * Situation: scratch zztmm section + one translatable component (FOREIGN to
  * test3), test3 records minted at runtime; all swept in afterAll.
@@ -349,6 +355,61 @@ describe('the Time Machine key restores refuse a component its section does not 
 			expect(JSON.stringify(await stringKey(id, FOREIGN))).toContain('restored');
 		} finally {
 			await deleteDdOntologyNode(ALIAS);
+			await clearOntologyDerivedCaches();
+		}
+	}, 60_000);
+
+	test('T8 a SHRINK of a foreign key (one lane removed, the rest as live) is served; a changed item is not', async () => {
+		const spa = { id: 1, lang: 'lg-spa', value: 'pre-run spa' };
+		// The reviewer's scenario: lg-spa predates the run, the run wrote lg-eng.
+		const id = await mint({ [MEMBER]: [spa] });
+		const run = await legacyForeignRun(id, 'NEW');
+		expect(JSON.stringify(await stringKey(id, FOREIGN))).toContain('NEW');
+		const data = await revert(run);
+		expect(data.skipped.filter((entry) => entry.section_id === id)).toHaveLength(0);
+		expect(data.counter).toBe(1);
+		expect(await stringKey(id, FOREIGN)).toEqual([spa]);
+		// The composed unit: dropping a lane served; the kept lane CHANGED is new data → refused.
+		const other = await mint({ [FOREIGN]: [spa, ...item('OLD')] });
+		const composedRun = await createSectionRecord('dd800', SUPERUSER.userId);
+		runs.push(composedRun);
+		const before = await rowText(other);
+		const refusal = await refusalOf(composed(other, composedRun, [{ ...spa, value: 'changed' }]));
+		expect(refusal.code).toBe('request.invalid_data');
+		// A duplicate of a live item is new data too (multiset, not set).
+		const duplicate = await refusalOf(composed(other, composedRun, [spa, spa]));
+		expect(duplicate.code).toBe('request.invalid_data');
+		expect(await rowText(other)).toBe(before);
+		await composed(other, composedRun, [spa]);
+		expect(await stringKey(other, FOREIGN)).toEqual([spa]);
+	}, 60_000);
+
+	test('T9 a MALFORMED member alias does not change a foreign-key refusal', async () => {
+		const BAD = `${TLD}4`;
+		await upsertDdOntologyNode({
+			tipo: BAD,
+			parent: 'test34',
+			model: 'component_alias',
+			tld: TLD,
+			term: { 'lg-spa': 'scratch tm membership malformed alias' },
+			is_model: false,
+			is_translatable: true,
+			is_main: false,
+			// a retired v5 key: resolveAliasTargetTipo throws ontology.invalid_node
+			properties: { alias_of: MEMBER, max_records: 1 },
+		});
+		await clearOntologyDerivedCaches();
+		try {
+			expect(await isSectionStoredTipo(SECTION, BAD)).toBe(true);
+			const id = await mint({ [FOREIGN]: item('live legacy') });
+			const row = await historyRow(id, FOREIGN, item('restored'));
+			const before = await rowText(id);
+			const refusal = await refusalOf(applyValue(id, FOREIGN, row));
+			expect(refusal.code).toBe('request.invalid_data');
+			expect(refusal.coordinates).toMatchObject({ section_tipo: SECTION, tipo: FOREIGN });
+			expect(await rowText(id)).toBe(before);
+		} finally {
+			await deleteDdOntologyNode(BAD);
 			await clearOntologyDerivedCaches();
 		}
 	}, 60_000);
