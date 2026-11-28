@@ -60,7 +60,7 @@ import {
   versionAtLeast,
   vhostSha8,
 } from './draft';
-import { pairItem, pairPlan } from './pair';
+import { pairItem, pairPlan, workUnitLabel } from './pair';
 import { REFERENCE_MARKER } from './web_edit';
 import { WEB_LOG_SUFFIX, rotatedWebLog, rotatedWebLogName } from '../render/logrotate';
 import { soleMemberProblem } from './parse/accounts';
@@ -873,7 +873,7 @@ function declarationItems(env: Env): ComparedItem[] {
     echo('declaration.vhost', 'vhost', env.vhost === null ? null : [env.vhost, ...env.vhostTwins].map(describeVhost).join(' + '));
   }
   if (decl?.listen.kind !== 'tls') {
-    echo('declaration.work_unit', 'work engine unit', completion.workUnit === null ? null : `${completion.workUnit.unit} (group ${completion.workUnit.group})`);
+    echo('declaration.work_unit', 'work engine unit', completion.workUnit === null ? null : `${workUnitLabel(completion.workUnit)} (group ${completion.workUnit.group})`);
   }
   echo('declaration.v2_port', 'v2 port', decl === null ? null : `v2 listens on 127.0.0.1:${decl.v2.port}`);
 

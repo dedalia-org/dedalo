@@ -48,7 +48,7 @@ import {
   layoutPaths,
 } from '../layout';
 import { labelScope } from '../selinux';
-import { unitOptionId } from './pair';
+import { unitOptionId, workUnitLabel } from './pair';
 import { isNetworkFs, mountOf } from './parse/mounts';
 import { sandboxHides } from './parse/systemd';
 import type { DeclaredFacts, FpmInstall, HostFacts, ItemArea, ItemOption, Vhost, WorkUnit } from './types';
@@ -66,6 +66,39 @@ export type DraftApis = 'v2_only' | 'v1_and_v2';
 /** Does this draft serve v1? `apis` when given, else the draft's own `v1` block (a declaration's rule). */
 export function draftServesV1(draft: Pick<DraftDeclaration, 'apis' | 'v1'>): boolean {
   return draft.apis === undefined ? draft.v1 !== undefined : draft.apis === 'v1_and_v2';
+}
+
+/**
+ * The draft-only `work` block (one machine, draft_schema.ts): the work system's checkout, the
+ * account that runs it, its pinned Bun, and its private directory — written by that work system's
+ * panel (Maintenance › Publication hosts), never discovered. init uses it only when no
+ * `dedalo-ts` unit runs here; the pairing preconditions judge it exactly as they judge a unit.
+ */
+export interface DraftWork {
+  readonly checkout: string;
+  readonly user: string;
+  readonly bun: string;
+  readonly private_dir?: string;
+}
+
+/**
+ * Why a `work` block would be refused (draft_schema.ts draftWorkSchema holds the same grammar; a
+ * gate holds the two equal), or null. Pure: the panel asks it BEFORE writing the block, so a value
+ * outside the grammar (a non-ASCII checkout path, a dotted account name) leaves the block out
+ * instead of making init refuse the whole draft.
+ */
+export function draftWorkProblem(work: DraftWork): string | null {
+  const paths: [string, string | undefined][] = [
+    ['checkout', work.checkout],
+    ['bun', work.bun],
+    ['private_dir', work.private_dir],
+  ];
+  for (const [field, value] of paths) {
+    if (value === undefined) continue;
+    if (!ABSOLUTE_PATH_PATTERN.test(value) || value.split('/').includes('..')) return `work.${field} '${value}' is not a plain absolute path (${ABSOLUTE_PATH_PATTERN.source}, no ..)`;
+  }
+  if (!UNIX_NAME_PATTERN.test(work.user)) return `work.user '${work.user}' is not a plain account name (${UNIX_NAME_PATTERN.source})`;
+  return null;
 }
 
 /** The declaration with every discoverable field optional, plus the draft-only `layout` and `apis` (S1). */
@@ -98,6 +131,8 @@ export interface DraftDeclaration {
   readonly v2?: Partial<HostDeclaration['v2']>;
   readonly releases_retained?: number;
   readonly paths?: HostDeclaration['paths'];
+  /** Draft-only (one machine): the work system this instance pairs with, as its panel knows itself. */
+  readonly work?: DraftWork;
 }
 
 /**
@@ -710,7 +745,7 @@ export function completeDraft(draft: DraftDeclaration, facts: HostFacts, options
     if (engineGroup === undefined) {
       if (workUnit !== null && UNIX_NAME_PATTERN.test(workUnit.group)) {
         engineGroup = workUnit.group;
-        sources.set('engine_group', `the group of ${workUnit.unit}`);
+        sources.set('engine_group', `the group of ${workUnitLabel(workUnit)}`);
       } else {
         unfilled.push({ field: 'engine_group', reason: 'no Dédalo work unit runs here; name the group of the account that runs Dédalo' });
         if (units.length === 0) {

@@ -38,10 +38,12 @@ import { AUDIT_ACTION_ORIGIN } from '../../audit_actions';
 import { PAIR_NAME_PATTERN } from '../exec_contract';
 import type { InitExec } from '../exec_contract';
 import type { AgentLayout } from '../layout';
+import { ABSOLUTE_PATH_PATTERN } from '../layout';
 import { INIT_BASE } from '../lock';
 import { FINGERPRINT_PENDING } from '../render/engine_fragment';
 import { newPassphrase, PairingPackageRefused, sealPairingPackage } from '../pairing_package';
 import type { GroupRow, HostFacts, InitArgs, InitIo, Item, ItemOption, PairInvocation, PasswdRow, WorkUnit } from './types';
+import { DRAFT_WORK_UNIT } from './types';
 
 /** The work engine's units (spec §6 B5 step 1). */
 export const WORK_UNIT_PATTERN = /^dedalo-ts(@[A-Za-z0-9_.-]{1,64})?$/;
@@ -68,10 +70,16 @@ export type WorkDetection =
 
 /** Spec §6 B5 step 1: `dedalo-ts` or `dedalo-ts@*`; several are a decision; none gives instructions. */
 export function detectWorkSystem(work: readonly WorkUnit[]): WorkDetection {
-  const units = work.filter(unit => WORK_UNIT_PATTERN.test(unit.unit));
+  // The draft's `work` block (observe.ts adds it only when no unit runs) counts as the one engine.
+  const units = work.filter(unit => (unit.origin === 'draft' && unit.unit === DRAFT_WORK_UNIT) || WORK_UNIT_PATTERN.test(unit.unit));
   if (units.length === 0) return { kind: 'none' };
   if (units.length === 1) return { kind: 'one', unit: units[0] as WorkUnit };
   return { kind: 'several', units };
+}
+
+/** How a message names the work system's source: the unit, or the draft's `work` block. */
+export function workUnitLabel(unit: WorkUnit): string {
+  return unit.origin === 'draft' ? "the draft's work block" : `${unit.unit}.service`;
 }
 
 /** The pairing child's environment (spec §6 B5 step 2): DEDALO_* of the unit + PATH, HOME, LC_ALL. */
@@ -121,14 +129,16 @@ function inGroup(accounts: HostFacts['accounts'], user: PasswdRow, group: string
  */
 export function pairPreconditions(unit: WorkUnit, layout: AgentLayout, accounts: HostFacts['accounts']): string[] {
   const problems: string[] = [];
+  const draft = unit.origin === 'draft';
+  const source = workUnitLabel(unit);
   if (unit.user === '' || unit.user === 'root') {
     problems.push(
-      `${unit.unit}.service runs as ${unit.user === '' ? 'no named user' : 'root'}: the pairing command runs only as the user that owns the work system's private directory (set User= in the unit)`,
+      `${source} ${draft ? 'names' : 'runs as'} ${unit.user === '' ? 'no named user' : 'root'}: the pairing command runs only as the user that owns the work system's private directory (${draft ? 'work.user: the account that runs Dédalo' : 'set User= in the unit'})`,
     );
     return problems;
   }
-  if (!unit.checkout.startsWith('/')) problems.push(`${unit.unit}.service has no absolute WorkingDirectory: the pairing command runs from the work checkout`);
-  if (!unit.bun.startsWith('/')) problems.push(`${unit.unit}.service's ExecStart does not start with an absolute Bun path`);
+  if (!unit.checkout.startsWith('/')) problems.push(`${source} has no absolute ${draft ? 'work.checkout' : 'WorkingDirectory'}: the pairing command runs from the work checkout`);
+  if (!unit.bun.startsWith('/')) problems.push(`${draft ? "the draft's work.bun is not" : `${source}'s ExecStart does not start with`} an absolute Bun path`);
   const user = passwdRow(accounts.users, unit.user);
   if (user === null) {
     problems.push(`the engine user '${unit.user}' is not in the user database (getent passwd ${unit.user})`);
@@ -145,7 +155,7 @@ export function pairPreconditions(unit: WorkUnit, layout: AgentLayout, accounts:
   const engineGroup = layout.identity.engineGroup;
   if (engineGroup !== null && !inGroup(accounts, user, engineGroup)) {
     problems.push(
-      `'${unit.user}' is not in engine_group '${engineGroup}', so it cannot open the agent's socket: declare the group the work system runs with (systemctl show -p Group --value ${unit.unit})`,
+      `'${unit.user}' is not in engine_group '${engineGroup}', so it cannot open the agent's socket: declare the group the work system runs with (${draft ? `id -gn ${unit.user}` : `systemctl show -p Group --value ${unit.unit}`})`,
     );
   }
   if (unit.fragmentPending === null) {
@@ -374,7 +384,7 @@ export function pairItem(plan: PairPlan, layout: AgentLayout): Item {
         ...base,
         id: 'pair.engine',
         list: 'decision',
-        title: `pairing through ${plan.unit.unit}.service cannot run yet`,
+        title: `pairing through ${workUnitLabel(plan.unit)} cannot run yet`,
         facts: plan.problems,
         commands: plan.lines,
         options: [MANUAL],
@@ -396,10 +406,11 @@ export function pairItem(plan: PairPlan, layout: AgentLayout): Item {
         ...base,
         id: 'pair.engine',
         list: 'change',
-        title: `pair '${plan.invocation.name}' with the work system as ${plan.invocation.user} (${plan.unit.unit}.service)`,
+        title: `pair '${plan.invocation.name}' with the work system as ${plan.invocation.user} (${workUnitLabel(plan.unit)})`,
         facts: [
           `the work system's own pairing command runs as ${plan.invocation.user}, from ${plan.invocation.checkout}; the token reaches it on stdin only`,
           `fragment: ${layout.engineFragmentPath}`,
+          ...(plan.unit.origin === 'draft' ? ["no dedalo-ts unit runs here: the work system is the one the draft's work block names (its own panel wrote it)"] : []),
         ],
         commands: [displayCommand(plan.invocation, layout)],
         action: { kind: 'pair', invocation: plan.invocation },
@@ -427,7 +438,11 @@ export function twoMachineInstructions(layout: AgentLayout, pairName: string, en
   const user = engine?.user ?? '<engine user>';
   const checkout = engine?.checkout ?? '<work checkout>';
   const bun = engine?.bun ?? '<the work system\'s pinned bun>';
-  const pair = `cd ${checkout} && sudo -u ${user} ${bun} run ${PAIR_SCRIPT_NAME}`;
+  // sudo resets the environment: a relocated private directory (a unit's Environment=, the draft's
+  // work.private_dir) is passed by `env`, or the command would pair into <checkout>/../private.
+  const privateDir = engine?.env.DEDALO_PRIVATE_DIR;
+  const withEnv = privateDir !== undefined && ABSOLUTE_PATH_PATTERN.test(privateDir) ? `env DEDALO_PRIVATE_DIR=${privateDir} ` : '';
+  const pair = `cd ${checkout} && sudo -u ${user} ${withEnv}${bun} run ${PAIR_SCRIPT_NAME}`;
   if (layout.listen.kind === 'unix') {
     return [
       '# one machine: run as root or an administrator; the command itself runs as the engine user',

@@ -47,6 +47,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { parseDraft } from '../../publication/host_agent/src/provision/init/draft_schema.ts';
 import {
 	newPassphrase,
 	sealPairingPackage,
@@ -73,6 +74,7 @@ import {
 	draftsPath,
 	type InstallSource,
 	instanceFromDomain,
+	oneMachineDraftJson,
 	oneMachineInstall,
 	type PanelDraft,
 	proposeDraft,
@@ -467,6 +469,7 @@ const SOURCE: InstallSource = {
 	root: '/opt/dedalo/master_dedalo',
 	bun: '/opt/dedalo/.bun/bin/bun',
 	user: 'dedalo',
+	privateDir: '/opt/dedalo/private',
 	agentDeps: true,
 };
 /** The lines of the heredoc body (the draft as the shell writes it). */
@@ -494,14 +497,58 @@ describe('the one-machine install: ONE block, run here as root (§1.1)', () => {
 		expect(lines).toContain(
 			`(umask 077 && rm -f /root/museum_org.draft.json && cat > /root/museum_org.draft.json) <<'${DRAFT_HEREDOC_END}'`,
 		);
-		// the heredoc carries EXACTLY the draft (the kit's draft.json bytes)
-		expect(heredocBody(install.command)).toBe(draftJson(unixDraft()));
+		// the heredoc carries EXACTLY the panel draft plus this work system's own `work` block
+		expect(heredocBody(install.command)).toBe(oneMachineDraftJson(unixDraft(), SOURCE));
 		expect(install.command).not.toContain('--kit');
 		expect(install.command).not.toContain('--pair-name'); // name = instance: init's default
 		expect(install.command).not.toMatch(/^su /m); // the dependencies are there
 		// the whole block is valid sh (syntax only: nothing runs)
 		const parsed = spawnSync('sh', ['-n'], { input: install.command, encoding: 'utf8' });
 		expect(parsed.status, parsed.stderr).toBe(0);
+	});
+
+	test("the draft names THIS work system (work block) and the agent's own parser accepts it; a nameless uid gets none", () => {
+		const body = heredocBody(oneMachineInstall('museum_org', unixDraft(), SOURCE).command);
+		const parsed = parseDraft(JSON.parse(body), 'the block');
+		expect(parsed.work).toEqual({
+			checkout: '/opt/dedalo/master_dedalo',
+			user: 'dedalo',
+			bun: '/opt/dedalo/.bun/bin/bun',
+			private_dir: '/opt/dedalo/private',
+		});
+		// everything else is the panel draft, byte for byte
+		const { work: _work, ...rest } = JSON.parse(body) as Record<string, unknown>;
+		expect(`${JSON.stringify(rest, null, 2)}\n`).toBe(draftJson(unixDraft()));
+		const nameless = heredocBody(
+			oneMachineInstall('museum_org', unixDraft(), { ...SOURCE, user: null }).command,
+		);
+		expect(nameless).toBe(draftJson(unixDraft()));
+		// the kit (two machines) never carries it
+		expect(draftJson(unixDraft())).not.toContain('"work"');
+	});
+
+	test("a value outside init's grammar leaves the work block out (init would refuse the whole draft), says why, and never breaks the comment", () => {
+		for (const over of [
+			{ root: '/srv/dédalo/master_dedalo' },
+			{ root: '/srv/my dedalo' },
+			{ user: 'john.doe' },
+			{ privateDir: '/srv/../private' },
+			{ privateDir: '/srv/x\nrm -rf /' },
+		]) {
+			const install = oneMachineInstall('museum_org', unixDraft(), { ...SOURCE, ...over });
+			const body = heredocBody(install.command);
+			expect(body, JSON.stringify(over)).toBe(draftJson(unixDraft()));
+			// the agent's own parser accepts the draft the block writes
+			expect(() => parseDraft(JSON.parse(body), 'the block')).not.toThrow();
+			expect(install.command).toContain('# The draft names no work system (');
+			const parsed = spawnSync('sh', ['-n'], { input: install.command, encoding: 'utf8' });
+			expect(parsed.status, parsed.stderr).toBe(0);
+			expect(install.command.split('\n').some((line) => line.startsWith('rm -rf'))).toBe(false);
+		}
+		// a valid source: the block is in, and init's parser accepts it
+		const valid = oneMachineInstall('museum_org', unixDraft(), SOURCE).command;
+		expect(() => parseDraft(JSON.parse(heredocBody(valid)), 'b')).not.toThrow();
+		expect(valid).not.toContain('names no work system');
 	});
 
 	test("the agent's dependencies missing: installed first, as the account that runs Dédalo, by the pinned Bun named outright", () => {
@@ -577,7 +624,7 @@ describe('the one-machine install: ONE block, run here as root (§1.1)', () => {
 			.replaceAll(install.draft_file, target);
 		const ran = spawnSync('sh', ['-c', stepOne], { encoding: 'utf8' });
 		expect(ran.status, ran.stderr).toBe(0);
-		expect(readFileSync(target, 'utf8')).toBe(draftJson(unixDraft()));
+		expect(readFileSync(target, 'utf8')).toBe(oneMachineDraftJson(unixDraft(), SOURCE));
 		expect(statSync(target).mode & 0o777).toBe(0o600); // install.sh refuses group/other write
 	});
 

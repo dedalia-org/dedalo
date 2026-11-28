@@ -33,6 +33,7 @@ import {
   writtenPackageItem,
 } from '../src/provision/init/pair';
 import type { HostFacts, WorkUnit } from '../src/provision/init/types';
+import { DRAFT_WORK_UNIT } from '../src/provision/init/types';
 import { derive } from '../src/provision/layout';
 import { openPairingPackage } from '../src/provision/pairing_package';
 import { tlsDeclaration, unixDeclaration } from './fixtures/provision_declaration';
@@ -158,6 +159,32 @@ describe('preconditions (spec §6 B5 steps 2-3)', () => {
   });
 });
 
+describe("the draft's work block (no unit runs here)", () => {
+  const fromDraft = (over: Partial<WorkUnit> = {}) => unit({ unit: DRAFT_WORK_UNIT, origin: 'draft', env: { DEDALO_PRIVATE_DIR: '/opt/dedalo/private' }, ...over });
+  test('it is the one engine: invoked like a unit, its source named, its private dir reaches the child', () => {
+    const plan = pairPlan(UNIX, facts([fromDraft()]), ARGS);
+    expect(plan.kind).toBe('invoke');
+    if (plan.kind !== 'invoke') return;
+    expect(plan.invocation).toMatchObject({ user: 'dedalo', checkout: '/opt/dedalo/master_dedalo', bun: '/opt/dedalo/.bun/bin/bun' });
+    expect(plan.invocation.env.DEDALO_PRIVATE_DIR).toBe('/opt/dedalo/private');
+    const item = pairItem(plan, UNIX);
+    expect(item.title).toContain("the draft's work block");
+    expect(item.title).not.toContain('.service');
+    expect(item.facts.join('\n')).toContain('no dedalo-ts unit runs here');
+  });
+  test('only the draft origin admits a non-unit name: a stray unit name is still no engine', () => {
+    expect(detectWorkSystem([unit({ unit: DRAFT_WORK_UNIT })]).kind).toBe('none');
+    expect(detectWorkSystem([unit({ unit: 'dedalo-other', origin: 'draft' })]).kind).toBe('none');
+  });
+  test('its preconditions name the draft fields, never a unit to edit', () => {
+    const text = (over: Partial<WorkUnit>) => pairPreconditions(fromDraft(over), UNIX, ACCOUNTS).join('\n');
+    expect(text({ user: 'root' })).toContain("the draft's work block names root");
+    expect(text({ user: 'root' })).toContain('work.user');
+    expect(text({ user: 'other', privateUid: 1002 })).toContain('(id -gn other)');
+    expect(text({ user: 'other', privateUid: 1002 })).not.toContain('systemctl');
+  });
+});
+
 describe('pairPlan → pairItem', () => {
   test('one unit, all preconditions met: a change item carrying the pair action', () => {
     const plan = pairPlan(UNIX, facts([unit()]), ARGS);
@@ -250,9 +277,12 @@ describe('twoMachineInstructions', () => {
     const lines = twoMachineInstructions(UNIX, 'museum_org', unit());
     const command = lines.find(l => !l.startsWith('#'))!;
     expect(command).toBe(
-      `sudo cat ${UNIX.serviceTokenPath} | (cd /opt/dedalo/master_dedalo && sudo -u dedalo /opt/dedalo/.bun/bin/bun run dedalo:pair-publication-host add museum_org --fragment ${UNIX.engineFragmentPath} --token-stdin)`,
+      `sudo cat ${UNIX.serviceTokenPath} | (cd /opt/dedalo/master_dedalo && sudo -u dedalo env DEDALO_PRIVATE_DIR=/opt/dedalo/private /opt/dedalo/.bun/bin/bun run dedalo:pair-publication-host add museum_org --fragment ${UNIX.engineFragmentPath} --token-stdin)`,
     );
     expect(command).not.toContain('--bundle');
+    // sudo resets the environment: without a relocated private dir there is no `env` at all
+    const plain = twoMachineInstructions(UNIX, 'museum_org', unit({ env: {} })).find(l => !l.startsWith('#'))!;
+    expect(plain).toContain('&& sudo -u dedalo /opt/dedalo/.bun/bin/bun run');
   });
 });
 

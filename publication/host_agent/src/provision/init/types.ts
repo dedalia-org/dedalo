@@ -162,8 +162,18 @@ export interface Vhost {
 }
 
 /** A running Dédalo work engine on this machine (pair.engine, spec §6 B5). */
+/** WorkUnit.unit of the draft's `work` block: no systemd unit stands behind it (never `.service`). */
+export const DRAFT_WORK_UNIT = 'draft.work';
+
 export interface WorkUnit {
+  /** The systemd unit's name; DRAFT_WORK_UNIT for the draft's `work` block (pair.ts). */
   readonly unit: string;
+  /**
+   * Where the facts came from: absent = a running `dedalo-ts` unit (User=, WorkingDirectory=,
+   * ExecStart=); 'draft' = the draft's `work` block, which the work system's own panel wrote
+   * (used only when no unit runs here). Messages name the source they can be fixed in.
+   */
+  readonly origin?: 'draft';
   readonly user: string;
   readonly group: string;
   readonly checkout: string;

@@ -354,7 +354,9 @@ init reads the host before it proposes anything, and writes nothing while it loo
   PHP configuration;
 - **the accounts and ports**: the accounts and groups the instance needs, the listening ports
   (for a free v2 port), and the work system's service (`dedalo-ts` or `dedalo-ts@<site>`) and
-  its group;
+  its group. When no such service runs (the work system is started by hand, from a development
+  checkout or by another supervisor), init uses the draft's `work` block instead: the checkout,
+  the account and the Bun the work system's own panel wrote into it;
 - **what is already there**: an earlier declaration, the agent code and its digest, the pinned
   Bun, other instances sharing the same code, the state root, the API configuration files (their
   owner and mode, never their content) and what `provision check` would report.
@@ -2312,8 +2314,15 @@ things and stay.
       runs Dédalo ([why](#run-it)); then it runs `install.sh <instance> --source <this release
       tree> --draft /root/<instance>.draft.json`, with `-- --pair-name <name>` when the draft's
       name is not its instance. `install.sh` shows the source's digest and asks before anything
-      runs as root. No kit and no package: init pairs the host itself at the end. The kit stays
-      available, folded under **Or install from a kit**.
+      runs as root. No kit and no package: init pairs the host itself at the end. The draft
+      in the block carries a `work` block naming this work system as it knows itself: its
+      checkout, the account it runs as, its pinned Bun and its private directory. init pairs with
+      it even when no `dedalo-ts` service runs it. A running `dedalo-ts` service always wins over
+      the block; a stopped or failed one yields to it. When a value is outside what init accepts
+      (a checkout path with a space or a non-ASCII letter, an account name with a dot), the block
+      leaves the `work` block out and says why in a comment, and init prints the pairing
+      command for you to complete. Until the host is paired, a re-run needs the same `--draft`, because the block
+      lives only in the draft. The kit stays available, folded under **Or install from a kit**.
     - **On another server.** **Build kit**, then **Download kit**. The panel builds the
       [kit](#the-kit) from the release the code updater installed and verified: a work system
       cloned from git cannot build one here (use `bun run hostagent:pack`). The first build
@@ -2322,7 +2331,9 @@ things and stay.
       install.sh` and `sh install.sh <instance> --kit <file> --kit-sha256 <sha256>` as
       [above](#the-kit).
 3. **Pair.** On this server, `provision init` pairs the host itself; the draft then reads
-   *Paired as* `<name>`. On another server, init writes the sealed package and shows its
+   *Paired as* `<name>`. If a pairing precondition fails (the account is not in `engine_group`,
+   or does not own the private directory), init names it and prints the pairing command with
+   every value filled in. On another server, init writes the sealed package and shows its
    passphrase once. Under the draft, **Pair from the sealed package**: choose the `.pairing`
    file, type the passphrase, **Pair**. The package must be this draft's: its instance and the
    agent address inside it must be the draft's (the same address, however it is spelled), or

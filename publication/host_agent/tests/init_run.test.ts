@@ -1413,6 +1413,52 @@ describe('B5: a work engine on this machine', () => {
   });
 });
 
+describe("B5 without a unit: the draft's work block, written by the work system's own panel", () => {
+  // Measured 2026-11-28 (a one-machine install whose work system runs under no dedalo-ts unit):
+  // init printed the pairing with <work checkout>/<engine user>/<pinned bun> left open, though
+  // the panel that wrote the draft knew all three.
+  const WORK = { checkout: '/home/dedalo/v7/master_dedalo', user: 'dedalo', bun: '/home/dedalo/.bun/bin/bun', private_dir: '/home/dedalo/v7/private' };
+  function withPanelDraft(): World {
+    const w = makeWorld();
+    w.host.users.set('dedalo', 1500);
+    w.host.accountGroups.set('dedalo', { primary: 1000, all: [1000] });
+    w.host.seedDir('/home/dedalo/v7/private');
+    Object.assign(w.host.entries.get('/home/dedalo/v7/private') as object, { uid: 1500, gid: 1000, mode: 0o700 });
+    useOperator(w);
+    return w;
+  }
+
+  test('no unit, a work block: init pairs by itself, as that user, from that checkout, with its private dir', async () => {
+    const w = withPanelDraft();
+    expect(await init(w, firstRun(w, { ...DRAFT, work: WORK }))).toBe(EXIT.OK);
+    expect(w.host.pairCalls.map(call => [call.verb, call.name, call.dryRun, call.user, call.bun, call.checkout])).toEqual([
+      ['add', 'test', true, 'dedalo', WORK.bun, WORK.checkout],
+      ['add', 'test', false, 'dedalo', WORK.bun, WORK.checkout],
+    ]);
+    expect(w.host.pairCalls.every(call => call.env.DEDALO_PRIVATE_DIR === WORK.private_dir)).toBe(true);
+    expect(w.out.join('\n')).not.toContain('<work checkout>');
+  });
+
+  test('no unit, no work block: the printed instructions, as before', async () => {
+    const w = withPanelDraft();
+    expect(await init(w, firstRun(w))).toBe(EXIT.OK);
+    expect(w.host.pairCalls).toEqual([]);
+    expect(w.out.join('\n')).toContain('<work checkout>');
+  });
+
+  test('a work block naming an account outside engine_group: blocked, the pairing printed FILLED, nothing run', async () => {
+    const w = withPanelDraft();
+    w.host.users.set('other', 1600);
+    w.host.accountGroups.set('other', { primary: 1600, all: [1600] });
+    Object.assign(w.host.entries.get('/home/dedalo/v7/private') as object, { uid: 1600 });
+    await init(w, firstRun(w, { ...DRAFT, work: { ...WORK, user: 'other' } }));
+    expect(w.host.pairCalls).toEqual([]);
+    const out = w.out.join('\n');
+    expect(out).toContain("not in engine_group 'dedalo'");
+    expect(out).toContain(`cd ${WORK.checkout} && sudo -u other env DEDALO_PRIVATE_DIR=${WORK.private_dir} ${WORK.bun} run dedalo:pair-publication-host add test`);
+  });
+});
+
 describe('B5 on two machines: the sealed pairing package (tls listener)', () => {
   const TLS_LISTEN = { kind: 'tls' as const, host: '10.8.0.2', port: 7443 };
   const PACKAGE = `${INIT}/test/test.pairing`;

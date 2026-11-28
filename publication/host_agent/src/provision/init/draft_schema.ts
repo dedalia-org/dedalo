@@ -14,10 +14,14 @@
  * declaration is a valid draft): with it v1+v2, without it v2-only. `v2_only` beside a v1-only key
  * (v1, php_bin, site.fpm, site.api_paths.v1) is refused here, by name.
  *
+ * THE WORK SYSTEM (draft-only `work`, one machine): written by the work system's own panel, so
+ * init can pair where no `dedalo-ts` unit runs (pair.ts). Refused beside a TLS listener.
+ *
  * zod (not zero-dep); the pure draft.ts never imports it.
  */
 import { z } from 'zod';
 import type { LayoutKind } from '../layout';
+import { ABSOLUTE_PATH_PATTERN, UNIX_NAME_PATTERN } from '../layout';
 import type { DraftApis } from './draft';
 import { DeclarationError, declarationSchema } from '../schema';
 import type { DraftDeclaration } from './draft';
@@ -29,6 +33,22 @@ const site = shape.site.unwrap();
 
 /** Every draft key but `layout` is a declaration key (tests/init_draft.test.ts holds it). */
 export const DRAFT_LAYOUTS: readonly LayoutKind[] = Object.freeze(['home', 'system']);
+/**
+ * The draft-only `work` block (draft.ts DraftWork; one machine only): absolute paths with no `..`,
+ * a unix account name. Root never runs it — the pairing child runs AS `user`, and only after
+ * pair.ts pairPreconditions (not root, owns the private directory, in engine_group) hold.
+ */
+const absolute = z
+  .string()
+  .regex(ABSOLUTE_PATH_PATTERN, 'must be an absolute path')
+  .refine(path => !path.split('/').includes('..'), 'must not contain ..');
+export const draftWorkSchema = z.strictObject({
+  checkout: absolute,
+  user: z.string().regex(UNIX_NAME_PATTERN, 'must be a unix account name'),
+  bun: absolute,
+  private_dir: absolute.optional(),
+});
+
 /** The draft-only `apis` values (draft.ts DraftApis). */
 export const DRAFT_APIS: readonly DraftApis[] = Object.freeze(['v2_only', 'v1_and_v2']);
 
@@ -50,6 +70,7 @@ export const draftSchema = z.strictObject({
   v2: shape.v2.partial().optional(),
   releases_retained: shape.releases_retained,
   paths: shape.paths,
+  work: draftWorkSchema.optional(),
 });
 
 /**
@@ -59,6 +80,13 @@ export const draftSchema = z.strictObject({
  */
 export function parseDraft(raw: unknown, source: string): DraftDeclaration {
   const parsed = draftSchema.superRefine((draft, ctx) => {
+    if (draft.work !== undefined && draft.listen?.kind === 'tls') {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['work'],
+        message: 'names the work system on THIS machine, and the draft listens on TLS (two machines): remove it',
+      });
+    }
     if (draft.apis !== 'v2_only') return;
     const v1Only: [string[], unknown][] = [
       [['v1'], draft.v1],

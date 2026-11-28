@@ -6,7 +6,7 @@
  */
 import { describe, expect, test } from 'bun:test';
 import type { DraftCompletion, DraftDeclaration } from '../src/provision/init/draft';
-import { DEFAULTS, LAYOUTS, addressFamily, completeDraft, describeVhost, draftServesV1, fpmOptionId, homeCannotBeRoot, layoutDecisionFor, versionAtLeast, vhostSha8 } from '../src/provision/init/draft';
+import { DEFAULTS, LAYOUTS, addressFamily, completeDraft, describeVhost, draftServesV1, fpmOptionId, homeCannotBeRoot, layoutDecisionFor, versionAtLeast, vhostSha8, draftWorkProblem } from '../src/provision/init/draft';
 import { DRAFT_APIS, DraftError, draftSchema, parseDraft } from '../src/provision/init/draft_schema';
 import type { HostFacts } from '../src/provision/init/types';
 import { DECLARATION_KEY_ORDER, canonicalDeclaration, parseDeclaration } from '../src/provision/schema';
@@ -51,8 +51,53 @@ describe('parseDraft (draft_schema.ts)', () => {
     expect(() => parseDraft({ ...draft(), site: { domain: DOMAIN, fpm: { flavor: 'suse', version: '8.2' } } }, 'd')).toThrow(DraftError);
   });
 
-  test("every draft key but 'layout' and 'apis' is a declaration key (built from schema.ts, never restated)", () => {
-    const keys = Object.keys(draftSchema.shape).filter(key => key !== 'layout' && key !== 'apis');
+  test("the draft-only work block (one machine): exact fields, absolute paths, a unix name; refused beside TLS", () => {
+    const work = { checkout: '/opt/dedalo/master_dedalo', user: 'dedalo', bun: '/opt/dedalo/.bun/bin/bun', private_dir: '/opt/dedalo/private' };
+    expect(parseDraft({ ...draft(), work }, 'd').work).toEqual(work);
+    const { private_dir: _p, ...noPrivate } = work;
+    expect(parseDraft({ ...draft(), work: noPrivate }, 'd').work).toEqual(noPrivate);
+    const issues = (raw: unknown): string[] => {
+      try {
+        parseDraft(raw, 'd');
+        return [];
+      } catch (error) {
+        return (error as DraftError).issues.map(issue => issue.path);
+      }
+    };
+    expect(issues({ ...draft(), work: { ...work, checkout: 'relative' } })).toEqual(['work.checkout']);
+    expect(issues({ ...draft(), work: { ...work, bun: '/opt/../bin/sh' } })).toEqual(['work.bun']);
+    expect(issues({ ...draft(), work: { ...work, user: 'Root User' } })).toEqual(['work.user']);
+    expect(issues({ ...draft(), work: { ...work, group: 'x' } })).toEqual(['work']);
+    expect(issues({ ...draft(), listen: { kind: 'tls', host: '10.0.0.2', port: 7443 }, work })).toContain('work');
+  });
+
+  test('draftWorkProblem (the panel asks it before writing the block) answers exactly what parseDraft accepts', () => {
+    const base = { checkout: '/opt/dedalo/master_dedalo', user: 'dedalo', bun: '/opt/dedalo/.bun/bin/bun', private_dir: '/opt/dedalo/private' };
+    const cases = [
+      base,
+      { ...base, checkout: '/srv/dédalo' },
+      { ...base, checkout: '/srv/my dedalo' },
+      { ...base, checkout: 'relative/path' },
+      { ...base, bun: '/opt/../bin/sh' },
+      { ...base, private_dir: '/x\ny' },
+      { ...base, user: 'john.doe' },
+      { ...base, user: 'Dedalo' },
+      { ...base, user: 'root' },
+      { ...base, user: '' },
+    ];
+    for (const work of cases) {
+      let accepted = true;
+      try {
+        parseDraft({ ...draft(), work }, 'd');
+      } catch {
+        accepted = false;
+      }
+      expect(draftWorkProblem(work) === null, JSON.stringify(work)).toBe(accepted);
+    }
+  });
+
+  test("every draft key but 'layout', 'apis' and 'work' is a declaration key (built from schema.ts, never restated)", () => {
+    const keys = Object.keys(draftSchema.shape).filter(key => key !== 'layout' && key !== 'apis' && key !== 'work');
     expect(keys.sort()).toEqual(Object.keys(DECLARATION_KEY_ORDER).sort());
     expect(LAYOUTS).toEqual(['home', 'system']);
     expect(draftSchema.shape.layout.unwrap().options).toEqual([...LAYOUTS]);

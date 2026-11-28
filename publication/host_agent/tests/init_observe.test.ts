@@ -493,12 +493,38 @@ describe('observeHostWide — SELinux branches and loud failures', () => {
     const facts = observeHostWide({ apis: 'v1_and_v2', instance: 'museum_org' }, ports(host));
     expect(facts.web.vhosts).toEqual([]);
     expect(host.calls.some(call => call.name === 'apacheVhosts')).toBe(true);
-    const bare = elHost();
-    bare.handlers.listCandidateUnits = () => r(show('list_units_none.txt'));
+    const bareHost = () => {
+      const host = elHost();
+      host.handlers.listCandidateUnits = () => r(show('list_units_none.txt'));
+      return host;
+    };
+    const bare = bareHost();
     const empty = observeHostWide(EL_DRAFT, ports(bare));
     expect(empty.web).toMatchObject({ candidates: [], server: null, unit: null, vhosts: [] });
     expect(empty.polkit.state).toBe('not_activatable');
     expect(empty.work).toEqual([]);
+    // No unit, the draft's work block: the engine its panel named, the private dir judged on disk.
+    const work = { checkout: '/srv/dedalo/site/master_dedalo', user: 'dedalo_site', bun: '/usr/local/bin/bun' };
+    const named = observeHostWide({ ...EL_DRAFT, work }, ports(bareHost()));
+    expect(named.work).toEqual([
+      { unit: 'draft.work', origin: 'draft', ...work, group: 'dedalo_site', env: {}, privateDir: '/srv/dedalo/site/private', privateUid: 1500, fragmentPending: true },
+    ]);
+    const relocated = observeHostWide({ ...EL_DRAFT, work: { ...work, private_dir: '/nowhere/private' } }, ports(bareHost()));
+    expect(relocated.work[0]).toMatchObject({ env: { DEDALO_PRIVATE_DIR: '/nowhere/private' }, privateDir: '/nowhere/private', privateUid: null });
+    // A running unit always wins: the block never adds a second engine.
+    expect(observeHostWide({ ...EL_DRAFT, work }, ports(elHost())).work.map(row => row.unit)).toEqual(['dedalo-ts@site']);
+    // A loaded but STOPPED leftover unit yields to the block (the work system now runs another way).
+    const stopped = elHost();
+    stopped.handlers.listCandidateUnits = () => r(show('list_units_el9.txt').replace('loaded    active   running', 'loaded    failed   failed'));
+    expect(observeHostWide({ ...EL_DRAFT, work }, ports(stopped)).work.map(row => row.unit)).toEqual(['draft.work']);
+    // ...and without a block the stopped unit is still the engine, as before.
+    expect(observeHostWide(EL_DRAFT, ports(stopped)).work.map(row => row.unit)).toEqual(['dedalo-ts@site']);
+    // A symlinked private dir is judged by its TARGET's owner, never by the link's.
+    const linked = bareHost();
+    linked.entries.set('/srv/dedalo/site/private', { type: 'symlink', uid: 1500, gid: 1500, mode: 0o777 });
+    linked.entries.set('/srv/root_owned', DIR(0, 0o700));
+    linked.links.set('/srv/dedalo/site/private', '/srv/root_owned');
+    expect(observeHostWide({ ...EL_DRAFT, work }, ports(linked)).work[0]?.privateUid).toBe(0);
     expect(bare.calls.some(call => call.name === 'apacheVhosts' || call.name === 'webVersion')).toBe(false);
   });
 

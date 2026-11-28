@@ -48,7 +48,9 @@ import { join } from 'node:path';
 import {
 	DEFAULTS,
 	type DraftDeclaration,
+	type DraftWork,
 	draftServesV1,
+	draftWorkProblem,
 } from '../../../publication/host_agent/src/provision/init/draft.ts';
 import {
 	type AgentLayout,
@@ -760,6 +762,37 @@ function proposedMedia(input: ProposalInput): PanelDraft['media'] {
 	return { mode: input.machines === 'one' ? 'shared' : 'copy', root: '' };
 }
 
+/**
+ * The `work` block the one-machine draft carries, or why it carries none: no named account (a
+ * bare uid), or a value outside init's grammar (draft.ts draftWorkProblem — a non-ASCII checkout
+ * path, a dotted account name), which would make init refuse the WHOLE draft. Without it init
+ * prints the pairing command for the operator to complete; the install itself is unchanged.
+ */
+export function oneMachineWork(source: InstallSource): { work: DraftWork } | { missing: string } {
+	if (source.user === null) return { missing: 'this server runs Dédalo under a uid with no name' };
+	const work: DraftWork = {
+		checkout: source.root,
+		user: source.user,
+		bun: source.bun,
+		private_dir: source.privateDir,
+	};
+	const problem = draftWorkProblem(work);
+	return problem === null ? { work } : { missing: problem };
+}
+
+/**
+ * The draft the one-machine block writes: the panel draft plus the draft-only `work` block —
+ * THIS work system as it knows itself (checkout, account, pinned Bun, private directory), so
+ * provision init pairs with it even where no `dedalo-ts` unit runs (by hand, a dev checkout,
+ * another supervisor). Without a valid block (oneMachineWork) it is the panel draft alone.
+ * Never in a kit: a kit is for two machines.
+ */
+export function oneMachineDraftJson(draft: PanelDraft, source: InstallSource): string {
+	const named = oneMachineWork(source);
+	if (!('work' in named)) return draftJson(draft);
+	return `${JSON.stringify({ ...draft, work: named.work }, null, 2)}\n`;
+}
+
 /** The draft file the kit carries (`draft.json`): the panel draft, nothing added. */
 export function draftJson(draft: PanelDraft): string {
 	return `${JSON.stringify(draft, null, 2)}\n`;
@@ -778,6 +811,8 @@ export interface InstallSource {
 	bun: string;
 	/** The account that runs Dédalo, or null when it has no name (a bare uid). */
 	user: string | null;
+	/** This work system's private directory (config/env.ts privateDir): the pairing reads it. */
+	privateDir: string;
 	/** The agent's production dependencies are present in the tree (`hostagent:install` ran). */
 	agentDeps: boolean;
 }
@@ -828,7 +863,9 @@ export function shellWord(value: string): string {
  *      and asks before any of it runs as root. On one machine provision init then pairs the
  *      host itself (it runs this work system's pairing command): no kit, no package. A draft
  *      whose registry name is not its instance passes `--pair-name`, so the pairing lands
- *      under the name this panel shows.
+ *      under the name this panel shows. The draft carries this work system's own `work`
+ *      block (oneMachineDraftJson), so init pairs with it whether or not a `dedalo-ts` unit
+ *      runs it.
  * Pure: every value is shell-quoted where it is not plainly safe, and the draft goes through a
  * quoted heredoc (no expansion inside).
  */
@@ -840,7 +877,7 @@ export function oneMachineInstall(
 	if (draft.listen.kind !== 'unix') {
 		throw new Error(`draft '${name}' listens on TLS: two machines install from the kit`);
 	}
-	const json = draftJson(draft);
+	const json = oneMachineDraftJson(draft, source);
 	if (json.split('\n').includes(DRAFT_HEREDOC_END)) {
 		throw new Error(`draft '${name}' holds the heredoc terminator line`);
 	}
@@ -855,6 +892,7 @@ export function oneMachineInstall(
 		...json.replace(/\n$/, '').split('\n'),
 		DRAFT_HEREDOC_END,
 		...agentDepsLines(source),
+		...workMissingLines(source),
 		`# ${source.agentDeps ? 2 : 3}. The guided install from this release tree (it shows the source digest and asks first).`,
 		`sh ${installSh} ${shellWord(draft.instance)} --source ${shellWord(source.root)} --draft ${file}${pairName}`,
 	];
@@ -888,6 +926,21 @@ export function agentDepsInstallCommand(source: InstallSource): string {
 		`cd ${shellWord(agentDir)} && rm -rf node_modules && c=$(mktemp -d) || exit 1; ` +
 		`BUN_INSTALL_CACHE_DIR="$c" ${shellWord(source.bun)} ${args}; s=$?; rm -rf "$c"; exit $s`
 	);
+}
+
+/** A comment when the draft names no work system (oneMachineWork): init then prints the pairing. */
+function workMissingLines(source: InstallSource): string[] {
+	const named = oneMachineWork(source);
+	if ('work' in named) return [];
+	// The reason quotes the refused value: a control character (a newline in a path) must never end
+	// the comment and run the rest as root shell.
+	const reason = [...named.missing]
+		.map((char) => (char.charCodeAt(0) < 0x20 || char.charCodeAt(0) === 0x7f ? '?' : char))
+		.join('');
+	return [
+		`# The draft names no work system (${reason}): provision init cannot pair by itself`,
+		'#    and prints the pairing command at the end, with the account, checkout and Bun to fill in.',
+	];
 }
 
 /** Step 2 of the block: nothing when the dependencies are there, else their install. */

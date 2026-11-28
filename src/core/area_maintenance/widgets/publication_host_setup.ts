@@ -214,7 +214,7 @@ export async function loadDefaultSetupDeps(): Promise<SetupDeps> {
 	const { config } = await import('../../../config/config.ts');
 	const { assertTestMediaRoot } = await import('../../media/test_media_root.ts');
 	const { pushAnswerWithinMs } = await import('./publication_hosts.ts');
-	const { projectRoot } = await import('../../../config/env.ts');
+	const { projectRoot, privateDir } = await import('../../../config/env.ts');
 	return {
 		loadRegistry: registry.loadRegistry,
 		loadDrafts: drafts.loadDrafts,
@@ -239,6 +239,7 @@ export async function loadDefaultSetupDeps(): Promise<SetupDeps> {
 			// the pinned Bun this engine runs on: the one the release's dependencies are for
 			bun: process.execPath,
 			user: ownUserName(),
+			privateDir,
 			agentDeps: await agentDepsInstalled(projectRoot),
 		}),
 		oneMachineInstall: drafts.oneMachineInstall,

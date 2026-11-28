@@ -1453,6 +1453,7 @@ describe('New publication host on the panel: one machine first, then First use',
 		root: '/home/ded_1/dedalo',
 		bun: '/opt/dedalo/bun/1.4.4/bun',
 		user: 'ded_1',
+		privateDir: '/home/ded_1/private',
 		agentDeps: true,
 	};
 	const oneMachine = (instance: string): PanelDraft => ({

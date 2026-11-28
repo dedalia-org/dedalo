@@ -105,6 +105,7 @@ import { parseEnvironmentProp, parseExecStart, parseSystemdVersion, parseUnitLis
 import type { TreeReader } from './tree_copy';
 import { treeDigest } from './tree_copy';
 import { MARIADB_SOCKET_CANDIDATES, MARIADB_TCP_PORT } from './constants';
+import { DRAFT_WORK_UNIT } from './types';
 import type {
   DeclaredFacts,
   ExecResult,
@@ -186,6 +187,8 @@ export interface ObserveDraft {
   readonly site?: { readonly domain?: string; readonly home?: string };
   readonly web?: { readonly server?: WebServer };
   readonly media?: { readonly root?: string };
+  /** The draft's `work` block (draft.ts DraftWork): the work system when no unit runs here. */
+  readonly work?: { readonly checkout: string; readonly user: string; readonly bun: string; readonly private_dir?: string };
   readonly paths?: {
     readonly config_base?: string;
     readonly sudoers_dir?: string;
@@ -210,6 +213,12 @@ function must(result: ExecResult, what: string): ExecResult {
 
 function decode(bytes: Uint8Array): string {
   return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+}
+
+/** The owner uid of what `path` resolves to (its target when a link), or null when nothing resolves. */
+function ownerOf(fs: ObserveFs, path: string): number | null {
+  const target = fs.realpath(path);
+  return target === null ? null : (fs.lstat(target)?.uid ?? null);
 }
 
 function isFile(fs: ObserveFs, path: string): boolean {
@@ -794,9 +803,11 @@ function observeWork(
   const fragmentText = io.readRootFile(fragment);
   const fragmentPending = fragmentText === null ? null : fragmentText.includes(FINGERPRINT_PENDING);
   const out: WorkUnit[] = [];
+  let anyActive = false;
   for (const listed of units) {
     const match = WORK_UNIT.exec(listed.unit);
     if (!match || listed.load !== 'loaded') continue;
+    if (listed.active === 'active') anyActive = true;
     const show = parseUnitShow(exec.unitShow(match[1] as string).stdout);
     const user = show.get('User') ?? '';
     const primary = users.find(row => row.name === user);
@@ -809,6 +820,8 @@ function observeWork(
       if (key.startsWith('DEDALO_') && !SECRET_LOOKING_KEY.test(key)) env[key] = value;
     }
     const privateDir = environment.DEDALO_PRIVATE_DIR ?? (checkout === '' ? '' : join(checkout, '..', 'private'));
+    // `privateUid` below is the owner of what the path RESOLVES to (a symlinked private dir is
+    // judged by its target, never by the link).
     out.push(
       Object.freeze({
         unit: match[1] as string,
@@ -818,7 +831,31 @@ function observeWork(
         bun: command?.argv[0] ?? command?.path ?? '',
         env: Object.freeze(env),
         privateDir,
-        privateUid: privateDir === '' ? null : (fs.lstat(privateDir)?.uid ?? null),
+        privateUid: privateDir === '' ? null : ownerOf(fs, privateDir),
+        fragmentPending,
+      }),
+    );
+  }
+  // No unit RUNS here: the draft's `work` block, written by the work system's own panel, names it.
+  // An active unit always wins (it is what actually serves); a loaded but stopped or failed one
+  // (a leftover, the work system now started another way) yields to the block, never beside it.
+  const work = draft.work;
+  if (!anyActive && work !== undefined) {
+    out.length = 0;
+    const primary = users.find(row => row.name === work.user);
+    const privateDir = work.private_dir ?? join(work.checkout, '..', 'private');
+    out.push(
+      Object.freeze({
+        unit: DRAFT_WORK_UNIT,
+        origin: 'draft' as const,
+        user: work.user,
+        group: groups.find(row => row.gid === primary?.gid)?.name ?? '',
+        checkout: work.checkout,
+        bun: work.bun,
+        // The private directory reaches the child the way a unit's Environment= would.
+        env: Object.freeze<Record<string, string>>(work.private_dir === undefined ? {} : { DEDALO_PRIVATE_DIR: work.private_dir }),
+        privateDir,
+        privateUid: ownerOf(fs, privateDir),
         fragmentPending,
       }),
     );
