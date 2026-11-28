@@ -175,7 +175,7 @@ interface ItemNode {
 }
 
 /** Per-record entry, one per export ddo (PHP get_record_atoms ar_entries). */
-type RecordEntry =
+export type RecordEntry =
 	| {
 			kind: 'grid';
 			ddoIndex: number;
@@ -237,9 +237,12 @@ function declaredSegmentsOf(declaredPath: RawPathStep[]): ExportSegment[] {
 /**
  * The stateful tabulator of one export run (PHP export_tabulator instance):
  * columns registry + deterministic display order + row/record counters.
- * Created per request — no module state (request isolation).
+ * Created per request — no module state (request isolation). Exported for
+ * the RCD-51 wiring gate (test/unit/export_column_order_tabulator.test.ts):
+ * the column-registration cost is measured THROUGH the tabulator, so a
+ * registerColumn that bypassed column_order.ts goes red.
  */
-function createTabulator(options: {
+export function createTabulator(options: {
 	dataFormat: string;
 	breakdown: string;
 	fillTheGaps: boolean;
