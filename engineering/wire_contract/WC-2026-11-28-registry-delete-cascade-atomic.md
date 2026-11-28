@@ -56,3 +56,10 @@
   re-read/retry (a tld moving between the unlocked read and the lock has no
   deterministic seam).
 - **Gate reconciliation:** no parity gate; no fixture change.
+
+## Addendum 2026-11-28 — multi-target "Still open" closed
+
+- The multi-target residual above is closed by
+  WC-2026-11-28-registry-delete-multi-target-atomic: the door runs every target in ONE
+  `deleteOntologyMains` transaction (all rows locked, every target admitted before the
+  first write), so a failure at target K rolls 1..K-1 back.

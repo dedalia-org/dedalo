@@ -41,7 +41,12 @@
  * projection lock; an ontology35 caller's own row is locked among the
  * ontology35 ones, AFTER the `<tld>0` rows — its tld read under the lock) — so a
  * failure anywhere rolls the whole uninstall back instead of leaving nodes
- * gone, records half deleted and the registry record still present. RESIDUAL
+ * gone, records half deleted and the registry record still present. A
+ * MULTI-TARGET delete (`deleteOntologyMains`, the door's only entry) is the
+ * same ONE transaction for every target: all targets' rows locked (registry
+ * rows ascending id, then per tld ascending) and every target admitted before
+ * the first write, then the projection locks — a failure at target K rolls
+ * targets 1..K-1 back too (WC-2026-11-28-registry-delete-multi-target-atomic). RESIDUAL
  * (shared with rebuildHierarchy, B3): delete_record's post-transaction media
  * move / unpublish settle are not undone by a rollback; ontology node records
  * carry neither today.
@@ -99,11 +104,14 @@ export async function tldFromRegistryRecord(
 	return readRegistryTld(sectionTipo, sectionId, '');
 }
 
-/** The registry record's tld, read with `lockClause` ('' or 'FOR UPDATE'). */
+/** A registry-row read: unlocked ('') or row-locked (the cascade deletes that row). */
+type LockClause = '' | 'FOR UPDATE';
+
+/** The registry record's tld, read with `lockClause` ('' or row-locked). */
 async function readRegistryTld(
 	sectionTipo: string,
 	sectionId: number,
-	lockClause: '' | 'FOR UPDATE',
+	lockClause: LockClause,
 ): Promise<string | null> {
 	const table = await getMatrixTableFromTipo(sectionTipo);
 	if (table === null) return null;
@@ -278,21 +286,36 @@ export async function assertRegistryCascadeAllowed(
 
 /**
  * Uninstall the TLD of one registry record AND delete that record — the
- * dd_core_api delete cascade. `deleteRecord` runs with the cascade suppressed by
- * the caller (no recursion). ONE transaction (RCD-44): any failure — a refusal,
- * a deleteRecord that throws on its Nth call, a SQL error — rolls the whole
- * cascade back and is re-thrown (joined to a caller's transaction, the rollback
- * is the caller's). An unresolvable tld answers `ok:false`, nothing written.
+ * single-target form of `deleteOntologyMains` (same transaction, same order).
  */
 export async function deleteOntologyMain(
 	sectionTipo: string,
 	sectionId: number,
 	deleteRecord: DeleteRecordFn,
 ): Promise<OntologyDeleteOutcome> {
+	return deleteOntologyMains(sectionTipo, [sectionId], deleteRecord);
+}
+
+/**
+ * Uninstall the TLD of EVERY listed registry record AND delete those records —
+ * the dd_core_api / MCP delete cascade (delete_door.ts). `deleteRecord` runs
+ * with the cascade suppressed by the caller (no recursion). ONE transaction for
+ * ALL targets (RCD-44, multi-target residual): any failure — a refusal, an
+ * unresolvable tld on any target, a deleteRecord that throws on target K, a SQL
+ * error — rolls the whole set back, so no multi-delete half-uninstalls (targets
+ * 1..K-1 gone, K.. kept). Re-thrown (joined to a caller's transaction, the
+ * rollback is the caller's). An unresolvable tld answers `ok:false`, nothing
+ * written. Outcome counts are summed over the targets.
+ */
+export async function deleteOntologyMains(
+	sectionTipo: string,
+	sectionIds: readonly number[],
+	deleteRecord: DeleteRecordFn,
+): Promise<OntologyDeleteOutcome> {
+	// Ascending ids: the registry rows are locked in one order by every caller.
+	const ids = [...new Set(sectionIds)].sort((left, right) => left - right);
 	try {
-		return await withTransaction(() =>
-			deleteOntologyMainLocked(sectionTipo, sectionId, deleteRecord),
-		);
+		return await withTransaction(() => deleteOntologyMainsLocked(sectionTipo, ids, deleteRecord));
 	} catch (error) {
 		// Reads inside the rolled-back transaction may have cached its state.
 		await clearOntologyDerivedCaches();
@@ -303,69 +326,118 @@ export async function deleteOntologyMain(
 /** How often an ontology35 caller re-reads a tld that moved between its read and its lock. */
 const CALLER_TLD_ATTEMPTS = 3;
 
+/** Every target's tld (target order), or the first target whose tld is missing/unsafe. */
+type CallerTlds =
+	| { readonly ok: true; readonly tlds: ReadonlyMap<number, string> }
+	| { readonly ok: false; readonly sectionId: number };
+
+/** Each target's registry tld, read with `lockClause`, in the (ascending) target order. */
+async function readRegistryTlds(
+	sectionTipo: string,
+	ids: readonly number[],
+	lockClause: LockClause,
+): Promise<CallerTlds> {
+	const tlds = new Map<number, string>();
+	for (const sectionId of ids) {
+		const tld = await readRegistryTld(sectionTipo, sectionId, lockClause);
+		if (tld === null) return { ok: false, sectionId };
+		tlds.set(sectionId, tld);
+	}
+	return { ok: true, tlds };
+}
+
+/** The teardown rows of every distinct tld, in ascending tld order (one order for every multi-cascade). */
+async function lockTeardownRowsOf(tlds: ReadonlyMap<number, string>): Promise<void> {
+	for (const tld of [...new Set(tlds.values())].sort()) await lockTldTeardownRows(tld);
+}
+
+/** Did the tlds read under the lock equal the unlocked read, target by target? */
+function sameTlds(read: ReadonlyMap<number, string>, locked: CallerTlds): boolean {
+	if (!locked.ok) return false;
+	return [...read].every(([sectionId, tld]) => locked.tlds.get(sectionId) === tld);
+}
+
 /**
- * The caller's registry row and the tld's teardown rows, row-locked in the ONE
- * global order every tld teardown uses (rebuild, hierarchy1 cascade, this):
- * hierarchy1 row → `<tld>0` rows → ontology35 rows → (then) the projection.
+ * The callers' registry rows and their tlds' teardown rows, row-locked in the
+ * ONE global order every tld teardown uses (rebuild, hierarchy1 cascade, this):
+ * hierarchy1 rows → per tld (ascending) its `<tld>0` rows then its ontology35
+ * rows → (then, once ALL rows are held) the projection.
  *
- *  - hierarchy1 caller: its row FOR UPDATE (tld read once, under the lock),
- *    then the teardown rows — the rebuild's exact order.
- *  - ontology35 caller: its row IS one of the ontology35 rows, which rank
+ *  - hierarchy1 callers: their rows (ascending id) under the lock (each tld
+ *    read once, under it), then the teardown rows — the rebuild's exact order.
+ *  - ontology35 callers: each row IS one of the ontology35 rows, which rank
  *    AFTER the `<tld>0` rows; locking it first was a cycle with a concurrent
- *    rebuild / hierarchy1 cascade of the same tld (40P01). So the tld is read
- *    unlocked, the teardown rows are locked (the caller's row among the
- *    ontology35 ones), and the tld is re-read under that lock; a tld that
+ *    rebuild / hierarchy1 cascade of the same tld (40P01). So the tlds are read
+ *    unlocked, the teardown rows are locked (each caller's row among the
+ *    ontology35 ones), and the tlds are re-read under that lock; a tld that
  *    moved in between is retried, then refused as a conflict.
  *
- * Answers the tld (null: missing/unsafe — the cascade refuses, nothing written).
+ * Answers every target's tld, or the first target whose tld is missing/unsafe
+ * (the cascade refuses, nothing written).
  */
-async function lockCallerAndTeardownRows(
+async function lockCallersAndTeardownRows(
 	sectionTipo: string,
-	sectionId: number,
-): Promise<string | null> {
+	ids: readonly number[],
+): Promise<CallerTlds> {
 	if (sectionTipo !== ONTOLOGY_MAIN_SECTION) {
-		const tld = await readRegistryTld(sectionTipo, sectionId, 'FOR UPDATE');
-		if (tld !== null) await lockTldTeardownRows(tld);
-		return tld;
+		const locked = await readRegistryTlds(sectionTipo, ids, 'FOR UPDATE');
+		if (locked.ok) await lockTeardownRowsOf(locked.tlds);
+		return locked;
 	}
 	for (let attempt = 0; attempt < CALLER_TLD_ATTEMPTS; attempt++) {
-		const read = await readRegistryTld(sectionTipo, sectionId, '');
+		const read = await readRegistryTlds(sectionTipo, ids, '');
 		// Missing/unsafe: the caller refuses with nothing written — no lock needed.
-		if (read === null) return null;
-		await lockTldTeardownRows(read);
-		const locked = await readRegistryTld(sectionTipo, sectionId, 'FOR UPDATE');
-		if (locked === read) return locked;
+		if (!read.ok) return read;
+		await lockTeardownRowsOf(read.tlds);
+		const locked = await readRegistryTlds(sectionTipo, ids, 'FOR UPDATE');
+		if (sameTlds(read.tlds, locked)) return locked;
 	}
 	throw new DedaloError('resource.conflict', {
-		message: `deleteOntologyMain: the tld of ${sectionTipo}/${sectionId} kept changing under the cascade`,
-		coordinates: { section_tipo: sectionTipo, section_id: sectionId },
+		message: `deleteOntologyMain: a tld of ${sectionTipo}/[${ids.join(',')}] kept changing under the cascade`,
+		coordinates: { section_tipo: sectionTipo, section_id: ids.join(',') },
 	});
 }
 
 /**
- * The cascade body, inside its transaction, in the ONE global lock order
- * (lockCallerAndTeardownRows): the caller's registry row and the teardown rows
- * (its tld read under the lock — a concurrent hierarchy6 rewrite waits),
- * admission, the projection lock; then the teardown and the registry record's
- * own delete.
+ * The cascade body, inside its transaction: EVERY target's rows locked
+ * (lockCallersAndTeardownRows — no write before the last lock), EVERY target
+ * admitted, the projection lock of every tld; only then each target's teardown
+ * and its registry record's own delete.
  */
-async function deleteOntologyMainLocked(
+async function deleteOntologyMainsLocked(
 	sectionTipo: string,
-	sectionId: number,
+	ids: readonly number[],
 	deleteRecord: DeleteRecordFn,
 ): Promise<OntologyDeleteOutcome> {
-	const tld = await lockCallerAndTeardownRows(sectionTipo, sectionId);
-	if (tld === null) {
-		return {
-			ok: false,
-			deletedNodes: 0,
-			deletedRecords: 0,
-			errors: [`empty or unsafe tld for '${sectionTipo}/${sectionId}' — cascade refused`],
-		};
+	const locked = await lockCallersAndTeardownRows(sectionTipo, ids);
+	if (!locked.ok) {
+		const outcome = emptyOutcome();
+		outcome.errors.push(
+			`empty or unsafe tld for '${sectionTipo}/${locked.sectionId}' — cascade refused`,
+		);
+		return outcome;
 	}
-	await assertRegistryCascadeAllowed(sectionTipo, sectionId, tld);
-	await lockOntologyProjection([tld]);
+	for (const [sectionId, tld] of locked.tlds) {
+		await assertRegistryCascadeAllowed(sectionTipo, sectionId, tld);
+	}
+	await lockOntologyProjection(locked.tlds.values());
+	const total = emptyOutcome();
+	for (const [sectionId, tld] of locked.tlds) {
+		const outcome = await tearDownTargetLocked(sectionTipo, sectionId, tld, deleteRecord);
+		total.deletedNodes += outcome.deletedNodes;
+		total.deletedRecords += outcome.deletedRecords;
+	}
+	total.ok = true;
+	return total;
+}
 
+/** One admitted, locked target: its tld's teardown, then the registry record itself. */
+async function tearDownTargetLocked(
+	sectionTipo: string,
+	sectionId: number,
+	tld: string,
+	deleteRecord: DeleteRecordFn,
+): Promise<OntologyDeleteOutcome> {
 	const outcome = await deleteOntologyByTld(tld, deleteRecord, { sectionTipo, sectionId });
 	// The registry record itself — the one thing the by-tld sweep never touches.
 	await deleteRecord(sectionTipo, sectionId);

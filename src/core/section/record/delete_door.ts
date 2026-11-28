@@ -15,9 +15,10 @@
  * WHAT IT DOES, in order (unchanged from the human door it was lifted from):
  *  1. REGISTRY CASCADE — a `delete_record` on an ONTOLOGY_MAIN_SECTIONS record
  *     is a TLD uninstall: GLOBAL ADMIN only (`perm.denied` otherwise), every
- *     target's cascade admitted before the first runs (protected TLD, or a TLD
- *     another registry record declares → `ontology.teardown_refused`), then
- *     `deleteOntologyMain` per target. Nothing else of this door runs on it.
+ *     target's cascade admitted before the first write (protected TLD, or a TLD
+ *     another registry record declares → `ontology.teardown_refused`), all
+ *     targets in ONE `deleteOntologyMains` transaction (a failure at any target
+ *     rolls every target back). Nothing else of this door runs on it.
  *  2. CHILDREN REFUSAL (PHP sections::delete :535-593) — a `delete_record` on a
  *     tree parent with children is SKIPPED (returned in `notDeleted`) unless
  *     the caller accepted orphaning (`deleteWithChildren`).
@@ -87,8 +88,9 @@ async function isRegistryCascade(request: RecordDeleteRequest): Promise<boolean>
 
 /**
  * Step 1: the TLD-uninstall cascade — global admin only (the structural blast
- * radius), every target admitted BEFORE the first runs so a multi-delete
- * refuses whole instead of half-uninstalling (WC-2026-11-10-hierarchy-rebuild-ownership).
+ * radius), every target admitted BEFORE the first write and all of them in one
+ * transaction, so a multi-delete refuses or fails whole instead of
+ * half-uninstalling (WC-2026-11-10-hierarchy-rebuild-ownership; RCD-44).
  */
 async function cascadeRegistryRecords(request: RecordDeleteRequest): Promise<number[]> {
 	const { principal, sectionTipo, targets } = request;
@@ -98,27 +100,20 @@ async function cascadeRegistryRecords(request: RecordDeleteRequest): Promise<num
 			coordinates: { section_tipo: sectionTipo, operation: 'delete_ontology_main' },
 		});
 	}
-	const { assertRegistryCascadeAllowed, deleteOntologyMain } = await import(
-		'../../ontology/ontology_delete.ts'
-	);
+	const { deleteOntologyMains } = await import('../../ontology/ontology_delete.ts');
 	const { deleteSectionRecord } = await import('./delete_record.ts');
-	for (const targetId of targets) {
-		await assertRegistryCascadeAllowed(sectionTipo, targetId);
+	// ONE transaction for every target (RCD-44): all rows locked and every target
+	// admitted before the first write, so a failure at target K rolls 1..K-1 back.
+	const cascade = await deleteOntologyMains(sectionTipo, targets, (st, id) =>
+		deleteSectionRecord(st, id, principal.userId),
+	);
+	if (!cascade.ok) {
+		throw new DedaloError('record.delete_failed', {
+			message: `delete: ontology cascade failed (${cascade.errors.join('; ')})`,
+			coordinates: { section_tipo: sectionTipo, section_id: targets.join(',') },
+		});
 	}
-	const cascaded: number[] = [];
-	for (const targetId of targets) {
-		const cascade = await deleteOntologyMain(sectionTipo, targetId, (st, id) =>
-			deleteSectionRecord(st, id, principal.userId),
-		);
-		if (!cascade.ok) {
-			throw new DedaloError('record.delete_failed', {
-				message: `delete: ontology cascade failed (${cascade.errors.join('; ')})`,
-				coordinates: { section_tipo: sectionTipo, section_id: targetId },
-			});
-		}
-		cascaded.push(targetId);
-	}
-	return cascaded;
+	return [...new Set(targets)];
 }
 
 /**

@@ -846,9 +846,10 @@ const DELETING_ROW_LOCKS: Readonly<Record<string, { count: number; reason: strin
 		count: 5,
 		reason:
 			'RCD-44 registry cascade, every lock on a row the SAME transaction DELETES: ' +
-			"readRegistryTld's lockClause type + its 2 FOR UPDATE callers (the hierarchy1/ontology35 " +
-			'registry record removed by the cascade) and lockTldTeardownRows (2: the <tld>0 records and ' +
-			'the ontology35 rows the teardown deletes) — the rebuild lock order',
+			"the LockClause type + lockCallersAndTeardownRows' 2 FOR UPDATE reads (readRegistryTlds: every " +
+			'targeted hierarchy1/ontology35 registry record removed by the cascade, ascending id) and ' +
+			'lockTldTeardownRows (2: the <tld>0 records and the ontology35 rows the teardown deletes) — ' +
+			'the rebuild lock order, one transaction for a multi-target delete',
 	},
 	'src/diffusion/jobs/queue.ts': {
 		count: 2,

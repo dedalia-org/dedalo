@@ -468,7 +468,9 @@ an empty/unsafe value), deletes the registry record itself, then every node
 record of the TLD's `<tld>0` section — through the normal per-record delete
 pipeline, Time Machine snapshots included. Global-admin gated. The whole cascade
 is ONE transaction, with the registry record locked first: a failure part-way
-rolls every step back, so a TLD is never left half uninstalled.
+rolls every step back, so a TLD is never left half uninstalled. Deleting several
+registry records in one request is still ONE transaction for all of them: an error
+on any record leaves every TLD of the selection installed.
 
 ## How changes apply live
 
