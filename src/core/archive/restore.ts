@@ -41,10 +41,13 @@
  * never reaches record_write's persist* entries, so the chokepoint's two
  * users-row rules are asked HERE, by the row write itself, with the same
  * exported verdicts: §3l (username_rule.ts assertUsernamesFree — the dd132
- * names the archived row ADDS against the LIVE image, under the row's lock and
- * the claim locks: a restore can make no collision at rest, nor can two rows of
- * one archive) and §3j (root_password_guard.ts refuseRootPasswordWrite — an
- * archived row of root, dd128/-1, whose dd133 differs from the live one).
+ * names each archived row ADDS against its LIVE row, judged on the FINAL image:
+ * every row of the section is written first, then every added name's claim
+ * lock is taken, sorted, and each is probed against the now-final rows — so a
+ * consistent swap or move of names lands, while a restore can make no
+ * collision at rest, nor can two rows of one archive) and §3j
+ * (root_password_guard.ts refuseRootPasswordWrite — per row, before it lands:
+ * an archived row of root, dd128/-1, whose dd133 differs from the live one).
  * Refused with the rule's own typed error (`resource.conflict` /
  * `record.root_password_write_refused`) inside the rows' transaction: no row
  * is written. Gate: test/unit/archive_restore_username_rule_native.test.ts.
@@ -55,8 +58,8 @@
  * found. (One check runs at the head of the ontology transaction instead, under
  * the projection lock and before its first write — the derived-tld refusal
  * above: it must see the destination as the lock orders it — and the users-row
- * rules run at each dd128 row write, under its lock, so a refusal there rolls
- * every row back.) Then the
+ * rules run inside the rows' transaction (§3j per dd128 row, §3l once the
+ * section's rows are written), so a refusal there rolls every row back.) Then the
  * ontology and the rows (+ the audit stamp) are written; the
  * media copies follow the commit, since the filesystem cannot join it and a
  * half-copied media tree is repairable by re-running the restore, whereas
@@ -104,7 +107,7 @@ import {
 	type MatrixWriteValues,
 	updateMatrixRecord,
 } from '../db/matrix_write.ts';
-import { withTransaction } from '../db/postgres.ts';
+import { acquireValueClaimLock, withTransaction } from '../db/postgres.ts';
 import { openEpochIfReborn } from '../db/record_generation.ts';
 import { recordTimeMachine } from '../db/time_machine.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
@@ -117,8 +120,10 @@ import { getTldFromTipo } from '../ontology/tld.ts';
 import { afterRecordWrite } from '../section_record/record_write.ts';
 import {
 	assertUsernamesFree,
+	USERNAME_COMPONENT,
 	USERS_SECTION_TIPO,
 	usernameItemsOfColumns,
+	usernamesOf,
 } from '../section_record/username_rule.ts';
 import {
 	isRootUserRecord,
@@ -536,6 +541,15 @@ interface RowWriteContext {
 	userId: number;
 	timestamp: string;
 	outcome: RestoreOutcome;
+	/** §3l — the section's username claims, judged once its rows are all written. */
+	claims: UsernameClaim[];
+}
+
+/** One restored dd128 row's dd132: what it writes and what its live row stored. */
+interface UsernameClaim {
+	target: { table: string; sectionTipo: string; sectionId: number };
+	written: unknown;
+	stored: unknown;
 }
 
 /**
@@ -593,7 +607,10 @@ async function writeRecordRow(line: ArchiveRecordLine, ctx: RowWriteContext): Pr
  * The save chokepoint's users-row rules, asked of a restored dd128 row (see A
  * USERS ROW IS JUDGED LIKE A SAVE above). Runs after the row is minted (a birth
  * holds the insert's lock) or locked (an overwrite), before its columns land;
- * the live image is the stored row ({} for a birth). Every other section: nothing.
+ * the live image is the stored row ({} for a birth). §3j is judged HERE, per
+ * row; §3l only RECORDS the claim — the names are judged against the FINAL
+ * image once every row of the section is written ({@link assertFinalUsernamesFree}).
+ * Every other section: nothing.
  */
 async function judgeUsersRow(line: ArchiveRecordLine, ctx: RowWriteContext): Promise<void> {
 	if (ctx.sectionTipo !== USERS_SECTION_TIPO) return;
@@ -605,13 +622,36 @@ async function judgeUsersRow(line: ArchiveRecordLine, ctx: RowWriteContext): Pro
 		const changed = passwordOf(image) !== passwordOf(live) ? [ROOT_PASSWORD_COMPONENT] : [];
 		refuseRootPasswordWrite(target, changed, 'restoreArchive');
 	}
-	// §3l — the usernames the row ADDS against the live image are claimed.
-	await assertUsernamesFree(
+	ctx.claims.push({
 		target,
-		usernameItemsOfColumns(image),
-		usernameItemsOfColumns(live),
-		'restoreArchive',
-	);
+		written: usernameItemsOfColumns(image),
+		stored: usernameItemsOfColumns(live),
+	});
+}
+
+/**
+ * §3l on the FINAL image. A per-row verdict judged each row against a
+ * half-written section, so a consistent archive that swaps or moves names
+ * (5:X/6:Y → 5:Y/6:X) was always refused. Now every row is written first; then
+ * the claim lock of every name ANY row adds is taken, sorted, across the whole
+ * section (no two restores wait in a cycle); then each row's added names are
+ * probed by the save rule itself (assertUsernamesFree — its own re-acquire of a
+ * held transaction-scoped advisory lock is immediate) against the now-final
+ * rows, the claimant excluded. Two rows claiming one name see each other. A
+ * refusal rolls the whole transaction back.
+ */
+async function assertFinalUsernamesFree(claims: readonly UsernameClaim[]): Promise<void> {
+	const added = new Set<string>();
+	for (const claim of claims) {
+		const kept = new Set(usernamesOf(claim.stored));
+		for (const name of usernamesOf(claim.written)) if (!kept.has(name)) added.add(name);
+	}
+	for (const name of [...added].sort()) {
+		await acquireValueClaimLock(USERS_SECTION_TIPO, USERNAME_COMPONENT, name);
+	}
+	for (const claim of claims) {
+		await assertUsernamesFree(claim.target, claim.written, claim.stored, 'restoreArchive');
+	}
 }
 
 /** The stored columns of an overwritten row, read under its writer lock; a birth: {}. */
@@ -639,7 +679,7 @@ function passwordOf(columns: Record<string, unknown>): string {
 async function writeSectionRows(
 	section: ArchiveSection,
 	lines: ArchiveRecordLine[],
-	ctx: Omit<RowWriteContext, 'table' | 'sectionTipo'>,
+	ctx: Omit<RowWriteContext, 'table' | 'sectionTipo' | 'claims'>,
 ): Promise<void> {
 	const table = await getMatrixTableFromTipo(section.section_tipo);
 	if (table === null) {
@@ -650,9 +690,11 @@ async function writeSectionRows(
 			},
 		);
 	}
+	const claims: UsernameClaim[] = [];
 	for (const line of lines) {
-		await writeRecordRow(line, { ...ctx, table, sectionTipo: section.section_tipo });
+		await writeRecordRow(line, { ...ctx, table, sectionTipo: section.section_tipo, claims });
 	}
+	await assertFinalUsernamesFree(claims);
 }
 
 function copyMedia(copies: MediaCopy[], outcome: RestoreOutcome): void {

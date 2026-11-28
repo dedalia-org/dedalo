@@ -55,9 +55,13 @@ restore`, incl. `--on-existing-record overwrite`) writes each row verbatim
 Now its row write (`judgeUsersRow`) asks, inside the rows' transaction, after the row is minted
 (birth) or locked `FOR NO KEY UPDATE` (overwrite):
 
-- **§3l:** `assertUsernamesFree` with `stored` = the LIVE row's dd132 (birth: none) — the same
-  verdict, error and claim locks as above; two rows of ONE archive claiming one name are refused
-  too (the second probe sees the first's uncommitted row in the same transaction).
+- **§3l, on the FINAL image:** every row of the section is written first; then the claim lock of
+  every name ANY row adds (against its own LIVE row's dd132; birth: none) is taken, sorted, across
+  the section; then each row is judged by `assertUsernamesFree` (same verdict and error as above)
+  against the now-final rows, the claimant excluded. So a consistent archive that SWAPS or MOVES
+  names (live 5:X/6:Y → archive 5:Y/6:X) lands, and two rows of ONE archive claiming one name are
+  refused (each probe sees the other's uncommitted row in the same transaction). Was (0fe6b7706f,
+  same day): judged per row against the half-written section, which refused every such swap.
 - **§3j:** a row of root (`dd128/-1`) whose dd133 differs from the live one →
   `record.root_password_write_refused` (403). Not keep-and-restore like the Time Machine's
   whole-record restore: an archived row lands byte-identical or not at all.
@@ -67,4 +71,6 @@ Now its row write (`judgeUsersRow`) asks, inside the rows' transaction, after th
 
 Gate: `test/unit/archive_restore_username_rule_native.test.ts` (U1 birth collision, U2 overwrite
 collision judged on the live image, U3 controls land, U4 root password overwrite — run inside an
-always-rolled-back outer transaction).
+always-rolled-back outer transaction, root's row and TM read inside it before the rollback, U5 two
+lines claiming one fresh name refused (two births; a birth + an overwrite) with a distinct-names
+control, and the swap leg that lands).

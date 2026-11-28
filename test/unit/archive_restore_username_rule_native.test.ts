@@ -21,7 +21,12 @@
  *      record's own name, though another record holds it at rest (a name it
  *      stores is no new claim);
  *   U4 an overwrite of ROOT's record (dd128/-1) carrying another password is
- *      refused (`record.root_password_write_refused`), root's row byte-identical.
+ *      refused (`record.root_password_write_refused`), root's row byte-identical
+ *      (read INSIDE the always-rolled-back transaction, before the rollback);
+ *   U5 the names are judged on the archive's FINAL image: two lines claiming one
+ *      fresh name (two births; a birth + an overwrite) are refused, every row
+ *      absent / unchanged, no TM row; distinct names land both; a consistent
+ *      SWAP of two names (5:X/6:Y → 5:Y/6:X) lands.
  *
  * Situation: scratch dd128 records on the marked suite database (dd128 is
  * seed-shipped; no `test` twin), usernames `rcdar_*` unique per run. The archive is
@@ -159,6 +164,22 @@ let birthId = 0;
 let birthName = '';
 let overwriteId = 0;
 let overwriteName = '';
+// U5 subjects: two births, a birth + an overwrite, a swapping pair.
+let pairBirthA = 0;
+let pairBirthB = 0;
+let mixedBirth = 0;
+let mixedOver = 0;
+let swapA = 0;
+let swapB = 0;
+let swapNameA = '';
+let swapNameB = '';
+
+/** An archive line whose dd132 is `name` (the rest of its columns verbatim). */
+function withName(line: ArchiveRecordLine, name: string): ArchiveRecordLine {
+	const string = JSON.parse(line.columns.string ?? '{}') as Record<string, unknown>;
+	string[NAME] = nameItems(name);
+	return { ...line, columns: { ...line.columns, string: JSON.stringify(string) } };
+}
 
 beforeAll(async () => {
 	await assertTestDatabase('archive_restore_username_rule_native');
@@ -168,6 +189,14 @@ beforeAll(async () => {
 	birthId = await scratchUser(birthName);
 	overwriteName = newUsername('over');
 	overwriteId = await scratchUser(overwriteName);
+	pairBirthA = await scratchUser(newUsername('pairA'));
+	pairBirthB = await scratchUser(newUsername('pairB'));
+	mixedBirth = await scratchUser(newUsername('mixB'));
+	mixedOver = await scratchUser(newUsername('mixO'));
+	swapNameA = newUsername('swapA');
+	swapA = await scratchUser(swapNameA);
+	swapNameB = newUsername('swapB');
+	swapB = await scratchUser(swapNameB);
 	await extractArchive({ sectionTipos: [USERS], outDir: FULL, mediaRoot });
 }, 60_000);
 
@@ -234,6 +263,8 @@ describe('the archive restore asks the save chokepoint’s users-row rules', () 
 		// rolled back (an inner withTransaction joins it), so a regression that lets
 		// the overwrite through reds here without ever committing a foreign
 		// password onto root — nor its session revocation (commit-only lane).
+		// The row + TM checks run INSIDE the transaction, after the caught verdict
+		// and before the forced rollback: read after it they could not fail.
 		let verdict: unknown = null;
 		await withTransaction(async () => {
 			try {
@@ -241,14 +272,61 @@ describe('the archive restore asks the save chokepoint’s users-row rules', () 
 			} catch (error) {
 				verdict = error;
 			}
+			expect(await storedString(-1)).toBe(before);
+			expect(await tmRows(-1)).toBe(tmBefore);
+			expect(isDedaloError(verdict) ? verdict.code : String(verdict)).toBe(
+				'record.root_password_write_refused',
+			);
 			throw ROLLBACK;
 		}).catch((error: unknown) => {
 			if (error !== ROLLBACK) throw error;
 		});
-		expect(isDedaloError(verdict) ? verdict.code : String(verdict)).toBe(
-			'record.root_password_write_refused',
-		);
 		expect(await storedString(-1)).toBe(before);
-		expect(await tmRows(-1)).toBe(tmBefore);
+	}, 60_000);
+
+	test('U5 two archive lines claiming one fresh name are refused — births, and a birth + an overwrite', async () => {
+		// two births
+		const shared = newUsername('shared');
+		const births = trimmedArchive([pairBirthA, pairBirthB], (line) => withName(line, shared));
+		await deleteUser(pairBirthA);
+		await deleteUser(pairBirthB);
+		await expectRefused(() => restore(births), 'resource.conflict');
+		for (const id of [pairBirthA, pairBirthB]) {
+			expect(await storedString(id)).toBeNull();
+			expect(await tmRows(id)).toBe(0);
+		}
+		// a birth + an overwrite
+		const shared2 = newUsername('shared2');
+		const mixed = trimmedArchive([mixedBirth, mixedOver], (line) => withName(line, shared2));
+		await deleteUser(mixedBirth);
+		const overBefore = await storedString(mixedOver);
+		const overTmBefore = await tmRows(mixedOver);
+		await expectRefused(() => restore(mixed, 'overwrite'), 'resource.conflict');
+		expect(await storedString(mixedBirth)).toBeNull();
+		expect(await tmRows(mixedBirth)).toBe(0);
+		expect(await storedString(mixedOver)).toBe(overBefore);
+		expect(await tmRows(mixedOver)).toBe(overTmBefore);
+		// control: distinct fresh names — both births land
+		const nameA = newUsername('distinctA');
+		const nameB = newUsername('distinctB');
+		const distinct = trimmedArchive([pairBirthA, pairBirthB], (line) =>
+			withName(line, line.section_id === pairBirthA ? nameA : nameB),
+		);
+		const outcome = await restore(distinct);
+		expect(outcome.records.inserted).toBe(2);
+		expect(await storedString(pairBirthA)).toContain(nameA);
+		expect(await storedString(pairBirthB)).toContain(nameB);
+	}, 60_000);
+
+	test('U5 swap: a consistent archive that swaps two names lands (judged on the FINAL image)', async () => {
+		const archive = trimmedArchive([swapA, swapB], (line) =>
+			withName(line, line.section_id === swapA ? swapNameB : swapNameA),
+		);
+		const outcome = await restore(archive, 'overwrite');
+		expect(outcome.records.overwritten).toBe(2);
+		expect(await storedString(swapA)).toContain(swapNameB);
+		expect(await storedString(swapA)).not.toContain(swapNameA);
+		expect(await storedString(swapB)).toContain(swapNameA);
+		expect(await storedString(swapB)).not.toContain(swapNameB);
 	}, 60_000);
 });
