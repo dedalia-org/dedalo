@@ -236,7 +236,11 @@ const LIST_LANGS_TIMEOUT_MS = 10_000;
  */
 export const TESSERACT_LIST_LANGS_TTL_MS = 60_000;
 
-/** One in-flight-or-settled probe: callers inside the TTL share its promise (single-flight). */
+/**
+ * One in-flight-or-settled probe: callers inside the TTL share its promise
+ * (single-flight). `startedAt` is on the MONOTONIC clock (performance.now): a
+ * wall-clock step backwards must not stretch the TTL.
+ */
 interface ListLangsProbe {
 	tesseractPath: string;
 	startedAt: number;
@@ -246,15 +250,23 @@ interface ListLangsProbe {
 /**
  * The last probe. ONE slot, keyed by the binary path (config-stable: a host
  * fact, never a user, a session or a language). A failed probe (empty set) is
- * memoized like a good one: a broken binary must not fork per call either.
+ * memoized like a good one: a broken binary must not fork per call either. A
+ * REJECTED spawn (Bun.spawn throwing ENOENT/EACCES/ETXTBSY, e.g. mid package
+ * upgrade) is folded into that empty set too, so the memo never holds a
+ * rejected promise that would fail every caller for the whole TTL.
  */
 let lastListLangsProbe: ListLangsProbe | null = null;
 
-/** The probe a caller at `now` may share: same binary, started inside the TTL. */
+/**
+ * The probe a caller at `now` may share: same binary, started inside the TTL. A
+ * `now` BEFORE the probe started (a clock that stepped back) is expired, never
+ * reused: the bound is "within a minute", whatever the clock did.
+ */
 function reusableProbe(tesseractPath: string, now: number): ListLangsProbe | null {
 	const probe = lastListLangsProbe;
 	if (probe === null || probe.tesseractPath !== tesseractPath) return null;
-	return now - probe.startedAt < TESSERACT_LIST_LANGS_TTL_MS ? probe : null;
+	const elapsed = now - probe.startedAt;
+	return elapsed >= 0 && elapsed < TESSERACT_LIST_LANGS_TTL_MS ? probe : null;
 }
 
 /** The bare model names (`spa`, `chi_sim`) of a `--list-langs` output; headers never match. */
@@ -276,12 +288,13 @@ function parseListLangs(output: string): Set<string> {
  *
  * Single-flight + TTL (RCD-39): every caller inside TESSERACT_LIST_LANGS_TTL_MS
  * of a probe of the SAME binary shares that probe — concurrent callers await the
- * one in-flight spawn. Each caller gets its own copy of the set. `now` is a clock
- * seam for the gate.
+ * one in-flight spawn. Each caller gets its own copy of the set. Never rejects: a
+ * spawn that throws answers the empty set. `now` is a MONOTONIC clock seam
+ * (performance.now ms) for the gate.
  */
 export async function installedTesseractModels(
 	tesseractPath: string,
-	now: number = Date.now(),
+	now: number = performance.now(),
 ): Promise<Set<string>> {
 	if (!isExecutableFile(tesseractPath)) return new Set();
 	let probe = reusableProbe(tesseractPath, now);
@@ -290,9 +303,11 @@ export async function installedTesseractModels(
 		const models = runBinary([tesseractPath, '--list-langs'], {
 			nice: false,
 			timeoutMs: LIST_LANGS_TIMEOUT_MS,
-		}).then((result) =>
-			result.ok ? parseListLangs(`${result.stdout}\n${result.stderr}`) : new Set<string>(),
-		);
+		})
+			.then((result) =>
+				result.ok ? parseListLangs(`${result.stdout}\n${result.stderr}`) : new Set<string>(),
+			)
+			.catch(() => new Set<string>());
 		probe = { tesseractPath, startedAt: now, models };
 		lastListLangsProbe = probe;
 	}

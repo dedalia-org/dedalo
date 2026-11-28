@@ -117,4 +117,38 @@ describe('RCD-39: tesseract --list-langs probe is single-flight + TTL-memoized',
 		expect([...second].sort()).toEqual(['eng', 'osd', 'spa']);
 		expect(bin.spawns()).toBe(1);
 	});
+
+	test('a REJECTED spawn answers the empty set, never a memoized rejection', async () => {
+		// Executable mode bit, missing interpreter: Bun.spawn throws ENOENT (posix_spawn),
+		// the shape of a binary replaced mid package-upgrade. Before the fix the memo held
+		// the rejected promise and every caller inside the TTL threw.
+		const path = join(scratch, 'tess_reject');
+		writeFileSync(path, '#!/nonexistent/zz_ocr_probe_interp\n');
+		chmodSync(path, 0o755);
+		const answers = await Promise.all(
+			Array.from({ length: 5 }, () =>
+				buildSystemInfo({ ocrmypdfPath, tesseractPath: path, applicationLangs: ['lg-spa'] }),
+			),
+		);
+		for (const info of answers) expect(info.pdf_ocr_langs).toEqual([]);
+		expect((await installedTesseractModels(path)).size).toBe(0);
+	});
+
+	test('a clock that steps BACK expires the memo (the bound is never stretched)', async () => {
+		const bin = countingTesseract('tess_clock_back', LIST);
+		const t0 = 5_000_000;
+		await installedTesseractModels(bin.path, t0);
+		expect(bin.spawns()).toBe(1);
+		await installedTesseractModels(bin.path, t0 - 1_000);
+		expect(bin.spawns()).toBe(2);
+	});
+
+	test('the default clock is monotonic, not the wall clock', async () => {
+		// A probe stamped at wall-clock time, then a default-clock call: on the wall clock
+		// that is ~0 ms later (reused); on performance.now it is "before" (re-probed).
+		const bin = countingTesseract('tess_clock_default', LIST);
+		await installedTesseractModels(bin.path, Date.now());
+		await installedTesseractModels(bin.path);
+		expect(bin.spawns()).toBe(2);
+	});
 });
