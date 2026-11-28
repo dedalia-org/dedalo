@@ -23,17 +23,22 @@
     dd800.
   - **import_files** (`tools/tool_import_files/server/import_files_members.ts`): STATIC — before
     the first file, every pair the request names (role writes `target_filename` / `target_date` /
-    `input_component` / `component_option` in their section, `'self'` = caller; the media target in
-    the caller section without a ddo_map or in `section_resource`, in the `target_component`'s
-    section in the match modes, in each caller portal's target section in `section` mode) — a
+    `input_component` in their section, `'self'` = caller, and `component_option` in `section`
+    mode only — the one mode that writes it; the portals a SELECTED file processor names on the
+    caller — crop_50's `custom_arguments` — and the media target in each one's target section;
+    the media target in the caller section without a ddo_map or in `section_resource`, in the
+    `target_component`'s section in the match modes, in each caller portal's target section in
+    `section` mode) — a
     foreign one throws `request.invalid_data` for the WHOLE request, publicMessage `Import refused:
     '<tipo>' is not a component of section '<s>'[; …] — nothing was written`; no record is created.
     AT THE WRITE — `setComponentsData` per role write, the per-(record, component) write-door
     memo (media ingest, portal writes, a file processor's portal) and `assertPortalTargetWritable`
     (the media component in the portal's target section, before its child is born) refuse the same
-    way; inside the file loop that is a per-file `errors[]` line.
+    way; inside the file loop that is a per-file `errors[]` line. One walk per pair per run: a
+    proven pair joins the run's `MemberMemo` (seeded by the static half); a refused one never does.
 - **Reason:** a foreign key is data of nothing: invisible, unexported, unrevertable by hand.
-- **Gate reconciliation:** `test/unit/import_rdf_files_membership_native.test.ts` (R1–R5, F1–F9;
-  red before). `rdf_import_execute_native` scratch portals `zzrdfcap1-3` moved from orphans to
+- **Gate reconciliation:** `test/unit/import_rdf_files_membership_native.test.ts` (R1–R7,
+  F1–F14; red before — R7, the run-level and fetched-term prunes of `runRdfImport` through an
+  in-memory external ontology, is red under either prune reverted to the target check alone). `rdf_import_execute_native` scratch portals `zzrdfcap1-3` moved from orphans to
   box-parked under `test34` (members, outside test3's edit form). No parity fixture reads these
   doors; no fixture change, no re-harvest.

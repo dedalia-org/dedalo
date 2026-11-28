@@ -10,22 +10,38 @@
  * Two halves, like the authorization gate beside it:
  *  - STATIC (`assertImportFilesMembers`, before the first file): every pair the
  *    request names — the role writes (target_filename / target_date /
- *    input_component, and the component_option portal on the caller), and the
- *    media target wherever its section is known before a record exists (the
+ *    input_component, and in section mode — the only one that writes it — the
+ *    component_option portal on the caller), the portals a selected file
+ *    processor names (crop_50's custom_arguments, on the caller) and the media
+ *    target wherever its section is known before a record exists (the
  *    caller's without a ddo_map or in section_resource, the target_component's
- *    own in the match modes, the component_option portal's target section in
- *    section mode). A foreign one refuses the WHOLE request before any record
- *    is created (a fresh host, a portal child) — nothing is written.
+ *    own in the match modes, each portal's target section in section mode and
+ *    for a processor's portal). A foreign one refuses the WHOLE request before
+ *    any record is created (a fresh host, a portal child) — nothing is written.
  *  - AT THE WRITE (index.ts): the pairs bound at run time (the default-mode
- *    portal's target, a file processor's portal, every setComponentsData role
- *    write, every ingest) are asked again right before their write.
+ *    portal's target, every setComponentsData role write, every ingest) are
+ *    asked again right before their write.
+ *
+ * One walk per pair per run: a proven pair is remembered in the run's
+ * {@link MemberMemo} (seeded by the static half), so a batch of N files does not
+ * re-read the section's definition N times. The memo is the RUN's own (one
+ * principal, one ontology moment) — never module state.
  */
 
+import { destinationPortalTipos } from '../../../src/core/media/tools/crop_coin_pair.ts';
 import { getNode } from '../../../src/core/ontology/resolver.ts';
 import { buildRequestConfigForElement } from '../../../src/core/relations/request_config/build.ts';
 import { extractSqoSectionTipos } from '../../../src/core/relations/request_config/explicit.ts';
 import type { Principal } from '../../../src/core/security/permissions.ts';
 import { assertSectionMembers } from '../../../src/core/tools/import_section_members.ts';
+
+/**
+ * The pairs one run has already proven members (`${section}\0${tipo}`). Only a
+ * PASSED check adds to it; a refused pair is asked again (and refused again).
+ */
+export type MemberMemo = Set<string>;
+
+const memoKey = (section: string, tipo: string): string => `${section}\u0000${tipo}`;
 
 /** The door name every membership refusal of this tool carries. */
 export const IMPORT_FILES_DOOR = 'tool_import_files.import_files';
@@ -45,6 +61,28 @@ export interface ImportFilesMemberRequest {
 	ddoMap: readonly MemberDdo[];
 	importMode: string;
 	nameMode: string;
+	/** The portals the selected file processors name on the caller ({@link processorPortalTipos}). */
+	processorPortals?: readonly string[];
+}
+
+/** What {@link processorPortalTipos} reads of one `files_data` entry. */
+interface ProcessorFile {
+	file_processor?: unknown;
+}
+
+/**
+ * The portals on the CALLER the file processors this request selects will
+ * write (importFiles → importIntoPortal): crop_50's `custom_arguments` values
+ * (`tool_config.file_processor`, the processor's own reading —
+ * destinationPortalTipos). A processor no file selects writes nothing, so its
+ * descriptor is not judged.
+ */
+export function processorPortalTipos(
+	filesData: readonly ProcessorFile[],
+	processorProperties: unknown,
+): string[] {
+	const selected = new Set(filesData.map((file) => String(file?.file_processor ?? '')));
+	return selected.has('crop_50') ? destinationPortalTipos(processorProperties) : [];
 }
 
 /** One component written into a record of one section. */
@@ -88,9 +126,15 @@ function sectionOf(ddo: MemberDdo, callerSection: string): string {
 	return ddo.section_tipo === 'self' ? callerSection : String(ddo.section_tipo ?? '');
 }
 
+/** Is `role` written by this request's mode? component_option only routes section mode. */
+function writesRole(role: string, request: ImportFilesMemberRequest): boolean {
+	if (role === 'component_option') return request.importMode === 'section';
+	return ROLE_WRITES.has(role);
+}
+
 function rolePairs(request: ImportFilesMemberRequest): WritePair[] {
 	return request.ddoMap
-		.filter((ddo) => ROLE_WRITES.has(String(ddo?.role ?? '')))
+		.filter((ddo) => writesRole(String(ddo?.role ?? ''), request))
 		.map((ddo) => ({ section: sectionOf(ddo, request.sectionTipo), tipo: String(ddo.tipo ?? '') }));
 }
 
@@ -132,14 +176,40 @@ function directMediaSection(request: ImportFilesMemberRequest, target: MemberDdo
 	return request.importMode === 'section_resource' ? request.sectionTipo : null;
 }
 
+/** The target_component ddo (importFiles refused a ddo_map without one before this runs). */
+function targetDdo(request: ImportFilesMemberRequest): MemberDdo {
+	return request.ddoMap.find((ddo) => ddo?.role === 'target_component') ?? {};
+}
+
+/** The media component: the target_component's tipo, `options.tipo` without a ddo_map. */
+function mediaTipoOf(request: ImportFilesMemberRequest): string {
+	if (request.ddoMap.length === 0) return request.componentTipo;
+	return String(targetDdo(request).tipo ?? request.componentTipo);
+}
+
+/**
+ * A processor's portals: each on the caller record, and the media in each
+ * portal's target section (importIntoPortal) — both bound before the processor
+ * runs, so asked before the host record is created.
+ */
+async function processorPairs(request: ImportFilesMemberRequest): Promise<WritePair[]> {
+	const mediaTipo = mediaTipoOf(request);
+	const pairs: WritePair[] = [];
+	for (const portal of request.processorPortals ?? []) {
+		pairs.push({ section: request.sectionTipo, tipo: portal });
+		const target = (await portalTargetSectionTipo(portal, request.sectionTipo)) ?? '';
+		pairs.push({ section: target, tipo: mediaTipo });
+	}
+	return pairs;
+}
+
 /** The media component's pair(s) where its section is known before a record exists. */
 async function mediaPairs(request: ImportFilesMemberRequest): Promise<WritePair[]> {
 	if (request.ddoMap.length === 0) {
 		return [{ section: request.sectionTipo, tipo: request.componentTipo }];
 	}
-	// importFiles refused a ddo_map without a target_component before this runs.
-	const target = request.ddoMap.find((ddo) => ddo?.role === 'target_component') ?? {};
-	const mediaTipo = String(target.tipo ?? '');
+	const target = targetDdo(request);
+	const mediaTipo = mediaTipoOf(request);
 	const direct = directMediaSection(request, target);
 	if (direct !== null) return [{ section: direct, tipo: mediaTipo }];
 	// 'default' (and any other mode): the calling component is the portal — its
@@ -166,19 +236,33 @@ function bySection(pairs: readonly WritePair[]): Map<string, string[]> {
 export async function assertImportFilesMembers(
 	request: ImportFilesMemberRequest,
 	principal: Principal,
+	memo?: MemberMemo,
 ): Promise<void> {
-	const pairs = [...rolePairs(request), ...(await mediaPairs(request))];
+	const pairs = [
+		...rolePairs(request),
+		...(await mediaPairs(request)),
+		...(await processorPairs(request)),
+	];
 	for (const [section, tipos] of bySection(pairs)) {
 		await assertSectionMembers(tipos, section, principal, IMPORT_FILES_DOOR);
+		for (const tipo of tipos) memo?.add(memoKey(section, tipo));
 	}
 }
 
-/** THE WRITE HALF: refuse one component about to be written into a record of `sectionTipo`. */
+/**
+ * THE WRITE HALF: refuse one component about to be written into a record of
+ * `sectionTipo`. A pair already in the run's `memo` was proven this run and is
+ * not walked again; a pair that passes joins it.
+ */
 export async function assertImportedComponentMember(
 	sectionTipo: string,
 	componentTipo: string,
 	principal: Principal,
 	door: string = IMPORT_FILES_DOOR,
+	memo?: MemberMemo,
 ): Promise<void> {
+	const key = memoKey(sectionTipo, componentTipo);
+	if (memo?.has(key) === true) return;
 	await assertSectionMembers([componentTipo], sectionTipo, principal, door);
+	memo?.add(key);
 }

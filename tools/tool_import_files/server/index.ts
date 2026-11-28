@@ -91,7 +91,9 @@ import { parseFilename } from './filename_grammar.ts';
 import {
 	assertImportedComponentMember,
 	assertImportFilesMembers,
+	type MemberMemo,
 	portalTargetSectionTipo,
+	processorPortalTipos,
 } from './import_files_members.ts';
 
 // Registered at module load — the tool loader imports this module once, so
@@ -571,6 +573,8 @@ export interface SetComponentsDataOptions {
 	 * would still backstop to the installation default in any scope-less caller.
 	 */
 	dataLang: string;
+	/** The run's proven member pairs (import_files_members.ts MemberMemo); absent = walk each. */
+	memberMemo?: MemberMemo;
 }
 
 /**
@@ -592,6 +596,7 @@ export async function setComponentsData(options: SetComponentsDataOptions): Prom
 		userId,
 		principal,
 		dataLang,
+		memberMemo,
 	} = options;
 
 	// Index components_temp_data by [tipo][section_tipo] (PHP :1610).
@@ -630,6 +635,7 @@ export async function setComponentsData(options: SetComponentsDataOptions): Prom
 			tipo,
 			principal,
 			`tool_import_files.import_files.${role}`,
+			memberMemo,
 		);
 		const translatable = await getTranslatableByTipo(tipo);
 		// PHP :1630: translatable → DEDALO_DATA_LANG (threaded by importFiles from
@@ -868,9 +874,19 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 	// THE MEMBERSHIP LAW, static half (RCD-50, import_files_members.ts): every
 	// pair the request names whose section is known now — refused whole, before
 	// the first file and before any record is created.
+	// The memo carries every proven pair through the run (one walk per pair).
+	const memberMemo: MemberMemo = new Set();
 	await assertImportFilesMembers(
-		{ sectionTipo, componentTipo, ddoMap, importMode, nameMode },
+		{
+			sectionTipo,
+			componentTipo,
+			ddoMap,
+			importMode,
+			nameMode,
+			processorPortals: processorPortalTipos(filesData, toolConfig.file_processor ?? []),
+		},
 		ctx.principal,
+		memberMemo,
 	);
 
 	// (No pre-flight refusal of translatable input_components: the
@@ -942,7 +958,13 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 		const door = 'tool_import_files.import_files';
 		// THE MEMBERSHIP LAW (RCD-50) at the write: a component bound at run time
 		// (a processor's portal, the media target of a resolved portal) too.
-		await assertImportedComponentMember(recordSectionTipo, componentTipo, ctx.principal, door);
+		await assertImportedComponentMember(
+			recordSectionTipo,
+			componentTipo,
+			ctx.principal,
+			door,
+			memberMemo,
+		);
 		if (bornRecords.has(recordKey(recordSectionTipo, recordSectionId))) {
 			await authorizeSectionTarget(
 				ctx.principal,
@@ -1245,7 +1267,12 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 			// gate could not see (importFilesTargets) — authorize it HERE, before
 			// the record is created in it. Runs on the declared form too: cheap
 			// (cached), and it keeps the handler honest if the extractor drifts.
-			await assertPortalTargetWritable(ctx.principal, portalTarget, targetComponentTipo);
+			await assertPortalTargetWritable(
+				ctx.principal,
+				portalTarget,
+				targetComponentTipo,
+				memberMemo,
+			);
 			// The portal on the HOST record is written (the new locator): asked of the
 			// write door for that triple (req 10).
 			await assertWritableComponent(portalSectionTipo, resolvedSectionId, portalTipo);
@@ -1296,6 +1323,7 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 				userId: ctx.userId,
 				principal: ctx.principal,
 				dataLang,
+				memberMemo,
 			});
 		}
 		await ingest(
@@ -1362,7 +1390,7 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 		// section is resolved from the ontology at run time — and here the portal
 		// is named by the PROCESSOR (crop_50's custom_arguments), which the
 		// declarative extractor sees even less of. Authorize before creating.
-		await assertPortalTargetWritable(ctx.principal, portalTarget, targetComponentTipo);
+		await assertPortalTargetWritable(ctx.principal, portalTarget, targetComponentTipo, memberMemo);
 		// The processor's portal on the HOST record — the write door's triple (req 10).
 		await assertWritableComponent(sectionTipo, hostSectionId, portalComponentTipo);
 		const save = await saveComponentData({
@@ -1401,6 +1429,7 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 				userId: ctx.userId,
 				principal: ctx.principal,
 				dataLang,
+				memberMemo,
 			});
 		}
 		await ingest(
@@ -1650,6 +1679,7 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 						userId: ctx.userId,
 						principal: ctx.principal,
 						dataLang,
+						memberMemo,
 					});
 				}
 				// A zero-match file ingests nothing (plan is empty): report it as a
@@ -1832,6 +1862,7 @@ export async function assertPortalTargetWritable(
 	principal: Principal,
 	targetSectionTipo: string,
 	targetComponentTipo: string,
+	memberMemo?: MemberMemo,
 ): Promise<void> {
 	const sectionLevel = await getPermissions(principal, targetSectionTipo, targetSectionTipo);
 	const pairLevel = await getPermissions(principal, targetSectionTipo, targetComponentTipo);
@@ -1843,7 +1874,13 @@ export async function assertPortalTargetWritable(
 	}
 	// And the media component must be one of the target section's (RCD-50) —
 	// asked here, before the portal's child record is born.
-	await assertImportedComponentMember(targetSectionTipo, targetComponentTipo, principal);
+	await assertImportedComponentMember(
+		targetSectionTipo,
+		targetComponentTipo,
+		principal,
+		undefined,
+		memberMemo,
+	);
 }
 
 export const tool: ToolServerModule = {

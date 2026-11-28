@@ -14,11 +14,18 @@
  *    IRI's transaction — a term whose identifier is foreign is never created,
  *    nor a term only a foreign link reaches; the member ops of the same plan
  *    still commit.
+ *  - RDF run (runRdfImport): the same check at the run's plan and at each
+ *    fetched term's plan — a term only a foreign link reaches, or whose
+ *    identifier is foreign, is never LOOKED UP nor FETCHED (R7).
  *  - import_files: a write pair the request names statically (role writes, the
  *    media target of a non-portal / match mode, the section-mode portal and its
- *    target) refuses the WHOLE request before any record is created; the pairs
- *    bound at run time (the default-mode portal's target, setComponentsData,
- *    assertPortalTargetWritable) refuse at their write, before it.
+ *    target, a selected file processor's portals and their media target)
+ *    refuses the WHOLE request before any record is created (F11, F12: no
+ *    orphan host); the pairs bound at run time (the default-mode portal's
+ *    target, setComponentsData, assertPortalTargetWritable) refuse at their
+ *    write, before it. A component_option entry only section mode writes is not
+ *    judged in default mode (F13). A pair proven once is remembered for the run
+ *    (F14, the MemberMemo).
  *
  * Controls prove members still write. Scratch: orphan `zzimrf` component nodes
  * (valid components no section carries), test3 records created at runtime
@@ -29,12 +36,18 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { deleteTldNodes, upsertDdOntologyNode } from '../../src/core/db/dd_ontology.ts';
 import { sql } from '../../src/core/db/postgres.ts';
+import { DedaloError } from '../../src/core/errors/index.ts';
 import { clearOntologyDerivedCaches } from '../../src/core/ontology/cache_invalidation.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
+import {
+	assertImportedComponentMember,
+	assertImportFilesMembers,
+	type MemberMemo,
+} from '../../tools/tool_import_files/server/import_files_members.ts';
 import {
 	assertPortalTargetWritable,
 	setComponentsData,
@@ -53,6 +66,13 @@ import type {
 	RdfSetOp,
 	RecordRef,
 } from '../../tools/tool_import_rdf/server/rdf_import_plan.ts';
+import {
+	engineRdfOntologyReader,
+	loadRdfImportOntology,
+	type RdfOntologyReader,
+	type RdfReaderNode,
+} from '../../tools/tool_import_rdf/server/rdf_import_plan.ts';
+import { runRdfImport } from '../../tools/tool_import_rdf/server/rdf_import_run.ts';
 import { sweepActivityRows } from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
@@ -230,6 +250,74 @@ async function orphan(tipo: string, model: string, properties?: Record<string, u
 	});
 }
 
+// ------------------------------------------------- the run's external ontology
+
+/**
+ * An IN-MEMORY external ontology (the injected reader — no ontology node is
+ * written): Coin → test3 (prefLabel → test52; ex:mint → test80 → Mint, a member
+ * link; ex:bad → the foreign portal → Mint; ex:maker → test80 → Maker, a class
+ * whose identifier component is foreign); Mint → test3 (ex:sibling → the
+ * foreign portal → Mint, reached only through a FETCHED Mint's own document).
+ */
+const R_ROOT = `${TLD}50`;
+const R_EX = 'http://zz.test/rdf-membership/ns#';
+const R_SKOS = 'http://www.w3.org/2004/02/skos/core#';
+type ReaderRow = RdfReaderNode & { readonly parent: string };
+function readerRow(
+	tipo: string,
+	parent: string,
+	model: string,
+	name: string,
+	related: string[],
+	properties: Record<string, unknown> | null = null,
+): ReaderRow {
+	const relations = related.map((tipo) => ({ tipo }));
+	const term = { 'lg-spa': name };
+	return {
+		tipo,
+		parent,
+		model,
+		term,
+		machine_name: name,
+		use_machine_name: true,
+		properties,
+		relations,
+	};
+}
+const R_COIN = `${TLD}51`;
+const R_MINT = `${TLD}55`;
+const R_MAKER = `${TLD}58`;
+const READER_ROWS: readonly ReaderRow[] = [
+	readerRow(R_COIN, R_ROOT, 'owl:Class', 'ex:Coin', [SECTION], { match: IRI }),
+	readerRow(`${TLD}52`, R_COIN, 'owl:ObjectProperty', 'skos:prefLabel', [FILENAME]),
+	readerRow(`${TLD}53`, R_COIN, 'owl:ObjectProperty', 'ex:mint', [PORTAL, R_MINT]),
+	readerRow(`${TLD}54`, R_COIN, 'owl:ObjectProperty', 'ex:bad', [FOREIGN_PORTAL, R_MINT]),
+	readerRow(`${TLD}57`, R_COIN, 'owl:ObjectProperty', 'ex:maker', [PORTAL, R_MAKER]),
+	readerRow(R_MINT, R_ROOT, 'owl:Class', 'ex:Mint', [SECTION], { match: IRI }),
+	readerRow(`${TLD}56`, R_MINT, 'owl:ObjectProperty', 'ex:sibling', [FOREIGN_PORTAL, R_MINT]),
+	readerRow(R_MAKER, R_ROOT, 'owl:Class', 'ex:Maker', [SECTION], { match: FOREIGN }),
+];
+const R_READER: RdfOntologyReader = {
+	properties: async (tipo) => (tipo === R_ROOT ? { xmlns: { ex: R_EX, skos: R_SKOS } } : {}),
+	children: async (tipo) => READER_ROWS.filter((row) => row.parent === tipo),
+	// A related tipo of the reader's own (a class) answers its row's model; the
+	// engine answers the real components.
+	tipoInfo: async (tipo) => {
+		const own = READER_ROWS.find((row) => row.tipo === tipo);
+		if (own === undefined) return engineRdfOntologyReader().tipoInfo(tipo);
+		return { model: own.model, translatable: false, html: false, number: false };
+	},
+};
+const ldIri = (name: string): string => `https://ld.test/rdf-membership/${RUN}/${name}`;
+function rdfDoc(type: string, name: string, body: string): string {
+	return `<?xml version="1.0"?>
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:skos="${R_SKOS}" xmlns:ex="${R_EX}">
+  <ex:${type} rdf:about="${ldIri(name)}">${body}</ex:${type}>
+</rdf:RDF>`;
+}
+const resource = (predicate: string, name: string): string =>
+	`<ex:${predicate} rdf:resource="${ldIri(name)}"/>`;
+
 describe.if(DB_READY)('RDF + media-file importers — the section membership law', () => {
 	beforeAll(async () => {
 		await assertTestDatabase('import_rdf_files_membership_native');
@@ -345,6 +433,63 @@ describe.if(DB_READY)('RDF + media-file importers — the section membership law
 			]);
 			expect(await rowText(caller)).toContain('member r6');
 			expect(report.skipped.filter((entry) => entry.code === MEMBERSHIP)).toHaveLength(0);
+		}, 60000);
+	});
+
+	describe('tool_import_rdf run', () => {
+		test('R7: a term only a foreign link reaches, or with a foreign identifier, is never looked up nor fetched — at the run and in a fetched term', async () => {
+			const caller = await newRecord();
+			const docs: Record<string, string> = {
+				[ldIri('coin')]: rdfDoc(
+					'Coin',
+					'coin',
+					`<skos:prefLabel xml:lang="en">coin r7</skos:prefLabel>${resource('mint', 'mint-a')}${resource('bad', 'mint-b')}${resource('maker', 'maker-c')}`,
+				),
+				[ldIri('mint-a')]: rdfDoc('Mint', 'mint-a', resource('sibling', 'mint-d')),
+			};
+			const asked: string[] = [];
+			const looked: string[] = [];
+			const result = await runRdfImport({
+				uris: [ldIri('coin')],
+				ontology: await loadRdfImportOntology(R_ROOT, R_READER),
+				langs: { data: [{ code: 'lg-eng', alpha2: 'en' }], current: 'lg-eng' },
+				caller: { section_tipo: SECTION, section_id: caller },
+				principal: ROOT,
+				deadlineMs: 10_000,
+				lookup: async (op) => {
+					looked.push(op.match_value);
+					return null;
+				},
+				readDocument: async (iri) => {
+					asked.push(iri);
+					const doc = docs[iri];
+					if (doc === undefined) throw new DedaloError('security.outbound_failed');
+					return doc;
+				},
+			});
+			if (result.bulk_process_id !== null) bulkIds.add(result.bulk_process_id);
+			for (const entry of result.report) {
+				for (const created of entry.created) records.add(created.section_id);
+			}
+			expect(result.errors).toHaveLength(0);
+			// Only the member link's term is looked up and fetched — never mint-b
+			// (foreign link), maker-c (foreign identifier) nor mint-d (the fetched
+			// term's own foreign link).
+			expect(asked).toEqual([ldIri('coin'), ldIri('mint-a')]);
+			expect(looked).toEqual([ldIri('mint-a')]);
+			const report = mustGet(result.report[0], 'the IRI report');
+			const membership = report.skipped.filter((entry) => entry.code === MEMBERSHIP);
+			expect(membership.map((entry) => entry.component_tipo).sort()).toEqual(
+				// maker-c's identifier, the bad link, mint-a's sibling link, and the maker link (depends on it).
+				[FOREIGN, FOREIGN_PORTAL, FOREIGN_PORTAL, PORTAL].sort(),
+			);
+			// Control: the member link's term is created and linked; the caller holds no foreign key.
+			expect(report.created).toHaveLength(1);
+			const mint = mustGet(report.created[0], 'created mint').section_id;
+			expect(await linkedFrom(caller, PORTAL)).toEqual([mint]);
+			expect(await rowText(caller)).toContain('coin r7');
+			expect(await rowText(caller)).not.toContain(FOREIGN_PORTAL);
+			expect(await rowText(mint)).not.toContain(FOREIGN_PORTAL);
 		}, 60000);
 	});
 
@@ -499,6 +644,105 @@ describe.if(DB_READY)('RDF + media-file importers — the section membership law
 			expect(report.errors.join(' ')).toContain(sentence(FOREIGN_PORTAL));
 			expect(await rowText(caller)).not.toContain(FOREIGN_PORTAL);
 			expect(await filesUserRecords()).toHaveLength(0);
+		}, 60000);
+
+		test('F11: a selected file processor naming a foreign portal refuses the whole request — no host record is born', async () => {
+			const before = await filesUserRecords();
+			const refusal = await refusalOf(
+				importFiles({
+					tool_config: {
+						import_mode: 'section',
+						ddo_map: [{ role: 'target_component', tipo: IMAGE, section_tipo: SECTION }],
+						file_processor: [
+							{ function_name: 'crop_50', custom_arguments: { a: PORTAL, b: FOREIGN_PORTAL } },
+						],
+					},
+					section_tipo: SECTION,
+					tipo: PORTAL,
+					files_data: [{ name: 'f11-a.jpg', file_processor: 'crop_50' }],
+				}),
+			);
+			expect(refusal.code).toBe(MEMBERSHIP);
+			expect(refusal.publicMessage).toContain(sentence(FOREIGN_PORTAL));
+			expect(await filesUserRecords()).toEqual(before);
+		}, 60000);
+
+		test("F12: a selected file processor's portal target refuses a foreign media component — no host record is born", async () => {
+			const before = await filesUserRecords();
+			const refusal = await refusalOf(
+				importFiles({
+					tool_config: {
+						import_mode: 'section',
+						ddo_map: [{ role: 'target_component', tipo: FOREIGN_IMAGE, section_tipo: SECTION }],
+						file_processor: [
+							{ function_name: 'crop_50', custom_arguments: { a: PORTAL, b: PORTAL } },
+						],
+					},
+					section_tipo: SECTION,
+					tipo: PORTAL,
+					files_data: [{ name: 'f12-a.jpg', file_processor: 'crop_50' }],
+				}),
+			);
+			expect(refusal.code).toBe(MEMBERSHIP);
+			expect(refusal.publicMessage).toContain(sentence(FOREIGN_IMAGE));
+			expect(await filesUserRecords()).toEqual(before);
+		}, 60000);
+
+		test('F13: default mode does not judge a component_option entry only section mode writes (it reaches the portal)', async () => {
+			const caller = await newRecord();
+			const res = await importFiles({
+				tool_config: {
+					import_mode: 'default',
+					ddo_map: [
+						{ role: 'target_component', tipo: IMAGE, section_tipo: SECTION },
+						{ role: 'component_option', tipo: FOREIGN_PORTAL, section_tipo: 'self' },
+					],
+				},
+				section_tipo: SECTION,
+				tipo: PORTAL,
+				section_id: caller,
+				files_data: [{ name: 'f13-a.jpg' }],
+			});
+			const report = res.data as { errors: string[] };
+			expect(report.errors.join(' ')).toContain('f13-a.jpg');
+			expect(report.errors.join(' ')).not.toContain('is not a component of section');
+			const children = await linkedFrom(caller, PORTAL);
+			expect(children).toHaveLength(1);
+			for (const id of children) records.add(id);
+			expect(await rowText(caller)).not.toContain(FOREIGN_PORTAL);
+		}, 60000);
+
+		test('F14: the run memo holds only PROVEN pairs; a remembered pair is not walked again', async () => {
+			const memo: MemberMemo = new Set();
+			await assertImportedComponentMember(SECTION, IMAGE, ROOT, 'f14', memo);
+			expect(memo.has(`${SECTION}\u0000${IMAGE}`)).toBe(true);
+			const refusal = await refusalOf(
+				assertImportedComponentMember(SECTION, FOREIGN, ROOT, 'f14', memo),
+			);
+			expect(refusal.code).toBe(MEMBERSHIP);
+			expect(memo.has(`${SECTION}\u0000${FOREIGN}`)).toBe(false);
+			// The static half seeds it with every pair it proved.
+			const seeded: MemberMemo = new Set();
+			await assertImportFilesMembers(
+				{
+					sectionTipo: SECTION,
+					componentTipo: PORTAL,
+					ddoMap: [
+						{ role: 'target_component', tipo: IMAGE, section_tipo: SECTION },
+						{ role: 'input_component', tipo: CODE, section_tipo: SECTION },
+					],
+					importMode: 'section_resource',
+					nameMode: 'named',
+				},
+				ROOT,
+				seeded,
+			);
+			expect([...seeded].sort()).toEqual([`${SECTION}\u0000${CODE}`, `${SECTION}\u0000${IMAGE}`]);
+			// A remembered pair is trusted (the memo is the run's proof cache).
+			seeded.add(`${SECTION}\u0000${FOREIGN}`);
+			expect(
+				await assertImportedComponentMember(SECTION, FOREIGN, ROOT, 'f14', seeded),
+			).toBeUndefined();
 		}, 60000);
 
 		test('F8 (control): default mode with a member target reaches the portal (its child is born; the unstaged file fails later)', async () => {
