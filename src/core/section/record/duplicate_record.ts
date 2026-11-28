@@ -163,6 +163,7 @@ import {
 } from '../../section_record/record_write.ts';
 import type { Principal } from '../../security/permissions.ts';
 import { currentRequestContext } from '../../security/request_context.ts';
+import { assertSectionInWriteScope } from '../../security/write_section_scope.ts';
 import {
 	auditDateItem,
 	auditUserLocator,
@@ -1016,6 +1017,12 @@ async function assertFrameTargetDuplicable(
 			sectionId,
 		);
 	}
+	// THE WRITE-SECTION SCOPE (RCD-30 review, WC-2026-11-28-write-scope-duplicate-frames):
+	// the re-mint BIRTHS a record in the frame target's section, a section no
+	// duplicate request names, so an agent/MCP write allowlist [host] would
+	// otherwise mint rows outside it. Pre-flight like the grant below (every
+	// target before the first mint); outside a scope it is a no-op.
+	assertSectionInWriteScope(target.sectionTipo, 'duplicateSectionRecord.remint');
 	// THE WRITE GRANT ON THE TARGET SECTION. The duplicate doors ask
 	// `getSectionPermissions(principal, sectionTipo) >= 2` on the HOST section
 	// and nothing else (api/handlers/dd_core_api.ts, ai/mcp/tools/fields_write.ts)
