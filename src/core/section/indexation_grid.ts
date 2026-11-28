@@ -466,33 +466,6 @@ async function resolveAtoms(
 }
 
 /**
- * A component's flat scalar value read the way PHP get_additional_path /
- * component_image::get_id read sibling components (get_value → export atoms
- * flat string; instantiated with lang NOLAN): the lg-nolan slice, falling back
- * through the langData chain, items joined with ' | ' (single-item in every
- * live corpus record — rsc33 'Directorio' / rsc34 image_id are one-value).
- */
-async function flatSiblingValue(
-	ctx: GridContext,
-	componentTipo: string,
-	sectionTipo: string,
-	sectionId: string | number,
-): Promise<string> {
-	const model = (await getModelByTipo(componentTipo)) ?? '';
-	const items = await componentItems(ctx, sectionTipo, sectionId, componentTipo, model);
-	if (items.length === 0) return '';
-	let slice = sliceByLang(items, 'lg-nolan');
-	if (slice.length === 0) {
-		const { data, fallback } = await langData(ctx, items, componentTipo);
-		slice = data.length > 0 ? data : fallback;
-	}
-	return slice
-		.map((item) => (typeof item?.value === 'string' ? item.value : ''))
-		.filter((value) => value !== '')
-		.join(' | ');
-}
-
-/**
  * PHP media_common::get_external_source — properties.external_source names an
  * IRI component whose stored item on THIS record (non-empty dataframe AND iri)
  * overrides the media URL entirely (get_url returns it verbatim). Null in
@@ -528,6 +501,54 @@ async function externalSourceUrl(
 }
 
 /**
+ * The bucket folder a grid media cell names for ONE record (PHP
+ * get_additional_path): `properties.additional_path`'s sibling value through
+ * the WRITER's resolver (resolveAdditionalPathOverride → normalizeAdditionalPath:
+ * the slash normalisation AND the character law — `" < > & # ? % \`, controls,
+ * NUL, `.`/`..` segments refused), else the `max_items_folder` bucket. So the URL
+ * the cell hands out names the folder the ingest wrote, and a refused folder is
+ * never spelled raw into a URL (RCD-17 sibling: the grid had its own unchecked
+ * read, which also followed the data-lang chain the writer does not).
+ *
+ * `null` = the stored folder is REFUSED: that cell gets no URL (the caller's
+ * '', the no-media shape), the refusal is logged typed, the grid still answers
+ * — the same degrade as a refused image_id stem.
+ */
+export async function gridMediaBucket(
+	componentTipo: string,
+	sectionTipo: string,
+	sectionId: string | number,
+	record?: MatrixRecord | null,
+): Promise<string | null> {
+	const { resolveAdditionalPathOverride } = await import('../media/ontology_path.ts');
+	let named: string | null;
+	try {
+		named = await resolveAdditionalPathOverride(
+			componentTipo,
+			sectionTipo,
+			Number(sectionId),
+			record,
+		);
+	} catch (error) {
+		if (!(error instanceof DedaloError) || error.code !== 'media.invalid_identifier') throw error;
+		logError(error, { subsystem: 'indexation_grid' });
+		return null;
+	}
+	if (named !== null && named !== '') return named; // '' = declared, unfilled → bucket
+	const properties = (await getNode(componentTipo))?.properties as {
+		max_items_folder?: unknown;
+	} | null;
+	return mediaBucketPath(Number(sectionId), maxItemsFolderOf(properties?.max_items_folder));
+}
+
+/** `properties.max_items_folder` as the bucket rule reads it (number, numeric string, else null). */
+function maxItemsFolderOf(raw: unknown): number | null {
+	if (typeof raw === 'number') return raw;
+	if (typeof raw === 'string') return Number(raw) || null;
+	return null;
+}
+
+/**
  * The media grid-cell URL (PHP <media>::get_export_value with the grid's
  * fixed posture: mode 'indexation_list' ≠ 'edit' → thumb/posterframe quality;
  * caller ≠ 'tool_export' → relative URL; test_file=false → no disk stat):
@@ -541,9 +562,8 @@ async function externalSourceUrl(
  * - id (get_id :649): `{tipo}_{section_tipo}_{section_id}` (+ '_{data_lang}'
  *   when translatable); component_image (:158) first tries the external-source
  *   filename stem, then the properties.image_id sibling value.
- * - additional_path (:753): properties.additional_path sibling value (leading
- *   slash forced / trailing stripped; empty → fall through) else the
- *   max_items_folder bucket.
+ * - additional_path (:753): {@link gridMediaBucket} — the writer's folder rule;
+ *   a refused folder → '' (no URL), like a refused image_id stem.
  */
 async function mediaCellUrl(
 	ctx: GridContext,
@@ -601,30 +621,15 @@ async function mediaCellUrl(
 		if (await getTranslatableByTipo(ddo.tipo)) id += `_${ctx.dataLang}`;
 	}
 
-	// additional_path (PHP get_additional_path)
-	const properties = ((await getNode(ddo.tipo))?.properties ?? {}) as {
-		additional_path?: unknown;
-		max_items_folder?: unknown;
-	};
-	let bucket = '';
-	if (typeof properties.additional_path === 'string' && properties.additional_path !== '') {
-		let value = (
-			await flatSiblingValue(ctx, properties.additional_path, sectionTipo, sectionId)
-		).trim();
-		if (!value.startsWith('/')) value = `/${value}`;
-		if (value.endsWith('/')) value = value.slice(0, -1);
-		bucket = value; // '' when the sibling is empty (PHP empty() → bucket fallback)
-	}
-	if (bucket === '') {
-		const rawMax = properties.max_items_folder;
-		const maxItemsFolder =
-			typeof rawMax === 'number'
-				? rawMax
-				: typeof rawMax === 'string'
-					? Number(rawMax) || null
-					: null;
-		bucket = mediaBucketPath(Number(sectionId), maxItemsFolder);
-	}
+	// The folder: the WRITER's own rule (RCD-17 sibling) — a refused folder is
+	// this CELL's fault, the same degrade as a refused stem above.
+	const bucket = await gridMediaBucket(
+		ddo.tipo,
+		sectionTipo,
+		sectionId,
+		await readRecordOnce(ctx, sectionTipo, sectionId),
+	);
+	if (bucket === null) return '';
 
 	const mediaUrlBase = config.media.webBase;
 
