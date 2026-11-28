@@ -37,9 +37,13 @@ afterEach(() => {
 	touched.clear();
 });
 
-/** The i-th address of one /64 (documentation prefix), low 64 bits rotated. */
+/**
+ * The i-th address of one /64 (documentation prefix), low 64 bits rotated — ALL of
+ * them, the 5th hextet (bits 64-79) included, so a prefix longer than /64 (/80, /96…)
+ * leaves rotatable bits and splits the buckets.
+ */
 const inOne64 = (i: number): string =>
-	`2001:db8:7a:b1:${[i >> 16 || 1, i, i * 7, i * 13].map((n) => (n & 0xffff).toString(16)).join(':')}`;
+	`2001:db8:7a:b1:${[i * 0x9e37, i, i * 7, i * 13].map((n) => (n & 0xffff).toString(16)).join(':')}`;
 
 describe('source-global bucket (SEC-21) survives IPv6 rotation inside a /64', () => {
 	test('rotating usernames AND addresses of one /64 trips the source lockout', () => {
@@ -52,6 +56,20 @@ describe('source-global bucket (SEC-21) survives IPv6 rotation inside a /64', ()
 		// a never-used address of the same /64
 		const next = buildSourceThrottleKey('login', inOne64(LOGIN_SOURCE_MAX_ATTEMPTS + 1));
 		expect(isThrottled(next, LOGIN_SOURCE_MAX_ATTEMPTS)).toBe(true);
+	});
+
+	test('every one of the low 64 bits is rotatable; bit 63 is not (exactly /64)', () => {
+		const base = buildSourceThrottleKey('login', '2001:db8:7a:b1::1');
+		for (let bit = 0; bit < 64; bit++) {
+			// flip bit `bit` of the interface id (bits 64..127 of the address)
+			const hextet = 7 - (bit >> 4);
+			const groups = [0x2001, 0xdb8, 0x7a, 0xb1, 0, 0, 0, 1];
+			groups[hextet] = (groups[hextet] ?? 0) ^ (1 << (bit & 15));
+			const ip = groups.map((n) => n.toString(16)).join(':');
+			expect(buildSourceThrottleKey('login', ip)).toBe(base);
+		}
+		// bit 63 (the lowest network bit) moves the bucket
+		expect(buildSourceThrottleKey('login', '2001:db8:7a:b0::1')).not.toBe(base);
 	});
 
 	test('a different /64 is a different source (no over-merge)', () => {
@@ -102,6 +120,42 @@ describe('one address = one bucket, whatever its spelling or socket family', () 
 		);
 	});
 
+	test('NAT64 well-known 64:ff9b::/96 unwraps to the IPv4 client (no shared bucket)', () => {
+		for (const ip of ['64:ff9b::203.0.113.9', '64:FF9B::cb00:7109', '64:ff9b:0:0:0:0:cb00:7109'])
+			expect(buildSourceThrottleKey('login', ip)).toBe('login|src|203.0.113.9');
+		// a flood from one translated client must not lock out another
+		for (let i = 1; i <= LOGIN_SOURCE_MAX_ATTEMPTS; i++)
+			fail(buildSourceThrottleKey('login', '64:ff9b::198.51.100.7'));
+		expect(
+			isThrottled(
+				buildSourceThrottleKey('login', '64:ff9b::198.51.100.7'),
+				LOGIN_SOURCE_MAX_ATTEMPTS,
+			),
+		).toBe(true);
+		expect(
+			isThrottled(
+				buildSourceThrottleKey('login', '64:ff9b::198.51.100.8'),
+				LOGIN_SOURCE_MAX_ATTEMPTS,
+			),
+		).toBe(false);
+		// only the /96 — a neighbour outside it is plain IPv6
+		expect(buildSourceThrottleKey('login', '64:ff9b:0:1::1')).toBe('login|src|v6:64:ff9b:0:1::/64');
+		expect(buildSourceThrottleKey('login', '64:ff9b::1:0:0:1')).toBe(
+			'login|src|v6:64:ff9b:0:0::/64',
+		);
+	});
+
+	test('a forwarded hop carrying the client port is the address', () => {
+		expect(buildSourceThrottleKey('login', '203.0.113.9:5678')).toBe('login|src|203.0.113.9');
+		expect(buildThrottleKey('login', 'alice', '203.0.113.9:1')).toBe('login|alice|203.0.113.9');
+		const v6 = buildSourceThrottleKey('login', '2001:db8::1');
+		for (const ip of ['[2001:db8::1]:443', '[2001:db8::2]:50000', '[2001:db8::1%en0]:8'])
+			expect(buildSourceThrottleKey('login', ip)).toBe(v6);
+		expect(buildSourceThrottleKey('login', '[::ffff:203.0.113.9]:80')).toBe(
+			'login|src|203.0.113.9',
+		);
+	});
+
 	test('a mapped-address flood trips the same bucket as its IPv4 twin', () => {
 		for (let i = 1; i <= LOGIN_SOURCE_MAX_ATTEMPTS; i++)
 			fail(buildSourceThrottleKey('login', i % 2 ? '::ffff:198.51.100.4' : '198.51.100.4'));
@@ -123,7 +177,17 @@ describe('what stays verbatim', () => {
 	});
 
 	test('non-address sources are the identity we were given (bounded as before)', () => {
-		for (const text of ['local', 'all', 'install', 'proxy-malformed', '127.0.0.01', '1.2.3.4::'])
+		for (const text of [
+			'local',
+			'all',
+			'install',
+			'proxy-malformed',
+			'127.0.0.01',
+			'1.2.3.4::',
+			'1.2.3.4:',
+			'1.2.3.4:123456',
+			'[local]:80',
+		])
 			expect(buildSourceThrottleKey('login', text)).toBe(`login|src|${text}`);
 		const huge = `${'f'.repeat(300)}:1`;
 		expect(buildSourceThrottleKey('login', huge).length).toBeLessThan(200);

@@ -38,8 +38,9 @@ the admin flag. The split is:
   gate: throttle check → user lookup → Argon2id verification → maintenance-mode
   gate → session issuance.
 - **Throttle** brute-force / credential-stuffing attempts, keyed by
-  `namespace|lower(username)|ip`, persisted in the sqlite store and shared across
-  processes.
+  `namespace|lower(username)|source` (the canonical client address, see
+  [Brute-force throttle](#brute-force-throttle-sec-019)), persisted in the sqlite
+  store and shared across processes.
 - **Build the authenticated session** (`createSession()`): issue a fresh random
   token (session rotation), mint the per-session CSRF token, stamp `userId` /
   `username` / `isGlobalAdmin`.
@@ -222,7 +223,8 @@ Failed attempts are rows in the sqlite `login_attempts` table, keyed by
 `buildThrottleKey('login', username, ip)` = `namespace|lower(username)|source`.
 The source is the client address in canonical form (`throttleSource`,
 `src/core/security/throttle_source.ts`): an IPv4 address as its dotted quad (an
-IPv4-mapped `::ffff:a.b.c.d` included), an IPv6 address as its /64 network
+IPv4-mapped `::ffff:a.b.c.d` and NAT64 `64:ff9b::a.b.c.d` included, a forwarded
+`ip:port` / `[v6]:port` without its port), an IPv6 address as its /64 network
 (`v6:h:h:h:h::/64`), so rotating the low bits of one site's allocation cannot mint
 a fresh bucket per attempt; any other text verbatim. The account-global
 (`buildAccountThrottleKey`) and source-global (`buildSourceThrottleKey`, same
@@ -332,7 +334,7 @@ and verified against the source.
 | `destroySession(rawToken)` | Delete the session row (logout). |
 | `verifyCsrf(session, candidate)` | Constant-time CSRF comparison (`crypto.timingSafeEqual`); `false` on empty/length-mismatch. |
 | `setSessionLangs(rawToken, {applicationLang?, dataLang?})` | Persist the user's per-session language choice (the `change_lang` handler). |
-| `buildThrottleKey(namespace, username, ip)` | The `namespace|lower(username)|ip` throttle key (SEC-019 shape). |
+| `buildThrottleKey(namespace, username, ip)` | The `namespace|lower(username)|source` throttle key (SEC-019 shape; source = `throttleSource(ip)`). |
 | `isThrottled(key)` / `recordFailedAttempt(key)` / `clearAttempts(key)` | The sliding-window throttle: test lockout, record a failure, clear on success. |
 | `pruneExpiredSessions()` | Delete sessions idle past the TTL. |
 | `SESSION_COOKIE` | The cookie name constant, `dedalo_ts_session`. |
