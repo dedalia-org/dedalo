@@ -825,6 +825,7 @@
 	"publication_hosts_probe_unpublished": "যাচাই ফাইল (অপ্রকাশিত)",
 	"publication_hosts_propose": "প্রস্তাব করুন",
 	"publication_hosts_proposed": "প্রস্তাবিত। প্রতিটি ঘর পর্যালোচনা করুন, তারপর খসড়াটি সংরক্ষণ করুন।",
+	"publication_hosts_proposed_kept": "আপনি যা লিখেছেন তা রাখা হয়েছে",
 	"publication_hosts_public_url": "পাবলিক URL",
 	"publication_hosts_push_apis": "API রিলিজ পাঠান",
 	"publication_hosts_qualities": "পাবলিক মান",

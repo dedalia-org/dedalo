@@ -825,6 +825,7 @@
 	"publication_hosts_probe_unpublished": "ملف الفحص (غير منشور)",
 	"publication_hosts_propose": "اقتراح",
 	"publication_hosts_proposed": "تم الاقتراح. راجع كل حقل ثم احفظ المسودة.",
+	"publication_hosts_proposed_kept": "تم الاحتفاظ بما كتبته في",
 	"publication_hosts_public_url": "عنوان URL العام",
 	"publication_hosts_push_apis": "إرسال إصدارات واجهات API",
 	"publication_hosts_qualities": "الجودات العامة",

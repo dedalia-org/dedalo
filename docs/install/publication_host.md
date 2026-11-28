@@ -2082,9 +2082,12 @@ this order:
    `systemctl status dedalo-publication-api-v2-museum_org` shows the v2 service running.
 3. **Edit settings.** Set the public URL, `https://www.museum.org`, and the two probe files
    (see [Checking the gate from the public side](#checking-the-gate-from-the-public-side)).
-   The field proposes `https://`, and a name typed without a scheme gets it. An `http://`
+   The field proposes `https://`, and a name typed without a scheme gets it; a full address
+   pasted after it is used as pasted, and `https://www.museum.org/` is saved as
+   `https://www.museum.org`. A host with no public URL yet that a panel draft is paired to starts with
+   `https://<site domain>` of that draft. An `http://`
    address is accepted (for a site served only over http on an intranet), and the save says so
-   in a notice.
+   in a notice. A refused save shows the reason under the panel's headline.
 4. **Probe public gate.** Success: the *Public gate* row passes.
 
 After a pairing done from the panel, the draft's **First use** button runs these steps in
@@ -2298,10 +2301,15 @@ things and stay.
    `10.20.0.2`, or a unique local IPv6 such as `fd00:20::2` (`[fd00:20::2]` and upper case are
    accepted and stored in the short form). Choose which APIs it serves (v2 only, the default, or
    v1 and v2), then **Propose**. The panel proposes the instance (the domain with `.` and `-` as
-   `_`: `museum.org` → `museum_org`), the layout (`/home/<domain>`, or `/opt` and `/srv`), the
+   `_`: `museum.org` → `museum_org`; a domain that starts with a digit gets `site_` in front,
+   `192-168-65-7.sslip.io` → `site_192_168_65_7_sslip_io`, and a very long one is shortened
+   with a short code made from the whole domain), the layout (`/home/<domain>`, or `/opt` and `/srv`), the
    agent, v1 and v2 accounts, the v2 service and its local port (the next one free among this
    work system's drafts on that machine), on two machines the agent's port, and on one machine
-   the work system's own group and media directory. Change any field, then **Save draft**. The
+   the work system's own group and media directory. Propose fills only the fields that are
+   empty or still hold its own earlier proposal: a value you typed is kept, and the answer names
+   the fields it kept. Something that is not a domain is refused and nothing is proposed. Change
+   any field, then **Save draft**. The
    draft is checked with the agent's own rules, and against the other instances on the same
    machine (accounts, ports, service names, directories); a refusal names the field. Fields that
    only the publication host can know (the web server unit, the PHP-FPM install, the site's

@@ -825,6 +825,7 @@
 	"publication_hosts_probe_unpublished": "Probe file (unpublished)",
 	"publication_hosts_propose": "Propose",
 	"publication_hosts_proposed": "Proposed. Review every field, then save the draft.",
+	"publication_hosts_proposed_kept": "Kept what you typed in",
 	"publication_hosts_public_url": "Public URL",
 	"publication_hosts_push_apis": "Push API releases",
 	"publication_hosts_qualities": "Public qualities",

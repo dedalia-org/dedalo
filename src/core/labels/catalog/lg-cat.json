@@ -825,6 +825,7 @@
 	"publication_hosts_probe_unpublished": "Fitxer de prova (no publicat)",
 	"publication_hosts_propose": "Proposar",
 	"publication_hosts_proposed": "Proposat. Reviseu cada camp i després deseu l'esborrany.",
+	"publication_hosts_proposed_kept": "S'ha conservat el que heu escrit a",
 	"publication_hosts_public_url": "URL pública",
 	"publication_hosts_push_apis": "Envia les versions de les API",
 	"publication_hosts_qualities": "Qualitats públiques",

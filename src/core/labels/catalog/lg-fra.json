@@ -825,6 +825,7 @@
 	"publication_hosts_probe_unpublished": "Fichier de test (non publié)",
 	"publication_hosts_propose": "Proposer",
 	"publication_hosts_proposed": "Proposé. Vérifiez chaque champ, puis enregistrez le brouillon.",
+	"publication_hosts_proposed_kept": "Conservé ce que vous avez saisi dans",
 	"publication_hosts_public_url": "URL publique",
 	"publication_hosts_push_apis": "Pousser les versions des API",
 	"publication_hosts_qualities": "Qualités publiques",

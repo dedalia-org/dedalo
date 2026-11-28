@@ -825,6 +825,7 @@
 	"publication_hosts_probe_unpublished": "점검 파일(게시 안 됨)",
 	"publication_hosts_propose": "제안",
 	"publication_hosts_proposed": "제안되었습니다. 모든 항목을 검토한 후 초안을 저장하십시오.",
+	"publication_hosts_proposed_kept": "입력하신 내용을 유지했습니다",
 	"publication_hosts_public_url": "공개 URL",
 	"publication_hosts_push_apis": "API 릴리스 전송",
 	"publication_hosts_qualities": "공개 품질",

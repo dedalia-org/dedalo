@@ -825,6 +825,7 @@
 	"publication_hosts_probe_unpublished": "Testdatei (unveröffentlicht)",
 	"publication_hosts_propose": "Vorschlagen",
 	"publication_hosts_proposed": "Vorgeschlagen. Prüfen Sie jedes Feld und speichern Sie dann den Entwurf.",
+	"publication_hosts_proposed_kept": "Beibehalten, was Sie eingegeben haben in",
 	"publication_hosts_public_url": "Öffentliche URL",
 	"publication_hosts_push_apis": "API-Releases übertragen",
 	"publication_hosts_qualities": "Öffentliche Qualitäten",

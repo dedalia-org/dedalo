@@ -8,7 +8,7 @@ import {
 	response_extension,
 } from '../../../../common/js/api_error.js';
 import { handle_api_error } from '../../../../common/js/error_dispatch.js';
-import { error_text } from '../../../../common/js/render_api_error.js';
+import { error_lines, error_text } from '../../../../common/js/render_api_error.js';
 // imports
 import { ui } from '../../../../common/js/ui.js';
 import { check_row, fact_row, section } from '../../update_code/js/render_update_status.js';
@@ -109,6 +109,11 @@ const get_content_data = function (self) {
 	// a failed read: busy (a held lock) is transient; anything else names its
 	// error. Neither is "the registry is invalid".
 	const read_error = self.read_error || null;
+	// not read yet (the shell render before load(): its spinner lands here) —
+	// never the loud "registry invalid" state for a value nobody has read
+	if (self.value === undefined && !read_error) {
+		return content_data;
+	}
 	const registry = value.registry || {};
 	if (is_busy(read_error, registry)) {
 		render_registry_busy(self, content_data);
@@ -608,7 +613,9 @@ const render_rollback = function (self, host, parent, body_response, agent_block
  * RENDER_EDIT_FORM
  * The fields the panel may edit (E4): public URL, public qualities, probe
  * files, prefilled from the row's `public_url`, `qualities` and `probe`. Never
- * the address, the instance or any secret.
+ * the address, the instance or any secret. A host with no public URL yet is
+ * prefilled with the origin of the draft paired to it (proposed_public_url —
+ * the value a pairing from the panel stores: pair_flow.ts publicUrlFromDrafts).
  */
 const render_edit_form = function (self, host, card, body_response) {
 	const details = ui.create_dom_element({
@@ -628,13 +635,14 @@ const render_edit_form = function (self, host, card, body_response) {
 	});
 
 	const probe = host.probe || {};
+	const proposed_url = proposed_public_url(host, self.value?.drafts);
 	const inputs = {
 		public_url: propose_https(
 			field(
 				fields,
 				'public_url',
 				get_label.publication_hosts_public_url || 'Public URL',
-				host.public_url,
+				proposed_url ?? host.public_url,
 			),
 		),
 		qualities: field(
@@ -706,20 +714,52 @@ const propose_https = function (input) {
 			input.value = PROPOSED_SCHEME;
 		}
 	});
+	// on blur the field shows what Save sends: a pasted full URL after the proposed
+	// scheme is no longer doubled, a bare origin loses its trailing slash
 	input.addEventListener('blur', () => {
-		if (input.value.trim() === PROPOSED_SCHEME) {
-			input.value = '';
-		}
+		input.value = public_url_value(input.value.trim()) ?? '';
 	});
 
 	return input;
 }; //end propose_https
 
 /**
+ * PROPOSED_PUBLIC_URL
+ * Pure: the public URL the edit form proposes for a host that has none — the
+ * https origin of the site domain of the draft paired to it (the drafts' own
+ * `paired_as`, judged by the server). null when the host has one, or no draft
+ * is paired to it (non-root: no drafts at all).
+ * @param {Object} host - HostPanelRow
+ * @param {Array|null|undefined} drafts - the widget value's drafts
+ * @returns {string|null}
+ */
+export const proposed_public_url = function (host, drafts) {
+	if (host?.public_url) {
+		return null;
+	}
+	const paired = (Array.isArray(drafts) ? drafts : []).find(
+		(row) => row && row.paired_as === host?.name,
+	);
+	const domain = paired?.draft?.site?.domain;
+	if (typeof domain !== 'string' || domain === '') {
+		return null;
+	}
+	try {
+		return new URL(PROPOSED_SCHEME + domain).origin;
+	} catch {
+		return null;
+	}
+}; //end proposed_public_url
+
+/**
  * PUBLIC_URL_VALUE
  * Pure: the public URL as set_host_fields sends it. Blank (or the bare proposed
  * scheme) is null; a value typed without a scheme gets the proposed `https://`;
- * an explicit `http://` is sent as typed (the server accepts it with a notice).
+ * a full URL pasted after the proposed scheme (`https://https://…`, C5 F5) is
+ * the pasted URL; an explicit `http://` is kept (the server accepts it with a
+ * notice). A bare http(s) origin is sent as its origin (`https://x.org/` →
+ * `https://x.org`); anything else is sent as typed, and the server's refusal
+ * names what is wrong — nothing is silently cut off.
  * @param {string} raw - the trimmed field text
  * @returns {string|null}
  */
@@ -727,7 +767,27 @@ export const public_url_value = function (raw) {
 	if (raw === '' || raw === PROPOSED_SCHEME) {
 		return null;
 	}
-	return /^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : PROPOSED_SCHEME + raw;
+	const has_scheme = (text) => /^[a-z][a-z0-9+.-]*:\/\//i.test(text);
+	let text = raw;
+	while (/^https?:\/\//i.test(text) && has_scheme(text.replace(/^https?:\/\//i, ''))) {
+		text = text.replace(/^https?:\/\//i, '');
+	}
+	const typed = has_scheme(text) ? text : PROPOSED_SCHEME + text;
+	try {
+		const url = new URL(typed);
+		const bare_origin =
+			(url.protocol === 'https:' || url.protocol === 'http:') &&
+			url.username === '' &&
+			url.password === '' &&
+			(url.pathname === '/' || url.pathname === '') &&
+			url.search === '' &&
+			url.hash === '' &&
+			!typed.endsWith('?') &&
+			!typed.endsWith('#');
+		return bare_origin ? url.origin : typed;
+	} catch {
+		return typed;
+	}
 }; //end public_url_value
 
 /**
@@ -810,6 +870,18 @@ const push_apis = function (self, panel, button, body_response) {
 }; //end push_apis
 
 /**
+ * REFUSAL_TEXT
+ * Pure: what the console shows for a failed action — the translated headline
+ * and, when it says more, the server's own sentence (error_lines: a public
+ * refusal's publicMessage is the only actionable part).
+ * @param {ApiError|Object} api_error
+ * @returns {string}
+ */
+export const refusal_text = function (api_error) {
+	return error_lines(api_error).join('\n');
+}; //end refusal_text
+
+/**
  * RUN_ACTION
  * The ONE action path: confirm (when asked) → spinner → request → outcome
  * shown in body_response (as TEXT) → reload only on success. A failure goes
@@ -836,7 +908,9 @@ export const run_action = async function (self, spec) {
 	try {
 		const api_response = await self.widget_request(spec.action, spec.options);
 		if (request_failed(api_response)) {
-			show(error_text(api_response.error));
+			// the label AND the server's sentence (C5 F5: a refusal showed only "The
+			// maintenance action was refused" while its reason reached the log only)
+			show(refusal_text(api_response.error));
 			await handle_api_error(api_response.error, { wrapper: spec.body_response });
 			return false;
 		}

@@ -44,6 +44,7 @@
  * sealed package are the two-machine path.
  */
 
+import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import {
 	DEFAULTS,
@@ -656,10 +657,49 @@ function sharesTlsPort(
 
 // ------------------------------------------------------------------------------ proposals
 
-/** The convention: the domain with '.' and '-' as '_' (museum.org → museum_org), or '' when that is no instance name. */
+/**
+ * The longest proposed instance: every name init derives from it must stay a system account
+ * name (UNIX_NAME_PATTERN, 32 characters) — `<instance>_agent` is the longest of them.
+ */
+const PROPOSED_INSTANCE_MAX = 32 - DEFAULTS.agentUser('').length;
+/** The letter-led prefix a domain that does not start with a letter (or starts with a reserved prefix) gets. */
+const PROPOSED_INSTANCE_PREFIX = 'site_';
+
+/**
+ * The convention: the domain with every run of other characters as '_' (museum.org →
+ * museum_org). Deterministic for ANY valid domain (C5 F2: a digit-led domain used to propose
+ * '' and leave every derived name empty): a domain that does not start with a letter, or
+ * that would spell the registry's reserved pairing prefix, is prefixed `site_`
+ * (192-168-65-7.sslip.io → site_192_168_65_7_sslip_io); one too long for the derived account
+ * names keeps its head plus a 6-hex digest of the whole domain (two long domains sharing a
+ * head never propose the same instance). '' only for a value that is no domain at all —
+ * proposeDraft refuses that, it never proposes empty names.
+ */
 export function instanceFromDomain(domain: string): string {
-	const instance = domain.toLowerCase().replace(/[.-]/g, '_');
-	return INSTANCE_PATTERN.test(instance) ? instance : '';
+	const spelled = domain
+		.toLowerCase()
+		.replace(/[^a-z0-9]+/g, '_')
+		.replace(/^_+|_+$/g, '');
+	if (spelled === '') return '';
+	let instance =
+		/^[a-z]/.test(spelled) && !spelled.startsWith(RESERVED_HOST_PREFIX)
+			? spelled
+			: `${PROPOSED_INSTANCE_PREFIX}${spelled}`;
+	if (instance.length > PROPOSED_INSTANCE_MAX) {
+		const digest = createHash('sha256').update(domain.toLowerCase()).digest('hex').slice(0, 6);
+		const head = instance.slice(0, PROPOSED_INSTANCE_MAX - digest.length - 1).replace(/_+$/, '');
+		instance = `${head}_${digest}`;
+	}
+	return INSTANCE_PATTERN.test(instance) && HOST_NAME.test(instance) ? instance : '';
+}
+
+/** Why Propose has nothing to derive from `domain`, or null when it has. */
+export function proposalDomainProblem(domain: string): string | null {
+	if (domain === '') return 'type the site domain first (for example museum.org)';
+	if (!DOMAIN_PATTERN.test(domain)) {
+		return `'${domain}' is not a domain name (lowercase labels separated by dots, ending in a letter-only top-level label, for example museum.org)`;
+	}
+	return instanceFromDomain(domain) === '' ? `'${domain}' gives no instance name` : null;
 }
 
 function nextFree(from: number, taken: ReadonlySet<number>): number {
@@ -684,11 +724,15 @@ export interface ProposalInput {
  * The draft the form starts from: init's own proposals (draft.ts DEFAULTS) for this instance,
  * the next free v2 port among the drafts on that machine, the next free TLS port on that
  * address, and the default layout (/home/<domain>). Never stored: the operator edits, then saves.
+ * A domain it cannot derive from is refused (DraftInvalid on `site.domain`, proposalDomainProblem),
+ * never answered with empty names.
  */
 export function proposeDraft(
 	input: ProposalInput,
 	context: DraftContext,
 ): { name: string; draft: PanelDraft } {
+	const problem = proposalDomainProblem(input.domain);
+	if (problem !== null) throw new DraftInvalid([{ field: 'site.domain', message: problem }]);
 	const instance = instanceFromDomain(input.domain);
 	const listen: PanelDraft['listen'] =
 		input.machines === 'one'
@@ -705,18 +749,18 @@ export function proposeDraft(
 		layout: 'home',
 		apis: input.apis,
 		listen,
-		agent_user: named(instance, DEFAULTS.agentUser),
+		agent_user: DEFAULTS.agentUser(instance),
 		web: { server: 'apache' },
 		site: { domain: input.domain },
 		media: proposedMedia(input),
 		v2: {
-			unit: named(instance, DEFAULTS.v2Unit),
-			user: named(instance, DEFAULTS.v2User),
+			unit: DEFAULTS.v2Unit(instance),
+			user: DEFAULTS.v2User(instance),
 			port: v2Port,
 		},
 	};
 	if (listen.kind === 'unix') draft.engine_group = input.engineGroup ?? '';
-	if (input.apis === 'v1_and_v2') draft.v1 = { user: named(instance, DEFAULTS.v1User) };
+	if (input.apis === 'v1_and_v2') draft.v1 = { user: DEFAULTS.v1User(instance) };
 	return { name: instance, draft };
 }
 
@@ -726,11 +770,6 @@ export function proposeDraft(
  */
 function proposedListenHost(host: unknown): string {
 	return typeof host === 'string' ? comparableHost(host.trim()) : '';
-}
-
-/** init's default name for an instance, or '' when the domain gave no instance name. */
-function named(instance: string, of: (instance: string) => string): string {
-	return instance === '' ? '' : of(instance);
 }
 
 /** The next free TLS port on `host`: past the drafts on that machine, its paired hosts, and v2. */

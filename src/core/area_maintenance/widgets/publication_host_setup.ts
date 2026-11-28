@@ -584,17 +584,21 @@ const proposeDraftAction: Action = async (options, principal, loadDeps) => {
 	const { domain, machines, apis, listenHost } = proposalOptions(options);
 	const deps = await loadDeps();
 	const context = loadContext(deps);
-	const proposal = deps.proposeDraft(
-		{
-			domain,
-			machines,
-			listenHost,
-			apis,
-			engineGroup: machines === 'one' ? await deps.engineGroup() : null,
-			mediaRoot: machines === 'one' ? deps.engineMediaRoot() : null,
-		},
-		context,
-	);
+	const input = {
+		domain,
+		machines,
+		listenHost,
+		apis,
+		engineGroup: machines === 'one' ? await deps.engineGroup() : null,
+		mediaRoot: machines === 'one' ? deps.engineMediaRoot() : null,
+	};
+	let proposal: ReturnType<typeof deps.proposeDraft>;
+	try {
+		// a domain nothing derives from is refused on site.domain, never proposed as empty names
+		proposal = deps.proposeDraft(input, context);
+	} catch (error) {
+		throw draftRefusal(error);
+	}
 	return { data: proposal };
 };
 

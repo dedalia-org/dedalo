@@ -825,6 +825,7 @@
 	"publication_hosts_probe_unpublished": "जाँच फाइल (अप्रकाशित)",
 	"publication_hosts_propose": "प्रस्ताव गर्नुहोस्",
 	"publication_hosts_proposed": "प्रस्ताव गरियो। हरेक फिल्ड जाँच्नुहोस्, त्यसपछि मस्यौदा सुरक्षित गर्नुहोस्।",
+	"publication_hosts_proposed_kept": "तपाईंले लेखेको राखियो",
 	"publication_hosts_public_url": "सार्वजनिक URL",
 	"publication_hosts_push_apis": "API रिलिजहरू पठाउनुहोस्",
 	"publication_hosts_qualities": "सार्वजनिक गुणस्तरहरू",

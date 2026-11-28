@@ -388,7 +388,7 @@ describe('drafts: read, judged by the agent rules, siblings on the machine', () 
 	test('proposals: the domain convention, init defaults, the next free v2 and TLS ports, the work group', () => {
 		expect(instanceFromDomain('museum.org')).toBe('museum_org');
 		expect(instanceFromDomain('my-museum.example.org')).toBe('my_museum_example_org');
-		expect(instanceFromDomain('9museum.org')).toBe(''); // not an instance name: the operator types one
+		expect(instanceFromDomain('9museum.org')).toBe('site_9museum_org'); // letter-led, never ''
 		const context = {
 			drafts: [
 				stored(
@@ -447,6 +447,80 @@ describe('drafts: read, judged by the agent rules, siblings on the machine', () 
 		expect(one.draft.v1).toBeUndefined();
 		// a proposal is a valid draft once the operator has nothing to add
 		expect(validateDraft('archive_org', one.draft, context)).toEqual(one.draft);
+	});
+
+	test('C5 F2: ANY valid domain proposes a draft that SAVES — digit-led, long, reserved-prefix; never empty names', () => {
+		const domains = [
+			'192-168-65-7.sslip.io', // the C5 VM: a digit-led domain proposed every name empty
+			'1museum.org',
+			'pairing.example.org', // would spell the registry's reserved prefix
+			'a-very-long-subdomain-name.of-a-regional-museum.example.org',
+			'museum.org',
+		];
+		for (const domain of domains) {
+			for (const machines of ['one', 'two'] as const) {
+				const { name, draft } = proposeDraft(
+					{
+						domain,
+						machines,
+						listenHost: machines === 'two' ? '10.0.0.5' : '',
+						apis: 'v1_and_v2',
+						engineGroup: machines === 'one' ? 'dedalo' : null,
+						mediaRoot: machines === 'one' ? '/srv/dedalo/media' : null,
+					},
+					EMPTY,
+				);
+				const label = `${domain} (${machines})`;
+				for (const value of [
+					name,
+					draft.instance,
+					draft.agent_user,
+					draft.v2.user,
+					draft.v2.unit,
+					draft.v1?.user,
+				]) {
+					expect(value, label).toBeTruthy();
+				}
+				// media.root of a two-machine proposal is the operator's to type (copy mode)
+				const judged =
+					machines === 'two'
+						? { ...draft, media: { mode: 'copy' as const, root: '/srv/pub/x' } }
+						: draft;
+				expect(validateDraft(name, judged, EMPTY), label).toEqual(judged);
+			}
+		}
+		expect(instanceFromDomain('192-168-65-7.sslip.io')).toBe('site_192_168_65_7_sslip_io');
+		// deterministic, and two long domains sharing a head never collide
+		const long = 'a-very-long-subdomain-name.of-a-regional-museum.example.org';
+		expect(instanceFromDomain(long)).toBe(instanceFromDomain(long));
+		expect(instanceFromDomain(long)).not.toBe(instanceFromDomain(long.replace('example', 'other')));
+	});
+
+	test('C5 F2: a value no draft derives from is REFUSED at Propose on site.domain, never proposed empty', async () => {
+		for (const domain of ['', 'not a domain', 'museum', '-.org']) {
+			const issues = issuesOf(() =>
+				proposeDraft(
+					{
+						domain,
+						machines: 'one',
+						listenHost: '',
+						apis: 'v2_only',
+						engineGroup: 'dedalo',
+						mediaRoot: null,
+					},
+					EMPTY,
+				),
+			);
+			expect(
+				issues.map((issue) => issue.field),
+				JSON.stringify(domain),
+			).toEqual(['site.domain']);
+		}
+		const h = await harness();
+		const error = await errorOf(h.actions.propose_draft({ domain: 'not a domain' }, ROOT));
+		expect(error.code).toBe('publication_host_setup.draft_invalid');
+		expect(error.details).toEqual({ fields: 'site.domain' });
+		expect(error.publicMessage).toContain('site.domain:');
 	});
 
 	test('the draft file the kit carries is the panel draft, nothing added', () => {

@@ -294,6 +294,63 @@ describe('PUBLICATION HOST SETUP (New publication host)', function () {
 		assert.strictEqual(self.reloads, 1);
 	});
 
+	it('C5 F2: a second Propose keeps what the operator typed (Site home included) and names it; refreshes only its own proposals', async () => {
+		const self = build_widget(value([]));
+		const content = await mount(self);
+		const inputs = inputs_of(content);
+		inputs['site.domain'].value = 'museum.org';
+		self.next_response = { ok: true, data: { name: 'museum_org', draft: ONE_MACHINE_DRAFT } };
+		content.querySelector('.button_propose_draft').click();
+		await settle();
+		assert.strictEqual(inputs.instance.value, 'museum_org');
+		// the operator types
+		inputs.name.value = 'museo_web';
+		inputs['site.home'].value = '/home/www/vhosts/museum.org';
+		inputs['web.server'].value = 'nginx';
+		// Propose again, for another domain
+		inputs['site.domain'].value = 'archive.org';
+		const archive = Object.assign({}, ONE_MACHINE_DRAFT, {
+			instance: 'archive_org',
+			agent_user: 'archive_org_agent',
+			site: { domain: 'archive.org' },
+		});
+		self.next_response = { ok: true, data: { name: 'archive_org', draft: archive } };
+		content.querySelector('.button_propose_draft').click();
+		await settle();
+		assert.strictEqual(inputs.name.value, 'museo_web', 'typed: kept');
+		assert.strictEqual(inputs['site.home'].value, '/home/www/vhosts/museum.org', 'typed: kept');
+		assert.strictEqual(inputs['web.server'].value, 'nginx', 'chosen: kept');
+		assert.strictEqual(inputs.instance.value, 'archive_org', "the panel's own proposal: refreshed");
+		assert.strictEqual(inputs.agent_user.value, 'archive_org_agent');
+		assert.strictEqual(inputs['site.domain'].value, 'archive.org');
+		const console_text = content.querySelector('.body_response').textContent;
+		assert.include(console_text, 'name');
+		assert.include(console_text, 'site.home', 'the answer names what it kept');
+	});
+
+	it('C5 F2: a refused Propose marks the domain field and shows the reason', async () => {
+		const self = build_widget(value([]));
+		const content = await mount(self);
+		const inputs = inputs_of(content);
+		inputs['site.domain'].value = 'not a domain';
+		self.next_response = {
+			ok: false,
+			error: new ApiError({
+				code: 'publication_host_setup.draft_invalid',
+				status: 400,
+				label_key: 'error_publication_host_setup_draft_invalid',
+				message: "Error. The draft was refused:\nsite.domain: 'not a domain' is not a domain name",
+				details: { fields: 'site.domain' },
+				source: 'envelope',
+			}),
+		};
+		content.querySelector('.button_propose_draft').click();
+		await settle();
+		assert.isTrue(inputs['site.domain'].classList.contains('field_error'));
+		assert.include(content.querySelector('.body_response').textContent, 'is not a domain name');
+		assert.strictEqual(inputs.instance.value, '', 'nothing proposed');
+	});
+
 	it('read_draft_form: one machine sends the group and no address; v1 + v2 sends the v1 user; none sends no root', () => {
 		const field = (v) => ({ value: v });
 		const inputs = {

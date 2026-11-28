@@ -825,6 +825,7 @@
 	"publication_hosts_probe_unpublished": "Αρχείο ελέγχου (μη δημοσιευμένο)",
 	"publication_hosts_propose": "Πρόταση",
 	"publication_hosts_proposed": "Προτάθηκε. Ελέγξτε κάθε πεδίο και μετά αποθηκεύστε το προσχέδιο.",
+	"publication_hosts_proposed_kept": "Διατηρήθηκαν όσα πληκτρολογήσατε στα",
 	"publication_hosts_public_url": "Δημόσιο URL",
 	"publication_hosts_push_apis": "Αποστολή εκδόσεων των API",
 	"publication_hosts_qualities": "Δημόσιες ποιότητες",

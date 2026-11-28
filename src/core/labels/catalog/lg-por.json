@@ -825,6 +825,7 @@
 	"publication_hosts_probe_unpublished": "Ficheiro de teste (não publicado)",
 	"publication_hosts_propose": "Propor",
 	"publication_hosts_proposed": "Proposto. Reveja todos os campos e depois guarde o rascunho.",
+	"publication_hosts_proposed_kept": "Mantido o que escreveu em",
 	"publication_hosts_public_url": "URL pública",
 	"publication_hosts_push_apis": "Enviar as versões das API",
 	"publication_hosts_qualities": "Qualidades públicas",

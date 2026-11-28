@@ -106,16 +106,37 @@ export const read_draft_form = function (inputs) {
 	return { name: text('name'), draft: draft };
 }; //end read_draft_form
 
+/** The fields Propose sends (render_draft_form): its answer echoes them as the server read them. */
+const PROPOSAL_INPUTS = Object.freeze(['site.domain', 'listen.kind', 'listen.host', 'apis']);
+
 /**
  * FILL_DRAFT_FORM
  * The inputs from a proposal ({name, draft}) — the reverse of read_draft_form.
- * @returns {void}
+ * A proposal never overwrites the operator (C5 F2: a second Propose wiped every
+ * typed value, Site home included): a field is filled only while it is EMPTY or
+ * still holds what the panel itself put there (its value at creation, or the
+ * previous proposal's — kept in `data-proposed`). A field the operator changed
+ * is kept and named in the answer.
+ * @returns {string[]} the paths kept because the operator typed them
  */
 export const fill_draft_form = function (inputs, proposal) {
 	const draft = proposal.draft || {};
+	const kept = [];
 	const set = (path, value) => {
-		if (inputs[path])
-			inputs[path].value = value === undefined || value === null ? '' : String(value);
+		const input = inputs[path];
+		if (!input) return;
+		const next = value === undefined || value === null ? '' : String(value);
+		const current = String(input.value ?? '');
+		const panel_value = input.dataset.proposed ?? '';
+		// the proposal's own inputs (domain, topology, address, APIs) come back as the
+		// server read them: always shown so
+		if (!PROPOSAL_INPUTS.includes(path) && current !== '' && current !== panel_value) {
+			if (current !== next) kept.push(path);
+			return;
+		}
+		input.value = next;
+		// a select keeps its own value when the proposal names no option of it
+		input.dataset.proposed = String(input.value ?? '');
 	};
 	set('name', proposal.name);
 	set('instance', draft.instance);
@@ -135,6 +156,8 @@ export const fill_draft_form = function (inputs, proposal) {
 	set('v2.user', draft.v2?.user);
 	set('v2.unit', draft.v2?.unit);
 	set('v2.port', draft.v2?.port);
+
+	return kept;
 }; //end fill_draft_form
 
 /**
@@ -819,6 +842,12 @@ const render_draft_form = function (self, parent, body_response) {
 	text_field('v2.unit', get_label.publication_hosts_draft_v2_unit || 'v2 service');
 	text_field('v2.port', get_label.publication_hosts_draft_v2_port || 'v2 local port');
 
+	// what the panel itself put in each field (fill_draft_form): a select's first
+	// option, an empty text field — anything else was typed by the operator
+	for (const input of Object.values(inputs)) {
+		input.dataset.proposed = String(input.value ?? '');
+	}
+
 	const sync_visibility = () => {
 		const two = inputs['listen.kind'].value === 'tls';
 		const v1 = inputs.apis.value === 'v1_and_v2';
@@ -850,14 +879,17 @@ const render_draft_form = function (self, parent, body_response) {
 				apis: inputs.apis.value,
 			},
 			heading: 'propose_draft\n',
+			on_error: (api_error) => mark_field_errors(inputs, api_error),
 			result_text: (api_response) => {
 				const proposal = response_data(api_response) || {};
-				fill_draft_form(inputs, proposal);
+				const kept = fill_draft_form(inputs, proposal);
 				sync_visibility();
-				return (
+				const proposed =
 					get_label.publication_hosts_proposed ||
-					'Proposed. Review every field, then save the draft.'
-				);
+					'Proposed. Review every field, then save the draft.';
+				return kept.length === 0
+					? proposed
+					: `${proposed}\n${get_label.publication_hosts_proposed_kept || 'Kept what you typed in'}: ${kept.join(', ')}`;
 			},
 			reload: false,
 		});

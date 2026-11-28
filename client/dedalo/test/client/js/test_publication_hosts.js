@@ -49,6 +49,7 @@ import { build_map_view } from '../../../core/area_maintenance/js/render_area_ma
 import { media_control } from '../../../core/area_maintenance/widgets/media_control/js/media_control.js';
 import { publication_hosts } from '../../../core/area_maintenance/widgets/publication_hosts/js/publication_hosts.js';
 import {
+	proposed_public_url,
 	public_url_value,
 	read_host_fields,
 } from '../../../core/area_maintenance/widgets/publication_hosts/js/render_publication_hosts.js';
@@ -949,6 +950,84 @@ describe('PUBLICATION_HOSTS WIDGET', function () {
 			);
 		});
 
+		it('C5 F5: a full URL pasted after the proposed https:// is not doubled; a bare origin is sent as its origin', function () {
+			assert.strictEqual(
+				public_url_value('https://https://192-168-65-7.sslip.io'),
+				'https://192-168-65-7.sslip.io',
+			);
+			assert.strictEqual(
+				public_url_value('https://http://intranet.example.test'),
+				'http://intranet.example.test',
+				'the pasted scheme wins over the proposed one',
+			);
+			assert.strictEqual(public_url_value('https://www.example.test/'), 'https://www.example.test');
+			assert.strictEqual(
+				public_url_value('https://www.example.test/site'),
+				'https://www.example.test/site',
+				'a path is never cut off silently: the server names it',
+			);
+		});
+
+		it('C5 F5: the pasted field shows what Save sends; Save sends one scheme', async function () {
+			const self = build_widget(ok_value([build_host({ public_url: null })]));
+			const content = await mount(self);
+			const input = content.querySelector('.host_edit input[name="public_url"]');
+			input.dispatchEvent(new Event('focus'));
+			input.value = `${input.value}https://192-168-65-7.sslip.io`; // pasted after the proposed scheme
+			input.dispatchEvent(new Event('blur'));
+			assert.strictEqual(input.value, 'https://192-168-65-7.sslip.io');
+			content.querySelector('.host_edit .button_save_host').click();
+			await settle();
+			assert.strictEqual(self.calls[0].options.public_url, 'https://192-168-65-7.sslip.io');
+		});
+
+		it('C5 F5: a refused save shows the server sentence, not only "the action was refused"', async function () {
+			const self = build_widget(ok_value([build_host()]));
+			const error = new ApiError({
+				code: 'maintenance.action_refused',
+				status: 400,
+				label_key: 'error_maintenance_action_refused',
+				message:
+					'Error. public_url must be an http(s) origin (https://host[:port], or http://host[:port] for an http-only site), or null.',
+				source: 'envelope',
+			});
+			self.next_response = { ok: false, error: error };
+			const content = await mount(self);
+			content.querySelector('.host_edit .button_save_host').click();
+			await settle();
+			const text = content.querySelector('.body_response').textContent;
+			assert.include(text, error_text(error), 'the headline');
+			assert.include(text, 'public_url must be an http(s) origin', 'AND the reason');
+			assert.strictEqual(self.reloads, 0);
+		});
+
+		it('C5 F5: a host with no public URL is prefilled from the draft paired to it', async function () {
+			const drafts = [
+				{ name: 'museo_web', paired_as: 'www', draft: { site: { domain: '192-168-65-7.sslip.io' } } },
+				{ name: 'other', paired_as: null, draft: { site: { domain: 'other.example.test' } } },
+			];
+			assert.strictEqual(
+				proposed_public_url({ name: 'www', public_url: null }, drafts),
+				'https://192-168-65-7.sslip.io',
+			);
+			assert.isNull(proposed_public_url({ name: 'www', public_url: 'https://x.test' }, drafts));
+			assert.isNull(proposed_public_url({ name: 'nope', public_url: null }, drafts));
+			assert.isNull(proposed_public_url({ name: 'www', public_url: null }, undefined), 'non-root: no drafts');
+			const self = build_widget(Object.assign(ok_value([build_host({ public_url: null })]), { drafts }));
+			const content = await mount(self);
+			assert.strictEqual(
+				content.querySelector('.host_edit input[name="public_url"]').value,
+				'https://192-168-65-7.sslip.io',
+			);
+		});
+
+		it('the shell render before the first read is no "registry invalid" state', async function () {
+			const self = build_widget(undefined);
+			self.value = undefined;
+			const content = await mount(self);
+			assert.isNull(content.querySelector('.registry_invalid'), 'nothing has been read yet');
+		});
+
 		it('read_host_fields: blank inputs are null, qualities split on commas', function () {
 			const input = (value) => ({ value: value });
 			assert.deepEqual(
@@ -1089,6 +1168,47 @@ describe('SYSTEM MAP receives OPEN_WIDGET_EVENT', function () {
 				'the selected widget module id is shown (non-intrusive header badge)',
 			);
 		} finally {
+			map.destroy();
+			map.node.remove();
+		}
+	});
+});
+
+describe('SYSTEM MAP panel opens its widget whatever the accordion state (C5 F6)', function () {
+	this.timeout(10000);
+
+	it('a stored "collapsed" read landing AFTER the mount never hides the panel widget, and the map writes no accordion state', async function () {
+		const original_get = data_manager.get_local_db_data;
+		const original_set = data_manager.set_local_db_data;
+		const written = [];
+		// the reload situation: a cold IndexedDB answers the accordion state late,
+		// and the stored state is the LIST view's "collapsed" (shared key)
+		data_manager.get_local_db_data = async function (id, table, ...rest) {
+			if (String(id).startsWith('collapsed_')) {
+				await new Promise((resolve) => setTimeout(resolve, 300));
+				return { id: id, value: true };
+			}
+			return original_get.call(this, id, table, ...rest);
+		};
+		data_manager.set_local_db_data = function (data, table) {
+			if (String(data?.id).startsWith('collapsed_')) written.push(data);
+			return original_set.call(this, data, table);
+		};
+		const map = build_map_view(
+			{ id: 'area_maintenance_test' },
+			[{ id: 'publication_hosts', label: 'Publication hosts', category: 'publication' }],
+			{ saved_sel: { node: 'pub', tool: 'publication_hosts' } },
+		);
+		container.appendChild(map.node);
+		try {
+			const body = await until(() => map.node.querySelector('.ctx_body .widget_body'));
+			await new Promise((resolve) => setTimeout(resolve, 600)); // past the late read
+			assert.isFalse(body.classList.contains('hide'), 'the panel widget is shown');
+			assert.ok(body.querySelector('.publication_hosts_content'), 'and rendered');
+			assert.deepEqual(written, [], 'the map never writes the list view accordion state');
+		} finally {
+			data_manager.get_local_db_data = original_get;
+			data_manager.set_local_db_data = original_set;
 			map.destroy();
 			map.node.remove();
 		}

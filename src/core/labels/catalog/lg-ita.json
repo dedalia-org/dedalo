@@ -825,6 +825,7 @@
 	"publication_hosts_probe_unpublished": "File di prova (non pubblicato)",
 	"publication_hosts_propose": "Proponi",
 	"publication_hosts_proposed": "Proposto. Controllate ogni campo, poi salvate la bozza.",
+	"publication_hosts_proposed_kept": "Mantenuto quanto avete scritto in",
 	"publication_hosts_public_url": "URL pubblico",
 	"publication_hosts_push_apis": "Invia le versioni delle API",
 	"publication_hosts_qualities": "Qualità pubbliche",

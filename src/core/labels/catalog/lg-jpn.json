@@ -825,6 +825,7 @@
 	"publication_hosts_probe_unpublished": "確認用ファイル（非公開）",
 	"publication_hosts_propose": "提案",
 	"publication_hosts_proposed": "提案しました。すべての項目を確認してから下書きを保存してください。",
+	"publication_hosts_proposed_kept": "入力した内容を保持しました",
 	"publication_hosts_public_url": "公開 URL",
 	"publication_hosts_push_apis": "API リリースを送信",
 	"publication_hosts_qualities": "公開品質",

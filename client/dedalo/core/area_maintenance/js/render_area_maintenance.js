@@ -979,7 +979,10 @@ export const build_map_view = function(self, widgets, opts={}) {
 	// edges_svg and status_by_id). Same shape as the 3D viewer's leak.
 		let stage_resize_observer = null
 		if (window.ResizeObserver) {
-			stage_resize_observer = new ResizeObserver(() => draw_edges())
+			// next frame, never inside the observation: redrawing there re-lays the
+			// stage and Chrome reports "ResizeObserver loop completed with undelivered
+			// notifications" (an uncaught page error) when a mounted tool grows it
+			stage_resize_observer = new ResizeObserver(() => requestAnimationFrame(draw_edges))
 			stage_resize_observer.observe(stage)
 		}
 		window.addEventListener('resize', draw_edges)
@@ -1138,7 +1141,7 @@ export const build_map_view = function(self, widgets, opts={}) {
 				parent			: body
 			})
 
-			const fragment = await render_widget(descriptor, self)
+			const fragment = await render_widget(descriptor, self, { open: true })
 			// a newer selection landed while awaiting — drop this one. (Do NOT gate on
 			// body.isConnected: the very first selection is mounted while the whole area
 			// is still detached, before the wrapper is inserted into the document.)
@@ -1147,15 +1150,6 @@ export const build_map_view = function(self, widgets, opts={}) {
 			}
 			container.appendChild(fragment)
 			container.classList.add('loaded')
-
-			// auto-open the accordion so the tool is usable immediately
-			const label = container.querySelector('.widget_label')
-			requestAnimationFrame(() => {
-				const wbody = container.querySelector('.widget_body')
-				if (label && wbody && wbody.classList.contains('hide')) {
-					label.click()
-				}
-			})
 
 			// mirror the widget's own health verdict onto the node (progressive truth):
 			// widgets that self-report add 'danger'/'success' to their .widget_container.
@@ -1476,7 +1470,12 @@ export const build_map_view = function(self, widgets, opts={}) {
 * --------------------
 * `ui.collapse_toggle_track` persists the open/closed state under the key
 * `'collapsed_' + item.id` in the local IndexedDB store so the state survives page
-* refreshes.
+* refreshes. That is the LIST view's accordion: the map panel passes `open: true`
+* and the widget is shown and opened at once, with no accordion state read or
+* written (C5 F6: the panel auto-opened by clicking the label on the next frame
+* while the stored state was still being read; a stored "collapsed" answer
+* landing after that click hid the widget again, so the tab rendered empty
+* after a reload until another tool was picked).
 *
 * @param {Object} item - Widget descriptor from the server datalist
 * @param {string} item.id       - Widget identifier; used as module name and key
@@ -1485,10 +1484,14 @@ export const build_map_view = function(self, widgets, opts={}) {
 * @param {boolean} [item.background] - When true, load at idle priority before open
 * @param {*} [item.value]       - Optional widget-specific payload forwarded to `widget.init()`
 * @param {Object} self - The `area_maintenance` instance (provides section_tipo, lang, mode, etc.)
+* @param {Object} [options]
+* @param {boolean} [options.open=false] - always open, no collapse tracking (the map panel)
 * @returns {Promise<DocumentFragment>} Fragment containing the accordion label + body;
 *   body content is empty when the widget module fails to load
 */
-const render_widget = async (item, self) => {
+export const render_widget = async (item, self, options = {}) => {
+
+	const always_open = options.open===true
 
 	const fragment = new DocumentFragment()
 
@@ -1542,7 +1545,7 @@ const render_widget = async (item, self) => {
 	// body
 		const body = ui.create_dom_element({
 			element_type	: 'div',
-			class_name		: 'widget_body hide',
+			class_name		: always_open ? 'widget_body' : 'widget_body hide',
 			parent			: fragment
 		})
 		const click_handler = (e) => {
@@ -1571,14 +1574,18 @@ const render_widget = async (item, self) => {
 			// visibility once the value is actually there
 			trigger_open()
 		}
-		ui.collapse_toggle_track({
-			toggler				: label,
-			container			: body,
-			collapsed_id		: 'collapsed_' + item.id,
-			collapse_callback	: collapse,
-			expose_callback		: expose,
-			default_state		: 'closed'
-		})
+		if (always_open) {
+			label.classList.add('up')
+		} else {
+			ui.collapse_toggle_track({
+				toggler				: label,
+				container			: body,
+				collapsed_id		: 'collapsed_' + item.id,
+				collapse_callback	: collapse,
+				expose_callback		: expose,
+				default_state		: 'closed'
+			})
+		}
 
 	// widget module check. Use if exists
 		try {
@@ -1632,11 +1639,14 @@ const render_widget = async (item, self) => {
 			// before its nodes are discarded.
 			body.widget_instance = widget
 
+			// the map panel: shown at once, so the full open (load + on_expose) now.
 			// background widgets: low-priority load while still collapsed.
 			// (!) trigger_LOAD, never trigger_open — a background widget fetches
 			// its value while shut, and must not be told it is exposed. Collapsed
 			// means no live feed, always.
-			if (is_background) {
+			if (always_open) {
+				trigger_open()
+			} else if (is_background) {
 				dd_request_idle_callback(() => {
 					trigger_load()
 				})

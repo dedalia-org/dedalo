@@ -825,6 +825,7 @@
 	"publication_hosts_probe_unpublished": "探测文件（未发布）",
 	"publication_hosts_propose": "建议",
 	"publication_hosts_proposed": "已生成建议。请检查每个字段，然后保存草稿。",
+	"publication_hosts_proposed_kept": "已保留您在以下字段中输入的内容",
 	"publication_hosts_public_url": "公共 URL",
 	"publication_hosts_push_apis": "推送 API 版本",
 	"publication_hosts_qualities": "公开质量",

@@ -825,6 +825,7 @@
 	"publication_hosts_probe_unpublished": "Тестовый файл (не опубликован)",
 	"publication_hosts_propose": "Предложить",
 	"publication_hosts_proposed": "Предложено. Проверьте каждое поле, затем сохраните черновик.",
+	"publication_hosts_proposed_kept": "Сохранено то, что вы ввели в",
 	"publication_hosts_public_url": "Публичный URL",
 	"publication_hosts_push_apis": "Отправить выпуски API",
 	"publication_hosts_qualities": "Публичные качества",
