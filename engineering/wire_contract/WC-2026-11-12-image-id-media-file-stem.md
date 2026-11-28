@@ -199,3 +199,24 @@ and `&` starts an XML entity (`R&D_1` → envelope not well-formed, edit view pa
   unsplit, round-tripping URL and a well-formed envelope href (outcome, not spellings); RED before
   on exactly `a#b a%b a&b a?b`. L9 upload/resolve refusal extended (`R&D_1`, `inv#3`). No frozen
   fixture is affected.
+
+## Addendum 2026-11-28 — the `additional_path` folder obeys the same URL law (RCD-17 review)
+
+The stem law alone was NOT the whole fix: the record's `additional_path` folder is spelled raw in
+the same URLs and the same `xlink:href` (`relativePath` → `mediaUrlOf` / `defaultRasterUrl`), and
+`normalizeAdditionalPath` refused only `" < >` (+ NUL, `.`/`..` segments). `R&D` → envelope not
+well-formed; `box#2`, `q?x` → URL cut at the folder; `50%` → mis-decode / 400; `a\b` → the browser
+asks for `a/b`; a tab / CR / LF is dropped by the URL parser.
+
+- **Shape after:** `normalizeAdditionalPath` (src/core/media/ontology_path.ts) also refuses
+  `& # ? % \` and every C0 control / DEL — the stem's character law bar the interior `/`
+  (multi-segment folders stay). Same answer as before for `"`: `media.invalid_identifier`, the
+  sentence names the set.
+- **Data already written:** files under such a folder stay on disk, unmoved; the media doors now
+  refuse the record until the folder value is changed, as for a `"` folder.
+- **Not changed:** the indexation grid resolves its bucket itself (`indexation_grid.ts
+  mediaCellUrl`) and does not apply this law (nor the earlier `" < >`) — recorded as open, owned
+  by the section lane.
+- **Gate:** media_image_id_native L14 — every ASCII `additional_path` folder the law admits must
+  give an unsplit, round-tripping URL and a well-formed href (outcome); RED before on
+  `a#b a%b a&b a?b a\b` + tab/LF/CR. No frozen fixture is affected.

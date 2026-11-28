@@ -144,8 +144,11 @@ export function buildMediaIdentifier(identity: MediaIdentity): string {
  *
  * - a path separator (`/`, `\`), NUL or any control character, and the whole
  *   value `.` / `..` — a stem names a file, never a folder;
- * - `"`, `<`, `>` — the T0-10 attribute law (`normalizeAdditionalPath` refuses
- *   the same set for the bucket);
+ * - `"`, `<`, `>` — the T0-10 attribute law — and `&`, `#`, `?`, `%`, which
+ *   change what the stem MEANS where it is spelled raw (RCD-17, see
+ *   NOT_A_FILE_STEM); `normalizeAdditionalPath` refuses the same characters
+ *   (bar the interior `/`) for the bucket folder, which reaches the same URLs
+ *   and href;
  * - a stem the media-protection grammar (`protection.ts MEDIA_FILENAME_GRAMMAR`)
  *   parses as ANOTHER record's file — with a TIPO-shaped section token (letters
  *   then digits); an all-digit token (a camera default, IMG_20230512_142233) names no record. The web server maps a file to its record

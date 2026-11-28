@@ -322,10 +322,17 @@ export function normalizeAdditionalPath(raw: string): string {
 	// The folder reaches HTML attributes VERBATIM: a glyph URL is an `<img src>`,
 	// and the published render html-entity-decodes its whole output (PHP parity),
 	// so an escaped quote comes back as a real one and closes the attribute.
-	// No legitimate folder name needs these characters (T0-10).
-	if (/["<>]/.test(value)) {
+	// No legitimate folder name needs these characters (T0-10). And the folder is
+	// spelled RAW in the same URLs and href as the file stem (mediaUrlOf,
+	// defaultRasterUrl, the client, the SVG envelope's xlink:href), so it obeys the
+	// stem's URL law too (RCD-17 review): `#` `?` end a URL path, `%` starts an
+	// escape, `&` starts an XML entity, a browser reads `\` as `/` and drops a tab
+	// or newline — the folder on disk would never be the one requested. Interior
+	// `/` stays (multi-segment). A control character IS the refusal (lint note).
+	// biome-ignore lint/suspicious/noControlCharactersInRegex: the control range IS the refusal
+	if (/["<>&#?%\\\u0001-\u001f\u007f]/.test(value)) {
 		throw new DedaloError('media.invalid_identifier', {
-			message: `additional_path value '${raw}' contains a character refused in a media path (" < >)`,
+			message: `additional_path value '${raw}' contains a character refused in a media path (a control character or one of " < > \\ & # ? %)`,
 		});
 	}
 	if (!value.startsWith('/')) value = `/${value}`;

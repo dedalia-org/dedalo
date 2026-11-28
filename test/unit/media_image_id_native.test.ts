@@ -43,6 +43,7 @@ import { stagingDir } from '../../src/core/media/ingest/add_file.ts';
 import { processUploadedFile } from '../../src/core/media/ingest/process_uploaded_file.ts';
 import {
 	completeMediaPathOptions,
+	normalizeAdditionalPath,
 	resolveFileIdOverride,
 	resolveMediaPathOptions,
 } from '../../src/core/media/ontology_path.ts';
@@ -809,7 +810,10 @@ describe('L14 an admitted stem is URL- and XML-safe where it is spelled raw (RCD
 	for (let code = 0x20; code <= 0x7e; code++) candidates.push(`a${String.fromCharCode(code)}b`);
 
 	function urlDefect(stem: string): string | null {
-		const opts = { ...pathOpts, fileIdOverride: stem };
+		return urlDefectOf({ ...pathOpts, fileIdOverride: stem });
+	}
+
+	function urlDefectOf(opts: MediaPathOptions): string | null {
 		for (const url of [
 			mediaUrlOf(buildMediaLocation(spec, own, spec.defaultQuality, 'jpg', opts).relativePath),
 			defaultRasterUrl(spec, own, opts),
@@ -828,7 +832,11 @@ describe('L14 an admitted stem is URL- and XML-safe where it is spelled raw (RCD
 	}
 
 	function xmlDefect(stem: string): string | null {
-		const href = defaultRasterUrl(spec, own, { ...pathOpts, fileIdOverride: stem });
+		return xmlDefectOf({ ...pathOpts, fileIdOverride: stem });
+	}
+
+	function xmlDefectOf(opts: MediaPathOptions): string | null {
+		const href = defaultRasterUrl(spec, own, opts);
 		const svg = buildDefaultSvgString(10, 10, href);
 		const attr = /xlink:href="([^"]*)"\/>/.exec(svg)?.[1];
 		if (attr !== href) return `href attribute torn: ${svg}`;
@@ -851,6 +859,34 @@ describe('L14 an admitted stem is URL- and XML-safe where it is spelled raw (RCD
 		for (const bad of ['R&D_1', 'inv#3', 'a?b', '50%_off', '%2e%2e']) {
 			expect(isMediaFileStemName(bad)).toBe(false);
 			expect(() => assertMediaFileStem(bad, own)).toThrow(/& # \? %/);
+		}
+	});
+
+	// RCD-17 review: the additional_path FOLDER is spelled raw in the same URLs and
+	// the same href, so its law must close the same sinks. Measured on the outcome
+	// (the URL and the envelope), never on the refused-set spelling.
+	test('every admitted printable-ASCII additional_path folder yields an unsplit URL and a well-formed envelope', () => {
+		const defects: string[] = [];
+		// Every ASCII code, controls included: a URL parser DROPS a tab or newline.
+		const folders: string[] = [];
+		for (let code = 0x00; code <= 0x7f; code++) folders.push(`a${String.fromCharCode(code)}b`);
+		for (const raw of folders) {
+			let folder: string;
+			try {
+				folder = normalizeAdditionalPath(raw);
+			} catch {
+				continue;
+			}
+			const opts = { ...pathOpts, additionalPathOverride: folder };
+			const why = urlDefectOf(opts) ?? xmlDefectOf(opts);
+			if (why !== null) defects.push(`'${raw}': ${why}`);
+		}
+		expect(defects).toEqual([]);
+	});
+
+	test('& # ? % in an additional_path folder are refused, with the refusal naming them', () => {
+		for (const bad of ['R&D', 'box#2', 'q?x', '50%', 'oh/%2e%2e']) {
+			expect(() => normalizeAdditionalPath(bad)).toThrow(/& # \? %/);
 		}
 	});
 
