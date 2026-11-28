@@ -1203,13 +1203,28 @@ function bodyOf(file: string, name: string): string {
 }
 
 /** The activity rows that stay at the API door, by design (oracle shape). */
-const DOOR_ACTIVITY: { handler: string; what: string; reason: string }[] = [
+/**
+ * The Activity rows a DOOR (not an engine) writes, where each one lives, and the
+ * request doors that must reach it. SAVE stays inline in dd_core_api (its payload
+ * is the door's own). DELETE moved with RCD-05 (WC-2026-11-28-record-delete-one-door)
+ * into the record-delete door, so the human API AND the MCP / agent delete share it:
+ * the row is enumerated at its one home, and each caller must funnel through that
+ * door and call no bare delete engine (a bare call is a delete with no DELETE row).
+ */
+const DELETE_DOOR = 'src/core/section/record/delete_door.ts';
+const DOOR_ACTIVITY: { home: string; what: string; callers: string[]; reason: string }[] = [
 	{
-		handler: 'save',
+		home: DD_CORE_API,
 		what: 'SAVE',
+		callers: [],
 		reason: 'per-component payload (tipo, changed data) only the door holds.',
 	},
-	{ handler: 'delete', what: 'DELETE', reason: 'delete_mode + section WHERE, the oracle shape.' },
+	{
+		home: DELETE_DOOR,
+		what: 'DELETE',
+		callers: [DD_CORE_API, 'src/ai/mcp/tools/records_write.ts'],
+		reason: 'delete_mode + section WHERE, the oracle shape; one door for API + MCP (RCD-05).',
+	},
 ];
 
 describe('S. spelling checks (source text — labelled, not proof)', () => {
@@ -1222,13 +1237,33 @@ describe('S. spelling checks (source text — labelled, not proof)', () => {
 		);
 	});
 
-	test('SAVE and DELETE rows stay at the API door (enumerated, oracle shape) — and NEW does not', () => {
-		const door = code(DD_CORE_API);
+	test('SAVE and DELETE rows stay at their enumerated door (oracle shape) — and NEW is at no door', () => {
+		expect(CORPUS).toContain(DELETE_DOOR);
 		for (const row of DOOR_ACTIVITY) {
-			expect(door, `dd_core_api no longer logs ${row.what}`).toContain(`what: '${row.what}'`);
 			expect(row.reason.length).toBeGreaterThan(20);
+			expect(code(row.home), `${row.home} no longer logs ${row.what}`).toContain(
+				`what: '${row.what}'`,
+			);
+			if (row.callers.length === 0) continue;
+			// A SHARED door row has ONE home: written there and nowhere else in the
+			// write-path corpus (SAVE is not shared — the password doors log their own).
+			const emitters = CORPUS.filter((file) => code(file).includes(`what: '${row.what}'`));
+			expect(emitters, `the ${row.what} activity row must live only in ${row.home}`).toEqual([
+				row.home,
+			]);
+			for (const caller of row.callers) {
+				const source = code(caller);
+				expect(source, `${caller} no longer reaches the ${row.what} door`).toContain(
+					'deleteRecordsThroughDoor(',
+				);
+				expect(
+					source,
+					`${caller} calls a bare delete engine — a delete with no ${row.what} row`,
+				).not.toMatch(/\bdeleteSection(?:Record|Data)\b/);
+			}
 		}
-		expect(door).not.toContain("what: 'NEW'");
+		expect(code(DD_CORE_API)).not.toContain("what: 'NEW'");
+		expect(code(DELETE_DOOR)).not.toContain("what: 'NEW'");
 	});
 
 	test('every record-birth door funnels into createSectionRecord or duplicateSectionRecord (so it inherits the row)', () => {

@@ -423,6 +423,10 @@ describe('WC-059 — the flag has one reader and a frozen producer set', () => {
 			'duplicateSectionRecord',
 			'deleteSectionRecord',
 			'deleteSectionData',
+			// RCD-05: the delete door now reaches the engines through the record-delete
+			// door (delete_door.ts, shared with MCP). That door takes no RQO source, so
+			// the temporal refusal can only live at the RQO door that calls it.
+			'deleteRecordsThroughDoor',
 		];
 		// Calling a write engine IS what makes a door a write door — not the
 		// presence of a `section_id` token, which the create door used to carry
@@ -446,6 +450,34 @@ describe('WC-059 — the flag has one reader and a frozen producer set', () => {
 			missing,
 			`dd_core_api doors that WRITE a record without consulting isTemporalSource: ${missing.join(', ')}`,
 		).toEqual([]);
+	});
+
+	test('the record-delete door is reached only from doors that cannot carry a temporal source unchecked', () => {
+		// RCD-05 lifted the delete orchestration out of dd_core_api. The door takes no
+		// RQO source, so it cannot refuse a temporal instance itself: every caller must
+		// be either an RQO door that consults isTemporalSource (dd_core_api, gated
+		// above) or a door with no RQO source at all (the MCP tool — its input is
+		// {section_tipo, section_id}; there is no temporal instance on that wire).
+		const callers = walk(join(ROOT, 'src'))
+			.filter((file) => file.endsWith('.ts'))
+			.filter((file) =>
+				stripComments(readFileSync(file, 'utf8')).includes('deleteRecordsThroughDoor('),
+			)
+			.map((file) => file.slice(ROOT.length + 1))
+			.filter((file) => file !== 'src/core/section/record/delete_door.ts')
+			.sort();
+		expect(callers).toEqual([
+			'src/ai/mcp/tools/records_write.ts',
+			'src/core/api/handlers/dd_core_api.ts',
+		]);
+		const door = stripComments(
+			readFileSync(join(ROOT, 'src/core/section/record/delete_door.ts'), 'utf8'),
+		);
+		expect(door).not.toMatch(/RqoSource|is_temporal|\bsource\b/);
+		const mcp = stripComments(
+			readFileSync(join(ROOT, 'src/ai/mcp/tools/records_write.ts'), 'utf8'),
+		);
+		expect(mcp).not.toMatch(/RqoSource|is_temporal/);
 	});
 
 	test('the temporal door itself reaches exactly ONE write engine, and it is add_new_element', () => {
