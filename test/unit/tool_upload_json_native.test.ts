@@ -4,12 +4,15 @@
  * tool crashed on open without it), and an uploaded .json REPLACES the value — parsed,
  * saved through the write chokepoint, the staged file deleted. Invalid JSON writes nothing.
  *
+ * RCD-16: the read is bounded by JSON_UPLOAD_MAX_BYTES, refused (media.too_large)
+ * from a path stat before the file is opened — an oversize file is never buffered.
+ *
  * Scratch TLD zzjs (section + component_json + one record); the staged file lives in the
  * suite media root's staging dir.
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { sql } from '../../src/core/db/postgres.ts';
 import { stagingDir } from '../../src/core/media/ingest/add_file.ts';
@@ -23,6 +26,10 @@ import {
 } from '../../src/core/test_data/situations/situation.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
+import {
+	JSON_UPLOAD_MAX_BYTES,
+	readStagedJsonValue,
+} from '../../tools/tool_upload/server/staged_json.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
 
 const SITUATION = situation({
@@ -37,10 +44,11 @@ const SITUATION = situation({
 const ROOT: Principal = { userId: -1, isGlobalAdmin: true, isDeveloper: true };
 const KEY_DIR = 'zzjs_upload';
 
-async function upload(fileName: string, content: string) {
+async function upload(fileName: string, content: string, stage?: (path: string) => void) {
 	const dir = stagingDir(-1, KEY_DIR);
 	mkdirSync(dir, { recursive: true });
 	writeFileSync(join(dir, fileName), content);
+	stage?.(join(dir, fileName));
 	const spec = (await getLoadedTool('tool_upload'))?.module.apiActions.process_uploaded_file;
 	if (spec === undefined) throw new Error('tool_upload process_uploaded_file not loaded');
 	return spec.handler({
@@ -102,5 +110,80 @@ describe.if(DB_READY)('tool_upload into a component_json', () => {
 		);
 		expect(error?.code).toBe('media.upload_rejected');
 		expect(await storedValue()).toEqual(before);
+	});
+
+	test('RCD-16: a file over the JSON ceiling is refused before it is opened', async () => {
+		const before = await storedValue();
+		// Sparse (no disk) and WRITE-ONLY: a door that opens or reads it before the
+		// size check fails on EACCES (-> upload_rejected), so only a stat-first
+		// refusal answers media.too_large.
+		const error = await upload('huge.json', '', (path) => {
+			truncateSync(path, JSON_UPLOAD_MAX_BYTES + 1);
+			chmodSync(path, 0o200);
+		}).then(
+			() => null,
+			(e: unknown) => e as { code?: string; coordinates?: Record<string, unknown> },
+		);
+		expect(error?.code).toBe('media.too_large');
+		expect(error?.coordinates).toEqual({
+			size: JSON_UPLOAD_MAX_BYTES + 1,
+			max: JSON_UPLOAD_MAX_BYTES,
+		});
+		expect(await storedValue()).toEqual(before);
+	});
+});
+
+describe('readStagedJsonValue — the bounded read (RCD-16)', () => {
+	const dir = join(stagingDir(-1, KEY_DIR), 'bounded');
+	const file = (name: string, content: string) => {
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(join(dir, name), content);
+		return join(dir, name);
+	};
+	afterAll(() => rmSync(dir, { recursive: true, force: true }));
+	const code = (p: Promise<unknown>) =>
+		p.then(
+			() => null,
+			(e: unknown) => (e as { code?: string }).code,
+		);
+
+	test('the ceiling is 64 MB', () => {
+		expect(JSON_UPLOAD_MAX_BYTES).toBe(64 * 1024 * 1024);
+	});
+
+	test('exactly the bound is read; one byte over is refused', async () => {
+		const content = '{"k":"vvvv"}';
+		const path = file('edge.json', content);
+		expect(await readStagedJsonValue(path, 'edge.json', content.length)).toEqual({ k: 'vvvv' });
+		expect(await code(readStagedJsonValue(path, 'edge.json', content.length - 1))).toBe(
+			'media.too_large',
+		);
+	});
+
+	test('the whole file is read (multi-byte UTF-8, no truncation)', async () => {
+		const value = { s: 'ñ€𝄞'.repeat(5000) };
+		const path = file('wide.json', JSON.stringify(value));
+		expect(await readStagedJsonValue(path, 'wide.json')).toEqual(value);
+	});
+
+	test('non-UTF-8 and malformed JSON are upload_rejected', async () => {
+		const latin1 = join(dir, 'latin1.json');
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(latin1, Buffer.from([0x22, 0xf1, 0x22]));
+		expect(await code(readStagedJsonValue(latin1, 'latin1.json'))).toBe('media.upload_rejected');
+		expect(await code(readStagedJsonValue(file('m.json', '[1,'), 'm.json'))).toBe(
+			'media.upload_rejected',
+		);
+	});
+
+	test('the refusal sentence names the file, size and limit — never the path', async () => {
+		const path = file('s.json', '[1,2,3]');
+		const error = (await readStagedJsonValue(path, 's.json', 3).catch((e: unknown) => e)) as {
+			publicMessage?: string;
+		};
+		expect(error.publicMessage).toBe(
+			's.json: the file is too large for this field (7 bytes; the limit is 3 bytes).',
+		);
+		expect(error.publicMessage).not.toContain(dir);
 	});
 });

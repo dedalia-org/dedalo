@@ -36,11 +36,13 @@ import {
 	type ToolServerModule,
 	toolRequestId,
 } from '../../../src/core/tools/module.ts';
+import { readStagedJsonValue } from './staged_json.ts';
 
 /**
  * component_json (PHP component_json::add_file + process_uploaded_file): the staged
  * .json file's parsed content REPLACES the component value, then the staged file is
- * deleted. No media tier, no files_info. Invalid JSON is refused and writes nothing.
+ * deleted. No media tier, no files_info. Invalid JSON, or a file over
+ * JSON_UPLOAD_MAX_BYTES (staged_json.ts), is refused and writes nothing.
  */
 async function processUploadedJson(
 	ctx: ToolActionContext,
@@ -62,15 +64,8 @@ async function processUploadedJson(
 		});
 	}
 	const originalFileName = String(fileData.name ?? fileData.tmp_name ?? '');
-	let value: unknown;
-	try {
-		// JSON is UTF-8 (RFC 8259): a strict decode refuses other bytes instead of U+FFFD.
-		const text = new TextDecoder('utf-8', { fatal: true }).decode(await Bun.file(source).bytes());
-		value = JSON.parse(text);
-	} catch {
-		const reason = `${originalFileName}: the content is not valid UTF-8 JSON`;
-		throw new DedaloError('media.upload_rejected', { message: reason, publicMessage: reason });
-	}
+	// Bounded (RCD-16): refused above JSON_UPLOAD_MAX_BYTES before a byte is read.
+	const value = await readStagedJsonValue(source, originalFileName);
 	const sectionTipo = String(ctx.options.section_tipo ?? '');
 	const sectionId = Number(ctx.options.section_id);
 	const save = await saveComponentData({
