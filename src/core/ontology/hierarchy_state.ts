@@ -1486,11 +1486,40 @@ async function provisionFailureMessage(
 /**
  * Converge ONE hierarchy to the invariant. THE only writer. Idempotent: the second run
  * reports `applied: []`. Safe on a live hierarchy — it never deletes anything.
+ *
+ * SERIALIZED PER REGISTRY RECORD (RCD-46, WC-2026-11-28-hierarchy-ensure-serialized):
+ * the whole converge is ONE transaction that first takes the registry row FOR NO KEY
+ * UPDATE (the rebuild's lock order: registry row before anything provisioning locks).
+ * The root link rule reads "the section is empty" and then mints; unlocked, two
+ * concurrent ensures (a double-clicked Generate) both read empty and both minted —
+ * two parentless roots, and every later ensure answered "root ambiguous". Now the
+ * second waits, reads the first one's committed root locator and keeps it. A THROWN
+ * failure rolls every write of the converge back (a returned `ok:false` still commits
+ * what it wrote, as before); joined to a caller's transaction, both are the caller's.
  */
 export async function ensureHierarchy(
 	sectionId: number,
 	userId: number,
 	options: EnsureOptions = {},
+): Promise<EnsureResult> {
+	const ambient = isInTransaction();
+	try {
+		return await withTransaction(async () =>
+			convergeHierarchy(sectionId, userId, options, await lockRegistryRow(sectionId)),
+		);
+	} catch (error) {
+		// Reads inside the rolled-back transaction may have cached its state.
+		if (!ambient) await clearOntologyDerivedCaches();
+		throw error;
+	}
+}
+
+/** ensureHierarchy's body, under the registry row lock; `lockedRow` was read FOR NO KEY UPDATE. */
+async function convergeHierarchy(
+	sectionId: number,
+	userId: number,
+	options: EnsureOptions,
+	lockedRow: RegistryRow | null,
 ): Promise<EnsureResult> {
 	const applied: string[] = [];
 	const errors: string[] = [];
@@ -1502,7 +1531,7 @@ export async function ensureHierarchy(
 		applied,
 	});
 
-	let row = await readRegistry(sectionId);
+	let row = lockedRow;
 	if (row === null) return fail(`hierarchy record ${HIERARCHY_SECTION}/${sectionId} not found`);
 
 	const currentSource = literal(row, HIERARCHY_SOURCE_REAL_SECTION);
@@ -1548,7 +1577,8 @@ export async function ensureHierarchy(
 	}
 
 	// 3. the ontology. generateVirtualSection re-reads the record, so the flags above
-	// must already be committed — they are (updateMatrixKeyData writes immediately).
+	// must already be visible to it — they are: it joins this transaction, and
+	// updateMatrixKeyData wrote them on the same connection.
 	// Asked about the sections the row DECLARES (unset → the `<tld>1`/`<tld>2`
 	// convention, which is what provisioning is about to create anyway). A ROOT-ONLY
 	// (case 2) hierarchy is NEVER provisioned: it has no `<tld>0/1/2` of its own, its
@@ -1627,7 +1657,7 @@ function registryTld(row: RegistryRow | null): string | null {
 	return row === null ? null : safeTld(literal(row, HIERARCHY_TLD).trim().toLowerCase());
 }
 
-/** The registry row, read FOR UPDATE (rebuild only: hierarchy6 cannot move under the teardown). */
+/** The registry row, read FOR NO KEY UPDATE (ensure + rebuild: one writer per registry record; hierarchy6 cannot move under a teardown). */
 async function lockRegistryRow(sectionId: number): Promise<RegistryRow | null> {
 	const rows = (await sql.unsafe(
 		`SELECT relation, string FROM "${HIERARCHY_MAIN_TABLE}"

@@ -174,7 +174,7 @@ the install-time activation, the `tool_hierarchy` button, a repair script — go
 | function | module | purpose |
 | --- | --- | --- |
 | `inspectHierarchy(sectionId)` | `ontology/hierarchy_state.ts` | **Pure read.** Returns `{tld, typology, usable, checks:[{id, label, ok, detail}]}` — every condition with a pass/fail and *what is actually there* (`DANGLING → al1/1 does not exist`). Safe to call on every render; `tool_hierarchy` paints its status panel from it. |
-| `ensureHierarchy(sectionId, userId, options?)` | `ontology/hierarchy_state.ts` | **Idempotent converge.** Creates only what is missing and returns the post-write state plus `applied[]` (empty on a healthy record → *"Already consistent — nothing to do"*). Never deletes. `options.activate` (default `true`) flags the hierarchy; `options.activeInThesaurus` sets `hierarchy125`. |
+| `ensureHierarchy(sectionId, userId, options?)` | `ontology/hierarchy_state.ts` | **Idempotent converge.** Creates only what is missing and returns the post-write state plus `applied[]` (empty on a healthy record → *"Already consistent — nothing to do"*). Never deletes. `options.activate` (default `true`) flags the hierarchy; `options.activeInThesaurus` sets `hierarchy125`. Runs as ONE transaction that first locks the registry record (`FOR NO KEY UPDATE`), so two concurrent runs on the same hierarchy never mint two roots: the second waits and keeps the first one's root. |
 | `rebuildHierarchy(sectionId, userId, deleteRecord, options?)` | `ontology/hierarchy_state.ts` | Ontology teardown **from scratch + ensure**, in ONE transaction, only for an OWNED hierarchy (`classifyHierarchyRebuild`; otherwise `ontology.teardown_refused` + `reason`, nothing written). The `<tld>1` **terms are never touched** — only the `dd_ontology` nodes, the ontology-main row and the `<tld>0` node records — so the surviving root is re-linked afterwards; a failed re-provisioning rolls the teardown back. |
 | `classifyHierarchyRebuild(sectionId)` | `ontology/hierarchy_state.ts` | **Pure read.** `{allowed, reason, tld, detail}` — may *Force to create* run here? Refuses `core` (core or `test` TLD), `not_sole_declarer`, `root_only` (rooted at a defined section), `ontology_package`, `invalid_source`. Read from the stored `dd_ontology` shape, never from `hierarchy109`/`hierarchy53` alone. |
 | `inspectAllHierarchies()` | `ontology/hierarchy_state.ts` | Every `hierarchy1` record's state — the maintenance overview ("which of my hierarchies are broken, and why"). |
@@ -342,8 +342,9 @@ const outcome = await ensureHierarchy(3, userId);
 
 !!! warning "ensureHierarchy() is a heavy, ordered mutation — but it never deletes"
     It may create ontology nodes, two section records, parent groupers and a root term,
-    and it writes `dd_ontology`. Provisioning runs inside one transaction: any failure
-    mid-sequence rolls the whole thing back. Treat it as an activation/repair action (it is
+    and it writes `dd_ontology`. The whole converge runs inside one transaction, with the
+    registry record locked first: a thrown failure mid-sequence rolls the whole thing back,
+    and a second run on the same hierarchy waits for the first to finish. Treat it as an activation/repair action (it is
     what the *hierarchy tool* button triggers), not a per-request helper. It validates the
     master record **before** writing anything, and refuses rather than papering over an
     operator error — a `hierarchy109` naming a section that does not exist is reported, not
