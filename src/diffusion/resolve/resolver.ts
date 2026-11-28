@@ -314,9 +314,13 @@ export interface RunContext {
 	parentTipoCache: Map<string, string | null>;
 	/** `${section_tipo}:${section_id}` → loaded record (bounded, see loadRecords). */
 	recordCache: Map<string, MatrixRecord | null>;
-	/** `${section_tipo}:${section_id}` → per-lang term record (parents chains). */
+	/** `${section_tipo}:${section_id}` → per-lang term record (parents chains).
+	 * BOUNDED (setBoundedRunMemo, RECORD_CACHE_LIMIT — RCD-35 review): keyed per
+	 * distinct target record, so a run over hundreds of thousands of thesaurus
+	 * targets would otherwise grow it for the whole run. */
 	termCache: Map<string, Record<string, string | null> | undefined>;
-	/** `${section_tipo}:${section_id}` → ancestor chain (memoized, cycle-safe). */
+	/** `${section_tipo}:${section_id}` → ancestor chain (memoized, cycle-safe).
+	 * BOUNDED like termCache (per distinct target record). */
 	ancestorCache: Map<string, ResolvedLink[]>;
 	/** `${record}|${section_filter}|${component_filter}` → inverse-ref locators
 	 * (relation_list::get_data — every mint/type column of one coin repeats
@@ -326,7 +330,8 @@ export interface RunContext {
 	/** `${section_tipo}|${section_id}` → hierarchy1 root-term parent id (null = none).
 	 * RUN-SCOPED on purpose: a module-level Map would outlive an edit to the
 	 * hierarchy45 root-term portal and serve a stale parent for the process's
-	 * whole life (and trips the module-state tripwire, WS-B/DEC-13). */
+	 * whole life (and trips the module-state tripwire, WS-B/DEC-13). BOUNDED
+	 * like termCache (per distinct record). */
 	rootHierarchyParentCache: Map<string, number | null>;
 	/** `${hop_tipo}|${owner_section_tipo}` → resolved inverse-question config
 	 * (relation type + target sections). resolveIndexConfig rebuilds the FULL
@@ -748,7 +753,8 @@ async function termRecordOf(
 	sectionId: number | string,
 ): Promise<Record<string, string | null> | undefined> {
 	const key = RECORD_KEY(sectionTipo, sectionId);
-	if (ctx.termCache.has(key)) return ctx.termCache.get(key);
+	// has() first: a stored `undefined` (no term) is a hit.
+	if (ctx.termCache.has(key)) return getBoundedRunMemo(ctx.termCache, key);
 	let term: Record<string, string | null> | undefined;
 	const items = await getTermDataByLocator(
 		{ section_tipo: sectionTipo, section_id: sectionId },
@@ -777,7 +783,7 @@ async function termRecordOf(
 			for (const [lang, values] of byLang) term[lang] = values.join(', ');
 		}
 	}
-	ctx.termCache.set(key, term);
+	setBoundedRunMemo(ctx.termCache, key, term, RECORD_CACHE_LIMIT);
 	return term;
 }
 
@@ -870,7 +876,7 @@ async function typologyTermIdOf(
  */
 async function ancestorChainOf(ctx: RunContext, link: ResolvedLink): Promise<ResolvedLink[]> {
 	const selfKey = RECORD_KEY(link.sectionTipo, link.sectionId);
-	const cached = ctx.ancestorCache.get(selfKey);
+	const cached = getBoundedRunMemo(ctx.ancestorCache, selfKey);
 	if (cached !== undefined) return cached;
 
 	const nodeOf = async (sectionTipo: string, sectionId: number | string): Promise<ResolvedLink> => {
@@ -887,7 +893,7 @@ async function ancestorChainOf(ctx: RunContext, link: ResolvedLink): Promise<Res
 		if (typeof ancestor.section_tipo !== 'string' || ancestor.section_id === undefined) continue;
 		chain.push(await nodeOf(ancestor.section_tipo, ancestor.section_id));
 	}
-	ctx.ancestorCache.set(selfKey, chain);
+	setBoundedRunMemo(ctx.ancestorCache, selfKey, chain, RECORD_CACHE_LIMIT);
 	return chain;
 }
 
@@ -1666,7 +1672,7 @@ async function rootHierarchyParentId(
 	sectionId: number | string,
 ): Promise<number | null> {
 	const key = `${sectionTipo}|${sectionId}`;
-	const cached = ctx.rootHierarchyParentCache.get(key);
+	const cached = getBoundedRunMemo(ctx.rootHierarchyParentCache, key);
 	if (cached !== undefined) return cached;
 	const idInt = Number.parseInt(String(sectionId), 10);
 	const probeInt = JSON.stringify([{ section_tipo: sectionTipo, section_id: idInt }]);
@@ -1682,7 +1688,7 @@ async function rootHierarchyParentId(
 		[sectionTipo, probeInt, probeStr],
 	)) as { section_id: number }[];
 	const found = rows.length > 0 ? Number(rows[0]?.section_id) : null;
-	ctx.rootHierarchyParentCache.set(key, found);
+	setBoundedRunMemo(ctx.rootHierarchyParentCache, key, found, RECORD_CACHE_LIMIT);
 	return found;
 }
 
