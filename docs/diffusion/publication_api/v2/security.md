@@ -138,11 +138,25 @@ A timed-out request returns the standard problem body with status `504`:
 
 ## Rate limiting
 
-Every request is metered by a **token bucket per client IP**. Each bucket starts full with `RATE_LIMIT_RPM` tokens (default `100`); one token is spent per request and the bucket refills to its maximum every 60-second window. When a bucket is empty the request is rejected with `429 Too Many Requests`.
+Every request is metered by a **token bucket per client**. Each bucket starts full with `RATE_LIMIT_RPM` tokens (default `100`); one token is spent per request and the bucket refills to its maximum every 60-second window. When a bucket is empty the request is rejected with `429 Too Many Requests`.
 
 ```env
-RATE_LIMIT_RPM=100   # requests per minute per IP
+RATE_LIMIT_RPM=100              # requests per minute per client
+RATE_LIMIT_IPV6_PREFIX=64       # an IPv6 client is its /64 network
+RATE_LIMIT_MAX_BUCKETS=100000   # most clients metered at once
 ```
+
+A client is an IPv4 address, or an IPv6 **network**: every address in the same `/64`
+(`RATE_LIMIT_IPV6_PREFIX`) shares one bucket. An IPv6 site is given at least a `/64`, so its owner
+can use a new address for every request at no cost; one bucket per address would give each of
+those requests a fresh quota. Spellings of one address (zero-padded, compressed, upper case, with a
+`%zone`, or an IPv4 client reported as `::ffff:a.b.c.d`) are one bucket.
+
+The number of buckets is capped (`RATE_LIMIT_MAX_BUCKETS`). When the cap is reached, clients that do
+not yet have a bucket share **one** overflow bucket until room is freed; clients that already have a
+bucket keep it. A bucket is reclaimed one minute after its client goes quiet, when it would have
+refilled to full anyway. A flood of new addresses can therefore neither grow the server's memory
+nor earn a quota per address.
 
 !!! note "A batch costs one token per sub-query"
     `POST /batch` runs up to 20 queries in a single HTTP request, so it is charged for **all of

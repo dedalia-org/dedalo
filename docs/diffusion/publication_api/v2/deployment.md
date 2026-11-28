@@ -72,7 +72,9 @@ Every variable below is read by `src/config.ts`. The **Default** column is the v
 | Variable | Type | Default | Description |
 | --- | --- | --- | --- |
 | `API_KEYS` | string | _(empty)_ | Comma-separated API keys. **Empty = open access.** When set, requests must present a matching `X-API-Key` (timing-safe comparison); otherwise `401`. |
-| `RATE_LIMIT_RPM` | int | `100` | Token-bucket requests-per-minute per client IP. Exceeding it returns `429`. |
+| `RATE_LIMIT_RPM` | int | `100` | Token-bucket requests-per-minute per client. Exceeding it returns `429`. |
+| `RATE_LIMIT_IPV6_PREFIX` | int (16–128) | `64` | IPv6 network length counted as ONE client: every address in the same `/64` shares one bucket. Lower it (`56`, `48`) to group harder. IPv4 clients are one bucket per address, including when the socket reports them as `::ffff:a.b.c.d`. |
+| `RATE_LIMIT_MAX_BUCKETS` | int | `100000` | Most clients metered at once (the limiter's memory bound). Beyond it, clients without a bucket share one overflow bucket until idle buckets are reclaimed (one minute after a client goes quiet). |
 | `CORS_ORIGIN` | string | `*` | Value sent in `Access-Control-Allow-Origin`. |
 | `MAX_BODY_SIZE` | int (bytes) | `65536` | Maximum request body size accepted by the server (`Bun.serve` `maxRequestBodySize`). Caps `POST /batch` payloads. |
 
@@ -153,6 +155,8 @@ REQUEST_TIMEOUT_MS=10000
 API_KEYS=
 # Per-IP requests/minute. A /batch request costs one token per sub-query.
 RATE_LIMIT_RPM=100
+RATE_LIMIT_IPV6_PREFIX=64
+RATE_LIMIT_MAX_BUCKETS=100000
 CORS_ORIGIN=*
 MAX_BODY_SIZE=65536
 

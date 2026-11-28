@@ -164,6 +164,15 @@ const envSchema = z.object({
   API_KEYS: z.string().default(''),
   // Requests per minute per client IP (a token bucket; security/rate-limiter.ts).
   RATE_LIMIT_RPM: z.coerce.number().default(100),
+  // IPv6 network length that counts as ONE client. An end site is handed at least a /64, so
+  // its owner rotates the low bits for free; keying on the full address handed out a fresh
+  // bucket per request (RCD-25). 64 is the smallest standard allocation — lower it (56, 48)
+  // to group harder, raise it only for a network you know assigns single addresses.
+  RATE_LIMIT_IPV6_PREFIX: z.preprocess(emptyToUndefined, z.coerce.number().int().min(16).max(128).default(64)),
+  // Most rate-limit buckets held at once — the limiter's memory bound. Beyond it, callers
+  // without a bucket share ONE overflow bucket until the sweep frees room, so a flood of
+  // identities can neither grow the process nor earn a quota each (security/rate-limiter.ts).
+  RATE_LIMIT_MAX_BUCKETS: z.preprocess(emptyToUndefined, z.coerce.number().int().min(1).default(100000)),
   // Wildcard by default because the dataset is public and meant to be read from browsers.
   // A specific origin additionally turns on Access-Control-Allow-Credentials, which the
   // spec forbids alongside `*` (security/cors.ts).

@@ -105,7 +105,9 @@ Edit `.env`. The most important variables (all read from the process environment
 | `CACHE_MAX_AGE` | `60` | `Cache-Control: max-age` seconds (`0` → `no-cache`) |
 | `REQUEST_TIMEOUT_MS` | `10000` | Request-level timeout (`0` disables) |
 | `API_KEYS` | _(empty)_ | Comma-separated keys; empty = open access |
-| `RATE_LIMIT_RPM` | `100` | Token-bucket rate limit per IP, per minute |
+| `RATE_LIMIT_RPM` | `100` | Token-bucket rate limit per client, per minute |
+| `RATE_LIMIT_IPV6_PREFIX` | `64` | IPv6 network length counted as one client |
+| `RATE_LIMIT_MAX_BUCKETS` | `100000` | Most clients metered at once; the rest share one overflow bucket |
 | `CORS_ORIGIN` | `*` | Allowed CORS origin |
 | `MAX_BODY_SIZE` | `65536` | Max request body size in bytes |
 | `MEDIA_BASE_URL` | `/dedalo/media` | Base URL prefix for media in AV fragment responses |
