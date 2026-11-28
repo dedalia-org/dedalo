@@ -277,8 +277,9 @@ function keyGuard(item: AddressedItem, scope: AddressScope): RecordAddress['refu
 
 /**
  * The guard on a record the Zotero KEY matched (no call-number), asked by the
- * executor inside the record's transaction (`MappedRecord.matchGuard`): its
- * stored key(s), read under the row lock. The match was made at plan time — a
+ * executor inside the record's transaction (`MappedRecord.matchGuard`) — on the
+ * plan's match, or on the holder the executor found under the key's claim
+ * (RCD-22): its stored key(s), read under the row lock. The match was made at plan time — a
  * legacy bare-key record may since have been BOUND by a concurrent run of
  * ANOTHER library (first claim binds, T1-7 library ruling 2026-11-27; U08
  * review): a record that now holds a key, none of them this item's own, is
@@ -312,8 +313,10 @@ function addressRecord(
 	byKey: MappedRecord,
 	scope: AddressScope,
 ): { record: MappedRecord } | { refusal: string } {
+	// No call-number: the key's record — matched now, or found by the executor
+	// under the key's claim when the plan said "create" (RCD-22: a concurrent run
+	// created it since) — is written only past the guard.
 	if (item.address === null) {
-		if (byKey.sectionId === null) return { record: byKey };
 		return { record: { ...byKey, matchGuard: matchedKeyGuard(item, scope) } };
 	}
 	if (byKey.sectionId !== null && byKey.sectionId !== item.address) {

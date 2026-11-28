@@ -52,7 +52,7 @@ import {
 import { dirname, resolve } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import { INT4_MAX } from '../../src/core/concepts/section_id.ts';
-import { sql, withTransaction } from '../../src/core/db/postgres.ts';
+import { acquireValueClaimLock, sql, withTransaction } from '../../src/core/db/postgres.ts';
 import { ensureRecordGenerationTable } from '../../src/core/db/record_generation.ts';
 import type { ApiNotice } from '../../src/core/errors/index.ts';
 import { getLabels } from '../../src/core/labels/catalog.ts';
@@ -1502,6 +1502,62 @@ describe('the Zotero key is checked in the WHOLE section; a record the importer 
 		expect(await recordsWithKey(key('TK1'))).toEqual([mine]);
 	});
 
+	test("RCD-22: the key's record CREATED outside her scope by a concurrent run after this run looked — the run waits on the key's claim, then the item is refused (perm.out_of_scope); no second record takes the key", async () => {
+		// RED before: the plan said "create" and nothing looked again — a second
+		// record with the key, after which every run carrying it is refused.
+		let release: () => void = () => {};
+		const hold = new Promise<void>((resolveHold) => {
+			release = resolveHold;
+		});
+		let signalReady: (value: { pid: number; holder: number }) => void = () => {};
+		const ready = new Promise<{ pid: number; holder: number }>((resolveReady) => {
+			signalReady = resolveReady;
+		});
+		// The other run: it holds the key's claim and has created its record in
+		// project Q, uncommitted, when this run plans.
+		const writer = withTransaction(async () => {
+			const pidRows = (await sql.unsafe('SELECT pg_backend_pid() AS pid')) as { pid: number }[];
+			await acquireValueClaimLock('test3', 'test162', uri('GK5'));
+			const holder = await createDoorRecord('test3', AUTHZ_PROJECT_Q, [
+				code(uri('GK5')),
+				title(FOREIGN_TITLE),
+			]);
+			signalReady({ pid: Number(pidRows[0]?.pid ?? 0), holder });
+			await hold;
+		});
+		const { pid, holder } = await ready;
+		const importing = runEnvelope(
+			{
+				files_data: stage(
+					'gk-claim.json',
+					[{ id: uri('GK5'), title: `${RUN} GK5 mine` }],
+					[],
+					control.userId,
+				),
+			},
+			control,
+		);
+		const blocked = await waitUntilBlockedBy(pid, 15_000);
+		release();
+		await writer;
+		const { report } = await importing;
+		expect(blocked).toBe(true);
+		expect({ created: report.created, updated: report.updated }).toEqual({
+			created: 0,
+			updated: 0,
+		});
+		expect(report.refused).toEqual([
+			{
+				item: key('GK5'),
+				code: 'perm.out_of_scope',
+				message: expect.stringContaining(`record ${holder}, which you may not change`),
+			},
+		]);
+		expect(await recordsWithKey(key('GK5'))).toEqual([holder]);
+		expect(await recordsNamed(`${RUN} GK5 mine`)).toEqual([]);
+		expect(await titlesOf(holder)).toEqual([FOREIGN_TITLE]);
+	});
+
 	test('the served twins: a key held by a record IN her scope is updated; a global admin updates the record of ANY project — no refusal, no alert', async () => {
 		const mine = await createDoorRecord('test3', AUTHZ_PROJECT_P, [
 			code(key('GK4')),
@@ -1698,6 +1754,70 @@ describe('identity: the Zotero key, its full URI, duplicates', () => {
 		expect(await recordsWithCode(uri('RB'))).toHaveLength(1);
 	});
 
+	test('RCD-22: a legacy record that APPEARS after this run planned "create" is found under the key\'s claim — and still guarded: bound by another library meanwhile, the item is refused (resource.conflict), never re-keyed', async () => {
+		// A pause after the plan: this test holds the item's key claim, so the run
+		// plans (no holder), then waits in the record's transaction.
+		let releaseClaim: () => void = () => {};
+		const claimHold = new Promise<void>((resolveHold) => {
+			releaseClaim = resolveHold;
+		});
+		let claimTaken: (pid: number) => void = () => {};
+		const claimPid = new Promise<number>((resolveTaken) => {
+			claimTaken = resolveTaken;
+		});
+		const claimer = withTransaction(async () => {
+			const pidRows = (await sql.unsafe('SELECT pg_backend_pid() AS pid')) as { pid: number }[];
+			await acquireValueClaimLock('test3', 'test162', uri('LA'));
+			claimTaken(Number(pidRows[0]?.pid ?? 0));
+			await claimHold;
+		});
+		const holderPid = await claimPid;
+		const importing = run({
+			files_data: stage('la.json', [{ id: uri('LA'), title: `${RUN} LA mine` }]),
+		});
+		expect(await waitUntilBlockedBy(holderPid, 15_000)).toBe(true);
+		// Planned: no holder. NOW a legacy bare-key record exists…
+		const legacy = await seedCode('LA', key('LA'));
+		// …and another library's run is binding it, uncommitted (its row lock held).
+		let releaseBinder: () => void = () => {};
+		const binderHold = new Promise<void>((resolveHold) => {
+			releaseBinder = resolveHold;
+		});
+		let binderBound: (pid: number) => void = () => {};
+		const binderPid = new Promise<number>((resolveBound) => {
+			binderBound = resolveBound;
+		});
+		const binder = withTransaction(async () => {
+			const pidRows = (await sql.unsafe('SELECT pg_backend_pid() AS pid')) as { pid: number }[];
+			await sql.unsafe(
+				`UPDATE ${TABLE} SET string = jsonb_set(string, '{test162}', $1::text::jsonb) WHERE section_tipo = 'test3' AND section_id = $2`,
+				[JSON.stringify([{ id: 1, lang: 'lg-nolan', value: groupUri('LA') }]), legacy],
+			);
+			binderBound(Number(pidRows[0]?.pid ?? 0));
+			await binderHold;
+		});
+		const bindingPid = await binderPid;
+		releaseClaim();
+		await claimer;
+		// The claimed lookup finds the legacy record; its guard waits on the binder.
+		const guardWaited = await waitUntilBlockedBy(bindingPid, 15_000);
+		releaseBinder();
+		await binder;
+		const report = await importing;
+		expect(guardWaited).toBe(true);
+		expect({ created: report.created, updated: report.updated }).toEqual({
+			created: 0,
+			updated: 0,
+		});
+		expect(report.refused.find((entry) => entry.item === key('LA'))?.code).toBe(
+			'resource.conflict',
+		);
+		expect((await itemsOf(legacy, 'string', 'test162')).map((i) => i.value)).toEqual([
+			groupUri('LA'),
+		]);
+		expect(await recordsNamed(`${RUN} LA mine`)).toEqual([]);
+	});
+
 	test('a library-less item (bare id) matches a stored bare key only — never a library-scoped record', async () => {
 		const scoped = await seedCode('NL', uri('NL'));
 		const bare = await run({
@@ -1813,6 +1933,25 @@ describe('identity: the Zotero key, its full URI, duplicates', () => {
 			created: 1,
 			updated: 0,
 		});
+	});
+
+	test('RCD-22: the same export submitted twice AT ONCE — one record holds the key (one created, one updated), and the next run is not refused', async () => {
+		// RED before: both runs planned "create" and both created — two records
+		// with one key, and every later run carrying it refused resource.conflict.
+		const reports = await Promise.all([
+			run({ files_data: stage('twice-a.json', [{ id: uri('TW'), title: `${RUN} TW a` }]) }),
+			run({ files_data: stage('twice-b.json', [{ id: uri('TW'), title: `${RUN} TW b` }]) }),
+		]);
+		expect(reports.map((report) => report.refused)).toEqual([[], []]);
+		expect(reports.map((report) => report.created).sort()).toEqual([0, 1]);
+		expect(reports.map((report) => report.updated).sort()).toEqual([0, 1]);
+		const holders = await recordsWithCode(uri('TW'));
+		expect(holders).toHaveLength(1);
+		const again = await run({
+			files_data: stage('twice-c.json', [{ id: uri('TW'), title: `${RUN} TW c` }]),
+		});
+		expect({ created: again.created, updated: again.updated }).toEqual({ created: 0, updated: 1 });
+		expect(await recordsNamed(`${RUN} TW c`)).toEqual(holders);
 	});
 
 	test('one Zotero key twice in one batch refuses the run, nothing written', async () => {

@@ -76,7 +76,7 @@ import type { MatrixJsonbColumn } from '../db/matrix.ts';
 import { DedaloError } from '../errors/index.ts';
 import { decodeHtmlSpecialChars } from '../resolve/html_text.ts';
 import type { Principal } from '../security/permissions.ts';
-import type { LinkField, MappedField, MappedRecord } from './import_execute.ts';
+import type { CodeClaim, LinkField, MappedField, MappedRecord } from './import_execute.ts';
 
 /** The component an identifier is matched against: the section's CODE component. */
 export interface ImportCodeTarget {
@@ -680,7 +680,7 @@ export async function resolveMappedCodes(
 		target === undefined
 			? noSearch
 			: (filter, subject) => candidateIds(target, filter, { principal, options: {}, subject });
-	return resolveBatch(mapped, target, label, search);
+	return resolveBatch(mapped, { target, label, search, unscoped: false });
 }
 
 /**
@@ -715,7 +715,7 @@ export async function resolveMappedCodesInWholeSection(
 	}
 	const target = idTarget && { sectionTipo, componentTipo: idTarget.componentTipo };
 	const search = target === undefined ? noSearch : wholeSectionSearch(target);
-	const records = await resolveBatch(mapped, target, label, search);
+	const records = await resolveBatch(mapped, { target, label, search, unscoped: true });
 	return records.map((record) =>
 		record.sectionId === null ? record : { ...record, unscopedMatch: true as const },
 	);
@@ -724,25 +724,56 @@ export async function resolveMappedCodesInWholeSection(
 /** The search of a batch with no code component: never asked (`resolveBatch`). */
 const noSearch: CandidateSearch = async () => [];
 
+/** How one batch is resolved: the code component, the refusal's label, the search, its scope. */
+interface BatchLookup {
+	target: ImportCodeTarget | undefined;
+	label: string;
+	search: CandidateSearch;
+	/** The search sees the whole section (`resolveMappedCodesInWholeSection`). */
+	unscoped: boolean;
+}
+
 /** The batch law of {@link resolveMappedCodes}, over whichever search narrows. */
 async function resolveBatch(
 	mapped: readonly CodedRecord[],
-	target: ImportCodeTarget | undefined,
-	label: string,
-	search: CandidateSearch,
+	lookup: BatchLookup,
 ): Promise<MappedRecord[]> {
 	const records: MappedRecord[] = [];
 	const seen = new Set<string>();
 	for (const record of mapped) {
 		const sectionId =
-			target === undefined ? null : await addressForRecord(record, seen, target, label, search);
+			lookup.target === undefined
+				? null
+				: await addressForRecord(record, seen, { ...lookup, target: lookup.target });
 		records.push({
 			sectionId,
 			fields: record.fields,
 			...(record.links === undefined ? {} : { links: record.links }),
+			...claimOf(record, lookup),
 		});
 	}
 	return records;
+}
+
+/**
+ * The record's identifier CLAIM for the executor (`MappedRecord.codeClaim`,
+ * RCD-22): the plan was made outside any transaction, so a record planned as a
+ * create or an address claims its spellings and asks THIS lookup again, in its
+ * transaction. None without an identifier or a code component.
+ */
+function claimOf(record: CodedRecord, lookup: BatchLookup): { codeClaim?: CodeClaim } {
+	const target = lookup.target;
+	if (target === undefined || record.code === null) return {};
+	const codes = [record.code, ...(record.altCodes ?? [])].map((code) => code.trim());
+	return {
+		codeClaim: {
+			sectionTipo: target.sectionTipo,
+			componentTipo: target.componentTipo,
+			codes: codes.filter((code) => code !== ''),
+			holder: () => holderOfRecord(record, target, lookup.search),
+			...(lookup.unscoped ? { unscoped: true as const } : {}),
+		},
+	};
 }
 
 /** Claim one code for this batch, refusing a code another record already carried. */
@@ -760,13 +791,28 @@ function claimBatchCode(code: string, seen: Set<string>, label: string): void {
 async function addressForRecord(
 	record: CodedRecord,
 	seen: Set<string>,
-	target: ImportCodeTarget,
-	label: string,
-	search: CandidateSearch,
+	lookup: BatchLookup & { target: ImportCodeTarget },
 ): Promise<number | null> {
 	if (record.code === null) return null;
-	claimBatchCode(record.code, seen, label);
-	const scoped = await holderOfCodes([record.code, ...(record.altCodes ?? [])], target, search);
+	claimBatchCode(record.code, seen, lookup.label);
+	return holderOfRecord(record, lookup.target, lookup.search);
+}
+
+/**
+ * The record holding a coded record's identifier: its spellings first, then —
+ * only when none holds them — its legacy `fallbackCodes`. Asked at plan time
+ * and again under the executor's claim ({@link claimOf}).
+ */
+async function holderOfRecord(
+	record: CodedRecord,
+	target: ImportCodeTarget,
+	search: CandidateSearch,
+): Promise<number | null> {
+	const scoped = await holderOfCodes(
+		[record.code ?? '', ...(record.altCodes ?? [])],
+		target,
+		search,
+	);
 	const fallback = record.fallbackCodes ?? [];
 	if (scoped !== null || fallback.length === 0) return scoped;
 	return holderOfCodes(fallback, target, search);

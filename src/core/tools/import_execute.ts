@@ -67,7 +67,7 @@ import { getImportAppendPolicy, isDerivedModel } from '../components/registry.ts
 import { BULK_PROCESS_TIPOS } from '../concepts/section.ts';
 import { INT4_MAX } from '../concepts/section_id.ts';
 import { readExistingSectionIds } from '../db/matrix.ts';
-import { withTransaction } from '../db/postgres.ts';
+import { acquireValueClaimLock, withTransaction } from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { isDedaloError } from '../errors/index.ts';
 import type { ErrorCode } from '../errors/registry.ts';
@@ -202,9 +202,39 @@ export interface MappedRecord {
 	 * another library may have bound a legacy record since — U08 review).
 	 */
 	matchGuard?: RecordAddress['refusalFor'];
+	/**
+	 * The identifier this record carries, as the plan's lookup found it
+	 * (import_code_lookup.ts `resolveMappedCodes` and its whole-section twin).
+	 * A record planned as a CREATE or an ADDRESS claims it FIRST in its
+	 * transaction and asks the lookup again under the claim (`claimedRecord`,
+	 * RCD-22): the plan was made outside any transaction, so a concurrent run may
+	 * have created the holder since. Ignored on a record the plan matched (its
+	 * row lock serialises it, and `matchGuard` re-checks it).
+	 */
+	codeClaim?: CodeClaim;
 	fields: MappedField[];
 	/** Links resolved in the record's transaction (absent = none). */
 	links?: LinkField[];
+}
+
+/**
+ * One record's identifier claim (`MappedRecord.codeClaim`): the code component
+ * it lives in, every spelling of it, and the plan's own lookup to ask again.
+ */
+export interface CodeClaim {
+	/** The section whose code component holds the identifier (the one imported into). */
+	sectionTipo: string;
+	/** The code component. */
+	componentTipo: string;
+	/** Every spelling the lookup matched (the identifier and its `altCodes`): each claimed. */
+	codes: readonly string[];
+	/** The plan's lookup, asked again: the record holding the identifier now, or null. */
+	holder: () => Promise<number | null>;
+	/**
+	 * The lookup saw the WHOLE section: a holder found under the claim is an
+	 * `unscopedMatch` (asked of the record door as a record before any field).
+	 */
+	unscoped?: true;
 }
 
 /** What happened to one input record, in input order. */
@@ -630,13 +660,16 @@ async function writeMappedRecord(
 	issues: RecordIssues,
 ): Promise<RecordOutcome> {
 	const failed = issues.failed;
-	// FIRST, before the create and every field write: the record's iri label
-	// locks, once each, in sorted fold order (T0-12 — no crossed-order deadlock),
-	// THEN its link-name locks, sorted too. One global order (labels, then
-	// links, then records) leaves no cycle between two records of two runs.
-	const locks = await lockRecordLabels(record, sectionTipo, dataLang);
-	await lockRecordLinks(record);
-	const written = await recordTargetFor(record, sectionTipo, principal, bulkProcessId, issues);
+	// FIRST, before the create and every field write: the record's identifier
+	// claim (RCD-22 — its spellings, sorted, and the plan's lookup asked again),
+	// THEN its iri label locks, once each, in sorted fold order (T0-12 — no
+	// crossed-order deadlock), THEN its link-name locks, sorted too. One global
+	// order (identifiers, labels, links, then records) leaves no cycle between
+	// two records of two runs.
+	const claimed = await claimedRecord(record, sectionTipo, issues);
+	const locks = await lockRecordLabels(claimed, sectionTipo, dataLang);
+	await lockRecordLinks(claimed);
+	const written = await recordTargetFor(claimed, sectionTipo, principal, bulkProcessId, issues);
 	const { sectionId, matchedId } = written;
 	const wasCreated = matchedId === null;
 	const userId = principal.userId;
@@ -760,6 +793,57 @@ async function writeMappedRecord(
 		});
 	}
 	return { sectionId, wasCreated, failed };
+}
+
+/**
+ * THE IDENTIFIER CLAIM (audit RCD-22). The plan turned the record's identifier
+ * into an address OUTSIDE any transaction, so "no holder" may be stale: a
+ * concurrent run of the same export creates the holder in between, and a
+ * create here would be a SECOND record with one key — after which every run
+ * carrying it is refused as ambiguous. So a record planned as a CREATE or an
+ * ADDRESS claims every spelling of its identifier (the value-claim lock, sorted)
+ * and asks the plan's lookup again UNDER the claim: a concurrent claimant has
+ * committed by then (READ COMMITTED sees its holder) or has not started.
+ * A record the plan MATCHED is returned as it is.
+ */
+async function claimedRecord(
+	record: MappedRecord,
+	sectionTipo: string,
+	issues: RecordIssues,
+): Promise<MappedRecord> {
+	const claim = record.codeClaim;
+	if (claim === undefined || record.sectionId !== null) return record;
+	for (const code of [...new Set(claim.codes)].sort()) {
+		await acquireValueClaimLock(claim.sectionTipo, claim.componentTipo, code);
+	}
+	return reconciledRecord(record, claim, await claim.holder(), { sectionTipo, issues });
+}
+
+/**
+ * The record as the claimed lookup found it: no holder → as planned; a holder
+ * and no address → written INTO the holder, as the update a sequential run
+ * makes (an `unscopedMatch` when the lookup saw the whole section); an address
+ * whose identifier is held by ANOTHER record → refused (`resource.conflict`),
+ * never a second holder.
+ */
+function reconciledRecord(
+	record: MappedRecord,
+	claim: CodeClaim,
+	holder: number | null,
+	scope: { sectionTipo: string; issues: RecordIssues },
+): MappedRecord {
+	if (holder === null) return record;
+	const address = record.address;
+	if (address === undefined) {
+		return { ...record, sectionId: holder, ...(claim.unscoped ? { unscopedMatch: true } : {}) };
+	}
+	if (holder === address.sectionId) return record;
+	const message = `the identifier '${claim.codes[0]}' this item carries is held by record ${holder} — created since this import looked — not by record ${address.sectionId}, the record it is addressed at. The import cannot tell which record the item means, so it was not imported. Correct the address, or resolve the two records first.`;
+	throw refusedRecord(
+		{ code: 'resource.conflict', message, sectionId: address.sectionId },
+		scope.sectionTipo,
+		scope.issues,
+	);
 }
 
 /** The record's link-name locks (import_link.ts), after its label locks. */
