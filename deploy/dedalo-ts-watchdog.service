@@ -20,17 +20,17 @@ Type=oneshot
 # rollback it just started. Match --socket to SERVER_UNIX_SOCKET in
 # ../private/.env (canonical: /run/dedalo/dedalo_ts.sock).
 #
-# ExecStart points at the OUT-OF-TREE install (ROOT_BIN_DIR/), like the
+# ExecStart points at the OUT-OF-TREE install (@ROOT_BIN_DIR@/), like the
 # rollback unit: the probe must keep running while the app tree is mid-swap
 # or gone. Install + refresh after updates (docs/install/manual_host.md):
-#   sudo install -m 0755 "$SRC"/deploy/dedalo-ts-watchdog.sh ROOT_BIN_DIR/
-#   (SRC: a root-owned copy of the release verified against its sha256 — the
+#   sudo install -m 0755 "$SRC"/deploy/dedalo-ts-watchdog.sh "$ROOT_BIN_DIR"/
+#   ($SRC: a root-owned copy of the release verified against its sha256 — the
 #   installer refreshes these with --refresh-units; never the instance's own tree)
 # It runs as root (it starts the restart and rollback units) and only READS the
 # update sentinel, to choose the remedy. The code-backup root is PINNED with
 # --backup-root — never resolved from .env, a file the service user writes; keep
 # it equal to the rollback unit's.
-ExecStart=ROOT_BIN_DIR/dedalo-ts-watchdog.sh \
+ExecStart=@ROOT_BIN_DIR@/dedalo-ts-watchdog.sh \
     --socket /run/dedalo/dedalo_ts.sock \
     --app-dir INSTANCE_DIR/master_dedalo \
     --backup-root INSTANCE_DIR/backups/code \

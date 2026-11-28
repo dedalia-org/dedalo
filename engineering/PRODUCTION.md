@@ -363,7 +363,7 @@ installer render places things by them:
    `--socket`. A template WITHOUT its drop-in runs `ExecStart=/bin/false`
    (the rollback's `ExecCondition` too) — fail-closed, never as root. The
    hand-installed units
-   under `deploy/*.service` carry `INSTANCE_DIR`, `ROOT_BIN_DIR` and
+   under `deploy/*.service` carry `INSTANCE_DIR`, `@ROOT_BIN_DIR@` and
    `DEDALO_USER`, rendered per host by `docs/install/manual_install.md`.
 
 Gates: `test/unit/code_update.test.ts` (*the instance-dir rule* — the full
@@ -999,15 +999,15 @@ that separation is the isolation itself. So it is **its own unit**,
 applies a unit's `EnvironmentFile=` to `+` lines too, and the set reads
 `INSTANCE_DIR/private/.env`, which `DEDALO_USER` writes — its `LD_PRELOAD` or `PATH` would
 run as root. The root unit has no `EnvironmentFile=`, runs both scripts from the root-owned
-`ROOT_BIN_DIR` (outside the instance dir — §2.2), and keeps its verdict (`/var/lib/dedalo/backup-site-builder`) and its
+the root bin directory (outside the instance dir — §2.2), and keeps its verdict (`/var/lib/dedalo/backup-site-builder`) and its
 destination (`/var/backups/dedalo-site-builder`, created `0700 root:root` under the unit's
 `UMask=0077`) outside every tree `DEDALO_USER` owns. The destination holds credentials:
 treat the whole backup tree as secret material, which store 4 already made true. The
 failure alarm (`dedalo-backup-alert@.service`) runs as `DEDALO_USER` (journal access through
-`systemd-journal`), also from `ROOT_BIN_DIR`. Leg E2 of
+`systemd-journal`), also from the root bin directory. Leg E2 of
 `test/unit/operator_commands_tripwire.test.ts` holds every shipped unit, RENDERED for three
 layouts, to this: no root line beside an `EnvironmentFile=`, nothing run as root from outside
-`ROOT_BIN_DIR` (or a system binary), nothing root executes inside the instance dir, no root write into a tree `DEDALO_USER` owns, no root line naming such a tree
+the root bin directory (or a system binary), nothing root executes inside the instance dir, no root write into a tree `DEDALO_USER` owns, no root line naming such a tree
 except the read-only watchdog, and no root-run rollback or watchdog without a pinned
 `--backup-root`. The rollback unit (`dedalo-ts-rollback.service`) therefore does its file work
 as `DEDALO_USER` and only its fixed `systemctl` restart as root (`ExecStartPost=+`), like the
@@ -1968,8 +1968,8 @@ running DEDALO_ENGINE_VERSION. The rollback script only logs the two fields.
 The swap renames the whole app tree; in the crash window between its two
 renames there is NO tree at `<instance dir>/master_dedalo` — an in-tree
 rollback script would vanish exactly when `OnFailure=` needs it. The units
-therefore execute the INSTALLED copies in the root-owned `ROOT_BIN_DIR`
-(§2.2: outside the instance dir, next to the pinned runtime `ROOT_BIN_DIR/bun`),
+therefore execute the INSTALLED copies in the root-owned root bin directory (`@ROOT_BIN_DIR@`)
+(§2.2: outside the instance dir, next to the pinned runtime `@ROOT_BIN_DIR@/bun`),
 never the shipped copies inside `deploy/`. One-time install (worked example:
 `ROOT_BIN_DIR=/opt/dedalo/bin`), FROM a root-owned copy of the release verified
 against its sha256 (`$SRC`, docs/install/manual_install.md `host_runtime`) — never
@@ -1977,17 +1977,16 @@ from the instance dir, which the service user can rewrite (RCD-04; the installer
 instances re-stage with `--refresh-units`):
 
 ```sh
-cd "$SRC"
 sudo install -d -o root -g root -m 0755 /opt/dedalo/bin
-sudo install -m 0755 deploy/dedalo-code-rollback.sh /opt/dedalo/bin/
-sudo install -m 0755 deploy/dedalo-ts-watchdog.sh   /opt/dedalo/bin/
+sudo install -m 0755 "$SRC"/deploy/dedalo-code-rollback.sh /opt/dedalo/bin/
+sudo install -m 0755 "$SRC"/deploy/dedalo-ts-watchdog.sh   /opt/dedalo/bin/
 # What the backup units run (the set as DEDALO_USER, store 5 as root, the alarm — §6):
-sudo install -m 0755 deploy/dedalo-backup-step.sh deploy/dedalo-db-backup.sh \
-    deploy/dedalo-tree-backup.sh deploy/dedalo-site-builder-backup.sh \
-    deploy/dedalo-backup-alert.sh /opt/dedalo/bin/
+sudo install -m 0755 "$SRC"/deploy/dedalo-backup-step.sh "$SRC"/deploy/dedalo-db-backup.sh \
+    "$SRC"/deploy/dedalo-tree-backup.sh "$SRC"/deploy/dedalo-site-builder-backup.sh \
+    "$SRC"/deploy/dedalo-backup-alert.sh /opt/dedalo/bin/
 ```
 
-`ROOT_BIN_DIR` and every directory above it stay **root-owned**: a user who
+The root bin directory and every directory above it stays **root-owned**: a user who
 owns a parent can rename `bin/` and put their own scripts where root runs
 them. The INSTANCE DIR is the opposite — the service user's — because the
 swap renames the tree inside it; its parent may be root's (§2.2).
@@ -2018,7 +2017,7 @@ silently. An install that relocated backups needs no unit edit; pinning
   (`deploy/dedalo-ts-watchdog.sh`) sees a red `/health` with a pending
   unconfirmed sentinel and starts the rollback unit instead of a restart.
 
-`dedalo-code-rollback.sh` (the `ROOT_BIN_DIR` copy) distinguishes FOUR
+`dedalo-code-rollback.sh` (the root bin directory's copy) distinguishes FOUR
 states of the sentinel and logs which one it saw:
 
 1. **pending, backupDir exists, no usable tree at APP_DIR** — the crash landed

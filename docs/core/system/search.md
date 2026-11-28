@@ -53,7 +53,7 @@ flowchart TB
     CONF -->|"Phase B"| ASM["assemble SELECT/FROM/JOIN/WHERE/ORDER<br/>+ projects filter + UNION"]
     ASM -->|"{sql, params}"| EXEC["sql.unsafe(sql, params) (Bun.sql)"]
     EXEC --> ROWS["decoded matrix rows"]
-    JS -. "mode 'related'" .-> REL["search_related.ts<br/>(inverse refs / breakdown / count)"]
+    JS -. "mode 'related'" .-> RELN["search_related.ts<br/>(inverse refs / breakdown / count)"]
 ```
 
 !!! warning "Two entry doors, one gate"

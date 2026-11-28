@@ -11,16 +11,16 @@
 # every night failed in silence, and a silent backup is believed. See
 # deploy/dedalo-backup-alert.sh for what it does and why those channels.
 #
-#   sudo install -m 0755 "$SRC"/deploy/dedalo-backup-alert.sh ROOT_BIN_DIR/
+#   sudo install -m 0755 "$SRC"/deploy/dedalo-backup-alert.sh "$ROOT_BIN_DIR"/
 #   sudo cp "$SRC"/deploy/dedalo-backup-alert@.service /etc/systemd/system/
-#   (SRC: a root-owned copy of the release verified against its sha256 — the
+#   ($SRC: a root-owned copy of the release verified against its sha256 — the
 #   installer refreshes these with --refresh-units; never the instance's own tree)
 #
 # It runs as DEDALO_USER, like the backup's own stores (2026-10-12; it ran as root
 # from the app tree before — a script DEDALO_USER could edit, run as root, writing
 # into a directory DEDALO_USER owns). It writes BACKUP_FAILED into the backup state
 # directory, which is DEDALO_USER's, and reads the failed unit's journal through
-# the systemd-journal group. The script is the ROOT-OWNED ROOT_BIN_DIR/ copy, so
+# the systemd-journal group. The script is the ROOT-OWNED @ROOT_BIN_DIR@/ copy, so
 # the user it runs as cannot change what it runs. A failure of the root store
 # (dedalo-backup-site-builder.service) lands here too: its own verdict stays in its
 # root-owned state directory, the alarm in the one the maintenance panel reads.
@@ -39,4 +39,4 @@ Environment=DEDALO_BACKUP_STATE_DIR=INSTANCE_DIR/backups
 # Optional local mail; see the script's header. Set it with `systemctl edit`,
 # not in ../private/.env (append-only, documented keys only).
 #Environment=DEDALO_BACKUP_MAILTO=collections@museum.example
-ExecStart=ROOT_BIN_DIR/dedalo-backup-alert.sh %i
+ExecStart=@ROOT_BIN_DIR@/dedalo-backup-alert.sh %i

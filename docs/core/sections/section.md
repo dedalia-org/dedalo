@@ -191,8 +191,8 @@ flowchart TB
     C -->|read directly| MR["MatrixRecord (db/matrix.ts)"]
     C -->|persist| WRITE["record_write.ts: persistRecordKeys / persistRecordColumns"]
     WRITE --> DB[("matrix table")]
-    C -->|write locator| REL["relations/save.ts (per component family)"]
-    REL -.shares.- MR
+    C -->|write locator| RELN["relations/save.ts (per component family)"]
+    RELN -.shares.- MR
 ```
 
 ## Examples

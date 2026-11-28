@@ -3,7 +3,7 @@
 # CODE-UPDATE ROLLBACK — restore the previous code tree after a failed update.
 #
 # INSTALLED OUT OF TREE. This file SHIPS at <repo>/deploy/, but its installed
-# home is the ROOT-OWNED bin dir OUTSIDE the instance dir (ROOT_BIN_DIR in the
+# home is the ROOT-OWNED bin dir OUTSIDE the instance dir ($ROOT_BIN_DIR in the
 # units: /opt/dedalo/bin/ by hand, /opt/dedalo/instances/<i>/bin/ from the
 # installer), alongside the pinned bun. The swap pipeline renames the
 # whole app tree; a rollback script living inside that tree vanishes in the
@@ -11,7 +11,7 @@
 # tree at APP_DIR, no script for systemd's OnFailure= to run). The units point
 # at the out-of-tree copy; refresh it after updating (PRODUCTION.md §12):
 #   sudo install -m 0755 "$SRC"/deploy/dedalo-code-rollback.sh /opt/dedalo/bin/
-#   (SRC: a root-owned copy of the release verified against its sha256 — the
+#   ($SRC: a root-owned copy of the release verified against its sha256 — the
 #   installer refreshes these with --refresh-units; never the instance's own tree)
 #
 # EVERY MOVE STAYS INSIDE THE INSTANCE DIR (engineering/PRODUCTION.md §2.2): the

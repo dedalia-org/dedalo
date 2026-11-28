@@ -11,7 +11,7 @@
 # (the units point there). The watchdog must stay runnable while the app tree
 # is mid-swap or gone. Refresh after updating (PRODUCTION.md §12):
 #   sudo install -m 0755 "$SRC"/deploy/dedalo-ts-watchdog.sh /opt/dedalo/bin/
-#   (SRC: a root-owned copy of the release verified against its sha256 — the
+#   ($SRC: a root-owned copy of the release verified against its sha256 — the
 #   installer refreshes these with --refresh-units; never the instance's own tree)
 #
 # Invoked by dedalo-ts-watchdog.service every 30 s (via the .timer). A GREEN

@@ -19,8 +19,8 @@
 #
 # So here: NO EnvironmentFile (the store reads the provisioner's own artifacts,
 # never the engine's .env), fixed Environment= lines, both scripts from the
-# ROOT-OWNED ROOT_BIN_DIR/ (install them there — engineering/PRODUCTION.md §6;
-# ROOT_BIN_DIR and every directory above it must be root's and OUTSIDE
+# ROOT-OWNED @ROOT_BIN_DIR@/ (install them there — engineering/PRODUCTION.md §6;
+# @ROOT_BIN_DIR@ and every directory above it must be root's and OUTSIDE
 # INSTANCE_DIR, or DEDALO_USER could rename it and plant its own scripts), and
 # a root-owned verdict and destination outside every tree DEDALO_USER writes.
 #
@@ -33,9 +33,9 @@
 # The destination holds root-owned 0600 credentials: it is created 0700 root:root
 # (UMask below) and the whole backup tree is secret material.
 #
-#   sudo install -m 0755 "$SRC"/deploy/dedalo-backup-step.sh "$SRC"/deploy/dedalo-site-builder-backup.sh ROOT_BIN_DIR/
+#   sudo install -m 0755 "$SRC"/deploy/dedalo-backup-step.sh "$SRC"/deploy/dedalo-site-builder-backup.sh "$ROOT_BIN_DIR"/
 #   sudo cp "$SRC"/deploy/dedalo-backup-site-builder.service /etc/systemd/system/
-#   (SRC: a root-owned copy of the release verified against its sha256 — the
+#   ($SRC: a root-owned copy of the release verified against its sha256 — the
 #   installer refreshes these with --refresh-units; never the instance's own tree)
 
 [Unit]
@@ -57,4 +57,4 @@ Environment="DEDALO_BACKUP_EXPECTED_STORES=site_builder"
 # 5. Every site-builder instance: its declaration + secrets, its workspaces root,
 #    each site's whole webspace (BOTH release stores and the two served symlinks),
 #    and its audit trail.
-ExecStart=ROOT_BIN_DIR/dedalo-backup-step.sh run --last site_builder ROOT_BIN_DIR/dedalo-site-builder-backup.sh /var/backups/dedalo-site-builder
+ExecStart=@ROOT_BIN_DIR@/dedalo-backup-step.sh run --last site_builder @ROOT_BIN_DIR@/dedalo-site-builder-backup.sh /var/backups/dedalo-site-builder

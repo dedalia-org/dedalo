@@ -289,7 +289,8 @@ Installer: [Production › `host_runtime`](production.md#host_runtime-bun-the-re
 
 ```shell
 V=<version>                                        # the release, for example 7.1.0
-REL=/var/lib/dedalo-install/release-$I
+REL=/var/lib/dedalo-install/release-by-hand        # one hand install at a time on a host
+/usr/bin/rm -rf "$REL"
 install -d -o root -g "$G" -m 0750 "$REL"
 cd "$REL"
 /usr/bin/curl -fsSL --proto =https --tlsv1.2 -o release.zip \
@@ -302,14 +303,14 @@ SRC=$(dirname "$(dirname "$(ls "$REL"/tree/scripts/install.ts "$REL"/tree/*/scri
 PIN=$(cat "$SRC/.bun-version")
 ```
 
-**From a checkout** instead of the archive (a version not published as an archive, for example), clone it into the same place and check out the release's tag. Run this in place of the `curl` and `unzip` lines, before setting `SRC`:
+**From a checkout** instead of the archive (a version not published as an archive, for example), clone it into the same place and check out the release's tag. Run this in place of the `curl` and `unzip` lines, before setting `$SRC`:
 
 ```shell
 /usr/bin/git clone https://github.com/dedalia-org/dedalo.git "$REL/tree"
 /usr/bin/git -C "$REL/tree" checkout "v$V"
 ```
 
-The archive step below leaves `.git` out of the release, so an instance built from a checkout reports its version as `<version>-dev`, with no build date, on `/health`, the login page and the Maintenance panel: only a published archive carries the build stamp. It runs the same code. `install_digest` on `/health` is `null` on every new install, the installer's included: it names the archive an in-app code update installed, and none has run yet. Its `data_version` carries only `state` (`ok`, `pending` while a data update is due, `ahead` when the database is newer than the code, `unknown` when it could not be read): `/health` answers without a session, so the version numbers are shown by `bun run update status` and the Maintenance panel. The archive holds the tree either at its top level or in one top-level directory; `SRC` is wherever `scripts/install.ts` is. Keep `$REL` until [`host_selinux`](#manual-host_selinux): the units and the policy module are copied from it, never from the instance's own tree.
+The archive step below leaves `.git` out of the release, so an instance built from a checkout reports its version as `<version>-dev`, with no build date, on `/health`, the login page and the Maintenance panel: only a published archive carries the build stamp. It runs the same code. `install_digest` on `/health` is `null` on every new install, the installer's included: it names the archive an in-app code update installed, and none has run yet. Its `data_version` carries only `state` (`ok`, `pending` while a data update is due, `ahead` when the database is newer than the code, `unknown` when it could not be read): `/health` answers without a session, so the version numbers are shown by `bun run update status` and the Maintenance panel. The archive holds the tree either at its top level or in one top-level directory; `$SRC` is wherever `scripts/install.ts` is. Keep `$REL` until [`host_selinux`](#manual-host_selinux): the units and the policy module are copied from it, never from the instance's own tree.
 
 A manual install is a tree, not a container image, so it is the one route that can follow a developer build: the nightly (`<next>-dev`) reaches a production or dev installation as a tree archive through the code update path, never as a docker image. A container installation runs tagged releases only (stable or beta tags), because docker images are immutable and the dev channel publishes none.
 
@@ -1215,21 +1216,20 @@ Hosts set up by hand before this page used a different unit set: `deploy/dedalo-
     | --- | --- |
     | `DEDALO_USER` | the service user. In `dedalo-backup-alert@.service` it is also the `Group=`: change that line when the group has another name. The other units set only `User=`, so they run with the user's primary group |
     | `INSTANCE_DIR` | the instance directory (the service user's) |
-    | `ROOT_BIN_DIR` | the root bin directory (root's, outside the instance directory) |
+    | `@ROOT_BIN_DIR@` | the root bin directory (root's, outside the instance directory) |
 
     Install the root-run scripts into the root bin directory, then render the units, substituting all three placeholders as whole words. Both come from `$SRC`, the root-owned release copy verified in [`host_runtime`](#manual-host_runtime) — never from the instance directory: its service user can rewrite those files, and root runs them:
 
     ```shell
     DEDALO_USER=dedalo INSTANCE_DIR=/opt/dedalo/app ROOT_BIN_DIR=/opt/dedalo/bin
-    cd "$SRC"
-    sudo install -m 0755 deploy/dedalo-code-rollback.sh deploy/dedalo-ts-watchdog.sh \
-      deploy/dedalo-backup-step.sh deploy/dedalo-db-backup.sh deploy/dedalo-tree-backup.sh \
-      deploy/dedalo-site-builder-backup.sh deploy/dedalo-backup-alert.sh "$ROOT_BIN_DIR/"
-    for unit in deploy/dedalo-ts*.service deploy/dedalo-ts*.timer deploy/dedalo-backup*.service deploy/dedalo-backup.timer; do
+    sudo install -m 0755 "$SRC"/deploy/dedalo-code-rollback.sh "$SRC"/deploy/dedalo-ts-watchdog.sh \
+      "$SRC"/deploy/dedalo-backup-step.sh "$SRC"/deploy/dedalo-db-backup.sh "$SRC"/deploy/dedalo-tree-backup.sh \
+      "$SRC"/deploy/dedalo-site-builder-backup.sh "$SRC"/deploy/dedalo-backup-alert.sh "$ROOT_BIN_DIR/"
+    for unit in "$SRC"/deploy/dedalo-ts*.service "$SRC"/deploy/dedalo-ts*.timer "$SRC"/deploy/dedalo-backup*.service "$SRC"/deploy/dedalo-backup.timer; do
       sed -e "s|\<DEDALO_USER\>|$DEDALO_USER|g" -e "s|\<INSTANCE_DIR\>|$INSTANCE_DIR|g" \
-          -e "s|\<ROOT_BIN_DIR\>|$ROOT_BIN_DIR|g" "$unit" | sudo tee "/etc/systemd/system/${unit#deploy/}" >/dev/null
+          -e "s|@ROOT_BIN_DIR@|$ROOT_BIN_DIR|g" "$unit" | sudo tee "/etc/systemd/system/${unit##*/}" >/dev/null
     done
-    grep -nE '\<(DEDALO_USER|INSTANCE_DIR|ROOT_BIN_DIR)\>' /etc/systemd/system/dedalo-ts*.service /etc/systemd/system/dedalo-backup*.service
+    grep -nE '\<(DEDALO_USER|INSTANCE_DIR)\>|@[A-Z_]+@' /etc/systemd/system/dedalo-ts*.service /etc/systemd/system/dedalo-backup*.service
     ```
 
     The last command must print nothing. The loop installs `deploy/dedalo-backup-alert@.service` as `/etc/systemd/system/dedalo-backup-alert@.service`: the **same name** as the installer's alert template, with a different body. A host running the single-unit set can therefore never also host instances of the installer or of this page: the installer refuses a host whose template differs, and this page's `host_units` stops on it. On the RHEL family, change `postgresql.service` to `postgresql-18.service` in the server unit's `After=` and `Wants=`. `SERVER_UNIX_SOCKET=/run/dedalo/dedalo_ts.sock` in `.env` must sit under the unit's `RuntimeDirectory`. Then `systemctl daemon-reload` and `systemctl enable --now dedalo-ts.service dedalo-ts-watchdog.timer dedalo-backup.timer`. The site is the [hand-written one](reverse_proxy.md#a-site-written-by-hand); the web server's user joins the service group, and the web server is then **restarted**.

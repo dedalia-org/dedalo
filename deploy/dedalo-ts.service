@@ -8,8 +8,8 @@
 #                  and backups/ — a code update renames the tree INSIDE it, so its
 #                  parent may stay root-owned (/home/my_domain.org/dedalo,
 #                  /opt/dedalo/app)
-#   ROOT_BIN_DIR   ROOT-OWNED, outside INSTANCE_DIR: the PINNED runtime
-#                  (ROOT_BIN_DIR/bun) and every script a root-started unit runs
+#   @ROOT_BIN_DIR@   ROOT-OWNED, outside INSTANCE_DIR: the PINNED runtime
+#                  (@ROOT_BIN_DIR@/bun) and every script a root-started unit runs
 #                  (/opt/dedalo/bin, /usr/local/lib/dedalo/<name>/bin)
 #
 #   sudo systemctl daemon-reload && sudo systemctl enable --now dedalo-ts
@@ -70,7 +70,7 @@ WorkingDirectory=INSTANCE_DIR/master_dedalo
 # The runtime is PINNED (.bun-version / package.json engines.bun) — point
 # ExecStart at the pinned binary, not a floating `bun` on PATH, so a stray
 # `bun upgrade` cannot change the production runtime (audit S2-36).
-ExecStart=ROOT_BIN_DIR/bun run src/server.ts
+ExecStart=@ROOT_BIN_DIR@/bun run src/server.ts
 
 # Socket directory (the "socket never appears / 502" trap). The server binds
 # SERVER_UNIX_SOCKET but does NOT create its parent dir. RuntimeDirectory=dedalo

@@ -26,7 +26,7 @@ one module:
 ```mermaid
 flowchart RL
     RES("resolve/ engines") -.-> ONT("ontology/resolver.ts")
-    REL("relations/ engines") -.-> ONT
+    RELN("relations/ engines") -.-> ONT
     SEC("section/read.ts") -.-> ONT
     subgraph descriptors["per-model descriptors"]
         STR("component_input_text/descriptor.ts") -.-> REG("components/registry.ts")
@@ -34,7 +34,7 @@ flowchart RL
         POR("component_portal/descriptor.ts") -.-> REG
     end
     REG -.-> RES
-    REG -.-> REL
+    REG -.-> RELN
     REG -.-> SEC
 ```
 

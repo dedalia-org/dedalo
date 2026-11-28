@@ -18,14 +18,14 @@
 # per-instance unit (deploy/systemd/dedalo-ts-rollback@.service).
 #
 # ExecStart points at the OUT-OF-TREE, root-owned copy of the script
-# (ROOT_BIN_DIR/) — NEVER at the copy inside the app tree. The swap
+# (@ROOT_BIN_DIR@/) — NEVER at the copy inside the app tree. The swap
 # pipeline renames the whole tree; in the crash window between its two
 # renames there is NO tree at INSTANCE_DIR/master_dedalo, and an in-tree
 # ExecStart would leave this unit unable to run exactly when it matters.
 # One-time install + refresh after updates (docs/install/manual_host.md):
-#   sudo install -d -o root -g root -m 0755 ROOT_BIN_DIR
-#   sudo install -m 0755 "$SRC"/deploy/dedalo-code-rollback.sh ROOT_BIN_DIR/
-#   (SRC: a root-owned copy of the release verified against its sha256 — the
+#   sudo install -d -o root -g root -m 0755 "$ROOT_BIN_DIR"
+#   sudo install -m 0755 "$SRC"/deploy/dedalo-code-rollback.sh "$ROOT_BIN_DIR"/
+#   ($SRC: a root-owned copy of the release verified against its sha256 — the
 #   installer refreshes these with --refresh-units; never the instance's own tree)
 # Every move the script makes stays INSIDE INSTANCE_DIR (the app tree, the
 # backup root below it, the failed tree's parking place under the backup root),
@@ -41,10 +41,10 @@ Description=Roll back a failed Dedalo code update to the previous tree
 Type=oneshot
 User=DEDALO_USER
 UMask=0027
-ExecCondition=ROOT_BIN_DIR/dedalo-code-rollback.sh --check \
+ExecCondition=@ROOT_BIN_DIR@/dedalo-code-rollback.sh --check \
     --app-dir INSTANCE_DIR/master_dedalo \
     --backup-root INSTANCE_DIR/backups/code
-ExecStart=ROOT_BIN_DIR/dedalo-code-rollback.sh --no-restart \
+ExecStart=@ROOT_BIN_DIR@/dedalo-code-rollback.sh --no-restart \
     --app-dir INSTANCE_DIR/master_dedalo \
     --backup-root INSTANCE_DIR/backups/code \
     --service dedalo-ts \

@@ -75,10 +75,13 @@ import { CONFIG_CATALOG } from '../../src/config/catalog/index.ts';
 // The alias rule ITSELF, not a copy of it: leg H holds the backup scripts' own
 // fallback table equal to the one the engine's readEnv applies.
 import { PHP_KEY_ALIASES } from '../../src/config/env.ts';
+import { OS_ROWS } from '../../src/core/install/host/os_support.ts';
 import {
 	backupStores,
 	instanceDropins,
+	renderTemplate,
 	siteBuilderBackupUnit,
+	UNIT_TEMPLATES,
 } from '../../src/core/install/host/systemd/render.ts';
 import { buildInstallPlan } from '../../src/core/install/install_plan.ts';
 import { systemdUnitNames } from '../helpers/deploy_artifact_corpus.ts';
@@ -1215,7 +1218,7 @@ describe('the site-builder backup script actually copies what it claims to', () 
  * A host layout BY ROLE (2026-10-12, owner decision): the trees DEDALO_USER owns —
  * on a rendered unit, everything under the INSTANCE DIR — and the root-owned dir a
  * root-run script must come from. The shipped units name both only through the
- * INSTANCE_DIR / ROOT_BIN_DIR placeholders, so the rules are judged on RENDERS of
+ * INSTANCE_DIR / @ROOT_BIN_DIR@ placeholders, so the rules are judged on RENDERS of
  * real layouts (MANUAL_LAYOUTS), never on one spelling.
  */
 interface RoleLayout {
@@ -1242,21 +1245,35 @@ const MANUAL_LAYOUTS = [
 	},
 ] as const;
 type ManualLayout = (typeof MANUAL_LAYOUTS)[number];
-/** The placeholders the shipped units carry — the render substitutes each WHOLE word. */
-const UNIT_PLACEHOLDERS = ['DEDALO_USER', 'INSTANCE_DIR', 'ROOT_BIN_DIR'] as const;
+/**
+ * The placeholders the shipped units carry, as the manual's sed substitutes them:
+ * DEDALO_USER / INSTANCE_DIR as WHOLE words (`s|\<NAME\>|value|g`), the root bin
+ * directory as the autoconf-style token `@ROOT_BIN_DIR@` (`s|@ROOT_BIN_DIR@|value|g`)
+ * — a token no shell variable can be spelled as, so the operator's `$ROOT_BIN_DIR`
+ * and the template's placeholder are never the same word.
+ */
+const WORD_PLACEHOLDERS = ['DEDALO_USER', 'INSTANCE_DIR'] as const;
+const ROOT_BIN_PLACEHOLDER = '@ROOT_BIN_DIR@';
+/** The sed expressions of the manual's unit loop, each EXACT (the render below is them). */
+const MANUAL_SED_EXPRESSIONS = [
+	'-e "s|\\<DEDALO_USER\\>|$DEDALO_USER|g"',
+	'-e "s|\\<INSTANCE_DIR\\>|$INSTANCE_DIR|g"',
+	'-e "s|@ROOT_BIN_DIR@|$ROOT_BIN_DIR|g"',
+] as const;
+/** Any autoconf-style placeholder: a rendered unit holding one was not rendered. */
+const UNRENDERED = /@[A-Z_]+@/;
 
-/** A shipped unit rendered for a layout — the doc's `sed -e 's|\<NAME\>|value|g'`, word for word. */
+/** A shipped unit rendered for a layout — the manual's sed, expression for expression. */
 function renderManualUnit(text: string, layout: ManualLayout): string {
-	const values: Record<(typeof UNIT_PLACEHOLDERS)[number], string> = {
+	const values: Record<(typeof WORD_PLACEHOLDERS)[number], string> = {
 		DEDALO_USER: layout.user,
 		INSTANCE_DIR: layout.instanceDir,
-		ROOT_BIN_DIR: layout.rootBinDir,
 	};
-	return UNIT_PLACEHOLDERS.reduce(
+	return WORD_PLACEHOLDERS.reduce(
 		(out, name) =>
 			out.replace(new RegExp(`(?<![A-Za-z0-9_])${name}(?![A-Za-z0-9_])`, 'g'), values[name]),
 		text,
-	);
+	).replaceAll(ROOT_BIN_PLACEHOLDER, layout.rootBinDir);
 }
 
 /** The role layout a render of `layout` is judged against. */
@@ -1357,6 +1374,17 @@ describe('no reference unit runs as root on anything DEDALO_USER can write (E2)'
 			const problems = rendered.flatMap(({ name, text }) =>
 				rootUnitProblems(name, text, roleLayoutOf(layout)),
 			);
+			// every placeholder rendered: none left, the retired bare word included (`$ROOT_BIN_DIR`
+			// in a comment's sudo line is the operator's shell variable, not a placeholder)
+			expect(
+				rendered
+					.filter(
+						({ text }) =>
+							UNRENDERED.test(text) ||
+							/(?<![$@A-Za-z0-9_])ROOT_BIN_DIR(?![@A-Za-z0-9_])/.test(text),
+					)
+					.map(({ name }) => name),
+			).toEqual([]);
 			const rooted = rendered.flatMap(({ text }) => rootLines(text).root);
 			// rollback's restart, watchdog, restart, the site-builder store: root lines exist, so the rule bites.
 			expect(rooted.length).toBeGreaterThanOrEqual(4);
@@ -1373,7 +1401,7 @@ describe('no reference unit runs as root on anything DEDALO_USER can write (E2)'
 		for (const name of systemdUnitNames()) {
 			for (const [index, line] of read(`deploy/${name}`).split('\n').entries()) {
 				if (/^\s*(#|;|$)/.test(line)) continue;
-				placeholders += (line.match(/\b(INSTANCE_DIR|ROOT_BIN_DIR)\b/g) ?? []).length;
+				placeholders += (line.match(/\bINSTANCE_DIR\b|@ROOT_BIN_DIR@/g) ?? []).length;
 				if (/(^|[\s=])\/(opt|home|srv)\//.test(line))
 					offenders.push(`${name}:${index + 1}: ${line.trim()}`);
 			}
@@ -1386,7 +1414,34 @@ describe('no reference unit runs as root on anything DEDALO_USER can write (E2)'
 		);
 	});
 
-	test('positive control: a render that puts ROOT_BIN_DIR inside the instance dir is caught', () => {
+	test('the render IS the manual: its unit loop runs exactly these sed expressions', () => {
+		const loop = read('docs/install/manual_install.md')
+			.replace(/\\\n\s*/g, ' ')
+			.split('\n')
+			.find((line) => line.includes('| sudo tee "/etc/systemd/system/'));
+		expect(loop).toBeDefined();
+		const expressions = [...(loop ?? '').matchAll(/-e "[^"]*"/g)].map((m) => m[0]);
+		expect(expressions).toEqual([...MANUAL_SED_EXPRESSIONS]);
+		// positive control: a render that forgot the root bin dir leaves its placeholder
+		const forgot = read('deploy/dedalo-ts.service').replace(/\bINSTANCE_DIR\b/g, '/x');
+		expect(UNRENDERED.test(forgot)).toBe(true);
+		expect(
+			UNRENDERED.test(renderManualUnit(read('deploy/dedalo-ts.service'), MANUAL_LAYOUTS[0])),
+		).toBe(false);
+	});
+
+	test("the installer's renders: no template renders with a placeholder left, on any OS row", () => {
+		const left = OS_ROWS.flatMap((row) =>
+			UNIT_TEMPLATES.filter((name) => UNRENDERED.test(renderTemplate(name, row, REPO_ROOT))).map(
+				(name) => `${row.id}: ${name}`,
+			),
+		);
+		expect(left).toEqual([]);
+		// positive control: the raw template still holds its placeholder
+		expect(UNRENDERED.test(read('deploy/systemd/dedalo-ts@.service'))).toBe(true);
+	});
+
+	test('positive control: a render that puts the root bin dir inside the instance dir is caught', () => {
 		// The bin dir check alone would pass it (the scripts ARE in the bin dir); the
 		// outcome check is what catches root executing a file the instance can replace.
 		const inside = {

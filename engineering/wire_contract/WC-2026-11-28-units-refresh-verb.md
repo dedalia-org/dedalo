@@ -98,6 +98,17 @@
   stale entry red; any other spelling of `SRC`/`REL`/`ROOT_BIN_DIR`/REL's `I` red, sound or not); a
   safe-rooted sudo operand refuses `..` and any further expansion; bare `cd` / `popd` move the
   judged directory off the safe root.
+- **Addendum 6 (2026-11-28, sixth review of e17c8812a6):** the docs gate keeps two rules and no
+  shell model. Rule A: a root operand is absolute or literally `$SRC/…` / `$ROOT_BIN_DIR/…`, and a
+  relative one is red whatever `cd` precedes it. Rule B: every occurrence of the word
+  `SRC` / `REL` / `ROOT_BIN_DIR` is a plain read or part of an exact listed binding. The pages name
+  `"$SRC"/deploy/…` instead of `cd "$SRC"`. The manual's hand-over directory is fixed
+  (`/var/lib/dedalo-install/release-by-hand`, emptied first: one hand install at a time).
+  **BREAKING for the manual path:** the single-unit templates (`deploy/*.service`) spell the root
+  bin directory `@ROOT_BIN_DIR@`. A hand render needs the new
+  `-e "s|@ROOT_BIN_DIR@|$ROOT_BIN_DIR|g"`, and an unrendered `@…@` is red. Installed hosts are
+  unaffected: their units carry the substituted path, and only the templates changed. The
+  installer's templates (`deploy/systemd/`) are untouched.
 - **Not changed:** the update run still never writes `/etc/systemd` (it offers, root runs); the
   `/health` wire view; a pre-RCD-04 manifest keeps its old `refresh` bytes until the verb re-renders it
   (harmless — nothing reads it).

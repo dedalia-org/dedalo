@@ -644,7 +644,7 @@ describe('restart supervisor contract', () => {
 
 	test('rollback + watchdog units execute scripts OUTSIDE the app tree (finding A)', async () => {
 		// The units name the layout by ROLE (2026-10-12, engineering/PRODUCTION.md
-		// §2.2): INSTANCE_DIR holds the app tree, ROOT_BIN_DIR (root's, outside it)
+		// §2.2): INSTANCE_DIR holds the app tree, @ROOT_BIN_DIR@ (root's, outside it)
 		// the scripts root-started units run.
 		const APP_DIR = 'INSTANCE_DIR/';
 		for (const unitName of ['dedalo-ts-rollback.service', 'dedalo-ts-watchdog.service']) {
@@ -654,7 +654,7 @@ describe('restart supervisor contract', () => {
 			// The load-bearing property: the executable survives the tree swap.
 			expect(exec?.[1]?.startsWith(APP_DIR)).toBe(false);
 			// And the out-of-tree home, so docs/units cannot drift apart.
-			expect(exec?.[1]?.startsWith('ROOT_BIN_DIR/')).toBe(true);
+			expect(exec?.[1]?.startsWith('@ROOT_BIN_DIR@/')).toBe(true);
 		}
 	});
 
