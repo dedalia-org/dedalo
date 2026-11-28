@@ -4,14 +4,16 @@
  * the save door: WC-2026-11-28-save-parent-link-authz). The home of the rule, so
  * every door that adds a parent link answers it the same way:
  *
- * OPEN (2026-11-28 review — not yet one implementation, nothing gates parity):
- *  - the tree move (ts_object/ts_api.ts authorizeMove / assertNewParentRendersTerm)
- *    still runs its OWN copy of both checks; it must call
- *    requireParentSectionWrite + assertParentRendersChild instead;
+ * THE DOORS (one implementation — gate test/unit/parent_link_rule_doors_native.test.ts):
+ *  - the save door: save_component → {@link assertAddedParentLinksAllowed};
+ *  - the tree move: ts_object/ts_api.ts update_parent_data →
+ *    {@link requireParentSectionWrite} + {@link assertParentRendersChild};
  *  - the Time Machine restore doors (apply_value component + section restore,
- *    bulk revert / undo — they bypass save_component) do not ask the rule at all;
- *    each must call assertAddedParentLinksAllowed under its row lock with its
- *    principal, the live key as `before` and the restored key as `after`.
+ *    the bulk revert / undo key writes, the undelete — they bypass
+ *    save_component) → {@link assertRestoredParentLinksAllowed}, in the
+ *    restore's transaction with the live key read under the row lock as
+ *    `before` (a birth: nothing) and the restored key as `after`. A stale
+ *    history row (before a regraft, a grant change) is judged like a save.
  *
  *  - THE GRANT — level 2 on P's section. Hanging a term under P edits P's
  *    children (the right P's edit form's children component asks), so a reader
@@ -34,8 +36,9 @@
  * forward references, ruling C27; a DELETED one is refused, relation.target_deleted).
  */
 
+import { readMatrixKeyForUpdate } from '../db/matrix_write.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
-import { getMatrixTableFromTipo } from '../ontology/resolver.ts';
+import { getMatrixTableFromTipo, getModelByTipo } from '../ontology/resolver.ts';
 import { addedLocatorTargets } from '../section_record/locator_targets.ts';
 import { getPermissions, type Principal, resolvePrincipal } from '../security/permissions.ts';
 import { currentPrincipal } from '../security/request_context.ts';
@@ -132,5 +135,95 @@ export async function assertAddedParentLinksAllowed(save: ParentKeySave): Promis
 			},
 			'save',
 		);
+	}
+}
+
+// ---------------------------------------------------------------------------
+// THE RESTORE DOORS' ENTRY (RCD-21 sibling, WC-2026-11-28-tm-restore-parent-link-rule).
+// ---------------------------------------------------------------------------
+
+/** Who a restore door writes as: its threaded principal, else the request's, else the user. */
+export interface RestoreJudge {
+	principal: Principal | undefined;
+	userId: number;
+}
+
+/** The record a restore door writes. */
+export interface RestoreTarget {
+	table: string;
+	sectionTipo: string;
+	sectionId: number;
+}
+
+/** One key a restore door puts back (its save-path item shape; null removes the key). */
+export interface RestoredKey {
+	column: string;
+	key: string;
+	value: unknown;
+}
+
+/** A stored key value as items (`null`/absent = none, a scalar = one). */
+function itemsOf(value: unknown): unknown[] {
+	if (value === null || value === undefined) return [];
+	return Array.isArray(value) ? value : [value];
+}
+
+/** The live key under the row lock (FOR NO KEY UPDATE, the caller's transaction); a birth has none. */
+async function liveKeyItems(
+	target: RestoreTarget,
+	key: string,
+	birth: boolean,
+): Promise<unknown[]> {
+	if (birth) return [];
+	const live = await readMatrixKeyForUpdate(
+		target.table,
+		target.sectionTipo,
+		target.sectionId,
+		'relation',
+		key,
+	);
+	return live ?? [];
+}
+
+/**
+ * Every RELATION-column key of a whole-record image (a section snapshot) as
+ * restored keys — what a whole-record restore door hands
+ * {@link assertRestoredParentLinksAllowed}.
+ */
+export function restoredRelationKeys(columns: Readonly<Record<string, unknown>>): RestoredKey[] {
+	const bag = columns.relation;
+	if (bag === null || typeof bag !== 'object' || Array.isArray(bag)) return [];
+	return Object.entries(bag).map(([key, value]) => ({ column: 'relation', key, value }));
+}
+
+/**
+ * THE RESTORE DOORS' ENTRY: every component_relation_parent key a Time Machine
+ * restore puts back is judged like a save of it — every link it ADDS over the
+ * live key (read under the row lock, so a concurrent writer cannot move it
+ * between the judgement and the write) passes the grant and the render check;
+ * a kept link is never re-judged. `birth`: the record is absent (an undelete),
+ * so every link is added. Runs inside the caller's transaction (the locked read
+ * refuses outside one); one refusal throws and the restore rolls back.
+ */
+export async function assertRestoredParentLinksAllowed(
+	judge: RestoreJudge,
+	target: RestoreTarget,
+	keys: readonly RestoredKey[],
+	birth = false,
+): Promise<void> {
+	for (const item of keys) {
+		if (item.column !== 'relation') continue;
+		const model = await getModelByTipo(item.key);
+		if (model !== 'component_relation_parent') continue;
+		await assertAddedParentLinksAllowed({
+			model,
+			componentTipo: item.key,
+			sectionTipo: target.sectionTipo,
+			sectionId: target.sectionId,
+			principal: judge.principal,
+			userId: judge.userId,
+			before: await liveKeyItems(target, item.key, birth),
+			after: itemsOf(item.value),
+		});
 	}
 }

@@ -87,6 +87,7 @@ import {
 	NOLAN,
 	restoreLane,
 } from '../../../src/core/relations/main_lanes.ts';
+import { assertRestoredParentLinksAllowed } from '../../../src/core/relations/parent_link_rule.ts';
 import {
 	isMetadataTwinned,
 	metadataPatchFromAuditValue,
@@ -502,13 +503,13 @@ async function writeRevertedKey(
 	// THE VALUE GATES (see the header): the lane this key restores, as a save
 	// stores it — a refusal throws here and rolls the unit back.
 	const value = await gatedKeyValue(key, live, plan.value);
-	await persistRestoredKeys(
-		writeTarget,
-		// null REMOVES the key (updateMatrixKeysData), which is what an absent image restores.
-		[{ column: target.column, key: key.tipo, value: value === undefined ? null : value }],
-		stamp,
-		{ actor: context.userId },
-	);
+	// null REMOVES the key (updateMatrixKeysData), which is what an absent image restores.
+	const savePath = [
+		{ column: target.column, key: key.tipo, value: value === undefined ? null : value },
+	];
+	// THE PARENT-LINK RULE (relations/parent_link_rule.ts, RCD-21 sibling) — under the unit's lock.
+	await assertRestoredParentLinksAllowed(context, writeTarget, savePath);
+	await persistRestoredKeys(writeTarget, savePath, stamp, { actor: context.userId });
 	// Restored items carry explicit ids; raise the counter so a later insert
 	// cannot mint a duplicate (a duplicated main id breaks the id_key pairing).
 	await absorbComponentItemIds(
@@ -644,14 +645,17 @@ export async function writeComposedUnit(
 		// THE VALUE GATES (see the header): the main's restored lanes and every
 		// slot, as a save stores them — a refusal throws and rolls the unit back.
 		const stored = await gatedComposedWrites(writes, history.valueLanes, scope);
+		// null REMOVES the key (updateMatrixKeysData), which is what an absent image restores.
+		const savePath = stored.map((write) => ({
+			column: write.column,
+			key: write.tipo,
+			value: write.after ?? null,
+		}));
+		// THE PARENT-LINK RULE (relations/parent_link_rule.ts, RCD-21 sibling) — under the unit's lock.
+		await assertRestoredParentLinksAllowed(context, target, savePath);
 		await persistRestoredKeys(
 			target,
-			// null REMOVES the key (updateMatrixKeysData), which is what an absent image restores.
-			stored.map((write) => ({
-				column: write.column,
-				key: write.tipo,
-				value: write.after ?? null,
-			})),
+			savePath,
 			runOwnsRecordStamps(context.keyAddresses, target.sectionTipo, target.sectionId)
 				? false
 				: { userId: context.userId },

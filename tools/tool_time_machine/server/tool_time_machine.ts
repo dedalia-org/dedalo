@@ -103,6 +103,10 @@ import {
 } from '../../../src/core/relations/dataframe_slots.ts';
 import { NOLAN } from '../../../src/core/relations/main_lanes.ts';
 import {
+	assertRestoredParentLinksAllowed,
+	restoredRelationKeys,
+} from '../../../src/core/relations/parent_link_rule.ts';
+import {
 	gateOrCollect,
 	gateReplayedColumns,
 	gateReplayedValue,
@@ -114,6 +118,7 @@ import {
 	persistRecordColumns,
 	persistRestoredKeys,
 } from '../../../src/core/section_record/index.ts';
+import type { Principal } from '../../../src/core/security/permissions.ts';
 import { isActorsOwnUserRecord } from '../../../src/core/security/permissions.ts';
 import {
 	assertRecordWriteTarget,
@@ -157,6 +162,10 @@ import {
  * live record (persistRecordColumns — asked behind the row lock; a throw rolls
  * the restore back). apply_value passes the dd128-aware one; an engine caller
  * that already authorized the whole record passes none.
+ *
+ * `principal`: who the PARENT-LINK RULE judges (relations/parent_link_rule.ts —
+ * every parent link the image adds over the live row; RCD-21 sibling). Absent:
+ * the request's, else `userId` — never skipped.
  */
 export async function restoreSection(
 	snapshot: unknown,
@@ -165,6 +174,7 @@ export async function restoreSection(
 	sectionId: number,
 	userId: number,
 	door?: ChangedKeysDoor,
+	principal?: Principal,
 ): Promise<{ keptKeys: readonly string[] }> {
 	// THE RECORD AV HOLD (A1-01 review M3), BEFORE anything is written: a build,
 	// upload or av operation live on an av component of the record refuses the
@@ -188,6 +198,7 @@ export async function restoreSection(
 				(keys) => {
 					keptKeys = keys;
 				},
+				principal,
 			);
 			await recordRecoverRow(sectionTipo, sectionId, userId);
 			return written;
@@ -258,6 +269,7 @@ export async function restoreSectionRow(
 	userId: number,
 	door?: ChangedKeysDoor,
 	onKept?: (keys: readonly string[]) => void,
+	principal?: Principal,
 ): Promise<Partial<Record<MatrixJsonbColumn, unknown>>> {
 	const image = await snapshotColumns(snapshot, tmId, sectionTipo, sectionId);
 	// THE VALUE GATES (C58, WC-2026-11-17-tm-restore-value-gates): every component
@@ -269,13 +281,23 @@ export async function restoreSectionRow(
 	// WC-2026-11-27-root-account-operator): a restore of the root user record
 	// writes every field of the snapshot EXCEPT dd133, which stays as stored — read
 	// by the chokepoint under the row lock. Inert on every other record.
-	await persistRecordColumns(
-		{ table: image.table, sectionTipo, sectionId },
-		columns,
-		{ userId },
-		{ actor: userId, keepRootPassword: true, ...(onKept === undefined ? {} : { onKept }) },
-		door,
-	);
+	const target = { table: image.table, sectionTipo, sectionId };
+	await withTransaction(async () => {
+		// THE PARENT-LINK RULE (RCD-21 sibling): every parent link the image adds
+		// over the live row — read under its lock, in this transaction.
+		await assertRestoredParentLinksAllowed(
+			{ principal, userId },
+			target,
+			restoredRelationKeys(columns),
+		);
+		await persistRecordColumns(
+			target,
+			columns,
+			{ userId },
+			{ actor: userId, keepRootPassword: true, ...(onKept === undefined ? {} : { onKept }) },
+			door,
+		);
+	});
 	return columns;
 }
 
@@ -314,6 +336,10 @@ export async function restoreSectionRow(
  * re-derived from today's thesaurus (the snapshot's is the delete-time chain),
  * the record's edges declared to the observer ledger — every target's mirror
  * lists the record again (CORE-1). Answers the columns AS WRITTEN.
+ *
+ * THE PARENT-LINK RULE (RCD-21 sibling): every parent link the image carries is
+ * ADDED by the birth and judged for `principal` (absent: the request's, else
+ * `actor`) — a refusal is one more collected refusal under a verdict.
  */
 export async function restoreAbsentSectionRow(
 	snapshot: unknown,
@@ -323,10 +349,22 @@ export async function restoreAbsentSectionRow(
 	stamp: { userId: number } | false,
 	actor: number,
 	judgeRestoredRow?: () => Promise<void>,
+	principal?: Principal,
 ): Promise<Partial<Record<MatrixJsonbColumn, unknown>> | null> {
 	const insert = async (refusals?: DedaloError[]) => {
 		const image = await snapshotColumns(snapshot, tmId, sectionTipo, sectionId, refusals);
 		const columns = await gateReplayedColumns(image.columns, refusals);
+		// THE PARENT-LINK RULE (RCD-21 sibling): a birth adds every link it carries.
+		await collectOrThrow(
+			() =>
+				assertRestoredParentLinksAllowed(
+					{ principal, userId: actor },
+					{ table: image.table, sectionTipo, sectionId },
+					restoredRelationKeys(columns),
+					true,
+				),
+			refusals,
+		);
 		return (await persistRecordBirth(
 			{ table: image.table, sectionTipo, sectionId },
 			columns,
@@ -338,6 +376,20 @@ export async function restoreAbsentSectionRow(
 	// ONE transaction (the caller's, when it has one): the row judged below may
 	// lack the keys the gates refused, and must never outlive the refusal.
 	return withTransaction(() => judgedInsert(insert, judgeRestoredRow));
+}
+
+/**
+ * Run a refusing check; with `refusals` (a {@link judgedInsert}) a typed refusal
+ * is COLLECTED — thrown after the caller's verdict, rolling the row back — never
+ * swallowed. Without it, it throws at once.
+ */
+async function collectOrThrow(check: () => Promise<void>, refusals?: DedaloError[]): Promise<void> {
+	try {
+		await check();
+	} catch (error) {
+		if (refusals === undefined || !(error instanceof DedaloError)) throw error;
+		refusals.push(error);
+	}
 }
 
 /**
@@ -770,6 +822,7 @@ export async function toolTimeMachineApplyValue(context: ToolActionContext): Pro
 			sectionId,
 			userId,
 			door,
+			context.principal,
 		);
 		await logRecoverActivity(
 			context,
@@ -934,12 +987,15 @@ export async function toolTimeMachineApplyValue(context: ToolActionContext): Pro
 		// paired to its items) stands for this transaction, is never propagated,
 		// and the slot converges on truth after COMMIT — a referencer that left
 		// since is never written back as a phantom (record_write §3e).
-		await persistRestoredKeys(
+		const savePath = [{ column: column as MatrixJsonbColumn, key: tipo, value: restoredValue }];
+		// THE PARENT-LINK RULE (relations/parent_link_rule.ts, RCD-21 sibling): every parent link the restore adds over the
+		// locked live key — a stale row (before a regraft, a grant change) is judged.
+		await assertRestoredParentLinksAllowed(
+			{ principal: context.principal, userId },
 			writeTarget,
-			[{ column: column as MatrixJsonbColumn, key: tipo, value: restoredValue }],
-			{ userId },
-			{ actor: userId },
+			savePath,
 		);
+		await persistRestoredKeys(writeTarget, savePath, { userId }, { actor: userId });
 		// Restored items carry explicit ids; raise the counter so a later insert
 		// cannot mint a duplicate (PHP raises on every set_data). For a
 		// dataframe-paired main this is load-bearing: a duplicated main item id

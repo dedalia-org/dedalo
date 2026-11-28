@@ -20,6 +20,8 @@
  *   TERM_SECTION  the term whose mirror is reconciled (was `on1`)
  *     PARENT      component_relation_parent — carries the ancestor locators, so
  *                 the 58 → 8 → 2 → 1 chain is walkable (was `hierarchy36`)
+ *     CHILDREN    component_relation_children related to PARENT — the tree
+ *                 that renders the chain (a restored parent link is judged by it)
  *     TERM_MAP    section_map naming PARENT as the thesaurus parent, because
  *                 that is where the resolver LOOKS for it
  *     MIRROR      the OBSERVER slot: use_observable_dato + set_dato_external
@@ -45,6 +47,13 @@ import {
 export const TERM_SECTION = 'zzot1';
 /** component_relation_parent — the ancestor locators live here. */
 export const PARENT = 'zzot2';
+/**
+ * component_relation_children — the tree that RENDERS the chain. Without it no
+ * tree shows a term under its parent, and the parent-link rule
+ * (relations/parent_link_rule.ts) refuses every door that adds such a link —
+ * the Time Machine's undelete of a term included (RCD-21 sibling).
+ */
+export const CHILDREN = 'zzot40';
 /** The section_map that tells the resolver PARENT is the thesaurus parent. */
 export const TERM_MAP = 'zzot3';
 /** The OBSERVER slot on the term (the `hierarchy93` role). */
@@ -103,6 +112,12 @@ export const OBSERVER_TERM_SITUATION = situation({
 	nodes: [
 		{ tipo: TERM_SECTION, model: 'section', parent: 'dd14' },
 		{ tipo: PARENT, model: 'component_relation_parent', parent: TERM_SECTION },
+		{
+			tipo: CHILDREN,
+			model: 'component_relation_children',
+			parent: TERM_SECTION,
+			relations: [{ tipo: PARENT }],
+		},
 		{
 			tipo: TERM_MAP,
 			model: 'section_map',

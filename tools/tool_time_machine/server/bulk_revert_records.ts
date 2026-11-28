@@ -131,6 +131,7 @@ import {
 	type SlotImages,
 	splitComposed,
 } from '../../../src/core/relations/dataframe_slots.ts';
+import { assertRestoredParentLinksAllowed } from '../../../src/core/relations/parent_link_rule.ts';
 import { findInverseReferenceLocators } from '../../../src/core/search/search_related.ts';
 import {
 	CREATED_BY_USER,
@@ -500,6 +501,7 @@ async function restoreDeletedRecord(
 					}
 					scope.judged = true;
 				},
+				context.principal,
 			);
 			if (restored === null) return null;
 			await recordBulkBirth({
@@ -1061,12 +1063,12 @@ async function writeWipedKey(
 	// key's ancestors) in the same UPDATE, and the observer cascade — the ledger
 	// drains it after the unit's COMMIT; a covered observer slot is never
 	// propagated, it is recomputed from truth (record_write.ts persistRestoredKeys).
-	await persistRestoredKeys(
-		target,
-		[{ column: key.column, key: key.tipo, value: written }],
-		stampsOf(marker, context),
-		{ actor: context.userId },
-	);
+	const savePath = [{ column: key.column, key: key.tipo, value: written }];
+	// THE PARENT-LINK RULE (relations/parent_link_rule.ts, RCD-21 sibling) — under the record's lock.
+	await assertRestoredParentLinksAllowed(context, target, savePath);
+	await persistRestoredKeys(target, savePath, stampsOf(marker, context), {
+		actor: context.userId,
+	});
 	const items = Array.isArray(written) ? written : [];
 	await absorbComponentItemIds(table, marker.sectionTipo, marker.sectionId, key.tipo, items);
 	return written;

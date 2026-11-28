@@ -17,6 +17,15 @@
  * before/after to the ledger, and the index is derived in the same UPDATE. The
  * removed-set rule lives with the ledger (obligation_ledger.ts
  * removedLocators); this module keeps only the stored-items reader.
+ *
+ * WHAT THE BYPASS MUST STILL ASK (RCD-21 sibling, WC-2026-11-28-tm-restore-parent-link-rule):
+ * the save door's PARENT-LINK RULE — a principal judgement the chokepoint cannot
+ * make. Every restore write of these doors (each `persistRestoredKeys` key write,
+ * the whole-record `persistRecordColumns` / `persistRecordBirth` of
+ * tool_time_machine.ts) is preceded, in its transaction, by
+ * relations/parent_link_rule.ts assertRestoredParentLinksAllowed with the keys it
+ * puts back (gate test/unit/parent_link_rule_doors_native.test.ts, whose census
+ * counts one judgement per restore write).
  */
 
 import type { MatrixJsonbColumn } from '../../../src/core/db/matrix.ts';

@@ -33,12 +33,7 @@ import { RELATION_TYPE_PARENT } from '../ontology/ontology_tipos.ts';
 import { getMatrixTableFromTipo } from '../ontology/resolver.ts';
 import { getSectionMap } from '../ontology/section_map.ts';
 import { getSectionIdFromTipo, requiredOntologyTld } from '../ontology/tld.ts';
-import {
-	getChildren,
-	getChildrenTipo,
-	getParentTipo,
-	getRelatedParentTipo,
-} from '../relations/children.ts';
+import { getChildren, getParentTipo } from '../relations/children.ts';
 import {
 	addParent,
 	isAncestor,
@@ -48,6 +43,10 @@ import {
 	sortChildren,
 	type TreeKeyWrite,
 } from '../relations/parent.ts';
+import {
+	assertParentRendersChild,
+	requireParentSectionWrite,
+} from '../relations/parent_link_rule.ts';
 import { createSectionRecord } from '../section/record/create_record.ts';
 import type { Principal } from '../security/permissions.ts';
 import { getPermissions } from '../security/permissions.ts';
@@ -645,44 +644,9 @@ interface MoveAddresses {
  * and those writes are judged where they land ({@link authorizeSiblingRenumber}).
  */
 async function authorizeMove(principal: Principal, move: MoveAddresses): Promise<void> {
-	await requireSectionLevel(principal, move.newParentSectionTipo, 2);
+	// THE GRANT of the one parent-link rule (relations/parent_link_rule.ts).
+	await requireParentSectionWrite(principal, move.newParentSectionTipo);
 	await assertRecordWriteTarget(move.sectionTipo, move.sectionId, principal, 'update_parent_data');
-}
-
-/**
- * The new parent must be a node whose tree RENDERS the moved term (RCD-21
- * review). A tree's children are never stored: `getChildren(parent)` searches the
- * PARENT section's matrix table for locators whose `from_component_tipo` is the
- * parent component RELATED to the parent section's children component
- * (relations/children.ts findChildHits). So the term is shown under the new
- * parent exactly when (1) the new parent's section has a children component
- * whose related parent component IS the one the term's link is written in, and
- * (2) the term lives in the new parent's matrix table. Asked of the same
- * functions the read asks, so the two cannot disagree: a thesaurus term under a
- * term of any thesaurus sharing its table and machinery (cross-virtual parents
- * are real heritage structure), an ontology node under any ontology section;
- * never under a user record, a portal section or a hierarchy registry record —
- * addresses no tree renders it under, where the term would vanish.
- */
-async function assertNewParentRendersTerm(parentTipo: string, move: MoveAddresses): Promise<void> {
-	const parentSection = move.newParentSectionTipo;
-	const childrenTipo = await getChildrenTipo(parentSection);
-	const relatedParentTipo =
-		childrenTipo === null ? null : await getRelatedParentTipo(childrenTipo, parentSection);
-	const renders =
-		relatedParentTipo === parentTipo &&
-		(await getMatrixTableFromTipo(parentSection)) ===
-			(await getMatrixTableFromTipo(move.sectionTipo));
-	if (renders) return;
-	throw new DedaloError('relation.insert_refused', {
-		message: `update_parent_data: no tree renders ${move.sectionTipo}/${String(move.sectionId)} (link ${parentTipo}) under '${parentSection}' (children ${String(childrenTipo)}, related parent ${String(relatedParentTipo)})`,
-		coordinates: {
-			tipo: parentTipo,
-			section_tipo: move.sectionTipo,
-			section_id: move.sectionId,
-		},
-		details: { constraint: 'off_target', section_tipo: parentSection },
-	});
 }
 
 /**
@@ -802,7 +766,17 @@ export async function updateParentData(rqo: Rqo, principal: Principal): Promise<
 			coordinates: { section_tipo: sectionTipo, action: 'update_parent_data' },
 		});
 	}
-	await assertNewParentRendersTerm(parentTipo, move);
+	// THE RENDER CHECK of the one parent-link rule (relations/parent_link_rule.ts):
+	// the new parent must be a node whose tree renders the moved term.
+	await assertParentRendersChild(
+		{
+			parentTipo,
+			childSectionTipo: sectionTipo,
+			childSectionId: sectionId,
+			parentSectionTipo: newParentSectionTipo,
+		},
+		'update_parent_data',
+	);
 
 	// PRE-mutation cycle guard — a FAST refusal only (unlocked, before the
 	// transaction). The authoritative check is moveParent's locked walk inside
