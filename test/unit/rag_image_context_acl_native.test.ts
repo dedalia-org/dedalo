@@ -227,6 +227,40 @@ describe('RCD-08 — image context is gated per contributing role component', ()
 		);
 	});
 
+	// RAG-01 OUTCOME (the source pin in security_audit_2026_07_23_tripwire names this test):
+	// a `rag:<group>` chunk that records NO contributors cannot say what fed it and is dropped
+	// even for the superuser; the same chunk naming its contributors is served (control), and
+	// naming a 0-grant contributor is dropped for CONTROL.
+	test('RAG-01: a group chunk with no contributors fails closed; with readable contributors it is served', async () => {
+		const groupChunk = (chunkMeta: Record<string, unknown>): Candidate => ({
+			sectionTipo: SECTION,
+			sectionId: OPEN,
+			componentTipo: 'rag:zzctxaclgroup',
+			lang: 'lg-eng',
+			chunkIndex: 0,
+			sourceText: 'amphora',
+			sourceKind: null,
+			modality: null,
+			egressClass: null,
+			parentKey: null,
+			chunkMeta,
+		});
+		const contributed = (...tipos: string[]) => ({
+			contributors: tipos.map((componentTipo) => ({ componentTipo, sectionTipos: [SECTION] })),
+		});
+		expect(await aclFilterCandidates(SUPERUSER, [groupChunk({})])).toEqual([]);
+		expect(await aclFilterCandidates(SUPERUSER, [groupChunk({ contributors: [] })])).toEqual([]);
+		const served = await aclFilterCandidates(SUPERUSER, [groupChunk(contributed(OPEN_ROLE))]);
+		expect(served.length).toBeGreaterThan(0);
+		expect(ids(served)).toEqual([OPEN]);
+		expect(ids(await aclFilterCandidates(control, [groupChunk(contributed(OPEN_ROLE))]))).toEqual([
+			OPEN,
+		]);
+		expect(
+			await aclFilterCandidates(control, [groupChunk(contributed(OPEN_ROLE, DENIED_ROLE))]),
+		).toEqual([]);
+	});
+
 	test('the ACL chokepoint drops a row whose context holds a 0-grant role, and a pre-law row', async () => {
 		const readable = await aclFilterCandidates(control, await allImageCandidates());
 		expect(ids(readable).sort()).toEqual([OPEN, SHOWN]);

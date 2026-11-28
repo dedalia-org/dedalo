@@ -60,8 +60,15 @@ describe('RAG-01: rag:<group> chunks gate at COMPONENT level', () => {
 		const src = read('src/ai/rag/retrieval.ts');
 		// A group chunk gates via the contributor components, not the bare section.
 		expect(src).toContain('contributorComponentTipos(candidate.chunkMeta)');
-		// Empty contributor set on a group chunk is anomalous → dropped.
-		expect(src).toMatch(/isGroupChunk && gateTipos\.length === 0[\s\S]{0,40}continue/);
+		// Empty contributor set on a group chunk is anomalous → dropped. RCD-08 moved the
+		// rule into chunkGateTipos (null = fail closed, aclGate `continue`s on it). The
+		// OUTCOME is gated in rag_image_context_acl_native ("RAG-01: a group chunk with no
+		// contributors fails closed…" — superuser dropped on {} and contributors: []); this
+		// pin only names where the line lives.
+		expect(src).toMatch(
+			/startsWith\(RAG_GROUP_PREFIX\)\)\s*\{\s*return contributors\.length > 0 \? contributors : null;/,
+		);
+		expect(src).toMatch(/if \(gateTipos === null\) continue;/);
 		// Section read grant is still required beside the components.
 		expect(src).toContain('[candidate.sectionTipo, ...gateTipos]');
 	});
