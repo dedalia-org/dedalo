@@ -23,6 +23,13 @@
  *   M5  control: the door deletes both targets — nodes, ontology35 rows,
  *       `<tld>0` records and both registry records gone.
  *   M6  control: ontology35 callers — both TLDs' ontology go, hierarchy1 stays.
+ *   M7  a REFUSED cascade (not_sole_declarer: a second hierarchy1 record
+ *       declares A's tld) refuses BEFORE locking the tld's teardown rows — with
+ *       A's `<tld>0` record held by another connection it answers within the
+ *       budget, never waiting on that holder (review nit on d8b4dfe2b9).
+ *   M8  the fail-fast admission is not the last word: a cascade admitted, then
+ *       waiting on that holder, while a second declarer of A's tld commits —
+ *       refuses under the locks, nothing written.
  *
  * THE SITUATION, built through the engine's own writers: two hierarchy1 records
  * (explicit ids) declaring the scratch TLDs `zzrcmta` / `zzrcmtb`, each tld's
@@ -55,6 +62,12 @@ const REGISTRY = 'hierarchy1';
 const REGISTRY_TABLE = 'matrix_hierarchy_main';
 /** Target ids, ascending = the cascade's order: A (zzrcmta), B (zzrcmtb), then the tld-less one. */
 const REGISTRY_IDS = { A: 944411, B: 944412, BROKEN: 944413 } as const;
+/** M7 only: a second hierarchy1 record declaring A's tld (built in M7, swept with the rest). */
+const DUPLICATE_ID = 944414;
+const SWEPT_REGISTRY_IDS = [...Object.values(REGISTRY_IDS), DUPLICATE_ID];
+/** M7: a refusal must answer well inside this while the holder keeps A's `<tld>0` row. */
+const REFUSAL_BUDGET_MS = 2_000;
+const M7_TIMEOUT_MS = 8_000;
 const ONTOLOGY_MAIN = 'ontology35';
 const ONTOLOGY_MAIN_TABLE = 'matrix_ontology_main';
 const NODE_TABLE = 'matrix_ontology';
@@ -141,11 +154,11 @@ async function sweep(): Promise<void> {
 	}
 	await sql.unsafe(
 		`DELETE FROM "${REGISTRY_TABLE}" WHERE section_tipo = $1 AND section_id = ANY($2::int[])`,
-		[REGISTRY, Object.values(REGISTRY_IDS)],
+		[REGISTRY, SWEPT_REGISTRY_IDS],
 	);
 	await sql.unsafe(
 		'DELETE FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = ANY($2::int[])',
-		[REGISTRY, Object.values(REGISTRY_IDS)],
+		[REGISTRY, SWEPT_REGISTRY_IDS],
 	);
 	await sql.unsafe(
 		'DELETE FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = ANY($2::int[])',
@@ -367,5 +380,94 @@ describe.if(DB_READY)(
 				registry: Object.values(REGISTRY_IDS),
 			});
 		});
+
+		test(
+			'M7 a refused cascade answers before locking the teardown rows (no wait on a holder)',
+			async () => {
+				await insertMatrixRecordWithExplicitId(REGISTRY_TABLE, REGISTRY, DUPLICATE_ID, {
+					string: { hierarchy6: [{ id: 1, lang: 'lg-nolan', value: TLDS[0] }] },
+				});
+				await clearOntologyDerivedCaches();
+				const before = await snapshot();
+				const holder = await sql.reserve();
+				let held = false;
+				try {
+					await holder.unsafe('BEGIN');
+					const locked = (await holder.unsafe(
+						`SELECT section_id FROM "${NODE_TABLE}" WHERE section_tipo = $1 AND section_id = $2 FOR UPDATE`,
+						[`${TLDS[0]}0`, NODE_ID],
+					)) as unknown[];
+					expect(locked.length).toBe(1);
+					held = true;
+					const run = deleteOntologyMains(REGISTRY, [REGISTRY_IDS.A], realDelete).then(
+						() => 'deleted',
+						(error: unknown) =>
+							String((error as { code?: string }).code ?? (error as Error).message),
+					);
+					const answer = await Promise.race([
+						run,
+						Bun.sleep(REFUSAL_BUDGET_MS).then(() => 'waited on the holder'),
+					]);
+					// Release, then let a waiting cascade finish (it refuses too, under the lock).
+					await holder.unsafe('ROLLBACK');
+					held = false;
+					expect(await run).toBe('ontology.teardown_refused');
+					expect(answer).toBe('ontology.teardown_refused');
+				} finally {
+					if (held) await holder.unsafe('ROLLBACK');
+					holder.release();
+				}
+				await clearOntologyDerivedCaches();
+				expect(await snapshot()).toBe(before);
+			},
+			M7_TIMEOUT_MS,
+		);
+
+		test(
+			'M8 admission re-runs under the locks: a declarer committed while the cascade waited refuses it',
+			async () => {
+				const before = await snapshot();
+				const holder = await sql.reserve();
+				let held = false;
+				try {
+					await holder.unsafe('BEGIN');
+					const holderPid = Number(
+						((await holder.unsafe('SELECT pg_backend_pid() AS pid')) as { pid: number }[])[0]?.pid,
+					);
+					await holder.unsafe(
+						`SELECT section_id FROM "${NODE_TABLE}" WHERE section_tipo = $1 AND section_id = $2 FOR UPDATE`,
+						[`${TLDS[0]}0`, NODE_ID],
+					);
+					held = true;
+					const run = deleteOntologyMains(REGISTRY, [REGISTRY_IDS.A], realDelete).then(
+						() => 'deleted',
+						(error: unknown) =>
+							String((error as { code?: string }).code ?? (error as Error).message),
+					);
+					// Wait until the cascade (admitted: A was sole declarer) blocks on the holder.
+					let blocked = 0;
+					for (let poll = 0; poll < 100 && blocked === 0; poll++) {
+						blocked = await countOf(
+							'SELECT count(*)::int AS n FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid))',
+							[holderPid],
+						);
+						if (blocked === 0) await Bun.sleep(50);
+					}
+					expect(blocked).toBe(1);
+					await insertMatrixRecordWithExplicitId(REGISTRY_TABLE, REGISTRY, DUPLICATE_ID, {
+						string: { hierarchy6: [{ id: 1, lang: 'lg-nolan', value: TLDS[0] }] },
+					});
+					await holder.unsafe('ROLLBACK');
+					held = false;
+					expect(await run).toBe('ontology.teardown_refused');
+				} finally {
+					if (held) await holder.unsafe('ROLLBACK');
+					holder.release();
+				}
+				await clearOntologyDerivedCaches();
+				expect(await snapshot()).toBe(before);
+			},
+			M7_TIMEOUT_MS,
+		);
 	},
 );

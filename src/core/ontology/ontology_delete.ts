@@ -346,8 +346,24 @@ async function readRegistryTlds(
 	return { ok: true, tlds };
 }
 
+/**
+ * Admission of every target BEFORE its teardown rows are locked: a refused
+ * cascade (a core tld = every `<tld>0` record; a not-sole-declarer) refuses
+ * fast, never row-locking (or waiting on a holder of) rows it will not touch.
+ * Fail-fast only — the authoritative admission re-runs under the locks
+ * (deleteOntologyMainsLocked).
+ */
+async function admitTargets(sectionTipo: string, tlds: ReadonlyMap<number, string>): Promise<void> {
+	for (const [sectionId, tld] of tlds)
+		await assertRegistryCascadeAllowed(sectionTipo, sectionId, tld);
+}
+
 /** The teardown rows of every distinct tld, in ascending tld order (one order for every multi-cascade). */
-async function lockTeardownRowsOf(tlds: ReadonlyMap<number, string>): Promise<void> {
+async function lockTeardownRowsOf(
+	sectionTipo: string,
+	tlds: ReadonlyMap<number, string>,
+): Promise<void> {
+	await admitTargets(sectionTipo, tlds);
 	for (const tld of [...new Set(tlds.values())].sort()) await lockTldTeardownRows(tld);
 }
 
@@ -381,14 +397,14 @@ async function lockCallersAndTeardownRows(
 ): Promise<CallerTlds> {
 	if (sectionTipo !== ONTOLOGY_MAIN_SECTION) {
 		const locked = await readRegistryTlds(sectionTipo, ids, 'FOR UPDATE');
-		if (locked.ok) await lockTeardownRowsOf(locked.tlds);
+		if (locked.ok) await lockTeardownRowsOf(sectionTipo, locked.tlds);
 		return locked;
 	}
 	for (let attempt = 0; attempt < CALLER_TLD_ATTEMPTS; attempt++) {
 		const read = await readRegistryTlds(sectionTipo, ids, '');
 		// Missing/unsafe: the caller refuses with nothing written — no lock needed.
 		if (!read.ok) return read;
-		await lockTeardownRowsOf(read.tlds);
+		await lockTeardownRowsOf(sectionTipo, read.tlds);
 		const locked = await readRegistryTlds(sectionTipo, ids, 'FOR UPDATE');
 		if (sameTlds(read.tlds, locked)) return locked;
 	}
@@ -417,9 +433,8 @@ async function deleteOntologyMainsLocked(
 		);
 		return outcome;
 	}
-	for (const [sectionId, tld] of locked.tlds) {
-		await assertRegistryCascadeAllowed(sectionTipo, sectionId, tld);
-	}
+	// Authoritative: re-run under the locks (the fail-fast pass may have read a moved state).
+	await admitTargets(sectionTipo, locked.tlds);
 	await lockOntologyProjection(locked.tlds.values());
 	const total = emptyOutcome();
 	for (const [sectionId, tld] of locked.tlds) {
