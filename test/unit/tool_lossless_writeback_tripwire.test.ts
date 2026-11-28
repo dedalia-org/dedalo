@@ -854,13 +854,13 @@ else {
 		},
 
 		// --- LOSSLESS ---------------------------------------------------------
-		'tools/tool_tc/server/index.ts :: changeAllTimecodes': {
+		'tools/tool_tc/server/index.ts :: saveSlice': {
 			doors: {
 				saveComponentData: {
 					verdict: 'lossless',
 					proof: LEGS.timecode,
 					reason:
-						'the timecode offset rewrites ONLY the [TC_…_TC] marks (replaceTimecodes is a mark-for-mark substitution over the raw string) and clones every element of the slice it does not touch verbatim, so no other character of the transcription can change.',
+						"the timecode offset rewrites ONLY the [TC_…_TC] marks (replaceTimecodes is a mark-for-mark substitution over the raw string) and clones every element of the slice it does not touch verbatim, so no other character of the transcription can change. The slice is read UNDER THE ROW LOCK in the save's own transaction (readLockedItems, RCD-40), so nothing a concurrent writer committed is reverted.",
 				},
 			},
 		},

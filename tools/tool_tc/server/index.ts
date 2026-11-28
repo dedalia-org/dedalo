@@ -35,11 +35,14 @@
  * changed nothing. Gated by the "moves nothing returns the MAP, not false" test.
  */
 
-import { readMatrixRecord } from '../../../src/core/db/matrix.ts';
+import { type MatrixJsonbColumn, readMatrixRecord } from '../../../src/core/db/matrix.ts';
+import { readMatrixKeyForUpdate } from '../../../src/core/db/matrix_write.ts';
+import { withTransaction } from '../../../src/core/db/postgres.ts';
 import { DedaloError, ok } from '../../../src/core/errors/index.ts';
 import { replaceTimecodes } from '../../../src/core/media/tools/timecode.ts';
 import {
 	effectiveSaveLang,
+	getColumnNameByModel,
 	getMatrixTableFromTipo,
 	getModelByTipo,
 } from '../../../src/core/ontology/resolver.ts';
@@ -56,35 +59,160 @@ import {
 	toolRequestId,
 } from '../../../src/core/tools/module.ts';
 
-async function changeAllTimecodes(ctx: ToolActionContext): Promise<ToolResponse> {
-	// AMBIGUITY IS A DENIAL — HERE TOO (T2-S05-b). The record_tipo gate refuses a
-	// payload whose two aliases disagree; the handler refuses it again rather
-	// than pick one, so the component it rewrites can never differ from the one a
-	// gate authorized, whoever calls it.
-	const { tipo, component_tipo: componentTipoAlias } = ctx.options;
-	if (tipo != null && componentTipoAlias != null && String(tipo) !== String(componentTipoAlias)) {
+/** The validated request: what to rewrite, in which slice, by how much. */
+interface TimecodeRequest {
+	componentTipo: string;
+	sectionTipo: string;
+	lang: string;
+	offsetSeconds: number;
+}
+
+/** A request option as text: absent (`null`/`undefined`) reads as ''. */
+function optionText(value: unknown): string {
+	return value == null ? '' : String(value);
+}
+
+/**
+ * AMBIGUITY IS A DENIAL — HERE TOO (T2-S05-b). The record_tipo gate refuses a
+ * payload whose two aliases disagree; the handler refuses it again rather than
+ * pick one, so the component it rewrites can never differ from the one a gate
+ * authorized, whoever calls it.
+ */
+function componentTipoOf(options: Record<string, unknown>): string {
+	const tipo = optionText(options.tipo);
+	const alias = optionText(options.component_tipo);
+	if (options.tipo != null && options.component_tipo != null && tipo !== alias) {
 		throw new DedaloError('request.invalid_options', {
 			publicMessage: 'tipo and component_tipo name different components',
 		});
 	}
-	const componentTipo = String(tipo ?? componentTipoAlias ?? '');
-	const sectionTipo = String(ctx.options.section_tipo ?? '');
-	// PHP `empty($lang)` (:127): a bulk rewrite must name the slice it rewrites.
-	// Defaulting to lg-nolan silently addressed a DIFFERENT slice than the caller
-	// meant — and, since the save writes the slice back whole, could move data.
-	const lang = String(ctx.options.lang ?? '');
-	const offsetSeconds = Number(ctx.options.offset_seconds ?? 0);
-	if (componentTipo === '' || sectionTipo === '' || lang === '') {
+	return options.tipo != null ? tipo : alias;
+}
+
+function parseTimecodeRequest(options: Record<string, unknown>): TimecodeRequest {
+	const request: TimecodeRequest = {
+		componentTipo: componentTipoOf(options),
+		sectionTipo: optionText(options.section_tipo),
+		// PHP `empty($lang)` (:127): a bulk rewrite must name the slice it rewrites.
+		// Defaulting to lg-nolan silently addressed a DIFFERENT slice than the caller
+		// meant — and, since the save writes the slice back whole, could move data.
+		lang: optionText(options.lang),
+		offsetSeconds: Number(options.offset_seconds ?? 0),
+	};
+	assertTimecodeRequest(request);
+	return request;
+}
+
+function assertTimecodeRequest(request: TimecodeRequest): void {
+	if (request.componentTipo === '' || request.sectionTipo === '' || request.lang === '') {
 		throw new DedaloError('request.invalid_options', {
 			publicMessage:
 				'component_tipo, section_tipo and lang are required (the write door checks the section_id)',
 		});
 	}
-	if (!Number.isFinite(offsetSeconds)) {
+	if (!Number.isFinite(request.offsetSeconds)) {
 		throw new DedaloError('request.invalid_options', {
 			publicMessage: 'offset_seconds must be a number',
 		});
 	}
+}
+
+/** Where the component lives: model, matrix table and jsonb column. */
+interface ComponentStorage {
+	model: string;
+	table: string;
+	column: MatrixJsonbColumn;
+}
+
+async function resolveStorage(
+	componentTipo: string,
+	sectionTipo: string,
+): Promise<ComponentStorage> {
+	const model = await getModelByTipo(componentTipo);
+	const table = await getMatrixTableFromTipo(sectionTipo);
+	const column = model === null ? null : getColumnNameByModel(model);
+	if (model === null || table === null || column === null) {
+		throw new DedaloError('request.invalid_tipo', {
+			coordinates: { tipo: componentTipo, section_tipo: sectionTipo },
+		});
+	}
+	return { model, table, column: column as MatrixJsonbColumn };
+}
+
+type StoredItem = { id?: number | string; lang?: string; value?: unknown };
+
+/**
+ * THE MERGE BASE IS THE ROW UNDER THE LOCK (RCD-40). The write replaces the
+ * slice WHOLE, so the slice it is computed from must be the row as it stands
+ * NOW, held to COMMIT: an unlocked read let a transcription autosave committed
+ * in between be silently reverted (the save's own lock only made the stale
+ * write wait). `readMatrixKeyForUpdate` refuses outside a transaction, so the
+ * lock cannot be silently lost; the items are then decoded through the read
+ * chokepoint (`readComponentItems`, legacy shapes included) on the same
+ * connection, after the lock — exactly the version the lock is held on.
+ */
+async function readLockedItems(
+	storage: ComponentStorage,
+	grant: { sectionTipo: string; sectionId: number; componentTipo: string },
+): Promise<StoredItem[]> {
+	const { table, column, model } = storage;
+	const locked = await readMatrixKeyForUpdate(
+		table,
+		grant.sectionTipo,
+		grant.sectionId,
+		column,
+		grant.componentTipo,
+	);
+	const record =
+		locked === null ? null : await readMatrixRecord(table, grant.sectionTipo, grant.sectionId);
+	if (record === null) {
+		throw new DedaloError('tool.target_not_found', {
+			coordinates: { section_tipo: grant.sectionTipo, section_id: grant.sectionId },
+			message: 'record not found',
+		});
+	}
+	return (readComponentItems(record, grant.componentTipo, model) ?? []) as StoredItem[];
+}
+
+/** The offset applied to a slice: the rebuilt slice + the per-key audit map. */
+interface SliceOffset {
+	newSlice: unknown[];
+	changesByKey: Record<string, Record<string, string>>;
+	changedCount: number;
+}
+
+/**
+ * Optional single-key filter (PHP `is_null($key) || $key == $raw_key`), else
+ * every element of the slice. The rebuilt slice always carries EVERY element —
+ * filtered-out ones keep their original text (PHP clones them verbatim into
+ * $new_data), because the write replaces the slice whole.
+ */
+function offsetSlice(slice: StoredItem[], keyFilter: unknown, offsetSeconds: number): SliceOffset {
+	const result: SliceOffset = { newSlice: [], changesByKey: {}, changedCount: 0 };
+	slice.forEach((item, rawKey) => {
+		if (keyFilter != null && String(keyFilter) !== String(rawKey)) {
+			result.newSlice.push(item);
+			return;
+		}
+		offsetItem(item, String(rawKey), offsetSeconds, result);
+	});
+	return result;
+}
+
+function offsetItem(item: StoredItem, key: string, offsetSeconds: number, into: SliceOffset): void {
+	const rawValue = typeof item?.value === 'string' ? item.value : '';
+	const { text, changes } = replaceTimecodes(rawValue, offsetSeconds);
+	into.changesByKey[key] = changes;
+	if (text !== rawValue && item !== null && typeof item === 'object') {
+		into.newSlice.push({ ...item, value: text });
+		into.changedCount += 1;
+	} else {
+		into.newSlice.push(item);
+	}
+}
+
+async function changeAllTimecodes(ctx: ToolActionContext): Promise<ToolResponse> {
+	const request = parseTimecodeRequest(ctx.options);
 	// THE HANDLER IS ITS OWN DOOR (T2-S05-b): the write door on the one
 	// (section, component, record) it rewrites — grammar (a non-positive or
 	// malformed id refused), section floor 1, the dd128-aware pair at 2, the
@@ -95,93 +223,71 @@ async function changeAllTimecodes(ctx: ToolActionContext): Promise<ToolResponse>
 	const grant = await authorizeRecordAccess(
 		ctx.principal,
 		{
-			section_tipo: sectionTipo,
-			component_tipo: componentTipo,
+			section_tipo: request.sectionTipo,
+			component_tipo: request.componentTipo,
 			section_id: ctx.options.section_id,
 		},
 		{ mode: 'write', level: 2, sectionFloor: 1, door: 'tool_tc.change_all_timecodes' },
 	);
-	const sectionId = grant.sectionId;
-
-	const model = await getModelByTipo(componentTipo);
-	const table = await getMatrixTableFromTipo(sectionTipo);
-	if (model === null || table === null) {
-		throw new DedaloError('request.invalid_tipo', {
-			coordinates: { tipo: componentTipo, section_tipo: sectionTipo },
-		});
-	}
-	const record = await readMatrixRecord(table, sectionTipo, sectionId);
-	if (record === null) {
-		throw new DedaloError('tool.target_not_found', {
-			coordinates: { section_tipo: sectionTipo, section_id: sectionId },
-			message: 'record not found',
-		});
-	}
-	const storedItems = (readComponentItems(record, componentTipo, model) ?? []) as {
-		id?: number | string;
-		lang?: string;
-		value?: unknown;
-	}[];
-
+	const storage = await resolveStorage(request.componentTipo, request.sectionTipo);
 	// PHP get_data_lang (:1297-1333): supports_translation === false returns the
 	// FULL array; otherwise the lang slice, RE-INDEXED by array_values. The slice
 	// predicate is the WRITE engine's own (isLangSlicedModel + the effective-lang
 	// rule) rather than a second copy: read and write must address the same slice,
 	// or the save would relocate the items it just read.
-	const langSliced = isLangSlicedModel(model);
-	const effectiveLang = await effectiveSaveLang(componentTipo, model, lang);
-	const slice = langSliced ? filterItemsByLang(storedItems, effectiveLang) : storedItems;
+	const langSliced = isLangSlicedModel(storage.model);
+	const effectiveLang = await effectiveSaveLang(request.componentTipo, storage.model, request.lang);
 
-	// Optional single-key filter (PHP `is_null($key) || $key == $raw_key`), else
-	// every element of the slice. The rebuilt slice always carries EVERY element
-	// — filtered-out ones keep their original text (PHP clones them verbatim into
-	// $new_data), because the write replaces the slice whole.
-	const keyFilter = ctx.options.key;
-	const changesByKey: Record<string, Record<string, string>> = {};
-	const newSlice: unknown[] = [];
-	let changedCount = 0;
-	for (let rawKey = 0; rawKey < slice.length; rawKey++) {
-		const item = slice[rawKey] as { value?: unknown } | undefined;
-		if (item === undefined) continue; // noUncheckedIndexedAccess: sparse slot
-		if (keyFilter != null && String(keyFilter) !== String(rawKey)) {
-			newSlice.push(item);
-			continue;
-		}
-		const rawValue = typeof item.value === 'string' ? item.value : '';
-		const { text, changes } = replaceTimecodes(rawValue, offsetSeconds);
-		changesByKey[String(rawKey)] = changes;
-		if (text !== rawValue && item !== null && typeof item === 'object') {
-			newSlice.push({ ...item, value: text });
-			changedCount += 1;
-		} else {
-			newSlice.push(item);
-		}
-	}
-
-	if (changedCount > 0) {
-		// ONE save for the whole set (PHP set_data_lang + save): 'set_data' is the
-		// write engine's bulk-replace, LANG-SLICED for the translation-supporting
-		// literal classes exactly like set_data_lang — sibling languages survive,
-		// and the data write + TM row land in a single transaction.
-		const saved = await saveComponentData({
-			componentTipo: grant.componentTipo,
-			sectionTipo: grant.sectionTipo,
-			sectionId: grant.sectionId,
-			lang,
-			changedData: [{ action: 'set_data', value: newSlice }],
-			userId: grant.userId,
-		});
-		if (!saved.ok) {
-			throw new DedaloError('record.save_failed', {
-				coordinates: { tipo: componentTipo, section_tipo: sectionTipo, section_id: sectionId },
-				message: saved.message,
-			});
-		}
-	}
+	// ONE transaction from the locked read to the save (RCD-40): saveComponentData
+	// JOINS it, so the data write + TM row commit with the lock that made the
+	// slice current — and a refused save rolls the whole request back.
+	const offset = await withTransaction(async () => {
+		const storedItems = await readLockedItems(storage, grant);
+		const slice = langSliced
+			? (filterItemsByLang(storedItems, effectiveLang) as StoredItem[])
+			: storedItems;
+		const computed = offsetSlice(slice, ctx.options.key, request.offsetSeconds);
+		if (computed.changedCount > 0) await saveSlice(grant, request.lang, computed.newSlice);
+		return computed;
+	});
 
 	// `changed` was only ever legible inside the legacy `msg` prose; it is a
 	// fact of the payload, so it travels with the per-key change map.
-	return ok({ changes: changesByKey, changed: changedCount }, { requestId: toolRequestId(ctx) });
+	return ok(
+		{ changes: offset.changesByKey, changed: offset.changedCount },
+		{ requestId: toolRequestId(ctx) },
+	);
+}
+
+/**
+ * ONE save for the whole set (PHP set_data_lang + save): 'set_data' is the
+ * write engine's bulk-replace, LANG-SLICED for the translation-supporting
+ * literal classes exactly like set_data_lang — sibling languages survive, and
+ * the data write + TM row land in the caller's transaction.
+ */
+async function saveSlice(
+	grant: { componentTipo: string; sectionTipo: string; sectionId: number; userId: number },
+	lang: string,
+	newSlice: unknown[],
+): Promise<void> {
+	const saved = await saveComponentData({
+		componentTipo: grant.componentTipo,
+		sectionTipo: grant.sectionTipo,
+		sectionId: grant.sectionId,
+		lang,
+		changedData: [{ action: 'set_data', value: newSlice }],
+		userId: grant.userId,
+	});
+	if (!saved.ok) {
+		throw new DedaloError('record.save_failed', {
+			coordinates: {
+				tipo: grant.componentTipo,
+				section_tipo: grant.sectionTipo,
+				section_id: grant.sectionId,
+			},
+			message: saved.message,
+		});
+	}
 }
 
 export const tool: ToolServerModule = {

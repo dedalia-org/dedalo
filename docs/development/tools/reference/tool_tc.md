@@ -18,11 +18,11 @@ Use it whenever a transcription's timecodes need a uniform shift. For per-mark e
 
 The handler (`changeAllTimecodes`):
 
-1. Reads `component_tipo` (or `tipo`), `section_tipo`, `section_id`, `lang` (default `lg-nolan`) and `offset_seconds` (default `0`) from the request options, validating that the tipos are present and `section_id` is a positive integer.
-2. Resolves the component model (`getModelByTipo`) and the section's matrix table (`getMatrixTableFromTipo`), reads the record (`readMatrixRecord`), and lifts the component's items for the requested language (`readComponentItems`).
-3. For each item of that language (optionally narrowed to a single item by the numeric `key` filter), it runs `replaceTimecodes` (`src/core/media/tools/timecode.ts`) over the item's text value.
-4. Only items whose text actually changed are written back through `saveComponentData` (`src/core/section/record/save_component.ts`) — the standard, transaction-wrapped, time-machine-audited save path.
-5. Returns the map of changed marks keyed by item index (`{ "0": { oldTc: newTc, … } }`) when at least one item changed, or `false` when nothing changed, with a message like `ok. 3 item(s) updated`.
+1. Reads `component_tipo` (or `tipo`), `section_tipo`, `section_id`, `lang` (required) and `offset_seconds` (default `0`) from the request options. A missing tipo, section or language, a non-numeric offset, or `tipo` and `component_tipo` naming different components is refused with `request.invalid_options`; the write door then checks `section_id` and the record's scope.
+2. Resolves the component model (`getModelByTipo`), the section's matrix table (`getMatrixTableFromTipo`) and the component's column, then opens ONE transaction. Inside it the record is read UNDER THE ROW LOCK (`readMatrixKeyForUpdate`, then `readComponentItems` on the locked row), so an edit another session is saving is waited for and included rather than overwritten. The language slice is the save's own (`isLangSlicedModel` + `effectiveSaveLang`).
+3. For each item of that slice (optionally narrowed to a single item by the `key` filter, a slice index), it runs `replaceTimecodes` (`src/core/media/tools/timecode.ts`) over the item's text value.
+4. When at least one item changed, the whole rebuilt slice is written back with ONE `set_data` through `saveComponentData` (`src/core/section/record/save_component.ts`), which joins the same transaction: one data write and one Time Machine row. When nothing changed, nothing is written. A record that does not exist (or was deleted while the tool waited) answers `tool.target_not_found`.
+5. Returns `{ changes, changed }`: the map of changed marks keyed by slice index (`{ "0": { oldTc: newTc, … } }`) and the number of items rewritten — also when nothing moved.
 
 `replaceTimecodes` is a pure text transform: it collects the inner timecodes in document order, builds an `old → new` map clamping each result at zero (`Math.max(0, tcToSeconds(tc) + offsetSeconds)`), and applies the replacements. For **positive** offsets the map is applied in reverse document order so an earlier mark's new value can never overwrite a later mark's still-original value. On any parse failure it returns the text unchanged.
 
@@ -34,7 +34,7 @@ The handler (`changeAllTimecodes`):
 
 | Action | Gate | Options it reads |
 | --- | --- | --- |
-| `change_all_timecodes` | `record` / 2 | `component_tipo` (or `tipo`), `section_tipo`, `section_id`, `lang` (default `lg-nolan`), `offset_seconds` (default `0`), `key` (optional item-index filter) |
+| `change_all_timecodes` | `record` / 2 | `component_tipo` (or `tipo`), `section_tipo`, `section_id`, `lang` (required), `offset_seconds` (default `0`), `key` (optional slice-index filter) |
 
 There is no `backgroundRunnable` and no lifecycle hook — the single action runs synchronously and returns the change map.
 
