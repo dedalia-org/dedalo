@@ -25,7 +25,11 @@ import { sql } from '../db/postgres.ts';
 import { translationLangOf } from '../resolve/lang_alias.ts';
 import { currentApplicationLang } from '../resolve/request_lang.ts';
 import { createOntologyCache } from './cache_factory.ts';
-import { registerOntologyCacheClearer } from './cache_invalidation.ts';
+import {
+	currentOntologyGeneration,
+	memoizeAtGeneration,
+	registerOntologyCacheClearer,
+} from './cache_invalidation.ts';
 import { refuseLabelNode } from './label_node_guard.ts';
 import { LEGACY_NAME_LANG } from './machine_name.ts';
 
@@ -160,13 +164,14 @@ export async function labelByTipo(
 	const cacheKey = `${lang} ${tipo}`;
 	const cached = labelCache.get(cacheKey);
 	if (cached !== undefined) return cached;
+	const generation = currentOntologyGeneration(); // RCD-45: before the read
 	const rows = (await sql`
 		SELECT term, model, machine_name FROM dd_ontology WHERE tipo = ${tipo} LIMIT 1
 	`) as { term: unknown; model: string | null; machine_name: string | null }[];
 	// Not cached when refused: a dev/test throw must recur on every call.
 	if (refuseLabelNode(tipo, rows[0]?.model)) return null;
 	const label = resolveLabel(rows[0]?.term ?? null, lang, rows[0]?.machine_name ?? null);
-	labelCache.set(cacheKey, label);
+	memoizeAtGeneration(labelCache, cacheKey, label, generation);
 	return label;
 }
 
@@ -199,6 +204,7 @@ export async function termByTipo(tipo: string, lang: string): Promise<string> {
 	const cacheKey = `${lang} ${tipo}`;
 	const cached = termCache.get(cacheKey);
 	if (cached !== undefined) return cached;
+	const generation = currentOntologyGeneration(); // RCD-45: before the read
 	const rows = (await sql`
 		SELECT term, model, machine_name FROM dd_ontology WHERE tipo = ${tipo} LIMIT 1
 	`) as {
@@ -208,7 +214,7 @@ export async function termByTipo(tipo: string, lang: string): Promise<string> {
 	}[];
 	if (refuseLabelNode(tipo, rows[0]?.model)) return tipo;
 	const resolved = resolveLabel(rows[0]?.term ?? null, lang, rows[0]?.machine_name ?? null) ?? tipo;
-	termCache.set(cacheKey, resolved);
+	memoizeAtGeneration(termCache, cacheKey, resolved, generation);
 	return resolved;
 }
 
@@ -255,6 +261,7 @@ const termRowCache = createOntologyCache<string, LabelRow | null>();
 export async function getOntologyTermLabel(tipo: string): Promise<string> {
 	// has() (not get()) — an unknown tipo caches null.
 	if (termRowCache.has(tipo)) return appLangLabelOfRow(termRowCache.get(tipo) ?? null);
+	const generation = currentOntologyGeneration(); // RCD-45: before the read
 	const rows = (await sql.unsafe(
 		'SELECT term, model, machine_name FROM dd_ontology WHERE tipo = $1',
 		[tipo],
@@ -262,7 +269,7 @@ export async function getOntologyTermLabel(tipo: string): Promise<string> {
 	const found = rows[0];
 	if (refuseLabelNode(tipo, found?.model)) return '';
 	const row = found === undefined ? null : { term: found.term, machine_name: found.machine_name };
-	termRowCache.set(tipo, row);
+	memoizeAtGeneration(termRowCache, tipo, row, generation);
 	return appLangLabelOfRow(row);
 }
 

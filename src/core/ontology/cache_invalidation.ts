@@ -46,7 +46,7 @@
  *   diffusion_bridge/diffusion_map.ts    diffusion map + targets caches (S1-10)
  *
  * Import discipline: to stay free of import cycles this module imports ONLY
- * the db transaction primitive (db/postgres.ts, itself a leaf over config/) —
+ * the db transaction primitives (db/postgres.ts, itself a leaf over config/) —
  * never a cache-owning module; registration always points INTO the hub.
  *
  * TRANSACTIONS (S1-14 hardening): a clear fired inside an open transaction is
@@ -65,7 +65,7 @@
  * it is intentionally not represented here.)
  */
 
-import { deferPostTransaction } from '../db/postgres.ts';
+import { deferPostTransaction, isInTransaction } from '../db/postgres.ts';
 
 type CacheClearer = () => void;
 
@@ -99,15 +99,54 @@ export function isOntologyCacheClearerRegistered(clearer: CacheClearer): boolean
  * build that read the pre-write row must not re-seed a just-cleared cache with
  * it (stale-after-edit until the next ontology write). Same shape as
  * model_section.ts pairingEpoch; single-threaded, compared for equality only.
- * OPT-IN, adopted today by resolver getNode and structure_context buildCore
- * only (TODO-080, gate: test/unit/ontology_generation_guard_native.test.ts);
- * other build-then-set caches still have the race.
+ * EVERY build-then-set ontology cache takes it (RCD-45): resolver.ts through
+ * its own cacheWrite/cacheSet; the caches outside it (section/buttons.ts,
+ * ontology/labels.ts, ontology/alias.ts) through memoizeAtGeneration /
+ * memoizeOntologyRead below; structure_context buildCore (TODO-080). Gates:
+ * test/unit/{ontology,resolver,ontology_derived_cache}_generation_guard_native.test.ts.
  */
 let ontologyGeneration = 0;
 
 /** The current invalidation generation (see ontologyGeneration). */
 export function currentOntologyGeneration(): number {
 	return ontologyGeneration;
+}
+
+/**
+ * Memoize `value` read under `generation` (captured BEFORE the read's first
+ * await) — unless an ontology write cleared the caches meanwhile (the answer
+ * may be pre-write: serve it, never memoize it, else it holds until the NEXT
+ * write) or the read ran inside an open transaction (S1-14: it may see
+ * uncommitted rows). For a cache that must skip SOME answers (a refusal that
+ * has to recur); otherwise use memoizeOntologyRead.
+ */
+export function memoizeAtGeneration<K, V>(
+	cache: Map<K, V>,
+	key: K,
+	value: V,
+	generation: number,
+): void {
+	if (isInTransaction()) return;
+	if (generation !== ontologyGeneration) return;
+	cache.set(key, value);
+}
+
+/**
+ * THE build-then-set door for an ontology cache outside resolver.ts: a hit is
+ * served; a miss captures the generation, runs `read`, and memoizes through
+ * memoizeAtGeneration. `undefined` is never a cached value (a null answer is).
+ */
+export async function memoizeOntologyRead<K, V>(
+	cache: Map<K, V>,
+	key: K,
+	read: () => Promise<V>,
+): Promise<V> {
+	const cached = cache.get(key);
+	if (cached !== undefined) return cached;
+	const generation = ontologyGeneration;
+	const value = await read();
+	memoizeAtGeneration(cache, key, value, generation);
+	return value;
 }
 
 function fireRegisteredClearers(): void {

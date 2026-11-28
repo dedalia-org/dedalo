@@ -28,10 +28,13 @@
  * not import this module; this module imports resolver, one direction only).
  */
 
-import { isInTransaction } from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { createOntologyCache } from './cache_factory.ts';
-import { registerOntologyCacheClearer } from './cache_invalidation.ts';
+import {
+	currentOntologyGeneration,
+	memoizeAtGeneration,
+	registerOntologyCacheClearer,
+} from './cache_invalidation.ts';
 import { aliasTargetTipoOf, getColumnNameByModel, getNode } from './resolver.ts';
 
 /** v5 vocabulary retired by the v7 contract — presence on an alias throws. */
@@ -47,14 +50,6 @@ export function clearAliasCaches(): void {
 	effectivePropertiesCache.clear();
 }
 registerOntologyCacheClearer(clearAliasCaches);
-
-/** S1-14 in-tx-read guard (resolver.ts cacheWrite): never SEED a shared cache
- * from inside an open transaction — a mid-provisioning read could memoize
- * uncommitted (or rolled-back) ontology state process-wide. */
-function cacheWrite<K, V>(cache: Map<K, V>, key: K, value: V): void {
-	if (isInTransaction()) return;
-	cache.set(key, value);
-}
 
 /** Refuse a component_alias node that still carries a retired v5 key (WC-020). */
 function assertNoRetiredAliasKeys(tipo: string, properties: Record<string, unknown>): void {
@@ -76,10 +71,14 @@ function assertNoRetiredAliasKeys(tipo: string, properties: Record<string, unkno
 export async function resolveAliasTargetTipo(tipo: string): Promise<string | null> {
 	const cached = aliasTargetCache.get(tipo);
 	if (cached !== undefined) return cached;
+	// RCD-45 + S1-14: captured before the first await; memoizeAtGeneration
+	// skips the set when an ontology write cleared the caches meanwhile or the
+	// read ran inside a transaction (the answer is served either way).
+	const generation = currentOntologyGeneration();
 
 	const node = await getNode(tipo);
 	if (node === null || node.model !== 'component_alias') {
-		cacheWrite(aliasTargetCache, tipo, null);
+		memoizeAtGeneration(aliasTargetCache, tipo, null, generation);
 		return null;
 	}
 	assertNoRetiredAliasKeys(tipo, (node.properties ?? {}) as Record<string, unknown>);
@@ -88,7 +87,7 @@ export async function resolveAliasTargetTipo(tipo: string): Promise<string | nul
 	// hops would let the data-tipo re-key (search SQL, matrix slots) accept what
 	// the model hop refuses.
 	const target = await aliasTargetTipoOf(tipo);
-	cacheWrite(aliasTargetCache, tipo, target);
+	memoizeAtGeneration(aliasTargetCache, tipo, target, generation);
 	return target;
 }
 
@@ -111,6 +110,7 @@ export async function resolveDataTipo(tipo: string): Promise<string> {
 export async function getEffectivePropertiesByTipo(tipo: string): Promise<unknown> {
 	const cached = effectivePropertiesCache.get(tipo);
 	if (cached !== undefined) return cached;
+	const generation = currentOntologyGeneration(); // RCD-45: before the first await
 
 	const targetTipo = await resolveAliasTargetTipo(tipo);
 	if (targetTipo === null) {
@@ -125,7 +125,7 @@ export async function getEffectivePropertiesByTipo(tipo: string): Promise<unknow
 	>;
 	const { alias_of: _aliasOf, ...overrides } = structuredClone(aliasProperties);
 	const merged = { ...structuredClone(targetProperties), ...overrides };
-	cacheWrite(effectivePropertiesCache, tipo, merged);
+	memoizeAtGeneration(effectivePropertiesCache, tipo, merged, generation);
 	return merged;
 }
 

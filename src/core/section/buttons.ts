@@ -15,7 +15,10 @@
 
 import { sql } from '../db/postgres.ts';
 import { createOntologyCache } from '../ontology/cache_factory.ts';
-import { registerOntologyCacheClearer } from '../ontology/cache_invalidation.ts';
+import {
+	memoizeOntologyRead,
+	registerOntologyCacheClearer,
+} from '../ontology/cache_invalidation.ts';
 import { labelByTipo } from '../ontology/labels.ts';
 import { getNode, getSectionRealTipo } from '../ontology/resolver.ts';
 import { getPermissions, type Principal } from '../security/permissions.ts';
@@ -93,9 +96,17 @@ async function readButtonRows(parent: string): Promise<{ tipo: string; model: st
 export async function sectionButtonRows(
 	sectionTipo: string,
 ): Promise<{ tipo: string; model: string }[]> {
-	const cached = buttonRowsCache.get(sectionTipo);
-	if (cached !== undefined) return cached;
+	// RCD-45: the hub door — a read overlapping an ontology write (or inside a
+	// transaction) is served, never memoized; the create gate reads these rows.
+	return memoizeOntologyRead(buttonRowsCache, sectionTipo, () =>
+		readSectionButtonRows(sectionTipo),
+	);
+}
 
+/** sectionButtonRows' uncached build (virtual-aware, exclusion applied). */
+async function readSectionButtonRows(
+	sectionTipo: string,
+): Promise<{ tipo: string; model: string }[]> {
 	const ownRows = await readButtonRows(sectionTipo);
 
 	// Resolve the real section (the ONE law, getSectionRealTipo: the first
@@ -126,7 +137,6 @@ export async function sectionButtonRows(
 		rows = [...(await readButtonRows(realTipo)), ...ownRows].filter((r) => !excluded.has(r.tipo));
 	}
 
-	buttonRowsCache.set(sectionTipo, rows);
 	return rows;
 }
 
@@ -231,11 +241,10 @@ export async function buildSectionButtons(
  * different node than the grid columns (getRelationListColumns, own-first).
  */
 export async function sectionRelationListTipo(sectionTipo: string): Promise<string | null> {
-	// has() (not get()) — a resolved NULL is a valid cached value here.
-	if (relationListTipoCache.has(sectionTipo)) {
-		return relationListTipoCache.get(sectionTipo) ?? null;
-	}
-	const resolved = (await findSectionChildByModel(sectionTipo, 'relation_list'))?.tipo ?? null;
-	relationListTipoCache.set(sectionTipo, resolved);
-	return resolved;
+	// RCD-45 hub door (a resolved NULL is a valid cached value: get() !== undefined).
+	return memoizeOntologyRead(
+		relationListTipoCache,
+		sectionTipo,
+		async () => (await findSectionChildByModel(sectionTipo, 'relation_list'))?.tipo ?? null,
+	);
 }
