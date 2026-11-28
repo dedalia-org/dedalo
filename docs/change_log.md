@@ -129,6 +129,19 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-09-27-csv-import-append-mode`.
 
+- **Published fields that join values from several linked sections no longer merge two different records that share an id.**
+
+    A publication field can read a portal or autocomplete that points to more than one
+    section — for example a coin's *Collection*, which may link a person and an entity.
+    When the person and the entity happened to have the same record number, the
+    publication treated them as one record and joined their texts with the field
+    separator ("Pérez Juan Museo") instead of the record separator ("Pérez Juan | Museo").
+    Each linked record is now identified by its section and its number together. Fields
+    whose linked records never shared a number publish exactly as before; republish the
+    affected sections to correct already-published values.
+
+    Wire contract: `WC-2026-11-28-diffusion-record-slot-key`.
+
 - **Exports that spread related values into many columns no longer keep the server busy for minutes.**
 
     An export with the "columns" breakdown gives every related value its own column. When a field
@@ -808,7 +821,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-11-27-indexation-grid-tool-mode`.
 
-??? note "Wire contract — 40 entries"
+??? note "Wire contract — 41 entries"
 
     - `WC-2026-11-27-implicit-section-ddo-own-mode`
     - `WC-2026-11-27-indexation-grid-tool-mode`
@@ -816,6 +829,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-11-27-root-account-operator`
     - `WC-2026-11-27-subtitles-store-sanitized`
     - `WC-2026-11-27-tm-history-author-visible`
+    - `WC-2026-11-28-diffusion-record-slot-key`
     - `WC-2026-11-28-global-row-one-writer`
     - `WC-2026-11-28-hand-install-sibling-judged-by-bytes`
     - `WC-2026-11-28-hierarchy-ensure-serialized`

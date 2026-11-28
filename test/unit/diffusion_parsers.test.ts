@@ -325,6 +325,19 @@ describe('parser_text::text_format', () => {
 		expect((out[0] as { value: unknown }).value).toEqual(['Cabeza, izquierda | Diadema']);
 	});
 
+	test('group_by_section_id: same section_id in two sections = two units (WC-2026-11-28-diffusion-record-slot-key)', () => {
+		const out = run(
+			'parser_text::text_format',
+			[
+				scalar('Juan', null, { sourceId: 'a', sectionTipo: 'test10', sectionId: '3' }),
+				scalar('Pérez', null, { sourceId: 'b', sectionTipo: 'test10', sectionId: '3' }),
+				scalar('Museo', null, { sourceId: 'c', sectionTipo: 'test20', sectionId: '3' }),
+			],
+			{ pattern: '${b}, ${a}${c}', group_by_section_id: true },
+		);
+		expect((out[0] as { value: unknown }).value).toEqual(['Pérez, Juan | Museo']);
+	});
+
 	test('formats each language group independently', () => {
 		const out = run(
 			'parser_text::text_format',
@@ -622,6 +635,24 @@ describe('parser_helper::merge (column-aware)', () => {
 		expect(strip(out)).toEqual([
 			{ kind: 'json', value: ['Madrid', 'Spain', 'Paris', 'France'], lang: null },
 		]);
+	});
+
+	test('same section_id in two sections = two records (WC-2026-11-28-diffusion-record-slot-key)', () => {
+		const agentColumns = [
+			{ tipo: 'name', model: 'component_input_text' },
+			{ tipo: 'surname', model: 'component_input_text' },
+			{ tipo: 'entity', model: 'component_input_text' },
+		];
+		const out = run(
+			'parser_helper::merge',
+			[
+				scalar('Juan', null, { tipo: 'name', sectionTipo: 'test10', sectionId: '3' }),
+				scalar('Pérez', null, { tipo: 'surname', sectionTipo: 'test10', sectionId: '3' }),
+				scalar('Museo', null, { tipo: 'entity', sectionTipo: 'test20', sectionId: '3' }),
+			],
+			{ columns: agentColumns, merge: 'string', fields_separator: ' ', empty_columns: false },
+		);
+		expect(strip(out)).toEqual([{ kind: 'scalar', value: 'Juan Pérez | Museo', lang: null }]);
 	});
 
 	test("'pipe' coerces pure-integer strings to JSON numbers (v6)", () => {

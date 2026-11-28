@@ -9,6 +9,7 @@
 
 import { stripTags } from '../../core/resolve/html_text.ts';
 import { phpTrim } from './php_string.ts';
+import { recordSlotKey } from './record_slot.ts';
 import type { ItemParserFn, ParserItem } from './types.ts';
 
 // ---------------------------------------------------------------------------
@@ -149,7 +150,7 @@ export const merge: ItemParserFn = (items, options, ctx) => {
 	const mainLang = (options.main_lang as string | undefined) ?? ctx.mainLang ?? null;
 	const emptyColumns = (options.empty_columns as boolean) ?? true;
 
-	// Phase 1: index section_id → tipo → lang_key → values (insertion-ordered
+	// Phase 1: index record (section_tipo+section_id) → tipo → lang_key → values (insertion-ordered
 	// sections; lang_key '__nolan__' covers null and 'lg-nolan').
 	type LangMap = Map<string, unknown[]>;
 	type TipoMap = Map<string, LangMap>;
@@ -159,7 +160,9 @@ export const merge: ItemParserFn = (items, options, ctx) => {
 	const langRefItems = new Map<string, ParserItem>();
 
 	for (const item of items) {
-		const sectionKey = item.section_id != null ? String(item.section_id) : '__no_section__';
+		// (section_tipo, section_id): a multi-target portal links rsc197#3 AND
+		// rsc106#3 — two records, two slots (record_slot.ts).
+		const sectionKey = recordSlotKey(item);
 		const tipoKey = item.tipo ?? '__unknown__';
 		const langKey = !item.lang || item.lang === 'lg-nolan' ? '__nolan__' : item.lang;
 

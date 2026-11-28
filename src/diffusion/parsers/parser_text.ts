@@ -12,6 +12,7 @@
 import { stringifyValue } from './item_bridge.ts';
 import { merge, replace } from './parser_helper.ts';
 import { phpTrim } from './php_string.ts';
+import { recordSlotKey } from './record_slot.ts';
 import type { ItemParserFn, ParserItem } from './types.ts';
 
 // ---------------------------------------------------------------------------
@@ -78,12 +79,13 @@ export const textFormat: ItemParserFn = (items, options, ctx) => {
 
 	for (const [langKey, langItems] of langGroups) {
 		if (groupBySectionId) {
-			// Sub-group by section_id preserving insertion order, format each
+			// Sub-group by linked record (section_tipo+section_id, record_slot.ts)
+			// preserving insertion order, format each
 			// section independently, then join sections with records_separator.
 			const sectionGroups = new Map<string, ParserItem[]>();
 			const sectionOrder: string[] = [];
 			for (const item of langItems) {
-				const skey = item.section_id != null ? String(item.section_id) : '__no_section__';
+				const skey = recordSlotKey(item);
 				if (!sectionGroups.has(skey)) {
 					sectionGroups.set(skey, []);
 					sectionOrder.push(skey);

@@ -1734,6 +1734,11 @@
 			"skipped": 0,
 			"assertions": 642
 		},
+		"test/unit/diffusion_record_slot_native.test.ts": {
+			"tests": 5,
+			"skipped": 0,
+			"assertions": 8
+		},
 		"test/unit/diffusion_report_model.test.ts": {
 			"tests": 23,
 			"skipped": 0,
