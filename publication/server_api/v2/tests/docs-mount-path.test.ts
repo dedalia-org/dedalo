@@ -16,6 +16,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import type { Subprocess } from 'bun';
 import { stripBasePath } from '../src/utils/base-path';
 import { basePathSchema } from '../src/config';
+import { apiPathProblem } from '../../../host_agent/src/provision/layout';
 import { withDeploymentServers } from '../src/routes/docs';
 
 const V2_ROOT = new URL('..', import.meta.url).pathname;
@@ -120,6 +121,23 @@ describe('base-path helpers', () => {
     for (const bad of ['/', 'v2', '/v2/', '//v2', '/a/../b', '/a/./b', "/v2'", '/v2"', '/v 2', '/v2<', '/v2%2f', '/v2?x', '/v2#x']) {
       expect(basePathSchema.safeParse(bad).success).toBe(false);
     }
+  });
+
+  test("the publication host's API path grammar never admits a BASE_PATH v2 refuses (the unit renders one into the other)", () => {
+    // Every candidate the agent's apiPathProblem accepts must pass basePathSchema, or v2 dies at
+    // boot after the agent rendered the declared site.api_paths.v2 into its unit.
+    const segments = ['a', 'v2', '.', '..', '', 'a.b', 'x-y_z', '~u'];
+    const candidates = new Set<string>(['/dedalo/publication/server_api/v2', '/a//b', '/a/./b', '/a/.', '/a/']);
+    for (const one of segments) for (const two of segments) candidates.add(`/${one}/${two}`);
+    for (const one of segments) candidates.add(`/${one}`);
+    let accepted = 0;
+    for (const path of candidates) {
+      if (apiPathProblem(path) !== null) continue;
+      accepted += 1;
+      expect({ path, v2: basePathSchema.safeParse(path).success }).toEqual({ path, v2: true });
+    }
+    expect(accepted).toBeGreaterThan(10); // the grid is not vacuous
+    for (const refused of ['/a//b', '/a/./b', '/a/.', '/a/..', '/a/']) expect(apiPathProblem(refused)).not.toBeNull();
   });
 
   test('servers rewrite: exactly one block, or it throws', () => {

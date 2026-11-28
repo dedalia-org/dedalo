@@ -262,6 +262,24 @@ describe('derive — refusals name the field', () => {
     expect(refusedField(withUrl('http://127.0.0.1:3100/h?x=1'))).toBe('v2.health_url');
   });
 
+  test('health url on a site: only the paths v2 serves under BASE_PATH = site.api_paths.v2', () => {
+    const decl = siteDeclaration();
+    const withUrl = (health_url: string): HostDeclaration => ({ ...decl, v2: { ...decl.v2, health_url } });
+    // v2.env's old default prefix answered before the mount kept its path; it 404s after apply.
+    expect(refusedField(withUrl('http://127.0.0.1:3100/publication/server_api/v2/health'))).toBe('v2.health_url');
+    expect(refusedField(withUrl('http://127.0.0.1:3100/h'))).toBe('v2.health_url');
+    expect(derive(withUrl('http://127.0.0.1:3100/health')).v2.healthUrl).toBe('http://127.0.0.1:3100/health');
+    expect(derive(withUrl('http://127.0.0.1:3100/dedalo/publication/server_api/v2/health')).v2.healthUrl).toBe(
+      'http://127.0.0.1:3100/dedalo/publication/server_api/v2/health',
+    );
+  });
+
+  test('api paths: no empty or dot segment (v2 refuses them as BASE_PATH at boot)', () => {
+    for (const v2 of ['/a//b', '/a/./b', '/a/.']) {
+      expect(refusedField(siteDeclaration({ site: { domain: 'example.org', fpm: { flavor: 'debian', version: '8.4' }, api_paths: { v2 } } as never }))).toBe('site.api_paths.v2');
+    }
+  });
+
   test('media root: required unless none, absent when none', () => {
     const decl = unixDeclaration();
     expect(refusedField({ ...decl, media: { mode: 'none', root: '/mnt/x' } })).toBe('media.root');

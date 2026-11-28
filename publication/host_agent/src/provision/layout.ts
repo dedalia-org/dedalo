@@ -1093,10 +1093,25 @@ export interface DeriveHost {
   readonly fapolicyd?: boolean;
 }
 
+/**
+ * The ONE check of an API mount path. The v2 path becomes v2's BASE_PATH (render/unit_v2.ts), and
+ * v2 refuses at boot anything outside its own grammar (server_api/v2 basePathSchema): every path
+ * accepted here must be accepted there, so no empty, `.` or `..` segment (`/a//b`, `/a/./b`), no
+ * trailing '/'. Gate: server_api/v2/tests/docs-mount-path.test.ts holds the two grammars together.
+ */
+export function apiPathProblem(path: string): string | null {
+  if (!API_PATH_PATTERN.test(path)) return 'must be /segment[/segment…] of letters, digits, . _ -';
+  if (path.endsWith('/')) return 'must not end with \'/\'';
+  const segments = path.slice(1).split('/');
+  if (segments.includes('..')) return "must not contain '..'";
+  if (segments.some(segment => segment === '' || segment === '.')) return "must not contain an empty or '.' segment";
+  return null;
+}
+
 function apiPath(field: string, value: unknown): string {
   const path = matches(API_PATH_PATTERN, field, value);
-  if (path.split('/').includes('..')) throw new LayoutError(field, `'${path}' must not contain '..'`);
-  if (path.endsWith('/')) throw new LayoutError(field, `'${path}' must not end with '/'`);
+  const problem = apiPathProblem(path);
+  if (problem !== null) throw new LayoutError(field, `'${path}' ${problem}`);
   return path;
 }
 
@@ -1329,6 +1344,19 @@ export function derive(decl: HostDeclaration, host: DeriveHost = {}): AgentLayou
   }
   const v2Port = tcpPort('v2.port', decl.v2.port);
   const v2HealthUrl = healthUrl(decl.v2.health_url, v2Port);
+  // On a site v2 runs with BASE_PATH = the site's v2 path (render/unit_v2.ts): it answers its own
+  // `/health` and `<v2 path>/health`, nothing else. A health path under another prefix (v2.env's
+  // old default, `/publication/server_api/v2/health`) answered before and 404s after the next
+  // apply, failing every release install: refused here, with the two that work.
+  if (site !== null) {
+    const healthPath = new URL(v2HealthUrl).pathname;
+    if (healthPath !== '/health' && healthPath !== `${site.v2ApiPath}/health`) {
+      throw new LayoutError(
+        'v2.health_url',
+        `path '${healthPath}' is not served: v2 runs under site.api_paths.v2 '${site.v2ApiPath}', so use http://127.0.0.1:${v2Port}/health or http://127.0.0.1:${v2Port}${site.v2ApiPath}/health`,
+      );
+    }
+  }
 
   const releasesRetained = decl.releases_retained ?? RELEASES_RETAINED_DEFAULT;
   if (

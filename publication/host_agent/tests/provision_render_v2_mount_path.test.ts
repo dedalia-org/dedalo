@@ -60,10 +60,14 @@ function upstreamPath(layout: AgentLayout, publicPath: string): string | null {
     return new URL(target! + publicPath.slice(location!.length)).pathname;
   }
   const body = nginxWebInclude(layout);
-  const block = /^location (\S+) \{\n([\s\S]*?)^\}$/m.exec(body.slice(body.indexOf('# Publication API v2')));
+  const block = /^location (\^~ )?(\S+) \{\n([\s\S]*?)^\}$/m.exec(body.slice(body.indexOf('# Publication API v2')));
   expect(block).not.toBeNull();
-  const location = block![1]!;
-  const proxy = /^\s*proxy_pass (\S+);$/m.exec(block![2]!)?.[1];
+  // nginx precedence: a plain prefix location loses to ANY matching regex location of the site
+  // (`location ~* \.(css|js)$`), so the docs assets would never reach v2. Only `^~` stops the
+  // regex search: without it this mount does not own its paths.
+  if (block![1] !== '^~ ') return null;
+  const location = block![2]!;
+  const proxy = /^\s*proxy_pass (\S+);$/m.exec(block![3]!)?.[1];
   expect(proxy).toBeDefined();
   if (!publicPath.startsWith(location)) return null;
   const target = new URL(proxy!);

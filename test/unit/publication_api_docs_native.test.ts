@@ -21,6 +21,7 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DEFAULT_API_PATHS } from '../../publication/host_agent/src/provision/layout.ts';
 import { readPublicationApiV2Url } from '../../src/config/readers.ts';
+import { publicUrlFromDrafts } from '../../src/core/publication_host/pair_flow.ts';
 import {
 	hostApiPaths,
 	loadPublicationApiDocs,
@@ -86,6 +87,18 @@ function pairedDraftSituation(apis: 'v1_and_v2' | 'v2_only' = 'v1_and_v2'): {
 	});
 	return { stored, record };
 }
+
+describe('pairing records the public address the panel draft already knows', () => {
+	test("first pairing: https://<the draft's site domain>; no matching draft, or another listener: null", () => {
+		const { stored, record } = pairedDraftSituation();
+		expect(publicUrlFromDrafts(record.instance, record.address, [stored])).toBe('https://archive.example.org');
+		expect(publicUrlFromDrafts(record.instance, record.address, [])).toBeNull();
+		expect(publicUrlFromDrafts('other_instance', record.address, [stored])).toBeNull();
+		expect(
+			publicUrlFromDrafts(record.instance, { kind: 'tls', host: '10.9.9.9', port: 8471 }, [stored]),
+		).toBeNull();
+	});
+});
 
 describe('publicationApiDocs (pure)', () => {
 	test('two paired hosts, custom and default v2 path → exact URLs', () => {

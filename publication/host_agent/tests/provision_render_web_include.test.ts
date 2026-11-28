@@ -144,7 +144,7 @@ describe('nginx', () => {
     expect(lines).toContain(`location ~ ${PHP_HANDLER_PATTERN} {`);
     expect(lines).toContain('fastcgi_param SCRIPT_FILENAME $request_filename;');
     expect(lines).toContain('fastcgi_pass unix:/run/php/dedalo-test-v1.sock;');
-    expect(lines).toContain('location /dedalo/publication/server_api/v2/ {');
+    expect(lines).toContain('location ^~ /dedalo/publication/server_api/v2/ {');
     expect(lines).toContain('proxy_pass http://127.0.0.1:3100/dedalo/publication/server_api/v2/;');
     for (const header of ['Host $host', 'X-Forwarded-For $proxy_add_x_forwarded_for', 'X-Forwarded-Proto $scheme']) {
       expect(lines).toContain(`proxy_set_header ${header};`);

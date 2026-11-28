@@ -119,8 +119,8 @@ describe('renderers on a v2-only instance', () => {
     expect(apache).not.toMatch(/^Alias /m);
     expect(apache).not.toMatch(/SetHandler|FilesMatch|php_admin_flag|fcgi|server_api\/v1/);
     const nginx = nginxWebInclude(derive(v2OnlySiteDeclaration({ web: { server: 'nginx', unit: 'nginx' } })));
-    expect(nginx).toContain('location /dedalo/publication/server_api/v2/ {');
-    expect(nginx).not.toMatch(/fastcgi|\^~|server_api\/v1/);
+    expect(nginx).toContain('location ^~ /dedalo/publication/server_api/v2/ {');
+    expect(nginx).not.toMatch(/fastcgi|server_api\/v1/);
     // The contrast: the v1 site's include has both.
     expect(apacheWebInclude(derive(v1Site()))).toContain('Alias /dedalo/publication/server_api/v1 ');
   });

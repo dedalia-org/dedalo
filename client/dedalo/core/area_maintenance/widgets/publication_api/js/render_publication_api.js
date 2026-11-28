@@ -150,7 +150,17 @@ export const render_publication_api_docs = function(value, parent) {
 
 	const docs = Array.isArray(value.publication_api_docs) ? value.publication_api_docs : []
 	for (const host of docs) {
-		if (!host || !host.v2_docs_url) {
+		if (!host) {
+			continue
+		}
+		if (!host.v2_docs_url) {
+			// Paired, but no public address recorded: say so, never a silent gap.
+			ui.create_dom_element({
+				element_type	: 'div',
+				class_name		: 'warning',
+				text_content	: `API docs of ${host.name}: no public address is recorded for this host. Set it in Publication hosts.`,
+				parent			: parent
+			})
 			continue
 		}
 		const assumed = host.paths_from === 'default' ? ' (default path)' : ''

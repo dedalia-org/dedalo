@@ -52,6 +52,7 @@ import {
 import { parseEnvFile } from '../../config/env.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { proveHostPairing } from './agent_client.ts';
+import { loadDrafts, pairedRecord, type StoredDraft } from './drafts.ts';
 import { publicationHostFingerprint, publicationHostFingerprintMatches } from './pairing.ts';
 import {
 	HOST_NAME,
@@ -502,11 +503,43 @@ function buildRecord(
 		instance,
 		fingerprint,
 		address,
-		public_url: existing?.public_url ?? null,
+		public_url: existing?.public_url ?? draftPublicUrl(instance, address),
 		qualities: existing?.qualities ?? null,
 		probe: existing?.probe ?? { published: null, unpublished: null },
 		paired_at: new Date().toISOString(),
 	};
+}
+
+/**
+ * The public origin of a host paired for the first time: `https://<site.domain>` of the panel
+ * draft that pairs to it (drafts.ts pairedRecord — the same instance and listener). The panel
+ * built that draft from the site it publishes to, so the operator is never asked for it again;
+ * the init that provisions it refuses a vhost without TLS. An unreadable drafts store or no
+ * matching draft leaves it null — the hosts panel then asks for it, the API panel says so.
+ */
+function draftPublicUrl(instance: string, address: Address): string | null {
+	try {
+		return publicUrlFromDrafts(instance, address, loadDrafts().drafts);
+	} catch {
+		return null;
+	}
+}
+
+/** Pure: the origin of the draft pairing to (instance, address), else null. Exported for the gate. */
+export function publicUrlFromDrafts(
+	instance: string,
+	address: Address,
+	drafts: readonly StoredDraft[],
+): string | null {
+	const probe = { name: '', instance, address } as unknown as PublicationHostRecord;
+	const registry = { version: 1, hosts: [probe] } as RegistryFile;
+	const stored = drafts.find((candidate) => pairedRecord(candidate, registry) !== null);
+	if (stored === undefined) return null;
+	try {
+		return new URL(`https://${stored.draft.site.domain}`).origin;
+	} catch {
+		return null;
+	}
 }
 
 // ------------------------------------------------------------------------------ live proof
