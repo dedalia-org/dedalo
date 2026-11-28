@@ -51,7 +51,7 @@ const LEGACY_LANG_TLDS: readonly string[] = ['dd', 'test'];
  * release (2026-11-07) as dd + every repo-owned `test*` fixture tld; RE-BANKED 2026-11-13
  * (T1-P05): the suite's test-TLD materializer now runs the package import rewrite (class
  * L) like every import door, so the fixture states its flags. What stays derived is the
- * class-S strays no door auto-applies (STRAY_SOURCES below): 4 dd release nodes and 9
+ * class-S strays no door auto-applies (STRAY_SOURCES below): 2 dd release nodes and 9
  * `test` clone twins. Shrink-only; a banked tld that no longer derives is red.
  */
 const DERIVED_FLAG_TLDS: readonly string[] = ['dd', 'test'];
@@ -60,11 +60,11 @@ const DERIVED_FLAG_TLDS: readonly string[] = ['dd', 'test'];
  * The class-S records (strays: the name moves, but another lang holds a DIFFERENT label)
  * the census finds on the suite ontology — root's adjudication (D3), never auto-applied,
  * so they are the whole residue a boot reconcile could still be offered. Measured
- * 2026-11-13 (T1-P05). Shrink-only, like the banks: a new stray is red, a fixed one too.
+ * 2026-11-13 (T1-P05); SHRUNK 2026-11-28: dd1200 + dd558 no longer strays after the 7.0
+ * ontology re-vendor (bfd6a8bd5e), measured on a fresh suite DB. Shrink-only, like the
+ * banks: a new stray is red, a fixed one too.
  */
 const STRAY_SOURCES: readonly string[] = [
-	'dd1200',
-	'dd558',
 	'dd772',
 	'dd955',
 	'test6537',
