@@ -66,7 +66,8 @@ const LOCK_NOTES: LockNotes = {
 
 function systemctl(argv: readonly string[]): void {
 	const run = Bun.spawnSync(['systemctl', ...argv], { stdout: 'inherit', stderr: 'inherit' });
-	if (run.exitCode !== 0) throw new Error(`systemctl ${argv.join(' ')} exited ${run.exitCode}`);
+	if (run.exitCode !== 0)
+		hostRefuse('install.step_failed', `systemctl ${argv.join(' ')} exited ${run.exitCode}`);
 }
 
 /** The real seams: the host (or the gates' scratch seam), the CLI's record reader, systemctl. */

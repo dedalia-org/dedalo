@@ -20,13 +20,12 @@
 
 import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { installerCommand } from '../src/config/units_refresh_command.ts';
 
 const TREE = resolve(import.meta.dir, '..');
 
 if (!existsSync(join(TREE, 'node_modules'))) {
 	console.error(
-		`\n✖ install refused: this checkout has no dependencies (no node_modules). Run \`bun install\` in ${TREE} first (developer quickstart, step 3) — or start the installer with \`${installerCommand()}\`, which installs them.\n`,
+		`\n✖ install refused: this checkout has no dependencies (no node_modules). Run \`bun install\` in ${TREE} first (developer quickstart, step 3) — or start the installer from the \`install.sh\` you downloaded, which installs them.\n`,
 	);
 	process.exit(3);
 }

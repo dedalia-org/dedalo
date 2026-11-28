@@ -217,6 +217,12 @@
   (`screen_model.ts`), all judged through the strings they print. A runtime spy recording each
   call's file:line was ruled out: JSC drops a frame from `Error().stack` at a proper tail call,
   and most door callers end in `return door(…)`. No engine text changed.
+- **Addendum 14 (2026-11-29, verify at d2f9cd2efa):** the package-free launcher `scripts/install.ts`
+  no longer imports the door: its static graph is itself plus `node:` imports only, so a fresh host
+  without node_modules gets the exit-3 "run `bun install`" refusal, not a module-not-found crash.
+  Its refusal names the installer by its file ("the `install.sh` you downloaded"), never a spelled
+  command. The `--refresh-units` CLI's failed `systemctl` call is a typed `install.step_failed`
+  refusal (`hostRefuse`), not a bare `Error`.
 - **Not changed:** the update run still never writes `/etc/systemd` (it offers, root runs); the
   `/health` wire view; a pre-RCD-04 manifest keeps its old `refresh` bytes until the verb re-renders it
   (harmless — nothing reads it).

@@ -101,7 +101,7 @@ import {
 } from '../helpers/refresh_units_scene.ts';
 
 const VARIANT = SCENE_VARIANT;
-const SIBLING = 'zzother';
+const SIBLING = 'zzsudosib';
 const base = mkdtempSync(join(tmpdir(), 'dedalo_operator_sudo_'));
 afterAll(() => rmSync(base, { recursive: true, force: true }));
 
@@ -725,7 +725,7 @@ function censusFiles(): string[] {
  * The shared temp dirs (`/tmp`, `/var/tmp`) and the PostgreSQL socket dir are in
  * the render too: every account can write them, so they are judged the same way.
  */
-const PROBE = 'zzprobe';
+const PROBE = 'zzsudoprobe';
 const DEFAULT_FOLDER_PREFIX = productionIdentityDefaults(PROBE).install_dir.slice(0, -PROBE.length);
 
 /** The render's writable roots, the instance name a wildcard: `^<root>(/|$)`. */
@@ -2072,9 +2072,9 @@ const DOOR_SITES: Readonly<Record<string, DoorSite['kind'] | { needle: string; r
 		'src/core/install/host/production/units.ts › deferredTemplateSentence › unitsRefreshClause#1':
 			'text',
 		'src/core/install/host/production/units.ts › siblingBlocker › refresh#1': {
-			needle: '--instance zzother --refresh-units',
+			needle: '--instance zzsudosib --refresh-units',
 			reason:
-				"a sibling blocker's `refresh` field: (a)+(b) judges every blocker's refresh (the stale sibling zzother)",
+				"a sibling blocker's `refresh` field: (a)+(b) judges every blocker's refresh (the stale sibling zzsudosib)",
 		},
 		'src/core/install/host/production/units.ts › siblingBlocker › unitsRefreshClause#1': {
 			needle: 're-render it as root: sudo sh install.sh',

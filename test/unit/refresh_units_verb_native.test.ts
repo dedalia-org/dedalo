@@ -319,7 +319,7 @@ describe('RCD-04: the --refresh-units verb runs only from a verified, root-owned
 			'--route',
 			'production',
 			'--instance',
-			'zzx',
+			'zzrefreshverb',
 			'--refresh-units',
 		]);
 		expect(ok.errors).toEqual([]);
@@ -327,10 +327,10 @@ describe('RCD-04: the --refresh-units verb runs only from a verified, root-owned
 		for (const argv of [
 			['--refresh-units'],
 			['--route', 'production', '--refresh-units'],
-			['--route', 'docker', '--instance', 'zzx', '--refresh-units'],
-			['--route', 'production', '--instance', 'zzx', '--refresh-units', '--resume'],
-			['--route', 'production', '--instance', 'zzx', '--refresh-units', '--execute'],
-			['--route', 'production', '--instance', 'zzx', '--refresh-units', '--entity', 'x'],
+			['--route', 'docker', '--instance', 'zzrefreshverb', '--refresh-units'],
+			['--route', 'production', '--instance', 'zzrefreshverb', '--refresh-units', '--resume'],
+			['--route', 'production', '--instance', 'zzrefreshverb', '--refresh-units', '--execute'],
+			['--route', 'production', '--instance', 'zzrefreshverb', '--refresh-units', '--entity', 'x'],
 		]) {
 			expect(answersFromCliArgs(argv).errors.join(' '), argv.join(' ')).toContain(
 				'--refresh-units takes exactly --route production --instance <i>',
