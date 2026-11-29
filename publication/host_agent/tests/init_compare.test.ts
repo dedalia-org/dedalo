@@ -1010,6 +1010,8 @@ describe('compare: every question explains itself (clarity plan §3.2)', () => {
 
 describe("compare: the agent's socket group on one machine (owner decision 2026-11-29)", () => {
   const dedicated = draft({ engine_group: 'dedalo_pubagent' });
+  /** This install's own accounts (agent, v1, v2): the action carries them to the exec door. */
+  const OURS = ['demo_agent', 'demo_v1', 'demo_v2'];
   const item = (scn: Scn) => {
     const row = run(scn).get('account.engine_group');
     if (row === undefined) throw new Error('account.engine_group not emitted');
@@ -1018,7 +1020,7 @@ describe("compare: the agent's socket group on one machine (owner decision 2026-
 
   test('the Debian 13 host (www-data in the account\'s own group): ONE numbered choice, recommended, saying exactly what init does and that www-data is untouched', () => {
     const row = item({ draft: dedicated, facts: withGroup(debianHost(), 'dedalo', ['www-data']) });
-    expect(row.action).toEqual({ kind: 'engine_group', group: 'dedalo_pubagent', user: 'dedalo', unit: 'dedalo-ts' });
+    expect(row.action).toEqual({ kind: 'engine_group', group: 'dedalo_pubagent', user: 'dedalo', unit: 'dedalo-ts', installAccounts: OURS });
     expect(row.commands).toEqual(['groupadd --system dedalo_pubagent', 'usermod -aG dedalo_pubagent dedalo', 'systemctl restart dedalo-ts']);
     const [create, byHand] = row.options ?? [];
     expect(create).toMatchObject({ id: 'act', label: 'Create dedalo_pubagent', resolves: 'act' });
@@ -1045,10 +1047,20 @@ describe("compare: the agent's socket group on one machine (owner decision 2026-
   test('no service runs Dédalo (the draft names it): init creates and adds, and says the operator restarts it — no restart command it cannot know', () => {
     const fromDraft = workUnit({ unit: 'draft.work', origin: 'draft' });
     const row = item({ draft: dedicated, facts: { ...debianHost(), work: [fromDraft] } });
-    expect(row.action).toEqual({ kind: 'engine_group', group: 'dedalo_pubagent', user: 'dedalo', unit: null });
+    expect(row.action).toEqual({ kind: 'engine_group', group: 'dedalo_pubagent', user: 'dedalo', unit: null, installAccounts: OURS });
     expect(row.commands).toEqual(['groupadd --system dedalo_pubagent', 'usermod -aG dedalo_pubagent dedalo']);
     expect(row.options?.[0]?.effect).toContain('It cannot restart Dédalo here (no service runs it): afterwards, stop Dédalo and start it again as dedalo, the way you start it');
     expect(itemJargon(row)).toEqual([]);
+  });
+
+  test("MUTATION: the draft names one of this install's own accounts as the account that runs Dédalo — blocked, naming it", () => {
+    for (const own of OURS) {
+      const row = item({ draft: dedicated, facts: { ...debianHost(), work: [workUnit({ unit: 'draft.work', origin: 'draft', user: own })] } });
+      expect(row, own).toMatchObject({ list: 'decision', blocking: true });
+      expect(row.action, own).toBeUndefined();
+      expect(row.options?.map(option => option.id), own).toEqual(['manual']);
+      expect(row.facts.join(' '), own).toContain(`the draft names ${own} as the account that runs Dédalo, but ${own} is one of the accounts of this install (${OURS.join(', ')})`);
+    }
   });
 
   test('engineGroupNeed: the whole table', () => {

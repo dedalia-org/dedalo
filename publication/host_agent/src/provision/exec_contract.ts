@@ -259,7 +259,8 @@ export interface InitExec {
   /** `group` must be `dedicatedEngineGroup(<some account>)`'s shape: a name ending in ENGINE_GROUP_SUFFIX. */
   engineGroupCreate(group: string): ExecResult; //       ['/usr/sbin/groupadd','--system',group]
   /** `group` must equal dedicatedEngineGroup(user): an account joins its OWN dedicated group, nothing else; never root. */
-  engineGroupJoin(group: string, user: string): ExecResult; // ['/usr/sbin/usermod','-aG',group,user]
+  /** Refused (thrown) when `user` is one of `installAccounts` (this install's agent, v1, v2 accounts). */
+  engineGroupJoin(group: string, user: string, installAccounts: readonly string[]): ExecResult; // ['/usr/sbin/usermod','-aG',group,user]
   /** Only a Dédalo work-system unit (WORK_UNIT_PATTERN): reset-failed, then restart. */
   restartWorkUnit(unit: string): ExecResult; //          ['systemctl','restart',<unit>.service]
   // ── the last screen (clarity plan P4): read-only, nothing leaves this host ──

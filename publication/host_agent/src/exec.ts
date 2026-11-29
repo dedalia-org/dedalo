@@ -773,10 +773,17 @@ function engineGroupName(group: string): string {
   return name;
 }
 
-/** `usermod -aG <group> <user>`: only an account into ITS OWN dedicated group, never root. */
-function engineJoinArgv(group: string, user: string): string[] {
+/**
+ * `usermod -aG <group> <user>`: only an account into ITS OWN dedicated group, never root, never
+ * one of this install's own accounts (the agent's, v1's, v2's: `installAccounts`).
+ */
+function engineJoinArgv(group: string, user: string, installAccounts: readonly string[]): string[] {
   const account = provisionName(user);
   if (account === 'root') throw new Error('exec: root is never added to a socket group');
+  if (!Array.isArray(installAccounts) || installAccounts.length === 0) throw new Error("exec: the install's own accounts are not named");
+  if (installAccounts.map(name => provisionName(name)).includes(account)) {
+    throw new Error(`exec: '${account}' is one of this install's own accounts; it is never added to a socket group`);
+  }
   const name = engineGroupName(group);
   if (dedicatedEngineGroup(account) !== name) {
     throw new Error(`exec: '${account}' joins only its own dedicated group (${dedicatedEngineGroup(account)}), not '${name}'`);
@@ -931,7 +938,7 @@ export function initExec(spawner: SyncSpawner = provisionSpawner, probe: ExecPro
       return run([bin, '-v']);
     },
     engineGroupCreate: (group: string) => run([ENGINE_GROUPADD, '--system', engineGroupName(group)]),
-    engineGroupJoin: (group: string, user: string) => run(engineJoinArgv(group, user)),
+    engineGroupJoin: (group: string, user: string, installAccounts: readonly string[]) => run(engineJoinArgv(group, user, installAccounts)),
     // As provisionExec's restartUnit: a unit that crash-looped into start-limit-hit is reset first.
     restartWorkUnit(unit: string): ExecResult {
       const name = workUnit(unit);

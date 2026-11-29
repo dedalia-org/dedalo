@@ -184,11 +184,13 @@ describe('exact argv through the injected spawner', () => {
 });
 
 describe("the agent's socket group on one machine (owner decision 2026-11-29)", () => {
+  /** This install's own accounts: never added to a socket group (review 2026-11-29). */
+  const OURS = ['test_agent', 'test_v1', 'test_v2'];
   test('groupadd and usermod by absolute path; the unit restart resets a failed unit first, on the job timeout', () => {
     const { spawner, calls } = recording();
     const x = initExec(spawner, DEBIAN);
     x.engineGroupCreate('ded_museo_pubagent');
-    x.engineGroupJoin('ded_museo_pubagent', 'ded_museo');
+    x.engineGroupJoin('ded_museo_pubagent', 'ded_museo', ['test_agent', 'test_v2']);
     x.restartWorkUnit('dedalo-ts');
     x.restartWorkUnit('dedalo-ts@museo');
     expect(calls.map(c => c.argv)).toEqual([
@@ -210,12 +212,23 @@ describe("the agent's socket group on one machine (owner decision 2026-11-29)", 
       expect(() => x.engineGroupCreate(group), group).toThrow(/exec:/);
     }
     // The measured host: www-data must never be touched, and the account's own group never grown.
-    expect(() => x.engineGroupJoin('ded_museo_pubagent', 'www-data')).toThrow(/joins only its own dedicated group/);
-    expect(() => x.engineGroupJoin('ded_museo', 'ded_museo')).toThrow(/not a dedicated socket group/);
-    expect(() => x.engineGroupJoin('sudo', 'ded_museo')).toThrow(/not a dedicated socket group/);
-    expect(() => x.engineGroupJoin('other_pubagent', 'ded_museo')).toThrow(/joins only its own dedicated group/);
-    expect(() => x.engineGroupJoin('root_pubagent', 'root')).toThrow(/root is never added/);
-    expect(() => x.engineGroupJoin('ded_museo_pubagent', 'ded_museo -G sudo')).toThrow(/not a unix account name/);
+    expect(() => x.engineGroupJoin('ded_museo_pubagent', 'www-data', OURS)).toThrow(/joins only its own dedicated group/);
+    expect(() => x.engineGroupJoin('ded_museo', 'ded_museo', OURS)).toThrow(/not a dedicated socket group/);
+    expect(() => x.engineGroupJoin('sudo', 'ded_museo', OURS)).toThrow(/not a dedicated socket group/);
+    expect(() => x.engineGroupJoin('other_pubagent', 'ded_museo', OURS)).toThrow(/joins only its own dedicated group/);
+    expect(() => x.engineGroupJoin('root_pubagent', 'root', OURS)).toThrow(/root is never added/);
+    expect(() => x.engineGroupJoin('ded_museo_pubagent', 'ded_museo -G sudo', OURS)).toThrow(/not a unix account name/);
+    expect(calls).toEqual([]);
+  });
+
+  test("never one of this install's own accounts (agent, v1, v2), even into its own dedicated group; the list must be given (review 2026-11-29)", () => {
+    const { spawner, calls } = recording();
+    const x = initExec(spawner, DEBIAN);
+    for (const account of OURS) {
+      expect(() => x.engineGroupJoin(`${account}_pubagent`, account, OURS), account).toThrow(/one of this install's own accounts/);
+    }
+    expect(() => x.engineGroupJoin('ded_museo_pubagent', 'ded_museo', [])).toThrow(/install's own accounts are not named/);
+    expect(() => x.engineGroupJoin('ded_museo_pubagent', 'ded_museo', ['bad name'])).toThrow(/exec:/);
     expect(calls).toEqual([]);
   });
 
@@ -223,11 +236,11 @@ describe("the agent's socket group on one machine (owner decision 2026-11-29)", 
     const { spawner, calls } = recording();
     const x = initExec(spawner, DEBIAN);
     const user = 'a_very_long_dedalo_account_name'; // 31 characters
-    x.engineGroupJoin('a_very_long_deda_812d0f_pubagent', user);
-    expect(() => x.engineGroupJoin(`${user}_pubagent`, user)).toThrow(/exec:/);
+    x.engineGroupJoin('a_very_long_deda_812d0f_pubagent', user, OURS);
+    expect(() => x.engineGroupJoin(`${user}_pubagent`, user, OURS)).toThrow(/exec:/);
     // the plain cut, and the group of ANOTHER account with the same start: never this account's
-    expect(() => x.engineGroupJoin('a_very_long_dedalo_acco_pubagent', user)).toThrow(/joins only its own dedicated group/);
-    expect(() => x.engineGroupJoin('a_very_long_deda_dbb96b_pubagent', user)).toThrow(/joins only its own dedicated group/);
+    expect(() => x.engineGroupJoin('a_very_long_dedalo_acco_pubagent', user, OURS)).toThrow(/joins only its own dedicated group/);
+    expect(() => x.engineGroupJoin('a_very_long_deda_dbb96b_pubagent', user, OURS)).toThrow(/joins only its own dedicated group/);
     expect(calls.map(c => c.argv)).toEqual([['/usr/sbin/usermod', '-aG', 'a_very_long_deda_812d0f_pubagent', user]]);
   });
 

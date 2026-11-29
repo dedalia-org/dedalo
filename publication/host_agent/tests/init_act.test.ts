@@ -264,7 +264,7 @@ describe('accounts (§5.1)', () => {
 
 describe("the agent's socket group on one machine (owner decision 2026-11-29)", () => {
   const GROUP = 'ded_museo_pubagent';
-  const action: InitAction = { kind: 'engine_group', group: GROUP, user: 'ded_museo', unit: 'dedalo-ts' };
+  const action: InitAction = { kind: 'engine_group', group: GROUP, user: 'ded_museo', unit: 'dedalo-ts', installAccounts: ['test_agent', 'test_v2'] };
   const groupItem = (over: Partial<Extract<InitAction, { kind: 'engine_group' }>> = {}) => item({ ...action, ...over } as InitAction, 'change', 'account.engine_group');
   /** The measured Debian 13 host: the work system's installer put www-data in the account's own group; Dédalo runs. */
   function museum(): World {
@@ -429,6 +429,26 @@ describe("the agent's socket group on one machine (owner decision 2026-11-29)", 
       expect(spawned).toEqual([]);
       expect(socketCalls(w)).toEqual([]);
     }
+  });
+
+  test("MUTATION: one of this install's own accounts is REFUSED as the account that runs Dédalo — no groupadd, no usermod", () => {
+    const w = museum();
+    w.host.users.set('test_agent', 1800);
+    const report = executeItems([groupItem({ user: 'test_agent', group: 'test_agent_pubagent' })], w.ctx);
+    expect(report.exit).toBe(3);
+    expect(report.outcomes[0]?.detail).toContain('test_agent is one of the accounts of this install (test_agent, test_v2)');
+    expect(socketCalls(w)).toEqual([]);
+    expect(w.host.groups.has('test_agent_pubagent')).toBe(false);
+  });
+
+  test('MUTATION: an account that does not exist is REFUSED before groupadd — no group left half-done', () => {
+    const w = museum();
+    w.host.users.delete('ded_museo');
+    const report = executeItems([groupItem()], w.ctx);
+    expect(report.exit).toBe(3);
+    expect(report.outcomes[0]?.detail).toContain('the account ded_museo does not exist on this server');
+    expect(socketCalls(w)).toEqual([]);
+    expect(w.host.groups.has(GROUP)).toBe(false);
   });
 });
 

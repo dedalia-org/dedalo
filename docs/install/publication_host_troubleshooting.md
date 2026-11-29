@@ -297,6 +297,10 @@ to create the group, add that account and restart Dédalo (or only one of those)
 changing nothing, when:
 
 - an account of this install is in the group;
+- the draft names an account of this install (the agent's, API v1's or API v2's) as the
+  account that runs Dédalo: name the account that really runs it in the draft's `work` block;
+- the account that runs Dédalo does not exist on this server: init checks before it creates
+  the group, so no empty group is left behind;
 - the accounts come from a directory service, so init cannot read the group's members:
   check it with the commands shown;
 - the draft names a group that does not exist, and init knows no account to create it for:

@@ -25,7 +25,9 @@ account `ded_museo`.
   with `--decide account.engine_group=act`.
 - **Nothing else changes.** The web server's account and every other group stay as they are.
   init never takes an account out of a group: when the group already holds another account, it
-  stops, names that account and changes nothing.
+  stops, names that account and changes nothing. It also stops, before creating anything, when
+  the draft names one of this install's own accounts as the account that runs Dédalo, or an
+  account that does not exist on the server.
 - When no service runs Dédalo on that server (it is started another way), init creates the group
   and adds the account, and tells you to restart Dédalo yourself.
 

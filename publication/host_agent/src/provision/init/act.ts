@@ -293,6 +293,13 @@ function holdersNow(ctx: ActContext, group: string): { readonly gid: number; rea
   return { gid: row.gid, holders: groupHolders(group, parsePasswd(passwd.stdout), [row]) ?? [] };
 }
 
+/** `getent passwd` holds `user` now (re-observed). */
+function accountExists(ctx: ActContext, user: string): boolean {
+  const passwd = ctx.exec.passwdDb();
+  if (passwd.code !== 0) throw new StepError(`getent passwd exited ${passwd.code}: cannot tell whether ${user} exists`);
+  return parsePasswd(passwd.stdout).some(row => row.name === user);
+}
+
 function mustSucceed(result: { code: number; stderr: string; stdout: string }, what: string, detail: Record<string, unknown>): void {
   if (result.code === 0) return;
   throw new StepError(`${what} exited ${result.code}: ${firstLine(result.stderr) || firstLine(result.stdout) || 'no output'}`, { detail: { ...detail, exit: result.code } });
@@ -345,6 +352,12 @@ function restartForGroup(ctx: ActContext, action: Extract<InitAction, { kind: 'e
  */
 function engineGroupStep(ctx: ActContext, action: Extract<InitAction, { kind: 'engine_group' }>): StepDone {
   const { group, user } = action;
+  if (action.installAccounts.includes(user)) {
+    throw new StepError(`${user} is one of the accounts of this install (${action.installAccounts.join(', ')}): init never puts it in the group that may reach the agent, and nothing was changed`, {
+      refused: true,
+      detail: { group, user },
+    });
+  }
   const before = holdersNow(ctx, group);
   const others = (before?.holders ?? []).filter(name => name !== user);
   if (others.length > 0) {
@@ -363,9 +376,17 @@ function engineGroupStep(ctx: ActContext, action: Extract<InitAction, { kind: 'e
       detail: { group, user },
     });
   }
+  // The account must exist BEFORE the group is created: a usermod that then fails on a missing
+  // account would leave the group half-done (created, holding nobody).
+  if (joins && !accountExists(ctx, user)) {
+    throw new StepError(`the account ${user} does not exist on this server (getent passwd ${user}): nothing was changed. Name the account that runs Dédalo in the draft, then run init again`, {
+      refused: true,
+      detail: { group, user },
+    });
+  }
   if (created) mustSucceed(ctx.exec.engineGroupCreate(group), `groupadd ${group}`, { group });
   const joined = joins;
-  if (joined) mustSucceed(ctx.exec.engineGroupJoin(group, user), `usermod -aG ${group} ${user}`, { group, user });
+  if (joined) mustSucceed(ctx.exec.engineGroupJoin(group, user, action.installAccounts), `usermod -aG ${group} ${user}`, { group, user });
   const after = created || joined ? holdersNow(ctx, group) : before;
   if (after === null || after.holders.length !== 1 || after.holders[0] !== user) {
     throw new StepError(`'${group}' does not hold ${user} alone after the change (getent group ${group})`, { detail: { group, user } });

@@ -1195,7 +1195,7 @@ export function engineGroupNeed(
 }
 
 /** The decision init can carry out: create the dedicated group, add the one account, restart Dédalo. */
-function engineGroupDecision(group: string, work: WorkUnit, need: Extract<EngineGroupNeed, { kind: 'act' }>, title: string): ComparedItem {
+function engineGroupDecision(group: string, work: WorkUnit, need: Extract<EngineGroupNeed, { kind: 'act' }>, title: string, ours: readonly string[]): ComparedItem {
   const unit = work.origin === 'draft' ? null : work.unit;
   const user = work.user;
   const steps = [
@@ -1227,7 +1227,7 @@ function engineGroupDecision(group: string, work: WorkUnit, need: Extract<Engine
     options: [act(label, does), BY_HAND],
     defaultOption: 'act',
     blocking: true,
-    action: { kind: 'engine_group', group, user, unit },
+    action: { kind: 'engine_group', group, user, unit, installAccounts: [...ours] },
   });
 }
 
@@ -1258,6 +1258,14 @@ function engineGroupItem(env: Env, engineGroup: string, ours: readonly string[])
       `${held.join(', ')} ${held.length === 1 ? 'is' : 'are'} in '${engineGroup}': the accounts of this install must stay out of the group that may reach the agent (its members can open the agent's socket)`,
     ], checks);
   }
+  // The account that runs Dédalo (for a draft-origin unit: text of the draft) must not be one of
+  // this install's own: its group would hand the agent's socket to the agent or to an API account.
+  if (workUser !== null && ours.includes(workUser)) {
+    return blocked('account.engine_group', 'account', title, [
+      `the draft names ${workUser} as the account that runs Dédalo, but ${workUser} is one of the accounts of this install (${ours.join(', ')}): init never puts one of them in the group that may reach the agent`,
+      'name the account that really runs Dédalo in the draft (its work block, which the Dédalo panel writes), then run install.sh again',
+    ], checks);
+  }
   if (!(facts.nss.passwdFilesOnly && facts.nss.groupFilesOnly)) {
     return blocked('account.engine_group', 'account', title, [
       `accounts and groups come from a directory service here, so init cannot read who is in '${engineGroup}', and never creates a group there: it must hold the account that runs Dédalo and nobody else. Check it with the commands shown`,
@@ -1284,7 +1292,7 @@ function engineGroupItem(env: Env, engineGroup: string, ours: readonly string[])
       `restarting it would not change that: remove the Group= line from the service file of ${work.unit} and restart it, or use a group of its own (put '${dedicatedEngineGroup(workUser) ?? `a group with ${workUser} alone in it`}' in the draft as engine_group), then run init again`,
     ], [...checks, `systemctl cat ${work.unit}`]);
   }
-  if (need.kind === 'act') return engineGroupDecision(engineGroup, work, need, title);
+  if (need.kind === 'act') return engineGroupDecision(engineGroup, work, need, title, ours);
   const dedicated = dedicatedEngineGroup(workUser);
   const useDedicated =
     dedicated === null || dedicated === engineGroup

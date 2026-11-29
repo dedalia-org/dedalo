@@ -533,7 +533,14 @@ export type InitAction =
    * absent, add `user` — and no other account — to it, then restart `unit` so that the running
    * Dédalo has the group (null: no unit runs it; the operator restarts it). Never removes a member.
    */
-  | { readonly kind: 'engine_group'; readonly group: string; readonly user: string; readonly unit: string | null }
+  | {
+      readonly kind: 'engine_group';
+      readonly group: string;
+      readonly user: string;
+      readonly unit: string | null;
+      /** This install's own accounts (agent, v1, v2): `user` is never one of them (the exec door holds the same rule). */
+      readonly installAccounts: readonly string[];
+    }
   /** `socket`: the local MariaDB socket discovery found (facts.mariadb), the typed prompt's default; null = TCP by default. Never a secret. */
   | { readonly kind: 'v2_env'; readonly sample: string; readonly path: string; readonly deploymentMode: WebServer | 'standalone'; readonly socket: string | null }
   | {
