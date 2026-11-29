@@ -79,6 +79,7 @@ import {
 import { DOCS_BASE } from './help';
 import { assertExplained, assertNoSkipTrap, hasControl, skipTrapChains } from './item_rules';
 import { BY_HAND, BY_HAND_LABEL, BY_HAND_ONLY_STOP, leaveIt, whyOf } from './item_text';
+import { siteOrigin } from './final_screen';
 import { pairItem, pairPlan, workUnitLabel } from './pair';
 import { groupHolders } from './parse/accounts';
 import { STRICT_INTEGRITY } from './parse/fapolicyd';
@@ -2448,7 +2449,8 @@ function tailItems(env: Env, earlier: readonly ComparedItem[]): ComparedItem[] {
   const chosen = env.completion.workUnit?.unit;
   // The socket group this run creates counts as held: the pairing runs after it, never before.
   const planned = { work: facts.work, accounts: accountsAfterEngineGroup(facts.accounts, earlier) };
-  const plan = pairPlan(layout, planned, ctx.args, chosen === undefined ? {} : { chosenUnit: chosen });
+  const publicUrl = siteOrigin(layout, env.completion.vhost);
+  const plan = pairPlan(layout, planned, ctx.args, { ...(chosen === undefined ? {} : { chosenUnit: chosen }), publicUrl });
   const pairing = pairItem(plan, layout);
   out.push(Object.freeze({ ...pairing, after: [...pairing.after, ...(planned.accounts === facts.accounts ? [] : ['account.engine_group'])] }) as ComparedItem);
   // keep_ref runs last, after every item a converged run needs — never after an OPTIONAL one: an

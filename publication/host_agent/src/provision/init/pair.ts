@@ -103,6 +103,8 @@ export interface PairChoice {
   readonly name: string;
   readonly verb: 'add' | 'replace';
   readonly dryRun: boolean;
+  /** The site's origin init judged (final_screen.ts siteOrigin): the work system records it. */
+  readonly publicUrl?: string | null;
 }
 
 /** The token-free invocation (InitAction `pair`); exec.ts validates every field again. */
@@ -117,6 +119,7 @@ export function pairInvocation(unit: WorkUnit, layout: AgentLayout, home: string
     fragment: layout.engineFragmentPath,
     dryRun: choice.dryRun,
     env: Object.freeze(pairEnv(unit, home)),
+    publicUrl: choice.publicUrl ?? null,
   });
 }
 
@@ -203,6 +206,13 @@ export interface PairPlanOptions {
   readonly replace?: boolean;
   /** `<INIT_BASE>/<instance>` (default: the production INIT_BASE): where the sealed package is written. */
   readonly initDir?: string;
+  /**
+   * The site's public origin as init judged it from the vhost (final_screen.ts siteOrigin): every
+   * pairing command, run or printed, passes it as `--public-url`, so the work system's panel opens
+   * the addresses init's last screen fetched (a vhost on 8443, or without TLS, is not
+   * `https://<domain>`).
+   */
+  readonly publicUrl?: string | null;
 }
 
 /* ── the package after the pairing (stale, removed) ───────────────────────────────── */
@@ -322,17 +332,18 @@ export function pairPlan(
   args: Pick<InitArgs, 'pairName' | 'noPair'>,
   options: PairPlanOptions = {},
 ): PairPlan {
+  const publicUrl = options.publicUrl ?? null;
   const detection = detectWorkSystem(facts.work);
   const anyUnit = detection.kind === 'one' ? detection.unit : null;
   const instructions = (reason: string, engine: WorkUnit | null = anyUnit): PairPlan => ({
     kind: 'instructions',
     reason,
-    lines: twoMachineInstructions(layout, args.pairName, engine),
+    lines: twoMachineInstructions(layout, args.pairName, engine, publicUrl),
   });
   if (args.noPair) return instructions('--no-pair: pairing is printed, not run');
   if (layout.listen.kind === 'tls') {
     const path = pairingPackagePath(options.initDir ?? join(INIT_BASE, layout.instance), args.pairName);
-    return { kind: 'package', name: args.pairName, path, lines: packageInstructions(path, args.pairName), manual: twoMachineInstructions(layout, args.pairName, null) };
+    return { kind: 'package', name: args.pairName, path, lines: packageInstructions(path, args.pairName, publicUrl), manual: twoMachineInstructions(layout, args.pairName, null, publicUrl) };
   }
   if (detection.kind === 'none') return instructions('no Dédalo work unit (dedalo-ts, dedalo-ts@*) runs on this machine', null);
   let unit: WorkUnit;
@@ -347,7 +358,7 @@ export function pairPlan(
         kind: 'blocked',
         unit: first,
         problems: [`several Dédalo work units run here and none was chosen: answer --decide declaration.work_unit=<${ids}>`],
-        lines: twoMachineInstructions(layout, args.pairName, null),
+        lines: twoMachineInstructions(layout, args.pairName, null, publicUrl),
       };
     }
     unit = chosen;
@@ -355,12 +366,12 @@ export function pairPlan(
     unit = detection.unit;
   }
   const problems = pairPreconditions(unit, layout, facts.accounts);
-  if (problems.length > 0) return { kind: 'blocked', unit, problems, lines: twoMachineInstructions(layout, args.pairName, unit) };
+  if (problems.length > 0) return { kind: 'blocked', unit, problems, lines: twoMachineInstructions(layout, args.pairName, unit, publicUrl) };
   const home = passwdRow(facts.accounts.users, unit.user)?.home ?? '/nonexistent';
-  const invocation = pairInvocation(unit, layout, home, { name: args.pairName, verb: options.replace === true ? 'replace' : 'add', dryRun: false });
+  const invocation = pairInvocation(unit, layout, home, { name: args.pairName, verb: options.replace === true ? 'replace' : 'add', dryRun: false, publicUrl });
   const files = options.environmentFiles?.get(unit.unit) ?? [];
   if (files.length > 0) {
-    return { kind: 'environment_files', unit, files, invocation, lines: twoMachineInstructions(layout, args.pairName, unit) };
+    return { kind: 'environment_files', unit, files, invocation, lines: twoMachineInstructions(layout, args.pairName, unit, publicUrl) };
   }
   return { kind: 'invoke', unit, invocation };
 }
@@ -471,8 +482,13 @@ function pairItemUnchecked(plan: PairPlan, layout: AgentLayout): Item {
 function displayCommand(invocation: Omit<PairInvocation, 'token'>, layout: AgentLayout): string {
   return (
     `cat ${layout.serviceTokenPath} | setsid --wait runuser -u ${invocation.user} -- ${invocation.bun} --no-install ` +
-    `${invocation.checkout}/scripts/publication_host_pair.ts ${invocation.verb} ${invocation.name} --fragment ${invocation.fragment} --token-stdin`
+    `${invocation.checkout}/scripts/publication_host_pair.ts ${invocation.verb} ${invocation.name} --fragment ${invocation.fragment} --token-stdin${publicUrlArg(invocation.publicUrl)}`
   );
+}
+
+/** ` --public-url <origin>`, or nothing (no site): every pairing command init runs or prints carries it. */
+export function publicUrlArg(publicUrl: string | null): string {
+  return publicUrl === null ? '' : ` --public-url ${publicUrl}`;
 }
 
 /* ── the instructions (pure) ───────────────────────────────────────────────────────── */
@@ -483,7 +499,7 @@ function displayCommand(invocation: Omit<PairInvocation, 'token'>, layout: Agent
  * otherwise. Two machines: carry the bundle and the fragment, never `--bundle` on a socket,
  * the token by a 0600 engine-owned `--token-file` or `--token-stdin`, every copy deleted.
  */
-export function twoMachineInstructions(layout: AgentLayout, pairName: string, engine: WorkUnit | null): string[] {
+export function twoMachineInstructions(layout: AgentLayout, pairName: string, engine: WorkUnit | null, publicUrl: string | null = null): string[] {
   const user = engine?.user ?? '<engine user>';
   const checkout = engine?.checkout ?? '<work checkout>';
   const bun = engine?.bun ?? '<the work system\'s pinned bun>';
@@ -495,7 +511,7 @@ export function twoMachineInstructions(layout: AgentLayout, pairName: string, en
   if (layout.listen.kind === 'unix') {
     return [
       '# one machine: run as root or an administrator; the command itself runs as the engine user',
-      `sudo cat ${layout.serviceTokenPath} | (${pair} add ${pairName} --fragment ${layout.engineFragmentPath} --token-stdin)`,
+      `sudo cat ${layout.serviceTokenPath} | (${pair} add ${pairName} --fragment ${layout.engineFragmentPath} --token-stdin${publicUrlArg(publicUrl)})`,
       '# never pass --bundle on a socket pairing: the socket group is the access decision',
     ];
   }
@@ -507,18 +523,18 @@ export function twoMachineInstructions(layout: AgentLayout, pairName: string, en
     `# on the work host, as root: chown ${user} <the two copies> && chmod 600 <the bundle copy>`,
     `# the token: read it here as root (cat ${layout.serviceTokenPath}); carry it as a 0600 file owned by ${user} (--token-file), or pipe it (--token-stdin) — never as an argument`,
     '# step 8 — on the work host, as root or an administrator; the command runs as the engine user:',
-    `${pair} add ${pairName} --fragment ${dir}/engine.env.fragment --bundle ${dir}/engine_bundle.pem --token-file ${dir}/token`,
+    `${pair} add ${pairName} --fragment ${dir}/engine.env.fragment --bundle ${dir}/engine_bundle.pem --token-file ${dir}/token${publicUrlArg(publicUrl)}`,
     '# then delete every copy you carried (the token file, the bundle copy, any client.pem / ca.pem); the work system keeps its own',
   ];
 }
 
 /** What the operator does with the sealed package (the passphrase itself is shown separately, once). */
-export function packageInstructions(path: string, pairName: string): string[] {
+export function packageInstructions(path: string, pairName: string, publicUrl: string | null = null): string[] {
   return [
     `# carry ${path} to the work host over a channel you trust (it is encrypted; the passphrase never travels with it)`,
     '# on the work host, as root: put the copy in a directory the engine user owns (install -d -o <engine user> -m 0700 <dir>; never root\'s home, which it cannot pass), then chown <engine user> <the copy> && chmod 600 <the copy>',
     '# then, as root or an administrator (the command runs as the engine user and asks for the passphrase):',
-    `cd <work checkout> && sudo -u <engine user> <the work system's pinned bun> run ${PAIR_SCRIPT_NAME} add ${pairName} --package <the copy>`,
+    `cd <work checkout> && sudo -u <engine user> <the work system's pinned bun> run ${PAIR_SCRIPT_NAME} add ${pairName} --package <the copy>${publicUrlArg(publicUrl)}`,
     `# then delete both copies: rm ${path} here, the copy on the work host`,
   ];
 }
@@ -658,7 +674,7 @@ export function pairOneMachine(
           ],
           commands: [
             `${pairCmd} remove ${twin}`,
-            `sudo cat ${layout.serviceTokenPath} | (${pairCmd} add ${invocation.name} --fragment ${invocation.fragment} --token-stdin)`,
+            `sudo cat ${layout.serviceTokenPath} | (${pairCmd} add ${invocation.name} --fragment ${invocation.fragment} --token-stdin${publicUrlArg(invocation.publicUrl)})`,
           ],
           lines: collected,
         };

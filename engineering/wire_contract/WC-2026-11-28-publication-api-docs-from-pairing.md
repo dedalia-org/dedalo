@@ -54,3 +54,23 @@
   (the row's list == the URLs init fetched, in order, with init's ids; every id has its label),
   `test/unit/publication_host_widget_native.test.ts`, `test/unit/publication_api_docs_native.test.ts`,
   the client suite `test_publication_hosts.js`.
+
+## Addendum 2026-11-29 (b) — the origin is init's, scheme and port included (review of e6049e099b)
+
+- **Shape before:** a first pairing recorded `public_url` = `https://<the panel draft's site.domain>`.
+  `provision init` builds its last screen from the vhost it judged on the host, and accepts a vhost
+  on another port (8443) or without TLS (`http://`): the panel's addresses then were not the ones
+  init fetched (the gate compared domain + path only, so it could not see it).
+- **Shape after:** `scripts/publication_host_pair.ts` takes `--public-url <origin>` (add / replace,
+  also with `--package`; a bare http(s) origin as the registry stores it, `isPublicUrlOrigin`, else
+  exit 2). `provision init` passes its `siteOrigin` (final_screen.ts: `probeTarget(domain,
+  vhost).origin`) on the pairing it runs AND on every pairing command it prints (one machine, two
+  machines, the sealed package, the twin re-add). The record's `public_url` is
+  `pair_flow.ts recordedPublicUrl`: what the registry already holds (a re-pair keeps it — the
+  operator may have set it, behind a proxy) → the given `--public-url` → the draft's
+  `https://<domain>`. The registry record's shape is unchanged.
+- Gates: `test/unit/publication_host_final_urls_native.test.ts` (FULL origins compared, for 443 /
+  8443 / http on 80 / http on 8080 vhosts), `test/unit/publication_host_pair_cli_native.test.ts`
+  (`--public-url` recorded on add, kept on replace, malformed refused), the agent's
+  `tests/init_pair.test.ts` (argv + every printed command), `tests/init_compare.test.ts`,
+  `tests/init_run.test.ts`.

@@ -768,7 +768,7 @@ describe('the declaration (§5.6), apply (§5.7), B4/B5', () => {
 
   test('verify and pair go through their ports; a refusal is REFUSED', () => {
     const w = makeWorld();
-    const invocation = { user: 'dedalo', bun: '/usr/local/bin/bun', checkout: '/opt/dedalo', verb: 'add' as const, name: 'test', fragment: '/etc/x.json', dryRun: false, env: {} };
+    const invocation = { user: 'dedalo', bun: '/usr/local/bin/bun', checkout: '/opt/dedalo', verb: 'add' as const, name: 'test', fragment: '/etc/x.json', dryRun: false, env: {}, publicUrl: null };
     expect(executeItems([item({ kind: 'verify_agent' }), item({ kind: 'pair', invocation })], w.ctx).exit).toBe(0);
     expect(w.calls).toEqual(['verify', 'pair test']);
     w.behave.pair = 'refused';
@@ -1233,7 +1233,7 @@ describe('the FakeInitHost world', () => {
 
   test('pairing child: recorded, never with a token in what the fake logs', () => {
     const w = makeWorld();
-    const invocation = { user: 'dedalo', bun: '/usr/local/bin/bun', checkout: '/opt/dedalo', verb: 'add' as const, name: 'test', fragment: '/etc/f.json', dryRun: true, env: {}, token: 'tok' };
+    const invocation = { user: 'dedalo', bun: '/usr/local/bin/bun', checkout: '/opt/dedalo', verb: 'add' as const, name: 'test', fragment: '/etc/f.json', dryRun: true, env: {}, token: 'tok', publicUrl: null };
     expect(w.host.exec.pairAsEngine(invocation)).toEqual({ code: 0, stdout: '', stderr: '' });
     expect(w.host.calls).toContain('pair add test --dry-run');
     expect(w.host.pairCalls).toHaveLength(1);

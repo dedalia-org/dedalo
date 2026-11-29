@@ -3,9 +3,12 @@
  *
  *  1. PANEL ⇄ INIT: the two documentation addresses the panel's buttons open for a paired host
  *     are entries of the list `provision init` fetches through the web server on its last
- *     screen, and the host's card (publication_hosts widget `public_api`) shows that whole list — one derivation (the agent's provision/public_urls.ts), built here for the SAME
- *     panel draft on both sides: the panel from the registry record the pairing wrote
- *     (`https://<the draft's site domain>`), init from the layout that draft derives to.
+ *     screen, and the host's card (publication_hosts widget `public_api`) shows that whole list —
+ *     one derivation (the agent's provision/public_urls.ts), built here for the SAME panel draft
+ *     on both sides: init from the layout that draft derives to and the vhost it judged, the
+ *     panel from the registry record the pairing wrote (pair_flow.ts recordedPublicUrl: init's
+ *     `--public-url`, its siteOrigin). FULL origins are compared — scheme and port too: a vhost
+ *     on 8443, or without TLS, is not `https://<domain>` (review 2026-11-29).
  *  2. THE ENTITY: the draft FILE the panel writes (the one-machine block, the kit's
  *     draft.json) carries this work system's entity name, the agent's own parser accepts it,
  *     and a name outside init's grammar is left out instead of making init refuse the draft.
@@ -21,7 +24,9 @@ import { parseDraft } from '../../publication/host_agent/src/provision/init/draf
 import {
 	buildFinalScreen,
 	finalScreenLines,
+	siteOrigin,
 } from '../../publication/host_agent/src/provision/init/final_screen.ts';
+import type { Vhost } from '../../publication/host_agent/src/provision/init/types.ts';
 import {
 	DOCS_PAGE_ID,
 	publicUrlOf,
@@ -45,7 +50,10 @@ import {
 	proposeDraft,
 	type StoredDraft,
 } from '../../src/core/publication_host/drafts.ts';
-import { publicUrlFromDrafts } from '../../src/core/publication_host/pair_flow.ts';
+import {
+	publicUrlFromDrafts,
+	recordedPublicUrl,
+} from '../../src/core/publication_host/pair_flow.ts';
 import type {
 	PublicationHostRecord,
 	RegistryFile,
@@ -77,8 +85,52 @@ function oneMachine(apis: 'v1_and_v2' | 'v2_only'): { name: string; draft: Panel
 	);
 }
 
-/** The draft stored, and the registry record its pairing writes (public_url as pair_flow records it). */
-function paired(apis: 'v1_and_v2' | 'v2_only'): {
+/** The vhost init judged for the site: what its scheme and port make of the origin. */
+function vhostOn(port: number, ssl: boolean): Vhost {
+	return {
+		file: '/etc/apache2/sites-enabled/example.org.conf',
+		realpath: '/etc/apache2/sites-enabled/example.org.conf',
+		line: 1,
+		endLine: 20,
+		addresses: ['*'],
+		port,
+		ssl,
+		redirectOnly: false,
+		serverName: 'example.org',
+		matchedBy: 'servername',
+		documentRoot: '/var/www/html',
+		errorLog: null,
+		accessLogs: [],
+		fpmHandler: null,
+		ourReference: true,
+		manualLines: [],
+		fileSha: 'x',
+		fileTrust: [],
+	};
+}
+
+/** The vhosts init accepts for a site (draft.ts never refuses a port or a vhost without TLS). */
+const VHOSTS: readonly {
+	readonly label: string;
+	readonly vhost: Vhost | null;
+	readonly origin: string;
+}[] = [
+	{ label: 'no vhost found (the default)', vhost: null, origin: 'https://example.org' },
+	{ label: 'TLS on 443', vhost: vhostOn(443, true), origin: 'https://example.org' },
+	{ label: 'TLS on 8443', vhost: vhostOn(8443, true), origin: 'https://example.org:8443' },
+	{ label: 'no TLS, on 80', vhost: vhostOn(80, false), origin: 'http://example.org' },
+	{ label: 'no TLS, on 8080', vhost: vhostOn(8080, false), origin: 'http://example.org:8080' },
+];
+
+/**
+ * The draft stored, and the registry record its pairing writes — public_url exactly as pair_flow
+ * records it from init's `--public-url` (init: siteOrigin of the vhost it judged; pair.ts passes
+ * it on every pairing command) over the draft's guess.
+ */
+function paired(
+	apis: 'v1_and_v2' | 'v2_only',
+	initOrigin: string | null,
+): {
 	stored: StoredDraft;
 	registry: RegistryFile;
 } {
@@ -95,7 +147,9 @@ function paired(apis: 'v1_and_v2' | 'v2_only'): {
 		instance: draft.instance,
 		fingerprint: 'a'.repeat(64),
 		address,
-		public_url: publicUrlFromDrafts(draft.instance, address as never, [stored]),
+		public_url: recordedPublicUrl(null, initOrigin, () =>
+			publicUrlFromDrafts(draft.instance, address as never, [stored]),
+		),
 		qualities: null,
 		probe: { published: null, unpublished: null },
 		paired_at: '2026-11-29T10:00:00.000Z',
@@ -105,55 +159,77 @@ function paired(apis: 'v1_and_v2' | 'v2_only'): {
 
 describe("PANEL ⇄ INIT: the panel's documentation buttons open addresses init fetched", () => {
 	for (const apis of ['v1_and_v2', 'v2_only'] as const) {
-		test(`${apis}: the same draft, both sides — every panel address is init's entry of that id`, () => {
-			const { stored, registry } = paired(apis);
-			const [entry] = publicationApiDocs(registry, [stored]);
-			if (entry === undefined) throw new Error('the paired host has no docs entry');
-			expect(entry.paths_from).toBe('draft');
-			expect(entry.public_url).toBe('https://example.org');
-
-			// init's side: the layout that draft derives to, the screen run.ts builds from it.
-			const derived = deriveDraft(stored.draft);
-			if (!('layout' in derived)) throw new Error(derived.issue.message);
-			const fetched: string[] = [];
-			const screen = buildFinalScreen(
-				{
-					layout: derived.layout,
-					vhost: null,
-					accounts: [],
-					pairing: 'paired',
-					pairName: stored.name,
-					rerun: 'sh install.sh x',
-				},
-				{
-					probe: (request) => {
-						fetched.push(`https://${request.domain}${request.path}`);
-						return { code: 0, stdout: '200\ttext/html\t', stderr: '' };
+		for (const { label, vhost, origin } of VHOSTS) {
+			test(`${apis}, ${label}: the same draft, both sides — every panel address is init's, FULL origin included`, () => {
+				const { stored } = paired(apis, null);
+				// init's side: the layout that draft derives to, the screen run.ts builds from it.
+				const derived = deriveDraft(stored.draft);
+				if (!('layout' in derived)) throw new Error(derived.issue.message);
+				const initOrigin = siteOrigin(derived.layout, vhost);
+				expect(initOrigin).toBe(origin);
+				const { registry } = paired(apis, initOrigin);
+				const [entry] = publicationApiDocs(registry, [stored]);
+				if (entry === undefined) throw new Error('the paired host has no docs entry');
+				expect(entry.paths_from).toBe('draft');
+				expect(entry.public_url).toBe(origin);
+				const fetched: string[] = [];
+				const screen = buildFinalScreen(
+					{
+						layout: derived.layout,
+						vhost,
+						accounts: [],
+						pairing: 'paired',
+						pairName: stored.name,
+						rerun: 'sh install.sh x',
 					},
-					grants: () => ({ code: 1, stdout: '', stderr: '' }),
-					exists: () => true,
-				},
-			);
-			// EQUALITY: the panel's v2 (and v1) address IS init's entry, and init really fetched it.
-			expect(entry.v2_docs_url).toBe(publicUrlOf(screen.urls, DOCS_PAGE_ID.v2));
-			expect(entry.v1_docs_url).toBe(publicUrlOf(screen.urls, DOCS_PAGE_ID.v1));
-			expect(fetched).toContain(entry.v2_docs_url as string);
-			expect(entry.v1_docs_url === null).toBe(apis === 'v2_only');
-			if (entry.v1_docs_url !== null) expect(fetched).toContain(entry.v1_docs_url);
-			// …and the last screen prints that very address.
-			expect(finalScreenLines(screen).join('\n')).toContain(`${entry.v2_docs_url}  (`);
-			expect(fetched).toHaveLength(apis === 'v2_only' ? 10 : 11);
-			// THE HOST CARD (publication_hosts widget): the paired host's row shows init's WHOLE
-			// list — the same addresses, in the order init fetched them, with init's ids.
-			const card = publicApiPanelOf(publicationApiDocs(registry, [stored]), stored.name);
-			if (card === null) throw new Error('the paired host card has no public addresses');
-			expect(card.paths_from).toBe('draft');
-			expect(card.urls.map((row) => row.url)).toEqual(fetched);
-			expect(card.urls.map((row) => [row.id, row.url, row.kind])).toEqual(
-				screen.urls.map((url) => [url.id, url.url, url.kind]),
-			);
-		});
+					{
+						probe: (request) => {
+							// The address the request stands for, as a visitor types it: scheme, name, port, path.
+							const standard = request.port === (request.scheme === 'https' ? 443 : 80);
+							fetched.push(
+								`${request.scheme}://${request.domain}${standard ? '' : `:${request.port}`}${request.path}`,
+							);
+							return { code: 0, stdout: '200\ttext/html\t', stderr: '' };
+						},
+						grants: () => ({ code: 1, stdout: '', stderr: '' }),
+						exists: () => true,
+					},
+				);
+				// EQUALITY: the panel's v2 (and v1) address IS init's entry, and init really fetched it.
+				expect(entry.v2_docs_url).toBe(publicUrlOf(screen.urls, DOCS_PAGE_ID.v2));
+				expect(entry.v1_docs_url).toBe(publicUrlOf(screen.urls, DOCS_PAGE_ID.v1));
+				expect(entry.v2_docs_url?.startsWith(`${origin}/`)).toBe(true);
+				expect(fetched).toContain(entry.v2_docs_url as string);
+				expect(entry.v1_docs_url === null).toBe(apis === 'v2_only');
+				if (entry.v1_docs_url !== null) expect(fetched).toContain(entry.v1_docs_url);
+				// …and the last screen prints that very address.
+				expect(finalScreenLines(screen).join('\n')).toContain(`${entry.v2_docs_url}  (`);
+				expect(fetched).toHaveLength(apis === 'v2_only' ? 10 : 11);
+				// THE HOST CARD (publication_hosts widget): the paired host's row shows init's WHOLE
+				// list — the same addresses, in the order init fetched them, with init's ids.
+				const card = publicApiPanelOf(publicationApiDocs(registry, [stored]), stored.name);
+				if (card === null) throw new Error('the paired host card has no public addresses');
+				expect(card.paths_from).toBe('draft');
+				expect(card.urls.map((row) => row.url)).toEqual(fetched);
+				expect(card.urls.map((row) => [row.id, row.url, row.kind])).toEqual(
+					screen.urls.map((url) => [url.id, url.url, url.kind]),
+				);
+			});
+		}
 	}
+
+	test("MUTATION GUARD: without init's origin the draft's guess (https://<domain>) is NOT what init fetched through a vhost on 8443", () => {
+		const { stored, registry } = paired('v2_only', null);
+		const [entry] = publicationApiDocs(registry, [stored]);
+		expect(entry?.public_url).toBe('https://example.org');
+		const derived = deriveDraft(stored.draft);
+		if (!('layout' in derived)) throw new Error(derived.issue.message);
+		expect(siteOrigin(derived.layout, vhostOn(8443, true))).not.toBe(entry?.public_url);
+		// A re-pair keeps what the registry holds (the operator may have set it, behind a proxy).
+		expect(
+			recordedPublicUrl('https://www.example.org', 'https://example.org:8443', () => null),
+		).toBe('https://www.example.org');
+	});
 });
 
 describe('THE HOST CARD LABELS every address by its id', () => {

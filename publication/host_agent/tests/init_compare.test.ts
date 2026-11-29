@@ -1083,6 +1083,18 @@ describe("compare: the agent's socket group on one machine (owner decision 2026-
     expect(engineGroupNeed('www-data', work, debianHost().accounts)).toEqual({ kind: 'shared', others: ['www-data'] });
   });
 
+  test("MUTATION: the pairing carries the site's origin as init judged it from the vhost (a vhost on 8443 is not https://<domain>)", () => {
+    const settled = converged();
+    const facts = settled.facts as HostFacts;
+    for (const [port, ssl, origin] of [[443, true, 'https://example.org'], [8443, true, 'https://example.org:8443']] as const) {
+      const vhosts = facts.web.vhosts.map(row => ({ ...row, port, ssl }));
+      const row = run({ ...settled, facts: { ...facts, web: { ...facts.web, vhosts } } }).get('pair.engine');
+      expect(row?.action?.kind, String(port)).toBe('pair');
+      expect(row?.action?.kind === 'pair' ? row.action.invocation.publicUrl : null, String(port)).toBe(origin);
+      expect(row?.commands[0], String(port)).toEndWith(`--public-url ${origin}`);
+    }
+  });
+
   test('the pairing is planned with the group this run creates: never "is not in the group", and it runs after that item', () => {
     const { get, items } = run({ draft: dedicated, facts: withGroup(debianHost(), 'dedalo', ['www-data']) });
     const pairing = get('pair.engine');

@@ -28,6 +28,7 @@ import {
   pairPortResult,
   pairPreconditions,
   TWIN_REGISTERED,
+  packageInstructions,
   twoMachineInstructions,
   unitOptionId,
   writePairingPackage,
@@ -103,6 +104,7 @@ describe('detection and the invocation', () => {
       fragment: UNIX.engineFragmentPath,
       dryRun: true,
       env: pairEnv(unit(), '/opt/dedalo'),
+      publicUrl: null,
     });
     expect('token' in inv).toBe(false);
     expect(() => pairInvocation(unit(), UNIX, '/x', { name: 'pairing_x', verb: 'add', dryRun: false })).toThrow('must match');
@@ -124,6 +126,47 @@ describe('detection and the invocation', () => {
       expect(call.options.cwd).toBe('/opt/dedalo/master_dedalo');
       expect(Object.keys(call.options.env ?? {}).sort()).toEqual(['DEDALO_PRIVATE_DIR', 'HOME', 'LC_ALL', 'PATH']);
     }
+  });
+});
+
+describe("the site's public origin rides every pairing (review 2026-11-29: the panel opens what init fetched)", () => {
+  const ORIGIN = 'https://museum.org:8443';
+
+  test('MUTATION: the argv carries --public-url <origin> before --dry-run; null passes none', () => {
+    const calls: { argv: readonly string[] }[] = [];
+    const spawner: SyncSpawner = { run: argv => (calls.push({ argv }), { code: 0, stdout: '', stderr: '' }) };
+    const inv = pairInvocation(unit(), UNIX, '/opt/dedalo', { name: 'museum_org', verb: 'add', dryRun: true, publicUrl: ORIGIN });
+    expect(inv.publicUrl).toBe(ORIGIN);
+    initExec(spawner).pairAsEngine({ ...inv, token: TOKEN });
+    expect(calls[0]?.argv.slice(-4)).toEqual(['--token-stdin', '--public-url', ORIGIN, '--dry-run']);
+    initExec(spawner).pairAsEngine({ ...inv, publicUrl: null, token: TOKEN });
+    expect(calls[1]?.argv).not.toContain('--public-url');
+  });
+
+  test('the door takes only a bare http(s) origin (nothing a shell or the CLI would read otherwise)', () => {
+    const spawner: SyncSpawner = { run: () => ({ code: 0, stdout: '', stderr: '' }) };
+    const inv = pairInvocation(unit(), UNIX, '/opt/dedalo', { name: 'museum_org', verb: 'add', dryRun: true });
+    for (const bad of ['museum.org', 'https://museum.org/', 'https://museum.org/x', 'ftp://museum.org', 'https://u:p@museum.org', 'https://museum.org --dry-run']) {
+      expect(() => initExec(spawner).pairAsEngine({ ...inv, publicUrl: bad, token: TOKEN }), bad).toThrow('exec: the public URL of the pairing is not an http(s) origin');
+    }
+  });
+
+  test('MUTATION: every printed pairing command carries it too — the plan, the by-hand lines, two machines, the sealed package', () => {
+    const plan = pairPlan(UNIX, facts([unit()]), ARGS, { publicUrl: ORIGIN });
+    if (plan.kind !== 'invoke') throw new Error(plan.kind);
+    expect(plan.invocation.publicUrl).toBe(ORIGIN);
+    expect(pairItem(plan, UNIX).commands[0]).toEndWith(`--token-stdin --public-url ${ORIGIN}`);
+    for (const lines of [
+      twoMachineInstructions(UNIX, 'museum_org', unit(), ORIGIN),
+      twoMachineInstructions(TLS, 'museum_org', null, ORIGIN),
+      packageInstructions('/x/museum_org.pairing', 'museum_org', ORIGIN),
+    ]) {
+      const commands = lines.filter(line => line.includes(' add museum_org '));
+      expect(commands.length).toBeGreaterThan(0);
+      for (const command of commands) expect(command).toContain(` --public-url ${ORIGIN}`);
+    }
+    const noPair = pairPlan(UNIX, facts([unit()]), { ...ARGS, noPair: true }, { publicUrl: ORIGIN });
+    expect(noPair.kind === 'instructions' && noPair.lines.some(line => line.includes(`--public-url ${ORIGIN}`))).toBe(true);
   });
 });
 

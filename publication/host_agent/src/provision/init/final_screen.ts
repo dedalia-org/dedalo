@@ -67,6 +67,15 @@ export function probeTarget(domain: string, vhost: Vhost | null): ProbeTarget {
 	};
 }
 
+/**
+ * The site's public origin as init judges it from the vhost (null: the instance declares no
+ * site). The SAME origin the last screen prints and the pairing records (`--public-url`), so the
+ * work system's panel opens the addresses init fetched (review 2026-11-29).
+ */
+export function siteOrigin(layout: AgentLayout, vhost: Vhost | null): string | null {
+	return layout.site === null ? null : probeTarget(layout.site.domain, vhost).origin;
+}
+
 /* ── fetching ────────────────────────────────────────────────────────────────────── */
 
 export interface ProbeRow {

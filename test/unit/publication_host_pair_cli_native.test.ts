@@ -877,6 +877,40 @@ describe('live proof before write (child process, scratch private dir, loopback 
 		expect(tlsAgent.requests).toEqual([HEALTH_ONLY]);
 	});
 
+	test("MUTATION: --public-url (init's origin, judged from the vhost) is recorded on add — scheme and port kept; a re-pair keeps the registry's own", async () => {
+		const r = await runCli(['add', ...addTlsArgs(), '--public-url', 'http://example.org:8080']);
+		expect(r.code, r.out).toBe(EXIT.ok);
+		expect(registryHosts()[0]?.public_url).toBe('http://example.org:8080');
+		tlsAgent.reset(fp(TOKEN));
+		const again = await runCli([
+			'replace',
+			...addTlsArgs(),
+			'--public-url',
+			'https://example.org:8443',
+		]);
+		expect(again.code, again.out).toBe(EXIT.ok);
+		expect(registryHosts()[0]?.public_url).toBe('http://example.org:8080');
+	});
+
+	test('--public-url must be a bare http(s) origin, and remove takes none: refused before any connection, nothing written', async () => {
+		for (const bad of [
+			'example.org',
+			'https://example.org/',
+			'https://example.org/x',
+			'ftp://example.org',
+			'https://u:p@example.org',
+		]) {
+			const r = await runCli(['add', ...addTlsArgs(), '--public-url', bad]);
+			expect(r.code, bad).toBe(EXIT.usage);
+			expect(r.out, bad).toContain('--public-url must be an http(s) origin');
+		}
+		expect((await runCli(['remove', NAME, '--public-url', 'https://example.org'])).code).toBe(
+			EXIT.usage,
+		);
+		expect(tlsAgent.requests).toEqual([]);
+		expect(existsSync(registryFile())).toBe(false);
+	});
+
 	test('replace with a fragment the live agent does not match leaves the record and the token untouched', async () => {
 		expect((await runCli(['add', ...addTlsArgs()])).code).toBe(EXIT.ok);
 		const before = readFileSync(registryFile(), 'utf8');

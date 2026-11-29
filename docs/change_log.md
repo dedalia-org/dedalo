@@ -766,6 +766,11 @@ Merged since the last release; these ship with the next one.
       host, every public API address init's last screen fetches (health, documentation, OpenAPI
       description, the Swagger UI and Scalar pages and their files, API v1's documentation when
       served), each one a link, so you never have to work out a path.
+    - **The same origin on both sides.** When the site's web server block listens on another port
+      (8443) or without TLS, the panel now opens the addresses init fetched (`https://museum.org:8443/…`,
+      `http://museum.org/…`), not `https://museum.org/…`: init passes the origin it judged to the
+      pairing command (`--public-url`, also in every pairing command it prints), and the first
+      pairing records it. A host already paired keeps its public URL; change it in the panel.
 
     Wire contract: `WC-2026-11-28-publication-api-docs-from-pairing`.
 

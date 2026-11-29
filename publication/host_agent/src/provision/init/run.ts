@@ -108,7 +108,7 @@ import { DRAFT_KEPT_ITEM, keptDetail, keptOf, lastKept, sameKept, withKept } fro
 import { DraftError, parseDraft } from './draft_schema';
 import type { PairingState } from './final_screen';
 import type { GrantsAccount } from './final_screen';
-import { finalScreenParts } from './final_screen';
+import { finalScreenParts, siteOrigin } from './final_screen';
 import type { RefusalId } from './help';
 import { helpLine } from './help';
 import { initHostIo } from './host_io';
@@ -480,7 +480,7 @@ function adjustPairing(items: ComparedItem[], facts: HostFacts, completion: Draf
   }
   const applyChanges = items.some(row => row.id === 'provision.apply' && row.list === 'change');
   if (current.list !== 'decision' || !applyChanges) return items;
-  const options = completion.workUnit === null ? {} : { chosenUnit: completion.workUnit.unit };
+  const options = { ...(completion.workUnit === null ? {} : { chosenUnit: completion.workUnit.unit }), publicUrl: siteOrigin(layout, completion.vhost) };
   // As compare planned it: the socket group this run creates counts as held (compare.ts tailItems).
   const accounts = accountsAfterEngineGroup(facts.accounts, items);
   const pretend: Pick<HostFacts, 'work' | 'accounts'> = {
@@ -514,7 +514,7 @@ function adjustPackage(items: ComparedItem[], facts: HostFacts, completion: Draf
   const layout = completion.layout;
   const index = items.findIndex(row => row.id === 'pair.package');
   if (layout === null || index < 0) return;
-  const plan = pairPlan(layout, facts, inputs.args, { initDir: inputs.initDir });
+  const plan = pairPlan(layout, facts, inputs.args, { initDir: inputs.initDir, publicUrl: siteOrigin(layout, completion.vhost) });
   if (plan.kind !== 'package') return;
   const planned = pairItem(plan, layout);
   const written = inputs.history.filter(record => record.item === 'pair.package' && record.phase === 'done').at(-1);
@@ -845,7 +845,7 @@ function pairNow(a: ActWorld): PortResult {
     work: facts.work.map(unit => ({ ...unit, fragmentPending: text === null ? null : text.includes(FINGERPRINT_PENDING) })),
   };
   const replace = a.replacePairing ?? a.answers.get('pair.engine') === 'replace';
-  const options = { ...(completion.workUnit === null ? {} : { chosenUnit: completion.workUnit.unit }), replace };
+  const options = { ...(completion.workUnit === null ? {} : { chosenUnit: completion.workUnit.unit }), replace, publicUrl: siteOrigin(layout, completion.vhost) };
   const planned = pairPlan(layout, fresh, inputs.args, options);
   if (planned.kind === 'blocked') return { outcome: 'refused', reason: planned.problems.join('; ') };
   if (planned.kind === 'instructions') return { outcome: 'refused', reason: planned.reason };
@@ -1385,7 +1385,7 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     if (!interactive) {
       for (const item of runnable.filter(row => row.action?.kind === 'pair_package')) {
         secretOpen.push(Object.freeze({ ...item, list: 'decision', title: `${item.title}: needs a terminal (the passphrase is shown once)`,
-          commands: computed.completion.layout === null ? [...item.commands] : twoMachineInstructions(computed.completion.layout, args.pairName, null),
+          commands: computed.completion.layout === null ? [...item.commands] : twoMachineInstructions(computed.completion.layout, args.pairName, null, siteOrigin(computed.completion.layout, computed.completion.vhost)),
         }) as Item);
       }
     }

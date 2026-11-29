@@ -521,13 +521,16 @@ function buildRecord(
 	address: Address,
 	fingerprint: string,
 	existing: PublicationHostRecord | null,
+	given: string | null,
 ): PublicationHostRecord {
 	return {
 		name,
 		instance,
 		fingerprint,
 		address,
-		public_url: existing?.public_url ?? draftPublicUrl(instance, address),
+		public_url: recordedPublicUrl(existing?.public_url ?? null, given, () =>
+			draftPublicUrl(instance, address),
+		),
 		qualities: existing?.qualities ?? null,
 		probe: existing?.probe ?? { published: null, unpublished: null },
 		paired_at: new Date().toISOString(),
@@ -535,11 +538,29 @@ function buildRecord(
 }
 
 /**
- * The public origin of a host paired for the first time: `https://<site.domain>` of the panel
- * draft that pairs to it (drafts.ts pairedRecord — the same instance and listener). The panel
- * built that draft from the site it publishes to, so the operator is never asked for it again;
- * the init that provisions it refuses a vhost without TLS. An unreadable drafts store or no
- * matching draft leaves it null — the hosts panel then asks for it, the API panel says so.
+ * THE PUBLIC ORIGIN A PAIRING RECORDS (review 2026-11-29: the panel and `provision init` must name
+ * the same addresses). In order: what the registry already holds (a re-pair keeps it — the
+ * operator may have set it, behind a proxy for example); the origin `provision init` judged from
+ * the site's real vhost and passed as `--public-url` (scheme and port included: a vhost on 8443,
+ * or one without TLS, is not `https://<domain>`); else the panel draft's `https://<domain>`.
+ * Exported for the gate (test/unit/publication_host_final_urls_native.test.ts).
+ */
+export function recordedPublicUrl(
+	existing: string | null,
+	given: string | null,
+	fromDraft: () => string | null,
+): string | null {
+	return existing ?? given ?? fromDraft();
+}
+
+/**
+ * The draft's guess at the public origin of a host paired for the first time, when no
+ * `--public-url` came with the pairing: `https://<site.domain>` of the panel draft that pairs to
+ * it (drafts.ts pairedRecord — the same instance and listener). The panel built that draft from
+ * the site it publishes to. It is a guess: the vhost may listen on another port, or without TLS
+ * (init accepts both) — which is why init passes the origin it judged. An unreadable drafts
+ * store or no matching draft leaves it null — the hosts panel then asks for it, the API panel
+ * says so.
  */
 function draftPublicUrl(instance: string, address: Address): string | null {
 	try {
@@ -698,6 +719,7 @@ export function commit(
 				proved.address,
 				proved.fingerprint,
 				existing,
+				proved.public_url,
 			);
 			wroteSecrets = true;
 			writeHostSecrets(proved.name, token, bundlePem);
@@ -755,6 +777,11 @@ export interface PairRequest {
 	notes?: string[];
 	/** Called once the live proof passed, before the commit (the CLI prints its line there). */
 	onProved?: (record: PublicationHostRecord) => void;
+	/**
+	 * The public origin `provision init` judged from the site's vhost (`--public-url`), an
+	 * http(s) origin (registry isPublicUrlOrigin); recordedPublicUrl says when it is used.
+	 */
+	publicUrl?: string | null;
 }
 
 export interface PairOutcome {
@@ -776,7 +803,14 @@ export async function pairWith(request: PairRequest, inputs: PairInputs): Promis
 	const bundlePem = inputs.bundle(address.kind);
 	const fingerprint = assertFragmentFingerprint(fields, token);
 	const existing = assertSlot(loadRegistry(), request.command, request.name, address, fingerprint);
-	const record = buildRecord(request.name, fields.instance, address, fingerprint, existing);
+	const record = buildRecord(
+		request.name,
+		fields.instance,
+		address,
+		fingerprint,
+		existing,
+		request.publicUrl ?? null,
+	);
 	await proveStaged(record, token, bundlePem, request.dryRun, notes, request.tag);
 	request.onProved?.(record);
 	if (!request.dryRun) commit(request.command, record, token, bundlePem);

@@ -260,7 +260,11 @@ then be enough to drive the host. With mTLS it is useless without the engine's c
   under the reserved name `pairing_<hex>` in `<private>/publication_hosts/`, removed whatever
   the outcome; a killed run leaves it until a later run sweeps it, after an hour. Only after
   the proof does it write the secrets under the host's name and the registry record, under
-  one registry lock. `--dry-run` keeps nothing and sweeps nothing. An address typed into a web form would be an SSRF and
+  one registry lock. `--dry-run` keeps nothing and sweeps nothing. `--public-url <origin>` (add /
+  replace) is the site's public origin as `provision init` judged it from the vhost, scheme and
+  port included; init passes it on every pairing it runs or prints, and a first pairing records it
+  over the panel draft's `https://<domain>` guess (`pair_flow.ts recordedPublicUrl`; a re-pair keeps
+  the registry's own). An address typed into a web form would be an SSRF and
   credential-exfiltration surface. The panel edits only `public_url`, `qualities` and the
   probe paths, and it can remove a host. ONE exception, still without a typed address: the
   panel's `pair_package` (§9.14) pairs a two-machine host from the sealed package, whose

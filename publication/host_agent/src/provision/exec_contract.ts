@@ -89,6 +89,8 @@ export interface PairInvocation {
   /** Keys ⊆ PATH, HOME, LC_ALL, DEDALO_*; values without NUL or newline. */
   readonly env: Readonly<Record<string, string>>;
   readonly token: string;
+  /** `--public-url`: the site's origin as init judged it from the vhost (null: no site, none passed). */
+  readonly publicUrl: string | null;
 }
 
 /** `--pair-name` grammar (spec §1.2): the engine's registry name for this agent. */

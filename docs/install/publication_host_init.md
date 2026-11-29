@@ -364,7 +364,10 @@ fetch. init says exactly that, lists the addresses and names what pushes them:
 
 Run init again after **First use** (the same command: nothing is changed, the screen is
 printed again) to see every address fetched. The panel's host row lists the same addresses,
-under **Public API addresses**.
+under **Public API addresses**, with the same origin: init passes the one it judged from the
+virtual host (`https://museum.org:8443` for a block on port 8443, `http://museum.org` for one
+without TLS) to the pairing as `--public-url`, and every pairing command it prints carries it
+too. A host that is already paired keeps the public URL it has; change it in the panel.
 
 **The certificate.** When the web server presents a certificate that is not trusted for the
 site, init says so once, then fetches the addresses without that check so their answers still

@@ -48,6 +48,7 @@ function invocation(overrides: Partial<PairInvocation> = {}): PairInvocation {
     dryRun: false,
     env: { PATH: '/usr/local/bin:/usr/bin:/bin', HOME: '/home/dedalo', LC_ALL: 'C', DEDALO_PRIVATE_DIR: '/home/dedalo/private' },
     token: TOKEN,
+    publicUrl: null,
     ...overrides,
   };
 }

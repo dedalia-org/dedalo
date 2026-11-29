@@ -3024,6 +3024,11 @@ describe('`provision init --questions`: every question this host would be asked,
     expect(await init(w, firstRun(w, PANEL_ONE_MACHINE_DRAFT as DraftDeclaration))).toBe(EXIT.OK);
     expect(askedOf(prompter).filter(row => row.kind !== 'confirm' || !/^The install converged/.test(row.title ?? ''))).toHaveLength(REFERENCE_QUESTIONS.length);
     expect(w.host.pairCalls.map(call => call.dryRun)).toEqual([true, false]);
+    // The pairing records the origin the last screen fetched (the panel then opens those addresses).
+    expect(w.host.pairCalls.map(call => call.publicUrl)).toEqual(['https://example.org', 'https://example.org']);
+    // …and the plan shown before the confirmation names it in the pairing command it will run.
+    expect(w.out.some(line => line.includes(' add test --fragment ') && line.endsWith('--token-stdin --public-url https://example.org'))).toBe(true);
+    expect(w.out.some(line => line.startsWith('The public addresses of example.org,'))).toBe(true);
     expect(w.out.at(-2)).toBe("Pairing: this host is paired with the work system as 'test'.");
   });
 

@@ -605,6 +605,7 @@ describe('the operator is told how pairing and the panel really work', () => {
 			'fragment',
 			'package',
 			'passphrase-stdin',
+			'public-url',
 			'token-file',
 			'token-stdin',
 		]);

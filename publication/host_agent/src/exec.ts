@@ -749,9 +749,23 @@ function pairArgv(p: PairInvocation): { argv: string[]; env: Record<string, stri
     '--fragment',
     fragment,
     '--token-stdin',
+    ...(p.publicUrl === null ? [] : ['--public-url', publicOrigin(p.publicUrl)]),
     ...(p.dryRun ? ['--dry-run'] : []),
   ];
   return { argv, env, cwd: checkout };
+}
+
+/** `--public-url`'s value: an http(s) origin exactly as URL spells it (no credentials, path, query). */
+function publicOrigin(value: unknown): string {
+  let origin: string | null = null;
+  try {
+    const url = new URL(String(value));
+    origin = (url.protocol === 'https:' || url.protocol === 'http:') && url.origin === value ? url.origin : null;
+  } catch {
+    origin = null;
+  }
+  if (origin === null) throw new Error('exec: the public URL of the pairing is not an http(s) origin');
+  return origin;
 }
 
 /** util-linux's setsid and runuser, by absolute path (see pairAsEngine). */

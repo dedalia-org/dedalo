@@ -222,6 +222,7 @@ describe('the pairing items and the shared wording', () => {
 			fragment: '/f',
 			dryRun: false,
 			env: {},
+			publicUrl: null,
 		};
 		const ports = (stderr: string) => ({
 			exec: { pairAsEngine: () => ({ code: 3, stdout: '', stderr }) },

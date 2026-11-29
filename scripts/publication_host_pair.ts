@@ -12,6 +12,10 @@
  *   sudo -u <engine user> bun run dedalo:pair-publication-host add <name> --package <the sealed pairing package>
  *        (asks for its one-time passphrase on the terminal; or --passphrase-stdin)
  *   sudo -u <engine user> bun run dedalo:pair-publication-host remove <name>
+ *   add|replace … --public-url <origin>   the site's public origin as provision init judged it from the
+ *                                         vhost (scheme and port included): recorded on a first pairing,
+ *                                         an origin the registry already holds is kept (pair_flow.ts
+ *                                         recordedPublicUrl)
  *   add|replace|remove … --dry-run        prove (add/replace) or describe (remove); keep nothing
  *                                         (no sweep, no registry, no secret; the proof's
  *                                         transient staging copy is removed, see step 5)
@@ -100,6 +104,7 @@ import {
 } from '../src/core/publication_host/pair_flow.ts';
 import {
 	HOST_NAME,
+	isPublicUrlOrigin,
 	loadRegistry,
 	RegistryError,
 	registryPath,
@@ -157,6 +162,8 @@ const USAGE = [
 	'  --package <file>       the sealed pairing package provision init wrote (two machines; 0600); replaces',
 	'                         --fragment/--bundle/--token-*; its passphrase is asked on the terminal',
 	'  --passphrase-stdin     read the package passphrase from stdin instead (one line)',
+	'  --public-url <origin>  the public origin of the site (https://host[:port] or http://host[:port]) as',
+	'                         provision init judged it from the vhost; kept unless the host already has one',
 	'  --dry-run              prove the pairing (or describe the removal); keep nothing, sweep nothing',
 	'',
 ].join('\n');
@@ -177,6 +184,8 @@ interface CliOptions {
 	packageFile: string | null;
 	passphraseStdin: boolean;
 	dryRun: boolean;
+	/** `--public-url`: the origin provision init judged from the vhost (pair_flow.ts recordedPublicUrl). */
+	publicUrl: string | null;
 }
 
 // ------------------------------------------------------------------------------ pure parts
@@ -333,6 +342,7 @@ async function pairFromCli(opts: CliOptions, inputs: PairInputs, out: string[]):
 			name: opts.name,
 			dryRun: opts.dryRun,
 			tag: TAG,
+			publicUrl: opts.publicUrl,
 			notes: out,
 			onProved: (record) =>
 				out.push(
@@ -416,6 +426,7 @@ function parseArgv(argv: readonly string[]) {
 				package: { type: 'string' },
 				'passphrase-stdin': { type: 'boolean', default: false },
 				'dry-run': { type: 'boolean', default: false },
+				'public-url': { type: 'string' },
 			},
 		});
 	} catch {
@@ -449,6 +460,7 @@ function parseCliArgs(argv: readonly string[]): CliOptions {
 		packageFile: values.package ?? null,
 		passphraseStdin: values['passphrase-stdin'] === true,
 		dryRun: values['dry-run'] === true,
+		publicUrl: values['public-url'] ?? null,
 	};
 	const looseInputs =
 		opts.fragment !== null || opts.bundle !== null || opts.tokenFile !== null || opts.tokenStdin;
@@ -465,7 +477,18 @@ function parseCliArgs(argv: readonly string[]): CliOptions {
 		throw new Error(`${command} needs --fragment (or --package).`);
 	if (opts.tokenFile !== null && opts.tokenStdin)
 		throw new Error('--token-file and --token-stdin are exclusive.');
+	assertPublicUrlOption(opts);
 	return opts;
+}
+
+/** `--public-url`: add/replace only, and an http(s) origin exactly as the registry stores one. */
+function assertPublicUrlOption(opts: CliOptions): void {
+	if (opts.publicUrl === null) return;
+	if (opts.command === 'remove') throw new Error('remove takes only <name> [--dry-run].');
+	if (!isPublicUrlOrigin(opts.publicUrl))
+		throw new Error(
+			'--public-url must be an http(s) origin: https://host[:port] or http://host[:port], no path.',
+		);
 }
 
 function assertOwner(): void {
