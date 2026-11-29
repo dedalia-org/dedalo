@@ -496,7 +496,7 @@ function sourceMode(w: World): void {
   w.proc.set('/proc/self/cmdline', `${STAGE}/bun/bun\0--no-env-file\0--no-install\0--config=${STAGE}/empty.bunfig.toml\0${SOURCE}/publication/host_agent/src/provision/cli.ts\0init\0test\0`);
 }
 
-const MUTATING = /^(mkdir|writeTemp|chown|chmod|rename|appendOnly|writeBytesAtomic|writeTempNamed|removeInitTemp|removeTree|renameDir|appendSync|symlink|groupadd|useradd|setsebool|a2enmod|a2dismod|semanage import|reload|restart|start|enable|daemon-reload|pair) /;
+const MUTATING = /^(mkdir|writeTemp|chown|chmod|rename|appendOnly|writeBytesAtomic|writeTempNamed|removeInitTemp|removeTree|renameDir|appendSync|symlink|groupadd|useradd|usermod|setsebool|a2enmod|a2dismod|semanage import|reload|restart|start|enable|daemon-reload|pair) /;
 
 /** The host's mutations outside init's own stage (removed on every success; install.sh recreates it). */
 function hostMutations(w: World): string[] {
@@ -1480,6 +1480,158 @@ describe('B5: a work engine on this machine', () => {
     w.host.pairResult = { code: 3, stdout: '', stderr: "provision: 'test' is already registered. Use `replace`" };
     expect(await init(w, firstRun(w))).toBe(EXIT.REFUSED);
     expect(w.err.join('\n')).toContain('--decide pair.engine=replace');
+  });
+});
+
+/* ── the agent's socket group on one machine (owner decision 2026-11-29) ─────────── */
+
+describe("the socket group: the work system's installer put www-data in the account's own group (measured, Debian 13, C5 2026-11-28)", () => {
+  const GROUP = 'ded_museo_pubagent';
+  const PRIVATE = '/home/dedalo/v7/private';
+  /** What the Dédalo panel writes now: a group of its own for the account that runs Dédalo. */
+  const PANEL_DRAFT: DraftDeclaration = { ...DRAFT, engine_group: GROUP };
+  /** dedalo-ts runs as ded_museo; www-data is a member of the group `ded_museo` (the installer's design). */
+  function museum(engineGroup = GROUP): World {
+    const w = makeWorld({ declaration: expectedDeclaration(PROFILES.debian, { engine_group: engineGroup }) });
+    w.host.candidateUnits.push('dedalo-ts.service');
+    const props = Object.fromEntries(
+      fixture('typed/systemd/show_dedalo_ts.txt')
+        .trim()
+        .split('\n')
+        .map(line => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)]),
+    );
+    w.host.unitProps.set('dedalo-ts', { ...props, User: 'ded_museo', Group: 'ded_museo' });
+    w.host.units.set('dedalo-ts', { enabled: true, active: true });
+    w.host.users.set('ded_museo', 1500);
+    w.host.groups.set('ded_museo', 1500);
+    w.host.accountGroups.set('ded_museo', { primary: 1500, all: [1500] });
+    w.host.accountGroups.set('www-data', { primary: 33, all: [33, 1500] });
+    w.host.groupMembers.set('ded_museo', ['www-data']);
+    w.host.seedDir(PRIVATE);
+    Object.assign(w.host.entries.get(PRIVATE) as object, { uid: 1500, gid: 1500, mode: 0o700 });
+    w.host.startWorkProcess('dedalo-ts');
+    // The operator presses Enter at the group question: the recommended option.
+    useOperator(w, { 'account.engine_group': SCRIPTED_ENTER });
+    return w;
+  }
+  const socketCalls = (w: World) => w.host.calls.filter(call => /^(groupadd ded_|usermod |restart dedalo-ts)/.test(call));
+  const wwwData = (w: World) => JSON.stringify([w.host.accountGroups.get('www-data'), w.host.groupMembers.get('ded_museo'), w.host.users.get('www-data'), w.host.groups.get('www-data')]);
+  const runningGids = (w: World) => {
+    const status = w.host.procFiles.get(`/proc/${w.host.unitProps.get('dedalo-ts')?.MainPID}/status`) ?? '';
+    return (/^Groups:\t(.*)$/m.exec(status)?.[1] ?? '').trim().split(' ').map(Number);
+  };
+
+  test('converges: the group created, ONLY the account added, Dédalo restarted, the pairing run after it — and www-data exactly as it was', async () => {
+    const w = museum();
+    const before = wwwData(w);
+    expect(await init(w, firstRun(w, PANEL_DRAFT))).toBe(EXIT.OK);
+    expect(w.err.filter(line => !line.includes('apply:'))).toEqual([]);
+    // The one numbered choice, recommended: Enter took it (the operator typed nothing for it).
+    expect(listOf(w, 'account.engine_group')).toBe(3);
+    const out = w.out.join('\n');
+    expect(out).toContain('1) Create ded_museo_pubagent (recommended)');
+    expect(out).toContain('adds ded_museo to it, and no other account');
+    // Exactly these three commands, in this order, each once.
+    expect(socketCalls(w)).toEqual([`groupadd ${GROUP}`, `usermod -aG ${GROUP} ded_museo`, 'restart dedalo-ts']);
+    const gid = w.host.groups.get(GROUP) as number;
+    expect(w.host.groupMembers.get(GROUP)).toEqual(['ded_museo']);
+    // The RUNNING Dédalo has the group (it was restarted after the account joined)…
+    expect(runningGids(w)).toContain(gid);
+    // …and the group + restart came BEFORE the pairing, whose preconditions then passed.
+    const order = w.host.calls.filter(call => /^(usermod |restart dedalo-ts|pair )/.test(call));
+    expect(order).toEqual([`usermod -aG ${GROUP} ded_museo`, 'restart dedalo-ts', 'pair add test --dry-run', 'pair add test']);
+    expect(w.host.pairCalls.map(call => [call.user, call.dryRun])).toEqual([['ded_museo', true], ['ded_museo', false]]);
+    expect(out).not.toContain('is not in the group');
+    // ZERO changes to www-data, and the account's own group keeps its member.
+    expect(wwwData(w)).toBe(before);
+    expect(w.host.calls.filter(call => /www-data/.test(call) && MUTATING.test(call))).toEqual([]);
+    // The agent's socket group is the dedicated one.
+    expect(w.host.body(w.layout.declarationPath)).toBe(canonicalDeclaration(expectedDeclaration(w.profile, { engine_group: GROUP })));
+    // Journaled, as one item.
+    const journal = (w.host.body(JOURNAL) ?? '').split('\n').filter(line => line.includes('"account.engine_group"')).map(line => JSON.parse(line) as { phase: string; detail: Record<string, unknown> });
+    expect(journal.map(row => row.phase)).toEqual(['begin', 'done']);
+    expect(journal[1]?.detail).toEqual({ group: GROUP, user: 'ded_museo', created: true, joined: true, restarted: true, unit: 'dedalo-ts' });
+    // The second run: all right, nothing touched — no second restart of Dédalo.
+    const mutations = hostMutations(w).length;
+    rerunMode(w);
+    w.out.length = 0;
+    w.prompter = scriptedPrompter({ interactive: false });
+    expect(await init(w, ['test', '--yes'])).toBe(EXIT.OK);
+    expect(listOf(w, 'account.engine_group')).toBe(1);
+    expect(hostMutations(w).slice(mutations)).toEqual([]);
+  });
+
+  test('the draft init fills itself (no engine_group): the same dedicated group is proposed, never the shared one', async () => {
+    const w = museum();
+    const { engine_group: _dropped, ...noGroup } = DRAFT;
+    expect(await init(w, firstRun(w, noGroup as DraftDeclaration))).toBe(EXIT.OK);
+    expect(w.host.body(w.layout.declarationPath)).toBe(canonicalDeclaration(expectedDeclaration(w.profile, { engine_group: GROUP })));
+    expect(w.host.groupMembers.get(GROUP)).toEqual(['ded_museo']);
+    expect(w.host.groupMembers.get('ded_museo')).toEqual(['www-data']);
+  });
+
+  test('MUTATION: the existing group has a foreign member → refused naming it, NOTHING changed (no group, no account, no restart, no install)', async () => {
+    for (const draft of [PANEL_DRAFT, { ...DRAFT, engine_group: 'ded_museo' }]) {
+      const shared = draft.engine_group as string;
+      const w = museum(shared);
+      if (shared === GROUP) {
+        w.host.groups.set(GROUP, 986);
+        w.host.groupMembers.set(GROUP, ['ded_museo', 'www-data']);
+        w.host.accountGroups.set('ded_museo', { primary: 1500, all: [1500, 986] });
+      }
+      const before = wwwData(w);
+      const members = JSON.stringify([...w.host.groupMembers]);
+      const code = await init(w, firstRun(w, draft));
+      expect(code).not.toBe(EXIT.OK);
+      const out = [...w.out, ...w.err].join('\n');
+      expect(out).toContain(`the group '${shared}' is also held by 'www-data'`);
+      expect(out).toContain('init never takes an account out of a group');
+      // The other group is named as the way out when the shared one is the account's own.
+      if (shared !== GROUP) expect(out).toContain(`put '${GROUP}' in the draft as engine_group and run install.sh again`);
+      expect(hostMutations(w)).toEqual([]);
+      expect(socketCalls(w)).toEqual([]);
+      expect(w.host.pairCalls).toEqual([]);
+      expect(wwwData(w)).toBe(before);
+      expect(JSON.stringify([...w.host.groupMembers])).toBe(members);
+      expect(w.host.lstat(w.layout.declarationPath)).toBeNull();
+    }
+  });
+
+  test('answered by hand: nothing of the group is done and nothing that waits for it runs (no agent, no pairing)', async () => {
+    const w = museum();
+    useOperator(w, { 'account.engine_group': 'manual' });
+    const code = await init(w, firstRun(w, PANEL_DRAFT));
+    expect(code).not.toBe(EXIT.OK);
+    expect(socketCalls(w)).toEqual([]);
+    expect(w.host.pairCalls).toEqual([]);
+    expect(w.host.lstat(w.layout.declarationPath)).toBeNull();
+    const out = w.out.join('\n');
+    for (const command of [`groupadd --system ${GROUP}`, `usermod -aG ${GROUP} ded_museo`, 'systemctl restart dedalo-ts']) expect(out).toContain(command);
+  });
+
+  test('--yes without a terminal never creates the group or restarts Dédalo: it stays a question, with its --decide line', async () => {
+    const w = museum();
+    w.prompter = scriptedPrompter({ interactive: false });
+    const code = await init(w, [...firstRun(w, PANEL_DRAFT), '--yes']);
+    expect(code).not.toBe(EXIT.OK);
+    expect(socketCalls(w)).toEqual([]);
+    expect(w.out.join('\n')).toContain('--decide account.engine_group=');
+  });
+
+  test('--decide account.engine_group=act answers it without a terminal prompt', async () => {
+    const w = museum();
+    expect(await init(w, [...firstRun(w, PANEL_DRAFT), '--decide', 'account.engine_group=act'])).toBe(EXIT.OK);
+    expect(socketCalls(w)).toEqual([`groupadd ${GROUP}`, `usermod -aG ${GROUP} ded_museo`, 'restart dedalo-ts']);
+  });
+
+  test("no service runs Dédalo (the panel's work block): created and joined, the pairing runs (its child takes the account's groups), and the operator is told to restart Dédalo", async () => {
+    const w = museum();
+    w.host.candidateUnits.splice(w.host.candidateUnits.indexOf('dedalo-ts.service'), 1);
+    const work = { checkout: '/home/dedalo/v7/master_dedalo', user: 'ded_museo', bun: '/home/dedalo/.bun/bin/bun', private_dir: PRIVATE };
+    expect(await init(w, firstRun(w, { ...PANEL_DRAFT, work }))).toBe(EXIT.OK);
+    expect(socketCalls(w)).toEqual([`groupadd ${GROUP}`, `usermod -aG ${GROUP} ded_museo`]);
+    expect(w.host.pairCalls.map(call => call.dryRun)).toEqual([true, false]);
+    expect(w.out.join('\n')).toContain('Dédalo has the group only once it is started again: stop it and start it again as ded_museo, the way you start it');
   });
 });
 

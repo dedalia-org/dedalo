@@ -71,6 +71,8 @@ export const PROC_ALLOWLIST: readonly RegExp[] = Object.freeze([
   /^\/proc\/sys\/kernel\/random\/boot_id$/,
   /^\/proc\/sys\/kernel\/osrelease$/,
   /^\/proc\/locks$/,
+  // One process's status (its Gid and Groups lines): does the running work system hold the socket group?
+  /^\/proc\/[1-9][0-9]{0,9}\/status$/,
 ]);
 
 export function procPathAllowed(path: string): boolean {

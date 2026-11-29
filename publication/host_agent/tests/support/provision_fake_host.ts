@@ -759,6 +759,10 @@ export class FakeInitHost extends FakeHost implements InitIo {
   /** /proc files readProcFile may serve (the allowlist still applies). */
   readonly procFiles = new Map<string, string>();
   readonly pairCalls: PairInvocation[] = [];
+  /** Supplementary members per group (`getent group`'s 4th field); usermod -aG adds to it. */
+  readonly groupMembers = new Map<string, string[]>();
+  /** The pid the next (re)start of a work unit gets; its /proc/<pid>/status is written from the account's groups then. */
+  private nextPid = 4000;
   pairResult: ExecResult = OK;
   /** `--system` accounts get ids below 1000 (the fake hands them out from 900, like useradd -r). */
   private nextId = 900;
@@ -775,6 +779,19 @@ export class FakeInitHost extends FakeHost implements InitIo {
     for (const unit of [layout.web.unit]) this.units.set(unit, { enabled: true, active: true });
   }
 
+  /**
+   * A work unit's main process starts NOW: a new pid whose /proc/<pid>/status carries the groups
+   * its account has in the databases at this moment (as initgroups would) — so a process started
+   * before a `usermod -aG` does not have the new group until the unit is restarted.
+   */
+  startWorkProcess(unitName: string): void {
+    const props = this.unitProps.get(unitName) ?? {};
+    const held = this.accountGroups.get(props.User ?? '') ?? { primary: 0, all: [] };
+    const pid = this.nextPid++;
+    this.unitProps.set(unitName, { ...props, MainPID: String(pid) });
+    this.procFiles.set(`/proc/${pid}/status`, `Name:\tbun\nUid:\t1500\t1500\t1500\t1500\nGid:\t${held.primary}\t${held.primary}\t${held.primary}\t${held.primary}\nGroups:\t${held.all.join(' ')} \n`);
+  }
+
   protected override buildExec(): ProvisionExec & InitExec {
     const base = super.buildExec();
     const scripted = (name: string): ExecResult => {
@@ -784,7 +801,7 @@ export class FakeInitHost extends FakeHost implements InitIo {
     };
     const passwdLine = (name: string, uid: number) =>
       `${name}:x:${uid}:${this.accountGroups.get(name)?.primary ?? uid}::/nonexistent:${this.shells.get(name) ?? '/usr/sbin/nologin'}`;
-    const groupLine = (name: string, gid: number) => `${name}:x:${gid}:`;
+    const groupLine = (name: string, gid: number) => `${name}:x:${gid}:${(this.groupMembers.get(name) ?? []).join(',')}`;
     const debianOnly = (what: string) => {
       if (this.entries.get('/etc/debian_version')?.type !== 'file') throw new Error(`exec: ${what} exists only on the Debian family`);
     };
@@ -895,6 +912,28 @@ export class FakeInitHost extends FakeHost implements InitIo {
         return result;
       },
       webVersion: bin => scripted(`web -v ${bin}`),
+      engineGroupCreate: name => {
+        const result = created('group', name);
+        if (result.code === 0) this.groups.set(name, this.nextId++);
+        return result;
+      },
+      engineGroupJoin: (group, user) => {
+        const result = this.command(`usermod -aG ${group} ${user}`);
+        if (result.code !== 0) return result;
+        const gid = this.groups.get(group);
+        if (gid === undefined || !this.users.has(user)) return { code: 6, stdout: '', stderr: `usermod: group '${group}' or user '${user}' does not exist` };
+        this.groupMembers.set(group, [...new Set([...(this.groupMembers.get(group) ?? []), user])]);
+        const held = this.accountGroups.get(user) ?? { primary: this.users.get(user) as number, all: [this.users.get(user) as number] };
+        this.accountGroups.set(user, { primary: held.primary, all: [...new Set([...held.all, gid])] });
+        return result;
+      },
+      restartWorkUnit: unitName => {
+        const result = this.command(`restart ${unitName}`);
+        if (result.code !== 0) return result;
+        this.units.set(unitName, { ...this.unit(unitName), active: !this.restartFails.has(unitName) });
+        this.startWorkProcess(unitName);
+        return result;
+      },
     };
   }
 

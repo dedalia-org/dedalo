@@ -75,6 +75,7 @@ import {
   parseGroup,
   parseNsswitch,
   parsePasswd,
+  parseStatusGroups,
   sssdHasDomains,
 } from './parse/accounts';
 import {
@@ -853,6 +854,13 @@ function fpmConfigFailure(result: ExecResult): NonNullable<FpmInstall['configTes
 
 const WORK_UNIT = /^(dedalo-ts(?:@[^.]+)?)\.service$/;
 
+/** The gids the process `mainPid` holds (systemctl show's MainPID; `0` = none runs), or null. */
+export function processGroupsOf(io: Pick<InitIo, 'readProcFile'>, mainPid: string | undefined): readonly number[] | null {
+  if (mainPid === undefined || !/^[1-9][0-9]{0,9}$/.test(mainPid)) return null;
+  const text = io.readProcFile(`/proc/${mainPid}/status`);
+  return text === null ? null : parseStatusGroups(text);
+}
+
 function observeWork(
   draft: ObserveDraft,
   ports: ObservePorts,
@@ -895,6 +903,7 @@ function observeWork(
         privateDir,
         privateUid: privateDir === '' ? null : ownerOf(fs, privateDir),
         fragmentPending,
+        processGroups: processGroupsOf(io, show.get('MainPID')),
       }),
     );
   }

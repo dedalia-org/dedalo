@@ -341,7 +341,7 @@ describe('plan refusals', () => {
     // Accounts first, in the order the commands must run: the v2 group before the v2 user joining it.
     expect(reasons.slice(0, 5)).toEqual([
       "group 'dedalo-api-v2' (v2.group) does not exist — create it: groupadd --system dedalo-api-v2",
-      "group 'dedalo' (engine_group) does not exist — it must be the group of the account that runs Dédalo on this machine (id -gn <that account>); correct the declaration rather than creating it",
+      "group 'dedalo' (engine_group) does not exist — it must hold the account that runs Dédalo on this machine and nobody else: provision init creates it (<that account>_pubagent); by hand: groupadd --system dedalo && usermod -aG dedalo <that account>, then restart Dédalo",
       "user 'dedalo-pubhost' (agent_user) does not exist — create it: useradd --system --no-create-home --shell /usr/sbin/nologin --user-group dedalo-pubhost",
       "user 'dedalo-api-v1' (v1.user) does not exist — create it: useradd --system --no-create-home --shell /usr/sbin/nologin --user-group dedalo-api-v1; it runs only the dedicated v1 pool",
       "user 'dedalo-api-v2' (v2.user) does not exist — create it: useradd --system --no-create-home --shell /usr/sbin/nologin -g dedalo-api-v2 dedalo-api-v2",

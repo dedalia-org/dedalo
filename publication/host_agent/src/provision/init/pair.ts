@@ -38,7 +38,7 @@ import { AUDIT_ACTION_ORIGIN } from '../../audit_actions';
 import { PAIR_NAME_PATTERN } from '../exec_contract';
 import type { InitExec } from '../exec_contract';
 import type { AgentLayout } from '../layout';
-import { ABSOLUTE_PATH_PATTERN } from '../layout';
+import { ABSOLUTE_PATH_PATTERN, dedicatedEngineGroup } from '../layout';
 import { INIT_BASE } from '../lock';
 import { FINGERPRINT_PENDING } from '../render/engine_fragment';
 import { newPassphrase, PairingPackageRefused, sealPairingPackage } from '../pairing_package';
@@ -157,7 +157,7 @@ export function pairPreconditions(unit: WorkUnit, layout: AgentLayout, accounts:
   const engineGroup = layout.identity.engineGroup;
   if (engineGroup !== null && !inGroup(accounts, user, engineGroup)) {
     problems.push(
-      `'${unit.user}', the account that runs Dédalo, is not in the group '${engineGroup}' this install was given (engine_group), so it cannot open the agent's socket. The group has to be one that account already has (init never creates it and never adds an account to it): \`${draft ? `id -gn ${unit.user}` : `systemctl show -p Group --value ${unit.unit}`}\` prints it; put that name in the draft`,
+      `'${unit.user}', the account that runs Dédalo, is not in the group '${engineGroup}' that may reach the agent (engine_group), so it cannot open the agent's socket. Run init again: it shows what that group needs, and creates it when it is the account's own (${dedicatedEngineGroup(unit.user) ?? 'a group with that account alone in it'})`,
     );
   }
   if (unit.fragmentPending === null) {

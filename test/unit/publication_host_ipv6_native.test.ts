@@ -215,7 +215,7 @@ describe('the panel draft over IPv6 (drafts.ts)', () => {
 				machines: 'two',
 				listenHost: 'FD00:20::0002',
 				apis: 'v2_only',
-				engineGroup: null,
+				engineAccount: null,
 				mediaRoot: null,
 			},
 			{ drafts: [], registry: registryOf(handWritten) },

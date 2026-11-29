@@ -48,6 +48,7 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { parseDraft } from '../../publication/host_agent/src/provision/init/draft_schema.ts';
+import { dedicatedEngineGroup } from '../../publication/host_agent/src/provision/layout.ts';
 import {
 	newPassphrase,
 	sealPairingPackage,
@@ -410,7 +411,7 @@ describe('drafts: read, judged by the agent rules, siblings on the machine', () 
 				machines: 'two',
 				listenHost: '10.0.0.5',
 				apis: 'v1_and_v2',
-				engineGroup: null,
+				engineAccount: null,
 				mediaRoot: null,
 			},
 			context,
@@ -433,20 +434,51 @@ describe('drafts: read, judged by the agent rules, siblings on the machine', () 
 				machines: 'one',
 				listenHost: '',
 				apis: 'v2_only',
-				engineGroup: 'dedalo',
+				engineAccount: 'dedalo',
 				mediaRoot: '/srv/dedalo/media',
 			},
 			context,
 		);
 		expect(one.draft).toMatchObject({
 			listen: { kind: 'unix' },
-			engine_group: 'dedalo',
+			// a group of its own for the account that runs Dédalo: init creates it (owner decision 2026-11-29)
+			engine_group: 'dedalo_pubagent',
 			media: { mode: 'shared', root: '/srv/dedalo/media' },
 			v2: { port: 3100 }, // the TLS draft is another machine
 		});
 		expect(one.draft.v1).toBeUndefined();
 		// a proposal is a valid draft once the operator has nothing to add
 		expect(validateDraft('archive_org', one.draft, context)).toEqual(one.draft);
+	});
+
+	// Measured, Debian 13 (C5 S1 #2): the panel proposed the account's own group (ded_museo), which
+	// the work system's installer shares with www-data; init refused it and the operator had to
+	// create a group and edit the draft by hand. Owner decision 2026-11-29.
+	test("one machine: the socket group is a group of its own for the account that runs Dédalo — the name init creates and the agent's door admits", () => {
+		const proposed = (engineAccount: string | null) =>
+			proposeDraft(
+				{
+					domain: 'museum.org',
+					machines: 'one',
+					listenHost: '',
+					apis: 'v2_only',
+					engineAccount,
+					mediaRoot: '/srv/dedalo/media',
+				},
+				EMPTY,
+			).draft;
+		expect(proposed('ded_museo').engine_group).toBe('ded_museo_pubagent');
+		// ONE spelling with the agent: what init fills and what its exec door admits for that account
+		expect(proposed('ded_museo').engine_group).toBe(dedicatedEngineGroup('ded_museo') as string);
+		// a group name is at most 32 characters: a long account is cut, and the draft still SAVES
+		const long = proposed('a_very_long_dedalo_account_name');
+		expect(long.engine_group).toBe('a_very_long_dedalo_acco_pubagent');
+		expect(long.engine_group?.length).toBe(32);
+		expect(validateDraft('museum_org', long, EMPTY)).toEqual(long);
+		// no account to name it from (a bare uid), or a name that is not a unix name: the operator types it
+		for (const account of [null, '', 'Dédalo', 'root', 'a b']) {
+			expect(proposed(account).engine_group, String(account)).toBe('');
+		}
 	});
 
 	test('C5 F2: ANY valid domain proposes a draft that SAVES — digit-led, long, reserved-prefix; never empty names', () => {
@@ -465,7 +497,7 @@ describe('drafts: read, judged by the agent rules, siblings on the machine', () 
 						machines,
 						listenHost: machines === 'two' ? '10.0.0.5' : '',
 						apis: 'v1_and_v2',
-						engineGroup: machines === 'one' ? 'dedalo' : null,
+						engineAccount: machines === 'one' ? 'dedalo' : null,
 						mediaRoot: machines === 'one' ? '/srv/dedalo/media' : null,
 					},
 					EMPTY,
@@ -505,7 +537,7 @@ describe('drafts: read, judged by the agent rules, siblings on the machine', () 
 						machines: 'one',
 						listenHost: '',
 						apis: 'v2_only',
-						engineGroup: 'dedalo',
+						engineAccount: 'dedalo',
 						mediaRoot: null,
 					},
 					EMPTY,
@@ -796,7 +828,7 @@ async function harness(over: Partial<SetupDeps> = {}): Promise<Harness> {
 	const kitBuilds: string[] = [];
 	const deps: SetupDeps = {
 		...real,
-		engineGroup: async () => 'dedalo',
+		engineAccount: () => 'dedalo',
 		engineMediaRoot: () => '/srv/dedalo/media',
 		audit: async (_principal, what, data) => {
 			audits.push({ what, ...data });
@@ -927,7 +959,7 @@ describe('the actions: root only, the store, the panel rows', () => {
 			const answer = await h.actions.propose_draft(options, ROOT);
 			expect((answer.data as { draft: PanelDraft }).draft, JSON.stringify(options)).toMatchObject({
 				listen: { kind: 'unix' },
-				engine_group: 'dedalo',
+				engine_group: 'dedalo_pubagent',
 			});
 		}
 		const two = await h.actions.propose_draft(
@@ -1030,7 +1062,7 @@ describe('the actions: root only, the store, the panel rows', () => {
 			draft: {
 				instance: 'museum_org',
 				listen: { kind: 'unix' },
-				engine_group: 'dedalo',
+				engine_group: 'dedalo_pubagent',
 				media: { mode: 'shared', root: '/srv/dedalo/media' },
 			},
 		});

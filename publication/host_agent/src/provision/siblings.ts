@@ -105,7 +105,7 @@ export function siblingRefusals(own: AgentLayout, siblings: readonly Sibling[]):
     if (own.identity.engineGroup !== null && secretGroups(other).has(own.identity.engineGroup)) {
       clash(
         `engine_group '${own.identity.engineGroup}' is one of that instance's service groups`,
-        "use the work system's own group, never a web or API group",
+        'use a group that holds the account that runs Dédalo and nobody else (<account>_pubagent), never a web or API group',
       );
     }
     if (own.v2.port === other.v2.port) clash(`v2.port ${own.v2.port}`, 'give each instance its own v2 port');

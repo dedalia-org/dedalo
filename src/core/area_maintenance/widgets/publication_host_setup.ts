@@ -165,8 +165,8 @@ export interface SetupDeps {
 		context: DraftContext,
 	): { name: string; draft: PanelDraft };
 	pairedRecord: typeof import('../../publication_host/drafts.ts').pairedRecord;
-	/** The work system's own group (one machine), or null. */
-	engineGroup(): Promise<string | null>;
+	/** The account this work system runs as (one machine: its socket group is named from it), or null. */
+	engineAccount(): string | null;
 	/** The work system's media root (one machine, shared mode), or null. */
 	engineMediaRoot(): string | null;
 	/** This work system's release tree, pinned Bun, account and agent-dependency state (§1.1). */
@@ -223,7 +223,7 @@ export async function loadDefaultSetupDeps(): Promise<SetupDeps> {
 		validateDraft: drafts.validateDraft,
 		proposeDraft: drafts.proposeDraft,
 		pairedRecord: drafts.pairedRecord,
-		engineGroup: ownGroupName,
+		engineAccount: ownUserName,
 		// The shared media tree a one-machine draft proposes: it goes into a draft, then a kit,
 		// and the publication host built from it serves files out of it — so under the suite's
 		// test-media seam it must be the MARKED suite root, never an installation's tree (the
@@ -257,19 +257,6 @@ export async function loadDefaultSetupDeps(): Promise<SetupDeps> {
 		audit: auditActivity,
 		answerWithinMs: () => pushAnswerWithinMs(config.ops.idleTimeoutSeconds),
 	};
-}
-
-/** This process's group name (/etc/group by gid), or null when it cannot be named. */
-async function ownGroupName(): Promise<string | null> {
-	const gid = process.getgid?.();
-	if (gid === undefined) return null;
-	try {
-		const { readFile } = await import('node:fs/promises');
-		return groupNameIn(await readFile('/etc/group', 'utf8'), gid);
-	} catch {
-		// no /etc/group (not a Unix host): the operator names the group
-		return null;
-	}
 }
 
 /** This process's account name (the account that runs Dédalo), or null for a nameless uid. */
@@ -339,15 +326,6 @@ async function provenAbsent(path: string): Promise<boolean> {
 	} catch (error) {
 		return (error as NodeJS.ErrnoException).code === 'ENOENT';
 	}
-}
-
-/** The name of group `gid` in an /etc/group text, or null. */
-function groupNameIn(text: string, gid: number): string | null {
-	for (const line of text.split('\n')) {
-		const [name, , id] = line.split(':');
-		if (name !== undefined && id !== undefined && Number(id) === gid) return name;
-	}
-	return null;
 }
 
 /** The activity row: WHAT on the maintenance area (dd88), the payload names no secret. */
@@ -603,7 +581,7 @@ const proposeDraftAction: Action = async (options, principal, loadDeps) => {
 		machines,
 		listenHost,
 		apis,
-		engineGroup: machines === 'one' ? await deps.engineGroup() : null,
+		engineAccount: machines === 'one' ? deps.engineAccount() : null,
 		mediaRoot: machines === 'one' ? deps.engineMediaRoot() : null,
 	};
 	let proposal: ReturnType<typeof deps.proposeDraft>;

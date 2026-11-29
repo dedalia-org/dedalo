@@ -37,6 +37,24 @@ export { INSTANCE_MARKER, markerContent };
 /** Same grammar as AgentConfig.INSTANCE (src/config.ts). Pinned equal by tests/provision_layout.test.ts. */
 export const INSTANCE_PATTERN = /^[a-z][a-z0-9_]{1,31}$/;
 export const UNIX_NAME_PATTERN = /^[a-z_][a-z0-9_-]{0,31}$/;
+/**
+ * THE AGENT'S SOCKET GROUP ON ONE MACHINE (owner decision 2026-11-29). The socket is 0660
+ * <agent>:<engine_group>, so that group must hold the account that runs Dédalo and nobody else.
+ * The work system's installer puts the web server's account in that account's own group
+ * (measured, Debian 13: www-data in ded_museo), so the account's group can never be it: it gets a
+ * group of its own, `<account>_pubagent`, which `provision init` creates. ONE spelling: the work
+ * system's panel proposes it (src/core/publication_host), init's draft completion fills it, and
+ * the exec door (src/exec.ts) admits no other name.
+ */
+export const ENGINE_GROUP_SUFFIX = '_pubagent';
+/** A group name is at most 32 characters: a longer account name is cut to fit the suffix. */
+const ENGINE_GROUP_STEM_MAX = 32 - ENGINE_GROUP_SUFFIX.length;
+
+/** `<account>_pubagent`, or null when `account` is not a unix account name (or is root). */
+export function dedicatedEngineGroup(account: string): string | null {
+  if (!UNIX_NAME_PATTERN.test(account) || account === 'root') return null;
+  return `${account.slice(0, ENGINE_GROUP_STEM_MAX)}${ENGINE_GROUP_SUFFIX}`;
+}
 /** A systemd unit name WITHOUT the `.service` suffix. Same grammar as AgentConfig's UNIT_PATTERN
  *  (WEB_UNIT/V2_UNIT, src/config.ts), pinned equal by tests/provision_layout.test.ts: a unit
  *  derive() accepts is always one the agent's config resolves. */

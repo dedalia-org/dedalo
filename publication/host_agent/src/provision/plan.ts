@@ -69,6 +69,7 @@ import { HOST_STAMP_INSTANCE, hasDrifted, parseStamp } from './hash';
 import type { AgentLayout, HostLockName, ModeKey, WebServer } from './layout';
 import {
   DEFAULT_PATHS,
+  ENGINE_GROUP_SUFFIX,
   HOST_LOCK_FILES,
   HOST_MAP_UNIT,
   MODES,
@@ -604,7 +605,7 @@ export function engineGroupRefusal(layout: AgentLayout, host: HostState): string
   else if (engineGroup === v2Group) is = 'the v2 group';
   else if (primaryOf(v2User) === gid) is = "the v2 user's group";
   if (is === null) return null;
-  return `engine_group '${engineGroup}' is ${is} — it must be the work system's group: id -gn <the account that runs Dédalo>`;
+  return `engine_group '${engineGroup}' is ${is} — it must be a group that holds the account that runs Dédalo and nobody else (provision init creates <that account>${ENGINE_GROUP_SUFFIX})`;
 }
 
 /* ── actions ──────────────────────────────────────────────────────────────────────── */
@@ -1010,8 +1011,9 @@ export function plan(
   }
   if (engineGroup !== null && !host.groups.has(engineGroup)) {
     refusals.push(
-      `group '${engineGroup}' (engine_group) does not exist — it must be the group of the account that runs ` +
-        `Dédalo on this machine (id -gn <that account>); correct the declaration rather than creating it`,
+      `group '${engineGroup}' (engine_group) does not exist — it must hold the account that runs Dédalo on this ` +
+        `machine and nobody else: provision init creates it (<that account>${ENGINE_GROUP_SUFFIX}); by hand: ` +
+        `groupadd --system ${engineGroup} && usermod -aG ${engineGroup} <that account>, then restart Dédalo`,
     );
   }
   if (!host.users.has(agentUser)) {

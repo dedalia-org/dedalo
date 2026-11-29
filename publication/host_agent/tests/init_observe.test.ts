@@ -408,6 +408,8 @@ describe('observeHostWide — EL 9, SELinux enforcing, httpd, AppStream + Remi',
         privateDir: '/srv/dedalo/site/private',
         privateUid: 1500,
         fragmentPending: true,
+        // systemctl show gave no MainPID here: no running process whose groups can be read.
+        processGroups: null,
       },
     ]);
   });
@@ -683,6 +685,21 @@ describe('observeHostWide — Debian 12 Apache, no SELinux', () => {
       fragmentPending: null,
     });
     expect(serialize(facts)).not.toContain('hunter2');
+  });
+
+  test("the groups the RUNNING work system holds (its MainPID's /proc status): what it was started with, not what the group database says now", () => {
+    const running = (status: string | null, mainPid = '1234') => {
+      const h = debianApacheHost();
+      const show = h.handlers.unitShow as (unit: string) => ExecResult;
+      h.handlers.unitShow = (unit: string) => (unit === 'dedalo-ts' ? r(`${show(unit).stdout}MainPID=${mainPid}\n`) : show(unit));
+      if (status !== null) h.proc.set('/proc/1234/status', status);
+      return observeHostWide({ apis: 'v1_and_v2', instance: 'museum_org', site: { domain: 'museum.org' } }, ports(h)).work[0]?.processGroups;
+    };
+    expect(running('Name:\tbun\nGid:\t1001\t1001\t1001\t1001\nGroups:\t1001 33 \n')).toEqual([33, 1001]);
+    // Unknown is null, never "holds nothing": no process (MainPID=0), a process that is gone, no MainPID at all.
+    expect(running('Gid:\t1001\t1001\t1001\t1001\nGroups:\t1001 \n', '0')).toBeNull();
+    expect(running(null)).toBeNull();
+    expect(facts.work[0]?.processGroups).toBeNull();
   });
 
   test('read-only', () => assertReadOnly(host));

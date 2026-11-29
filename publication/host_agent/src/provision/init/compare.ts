@@ -30,6 +30,7 @@ import {
   BUN_KERNEL_FLOOR,
   canonicalDeclaration,
   DEFAULT_PATHS,
+  dedicatedEngineGroup,
   FAPOLICYD_CONF,
   FAPOLICYD_TRUST_DIR,
   HOME_RELOCATED_NAMES,
@@ -78,7 +79,7 @@ import {
 import { assertExplained, assertNoSkipTrap, hasControl, skipTrapChains } from './item_rules';
 import { BY_HAND, BY_HAND_LABEL, BY_HAND_ONLY_STOP, leaveIt, whyOf } from './item_text';
 import { pairItem, pairPlan, workUnitLabel } from './pair';
-import { soleMemberProblem } from './parse/accounts';
+import { groupHolders } from './parse/accounts';
 import { STRICT_INTEGRITY } from './parse/fapolicyd';
 import { unsupportedReason } from './parse/os';
 import { POLKIT_DBUS_SERVICE, POLKIT_JS_FLOOR, POLKIT_UNIT } from './parse/polkit';
@@ -95,6 +96,7 @@ import type {
   ItemOption,
   MapDef,
   Vhost,
+  WorkUnit,
 } from './types';
 import { ITEM_ID_PATTERN } from './types';
 import { REFERENCE_MARKER } from './web_edit';
@@ -1155,6 +1157,154 @@ function declarationItems(env: Env): ComparedItem[] {
 
 /* ── 3. account.* ─────────────────────────────────────────────────────────────────── */
 
+/**
+ * WHAT THE SOCKET GROUP NEEDS (owner decision 2026-11-29). The agent's socket is 0660
+ * <agent>:<engine_group>, so the group must hold the account that runs Dédalo and nobody else —
+ * and the RUNNING Dédalo must have it (a process started before its account joined does not).
+ * Measured, Debian 13 (C5, 2026-11-28): the work system's installer puts www-data in that
+ * account's own group, so init refused the group the panel proposed and the operator had to
+ * create one by hand. Now the dedicated group (layout.ts dedicatedEngineGroup) is init's to
+ * create; any other group is judged, never changed; a member is never removed from any group.
+ */
+export type EngineGroupNeed =
+  /** Held by the account alone, and the running Dédalo has it (or no process can be read). */
+  | { readonly kind: 'ready' }
+  /** init can finish it: `create` the group, `join` the account, then restart Dédalo. */
+  | { readonly kind: 'act'; readonly create: boolean; readonly join: boolean }
+  /** Other accounts hold it: never removed. */
+  | { readonly kind: 'shared'; readonly others: readonly string[] }
+  /** Absent, or without the account, and not the dedicated group: init never creates or fills it. */
+  | { readonly kind: 'not_ours'; readonly exists: boolean };
+
+export function engineGroupNeed(
+  group: string,
+  work: Pick<WorkUnit, 'user' | 'processGroups'>,
+  accounts: HostFacts['accounts'],
+): EngineGroupNeed {
+  const holders = groupHolders(group, accounts.users, accounts.groups);
+  const others = (holders ?? []).filter(name => name !== work.user);
+  if (others.length > 0) return { kind: 'shared', others };
+  const join = holders === null || !holders.includes(work.user);
+  if (join) {
+    return dedicatedEngineGroup(work.user) === group ? { kind: 'act', create: holders === null, join } : { kind: 'not_ours', exists: holders !== null };
+  }
+  const gid = accounts.groups.find(row => row.name === group)?.gid;
+  const stale = work.processGroups != null && gid !== undefined && !work.processGroups.includes(gid);
+  return stale ? { kind: 'act', create: false, join: false } : { kind: 'ready' };
+}
+
+/** The decision init can carry out: create the dedicated group, add the one account, restart Dédalo. */
+function engineGroupDecision(group: string, work: WorkUnit, need: Extract<EngineGroupNeed, { kind: 'act' }>, title: string): ComparedItem {
+  const unit = work.origin === 'draft' ? null : work.unit;
+  const user = work.user;
+  const steps = [
+    ...(need.create ? [`creates the group ${group}`] : []),
+    ...(need.join ? [`adds ${user} to it, and no other account`] : []),
+    ...(unit === null ? [] : [`restarts ${unit} so that the running Dédalo has the group`]),
+  ];
+  const does =
+    unit === null
+      ? `init ${steps.join(', then ')}. It cannot restart Dédalo here (no service runs it): afterwards, stop Dédalo and start it again as ${user}, the way you start it. Until then Dédalo cannot reach the agent`
+      : `init ${steps.join(', then ')}. Dédalo does not answer for a few seconds while it restarts`;
+  const facts = [
+    need.create
+      ? `no group named '${group}' exists yet`
+      : need.join
+        ? `the group '${group}' exists and ${user}, the account that runs Dédalo, is not in it yet`
+        : `${user} is in '${group}', but the Dédalo that is running was started before that: it does not have the group yet`,
+    `only ${user} may be in '${group}': every account in it can give orders to the publication agent`,
+    'no other account and no other group is changed: the web server account stays exactly where it is',
+  ];
+  const label = need.create ? `Create ${group}` : need.join ? `Add ${user} to ${group}` : 'Restart Dédalo';
+  return item('account.engine_group', 'account', 'decision', title, {
+    facts,
+    commands: [
+      ...(need.create ? [`groupadd --system ${group}`] : []),
+      ...(need.join ? [`usermod -aG ${group} ${user}`] : []),
+      ...(unit === null ? [] : [`systemctl restart ${unit}`]),
+    ],
+    options: [act(label, does), BY_HAND],
+    defaultOption: 'act',
+    blocking: true,
+    action: { kind: 'engine_group', group, user, unit },
+  });
+}
+
+/**
+ * The account databases AS THEY WILL BE once the socket-group item of `items` has acted: pairing is
+ * planned from them (it runs later in the same run, and reads the databases again then — run.ts
+ * pairNow). Unchanged when that item is right or cannot act.
+ */
+export function accountsAfterEngineGroup(accounts: HostFacts['accounts'], items: readonly Pick<Item, 'id' | 'list' | 'action'>[]): HostFacts['accounts'] {
+  const action = items.find(row => row.id === 'account.engine_group' && row.list !== 'right')?.action;
+  if (action?.kind !== 'engine_group') return accounts;
+  const existing = accounts.groups.find(row => row.name === action.group);
+  const joined = Object.freeze({ name: action.group, gid: existing?.gid ?? -1, members: Object.freeze([...new Set([...(existing?.members ?? []), action.user])]) });
+  return { users: accounts.users, groups: [...accounts.groups.filter(row => row.name !== action.group), joined] };
+}
+
+function engineGroupItem(env: Env, engineGroup: string, ours: readonly string[]): ComparedItem {
+  const { facts } = env;
+  const { users, groups } = facts.accounts;
+  const work = env.completion.workUnit;
+  const workUser = work === null || work.user === '' ? null : work.user;
+  const title = `the group that may reach the publication agent (${engineGroup})`;
+  const checks = [`getent group ${engineGroup}`, `id -nG ${workUser ?? '<the account that runs Dédalo>'}`];
+  const group = groups.find(row => row.name === engineGroup);
+  const held = group === undefined ? [] : ours.filter(name => group.members.includes(name) || users.find(user => user.name === name)?.gid === group.gid);
+  if (held.length > 0) {
+    return blocked('account.engine_group', 'account', title, [
+      `${held.join(', ')} ${held.length === 1 ? 'is' : 'are'} in '${engineGroup}': the accounts of this install must stay out of the group that may reach the agent (its members can open the agent's socket)`,
+    ], checks);
+  }
+  if (!(facts.nss.passwdFilesOnly && facts.nss.groupFilesOnly)) {
+    return blocked('account.engine_group', 'account', title, [
+      `accounts and groups come from a directory service here, so init cannot read who is in '${engineGroup}', and never creates a group there: it must hold the account that runs Dédalo and nobody else. Check it with the commands shown`,
+    ], checks);
+  }
+  if (work === null || workUser === null) {
+    // No account to judge it by: an existing group is taken as declared; an absent one cannot be created for nobody.
+    if (group !== undefined) return right('account.engine_group', 'account', title, [`${engineGroup} exists; no account of this install is in it`]);
+    return blocked('account.engine_group', 'account', title, [
+      `the draft names the group '${engineGroup}', and no group of that name exists on this server`,
+      'init creates that group only for an account it knows, and it found no Dédalo here: name the account that runs Dédalo in the draft (its work block, which the Dédalo panel writes), or create the group with that account alone in it, then run install.sh again',
+    ], checks);
+  }
+  const need = engineGroupNeed(engineGroup, work, facts.accounts);
+  if (need.kind === 'ready') {
+    return right('account.engine_group', 'account', title, [`${engineGroup}: only ${workUser}, the account that runs Dédalo, is in it`]);
+  }
+  // A service that sets Group= to another group does not give its process the account's own
+  // (primary) group at all: a restart changes nothing, so it is never offered.
+  const viaPrimary = group !== undefined && !group.members.includes(workUser);
+  if (need.kind === 'act' && !need.join && viaPrimary && work.origin !== 'draft' && work.group !== engineGroup) {
+    return blocked('account.engine_group', 'account', title, [
+      `${workUser} is in '${engineGroup}', but ${work.unit} is started with the group '${work.group}' instead of the account's own, so the running Dédalo does not have '${engineGroup}' and cannot reach the agent`,
+      `restarting it would not change that: remove the Group= line from the service file of ${work.unit} and restart it, or use a group of its own (put '${dedicatedEngineGroup(workUser) ?? `a group with ${workUser} alone in it`}' in the draft as engine_group), then run init again`,
+    ], [...checks, `systemctl cat ${work.unit}`]);
+  }
+  if (need.kind === 'act') return engineGroupDecision(engineGroup, work, need, title);
+  const dedicated = dedicatedEngineGroup(workUser);
+  const useDedicated =
+    dedicated === null || dedicated === engineGroup
+      ? null
+      : `use a group of its own instead: put '${dedicated}' in the draft as engine_group and run install.sh again. init creates it, with ${workUser} alone in it`;
+  if (need.kind === 'shared') {
+    const names = need.others.map(name => `'${name}'`).join(', ');
+    return blocked('account.engine_group', 'account', title, [
+      `the group '${engineGroup}' is also held by ${names}: every account in it could give orders to the publication agent`,
+      `init never takes an account out of a group: ${names} ${need.others.length === 1 ? 'stays' : 'stay'} where ${need.others.length === 1 ? 'it is' : 'they are'}, and init changes nothing`,
+      useDedicated ?? `'${engineGroup}' is the group init keeps for ${workUser} alone: take the other accounts out of it yourself (the command shown, once per account), then run init again`,
+    ], useDedicated === null ? [...checks, `gpasswd -d <account> ${engineGroup}`] : checks);
+  }
+  return blocked('account.engine_group', 'account', title, [
+    need.exists
+      ? `${workUser}, the account that runs Dédalo, is not in the group '${engineGroup}' the draft names, so it could not reach the agent`
+      : `the draft names the group '${engineGroup}', and no group of that name exists on this server`,
+    useDedicated ?? `init changes only a group it keeps for one account, and '${workUser}' is not a name it can build one from: create a group with ${workUser} alone in it, name it in the draft as engine_group and run install.sh again`,
+  ], checks);
+}
+
 function accountItems(env: Env): ComparedItem[] {
   const { facts, decl, layout } = env;
   if (decl === null || layout === null) return [];
@@ -1211,52 +1361,8 @@ function accountItems(env: Env): ComparedItem[] {
     out.push(accountItem('account.v1_user', v1User, v1User, { kind: 'user_add_own', name: v1User }, `useradd --system --no-create-home --shell ${shell} --user-group ${v1User}`, []));
   }
 
-  // account.engine_group (unix listener; never acted on)
-  if (engineGroup !== null) {
-    const filesOnly = facts.nss.passwdFilesOnly && facts.nss.groupFilesOnly;
-    const workUser = env.completion.workUnit?.user ?? null;
-    const checks = [`getent group ${engineGroup}`, ...(workUser === null ? ['id -nG <the account that runs Dédalo>'] : [`id -nG ${workUser}`])];
-    const ours = [agentUser, ...(v1User === null ? [] : [v1User]), v2User];
-    const group = groupNamed(engineGroup);
-    const problems: string[] = [];
-    // Measured 2026-11-28: "engine_group 'x' does not exist" left the operator asking whether it
-    // is a new group, the work system's, or one to create. So the text says which group it is,
-    // that init never creates it, and which account to read it from.
-    const whose =
-      workUser === null
-        ? 'the account that runs Dédalo is the one its service runs as (or the one you start it with)'
-        : `the account that runs Dédalo here is ${workUser}: \`id -gn ${workUser}\` prints its group`;
-    if (group === undefined) {
-      problems.push(
-        `the draft names the group '${engineGroup}', and no group of that name exists on this server`,
-        `it is not a group to create: it has to be the group the account that runs Dédalo already has, and init never creates it (${whose})`,
-        "put that group's name in the draft (engine_group) and run install.sh again",
-      );
-    } else {
-      const held = ours.filter(name => group.members.includes(name) || users.find(user => user.name === name)?.gid === group.gid);
-      if (held.length > 0) {
-        problems.push(
-          `${held.join(', ')} ${held.length === 1 ? 'is' : 'are'} in '${engineGroup}': the accounts of this install must stay out of the group of the account that runs Dédalo (its members can open the agent's socket)`,
-        );
-      }
-      if (workUser !== null) {
-        const sole = soleMemberProblem(engineGroup, workUser, users, groups);
-        if (sole !== null) problems.push(sole);
-      }
-    }
-    if (!filesOnly)
-      problems.push(
-        `accounts and groups come from a directory service here, so init cannot read who is in '${engineGroup}': check it with the commands shown (${whose})`,
-      );
-    const title = `the group of the account that runs Dédalo (${engineGroup})`;
-    out.push(
-      problems.length === 0
-        ? right('account.engine_group', 'account', title, [
-            `${engineGroup}: the group the account that runs Dédalo already has${workUser === null ? '' : ` (${workUser})`}; no account of this install is in it`,
-          ])
-        : blocked('account.engine_group', 'account', title, problems, checks),
-    );
-  }
+  // account.engine_group (unix listener)
+  if (engineGroup !== null) out.push(engineGroupItem(env, engineGroup, [agentUser, ...(v1User === null ? [] : [v1User]), v2User]));
   return out;
 }
 
@@ -2306,8 +2412,11 @@ function tailItems(env: Env, earlier: readonly ComparedItem[]): ComparedItem[] {
     }),
   );
   const chosen = env.completion.workUnit?.unit;
-  const plan = pairPlan(layout, facts, ctx.args, chosen === undefined ? {} : { chosenUnit: chosen });
-  out.push(Object.freeze({ ...pairItem(plan, layout) }) as ComparedItem);
+  // The socket group this run creates counts as held: the pairing runs after it, never before.
+  const planned = { work: facts.work, accounts: accountsAfterEngineGroup(facts.accounts, earlier) };
+  const plan = pairPlan(layout, planned, ctx.args, chosen === undefined ? {} : { chosenUnit: chosen });
+  const pairing = pairItem(plan, layout);
+  out.push(Object.freeze({ ...pairing, after: [...pairing.after, ...(planned.accounts === facts.accounts ? [] : ['account.engine_group'])] }) as ComparedItem);
   // keep_ref runs last, after every item a converged run needs — never after an OPTIONAL one: an
   // optional decision answered `skip` (web.logs's default, a stale pairing package kept) drops what
   // runs after it, and keep_ref is required, so the default answer refused the whole run (measured,

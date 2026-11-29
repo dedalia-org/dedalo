@@ -46,10 +46,13 @@ import {
   fpmLayout,
   inferLayout,
   layoutPaths,
+  dedicatedEngineGroup,
+  ENGINE_GROUP_SUFFIX,
 } from '../layout';
 import { labelScope } from '../selinux';
 import { BY_HAND, BY_HAND_ONLY_STOP, SOCKET_GROUP_WHY } from './item_text';
 import { unitOptionId, workUnitLabel } from './pair';
+import { groupHolders } from './parse/accounts';
 import { isNetworkFs, mountOf } from './parse/mounts';
 import { sandboxHides } from './parse/systemd';
 import type { DeclaredFacts, FpmInstall, HostFacts, ItemArea, ItemOption, Vhost, WorkUnit } from './types';
@@ -538,6 +541,22 @@ function logDirs(vhosts: readonly Vhost[]): string[] {
 }
 
 /**
+ * THE SOCKET GROUP INIT PROPOSES when the draft names none (owner decision 2026-11-29): the
+ * group the work system already runs with when the account that runs Dédalo holds it ALONE; else a
+ * group of its own for that account (layout.ts dedicatedEngineGroup), which init creates. The work
+ * system's installer puts the web server's account in that account's own group (measured, Debian
+ * 13), so the first case is the exception. null: no account, or no name to build one from.
+ */
+export function proposedEngineGroup(work: Pick<WorkUnit, 'user' | 'group' | 'unit' | 'origin'>, accounts: HostFacts['accounts']): { readonly group: string; readonly source: string } | null {
+  const holders = UNIX_NAME_PATTERN.test(work.group) ? groupHolders(work.group, accounts.users, accounts.groups) : null;
+  if (holders !== null && holders.length === 1 && holders[0] === work.user) {
+    return { group: work.group, source: `the group of ${workUnitLabel(work as WorkUnit)}: only ${work.user} is in it` };
+  }
+  const dedicated = dedicatedEngineGroup(work.user);
+  return dedicated === null ? null : { group: dedicated, source: `a group of its own for ${work.user}, the account that runs Dédalo (init creates it)` };
+}
+
+/**
  * Fill the draft from the host facts (spec S1, S6, §4.3 `declaration.*`). See the module header.
  */
 export function completeDraft(draft: DraftDeclaration, facts: HostFacts, options: CompleteOptions = {}): DraftCompletion {
@@ -797,34 +816,35 @@ export function completeDraft(draft: DraftDeclaration, facts: HostFacts, options
           id: unitOptionId(unit.unit),
           label: workUnitLabel(unit),
           resolves: 'act' as const,
-          effect: `this server is published to by the Dédalo in ${unit.checkout}: init pairs with it as ${unit.user} and lets its group, ${unit.group}, open the agent's socket`,
+          effect: `this server is published to by the Dédalo in ${unit.checkout}: init pairs with it as ${unit.user}, the account that will be allowed to reach the agent`,
         })),
         defaultOption: unitOptionId(proposed.unit),
         blocking: false,
       });
     }
     if (engineGroup === undefined) {
-      if (workUnit !== null && UNIX_NAME_PATTERN.test(workUnit.group)) {
-        engineGroup = workUnit.group;
-        sources.set('engine_group', `the group of ${workUnitLabel(workUnit)}`);
+      const proposed = workUnit === null ? null : proposedEngineGroup(workUnit, facts.accounts);
+      if (proposed !== null) {
+        engineGroup = proposed.group;
+        sources.set('engine_group', proposed.source);
       } else {
         unfilled.push({
           field: 'engine_group',
           reason:
-            'no Dédalo service runs here to read it from: name the group the account that runs Dédalo already has (init never creates it)',
+            'init found no Dédalo here to take the account from: name a group that holds the account that runs Dédalo and nobody else',
         });
         if (units.length === 0) {
           decisions.push({
             id: 'declaration.work_unit',
             area: 'declaration',
-            title: 'the group of the account that runs Dédalo',
+            title: 'the group that may reach the publication agent',
             why: SOCKET_GROUP_WHY,
             facts: [
-              'init found no Dédalo service on this server to read that account from, and the draft names no group (engine_group)',
-              'it is not a group to create: find the account that runs Dédalo (the one its service runs as, or the one you start it with); the command shown prints its group',
-              'put that name in the draft as engine_group and run install.sh again',
+              'init found no Dédalo service on this server to take that account from, and the draft names no group (engine_group)',
+              'the Dédalo panel writes both into the draft it gives you (Publication hosts, one machine): take the draft from there. By hand: find the account that runs Dédalo (the one its service runs as, or the one you start it with) and give it a group of its own, with the commands shown',
+              `put that group's name in the draft as engine_group and run install.sh again`,
             ],
-            commands: ['id -gn <the account that runs Dédalo>'],
+            commands: [`groupadd --system <account>${ENGINE_GROUP_SUFFIX}`, `usermod -aG <account>${ENGINE_GROUP_SUFFIX} <account>`],
             options: [MANUAL_ONLY],
             defaultOption: 'manual',
             blocking: true,

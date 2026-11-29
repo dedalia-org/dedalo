@@ -34,20 +34,22 @@ import { parseEnvFile } from '../../env_file';
 import type { InitExec, ProvisionExec, RestoreconTarget } from '../exec_contract';
 import { NOLOGIN_SHELLS, SELINUX_READ_ONLY_BOOLEANS } from '../exec_contract';
 import type { AgentLayout, HostDeclaration, WebServer } from '../layout';
-import { ABSOLUTE_PATH_PATTERN, canonicalDeclaration, HOME_ROOT_MODE, MODES } from '../layout';
+import { ABSOLUTE_PATH_PATTERN, canonicalDeclaration, dedicatedEngineGroup, HOME_ROOT_MODE, MODES } from '../layout';
 import type { LockHandle } from '../lock';
 import type { PathFacts, PinExpectation } from '../plan';
 import type { V1Values, V2Values } from './api_config';
 import { ApiConfigRefused, renderV1Config, renderV2Env, verifyV2RoundTrip } from './api_config';
 import { KEPT_DIR_NAME, RERUN_ENV_NAME, STAGE_DIR_NAME } from './constants';
 import { ensureDir, initTempPath, INIT_TEMP_SUFFIX } from './host_io';
+import { processGroupsOf } from './observe';
 import { PAIRING_PACKAGE_MODE } from './pair';
+import { groupHolders, parseGroup, parsePasswd } from './parse/accounts';
 import { packageHeaderProblem } from '../pairing_package';
 import type { Journal } from './journal';
 import { JournalFormatError } from './journal_format';
 import type { TreeReader, TreeWriter } from './tree_copy';
 import { commitTree, installTree, newPathOf, prevPathOf, restoreTree, treeDigest } from './tree_copy';
-import type { InitAction, InitIo, Item, JournalRecord, PairInvocation, SelinuxMode } from './types';
+import type { GroupRow, InitAction, InitIo, Item, JournalRecord, PairInvocation, SelinuxMode } from './types';
 
 /* ── the ports (other packages' modules, wired at integration) ───────────────────────── */
 
@@ -271,6 +273,111 @@ function createAccount(
   throw new StepError(`${kind === 'group' ? 'groupadd' : 'useradd'} ${name} exited ${result.code}: ${firstLine(result.stderr) || firstLine(result.stdout) || 'no output'}`, {
     detail: { name, exit: result.code },
   });
+}
+
+/* ── the agent's socket group on one machine (owner decision 2026-11-29) ───────────── */
+
+/** `getent group <name>`: its row, or null when absent. */
+function groupRow(ctx: ActContext, name: string): GroupRow | null {
+  const result = ctx.exec.groupLookup(name);
+  if (!lookup(result, 'group', name)) return null;
+  return parseGroup(result.stdout)[0] ?? null;
+}
+
+/** Everybody who holds `group` now (re-observed), or null when it does not exist. */
+function holdersNow(ctx: ActContext, group: string): { readonly gid: number; readonly holders: readonly string[] } | null {
+  const row = groupRow(ctx, group);
+  if (row === null) return null;
+  const passwd = ctx.exec.passwdDb();
+  if (passwd.code !== 0) throw new StepError(`getent passwd exited ${passwd.code}: cannot tell who is in '${group}'`);
+  return { gid: row.gid, holders: groupHolders(group, parsePasswd(passwd.stdout), [row]) ?? [] };
+}
+
+function mustSucceed(result: { code: number; stderr: string; stdout: string }, what: string, detail: Record<string, unknown>): void {
+  if (result.code === 0) return;
+  throw new StepError(`${what} exited ${result.code}: ${firstLine(result.stderr) || firstLine(result.stdout) || 'no output'}`, { detail: { ...detail, exit: result.code } });
+}
+
+/** The running main process of `unit` holds gid `gid`; null when no process of it can be read. */
+function processHolds(ctx: ActContext, unit: string, gid: number): boolean | null {
+  const mainPid = /^MainPID=(.*)$/m.exec(ctx.exec.unitShow(unit).stdout)?.[1];
+  const held = processGroupsOf(ctx.io, mainPid);
+  return held === null ? null : held.includes(gid);
+}
+
+/**
+ * After a restart: the new main process holds the group (or cannot be read). Polled: systemd
+ * reports the unit active while its main process is still the forked child that has not taken
+ * the account yet (Type=simple: root, no groups, for some milliseconds) — one early read would
+ * call a restart that worked a failure.
+ */
+function holdsAfterRestart(ctx: ActContext, unit: string, gid: number): boolean {
+  for (let attempt = 0; attempt < ACTIVE_POLL.tries; attempt += 1) {
+    if (processHolds(ctx, unit, gid) !== false) return true;
+    if (attempt < ACTIVE_POLL.tries - 1) ctx.sleepSync(ACTIVE_POLL.intervalMs);
+  }
+  return false;
+}
+
+/**
+ * Restart the work system so that the RUNNING Dédalo has the group — only when it runs and does
+ * not have it. What happened, in the operator's words.
+ */
+function restartForGroup(ctx: ActContext, action: Extract<InitAction, { kind: 'engine_group' }>, gid: number): { readonly restarted: boolean; readonly line: string } {
+  const unit = action.unit;
+  const byHand = `Dédalo has the group only once it is started again: stop it and start it again as ${action.user}, the way you start it`;
+  if (unit === null) return { restarted: false, line: byHand };
+  if (!ctx.exec.unitState(unit).active) return { restarted: false, line: `${unit} is not running: it has the group when it is next started (systemctl start ${unit})` };
+  if (processHolds(ctx, unit, gid) === true) return { restarted: false, line: `${unit} already runs with the group` };
+  mustSucceed(ctx.exec.restartWorkUnit(unit), `systemctl restart ${unit}`, { unit });
+  if (!pollActive(ctx, unit)) throw new StepError(`${unit} is not active after its restart; see journalctl -u ${unit} --since -2min -o cat`, { detail: { unit } });
+  if (!holdsAfterRestart(ctx, unit, gid)) {
+    throw new StepError(`${unit} was restarted and still runs without the group '${action.group}': check User= and Group= in its service file (systemctl cat ${unit})`, { detail: { unit } });
+  }
+  return { restarted: true, line: `restarted ${unit}` };
+}
+
+/**
+ * Create the dedicated group when it is absent, add the ONE account, restart Dédalo. Re-observed
+ * first: a group somebody else already holds is refused, by name, and NOTHING is changed — a
+ * member is never removed, and no other account or group is touched (the exec doors admit only
+ * `<account>_pubagent` and only that account into it).
+ */
+function engineGroupStep(ctx: ActContext, action: Extract<InitAction, { kind: 'engine_group' }>): StepDone {
+  const { group, user } = action;
+  const before = holdersNow(ctx, group);
+  const others = (before?.holders ?? []).filter(name => name !== user);
+  if (others.length > 0) {
+    throw new StepError(
+      `the group '${group}' is also held by ${others.map(name => `'${name}'`).join(', ')}: init never takes an account out of a group, and nothing was changed. Take ${others.length === 1 ? 'it' : 'them'} out yourself (gpasswd -d <account> ${group}), then run init again`,
+      { refused: true, detail: { group, others } },
+    );
+  }
+  const created = before === null;
+  const joins = before === null || !before.holders.includes(user);
+  // Before anything changes: init creates and fills ONLY the account's own dedicated group (the
+  // doors hold the same rule; a half-done change — the group created, the join refused — never starts).
+  if (joins && dedicatedEngineGroup(user) !== group) {
+    throw new StepError(`init creates and fills only a group it keeps for one account (${dedicatedEngineGroup(user) ?? 'none for this account'}), never '${group}': nothing was changed`, {
+      refused: true,
+      detail: { group, user },
+    });
+  }
+  if (created) mustSucceed(ctx.exec.engineGroupCreate(group), `groupadd ${group}`, { group });
+  const joined = joins;
+  if (joined) mustSucceed(ctx.exec.engineGroupJoin(group, user), `usermod -aG ${group} ${user}`, { group, user });
+  const after = created || joined ? holdersNow(ctx, group) : before;
+  if (after === null || after.holders.length !== 1 || after.holders[0] !== user) {
+    throw new StepError(`'${group}' does not hold ${user} alone after the change (getent group ${group})`, { detail: { group, user } });
+  }
+  const restart = restartForGroup(ctx, action, after.gid);
+  const did = [...(created ? [`created ${group}`] : []), ...(joined ? [`added ${user} to it (no other account)`] : []), restart.line];
+  const changed = created || joined || restart.restarted;
+  return {
+    outcome: changed ? 'done' : 'noop',
+    detail: { group, user, created, joined, restarted: restart.restarted, ...(action.unit === null ? {} : { unit: action.unit }) },
+    ...(changed || action.unit === null ? { line: did.join('; ') } : {}),
+  };
 }
 
 /* ── paths (§5.2) ─────────────────────────────────────────────────────────────────── */
@@ -667,6 +774,8 @@ function beginDetail(ctx: ActContext, action: InitAction): Record<string, unknow
       return { instance: action.instance };
     case 'unit_restart':
       return { units: action.units };
+    case 'engine_group':
+      return { group: action.group, user: action.user, ...(action.unit === null ? {} : { unit: action.unit }) };
     case 'v2_env':
     case 'v1_config':
       return { path: action.path, exists: ctx.lstat(action.path) !== null, temps: [initTempPath(action.path)] };
@@ -835,6 +944,8 @@ function step(ctx: ActContext, item: Item, action: InitAction, state: RunState):
       commitTrees(ctx, state);
       return done;
     }
+    case 'engine_group':
+      return engineGroupStep(ctx, action);
     case 'v2_env':
     case 'v1_config':
       return apiConfig(ctx, action);

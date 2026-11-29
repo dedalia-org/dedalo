@@ -35,8 +35,8 @@ Your choice [1-2, Enter = 1]:
   numbered choice: its text says that it applies to every site on the server.
 - **The summary names what is left**, by title: *init will do: … . you decide: … . only you can
   do: …*. Refusals name the things too, and give the `--decide` line for each open question.
-- **The group question** now says which group it is: the group the account that runs Dédalo
-  already has. It says that init never creates it, and names the account to read it from.
+- **The group question** now says which group it is and who must be in it: the account that runs
+  Dédalo, alone.
 
 **Scripts:** `--decide <item>=<answer>` and `--yes` work as before, with the same item names and
 answer codes; each question prints its own `--decide` line. A script that drives the terminal

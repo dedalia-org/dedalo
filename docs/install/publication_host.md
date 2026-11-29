@@ -69,13 +69,18 @@ every step still says which role the command plays.
 | publication host | `dedalo_pubhost` (group) | every agent of the host, through its service | the host-wide locks and, on nginx, the shared media map's contributions: no account is ever added to it |
 | work host | `dedalo` | runs Dédalo, owns its private directory, runs the pairing command | the work system stores the host's token and certificates as its own private files |
 
-On one machine, the agent's service runs as `User=museum_org_agent` with `Group=dedalo`, the
-work system's group (the declaration's `engine_group`). Its runtime directory (`0750`) and
-its socket (`0660`) therefore carry the work system's group, and only `dedalo` can open the
-socket, as long as `dedalo` is the only account in that group (see `engine_group` in step 2).
-The agent and the work system stay two users, each with its own group: nobody is
-added to anybody's group. `dedalo` is already a member of its own group, which is all the
-fragment's comment *the engine's user must be a member of that group* asks for. The agent
+On one machine, the agent's service runs as `User=museum_org_agent` with `Group=` the
+declaration's `engine_group`. Its runtime directory (`0750`) and its socket (`0660`) carry that
+group, so every account in it can open the socket and give orders to the agent. The group must
+therefore hold the account that runs Dédalo and nobody else (see `engine_group` in step 2).
+
+The account's own group is usually not that group: the work system's installer puts the web
+server's account in it. So the account gets a second group only for this, named after it:
+`dedalo_pubagent` for the account `dedalo`. The panel proposes that name, and `provision init`
+asks before it creates the group, adds `dedalo` to it and restarts Dédalo (a program that was
+already running does not get a new group until it is started again). No other account and no
+other group changes; the web server's account stays where it is. The examples below use
+`dedalo`, the account's own group: that is right only when `dedalo` is alone in it. The agent
 also gets `museum_org_api` as a supplementary group, so that it can check that `v2.env`
 exists.
 
@@ -443,7 +448,7 @@ database transport or v1 configuration), and does not require `proxy_fcgi`.
 Write it as root, `0600` or `0644`, in a directory only root can write (`/root/`). init fills
 every other field from the host or from its defaults, and lists each one with where its value
 came from, before it writes anything: the web server and its unit, the PHP-FPM install
-(`site.fpm`, v1 only) or, on a v2-only site, the host's family (`site.os_family`), the vhost, the work system's group (`engine_group`, from its service), a free v2 port, the
+(`site.fpm`, v1 only) or, on a v2-only site, the host's family (`site.os_family`), the vhost, the group that may reach the agent (`engine_group`: a group of its own for the account that runs Dédalo, unless that account is already alone in its group), a free v2 port, the
 systemd profile, the paths of the layout, and the accounts it proposes —
 `museum_org_agent`, `museum_org_v1` (v1 only) and `museum_org_v2`, with the v2 service
 `dedalo-publication-api-v2-museum_org` on port 3100 (or the next free one). Give a field in the
@@ -1402,7 +1407,7 @@ On **two machines**, the listener is the private address the agent binds, and th
 | `instance` | a name for this publication host: lowercase letters, digits and `_`, starting with a letter, 2 to 32 characters. The file is named after it. Name it after the site's domain, with each `.` and `-` replaced by `_`: `museum.org` becomes `museum_org`, its declaration `/etc/dedalo_publication_host/museum_org.json` and its agent service `dedalo-publication-host-museum_org` (a hyphenated `my-hosts.org` becomes `my_hosts_org`). Shorten a longer domain, and prefix one that starts with a digit |
 | `listen` | `{"kind": "unix"}` on one machine (the socket path is derived). On two machines `{"kind": "tls", "host": …, "port": …}`: the host is the **private IPv4 address** the agent binds, written as a literal such as `10.20.0.2`, or a unique local IPv6 address (`fc00::/7`; in practice one starting with `fd`) such as `fd00:20::2`: no hostname, no wildcard (`0.0.0.0`). Write an IPv6 address bare (no brackets) in its short canonical form (`fd00:20::2`, not `FD00:20:0::2`): another spelling is refused with the canonical one. A link-local address (`fe80::…`) is refused: it needs a zone id (`%eth0`), which the certificate, an https address and the work system's registry cannot carry. An IPv4-mapped one (`::ffff:10.20.0.2`) is refused too: write the IPv4. The address also becomes the server certificate's name, so the work system connects to that address. For IPv4 the provisioner does not check that the address is private (for IPv6 it does): choosing a private interface and firewalling it is yours |
 | `agent_user` | a new account for the agent alone (step 3 creates it), named after the site |
-| `engine_group` | one machine only: the group the work system's **process** runs with, never the agent's. Find it with `systemctl show -p Group --value dedalo-ts` (on a work system with several instances, `dedalo-ts@<site>`); when that prints nothing, the service runs with its user's primary group, `id -gn dedalo`. The agent's service runs with this group (`Group=`), and every member of it can open the agent's socket, so it must hold the work system's user **alone**: never `www-data` or any PHP-FPM pool's group. On a host upgraded from an older install, the work system's user often has `www-data` as its primary group: give it a group of its own first (see the comment in `deploy/dedalo-ts.service`). Check with `getent group <group>`: it must list no members, and its third field is the group id; then `awk -F: '$4 == <group id> {print $1}' /etc/passwd` must print `dedalo` alone. `check` refuses a group that is certainly wrong: the primary group of `agent_user`, of `v1.user` or of `v2.user`, or `v2.group` itself, with `engine_group '<group>' is the agent's own group — it must be the work system's group: id -gn <the account that runs Dédalo>` (or *the v1 user's group*, *the v2 group*, *the v2 user's group*). It cannot tell whether `dedalo` is in the group, or whether another account is: get it right here, and step 7 proves it |
+| `engine_group` | one machine only: the group that may open the agent's socket. The agent's service runs with it (`Group=`), and every account in it can give orders to the agent, so it must hold the account that runs Dédalo **alone**: never `www-data` or any PHP-FPM pool's group. Use a group of its own, named after the account: `dedalo_pubagent` for `dedalo`. The panel proposes it and `provision init` creates it after asking. By hand: `groupadd --system dedalo_pubagent`, `usermod -aG dedalo_pubagent dedalo`, then restart Dédalo (`systemctl restart dedalo-ts`), because a running program does not get a new group. The account's own group (`id -gn dedalo`) is right only when nobody else is in it, and the work system's installer puts the web server's account there. Check with `getent group <group>`: it must list `dedalo` and nobody else (or nobody, when it is `dedalo`'s own group), and its third field is the group id; then `awk -F: '$4 == <group id> {print $1}' /etc/passwd` must print nothing, or `dedalo` alone. init never takes an account out of a group: when the group holds another account, it stops and names it. `check` refuses a group that is certainly wrong: the primary group of `agent_user`, of `v1.user` or of `v2.user`, or `v2.group` itself, with `engine_group '<group>' is the agent's own group — it must be a group that holds the account that runs Dédalo and nobody else (provision init creates <that account>_pubagent)` (or *the v1 user's group*, *the v2 group*, *the v2 user's group*). It cannot tell whether `dedalo` is in the group, or whether another account is: get it right here, and step 7 proves it |
 | `agent_dir` | where you copied the agent's code in step 1: `/home/museum.org/host_agent`. Beside the state root, never inside it: the two may not contain each other |
 | `web` | the web server (`apache` or `nginx`) and its systemd unit (`apache2` on Debian and Ubuntu, `httpd` on RHEL, `nginx`). You do not declare the configuration-test command: the provisioner picks it on the host, `/usr/sbin/apache2ctl` on Debian and Ubuntu (where `apachectl` is only a link to it), `/usr/sbin/apachectl` on RHEL, `/usr/sbin/nginx` for nginx. nginx only: `"nginx_map": "conf_d"` when `/etc/nginx/conf.d/*.conf` is included inside `http{}` (the Debian and RHEL default) — `apply` then provisions the host-wide media map include and the panel pushes the map into it (step 9); leave it out to keep placing the map by hand |
 | `site` | the website this instance serves: its `domain`; **(v1 only)** the PHP-FPM install its v1 API runs in, `fpm` — `flavor` `debian` (`/etc/php/<version>/fpm`), `el` (RHEL AppStream) or `remi` (Remi's `php<NN>`), and its `version` (8.1 or newer); on a v2-only site instead `os_family`, `debian` or `el` (with `fpm` it is optional and must agree with the flavour). With it, `apply` writes the site's web include (step 9) and, for v1, the v1 API's own pool. Optional: `home` (default `/home/<domain>`) and `api_paths` (default `/dedalo/publication/server_api/v1` and `…/v2`; `v1` only with the v1 block) |
@@ -1477,11 +1482,11 @@ On RHEL, Rocky and Alma the nologin shell is `/sbin/nologin`.
 (`SupplementaryGroups=`), so no existing account changes. Without it, `apply` refuses and prints
 the `groupadd` line above.
 
-- **`engine_group`** (one machine) is the work system's group (step 2 says how to find it and
-  how to check that `dedalo` is alone in it). Never use the agent's group or a group the web
-  server or a pool shares, and never add a user to it. If `check` says it does not exist, or
-  that it *is the agent's own group* (or another of this instance's accounts' group), the
-  declaration names the wrong group.
+- **`engine_group`** (one machine) is the group that may reach the agent (step 2 says how to
+  create it and how to check that `dedalo` is alone in it). Never use the agent's group or a group
+  the web server or a pool shares, and never add any other user to it. If `check` says it does not exist,
+  create it (step 2). If it says that it *is the agent's own group* (or another of this
+  instance's accounts' group), the declaration names the wrong group.
 
 If any account is missing, step 4's `check` stops and names each one with its field and the
 exact command, in the order to run them.
@@ -2132,7 +2137,7 @@ You choose the rest, and each instance needs its own:
 | `site.domain` | one site, one instance |
 
 These can be shared: the web server and its group (every site's pool may run under it), the
-PHP path, the work system's group (`engine_group`, as long as it is not another
+PHP path, the group that may reach the agent (`engine_group`, as long as it is not another
 instance's v2 group), and a `shared` media root (it is mounted read-only).
 
 **The agent's code.** Recommended: one copy per site, in its home directory (step 1), so that
@@ -2306,7 +2311,9 @@ things and stay.
    with a short code made from the whole domain), the layout (`/home/<domain>`, or `/opt` and `/srv`), the
    agent, v1 and v2 accounts, the v2 service and its local port (the next one free among this
    work system's drafts on that machine), on two machines the agent's port, and on one machine
-   the work system's own group and media directory. Propose fills only the fields that are
+   the work system's media directory and the group that may reach the agent (a group of its own
+   for the account that runs Dédalo, `<account>_pubagent`, which `provision init` creates after
+   asking). Propose fills only the fields that are
    empty or still hold its own earlier proposal: a value you typed is kept, and the answer names
    the fields it kept. Something that is not a domain is refused and nothing is proposed. Change
    any field, then **Save draft**. The
@@ -2570,9 +2577,9 @@ The commands below use the example names; `provision` runs as in step 4.
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| `provision check` stops, naming a user or group | `provision apply` never creates accounts (`provision init` does, after you confirm) | run the command it prints for each, in the order printed (step 3), then `check` again. For `engine_group`, correct the declaration instead |
+| `provision check` stops, naming a user or group | `provision apply` never creates accounts (`provision init` does, after you confirm) | run the command it prints for each, in the order printed (step 3), then `check` again. For `engine_group`, see step 2: `provision init` creates the account's own `<account>_pubagent`; any other group you create yourself, with that account alone in it |
 | `provision apply` refuses: the group `dedalo_pubhost` is missing | the host-wide group every agent's service runs with does not exist yet | `groupadd --system dedalo_pubhost` (step 3), then `apply` again |
-| `provision check` says *engine_group … is the agent's own group* (or *the v1 user's group*, *the v2 group*, *the v2 user's group*) | the declaration names one of this instance's own groups, not the work system's | declare the group the work system's process runs with (step 2: `systemctl show -p Group --value dedalo-ts`, or `id -gn dedalo`) |
+| `provision check` says *engine_group … is the agent's own group* (or *the v1 user's group*, *the v2 group*, *the v2 user's group*) | the declaration names one of this instance's own groups, not the work system's | declare a group that holds the account that runs Dédalo and nobody else (step 2: `dedalo_pubagent`) |
 | `provision check` says *the groups of user … could not be read* | `id -G` did not answer for that account: the user database (for example a directory service) is unreachable | make `id -G <user>` answer on the host, then `check` again |
 
 ### Provision and agent start

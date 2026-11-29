@@ -81,7 +81,7 @@ import { ApiConfigRefused, v1Literals, v2Assignments } from './api_config';
 import { initUsageLines, parseInitArgs } from './args';
 import { BunInstallFailed, BunInstallRefused, installBun } from './bun_install';
 import type { ComparedItem } from './compare';
-import { compare, isKnownItemId, unknownAnswers } from './compare';
+import { accountsAfterEngineGroup, compare, isKnownItemId, unknownAnswers } from './compare';
 import {
   BUN_CONFIG_FLAG_PREFIX,
   BUN_HANDOVER_FLAGS,
@@ -113,6 +113,7 @@ import {
   writePairingPackage,
   writtenPackageItem,
 } from './pair';
+import { parseGroup, parsePasswd } from './parse/accounts';
 import { fsTypeOf } from './parse/mounts';
 import { parseSelinuxContext } from './parse/selinux';
 import { decideHint, leftLine, renderLists, renderNeedsAction, sanitizeLine } from './report';
@@ -435,16 +436,19 @@ function adjustPairing(items: ComparedItem[], facts: HostFacts, completion: Draf
   const applyChanges = items.some(row => row.id === 'provision.apply' && row.list === 'change');
   if (current.list !== 'decision' || !applyChanges) return items;
   const options = completion.workUnit === null ? {} : { chosenUnit: completion.workUnit.unit };
+  // As compare planned it: the socket group this run creates counts as held (compare.ts tailItems).
+  const accounts = accountsAfterEngineGroup(facts.accounts, items);
   const pretend: Pick<HostFacts, 'work' | 'accounts'> = {
-    accounts: facts.accounts,
+    accounts,
     work: facts.work.map(unit => ({ ...unit, fragmentPending: false })),
   };
   const later = pairPlan(layout, pretend, inputs.args, options);
-  const now = pairPlan(layout, facts, inputs.args, options);
+  const now = pairPlan(layout, { work: facts.work, accounts }, inputs.args, options);
   if (now.kind !== 'blocked' || later.kind !== 'invoke') return items;
   const deferred = pairItem(later, layout);
   items[index] = Object.freeze({
     ...deferred,
+    after: current.after,
     facts: [...deferred.facts, 'the engine fragment is written by provision apply earlier in this run; the pairing runs after it'],
   }) as ComparedItem;
   return items;
@@ -770,12 +774,22 @@ function webTxnPorts(a: ActWorld): WebTxnPorts {
   };
 }
 
+/** `getent passwd` / `getent group` as they answer now; the observed ones when either cannot be read. */
+function accountsNow(world: InitWorld, observed: HostFacts['accounts']): HostFacts['accounts'] {
+  const passwd = world.exec.passwdDb();
+  const group = world.exec.groupDb();
+  if (passwd.code !== 0 || group.code !== 0) return observed;
+  return { users: parsePasswd(passwd.stdout), groups: parseGroup(group.stdout) };
+}
+
 /** B5 at the time it runs: the fragment re-read (apply wrote it earlier in this run). */
 function pairNow(a: ActWorld): PortResult {
   const { world, layout, facts, completion, inputs, sinks } = a;
   const text = world.io.readRootFile(layout.engineFragmentPath);
+  // The account databases are read AGAIN: an earlier item of this run may have created the socket
+  // group and added the account to it, and the facts were observed before anything acted.
   const fresh: Pick<HostFacts, 'work' | 'accounts'> = {
-    accounts: facts.accounts,
+    accounts: accountsNow(world, facts.accounts),
     work: facts.work.map(unit => ({ ...unit, fragmentPending: text === null ? null : text.includes(FINGERPRINT_PENDING) })),
   };
   const replace = a.answers.get('pair.engine') === 'replace';

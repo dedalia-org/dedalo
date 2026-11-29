@@ -11,7 +11,9 @@ import { stamp } from '../src/provision/hash';
 import { parseInitArgs } from '../src/provision/init/args';
 import type { ComparedItem } from '../src/provision/init/compare';
 import {
+  accountsAfterEngineGroup,
   compare,
+  engineGroupNeed,
   ITEM_ID_FAMILIES,
   ITEM_IDS,
   isKnownItemId,
@@ -127,6 +129,15 @@ const nginx = (patch: Partial<HostFacts['web']> = {}): HostFacts => {
     },
   };
 };
+
+/** `facts` whose group `name` has exactly these supplementary members (the group added when absent, gid 986). */
+const withGroup = (facts: HostFacts, name: string, members: readonly string[]): HostFacts => ({
+  ...facts,
+  accounts: {
+    users: facts.accounts.users,
+    groups: [...facts.accounts.groups.filter(row => row.name !== name), { name, gid: facts.accounts.groups.find(row => row.name === name)?.gid ?? 986, members: [...members] }],
+  },
+});
 
 const withSelinux = (facts: HostFacts, patch: Partial<HostFacts['selinux']>): HostFacts => ({ ...facts, selinux: { ...facts.selinux, ...patch } });
 const booleans = (patch: Record<string, boolean>) => ({ ...elHost().selinux.booleans, ...patch });
@@ -386,9 +397,23 @@ const ROWS: readonly (readonly [string, () => Scn, string, Expect])[] = [
   ['v2 user in its group', () => ({}), 'account.v2_user', { list: 'change', action: 'user_add_in', after: ['account.v2_group'] }],
   ['v1 user wrong shell', () => ({ facts: (() => { const f = withInstanceAccounts(debianHost()); return { ...f, accounts: { ...f.accounts, users: f.accounts.users.map(u => (u.name === 'demo_v1' ? { ...u, shell: '/bin/bash' } : u)) } }; })() }), 'account.v1_user', { blocking: true, fact: /never modified/ }],
   ['v1 user right', () => ({ facts: withInstanceAccounts(debianHost()) }), 'account.v1_user', { list: 'right' }],
-  ['engine group missing', () => ({ draft: draft({ engine_group: 'nosuch' }) }), 'account.engine_group', { blocking: true, fact: /never creates/ }],
-  ['engine group holds our account', () => ({ facts: (() => { const f = withInstanceAccounts(debianHost()); return { ...f, accounts: { ...f.accounts, groups: f.accounts.groups.map(g => (g.name === 'dedalo' ? { ...g, members: ['demo_agent'] } : g)) } }; })() }), 'account.engine_group', { blocking: true, fact: /demo_agent is in 'dedalo'/ }],
+  // account.engine_group (owner decision 2026-11-29): the dedicated group is init's to create; any other is judged, never changed.
+  ['engine group absent, not the dedicated one: never created', () => ({ draft: draft({ engine_group: 'nosuch' }) }), 'account.engine_group', { blocking: true, options: ['manual'], action: null, fact: /put 'dedalo_pubagent' in the draft as engine_group/ }],
+  ['dedicated group absent: init creates it', () => ({ draft: draft({ engine_group: 'dedalo_pubagent' }) }), 'account.engine_group', { list: 'decision', blocking: true, options: ['act', 'manual'], defaultOption: 'act', action: 'engine_group', command: /^groupadd --system dedalo_pubagent$/, fact: /no group named 'dedalo_pubagent' exists yet/ }],
+  ['dedicated group empty: init adds the one account', () => ({ draft: draft({ engine_group: 'dedalo_pubagent' }), facts: withGroup(debianHost(), 'dedalo_pubagent', []) }), 'account.engine_group', { list: 'decision', options: ['act', 'manual'], defaultOption: 'act', action: 'engine_group', command: /^usermod -aG dedalo_pubagent dedalo$/, fact: /is not in it yet/ }],
+  ['dedicated group right', () => ({ draft: draft({ engine_group: 'dedalo_pubagent' }), facts: withGroup(debianHost(), 'dedalo_pubagent', ['dedalo']) }), 'account.engine_group', { list: 'right', action: null, fact: /only dedalo, the account that runs Dédalo, is in it/ }],
+  ['dedicated group right, the running Dédalo started before it: a restart', () => ({ draft: draft({ engine_group: 'dedalo_pubagent' }), facts: { ...withGroup(debianHost(), 'dedalo_pubagent', ['dedalo']), work: [workUnit({ processGroups: [1001] })] } }), 'account.engine_group', { list: 'decision', options: ['act', 'manual'], action: 'engine_group', command: /^systemctl restart dedalo-ts$/, fact: /was started before that/ }],
+  // systemd gives a process started with Group=<other> that group INSTEAD of the account's own: a restart would change nothing.
+  ["the account's own group, alone, but the service sets Group= to another: never a restart", () => ({ draft: draft({ engine_group: 'dedalo' }), facts: { ...debianHost(), work: [workUnit({ group: 'www-data', processGroups: [33] })] } }), 'account.engine_group', { blocking: true, options: ['manual'], action: null, fact: /is started with the group 'www-data'[\s\S]*remove the Group= line/, command: /^systemctl cat dedalo-ts$/ }],
+  ['dedicated group right, the running Dédalo has it', () => ({ draft: draft({ engine_group: 'dedalo_pubagent' }), facts: { ...withGroup(debianHost(), 'dedalo_pubagent', ['dedalo']), work: [workUnit({ processGroups: [1001, 986] })] } }), 'account.engine_group', { list: 'right' }],
+  // Measured, Debian 13 (C5 2026-11-28): the work system's installer put www-data in the account's own group.
+  ['engine group shared with www-data: refused, the dedicated one named', () => ({ draft: draft({ engine_group: 'dedalo' }), facts: withGroup(debianHost(), 'dedalo', ['www-data']) }), 'account.engine_group', { blocking: true, options: ['manual'], action: null, fact: /also held by 'www-data'[\s\S]*put 'dedalo_pubagent' in the draft as engine_group/ }],
+  ['dedicated group with a foreign member: refused, never removed', () => ({ draft: draft({ engine_group: 'dedalo_pubagent' }), facts: withGroup(debianHost(), 'dedalo_pubagent', ['dedalo', 'www-data']) }), 'account.engine_group', { blocking: true, options: ['manual'], action: null, fact: /also held by 'www-data'[\s\S]*never takes an account out of a group/, command: /^gpasswd -d <account> dedalo_pubagent$/ }],
+  ['a group without the account, not the dedicated one: never filled', () => ({ draft: draft({ engine_group: 'site' }), facts: { ...debianHost(), accounts: { ...debianHost().accounts, users: debianHost().accounts.users.filter(user => user.name !== 'site') } } }), 'account.engine_group', { blocking: true, options: ['manual'], action: null, fact: /dedalo, the account that runs Dédalo, is not in the group 'site'/ }],
+  ['no draft group, the work system group shared: init proposes the dedicated one and creates it', () => ({ facts: withGroup(debianHost(), 'dedalo', ['www-data']) }), 'account.engine_group', { list: 'decision', options: ['act', 'manual'], action: 'engine_group', fact: /the web server account stays exactly where it is/ }],
+  ['engine group holds our account', () => ({ draft: draft({ engine_group: 'dedalo' }), facts: (() => { const f = withInstanceAccounts(debianHost()); return { ...f, accounts: { ...f.accounts, groups: f.accounts.groups.map(g => (g.name === 'dedalo' ? { ...g, members: ['demo_agent'] } : g)) } }; })() }), 'account.engine_group', { blocking: true, fact: /demo_agent is in 'dedalo'/ }],
   ['engine group right', () => ({}), 'account.engine_group', { list: 'right' }],
+  ['engine group absent and no Dédalo known: not created for nobody', () => ({ draft: draft({ engine_group: 'x_pubagent' }), facts: { ...debianHost(), work: [] } }), 'account.engine_group', { blocking: true, options: ['manual'], action: null, fact: /found no Dédalo here/ }],
   ['engine group tls: absent', () => ({ draft: draft({ listen: { kind: 'tls', host: '10.8.0.2', port: 7443 } }) }), 'account.engine_group', { absent: true }],
   // home.*
   ['home missing', () => ({ declared: { ...declaredFresh(), home: { ...declaredFresh().home, facts: null } } }), 'home.root', { list: 'change', action: 'mkdir', command: /^mkdir -m 0755 \/home\/example\.org$/ }],
@@ -969,18 +994,94 @@ describe('compare: every question explains itself (clarity plan §3.2)', () => {
     const missing = run({ draft: draft({ engine_group: 'nosuch' }) }).get('account.engine_group');
     if (missing === undefined) throw new Error('account.engine_group not emitted');
     const text = [missing.title, missing.why, ...missing.facts].join('\n');
-    // Which group it is, that init never creates it, and the account to read it from.
-    expect(missing.title).toBe('the group of the account that runs Dédalo (nosuch)');
-    expect(text).toContain('the group the account that runs Dédalo already has');
-    expect(text).toContain('init never creates it');
-    expect(text).toContain(`the account that runs Dédalo here is ${workUnit().user}`);
-    expect(text).toContain(`\`id -gn ${workUnit().user}\` prints its group`);
+    // Which group it is, who must be in it, and what to put in the draft so that init creates it.
+    expect(missing.title).toBe('the group that may reach the publication agent (nosuch)');
+    expect(text).toContain('it must hold the account that runs Dédalo and nobody else');
+    expect(text).toContain("no group of that name exists on this server");
+    expect(text).toContain(`put '${workUnit().user}_pubagent' in the draft as engine_group and run install.sh again. init creates it, with ${workUnit().user} alone in it`);
     expect(missing.commands).toContain(`id -nG ${workUnit().user}`);
     // …and it is a stop init cannot settle: one by-hand answer, saying nothing is changed meanwhile.
     expect(missing.options?.map((option) => option.id)).toEqual(['manual']);
     expect(missing.options?.[0]?.effect).toContain(
       'changes nothing on this server until it is done',
     );
+  });
+});
+
+describe("compare: the agent's socket group on one machine (owner decision 2026-11-29)", () => {
+  const dedicated = draft({ engine_group: 'dedalo_pubagent' });
+  const item = (scn: Scn) => {
+    const row = run(scn).get('account.engine_group');
+    if (row === undefined) throw new Error('account.engine_group not emitted');
+    return row;
+  };
+
+  test('the Debian 13 host (www-data in the account\'s own group): ONE numbered choice, recommended, saying exactly what init does and that www-data is untouched', () => {
+    const row = item({ draft: dedicated, facts: withGroup(debianHost(), 'dedalo', ['www-data']) });
+    expect(row.action).toEqual({ kind: 'engine_group', group: 'dedalo_pubagent', user: 'dedalo', unit: 'dedalo-ts' });
+    expect(row.commands).toEqual(['groupadd --system dedalo_pubagent', 'usermod -aG dedalo_pubagent dedalo', 'systemctl restart dedalo-ts']);
+    const [create, byHand] = row.options ?? [];
+    expect(create).toMatchObject({ id: 'act', label: 'Create dedalo_pubagent', resolves: 'act' });
+    expect(create?.effect).toBe(
+      'init creates the group dedalo_pubagent, then adds dedalo to it, and no other account, then restarts dedalo-ts so that the running Dédalo has the group. Dédalo does not answer for a few seconds while it restarts',
+    );
+    expect(create?.confirm).toBeUndefined(); // a numbered choice, never a typed one
+    expect(byHand?.id).toBe('manual');
+    expect(row.why).toBe(whyOf('account.engine_group'));
+    expect(row.why).toContain('never changes the web server account');
+    expect(explainProblems(row)).toEqual([]);
+    expect(typedMarkProblems(row)).toEqual([]);
+  });
+
+  test('each need asks for exactly its steps: create+add+restart, add+restart, restart alone', () => {
+    const commands = (facts: HostFacts) => item({ draft: dedicated, facts }).commands;
+    expect(commands(debianHost())).toEqual(['groupadd --system dedalo_pubagent', 'usermod -aG dedalo_pubagent dedalo', 'systemctl restart dedalo-ts']);
+    expect(commands(withGroup(debianHost(), 'dedalo_pubagent', []))).toEqual(['usermod -aG dedalo_pubagent dedalo', 'systemctl restart dedalo-ts']);
+    const stale = { ...withGroup(debianHost(), 'dedalo_pubagent', ['dedalo']), work: [workUnit({ processGroups: [1001] })] };
+    expect(commands(stale)).toEqual(['systemctl restart dedalo-ts']);
+    expect(item({ draft: dedicated, facts: stale }).options?.[0]).toMatchObject({ label: 'Restart Dédalo', effect: 'init restarts dedalo-ts so that the running Dédalo has the group. Dédalo does not answer for a few seconds while it restarts' });
+  });
+
+  test('no service runs Dédalo (the draft names it): init creates and adds, and says the operator restarts it — no restart command it cannot know', () => {
+    const fromDraft = workUnit({ unit: 'draft.work', origin: 'draft' });
+    const row = item({ draft: dedicated, facts: { ...debianHost(), work: [fromDraft] } });
+    expect(row.action).toEqual({ kind: 'engine_group', group: 'dedalo_pubagent', user: 'dedalo', unit: null });
+    expect(row.commands).toEqual(['groupadd --system dedalo_pubagent', 'usermod -aG dedalo_pubagent dedalo']);
+    expect(row.options?.[0]?.effect).toContain('It cannot restart Dédalo here (no service runs it): afterwards, stop Dédalo and start it again as dedalo, the way you start it');
+    expect(itemJargon(row)).toEqual([]);
+  });
+
+  test('engineGroupNeed: the whole table', () => {
+    const accounts = (name: string, members: readonly string[]) => withGroup(debianHost(), name, members).accounts;
+    const work = workUnit();
+    expect(engineGroupNeed('dedalo_pubagent', work, debianHost().accounts)).toEqual({ kind: 'act', create: true, join: true });
+    expect(engineGroupNeed('dedalo_pubagent', work, accounts('dedalo_pubagent', []))).toEqual({ kind: 'act', create: false, join: true });
+    expect(engineGroupNeed('dedalo_pubagent', work, accounts('dedalo_pubagent', ['dedalo']))).toEqual({ kind: 'ready' });
+    expect(engineGroupNeed('dedalo_pubagent', { ...work, processGroups: null }, accounts('dedalo_pubagent', ['dedalo']))).toEqual({ kind: 'ready' });
+    expect(engineGroupNeed('dedalo_pubagent', { ...work, processGroups: [1001, 33] }, accounts('dedalo_pubagent', ['dedalo']))).toEqual({ kind: 'act', create: false, join: false });
+    expect(engineGroupNeed('dedalo_pubagent', { ...work, processGroups: [986] }, accounts('dedalo_pubagent', ['dedalo']))).toEqual({ kind: 'ready' });
+    expect(engineGroupNeed('dedalo_pubagent', work, accounts('dedalo_pubagent', ['www-data', 'dedalo', 'site']))).toEqual({ kind: 'shared', others: ['site', 'www-data'] });
+    // The account's own primary group, alone: ready. With www-data in it: shared (never grown, never emptied).
+    expect(engineGroupNeed('dedalo', work, debianHost().accounts)).toEqual({ kind: 'ready' });
+    expect(engineGroupNeed('dedalo', work, accounts('dedalo', ['www-data']))).toEqual({ kind: 'shared', others: ['www-data'] });
+    // Any other name is never created and never filled.
+    expect(engineGroupNeed('nosuch', work, debianHost().accounts)).toEqual({ kind: 'not_ours', exists: false });
+    expect(engineGroupNeed('other_pubagent', work, accounts('other_pubagent', []))).toEqual({ kind: 'not_ours', exists: true });
+    // Another account's primary group: shared, by name.
+    expect(engineGroupNeed('www-data', work, debianHost().accounts)).toEqual({ kind: 'shared', others: ['www-data'] });
+  });
+
+  test('the pairing is planned with the group this run creates: never "is not in the group", and it runs after that item', () => {
+    const { get, items } = run({ draft: dedicated, facts: withGroup(debianHost(), 'dedalo', ['www-data']) });
+    const pairing = get('pair.engine');
+    expect(pairing?.facts.join('\n')).not.toContain('is not in the group');
+    expect(pairing?.after).toContain('account.engine_group');
+    expect(accountsAfterEngineGroup(debianHost().accounts, items).groups.find(row => row.name === 'dedalo_pubagent')).toEqual({ name: 'dedalo_pubagent', gid: -1, members: ['dedalo'] });
+    // A refused group plans nothing: the pairing names the missing membership.
+    const refused = run({ draft: draft({ engine_group: 'nosuch' }) });
+    expect(refused.get('pair.engine')?.facts.join('\n')).toContain("is not in the group 'nosuch'");
+    const observed = debianHost().accounts;
+    expect(accountsAfterEngineGroup(observed, refused.items)).toBe(observed);
   });
 });
 

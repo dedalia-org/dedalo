@@ -361,10 +361,15 @@ describe('readProcFile serves the allowlist only', () => {
     expect(io.readProcFile('/proc/sys/kernel/osrelease')).toBe('4.18.0-553.el8_10.x86_64\n');
     expect(io.readProcFile('/proc/self/environ')).toBe('PATH=/usr/bin\0');
     expect(io.readProcFile('/proc/locks')).toBeNull(); // allowed, absent here
-    for (const bad of ['/proc/cpuinfo', '/etc/passwd', '/proc/self/../1/environ', '/proc/1/environ', '/proc/sys/kernel/hostname', '/proc/net/../self/x']) {
+    // One process's status (its Gid and Groups: does the running work system hold the socket group?) — and nothing else of it.
+    nested('fakeproc', 'proc', '4242');
+    writeFileSync(join(root, 'fakeproc', 'proc', '4242', 'status'), 'Gid:\t1000\t1000\t1000\t1000\nGroups:\t1000 986 \n');
+    expect(io.readProcFile('/proc/4242/status')).toContain('Groups:\t1000 986');
+    expect(io.readProcFile('/proc/4243/status')).toBeNull(); // allowed, no such process
+    for (const bad of ['/proc/cpuinfo', '/etc/passwd', '/proc/self/../1/environ', '/proc/1/environ', '/proc/4242/environ', '/proc/4242/cmdline', '/proc/0/status', '/proc/4242/task/1/status', '/proc/4242/../self/status', '/proc/sys/kernel/hostname', '/proc/net/../self/x']) {
       expect(() => io.readProcFile(bad)).toThrow('not on the /proc allowlist');
     }
-    expect(PROC_ALLOWLIST).toHaveLength(5);
+    expect(PROC_ALLOWLIST).toHaveLength(6);
     expect(procPathAllowed('/proc/self/attr/current')).toBe(true);
     expect(procPathAllowed('/proc/net/tcp6')).toBe(true);
     expect(procPathAllowed('/proc/sys/kernel/random/boot_id')).toBe(true);

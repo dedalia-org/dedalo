@@ -846,8 +846,11 @@ Every command of both sets spawns with a finite timeout (SIGKILL, exit 124): `CO
 `UNIT_JOB_TIMEOUT_MS` for the systemd jobs, `RELABEL_TIMEOUT_MS` for `semanage import` /
 `restorecon` / `semodule -E|-i|-r` / the tree removal — init runs several of
 them while it holds the host web lock (`tests/provision_exec.test.ts`). `initExec()` is a separate closed
-set of **22** commands for init alone (discovery, the account creators, `a2enmod`/`a2dismod`
-on Debian, `setsebool`, the Bun unpack, and the pairing child `setsid --wait runuser -u <engine
+set of **25** commands for init alone (discovery, the account creators, `a2enmod`/`a2dismod`
+on Debian, `setsebool`, the Bun unpack, the three of the agent's socket group on one machine —
+`/usr/sbin/groupadd --system <account>_pubagent`, `/usr/sbin/usermod -aG <account>_pubagent
+<account>` (an account into its own dedicated group, never root, no other group) and the restart
+of a `dedalo-ts` / `dedalo-ts@<site>` unit — and the pairing child `setsid --wait runuser -u <engine
 user> -- <bun> --no-install <checkout>/scripts/publication_host_pair.ts …`, whose token reaches
 stdin only). The two sets are disjoint (`publication/host_agent/tests/init_exec.test.ts`); the
 counts here are held to the code (`publication/host_agent/tests/spec_privileges.test.ts`). The

@@ -2,7 +2,8 @@
  * THE ACCOUNT AND BOOLEAN DOOR (spec §9 package gates, D2, S9): accounts are created and
  * SELinux booleans set by `provision init` ONLY, after confirmation, through one file —
  * src/provision/init/act.ts. A call of the InitExec creators (`groupAdd`, `userAddOwnGroup`,
- * `userAddInGroup`) or of `setsebool` anywhere else in src/ is red; exec.ts (the one spawning
+ * `userAddInGroup`), of `setsebool`, or of the socket-group doors (`engineGroupCreate`,
+ * `engineGroupJoin`, `restartWorkUnit`: owner decision 2026-11-29) anywhere else in src/ is red; exec.ts (the one spawning
  * file, which DEFINES them) and exec_contract.ts (which DECLARES them) are the only other
  * places the names may appear. `provision check|apply` (plan.ts, apply.ts, cli.ts) never even
  * import initExec: apply never creates an account, never sets a boolean.
@@ -16,7 +17,7 @@ import { join, relative } from 'node:path';
 const SRC = join(import.meta.dir, '..', 'src');
 const DOOR = 'provision/init/act.ts';
 const DEFINERS = ['exec.ts', 'provision/exec_contract.ts'];
-const CREATORS = ['groupAdd', 'userAddOwnGroup', 'userAddInGroup', 'setsebool'] as const;
+const CREATORS = ['groupAdd', 'userAddOwnGroup', 'userAddInGroup', 'setsebool', 'engineGroupCreate', 'engineGroupJoin', 'restartWorkUnit'] as const;
 const NEVER_INIT_EXEC = ['provision/plan.ts', 'provision/apply.ts', 'provision/cli.ts'];
 
 function tsFiles(dir: string): string[] {

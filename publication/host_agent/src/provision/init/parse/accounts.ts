@@ -97,25 +97,27 @@ export function sssdHasDomains(text: string): boolean {
 }
 
 /**
- * `engine_group` must hold the work system's account ALONE (the agent's socket is 0660
- * <agent>:<engine_group>; docs/install/publication_host.md step 2): every account that gets
- * the group — as its primary group or as a supplementary member — must be `expectedUser`.
- * null when it does; otherwise the problem and the guide's checks.
+ * WHO HOLDS `group` (the agent's socket is 0660 <agent>:<engine_group>, so every holder can open
+ * it): each account that gets it as its primary group or as a supplementary member, sorted.
+ * null when no group of that name exists.
  */
-export function soleMemberProblem(
-  group: string,
-  expectedUser: string,
-  users: readonly PasswdRow[],
-  groups: readonly GroupRow[],
-): string | null {
+export function groupHolders(group: string, users: readonly PasswdRow[], groups: readonly GroupRow[]): string[] | null {
   const row = groups.find(entry => entry.name === group);
-  if (row === undefined) return `group '${group}' does not exist — declare the group the work system's process runs with (id -gn ${expectedUser})`;
-  const members = new Set<string>([...row.members, ...users.filter(user => user.gid === row.gid).map(user => user.name)]);
-  const others = [...members].filter(name => name !== expectedUser).sort();
-  if (others.length === 0 && members.has(expectedUser)) return null;
-  const fix = `getent group ${group} (it must list no members); awk -F: '$4 == ${row.gid} {print $1}' /etc/passwd (it must print ${expectedUser} alone)`;
-  if (others.length > 0) {
-    return `group '${group}' is also held by ${others.map(name => `'${name}'`).join(', ')} — every member can open the agent's socket; give ${expectedUser} a group of its own. Check: ${fix}`;
-  }
-  return `user '${expectedUser}' is not in group '${group}' — the work system could not open the agent's socket. Check: ${fix}`;
+  if (row === undefined) return null;
+  return [...new Set<string>([...row.members, ...users.filter(user => user.gid === row.gid).map(user => user.name)])].sort();
+}
+
+/**
+ * /proc/<pid>/status: the group ids a RUNNING process holds — its effective gid (`Gid:`, 2nd
+ * value) and its supplementary groups (`Groups:`). A process started before its account joined a
+ * group does not have that group, whatever the group database says now. null when the text has
+ * neither line (not a status file, or the process is gone).
+ */
+export function parseStatusGroups(text: string): number[] | null {
+  const numbers = (line: string | undefined): number[] => (line ?? '').split(/\s+/).filter(field => /^\d+$/.test(field)).map(Number);
+  const gid = /^Gid:\s*(.*)$/m.exec(text);
+  const groups = /^Groups:[ \t]*(.*)$/m.exec(text);
+  if (gid === null && groups === null) return null;
+  const effective = numbers(gid?.[1])[1];
+  return [...new Set<number>([...(effective === undefined ? [] : [effective]), ...numbers(groups?.[1])])].sort((a, b) => a - b);
 }

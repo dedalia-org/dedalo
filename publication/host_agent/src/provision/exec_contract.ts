@@ -185,7 +185,17 @@ export interface InitExec {
   pairAsEngine(invocation: PairInvocation): ExecResult; // setsid --wait runuser … (stdin = token, 120 s)
   setsebool(name: string, value: boolean): ExecResult; // ['setsebool','-P',name,'on'|'off']
   webVersion(bin: string): ExecResult; //                [bin,'-v']
+  // ── the agent's socket group on one machine (owner decision 2026-11-29; init/act.ts is the only caller) ──
+  /** `group` must be `dedicatedEngineGroup(<some account>)`'s shape: a name ending in ENGINE_GROUP_SUFFIX. */
+  engineGroupCreate(group: string): ExecResult; //       ['/usr/sbin/groupadd','--system',group]
+  /** `group` must equal dedicatedEngineGroup(user): an account joins its OWN dedicated group, nothing else; never root. */
+  engineGroupJoin(group: string, user: string): ExecResult; // ['/usr/sbin/usermod','-aG',group,user]
+  /** Only a Dédalo work-system unit (WORK_UNIT_PATTERN): reset-failed, then restart. */
+  restartWorkUnit(unit: string): ExecResult; //          ['systemctl','restart',<unit>.service]
 }
+
+/** A Dédalo work-system unit, bare (no `.service`): `dedalo-ts` or one instance of `dedalo-ts@`. */
+export const WORK_UNIT_PATTERN = /^dedalo-ts(?:@[A-Za-z0-9_.-]{1,48})?$/;
 
 /** The properties `unitShow` asks for (spec §2.4 row 6; DropInPaths names the file a sandbox value comes from, §4.3 host.unit_sandbox). */
 export const UNIT_SHOW_PROPERTIES = Object.freeze([
@@ -196,6 +206,7 @@ export const UNIT_SHOW_PROPERTIES = Object.freeze([
   'Group',
   'WorkingDirectory',
   'ExecStart',
+  'MainPID',
   'Environment',
   'EnvironmentFiles',
   'FragmentPath',

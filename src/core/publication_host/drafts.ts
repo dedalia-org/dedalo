@@ -58,6 +58,7 @@ import {
 	cleanAbsolute,
 	comparableHost,
 	DOMAIN_PATTERN,
+	dedicatedEngineGroup,
 	derive,
 	FORBIDDEN_HOMES,
 	type HostDeclaration,
@@ -365,7 +366,7 @@ function readEngineGroup(
 			'engine_group',
 			value,
 			UNIX_NAME,
-			'the group of the account that runs Dédalo (one machine)',
+			'the group that may reach the agent: the account that runs Dédalo, alone (one machine)',
 		);
 	}
 	if (value !== undefined) {
@@ -721,8 +722,8 @@ export interface ProposalInput {
 	/** two machines: the private address (IPv4 or unique local IPv6) the agent will bind (may be ''). */
 	listenHost: string;
 	apis: 'v2_only' | 'v1_and_v2';
-	/** one machine: the work system's own group (null when it cannot be named). */
-	engineGroup: string | null;
+	/** one machine: the account this work system runs as (null when it cannot be named). */
+	engineAccount: string | null;
 	/** one machine, shared mode: the work system's own media root. */
 	mediaRoot: string | null;
 }
@@ -757,9 +758,20 @@ export function proposeDraft(
 			port: v2Port,
 		},
 	};
-	if (listen.kind === 'unix') draft.engine_group = input.engineGroup ?? '';
+	if (listen.kind === 'unix') draft.engine_group = proposedEngineGroup(input.engineAccount);
 	if (input.apis === 'v1_and_v2') draft.v1 = { user: DEFAULTS.v1User(instance) };
 	return { name: instance, draft };
+}
+
+/**
+ * One machine: the group that may open the agent's socket — a group of its own for the account
+ * that runs Dédalo (`<account>_pubagent`, the agent's dedicatedEngineGroup: `provision init`
+ * creates it with that account alone in it). Never the account's own group: the work system's
+ * installer puts the web server's account there, and every member could reach the agent.
+ * '' when the account cannot be named: the operator types the group.
+ */
+function proposedEngineGroup(account: string | null): string {
+	return (account === null ? null : dedicatedEngineGroup(account)) ?? '';
 }
 
 /** The listener (unix on one machine, TLS on the next free port otherwise) and the next free v2 port. */

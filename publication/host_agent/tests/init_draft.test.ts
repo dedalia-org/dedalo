@@ -6,7 +6,7 @@
  */
 import { describe, expect, test } from 'bun:test';
 import type { DraftCompletion, DraftDeclaration } from '../src/provision/init/draft';
-import { DEFAULTS, LAYOUTS, addressFamily, completeDraft, describeVhost, draftServesV1, fpmOptionId, homeCannotBeRoot, layoutDecisionFor, versionAtLeast, vhostSha8, draftWorkProblem } from '../src/provision/init/draft';
+import { DEFAULTS, LAYOUTS, addressFamily, completeDraft, describeVhost, draftServesV1, fpmOptionId, homeCannotBeRoot, layoutDecisionFor, versionAtLeast, vhostSha8, draftWorkProblem, proposedEngineGroup } from '../src/provision/init/draft';
 import { DRAFT_APIS, DraftError, draftSchema, parseDraft } from '../src/provision/init/draft_schema';
 import type { HostFacts } from '../src/provision/init/types';
 import { DECLARATION_KEY_ORDER, canonicalDeclaration, parseDeclaration } from '../src/provision/schema';
@@ -482,12 +482,32 @@ describe('completeDraft: fields', () => {
   test('engine group: from the one work unit; several units ask; none under unix is unfilled and blocking; tls needs none', () => {
     const two = completeDraft(draft(), { ...debianHost(), work: [workUnit(), workUnit({ unit: 'dedalo-ts@museum', group: 'museum' })] });
     expect(decision(two, 'declaration.work_unit')?.options.map(option => option.id)).toEqual(['dedalo-ts', 'dedalo-ts_museum']);
-    expect(valid(completeDraft(draft(), { ...debianHost(), work: [workUnit(), workUnit({ unit: 'dedalo-ts@museum', group: 'museum' })] }, { answers: answers({ 'declaration.work_unit': 'dedalo-ts_museum' }) })).declaration.engine_group).toBe('museum');
+    // The chosen unit's account: `museum` is not a group here, so it gets a group of its own.
+    expect(valid(completeDraft(draft(), { ...debianHost(), work: [workUnit(), workUnit({ unit: 'dedalo-ts@museum', group: 'museum' })] }, { answers: answers({ 'declaration.work_unit': 'dedalo-ts_museum' }) })).declaration.engine_group).toBe('dedalo_pubagent');
     const none = completeDraft(draft(), { ...debianHost(), work: [] });
     expect(none.unfilled.map(row => row.field)).toEqual(['engine_group']);
     expect(decision(none, 'declaration.work_unit')?.blocking).toBe(true);
     const tls = completeDraft(draft({ listen: { kind: 'tls', host: '10.8.0.2', port: 7443 } }), { ...debianHost(), work: [] });
     expect(valid(tls).declaration.engine_group).toBeUndefined();
+  });
+
+  test("the socket group init proposes (owner decision 2026-11-29): the work system's group only when its account holds it ALONE, else a group of its own", () => {
+    const host = debianHost();
+    // dedalo's primary group holds dedalo alone here: it is kept.
+    expect(proposedEngineGroup(workUnit(), host.accounts)).toMatchObject({ group: 'dedalo' });
+    expect(valid(completeDraft(draft({ engine_group: undefined }), host)).declaration.engine_group).toBe('dedalo');
+    // Measured, Debian 13: the work system's installer put www-data in the account's own group.
+    const shared = { ...host.accounts, groups: host.accounts.groups.map(row => (row.name === 'dedalo' ? { ...row, members: ['www-data'] } : row)) };
+    expect(proposedEngineGroup(workUnit(), shared)).toEqual({ group: 'dedalo_pubagent', source: 'a group of its own for dedalo, the account that runs Dédalo (init creates it)' });
+    const completed = completeDraft(draft({ engine_group: undefined }), { ...host, accounts: shared });
+    expect(valid(completed).declaration.engine_group).toBe('dedalo_pubagent');
+    // An upgraded host: the account's primary group IS www-data.
+    expect(proposedEngineGroup(workUnit({ group: 'www-data' }), host.accounts)?.group).toBe('dedalo_pubagent');
+    // The draft's own name is never replaced.
+    expect(valid(completeDraft(draft({ engine_group: 'dedalo' }), { ...host, accounts: shared })).declaration.engine_group).toBe('dedalo');
+    // No name to build one from: nothing proposed (the field stays unfilled).
+    expect(proposedEngineGroup(workUnit({ user: 'root', group: 'root' }), { users: host.accounts.users, groups: [{ name: 'root', gid: 0, members: ['x'] }] })).toBeNull();
+    expect(proposedEngineGroup(workUnit({ user: '', group: '' }), host.accounts)).toBeNull();
   });
 
   test('systemd: one profile — the declaration carries no floor whatever the host runs (host.systemd judges it)', () => {

@@ -53,7 +53,7 @@ export function leaveIt(effect: string, label = 'Leave it as it is'): ItemOption
 /* ── why each item matters ────────────────────────────────────────────────────────── */
 
 export const SOCKET_GROUP_WHY =
-	'the Dédalo work system on this server talks to the publication agent through a socket file that only one group may open. That group has to be the group the account that runs Dédalo already has: init never creates it, and never puts an account of this install in it';
+	'the Dédalo work system on this server talks to the publication agent through a socket file that only one group may open. Every account in that group could give orders to the agent, so it must hold the account that runs Dédalo and nobody else. init creates that group only when it is the one named after that account; it never takes an account out of a group and never changes the web server account';
 
 const OWN_ACCOUNT_WHY =
 	'the agent and each Publication API run under their own locked system account, so a fault in one cannot touch the others or the website. init creates the accounts that are missing and never changes one that already exists';

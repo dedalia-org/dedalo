@@ -5,7 +5,7 @@
  * EL 10 without sssd: `files systemd`, group `files [SUCCESS=merge] systemd`).
  */
 import { describe, expect, test } from 'bun:test';
-import { nssFilesOnly, parseGroup, parseNsswitch, parsePasswd, soleMemberProblem, sssdHasDomains } from '../src/provision/init/parse/accounts';
+import { groupHolders, nssFilesOnly, parseGroup, parseNsswitch, parsePasswd, parseStatusGroups, sssdHasDomains } from '../src/provision/init/parse/accounts';
 import { fixture } from './fixtures/init/load';
 
 describe('passwd and group', () => {
@@ -72,20 +72,30 @@ describe('NSS (host.nss)', () => {
   });
 });
 
-describe('the engine group holds the work system alone', () => {
+describe('who holds a group: primary by gid or a supplementary member', () => {
   const users = parsePasswd(fixture('typed/accounts/passwd_members.txt'));
   const groups = parseGroup(fixture('typed/accounts/group_members.txt'));
 
-  test('primary-only and supplementary-only sole membership pass', () => {
-    // `dedalo` group: dedalo's primary — but intruder (gid 1001) shares it.
-    expect(soleMemberProblem('engine_alone', 'dedalo', users, groups)).toBeNull();
+  test('each holder once, sorted; an empty group is empty; an absent one is null', () => {
+    expect(groupHolders('engine_alone', users, groups)).toEqual(['dedalo']);
+    // `dedalo`: dedalo's primary group, and intruder's (gid 1001) too.
+    expect(groupHolders('dedalo', users, groups)).toEqual(['dedalo', 'intruder']);
+    expect(groupHolders('engine_shared', users, groups)).toEqual(['dedalo', 'www-data']);
+    // www-data: its own primary, plus the supplementary member museum (the measured host's shape).
+    expect(groupHolders('www-data', users, groups)).toEqual(['museum', 'www-data']);
+    expect(groupHolders('engine_empty', users, groups)).toEqual([]);
+    expect(groupHolders('nope', users, groups)).toBeNull();
   });
+});
 
-  test('a primary co-member, a supplementary co-member, a missing user, a missing group', () => {
-    expect(soleMemberProblem('dedalo', 'dedalo', users, groups)).toContain("also held by 'intruder'");
-    expect(soleMemberProblem('engine_shared', 'dedalo', users, groups)).toContain("'www-data'");
-    expect(soleMemberProblem('engine_empty', 'dedalo', users, groups)).toContain("is not in group 'engine_empty'");
-    expect(soleMemberProblem('nope', 'dedalo', users, groups)).toContain("group 'nope' does not exist");
-    expect(soleMemberProblem('dedalo', 'dedalo', users, groups)).toContain("awk -F: '$4 == 1001");
+describe('/proc/<pid>/status: the groups a running process holds', () => {
+  test('the effective gid and the supplementary groups, once each', () => {
+    expect(parseStatusGroups('Name:\tbun\nUid:\t1001\t1001\t1001\t1001\nGid:\t1001\t1002\t1001\t1001\nGroups:\t1001 986 33 \n')).toEqual([33, 986, 1001, 1002]);
+    // No supplementary group at all (the line is there, empty).
+    expect(parseStatusGroups('Gid:\t1001\t1001\t1001\t1001\nGroups:\t\nNStgid:\t7\n')).toEqual([1001]);
+  });
+  test('not a status text: null, never an empty list (unknown is not "holds nothing")', () => {
+    expect(parseStatusGroups('')).toBeNull();
+    expect(parseStatusGroups('VmRSS: 12 kB\n')).toBeNull();
   });
 });

@@ -22,6 +22,7 @@ import type { InitAction, Item, ItemList } from '../src/provision/init/types';
 import type { AgentLayout, HostDeclaration } from '../src/provision/layout';
 import { canonicalDeclaration, derive, HOME_ROOT_MODE } from '../src/provision/layout';
 import type { LockHandle } from '../src/provision/lock';
+import { initExec } from '../src/exec';
 import { FakeInitHost, type FakeOs, siteHomeDeclaration } from './support/provision_fake_host';
 
 const INIT_DIR = '/var/lib/dedalo_publication_host_init/test';
@@ -258,6 +259,176 @@ describe('accounts (§5.1)', () => {
     const w = makeWorld();
     w.host.entries.delete('/usr/sbin/nologin');
     expect(executeItems([item({ kind: 'user_add_own', name: 'u1' })], w.ctx).outcomes[0]?.detail).toContain('no nologin shell');
+  });
+});
+
+describe("the agent's socket group on one machine (owner decision 2026-11-29)", () => {
+  const GROUP = 'ded_museo_pubagent';
+  const action: InitAction = { kind: 'engine_group', group: GROUP, user: 'ded_museo', unit: 'dedalo-ts' };
+  const groupItem = (over: Partial<Extract<InitAction, { kind: 'engine_group' }>> = {}) => item({ ...action, ...over } as InitAction, 'change', 'account.engine_group');
+  /** The measured Debian 13 host: the work system's installer put www-data in the account's own group; Dédalo runs. */
+  function museum(): World {
+    const w = makeWorld();
+    w.host.users.set('www-data', 33);
+    w.host.users.set('ded_museo', 1500);
+    w.host.groups.set('ded_museo', 1500);
+    w.host.accountGroups.set('ded_museo', { primary: 1500, all: [1500] });
+    w.host.accountGroups.set('www-data', { primary: 33, all: [33, 1500] });
+    w.host.groupMembers.set('ded_museo', ['www-data']);
+    w.host.unitProps.set('dedalo-ts', { LoadState: 'loaded', ActiveState: 'active', User: 'ded_museo' });
+    w.host.units.set('dedalo-ts', { enabled: true, active: true });
+    w.host.startWorkProcess('dedalo-ts');
+    return w;
+  }
+  const socketCalls = (w: World) => w.host.calls.filter(call => /^(groupadd|usermod|restart) /.test(call));
+  const processGids = (w: World) => {
+    const pid = w.host.unitProps.get('dedalo-ts')?.MainPID;
+    return /^Groups:\t(.*)$/m.exec(w.host.procFiles.get(`/proc/${pid}/status`) ?? '')?.[1]?.trim().split(' ').map(Number);
+  };
+
+  test('created, ONLY the account added, Dédalo restarted so the running process has it; www-data and its groups untouched; a re-run is a noop', () => {
+    const w = museum();
+    expect(processGids(w)).toEqual([1500]);
+    const report = executeItems([groupItem()], w.ctx);
+    expect(report).toMatchObject({ ok: true, exit: 0 });
+    expect(socketCalls(w)).toEqual([`groupadd ${GROUP}`, `usermod -aG ${GROUP} ded_museo`, 'restart dedalo-ts']);
+    const gid = w.host.groups.get(GROUP) as number;
+    expect(w.host.groupMembers.get(GROUP)).toEqual(['ded_museo']);
+    expect(processGids(w)).toEqual([1500, gid]);
+    // Nothing else changed: www-data keeps exactly its groups, the account's own group its members.
+    expect(w.host.accountGroups.get('www-data')).toEqual({ primary: 33, all: [33, 1500] });
+    expect(w.host.groupMembers.get('ded_museo')).toEqual(['www-data']);
+    expect(report.outcomes).toEqual([{ item: 'account.engine_group', status: 'done', detail: `created ${GROUP}; added ded_museo to it (no other account); restarted dedalo-ts` }]);
+    const records = decodeJournal(w.journalText()).records.filter(r => r.item === 'account.engine_group');
+    expect(records.map(r => r.phase)).toEqual(['begin', 'done']);
+    expect(records[0]?.detail).toEqual({ group: GROUP, user: 'ded_museo', unit: 'dedalo-ts' });
+    expect(records[1]?.detail).toEqual({ group: GROUP, user: 'ded_museo', created: true, joined: true, restarted: true, unit: 'dedalo-ts' });
+    const before = socketCalls(w).length;
+    const again = executeItems([groupItem()], w.ctx);
+    expect(again.outcomes).toEqual([{ item: 'account.engine_group', status: 'noop', detail: 'already right' }]);
+    expect(socketCalls(w)).toHaveLength(before);
+  });
+
+  test('MUTATION: a group somebody else holds is REFUSED naming them — no groupadd, no usermod, no restart, no member removed', () => {
+    for (const foreign of ['supplementary', 'primary'] as const) {
+      const w = museum();
+      w.host.groups.set(GROUP, 986);
+      if (foreign === 'supplementary') w.host.groupMembers.set(GROUP, ['ded_museo', 'www-data']);
+      else {
+        w.host.groupMembers.set(GROUP, ['ded_museo']);
+        w.host.users.set('intruder', 1600);
+        w.host.accountGroups.set('intruder', { primary: 986, all: [986] });
+      }
+      const members = [...(w.host.groupMembers.get(GROUP) ?? [])];
+      const report = executeItems([groupItem()], w.ctx);
+      expect(report.exit).toBe(3);
+      const name = foreign === 'supplementary' ? 'www-data' : 'intruder';
+      expect(report.outcomes[0]).toMatchObject({ status: 'refused' });
+      expect(report.outcomes[0]?.detail).toContain(`the group '${GROUP}' is also held by '${name}': init never takes an account out of a group, and nothing was changed`);
+      expect(socketCalls(w)).toEqual([]);
+      expect(w.host.groupMembers.get(GROUP)).toEqual(members);
+      expect(phases(w, 'account.engine_group')).toEqual(['begin', 'failed']);
+    }
+  });
+
+  test('each step only when its fact asks for it: an empty group is joined, a held one only restarted, a process that has it is left running', () => {
+    const empty = museum();
+    empty.host.groups.set(GROUP, 986);
+    executeItems([groupItem()], empty.ctx);
+    expect(socketCalls(empty)).toEqual([`usermod -aG ${GROUP} ded_museo`, 'restart dedalo-ts']);
+    // usermod ran earlier (a run that stopped before the restart): the running Dédalo predates it.
+    const stale = museum();
+    stale.host.groups.set(GROUP, 986);
+    stale.host.groupMembers.set(GROUP, ['ded_museo']);
+    stale.host.accountGroups.set('ded_museo', { primary: 1500, all: [1500, 986] });
+    const report = executeItems([groupItem()], stale.ctx);
+    expect(socketCalls(stale)).toEqual(['restart dedalo-ts']);
+    expect(report.outcomes[0]).toMatchObject({ status: 'done', detail: 'restarted dedalo-ts' });
+    expect(processGids(stale)).toEqual([1500, 986]);
+  });
+
+  test('no service runs Dédalo, or it is stopped: nothing is restarted, and the outcome says how it gets the group', () => {
+    const none = museum();
+    const byHand = executeItems([groupItem({ unit: null })], none.ctx);
+    expect(socketCalls(none)).toEqual([`groupadd ${GROUP}`, `usermod -aG ${GROUP} ded_museo`]);
+    expect(byHand.outcomes[0]?.detail).toContain('Dédalo has the group only once it is started again: stop it and start it again as ded_museo, the way you start it');
+    const stopped = museum();
+    stopped.host.units.set('dedalo-ts', { enabled: true, active: false });
+    const report = executeItems([groupItem()], stopped.ctx);
+    expect(socketCalls(stopped)).toEqual([`groupadd ${GROUP}`, `usermod -aG ${GROUP} ded_museo`]);
+    expect(report.outcomes[0]?.detail).toContain('dedalo-ts is not running: it has the group when it is next started (systemctl start dedalo-ts)');
+  });
+
+  test('failures stop the run loudly: usermod, the restart, a unit that does not come back, a process still without the group', () => {
+    const usermod = museum();
+    usermod.host.failOn = `usermod -aG ${GROUP} ded_museo`;
+    const failed = executeItems([groupItem(), item({ kind: 'group_add', name: 'later' })], usermod.ctx);
+    expect(failed.exit).toBe(4);
+    expect(failed.outcomes.map(o => o.status)).toEqual(['failed', 'not_reached']);
+    expect(failed.outcomes[0]?.detail).toContain(`usermod -aG ${GROUP} ded_museo exited 1`);
+    expect(socketCalls(usermod)).not.toContain('restart dedalo-ts');
+
+    const restart = museum();
+    restart.host.failOn = 'restart dedalo-ts';
+    expect(executeItems([groupItem()], restart.ctx).outcomes[0]?.detail).toContain('systemctl restart dedalo-ts exited 1');
+
+    const dead = museum();
+    dead.host.restartFails.add('dedalo-ts');
+    expect(executeItems([groupItem()], dead.ctx).outcomes[0]?.detail).toContain('dedalo-ts is not active after its restart; see journalctl -u dedalo-ts');
+
+    // A unit whose process does not take its account's groups (the fake: the restart starts no new process).
+    const deaf = museum();
+    (deaf.ctx as { exec: typeof deaf.host.exec }).exec = { ...deaf.host.exec, restartWorkUnit: () => ({ code: 0, stdout: '', stderr: '' }) };
+    const report = executeItems([groupItem()], deaf.ctx);
+    expect(report.exit).toBe(4);
+    expect(report.outcomes[0]?.detail).toContain(`dedalo-ts was restarted and still runs without the group '${GROUP}'`);
+  });
+
+  test('the restart is judged once the new process has taken its account: the first instants (forked, still root, no groups) are not a failure', () => {
+    const w = museum();
+    const restart = w.host.exec.restartWorkUnit;
+    let final: string | undefined;
+    // systemd says "active" while the main process is the pre-exec child: root, no groups.
+    (w.ctx as { exec: typeof w.host.exec }).exec = {
+      ...w.host.exec,
+      restartWorkUnit: (unit: string) => {
+        const result = restart(unit);
+        const path = `/proc/${w.host.unitProps.get(unit)?.MainPID}/status`;
+        final = w.host.procFiles.get(path);
+        w.host.procFiles.set(path, 'Name:\t(bun)\nUid:\t0\t0\t0\t0\nGid:\t0\t0\t0\t0\nGroups:\t \n');
+        return result;
+      },
+    };
+    let waits = 0;
+    (w.ctx as { sleepSync: (ms: number) => void }).sleepSync = () => {
+      waits += 1;
+      if (waits === 2) w.host.procFiles.set(`/proc/${w.host.unitProps.get('dedalo-ts')?.MainPID}/status`, final as string);
+    };
+    const report = executeItems([groupItem()], w.ctx);
+    expect(report).toMatchObject({ ok: true, exit: 0 });
+    expect(waits).toBe(2);
+    expect(socketCalls(w).filter(call => call === 'restart dedalo-ts')).toHaveLength(1);
+  });
+
+  test('MUTATION: only the account into its own dedicated group — another group or another account is REFUSED before ANY command (no half-done change)', () => {
+    for (const bad of [{ group: 'ded_museo_x' }, { group: 'sudo' }, { user: 'www-data' }, { user: 'root', group: 'root_pubagent' }, { user: 'other', group: GROUP }]) {
+      const w = museum();
+      w.host.users.set('other', 1700);
+      // The REAL doors over a recording spawner: act refuses first, so nothing reaches them (their own rules: init_exec.test.ts).
+      const spawned: string[][] = [];
+      const real = initExec({
+        run: argv => {
+          spawned.push([...argv]);
+          return { code: 0, stdout: '', stderr: '' };
+        },
+      });
+      (w.ctx as { exec: typeof w.host.exec }).exec = { ...w.host.exec, engineGroupCreate: real.engineGroupCreate, engineGroupJoin: real.engineGroupJoin };
+      const report = executeItems([groupItem(bad)], w.ctx);
+      expect(report.exit, JSON.stringify(bad)).toBe(3);
+      expect(report.outcomes[0]?.detail).toContain('nothing was changed');
+      expect(spawned).toEqual([]);
+      expect(socketCalls(w)).toEqual([]);
+    }
   });
 });
 

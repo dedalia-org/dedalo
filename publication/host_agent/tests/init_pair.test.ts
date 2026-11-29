@@ -153,9 +153,10 @@ describe('preconditions (spec §6 B5 steps 2-3)', () => {
     const layout = { ...UNIX, identity: { ...UNIX.identity, engineGroup: 'other' } };
     const problem = pairPreconditions(unit(), layout, ACCOUNTS).join('\n');
     // The sentence an operator could not read on 2026-11-28 ("engine_group 'x' does not exist"):
-    // it names the account, says whose group it must be, and that init never creates it.
+    // it names the account, and where the group comes from (owner decision 2026-11-29: init
+    // creates the account's own dedicated group).
     expect(problem).toContain("'dedalo', the account that runs Dédalo, is not in the group 'other'");
-    expect(problem).toContain('has to be one that account already has (init never creates it');
+    expect(problem).toContain("Run init again: it shows what that group needs, and creates it when it is the account's own (dedalo_pubagent)");
     const member = { ...ACCOUNTS, groups: [...ACCOUNTS.groups.slice(0, 1), { name: 'other', gid: 1002, members: ['dedalo'] }] };
     expect(pairPreconditions(unit(), layout, member)).toEqual([]);
     const noGroup = { ...UNIX, identity: { ...UNIX.identity, engineGroup: 'absent' } };
@@ -184,7 +185,7 @@ describe("the draft's work block (no unit runs here)", () => {
     const text = (over: Partial<WorkUnit>) => pairPreconditions(fromDraft(over), UNIX, ACCOUNTS).join('\n');
     expect(text({ user: 'root' })).toContain("the draft's work block names root");
     expect(text({ user: 'root' })).toContain('work.user');
-    expect(text({ user: 'other', privateUid: 1002 })).toContain('`id -gn other` prints it');
+    expect(text({ user: 'other', privateUid: 1002 })).toContain("creates it when it is the account's own (other_pubagent)");
     expect(text({ user: 'other', privateUid: 1002 })).not.toContain('systemctl');
   });
 });

@@ -61,10 +61,13 @@ import {
   SELINUX_MODULE_PRIORITY,
   SELINUX_READ_ONLY_BOOLEANS,
   UNIT_SHOW_PROPERTIES,
+  WORK_UNIT_PATTERN,
 } from './provision/exec_contract';
 import {
   ABSOLUTE_PATH_PATTERN,
   APACHE_DUMP_CANDIDATES,
+  dedicatedEngineGroup,
+  ENGINE_GROUP_SUFFIX,
   FAPOLICYD_CLI,
   FAPOLICYD_UNIT,
   FPM_BIN_PATTERN,
@@ -350,7 +353,7 @@ export function trustExec(spawner: SyncSpawner = provisionSpawner): TrustExec {
 // argv. They never read the agent's config (tests/provision_exec.test.ts imports this module
 // with an empty env). The contracts are src/provision/exec_contract.ts's:
 //   - provisionExec(): `provision check|apply` (29 commands);
-//   - initExec():      `provision init` only (22 commands) — the account creators, a2enmod,
+//   - initExec():      `provision init` only (25 commands) — the account creators, the socket-group doors, a2enmod,
 //                      setsebool and the pairing child exist ONLY there.
 // ─────────────────────────────────────────────────────────────────────────────────────
 
@@ -738,9 +741,41 @@ function pairArgv(p: PairInvocation): { argv: string[]; env: Record<string, stri
 export const PAIR_SETSID = '/usr/bin/setsid';
 export const PAIR_RUNUSER = '/usr/sbin/runuser';
 
+/**
+ * shadow-utils' groupadd and usermod, by absolute path (merged /usr on every supported OS): the
+ * socket-group doors never depend on a PATH lookup finding sbin.
+ */
+export const ENGINE_GROUPADD = '/usr/sbin/groupadd';
+export const ENGINE_USERMOD = '/usr/sbin/usermod';
+
+/** A dedicated socket group's name (layout.ts dedicatedEngineGroup's shape), nothing else. */
+function engineGroupName(group: string): string {
+  const name = provisionName(group);
+  if (!name.endsWith(ENGINE_GROUP_SUFFIX) || name === ENGINE_GROUP_SUFFIX) {
+    throw new Error(`exec: '${name}' is not a dedicated socket group (<account>${ENGINE_GROUP_SUFFIX})`);
+  }
+  return name;
+}
+
+/** `usermod -aG <group> <user>`: only an account into ITS OWN dedicated group, never root. */
+function engineJoinArgv(group: string, user: string): string[] {
+  const account = provisionName(user);
+  if (account === 'root') throw new Error('exec: root is never added to a socket group');
+  const name = engineGroupName(group);
+  if (dedicatedEngineGroup(account) !== name) {
+    throw new Error(`exec: '${account}' joins only its own dedicated group (${dedicatedEngineGroup(account)}), not '${name}'`);
+  }
+  return [ENGINE_USERMOD, '-aG', name, account];
+}
+
+function workUnit(unit: string): string {
+  if (!WORK_UNIT_PATTERN.test(unit)) throw new Error(`exec: '${unit}' is not a Dédalo work-system unit (${WORK_UNIT_PATTERN.source})`);
+  return provisionUnit(unit);
+}
+
 export function initExec(spawner: SyncSpawner = provisionSpawner, probe: ExecProbe = hostProbe): InitExec {
-  const run = (argv: readonly string[]): ExecResult =>
-    spawner.run(argv, { env: { PATH: PROVISION_PATH, LC_ALL: 'C' }, timeoutMs: COMMAND_TIMEOUT_MS });
+  const run = (argv: readonly string[], timeoutMs: number = COMMAND_TIMEOUT_MS): ExecResult =>
+    spawner.run(argv, { env: { PATH: PROVISION_PATH, LC_ALL: 'C' }, timeoutMs });
   /** The ONE runner with stdin: reachable only from pairAsEngine. */
   const runWithInput = (argv: readonly string[], input: Uint8Array, cwd: string, env: Record<string, string>, timeoutMs: number) =>
     spawner.run(argv, { cwd, env, input, timeoutMs });
@@ -806,6 +841,14 @@ export function initExec(spawner: SyncSpawner = provisionSpawner, probe: ExecPro
         );
       }
       return run([bin, '-v']);
+    },
+    engineGroupCreate: (group: string) => run([ENGINE_GROUPADD, '--system', engineGroupName(group)]),
+    engineGroupJoin: (group: string, user: string) => run(engineJoinArgv(group, user)),
+    // As provisionExec's restartUnit: a unit that crash-looped into start-limit-hit is reset first.
+    restartWorkUnit(unit: string): ExecResult {
+      const name = workUnit(unit);
+      run(['systemctl', 'reset-failed', name]);
+      return run(['systemctl', 'restart', name], UNIT_JOB_TIMEOUT_MS);
     },
   });
 }

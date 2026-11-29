@@ -406,7 +406,7 @@ describe("rule 2: engine_group is the work system's group (unix only)", () => {
     return { l, host: new FakeHost(l) };
   };
   const line = (group: string, is: string) =>
-    `engine_group '${group}' is ${is} — it must be the work system's group: id -gn <the account that runs Dédalo>`;
+    `engine_group '${group}' is ${is} — it must be a group that holds the account that runs Dédalo and nobody else (provision init creates <that account>_pubagent)`;
 
   test("the agent's own primary group → refused", () => {
     const { l, host } = withGroup('dedalo-pubhost');

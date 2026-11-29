@@ -65,7 +65,7 @@ function pairedDraftSituation(apis: 'v1_and_v2' | 'v2_only' = 'v1_and_v2'): {
 			machines: 'two',
 			listenHost: '10.0.0.7',
 			apis,
-			engineGroup: null,
+			engineAccount: null,
 			mediaRoot: null,
 		},
 		{ drafts: [], registry: { version: 1, hosts: [] } },

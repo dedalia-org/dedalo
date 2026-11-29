@@ -189,6 +189,12 @@ export interface WorkUnit {
   readonly privateUid: number | null;
   /** The engine fragment exists and is not PENDING; null = no fragment yet. */
   readonly fragmentPending: boolean | null;
+  /**
+   * The group ids the unit's RUNNING main process holds (/proc/<MainPID>/status: its effective gid
+   * and its Groups), or null when no process of it runs or its status cannot be read. Absent on the
+   * draft's work block (no unit, so no process init can name).
+   */
+  readonly processGroups?: readonly number[] | null;
 }
 
 export type SelinuxMode = 'absent' | 'disabled' | 'permissive' | 'enforcing';
@@ -520,6 +526,12 @@ export type InitAction =
   | { readonly kind: 'write_declaration'; readonly body: string }
   | { readonly kind: 'provision_apply'; readonly instance: string }
   | { readonly kind: 'unit_restart'; readonly units: readonly string[] }
+  /**
+   * The agent's socket group on one machine (owner decision 2026-11-29): create `group` when it is
+   * absent, add `user` — and no other account — to it, then restart `unit` so that the running
+   * Dédalo has the group (null: no unit runs it; the operator restarts it). Never removes a member.
+   */
+  | { readonly kind: 'engine_group'; readonly group: string; readonly user: string; readonly unit: string | null }
   /** `socket`: the local MariaDB socket discovery found (facts.mariadb), the typed prompt's default; null = TCP by default. Never a secret. */
   | { readonly kind: 'v2_env'; readonly sample: string; readonly path: string; readonly deploymentMode: WebServer | 'standalone'; readonly socket: string | null }
   | {
@@ -635,7 +647,7 @@ export interface InitIo extends ProvisionIo {
    * it the same inode. Throws, naming why, and removes nothing otherwise.
    */
   removeOperatorFile(path: string, sha256: string): void;
-  /** /proc/self/*, /proc/net/*, /proc/sys/kernel/{random/boot_id,osrelease}, /proc/locks only. */
+  /** /proc/self/*, /proc/net/*, /proc/sys/kernel/{random/boot_id,osrelease}, /proc/locks, /proc/<pid>/status only. */
   readProcFile(path: string): string | null;
 }
 

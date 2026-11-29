@@ -3761,8 +3761,9 @@ async function debianWorld(
 
 /**
  * THE WORK ENGINE OF THE ONE-MACHINE HOST. A unix listener pairs with a Dédalo work engine on the
- * same machine, and init takes `engine_group` from its unit (the socket is 0660 with that group);
- * it never invents one. A host without a `dedalo-ts` unit and a draft without `engine_group` is
+ * same machine, and init takes `engine_group` from its unit (the socket is 0660 with that group):
+ * the unit's own group when its account is alone in it — the drill's case — else the account's
+ * dedicated `<account>_pubagent`, which init creates. A host without a `dedalo-ts` unit and a draft without `engine_group` is
  * therefore BLOCKED by design (`declaration.fields` + `declaration.work_unit`) — the drill models
  * the one-machine host, so it runs a stand-in engine unit as the work user `dedalo` that owns the
  * source checkout: init discovers it exactly as it discovers a real one (systemctl list-units/show).

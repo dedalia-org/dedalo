@@ -1,5 +1,5 @@
 /**
- * initExec() — `provision init`'s closed set (spec §2.4): exactly 22 commands, disjoint from
+ * initExec() — `provision init`'s closed set (spec §2.4): exactly 25 commands, disjoint from
  * provisionExec()'s 24, every argument validated before anything spawns, exact argv through
  * the injected spawner (seam: SyncSpawner + ExecProbe, no real fs, no root). The pairing child
  * gets the token on stdin only, starts with `setsid --wait`, and sees an allowlisted env.
@@ -8,7 +8,7 @@
 import { describe, expect, test } from 'bun:test';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import type { ExecProbe, ExecResult, SyncSpawnOptions, SyncSpawner } from '../src/exec';
-import { COMMAND_TIMEOUT_MS, PAIR_SCRIPT, PROVISION_PATH, initExec, provisionExec, provisionSpawner } from '../src/exec';
+import { COMMAND_TIMEOUT_MS, PAIR_SCRIPT, PROVISION_PATH, UNIT_JOB_TIMEOUT_MS, initExec, provisionExec, provisionSpawner } from '../src/exec';
 import type { PairInvocation } from '../src/provision/exec_contract';
 import { CANDIDATE_UNIT_PATTERNS, PAIR_TIMEOUT_MS, UNIT_SHOW_PROPERTIES } from '../src/provision/exec_contract';
 import { PAIR_CHILD_PATH } from '../src/provision/init/pair';
@@ -52,13 +52,15 @@ function invocation(overrides: Partial<PairInvocation> = {}): PairInvocation {
   };
 }
 
-test('the closed set: exactly these 22 named commands (spec §2.4)', () => {
+test('the closed set: exactly these 25 named commands (spec §2.4)', () => {
   expect(Object.keys(initExec()).sort()).toEqual([
     'apacheModules',
     'apacheVhosts',
     'bunVersion',
     'disableApacheModules',
     'enableApacheModules',
+    'engineGroupCreate',
+    'engineGroupJoin',
     'fpmDump',
     'groupAdd',
     'groupDb',
@@ -69,6 +71,7 @@ test('the closed set: exactly these 22 named commands (spec §2.4)', () => {
     'passwdLookup',
     'phpVersion',
     'polkitVersion',
+    'restartWorkUnit',
     'setsebool',
     'unameMachine',
     'unitShow',
@@ -88,7 +91,7 @@ test('a command lives in exactly one set: initExec and provisionExec are disjoin
     expect(Object.keys(initExec())).not.toContain(moved);
   }
   // The account creators and setsebool never in the apply/check set.
-  for (const creator of ['groupAdd', 'userAddOwnGroup', 'userAddInGroup', 'setsebool', 'pairAsEngine']) {
+  for (const creator of ['groupAdd', 'userAddOwnGroup', 'userAddInGroup', 'setsebool', 'pairAsEngine', 'engineGroupCreate', 'engineGroupJoin', 'restartWorkUnit']) {
     expect(provision.has(creator)).toBe(false);
   }
 });
@@ -175,6 +178,61 @@ describe('exact argv through the injected spawner', () => {
     expect(() => x.enableApacheModules(['proxy_fcgi'])).toThrow(/Debian family only/);
     expect(() => x.disableApacheModules(['proxy_fcgi'])).toThrow(/Debian family only/);
     expect(calls).toHaveLength(1);
+  });
+});
+
+describe("the agent's socket group on one machine (owner decision 2026-11-29)", () => {
+  test('groupadd and usermod by absolute path; the unit restart resets a failed unit first, on the job timeout', () => {
+    const { spawner, calls } = recording();
+    const x = initExec(spawner, DEBIAN);
+    x.engineGroupCreate('ded_museo_pubagent');
+    x.engineGroupJoin('ded_museo_pubagent', 'ded_museo');
+    x.restartWorkUnit('dedalo-ts');
+    x.restartWorkUnit('dedalo-ts@museo');
+    expect(calls.map(c => c.argv)).toEqual([
+      ['/usr/sbin/groupadd', '--system', 'ded_museo_pubagent'],
+      ['/usr/sbin/usermod', '-aG', 'ded_museo_pubagent', 'ded_museo'],
+      ['systemctl', 'reset-failed', 'dedalo-ts.service'],
+      ['systemctl', 'restart', 'dedalo-ts.service'],
+      ['systemctl', 'reset-failed', 'dedalo-ts@museo.service'],
+      ['systemctl', 'restart', 'dedalo-ts@museo.service'],
+    ]);
+    expect(calls.map(c => c.options.timeoutMs)).toEqual([COMMAND_TIMEOUT_MS, COMMAND_TIMEOUT_MS, COMMAND_TIMEOUT_MS, UNIT_JOB_TIMEOUT_MS, COMMAND_TIMEOUT_MS, UNIT_JOB_TIMEOUT_MS]);
+    for (const c of calls) expect(c.options.env).toEqual({ PATH: PROVISION_PATH, LC_ALL: 'C' });
+  });
+
+  test('only a dedicated group is created; only an account into ITS OWN dedicated group; never root, never another group', () => {
+    const { spawner, calls } = recording();
+    const x = initExec(spawner, DEBIAN);
+    for (const group of ['ded_museo', 'www-data', 'sudo', '_pubagent', 'Bad_pubagent', 'a b_pubagent', '-x_pubagent']) {
+      expect(() => x.engineGroupCreate(group), group).toThrow(/exec:/);
+    }
+    // The measured host: www-data must never be touched, and the account's own group never grown.
+    expect(() => x.engineGroupJoin('ded_museo_pubagent', 'www-data')).toThrow(/joins only its own dedicated group/);
+    expect(() => x.engineGroupJoin('ded_museo', 'ded_museo')).toThrow(/not a dedicated socket group/);
+    expect(() => x.engineGroupJoin('sudo', 'ded_museo')).toThrow(/not a dedicated socket group/);
+    expect(() => x.engineGroupJoin('other_pubagent', 'ded_museo')).toThrow(/joins only its own dedicated group/);
+    expect(() => x.engineGroupJoin('root_pubagent', 'root')).toThrow(/root is never added/);
+    expect(() => x.engineGroupJoin('ded_museo_pubagent', 'ded_museo -G sudo')).toThrow(/not a unix account name/);
+    expect(calls).toEqual([]);
+  });
+
+  test('a long account name: the group is the one cut to 32 characters, and only that one is admitted', () => {
+    const { spawner, calls } = recording();
+    const x = initExec(spawner, DEBIAN);
+    const user = 'a_very_long_dedalo_account_name'; // 31 characters
+    x.engineGroupJoin('a_very_long_dedalo_acco_pubagent', user);
+    expect(() => x.engineGroupJoin(`${user}_pubagent`, user)).toThrow(/exec:/);
+    expect(calls.map(c => c.argv)).toEqual([['/usr/sbin/usermod', '-aG', 'a_very_long_dedalo_acco_pubagent', user]]);
+  });
+
+  test('only a Dédalo work-system unit is restarted', () => {
+    const { spawner, calls } = recording();
+    const x = initExec(spawner, DEBIAN);
+    for (const unit of ['apache2', 'nginx', 'ssh', 'dedalo-ts.service', 'dedalo-ts@', 'dedalo-ts@a b', 'dedalo-tsx', 'dedalo-publication-host-test', '../dedalo-ts']) {
+      expect(() => x.restartWorkUnit(unit), unit).toThrow(/exec:/);
+    }
+    expect(calls).toEqual([]);
   });
 });
 
