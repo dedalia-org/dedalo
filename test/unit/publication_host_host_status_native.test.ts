@@ -482,11 +482,18 @@ describe('API lockstep (spec §3)', () => {
 		).toBeNull();
 	});
 
-	test('an UNRELEASED BUILD the agent reports is carried on the row as its marked id — never dropped as malformed, never read as verified', () => {
+	test('an UNRELEASED BUILD the agent reports is carried on the row as its marked id, and its check is a WARN that names it — never ok, never dropped as malformed', () => {
 		const marked = `${RELEASE}-unreleased`;
 		const input = withStatus({ apis: { v2: { current: marked, previous: RELEASE } } });
 		expect(buildHostPanelRow(input).apis.v2).toEqual({ current: marked, previous: RELEASE });
-		expect(checkOf(input, 'api_v2')).toEqual({ state: 'ok', detail: marked });
+		expect(checkOf(input, 'api_v2')).toEqual({
+			state: 'warn',
+			detail: `unreleased build ${marked}`,
+		});
+		// the verified id of the same version stays ok: only the mark warns
+		expect(
+			checkOf(withStatus({ apis: { v2: { current: RELEASE, previous: null } } }), 'api_v2'),
+		).toEqual({ state: 'ok', detail: RELEASE });
 		// a look-alike mark is not a release id: the value never reaches the row
 		const fake = withStatus({
 			apis: { v2: { current: `${RELEASE}-unreleasedx`, previous: null } },

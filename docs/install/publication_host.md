@@ -2349,8 +2349,8 @@ things and stay.
       command for you to complete. Until the host is paired, a re-run needs the same `--draft`, because the block
       lives only in the draft. The kit stays available, folded under **Or install from a kit**.
     - **On another server.** **Build kit**, then **Download kit**. The panel builds the
-      [kit](#the-kit) from the release the code updater installed and verified: a work system
-      cloned from git cannot build one here (use `bun run hostagent:pack`). The first build
+      [kit](#the-kit) from the release the code updater installed and verified; a work system
+      cloned from git builds it from its own files and shows it as an *unreleased build*. The first build
       installs the agent's dependencies and can take a minute. The panel shows the kit's
       **sha256**: carry the kit to the publication host and run `sha256sum`, `tar -xzf …
       install.sh` and `sh install.sh <instance> --kit <file> --kit-sha256 <sha256>` as
@@ -2666,7 +2666,8 @@ The commands below use the example names; `provision` runs as in step 4.
 | **Host media map** is red with `none` or `drift` | nothing of this work system's map is loaded on that nginx host (`none`: never pushed, or the last push was rolled back), or another version of it is (`drift`) | **Apply media rules** pushes it. If it stays red, read `journalctl -u dedalo-pubhost-map` on the host |
 | **Host media map** is red with `agent_outdated` | that host's agent predates the host-wide map | update the agent's code on the host and `provision apply` |
 | **New publication host**: the drafts file is invalid | `publication_host_drafts.json` in the work system's private directory is unreadable, edited by hand, or not a regular file of mode `0600` owned by the Dédalo user | restore it, or `chmod 600` and `chown` it to the Dédalo user, or delete it (drafts are proposals: a paired host does not depend on its draft) |
-| **Build kit** refused: *no verified release*, *missing manifest* or *drift* | the work system runs from a git checkout, or from a release installed by an updater older than the kit check, or the agent's files were edited after the update | build the kit on the checkout with `bun run hostagent:pack`, or update the engine (the next update records the agent's files); never edit the installed tree |
+| **Build kit** refused: *missing manifest* or *drift* | the work system runs from a release installed by an updater older than the kit check, or the agent's files were edited after the update | update the engine (the next update records the agent's files), or build the kit on a checkout with `bun run hostagent:pack`; never edit the installed tree |
+| the kit is shown as *unreleased build*, and `install.sh` prints `UNRELEASED BUILD` | the work system runs from a git checkout, so the kit is built from its own files instead of a verified release | expected on a development system; for a public website, install the work system with the code updater |
 | **Build kit** refused: *the agent's dependencies could not be installed* | the work host cannot reach the package registry (a proxy, a firewall), or the release's lockfile does not match | the same cause as a failed API push; see [API releases and push](#api-releases-and-push) |
 | **Pair** refused: *the passphrase is wrong, or the package was altered* | a mistyped passphrase, or a package damaged in transit (the two cannot be told apart) | type it again; a lost passphrase cannot be recovered: run `provision init` on the publication host with `--decide pair.package=again` |
 | **Pair** refused: *the package is not this draft's* or *its address is not the draft's* | the package was written for another instance, or the agent listens on another address or port than the draft declares | upload the package of this draft's instance, or remove the draft and create it with the address the agent really listens on; nothing was dialled |

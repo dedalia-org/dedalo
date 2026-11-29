@@ -17,6 +17,11 @@ pushes before you start, asks for it by name, and shows *unreleased build* besid
 release; the publication host stores and reports the same marked name. An unreleased build is
 sent only when the root user presses the button, never after a restart by itself.
 
+The kit follows the same rule: **Build kit** on such a work system builds the kit from its own
+files, shows it as an *unreleased build*, and `install.sh` prints `UNRELEASED BUILD` when it
+opens the kit. A publication host that serves an unreleased build shows a warning beside that
+API in the panel, not a green check.
+
 A work system installed by the code updater is not affected: it still pushes its verified
 release, and a verified release that fails its checks is still refused, never replaced by an
 unreleased build. Update the agent on the publication host before the first unreleased push: an

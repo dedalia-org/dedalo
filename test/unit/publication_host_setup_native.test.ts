@@ -1288,8 +1288,10 @@ describe('the kit: verified source, the agent judges the draft, deterministic, c
 		expect(drift?.reason).toBe('drift');
 		expect(drift?.paths.join(' ')).toContain('src/provision/layout.ts');
 		expect(
+			// a process with no verified release, and a caller that is not root's build_kit: refused
+			// before anything is read (the rest is publication_host_unreleased_kit_native)
 			(await reasonOf({ treeRoot: tree, backupRoot, digest: null, version: '7.0.0' }))?.reason,
-		).toBe('no_verified_release');
+		).toBe('unreleased_not_allowed');
 		const noManifest = await installedTree(false);
 		expect(
 			(await reasonOf({ treeRoot: noManifest, backupRoot, digest: DIGEST, version: '7.0.0' }))

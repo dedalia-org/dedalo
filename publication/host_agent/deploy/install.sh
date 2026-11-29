@@ -31,7 +31,7 @@
 # Library mode (the tests): `set -- --lib; . deploy/install.sh` defines the functions and does
 # not run main. The library functions (verify_bun, check_tree, tree_digest, family_of,
 # refuse_host, refuse_kernel, hold_install_lock, pick_asset, kit_names_ok, kit_types_ok,
-# verify_kit, fetch_https) use POSIX tools plus $SHA256 (and hold_install_lock util-linux flock,
+# verify_kit, kit_unreleased_notice, fetch_https) use POSIX tools plus $SHA256 (and hold_install_lock util-linux flock,
 # fetch_https curl) only; GNU-only forms (stat -c) are confined to main and the
 # re-run trust check, which run only on Linux. There is no `set -e`: a function that dies inside
 # `$(…)` exits only that subshell, so every such assignment in main ends `|| exit 3`.
@@ -61,6 +61,9 @@ KIT_MANIFEST_NAME=MANIFEST
 KIT_DRAFT_NAME=draft.json
 KIT_INSTALL_NAME=install.sh
 KIT_SOURCE_DIR=source
+# Present only in a kit built by a work system with no verified release (its one line: the kit's
+# marked release id). Listed in the MANIFEST like any file; main prints it after verify_kit.
+KIT_UNRELEASED_NAME=UNRELEASED_BUILD
 KIT_PATH_RE='^[A-Za-z0-9._@+-]+(/[A-Za-z0-9._@+-]+)*$'
 KIT_DOT_SEGMENT_RE='(^|/)\.\.?(/|$)'
 KIT_MAX_ENTRIES=20000
@@ -269,6 +272,15 @@ verify_kit() {
     if [ -L "$_kit/$_need" ] || [ ! -f "$_kit/$_need" ]; then die "the kit has no $_need"; fi
   done
   [ -d "$_kit/$KIT_SOURCE_DIR" ] || die "the kit has no $KIT_SOURCE_DIR/ directory"
+  return 0
+}
+
+# kit_unreleased_notice <verified kit dir> <kit name>: says, on stdout, that the kit is an
+# UNRELEASED BUILD when it carries KIT_UNRELEASED_NAME (verify_kit has already held that file to
+# the MANIFEST); its id is printed through a closed character set. Silent for any other kit.
+kit_unreleased_notice() {
+  [ -f "$1/$KIT_UNRELEASED_NAME" ] || return 0
+  printf 'kit %s: UNRELEASED BUILD %s (built by a work system with no verified release, from its own files)\n' "$2" "$(sed -n 1p "$1/$KIT_UNRELEASED_NAME" | tr -cd '0-9A-Za-z._-')"
   return 0
 }
 
@@ -544,6 +556,7 @@ main() {
     mkdir -m 0700 "$STAGE/kit" || die 'cannot create the kit stage'
     tar -xzf "$_kitcopy" -C "$STAGE/kit" --no-same-owner --no-same-permissions || die 'tar could not extract the kit'
     verify_kit "$STAGE/kit"
+    kit_unreleased_notice "$STAGE/kit" "$KIT"
     mv "$STAGE/kit/$KIT_SOURCE_DIR" "$STAGE/source" || die 'cannot stage the kit source'
     if ! cp "$STAGE/kit/$KIT_DRAFT_NAME" "$STAGE/draft.json" || ! chmod 0600 "$STAGE/draft.json"; then die "cannot stage the kit's draft"; fi
     DRAFT=$KIT

@@ -348,6 +348,15 @@ release, state outside the code:
   `push_apis` (root) may push one; the confirmed-boot hook and the reconcile registry may not
   (`unreleased_needs_root_push`). Engine: `src/core/publication_host/release_id.ts`,
   `unreleased_build.ts`. Gate: `test/unit/publication_host_unreleased_build_native.test.ts`.
+  **The panel's kit (§9.14) follows the same decision**: with no verified release, root's
+  `build_kit` (and only it: `allowUnreleased`) builds the kit from the tree's own kit source —
+  the agent package minus test material, the Bun pins, the `SOURCE_MANIFEST` files the draft
+  ships — named `<version>_<digest7>-unreleased` by the digest of exactly those files (its own
+  domain), each re-hashed when read. The kit carries the top-level file `UNRELEASED_BUILD` (one
+  line: the id), listed in its `MANIFEST`; `install.sh` prints it after `verify_kit`
+  (`kit_unreleased_notice`). A host on a marked id reads `api_vN` **warn**, `unreleased build
+  <id>`. Gate: `test/unit/publication_host_unreleased_kit_native.test.ts`,
+  `publication/host_agent/tests/init_install_kit.test.ts`.
 - **Bundle = gzip'd ustar, parsed in-process** (`publication/host_agent/src/releases/ustar.ts`).
   There is no system `tar`, so there are no GNU-vs-BSD differences, and validation and
   extraction are one code path. Only entry types `0` (file) and `5` (dir) are allowed,

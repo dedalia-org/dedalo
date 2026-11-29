@@ -10,6 +10,16 @@
  * release) or a manifest without the kit census is refused, naming `bun run hostagent:pack` —
  * the CLI that packs a checkout. The kit never carries what was not verified.
  *
+ * NO VERIFIED RELEASE = AN UNRELEASED BUILD (owner decision 2026-11-29, the kit follows the API
+ * bundles: WC-2026-11-29-publication-api-unreleased-build, addendum). A process with no install
+ * digest over a tree with no install stamp builds the kit from its OWN tree: the census of the
+ * kit's source as it stands (the agent package minus test material, the Bun pins, the
+ * SOURCE_MANIFEST files) is the build's manifest, its digest (its own domain) names the kit
+ * `<version>_<digest7>-unreleased`, every file is still re-hashed against that census when it is
+ * read, and the kit carries the mark (kit.ts KIT_UNRELEASED_NAME, listed in its MANIFEST). Only a
+ * caller that ALLOWS it builds one (`allowUnreleased`: root's build_kit). A process WITH a digest
+ * never takes that road: its refusals are unchanged.
+ *
  * DEPENDENCIES — NO NEW DOOR. The agent's production node_modules are installed exactly where and
  * how the work system already installs release dependencies for the Publication API v2 bundles
  * (api_bundles.ts): under the code updater's backup root (`<backup>/.pubapi_build/<release>/`),
@@ -32,13 +42,15 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { draftServesV1 } from '../../../publication/host_agent/src/provision/init/draft.ts';
 import { projectRoot } from '../../config/env.ts';
 import { resolveCodeBackupRoot } from '../update/code_update.ts';
 import { INSTALLED_DIGEST } from '../update/install_stamp.ts';
 import {
+	censusPublicationTree,
+	KIT_PIN_FILES,
 	manifestKitFiles,
 	PUBLICATION_AGENT_ROOT,
 	type PublicationManifest,
@@ -65,20 +77,26 @@ import {
 	draftVerdictFrom,
 	excludedFromKit,
 	INSTALL_SH_REL,
+	KIT_UNRELEASED_NAME,
 	type KitConstants,
 	type KitFile,
 	kitConstants,
 	kitFileName,
 	PackRefused,
 } from './kit.ts';
+import { type ReleaseKind, releaseKindOfId, UNRELEASED_RELEASE_ID } from './release_id.ts';
+import { treeIsStamped, unreleasedDigest, unreleasedReleaseId } from './unreleased_build.ts';
 
 export const KITS_DIR = 'kits';
 /** How long the draft judge may run (it parses one small file). */
 export const KIT_JUDGE_TIMEOUT_MS = 60_000;
 const SHA256_HEX = /^[0-9a-f]{64}$/;
+/** Domain separation: a kit's census digest is never the API tree's of the same bytes. */
+export const KIT_UNRELEASED_DIGEST_DOMAIN = 'dedalo-publication-host-kit-unreleased-build/1';
 
 export type KitBuildReason =
 	| 'no_verified_release'
+	| 'unreleased_not_allowed'
 	| 'unsafe_seams'
 	| 'missing_manifest'
 	| 'digest_mismatch'
@@ -109,6 +127,8 @@ export interface PanelKit {
 	name: string;
 	instance: string;
 	release: string;
+	/** The kind `release` spells: a verified release's kit, or an unreleased build's. */
+	kind: ReleaseKind;
 	sha256: string;
 	size: number;
 	built_at: string;
@@ -127,6 +147,20 @@ export interface KitBuildSeams {
 	installDeps?: (agentDir: string) => Promise<void>;
 	/** The draft judge (default: the agent's parseDraft in a child Bun). */
 	judge?: (agentDir: string, draftPath: string) => Promise<DraftVerdict>;
+}
+
+/** Who is asking: only root's build_kit may build the kit of an UNRELEASED build. */
+export interface KitBuildOptions {
+	allowUnreleased?: boolean;
+}
+
+/** What a kit is built from: the release it is named after and the manifest its files are held to. */
+interface KitSource {
+	release: string;
+	/** The verified archive digest, or the unreleased census digest (the sidecar's identity). */
+	digest: string;
+	/** Re-proved on every call for a verified release; the census itself for an unreleased build. */
+	manifest: () => Promise<PublicationManifest>;
 }
 
 interface Context {
@@ -202,6 +236,82 @@ function releaseOf(ctx: Context): string {
 
 function sha256Hex(data: Uint8Array | string): string {
 	return new Bun.CryptoHasher('sha256').update(data).digest('hex');
+}
+
+/** The kit's source: the verified release when the process has a digest, else the unreleased build. */
+async function kitSource(ctx: Context, draft: PanelDraft): Promise<KitSource> {
+	if (ctx.digest === null) return unreleasedKitSource(ctx, draftServesV1(draft));
+	return verifiedKitSource(ctx);
+}
+
+/** Is `key` an agent file the kit ships (not test material)? */
+function shippedAgentKey(key: string): boolean {
+	return !excludedFromKit(key.slice(AGENT_REL.length + 1));
+}
+
+/** One file outside the agent tree (a pin, a SOURCE_MANIFEST file): its sha256, or null when absent. */
+async function censusFile(ctx: Context, key: string): Promise<string | null> {
+	const read = await readBundleFile(join(ctx.treeRoot, key));
+	if (read.kind === 'file') return sha256Hex(read.data);
+	const absent = (await stat(join(ctx.treeRoot, key)).catch(() => null)) === null;
+	if (absent && read.kind !== 'symlink') return null;
+	throw new KitBuildError('not_regular_file', `kit refused (not_regular_file): ${key}`, [key]);
+}
+
+/**
+ * The SOURCE_MANIFEST's single files THIS kit ships, read from the tree's own install.sh
+ * (absent → none): the optional ones (the v1 sample) only for a draft that serves v1, exactly
+ * as otherSourceFiles packs them — the census names what the kit carries, nothing more.
+ */
+async function sourceManifestFiles(ctx: Context, servesV1: boolean): Promise<string[]> {
+	const read = await readBundleFile(join(ctx.treeRoot, INSTALL_SH_REL));
+	if (read.kind !== 'file') return [];
+	const constants = kitConstants(new TextDecoder().decode(read.data));
+	return constants.sourceManifest
+		.filter((entry) => entry.kind === 'file')
+		.filter((entry) => servesV1 || !constants.sourceOptional.includes(entry.path))
+		.map((entry) => entry.path);
+}
+
+/** The agent package as the kit ships it (no test material); an entry that is not a regular file refuses. */
+async function agentCensus(ctx: Context): Promise<Record<string, string>> {
+	const agent = await censusPublicationTree(ctx.treeRoot, PUBLICATION_AGENT_ROOT, shippedAgentKey);
+	if (agent.irregular.length === 0) return agent.files;
+	throw new KitBuildError(
+		'not_regular_file',
+		`kit refused (not_regular_file): ${agent.irregular.slice(0, 20).join(', ')}`,
+		agent.irregular,
+	);
+}
+
+/**
+ * THE UNRELEASED KIT SOURCE (see the header): the census of exactly what the kit ships from the
+ * tree, as it stands, and the marked id its digest gives. A stamped tree is an update awaiting
+ * its restart — refused, never built unreleased.
+ */
+async function unreleasedKitSource(ctx: Context, servesV1: boolean): Promise<KitSource> {
+	if (await treeIsStamped(ctx.treeRoot)) {
+		throw new KitBuildError(
+			'digest_mismatch',
+			'kit refused (digest_mismatch): this process has no verified release but the tree on disk carries an install stamp (an update is waiting for its restart)',
+		);
+	}
+	const agent = await agentCensus(ctx);
+	const files: Record<string, string> = { ...agent };
+	for (const key of new Set([...KIT_PIN_FILES, ...(await sourceManifestFiles(ctx, servesV1))])) {
+		const sha = await censusFile(ctx, key);
+		if (sha !== null) files[key] = sha;
+	}
+	const digest = unreleasedDigest(files, KIT_UNRELEASED_DIGEST_DOMAIN);
+	const release = unreleasedReleaseId(ctx.version, digest);
+	if (release === null || Object.keys(agent).length === 0) {
+		throw new KitBuildError(
+			'no_verified_release',
+			"kit refused (no_verified_release): this tree has no agent package, or this engine's version does not make a release id",
+		);
+	}
+	const manifest: PublicationManifest = { version: 1, digest, files };
+	return { release, digest, manifest: async () => manifest };
 }
 
 function kitPaths(
@@ -473,6 +583,7 @@ function kitOf(sidecar: Sidecar, file: string): PanelKit {
 		name: sidecar.name,
 		instance: sidecar.instance,
 		release: sidecar.release,
+		kind: releaseKindOfId(sidecar.release) === 'unreleased' ? 'unreleased' : 'verified',
 		sha256: sidecar.sha256,
 		size: sidecar.size,
 		built_at: sidecar.built_at,
@@ -483,7 +594,9 @@ function kitOf(sidecar: Sidecar, file: string): PanelKit {
 
 /**
  * The cached kit of `name` for THIS release and THESE draft bytes, re-hashed — or null (none,
- * stale, or altered on disk). Never builds. A tree without a verified release has none.
+ * stale, or altered on disk). Never builds. With no verified release, "this release" is the
+ * unreleased build of the kit's source AS IT STANDS (its census is taken here: about a hundred
+ * small files), so a kit built from an earlier state of the tree is not this one.
  */
 export async function cachedPanelKit(
 	name: string,
@@ -491,32 +604,37 @@ export async function cachedPanelKit(
 	seams: KitBuildSeams = {},
 ): Promise<PanelKit | null> {
 	const ctx = resolveContext(seams);
-	const release = releaseOrNull(ctx);
-	if (release === null) return null;
-	const paths = kitPaths(ctx.backupRoot, release, name);
+	const source = await kitSourceOrNull(ctx, draft);
+	return source === null ? null : cachedKitOf(name, draft, ctx, source);
+}
+
+async function cachedKitOf(
+	name: string,
+	draft: PanelDraft,
+	ctx: Context,
+	source: KitSource,
+): Promise<PanelKit | null> {
+	const paths = kitPaths(ctx.backupRoot, source.release, name);
 	const sidecar = await readSidecar(paths.sidecar);
-	if (
-		sidecar === null ||
-		!sidecarIsCurrent(sidecar, { name, release, digest: ctx.digest, draft })
-	) {
-		return null;
-	}
+	const want = { name, release: source.release, digest: source.digest, draft };
+	if (sidecar === null || !sidecarIsCurrent(sidecar, want)) return null;
 	return (await fileSha256(paths.kit)) === sidecar.sha256 ? kitOf(sidecar, paths.kit) : null;
 }
 
-/** This tree's verified release, or null (a tree without one has no cached kit). */
-function releaseOrNull(ctx: Context): string | null {
+/** This tree's kit source, or null (a tree that can name none has no cached kit). */
+async function kitSourceOrNull(ctx: Context, draft: PanelDraft): Promise<KitSource | null> {
 	try {
-		return releaseOf(ctx);
-	} catch {
-		return null;
+		return await kitSource(ctx, draft);
+	} catch (error) {
+		if (error instanceof KitBuildError) return null;
+		throw error;
 	}
 }
 
-/** Was this sidecar written for THIS name, release, install digest and draft bytes? */
+/** Was this sidecar written for THIS name, release, source digest and draft bytes? */
 function sidecarIsCurrent(
 	sidecar: Sidecar,
-	want: { name: string; release: string; digest: Context['digest']; draft: PanelDraft },
+	want: { name: string; release: string; digest: string; draft: PanelDraft },
 ): boolean {
 	return (
 		sidecar.name === want.name &&
@@ -526,13 +644,21 @@ function sidecarIsCurrent(
 	);
 }
 
+/** The mark an unreleased build's kit carries (kit.ts KIT_UNRELEASED_NAME); none for a verified one. */
+function unreleasedMark(release: string): KitFile[] {
+	if (releaseKindOfId(release) !== 'unreleased') return [];
+	const bytes = new TextEncoder().encode(`${release}\n`);
+	return [{ path: KIT_UNRELEASED_NAME, bytes, executable: false }];
+}
+
 async function buildFresh(
 	name: string,
 	draft: PanelDraft,
 	ctx: Context,
-	release: string,
+	source: KitSource,
 ): Promise<PanelKit> {
-	const manifest = await verifiedManifest(ctx);
+	const release = source.release;
+	const manifest = await source.manifest();
 	const paths = kitPaths(ctx.backupRoot, release, name);
 	await mkdir(paths.dir, { recursive: true });
 	await rm(paths.sidecar, { force: true });
@@ -544,7 +670,7 @@ async function buildFresh(
 		const { files, constants } = await collect(ctx, manifest, draft, scratch);
 		let kit: { bytes: Uint8Array; sha256: string };
 		try {
-			kit = await buildKit(files, constants);
+			kit = await buildKit([...unreleasedMark(release), ...files], constants);
 		} catch (error) {
 			if (error instanceof PackRefused)
 				throw new KitBuildError('kit_refused', `kit refused (kit_refused): ${error.message}`);
@@ -563,7 +689,7 @@ async function buildFresh(
 			name,
 			instance: draft.instance,
 			release,
-			digest: ctx.digest as string,
+			digest: source.digest,
 			draft_sha256: sha256Hex(draftJson(draft)),
 			sha256: kit.sha256,
 			size: kit.bytes.length,
@@ -579,26 +705,89 @@ async function buildFresh(
 	}
 }
 
-/** The kit of `name` for the installed release: the cache, or a fresh build. Throws KitBuildError. */
+/**
+ * The kit of `name` for the release this process runs — its verified release, or (only when the
+ * caller allows it) the unreleased build of its own tree: the cache, or a fresh build. Throws
+ * KitBuildError.
+ */
 export async function buildPanelKit(
 	name: string,
 	draft: PanelDraft,
 	seams: KitBuildSeams = {},
+	options: KitBuildOptions = {},
 ): Promise<PanelKit> {
 	const ctx = resolveContext(seams);
-	const release = releaseOf(ctx);
+	if (ctx.digest === null) return buildUnreleasedKit(name, draft, ctx, options);
+	const source = verifiedKitSource(ctx);
+	return sharedKitBuild(ctx, source.release, name, draft, () => kitFrom(name, draft, ctx, source));
+}
+
+/** A process with a digest: its verified release, whose manifest is re-proved on every read. */
+function verifiedKitSource(ctx: Context): KitSource {
+	return {
+		release: releaseOf(ctx),
+		digest: ctx.digest as string,
+		manifest: () => verifiedManifest(ctx),
+	};
+}
+
+/**
+ * THE CALLER RULE, before anything is read: a process with no verified release builds a kit only
+ * where it is allowed (root's build_kit). The build is registered in flight BEFORE its census
+ * (under UNRELEASED_IN_FLIGHT, its id not known yet), so a removal started right after still waits.
+ */
+function buildUnreleasedKit(
+	name: string,
+	draft: PanelDraft,
+	ctx: Context,
+	options: KitBuildOptions,
+): Promise<PanelKit> {
+	if (options.allowUnreleased !== true) {
+		throw new KitBuildError(
+			'unreleased_not_allowed',
+			'kit refused (unreleased_not_allowed): this work system has no verified release — the kit of an unreleased build is built only by the root user from the panel (Build kit)',
+		);
+	}
+	return sharedKitBuild(ctx, UNRELEASED_IN_FLIGHT, name, draft, async () =>
+		kitFrom(name, draft, ctx, await unreleasedKitSource(ctx, draftServesV1(draft))),
+	);
+}
+
+/** The in-flight slot of an unreleased build (not a release id: no cache dir is ever named so). */
+const UNRELEASED_IN_FLIGHT = 'unreleased';
+
+function inFlightPrefix(ctx: Context, release: string, name: string): string {
+	return `${ctx.backupRoot}\u0000${release}\u0000${name}\u0000`;
+}
+
+/** One build per backupRoot + release + name + DRAFT at a time (kitBuildsInFlight). */
+function sharedKitBuild(
+	ctx: Context,
+	release: string,
+	name: string,
+	draft: PanelDraft,
+	build: () => Promise<PanelKit>,
+): Promise<PanelKit> {
 	// keyed by the DRAFT too: a build of a removed-and-recreated name is never another draft's
-	const key = `${ctx.backupRoot}\u0000${release}\u0000${name}\u0000${sha256Hex(draftJson(draft))}`;
+	const key = `${inFlightPrefix(ctx, release, name)}${sha256Hex(draftJson(draft))}`;
 	const running = kitBuildsInFlight.get(key);
 	if (running !== undefined) return running;
-	const job = (async () => {
-		await verifiedManifest(ctx); // a cache hit is re-proved like a build (the tree may have drifted)
-		return (
-			(await cachedPanelKit(name, draft, seams)) ?? (await buildFresh(name, draft, ctx, release))
-		);
-	})().finally(() => kitBuildsInFlight.delete(key));
+	const job = build().finally(() => kitBuildsInFlight.delete(key));
 	kitBuildsInFlight.set(key, job);
 	return job;
+}
+
+/** The cache or a fresh build, from a named source. */
+async function kitFrom(
+	name: string,
+	draft: PanelDraft,
+	ctx: Context,
+	source: KitSource,
+): Promise<PanelKit> {
+	await source.manifest(); // a cache hit is re-proved like a build (the tree may have drifted)
+	return (
+		(await cachedKitOf(name, draft, ctx, source)) ?? (await buildFresh(name, draft, ctx, source))
+	);
 }
 
 /** The kit's bytes, re-hashed at read time (null when it is gone or altered). */
@@ -611,21 +800,33 @@ export async function readPanelKit(kit: PanelKit): Promise<Uint8Array | null> {
 	}
 }
 
-/** Removes the cached kit of `name` for this release (a removed or paired draft). Never throws. */
+/**
+ * Removes the cached kit of `name` (a removed or paired draft): this release's, or — with no
+ * verified release — the kit of EVERY unreleased build still cached (the tree may have moved on
+ * since it was built; nothing is hashed to find them). Never throws.
+ */
 export async function removePanelKit(name: string, seams: KitBuildSeams = {}): Promise<void> {
 	try {
 		const ctx = resolveContext(seams);
-		const release = releaseOf(ctx);
+		const slot = ctx.digest === null ? UNRELEASED_IN_FLIGHT : releaseOf(ctx);
 		// a build of this name still running would land its kit AFTER the removal: wait for it
-		const prefix = `${ctx.backupRoot}\u0000${release}\u0000${name}\u0000`;
+		const prefix = inFlightPrefix(ctx, slot, name);
 		const running = [...kitBuildsInFlight]
 			.filter(([key]) => key.startsWith(prefix))
 			.map(([, job]) => job);
 		await Promise.allSettled(running);
-		const paths = kitPaths(ctx.backupRoot, release, name);
-		await rm(paths.kit, { force: true });
-		await rm(paths.sidecar, { force: true });
+		for (const release of ctx.digest === null ? await unreleasedCacheDirs(ctx) : [slot]) {
+			const paths = kitPaths(ctx.backupRoot, release, name);
+			await rm(paths.kit, { force: true });
+			await rm(paths.sidecar, { force: true });
+		}
 	} catch {
-		// no verified release: there is no cache to remove
+		// nothing names a release here: there is no cache to remove
 	}
+}
+
+/** The unreleased release dirs in the build cache. */
+async function unreleasedCacheDirs(ctx: Context): Promise<string[]> {
+	const onDisk = await readdir(join(ctx.backupRoot, API_BUILD_DIR)).catch(() => [] as string[]);
+	return onDisk.filter((dir) => UNRELEASED_RELEASE_ID.test(dir));
 }

@@ -30,6 +30,15 @@
 import { createHash } from 'node:crypto';
 import { type BundleWriterEntry, compareBundlePaths, writeBundle } from './bundle_writer.ts';
 
+/**
+ * AN UNRELEASED BUILD'S MARK (WC-2026-11-29-publication-api-unreleased-build, addendum): a kit
+ * built by a work system with no verified release carries this top-level file — its one line is
+ * the kit's marked release id — so the kit's MANIFEST names it (`<sha256>  UNRELEASED_BUILD`)
+ * and install.sh prints it after verifying the kit. A kit of a verified release never has it.
+ * install.sh spells the same name (deploy/install.sh; the gate holds the two equal).
+ */
+export const KIT_UNRELEASED_NAME = 'UNRELEASED_BUILD';
+
 /** publication/host_agent, relative to the repo root (the kit's tree entry). */
 export const AGENT_REL = 'publication/host_agent';
 export const INSTALL_SH_REL = `${AGENT_REL}/deploy/install.sh`;

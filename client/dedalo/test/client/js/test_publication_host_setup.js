@@ -674,11 +674,32 @@ describe('PUBLICATION HOST SETUP (New publication host)', function () {
 
 	it('RELEASE KIND: the setup block says, before Propose and First use, which kind of release this work system pushes; the First use confirm repeats it', async () => {
 		const unreleased = Object.assign(
-			value([draft_row({ state: 'paired', paired_as: 'museum_www', install: null })]),
+			value([
+				draft_row({
+					state: 'paired',
+					paired_as: 'museum_www',
+					install: null,
+					kit: {
+						name: 'museum_org',
+						instance: 'museum_org',
+						release: '7.0.0_a1b2c3d-unreleased',
+						kind: 'unreleased',
+						sha256: 'a'.repeat(64),
+						size: 10,
+						built_at: '2026-11-29T00:00:00.000Z',
+						file_name: 'dedalo_publication_host_kit_museum_org.tar.gz',
+					},
+				}),
+			]),
 			{ api_lockstep: { release_kind: 'unreleased', engine_release: null, rows: [] } },
 		);
 		const self = build_widget(unreleased);
 		const content = await mount(self);
+		assert.include(
+			content.querySelector('.publication_host_draft').textContent,
+			'unreleased build 7.0.0_a1b2c3d-unreleased',
+			"the kit of an unreleased build is named as one on the draft's card",
+		);
 		const note = content.querySelector('.new_publication_host > .release_kind');
 		assert.ok(note, 'the kind is said in the setup block');
 		assert.isTrue(note.classList.contains('release_kind_unreleased'));

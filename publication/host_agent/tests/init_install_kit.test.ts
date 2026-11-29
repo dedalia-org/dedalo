@@ -182,6 +182,29 @@ describe('verify_kit (after extraction, before use)', () => {
     expect(run.code).toBe(0);
   });
 
+  test('an UNRELEASED BUILD kit: its mark is held to the MANIFEST like any file, and the notice names the id; a kit without it says nothing', () => {
+    const NAME = shConst('KIT_UNRELEASED_NAME');
+    const notice = () => lib('kit_unreleased_notice', KIT, 'kit.tar.gz');
+    expect(notice()).toEqual({ code: 0, out: '', err: '' });
+    // the mark, NOT listed: an extra file, refused like any other
+    put(NAME, '7.0.0_a1b2c3d-unreleased\n');
+    expect(verify().err).toContain(`the kit holds '${NAME}', which its MANIFEST does not list`);
+    // listed: the kit verifies, and the notice says what it is
+    put(KIT_MANIFEST_NAME, manifestOf({ ...FILES, [NAME]: '7.0.0_a1b2c3d-unreleased\n' }));
+    expect(verify().code).toBe(0);
+    expect(notice().out).toBe(
+      'kit kit.tar.gz: UNRELEASED BUILD 7.0.0_a1b2c3d-unreleased (built by a work system with no verified release, from its own files)\n',
+    );
+    // a mark whose bytes are not the MANIFEST's is a tampered kit
+    put(NAME, '7.0.0_a1b2c3d\n');
+    expect(verify().code).toBe(3);
+    // whatever the file holds, only the closed character set reaches the terminal
+    put(NAME, '7.0.0_\u001b[31mx;$(id)\n');
+    expect(notice().out).toContain('UNRELEASED BUILD 7.0.0_31mxid ');
+    // main prints it right after the kit is verified
+    expect(TEXT).toMatch(/verify_kit "\$STAGE\/kit"\n\s+kit_unreleased_notice "\$STAGE\/kit" "\$KIT"\n/);
+  });
+
   test('a tampered file is refused, naming it', () => {
     put(`${KIT_SOURCE_DIR}/.bun-version`, '1.4.4\n');
     const run = verify();

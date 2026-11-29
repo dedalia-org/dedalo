@@ -11,7 +11,7 @@ import { handle_api_error } from '../../../../common/js/error_dispatch.js';
 import { error_text } from '../../../../common/js/render_api_error.js';
 import { ui } from '../../../../common/js/ui.js';
 import { fact_row, section } from '../../update_code/js/render_update_status.js';
-import { release_kind_text } from './render_api_lockstep.js';
+import { release_kind_text, release_text } from './render_api_lockstep.js';
 
 /**
  * RENDER_NEW_HOST
@@ -312,7 +312,12 @@ const render_draft = function (self, row, parent, body_response, release_kind = 
 		true,
 	);
 	if (kit) {
-		fact_row(facts, get_label.publication_hosts_kit_release || 'Kit release', kit.release, true);
+		fact_row(
+			facts,
+			get_label.publication_hosts_kit_release || 'Kit release',
+			release_text(kit.release, kit.kind),
+			true,
+		);
 	}
 
 	const awaiting = row.state !== 'paired';

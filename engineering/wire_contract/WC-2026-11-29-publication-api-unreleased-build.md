@@ -95,3 +95,50 @@
   client `test_publication_api_lockstep.js`, `test_publication_host_setup.js`;
   `scripts/publication_host_engine_drill.ts` (the live-checkout row now reads the panel's
   `release_kind`).
+
+## Addendum 2026-11-29 — the kit follows the same decision; a host on a marked id is a WARN
+
+Owner decision (same day): the panel's kit is built from a checkout too, as an unreleased build,
+marked the same way; and the per-host API check of a marked id is a warning, never ok. This
+supersedes the "Not changed: the kit" clause above.
+
+- **kit source** (`kit_build.ts`): a process with no install digest over a tree with no install
+  stamp builds the kit from the census of exactly what the kit ships — `publication/host_agent/**`
+  minus the kit's test material (`KIT_AGENT_EXCLUDES`), the Bun pin files, and the
+  `SOURCE_MANIFEST` single files this draft carries (the v1 sample only for a draft that serves
+  v1). Digest: the same formula as the API build under its own domain
+  (`dedalo-publication-host-kit-unreleased-build/1`), so a kit id is never an API id of the same
+  bytes; id `<version>_<digest7>-unreleased`. The census is the build's manifest: every file is
+  re-hashed against it when read (`drift`, named, no kit left). The kit's `node_modules` are
+  covered through the censused `bun.lock`, as for v2. A stamped tree under a digest-less process
+  is `digest_mismatch` (was `no_verified_release`). A process WITH a digest is unchanged.
+  The id depends on the draft's API set, because the file set does.
+- **the caller rule**: `buildPanelKit(name, draft, seams, { allowUnreleased })`, default false →
+  `KitBuildError('unreleased_not_allowed')`, nothing created. Only the root-only `build_kit`
+  action sets it. Dirty tree: built, as for the API bundles, for the same reasons.
+- **the mark in the kit**: a top-level file `UNRELEASED_BUILD` (`kit.ts KIT_UNRELEASED_NAME`;
+  one line, the kit's id), so the kit's `MANIFEST` carries `<sha256>  UNRELEASED_BUILD`. The
+  kit format line and `verify_kit` are unchanged (the mark is one more listed file: unlisted or
+  altered, the kit is refused like any other). `install.sh` gains `KIT_UNRELEASED_NAME` and
+  `kit_unreleased_notice`, called right after `verify_kit`: `kit <file>: UNRELEASED BUILD <id>
+  (built by a work system with no verified release, from its own files)`, the id through a
+  closed character set. A verified kit carries no such file.
+- **panel**: a draft row's `kit` gains `kind: 'verified' | 'unreleased'`; the client shows
+  `Kit release: unreleased build <id>`; `build_kit` answers `OK. Kit <file> built for UNRELEASED
+  BUILD <id> (this work system's own tree; it has no verified release): sha256 …`. New refusal
+  sentence `unreleased_not_allowed`; `no_verified_release` now means the tree can name no build
+  at all.
+- **cache**: `cachedPanelKit` censuses the kit source (about a hundred small files) to name
+  "this" build — a kit of an earlier state of the tree is not offered for download;
+  `removePanelKit` removes the draft's kit of EVERY cached unreleased build, hashing nothing.
+- **host check** (`host_status.ts apiCheck`): a host whose current id is marked reads
+  `api_v1|api_v2` **`warn`**, detail `unreleased build <id>` (was `ok`, detail the bare id). A
+  verified id is unchanged.
+- **Gate reconciliation:** TS-only, no parity gate or fixture. New:
+  `test/unit/publication_host_unreleased_kit_native.test.ts` (digest re-derived from the source
+  the kit carries, v2-only and v1; the mark and its MANIFEST line; the caller rule; drift during
+  the build; cache and removal; a verified kit carries no mark). Agent:
+  `tests/init_install_kit.test.ts` (the mark held to the MANIFEST; the notice; its character
+  set). Updated: `publication_host_host_status_native` (warn), `publication_host_setup_native`
+  (digest-less process over a stamped tree = `digest_mismatch`), client
+  `test_publication_host_setup.js`.

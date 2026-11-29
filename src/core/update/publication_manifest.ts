@@ -224,14 +224,20 @@ async function hashAll(treeRoot: string, keys: readonly string[]): Promise<Recor
  * and hash, with no stamp and no manifest involved. The unreleased build of a tree with no
  * verified release (core/publication_host/unreleased_build.ts) is defined by it, so the file set
  * an unreleased bundle carries is, by construction, the set a release would manifest. Entries
- * that are not regular files are returned, never hashed: the caller refuses them.
+ * that are not regular files are returned, never hashed: the caller refuses them. `keep` narrows
+ * the census to the keys a caller ships (the kit drops the agent's test material): a key it
+ * rejects is neither hashed nor reported.
  */
 export async function censusPublicationTree(
 	treeRoot: string,
 	rel: string,
+	keep: (key: string) => boolean = () => true,
 ): Promise<{ files: Record<string, string>; irregular: string[] }> {
 	const listing = await listPublicationTree(treeRoot, rel);
-	return { files: await hashAll(treeRoot, listing.files), irregular: listing.irregular };
+	return {
+		files: await hashAll(treeRoot, listing.files.filter(keep)),
+		irregular: listing.irregular.filter(keep),
+	};
 }
 
 async function writeManifestFile(treeRoot: string, manifest: PublicationManifest): Promise<void> {

@@ -200,6 +200,16 @@ export interface SetupDeps {
 
 export type SetupDepsLoader = () => Promise<SetupDeps>;
 
+/**
+ * The panel's kit build: build_kit is root-only (requireRoot), and it is the ONE caller that may
+ * build the kit of an UNRELEASED build (kit_build.ts KitBuildOptions.allowUnreleased).
+ */
+export function rootKitBuild(
+	build: typeof import('../../publication_host/kit_build.ts').buildPanelKit,
+): SetupDeps['buildKit'] {
+	return (name, draft) => build(name, draft, {}, { allowUnreleased: true });
+}
+
 /** The activity verbs the panel writes (see SetupDeps.audit). */
 export type AuditVerb = 'SAVE' | 'DELETE';
 
@@ -243,7 +253,7 @@ export async function loadDefaultSetupDeps(): Promise<SetupDeps> {
 			agentDeps: await agentDepsInstalled(projectRoot),
 		}),
 		oneMachineInstall: drafts.oneMachineInstall,
-		buildKit: (name, draft) => kits.buildPanelKit(name, draft),
+		buildKit: rootKitBuild(kits.buildPanelKit),
 		cachedKit: (name, draft) => kits.cachedPanelKit(name, draft),
 		readKit: kits.readPanelKit,
 		removeKit: (name) => kits.removePanelKit(name),
@@ -390,7 +400,9 @@ function registryFailure(error: unknown): unknown {
 /** What a person reads for each kit refusal (engine-authored; kit_build.ts KitBuildReason). */
 export const KIT_REASON_SENTENCES: Readonly<Record<string, string>> = Object.freeze({
 	no_verified_release:
-		'This engine runs from a checkout, not a verified release: the panel ships only what the updater verified. Build the kit on the checkout with bun run hostagent:pack.',
+		'This work system has no verified release and its tree cannot name an unreleased build (no agent package, or an unreadable version). Build the kit on the checkout with bun run hostagent:pack.',
+	unreleased_not_allowed:
+		'This work system has no verified release: the kit of an unreleased build is built only by the root user, with Build kit.',
 	unsafe_seams: 'The kit build was asked for an unsafe location. This is a fault of this server.',
 	missing_manifest:
 		'This release has no publication manifest (installed before it existed): update the engine, or build the kit on a checkout with bun run hostagent:pack.',
@@ -716,10 +728,17 @@ const buildKitAction: Action = async (options, principal, loadDeps) => {
 	logLine('build_kit', name, principal, `sha256=${kit.sha256} release=${kit.release}`);
 	return {
 		data: kitSummary(kit),
-		msg: `OK. Kit ${kit.file_name} built for release ${kit.release}: sha256 ${kit.sha256}.`,
+		msg: `OK. Kit ${kit.file_name} built for ${kitReleaseLabel(kit)}: sha256 ${kit.sha256}.`,
 		extend: { running: false },
 	};
 };
+
+/** Which kind of release the kit was built from, said by name (never a bare marked id). */
+export function kitReleaseLabel(kit: Pick<PanelKit, 'release' | 'kind'>): string {
+	return kit.kind === 'unreleased'
+		? `UNRELEASED BUILD ${kit.release} (this work system's own tree; it has no verified release)`
+		: `release ${kit.release}`;
+}
 
 /** download_kit: the built kit's bytes (base64), re-hashed at read time, with its sha256. */
 const downloadKitAction: Action = async (options, principal, loadDeps) => {

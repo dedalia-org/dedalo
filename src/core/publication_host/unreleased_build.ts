@@ -60,9 +60,15 @@ export type UnreleasedBuild =
 	| { ok: true; releaseId: string; manifest: PublicationManifest }
 	| { ok: false; reason: UnreleasedRefusal; paths: string[] };
 
-/** The census digest (see the header). `files`: tree path → sha256 of the file's bytes. */
-export function unreleasedDigest(files: Readonly<Record<string, string>>): string {
-	const hash = createHash('sha256').update(`${UNRELEASED_DIGEST_DOMAIN}\n`);
+/**
+ * The census digest (see the header). `files`: tree path → sha256 of the file's bytes. `domain`
+ * separates what is being named: the API tree (the default) or the kit's source (kit_build.ts).
+ */
+export function unreleasedDigest(
+	files: Readonly<Record<string, string>>,
+	domain: string = UNRELEASED_DIGEST_DOMAIN,
+): string {
+	const hash = createHash('sha256').update(`${domain}\n`);
 	for (const key of Object.keys(files).sort()) hash.update(`${key}\u0000${files[key]}\n`);
 	return hash.digest('hex');
 }
@@ -74,7 +80,7 @@ export function unreleasedReleaseId(version: string, digest: string): string | n
 }
 
 /** Does the tree on disk carry a valid install stamp (a release landed under this process)? */
-async function treeIsStamped(treeRoot: string): Promise<boolean> {
+export async function treeIsStamped(treeRoot: string): Promise<boolean> {
 	try {
 		return parseInstallStamp(await readFile(join(treeRoot, INSTALL_STAMP_PATH), 'utf8')) !== null;
 	} catch {

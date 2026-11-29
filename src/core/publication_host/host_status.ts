@@ -35,6 +35,7 @@ import type { StatusCheck } from '../update/status.ts';
 import { AGENT_RELEASE_ID, type AgentStatus, type MediaProbe } from './agent_client.ts';
 import { publicationHostFingerprintMatches } from './pairing.ts';
 import type { PublicationHostRecord, RegistryError } from './registry.ts';
+import { releaseKindOfId } from './release_id.ts';
 import type { ExpectedRulesOutcome, NginxMapPanel } from './rules.ts';
 import type { HostRuntime } from './runtime.ts';
 import type { SecretPresenceOutcome } from './secrets.ts';
@@ -393,7 +394,16 @@ function apiCheck(api: 'v1' | 'v2', status: AgentStatus | null, engineVersion: s
 	if (!status.served_apis.includes(api)) return check(id, 'ok', NOT_SERVED);
 	const { current } = status.apis[api];
 	if (current === null) return check(id, 'warn', 'none');
+	return heldReleaseCheck(id, current, engineVersion);
+}
+
+/** The check of a release the host HOLDS: its shape, its kind, then its version. */
+function heldReleaseCheck(id: HostCheckId, current: string, engineVersion: string): HostCheck {
 	if (releaseId(current) === null) return check(id, 'warn', MALFORMED);
+	// An unreleased build is never "ok": the host serves code no update verified, and says so.
+	if (releaseKindOfId(current) === 'unreleased') {
+		return check(id, 'warn', `unreleased build ${current}`);
+	}
 	return current.split('_')[0] === engineVersion
 		? check(id, 'ok', current)
 		: check(id, 'warn', `${current} != ${engineVersion}`);
