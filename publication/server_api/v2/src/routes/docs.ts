@@ -29,11 +29,11 @@
  * problem+json. Documentation assets are not part of the data wire contract.
  */
 
-import { readFileSync, existsSync } from 'fs';
+import { existsSync, readFileSync } from 'fs';
 import { join } from 'path';
 import { config } from '../config';
-import { html, yaml, binary, json } from '../utils/response';
 import { stripBasePath } from '../utils/base-path';
+import { binary, html, json, yaml } from '../utils/response';
 
 /** Extension → Content-Type for the renderer bundles. Unknown types fall back to
  *  octet-stream: a served asset never guesses a type it cannot vouch for. */
@@ -579,7 +579,7 @@ export async function handleOpenApiSpec(_req: Request): Promise<Response> {
 }
 
 /** The spec file's `servers:` block: one entry, the default deployment. Matched exactly, once. */
-const SERVERS_BLOCK = /^servers:\n  - url: [^\n]*\n    description: [^\n]*$/gm;
+const SERVERS_BLOCK = /^servers:\n {2}- url: [^\n]*\n {4}description: [^\n]*$/gm;
 
 /**
  * The spec with `servers` naming THIS deployment's mount path (BASE_PATH, `/` when served

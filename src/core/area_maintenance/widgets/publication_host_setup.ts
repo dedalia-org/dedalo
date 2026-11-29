@@ -294,37 +294,51 @@ function ownUserName(): string | null {
  * block then installs them, and the install is what reports a broken tree. Async (request path).
  */
 export async function agentDepsInstalled(root: string): Promise<boolean> {
-	const { access, lstat, readFile } = await import('node:fs/promises');
 	const { AGENT_IN_TREE_CACHE } = await import('../../publication_host/drafts.ts');
 	const agentDir = join(root, 'publication', 'host_agent');
 	// The development packages are the judged tree's OWN devDependencies — the list init's
 	// AGENT_DEV_DEPENDENCIES is held equal to (tests/provision_plan.test.ts) — read here, not
 	// imported: the engine reaches the agent package only through its admitted leaves.
-	let devNames: string[];
+	const devNames = await installedRuntimeDeps(agentDir);
+	if (devNames === null) return false;
+	const forbidden = [AGENT_IN_TREE_CACHE, ...devNames.map((name) => join('node_modules', name))];
+	for (const rel of forbidden) {
+		if (!(await provenAbsent(join(agentDir, rel)))) return false;
+	}
+	return true;
+}
+
+/** The agent's devDependencies when every runtime dependency is installed; null otherwise. */
+async function installedRuntimeDeps(agentDir: string): Promise<string[] | null> {
+	const { access, readFile } = await import('node:fs/promises');
 	try {
 		const manifest = JSON.parse(await readFile(join(agentDir, 'package.json'), 'utf8')) as {
 			dependencies?: Record<string, string>;
 			devDependencies?: Record<string, string>;
 		};
-		const names = Object.keys(manifest.dependencies ?? {});
-		devNames = Object.keys(manifest.devDependencies ?? {});
 		await Promise.all(
-			names.map((name) => access(join(agentDir, 'node_modules', name, 'package.json'))),
+			Object.keys(manifest.dependencies ?? {}).map((name) =>
+				access(join(agentDir, 'node_modules', name, 'package.json')),
+			),
 		);
+		return Object.keys(manifest.devDependencies ?? {});
 	} catch {
+		return null;
+	}
+}
+
+/**
+ * True only when `path` is ABSENT. Present (a file, a directory or a link): install.sh or init
+ * refuses the tree. Any other answer (EACCES…) is not proven absent: the block reinstalls.
+ */
+async function provenAbsent(path: string): Promise<boolean> {
+	const { lstat } = await import('node:fs/promises');
+	try {
+		await lstat(path);
 		return false;
+	} catch (error) {
+		return (error as NodeJS.ErrnoException).code === 'ENOENT';
 	}
-	const forbidden = [AGENT_IN_TREE_CACHE, ...devNames.map((name) => join('node_modules', name))];
-	for (const rel of forbidden) {
-		try {
-			await lstat(join(agentDir, rel));
-			return false; // present (a file, a directory or a link): install.sh or init refuses the tree
-		} catch (error) {
-			// absent is ready; any other answer (EACCES…) is not proven absent: the block reinstalls
-			if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return false;
-		}
-	}
-	return true;
 }
 
 /** The name of group `gid` in an /etc/group text, or null. */

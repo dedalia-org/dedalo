@@ -14,10 +14,10 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import type { Subprocess } from 'bun';
-import { stripBasePath } from '../src/utils/base-path';
-import { basePathSchema } from '../src/config';
 import { apiPathProblem } from '../../../host_agent/src/provision/layout';
+import { basePathSchema } from '../src/config';
 import { withDeploymentServers } from '../src/routes/docs';
+import { stripBasePath } from '../src/utils/base-path';
 
 const V2_ROOT = new URL('..', import.meta.url).pathname;
 const PAGES = ['/docs', '/docs/swagger', '/docs/scalar'] as const;

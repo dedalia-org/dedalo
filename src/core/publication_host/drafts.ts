@@ -681,16 +681,23 @@ export function instanceFromDomain(domain: string): string {
 		.replace(/[^a-z0-9]+/g, '_')
 		.replace(/^_+|_+$/g, '');
 	if (spelled === '') return '';
-	let instance =
-		/^[a-z]/.test(spelled) && !spelled.startsWith(RESERVED_HOST_PREFIX)
-			? spelled
-			: `${PROPOSED_INSTANCE_PREFIX}${spelled}`;
-	if (instance.length > PROPOSED_INSTANCE_MAX) {
-		const digest = createHash('sha256').update(domain.toLowerCase()).digest('hex').slice(0, 6);
-		const head = instance.slice(0, PROPOSED_INSTANCE_MAX - digest.length - 1).replace(/_+$/, '');
-		instance = `${head}_${digest}`;
-	}
+	const instance = shortenedInstance(letterLed(spelled), domain);
 	return INSTANCE_PATTERN.test(instance) && HOST_NAME.test(instance) ? instance : '';
+}
+
+/** A letter-led name outside the reserved prefix: as spelled, else behind PROPOSED_INSTANCE_PREFIX. */
+function letterLed(spelled: string): string {
+	return /^[a-z]/.test(spelled) && !spelled.startsWith(RESERVED_HOST_PREFIX)
+		? spelled
+		: `${PROPOSED_INSTANCE_PREFIX}${spelled}`;
+}
+
+/** Within PROPOSED_INSTANCE_MAX: its start plus a 6-character hash of the whole domain. */
+function shortenedInstance(instance: string, domain: string): string {
+	if (instance.length <= PROPOSED_INSTANCE_MAX) return instance;
+	const digest = createHash('sha256').update(domain.toLowerCase()).digest('hex').slice(0, 6);
+	const head = instance.slice(0, PROPOSED_INSTANCE_MAX - digest.length - 1).replace(/_+$/, '');
+	return `${head}_${digest}`;
 }
 
 /** Why Propose has nothing to derive from `domain`, or null when it has. */
@@ -734,16 +741,7 @@ export function proposeDraft(
 	const problem = proposalDomainProblem(input.domain);
 	if (problem !== null) throw new DraftInvalid([{ field: 'site.domain', message: problem }]);
 	const instance = instanceFromDomain(input.domain);
-	const listen: PanelDraft['listen'] =
-		input.machines === 'one'
-			? { kind: 'unix' }
-			: { kind: 'tls', host: proposedListenHost(input.listenHost), port: DEFAULT_TLS_PORT };
-	const onMachine = context.drafts.filter((stored) => sameMachine(listen, stored.draft.listen));
-	const v2Port = nextFree(
-		DEFAULTS.v2Port,
-		new Set(onMachine.map((stored) => stored.draft.v2.port)),
-	);
-	if (listen.kind === 'tls') listen.port = proposedTlsPort(listen.host, onMachine, context, v2Port);
+	const { listen, v2Port } = proposedListen(input, context);
 	const draft: PanelDraft = {
 		instance,
 		layout: 'home',
@@ -762,6 +760,24 @@ export function proposeDraft(
 	if (listen.kind === 'unix') draft.engine_group = input.engineGroup ?? '';
 	if (input.apis === 'v1_and_v2') draft.v1 = { user: DEFAULTS.v1User(instance) };
 	return { name: instance, draft };
+}
+
+/** The listener (unix on one machine, TLS on the next free port otherwise) and the next free v2 port. */
+function proposedListen(
+	input: ProposalInput,
+	context: DraftContext,
+): { listen: PanelDraft['listen']; v2Port: number } {
+	const listen: PanelDraft['listen'] =
+		input.machines === 'one'
+			? { kind: 'unix' }
+			: { kind: 'tls', host: proposedListenHost(input.listenHost), port: DEFAULT_TLS_PORT };
+	const onMachine = context.drafts.filter((stored) => sameMachine(listen, stored.draft.listen));
+	const v2Port = nextFree(
+		DEFAULTS.v2Port,
+		new Set(onMachine.map((stored) => stored.draft.v2.port)),
+	);
+	if (listen.kind === 'tls') listen.port = proposedTlsPort(listen.host, onMachine, context, v2Port);
+	return { listen, v2Port };
 }
 
 /**

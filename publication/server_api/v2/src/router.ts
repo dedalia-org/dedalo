@@ -17,30 +17,30 @@
  */
 
 import { config } from './config';
-import { handleApiIndex, handleDatabases } from './routes/discovery';
-import { handleListTables, handleGetTable } from './routes/tables';
-import { handleListRecords, handleGetRecord } from './routes/records';
-import { handleTableSearch } from './routes/table-search';
-import { handleTextFragments, handleAvFragments } from './routes/fragments';
+import { MethodNotAllowedError, NotFoundError } from './errors';
+import { handleMcpRequest } from './mcp/server';
+import { handleError } from './middleware/error-handler';
 import { handleAvIndexationFragment } from './routes/av-indexation-fragment';
 import { handleBatch } from './routes/batch';
+import { handleApiIndex, handleDatabases } from './routes/discovery';
 import {
   handleDocs,
-  handleSwaggerUI,
+  handleOpenApiSpec,
+  handleScalarAssets,
   handleScalarUI,
   handleSwaggerAssets,
-  handleScalarAssets,
-  handleOpenApiSpec,
+  handleSwaggerUI,
 } from './routes/docs';
+import { handleAvFragments, handleTextFragments } from './routes/fragments';
 import { handleHealth } from './routes/health';
-import { handleMcpRequest } from './mcp/server';
-import { NotFoundError, MethodNotAllowedError } from './errors';
-import { handleError } from './middleware/error-handler';
+import { handleGetRecord, handleListRecords } from './routes/records';
+import { handleTableSearch } from './routes/table-search';
+import { handleGetTable, handleListTables } from './routes/tables';
 import { validateApiKey } from './security/auth';
 import { checkRateLimit } from './security/rate-limiter';
-import { noContent } from './utils/response';
 import { withRequestBudget } from './security/request-budget';
 import { stripBasePath } from './utils/base-path';
+import { noContent } from './utils/response';
 
 export type RouteHandler = (
   req: Request,

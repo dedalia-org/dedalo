@@ -55,16 +55,16 @@
 */
 
 // imports
-	import {when_in_dom, dd_request_idle_callback} from '../../common/js/events.js'
-	import {append_text_lines} from '../../common/js/utils/index.js'
-	import {data_manager} from '../../common/js/data_manager.js'
-	import {render_tree_data, format_label} from '../../common/js/common.js'
-	import {ui} from '../../common/js/ui.js'
-	import {widget_common} from '../../widgets/widget_common/js/widget_common.js'
 	import {request_failed, response_data, response_extension} from '../../common/js/api_error.js'
-	import {error_text, error_lines} from '../../common/js/render_api_error.js'
-	import {OPEN_WIDGET_EVENT} from './maintenance_events.js'
 	import {add_palette_provider, open_command_palette} from '../../common/js/command_palette.js'
+	import {format_label, render_tree_data } from '../../common/js/common.js'
+	import {data_manager} from '../../common/js/data_manager.js'
+	import {dd_request_idle_callback, when_in_dom } from '../../common/js/events.js'
+	import {error_lines, error_text } from '../../common/js/render_api_error.js'
+	import {ui} from '../../common/js/ui.js'
+	import {append_text_lines} from '../../common/js/utils/index.js'
+	import {widget_common} from '../../widgets/widget_common/js/widget_common.js'
+	import {OPEN_WIDGET_EVENT} from './maintenance_events.js'
 
 
 

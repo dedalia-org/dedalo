@@ -1003,7 +1003,11 @@ describe('PUBLICATION_HOSTS WIDGET', function () {
 
 		it('C5 F5: a host with no public URL is prefilled from the draft paired to it', async function () {
 			const drafts = [
-				{ name: 'museo_web', paired_as: 'www', draft: { site: { domain: '192-168-65-7.sslip.io' } } },
+				{
+					name: 'museo_web',
+					paired_as: 'www',
+					draft: { site: { domain: '192-168-65-7.sslip.io' } },
+				},
 				{ name: 'other', paired_as: null, draft: { site: { domain: 'other.example.test' } } },
 			];
 			assert.strictEqual(
@@ -1012,8 +1016,13 @@ describe('PUBLICATION_HOSTS WIDGET', function () {
 			);
 			assert.isNull(proposed_public_url({ name: 'www', public_url: 'https://x.test' }, drafts));
 			assert.isNull(proposed_public_url({ name: 'nope', public_url: null }, drafts));
-			assert.isNull(proposed_public_url({ name: 'www', public_url: null }, undefined), 'non-root: no drafts');
-			const self = build_widget(Object.assign(ok_value([build_host({ public_url: null })]), { drafts }));
+			assert.isNull(
+				proposed_public_url({ name: 'www', public_url: null }, undefined),
+				'non-root: no drafts',
+			);
+			const self = build_widget(
+				Object.assign(ok_value([build_host({ public_url: null })]), { drafts }),
+			);
 			const content = await mount(self);
 			assert.strictEqual(
 				content.querySelector('.host_edit input[name="public_url"]').value,

@@ -24,8 +24,8 @@
  */
 
 import { config, isAuthRequired } from '../config';
-import { appendVary } from './vary';
 import { stripBasePath } from '../utils/base-path';
+import { appendVary } from './vary';
 
 const CACHEABLE_TYPES = ['application/json', 'application/yaml', 'text/html'];
 
