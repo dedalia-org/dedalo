@@ -905,13 +905,14 @@ Every command of both sets spawns with a finite timeout (SIGKILL, exit 124): `CO
 `UNIT_JOB_TIMEOUT_MS` for the systemd jobs, `RELABEL_TIMEOUT_MS` for `semanage import` /
 `restorecon` / `semodule -E|-i|-r` / the tree removal — init runs several of
 them while it holds the host web lock (`tests/provision_exec.test.ts`). `initExec()` is a separate closed
-set of **27** commands for init alone (discovery, the account creators, `a2enmod`/`a2dismod`
+set of **28** commands for init alone (discovery, the account creators, `a2enmod`/`a2dismod`
 on Debian, `setsebool`, the Bun unpack, the three of the agent's socket group on one machine —
 `/usr/sbin/groupadd --system <account>_pubagent`, `/usr/sbin/usermod -aG <account>_pubagent
 <account>` (an account into its own dedicated group, never root, no other group) and the restart
 of a `dedalo-ts` / `dedalo-ts@<site>` unit — and the pairing child `setsid --wait runuser -u <engine
 user> -- <bun> --no-install <checkout>/scripts/publication_host_pair.ts …`, whose token reaches
-stdin only — and the two read-only doors of init's last screen, below). The two sets are disjoint (`publication/host_agent/tests/init_exec.test.ts`); the
+stdin only — the two read-only doors of init's last screen, below, and the sweep of the option
+directories a killed run left, below them). The two sets are disjoint (`publication/host_agent/tests/init_exec.test.ts`); the
 counts here are held to the code (`publication/host_agent/tests/spec_privileges.test.ts`). The
 fapolicyd trust oneshot (§9.11) has its own closed set, `trustExec()`: `systemctl is-active --quiet
 fapolicyd.service`, `fapolicyd-cli --update` and `fapolicyd-cli --dump-db`, fixed argv, root PATH,
@@ -952,10 +953,19 @@ Both only read, neither changes the run's exit code, and nothing they send leave
   the value. Its answer is read by `init/grants.ts` and NEVER printed as it came — `SHOW GRANTS`
   carries the account's password hash: only privilege names, the object and the account are
   taken from a line, each under its own grammar. Any privilege beyond `SELECT` (`USAGE` is "no
-  privilege") is a WARNING naming it with the exact `REVOKE`; an account that does not exist
-  yet, a MariaDB that does not answer, or a host with no client is a note. Never a refusal.
-  Called only for an account whose configuration THIS run wrote (its password is in memory
-  only then). Gate: `publication/host_agent/tests/init_exec_last_screen.test.ts`.
+  privilege") is a WARNING naming it with the exact `REVOKE`, and so is `SELECT` beyond the
+  databases the draft names (`*.*`, an unescaped `_`/`%` name pattern, another database); an
+  account that does not exist yet, a MariaDB that does not answer, or a host with no client is a
+  note. Never a refusal. Called only for an account whose configuration THIS run wrote (its
+  password is in memory only then). A STOP never leaves the file: while the directory exists,
+  `SIGINT`/`SIGTERM` listeners remove it first and then re-raise the signal (once no other
+  listener owns it); they come off after the current turn, so a signal caught while the client
+  ran is delivered, not swallowed. A `SIGKILL` or a power cut cannot be caught:
+  `sweepMariadbOptionDirs`, run at the start of every real init, removes
+  `/run/dedalo_mariadb_grants.XXXXXX` directories — real directories (never followed), owned by
+  the account init runs as, older than `MARIADB_OPTION_STALE_MS` (four times the door's ceiling,
+  so another instance's check in progress is left alone) — and says each one it removed. Gate:
+  `publication/host_agent/tests/init_exec_last_screen.test.ts`.
 
 ### 9.4 Artifacts and validators
 

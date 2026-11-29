@@ -25,7 +25,8 @@ had to work out.
   MariaDB what the account you typed may do. Anything beyond reading is a warning that names
   the privilege and prints the `REVOKE` statement, and so is reading more than the databases
   the draft names (every database, another one, or a name pattern). An account that does not
-  exist yet is only a note.
+  exist yet is only a note. The password reaches the MariaDB client in a file only root
+  can read, removed even when the run is stopped; one a killed run left is removed by the next.
 - **Every stop links its fix.** Under each decision and at the end of each refusal init
   prints the address of its entry in the
   [troubleshooting page](./install/publication_host_troubleshooting.md#init-items).

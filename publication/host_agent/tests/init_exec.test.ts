@@ -1,5 +1,5 @@
 /**
- * initExec() — `provision init`'s closed set (spec §2.4): exactly 27 commands, disjoint from
+ * initExec() — `provision init`'s closed set (spec §2.4): exactly 28 commands, disjoint from
  * provisionExec()'s 24, every argument validated before anything spawns, exact argv through
  * the injected spawner (seam: SyncSpawner + ExecProbe, no real fs, no root). The pairing child
  * gets the token on stdin only, starts with `setsid --wait`, and sees an allowlisted env.
@@ -52,7 +52,7 @@ function invocation(overrides: Partial<PairInvocation> = {}): PairInvocation {
   };
 }
 
-test('the closed set: exactly these 27 named commands (spec §2.4)', () => {
+test('the closed set: exactly these 28 named commands (spec §2.4)', () => {
   expect(Object.keys(initExec()).sort()).toEqual([
     'apacheModules',
     'apacheVhosts',
@@ -75,6 +75,7 @@ test('the closed set: exactly these 27 named commands (spec §2.4)', () => {
     'publicProbe',
     'restartWorkUnit',
     'setsebool',
+    'sweepMariadbOptionDirs',
     'unameMachine',
     'unitShow',
     'unzipBun',

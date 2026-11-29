@@ -379,8 +379,10 @@ name, or on a name pattern (an unescaped `_` or `%` in the `GRANT` matches other
 write `web\_museum`, not `web_museum`). When the account does not exist yet, MariaDB
 does not answer, or the server has no `mariadb` client, a note says the check did not run and
 how to look by hand: the account may be created later. The password reaches the `mariadb`
-client in a file only root can read, removed before init goes on: never on a command line,
-never in the journal. A later run that writes no API configuration asks MariaDB nothing (init
+client in a file only root can read, removed before init goes on, also when the run is stopped
+(Ctrl-C, `systemctl stop`, `kill`): never on a command line, never in the journal. A run that
+could not remove it (killed with `kill -9`, a power cut) leaves it under
+`/run/dedalo_mariadb_grants.*`; the next run removes it first and says so. A later run that writes no API configuration asks MariaDB nothing (init
 does not keep the password).
 
 The screen only reads. It never changes the exit code: the install converged, and the screen

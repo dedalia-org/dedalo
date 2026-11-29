@@ -2748,6 +2748,20 @@ describe('P4: the last screen — the end is proved from outside', () => {
       expect(guardedPart.out.at(-1)).toStartWith('Next step:');
     });
 
+    test('MUTATION: every real run first removes the option directories a killed run left (each held a password), and says so; a dry run touches nothing', async () => {
+      const LEFT = '/run/dedalo_mariadb_grants.aB3dE9';
+      const dry = makeWorld();
+      dry.host.staleOptionDirs = [LEFT];
+      await init(dry, [...firstRun(dry), '--dry-run']);
+      expect(dry.host.optionSweeps).toBe(0);
+      const w = makeWorld();
+      w.host.staleOptionDirs = [LEFT];
+      await converged(w);
+      expect(w.host.optionSweeps).toBe(1);
+      expect(w.out).toContain(`provision init: removed ${LEFT}: an earlier run that was stopped left it (it held the password of a MariaDB account)`);
+      expect(w.host.staleOptionDirs).toEqual([]);
+    });
+
     test('SELECT on every database, or on one the draft never named: a WARNING naming it with its REVOKE, never "as it should be"', async () => {
       for (const grant of ['GRANT SELECT ON *.* TO `web_user`@`localhost`', 'GRANT SELECT ON `web\\_db`.* TO `web_user`@`localhost`\nGRANT SELECT ON `work\\_db`.* TO `web_user`@`localhost`']) {
         const w = localMariadb();

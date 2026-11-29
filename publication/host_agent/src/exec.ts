@@ -33,7 +33,7 @@
  *   A root-run tool on a host with no agent env file can import the names below.
  */
 
-import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, sep } from 'node:path';
 import type { AgentConfig } from './config';
 import { ConflictError, HostActionFailedError, ValidationError } from './errors';
@@ -59,6 +59,7 @@ import {
   MARIADB_GRANTS_STATEMENT,
   MARIADB_GRANTS_TIMEOUT_MS,
   MARIADB_OPTION_FILE,
+  MARIADB_OPTION_STALE_MS,
   NOLOGIN_SHELLS,
   PAIR_NAME_PATTERN,
   PAIR_TIMEOUT_MS,
@@ -369,7 +370,7 @@ export function trustExec(spawner: SyncSpawner = provisionSpawner): TrustExec {
 // argv. They never read the agent's config (tests/provision_exec.test.ts imports this module
 // with an empty env). The contracts are src/provision/exec_contract.ts's:
 //   - provisionExec(): `provision check|apply` (29 commands);
-//   - initExec():      `provision init` only (27 commands) — the account creators, the socket-group doors, a2enmod,
+//   - initExec():      `provision init` only (28 commands) — the account creators, the socket-group doors, a2enmod,
 //                      setsebool and the pairing child exist ONLY there.
 // ─────────────────────────────────────────────────────────────────────────────────────
 
@@ -841,6 +842,82 @@ function publicProbeArgv(request: PublicProbeRequest): string[] {
   ];
 }
 
+/** The signals a stop arrives by (Ctrl-C, systemctl stop, kill): the option directory goes first. */
+const STOP_SIGNALS = ['SIGINT', 'SIGTERM'] as const;
+type StopSignal = (typeof STOP_SIGNALS)[number];
+
+/** Signal registration, and the re-raise (process's shape); a gate passes a fake. */
+export interface SignalPort {
+  on(signal: StopSignal, listener: (signal: StopSignal) => void): unknown;
+  removeListener(signal: StopSignal, listener: (signal: StopSignal) => void): unknown;
+  listenerCount(signal: StopSignal): number;
+  /** The signal sent again, to this process, once nothing else listens: the stop it was meant to be. */
+  raise(signal: StopSignal): void;
+  /** After the current turn (setImmediate): a signal caught while a child ran is delivered first. */
+  later(task: () => void): void;
+}
+
+const processSignals: SignalPort = Object.freeze({
+  on: (signal: StopSignal, listener: (signal: StopSignal) => void) => process.on(signal, listener),
+  removeListener: (signal: StopSignal, listener: (signal: StopSignal) => void) => process.removeListener(signal, listener),
+  listenerCount: (signal: StopSignal) => process.listenerCount(signal),
+  raise: (signal: StopSignal) => void process.kill(process.pid, signal),
+  later: (task: () => void) => void setImmediate(task),
+});
+
+/**
+ * While `dir` exists, a stop signal removes it first, then stops the process as the signal would
+ * have (re-raised once no other listener owns it — a terminal question's own SIGINT handler keeps
+ * its say). Without a listener, Ctrl-C during the client's run would end init before `finally`
+ * and leave the password file behind. The listeners come off AFTER the current turn: a signal
+ * caught while the child ran is delivered then, and removing them at once would swallow it (the
+ * process would go on as if never stopped).
+ */
+function guardDirAgainstStop(signals: SignalPort, dir: string): () => void {
+  const stop = (): void => {
+    for (const signal of STOP_SIGNALS) signals.removeListener(signal, onSignal);
+  };
+  function onSignal(signal: StopSignal): void {
+    rmSync(dir, { recursive: true, force: true });
+    stop();
+    if (signals.listenerCount(signal) === 0) signals.raise(signal);
+  }
+  for (const signal of STOP_SIGNALS) signals.on(signal, onSignal);
+  return () => signals.later(stop);
+}
+
+/** A one-use option directory's own name (mkdtemp: the prefix and six characters). */
+const MARIADB_OPTION_DIR_PATTERN = /^dedalo_mariadb_grants\.[A-Za-z0-9]{6}$/;
+
+/** The leftovers of a killed earlier run (MARIADB_OPTION_STALE_MS): removed, never followed. */
+function sweepOptionDirs(base: string, owner: number, now: number): string[] {
+  let names: string[];
+  try {
+    names = readdirSync(base);
+  } catch {
+    return [];
+  }
+  const stale = names.map(name => join(base, name)).filter(path => isStaleOptionDir(path, owner, now));
+  for (const path of stale) rmSync(path, { recursive: true, force: true });
+  return stale;
+}
+
+/** One of init's own option directories (its name, a real directory, its owner), old enough to be a leftover. */
+function isStaleOptionDir(path: string, owner: number, now: number): boolean {
+  if (!MARIADB_OPTION_DIR_PATTERN.test(basename(path))) return false;
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  if (stat === undefined || !stat.isDirectory() || stat.uid !== owner) return false;
+  return now - stat.mtimeMs >= MARIADB_OPTION_STALE_MS;
+}
+
+/** The parts of the grants door a gate replaces: the signals, the account it runs as, the clock. */
+export interface GrantsDoorSeams {
+  readonly signals?: SignalPort;
+  /** The uid that owns init's option directories (default: this process's: root). */
+  readonly owner?: number;
+  readonly now?: () => number;
+}
+
 /** Where `mariadbShowGrants` makes its one-use directory: root's tmpfs (0755 root). A gate passes its own. */
 export const MARIADB_OPTION_BASE = '/run';
 /** The directory's prefix (mkdtemp adds six random characters; created 0700). */
@@ -868,7 +945,10 @@ function grantsOptionFile(request: GrantsRequest): string {
   return ['[client]', `user=${user}`, `password='${password}'`, ...where, ''].join('\n');
 }
 
-export function initExec(spawner: SyncSpawner = provisionSpawner, probe: ExecProbe = hostProbe, optionBase: string = MARIADB_OPTION_BASE): InitExec {
+export function initExec(spawner: SyncSpawner = provisionSpawner, probe: ExecProbe = hostProbe, optionBase: string = MARIADB_OPTION_BASE, seams: GrantsDoorSeams = {}): InitExec {
+  const signals = seams.signals ?? processSignals;
+  const owner = seams.owner ?? process.getuid?.() ?? 0;
+  const now = seams.now ?? Date.now;
   const run = (argv: readonly string[], timeoutMs: number = COMMAND_TIMEOUT_MS): ExecResult =>
     spawner.run(argv, { env: { PATH: PROVISION_PATH, LC_ALL: 'C' }, timeoutMs });
   /** The ONE runner with stdin: reachable only from pairAsEngine. */
@@ -953,6 +1033,7 @@ export function initExec(spawner: SyncSpawner = provisionSpawner, probe: ExecPro
       const client = MARIADB_CLIENT_CANDIDATES.find(candidate => probe.lstat(candidate) !== null);
       if (client === undefined) return { code: 127, stdout: '', stderr: 'no MariaDB client' };
       const dir = mkdtempSync(join(optionBase, MARIADB_OPTION_PREFIX));
+      const release = guardDirAgainstStop(signals, dir);
       try {
         const file = join(dir, MARIADB_OPTION_FILE);
         // `wx`: a new file or nothing (the directory is ours alone, 0700); 0600 from its first byte.
@@ -965,7 +1046,12 @@ export function initExec(spawner: SyncSpawner = provisionSpawner, probe: ExecPro
         );
       } finally {
         rmSync(dir, { recursive: true, force: true });
+        release();
       }
+    },
+    sweepMariadbOptionDirs(): readonly string[] {
+      provisionAbsolute('MariaDB option directory base', optionBase);
+      return sweepOptionDirs(optionBase, owner, now());
     },
   });
 }

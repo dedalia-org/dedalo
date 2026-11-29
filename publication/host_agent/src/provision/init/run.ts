@@ -1186,6 +1186,16 @@ function printFinalScreen(world: InitWorld, sinks: Sinks, computed: Computed, ar
   }
 }
 
+/**
+ * A killed earlier run (SIGKILL, a power cut) may have left a MariaDB option file, its password
+ * inside: every real run removes such leftovers first (exec.ts sweepMariadbOptionDirs), and says so.
+ */
+function sweepLeftovers(world: InitWorld, sinks: Sinks): void {
+  for (const path of world.exec.sweepMariadbOptionDirs()) {
+    sinks.out(`provision init: removed ${path}: an earlier run that was stopped left it (it held the password of a MariaDB account)`);
+  }
+}
+
 function lockFailure(error: unknown, instance: string): Refusal | null {
   if (error instanceof LockBusy) {
     return refuse('refused.locked', `provision init: instance '${instance}' is locked by ${describeHolder(error.holder)}; wait or check that process`);
@@ -1251,6 +1261,8 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
         throw error;
       }
     }
+
+    if (!dry) sweepLeftovers(world, sinks);
 
     // 3. Inputs.
     const inputs = readInputs(world, args, initDir, journal, lockState);

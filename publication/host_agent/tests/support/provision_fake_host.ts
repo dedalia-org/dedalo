@@ -765,6 +765,9 @@ export class FakeInitHost extends FakeHost implements InitIo {
    * answers `probeDefault`.
    */
   readonly probeAnswers = new Map<string, string | ExecResult>();
+  /** Leftover MariaDB option directories a killed earlier run left (sweepMariadbOptionDirs removes them all); and how often it ran. */
+  staleOptionDirs: string[] = [];
+  optionSweeps = 0;
   probeDefault: string | ExecResult = { code: 7, stdout: '000\t\t', stderr: 'curl: (7) Failed to connect' };
   readonly probeCalls: PublicProbeRequest[] = [];
   /** What `SHOW GRANTS` answers for the account the door connects as. */
@@ -951,6 +954,10 @@ export class FakeInitHost extends FakeHost implements InitIo {
         this.probeCalls.push(request);
         const answer = this.probeAnswers.get(request.path) ?? this.probeDefault;
         return typeof answer === 'string' ? { code: 0, stdout: answer, stderr: '' } : answer;
+      },
+      sweepMariadbOptionDirs: () => {
+        this.optionSweeps += 1;
+        return this.staleOptionDirs.splice(0);
       },
       mariadbShowGrants: request => {
         // The password is in grantsCalls only (a gate asserts it is nowhere else).

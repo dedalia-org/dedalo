@@ -205,6 +205,12 @@ export const MARIADB_GRANTS_STATEMENT = 'SHOW GRANTS';
 /** The option file's name inside the door's own one-use 0700 directory. */
 export const MARIADB_OPTION_FILE = 'client.cnf';
 /**
+ * A one-use option directory older than this is a leftover (its run was killed before it could
+ * remove it: SIGKILL, a power cut): the next init removes it. Four times the door's own ceiling,
+ * so the directory of another instance's init, in its grants check right now, is never one.
+ */
+export const MARIADB_OPTION_STALE_MS = 4 * MARIADB_GRANTS_TIMEOUT_MS;
+/**
  * The grammars of the door's values — init/api_config.ts VALUE_GRAMMARS's, restated here because
  * src/exec.ts may not import that module (the root map renderer's closure holds exec.ts);
  * tests/init_exec.test.ts holds the two equal.
@@ -231,7 +237,7 @@ export interface GrantsRequest {
   readonly password: string;
 }
 
-/** `provision init`'s closed set (27 commands, spec §2.4). Synchronous, timeout COMMAND_TIMEOUT_MS. */
+/** `provision init`'s closed set (28 commands, spec §2.4). Synchronous, timeout COMMAND_TIMEOUT_MS. */
 export interface InitExec {
   unameMachine(): ExecResult; //                         ['uname','-m']
   passwdDb(): ExecResult; //                             ['getent','passwd']
@@ -268,6 +274,12 @@ export interface InitExec {
   publicProbe(request: PublicProbeRequest): ExecResult;
   /** `<mariadb client> --defaults-file=<one-use 0600 file> --batch --skip-column-names --execute='SHOW GRANTS'`; 127 = no client. */
   mariadbShowGrants(request: GrantsRequest): ExecResult;
+  /**
+   * Removes the one-use option directories a killed earlier run left behind (each held a
+   * password): only `<base>/dedalo_mariadb_grants.XXXXXX`, a real directory (never a link), owned
+   * by the account init runs as, older than MARIADB_OPTION_STALE_MS. Returns the paths removed.
+   */
+  sweepMariadbOptionDirs(): readonly string[];
 }
 
 /** A Dédalo work-system unit, bare (no `.service`): `dedalo-ts` or one instance of `dedalo-ts@`. */
