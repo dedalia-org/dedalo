@@ -23,6 +23,8 @@ import { tmpdir, userInfo } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
 	initExec,
+	PAIR_RUNUSER,
+	PAIR_SETSID,
 	provisionSpawner,
 	type SyncSpawner,
 } from '../../publication/host_agent/src/exec.ts';
@@ -54,9 +56,9 @@ const hits: string[] = [];
 const spawner: SyncSpawner = {
 	run(argv, options) {
 		expect(argv.slice(0, RUNUSER_PREFIX)).toEqual([
-			'setsid',
+			PAIR_SETSID,
 			'--wait',
-			'runuser',
+			PAIR_RUNUSER,
 			'-u',
 			userInfo().username,
 			'--',
