@@ -18,6 +18,7 @@
  * tests/provision_zero_dep.test.ts holds both. Written to compile under the engine's
  * `noUncheckedIndexedAccess`.
  */
+import { createHash } from 'node:crypto';
 import { isIPv4, isIPv6 } from 'node:net';
 import { join, normalize } from 'node:path';
 import {
@@ -47,13 +48,26 @@ export const UNIX_NAME_PATTERN = /^[a-z_][a-z0-9_-]{0,31}$/;
  * the exec door (src/exec.ts) admits no other name.
  */
 export const ENGINE_GROUP_SUFFIX = '_pubagent';
-/** A group name is at most 32 characters: a longer account name is cut to fit the suffix. */
+/** A group name is at most 32 characters: what is left for the account's part. */
 const ENGINE_GROUP_STEM_MAX = 32 - ENGINE_GROUP_SUFFIX.length;
+/** Hex characters of sha256(account) a shortened stem ends with. */
+const ENGINE_GROUP_HASH_LENGTH = 6;
 
-/** `<account>_pubagent`, or null when `account` is not a unix account name (or is root). */
+/**
+ * The account's part of the group name: the account itself when it fits; else its start plus a
+ * short hash of the WHOLE name, so two long accounts that share a start never get one group (a
+ * plain cut would put both in it, and each could then reach the other's agent).
+ */
+function engineGroupStem(account: string): string {
+  if (account.length <= ENGINE_GROUP_STEM_MAX) return account;
+  const digest = createHash('sha256').update(account).digest('hex').slice(0, ENGINE_GROUP_HASH_LENGTH);
+  return `${account.slice(0, ENGINE_GROUP_STEM_MAX - ENGINE_GROUP_HASH_LENGTH - 1)}_${digest}`;
+}
+
+/** `<account>_pubagent` (a long account shortened, see engineGroupStem), or null when `account` is not a unix account name (or is root). */
 export function dedicatedEngineGroup(account: string): string | null {
   if (!UNIX_NAME_PATTERN.test(account) || account === 'root') return null;
-  return `${account.slice(0, ENGINE_GROUP_STEM_MAX)}${ENGINE_GROUP_SUFFIX}`;
+  return `${engineGroupStem(account)}${ENGINE_GROUP_SUFFIX}`;
 }
 /** A systemd unit name WITHOUT the `.service` suffix. Same grammar as AgentConfig's UNIT_PATTERN
  *  (WEB_UNIT/V2_UNIT, src/config.ts), pinned equal by tests/provision_layout.test.ts: a unit

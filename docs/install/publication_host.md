@@ -79,8 +79,7 @@ server's account in it. So the account gets a second group only for this, named 
 `dedalo_pubagent` for the account `dedalo`. The panel proposes that name, and `provision init`
 asks before it creates the group, adds `dedalo` to it and restarts Dédalo (a program that was
 already running does not get a new group until it is started again). No other account and no
-other group changes; the web server's account stays where it is. The examples below use
-`dedalo`, the account's own group: that is right only when `dedalo` is alone in it. The agent
+other group changes; the web server's account stays where it is. The agent
 also gets `museum_org_api` as a supplementary group, so that it can check that `v2.env`
 exists.
 
@@ -118,7 +117,7 @@ fixes it, instead of letting a service fail later with *Permission denied*.
 | `/etc/logrotate.d/dedalo_museum_org_web` | `root:root 0644` | `apply` (home layout) | rotates that directory: the distribution's own logrotate files reach only `/var/log/apache2/*.log`, one level |
 | `/etc/logrotate.d/dedalo_museum_org_v1` **(v1 only)** | `root:root 0644` | `apply` (every site with v1) | rotates the v1 pool's own error log in `/var/lib/dedalo_publication_host/museum_org/v1/log/`, as `museum_org_v1` (the directory is that account's) |
 | `/home/museum.org/logs/php/` | `museum_site 0700`, in a `root:root 0711` `logs/` | you (step 0), optional | the website's own PHP error log, if you keep it in the home: its own pool writes it. Nothing of Dédalo's logs here |
-| `/run/dedalo_publication_host/museum_org/` | `museum_org_agent:dedalo 0750`, `agent.sock` `0660` | systemd and the agent, at start | one machine: only the work system can connect |
+| `/run/dedalo_publication_host/museum_org/` | `museum_org_agent:dedalo_pubagent 0750`, `agent.sock` `0660` | systemd and the agent, at start | one machine: only the work system can connect |
 
 ## What it does, and what it never does
 
@@ -175,7 +174,7 @@ flowchart LR
     Over IPv6 the rule names the IPv6 addresses: `rule family=ipv6 source
     address=fd00:20::1/128 …`, or `ufw allow from fd00:20::1 to any port 8471 proto tcp`.
 - **One machine: a local socket.** The agent listens on a unix socket that only the
-  work system's group can open. Nothing listens on the network.
+  group of the account that runs Dédalo can open (`engine_group`, step 2). Nothing listens on the network.
 - **Never plain, unencrypted TCP.** The agent has exactly two ways to listen, the two above.
 - **And a shared secret.** Every request except the health check carries a bearer token
   of at least 32 characters. The health check publishes a **pairing fingerprint**
@@ -1319,7 +1318,7 @@ the v1 API adds; for a new site, use the v2-only declaration that follows it:
   "instance": "museum_org",
   "listen": { "kind": "unix" },
   "agent_user": "museum_org_agent",
-  "engine_group": "dedalo",
+  "engine_group": "dedalo_pubagent",
   "agent_dir": "/home/museum.org/host_agent",
   "web": { "server": "apache", "unit": "apache2" },
   "site": { "domain": "museum.org", "fpm": { "flavor": "debian", "version": "8.3" } },
@@ -1347,7 +1346,7 @@ the v1 API adds; for a new site, use the v2-only declaration that follows it:
   "instance": "museum_org",
   "listen": { "kind": "unix" },
   "agent_user": "museum_org_agent",
-  "engine_group": "dedalo",
+  "engine_group": "dedalo_pubagent",
   "agent_dir": "/home/museum.org/host_agent",
   "web": { "server": "apache", "unit": "apache2" },
   "site": { "domain": "museum.org", "os_family": "debian" },
@@ -1454,7 +1453,8 @@ with no refusal.
 **On:** the publication host · **As:** `root`
 
 **Changes:** the users `museum_org_agent`, `museum_org_v1` (v1 only) and `museum_org_api`, the group
-`museum_org_api`, and once per host the group `dedalo_pubhost`.
+`museum_org_api`, once per host the group `dedalo_pubhost`, and on one machine the group
+`dedalo_pubagent` with the account `dedalo` in it (Dédalo is restarted).
 
 `provision apply` never creates accounts (the [guided install](#guided-install) does, after you
 confirm). Create the ones your declaration names. Name every per-instance account after the
@@ -1467,6 +1467,12 @@ getent group dedalo_pubhost || groupadd --system dedalo_pubhost
 
 # agent_user: its own group (museum_org_agent) is not engine_group
 useradd --system --no-create-home --shell /usr/sbin/nologin --user-group museum_org_agent
+
+# one machine only — engine_group: a group for the account that runs Dédalo, alone (step 2).
+# Dédalo is restarted because a program that is already running does not get a new group
+groupadd --system dedalo_pubagent
+usermod -aG dedalo_pubagent dedalo
+systemctl restart dedalo-ts
 
 # v1.user (v1 only): its own group; it runs only the v1 API's pool
 useradd --system --no-create-home --shell /usr/sbin/nologin --user-group museum_org_v1
@@ -2623,7 +2629,7 @@ The commands below use the example names; `provision` runs as in step 4.
 | the pairing command says a file is readable by group or others | the token file, the fragment holding the token, or the bundle copy is not `0600` | `chown dedalo` it, then `chmod 600` it, and run the command again |
 | the pairing command says the token file, the engine bundle or the fragment could not be read (`EACCES`) | the copy is owned by root or another account, so `dedalo` cannot read it | `chown dedalo` the copy and keep it `chmod 600`; never loosen the mode |
 | the pairing command names a fingerprint mismatch | the token or instance you gave is not this host's | read the fragment and the token again from the publication host |
-| the pairing command says "unreachable", on one machine | the command does not say why. The agent may be stopped (then there is no socket). A missing socket and an unsafe one both read as unreachable, and so does a wrong `engine_group`. `check` refuses one of this instance's own groups, but cannot tell whether `dedalo` is in the declared one | first `systemctl is-active dedalo-publication-host-museum_org` (step 4 if it is not `active`). Then, as `dedalo` (root can always open it, so only this proves anything), `sudo -u dedalo stat -c '%U:%G %a %n' /run/dedalo_publication_host/museum_org /run/dedalo_publication_host/museum_org/agent.sock` (expect `museum_org_agent:dedalo 750` and a socket `660`), run step 7's `curl`, and compare the fragment's `DEDALO_PUBLICATION_HOST_SOCKET` |
+| the pairing command says "unreachable", on one machine | the command does not say why. The agent may be stopped (then there is no socket). A missing socket and an unsafe one both read as unreachable, and so does a wrong `engine_group`. `check` refuses one of this instance's own groups, but cannot tell whether `dedalo` is in the declared one | first `systemctl is-active dedalo-publication-host-museum_org` (step 4 if it is not `active`). Then, as `dedalo` (root can always open it, so only this proves anything), `sudo -u dedalo stat -c '%U:%G %a %n' /run/dedalo_publication_host/museum_org /run/dedalo_publication_host/museum_org/agent.sock` (expect `museum_org_agent:dedalo_pubagent 750` and a socket `660`), run step 7's `curl`, and compare the fragment's `DEDALO_PUBLICATION_HOST_SOCKET` |
 | the pairing command says "unreachable", on two machines | the agent is down, the firewall blocks the port, the address changed, or a proxy is in the way | run step 7's `curl` from the work host; check the agent's service, the firewall and `NO_PROXY` |
 
 ### In the panel

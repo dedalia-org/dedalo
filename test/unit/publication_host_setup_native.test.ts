@@ -470,9 +470,11 @@ describe('drafts: read, judged by the agent rules, siblings on the machine', () 
 		expect(proposed('ded_museo').engine_group).toBe('ded_museo_pubagent');
 		// ONE spelling with the agent: what init fills and what its exec door admits for that account
 		expect(proposed('ded_museo').engine_group).toBe(dedicatedEngineGroup('ded_museo') as string);
-		// a group name is at most 32 characters: a long account is cut, and the draft still SAVES
+		// a group name is at most 32 characters: a long account is shortened to its start plus a
+		// hash of the whole name (two accounts sharing a start never share a group), and the draft SAVES
 		const long = proposed('a_very_long_dedalo_account_name');
-		expect(long.engine_group).toBe('a_very_long_dedalo_acco_pubagent');
+		expect(long.engine_group).toBe('a_very_long_deda_812d0f_pubagent');
+		expect(proposed('a_very_long_dedalo_account_namf').engine_group).not.toBe(long.engine_group);
 		expect(long.engine_group?.length).toBe(32);
 		expect(validateDraft('museum_org', long, EMPTY)).toEqual(long);
 		// no account to name it from (a bare uid), or a name that is not a unix name: the operator types it

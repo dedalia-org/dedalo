@@ -751,8 +751,8 @@ const render_draft_form = function (self, parent, body_response) {
 	});
 
 	const inputs = {};
-	const text_field = (path, label_text) => {
-		inputs[path] = labelled(fields, path, label_text, 'input');
+	const text_field = (path, label_text, help_text) => {
+		inputs[path] = labelled(fields, path, label_text, 'input', help_text);
 	};
 	const select_field = (path, label_text, options) => {
 		const select = labelled(fields, path, label_text, 'select');
@@ -833,9 +833,15 @@ const render_draft_form = function (self, parent, body_response) {
 		get_label.publication_hosts_draft_media_root || 'Media directory on the publication host',
 	);
 	text_field('agent_user', get_label.publication_hosts_draft_agent_user || 'Agent account');
+	// named for what it is FOR, with its help under the field: the proposed value is a group
+	// of its own (<account>_pubagent), never the account's own group — that one is shared
+	// with the web server, and the guided install refuses it
 	text_field(
 		'engine_group',
-		get_label.publication_hosts_draft_engine_group || 'Group of the account that runs Dédalo',
+		get_label.publication_hosts_draft_engine_group ||
+			"Group for the publication agent's socket (only the Dédalo account)",
+		get_label.publication_hosts_draft_engine_group_help ||
+			"Keep the proposed name: the guided install creates this group and puts only the account that runs Dédalo in it. Do not use that account's own group: the web server is in it.",
 	);
 	text_field('v1.user', get_label.publication_hosts_draft_v1_user || 'v1 pool account');
 	text_field('v2.user', get_label.publication_hosts_draft_v2_user || 'v2 account');
@@ -930,7 +936,7 @@ const show = (input, visible) => {
  * A labelled input or select (the label wraps it: named by construction),
  * carrying its declaration path in data-field.
  */
-const labelled = function (parent, path, label_text, element_type) {
+const labelled = function (parent, path, label_text, element_type, help_text) {
 	const label_node = ui.create_dom_element({
 		element_type: 'label',
 		class_name: 'host_field',
@@ -949,6 +955,15 @@ const labelled = function (parent, path, label_text, element_type) {
 		parent: label_node,
 	});
 	if (element_type === 'input') input.type = 'text';
+	// what the field is for, under it (inside the label: hidden with the field)
+	if (help_text) {
+		ui.create_dom_element({
+			element_type: 'span',
+			class_name: 'host_field_label host_field_help',
+			text_content: help_text,
+			parent: label_node,
+		});
+	}
 
 	return input;
 }; //end labelled

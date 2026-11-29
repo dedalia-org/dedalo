@@ -2,7 +2,7 @@
   "instance": "example",
   "listen": { "kind": "unix" },
   "agent_user": "dedalo-pubhost",
-  "engine_group": "dedalo",
+  "engine_group": "dedalo_pubagent",
   "agent_dir": "/home/example.org/host_agent",
   "web": { "server": "apache", "unit": "apache2" },
   "site": {

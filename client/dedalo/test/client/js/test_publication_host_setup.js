@@ -509,6 +509,32 @@ describe('PUBLICATION HOST SETUP (New publication host)', function () {
 		assert.strictEqual(self.calls[0].options.machines, 'one');
 	});
 
+	// The field holds a group of its own (<account>_pubagent). The old label, "Group of the account
+	// that runs Dédalo", invited typing that account's own group back — the one the web server
+	// is in, which the guided install refuses.
+	it('the socket group field says what it is for and carries its help under it; the help hides with the field on two machines', async () => {
+		const self = build_widget(value([]));
+		const content = await mount(self);
+		const inputs = inputs_of(content);
+		const label = inputs.engine_group.closest('label');
+		const lbl = window.get_label || {};
+		assert.include(
+			label.querySelector('.host_field_label').textContent,
+			lbl.publication_hosts_draft_engine_group ||
+				"Group for the publication agent's socket (only the Dédalo account)",
+		);
+		const help = label.querySelector('.host_field_help');
+		assert.isNotNull(help, 'the field has a help text');
+		assert.isAbove(help.textContent.trim().length, 20);
+		assert.notStrictEqual(help.textContent, label.querySelector('.host_field_label').textContent);
+		// the only field with one, and it is inside the label that two machines hide
+		assert.strictEqual(content.querySelectorAll('.host_field_help').length, 1);
+		assert.isFalse(label.hidden);
+		inputs['listen.kind'].value = 'tls';
+		inputs['listen.kind'].dispatchEvent(new Event('change'));
+		assert.isTrue(label.hidden);
+	});
+
 	it('an awaiting one-machine draft shows the install block as text (copyable), the kit folded; no package upload', async () => {
 		const self = build_widget(value([one_machine_row()]));
 		const content = await mount(self);

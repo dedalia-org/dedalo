@@ -12,6 +12,9 @@ import {
 } from '../src/instance/roots';
 import type { HostDeclaration } from '../src/provision/layout';
 import {
+  dedicatedEngineGroup,
+  UNIX_NAME_PATTERN,
+  ENGINE_GROUP_SUFFIX,
   APACHE_DUMP_CANDIDATES,
   BUN_KERNEL_FLOOR,
   DECLARATION_KEY_ORDER,
@@ -127,6 +130,37 @@ describe('one definition of every shared name', () => {
     for (const key of Object.keys(STATE_TREE_OWNERSHIP) as (keyof typeof STATE_TREE_OWNERSHIP)[]) {
       expect(MODES[key].mode & 0o022).toBe(0);
     }
+  });
+});
+
+describe("the agent's socket group name (dedicatedEngineGroup, owner decision 2026-11-29)", () => {
+  test('<account>_pubagent; always a unix name of at most 32 characters; nothing for root or a name that is not an account', () => {
+    expect(dedicatedEngineGroup('ded_museo')).toBe('ded_museo_pubagent');
+    expect(dedicatedEngineGroup('a'.repeat(23))).toBe(`${'a'.repeat(23)}_pubagent`);
+    for (const account of ['d', 'ded_museo', 'a'.repeat(23), 'a'.repeat(24), 'a'.repeat(32), '_x-y', 'a_very_long_dedalo_account_name']) {
+      const group = dedicatedEngineGroup(account) as string;
+      expect(group.length, account).toBeLessThanOrEqual(32);
+      expect(UNIX_NAME_PATTERN.test(group), account).toBe(true);
+      expect(group.endsWith(ENGINE_GROUP_SUFFIX), account).toBe(true);
+    }
+    for (const account of ['', 'root', 'Dedalo', 'a b', 'a.b', '-x', 'a'.repeat(33)]) expect(dedicatedEngineGroup(account), account).toBeNull();
+  });
+
+  // A plain cut put every account sharing its first 23 characters in ONE group: each could then
+  // open the other's agent socket. Outcome gated: distinct accounts → distinct groups.
+  test('MUTATION: two distinct accounts never share a group — long accounts with one start, and a short account against the shortened ones', () => {
+    const start = 'ded_museo_de_arqueologia'; // 24 characters: already too long
+    const accounts = [
+      ...Array.from({ length: 400 }, (_, n) => `${start}${n.toString(36)}`.slice(0, 32)),
+      ...['', 'a', 'b', '_x', '-1'].map(tail => `${start.slice(0, 23)}${tail}`.slice(0, 32)),
+      start.slice(0, 16),
+      start.slice(0, 23),
+    ];
+    const distinct = [...new Set(accounts)];
+    expect(distinct.length).toBeGreaterThan(400);
+    const groups = distinct.map(account => dedicatedEngineGroup(account));
+    expect(groups).not.toContain(null);
+    expect(new Set(groups).size).toBe(distinct.length);
   });
 });
 

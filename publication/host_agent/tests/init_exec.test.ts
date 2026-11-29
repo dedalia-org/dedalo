@@ -217,13 +217,16 @@ describe("the agent's socket group on one machine (owner decision 2026-11-29)", 
     expect(calls).toEqual([]);
   });
 
-  test('a long account name: the group is the one cut to 32 characters, and only that one is admitted', () => {
+  test('a long account name: the group is the shortened one (its start + a hash of the whole name), and only that one is admitted', () => {
     const { spawner, calls } = recording();
     const x = initExec(spawner, DEBIAN);
     const user = 'a_very_long_dedalo_account_name'; // 31 characters
-    x.engineGroupJoin('a_very_long_dedalo_acco_pubagent', user);
+    x.engineGroupJoin('a_very_long_deda_812d0f_pubagent', user);
     expect(() => x.engineGroupJoin(`${user}_pubagent`, user)).toThrow(/exec:/);
-    expect(calls.map(c => c.argv)).toEqual([['/usr/sbin/usermod', '-aG', 'a_very_long_dedalo_acco_pubagent', user]]);
+    // the plain cut, and the group of ANOTHER account with the same start: never this account's
+    expect(() => x.engineGroupJoin('a_very_long_dedalo_acco_pubagent', user)).toThrow(/joins only its own dedicated group/);
+    expect(() => x.engineGroupJoin('a_very_long_deda_dbb96b_pubagent', user)).toThrow(/joins only its own dedicated group/);
+    expect(calls.map(c => c.argv)).toEqual([['/usr/sbin/usermod', '-aG', 'a_very_long_deda_812d0f_pubagent', user]]);
   });
 
   test('only a Dédalo work-system unit is restarted', () => {
