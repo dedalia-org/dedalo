@@ -2487,6 +2487,30 @@ describe('a re-run WITHOUT --draft still knows the work system and the databases
     expect(asking.asked).toContain(`visible ${SECRET_PROMPTS.v2.names}`);
   });
 
+  test('a DECLINED run with another --draft remembers nothing: the next run plans with the blocks of the run that acted (review 2026-11-29)', async () => {
+    const w = world();
+    expect(await init(w, firstRun(w, { ...DRAFT, work: WORK }, ['--no-pair']))).toBe(EXIT.OK);
+    const before = journalText(w);
+    const OTHER = { ...WORK, checkout: '/srv/elsewhere/master_dedalo' };
+    // A draft B whose plan has something to do (v2.env removed), shown and declined.
+    w.host.entries.delete(join(w.layout.state.apis.v2.shared, 'v2.env'));
+    sourceMode(w);
+    w.out.length = 0;
+    w.err.length = 0;
+    w.prompter = scriptedPrompter({ ...operator(w), confirm: false });
+    expect(await init(w, firstRun(w, { ...DRAFT, work: OTHER }, ['--no-pair']))).toBe(EXIT.REFUSED);
+    expect(w.err.join('\n')).toContain('declined by the operator');
+    expect(journalText(w)).toBe(before);
+    expect(lastKept(decodeJournal(journalText(w)).records)).toEqual({ work: WORK });
+    // …and the next re-run without --draft plans with the remembered blocks (the pairing command names WORK).
+    rerunMode(w);
+    useOperator(w);
+    w.out.length = 0;
+    await init(w, ['test', '--no-pair']);
+    expect(w.out.join('\n')).toContain(`cd ${WORK.checkout} && `);
+    expect(w.out.join('\n')).not.toContain(OTHER.checkout);
+  });
+
   test('a later --draft WITHOUT the block forgets it; a dry run remembers nothing', async () => {
     const w = world();
     expect(await init(w, [...firstRun(w, { ...DRAFT, work: WORK }), '--dry-run'])).toBe(EXIT.DRIFT);

@@ -5,8 +5,9 @@
  * `--config=<empty bunfig>` — those are the REAL controls; the guards below are footgun guards
  * against a hand start, and say so.
  *
- * One run, in this order (nothing is written before step 8's first journal `begin`, except the
- * instance lock and its directories):
+ * One run, in this order (nothing is written before step 6's first journal record, except the
+ * instance lock and its directories; the draft's remembered blocks, `draft.kept`, are that first
+ * record, written once the plan was confirmed):
  *   1. arguments (USAGE), the footgun guards (REFUSED: "start init through deploy/install.sh");
  *   2. the INSTANCE lock, exclusive (`--dry-run`: a peek, never a wait, never a write), and
  *      INIT_BASE's ancestry judged; the journal opened (an unfinished `begin` needs --resume);
@@ -423,8 +424,9 @@ function readInputs(world: InitWorld, args: InitArgs, initDir: string, journal: 
 
 /**
  * Keeps the `--draft`'s draft-only blocks for the runs that follow (draft_kept.ts), when they are
- * not what the journal already remembers. A real run only (a dry run has no journal), and only
- * when a draft was given: a re-run without one changes nothing.
+ * not what the journal already remembers. A real run only (a dry run has no journal), only when a
+ * draft was given (a re-run without one changes nothing), and only once the run reached its acts:
+ * the plan shown and confirmed (a declined `--draft B` must not become what the next run plans with).
  */
 function rememberDraft(journal: Journal | null, inputs: Inputs): void {
   if (journal === null || inputs.given === null) return;
@@ -1234,8 +1236,6 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
       else throw refuse('refused.unfinished', `provision init: an earlier run did not finish: ${names} — re-run with --resume`);
     }
 
-    rememberDraft(journal, inputs);
-
     // 4. Discovery and comparison.
     const answers = new Map(args.decide);
     const observe = () => observeHostWide(observedDraft(inputs.draft, answers), world);
@@ -1357,7 +1357,9 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     runnable = independent(runnable.filter(item => !secretOpen.some(open => open.id === item.id)), stillOpen, computed.items);
     const notReached = secretOpen.length === 0 ? heldBack : heldBack.filter(item => !secretOpen.some(open => open.id === item.id));
 
-    // 6-7. Act, B4, B5.
+    // 6-7. Act, B4, B5. The draft's blocks are remembered only now, once the plan was shown and
+    // confirmed: a declined or refused run with another --draft leaves what the journal remembers.
+    rememberDraft(journal, inputs);
     const layout = computed.completion.layout;
     let report: ActReport = { ok: true, exit: 0, outcomes: [], stillToDo: [] };
     if (runnable.length > 0) {
