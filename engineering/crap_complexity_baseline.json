@@ -4,10 +4,10 @@
 	"cap": 6,
 	"root": "src/core",
 	"summary": {
-		"files": 976,
-		"functions": 17750,
-		"functionsOverCap": 635,
-		"filesOverCap": 250
+		"files": 979,
+		"functions": 17912,
+		"functionsOverCap": 634,
+		"filesOverCap": 249
 	},
 	"ledger": [
 		{
@@ -290,6 +290,11 @@
 			"generated": "2026-11-28",
 			"functionsOverCap": 635,
 			"filesOverCap": 250
+		},
+		{
+			"generated": "2026-11-29",
+			"functionsOverCap": 634,
+			"filesOverCap": 249
 		}
 	],
 	"files": {
@@ -541,7 +546,6 @@
 		"src/core/update/transform/locators.ts": 15,
 		"src/core/update/transform/portalize.ts": 10,
 		"src/core/update/transform/portalize_plan.ts": 8,
-		"src/core/update/transform/tables.ts": 7,
 		"src/core/update/transform/tipos.ts": 12
 	}
 }
