@@ -170,9 +170,17 @@ export function questionCounts(
 }
 
 /** The census as it is printed. `stopped`: what would stop the run before its later questions. */
+/** A question asked only when something the run meets says so (not counted with the others). */
+export interface ConditionalQuestion {
+	/** When it is asked, completing "asked only if …". */
+	readonly when: string;
+	readonly question: AskedQuestion;
+}
+
 export function questionLines(
 	asked: readonly AskedQuestion[],
 	stopped: readonly string[] = [],
+	conditional: readonly ConditionalQuestion[] = [],
 ): string[] {
 	const counts = questionCounts(asked);
 	const lines = [
@@ -185,6 +193,9 @@ export function questionLines(
 		lines.push(
 			`provision init: the run would stop here until you have done this by hand: ${stopped.join('; ')}. The questions that come after it are not listed`,
 		);
+	}
+	for (const { when, question } of conditional) {
+		lines.push(`provision init: asked only if ${when}:`, ...questionBlock(question, 1).map((line) => line.replace(/^ {2}1\. /, '  - ')));
 	}
 	if (asked.length > 0) {
 		lines.push(

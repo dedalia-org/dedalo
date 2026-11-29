@@ -297,6 +297,9 @@ Enter takes, a secret is not asked for. Another answer than Enter's can bring an
 (*TCP* for v1 brings back the question of where v2 reaches MariaDB). What init finds on the
 host is said, never asked: the local MariaDB socket file is one such fact. When something only you can do
 stops the run first (a missing virtual host), the list ends there and says so.
+A question only an answer from elsewhere brings is listed after the others, under *asked only
+if*, and not counted: on one machine, when the work system already holds the pairing name for
+another agent, init asks whether to pair again under that name (confirmed by typing `yes`).
 
 ## Where a stop is explained {#where-a-stop-is-explained}
 

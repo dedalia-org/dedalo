@@ -125,6 +125,7 @@ import {
   pairPlan,
   pairPortResult,
   registeredDecisionItem,
+  replaceOptions,
   twoMachineInstructions,
   writePairingPackage,
   writtenPackageItem,
@@ -132,6 +133,7 @@ import {
 import { parseGroup, parsePasswd } from './parse/accounts';
 import { fsTypeOf } from './parse/mounts';
 import { parseSelinuxContext } from './parse/selinux';
+import type { AskedQuestion, ConditionalQuestion } from './questions';
 import { censusPrompter, questionLines } from './questions';
 import { decideHint, leftLine, renderLists, renderNeedsAction, sanitizeLine } from './report';
 import { confirmedDigestProblem, readStagedSource, SourceRefused } from './source';
@@ -1092,6 +1094,17 @@ const kitQuestion = (path: string) => `The install converged. Remove the kit ${p
 const applyQuestion = (count: number) => `Apply these ${count} changes?`;
 
 /**
+ * askReplace's question, on a census prompter of its own: asked only when the pairing command
+ * answers that the work system already holds the name, which a census never runs to find out.
+ * The SAME item askReplace puts (registeredDecisionItem + replaceOptions).
+ */
+async function replaceQuestion(name: string): Promise<ConditionalQuestion> {
+  const census = censusPrompter();
+  await census.prompter.choose(registeredDecisionItem(name, replaceOptions(name)));
+  return { when: `the work system already holds the name '${name}' for another agent (the pairing command says so)`, question: census.asked[0] as AskedQuestion };
+}
+
+/**
  * `--questions`: the run's own asking code (the decisions, the confirmation, the API
  * configuration, the kit) on the census prompter — every question is written down, nothing is
  * typed, nothing is changed. A decision init cannot settle (blocking, by hand only) stops a real
@@ -1103,16 +1116,20 @@ async function listQuestions(world: InitWorld, sinks: Sinks, inputs: Inputs, com
   const settled = await askDecisions(world, inputs, computed, answers, observe, unasked, census.prompter);
   const resolution = resolve(settled.items, answers);
   const stopped = [...resolution.open.filter(item => item.blocking), ...resolution.manual.filter(item => unasked.needsAction.has(item.id) && item.blocking && !item.optional)];
-  if (stopped.length === 0) {
-    const heldBack = heldBackByManual(resolution.acts, resolution.manual, settled.items);
-    const runnable = independent(resolution.acts, resolution.open, settled.items).filter(item => !heldBack.includes(item));
-    if (runnable.length > 0) await census.prompter.confirm(applyQuestion(runnable.length));
-    const secretItems = runnable.filter(row => row.secret !== undefined);
-    if (secretItems.length > 0) await askApiValues(census.prompter, () => {}, apiNeed(secretItems, settled, inputs.args.instance));
-    if (inputs.args.kitFile !== null) await census.prompter.confirm(kitQuestion(inputs.args.kitFile));
-  }
-  for (const line of questionLines(census.asked, stopped.map(item => item.title))) sinks.out(line);
+  const conditional = stopped.length === 0 ? await askActs(census.prompter, inputs, settled, resolution) : [];
+  for (const line of questionLines(census.asked, stopped.map(item => item.title), conditional)) sinks.out(line);
   return EXIT.OK;
+}
+
+/** The census past the decisions: the confirmation, the API values, the kit — and the questions only a reply would bring. */
+async function askActs(prompter: Prompter, inputs: Inputs, settled: Computed, resolution: ReturnType<typeof resolve>): Promise<ConditionalQuestion[]> {
+  const heldBack = heldBackByManual(resolution.acts, resolution.manual, settled.items);
+  const runnable = independent(resolution.acts, resolution.open, settled.items).filter(item => !heldBack.includes(item));
+  if (runnable.length > 0) await prompter.confirm(applyQuestion(runnable.length));
+  const secretItems = runnable.filter(row => row.secret !== undefined);
+  if (secretItems.length > 0) await askApiValues(prompter, () => {}, apiNeed(secretItems, settled, inputs.args.instance));
+  if (inputs.args.kitFile !== null) await prompter.confirm(kitQuestion(inputs.args.kitFile));
+  return runnable.some(item => item.id === 'pair.engine') ? [await replaceQuestion(inputs.args.pairName)] : [];
 }
 
 /* ── the last screen (final_screen.ts) ───────────────────────────────────────────── */

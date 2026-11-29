@@ -1517,6 +1517,29 @@ describe('B5: a work engine on this machine', () => {
     expect(item.noRecommendation).toContain('init cannot tell');
   });
 
+  test('MUTATION: --questions lists this question too — as asked only if the work system holds the name, the SAME item, not counted (review 2026-11-29)', async () => {
+    const listed = withEngine();
+    expect(await init(listed, [...firstRun(listed), '--questions'])).toBe(EXIT.OK);
+    const at = listed.out.indexOf("provision init: asked only if the work system already holds the name 'test' for another agent (the pairing command says so):");
+    expect(at).toBeGreaterThan(0);
+    // The real run, the name taken: the item it put to the operator.
+    const real = withEngine();
+    nameTaken(real);
+    const prompter = scriptedPrompter(operator(real, { 'pair.engine': 'replace' }));
+    const seen: Item[] = [];
+    const choose = prompter.choose;
+    prompter.choose = async item => (seen.push(item), choose(item));
+    real.prompter = prompter;
+    expect(await init(real, firstRun(real))).toBe(EXIT.OK);
+    const asked = seen.find(item => item.id === 'pair.engine') as Item;
+    expect(listed.out[at + 1]).toBe(`  - ${asked.title}  (a numbered choice, confirmed by typing yes)`);
+    const block = listed.out.slice(at + 1, listed.out.length - 1).join('\n');
+    for (const option of asked.options ?? []) expect(block, option.id).toContain(`) ${option.label}`);
+    // Not counted with the questions every run asks (the totals line, the ratchet).
+    const total = Number(/^provision init: the (\d+) questions/.exec(listed.out[0] as string)?.[1]);
+    expect(listed.out.at(-1)).toStartWith(`provision init: ${total} in all:`);
+  });
+
   test("…answered \"leave the existing registration\": nothing is replaced; the run says it is not paired and how to replace later", async () => {
     const w = withEngine();
     nameTaken(w);

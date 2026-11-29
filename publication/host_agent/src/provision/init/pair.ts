@@ -636,24 +636,7 @@ export function pairOneMachine(
         return {
           kind: 'decision',
           id: 'replace',
-          options: [
-            {
-              id: 'replace',
-              label: `Pair '${invocation.name}' again`,
-              resolves: 'replace',
-              confirm: 'typed',
-              effect:
-                "the work system replaces the access token and address it holds for this name with this agent's. Its public URL, qualities and probe files are kept",
-            },
-            {
-              id: 'skip',
-              label: 'Leave the existing registration',
-              resolves: 'skip',
-              effect:
-                'nothing is changed on the work system: it keeps what it already holds for this name',
-            },
-            MANUAL,
-          ],
+          options: replaceOptions(invocation.name),
           lines: collected,
         };
       }
@@ -691,6 +674,26 @@ export function pairOneMachine(
     return { kind: 'failed', reason: `the pairing command ended with exit ${result.code}; safe to re-run`, lines: collected };
   }
   return { kind: 'done', lines: collected };
+}
+
+/** The answers to "the name is already registered" (the run asks them; `--questions` lists them). */
+export function replaceOptions(name: string): ItemOption[] {
+  return [
+    {
+      id: 'replace',
+      label: `Pair '${name}' again`,
+      resolves: 'replace',
+      confirm: 'typed',
+      effect: "the work system replaces the access token and address it holds for this name with this agent's. Its public URL, qualities and probe files are kept",
+    },
+    {
+      id: 'skip',
+      label: 'Leave the existing registration',
+      resolves: 'skip',
+      effect: 'nothing is changed on the work system: it keeps what it already holds for this name',
+    },
+    MANUAL,
+  ];
 }
 
 /**
