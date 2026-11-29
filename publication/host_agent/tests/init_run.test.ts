@@ -51,7 +51,7 @@ import { instanceFingerprint } from '../src/security/pairing';
 import type { PublicUrl } from '../src/provision/public_urls';
 import { publicApiUrls } from '../src/provision/public_urls';
 import { fixture } from './fixtures/init/load';
-import { PANEL_ONE_MACHINE_DRAFT } from './fixtures/init_drafts';
+import { PANEL_ONE_MACHINE_DRAFT, PANEL_ONE_MACHINE_DRAFT_V1_V2 } from './fixtures/init_drafts';
 import { jargonIn } from './fixtures/init_jargon';
 import type { FakeOs } from './support/provision_fake_host';
 import { FAKE_TOKEN, FakeInitHost } from './support/provision_fake_host';
@@ -2865,6 +2865,18 @@ describe('`provision init --questions`: every question this host would be asked,
     w.host.entries.set('/run/mysqld/mysqld.sock', { type: 'other' as never, uid: 0, gid: 0, mode: 0o777, body: '' });
     return w;
   }
+  /** The same reference host, its site also serving API v1 (PHP-FPM as Debian ships it). */
+  function referenceHostV1(): World {
+    const w = makeWorld({ declaration: expectedDeclaration(PROFILES.debian, { engine_group: PANEL_ONE_MACHINE_DRAFT.engine_group, media: PANEL_ONE_MACHINE_DRAFT.media }) });
+    w.host.users.set('ded_museo', 1500);
+    w.host.groups.set('ded_museo', 1500);
+    w.host.accountGroups.set('ded_museo', { primary: 1500, all: [1500] });
+    w.host.seedDir(PRIVATE);
+    Object.assign(w.host.entries.get(PRIVATE) as object, { uid: 1500, gid: 1500, mode: 0o700 });
+    w.host.seedDir('/run/mysqld');
+    w.host.entries.set('/run/mysqld/mysqld.sock', { type: 'other' as never, uid: 0, gid: 0, mode: 0o777, body: '' });
+    return w;
+  }
   const KIND_OF_WORDS: Record<string, string> = {
     'a numbered choice': 'choice',
     'a numbered choice, confirmed by typing yes': 'typed_choice',
@@ -2999,6 +3011,40 @@ describe('`provision init --questions`: every question this host would be asked,
     expect(askedOf(prompter).filter(row => row.kind !== 'confirm' || !/^The install converged/.test(row.title ?? ''))).toHaveLength(REFERENCE_QUESTIONS.length);
     expect(w.host.pairCalls.map(call => call.dryRun)).toEqual([true, false]);
     expect(w.out.at(-2)).toBe("Pairing: this host is paired with the work system as 'test'.");
+  });
+
+  /**
+   * THE SAME RATCHET for a site that also serves API v1 (review 2026-11-29: the v2-only fixture
+   * alone let a v1 question grow unseen). SHRINK-ONLY as above.
+   */
+  const REFERENCE_QUESTIONS_V1_V2: readonly { readonly kind: string; readonly title: string }[] = [
+    ...REFERENCE_QUESTIONS,
+    { kind: 'choice', title: 'how v1 reaches MariaDB' },
+    { kind: 'value', title: SECRET_PROMPTS.v1.user },
+    { kind: 'secret', title: SECRET_PROMPTS.v1.webUserCode },
+  ];
+
+  test("RATCHET (v1+v2): the panel's one-machine draft for a site that also serves API v1 — what is still asked", async () => {
+    const w = referenceHostV1();
+    expect(await init(w, [...firstRun(w, PANEL_ONE_MACHINE_DRAFT_V1_V2 as DraftDeclaration), '--questions'])).toBe(EXIT.OK);
+    const listed = census(w).map(row => ({ kind: row.kind, title: row.title.replace(/^Apply these \d+ changes\?$/, 'Apply these <n> changes?') }));
+    const byTitle = (rows: readonly { kind: string; title: string }[]) => [...rows].sort((a, b) => (a.title < b.title ? -1 : 1));
+    expect(byTitle(listed)).toEqual(byTitle(REFERENCE_QUESTIONS_V1_V2));
+    expect(listed.length).toBeLessThanOrEqual(8);
+    expect(listed.map(row => row.title).join('\n')).not.toMatch(/Database API v1 reads|Databases API v2 reads|entity|checkout|socket file for API/i);
+  });
+
+  test('…and the real run on that host asks exactly those and converges', async () => {
+    const w = referenceHostV1();
+    const prompter = scriptedPrompter({
+      confirm: true,
+      choices: { 'account.engine_group': SCRIPTED_ENTER, 'api_config.v1_db_transport': SCRIPTED_ENTER, [vhostId(w)]: 'act' },
+      visible: { [SECRET_PROMPTS.v2.user]: 'web_ro' },
+      secrets: SECRETS,
+    });
+    w.prompter = prompter;
+    expect(await init(w, firstRun(w, PANEL_ONE_MACHINE_DRAFT_V1_V2 as DraftDeclaration))).toBe(EXIT.OK);
+    expect(askedOf(prompter).filter(row => row.kind !== 'confirm' || !/^The install converged/.test(row.title ?? ''))).toHaveLength(REFERENCE_QUESTIONS_V1_V2.length);
   });
 });
 

@@ -480,3 +480,11 @@ export const PANEL_ONE_MACHINE_DRAFT = Object.freeze({
   entity: 'museo',
   work: { checkout: '/home/dedalo/v7/master_dedalo', user: 'ded_museo', bun: '/home/dedalo/.bun/bin/bun', private_dir: '/home/dedalo/v7/private' },
 } as const satisfies DraftDeclaration);
+
+/** The same, for a site that also serves API v1 (the panel's v1+v2 choice): v1's account and database added, nothing else. */
+export const PANEL_ONE_MACHINE_DRAFT_V1_V2 = Object.freeze({
+  ...PANEL_ONE_MACHINE_DRAFT,
+  apis: 'v1_and_v2',
+  v1: { user: 'test_v1' },
+  databases: { v2: ['web_museum'], v1: 'web_museum' },
+} as const satisfies DraftDeclaration);

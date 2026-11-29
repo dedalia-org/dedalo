@@ -9,8 +9,9 @@
  *  2. THE ENTITY: the draft FILE the panel writes (the one-machine block, the kit's
  *     draft.json) carries this work system's entity name, the agent's own parser accepts it,
  *     and a name outside init's grammar is left out instead of making init refuse the draft.
- *  3. THE REFERENCE DRAFT of the agent's question ratchet (tests/fixtures/init_drafts.ts
- *     PANEL_ONE_MACHINE_DRAFT) has exactly the keys the panel writes for one machine.
+ *  3. THE REFERENCE DRAFTS of the agent's question ratchet (tests/fixtures/init_drafts.ts
+ *     PANEL_ONE_MACHINE_DRAFT, v2 only, and PANEL_ONE_MACHINE_DRAFT_V1_V2) have exactly the keys
+ *     the panel writes for one machine.
  */
 
 import { describe, expect, test } from 'bun:test';
@@ -27,7 +28,10 @@ import {
 	V1_PUBLIC_ENTRIES,
 	V2_PUBLIC_ENTRIES,
 } from '../../publication/host_agent/src/provision/public_urls.ts';
-import { PANEL_ONE_MACHINE_DRAFT } from '../../publication/host_agent/tests/fixtures/init_drafts.ts';
+import {
+	PANEL_ONE_MACHINE_DRAFT,
+	PANEL_ONE_MACHINE_DRAFT_V1_V2,
+} from '../../publication/host_agent/tests/fixtures/init_drafts.ts';
 import { publicationApiDocs } from '../../src/core/area_maintenance/widgets/publication_api.ts';
 import { publicApiPanelOf } from '../../src/core/area_maintenance/widgets/publication_hosts.ts';
 import {
@@ -204,29 +208,35 @@ describe("THE ENTITY: the work system's own name rides in the draft file, never 
 });
 
 describe("the agent's reference draft is the panel's one-machine draft", () => {
-	test('PANEL_ONE_MACHINE_DRAFT has exactly the keys (and nested keys) the panel writes', () => {
-		const { draft } = oneMachine('v2_only');
-		const written = JSON.parse(oneMachineDraftJson(draft, SOURCE)) as Record<string, unknown>;
-		const shape = (value: Record<string, unknown>): Record<string, string[] | null> =>
-			Object.fromEntries(
-				Object.keys(value)
-					.sort()
-					.map((key) => {
-						const inner = value[key];
-						return [
-							key,
-							typeof inner === 'object' && inner !== null && !Array.isArray(inner)
-								? Object.keys(inner).sort()
-								: null,
-						];
-					}),
-			);
-		expect(shape(PANEL_ONE_MACHINE_DRAFT as unknown as Record<string, unknown>)).toEqual(
-			shape(written),
+	const shape = (value: Record<string, unknown>): Record<string, string[] | null> =>
+		Object.fromEntries(
+			Object.keys(value)
+				.sort()
+				.map((key) => {
+					const inner = value[key];
+					return [
+						key,
+						typeof inner === 'object' && inner !== null && !Array.isArray(inner)
+							? Object.keys(inner).sort()
+							: null,
+					];
+				}),
 		);
-		// the same choices where the ratchet depends on them
-		expect<unknown>(PANEL_ONE_MACHINE_DRAFT.apis).toBe(written.apis);
-		expect<unknown>(PANEL_ONE_MACHINE_DRAFT.engine_group).toBe(written.engine_group);
-		expect(PANEL_ONE_MACHINE_DRAFT.media).toEqual(written.media as never);
-	});
+	for (const [apis, reference] of [
+		['v2_only', PANEL_ONE_MACHINE_DRAFT],
+		['v1_and_v2', PANEL_ONE_MACHINE_DRAFT_V1_V2],
+	] as const) {
+		test(`${apis}: the reference draft has exactly the keys (and nested keys) the panel writes`, () => {
+			const { draft } = oneMachine(apis);
+			const written = JSON.parse(oneMachineDraftJson(draft, SOURCE)) as Record<string, unknown>;
+			expect(shape(reference as unknown as Record<string, unknown>)).toEqual(shape(written));
+			// the same choices where the ratchet depends on them
+			expect<unknown>(reference.apis).toBe(written.apis);
+			expect<unknown>(reference.engine_group).toBe(written.engine_group);
+			expect(reference.media).toEqual(written.media as never);
+			expect(Object.keys(reference.databases).sort()).toEqual(
+				Object.keys(written.databases as object).sort(),
+			);
+		});
+	}
 });
