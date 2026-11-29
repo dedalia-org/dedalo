@@ -373,9 +373,9 @@ function plainLines(transcript: string): string[] {
 /** The lines of the last screen of `domain` (after its first line, before the pairing line), or why there are none. */
 function lastScreenOf(transcript: string, domain: string): string[] | string {
 	const lines = plainLines(transcript);
-	const start = lines.findLastIndex((line: string) =>
-		line.startsWith(`The public addresses of ${domain}, fetched`),
-	);
+	const heading = `The public addresses of ${domain}, fetched`;
+	// The LAST screen (a transcript of several runs holds several): the last heading, searched backwards.
+	const start = lines.map((line) => line.startsWith(heading)).lastIndexOf(true);
 	if (start < 0) return `init printed no last screen for ${domain}`;
 	const end = lines.findIndex((line, index) => index > start && line.startsWith('Pairing: '));
 	if (end < 0) return `the last screen of ${domain} has no pairing line`;
