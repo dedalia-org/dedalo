@@ -363,9 +363,12 @@ site, init says so once, then fetches the addresses without that check so their 
 stand.
 
 **The read-only account.** After it wrote the API configuration, init connects to MariaDB
-**as the account you typed** and asks what that account may do (`SHOW GRANTS`). Only `SELECT`:
-one line says so. Anything more is a `WARNING` that names each privilege and prints the exact
-`REVOKE` statement; the install is not undone. When the account does not exist yet, MariaDB
+**as the account you typed** and asks what that account may do (`SHOW GRANTS`). Only `SELECT`,
+and only on the databases the draft names: one line says so. Anything more is a `WARNING` that
+names each privilege and prints the exact `REVOKE` statement; the install is not undone. Reading
+too much is a warning too: `SELECT` on every database (`*.*`), on a database the draft does not
+name, or on a name pattern (an unescaped `_` or `%` in the `GRANT` matches other databases:
+write `web\_museum`, not `web_museum`). When the account does not exist yet, MariaDB
 does not answer, or the server has no `mariadb` client, a note says the check did not run and
 how to look by hand: the account may be created later. The password reaches the `mariadb`
 client in a file only root can read, removed before init goes on: never on a command line,

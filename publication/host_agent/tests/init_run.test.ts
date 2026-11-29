@@ -2658,6 +2658,17 @@ describe('P4: the last screen — the end is proved from outside', () => {
       expect(everywhere(w)).not.toContain('2470C0C06DEE42FD'); // nor the hash MariaDB printed
     });
 
+    test('SELECT on every database, or on one the draft never named: a WARNING naming it with its REVOKE, never "as it should be"', async () => {
+      for (const grant of ['GRANT SELECT ON *.* TO `web_user`@`localhost`', 'GRANT SELECT ON `web\\_db`.* TO `web_user`@`localhost`\nGRANT SELECT ON `work\\_db`.* TO `web_user`@`localhost`']) {
+        const w = localMariadb();
+        w.host.grantsResult = { code: 0, stdout: `${grant}\n`, stderr: '' };
+        await converged(w);
+        expect(w.out.some(line => line.startsWith('WARNING: the MariaDB account web_user can read more than the databases the public APIs publish.')), grant).toBe(true);
+        expect(w.out.join('\n')).not.toContain('can only read (SELECT): as it should be');
+        expect(w.out.some(line => /^ {4}REVOKE SELECT ON (\*\.\*|`work\\_db`\.\*) FROM 'web_user'@'localhost';$/.test(line)), grant).toBe(true);
+      }
+    });
+
     test('an extra privilege: a plain WARNING naming it, with the REVOKE statement — the install still converged', async () => {
       const w = localMariadb();
       w.host.grantsResult = { code: 0, stdout: "GRANT ALL PRIVILEGES ON `web\\_db`.* TO `web_user`@`localhost` WITH GRANT OPTION\n", stderr: '' };

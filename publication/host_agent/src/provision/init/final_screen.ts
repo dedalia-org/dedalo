@@ -220,6 +220,12 @@ export function finalScreenLines(screen: FinalScreen): string[] {
 
 /* ── building it from a run ──────────────────────────────────────────────────────── */
 
+/** One account the run wrote, and the databases its APIs read (anything wider is a warning). */
+export interface GrantsAccount {
+	readonly request: GrantsRequest;
+	readonly databases: readonly string[];
+}
+
 /** The doors the screen reads the host through. */
 export interface FinalScreenPorts {
 	readonly probe: (request: PublicProbeRequest) => ExecResult;
@@ -232,7 +238,7 @@ export interface FinalScreenInput {
 	readonly layout: AgentLayout;
 	readonly vhost: Vhost | null;
 	/** The accounts whose configuration THIS run wrote (their passwords are in memory only now). */
-	readonly accounts: readonly GrantsRequest[];
+	readonly accounts: readonly GrantsAccount[];
 	readonly pairing: PairingState;
 	readonly pairName: string;
 	readonly rerun: string;
@@ -242,8 +248,8 @@ export interface FinalScreenInput {
 export function buildFinalScreen(input: FinalScreenInput, ports: FinalScreenPorts): FinalScreen {
 	const { layout, pairing, pairName } = input;
 	const grants = input.accounts.map((account) => ({
-		user: account.user,
-		verdict: judgeGrants(ports.grants(account)),
+		user: account.request.user,
+		verdict: judgeGrants(ports.grants(account.request), account.databases),
 	}));
 	const site = layout.site;
 	if (site === null) {

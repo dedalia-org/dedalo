@@ -16,6 +16,9 @@ import {
 
 const HASH = '*2470C0C06DEE42FD1618BB99005ADCA2EC9D1E19';
 const USAGE = `GRANT USAGE ON *.* TO \`web_ro\`@\`localhost\` IDENTIFIED BY PASSWORD '${HASH}'`;
+/** The databases the APIs read, as the run wrote them. */
+const MUSEUM = ['web_museum'];
+const WEB = ['web'];
 const answer = (...lines: string[]): ExecResult => ({
 	code: 0,
 	stdout: `${lines.join('\n')}\n`,
@@ -90,13 +93,14 @@ describe('parseGrants', () => {
 describe('judgeGrants', () => {
 	test('SELECT only → read-only', () => {
 		expect(
-			judgeGrants(answer(USAGE, 'GRANT SELECT ON `web\\_museum`.* TO `web_ro`@`localhost`')),
+			judgeGrants(answer(USAGE, 'GRANT SELECT ON `web\\_museum`.* TO `web_ro`@`localhost`'), MUSEUM),
 		).toEqual({ kind: 'read_only' });
 	});
 
 	test('an extra privilege → excess, each with its REVOKE on the same object and account', () => {
 		const verdict = judgeGrants(
 			answer(USAGE, 'GRANT SELECT, INSERT, UPDATE ON `web\\_museum`.* TO `web_ro`@`localhost`'),
+			MUSEUM,
 		);
 		expect(verdict).toEqual({
 			kind: 'excess',
@@ -121,6 +125,7 @@ describe('judgeGrants', () => {
 					'GRANT `editors` TO `web_ro`@`%`',
 				].join('\n'),
 			),
+			MUSEUM,
 		);
 		expect(excess.map((row) => row.revoke)).toEqual([
 			"REVOKE ALL PRIVILEGES ON *.* FROM 'web_ro'@'%';",
@@ -131,9 +136,48 @@ describe('judgeGrants', () => {
 		expect(excess[2]?.what).toContain('the role editors');
 	});
 
+	test('SELECT wider than the databases the APIs read → a WARNING naming it, with its REVOKE (review 2026-11-29)', () => {
+		const scoped = (line: string) => {
+			const verdict = judgeGrants(answer(USAGE, line), MUSEUM);
+			expect(verdict.kind, line).toBe('excess');
+			return verdict.kind === "excess" ? verdict.excess : [];
+		};
+		// every database
+		expect(scoped('GRANT SELECT ON *.* TO `web_ro`@`localhost`')).toEqual([
+			{
+				what: 'SELECT on every database (*.*)',
+				revoke: "REVOKE SELECT ON *.* FROM 'web_ro'@'localhost';",
+				scope: true,
+			},
+		]);
+		// a database the draft never named (beside the right one: only the other is named)
+		const other = scoped(
+			'GRANT SELECT ON `web\\_museum`.* TO `web_ro`@`localhost`\nGRANT SELECT ON `dedalo\\_work`.* TO `web_ro`@`localhost`',
+		);
+		expect(other.map((row) => row.what)).toEqual([
+			'SELECT on `dedalo\\_work`.*: a database the draft does not name',
+		]);
+		expect(other[0]?.revoke).toBe("REVOKE SELECT ON `dedalo\\_work`.* FROM 'web_ro'@'localhost';");
+		// a pattern: unescaped _ or % matches more than the named database
+		for (const pattern of ['`web_museum`.*', '`web%`.*', '`%`.*'])
+			expect(scoped(`GRANT SELECT ON ${pattern} TO \`web_ro\`@\`localhost\``)[0]?.what).toContain(
+				'a name pattern that can match databases beyond web_museum',
+			);
+		// a table of a named database is inside the scope
+		expect(
+			judgeGrants(answer(USAGE, 'GRANT SELECT ON `web\\_museum`.`t` TO `web_ro`@`localhost`'), MUSEUM),
+		).toEqual({ kind: 'read_only' });
+		// the warning says it READS too much (not that it can change things)
+		const lines = grantsLines('web_ro', judgeGrants(answer('GRANT SELECT ON *.* TO `web_ro`@`h`'), MUSEUM));
+		expect(lines[0]).toStartWith(
+			'WARNING: the MariaDB account web_ro can read more than the databases the public APIs publish.',
+		);
+		expect(lines).toContain("    REVOKE SELECT ON *.* FROM 'web_ro'@'h';");
+	});
+
 	test('not answered → a note that says why in words, never what the client printed', () => {
 		const reasons = (result: ExecResult) => {
-			const verdict = judgeGrants(result);
+			const verdict = judgeGrants(result, MUSEUM);
 			expect(verdict.kind).toBe('note');
 			return (verdict as { reason: string }).reason;
 		};
@@ -173,9 +217,9 @@ describe('judgeGrants', () => {
 
 	test('an answer that cannot be read is a note, not "read-only"', () => {
 		expect(
-			judgeGrants(answer('GRANT SELECT ON `web`.* TO `web_ro`@`localhost`', 'something new')),
+			judgeGrants(answer('GRANT SELECT ON `web`.* TO `web_ro`@`localhost`', 'something new'), WEB),
 		).toEqual({ kind: 'note', reason: 'MariaDB answered, but 1 of its lines could not be read' });
-		expect(judgeGrants({ code: 0, stdout: '', stderr: '' })).toEqual({
+		expect(judgeGrants({ code: 0, stdout: '', stderr: '' }, WEB)).toEqual({
 			kind: 'note',
 			reason: 'MariaDB answered, but with no grant',
 		});
@@ -192,7 +236,7 @@ describe('grantsLines', () => {
 	test('excess: a WARNING naming each privilege, then each REVOKE', () => {
 		const lines = grantsLines(
 			'web_ro',
-			judgeGrants(answer(USAGE, 'GRANT SELECT, DELETE ON `web`.* TO `web_ro`@`localhost`')),
+			judgeGrants(answer(USAGE, 'GRANT SELECT, DELETE ON `web`.* TO `web_ro`@`localhost`'), WEB),
 		);
 		expect(lines[0]).toStartWith('WARNING: the MariaDB account web_ro can do more than read.');
 		expect(lines).toContain('    DELETE on `web`.*');

@@ -387,7 +387,7 @@ describe('the last screen', () => {
 	const input = {
 		layout: LAYOUT,
 		vhost: null,
-		accounts: [ACCOUNT],
+		accounts: [{ request: ACCOUNT, databases: ['web'] }],
 		pairing: 'paired' as const,
 		pairName: 'demo',
 		rerun: 'sh /x/install.sh demo',

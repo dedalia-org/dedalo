@@ -106,6 +106,7 @@ import { completeDraft } from './draft';
 import { DRAFT_KEPT_ITEM, keptDetail, keptOf, lastKept, sameKept, withKept } from './draft_kept';
 import { DraftError, parseDraft } from './draft_schema';
 import type { PairingState } from './final_screen';
+import type { GrantsAccount } from './final_screen';
 import { buildFinalScreen, finalScreenLines } from './final_screen';
 import type { RefusalId } from './help';
 import { helpLine } from './help';
@@ -1119,15 +1120,18 @@ async function listQuestions(world: InitWorld, sinks: Sinks, inputs: Inputs, com
  * MariaDB. The secrets are only ever typed for items the run then executes, and the last screen is
  * reached only when every one of them finished: typed here means written.
  */
-function writtenAccounts(secrets: ActContext['secrets']): GrantsRequest[] {
-  const accounts: GrantsRequest[] = [];
-  const add = (account: GrantsRequest): void => {
-    const same = (other: GrantsRequest) => other.user === account.user && other.socket === account.socket && other.host === account.host && other.port === account.port;
-    if (!accounts.some(same)) accounts.push(account);
+function writtenAccounts(secrets: ActContext['secrets']): GrantsAccount[] {
+  const accounts: { request: GrantsRequest; databases: string[] }[] = [];
+  const add = (request: GrantsRequest, databases: readonly string[]): void => {
+    const same = (other: GrantsRequest) => other.user === request.user && other.socket === request.socket && other.host === request.host && other.port === request.port;
+    const found = accounts.find(account => same(account.request));
+    // One account serving both APIs reads both APIs' databases.
+    if (found === undefined) accounts.push({ request, databases: [...databases] });
+    else for (const name of databases) if (!found.databases.includes(name)) found.databases.push(name);
   };
   const { v2, v1 } = secrets;
-  if (v2 !== undefined) add({ socket: v2.socket, host: v2.host, port: v2.port, user: v2.user, password: v2.password });
-  if (v1 !== undefined) add({ socket: v1.socket, host: v1.host, port: v1.port ?? String(MARIADB_TCP_PORT), user: v1.user, password: v1.password });
+  if (v2 !== undefined) add({ socket: v2.socket, host: v2.host, port: v2.port, user: v2.user, password: v2.password }, v2.dbNames);
+  if (v1 !== undefined) add({ socket: v1.socket, host: v1.host, port: v1.port ?? String(MARIADB_TCP_PORT), user: v1.user, password: v1.password }, [v1.db]);
   return accounts;
 }
 

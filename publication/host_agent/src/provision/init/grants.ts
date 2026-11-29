@@ -5,7 +5,12 @@
  * what that account may do (`SHOW GRANTS`, the exec door mariadbShowGrants: the password in a
  * one-use 0600 option file, nowhere else) and this module reads the answer:
  *
- *   - only SELECT (and USAGE, which is "no privilege")  → said in one line;
+ *   - only SELECT (and USAGE, which is "no privilege") ON THE DATABASES THE API READS → said in one
+ *     line;
+ *   - SELECT WIDER THAN THOSE DATABASES — on every database (`*.*`), on a database the draft does
+ *     not name, or through a name pattern (an unescaped `_` or `%`) that can match others → a
+ *     WARNING naming it, with the REVOKE (review 2026-11-29: an account that may read every
+ *     database reads the work system's own data too; "read-only" is not enough);
  *   - ANYTHING ELSE — another privilege, ALL PRIVILEGES, the right to grant, a role — → a plain
  *     WARNING naming it, with the exact REVOKE statement. Never a refusal: the install is done,
  *     and the operator may have reasons init cannot know;
@@ -120,12 +125,50 @@ export interface GrantExcess {
 	/** What it is, in words (`INSERT on \`web\`.*`). */
 	readonly what: string;
 	readonly revoke: string;
+	/** True when it is READING, but more than the named databases (the rest is more than reading). */
+	readonly scope?: true;
 }
 
-/** Everything `parsed` gives the account beyond SELECT, each with its REVOKE. */
-export function grantExcess(parsed: ParsedGrants): GrantExcess[] {
+/** The database part of an object (`` `web\_museum`.* `` → `web\_museum`), null for `*.*`. */
+function databaseOf(object: string): string | null {
+	const match = /^`([^`\n]{1,80})`\./.exec(object);
+	return match === null ? null : (match[1] as string);
+}
+
+/** A MariaDB database pattern with an unescaped wildcard (`_` one character, `%` any run). */
+const hasWildcard = (pattern: string): boolean => /(?<!\\)[_%]/.test(pattern);
+
+/** The literal name a pattern without wildcards stands for (`web\_museum` → `web_museum`). */
+const literalOf = (pattern: string): string => pattern.replace(/\\([_%\\])/g, '$1');
+
+/** Why one SELECT grant reads more than `wanted`, or null when its object is one of them. */
+function scopeExcess(object: string, wanted: readonly string[]): string | null {
+	const database = databaseOf(object);
+	if (database === null) return `SELECT on every database (${object})`;
+	if (hasWildcard(database))
+		return `SELECT on ${object}: a name pattern that can match databases beyond ${wanted.join(', ') || 'the named ones'} (_ and % are wildcards unless written \\_ and \\%)`;
+	if (!wanted.includes(literalOf(database)))
+		return `SELECT on ${object}: a database the draft does not name`;
+	return null;
+}
+
+/** SELECT read wider than the databases the APIs read, each with its REVOKE. */
+function scopeExcesses(grant: GrantLine, wanted: readonly string[]): GrantExcess[] {
+	if (!grant.privileges.includes('SELECT')) return [];
+	const what = scopeExcess(grant.object, wanted);
+	return what === null
+		? []
+		: [{ what, revoke: `REVOKE SELECT ON ${grant.object} FROM ${grant.account};`, scope: true }];
+}
+
+/**
+ * Everything `parsed` gives the account beyond SELECT on `wanted` (the databases the APIs read,
+ * as the run wrote them), each with its REVOKE.
+ */
+export function grantExcess(parsed: ParsedGrants, wanted: readonly string[]): GrantExcess[] {
 	const excess: GrantExcess[] = [];
 	for (const grant of parsed.grants) {
+		excess.push(...scopeExcesses(grant, wanted));
 		for (const privilege of grant.privileges.filter((name) => !READ_ONLY.has(name))) {
 			excess.push({
 				what: `${privilege} on ${grant.object}`,
@@ -176,11 +219,11 @@ function notAnswered(result: ExecResult): string {
 	return `the MariaDB client ended with ${error === null ? `exit ${result.code}` : `error ${error}`}`;
 }
 
-/** The verdict of one `SHOW GRANTS` answer. */
-export function judgeGrants(result: ExecResult): GrantsVerdict {
+/** The verdict of one `SHOW GRANTS` answer, for an account meant to read `wanted` only. */
+export function judgeGrants(result: ExecResult, wanted: readonly string[]): GrantsVerdict {
 	if (result.code !== 0) return { kind: 'note', reason: notAnswered(result) };
 	const parsed = parseGrants(result.stdout);
-	const excess = grantExcess(parsed);
+	const excess = grantExcess(parsed, wanted);
 	if (excess.length > 0) return { kind: 'excess', excess };
 	if (parsed.unread > 0 || parsed.grants.length === 0) {
 		return {
@@ -205,8 +248,11 @@ export function grantsLines(user: string, verdict: GrantsVerdict): string[] {
 			'  It must show SELECT and nothing else.',
 		];
 	}
+	const header = verdict.excess.every((row) => row.scope === true)
+		? `WARNING: the MariaDB account ${user} can read more than the databases the public APIs publish. The APIs answer the open internet: if their password leaked, this account could read that too. It holds`
+		: `WARNING: the MariaDB account ${user} can do more than read. The public APIs answer the open internet: if their password leaked, this account could change what is published. It holds`;
 	return [
-		`WARNING: the MariaDB account ${user} can do more than read. The public APIs answer the open internet: if their password leaked, this account could change what is published. It holds`,
+		header,
 		...verdict.excess.map((row) => `    ${row.what}`),
 		'  Take it away, as a MariaDB administrator (in a root shell, the command mariadb):',
 		...verdict.excess.map((row) => `    ${row.revoke}`),

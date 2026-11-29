@@ -22,8 +22,9 @@ had to work out.
   **First use** pushes them. Run the same command again afterwards to see them fetched.
 - **The read-only account is checked.** After writing the API configuration, init asks
   MariaDB what the account you typed may do. Anything beyond reading is a warning that names
-  the privilege and prints the `REVOKE` statement. An account that does not exist yet is only
-  a note.
+  the privilege and prints the `REVOKE` statement, and so is reading more than the databases
+  the draft names (every database, another one, or a name pattern). An account that does not
+  exist yet is only a note.
 - **Every stop links its fix.** Under each decision and at the end of each refusal init
   prints the address of its entry in the
   [troubleshooting page](./install/publication_host_troubleshooting.md#init-items).
