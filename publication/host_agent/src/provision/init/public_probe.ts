@@ -46,6 +46,18 @@ export function certificateRefused(answer: ProbeAnswer): boolean {
 	return answer.kind === 'no_answer' && CERTIFICATE_EXITS.has(answer.exit);
 }
 
+/**
+ * curl's exit codes that say the same for EVERY address of the site: nothing accepts the
+ * connection (7: refused, no route) or there is no curl (127). A timeout (28, or the door's 124)
+ * is NOT one of them: one slow address says nothing about the next.
+ */
+const CONNECTION_EXITS = new Set([7, 127]);
+
+/** The request never reached a web server, and no later address of the same site would either. */
+export function connectionRefused(answer: ProbeAnswer): boolean {
+	return answer.kind === 'no_answer' && CONNECTION_EXITS.has(answer.exit);
+}
+
 /** What the host looks like to the judgement: the names its fixes quote. */
 export interface ProbeContext {
 	/** The web server's unit, bare (`apache2`, `httpd`, `nginx`). */
@@ -185,6 +197,17 @@ function wrongContent(entry: PublicUrl, contentType: string, ctx: ProbeContext):
 	);
 }
 
+/**
+ * ` to <target>` for a redirect, or '' when the target is not a plain http(s) address. Printed
+ * without its query, fragment or parameters: a redirect to a sign-in page carries a token there
+ * (`?token=…`), and the screen never prints one (the output guard would refuse the line).
+ */
+function redirectTarget(redirect: string): string {
+	const bare = redirect.split(/[?#;]/, 1)[0] ?? '';
+	if (!/^https?:\/\/[A-Za-z0-9._~:/@!$&()*+,=%[\]-]{1,300}$/.test(bare)) return '';
+	return ` to ${bare}${bare === redirect ? '' : ' (its query left out)'}`;
+}
+
 /** An answer that is neither 200, 404 nor 5xx. */
 function otherStatus(
 	answer: Extract<ProbeAnswer, { kind: 'answered' }>,
@@ -192,12 +215,9 @@ function otherStatus(
 ): ProbeVerdict {
 	const status = `HTTP ${answer.status}`;
 	if (answer.status >= 300 && answer.status < 400) {
-		const target = /^https?:\/\/[A-Za-z0-9._~:/?#@!$&()*+,;=%[\]-]{1,300}$/.test(answer.redirect)
-			? ` to ${answer.redirect}`
-			: '';
 		return wrong(
 			status,
-			`the web server redirects this address${target} (the redirect was not followed)`,
+			`the web server redirects this address${redirectTarget(answer.redirect)} (the redirect was not followed)`,
 			`API ${entry.api} must answer at the address itself: remove the rule of the vhost that redirects ${entry.path}`,
 		);
 	}

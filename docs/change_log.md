@@ -932,7 +932,8 @@ Merged since the last release; these ship with the next one.
       OpenAPI description, the Swagger UI and Scalar pages with every style sheet and script they
       load, and API v1's documentation page when the host serves it. An address that does not
       answer as it should says what is wrong and what to do. Nothing leaves the machine, and a
-      redirect is reported, never followed. They are the addresses the *Publication server API*
+      redirect is reported (without its query), never followed. Each address has its own timeout,
+      and each part of the screen is printed even when another could not be built. They are the addresses the *Publication server API*
       panel's documentation buttons open. See
       [the last screen](./install/publication_host_init.md#the-last-screen).
     - **A first install says so.** Before the work system has pushed an API release there is

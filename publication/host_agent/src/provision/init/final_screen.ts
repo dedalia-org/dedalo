@@ -27,7 +27,7 @@ import { publicApiUrls } from '../public_urls';
 import type { GrantsVerdict } from './grants';
 import { grantsLines, judgeGrants } from './grants';
 import type { ProbeAnswer, ProbeContext, ProbeVerdict } from './public_probe';
-import { certificateRefused, judgeProbe, readProbe } from './public_probe';
+import { certificateRefused, connectionRefused, judgeProbe, readProbe } from './public_probe';
 import type { Vhost } from './types';
 
 /* ── where the request is sent ───────────────────────────────────────────────────── */
@@ -82,8 +82,10 @@ export interface ProbeOutcome {
 
 /**
  * Every entry fetched, in order. A certificate that is not trusted is said ONCE and the routes are
- * still judged (the same request, without that check). A request that got no answer at all ends
- * the fetching: every later entry would wait for the same silence, so it takes that answer.
+ * still judged (the same request, without that check). A request that never reached a web server
+ * (refused, no route, no curl) ends the fetching: every later entry would end the same way, so it
+ * takes that answer. A TIMEOUT does not: each address has its own (one slow script, a health
+ * answer waiting on MariaDB, says nothing about the next address).
  */
 export function probeAll(
 	urls: readonly PublicUrl[],
@@ -111,7 +113,7 @@ export function probeAll(
 	};
 	const rows = urls.map((entry) => {
 		const answer = silent ?? ask(entry);
-		if (answer.kind === 'no_answer') silent = answer;
+		if (connectionRefused(answer)) silent = answer;
 		const verdict = judgeProbe(
 			entry,
 			answer,
@@ -195,27 +197,32 @@ function apiLines(api: 'v2' | 'v1', screen: FinalScreen): string[] {
 	return screen.probed.rows.filter((row) => row.entry.api === api).flatMap(rowLines);
 }
 
+/** The public addresses: each fetched one with its answer, an API not installed yet listed. */
+function addressLines(screen: FinalScreen): string[] {
+	if (screen.target === null) return [];
+	const lines = [
+		`The public addresses of ${screen.target.domain}, fetched through the web server of this host as a visitor's browser would (the site's name answered by ${screen.target.address}, port ${screen.target.port}; nothing left this machine):`,
+	];
+	if (screen.probed.certificateUntrusted) lines.push(...CERTIFICATE_LINES);
+	lines.push(...apiLines('v2', screen), ...apiLines('v1', screen));
+	const wrong = screen.probed.rows.filter((row) => !row.verdict.ok).length;
+	if (screen.probed.rows.length > 0) {
+		lines.push(
+			wrong === 0
+				? `  All ${screen.probed.rows.length} fetched addresses answer as they should.`
+				: `  ${wrong} of ${screen.probed.rows.length} fetched addresses do not answer as they should: each says above what to do.`,
+		);
+	}
+	return lines;
+}
+
 /** The whole last screen. */
 export function finalScreenLines(screen: FinalScreen): string[] {
-	const lines: string[] = [];
-	if (screen.target !== null) {
-		lines.push(
-			`The public addresses of ${screen.target.domain}, fetched through the web server of this host as a visitor's browser would (the site's name answered by ${screen.target.address}, port ${screen.target.port}; nothing left this machine):`,
-		);
-		if (screen.probed.certificateUntrusted) lines.push(...CERTIFICATE_LINES);
-		lines.push(...apiLines('v2', screen), ...apiLines('v1', screen));
-		const wrong = screen.probed.rows.filter((row) => !row.verdict.ok).length;
-		if (screen.probed.rows.length > 0) {
-			lines.push(
-				wrong === 0
-					? `  All ${screen.probed.rows.length} fetched addresses answer as they should.`
-					: `  ${wrong} of ${screen.probed.rows.length} fetched addresses do not answer as they should: each says above what to do.`,
-			);
-		}
-	}
-	for (const { user, verdict } of screen.grants) lines.push(...grantsLines(user, verdict));
-	lines.push(...pairingLines(screen.pairing, screen.pairName));
-	return lines;
+	return [
+		...addressLines(screen),
+		...screen.grants.flatMap(({ user, verdict }) => grantsLines(user, verdict)),
+		...pairingLines(screen.pairing, screen.pairName),
+	];
 }
 
 /* ── building it from a run ──────────────────────────────────────────────────────── */
@@ -286,4 +293,45 @@ export function buildFinalScreen(input: FinalScreenInput, ports: FinalScreenPort
 		pairing,
 		pairName,
 	};
+}
+
+/** A door's error in one line (never a stack). */
+const messageOf = (error: unknown): string =>
+	(error instanceof Error ? error.message : String(error)).split('\n', 1)[0] ?? '';
+
+/** One part of the screen: built, or the one line that says why it is missing. */
+function part(build: () => string[], missing: (message: string) => string[]): string[] {
+	try {
+		return build();
+	} catch (error) {
+		return missing(messageOf(error));
+	}
+}
+
+/**
+ * The last screen of a run, IN PARTS built on their own (review 2026-11-29): the addresses, each
+ * account's grants, the pairing and the next step. A door that throws (a value outside its
+ * grammar) loses its own part only, said in one line — never the grants WARNING or the next step.
+ * run.ts prints each part on its own too.
+ */
+export function finalScreenParts(input: FinalScreenInput, ports: FinalScreenPorts): string[][] {
+	const addresses = part(
+		() => addressLines(buildFinalScreen({ ...input, accounts: [] }, ports)),
+		(message) => [`the public addresses were not fetched: ${message}`],
+	);
+	const grants = input.accounts.map((account) =>
+		part(
+			() =>
+				grantsLines(
+					account.request.user,
+					judgeGrants(ports.grants(account.request), account.databases),
+				),
+			(message) =>
+				grantsLines(account.request.user, {
+					kind: 'note',
+					reason: `init could not ask MariaDB (${message})`,
+				}),
+		),
+	);
+	return [addresses, ...grants, pairingLines(input.pairing, input.pairName)];
 }

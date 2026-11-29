@@ -11,11 +11,13 @@ import type { FinalScreenPorts } from '../src/provision/init/final_screen';
 import {
 	buildFinalScreen,
 	finalScreenLines,
+	finalScreenParts,
 	probeAll,
 	probeTarget,
 } from '../src/provision/init/final_screen';
 import type { ProbeContext } from '../src/provision/init/public_probe';
 import { certificateRefused, judgeProbe, readProbe } from '../src/provision/init/public_probe';
+import { secretShapedAssignment } from '../src/provision/cli';
 import type { Vhost } from '../src/provision/init/types';
 import { derive } from '../src/provision/layout';
 import type { PublicUrl } from '../src/provision/public_urls';
@@ -168,6 +170,16 @@ describe('judgeProbe: ok, or what is wrong AND what to do', () => {
 			problem:
 				'the web server redirects this address to https://www.example.org/x (the redirect was not followed)',
 		});
+		// A sign-in redirect's token never reaches the screen (the output guard would stop the run's output).
+		const signIn = judgeProbe(
+			byId('v2.docs'),
+			answered(302, 'text/html', 'https://sso.example.org/login?token=abcdefghijklmnop#x'),
+			CTX,
+		);
+		expect(signIn.problem).toBe(
+			'the web server redirects this address to https://sso.example.org/login (its query left out) (the redirect was not followed)',
+		);
+		expect(secretShapedAssignment(signIn.problem)).toBeNull();
 		expect(judgeProbe(byId('v2.docs'), answered(302, '', 'javascript:alert(1)'), CTX).problem).toBe(
 			'the web server redirects this address (the redirect was not followed)',
 		);
@@ -314,19 +326,41 @@ describe('probeAll', () => {
 		expect(outcome.rows.every((row) => row.verdict.ok)).toBe(true);
 	});
 
-	test('silence is asked ONCE: every later address takes that answer (11 timeouts would be minutes)', () => {
-		let sent = 0;
-		const outcome = probeAll(
-			URLS,
-			TARGET,
-			() => {
-				sent += 1;
-				return { code: 28, stdout: '000\t\t', stderr: '' };
-			},
-			CTX,
-		);
-		expect(sent).toBe(1);
-		expect(outcome.rows.every((row) => row.verdict.status === 'no answer')).toBe(true);
+	test('a connection nothing accepts (refused, no route, no curl) is asked ONCE: every later address takes that answer', () => {
+		for (const exit of [7, 127]) {
+			let sent = 0;
+			const outcome = probeAll(
+				URLS,
+				TARGET,
+				() => {
+					sent += 1;
+					return { code: exit, stdout: '000\t\t', stderr: '' };
+				},
+				CTX,
+			);
+			expect(sent, String(exit)).toBe(1);
+			expect(outcome.rows).toHaveLength(URLS.length);
+		}
+	});
+
+	test('MUTATION: a TIMEOUT is per address — one slow health answer never relabels the later addresses (review 2026-11-29)', () => {
+		for (const exit of [28, 124]) {
+			const requests: string[] = [];
+			const outcome = probeAll(
+				URLS,
+				TARGET,
+				(request) => {
+					requests.push(request.path);
+					return request.path === byId('v2.health').path
+						? { code: exit, stdout: '000\t\t', stderr: '' }
+						: good(URLS.find((entry) => entry.path === request.path) as PublicUrl);
+				},
+				CTX,
+			);
+			expect(requests, String(exit)).toEqual(URLS.map((entry) => entry.path));
+			const wrong = outcome.rows.filter((row) => !row.verdict.ok).map((row) => row.entry.id);
+			expect(wrong, String(exit)).toEqual(['v2.health']);
+		}
 	});
 
 	test('a file is read as "its page opens blank" only when ITS page answered', () => {
@@ -521,6 +555,39 @@ describe('the last screen', () => {
 		expect(p.probed).toEqual([]);
 		expect(lines[0]).toBe('the MariaDB account web_ro can only read (SELECT): as it should be');
 		expect(lines).toHaveLength(3);
+	});
+
+	test('MUTATION: each part is built on its own — a probe door that throws loses only the addresses, never the grants WARNING or the next step', () => {
+		const excess: ExecResult = {
+			code: 0,
+			stdout: 'GRANT SELECT, INSERT ON `web`.* TO `web_ro`@`localhost`\n',
+			stderr: '',
+		};
+		const parts = finalScreenParts(
+			input,
+			ports({
+				probe: () => {
+					throw new Error('exec: a path outside the grammar\nat stack');
+				},
+				grants: () => excess,
+			}),
+		);
+		expect(parts[0]).toEqual(['the public addresses were not fetched: exec: a path outside the grammar']);
+		expect(parts[1]?.[0]).toStartWith('WARNING: the MariaDB account web_ro can do more than read.');
+		expect(parts.at(-1)?.at(-1)).toStartWith('Next step: in the work system, open Maintenance, Publication hosts');
+		// …and a grants door that throws loses only that account's verdict (a note), the addresses stay.
+		const grantsThrow = finalScreenParts(
+			input,
+			ports({
+				grants: () => {
+					throw new Error('exec: no such socket');
+				},
+			}),
+		);
+		expect(grantsThrow[0]).toContain(`  All ${URLS.length} fetched addresses answer as they should.`);
+		expect(grantsThrow[1]?.[0]).toStartWith('the MariaDB account web_ro was not checked: init could not ask MariaDB (exec: no such socket)');
+		// The parts, joined, are exactly the one-piece screen when nothing throws.
+		expect(finalScreenParts(input, ports()).flat()).toEqual(finalScreenLines(buildFinalScreen(input, ports())));
 	});
 
 	test('no line of any screen uses a word of the closed list', () => {

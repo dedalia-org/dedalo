@@ -108,7 +108,7 @@ import { DRAFT_KEPT_ITEM, keptDetail, keptOf, lastKept, sameKept, withKept } fro
 import { DraftError, parseDraft } from './draft_schema';
 import type { PairingState } from './final_screen';
 import type { GrantsAccount } from './final_screen';
-import { buildFinalScreen, finalScreenLines } from './final_screen';
+import { finalScreenParts } from './final_screen';
 import type { RefusalId } from './help';
 import { helpLine } from './help';
 import { initHostIo } from './host_io';
@@ -1147,18 +1147,25 @@ function pairingState(world: InitWorld, layout: AgentLayout, items: readonly Ite
   return engineContactSince(world.io.readRootFile(layout.state.auditFile), '') === null ? 'package' : 'paired';
 }
 
-/** Step 9. A door that throws (a value outside its grammar) is said in one line: the install itself is done. */
+/**
+ * Step 9, in parts (final_screen.ts finalScreenParts): a door that throws, or a line the output
+ * guard refuses, loses its own part only — the grants WARNING and the next step are always said.
+ * The install itself is done.
+ */
 function printFinalScreen(world: InitWorld, sinks: Sinks, computed: Computed, args: InitArgs, report: ActReport, secrets: ActContext['secrets'], rerun: string): void {
   const layout = computed.completion.layout;
   if (layout === null) return;
-  try {
-    const screen = buildFinalScreen(
-      { layout, vhost: computed.completion.vhost, accounts: writtenAccounts(secrets), pairing: pairingState(world, layout, computed.items, report), pairName: args.pairName, rerun },
-      { probe: request => world.exec.publicProbe(request), grants: request => world.exec.mariadbShowGrants(request), exists: path => world.fs.lstat(path) !== null },
-    );
-    for (const line of finalScreenLines(screen)) sinks.out(line);
-  } catch (error) {
-    sinks.out(sanitizeLine(`the public addresses were not fetched: ${error instanceof Error ? error.message : String(error)}`));
+  const parts = finalScreenParts(
+    { layout, vhost: computed.completion.vhost, accounts: writtenAccounts(secrets), pairing: pairingState(world, layout, computed.items, report), pairName: args.pairName, rerun },
+    { probe: request => world.exec.publicProbe(request), grants: request => world.exec.mariadbShowGrants(request), exists: path => world.fs.lstat(path) !== null },
+  );
+  for (const lines of parts) {
+    try {
+      for (const line of lines) sinks.out(line);
+    } catch (error) {
+      if (!(error instanceof SecretOutputRefused)) throw error;
+      sinks.out('  (the rest of this part was not printed: a line of it looked like it assigned a secret)');
+    }
   }
 }
 

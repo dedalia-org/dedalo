@@ -2682,6 +2682,49 @@ describe('P4: the last screen — the end is proved from outside', () => {
       expect(everywhere(w)).not.toContain('2470C0C06DEE42FD'); // nor the hash MariaDB printed
     });
 
+    test('MUTATION: a sign-in redirect with ?token=, a probe door that throws: the run still prints the grants WARNING and the next step (review 2026-11-29)', async () => {
+      const everywhereOut = (w: World) => [...w.out, ...w.err].join('\n');
+      const EXCESS = { code: 0, stdout: 'GRANT SELECT, INSERT ON `web\\_db`.* TO `web_user`@`localhost`\n', stderr: '' };
+      /** A converged host whose releases are pushed, then a run that writes v2's configuration again (so it checks the grants). */
+      const rewritten = async (setup: (w: World) => void): Promise<World> => {
+        const w = await converged(localMariadb());
+        pushApis(w);
+        setup(w);
+        w.host.grantsResult = EXCESS;
+        w.host.entries.delete(join(w.layout.state.apis.v2.shared, 'v2.env'));
+        sourceMode(w);
+        w.out.length = 0;
+        useOperator(w);
+        expect(await init(w, firstRun(w, DRAFT))).toBe(EXIT.OK);
+        return w;
+      };
+      const w = await rewritten(world => webAnswers(world, { '/docs': '302\ttext/html\thttps://sso.example.org/login?token=abcdefghijklmnopqrstuvwx' }));
+      const lines = screen(w).join('\n');
+      expect(lines).toContain('redirects this address to https://sso.example.org/login (its query left out)');
+      expect(lines).not.toContain('abcdefghijklmnop');
+      expect(lines).toContain('WARNING: the MariaDB account web_user can do more than read.');
+      expect(w.out.at(-1)).toStartWith('Next step:');
+      // A probe door that throws loses the addresses only.
+      const thrown = await rewritten(world => {
+        world.host.probeAnswers.get = () => {
+          throw new Error('exec: a path outside the grammar');
+        };
+      });
+      expect(screen(thrown)).toContain('the public addresses were not fetched: exec: a path outside the grammar');
+      expect(screen(thrown).join('\n')).toContain('WARNING: the MariaDB account web_user can do more than read.');
+      expect(thrown.out.at(-1)).toStartWith('Next step:');
+      // A line the output guard refuses (here a door's error quoting a token) loses its own part only.
+      const guardedPart = await rewritten(world => {
+        world.host.probeAnswers.get = () => {
+          throw new Error('exec: a path outside the grammar: /docs?token=abcdefghijklmnopqrstuvwx');
+        };
+      });
+      expect(screen(guardedPart)).toContain('  (the rest of this part was not printed: a line of it looked like it assigned a secret)');
+      expect(everywhereOut(guardedPart)).not.toContain('abcdefghijklmnop');
+      expect(screen(guardedPart).join('\n')).toContain('WARNING: the MariaDB account web_user can do more than read.');
+      expect(guardedPart.out.at(-1)).toStartWith('Next step:');
+    });
+
     test('SELECT on every database, or on one the draft never named: a WARNING naming it with its REVOKE, never "as it should be"', async () => {
       for (const grant of ['GRANT SELECT ON *.* TO `web_user`@`localhost`', 'GRANT SELECT ON `web\\_db`.* TO `web_user`@`localhost`\nGRANT SELECT ON `work\\_db`.* TO `web_user`@`localhost`']) {
         const w = localMariadb();

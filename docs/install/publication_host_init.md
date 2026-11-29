@@ -318,7 +318,12 @@ A run that converged ends by proving the result from outside. init fetches every
 address of the site's APIs **through the web server of this host**, as a visitor's browser
 would: the site's own name, answered by this machine (the address the virtual host listens on,
 `127.0.0.1` for a wildcard one), port and TLS as the virtual host has them. Nothing leaves the
-machine, a redirect is reported and never followed, and each request has a few seconds.
+machine, a redirect is reported (its target without the query, where a sign-in page puts its
+token) and never followed, and each request has a few seconds of its own: one address that does
+not answer in time says nothing about the next. Only a web server that refuses the connection
+ends the fetching at the first address. Each part of the screen (the addresses, each account,
+the pairing and the next step) is printed on its own: when one cannot be built, one line says
+why and the others follow.
 
 ```text
 provision init: instance 'museum_org' converged
