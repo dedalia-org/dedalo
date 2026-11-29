@@ -12,6 +12,13 @@
  * tree edited after the update is not the release it claims to be. A round with no
  * selected host hashes nothing.
  *
+ * NO DIGEST = AN UNRELEASED BUILD (owner decision 2026-11-29, unreleased_build.ts): a work
+ * system with no verified release pushes the census of its OWN tree under a MARKED id
+ * (`<version>_<digest7>-unreleased`, release_id.ts) — but only when a caller ALLOWS it
+ * (`allowUnreleased`): root's explicit push. The confirmed-boot hook never allows it, so an
+ * unreleased tree never reaches a public host on its own; the dry check reports the lag. A
+ * tree WITH a digest never becomes "unreleased": its refusals are unchanged.
+ *
  * THREE CALLERS, one function (L5):
  *  1. the confirmed-boot hook (`triggerPublicationApiPush`, passed by server.ts to
  *     boot_confirm.ts) — detached, never throws, skipped in a smoke boot or install
@@ -68,10 +75,15 @@ import {
 import { BundleWriteError } from './bundle_writer.ts';
 import type { HostPanelRow } from './host_status.ts';
 import { loadRegistry, RegistryError } from './registry.ts';
+import { type ReleaseKind, releaseKindOfId } from './release_id.ts';
 import { type HostRuntime, RuntimeStateError, updateHostRuntime } from './runtime.ts';
+import { censusUnreleasedBuild, type UnreleasedBuild } from './unreleased_build.ts';
 import { registryError } from './wire.ts';
 
-export type { ApiBundle };
+export type { ApiBundle, ReleaseKind };
+
+/** A round that may not push an unreleased build (every caller but root's explicit push). */
+export const UNRELEASED_NEEDS_ROOT_PUSH = 'unreleased_needs_root_push';
 
 export type ApiName = 'v1' | 'v2';
 
@@ -104,16 +116,22 @@ export type ApiAction = {
 
 export interface ApiReconcileReport {
 	release: string | null;
+	/** Which kind of release this round resolved; null when it resolved none (no host selected). */
+	kind: ReleaseKind | null;
 	refused: string | null;
 	hosts: { name: string; v1: ApiAction; v2: ApiAction }[];
 	/** A runtime write failed during the round (the push itself still ran). */
 	runtime_error?: string;
 }
 
-/** What the installed tree may push: a verified release id, or why not. */
+/**
+ * What the installed tree may push: a release id, or why not. `kind` says which release this
+ * work system pushes — its verified release, or an unreleased build of its own tree — and is
+ * known even when the round was refused. It always agrees with the id's own grammar.
+ */
 export type TargetRelease =
-	| { releaseId: string; refused: null }
-	| { releaseId: null; refused: string };
+	| { releaseId: string; refused: null; kind: ReleaseKind }
+	| { releaseId: null; refused: string; kind: ReleaseKind };
 
 /** The verdict of the last round in this process, and when it was reached. */
 export interface VerifiedTarget {
@@ -161,6 +179,11 @@ export interface ReconcileApisOptions {
 	apply: boolean;
 	hosts?: string[];
 	actor: string;
+	/**
+	 * May an APPLY round push an UNRELEASED build? Default no: only root's explicit push
+	 * (publication_hosts push_apis) says yes. A dry round is never affected.
+	 */
+	allowUnreleased?: boolean;
 }
 
 export type ReconcileApisFn = (opts: ReconcileApisOptions) => Promise<ApiReconcileReport>;
@@ -179,19 +202,44 @@ function namedList(paths: readonly string[]): string {
  * BEFORE anything is hashed. Each verdict is AWAITED (Task 2's verify hashes
  * asynchronously); v2 is verified first (the push order) and the first refusal wins, so
  * a refused round names exactly one cause.
+ *
+ * NO DIGEST AT ALL (null) is not a refusal when the caller can build unreleased
+ * (`input.unreleased`): the target is then the census of the tree, under the marked id. A
+ * digest that is present never takes that road, whatever its verdict.
  */
 export async function resolveTargetRelease(input: {
 	version: string;
 	digest: string | null;
 	verify: (api: ApiName) => Promise<PublicationTreeVerdict>;
+	/** The unreleased build of the running tree (unreleased_build.ts censusUnreleasedBuild). */
+	unreleased?: () => Promise<UnreleasedBuild>;
 }): Promise<TargetRelease> {
+	if (input.digest === null && input.unreleased !== undefined) {
+		return unreleasedTarget(await input.unreleased());
+	}
 	const releaseId = releaseIdOrNull(input.version, input.digest);
-	if (releaseId === null) return { releaseId: null, refused: 'no_verified_release' };
+	if (releaseId === null) {
+		return { releaseId: null, refused: 'no_verified_release', kind: 'verified' };
+	}
 	for (const api of API_PUSH_ORDER) {
 		const verdict = await input.verify(api);
-		if (!verdict.ok) return { releaseId: null, refused: refusalText(api, verdict) };
+		if (!verdict.ok) {
+			return { releaseId: null, refused: refusalText(api, verdict), kind: 'verified' };
+		}
 	}
-	return { releaseId, refused: null };
+	return { releaseId, refused: null, kind: 'verified' };
+}
+
+/** `unreleased: not_regular_file: a, b` — the census's own refusal, its paths named, bounded. */
+function unreleasedTarget(build: UnreleasedBuild): TargetRelease {
+	if (build.ok) return { releaseId: build.releaseId, refused: null, kind: 'unreleased' };
+	const named = build.paths.length === 0 ? '' : `: ${namedList(build.paths)}`;
+	return { releaseId: null, refused: `unreleased: ${build.reason}${named}`, kind: 'unreleased' };
+}
+
+/** Which kind of release THIS process pushes — read from the install stamp, never hashed. */
+export function engineReleaseKind(digest: string | null = INSTALLED_DIGEST): ReleaseKind {
+	return digest === null ? 'unreleased' : 'verified';
 }
 
 function releaseIdOrNull(version: string, digest: string | null): string | null {
@@ -219,6 +267,7 @@ export function defaultApiReconcileDeps(): ApiReconcileDeps {
 				// expectedDigest = the RUNNING digest (plan Interfaces): a manifest written for
 				// another archive is digest_mismatch, never a pass.
 				verify: (api) => verifyPublicationTree(projectRoot, api, INSTALLED_DIGEST ?? undefined),
+				unreleased: () => censusUnreleasedBuild(projectRoot, formatVersion(DEDALO_DATA_VERSION)),
 			}),
 		hostNames: registeredHostNames,
 		agentApis: async (name) => {
@@ -317,9 +366,10 @@ async function runRound(
 	deps: ApiReconcileDeps,
 ): Promise<ApiReconcileReport> {
 	const names = selectHosts(deps.hostNames(), opts.hosts);
-	if (names.length === 0) return { release: null, refused: null, hosts: [] };
-	const target = await deps.target();
-	lastVerdict = { target, at: deps.now() };
+	if (names.length === 0) return { release: null, kind: null, refused: null, hosts: [] };
+	const resolved = await deps.target();
+	lastVerdict = { target: resolved, at: deps.now() };
+	const target = pushableTarget(resolved, opts);
 	const ctx: RoundContext = {
 		apply: opts.apply,
 		actor: opts.actor,
@@ -330,8 +380,28 @@ async function runRound(
 	};
 	const hosts: ApiReconcileReport['hosts'] = [];
 	for (const name of names) hosts.push(await reconcileHost(name, ctx));
-	const report: ApiReconcileReport = { release: target.releaseId, refused: target.refused, hosts };
+	const report: ApiReconcileReport = {
+		release: target.releaseId,
+		kind: target.kind,
+		refused: target.refused,
+		hosts,
+	};
 	return ctx.runtimeError === null ? report : { ...report, runtime_error: ctx.runtimeError };
+}
+
+/**
+ * An UNRELEASED build is pushed only by a caller that allows it. Every other APPLY round is
+ * refused whole, before any agent is dialled — judged by the id's own grammar as well as the
+ * target's kind, so a target that misstates its kind cannot slip a marked id through. The
+ * remembered verdict (the panel's) stays the resolved one: it says what this tree would push.
+ */
+function pushableTarget(target: TargetRelease, opts: ReconcileApisOptions): TargetRelease {
+	if (!opts.apply || opts.allowUnreleased === true || target.releaseId === null) return target;
+	const unreleased =
+		target.kind === 'unreleased' || releaseKindOfId(target.releaseId) !== 'verified';
+	return unreleased
+		? { releaseId: null, refused: UNRELEASED_NEEDS_ROOT_PUSH, kind: 'unreleased' }
+		: target;
 }
 
 function selectHosts(all: string[], wanted: string[] | undefined): string[] {
@@ -420,12 +490,18 @@ function bundleFor(ctx: RoundContext, api: ApiName, release: string): Promise<Ap
 
 async function buildChecked(ctx: RoundContext, api: ApiName, release: string): Promise<ApiBundle> {
 	const bundle = await ctx.deps.bundle(api);
-	if (bundle.releaseId !== release) {
-		throw new DedaloError('internal.invariant', {
-			message: `the ${api} bundle was built as ${bundle.releaseId} but the verified tree is ${release}`,
-		});
+	if (bundle.releaseId === release) return bundle;
+	if (ctx.target.kind === 'unreleased') {
+		// An unreleased id IS the tree's census: a different id means the tree changed between
+		// this round's census and the build. Nothing of it is sent; the next push names the new tree.
+		throw new ApiBundleError(
+			'drift',
+			`Publication API bundle refused (drift): the tree changed during the push — the round resolved ${release}, the build is ${bundle.releaseId}`,
+		);
 	}
-	return bundle;
+	throw new DedaloError('internal.invariant', {
+		message: `the ${api} bundle was built as ${bundle.releaseId} but the verified tree is ${release}`,
+	});
 }
 
 /**
@@ -525,7 +601,7 @@ export const PUBLICATION_APIS_RECONCILE: ReconcileDefinition = {
 		"publication hosts (each agent's current v1/v2 release)",
 	],
 	description:
-		'Report every publication host whose current Publication API release (v1, v2) is not the verified release of the installed engine tree; a tree with no verified release or drifted from its extract-time manifest counts every host×API as drift. With no publication host the tree is not hashed. Apply is refused here: pushing code is root-only (publication_hosts widget, Push API releases) or done by a confirmed update/restore boot.',
+		'Report every publication host whose current Publication API release (v1, v2) is not the release of the installed engine tree — its verified release, or, on a work system with no verified release, the unreleased build of the tree as it stands; a verified tree drifted from its extract-time manifest counts every host×API as drift. With no publication host the tree is not hashed. Apply is refused here: pushing code is root-only (publication_hosts widget, Push API releases) or done by a confirmed update/restore boot (a verified release only: an unreleased build is pushed by root alone).',
 	scopeLabel: 'publication host name',
 	schedule: { everyMs: PUBLICATION_APIS_CHECK_EVERY_MS },
 	applyRefused: { reason: PUBLICATION_APIS_APPLY_REFUSED },
@@ -593,12 +669,21 @@ export interface ApiLockstepRow {
 	host: string;
 	api: ApiName;
 	engine: string | null;
+	/** The kind the engine's id spells; null when the round resolved none. */
+	engine_kind: ReleaseKind | null;
 	host_current: string | null;
+	/** The kind the host's current id spells (release_id.ts); null when it holds none. */
+	host_kind: ReleaseKind | null;
 	last_push: ApiRuntimeEntry | null;
 	state: LockstepState;
 }
 
 export interface ApiLockstepPanel {
+	/**
+	 * Which kind of release this work system pushes: its verified release, or an unreleased
+	 * build of its own tree. ALWAYS known (the install stamp), before any round hashed anything.
+	 */
+	release_kind: ReleaseKind;
 	engine_release: string | null;
 	refused: string | null;
 	/** When the shown verdict was reached; null = no round since boot (not verified yet). */
@@ -611,9 +696,11 @@ export function apiLockstepPanel(
 	verdict: VerifiedTarget | null,
 	hosts: readonly LockstepHostInput[],
 	runtime: Readonly<Record<string, HostRuntime>>,
+	engineKind: ReleaseKind,
 ): ApiLockstepPanel {
 	const release = verdict?.target.releaseId ?? null;
 	return {
+		release_kind: verdict?.target.kind ?? engineKind,
 		engine_release: release,
 		refused: verdict?.target.refused ?? null,
 		checked_at: verdict?.at ?? null,
@@ -635,7 +722,9 @@ function lockstepRow(
 			host: host.name,
 			api,
 			engine: release,
+			engine_kind: releaseKindOfId(release),
 			host_current: null,
+			host_kind: null,
 			last_push: lastPush,
 			state: 'not_served',
 		};
@@ -645,7 +734,9 @@ function lockstepRow(
 		host: host.name,
 		api,
 		engine: release,
+		engine_kind: releaseKindOfId(release),
 		host_current: current ?? null,
+		host_kind: releaseKindOfId(current ?? null),
 		last_push: lastPush,
 		state: lockstepState(release, current, lastPush?.state === 'failed'),
 	};
@@ -684,5 +775,6 @@ export function buildApiLockstepPanel(
 			served: row.served_apis,
 		})),
 		runtime,
+		engineReleaseKind(),
 	);
 }

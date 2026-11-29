@@ -94,7 +94,10 @@ Neither grant opens a path to root:
 ```
 
 The state root carries a `.dedalo_host_agent_instance` marker naming the instance, and
-the daemon refuses to boot against an unmarked root. A release id is `<version>_<digest7>`.
+the daemon refuses to boot against an unmarked root. A release id is `<version>_<digest7>`, or
+`<version>_<digest7>-unreleased` for an unreleased build (a bundle a work system with no verified
+release built from its own tree): the mark stays in the release directory name, in `/v1/status`
+and in the audit record.
 The v1 config files live in `v1/shared/` (`root:root 0711`) and are linked into each release
 after extraction (spec §3). `server_config_api.php` must be owned by the declared `v1.user` (the
 user of v1's OWN PHP-FPM pool, never the website's pool or the web server's user) and private to it, or the install is refused (`shared_config_exposed`). The agent never runs `bun install`: a v2 bundle carries its

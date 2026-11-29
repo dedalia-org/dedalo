@@ -1,0 +1,97 @@
+# WC-2026-11-29-publication-api-unreleased-build — a work system with no verified release pushes an UNRELEASED BUILD of its own tree, marked in the id, the panel and on the host
+
+- **Date:** 2026-11-29 (install campaign C5, S1 Ubuntu 24.04 + S2 Debian 13, finding F3/F11:
+  a work system installed from a git checkout could never serve the Publication APIs — First use
+  › Push API releases refused `no_verified_release`, v2 health 503, v1 404, and nothing said so
+  before First use).
+- **Decision:** owner ruling 2026-11-29 — with no verified release the work system BUILDS the API
+  bundle from its own tree, stamps the digest of exactly what it built, and marks it "unreleased
+  build" in the panel and on the host. A verified release is still used whenever there is one;
+  the verified path is unchanged.
+- **Shape before:** one id grammar, `<version>_<digest7>` (digest = the install stamp's archive
+  sha256). No install digest → `publicationReleaseId` threw `no_verified_release`; the reconcile
+  target was `{releaseId: null, refused: 'no_verified_release'}`; `push_apis` answered `data:
+  false`, `Error. Nothing was pushed: this engine tree has no verified Publication API release
+  (no_verified_release).`; the lockstep panel `{engine_release, refused, checked_at, rows}` showed
+  `Push refused …: no_verified_release. Fix the tree and push again`.
+- **Shape after:**
+  - **two disjoint id grammars** (`src/core/publication_host/release_id.ts`, the one engine
+    spelling): verified `^\d+(\.\d+){1,3}_[0-9a-f]{7}$` (unchanged), unreleased
+    `^\d+(\.\d+){1,3}_[0-9a-f]{7}-unreleased$`. The suffix is not hex, so neither kind reads as
+    the other. A kind is only ever READ FROM THE ID (`releaseKindOfId`), never trusted beside it.
+  - **the digest** (`unreleased_build.ts`): `sha256("dedalo-publication-api-unreleased-build/1\n"`
+    + per file, in path order, `<tree path> NUL <sha256 of its bytes> "\n")` over the census of
+    `publication/server_api/**` as it stands on disk — the manifest writer's own walk and
+    tolerance rule (`publication_manifest.ts censusPublicationTree`), so the file set is the one a
+    release manifests (no `.env`, no `server_config_api.php`, no `node_modules`). The census IS
+    the build's manifest: the packer re-hashes every file it reads against it, so a file edited
+    between census and pack is `drift` (named, no bundle left). One id names the whole API tree
+    (v1 + v2), as a verified id names a whole archive. v2's `node_modules` are covered through the
+    censused `bun.lock` (every package a registry integrity hash), not hashed in; file modes are
+    not in the digest (nor in the verified manifest).
+  - **when**: only when the PROCESS has no install digest AND the tree on disk has no install
+    stamp. A stamped tree under a digest-less process (an update awaiting its restart) is
+    `digest_mismatch`. A process WITH a digest never takes this road: `drift`,
+    `missing_manifest`, `digest_mismatch` refuse exactly as before — "unreleased" is never a
+    fallback for a verified release that failed its checks.
+  - **the dirty-tree rule: BUILT, not refused.** There is no git in the rule. An unreleased build
+    is defined by the bytes on disk; uncommitted changes are part of the tree the work system
+    runs, they change the digest, and they ship under it. Reasoning: (1) without a verified
+    release there is no reference a "clean" tree could be compared against — a commit is not a
+    review, and HEAD is no more trusted than the working tree by anything the host can check;
+    (2) the id already tells the truth about the bytes (two different trees can never share a
+    digest by construction), which is the property a refusal would be protecting; (3) a runtime
+    `git` dependency would make the answer depend on a tool installs lack and on spawning it from
+    the request path. What a dirty tree must not do is ship SILENTLY — hence the mark and the
+    caller rule below.
+  - **who may push one**: `ReconcileApisOptions.allowUnreleased` (default false). Only the
+    root-only `publication_hosts.push_apis` action sets it. Every other APPLY round (the
+    confirmed-boot hook, any future caller) is refused whole before any agent is dialled —
+    `refused: 'unreleased_needs_root_push'`, judged by the id's grammar as well as the target's
+    kind. A dry round is never refused (it reports the lag).
+  - **reports**: `ApiReconcileReport.kind: 'verified' | 'unreleased' | null` (null = no host
+    selected); `TargetRelease.kind`; an unreleased census refusal is `refused: 'unreleased:
+    <reason>[: paths]'` (`digest_mismatch` | `not_regular_file` | `empty_api`). A tree that
+    changes between the round's census and the build fails that host×API with
+    `bundle_refused:drift` (nothing sent).
+  - **`push_apis` sentences**: `OK. Unreleased build <id> (built from this work system's own
+    tree; it has no verified release) is current on N publication host(s).` / `OK. Verified
+    release <id> is current on …` (was `OK. Release <id> …`); refused: `Error. Nothing was pushed:
+    this work system has no verified release, and the unreleased build of its own tree was
+    refused (<reason>).`
+  - **panel** (`get_value.api_lockstep`): `+ release_kind: 'verified' | 'unreleased'` — ALWAYS
+    present, read from the install stamp before any round hashed anything; rows `+ engine_kind`,
+    `+ host_kind` (the kind each id spells, null for none). The client says the kind in the
+    release block, in the "New publication host" block (above the drafts and the Propose form),
+    in the push confirm and in the First use confirm; a marked id is shown as `unreleased build
+    <id>`; the refused line of an unreleased build no longer says "Fix the tree".
+  - **agent** (`publication/host_agent/src/releases/store.ts`): `RELEASE_ID` is the union
+    `^\d+(\.\d+){1,3}_[0-9a-f]{7}(-unreleased)?$` (`provision/fapolicyd_trust.ts
+    TRUST_RELEASE_ID` equal). The marked id is the release directory name, the `current`
+    target and what `/v1/status` `apis[api].current|previous` reports — unchanged shape, so the
+    host reports an unreleased build only as its marked id. The install audit detail gains
+    `kind`. `X-Release-Id` refusal text names both forms. Nothing else in the agent changed: the
+    bundle sha256, the reserved paths, the lint, the scratch boot and the trust derivation apply
+    to both kinds alike. An agent older than this entry refuses a marked id
+    (`release_id_invalid`): update the agent before pushing an unreleased build.
+  - **build cache**: `<backupRoot>/.pubapi_build/<id>/` for both kinds; the prune keeps the
+    newest 3 release dirs whatever their kind.
+- **Not changed:** the kit (`build_kit`) still refuses `no_verified_release` on a checkout and
+  names `bun run hostagent:pack`.
+- **Reason:** the publication host executes this code, so the id it holds must say what the
+  bytes are. A checkout has no verified release to name; refusing left the APIs unserved with no
+  route out on a supported OS, and inventing a verified-looking id would have lied. The marked
+  id is the honest third option.
+- **Gate reconciliation:** TS-only; no parity gate or fixture touched (no re-harvest). New:
+  `test/unit/publication_host_unreleased_build_native.test.ts` (digest re-derived in the test
+  from the files the agent's own reader extracts; grammars disjoint and equal to the agent's;
+  tamper at pack time, in the cache, a link in the tree; verified path unchanged; the caller
+  rule; panel + sentences; this checkout through the production deps). Agent:
+  `tests/release_install.test.ts` (marked id installed, reported, audited; tampered body
+  refused; look-alike marks refused), `tests/release_store.test.ts`. Updated:
+  `publication_host_api_reconcile`, `publication_host_push_apis_widget`,
+  `publication_host_api_bundles_native` (digest-less process over a stamped tree =
+  `digest_mismatch`), `publication_host_host_status_native`, `publication_host_widget_native`;
+  client `test_publication_api_lockstep.js`, `test_publication_host_setup.js`;
+  `scripts/publication_host_engine_drill.ts` (the live-checkout row now reads the panel's
+  `release_kind`).

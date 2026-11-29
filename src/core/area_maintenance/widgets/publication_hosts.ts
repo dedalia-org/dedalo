@@ -1071,6 +1071,9 @@ const pushApisAction: BoundAction = async (options, principal, loadDeps) => {
 	const round = deps.reconcilePublicationApis({
 		apply: true,
 		actor: actorFor(principal),
+		// Root's explicit push is the ONE caller that may ship an unreleased build
+		// (api_reconcile.ts pushableTarget); the answer says which kind it pushed.
+		allowUnreleased: true,
 		...(hosts === null ? {} : { hosts }),
 	});
 	const waitMs = deps.pushAnswerWithinMs();
@@ -1186,7 +1189,7 @@ async function settledWithin<T>(round: Promise<T>, ms: number): Promise<T | type
 function logPush(principal: Principal, report: ApiReconcileReport): string[] {
 	const failed = failedPushes(report);
 	console.info(
-		`[publication_hosts] push_apis user=${principal.userId} release=${report.release ?? 'none'} hosts=${report.hosts.length} failed=${failed.length}${report.refused === null ? '' : ' REFUSED'}`,
+		`[publication_hosts] push_apis user=${principal.userId} release=${report.release ?? 'none'} kind=${report.kind ?? 'none'} hosts=${report.hosts.length} failed=${failed.length}${report.refused === null ? '' : ' REFUSED'}`,
 	);
 	return failed;
 }
@@ -1212,14 +1215,31 @@ function failedPushes(report: ApiReconcileReport): string[] {
 	);
 }
 
-function pushMessage(report: ApiReconcileReport, failed: string[]): string {
-	if (report.refused !== null) {
-		return `Error. Nothing was pushed: this engine tree has no verified Publication API release (${report.refused}).`;
-	}
+/**
+ * The sentence of a finished push. It ALWAYS says which kind of release was pushed (or
+ * refused): a verified release, or an unreleased build of this work system's own tree
+ * (WC-2026-11-29-publication-api-unreleased-build) — never a bare id the reader must decode.
+ */
+export function pushMessage(report: ApiReconcileReport, failed: string[]): string {
+	if (report.refused !== null) return refusedPushMessage(report);
+	const named = releaseLabel(report);
 	if (failed.length > 0) {
-		return `Error. Release ${report.release}: the push failed on ${failed.join('; ')}. Each host and API is shown below.`;
+		return `Error. ${named}: the push failed on ${failed.join('; ')}. Each host and API is shown below.`;
 	}
-	return `OK. Release ${report.release ?? 'none'} is current on ${report.hosts.length} publication host(s).`;
+	return `OK. ${named} is current on ${report.hosts.length} publication host(s).`;
+}
+
+function releaseLabel(report: ApiReconcileReport): string {
+	const id = report.release ?? 'none';
+	return report.kind === 'unreleased'
+		? `Unreleased build ${id} (built from this work system's own tree; it has no verified release)`
+		: `Verified release ${id}`;
+}
+
+function refusedPushMessage(report: ApiReconcileReport): string {
+	return report.kind === 'unreleased'
+		? `Error. Nothing was pushed: this work system has no verified release, and the unreleased build of its own tree was refused (${report.refused}).`
+		: `Error. Nothing was pushed: this engine tree has no verified Publication API release (${report.refused}).`;
 }
 
 function runtimeNote(report: ApiReconcileReport): string {

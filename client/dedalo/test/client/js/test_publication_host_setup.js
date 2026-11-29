@@ -672,6 +672,43 @@ describe('PUBLICATION HOST SETUP (New publication host)', function () {
 		assert.include(text, 'the public URL is not set', 'the probe verdict');
 	});
 
+	it('RELEASE KIND: the setup block says, before Propose and First use, which kind of release this work system pushes; the First use confirm repeats it', async () => {
+		const unreleased = Object.assign(
+			value([draft_row({ state: 'paired', paired_as: 'museum_www', install: null })]),
+			{ api_lockstep: { release_kind: 'unreleased', engine_release: null, rows: [] } },
+		);
+		const self = build_widget(unreleased);
+		const content = await mount(self);
+		const note = content.querySelector('.new_publication_host > .release_kind');
+		assert.ok(note, 'the kind is said in the setup block');
+		assert.isTrue(note.classList.contains('release_kind_unreleased'));
+		assert.include(note.textContent, 'UNRELEASED BUILD');
+		const form = content.querySelector('.new_publication_host .new_host_form');
+		assert.ok(
+			note.compareDocumentPosition(form) & Node.DOCUMENT_POSITION_FOLLOWING,
+			'said before the Propose form',
+		);
+		self.confirm_action = (message) => {
+			self.confirms.push(message);
+			return false;
+		};
+		content.querySelector('.button_first_use').click();
+		await settle();
+		assert.include(self.confirms[0], 'UNRELEASED BUILD', 'the confirm names the kind');
+		assert.strictEqual(self.calls.length, 0, 'declined: nothing sent');
+
+		const verified = await mount(
+			build_widget(
+				Object.assign(value([]), {
+					api_lockstep: { release_kind: 'verified', engine_release: null, rows: [] },
+				}),
+			),
+		);
+		const calm = verified.querySelector('.new_publication_host > .release_kind');
+		assert.isTrue(calm.classList.contains('release_kind_verified'));
+		assert.include(calm.textContent, 'VERIFIED RELEASE');
+	});
+
 	it('run_first_use: step states read each answer; declined = nothing sent', async () => {
 		assert.deepEqual(
 			FIRST_USE_STEPS.map((step) => step.action),

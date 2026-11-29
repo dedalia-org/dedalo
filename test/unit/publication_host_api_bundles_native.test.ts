@@ -15,7 +15,7 @@
  *    `.env.local`) refuses, named; tolerated ∪ reserved covers the agent's D8 set;
  *  - drift — a tree file edited after the manifest, caught by the tree check OR by the
  *    pack-time re-hash, cache hit or not — refuses, NAMES the file, leaves no bundle;
- *  - no verified release, a missing manifest, a digest that is not the manifest's, a v2
+ *  - a stamped tree under a digest-less process, a missing manifest, a digest that is not the manifest's, a v2
  *    release without bun.lock, a dependency symlink: typed refusals;
  *  - reads never follow a link and never block on a FIFO (readBundleFile);
  *  - the cache: a hit needs sidecar + re-hash; a corrupted bundle rebuilds; concurrent
@@ -316,10 +316,10 @@ describe('refusals — nothing unverified is packed (Review Focus 1)', () => {
 		expect(err.reason).toBe('digest_mismatch');
 	});
 
-	test('no verified release refuses before anything is created', async () => {
+	test('a process with NO digest over a STAMPED tree (an update awaiting its restart) refuses before anything is created — never an unreleased build', async () => {
 		const s = seams(await makeTree(), { digest: null });
 		const err = await refusal(buildApiBundle('v1', s));
-		expect(err.reason).toBe('no_verified_release');
+		expect(err.reason).toBe('digest_mismatch');
 		expect(existsSync(join(backupOf(s), API_BUILD_DIR))).toBe(false);
 	});
 

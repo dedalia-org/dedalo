@@ -11,6 +11,7 @@ import { handle_api_error } from '../../../../common/js/error_dispatch.js';
 import { error_text } from '../../../../common/js/render_api_error.js';
 import { ui } from '../../../../common/js/ui.js';
 import { fact_row, section } from '../../update_code/js/render_update_status.js';
+import { release_kind_text } from './render_api_lockstep.js';
 
 /**
  * RENDER_NEW_HOST
@@ -215,6 +216,17 @@ export const render_new_host = function (self, value, body_response) {
 		text_content: get_label.publication_hosts_new_title || 'New publication host',
 		parent: wrap,
 	});
+	// said BEFORE Propose and First use: which kind of Publication API release this work
+	// system will push (a verified release, or an unreleased build of its own tree)
+	const release_kind = value.api_lockstep ? value.api_lockstep.release_kind : null;
+	if (release_kind) {
+		ui.create_dom_element({
+			element_type: 'div',
+			class_name: `dd_note release_kind release_kind_${release_kind === 'unreleased' ? 'unreleased state_warning' : 'verified'}`,
+			text_content: release_kind_text(release_kind),
+			parent: wrap,
+		});
+	}
 
 	if (value.drafts_state === 'drafts_invalid') {
 		ui.create_dom_element({
@@ -228,7 +240,7 @@ export const render_new_host = function (self, value, body_response) {
 	} else {
 		const drafts = Array.isArray(value.drafts) ? value.drafts : [];
 		for (const row of drafts) {
-			render_draft(self, row, wrap, body_response);
+			render_draft(self, row, wrap, body_response, release_kind);
 		}
 	}
 
@@ -243,7 +255,7 @@ export const render_new_host = function (self, value, body_response) {
  * actions: build the kit, download it, pair from the sealed package (two
  * machines), remove.
  */
-const render_draft = function (self, row, parent, body_response) {
+const render_draft = function (self, row, parent, body_response, release_kind = null) {
 	const draft = row.draft || {};
 	const card = ui.create_dom_element({
 		element_type: 'div',
@@ -316,7 +328,7 @@ const render_draft = function (self, row, parent, body_response) {
 		parent: card,
 	});
 	if (!awaiting && row.paired_as) {
-		render_first_use_button(self, row.paired_as, actions, body_response);
+		render_first_use_button(self, row.paired_as, actions, body_response, release_kind);
 	}
 	const kit_actions = one_machine_install ? kit_fold(card) : actions;
 
@@ -531,10 +543,20 @@ const FIRST_USE_STOPS = Object.freeze(['relogin', 'no_access_page']);
  * @param {HTMLElement|null} button
  * @returns {Promise<Array<{action: string, state: string, text: string}>|null>} null when declined
  */
-export const run_first_use = async function (self, host_name, body_response, button_node) {
+export const run_first_use = async function (
+	self,
+	host_name,
+	body_response,
+	button_node,
+	release_kind = null,
+) {
 	const title = get_label.publication_hosts_first_use || 'First use';
+	// the confirm names the kind of release First use pushes (never a silent unreleased build)
+	const kind_line = release_kind ? `\n${release_kind_text(release_kind)}` : '';
 	if (
-		self.confirm_action(`${get_label.sure || 'Are you sure?'}\n${title}: ${host_name}`) !== true
+		self.confirm_action(
+			`${get_label.sure || 'Are you sure?'}\n${title}: ${host_name}${kind_line}`,
+		) !== true
 	) {
 		return null;
 	}
@@ -609,7 +631,7 @@ const first_use_step = async function (self, step, host_name, body_response) {
  * A paired draft (by pair_package, or by init on one machine): the one action
  * that runs docs step 10 against the host it is paired as.
  */
-const render_first_use_button = function (self, host_name, parent, body_response) {
+const render_first_use_button = function (self, host_name, parent, body_response, release_kind) {
 	const node = button(
 		parent,
 		'button_apply button_first_use',
@@ -618,7 +640,7 @@ const render_first_use_button = function (self, host_name, parent, body_response
 	);
 	node.addEventListener('click', async (e) => {
 		e.stopPropagation();
-		await run_first_use(self, host_name, body_response, node);
+		await run_first_use(self, host_name, body_response, node, release_kind);
 	});
 	return node;
 }; //end render_first_use_button

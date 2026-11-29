@@ -50,17 +50,67 @@ const last_push_text = function (last_push) {
 }; //end last_push_text
 
 /**
- * ENGINE_TEXT
- * @param {Object} panel - {engine_release, refused, checked_at}
+ * RELEASE_KIND_TEXT
+ * Pure: which kind of Publication API release this work system pushes, said BEFORE any
+ * push (the server knows it from its install stamp: api_lockstep.release_kind). An
+ * unreleased build is the work system's own tree, built and digested by itself — it is
+ * named as that everywhere, never as a release.
+ * @param {string} kind - 'verified' | 'unreleased'
  * @returns {string}
  */
-const engine_text = function (panel) {
-	if (!panel.checked_at) {
-		return 'Engine release: not verified yet (Push API releases verifies the tree first; the hourly publication_apis check also verifies it)';
+export const release_kind_text = function (kind) {
+	return kind === 'unreleased'
+		? 'This work system has no verified release (it runs from a checkout, not from the code updater): Push API releases builds the Publication APIs from its own tree as it stands and pushes them as an UNRELEASED BUILD, marked as one here and on the host.'
+		: 'This work system pushes the VERIFIED RELEASE it was installed from: the Publication APIs exactly as the code updater verified them.';
+}; //end release_kind_text
+
+/**
+ * RELEASE_TEXT
+ * Pure: a release id as the panel names it — an id carrying the unreleased mark is
+ * always shown as `unreleased build <id>`.
+ * @param {string|null} id
+ * @param {string|null} kind - 'verified' | 'unreleased' | null (the server's reading of the id)
+ * @returns {string}
+ */
+export const release_text = function (id, kind) {
+	if (!id) {
+		return '—';
 	}
-	const release = panel.engine_release || 'none (this tree has no verified release)';
-	return `Engine release: ${release} (checked ${panel.checked_at})`;
+	return kind === 'unreleased' ? `unreleased build ${id}` : String(id);
+}; //end release_text
+
+/**
+ * ENGINE_TEXT
+ * @param {Object} panel - {release_kind, engine_release, refused, checked_at}
+ * @returns {string}
+ */
+export const engine_text = function (panel) {
+	const unreleased = panel.release_kind === 'unreleased';
+	if (!panel.checked_at) {
+		return unreleased
+			? 'Engine release: an unreleased build, not built yet (Push API releases censuses the tree and names the build by its digest)'
+			: 'Engine release: not verified yet (Push API releases verifies the tree first; the hourly publication_apis check also verifies it)';
+	}
+	if (!panel.engine_release) {
+		return unreleased
+			? `Engine release: none (the unreleased build of this tree was refused; checked ${panel.checked_at})`
+			: `Engine release: none (this tree has no verified release) (checked ${panel.checked_at})`;
+	}
+	return `Engine release: ${release_text(panel.engine_release, panel.release_kind)} (checked ${panel.checked_at})`;
 }; //end engine_text
+
+/**
+ * REFUSED_TEXT
+ * Pure: the red line of a refused round, by kind (a checkout has no tree to "fix").
+ * @param {Object} panel - {release_kind, refused, checked_at}
+ * @returns {string}
+ */
+export const refused_text = function (panel) {
+	const checked = panel.checked_at ? ` (checked ${panel.checked_at})` : '';
+	return panel.release_kind === 'unreleased'
+		? `Unreleased build refused${checked}: ${panel.refused}. Nothing was pushed — the push censuses the tree again each time.`
+		: `Push refused${checked}: ${panel.refused}. Fix the tree and push again — the push verifies it first.`;
+}; //end refused_text
 
 /**
  * RENDER_RUNTIME_INVALID
@@ -110,8 +160,8 @@ const render_rows = function (rows, parent) {
 		const cells = [
 			row.host,
 			row.api,
-			row.engine || '—',
-			row.host_current || '—',
+			release_text(row.engine, row.engine_kind),
+			release_text(row.host_current, row.host_kind),
 			last_push_text(row.last_push),
 		];
 		for (const text of cells) {
@@ -138,7 +188,7 @@ const render_rows = function (rows, parent) {
 
 /**
  * RENDER_API_LOCKSTEP
- * @param {Object} panel - {engine_release, refused, checked_at, rows}
+ * @param {Object} panel - {release_kind, engine_release, refused, checked_at, rows}
  * @param {Object} [options]
  * @param {boolean} [options.is_root] - the push button renders for root only
  * @param {Function} [options.on_push] - (button) => Promise, the click handler
@@ -163,12 +213,17 @@ export const render_api_lockstep = function (panel, options = {}) {
 		text_content: engine_text(panel),
 		parent: wrap,
 	});
+	ui.create_dom_element({
+		element_type: 'div',
+		class_name: `dd_note release_kind release_kind_${panel.release_kind === 'unreleased' ? 'unreleased state_warning' : 'verified'}`,
+		text_content: release_kind_text(panel.release_kind),
+		parent: wrap,
+	});
 	if (panel.refused) {
-		const checked = panel.checked_at ? ` (checked ${panel.checked_at})` : '';
 		ui.create_dom_element({
 			element_type: 'div',
 			class_name: 'dd_note state_danger lockstep_refused',
-			text_content: `Push refused${checked}: ${panel.refused}. Fix the tree and push again — the push verifies it first.`,
+			text_content: refused_text(panel),
 			parent: wrap,
 		});
 	}

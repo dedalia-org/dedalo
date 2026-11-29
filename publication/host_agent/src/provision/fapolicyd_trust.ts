@@ -68,7 +68,7 @@ export const TRUST_ENTRY_CAP = 450_000;
  */
 export const TRUST_PATH_PATTERN = /^\/[A-Za-z0-9._@+,=:~-]+(\/[A-Za-z0-9._@+,=:~-]+)*$/;
 /** releases/store.ts RELEASE_ID, respelled (store.ts loads the agent's config; tests hold the two equal). */
-export const TRUST_RELEASE_ID = /^\d+(\.\d+){1,3}_[0-9a-f]{7}$/;
+export const TRUST_RELEASE_ID = /^\d+(\.\d+){1,3}_[0-9a-f]{7}(-unreleased)?$/;
 /** The `current` link's one target form (releases/store.ts promote). */
 const CURRENT_TARGET = /^releases\/([^/]+)$/;
 

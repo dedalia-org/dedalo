@@ -219,6 +219,21 @@ async function hashAll(treeRoot: string, keys: readonly string[]): Promise<Recor
 	return files;
 }
 
+/**
+ * THE CENSUS OF `rel` AS IT STANDS ON DISK NOW — the manifest writer's own walk, tolerance rule
+ * and hash, with no stamp and no manifest involved. The unreleased build of a tree with no
+ * verified release (core/publication_host/unreleased_build.ts) is defined by it, so the file set
+ * an unreleased bundle carries is, by construction, the set a release would manifest. Entries
+ * that are not regular files are returned, never hashed: the caller refuses them.
+ */
+export async function censusPublicationTree(
+	treeRoot: string,
+	rel: string,
+): Promise<{ files: Record<string, string>; irregular: string[] }> {
+	const listing = await listPublicationTree(treeRoot, rel);
+	return { files: await hashAll(treeRoot, listing.files), irregular: listing.irregular };
+}
+
 async function writeManifestFile(treeRoot: string, manifest: PublicationManifest): Promise<void> {
 	const path = join(treeRoot, PUBLICATION_MANIFEST_PATH);
 	await mkdir(dirname(path), { recursive: true });

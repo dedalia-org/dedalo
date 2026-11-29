@@ -52,6 +52,7 @@ import {
 	RESERVED_HOST_PREFIX,
 	RegistryError,
 } from './registry.ts';
+import { ANY_RELEASE_ID } from './release_id.ts';
 import { readHostToken, SecretError } from './secrets.ts';
 import {
 	AGENT_QUERY_GRAMMAR,
@@ -189,8 +190,11 @@ export interface RulesMapApplied {
 	reloaded: true;
 }
 
-/** A release id `<version>_<digest7>` (spec §3); host_status shapes agent-reported ids by it. */
-export const AGENT_RELEASE_ID = /^\d+(\.\d+){1,3}_[0-9a-f]{7}$/;
+/**
+ * A release id of EITHER kind (release_id.ts: a verified `<version>_<digest7>`, or the marked
+ * `<version>_<digest7>-unreleased`); host_status shapes agent-reported ids by it.
+ */
+export const AGENT_RELEASE_ID = ANY_RELEASE_ID;
 const SHA256_HEX = /^[0-9a-f]{64}$/;
 /**
  * The agent's actor rule (1-200, no control characters) narrowed to what an HTTP header
@@ -285,7 +289,11 @@ function assertInstallRequest(
 	assertApi(name, 'release.install', api);
 	assertActor(name, 'release.install', actor);
 	if (!AGENT_RELEASE_ID.test(releaseId)) {
-		throw refuse(name, 'release.install', 'the release id must be <version>_<digest7>');
+		throw refuse(
+			name,
+			'release.install',
+			'the release id must be <version>_<digest7> or <version>_<digest7>-unreleased',
+		);
 	}
 	if (!SHA256_HEX.test(sha256))
 		throw refuse(name, 'release.install', 'the bundle sha256 must be 64 lowercase hex');

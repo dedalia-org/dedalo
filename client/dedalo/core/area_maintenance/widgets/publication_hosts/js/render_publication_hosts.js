@@ -846,6 +846,20 @@ export const read_host_fields = function (name, inputs) {
 }; //end read_host_fields
 
 /**
+ * PUSH_SUBJECT
+ * Pure: what the push confirm names — by kind, so root agrees to an unreleased build
+ * knowingly (its id exists only once a round has censused the tree).
+ * @param {Object} panel - {release_kind, engine_release}
+ * @returns {string}
+ */
+export const push_subject = function (panel) {
+	if (panel.release_kind === 'unreleased') {
+		return `an UNRELEASED BUILD of this work system's own tree${panel.engine_release ? ` (last built: ${panel.engine_release})` : ''}`;
+	}
+	return panel.engine_release || 'the verified release of this tree';
+}; //end push_subject
+
+/**
  * PUSH_APIS
  * Root: push the installed tree's verified Publication API releases (v2, then v1)
  * to every paired host — confirm-gated (it installs code on public machines), one
@@ -856,7 +870,7 @@ export const read_host_fields = function (name, inputs) {
  * @returns {Promise<boolean>}
  */
 const push_apis = function (self, panel, button, body_response) {
-	const release = panel.engine_release || 'the verified release of this tree';
+	const release = push_subject(panel);
 	return run_action(self, {
 		button: button,
 		body_response: body_response,

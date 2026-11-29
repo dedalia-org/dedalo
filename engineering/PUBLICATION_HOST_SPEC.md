@@ -335,6 +335,19 @@ release, state outside the code:
 - **Release id** = `<version>_<digest7>`, validated `^\d+(\.\d+){1,3}_[0-9a-f]{7}$`
   (e.g. `7.0.3_a1b2c3d`). Developer-channel installs keep the version, so only the digest
   tells two releases apart. Re-installing an existing id only re-points `current`.
+- **Unreleased build** (owner decision 2026-11-29,
+  `wire_contract/WC-2026-11-29-publication-api-unreleased-build.md`). A work system with NO
+  install digest (a git checkout) has no verified release; root's explicit push then builds
+  the bundles from its own tree and names them `<version>_<digest7>-unreleased`. The digest is
+  `sha256` over the census of `publication/server_api/**` as it stands (the manifest writer's
+  walk: path + per-file sha256), computed by the builder and re-checked file by file at pack
+  time. The two id grammars are disjoint; the agent accepts both (`releases/store.ts`
+  `RELEASE_ID`), keeps the mark in the release directory name, `current`, `/v1/status` and the
+  audit (`kind`), and so never holds an unreleased build as anything else. A tree WITH a digest
+  never becomes unreleased: its drift / missing manifest / digest mismatch still refuse. Only
+  `push_apis` (root) may push one; the confirmed-boot hook and the reconcile registry may not
+  (`unreleased_needs_root_push`). Engine: `src/core/publication_host/release_id.ts`,
+  `unreleased_build.ts`. Gate: `test/unit/publication_host_unreleased_build_native.test.ts`.
 - **Bundle = gzip'd ustar, parsed in-process** (`publication/host_agent/src/releases/ustar.ts`).
   There is no system `tar`, so there are no GNU-vs-BSD differences, and validation and
   extraction are one code path. Only entry types `0` (file) and `5` (dir) are allowed,

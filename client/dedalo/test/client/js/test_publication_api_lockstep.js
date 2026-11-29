@@ -22,6 +22,7 @@ import {
 	render_api_lockstep,
 	render_runtime_invalid,
 } from '../../../core/area_maintenance/widgets/publication_hosts/js/render_api_lockstep.js';
+import { push_subject } from '../../../core/area_maintenance/widgets/publication_hosts/js/render_publication_hosts.js';
 
 const container = document.getElementById('content');
 const mounted = [];
@@ -255,6 +256,105 @@ describe('PUBLICATION HOSTS — API LOCKSTEP', function () {
 		assert.deepEqual(self.calls, [{ action: 'push_apis', options: {} }]);
 		assert.include(content.querySelector('.body_response').textContent, 'still running');
 		assert.strictEqual(self.reloads, 1);
+	});
+
+	it('UNRELEASED BUILD: the panel says the kind BEFORE any round, and never promises a verification', function () {
+		const node = render_api_lockstep(
+			make_panel({
+				release_kind: 'unreleased',
+				engine_release: null,
+				refused: null,
+				checked_at: null,
+			}),
+			{ is_root: true },
+		);
+		const kind = node.querySelector('.release_kind');
+		assert.ok(kind, 'the kind note renders');
+		assert.isTrue(kind.classList.contains('release_kind_unreleased'));
+		assert.include(kind.textContent, 'UNRELEASED BUILD');
+		assert.include(kind.textContent, 'no verified release');
+		const engine = node.querySelector('.engine_release').textContent;
+		assert.include(engine, 'unreleased build');
+		assert.notInclude(engine, 'not verified yet');
+	});
+
+	it('VERIFIED RELEASE: the kind note says so, and is not a warning', function () {
+		const kind = render_api_lockstep(make_panel({ release_kind: 'verified' })).querySelector(
+			'.release_kind',
+		);
+		assert.isTrue(kind.classList.contains('release_kind_verified'));
+		assert.isFalse(kind.classList.contains('state_warning'));
+		assert.include(kind.textContent, 'VERIFIED RELEASE');
+		assert.notInclude(kind.textContent, 'UNRELEASED');
+	});
+
+	it('UNRELEASED BUILD: the engine line and each host cell name a marked id as "unreleased build <id>"', function () {
+		const marked = '7.0.3_a1b2c3d-unreleased';
+		const node = render_api_lockstep(
+			make_panel({
+				release_kind: 'unreleased',
+				engine_release: marked,
+				rows: [
+					{
+						host: 'www',
+						api: 'v2',
+						engine: marked,
+						engine_kind: 'unreleased',
+						host_current: marked,
+						host_kind: 'unreleased',
+						last_push: null,
+						state: 'ok',
+					},
+					{
+						host: 'www',
+						api: 'v1',
+						engine: marked,
+						engine_kind: 'unreleased',
+						host_current: OLD,
+						host_kind: 'verified',
+						last_push: null,
+						state: 'mismatch',
+					},
+				],
+			}),
+		);
+		assert.include(node.querySelector('.engine_release').textContent, `unreleased build ${marked}`);
+		const cells = [...node.querySelectorAll('.lockstep_row')].map((row) =>
+			[...row.querySelectorAll('.dd_td')].map((cell) => cell.textContent),
+		);
+		assert.strictEqual(
+			cells[0][3],
+			`unreleased build ${marked}`,
+			'the host holds it AS unreleased',
+		);
+		assert.strictEqual(cells[1][3], OLD, 'a verified id is shown bare');
+	});
+
+	it('UNRELEASED BUILD refused: the red line names the refusal and never says "Fix the tree"', function () {
+		const refused = 'unreleased: not_regular_file: publication/server_api/v1/link';
+		const note = render_api_lockstep(
+			make_panel({ release_kind: 'unreleased', engine_release: null, refused }),
+		).querySelector('.dd_note.state_danger').textContent;
+		assert.include(note, refused);
+		assert.include(note, 'Unreleased build refused');
+		assert.notInclude(note, 'Fix the tree');
+	});
+
+	it('UNRELEASED BUILD: the push confirm names the kind, so root agrees to it knowingly', async function () {
+		assert.include(
+			push_subject({ release_kind: 'unreleased', engine_release: null }),
+			'UNRELEASED BUILD',
+		);
+		assert.strictEqual(push_subject({ release_kind: 'verified', engine_release: ENGINE }), ENGINE);
+		const self = build_widget(
+			panel_value({
+				api_lockstep: make_panel({ release_kind: 'unreleased', engine_release: null }),
+			}),
+		);
+		const content = await mount(self);
+		content.querySelector('button.push_apis').click();
+		await settle();
+		assert.include(self.confirms[0], 'UNRELEASED BUILD');
 	});
 
 	it('a declined confirm sends nothing', async function () {

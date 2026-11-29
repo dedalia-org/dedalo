@@ -49,6 +49,7 @@ import {
   promote,
   pruneReleases,
   RELEASE_ID,
+  releaseKind,
   ReleaseStoreError,
   releaseExists,
   reservedBundlePaths,
@@ -158,7 +159,7 @@ export async function installRelease(req: InstallRequest): Promise<InstallResult
 function validateRequest(req: InstallRequest): void {
   assertApi(req.api);
   if (!RELEASE_ID.test(req.releaseId)) {
-    throw new ValidationError('X-Release-Id must be <version>_<digest7>, e.g. 7.0.3_a1b2c3d', 'release_id_invalid');
+    throw new ValidationError('X-Release-Id must be <version>_<digest7> (e.g. 7.0.3_a1b2c3d), or that with -unreleased for an unreleased build', 'release_id_invalid');
   }
   if (!SHA256_HEX.test(req.sha256)) {
     throw new ValidationError('X-Bundle-Sha256 must be 64 lowercase hex characters');
@@ -211,7 +212,7 @@ async function installLocked(req: InstallRequest): Promise<InstallResult> {
         actor: req.actor,
         action: 'release.install',
         outcome: 'ok',
-        detail: { api, from: releaseId, to: releaseId, reused: true, sha256: req.sha256, pruned: [], swept },
+        detail: { api, from: releaseId, to: releaseId, kind: releaseKind(releaseId), reused: true, sha256: req.sha256, pruned: [], swept },
       });
       return { api, from: releaseId, to: releaseId, reused: true, health: 'ok' };
     }
@@ -235,7 +236,7 @@ async function installLocked(req: InstallRequest): Promise<InstallResult> {
     actor: req.actor,
     action: 'release.install',
     outcome: 'ok',
-    detail: { api, from: swap.from, to: swap.to, reused: !fresh, sha256: req.sha256, pruned, swept, ...(trust === null ? {} : { trust }) },
+    detail: { api, from: swap.from, to: swap.to, kind: releaseKind(swap.to), reused: !fresh, sha256: req.sha256, pruned, swept, ...(trust === null ? {} : { trust }) },
   });
   return { api, from: swap.from, to: swap.to, reused: !fresh, health: 'ok' };
 }

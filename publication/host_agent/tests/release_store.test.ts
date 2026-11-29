@@ -6,6 +6,7 @@ import { config } from '../src/config';
 import {
   BUNDLE_SHA_FILE,
   RELEASE_ID,
+  releaseKind,
   ReleaseStoreError,
   apiLayout,
   bundleLimits,
@@ -59,6 +60,17 @@ describe('layout + ids', () => {
   test('RELEASE_ID (D9)', () => {
     for (const ok of ['7.0.3_a1b2c3d', '7.0_0000000', '7.0.3.1_abcdef0']) expect(RELEASE_ID.test(ok)).toBe(true);
     for (const bad of ['7_a1b2c3d', '7.0.3_A1B2C3D', '7.0.3_a1b2c3', '../x', '7.0.3_a1b2c3d/..', '7.0.3.1.2_abcdef0']) {
+      expect(RELEASE_ID.test(bad)).toBe(false);
+    }
+  });
+
+  test('RELEASE_ID also accepts the UNRELEASED mark, exactly; releaseKind reads the mark and nothing else', () => {
+    for (const ok of ['7.0.3_a1b2c3d-unreleased', '7.0_0000000-unreleased']) {
+      expect(RELEASE_ID.test(ok)).toBe(true);
+      expect(releaseKind(ok)).toBe('unreleased');
+    }
+    for (const verified of ['7.0.3_a1b2c3d', '7.0.3.1_abcdef0']) expect(releaseKind(verified)).toBe('verified');
+    for (const bad of ['7.0.3_a1b2c3d-unreleased ', '7.0.3_a1b2c3d-unreleasedx', '7.0.3_a1b2c3d_unreleased', '7.0.3_unreleased', '-unreleased', '7.0.3_a1b2c3d-unreleased-unreleased']) {
       expect(RELEASE_ID.test(bad)).toBe(false);
     }
   });

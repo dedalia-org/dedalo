@@ -957,9 +957,10 @@ the step here.
     - `logrotate`: `apply` writes, in the home layout, the rotation of the site's web log
       directory and, for v1 only, of the v1 pool's error log to `/etc/logrotate.d/`.
     - A read-only MariaDB user for each site's Publication APIs.
-    - For step 10, a work system installed through the code updater. A work system cloned
-      from git can provision and pair a publication host, but it cannot push API releases
-      (*no verified release*, see [Keeping the Publication APIs in step](#keeping-the-publication-apis-in-step-with-the-work-system)).
+    - For step 10, nothing more. A work system installed through the code updater pushes
+      its verified release; a work system cloned from git pushes an *unreleased build* of its
+      own files, and the panel says which before you start (see
+      [Keeping the Publication APIs in step](#keeping-the-publication-apis-in-step-with-the-work-system)).
 
 | Step | Machine | As | What it changes |
 | --- | --- | --- | --- |
@@ -2081,10 +2082,11 @@ answers 503 and (v1 only) `v1/current` does not exist.
 **Changes:** the media rules and the API releases on the publication host, and the host's
 settings in the work system.
 
-The work system must have been installed through the code updater, or **Push API releases**
-is refused with no verified release
-([why](#keeping-the-publication-apis-in-step-with-the-work-system)). In the host's row, in
-this order:
+The panel says, above the drafts and above the release table, which kind of release this
+work system pushes: the *verified release* the code updater installed, or an *unreleased
+build* of its own files when it runs from a git checkout
+([what that means](#keeping-the-publication-apis-in-step-with-the-work-system)). In the
+host's row, in this order:
 
 1. **Apply media rules.** Success: the *Media rules* row is green, with the expected and the
    reported hash equal.
@@ -2409,9 +2411,17 @@ and **Push API releases** realigns it.
   release, it records a checksum of every Publication API file. Before every push, each
   file is checked again. If any file changed on disk since then (a hand edit, a partial
   copy), the push is refused, the panel names the file, and nothing is sent.
-- **A development checkout cannot push.** A work system that was not installed through
-  the code updater has no verified release to send. Install a release with the updater
-  first (see [step 10](#10-first-use-rules-releases-public-check)).
+- **A work system with no verified release pushes an unreleased build.** A work system
+  cloned from git was never installed by the code updater, so it has no verified release.
+  **Push API releases** then builds the Publication APIs from the work system's own files as
+  they are on disk, uncommitted changes included, and names the build by a checksum of
+  exactly those files: `<version>_<checksum>-unreleased`, for example
+  `7.0.0_a1b2c3d-unreleased`. The panel says *unreleased build* before the push, in the
+  question it asks, in the result and beside the host's release; the publication host
+  stores and reports the same marked name. An unreleased build is sent only when the root
+  user presses **Push API releases** or **First use**, never by itself. For a public
+  website, install the work system with the code updater: a verified release is always
+  used when there is one, and nothing replaces it with an unreleased build.
 - **The publication host never downloads packages.** The work system assembles the v2
   libraries once per release in its code backup directory and sends them inside the
   release.
@@ -2672,7 +2682,8 @@ The commands below use the example names; `provision` runs as in step 4.
 | a v2 install fails with `rollback_unhealthy` | the new release failed its health check, and the previous one, put back, failed too: v2 may be down | read `journalctl -u dedalo-publication-api-v2-museum_org` and fix the service (often `v2.env`) |
 | an API push is refused, naming a file | a Publication API file changed on disk after the update was verified | reinstall the release with the code updater; never edit the API files in place |
 | a v1 install or rollback is refused: `api_not_served` | the host is v2-only: its declaration has no `v1` block, so it has no PHP and no v1 tree | expected; the work system skips v1 for such a host. To serve v1 there, add the `v1` block (with `php_bin` and `site.fpm`) and run `provision apply` (or `provision init` with `"apis": "v1_and_v2"`) |
-| an API push is refused: no verified release | the work system runs from a development checkout, or was installed before this feature | install a release with the code updater |
+| an API push fails: *the publication host refused the release name it was sent* | the work system pushed an *unreleased build* and the agent on the publication host is older than that feature | update the agent on the publication host (run the guided install again from the work system's files), then push again |
+| the panel shows *unreleased build* | the work system runs from a git checkout, so it pushes a build of its own files instead of a verified release | expected on a development system; for a public website, install the work system with the code updater |
 | one API is up to date, the other is red | each API installs independently | read the error in the panel, fix it, push again |
 
 ### Copy mode

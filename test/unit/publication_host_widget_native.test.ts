@@ -1551,6 +1551,7 @@ describe('New publication host on the panel: one machine first, then First use',
 				h.calls.push('reconcilePublicationApis');
 				return {
 					release: '7.0.1_abcdef0',
+					kind: 'verified',
 					refused: null,
 					hosts: [
 						{

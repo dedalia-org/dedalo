@@ -40,7 +40,21 @@ import { dirname, join, resolve } from 'node:path';
 import { config } from '../config';
 import { type ApiName, type BundleLimits, DEFAULT_MAX_PATH_LENGTH } from './ustar';
 
-export const RELEASE_ID = /^\d+(\.\d+){1,3}_[0-9a-f]{7}$/;
+/**
+ * A release id (D9): `<version>_<digest7>` for a VERIFIED release, or the same with the
+ * `-unreleased` mark for an UNRELEASED BUILD — a bundle a work system with no verified release
+ * built from its own tree (the engine's src/core/publication_host/release_id.ts holds the two
+ * grammars; its gate holds this union equal to them). The mark is part of the id: the release
+ * directory, `current`, the audit and /v1/status all carry it, so an unreleased build is held
+ * and reported only as what it is. The suffix is not hex, so neither kind reads as the other.
+ */
+export const RELEASE_ID = /^\d+(\.\d+){1,3}_[0-9a-f]{7}(-unreleased)?$/;
+const UNRELEASED_ID = /-unreleased$/;
+
+/** The kind a release id spells (only meaningful for an id RELEASE_ID accepts). */
+export function releaseKind(id: string): 'verified' | 'unreleased' {
+  return UNRELEASED_ID.test(id) ? 'unreleased' : 'verified';
+}
 
 export interface ApiLayout {
   root: string;

@@ -51,6 +51,13 @@
  * API_BUNDLE_CACHE_KEEP release dirs survive a build. The backup root is the updater's
  * (outside the code tree by its own refusal), so the cache survives a swap.
  *
+ * NO VERIFIED RELEASE = AN UNRELEASED BUILD (owner decision 2026-11-29, unreleased_build.ts).
+ * A process with no install digest builds from its OWN tree: the census of the API tree as it
+ * stands is the build's manifest, its digest names the release, and the id carries the
+ * unreleased mark (release_id.ts). Everything after the manifest is THE SAME code as a verified
+ * build — the same file set, the same pack-time re-hash, the same cache rules. A process WITH
+ * a digest never takes that road: a verified tree that fails its checks is refused as before.
+ *
  * ASYNC ONLY: reached from the panel's push action, so no unbounded sync I/O
  * (sync_io_on_request_path_tripwire).
  */
@@ -84,11 +91,13 @@ import {
 } from '../update/publication_manifest.ts';
 import { DEDALO_DATA_VERSION, formatVersion } from '../update/version.ts';
 import { compareBundlePaths, writeBundle } from './bundle_writer.ts';
+import { ANY_RELEASE_ID, VERIFIED_RELEASE_ID } from './release_id.ts';
+import { censusUnreleasedBuild, type UnreleasedRefusal } from './unreleased_build.ts';
 
 export type { PublicationApi };
 
-/** Phase-2 D9 — the agent's RELEASE_ID: `<version>_<digest7>`. */
-export const PUBLICATION_RELEASE_ID = /^\d+(\.\d+){1,3}_[0-9a-f]{7}$/;
+/** Phase-2 D9 — a VERIFIED release's id: `<version>_<digest7>` (release_id.ts holds the grammar). */
+export const PUBLICATION_RELEASE_ID = VERIFIED_RELEASE_ID;
 const SHA256_HEX = /^[0-9a-f]{64}$/;
 
 /** `<backupRoot>/.pubapi_build/<release>/` — the build cache (L3). */
@@ -255,7 +264,7 @@ interface PackFailure {
  */
 const buildsInFlight = new Map<string, Promise<ApiBundle>>();
 
-/** L2: `<version>_<digest7>`; no 64-hex digest = no verified release. */
+/** L2, the VERIFIED id: `<version>_<digest7>`; no 64-hex digest = no verified release. */
 export function publicationReleaseId(version: string, digest: string | null): string {
 	if (digest === null || !SHA256_HEX.test(digest)) {
 		throw new ApiBundleError(
@@ -338,21 +347,63 @@ export function v2DepsInstallEnv(
 }
 
 /**
- * The verified bundle of `api` for the installed release: re-proves the tree, then serves
- * the cache or builds. Throws ApiBundleError on every refusal; nothing unverified is packed.
+ * The bundle of `api` for the release this process runs: the VERIFIED release when it has an
+ * install digest (re-proves the tree, then serves the cache or builds), else the UNRELEASED
+ * build of its own tree (unreleased_build.ts). Throws ApiBundleError on every refusal; nothing
+ * is packed that the release's manifest — written by the updater, or censused here — does not
+ * name and hash.
  */
 export async function buildApiBundle(
 	api: PublicationApi,
 	seams: ApiBundleSeams = {},
 ): Promise<ApiBundle> {
 	const ctx = resolveContext(seams);
+	if (ctx.digest === null) return buildUnreleased(api, ctx);
 	const releaseId = publicationReleaseId(ctx.version, ctx.digest);
+	return sharedBuild(api, releaseId, ctx, () => verifyThenBuild(api, releaseId, ctx));
+}
+
+/** One build per backupRoot + release + api at a time (see buildsInFlight). */
+function sharedBuild(
+	api: PublicationApi,
+	releaseId: string,
+	ctx: BuildContext,
+	build: () => Promise<ApiBundle>,
+): Promise<ApiBundle> {
 	const key = `${ctx.backupRoot}\u0000${releaseId}\u0000${api}`;
 	const running = buildsInFlight.get(key);
 	if (running !== undefined) return running;
-	const job = verifyThenBuild(api, releaseId, ctx).finally(() => buildsInFlight.delete(key));
+	const job = build().finally(() => buildsInFlight.delete(key));
 	buildsInFlight.set(key, job);
 	return job;
+}
+
+/**
+ * The unreleased build: census the tree NOW, name the release by that census, then build from
+ * it exactly as a verified build builds from its manifest (the packer re-hashes every file
+ * against the census, so the id never covers bytes it did not hash).
+ */
+async function buildUnreleased(api: PublicationApi, ctx: BuildContext): Promise<ApiBundle> {
+	const build = await censusUnreleasedBuild(ctx.treeRoot, ctx.version);
+	if (!build.ok) throw unreleasedRefusal(build.reason, build.paths);
+	return sharedBuild(api, build.releaseId, ctx, () =>
+		buildFromManifest(api, build.releaseId, build.manifest, ctx),
+	);
+}
+
+const STAMPED_TREE =
+	'this process has no verified release but the tree on disk carries an install stamp (an update is waiting for its restart)';
+
+/** The census's refusal as the builder's own typed one (a version that makes no id is no release). */
+function unreleasedRefusal(reason: UnreleasedRefusal, paths: readonly string[]): ApiBundleError {
+	if (reason === 'bad_version') {
+		return new ApiBundleError(
+			'no_verified_release',
+			"Publication API bundle refused (no_verified_release): this engine's version does not make a release id",
+		);
+	}
+	if (reason !== 'digest_mismatch') return bundleRefusal(reason, paths);
+	return new ApiBundleError(reason, `${refusalSentence(reason, paths)} — ${STAMPED_TREE}`, paths);
 }
 
 function resolveRoots(seams: ApiBundleSeams): { treeRoot: string; backupRoot: string } {
@@ -382,7 +433,16 @@ async function verifyThenBuild(
 	releaseId: string,
 	ctx: BuildContext,
 ): Promise<ApiBundle> {
-	const manifest = await verifiedManifest(api, ctx);
+	return buildFromManifest(api, releaseId, await verifiedManifest(api, ctx), ctx);
+}
+
+/** The shared tail of both kinds: the cache, or a fresh pack of exactly `manifest`'s files. */
+async function buildFromManifest(
+	api: PublicationApi,
+	releaseId: string,
+	manifest: PublicationManifest,
+	ctx: BuildContext,
+): Promise<ApiBundle> {
 	const paths = apiBuildPaths(ctx.backupRoot, releaseId, api);
 	const cached = await cachedBundle(paths, api, releaseId, manifest.digest);
 	if (cached !== null) return cached;
@@ -819,7 +879,7 @@ function byAgeDesc(
 }
 
 async function releaseDirsByAge(buildRoot: string): Promise<string[]> {
-	const names = (await readdir(buildRoot)).filter((name) => PUBLICATION_RELEASE_ID.test(name));
+	const names = (await readdir(buildRoot)).filter((name) => ANY_RELEASE_ID.test(name));
 	const aged = await Promise.all(
 		names.map(async (name) => ({ name, mtimeMs: (await stat(join(buildRoot, name))).mtimeMs })),
 	);

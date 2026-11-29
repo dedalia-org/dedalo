@@ -45,6 +45,7 @@ const REL = '7.0.3_a1b2c3d';
 
 const okReport: ApiReconcileReport = {
 	release: REL,
+	kind: 'verified',
 	refused: null,
 	hosts: [
 		{ name: 'www', v1: { action: 'install', result: 'ok' }, v2: { action: 'none', result: 'ok' } },
@@ -162,18 +163,18 @@ describe('publication_hosts.push_apis', () => {
 		const all = await h.push({});
 		const one = await h.push({ hosts: ['www'] });
 		expect(h.reconciles).toEqual([
-			{ apply: true, actor: 'dedalo_user:-1' },
-			{ apply: true, actor: 'dedalo_user:-1', hosts: ['www'] },
+			{ apply: true, actor: 'dedalo_user:-1', allowUnreleased: true },
+			{ apply: true, actor: 'dedalo_user:-1', allowUnreleased: true, hosts: ['www'] },
 		]);
 		expect(all.data).toBe(true);
-		expect(all.msg).toBe(`OK. Release ${REL} is current on 1 publication host(s).`);
+		expect(all.msg).toBe(`OK. Verified release ${REL} is current on 1 publication host(s).`);
 		expect(all.extend).toEqual({ report: okReport, running: false });
 		expect(one.data).toBe(true);
 	});
 
 	test('a refused tree answers data:false and names the refusal', async () => {
 		const refused = 'v1: drift: publication/server_api/v1/json/index.php (modified)';
-		const h = harness({ report: { release: null, refused, hosts: [] } });
+		const h = harness({ report: { release: null, kind: 'verified', refused, hosts: [] } });
 		const response = await h.push({});
 		expect(response.data).toBe(false);
 		expect(response.msg).toContain(refused);
@@ -183,6 +184,7 @@ describe('publication_hosts.push_apis', () => {
 		const h = harness({
 			report: {
 				release: REL,
+				kind: 'verified',
 				refused: null,
 				hosts: [
 					{
@@ -209,6 +211,7 @@ describe('publication_hosts.push_apis', () => {
 		const h = harness({
 			report: {
 				release: REL,
+				kind: 'verified',
 				refused: null,
 				hosts: [
 					{

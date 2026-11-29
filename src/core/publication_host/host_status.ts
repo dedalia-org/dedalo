@@ -187,7 +187,7 @@ const SHA256_HEX = /^[0-9a-f]{64}$/;
 /** A Bun.version: `x.y.z` plus an optional bounded tail (`-canary.20+abc1234`). */
 const BUN_VERSION = /^\d{1,6}\.\d{1,6}\.\d{1,6}([-+][0-9A-Za-z.+-]{1,64})?$/;
 
-/** A release id only when it is one (`<version>_<digest7>`); null otherwise. */
+/** A release id only when it is one, of either kind (release_id.ts); null otherwise. */
 function releaseId(value: string | null): string | null {
 	return value !== null && AGENT_RELEASE_ID.test(value) ? value : null;
 }

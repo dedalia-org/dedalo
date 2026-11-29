@@ -295,6 +295,57 @@ describe('the real exec confinement', () => {
   });
 });
 
+describe('an UNRELEASED BUILD (a work system with no verified release built it from its own tree)', () => {
+  const U = '7.0.3_aaaaaaa-unreleased';
+
+  test('is installed under its MARKED id, held and reported as that id, and audited as kind unreleased', async () => {
+    const result = await install('v1', U, V1_TREE);
+    expect(result).toEqual({ api: 'v1', from: null, to: U, reused: false, health: 'ok' });
+    expect(currentRelease('v1')).toBe(U);
+    expect(await releaseIds('v1')).toEqual([U]);
+    const last = (await readAudit()).at(-1);
+    expect(last?.action).toBe('release.install');
+    expect((last?.detail as { to: string; kind: string }).to).toBe(U);
+    expect((last?.detail as { kind: string }).kind).toBe('unreleased');
+  });
+
+  test('a verified id is audited as kind verified — the mark alone decides', async () => {
+    await install('v1', A, V1_TREE);
+    expect(((await readAudit()).at(-1)?.detail as { kind: string }).kind).toBe('verified');
+  });
+
+  test('the marked id and the verified id of the same digest are TWO releases: neither stands in for the other', async () => {
+    await install('v1', A, V1_TREE);
+    const marked = { ...V1_TREE, 'json/index.php': '<?php echo "unreleased";' };
+    await install('v1', U, marked);
+    expect(await releaseIds('v1')).toEqual([A, U].sort());
+    expect(currentRelease('v1')).toBe(U);
+    // promoting A again re-points to the VERIFIED bytes; its recorded sha is its own
+    const bytesA = makeBundle(V1_TREE);
+    const r = await refusal(
+      installRelease({ api: 'v1', releaseId: A, sha256: sha256Hex(makeBundle(marked)), actor: 'tester', body: streamOf(bytesA) }),
+    );
+    expect(r.reason).toBe('sha_mismatch');
+    expect(currentRelease('v1')).toBe(U);
+  });
+
+  test('a tampered unreleased bundle (bytes that do not hash to the declared sha256) is refused, nothing installed', async () => {
+    const r = await refusal(install('v1', U, V1_TREE, 'f'.repeat(64)));
+    expect(r.reason).toBe('sha_mismatch');
+    expect(await releaseIds('v1')).toEqual([]);
+    expect(currentRelease('v1')).toBeNull();
+  });
+
+  test('an id that only LOOKS marked is refused before anything is read', async () => {
+    for (const bad of ['7.0.3_aaaaaaa-unreleased2', '7.0.3_aaaaaaa-UNRELEASED', '7.0.3_aaaaaaa-', '7.0.3-unreleased', '7.0.3_aaaaaaa-unreleased/..']) {
+      const r = await refusal(install('v1', bad, V1_TREE));
+      expect(r.status).toBe(400);
+      expect(r.reason).toBe('release_id_invalid');
+    }
+    expect(await releaseIds('v1')).toEqual([]);
+  });
+});
+
 describe('rollback', () => {
   test('v1 swaps current to the previous release', async () => {
     await install('v1', A, V1_TREE);

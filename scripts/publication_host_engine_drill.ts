@@ -27,8 +27,8 @@
  *             hosts null, never an empty list, never rewritten, apply refused (Review Focus 2).
  *   lockstep  (phase 4, first pass, after [release]) the engine's Publication API
  *             reconciler against the live agent:
- *             - the live engine (this checkout: no install stamp) answers push_apis with a
- *               refusal (L2), nothing reaching the agent;
+ *             - the live engine (this checkout: no install stamp) says on its panel that a
+ *               push would be an UNRELEASED BUILD of its own tree, before any push;
  *             - a SCRATCH INSTALLED tree of this checkout (install stamp + extract-time
  *               publication manifest, scripts/lib/publication_host_lockstep.ts) runs the
  *               reconciler through scripts/publication_host_lockstep_driver.ts: a drifted
@@ -1268,17 +1268,24 @@ async function lockstepRows(ctx: Ctx, scene: Scene, name: string): Promise<void>
 		return driver<{ digest: string; version: string }>(lk, 'manifest', {});
 	};
 
+	// A checkout has no verified release: since 2026-11-29 root's push BUILDS an unreleased
+	// build of its own tree instead of refusing (WC-2026-11-29-publication-api-unreleased-build).
+	// This row reads what the live engine SAYS it would push, before any push — it pushes
+	// nothing here, so the rows below still start from `was`. The build itself, the marked id and
+	// the agent accepting it are gated natively (publication_host_unreleased_build_native, the
+	// agent's release_install tests); an end-to-end unreleased push against this real agent is
+	// not driven by this drill yet.
 	await ctx.book.row(
-		`${s} push_apis (root) on the live engine — this checkout, no install stamp → refused no_verified_release, nothing reaches the agent (L2)`,
+		`${s} get_value (root) on the live engine — this checkout, no install stamp → the panel says an UNRELEASED BUILD would be pushed, before any push; nothing reaches the agent`,
 		async () => {
 			const m = mark(scene);
-			const a = await act(ctx, ctx.root, ACTIONS.pushApis, { hosts: [name] });
-			const report = (a.env.report ?? null) as ReportOut | null;
+			const a = await getValue(ctx, ctx.root);
+			const lockstep = (a.env.data as { api_lockstep?: { release_kind?: unknown } } | null)
+				?.api_lockstep;
 			return problems([
-				a.env.ok !== true && `push_apis: ${codeOf(a)}`,
-				a.env.data !== false && `data ${JSON.stringify(a.env.data)}, expected false`,
-				(report?.release !== null || report?.refused !== 'no_verified_release') &&
-					`report ${JSON.stringify(report)}`,
+				a.env.ok !== true && `get_value: ${codeOf(a)}`,
+				lockstep?.release_kind !== 'unreleased' &&
+					`api_lockstep.release_kind ${JSON.stringify(lockstep?.release_kind)}, expected "unreleased"`,
 				...(await nothingSent(scene, m, was)),
 			]);
 		},
