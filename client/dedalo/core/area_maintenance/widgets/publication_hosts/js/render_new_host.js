@@ -65,13 +65,17 @@ export const DRAFT_FORM_FIELDS = Object.freeze([
 	'v2.user',
 	'v2.unit',
 	'v2.port',
+	'databases.v2',
+	'databases.v1',
 ]);
 
 /**
  * READ_DRAFT_FORM
  * save_draft options from the form inputs (a map path → input): exactly the
  * draft keys the server reads — no engine_group on two machines, no listen
- * address on one, no v1 block on a v2-only draft, no media root for 'none'.
+ * address on one, no v1 block on a v2-only draft, no media root for 'none',
+ * and the database NAMES only when some are given (never an account or a
+ * password: the form has no field for one).
  * @param {Object<string, HTMLInputElement|HTMLSelectElement>} inputs
  * @returns {{name: string, draft: Object}}
  */
@@ -103,6 +107,17 @@ export const read_draft_form = function (inputs) {
 	if (home && draft.layout === 'home') draft.site.home = home;
 	if (!two) draft.engine_group = text('engine_group');
 	if (draft.apis === 'v1_and_v2') draft.v1 = { user: text('v1.user') };
+	// the databases the public APIs read: names only, left out when none is given
+	// (the guided install then asks for them)
+	const databases = {};
+	const v2_names = text('databases.v2')
+		.split(',')
+		.map((name) => name.trim())
+		.filter((name) => name.length > 0);
+	if (v2_names.length > 0) databases.v2 = v2_names;
+	const v1_name = text('databases.v1');
+	if (draft.apis === 'v1_and_v2' && v1_name) databases.v1 = v1_name;
+	if (databases.v2 || databases.v1) draft.databases = databases;
 
 	return { name: text('name'), draft: draft };
 }; //end read_draft_form
@@ -157,6 +172,8 @@ export const fill_draft_form = function (inputs, proposal) {
 	set('v2.user', draft.v2?.user);
 	set('v2.unit', draft.v2?.unit);
 	set('v2.port', draft.v2?.port);
+	set('databases.v2', (draft.databases?.v2 || []).join(', '));
+	set('databases.v1', draft.databases?.v1);
 
 	return kept;
 }; //end fill_draft_form
@@ -874,6 +891,19 @@ const render_draft_form = function (self, parent, body_response) {
 	text_field('v2.user', get_label.publication_hosts_draft_v2_user || 'v2 account');
 	text_field('v2.unit', get_label.publication_hosts_draft_v2_unit || 'v2 service');
 	text_field('v2.port', get_label.publication_hosts_draft_v2_port || 'v2 local port');
+	// NAMES only, proposed from what this installation publishes to. No field asks for a
+	// database account or password: the guided install asks for a read-only one on the host
+	text_field(
+		'databases.v2',
+		get_label.publication_hosts_draft_databases_v2 ||
+			'Databases the public API v2 reads (names, separated by commas)',
+		get_label.publication_hosts_draft_databases_help ||
+			'Names only. Propose fills in the MariaDB databases this Dédalo publishes to: keep the ones this website serves. Leave it empty and the guided install asks for the names. No account or password goes here: the guided install asks, on the publication server, for a read-only account of its own, never the one Dédalo uses.',
+	);
+	text_field(
+		'databases.v1',
+		get_label.publication_hosts_draft_databases_v1 || 'Database the public API v1 reads by default',
+	);
 
 	// what the panel itself put in each field (fill_draft_form): a select's first
 	// option, an empty text field — anything else was typed by the operator
@@ -888,6 +918,7 @@ const render_draft_form = function (self, parent, body_response) {
 		show(inputs['listen.port'], two);
 		show(inputs.engine_group, !two);
 		show(inputs['v1.user'], v1);
+		show(inputs['databases.v1'], v1);
 		show(inputs['media.root'], inputs['media.mode'].value !== 'none');
 		// a custom home only on the 'home' layout
 		const home_layout = inputs.layout.value === 'home';
@@ -920,9 +951,13 @@ const render_draft_form = function (self, parent, body_response) {
 				const proposed =
 					get_label.publication_hosts_proposed ||
 					'Proposed. Review every field, then save the draft.';
-				return kept.length === 0
-					? proposed
-					: `${proposed}\n${get_label.publication_hosts_proposed_kept || 'Kept what you typed in'}: ${kept.join(', ')}`;
+				const lines = [proposed, target_databases_line(proposal)];
+				if (kept.length > 0) {
+					lines.push(
+						`${get_label.publication_hosts_proposed_kept || 'Kept what you typed in'}: ${kept.join(', ')}`,
+					);
+				}
+				return lines.join('\n');
 			},
 			reload: false,
 		});
@@ -952,6 +987,25 @@ const render_draft_form = function (self, parent, body_response) {
 
 	return details;
 }; //end render_draft_form
+
+/**
+ * TARGET_DATABASES_LINE
+ * What the proposal says about the databases: the MariaDB databases this
+ * installation publishes to (so the operator can tell which apply to this
+ * website), or that there is none and the guided install will ask.
+ * @param {{target_databases?: string[]}} proposal
+ * @returns {string}
+ */
+export const target_databases_line = function (proposal) {
+	const known = Array.isArray(proposal?.target_databases) ? proposal.target_databases : [];
+	if (known.length === 0) {
+		return (
+			get_label.publication_hosts_proposed_databases_none ||
+			'This Dédalo publishes to no MariaDB database yet: the database fields stay empty, and the guided install asks for the names.'
+		);
+	}
+	return `${get_label.publication_hosts_proposed_databases || 'This Dédalo publishes to these MariaDB databases'}: ${known.join(', ')}`;
+}; //end target_databases_line
 
 const show = (input, visible) => {
 	const label = input.closest('label');

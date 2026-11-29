@@ -86,6 +86,20 @@ export function assertExplained(row: ExplainedRow): void {
   if (problems.length > 0) throw new Error(`compare: item '${row.id}' does not explain itself: ${problems.join('; ')}`);
 }
 
+/**
+ * THE SAME RULE FOR A TYPED QUESTION (api_questions.ts: the database connection, the read-only
+ * account, a password — asked on the terminal, never items): it says `why` it is asked — not
+ * blank, not its label again, a whole sentence's worth. The problems of one, empty when it obeys.
+ */
+export function questionProblems(row: { readonly label: string; readonly why: string }): string[] {
+  const problems: string[] = [];
+  if (blank(row.label)) problems.push('a question has no label');
+  if (blank(row.why)) problems.push(`question '${row.label}' does not say why it is asked (why)`);
+  else if (same(row.why, row.label)) problems.push(`question '${row.label}': its why only repeats its label`);
+  else if (row.why.trim().split(/\s+/).length < 6) problems.push(`question '${row.label}': its why is not an explanation (fewer than 6 words)`);
+  return problems;
+}
+
 /** Every rule on a built item (pair.ts builds its items as literals). */
 export function checkedItem<T extends ExplainedRow & { readonly optional: boolean }>(row: T): T {
   assertNoSkipTrap(row.id, row.options, row.optional);

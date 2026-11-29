@@ -99,6 +99,13 @@ export const DETAIL_KEYS: Readonly<Record<string, DetailShape>> = Object.freeze(
   units: 'words',
   files: 'words',
   others: 'words',
+  // what init remembers of a draft (draft_kept.ts): the work system and the database NAMES — never a secret
+  workCheckout: 'path',
+  workBun: 'path',
+  workPrivateDir: 'path',
+  workUser: 'word',
+  databasesV2: 'words',
+  databaseV1: 'word',
   reason: 'text',
   previous: 'previous',
   remove: 'specs',

@@ -1971,6 +1971,31 @@ function v1Transport(env: Env): 'socket' | 'tcp' {
 }
 
 
+/**
+ * What the plan says BEFORE the first database question (C5 Debian 13, F5: the questions came with
+ * no prior word that the APIs need a MariaDB): that the API reads MariaDB and whether one answers
+ * here, that a READ-ONLY account of the APIs' own is asked for, and the databases the work system
+ * named in the draft (or that init will ask for them).
+ */
+function databaseFacts(env: Env, secret: 'v2_env' | 'v1_config'): string[] {
+  const api = secret === 'v2_env' ? 'v2' : 'v1';
+  const socket = env.facts.mariadb.socket;
+  const found =
+    socket !== null
+      ? `one answers on this server (its socket file is ${socket})`
+      : env.facts.mariadb.tcp3306
+        ? 'one answers on this server, on TCP port 3306'
+        : 'none was found on this server: install MariaDB first, or have the address of the one the work system publishes to at hand';
+  const named = secret === 'v2_env' ? (env.completion.databases?.v2 ?? []) : env.completion.databases?.v1 === undefined ? [] : [env.completion.databases.v1];
+  return [
+    `the public API ${api} reads the published data from MariaDB, so it needs a MariaDB it can reach: ${found}`,
+    named.length > 0
+      ? `the work system named, in the draft, the ${named.length === 1 ? 'database' : 'databases'} it reads: ${named.join(', ')}`
+      : 'the draft names no database: init asks for the name after you confirm the changes',
+    'after you confirm the changes, init asks for a MariaDB account that can only read, and its password: an account of the public APIs, never the one the work system uses',
+  ];
+}
+
 function apiConfigItems(env: Env): ComparedItem[] {
   const { decl, layout, declared, ctx, facts } = env;
   if (decl === null || layout === null) return [];
@@ -2048,7 +2073,7 @@ function apiConfigItems(env: Env): ComparedItem[] {
     } else {
       out.push(
         item(row.id, 'api_config', 'change', `write ${row.path}`, {
-          facts: [`typed on this terminal, never shown or logged; owner ${row.owner} ${modeText(row.mode)}`],
+          facts: [...databaseFacts(env, row.secret), `the password is typed on this terminal, never shown or logged; the file's owner is ${row.owner} ${modeText(row.mode)}`],
           action: row.action(row.sample, row.path),
           secret: row.secret,
           after,

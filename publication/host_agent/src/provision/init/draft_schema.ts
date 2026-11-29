@@ -17,11 +17,17 @@
  * THE WORK SYSTEM (draft-only `work`, one machine): written by the work system's own panel, so
  * init can pair where no `dedalo-ts` unit runs (pair.ts). Refused beside a TLS listener.
  *
+ * THE DATABASES (draft-only `databases`): the NAMES of the MariaDB databases the public APIs
+ * read, written by the work system's panel from its own publication targets. Names only — the
+ * block is strict, so an account or a password beside them is refused by name. Accepted beside a
+ * TLS listener too (a kit carries it): the names belong to the publication, not to a machine.
+ *
  * zod (not zero-dep); the pure draft.ts never imports it.
  */
 import { z } from 'zod';
 import type { LayoutKind } from '../layout';
 import { ABSOLUTE_PATH_PATTERN, UNIX_NAME_PATTERN } from '../layout';
+import { VALUE_GRAMMARS } from './api_config';
 import type { DraftApis } from './draft';
 import { DeclarationError, declarationSchema } from '../schema';
 import type { DraftDeclaration } from './draft';
@@ -49,6 +55,23 @@ export const draftWorkSchema = z.strictObject({
   private_dir: absolute.optional(),
 });
 
+/**
+ * The draft-only `databases` block (draft.ts DraftDatabases): database NAMES in the grammar the
+ * API configurations are written under (api_config.ts VALUE_GRAMMARS.db; databaseNamesProblem is
+ * the same rule, zero-dependency — a gate holds the two equal). Strict: no account, no password.
+ */
+const databaseName = z.string().regex(VALUE_GRAMMARS.db, 'must be a database name');
+export const draftDatabasesSchema = z
+  .strictObject({
+    v2: z
+      .array(databaseName)
+      .min(1, 'must name at least one database')
+      .refine(names => new Set(names).size === names.length, 'names a database twice')
+      .optional(),
+    v1: databaseName.optional(),
+  })
+  .refine(block => block.v2 !== undefined || block.v1 !== undefined, 'names no database (v2 and v1 are both missing)');
+
 /** The draft-only `apis` values (draft.ts DraftApis). */
 export const DRAFT_APIS: readonly DraftApis[] = Object.freeze(['v2_only', 'v1_and_v2']);
 
@@ -71,6 +94,7 @@ export const draftSchema = z.strictObject({
   releases_retained: shape.releases_retained,
   paths: shape.paths,
   work: draftWorkSchema.optional(),
+  databases: draftDatabasesSchema.optional(),
 });
 
 /**
@@ -89,6 +113,7 @@ export function parseDraft(raw: unknown, source: string): DraftDeclaration {
     }
     if (draft.apis !== 'v2_only') return;
     const v1Only: [string[], unknown][] = [
+      [['databases', 'v1'], draft.databases?.v1],
       [['v1'], draft.v1],
       [['php_bin'], draft.php_bin],
       [['site', 'fpm'], draft.site?.fpm],

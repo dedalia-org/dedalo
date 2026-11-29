@@ -125,6 +125,63 @@ export function checkValue(field: string, cls: ValueClass, value: unknown): stri
   return value;
 }
 
+/* ── the databases the draft names, and the account that reads them ──────────────────── */
+
+/**
+ * The draft-only `databases` block (draft.ts DraftDatabases): the NAMES of the MariaDB databases
+ * the public APIs read — never an account, never a password (owner decision 2026-11-28). Why a
+ * block would be refused, or null: each name in the `db` grammar (the one DB_NAMES and
+ * `$DEFAULT_DDBB` are written under), `v2` not empty and without a repeat.
+ */
+export function databaseNamesProblem(databases: { readonly v2?: unknown; readonly v1?: unknown }): string | null {
+  const { v2, v1 } = databases;
+  if (v2 === undefined && v1 === undefined) return 'databases names no database (v2 and v1 are both missing)';
+  if (v2 !== undefined) {
+    if (!Array.isArray(v2) || v2.length === 0) return 'databases.v2 must be a list of at least one database name';
+    for (const [index, name] of v2.entries()) {
+      if (typeof name !== 'string' || !VALUE_GRAMMARS.db.test(name)) return `databases.v2[${index}] is not a database name (${VALUE_GRAMMARS.db.source})`;
+    }
+    if (new Set(v2).size !== v2.length) return 'databases.v2 names a database twice';
+  }
+  if (v1 !== undefined && (typeof v1 !== 'string' || !VALUE_GRAMMARS.db.test(v1))) return `databases.v1 is not a database name (${VALUE_GRAMMARS.db.source})`;
+  return null;
+}
+
+/**
+ * The host part of the MariaDB account an API connects as, from how that API reaches MariaDB:
+ * through the local socket MariaDB sees the client as `localhost`; over TCP as the address the
+ * connection comes from — `127.0.0.1` for a MariaDB on this server (never `localhost`: MariaDB
+ * keeps the two apart), and any host (`%`) for a MariaDB on another machine, which sees this
+ * server under an address init cannot know.
+ */
+export function accountHostPart(connection: { readonly socket: string | null; readonly host: string }): string {
+  if (connection.socket !== null) return 'localhost';
+  return connection.host === '127.0.0.1' ? connection.host : '%';
+}
+
+/** What stands for the password in the printed statements: it is typed after them and never shown. */
+export const PASSWORD_PLACEHOLDER = '<the password you will type next>';
+
+/**
+ * The exact MariaDB statements that create the READ-ONLY account the public APIs connect as: one
+ * CREATE USER per host part, one `GRANT SELECT` per database and host part — SELECT and nothing
+ * else, on the named databases and nothing else. Every value passed its grammar (no quote, no
+ * backtick, no backslash can be in a `user` or `db`), so the lines paste as they are. A `_` in a
+ * database name is written `\_`: in a database-level GRANT MariaDB reads a bare `_` as "any one
+ * character", so `web_a` would also grant `webXa`.
+ */
+export function readOnlyAccountStatements(user: string, hostParts: readonly string[], databases: readonly string[]): string[] {
+  checkValue('the account', 'user', user);
+  for (const [index, name] of databases.entries()) checkValue(`database ${index + 1}`, 'db', name);
+  const hosts = [...new Set(hostParts)];
+  for (const host of hosts) if (host !== '%') checkValue('the account host', 'host', host);
+  const names = [...new Set(databases)];
+  return [
+    ...hosts.map(host => `CREATE USER IF NOT EXISTS '${user}'@'${host}' IDENTIFIED BY '${PASSWORD_PLACEHOLDER}';`),
+    ...hosts.flatMap(host => names.map(name => `GRANT SELECT ON \`${name.replace(/_/g, '\\_')}\`.* TO '${user}'@'${host}';`)),
+  ];
+}
+
 /* ── the templates: exactly-one-line replacement ─────────────────────────────────────── */
 
 interface TemplateLines {

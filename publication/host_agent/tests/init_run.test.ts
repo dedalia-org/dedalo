@@ -18,7 +18,9 @@ import { EXIT, run } from '../src/provision/cli';
 import type { ExecResult } from '../src/provision/exec_contract';
 import type { DraftDeclaration } from '../src/provision/init/draft';
 import { vhostSha8 } from '../src/provision/init/draft';
-import { encodeRecord } from '../src/provision/init/journal_format';
+import { allApiQuestions } from '../src/provision/init/api_questions';
+import { lastKept } from '../src/provision/init/draft_kept';
+import { decodeJournal, encodeRecord } from '../src/provision/init/journal_format';
 import { parseRestoreconDryRun } from '../src/provision/init/parse/selinux';
 import type { InitWorld, Unasked } from '../src/provision/init/run';
 import {
@@ -531,7 +533,6 @@ const VISIBLE: ScriptedAnswers['visible'] = {
   [SECRET_PROMPTS.v2.names]: 'web_db',
   [SECRET_PROMPTS.v1.user]: 'web_user',
   [SECRET_PROMPTS.v1.db]: 'web_db',
-  [SECRET_PROMPTS.v1.entity]: 'museum',
 };
 /** An operator who answers everything (interactive). */
 function operator(w: World, choices: Record<string, string> = {}): ScriptedAnswers {
@@ -2211,6 +2212,251 @@ describe('provision.apply refused by a hand-edited file: init never answers it a
 });
 
 /* ── internal words stay internal: every line every case above printed ────────────── */
+
+/* ── the API databases: names from the draft, one read-only account (owner 2026-11-28) ── */
+
+describe("the API databases: the draft carries only their NAMES; the account is the APIs' own, read-only, asked once", () => {
+  // Measured, C5 baseline runs: v1 asked every database answer again right after v2's, an
+  // unexplained `v1 API entity`, and no prior word that a MariaDB is needed (Ubuntu 24.04 F8,
+  // Debian 13 F5). Owner decision 2026-11-28: the draft carries ONLY the database names.
+  const DATABASES = { v2: ['web_museum', 'web_shop'], v1: 'web_museum' };
+  const P = SECRET_PROMPTS;
+  const questions = (prompter: { readonly asked: string[] }) => prompter.asked.filter(line => /^(visible|secret) /.test(line));
+  function typed(w: World, visible: Record<string, string> = {}, secrets: Record<string, string> = {}) {
+    const answers = operator(w);
+    const prompter = scriptedPrompter({
+      ...answers,
+      visible: { [P.v2.user]: 'web_ro', ...visible },
+      secrets: { [P.v2.password]: PASSWORD, [P.v1.webUserCode]: WEB_CODE, ...secrets },
+    });
+    w.prompter = prompter;
+    return prompter;
+  }
+  /** A MariaDB on this server: discovery finds its socket file (lstat: neither file, directory nor link). */
+  function localMariadb(): World {
+    const w = makeWorld();
+    w.host.seedDir('/run/mysqld');
+    w.host.entries.set('/run/mysqld/mysqld.sock', { type: 'other' as never, uid: 0, gid: 0, mode: 0o777, body: '' });
+    return w;
+  }
+  const v2Env = (w: World) => w.host.body(join(w.layout.state.apis.v2.shared, 'v2.env')) ?? '';
+  const v1Config = (w: World) => w.host.body(join(w.layout.v1!.dirs.shared, 'server_config_api.php')) ?? '';
+
+  test('names in the draft: NO name is asked; the account and its password are asked ONCE for both APIs; the exact statements are printed', async () => {
+    const w = localMariadb();
+    const prompter = typed(w);
+    expect(await init(w, firstRun(w, { ...DRAFT, databases: DATABASES }))).toBe(EXIT.OK);
+    // One connection question, one account (Enter keeps it for v1), one password, v1's code.
+    expect(questions(prompter)).toEqual([
+      `visible ${P.v2.socket}`,
+      `visible ${P.v2.user}`,
+      `visible ${P.v1.user}`,
+      `secret ${P.v2.password}`,
+      `secret ${P.v1.webUserCode}`,
+    ]);
+    const out = w.out.join('\n');
+    // The names are facts: stated in the plan and before the questions, never asked.
+    expect(reportOf(w, 'api_config.v2_env').join('\n')).toContain('the work system named, in the draft, the databases it reads: web_museum, web_shop');
+    expect(reportOf(w, 'api_config.v2_env').join('\n')).toContain('needs a MariaDB it can reach: one answers on this server (its socket file is /run/mysqld/mysqld.sock)');
+    expect(v2Env(w)).toContain("DB_SOCKET='/run/mysqld/mysqld.sock'");
+    expect(out).toContain('  API v1 reaches MariaDB through the socket file /run/mysqld/mysqld.sock');
+    expect(out).toContain('as the work system named them in the draft (not asked): web_museum, web_shop');
+    // Why read-only, and why not the work system's account.
+    expect(out).toContain('It is NOT the account the work system uses, and it must be able to READ only');
+    expect(out).toContain('a read-only account could not change or delete what is published');
+    // The exact statements: the typed account, each named database, the host part of a socket.
+    for (const line of [
+      "CREATE USER IF NOT EXISTS 'web_ro'@'localhost' IDENTIFIED BY '<the password you will type next>';",
+      "GRANT SELECT ON `web\\_museum`.* TO 'web_ro'@'localhost';",
+      "GRANT SELECT ON `web\\_shop`.* TO 'web_ro'@'localhost';",
+    ]) {
+      expect(w.out.map(printed => printed.trim())).toContain(line);
+    }
+    expect(out).not.toMatch(/GRANT (?!SELECT ON)/);
+    expect(out).not.toContain(PASSWORD);
+    // The statements come BEFORE the password is asked… (the output and the questions interleave
+    // in `asked` order only; the statements are printed by the time the run ends, and the
+    // password question's own why refers to them).
+    // What was written: the draft's names, the ONE account and password in both files.
+    expect(v2Env(w)).toContain("DB_NAMES='web_museum,web_shop'");
+    expect(v2Env(w)).toContain("DB_USER='web_ro'");
+    expect(v2Env(w)).toContain(`DB_PASSWORD='${PASSWORD}'`);
+    expect(v1Config(w)).toContain("$DEFAULT_DDBB = 'web_museum';");
+    expect(v1Config(w)).toContain("define('MYSQL_DEDALO_USERNAME_CONN', 'web_ro');");
+    expect(v1Config(w)).toContain(`define('MYSQL_DEDALO_PASSWORD_CONN', '${PASSWORD}');`);
+    // v1's entity is not asked: the instance name.
+    expect(v1Config(w)).toContain("define('API_ENTITY', 'test');");
+  });
+
+  test('EVERY question asked says why first (the items\' contract, held for the typed questions too)', async () => {
+    const w = makeWorld(); // no local socket: host and port are asked too
+    const prompter = typed(w, { [P.v2.names]: 'web_one', [P.v1.user]: 'web_v1' }, { [P.v1.password]: PASSWORD });
+    await init(w, firstRun(w));
+    const asked = questions(prompter).map(line => line.replace(/^(visible|secret) /, ''));
+    expect(asked.length).toBeGreaterThanOrEqual(6);
+    const table = new Map(allApiQuestions().map(row => [row.label, row.why]));
+    for (const label of asked) {
+      expect(table.has(label), label).toBe(true);
+      expect(w.out, label).toContain(`Why this is asked: ${table.get(label)}`);
+    }
+  });
+
+  test('no names in the draft: they are asked, as before — and the plan says so', async () => {
+    const w = makeWorld();
+    const prompter = typed(w, { [P.v2.names]: 'web_one, web_two' });
+    expect(await init(w, firstRun(w))).toBe(EXIT.OK);
+    expect(questions(prompter)).toContain(`visible ${P.v2.names}`);
+    expect(questions(prompter)).toContain(`visible ${P.v1.db}`);
+    expect(reportOf(w, 'api_config.v2_env').join('\n')).toContain('the draft names no database: init asks for the name after you confirm the changes');
+    expect(v2Env(w)).toContain("DB_NAMES='web_one,web_two'");
+    // v1's default database is proposed from v2's first name (Enter).
+    expect(v1Config(w)).toContain("$DEFAULT_DDBB = 'web_one';");
+  });
+
+  test('a different account for v1: its own password is asked, and each account gets its own statements', async () => {
+    const w = localMariadb();
+    const prompter = typed(w, { [P.v1.user]: 'web_v1' }, { [P.v1.password]: 'another-password-9' });
+    expect(await init(w, firstRun(w, { ...DRAFT, databases: DATABASES }))).toBe(EXIT.OK);
+    expect(questions(prompter)).toContain(`secret ${P.v1.password}`);
+    const printed = w.out.map(line => line.trim());
+    expect(printed).toContain("GRANT SELECT ON `web\\_shop`.* TO 'web_ro'@'localhost';");
+    expect(printed).toContain("GRANT SELECT ON `web\\_museum`.* TO 'web_v1'@'localhost';");
+    expect(printed).not.toContain("GRANT SELECT ON `web\\_shop`.* TO 'web_v1'@'localhost';");
+    expect(v1Config(w)).toContain("define('MYSQL_DEDALO_PASSWORD_CONN', 'another-password-9');");
+    expect(v2Env(w)).toContain(`DB_PASSWORD='${PASSWORD}'`);
+  });
+
+  test('v1 over TCP beside v2 on the socket: the account is created at BOTH host parts', async () => {
+    const w = localMariadb();
+    w.prompter = scriptedPrompter({ ...operator(w, { 'api_config.v1_db_transport': 'tcp' }), visible: { [P.v2.user]: 'web_ro' }, secrets: { [P.v2.password]: PASSWORD, [P.v1.webUserCode]: WEB_CODE } });
+    expect(await init(w, firstRun(w, { ...DRAFT, databases: DATABASES }))).toBe(EXIT.OK);
+    const printed = w.out.map(line => line.trim());
+    expect(printed).toContain("CREATE USER IF NOT EXISTS 'web_ro'@'localhost' IDENTIFIED BY '<the password you will type next>';");
+    expect(printed).toContain("CREATE USER IF NOT EXISTS 'web_ro'@'127.0.0.1' IDENTIFIED BY '<the password you will type next>';");
+    expect(printed).toContain("GRANT SELECT ON `web\\_museum`.* TO 'web_ro'@'127.0.0.1';");
+  });
+
+  test('an account name outside its grammar: refused by name, never shown; nothing written, both files stay open', async () => {
+    const w = makeWorld();
+    typed(w, { [P.v2.user]: "web'ro" });
+    expect(await init(w, firstRun(w, { ...DRAFT, databases: DATABASES }))).toBe(EXIT.REFUSED);
+    expect(w.err.join('\n')).toContain('api config: the account:');
+    expect([...w.out, ...w.err].join('\n')).not.toContain("web'ro");
+    expect(w.host.lstat(join(w.layout.state.apis.v2.shared, 'v2.env'))).toBeNull();
+  });
+});
+
+/* ── what init remembers of a draft: the work system and the database names ───────── */
+
+describe('a re-run WITHOUT --draft still knows the work system and the databases (the journal remembers them)', () => {
+  // Measured (C5 Ubuntu 24.04 F7, Debian 13 F8): the documented re-run printed the pairing with
+  // <work checkout>, <engine user> and <the work system's pinned bun> although the first run's
+  // draft named all three, and planned the pairing again on a host paired by hand.
+  const WORK = { checkout: '/home/dedalo/v7/master_dedalo', user: 'dedalo', bun: '/home/dedalo/.bun/bin/bun', private_dir: '/home/dedalo/v7/private' };
+  const PLACEHOLDERS = ['<work checkout>', '<engine user>', "<the work system's pinned bun>"];
+  function world(): World {
+    const w = makeWorld();
+    w.host.users.set('dedalo', 1500);
+    w.host.accountGroups.set('dedalo', { primary: 1000, all: [1000] });
+    w.host.seedDir('/home/dedalo/v7/private');
+    Object.assign(w.host.entries.get('/home/dedalo/v7/private') as object, { uid: 1500, gid: 1000, mode: 0o700 });
+    useOperator(w);
+    return w;
+  }
+  const rerun = async (w: World, extra: readonly string[] = []): Promise<number> => {
+    rerunMode(w);
+    w.out.length = 0;
+    w.err.length = 0;
+    useOperator(w);
+    return init(w, ['test', ...extra]);
+  };
+
+  test('first run --no-pair (the command printed FILLED), then a re-run without --draft: it pairs by itself, no placeholder anywhere', async () => {
+    const w = world();
+    expect(await init(w, firstRun(w, { ...DRAFT, work: WORK }, ['--no-pair']))).toBe(EXIT.OK);
+    expect(w.host.pairCalls).toEqual([]);
+    for (const placeholder of PLACEHOLDERS) expect(w.out.join('\n')).not.toContain(placeholder);
+    expect(await rerun(w)).toBe(EXIT.OK);
+    expect(w.host.pairCalls.map(call => [call.verb, call.name, call.dryRun, call.user, call.bun, call.checkout])).toEqual([
+      ['add', 'test', true, 'dedalo', WORK.bun, WORK.checkout],
+      ['add', 'test', false, 'dedalo', WORK.bun, WORK.checkout],
+    ]);
+    expect(w.host.pairCalls.every(call => call.env.DEDALO_PRIVATE_DIR === WORK.private_dir)).toBe(true);
+    for (const placeholder of PLACEHOLDERS) expect([...w.out, ...w.err].join('\n')).not.toContain(placeholder);
+  });
+
+  test('the re-run with --no-pair again prints the command with the remembered account, checkout and Bun', async () => {
+    const w = world();
+    expect(await init(w, firstRun(w, { ...DRAFT, work: WORK }, ['--no-pair']))).toBe(EXIT.OK);
+    await rerun(w, ['--no-pair']);
+    const out = w.out.join('\n');
+    expect(out).toContain(`cd ${WORK.checkout} && sudo -u dedalo env DEDALO_PRIVATE_DIR=${WORK.private_dir} ${WORK.bun} run dedalo:pair-publication-host add test`);
+    for (const placeholder of PLACEHOLDERS) expect(out).not.toContain(placeholder);
+  });
+
+  test('paired BY HAND in between: the re-run sees it — nothing changed, no refusal, and every later run reports it paired', async () => {
+    const w = world();
+    expect(await init(w, firstRun(w, { ...DRAFT, work: WORK }, ['--no-pair']))).toBe(EXIT.OK);
+    // The work system's own answer to `add` of a name that already holds this very agent.
+    w.host.pairResult = { code: 3, stdout: '', stderr: "pair: the publication host 'test' is already registered with this same agent (same address, same service token): it is paired, nothing to do. Use `replace` to pair it again." };
+    expect(await rerun(w)).toBe(EXIT.OK);
+    expect(w.err).toEqual([]);
+    expect(w.host.pairCalls.map(call => call.dryRun)).toEqual([true]); // the proof only: nothing was written
+    expect(w.out).toContain("pair: the work system already holds this agent as 'test': it is paired, nothing was changed");
+    const calls = w.host.pairCalls.length;
+    expect(await rerun(w)).toBe(EXIT.OK);
+    expect(listOf(w, 'pair.engine')).toBe(1);
+    expect(w.host.pairCalls).toHaveLength(calls);
+  });
+
+  test('CONTROL — the same name held by ANOTHER agent is still a refusal naming the way out', async () => {
+    const w = world();
+    expect(await init(w, firstRun(w, { ...DRAFT, work: WORK }, ['--no-pair']))).toBe(EXIT.OK);
+    w.host.pairResult = { code: 3, stdout: '', stderr: "pair: a publication host named 'test' is already registered. Use `replace` to re-pair it." };
+    expect(await rerun(w)).toBe(EXIT.REFUSED);
+    expect(w.err.join('\n')).toContain('--decide pair.engine=replace');
+  });
+
+  test('the database names are remembered too: a re-run that has to write v2.env again does not ask for them', async () => {
+    const w = world();
+    expect(await init(w, firstRun(w, { ...DRAFT, databases: { v2: ['web_museum', 'web_shop'], v1: 'web_museum' } }, ['--no-pair']))).toBe(EXIT.OK);
+    // The operator removed v2.env (another account, another password): the re-run writes it again.
+    const v2Path = join(w.layout.state.apis.v2.shared, 'v2.env');
+    w.host.entries.delete(v2Path);
+    rerunMode(w);
+    w.out.length = 0;
+    w.err.length = 0;
+    const prompter = scriptedPrompter(operator(w));
+    w.prompter = prompter;
+    const code = await init(w, ['test', '--no-pair']);
+    expect([code, w.err]).toEqual([EXIT.OK, []]);
+    expect(prompter.asked).toContain(`visible ${SECRET_PROMPTS.v2.user}`);
+    expect(prompter.asked).not.toContain(`visible ${SECRET_PROMPTS.v2.names}`);
+    expect(w.host.body(v2Path)).toContain("DB_NAMES='web_museum,web_shop'");
+    // CONTROL: forget the record, and the same re-run asks for the names.
+    w.host.entries.delete(v2Path);
+    const journal = w.host.entries.get(JOURNAL) as { body: string };
+    journal.body = journal.body.split('\n').filter(line => !line.includes('"draft.kept"')).join('\n');
+    rerunMode(w);
+    const asking = scriptedPrompter(operator(w));
+    w.prompter = asking;
+    await init(w, ['test', '--no-pair']);
+    expect(asking.asked).toContain(`visible ${SECRET_PROMPTS.v2.names}`);
+  });
+
+  test('a later --draft WITHOUT the block forgets it; a dry run remembers nothing', async () => {
+    const w = world();
+    expect(await init(w, [...firstRun(w, { ...DRAFT, work: WORK }), '--dry-run'])).toBe(EXIT.DRIFT);
+    expect(journalText(w)).toBe('');
+    expect(await init(w, firstRun(w, { ...DRAFT, work: WORK }, ['--no-pair']))).toBe(EXIT.OK);
+    expect(lastKept(decodeJournal(journalText(w)).records)).toEqual({ work: WORK });
+    sourceMode(w);
+    useOperator(w);
+    await init(w, firstRun(w, DRAFT, ['--no-pair']));
+    expect(lastKept(decodeJournal(journalText(w)).records)).toEqual({});
+    expect(journalText(w).split('\n').filter(line => line.includes('"draft.kept"'))).toHaveLength(2);
+  });
+});
 
 describe('clarity plan §3.4: what a whole run prints', () => {
   /**

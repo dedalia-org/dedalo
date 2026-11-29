@@ -50,6 +50,7 @@ import {
 	DEFAULTS,
 	type DraftDeclaration,
 	type DraftWork,
+	draftDatabasesProblem,
 	draftServesV1,
 	draftWorkProblem,
 } from '../../../publication/host_agent/src/provision/init/draft.ts';
@@ -115,6 +116,8 @@ export const DRAFT_FIELDS = Object.freeze([
 	'v2.user',
 	'v2.unit',
 	'v2.port',
+	'databases.v2',
+	'databases.v1',
 ] as const);
 export type DraftField = (typeof DRAFT_FIELDS)[number];
 
@@ -161,6 +164,14 @@ export interface PanelDraft {
 	v1?: { user: string };
 	media: { mode: 'shared' | 'copy' | 'none'; root?: string };
 	v2: { unit: string; user: string; port: number };
+	/**
+	 * The NAMES of the MariaDB databases the public APIs read (the agent's draft-only
+	 * `databases` block): `v2` the list API v2 serves, `v1` the one database API v1 reads by
+	 * default. Names only — never an account, never a password (owner decision 2026-11-28):
+	 * the APIs connect as a read-only account of their own, typed on the publication host.
+	 * Absent: the guided install asks for the names.
+	 */
+	databases?: { v2?: string[]; v1?: string };
 }
 
 export interface StoredDraft {
@@ -191,6 +202,7 @@ const DRAFT_KEYS = [
 	'v1',
 	'media',
 	'v2',
+	'databases',
 ];
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -351,8 +363,58 @@ export function readPanelDraft(value: unknown): PanelDraft {
 	if (engineGroup !== undefined) draft.engine_group = engineGroup;
 	const v1 = readV1(r, raw.v1, apis);
 	if (v1 !== undefined) draft.v1 = v1;
+	const databases = readDatabases(r, raw.databases, apis);
+	if (databases !== undefined) draft.databases = databases;
 	if (r.issues.length > 0) throw new DraftInvalid(r.issues);
 	return draft;
+}
+
+/**
+ * `databases`: optional — NAMES only. `v2` a list of database names, `v1` one name and only on
+ * a draft that serves the Publication API v1. Any other key (an account, a password) is refused:
+ * a draft never carries a credential. The names are judged by the agent's own rule
+ * (draftDatabasesProblem), so what the panel saves is what `provision init` accepts.
+ */
+function readDatabases(
+	r: Reader,
+	value: unknown,
+	apis: PanelDraft['apis'],
+): PanelDraft['databases'] {
+	if (value === undefined) return undefined;
+	const before = r.issues.length;
+	const raw = r.object('databases.v2', value, ['v2', 'v1']);
+	const names: { v2?: string[]; v1?: string } = {};
+	if (raw.v2 !== undefined) names.v2 = databaseList(r, raw.v2);
+	const v1 = v1Database(r, raw.v1, apis);
+	if (v1 !== undefined) names.v1 = v1;
+	if (r.issues.length === before) refuseDatabaseNames(r, names);
+	return names;
+}
+
+/** `databases.v1`: one name, and only on a draft that serves the Publication API v1. */
+function v1Database(r: Reader, value: unknown, apis: PanelDraft['apis']): string | undefined {
+	if (value === undefined) return undefined;
+	if (apis !== 'v1_and_v2') {
+		r.refuse('databases.v1', 'is a Publication API v1 field, and the draft serves v2 only');
+		return undefined;
+	}
+	if (typeof value === 'string') return value;
+	r.refuse('databases.v1', 'must be one database name');
+	return undefined;
+}
+
+/** The agent's own judgement of the names, on the field it is about. */
+function refuseDatabaseNames(r: Reader, names: { v2?: string[]; v1?: string }): void {
+	const problem = draftDatabasesProblem(names);
+	if (problem === null) return;
+	r.refuse(problem.startsWith('databases.v1') ? 'databases.v1' : 'databases.v2', problem);
+}
+
+/** `databases.v2` as the form sends it: a list of names (judged by the agent's rule afterwards). */
+function databaseList(r: Reader, value: unknown): string[] {
+	if (Array.isArray(value) && value.every((name) => typeof name === 'string')) return [...value];
+	r.refuse('databases.v2', 'must be a list of database names');
+	return [];
 }
 
 /** `engine_group`: required on one machine (unix listen), refused over mTLS. */
@@ -726,6 +788,11 @@ export interface ProposalInput {
 	engineAccount: string | null;
 	/** one machine, shared mode: the work system's own media root. */
 	mediaRoot: string | null;
+	/**
+	 * The MariaDB databases THIS work system publishes into (its diffusion domain's `database`
+	 * nodes: diffusion/api/info.ts publicationTargetDatabases) — names only. Empty: none known.
+	 */
+	databases?: readonly string[];
 }
 
 /**
@@ -760,7 +827,27 @@ export function proposeDraft(
 	};
 	if (listen.kind === 'unix') draft.engine_group = proposedEngineGroup(input.engineAccount);
 	if (input.apis === 'v1_and_v2') draft.v1 = { user: DEFAULTS.v1User(instance) };
+	const databases = proposedDatabases(input);
+	if (databases !== null) draft.databases = databases;
 	return { name: instance, draft };
+}
+
+/**
+ * The databases a new draft names: EVERY database this work system publishes into for API v2
+ * (the operator removes the ones this website does not serve — the panel says which exist), and
+ * the first of them as API v1's default. Names the agent's own rule refuses are left out (they
+ * would make init refuse the whole draft); none known, or none admissible: no block at all, and
+ * the guided install asks for the names. Never an account, never a password.
+ */
+export function proposedDatabases(
+	input: Pick<ProposalInput, 'apis' | 'databases'>,
+): { v2: string[]; v1?: string } | null {
+	const names = [...new Set(input.databases ?? [])].filter(
+		(name) => draftDatabasesProblem({ v2: [name] }) === null,
+	);
+	const first = names[0];
+	if (first === undefined) return null;
+	return input.apis === 'v1_and_v2' ? { v2: names, v1: first } : { v2: names };
 }
 
 /**

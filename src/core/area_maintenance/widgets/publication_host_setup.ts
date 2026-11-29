@@ -169,6 +169,12 @@ export interface SetupDeps {
 	engineAccount(): string | null;
 	/** The work system's media root (one machine, shared mode), or null. */
 	engineMediaRoot(): string | null;
+	/**
+	 * The NAMES of the MariaDB databases this work system publishes into (its diffusion domain's
+	 * targets), and the labels that name no database. Names only: the panel never reads, and a
+	 * draft never carries, a database account or password (owner decision 2026-11-28).
+	 */
+	publicationDatabases(): Promise<{ databases: string[]; invalid: string[] }>;
 	/** This work system's release tree, pinned Bun, account and agent-dependency state (§1.1). */
 	installSource(): Promise<InstallSource>;
 	oneMachineInstall: typeof import('../../publication_host/drafts.ts').oneMachineInstall;
@@ -243,6 +249,12 @@ export async function loadDefaultSetupDeps(): Promise<SetupDeps> {
 			return root === null
 				? null
 				: assertTestMediaRoot(root, 'publication_host_setup.engineMediaRoot');
+		},
+		// Through the diffusion FACADE, lazily (the boundary every core widget keeps): the same
+		// names the publish path writes to, each through its identifier chokepoint.
+		publicationDatabases: async () => {
+			const { publicationTargetDatabases } = await import('../../../diffusion/api/info.ts');
+			return publicationTargetDatabases();
 		},
 		installSource: async () => ({
 			root: projectRoot,
@@ -588,6 +600,9 @@ const proposeDraftAction: Action = async (options, principal, loadDeps) => {
 	const { domain, machines, apis, listenHost } = proposalOptions(options);
 	const deps = await loadDeps();
 	const context = loadContext(deps);
+	// The databases the public APIs will read are the ones THIS work system publishes into: the
+	// panel names them (names only), the operator keeps the ones this website serves.
+	const targets = await deps.publicationDatabases();
 	const input = {
 		domain,
 		machines,
@@ -595,6 +610,7 @@ const proposeDraftAction: Action = async (options, principal, loadDeps) => {
 		apis,
 		engineAccount: machines === 'one' ? deps.engineAccount() : null,
 		mediaRoot: machines === 'one' ? deps.engineMediaRoot() : null,
+		databases: targets.databases,
 	};
 	let proposal: ReturnType<typeof deps.proposeDraft>;
 	try {
@@ -603,7 +619,14 @@ const proposeDraftAction: Action = async (options, principal, loadDeps) => {
 	} catch (error) {
 		throw draftRefusal(error);
 	}
-	return { data: proposal };
+	// `target_databases`: what exists, so the form can say which names apply (and that none does).
+	return {
+		data: {
+			...proposal,
+			target_databases: targets.databases,
+			invalid_target_databases: targets.invalid,
+		},
+	};
 };
 
 const saveDraftAction: Action = async (options, principal, loadDeps) => {

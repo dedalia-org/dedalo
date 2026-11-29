@@ -50,6 +50,7 @@ import {
   ENGINE_GROUP_SUFFIX,
 } from '../layout';
 import { labelScope } from '../selinux';
+import { databaseNamesProblem } from './api_config';
 import { BY_HAND, BY_HAND_ONLY_STOP, SOCKET_GROUP_WHY } from './item_text';
 import { unitOptionId, workUnitLabel } from './pair';
 import { groupHolders } from './parse/accounts';
@@ -105,6 +106,39 @@ export function draftWorkProblem(work: DraftWork): string | null {
   return null;
 }
 
+/**
+ * The draft-only `databases` block: the NAMES of the MariaDB databases the public APIs read, as
+ * the work system's panel knows them from its own publication targets — `v2` the list v2 serves
+ * (v2.env DB_NAMES), `v1` the one database v1 reads by default. Names only, by the owner's
+ * decision (2026-11-28): never an account, never a password — the APIs connect as a READ-ONLY
+ * account of their own, typed on the publication host. With the names here init does not ask for
+ * them. Valid on one machine and on two (a kit carries it): the names belong to the publication,
+ * not to a machine. Grammar: api_config.ts databaseNamesProblem.
+ */
+export interface DraftDatabases {
+  readonly v2?: readonly string[];
+  readonly v1?: string;
+}
+
+/**
+ * What init REMEMBERS of a draft between runs (run.ts: the journal, root only): the two draft-only
+ * blocks the final declaration cannot hold, so a re-run without `--draft` still pairs with the
+ * work system and still knows the databases. Never a secret.
+ */
+export interface DraftKept {
+  readonly work?: DraftWork;
+  readonly databases?: DraftDatabases;
+}
+
+/**
+ * Why a `databases` block would be refused, or null (api_config.ts databaseNamesProblem, the rule
+ * draft_schema.ts draftDatabasesSchema is held equal to). The panel asks it BEFORE writing the
+ * block, exactly as it asks draftWorkProblem.
+ */
+export function draftDatabasesProblem(databases: DraftDatabases): string | null {
+  return databaseNamesProblem(databases);
+}
+
 /** The declaration with every discoverable field optional, plus the draft-only `layout` and `apis` (S1). */
 export interface DraftDeclaration {
   readonly instance: string;
@@ -137,6 +171,8 @@ export interface DraftDeclaration {
   readonly paths?: HostDeclaration['paths'];
   /** Draft-only (one machine): the work system this instance pairs with, as its panel knows itself. */
   readonly work?: DraftWork;
+  /** Draft-only: the names of the MariaDB databases the public APIs read (never credentials). */
+  readonly databases?: DraftDatabases;
 }
 
 /**
@@ -231,6 +267,8 @@ export interface DraftCompletion {
   readonly answers: ReadonlyMap<string, string>;
   /** Does the instance serve the Publication API v1 (draftServesV1)? False: v2-only, no PHP item. */
   readonly servesV1: boolean;
+  /** The draft's `databases` block (names only), or null: compare and the run state them as facts. */
+  readonly databases: DraftDatabases | null;
 }
 
 export interface CompleteOptions {
@@ -941,7 +979,7 @@ export function completeDraft(draft: DraftDeclaration, facts: HostFacts, options
   };
   if (unfilled.length > 0 || server === undefined || webUnit === undefined || agentUser === undefined || (servesV1 && v1User === undefined) || v2User === undefined || v2Group === undefined) {
     layoutDecision(kindSource === 'paths' ? null : kind);
-    return freeze({ declaration: null, layout: null, layoutError: null, kind: null, kindSource, sources, decisions, unfilled, homeReasons, vhost, vhostTwins, fpm, workUnit, existing, siteDomain: site?.domain ?? null, answers, servesV1 });
+    return freeze({ declaration: null, layout: null, layoutError: null, kind: null, kindSource, sources, decisions, unfilled, homeReasons, vhost, vhostTwins, fpm, workUnit, existing, siteDomain: site?.domain ?? null, answers, servesV1, databases: draft.databases ?? null });
   }
   const web: HostDeclaration['web'] = {
     server,
@@ -1013,6 +1051,7 @@ export function completeDraft(draft: DraftDeclaration, facts: HostFacts, options
     siteDomain: site?.domain ?? null,
     answers,
     servesV1,
+    databases: draft.databases ?? null,
   });
 }
 

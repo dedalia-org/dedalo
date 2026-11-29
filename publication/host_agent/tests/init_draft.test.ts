@@ -6,7 +6,7 @@
  */
 import { describe, expect, test } from 'bun:test';
 import type { DraftCompletion, DraftDeclaration } from '../src/provision/init/draft';
-import { DEFAULTS, LAYOUTS, addressFamily, completeDraft, describeVhost, draftServesV1, fpmOptionId, homeCannotBeRoot, layoutDecisionFor, versionAtLeast, vhostSha8, draftWorkProblem, proposedEngineGroup } from '../src/provision/init/draft';
+import { DEFAULTS, LAYOUTS, addressFamily, completeDraft, describeVhost, draftServesV1, fpmOptionId, homeCannotBeRoot, layoutDecisionFor, versionAtLeast, vhostSha8, draftWorkProblem, draftDatabasesProblem, proposedEngineGroup } from '../src/provision/init/draft';
 import { DRAFT_APIS, DraftError, draftSchema, parseDraft } from '../src/provision/init/draft_schema';
 import type { HostFacts } from '../src/provision/init/types';
 import { DECLARATION_KEY_ORDER, canonicalDeclaration, parseDeclaration } from '../src/provision/schema';
@@ -96,8 +96,65 @@ describe('parseDraft (draft_schema.ts)', () => {
     }
   });
 
-  test("every draft key but 'layout', 'apis' and 'work' is a declaration key (built from schema.ts, never restated)", () => {
-    const keys = Object.keys(draftSchema.shape).filter(key => key !== 'layout' && key !== 'apis' && key !== 'work');
+  test('databases: the NAMES of the databases the public APIs read — and nothing else (owner 2026-11-28: never an account, never a password)', () => {
+    const issues = (raw: unknown): string[] => {
+      try {
+        parseDraft(raw, 'd');
+        return [];
+      } catch (error) {
+        return (error as DraftError).issues.map(issue => issue.path);
+      }
+    };
+    const v1Draft = { ...draft(), apis: 'v1_and_v2' as const };
+    expect(parseDraft({ ...v1Draft, databases: { v2: ['web_museum', 'web_shop'], v1: 'web_museum' } }, 'd').databases).toEqual({ v2: ['web_museum', 'web_shop'], v1: 'web_museum' });
+    expect(parseDraft({ ...draft(), databases: { v2: ['web_museum'] } }, 'd').databases).toEqual({ v2: ['web_museum'] });
+    // Two machines carry it too (a kit's draft): the names belong to the publication, not to a machine.
+    expect(issues({ ...draft(), listen: { kind: 'tls', host: '10.0.0.2', port: 7443 }, databases: { v2: ['web_museum'] } })).toEqual([]);
+    // A credential beside the names is refused BY NAME: the block is strict.
+    for (const key of ['user', 'password', 'account', 'host']) {
+      expect(issues({ ...draft(), databases: { v2: ['web_museum'], [key]: 'x' } }), key).toEqual(['databases']);
+    }
+    expect(issues({ ...draft(), databases: {} })).toEqual(['databases']);
+    expect(issues({ ...draft(), databases: { v2: [] } })).toEqual(['databases.v2']);
+    expect(issues({ ...draft(), databases: { v2: ['web_museum', 'web_museum'] } })).toEqual(['databases.v2']);
+    expect(issues({ ...draft(), databases: { v2: ['web museum'] } })).toEqual(['databases.v2.0']);
+    expect(issues({ ...draft(), databases: { v2: ["web';--"] } })).toEqual(['databases.v2.0']);
+    expect(issues({ ...draft(), databases: { v2: 'web_museum' } })).toEqual(['databases.v2']);
+    expect(issues({ ...v1Draft, databases: { v1: 'web`x' } })).toEqual(['databases.v1']);
+    // v1's database on a draft that serves no v1.
+    expect(issues({ ...draft(), apis: 'v2_only', databases: { v2: ['web_museum'], v1: 'web_museum' } })).toEqual(['databases.v1']);
+  });
+
+  test('draftDatabasesProblem (the panel asks it before writing the block) answers exactly what parseDraft accepts', () => {
+    const cases: unknown[] = [
+      { v2: ['web_museum'] },
+      { v2: ['web_museum', 'web.shop-2@x'], v1: 'web_museum' },
+      { v1: 'web_museum' },
+      {},
+      { v2: [] },
+      { v2: ['a', 'a'] },
+      { v2: ['a b'] },
+      { v2: ['a$b'] },
+      { v2: [''] },
+      { v2: ['x'.repeat(81)] },
+      { v2: [7] },
+      { v2: 'a' },
+      { v2: ['a'], v1: 'b`c' },
+      { v2: ['a'], v1: 3 },
+    ];
+    for (const databases of cases) {
+      let accepted = true;
+      try {
+        parseDraft({ ...draft(), apis: 'v1_and_v2', databases }, 'd');
+      } catch {
+        accepted = false;
+      }
+      expect(draftDatabasesProblem(databases as never) === null, JSON.stringify(databases)).toBe(accepted);
+    }
+  });
+
+  test("every draft key but 'layout', 'apis', 'work' and 'databases' is a declaration key (built from schema.ts, never restated)", () => {
+    const keys = Object.keys(draftSchema.shape).filter(key => key !== 'layout' && key !== 'apis' && key !== 'work' && key !== 'databases');
     expect(keys.sort()).toEqual(Object.keys(DECLARATION_KEY_ORDER).sort());
     expect(LAYOUTS).toEqual(['home', 'system']);
     expect(draftSchema.shape.layout.unwrap().options).toEqual([...LAYOUTS]);

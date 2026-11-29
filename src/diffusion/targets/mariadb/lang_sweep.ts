@@ -253,11 +253,17 @@ function errorText(error: unknown): string {
  * `invalid`: it can hold no published rows, because nothing could ever have
  * been written to it.
  */
-export async function listMariadbTargetDatabases(): Promise<{
+export async function listMariadbTargetDatabases(
+	/** The diffusion domain to read (default: the configured one — named by a gate's own fixture). */
+	domainName?: string,
+): Promise<{
 	databases: string[];
 	invalid: string[];
 }> {
-	const tree = await buildVirtualDiffusionTree();
+	const tree =
+		domainName === undefined
+			? await buildVirtualDiffusionTree()
+			: await buildVirtualDiffusionTree(domainName);
 	if (tree === null) return { databases: [], invalid: [] };
 	const databases: string[] = [];
 	const invalid: string[] = [];

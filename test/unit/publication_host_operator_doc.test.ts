@@ -12,6 +12,11 @@ import {
 	SELINUX_BOOLEANS,
 	SELINUX_READ_ONLY_BOOLEANS,
 } from '../../publication/host_agent/src/provision/exec_contract';
+import {
+	accountHostPart,
+	PASSWORD_PLACEHOLDER,
+	readOnlyAccountStatements,
+} from '../../publication/host_agent/src/provision/init/api_config';
 import { INIT_FLAGS } from '../../publication/host_agent/src/provision/init/args';
 import { DEFAULTS, draftServesV1 } from '../../publication/host_agent/src/provision/init/draft';
 import { parseDraft } from '../../publication/host_agent/src/provision/init/draft_schema';
@@ -295,17 +300,43 @@ describe('the guided install (provision init) states what the code does', () => 
 		if (!block?.[1]) throw new Error('the draft section has no json');
 		const draft = parseDraft(JSON.parse(block[1]), 'the guide');
 		expect(INSTANCE_PATTERN.test(draft.instance)).toBe(true);
-		// The first draft is the recommended v2-only one; the second asks for v1 too.
+		// The first draft is the recommended v2-only one; the second asks for v1 too; the third
+		// names the databases the public APIs read (names only: no account, no password).
 		const drafts = [
 			...section('### The draft', '### The report and its lists').matchAll(
 				/```json\n([\s\S]*?)\n```/g,
 			),
 		].map((m) => parseDraft(JSON.parse(m[1] ?? ''), 'the guide'));
-		expect(drafts.map((d) => draftServesV1(d))).toEqual([false, true]);
+		expect(drafts.map((d) => draftServesV1(d))).toEqual([false, true, true]);
+		expect(drafts.map((d) => d.databases)).toEqual([
+			undefined,
+			undefined,
+			{ v2: ['web_museum', 'web_shop'], v1: 'web_museum' },
+		]);
 		for (const name of [DEFAULTS.agentUser, DEFAULTS.v1User, DEFAULTS.v2User, DEFAULTS.v2Unit]) {
 			expect(GUIDED).toContain(`\`${name(draft.instance)}\``);
 		}
 		expect(GUIDED).toContain(`on port ${DEFAULTS.v2Port}`);
+	});
+
+	test('the read-only account: the statements in the guide are EXACTLY what init prints for those names', () => {
+		const block = section(
+			'#### The database account of the public APIs',
+			'| Exit code | Meaning |',
+		).match(/```sql\n([\s\S]*?)\n```/);
+		if (!block?.[1]) throw new Error('the database account section has no sql');
+		const printed = readOnlyAccountStatements(
+			'museum_ro',
+			[accountHostPart({ socket: '/run/mysqld/mysqld.sock', host: 'localhost' })],
+			['web_museum', 'web_shop'],
+		).map((line) => line.replace(PASSWORD_PLACEHOLDER, '<the password>'));
+		expect(block[1].split('\n')).toEqual(printed);
+		// and the reasons the owner asked for are on the page
+		const text = section('#### The database account of the public APIs', '| Exit code | Meaning |');
+		expect(text).toContain('**not** the one the work system uses');
+		expect(text).toContain('**only read**');
+		expect(text).toContain('could not change or delete what is published');
+		expect(text).toContain("'museum_ro'@'127.0.0.1'");
 	});
 
 	test('the two layouts are layout.ts layoutPaths; the home command uses HOME_ROOT_MODE', () => {

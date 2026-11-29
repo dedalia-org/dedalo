@@ -439,8 +439,26 @@ the Publication API v1:
 }
 ```
 
-`"apis": "v2_only"` beside a v1 key (`v1`, `php_bin`, `site.fpm`, `site.api_paths.v1`) is
-refused, naming the key. The report's `declaration.apis` item says which APIs the instance
+**Which databases.** `databases` names the MariaDB databases the public APIs read: `v2` the
+list API v2 serves, `v1` the one database API v1 reads by default. The work system's panel
+writes it from the databases it publishes to; you keep the ones this website serves.
+
+```json
+{
+  "instance": "museum_org",
+  "layout": "home",
+  "apis": "v1_and_v2",
+  "site": { "domain": "museum.org" },
+  "media": { "mode": "shared", "root": "/srv/dedalo/media" },
+  "databases": { "v2": ["web_museum", "web_shop"], "v1": "web_museum" }
+}
+```
+
+Names only: an account, a password or any other key in the block is refused, naming it. See
+[the database account of the public APIs](#the-database-account-of-the-public-apis).
+
+`"apis": "v2_only"` beside a v1 key (`v1`, `php_bin`, `site.fpm`, `site.api_paths.v1`,
+`databases.v1`) is refused, naming the key. The report's `declaration.apis` item says which APIs the instance
 serves. A v2-only run shows no PHP item at all (no PHP-FPM install, PHP CLI, v1 account, v1
 database transport or v1 configuration), and does not require `proxy_fcgi`.
 
@@ -456,6 +474,9 @@ any name the declaration gives works, as long as the steps use the same one.)
 
 init writes the final declaration to `/etc/dedalo_publication_host/museum_org.json`. On a
 re-run that file is the draft; a `--draft` that differs from it is shown as a diff to accept.
+The declaration cannot hold the blocks that exist only in a draft (`work`, `databases`), so
+init keeps them in its journal (root only): a re-run without `--draft` still pairs with the
+work system and still knows the databases. A later `--draft` without a block forgets it.
 
 ### The report and its lists {#the-three-lists}
 
@@ -493,8 +514,60 @@ can only be done by hand stays under *needs your decision*, with the hint `--dec
 <item>=manual`, and `--yes` ends with exit 3 and the line *init cannot do …: do it by hand
 (the commands above), then: <command>*.
 
-Then, if they are missing, it asks for the API configuration files' secrets: the database
-password and, for v1 only, the v1 `API_WEB_USER_CODE`, typed without echo, twice. They are never printed,
+#### The database account of the public APIs {#the-database-account-of-the-public-apis}
+
+The public APIs read the published data from MariaDB, so the publication server needs a MariaDB
+it can reach, and an account in it. That account is **not** the one the work system uses, and
+it can **only read**:
+
+- the work system writes the published data with its own account; the public APIs only ever
+  read it;
+- the APIs answer the open internet. If their name and password ever leaked, a read-only
+  account could not change or delete what is published.
+
+So a draft carries only the **names** of the databases, never an account or a password. The
+work system's panel fills them in from its own publication targets (the `databases` block of
+[the draft](#the-draft)); init states them as facts and does not ask for them. Without the
+block, init asks for the names.
+
+When the API configuration files are missing, init asks, once for both APIs:
+
+1. where MariaDB is: the socket file it found (`/run/mysqld/mysqld.sock` on Debian and Ubuntu,
+   `/var/lib/mysql/mysql.sock` on RHEL, Rocky and Alma) is proposed, and Enter keeps it. Type
+   `none` for a MariaDB on another machine: init then asks its host and port;
+2. the name of the read-only account. For v1, Enter keeps the same account (one account serves
+   both APIs);
+3. its password, typed without echo, twice; and, for v1 only, the access code
+   (`API_WEB_USER_CODE`) a website sends with every request to v1.
+
+Before it asks for the password, init prints the exact statements that create the account, with
+the names you just gave. Run them in another terminal as a MariaDB administrator
+(in a root shell: `mariadb`). For the account `museum_ro` reading the databases `web_museum` and `web_shop`
+through the socket file:
+
+```sql
+CREATE USER IF NOT EXISTS 'museum_ro'@'localhost' IDENTIFIED BY '<the password>';
+GRANT SELECT ON `web\_museum`.* TO 'museum_ro'@'localhost';
+GRANT SELECT ON `web\_shop`.* TO 'museum_ro'@'localhost';
+```
+
+`SELECT` is the right to read, and it is the only one given. Three details matter:
+
+- **The host part follows how the API reaches MariaDB.** Through the socket file MariaDB sees
+  the connection as coming from `localhost`. Over TCP from this same server it sees
+  `127.0.0.1`, which it keeps apart from `localhost`: the account is then created at
+  `'museum_ro'@'127.0.0.1'`. A MariaDB on another machine sees this server under its own
+  address: init prints `'%'` (any host), to be replaced by that address when you know it. When
+  v1 and v2 reach MariaDB in different ways, init prints the statements for both host parts.
+- **A `_` in a database name is written `\_`.** In a `GRANT … ON` a bare `_` means "any one
+  character", so `web_museum` would also grant `webXmuseum`.
+- **One `GRANT` per database.** The account reads the databases named and no other.
+
+Check what the account can do with `SHOW GRANTS FOR 'museum_ro'@'localhost';`: it must list
+`SELECT` and nothing else on those databases. Init does not connect to MariaDB, so it does not
+check this for you.
+
+The password and the access code are never printed,
 never written to the journal and never passed on a command line. A secret is 8 to 256
 visible characters: letters of any language (`ñ`, `ç`, `ü`…) and symbols such as `!#%&+-_@` are
 fine. Refused: spaces, characters that show as nothing (zero-width, variation selectors, so
@@ -505,10 +578,12 @@ and its file stays under *still to do*.
 **(v1 only)** How v1 reaches MariaDB is a decision of its own (`api_config.v1_db_transport`: `socket` or
 `tcp`). Its default is what init found: the local MariaDB socket when one exists
 (`/run/mysqld/mysqld.sock` on Debian and Ubuntu, `/var/lib/mysql/mysql.sock` on RHEL, Rocky and
-Alma), else TCP to `127.0.0.1:3306`, and the item says whether anything listens on 3306. The
-prompts that follow offer the same defaults. For TCP the host is `127.0.0.1`, never `localhost`:
+Alma), else TCP to `127.0.0.1:3306`, and the item says whether anything listens on 3306. When
+v1 and v2 are configured in the same run and reach MariaDB the same way, v1 uses v2's answer
+and nothing is asked again. For TCP the host is `127.0.0.1`, never `localhost`:
 v1's PHP database driver reads `localhost` as "use the socket", whatever the port. A database on
-another machine is `tcp` with its host and port typed in.
+another machine is `tcp` with its host and port typed in. v1's `API_ENTITY`, a name v1 prints
+only in its own error message, is not asked: init writes the instance name.
 
 | Exit code | Meaning |
 | --- | --- |
@@ -614,7 +689,9 @@ one nginx serves.
 - **One machine.** When the agent listens on a socket and init finds exactly one running work
   system service, it runs the work system's own pairing command (step 8) as the work system's
   user, with the token on its standard input only: nothing to copy. Several work services are a
-  decision; a name already registered asks whether to replace it. `--pair-name` chooses the name,
+  decision; a name already registered asks whether to replace it. A host you paired by hand is
+  recognised: when the work system already holds this same agent under this name, init reports
+  it as paired and changes nothing. `--pair-name` chooses the name,
   `--no-pair` prints the commands instead.
 - **Two machines.** When the agent listens on TLS, init seals the engine fragment, the agent's
   token and the engine TLS bundle into ONE encrypted file,
@@ -2329,8 +2406,12 @@ things and stay.
    machine (accounts, ports, service names, directories); a refusal names the field. Fields that
    only the publication host can know (the web server unit, the PHP-FPM install, the site's
    virtual host) are left to `provision init`, which shows each value before it changes
-   anything. A draft holds no password and no token: the database passwords are typed on the
-   publication host.
+   anything. **Propose** also fills in the names of the MariaDB databases this Dédalo publishes
+   to, and says which exist: keep the ones this website serves (empty: the guided install asks
+   for the names). A draft holds no password and no token, and no database account: the guided
+   install asks for a read-only account of the public APIs on the publication host, never the
+   one Dédalo uses
+   ([the database account of the public APIs](#the-database-account-of-the-public-apis)).
 2. **Install.**
     - **On this server.** Under the draft, **Install on this server** shows one block, with
       **Copy**. Run it on this server, as root. It writes the draft to

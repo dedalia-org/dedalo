@@ -459,6 +459,16 @@ already guarded by one fact, and deleting v1 deletes those branches.
 - **The engine.** The reconciler builds and pushes no v1 bundle to a host whose status does
   not serve v1 (`result: 'not_served'`, never drift, never a failed push); the panel's v1
   row on such a host is *Not served*, a neutral state.
+- **The databases (owner 2026-11-28).** The draft-only key `databases` (`{v2?: [name…],
+  v1?: name}`, strict) carries ONLY the NAMES of the MariaDB databases the public APIs read:
+  the panel fills them from the work system's diffusion targets
+  (`diffusion/api/info.ts publicationTargetDatabases`), on one machine and in a kit. Never an
+  account or a password: init asks for a READ-ONLY account of the APIs' own, once for both
+  APIs, says why, and prints its `CREATE USER` / `GRANT SELECT` statements
+  (`init/api_questions.ts`, `init/api_ask.ts`). The draft-only blocks (`work`, `databases`)
+  are kept in init's journal (`draft.kept`, `init/draft_kept.ts`) for a re-run without
+  `--draft`. Gates: `test/unit/publication_host_databases_native.test.ts`,
+  `publication/host_agent/tests/init_api_questions.test.ts`, `tests/init_run.test.ts`.
 - **`provision init`.** The draft-only key `apis` (`v2_only` | `v1_and_v2`) chooses; absent,
   the draft's own `v1` block decides exactly as in a declaration (no block = v2-only).
   `v2_only` beside a v1 key is refused by name. A v2-only run discovers no PHP (no FPM

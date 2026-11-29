@@ -57,6 +57,12 @@ const DEDALO_ENV_KEY = /^DEDALO_[A-Z0-9_]+$/;
 export const PAIR_SCRIPT_NAME = 'dedalo:pair-publication-host';
 /** The pairing CLI's two slot refusals (scripts/publication_host_pair.ts assertSlot). */
 export const ALREADY_REGISTERED = /already registered\. Use `replace`/;
+/**
+ * The work system's refusal when the name it is asked to add ALREADY holds this very agent (same
+ * address, same fingerprint of instance + service token: pair_flow.ts assertSlot): it was paired
+ * before — by hand, or by a run whose journal is gone. Nothing to do, and never a failure.
+ */
+export const SAME_AGENT_REGISTERED = /is already registered with this same agent/;
 export const TWIN_REGISTERED = /this agent is already registered as '([a-z][a-z0-9_]{1,31})'/;
 /** The pairing CLI's exit codes (scripts/publication_host_pair.ts EXIT). */
 const PAIR_EXIT = Object.freeze({ ok: 0, usage: 2, refused: 3, failed: 4 });
@@ -570,6 +576,8 @@ export interface PairPorts {
 
 export type PairOutcome =
   | { readonly kind: 'done'; readonly lines: readonly string[] }
+  /** The work system already holds THIS agent under this name (SAME_AGENT_REGISTERED): nothing to do. */
+  | { readonly kind: 'paired'; readonly lines: readonly string[] }
   /** `add` met an existing name: the operator chooses replace / skip / manual. */
   | { readonly kind: 'decision'; readonly id: 'replace'; readonly options: readonly ItemOption[]; readonly lines: readonly string[] }
   /** The same agent is registered under another name: manual (remove it, then add) / skip. */
@@ -623,6 +631,7 @@ export function pairOneMachine(
     if (result.code === PAIR_EXIT.ok) continue;
     const text = lines.join('\n');
     if (result.code === PAIR_EXIT.refused) {
+      if (SAME_AGENT_REGISTERED.test(text)) return { kind: 'paired', lines: collected };
       if (ALREADY_REGISTERED.test(text)) {
         return {
           kind: 'decision',
@@ -701,6 +710,9 @@ export function pairPortResult(outcome: PairOutcome): PairPortResult {
   switch (outcome.kind) {
     case 'done':
       return { outcome: 'done' };
+    case 'paired':
+      // Already right: the run records it, and every later run reports the pairing as done.
+      return { outcome: 'noop' };
     case 'failed':
       return { outcome: 'failed', reason: outcome.reason };
     case 'refused':

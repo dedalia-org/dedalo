@@ -34,6 +34,7 @@ import { requireSqlIdentifier } from '../plan/identifier.ts';
 import type { VirtualPathItem, VirtualTreeNode } from '../plan/virtual_tree.ts';
 import { buildVirtualDiffusionTree, getDatabaseNameForElement } from '../plan/virtual_tree.ts';
 import { getTargetDatabaseStatus, type TargetDatabaseStatus } from '../targets/mariadb/db.ts';
+import { listMariadbTargetDatabases } from '../targets/mariadb/lang_sweep.ts';
 import { WRITER_REGISTRY } from '../writers/registry.ts';
 import { excludedDiffusionElements, isExcludedElement } from './excluded_elements.ts';
 
@@ -194,6 +195,24 @@ export async function connectionStatusForElement(
 		);
 		return databaseNotReady();
 	}
+}
+
+/**
+ * THE NAMES of the MariaDB databases this installation publishes into — every
+ * `database` / `database_alias` node of the configured diffusion domain, each
+ * through the publish path's own identifier chokepoint (so a name here is the
+ * database actually written to). `invalid` are labels that yield no identifier.
+ *
+ * Read by the publication-host panel, which puts these names — and ONLY names,
+ * never an account or a password (owner decision 2026-11-28) — into the draft
+ * a publication host is installed from: the public APIs read exactly the
+ * databases the work system writes, under a read-only account of their own.
+ * `domainName` is the seam a gate names its own fixture domain through.
+ */
+export async function publicationTargetDatabases(
+	domainName?: string,
+): Promise<{ databases: string[]; invalid: string[] }> {
+	return listMariadbTargetDatabases(domainName);
 }
 
 /**

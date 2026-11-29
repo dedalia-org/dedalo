@@ -230,11 +230,8 @@ export interface DrillSecrets {
 
 /** The drill's answers to the visible prompts that have no default. */
 const DRILL_VISIBLE: Readonly<Record<string, string>> = Object.freeze({
-	'v1 database user': 'drill_v1',
-	'v2 database user': 'drill_v2',
-	'v2 database names (comma list)': 'drill_web',
-	'v1 database name': 'drill_web',
-	'v1 API entity': 'drill',
+	'MariaDB account for the public APIs (read-only)': 'drill_ro',
+	'Databases API v2 reads (names, separated by commas)': 'drill_web',
 });
 
 /**
@@ -279,11 +276,13 @@ const PROMPT_RULES: PromptRule[] = [
 		pattern: /^Your choice \[[^\]\n]*Enter = (\d+)\]:\s*$/m,
 		answer: (m) => m[1] ?? null,
 	},
-	// The visible values with NO default (init/run.ts SECRET_PROMPTS): the drill's own (no database is reached).
+	// The visible values with NO default (init/api_questions.ts SECRET_PROMPTS): the drill's own (no
+	// database is reached). The read-only account, and the database names when the draft carries
+	// none. Every other database question has a default (v1 follows v2's account and database).
 	{
 		name: 'visible value (no default)',
 		pattern:
-			/(v[12] database user|v2 database names \(comma list\)|v1 database name|v1 API entity): $/,
+			/(MariaDB account for the public APIs \(read-only\)|Databases API v2 reads \(names, separated by commas\)): $/,
 		answer: (m) => DRILL_VISIBLE[m[1] as string] ?? null,
 	},
 	// A visible value with its default in brackets: type the default. An EMPTY default (`[]`, the v2

@@ -13,6 +13,7 @@ import type { ExecResult, PairInvocation } from '../src/provision/exec_contract'
 import { classifyDecision, typedMarkProblems } from '../src/provision/init/decision_class';
 import {
   ALREADY_REGISTERED,
+  SAME_AGENT_REGISTERED,
   detectWorkSystem,
   engineContactSince,
   PACKAGE_KEEP,
@@ -339,6 +340,14 @@ describe('pairOneMachine (spec §6 B5 steps 4-5)', () => {
     expect(r.calls).toHaveLength(1);
   });
 
+  test('exit 3 "already registered with this same agent" → PAIRED: nothing to do, never a decision, the real run never starts', () => {
+    const r = runner([{ code: 3, stdout: '', stderr: `${TAG} REFUSED — the publication host 'museum_org' is already registered with this same agent (same address, same service token): it is paired, nothing to do. Use \`replace\` to pair it again. Nothing was written.` }]);
+    const outcome = pairOneMachine(INV, UNIX, r.ports);
+    expect(outcome.kind).toBe('paired');
+    expect(pairPortResult(outcome)).toEqual({ outcome: 'noop' });
+    expect(r.calls.map(c => c.dryRun)).toEqual([true]);
+  });
+
   test('exit 3 "already registered as <twin>" → decision manual (remove twin, then add) / skip', () => {
     const r = runner([{ code: 3, stdout: '', stderr: `${TAG} REFUSED — this agent is already registered as 'old_name'. One agent, one registry entry. Nothing was written.` }]);
     const outcome = pairOneMachine(INV, UNIX, r.ports);
@@ -397,6 +406,11 @@ describe('pairOneMachine (spec §6 B5 steps 4-5)', () => {
     const cli = await Bun.file(`${import.meta.dir}/../../../src/core/publication_host/pair_flow.ts`).text();
     expect(cli).toContain('is already registered. Use \\`replace\\` to re-pair it.');
     expect(ALREADY_REGISTERED.test("a publication host named 'x' is already registered. Use `replace` to re-pair it.")).toBe(true);
+    expect(cli).toContain("is already registered with this same agent (same address, same service token)");
+    expect(SAME_AGENT_REGISTERED.test("the publication host 'x' is already registered with this same agent (same address, same service token): it is paired")).toBe(true);
+    // The three sentences never read as one another.
+    expect(SAME_AGENT_REGISTERED.test("a publication host named 'x' is already registered. Use `replace` to re-pair it.")).toBe(false);
+    expect(ALREADY_REGISTERED.test("the publication host 'x' is already registered with this same agent (same address, same service token): it is paired, nothing to do. Use `replace` to pair it again.")).toBe(false);
     expect(cli).toContain("this agent is already registered as '${twin.name}'");
     expect(TWIN_REGISTERED.exec("this agent is already registered as 'abc_1'.")?.[1]).toBe('abc_1');
   });

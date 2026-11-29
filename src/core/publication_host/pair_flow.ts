@@ -459,6 +459,7 @@ export function assertSlot(
 	fingerprint: string,
 ): PublicationHostRecord | null {
 	const existing = registry.hosts.find((host) => host.name === name) ?? null;
+	assertNotThisAgent(command, name, existing, address, fingerprint);
 	assertCommandFits(command, name, existing);
 	const twin = registry.hosts.find(
 		(host) =>
@@ -472,6 +473,29 @@ export function assertSlot(
 		);
 	}
 	return existing;
+}
+
+/**
+ * `add` of a name that ALREADY holds this very agent — the same address and the same fingerprint
+ * (instance + service token) — is not a clash: the host is paired, by hand or by an earlier run.
+ * Said in its own words, so `provision init` can tell "already paired, nothing to do" from "this
+ * name belongs to another agent" (its SAME_AGENT_REGISTERED; measured C5 Ubuntu 24.04 F7 and
+ * Debian 13 F8: a re-run of init planned the pairing again and failed on a host paired by hand).
+ * Still a refusal: `add` writes nothing, and `replace` is what re-pairs.
+ */
+function assertNotThisAgent(
+	command: 'add' | 'replace',
+	name: string,
+	existing: PublicationHostRecord | null,
+	address: Address,
+	fingerprint: string,
+): void {
+	if (command !== 'add' || existing === null) return;
+	if (!sameAddress(existing.address, address) || existing.fingerprint !== fingerprint) return;
+	refuse(
+		'name_taken',
+		`the publication host '${name}' is already registered with this same agent (same address, same service token): it is paired, nothing to do. Use \`replace\` to pair it again.`,
+	);
 }
 
 /** `add` needs a free name, `replace` a registered one. */

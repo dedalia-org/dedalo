@@ -832,6 +832,8 @@ async function harness(over: Partial<SetupDeps> = {}): Promise<Harness> {
 		...real,
 		engineAccount: () => 'dedalo',
 		engineMediaRoot: () => '/srv/dedalo/media',
+		// hermetic: the names come from a BUILT situation in publication_host_databases_native
+		publicationDatabases: async () => ({ databases: [], invalid: [] }),
 		audit: async (_principal, what, data) => {
 			audits.push({ what, ...data });
 		},

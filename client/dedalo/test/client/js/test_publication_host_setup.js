@@ -380,6 +380,91 @@ describe('PUBLICATION HOST SETUP (New publication host)', function () {
 		assert.strictEqual(draft.v2.port, 3101);
 	});
 
+	it('the databases: Propose fills NAMES (and says which exist); Save sends names only; the form has no field for an account or a password', async () => {
+		// Owner decision 2026-11-28: the draft carries only the database names. The account and its
+		// password are asked on the publication server, and are never the work system's.
+		const self = build_widget(value([]));
+		const content = await mount(self);
+		const inputs = inputs_of(content);
+		inputs['site.domain'].value = 'museum.org';
+		inputs.apis.value = 'v1_and_v2';
+		inputs.apis.dispatchEvent(new Event('change'));
+		assert.isFalse(inputs['databases.v1'].closest('label').hidden, 'v1 database shown with v1');
+		const draft = {
+			...DRAFT,
+			apis: 'v1_and_v2',
+			v1: { user: 'museum_org_v1' },
+			databases: { v2: ['web_museum', 'web_shop'], v1: 'web_museum' },
+		};
+		self.next_response = {
+			ok: true,
+			data: { name: 'museum_org', draft: draft, target_databases: ['web_museum', 'web_shop'] },
+		};
+		content.querySelector('.button_propose_draft').click();
+		await settle();
+		assert.strictEqual(inputs['databases.v2'].value, 'web_museum, web_shop');
+		assert.strictEqual(inputs['databases.v1'].value, 'web_museum');
+		const lbl = window.get_label || {};
+		assert.include(
+			content.textContent,
+			`${lbl.publication_hosts_proposed_databases || 'This Dédalo publishes to these MariaDB databases'}: web_museum, web_shop`,
+			'the operator is told which databases exist, to pick the ones that apply',
+		);
+		const help = inputs['databases.v2'].closest('label').querySelector('.host_field_help');
+		assert.strictEqual(
+			help.textContent,
+			lbl.publication_hosts_draft_databases_help ||
+				'Names only. Propose fills in the MariaDB databases this Dédalo publishes to: keep the ones this website serves. Leave it empty and the guided install asks for the names. No account or password goes here: the guided install asks, on the publication server, for a read-only account of its own, never the one Dédalo uses.',
+		);
+		// no input of the form can hold a database credential
+		const credential = Object.keys(inputs).filter((path) =>
+			/pass|secret|token|db_user|account/i.test(path),
+		);
+		assert.deepEqual(credential, []);
+		assert.strictEqual(content.querySelectorAll('.new_host_form input[type=password]').length, 0);
+
+		// the operator keeps only the database this website serves
+		inputs['databases.v2'].value = ' web_museum ,';
+		self.next_response = { ok: true, data: { name: 'museum_org' }, msg: 'OK. Draft saved.' };
+		content.querySelector('.button_save_draft').click();
+		await settle();
+		const save = self.calls[1];
+		assert.deepEqual(save.options.draft.databases, { v2: ['web_museum'], v1: 'web_museum' });
+		assert.deepEqual(Object.keys(save.options.draft.databases).sort(), ['v1', 'v2']);
+	});
+
+	it('the databases: none known → the fields stay empty, the answer says the guided install will ask, and Save sends no block', async () => {
+		const self = build_widget(value([]));
+		const content = await mount(self);
+		const inputs = inputs_of(content);
+		inputs['site.domain'].value = 'museum.org';
+		inputs['listen.kind'].value = 'tls';
+		inputs['listen.kind'].dispatchEvent(new Event('change'));
+		assert.isTrue(
+			inputs['databases.v1'].closest('label').hidden,
+			'no v1 database on a v2-only draft',
+		);
+		self.next_response = {
+			ok: true,
+			data: { name: 'museum_org', draft: DRAFT, target_databases: [] },
+		};
+		content.querySelector('.button_propose_draft').click();
+		await settle();
+		assert.strictEqual(inputs['databases.v2'].value, '');
+		assert.include(
+			content.textContent,
+			(window.get_label || {}).publication_hosts_proposed_databases_none ||
+				'This Dédalo publishes to no MariaDB database yet: the database fields stay empty, and the guided install asks for the names.',
+		);
+		self.next_response = { ok: true, data: { name: 'museum_org' }, msg: 'OK. Draft saved.' };
+		content.querySelector('.button_save_draft').click();
+		await settle();
+		assert.notProperty(self.calls[1].options.draft, 'databases');
+		// a v1 database typed on a v2-only form is never sent
+		inputs['databases.v1'].value = 'web_museum';
+		assert.notProperty(read_draft_form(inputs).draft, 'databases');
+	});
+
 	it('a refused save marks the named fields and shows the label and the sentence', async () => {
 		const self = build_widget(value([]));
 		const content = await mount(self);
@@ -527,8 +612,10 @@ describe('PUBLICATION HOST SETUP (New publication host)', function () {
 		assert.isNotNull(help, 'the field has a help text');
 		assert.isAbove(help.textContent.trim().length, 20);
 		assert.notStrictEqual(help.textContent, label.querySelector('.host_field_label').textContent);
-		// the only field with one, and it is inside the label that two machines hide
-		assert.strictEqual(content.querySelectorAll('.host_field_help').length, 1);
+		// one help per field that has one (the group, the databases), each inside its own label:
+		// this one is inside the label that two machines hide
+		assert.strictEqual(label.querySelectorAll('.host_field_help').length, 1);
+		assert.strictEqual(content.querySelectorAll('.host_field_help').length, 2);
 		assert.isFalse(label.hidden);
 		inputs['listen.kind'].value = 'tls';
 		inputs['listen.kind'].dispatchEvent(new Event('change'));

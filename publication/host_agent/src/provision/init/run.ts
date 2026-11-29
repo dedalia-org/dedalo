@@ -76,8 +76,11 @@ import { escapeSpec, REMOVABLE_SELINUX_TYPES } from '../selinux';
 import type { Sibling } from '../siblings';
 import type { ActContext, ActPorts, ActReport, PortResult } from './act';
 import { cleanupAfterSuccess, executeItems, resumeOpen } from './act';
+import type { ApiNeed, ApiTyped } from './api_ask';
+import { askApiValues } from './api_ask';
 import type { V1Values, V2Values } from './api_config';
 import { ApiConfigRefused, v1Literals, v2Assignments } from './api_config';
+import { SECRET_PROMPTS } from './api_questions';
 import { initUsageLines, parseInitArgs } from './args';
 import { BunInstallFailed, BunInstallRefused, installBun } from './bun_install';
 import type { ComparedItem } from './compare';
@@ -87,14 +90,12 @@ import {
   BUN_HANDOVER_FLAGS,
   EMPTY_BUNFIG_NAME,
   KEPT_DIR_NAME,
-  MARIADB_SOCKET_CANDIDATES,
-  MARIADB_TCP_HOST,
-  MARIADB_TCP_PORT,
   RERUN_ENV_NAME,
 } from './constants';
 import { classifyDecision } from './decision_class';
 import type { DraftCompletion, DraftDeclaration } from './draft';
 import { completeDraft } from './draft';
+import { DRAFT_KEPT_ITEM, keptDetail, keptOf, lastKept, sameKept, withKept } from './draft_kept';
 import { DraftError, parseDraft } from './draft_schema';
 import { initHostIo } from './host_io';
 import type { Journal } from './journal';
@@ -278,6 +279,8 @@ interface Sinks {
 interface Inputs {
   readonly args: InitArgs;
   readonly draft: DraftDeclaration;
+  /** The `--draft` as it was parsed; null on a re-run without one (`draft` is then the declaration). */
+  readonly given: DraftDeclaration | null;
   readonly existing: HostDeclaration | null;
   readonly source: StagedSource | null;
   readonly kept: KeptRef | null;
@@ -381,7 +384,10 @@ function readInputs(world: InitWorld, args: InitArgs, initDir: string, journal: 
   const history = journal?.records() ?? decodeJournal(world.io.readRootFile(join(initDir, JOURNAL_NAME)) ?? '').records;
   return {
     args,
-    draft: draft ?? (existing as DraftDeclaration),
+    // A re-run without --draft: the declaration is the draft, with the draft-only blocks an
+    // earlier --draft run left in the journal (draft_kept.ts: the work system, the database names).
+    draft: draft ?? withKept(existing as DraftDeclaration, lastKept(history)),
+    given: draft,
     existing,
     source,
     kept,
@@ -391,6 +397,18 @@ function readInputs(world: InitWorld, args: InitArgs, initDir: string, journal: 
     journalOpen: journal?.openUnfinished ?? unfinishedOf(history),
     history,
   };
+}
+
+/**
+ * Keeps the `--draft`'s draft-only blocks for the runs that follow (draft_kept.ts), when they are
+ * not what the journal already remembers. A real run only (a dry run has no journal), and only
+ * when a draft was given: a re-run without one changes nothing.
+ */
+function rememberDraft(journal: Journal | null, inputs: Inputs): void {
+  if (journal === null || inputs.given === null) return;
+  const kept = keptOf(inputs.given);
+  if (sameKept(kept, lastKept(inputs.history))) return;
+  journal.append(DRAFT_KEPT_ITEM, 'done', keptDetail(kept));
 }
 
 /* ── discovery and comparison ────────────────────────────────────────────────────── */
@@ -421,13 +439,14 @@ function adjustPairing(items: ComparedItem[], facts: HostFacts, completion: Draf
   const current = items[index] as ComparedItem;
   const replace = inputs.args.decide.get('pair.engine') === 'replace';
   // `history` was read before this run appended anything: every record in it is an earlier run's.
-  const paired = inputs.history.some(record => record.item === 'pair.engine' && record.phase === 'done');
+  // `noop`: the work system already held this very agent under this name (paired by hand).
+  const paired = inputs.history.some(record => record.item === 'pair.engine' && (record.phase === 'done' || record.phase === 'noop'));
   if (paired && !replace && current.list === 'change') {
     items[index] = Object.freeze({
       ...current,
       list: 'right',
       title: 'paired with the work system',
-      facts: ['an earlier run paired this agent (journal); re-pair with --decide pair.engine=replace'],
+      facts: ['this agent is already paired with the work system (an earlier run recorded it); to pair it again: --decide pair.engine=replace'],
       commands: [],
       action: undefined,
     }) as ComparedItem;
@@ -654,78 +673,80 @@ function titles(items: readonly Item[]): string {
 
 /* ── the secrets (spec §5.8) ─────────────────────────────────────────────────────── */
 
-/** The prompt labels (the drill and the gates script them by label). */
-export const SECRET_PROMPTS = Object.freeze({
-  v2: Object.freeze({
-    host: 'v2 database host',
-    port: 'v2 database port',
-    socket: 'v2 database unix socket (empty: TCP)',
-    user: 'v2 database user',
-    names: 'v2 database names (comma list)',
-    password: 'v2 database password',
-  }),
-  v1: Object.freeze({
-    host: 'v1 database host',
-    port: 'v1 database port',
-    socket: 'v1 database unix socket',
-    user: 'v1 database user',
-    db: 'v1 database name',
-    entity: 'v1 API entity',
-    password: 'v1 database password',
-    webUserCode: 'v1 API_WEB_USER_CODE',
-  }),
-});
+/** The prompt labels (api_questions.ts: the drill and the gates script them by label). */
+export { SECRET_PROMPTS };
 
 /**
- * The prompts' defaults follow discovery (the action's `socket`: facts.mariadb): the local socket
- * when one exists, else TCP 127.0.0.1:3306 — never `localhost` for TCP (v1's PHP driver reads
- * `localhost` as "use the socket", whatever the port).
+ * What the API-configuration conversation (api_ask.ts) has to settle in this run: which of the
+ * two files are to be written, v1's transport as its decision settled it, the local socket
+ * discovery found, and the database names the draft carries (facts: never asked).
  */
-async function typeV2(world: InitWorld, found: string | null): Promise<Omit<V2Values, 'deploymentMode'> | null> {
-  const p = SECRET_PROMPTS.v2;
-  const ask = world.prompter;
-  const host = await ask.visible(p.host, found !== null ? 'localhost' : MARIADB_TCP_HOST);
-  if (host === null) return null;
-  const port = await ask.visible(p.port, String(MARIADB_TCP_PORT));
-  if (port === null) return null;
-  const socket = await ask.visible(p.socket, found ?? '');
-  if (socket === null) return null;
-  const user = await ask.visible(p.user, null);
-  if (user === null) return null;
-  const names = await ask.visible(p.names, null);
-  if (names === null) return null;
-  const password = await ask.secret(p.password);
-  if (password === null) return null;
+function apiNeed(secretItems: readonly Item[], computed: Computed, instance: string): ApiNeed {
+  const v1 = secretItems.find(row => row.secret === 'v1_config')?.action;
   return {
-    host,
-    port,
-    socket: socket === '' ? null : socket,
-    user,
-    password,
-    dbNames: names.split(',').map(name => name.trim()).filter(name => name !== ''),
+    instance,
+    found: computed.facts.mariadb.socket,
+    databases: computed.completion.databases,
+    v2: secretItems.some(row => row.secret === 'v2_env'),
+    v1: v1?.kind === 'v1_config' ? { transport: v1.transport } : null,
   };
 }
 
-async function typeV1(world: InitWorld, transport: 'socket' | 'tcp', found: string | null): Promise<Omit<V1Values, 'transport'> | null> {
-  const p = SECRET_PROMPTS.v1;
-  const ask = world.prompter;
-  const host = await ask.visible(p.host, transport === 'tcp' ? MARIADB_TCP_HOST : 'localhost');
-  if (host === null) return null;
-  const socket = transport === 'socket' ? await ask.visible(p.socket, found ?? MARIADB_SOCKET_CANDIDATES[0] ?? null) : null;
-  if (transport === 'socket' && socket === null) return null;
-  const port = transport === 'tcp' ? await ask.visible(p.port, String(MARIADB_TCP_PORT)) : null;
-  if (transport === 'tcp' && port === null) return null;
-  const user = await ask.visible(p.user, null);
-  if (user === null) return null;
-  const db = await ask.visible(p.db, null);
-  if (db === null) return null;
-  const entity = await ask.visible(p.entity, null);
-  if (entity === null) return null;
-  const password = await ask.secret(p.password);
-  if (password === null) return null;
-  const webUserCode = await ask.secret(p.webUserCode);
-  if (webUserCode === null) return null;
-  return { host, socket, port, user, db, entity, password, webUserCode };
+/** One secret item's typed values, judged by the grammars; throws ApiConfigRefused naming the field. */
+function judgedSecret(item: Item, typed: ApiTyped): { v2?: V2Values; v1?: V1Values } {
+  if (item.secret === 'v2_env' && item.action?.kind === 'v2_env' && typed.v2 !== undefined) {
+    const values = { ...typed.v2, deploymentMode: item.action.deploymentMode };
+    v2Assignments(values);
+    return { v2: values };
+  }
+  if (item.action?.kind === 'v1_config' && typed.v1 !== undefined) {
+    const values = { ...typed.v1, transport: item.action.transport };
+    v1Literals(values);
+    return { v1: values };
+  }
+  return {};
+}
+
+/** A secret item nobody typed (no terminal, or the operator aborted): a decision with its way out. */
+function secretNotTyped(item: Item, how: string): Item {
+  return Object.freeze({ ...item, list: 'decision', title: `${item.title}: ${how}` }) as Item;
+}
+
+interface TypedSecrets {
+  readonly secrets: { v2?: V2Values; v1?: V1Values };
+  readonly open: Item[];
+}
+
+/**
+ * The secrets, typed before the first begin (spec §1.2): ONE conversation for both API files
+ * (api_ask.ts), then each item's values judged. No terminal, or an aborted prompt, makes each
+ * item a decision; a value outside its grammar is named (never shown) and its item stays open.
+ */
+async function typeSecrets(world: InitWorld, sinks: Sinks, secretItems: readonly Item[], computed: Computed, instance: string, interactive: boolean): Promise<TypedSecrets> {
+  const secrets: { v2?: V2Values; v1?: V1Values } = {};
+  if (secretItems.length === 0) return { secrets, open: [] };
+  const notTyped = (): TypedSecrets => ({ secrets: {}, open: secretItems.map(item => secretNotTyped(item, 'create it on a terminal, or by hand as the install guide describes')) });
+  if (!interactive) return notTyped();
+  let typed: ApiTyped | null;
+  try {
+    typed = await askApiValues(world.prompter, sinks.out, apiNeed(secretItems, computed, instance));
+  } catch (error) {
+    if (!(error instanceof ApiConfigRefused)) throw error;
+    sinks.err(`provision init: ${error.message}`);
+    return { secrets: {}, open: secretItems.map(item => secretNotTyped(item, 'the typed value was refused')) };
+  }
+  if (typed === null) return notTyped();
+  const open: Item[] = [];
+  for (const item of secretItems) {
+    try {
+      Object.assign(secrets, judgedSecret(item, typed));
+    } catch (error) {
+      if (!(error instanceof ApiConfigRefused)) throw error;
+      sinks.err(`provision init: ${error.message}`);
+      open.push(secretNotTyped(item, 'the typed value was refused'));
+    }
+  }
+  return { secrets, open };
 }
 
 /* ── act ─────────────────────────────────────────────────────────────────────────── */
@@ -799,7 +820,10 @@ function pairNow(a: ActWorld): PortResult {
   if (planned.kind === 'instructions') return { outcome: 'refused', reason: planned.reason };
   if (planned.kind === 'package') return { outcome: 'refused', reason: 'a tls listener is paired through the sealed package (pair.package)' };
   const outcome = pairOneMachine(planned.invocation, layout, { exec: world.exec, io: world.io, sanitize: sanitizeLine });
-  for (const line of outcome.lines) sinks.out(`pair: ${line}`);
+  // Already paired (by hand, or by a run whose journal is gone): said in one plain line, not as
+  // the child's refusal — nothing was refused, there was nothing to do.
+  if (outcome.kind === 'paired') sinks.out(`pair: the work system already holds this agent as '${planned.invocation.name}': it is paired, nothing was changed`);
+  else for (const line of outcome.lines) sinks.out(`pair: ${line}`);
   return pairPortResult(outcome);
 }
 
@@ -1088,6 +1112,8 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
       else throw refuse(`provision init: an earlier run did not finish: ${names} — re-run with --resume`);
     }
 
+    rememberDraft(journal, inputs);
+
     // 4. Discovery and comparison.
     const answers = new Map(args.decide);
     const observe = () => observeHostWide(observedDraft(inputs.draft, answers), world);
@@ -1190,41 +1216,7 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
       if (!confirmed) throw refuse('provision init: declined by the operator; nothing was done');
     }
     // The secrets, typed before the first begin (spec §1.2): no TTY makes each a decision.
-    const secrets: { v2?: V2Values; v1?: V1Values } = {};
-    const secretOpen: Item[] = [];
-    for (const item of runnable.filter(row => row.secret !== undefined)) {
-      const action = item.action;
-      const typed = !interactive
-        ? null
-        : item.secret === 'v2_env'
-          ? await typeV2(world, action?.kind === 'v2_env' ? action.socket : null)
-          : await typeV1(world, action?.kind === 'v1_config' ? action.transport : 'tcp', action?.kind === 'v1_config' ? action.socket : null);
-      if (typed === null) {
-        secretOpen.push(
-          Object.freeze({
-            ...item,
-            list: 'decision',
-            title: `${item.title}: create it on a terminal, or by hand as the install guide describes`,
-          }) as Item,
-        );
-        continue;
-      }
-      try {
-        if (item.secret === 'v2_env' && item.action?.kind === 'v2_env') {
-          const values = { ...(typed as Omit<V2Values, 'deploymentMode'>), deploymentMode: item.action.deploymentMode };
-          v2Assignments(values);
-          secrets.v2 = values;
-        } else if (item.action?.kind === 'v1_config') {
-          const values = { ...(typed as Omit<V1Values, 'transport'>), transport: item.action.transport };
-          v1Literals(values);
-          secrets.v1 = values;
-        }
-      } catch (error) {
-        if (!(error instanceof ApiConfigRefused)) throw error;
-        sinks.err(`provision init: ${error.message}`);
-        secretOpen.push(Object.freeze({ ...item, list: 'decision', title: `${item.title}: the typed value was refused` }) as Item);
-      }
-    }
+    const { secrets, open: secretOpen } = await typeSecrets(world, sinks, runnable.filter(row => row.secret !== undefined), computed, args.instance, interactive);
     // The sealed package shows its passphrase once on the terminal: without one it is not written
     // (the loose-file pairing instructions stay in its commands).
     if (!interactive) {

@@ -65,6 +65,11 @@ const ZERO_DEP = [
   'init/item_rules.ts',
   // The words every question shares (clarity plan P2): compare.ts, draft.ts and pair.ts read it.
   'init/item_text.ts',
+  // The typed questions of the API configuration and their words (P1/P2), and what init
+  // remembers of a draft between runs: pure — run.ts injects the prompter and the journal.
+  'init/api_questions.ts',
+  'init/api_ask.ts',
+  'init/draft_kept.ts',
   ...readdirSync(join(PROVISION, 'render'))
     .filter(name => name.endsWith('.ts'))
     .map(name => `render/${name}`),
