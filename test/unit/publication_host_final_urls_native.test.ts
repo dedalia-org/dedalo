@@ -3,7 +3,7 @@
  *
  *  1. PANEL ⇄ INIT: the two documentation addresses the panel's buttons open for a paired host
  *     are entries of the list `provision init` fetches through the web server on its last
- *     screen — one derivation (the agent's provision/public_urls.ts), built here for the SAME
+ *     screen, and the host's card (publication_hosts widget `public_api`) shows that whole list — one derivation (the agent's provision/public_urls.ts), built here for the SAME
  *     panel draft on both sides: the panel from the registry record the pairing wrote
  *     (`https://<the draft's site domain>`), init from the layout that draft derives to.
  *  2. THE ENTITY: the draft FILE the panel writes (the one-machine block, the kit's
@@ -14,6 +14,8 @@
  */
 
 import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { parseDraft } from '../../publication/host_agent/src/provision/init/draft_schema.ts';
 import {
 	buildFinalScreen,
@@ -22,9 +24,12 @@ import {
 import {
 	DOCS_PAGE_ID,
 	publicUrlOf,
+	V1_PUBLIC_ENTRIES,
+	V2_PUBLIC_ENTRIES,
 } from '../../publication/host_agent/src/provision/public_urls.ts';
 import { PANEL_ONE_MACHINE_DRAFT } from '../../publication/host_agent/tests/fixtures/init_drafts.ts';
 import { publicationApiDocs } from '../../src/core/area_maintenance/widgets/publication_api.ts';
+import { publicApiPanelOf } from '../../src/core/area_maintenance/widgets/publication_hosts.ts';
 import {
 	deriveDraft,
 	draftEntity,
@@ -134,8 +139,31 @@ describe("PANEL ⇄ INIT: the panel's documentation buttons open addresses init 
 			// …and the last screen prints that very address.
 			expect(finalScreenLines(screen).join('\n')).toContain(`${entry.v2_docs_url}  (`);
 			expect(fetched).toHaveLength(apis === 'v2_only' ? 10 : 11);
+			// THE HOST CARD (publication_hosts widget): the paired host's row shows init's WHOLE
+			// list — the same addresses, in the order init fetched them, with init's ids.
+			const card = publicApiPanelOf(publicationApiDocs(registry, [stored]), stored.name);
+			if (card === null) throw new Error('the paired host card has no public addresses');
+			expect(card.paths_from).toBe('draft');
+			expect(card.urls.map((row) => row.url)).toEqual(fetched);
+			expect(card.urls.map((row) => [row.id, row.url, row.kind])).toEqual(
+				screen.urls.map((url) => [url.id, url.url, url.kind]),
+			);
 		});
 	}
+});
+
+describe('THE HOST CARD LABELS every address by its id', () => {
+	test('every id of the list has its label in the master catalog (the client builds the key at render time)', () => {
+		const master = JSON.parse(
+			readFileSync(join(import.meta.dir, '../../src/core/labels/master.json'), 'utf8'),
+		) as Record<string, string>;
+		// The key public_api_view.js public_api_label_key builds: dots (any run of non-alphanumerics)
+		// as '_'. The browser suite (test_publication_hosts.js) proves the rendered row reads that key.
+		const missing = [...V2_PUBLIC_ENTRIES, ...V1_PUBLIC_ENTRIES]
+			.map((entry) => `publication_hosts_api_url_${entry.id.replace(/[^a-z0-9]+/gi, '_')}`)
+			.filter((key) => typeof master[key] !== 'string');
+		expect(missing).toEqual([]);
+	});
 });
 
 describe("THE ENTITY: the work system's own name rides in the draft file, never asked", () => {

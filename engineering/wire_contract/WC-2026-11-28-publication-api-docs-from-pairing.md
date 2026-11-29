@@ -34,3 +34,23 @@
   `test/unit/publication_api_docs_native.test.ts` (builder, path source, the stores, override +
   root-relative refusal) and `test/unit/config_publication_api_users.test.ts`
   (`readPublicationApiV2Url`).
+
+## Addendum 2026-11-29 — the WHOLE address list, on the docs entry and on the host row (clarity plan P4)
+
+- Each `publication_api_docs` entry gains `urls`: `Array<{id, api: 'v2'|'v1', url, kind:
+  'json'|'html'|'css'|'script'|'yaml', loaded_by: string|null}>` — every address `provision init`'s
+  last screen fetches for that host (the agent's `provision/public_urls.ts` publicApiUrls, same
+  entries, same order: v2 health, docs, openapi.yaml, the Swagger UI and Scalar pages and each file
+  they load, then v1's `docu/ui/` when served). `[]` without a `public_url`. Its plain-words `what`
+  is NOT on the wire: the client labels each entry by `id`.
+- The `publication_hosts` widget's host row (WC-2026-10-03-publication-hosts-widget) gains
+  `public_api`: `{urls (the same array), paths_from}` for any admin (public addresses, no topology),
+  or `null` when the host has no `public_url` or the list could not be built (logged; the panel
+  never blanks). The client renders it as a **Public API addresses** block on the host card:
+  one row per entry, labelled `publication_hosts_api_url_<id, dots as '_'>` (runtime-built keys,
+  each defined in every catalog), the address an http(s)-only link set as TEXT; `paths_from:
+  'default'` adds the "default paths" row.
+- Additive; every earlier key unchanged. Gates: `test/unit/publication_host_final_urls_native.test.ts`
+  (the row's list == the URLs init fetched, in order, with init's ids; every id has its label),
+  `test/unit/publication_host_widget_native.test.ts`, `test/unit/publication_api_docs_native.test.ts`,
+  the client suite `test_publication_hosts.js`.

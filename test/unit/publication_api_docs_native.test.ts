@@ -102,6 +102,10 @@ describe('pairing records the public address the panel draft already knows', () 
 	});
 });
 
+/** The entries without their whole address list (held by its own assertions). */
+const withoutUrls = (docs: readonly { urls: unknown }[]) =>
+	docs.map(({ urls: _urls, ...rest }) => rest);
+
 describe('publicationApiDocs (pure)', () => {
 	test('two paired hosts, custom and default v2 path → exact URLs', () => {
 		const registry: RegistryFile = {
@@ -116,7 +120,16 @@ describe('publicationApiDocs (pure)', () => {
 				? { v1: '/api/v1', v2: '/api/v2', from: 'draft' }
 				: { v1: null, v2: DEFAULT_API_PATHS.v2, from: 'default' },
 		);
-		expect(docs).toEqual([
+		// Every entry also carries init's whole list (10 v2 addresses, +1 when v1 is served).
+		expect(docs.map((entry) => entry.urls.length)).toEqual([11, 10]);
+		expect(docs[0]?.urls[0]).toEqual({
+			id: 'v2.health',
+			api: 'v2',
+			url: 'https://mujerymemoria.org/api/v2/health',
+			kind: 'json',
+			loaded_by: null,
+		});
+		expect(withoutUrls(docs)).toEqual([
 			{
 				name: 'pub_custom',
 				public_url: 'https://mujerymemoria.org',
@@ -149,7 +162,7 @@ describe('publicationApiDocs (pure)', () => {
 			v2: DEFAULT_API_PATHS.v2,
 			from: 'draft',
 		});
-		expect(publicationApiDocs(registry, [stored])).toEqual([
+		expect(withoutUrls(publicationApiDocs(registry, [stored]))).toEqual([
 			{
 				name: record.name,
 				public_url: 'https://archive.example.org',

@@ -125,6 +125,7 @@ function harness(options: HarnessOptions = {}) {
 		now: () => Date.now(),
 		probePublicGate: unused('probePublicGate'),
 		probeAfterRulesApplied: unused('probeAfterRulesApplied'),
+		publicApiDocs: () => [],
 	};
 	const module = createPublicationHostsWidget(async () => {
 		counts.loads += 1;

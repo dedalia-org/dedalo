@@ -157,6 +157,89 @@ describe('PUBLICATION_HOSTS WIDGET', function () {
 	});
 
 	describe('readout', function () {
+		it('the host card lists EVERY public address init fetched: labelled by id, http(s) links as text, the default paths said', async function () {
+			const urls = [
+				{
+					id: 'v2.health',
+					api: 'v2',
+					url: 'https://www.example.test/v2/health',
+					kind: 'json',
+					loaded_by: null,
+				},
+				{
+					id: 'v2.swagger.css',
+					api: 'v2',
+					url: 'https://www.example.test/v2/docs/swagger/swagger-ui.css',
+					kind: 'css',
+					loaded_by: 'v2.swagger',
+				},
+				{ id: 'v1.docs', api: 'v1', url: 'javascript:alert(1)', kind: 'html', loaded_by: null },
+			];
+			const self = build_widget(
+				ok_value([build_host({ public_api: { urls, paths_from: 'default' } })], false),
+			);
+			const content = await mount(self);
+
+			const block = content.querySelector('.publication_host .public_api_urls');
+			assert.ok(block, 'the addresses block renders (for a non-root admin too)');
+			const rows = [...block.querySelectorAll('.dd_row[data-id]')];
+			assert.deepEqual(
+				rows.map((row) => row.dataset.id),
+				['v2.health', 'v2.swagger.css', 'v1.docs'],
+				'every address, in the order the server sent (init order)',
+			);
+			for (const row of rows) {
+				const key = `publication_hosts_api_url_${row.dataset.id.replace(/\./g, '_')}`;
+				assert.isString(labels()[key], `${key} is served by the catalogs`);
+				assert.strictEqual(
+					row.querySelector('.dd_k').textContent,
+					labels()[key],
+					'labelled by its id',
+				);
+			}
+			const link = rows[0].querySelector('a.public_api_url');
+			assert.strictEqual(link.getAttribute('href'), urls[0].url, 'the address is the link');
+			assert.strictEqual(link.textContent, urls[0].url, 'and its text');
+			assert.strictEqual(link.target, '_blank');
+			assert.strictEqual(link.rel, 'noopener noreferrer');
+			assert.strictEqual(rows[2].querySelector('a'), null, 'a non-http(s) address is never a link');
+			assert.include(
+				block.textContent,
+				labels().publication_hosts_public_api_default_paths,
+				'paths from the defaults are said so',
+			);
+		});
+
+		it('no public_api (no public URL, an older server): no addresses block', async function () {
+			const content = await mount(build_widget(ok_value([build_host({ public_api: null })])));
+			assert.strictEqual(content.querySelector('.public_api_urls'), null);
+			const drafted = await mount(
+				build_widget(
+					ok_value([
+						build_host({
+							public_api: {
+								urls: [
+									{
+										id: 'v2.docs',
+										api: 'v2',
+										url: 'https://www.example.test/v2/docs',
+										kind: 'html',
+										loaded_by: null,
+									},
+								],
+								paths_from: 'draft',
+							},
+						}),
+					]),
+				),
+			);
+			assert.notInclude(
+				drafted.querySelector('.public_api_urls').textContent,
+				labels().publication_hosts_public_api_default_paths,
+				'paths from the paired draft are facts: no default note',
+			);
+		});
+
 		it('a registry the server could not read is a loud state: reason shown, no card, no control', async function () {
 			const self = build_widget(
 				panel_value({ state: 'registry_invalid', reason: 'invalid_json' }, null),

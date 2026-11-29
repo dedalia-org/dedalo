@@ -29,6 +29,9 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { DEFAULT_API_PATHS } from '../../publication/host_agent/src/provision/layout.ts';
+import { publicApiUrls } from '../../publication/host_agent/src/provision/public_urls.ts';
+import { publicationApiDocs } from '../../src/core/area_maintenance/widgets/publication_api.ts';
 import {
 	FIRST_USE_NEXT,
 	loadDefaultSetupDeps,
@@ -116,6 +119,7 @@ const ROOT_ROW_KEYS = [
 	'nginx_map',
 	'pairing_proved',
 	'probe',
+	'public_api',
 	'public_probe',
 	'public_url',
 	'qualities',
@@ -131,6 +135,7 @@ const ADMIN_ROW_KEYS = [
 	'name',
 	'nginx_map',
 	'pairing_proved',
+	'public_api',
 	'public_probe',
 	'public_url',
 	'rules',
@@ -319,6 +324,7 @@ function harness(
 			calls.push(`probeAfterRulesApplied:${name}`);
 			return { ...PROBED };
 		},
+		publicApiDocs: (registry) => publicationApiDocs(registry, []),
 		...over,
 	};
 	const module = createPublicationHostsWidget(async () => {
@@ -519,6 +525,35 @@ describe('get_value (panel)', () => {
 			state: 'ok',
 			detail: 'not_applicable',
 		});
+	});
+
+	test("every row carries init's whole public address list (any admin); none without a public_url; a failing builder never blanks the panel", async () => {
+		const h = harness([record('pub_a'), record('pub_b', { public_url: null })]);
+		for (const principal of [ROOT, ADMIN]) {
+			const [a, b] = rows(await panel(h, principal));
+			const panelOf = (
+				a as { public_api: { urls: { id: string; url: string }[]; paths_from: string } }
+			).public_api;
+			expect(panelOf.paths_from).toBe('default');
+			expect(panelOf.urls.map((entry) => entry.url)).toEqual(
+				publicApiUrls('https://www.museum.test', { v2: DEFAULT_API_PATHS.v2, v1: null }).map(
+					(entry) => entry.url,
+				),
+			);
+			expect(panelOf.urls.find((entry) => entry.id === 'v2.swagger.css')).toMatchObject({
+				loaded_by: 'v2.swagger',
+				kind: 'css',
+			});
+			expect((b as { public_api: unknown }).public_api).toBeNull();
+		}
+		const broken = harness([record('pub_a')], {
+			publicApiDocs: () => {
+				throw new Error('engine bug');
+			},
+		});
+		const [row] = rows(await panel(broken));
+		expect((row as { public_api: unknown }).public_api).toBeNull();
+		expect((row as { name: string }).name).toBe('pub_a');
 	});
 
 	test('a non-root global admin: readable, but no address, no private path, no edit fields', async () => {

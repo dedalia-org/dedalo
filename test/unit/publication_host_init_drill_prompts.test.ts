@@ -11,13 +11,24 @@
  * as init/tty.ts prints it and requires the drill to have an answer for it — the right KIND of
  * answer (the password for a password, the access code for the code, a name where no default is
  * offered, the offered default otherwise).
+ *
+ * AND THE DRILL JUDGES INIT'S LAST SCREEN (clarity plan P4, 2026-11-29): lastScreenProblems reads the
+ * screen init/final_screen.ts really prints — rendered here from that module for one drafted host —
+ * and passes it only when, before First use, API v2 says it is not installed yet (nothing fetched)
+ * and, after it, every fetched address is [ok]. Every other shape is a red drill.
  */
 import { describe, expect, test } from 'bun:test';
+import type { PublicProbeRequest } from '../../publication/host_agent/src/provision/exec_contract.ts';
 import {
 	API_QUESTIONS,
 	allApiQuestions,
 } from '../../publication/host_agent/src/provision/init/api_questions.ts';
-import { PROMPTS } from '../../scripts/publication_host_init_drill.ts';
+import {
+	buildFinalScreen,
+	finalScreenLines,
+} from '../../publication/host_agent/src/provision/init/final_screen.ts';
+import { lastScreenProblems, PROMPTS } from '../../scripts/publication_host_init_drill.ts';
+import { deriveDraft, proposeDraft } from '../../src/core/publication_host/drafts.ts';
 
 const SECRETS = { dbPassword: 'DRILL-DB-PASSWORD', apiWebUserCode: 'DRILL-WEB-CODE' };
 
@@ -95,5 +106,108 @@ describe('the drill has an answer for every question init types', () => {
 	test('MUTATION GUARD: a label the drill does not know gets NO answer (the gate can go red)', () => {
 		expect(drillAnswer('v2 database user: ')).toBeUndefined();
 		expect(drillAnswer('v1 API entity: ')).toBeUndefined();
+	});
+});
+
+/* ── the last screen ───────────────────────────────────────────────────────────────── */
+
+const DOMAIN = 'example.org';
+
+/** What a working v2 answers for each address (status, content type), by path. */
+function working(request: PublicProbeRequest): string {
+	const type = request.path.endsWith('/health')
+		? 'application/json'
+		: request.path.endsWith('.css')
+			? 'text/css'
+			: request.path.endsWith('.js')
+				? 'application/javascript'
+				: request.path.endsWith('/openapi.yaml')
+					? 'application/yaml'
+					: 'text/html; charset=utf-8';
+	return `200\t${type}\t`;
+}
+
+/** init's last screen for a one-machine v1+v2 draft, as the pty shows it (CRLF, a colour code). */
+function screen(
+	installed: { v2: boolean; v1: boolean },
+	answer: (request: PublicProbeRequest) => string = working,
+): string {
+	const { draft } = proposeDraft(
+		{
+			domain: DOMAIN,
+			machines: 'one',
+			listenHost: '',
+			apis: 'v1_and_v2',
+			engineAccount: 'ded_museo',
+			mediaRoot: '/srv/dedalo_media',
+			databases: ['web_museum'],
+		},
+		{ drafts: [], registry: { version: 1, hosts: [] } },
+	);
+	const derived = deriveDraft(draft);
+	if (!('layout' in derived)) throw new Error(derived.issue.message);
+	const layout = derived.layout;
+	const built = buildFinalScreen(
+		{
+			layout,
+			vhost: null,
+			accounts: [],
+			pairing: 'not_paired',
+			pairName: 'x',
+			rerun: 'sh install.sh x',
+		},
+		{
+			probe: (request) => ({ code: 0, stdout: answer(request), stderr: '' }),
+			grants: () => ({ code: 1, stdout: '', stderr: '' }),
+			exists: (path) =>
+				path === layout.state.apis.v2.current
+					? installed.v2
+					: path === layout.v1?.dirs.current
+						? installed.v1
+						: false,
+		},
+	);
+	return ['provision init: converged', ...finalScreenLines(built)]
+		.map((line) => `\x1b[0m${line}\r`)
+		.join('\n');
+}
+
+describe("the drill judges init's last screen", () => {
+	test('before First use: API v2 not installed yet, nothing fetched — passes as not_installed, red as installed', () => {
+		const before = screen({ v2: false, v1: false });
+		expect(lastScreenProblems(before, DOMAIN, 'not_installed')).toEqual([]);
+		expect(lastScreenProblems(before, DOMAIN, 'installed')).toContain(
+			'after First use, API v2 is said to be not installed',
+		);
+	});
+
+	test('after First use: every fetched address [ok] passes (v1 still not installed is fine); as not_installed it is red', () => {
+		const after = screen({ v2: true, v1: false });
+		expect(lastScreenProblems(after, DOMAIN, 'installed')).toEqual([]);
+		expect(lastScreenProblems(after, DOMAIN, 'not_installed').length).toBeGreaterThan(0);
+		expect(lastScreenProblems(screen({ v2: true, v1: true }), DOMAIN, 'installed')).toEqual([]);
+	});
+
+	test('MUTATION GUARD: one address that does not answer as it should, or no screen at all, is red', () => {
+		const blank = screen({ v2: true, v1: false }, (request) =>
+			request.path.endsWith('swagger-ui-bundle.js') ? '404\ttext/html\t' : working(request),
+		);
+		const problems = lastScreenProblems(blank, DOMAIN, 'installed');
+		expect(problems).toHaveLength(1);
+		expect(problems[0]).toContain('swagger-ui-bundle.js');
+		// A screen that lists the addresses but never says v2 is not installed yet is red too.
+		const unsaid = screen({ v2: false, v1: false })
+			.split('\n')
+			.filter((line) => !line.includes('API v2 is not installed on this host yet'))
+			.join('\n');
+		expect(lastScreenProblems(unsaid, DOMAIN, 'not_installed')).toEqual([
+			'before First use, API v2 is not said to be not installed yet',
+		]);
+		expect(lastScreenProblems('provision init: converged\n', DOMAIN, 'installed')).toEqual([
+			`init printed no last screen for ${DOMAIN}`,
+		]);
+		expect(
+			lastScreenProblems(screen({ v2: false, v1: false }), 'other.org', 'not_installed'),
+		).toEqual(['init printed no last screen for other.org']);
 	});
 });

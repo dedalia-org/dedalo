@@ -126,9 +126,14 @@ block, init asks for the names.
 
 When the API configuration files are missing, init asks, once for both APIs:
 
-1. where MariaDB is: the socket file it found (`/run/mysqld/mysqld.sock` on Debian and Ubuntu,
-   `/var/lib/mysql/mysql.sock` on RHEL, Rocky and Alma) is proposed, and Enter keeps it. Type
-   `none` for a MariaDB on another machine: init then asks its host and port;
+1. where MariaDB is, **only when init cannot know it**. When it finds the local socket file
+   (`/run/mysqld/mysqld.sock` on Debian and Ubuntu, `/var/lib/mysql/mysql.sock` on RHEL, Rocky and
+   Alma), init says so instead of asking: *API v2 reaches MariaDB through the socket file
+   /run/mysqld/mysqld.sock, found on this server (not asked)*. It asks only when it finds no
+   socket file, or when you chose the network for v1 (`api_config.v1_db_transport=tcp`): then it
+   proposes the file it found, and `none` (a MariaDB on another machine) asks its host and port.
+   For a MariaDB on another machine on a server that also runs one, set `DB_HOST` and `DB_PORT`
+   and empty `DB_SOCKET` in API v2's configuration file after the run;
 2. the name of the read-only account. For v1, Enter keeps the same account (one account serves
    both APIs);
 3. its password, typed without echo, twice; and, for v1 only, the access code
@@ -232,8 +237,12 @@ command again after First use to see every address fetched. A later run of the s
 by title: `init will do: …`, `you decide: …`, `only you can do: …`.
 
 The panel's host row shows *Reachable* and *Pairing* green, and after **First use** the
-*Media rules*, *API v2* (and *API v1*) and *Public gate* rows. The public URLs, on the site's
-own domain, are the ones init's last screen fetched; open them in a browser too:
+*Media rules*, *API v2* (and *API v1*) and *Public gate* rows. Under **Public API addresses** the
+same row lists every address init's last screen fetched, each one a link: the health answer, the
+documentation page, the OpenAPI description, the Swagger UI and Scalar pages with each file they
+load, and API v1's documentation page when the host serves v1. When no panel draft is paired to
+the host, the row says the paths are the defaults. The public URLs, on the site's own domain, are
+those; open them in a browser too:
 
 | URL | What answers |
 | --- | --- |

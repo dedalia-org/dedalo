@@ -14,6 +14,7 @@ import { ui } from '../../../../common/js/ui.js';
 import { check_row, fact_row, section } from '../../update_code/js/render_update_status.js';
 import { has_media_copy } from './media_copy_view.js';
 import { probe_facts } from './probe_view.js';
+import { render_public_api } from './public_api_view.js';
 import { render_api_lockstep, render_runtime_invalid } from './render_api_lockstep.js';
 import { render_new_host } from './render_new_host.js';
 
@@ -37,7 +38,8 @@ import { render_new_host } from './render_new_host.js';
  *   }
  *   HostPanelRow carries `qualities` and `probe` (non-secret registry fields)
  *   for the edit form, and `public_probe` (phase 6: the last public-URL probe
- *   verdict, beside its `public_gate` check).
+ *   verdict, beside its `public_gate` check). `public_api` (any admin): every
+ *   public address init fetched for the host (public_api_view.js).
  *   `bun` is {expected, reported}: the work system's pinned Bun beside the
  *   host's running Bun (both fact rows); the `bun_version` check judges them.
  *   `nginx_map` is the host-wide nginx media map (provision init §13.4):
@@ -358,6 +360,9 @@ const render_host = function (self, host, is_root, body_response, parent) {
 	for (const [label_key, fallback, value] of probe_facts(host)) {
 		fact_row(facts, get_label[label_key] || fallback, value, false);
 	}
+
+	// every public address init fetched for this host (clarity plan P4: never guess a path)
+	render_public_api(card, host.public_api);
 
 	if (is_root) {
 		render_actions(self, host, card, body_response);

@@ -362,3 +362,9 @@ and the agent client's re-pair log lines print the same filled command. Supersed
 `<engine user>` as a redirection and a bare `bun` is "command not found" under sudo. Gates:
 `test/unit/publication_host_door_tripwire.test.ts`, the client suite
 `test_publication_hosts.js`.
+
+## Addendum 2026-11-29 — `public_api` on every host row
+
+Each host row gains `public_api` (`{urls, paths_from}` or `null`): every public API address
+`provision init`'s last screen fetches for the host. Shape and gates:
+`WC-2026-11-28-publication-api-docs-from-pairing` (addendum 2026-11-29).

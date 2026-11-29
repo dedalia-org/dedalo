@@ -26,6 +26,7 @@ import {
 	allApiQuestions,
 	connectionFact,
 	databaseIntroLines,
+	foundSocketFact,
 	SECRET_PROMPTS,
 } from '../src/provision/init/api_questions';
 import {
@@ -79,6 +80,8 @@ describe('every typed question explains itself (clarity plan §3.2, held for wha
 			...databaseIntroLines({ v2: ['web_a'], v1: null, apis: ['v2'] }),
 			connectionFact('v1', { socket: '/run/mysqld/mysqld.sock', host: 'localhost', port: '3306' }),
 			connectionFact('v1', { socket: null, host: '127.0.0.1', port: '3306' }),
+			foundSocketFact('v2', '/run/mysqld/mysqld.sock'),
+			foundSocketFact('v1', '/run/mysqld/mysqld.sock'),
 			...['localhost', '127.0.0.1', '10.0.0.9'].flatMap((host) =>
 				accountStatementLines({
 					user: 'web_ro',
@@ -211,11 +214,10 @@ const asked = (prompter: { readonly asked: string[] }) =>
 	prompter.asked.map((line) => line.replace(/^(visible|secret) /, ''));
 
 describe('one conversation for both APIs', () => {
-	test('names from the draft, a local socket: 3 visible questions (2 answered by Enter) and 2 secrets — the same account and password in both', async () => {
+	test('names from the draft, a local socket: 2 visible questions (1 answered by Enter) and 2 secrets — the same account and password in both', async () => {
 		const run = converse({ databases: { v2: ['web_a', 'web_b'], v1: 'web_b' } });
 		const typed = await run.typed;
 		expect(asked(run.prompter)).toEqual([
-			P.v2.socket,
 			P.v2.user,
 			P.v1.user,
 			P.v2.password,
@@ -283,7 +285,6 @@ describe('one conversation for both APIs', () => {
 		const run = converse({}, { [P.v2.names]: ' web_a , web_b ,' });
 		const typed = await run.typed;
 		expect(asked(run.prompter)).toEqual([
-			P.v2.socket,
 			P.v2.names,
 			P.v1.db,
 			P.v2.user,
@@ -311,7 +312,7 @@ describe('one conversation for both APIs', () => {
 			port: null,
 		});
 		const none = converse(
-			{ databases: { v2: ['a'] }, v1: null },
+			{ found: null, databases: { v2: ['a'] }, v1: null },
 			{ [P.v2.socket]: NO_SOCKET, [P.v2.host]: 'db.internal' },
 		);
 		expect((await none.typed)?.v2).toMatchObject({
@@ -336,6 +337,29 @@ describe('one conversation for both APIs', () => {
 		expect(typed?.v1).toMatchObject({ socket: null, host: 'db.internal', port: '3307' });
 	});
 
+	test('never ask what the machine knows: a socket found is SAID, not asked — and asked again only when the operator decided v1 over TCP', async () => {
+		const known = converse({ databases: { v2: ['a'], v1: 'a' } });
+		const typed = await known.typed;
+		expect(asked(known.prompter)).not.toContain(P.v2.socket);
+		expect(asked(known.prompter)).not.toContain(P.v1.socket);
+		expect(known.said).toContain(foundSocketFact('v2', '/run/mysqld/mysqld.sock'));
+		expect(typed?.v2).toMatchObject({ socket: '/run/mysqld/mysqld.sock', host: 'localhost' });
+		expect(known.said.join('\n')).not.toContain(`Why this is asked: ${API_QUESTIONS.v2.socket.why}`);
+		// v2 alone, a socket found: nothing about where MariaDB is is asked.
+		const alone = converse({ databases: { v2: ['a'] }, v1: null });
+		expect((await alone.typed)?.v2?.socket).toBe('/run/mysqld/mysqld.sock');
+		expect(asked(alone.prompter)).toEqual([P.v2.user, P.v2.password]);
+		// The operator said v1 goes over the network: the found socket is contradicted, so v2 is asked (proposing it).
+		const contradicted = converse(
+			{ v1: { transport: 'tcp' }, databases: { v2: ['a'], v1: 'a' } },
+			{ [P.v2.socket]: NO_SOCKET, [P.v2.host]: 'db.internal' },
+		);
+		const typedTcp = await contradicted.typed;
+		expect(asked(contradicted.prompter).slice(0, 3)).toEqual([P.v2.socket, P.v2.host, P.v2.port]);
+		expect(contradicted.prompter.asked[0]).toBe(`visible ${P.v2.socket}`);
+		expect(typedTcp?.v1).toMatchObject({ socket: null, host: 'db.internal' });
+	});
+
 	test('a different v1 account: its password is asked, and it is the one v1 gets', async () => {
 		const run = converse(
 			{ databases: { v2: ['a'], v1: 'b' } },
@@ -351,7 +375,8 @@ describe('one conversation for both APIs', () => {
 	test('v1 alone (v2.env already there): the account is asked in the general words, once', async () => {
 		const run = converse({ v2: false, databases: { v1: 'web_a' } });
 		const typed = await run.typed;
-		expect(asked(run.prompter)).toEqual([P.v1.socket, P.v2.user, P.v2.password, P.v1.webUserCode]);
+		expect(asked(run.prompter)).toEqual([P.v2.user, P.v2.password, P.v1.webUserCode]);
+		expect(run.said).toContain(foundSocketFact('v1', '/run/mysqld/mysqld.sock'));
 		expect(typed?.v2).toBeUndefined();
 		expect(typed?.v1).toMatchObject({
 			user: 'web_ro',

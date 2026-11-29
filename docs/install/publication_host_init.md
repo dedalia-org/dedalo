@@ -281,7 +281,7 @@ init writes the declaration, you give it the draft.
 `--questions` shows the whole conversation before you start it:
 
 ```text
-provision init: the 6 questions this host would be asked, in order (nothing was changed, nothing was typed):
+provision init: the 5 questions this host would be asked, in order (nothing was changed, nothing was typed):
   1. the group that may reach the publication agent (dedalo_pubagent)  (a numbered choice)
        Why: …
        1) … (recommended)
@@ -289,12 +289,13 @@ provision init: the 6 questions this host would be asked, in order (nothing was 
        to answer it without being asked: --decide account.engine_group=<act | manual>
        what this means and how to fix it: https://dedalo.dev/docs/v7/install/publication_host_troubleshooting/#init-account-engine-group
   …
-provision init: 6 in all: numbered choices 2 (of them confirmed by typing yes: 1), typed values 2, secrets 1, yes-or-no 1
+provision init: 5 in all: numbered choices 2 (of them confirmed by typing yes: 1), typed values 1, secrets 1, yes-or-no 1
 ```
 
 The list is made by running init's own questions with nobody answering: a choice takes what
 Enter takes, a secret is not asked for. Another answer than Enter's can bring another question
-(*TCP* instead of the socket file asks the host and the port). When something only you can do
+(*TCP* for v1 brings back the question of where v2 reaches MariaDB). What init finds on the
+host is said, never asked: the local MariaDB socket file is one such fact. When something only you can do
 stops the run first (a missing virtual host), the list ends there and says so.
 
 ## Where a stop is explained {#where-a-stop-is-explained}
@@ -354,7 +355,8 @@ fetch. init says exactly that, lists the addresses and names what pushes them:
 ```
 
 Run init again after **First use** (the same command: nothing is changed, the screen is
-printed again) to see every address fetched.
+printed again) to see every address fetched. The panel's host row lists the same addresses,
+under **Public API addresses**.
 
 **The certificate.** When the web server presents a certificate that is not trusted for the
 site, init says so once, then fetches the addresses without that check so their answers still

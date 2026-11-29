@@ -23,8 +23,9 @@
  *
  * ONE DERIVATION WITH INIT (clarity plan P4). The two addresses come out of the agent's
  * `provision/public_urls.ts` publicApiUrls — the list `provision init` fetches through the web
- * server on its last screen — so the page init proved is the page the button opens. Gate:
- * test/unit/publication_host_final_urls_native.test.ts.
+ * server on its last screen — so the page init proved is the page the button opens. Each entry
+ * also carries that WHOLE list (`urls`), which the publication_hosts widget shows on the paired
+ * host's card. Gate: test/unit/publication_host_final_urls_native.test.ts.
  *
  * `publication_api_v2_url` = DEDALO_PUBLICATION_API_V2_URL: an explicit override for a v2
  * API that was NOT paired through the panel. It must be an absolute http(s) address
@@ -36,12 +37,38 @@
 import { DEFAULT_API_PATHS } from '../../../../publication/host_agent/src/provision/layout.ts';
 import {
 	DOCS_PAGE_ID,
+	type PublicUrl,
 	publicApiUrls,
 	publicUrlOf,
 } from '../../../../publication/host_agent/src/provision/public_urls.ts';
 import { deriveDraft, pairedRecord, type StoredDraft } from '../../publication_host/drafts.ts';
 import type { RegistryFile } from '../../publication_host/registry.ts';
 import type { WidgetModule } from './support.ts';
+
+/**
+ * One public address of a paired host's APIs — an entry of the list `provision init` fetches on
+ * its last screen (public_urls.ts PublicUrl, its plain-words `what` left to the client's labels).
+ */
+export interface PublicApiAddress {
+	/** Stable id (`v2.health`, `v2.docs`, `v2.swagger.css`, `v1.docs`…): the client labels by it. */
+	id: string;
+	api: 'v2' | 'v1';
+	url: string;
+	kind: PublicUrl['kind'];
+	/** The page that loads this file (by id), null for a page or an answer. */
+	loaded_by: string | null;
+}
+
+/** The wire form of init's list (same entries, same order). */
+export function publicApiAddresses(urls: readonly PublicUrl[]): PublicApiAddress[] {
+	return urls.map((entry) => ({
+		id: entry.id,
+		api: entry.api,
+		url: entry.url,
+		kind: entry.kind,
+		loaded_by: entry.loadedBy ?? null,
+	}));
+}
 
 /** One paired host's docs launchers. */
 export interface PublicationApiDocsEntry {
@@ -55,6 +82,11 @@ export interface PublicationApiDocsEntry {
 	v1_docs_url: string | null;
 	/** Where the paths come from: the paired panel draft, or the agent's defaults. */
 	paths_from: 'draft' | 'default';
+	/**
+	 * EVERY address init's last screen fetches for this host (WC-2026-11-28 addendum
+	 * 2026-11-29), in init's order; [] without a public_url.
+	 */
+	urls: PublicApiAddress[];
 }
 
 /** One host's API mount paths and where they come from. */
@@ -107,6 +139,7 @@ export function publicationApiDocs(
 			v2_docs_url: publicUrlOf(urls, DOCS_PAGE_ID.v2),
 			v1_docs_url: publicUrlOf(urls, DOCS_PAGE_ID.v1),
 			paths_from: paths.from,
+			urls: publicApiAddresses(urls),
 		};
 	});
 }

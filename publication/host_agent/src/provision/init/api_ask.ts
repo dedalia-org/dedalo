@@ -3,7 +3,9 @@
  * api_questions.ts) — one conversation for both APIs, so nothing is asked twice:
  *
  *   1. what the questions are about, and the databases the draft already names (facts, not asked);
- *   2. where MariaDB is: ONE question when a socket file is used (host and port only without one);
+ *   2. where MariaDB is: NOT asked when discovery found the local socket file and nothing
+ *      contradicts it (v1 was not decided over TCP) — said as a fact (owner 2026-11-29: never ask
+ *      what the machine knows); else ONE question (host and port only without a socket);
  *      v1 follows v2's answer when both are configured in this run and reach MariaDB the same way;
  *   3. the database names, ONLY when the draft names none;
  *   4. why the account is the APIs' own and read-only, then its name; for v1, Enter keeps that
@@ -31,6 +33,7 @@ import {
 	accountStatementLines,
 	connectionFact,
 	databaseIntroLines,
+	foundSocketFact,
 } from './api_questions';
 import { MARIADB_SOCKET_CANDIDATES, MARIADB_TCP_HOST, MARIADB_TCP_PORT } from './constants';
 import type { DraftDatabases } from './draft';
@@ -99,14 +102,31 @@ async function overNetwork(ask: Asker, api: 'v2' | 'v1'): Promise<Connection> {
 	return { socket: null, host, port };
 }
 
-/** v2: the socket file discovery found is proposed; `none` (or nothing found and Enter) asks host and port. */
-async function v2Connection(ask: Asker, found: string | null): Promise<Connection> {
-	const socket = await ask.visible(API_QUESTIONS.v2.socket, found ?? '');
+/** The socket discovery found, when nothing contradicts it: v1 was not decided over TCP. */
+function knownSocket(need: ApiNeed): string | null {
+	return need.v1?.transport === 'tcp' ? null : need.found;
+}
+
+/**
+ * v2: the socket file discovery found is a FACT, said and not asked, unless the operator decided v1
+ * over TCP (MariaDB may then be elsewhere): the question comes back, proposing that file. `none`
+ * (or nothing found and Enter) asks host and port.
+ */
+async function v2Connection(ask: Asker, need: ApiNeed): Promise<Connection> {
+	const known = knownSocket(need);
+	if (known !== null) {
+		ask.say([foundSocketFact('v2', known)]);
+		return { socket: known, host: 'localhost', port: DEFAULT_PORT };
+	}
+	const socket = await ask.visible(API_QUESTIONS.v2.socket, need.found ?? '');
 	if (socket === '' || socket === NO_SOCKET) return overNetwork(ask, 'v2');
 	return { socket, host: 'localhost', port: DEFAULT_PORT };
 }
 
-/** v1: its transport is already decided. It follows v2's answer when both reach MariaDB the same way. */
+/**
+ * v1: its transport is already decided. It follows v2's answer when both reach MariaDB the same
+ * way; on its socket, the file discovery found is a fact; asked only when none was found.
+ */
 async function v1Connection(
 	ask: Asker,
 	transport: 'socket' | 'tcp',
@@ -118,10 +138,16 @@ async function v1Connection(
 		return v2;
 	}
 	if (transport === 'tcp') return overNetwork(ask, 'v1');
-	const socket = await ask.visible(
-		API_QUESTIONS.v1.socket,
-		found ?? MARIADB_SOCKET_CANDIDATES[0] ?? null,
-	);
+	return v1Socket(ask, found);
+}
+
+/** v1 on its socket: the file discovery found is a fact; asked (proposing the first candidate) only without one. */
+async function v1Socket(ask: Asker, found: string | null): Promise<Connection> {
+	if (found !== null) {
+		ask.say([foundSocketFact('v1', found)]);
+		return { socket: found, host: 'localhost', port: DEFAULT_PORT };
+	}
+	const socket = await ask.visible(API_QUESTIONS.v1.socket, MARIADB_SOCKET_CANDIDATES[0] ?? null);
 	return { socket, host: 'localhost', port: DEFAULT_PORT };
 }
 
@@ -176,7 +202,7 @@ async function converse(ask: Asker, need: ApiNeed): Promise<ApiTyped> {
 	);
 
 	// Where MariaDB is, and which databases.
-	const v2Conn = need.v2 ? await v2Connection(ask, need.found) : null;
+	const v2Conn = need.v2 ? await v2Connection(ask, need) : null;
 	const names = need.v2 ? await v2Names(ask, need.databases) : null;
 	const v1Conn =
 		need.v1 !== null ? await v1Connection(ask, need.v1.transport, need.found, v2Conn) : null;

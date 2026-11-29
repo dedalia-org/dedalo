@@ -146,6 +146,18 @@ export function connectionFact(
 		: `  API ${api} reaches MariaDB over the network at ${connection.host}, port ${connection.port}`;
 }
 
+/**
+ * The socket file discovery found, said INSTEAD of asking it (owner 2026-11-29: never ask what the
+ * machine knows). Says how to have it asked after all, for a MariaDB on another machine.
+ */
+export function foundSocketFact(api: 'v2' | 'v1', socket: string): string {
+	const elsewhere =
+		api === 'v2'
+			? "For a MariaDB on another machine, set DB_HOST and DB_PORT and empty DB_SOCKET in API v2's configuration file after the run"
+			: 'For a MariaDB on another machine, choose the network in how v1 reaches MariaDB';
+	return `  API ${api} reaches MariaDB through the socket file ${socket}, found on this server (not asked). ${elsewhere}`;
+}
+
 /** Why the account is created at this host part (accountHostPart's three answers). */
 function hostPartReason(hostPart: string): string {
 	if (hostPart === 'localhost')

@@ -755,6 +755,20 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-11-29-publication-api-unreleased-build`.
 
+- **Publication host install no longer asks for the MariaDB socket file it found, and the panel lists every public address init fetched.**
+
+    - **Not asked what the server already says.** When `provision init` finds the local MariaDB
+      socket file, it states it (*API v2 reaches MariaDB through the socket file …, found on this
+      server (not asked)*) instead of asking you to confirm it. It still asks when it finds none,
+      or when you chose the network for API v1. A one-machine install from the panel's draft now
+      asks five questions instead of six.
+    - **The panel shows the addresses.** Maintenance › Publication hosts lists, on each paired
+      host, every public API address init's last screen fetches (health, documentation, OpenAPI
+      description, the Swagger UI and Scalar pages and their files, API v1's documentation when
+      served), each one a link, so you never have to work out a path.
+
+    Wire contract: `WC-2026-11-28-publication-api-docs-from-pairing`.
+
 - **Publication host install: the draft names the databases; the database account is asked once, read-only, with the statements that create it.**
 
     The public APIs of a publication host read the published data from MariaDB. Until now the

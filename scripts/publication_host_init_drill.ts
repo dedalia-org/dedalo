@@ -351,6 +351,114 @@ export async function drivePty(
 	return { code, transcript, answered };
 }
 
+/* ── init's last screen (final_screen.ts) ──────────────────────────────────────────── */
+
+/** What the drill expects of API v2 on the last screen: its release pushed (First use), or not yet. */
+export type V2Expectation = 'installed' | 'not_installed';
+
+/** The terminal text without colour codes or carriage returns (the pty adds both). */
+function plainLines(transcript: string): string[] {
+	const ansi = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*[A-Za-z]`, 'g');
+	return transcript.replace(ansi, '').replace(/\r/g, '').split('\n');
+}
+
+/*
+ * THE LAST SCREEN, JUDGED (clarity plan P4): init's final lines, from `The public addresses of
+ * <domain>` to the pairing line. Before First use (no release pushed) API v2 must say it is not
+ * installed yet and list its addresses, unfetched; after it every fetched address must be `[ok]`
+ * and the count line must agree. Any `[NOT OK]` line, a missing screen, an API v1 neither fetched
+ * nor said to be not installed, are problems. [] = the screen is what it should be.
+ */
+
+/** The lines of the last screen of `domain` (after its first line, before the pairing line), or why there are none. */
+function lastScreenOf(transcript: string, domain: string): string[] | string {
+	const lines = plainLines(transcript);
+	const start = lines.findLastIndex((line: string) =>
+		line.startsWith(`The public addresses of ${domain}, fetched`),
+	);
+	if (start < 0) return `init printed no last screen for ${domain}`;
+	const end = lines.findIndex((line, index) => index > start && line.startsWith('Pairing: '));
+	if (end < 0) return `the last screen of ${domain} has no pairing line`;
+	return lines.slice(start + 1, end);
+}
+
+/** What the screen says, read once. */
+interface ScreenRead {
+	readonly screen: readonly string[];
+	readonly okRows: readonly string[];
+	readonly notOk: readonly string[];
+}
+
+const okRowsOf = (read: ScreenRead, api: string): number =>
+	read.okRows.filter((line) => line.includes(`(API ${api}, `)).length;
+
+const saysNotInstalled = (read: ScreenRead, api: string): boolean =>
+	read.screen.some((line) =>
+		line.trim().startsWith(`API ${api} is not installed on this host yet`),
+	);
+
+/** Before First use: v2 said to be not installed, its addresses listed, nothing fetched. */
+function beforeFirstUse(read: ScreenRead): string[] {
+	const listed = read.screen.some((line) => /^ {6}https?:\/\/\S+\/health {2}\(API v2, /.test(line));
+	return [
+		...(saysNotInstalled(read, 'v2')
+			? []
+			: ['before First use, API v2 is not said to be not installed yet']),
+		...(read.okRows.length === 0
+			? []
+			: [`before First use, ${read.okRows.length} addresses were fetched`]),
+		...(listed ? [] : ['before First use, the v2 addresses are not listed']),
+	];
+}
+
+/** After First use: v2 fetched, every fetched address [ok], and the count line says so. */
+function afterFirstUse(read: ScreenRead): string[] {
+	const problems = [
+		...(saysNotInstalled(read, 'v2')
+			? ['after First use, API v2 is said to be not installed']
+			: []),
+		...(okRowsOf(read, 'v2') === 0 ? ['after First use, no API v2 address was fetched [ok]'] : []),
+	];
+	const fetched = read.okRows.length + read.notOk.length;
+	const counted = read.screen.some(
+		(line) => line.trim() === `All ${fetched} fetched addresses answer as they should.`,
+	);
+	if (read.notOk.length === 0 && !counted)
+		problems.push(`the count line does not say all ${fetched} fetched addresses answer`);
+	return problems;
+}
+
+/** v1, when served: fetched [ok], or said to be not installed. */
+function v1Problems(read: ScreenRead): string[] {
+	const served = read.screen.some((line) => line.includes('/docu/ui/'));
+	return served && okRowsOf(read, 'v1') === 0 && !saysNotInstalled(read, 'v1')
+		? ['API v1 is neither fetched [ok] nor said to be not installed']
+		: [];
+}
+
+/**
+ * THE LAST SCREEN, JUDGED (see the block above): [] = the screen is what it should be.
+ */
+export function lastScreenProblems(
+	transcript: string,
+	domain: string,
+	v2: V2Expectation,
+): string[] {
+	const screen = lastScreenOf(transcript, domain);
+	if (typeof screen === 'string') return [screen];
+	const trimmed = screen.map((line) => line.trimStart());
+	const read: ScreenRead = {
+		screen,
+		okRows: screen.filter((_line, index) => trimmed[index]?.startsWith('[ok]')),
+		notOk: screen.filter((_line, index) => trimmed[index]?.startsWith('[NOT OK]')),
+	};
+	return [
+		...read.notOk.map((line) => `an address does not answer as it should: ${line.trim()}`),
+		...(v2 === 'not_installed' ? beforeFirstUse(read) : afterFirstUse(read)),
+		...v1Problems(read),
+	];
+}
+
 /* ── the source, the Bun mirror ────────────────────────────────────────────────────── */
 
 /** The source's closed layout, read from install.sh's own SOURCE_MANIFEST line (held equal to the TS one by its gate). */
@@ -1233,6 +1341,12 @@ async function guidedInstall(
 		run.answered.includes('apply changes'),
 		`${instance}: init never asked to apply its changes; answered ${run.answered.join(', ')}\n${run.transcript.slice(-4000)}`,
 	);
+	// A first install: no release was pushed yet, so the last screen says so (and fetches nothing).
+	const screen = lastScreenProblems(run.transcript, domain, 'not_installed');
+	check(
+		screen.length === 0,
+		`${instance}: the last screen is wrong: ${screen.join('; ')}\n${run.transcript.slice(-4000)}`,
+	);
 	return run.transcript;
 }
 
@@ -1326,6 +1440,50 @@ export const LEGS: readonly Leg[] = Object.freeze([
 				.slice(before)
 				.filter((p) => p.phase === 'done');
 			check(changed.length === 0, `the re-run changed ${changed.map((p) => p.item).join(', ')}`);
+		},
+	},
+	{
+		name: 'last-screen-after-first-use',
+		family: 'both',
+		required: true,
+		what: "after a v2 release is pushed through the agent (what the panel's First use does), a re-run of init fetches every public API v2 address through the web server and every one answers [ok]; v1, never pushed, is said to be not installed yet",
+		async run(ctx) {
+			const socket = `/run/dedalo_publication_host/${INSTANCE}/agent.sock`;
+			const built = await miniV2Release(ctx, 'fu1');
+			// The bundle is written here; on Debian the host is a container: the agent call runs there.
+			const release = { ...built, file: `/root/mini_v2_fu1.tar.gz` };
+			await copyIn(ctx, built.file, release.file);
+			const posted = await agentPost(
+				ctx,
+				socket,
+				INSTANCE,
+				'/publication/host_agent/v1/releases/v2',
+				release,
+			);
+			check(
+				posted.status === 200,
+				`release.install ${release.id} answered ${posted.status}: ${posted.body}`,
+			);
+			try {
+				await must(
+					ctx,
+					`for i in $(seq 1 60); do curl -sk --max-time 5 --resolve ${DOMAIN}:443:127.0.0.1 https://${DOMAIN}/dedalo/publication/server_api/v2/health 2>/dev/null | grep -q '"release":"fu1"' && exit 0; sleep 0.5; done; exit 1`,
+					'v2 answers its /health through the web server',
+				);
+				const done = await ctx.runner.sh(
+					`${rerunSh(INSTANCE, `/home/${DOMAIN}`, '-- --yes --no-pair')} </dev/null`,
+				);
+				check(done.code === 0, `the re-run exited ${done.code}\n${done.out}${done.err}`);
+				const problems = lastScreenProblems(done.out, DOMAIN, 'installed');
+				check(
+					problems.length === 0,
+					`the last screen after First use: ${problems.join('; ')}\n${done.out.slice(-4000)}`,
+				);
+			} finally {
+				// The next legs expect no v2 of this instance answering.
+				const unit = await instanceUnits(ctx, INSTANCE);
+				await ctx.runner.sh(`systemctl stop ${unit.v2Unit}`, { timeoutMs: 60_000 });
+			}
 		},
 	},
 	{
@@ -3329,7 +3487,19 @@ async function miniV2Release(ctx: Ctx, marker: string): Promise<MiniRelease> {
 		'serve({',
 		"\thostname: process.env.HOST ?? '127.0.0.1',",
 		'\tport: Number(process.env.PORT),',
-		"\tfetch: (req) => (new URL(req.url).pathname.endsWith('/health') ? Response.json({ status: 'ok', release: Release.marker, pad: Release.pad }) : new Response('not found', { status: 404 })),",
+		// Every address init's last screen fetches answers with the type it is judged by (the
+		// documentation pages, their files, the OpenAPI description), so a re-run of init after the
+		// push can prove its screen [ok] through the web server.
+		'\tfetch: (req) => {',
+		'\t\tconst path = new URL(req.url).pathname;',
+		"\t\tif (path.endsWith('/health')) return Response.json({ status: 'ok', release: Release.marker, pad: Release.pad });",
+		"\t\tconst typed = (type) => new Response(Release.marker, { headers: { 'content-type': type } });",
+		"\t\tif (path.endsWith('.css')) return typed('text/css; charset=utf-8');",
+		"\t\tif (path.endsWith('.js')) return typed('application/javascript; charset=utf-8');",
+		"\t\tif (path.endsWith('/openapi.yaml')) return typed('application/yaml');",
+		"\t\tif (/\\/docs(\\/swagger|\\/scalar)?$/.test(path)) return typed('text/html; charset=utf-8');",
+		"\t\treturn new Response('not found', { status: 404 });",
+		'\t},',
 		'});',
 		'',
 	].join('\n');

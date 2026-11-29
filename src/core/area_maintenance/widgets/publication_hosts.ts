@@ -66,6 +66,12 @@
  * (rules.ts nginxMapPanel: expected, applied, host hash, contribution count, managed, drift)
  * and, when it is non-null, the `nginx_map` CHECK (host_status.ts withNginxMapCheck).
  *
+ * THE PUBLIC API ADDRESSES (clarity plan P4, 2026-11-29). Each row carries `public_api`: EVERY
+ * address `provision init`'s last screen fetches for that host (the agent's public_urls.ts, through
+ * publication_api.ts publicationApiDocs — the same paths, from the paired panel draft or the
+ * defaults) — so the operator never guesses a path. Gate:
+ * test/unit/publication_host_final_urls_native.test.ts (panel row == init's list).
+ *
  * Hosts are ADDED by the pairing path (core/publication_host/pair_flow.ts): the CLI
  * `scripts/publication_host_pair.ts` on the work host, or — two machines — the panel's
  * `pair_package` (publication_host_setup.ts: root only, a sealed package that must complete a
@@ -140,6 +146,7 @@ import {
 import { registryError } from '../../publication_host/wire.ts';
 import type { ReconcileReport } from '../../reconcile/registry.ts';
 import { type Principal, SUPERUSER_ID } from '../../security/permissions.ts';
+import type { PublicApiAddress, PublicationApiDocsEntry } from './publication_api.ts';
 import {
 	createSetupActions,
 	draftRows,
@@ -162,9 +169,17 @@ export type ServedHostRow = Omit<HostPanelRow, 'address_label'> & {
 	 * `invalid`: what the other instances on that host contribute) — no topology below root.
 	 */
 	nginx_map: NginxMapPanel | ReducedNginxMapPanel | null;
+	/** Every public address init's last screen fetches for this host; null: no public_url. */
+	public_api: PublicApiPanel | null;
 	qualities?: string[] | null;
 	probe?: ProbePaths;
 };
+
+/** A row's public API addresses, and where their paths come from. */
+export interface PublicApiPanel {
+	urls: PublicApiAddress[];
+	paths_from: PublicationApiDocsEntry['paths_from'];
+}
 
 /** The non-root view of the map: this instance's own state only. */
 export type ReducedNginxMapPanel = Omit<NginxMapPanel, 'host_hash' | 'contributions' | 'invalid'>;
@@ -232,6 +247,8 @@ export interface PublicationHostsDeps {
 	probePublicGate(name: string): Promise<GateProbe>;
 	/** Phase 6: the same, after apply_rules — never throws (an `unknown` verdict instead). */
 	probeAfterRulesApplied(name: string): Promise<GateProbe>;
+	/** Every host's public API addresses (publication_api.ts publicationApiDocs over the drafts). */
+	publicApiDocs(registry: RegistryFile): PublicationApiDocsEntry[];
 }
 
 export type DepsLoader = () => Promise<PublicationHostsDeps>;
@@ -259,6 +276,8 @@ export async function loadDefaultDeps(): Promise<PublicationHostsDeps> {
 	// (server.ts boot warning, update/status.ts readLiveBunPin) — no single-reader claim.
 	const { bunPinOf } = await import('../../update/code_restore.ts');
 	const { projectRoot } = await import('../../../config/env.ts');
+	const apiDocs = await import('./publication_api.ts');
+	const { loadDrafts } = await import('../../publication_host/drafts.ts');
 	return {
 		registryPath,
 		loadRegistry,
@@ -289,6 +308,15 @@ export async function loadDefaultDeps(): Promise<PublicationHostsDeps> {
 		now: () => Date.now(),
 		probePublicGate: (name) => probePublicGate(name),
 		probeAfterRulesApplied: (name) => probeAfterRulesApplied(name),
+		publicApiDocs: (registry) => {
+			// The drafts only refine the paths (publication_api.ts loadPublicationApiDocs): an
+			// unreadable drafts store leaves every host on the defaults, said by `paths_from`.
+			let drafts: ReturnType<typeof loadDrafts>['drafts'] = [];
+			try {
+				drafts = loadDrafts().drafts;
+			} catch {}
+			return apiDocs.publicationApiDocs(registry, drafts);
+		},
 	};
 }
 
@@ -482,11 +510,41 @@ function servedRow(
 	record: PublicationHostRecord,
 	isRoot: boolean,
 	nginxMap: NginxMapPanel | null,
+	publicApi: PublicApiPanel | null,
 ): ServedHostRow {
 	if (isRoot)
-		return { ...row, nginx_map: nginxMap, qualities: record.qualities, probe: record.probe };
+		return {
+			...row,
+			nginx_map: nginxMap,
+			public_api: publicApi,
+			qualities: record.qualities,
+			probe: record.probe,
+		};
 	const { address_label: _topology, ...reduced } = row;
-	return { ...reduced, nginx_map: reducedMap(nginxMap) };
+	return { ...reduced, nginx_map: reducedMap(nginxMap), public_api: publicApi };
+}
+
+/** The addresses never blank the panel: a failure to build them shows rows without them. */
+function publicApiDocsOrNone(
+	deps: PublicationHostsDeps,
+	registry: RegistryFile,
+): PublicationApiDocsEntry[] {
+	try {
+		return deps.publicApiDocs(registry);
+	} catch (error) {
+		console.error('[publication_hosts] public API addresses failed', error);
+		return [];
+	}
+}
+
+/** One host's addresses from the docs entries (null: no public_url, so nothing to fetch). */
+export function publicApiPanelOf(
+	docs: readonly PublicationApiDocsEntry[],
+	name: string,
+): PublicApiPanel | null {
+	const entry = docs.find((candidate) => candidate.name === name);
+	if (entry === undefined || entry.urls.length === 0) return null;
+	return { urls: entry.urls, paths_from: entry.paths_from };
 }
 
 /** Drops the host-wide facts (other instances on that host) from a non-root row's map. */
@@ -500,6 +558,7 @@ async function hostRow(
 	record: PublicationHostRecord,
 	deps: PublicationHostsDeps,
 	isRoot: boolean,
+	publicApi: PublicApiPanel | null,
 ): Promise<ServedHostRow> {
 	const secrets = deps.secretPresenceOutcome(record.name);
 	const status = dialable(record, secrets) ? await readStatus(record.name, deps) : notDialled();
@@ -515,7 +574,7 @@ async function hostRow(
 	// contributes no map state either. The map's state is a CHECK (host_status.ts
 	// withNginxMapCheck), so a map not loaded is counted like every other red line.
 	const nginxMap = row.pairing_proved ? readMapPanel(record, status, deps) : null;
-	return servedRow(withNginxMapCheck(row, nginxMap), record, isRoot, nginxMap);
+	return servedRow(withNginxMapCheck(row, nginxMap), record, isRoot, nginxMap, publicApi);
 }
 
 /** The host's last public-URL probe from the panel's ONE runtime read, or never probed. */
@@ -574,7 +633,11 @@ export async function publicationHostsValue(
 		};
 	}
 	const now = deps.now();
-	const hosts = (await Promise.all(read.file.hosts.map((record) => hostRow(record, deps, isRoot))))
+	const docs = publicApiDocsOrNone(deps, read.file);
+	const rows = read.file.hosts.map((record) =>
+		hostRow(record, deps, isRoot, publicApiPanelOf(docs, record.name)),
+	);
+	const hosts = (await Promise.all(rows))
 		.map((row) => withMediaCopyCheck(row, panelRuntime.runtime, now))
 		.map((row) => attachProbe(row, rowProbe(panelRuntime, row.name), now, PROBE_MAX_AGE_MS));
 	return {

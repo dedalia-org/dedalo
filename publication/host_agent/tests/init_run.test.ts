@@ -18,7 +18,7 @@ import { EXIT, run } from '../src/provision/cli';
 import type { ExecResult } from '../src/provision/exec_contract';
 import type { DraftDeclaration } from '../src/provision/init/draft';
 import { vhostSha8 } from '../src/provision/init/draft';
-import { allApiQuestions } from '../src/provision/init/api_questions';
+import { allApiQuestions, foundSocketFact } from '../src/provision/init/api_questions';
 import { classifyDecision } from '../src/provision/init/decision_class';
 import { lastKept } from '../src/provision/init/draft_kept';
 import { registeredDecisionItem } from '../src/provision/init/pair';
@@ -2289,9 +2289,8 @@ describe("the API databases: the draft carries only their NAMES; the account is 
     const w = localMariadb();
     const prompter = typed(w);
     expect(await init(w, firstRun(w, { ...DRAFT, databases: DATABASES }))).toBe(EXIT.OK);
-    // One connection question, one account (Enter keeps it for v1), one password, v1's code.
+    // The socket found is said, never asked; one account (Enter keeps it for v1), one password, v1's code.
     expect(questions(prompter)).toEqual([
-      `visible ${P.v2.socket}`,
       `visible ${P.v2.user}`,
       `visible ${P.v1.user}`,
       `secret ${P.v2.password}`,
@@ -2303,6 +2302,7 @@ describe("the API databases: the draft carries only their NAMES; the account is 
     expect(reportOf(w, 'api_config.v2_env').join('\n')).toContain('needs a MariaDB it can reach: one answers on this server (its socket file is /run/mysqld/mysqld.sock)');
     expect(v2Env(w)).toContain("DB_SOCKET='/run/mysqld/mysqld.sock'");
     expect(out).toContain('  API v1 reaches MariaDB through the socket file /run/mysqld/mysqld.sock');
+    expect(w.out).toContain(foundSocketFact('v2', '/run/mysqld/mysqld.sock'));
     expect(out).toContain('as the work system named them in the draft (not asked): web_museum, web_shop');
     // Why read-only, and why not the work system's account.
     expect(out).toContain('It is NOT the account the work system uses, and it must be able to READ only');
@@ -2869,7 +2869,6 @@ describe('`provision init --questions`: every question this host would be asked,
   const REFERENCE_QUESTIONS: readonly { readonly kind: string; readonly title: string }[] = [
     { kind: 'choice', title: 'the group that may reach the publication agent (ded_museo_pubagent)' },
     { kind: 'confirm', title: 'Apply these <n> changes?' },
-    { kind: 'value', title: P_LABELS.socket },
     { kind: 'typed_choice', title: "add the instance's include to /etc/apache2/sites-enabled/example.org.conf" },
     { kind: 'value', title: P_LABELS.user },
     { kind: 'secret', title: P_LABELS.password },
@@ -2881,9 +2880,9 @@ describe('`provision init --questions`: every question this host would be asked,
     const listed = census(w).map(row => ({ kind: row.kind, title: row.title.replace(/^Apply these \d+ changes\?$/, 'Apply these <n> changes?') }));
     const byTitle = (rows: readonly { kind: string; title: string }[]) => [...rows].sort((a, b) => (a.title < b.title ? -1 : 1));
     expect(byTitle(listed)).toEqual(byTitle(REFERENCE_QUESTIONS));
-    expect(listed.length).toBeLessThanOrEqual(6);
+    expect(listed.length).toBeLessThanOrEqual(5);
     // What the panel knows is never asked: no database name, no entity, no work system, no account of the host.
-    expect(listed.map(row => row.title).join('\n')).not.toMatch(/Databases API v2 reads|entity|checkout|host for API|port for API/i);
+    expect(listed.map(row => row.title).join('\n')).not.toMatch(/Databases API v2 reads|entity|checkout|host for API|port for API|socket file for API/i);
   });
 
   test('…and the real run on that host asks exactly those, converges, pairs by itself and writes the entity nowhere but where v1 would read it', async () => {
