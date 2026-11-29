@@ -813,7 +813,7 @@
 	"publication_hosts_map_host_hash": "Хеш общей карты сервера",
 	"publication_hosts_new_draft": "Создать черновик",
 	"publication_hosts_new_title": "Новый сервер публикации",
-	"publication_hosts_none": "Нет сопряжённых серверов публикации. Сопрягите сервер на этой машине с помощью sudo -u <engine user> bun run dedalo:pair-publication-host.",
+	"publication_hosts_none": "Нет сопряжённых серверов публикации. Сопрягите сервер на этой машине с помощью ${command}.",
 	"publication_hosts_note_bun_version": "Хост публикации должен работать точно на той версии Bun, которая закреплена в этой рабочей системе. Установите эту версию на хост и перезапустите агент.",
 	"publication_hosts_open": "Открыть панель серверов публикации",
 	"publication_hosts_pair": "Сопрячь",

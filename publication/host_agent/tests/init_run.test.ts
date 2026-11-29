@@ -19,7 +19,9 @@ import type { ExecResult } from '../src/provision/exec_contract';
 import type { DraftDeclaration } from '../src/provision/init/draft';
 import { vhostSha8 } from '../src/provision/init/draft';
 import { allApiQuestions } from '../src/provision/init/api_questions';
+import { classifyDecision } from '../src/provision/init/decision_class';
 import { lastKept } from '../src/provision/init/draft_kept';
+import { registeredDecisionItem } from '../src/provision/init/pair';
 import { decodeJournal, encodeRecord } from '../src/provision/init/journal_format';
 import { parseRestoreconDryRun } from '../src/provision/init/parse/selinux';
 import type { InitWorld, Unasked } from '../src/provision/init/run';
@@ -46,7 +48,10 @@ import { restoreconTargets, selinuxRules } from '../src/provision/selinux';
 import { envelopePcre, NGINX_MAP_PINS } from '../src/rules/directives';
 import { renderHostMap } from '../src/rules/host_map';
 import { instanceFingerprint } from '../src/security/pairing';
+import type { PublicUrl } from '../src/provision/public_urls';
+import { publicApiUrls } from '../src/provision/public_urls';
 import { fixture } from './fixtures/init/load';
+import { PANEL_ONE_MACHINE_DRAFT } from './fixtures/init_drafts';
 import { jargonIn } from './fixtures/init_jargon';
 import type { FakeOs } from './support/provision_fake_host';
 import { FAKE_TOKEN, FakeInitHost } from './support/provision_fake_host';
@@ -66,6 +71,8 @@ const WEB_CODE = 'web-user-code-123';
 const MARKER = 'vhost_reference';
 
 const sha = (text: string) => createHash('sha256').update(text).digest('hex');
+/** The typed questions' labels the ratchet names (API v2). */
+const P_LABELS = SECRET_PROMPTS.v2;
 const OK: ExecResult = { code: 0, stdout: '', stderr: '' };
 
 /* ── the two host profiles ───────────────────────────────────────────────────────── */
@@ -610,7 +617,7 @@ describe('case 1: a fresh host converges; a second run is all right with zero mu
       expect(await init(w, ['test', '--yes'])).toBe(EXIT.OK);
       expect(w.out.find(line => line.startsWith('2. will change'))).toBe('2. will change (0)');
       expect(hostMutations(w).slice(before)).toEqual([]);
-      expect(w.out.at(-1)).toBe("provision init: instance 'test' is right; nothing was changed");
+      expect(w.out).toContain("provision init: instance 'test' is right; nothing was changed");
     });
   }
 });
@@ -698,7 +705,7 @@ describe("case 1c: an optional decision answered with its default `skip` holds n
     expect(w.err.join('\n')).not.toContain('skipping leaves required items undone');
     // Without a terminal the typed secrets stay open: exit 3 names them (keep_ref waits for them, as it should).
     expect(code).toBe(EXIT.REFUSED);
-    expect(w.err.at(-1) ?? '').toContain(`write ${join(w.layout.state.apis.v2.shared, 'v2.env')}`);
+    expect(w.err.at(-2) ?? '').toContain(`write ${join(w.layout.state.apis.v2.shared, 'v2.env')}`);
     // Everything before them ran: the vhost include is in, the logs left as they are.
     expect(w.host.body(w.profile.vhost)).toContain(`IncludeOptional ${w.layout.instanceDir}/web.apache.conf`);
   });
@@ -783,7 +790,7 @@ describe('case 4: --yes without a TTY', () => {
       expect(w.host.calls.some(call => call.startsWith('setsebool'))).toBe(false);
       // The secrets became decisions: nothing typed, nothing written.
       expect(w.host.lstat(join(w.layout.state.apis.v2.shared, 'v2.env'))).toBeNull();
-      const refusal = w.err.at(-1) ?? '';
+      const refusal = w.err.at(-2) ?? '';
       expect(refusal).toStartWith('provision init: REFUSED — still open:');
       // Named by TITLE; an id appears only where a script needs it — each open decision's --decide line.
       expect(refusal).toContain('how v1 reaches MariaDB');
@@ -926,7 +933,7 @@ describe('case 9: an aborted prompt writes nothing for that item', () => {
     expect(await init(w, firstRun(w))).toBe(EXIT.REFUSED);
     expect(w.host.lstat(join(w.layout.state.apis.v2.shared, 'v2.env'))).toBeNull();
     expect(journalText(w)).not.toContain('api_config.v2_env');
-    expect(w.err.at(-1)).toContain(`write ${join(w.layout.state.apis.v2.shared, 'v2.env')}`);
+    expect(w.err.at(-2)).toContain(`write ${join(w.layout.state.apis.v2.shared, 'v2.env')}`);
   });
 
   test('a decision aborted: the vhost is not edited', async () => {
@@ -969,7 +976,7 @@ describe('case 9b: a refused provision apply answered `manual` stops what depend
     expect(code).toBe(EXIT.REFUSED);
     expect(w.host.lstat(join(w.layout.state.apis.v2.shared, 'v2.env'))).toBeNull();
     expect(journalText(w)).not.toContain('api_config.v2_env');
-    const refusal = w.err.at(-1) ?? '';
+    const refusal = w.err.at(-2) ?? '';
     expect(refusal).toContain(`not done: write ${join(w.layout.state.apis.v2.shared, 'v2.env')}`);
     expect(refusal).toContain(
       'they wait for provision apply is refused, which you chose to do by hand',
@@ -1480,6 +1487,42 @@ describe('B5: a work engine on this machine', () => {
     const w = withEngine();
     w.host.pairResult = { code: 3, stdout: '', stderr: "provision: 'test' is already registered. Use `replace`" };
     expect(await init(w, firstRun(w))).toBe(EXIT.REFUSED);
+    expect(w.err.join('\n')).toContain('--decide pair.engine=replace');
+  });
+
+  /** The work system holds the name for ANOTHER agent: `add` is refused, `replace` goes through. */
+  function nameTaken(w: World): void {
+    const taken: ExecResult = { code: 3, stdout: '', stderr: "provision: 'test' is already registered. Use `replace`" };
+    Object.defineProperty(w.host, 'pairResult', { get: () => (w.host.pairCalls.at(-1)?.verb === 'replace' ? OK : taken) });
+  }
+
+  test("'already registered' ON A TERMINAL: asked right then, a numbered choice confirmed by typing — replace pairs again and the run converges", async () => {
+    const w = withEngine();
+    nameTaken(w);
+    const prompter = scriptedPrompter(operator(w, { 'pair.engine': 'replace' }));
+    w.prompter = prompter;
+    expect(await init(w, firstRun(w))).toBe(EXIT.OK);
+    expect(prompter.asked).toContain('choose pair.engine');
+    expect(w.host.pairCalls.map(call => [call.verb, call.dryRun])).toEqual([
+      ['add', true],
+      ['replace', true],
+      ['replace', false],
+    ]);
+    expect(w.out.filter(line => line.startsWith('[done] pair.engine'))).toHaveLength(1);
+    expect(w.err.join('\n')).not.toContain('pair.engine');
+    expect(w.out.at(-2)).toBe("Pairing: this host is paired with the work system as 'test'.");
+    // The question as the terminal shows it: its why, what each option does, replace typed.
+    const item = registeredDecisionItem('test', [{ id: 'replace', label: 'x', resolves: 'replace', confirm: 'typed', effect: 'y' }]);
+    expect(classifyDecision(item)).toEqual({ kind: 'typed', enter: null });
+    expect(item.noRecommendation).toContain('init cannot tell');
+  });
+
+  test("…answered \"leave the existing registration\": nothing is replaced; the run says it is not paired and how to replace later", async () => {
+    const w = withEngine();
+    nameTaken(w);
+    w.prompter = scriptedPrompter(operator(w, { 'pair.engine': 'skip' }));
+    expect(await init(w, firstRun(w))).toBe(EXIT.REFUSED);
+    expect(w.host.pairCalls.map(call => call.verb)).toEqual(['add']);
     expect(w.err.join('\n')).toContain('--decide pair.engine=replace');
   });
 });
@@ -2032,7 +2075,7 @@ describe('P2 in a whole run', () => {
     // Init answered it, not the operator: nothing is done this time (no confirmation even asked).
     expect(hostMutations(w).length).toBe(mutationsBefore);
     expect(w.prompter.asked?.some(line => line.startsWith('confirm '))).toBe(false);
-    expect(w.err.at(-1)).toContain(
+    expect(w.err.at(-2)).toContain(
       'these need your action before anything is done: provision apply is refused',
     );
     const at = w.out.findIndex(line => line.startsWith('needs your action ('));
@@ -2155,7 +2198,7 @@ describe('declaration.write answered "keep the file on this server" (the draft d
       ),
     ).toEqual([]);
     expect(w.host.pairCalls).toEqual([]);
-    const refusal = w.err.at(-1) ?? '';
+    const refusal = w.err.at(-2) ?? '';
     expect(refusal).toStartWith('provision init: REFUSED — not done: ');
     expect(refusal).toContain(
       `they wait for the draft differs from ${DECLARATION}, which you chose to do by hand`,
@@ -2205,7 +2248,7 @@ describe('provision.apply refused by a hand-edited file: init never answers it a
     expect(code).toBe(EXIT.REFUSED);
     expect(hostMutations(w).length).toBe(before);
     expect(w.prompter.asked?.some((line) => line.includes('provision.apply'))).toBe(false);
-    expect(w.err.at(-1)).toContain(
+    expect(w.err.at(-2)).toContain(
       'these need your action before anything is done: a provisioned file was edited by hand',
     );
   });
@@ -2455,6 +2498,466 @@ describe('a re-run WITHOUT --draft still knows the work system and the databases
     await init(w, firstRun(w, DRAFT, ['--no-pair']));
     expect(lastKept(decodeJournal(journalText(w)).records)).toEqual({});
     expect(journalText(w).split('\n').filter(line => line.includes('"draft.kept"'))).toHaveLength(2);
+  });
+});
+
+describe('P4: the last screen — the end is proved from outside', () => {
+  // Measured 2026-11-28: a run ended "converged"; the operator guessed the addresses and found in a
+  // browser that the v2 documentation page opened blank (the page 200, its script 404).
+  const P = SECRET_PROMPTS;
+  const TYPES: Record<string, string> = { json: 'application/json', html: 'text/html; charset=utf-8', css: 'text/css', script: 'application/javascript', yaml: 'application/yaml' };
+  const GRANT_SELECT = "GRANT USAGE ON *.* TO `web_user`@`localhost` IDENTIFIED BY PASSWORD '*2470C0C06DEE42FD1618BB99005ADCA2EC9D1E19'\nGRANT SELECT ON `web\\_db`.* TO `web_user`@`localhost`\n";
+  const urlsOf = (w: World) =>
+    publicApiUrls('https://example.org', { v2: (w.layout.site as NonNullable<AgentLayout['site']>).v2ApiPath, v1: w.layout.site?.v1?.apiPath ?? null });
+  /** The screen: everything after the run's own last line. */
+  const screen = (w: World) => w.out.slice(w.out.findIndex(line => line.startsWith("provision init: instance 'test' ")) + 1);
+  /** The work system pushed its releases: each API's `current` link exists. */
+  function pushApis(w: World, apis: readonly ('v2' | 'v1')[] = ['v2', 'v1']): void {
+    if (apis.includes('v2')) w.host.seedLink(w.layout.state.apis.v2.current, 'releases/7.0.0_aaaaaaa');
+    if (apis.includes('v1') && w.layout.v1 !== null) w.host.seedLink(w.layout.v1.dirs.current, 'releases/7.0.0_aaaaaaa');
+  }
+  /** The web server answers every address as it should, but for `over` (URL tail → curl's line). */
+  function webAnswers(w: World, over: Record<string, string> = {}): void {
+    for (const entry of urlsOf(w)) {
+      const tail = Object.keys(over).find(key => entry.path.endsWith(key));
+      w.host.probeAnswers.set(entry.path, tail === undefined ? `200\t${TYPES[entry.kind]}\t` : (over[tail] as string));
+    }
+  }
+  async function converged(w: World, draft: DraftDeclaration = DRAFT): Promise<World> {
+    useOperator(w);
+    expect(await init(w, firstRun(w, draft))).toBe(EXIT.OK);
+    return w;
+  }
+  async function again(w: World): Promise<number> {
+    rerunMode(w);
+    w.out.length = 0;
+    w.prompter = scriptedPrompter({ interactive: false });
+    return init(w, ['test', '--yes']);
+  }
+  const { v1: _v1, php_bin: _php, ...WITHOUT_V1 } = expectedDeclaration(PROFILES.debian);
+  const V2_ONLY: HostDeclaration = { ...WITHOUT_V1, site: { domain: 'example.org', os_family: 'debian' } };
+  const V2_ONLY_DRAFT: DraftDeclaration = { ...DRAFT, apis: 'v2_only' };
+
+  test('a FIRST install: the APIs are not installed yet — said exactly so, First use pushes them; nothing fetched, nothing "not ok"', async () => {
+    const w = await converged(makeWorld());
+    const lines = screen(w);
+    expect(lines[0]).toStartWith("The public addresses of example.org, fetched through the web server of this host as a visitor's browser would");
+    expect(lines).toContain('  API v2 is not installed on this host yet: the work system has pushed no release of it. That is how a first install ends, and nothing is wrong.');
+    expect(lines).toContain("  First use, in the work system's panel, pushes it. These addresses answer after that (run init again then to see them fetched):");
+    for (const entry of urlsOf(w)) expect(lines.some(line => line.startsWith(`      ${entry.url}  (`)), entry.id).toBe(true);
+    expect(lines.some(line => line.includes('API v1 is not installed on this host yet'))).toBe(true);
+    expect(w.host.probeCalls).toEqual([]);
+    expect(lines.join('\n')).not.toMatch(/NOT OK|\[ok\]/);
+    // …then the pairing state and the next step: the LAST lines of the run.
+    expect(w.out.slice(-2)).toEqual([
+      'Pairing: this host is not paired with a work system yet: the pairing command is above.',
+      "Next step: pair it, then in the work system open Maintenance, Publication hosts, find 'test' and press First use.",
+    ]);
+  });
+
+  test('the releases are pushed and everything answers: every address fetched THROUGH THE WEB SERVER of this host, each ok', async () => {
+    const w = await converged(makeWorld());
+    pushApis(w);
+    webAnswers(w);
+    const before = hostMutations(w).length;
+    expect(await again(w)).toBe(EXIT.OK);
+    const lines = screen(w);
+    const urls = urlsOf(w);
+    expect(urls).toHaveLength(11);
+    for (const entry of urls) expect(lines, entry.id).toContain(`  [ok]      ${entry.url}  (${entry.what}: HTTP 200)`);
+    expect(lines).toContain('  All 11 fetched addresses answer as they should.');
+    // The request: the site's own name, answered by this host, never anywhere else.
+    expect(w.host.probeCalls.map(call => call.path)).toEqual(urls.map(entry => entry.path));
+    expect(w.host.probeCalls.every(call => call.domain === 'example.org' && call.address === '127.0.0.1' && call.port === 443 && call.scheme === 'https' && !call.insecure)).toBe(true);
+    // Reading is all it does.
+    expect(hostMutations(w).slice(before)).toEqual([]);
+    expect(lines.join('\n')).not.toContain('NOT OK');
+  });
+
+  test("the documentation page answers but its files are 404: each is NAMED with what is wrong and the fix — and the run's exit is unchanged", async () => {
+    const w = await converged(makeWorld());
+    pushApis(w);
+    webAnswers(w, { 'swagger-ui.css': '404\tapplication/json\t', 'swagger-ui-bundle.js': '404\tapplication/json\t', 'standalone.js': '200\ttext/html\t' });
+    expect(await again(w)).toBe(EXIT.OK);
+    const lines = screen(w);
+    const bundle = urlsOf(w).find(entry => entry.id === 'v2.swagger.bundle') as PublicUrl;
+    const at = lines.indexOf(`  [NOT OK]  ${bundle.url}  (Swagger UI, its script: HTTP 404)`);
+    expect(at).toBeGreaterThan(0);
+    expect(lines[at + 1]).toBe('            what is wrong: the page answers but this file it loads does not, so the page opens blank');
+    expect(lines[at + 2]).toBe('            what to do: the API v2 release on this server lacks its documentation files: push API v2 again from the work system (Maintenance, Publication hosts, Push API releases)');
+    // A 200 that is the website's own page is not "ok" either.
+    const scalar = urlsOf(w).find(entry => entry.id === 'v2.scalar.standalone') as PublicUrl;
+    expect(lines[lines.indexOf(`  [NOT OK]  ${scalar.url}  (Scalar, its script: HTTP 200)`) + 1]).toContain('the website, not API v2, answers this address');
+    expect(lines).toContain('  3 of 11 fetched addresses do not answer as they should: each says above what to do.');
+    expect(lines).toContain(`  [ok]      ${urlsOf(w)[0]?.url}  (API v2, its health answer: HTTP 200)`);
+  });
+
+  test('a host that serves no API v1: none of its addresses is listed or fetched', async () => {
+    const w = await converged(makeWorld({ declaration: V2_ONLY }), V2_ONLY_DRAFT);
+    expect(screen(w).join('\n')).not.toContain('API v1');
+    pushApis(w);
+    webAnswers(w);
+    expect(await again(w)).toBe(EXIT.OK);
+    expect(w.host.probeCalls).toHaveLength(10);
+    expect(w.host.probeCalls.every(call => call.path.startsWith(`${w.layout.site?.v2ApiPath}/`))).toBe(true);
+    expect(screen(w)).toContain('  All 10 fetched addresses answer as they should.');
+    expect(screen(w).join('\n')).not.toContain('API v1');
+  });
+
+  test('v2 pushed, v1 not yet: v2 is fetched, v1 is "not installed yet"', async () => {
+    const w = await converged(makeWorld());
+    pushApis(w, ['v2']);
+    webAnswers(w);
+    expect(await again(w)).toBe(EXIT.OK);
+    expect(w.host.probeCalls).toHaveLength(10);
+    expect(screen(w).some(line => line.includes('API v1 is not installed on this host yet'))).toBe(true);
+  });
+
+  test('nothing answers on the port: said once per address with the unit to start — asked of the web server ONCE', async () => {
+    const w = await converged(makeWorld());
+    pushApis(w);
+    expect(await again(w)).toBe(EXIT.OK); // the fake's default: connection refused
+    expect(w.host.probeCalls).toHaveLength(1);
+    expect(screen(w).filter(line => line.includes("what is wrong: nothing answers at 127.0.0.1:443, where the site's vhost listens"))).toHaveLength(11);
+    expect(screen(w)).toContain('            what to do: start the web server: systemctl start apache2');
+  });
+
+  test('paired in this run: the screen says so, by the name the panel shows, and names First use', async () => {
+    const w = makeWorld();
+    w.host.users.set('dedalo', 1500);
+    w.host.accountGroups.set('dedalo', { primary: 1000, all: [1000] });
+    w.host.seedDir('/home/dedalo/v7/private');
+    Object.assign(w.host.entries.get('/home/dedalo/v7/private') as object, { uid: 1500, gid: 1000, mode: 0o700 });
+    const work = { checkout: '/home/dedalo/v7/master_dedalo', user: 'dedalo', bun: '/home/dedalo/.bun/bin/bun', private_dir: '/home/dedalo/v7/private' };
+    await converged(w, { ...DRAFT, work });
+    expect(w.out.slice(-2)).toEqual([
+      "Pairing: this host is paired with the work system as 'test'.",
+      "Next step: in the work system, open Maintenance, Publication hosts, find 'test' and press First use. It pushes the API releases and the media rules to this host and checks it.",
+    ]);
+    // A later run reads the pairing from the journal: still paired.
+    expect(await again(w)).toBe(EXIT.OK);
+    expect(w.out.at(-2)).toBe("Pairing: this host is paired with the work system as 'test'.");
+  });
+
+  describe('is the APIs\' MariaDB account really read-only? (asked of MariaDB, as that account)', () => {
+    function localMariadb(): World {
+      const w = makeWorld();
+      w.host.seedDir('/run/mysqld');
+      w.host.entries.set('/run/mysqld/mysqld.sock', { type: 'other' as never, uid: 0, gid: 0, mode: 0o777, body: '' });
+      return w;
+    }
+    const everywhere = (w: World) => [...w.out, ...w.err, ...w.host.calls, w.host.body(JOURNAL) ?? ''].join('\n');
+
+    test('SELECT only: said in one line; ONE check for the one account both APIs use; the password nowhere but the door', async () => {
+      const w = localMariadb();
+      w.host.grantsResult = { code: 0, stdout: GRANT_SELECT, stderr: '' };
+      await converged(w);
+      expect(w.out).toContain('the MariaDB account web_user can only read (SELECT): as it should be');
+      expect(w.host.grantsCalls).toEqual([{ socket: '/run/mysqld/mysqld.sock', host: 'localhost', port: '3306', user: 'web_user', password: PASSWORD }]);
+      expect(everywhere(w)).not.toContain(PASSWORD);
+      expect(everywhere(w)).not.toContain('2470C0C06DEE42FD'); // nor the hash MariaDB printed
+    });
+
+    test('an extra privilege: a plain WARNING naming it, with the REVOKE statement — the install still converged', async () => {
+      const w = localMariadb();
+      w.host.grantsResult = { code: 0, stdout: "GRANT ALL PRIVILEGES ON `web\\_db`.* TO `web_user`@`localhost` WITH GRANT OPTION\n", stderr: '' };
+      await converged(w);
+      const at = w.out.findIndex(line => line.startsWith('WARNING: the MariaDB account web_user can do more than read.'));
+      expect(at).toBeGreaterThan(0);
+      expect(w.out).toContain('    ALL PRIVILEGES on `web\\_db`.*');
+      expect(w.out).toContain("    REVOKE ALL PRIVILEGES ON `web\\_db`.* FROM 'web_user'@'localhost';");
+      expect(w.out).toContain("    REVOKE GRANT OPTION ON `web\\_db`.* FROM 'web_user'@'localhost';");
+      expect(w.err).toEqual([]);
+      expect(everywhere(w)).not.toContain(PASSWORD);
+    });
+
+    test('the account does not exist yet / MariaDB does not answer / no client: a NOTE, never a block', async () => {
+      for (const [result, reason] of [
+        [{ code: 1, stdout: '', stderr: "ERROR 1045 (28000): Access denied for user 'web_user'@'localhost' (using password: YES)" }, 'MariaDB refused the account: it does not exist yet, or its password is not the one typed here'],
+        [{ code: 1, stdout: '', stderr: "ERROR 2002 (HY000): Can't connect to local server through socket" }, 'MariaDB does not answer where the API configuration says it is'],
+        [{ code: 127, stdout: '', stderr: 'no MariaDB client' }, 'this server has no MariaDB command-line client (mariadb), so the check did not run'],
+      ] as const) {
+        const w = localMariadb();
+        w.host.grantsResult = result;
+        await converged(w);
+        expect(w.out.some(line => line.startsWith(`the MariaDB account web_user was not checked: ${reason}. Nothing is wrong with the install`)), reason).toBe(true);
+        expect(w.out.join('\n')).not.toContain('WARNING');
+        expect(w.out.join('\n')).not.toContain('Access denied');
+        expect(everywhere(w)).not.toContain(PASSWORD);
+      }
+    });
+
+    test('a different account for v1 is checked too; a run that writes no API configuration asks MariaDB nothing', async () => {
+      const w = localMariadb();
+      w.host.grantsResult = { code: 0, stdout: GRANT_SELECT, stderr: '' };
+      w.prompter = scriptedPrompter({ ...operator(w), visible: { ...VISIBLE, [P.v1.user]: 'web_v1' }, secrets: { ...SECRETS, [P.v1.password]: 'another-horse-battery' } });
+      expect(await init(w, firstRun(w))).toBe(EXIT.OK);
+      expect(w.host.grantsCalls.map(call => [call.user, call.password])).toEqual([
+        ['web_user', PASSWORD],
+        ['web_v1', 'another-horse-battery'],
+      ]);
+      expect(everywhere(w)).not.toContain('another-horse-battery');
+      const asked = w.host.grantsCalls.length;
+      expect(await again(w)).toBe(EXIT.OK);
+      expect(w.host.grantsCalls).toHaveLength(asked);
+      expect(w.out.join('\n')).not.toContain('MariaDB account');
+    });
+  });
+});
+
+describe("API v1's entity name: the work system knows it, the draft carries it, init never asks", () => {
+  const v1Config = (w: World) => w.host.body(join(w.layout.v1!.dirs.shared, 'server_config_api.php')) ?? '';
+
+  test("the draft's entity is written as API_ENTITY; without one, the instance name as before; never a question", async () => {
+    const w = makeWorld();
+    const prompter = scriptedPrompter(operator(w));
+    w.prompter = prompter;
+    expect(await init(w, firstRun(w, { ...DRAFT, entity: 'museo_arqueologico' }))).toBe(EXIT.OK);
+    expect(v1Config(w)).toContain("define('API_ENTITY', 'museo_arqueologico');");
+    expect(prompter.asked.join('\n')).not.toMatch(/entity/i);
+    const plain = makeWorld();
+    useOperator(plain);
+    expect(await init(plain, firstRun(plain))).toBe(EXIT.OK);
+    expect(v1Config(plain)).toContain("define('API_ENTITY', 'test');");
+  });
+
+  test('a name outside its grammar is refused with the draft, by key — never written', async () => {
+    for (const entity of ["mu'seo", 'mu seo', '', 'a'.repeat(81)]) {
+      const w = makeWorld();
+      useOperator(w);
+      expect(await init(w, firstRun(w, { ...DRAFT, entity })), entity).toBe(EXIT.REFUSED);
+      expect(w.err.join('\n')).toContain('entity: must be an entity name');
+      expect(hostMutations(w)).toEqual([]);
+    }
+  });
+
+  test('a re-run without --draft still knows it (the journal remembers it with the other draft-only keys)', async () => {
+    const w = makeWorld();
+    useOperator(w);
+    expect(await init(w, firstRun(w, { ...DRAFT, entity: 'museo' }))).toBe(EXIT.OK);
+    expect(lastKept(decodeJournal(w.host.body(JOURNAL) ?? '').records)).toEqual({ entity: 'museo' });
+    // v1's configuration is lost; the re-run writes it again, with the remembered entity.
+    w.host.entries.delete(join(w.layout.v1!.dirs.shared, 'server_config_api.php'));
+    rerunMode(w);
+    useOperator(w);
+    expect(await init(w, ['test'])).toBe(EXIT.OK);
+    expect(v1Config(w)).toContain("define('API_ENTITY', 'museo');");
+  });
+});
+
+describe('`provision init --questions`: every question this host would be asked, with its why and what each answer does', () => {
+  const PRIVATE = PANEL_ONE_MACHINE_DRAFT.work.private_dir;
+  /**
+   * THE REFERENCE HOST of the ratchet: Debian, Apache, a MariaDB on this server, Dédalo run by
+   * `ded_museo` under no service (the panel's `work` block names it) — a one-machine install as
+   * the panel's own block starts it.
+   */
+  function referenceHost(): World {
+    const { v1: _v1, php_bin: _php, ...rest } = expectedDeclaration(PROFILES.debian, { engine_group: PANEL_ONE_MACHINE_DRAFT.engine_group, media: PANEL_ONE_MACHINE_DRAFT.media });
+    const w = makeWorld({ declaration: { ...rest, site: { domain: 'example.org', os_family: 'debian' } } });
+    w.host.users.set('ded_museo', 1500);
+    w.host.groups.set('ded_museo', 1500);
+    w.host.accountGroups.set('ded_museo', { primary: 1500, all: [1500] });
+    w.host.seedDir(PRIVATE);
+    Object.assign(w.host.entries.get(PRIVATE) as object, { uid: 1500, gid: 1500, mode: 0o700 });
+    w.host.seedDir('/run/mysqld');
+    w.host.entries.set('/run/mysqld/mysqld.sock', { type: 'other' as never, uid: 0, gid: 0, mode: 0o777, body: '' });
+    return w;
+  }
+  const KIND_OF_WORDS: Record<string, string> = {
+    'a numbered choice': 'choice',
+    'a numbered choice, confirmed by typing yes': 'typed_choice',
+    'a value you type': 'value',
+    'a secret: typed twice, never shown': 'secret',
+    'yes or no': 'confirm',
+  };
+  /** The census as printed: `  N. <title>  (<how it is answered>)`. */
+  function census(w: World): { title: string; kind: string }[] {
+    return w.out.flatMap(line => {
+      const match = /^ {2}\d+\. (.*) {2}\(([^()]+)\)$/.exec(line);
+      return match === null ? [] : [{ title: match[1] as string, kind: KIND_OF_WORDS[match[2] as string] ?? `? ${match[2]}` }];
+    });
+  }
+  /** What a real run put to the scripted operator, in the census's words. */
+  function askedOf(prompter: { readonly asked: string[] }): { title: string | null; kind: string }[] {
+    return prompter.asked.flatMap((entry): { title: string | null; kind: string }[] => {
+      const [verb, ...rest] = entry.split(' ');
+      if (verb === 'choose') return [{ title: null, kind: 'choice' }];
+      if (verb === 'confirm') return [{ title: rest.join(' '), kind: 'confirm' }];
+      if (verb === 'visible') return [{ title: rest.join(' '), kind: 'value' }];
+      if (verb === 'secret') return [{ title: rest.join(' '), kind: 'secret' }];
+      return [];
+    });
+  }
+
+  test('a dry run: the questions listed, nothing changed, nothing typed, no report, no lock', async () => {
+    const w = makeWorld();
+    expect(await init(w, [...firstRun(w), '--questions'])).toBe(EXIT.OK);
+    expect(hostMutations(w)).toEqual([]);
+    expect(w.host.body(JOURNAL)).toBeUndefined();
+    expect(w.out.some(line => /^1\. already right/.test(line))).toBe(false);
+    expect(w.out[0]).toMatch(/^provision init: the \d+ questions this host would be asked, in order \(nothing was changed, nothing was typed\):$/);
+    expect(w.out.at(-1)).toMatch(/^provision init: \d+ in all: numbered choices \d+ \(of them confirmed by typing yes: \d+\), typed values \d+, secrets \d+, yes-or-no \d+$/);
+  });
+
+  test('every listed question carries its why; every choice its options, each with what it does', async () => {
+    const w = makeWorld();
+    await init(w, [...firstRun(w), '--questions']);
+    const listed = census(w);
+    expect(listed.length).toBeGreaterThanOrEqual(8);
+    const starts = w.out.flatMap((line, index) => (/^ {2}\d+\. /.test(line) ? [index] : []));
+    for (const [n, at] of starts.entries()) {
+      const block = w.out.slice(at, starts[n + 1] ?? w.out.length - 1);
+      expect(block[1], block[0]).toMatch(/^ {7}Why: \S/);
+      if (/numbered choice/.test(block[0] as string)) {
+        const options = block.flatMap((line, index) => (/^ {7}\d+\) /.test(line) ? [index] : []));
+        expect(options.length, block[0]).toBeGreaterThan(0);
+        for (const option of options) expect(block[option + 1], block[0]).toMatch(/^ {12}\S/);
+        expect(block.at(-2), block[0]).toContain('to answer it without being asked: --decide ');
+        expect(block.at(-1), block[0]).toMatch(/^ {7}what this means and how to fix it: https:\/\/dedalo\.dev\/docs\/v7\/install\/publication_host_troubleshooting\/#init-[a-z0-9-]+$/);
+      }
+    }
+    // The vhost edit is confirmed by typing; a secret is never given a default.
+    expect(listed.filter(row => row.kind === 'typed_choice')).toHaveLength(1);
+    expect(w.out.join('\n')).not.toContain('stand-in');
+    expect(w.out.join('\n')).not.toContain('stand_in');
+  });
+
+  test('THE CENSUS IS THE RUN: it lists exactly what a real run then asks the operator, in order', async () => {
+    for (const draft of [DRAFT, { ...DRAFT, databases: { v2: ['web_a'], v1: 'web_a' } }] as DraftDeclaration[]) {
+      const listed = makeWorld();
+      await init(listed, [...firstRun(listed, draft), '--questions']);
+      const real = makeWorld();
+      // The operator presses Enter wherever Enter answers (the census lists THAT conversation: another answer may bring another question).
+      const prompter = scriptedPrompter(operator(real, { 'api_config.v1_db_transport': SCRIPTED_ENTER }));
+      real.prompter = prompter;
+      expect(await init(real, firstRun(real, draft))).toBe(EXIT.OK);
+      const asked = askedOf(prompter);
+      expect(asked.length).toBeGreaterThanOrEqual(10);
+      expect(census(listed).map(row => row.kind.replace('typed_choice', 'choice'))).toEqual(asked.map(row => row.kind));
+      for (const [index, row] of asked.entries()) if (row.title !== null) expect(census(listed)[index]?.title).toBe(row.title);
+    }
+  });
+
+  test('the kit, when install.sh was given one, is one more yes-or-no at the end', async () => {
+    const w = makeWorld();
+    w.host.seedFile('/root/kit.tar', 'KIT', 0o600);
+    await init(w, [...firstRun(w), '--kit-file', '/root/kit.tar', '--kit-digest-confirmed', sha('KIT'), '--questions']);
+    expect(census(w).at(-1)).toEqual({ title: 'The install converged. Remove the kit /root/kit.tar you gave install.sh (a re-run needs no kit)?', kind: 'confirm' });
+  });
+
+  test('a host init cannot go on with (something only the operator can do) stops the census where the run would stop', async () => {
+    const w = makeWorld();
+    w.host.entries.delete(w.profile.vhost); // no vhost for the site: the operator creates it
+    w.vhostText = null;
+    expect(await init(w, [...firstRun(w), '--questions'])).toBe(EXIT.OK);
+    expect(w.out.some(line => line.startsWith('provision init: the run would stop here until you have done this by hand: '))).toBe(true);
+    expect(census(w).some(row => row.kind === 'secret' || row.kind === 'confirm')).toBe(false);
+  });
+
+  test('--questions takes neither --yes nor --resume', async () => {
+    const w = makeWorld();
+    expect(await init(w, [...firstRun(w), '--questions', '--yes'])).toBe(EXIT.USAGE);
+    expect(w.err[0]).toBe('provision init: --questions only lists the questions; it takes neither --yes nor --resume');
+  });
+
+  /**
+   * THE RATCHET (clarity plan §3.1: "never ask what a machine knows"). SHRINK-ONLY: a question
+   * leaves this list when init learns its answer; none may be added without the owner's word.
+   * The plan's target is the last three alone (the account, its password, the vhost edit).
+   */
+  const REFERENCE_QUESTIONS: readonly { readonly kind: string; readonly title: string }[] = [
+    { kind: 'choice', title: 'the group that may reach the publication agent (ded_museo_pubagent)' },
+    { kind: 'confirm', title: 'Apply these <n> changes?' },
+    { kind: 'value', title: P_LABELS.socket },
+    { kind: 'typed_choice', title: "add the instance's include to /etc/apache2/sites-enabled/example.org.conf" },
+    { kind: 'value', title: P_LABELS.user },
+    { kind: 'secret', title: P_LABELS.password },
+  ];
+
+  test("RATCHET: a one-machine draft as the work system's panel builds it, on the reference host — what is still asked", async () => {
+    const w = referenceHost();
+    expect(await init(w, [...firstRun(w, PANEL_ONE_MACHINE_DRAFT as DraftDeclaration), '--questions'])).toBe(EXIT.OK);
+    const listed = census(w).map(row => ({ kind: row.kind, title: row.title.replace(/^Apply these \d+ changes\?$/, 'Apply these <n> changes?') }));
+    const byTitle = (rows: readonly { kind: string; title: string }[]) => [...rows].sort((a, b) => (a.title < b.title ? -1 : 1));
+    expect(byTitle(listed)).toEqual(byTitle(REFERENCE_QUESTIONS));
+    expect(listed.length).toBeLessThanOrEqual(6);
+    // What the panel knows is never asked: no database name, no entity, no work system, no account of the host.
+    expect(listed.map(row => row.title).join('\n')).not.toMatch(/Databases API v2 reads|entity|checkout|host for API|port for API/i);
+  });
+
+  test('…and the real run on that host asks exactly those, converges, pairs by itself and writes the entity nowhere but where v1 would read it', async () => {
+    const w = referenceHost();
+    const prompter = scriptedPrompter({
+      confirm: true,
+      choices: { 'account.engine_group': SCRIPTED_ENTER, [vhostId(w)]: 'act' },
+      visible: { [SECRET_PROMPTS.v2.user]: 'web_ro' },
+      secrets: { [SECRET_PROMPTS.v2.password]: PASSWORD },
+    });
+    w.prompter = prompter;
+    expect(await init(w, firstRun(w, PANEL_ONE_MACHINE_DRAFT as DraftDeclaration))).toBe(EXIT.OK);
+    expect(askedOf(prompter).filter(row => row.kind !== 'confirm' || !/^The install converged/.test(row.title ?? ''))).toHaveLength(REFERENCE_QUESTIONS.length);
+    expect(w.host.pairCalls.map(call => call.dryRun)).toEqual([true, false]);
+    expect(w.out.at(-2)).toBe("Pairing: this host is paired with the work system as 'test'.");
+  });
+});
+
+describe('clarity plan §3.5: every stop links its fix', () => {
+  const URL = 'https://dedalo.dev/docs/v7/install/publication_host_troubleshooting/';
+
+  test('a decision carries the address of its entry right under its --decide line (a per-file id: its family\'s entry)', async () => {
+    const w = makeWorld();
+    await init(w, [...firstRun(w), '--dry-run']);
+    const block = reportOf(w, vhostId(w));
+    expect(block.at(-2)).toContain(`--decide ${vhostId(w)}=`);
+    expect(block.at(-1)).toBe(`      what this means and how to fix it: ${URL}#init-web-vhost`);
+    expect(reportOf(w, 'api_config.v1_db_transport').at(-1)).toBe(`      what this means and how to fix it: ${URL}#init-api-config-v1-db-transport`);
+  });
+
+  test('EVERY refusal ends with the address of its own entry', async () => {
+    const cases: [string, (w: World) => Promise<number>][] = [
+      [
+        'init-refused-declined',
+        async w => {
+          w.prompter = scriptedPrompter({ ...operator(w), confirm: false });
+          return init(w, firstRun(w));
+        },
+      ],
+      [
+        'init-refused-start',
+        async w => {
+          (w.world as { euid: () => number }).euid = () => 1000;
+          return init(w, firstRun(w));
+        },
+      ],
+      ['init-refused-draft', async w => init(w, ['test', '--draft', writeDraft(w, { ...DRAFT, instance: 'other' }), ...sourceArgs(w)])],
+      ['init-refused-source', async w => init(w, ['test', '--draft', writeDraft(w, DRAFT), '--source', SOURCE, '--source-digest-confirmed', 'f'.repeat(64), '--bun-archive', ARCHIVE])],
+      [
+        'init-refused-open',
+        async w => {
+          w.prompter = scriptedPrompter({ interactive: false });
+          return init(w, firstRun(w, DRAFT, ['--yes']));
+        },
+      ],
+      ['init-refused-answer', async w => init(w, firstRun(w, DRAFT, ['--decide', `${vhostId(w)}=nonsense`]))],
+    ];
+    for (const [anchor, run] of cases) {
+      const w = makeWorld();
+      useOperator(w);
+      expect(await run(w), anchor).not.toBe(EXIT.OK);
+      expect(w.err.at(-1), anchor).toBe(`provision init: what this means and how to fix it: ${URL}#${anchor}`);
+      expect(w.err.length, anchor).toBeGreaterThan(1);
+    }
+  });
+
+  test('a decision left open at the end names its own entry beside its --decide line', async () => {
+    const w = makeWorld();
+    w.prompter = scriptedPrompter({ interactive: false });
+    expect(await init(w, firstRun(w, DRAFT, ['--yes']))).toBe(EXIT.REFUSED);
+    const at = w.err.findIndex(line => line.includes(`--decide ${vhostId(w)}=`));
+    expect(at).toBeGreaterThanOrEqual(0);
+    expect(w.err[at + 1]).toBe(`    what this means and how to fix it: ${URL}#init-web-vhost`);
+    expect(w.err.some(line => line.endsWith('#init-refused-open'))).toBe(true);
   });
 });
 

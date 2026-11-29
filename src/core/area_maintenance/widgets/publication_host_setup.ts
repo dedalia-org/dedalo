@@ -263,6 +263,8 @@ export async function loadDefaultSetupDeps(): Promise<SetupDeps> {
 			user: ownUserName(),
 			privateDir,
 			agentDeps: await agentDepsInstalled(projectRoot),
+			// this work system's own entity name: the draft file's `entity` (API v1's API_ENTITY)
+			entity: config.entity,
 		}),
 		oneMachineInstall: drafts.oneMachineInstall,
 		buildKit: rootKitBuild(kits.buildPanelKit),

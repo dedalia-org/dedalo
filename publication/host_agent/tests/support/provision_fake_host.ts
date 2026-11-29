@@ -19,7 +19,7 @@
  */
 import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
-import type { ExecResult, InitExec, PairInvocation, ProvisionExec, RestoreconTarget, SemanageKind, TrustExec } from '../../src/provision/exec_contract';
+import type { ExecResult, GrantsRequest, InitExec, PairInvocation, ProvisionExec, PublicProbeRequest, RestoreconTarget, SemanageKind, TrustExec } from '../../src/provision/exec_contract';
 import type { TrustIo } from '../../src/provision/fapolicyd_trust';
 import { deriveTrust, trustLinesOf, trustRootsOf } from '../../src/provision/fapolicyd_trust';
 import { SELINUX_BOOLEANS } from '../../src/provision/exec_contract';
@@ -759,6 +759,17 @@ export class FakeInitHost extends FakeHost implements InitIo {
   /** /proc files readProcFile may serve (the allowlist still applies). */
   readonly procFiles = new Map<string, string>();
   readonly pairCalls: PairInvocation[] = [];
+  /**
+   * The web server as the public probe sees it: URL path → curl's write-out line
+   * (`<status>\t<content type>\t<redirect>`), or a whole result (an exit code). A path not listed
+   * answers `probeDefault`.
+   */
+  readonly probeAnswers = new Map<string, string | ExecResult>();
+  probeDefault: string | ExecResult = { code: 7, stdout: '000\t\t', stderr: 'curl: (7) Failed to connect' };
+  readonly probeCalls: PublicProbeRequest[] = [];
+  /** What `SHOW GRANTS` answers for the account the door connects as. */
+  grantsResult: ExecResult = { code: 1, stdout: '', stderr: "ERROR 1045 (28000): Access denied for user 'x'@'localhost' (using password: YES)" };
+  readonly grantsCalls: GrantsRequest[] = [];
   /** Supplementary members per group (`getent group`'s 4th field); usermod -aG adds to it. */
   readonly groupMembers = new Map<string, string[]>();
   /** The pid the next (re)start of a work unit gets; its /proc/<pid>/status is written from the account's groups then. */
@@ -933,6 +944,19 @@ export class FakeInitHost extends FakeHost implements InitIo {
         this.units.set(unitName, { ...this.unit(unitName), active: !this.restartFails.has(unitName) });
         this.startWorkProcess(unitName);
         return result;
+      },
+      publicProbe: request => {
+        // Never the request's `insecure` flag alone in `calls`: the argv gate reads probeCalls.
+        this.calls.push(`probe ${request.path}`);
+        this.probeCalls.push(request);
+        const answer = this.probeAnswers.get(request.path) ?? this.probeDefault;
+        return typeof answer === 'string' ? { code: 0, stdout: answer, stderr: '' } : answer;
+      },
+      mariadbShowGrants: request => {
+        // The password is in grantsCalls only (a gate asserts it is nowhere else).
+        this.calls.push(`show grants ${request.user}`);
+        this.grantsCalls.push(request);
+        return this.grantsResult;
       },
     };
   }

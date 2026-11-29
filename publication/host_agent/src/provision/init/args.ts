@@ -30,6 +30,7 @@ export const INIT_FLAGS: readonly InitFlag[] = Object.freeze([
   { flag: '--decide', value: '<item-id>=<option>', repeatable: true, help: 'answer one decision (repeatable)' },
   { flag: '--resume', value: null, repeatable: false, help: 'continue a run the journal shows unfinished' },
   { flag: '--dry-run', value: null, repeatable: false, help: 'discover and compare only; write nothing' },
+  { flag: '--questions', value: null, repeatable: false, help: 'list every question this host would be asked, with why and what each answer does; write nothing' },
   { flag: '--pair-name', value: '<name>', repeatable: false, help: "the engine's name for this agent (default: the instance)" },
   { flag: '--no-pair', value: null, repeatable: false, help: 'print the pairing instructions instead of pairing' },
 ].map(flag => Object.freeze(flag)));
@@ -106,7 +107,9 @@ export function parseInitArgs(argv: readonly string[]): InitArgs | { readonly er
   if (!PAIR_NAME_PATTERN.test(pairName)) return { error: `--pair-name must match ${PAIR_NAME_PATTERN.source}` };
   const noPair = booleans.has('--no-pair');
   if (noPair && values.has('--pair-name')) return { error: '--pair-name and --no-pair exclude each other' };
-  const dryRun = booleans.has('--dry-run');
+  const questions = booleans.has('--questions');
+  if (questions && (booleans.has('--yes') || booleans.has('--resume'))) return { error: '--questions only lists the questions; it takes neither --yes nor --resume' };
+  const dryRun = booleans.has('--dry-run') || questions;
   if (dryRun && booleans.has('--resume')) return { error: '--dry-run writes nothing; it cannot --resume' };
   return Object.freeze({
     instance,
@@ -121,6 +124,7 @@ export function parseInitArgs(argv: readonly string[]): InitArgs | { readonly er
     decide,
     resume: booleans.has('--resume'),
     dryRun,
+    questions,
     pairName,
     noPair,
   });

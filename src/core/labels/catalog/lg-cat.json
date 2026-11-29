@@ -813,7 +813,7 @@
 	"publication_hosts_map_host_hash": "Hash del mapa compartit del servidor",
 	"publication_hosts_new_draft": "Crear un esborrany",
 	"publication_hosts_new_title": "Nou servidor de publicació",
-	"publication_hosts_none": "No hi ha cap servidor de publicació aparellat. Aparelleu-ne un en aquest servidor amb sudo -u <engine user> bun run dedalo:pair-publication-host.",
+	"publication_hosts_none": "No hi ha cap servidor de publicació aparellat. Aparelleu-ne un en aquest servidor amb ${command}.",
 	"publication_hosts_note_bun_version": "L'amfitrió de publicació ha d'executar exactament la versió de Bun que fixa aquest sistema de treball. Instal·leu aquesta versió a l'amfitrió i reinicieu l'agent.",
 	"publication_hosts_open": "Obre el tauler de servidors de publicació",
 	"publication_hosts_pair": "Aparellar",

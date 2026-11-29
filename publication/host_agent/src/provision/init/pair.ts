@@ -478,7 +478,7 @@ function displayCommand(invocation: Omit<PairInvocation, 'token'>, layout: Agent
 /* ── the instructions (pure) ───────────────────────────────────────────────────────── */
 
 /**
- * The guide's step 6 and step 8 commands for this instance (docs/install/publication_host.md),
+ * The guide's step 6 and step 8 commands for this instance (docs/install/publication_host_manual.md),
  * with the engine's real user, checkout and Bun when a work unit is known, placeholders
  * otherwise. Two machines: carry the bundle and the fragment, never `--bundle` on a socket,
  * the token by a 0600 engine-owned `--token-file` or `--token-stdin`, every copy deleted.
@@ -691,6 +691,31 @@ export function pairOneMachine(
     return { kind: 'failed', reason: `the pairing command ended with exit ${result.code}; safe to re-run`, lines: collected };
   }
   return { kind: 'done', lines: collected };
+}
+
+/**
+ * THE NAME IS ALREADY REGISTERED ON THE WORK SYSTEM, and what is registered is not this agent: the
+ * question a terminal run asks right then (run.ts, after the pairing command said so) — a numbered
+ * choice, `replace` confirmed by typing yes (it replaces a pairing). Without a terminal nothing is
+ * asked: the run stops and names `--decide pair.engine=replace` (pairPortResult).
+ */
+export function registeredDecisionItem(name: string, options: readonly ItemOption[]): Item {
+  return checkedItem({
+    id: 'pair.engine',
+    list: 'decision',
+    area: 'pair',
+    title: `the work system already has a publication host named '${name}'`,
+    why: 'the work system keeps one publication host per name, and the one it holds under this name is not this agent. Pairing again makes that name mean this server',
+    facts: [`the pairing command answered that '${name}' is already registered, with another agent's identity`],
+    commands: [],
+    options,
+    noRecommendation: 'init cannot tell whether the registered host is an earlier install of this same server or another server that is in use',
+    after: ['verify.agent'],
+    blocking: false,
+    optional: true,
+    operatorFile: false,
+    hostWide: false,
+  });
 }
 
 /* ── the act-port adapter ──────────────────────────────────────────────────────────── */

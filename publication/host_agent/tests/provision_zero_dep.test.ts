@@ -70,6 +70,15 @@ const ZERO_DEP = [
   'init/api_questions.ts',
   'init/api_ask.ts',
   'init/draft_kept.ts',
+  // Init's last screen (clarity plan P4) and the `--questions` census (P5): the one list of public
+  // addresses (the work system's panel imports it), what a fetched address answered, the grants
+  // of the APIs' account, the screen itself, the census prompter — run.ts injects the doors.
+  'public_urls.ts',
+  'init/public_probe.ts',
+  'init/help.ts',
+  'init/grants.ts',
+  'init/final_screen.ts',
+  'init/questions.ts',
   ...readdirSync(join(PROVISION, 'render'))
     .filter(name => name.endsWith('.ts'))
     .map(name => `render/${name}`),

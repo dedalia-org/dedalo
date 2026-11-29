@@ -400,6 +400,8 @@ export interface InitArgs {
   readonly decide: ReadonlyMap<string, string>;
   readonly resume: boolean;
   readonly dryRun: boolean;
+  /** `--questions`: list what would be asked (questions.ts); always a dry run. */
+  readonly questions: boolean;
   readonly pairName: string;
   readonly noPair: boolean;
 }

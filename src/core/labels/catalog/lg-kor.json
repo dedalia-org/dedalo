@@ -813,7 +813,7 @@
 	"publication_hosts_map_host_hash": "호스트 공유 맵 해시",
 	"publication_hosts_new_draft": "초안 만들기",
 	"publication_hosts_new_title": "새 게시 호스트",
-	"publication_hosts_none": "페어링된 게시 호스트가 없습니다. 이 서버에서 sudo -u <engine user> bun run dedalo:pair-publication-host로 페어링하세요.",
+	"publication_hosts_none": "페어링된 게시 호스트가 없습니다. 이 서버에서 ${command}로 페어링하세요.",
 	"publication_hosts_note_bun_version": "게시 호스트는 이 작업 시스템이 고정한 Bun 버전과 정확히 같은 버전을 실행해야 합니다. 호스트에 해당 버전을 설치하고 에이전트를 다시 시작하십시오.",
 	"publication_hosts_open": "게시 호스트 패널 열기",
 	"publication_hosts_pair": "페어링",

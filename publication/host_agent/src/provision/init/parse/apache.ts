@@ -428,7 +428,7 @@ function virtualHostPorts(addresses: readonly string[]): string[] | null {
   return ports.length > 0 && ports.every((port): port is string => port !== null) ? [...new Set(ports)] : null;
 }
 
-/** The guide's (docs/install/publication_host.md step 9) hand-written Dédalo lines. */
+/** The guide's (docs/install/publication_host_manual.md step 9) hand-written Dédalo lines. */
 const MEDIA_RULES_FILE = /\/dedalo_media_publication\.apache\.conf$/;
 const V1_TREE = /\/publication_api\/v1(?:\/|$)/;
 const GUIDE_COMMENT = /^\s*#.*(?:media rules|Publication API)/i;

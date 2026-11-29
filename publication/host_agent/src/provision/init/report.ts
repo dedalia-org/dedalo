@@ -31,6 +31,7 @@
  * PURE, ZERO-DEPENDENCY (tests/provision_zero_dep.test.ts): node: builtins, ./types and ./decision_class only.
  */
 import { classifyDecision } from './decision_class';
+import { helpLine } from './help';
 import type { Item } from './types';
 
 /** What a redacted value becomes. Three characters: below the guard's 8-character secret floor. */
@@ -186,10 +187,12 @@ function itemLines(item: Item, answers: ReadonlyMap<string, string>): string[] {
       if (item.why !== undefined) lines.push(...bullet('      Why: ', item.why));
       lines.push('      init cannot do this: do it by hand (the commands above), then run init again');
       lines.push(`      without a terminal it stays open until: --decide ${item.id}=${enter ?? 'manual'}`);
+      lines.push(`      ${helpLine(item.id)}`);
       return lines;
     }
     lines.push(...decisionLines(item, '      ', answers.get(item.id)));
     lines.push(`      ${decideHint(item)}`);
+    lines.push(`      ${helpLine(item.id)}`);
   }
   return lines;
 }
@@ -264,6 +267,7 @@ export function renderNeedsAction(items: readonly Item[], rerun: string): string
     if (item.why !== undefined) lines.push(...bullet('      Why: ', item.why));
     for (const fact of item.facts) lines.push(...bullet('      - ', fact));
     for (const command of item.commands) lines.push(`      $ ${sanitizeLine(command)}`);
+    lines.push(`      ${helpLine(item.id)}`);
   }
   lines.push(`then re-run: ${sanitizeLine(rerun)}`);
   return lines;

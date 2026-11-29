@@ -44,6 +44,7 @@
 
 import type { DedaloError } from '../errors/index.ts';
 import type { PublicationHostServer } from '../media/publication_host_rules.ts';
+import { pairCommand } from './pair_command.ts';
 import { publicationHostFingerprint, publicationHostFingerprintMatches } from './pairing.ts';
 import {
 	getHost,
@@ -357,15 +358,11 @@ function readToken(host: PublicationHostRecord): string | null {
 	}
 }
 
-/** The operator's pair command, as documented (docs/install/publication_host_manual.md): run as the
- * owner of <private>, never root — the CLI refuses any other uid. */
-const REPAIR_COMMAND = 'sudo -u <engine user> bun run dedalo:pair-publication-host';
-
 function requireToken(host: PublicationHostRecord): string {
 	const token = readToken(host);
 	if (token === null) {
 		console.error(
-			`[publication_host] host '${host.name}' has no token file; re-pair it, as the user that runs Dédalo (never root): ${REPAIR_COMMAND} replace ${host.name} …`,
+			`[publication_host] host '${host.name}' has no token file; re-pair it, as the user that runs Dédalo (never root): ${pairCommand()} replace ${host.name} …`,
 		);
 		throw hostError('publication_host.unconfigured', host.name, {
 			message: `publication host '${host.name}' has no token`,
@@ -383,7 +380,7 @@ function pairingRefused(host: PublicationHostRecord, why: string, local = false)
 	// registered host to `replace`, so the line says what to do with the artifacts instead.
 	const repair = host.name.startsWith(RESERVED_HOST_PREFIX)
 		? "This was the proof of a NEW pairing (nothing was registered): carry the agent's current artifacts (or a new sealed package) and pair again."
-		: `Re-pair the host from the agent artifacts, as the user that runs Dédalo (never root): ${REPAIR_COMMAND} replace ${host.name} …`;
+		: `Re-pair the host from the agent artifacts, as the user that runs Dédalo (never root): ${pairCommand()} replace ${host.name} …`;
 	console.error(
 		`[publication_host] PAIRING REFUSED for host '${host.name}': ${why}. Nothing carrying the bearer was sent on this proof. ${repair}`,
 	);

@@ -813,7 +813,7 @@
 	"publication_hosts_map_host_hash": "Shared host map hash",
 	"publication_hosts_new_draft": "Create a draft",
 	"publication_hosts_new_title": "New publication host",
-	"publication_hosts_none": "No publication host is paired. Pair one on this server with sudo -u <engine user> bun run dedalo:pair-publication-host.",
+	"publication_hosts_none": "No publication host is paired. Pair one on this server with ${command}.",
 	"publication_hosts_note_bun_version": "The publication host must run exactly the Bun version this work system pins. Install that version on the host and restart the agent.",
 	"publication_hosts_open": "Open the publication hosts panel",
 	"publication_hosts_pair": "Pair",

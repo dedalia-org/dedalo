@@ -257,6 +257,7 @@ describe('P2: list 4 "needs your action", the typed hint, the end-of-run summary
       '      Why: init never creates a vhost',
       `      - SetEnv DB_PASSWORD ${REDACTED}`,
       '      $ create the vhost',
+      '      what this means and how to fix it: https://dedalo.dev/docs/v7/install/publication_host_troubleshooting/#init-declaration-vhost',
       'then re-run: sh /home/example.org/host_agent/deploy/install.sh test',
     ]);
     expect(renderNeedsAction([], 'x')).toEqual([]);

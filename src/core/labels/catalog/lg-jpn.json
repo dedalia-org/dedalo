@@ -813,7 +813,7 @@
 	"publication_hosts_map_host_hash": "ホスト共有マップのハッシュ",
 	"publication_hosts_new_draft": "下書きを作成",
 	"publication_hosts_new_title": "新しい公開ホスト",
-	"publication_hosts_none": "ペアリング済みの公開ホストはありません。このサーバーで sudo -u <engine user> bun run dedalo:pair-publication-host を使ってペアリングしてください。",
+	"publication_hosts_none": "ペアリング済みの公開ホストはありません。このサーバーで ${command} を使ってペアリングしてください。",
 	"publication_hosts_note_bun_version": "公開ホストは、この作業システムが固定している Bun のバージョンと完全に同じものを実行する必要があります。ホストにそのバージョンをインストールし、エージェントを再起動してください。",
 	"publication_hosts_open": "公開ホストのパネルを開く",
 	"publication_hosts_pair": "ペアリング",

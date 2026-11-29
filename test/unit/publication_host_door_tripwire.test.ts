@@ -650,32 +650,59 @@ describe('the operator is told how pairing and the panel really work', () => {
 		expect(await docsGateRead('publication/host_agent/README.md')).not.toContain('root-run');
 	});
 
-	test('in-product text points at the documented pair command, as the engine user', async () => {
-		const documented = 'sudo -u <engine user> bun run dedalo:pair-publication-host';
+	test('in-product text names the pair command FILLED IN: this account, this Bun, this checkout — never a placeholder (C5 S2 F10)', async () => {
+		const { pairCommand } = await import('../../src/core/publication_host/pair_command.ts');
+		// The outcome: a line the shell runs as it is — sudo to a named account (or '#uid'),
+		// Bun by its full path, from the checkout.
+		expect(pairCommand()).toMatch(
+			/^cd \/\S+ && sudo -u (?:[A-Za-z_][A-Za-z0-9_.-]*|'#\d+') \/\S+ run dedalo:pair-publication-host$/,
+		);
+		expect(
+			pairCommand({ root: '/opt/dedalo', bun: '/opt/b/bun', user: 'ded_museo', uid: 1001 }),
+		).toBe('cd /opt/dedalo && sudo -u ded_museo /opt/b/bun run dedalo:pair-publication-host');
+		expect(pairCommand({ root: "/srv/it's here", bun: '/opt/b/bun', user: null, uid: 1001 })).toBe(
+			"cd '/srv/it'\\''s here' && sudo -u '#1001' /opt/b/bun run dedalo:pair-publication-host",
+		);
 		// the translated catalogs, from the registered shipped-text lister (no private walk)
 		const catalogs = shippedTextFiles().filter((file) =>
 			/^src\/core\/labels\/catalog\/lg-[^/]+\.json$/.test(file),
 		);
+		const labels = ['src/core/labels/master.json', ...catalogs];
+		let filled = 0;
+		for (const rel of labels) {
+			const note = (JSON.parse(await docsGateRead(rel)) as Record<string, string>)
+				.publication_hosts_none;
+			if (note === undefined) continue;
+			expect(note, rel).toContain('${command}');
+			filled += 1;
+		}
+		// master + every translated catalog (anti-vacuity)
+		expect(filled).toBeGreaterThanOrEqual(18);
 		const sources = [
-			'src/core/labels/master.json',
-			...catalogs,
+			...labels,
 			'client/dedalo/core/area_maintenance/widgets/publication_hosts/js/render_publication_hosts.js',
-			// the server log lines an operator acts on (re-pair instructions)
 			'src/core/publication_host/agent_client.ts',
+			'src/core/area_maintenance/widgets/publication_hosts.ts',
 		];
-		let pointers = 0;
 		for (const rel of sources) {
 			const text = await docsGateRead(rel);
 			// the raw script path is not what an operator runs (and run as root it is refused)
-			expect(text.includes('scripts/publication_host_pair.ts'), rel).toBe(false);
-			if (text.includes(documented)) pointers += 1;
+			if (!rel.endsWith('widgets/publication_hosts.ts'))
+				expect(text.includes('scripts/publication_host_pair.ts'), rel).toBe(false);
+			// a placeholder account is shell redirection when pasted; a bare bun is exit 127 under sudo
+			expect(text.includes('<engine user>'), rel).toBe(false);
+			expect(/sudo -u \S+ bun run/.test(text), rel).toBe(false);
 		}
-		// master + the client fallback + every translated catalog + the agent client (anti-vacuity)
-		expect(pointers).toBeGreaterThanOrEqual(20);
-		const widget = await docsGateRead('src/core/area_maintenance/widgets/publication_hosts.ts');
-		const refusal = /function refuseUnknownHost[\s\S]*?\n}/.exec(widget)?.[0] ?? '';
-		expect(refusal).toContain(documented);
-		expect(refusal).not.toContain('scripts/publication_host_pair.ts');
+		// The three places that print it take it from the one builder; the panel's value carries it.
+		for (const rel of [
+			'src/core/publication_host/agent_client.ts',
+			'src/core/area_maintenance/widgets/publication_hosts.ts',
+		]) {
+			expect(await docsGateRead(rel), rel).toContain('${pairCommand()}');
+		}
+		expect(await docsGateRead('src/core/area_maintenance/widgets/publication_hosts.ts')).toContain(
+			'pair_command: isRoot ? pairCommand() : null',
+		);
 	});
 
 	test('busy names BOTH causes: the agent, and the work host registry lock (wire.ts registryError)', async () => {

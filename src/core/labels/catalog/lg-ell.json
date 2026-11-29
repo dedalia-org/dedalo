@@ -813,7 +813,7 @@
 	"publication_hosts_map_host_hash": "Hash του κοινόχρηστου χάρτη του διακομιστή",
 	"publication_hosts_new_draft": "Δημιουργία προσχεδίου",
 	"publication_hosts_new_title": "Νέος διακομιστής δημοσίευσης",
-	"publication_hosts_none": "Δεν υπάρχει συζευγμένος διακομιστής δημοσίευσης. Συζεύξτε έναν σε αυτόν τον διακομιστή με το sudo -u <engine user> bun run dedalo:pair-publication-host.",
+	"publication_hosts_none": "Δεν υπάρχει συζευγμένος διακομιστής δημοσίευσης. Συζεύξτε έναν σε αυτόν τον διακομιστή με το ${command}.",
 	"publication_hosts_note_bun_version": "Ο κεντρικός υπολογιστής δημοσίευσης πρέπει να εκτελεί ακριβώς την έκδοση Bun που ορίζει αυτό το σύστημα εργασίας. Εγκαταστήστε αυτή την έκδοση στον υπολογιστή και επανεκκινήστε τον πράκτορα.",
 	"publication_hosts_open": "Άνοιγμα του πίνακα διακομιστών δημοσίευσης",
 	"publication_hosts_pair": "Σύζευξη",

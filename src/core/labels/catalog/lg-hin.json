@@ -813,7 +813,7 @@
 	"publication_hosts_map_host_hash": "होस्ट के साझा मैप का हैश",
 	"publication_hosts_new_draft": "ड्राफ़्ट बनाएँ",
 	"publication_hosts_new_title": "नया प्रकाशन होस्ट",
-	"publication_hosts_none": "कोई प्रकाशन होस्ट पेयर नहीं है। इस सर्वर पर sudo -u <engine user> bun run dedalo:pair-publication-host से एक पेयर करें।",
+	"publication_hosts_none": "कोई प्रकाशन होस्ट पेयर नहीं है। इस सर्वर पर ${command} से एक पेयर करें।",
 	"publication_hosts_note_bun_version": "प्रकाशन होस्ट को ठीक वही Bun संस्करण चलाना चाहिए जो यह कार्य प्रणाली निर्धारित करती है। होस्ट पर वह संस्करण स्थापित करें और एजेंट को पुनः आरंभ करें।",
 	"publication_hosts_open": "प्रकाशन होस्ट पैनल खोलें",
 	"publication_hosts_pair": "पेयर करें",

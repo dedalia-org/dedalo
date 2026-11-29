@@ -22,6 +22,9 @@
  * block is strict, so an account or a password beside them is refused by name. Accepted beside a
  * TLS listener too (a kit carries it): the names belong to the publication, not to a machine.
  *
+ * THE ENTITY (draft-only `entity`): the work system's own entity name, which API v1 is configured
+ * with (API_ENTITY). The work system knows it, so init never asks. Accepted beside TLS too.
+ *
  * zod (not zero-dep); the pure draft.ts never imports it.
  */
 import { z } from 'zod';
@@ -72,6 +75,12 @@ export const draftDatabasesSchema = z
   })
   .refine(block => block.v2 !== undefined || block.v1 !== undefined, 'names no database (v2 and v1 are both missing)');
 
+/**
+ * The draft-only `entity` (draft.ts draftEntityProblem holds the same grammar; a gate holds the
+ * two equal): the work system's entity name, written as API v1's API_ENTITY. Never asked.
+ */
+export const draftEntitySchema = z.string().regex(VALUE_GRAMMARS.entity, 'must be an entity name');
+
 /** The draft-only `apis` values (draft.ts DraftApis). */
 export const DRAFT_APIS: readonly DraftApis[] = Object.freeze(['v2_only', 'v1_and_v2']);
 
@@ -95,6 +104,7 @@ export const draftSchema = z.strictObject({
   paths: shape.paths,
   work: draftWorkSchema.optional(),
   databases: draftDatabasesSchema.optional(),
+  entity: draftEntitySchema.optional(),
 });
 
 /**

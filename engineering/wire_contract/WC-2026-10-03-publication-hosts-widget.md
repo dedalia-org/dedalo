@@ -347,3 +347,18 @@
 follows exactly one http → https upgrade of the same URL, so a verdict's `detail` may be
 non-null on `ok` and a refused redirect's `detail` names its target. Entry:
 `WC-2026-11-25-publication-host-public-url-http-upgrade`.
+
+## Addendum 2026-11-29 — `pair_command`: the pair command, filled in (C5 S2 F10)
+
+The widget value gains `pair_command` (string, or `null` for a user who is not root: it names
+paths of the server): `cd <checkout> && sudo -u <the account that runs Dédalo> <the running
+Bun, full path> run dedalo:pair-publication-host`, built by
+`src/core/publication_host/pair_command.ts` from what the process knows of itself (a uid with
+no name is sudo's `'#<uid>'`). The `publication_hosts_none` label now carries the placeholder
+`${command}` (master and every catalog), which the client fills with it; with no
+`pair_command` the note names the command without a line to paste. The unknown-host refusal
+and the agent client's re-pair log lines print the same filled command. Supersedes the
+2026-10-05 bullet's `sudo -u <engine user> bun run …` spelling: pasted as it was, the shell read
+`<engine user>` as a redirection and a bare `bun` is "command not found" under sudo. Gates:
+`test/unit/publication_host_door_tripwire.test.ts`, the client suite
+`test_publication_hosts.js`.

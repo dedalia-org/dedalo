@@ -33,16 +33,18 @@
  *   A root-run tool on a host with no agent env file can import the names below.
  */
 
-import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync } from 'node:fs';
+import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, sep } from 'node:path';
 import type { AgentConfig } from './config';
 import { ConflictError, HostActionFailedError, ValidationError } from './errors';
 import { PUBLICATION_API_DIR } from './instance/roots';
 import type {
   ExecResult,
+  GrantsRequest,
   InitExec,
   PairInvocation,
   ProvisionExec,
+  PublicProbeRequest,
   RestoreconTarget,
   SemanageKind,
   TrustExec,
@@ -51,9 +53,22 @@ import {
   APACHE_MODULES,
   BUN_ASSETS,
   CANDIDATE_UNIT_PATTERNS,
+  MARIADB_CLIENT_CANDIDATES,
+  MARIADB_CONNECT_SECONDS,
+  MARIADB_DOOR_GRAMMARS,
+  MARIADB_GRANTS_STATEMENT,
+  MARIADB_GRANTS_TIMEOUT_MS,
+  MARIADB_OPTION_FILE,
   NOLOGIN_SHELLS,
   PAIR_NAME_PATTERN,
   PAIR_TIMEOUT_MS,
+  PUBLIC_PROBE_ADDRESS_PATTERN,
+  PUBLIC_PROBE_CONNECT_SECONDS,
+  PUBLIC_PROBE_CURL,
+  PUBLIC_PROBE_MAX_SECONDS,
+  PUBLIC_PROBE_PATH_PATTERN,
+  PUBLIC_PROBE_TIMEOUT_MS,
+  PUBLIC_PROBE_WRITE_OUT,
   RETIRED_SUFFIX,
   SELINUX_BOOLEANS,
   SELINUX_MODULE_FILE,
@@ -67,6 +82,7 @@ import {
   ABSOLUTE_PATH_PATTERN,
   APACHE_DUMP_CANDIDATES,
   dedicatedEngineGroup,
+  DOMAIN_PATTERN,
   ENGINE_GROUP_SUFFIX,
   FAPOLICYD_CLI,
   FAPOLICYD_UNIT,
@@ -353,7 +369,7 @@ export function trustExec(spawner: SyncSpawner = provisionSpawner): TrustExec {
 // argv. They never read the agent's config (tests/provision_exec.test.ts imports this module
 // with an empty env). The contracts are src/provision/exec_contract.ts's:
 //   - provisionExec(): `provision check|apply` (29 commands);
-//   - initExec():      `provision init` only (25 commands) — the account creators, the socket-group doors, a2enmod,
+//   - initExec():      `provision init` only (27 commands) — the account creators, the socket-group doors, a2enmod,
 //                      setsebool and the pairing child exist ONLY there.
 // ─────────────────────────────────────────────────────────────────────────────────────
 
@@ -773,7 +789,79 @@ function workUnit(unit: string): string {
   return provisionUnit(unit);
 }
 
-export function initExec(spawner: SyncSpawner = provisionSpawner, probe: ExecProbe = hostProbe): InitExec {
+/**
+ * The public probe's argv (spec §9.3): every value judged first. `-q` first, so no curlrc is
+ * read; `--max-redirs 0` and no `--location`: a redirect is reported, never followed, so the
+ * request cannot leave this host (the name resolves to `address` and nowhere else; no proxy).
+ */
+function publicProbeArgv(request: PublicProbeRequest): string[] {
+  const { scheme, domain, port, address, path, insecure } = request;
+  if (scheme !== 'https' && scheme !== 'http') throw new Error(`exec: the probe's scheme '${String(scheme)}' is not https or http`);
+  if (typeof domain !== 'string' || !DOMAIN_PATTERN.test(domain)) throw new Error(`exec: '${String(domain)}' is not a site domain (${DOMAIN_PATTERN.source})`);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error(`exec: the probe's port ${String(port)} is not 1-65535`);
+  if (typeof address !== 'string' || !PUBLIC_PROBE_ADDRESS_PATTERN.test(address) || address.split('.').some(part => Number(part) > 255)) {
+    throw new Error(`exec: '${String(address)}' is not an IPv4 address of this host`);
+  }
+  if (typeof path !== 'string' || !PUBLIC_PROBE_PATH_PATTERN.test(path) || path.split('/').includes('..')) {
+    throw new Error(`exec: '${String(path)}' is not a path the probe may ask for (${PUBLIC_PROBE_PATH_PATTERN.source}, no ..)`);
+  }
+  if (typeof insecure !== 'boolean') throw new Error('exec: the probe checks the certificate or it does not');
+  const standard = (scheme === 'https' && port === 443) || (scheme === 'http' && port === 80);
+  return [
+    PUBLIC_PROBE_CURL,
+    '-q',
+    '--silent',
+    '--show-error',
+    '--output',
+    '/dev/null',
+    '--write-out',
+    PUBLIC_PROBE_WRITE_OUT,
+    '--connect-timeout',
+    String(PUBLIC_PROBE_CONNECT_SECONDS),
+    '--max-time',
+    String(PUBLIC_PROBE_MAX_SECONDS),
+    '--max-redirs',
+    '0',
+    '--proto',
+    `=${scheme}`,
+    '--noproxy',
+    '*',
+    '--resolve',
+    `${domain}:${port}:${address}`,
+    ...(insecure ? ['--insecure'] : []),
+    '--',
+    `${scheme}://${domain}${standard ? '' : `:${port}`}${path}`,
+  ];
+}
+
+/** Where `mariadbShowGrants` makes its one-use directory: root's tmpfs (0755 root). A gate passes its own. */
+export const MARIADB_OPTION_BASE = '/run';
+/** The directory's prefix (mkdtemp adds six random characters; created 0700). */
+export const MARIADB_OPTION_PREFIX = 'dedalo_mariadb_grants.';
+
+function grantsValue(field: keyof typeof MARIADB_DOOR_GRAMMARS, value: unknown): string {
+  // The value is never quoted in the refusal: one of them is a password.
+  if (typeof value !== 'string' || !MARIADB_DOOR_GRAMMARS[field].test(value)) throw new Error(`exec: the MariaDB ${field} is outside its grammar (its value is never printed)`);
+  return value;
+}
+
+/**
+ * The option file's text: a `[client]` section and nothing else. Every value passed its grammar:
+ * the password holds no quote, no backslash and no whitespace, so `'…'` reads back as typed (a
+ * `#` inside quotes is not a comment).
+ */
+function grantsOptionFile(request: GrantsRequest): string {
+  const user = grantsValue('user', request.user);
+  const password = grantsValue('secret', request.password);
+  const where =
+    request.socket === null
+      ? [`host=${grantsValue('host', request.host)}`, `port=${grantsValue('port', request.port)}`, 'protocol=tcp']
+      : [`socket=${grantsValue('socket', request.socket)}`, 'protocol=socket'];
+  if (request.socket !== null && request.socket.split('/').includes('..')) throw new Error("exec: the MariaDB socket must not contain '..'");
+  return ['[client]', `user=${user}`, `password='${password}'`, ...where, ''].join('\n');
+}
+
+export function initExec(spawner: SyncSpawner = provisionSpawner, probe: ExecProbe = hostProbe, optionBase: string = MARIADB_OPTION_BASE): InitExec {
   const run = (argv: readonly string[], timeoutMs: number = COMMAND_TIMEOUT_MS): ExecResult =>
     spawner.run(argv, { env: { PATH: PROVISION_PATH, LC_ALL: 'C' }, timeoutMs });
   /** The ONE runner with stdin: reachable only from pairAsEngine. */
@@ -849,6 +937,28 @@ export function initExec(spawner: SyncSpawner = provisionSpawner, probe: ExecPro
       const name = workUnit(unit);
       run(['systemctl', 'reset-failed', name]);
       return run(['systemctl', 'restart', name], UNIT_JOB_TIMEOUT_MS);
+    },
+    publicProbe: (request: PublicProbeRequest) => run(publicProbeArgv(request), PUBLIC_PROBE_TIMEOUT_MS),
+    mariadbShowGrants(request: GrantsRequest): ExecResult {
+      // Everything is judged BEFORE anything is written or spawned.
+      const text = grantsOptionFile(request);
+      provisionAbsolute('MariaDB option directory base', optionBase);
+      const client = MARIADB_CLIENT_CANDIDATES.find(candidate => probe.lstat(candidate) !== null);
+      if (client === undefined) return { code: 127, stdout: '', stderr: 'no MariaDB client' };
+      const dir = mkdtempSync(join(optionBase, MARIADB_OPTION_PREFIX));
+      try {
+        const file = join(dir, MARIADB_OPTION_FILE);
+        // `wx`: a new file or nothing (the directory is ours alone, 0700); 0600 from its first byte.
+        writeFileSync(file, text, { mode: 0o600, flag: 'wx' });
+        // --defaults-file FIRST, and it replaces every other option file: neither /etc/mysql nor
+        // root's own ~/.my.cnf decides which account answers.
+        return run(
+          [client, `--defaults-file=${file}`, '--batch', '--skip-column-names', `--connect-timeout=${MARIADB_CONNECT_SECONDS}`, `--execute=${MARIADB_GRANTS_STATEMENT}`],
+          MARIADB_GRANTS_TIMEOUT_MS,
+        );
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
     },
   });
 }

@@ -447,8 +447,10 @@ answers this instance's fingerprint. When it fails, read
 One machine: init pairs the agent with the work system as the account that runs Dédalo. It
 stops (*pairing through … cannot run yet*) when a precondition fails, naming it, with the
 pairing command filled in. When the work system's service reads an `EnvironmentFile` init
-never reads, it asks and recommends neither answer. A name already registered is refused
-until you answer `--decide pair.engine=replace`; the same agent registered under another name
+never reads, it asks and recommends neither answer. A name the work system already holds for
+another agent is asked about on a terminal (*the work system already has a publication host
+named …*: a numbered choice; replacing asks for a typed `yes`); without a terminal the run
+stops until you answer `--decide pair.engine=replace`. The same agent registered under another name
 prints the `remove` and `add` commands. See
 [pairing, done by init](publication_host_one_machine.md#pairing-on-one-machine).
 
@@ -469,6 +471,109 @@ commands of [steps 6 and 8](publication_host_manual.md#pair-it-with-the-work-sys
 *keep the templates for re-runs*: root copies of `.bun-version`, `.bun-sha256` and the API
 samples, and `rerun.env`, so a re-run needs no source
 ([what init keeps](publication_host_init.md#what-init-keeps-and-what-a-hand-run-provision-sees)).
+
+### When init refuses to go on {#init-items-refused}
+
+A refusal ends with the address of one of these entries. The id is never printed as a word:
+it is only the end of that address.
+
+#### `refused.start` {#init-refused-start}
+
+*start init through deploy/install.sh*: init was started by hand, as another account than
+root, with an environment, a working directory or Bun flags `install.sh` never uses, or (on
+SELinux) from a confined root shell. Start it through `install.sh`
+([the source](publication_host_init.md#the-source)); on SELinux, from root's default
+`unconfined_t` shell.
+
+#### `refused.trust` {#init-refused-trust}
+
+A file or directory root is about to read (the draft, the declaration, init's own state
+directory or one of their parent directories) could be changed by an account other than root.
+The line names the path and what is wrong with it. `chown root:root` it and remove the group
+and other write bits (`chmod go-w`), then run init again.
+
+#### `refused.locked` {#init-refused-locked}
+
+*instance … is locked by …*: another init, or a `provision apply`, of the same instance is
+running. Wait for it. The lock disappears with its process: there is nothing to clean up.
+
+#### `refused.journal` {#init-refused-journal}
+
+*the journal in … is not one init wrote*: `journal.jsonl` in the instance's state directory
+under `/var/lib/dedalo_publication_host_init/` holds a line init does not write. Nothing was
+changed. Move the file aside (it is the record of earlier runs: keep it) and run init again.
+
+#### `refused.source` {#init-refused-source}
+
+The staged source is not the one you confirmed: its digest changed between `install.sh`'s
+question and init, or the source holds something root will not run (a link out of the tree,
+development packages). Run `install.sh` again from the source or the kit
+([the source](publication_host_init.md#the-source)).
+
+#### `refused.draft` {#init-refused-draft}
+
+The draft cannot be read, is not JSON, holds a key or a value a draft does not take (each is
+named by its path, never by its value), or declares another instance than the one on the
+command line. On a first run without `--draft`: there is no declaration yet, so the draft is
+needed. Fix the file ([the draft](publication_host_init.md#the-draft)), or copy the block
+from the panel again.
+
+#### `refused.declaration` {#init-refused-declaration}
+
+The declaration already on the host, `/etc/dedalo_publication_host/<instance>.json`, cannot
+be read or is not a declaration: each problem is named by its field. Correct it by hand
+([declare the instance](publication_host_manual.md#2-declare-the-instance)), or run init with
+`--draft` so it writes the file again.
+
+#### `refused.unfinished` {#init-refused-unfinished}
+
+*an earlier run did not finish*: the journal shows a change that began and did not end (a
+power cut, a `kill`). Run init again with `-- --resume`. When resume itself stops (*matches
+neither the shown nor the written bytes*), the named file was changed in between: compare it
+with the backup the line names, put it right by hand and run init again.
+
+#### `refused.answer` {#init-refused-answer}
+
+A `--decide` names an option its item does not have, or an item that is not a decision on
+this host. The line lists the options. The `--decide` line under each decision in the report
+has the exact spelling.
+
+#### `refused.skipped` {#init-refused-skipped}
+
+*skipping leaves required items undone*: an answer left out an item that others need. Choose
+another option for the decision the line names, or do that item by hand first.
+
+#### `refused.decision` {#init-refused-decision}
+
+*these need your decision before anything is done* or *these need your action before
+anything is done*: nothing was changed. A decision: answer each with the `--decide` line
+printed under it, or run init on a terminal. An action: something only you can do (an
+unsupported system, a missing virtual host): do what its commands say, then run the command
+init prints after `then:`. Each named item has its own entry above.
+
+#### `refused.declined` {#init-refused-declined}
+
+*declined by the operator; nothing was done*: you answered no at *Apply these N changes?*.
+Run init again when you want them applied; `-- --dry-run` shows them without asking.
+
+#### `refused.layout` {#init-refused-layout}
+
+*there is something to do but no layout derives from the draft*: the draft does not complete
+to a declaration (a required field is missing or two fields contradict each other). The
+report's first list names the fields init filled and the ones it could not
+([`declaration.fields`](#init-declaration-fields)).
+
+#### `refused.open` {#init-refused-open}
+
+*REFUSED — still open: …*: the changes that could run did run, and the named decisions or
+secrets are still unanswered (`--yes` answers none; a secret needs a terminal). Answer each
+with its `--decide` line, or run init on a terminal: what is done is not done again.
+
+#### `refused.waiting` {#init-refused-waiting}
+
+*REFUSED — not done: …; they wait for …*: you chose to do an item by hand, and the named
+items can only run after it. Do it (its commands are printed above the line), then run init
+again.
 
 ## Guided install
 

@@ -76,6 +76,7 @@ import {
   versionAtLeast,
   vhostSha8,
 } from './draft';
+import { DOCS_BASE } from './help';
 import { assertExplained, assertNoSkipTrap, hasControl, skipTrapChains } from './item_rules';
 import { BY_HAND, BY_HAND_LABEL, BY_HAND_ONLY_STOP, leaveIt, whyOf } from './item_text';
 import { pairItem, pairPlan, workUnitLabel } from './pair';
@@ -552,7 +553,7 @@ function hostItems(env: Env): ComparedItem[] {
   } else {
     // parse/os.ts names why (Ubuntu 22.04: polkit; EL 8: systemd and kernel; the rest: not supported).
     const why = unsupportedReason({ id: facts.os.id, versionId: facts.os.versionId, idLike: facts.os.family === 'el' ? ['rhel'] : [], prettyName: os }) ?? `${os} is not supported`;
-    out.push(blocked('host.os', 'host', 'operating system', [why], ['docs/install/publication_host.md (the manual guide)']));
+    out.push(blocked('host.os', 'host', 'operating system', [why], [`${DOCS_BASE}/install/publication_host_manual/ (the manual install)`]));
   }
 
   // host.panel

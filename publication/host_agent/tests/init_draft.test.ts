@@ -153,8 +153,8 @@ describe('parseDraft (draft_schema.ts)', () => {
     }
   });
 
-  test("every draft key but 'layout', 'apis', 'work' and 'databases' is a declaration key (built from schema.ts, never restated)", () => {
-    const keys = Object.keys(draftSchema.shape).filter(key => key !== 'layout' && key !== 'apis' && key !== 'work' && key !== 'databases');
+  test("every draft key but 'layout', 'apis', 'work', 'databases' and 'entity' is a declaration key (built from schema.ts, never restated)", () => {
+    const keys = Object.keys(draftSchema.shape).filter(key => !['layout', 'apis', 'work', 'databases', 'entity'].includes(key));
     expect(keys.sort()).toEqual(Object.keys(DECLARATION_KEY_ORDER).sort());
     expect(LAYOUTS).toEqual(['home', 'system']);
     expect(draftSchema.shape.layout.unwrap().options).toEqual([...LAYOUTS]);

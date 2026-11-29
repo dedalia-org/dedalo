@@ -813,7 +813,7 @@
 	"publication_hosts_map_host_hash": "Hash do mapa partilhado do servidor",
 	"publication_hosts_new_draft": "Criar um rascunho",
 	"publication_hosts_new_title": "Novo servidor de publicação",
-	"publication_hosts_none": "Nenhum servidor de publicação está emparelhado. Emparelhe um neste servidor com sudo -u <engine user> bun run dedalo:pair-publication-host.",
+	"publication_hosts_none": "Nenhum servidor de publicação está emparelhado. Emparelhe um neste servidor com ${command}.",
 	"publication_hosts_note_bun_version": "O host de publicação deve executar exatamente a versão do Bun fixada por este sistema de trabalho. Instale essa versão no host e reinicie o agente.",
 	"publication_hosts_open": "Abrir o painel de servidores de publicação",
 	"publication_hosts_pair": "Emparelhar",

@@ -813,7 +813,7 @@
 	"publication_hosts_map_host_hash": "Hash de la carte partagée de l'hôte",
 	"publication_hosts_new_draft": "Créer un brouillon",
 	"publication_hosts_new_title": "Nouveau serveur de publication",
-	"publication_hosts_none": "Aucun serveur de publication n'est appairé. Appairez-en un sur ce serveur avec sudo -u <engine user> bun run dedalo:pair-publication-host.",
+	"publication_hosts_none": "Aucun serveur de publication n'est appairé. Appairez-en un sur ce serveur avec ${command}.",
 	"publication_hosts_note_bun_version": "L'hôte de publication doit exécuter exactement la version de Bun fixée par ce système de travail. Installez cette version sur l'hôte et redémarrez l'agent.",
 	"publication_hosts_open": "Ouvrir le panneau des serveurs de publication",
 	"publication_hosts_pair": "Appairer",

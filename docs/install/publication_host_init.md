@@ -143,7 +143,8 @@ virtual host.
 ## The draft
 
 The draft is the [declaration](publication_host_manual.md#2-declare-the-instance) with the fields init can discover
-left out, plus two fields of its own, `layout` and `apis`. It must say what discovery cannot
+left out, plus fields of its own: `layout`, `apis` and the ones the work system's panel writes
+(`work`, `databases`, `entity`). It must say what discovery cannot
 know: the instance, the media (mode and root) and, for a website, the site's domain. This
 draft installs a **v2-only** instance, the recommended shape for a new site:
 
@@ -270,11 +271,107 @@ by id, in [troubleshooting](publication_host_troubleshooting.md#init-items).
 | `--decide <item-id>=<option>` | answer one decision, for example `--decide declaration.layout=system`. Repeat it for each |
 | `--resume` | continue a run that stopped halfway (the journal shows it); without it such a run is refused |
 | `--dry-run` | look and compare only; write nothing, not even the journal. On a terminal the report is the one the real run would print, *needs your action* included |
+| `--questions` | list every question this host would be asked, in order, each with why it is asked and what each answer does; write nothing. It takes neither `--yes` nor `--resume` |
 | `--pair-name <name>` | the work system's name for this host (default: the instance) |
 | `--no-pair` | print the pairing commands instead of pairing |
 
 Pass them after `--`: `sh …/install.sh museum_org -- --dry-run`. `--declaration` is refused:
 init writes the declaration, you give it the draft.
+
+`--questions` shows the whole conversation before you start it:
+
+```text
+provision init: the 6 questions this host would be asked, in order (nothing was changed, nothing was typed):
+  1. the group that may reach the publication agent (dedalo_pubagent)  (a numbered choice)
+       Why: …
+       1) … (recommended)
+            …
+       to answer it without being asked: --decide account.engine_group=<act | manual>
+       what this means and how to fix it: https://dedalo.dev/docs/v7/install/publication_host_troubleshooting/#init-account-engine-group
+  …
+provision init: 6 in all: numbered choices 2 (of them confirmed by typing yes: 1), typed values 2, secrets 1, yes-or-no 1
+```
+
+The list is made by running init's own questions with nobody answering: a choice takes what
+Enter takes, a secret is not asked for. Another answer than Enter's can bring another question
+(*TCP* instead of the socket file asks the host and the port). When something only you can do
+stops the run first (a missing virtual host), the list ends there and says so.
+
+## Where a stop is explained {#where-a-stop-is-explained}
+
+Under every decision, under every item that needs your action and as the last line of every
+refusal, init prints the address of its entry on the
+[troubleshooting](publication_host_troubleshooting.md) page:
+
+```text
+      to answer it without being asked: --decide web.vhost.5e816c0f=<act | manual>
+      what this means and how to fix it: https://dedalo.dev/docs/v7/install/publication_host_troubleshooting/#init-web-vhost
+…
+provision init: instance 'museum_org' is locked by provision init (pid 4242); wait or check that process
+provision init: what this means and how to fix it: https://dedalo.dev/docs/v7/install/publication_host_troubleshooting/#init-refused-locked
+```
+
+## The last screen {#the-last-screen}
+
+A run that converged ends by proving the result from outside. init fetches every public
+address of the site's APIs **through the web server of this host**, as a visitor's browser
+would: the site's own name, answered by this machine (the address the virtual host listens on,
+`127.0.0.1` for a wildcard one), port and TLS as the virtual host has them. Nothing leaves the
+machine, a redirect is reported and never followed, and each request has a few seconds.
+
+```text
+provision init: instance 'museum_org' converged
+The public addresses of museum.org, fetched through the web server of this host as a visitor's browser would (the site's name answered by 127.0.0.1, port 443; nothing left this machine):
+  [ok]      https://museum.org/dedalo/publication/server_api/v2/health  (API v2, its health answer: HTTP 200)
+  [ok]      https://museum.org/dedalo/publication/server_api/v2/docs  (API v2, the documentation page: HTTP 200)
+  [ok]      https://museum.org/dedalo/publication/server_api/v2/openapi.yaml  (API v2, the OpenAPI description: HTTP 200)
+  [ok]      https://museum.org/dedalo/publication/server_api/v2/docs/swagger  (API v2, the Swagger UI page: HTTP 200)
+  [NOT OK]  https://museum.org/dedalo/publication/server_api/v2/docs/swagger/swagger-ui-bundle.js  (Swagger UI, its script: HTTP 404)
+            what is wrong: the page answers but this file it loads does not, so the page opens blank
+            what to do: the API v2 release on this server lacks its documentation files: push API v2 again from the work system (Maintenance, Publication hosts, Push API releases)
+  …
+  1 of 10 fetched addresses do not answer as they should: each says above what to do.
+the MariaDB account web_ro can only read (SELECT): as it should be
+Pairing: this host is paired with the work system as 'museum_org'.
+Next step: in the work system, open Maintenance, Publication hosts, find 'museum_org' and press First use. It pushes the API releases and the media rules to this host and checks it.
+```
+
+What is fetched: API v2's health answer, its documentation page, the OpenAPI description, the
+Swagger UI and Scalar pages **and every style sheet and script those two pages load**, and,
+when the host serves it, API v1's documentation page. They are the addresses the panel's
+documentation buttons open. An answer is right when its status is 200 **and** its content is
+of the right kind: a website that answers every unknown address with its own page gives 200
+for a script too, and the page then opens blank.
+
+**A first install.** The work system has pushed no API release yet, so there is nothing to
+fetch. init says exactly that, lists the addresses and names what pushes them:
+
+```text
+  API v2 is not installed on this host yet: the work system has pushed no release of it. That is how a first install ends, and nothing is wrong.
+  First use, in the work system's panel, pushes it. These addresses answer after that (run init again then to see them fetched):
+      https://museum.org/dedalo/publication/server_api/v2/health  (API v2, its health answer)
+      …
+```
+
+Run init again after **First use** (the same command: nothing is changed, the screen is
+printed again) to see every address fetched.
+
+**The certificate.** When the web server presents a certificate that is not trusted for the
+site, init says so once, then fetches the addresses without that check so their answers still
+stand.
+
+**The read-only account.** After it wrote the API configuration, init connects to MariaDB
+**as the account you typed** and asks what that account may do (`SHOW GRANTS`). Only `SELECT`:
+one line says so. Anything more is a `WARNING` that names each privilege and prints the exact
+`REVOKE` statement; the install is not undone. When the account does not exist yet, MariaDB
+does not answer, or the server has no `mariadb` client, a note says the check did not run and
+how to look by hand: the account may be created later. The password reaches the `mariadb`
+client in a file only root can read, removed before init goes on: never on a command line,
+never in the journal. A later run that writes no API configuration asks MariaDB nothing (init
+does not keep the password).
+
+The screen only reads. It never changes the exit code: the install converged, and the screen
+says what to do next.
 
 Without a terminal, init behaves as `--dry-run` unless `--yes` is given; with `--yes` the
 changes run, and every decision and secret it could not ask for stays open, so the run ends

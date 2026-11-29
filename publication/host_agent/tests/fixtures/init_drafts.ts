@@ -397,6 +397,7 @@ export function args(overrides: Partial<InitArgs> = {}): InitArgs {
     decide: new Map(),
     resume: false,
     dryRun: false,
+    questions: false,
     pairName: INSTANCE,
     noPair: false,
     ...overrides,
@@ -455,3 +456,27 @@ export function withInstanceAccounts(facts: HostFacts): HostFacts {
     },
   };
 }
+
+/**
+ * A ONE-MACHINE DRAFT AS THE WORK SYSTEM'S PANEL BUILDS IT (src/core/publication_host/drafts.ts
+ * proposeDraft + oneMachineDraftJson): every field the panel knows is in it — the accounts, the
+ * socket group of the account that runs Dédalo, the v2 unit and port, the media tree, the
+ * databases it publishes into, its own entity name and itself (`work`). The reference draft of
+ * the "never ask what a machine knows" ratchet (tests/init_run.test.ts); a root gate
+ * (test/unit/publication_host_final_urls_native.test.ts) holds its KEYS to what the panel writes.
+ */
+export const PANEL_ONE_MACHINE_DRAFT = Object.freeze({
+  instance: 'test',
+  layout: 'home',
+  apis: 'v2_only',
+  listen: { kind: 'unix' },
+  agent_user: 'test_agent',
+  engine_group: 'ded_museo_pubagent',
+  web: { server: 'apache' },
+  site: { domain: DOMAIN },
+  media: { mode: 'shared', root: '/srv/dedalo_media' },
+  v2: { unit: 'dedalo-publication-api-v2-test', user: 'test_v2', port: 3100 },
+  databases: { v2: ['web_museum'] },
+  entity: 'museo',
+  work: { checkout: '/home/dedalo/v7/master_dedalo', user: 'ded_museo', bun: '/home/dedalo/.bun/bin/bun', private_dir: '/home/dedalo/v7/private' },
+} as const satisfies DraftDeclaration);

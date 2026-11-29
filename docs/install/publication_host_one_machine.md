@@ -176,8 +176,9 @@ Alma), else TCP to `127.0.0.1:3306`, and the item says whether anything listens 
 v1 and v2 are configured in the same run and reach MariaDB the same way, v1 uses v2's answer
 and nothing is asked again. For TCP the host is `127.0.0.1`, never `localhost`:
 v1's PHP database driver reads `localhost` as "use the socket", whatever the port. A database on
-another machine is `tcp` with its host and port typed in. v1's `API_ENTITY`, a name v1 prints
-only in its own error message, is not asked: init writes the instance name.
+another machine is `tcp` with its host and port typed in. v1's `API_ENTITY` is not asked: the
+work system writes its own entity name into the draft (`entity`) and init uses it. A draft
+written by hand without it gets the instance name.
 
 ### Verified release or unreleased build {#verified-release-or-unreleased-build}
 
@@ -197,7 +198,10 @@ When the agent listens on a socket and init finds exactly one running work
 system service, it runs the work system's own pairing command
 ([step 8](publication_host_manual.md#pair-it-with-the-work-system)) as the work system's
 user, with the token on its standard input only: nothing to copy. Several work services are a
-decision; a name already registered asks whether to replace it. A host you paired by hand is
+decision. A name the work system already holds for **another** agent is asked about right then,
+on a terminal: a numbered choice whose *Pair … again* option replaces what is registered and
+asks you to type `yes`. Without a terminal init stops there and names
+`--decide pair.engine=replace`. A host you paired by hand is
 recognised: when the work system already holds this same agent under this name, init reports
 it as paired and changes nothing. `--pair-name` chooses the name,
 `--no-pair` prints the commands instead.
@@ -217,14 +221,19 @@ probes the public gate, in that order
 ## 6. How to know it worked {#how-to-know-it-worked}
 
 init ends with `provision init: instance 'museum_org' converged` and exit 0, after the agent
-answered its health check and the pairing was done. A later run of the same command says
+answered its health check and the pairing was done. Its **last screen** then lists the public
+addresses of the APIs and what each answered when init fetched it through this server's web
+server, says whether the database account can only read, and gives the pairing state and the
+next step ([the last screen](publication_host_init.md#the-last-screen)). On a first install
+it says that the APIs are not installed yet and that **First use** pushes them: run the same
+command again after First use to see every address fetched. A later run of the same command says
 `provision init: everything is already right: nothing is left to do`, and then *instance
 'museum_org' is right; nothing was changed*. While something is left, the same line names it
 by title: `init will do: …`, `you decide: …`, `only you can do: …`.
 
 The panel's host row shows *Reachable* and *Pairing* green, and after **First use** the
-*Media rules*, *API v2* (and *API v1*) and *Public gate* rows. Then open the public URLs, on
-the site's own domain:
+*Media rules*, *API v2* (and *API v1*) and *Public gate* rows. The public URLs, on the site's
+own domain, are the ones init's last screen fetched; open them in a browser too:
 
 | URL | What answers |
 | --- | --- |

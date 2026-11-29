@@ -106,6 +106,7 @@ export const DETAIL_KEYS: Readonly<Record<string, DetailShape>> = Object.freeze(
   workUser: 'word',
   databasesV2: 'words',
   databaseV1: 'word',
+  apiEntity: 'word',
   reason: 'text',
   previous: 'previous',
   remove: 'specs',

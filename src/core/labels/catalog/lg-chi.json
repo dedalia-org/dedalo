@@ -813,7 +813,7 @@
 	"publication_hosts_map_host_hash": "主机共享映射哈希",
 	"publication_hosts_new_draft": "创建草稿",
 	"publication_hosts_new_title": "新建发布主机",
-	"publication_hosts_none": "尚未配对任何发布主机。请在本服务器上使用 sudo -u <engine user> bun run dedalo:pair-publication-host 配对。",
+	"publication_hosts_none": "尚未配对任何发布主机。请在本服务器上使用 ${command} 配对。",
 	"publication_hosts_note_bun_version": "发布主机必须运行与本工作系统固定的 Bun 版本完全相同的版本。请在主机上安装该版本并重启代理。",
 	"publication_hosts_open": "打开发布主机面板",
 	"publication_hosts_pair": "配对",

@@ -198,7 +198,7 @@ function converse(
 	});
 	const said: string[] = [];
 	const full: ApiNeed = {
-		instance: 'museum_org',
+		entity: 'museum_org',
 		found: '/run/mysqld/mysqld.sock',
 		databases: null,
 		v2: true,
@@ -265,7 +265,7 @@ describe('one conversation for both APIs', () => {
 			secret: async (label: string) => (order.push(`ask ${label}`), base.secret(label)),
 		};
 		await askApiValues(prompter, (line) => order.push(line.trim()), {
-			instance: 'i',
+			entity: 'i',
 			found: '/s',
 			databases: { v2: ['web_a'] },
 			v2: true,

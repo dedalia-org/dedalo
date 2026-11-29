@@ -21,6 +21,11 @@
  * A store that cannot be read is reported in `publication_api_docs_problem`, never as
  * "nothing paired".
  *
+ * ONE DERIVATION WITH INIT (clarity plan P4). The two addresses come out of the agent's
+ * `provision/public_urls.ts` publicApiUrls — the list `provision init` fetches through the web
+ * server on its last screen — so the page init proved is the page the button opens. Gate:
+ * test/unit/publication_host_final_urls_native.test.ts.
+ *
  * `publication_api_v2_url` = DEDALO_PUBLICATION_API_V2_URL: an explicit override for a v2
  * API that was NOT paired through the panel. It must be an absolute http(s) address
  * (config/readers.ts readPublicationApiV2Url refuses a root-relative value at boot: the
@@ -29,6 +34,11 @@
  */
 
 import { DEFAULT_API_PATHS } from '../../../../publication/host_agent/src/provision/layout.ts';
+import {
+	DOCS_PAGE_ID,
+	publicApiUrls,
+	publicUrlOf,
+} from '../../../../publication/host_agent/src/provision/public_urls.ts';
 import { deriveDraft, pairedRecord, type StoredDraft } from '../../publication_host/drafts.ts';
 import type { RegistryFile } from '../../publication_host/registry.ts';
 import type { WidgetModule } from './support.ts';
@@ -88,11 +98,14 @@ export function publicationApiDocs(
 	return registry.hosts.map((host) => {
 		const paths = pathsOf(host, registry, drafts);
 		const origin = host.public_url;
+		// THE ONE LIST (the agent's public_urls.ts): the addresses `provision init` fetched
+		// through the web server on its last screen are the ones these buttons open.
+		const urls = origin === null ? [] : publicApiUrls(origin, { v2: paths.v2, v1: paths.v1 });
 		return {
 			name: host.name,
 			public_url: origin,
-			v2_docs_url: origin === null ? null : `${origin}${paths.v2}/docs`,
-			v1_docs_url: origin === null || paths.v1 === null ? null : `${origin}${paths.v1}/docu/ui/`,
+			v2_docs_url: publicUrlOf(urls, DOCS_PAGE_ID.v2),
+			v1_docs_url: publicUrlOf(urls, DOCS_PAGE_ID.v1),
 			paths_from: paths.from,
 		};
 	});

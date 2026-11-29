@@ -813,7 +813,7 @@
 	"publication_hosts_map_host_hash": "Hash der gemeinsamen Host-Map",
 	"publication_hosts_new_draft": "Entwurf anlegen",
 	"publication_hosts_new_title": "Neuer Publikationsserver",
-	"publication_hosts_none": "Kein Publikationsserver ist gekoppelt. Koppeln Sie einen auf diesem Server mit sudo -u <engine user> bun run dedalo:pair-publication-host.",
+	"publication_hosts_none": "Kein Publikationsserver ist gekoppelt. Koppeln Sie einen auf diesem Server mit ${command}.",
 	"publication_hosts_note_bun_version": "Der Veröffentlichungs-Host muss genau die Bun-Version ausführen, die dieses Arbeitssystem festlegt. Installieren Sie diese Version auf dem Host und starten Sie den Agenten neu.",
 	"publication_hosts_open": "Bereich Publikationsserver öffnen",
 	"publication_hosts_pair": "Koppeln",

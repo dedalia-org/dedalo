@@ -469,6 +469,33 @@ already guarded by one fact, and deleting v1 deletes those branches.
   are kept in init's journal (`draft.kept`, `init/draft_kept.ts`) for a re-run without
   `--draft`. Gates: `test/unit/publication_host_databases_native.test.ts`,
   `publication/host_agent/tests/init_api_questions.test.ts`, `tests/init_run.test.ts`.
+- **The entity (2026-11-29).** The draft-only key `entity` (a string, `VALUE_GRAMMARS.entity`)
+  carries the work system's own entity name (its `DEDALO_ENTITY`): the panel writes it into the
+  draft FILE (the one-machine block and the kit's `draft.json`: `drafts.ts draftFileJson`) and
+  init writes it as API v1's `API_ENTITY`. Never asked; kept in the journal with the other
+  draft-only keys. A name outside the grammar is left out by the panel (init then writes the
+  instance name, as before), and refused by init in a hand-written draft.
+- **`provision init --questions` (2026-11-29, clarity plan P5).** A dry run that lists every
+  question this host would be asked — each with its why and, for a choice, what each option
+  does — by running init's own asking code on a prompter that answers nothing real
+  (`init/questions.ts`): the census cannot name a question the run does not ask.
+  `tests/init_run.test.ts` holds it equal to what a real run asked, and holds the shrink-only
+  ratchet of a panel-built one-machine draft on the reference host (six questions today: the
+  socket group, the vhost edit, the confirmation, the MariaDB socket file, the read-only
+  account and its password).
+- **Every stop links its fix (2026-11-29, clarity plan §3.5).** `init/help.ts`: each item id and
+  each refusal (the closed `REFUSAL_IDS`, `refused.<why>`) has one entry on the troubleshooting
+  page at `#init-<id>` (`.` and `_` written `-`; a per-file id has its family's entry). init
+  prints that address under every decision (beside its `--decide` line), under every item that
+  needs the operator's action and as the last line of every refusal. `DOCS_BASE` is the
+  manual's `site_url`. Gates: `test/unit/publication_host_operator_doc.test.ts` (ids ⇄ anchors,
+  both ways, refusals included; the address), `publication/host_agent/tests/init_help.test.ts`
+  (run.ts refuses with every id and no other), `tests/init_run.test.ts` (the printed lines).
+- **A name already registered is asked about (2026-11-29).** When the work system's pairing
+  command answers that the name is held by another agent, a run on a terminal asks right then
+  (`pair.ts registeredDecisionItem`: a numbered choice, `replace` confirmed by typing yes, no
+  option recommended) and on `replace` runs the pairing again; any other answer, or no
+  terminal, leaves the refusal naming `--decide pair.engine=replace`.
 - **`provision init`.** The draft-only key `apis` (`v2_only` | `v1_and_v2`) chooses; absent,
   the draft's own `v1` block decides exactly as in a declaration (no block = v2-only).
   `v2_only` beside a v1 key is refused by name. A v2-only run discovers no PHP (no FPM
@@ -878,18 +905,57 @@ Every command of both sets spawns with a finite timeout (SIGKILL, exit 124): `CO
 `UNIT_JOB_TIMEOUT_MS` for the systemd jobs, `RELABEL_TIMEOUT_MS` for `semanage import` /
 `restorecon` / `semodule -E|-i|-r` / the tree removal — init runs several of
 them while it holds the host web lock (`tests/provision_exec.test.ts`). `initExec()` is a separate closed
-set of **25** commands for init alone (discovery, the account creators, `a2enmod`/`a2dismod`
+set of **27** commands for init alone (discovery, the account creators, `a2enmod`/`a2dismod`
 on Debian, `setsebool`, the Bun unpack, the three of the agent's socket group on one machine —
 `/usr/sbin/groupadd --system <account>_pubagent`, `/usr/sbin/usermod -aG <account>_pubagent
 <account>` (an account into its own dedicated group, never root, no other group) and the restart
 of a `dedalo-ts` / `dedalo-ts@<site>` unit — and the pairing child `setsid --wait runuser -u <engine
 user> -- <bun> --no-install <checkout>/scripts/publication_host_pair.ts …`, whose token reaches
-stdin only). The two sets are disjoint (`publication/host_agent/tests/init_exec.test.ts`); the
+stdin only — and the two read-only doors of init's last screen, below). The two sets are disjoint (`publication/host_agent/tests/init_exec.test.ts`); the
 counts here are held to the code (`publication/host_agent/tests/spec_privileges.test.ts`). The
 fapolicyd trust oneshot (§9.11) has its own closed set, `trustExec()`: `systemctl is-active --quiet
 fapolicyd.service`, `fapolicyd-cli --update` and `fapolicyd-cli --dump-db`, fixed argv, root PATH,
 `TRUST_COMMAND_TIMEOUT_MS` (`publication/host_agent/tests/exec.test.ts`); `provision apply`'s
 `fapolicyd-update` op uses the same set.
+
+**The two doors of init's last screen** (clarity plan P4, 2026-11-29; `init/final_screen.ts`).
+Both only read, neither changes the run's exit code, and nothing they send leaves the host.
+
+- `publicProbe` — ONE request through the web server of this host, as a visitor's browser sends
+  it: `/usr/bin/curl -q --silent --show-error --output /dev/null --write-out
+  '%{http_code}\t%{content_type}\t%{redirect_url}' --connect-timeout 3 --max-time 8 --max-redirs 0
+  --proto =<scheme> --noproxy '*' --resolve <domain>:<port>:<address> [--insecure] --
+  <scheme>://<domain>[:<port>]<path>`. `-q` is first (no curlrc is read); there is no
+  `--location` and `--max-redirs` is 0, so a redirect is reported and never followed; the site's
+  name resolves to `<address>` and nowhere else, with no proxy. Judged before the spawn: the
+  scheme (`https`, or `http` for a vhost without TLS), the domain (`DOMAIN_PATTERN`), the port
+  (1-65535), the address (a dotted IPv4: the vhost's own literal address, else `127.0.0.1`), the
+  path (`PUBLIC_PROBE_PATH_PATTERN`: the API paths' alphabet, no `..`, no query). `--insecure` is
+  passed only after a first request ended with curl's "certificate not trusted" exits: the routes
+  are still judged and the certificate is reported once. The body is never read. Spawn ceiling
+  `PUBLIC_PROBE_TIMEOUT_MS`. The addresses fetched are `provision/public_urls.ts`'s — the ONE list
+  the work system's panel builds its documentation buttons from
+  (`test/unit/publication_host_final_urls_native.test.ts`).
+- `mariadbShowGrants` — `<client> --defaults-file=<file> --batch --skip-column-names
+  --connect-timeout=5 --execute='SHOW GRANTS'`, `<client>` the first of
+  `MARIADB_CLIENT_CANDIDATES` that exists (none: exit 127, nothing written, nothing spawned).
+  It asks MariaDB what the account the public APIs connect as may do, **as that account**.
+  THE PASSWORD IS IN THE OPTION FILE ONLY: `client.cnf`, created `0600` with `O_EXCL` inside a
+  directory the door makes with `mkdtemp` (`0700`) under root's `/run` and removes — file and
+  directory — before it returns, whatever the client answered. Never argv, never the
+  environment, never stdin, never a log or the journal. `--defaults-file` is the first argument
+  and replaces every other option file, so neither `/etc/mysql` nor root's `~/.my.cnf` decides
+  which account answers. Judged before anything is written: user, host, port, socket and the
+  password, each under the grammar the API configuration is written with
+  (`MARIADB_DOOR_GRAMMARS` ≡ `init/api_config.ts` `VALUE_GRAMMARS`: the password holds no quote,
+  no backslash, no whitespace, so `password='…'` reads back as typed); a refusal never quotes
+  the value. Its answer is read by `init/grants.ts` and NEVER printed as it came — `SHOW GRANTS`
+  carries the account's password hash: only privilege names, the object and the account are
+  taken from a line, each under its own grammar. Any privilege beyond `SELECT` (`USAGE` is "no
+  privilege") is a WARNING naming it with the exact `REVOKE`; an account that does not exist
+  yet, a MariaDB that does not answer, or a host with no client is a note. Never a refusal.
+  Called only for an account whose configuration THIS run wrote (its password is in memory
+  only then). Gate: `publication/host_agent/tests/init_exec_last_screen.test.ts`.
 
 ### 9.4 Artifacts and validators
 

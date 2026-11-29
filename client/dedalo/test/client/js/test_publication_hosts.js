@@ -306,17 +306,25 @@ describe('PUBLICATION_HOSTS WIDGET', function () {
 		});
 
 		it('no paired host says how to pair one, and renders no card', async function () {
-			const self = build_widget(ok_value([]));
+			// the server fills the command with its own account, Bun and checkout (C5 S2 F10)
+			const pair_command =
+				'cd /opt/dedalo && sudo -u ded_museo /opt/dedalo/.bun/bin/bun run dedalo:pair-publication-host';
+			const self = build_widget({ ...ok_value([]), pair_command });
 			const content = await mount(self);
 
 			const note = content.querySelector('.no_hosts');
 			assert.ok(note, 'the no-host note renders');
-			assert.include(
-				note.textContent,
-				'dedalo:pair-publication-host',
-				'it names the documented pair command',
-			);
-			assert.include(note.textContent, 'sudo -u', 'run as the engine user, never root');
+			assert.include(note.textContent, pair_command, 'the command as the server filled it');
+			assert.notInclude(note.textContent, '<engine user>', 'never a placeholder to paste');
+			assert.notInclude(note.textContent, '${command}', 'the label placeholder is filled');
+			assert.notMatch(note.textContent, /sudo -u \S+ bun /, 'never a bare bun after sudo');
+
+			// no command from the server (not the root user): said, never a line to paste
+			const other = await mount(build_widget(ok_value([])));
+			const plain = other.querySelector('.no_hosts').textContent;
+			assert.include(plain, 'dedalo:pair-publication-host');
+			assert.notInclude(plain, '${command}');
+			assert.notInclude(plain, 'sudo -u');
 			assert.strictEqual(content.querySelectorAll('.publication_host').length, 0);
 		});
 

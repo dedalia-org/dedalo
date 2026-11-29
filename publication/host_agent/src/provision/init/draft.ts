@@ -50,7 +50,7 @@ import {
   ENGINE_GROUP_SUFFIX,
 } from '../layout';
 import { labelScope } from '../selinux';
-import { databaseNamesProblem } from './api_config';
+import { databaseNamesProblem, VALUE_GRAMMARS } from './api_config';
 import { BY_HAND, BY_HAND_ONLY_STOP, SOCKET_GROUP_WHY } from './item_text';
 import { unitOptionId, workUnitLabel } from './pair';
 import { groupHolders } from './parse/accounts';
@@ -128,6 +128,20 @@ export interface DraftDatabases {
 export interface DraftKept {
   readonly work?: DraftWork;
   readonly databases?: DraftDatabases;
+  readonly entity?: string;
+}
+
+/**
+ * The draft-only `entity`: the work system's own entity name (its DEDALO_ENTITY), which the
+ * Publication API v1 is configured with as API_ENTITY. The work system KNOWS it, so its panel
+ * writes it into the draft and init never asks; without it init writes the instance name, as
+ * before. Valid on one machine and on two (a kit carries it). Why a value would be refused, or
+ * null (api_config.ts VALUE_GRAMMARS.entity: the grammar API_ENTITY is written under — the panel
+ * asks this BEFORE writing the key, so a name outside it leaves the key out instead of making
+ * init refuse the whole draft).
+ */
+export function draftEntityProblem(entity: unknown): string | null {
+  return typeof entity === 'string' && VALUE_GRAMMARS.entity.test(entity) ? null : `entity is not an entity name (${VALUE_GRAMMARS.entity.source})`;
 }
 
 /**
@@ -173,6 +187,8 @@ export interface DraftDeclaration {
   readonly work?: DraftWork;
   /** Draft-only: the names of the MariaDB databases the public APIs read (never credentials). */
   readonly databases?: DraftDatabases;
+  /** Draft-only: the work system's entity name, written as API v1's API_ENTITY (draftEntityProblem). */
+  readonly entity?: string;
 }
 
 /**
@@ -269,6 +285,8 @@ export interface DraftCompletion {
   readonly servesV1: boolean;
   /** The draft's `databases` block (names only), or null: compare and the run state them as facts. */
   readonly databases: DraftDatabases | null;
+  /** The draft's `entity` (the work system's own entity name), or null: API v1 is then named after the instance. */
+  readonly entity: string | null;
 }
 
 export interface CompleteOptions {
@@ -979,7 +997,7 @@ export function completeDraft(draft: DraftDeclaration, facts: HostFacts, options
   };
   if (unfilled.length > 0 || server === undefined || webUnit === undefined || agentUser === undefined || (servesV1 && v1User === undefined) || v2User === undefined || v2Group === undefined) {
     layoutDecision(kindSource === 'paths' ? null : kind);
-    return freeze({ declaration: null, layout: null, layoutError: null, kind: null, kindSource, sources, decisions, unfilled, homeReasons, vhost, vhostTwins, fpm, workUnit, existing, siteDomain: site?.domain ?? null, answers, servesV1, databases: draft.databases ?? null });
+    return freeze({ declaration: null, layout: null, layoutError: null, kind: null, kindSource, sources, decisions, unfilled, homeReasons, vhost, vhostTwins, fpm, workUnit, existing, siteDomain: site?.domain ?? null, answers, servesV1, databases: draft.databases ?? null, entity: draft.entity ?? null });
   }
   const web: HostDeclaration['web'] = {
     server,
@@ -1052,6 +1070,7 @@ export function completeDraft(draft: DraftDeclaration, facts: HostFacts, options
     answers,
     servesV1,
     databases: draft.databases ?? null,
+    entity: draft.entity ?? null,
   });
 }
 

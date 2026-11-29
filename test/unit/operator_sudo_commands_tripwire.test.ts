@@ -675,12 +675,8 @@ const ENROLLED: readonly string[] = [
 const EXEMPT: Readonly<Record<string, string>> = {
 	'src/core/publication_host/pair_flow.ts':
 		'the publication machine (another host): `sudo cat <credential>` of its own agent',
-	'src/core/publication_host/agent_client.ts':
-		'`sudo -u <engine user>` — runs as the engine user, never root',
-	'src/core/area_maintenance/widgets/publication_hosts.ts':
-		'`sudo -u <engine user>` — runs as the engine user, never root',
-	'client/dedalo/core/area_maintenance/widgets/publication_hosts/js/render_publication_hosts.js':
-		'`sudo -u <engine user>` — runs as the engine user, never root',
+	'src/core/publication_host/pair_command.ts':
+		'`sudo -u <the account that runs Dédalo>` — the pair command, filled in: runs as that account, never root (the panel note, the unknown-host refusal and the re-pair log lines all print this one)',
 	'client/dedalo/core/area_maintenance/widgets/update_code/js/render_update_status.js':
 		"the docker route: `./deploy/dedalo-image-updater.sh` in the OPERATOR's checkout (no service user owns it)",
 	'src/core/install/dev_trust.ts': 'developer route: the system CA tools (no instance dir exists)',

@@ -813,7 +813,7 @@
 	"publication_hosts_map_host_hash": "Zerbitzariaren mapa partekatuaren hasha",
 	"publication_hosts_new_draft": "Zirriborro bat sortu",
 	"publication_hosts_new_title": "Argitalpen-zerbitzari berria",
-	"publication_hosts_none": "Ez dago argitalpen-zerbitzaririk parekatuta. Parekatu bat zerbitzari honetan sudo -u <engine user> bun run dedalo:pair-publication-host erabiliz.",
+	"publication_hosts_none": "Ez dago argitalpen-zerbitzaririk parekatuta. Parekatu bat zerbitzari honetan ${command} erabiliz.",
 	"publication_hosts_note_bun_version": "Argitalpen-ostalariak lan-sistema honek finkatzen duen Bun bertsio bera exekutatu behar du. Instalatu bertsio hori ostalarian eta berrabiarazi agentea.",
 	"publication_hosts_open": "Ireki argitalpen-zerbitzarien panela",
 	"publication_hosts_pair": "Parekatu",

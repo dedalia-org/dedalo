@@ -34,7 +34,14 @@
  *      with the held lock, so it does not take it again;
  *   7. B4 (verify.ts, async — run between the two act phases) and B5 (pair.ts: pairing runs after
  *      apply wrote the fragment, from facts re-read then);
- *   8. on success the stage and the Bun extract go; "still to do" lists what stayed open.
+ *   8. on success the stage and the Bun extract go; "still to do" lists what stayed open;
+ *   9. THE LAST SCREEN of a run that converged (final_screen.ts, clarity plan §3.6): every public
+ *      address of the site's APIs fetched through the web server of this host, whether the APIs'
+ *      MariaDB account is really read-only, the pairing state and the next step. It reads, it
+ *      never changes anything, and it never changes the exit code.
+ *
+ * `--questions` (questions.ts): the questions this host would be asked, listed by running steps
+ * 4-5 on a prompter that answers nothing real. A dry run.
  *
  * Exit codes are cli.ts EXIT: 0, 1 (dry run / no TTY and something would change), 2, 3, 4.
  *
@@ -54,7 +61,7 @@ import {
   SecretOutputRefused,
   siblingProblems,
 } from '../cli';
-import type { BunAsset } from '../exec_contract';
+import type { BunAsset, GrantsRequest } from '../exec_contract';
 import { flockIo } from '../flock';
 import type { AgentLayout, HostDeclaration } from '../layout';
 import { canonicalDeclaration, DEFAULT_PATHS, PUBHOST_GROUP } from '../layout';
@@ -90,6 +97,7 @@ import {
   BUN_HANDOVER_FLAGS,
   EMPTY_BUNFIG_NAME,
   KEPT_DIR_NAME,
+  MARIADB_TCP_PORT,
   RERUN_ENV_NAME,
 } from './constants';
 import { classifyDecision } from './decision_class';
@@ -97,6 +105,10 @@ import type { DraftCompletion, DraftDeclaration } from './draft';
 import { completeDraft } from './draft';
 import { DRAFT_KEPT_ITEM, keptDetail, keptOf, lastKept, sameKept, withKept } from './draft_kept';
 import { DraftError, parseDraft } from './draft_schema';
+import type { PairingState } from './final_screen';
+import { buildFinalScreen, finalScreenLines } from './final_screen';
+import type { RefusalId } from './help';
+import { helpLine } from './help';
 import { initHostIo } from './host_io';
 import type { Journal } from './journal';
 import { JOURNAL_NAME, openJournal } from './journal';
@@ -110,6 +122,7 @@ import {
   pairOneMachine,
   pairPlan,
   pairPortResult,
+  registeredDecisionItem,
   twoMachineInstructions,
   writePairingPackage,
   writtenPackageItem,
@@ -117,6 +130,7 @@ import {
 import { parseGroup, parsePasswd } from './parse/accounts';
 import { fsTypeOf } from './parse/mounts';
 import { parseSelinuxContext } from './parse/selinux';
+import { censusPrompter, questionLines } from './questions';
 import { decideHint, leftLine, renderLists, renderNeedsAction, sanitizeLine } from './report';
 import { confirmedDigestProblem, readStagedSource, SourceRefused } from './source';
 import { hostTreeReader, hostTreeWriter, type TreeReader, type TreeWriter } from './tree_copy';
@@ -128,6 +142,7 @@ import type {
   InitArgs,
   InitPorts,
   Item,
+  ItemOption,
   JournalRecord,
   KeptRef,
   Prompter,
@@ -299,17 +314,22 @@ interface Computed {
   readonly items: readonly ComparedItem[];
 }
 
+/** A refusal: why (help.ts REFUSAL_IDS — its troubleshooting entry is printed last), the exit code, the lines. */
 class Refusal extends Error {
+  readonly id: RefusalId;
   readonly code: number;
   readonly lines: readonly string[];
-  constructor(code: number, lines: readonly string[]) {
+  constructor(id: RefusalId, code: number, lines: readonly string[]) {
     super(lines[0] ?? 'refused');
+    this.id = id;
     this.code = code;
     this.lines = lines;
   }
 }
 
-const refuse = (...lines: string[]) => new Refusal(EXIT.REFUSED, lines);
+const refuse = (id: RefusalId, ...lines: string[]) => new Refusal(id, EXIT.REFUSED, lines);
+/** The last line of every refusal: where its meaning and its fix are. */
+const refusalHelp = (id: RefusalId) => `provision init: ${helpLine(id)}`;
 
 /* ── inputs ──────────────────────────────────────────────────────────────────────── */
 
@@ -325,13 +345,14 @@ function readKept(world: InitWorld, initDir: string): KeptRef | null {
   return Object.freeze({ dir, files: Object.freeze(files) });
 }
 
-function readJson(world: InitWorld, path: string, what: string): unknown {
+function readJson(world: InitWorld, path: string, what: 'draft' | 'declaration'): unknown {
+  const id = `refused.${what}` as const;
   const text = world.io.readRootFile(path);
-  if (text === null) throw refuse(`provision init: ${what} '${path}' cannot be read`);
+  if (text === null) throw refuse(id, `provision init: the ${what} '${path}' cannot be read`);
   try {
     return JSON.parse(text);
   } catch {
-    throw refuse(`provision init: ${what} '${path}' is not JSON`);
+    throw refuse(id, `provision init: the ${what} '${path}' is not JSON`);
   }
 }
 
@@ -342,11 +363,11 @@ function readInputs(world: InitWorld, args: InitArgs, initDir: string, journal: 
     try {
       source = readStagedSource(args.source, world.tree.reader);
     } catch (error) {
-      if (error instanceof SourceRefused) throw refuse(`provision init: ${error.message}`);
+      if (error instanceof SourceRefused) throw refuse('refused.source', `provision init: ${error.message}`);
       throw error;
     }
     const problem = confirmedDigestProblem(source, args.sourceDigestConfirmed);
-    if (problem !== null) throw refuse(`provision init: ${problem}`);
+    if (problem !== null) throw refuse('refused.source', `provision init: ${problem}`);
   }
   const kept = source === null ? readKept(world, initDir) : null;
   const keptPin = kept === null ? null : (world.io.readRootFile(join(kept.dir, '.bun-version'))?.trim() ?? null);
@@ -356,30 +377,30 @@ function readInputs(world: InitWorld, args: InitArgs, initDir: string, journal: 
   let draft: DraftDeclaration | null = null;
   if (args.draft !== null) {
     const untrusted = declarationTrustProblems(args.draft, 'the draft', path => world.fs.lstat(path));
-    if (untrusted.length > 0) throw refuse(...untrusted.map(line => `provision init: ${line}`));
+    if (untrusted.length > 0) throw refuse('refused.trust', ...untrusted.map(line => `provision init: ${line}`));
     try {
-      draft = parseDraft(readJson(world, args.draft, 'the draft'), args.draft);
+      draft = parseDraft(readJson(world, args.draft, 'draft'), args.draft);
     } catch (error) {
-      if (error instanceof DraftError) throw refuse(...error.message.split('\n').map(line => `provision init: ${line}`));
+      if (error instanceof DraftError) throw refuse('refused.draft', ...error.message.split('\n').map(line => `provision init: ${line}`));
       throw error;
     }
-    if (draft.instance !== args.instance) throw refuse(`provision init: the draft declares instance '${draft.instance}', not '${args.instance}'`);
+    if (draft.instance !== args.instance) throw refuse('refused.draft', `provision init: the draft declares instance '${draft.instance}', not '${args.instance}'`);
   }
   const configBase = draft?.paths?.config_base ?? DEFAULT_PATHS.configBase;
   const finalPath = join(configBase, `${args.instance}.json`);
   let existing: HostDeclaration | null = null;
   if (world.fs.lstat(finalPath) !== null) {
     const untrusted = declarationTrustProblems(finalPath, 'the declaration', path => world.fs.lstat(path));
-    if (untrusted.length > 0) throw refuse(...untrusted.map(line => `provision init: ${line}`));
+    if (untrusted.length > 0) throw refuse('refused.trust', ...untrusted.map(line => `provision init: ${line}`));
     try {
-      existing = parseDeclaration(readJson(world, finalPath, 'the declaration'), finalPath).declaration;
+      existing = parseDeclaration(readJson(world, finalPath, 'declaration'), finalPath).declaration;
     } catch (error) {
-      if (error instanceof DeclarationError) throw refuse(...error.message.split('\n').map(line => `provision init: ${line}`));
+      if (error instanceof DeclarationError) throw refuse('refused.declaration', ...error.message.split('\n').map(line => `provision init: ${line}`));
       throw error;
     }
   }
   if (draft === null && existing === null) {
-    throw new Refusal(EXIT.USAGE, [`provision init: no --draft and no declaration at '${finalPath}' — a first run needs the draft`]);
+    throw new Refusal('refused.draft', EXIT.USAGE, [`provision init: no --draft and no declaration at '${finalPath}' — a first run needs the draft`]);
   }
   const history = journal?.records() ?? decodeJournal(world.io.readRootFile(join(initDir, JOURNAL_NAME)) ?? '').records;
   return {
@@ -518,7 +539,7 @@ async function offerKitRemoval(world: InitWorld, args: InitArgs, sinks: Sinks, j
   const sha = args.kitDigestConfirmed;
   if (path === null || sha === null || world.fs.lstat(path) === null) return;
   const remove = world.prompter.interactive
-    ? await world.prompter.confirm(`The install converged. Remove the kit ${path} you gave install.sh (a re-run needs no kit)?`)
+    ? await world.prompter.confirm(kitQuestion(path))
     : args.yes;
   if (!remove) {
     sinks.out(`the kit ${path} is no longer needed here: remove it, or keep it to install another host`);
@@ -684,7 +705,8 @@ export { SECRET_PROMPTS };
 function apiNeed(secretItems: readonly Item[], computed: Computed, instance: string): ApiNeed {
   const v1 = secretItems.find(row => row.secret === 'v1_config')?.action;
   return {
-    instance,
+    // The work system's own entity name when its draft carries it (never asked); else the instance.
+    entity: computed.completion.entity ?? instance,
     found: computed.facts.mariadb.socket,
     databases: computed.completion.databases,
     v2: secretItems.some(row => row.secret === 'v2_env'),
@@ -764,6 +786,10 @@ interface ActWorld {
   readonly answers: ReadonlyMap<string, string>;
   /** B4's outcome, computed between the two act phases (verify is async, act is not). */
   verified: PortResult | null;
+  /** Pair again over an existing registration: `--decide pair.engine=replace`, or the answer typed when asked (askReplace). */
+  replacePairing?: boolean;
+  /** Set by pairNow when the work system said the name is already registered: the options to ask with. */
+  alreadyRegistered?: { readonly name: string; readonly options: readonly ItemOption[] } | null;
 }
 
 function selinuxOn(facts: HostFacts): boolean {
@@ -813,7 +839,7 @@ function pairNow(a: ActWorld): PortResult {
     accounts: accountsNow(world, facts.accounts),
     work: facts.work.map(unit => ({ ...unit, fragmentPending: text === null ? null : text.includes(FINGERPRINT_PENDING) })),
   };
-  const replace = a.answers.get('pair.engine') === 'replace';
+  const replace = a.replacePairing ?? a.answers.get('pair.engine') === 'replace';
   const options = { ...(completion.workUnit === null ? {} : { chosenUnit: completion.workUnit.unit }), replace };
   const planned = pairPlan(layout, fresh, inputs.args, options);
   if (planned.kind === 'blocked') return { outcome: 'refused', reason: planned.problems.join('; ') };
@@ -824,6 +850,7 @@ function pairNow(a: ActWorld): PortResult {
   // the child's refusal — nothing was refused, there was nothing to do.
   if (outcome.kind === 'paired') sinks.out(`pair: the work system already holds this agent as '${planned.invocation.name}': it is paired, nothing was changed`);
   else for (const line of outcome.lines) sinks.out(`pair: ${line}`);
+  a.alreadyRegistered = outcome.kind === 'decision' && outcome.id === 'replace' ? { name: planned.invocation.name, options: outcome.options } : null;
   return pairPortResult(outcome);
 }
 
@@ -922,6 +949,24 @@ function actContext(a: ActWorld): ActContext {
   };
 }
 
+/**
+ * THE NAME IS ALREADY REGISTERED (pair.ts registeredDecisionItem): on a terminal the operator is
+ * asked right then — a numbered choice, `replace` confirmed by typing yes — and on `replace` the
+ * pairing and what waits for it run again. Any other answer (or no terminal) leaves the refusal
+ * as it is: it names `--decide pair.engine=replace`.
+ */
+async function askReplace(a: ActWorld, items: readonly Item[], report: ActReport, ctx: ActContext): Promise<ActReport> {
+  const registered = a.alreadyRegistered ?? null;
+  const at = items.findIndex(item => item.id === 'pair.engine');
+  if (registered === null || at < 0 || !a.world.prompter.interactive) return report;
+  const answer = await a.world.prompter.choose(registeredDecisionItem(registered.name, registered.options));
+  if (answer !== 'replace') return report;
+  a.replacePairing = true;
+  const again = executeItems(items.slice(at), ctx);
+  const kept = report.outcomes.filter(outcome => !items.slice(at).some(item => item.id === outcome.item));
+  return { ok: again.ok, exit: again.exit, outcomes: [...kept, ...again.outcomes], stillToDo: [...report.stillToDo, ...again.stillToDo] };
+}
+
 const B4_ITEMS = new Set(['verify.agent', 'pair.engine', 'pair.package', 'init.keep_ref']);
 
 /** Act in two phases around B4 (async): everything before verify.agent, then B4/B5/keep_ref. */
@@ -941,7 +986,7 @@ async function act(a: ActWorld, items: readonly Item[]): Promise<ActReport> {
     if (!result.ok) for (const command of result.commands) a.sinks.out(`verify: see $ ${command}`);
     a.verified = verifyPortResult(result);
   }
-  const after = executeItems(second, ctx);
+  const after = await askReplace(a, second, executeItems(second, ctx), ctx);
   return {
     ok: after.ok,
     exit: after.exit,
@@ -1020,8 +1065,8 @@ export async function settleDecisions<T extends { readonly items: readonly Item[
 }
 
 /** settleDecisions on the run's world: host.web's answer, when it changes the server, observes again. */
-function askDecisions(world: InitWorld, inputs: Inputs, computed: Computed, answers: Map<string, string>, observe: () => HostFacts, unasked: Unasked): Promise<Computed> {
-  return settleDecisions(world.prompter, computed, answers, unasked, (current, id, answer) => {
+function askDecisions(world: InitWorld, inputs: Inputs, computed: Computed, answers: Map<string, string>, observe: () => HostFacts, unasked: Unasked, prompter: Prompter = world.prompter): Promise<Computed> {
+  return settleDecisions(prompter, computed, answers, unasked, (current, id, answer) => {
     const reobserve = id === 'host.web' && answer !== current.facts.web.server;
     return compute(world, inputs, reobserve ? observe() : current.facts, answers);
   });
@@ -1038,11 +1083,84 @@ export function rerunCommand(instance: string, agentDir: string | null, rerunEnv
   return `sh install.sh ${instance} with the same --source or --kit as this run (no agent code is installed yet, so a re-run needs it)`;
 }
 
+/** The question offerKitRemoval asks (the census names it too). */
+const kitQuestion = (path: string) => `The install converged. Remove the kit ${path} you gave install.sh (a re-run needs no kit)?`;
+/** The confirmation before the first change. */
+const applyQuestion = (count: number) => `Apply these ${count} changes?`;
+
+/**
+ * `--questions`: the run's own asking code (the decisions, the confirmation, the API
+ * configuration, the kit) on the census prompter — every question is written down, nothing is
+ * typed, nothing is changed. A decision init cannot settle (blocking, by hand only) stops a real
+ * run before its later questions: the census stops there too and says so.
+ */
+async function listQuestions(world: InitWorld, sinks: Sinks, inputs: Inputs, computed: Computed, answers: Map<string, string>, observe: () => HostFacts): Promise<number> {
+  const census = censusPrompter();
+  const unasked: Unasked = { needsAction: new Set(), auto: new Map() };
+  const settled = await askDecisions(world, inputs, computed, answers, observe, unasked, census.prompter);
+  const resolution = resolve(settled.items, answers);
+  const stopped = [...resolution.open.filter(item => item.blocking), ...resolution.manual.filter(item => unasked.needsAction.has(item.id) && item.blocking && !item.optional)];
+  if (stopped.length === 0) {
+    const heldBack = heldBackByManual(resolution.acts, resolution.manual, settled.items);
+    const runnable = independent(resolution.acts, resolution.open, settled.items).filter(item => !heldBack.includes(item));
+    if (runnable.length > 0) await census.prompter.confirm(applyQuestion(runnable.length));
+    const secretItems = runnable.filter(row => row.secret !== undefined);
+    if (secretItems.length > 0) await askApiValues(census.prompter, () => {}, apiNeed(secretItems, settled, inputs.args.instance));
+    if (inputs.args.kitFile !== null) await census.prompter.confirm(kitQuestion(inputs.args.kitFile));
+  }
+  for (const line of questionLines(census.asked, stopped.map(item => item.title))) sinks.out(line);
+  return EXIT.OK;
+}
+
+/* ── the last screen (final_screen.ts) ───────────────────────────────────────────── */
+
+/**
+ * The MariaDB accounts whose configuration THIS run wrote: each one once, as its API reaches
+ * MariaDB. The secrets are only ever typed for items the run then executes, and the last screen is
+ * reached only when every one of them finished: typed here means written.
+ */
+function writtenAccounts(secrets: ActContext['secrets']): GrantsRequest[] {
+  const accounts: GrantsRequest[] = [];
+  const add = (account: GrantsRequest): void => {
+    const same = (other: GrantsRequest) => other.user === account.user && other.socket === account.socket && other.host === account.host && other.port === account.port;
+    if (!accounts.some(same)) accounts.push(account);
+  };
+  const { v2, v1 } = secrets;
+  if (v2 !== undefined) add({ socket: v2.socket, host: v2.host, port: v2.port, user: v2.user, password: v2.password });
+  if (v1 !== undefined) add({ socket: v1.socket, host: v1.host, port: v1.port ?? String(MARIADB_TCP_PORT), user: v1.user, password: v1.password });
+  return accounts;
+}
+
+/** How the host stands with a work system now: this run's pairing, an earlier one's, or the agent's own record of a work-host command (two machines). */
+function pairingState(world: InitWorld, layout: AgentLayout, items: readonly Item[], report: ActReport): PairingState {
+  const paired =
+    report.outcomes.some(outcome => outcome.item === 'pair.engine' && (outcome.status === 'done' || outcome.status === 'noop')) ||
+    items.some(item => item.id === 'pair.engine' && item.list === 'right');
+  if (paired) return 'paired';
+  if (!items.some(item => item.id === 'pair.package')) return 'not_paired';
+  return engineContactSince(world.io.readRootFile(layout.state.auditFile), '') === null ? 'package' : 'paired';
+}
+
+/** Step 9. A door that throws (a value outside its grammar) is said in one line: the install itself is done. */
+function printFinalScreen(world: InitWorld, sinks: Sinks, computed: Computed, args: InitArgs, report: ActReport, secrets: ActContext['secrets'], rerun: string): void {
+  const layout = computed.completion.layout;
+  if (layout === null) return;
+  try {
+    const screen = buildFinalScreen(
+      { layout, vhost: computed.completion.vhost, accounts: writtenAccounts(secrets), pairing: pairingState(world, layout, computed.items, report), pairName: args.pairName, rerun },
+      { probe: request => world.exec.publicProbe(request), grants: request => world.exec.mariadbShowGrants(request), exists: path => world.fs.lstat(path) !== null },
+    );
+    for (const line of finalScreenLines(screen)) sinks.out(line);
+  } catch (error) {
+    sinks.out(sanitizeLine(`the public addresses were not fetched: ${error instanceof Error ? error.message : String(error)}`));
+  }
+}
+
 function lockFailure(error: unknown, instance: string): Refusal | null {
   if (error instanceof LockBusy) {
-    return refuse(`provision init: instance '${instance}' is locked by ${describeHolder(error.holder)}; wait or check that process`);
+    return refuse('refused.locked', `provision init: instance '${instance}' is locked by ${describeHolder(error.holder)}; wait or check that process`);
   }
-  if (error instanceof LockRefused) return refuse(`provision init: ${error.message}`);
+  if (error instanceof LockRefused) return refuse('refused.locked', `provision init: ${error.message}`);
   return null;
 }
 
@@ -1071,11 +1189,11 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     const world = deps.world();
     // 1. The footgun guards, before any other work.
     const guards = footgunProblems(world);
-    if (guards.length > 0) throw refuse(...guards.map(line => `provision init: ${line} — ${HANDOVER_HINT}`));
+    if (guards.length > 0) throw refuse('refused.start', ...guards.map(line => `provision init: ${line} — ${HANDOVER_HINT}`));
 
     // 2. INIT_BASE's ancestry, then the instance lock (dry run: a peek).
     const ancestry = judgeAncestors(`INIT_BASE '${world.initBase}'`, join(world.initBase, args.instance), world.trustRoot, p => world.fs.lstat(p), world.root.uid, new Set());
-    if (ancestry.length > 0) throw refuse(...ancestry.map(line => `provision init: ${line}`));
+    if (ancestry.length > 0) throw refuse('refused.trust', ...ancestry.map(line => `provision init: ${line}`));
     const initDir = join(world.initBase, args.instance);
     // No TTY without --yes IS a dry run (spec §1.2): no lock taken, no journal, nothing written.
     const dry = args.dryRun || (!world.prompter.interactive && !args.yes);
@@ -1099,7 +1217,7 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
       try {
         journal = openJournal(initDir, world.io, { uid: world.root.uid, gid: world.root.gid, now: world.now });
       } catch (error) {
-        if (error instanceof JournalFormatError) throw refuse(`provision init: the journal in ${initDir} is not one init wrote: ${error.message}`);
+        if (error instanceof JournalFormatError) throw refuse('refused.journal', `provision init: the journal in ${initDir} is not one init wrote: ${error.message}`);
         throw error;
       }
     }
@@ -1109,7 +1227,7 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     if (inputs.journalOpen.length > 0 && !args.resume) {
       const names = [...new Set(inputs.journalOpen.map(record => record.item))].join(', ');
       if (dry) sinks.out(`provision init: an earlier run did not finish (${names}); a real run needs --resume`);
-      else throw refuse(`provision init: an earlier run did not finish: ${names} — re-run with --resume`);
+      else throw refuse('refused.unfinished', `provision init: an earlier run did not finish: ${names} — re-run with --resume`);
     }
 
     rememberDraft(journal, inputs);
@@ -1120,7 +1238,7 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     let computed = compute(world, inputs, observe(), answers);
     if (args.resume && journal !== null && journal.openUnfinished.length > 0) {
       const layout = computed.completion.layout;
-      if (layout === null) throw refuse('provision init: --resume needs a declaration whose layout derives; fix the draft first');
+      if (layout === null) throw refuse('refused.unfinished', 'provision init: --resume needs a declaration whose layout derives; fix the draft first');
       const resumed = resumeOpen(journal.openUnfinished, actContext({ world, sinks, layout, facts: computed.facts, completion: computed.completion, inputs, journal, lock: lock as LockHandle, secrets: {}, answers, verified: null }));
       for (const row of resumed.settled) sinks.out(`resume: [${row.phase}] ${row.item}: ${row.detail}`);
       // An idempotent action is not settled by resume but by the run below, which re-observes it and
@@ -1132,12 +1250,14 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
         sinks.out(`resume: ${item} is re-run below`);
       }
       if (resumed.decisions.length > 0) {
-        throw refuse(...resumed.decisions.map(row => `provision init: ${row.item}: '${row.target}' matches neither the shown nor the written bytes — compare it with ${row.backup} and fix it by hand, then re-run`));
+        throw refuse('refused.unfinished', ...resumed.decisions.map(row => `provision init: ${row.item}: '${row.target}' matches neither the shown nor the written bytes — compare it with ${row.backup} and fix it by hand, then re-run`));
       }
       computed = compute(world, inputs, observe(), answers);
     }
     const problems = unknownAnswers(computed.items, answers);
-    if (problems.length > 0) throw new Refusal(EXIT.USAGE, problems.map(line => `provision init: ${line}`));
+    if (problems.length > 0) throw new Refusal('refused.answer', EXIT.USAGE, problems.map(line => `provision init: ${line}`));
+
+    if (args.questions) return await listQuestions(world, sinks, inputs, computed, answers, observe);
 
     // 5. The report; the decisions; the confirmation; the secrets.
     printReport(sinks, computed.items, answers, world.prompter.interactive);
@@ -1167,6 +1287,7 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     const nonOptionalDropped = resolution.dropped.filter(item => !item.optional);
     if (nonOptionalDropped.length > 0) {
       throw refuse(
+        'refused.skipped',
         `provision init: skipping leaves required items undone: ${titles(nonOptionalDropped)}`,
       );
     }
@@ -1186,6 +1307,7 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
       // hand and how to run init again, as the report's own line does.
       const manualOnlyOpen = blockingOpen.filter(item => classifyDecision(item).kind === 'needs_action');
       throw refuse(
+        'refused.decision',
         ...(blockingOpen.length > 0
           ? [
               `provision init: these need your decision before anything is done: ${titles(blockingOpen)}`,
@@ -1193,6 +1315,7 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
               ...blockingOpen.flatMap((item) => [
                 `  ${item.title} — ${decideHint(item)}`,
                 ...item.commands.map((command) => `  $ ${command}`),
+                `    ${helpLine(item.id)}`,
               ]),
               ...(manualOnlyOpen.length > 0
                 ? [
@@ -1212,8 +1335,8 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     const heldBack = heldBackByManual(resolution.acts, resolution.manual, computed.items);
     let runnable = independent(resolution.acts, resolution.open, computed.items).filter(item => !heldBack.includes(item));
     if (interactive && runnable.length > 0) {
-      const confirmed = await prompter.confirm(`Apply these ${runnable.length} changes?`);
-      if (!confirmed) throw refuse('provision init: declined by the operator; nothing was done');
+      const confirmed = await prompter.confirm(applyQuestion(runnable.length));
+      if (!confirmed) throw refuse('refused.declined', 'provision init: declined by the operator; nothing was done');
     }
     // The secrets, typed before the first begin (spec §1.2): no TTY makes each a decision.
     const { secrets, open: secretOpen } = await typeSecrets(world, sinks, runnable.filter(row => row.secret !== undefined), computed, args.instance, interactive);
@@ -1234,7 +1357,7 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     const layout = computed.completion.layout;
     let report: ActReport = { ok: true, exit: 0, outcomes: [], stillToDo: [] };
     if (runnable.length > 0) {
-      if (layout === null || journal === null || lock === null) throw refuse('provision init: there is something to do but no layout derives from the draft');
+      if (layout === null || journal === null || lock === null) throw refuse('refused.layout', 'provision init: there is something to do but no layout derives from the draft');
       report = await act({ world, sinks, layout, facts: computed.facts, completion: computed.completion, inputs, journal, lock, secrets, answers, verified: null }, runnable);
       for (const outcome of report.outcomes) {
         const line = `[${outcome.status}] ${outcome.item}: ${outcome.detail}`;
@@ -1273,8 +1396,9 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     if (requiredOpen.length > 0) {
       // An id is named only where a script needs it: the --decide hint of each open decision.
       for (const item of requiredOpen.filter((row) => (row.options?.length ?? 0) > 0))
-        sinks.err(`  ${item.title} — ${decideHint(item)}`);
+        for (const line of [`  ${item.title} — ${decideHint(item)}`, `    ${helpLine(item.id)}`]) sinks.err(line);
       sinks.err(`provision init: REFUSED — still open: ${titles(requiredOpen)}`);
+      sinks.err(refusalHelp('refused.open'));
       return EXIT.REFUSED;
     }
     const requiredNotReached = notReached.filter(item => !item.optional);
@@ -1284,15 +1408,18 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
         `provision init: REFUSED — not done: ${titles(requiredNotReached)}; ` +
           `they wait for ${titles(first)}, which you chose to do by hand: do it (the commands are above), then run init again`,
       );
+      sinks.err(refusalHelp('refused.waiting'));
       return EXIT.REFUSED;
     }
     if (journal !== null) cleanupAfterSuccess({ initDir, io: world.io, lstat: path => world.fs.lstat(path) });
     await offerKitRemoval(world, args, sinks, journal);
     sinks.out(`provision init: instance '${args.instance}' ${runnable.length === 0 ? 'is right; nothing was changed' : 'converged'}`);
+    // 9. The last screen: the end is proved from outside.
+    printFinalScreen(world, sinks, computed, args, report, secrets, rerun());
     return EXIT.OK;
   } catch (error) {
     if (error instanceof Refusal) {
-      for (const line of error.lines) deps.err(sanitizeLine(line));
+      for (const line of [...error.lines, refusalHelp(error.id)]) deps.err(sanitizeLine(line));
       return error.code;
     }
     if (error instanceof SecretOutputRefused) {

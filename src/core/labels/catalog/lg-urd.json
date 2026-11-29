@@ -813,7 +813,7 @@
 	"publication_hosts_map_host_hash": "ہوسٹ کے مشترکہ نقشے کا ہیش",
 	"publication_hosts_new_draft": "مسودہ بنائیں",
 	"publication_hosts_new_title": "نیا اشاعتی ہوسٹ",
-	"publication_hosts_none": "کوئی اشاعتی ہوسٹ جوڑا نہیں گیا۔ اس سرور پر sudo -u <engine user> bun run dedalo:pair-publication-host کے ذریعے ایک جوڑیں۔",
+	"publication_hosts_none": "کوئی اشاعتی ہوسٹ جوڑا نہیں گیا۔ اس سرور پر ${command} کے ذریعے ایک جوڑیں۔",
 	"publication_hosts_note_bun_version": "اشاعتی ہوسٹ کو بالکل وہی Bun ورژن چلانا چاہیے جو یہ ورک سسٹم مقرر کرتا ہے۔ ہوسٹ پر وہ ورژن انسٹال کریں اور ایجنٹ دوبارہ شروع کریں۔",
 	"publication_hosts_open": "اشاعتی ہوسٹ پینل کھولیں",
 	"publication_hosts_pair": "جوڑیں",

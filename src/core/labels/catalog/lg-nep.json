@@ -813,7 +813,7 @@
 	"publication_hosts_map_host_hash": "होस्टको साझा नक्साको ह्यास",
 	"publication_hosts_new_draft": "मस्यौदा बनाउनुहोस्",
 	"publication_hosts_new_title": "नयाँ प्रकाशन होस्ट",
-	"publication_hosts_none": "कुनै प्रकाशन होस्ट जोडिएको छैन। यस सर्भरमा sudo -u <engine user> bun run dedalo:pair-publication-host प्रयोग गरेर एउटा जोड्नुहोस्।",
+	"publication_hosts_none": "कुनै प्रकाशन होस्ट जोडिएको छैन। यस सर्भरमा ${command} प्रयोग गरेर एउटा जोड्नुहोस्।",
 	"publication_hosts_note_bun_version": "प्रकाशन होस्टले यो कार्य प्रणालीले तोकेको Bun संस्करण नै चलाउनुपर्छ। होस्टमा त्यो संस्करण स्थापना गर्नुहोस् र एजेन्ट पुनः सुरु गर्नुहोस्।",
 	"publication_hosts_open": "प्रकाशन होस्ट प्यानल खोल्नुहोस्",
 	"publication_hosts_pair": "जोड्नुहोस्",

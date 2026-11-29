@@ -813,7 +813,7 @@
 	"publication_hosts_map_host_hash": "হোস্টের শেয়ার করা ম্যাপের হ্যাশ",
 	"publication_hosts_new_draft": "একটি খসড়া তৈরি করুন",
 	"publication_hosts_new_title": "নতুন প্রকাশনা হোস্ট",
-	"publication_hosts_none": "কোনো প্রকাশনা হোস্ট পেয়ার করা নেই। এই সার্ভারে sudo -u <engine user> bun run dedalo:pair-publication-host দিয়ে একটি পেয়ার করুন।",
+	"publication_hosts_none": "কোনো প্রকাশনা হোস্ট পেয়ার করা নেই। এই সার্ভারে ${command} দিয়ে একটি পেয়ার করুন।",
 	"publication_hosts_note_bun_version": "প্রকাশনা হোস্টকে অবশ্যই ঠিক সেই Bun সংস্করণ চালাতে হবে যা এই কাজের সিস্টেম নির্ধারণ করে। হোস্টে সেই সংস্করণ ইনস্টল করুন এবং এজেন্ট পুনরায় চালু করুন।",
 	"publication_hosts_open": "প্রকাশনা হোস্ট প্যানেল খুলুন",
 	"publication_hosts_pair": "পেয়ার করুন",

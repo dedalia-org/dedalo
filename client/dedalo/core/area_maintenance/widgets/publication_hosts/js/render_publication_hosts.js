@@ -98,6 +98,13 @@ render_publication_hosts.prototype.list = async function (options) {
  * @param {Object} self
  * @returns {HTMLElement}
  */
+/**
+ * What stands for the pair command when the server sent none (only the root user of Dédalo is
+ * given it: it names paths of the server). Never a line to paste.
+ */
+const NO_PAIR_COMMAND =
+	'the dedalo:pair-publication-host command (the root user of Dédalo sees it here in full)';
+
 const get_content_data = function (self) {
 	const value = self.value || {};
 
@@ -143,9 +150,12 @@ const get_content_data = function (self) {
 		ui.create_dom_element({
 			element_type: 'div',
 			class_name: 'dd_note no_hosts',
-			text_content:
+			// ${command}: the pair command with this server's own account, Bun and checkout
+			// (value.pair_command, root only) — never a placeholder the shell would misread
+			text_content: (
 				get_label.publication_hosts_none ||
-				'No publication host is paired. Pair one on this server with sudo -u <engine user> bun run dedalo:pair-publication-host.',
+				'No publication host is paired. Pair one on this server with ${command}.'
+			).replace('${command}', value.pair_command || NO_PAIR_COMMAND),
 			parent: content_data,
 		});
 	}

@@ -1157,6 +1157,8 @@ describe('the kit: verified source, the agent judges the draft, deterministic, c
 			digest: DIGEST,
 			version: '7.0.0',
 			installDeps: fakeInstall(installs),
+			// this work system's entity name rides in the kit's draft (never asked by init)
+			entity: 'museo',
 		};
 		const kit = await buildPanelKit('museum_org', v2Draft(), seams);
 		expect(kit).toMatchObject({
@@ -1168,7 +1170,13 @@ describe('the kit: verified source, the agent judges the draft, deterministic, c
 		expect(kit.sha256).toMatch(/^[0-9a-f]{64}$/);
 		expect(statSync(kit.file).mode & 0o777).toBe(0o600);
 		const dest = await unpack(kit.file);
-		expect(JSON.parse(readFileSync(join(dest, 'draft.json'), 'utf8'))).toEqual(v2Draft());
+		expect(JSON.parse(readFileSync(join(dest, 'draft.json'), 'utf8'))).toEqual({
+			...v2Draft(),
+			entity: 'museo',
+		});
+		// the cached kit is this work system's: another entity name is another draft file
+		expect(await cachedPanelKit('museum_org', v2Draft(), seams)).not.toBeNull();
+		expect(await cachedPanelKit('museum_org', v2Draft(), { ...seams, entity: 'otro' })).toBeNull();
 		expect(readFileSync(join(dest, 'install.sh'), 'utf8')).toBe(
 			readFileSync(join(REPO, AGENT_REL, 'deploy/install.sh'), 'utf8'),
 		);

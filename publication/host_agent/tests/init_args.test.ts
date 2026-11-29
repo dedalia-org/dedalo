@@ -47,6 +47,7 @@ describe('parseInitArgs', () => {
       decide: new Map(),
       resume: false,
       dryRun: false,
+      questions: false,
       pairName: 'test',
       noPair: false,
     });
@@ -107,6 +108,9 @@ describe('parseInitArgs', () => {
     [['test', '--pair-name', 'x'], '--pair-name must match'],
     [['test', '--pair-name', 'abc', '--no-pair'], '--pair-name and --no-pair exclude each other'],
     [['test', '--dry-run', '--resume'], '--dry-run writes nothing; it cannot --resume'],
+    [['test', '--questions', '--yes'], '--questions only lists the questions; it takes neither --yes nor --resume'],
+    [['test', '--questions', '--resume'], '--questions only lists the questions; it takes neither --yes nor --resume'],
+    [['test', '--questions', '--questions'], '--questions given twice'],
   ] as const)('%p → USAGE: %p', (argv, message) => {
     expect(error([...argv])).toContain(message);
   });

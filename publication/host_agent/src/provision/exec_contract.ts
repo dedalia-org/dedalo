@@ -161,7 +161,77 @@ export interface ProvisionExec {
   semoduleRemove(): ExecResult; //                       ['semodule','-X','400','-r','dedalo_publication_host']
 }
 
-/** `provision init`'s closed set (22 commands, spec §2.4). Synchronous, timeout COMMAND_TIMEOUT_MS. */
+/* ── the two doors of init's last screen (clarity plan P4) ─────────────────────────── */
+
+/** curl, by absolute path (every supported OS: /usr/bin/curl; install.sh already requires it online). */
+export const PUBLIC_PROBE_CURL = '/usr/bin/curl';
+/** A URL path the probe may ask for: the API paths' own alphabet, never `..` (checked apart). */
+export const PUBLIC_PROBE_PATH_PATTERN = /^\/[A-Za-z0-9._/-]{0,511}$/;
+/** A dotted IPv4 address (each part judged ≤ 255 apart): where the site's name is resolved to. */
+export const PUBLIC_PROBE_ADDRESS_PATTERN = /^(?:\d{1,3}\.){3}\d{1,3}$/;
+/** curl's own bounds, in seconds, and the spawn's ceiling above them. */
+export const PUBLIC_PROBE_CONNECT_SECONDS = 3;
+export const PUBLIC_PROBE_MAX_SECONDS = 8;
+export const PUBLIC_PROBE_TIMEOUT_MS = 12_000;
+/** What curl prints (nothing of the body: it goes to /dev/null): status, Content-Type, the redirect's target. */
+export const PUBLIC_PROBE_WRITE_OUT = '%{http_code}\\t%{content_type}\\t%{redirect_url}';
+
+/**
+ * ONE request THROUGH THE WEB SERVER of this host, as a visitor's browser would send it, without
+ * leaving the machine: the site's own name (SNI and Host), resolved to an address of THIS host.
+ * A redirect is reported, never followed.
+ */
+export interface PublicProbeRequest {
+  /** The scheme of the site's vhost: `https`, or `http` for a vhost without TLS. */
+  readonly scheme: 'https' | 'http';
+  /** The site's domain (layout.ts DOMAIN_PATTERN). */
+  readonly domain: string;
+  /** The vhost's port. */
+  readonly port: number;
+  /** An IPv4 address of this host the vhost listens on (127.0.0.1 for a wildcard vhost). */
+  readonly address: string;
+  readonly path: string;
+  /** Only after a first request showed the certificate is not trusted: the routes are still judged. */
+  readonly insecure: boolean;
+}
+
+/** The MariaDB command-line client, first real file wins (mariadb-client on Debian/Ubuntu, mariadb on EL). */
+export const MARIADB_CLIENT_CANDIDATES = Object.freeze(['/usr/bin/mariadb', '/usr/bin/mysql'] as const);
+/** The client's own connect bound, in seconds, and the spawn's ceiling above it. */
+export const MARIADB_CONNECT_SECONDS = 5;
+export const MARIADB_GRANTS_TIMEOUT_MS = 15_000;
+/** The one statement the door sends: the grants of the account it connected as. */
+export const MARIADB_GRANTS_STATEMENT = 'SHOW GRANTS';
+/** The option file's name inside the door's own one-use 0700 directory. */
+export const MARIADB_OPTION_FILE = 'client.cnf';
+/**
+ * The grammars of the door's values — init/api_config.ts VALUE_GRAMMARS's, restated here because
+ * src/exec.ts may not import that module (the root map renderer's closure holds exec.ts);
+ * tests/init_exec.test.ts holds the two equal.
+ */
+export const MARIADB_DOOR_GRAMMARS = Object.freeze({
+  host: /^[A-Za-z0-9.-]{1,253}$/,
+  socket: /^\/[A-Za-z0-9._/-]{1,200}$/,
+  port: /^[0-9]{1,5}$/,
+  user: /^[A-Za-z0-9_.@-]{1,80}$/,
+  secret: /^[^\s\p{Cc}\p{Cf}\p{Co}\p{Cn}\p{Cs}\p{Default_Ignorable_Code_Point}\uFFFD'\\$]{8,256}$/u,
+});
+
+/**
+ * `SHOW GRANTS` AS THE ACCOUNT THE PUBLIC APIs CONNECT AS. The password reaches the client in an
+ * option file ONLY — a 0600 file in a 0700 directory the door creates under root's /run and
+ * removes before it returns — never argv, never the environment, never a log.
+ */
+export interface GrantsRequest {
+  /** The socket file, or null for the network transport (`host` and `port` then). */
+  readonly socket: string | null;
+  readonly host: string;
+  readonly port: string;
+  readonly user: string;
+  readonly password: string;
+}
+
+/** `provision init`'s closed set (27 commands, spec §2.4). Synchronous, timeout COMMAND_TIMEOUT_MS. */
 export interface InitExec {
   unameMachine(): ExecResult; //                         ['uname','-m']
   passwdDb(): ExecResult; //                             ['getent','passwd']
@@ -192,6 +262,11 @@ export interface InitExec {
   engineGroupJoin(group: string, user: string): ExecResult; // ['/usr/sbin/usermod','-aG',group,user]
   /** Only a Dédalo work-system unit (WORK_UNIT_PATTERN): reset-failed, then restart. */
   restartWorkUnit(unit: string): ExecResult; //          ['systemctl','restart',<unit>.service]
+  // ── the last screen (clarity plan P4): read-only, nothing leaves this host ──
+  /** `curl -q --silent … --max-redirs 0 --resolve <domain>:<port>:<address> -- <scheme>://<domain>[:port]<path>`: status, type, redirect. */
+  publicProbe(request: PublicProbeRequest): ExecResult;
+  /** `<mariadb client> --defaults-file=<one-use 0600 file> --batch --skip-column-names --execute='SHOW GRANTS'`; 127 = no client. */
+  mariadbShowGrants(request: GrantsRequest): ExecResult;
 }
 
 /** A Dédalo work-system unit, bare (no `.service`): `dedalo-ts` or one instance of `dedalo-ts@`. */

@@ -813,7 +813,7 @@
 	"publication_hosts_map_host_hash": "تجزئة الخريطة المشتركة للخادم",
 	"publication_hosts_new_draft": "إنشاء مسودة",
 	"publication_hosts_new_title": "مضيف نشر جديد",
-	"publication_hosts_none": "لا يوجد مضيف نشر مقترن. اقرن واحدًا على هذا الخادم باستخدام sudo -u <engine user> bun run dedalo:pair-publication-host.",
+	"publication_hosts_none": "لا يوجد مضيف نشر مقترن. اقرن واحدًا على هذا الخادم باستخدام ${command}.",
 	"publication_hosts_note_bun_version": "يجب أن يشغّل مضيف النشر إصدار Bun نفسه الذي يثبّته نظام العمل هذا تمامًا. ثبّت هذا الإصدار على المضيف وأعد تشغيل الوكيل.",
 	"publication_hosts_open": "فتح لوحة مضيفات النشر",
 	"publication_hosts_pair": "اقتران",

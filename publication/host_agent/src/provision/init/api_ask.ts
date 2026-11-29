@@ -11,8 +11,9 @@
  *   5. the exact CREATE USER / GRANT SELECT statements for what was just answered;
  *   6. the password, once per account, then v1's access code.
  *
- * `v1 API entity` is not asked: API_ENTITY is only a name v1 prints in its own error message, so
- * init writes the instance name (change the line in the v1 configuration file to rename it).
+ * `v1 API entity` is not asked: the work system knows its own entity name and carries it in the
+ * draft (draft.ts `entity`); init writes that as API_ENTITY. A draft without it (hand-written, or
+ * from a work system whose entity is outside the grammar) gets the instance name.
  *
  * Every question prints its `why` first (item_rules.ts questionProblems holds the table to it).
  * An aborted prompt (Ctrl-C, no terminal) ends the conversation: null, nothing kept. A value
@@ -37,8 +38,8 @@ import type { Prompter } from './types';
 
 /** What is to be configured, and what is already known. */
 export interface ApiNeed {
-	/** Written as v1's API_ENTITY (a name in v1's own error message). */
-	readonly instance: string;
+	/** Written as v1's API_ENTITY: the work system's entity name from the draft, else the instance. */
+	readonly entity: string;
 	/** The local MariaDB socket discovery found (facts.mariadb.socket), or null. */
 	readonly found: string | null;
 	/** The draft's `databases` block: its names are facts, never asked. */
@@ -215,7 +216,7 @@ async function converse(ask: Asker, need: ApiNeed): Promise<ApiTyped> {
 			port: v1Conn.socket === null ? v1Conn.port : null,
 			user: v1User,
 			db: v1Db,
-			entity: need.instance,
+			entity: need.entity,
 			password: v1Password,
 			webUserCode,
 		};

@@ -30,6 +30,13 @@ import {
 	draftServesV1,
 } from '../../publication/host_agent/src/provision/init/draft';
 import { parseDraft } from '../../publication/host_agent/src/provision/init/draft_schema';
+import {
+	DOCS_BASE,
+	helpAnchor,
+	helpUrl,
+	REFUSAL_IDS,
+	TROUBLESHOOTING_URL,
+} from '../../publication/host_agent/src/provision/init/help';
 import { OS_SUPPORT } from '../../publication/host_agent/src/provision/init/parse/os';
 import {
 	RECOMMENDED_MARK,
@@ -613,8 +620,12 @@ describe('every page that describes the hand-placed nginx map says when NOT to p
 
 describe('every item init can report has its troubleshooting anchor, and no anchor is stale (clarity plan principle 5)', () => {
 	const trouble = publicationHostPage('troubleshooting');
-	/** The anchor of an item id: `init-` + the id, `.` and `_` as `-`; a family drops its trailing dot. */
-	const anchorOf = (id: string) => `init-${id.replace(/\.$/, '').replace(/[._]/g, '-')}`;
+	/**
+	 * The anchor of an id: `init-` + the id, `.` and `_` as `-`; a family drops its trailing dot.
+	 * init's OWN function (init/help.ts helpAnchor): the address it prints under a decision and
+	 * at the end of a refusal is built with it, so the page is held to what is printed.
+	 */
+	const anchorOf = helpAnchor;
 	/** The grouping headings of the section carry `init-items…`, never an item. */
 	const GROUP = /^init-items(?:-|$)/;
 	/** Every `{#init-…}` heading anchor: [anchor, the heading text before it]. */
@@ -622,7 +633,8 @@ describe('every item init can report has its troubleshooting anchor, and no anch
 		(m) => [m[2] as string, m[1] as string] as const,
 	);
 	const itemAnchors = headings.filter(([anchor]) => !GROUP.test(anchor));
-	const ids = [...ITEM_IDS, ...ITEM_ID_FAMILIES, ...DRAFT_DECISION_IDS];
+	// Items, per-file families, the draft's own decisions — and the refusals (why init stopped).
+	const ids = [...ITEM_IDS, ...ITEM_ID_FAMILIES, ...DRAFT_DECISION_IDS, ...REFUSAL_IDS];
 
 	test('the census is not vacuous, and two ids never share an anchor', () => {
 		expect(ITEM_IDS.length).toBeGreaterThan(50);
@@ -650,6 +662,33 @@ describe('every item init can report has its troubleshooting anchor, and no anch
 			const shown = id.endsWith('.') ? `\`${id}<sha8>\`` : `\`${id}\``;
 			expect(heading, `${anchor} is headed by its id`).toBe(shown);
 		}
+	});
+
+	test('every refusal id has its entry, in the refusals group; a per-file id resolves to its family', () => {
+		expect(REFUSAL_IDS.length).toBeGreaterThanOrEqual(15);
+		const group = trouble.slice(
+			trouble.indexOf('{#init-items-refused}'),
+			trouble.indexOf('\n## Guided install'),
+		);
+		expect(group.length).toBeGreaterThan(1000);
+		for (const id of REFUSAL_IDS) expect(group, id).toContain(`{#${helpAnchor(id)}}`);
+		for (const family of ITEM_ID_FAMILIES) {
+			expect(helpAnchor(`${family}0123abcd`), family).toBe(helpAnchor(family));
+		}
+	});
+
+	test("the address init prints is the published page: the manual's site_url, directory URLs, that anchor", () => {
+		const siteUrl = /^site_url: (\S+)$/m.exec(
+			readFileSync(join(import.meta.dir, '..', '..', 'mkdocs.yml'), 'utf8'),
+		)?.[1];
+		expect(`${DOCS_BASE}/`).toBe(siteUrl as string);
+		expect(TROUBLESHOOTING_URL).toBe(
+			`${siteUrl}${PUBLICATION_HOST_PAGES.troubleshooting.replace(/^docs\//, '').replace(/\.md$/, '/')}`,
+		);
+		expect(helpUrl('host.os')).toBe(`${TROUBLESHOOTING_URL}#init-host-os`);
+		// the page tells the reader init prints it
+		expect(publicationHostPage('init')).toContain(helpUrl('refused.locked'));
+		expect(publicationHostPage('init')).toContain(helpUrl('web.vhost.5e816c0f'));
 	});
 
 	test('the anchor rule the page states is the rule this gate applies', () => {

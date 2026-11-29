@@ -45,6 +45,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { draftServesV1 } from '../../../publication/host_agent/src/provision/init/draft.ts';
+import { config } from '../../config/config.ts';
 import { projectRoot } from '../../config/env.ts';
 import { resolveCodeBackupRoot } from '../update/code_update.ts';
 import { INSTALLED_DIGEST } from '../update/install_stamp.ts';
@@ -68,7 +69,7 @@ import {
 	readBundleFile,
 	v2DepsInstallEnv,
 } from './api_bundles.ts';
-import { draftJson, type PanelDraft } from './drafts.ts';
+import { draftFileJson, type PanelDraft } from './drafts.ts';
 import {
 	AGENT_REL,
 	buildKit,
@@ -147,6 +148,8 @@ export interface KitBuildSeams {
 	installDeps?: (agentDir: string) => Promise<void>;
 	/** The draft judge (default: the agent's parseDraft in a child Bun). */
 	judge?: (agentDir: string, draftPath: string) => Promise<DraftVerdict>;
+	/** The work system's entity name (default: config.entity); null = the draft carries none. */
+	entity?: string | null;
 }
 
 /** Who is asking: only root's build_kit may build the kit of an UNRELEASED build. */
@@ -170,6 +173,13 @@ interface Context {
 	version: string;
 	installDeps: (agentDir: string) => Promise<void>;
 	judge: (agentDir: string, draftPath: string) => Promise<DraftVerdict>;
+	/** This work system's entity name: the kit draft's `entity` (drafts.ts draftFileJson). */
+	entity: string | null;
+}
+
+/** The kit's `draft.json` text: the ONE spelling its bytes, its cache key and its sidecar hash read. */
+function kitDraftText(ctx: Pick<Context, 'entity'>, draft: PanelDraft): string {
+	return draftFileJson(draft, ctx.entity);
 }
 
 interface Sidecar {
@@ -197,7 +207,11 @@ function resolveContext(seams: KitBuildSeams): Context {
 			'kit refused (unsafe_seams): a scratch treeRoot must name its own backupRoot',
 		);
 	}
-	return { ...releaseSeams(seams), ...actionSeams(seams) };
+	return {
+		...releaseSeams(seams),
+		...actionSeams(seams),
+		entity: seams.entity === undefined ? config.entity : seams.entity,
+	};
 }
 
 /** Where the release is and what it is: the seams, or this installation's own. */
@@ -518,7 +532,7 @@ async function moduleKitFiles(agentDir: string, constants: KitConstants): Promis
 
 /** 3. the draft, judged by the code that goes into the kit; its file text. */
 async function judgedDraft(ctx: Context, draft: PanelDraft, agentDir: string): Promise<string> {
-	const draftText = draftJson(draft);
+	const draftText = kitDraftText(ctx, draft);
 	const draftPath = join(agentDir, '.kit_draft.json');
 	await writeFile(draftPath, draftText);
 	let verdict: DraftVerdict;
@@ -616,7 +630,12 @@ async function cachedKitOf(
 ): Promise<PanelKit | null> {
 	const paths = kitPaths(ctx.backupRoot, source.release, name);
 	const sidecar = await readSidecar(paths.sidecar);
-	const want = { name, release: source.release, digest: source.digest, draft };
+	const want = {
+		name,
+		release: source.release,
+		digest: source.digest,
+		draftText: kitDraftText(ctx, draft),
+	};
 	if (sidecar === null || !sidecarIsCurrent(sidecar, want)) return null;
 	return (await fileSha256(paths.kit)) === sidecar.sha256 ? kitOf(sidecar, paths.kit) : null;
 }
@@ -634,13 +653,13 @@ async function kitSourceOrNull(ctx: Context, draft: PanelDraft): Promise<KitSour
 /** Was this sidecar written for THIS name, release, source digest and draft bytes? */
 function sidecarIsCurrent(
 	sidecar: Sidecar,
-	want: { name: string; release: string; digest: string; draft: PanelDraft },
+	want: { name: string; release: string; digest: string; draftText: string },
 ): boolean {
 	return (
 		sidecar.name === want.name &&
 		sidecar.release === want.release &&
 		sidecar.digest === want.digest &&
-		sidecar.draft_sha256 === sha256Hex(draftJson(want.draft))
+		sidecar.draft_sha256 === sha256Hex(want.draftText)
 	);
 }
 
@@ -690,7 +709,7 @@ async function buildFresh(
 			instance: draft.instance,
 			release,
 			digest: source.digest,
-			draft_sha256: sha256Hex(draftJson(draft)),
+			draft_sha256: sha256Hex(kitDraftText(ctx, draft)),
 			sha256: kit.sha256,
 			size: kit.bytes.length,
 			built_at: new Date().toISOString(),
@@ -769,7 +788,7 @@ function sharedKitBuild(
 	build: () => Promise<PanelKit>,
 ): Promise<PanelKit> {
 	// keyed by the DRAFT too: a build of a removed-and-recreated name is never another draft's
-	const key = `${inFlightPrefix(ctx, release, name)}${sha256Hex(draftJson(draft))}`;
+	const key = `${inFlightPrefix(ctx, release, name)}${sha256Hex(kitDraftText(ctx, draft))}`;
 	const running = kitBuildsInFlight.get(key);
 	if (running !== undefined) return running;
 	const job = build().finally(() => kitBuildsInFlight.delete(key));

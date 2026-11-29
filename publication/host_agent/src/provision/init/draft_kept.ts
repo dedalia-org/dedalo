@@ -1,7 +1,8 @@
 /**
- * WHAT INIT REMEMBERS OF A DRAFT (clarity plan P1) — the two draft-only blocks the final
- * declaration cannot hold: `work` (the work system this instance pairs with, one machine) and
- * `databases` (the names of the MariaDB databases the public APIs read). The first run reads them
+ * WHAT INIT REMEMBERS OF A DRAFT (clarity plan P1) — the draft-only keys the final
+ * declaration cannot hold: `work` (the work system this instance pairs with, one machine),
+ * `databases` (the names of the MariaDB databases the public APIs read) and `entity` (the work
+ * system's entity name, API v1's API_ENTITY). The first run reads them
  * from `--draft`; a re-run has no draft (the declaration is the draft), so without this it lost
  * both: it printed the pairing command with `<work checkout>`, `<engine user>` and a placeholder
  * for the pinned Bun (measured: C5 Ubuntu 24.04 F7, Debian 13 F8), and asked for the database
@@ -19,17 +20,18 @@
  */
 import { databaseNamesProblem } from './api_config';
 import type { DraftDatabases, DraftDeclaration, DraftKept, DraftWork } from './draft';
-import { draftWorkProblem } from './draft';
+import { draftEntityProblem, draftWorkProblem } from './draft';
 import type { JournalRecord } from './types';
 
 /** The journal item of the remembered blocks (not a compared item: nothing on the host changes). */
 export const DRAFT_KEPT_ITEM = 'draft.kept';
 
 /** The blocks a draft carries that the declaration cannot hold. */
-export function keptOf(draft: Pick<DraftDeclaration, 'work' | 'databases'>): DraftKept {
+export function keptOf(draft: Pick<DraftDeclaration, 'work' | 'databases' | 'entity'>): DraftKept {
 	return {
 		...(draft.work === undefined ? {} : { work: draft.work }),
 		...(draft.databases === undefined ? {} : { databases: draft.databases }),
+		...(draft.entity === undefined ? {} : { entity: draft.entity }),
 	};
 }
 
@@ -46,6 +48,7 @@ export function keptDetail(kept: DraftKept): Record<string, unknown> {
 		...(work?.private_dir === undefined ? {} : { workPrivateDir: work.private_dir }),
 		...(databases?.v2 === undefined ? {} : { databasesV2: [...databases.v2] }),
 		...(databases?.v1 === undefined ? {} : { databaseV1: databases.v1 }),
+		...(kept.entity === undefined ? {} : { apiEntity: kept.entity }),
 	};
 }
 
@@ -90,9 +93,11 @@ export function lastKept(history: readonly JournalRecord[]): DraftKept {
 	if (record === undefined) return {};
 	const work = workOf(record.detail);
 	const databases = databasesOf(record.detail);
+	const entity = record.detail.apiEntity;
 	return {
 		...(work === undefined ? {} : { work }),
 		...(databases === undefined ? {} : { databases }),
+		...(draftEntityProblem(entity) === null ? { entity: entity as string } : {}),
 	};
 }
 
@@ -104,6 +109,7 @@ export function sameKept(a: DraftKept, b: DraftKept): boolean {
 				? null
 				: [kept.work.checkout, kept.work.user, kept.work.bun, kept.work.private_dir ?? null],
 			kept.databases === undefined ? null : [kept.databases.v2 ?? null, kept.databases.v1 ?? null],
+			kept.entity ?? null,
 		]);
 	return canonical(a) === canonical(b);
 }
@@ -113,15 +119,16 @@ export function sameKept(a: DraftKept, b: DraftKept): boolean {
  * only beside a socket listener (the block names the work system on THIS machine: draft_schema.ts
  * refuses it beside TLS); a block the declaration-as-draft already holds is never replaced.
  */
-export function withKept<T extends Pick<DraftDeclaration, 'listen' | 'work' | 'databases'>>(
-	draft: T,
-	kept: DraftKept,
-): T {
+export function withKept<
+	T extends Pick<DraftDeclaration, 'listen' | 'work' | 'databases' | 'entity'>,
+>(draft: T, kept: DraftKept): T {
 	const work = draft.work ?? (draft.listen?.kind === 'tls' ? undefined : kept.work);
 	const databases = draft.databases ?? kept.databases;
+	const entity = draft.entity ?? kept.entity;
 	return {
 		...draft,
 		...(work === undefined ? {} : { work }),
 		...(databases === undefined ? {} : { databases }),
+		...(entity === undefined ? {} : { entity }),
 	};
 }

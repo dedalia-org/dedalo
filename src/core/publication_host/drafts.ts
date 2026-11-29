@@ -51,6 +51,7 @@ import {
 	type DraftDeclaration,
 	type DraftWork,
 	draftDatabasesProblem,
+	draftEntityProblem,
 	draftServesV1,
 	draftWorkProblem,
 } from '../../../publication/host_agent/src/provision/init/draft.ts';
@@ -943,13 +944,34 @@ export function oneMachineWork(source: InstallSource): { work: DraftWork } | { m
  */
 export function oneMachineDraftJson(draft: PanelDraft, source: InstallSource): string {
 	const named = oneMachineWork(source);
-	if (!('work' in named)) return draftJson(draft);
-	return `${JSON.stringify({ ...draft, work: named.work }, null, 2)}\n`;
+	const entity = draftEntity(source.entity ?? null);
+	if (!('work' in named)) return draftFileJson(draft, source.entity ?? null);
+	return `${JSON.stringify({ ...draft, ...entity, work: named.work }, null, 2)}\n`;
 }
 
-/** The draft file the kit carries (`draft.json`): the panel draft, nothing added. */
+/** The panel draft alone, as JSON (what the store and the form hold: nothing added). */
 export function draftJson(draft: PanelDraft): string {
 	return `${JSON.stringify(draft, null, 2)}\n`;
+}
+
+/**
+ * The draft-only `entity` key a draft FILE carries: THIS work system's own entity name (its
+ * DEDALO_ENTITY), which `provision init` writes as the Publication API v1's API_ENTITY — the
+ * work system knows it, so init never asks. Not a form field and not stored with the draft: a
+ * fact of this installation, added when the file is written (as `work` is). A name outside
+ * init's grammar (draftEntityProblem) is left out — it would make init refuse the WHOLE
+ * draft — and init then writes the instance name, as before.
+ */
+export function draftEntity(entity: string | null): { entity?: string } {
+	return entity !== null && draftEntityProblem(entity) === null ? { entity } : {};
+}
+
+/**
+ * The draft file the kit carries (`draft.json`): the panel draft plus this work system's
+ * entity name (draftEntity). Valid on two machines: the name belongs to the publication.
+ */
+export function draftFileJson(draft: PanelDraft, entity: string | null): string {
+	return `${JSON.stringify({ ...draft, ...draftEntity(entity) }, null, 2)}\n`;
 }
 
 // ------------------------------------------------------------- the one-machine install (§1.1)
@@ -969,6 +991,8 @@ export interface InstallSource {
 	privateDir: string;
 	/** The agent's production dependencies are present in the tree (`hostagent:install` ran). */
 	agentDeps: boolean;
+	/** This work system's entity name (config.entity, DEDALO_ENTITY): the draft file's `entity`. */
+	entity?: string | null;
 }
 
 /** The wire shape of a one-machine draft's install (root only, the draft row's `install`). */

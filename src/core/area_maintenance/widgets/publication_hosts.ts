@@ -102,6 +102,7 @@ import {
 	withNginxMapCheck,
 } from '../../publication_host/host_status.ts';
 import { withMediaCopyCheck } from '../../publication_host/media_copy_status.ts';
+import { pairCommand } from '../../publication_host/pair_command.ts';
 import type { PanelRuntime } from '../../publication_host/panel_runtime.ts';
 import {
 	type GateProbe,
@@ -344,7 +345,7 @@ function apiName(options: Record<string, unknown>): ApiName {
 
 function refuseUnknownHost(name: string): never {
 	refuseAction(
-		`Error. No publication host named '${name}' is registered. Hosts are added on the work host with sudo -u <engine user> bun run dedalo:pair-publication-host (run as the user that runs Dédalo, never root).`,
+		`Error. No publication host named '${name}' is registered. Hosts are added on the work host, as the user that runs Dédalo (never root): ${pairCommand()} add <name> …`,
 		{ host: name },
 	);
 }
@@ -552,6 +553,9 @@ export async function publicationHostsValue(
 		registry_path: isRoot ? deps.registryPath() : null,
 		engine_qualities: deps.engineQualities(),
 		is_root: isRoot,
+		// the pair command with this installation's own account, Bun and checkout (root only:
+		// it names paths of this server)
+		pair_command: isRoot ? pairCommand() : null,
 		runtime_invalid: panelRuntime.runtime_invalid,
 		...draftsPart,
 	};

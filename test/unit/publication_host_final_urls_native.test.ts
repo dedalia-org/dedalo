@@ -1,0 +1,204 @@
+/**
+ * THE END IS PROVED FROM OUTSIDE — the engine's half (clarity plan P4, 2026-11-29).
+ *
+ *  1. PANEL ⇄ INIT: the two documentation addresses the panel's buttons open for a paired host
+ *     are entries of the list `provision init` fetches through the web server on its last
+ *     screen — one derivation (the agent's provision/public_urls.ts), built here for the SAME
+ *     panel draft on both sides: the panel from the registry record the pairing wrote
+ *     (`https://<the draft's site domain>`), init from the layout that draft derives to.
+ *  2. THE ENTITY: the draft FILE the panel writes (the one-machine block, the kit's
+ *     draft.json) carries this work system's entity name, the agent's own parser accepts it,
+ *     and a name outside init's grammar is left out instead of making init refuse the draft.
+ *  3. THE REFERENCE DRAFT of the agent's question ratchet (tests/fixtures/init_drafts.ts
+ *     PANEL_ONE_MACHINE_DRAFT) has exactly the keys the panel writes for one machine.
+ */
+
+import { describe, expect, test } from 'bun:test';
+import { parseDraft } from '../../publication/host_agent/src/provision/init/draft_schema.ts';
+import {
+	buildFinalScreen,
+	finalScreenLines,
+} from '../../publication/host_agent/src/provision/init/final_screen.ts';
+import {
+	DOCS_PAGE_ID,
+	publicUrlOf,
+} from '../../publication/host_agent/src/provision/public_urls.ts';
+import { PANEL_ONE_MACHINE_DRAFT } from '../../publication/host_agent/tests/fixtures/init_drafts.ts';
+import { publicationApiDocs } from '../../src/core/area_maintenance/widgets/publication_api.ts';
+import {
+	deriveDraft,
+	draftEntity,
+	draftFileJson,
+	draftJson,
+	type InstallSource,
+	oneMachineDraftJson,
+	type PanelDraft,
+	proposeDraft,
+	type StoredDraft,
+} from '../../src/core/publication_host/drafts.ts';
+import { publicUrlFromDrafts } from '../../src/core/publication_host/pair_flow.ts';
+import type {
+	PublicationHostRecord,
+	RegistryFile,
+} from '../../src/core/publication_host/registry.ts';
+
+const EMPTY: RegistryFile = { version: 1, hosts: [] };
+const SOURCE: InstallSource = {
+	root: '/home/dedalo/v7/master_dedalo',
+	bun: '/home/dedalo/.bun/bin/bun',
+	user: 'ded_museo',
+	privateDir: '/home/dedalo/v7/private',
+	agentDeps: true,
+	entity: 'museo',
+};
+
+/** One machine, as the panel proposes it. */
+function oneMachine(apis: 'v1_and_v2' | 'v2_only'): { name: string; draft: PanelDraft } {
+	return proposeDraft(
+		{
+			domain: 'example.org',
+			machines: 'one',
+			listenHost: '',
+			apis,
+			engineAccount: 'ded_museo',
+			mediaRoot: '/srv/dedalo_media',
+			databases: ['web_museum'],
+		},
+		{ drafts: [], registry: EMPTY },
+	);
+}
+
+/** The draft stored, and the registry record its pairing writes (public_url as pair_flow records it). */
+function paired(apis: 'v1_and_v2' | 'v2_only'): {
+	stored: StoredDraft;
+	registry: RegistryFile;
+} {
+	const { name, draft } = oneMachine(apis);
+	const stored: StoredDraft = {
+		name,
+		created_at: '2026-11-29T09:00:00.000Z',
+		created_by: -1,
+		draft,
+	};
+	const address = { kind: 'unix' as const, path: '/run/dedalo_publication_host/x/agent.sock' };
+	const record = {
+		name,
+		instance: draft.instance,
+		fingerprint: 'a'.repeat(64),
+		address,
+		public_url: publicUrlFromDrafts(draft.instance, address as never, [stored]),
+		qualities: null,
+		probe: { published: null, unpublished: null },
+		paired_at: '2026-11-29T10:00:00.000Z',
+	} as unknown as PublicationHostRecord;
+	return { stored, registry: { version: 1, hosts: [record] } };
+}
+
+describe("PANEL ⇄ INIT: the panel's documentation buttons open addresses init fetched", () => {
+	for (const apis of ['v1_and_v2', 'v2_only'] as const) {
+		test(`${apis}: the same draft, both sides — every panel address is init's entry of that id`, () => {
+			const { stored, registry } = paired(apis);
+			const [entry] = publicationApiDocs(registry, [stored]);
+			if (entry === undefined) throw new Error('the paired host has no docs entry');
+			expect(entry.paths_from).toBe('draft');
+			expect(entry.public_url).toBe('https://example.org');
+
+			// init's side: the layout that draft derives to, the screen run.ts builds from it.
+			const derived = deriveDraft(stored.draft);
+			if (!('layout' in derived)) throw new Error(derived.issue.message);
+			const fetched: string[] = [];
+			const screen = buildFinalScreen(
+				{
+					layout: derived.layout,
+					vhost: null,
+					accounts: [],
+					pairing: 'paired',
+					pairName: stored.name,
+					rerun: 'sh install.sh x',
+				},
+				{
+					probe: (request) => {
+						fetched.push(`https://${request.domain}${request.path}`);
+						return { code: 0, stdout: '200\ttext/html\t', stderr: '' };
+					},
+					grants: () => ({ code: 1, stdout: '', stderr: '' }),
+					exists: () => true,
+				},
+			);
+			// EQUALITY: the panel's v2 (and v1) address IS init's entry, and init really fetched it.
+			expect(entry.v2_docs_url).toBe(publicUrlOf(screen.urls, DOCS_PAGE_ID.v2));
+			expect(entry.v1_docs_url).toBe(publicUrlOf(screen.urls, DOCS_PAGE_ID.v1));
+			expect(fetched).toContain(entry.v2_docs_url as string);
+			expect(entry.v1_docs_url === null).toBe(apis === 'v2_only');
+			if (entry.v1_docs_url !== null) expect(fetched).toContain(entry.v1_docs_url);
+			// …and the last screen prints that very address.
+			expect(finalScreenLines(screen).join('\n')).toContain(`${entry.v2_docs_url}  (`);
+			expect(fetched).toHaveLength(apis === 'v2_only' ? 10 : 11);
+		});
+	}
+});
+
+describe("THE ENTITY: the work system's own name rides in the draft file, never asked", () => {
+	test('the one-machine block and the kit draft carry it; the stored draft does not; the agent accepts both', () => {
+		const { draft } = oneMachine('v1_and_v2');
+		const block = JSON.parse(oneMachineDraftJson(draft, SOURCE));
+		const kit = JSON.parse(draftFileJson(draft, 'museo'));
+		expect(block.entity).toBe('museo');
+		expect(kit.entity).toBe('museo');
+		expect(kit.work).toBeUndefined();
+		expect(JSON.parse(draftJson(draft)).entity).toBeUndefined();
+		// the agent's own parser (what `provision init` runs on the file)
+		expect(parseDraft(block, 'block').entity).toBe('museo');
+		expect(parseDraft(kit, 'kit').entity).toBe('museo');
+	});
+
+	test("a name outside init's grammar, or none, is LEFT OUT (init then names v1 after the instance) — never a refused draft", () => {
+		const { draft } = oneMachine('v1_and_v2');
+		for (const entity of ["museo d'art", 'museo arte', '', 'a'.repeat(81), null]) {
+			expect(draftEntity(entity)).toEqual({});
+			const text = oneMachineDraftJson(draft, { ...SOURCE, entity });
+			expect(JSON.parse(text).entity, String(entity)).toBeUndefined();
+			expect(() => parseDraft(JSON.parse(text), 'block')).not.toThrow();
+			expect(draftFileJson(draft, entity)).toBe(draftJson(draft));
+		}
+		// the agent refuses it in a hand-written draft, by key
+		expect(() =>
+			parseDraft({ ...JSON.parse(draftJson(draft)), entity: 'museo arte' }, 'd'),
+		).toThrow(/entity/);
+	});
+
+	test('without a named account the block still carries the entity (no work block)', () => {
+		const { draft } = oneMachine('v2_only');
+		const block = JSON.parse(oneMachineDraftJson(draft, { ...SOURCE, user: null }));
+		expect(block.work).toBeUndefined();
+		expect(block.entity).toBe('museo');
+	});
+});
+
+describe("the agent's reference draft is the panel's one-machine draft", () => {
+	test('PANEL_ONE_MACHINE_DRAFT has exactly the keys (and nested keys) the panel writes', () => {
+		const { draft } = oneMachine('v2_only');
+		const written = JSON.parse(oneMachineDraftJson(draft, SOURCE)) as Record<string, unknown>;
+		const shape = (value: Record<string, unknown>): Record<string, string[] | null> =>
+			Object.fromEntries(
+				Object.keys(value)
+					.sort()
+					.map((key) => {
+						const inner = value[key];
+						return [
+							key,
+							typeof inner === 'object' && inner !== null && !Array.isArray(inner)
+								? Object.keys(inner).sort()
+								: null,
+						];
+					}),
+			);
+		expect(shape(PANEL_ONE_MACHINE_DRAFT as unknown as Record<string, unknown>)).toEqual(
+			shape(written),
+		);
+		// the same choices where the ratchet depends on them
+		expect<unknown>(PANEL_ONE_MACHINE_DRAFT.apis).toBe(written.apis);
+		expect<unknown>(PANEL_ONE_MACHINE_DRAFT.engine_group).toBe(written.engine_group);
+		expect(PANEL_ONE_MACHINE_DRAFT.media).toEqual(written.media as never);
+	});
+});
