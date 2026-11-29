@@ -21,7 +21,6 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DEFAULT_API_PATHS } from '../../publication/host_agent/src/provision/layout.ts';
 import { readPublicationApiV2Url } from '../../src/config/readers.ts';
-import { publicUrlFromDrafts } from '../../src/core/publication_host/pair_flow.ts';
 import {
 	hostApiPaths,
 	loadPublicationApiDocs,
@@ -32,6 +31,7 @@ import {
 	type StoredDraft,
 	updateDrafts,
 } from '../../src/core/publication_host/drafts.ts';
+import { publicUrlFromDrafts } from '../../src/core/publication_host/pair_flow.ts';
 import {
 	type PublicationHostRecord,
 	type RegistryFile,
@@ -91,7 +91,9 @@ function pairedDraftSituation(apis: 'v1_and_v2' | 'v2_only' = 'v1_and_v2'): {
 describe('pairing records the public address the panel draft already knows', () => {
 	test("first pairing: https://<the draft's site domain>; no matching draft, or another listener: null", () => {
 		const { stored, record } = pairedDraftSituation();
-		expect(publicUrlFromDrafts(record.instance, record.address, [stored])).toBe('https://archive.example.org');
+		expect(publicUrlFromDrafts(record.instance, record.address, [stored])).toBe(
+			'https://archive.example.org',
+		);
 		expect(publicUrlFromDrafts(record.instance, record.address, [])).toBeNull();
 		expect(publicUrlFromDrafts('other_instance', record.address, [stored])).toBeNull();
 		expect(
