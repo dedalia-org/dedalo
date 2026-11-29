@@ -9,7 +9,8 @@ apply, API release install and rollback) and nothing else.
 The definition is `engineering/PUBLICATION_HOST_SPEC.md`: §2 is the trust law, §3 the
 release layout and bundle grammar, and §6 the command → route table. This README does not
 restate them; it says how the package is built, provisioned and paired. The operator's
-manual page is `docs/install/publication_host.md`.
+manual is the page set under `docs/install/publication_host.md` (the hub; the manual steps are
+`docs/install/publication_host_manual.md`).
 
 It follows `publication/site_builder`'s shape: a strict three-layer config, the bearer
 checked before routing, an RFC 9457 problem envelope, an append-only audit, and a

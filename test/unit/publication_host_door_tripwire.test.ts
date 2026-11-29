@@ -61,6 +61,7 @@ import {
 	publicationHostsTestRefusal,
 } from '../../src/core/publication_host/registry.ts';
 import { agentRequest } from '../../src/core/publication_host/transport.ts';
+import { PUBLICATION_HOST_PAGES } from '../helpers/publication_host_docs.ts';
 import { useScratchPublicationHostsBase } from '../helpers/publication_host_fixtures.ts';
 import { shippedTextFiles } from '../helpers/shipped_text_corpus.ts';
 import { stripComments } from '../helpers/strip_comments.ts';
@@ -474,6 +475,14 @@ async function docsGatePathExists(rel: string): Promise<boolean> {
 	}
 }
 
+/** The publication-host operator pages (test/helpers/publication_host_docs.ts), as one text. */
+async function publicationHostDocsRead(): Promise<string> {
+	const pages = await Promise.all(
+		Object.values(PUBLICATION_HOST_PAGES).map((rel) => docsGateRead(rel)),
+	);
+	return pages.join('\n');
+}
+
 function docsGateSection(text: string, heading: string): string {
 	const start = text.indexOf(`\n## ${heading}`);
 	if (start === -1) throw new Error(`no "## ${heading}" heading`);
@@ -571,7 +580,7 @@ const PAIR_LINE = /publication_host_pair\.ts |dedalo:pair-publication-host /;
 
 describe('the operator is told how pairing and the panel really work', () => {
 	test('the operator page pairs through the real CLI: its verbs, its flags, its invoking user', async () => {
-		const page = await docsGateRead('docs/install/publication_host.md');
+		const page = await publicationHostDocsRead();
 		const cli = await docsGateRead('scripts/publication_host_pair.ts');
 		// The CLI's own owner refusal names the command the same way: sudo to the owner, the
 		// RUNNING Bun in full (measured on the message, not on a spelling in the source).
@@ -635,7 +644,7 @@ describe('the operator is told how pairing and the panel really work', () => {
 
 	test('no reader is told to pair as root (the CLI refuses any uid that does not own <private>)', async () => {
 		const asRoot = /\*\*Pair\*\*,? as root|pair[^.\n]{0,60}\bas root\b/i;
-		const page = await docsGateRead('docs/install/publication_host.md');
+		const page = await publicationHostDocsRead();
 		expect(asRoot.test(docsGateSection(page, 'Pair it with the work system'))).toBe(false);
 		expect(asRoot.test(await docsGateRead('docs/change_log.md'))).toBe(false);
 		expect(await docsGateRead('publication/host_agent/README.md')).not.toContain('root-run');
@@ -672,7 +681,7 @@ describe('the operator is told how pairing and the panel really work', () => {
 	test('busy names BOTH causes: the agent, and the work host registry lock (wire.ts registryError)', async () => {
 		const wire = await docsGateRead('src/core/publication_host/wire.ts');
 		expect(wire).toContain("reason === 'locked' ? 'publication_host.busy'");
-		const page = await docsGateRead('docs/install/publication_host.md');
+		const page = await publicationHostDocsRead();
 		const row = page.split('\n').find((l) => l.startsWith('| busy |')) ?? '';
 		expect(row).toContain('on the work system');
 		const spec = await docsGateRead('engineering/PUBLICATION_HOST_SPEC.md');
@@ -694,10 +703,7 @@ describe('the operator is told how pairing and the panel really work', () => {
 		expect(flow).toContain('const STAGING_STALE_MS = 60 * 60 * 1000;');
 		const spec = await docsGateRead('engineering/PUBLICATION_HOST_SPEC.md');
 		const ceremony = /\n- \*\*Adding a host[\s\S]*?(?=\n- \*\*)/.exec(spec)?.[0] ?? '';
-		const pair = docsGateSection(
-			await docsGateRead('docs/install/publication_host.md'),
-			'Pair it with the work system',
-		);
+		const pair = docsGateSection(await publicationHostDocsRead(), 'Pair it with the work system');
 		for (const [where, text] of [
 			['spec ceremony', ceremony],
 			['page', pair],
@@ -711,10 +717,10 @@ describe('the operator is told how pairing and the panel really work', () => {
 	test('the carried copies: chown to the engine user, then chmod 600; "could not be read" is a row', async () => {
 		const cli = await docsGateRead('scripts/publication_host_pair.ts');
 		expect(cli).toContain('could not be read (');
-		const page = await docsGateRead('docs/install/publication_host.md');
+		const page = await publicationHostDocsRead();
 		const pair = docsGateSection(page, 'Pair it with the work system');
 		expect(pair).toContain('chown <engine user>');
-		const rows = docsGateSection(page, 'Troubleshooting').split('\n');
+		const rows = (await docsGateRead(PUBLICATION_HOST_PAGES.troubleshooting)).split('\n');
 		expect(rows.some((l) => l.includes('could not be read') && l.includes('chown'))).toBe(true);
 		expect(rows.some((l) => l.includes('readable by group or others') && l.includes('chown'))).toBe(
 			true,
@@ -722,7 +728,7 @@ describe('the operator is told how pairing and the panel really work', () => {
 	});
 
 	test('Apply media rules: the nginx http{} map include stays manual (linked)', async () => {
-		const page = await docsGateRead('docs/install/publication_host.md');
+		const page = await publicationHostDocsRead();
 		const bullet = page.split('\n').find((l) => l.startsWith('- **Apply media rules**')) ?? '';
 		const i = page.indexOf(bullet);
 		const text = page.slice(i, page.indexOf('\n- **', i + 1));
@@ -748,7 +754,7 @@ describe('the operator is told how pairing and the panel really work', () => {
 		expect(secrets).toContain("'bad_mode' | 'bad_owner'");
 		const transport = await docsGateRead('src/core/publication_host/transport.ts');
 		expect(transport).toContain("reason: 'socket_perms'");
-		const page = await docsGateRead('docs/install/publication_host.md');
+		const page = await publicationHostDocsRead();
 		const rows = page.split('\n').filter((l) => l.startsWith('| '));
 		const row = (start: string): string => rows.find((l) => l.startsWith(start)) ?? '';
 		const invalid = row('| the registry is invalid |');
@@ -823,7 +829,7 @@ describe('the operator is told how pairing and the panel really work', () => {
 		const stale =
 			/panel learns to[\s\S]{0,80}?later\s+release|the panel are phase 3|later pairing settings/;
 		for (const rel of [
-			'docs/install/publication_host.md',
+			...Object.values(PUBLICATION_HOST_PAGES),
 			'publication/host_agent/README.md',
 			'docs/change_log.md',
 		]) {

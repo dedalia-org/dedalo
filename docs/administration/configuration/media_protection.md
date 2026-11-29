@@ -394,7 +394,7 @@ Area Maintenance carries the **Media access control** widget:
   databases. It is safe to re-run at any time and never opens a deny-everything window;
 * a read-only line links to the **Publication hosts** panel, where the media rules of each
   separate publication server are compared and applied
-  ([publication host agent](../../install/publication_host.md#the-publication-hosts-panel)).
+  ([publication host agent](../../install/publication_host_operations.md#the-publication-hosts-panel)).
 
 The mode switch is **root-only**, not merely admin-only: setting the mode to `off` opens the
 entire media tree to the world.

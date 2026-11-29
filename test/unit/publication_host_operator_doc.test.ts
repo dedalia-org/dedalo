@@ -1,7 +1,9 @@
 /**
- * The publication-host operator page (docs/install/publication_host.md) states what
- * `provision check` and `release.install` actually enforce: an operator who follows it
- * must not meet a refusal the page never warned about.
+ * The publication-host operator pages (docs/install/publication_host*.md, the list in
+ * test/helpers/publication_host_docs.ts) state what `provision check` and `release.install`
+ * actually enforce: an operator who follows them must not meet a refusal the pages never
+ * warned about. And every item init can report has its troubleshooting anchor (clarity plan
+ * principle 5), both directions.
  */
 import { describe, expect, test } from 'bun:test';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
@@ -18,10 +20,23 @@ import {
 	readOnlyAccountStatements,
 } from '../../publication/host_agent/src/provision/init/api_config';
 import { INIT_FLAGS } from '../../publication/host_agent/src/provision/init/args';
-import { DEFAULTS, draftServesV1 } from '../../publication/host_agent/src/provision/init/draft';
+import {
+	ITEM_ID_FAMILIES,
+	ITEM_IDS,
+} from '../../publication/host_agent/src/provision/init/compare';
+import {
+	DEFAULTS,
+	DRAFT_DECISION_IDS,
+	draftServesV1,
+} from '../../publication/host_agent/src/provision/init/draft';
 import { parseDraft } from '../../publication/host_agent/src/provision/init/draft_schema';
 import { OS_SUPPORT } from '../../publication/host_agent/src/provision/init/parse/os';
+import {
+	RECOMMENDED_MARK,
+	TYPED_MARK,
+} from '../../publication/host_agent/src/provision/init/report';
 import { rerunCommand } from '../../publication/host_agent/src/provision/init/run';
+import { TYPED_CONFIRM_PROMPT } from '../../publication/host_agent/src/provision/init/tty';
 import type { HostDeclaration } from '../../publication/host_agent/src/provision/layout';
 import {
 	BUN_KERNEL_FLOOR,
@@ -52,9 +67,15 @@ import {
 	selinuxModulePath,
 	V2_TREE_TYPE,
 } from '../../publication/host_agent/src/provision/selinux_module';
+import {
+	PUBLICATION_HOST_PAGES,
+	publicationHostDocs,
+	publicationHostPage,
+} from '../helpers/publication_host_docs';
 
 const repoRoot = join(import.meta.dir, '..', '..');
-const page = readFileSync(join(repoRoot, 'docs/install/publication_host.md'), 'utf8');
+/** Every operator page as one text: a fact is held wherever it lives. */
+const page = publicationHostDocs();
 const example = JSON.parse(
 	readFileSync(
 		join(repoRoot, 'publication/host_agent/deploy/examples/instance.example.json'),
@@ -77,12 +98,12 @@ function fragmentText(name: string): string {
 	return readFileSync(found[0] as string, 'utf8');
 }
 
-/** The page between two headings (the end heading excluded). */
-function section(start: string, end: string): string {
-	const from = page.indexOf(start);
-	const to = page.indexOf(end, from + 1);
+/** The text between two markers (the end marker excluded), in `text` (default: every page). */
+function section(start: string, end: string, text: string = page): string {
+	const from = text.indexOf(start);
+	const to = text.indexOf(end, from + 1);
 	if (from < 0 || to < 0) throw new Error(`no section ${start} … ${end}`);
-	return page.slice(from, to);
+	return text.slice(from, to);
 }
 
 function stepTwoDeclaration(): HostDeclaration {
@@ -108,7 +129,13 @@ function rows(text: string): string[][] {
 		.map((line) => line.slice(2, -2).split(' | '));
 }
 
-const GUIDED = section('## Guided install (`provision init`)', '\n## Install\n');
+/**
+ * The guided install's text: its reference page, the one-machine path, the concepts it links to
+ * (the layouts) and the RHEL page. A fact these gates hold must stay on one of them.
+ */
+const GUIDED = (['init', 'oneMachine', 'concepts', 'rhel'] as const)
+	.map((role) => publicationHostPage(role))
+	.join('\n');
 
 describe('publication host operator page', () => {
 	test('every agent URL names an IPv4 literal the schema accepts (the cert SAN), never a hostname', () => {
@@ -248,13 +275,23 @@ describe('publication host operator page', () => {
 });
 
 describe('the guided install (provision init) states what the code does', () => {
-	test('the section exists BEFORE the manual install, with its RHEL subsection', () => {
-		expect(page.indexOf('## Guided install (`provision init`) {#guided-install}')).toBeGreaterThan(
-			0,
+	test('the page set IS the files on disk, and the hub links every page (clarity plan P3)', () => {
+		const onDisk = readdirSync(join(repoRoot, 'docs/install'))
+			.filter((name) => /^publication_host.*\.md$/.test(name))
+			.map((name) => `docs/install/${name}`)
+			.sort();
+		expect(onDisk).toEqual(Object.values(PUBLICATION_HOST_PAGES).sort());
+		const hub = publicationHostPage('hub');
+		for (const path of Object.values(PUBLICATION_HOST_PAGES).filter(
+			(p) => p !== PUBLICATION_HOST_PAGES.hub,
+		)) {
+			expect(hub, `the hub links ${path}`).toContain(`](${path.replace('docs/install/', '')})`);
+		}
+		expect(publicationHostPage('init')).toContain('# Guided install reference (`provision init`)');
+		expect(publicationHostPage('init')).toContain('Whoever can write the source can become root');
+		expect(publicationHostPage('rhel')).toMatch(
+			/^# RHEL, Rocky and Alma \(9 and 10\) \{#rhel-rocky-and-alma\}$/m,
 		);
-		expect(page.indexOf('## Guided install')).toBeLessThan(page.indexOf('### 0. Prepare the site'));
-		expect(GUIDED).toContain('### RHEL, Rocky and Alma (9 and 10) {#rhel-rocky-and-alma}');
-		expect(GUIDED).toContain('Whoever can write the source can become root');
 	});
 
 	test('the flag table IS INIT_FLAGS (order and value placeholders); --declaration is said to be refused', () => {
@@ -294,7 +331,7 @@ describe('the guided install (provision init) states what the code does', () => 
 	});
 
 	test('the draft example is a draft parseDraft accepts; the proposed defaults are draft.ts DEFAULTS', () => {
-		const block = section('### The draft', '### The report and its lists').match(
+		const block = section('## The draft', '## The report and its lists').match(
 			/```json\n([\s\S]*?)\n```/,
 		);
 		if (!block?.[1]) throw new Error('the draft section has no json');
@@ -303,7 +340,7 @@ describe('the guided install (provision init) states what the code does', () => 
 		// The first draft is the recommended v2-only one; the second asks for v1 too; the third
 		// names the databases the public APIs read (names only: no account, no password).
 		const drafts = [
-			...section('### The draft', '### The report and its lists').matchAll(
+			...section('## The draft', '## The report and its lists').matchAll(
 				/```json\n([\s\S]*?)\n```/g,
 			),
 		].map((m) => parseDraft(JSON.parse(m[1] ?? ''), 'the guide'));
@@ -321,8 +358,8 @@ describe('the guided install (provision init) states what the code does', () => 
 
 	test('the read-only account: the statements in the guide are EXACTLY what init prints for those names', () => {
 		const block = section(
-			'#### The database account of the public APIs',
-			'| Exit code | Meaning |',
+			'### The database account of the public APIs',
+			'### Verified release or unreleased build',
 		).match(/```sql\n([\s\S]*?)\n```/);
 		if (!block?.[1]) throw new Error('the database account section has no sql');
 		const printed = readOnlyAccountStatements(
@@ -332,7 +369,10 @@ describe('the guided install (provision init) states what the code does', () => 
 		).map((line) => line.replace(PASSWORD_PLACEHOLDER, '<the password>'));
 		expect(block[1].split('\n')).toEqual(printed);
 		// and the reasons the owner asked for are on the page
-		const text = section('#### The database account of the public APIs', '| Exit code | Meaning |');
+		const text = section(
+			'### The database account of the public APIs',
+			'### Verified release or unreleased build',
+		);
 		expect(text).toContain('**not** the one the work system uses');
 		expect(text).toContain('**only read**');
 		expect(text).toContain('could not change or delete what is published');
@@ -455,13 +495,20 @@ describe('the guided install (provision init) states what the code does', () => 
 			readFileSync(join(repoRoot, 'publication/host_agent/src/provision/init', path), 'utf8');
 		const run = source('run.ts');
 		const draft = source('draft.ts');
+		const tty = source('tty.ts');
+		const report = source('report.ts');
 		// The whole page: the guided-install section AND its troubleshooting rows quote these lines.
 		const flat = page.replace(/\s+/g, ' ');
 		const quoted: [string, string, string][] = [
-			// The three prompt lines (`— type it)`, `— Enter takes it)`, the Enter-refused line) left
-			// with the numbered choices of the clarity plan's P2 (2026-11-28): the page's section on
-			// how a decision is asked is rewritten with the docs split (P3), and its rows return
-			// here quoting the new prompt (`Your choice [1-2, Enter = 1]: `, `type yes to confirm`).
+			// The numbered prompt of the clarity plan's P2 (2026-11-28), quoted by the one-machine
+			// page's "How a decision is asked" and its troubleshooting rows (P3, 2026-11-29).
+			['Your choice [', tty, 'tty.ts numbered prompt'],
+			['no option is recommended', tty, 'tty.ts enterRefusedLine'],
+			['not confirmed: nothing was chosen', tty, 'tty.ts typed answer declined'],
+			['everything is already right: nothing is left to do', report, 'report.ts leftLine'],
+			['to answer it without being asked: --decide', report, 'report.ts decideHint'],
+			['these need your decision before anything is done', run, 'run.ts blocking open refusal'],
+			['init cannot do this for you', run, 'run.ts manual-only refusal'],
 			['auto: the only option —', run, 'run.ts auto line'],
 			['need your action before anything is done', run, 'run.ts blocking needs-action refusal'],
 			[
@@ -475,6 +522,12 @@ describe('the guided install (provision init) states what the code does', () => 
 			expect(flat, `the page quotes ${where}`).toContain(text);
 			expect(code, `${where} still prints it`).toContain(text);
 		}
+		// The marks and the typed confirmation are the modules' own constants, as the page shows
+		// them; the example prompt is the one tty.ts builds for two options, the first recommended.
+		expect(flat).toContain(`(${RECOMMENDED_MARK})`);
+		expect(flat).toContain(`(${TYPED_MARK})`);
+		expect(flat).toContain(`${TYPED_CONFIRM_PROMPT}:`);
+		expect(flat).toContain('Your choice [1-2, Enter = 1]:');
 		// The re-run command the page shows is rerunCommand's, for the page's own example names.
 		expect(flat).toContain(
 			`\`${rerunCommand('museum_org', '/home/museum.org/host_agent', true)}\``.replace(/\s+/g, ' '),
@@ -555,5 +608,53 @@ describe('every page that describes the hand-placed nginx map says when NOT to p
 		);
 		expect(text).toContain('`publication/host_agent/src/rules/host_map_main.ts`');
 		expect(text).toContain(NGINX_MAP_INCLUDE_PATH);
+	});
+});
+
+describe('every item init can report has its troubleshooting anchor, and no anchor is stale (clarity plan principle 5)', () => {
+	const trouble = publicationHostPage('troubleshooting');
+	/** The anchor of an item id: `init-` + the id, `.` and `_` as `-`; a family drops its trailing dot. */
+	const anchorOf = (id: string) => `init-${id.replace(/\.$/, '').replace(/[._]/g, '-')}`;
+	/** The grouping headings of the section carry `init-items…`, never an item. */
+	const GROUP = /^init-items(?:-|$)/;
+	/** Every `{#init-…}` heading anchor: [anchor, the heading text before it]. */
+	const headings = [...trouble.matchAll(/^#{2,4} (.*?) \{#(init-[a-z0-9-]+)\}$/gm)].map(
+		(m) => [m[2] as string, m[1] as string] as const,
+	);
+	const itemAnchors = headings.filter(([anchor]) => !GROUP.test(anchor));
+	const ids = [...ITEM_IDS, ...ITEM_ID_FAMILIES, ...DRAFT_DECISION_IDS];
+
+	test('the census is not vacuous, and two ids never share an anchor', () => {
+		expect(ITEM_IDS.length).toBeGreaterThan(50);
+		expect(ITEM_ID_FAMILIES.length).toBeGreaterThan(0);
+		const unique = new Set(ids);
+		expect(new Set([...unique].map(anchorOf)).size).toBe(unique.size);
+		expect(itemAnchors.length).toBeGreaterThan(50);
+	});
+
+	test('ids → anchors: every id init can emit has one (missing = red)', () => {
+		const declared = new Set(itemAnchors.map(([anchor]) => anchor));
+		const missing = [...new Set(ids)].filter((id) => !declared.has(anchorOf(id)));
+		expect(missing, 'add a troubleshooting entry for each').toEqual([]);
+	});
+
+	test('anchors → ids: every init anchor names a live id, once, in its heading (stale = red)', () => {
+		const byAnchor = new Map([...new Set(ids)].map((id) => [anchorOf(id), id]));
+		const stale = itemAnchors.filter(([anchor]) => !byAnchor.has(anchor)).map(([a]) => a);
+		expect(stale, 'an anchor whose id init no longer emits').toEqual([]);
+		const counts = new Map<string, number>();
+		for (const [anchor] of itemAnchors) counts.set(anchor, (counts.get(anchor) ?? 0) + 1);
+		expect([...counts].filter(([, n]) => n > 1)).toEqual([]);
+		for (const [anchor, heading] of itemAnchors) {
+			const id = byAnchor.get(anchor) as string;
+			const shown = id.endsWith('.') ? `\`${id}<sha8>\`` : `\`${id}\``;
+			expect(heading, `${anchor} is headed by its id`).toBe(shown);
+		}
+	});
+
+	test('the anchor rule the page states is the rule this gate applies', () => {
+		expect(trouble).toContain('at the anchor `#init-<id>` with every `.` and `_` written `-`');
+		expect(anchorOf('host.os')).toBe('init-host-os');
+		expect(trouble).toContain('(`host.os` is\n`#init-host-os`)');
 	});
 });

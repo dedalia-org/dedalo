@@ -357,7 +357,7 @@ function readToken(host: PublicationHostRecord): string | null {
 	}
 }
 
-/** The operator's pair command, as documented (docs/install/publication_host.md): run as the
+/** The operator's pair command, as documented (docs/install/publication_host_manual.md): run as the
  * owner of <private>, never root — the CLI refuses any other uid. */
 const REPAIR_COMMAND = 'sudo -u <engine user> bun run dedalo:pair-publication-host';
 

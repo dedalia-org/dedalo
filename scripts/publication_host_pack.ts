@@ -2,7 +2,7 @@
 /**
  * THE PUBLICATION-HOST KIT — run on the WORK host, carried to the publication host, installed by
  * `sh install.sh <instance> --kit <file> --kit-sha256 <sha256>` (engineering/PUBLICATION_HOST_SPEC.md
- * §9.12; docs/install/publication_host.md, the guided path):
+ * §9.12; docs/install/publication_host_two_machines.md, the kit):
  *
  *   bun run hostagent:pack -- --draft <draft.json> [--out <file>]
  *

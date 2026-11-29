@@ -147,6 +147,8 @@ The installer never installs Docker and never changes the firewall: it checks Do
 - **[Several instances on one host](multi_instance.md)** — the named-instance model and what instances share.
 - **[Install by hand](manual_install.md)** — the Production route without the installer: every host step as the commands and files it consists of, for administrators who install by hand, and for migrated v6 hosts.
 - **[Publication host agent](publication_host.md)** — optional: serve the public website and the Publication APIs from a separate server.
+  - [One machine, from the panel](publication_host_one_machine.md) · [Two machines](publication_host_two_machines.md) · [Manual install reference](publication_host_manual.md) · [Troubleshooting](publication_host_troubleshooting.md)
+  - Shared: [How it fits together](publication_host_concepts.md) · [Guided install reference](publication_host_init.md) · [RHEL, Rocky and Alma](publication_host_rhel.md) · [Running a publication host](publication_host_operations.md)
 - **[H.264 streaming module](install_h264_module.md)** — serve audiovisual fragments by time range.
 
 ### Installation helpers

@@ -128,7 +128,7 @@ The **engine generates** the web-server rules; the **web server enforces** them.
 !!! danger "Both nginx includes, or none"
     The map file defines `$dedalo_auth_key`, and a `map` cannot live inside `server{}`. Include the server file without the map and **nginx refuses to start** (`unknown "dedalo_auth_key" variable`). That is deliberate: a half-wired gate must never boot half-open.
 
-    On a publication host provisioned with `provision init`, the `http{}` map is pushed by **Apply media rules** into the host-wide include and must not be placed by hand. See [publication host agent](publication_host.md#9-map-the-apis-into-the-sites-virtual-host).
+    On a publication host provisioned with `provision init`, the `http{}` map is pushed by **Apply media rules** into the host-wide include and must not be placed by hand. See [publication host agent](publication_host_manual.md#9-map-the-apis-into-the-sites-virtual-host).
 
 !!! note "Reloads: what needs one and what does not"
     - **A mode change needs an nginx reload** of fresh copies (above). Apache re-reads `.htaccess` on every request and needs nothing.

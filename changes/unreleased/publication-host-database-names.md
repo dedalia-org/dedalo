@@ -19,7 +19,7 @@ v1 and v2, with no word on what kind of account to give.
   Enter keeps the same account and its password is not asked again.
 - **The statements to create it are printed** before the password is asked, with your account
   and database names: `CREATE USER` and one `GRANT SELECT` per database. The
-  [install guide](install/publication_host.md#the-database-account-of-the-public-apis) has the
+  [install guide](install/publication_host_one_machine.md#the-database-account-of-the-public-apis) has the
   same statements and how to check them with `SHOW GRANTS`.
 - **Fewer questions.** A MariaDB on the same server is one question (its socket file, Enter to
   keep it). *v1 API entity* is no longer asked: it is only a name in a v1 error message, and

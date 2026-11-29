@@ -406,7 +406,7 @@ Two more, less common:
 | Docker | with the image: a new image carries Bun at the pin ([Docker](docker.md)) |
 | Developer checkout | install the pin (`curl -fsSL https://bun.sh/install \| bash -s "bun-v<pin>"`), then `bun install`; the checkout's `.bun-version` is the pin ([Developer quickstart](dev_quickstart.md)) |
 | a host set up by hand | the same idea with its own paths; [Upgrading › A host set up by hand](upgrading.md#a-host-set-up-by-hand) has the commands |
-| publication hosts | each site has its own Bun, moved per site ([Upgrading a site's Bun](publication_host.md#upgrading-a-sites-bun)) |
+| publication hosts | each site has its own Bun, moved per site ([Upgrading a site's Bun](publication_host_operations.md#upgrading-a-sites-bun)) |
 
 ## Checklist
 

@@ -751,7 +751,7 @@ Merged since the last release; these ship with the next one.
     release, and a verified release that fails its checks is still refused, never replaced by an
     unreleased build. Update the agent on the publication host before the first unreleased push: an
     older agent refuses the marked name. See
-    [Keeping the Publication APIs in step](./install/publication_host.md#keeping-the-publication-apis-in-step-with-the-work-system).
+    [Keeping the Publication APIs in step](./install/publication_host_operations.md#keeping-the-publication-apis-in-step-with-the-work-system).
 
     Wire contract: `WC-2026-11-29-publication-api-unreleased-build`.
 
@@ -772,7 +772,7 @@ Merged since the last release; these ship with the next one.
       Enter keeps the same account and its password is not asked again.
     - **The statements to create it are printed** before the password is asked, with your account
       and database names: `CREATE USER` and one `GRANT SELECT` per database. The
-      [install guide](install/publication_host.md#the-database-account-of-the-public-apis) has the
+      [install guide](install/publication_host_one_machine.md#the-database-account-of-the-public-apis) has the
       same statements and how to check them with `SHOW GRANTS`.
     - **Fewer questions.** A MariaDB on the same server is one question (its socket file, Enter to
       keep it). *v1 API entity* is no longer asked: it is only a name in a v1 error message, and
@@ -785,6 +785,30 @@ Merged since the last release; these ship with the next one.
 
     The install does not connect to MariaDB, so it does not check that the account is read-only:
     run `SHOW GRANTS` as the guide shows.
+
+- **The publication host guide is split into one page per path, and every item the guided install reports has its own entry in Troubleshooting.**
+
+    The publication host guide was one long page. It is now a short
+    [hub](install/publication_host.md) that sends you to your path, and the pages it links:
+
+    - **[One machine, from the panel](install/publication_host_one_machine.md)**: the common case.
+      Copy the block from the panel, run it, answer the questions, then open the public URLs to see
+      that it worked. It explains how a question is asked (numbered choices, *Why:*, what each
+      choice does), the read-only database account of the public APIs with its exact `GRANT`, the
+      group of the agent's socket, and a verified release against an unreleased build.
+    - **[Two machines](install/publication_host_two_machines.md)**: the kit, the firewall, and
+      the pairing through the sealed package.
+    - **[Manual install reference](install/publication_host_manual.md)**: steps 0 to 10 by hand.
+    - **[Troubleshooting](install/publication_host_troubleshooting.md)**: every item the guided
+      install (`provision init`) can report has an entry under its id (`host.os`, `pair.engine`,
+      …), with what it means and how to fix it. The page also covers the prompts *no option is
+      recommended (…): type a number* and *type yes to confirm, anything else to go back*.
+    - The pages the paths share: [how it fits together](install/publication_host_concepts.md),
+      the [guided install reference](install/publication_host_init.md),
+      [RHEL, Rocky and Alma](install/publication_host_rhel.md) and
+      [running a publication host](install/publication_host_operations.md).
+
+    No fact was removed. A link to the old page still opens the hub.
 
 - **Publication host on one machine: the guided install creates the group that may reach the agent.**
 
@@ -1219,7 +1243,7 @@ Merged since the last release; these ship with the next one.
       then refused them. Every domain now gets valid names: one that starts with a digit gets `site_`
       in front (`site_192_168_65_7_sslip_io`), and a very long one is shortened with a short code
       made from the whole domain. A value that is not a domain is refused, on the domain field, with
-      the reason. See [New publication host](./install/publication_host.md#new-publication-host).
+      the reason. See [New publication host](./install/publication_host_operations.md#new-publication-host).
     - A **second Propose** replaced every field, including the ones you had typed (the site home
       among them). It now fills only fields that are empty or still hold its own proposal, and names
       the fields it kept.

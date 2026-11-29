@@ -11,7 +11,7 @@ Four defects of **Maintenance → Publication hosts**, found by an install test:
   then refused them. Every domain now gets valid names: one that starts with a digit gets `site_`
   in front (`site_192_168_65_7_sslip_io`), and a very long one is shortened with a short code
   made from the whole domain. A value that is not a domain is refused, on the domain field, with
-  the reason. See [New publication host](./install/publication_host.md#new-publication-host).
+  the reason. See [New publication host](./install/publication_host_operations.md#new-publication-host).
 - A **second Propose** replaced every field, including the ones you had typed (the site home
   among them). It now fills only fields that are empty or still hold its own proposal, and names
   the fields it kept.

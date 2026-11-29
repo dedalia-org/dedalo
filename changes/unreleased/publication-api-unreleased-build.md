@@ -26,4 +26,4 @@ A work system installed by the code updater is not affected: it still pushes its
 release, and a verified release that fails its checks is still refused, never replaced by an
 unreleased build. Update the agent on the publication host before the first unreleased push: an
 older agent refuses the marked name. See
-[Keeping the Publication APIs in step](./install/publication_host.md#keeping-the-publication-apis-in-step-with-the-work-system).
+[Keeping the Publication APIs in step](./install/publication_host_operations.md#keeping-the-publication-apis-in-step-with-the-work-system).

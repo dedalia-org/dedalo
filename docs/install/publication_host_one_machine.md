@@ -1,0 +1,240 @@
+# Publication host on one machine, from the panel
+
+> See also: [How it fits together](publication_host_concepts.md) · [Two machines](publication_host_two_machines.md) · [Guided install reference](publication_host_init.md) · [Troubleshooting](publication_host_troubleshooting.md)
+
+The common case: the work system and the public website run on the same server under two
+hostnames, here `dedalo.museum.org` and `www.museum.org`. You copy one block from the work
+system's panel, run it as root, answer a few questions, and open the public URLs. Every name
+below comes from the [example site](publication_host_concepts.md#who-owns-and-runs-what);
+the panel fills in your own.
+
+## 1. Copy the block from the panel
+
+As the Dédalo root user, open **Maintenance › Publication hosts › New publication host**.
+Type the site's domain, keep **On this server (another vhost)**, choose the APIs (v2 only,
+the default; v1 and v2 only for a website built for Dédalo v6 that still calls v1), then
+**Propose** and **Save draft**. The panel fills in every name, the databases it publishes to
+and the socket group; [New publication host](publication_host_operations.md#new-publication-host)
+describes each field. Under the draft, **Install on this server** shows one block: **Copy** it.
+
+## 2. Run it, as root {#run-it}
+
+Paste the block into a root shell on this server. It writes the draft to
+`/root/museum_org.draft.json` and starts the guided install from the work system's own
+checkout:
+
+```bash
+# publication host, as root — the first run, from the source (one machine shown)
+sh /opt/dedalo/master_dedalo/publication/host_agent/deploy/install.sh museum_org \
+  --source /opt/dedalo/master_dedalo --draft /root/museum_org.draft.json
+```
+
+On one machine the panel prints this for you, with your own paths: save a one-machine draft in
+[New publication host](publication_host_operations.md#new-publication-host) and copy its **Install on this server** block.
+On a work system installed by the code updater, the release tree has no agent dependencies
+until someone installs them (`--source` needs them, or init stops at its first import). The
+block then adds that step, run as the account that runs Dédalo:
+
+```bash
+# publication host (= the work host), as root — only when the block shows this step
+su -s /bin/sh dedalo -c 'cd /opt/dedalo/master_dedalo/publication/host_agent && rm -rf node_modules && c=$(mktemp -d) || exit 1; BUN_INSTALL_CACHE_DIR="$c" /opt/dedalo/.bun/bin/bun install --frozen-lockfile --production --linker hoisted --ignore-scripts; s=$?; rm -rf "$c"; exit $s'
+```
+
+The step deletes `node_modules/` first and installs it from scratch. Bun's download cache goes
+to a temporary directory outside the tree, which the step removes afterwards. The account that
+runs Dédalo has no home of its own, so without this Bun keeps its cache in `node_modules/.cache/`. That cache is made of absolute symbolic links, and `install.sh`
+refuses the whole source because of them (*a symlink is absolute, dangling or leaves the
+source*). The arguments are the ones the kit build uses, so both paths install the same tree.
+A tree that still holds `node_modules/.cache/` or a development package counts as not ready:
+the panel shows this step, which reinstalls `node_modules/`.
+
+`install.sh` shows the source's digest (with its git commit and the number of uncommitted
+files) and asks you to confirm it before any of its code runs as root:
+[whoever can write the source can become root](publication_host_init.md). init then reads
+the host, prints its [report](publication_host_init.md#the-three-lists) and asks its
+questions. It changes nothing before you answer `Apply these N changes? [y/N]`.
+
+## 3. Answer the questions
+
+On one machine with a panel draft, init knows almost everything. What it still asks: the
+vhost edit, the socket group, the read-only database account and its password, and only on
+some hosts the logs, how v1 reaches MariaDB (v1 only) and, on RHEL, an SELinux boolean.
+
+### How a decision is asked {#how-a-decision-is-asked}
+
+Each question shows its title, why it matters (`Why:`) and its options, numbered from 1,
+each with what choosing it does on the line below it. The option init recommends is marked
+`(recommended)`. On one machine the socket group question looks like this:
+
+```text
+the group that may reach the publication agent (dedalo_pubagent)
+  Why: the Dédalo work system on this server talks to the publication agent through a socket file that only one group may open. Every account in that group could give orders to the agent, so it must hold the account that runs Dédalo and nobody else. init creates that group only when it is the one named after that account; it never takes an account out of a group and never changes the web server account
+  1) Create dedalo_pubagent (recommended)
+       init creates the group dedalo_pubagent, then adds dedalo to it, and no other account, then restarts dedalo-ts so that the running Dédalo has the group. Dédalo does not answer for a few seconds while it restarts
+  2) I'll do it by hand
+       init does not do this one and shows you the commands. It goes on with everything that does not depend on it; do it, then run init again to finish
+Your choice [1-2, Enter = 1]:
+```
+
+Type the number of an option, or press Enter for the recommended one (the option's own id,
+the one `--decide` names, is accepted too). Any other answer is met with *'<answer>' is not
+one of the choices: type a number from 1 to 2*, and the question is asked again. The item's
+id is never shown at the prompt; the report's `--decide` line names it.
+
+| The decision | How init asks it |
+| --- | --- |
+| an option changes a file of yours, removes a secret or replaces a pairing: the vhost's include, the removal of hand-written lines, moving a hand-placed nginx map, the media label, removing the pairing package, pairing again under a registered name | the option is marked `(asks you to type yes)`. Once you choose it, init asks `<option>: type yes to confirm, anything else to go back:`. Only `yes` takes it; anything else prints *not confirmed: nothing was chosen* and returns to the choices |
+| it recommends no option: several virtual hosts serve the domain and no single TLS one stands out, or the work system's service reads an `EnvironmentFile` init never reads | the prompt has no `Enter =`, the question says why (`No option is recommended: …`), and Enter alone is answered *no option is recommended (…): type a number* |
+| every option is *do it by hand* | not asked: listed under **needs your action** |
+| it has exactly one option, and that option is neither *by hand* nor typed | not asked: init takes it and prints `<title>: auto: the only option — <option>` |
+| any other | a number, or Enter for the recommended option |
+
+An SELinux boolean is an ordinary numbered choice: it changes the whole host, so `--yes`
+never sets one, but it asks for no typed `yes`.
+
+### The group of the agent's socket {#the-socket-group}
+
+On one machine the work system reaches the agent through a socket that only one group may
+open, and every account in that group could give orders to the agent. The group holds the
+account that runs Dédalo, alone. The panel proposes a group of its own for that account,
+`<account>_pubagent` (`dedalo_pubagent` for the account `dedalo`), because the account's own
+group usually also holds the web server's account. init then asks the question shown above:
+**Create dedalo_pubagent** creates the group, adds `dedalo` to it and restarts Dédalo, which
+gets a new group only when it starts again. No other account and no other group changes.
+
+When the group already holds another account, init stops and names it: it never takes an
+account out of a group. [How it fits together](publication_host_concepts.md#who-owns-and-runs-what)
+explains the socket and its group;
+[`account.engine_group`](publication_host_troubleshooting.md#init-account-engine-group) lists
+every case init reports.
+
+### The database account of the public APIs {#the-database-account-of-the-public-apis}
+
+The public APIs read the published data from MariaDB, so the publication server needs a MariaDB
+it can reach, and an account in it. That account is **not** the one the work system uses, and
+it can **only read**:
+
+- the work system writes the published data with its own account; the public APIs only ever
+  read it;
+- the APIs answer the open internet. If their name and password ever leaked, a read-only
+  account could not change or delete what is published.
+
+So a draft carries only the **names** of the databases, never an account or a password. The
+work system's panel fills them in from its own publication targets (the `databases` block of
+[the draft](publication_host_init.md#the-draft)); init states them as facts and does not ask for them. Without the
+block, init asks for the names.
+
+When the API configuration files are missing, init asks, once for both APIs:
+
+1. where MariaDB is: the socket file it found (`/run/mysqld/mysqld.sock` on Debian and Ubuntu,
+   `/var/lib/mysql/mysql.sock` on RHEL, Rocky and Alma) is proposed, and Enter keeps it. Type
+   `none` for a MariaDB on another machine: init then asks its host and port;
+2. the name of the read-only account. For v1, Enter keeps the same account (one account serves
+   both APIs);
+3. its password, typed without echo, twice; and, for v1 only, the access code
+   (`API_WEB_USER_CODE`) a website sends with every request to v1.
+
+Before it asks for the password, init prints the exact statements that create the account, with
+the names you just gave. Run them in another terminal as a MariaDB administrator
+(in a root shell: `mariadb`). For the account `museum_ro` reading the databases `web_museum` and `web_shop`
+through the socket file:
+
+```sql
+CREATE USER IF NOT EXISTS 'museum_ro'@'localhost' IDENTIFIED BY '<the password>';
+GRANT SELECT ON `web\_museum`.* TO 'museum_ro'@'localhost';
+GRANT SELECT ON `web\_shop`.* TO 'museum_ro'@'localhost';
+```
+
+`SELECT` is the right to read, and it is the only one given. Three details matter:
+
+- **The host part follows how the API reaches MariaDB.** Through the socket file MariaDB sees
+  the connection as coming from `localhost`. Over TCP from this same server it sees
+  `127.0.0.1`, which it keeps apart from `localhost`: the account is then created at
+  `'museum_ro'@'127.0.0.1'`. A MariaDB on another machine sees this server under its own
+  address: init prints `'%'` (any host), to be replaced by that address when you know it. When
+  v1 and v2 reach MariaDB in different ways, init prints the statements for both host parts.
+- **A `_` in a database name is written `\_`.** In a `GRANT … ON` a bare `_` means "any one
+  character", so `web_museum` would also grant `webXmuseum`.
+- **One `GRANT` per database.** The account reads the databases named and no other.
+
+Check what the account can do with `SHOW GRANTS FOR 'museum_ro'@'localhost';`: it must list
+`SELECT` and nothing else on those databases. Init does not connect to MariaDB, so it does not
+check this for you.
+
+The password and the access code are never printed,
+never written to the journal and never passed on a command line. A secret is 8 to 256
+visible characters: letters of any language (`ñ`, `ç`, `ü`…) and symbols such as `!#%&+-_@` are
+fine. Refused: spaces, characters that show as nothing (zero-width, variation selectors, so
+also emoji written with one, such as ❤️), `'`, `\` and `$` (Bun's environment-file loader
+expands `$` even inside quotes, so v2 would read another value); a refused one is named, never echoed,
+and its file stays under *still to do*.
+
+**(v1 only)** How v1 reaches MariaDB is a decision of its own (`api_config.v1_db_transport`: `socket` or
+`tcp`). Its default is what init found: the local MariaDB socket when one exists
+(`/run/mysqld/mysqld.sock` on Debian and Ubuntu, `/var/lib/mysql/mysql.sock` on RHEL, Rocky and
+Alma), else TCP to `127.0.0.1:3306`, and the item says whether anything listens on 3306. When
+v1 and v2 are configured in the same run and reach MariaDB the same way, v1 uses v2's answer
+and nothing is asked again. For TCP the host is `127.0.0.1`, never `localhost`:
+v1's PHP database driver reads `localhost` as "use the socket", whatever the port. A database on
+another machine is `tcp` with its host and port typed in. v1's `API_ENTITY`, a name v1 prints
+only in its own error message, is not asked: init writes the instance name.
+
+### Verified release or unreleased build {#verified-release-or-unreleased-build}
+
+The Publication APIs reach the host only at **First use** (below), from the work system. A
+work system installed by the code updater pushes its **verified release**: exactly the files
+the update checked. A work system cloned from git has no verified release, so it pushes an
+**unreleased build** of its own files as they are on disk, named
+`<version>_<checksum>-unreleased`. The panel says which before you start, and the host shows
+the same marked name. Neither is a question init asks; for a public website, install the work
+system with the code updater.
+[Keeping the Publication APIs in step](publication_host_operations.md#keeping-the-publication-apis-in-step-with-the-work-system)
+has the details.
+
+## 4. Pairing, done by init {#pairing-on-one-machine}
+
+When the agent listens on a socket and init finds exactly one running work
+system service, it runs the work system's own pairing command
+([step 8](publication_host_manual.md#pair-it-with-the-work-system)) as the work system's
+user, with the token on its standard input only: nothing to copy. Several work services are a
+decision; a name already registered asks whether to replace it. A host you paired by hand is
+recognised: when the work system already holds this same agent under this name, init reports
+it as paired and changes nothing. `--pair-name` chooses the name,
+`--no-pair` prints the commands instead.
+
+If a pairing precondition fails (the account is not in the socket group, or does not own the
+private directory), init names it and prints the pairing command with every value filled in:
+[step 8](publication_host_manual.md#pair-it-with-the-work-system) of the manual install
+explains it. The draft in the panel then reads *Paired as* `museum_org`.
+
+## 5. First use
+
+Under the paired draft, set the public URL and the probe files with **Edit settings**, then
+press **First use**: it applies the media rules, pushes the API releases to this host and
+probes the public gate, in that order
+([step 10](publication_host_manual.md#10-first-use-rules-releases-public-check)).
+
+## 6. How to know it worked {#how-to-know-it-worked}
+
+init ends with `provision init: instance 'museum_org' converged` and exit 0, after the agent
+answered its health check and the pairing was done. A later run of the same command says
+`provision init: everything is already right: nothing is left to do`, and then *instance
+'museum_org' is right; nothing was changed*. While something is left, the same line names it
+by title: `init will do: …`, `you decide: …`, `only you can do: …`.
+
+The panel's host row shows *Reachable* and *Pairing* green, and after **First use** the
+*Media rules*, *API v2* (and *API v1*) and *Public gate* rows. Then open the public URLs, on
+the site's own domain:
+
+| URL | What answers |
+| --- | --- |
+| `https://museum.org/dedalo/publication/server_api/v2/health` | `{"status":"ok","databases":{"web_museum":"connected",…},…}`: v2 runs and its read-only account reads every database. `503` with `"error"` beside a database: that account or its `GRANT` is wrong |
+| `https://museum.org/dedalo/publication/server_api/v2/docs` | the v2 documentation page |
+| `https://museum.org/dedalo/publication/server_api/v2/docs/swagger` | Swagger UI, with its scripts and styles (`…/docs/scalar` is the Scalar view) |
+| `https://museum.org/dedalo/publication/server_api/v2/openapi.yaml` | the OpenAPI specification; its `servers` entry is this public path |
+| `https://museum.org/dedalo/publication/server_api/v1/json/tables_info?code=<the access code>` | **(v1 only)** the list of tables, as JSON |
+
+Until the first push the v2 path answers `503` and the v1 path does not exist (step 9 of the
+[manual install](publication_host_manual.md#9-map-the-apis-into-the-sites-virtual-host)).
+When something does not answer, the [troubleshooting](publication_host_troubleshooting.md)
+page has one entry per item init reports, by its id.

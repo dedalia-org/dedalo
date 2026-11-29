@@ -72,8 +72,24 @@ const PHP_ALLOWLIST: Record<string, string> = {
 	// The publication host INSTALLS that supported v1 API: its declaration has a `php_bin` field
 	// (the v1 syntax check's runtime) the operator must type, and choosing it well (the
 	// version-named file, not the alternatives link) is the instruction. Unnamed, the page hid it.
+	// Split into a page set (clarity plan P3, 2026-11-29): every page that installs, checks or
+	// troubleshoots the v1 API names its PHP-FPM pool, its PHP CLI or php_bin.
 	'docs/install/publication_host.md':
+		'hub: says a v2-only host has no PHP-FPM pool and no PHP runtime (the supported v1 API)',
+	'docs/install/publication_host_concepts.md':
+		"the v1 API's own account and PHP-FPM pool, the home directory that pool must traverse",
+	'docs/install/publication_host_init.md':
+		'what init looks at for the supported v1 API: the PHP-FPM installs, php_bin, its config file',
+	'docs/install/publication_host_manual.md':
 		'installs the supported v1 publication API — its php_bin declaration field must be named',
+	'docs/install/publication_host_one_machine.md':
+		"the read-only account: the supported v1 API's PHP database driver reads localhost as the socket",
+	'docs/install/publication_host_operations.md':
+		'a new host from the panel: the PHP-FPM install of the supported v1 API is a host-side fact',
+	'docs/install/publication_host_rhel.md':
+		"EL's PHP-FPM packages, sockets and SELinux labels for the supported v1 API",
+	'docs/install/publication_host_troubleshooting.md':
+		'init items and refusals of the supported v1 API: PHP-FPM, PHP CLI, php_bin',
 
 	// NOT about the engine at all: `matomo.php` is the analytics vendor's own tracker
 	// endpoint (a third-party URL, not a Dédalo path). Renaming it breaks analytics, and
@@ -203,6 +219,13 @@ describe('docs current-engine tripwire', () => {
 			'docs/diffusion/publication_api/server_config_api.md',
 			'docs/install/migrating_from_v6.md',
 			'docs/install/publication_host.md',
+			'docs/install/publication_host_concepts.md',
+			'docs/install/publication_host_init.md',
+			'docs/install/publication_host_manual.md',
+			'docs/install/publication_host_one_machine.md',
+			'docs/install/publication_host_operations.md',
+			'docs/install/publication_host_rhel.md',
+			'docs/install/publication_host_troubleshooting.md',
 			'docs/rewrite.md',
 			'docs/whats_changed_v7.md',
 		];

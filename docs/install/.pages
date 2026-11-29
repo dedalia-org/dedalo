@@ -13,7 +13,16 @@ nav:
     - reverse_proxy.md
     - multi_instance.md
   - Optional services:
-    - publication_host.md
+    - Publication host:
+      - publication_host.md
+      - publication_host_one_machine.md
+      - publication_host_two_machines.md
+      - publication_host_manual.md
+      - publication_host_troubleshooting.md
+      - publication_host_concepts.md
+      - publication_host_init.md
+      - publication_host_rhel.md
+      - publication_host_operations.md
     - install_h264_module.md
   - Keeping current:
     - upgrading.md

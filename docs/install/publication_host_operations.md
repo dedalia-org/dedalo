@@ -1,0 +1,354 @@
+# Running a publication host
+
+> See also: [Publication host agent](publication_host.md) · [How it fits together](publication_host_concepts.md) · [Troubleshooting](publication_host_troubleshooting.md)
+
+Keeping a publication host running once it is installed: upgrades, certificates and tokens,
+the work system's **Publication hosts** panel, the Publication API releases, copy mode and
+the public check of the media gate. A *step N* named on this page is a step of the [manual install](publication_host_manual.md).
+
+## Maintaining a publication host
+
+Unless a step names the work host, every command below runs on the publication host as
+root, from the site's copy of the code (`cd /home/museum.org/host_agent`), with the site's
+Bun, as in step 4.
+
+### Upgrading the agent's code
+
+**Guided:** on the work host, run step 1's install command again, then run `install.sh`
+with `--source` as on the first run (on two machines, copy the source's five entries again
+first). init shows the new code's digest, installs it beside the old one, swaps them, and
+restarts the agent (and every instance sharing that code, if you choose); the old code comes
+back if the restart fails. **By hand:**
+
+1. On the work host, run step 1's install command again (it deletes `node_modules/` first, so
+   no development package survives).
+2. On the publication host, copy the tree again with the same `rsync`, `chown` and `chmod`
+   as in step 1.
+3. Run `provision check museum_org`, then `provision apply museum_org`.
+4. Restart the agent: `systemctl restart dedalo-publication-host-museum_org`. `apply`
+   restarts it only when a generated file changed, and the code is not a generated file.
+
+### Upgrading a site's Bun
+
+**Guided:** when the work system's pin moves, run `install.sh` with `--source` again: it
+downloads and checks the new Bun against the new `.bun-sha256` and restarts the site's two Bun
+services. **By hand:** repeat the download, check and `install` of [the site's Bun](publication_host_manual.md#one-bun-per-site) with the new
+version, run `provision apply museum_org`, then restart the site's two Bun services, which keep
+the old binary until then:
+
+```bash
+# publication host, as root
+systemctl restart dedalo-publication-host-museum_org dedalo-publication-api-v2-museum_org
+```
+
+The other sites keep their own Bun until you upgrade them. The **Publication hosts** panel
+shows a site whose Bun differs from the work system's pin in red
+([Bun version](#the-publication-hosts-panel)).
+
+### Renewing the certificates
+
+Two machines only. The agent's server certificate and the work system's client certificate
+are valid for 397 days, and are reissued when an `apply` runs within 30 days of their expiry.
+The certificate authority is valid for 3650 days, and is reissued within 365 days of its
+expiry, which reissues both certificates with it. Only `apply` renews them: nothing does it by
+itself.
+
+Run `provision check --exit-code museum_org` monthly (from cron or a systemd timer). Exit
+code 1 means something is to do; it prints `would: issue the … certificate (tls)`. Then run
+`apply`. When it prints *THE ENGINE BUNDLE CHANGED*, carry the new bundle (step 6) and run
+`replace` (step 8).
+
+### Rotating the token
+
+1. Remove `/etc/dedalo_publication_host/museum_org/credentials/SERVICE_TOKEN`.
+2. Run `provision apply museum_org`: it mints a new token, rewrites the fragment with the
+   new fingerprint and restarts the running agent, which reads its token only when it starts.
+   The guided install does the same: a re-run of `install.sh` after step 1 rotates the token
+   (add `-- --decide pair.package=again` on two machines for a new sealed package).
+3. Run `replace` (step 8) with the new token and fragment.
+
+### Revoking a leaked engine bundle
+
+The agent trusts its certificate authority, not one client certificate, so reissuing only the
+client certificate leaves the leaked one valid until it expires. Rotate the authority
+instead:
+
+1. Remove `/etc/dedalo_publication_host/museum_org/tls/ca.pem` and
+   `/etc/dedalo_publication_host/museum_org/tls/ca.key`.
+2. Run `provision apply museum_org`: a new authority, new certificates, and the agent
+   restarted.
+3. Carry the new bundle (step 6) and run `replace` (step 8).
+
+## The Publication hosts panel
+
+In **Maintenance**, the **Publication hosts** panel (group *Publication*) lists every
+paired host. The **Media access control** panel links to it. For each host it shows:
+
+| Check | What it tells you |
+| --- | --- |
+| Registry entry | the host's record in the work system is readable |
+| Credentials | the token and the engine bundle are present and private to the Dédalo user (their values are never shown) |
+| Reachable | the agent answered |
+| Pairing | the agent still publishes the expected fingerprint; when it does not, the work system stops before sending its token |
+| Agent version | which agent release runs there |
+| Bun version | the publication host runs exactly the Bun version the work system pins (its `.bun-version` file, see [the site's Bun](publication_host_manual.md#one-bun-per-site)). Green when they are equal; red when they differ in any way, even a patch or a prerelease tail, with the two versions shown (for example `1.4.1 != 1.4.2`); unknown (with a dash) when the host cannot be reached or proved, reports no version, or the work system pins none. The panel shows the expected version (this work system) and the reported one (the host) beside the media rule hashes |
+| Media mode | `shared`, `copy` or `none`, as declared on the publication host |
+| Media mount, Media read-only | the shared media mount is present, and the agent cannot write to it. Read-only is measured by trying to write as the agent, whose sandbox alone forbids it in shared mode, so green does not prove the mount itself is read-only: check its `ro` flag with `findmnt` on the media root |
+| Media reachable by the web server | every directory from the media root down to the publication markers lets the web server pass (the execute bit for others). In copy mode, red means one directory is closed to the web server: every published file answers "not found" although the agent reads it fine; restarting the agent repairs the folders it created (see [copy mode](#copy-mode-a-verified-copy-of-the-published-media)), and a directory the agent does not own you fix yourself (`chmod o+x`). In shared mode the media belongs to the work system and the web server may reach it as its owner or group, which this check cannot see: a closed directory shows unknown, not red, and you confirm by opening a published file. **Probe media** names the directory |
+| Media rules | the media rules installed there are the ones the work system would generate now (expected and reported hash side by side) |
+| Media map | nginx with a provisioned map only: the host-wide `http{}` map this work system would push, the one the host loads, and how many instances share it. A host map that differs only because another instance on the same host runs another Dédalo version is shared, not drift |
+| API v1, API v2 | the current and the previous release of each Publication API |
+
+Only the Dédalo **root** user can act. Other administrators see the checks read-only,
+without the hosts' network addresses.
+
+- **Apply media rules** renders the publication-host media rules for that host's web server
+  and mount (as the host reports them) and its public quality folders (the host's own list,
+  or the work system's), then sends them. The host runs its web server's configuration test
+  before reloading, and keeps the previous rules if the test fails. The site's virtual host
+  must include the rules file (step 9). On nginx the media rules also need the host's
+  `http{}` map. On a host provisioned with `"nginx_map": "conf_d"` (the guided install sets it
+  when `conf.d` is included in `http{}`), **Apply media rules** pushes that map first, into the
+  host-wide include `apply` provisioned, and stops before the rules if the map is refused: one
+  map serves every instance on the host, and the root service that renders it keeps every
+  instance's part. On such a host never place the map by hand. Without it, install the map
+  once as described in
+  [media protection](../core/system/media_protection.md#a-separate-publication-server-with-shared-media-storage),
+  step 4; until then `nginx -t` fails and the host keeps its previous rules.
+- **Probe media** checks that the media mount is present, readable, and not writable by the
+  agent (see *Media read-only* above).
+- **Push API releases** sends the work system's Publication API releases to the host (see
+  [Keeping the Publication APIs in step](#keeping-the-publication-apis-in-step-with-the-work-system)).
+- **Roll back API** switches a Publication API (v1 or v2) back to its previous release.
+- **Edit settings** changes the host's public website address, its public quality folders
+  and the two probe files reserved for the public-address check. It never changes the
+  address the work system connects to: that only changes by pairing again.
+- **Remove host** forgets the host.
+
+When a row is red, [Troubleshooting › In the panel](publication_host_troubleshooting.md#in-the-panel) names the cause and the
+fix.
+
+### New publication host
+
+Below the hosts, the Dédalo **root** user (and no one else) sees **New publication host**: the
+drafts this work system keeps for hosts not yet paired, and a form to make one. The
+command-line paths (`bun run hostagent:pack`, `dedalo:pair-publication-host`) do the same
+things and stay.
+
+1. **Create a draft.** Type the site's domain and choose **Where the public website runs**:
+   **On this server (another vhost)**, the default, or **On another server (mTLS over a private
+   network)**, where you type the publication host's private address: an IPv4 such as
+   `10.20.0.2`, or a unique local IPv6 such as `fd00:20::2` (`[fd00:20::2]` and upper case are
+   accepted and stored in the short form). Choose which APIs it serves (v2 only, the default, or
+   v1 and v2), then **Propose**. The panel proposes the instance (the domain with `.` and `-` as
+   `_`: `museum.org` → `museum_org`; a domain that starts with a digit gets `site_` in front,
+   `192-168-65-7.sslip.io` → `site_192_168_65_7_sslip_io`, and a very long one is shortened
+   with a short code made from the whole domain), the layout (`/home/<domain>`, or `/opt` and `/srv`), the
+   agent, v1 and v2 accounts, the v2 service and its local port (the next one free among this
+   work system's drafts on that machine), on two machines the agent's port, and on one machine
+   the work system's media directory and the group that may reach the agent (a group of its own
+   for the account that runs Dédalo, `<account>_pubagent`, which `provision init` creates after
+   asking). Propose fills only the fields that are
+   empty or still hold its own earlier proposal: a value you typed is kept, and the answer names
+   the fields it kept. Something that is not a domain is refused and nothing is proposed. Change
+   any field, then **Save draft**. The
+   draft is checked with the agent's own rules, and against the other instances on the same
+   machine (accounts, ports, service names, directories); a refusal names the field. Fields that
+   only the publication host can know (the web server unit, the PHP-FPM install, the site's
+   virtual host) are left to `provision init`, which shows each value before it changes
+   anything. **Propose** also fills in the names of the MariaDB databases this Dédalo publishes
+   to, and says which exist: keep the ones this website serves (empty: the guided install asks
+   for the names). A draft holds no password and no token, and no database account: the guided
+   install asks for a read-only account of the public APIs on the publication host, never the
+   one Dédalo uses
+   ([the database account of the public APIs](publication_host_one_machine.md#the-database-account-of-the-public-apis)).
+2. **Install.**
+    - **On this server.** Under the draft, **Install on this server** shows one block, with
+      **Copy**. Run it on this server, as root. It writes the draft to
+      `/root/<instance>.draft.json` (only root can write it, which `install.sh` requires); only
+      when the release tree lacks the agent's dependencies, it installs them as the account that
+      runs Dédalo ([why](publication_host_one_machine.md#run-it)); then it runs `install.sh <instance> --source <this release
+      tree> --draft /root/<instance>.draft.json`, with `-- --pair-name <name>` when the draft's
+      name is not its instance. `install.sh` shows the source's digest and asks before anything
+      runs as root. No kit and no package: init pairs the host itself at the end. The draft
+      in the block carries a `work` block naming this work system as it knows itself: its
+      checkout, the account it runs as, its pinned Bun and its private directory. init pairs with
+      it even when no `dedalo-ts` service runs it. A running `dedalo-ts` service always wins over
+      the block; a stopped or failed one yields to it. When a value is outside what init accepts
+      (a checkout path with a space or a non-ASCII letter, an account name with a dot), the block
+      leaves the `work` block out and says why in a comment, and init prints the pairing
+      command for you to complete. Until the host is paired, a re-run needs the same `--draft`, because the block
+      lives only in the draft. The kit stays available, folded under **Or install from a kit**.
+    - **On another server.** **Build kit**, then **Download kit**. The panel builds the
+      [kit](publication_host_two_machines.md#the-kit) from the release the code updater installed and verified; a work system
+      cloned from git builds it from its own files and shows it as an *unreleased build*. The first build
+      installs the agent's dependencies and can take a minute. The panel shows the kit's
+      **sha256**: carry the kit to the publication host and run `sha256sum`, `tar -xzf …
+      install.sh` and `sh install.sh <instance> --kit <file> --kit-sha256 <sha256>` as
+      [above](publication_host_two_machines.md#the-kit).
+3. **Pair.** On this server, `provision init` pairs the host itself; the draft then reads
+   *Paired as* `<name>`. If a pairing precondition fails (the account is not in `engine_group`,
+   or does not own the private directory), init names it and prints the pairing command with
+   every value filled in. On another server, init writes the sealed package and shows its
+   passphrase once. Under the draft, **Pair from the sealed package**: choose the `.pairing`
+   file, type the passphrase, **Pair**. The package must be this draft's: its instance and the
+   agent address inside it must be the draft's (the same address, however it is spelled), or
+   nothing is dialled. Then the agent must prove the package's fingerprint over mTLS before
+   anything is stored. The passphrase and the package are never kept. Delete the package on the
+   publication host afterwards.
+4. **First use.** A paired draft offers **First use**. After one confirmation it runs, in the
+   order of [step 10](publication_host_manual.md#10-first-use-rules-releases-public-check), **Apply media rules**, **Push
+   API releases** (for this host only) and **Probe public gate**, and shows each outcome: done,
+   still running (the releases keep installing; the host's row shows when they land), failed,
+   or, for the public check, unknown. A failed step does not stop the next one; only an expired
+   session or a lost permission does. The panel reloads once at the end. Set the public URL and
+   the probe files with **Edit settings** first, or the public check says **unknown**.
+
+**Remove draft** forgets a draft (and its kit); a host already paired stays paired.
+
+## Publication API releases
+
+Each API keeps its releases side by side, with its configuration outside them:
+
+```
+<state root>/publication_api/
+  v1/shared/      the v1 API configuration      v1/releases/<release>/   v1/current → releases/<release>
+  v2/shared/v2.env                              v2/releases/<release>/   v2/current → releases/<release>
+```
+
+- A release is named `<version>_<digest>` (for example `7.0.3_a1b2c3d`), so two builds of
+  the same version stay distinguishable.
+- Your web server and the v2 service point at `current`. Switching releases is one atomic
+  rename, so a request never sees half a release.
+- A release arrives complete: the v2 release carries its own libraries, so the host needs
+  no package registry.
+- Only the newest releases are kept (three by default, `releases_retained` in step 2). The
+  current and the previous one are never removed, so a rollback is always possible.
+- The configuration in `shared/` survives every release. A release that tries to ship its
+  own copy of the v1 configuration is refused.
+
+## Keeping the Publication APIs in step with the work system
+
+After every confirmed code update or code restore (a rollback to an earlier version) of
+the work system, the work system sends the matching Publication API releases to each paired publication host: v2
+first, then v1. The two are independent. The publication hosts panel shows the work
+system's own release beside each host's two API releases, and shows each failure in red
+without hiding the API that succeeded.
+
+A database restore does not change the code, so it sends nothing: the panel shows any lag,
+and **Push API releases** realigns it.
+
+- **What is sent is exactly what the update verified.** When the code updater installs a
+  release, it records a checksum of every Publication API file. Before every push, each
+  file is checked again. If any file changed on disk since then (a hand edit, a partial
+  copy), the push is refused, the panel names the file, and nothing is sent.
+- **A work system with no verified release pushes an unreleased build.** A work system
+  cloned from git was never installed by the code updater, so it has no verified release.
+  **Push API releases** then builds the Publication APIs from the work system's own files as
+  they are on disk, uncommitted changes included, and names the build by a checksum of
+  exactly those files: `<version>_<checksum>-unreleased`, for example
+  `7.0.0_a1b2c3d-unreleased`. The panel says *unreleased build* before the push, in the
+  question it asks, in the result and beside the host's release; the publication host
+  stores and reports the same marked name. An unreleased build is sent only when the root
+  user presses **Push API releases** or **First use**, never by itself. For a public
+  website, install the work system with the code updater: a verified release is always
+  used when there is one, and nothing replaces it with an unreleased build.
+- **The publication host never downloads packages.** The work system assembles the v2
+  libraries once per release in its code backup directory and sends them inside the
+  release.
+- **When a host was down during the update,** use **Push API releases** in the panel once
+  it is back. A scheduled check reports any host whose APIs are behind, but it never sends
+  code by itself.
+- **Restoring an older version** of the work system sends the older APIs too, so the API
+  always matches the data it publishes.
+
+## Copy mode: a verified copy of the published media
+
+Choose the `copy` media mode in the instance declaration when the publication host
+cannot mount the work system's media storage. The agent then keeps its own copy:
+
+- **Only what is public is copied.** That means files in the public quality folders,
+  belonging to published records. Originals and working files never leave the work
+  system. The rule is the same one the web server applies in shared mode, so both modes
+  serve exactly the same files.
+- **The copy is served through the same rules.** The agent keeps the publication markers
+  beside the copy. Apply the media rules to a copy host exactly as you would to a shared
+  one: the panel renders them for the copy's directory.
+- **Publishing** sends new files shortly after the record is published. A periodic check
+  (every ten minutes) compares the host's file list with what should be there and sends
+  anything missed, as long as the reconcile scheduler is on
+  (`DEDALO_RECONCILE_SCHEDULER_ENABLED`). Every file is verified by checksum before it
+  replaces anything.
+- **Unpublishing removes the bytes, and proves it:**
+
+    1. The record's marker is removed first, so its files answer "not found" on the very
+       next request, as soon as the publication server accepts the removal. While its agent
+       cannot be reached the marker stays, and the files are **still public**.
+    2. The files are deleted.
+    3. The deletion is confirmed against the host's file list.
+
+    Until it is confirmed, the panel shows the deletion as pending. If it is still not
+    confirmed after one check period, the panel turns red. A deletion is never reported as
+    done before it is confirmed.
+
+- **The copy is readable by the web server.** The agent sets the folders it creates to
+  `0755`, the publication markers to `0644` and the files to `0644`, whatever the service's
+  `umask`; its own working folder (`.publication/copy`) stays `0700`. Every time the agent
+  starts in copy mode it checks its folders in the background, once it is already serving,
+  puts back any whose permissions drifted, and records one `media.repair` line in its audit
+  log. It never changes a folder owned by another user: such a folder is listed in that line
+  when it closes the copy to the web server, and copying into it is refused until you fix its
+  owner or permissions. Before this, the agent's folders were created without the execute
+  bit for others, so every published file answered "not found"; restarting the updated agent
+  repairs such a copy.
+- **Reconcile media copy** in the panel runs the comparison on demand.
+
+## Checking the gate from the public side
+
+Installed rules prove nothing until a visitor's request is refused. The work system
+checks this through the public address, exactly as a visitor would.
+
+1.  In the publication hosts panel, use **Edit settings** to set the host's **public
+    URL** (the site's origin only, such as `https://www.museum.org`, with no path) and
+    two **probe files**, written as they appear in a file's address after
+    `/dedalo/<media folder>/`. Use `https://`: the field proposes it, and adds it to a name
+    typed without a scheme. An `http://` address is accepted, for a site served only over
+    http on an intranet, and the save then shows a notice:
+
+    - a file of a **published** record, in a public quality;
+    - a file of an **unpublished** record, in a public quality.
+
+    Choose records whose publication state you do not expect to change.
+
+2.  Before each check, the work system confirms the two files still mean what you said:
+    the first record is still published, the second is not, and both are in a public
+    quality. If they no longer do, the check says **unknown** and names the reason, and no
+    request is sent. Choose new files.
+
+3.  The check passes only when the published file loads and the unpublished one answers
+    404. A definite wrong answer from either file is a **failure** (red), with both answers
+    shown, even when the other file could not be checked. Otherwise, a file that could not
+    be reached or validated makes the check **unknown**, never a pass. On a **copy** server
+    the unpublished file is normally not there at all, so its "not found" proves nothing:
+    the check then says **unknown** (see [Troubleshooting](publication_host_troubleshooting.md#public-check)).
+
+**Redirects.** The check follows one redirect, and only one kind: from the `http://`
+address to the `https://` address of the same host, path and query (on the standard https
+port). That second request is checked like the first (a public address, pinned) and may not
+redirect again. The check then passes or fails on the https answer, and adds the note *http
+redirects to https — set the public URL to https://…*: set it, and each check needs one request
+fewer. Any other redirect (to another host, from https to http, a second hop) is not followed:
+it counts as the answer, so the published file **fails** (*… must be 2xx: redirected to
+<address>, not followed …*), and the address it pointed to is named.
+
+The check runs after every rules apply, after every batch of copy-mode changes, on demand
+(**Probe public gate**), and on a schedule (every fifteen minutes, while the reconcile
+scheduler is on). The panel's **Public gate** row shows the last answer and when it was
+taken.
+
+!!! note "A public address that points inside the network"
+    If the public address resolves, from the work system, to an internal address (internal
+    DNS, a NAT shortcut), the check refuses it and says **unknown**: *not a public host …
+    a private address*. It never treats an internal address as public: a check that
+    reached the site from inside would show what an insider sees, not what the public
+    sees.
