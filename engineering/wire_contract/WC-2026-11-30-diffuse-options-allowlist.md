@@ -15,7 +15,8 @@
     harness and is ignored. The runner still refuses a stored `stub_run` outside a test process
     (job `failed`, `internal.invariant`).
 - **Compatibility:** none carried; no production client sends `stub_run`.
-- **Gates:** `test/unit/diffusion_runner_options.test.ts` (allowlist, the 400 for admin and
-  reader, the literal-only rule), `test/unit/diffusion_diffuse_scope_native.test.ts` (the door
-  stores what the allowlist builds), `test/unit/diffusion_runner_native.test.ts` (the runner's
-  refusal), `test/unit/diffusion_scope_tripwire.test.ts` DIFF-B.
+- **Gates:** `test/unit/diffusion_scope_tripwire.test.ts` DIFF-B (allowlist, the 400 for admin
+  and reader, the literal-only rule, the runner's refusal of a stored one — moved there from
+  `diffusion_runner_options.test.ts` 2026-11-30, W7 review 3 #3, so they run in verify's
+  tripwire stage), `test/unit/diffusion_diffuse_scope_native.test.ts` (the door stores what the
+  allowlist builds), `test/unit/diffusion_runner_native.test.ts` (the runner's refusal).
