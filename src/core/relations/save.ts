@@ -534,6 +534,13 @@ export async function applyAddNewElement(
 		 * that forgets to state it can only be refused more, never less.
 		 */
 		access?: AddNewElementAccess;
+		/**
+		 * The dd800 run the SAVE belongs to (saveComponentData's
+		 * `bulkProcessId`): the new target record is born INTO it (a run BIRTH
+		 * marker), so a bulk revert of the run deletes it like the host's other
+		 * creations — it never stays behind as an orphan.
+		 */
+		bulkProcessId?: number | null;
 	},
 ): Promise<{ items: unknown[]; sectionId: number } | null> {
 	if (targetSectionTipo === '') return null;
@@ -577,6 +584,7 @@ export async function applyAddNewElement(
 	// `values`), so the record is never momentarily outside the projects ACL.
 	const newSectionId = await createSectionRecord(targetSectionTipo, userId, new Date(), undefined, {
 		filterData,
+		bulkProcessId: options?.bulkProcessId ?? null,
 	});
 	if (!newSectionId) return null;
 

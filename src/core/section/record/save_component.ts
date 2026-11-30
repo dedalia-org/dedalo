@@ -2232,6 +2232,8 @@ async function applySaveComponentData(
 						principal: request.principal ?? currentPrincipal(),
 						membership: 'target_sections',
 					},
+					// the new target is born into the save's run (bulk revert removes it)
+					bulkProcessId: request.bulkProcessId,
 				},
 			);
 			if (outcome === null) {

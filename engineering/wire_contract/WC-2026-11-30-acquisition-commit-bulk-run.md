@@ -20,3 +20,16 @@
   census, for W11 with its explicit-id headroom wiring (RCX-079). The bibliography commit has no
   behavioural gate (its targets are fixed `rsc` tipos with no test seam); census + code only.
 - **Gate reconciliation:** no fixture records these actions; no fixture change.
+- **Addendum (same day, W5 review part 1 #5):** a record an `add_new_element` save creates is
+  born INTO the save's run. `applyAddNewElement` takes `bulkProcessId` (from saveComponentData's
+  request) and forwards it to `createSectionRecord`, which writes the run BIRTH marker. Before,
+  the acquisition's face-image records had no marker, and a bulk revert never saw them: a silent
+  orphan, and the run's own image-cleanup delete wrote a role-4 twin for a record it never
+  marked. Gate `tool_numisdata_acquisition_commit_native` (f): every image record's TM rows carry
+  the run id; the revert reports each image. Forwarding mutant red.
+  **Open (needs a decision):** the revert still KEEPS the image record (`created_record_kept`,
+  reported, not silent). The ingest's media key is a TM-less write-back
+  (`persistUploadedMedia`, by design), so the foreign-value precondition reads it as someone
+  else's write. Two ways to let the revert remove it:
+  - attribute media write-backs on a run-born record to the run (a TM row with the bulk id);
+  - have `holdsForeignValue` treat the media key written to a run-born record as run-owned.

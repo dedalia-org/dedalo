@@ -59,6 +59,7 @@ import {
 	tool,
 	withAcquisitionSeamForTests,
 } from '../../tools/tool_numisdata_acquisition/server/index.ts';
+import { toolTimeMachineBulkRevert } from '../../tools/tool_time_machine/server/bulk_revert.ts';
 import { countActivityRows, sweepActivityRows } from '../helpers/activity_rows.ts';
 
 const TLD = 'zzna';
@@ -504,6 +505,13 @@ describe('commit_lots writes through the engine, once per lot', () => {
 			[TARGETS.object, result?.section_id as number],
 			[TARGETS.auctionSection, result?.auction_section_id as number],
 		];
+		// the image records the faces created through add_new_element are born INTO
+		// the run too (W5 review part 1 #5) — the save's bulk id reaches the create
+		// images_created reads '<portal label> #<section_id>'
+		const images = (result?.images_created ?? []).map((entry) => Number(entry.split('#').pop()));
+		expect(images.every((image) => Number.isInteger(image) && image > 0)).toBe(true);
+		expect(images.length, 'FLOOR: the lot created its face images').toBeGreaterThan(0);
+		for (const image of images) written.push([TARGETS.imageSection, image]);
 		for (const [sectionTipo, sectionId] of written) {
 			const ids = await tmBulkIds(sectionTipo, sectionId);
 			expect(ids.length, `${sectionTipo}/${sectionId} has TM rows`).toBeGreaterThan(0); // FLOOR
@@ -512,5 +520,26 @@ describe('commit_lots writes through the engine, once per lot', () => {
 				`${sectionTipo}/${sectionId}: ${ids}`,
 			).toBe(true);
 		}
+		// …so reverting the run ACCOUNTS for each of them: before, no birth marker
+		// existed and the revert never saw them (a silent orphan). The media key the
+		// ingest wrote has no TM row (persistUploadedMedia: a TM-less write-back, by
+		// design), so the revert's foreign-value precondition keeps each image and
+		// REPORTS it — removing it needs the media write attributed to the run
+		// (owner decision, logged in the W5 report).
+		const response = await toolTimeMachineBulkRevert(
+			await contextFor({ bulk_process_id: lastBulkProcessId }),
+		);
+		expect(response.ok, JSON.stringify(response)).toBe(true);
+		const revert = response.data as {
+			bulk_process_id: number;
+			skipped: { reason: string; section_tipo: string; section_id: number }[];
+		};
+		bulkProcessIds.push(Number(revert.bulk_process_id));
+		const reported = revert.skipped
+			.filter((entry) => entry.section_tipo === TARGETS.imageSection)
+			.map((entry) => `${entry.reason}:${entry.section_id}`)
+			.sort();
+		expect(reported).toEqual(images.map((image) => `created_record_kept:${image}`).sort());
+		expect(await idsOf(TARGETS.object)).not.toContain(result?.section_id as number);
 	}, 120000);
 });
