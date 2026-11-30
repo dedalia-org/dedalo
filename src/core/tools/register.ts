@@ -479,23 +479,45 @@ function diffIdentity(a: ToolIdentity, b: ToolIdentity): string[] {
 	return diff;
 }
 
-/** Read the current dd1324 registry rows, indexed by tool name. */
-async function readRegistryByName(
+/**
+ * Read the current dd1324 registry rows, indexed by tool name. DETERMINISTIC
+ * (RCX-294): when two rows share a name (a legacy duplicate), the LOWEST
+ * section_id is the one every reader and writer addresses — the same row
+ * writeRegistryRecord re-reads under its lock.
+ */
+export async function readRegistryByName(
 	target: RegistryWriteTarget = DEFAULT_REGISTRY_TARGET,
 ): Promise<Map<string, RegistryRow>> {
 	assertMatrixTable(target.table);
 	const rows = (await sql.unsafe(
-		`SELECT section_id, string, relation, misc FROM "${target.table}" WHERE section_tipo = $1`,
+		`SELECT section_id, string, relation, misc FROM "${target.table}" WHERE section_tipo = $1
+		 ORDER BY section_id`,
 		[target.sectionTipo],
 	)) as (ToolRecord & { section_id: number })[];
 	const map = new Map<string, RegistryRow>();
 	for (const row of rows) {
 		const name = getItems(row, TIPO.NAME)?.[0]?.value;
-		if (typeof name === 'string' && name !== '') {
+		if (typeof name === 'string' && name !== '' && !map.has(name)) {
 			map.set(name, { sectionId: Number(row.section_id), record: row });
 		}
 	}
 	return map;
+}
+
+/** The registry row named `name` (lowest section_id), read inside the caller's transaction. */
+async function readRegistryRowByName(
+	name: string,
+	target: RegistryWriteTarget,
+): Promise<RegistryRow | null> {
+	assertMatrixTable(target.table);
+	const rows = (await sql.unsafe(
+		`SELECT section_id, string, relation, misc FROM "${target.table}"
+		  WHERE section_tipo = $1 AND string -> $2 -> 0 ->> 'value' = $3
+		  ORDER BY section_id LIMIT 1`,
+		[target.sectionTipo, TIPO.NAME, name],
+	)) as (ToolRecord & { section_id: number })[];
+	const row = rows[0];
+	return row === undefined ? null : { sectionId: Number(row.section_id), record: row };
 }
 
 /**
@@ -743,19 +765,30 @@ const DEFAULT_REGISTRY_TARGET: RegistryWriteTarget = {
  * dd1354 ACTIVE value is put on `record` (mutated: the caller reports it) before
  * the update, in ONE transaction — no value read earlier can revert a toggle
  * committed in between. A row without a stored value keeps the record's.
+ *
+ * ONE ROW PER NAME (RCX-294): insert-vs-update is decided INSIDE the write's
+ * transaction, under a transaction-scoped advisory lock keyed by (table,
+ * section, name), on a RE-READ of the row by name — never on `_existingHint`,
+ * the caller's earlier read. Two concurrent imports (two admins, two tabs, a
+ * double click) used to both read "absent" and both insert: two dd1324 rows
+ * per tool, and an admin's Active=off then reached only one of them.
  */
 export async function writeRegistryRecord(
-	_name: string,
+	name: string,
 	record: ToolRecord,
-	existing: RegistryRow | null,
+	_existingHint: RegistryRow | null,
 	target: RegistryWriteTarget = DEFAULT_REGISTRY_TARGET,
 	options: { keepStoredActive?: boolean } = {},
 ): Promise<void> {
-	if (existing === null) {
-		await insertMatrixRecordWithCounter(target.table, target.sectionTipo, columnsOf(record));
-		return;
-	}
 	await withTransaction(async () => {
+		await sql.unsafe('SELECT pg_advisory_xact_lock(hashtext($1))', [
+			`tools_registry:${target.table}:${target.sectionTipo}:${name}`,
+		]);
+		const existing = await readRegistryRowByName(name, target);
+		if (existing === null) {
+			await insertMatrixRecordWithCounter(target.table, target.sectionTipo, columnsOf(record));
+			return;
+		}
 		if (options.keepStoredActive === true) await keepStoredActive(record, existing, target);
 		// updateMatrixRecord is the PHP upsert-by-update: a registry row deleted
 		// between read and write is recreated at the SAME coordinates.

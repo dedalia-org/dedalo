@@ -27,7 +27,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { updateMatrixRecord } from '../../src/core/db/matrix_write.ts';
 import { sql, withTransaction } from '../../src/core/db/postgres.ts';
 import type { RegistryRow, ToolRecord } from '../../src/core/tools/register.ts';
-import { writeRegistryRecord } from '../../src/core/tools/register.ts';
+import { readRegistryByName, writeRegistryRecord } from '../../src/core/tools/register.ts';
 import { cleanScratchTipo } from '../helpers/test_data.ts';
 
 const TARGET = { table: 'matrix_test', sectionTipo: 'zztws2' } as const;
@@ -251,5 +251,68 @@ describe('S1-07 — writeRegistryRecord round-trip on the scratch target', () =>
 			TARGET,
 		);
 		expect(await activeId()).toBe('1');
+	}, 30000);
+});
+
+describe('RCX-294 — one registry row per tool name, whatever the concurrency', () => {
+	beforeAll(clean);
+	afterAll(clean);
+
+	const rowsNamed = async (name: string) =>
+		(await sql.unsafe(
+			`SELECT section_id FROM matrix_test WHERE section_tipo = $1
+			   AND string->'dd1326'->0->>'value' = $2 ORDER BY section_id`,
+			[TARGET.sectionTipo, name],
+		)) as { section_id: number }[];
+
+	test('five CONCURRENT first-imports of one tool (each read "absent") land ONE row', async () => {
+		await Promise.all(
+			Array.from({ length: 5 }, (_, index) =>
+				writeRegistryRecord(
+					'tool_scratch_race',
+					toolRecord('tool_scratch_race', `1.${index}`),
+					null,
+					{ ...TARGET },
+				),
+			),
+		);
+		expect(await rowsNamed('tool_scratch_race')).toHaveLength(1);
+	}, 30000);
+
+	test('a stale hint (the row exists, the caller read absent) UPDATES it, never inserts a twin', async () => {
+		await writeRegistryRecord('tool_scratch_race', toolRecord('tool_scratch_race', '9.9'), null, {
+			...TARGET,
+		});
+		const rows = await rowsNamed('tool_scratch_race');
+		expect(rows).toHaveLength(1);
+		const version = (await sql.unsafe(
+			`SELECT string->'dd1327'->0->>'value' AS v FROM matrix_test WHERE section_tipo = $1 AND section_id = $2`,
+			[TARGET.sectionTipo, rows[0]?.section_id],
+		)) as { v: string }[];
+		expect(version[0]?.v).toBe('9.9');
+	}, 30000);
+
+	test('a legacy duplicate: every reader and writer addresses the LOWEST section_id', async () => {
+		const [first] = await rowsNamed('tool_scratch_race');
+		// plant a twin the way the race used to (a raw second insert)
+		await sql.unsafe(
+			`INSERT INTO matrix_test (section_id, section_tipo, string)
+			 VALUES ($1, $2, $3::text::jsonb)`,
+			[
+				Number(first?.section_id) + 1000,
+				TARGET.sectionTipo,
+				JSON.stringify({ dd1326: [{ id: 1, lang: 'lg-nolan', value: 'tool_scratch_race' }] }),
+			],
+		);
+		const registry = await readRegistryByName({ ...TARGET });
+		expect(registry.get('tool_scratch_race')?.sectionId).toBe(Number(first?.section_id));
+		await writeRegistryRecord('tool_scratch_race', toolRecord('tool_scratch_race', '10.0'), null, {
+			...TARGET,
+		});
+		const version = (await sql.unsafe(
+			`SELECT string->'dd1327'->0->>'value' AS v FROM matrix_test WHERE section_tipo = $1 AND section_id = $2`,
+			[TARGET.sectionTipo, first?.section_id],
+		)) as { v: string }[];
+		expect(version[0]?.v).toBe('10.0');
 	}, 30000);
 });
