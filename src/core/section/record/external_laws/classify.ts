@@ -224,6 +224,12 @@ function classifyInverseSearch(observerTipo: string, source: Record<string, unkn
 	};
 }
 
+/** A law (c) scope: absent, 'all', or an array of non-empty section tipos. */
+function isSearchScope(scope: unknown): boolean {
+	if (scope === undefined || scope === 'all') return true;
+	return Array.isArray(scope) && scope.every((tipo) => typeof tipo === 'string' && tipo !== '');
+}
+
 /**
  * Law (c)'s scope and seed keys, judged HERE (RCX-256) — never handed on
  * verbatim: a scalar `section_to_search` threw a TypeError in every recompute
@@ -232,11 +238,7 @@ function classifyInverseSearch(observerTipo: string, source: Record<string, unkn
  */
 function inverseSearchShapeDefect(source: Record<string, unknown>): string | null {
 	const scope = source.section_to_search;
-	const scopeOk =
-		scope === undefined ||
-		scope === 'all' ||
-		(Array.isArray(scope) && scope.every((tipo) => typeof tipo === 'string' && tipo !== ''));
-	if (!scopeOk) {
+	if (!isSearchScope(scope)) {
 		return `properties.source.section_to_search must be absent, 'all' or an array of section tipos (got ${JSON.stringify(scope)})`;
 	}
 	if ('data_from_field' in source && !Array.isArray(source.data_from_field)) {

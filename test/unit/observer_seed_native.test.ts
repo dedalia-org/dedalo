@@ -40,13 +40,14 @@
 // built situation (src/core/test_data/situations) or the generic `test` TLD, then
 // regenerate the baseline (`bun run scripts/generic_tld_baseline.ts`).
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { getCounters } from '../../src/core/api/counters.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { getMatrixTableFromTipo, getNode } from '../../src/core/ontology/resolver.ts';
 import type { RelatedGraphIO, RelatedReference } from '../../src/core/relations/related.ts';
+import * as searchRelated from '../../src/core/search/search_related.ts';
 import {
 	buildExternalSeed,
 	collectExternalSeed,
@@ -477,7 +478,9 @@ describe('D3 kernel wiring (static pins)', () => {
 
 	test('the write-path search is uncapped (limit: false) with the pure-SQL PHP order', () => {
 		const search = lawCSource.slice(lawCSource.indexOf('findInverseReferences(seed'));
-		expect(search.slice(0, 200)).toContain('limit: false,');
+		// RCX-255: bounded at FREEZE+1 under the lock (above it nothing is written,
+		// so nothing is omitted); the unlocked dry run stays uncapped.
+		expect(search.slice(0, 200)).toContain('limit: lock ? EXTERNAL_REFERENCES_FREEZE + 1 : false,');
 		expect(search.slice(0, 200)).toContain("order: 'section_tipo_section_id',");
 		expect(kernelSource).toContain("incrementCounter('observers_references_limit_refused')");
 		expect(kernelSource).toContain("incrementCounter('observers_big_result_refused')");
@@ -546,8 +549,8 @@ const EQUIV_IDS = [59, 60]; // extra term records: 58 ≡ 59 ≡ 60 (chain via s
 const REF_DIRECT = 91080; // referencer → term 58 (direct)
 const REF_EQUIV = 91081; // referencer → term 59 (one stored hop)
 const REF_TRANSITIVE = 91082; // referencer → term 60 (two hops — recursion only)
-const FREEZE_BAND_START = 8400001; // 2001 referencers for the freeze test
-const FREEZE_BAND_END = 8402001;
+const FREEZE_BAND_START = 8400001; // 2100 referencers for the freeze test (> FREEZE+1, RCX-255)
+const FREEZE_BAND_END = 8402100;
 
 /** Resolved once the fixture exists — the scratch sections own their tables. */
 let TERM_TABLE = 'matrix_test';
@@ -746,8 +749,8 @@ describe('D3 end-to-end (suite DB scratch): equivalents contribute their referen
 });
 
 describe('the >2000-reference freeze refuses the persist (PHP :2087 parity)', () => {
-	test('2001 referencers: computed, counted, NOT written — dry run flags it too', async () => {
-		// 2001 bypass referencers of the term's PARENT (clear of the D3 chain
+	test('2100 referencers: refused under the lock WITHOUT materializing them, counted, NOT written — dry run flags it too', async () => {
+		// 2100 bypass referencers of the term's PARENT (clear of the D3 chain
 		// assertions above; MIRROR has no data_from_field so the seed is the
 		// single target).
 		const targetId = 8;
@@ -757,18 +760,28 @@ describe('the >2000-reference freeze refuses the persist (PHP :2087 parity)', ()
 			[indexerReferencer(targetId), FREEZE_BAND_START, FREEZE_BAND_END, REF_SECTION],
 		);
 		const counterBefore = getCounters().observers_big_result_refused ?? 0;
-		const outcome = await recomputeExternalRelation(
-			MIRROR,
-			SEED_TERM.section_tipo,
-			targetId,
-			-1,
-			new Date(),
-			{},
-		);
-		expect(outcome.changed).toBe(true);
+		// RCX-255 — what the LOCKED compute actually read: never more than FREEZE+1 rows.
+		const spy = spyOn(searchRelated, 'findInverseReferences');
+		let outcome: Awaited<ReturnType<typeof recomputeExternalRelation>>;
+		try {
+			outcome = await recomputeExternalRelation(
+				MIRROR,
+				SEED_TERM.section_tipo,
+				targetId,
+				-1,
+				new Date(),
+				{},
+			);
+			const read = await Promise.all(spy.mock.results.map((result) => result.value));
+			expect(read.length).toBeGreaterThan(0);
+			expect(Math.max(...read.map((rows: unknown[]) => rows.length))).toBe(2001);
+		} finally {
+			spy.mockRestore();
+		}
 		expect(outcome.refusedBigResult).toBe(true);
+		expect(outcome.changed).toBe(false);
 		expect(outcome.before).toBe(0);
-		expect(outcome.after).toBe(2001);
+		expect(outcome.after).toBe(0);
 		expect((getCounters().observers_big_result_refused ?? 0) - counterBefore).toBe(1);
 		// NOTHING persisted: no mirror bag, no TM audit rows.
 		const bag = (await sql.unsafe(
@@ -793,5 +806,7 @@ describe('the >2000-reference freeze refuses the persist (PHP :2087 parity)', ()
 			{ write: false },
 		);
 		expect(dry.refusedBigResult).toBe(true);
+		// the unlocked diagnostic still reports the FULL law
+		expect(dry.after).toBe(2100);
 	}, 60000);
 });

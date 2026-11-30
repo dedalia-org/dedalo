@@ -180,6 +180,17 @@ export interface LawComputeContext {
  * `_hi` index and — for source_overwrite — the pointer, all under the same
  * lock), so the kernel never needs a second read of it.
  */
+/**
+ * PHP's big-result freeze (v6 class.component_relation_common.php:2087,
+ * `$total_ar_result>2000`): above this the order-preserving merge is skipped
+ * AND the save is withheld (`$changed = false; // avoid expensive save`) —
+ * PHP computes but never persists. TS ports it as an explicit WRITE REFUSAL
+ * (counted + logged). Reachable on a real install: rsc387 → cult1/5 holds
+ * 4,547 referencers. Law (c) decides it under the lock with a search bounded
+ * at FREEZE+1 (RCX-255), never by materializing every referencer first.
+ */
+export const EXTERNAL_REFERENCES_FREEZE = 2000;
+
 export interface LawComputeResult {
 	/** False = the target record does not exist (the kernel no-ops). */
 	exists: boolean;
@@ -204,6 +215,13 @@ export interface LawComputeResult {
 	referenceCount: number;
 	/** Whether PHP's >2000-reference freeze applies to this law. */
 	freeze: boolean;
+	/**
+	 * Law (c) under the LOCK stopped its search at
+	 * {@link EXTERNAL_REFERENCES_FREEZE}+1 hits (RCX-255): the freeze is decided
+	 * BEFORE the set is materialized, so `desired` is NOT built (empty) and
+	 * `referenceCount` is only a floor. The kernel refuses the write unread.
+	 */
+	overFreeze?: boolean;
 	/**
 	 * Never-narrow escapes hit while computing THIS record's value: non-empty =
 	 * the desired set is known incomplete, so the kernel withholds its drops.

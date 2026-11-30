@@ -33,7 +33,7 @@ import type {
 	LawComputeResult,
 	StoredLocator,
 } from './types.ts';
-import { EXTERNAL_LAW_ORDER } from './types.ts';
+import { EXTERNAL_LAW_ORDER, EXTERNAL_REFERENCES_FREEZE } from './types.ts';
 
 /** One seed locator of the external-value related-mode search. */
 export interface ExternalSeedLocator {
@@ -407,13 +407,15 @@ function reportWideClass(
 
 /**
  * The locked compute (moved from recomputeExternalRelation): read the bag and
- * its `_hi` index, build the D3 seed, run the uncapped related search.
+ * its `_hi` index, build the D3 seed, run the related search
+ * ({@link searchReferencers}: bounded at the freeze under the lock, RCX-255).
  * Order = the PHP related-search default (section_tipo, section_id ASC — v6
  * class.search_related.php:189): multi-section scopes (e.g. tch33 spans
  * tch1+tch178) need the tipo tiebreak for a PHP-identical append order; the
- * pure-SQL mode avoids the 'table' branch's 9.7M-row probe. limit:false
- * ALWAYS (a capped write path destroys locators by omission —
- * WC-2026-08-02-observer-references-limit-not-honoured).
+ * pure-SQL mode avoids the 'table' branch's 9.7M-row probe. Never a cap that
+ * OMITS (a capped write path destroys locators by omission —
+ * WC-2026-08-02-observer-references-limit-not-honoured): above the bound no
+ * write happens at all.
  */
 async function computeInverseSearch(
 	law: InverseSearchLaw,
@@ -444,7 +446,6 @@ async function computeInverseSearch(
 	}
 	const existing = rows[0]?.bag ?? [];
 	const storedIndex = rows[0]?.idx ?? null;
-	const { findInverseReferences } = await import('../../../search/search_related.ts');
 	const defects: string[] = [];
 	const seed = await collectExternalSeed(
 		{ data_from_field: law.dataFromField },
@@ -454,25 +455,45 @@ async function computeInverseSearch(
 		undefined,
 		defects,
 	);
-	const references = await findInverseReferences(seed, {
-		sectionTipos: law.sectionToSearch as string[] | 'all',
-		limit: false,
-		order: 'section_tipo_section_id',
-	});
-	// The address only (a hit's `table` is not a locator key).
-	const desired: DesiredLocator[] = references.map((row) => ({
-		section_tipo: row.section_tipo,
-		section_id: row.section_id,
-	}));
 	return {
 		...base,
 		exists: true,
 		existing,
 		storedIndex,
-		desired,
-		referenceCount: references.length,
+		...(await searchReferencers(law, seed, lock)),
 		defects,
 	};
+}
+
+/**
+ * The inverse search of law (c). UNDER THE LOCK it is bounded at FREEZE+1
+ * (RCX-255): above the freeze no write happens, so the full referencer set is
+ * never materialized under the row lock; at or below it the bounded answer IS
+ * the whole answer (no omission — WC-2026-08-02-observer-references-limit-not-
+ * honoured holds). Unlocked (the dry-run diagnostic) it stays uncapped: the
+ * honest full diff. Order = the PHP related-search default (see the caller).
+ */
+async function searchReferencers(
+	law: InverseSearchLaw,
+	seed: Awaited<ReturnType<typeof collectExternalSeed>>,
+	lock: boolean,
+): Promise<Pick<LawComputeResult, 'desired' | 'referenceCount' | 'overFreeze'>> {
+	const { findInverseReferences } = await import('../../../search/search_related.ts');
+	const references = await findInverseReferences(seed, {
+		sectionTipos: law.sectionToSearch as string[] | 'all',
+		limit: lock ? EXTERNAL_REFERENCES_FREEZE + 1 : false,
+		order: 'section_tipo_section_id',
+	});
+	if (lock && references.length > EXTERNAL_REFERENCES_FREEZE) {
+		// Not materialized: the kernel refuses the write unread.
+		return { desired: [], referenceCount: references.length, overFreeze: true };
+	}
+	// The address only (a hit's `table` is not a locator key).
+	const desired: DesiredLocator[] = references.map((row) => ({
+		section_tipo: row.section_tipo,
+		section_id: row.section_id,
+	}));
+	return { desired, referenceCount: references.length };
 }
 
 /**

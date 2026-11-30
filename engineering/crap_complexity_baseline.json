@@ -354,7 +354,7 @@
 		"src/core/components/component_info/widgets/test/test_info.ts": 12,
 		"src/core/components/component_info/widgets/widget_common.ts": 18,
 		"src/core/components/component_text_area/original_lang.ts": 9,
-		"src/core/components/component_text_area/tag_delete.ts": 13,
+		"src/core/components/component_text_area/tag_delete.ts": 9,
 		"src/core/components/component_text_area/tag_endpoint.ts": 8,
 		"src/core/components/component_text_area/tag_grammar.ts": 31,
 		"src/core/components/component_text_area/tag_html.ts": 7,

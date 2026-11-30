@@ -124,7 +124,11 @@ import { dbTimestamp } from './create_record.ts';
 // type-only: the law registry (external_laws/) is reached by DYNAMIC import on
 // the compute path; these erase at build.
 import type { ObservableTarget } from './external_laws/inverse_search.ts';
-import type { ExternalLawRefusalReason, StoredLocator } from './external_laws/types.ts';
+import {
+	EXTERNAL_REFERENCES_FREEZE,
+	type ExternalLawRefusalReason,
+	type StoredLocator,
+} from './external_laws/types.ts';
 import {
 	entryServerBlock,
 	getObserverSubscriptions,
@@ -1862,16 +1866,6 @@ async function recomputeInfoObserver(
 }
 
 /**
- * PHP's big-result freeze (v6 class.component_relation_common.php:2087,
- * `$total_ar_result>2000`): above this the order-preserving merge is skipped
- * AND the save is withheld (`$changed = false; // avoid expensive save`) —
- * PHP computes but never persists. TS ports it as an explicit WRITE REFUSAL
- * (counted + logged; the compute still reports the diff). Reachable on this
- * install: rsc387 → cult1/5 holds 4,547 referencers.
- */
-const EXTERNAL_REFERENCES_FREEZE = 2000;
-
-/**
  * The classifier refusals that are a law-less node, not a refused law (the
  * historical `observers_component_to_search_missing` family): the kernel
  * returns them as the plain counted skip, with no `refusedLaw` flag.
@@ -2256,6 +2250,7 @@ export async function recomputeExternalRelation(
 			referenceCount,
 			freeze,
 			defects,
+			overFreeze,
 		} = await compute(true);
 		reportSlowLockedCompute(performance.now() - lockedStart, observerTipo, targetSection, targetId);
 		// The target record does not exist (deleted, never recreated): nothing to
@@ -2288,6 +2283,14 @@ export async function recomputeExternalRelation(
 			incrementCounter('observers_index_repaired');
 			return { indexDrift: true };
 		};
+		// FROZEN BEFORE MATERIALIZED (RCX-255): law (c)'s locked search stopped at
+		// the freeze — no desired set was built, nothing is written.
+		if (overFreeze === true) {
+			return refuseUnmaterializedFreeze(
+				{ observerTipo, targetSection, targetId, referenceCount, stored: existing.length },
+				await keepStoredValue(),
+			);
+		}
 		// No drift → no write (PHP re-saves anyway; we skip the no-op to
 		// avoid TM noise — the stored VALUE converges either way).
 		if (JSON.stringify(replaced) === JSON.stringify(existing)) {
@@ -2443,6 +2446,37 @@ function reportSlowLockedCompute(
 }
 
 /** The BIG-RESULT FREEZE predicate: a freezing law (c) above EXTERNAL_REFERENCES_FREEZE references. */
+/**
+ * The freeze refusal when law (c) stopped its locked search at FREEZE+1 hits
+ * (RCX-255): the referencers were never materialized, so the outcome reports
+ * the stored value unchanged (`after` = `before`) and `refusedBigResult` — the
+ * same counter and log as the post-compute freeze, with the count a floor.
+ */
+function refuseUnmaterializedFreeze(
+	at: {
+		observerTipo: string;
+		targetSection: string;
+		targetId: number;
+		referenceCount: number;
+		stored: number;
+	},
+	index: { indexDrift?: true },
+): ExternalRecomputeOutcome {
+	console.error(
+		`observer '${at.observerTipo}' @ ${at.targetSection}/${at.targetId}: more than ${EXTERNAL_REFERENCES_FREEZE} references (search stopped at ${at.referenceCount}) — write REFUSED before materializing (${at.stored} stored)`,
+	);
+	incrementCounter('observers_big_result_refused');
+	return {
+		changed: false,
+		before: at.stored,
+		after: at.stored,
+		dropped: 0,
+		added: 0,
+		refusedBigResult: true,
+		...index,
+	};
+}
+
 function exceedsReferencesFreeze(freeze: boolean, referenceCount: number): boolean {
 	return freeze && referenceCount > EXTERNAL_REFERENCES_FREEZE;
 }
