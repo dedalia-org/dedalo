@@ -38,7 +38,10 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { MATRIX_TABLE_ALLOWLIST } from '../../src/core/db/matrix.ts';
 import { sql } from '../../src/core/db/postgres.ts';
-import { executeChangesInLocators } from '../../src/core/update/transform/locators.ts';
+import {
+	executeChangesInLocators,
+	rebaseReferencingLocators,
+} from '../../src/core/update/transform/locators.ts';
 import { TransformRecorder } from '../../src/core/update/transform/report.ts';
 
 const OLD_TIPO = 'zztlocmva1';
@@ -621,3 +624,72 @@ test(
 	},
 	RUN_TIMEOUT,
 );
+
+// ---------------------------------------------------------------------------
+// RCX-303 — the rebase walk is keyset-paged: its resident set is bounded
+// ---------------------------------------------------------------------------
+
+test('RCX-303: the rebase walk fetches at most pageSize rows at a time and still rebases every one', async () => {
+	await cleanScratch();
+	const ids: number[] = [];
+	for (let index = 0; index < 5; index++) {
+		ids.push(
+			await seedRow({
+				section_id: 901040 + index,
+				section_tipo: REF_TIPO,
+				relation: {
+					[KEY_TIPO]: [
+						{ type: 'dd150', section_tipo: OLD_TIPO, section_id: String(901050 + index) },
+					],
+				},
+			}),
+		);
+	}
+	const pages: number[] = [];
+	const recorder = new TransformRecorder(false);
+	await rebaseReferencingLocators('matrix_test', OLD_TIPO, NEW_TIPO, 100, recorder, {
+		pageSize: 2,
+		onPage: (rows) => pages.push(rows),
+	});
+	// The bound: no page above 2 rows; the 5 rows took 3 pages (2+2+1).
+	expect(pages).toEqual([2, 2, 1]);
+	expect(recorder.counts.rewrite_locator).toBe(5);
+	for (const [index, id] of ids.entries()) {
+		const row = await readRow(id);
+		const locator = (
+			JSON.parse(row.relation ?? '{}') as Record<
+				string,
+				{ section_tipo: string; section_id: unknown }[]
+			>
+		)[KEY_TIPO]?.[0];
+		expect(locator?.section_tipo).toBe(NEW_TIPO);
+		expect(Number(locator?.section_id)).toBe(901050 + index + 100);
+	}
+	await cleanScratch();
+});
+
+test('RCX-303: a DRY-RUN walk (rows never change) still advances page by page and ends', async () => {
+	await cleanScratch();
+	for (let index = 0; index < 5; index++) {
+		await seedRow({
+			section_id: 901060 + index,
+			section_tipo: REF_TIPO,
+			relation: {
+				[KEY_TIPO]: [{ type: 'dd150', section_tipo: OLD_TIPO, section_id: String(901070 + index) }],
+			},
+		});
+	}
+	const pages: number[] = [];
+	const recorder = new TransformRecorder(true);
+	await rebaseReferencingLocators('matrix_test', OLD_TIPO, NEW_TIPO, 100, recorder, {
+		pageSize: 2,
+		onPage: (rows) => {
+			pages.push(rows);
+			// a walk that re-reads its first page never ends: fail it, do not hang
+			if (pages.length > 3) throw new Error(`rebase walk did not advance: pages ${pages}`);
+		},
+	});
+	expect(pages).toEqual([2, 2, 1]);
+	expect(recorder.counts.rewrite_locator).toBe(5);
+	await cleanScratch();
+}, 30_000);

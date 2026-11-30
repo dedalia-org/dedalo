@@ -247,9 +247,9 @@ export async function executeChangesInLocators(
 		}
 		// TM payloads carry locators too (D2, second face). MATRIX_JSONB_COLUMNS
 		// does not describe TM, so its one payload column is passed explicitly.
-		await rebaseReferencingLocators('matrix_time_machine', oldTipo, newTipo, base, recorder, [
-			'data',
-		]);
+		await rebaseReferencingLocators('matrix_time_machine', oldTipo, newTipo, base, recorder, {
+			columns: ['data'],
+		});
 		// 2b. the Pending tasks: their store carries them (the walks above cannot).
 		await carryPendingTasks(
 			{ kind: 'section', oldTipo, newTipo, idOffset: base },
@@ -289,63 +289,88 @@ async function carryPendingTasks(
 }
 
 /**
+ * The rebase walk's page: rows fetched per keyset page (RCX-303). The walk
+ * holds at most this many rows (× the columns' text) at a time, whatever the
+ * size of the section the move touches.
+ */
+export const REBASE_PAGE_SIZE = 500;
+
+/** The rebase walk's columns, bound and observer — production passes none (test seam). */
+export interface RebaseWalkOptions {
+	columns?: readonly string[];
+	pageSize?: number;
+	/** Told the size of every fetched page (the gate's measure of the bound). */
+	onPage?: (rows: number) => void;
+}
+
+type RebaseRow = Record<string, string | null> & { id: number | string };
+
+/**
  * Rebase every locator referencing `oldTipo` inside one table's jsonb columns.
  * Reads only rows whose column text mentions the old tipo (cheap prefilter),
  * decodes, rebases in the app layer, writes the changed columns back.
  * `columns` defaults to the standard record's typed jsonb set; matrix_time_machine
  * (D2) passes its single payload column explicitly.
+ *
+ * RCX-303 (2026-11-30): KEYSET-PAGED by id (`id > last ORDER BY id LIMIT n`),
+ * inside the same transaction — the walk used to materialise every matching row
+ * (11 columns as text) of a whole table in one array in the shared server
+ * process, enough on a large install to kill it mid-move.
  */
-async function rebaseReferencingLocators(
+export async function rebaseReferencingLocators(
 	table: string,
 	oldTipo: string,
 	newTipo: string,
 	base: number,
 	recorder: TransformRecorder,
-	columns: readonly string[] = MATRIX_JSONB_COLUMNS,
+	options: RebaseWalkOptions = {},
 ): Promise<void> {
-	const needle = `%"${oldTipo}"%`;
+	const columns = options.columns ?? MATRIX_JSONB_COLUMNS;
+	const pageSize = Math.max(1, Math.trunc(options.pageSize ?? REBASE_PAGE_SIZE));
 	const columnList = columns.map((column) => `"${column}"::text AS ${column}`).join(',');
 	const whereAny = columns.map((column) => `"${column}"::text LIKE $1`).join(' OR ');
-	const rows = (await sql.unsafe(`SELECT id, ${columnList} FROM "${table}" WHERE ${whereAny}`, [
-		needle,
-	])) as (Record<string, string | null> & { id: number })[];
-
-	for (const row of rows) {
-		const changedColumns: Record<string, unknown> = {};
-		for (const column of columns) {
-			const text = row[column];
-			if (text === null || text === undefined || !text.includes(`"${oldTipo}"`)) continue;
-			const decoded = JSON.parse(text);
-			if (rebaseLocatorsInValue(decoded, { oldTipo, newTipo, baseCounter: base })) {
-				changedColumns[column] = decoded;
-			}
-		}
-		if (Object.keys(changedColumns).length === 0) continue;
-		if (recorder.dryRun) {
-			recorder.record({
-				op: 'rewrite_locator',
-				table,
-				target: `id ${row.id}`,
-				detail: `rebase ${Object.keys(changedColumns).join(',')}`,
-			});
-			continue;
-		}
-		const setClauses: string[] = [];
-		const params: (string | number)[] = [row.id];
-		let index = 2;
-		for (const [column, value] of Object.entries(changedColumns)) {
-			setClauses.push(`"${column}" = $${index}::text::jsonb`);
-			params.push(encodeForJsonb(value));
-			index += 1;
-		}
-		await sql.unsafe(`UPDATE "${table}" SET ${setClauses.join(',')} WHERE id = $1`, params);
-		recorder.record({
-			op: 'rewrite_locator',
-			table,
-			target: `id ${row.id}`,
-			detail: `rebase ${Object.keys(changedColumns).join(',')}`,
-		});
+	const pageSql = `SELECT id, ${columnList} FROM "${table}" WHERE id > $2 AND (${whereAny})
+		 ORDER BY id LIMIT ${pageSize}`;
+	const rebase = { oldTipo, newTipo, baseCounter: base };
+	let after: number | string = 0;
+	for (;;) {
+		const rows = (await sql.unsafe(pageSql, [`%"${oldTipo}"%`, after])) as RebaseRow[];
+		options.onPage?.(rows.length);
+		for (const row of rows) await rebaseRow(table, row, columns, rebase, recorder);
+		const last = rows[rows.length - 1];
+		if (last === undefined || rows.length < pageSize) return;
+		after = last.id;
 	}
+}
+
+/** Rebase one fetched row's matching columns and write back the changed ones. */
+async function rebaseRow(
+	table: string,
+	row: RebaseRow,
+	columns: readonly string[],
+	rebase: { oldTipo: string; newTipo: string; baseCounter: number },
+	recorder: TransformRecorder,
+): Promise<void> {
+	const changedColumns: Record<string, unknown> = {};
+	for (const column of columns) {
+		const text = row[column];
+		if (text === null || text === undefined || !text.includes(`"${rebase.oldTipo}"`)) continue;
+		const decoded = JSON.parse(text);
+		if (rebaseLocatorsInValue(decoded, rebase)) changedColumns[column] = decoded;
+	}
+	const changed = Object.keys(changedColumns);
+	if (changed.length === 0) return;
+	if (!recorder.dryRun) {
+		const setClauses = changed.map((column, index) => `"${column}" = $${index + 2}::text::jsonb`);
+		const params = [row.id, ...changed.map((column) => encodeForJsonb(changedColumns[column]))];
+		await sql.unsafe(`UPDATE "${table}" SET ${setClauses.join(',')} WHERE id = $1`, params);
+	}
+	recorder.record({
+		op: 'rewrite_locator',
+		table,
+		target: `id ${row.id}`,
+		detail: `rebase ${changed.join(',')}`,
+	});
 }
 
 /**
