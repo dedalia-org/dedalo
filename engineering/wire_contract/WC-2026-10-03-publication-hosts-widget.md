@@ -368,3 +368,32 @@ and the agent client's re-pair log lines print the same filled command. Supersed
 Each host row gains `public_api` (`{urls, paths_from}` or `null`): every public API address
 `provision init`'s last screen fetches for the host. Shape and gates:
 `WC-2026-11-28-publication-api-docs-from-pairing` (addendum 2026-11-29).
+
+## Addendum 2026-11-30 — the panel explains what it cannot prove (C8 campaign)
+
+- **`public_gate`** gains the detail `not_set_up` (state `unknown`): the last probe ran against
+  a host with no probe files. The recorded `runtime.probe.detail` for it is
+  `host_status.ts PROBE_NOT_SET_UP` (was `probe paths are not set`): the check is optional,
+  what it fetches and proves, how to set it up. `probe_public` then answers `msg` `Not set up.
+  '<host>': …` (never `Warning.`) and gains the extension key `set_up` (boolean, on every
+  answer; `false` only in that case) — First use reads it as its own step state.
+- **`media_web_traversable`** gains the detail `proven_by_public_gate` (state `ok`): a
+  shared-mode row that would read `unknown` `unverified_owner_group` while the row's
+  `public_gate` check is `ok` (a fresh proof). The agent's advisory `problems[]` line for the
+  dark level is reworded (it names the access list and who can tell).
+- **New action `propose_probe({name})`** — ROOT ONLY, door class `read`. `data`: `{host,
+  published, unpublished, examined, capped}` (`published` / `unpublished`: a media path the
+  probe's own validation accepts today, or `null`); `msg`: the sentence for the case. Stores
+  nothing, dials nothing; reads at most `PROBE_PROPOSAL_MAX_ENTRIES` directory entries.
+- **`propose_draft`** proposes `layout: "system"` on one machine whose work system Dédalo's
+  installer set up (`work_web_server.ts workInstallInstance`); `home` otherwise, as before.
+- New labels (master + every catalog): `publication_hosts_draft_layout_help`,
+  `publication_hosts_qualities_help`, `publication_hosts_probe_published_help`,
+  `publication_hosts_probe_unpublished_help`, `publication_hosts_propose_probe`, and the
+  state-keyed notes `publication_hosts_note_public_gate_unknown`,
+  `publication_hosts_note_media_web_traversable_unknown`.
+
+Gates: `test/unit/publication_host_probe_native.test.ts`,
+`publication_host_widget_native.test.ts`, `publication_host_work_web_server_native.test.ts`,
+`publication_hosts_client_labels.test.ts`, the agent's `tests/media_probe.test.ts`, the client
+suites `test_publication_hosts.js` / `test_publication_host_setup.js`.

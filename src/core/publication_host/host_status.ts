@@ -422,8 +422,9 @@ function mediaReadOnlyCheck(status: AgentStatus | null): HostCheck {
  * one (no o+x) means the Rule B `-f` marker stat fails for the web user and EVERY published
  * file 404s while the agent itself reads fine — blocked, never healthy. SHARED mode: the
  * export is the work host's, read-only, and the web user may legitimately reach it as its
- * owner or group (mode bits for others are not the whole story) — unknown
- * `unverified_owner_group`, never a hard block. Unmeasured (root absent: media_mount already
+ * owner or group, or by an access list (mode bits for others are not the whole story, and the
+ * unprivileged agent can read nothing else) — unknown `unverified_owner_group`, never a hard
+ * block; attachProbe turns it ok once the public gate proves it (provenByPublicGate). Unmeasured (root absent: media_mount already
  * blocks) is unknown, never assumed.
  */
 function mediaWebTraversableCheck(status: AgentStatus | null): HostCheck {
@@ -679,10 +680,35 @@ export function attachProbe<R extends Pick<HostPanelRow, 'checks'>>(
 	nowMs: number,
 	maxAgeMs: number,
 ): R & { public_probe: GateProbe } {
-	const checks = row.checks.filter((check) => check.id !== PUBLIC_GATE_CHECK_ID);
-	return {
-		...row,
-		public_probe: probe,
-		checks: [...checks, publicGateCheck(probe, nowMs, maxAgeMs)],
-	};
+	const gate = publicGateCheck(probe, nowMs, maxAgeMs);
+	const checks = row.checks
+		.filter((check) => check.id !== PUBLIC_GATE_CHECK_ID)
+		.map((check) => provenByPublicGate(check, gate));
+	return { ...row, public_probe: probe, checks: [...checks, gate] };
+}
+
+/** media_web_traversable's detail once the public gate proved what the mode bits could not show. */
+export const PROVEN_BY_PUBLIC_GATE = 'proven_by_public_gate';
+
+/**
+ * WHO CAN SAY THE WEB SERVER REACHES A SHARED MEDIA TREE (C8 S1 F1 / C7: the row stayed
+ * UNKNOWN `unverified_owner_group` after the access lines the guided install printed for the
+ * web server's account were run, while init — asking the kernel AS that account — said it
+ * reaches it).
+ *
+ * The agent cannot: it is an unprivileged, sandboxed account, so it can only read the mode
+ * bits for "others" — and an access list (setfacl) or a group membership of the web server's
+ * account does not show in them. Two things can: the guided install (root: it asks the kernel
+ * as the web server's account, item account.media_web_access, on every run), and the WEB SERVER
+ * ITSELF — a published file served through the public URL was stat'ed and opened by it, through
+ * every directory of this very tree. So a fresh, ok public-gate proof turns the shared-mode
+ * `unknown unverified_owner_group` into `ok proven_by_public_gate`: evidence from the kernel,
+ * by the identity in question. Nothing else is touched — a COPY host's `blocked` stays (there
+ * the bits are the agent's own and exact), a stale or failed proof proves nothing, and until a
+ * record is published the row stays unknown, with a note that says why and what proves it.
+ */
+function provenByPublicGate(check: HostCheck, gate: HostCheck): HostCheck {
+	const unverified =
+		check.id === 'media_web_traversable' && check.detail === 'unverified_owner_group';
+	return unverified && gate.state === 'ok' ? { ...check, state: 'ok', detail: PROVEN_BY_PUBLIC_GATE } : check;
 }

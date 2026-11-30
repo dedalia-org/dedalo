@@ -830,6 +830,7 @@
 	"publication_hosts_none": "尚未配对任何发布主机。请点击“新建发布主机”：它准备的安装会自行完成主机配对。手动安装的代理使用 ${command} 配对（按原样运行时会列出所需的参数）。",
 	"publication_hosts_note_bun_version": "发布主机必须运行与本工作系统固定的 Bun 版本完全相同的版本。请在主机上安装该版本并重启代理。",
 	"publication_hosts_note_media_mount": "代理无法到达媒体目录或列出其发布标记。请在发布主机上再次运行 init：它会指出阻止代理帐户的目录，以及授予其访问权限的确切命令行。 dedalo.dev/docs/v7/install/publication_host_troubleshooting/#init-account-media-access",
+	"publication_hosts_note_media_web_traversable_unknown": "“未知”不是故障。对于共享的媒体目录，代理无法判断：它以自己的非特权账户运行，只能读取权限位，而权限位不会显示访问控制列表（setfacl）或 Web 服务器账户所属的组。有两种方式可以判断。引导式安装在每次运行时都会以 Web 服务器账户的身份询问系统：请在发布服务器上再次运行它，并阅读它对媒体目录的说明。另外，一旦发布了带媒体的记录，“检测公共访问控制”就会通过 Web 服务器本身证明这一点，此行随即变为 OK。",
 	"publication_hosts_note_public_gate_unknown": "尚未证实，且为可选项。此检查通过公开 URL 获取一个已发布和一个未发布的媒体文件：Web 服务器必须提供前者并拒绝后者。它需要公开 URL 和两个探测文件（“编辑设置”：发布带媒体的记录后，“建议探测文件”可以找到它们）；然后点击“检测公共访问控制”。",
 	"publication_hosts_note_reachable": "代理没有应答。如果详情中指明了某个组，说明此 Dédalo 是在其帐户加入代理套接字所属组之前启动的：请从其服务或从新的登录会话重新启动它（之前打开的 shell 或 tmux 会话会保留旧的组）。 dedalo.dev/docs/v7/install/publication_host_troubleshooting/#panel-reachable-group",
 	"publication_hosts_open": "打开发布主机面板",

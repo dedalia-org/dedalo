@@ -27,6 +27,7 @@ import {
 	DECORATOR_CHECK_IDS,
 	type HostPanelRow,
 	PUBLIC_GATE_CHECK_ID,
+	PROVEN_BY_PUBLIC_GATE,
 	publicGateCheck,
 } from '../../src/core/publication_host/host_status.ts';
 import {
@@ -963,6 +964,40 @@ describe('publicGateCheck / attachProbe (pure panel rows; detail is a FACT, neve
 		expect(
 			publicGateCheck({ ...NEVER_PROBED, at: fresh.at, detail: PROBE_NOT_SET_UP }, NOW, PROBE_MAX_AGE_MS),
 		).toEqual({ id: PUBLIC_GATE_CHECK_ID, state: 'unknown', detail: 'not_set_up' });
+	});
+
+	// C8 S1 F1: after the setfacl lines init printed for www-data, the panel stayed UNKNOWN
+	// unverified_owner_group while init (asking the kernel as www-data) said "reachable".
+	test('a fresh ok public gate PROVES the web server reaches a shared tree: unverified_owner_group → ok proven_by_public_gate', () => {
+		const at = new Date(NOW - 60_000).toISOString();
+		const proved = { ...NEVER_PROBED, state: 'ok' as const, at, published_status: 200, unpublished_status: 404, detail: null };
+		const row = (state: 'unknown' | 'blocked' | 'ok', detail: string) => ({
+			checks: [
+				{ id: 'media_mount' as const, state: 'ok' as const, detail: 'markers:3' },
+				{ id: 'media_web_traversable' as const, state, detail },
+			],
+		});
+		const web = (probe: typeof proved, from = row('unknown', 'unverified_owner_group')) =>
+			attachProbe(from, probe, NOW, PROBE_MAX_AGE_MS).checks.find(
+				(check) => check.id === 'media_web_traversable',
+			);
+		expect(web(proved)).toEqual({ id: 'media_web_traversable', state: 'ok', detail: PROVEN_BY_PUBLIC_GATE });
+		// MUTATION: nothing but a FRESH OK proof proves it…
+		const unknown = { id: 'media_web_traversable', state: 'unknown', detail: 'unverified_owner_group' };
+		expect(web({ ...NEVER_PROBED } as typeof proved)).toEqual(unknown);
+		expect(web({ ...proved, state: 'failed' as never, unpublished_status: 200 })).toEqual(unknown);
+		expect(web({ ...proved, state: 'unknown' as never, detail: PROBE_NOT_SET_UP as never })).toEqual(unknown);
+		expect(web({ ...proved, at: new Date(NOW - PROBE_MAX_AGE_MS - 1).toISOString() })).toEqual(unknown);
+		// …and only THAT finding is replaced: a copy host's block, an unmeasured tree and an ok row stay
+		expect(web(proved, row('blocked', 'not_web_traversable'))?.state).toBe('blocked');
+		expect(web(proved, row('unknown', 'unmeasured'))?.detail).toBe('unmeasured');
+		expect(web(proved, row('ok', 'traversable'))?.detail).toBe('traversable');
+		// the other checks are handed on untouched
+		expect(attachProbe(row('unknown', 'unverified_owner_group'), proved, NOW, PROBE_MAX_AGE_MS).checks[0]).toEqual({
+			id: 'media_mount',
+			state: 'ok',
+			detail: 'markers:3',
+		});
 	});
 
 	test('attachProbe adds the probe + ONE public_gate check, replacing a previous one', () => {

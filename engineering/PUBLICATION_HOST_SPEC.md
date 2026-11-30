@@ -313,7 +313,10 @@ then be enough to drive the host. With mTLS it is useless without the engine's c
   owns those levels; a dir dark to the web server's user makes every published file 404
   while the agent itself reads it fine); `false` in SHARED mode is `unknown`
   `unverified_owner_group` (the read-only export is the work host's, and the web user may
-  reach it as its owner or group, which o+x does not show); `null` on a serving host is
+  reach it as its owner, through its group or through an access list, none of which o+x shows
+  and none of which the unprivileged agent can read) — turned `ok` `proven_by_public_gate` by
+  `attachProbe` while the public-URL probe (§7) holds a fresh `ok`: a published file fetched
+  through the web server was reached by that very identity; `null` on a serving host is
   `unknown` `unmeasured`, mode `none` is `ok`. `media_mount` of a SHARED host that lists its
   store and counts no marker is decided WITH THE WORK SYSTEM'S OWN STORE (review febefad040 F3;
   `HostStatusInput.workStore`, read once per panel by `media/protection.ts markerStoreFacts`):

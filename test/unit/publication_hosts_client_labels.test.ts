@@ -35,7 +35,11 @@ const NOTE_CHECK_IDS = ['bun_version', 'media_mount', 'reachable'] as const;
  * Notes keyed by STATE (check_row's `<prefix>_note_<id>_<state>`): a public gate that is unknown is
  * unexplained otherwise (C7/C8: "UNKNOWN unproven" on every fresh host).
  */
-const STATE_NOTE_KEYS = ['publication_hosts_note_public_gate_unknown'] as const;
+const STATE_NOTE_KEYS = [
+	'publication_hosts_note_public_gate_unknown',
+	// C8 S1 F1: "UNKNOWN unverified_owner_group" said neither why the agent cannot tell nor what proves it
+	'publication_hosts_note_media_web_traversable_unknown',
+] as const;
 const PROBE_FACT_KEYS = probe_facts({
 	public_probe: { state: 'failed', at: 'x', detail: 'y' },
 }).map(([key]) => key);

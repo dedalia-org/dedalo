@@ -38,8 +38,12 @@
  *   that exists) needs the search bit for OTHERS (o+x), or every media file 404s (T0-6: dirs
  *   minted 0750 under the unit's UMask=0027). false names the FIRST dark level — a fault in
  *   copy mode (the agent owns those levels); ADVISORY in shared mode (the web user may reach
- *   the work host's export as its owner or group, which these bits cannot show). A mode-bit
- *   check, not an identity switch: ACLs and SELinux labels are not measured here.
+ *   the work host's export as its owner, through its group or through an access list — none of
+ *   which these bits show). A mode-bit check, not an identity switch — the agent is an
+ *   unprivileged, sandboxed account: ACLs and SELinux labels are not measured here. Who CAN
+ *   tell: `provision init` (root: it asks the kernel as the web server's account), and the web
+ *   server itself — the work system's panel turns the advisory `false` into OK once its public
+ *   gate probe fetched a published file (host_status.ts provenByPublicGate).
  *
  * Expectation by mode: `shared` (§5.1) must be read-only — a writable export lets the
  * publication host rewrite the work host's media; `copy` (§5.2) must be writable — the agent
@@ -188,9 +192,13 @@ function darkLevelProblem(mode: MediaMode, path: string, bits: number): string {
   if (mode === 'copy') {
     return `${head}: the web server cannot stat the markers below it and the generated rules answer 404 for every media file`;
   }
+  // C8 S1 F1: the old line named "owner or group" only, and went on saying so after the operator
+  // had run the setfacl lines init printed — an access list is the third way in, and none of the
+  // three shows in the bits this unprivileged agent can read. It says who CAN tell. Kept short:
+  // the panel shows 300 characters of a problem line.
   return (
-    `${head} (advisory: access as the owner or group is not verified): unless the web server reaches ` +
-    `the export as its owner or group, the generated rules answer 404 for every media file`
+    `${head} (advisory: this agent cannot see an access list or a group that lets the web server in; ` +
+    `'provision init' checks it as the web server's account): if it cannot pass, every media file answers 404`
   );
 }
 

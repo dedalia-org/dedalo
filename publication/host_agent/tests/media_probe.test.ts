@@ -385,9 +385,13 @@ describe('probeMediaTarget — web_traversable (the web user must search every l
     });
     const probe = await probeMediaTarget({ mode: 'shared', root: ROOT }, fs);
     expect(probe.web_traversable).toBe(false);
-    expect(probe.problems).toEqual([
-      `${ROOT} has no search bit for others (mode 750) (advisory: access as the owner or group is not verified): unless the web server reaches the export as its owner or group, the generated rules answer 404 for every media file`,
-    ]);
+    // C8 S1 F1: the line names the access list too (it went on saying "owner or group" after the
+    // operator had run init's setfacl lines), says THIS agent cannot tell, and who can. And it
+    // fits what the panel shows of a problem line (publication_hosts.ts PROBE_TEXT_MAX) with a
+    // root as long as a real one.
+    const line = `${ROOT} has no search bit for others (mode 750) (advisory: this agent cannot see an access list or a group that lets the web server in; 'provision init' checks it as the web server's account): if it cannot pass, every media file answers 404`;
+    expect(probe.problems).toEqual([line]);
+    expect(line.length - ROOT.length + '/home/dedalo/dev/dedalo/private/media/.publication/pub'.length).toBeLessThan(300);
   });
 
   test('an uninspectable level is null, explained', async () => {
