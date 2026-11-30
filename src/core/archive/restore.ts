@@ -545,11 +545,16 @@ async function refuseUnderivedMediaPaths(
 	mediaRoot: string | undefined,
 ): Promise<void> {
 	const derivedByOwner = new Map<string, Set<string>>();
+	// One index of the archived lines (never a scan per owner: an archive holds ~10^6 records).
+	const lineByOwner = new Map<string, ArchiveRecordLine>();
+	for (const [tipo, lines] of recordsBySection) {
+		for (const line of lines) lineByOwner.set(`${tipo}/${String(line.section_id)}`, line);
+	}
 	for (const file of manifest.media.files) {
 		const owner = `${file.section_tipo}/${String(file.section_id)}`;
 		let derived = derivedByOwner.get(owner);
 		if (derived === undefined) {
-			derived = await derivedPathsOf(file, recordsBySection, mediaRoot);
+			derived = await derivedPathsOf(file, lineByOwner.get(owner), mediaRoot);
 			derivedByOwner.set(owner, derived);
 		}
 		if (!derived.has(absoluteFromRelative(file.path, mediaRoot))) {
@@ -564,12 +569,9 @@ async function refuseUnderivedMediaPaths(
 /** The derived media paths of one archived record (its own columns as the snapshot). */
 async function derivedPathsOf(
 	file: { section_tipo: string; section_id: number },
-	recordsBySection: RecordsBySection,
+	line: ArchiveRecordLine | undefined,
 	mediaRoot: string | undefined,
 ): Promise<Set<string>> {
-	const line = recordsBySection
-		.get(file.section_tipo)
-		?.find((candidate) => candidate.section_id === file.section_id);
 	const snapshot = line === undefined ? {} : snapshotOf(line.columns);
 	const outcome = await deriveSectionMediaPaths(
 		file.section_tipo,
