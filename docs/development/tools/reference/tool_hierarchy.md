@@ -60,7 +60,10 @@ The write response carries the fresh `state`, so the panel repaints from what ac
 | `section_tipo` | string | yes | that record's section — must be `hierarchy1`; any other value is refused as an unusable target. The gate is asserted on `hierarchy1` itself, not on this value |
 | `force_to_create` | bool | no (default `false`) | **Rebuild from scratch**: delete every `dd_ontology` node of the TLD, its ontology-main row and every `<tld>0` node record (extras included), then re-provision `<tld>0/1/2` — in one transaction, after the ownership check. The `<tld>1` **terms are not touched** |
 
-Response: `{ result, msg, errors[], state, applied[] }`, where `state` is `{section_id, tld, typology, usable, checks: [{id, label, ok, detail}]}`.
+Response (envelope v2), where `state` is `{section_id, tld, typology, usable, checks: [{id, label, ok, detail}]}`:
+
+- `inspect_hierarchy` — `{ ok: true, request_id, data: { state, rebuild: { allowed, reason } } }`.
+- `generate_virtual_section` — on success `{ ok: true, request_id, data: { state, applied[], summary } }`; when the record cannot be made usable, `ok: false` with error code `tool.action_failed` and the extension keys `state` and `errors[]` beside `error` (see the examples below). A refused rebuild answers `ontology.teardown_refused` instead (below).
 
 !!! warning "Rebuild deletes the ontology, not the terms"
     The old label ("existing thesaurus data may be lost") was wrong, and being wrong in the scary direction meant nobody used the one control that fixes a broken ontology. A rebuild removes the TLD's ontology nodes and node records and re-creates them; the thesaurus records in `<tld>1` survive, and the root is re-linked to them afterwards.
@@ -115,7 +118,7 @@ A response on a record that needed repairing:
 }
 ```
 
-A refusal — the tool does **not** paper over an operator error. It answers HTTP 500 with the checklist `state` and the per-check `errors` beside the error, so the panel can re-render it:
+A refusal — the tool does **not** paper over an operator error. It answers HTTP 500 with the checklist `state` and the per-check `errors` beside the error, so the panel can re-render it. `tool.action_failed` is an operator-disclosure code, so `error.message` is always the registry's fixed sentence. The specific reason (for example, that the section named in *Real section tipo* (`hierarchy109`) is not a section) reaches the client in `errors` and in the failing check's `detail` in `state.checks`, and the server log records it under the `request_id`. The panel shows it from those keys, never from `message`:
 
 ```json
 {
@@ -124,7 +127,7 @@ A refusal — the tool does **not** paper over an operator error. It answers HTT
     "error": {
         "code": "tool.action_failed",
         "category": "internal",
-        "message": "the source section 'actv1' (hierarchy109) is not a section — fix \"Real section tipo\" first",
+        "message": "The tool action could not be completed",
         "label_key": "error_tool_action_failed",
         "retryable": false
     },
