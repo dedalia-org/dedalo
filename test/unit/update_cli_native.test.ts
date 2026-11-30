@@ -23,6 +23,7 @@ import {
 	blockingRun,
 	createRunJournal,
 	finishPhase,
+	orderedRollback,
 	type RunJournal,
 	startPhase,
 	transition,
@@ -169,6 +170,18 @@ describe('abort', () => {
 		expect(closed.code).toBe(0);
 		expect(closed.json).toMatchObject({ run_id: restored.run_id, restore_closed: true });
 		expect(await unclosedRestore(root)).toBeNull();
+		expect((await cli(root, 'abort')).code).toBe(3);
+	});
+
+	test('RCX-152: withdraws an uncarried ROLLED_BACK_CODE order — the ordered-out tree may confirm after', async () => {
+		const root = scratch();
+		const ordered = { ...runAt(2), state: 'ROLLED_BACK_CODE' as const };
+		await writeRunJournal(root, ordered);
+		expect((await orderedRollback(root))?.run_id).toBe(ordered.run_id);
+		const closed = await cli(root, 'abort', 'kept', 'on', 'purpose');
+		expect(closed.code).toBe(0);
+		expect(closed.json).toMatchObject({ run_id: ordered.run_id, rollback_closed: true });
+		expect(await orderedRollback(root)).toBeNull();
 		expect((await cli(root, 'abort')).code).toBe(3);
 	});
 

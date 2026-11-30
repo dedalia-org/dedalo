@@ -543,6 +543,10 @@ describe('the upgrade: a host provisioned with the trust file loses it, its ones
     expect(report.ok).toBe(false);
     expect(report.failure?.detail).toContain('fapolicyd: fapolicyd-cli --update exited 1: fapolicyd-cli --update: simulated failure');
     expect(report.failure?.detail).toContain(`'${TRUST_FILE}' is removed`);
+    // What the message promises is what a re-run does: the file is gone, so no later plan asks for the update.
+    expect(report.failure?.detail).toContain('a re-run will not ask it to (the file is gone) — run: fapolicyd-cli --update');
+    h.failOn = null;
+    expect(plan(layout, h.stateFor(layout)).some(action => action.op === 'fapolicyd-update')).toBe(false);
   });
 });
 

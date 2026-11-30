@@ -1941,7 +1941,9 @@ export async function startServer() {
 	const bootDecision = bootRunDecision(smokeBoot, bootRun);
 	if (bootRun !== null && !bootDecision.bootMigrations) {
 		console.log(
-			`[boot] update run ${bootRun.journal.run_id} owns this boot: migrations are its schema phase (resumed after listen)`,
+			bootRun.rollbackOrdered
+				? `[boot] update run ${bootRun.journal.run_id} ordered this tree out (ROLLED_BACK_CODE): no migration runs, nothing is confirmed`
+				: `[boot] update run ${bootRun.journal.run_id} owns this boot: migrations are its schema phase (resumed after listen)`,
 		);
 		await refreshDataVersionState(readInstalledDataVersionStrict);
 	} else if (bootDecision.bootMigrations) {

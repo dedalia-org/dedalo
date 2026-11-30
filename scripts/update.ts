@@ -13,7 +13,10 @@
  *                   while any process holds the UPDATE_RUN lock (a live server
  *                   driving the run would overwrite the abort with its next save).
  *                   On a NEEDS_DB_RESTORE run it CLOSES it (the human restored the
- *                   database): until then no new run starts (D-2)
+ *                   database): until then no new run starts (D-2). On an
+ *                   uncarried ROLLED_BACK_CODE run it WITHDRAWS the order (the
+ *                   human keeps the target tree; RCX-152): until then that tree
+ *                   boots red and never confirms
  *
  * `apply` and `resume` are NOT here, by design: a run's code phase restarts
  * the SERVER, and its post-swap phases run in the server's own boot (server.ts
@@ -30,10 +33,12 @@
 import {
 	blockingRun,
 	closeRestore,
+	closeRollback,
 	completedPhases,
 	finishPhase,
 	type RunJournal,
 	readRunJournals,
+	orderedRollback,
 	transition,
 	unclosedRestore,
 	updateRunsRoot,
@@ -164,14 +169,28 @@ async function abortHeld(root: string, note: string): Promise<CliResult> {
 	]);
 }
 
-/** No run in flight: close a NEEDS_DB_RESTORE run a human restored (B3), or say there is nothing. */
+/**
+ * No run in flight: close a NEEDS_DB_RESTORE run a human restored (B3), else an
+ * ordered code rollback a human overrides (RCX-152), or say there is nothing.
+ */
 async function closePendingRestore(root: string, note: string): Promise<CliResult> {
 	const pending = await unclosedRestore(root);
-	if (pending === null) return result(3, { verdict: 'no_run' }, ['no update run in flight']);
+	if (pending === null) return closeOrderedRollback(root, note);
 	const closed = closeRestore(pending, `closed by a human: ${note}`);
 	await writeRunJournal(root, closed);
 	return result(0, { run_id: closed.run_id, state: closed.state, restore_closed: true }, [
 		`run ${closed.run_id} (NEEDS_DB_RESTORE) closed. New update runs may start. Maintenance mode is left as it is — switch it off when the install is sound.`,
+	]);
+}
+
+/** RCX-152: the human keeps the run's target tree — its boots go green and confirm again. */
+async function closeOrderedRollback(root: string, note: string): Promise<CliResult> {
+	const ordered = await orderedRollback(root);
+	if (ordered === null) return result(3, { verdict: 'no_run' }, ['no update run in flight']);
+	const closed = closeRollback(ordered, `closed by a human: ${note}`);
+	await writeRunJournal(root, closed);
+	return result(0, { run_id: closed.run_id, state: closed.state, rollback_closed: true }, [
+		`run ${closed.run_id} (ROLLED_BACK_CODE) closed: the code rollback it ordered is withdrawn. The next boot of ${closed.to.release} confirms it — restart the server when the install is sound.`,
 	]);
 }
 

@@ -118,6 +118,12 @@ export interface RunJournal {
 	 * restore). Until then the run blocks every new run (unclosedRestore, D-2).
 	 */
 	restore_closed?: { at: string; note: string };
+	/**
+	 * ROLLED_BACK_CODE closed by a human (`bun run update abort <note>`) who keeps
+	 * the run's target tree on purpose (RCX-152). Until then the order stands: the
+	 * target tree boots red and never confirms (orderedRollback, run/boot.ts).
+	 */
+	rollback_closed?: { at: string; note: string };
 }
 
 /**
@@ -326,6 +332,29 @@ export async function unclosedRestore(root: string): Promise<RunJournal | null> 
 			read.journal.restore_closed === undefined,
 	);
 	return open?.ok === true ? open.journal : null;
+}
+
+/**
+ * THE CODE ROLLBACK A RUN ORDERED AND NOBODY CARRIED OUT (RCX-152), or null: the
+ * NEWEST journal, when it ended ROLLED_BACK_CODE and no human closed it. The order
+ * lives in the journal, not in the process that gave it — so a restart of the
+ * target tree (Restart=always, a reboot) still boots red and never confirms. A
+ * newer run supersedes it; whether THIS tree is the one ordered out is the boot's
+ * question (run/boot.ts, runsTargetTree). An unreadable newest file → null here:
+ * blockingRun already refuses on it.
+ */
+export async function orderedRollback(root: string): Promise<RunJournal | null> {
+	const newest = (await readRunJournals(root)).at(-1);
+	if (newest?.ok !== true) return null;
+	const { journal } = newest;
+	return journal.state === 'ROLLED_BACK_CODE' && journal.rollback_closed === undefined
+		? journal
+		: null;
+}
+
+/** The human's close of an ordered code rollback (pure; the caller writes it). */
+export function closeRollback(journal: RunJournal, note: string): RunJournal {
+	return { ...journal, rollback_closed: { at: new Date().toISOString(), note } };
 }
 
 /** The human's close of a NEEDS_DB_RESTORE run (pure; the caller writes it). */

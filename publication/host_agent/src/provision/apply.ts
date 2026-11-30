@@ -279,7 +279,8 @@ const FAPOLICYD_OPS = {
     command: 'fapolicyd-cli --update',
     did: 'removed',
     run: (exec: FapolicydExec) => exec.fapolicydUpdate(),
-    left: (path: string) => `'${path}' is removed; fapolicyd keeps its lines until it rereads its trust sources — re-run, or fapolicyd-cli --update by hand`,
+    // True of what a re-run does (review febefad040 F1's sibling): the file is gone, so no later plan asks for this update.
+    left: (path: string) => `'${path}' is removed; fapolicyd keeps its lines until it rereads its trust sources, and a re-run will not ask it to (the file is gone) — run: fapolicyd-cli --update (or restart fapolicyd)`,
   },
 } as const;
 

@@ -15,9 +15,25 @@
 
 import type { BootSchemaVerdict } from '../../../../install/db/migrate.ts';
 import { confirmBootedCodeUpdate } from '../boot_confirm.ts';
-import { resumeUpdateRun } from './executor.ts';
-import { blockingRun, type RunJournal, unclosedRestore, updateRunsRoot } from './journal.ts';
+import { DEDALO_ENGINE_VERSION } from '../build_stamp.ts';
+import { INSTALLED_DIGEST } from '../install_stamp.ts';
+import { resumeUpdateRun, runsTargetTree } from './executor.ts';
+import {
+	blockingRun,
+	orderedRollback,
+	type RunJournal,
+	unclosedRestore,
+	updateRunsRoot,
+} from './journal.ts';
 import { productionRunEffects } from './production.ts';
+
+/** The tree this process runs (a seam: gates name another). */
+export interface BootedTree {
+	release: string;
+	digest: string | null;
+}
+
+const THIS_TREE: BootedTree = { release: DEDALO_ENGINE_VERSION, digest: INSTALLED_DIGEST };
 
 export interface BootRun {
 	journal: RunJournal;
@@ -32,28 +48,56 @@ export interface BootRun {
 	 * `pending` sentinel — the human's code restore — is still confirmed.
 	 */
 	restorePending: boolean;
+	/**
+	 * RCX-152: the newest run ENDED `ROLLED_BACK_CODE`, no human closed it, and
+	 * THIS tree is its target — the tree the run ordered out. A restart of it
+	 * (Restart=always after a crash, a reboot) is not a recovery: it keeps the run's
+	 * facts on /health (red: rollbackOrdered), never confirms the sentinel (the
+	 * supervisor's rollback stays armed), and moves no schema.
+	 */
+	rollbackOrdered: boolean;
 }
 
-/** The run in flight at boot — or the unclosed NEEDS_DB_RESTORE run (RCD-11) — or null. */
-export async function readBootRun(root: string = updateRunsRoot()): Promise<BootRun | null> {
+/**
+ * The run in flight at boot — or the unclosed NEEDS_DB_RESTORE run (RCD-11), or
+ * the code rollback ordered against this tree (RCX-152) — or null.
+ */
+export async function readBootRun(
+	root: string = updateRunsRoot(),
+	booted: BootedTree = THIS_TREE,
+): Promise<BootRun | null> {
 	const blocking = await blockingRun(root);
-	if (blocking === null) return pendingRestoreRun(root);
+	if (blocking === null) return terminalClaim(root, booted);
 	if (!blocking.ok) {
 		console.error(
 			`[update run] the run journal ${blocking.file} cannot be read (${blocking.reason}) — the boot runs its own migrations; no update can start until a human looks at it`,
 		);
 		// RCD-11 review: an unreadable journal must not HIDE a readable unclosed
 		// NEEDS_DB_RESTORE run (blockingRun reports the unreadable one first).
-		return pendingRestoreRun(root);
+		return terminalClaim(root, booted);
 	}
 	const ownsBoot = blocking.journal.phases.some((phase) => phase.step.kind === 'code');
-	return { journal: blocking.journal, ownsBoot, restorePending: false };
+	return { journal: blocking.journal, ownsBoot, restorePending: false, rollbackOrdered: false };
+}
+
+/** A TERMINAL run that still claims the boot: the unclosed restore, else the ordered rollback. */
+async function terminalClaim(root: string, booted: BootedTree): Promise<BootRun | null> {
+	return (await pendingRestoreRun(root)) ?? (await orderedRollbackRun(root, booted));
 }
 
 /** The unclosed NEEDS_DB_RESTORE run as the boot's run (it owns no migration), or null. */
 async function pendingRestoreRun(root: string): Promise<BootRun | null> {
 	const journal = await unclosedRestore(root);
-	return journal === null ? null : { journal, ownsBoot: false, restorePending: true };
+	return journal === null
+		? null
+		: { journal, ownsBoot: false, restorePending: true, rollbackOrdered: false };
+}
+
+/** The ordered rollback when THIS tree is the one it ordered out (RCX-152), or null. */
+async function orderedRollbackRun(root: string, booted: BootedTree): Promise<BootRun | null> {
+	const journal = await orderedRollback(root);
+	if (journal === null || !runsTargetTree(journal, booted)) return null;
+	return { journal, ownsBoot: false, restorePending: false, rollbackOrdered: true };
 }
 
 /** What this boot does about migrations and the run (server.ts follows it verbatim). */
@@ -81,6 +125,15 @@ export interface BootRunDecision {
 	confirmNeedsRestore: boolean;
 }
 
+/** A boot that runs no migration, resumes nothing and confirms nothing. */
+const STAND_STILL: Readonly<BootRunDecision> = Object.freeze({
+	bootMigrations: false,
+	onlineMigrations: false,
+	resumeRun: false,
+	confirmSentinel: false,
+	confirmNeedsRestore: false,
+});
+
 /**
  * THE BOOT'S DECISION, pure. A smoke boot (read-only quarantine) runs nothing and
  * never resumes a run — a production run's phases must not ride a quarantine
@@ -88,15 +141,9 @@ export interface BootRunDecision {
  * run in flight is resumed after listen; otherwise the boot runs as before.
  */
 export function bootRunDecision(smokeBoot: boolean, bootRun: BootRun | null): BootRunDecision {
-	if (smokeBoot) {
-		return {
-			bootMigrations: false,
-			onlineMigrations: false,
-			resumeRun: false,
-			confirmSentinel: false,
-			confirmNeedsRestore: false,
-		};
-	}
+	// RCX-152: a tree its own run ordered out moves nothing and confirms nothing —
+	// it waits, red, for the supervisor (or a human's `update abort`).
+	if (smokeBoot || bootRun?.rollbackOrdered === true) return { ...STAND_STILL };
 	const owns = bootRun?.ownsBoot === true;
 	const inFlight = bootRun !== null && !bootRun.restorePending;
 	return {
@@ -131,6 +178,7 @@ export async function settleBootConfirmation(
 ): Promise<void> {
 	if (decision.resumeRun) return resumeBootRun(afterConfirmed, stopping);
 	if (bootRun?.restorePending === true) reportRestorePending(bootRun.journal);
+	if (bootRun?.rollbackOrdered === true) reportRollbackOrdered(bootRun.journal);
 	if (decision.confirmSentinel) {
 		return confirm(afterConfirmed, verdict, decision.confirmNeedsRestore);
 	}
@@ -140,6 +188,13 @@ export async function settleBootConfirmation(
 function reportRestorePending(journal: RunJournal): void {
 	console.error(
 		`[update run] ${journal.run_id} ended NEEDS_DB_RESTORE and no human has closed it: this boot does NOT confirm a needs_restore sentinel (no Publication API push, no restore-point pruning; a pending sentinel — a code restore — is still confirmed). Restore the database backup with the previous code, or repair forward, then close the run with: bun run update abort <note>`,
+	);
+}
+
+/** RCX-152: this tree was ordered out by its own run — said at every boot of it. */
+function reportRollbackOrdered(journal: RunJournal): void {
+	console.error(
+		`[update run] ${journal.run_id} ended ROLLED_BACK_CODE and this tree is the one it ordered out: /health stays red and the update is NOT confirmed — the supervisor puts ${journal.from.release} back. To keep this tree on purpose instead, close the run with: bun run update abort <note>`,
 	);
 }
 
