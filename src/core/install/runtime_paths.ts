@@ -68,6 +68,22 @@ export interface RuntimePathEntry {
 	/** The updater's remedy when the generic "move it, or set <key>" is wrong advice
 	 * (a function: it may depend on the install's role, read at refusal time). */
 	readonly remedy?: () => string;
+	/**
+	 * How the writable-roots boot check (src/config/writable_roots.ts, RCX-186)
+	 * judges this entry against the unit's `ReadWritePaths=` — REQUIRED, so a new
+	 * writer cannot reach the census without saying whether it is judged:
+	 *  - `'path'`: `resolve()` IS a place this engine writes — judged as is;
+	 *  - `'directory'`: the writer creates a file beside `resolve()` (a socket) —
+	 *    its directory is judged;
+	 *  - `{ path }`: the WRITE side resolves differently from `resolve()` (which
+	 *    answers the updater's read-side question) — that path is judged;
+	 *  - `{ exempt }`: the engine never writes it — never judged, with the reason.
+	 */
+	readonly bootCheck:
+		| 'path'
+		| 'directory'
+		| { readonly path: () => string | null }
+		| { readonly exempt: string };
 }
 
 /** Trim-to-null: an empty env value is "unset", exactly as the readers treat it. */
@@ -125,12 +141,14 @@ export function resolveRecoveryFilePath(): string {
 export const RUNTIME_PATH_CENSUS: readonly RuntimePathEntry[] = Object.freeze([
 	{
 		id: 'private_dir',
+		bootCheck: 'path',
 		envKey: 'DEDALO_PRIVATE_DIR',
 		consumer: 'src/config/env.ts:privateDir',
 		resolve: () => privateDir,
 	},
 	{
 		id: 'media_root',
+		bootCheck: 'path',
 		envKey: 'MEDIA_PATH',
 		consumer: 'src/config/config.ts:buildMediaConfig',
 		// Mirrors buildMediaConfig exactly: the test seam outranks everything,
@@ -142,12 +160,14 @@ export const RUNTIME_PATH_CENSUS: readonly RuntimePathEntry[] = Object.freeze([
 	},
 	{
 		id: 'ontology_recovery_file',
+		bootCheck: { path: recoveryFileWritePath },
 		envKey: 'DEDALO_ONTOLOGY_RECOVERY_PATH',
 		consumer: 'src/core/ontology/recovery_file.ts:restoreDdOntologyRecoveryFromFile',
 		resolve: () => resolveRecoveryFilePath(),
 	},
 	{
 		id: 'ontology_data_io_dir',
+		bootCheck: 'path',
 		envKey: 'ONTOLOGY_DATA_IO_DIR',
 		consumer: 'src/core/ontology/data_io.ts:setOntologyIoPath',
 		// readString applies the catalog default, which is legacy-aware
@@ -168,18 +188,21 @@ export const RUNTIME_PATH_CENSUS: readonly RuntimePathEntry[] = Object.freeze([
 	},
 	{
 		id: 'transform_definitions_dir',
+		bootCheck: 'path',
 		envKey: 'DEDALO_TRANSFORM_DEFINITIONS_DIR',
 		consumer: 'src/core/update/transform/definitions.ts:listTransformDefinitions',
 		resolve: () => readString('DEDALO_TRANSFORM_DEFINITIONS_DIR'),
 	},
 	{
 		id: 'ts_state_path',
+		bootCheck: 'path',
 		envKey: 'DEDALO_TS_STATE_PATH',
 		consumer: 'src/core/resolve/server_state.ts:statePath',
 		resolve: () => optional('DEDALO_TS_STATE_PATH') ?? join(privateDir, 'ts_state.json'),
 	},
 	{
 		id: 'session_db_path',
+		bootCheck: 'path',
 		envKey: 'DEDALO_SESSION_DB_PATH',
 		consumer: 'src/core/security/session_store.ts:sessionDbPath',
 		resolve: () =>
@@ -189,6 +212,7 @@ export const RUNTIME_PATH_CENSUS: readonly RuntimePathEntry[] = Object.freeze([
 		// Core never imports diffusion: the path is spelled here and pinned equal to
 		// mediaCopyStateDir() by test/unit/media_copy_native.test.ts.
 		id: 'media_copy_state_dir',
+		bootCheck: 'path',
 		envKey: null,
 		consumer:
 			'src/diffusion/targets/mediastore/media_copy.ts:mediaCopyStateDir (publication-host copy: local sha cache)',
@@ -196,6 +220,7 @@ export const RUNTIME_PATH_CENSUS: readonly RuntimePathEntry[] = Object.freeze([
 	},
 	{
 		id: 'backup_dir',
+		bootCheck: 'path',
 		envKey: 'DEDALO_BACKUP_DIR',
 		consumer: 'src/config/config.ts:buildConfig (ops.backupDir)',
 		// The documented unset behaviour: backups/db inside the private dir
@@ -204,18 +229,21 @@ export const RUNTIME_PATH_CENSUS: readonly RuntimePathEntry[] = Object.freeze([
 	},
 	{
 		id: 'backup_path',
+		bootCheck: 'path',
 		envKey: 'DEDALO_BACKUP_PATH',
 		consumer: 'src/core/update/code_update.ts:renameSwap (code backup staging)',
 		resolve: () => optional('DEDALO_BACKUP_PATH') ?? resolve(projectRoot, '..', 'backups', 'code'),
 	},
 	{
 		id: 'server_unix_socket',
+		bootCheck: 'directory',
 		envKey: 'SERVER_UNIX_SOCKET',
 		consumer: 'src/server.ts:startServer',
 		resolve: () => readString('SERVER_UNIX_SOCKET'),
 	},
 	{
 		id: 'media_processes_dir',
+		bootCheck: 'path',
 		envKey: 'DEDALO_MEDIA_PROCESSES_DIR',
 		consumer: 'src/core/media/jobs.ts (media job process files)',
 		// THE SAME FUNCTION jobs.ts processesDir uses (processes_dir.ts
@@ -230,18 +258,24 @@ export const RUNTIME_PATH_CENSUS: readonly RuntimePathEntry[] = Object.freeze([
 	},
 	{
 		id: 'geoip_dir',
+		bootCheck: 'path',
 		envKey: 'DEDALO_GEOIP_DIR',
 		consumer: 'src/core/geoip (IP-to-country database cache)',
 		resolve: () => readString('DEDALO_GEOIP_DIR'),
 	},
 	{
 		id: 'mcp_media_import_dir',
+		bootCheck: {
+			exempt:
+				'a read-only drop-box: src/ai/mcp/tools/media.ts only READS the staged files the stdio operator put there (no unlink, no rename)',
+		},
 		envKey: 'DEDALO_MCP_MEDIA_IMPORT_DIR',
 		consumer: 'src/ai/mcp (path-based media ingest drop-box)',
 		resolve: () => optional('DEDALO_MCP_MEDIA_IMPORT_DIR'),
 	},
 	{
 		id: 'ai_model_store',
+		bootCheck: 'path',
 		envKey: 'DEDALO_AI_MODEL_STORE',
 		consumer: 'src/core/ai/model_store.ts:modelStoreRoot',
 		// Mirrors modelStoreRoot exactly: `resolve(privateDir, configured)` —
@@ -255,25 +289,49 @@ export const RUNTIME_PATH_CENSUS: readonly RuntimePathEntry[] = Object.freeze([
 	},
 	{
 		id: 'code_files_dir',
+		bootCheck: 'path',
 		envKey: 'DEDALO_CODE_FILES_DIR',
 		consumer: 'src/core/update (code-server release archives)',
 		resolve: () => optional('DEDALO_CODE_FILES_DIR'),
 	},
 	{
 		id: 'code_server_git_dir',
+		bootCheck: 'path',
 		envKey: 'DEDALO_CODE_SERVER_GIT_DIR',
 		consumer: 'src/core/update (code-server build checkout)',
 		resolve: () => optional('DEDALO_CODE_SERVER_GIT_DIR'),
 	},
 	{
 		id: 'source_version_local_dir',
+		bootCheck: {
+			exempt:
+				'no consumer: code updates stage in <DEDALO_BACKUP_PATH>/.code_staging, nothing reads or writes this key (retirement candidate)',
+		},
 		envKey: 'DEDALO_SOURCE_VERSION_LOCAL_DIR',
 		consumer:
 			'none — retirement candidate: code updates stage in <DEDALO_BACKUP_PATH>/.code_staging (src/core/update/code_update.ts)',
 		resolve: () => optional('DEDALO_SOURCE_VERSION_LOCAL_DIR'),
 	},
 	{
+		id: 'export_artifacts_dir',
+		bootCheck: 'path',
+		envKey: 'DEDALO_EXPORT_ARTIFACTS_DIR',
+		consumer: 'tools/tool_export/server/artifact_store.ts:defaultExportArtifactsRoot',
+		// readString applies the catalog default (<private>/export_artifacts).
+		resolve: () => readString('DEDALO_EXPORT_ARTIFACTS_DIR'),
+	},
+	{
+		id: 'diffusion_files_root',
+		bootCheck: 'path',
+		envKey: 'DEDALO_DIFFUSION_FILES_ROOT',
+		consumer: 'src/core/diffusion_bridge/published_files.ts:diffusionFilesRoot',
+		// The OVERRIDE only: unset, diffusionFilesRoot publishes under the media
+		// root — the media_root entry already holds that path (one place, one entry).
+		resolve: () => optional('DEDALO_DIFFUSION_FILES_ROOT'),
+	},
+	{
 		id: 'client_publish_dir',
+		bootCheck: 'path',
 		envKey: 'DEDALO_CLIENT_PUBLISH_DIR',
 		consumer: 'src/core/install/client_publish.ts:publishClientAtBoot',
 		// THE SAME READ the publisher makes: the PROCESS env only (a container mount the
@@ -285,6 +343,7 @@ export const RUNTIME_PATH_CENSUS: readonly RuntimePathEntry[] = Object.freeze([
 	},
 	{
 		id: 'publication_hosts_registry',
+		bootCheck: 'path',
 		envKey: null,
 		consumer: 'src/core/publication_host/registry.ts:registryPath',
 		// THE SAME FUNCTION the store uses (design rule: mirror the consumer exactly):
@@ -293,6 +352,7 @@ export const RUNTIME_PATH_CENSUS: readonly RuntimePathEntry[] = Object.freeze([
 	},
 	{
 		id: 'publication_hosts_runtime',
+		bootCheck: 'path',
 		envKey: null,
 		consumer: 'src/core/publication_host/runtime.ts:runtimePath',
 		// THE SAME FUNCTION the store uses: beside the registry,
@@ -301,6 +361,7 @@ export const RUNTIME_PATH_CENSUS: readonly RuntimePathEntry[] = Object.freeze([
 	},
 	{
 		id: 'publication_hosts_secrets',
+		bootCheck: 'path',
 		envKey: null,
 		consumer: 'src/core/publication_host/secrets.ts:secretsRoot',
 		// <private>/publication_hosts/<name>/{token,engine_bundle.pem}, 0700/0600 (phase 3, E3);

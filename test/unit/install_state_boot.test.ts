@@ -31,6 +31,7 @@ import {
 	writableRootsRefusal,
 	writableRootsViolations,
 } from '../../src/config/writable_roots.ts';
+import { RUNTIME_PATH_CENSUS } from '../../src/core/install/runtime_paths.ts';
 
 const STATE_MODULE = resolve(import.meta.dir, '../../src/config/install_state.ts');
 const CONFIG_MODULE = resolve(import.meta.dir, '../../src/config/config.ts');
@@ -445,7 +446,9 @@ describe('RCD-33: the writable-roots refusal names a remedy that fixes the cause
 		// every planned key the config sets is tagged (none silently judged as 'unplanned')
 		const expected = [
 			config.media.rootPath ? 'MEDIA_PATH' : null,
-			config.ops.backupDir ? 'DEDALO_BACKUP_DIR' : null,
+			// unset, the census resolves the documented default (<private>/backups/db) — still
+			// the planned key's place, so it is judged by its plan (RCX-186)
+			'DEDALO_BACKUP_DIR',
 			config.server.unixSocketPath !== '' ? 'SERVER_UNIX_SOCKET' : null,
 		].filter((key) => key !== null);
 		expect(keyed.map((entry) => entry.key).sort()).toEqual(expected.sort());
@@ -496,4 +499,88 @@ describe('the writable-roots refusal is WIRED into startServer, before any liste
 		expect(refusal).toBeLessThan(at("readEnv('DEDALO_SMOKE_BOOT')"));
 		expect(refusal).toBeLessThan(at('Bun.serve('));
 	});
+});
+
+/**
+ * RCX-186: the configured writers are THE RUNTIME-PATH CENSUS, not a hand list.
+ * The boot check once judged twelve hand-picked paths; the census
+ * (src/core/install/runtime_paths.ts) names every path the engine writes, and
+ * DEDALO_MEDIA_PROCESSES_DIR=/var/lib/dedalo/processes or
+ * DEDALO_DIFFUSION_FILES_ROOT=/var/www/published (the catalog's own examples)
+ * passed the boot and failed with EROFS at the first media job / publication.
+ * Two legs: every census entry is judged or exempted WITH a reason (a new
+ * writer cannot be forgotten), and an entry's configured path outside the
+ * unit's roots refuses the boot (the outcome, in-process: the census reads env live).
+ */
+describe('RCX-186: the writable-roots check judges the whole runtime-path census', () => {
+	const judgedPath = (entry: (typeof RUNTIME_PATH_CENSUS)[number]): string | null => {
+		const check = entry.bootCheck;
+		if (typeof check === 'object' && 'exempt' in check) return null;
+		const raw = typeof check === 'object' ? check.path() : entry.resolve();
+		if (raw === null || raw.trim() === '') return null;
+		return check === 'directory' ? resolve(raw, '..') : resolve(raw);
+	};
+
+	test('every census entry is either judged by the boot check or exempted with a reason', () => {
+		const judged = new Set(configuredWritablePaths().map(({ path }) => path));
+		const forgotten: string[] = [];
+		for (const entry of RUNTIME_PATH_CENSUS) {
+			const check = entry.bootCheck;
+			if (typeof check === 'object' && 'exempt' in check) {
+				expect(check.exempt.length, `${entry.id}: exemption reason`).toBeGreaterThan(20);
+				continue;
+			}
+			const path = judgedPath(entry);
+			if (path !== null && !judged.has(path)) forgotten.push(`${entry.id} ${path}`);
+		}
+		expect(forgotten, 'census writers the boot check does not judge').toEqual([]);
+	});
+
+	test('the file-format publication root and the media process dir are census writers', () => {
+		const keys = RUNTIME_PATH_CENSUS.map((entry) => entry.envKey);
+		expect(keys).toContain('DEDALO_DIFFUSION_FILES_ROOT');
+		expect(keys).toContain('DEDALO_MEDIA_PROCESSES_DIR');
+		expect(keys).toContain('DEDALO_EXPORT_ARTIFACTS_DIR');
+	});
+
+	for (const [key, planted] of [
+		['DEDALO_MEDIA_PROCESSES_DIR', '/var/lib/dedalo_zzisb/processes'],
+		['DEDALO_DIFFUSION_FILES_ROOT', '/var/www/zzisb_published'],
+		['DEDALO_TS_STATE_PATH', '/var/lib/dedalo_zzisb/ts_state.json'],
+	] as const) {
+		test(`${key} configured outside every root → the boot is refused, naming it`, () => {
+			const previous = process.env[key];
+			try {
+				process.env[key] = planted;
+				const paths = configuredWritablePaths();
+				const roots = paths.map(({ path }) => path).filter((path) => !path.startsWith(planted));
+				const manifestFile = join(SCRATCH, `rcx186_${key}.json`);
+				writeFileSync(
+					manifestFile,
+					JSON.stringify({
+						format: 1,
+						instance: 'zzisb',
+						stamp: 'abcdef0123456789',
+						read_write_paths: roots,
+						refresh: 'x',
+						planned: {},
+					}),
+				);
+				const refusal = writableRootsRefusal(manifestFile);
+				expect(refusal, `${key}=${planted} passed the boot`).not.toBeNull();
+				expect(refusal).toContain(`${key} ${planted}`);
+				// the control: without the planted key every judged path is under a root
+				delete process.env[key];
+				expect(
+					writableRootsRefusal(
+						manifestFile,
+						paths.filter((p) => !p.path.startsWith(planted)),
+					),
+				).toBeNull();
+			} finally {
+				if (previous === undefined) delete process.env[key];
+				else process.env[key] = previous;
+			}
+		});
+	}
 });

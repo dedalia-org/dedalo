@@ -25,17 +25,18 @@
  * (fail closed: the unit SAYS there is one). Unset: no check — every installation
  * that is not a production systemd instance (docker, trial, developer).
  *
- * Reads only src/config (readEnv, the frozen config) — the lowest layer; the
- * paths it judges are the engine's configured writers, one list, here.
- * Gate: test/unit/install_state_boot.test.ts (writable roots).
+ * The paths it judges are the engine's configured writers: THE RUNTIME-PATH
+ * CENSUS (src/core/install/runtime_paths.ts — read from env live, cycle-free:
+ * it imports only src/config and leaf core modules), one list, there.
+ * Gate: test/unit/install_state_boot.test.ts (writable roots; RCX-186 census legs).
  */
 
 import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, resolve } from 'node:path';
 import { INSTANCE_PATTERN } from '../core/install/instance_name.ts';
-import { config } from './config.ts';
-import { privateDir, projectRoot, readEnv } from './env.ts';
+import { RUNTIME_PATH_CENSUS } from '../core/install/runtime_paths.ts';
+import { projectRoot, readEnv } from './env.ts';
 import { NOT_INSTALLED_EXIT_CODE } from './install_state.ts';
 import { unitsRefreshClause } from './units_refresh_command.ts';
 
@@ -173,47 +174,46 @@ function outsideEveryRoot(
 }
 
 /**
- * The paths THIS engine writes, from its frozen config — absolute, deduplicated.
- * Every writer the engine has: the private dir (sessions, state, backups/db by
- * default, export artifacts, ontology IO…), the media root, the explicit backup
- * dir, the explicit export / ontology IO / transform-definitions / geoip dirs,
- * the client publish dir, the socket dir, the instance dir the code update swaps
- * the tree inside, and the temp dir.
+ * The paths THIS engine writes — absolute, deduplicated. THE RUNTIME-PATH
+ * CENSUS (src/core/install/runtime_paths.ts RUNTIME_PATH_CENSUS) is the list
+ * (RCX-186: a hand list here missed most of it — the media process dir, the
+ * state file, the code backup root, the file-format publication root… — so a
+ * key aimed outside the roots passed the boot and met EROFS at its first
+ * write): every entry the census does not exempt (`bootCheck`) is judged, its
+ * label its .env key (or census id). Plus the two writers no key moves: the
+ * instance dir the code update swaps the tree inside, and the temp dir.
+ * A PLANNED key (PLANNED_KEYS) carries its configured value, for the remedy.
  */
 export function configuredWritablePaths(): ConfiguredWritablePath[] {
-	const entries: [string, string | null | undefined, string?][] = [
-		['the private directory', privateDir],
-		['the instance directory (the code update renames the tree inside it)', dirname(projectRoot)],
-		['MEDIA_PATH', config.media.rootPath, config.media.rootPath ?? undefined],
-		['DEDALO_BACKUP_DIR', config.ops.backupDir, config.ops.backupDir],
-		['DEDALO_EXPORT_ARTIFACTS_DIR', config.ops.exportArtifactsDir],
-		['ONTOLOGY_DATA_IO_DIR', config.ops.ontologyDataIoDir],
-		['DEDALO_TRANSFORM_DEFINITIONS_DIR', config.ops.transformDefinitionsDir],
-		['DEDALO_GEOIP_DIR', config.geoip.dir],
-		['DEDALO_SESSION_DB_PATH', readEnv('DEDALO_SESSION_DB_PATH')],
-		['DEDALO_CLIENT_PUBLISH_DIR', readEnv('DEDALO_CLIENT_PUBLISH_DIR')],
-		[
-			'SERVER_UNIX_SOCKET (its directory)',
-			config.server.unixSocketPath === '' ? null : dirname(config.server.unixSocketPath),
-			config.server.unixSocketPath,
-		],
-		['the temp directory', tmpdir()],
-	];
+	const entries: { label: string; path: string | null; key?: string; value?: string }[] = [];
+	for (const entry of RUNTIME_PATH_CENSUS) {
+		const check = entry.bootCheck;
+		if (typeof check === 'object' && 'exempt' in check) continue;
+		const raw = typeof check === 'object' ? check.path() : entry.resolve();
+		if (raw === null || raw.trim() === '') continue;
+		const name = entry.envKey ?? entry.id;
+		const label = check === 'directory' ? `${name} (its directory)` : name;
+		const path = check === 'directory' ? dirname(resolve(raw)) : raw;
+		const planned = (PLANNED_KEYS as readonly string[]).includes(name);
+		entries.push(planned ? { label, path, key: name, value: resolve(raw) } : { label, path });
+	}
+	entries.push(
+		{
+			label: 'the instance directory (the code update renames the tree inside it)',
+			path: dirname(projectRoot),
+		},
+		{ label: 'the temp directory', path: tmpdir() },
+	);
 	const seen = new Set<string>();
 	const paths: ConfiguredWritablePath[] = [];
-	for (const [label, value, keyed] of entries) {
-		if (typeof value !== 'string' || value.trim() === '') continue;
+	for (const { label, path: value, key, value: keyed } of entries) {
+		if (value === null) continue;
 		const path = resolve(value);
 		if (seen.has(path)) continue;
 		seen.add(path);
-		paths.push(keyed === undefined ? { label, path } : plannedEntry(label, path, keyed));
+		paths.push(key === undefined ? { label, path } : { label, path, key, value: keyed });
 	}
 	return paths;
-}
-
-/** A configured path of a PLANNED key: its .env key (the label's first word) and its value, absolute. */
-function plannedEntry(label: string, path: string, value: string): ConfiguredWritablePath {
-	return { label, path, key: label.split(' ')[0] as string, value: resolve(value) };
 }
 
 /** Why one path outside the roots is outside, by remedy (RCD-33: a re-render renders the PLAN, not .env). */
