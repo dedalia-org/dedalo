@@ -23,11 +23,14 @@ import { afterAll, describe, expect, spyOn, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { BootSchemaVerdict } from '../../install/db/migrate.ts';
 import { buildHealthPayload } from '../../src/core/api/health_payload.ts';
 import {
 	type CodeUpdateSentinel,
 	confirmBootedCodeUpdate,
 } from '../../src/core/update/boot_confirm.ts';
+import { DEDALO_ENGINE_VERSION } from '../../src/core/update/build_stamp.ts';
+import { INSTALLED_DIGEST } from '../../src/core/update/install_stamp.ts';
 import {
 	type BootedTree,
 	bootRunDecision,
@@ -42,8 +45,6 @@ import {
 } from '../../src/core/update/run/journal.ts';
 import { runFactsOf } from '../../src/core/update/run/production.ts';
 import { isTerminal, type RunState } from '../../src/core/update/run/states.ts';
-import { DEDALO_ENGINE_VERSION } from '../../src/core/update/build_stamp.ts';
-import { INSTALLED_DIGEST } from '../../src/core/update/install_stamp.ts';
 
 const roots: string[] = [];
 afterAll(() => {
@@ -126,13 +127,13 @@ function plantSentinel(): string {
 	return path;
 }
 
-const OK_VERDICT = {
+const OK_VERDICT: BootSchemaVerdict = {
 	state: 'ok',
 	applied: [],
 	deferred: [],
 	schemaMoved: false,
 	error: null,
-} as const;
+};
 
 interface BootOutcome {
 	claimed: boolean;
@@ -166,7 +167,14 @@ async function boot(journals: RunJournal[], booted: BootedTree): Promise<BootOut
 				},
 				() => false,
 				(hook, verdict, needsRestore) =>
-					confirmBootedCodeUpdate(sentinelPath, booted.release, booted.digest, hook, verdict, needsRestore),
+					confirmBootedCodeUpdate(
+						sentinelPath,
+						booted.release,
+						booted.digest,
+						hook,
+						verdict,
+						needsRestore,
+					),
 			);
 		}
 		const facts = run === null ? null : runFactsOf(run.journal);
@@ -178,7 +186,10 @@ async function boot(journals: RunJournal[], booted: BootedTree): Promise<BootOut
 			updateRun:
 				facts === null
 					? null
-					: { ...facts, on_target: booted.release === TARGET.release && booted.digest === TARGET.digest },
+					: {
+							...facts,
+							on_target: booted.release === TARGET.release && booted.digest === TARGET.digest,
+						},
 		});
 		return {
 			claimed: run !== null,
