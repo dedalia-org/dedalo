@@ -356,6 +356,9 @@ beforeAll(async () => {
 	coinPair = new Uint8Array(magick.stdout);
 }, 60000);
 
+/** Set by (a) once it committed a lot: the per-section activity floor is measurable. */
+let lotBorn = false;
+
 afterAll(async () => {
 	sweepMedia(config.media.rootPath);
 	// The tool's own staging directory under the suite root (its `.names` map included).
@@ -371,21 +374,33 @@ afterAll(async () => {
 			[id],
 		);
 	}
+	// CLEAN UP FIRST, assert after (W5 review 5 #5): a failed floor must not leak
+	// the zz situation or its activity rows.
 	await sweepActivityRows(TARGETS.imageSection);
-	expect(await countActivityRows(TARGETS.imageSection)).toBe(0);
+	const imageResidue = await countActivityRows(TARGETS.imageSection);
 	// every run's / revert's dd800 NEW row, and the lots', auctions' and entities'
-	// NEW/SAVE/DELETE rows (W5 review 3 #8) — floored: the gate mints them all
-	expect(await sweepRecordActivityRows('dd800', bulkProcessIds)).toBeGreaterThanOrEqual(
-		bulkProcessIds.length,
-	);
-	expect(await countRecordActivityRows('dd800', bulkProcessIds)).toBe(0);
-	// each section is KNOWN to log: (a) births a lot, its Auction and its Entity
-	// (W5 review 4 #5/#6 — the predicate floored, not only the residue)
-	for (const section of [TARGETS.object, TARGETS.auctionSection, TARGETS.entitySection]) {
-		expect(await sweepScratchSectionActivityRows(section)).toBeGreaterThan(0);
-		expect(await countScratchSectionActivityRows(section)).toBe(0);
+	// NEW/SAVE/DELETE rows (W5 review 3 #8)
+	const bulkSwept = await sweepRecordActivityRows('dd800', bulkProcessIds);
+	const bulkResidue = await countRecordActivityRows('dd800', bulkProcessIds);
+	const scratchSections = [TARGETS.object, TARGETS.auctionSection, TARGETS.entitySection];
+	const sectionSweeps: { section: string; swept: number; residue: number }[] = [];
+	for (const section of scratchSections) {
+		const swept = await sweepScratchSectionActivityRows(section);
+		sectionSweeps.push({ section, swept, residue: await countScratchSectionActivityRows(section) });
 	}
-	expect(await dropSituation(SITUATION)).toBe(0);
+	const situationResidue = await dropSituation(SITUATION);
+	expect(imageResidue).toBe(0);
+	expect(bulkSwept).toBeGreaterThanOrEqual(bulkProcessIds.length); // floored: the gate mints them all
+	expect(bulkResidue).toBe(0);
+	for (const { section, swept, residue } of sectionSweeps) {
+		// each section is KNOWN to log once (a) ran: it births a lot, its Auction and
+		// its Entity (W5 review 4 #5/#6 — the predicate floored, not only the residue);
+		// a run filtered past (a) births none, so the floor has nothing to measure
+		if (lotBorn)
+			expect(swept, `${section}: the sweep predicate matched nothing`).toBeGreaterThan(0);
+		expect(residue).toBe(0);
+	}
+	expect(situationResidue).toBe(0);
 });
 
 describe('commit_lots writes through the engine, once per lot', () => {
@@ -399,6 +414,7 @@ describe('commit_lots writes through the engine, once per lot', () => {
 		expect(result?.skipped).toBe(false);
 		expect(result?.images_error).toBeNull();
 		const objectId = result?.section_id as number;
+		lotBorn = true;
 		expect(await idsOf(TARGETS.object)).toEqual([objectId]);
 		expect(result?.auction_created).toBe(true);
 		const auctionIds = await idsOf(TARGETS.auctionSection);
