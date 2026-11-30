@@ -66,7 +66,15 @@ Neither grant opens a path to root:
 
 - `rules.apply` checks the media include against a closed directive allowlist
   (`src/rules/directives.ts`) before root parses it at configtest. It refuses module loads,
-  includes, log or piped directives, and any path outside `MEDIA_ROOT`.
+  includes, log or piped directives, and any path outside `MEDIA_ROOT`. For nginx it is an
+  allowlist parser that fails closed: a token nginx's own tokenizer could cut differently
+  (a `${` that is not a whole `${name}`, a `\` before a separator, a quote inside a word, a
+  non-ASCII or control byte) is refused, and so is every statement that is not a listed
+  directive with that directive's arguments.
+- The provisioner runs as root and runs one program from a declared path, the pinned Bun
+  (`bunVersion`). The exec door spawns it only when the file and every directory above it
+  are root-owned, closed to group and other writes, and no symbolic link
+  (`src/provision/root_program.ts`).
 - `rules.map` (nginx, spec §9.7) never writes the file root's nginx loads. The agent
   validates the pushed http{} map against the closed map grammar (`parseNginxMap`, same
   module), writes only its own one-envelope contribution into the host's sticky

@@ -83,8 +83,13 @@ const APACHE_SECTIONS: Readonly<Record<string, Check>> = Object.freeze({
   if: exactly(1, 'takes one quoted expression'),
 });
 
-/** Apache argument words: whitespace-separated, double quotes grouped and stripped. */
-function apacheWords(text: string): string[] | null {
+/**
+ * Apache argument words: whitespace-separated, double quotes grouped and stripped. Apache
+ * (ap_getword_conf) also groups a word that STARTS with a single quote; the renderers never
+ * write one, so that shape is refused rather than read a second way (the RCX-114 law: a token
+ * the two readers could cut differently is never interpreted). Returns the words, or why not.
+ */
+function apacheWords(text: string): string[] | string {
   const words: string[] = [];
   let i = 0;
   while (i < text.length) {
@@ -101,11 +106,12 @@ function apacheWords(text: string): string[] | null {
         word += text[i];
         i++;
       }
-      if (i >= text.length) return null;
+      if (i >= text.length) return 'unbalanced quote';
       i++;
       words.push(word);
       continue;
     }
+    if (ch === "'") return 'a word starting with a single quote is not accepted (Apache groups it as a quoted value)';
     let word = '';
     while (i < text.length && text[i] !== ' ' && text[i] !== '\t') word += text[i++];
     words.push(word);
@@ -130,7 +136,7 @@ function refuseApache(text: string, mediaRoot: string | null): DirectiveRefusal 
     const body = isSection ? raw.slice(1).replace(/>$/, '') : raw;
     if (isSection && !raw.endsWith('>')) return { line, directive: raw, why: 'unterminated section' };
     const words = apacheWords(body);
-    if (words === null || words.length === 0) return { line, directive: raw, why: 'unbalanced quote' };
+    if (typeof words === 'string' || words.length === 0) return { line, directive: raw, why: typeof words === 'string' ? words : 'unbalanced quote' };
     const [name = '', ...args] = words;
     const piped = args.find(arg => arg.startsWith('|'));
     if (piped !== undefined) return { line, directive: name, why: 'a value starting with | (a piped program) is never accepted' };
@@ -147,75 +153,180 @@ function refuseApache(text: string, mediaRoot: string | null): DirectiveRefusal 
 
 /* ── nginx ────────────────────────────────────────────────────────────────────────── */
 
+/**
+ * AN ALLOWLIST PARSER, FAIL CLOSED (RCX-114). Root reads this text with nginx's own tokenizer
+ * (ngx_conf_read_token), so a statement boundary this module places differently from nginx is
+ * a root door: the first lexer ran a `${` to the next `}` across `;` and newlines, nginx ends
+ * that word at the `;`, and `add_header N${x V; access_log /etc/cron.d/x; … }` reached root's
+ * configtest and reload. Three laws close the CLASS, not that spelling:
+ *
+ *   1. A TOKEN IS ACCEPTED ONLY IN A SHAPE BOTH READERS CUT THE SAME WAY. Outside a quote a
+ *      word holds NGINX_WORD_CHAR, a `\` + NGINX_ESCAPED pair, a `$`, or a whole `${name}` —
+ *      and ends where nginx ends it (blank, `;`, `{`). Every shape nginx reads otherwise than a
+ *      plain reader would is refused, never interpreted: a quote, `#` or `}` inside a word, a
+ *      `\` before a separator, a `${` that is not `${name}`, anything glued to a closing quote,
+ *      a line break inside a quote, a byte that is not printable ASCII (nginx separates words
+ *      at blank, tab, CR and LF only: a form feed or a no-break space is part of ITS word).
+ *   2. A STATEMENT IS ACCEPTED ONLY WHEN ITS UNQUOTED FIRST WORD IS A LISTED DIRECTIVE, closed
+ *      the way that directive closes (`;` or `{`).
+ *   3. ITS ARGUMENTS ARE ACCEPTED ONLY IN THAT DIRECTIVE'S GRAMMAR: every path under
+ *      MEDIA_ROOT, `if` only the file test the renderers write, `return` only a status.
+ * Anything not positively recognised is refused before a byte is written.
+ */
+
+type NginxToken = {
+  readonly kind: 'word' | '{' | '}' | ';';
+  readonly text: string;
+  readonly line: number;
+  /** A word written between quotes (its text is the content, escapes kept). */
+  readonly quoted: boolean;
+};
+
+type NginxCheck = (args: readonly NginxToken[], mediaRoot: string | null) => string | null;
+
 interface NginxDirective {
   readonly block: boolean;
-  readonly check: Check;
+  readonly check: NginxCheck;
+}
+
+const plain = (token: NginxToken | undefined, pattern: RegExp): boolean =>
+  token !== undefined && !token.quoted && pattern.test(token.text);
+
+const LOCATION_MODIFIER = /^(?:=|~|~\*|\^~)$/;
+/** `if (-f <path>)` / `if (!-f <path>)`: the one condition the renderers write (Rule B's marker test). */
+const IF_FILE_TEST = /^\(!?-f$/;
+const IF_FILE_PATH = /^[A-Za-z0-9._/${}-]+\)$/;
+const HEADER_NAME = /^[A-Za-z][A-Za-z0-9-]*$/;
+
+function locationProblem(args: readonly NginxToken[]): string | null {
+  const [first, second, extra] = args;
+  if (first === undefined || extra !== undefined) return 'takes [modifier] uri';
+  if (second === undefined) return plain(first, /^\//) ? null : 'a location without a modifier takes a /path';
+  if (!plain(first, LOCATION_MODIFIER)) return 'the modifier is one of = ~ ~* ^~';
+  const regex = first.text.startsWith('~');
+  return regex || second.text.startsWith('/') ? (second.text === '' ? 'takes a uri' : null) : 'a prefix location takes a /path';
+}
+
+function ifProblem(args: readonly NginxToken[], mediaRoot: string | null): string | null {
+  const [test, path, extra] = args;
+  if (!plain(test, IF_FILE_TEST) || !plain(path, IF_FILE_PATH) || extra !== undefined) {
+    return 'only the file test `if (-f <path>)` or `if (!-f <path>)`';
+  }
+  return confined((path as NginxToken).text.slice(0, -1), mediaRoot);
+}
+
+function addHeaderProblem(args: readonly NginxToken[]): string | null {
+  const [name, value, always, extra] = args;
+  const shaped = value !== undefined && extra === undefined && (always === undefined || plain(always, /^always$/));
+  if (!shaped) return 'name value [always]';
+  return plain(name, HEADER_NAME) ? null : 'the header name is letters, digits and - only';
 }
 
 const NGINX_DIRECTIVES: Readonly<Record<string, NginxDirective>> = Object.freeze({
-  location: { block: true, check: args => (args.length === 1 || args.length === 2 ? null : 'takes [modifier] uri') },
-  if: { block: true, check: args => (args.length > 0 ? null : 'takes a condition') },
-  return: { block: false, check: args => (args.length === 1 && /^\d{3}$/.test(args[0] ?? '') ? null : 'only a status code') },
-  deny: { block: false, check: args => (args.length === 1 && args[0] === 'all' ? null : "only 'deny all'") },
-  alias: { block: false, check: (args, root) => (args.length === 1 ? confined(args[0], root) : 'takes one path') },
-  add_header: {
-    block: false,
-    check: args => (args.length === 2 || (args.length === 3 && args[2] === 'always') ? null : 'name value [always]'),
-  },
-  mp4: { block: false, check: exactly(0, 'takes no argument') },
+  location: { block: true, check: locationProblem },
+  if: { block: true, check: ifProblem },
+  return: { block: false, check: args => (args.length === 1 && plain(args[0], /^\d{3}$/) ? null : 'only a status code') },
+  deny: { block: false, check: args => (args.length === 1 && plain(args[0], /^all$/) ? null : "only 'deny all'") },
+  alias: { block: false, check: (args, root) => (args.length === 1 ? confined(args[0]?.text, root) : 'takes one path') },
+  add_header: { block: false, check: addHeaderProblem },
+  mp4: { block: false, check: args => (args.length === 0 ? null : 'takes no argument') },
 });
 
-type NginxToken = { readonly kind: 'word' | '{' | '}' | ';'; readonly text: string; readonly line: number };
+/** What an unquoted word may hold besides `$`, `${name}` and a `\` pair: nothing nginx cuts or quotes on. */
+const NGINX_WORD_CHAR = /^[A-Za-z0-9_./^~*+()|!=:?,[\]-]$/;
+/** What a `\` may precede outside a quote: regex punctuation, never a separator (nginx keeps both bytes). */
+const NGINX_ESCAPED = /^[.()|+*?^$[\]\\-]$/;
+const NGINX_VARIABLE = /^\$\{[A-Za-z0-9_]+\}/;
+const PRINTABLE = /^[\x20-\x7e]$/;
 
-function nginxTokens(text: string): NginxToken[] | DirectiveRefusal {
+class NginxRefused {
+  constructor(readonly refusal: DirectiveRefusal) {}
+}
+
+function lexRefuse(line: number, directive: string, why: string): never {
+  throw new NginxRefused({ line, directive, why });
+}
+
+/** Where nginx ends a word, and the only thing that may follow a closing quote. */
+function endsWord(ch: string | undefined): boolean {
+  return ch === undefined || ch === ' ' || ch === '\t' || ch === '\n' || ch === ';' || ch === '{';
+}
+
+/** The length of the piece of an unquoted word at `i` (law 1), or a refusal. */
+function wordPiece(text: string, i: number, line: number): number {
+  const ch = text[i] as string;
+  if (NGINX_WORD_CHAR.test(ch)) return 1;
+  if (ch === '\\') {
+    if (NGINX_ESCAPED.test(text[i + 1] ?? '')) return 2;
+    lexRefuse(line, '(backslash)', 'a \\ outside a quote may only precede regex punctuation');
+  }
+  if (ch !== '$') lexRefuse(line, ch === '}' ? '}' : '(word)', `'${ch}' inside an unquoted word is not accepted`);
+  if (text[i + 1] !== '{') return 1;
+  const variable = NGINX_VARIABLE.exec(text.slice(i, i + 80));
+  if (variable === null) lexRefuse(line, '(variable)', 'a ${ must be a whole ${name}');
+  return variable[0].length;
+}
+
+/** An unquoted word from `start`: its end index. */
+function unquotedEnd(text: string, start: number, line: number): number {
+  let i = start;
+  while (!endsWord(text[i])) i += wordPiece(text, i, line);
+  return i;
+}
+
+/** A quoted word whose opening quote is at `start`: the index after its closing quote. */
+function quotedEnd(text: string, start: number, line: number): number {
+  const quote = text[start];
+  let i = start + 1;
+  while (text[i] !== quote) {
+    if (text[i] === undefined) lexRefuse(line, '(quote)', 'unbalanced quote');
+    if (text[i] === '\\') i++;
+    if (!PRINTABLE.test(text[i] ?? '')) lexRefuse(line, '(quote)', 'a quoted value is printable ASCII on one line');
+    i++;
+  }
+  if (!endsWord(text[i + 1])) lexRefuse(line, '(quote)', 'a closing quote must be followed by a blank, ; or {');
+  return i + 1;
+}
+
+function nginxTokens(text: string): NginxToken[] {
   const tokens: NginxToken[] = [];
   let line = 1;
   let i = 0;
   while (i < text.length) {
     const ch = text[i] as string;
-    if (ch === '\n') {
-      line++;
-      i++;
-    } else if (ch === ' ' || ch === '\t' || ch === '\r') {
+    if (ch === '\n') line++;
+    if (ch === '\n' || ch === ' ' || ch === '\t') {
       i++;
     } else if (ch === '#') {
       while (i < text.length && text[i] !== '\n') i++;
     } else if (ch === '{' || ch === '}' || ch === ';') {
-      tokens.push({ kind: ch, text: ch, line });
+      tokens.push({ kind: ch, text: ch, line, quoted: false });
       i++;
-    } else if (ch === '"' || ch === "'") {
-      const start = line;
-      let word = '';
-      i++;
-      while (i < text.length && text[i] !== ch) {
-        if (text[i] === '\\' && i + 1 < text.length) word += text[i++];
-        if (text[i] === '\n') line++;
-        word += text[i++];
-      }
-      if (i >= text.length) return { line: start, directive: '(quote)', why: 'unbalanced quote' };
-      i++;
-      tokens.push({ kind: 'word', text: word, line: start });
     } else {
-      let word = '';
-      while (i < text.length && !/[\s{};]/.test(text[i] as string)) {
-        if (text[i] === '$' && text[i + 1] === '{') {
-          const close = text.indexOf('}', i);
-          if (close === -1) return { line, directive: '(variable)', why: 'unterminated ${variable}' };
-          word += text.slice(i, close + 1);
-          i = close + 1;
-        } else {
-          word += text[i++];
-        }
-      }
-      tokens.push({ kind: 'word', text: word, line });
+      const quoted = ch === '"' || ch === "'";
+      const end = quoted ? quotedEnd(text, i, line) : unquotedEnd(text, i, line);
+      tokens.push({ kind: 'word', text: quoted ? text.slice(i + 1, end - 1) : text.slice(i, end), line, quoted });
+      i = end;
     }
   }
   return tokens;
 }
 
-function refuseNginx(text: string, mediaRoot: string | null): DirectiveRefusal | null {
+/** One statement (`words` closed by `closer`), judged against the list (laws 2 and 3). */
+function statementProblem(words: readonly NginxToken[], closer: NginxToken, mediaRoot: string | null): DirectiveRefusal | null {
+  const [head, ...rest] = words;
+  if (head === undefined) return { line: closer.line, directive: closer.text, why: 'empty statement' };
+  const rule = head.quoted || !Object.hasOwn(NGINX_DIRECTIVES, head.text) ? undefined : NGINX_DIRECTIVES[head.text];
+  if (rule === undefined) return { line: head.line, directive: head.text, why: 'not a directive the media include may carry' };
+  if (rule.block !== (closer.kind === '{')) {
+    return { line: head.line, directive: head.text, why: rule.block ? 'must open a block' : 'must not open a block' };
+  }
+  const why = rule.check(rest, mediaRoot);
+  return why === null ? null : { line: head.line, directive: head.text, why };
+}
+
+function parseNginx(text: string, mediaRoot: string | null): DirectiveRefusal | null {
   const tokens = nginxTokens(text);
-  if (!Array.isArray(tokens)) return tokens;
   let depth = 0;
   let words: NginxToken[] = [];
   for (const token of tokens) {
@@ -228,23 +339,24 @@ function refuseNginx(text: string, mediaRoot: string | null): DirectiveRefusal |
       depth--;
       continue;
     }
-    const [head, ...rest] = words;
-    if (head === undefined) return { line: token.line, directive: token.text, why: 'empty statement' };
-    const rule = NGINX_DIRECTIVES[head.text];
-    if (rule === undefined) return { line: head.line, directive: head.text, why: 'not a directive the media include may carry' };
-    if (rule.block !== (token.kind === '{')) {
-      return { line: head.line, directive: head.text, why: rule.block ? 'must open a block' : 'must not open a block' };
-    }
-    const why = rule.check(
-      rest.map(word => word.text),
-      mediaRoot,
-    );
-    if (why !== null) return { line: head.line, directive: head.text, why };
+    const refused = statementProblem(words, token, mediaRoot);
+    if (refused !== null) return refused;
     if (token.kind === '{') depth++;
     words = [];
   }
   if (words.length > 0) return { line: words[0]?.line ?? 0, directive: words[0]?.text ?? '', why: 'statement without ;' };
   return depth === 0 ? null : { line: tokens.at(-1)?.line ?? 0, directive: '{', why: 'unclosed block' };
+}
+
+function refuseNginx(text: string, mediaRoot: string | null): DirectiveRefusal | null {
+  if (text.includes('\0')) return { line: 1, directive: '(NUL)', why: 'the include contains a NUL byte' };
+  if (text.includes('\r')) return { line: 1, directive: '(CR)', why: 'the include contains a carriage return (the engine writes LF only)' };
+  try {
+    return parseNginx(text, mediaRoot);
+  } catch (error) {
+    if (error instanceof NginxRefused) return error.refusal;
+    throw error;
+  }
 }
 
 /** The first directive the include may not carry, or null when every one is allowed. */

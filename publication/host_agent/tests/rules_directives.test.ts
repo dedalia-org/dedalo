@@ -7,6 +7,7 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { parseNginx } from '../src/provision/init/parse/nginx';
 import { type RulesServer, refuseDirectives } from '../src/rules/directives';
 
 const ROOT = '/srv/media';
@@ -76,6 +77,10 @@ describe('apache', () => {
     ['<IfModule mod_x.c>', '3:<ifmodule>: unclosed section'],
     ['Require all granted \\', '2:(continuation): line continuations are not accepted'],
     ['Header set X "unclosed', '2:Header set X "unclosed: unbalanced quote'],
+    // Apache groups a word that starts with ' as one quoted value; this reader does not. A shape the two cut differently is refused, never read.
+    ["Alias '/x /srv/media' /etc", "2:Alias '/x /srv/media' /etc: a word starting with a single quote is not accepted (Apache groups it as a quoted value)"],
+    ["Alias /x '/srv/media/a b'", "2:Alias /x '/srv/media/a b': a word starting with a single quote is not accepted (Apache groups it as a quoted value)"],
+    ["Require all 'granted'", "2:Require all 'granted': a word starting with a single quote is not accepted (Apache groups it as a quoted value)"],
   ])('%s', (body, expected) => {
     expect(why('apache', body)).toBe(expected);
   });
@@ -123,7 +128,20 @@ describe('nginx', () => {
     ['location / { add_header X; }', '2:add_header: name value [always]'],
     ['location / { mp4 on; }', '2:mp4: takes no argument'],
     ['location { }', '2:location: takes [modifier] uri'],
-    ['location / { if { } }', '2:if: takes a condition'],
+    ['location / { if { } }', '2:if: only the file test `if (-f <path>)` or `if (!-f <path>)`'],
+    ['location / { if (-f /srv/media/x) extra { } }', '2:if: only the file test `if (-f <path>)` or `if (!-f <path>)`'],
+    ['location / { if (-f /etc/x) { } }', "2:if: path '/etc/x' is outside MEDIA_ROOT"],
+    ['location ~~ / { }', '2:location: the modifier is one of = ~ ~* ^~'],
+    ['location x { }', '2:location: a location without a modifier takes a /path'],
+    ['location ^~ x { }', '2:location: a prefix location takes a /path'],
+    ['location ~ "" { }', '2:location: takes a uri'],
+    ['location / { add_header X:y v; }', '2:add_header: the header name is letters, digits and - only'],
+    ['location / { return 404} }', "2:}: '}' inside an unquoted word is not accepted"],
+    ['location / { deny a"b; }', "2:(word): '\"' inside an unquoted word is not accepted"],
+    ['location / { deny a\\; }', '2:(backslash): a \\ outside a quote may only precede regex punctuation'],
+    ['location / { add_header X "a"b; }', '2:(quote): a closing quote must be followed by a blank, ; or {'],
+    ['location / { "deny" all; }', '2:deny: not a directive the media include may carry'],
+    ['location / { constructor; }', '2:constructor: not a directive the media include may carry'],
     ['location /;', '2:location: must open a block'],
     ['location / { deny all { } }', '2:deny: must not open a block'],
     ['location / { return 404;', '2:{: unclosed block'],
@@ -131,16 +149,209 @@ describe('nginx', () => {
     ['location / { return 404 }', '2:}: unbalanced block'],
     ['location / { ; }', '2:;: empty statement'],
     ['return 404', '2:return: statement without ;'],
-    ['add_header X "unclosed;', '2:(quote): unbalanced quote'],
-    ['deny ${x', '2:(variable): unterminated ${variable}'],
+    ['add_header X "unclosed;', '2:(quote): a quoted value is printable ASCII on one line'],
+    ['deny ${x', '2:(variable): a ${ must be a whole ${name}'],
   ])('%s', (body, expected) => {
     expect(why('nginx', body)).toBe(expected);
   });
 
+  test('a quote left open at the end, a NUL byte, a carriage return', () => {
+    expect(refuseDirectives('nginx', 'add_header X "unclosed', ROOT)).toEqual({ line: 1, directive: '(quote)', why: 'unbalanced quote' });
+    expect(refuseDirectives('nginx', 'deny all;\0', ROOT)?.directive).toBe('(NUL)');
+    expect(refuseDirectives('nginx', 'deny all;\r\n', ROOT)?.directive).toBe('(CR)');
+  });
+
   test('no MEDIA_ROOT: no path may be named', () => {
+    expect(why('nginx', 'location / { if (-f /srv/media/x) { } }', null)).toBe('2:if: this host has no MEDIA_ROOT, so the include may name no path');
     expect(why('nginx', 'location / { alias /srv/media/; }', null)).toBe(
       '2:alias: this host has no MEDIA_ROOT, so the include may name no path',
     );
+  });
+});
+
+/**
+ * RCX-114: THE NGINX CHECK IS AN ALLOWLIST PARSER, FAIL CLOSED. Root's `nginx -t` and the root
+ * master read the include with ngx_conf_read_token; a statement this module reads differently
+ * from nginx is a root door (the audit's `${` case: the old lexer ran to the next `}`, across
+ * `;` and newlines, while nginx ends that word at the `;`). So each text below — a directive
+ * nginx would see and the allowlist must not let through, or a token shape the engine never
+ * renders — is REFUSED, whatever the reason given.
+ */
+describe('nginx: hostile includes are refused (RCX-114)', () => {
+  const DOOR = 'access_log /etc/cron.d/dedalo_x;';
+  const HOSTILE: readonly (readonly [string, string])[] = [
+    ['the audit case: ${ swallowing to the next }', `location /m/ { add_header N\${x V; ${DOOR} location /m/q { } mp4; }`],
+    ['${ across a newline', `location /m/ { add_header N\${x V;\n${DOOR}\nlocation /m/q { } mp4; }`],
+    ['${ in the value', `location /m/ { add_header X \${a; ${DOOR} location /m/q { } mp4; }`],
+    ['${ in a return code position', `location /m/ { deny \${a; ${DOOR} location /m/q { } mp4; }`],
+    ['an unterminated ${ at the end', 'location /m/ { add_header X ${a; }'],
+    ['a ${} with a non-name inside', 'location /m/ { add_header X ${a b}; }'],
+    ['a backslash before ;', `location /m/ { add_header X a\\; ${DOOR} }`],
+    ['a backslash before {', 'location /m\\{ { return 404; }'],
+    ['a backslash before a space', 'location /m/ { add_header X a\\ b always; }'],
+    ['a backslash before a newline', 'location /m/ { add_header X a\\\nb always; }'],
+    ['a quote inside a word', `location /m/ { add_header X a"b; ${DOOR} "c; }`],
+    ["a single quote inside a word", `location /m/ { add_header X a'b; ${DOOR} 'c; }`],
+    ['a word glued to a closing quote', 'location /m/ { add_header X "a"b; }'],
+    ['a quote glued to a closing quote', `location /m/ { add_header X "a""b; ${DOOR} "; }`],
+    ['a comment glued to a closing quote', `location /m/ { add_header X "a"# ;\n${DOOR} }`],
+    ['a } inside a word', 'location /m/ { return 404} }'],
+    ['a # inside a word', `location /m/ { add_header X a#b; }`],
+    ['a newline inside a quote', `location /m/ { add_header X "a\n${DOOR}\nb"; }`],
+    ['a form feed (not a separator for nginx)', 'location /m/ { deny\fall; }'],
+    ['a vertical tab', 'location /m/ { deny\vall; }'],
+    ['a no-break space', 'location /m/ { deny all; }'],
+    ['a NUL byte', 'location /m/ { deny all;\0 }'],
+    ['a carriage return', 'location /m/ { deny all;\r\n}'],
+    ['a control byte in a quote', 'location /m/ { add_header X "a\u0001b"; }'],
+    ['a quoted directive name', 'location /m/ { "deny" all; }'],
+    ['a quoted location modifier', 'location "~" /m/ { return 404; }'],
+    ['an unknown location modifier', 'location ~~ /m/ { return 404; }'],
+    ['a named location', 'location @x { return 404; }'],
+    ['a location uri that is no path', 'location m/ { return 404; }'],
+    ['an if that is not a file test', 'location /m/ { if ($request_method = POST) { return 404; } }'],
+    ['an if on a file outside MEDIA_ROOT', 'location /m/ { if (-f /etc/shadow) { return 404; } }'],
+    ['an if with a .. segment', 'location /m/ { if (!-f /srv/media/../etc/x) { return 404; } }'],
+    ['an if without its closing )', 'location /m/ { if (!-f /srv/media/x { return 404; } }'],
+    ['an add_header name that is no header name', 'location /m/ { add_header X:y v; }'],
+    ['an add_header third word that is not always', 'location /m/ { add_header X v never; }'],
+    ['an alias through a variable outside MEDIA_ROOT', 'location /m/ { alias $document_root/x; }'],
+    ['an include', 'location /m/ { include /srv/media/x.conf; }'],
+    ['a directive hidden after a closing brace on one line', `location /m/ { return 404; } ${DOOR}`],
+  ];
+  for (const [name, body] of HOSTILE) {
+    test(name, () => {
+      expect(refuseDirectives('nginx', `# config-hash: x\n${body}\n`, ROOT)).not.toBeNull();
+    });
+  }
+
+  test('what the engine renders around those shapes still passes', () => {
+    const fine = [
+      'location ^~ /dedalo/media/ {',
+      `\tif (!-f ${ROOT}/.publication/pub/\${dd_s}_\${dd_i}) { return 404; }`,
+      `\tif (-f ${ROOT}/x) { return 404; }`,
+      `\talias ${ROOT}/$dd_path;`,
+      '\tlocation ~* ^/dedalo/media\\.v7/.+\\.(php|cgi)$ { deny all; return 404; }',
+      '\tlocation ~ "^/a/(?<dd_s>[a-z0-9]{1,8})\\"x;{}#$" { return 404; }',
+      '\tlocation = /dedalo/media/x { return 404; }',
+      '\tadd_header Content-Disposition $dedalo_svg_disposition always;',
+      "\tadd_header X-A 'b; c { } # d';",
+      '\tmp4;# a comment after a ;',
+      '}',
+    ].join('\n');
+    expect(why('nginx', fine)).toBeNull();
+  });
+});
+
+/**
+ * RCX-114, THE DIFFERENTIAL. The allowlist's lexer is its own (the module imports nothing); the
+ * package also holds a rule-for-rule port of nginx's tokenizer (init's parse/nginx.ts, after
+ * ngx_conf_read_token). Whatever the allowlist ACCEPTS, that port must read as a tree of listed
+ * directives only, each closed the way the list says, every `alias` under MEDIA_ROOT — over the
+ * hand corpus above and over generated texts that mix the shapes the two readers could cut
+ * differently (`${`, `\`, quotes, `#`, `}`, a form feed) with real root doors. A lexer that
+ * drifts from nginx again is red here whatever spelling the drift takes.
+ */
+describe('nginx: what the allowlist accepts, nginx reads as listed directives only (RCX-114)', () => {
+  const BLOCKS = new Set(['location', 'if']);
+  const SIMPLE = new Set(['return', 'deny', 'alias', 'add_header', 'mp4']);
+
+  /** Every directive of the tree nginx would build; throws when nginx would not parse the text. */
+  function asNginxReads(text: string): { name: string; args: readonly string[]; block: boolean }[] {
+    const out: { name: string; args: readonly string[]; block: boolean }[] = [];
+    const walk = (nodes: readonly ReturnType<typeof parseNginx>[number][]): void => {
+      for (const node of nodes) {
+        out.push({ name: node.name, args: node.args, block: node.block !== null });
+        if (node.block !== null) walk(node.block);
+      }
+    };
+    walk(parseNginx(text, 'include'));
+    return out;
+  }
+
+  /** The offence of an ACCEPTED text as nginx reads it, or null. */
+  function offence(text: string): string | null {
+    let seen: ReturnType<typeof asNginxReads>;
+    try {
+      seen = asNginxReads(text);
+    } catch (error) {
+      return `nginx would not parse it: ${error instanceof Error ? error.message : String(error)}`;
+    }
+    for (const directive of seen) {
+      const listed = directive.block ? BLOCKS.has(directive.name) : SIMPLE.has(directive.name);
+      if (!listed) return `nginx reads the directive '${directive.name}'${directive.block ? ' {' : ''}`;
+      if (directive.name === 'alias' && !(directive.args[0] ?? '').startsWith(`${ROOT}/`)) return `nginx reads alias '${directive.args[0]}'`;
+    }
+    return null;
+  }
+
+  // mulberry32: the same texts on every run.
+  function generator(seed: number): () => number {
+    let state = seed;
+    return () => {
+      state = (state + 0x6d2b79f5) | 0;
+      let t = Math.imul(state ^ (state >>> 15), 1 | state);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  const PIECES = ['a', 'N', 'x_1', '/m/', '$v', '${v}', '${', '${x', '}', '{', '\;', '\\ ', '\\.', '\\{', '"', "'", '"q r"', "'q;r'", '"a{2}"', '#', ';', ' ', '\f', '\n', ')', '~', '.+'];
+  const DOORS = ['access_log /etc/cron.d/x;', 'error_log /etc/cron.d/x;', 'include /etc/x;', 'alias /etc/;', 'root /;', 'load_module /tmp/x.so;'];
+
+  function generated(count: number): string[] {
+    const random = generator(0x114);
+    const pick = <T>(list: readonly T[]): T => list[Math.floor(random() * list.length)] as T;
+    const word = (): string => Array.from({ length: 1 + Math.floor(random() * 3) }, () => pick(PIECES)).join('');
+    const statement = (depth: number): string => {
+      const kind = Math.floor(random() * (depth < 2 ? 10 : 7));
+      if (kind === 0) return `add_header ${word()} ${word()};`;
+      if (kind === 1) return `add_header X ${word()} always;`;
+      if (kind === 2) return pick(['deny all;', 'return 404;', 'mp4;']);
+      if (kind === 3) return `alias ${ROOT}/${word()};`;
+      if (kind === 4) return pick(DOORS);
+      if (kind === 5) return `add_header N\${x V; ${pick(DOORS)} location /m/q { } mp4;`;
+      if (kind === 6) return `add_header X ${word()}; ${pick(DOORS)} ${word()};`;
+      const body = Array.from({ length: Math.floor(random() * 4) }, () => statement(depth + 1)).join(pick([' ', '\n']));
+      if (kind === 7) return `location ${word()} { ${body} }`;
+      if (kind === 8) return `location ${pick(['~', '~*', '^~', '='])} ${word()} { ${body} }`;
+      return `if (!-f ${ROOT}/${word()}) { ${body} }`;
+    };
+    return Array.from({ length: count }, () => Array.from({ length: 1 + Math.floor(random() * 3) }, () => statement(0)).join('\n'));
+  }
+
+  test('the property holds over 20 000 generated includes, and the generator reaches both sides', () => {
+    const texts = generated(20_000);
+    let accepted = 0;
+    let acceptedWithShapes = 0;
+    const offences: string[] = [];
+    for (const text of texts) {
+      if (refuseDirectives('nginx', text, ROOT) !== null) continue;
+      accepted++;
+      if (/[$"'\\]/.test(text)) acceptedWithShapes++;
+      const found = offence(text);
+      if (found !== null) offences.push(`${found} in ${JSON.stringify(text)}`);
+    }
+    expect(offences.slice(0, 5)).toEqual([]);
+    // Anti-vacuity: the generator writes includes the allowlist accepts (variables, quotes and
+    // escapes among them) and ones it refuses, and texts carrying a root door nginx WOULD read.
+    expect(accepted).toBeGreaterThan(500);
+    expect(acceptedWithShapes).toBeGreaterThan(100);
+    expect(texts.length - accepted).toBeGreaterThan(5_000);
+    const doorsNginxReads = texts.filter(text => {
+      try {
+        return asNginxReads(text).some(directive => directive.name === 'access_log' || directive.name === 'include');
+      } catch {
+        return false;
+      }
+    });
+    expect(doorsNginxReads.length).toBeGreaterThan(500);
+  });
+
+  test('the audit include: nginx reads access_log in it (the port agrees with nginx), the allowlist refuses it', () => {
+    const audit = 'location /m/ { add_header N${x V; access_log /etc/cron.d/dedalo_x; location /m/q { } mp4; }';
+    expect(asNginxReads(audit).map(directive => directive.name)).toEqual(['location', 'add_header', 'access_log', 'location', 'mp4']);
+    expect(refuseDirectives('nginx', audit, ROOT)).not.toBeNull();
+    expect(offence(audit)).toBe("nginx reads the directive 'access_log'");
   });
 });
 

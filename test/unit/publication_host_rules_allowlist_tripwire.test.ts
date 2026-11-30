@@ -20,6 +20,10 @@
  *      (Apache LoadModule / Include / piped ErrorLog / +ExecCGI / proxy RewriteRule; nginx
  *      load_module / include / error_log / access_log) is refused, naming that line.
  *
+ *   3b. NO DIRECTIVE RIDES INSIDE A TOKEN (RCX-114): a real nginx render plus a root door
+ *      wrapped in each token shape nginx cuts differently from a plain reader (`${`, a `\\`
+ *      before a separator, a quote inside or glued to a word, a form feed) is refused.
+ *
  *   4. THE HOST-WIDE NGINX MAP (provision init §13.3): the engine's buildNginxMap() passes the
  *      agent's closed map grammar (parseNginxMap) — for this install's media dir, and for a
  *      matrix of other media dirs / image folders (the envelope of each written with the
@@ -126,6 +130,33 @@ describe('the root doors stay closed', () => {
 				expect(refused?.line).toBe(include.split('\n').length);
 			});
 		}
+	}
+});
+
+/**
+ * RCX-114. Root reads the include with nginx's tokenizer; the agent's first lexer cut `${`
+ * differently (to the next `}`, across `;` and newlines) and a whole directive rode inside
+ * what it took for one word. The nginx check is now an allowlist PARSER, fail closed
+ * (directives.ts, the three laws). Pinned on a REAL render: a root door wrapped in each
+ * token shape the two readers could cut differently is refused — the full shape corpus is
+ * publication/host_agent/tests/rules_directives.test.ts.
+ */
+describe('nginx: a root door inside a token the two readers cut differently is refused (RCX-114)', () => {
+	const DOOR = 'access_log /etc/cron.d/evil;';
+	const WRAPPED: readonly (readonly [string, string])[] = [
+		['${ run to a later }', `location /m/ { add_header N\${x V; ${DOOR} location /m/q { } mp4; }`],
+		['${ across lines', `location /m/ { add_header N\${x V;\n${DOOR}\nlocation /m/q { } mp4; }`],
+		['a backslash before ;', `location /m/ { add_header X a\\; ${DOOR} }`],
+		['a quote inside a word', `location /m/ { add_header X a"b; ${DOOR} "c; }`],
+		['a quote glued to a quote', `location /m/ { add_header X "a""b; ${DOOR} "; }`],
+		['a form feed for a blank', `location /m/ { add_header X\fa b; ${DOOR} }`],
+	];
+	for (const [shape, text] of WRAPPED) {
+		test(shape, () => {
+			const include = render('nginx', ['image/thumb']);
+			expect(refuseDirectives('nginx', include, ROOT)).toBeNull();
+			expect(refuseDirectives('nginx', `${include}${text}\n`, ROOT)).not.toBeNull();
+		});
 	}
 });
 

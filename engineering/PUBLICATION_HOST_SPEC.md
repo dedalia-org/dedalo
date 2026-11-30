@@ -145,6 +145,12 @@ daemon on the publication host (`publication/host_agent/`, its own package, its 
    load, no include, no log or piped directive, no path outside MEDIA_ROOT. What remains
    runs at request time as the web-server user, the trust §2.6 already gives the paired
    engine.
+   The nginx check is an allowlist PARSER, fail closed (RCX-114): root reads the include
+   with nginx's own tokenizer, so a token is accepted only in a shape both readers cut the
+   same way (a `${` that is not a whole `${name}`, a `\` before a separator, a quote inside
+   or glued to a word, a byte that is not printable ASCII are refused, never interpreted), a
+   statement only when its unquoted first word is a listed directive, and its arguments only
+   in that directive's grammar (`if` is the file test under MEDIA_ROOT, nothing else).
    **Pushed release code never runs as the agent user.** The agent uid owns `rules/`
    (which root parses at configtest), holds the sudo configtest grant, the TLS server key
    and the bearer. Release code running as that uid could reach root, for example by

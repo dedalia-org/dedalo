@@ -427,12 +427,14 @@ async function rulesRows(scene: Scene): Promise<void> {
 			: buildPublicationHostNginxConf(input);
 	const hash = getPublicationHostConfigHash(scene.server, normalizePublicationHostInput(input));
 	// Directives the agent's ALLOWLIST accepts (publication/host_agent/src/rules/directives.ts: negative Options; a
-	// two-word location) that the SERVER refuses: the failure must reach configtest, or this
-	// row would prove the allowlist, not Review Focus 4.
+	// regex location, whose pattern is request-time trust) that the SERVER refuses (an unknown
+	// option; a regex PCRE cannot compile): the failure must reach configtest, or this row
+	// would prove the allowlist, not Review Focus 4. (`location ~~ …` was this row until the
+	// nginx check became an allowlist parser, RCX-114: an unknown modifier is refused there now.)
 	const broken =
 		scene.server === 'apache'
 			? `${text}\nOptions -DrillBogusOption\n`
-			: `${text}\nlocation ~~ /drill_bogus { deny all; }\n`;
+			: `${text}\nlocation ~ "/drill_bogus(" { deny all; }\n`;
 	const media = async (rel: string) =>
 		(await fetch(`http://127.0.0.1:${scene.webPort}${publicationHostMediaUrl()}/${rel}`)).status;
 	const apply = (body: Record<string, string>) =>
