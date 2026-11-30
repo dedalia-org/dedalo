@@ -182,16 +182,23 @@ describe('fapolicyd_gate', () => {
 
 	/** The gate's own test: the scratch directories are this account's, never root's — stubbed HERE only. */
 	const ROOTS_ALONE = 'root_only_dir() { :; }; ';
+	const restartsIn = (log: string) =>
+		readFileSync(log, 'utf8')
+			.split('\n')
+			.filter((line) => line === 'try-restart fapolicyd').length;
 
 	test('fapolicyd running, root: the file names the bootstrap runtimes and trees; fapolicyd is restarted once', () => {
 		const rules = dir('rules');
 		const fake = fakeSystemctl(true);
 		const gate = `${ROOTS_ALONE}FAPOLICYD_RULES_DIR='${rules}'; fapolicyd_gate 0 '${cache}' '${tree}' Darwin`;
-		const run = lib(gate, `${fake.bin}:/usr/bin:/bin`);
+		// The file as it stands WHILE the run holds it (it is withdrawn when the run ends).
+		const run = lib(`${gate}; cat '${join(rules, `${FAPOLICYD_RULES_PREFIX}installer.rules`)}'`, `${fake.bin}:/usr/bin:/bin`);
 		expect(run.code).toBe(0);
 		expect(run.stderr).toContain('fapolicyd is running: wrote');
+		expect(run.stderr).toContain('for this run only');
 		const real = (path: string) => lib(`cd '${path}' && pwd -P`).stdout.trim();
-		const text = readFileSync(join(rules, `${FAPOLICYD_RULES_PREFIX}installer.rules`), 'utf8');
+		const text = run.stdout;
+		expect(text.startsWith('# dedalo-fapolicyd-rules: installer\n')).toBe(true);
 		expect(text).toContain(`allow perm=execute all : dir=${real(cache)}/bun/\n`);
 		expect(text).toContain(`allow perm=execute all : dir=${real(cache)}/bun-shared/\n`);
 		expect(text).toContain(`allow perm=open dir=${real(cache)}/bun/ : dir=${real(tree)}/\n`);
@@ -202,12 +209,17 @@ describe('fapolicyd_gate', () => {
 				.filter((line) => !line.startsWith('#'))
 				.join('\n'),
 		).not.toMatch(/trust|perm=any/);
-		// Unchanged on a second run: no second restart.
-		expect(lib(gate, `${fake.bin}:/usr/bin:/bin`).code).toBe(0);
-		const restarts = readFileSync(fake.log, 'utf8')
-			.split('\n')
-			.filter((line) => line === 'try-restart fapolicyd');
-		expect(restarts.length).toBe(1);
+	});
+
+	test('a file already holding the same text is not rewritten and fapolicyd not restarted for it', () => {
+		const rules = dir('rules');
+		const fake = fakeSystemctl(true);
+		// Two gates in ONE run (the file is withdrawn when a run ends): the second finds it unchanged.
+		const gate = `${ROOTS_ALONE}FAPOLICYD_RULES_DIR='${rules}'; fapolicyd_gate 0 '${cache}' '${tree}' Darwin`;
+		const run = lib(`${gate}; cp '${fake.log}' '${fake.log}.one'; ${gate}; cp '${fake.log}' '${fake.log}.two'`, `${fake.bin}:/usr/bin:/bin`);
+		expect(run.code).toBe(0);
+		expect(restartsIn(`${fake.log}.one`)).toBe(1);
+		expect(restartsIn(`${fake.log}.two`)).toBe(1);
 	});
 
 	test('fapolicyd running, another account: refused and told to run as root — no rule for a Bun under its own cache (review 2c8d3d9bb9 F2)', () => {
@@ -293,6 +305,139 @@ describe('fapolicyd_gate', () => {
 				/^\s*_?[A-Za-z_]+="?[^#]*\$\((rule_dir|deps_user|cache_root)\b.*\$\(/.test(line),
 			);
 		expect(twice).toEqual([]);
+	});
+});
+
+/**
+ * C8 S4 F8 (RHEL 10.2): `40-dedalo-installer.rules` stayed on the host after the work install,
+ * unannounced, naming the checkout owner's package cache. It is for the bootstrap's own run: the
+ * run that holds it removes it, however it ends, and says so. Measured on the FILE and on what
+ * fapolicyd was asked (the fake systemctl's log), through the real gate + start_installer.
+ */
+describe("the bootstrap's rule file is withdrawn by the run that held it", () => {
+	const cache = dir('w_cache');
+	const tree = dir('w_tree');
+	const ROOTS_ALONE = 'root_only_dir() { :; }; ';
+	const setup = () => {
+		const rules = dir('w_rules');
+		const fake = fakeSystemctl(true);
+		const file = join(rules, `${FAPOLICYD_RULES_PREFIX}installer.rules`);
+		const gate = `${ROOTS_ALONE}FAPOLICYD_RULES_DIR='${rules}'; fapolicyd_gate 0 '${cache}' '${tree}' Darwin`;
+		const restarts = () =>
+			readFileSync(fake.log, 'utf8')
+				.split('\n')
+				.filter((line) => line === 'try-restart fapolicyd').length;
+		return { rules, file, gate, restarts, path: `${fake.bin}:/usr/bin:/bin` };
+	};
+
+	test('the installer runs WITH the file in place, its status is the run\'s, then the file is gone, fapolicyd re-read, and it is said', () => {
+		const at = setup();
+		const run = lib(
+			`${at.gate}; start_installer sh -c 'test -e "$1" && echo held; cat; exit 7' installer '${at.file}' </dev/null`,
+			at.path,
+		);
+		expect(run.stdout).toBe('held\n');
+		expect(run.code).toBe(7);
+		expect(existsSync(at.file)).toBe(false);
+		expect(at.restarts()).toBe(2); // read when written, read again when removed
+		expect(run.stderr).toContain(`fapolicyd: removed ${at.file}`);
+		expect(run.stderr).toContain("only let this installer's own Bun run");
+	});
+
+	test('a refusal after the gate (exit 3) withdraws it too', () => {
+		const at = setup();
+		const run = lib(`${at.gate}; test -e '${at.file}' && echo held; die 'a later step refused'; echo went-on`, at.path);
+		expect([run.code, run.stdout]).toEqual([3, 'held\n']);
+		expect(existsSync(at.file)).toBe(false);
+		expect(at.restarts()).toBe(2);
+	});
+
+	test('Ctrl-C before the installer starts: exit 130, withdrawn', () => {
+		const at = setup();
+		const run = lib(`${at.gate}; kill -INT $$; sleep 1; echo went-on`, at.path);
+		expect([run.code, run.stdout]).toEqual([130, '']);
+		expect(existsSync(at.file)).toBe(false);
+		expect(at.restarts()).toBe(2);
+	});
+
+	test('TERM: exit 143, withdrawn', () => {
+		const at = setup();
+		const run = lib(`${at.gate}; kill -TERM $$; sleep 1; echo went-on`, at.path);
+		expect([run.code, run.stdout]).toEqual([143, '']);
+		expect(existsSync(at.file)).toBe(false);
+	});
+
+	test('Ctrl-C while the installer runs is the installer\'s: the shell waits, exits with ITS status, then withdraws', () => {
+		const at = setup();
+		// The signal goes to the bootstrap shell BY PID (never $PPID: were the shell replaced, that is the test runner).
+		const run = lib(
+			`${at.gate}; start_installer sh -c '[ "$2" = "$$" ] || kill -INT "$2"; sleep 0.3; test -e "$1" && echo still-held; exit 5' installer '${at.file}' $$`,
+			at.path,
+		);
+		expect([run.code, run.stdout]).toEqual([5, 'still-held\n']);
+		expect(existsSync(at.file)).toBe(false);
+	});
+
+	test('fapolicyd not running: nothing held — the shell is REPLACED by the installer (same pid), nothing removed or restarted', () => {
+		const rules = dir('w_rules_off');
+		const fake = fakeSystemctl(false);
+		const yours = join(rules, `${FAPOLICYD_RULES_PREFIX}installer.rules`);
+		writeFileSync(yours, '# dedalo-fapolicyd-rules: installer\nleft from a run this one does not own\n');
+		const run = lib(
+			`FAPOLICYD_RULES_DIR='${rules}'; fapolicyd_gate 0 '${cache}' '${tree}' Darwin; echo $$; start_installer sh -c 'echo $$; exit 4'`,
+			`${fake.bin}:/usr/bin:/bin`,
+		);
+		const [shell, installer] = run.stdout.trim().split('\n');
+		expect(run.code).toBe(4);
+		expect(shell).toMatch(/^\d+$/);
+		expect(installer).toBe(shell as string);
+		expect(existsSync(yours)).toBe(true);
+		expect(readFileSync(fake.log, 'utf8')).not.toContain('restart');
+	});
+
+	test('holding the file the installer is a CHILD (another pid): the shell outlives it to withdraw', () => {
+		const at = setup();
+		const run = lib(`${at.gate}; echo $$; start_installer sh -c 'echo $$'`, at.path);
+		const [shell, installer] = run.stdout.trim().split('\n');
+		expect(run.code).toBe(0);
+		expect(installer).not.toBe(shell as string);
+		expect(existsSync(at.file)).toBe(false);
+	});
+
+	test('a file of that name that stopped being Dédalo\'s during the run is left alone', () => {
+		const at = setup();
+		const run = lib(`${at.gate}; printf '%s\\n' '# mine' 'allow perm=any all : all' > '${at.file}'`, at.path);
+		expect(run.code).toBe(0);
+		expect(readFileSync(at.file, 'utf8')).toBe('# mine\nallow perm=any all : all\n');
+		expect(at.restarts()).toBe(1);
+	});
+
+	test('a withdrawal that fails never changes the status, and gives the two commands', () => {
+		const rules = dir('w_rules_fail');
+		const bin = dir('bin_fail');
+		// is-active: running; the first try-restart (after the write) works, the second fails.
+		writeFileSync(
+			join(bin, 'systemctl'),
+			`#!/bin/sh\ncase "$1" in is-active) exit 0 ;; esac\n[ -e "${bin}/once" ] && exit 1\n: > "${bin}/once"\nexit 0\n`,
+		);
+		chmodSync(join(bin, 'systemctl'), 0o755);
+		const run = lib(
+			`${ROOTS_ALONE}FAPOLICYD_RULES_DIR='${rules}'; fapolicyd_gate 0 '${cache}' '${tree}' Darwin; start_installer sh -c 'exit 0'`,
+			`${bin}:/usr/bin:/bin`,
+		);
+		expect(run.code).toBe(0);
+		expect(run.stderr).toContain('did not restart');
+		expect(run.stderr).toContain('systemctl try-restart fapolicyd');
+		expect(run.stderr).not.toContain('fapolicyd: removed');
+	});
+
+	test('install.sh hands over through start_installer, and nowhere else execs the installer', () => {
+		const source = readFileSync(INSTALL_SH, 'utf8');
+		const code = source.split('\n').filter((line) => !line.trimStart().startsWith('#'));
+		expect(code.filter((line) => /scripts\/install\.ts" "\$@"/.test(line))).toEqual([
+			'start_installer "$BUN" --no-env-file --no-install --config="$CONFIG" "$SRC/scripts/install.ts" "$@"',
+		]);
+		expect(code.filter((line) => /^\s*(\[.*\|\| )?exec /.test(line)).length).toBe(1);
 	});
 });
 

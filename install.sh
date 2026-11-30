@@ -52,11 +52,15 @@
 #      fapolicyd's 41-shared-obj, whose deny of every untrusted shared
 #      library no later rule can undo (campaign C7: the one package with a
 #      native library, EPERM); a dependency failure there
-#      is named as fapolicyd, not as the network. Another account than root
+#      is named as fapolicyd, not as the network. The file is for this run
+#      only: the bootstrap removes it when the installer ends, however it
+#      ends (campaign C8: it stayed behind, unannounced). Another account than root
 #      is refused and told to run as root (no rule for a Bun under a cache
 #      an unprivileged account writes);
 #   5. `exec bun scripts/install.ts <your arguments>` — stdin and the terminal
-#      are the installer's; your arguments reach it unchanged. Bun starts with
+#      are the installer's; your arguments reach it unchanged (holding the
+#      fapolicyd rule file of step 4 the installer is a child instead, so
+#      the shell can remove the file afterwards; same stdin, terminal, status). Bun starts with
 #      --no-env-file (no stray .env), --no-install and the release's own
 #      bunfig (never one from the directory you run this in).
 #
@@ -93,6 +97,8 @@ SUPPORTED_PRODUCTION_WORDS='Ubuntu 26.04 LTS, Debian 13 (trixie), RHEL / Rocky L
 # publication/host_agent/src/provision/fapolicyd_rules.ts (gate-held equal).
 FAPOLICYD_RULES_DIR=/etc/fapolicyd/rules.d
 FAPOLICYD_RULES_PREFIX=40-dedalo-
+# Set by fapolicyd_gate once this run holds the bootstrap's rule file (fapolicyd_withdraw removes it).
+FAPOLICYD_HELD=
 
 die() {
 	printf 'install.sh: %s\n' "$*" >&2
@@ -571,10 +577,54 @@ fapolicyd_gate() {
 		fi
 	fi
 	_text=$(fapolicyd_rules_text installer "install.sh (the installer's bootstrap)" "$_runtimes" "$_trees") || exit 3
+	# From here the file is this run's to withdraw, however the run ends (fapolicyd_withdraw): the
+	# trap is armed BEFORE the write, so a write that dies half-way is still cleaned up.
+	FAPOLICYD_HELD=1
+	trap fapolicyd_withdraw EXIT
+	trap 'exit 130' INT
+	trap 'exit 143' TERM
+	trap 'exit 129' HUP
 	if fapolicyd_write_rules "$FAPOLICYD_RULES_DIR" installer "$_text"; then
-		say "fapolicyd is running: wrote $FAPOLICYD_RULES_DIR/${FAPOLICYD_RULES_PREFIX}installer.rules (Bun under $2 may run and open the release — by directory, no trust entry) and restarted fapolicyd to read it"
+		say "fapolicyd is running: wrote $FAPOLICYD_RULES_DIR/${FAPOLICYD_RULES_PREFIX}installer.rules (Bun under $2 may run and open the release — by directory, no trust entry) and restarted fapolicyd to read it. It is for this run only: it is removed when the installer ends"
 		systemctl try-restart fapolicyd || die "fapolicyd did not restart with $FAPOLICYD_RULES_DIR/${FAPOLICYD_RULES_PREFIX}installer.rules — read why: systemctl status fapolicyd; fagenrules --check"
 	fi
+}
+
+# fapolicyd_withdraw: the bootstrap's rule file is for the bootstrap's own run (C8 S4 F8: it stayed
+# on the host after the install, unannounced, naming the checkout owner's package cache). Nothing
+# that runs afterwards needs it — the instance has its own Bun under /opt/dedalo/bun and its own
+# rule file (40-dedalo-instance-<i>.rules), and the next `sh install.sh` writes this one again —
+# so the run that held it removes it and has fapolicyd read its rules again, on every way out
+# (the EXIT trap fapolicyd_gate arms; INT, TERM and HUP exit through it). Only Dédalo's file (its
+# first line) is removed. It never fails the run: it executes while the shell is already
+# exiting, so what it could not do is said, with the two commands.
+fapolicyd_withdraw() {
+	[ -n "$FAPOLICYD_HELD" ] || return 0
+	FAPOLICYD_HELD=
+	_held=$FAPOLICYD_RULES_DIR/${FAPOLICYD_RULES_PREFIX}installer.rules
+	rm -f "$_held.new" 2>/dev/null || true
+	[ -e "$_held" ] || return 0
+	[ "$(head -n 1 "$_held" 2>/dev/null)" = '# dedalo-fapolicyd-rules: installer' ] || return 0
+	if rm -f "$_held" 2>/dev/null && systemctl try-restart fapolicyd 2>/dev/null; then
+		say "fapolicyd: removed $_held and restarted fapolicyd — that file only let this installer's own Bun run; an installed instance keeps its own rule file (${FAPOLICYD_RULES_PREFIX}instance-<instance>.rules)"
+	else
+		say "fapolicyd: $_held could not be removed, or fapolicyd did not restart. It is no longer needed (it only let this installer's own Bun run) — as root: rm -f $_held && systemctl try-restart fapolicyd"
+	fi
+	return 0
+}
+
+# start_installer <argv…>: the installer takes over. Without a rule file to withdraw the shell is
+# REPLACED (exec: stdin, the terminal and the exit status are the installer's, nothing of the
+# bootstrap stays). Holding the rule file, the shell must outlive the installer to remove it: the
+# installer runs as its foreground child with the same stdin and terminal, Ctrl-C is the
+# installer's to answer (the shell only notes it — a caught signal, never an ignored one, which
+# the child would inherit), and the shell exits with the installer's status through the trap.
+start_installer() {
+	[ -n "$FAPOLICYD_HELD" ] || exec "$@"
+	trap : INT
+	_status=0
+	"$@" || _status=$?
+	exit "$_status"
 }
 
 # root_bun_env <uid> <cache>: as root, the installer's own Bun keeps nothing in /root/.bun —
@@ -737,4 +787,4 @@ main() {
 parse_args "$@"
 shift $(($# - REST_COUNT))
 main "$@"
-exec "$BUN" --no-env-file --no-install --config="$CONFIG" "$SRC/scripts/install.ts" "$@"
+start_installer "$BUN" --no-env-file --no-install --config="$CONFIG" "$SRC/scripts/install.ts" "$@"

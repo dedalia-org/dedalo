@@ -135,6 +135,11 @@ describe('install.sh is a POSIX bootstrap (b)', () => {
 		expect(code(INSTALL_SH).filter((line) => /\bdocker\b|\bread\s+-r?\s*\w/.test(line))).toEqual(
 			[],
 		);
-		expect(INSTALL_SH).toMatch(/^exec "\$BUN" .*"\$SRC\/scripts\/install\.ts" "\$@"$/m);
+		// The hand-over is the script's last line: start_installer execs the TypeScript installer (or,
+		// holding the fapolicyd rule file, runs it as its foreground child — install_bootstrap_fapolicyd).
+		expect(INSTALL_SH.trimEnd().split('\n').at(-1)).toMatch(
+			/^start_installer "\$BUN" .*"\$SRC\/scripts\/install\.ts" "\$@"$/,
+		);
+		expect(INSTALL_SH).toMatch(/^\t\[ -n "\$FAPOLICYD_HELD" \] \|\| exec "\$@"$/m);
 	});
 });
