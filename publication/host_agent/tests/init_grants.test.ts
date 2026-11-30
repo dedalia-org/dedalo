@@ -7,11 +7,17 @@
 import { describe, expect, test } from 'bun:test';
 import type { ExecResult } from '../src/provision/exec_contract';
 import {
+	createDatabaseStatement,
+	databasesLines,
 	grantExcess,
 	grantsLines,
+	judgeDatabases,
 	judgeGrants,
+	parseDatabases,
 	parseGrants,
+	patternMatches,
 	SHOW_GRANTS_BY_HAND,
+	unescapeBatch,
 } from '../src/provision/init/grants';
 
 const HASH = '*2470C0C06DEE42FD1618BB99005ADCA2EC9D1E19';
@@ -19,9 +25,13 @@ const USAGE = `GRANT USAGE ON *.* TO \`web_ro\`@\`localhost\` IDENTIFIED BY PASS
 /** The databases the APIs read, as the run wrote them. */
 const MUSEUM = ['web_museum'];
 const WEB = ['web'];
+/**
+ * A `SHOW GRANTS` answer AS THE DOOR RECEIVES IT: the client's batch mode writes every backslash
+ * of a row twice (`web\_museum` arrives as `web\\_museum`). The lines are given as MariaDB sends them.
+ */
 const answer = (...lines: string[]): ExecResult => ({
 	code: 0,
-	stdout: `${lines.join('\n')}\n`,
+	stdout: `${lines.join('\n').replaceAll('\\', '\\\\')}\n`,
 	stderr: '',
 });
 
@@ -148,6 +158,8 @@ describe('judgeGrants', () => {
 				what: 'SELECT on every database (*.*)',
 				revoke: "REVOKE SELECT ON *.* FROM 'web_ro'@'localhost';",
 				scope: true,
+				// the wide grant is the only way the account reads web_museum: the GRANT comes first
+				before: ["GRANT SELECT ON `web\\_museum`.* TO 'web_ro'@'localhost';"],
 			},
 		]);
 		// a database the draft never named (beside the right one: only the other is named)
@@ -155,9 +167,10 @@ describe('judgeGrants', () => {
 			'GRANT SELECT ON `web\\_museum`.* TO `web_ro`@`localhost`\nGRANT SELECT ON `dedalo\\_work`.* TO `web_ro`@`localhost`',
 		);
 		expect(other.map((row) => row.what)).toEqual([
-			'SELECT on `dedalo\\_work`.*: a database the draft does not name',
+			'SELECT on `dedalo\\_work`.*: a database the public APIs do not read',
 		]);
 		expect(other[0]?.revoke).toBe("REVOKE SELECT ON `dedalo\\_work`.* FROM 'web_ro'@'localhost';");
+		expect(other[0]?.before).toBeUndefined();
 		// a pattern: unescaped _ or % matches more than the named database
 		for (const pattern of ['`web_museum`.*', '`web%`.*', '`%`.*'])
 			expect(scoped(`GRANT SELECT ON ${pattern} TO \`web_ro\`@\`localhost\``)[0]?.what).toContain(
@@ -167,12 +180,80 @@ describe('judgeGrants', () => {
 		expect(
 			judgeGrants(answer(USAGE, 'GRANT SELECT ON `web\\_museum`.`t` TO `web_ro`@`localhost`'), MUSEUM),
 		).toEqual({ kind: 'read_only' });
+		// …written as MariaDB writes a table-level grant: the database name literal, `_` no wildcard
+		expect(
+			judgeGrants(answer(USAGE, 'GRANT SELECT ON `web_museum`.`t` TO `web_ro`@`localhost`'), MUSEUM),
+		).toEqual({ kind: 'read_only' });
 		// the warning says it READS too much (not that it can change things)
 		const lines = grantsLines('web_ro', judgeGrants(answer('GRANT SELECT ON *.* TO `web_ro`@`h`'), MUSEUM));
 		expect(lines[0]).toStartWith(
 			'WARNING: the MariaDB account web_ro can read more than the databases the public APIs publish.',
 		);
 		expect(lines).toContain("    REVOKE SELECT ON *.* FROM 'web_ro'@'h';");
+	});
+
+	// C6 Ubuntu 24.04 F3 / Debian 13: init's own GRANT (`web\_museo`) came back through the
+	// client's batch mode as `web\\_museo`, was read as another database, and the REVOKE printed
+	// for it (with the doubled backslash) named no grant: ERROR 1141.
+	test('the grant init itself printed is read as the named database, as the batch client writes it', () => {
+		const stdout =
+			"GRANT USAGE ON *.* TO `museo_ro`@`localhost` IDENTIFIED BY PASSWORD '*X'\n" +
+			'GRANT SELECT ON `museo\\\\_web`.* TO `museo_ro`@`localhost`\n';
+		expect(stdout).toContain('`museo\\\\_web`'); // two backslashes on the wire
+		expect(judgeGrants({ code: 0, stdout, stderr: '' }, ['museo_web'])).toEqual({ kind: 'read_only' });
+		expect(parseGrants(stdout).grants[1]?.object).toBe('`museo\\_web`.*'); // one, as a statement needs it
+	});
+
+	test('unescapeBatch undoes exactly what the batch client escapes', () => {
+		expect(unescapeBatch('a\\\\_b')).toBe('a\\_b');
+		expect(unescapeBatch('a\\tb\\nc\\0d')).toBe('a\tb\nc\0d');
+		expect(unescapeBatch('a\\\\\\\\b')).toBe('a\\\\b');
+		expect(unescapeBatch('a\\_b')).toBe('a\\_b'); // not a pair the client writes: left as it is
+		// a row whose value held a line break is one row still, and fits no grammar
+		expect(parseGrants('GRANT SELECT ON `a\\nGRANT ALL ON *.* TO x`.* TO `u`@`h`\n')).toEqual({
+			grants: [],
+			roles: [],
+			unread: 1,
+		});
+	});
+
+	test('a REVOKE never takes away the read the APIs need: the narrow GRANT is printed first', () => {
+		const excessOf = (...lines: string[]) => {
+			const verdict = judgeGrants(answer(USAGE, ...lines), MUSEUM);
+			return verdict.kind === 'excess' ? verdict.excess : [];
+		};
+		// `web_museum` written without \_ : a pattern, and the only grant that reads web_museum
+		const bare = excessOf('GRANT SELECT ON `web_museum`.* TO `web_ro`@`localhost`');
+		expect(bare).toHaveLength(1);
+		expect(bare[0]?.revoke).toBe("REVOKE SELECT ON `web_museum`.* FROM 'web_ro'@'localhost';");
+		expect(bare[0]?.before).toEqual(["GRANT SELECT ON `web\\_museum`.* TO 'web_ro'@'localhost';"]);
+		// the exact grant is already there: the wide one can go on its own
+		const both = excessOf(
+			'GRANT SELECT ON `web\\_museum`.* TO `web_ro`@`localhost`',
+			'GRANT SELECT ON *.* TO `web_ro`@`localhost`',
+		);
+		expect(both.map((row) => row.before)).toEqual([undefined]);
+		// a pattern that does not match the named database takes nothing needed
+		expect(excessOf('GRANT SELECT ON `shop%`.* TO `web_ro`@`localhost`')[0]?.before).toBeUndefined();
+		// no REVOKE ever names an exact grant on a named database
+		for (const row of [...bare, ...both]) expect(row.revoke).not.toContain('`web\\_museum`.*');
+
+		const lines = grantsLines('web_ro', { kind: 'excess', excess: bare });
+		const grant = lines.indexOf("    GRANT SELECT ON `web\\_museum`.* TO 'web_ro'@'localhost';");
+		const revoke = lines.indexOf("    REVOKE SELECT ON `web_museum`.* FROM 'web_ro'@'localhost';");
+		expect(grant).toBeGreaterThan(0);
+		expect(revoke).toBeGreaterThan(grant);
+		expect(lines.join('\n')).toContain('the GRANT first');
+	});
+
+	test('patternMatches reads _ % and their escaped forms as MariaDB does', () => {
+		expect(patternMatches('web\\_museum', 'web_museum')).toBe(true);
+		expect(patternMatches('web\\_museum', 'webXmuseum')).toBe(false);
+		expect(patternMatches('web_museum', 'webXmuseum')).toBe(true);
+		expect(patternMatches('web%', 'web_museum')).toBe(true);
+		expect(patternMatches('web\\%', 'web_museum')).toBe(false);
+		expect(patternMatches('a.b', 'aXb')).toBe(false);
+		expect(patternMatches('%', 'anything')).toBe(true);
 	});
 
 	test('not answered → a note that says why in words, never what the client printed', () => {
@@ -251,5 +332,69 @@ describe('grantsLines', () => {
 		);
 		expect(lines).toContain(`    ${SHOW_GRANTS_BY_HAND}`);
 		expect(lines.some((line) => line.startsWith('WARNING'))).toBe(false);
+	});
+});
+
+describe('judgeDatabases: do the named databases exist, asked as the account', () => {
+	const shown = (...names: string[]): ExecResult => ({
+		code: 0,
+		stdout: `${['information_schema', ...names].join('\n')}\n`,
+		stderr: '',
+	});
+	const SELECT_MUSEUM = answer(USAGE, 'GRANT SELECT ON `web\\_museum`.* TO `web_ro`@`localhost`');
+
+	test('every named database is listed → present, and nothing is said', () => {
+		const verdict = judgeDatabases(shown('web_museum'), SELECT_MUSEUM, MUSEUM);
+		expect(verdict).toEqual({ kind: 'present' });
+		expect(databasesLines('web_ro', ['localhost'], verdict)).toEqual([]);
+	});
+
+	// C6 F1: the database named at init did not exist; the last screen warned about the GRANT instead.
+	test('granted but not listed → it does not exist yet: the CREATE DATABASE, never a REVOKE', () => {
+		const verdict = judgeDatabases(shown(), SELECT_MUSEUM, MUSEUM);
+		expect(verdict).toEqual({ kind: 'missing', missing: [{ name: 'web_museum', granted: true }] });
+		const lines = databasesLines('web_ro', ['localhost'], verdict);
+		expect(lines[0]).toStartWith('WARNING: the MariaDB database web_museum does not exist yet.');
+		expect(lines[0]).toContain('Nothing is wrong with the account web_ro');
+		expect(lines).toContain('    CREATE DATABASE IF NOT EXISTS `web_museum` CHARACTER SET utf8mb4;');
+		expect(lines.join('\n')).not.toContain('REVOKE');
+		expect(lines.join('\n')).not.toContain('GRANT');
+		// and the grants themselves are read as read-only: no second warning
+		expect(judgeGrants(SELECT_MUSEUM, MUSEUM)).toEqual({ kind: 'read_only' });
+	});
+
+	test('not listed and no SELECT covers it → the CREATE DATABASE and the GRANT, at each host part', () => {
+		const verdict = judgeDatabases(shown('web_museum'), SELECT_MUSEUM, ['web_museum', 'web_shop']);
+		expect(verdict).toEqual({ kind: 'missing', missing: [{ name: 'web_shop', granted: false }] });
+		const lines = databasesLines('web_ro', ['localhost', '127.0.0.1'], verdict);
+		expect(lines[0]).toStartWith('WARNING: the MariaDB account web_ro cannot read the database web_shop');
+		expect(lines).toContain('    CREATE DATABASE IF NOT EXISTS `web_shop` CHARACTER SET utf8mb4;');
+		expect(lines).toContain("    GRANT SELECT ON `web\\_shop`.* TO 'web_ro'@'localhost';");
+		expect(lines).toContain("    GRANT SELECT ON `web\\_shop`.* TO 'web_ro'@'127.0.0.1';");
+	});
+
+	test('a wide grant (*.* or a pattern) covers the name: a missing database is "does not exist yet"', () => {
+		for (const grant of ['GRANT SELECT ON *.* TO `web_ro`@`h`', 'GRANT SELECT ON `web%`.* TO `web_ro`@`h`']) {
+			expect(judgeDatabases(shown(), answer(grant), MUSEUM), grant).toEqual({
+				kind: 'missing',
+				missing: [{ name: 'web_museum', granted: true }],
+			});
+		}
+	});
+
+	test('MariaDB did not answer → unknown, and nothing is said (the grants note says why)', () => {
+		const verdict = judgeDatabases({ code: 1, stdout: '', stderr: 'ERROR 1045' }, SELECT_MUSEUM, MUSEUM);
+		expect(verdict).toEqual({ kind: 'unknown' });
+		expect(databasesLines('web_ro', ['localhost'], verdict)).toEqual([]);
+	});
+
+	test('parseDatabases keeps names only; createDatabaseStatement is the one spelling', () => {
+		expect(parseDatabases('information_schema\nweb_museum\n\nbad`name\nwith space\n')).toEqual([
+			'information_schema',
+			'web_museum',
+		]);
+		expect(createDatabaseStatement('web_museum')).toBe(
+			'CREATE DATABASE IF NOT EXISTS `web_museum` CHARACTER SET utf8mb4;',
+		);
 	});
 });

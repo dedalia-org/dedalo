@@ -10,7 +10,9 @@
  *   3. the database names, ONLY when the draft names none;
  *   4. why the account is the APIs' own and read-only, then its name; for v1, Enter keeps that
  *      same account (a different one is typed only when v1 must connect as another);
- *   5. the exact CREATE USER / GRANT SELECT statements for what was just answered;
+ *   5. whether each named database exists (asked of MariaDB through its local socket, never of
+ *      the operator), then the exact CREATE DATABASE (only for a missing one) / CREATE USER /
+ *      GRANT SELECT statements for what was just answered;
  *   6. the password, once per account, then v1's access code.
  *
  * `v1 API entity` is not asked: the work system knows its own entity name and carries it in the
@@ -51,6 +53,12 @@ export interface ApiNeed {
 	readonly v2: boolean;
 	/** v1's configuration is to be written in this run, with the transport its decision settled. */
 	readonly v1: { readonly transport: 'socket' | 'tcp' } | null;
+	/**
+	 * The databases MariaDB's administrator sees through that local socket file (exec door
+	 * mariadbAdminDatabases), or null when MariaDB did not answer init. Absent in a census of the
+	 * questions: nothing is asked of MariaDB then.
+	 */
+	readonly existing?: (socket: string) => readonly string[] | null;
 }
 
 export interface ApiTyped {
@@ -192,6 +200,16 @@ function accountUses(
 	return [...uses].map(([user, use]) => ({ user, ...use }));
 }
 
+/**
+ * The databases that exist where this account's APIs reach MariaDB — asked of MariaDB itself,
+ * never of the operator — or null when it is not on this server's socket, or did not answer.
+ */
+function existingFor(use: AccountUse, need: ApiNeed): readonly string[] | null {
+	const socket = use.connections.find((connection) => connection.socket !== null)?.socket;
+	if (need.existing === undefined || socket === undefined || socket === null) return null;
+	return need.existing(socket);
+}
+
 async function converse(ask: Asker, need: ApiNeed): Promise<ApiTyped> {
 	const apis = [
 		...(need.v2 ? (['v2'] as const) : []),
@@ -225,7 +243,7 @@ async function converse(ask: Asker, need: ApiNeed): Promise<ApiTyped> {
 			? null
 			: { user: v1User, connection: v1Conn, db: v1Db },
 	);
-	for (const use of uses) ask.say(accountStatementLines(use));
+	for (const use of uses) ask.say(accountStatementLines(use, existingFor(use, need)));
 
 	// The secrets: one password per account, then v1's access code.
 	const password = await ask.secret(API_QUESTIONS.v2.password);

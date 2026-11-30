@@ -11,7 +11,8 @@
  *      machine, no redirect followed, short timeouts): ok, or what is wrong and what to do;
  *   2. an API that is NOT INSTALLED YET (a first install: the work system pushed no release) is
  *      said to be exactly that — its addresses are listed, not fetched, and no line is "wrong";
- *   3. whether the APIs' MariaDB account is really read-only (grants.ts);
+ *   3. whether the APIs' MariaDB account is really read-only, and whether every database it
+ *      must read exists (grants.ts);
  *   4. the pairing state, and the next step: the panel's First use.
  *
  * The screen never changes the run's exit code: the install converged; what it says is what the
@@ -24,8 +25,9 @@ import { PUBLIC_PROBE_ADDRESS_PATTERN } from '../exec_contract';
 import type { AgentLayout } from '../layout';
 import type { PublicUrl } from '../public_urls';
 import { publicApiUrls } from '../public_urls';
-import type { GrantsVerdict } from './grants';
-import { grantsLines, judgeGrants } from './grants';
+import { accountHostPart } from './api_config';
+import type { DatabasesVerdict, GrantsVerdict } from './grants';
+import { databasesLines, grantsLines, judgeDatabases, judgeGrants } from './grants';
 import type { ProbeAnswer, ProbeContext, ProbeVerdict } from './public_probe';
 import { certificateRefused, connectionRefused, judgeProbe, readProbe } from './public_probe';
 import type { Vhost } from './types';
@@ -186,6 +188,23 @@ function pairingLines(state: PairingState, pairName: string): string[] {
 	];
 }
 
+/** What MariaDB said about one account the run wrote: what it may do, and whether its databases are there. */
+export interface AccountVerdicts {
+	readonly user: string;
+	readonly verdict: GrantsVerdict;
+	readonly databases: DatabasesVerdict;
+	/** The host part the account connects from (api_config.ts accountHostPart): what a printed GRANT names. */
+	readonly hostPart: string;
+}
+
+/** The lines of one account: its grants, then any named database it cannot see. */
+function accountLines(account: AccountVerdicts): string[] {
+	return [
+		...grantsLines(account.user, account.verdict),
+		...databasesLines(account.user, [account.hostPart], account.databases),
+	];
+}
+
 export interface FinalScreen {
 	/** The site's target, or null when the instance declares no site (nothing public to fetch). */
 	readonly target: ProbeTarget | null;
@@ -194,7 +213,7 @@ export interface FinalScreen {
 	readonly installed: { readonly v2: boolean; readonly v1: boolean | null };
 	/** The fetched entries (only those of an installed API). */
 	readonly probed: ProbeOutcome;
-	readonly grants: readonly { readonly user: string; readonly verdict: GrantsVerdict }[];
+	readonly grants: readonly AccountVerdicts[];
 	readonly pairing: PairingState;
 	readonly pairName: string;
 }
@@ -229,7 +248,7 @@ function addressLines(screen: FinalScreen): string[] {
 export function finalScreenLines(screen: FinalScreen): string[] {
 	return [
 		...addressLines(screen),
-		...screen.grants.flatMap(({ user, verdict }) => grantsLines(user, verdict)),
+		...screen.grants.flatMap(accountLines),
 		...pairingLines(screen.pairing, screen.pairName),
 	];
 }
@@ -246,6 +265,8 @@ export interface GrantsAccount {
 export interface FinalScreenPorts {
 	readonly probe: (request: PublicProbeRequest) => ExecResult;
 	readonly grants: (request: GrantsRequest) => ExecResult;
+	/** `SHOW DATABASES` as that same account: asked only once its grants answered. */
+	readonly databases: (request: GrantsRequest) => ExecResult;
 	/** lstat, never followed: is a path there? */
 	readonly exists: (path: string) => boolean;
 }
@@ -260,13 +281,28 @@ export interface FinalScreenInput {
 	readonly rerun: string;
 }
 
+/**
+ * One account, asked twice AS ITSELF: what it may do, then which databases it sees. The second
+ * question is put only when the first was answered (an account MariaDB refuses gets ONE note,
+ * not two), and a named database it cannot see is said as that — never as a grant problem.
+ */
+function accountVerdicts(account: GrantsAccount, ports: FinalScreenPorts): AccountVerdicts {
+	const answered = ports.grants(account.request);
+	return {
+		user: account.request.user,
+		verdict: judgeGrants(answered, account.databases),
+		databases:
+			answered.code === 0
+				? judgeDatabases(ports.databases(account.request), answered, account.databases)
+				: { kind: 'unknown' },
+		hostPart: accountHostPart(account.request),
+	};
+}
+
 /** The screen of a converged run: what is installed, the fetches, the grants. */
 export function buildFinalScreen(input: FinalScreenInput, ports: FinalScreenPorts): FinalScreen {
 	const { layout, pairing, pairName } = input;
-	const grants = input.accounts.map((account) => ({
-		user: account.request.user,
-		verdict: judgeGrants(ports.grants(account.request), account.databases),
-	}));
+	const grants = input.accounts.map((account) => accountVerdicts(account, ports));
 	const site = layout.site;
 	if (site === null) {
 		return {
@@ -330,11 +366,7 @@ export function finalScreenParts(input: FinalScreenInput, ports: FinalScreenPort
 	);
 	const grants = input.accounts.map((account) =>
 		part(
-			() =>
-				grantsLines(
-					account.request.user,
-					judgeGrants(ports.grants(account.request), account.databases),
-				),
+			() => accountLines(accountVerdicts(account, ports)),
 			(message) =>
 				grantsLines(account.request.user, {
 					kind: 'note',

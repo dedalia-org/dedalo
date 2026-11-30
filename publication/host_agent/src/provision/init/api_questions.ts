@@ -17,6 +17,7 @@
  * PURE, ZERO-DEPENDENCY.
  */
 import { accountHostPart, PASSWORD_PLACEHOLDER, readOnlyAccountStatements } from './api_config';
+import { createDatabaseStatement } from './grants';
 
 /** One typed question: the prompt's label, and why it is asked (printed before it). */
 export interface ApiQuestion {
@@ -175,20 +176,71 @@ export interface AccountUse {
 	readonly databases: readonly string[];
 }
 
+/** `a`, `a and b`, `a, b and c`. */
+function listed(names: readonly string[]): string {
+	return names.length <= 1
+		? names.join('')
+		: `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
+}
+
 /**
- * The exact statements that create `use.user` read-only, and why at those host parts — printed
- * after the account is named and before its password is asked. Never a password: the statement
- * carries PASSWORD_PLACEHOLDER.
+ * What init says about the databases themselves, beside the account's statements (C6 Ubuntu 24.04
+ * F1 / Debian 13 F1: a named database that did not exist was accepted in silence, and the first
+ * push of API v2 was refused). `existing` is what MariaDB's administrator sees through the local
+ * socket (exec door mariadbAdminDatabases), or null when init could not ask.
+ */
+function databaseLines(
+	databases: readonly string[],
+	existing: readonly string[] | null,
+): { readonly create: readonly string[]; readonly said: readonly string[] } {
+	const names = [...new Set(databases)];
+	const one = names.length === 1;
+	if (existing === null) {
+		return {
+			create: names,
+			said: [
+				`  init could not ask this MariaDB whether ${one ? 'the database' : 'the databases'} ${listed(names)} ${one ? 'exists' : 'exist'}. The CREATE DATABASE ${one ? 'line creates it' : 'lines create each one'} only if it is missing, and ${one ? 'changes' : 'change'} nothing otherwise. A public API cannot start without every database it reads.`,
+			],
+		};
+	}
+	const missing = names.filter((name) => !existing.includes(name));
+	const present = names.filter((name) => existing.includes(name));
+	const said: string[] = [];
+	if (present.length > 0) {
+		said.push(
+			`  ${present.length === 1 ? 'The database' : 'The databases'} ${listed(present)} ${present.length === 1 ? 'exists' : 'exist'} in this MariaDB (init asked it, not you).`,
+		);
+	}
+	if (missing.length > 0) {
+		said.push(
+			`  ${missing.length === 1 ? 'The database' : 'The databases'} ${listed(missing)} ${missing.length === 1 ? 'does' : 'do'} not exist in this MariaDB yet (init asked it). The CREATE DATABASE ${missing.length === 1 ? 'line creates it' : 'lines create them'}, empty. The work system fills ${missing.length === 1 ? 'it' : 'them'} when it publishes. A public API cannot start without every database it reads, so run ${missing.length === 1 ? 'it' : 'them'} too.`,
+		);
+	}
+	return { create: missing, said };
+}
+
+/**
+ * The exact statements that create what is missing — each named database that does not exist
+ * yet, then `use.user` read-only — and why at those host parts; printed after the account is
+ * named and before its password is asked. Never a password: the statement carries
+ * PASSWORD_PLACEHOLDER. `existing`: the databases MariaDB's administrator sees (null = init
+ * could not ask: every named database then gets its `CREATE DATABASE IF NOT EXISTS`).
  *
  * NO LINE HERE ENDS WITH A COLON: a program driving the terminal (the install drill) answers
  * what looks like a prompt, and a line that mentions a password and ends in `:` looks like one.
  */
-export function accountStatementLines(use: AccountUse): string[] {
+export function accountStatementLines(
+	use: AccountUse,
+	existing: readonly string[] | null = null,
+): string[] {
 	const hostParts = [...new Set(use.connections.map(accountHostPart))];
+	const databases = databaseLines(use.databases, existing);
 	return [
 		`If the account ${use.user} does not exist yet, create it now: in another terminal, as a MariaDB administrator (in a root shell, the command mariadb), run the statements below.`,
 		`  Put the password you choose where they say ${PASSWORD_PLACEHOLDER}.`,
+		...databases.create.map((name) => `    ${createDatabaseStatement(name)}`),
 		...readOnlyAccountStatements(use.user, hostParts, use.databases).map((line) => `    ${line}`),
+		...databases.said,
 		`  SELECT is the right to read, and it is the only one given. The account is created at ${hostParts.map(hostPartReason).join('; and at ')}.`,
 	];
 }

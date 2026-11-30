@@ -109,6 +109,7 @@ import { DraftError, parseDraft } from './draft_schema';
 import type { PairingState } from './final_screen';
 import type { GrantsAccount } from './final_screen';
 import { finalScreenParts, siteOrigin } from './final_screen';
+import { parseDatabases } from './grants';
 import type { RefusalId } from './help';
 import { helpLine } from './help';
 import { initHostIo } from './host_io';
@@ -719,6 +720,21 @@ function apiNeed(secretItems: readonly Item[], computed: Computed, instance: str
   };
 }
 
+/**
+ * The databases this server's MariaDB holds, as its administrator sees them through the local
+ * socket (init runs as root: MariaDB's unix_socket account, no password anywhere). Null when it
+ * did not answer — root has a password there, no client, a socket outside the door's grammar:
+ * init then prints every CREATE DATABASE with IF NOT EXISTS instead of guessing.
+ */
+function existingDatabases(world: InitWorld, socket: string): readonly string[] | null {
+  try {
+    const answer = world.exec.mariadbAdminDatabases(socket);
+    return answer.code === 0 ? parseDatabases(answer.stdout) : null;
+  } catch {
+    return null;
+  }
+}
+
 /** One secret item's typed values, judged by the grammars; throws ApiConfigRefused naming the field. */
 function judgedSecret(item: Item, typed: ApiTyped): { v2?: V2Values; v1?: V1Values } {
   if (item.secret === 'v2_env' && item.action?.kind === 'v2_env' && typed.v2 !== undefined) {
@@ -756,7 +772,7 @@ async function typeSecrets(world: InitWorld, sinks: Sinks, secretItems: readonly
   if (!interactive) return notTyped();
   let typed: ApiTyped | null;
   try {
-    typed = await askApiValues(world.prompter, sinks.out, apiNeed(secretItems, computed, instance));
+    typed = await askApiValues(world.prompter, sinks.out, { ...apiNeed(secretItems, computed, instance), existing: socket => existingDatabases(world, socket) });
   } catch (error) {
     if (!(error instanceof ApiConfigRefused)) throw error;
     sinks.err(`provision init: ${error.message}`);
@@ -1174,7 +1190,7 @@ function printFinalScreen(world: InitWorld, sinks: Sinks, computed: Computed, ar
   if (layout === null) return;
   const parts = finalScreenParts(
     { layout, vhost: computed.completion.vhost, accounts: writtenAccounts(secrets), pairing: pairingState(world, layout, computed.items, report), pairName: args.pairName, rerun },
-    { probe: request => world.exec.publicProbe(request), grants: request => world.exec.mariadbShowGrants(request), exists: path => world.fs.lstat(path) !== null },
+    { probe: request => world.exec.publicProbe(request), grants: request => world.exec.mariadbShowGrants(request), databases: request => world.exec.mariadbShowDatabases(request), exists: path => world.fs.lstat(path) !== null },
   );
   for (const lines of parts) {
     try {

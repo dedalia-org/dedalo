@@ -204,6 +204,8 @@ export const MARIADB_CONNECT_SECONDS = 5;
 export const MARIADB_GRANTS_TIMEOUT_MS = 15_000;
 /** The one statement the door sends: the grants of the account it connected as. */
 export const MARIADB_GRANTS_STATEMENT = 'SHOW GRANTS';
+/** The other statement the door sends: the databases the connected account can see. */
+export const MARIADB_DATABASES_STATEMENT = 'SHOW DATABASES';
 /** The option file's name inside the door's own one-use 0700 directory. */
 export const MARIADB_OPTION_FILE = 'client.cnf';
 /**
@@ -239,7 +241,7 @@ export interface GrantsRequest {
   readonly password: string;
 }
 
-/** `provision init`'s closed set (28 commands, spec §2.4). Synchronous, timeout COMMAND_TIMEOUT_MS. */
+/** `provision init`'s closed set (30 commands, spec §2.4). Synchronous, timeout COMMAND_TIMEOUT_MS. */
 export interface InitExec {
   unameMachine(): ExecResult; //                         ['uname','-m']
   passwdDb(): ExecResult; //                             ['getent','passwd']
@@ -276,6 +278,18 @@ export interface InitExec {
   publicProbe(request: PublicProbeRequest): ExecResult;
   /** `<mariadb client> --defaults-file=<one-use 0600 file> --batch --skip-column-names --execute='SHOW GRANTS'`; 127 = no client. */
   mariadbShowGrants(request: GrantsRequest): ExecResult;
+  /**
+   * `SHOW DATABASES` as that same account, the same way (one-use 0600 option file): a database is
+   * listed only when it exists AND the account may read it. 127 = no client.
+   */
+  mariadbShowDatabases(request: GrantsRequest): ExecResult;
+  /**
+   * `SHOW DATABASES` through the LOCAL socket as the account init runs as (root: MariaDB's own
+   * unix_socket administrator), no password anywhere: which databases exist, asked BEFORE the
+   * APIs' account does. The option file carries the socket only. An answer that is not exit 0
+   * (root has a password, MariaDB is elsewhere) means "not known", never a failure. 127 = no client.
+   */
+  mariadbAdminDatabases(socket: string): ExecResult;
   /**
    * Removes the one-use option directories a killed earlier run left behind (each held a
    * password): only `<base>/dedalo_mariadb_grants.XXXXXX`, a real directory (never a link), owned

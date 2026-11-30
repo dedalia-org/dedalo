@@ -773,6 +773,14 @@ export class FakeInitHost extends FakeHost implements InitIo {
   /** What `SHOW GRANTS` answers for the account the door connects as. */
   grantsResult: ExecResult = { code: 1, stdout: '', stderr: "ERROR 1045 (28000): Access denied for user 'x'@'localhost' (using password: YES)" };
   readonly grantsCalls: GrantsRequest[] = [];
+  /**
+   * What `SHOW DATABASES` answers for that account (default: the database the init gates name,
+   * `web_db`, is there), and for the administrator through the socket (default: refused, as on a
+   * MariaDB whose root has a password).
+   */
+  databasesResult: ExecResult = { code: 0, stdout: 'information_schema\nweb_db\n', stderr: '' };
+  adminDatabasesResult: ExecResult = { code: 1, stdout: '', stderr: "ERROR 1698 (28000): Access denied for user 'root'@'localhost'" };
+  readonly adminDatabasesCalls: string[] = [];
   /** Supplementary members per group (`getent group`'s 4th field); usermod -aG adds to it. */
   readonly groupMembers = new Map<string, string[]>();
   /** The pid the next (re)start of a work unit gets; its /proc/<pid>/status is written from the account's groups then. */
@@ -964,6 +972,15 @@ export class FakeInitHost extends FakeHost implements InitIo {
         this.calls.push(`show grants ${request.user}`);
         this.grantsCalls.push(request);
         return this.grantsResult;
+      },
+      mariadbShowDatabases: request => {
+        this.calls.push(`show databases ${request.user}`);
+        return this.databasesResult;
+      },
+      mariadbAdminDatabases: socket => {
+        this.calls.push(`admin databases ${socket}`);
+        this.adminDatabasesCalls.push(socket);
+        return this.adminDatabasesResult;
       },
     };
   }

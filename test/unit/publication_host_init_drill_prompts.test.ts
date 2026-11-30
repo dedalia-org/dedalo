@@ -159,6 +159,7 @@ function screen(
 		{
 			probe: (request) => ({ code: 0, stdout: answer(request), stderr: '' }),
 			grants: () => ({ code: 1, stdout: '', stderr: '' }),
+			databases: () => ({ code: 1, stdout: '', stderr: '' }),
 			exists: (path) =>
 				path === layout.state.apis.v2.current
 					? installed.v2

@@ -192,6 +192,7 @@ describe("PANEL ⇄ INIT: the panel's documentation buttons open addresses init 
 							return { code: 0, stdout: '200\ttext/html\t', stderr: '' };
 						},
 						grants: () => ({ code: 1, stdout: '', stderr: '' }),
+						databases: () => ({ code: 1, stdout: '', stderr: '' }),
 						exists: () => true,
 					},
 				);

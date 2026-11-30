@@ -7,15 +7,31 @@
  *
  *   - only SELECT (and USAGE, which is "no privilege") ON THE DATABASES THE API READS → said in one
  *     line;
- *   - SELECT WIDER THAN THOSE DATABASES — on every database (`*.*`), on a database the draft does
- *     not name, or through a name pattern (an unescaped `_` or `%`) that can match others → a
+ *   - SELECT WIDER THAN THOSE DATABASES — on every database (`*.*`), on a database the APIs do
+ *     not read, or through a name pattern (an unescaped `_` or `%`) that can match others → a
  *     WARNING naming it, with the REVOKE (review 2026-11-29: an account that may read every
- *     database reads the work system's own data too; "read-only" is not enough);
+ *     database reads the work system's own data too; "read-only" is not enough). When that wide
+ *     grant is ALSO the one the APIs read through (`*.*`, or `web_a` written without `\_`), the
+ *     exact GRANT comes first: following the REVOKE alone would take the APIs' read away;
  *   - ANYTHING ELSE — another privilege, ALL PRIVILEGES, the right to grant, a role — → a plain
  *     WARNING naming it, with the exact REVOKE statement. Never a refusal: the install is done,
  *     and the operator may have reasons init cannot know;
  *   - the account does not exist yet, its password differs, MariaDB does not answer, or this
  *     server has no MariaDB client → a NOTE (the account may be created later), never a block.
+ *
+ * HOW MARIADB WRITES A NAME (measured, C6 Ubuntu 24.04 F3 / Debian 13): a database-level grant
+ * is on a PATTERN, so `SHOW GRANTS` writes the database `web_museo` as `web\_museo`; and the
+ * client's batch mode then escapes every backslash of a row (`web\\_museo` on the wire).
+ * Read without undoing the second, the grant init's own statement created was "a database the
+ * draft does not name", and the REVOKE printed for it named no grant (ERROR 1141). parseGrants
+ * undoes the batch escaping first (unescapeBatch); the object is then exactly what a statement
+ * needs.
+ *
+ * AND WHETHER THE DATABASES EXIST (judgeDatabases): `SHOW DATABASES`, asked as the same account,
+ * lists a database only when it exists AND the account may read it. A named database missing
+ * from that list is said as what it is — it does not exist yet (the account's grant covers the
+ * name), or the account has no SELECT on it — with the statements that fix it. Never a grant
+ * WARNING for a database that is merely not created yet.
  *
  * WHAT IS NEVER PRINTED: a line of MariaDB's answer as it came. `SHOW GRANTS` prints the account's
  * password HASH (`IDENTIFIED BY PASSWORD '*…'`); only the privilege words, the object and the
@@ -100,13 +116,27 @@ function roleLine(line: string): { role: string; account: string } | null {
 	return account === null || !ROLE_NAME.test(role) ? null : { role, account };
 }
 
-/** `SHOW GRANTS`'s rows (one per line). Nothing of a row survives but what the grammars took. */
+const BATCH_ESCAPES: Readonly<Record<string, string>> = { '\\': '\\', n: '\n', t: '\t', '0': '\0' };
+
+/**
+ * One row as the MariaDB client's batch mode printed it → the value MariaDB sent: `\\` is a
+ * backslash, `\n` `\t` `\0` the characters the client escaped. Any other pair is left as it is
+ * (the client writes no other).
+ */
+export function unescapeBatch(row: string): string {
+	return row.replace(/\\([\\nt0])/g, (_pair, escaped: string) => BATCH_ESCAPES[escaped] ?? escaped);
+}
+
+/**
+ * `SHOW GRANTS`'s rows as the client's batch mode printed them (one per line). Nothing of a row
+ * survives but what the grammars took.
+ */
 export function parseGrants(stdout: string): ParsedGrants {
 	const grants: GrantLine[] = [];
 	const roles: { role: string; account: string }[] = [];
 	let unread = 0;
 	for (const raw of stdout.split('\n')) {
-		const line = raw.trim();
+		const line = unescapeBatch(raw.trim());
 		if (line === '') continue;
 		const grant = grantLine(line);
 		const role = grant === null ? roleLine(line) : null;
@@ -127,6 +157,11 @@ export interface GrantExcess {
 	readonly revoke: string;
 	/** True when it is READING, but more than the named databases (the rest is more than reading). */
 	readonly scope?: true;
+	/**
+	 * The GRANTs to run BEFORE the revoke: the wide grant is also how the account reads these
+	 * named databases, and nothing narrower gives it. Absent when the revoke takes nothing needed.
+	 */
+	readonly before?: readonly string[];
 }
 
 /** The database part of an object (`` `web\_museum`.* `` → `web\_museum`), null for `*.*`. */
@@ -135,30 +170,98 @@ function databaseOf(object: string): string | null {
 	return match === null ? null : (match[1] as string);
 }
 
+/** A database-level object (`` `db`.* ``): its name is a PATTERN. A table-level one names its database literally. */
+const isDatabaseLevel = (object: string): boolean => object.endsWith('.*');
+
 /** A MariaDB database pattern with an unescaped wildcard (`_` one character, `%` any run). */
 const hasWildcard = (pattern: string): boolean => /(?<!\\)[_%]/.test(pattern);
 
 /** The literal name a pattern without wildcards stands for (`web\_museum` → `web_museum`). */
 const literalOf = (pattern: string): string => pattern.replace(/\\([_%\\])/g, '$1');
 
-/** Why one SELECT grant reads more than `wanted`, or null when its object is one of them. */
-function scopeExcess(object: string, wanted: readonly string[]): string | null {
-	const database = databaseOf(object);
-	if (database === null) return `SELECT on every database (${object})`;
-	if (hasWildcard(database))
-		return `SELECT on ${object}: a name pattern that can match databases beyond ${wanted.join(', ') || 'the named ones'} (_ and % are wildcards unless written \\_ and \\%)`;
-	if (!wanted.includes(literalOf(database)))
-		return `SELECT on ${object}: a database the draft does not name`;
-	return null;
+/** A literal name as a database-level GRANT must write it (`web_museum` → `web\_museum`). */
+const patternOf = (name: string): string => name.replace(/[_%]/g, '\\$&');
+
+/** Does the database-level pattern match `name`? (`_` one character, `%` any run, `\x` the character x.) */
+export function patternMatches(pattern: string, name: string): boolean {
+	let source = '';
+	for (let index = 0; index < pattern.length; index += 1) {
+		const char = pattern[index] as string;
+		if (char === '\\' && index + 1 < pattern.length) {
+			index += 1;
+			source += (pattern[index] as string).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+		} else if (char === '_') source += '.';
+		else if (char === '%') source += '.*';
+		else source += char.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+	}
+	// MariaDB compares database names in a GRANT pattern without regard to case on most hosts;
+	// reading it exactly here only ever errs toward "not covered", which prints a GRANT.
+	return new RegExp(`^${source}$`, 's').test(name);
 }
 
-/** SELECT read wider than the databases the APIs read, each with its REVOKE. */
-function scopeExcesses(grant: GrantLine, wanted: readonly string[]): GrantExcess[] {
+/** Which of `wanted` a SELECT on `object` lets the account read (whole databases only). */
+function namesRead(object: string, wanted: readonly string[]): string[] {
+	const database = databaseOf(object);
+	if (database === null) return object === '*.*' ? [...wanted] : [];
+	if (!isDatabaseLevel(object)) return [];
+	return wanted.filter((name) => patternMatches(database, name));
+}
+
+/** Is `object` exactly one of the named databases, and nothing more? */
+function isExact(object: string, wanted: readonly string[]): boolean {
+	const database = databaseOf(object);
+	if (database === null) return false;
+	// a table-level grant names its database literally; an escaped spelling is read as its name too
+	if (!isDatabaseLevel(object))
+		return wanted.includes(database) || wanted.includes(literalOf(database));
+	return !hasWildcard(database) && wanted.includes(literalOf(database));
+}
+
+/** Why one SELECT grant reads more than `wanted`, or null when its object is one of them. */
+function scopeExcess(object: string, wanted: readonly string[]): string | null {
+	if (isExact(object, wanted)) return null;
+	const database = databaseOf(object);
+	if (database === null) return `SELECT on every database (${object})`;
+	if (isDatabaseLevel(object) && hasWildcard(database))
+		return `SELECT on ${object}: a name pattern that can match databases beyond ${wanted.join(', ') || 'the named ones'} (_ and % are wildcards unless written \\_ and \\%)`;
+	return `SELECT on ${object}: a database the public APIs do not read`;
+}
+
+/** The narrow grant that keeps `name` readable: SELECT on that one database. */
+const narrowGrant = (name: string, account: string): string =>
+	`GRANT SELECT ON \`${patternOf(name)}\`.* TO ${account};`;
+
+/** SELECT read wider than the databases the APIs read, each with its REVOKE (and the GRANTs it needs first). */
+function scopeExcesses(
+	grant: GrantLine,
+	wanted: readonly string[],
+	keptNarrow: ReadonlySet<string>,
+): GrantExcess[] {
 	if (!grant.privileges.includes('SELECT')) return [];
 	const what = scopeExcess(grant.object, wanted);
-	return what === null
-		? []
-		: [{ what, revoke: `REVOKE SELECT ON ${grant.object} FROM ${grant.account};`, scope: true }];
+	if (what === null) return [];
+	const before = namesRead(grant.object, wanted)
+		.filter((name) => !keptNarrow.has(`${grant.account} ${name}`))
+		.map((name) => narrowGrant(name, grant.account));
+	return [
+		{
+			what,
+			revoke: `REVOKE SELECT ON ${grant.object} FROM ${grant.account};`,
+			scope: true,
+			...(before.length > 0 ? { before } : {}),
+		},
+	];
+}
+
+/** `<account> <name>` for every named database an account already reads through its own exact grant. */
+function narrowlyRead(parsed: ParsedGrants, wanted: readonly string[]): Set<string> {
+	const kept = new Set<string>();
+	for (const grant of parsed.grants) {
+		if (!grant.privileges.includes('SELECT') || !isDatabaseLevel(grant.object)) continue;
+		if (!isExact(grant.object, wanted)) continue;
+		kept.add(`${grant.account} ${literalOf(databaseOf(grant.object) as string)}`);
+	}
+	return kept;
 }
 
 /**
@@ -167,8 +270,9 @@ function scopeExcesses(grant: GrantLine, wanted: readonly string[]): GrantExcess
  */
 export function grantExcess(parsed: ParsedGrants, wanted: readonly string[]): GrantExcess[] {
 	const excess: GrantExcess[] = [];
+	const keptNarrow = narrowlyRead(parsed, wanted);
 	for (const grant of parsed.grants) {
-		excess.push(...scopeExcesses(grant, wanted));
+		excess.push(...scopeExcesses(grant, wanted, keptNarrow));
 		for (const privilege of grant.privileges.filter((name) => !READ_ONLY.has(name))) {
 			excess.push({
 				what: `${privilege} on ${grant.object}`,
@@ -251,10 +355,99 @@ export function grantsLines(user: string, verdict: GrantsVerdict): string[] {
 	const header = verdict.excess.every((row) => row.scope === true)
 		? `WARNING: the MariaDB account ${user} can read more than the databases the public APIs publish. The APIs answer the open internet: if their password leaked, this account could read that too. It holds`
 		: `WARNING: the MariaDB account ${user} can do more than read. The public APIs answer the open internet: if their password leaked, this account could change what is published. It holds`;
+	const before = [...new Set(verdict.excess.flatMap((row) => row.before ?? []))];
 	return [
 		header,
 		...verdict.excess.map((row) => `    ${row.what}`),
-		'  Take it away, as a MariaDB administrator (in a root shell, the command mariadb):',
+		before.length === 0
+			? '  Take it away, as a MariaDB administrator (in a root shell, the command mariadb):'
+			: '  Replace it, as a MariaDB administrator (in a root shell, the command mariadb). Run the statements in this order: the GRANT first, so that the public APIs keep reading what they publish:',
+		...before.map((statement) => `    ${statement}`),
 		...verdict.excess.map((row) => `    ${row.revoke}`),
 	];
+}
+
+/* ── do the named databases exist? ─────────────────────────────────────────────────── */
+
+/** The statement that creates one database as the work system's publication needs it. */
+export function createDatabaseStatement(name: string): string {
+	return `CREATE DATABASE IF NOT EXISTS \`${name}\` CHARACTER SET utf8mb4;`;
+}
+
+/** A name a statement may carry between backticks (api_config.ts's `db` grammar). */
+const DATABASE_NAME = /^[A-Za-z0-9_.@-]{1,80}$/;
+
+/** `SHOW DATABASES`'s rows, as the client's batch mode printed them: the names, nothing else. */
+export function parseDatabases(stdout: string): string[] {
+	return stdout
+		.split('\n')
+		.map((row) => unescapeBatch(row.trim()))
+		.filter((name) => DATABASE_NAME.test(name));
+}
+
+/** One named database the account cannot see, and why as far as its grants tell. */
+export interface MissingDatabase {
+	readonly name: string;
+	/** True when a SELECT grant of the account covers the name: the database itself is what is missing. */
+	readonly granted: boolean;
+}
+
+export type DatabasesVerdict =
+	| { readonly kind: 'present' }
+	| { readonly kind: 'missing'; readonly missing: readonly MissingDatabase[] }
+	/** MariaDB did not answer the question: nothing is said (the grants note already says why). */
+	| { readonly kind: 'unknown' };
+
+/**
+ * Which of `wanted` the account cannot see. `shown` is `SHOW DATABASES` asked AS that account;
+ * `grants` its `SHOW GRANTS` (to tell "not created yet" from "no SELECT on it").
+ */
+export function judgeDatabases(
+	shown: ExecResult,
+	grants: ExecResult,
+	wanted: readonly string[],
+): DatabasesVerdict {
+	if (shown.code !== 0) return { kind: 'unknown' };
+	const present = new Set(parseDatabases(shown.stdout));
+	const selects =
+		grants.code === 0
+			? parseGrants(grants.stdout).grants.filter((grant) => grant.privileges.includes('SELECT'))
+			: [];
+	const missing = wanted
+		.filter((name) => !present.has(name))
+		.map((name) => ({
+			name,
+			granted: selects.some((grant) => namesRead(grant.object, [name]).length > 0),
+		}));
+	return missing.length === 0 ? { kind: 'present' } : { kind: 'missing', missing };
+}
+
+/** What the last screen says about the databases one account must read. Nothing when all are there. */
+export function databasesLines(
+	user: string,
+	hostParts: readonly string[],
+	verdict: DatabasesVerdict,
+): string[] {
+	if (verdict.kind !== 'missing') return [];
+	const absent = verdict.missing.filter((row) => row.granted).map((row) => row.name);
+	const unread = verdict.missing.filter((row) => !row.granted).map((row) => row.name);
+	const lines: string[] = [];
+	if (absent.length > 0) {
+		lines.push(
+			`WARNING: ${absent.length === 1 ? 'the MariaDB database' : 'the MariaDB databases'} ${absent.join(', ')} ${absent.length === 1 ? 'does' : 'do'} not exist yet. A public API cannot start without every database it reads: First use would be refused until ${absent.length === 1 ? 'it exists' : 'they exist'}. Nothing is wrong with the account ${user}.`,
+			'  Create it, as a MariaDB administrator (in a root shell, the command mariadb). It starts empty: the work system fills it when it publishes.',
+			...absent.map((name) => `    ${createDatabaseStatement(name)}`),
+		);
+	}
+	if (unread.length > 0) {
+		lines.push(
+			`WARNING: the MariaDB account ${user} cannot read ${unread.length === 1 ? 'the database' : 'the databases'} ${unread.join(', ')}: it has no SELECT on ${unread.length === 1 ? 'it' : 'them'}, or ${unread.length === 1 ? 'it does' : 'they do'} not exist yet. A public API cannot start without every database it reads.`,
+			'  Run, as a MariaDB administrator (in a root shell, the command mariadb):',
+			...unread.map((name) => `    ${createDatabaseStatement(name)}`),
+			...hostParts.flatMap((host) =>
+				unread.map((name) => `    ${narrowGrant(name, `'${user}'@'${host}'`)}`),
+			),
+		);
+	}
+	return lines;
 }

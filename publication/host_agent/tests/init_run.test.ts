@@ -2553,7 +2553,7 @@ describe('P4: the last screen — the end is proved from outside', () => {
   // browser that the v2 documentation page opened blank (the page 200, its script 404).
   const P = SECRET_PROMPTS;
   const TYPES: Record<string, string> = { json: 'application/json', html: 'text/html; charset=utf-8', css: 'text/css', script: 'application/javascript', yaml: 'application/yaml' };
-  const GRANT_SELECT = "GRANT USAGE ON *.* TO `web_user`@`localhost` IDENTIFIED BY PASSWORD '*2470C0C06DEE42FD1618BB99005ADCA2EC9D1E19'\nGRANT SELECT ON `web\\_db`.* TO `web_user`@`localhost`\n";
+  const GRANT_SELECT = "GRANT USAGE ON *.* TO `web_user`@`localhost` IDENTIFIED BY PASSWORD '*2470C0C06DEE42FD1618BB99005ADCA2EC9D1E19'\nGRANT SELECT ON `web\\\\_db`.* TO `web_user`@`localhost`\n"; // as the batch client writes it: the backslash doubled
   const urlsOf = (w: World) =>
     publicApiUrls('https://example.org', { v2: (w.layout.site as NonNullable<AgentLayout['site']>).v2ApiPath, v1: w.layout.site?.v1?.apiPath ?? null });
   /** The screen: everything after the run's own last line. */
@@ -2703,6 +2703,33 @@ describe('P4: the last screen — the end is proved from outside', () => {
       expect(w.host.grantsCalls).toEqual([{ socket: '/run/mysqld/mysqld.sock', host: 'localhost', port: '3306', user: 'web_user', password: PASSWORD }]);
       expect(everywhere(w)).not.toContain(PASSWORD);
       expect(everywhere(w)).not.toContain('2470C0C06DEE42FD'); // nor the hash MariaDB printed
+    });
+
+    // C6 (Ubuntu 24.04 F1+F3, Debian 13 F1): the database typed at init did not exist. init printed
+    // only CREATE USER + GRANT, then warned about that very GRANT and printed a REVOKE of it.
+    test('a named database that does not exist: its CREATE DATABASE is printed with the account, and the last screen says it is missing — no REVOKE', async () => {
+      const w = localMariadb();
+      w.host.adminDatabasesResult = { code: 0, stdout: 'information_schema\nmysql\n', stderr: '' };
+      w.host.grantsResult = { code: 0, stdout: GRANT_SELECT, stderr: '' };
+      w.host.databasesResult = { code: 0, stdout: 'information_schema\n', stderr: '' };
+      await converged(w);
+      expect(w.host.adminDatabasesCalls).toEqual(['/run/mysqld/mysqld.sock']);
+      const create = w.out.indexOf('    CREATE DATABASE IF NOT EXISTS `web_db` CHARACTER SET utf8mb4;');
+      expect(create).toBeGreaterThan(0);
+      expect(create).toBeLessThan(w.out.findIndex(line => line.includes("GRANT SELECT ON `web\\_db`.* TO 'web_user'@'localhost';")));
+      expect(w.out).toContain('the MariaDB account web_user can only read (SELECT): as it should be');
+      expect(w.out.some(line => line.startsWith('WARNING: the MariaDB database web_db does not exist yet.'))).toBe(true);
+      expect(w.out.join('\n')).not.toContain('REVOKE');
+      expect(everywhere(w)).not.toContain(PASSWORD);
+    });
+
+    test('the named database exists: no CREATE DATABASE anywhere, no warning', async () => {
+      const w = localMariadb();
+      w.host.adminDatabasesResult = { code: 0, stdout: 'information_schema\nweb_db\n', stderr: '' };
+      w.host.grantsResult = { code: 0, stdout: GRANT_SELECT, stderr: '' };
+      await converged(w);
+      expect(w.out.join('\n')).not.toContain('CREATE DATABASE');
+      expect(w.out.some(line => line.startsWith('WARNING'))).toBe(false);
     });
 
     test('MUTATION: a sign-in redirect with ?token=, a probe door that throws: the run still prints the grants WARNING and the next step (review 2026-11-29)', async () => {

@@ -55,6 +55,7 @@ import {
   CANDIDATE_UNIT_PATTERNS,
   MARIADB_CLIENT_CANDIDATES,
   MARIADB_CONNECT_SECONDS,
+  MARIADB_DATABASES_STATEMENT,
   MARIADB_DOOR_GRAMMARS,
   MARIADB_GRANTS_STATEMENT,
   MARIADB_GRANTS_TIMEOUT_MS,
@@ -370,7 +371,7 @@ export function trustExec(spawner: SyncSpawner = provisionSpawner): TrustExec {
 // argv. They never read the agent's config (tests/provision_exec.test.ts imports this module
 // with an empty env). The contracts are src/provision/exec_contract.ts's:
 //   - provisionExec(): `provision check|apply` (29 commands);
-//   - initExec():      `provision init` only (28 commands) — the account creators, the socket-group doors, a2enmod,
+//   - initExec():      `provision init` only (30 commands) — the account creators, the socket-group doors, a2enmod,
 //                      setsebool and the pairing child exist ONLY there.
 // ─────────────────────────────────────────────────────────────────────────────────────
 
@@ -959,6 +960,13 @@ function grantsOptionFile(request: GrantsRequest): string {
   return ['[client]', `user=${user}`, `password='${password}'`, ...where, ''].join('\n');
 }
 
+/** The administrator's option file: the local socket and nothing else (no account, no password). */
+function adminOptionFile(socket: string): string {
+  const path = grantsValue('socket', socket);
+  if (path.split('/').includes('..')) throw new Error("exec: the MariaDB socket must not contain '..'");
+  return ['[client]', `socket=${path}`, 'protocol=socket', ''].join('\n');
+}
+
 export function initExec(spawner: SyncSpawner = provisionSpawner, probe: ExecProbe = hostProbe, optionBase: string = MARIADB_OPTION_BASE, seams: GrantsDoorSeams = {}): InitExec {
   const signals = seams.signals ?? processSignals;
   const owner = seams.owner ?? process.getuid?.() ?? 0;
@@ -968,6 +976,31 @@ export function initExec(spawner: SyncSpawner = provisionSpawner, probe: ExecPro
   /** The ONE runner with stdin: reachable only from pairAsEngine. */
   const runWithInput = (argv: readonly string[], input: Uint8Array, cwd: string, env: Record<string, string>, timeoutMs: number) =>
     spawner.run(argv, { cwd, env, input, timeoutMs });
+  /**
+   * ONE fixed statement through the MariaDB client, its connection in a one-use option file.
+   * `text` is already judged (every value passed its grammar) BEFORE anything is written or spawned.
+   */
+  const askMariadb = (text: string, statement: string): ExecResult => {
+    provisionAbsolute('MariaDB option directory base', optionBase);
+    const client = MARIADB_CLIENT_CANDIDATES.find(candidate => probe.lstat(candidate) !== null);
+    if (client === undefined) return { code: 127, stdout: '', stderr: 'no MariaDB client' };
+    const dir = mkdtempSync(join(optionBase, MARIADB_OPTION_PREFIX));
+    const release = guardDirAgainstStop(signals, dir);
+    try {
+      const file = join(dir, MARIADB_OPTION_FILE);
+      // `wx`: a new file or nothing (the directory is ours alone, 0700); 0600 from its first byte.
+      writeFileSync(file, text, { mode: 0o600, flag: 'wx' });
+      // --defaults-file FIRST, and it replaces every other option file: neither /etc/mysql nor
+      // root's own ~/.my.cnf decides which account answers.
+      return run(
+        [client, `--defaults-file=${file}`, '--batch', '--skip-column-names', `--connect-timeout=${MARIADB_CONNECT_SECONDS}`, `--execute=${statement}`],
+        MARIADB_GRANTS_TIMEOUT_MS,
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      release();
+    }
+  };
   return Object.freeze({
     unameMachine: () => run(['uname', '-m']),
     passwdDb: () => run(['getent', 'passwd']),
@@ -1040,29 +1073,9 @@ export function initExec(spawner: SyncSpawner = provisionSpawner, probe: ExecPro
       return run(['systemctl', 'restart', name], UNIT_JOB_TIMEOUT_MS);
     },
     publicProbe: (request: PublicProbeRequest) => run(publicProbeArgv(request), PUBLIC_PROBE_TIMEOUT_MS),
-    mariadbShowGrants(request: GrantsRequest): ExecResult {
-      // Everything is judged BEFORE anything is written or spawned.
-      const text = grantsOptionFile(request);
-      provisionAbsolute('MariaDB option directory base', optionBase);
-      const client = MARIADB_CLIENT_CANDIDATES.find(candidate => probe.lstat(candidate) !== null);
-      if (client === undefined) return { code: 127, stdout: '', stderr: 'no MariaDB client' };
-      const dir = mkdtempSync(join(optionBase, MARIADB_OPTION_PREFIX));
-      const release = guardDirAgainstStop(signals, dir);
-      try {
-        const file = join(dir, MARIADB_OPTION_FILE);
-        // `wx`: a new file or nothing (the directory is ours alone, 0700); 0600 from its first byte.
-        writeFileSync(file, text, { mode: 0o600, flag: 'wx' });
-        // --defaults-file FIRST, and it replaces every other option file: neither /etc/mysql nor
-        // root's own ~/.my.cnf decides which account answers.
-        return run(
-          [client, `--defaults-file=${file}`, '--batch', '--skip-column-names', `--connect-timeout=${MARIADB_CONNECT_SECONDS}`, `--execute=${MARIADB_GRANTS_STATEMENT}`],
-          MARIADB_GRANTS_TIMEOUT_MS,
-        );
-      } finally {
-        rmSync(dir, { recursive: true, force: true });
-        release();
-      }
-    },
+    mariadbShowGrants: (request: GrantsRequest) => askMariadb(grantsOptionFile(request), MARIADB_GRANTS_STATEMENT),
+    mariadbShowDatabases: (request: GrantsRequest) => askMariadb(grantsOptionFile(request), MARIADB_DATABASES_STATEMENT),
+    mariadbAdminDatabases: (socket: string) => askMariadb(adminOptionFile(socket), MARIADB_DATABASES_STATEMENT),
     sweepMariadbOptionDirs(): readonly string[] {
       provisionAbsolute('MariaDB option directory base', optionBase);
       return sweepOptionDirs(optionBase, owner, now());

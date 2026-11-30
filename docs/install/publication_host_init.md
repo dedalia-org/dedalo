@@ -379,11 +379,16 @@ stand.
 
 **The read-only account.** After it wrote the API configuration, init connects to MariaDB
 **as the account you typed** and asks what that account may do (`SHOW GRANTS`). Only `SELECT`,
-and only on the databases the draft names: one line says so. Anything more is a `WARNING` that
+and only on the databases the APIs read: one line says so. Anything more is a `WARNING` that
 names each privilege and prints the exact `REVOKE` statement; the install is not undone. Reading
-too much is a warning too: `SELECT` on every database (`*.*`), on a database the draft does not
-name, or on a name pattern (an unescaped `_` or `%` in the `GRANT` matches other databases:
-write `web\_museum`, not `web_museum`). When the account does not exist yet, MariaDB
+too much is a warning too: `SELECT` on every database (`*.*`), on a database the APIs do not
+read, or on a name pattern (an unescaped `_` or `%` in the `GRANT` matches other databases:
+write `web\_museum`, not `web_museum`). When that wide grant is also the one the APIs read
+through, the screen prints the narrow `GRANT` first and the `REVOKE` after it: run them in that
+order and the APIs never lose their read. Init then asks, still as that account, which
+databases it sees (`SHOW DATABASES`). A named database that is not there is said as that, with
+its `CREATE DATABASE` statement, and never as a grant to take away; a database the account has
+no `SELECT` on gets the `GRANT` too. When the account does not exist yet, MariaDB
 does not answer, or the server has no `mariadb` client, a note says the check did not run and
 how to look by hand: the account may be created later. The password reaches the `mariadb`
 client in a file only root can read, removed before init goes on, also when the run is stopped

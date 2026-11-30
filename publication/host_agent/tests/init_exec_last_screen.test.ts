@@ -17,7 +17,9 @@ import { initExec, MARIADB_OPTION_PREFIX, PROVISION_PATH } from '../src/exec';
 import type { GrantsRequest, PublicProbeRequest } from '../src/provision/exec_contract';
 import {
 	MARIADB_CLIENT_CANDIDATES,
+	MARIADB_DATABASES_STATEMENT,
 	MARIADB_DOOR_GRAMMARS,
+	MARIADB_GRANTS_STATEMENT,
 	MARIADB_GRANTS_TIMEOUT_MS,
 	MARIADB_OPTION_FILE,
 	MARIADB_OPTION_STALE_MS,
@@ -352,6 +354,69 @@ function fakeSignals(others: Partial<Record<Stop, number>> = {}) {
 	};
 	return { port, listeners, raised, later, deliver };
 }
+
+describe('mariadbShowDatabases / mariadbAdminDatabases: which databases are there (C6 F1)', () => {
+	test('as the account: the same door, the same option file, the one other statement', () => {
+		const w = grantsWorld();
+		try {
+			w.exec.mariadbShowDatabases(GRANTS);
+			const { argv, options } = w.calls[0] as (typeof w.calls)[number];
+			expect(argv).toEqual([
+				'/usr/bin/mariadb',
+				`--defaults-file=${w.seen[0]?.file}`,
+				'--batch',
+				'--skip-column-names',
+				'--connect-timeout=5',
+				'--execute=SHOW DATABASES',
+			]);
+			expect(JSON.stringify([argv, options])).not.toContain(PASSWORD);
+			expect(w.seen[0]?.text).toBe(
+				`[client]\nuser=web_ro\npassword='${PASSWORD}'\nsocket=/run/mysqld/mysqld.sock\nprotocol=socket\n`,
+			);
+			expect(w.seen[0]?.fileMode).toBe(0o600);
+			expect(readdirSync(w.base)).toEqual([]);
+		} finally {
+			w.done();
+		}
+	});
+
+	test('as the administrator: the local socket and NOTHING else — no account, no password, the same fixed statement', () => {
+		const w = grantsWorld();
+		try {
+			w.exec.mariadbAdminDatabases('/run/mysqld/mysqld.sock');
+			expect(w.calls[0]?.argv.at(-1)).toBe('--execute=SHOW DATABASES');
+			expect(w.calls[0]?.argv[1]).toBe(`--defaults-file=${w.seen[0]?.file}`);
+			expect(w.seen[0]?.text).toBe('[client]\nsocket=/run/mysqld/mysqld.sock\nprotocol=socket\n');
+			expect(w.seen[0]?.fileMode).toBe(0o600);
+			expect(w.seen[0]?.dirMode).toBe(0o700);
+			expect(readdirSync(w.base)).toEqual([]);
+		} finally {
+			w.done();
+		}
+	});
+
+	test('a socket outside its grammar is refused before anything is written or spawned; no client → 127', () => {
+		const w = grantsWorld();
+		const none = grantsWorld([]);
+		try {
+			for (const socket of ['relative/sock', '/run/../etc/sock', '/run/my sock', "/run/x'\nuser=root"]) {
+				expect(() => w.exec.mariadbAdminDatabases(socket), socket).toThrow();
+			}
+			expect(w.calls).toEqual([]);
+			expect(readdirSync(w.base)).toEqual([]);
+			expect(none.exec.mariadbAdminDatabases('/run/mysqld/mysqld.sock').code).toBe(127);
+			expect(none.exec.mariadbShowDatabases(GRANTS).code).toBe(127);
+			expect(none.calls).toEqual([]);
+		} finally {
+			w.done();
+			none.done();
+		}
+	});
+
+	test('the door sends exactly two statements, both fixed and read-only', () => {
+		expect([MARIADB_GRANTS_STATEMENT, MARIADB_DATABASES_STATEMENT]).toEqual(['SHOW GRANTS', 'SHOW DATABASES']);
+	});
+});
 
 describe('mariadbShowGrants: a stop (Ctrl-C, systemctl stop, kill) never leaves the password file', () => {
 	function stopWorld(onSpawn: (file: string) => void, others: Partial<Record<Stop, number>> = {}) {

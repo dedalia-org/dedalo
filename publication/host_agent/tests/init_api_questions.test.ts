@@ -89,6 +89,12 @@ describe('every typed question explains itself (clarity plan §3.2, held for wha
 					databases: ['web_a'],
 				}).filter((line) => !/^\s+(CREATE|GRANT) /.test(line)),
 			),
+			...[null, ['web_a'], [], ['web_b']].flatMap((existing) =>
+				accountStatementLines(
+					{ user: 'web_ro', connections: [{ socket: '/s', host: 'localhost' }], databases: ['web_a', 'web_b'] },
+					existing,
+				).filter((line) => !/^\s+(CREATE|GRANT) /.test(line)),
+			),
 		];
 		expect(lines.length).toBeGreaterThan(40);
 		expect(lines.flatMap(jargonIn)).toEqual([]);
@@ -279,6 +285,71 @@ describe('one conversation for both APIs', () => {
 		expect(order.indexOf(ACCOUNT_WHY_LINES[0] as string)).toBeLessThan(
 			order.indexOf(`ask ${P.v2.user}`),
 		);
+	});
+
+	// C6 (Ubuntu 24.04 F1, Debian 13 F1): a named database that did not exist was accepted in
+	// silence; only CREATE USER and GRANT were printed, and the first push of API v2 was refused.
+	test('MariaDB is asked which named databases exist (never the operator); a missing one gets its CREATE DATABASE', async () => {
+		const sockets: string[] = [];
+		const run = converse({
+			databases: { v2: ['web_a', 'web_b'], v1: 'web_a' },
+			existing: (socket) => {
+				sockets.push(socket);
+				return ['information_schema', 'web_a'];
+			},
+		});
+		await run.typed;
+		expect(sockets).toEqual(['/run/mysqld/mysqld.sock']);
+		const said = run.said.map((line) => line.trim());
+		expect(said).toContain('CREATE DATABASE IF NOT EXISTS `web_b` CHARACTER SET utf8mb4;');
+		expect(said.some((line) => line.startsWith('CREATE DATABASE IF NOT EXISTS `web_a`'))).toBe(false);
+		expect(said.some((line) => line.startsWith('The database web_a exists in this MariaDB'))).toBe(true);
+		expect(
+			said.some((line) => line.startsWith('The database web_b does not exist in this MariaDB yet')),
+		).toBe(true);
+		// the statement comes before the password is asked, with the account's own
+		const create = said.indexOf('CREATE DATABASE IF NOT EXISTS `web_b` CHARACTER SET utf8mb4;');
+		expect(create).toBeLessThan(said.findIndex((line) => line.startsWith('CREATE USER')));
+		// nothing new is ASKED
+		expect(asked(run.prompter)).toEqual([P.v2.user, P.v1.user, P.v2.password, P.v1.webUserCode]);
+	});
+
+	test('MariaDB did not answer init, or is reached over the network: every CREATE DATABASE is printed, IF NOT EXISTS', async () => {
+		const silent = converse({ databases: { v2: ['web_a'], v1: 'web_a' }, existing: () => null });
+		await silent.typed;
+		expect(silent.said.map((line) => line.trim())).toContain(
+			'CREATE DATABASE IF NOT EXISTS `web_a` CHARACTER SET utf8mb4;',
+		);
+		expect(silent.said.some((line) => line.includes('init could not ask this MariaDB whether the database web_a exists'))).toBe(true);
+
+		let calls = 0;
+		const network = converse(
+			{
+				found: null,
+				v1: null,
+				databases: { v2: ['web_a'] },
+				existing: () => {
+					calls += 1;
+					return [];
+				},
+			},
+			{ [P.v2.socket]: NO_SOCKET },
+		);
+		await network.typed;
+		expect(calls).toBe(0); // no local socket: init cannot be MariaDB's administrator there
+		expect(network.said.map((line) => line.trim())).toContain(
+			'CREATE DATABASE IF NOT EXISTS `web_a` CHARACTER SET utf8mb4;',
+		);
+	});
+
+	test('every named database exists: no CREATE DATABASE at all, and it is said as a fact', () => {
+		const lines = accountStatementLines(
+			{ user: 'web_ro', connections: [{ socket: '/s', host: 'localhost' }], databases: ['web_a', 'web_b'] },
+			['web_a', 'web_b', 'mysql'],
+		);
+		expect(lines.some((line) => line.includes('CREATE DATABASE'))).toBe(false);
+		expect(lines).toContain('  The databases web_a and web_b exist in this MariaDB (init asked it, not you).');
+		expect(lines.at(-1)).toContain('SELECT is the right to read');
 	});
 
 	test("no names in the draft: asked once; v1 proposes v2's first", async () => {
@@ -530,6 +601,12 @@ describe('no explanatory line can be taken for a prompt', () => {
 				],
 				databases: ['web_a'],
 			}),
+			...[null, ['web_a'], []].flatMap((existing) =>
+				accountStatementLines(
+					{ user: 'web_ro', connections: [{ socket: '/s', host: 'localhost' }], databases: ['web_a', 'web_b'] },
+					existing,
+				),
+			),
 		];
 		for (const line of lines) {
 			// every prefix: a terminal may deliver a line in pieces

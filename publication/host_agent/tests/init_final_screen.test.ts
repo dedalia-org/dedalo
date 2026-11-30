@@ -398,6 +398,8 @@ describe('the last screen', () => {
 			'GRANT USAGE ON *.* TO `web_ro`@`localhost`\nGRANT SELECT ON `web`.* TO `web_ro`@`localhost`\n',
 		stderr: '',
 	};
+	/** `SHOW DATABASES` as that account: the database it reads is there. */
+	const WEB_THERE: ExecResult = { code: 0, stdout: 'information_schema\nweb\n', stderr: '' };
 	function ports(
 		over: Partial<FinalScreenPorts> & { installed?: readonly string[] } = {},
 	): FinalScreenPorts & { probed: string[] } {
@@ -415,6 +417,7 @@ describe('the last screen', () => {
 					good(URLS.find((entry) => entry.path === request.path) as PublicUrl)
 				)),
 			grants: over.grants ?? (() => SELECT_ONLY),
+			databases: over.databases ?? (() => WEB_THERE),
 			exists: over.exists ?? ((path) => installed.includes(path)),
 		};
 	}
@@ -483,6 +486,7 @@ describe('the last screen', () => {
 				{
 					probe: (request) => (requests.push(request.path), line(200, 'text/html')),
 					grants: () => SELECT_ONLY,
+					databases: () => WEB_THERE,
 					exists: () => true,
 				},
 			),
@@ -588,6 +592,60 @@ describe('the last screen', () => {
 		expect(grantsThrow[1]?.[0]).toStartWith('the MariaDB account web_ro was not checked: init could not ask MariaDB (exec: no such socket)');
 		// The parts, joined, are exactly the one-piece screen when nothing throws.
 		expect(finalScreenParts(input, ports()).flat()).toEqual(finalScreenLines(buildFinalScreen(input, ports())));
+	});
+
+	// C6 (Ubuntu 24.04 F1+F3, Debian 13 F1): the database named at init did not exist. The screen
+	// warned about the account's one GRANT and printed a REVOKE of it; the missing database was never said.
+	test('a named database that does not exist yet is said as that, with its CREATE DATABASE — never as a grant to revoke', () => {
+		const asked: string[] = [];
+		const screen = finalScreenParts(
+			{ ...input, accounts: [{ request: ACCOUNT, databases: ['web_museo'] }] },
+			ports({
+				// as the batch client writes init's own grant: the backslash doubled
+				grants: () => ({
+					code: 0,
+					stdout:
+						'GRANT USAGE ON *.* TO `web_ro`@`localhost`\nGRANT SELECT ON `web\\\\_museo`.* TO `web_ro`@`localhost`\n',
+					stderr: '',
+				}),
+				databases: (request) => {
+					asked.push(request.user);
+					return { code: 0, stdout: 'information_schema\n', stderr: '' };
+				},
+			}),
+		)[1] as string[];
+		expect(asked).toEqual(['web_ro']);
+		expect(screen[0]).toBe('the MariaDB account web_ro can only read (SELECT): as it should be');
+		expect(screen[1]).toStartWith('WARNING: the MariaDB database web_museo does not exist yet.');
+		expect(screen).toContain('    CREATE DATABASE IF NOT EXISTS `web_museo` CHARACTER SET utf8mb4;');
+		expect(screen.join('\n')).not.toContain('REVOKE');
+		for (const row of screen) expect(jargonIn(row), row).toEqual([]);
+	});
+
+	test('an account MariaDB refuses is asked ONCE: one note, no second question about its databases', () => {
+		let asked = 0;
+		const part = finalScreenParts(
+			input,
+			ports({
+				grants: () => ({ code: 1, stdout: '', stderr: 'ERROR 1045 (28000): Access denied' }),
+				databases: () => {
+					asked += 1;
+					return WEB_THERE;
+				},
+			}),
+		)[1] as string[];
+		expect(asked).toBe(0);
+		expect(part[0]).toContain('was not checked');
+		expect(part.some((row) => row.startsWith('WARNING'))).toBe(false);
+	});
+
+	test('a named database the account has no SELECT on: the CREATE DATABASE and the GRANT at its host part', () => {
+		const part = finalScreenParts(
+			{ ...input, accounts: [{ request: ACCOUNT, databases: ['web', 'web_shop'] }] },
+			ports(),
+		)[1] as string[];
+		expect(part[1]).toStartWith('WARNING: the MariaDB account web_ro cannot read the database web_shop');
+		expect(part).toContain("    GRANT SELECT ON `web\\_shop`.* TO 'web_ro'@'localhost';");
 	});
 
 	test('no line of any screen uses a word of the closed list', () => {

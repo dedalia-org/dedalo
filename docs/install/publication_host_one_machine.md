@@ -162,9 +162,18 @@ GRANT SELECT ON `web\_shop`.* TO 'museum_ro'@'localhost';
   character", so `web_museum` would also grant `webXmuseum`.
 - **One `GRANT` per database.** The account reads the databases named and no other.
 
-Check what the account can do with `SHOW GRANTS FOR 'museum_ro'@'localhost';`: it must list
-`SELECT` and nothing else on those databases. Init does not connect to MariaDB, so it does not
-check this for you.
+**The databases themselves must exist.** A public API cannot start without every database it
+reads, and neither init nor the work system creates one. When MariaDB runs on this server, init
+asks it which of the named databases are there (it does not ask you), and for each one that is
+missing it prints one more statement before the ones above, to run in the same terminal:
+``CREATE DATABASE IF NOT EXISTS `web_shop` CHARACTER SET utf8mb4;``. The database starts
+empty: the work system fills it when it publishes. When init cannot ask (MariaDB is on another
+machine, or its administrator needs a password), it prints that statement for every named
+database: it creates only what is missing.
+
+On its last screen init connects as that account and checks both things: that it holds `SELECT`
+and nothing else on those databases, and that each database exists. You can look yourself with
+`SHOW GRANTS FOR 'museum_ro'@'localhost';`.
 
 The password and the access code are never printed,
 never written to the journal and never passed on a command line. A secret is 8 to 256
