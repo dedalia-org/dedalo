@@ -40,8 +40,11 @@
  * an `irregular` path on the page where it falls. A planted link or dotfile is therefore
  * visible to reconcile and to deletion verification, and deletable. A leaf whose path is
  * OUTSIDE the shared path grammar (a C0/DEL byte, a backslash, over 1024 bytes — what the
- * engine can neither put nor name in a delete) is neither: it goes to `unaddressable` on the
- * page where it falls, never counts toward the limit and never becomes a cursor (RCX-205: one
+ * engine can neither put nor name in a delete) is neither: it is counted in `unaddressable`
+ * `{count, sample}` on the page where it falls — the exact count, the first
+ * UNADDRESSABLE_SAMPLE_MAX names, and one `[media.manifest] unaddressable` journal line (W8b
+ * #9/#11: a whole-name list had no bound, so a root of such names outgrew the 16 MB cap again)
+ * — never counts toward the limit and never becomes a cursor (RCX-205: one
  * such name in `entries` made the engine refuse the WHOLE manifest, stopping that host's media
  * copy until someone removed the file by hand). It is reported, not deleted: it is not a file
  * the engine put, and the operator decides. An unreadable
@@ -109,6 +112,13 @@ export const INCOMING_DIR = join(COPY_STATE_DIR, 'incoming');
 export const MAX_DELETE_PATHS = 1000;
 export const MANIFEST_DEFAULT_LIMIT = 1000;
 export const MANIFEST_MAX_LIMIT = 5000;
+/**
+ * How many unaddressable names one manifest page names (W8b #9/#11). The COUNT is exact; the
+ * names are a sample, so a page stays bounded whatever the root holds — at most this many
+ * paths (each ≤ PATH_MAX, ≤ 6 JSON bytes a byte) ≈ 2.4 MB worst case, far under the engine's
+ * 16 MB response cap.
+ */
+export const UNADDRESSABLE_SAMPLE_MAX = 100;
 
 const SHA256_HEX = /^[0-9a-f]{64}$/;
 const CURSOR = /^[A-Za-z0-9_-]{1,2000}$/;
@@ -524,8 +534,40 @@ export interface ManifestPage {
   /** Every non-directory `pub/` entry named like a key, sorted — first page only; later pages carry []. */
   markers: string[];
   /** Leaves on this page's range whose path is outside the shared grammar (RCX-205): reported only. */
-  unaddressable: string[];
+  unaddressable: UnaddressableTally;
   next: string | null;
+}
+
+/** The exact count of unaddressable leaves on a page, and the first UNADDRESSABLE_SAMPLE_MAX of them in path order. */
+export interface UnaddressableTally {
+  count: number;
+  sample: string[];
+}
+
+function emptyTally(): UnaddressableTally {
+  return { count: 0, sample: [] };
+}
+
+function tally(into: UnaddressableTally, path: string): void {
+  into.count += 1;
+  if (into.sample.length < UNADDRESSABLE_SAMPLE_MAX) into.sample.push(path);
+}
+
+/** `first` precedes `then` in path order, so its sample is full whenever `then` could add to it. */
+function joinTallies(first: UnaddressableTally, then: UnaddressableTally): UnaddressableTally {
+  return {
+    count: first.count + then.count,
+    sample: [...first.sample, ...then.sample].slice(0, UNADDRESSABLE_SAMPLE_MAX),
+  };
+}
+
+/**
+ * The journal line (the agent's log convention: `[<command>] <json>`, captured by systemd), so
+ * an operator learns of the names whatever the engine does with the key. JSON-escaped: a
+ * name's C0 bytes cannot forge a line.
+ */
+function logUnaddressable(found: UnaddressableTally): void {
+  if (found.count > 0) console.warn(`[media.manifest] unaddressable ${JSON.stringify(found)}`);
 }
 
 export function encodeCursor(path: string): string {
@@ -556,19 +598,20 @@ export async function mediaManifest(
     throw new ValidationError(`limit must be an integer from 1 to ${MANIFEST_MAX_LIMIT}`, 'body_invalid');
   }
   const after = cursor === null ? null : decodeCursor(cursor);
-  const listed: Listed[] = [];
-  const unaddressable: string[] = [];
-  await walk(root, '', false, after, limit + 1, { listed, unaddressable });
-  const page = listed.slice(0, limit);
+  const out: WalkOut = { listed: [], limit, onPage: emptyTally(), pastLast: emptyTally() };
+  await walk(root, '', false, after, out);
+  const page = out.listed.slice(0, limit);
   const { entries, irregular } = await describePage(root, page);
   const last = page[page.length - 1];
-  const next = listed.length > limit && last !== undefined ? last.path : null;
+  const next = out.listed.length > limit && last !== undefined ? last.path : null;
+  // past the page's last leaf, the next page walks them again: each is counted on exactly one page
+  const unaddressable = next === null ? joinTallies(out.onPage, out.pastLast) : out.onPage;
+  logUnaddressable(unaddressable);
   return {
     entries,
     irregular,
     markers: after === null && withMarkers ? await listMarkers(root) : [],
-    // past the cursor, the next page walks them again: each is reported on exactly one page
-    unaddressable: unaddressable.filter(path => next === null || path < next),
+    unaddressable,
     next: next === null ? null : encodeCursor(next),
   };
 }
@@ -629,10 +672,13 @@ function subtreeBefore(prefix: string, after: string | null): boolean {
 }
 
 interface WalkOut {
-  /** Addressable leaves, path order; the page limit counts these only. */
+  /** Addressable leaves, path order; the page limit counts these only (the walk stops at limit + 1). */
   listed: Listed[];
-  /** Leaves outside the shared grammar met on the way (never counted, never a cursor). */
-  unaddressable: string[];
+  limit: number;
+  /** Leaves outside the shared grammar met before the page's last leaf (never a cursor). Tallied, never listed whole. */
+  onPage: UnaddressableTally;
+  /** …and after it: on this page only if no further leaf follows, else the next page's. */
+  pastLast: UnaddressableTally;
 }
 
 /** `hidden`: an ancestor segment starts with '.' — every leaf below it is irregular. */
@@ -641,19 +687,18 @@ async function walk(
   rel: string,
   hidden: boolean,
   after: string | null,
-  max: number,
   out: WalkOut,
 ): Promise<void> {
   for (const child of await children(root, rel)) {
-    if (out.listed.length >= max) return;
+    if (out.listed.length > out.limit) return;
     const path = rel === '' ? child.name : `${rel}/${child.name}`;
     if (child.kind !== 'dir') {
       if (after !== null && path <= after) continue;
-      if (!addressable(path)) out.unaddressable.push(path);
+      if (!addressable(path)) tally(out.listed.length < out.limit ? out.onPage : out.pastLast, path);
       else out.listed.push({ path, irregular: hidden || child.kind === 'irregular' });
       continue;
     }
-    if (!subtreeBefore(`${path}/`, after)) await walk(root, path, hidden || child.name.startsWith('.'), after, max, out);
+    if (!subtreeBefore(`${path}/`, after)) await walk(root, path, hidden || child.name.startsWith('.'), after, out);
   }
 }
 

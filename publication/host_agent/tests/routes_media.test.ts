@@ -117,7 +117,7 @@ describe('the routes over a copy target', () => {
       entries: [{ path: P1, size: 4, sha256: sha('jpeg') }],
       irregular: [],
       markers: [K1],
-      unaddressable: [],
+      unaddressable: { count: 0, sample: [] },
       next: null,
     });
   });

@@ -7,7 +7,7 @@
  * REPORTED (irregular) and deletable. Generic `test` TLD names only; out-of-root trees are
  * gate-owned scratch corners (scratchPath), created and removed here.
  */
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import {
   chmodSync,
   existsSync,
@@ -35,6 +35,7 @@ import {
   mediaManifest,
   mediaMarkers,
   putMediaFile,
+  UNADDRESSABLE_SAMPLE_MAX,
   requireCopyRoot,
   withKeyLock,
 } from '../src/media/copy';
@@ -540,12 +541,12 @@ describe('media.manifest', () => {
       'image/thumb/0/test99_test3_1.jpg',
     ];
     const regular = { path: 'image/thumb/0/test99_test3_2.jpg', size: 7, sha256: sha('regular') };
-    expect(await mediaManifest(COPY, null, 100)).toEqual({ entries: [regular], irregular, markers: [K1], unaddressable: [], next: null });
+    expect(await mediaManifest(COPY, null, 100)).toEqual({ entries: [regular], irregular, markers: [K1], unaddressable: { count: 0, sample: [] }, next: null });
 
     expect(await deleteMediaFiles(COPY, irregular, ACTOR)).toEqual({ deleted: irregular, absent: [], failed: [] });
     expect(readFileSync(master, 'utf8')).toBe('a master tree file');
     expect(readdirSync(outside)).toEqual(['test99_test3_1.tif']);
-    expect(await mediaManifest(COPY, null, 100)).toEqual({ entries: [regular], irregular: [], markers: [K1], unaddressable: [], next: null });
+    expect(await mediaManifest(COPY, null, 100)).toEqual({ entries: [regular], irregular: [], markers: [K1], unaddressable: { count: 0, sample: [] }, next: null });
   });
 
   test('RCX-205: a name outside the shared grammar is reported as unaddressable on exactly one page, never an entry, an irregular path or a cursor', async () => {
@@ -575,12 +576,56 @@ describe('media.manifest', () => {
         const page = await mediaManifest(COPY, cursor, limit);
         entries.push(...page.entries.map(entry => entry.path));
         irregular.push(...page.irregular);
-        unaddressable.push(...page.unaddressable);
+        unaddressable.push(...page.unaddressable.sample);
         cursor = page.next;
       } while (cursor !== null);
       expect(entries).toEqual(regular);
       expect(irregular).toEqual([]);
       expect(unaddressable.sort()).toEqual([...bad].sort());
+    }
+  });
+
+  test('W8b #9/#11: more unaddressable names than the sample cap — every page stays bounded, carries the exact count, and logs it', async () => {
+    const dir = 'image/1.5MB/0';
+    const total = 2 * UNADDRESSABLE_SAMPLE_MAX + 7;
+    const bad = Array.from({ length: total }, (_, i) => `${dir}/b${String(i).padStart(3, '0')}\\x.jpg`);
+    const regular = [`${dir}/b050.jpg`, `${dir}/b150.jpg`, `${dir}/z.jpg`];
+    for (const file of [...bad, ...regular]) plant(file, 'x');
+    const longest = Math.max(...bad.map(path => Buffer.byteLength(JSON.stringify(path))));
+    // the bound does not grow with the count: at most the sample, plus the count and the keys
+    const bound = UNADDRESSABLE_SAMPLE_MAX * (longest + 1) + 64;
+    const warnings: string[] = [];
+    const warn = spyOn(console, 'warn').mockImplementation((...args: unknown[]) => {
+      warnings.push(args.map(String).join(' '));
+    });
+    try {
+      const single = await mediaManifest(COPY, null, 1000);
+      expect(single.next).toBeNull();
+      expect(single.unaddressable.count).toBe(total);
+      expect(single.unaddressable.sample).toEqual([...bad].sort().slice(0, UNADDRESSABLE_SAMPLE_MAX));
+      expect(Buffer.byteLength(JSON.stringify(single.unaddressable))).toBeLessThanOrEqual(bound);
+      expect(warnings.length).toBe(1);
+      expect(warnings[0]).toContain('[media.manifest] unaddressable');
+      expect(JSON.parse((warnings[0] as string).slice((warnings[0] as string).indexOf('{')))).toEqual(single.unaddressable);
+
+      for (const limit of [1, 2]) {
+        let counted = 0;
+        const sampled: string[] = [];
+        let cursor: string | null = null;
+        do {
+          const page = await mediaManifest(COPY, cursor, limit);
+          expect(Buffer.byteLength(JSON.stringify(page.unaddressable))).toBeLessThanOrEqual(bound);
+          expect(page.unaddressable.sample.length).toBe(Math.min(page.unaddressable.count, UNADDRESSABLE_SAMPLE_MAX));
+          counted += page.unaddressable.count;
+          sampled.push(...page.unaddressable.sample);
+          cursor = page.next;
+        } while (cursor !== null);
+        // each name on exactly one page: the counts add up to the total, no sample repeats a name
+        expect(counted).toBe(total);
+        expect(new Set(sampled).size).toBe(sampled.length);
+      }
+    } finally {
+      warn.mockRestore();
     }
   });
 
@@ -621,7 +666,7 @@ describe('media.manifest', () => {
   });
 
   test('an empty copy root answers an empty first page', async () => {
-    expect(await mediaManifest(COPY, null, 10)).toEqual({ entries: [], irregular: [], markers: [], unaddressable: [], next: null });
+    expect(await mediaManifest(COPY, null, 10)).toEqual({ entries: [], irregular: [], markers: [], unaddressable: { count: 0, sample: [] }, next: null });
   });
 
   test('a cursor that is not ours, and a limit out of range, are 400', async () => {
