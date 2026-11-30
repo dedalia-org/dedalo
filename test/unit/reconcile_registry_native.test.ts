@@ -456,7 +456,13 @@ const PLANTERS: Record<string, Planter> = {
 				value: number;
 			}[];
 			const orphanId = Number(rows[0]?.value ?? 0) + 5;
-			const dir = join(mediaRoot(), 'zz_reconcile_scratch');
+			// UNDER a media type folder: counters_media reads only the trees the
+			// engine names files in (RCX-097), never an arbitrary root directory.
+			const dir = join(
+				mediaRoot(),
+				config.media.image.folder.replace(/^\/+/, ''),
+				'zz_reconcile_scratch',
+			);
 			mkdirSync(dir, { recursive: true });
 			const file = join(dir, `${IMAGE}_${MEDIA_SECTION}_${orphanId}.jpg`);
 			writeFileSync(file, 'not really an image');
@@ -465,7 +471,10 @@ const PLANTERS: Record<string, Planter> = {
 		},
 		async unplant() {
 			for (const path of planted.splice(0)) rmSync(path, { force: true });
-			rmSync(join(mediaRoot(), 'zz_reconcile_scratch'), { recursive: true, force: true });
+			rmSync(
+				join(mediaRoot(), config.media.image.folder.replace(/^\/+/, ''), 'zz_reconcile_scratch'),
+				{ recursive: true, force: true },
+			);
 		},
 	},
 	files_info: {

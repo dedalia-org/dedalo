@@ -33,29 +33,66 @@
  */
 
 import { readdir } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
+import { type MediaModel, mediaTypeOf } from '../concepts/media.ts';
 import { isMatrixTable } from '../db/matrix.ts';
 import { counterFloorExpression, counterTableFor } from '../db/matrix_write.ts';
 import { sql } from '../db/postgres.ts';
 import { getMatrixTableFromTipo, getModelByTipo } from '../ontology/resolver.ts';
 import type { ReconcileDefinition } from '../reconcile/registry.ts';
+import { webImageRelDir } from './ingest/upload.ts';
 import { requireMediaRoot } from './path.ts';
 
 /**
- * A media file name, back to the identity that built it. Tipos are
- * `^[a-z]+[0-9]+$` (no underscore), so the three parts split unambiguously; the
- * optional trailing lang is `lg-*` and may itself carry underscores, which is
- * why it is matched last and loosely.
+ * A media file name, back to the identity that built it — END-ANCHORED, the exact
+ * grammar `buildMediaIdentifier` writes: `{component}_{section}_{id}[_{lang}].{ext}`.
+ * Tipos are `^[a-z]+[0-9]+$` (no underscore) and a lang is `lg-` + letters, so
+ * nothing may follow the id but an optional lang and the extension (RCX-097: the
+ * old start-anchored pattern with a loose `lg-[a-z0-9_]+` tail read a user-named
+ * rich-text image `dd1_rsc170_2147483647_lg-x_<tipo>_<id>.jpg` as rsc170's id
+ * 2147483647).
  */
-const MEDIA_IDENTIFIER = /^([a-z]+[0-9]+)_([a-z]+[0-9]+)_([0-9]+)(?:_(lg-[a-z0-9_]+))?\./;
+const MEDIA_IDENTIFIER = /^([a-z]+[0-9]+)_([a-z]+[0-9]+)_([0-9]+)(?:_lg-[a-z]+)?\.[a-z0-9]+$/;
+
+/** The id ceiling of `matrix_counter.value` (integer): a witness at or above it is never applied. */
+const INT4_MAX = 2147483647;
+
+/**
+ * How far above the allocator's own floor one file may prove a section went. A
+ * restore rolls back a backup's worth of records, not a billion: a witness past
+ * this is REPORTED as suspect and never applied — an operator raises by hand.
+ */
+export const MEDIA_WITNESS_MAX_JUMP = 1_000_000;
 
 /** One media file name, back to the (section_tipo, section_id) it carries. */
 function parseMediaIdentifier(fileName: string): { sectionTipo: string; sectionId: number } | null {
 	const match = MEDIA_IDENTIFIER.exec(fileName);
 	if (match === null) return null;
 	const sectionId = Number(match[3]);
-	if (!Number.isInteger(sectionId) || sectionId <= 0) return null;
+	if (!Number.isSafeInteger(sectionId) || sectionId <= 0) return null;
 	return { sectionTipo: match[2] as string, sectionId };
+}
+
+/**
+ * The directories that hold ENGINE-NAMED files: each media type folder, minus the
+ * image web folder (rich-text uploads, named from the CLIENT's file name) and every
+ * `deleted/` tree. Staging, import, export and `.publication` are never walked —
+ * they are not under a type folder (RCX-097).
+ */
+function managedRoots(root: string): { roots: string[]; skip: Set<string> } {
+	const models: MediaModel[] = [
+		'component_3d',
+		'component_av',
+		'component_image',
+		'component_pdf',
+		'component_svg',
+	];
+	const roots = new Set<string>();
+	for (const model of models) {
+		const spec = mediaTypeOf(model);
+		if (spec !== null) roots.add(join(root, spec.folder.replace(/^\/+/, '')));
+	}
+	return { roots: [...roots], skip: new Set([join(root, webImageRelDir())]) };
 }
 
 export interface MediaWitness {
@@ -67,9 +104,10 @@ export interface MediaWitness {
 }
 
 /**
- * Walk the media root and recover, per section tipo, the highest section_id any
- * file names. Directory names are ignored entirely: only the identifier a file
- * carries is evidence, because that is what the engine reads back.
+ * Walk the ENGINE-NAMED trees of the media root (managedRoots) and recover, per
+ * section tipo, the highest section_id any file names. Directory names are not
+ * evidence: only the identifier a file carries is, because that is what the
+ * engine reads back.
  */
 export async function scanMediaSectionIds(
 	mediaRoot?: string,
@@ -78,7 +116,7 @@ export async function scanMediaSectionIds(
 	const witnesses = new Map<string, MediaWitness>();
 	let filesScanned = 0;
 
-	const record = (fileName: string): void => {
+	const record = (path: string, fileName: string): void => {
 		const parsed = parseMediaIdentifier(fileName);
 		if (parsed === null) return;
 		const seen = witnesses.get(parsed.sectionTipo);
@@ -86,23 +124,28 @@ export async function scanMediaSectionIds(
 			witnesses.set(parsed.sectionTipo, {
 				sectionTipo: parsed.sectionTipo,
 				maxSectionId: parsed.sectionId,
-				sample: fileName,
+				// RELATIVE path, not the bare name: an operator must see WHERE the
+				// witness lives to judge it.
+				sample: relative(root, path),
 			});
 		}
 	};
 
+	const { roots, skip } = managedRoots(root);
 	const walk = async (dir: string): Promise<void> => {
+		if (skip.has(dir)) return;
 		const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
 		for (const entry of entries) {
+			const path = join(dir, entry.name);
 			if (entry.isDirectory()) {
-				await walk(join(dir, entry.name));
+				if (entry.name !== 'deleted') await walk(path);
 				continue;
 			}
 			filesScanned += 1;
-			record(entry.name);
+			record(path, entry.name);
 		}
 	};
-	await walk(root);
+	for (const dir of roots) await walk(dir);
 	return { witnesses, filesScanned };
 }
 
@@ -147,7 +190,9 @@ async function raiseNeededFor(witness: MediaWitness): Promise<CounterRaise | nul
 		                 ${counterFloorExpression(table)}) AS floor_value`,
 		[witness.sectionTipo],
 	)) as { floor_value: number }[];
-	if (Number(floorRows[0]?.floor_value ?? 0) >= witness.maxSectionId) return null;
+	const floor = Number(floorRows[0]?.floor_value ?? 0);
+	if (floor >= witness.maxSectionId) return null;
+	assertPlausibleWitness(witness, floor);
 
 	return {
 		sectionTipo: witness.sectionTipo,
@@ -155,6 +200,19 @@ async function raiseNeededFor(witness: MediaWitness): Promise<CounterRaise | nul
 		after: witness.maxSectionId,
 		witness: witness.sample,
 	};
+}
+
+/** A witness too far above the floor to be a restore gap (RCX-097): reported, never applied. */
+class SuspectWitness extends Error {}
+
+/** Throws SuspectWitness for an id at INT4 or more than MEDIA_WITNESS_MAX_JUMP above `floor`. */
+function assertPlausibleWitness(witness: MediaWitness, floor: number): void {
+	if (witness.maxSectionId < INT4_MAX && witness.maxSectionId - floor <= MEDIA_WITNESS_MAX_JUMP) {
+		return;
+	}
+	throw new SuspectWitness(
+		`${witness.sectionTipo}: ${witness.sample} names id ${witness.maxSectionId}, more than ${MEDIA_WITNESS_MAX_JUMP} above the allocator floor ${floor} — not applied; verify the file and raise by hand if it is genuine`,
+	);
 }
 
 /** RAISE-ONLY: the media can only ever move a counter forward. */
@@ -179,6 +237,28 @@ export interface CounterRaise {
 	witness: string;
 }
 
+/** Judge one witness into the run's three lists (raise / suspect / skipped); never throws. */
+async function judgeWitness(
+	witness: MediaWitness,
+	apply: boolean,
+	into: { raises: CounterRaise[]; skipped: string[]; suspect: string[] },
+): Promise<void> {
+	try {
+		const raise = await raiseNeededFor(witness);
+		if (raise === null) return;
+		into.raises.push(raise);
+		if (apply) await applyRaise(witness);
+	} catch (error) {
+		if (error instanceof SuspectWitness) {
+			into.suspect.push(error.message);
+			return;
+		}
+		into.skipped.push(
+			`${witness.sectionTipo}: ${error instanceof Error ? error.message : String(error)}`,
+		);
+	}
+}
+
 /**
  * Raise every section's counter to the highest id its MEDIA names, where the
  * disk knows about an id the database does not.
@@ -192,6 +272,8 @@ export async function reconcileCountersWithMedia(
 	raises: CounterRaise[];
 	/** Sections the run could not judge, named rather than silently dropped. */
 	skipped: string[];
+	/** Witnesses refused as implausible (past MEDIA_WITNESS_MAX_JUMP or INT4) — never applied. */
+	suspect: string[];
 	filesScanned: number;
 	sectionsWithMedia: number;
 }> {
@@ -199,24 +281,16 @@ export async function reconcileCountersWithMedia(
 	const raises: CounterRaise[] = [];
 
 	const skipped: string[] = [];
+	const suspect: string[] = [];
 	for (const witness of witnesses.values()) {
 		// ONE WITNESS CANNOT ABORT THE RUN. A restore-day action must always hand
 		// back what it did before it stopped; failing the whole call leaves the
 		// operator unable to tell which counters already moved, and re-running is
 		// then the only way to find out.
-		try {
-			const raise = await raiseNeededFor(witness);
-			if (raise === null) continue;
-			raises.push(raise);
-			if (options.apply) await applyRaise(witness);
-		} catch (error) {
-			skipped.push(
-				`${witness.sectionTipo}: ${error instanceof Error ? error.message : String(error)}`,
-			);
-		}
+		await judgeWitness(witness, options.apply, { raises, skipped, suspect });
 	}
 
-	return { raises, skipped, filesScanned, sectionsWithMedia: witnesses.size };
+	return { raises, skipped, suspect, filesScanned, sectionsWithMedia: witnesses.size };
 }
 
 /**
