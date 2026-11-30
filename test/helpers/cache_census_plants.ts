@@ -32,3 +32,25 @@ export function plantWrappedListener(listener: (sectionTipo: string) => void): (
 	const dispose = () => unsubscribeFromSaves(listener);
 	return dispose;
 }
+
+/**
+ * ONE WRAPPER, TWO CALLERS (W4 review 4): `plantWrappedListener` runs through
+ * `plantEager` (the census control calls it) and would run through `plantLazy`
+ * (never called). The wrapper's own raw site RAN, so a per-site rule calls the
+ * lazy build covered; the census judges each wrapper CALL SITE on its own and
+ * must name `plantLazy`'s call.
+ */
+export function plantEager(listener: (sectionTipo: string) => void): () => void {
+	const dispose = plantWrappedListener(listener);
+	// not a tail call (Bun folds `const d = f(); return d` into one): work follows
+	const disposeOnce = () => dispose();
+	return disposeOnce;
+}
+
+/** NEVER CALLED: a lazy build through a wrapper that also runs eagerly. */
+export function plantLazy(listener: (sectionTipo: string) => void): () => void {
+	const dispose = plantWrappedListener(listener);
+	// not a tail call (Bun folds `const d = f(); return d` into one): work follows
+	const disposeOnce = () => dispose();
+	return disposeOnce;
+}

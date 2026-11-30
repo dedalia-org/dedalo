@@ -24,6 +24,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { dirname, join as joinPosix, normalize as normalizePosix } from 'node:path/posix';
 import { parse } from '@babel/parser';
 import { Glob } from 'bun';
 import { seedProcessEnv, unsetProcessEnv } from '../../src/config/env.ts';
@@ -47,7 +48,7 @@ import '../../src/core/security/permissions.ts';
 import { listSecurityCaches, type SecurityCache } from '../../src/core/security/security_cache.ts';
 import '../../src/core/tools/registry.ts';
 import { type AstNode, nameOf, walkAst } from '../helpers/ast_walk.ts';
-import { plantWrappedListener } from '../helpers/cache_census_plants.ts';
+import { plantEager, plantWrappedListener } from '../helpers/cache_census_plants.ts';
 
 /** A key no production read uses: a user id no record holds, or the registry key. */
 function scratchKeyOf(cache: SecurityCache<unknown, unknown>): unknown {
@@ -170,7 +171,7 @@ describe('a load run inside an open transaction is never memoized (S1-14 rule)',
 });
 
 /**
- * THE CENSUS (W4 review #4; review 2 #4; review 3 #1-#7): every cache built in
+ * THE CENSUS (W4 review #4; review 2 #4; review 3 #1-#7; review 4): every cache built in
  * the authorization modules is a SecurityCache, or a NAMED exemption with its
  * reason. Two halves, each covering what the other cannot see:
  *
@@ -183,12 +184,17 @@ describe('a load run inside an open transaction is never memoized (S1-14 rule)',
  *   that module" — and their number EQUALS listSecurityCaches().length.
  * - SOURCE (babel AST, aliases and namespace imports resolved): every call of
  *   a raw factory or channel in a scope module must have RUN — a recorded
- *   origin whose call site is that call — or be a named exemption. A cache
- *   built lazily (on first call) never ran under an import, so it is NAMED here.
+ *   origin whose call site is that call — or be a named exemption. Every
+ *   top-level function of the scope that calls a factory (fixpoint: or such a
+ *   function) is a WRAPPER, and each CALL of it is a site of its own that must
+ *   appear on a recorded stack — so a cache built lazily (on first call) is
+ *   NAMED, even through a wrapper (createSecurityCache included) that another
+ *   caller ran eagerly.
  *
- * Honest limit: a raw cache built lazily through a wrapper defined OUTSIDE the
- * scope (the scope module calls `makeCache()`, not a factory) is in neither
- * half; module_state_tripwire owns module-level state.
+ * Honest limits: a raw cache built lazily through a wrapper defined OUTSIDE
+ * the scope, or through a class method, is in neither half; a wrapper CALL in
+ * tail position (`return wrapper(…)`) loses its frame and reds as never-run
+ * (fail-closed); module_state_tripwire owns module-level state.
  */
 const REPO_ROOT = join(import.meta.dir, '..', '..');
 const SELF = 'test/unit/security_cache_generation_native.test.ts';
@@ -210,13 +216,14 @@ const RAW_CACHE_EXEMPTIONS: Readonly<Record<string, { count: number; reason: str
 			"tmNoteFactsCache — a PROMISE cache: the entry is stored before the load's first await, so a save-event clear mid-read evicts it (no refill after the clear); a read inside an open transaction is served and not stored (tmNoteFacts). Bounded by TM_NOTE_FACTS_MAX_ENTRIES (tm_note_facts_cache_bound_native).",
 	},
 };
-/** `module:firstLine` of a raw factory call that may legitimately not run at load, and why. Empty. */
+/** `module:firstLine` of a factory or wrapper call that may legitimately not run at load, and why. Empty. */
 const NOT_RUN_AT_LOAD_EXEMPTIONS: Readonly<Record<string, string>> = {};
 
 interface SourceSite {
 	module: string;
 	firstLine: number;
 	lastLine: number;
+	kind: 'raw' | 'wrapper';
 }
 
 function scopeFiles(): string[] {
@@ -227,57 +234,166 @@ function scopeFiles(): string[] {
 	return files.sort();
 }
 
-/** Local names bound to a raw factory (aliases resolved) and namespace import names. */
-function factoryBindings(program: AstNode): { names: Set<string>; namespaces: Set<string> } {
-	const names = new Set<string>();
-	const namespaces = new Set<string>();
-	for (const statement of program.body as AstNode[]) {
-		if (statement.type !== 'ImportDeclaration') continue;
-		for (const specifier of statement.specifiers as AstNode[]) {
-			const local = nameOf(specifier.local);
-			if (specifier.type === 'ImportNamespaceSpecifier') namespaces.add(local);
-			else if (
-				specifier.type === 'ImportSpecifier' &&
-				RAW_FACTORIES.has(nameOf(specifier.imported))
-			)
-				names.add(local);
-		}
+interface ModuleFacts {
+	module: string;
+	program: AstNode;
+	/** local name → the module it is imported from (repo-relative, null if a package) + the imported name */
+	imports: Map<string, { from: string | null; name: string }>;
+	/** namespace local → its module */
+	namespaces: Map<string, string | null>;
+	/** top-level function (declaration or const = arrow/function) name → node */
+	functions: Map<string, AstNode>;
+	/** exported name → local name */
+	exportsAs: Map<string, string>;
+}
+
+type CalleeTarget = { module: string | null; name: string; local: boolean };
+
+function resolveSpecifier(module: string, specifier: string): string | null {
+	return specifier.startsWith('.') ? normalizePosix(joinPosix(dirname(module), specifier)) : null;
+}
+
+function isFunctionNode(node: unknown): node is AstNode {
+	const type = (node as AstNode | null)?.type;
+	return type === 'ArrowFunctionExpression' || type === 'FunctionExpression';
+}
+
+function collectDeclaration(facts: ModuleFacts, declaration: AstNode, exported: boolean): void {
+	const named = (name: string, node: AstNode) => {
+		facts.functions.set(name, node);
+		if (exported) facts.exportsAs.set(name, name);
+	};
+	if (declaration.type === 'FunctionDeclaration' && declaration.id)
+		named(nameOf(declaration.id), declaration);
+	if (declaration.type !== 'VariableDeclaration') return;
+	for (const declarator of declaration.declarations as AstNode[]) {
+		if (isFunctionNode(declarator.init)) named(nameOf(declarator.id), declarator.init);
 	}
-	return { names, namespaces };
 }
 
-function isFactoryCallee(callee: AstNode, bindings: ReturnType<typeof factoryBindings>): boolean {
-	if (callee.type === 'Identifier') return bindings.names.has(nameOf(callee));
-	return (
-		callee.type === 'MemberExpression' &&
-		(callee.object as AstNode).type === 'Identifier' &&
-		bindings.namespaces.has(nameOf(callee.object)) &&
-		RAW_FACTORIES.has(nameOf(callee.property))
-	);
+function collectImport(facts: ModuleFacts, statement: AstNode): void {
+	const from = resolveSpecifier(facts.module, String((statement.source as AstNode).value));
+	for (const specifier of statement.specifiers as AstNode[]) {
+		const local = nameOf(specifier.local);
+		if (specifier.type === 'ImportNamespaceSpecifier') facts.namespaces.set(local, from);
+		else if (specifier.type === 'ImportSpecifier')
+			facts.imports.set(local, { from, name: nameOf(specifier.imported) });
+	}
 }
 
-/** Every raw factory / channel CALL in a module (source, comments excluded by the parser). */
-function rawFactorySites(module: string): SourceSite[] {
+function moduleFacts(module: string): ModuleFacts {
 	const program = parse(readFileSync(join(REPO_ROOT, module), 'utf8'), {
 		sourceType: 'module',
 		plugins: ['typescript', 'decorators-legacy'],
 	}).program as unknown as AstNode;
-	const bindings = factoryBindings(program);
+	const facts: ModuleFacts = {
+		module,
+		program,
+		imports: new Map(),
+		namespaces: new Map(),
+		functions: new Map(),
+		exportsAs: new Map(),
+	};
+	for (const statement of program.body as AstNode[]) {
+		if (statement.type === 'ImportDeclaration') collectImport(facts, statement);
+		else if (statement.type === 'ExportNamedDeclaration' && statement.declaration)
+			collectDeclaration(facts, statement.declaration as AstNode, true);
+		else if (statement.type === 'ExportNamedDeclaration' && !statement.source) {
+			for (const specifier of statement.specifiers as AstNode[])
+				facts.exportsAs.set(nameOf(specifier.exported), nameOf(specifier.local));
+		} else collectDeclaration(facts, statement, false);
+	}
+	return facts;
+}
+
+function calleeTarget(facts: ModuleFacts, callee: AstNode): CalleeTarget | null {
+	if (callee.type === 'Identifier') {
+		const name = nameOf(callee);
+		const imported = facts.imports.get(name);
+		if (imported) return { module: imported.from, name: imported.name, local: false };
+		return facts.functions.has(name) ? { module: facts.module, name, local: true } : null;
+	}
+	if (callee.type !== 'MemberExpression' || (callee.object as AstNode).type !== 'Identifier')
+		return null;
+	const namespace = nameOf(callee.object);
+	if (!facts.namespaces.has(namespace)) return null;
+	return {
+		module: facts.namespaces.get(namespace) ?? null,
+		name: nameOf(callee.property),
+		local: false,
+	};
+}
+
+/**
+ * The factory call sites of a set of modules (source; comments excluded by the
+ * parser). A RAW site calls a raw factory or channel (aliases and namespace
+ * imports resolved). A WRAPPER is any top-level function of the set whose body
+ * calls a raw factory or another wrapper (fixpoint, across the set's imports),
+ * and a call of it is a WRAPPER site — so a lazy build through a wrapper that
+ * also runs eagerly elsewhere is a site of its own, judged on its own.
+ */
+function factorySites(modules: readonly string[]): SourceSite[] {
+	const all = new Map(modules.map((module) => [module, moduleFacts(module)]));
+	const wrappers = new Set<string>();
+	const wrapperKey = (target: CalleeTarget): string | null => {
+		if (target.module === null) return null;
+		const local = target.local
+			? target.name
+			: (all.get(target.module)?.exportsAs.get(target.name) ?? target.name);
+		return `${target.module}:${local}`;
+	};
+	const kindOf = (facts: ModuleFacts, node: AstNode): SourceSite['kind'] | null => {
+		const target = calleeTarget(facts, node.callee as AstNode);
+		if (target === null) return null;
+		if (!target.local && RAW_FACTORIES.has(target.name)) return 'raw';
+		return wrappers.has(wrapperKey(target) ?? '') ? 'wrapper' : null;
+	};
+	const callsFactory = (facts: ModuleFacts, body: AstNode) => {
+		let found = false;
+		walkAst(body, [], (node) => {
+			if (node.type === 'CallExpression' && kindOf(facts, node) !== null) found = true;
+		});
+		return found;
+	};
+	for (let grew = true; grew; ) {
+		grew = false;
+		for (const facts of all.values()) {
+			for (const [name, node] of facts.functions) {
+				const key = `${facts.module}:${name}`;
+				if (wrappers.has(key) || !callsFactory(facts, node)) continue;
+				wrappers.add(key);
+				grew = true;
+			}
+		}
+	}
 	const sites: SourceSite[] = [];
-	walkAst(program, [], (node) => {
-		if (node.type !== 'CallExpression' || !isFactoryCallee(node.callee as AstNode, bindings))
-			return;
-		const loc = node.loc as { start: { line: number }; end: { line: number } };
-		sites.push({ module, firstLine: loc.start.line, lastLine: loc.end.line });
-	});
+	for (const facts of all.values()) {
+		walkAst(facts.program, [], (node) => {
+			if (node.type !== 'CallExpression') return;
+			const kind = kindOf(facts, node);
+			if (kind === null) return;
+			const loc = node.loc as { start: { line: number }; end: { line: number } };
+			sites.push({ module: facts.module, firstLine: loc.start.line, lastLine: loc.end.line, kind });
+		});
+	}
 	return sites;
 }
 
+/** The RAW factory sites of one module. */
+const rawFactorySites = (module: string) =>
+	factorySites([module]).filter((site) => site.kind === 'raw');
+
+const inSite = (frame: { module: string; line: number } | null, site: SourceSite) =>
+	frame !== null &&
+	frame.module === site.module &&
+	frame.line >= site.firstLine &&
+	frame.line <= site.lastLine;
+
+/** A raw site ran when it is a registration's CALL SITE; a wrapper site when it is ANY frame of one. */
 const ranAt = (origin: CacheOrigin, site: SourceSite) =>
-	origin.caller !== null &&
-	origin.caller.module === site.module &&
-	origin.caller.line >= site.firstLine &&
-	origin.caller.line <= site.lastLine;
+	site.kind === 'raw'
+		? inSite(origin.caller, site)
+		: origin.frames.some((frame) => inSite(frame, site));
 
 /** Source sites no recorded registration came from: they never ran. */
 function sitesNeverRun(sites: readonly SourceSite[], origins: readonly CacheOrigin[]): string[] {
@@ -343,11 +459,12 @@ describe('the security-cache census (runtime origins + source sites)', () => {
 		expect(built).toBeGreaterThanOrEqual(7);
 	});
 
-	test('source: every raw factory call in scope RAN at load, or is a named exemption', async () => {
+	test('source: every raw factory AND in-scope wrapper call RAN at load, or is a named exemption', async () => {
 		const files = await loadScope();
-		const sites = files.flatMap(rawFactorySites);
-		// FLOOR: the primitive's site and the exempted permissions.ts cache at least
-		expect(sites.length).toBeGreaterThanOrEqual(2);
+		const sites = factorySites(files);
+		// FLOOR: the primitive's raw site, the exempted permissions.ts cache, ≥7 SecurityCache calls
+		expect(sites.filter((site) => site.kind === 'raw').length).toBeGreaterThanOrEqual(2);
+		expect(sites.filter((site) => site.kind === 'wrapper').length).toBeGreaterThanOrEqual(7);
 		const neverRun = sitesNeverRun(sites, listCacheOrigins());
 		expect(neverRun.filter((site) => NOT_RUN_AT_LOAD_EXEMPTIONS[site] === undefined)).toEqual([]);
 		expect(
@@ -410,6 +527,33 @@ describe('census controls (planted, then removed)', () => {
 		expect(listCacheOrigins().length).toBe(before);
 		await fireSaveEvent('test3');
 		expect(calls).toBe(0);
+	});
+
+	test('ONE in-scope wrapper called eagerly AND lazily: the lazy CALL SITE is named', async () => {
+		const before = listCacheOrigins().length;
+		const dispose = plantEager(() => {});
+		try {
+			const lines = readFileSync(join(REPO_ROOT, PLANTS), 'utf8').split('\n');
+			const lineOf = (needle: string, after = 0) =>
+				lines.findIndex((line, index) => index >= after && line.includes(needle)) + 1;
+			const lazyCall = lineOf(
+				'plantWrappedListener(listener)',
+				lineOf('export function plantLazy'),
+			);
+			const lazyFactory = lineOf('buildEvictingMap<');
+			const sites = factorySites([PLANTS]);
+			// the wrapper's own raw site RAN (through plantEager)…
+			const raw = sites.filter((site) => site.kind === 'raw');
+			expect(sitesNeverRun(raw, listCacheOrigins())).toEqual([`${PLANTS}:${lazyFactory}`]);
+			// …yet the lazy caller's wrapper site did not, and is named
+			expect(sitesNeverRun(sites, listCacheOrigins())).toEqual([
+				`${PLANTS}:${lazyFactory}`,
+				`${PLANTS}:${lazyCall}`,
+			]);
+		} finally {
+			dispose();
+		}
+		expect(listCacheOrigins().length).toBe(before);
 	});
 
 	test('frames are repo-relative: an ancestor directory named src/ is never the module', () => {
