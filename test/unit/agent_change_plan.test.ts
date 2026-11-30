@@ -384,6 +384,11 @@ describe('validate + hash + apply (live scratch writes)', () => {
 				writableSections: new Set([GATED_SECTION]),
 			}),
 		).rejects.toMatchObject({ code: 'perm.section_not_writable' });
+		// RCX-156: a PRESENT-but-EMPTY allowlist narrows to nothing (it was open here
+		// while runTool refused — the same predicate now answers both walls).
+		await expect(
+			validateChangePlan(SUPERUSER, base, { allowWrite: true, writableSections: new Set() }),
+		).rejects.toMatchObject({ code: 'perm.section_not_writable' });
 		// A denied user fails the permission dry-run before anything else runs.
 		await expect(
 			validateChangePlan({ userId: 999999, isGlobalAdmin: false, isDeveloper: false }, base, {

@@ -58,6 +58,15 @@ export interface RegistryGates {
 	writableSections?: Set<string>;
 }
 
+/**
+ * THE write-section allowlist predicate — runTool and the change-plan validator
+ * (agent/change_plan.ts) both ask it, so the two walls cannot disagree
+ * (RCX-156). Unset = no narrowing; present-but-EMPTY = nothing is writable.
+ */
+export function sectionOutsideAllowlist(gates: RegistryGates, sectionTipo: string): boolean {
+	return gates.writableSections !== undefined && !gates.writableSections.has(sectionTipo);
+}
+
 /** The specs a surface may expose under its gates (read-only by default). */
 export function registeredTools(gates: RegistryGates = {}): ToolSpec[] {
 	return gates.allowWrite === true ? TOOL_REGISTRY : TOOL_REGISTRY.filter((spec) => !spec.write);
@@ -92,18 +101,15 @@ export async function runTool(
 				throw new DedaloError('mcp.write_disabled', { coordinates: { tool: spec.name } });
 			}
 			const sectionTipo = (parsed.data as { section_tipo?: unknown }).section_tipo;
-			// NO `size > 0` here. An allowlist that is PRESENT but EMPTY means "narrow to
+			// The ONE allowlist predicate (sectionOutsideAllowlist): NO `size > 0`.
+			// An allowlist that is PRESENT but EMPTY means "narrow to
 			// nothing", not "narrow to nothing in particular" — `=[]` reads as "allow
 			// none" in every allowlist idiom, and "no narrowing" is already expressible
 			// by leaving the key UNSET (undefined), so treating empty as open buys
 			// nothing and fails in the dangerous direction over irreplaceable records.
 			// (Before the list keys moved to a typed reader, `=[]` produced the nonsense
 			// token '[]' and narrowed to nothing BY ACCIDENT; this makes that deliberate.)
-			if (
-				gates.writableSections !== undefined &&
-				typeof sectionTipo === 'string' &&
-				!gates.writableSections.has(sectionTipo)
-			) {
+			if (typeof sectionTipo === 'string' && sectionOutsideAllowlist(gates, sectionTipo)) {
 				throw new DedaloError('perm.section_not_writable', {
 					coordinates: { section_tipo: sectionTipo },
 				});

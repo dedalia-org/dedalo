@@ -42,6 +42,7 @@ import {
 	type RegistryGates,
 	type RegistryPrincipal,
 	runTool,
+	sectionOutsideAllowlist,
 } from '../mcp/registry.ts';
 import { resolveFieldReference } from '../mcp/tools/discovery.ts';
 
@@ -356,11 +357,8 @@ export async function validateChangePlan(
 				publicMessage: `Op '${op.op_id}' needs args.section_tipo.`,
 			});
 		}
-		if (
-			gates.writableSections !== undefined &&
-			gates.writableSections.size > 0 &&
-			!gates.writableSections.has(sectionTipo)
-		) {
+		// The SAME predicate runTool asks (RCX-156: an empty allowlist was open here).
+		if (sectionOutsideAllowlist(gates, sectionTipo)) {
 			// perm.* codes are operator-disclosure: the model gets the registry
 			// message + hint; WHICH op failed rides as an extension key.
 			throw new DedaloError('perm.section_not_writable', {
