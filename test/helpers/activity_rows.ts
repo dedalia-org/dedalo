@@ -82,17 +82,23 @@ export async function countRecordActivityRows(
 	return rows[0]?.n ?? 0;
 }
 
-/** Delete the activity rows naming one of these records (by payload address) on the SUITE database. */
+/**
+ * Delete the activity rows naming one of these records (by payload address) on
+ * the SUITE database. Returns how many it deleted — a gate whose records are
+ * KNOWN to log floors the predicate with it (a residue count by the same
+ * predicate is 0 when the predicate matches nothing: W5 review 3 #11).
+ */
 export async function sweepRecordActivityRows(
 	sectionTipo: string,
 	ids: readonly number[],
-): Promise<void> {
-	if (ids.length === 0) return;
+): Promise<number> {
+	if (ids.length === 0) return 0;
 	await assertTestDatabase('sweepRecordActivityRows');
-	await sql.unsafe(`DELETE FROM matrix_activity WHERE ${OF_RECORD}`, [
+	const deleted = (await sql.unsafe(`DELETE FROM matrix_activity WHERE ${OF_RECORD} RETURNING id`, [
 		sectionTipo,
 		ids.map(String).join(','),
-	]);
+	])) as unknown[];
+	return deleted.length;
 }
 
 /**
@@ -121,9 +127,16 @@ export async function countScratchSectionActivityRows(sectionTipo: string): Prom
 	return rows[0]?.n ?? 0;
 }
 
-/** Delete every activity row naming the scratch section `sectionTipo` on the SUITE database. */
-export async function sweepScratchSectionActivityRows(sectionTipo: string): Promise<void> {
+/**
+ * Delete every activity row naming the scratch section `sectionTipo` on the
+ * SUITE database. Returns how many it deleted (the predicate's floor, as above).
+ */
+export async function sweepScratchSectionActivityRows(sectionTipo: string): Promise<number> {
 	assertScratchSection(sectionTipo);
 	await assertTestDatabase('sweepScratchSectionActivityRows');
-	await sql.unsafe(`DELETE FROM matrix_activity WHERE ${OF_SECTION}`, [sectionTipo]);
+	const deleted = (await sql.unsafe(
+		`DELETE FROM matrix_activity WHERE ${OF_SECTION} RETURNING id`,
+		[sectionTipo],
+	)) as unknown[];
+	return deleted.length;
 }

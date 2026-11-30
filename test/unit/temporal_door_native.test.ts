@@ -29,6 +29,7 @@ import {
 } from '../../src/core/section/record/temporal_store.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { createSession, getSession } from '../../src/core/security/session_store.ts';
+import { countRecordActivityRows, sweepRecordActivityRows } from '../helpers/activity_rows.ts';
 import { registerSessionCleanup } from '../helpers/session_cleanup.ts';
 
 registerSessionCleanup();
@@ -83,6 +84,12 @@ afterAll(async () => {
 			[target.sectionTipo, target.sectionId],
 		);
 	}
+	// the records it minted in the SHARED test3 logged NEW/SAVE rows (W5 review 3 #8)
+	const ids = createdTargets.map((target) => target.sectionId);
+	if (ids.length > 0) {
+		expect(await sweepRecordActivityRows(SECTION, ids)).toBeGreaterThanOrEqual(ids.length);
+	}
+	expect(await countRecordActivityRows(SECTION, ids)).toBe(0);
 });
 
 describe('WC-059 — the literal door NORMALIZES, it does not re-apply the delta', () => {

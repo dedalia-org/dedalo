@@ -33,6 +33,7 @@ import {
 	situation,
 } from '../../src/core/test_data/situations/situation.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
+import { countRecordActivityRows, sweepRecordActivityRows } from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
 
@@ -145,6 +146,9 @@ describe.if(DB_READY)('tool_update_cache — a foreign row is skipped and report
 				[id],
 			);
 		}
+		// each run's dd800 logged a NEW activity row (W5 review 3 #8); floored
+		expect(await sweepRecordActivityRows('dd800', bulkIds)).toBeGreaterThanOrEqual(bulkIds.length);
+		expect(await countRecordActivityRows('dd800', bulkIds)).toBe(0);
 		expect(await dropSituation(s)).toBe(0);
 		expect(await residueOf(s)).toBe(0);
 	});
@@ -156,6 +160,9 @@ describe.if(DB_READY)('tool_update_cache — a foreign row is skipped and report
 			{ section: OWNER, id: 2 },
 		]);
 		expect(result.records).toBe(3);
+		// PROCESSED, not matched (W5 review 3 #6): a loop that stopped at the
+		// refused row still matched 3
+		expect(result.processed).toBe(3);
 		expect(result.refused).toBe(1);
 		expect(result.errors).toContain(
 			`${OTHER}/${TEXT}#1: refused by the write door (request.invalid_data) — nothing written`,
@@ -169,6 +176,7 @@ describe.if(DB_READY)('tool_update_cache — a foreign row is skipped and report
 			{ section: OWNER, id: 2 },
 		]);
 		expect(result.records).toBe(2);
+		expect(result.processed).toBe(2);
 		expect(result.refused).toBe(0);
 	});
 });

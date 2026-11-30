@@ -102,7 +102,8 @@ describe('a replayed obligation is stamped at the drain (RCX-104)', () => {
 	afterAll(async () => {
 		for (const id of planted) await deletePendingTask(id).catch(() => undefined);
 		// the referencers' NEW/SAVE activity rows (W5 review #14)
-		await sweepScratchSectionActivityRows(REF_SECTION);
+		// FLOOR (W5 review 3 #11): D minted a referencer (a NEW row at least)
+		expect(await sweepScratchSectionActivityRows(REF_SECTION)).toBeGreaterThan(0);
 		expect(await countScratchSectionActivityRows(REF_SECTION)).toBe(0);
 		expect(await dropObserverTerm()).toBe(0);
 	});

@@ -532,11 +532,14 @@ afterAll(async () => {
 	// every Activity row the gate's records left (NEW, SAVE, the D2 DELETE): the
 	// old sweep matched `data->>'section_tipo'`, a key no activity row carries,
 	// so it deleted nothing (W5 review #14)
+	// FLOOR (W5 review 3 #11): the gate's records are KNOWN to log (a NEW row
+	// each), so each predicate must delete something — a predicate matching
+	// nothing would read 0 residue below by construction
 	for (const section of [SECTION, FSECTION]) {
-		await sweepScratchSectionActivityRows(section);
+		expect(await sweepScratchSectionActivityRows(section)).toBeGreaterThan(0);
 		expect(await countScratchSectionActivityRows(section)).toBe(0);
 	}
-	await sweepRecordActivityRows('dd800', minted);
+	expect(await sweepRecordActivityRows('dd800', minted)).toBeGreaterThanOrEqual(minted.length);
 	expect(await countRecordActivityRows('dd800', minted)).toBe(0);
 	for (const live of plantedMedia) {
 		for (const path of plantedVersions(live)) rmSync(path, { force: true });

@@ -60,7 +60,14 @@ import {
 	withAcquisitionSeamForTests,
 } from '../../tools/tool_numisdata_acquisition/server/index.ts';
 import { toolTimeMachineBulkRevert } from '../../tools/tool_time_machine/server/bulk_revert.ts';
-import { countActivityRows, sweepActivityRows } from '../helpers/activity_rows.ts';
+import {
+	countActivityRows,
+	countRecordActivityRows,
+	countScratchSectionActivityRows,
+	sweepActivityRows,
+	sweepRecordActivityRows,
+	sweepScratchSectionActivityRows,
+} from '../helpers/activity_rows.ts';
 
 const TLD = 'zzna';
 const USER_ID = -1;
@@ -366,6 +373,16 @@ afterAll(async () => {
 	}
 	await sweepActivityRows(TARGETS.imageSection);
 	expect(await countActivityRows(TARGETS.imageSection)).toBe(0);
+	// every run's / revert's dd800 NEW row, and the lots', auctions' and entities'
+	// NEW/SAVE/DELETE rows (W5 review 3 #8) — floored: the gate mints them all
+	expect(await sweepRecordActivityRows('dd800', bulkProcessIds)).toBeGreaterThanOrEqual(
+		bulkProcessIds.length,
+	);
+	expect(await countRecordActivityRows('dd800', bulkProcessIds)).toBe(0);
+	for (const section of [TARGETS.object, TARGETS.auctionSection, TARGETS.entitySection]) {
+		await sweepScratchSectionActivityRows(section);
+		expect(await countScratchSectionActivityRows(section)).toBe(0);
+	}
 	expect(await dropSituation(SITUATION)).toBe(0);
 });
 
