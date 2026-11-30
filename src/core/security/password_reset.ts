@@ -49,16 +49,22 @@ import { DedaloError } from '../errors/index.ts';
 import { cleanEmail, isValidEmail, sendMail } from '../mailer/mailer.ts';
 import { ARGON2_OPTIONS } from './argon2_params.ts';
 import { normalizeTiming } from './auth.ts';
+import { verifyStoredPassword } from './password_hash.ts';
 import { passwordPolicyFailure } from './password_policy.ts';
 import { revokeAccountAccess } from './revocation.ts';
 import {
+	buildSourceThrottleKey,
 	buildThrottleKey,
 	clearAttempts,
+	consumePasswordReset,
 	deletePasswordReset,
-	incrementPasswordResetAttempts,
-	isThrottled,
+	LOGIN_MAX_ATTEMPTS,
+	LOGIN_SOURCE_MAX_ATTEMPTS,
 	loadPasswordReset,
-	recordFailedAttempt,
+	type PasswordResetEntry,
+	releaseAttempt,
+	reserveAttempts,
+	reservePasswordResetAttempt,
 	storePasswordReset,
 } from './session_store.ts';
 
@@ -160,8 +166,6 @@ function userEmail(row: UserRow): string | null {
 async function resolveSingleTarget(
 	identifier: string,
 ): Promise<{ userId: number; email: string } | null> {
-	const candidates = new Map<number, UserRow>();
-
 	// Username lookup (jsonb containment, parameterized — the auth.ts pattern,
 	// but ALL matches so a duplicate-username situation is detected and refused).
 	const byName = (await sql.unsafe(USER_ROW_SELECT, [
@@ -169,33 +173,49 @@ async function resolveSingleTarget(
 		USERNAME_COMPONENT,
 		JSON.stringify([{ value: identifier }]),
 	])) as UserRow[];
-	for (const row of byName) {
-		if (row.section_id > 0) candidates.set(row.section_id, row);
-	}
 
 	// Email lookup, when the identifier is itself a valid address (PHP
 	// get_users_with_email matches the lang-stamped item shape).
 	const asEmail = cleanEmail(identifier);
-	if (asEmail !== '' && isValidEmail(asEmail)) {
-		const byEmail = (await sql.unsafe(USER_ROW_SELECT, [
-			USERS_SECTION_TIPO,
-			EMAIL_COMPONENT,
-			JSON.stringify([{ value: asEmail }]),
-		])) as UserRow[];
-		for (const row of byEmail) {
-			if (row.section_id > 0) candidates.set(row.section_id, row);
-		}
-	}
+	const byEmail =
+		asEmail !== '' && isValidEmail(asEmail)
+			? ((await sql.unsafe(USER_ROW_SELECT, [
+					USERS_SECTION_TIPO,
+					EMAIL_COMPONENT,
+					JSON.stringify([{ value: asEmail }]),
+				])) as UserRow[])
+			: [];
 
-	const qualified: { userId: number; email: string }[] = [];
-	for (const row of candidates.values()) {
-		if (!isActiveAccount(row)) continue;
+	// THE USERNAME WINS (RC deep RCX-291). dd134 is self-editable and carries no
+	// uniqueness rule, so any user could set THEIR email to a colleague's and the
+	// two holders made every email lookup ambiguous — silently disabling the
+	// colleague's recovery (and, where usernames ARE addresses, every identifier
+	// they could type). A username is unique at the write door (RCD-19): when it
+	// names exactly one qualified account, that account is the target whatever
+	// other records claim the same address. Only without a username match does
+	// the email decide, and then only a single holder.
+	const named = qualifiedTargets(byName);
+	if (named.length === 1) return named[0] as { userId: number; email: string };
+	const mailed = qualifiedTargets([...byName, ...byEmail]);
+	if (mailed.length === 1) return mailed[0] as { userId: number; email: string };
+	if (mailed.length > 1) {
+		// Server-side only (never the wire): which accounts share it, by id.
+		console.warn(
+			`[password_reset] a recovery identifier matches ${mailed.length} accounts (${mailed.map((target) => `dd128/${target.userId}`).join(', ')}) — no code sent; give each account its own email.`,
+		);
+	}
+	return null;
+}
+
+/** The distinct active (id > 0) accounts among `rows` that have a valid email. */
+function qualifiedTargets(rows: readonly UserRow[]): { userId: number; email: string }[] {
+	const targets = new Map<number, { userId: number; email: string }>();
+	for (const row of rows) {
+		if (row.section_id <= 0 || !isActiveAccount(row)) continue;
 		const email = userEmail(row);
-		if (email === null) continue;
-		qualified.push({ userId: row.section_id, email });
+		if (email !== null) targets.set(row.section_id, { userId: row.section_id, email });
 	}
-
-	return qualified.length === 1 ? (qualified[0] as { userId: number; email: string }) : null;
+	return [...targets.values()];
 }
 
 /**
@@ -217,6 +237,22 @@ export async function requestPasswordReset(
 		reset_id: resetId,
 	};
 
+	// SOURCE FIRST (RC deep RCX-137): a source-global bucket, checked before any
+	// identifier bucket and before any Argon2. Rotating the identifier minted a
+	// fresh bucket per request, and every call — throttled ones too — spent a
+	// 64 MiB decoy verify: a few sources could hold the shared Argon2 pool and
+	// stall every login. A source-throttled call answers the generic shape WITHOUT
+	// the decoy: the refusal depends on the source alone, so its speed says
+	// nothing about any account.
+	if (
+		!reserveAttempts([
+			{ key: buildSourceThrottleKey('pwreset_req', clientIp), max: LOGIN_SOURCE_MAX_ATTEMPTS },
+		])
+	) {
+		console.error('[password_reset] request throttled (source)');
+		return response;
+	}
+
 	// Too short to be a real username or email → no-op.
 	if (trimmed.length < 2) {
 		await normalizeTiming(trimmed);
@@ -228,23 +264,27 @@ export async function requestPasswordReset(
 	// same decoy verify so a throttled identifier is not observably faster.
 	// OPS-06 (2026-07-28 audit): an ACCOUNT-global bucket (identifier, all IPs) in
 	// addition to the per-(identifier, IP) one, so an attacker rotating source IPs
-	// cannot flood one user's inbox or grind reset codes. Checked first; a decoy
-	// verify keeps a throttled identifier from being observably faster.
-	const acctThrottleKey = buildThrottleKey('pwreset_req_acct', trimmed, 'all');
-	if (isThrottled(acctThrottleKey)) {
+	// cannot flood one user's inbox or grind reset codes. Each is reserved in one
+	// synchronous step (reserveAttempts) — no burst passes a check before the
+	// first record lands.
+	if (
+		!reserveAttempts([
+			{ key: buildThrottleKey('pwreset_req_acct', trimmed, 'all'), max: LOGIN_MAX_ATTEMPTS },
+		])
+	) {
 		console.error('[password_reset] request throttled (account)');
 		await normalizeTiming(trimmed);
 		return response;
 	}
-	recordFailedAttempt(acctThrottleKey);
-
-	const throttleKey = buildThrottleKey('pwreset_req', trimmed, clientIp);
-	if (isThrottled(throttleKey)) {
+	if (
+		!reserveAttempts([
+			{ key: buildThrottleKey('pwreset_req', trimmed, clientIp), max: LOGIN_MAX_ATTEMPTS },
+		])
+	) {
 		console.error('[password_reset] request throttled');
 		await normalizeTiming(trimmed);
 		return response;
 	}
-	recordFailedAttempt(throttleKey);
 
 	const resolved = await resolveSingleTarget(trimmed);
 	if (resolved === null) {
@@ -357,6 +397,79 @@ async function accountStillEligibleForReset(userId: number): Promise<boolean> {
 	return isActiveAccount(row);
 }
 
+// The two generic confirm refusals, as throws: the registry owns the sentence
+// (the codes are operator-disclosure, so nothing per-attempt reaches the wire)
+// and the client dispatches on `error.code` / `label_key`.
+function invalidOrExpired(): never {
+	throw new DedaloError('password_reset.invalid_or_expired');
+}
+function tooManyAttempts(): never {
+	throw new DedaloError('password_reset.too_many_attempts');
+}
+
+/**
+ * Everything a confirm checks BEFORE it spends an attempt: the id's shape, a
+ * live entry (an expired one is cleaned up), and the new password against the
+ * engine's ONE policy (password_policy.ts) — a weak password is the user's own
+ * input problem, not a wrong-code guess; its rule rides as a log-only
+ * coordinate, the client renders the label.
+ */
+function assertConfirmable(resetId: string, newPassword: string): void {
+	if (!isValidResetId(resetId)) invalidOrExpired();
+	const pending = loadPasswordReset(resetId);
+	if (pending === null || pending.expires < Math.floor(Date.now() / 1000)) {
+		deletePasswordReset(resetId);
+		invalidOrExpired();
+	}
+	const brokenRule = passwordPolicyFailure(newPassword);
+	if (brokenRule !== null) {
+		throw new DedaloError('password_reset.weak_password', {
+			coordinates: { rule: brokenRule },
+		});
+	}
+}
+
+/**
+ * RESERVE, THEN VERIFY (RC deep RCX-132). Every counter is taken in synchronous
+ * steps before the Argon2 await: the source-global bucket (RCX-137 — a source
+ * rotating reset ids), the (reset_id, source) bucket, and the code's own attempt
+ * cap. A burst therefore gets at most DEDALO_PWRESET_MAX_ATTEMPTS verifies per
+ * issued code. A refusal keeps every slot it took (it was an attempt); a wrong
+ * code that spent the last attempt burns the entry.
+ */
+async function verifyReservedCode(
+	resetId: string,
+	code: string,
+	clientIp: string,
+): Promise<{ entry: PasswordResetEntry; throttleKey: string; sourceKey: string }> {
+	const throttleKey = buildThrottleKey('pwreset_verify', resetId, clientIp);
+	const sourceKey = buildSourceThrottleKey('pwreset_verify', clientIp);
+	const reserved = reserveAttempts([
+		{ key: sourceKey, max: LOGIN_SOURCE_MAX_ATTEMPTS },
+		{ key: throttleKey, max: LOGIN_MAX_ATTEMPTS },
+	]);
+	if (!reserved) tooManyAttempts();
+	const maxAttempts = readNumber('DEDALO_PWRESET_MAX_ATTEMPTS');
+	const entry = reservePasswordResetAttempt(resetId, maxAttempts);
+	if (entry === null) {
+		// The cap is spent (or the entry went meanwhile): the code is burnt.
+		deletePasswordReset(resetId);
+		tooManyAttempts();
+	}
+	if (await codeMatches(code, entry.codeHash)) return { entry, throttleKey, sourceKey };
+	if (entry.attempts >= maxAttempts) {
+		deletePasswordReset(resetId);
+		tooManyAttempts();
+	}
+	invalidOrExpired();
+}
+
+/** The code against its stored Argon2id digest (an empty digest never matches). */
+async function codeMatches(code: string, codeHash: string): Promise<boolean> {
+	if (codeHash === '') return false;
+	return (await verifyStoredPassword(code.trim(), codeHash)).outcome === 'match';
+}
+
 /**
  * Step 2: verify the code against the stored hash and, on success, write the
  * new password. Every failure THROWS a generic `password_reset.*` code; the only
@@ -369,59 +482,11 @@ export async function confirmPasswordReset(
 	newPassword: string,
 	clientIp: string,
 ): Promise<ConfirmResetResponse> {
-	// The two generic refusals, as throws: the registry owns the sentence (the
-	// codes are operator-disclosure, so nothing per-attempt reaches the wire) and
-	// the client dispatches on `error.code` / `label_key`.
-	// (Explicitly annotated so TypeScript treats each call as never-returning and
-	// narrows the code below it.)
-	const invalidOrExpired: () => never = () => {
-		throw new DedaloError('password_reset.invalid_or_expired');
-	};
-	const tooManyAttempts: () => never = () => {
-		throw new DedaloError('password_reset.too_many_attempts');
-	};
-
-	if (!isValidResetId(resetId)) {
-		invalidOrExpired();
-	}
-
-	// Verify throttle (per reset_id + trusted IP).
-	const throttleKey = buildThrottleKey('pwreset_verify', resetId, clientIp);
-	if (isThrottled(throttleKey)) {
-		tooManyAttempts();
-	}
-
-	// Missing or expired → generic invalid_or_expired (cleaning up any residue).
-	const entry = loadPasswordReset(resetId);
-	if (entry === null || entry.expires < Math.floor(Date.now() / 1000)) {
-		deletePasswordReset(resetId);
-		invalidOrExpired();
-	}
-
-	// Validate the new password BEFORE consuming a verify attempt: a weak
-	// password is the user's own input problem, not a wrong-code guess.
-	// The policy is the engine's ONE password policy (password_policy.ts); the
-	// broken rule rides as a log-only coordinate, the client renders the label.
-	const brokenRule = passwordPolicyFailure(newPassword);
-	if (brokenRule !== null) {
-		throw new DedaloError('password_reset.weak_password', {
-			coordinates: { rule: brokenRule },
-		});
-	}
-
-	const maxAttempts = readNumber('DEDALO_PWRESET_MAX_ATTEMPTS');
-	const verified =
-		entry.codeHash !== '' && (await Bun.password.verify(code.trim(), entry.codeHash));
-	if (!verified) {
-		// Wrong code: count the attempt against this code and against the IP.
-		recordFailedAttempt(throttleKey);
-		const attempts = incrementPasswordResetAttempts(resetId);
-		if (attempts >= maxAttempts) {
-			deletePasswordReset(resetId);
-			tooManyAttempts();
-		}
-		invalidOrExpired();
-	}
+	assertConfirmable(resetId, newPassword);
+	const { entry, throttleKey, sourceKey } = await verifyReservedCode(resetId, code, clientIp);
+	// The ONE request that consumes the row writes; a match whose entry another
+	// request burnt meanwhile (the cap, a revocation) writes nothing.
+	if (!consumePasswordReset(resetId)) invalidOrExpired();
 
 	// SEC-15 — RE-VALIDATE THE ACCOUNT AT CONFIRM TIME. `resolveSingleTarget` checked
 	// existence and dd131 when the code was REQUESTED; nothing re-checked them here, so
@@ -430,7 +495,6 @@ export async function confirmPasswordReset(
 	// transitions, and this is the belt for the window in between (and for a row an
 	// out-of-process transition could not reach).
 	if (!(await accountStillEligibleForReset(entry.userId))) {
-		deletePasswordReset(resetId);
 		console.warn(
 			`[password_reset] refused a code for user_id=${entry.userId}: the account no longer exists or is no longer active.`,
 		);
@@ -439,8 +503,8 @@ export async function confirmPasswordReset(
 
 	// Correct code: write the new password and burn the code.
 	const saved = await resetUserPassword(entry.userId, newPassword);
-	deletePasswordReset(resetId);
 	clearAttempts(throttleKey);
+	releaseAttempt(sourceKey);
 
 	if (!saved) {
 		throw new DedaloError('password_reset.failed', { coordinates: { user_id: entry.userId } });

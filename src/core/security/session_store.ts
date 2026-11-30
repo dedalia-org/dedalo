@@ -231,6 +231,12 @@ database.exec(`
 		attempted_at INTEGER NOT NULL
 	);
 	CREATE INDEX IF NOT EXISTS idx_attempts_key ON login_attempts(attempt_key, attempted_at);
+	CREATE INDEX IF NOT EXISTS idx_attempts_time ON login_attempts(attempted_at);
+	CREATE TABLE IF NOT EXISTS revocation_epoch (
+		id INTEGER PRIMARY KEY CHECK (id = 1),
+		epoch INTEGER NOT NULL
+	);
+	INSERT OR IGNORE INTO revocation_epoch (id, epoch) VALUES (1, 0);
 	CREATE TABLE IF NOT EXISTS password_resets (
 		reset_key TEXT PRIMARY KEY,
 		user_id INTEGER NOT NULL,
@@ -376,6 +382,66 @@ export function createSession(
 	// Language columns start NULL (installation default) — a fresh login carries
 	// no per-user language preference until the user picks one from the menu.
 	return rawToken;
+}
+
+// ---------------------------------------------------------------------------
+// THE REVOCATION EPOCH (RC deep audit RCX-050). A login reads the account once,
+// spends ~100 ms in the Argon2 verify, then INSERTs a session. An account
+// revocation (deactivation, password change, deletion — revocation.ts) that
+// COMMITs inside that window ends only the sessions that EXIST when it runs;
+// the login's INSERT came after and lived for the whole TTL. So every
+// revocation bumps this epoch BEFORE it deletes, and a login mints its session
+// only at the epoch it read BEFORE its account read — one sqlite statement
+// (INSERT … SELECT … WHERE epoch = ?), no window between the check and the act.
+// Process-shared by construction: the epoch lives in the same store as the rows.
+// GLOBAL, not per user: the login does not know the user id before its account
+// read, and reading a per-user epoch after that read would admit the race. A
+// refused mint re-reads the account and retries (security/auth.ts).
+// ---------------------------------------------------------------------------
+
+/** The current revocation epoch. */
+export function currentRevocationEpoch(): number {
+	const row = database.query('SELECT epoch FROM revocation_epoch WHERE id = 1').get() as {
+		epoch: number;
+	} | null;
+	return row?.epoch ?? 0;
+}
+
+/** Advance the epoch: every login that read the account before now mints nothing. */
+export function bumpRevocationEpoch(): void {
+	database.query('UPDATE revocation_epoch SET epoch = epoch + 1 WHERE id = 1').run();
+}
+
+/**
+ * {@link createSession}, but only when the revocation epoch still equals `epoch`
+ * — the value the login read before its account read. Null = a revocation ran
+ * in between; nothing was inserted.
+ */
+export function createSessionAtEpoch(
+	epoch: number,
+	session: { userId: number; username: string; isGlobalAdmin: boolean; mediaKey: string | null },
+): string | null {
+	const rawToken =
+		crypto.randomUUID().replaceAll('-', '') + crypto.randomUUID().replaceAll('-', '');
+	const csrfToken =
+		crypto.randomUUID().replaceAll('-', '') + crypto.randomUUID().replaceAll('-', '');
+	const result = database
+		.query(
+			`INSERT INTO sessions (token_hash, user_id, username, is_global_admin, csrf_token, created_at, last_seen, media_key)
+			 SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE (SELECT epoch FROM revocation_epoch WHERE id = 1) = ?`,
+		)
+		.run(
+			sha256Hex(rawToken),
+			session.userId,
+			session.username,
+			session.isGlobalAdmin ? 1 : 0,
+			csrfToken,
+			nowSeconds(),
+			nowSeconds(),
+			session.mediaKey,
+			epoch,
+		);
+	return result.changes === 1 ? rawToken : null;
 }
 
 /**
@@ -767,11 +833,27 @@ export function recordFailedAttempt(attemptKey: string): void {
 		.run(attemptKey, nowSeconds());
 	// Opportunistic residue GC (audit S3-46): attempts older than the sliding
 	// window + lockout can never influence a throttle decision again, yet the
-	// table previously grew forever. One indexed DELETE per failed login is
-	// cheap and keeps the store bounded without a background timer.
+	// table previously grew forever. One DELETE per failed attempt, on its own
+	// index (idx_attempts_time — before RCX-137 it was a full scan per attempt on
+	// the synchronous handle), keeps the store bounded without a background timer.
 	database
 		.query('DELETE FROM login_attempts WHERE attempted_at < ?')
 		.run(nowSeconds() - (LOGIN_ATTEMPT_WINDOW_SECONDS + LOGIN_LOCKOUT_SECONDS));
+}
+
+/**
+ * RESERVE one attempt on every bucket, or none (RC deep RCX-132). The check and
+ * the record are ONE synchronous step on the sqlite handle — no await between
+ * them — so a concurrent burst cannot all pass the check before the first
+ * failure is recorded (the old check, await the Argon2 verify, then record).
+ * Returns false, recording nothing, when ANY bucket is locked. A caller whose
+ * attempt turns out good gives its slots back (`clearAttempts` /
+ * `releaseAttempt`); a refusal keeps them — the attempt is already counted.
+ */
+export function reserveAttempts(buckets: readonly { key: string; max: number }[]): boolean {
+	if (buckets.some((bucket) => isThrottled(bucket.key, bucket.max))) return false;
+	for (const bucket of buckets) recordFailedAttempt(bucket.key);
+	return true;
 }
 
 /** Give back the newest attempt of `attemptKey` (a reserved slot whose action
@@ -897,14 +979,49 @@ export function loadPasswordReset(resetId: string): PasswordResetEntry | null {
 	};
 }
 
-/** Bump the wrong-guess counter; returns the new count (0 when the entry vanished). */
-export function incrementPasswordResetAttempts(resetId: string): number {
-	const key = sha256Hex(resetId);
-	database.query('UPDATE password_resets SET attempts = attempts + 1 WHERE reset_key = ?').run(key);
+/**
+ * RESERVE one verify attempt on a pending reset (RC deep RCX-132): ONE statement
+ * that counts the attempt and returns the entry, only while the entry is live
+ * and under `maxAttempts`. The attempt is counted BEFORE the code is verified, so
+ * a concurrent burst gets at most `maxAttempts` verifies per issued code, not
+ * one per request that arrived before the first wrong guess was recorded.
+ * Null: no entry, expired, or the cap is spent.
+ */
+export function reservePasswordResetAttempt(
+	resetId: string,
+	maxAttempts: number,
+): PasswordResetEntry | null {
 	const row = database
-		.query('SELECT attempts FROM password_resets WHERE reset_key = ?')
-		.get(key) as { attempts: number } | null;
-	return row?.attempts ?? 0;
+		.query(
+			`UPDATE password_resets SET attempts = attempts + 1
+			  WHERE reset_key = ? AND attempts < ? AND expires >= ?
+			  RETURNING user_id, code_hash, expires, attempts`,
+		)
+		.get(sha256Hex(resetId), maxAttempts, nowSeconds()) as {
+		user_id: number;
+		code_hash: string;
+		expires: number;
+		attempts: number;
+	} | null;
+	if (row === null) return null;
+	return {
+		userId: row.user_id,
+		codeHash: row.code_hash,
+		expires: row.expires,
+		attempts: row.attempts,
+	};
+}
+
+/**
+ * CONSUME a verified reset (RC deep RCX-132): true only for the ONE caller that
+ * deleted the row. A matching code whose entry another request already burnt (the
+ * cap, a revocation, a concurrent consume) writes nothing.
+ */
+export function consumePasswordReset(resetId: string): boolean {
+	const rows = database
+		.query('DELETE FROM password_resets WHERE reset_key = ? RETURNING reset_key')
+		.all(sha256Hex(resetId)) as unknown[];
+	return rows.length === 1;
 }
 
 export function deletePasswordReset(resetId: string): void {

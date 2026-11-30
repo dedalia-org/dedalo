@@ -51,11 +51,13 @@ import {
 	buildSourceThrottleKey,
 	buildThrottleKey,
 	clearAttempts,
-	createSession,
-	isThrottled,
+	createSessionAtEpoch,
+	currentRevocationEpoch,
 	LOGIN_ACCOUNT_MAX_ATTEMPTS,
+	LOGIN_MAX_ATTEMPTS,
 	LOGIN_SOURCE_MAX_ATTEMPTS,
-	recordFailedAttempt,
+	releaseAttempt,
+	reserveAttempts,
 } from './session_store.ts';
 
 const USERS_SECTION_TIPO = 'dd128';
@@ -147,13 +149,38 @@ async function rehashStoredPassword(
 	// function's own question, not a decision its caller has to carry.
 	if (!needsPasswordRehash(storedHash)) return;
 	try {
+		const { withTransaction } = await import('../db/postgres.ts');
+		await withTransaction(() => rewriteIfUnchanged(userId, storedHash, plaintext));
+	} catch (error) {
+		console.error(`[auth] password cost upgrade threw for user_id=${String(userId)}:`, error);
+	}
+}
+
+/**
+ * The rehash write, CONDITIONAL (RCX-286): the row is locked (FOR UPDATE) and
+ * rewritten only while dd133 still holds the very hash this login verified. A
+ * password change that committed during the verify — an admin's, the user's
+ * own, `bun run root:password` — is never reverted to the old password (with
+ * its revocation suppressed, as this write's is).
+ */
+async function rewriteIfUnchanged(
+	userId: number,
+	verifiedHash: string,
+	plaintext: string,
+): Promise<void> {
+	const rows = (await sql.unsafe(
+		`SELECT string->$2->0->>'value' AS hash FROM matrix_users
+		  WHERE section_tipo = $1 AND section_id = $3 FOR UPDATE`,
+		[USERS_SECTION_TIPO, PASSWORD_COMPONENT, userId],
+	)) as { hash: string | null }[];
+	if (rows[0]?.hash !== verifiedHash) return;
+	{
 		const { saveComponentData } = await import('../section/record/save_component.ts');
 		// NOT AN ACCOUNT TRANSITION (P1-4). A dd133 write fires the revocation seam,
 		// which ends every session of the account — and this rewrite carries the SAME
-		// plaintext the user proved they knew a millisecond ago, on the login path,
-		// racing the `createSession` below it. Unsuppressed it would intermittently
-		// destroy the session the login is in the middle of issuing: a correct password
-		// that sometimes does not log you in. ALS-scoped, so the suppression is
+		// plaintext the user proved they knew a millisecond ago, right after the login
+		// minted its session. Unsuppressed it would end that session (and bump the
+		// revocation epoch): a correct password that sometimes does not log you in. ALS-scoped, so the suppression is
 		// request-local and cannot bleed into a concurrent, genuine password change.
 		const result = await runWithoutAccountRevocation(LOGIN_COST_UPGRADE_SCOPE, () =>
 			saveComponentData({
@@ -172,8 +199,6 @@ async function rehashStoredPassword(
 				`[auth] password cost upgrade failed for user_id=${String(userId)}: ${result.message}`,
 			);
 		}
-	} catch (error) {
-		console.error(`[auth] password cost upgrade threw for user_id=${String(userId)}:`, error);
 	}
 }
 
@@ -329,10 +354,9 @@ function announceRootUsernameCollision(username: string, otherId: number | undef
  */
 async function refuseAmbiguousUsername(
 	holderIds: number[],
-	attempt: { username: string; password: string; clientIp: string; recordFailure: () => void },
+	attempt: { username: string; password: string; clientIp: string },
 ): Promise<{ user: null; refusal: LoginResult }> {
 	await normalizeTiming(attempt.password);
-	attempt.recordFailure();
 	const holders = holderIds.map((id) => `dd128/${String(id)}`).join(', ');
 	console.error(
 		`auth: username '${attempt.username}' is held by more than one account (${holders}) and cannot log in — give each account its own username.`,
@@ -452,12 +476,23 @@ function warnMissingActiveAccountDatum(username: string, userId: number): void {
 }
 
 /** A lockout on ANY of the three login throttle dimensions (see `login`). */
-function isLoginThrottled(throttleKey: string, accountKey: string, sourceKey: string): boolean {
-	return (
-		isThrottled(throttleKey) ||
-		isThrottled(accountKey, LOGIN_ACCOUNT_MAX_ATTEMPTS) ||
-		isThrottled(sourceKey, LOGIN_SOURCE_MAX_ATTEMPTS)
-	);
+function reserveLoginAttempt(throttleKey: string, accountKey: string, sourceKey: string): boolean {
+	return reserveAttempts([
+		{ key: throttleKey, max: LOGIN_MAX_ATTEMPTS },
+		{ key: accountKey, max: LOGIN_ACCOUNT_MAX_ATTEMPTS },
+		{ key: sourceKey, max: LOGIN_SOURCE_MAX_ATTEMPTS },
+	]);
+}
+
+/**
+ * Give a reserved login attempt back: the (username, source) and account buckets
+ * unlock (PHP: a successful login clears them); the source-global bucket returns
+ * the one slot this attempt took.
+ */
+function releaseLoginAttempt(throttleKey: string, accountKey: string, sourceKey: string): void {
+	clearAttempts(throttleKey);
+	clearAttempts(accountKey);
+	releaseAttempt(sourceKey);
 }
 
 /**
@@ -471,39 +506,46 @@ function isLoginThrottled(throttleKey: string, accountKey: string, sourceKey: st
  * are byte-for-byte what they were. A caller must treat `user === null` as "return the
  * refusal verbatim"; there is no third outcome.
  */
-async function resolveLoginCandidate(
-	request: {
-		username: string;
-		password: string;
-		clientIp: string;
-		throttleKey: string;
-		accountKey: string;
-		sourceKey: string;
-	},
-	recordFailure: () => void,
-): Promise<
-	| { user: null; refusal: LoginResult }
-	| { user: { section_id: number; passwordHash: string; activeAccount: ActiveAccountState } }
+async function resolveLoginCandidate(request: {
+	username: string;
+	password: string;
+	clientIp: string;
+	throttleKey: string;
+	accountKey: string;
+	sourceKey: string;
+}): Promise<
+	| { user: null; refusal: LoginResult; reserved: boolean }
+	| {
+			user: { section_id: number; passwordHash: string; activeAccount: ActiveAccountState };
+			reserved: true;
+	  }
 > {
 	const { username, password, clientIp, throttleKey, accountKey, sourceKey } = request;
-	const refusal = { user: null, refusal: { ok: false, message: LOGIN_FAILED_MESSAGE } } as const;
+	const refusal = {
+		user: null,
+		refusal: { ok: false, message: LOGIN_FAILED_MESSAGE },
+		reserved: true,
+	} as const;
 
-	if (isLoginThrottled(throttleKey, accountKey, sourceKey)) {
+	// RESERVE BEFORE VERIFY (RC deep RCX-132): the attempt is counted on all three
+	// buckets in ONE synchronous step, before any await — a concurrent burst can no
+	// longer pass the check en masse while the first verify is still running. Every
+	// refusal below keeps it (it was a failed attempt); a successful login gives it
+	// back (releaseLoginAttempt).
+	if (!reserveLoginAttempt(throttleKey, accountKey, sourceKey)) {
 		// Same ambiguous message: lockout must not confirm the account exists.
 		// (No PHP twin — v6 had no throttle. Logged anyway: a lockout is exactly
 		// the event an operator reviewing the audit trail wants to see.)
 		await logLoginActivity('deny', 'Too many failed attempts (throttled)', username, clientIp);
-		return refusal;
+		return { ...refusal, reserved: false };
 	}
 
 	const found = await findUserByUsername(username);
 	if (found !== null && 'ambiguous' in found) {
-		return refuseAmbiguousUsername(found.ambiguous, {
-			username,
-			password,
-			clientIp,
-			recordFailure,
-		});
+		return {
+			...(await refuseAmbiguousUsername(found.ambiguous, { username, password, clientIp })),
+			reserved: true,
+		};
 	}
 	const user = found;
 	// ONE definition of none / argon2 / legacy (password_hash.ts) — the same the
@@ -511,7 +553,6 @@ async function resolveLoginCandidate(
 	const stored = user === null ? 'none' : storedPasswordState(user.passwordHash);
 	if (user === null || stored === 'none') {
 		await normalizeTiming(password); // AUTHZ-03: match the existing-user Argon2id cost
-		recordFailure();
 		await logLoginActivity('deny', 'User does not exist', username, clientIp);
 		return refusal;
 	}
@@ -523,12 +564,11 @@ async function resolveLoginCandidate(
 			`auth: user '${username}' still has a legacy (pre-Argon2) password value and cannot log in — run \`${MIGRATE_PASSWORDS_COMMAND}\` against this database (docs/install/migrating_from_v6.md, "Migrate the passwords").`,
 		);
 		await normalizeTiming(password); // AUTHZ-03: no fast-path timing tell
-		recordFailure();
 		await logLoginActivity('deny', 'Legacy (pre-Argon2) password hash', username, clientIp);
 		return refusal;
 	}
 
-	return { user: { ...user, passwordHash: user.passwordHash } };
+	return { user: { ...user, passwordHash: user.passwordHash }, reserved: true };
 }
 
 /**
@@ -584,12 +624,11 @@ function announceActiveAccountState(
 async function refuseUnverifiedPassword(
 	check: Exclude<StoredPasswordCheck, { outcome: 'match' }>,
 	sectionId: number,
-	attempt: { username: string; password: string; clientIp: string; recordFailure: () => void },
+	attempt: { username: string; password: string; clientIp: string },
 ): Promise<LoginResult> {
 	if (check.outcome === 'malformed') {
 		return refuseMalformedStoredHash(sectionId, check.code, attempt);
 	}
-	attempt.recordFailure();
 	await logLoginActivity('deny', 'wrong password', attempt.username, attempt.clientIp);
 	return { ok: false, message: LOGIN_FAILED_MESSAGE };
 }
@@ -609,10 +648,9 @@ async function refuseUnverifiedPassword(
 async function refuseMalformedStoredHash(
 	sectionId: number,
 	code: string,
-	attempt: { username: string; password: string; clientIp: string; recordFailure: () => void },
+	attempt: { username: string; password: string; clientIp: string },
 ): Promise<LoginResult> {
 	await normalizeTiming(attempt.password);
-	attempt.recordFailure();
 	const fix =
 		sectionId === -1 ? 'set a new root password (`bun run root:password`)' : 'reset its password';
 	console.error(
@@ -646,123 +684,134 @@ export async function login(
 	const throttleKey = buildThrottleKey('login', username, clientIp);
 	const accountKey = buildAccountThrottleKey('login', username);
 	const sourceKey = buildSourceThrottleKey('login', clientIp);
-	const recordFailure = (): void => {
-		recordFailedAttempt(throttleKey);
-		recordFailedAttempt(accountKey);
-		recordFailedAttempt(sourceKey);
-	};
-	const candidate = await resolveLoginCandidate(
-		{ username, password, clientIp, throttleKey, accountKey, sourceKey },
-		recordFailure,
-	);
+	// THE REVOCATION EPOCH, read BEFORE the account (RCX-050): the session is minted
+	// only if no revocation ran since (mintLoginSession).
+	const epoch = currentRevocationEpoch();
+	const maintenance = await maintenanceModeOn();
+	const candidate = await resolveLoginCandidate({
+		username,
+		password,
+		clientIp,
+		throttleKey,
+		accountKey,
+		sourceKey,
+	});
+	// MAINTENANCE (RCX-289 / RCX-286): decided BEFORE the verify, for every caller
+	// but root, so the answer says nothing about the password (it was a second
+	// correct-credential oracle after the verify) and no login writes anything
+	// (the cost-upgrade rehash) while the system is held.
+	if (maintenance && !isRootCandidate(candidate)) {
+		return await refuseHeldLogin(candidate, {
+			username,
+			password,
+			clientIp,
+			keys: [throttleKey, accountKey, sourceKey],
+		});
+	}
 	if (candidate.user === null) return candidate.refusal;
 	const user = candidate.user;
 
 	const check = await verifyStoredPassword(password, user.passwordHash);
 	if (check.outcome !== 'match') {
-		return refuseUnverifiedPassword(check, user.section_id, {
-			username,
-			password,
-			clientIp,
-			recordFailure,
-		});
+		return refuseUnverifiedPassword(check, user.section_id, { username, password, clientIp });
 	}
 
-	clearAttempts(throttleKey);
-	clearAttempts(accountKey);
-
-	// ACTIVE ACCOUNT (SEC-07, P1-4) — the whole rule, and the reason for every branch
-	// in it, lives in `refuseInactiveAccount` below.
-	if (isRefusedForInactivity(user.activeAccount) && user.section_id !== -1) {
+	// ACTIVE ACCOUNT (SEC-07, P1-4; RCX-289). A correct password on an account
+	// that may not log in is answered — AND COUNTED — exactly as a wrong one,
+	// before any bucket is cleared: clearing first let a prober learn that a
+	// guess was right from the next request's throttle state and timing.
+	if (isDeactivatedNonRoot(user)) {
 		await logLoginActivity('deny', 'Account is not active (dd131)', username, clientIp);
 		return { ok: false, message: LOGIN_FAILED_MESSAGE };
 	}
+	releaseLoginAttempt(throttleKey, accountKey, sourceKey);
 	announceActiveAccountState(user.section_id, user.activeAccount, username);
 
-	// COST UPGRADE (P2-7, 2026-08-24). A stored hash carries the parameters it was
-	// made with, forever: `isArgon2Hash` passes any `$argon2…` string through
-	// untouched, so before this there was no path by which an old, weaker hash could
-	// ever become a current one — the cost of a heritage archive's credentials was
-	// frozen at whatever the runtime chose on the day each account was created.
-	//
-	// The one moment the plaintext exists is a successful verify, so that is where the
-	// upgrade has to happen. UPGRADE-ONLY (see needsPasswordRehash): a PHP-era hash at
-	// m=65536,t=4 is stronger than the target and must never be rewritten downwards.
-	//
-	// Started INSIDE the request and not awaited: the ALS request context
-	// (principal, language) is captured at call time, which a truly detached call
-	// would lose — and a login must not wait on, or fail because of, a write to a
-	// credential the user has just proved they know.
-	void rehashStoredPassword(user.section_id, user.passwordHash, password);
+	return await openLoginSession({ user, username, password, clientIp, epoch });
+}
 
-	// MAINTENANCE MODE (TS-native server state): only the superuser may log
-	// in while the flag is set (the TS analog of PHP's
-	// DEDALO_MAINTENANCE_MODE_CUSTOM config_core override).
-	if (user.section_id !== -1) {
-		const { getServerState } = await import('../resolve/server_state.ts');
-		if (getServerState().maintenance_mode === true) {
-			// Credentials were CORRECT — the refusal is the maintenance gate, and
-			// the audit row must say so rather than read as a failed attempt.
-			await logLoginActivity('deny', 'Server under maintenance', username, clientIp);
-			return { ok: false, message: 'Server under maintenance. Please try again later.' };
-		}
-	}
+/** Root's own record (dd128/-1) — the one login maintenance and dd131 never refuse. */
+function isRootCandidate(candidate: { user: { section_id: number } | null }): boolean {
+	return candidate.user !== null && candidate.user.section_id === -1;
+}
 
-	// MEDIA ACCESS CONTROL, Rule A (PHP login::init_cookie_auth). Mints THIS SESSION's
-	// media credential, lays its marker, and refreshes the generated web-server rules.
-	// Returns null when the mode is false — then this is a TOTAL no-op.
-	//
-	// PER SESSION since 2026-08-24. It used to mint one value per INSTALL per DAY, which
-	// is why logout could not revoke it (unlinking the shared marker would have logged
-	// every other editor out of the media tree) and why a stolen cookie outlived a
-	// password reset by up to ~48 hours. Now the value goes onto the session row below,
-	// and ending the session unlinks the marker — see security/session_media.ts.
-	//
-	// It lives HERE, beside createSession, and not in the login HANDLER, so that no
-	// future login door (SAML is a ledgered open item) can ship without it and leave its
-	// users 404ing on every media file.
-	//
-	// It runs BEFORE createSession deliberately: it throws on filesystem failure
-	// (CONVENTIONS §1 — a configured gate that cannot be written must not degrade into
-	// silently unprotected media), and doing it first means a throw leaves no orphan
-	// session behind. Divergence from PHP, recorded: PHP unlinked its cookie store on a
-	// rules-write failure — we do NOT. This session's marker is already laid, and there
-	// is no longer any shared value whose deletion could revoke media access
-	// install-wide over a transient EPERM.
-	const { issueSessionMediaKey } = await import('../media/protection.ts');
+/** A non-root account whose dd131 says it may not log in. */
+function isDeactivatedNonRoot(user: {
+	section_id: number;
+	activeAccount: ActiveAccountState;
+}): boolean {
+	return user.section_id !== -1 && isRefusedForInactivity(user.activeAccount);
+}
+
+/**
+ * The maintenance refusal: the same cost whether or not the account exists, and
+ * the attempt reservation given back — it was no attempt at the password.
+ */
+async function refuseHeldLogin(
+	candidate: { user: unknown; reserved: boolean },
+	attempt: { username: string; password: string; clientIp: string; keys: [string, string, string] },
+): Promise<LoginResult> {
+	if (candidate.user !== null) await normalizeTiming(attempt.password);
+	if (candidate.reserved) releaseLoginAttempt(...attempt.keys);
+	await logLoginActivity('deny', 'Server under maintenance', attempt.username, attempt.clientIp);
+	return { ok: false, message: MAINTENANCE_MESSAGE };
+}
+
+/** The sentence a held system answers every non-root login. */
+const MAINTENANCE_MESSAGE = 'Server under maintenance. Please try again later.';
+
+/** Is the system held in maintenance mode (TS-native server state)? */
+async function maintenanceModeOn(): Promise<boolean> {
+	const { getServerState } = await import('../resolve/server_state.ts');
+	return getServerState().maintenance_mode === true;
+}
+
+/** A verified, allowed login about to become a session. */
+interface VerifiedLogin {
+	user: { section_id: number; passwordHash: string; activeAccount: ActiveAccountState };
+	username: string;
+	password: string;
+	clientIp: string;
+	/** The revocation epoch read before the account read. */
+	epoch: number;
+}
+
+/**
+ * Mint the session of a verified login, its media credential, and — once the
+ * session exists — the cost-upgrade rehash.
+ *
+ * MEDIA ACCESS CONTROL, Rule A (PHP login::init_cookie_auth). Mints THIS SESSION's
+ * media credential, lays its marker, and refreshes the generated web-server rules;
+ * null when the mode is false (a TOTAL no-op). PER SESSION since 2026-08-24, so
+ * ending the session unlinks it (security/session_media.ts). It lives HERE, beside
+ * the session, so no future login door can ship without it; and BEFORE the session
+ * deliberately: it throws on filesystem failure (CONVENTIONS §1), and a throw then
+ * leaves no orphan session behind. A login refused at the mint (a revocation ran)
+ * drops the marker it laid.
+ *
+ * GLOBAL-ADMIN SESSION STAMP: a descriptive snapshot (SEC-14 — no route reads it as
+ * an authorization input), filled by resolvePrincipal, the ONE resolver of the grant.
+ */
+async function openLoginSession(login: VerifiedLogin): Promise<LoginResult> {
+	const { user, username, password, clientIp } = login;
+	const { dropAuthMarker, issueSessionMediaKey } = await import('../media/protection.ts');
 	const mediaAuthCookieValue = issueSessionMediaKey();
-
-	// GLOBAL-ADMIN SESSION STAMP (PHP login sets $_SESSION['dedalo']['auth']
-	// ['is_global_admin'] from security::is_global_admin(), class.security.php
-	// :636-690): the superuser (-1) is always admin, everyone else is admin iff
-	// their dd244 security-administrator locator points at dd64/1.
-	//
-	// The stamp is a SNAPSHOT taken at login, exactly like PHP's, and since
-	// 2026-09-03 it is NOT AN AUTHORIZATION INPUT: no route reads it (SEC-14 — the
-	// two that did resolve the Principal per request through
-	// security/session_gate.ts, like every dispatched action). It is kept as the
-	// row's descriptive column only (session_store.ts Session.isGlobalAdmin), and
-	// resolvePrincipal — the ONE resolver of the grant (permissions.ts) — is what
-	// fills it, so it cannot disagree with the Principal at the moment of login.
-	const { isGlobalAdmin } = await resolvePrincipal(user.section_id);
-	const sessionToken = createSession(
-		user.section_id,
-		username,
-		isGlobalAdmin,
-		mediaAuthCookieValue,
-	);
-	// AUTHZ-04 single-session policy (opt-in, DEDALO_SINGLE_SESSION). When on,
-	// evict every OTHER session of this user — a new login invalidates a token
-	// stolen earlier, closing the re-login window. Off by default: concurrent
-	// multi-device sessions stay allowed. (Password reset revokes all sessions
-	// regardless — that path is already covered in password_reset.ts.) Runs AFTER
-	// createSession, keeping the token just minted.
-	if (config.features.singleSession) {
-		// endUserSessions, not destroyUserSessions: an evicted session's MEDIA marker
-		// must go with it, or single-session mode would revoke the token while leaving
-		// the stolen media cookie working — the precise gap this policy exists to close.
-		endUserSessions(user.section_id, sessionToken);
+	const sessionToken = await mintLoginSession(login, mediaAuthCookieValue);
+	if (sessionToken === null) {
+		if (mediaAuthCookieValue !== null) dropAuthMarker(mediaAuthCookieValue);
+		await logLoginActivity('deny', 'Account revoked during login', username, clientIp);
+		return { ok: false, message: LOGIN_FAILED_MESSAGE };
 	}
+	// AUTHZ-04 single-session policy (opt-in, DEDALO_SINGLE_SESSION): evict every
+	// OTHER session of this user (endUserSessions, so their media markers go too).
+	if (config.features.singleSession) endUserSessions(user.section_id, sessionToken);
+	// COST UPGRADE (P2-7; owner ruling D4; RCX-286). The one moment the plaintext
+	// exists is a successful verify. Started INSIDE the request (the ALS context is
+	// captured at call time) and not awaited — a login must not wait on, or fail
+	// because of, it. AFTER the session and the maintenance gate: a refused login
+	// writes nothing; and conditional (rehashStoredPassword): it never rewrites a
+	// hash that changed since the one this login verified.
+	void rehashStoredPassword(user.section_id, user.passwordHash, password);
 	await logLoginActivity('allow', 'correct user and password', username, clientIp, user.section_id);
 	return {
 		ok: true,
@@ -771,4 +820,38 @@ export async function login(
 		userId: user.section_id,
 		...(mediaAuthCookieValue !== null ? { mediaAuthCookieValue } : {}),
 	};
+}
+
+/**
+ * THE SESSION INSERT, BOUND TO THE ACCOUNT STATE THE LOGIN VERIFIED (RCX-050).
+ *
+ * The session is inserted only at the revocation epoch read before the account
+ * read (session_store.ts createSessionAtEpoch — one statement). When a
+ * revocation ran meanwhile (some account's deactivation, password change,
+ * deletion, demotion — the epoch is global) the account is READ AGAIN at a
+ * fresh epoch: the login stands only when it is the same account, its hash is
+ * the one just verified and it may still log in. Else null: no session.
+ */
+async function mintLoginSession(
+	login: VerifiedLogin,
+	mediaKey: string | null,
+): Promise<string | null> {
+	const { user, username } = login;
+	const insertAt = async (epoch: number): Promise<string | null> => {
+		const { isGlobalAdmin } = await resolvePrincipal(user.section_id);
+		return createSessionAtEpoch(epoch, {
+			userId: user.section_id,
+			username,
+			isGlobalAdmin,
+			mediaKey,
+		});
+	};
+	const first = await insertAt(login.epoch);
+	if (first !== null) return first;
+	const epoch = currentRevocationEpoch();
+	const again = await findUserByUsername(username);
+	if (again === null || 'ambiguous' in again) return null;
+	if (again.section_id !== user.section_id || again.passwordHash !== user.passwordHash) return null;
+	if (isRefusedForInactivity(again.activeAccount) && again.section_id !== -1) return null;
+	return await insertAt(epoch);
 }

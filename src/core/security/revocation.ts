@@ -56,6 +56,13 @@
  * presents a token whose row is gone and is refused at the door, and the media cookie is
  * already dead because its marker was unlinked before the row.
  *
+ * A LOGIN IN FLIGHT IS NOT THAT CASE (RCX-050): the row it creates is NEW, so "the next
+ * request's row is gone" did not hold for it — it outlived the revocation for the whole
+ * session TTL. Closed at the INSERT: this seam bumps the session store's revocation epoch
+ * before it deletes, and a login mints only at the epoch it read before its account read
+ * (session_store.ts createSessionAtEpoch; auth.ts mintLoginSession re-reads the account
+ * and retries once on a moved epoch).
+ *
  * A LONG-RUNNING BACKGROUND JOB IS THE SAME ANSWER WITH A LONGER WINDOW, and it is the
  * honest residual. A detached tool run (tool_propagate_component_data, the importers, a
  * diffusion job) carries the Principal it was launched with for its whole life; revoking
@@ -76,7 +83,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { deferPostTransaction, registerCommitAction } from '../db/postgres.ts';
 import { currentSession } from './request_context.ts';
 import { endUserSessionsDetail } from './session_media.ts';
-import { deleteUserPasswordResets } from './session_store.ts';
+import { bumpRevocationEpoch, deleteUserPasswordResets } from './session_store.ts';
 
 /** dd128 — the users section. Named here so this module imports no ontology layer. */
 export const USERS_SECTION_TIPO = 'dd128';
@@ -217,6 +224,9 @@ export function revokeAccountAccess(
 		if (!Number.isInteger(userId)) return outcome;
 		if (accountRevocationSuppressedBy() !== undefined) return outcome;
 		const keepTokenHash = resolveKeptTokenHash(userId, options);
+		// EPOCH FIRST (RCX-050): a login that read this account before now mints no
+		// session after this point (session_store.ts createSessionAtEpoch).
+		bumpRevocationEpoch();
 		// MARKER FIRST, ROW SECOND — the order is owned by session_media/session_store.
 		outcome.sessions = endUserSessionsDetail(userId, keepTokenHash);
 		outcome.keptTokenHash = keepTokenHash ?? null;

@@ -229,6 +229,34 @@ describe('happy path', () => {
 	});
 });
 
+describe('RCX-291 — another account claiming the same email cannot disable recovery', () => {
+	test('a username that is an address still resolves its owner; the bare email (two holders) sends nothing', async () => {
+		const ownerName = `${RUN_TAG}_owner@example.test`;
+		const hash = await Bun.password.hash(OLD_PASSWORD, { algorithm: 'argon2id' });
+		const owner = userColumns(ownerName, ownerName, '1');
+		(owner.string.dd133[0] as { value: string }).value = hash;
+		// A colleague sets THEIR dd134 to the owner's address (self-editable, no uniqueness).
+		const claimant = userColumns(`${RUN_TAG}_claimant`, ownerName, '1');
+		(claimant.string.dd133[0] as { value: string }).value = hash;
+		const ownerId = await insertMatrixRecordWithCounter(USERS_TABLE, USERS_SECTION_TIPO, owner);
+		const claimantId = await insertMatrixRecordWithCounter(USERS_TABLE, USERS_SECTION_TIPO, claimant);
+		try {
+			sentMails.length = 0;
+			const byUsername = await requestPasswordReset(ownerName, IP);
+			expect(sentMails).toHaveLength(1);
+			expect(loadPasswordReset(byUsername.reset_id)?.userId).toBe(ownerId);
+
+			// Without a username match the address alone is ambiguous: nothing is sent.
+			sentMails.length = 0;
+			await requestPasswordReset(ownerName.toUpperCase(), '203.0.113.10');
+			expect(sentMails).toHaveLength(0);
+		} finally {
+			await cleanupScratchUser(ownerId);
+			await cleanupScratchUser(claimantId);
+		}
+	});
+});
+
 describe('confirm guards', () => {
 	test('malformed reset_id shapes are rejected without touching the store', async () => {
 		for (const bad of ['', 'short', 'A'.repeat(32), 'g'.repeat(32), 'a'.repeat(31)]) {
