@@ -39,6 +39,7 @@ import type { AgentConfig } from './config';
 import { ConflictError, HostActionFailedError, ValidationError } from './errors';
 import { PUBLICATION_API_DIR } from './instance/roots';
 import type {
+  AccessRequest,
   ExecResult,
   GrantsRequest,
   InitExec,
@@ -807,6 +808,33 @@ function engineJoinArgv(group: string, user: string, installAccounts: readonly s
   return [ENGINE_USERMOD, '-aG', name, account];
 }
 
+/** coreutils' test, by absolute path (the child runs with no PATH lookup of ours). */
+export const ACCESS_TEST = '/usr/bin/test';
+
+/**
+ * accessAs's argv (exec_contract.ts AccessRequest): every name and the path judged first. The
+ * identity is given WHOLE (`-g`, each `-G`), so the group database adds nothing behind init's back.
+ */
+export function accessAsArgv(request: AccessRequest): string[] {
+  const { user, group, groups, path, need } = request;
+  if (need !== 'search' && need !== 'list') throw new Error(`exec: '${String(need)}' is not an access init asks about`);
+  if (!Array.isArray(groups)) throw new Error("exec: the identity's supplementary groups are not a list");
+  const target = provisionAbsolute('the directory', path);
+  return [
+    PAIR_RUNUSER,
+    '-u',
+    provisionName(user),
+    '-g',
+    provisionName(group),
+    ...groups.flatMap(name => ['-G', provisionName(name)]),
+    '--',
+    ACCESS_TEST,
+    ...(need === 'list' ? ['-r', target, '-a'] : []),
+    '-x',
+    target,
+  ];
+}
+
 function workUnit(unit: string): string {
   if (!WORK_UNIT_PATTERN.test(unit)) throw new Error(`exec: '${unit}' is not a Dédalo work-system unit (${WORK_UNIT_PATTERN.source})`);
   return provisionUnit(unit);
@@ -1076,6 +1104,7 @@ export function initExec(spawner: SyncSpawner = provisionSpawner, probe: ExecPro
     mariadbShowGrants: (request: GrantsRequest) => askMariadb(grantsOptionFile(request), MARIADB_GRANTS_STATEMENT),
     mariadbShowDatabases: (request: GrantsRequest) => askMariadb(grantsOptionFile(request), MARIADB_DATABASES_STATEMENT),
     mariadbAdminDatabases: (socket: string) => askMariadb(adminOptionFile(socket), MARIADB_DATABASES_STATEMENT),
+    accessAs: (request: AccessRequest) => run(accessAsArgv(request)),
     sweepMariadbOptionDirs(): readonly string[] {
       provisionAbsolute('MariaDB option directory base', optionBase);
       return sweepOptionDirs(optionBase, owner, now());

@@ -151,6 +151,8 @@ const WHY: Readonly<Record<string, string>> = Object.freeze({
 		'the website serves the media files (images, audio, video, documents) from this directory. With SELinux on, the web server reads only what is labelled for it',
 	'selinux.v2_policy':
 		"with SELinux on, systemd has to be able to read the Publication API v2's files to start it. init installs a small policy module for that, and never replaces one it did not write",
+	'account.media_access':
+		"this host serves the work system's own media directory, and the agent checks it for the work system: that it is there, that it cannot be written from here, and which records are published. The agent runs as its own account, which has to be able to enter that directory. The directories are yours, so init names what to grant and changes nothing",
 	'home.root':
 		"in the home layout root runs Bun and the agent's code from inside the site's home. Whoever owns a directory can replace what is in it, so the home has to be root's or the site's account could change what root runs. init never changes the owner of a directory of yours without asking",
 	'bun.install':
@@ -189,3 +191,14 @@ export function whyOf(id: string): string | undefined {
 
 /** The ids and family prefixes that have an entry (the gate checks none is stale). */
 export const WHY_KEYS: readonly string[] = Object.freeze(Object.keys(WHY));
+
+/**
+ * NO SERVICE RUNS DÉDALO, so init cannot restart it: what the operator does, exactly. A process
+ * keeps the groups it was STARTED with, and so does the shell (or tmux/screen session) it is
+ * started from: stopping Dédalo and starting it again from that same shell gives it the old
+ * groups again (C6 Ubuntu 24.04: restarted in the same tmux, the panel stayed "unreachable").
+ * ONE spelling: the plan's option says it before, the outcome line after.
+ */
+export function restartByHandLine(user: string, group: string): string {
+	return `Dédalo has the group only once it is started again FROM A NEW LOGIN of ${user}: stop it, log out and in again (an open shell, or a tmux or screen session, keeps the groups it had), check that the command id names ${group}, then start Dédalo the way you start it. To start it without logging in again, give your start command, in quotes, to: sg ${group} -c`;
+}

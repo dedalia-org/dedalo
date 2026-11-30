@@ -1,0 +1,152 @@
+/**
+ * CAN THE AGENT REACH THE SHARED MEDIA ROOT? (C6 campaign, every OS: a media root under a home of
+ * mode 0750 — the agent could not even stat it; init said nothing; the panel showed
+ * "Media mount BLOCKED absent" with no hint.)
+ *
+ * In `shared` mode the media tree is the work system's: the agent only READS it — it must pass
+ * every directory above the root (search, `x`), and list the root and its publication markers
+ * (`.publication`, `.publication/pub`: `r-x`). The agent runs as its own account, under the
+ * groups its unit gives it (render/unit_agent.ts agentUnitGroups) plus the ones the group
+ * database gives that account — never the work system's account, and usually in none of its groups.
+ *
+ * HOW IT IS JUDGED, per level, top down:
+ *   1. the permission bits, for that identity (owner / group / others) — exact for an account
+ *      that does not exist yet (nothing can name it in an ACL);
+ *   2. where the bits say no and the account exists, the kernel is asked: the exec door
+ *      `accessAs` runs `test` AS that identity (an ACL the operator added is seen; init never
+ *      keeps asking for something already granted).
+ * The first level the agent cannot pass is the finding; levels below it cannot be judged.
+ *
+ * THE FIX IT NAMES: an ACL entry for the agent's account on exactly those directories (the
+ * narrowest grant: search on the directories above, read on the root and its marker
+ * directories), and the alternative — putting the agent in the directory's group — with what
+ * that opens. init changes neither: the directories are the operator's.
+ *
+ * PURE, ZERO-DEPENDENCY (the door is injected).
+ */
+import { dirname, join } from 'node:path';
+import type { PathFacts } from '../plan';
+
+/** What the agent needs of one directory. */
+export type AccessNeed = 'search' | 'list';
+
+export interface AccessLevel {
+	readonly path: string;
+	readonly need: AccessNeed;
+}
+
+/** Who the agent's process is: its uid (null: the account does not exist yet) and every gid it holds. */
+export interface AccessIdentity {
+	readonly uid: number | null;
+	readonly gids: readonly number[];
+}
+
+/** The first level the agent cannot pass, with what stands there. */
+export interface AccessBlock extends AccessLevel {
+	readonly uid: number;
+	readonly gid: number;
+	readonly mode: number;
+}
+
+export interface MediaAccess {
+	/** The media root as it resolves (the levels are judged along the real path). */
+	readonly root: string;
+	/** Every level judged, in order; empty when the root does not exist (nothing to judge). */
+	readonly levels: readonly AccessLevel[];
+	/** Null: the agent reaches and lists everything that exists. */
+	readonly blocked: AccessBlock | null;
+	/** How the finding was reached: the permission bits alone, or the kernel asked as the agent. */
+	readonly judgedBy: 'mode' | 'kernel';
+	/**
+	 * What to grant when blocked: the blocked level, and every level below it whose permission
+	 * bits refuse the agent too (the kernel cannot be asked past a directory it cannot enter).
+	 * A directory already open to it is never named.
+	 */
+	readonly grant: readonly AccessLevel[];
+}
+
+const PUBLICATION_DIRS = ['.publication', join('.publication', 'pub')];
+
+/** The levels of a media root: each directory above it (search), then the root and the marker directories that exist (list). */
+export function mediaLevels(root: string, exists: (path: string) => boolean): AccessLevel[] {
+	const above: string[] = [];
+	for (let at = dirname(root); at !== '/' && at !== '.'; at = dirname(at)) above.unshift(at);
+	return [
+		...above.map((path) => ({ path, need: 'search' as const })),
+		{ path: root, need: 'list' as const },
+		...PUBLICATION_DIRS.map((name) => join(root, name))
+			.filter(exists)
+			.map((path) => ({ path, need: 'list' as const })),
+	];
+}
+
+/** What the permission bits give this identity on a directory: owner, else group, else others (POSIX: the first class that matches decides). */
+export function modeAllows(
+	facts: Pick<PathFacts, 'uid' | 'gid' | 'mode'>,
+	who: AccessIdentity,
+	need: AccessNeed,
+): boolean {
+	const shift =
+		who.uid !== null && facts.uid === who.uid ? 6 : who.gids.includes(facts.gid) ? 3 : 0;
+	const bits = (facts.mode >> shift) & 0o7;
+	const wanted = need === 'list' ? 0o5 : 0o1;
+	return (bits & wanted) === wanted;
+}
+
+export interface AccessPorts {
+	readonly lstat: (path: string) => PathFacts | null;
+	/** The kernel asked as the agent's identity (exec door accessAs); null: it cannot be asked (the account does not exist yet). */
+	readonly asAgent: ((level: AccessLevel) => boolean) | null;
+}
+
+/** The access of one identity to a media root that exists, level by level (the header's order). */
+export function judgeMediaAccess(
+	root: string,
+	who: AccessIdentity,
+	ports: AccessPorts,
+): MediaAccess {
+	const levels =
+		ports.lstat(root) === null
+			? []
+			: mediaLevels(root, (path) => ports.lstat(path)?.type === 'dir');
+	let judgedBy: MediaAccess['judgedBy'] = 'mode';
+	for (const level of levels) {
+		const facts = ports.lstat(level.path);
+		if (facts === null) continue;
+		if (modeAllows(facts, who, level.need)) continue;
+		if (ports.asAgent !== null) {
+			judgedBy = 'kernel';
+			if (ports.asAgent(level)) continue;
+		}
+		const below = levels.slice(levels.indexOf(level) + 1).filter((row) => {
+			const found = ports.lstat(row.path);
+			return found !== null && !modeAllows(found, who, row.need);
+		});
+		return {
+			root,
+			levels,
+			judgedBy,
+			blocked: { ...level, uid: facts.uid, gid: facts.gid, mode: facts.mode },
+			grant: [level, ...below],
+		};
+	}
+	return { root, levels, blocked: null, judgedBy, grant: [] };
+}
+
+/**
+ * The ACL lines that give the agent exactly what it lacks (MediaAccess.grant): search on a
+ * directory above the root, read and search on the root and its marker directories. One line
+ * per need (setfacl takes several paths).
+ */
+export function aclCommands(access: MediaAccess, agentUser: string): string[] {
+	const paths = (need: AccessNeed) =>
+		access.grant.filter((level) => level.need === need).map((level) => level.path);
+	return [
+		...(paths('search').length > 0
+			? [`setfacl -m u:${agentUser}:x ${paths('search').join(' ')}`]
+			: []),
+		...(paths('list').length > 0
+			? [`setfacl -m u:${agentUser}:rx ${paths('list').join(' ')}`]
+			: []),
+	];
+}

@@ -16,6 +16,7 @@ import type { FpmFlavor, LayoutKind, WebServer } from '../layout';
 import type { LockIo, LockState } from '../lock';
 import type { Action, HostState, PathFacts, PinExpectation, PlanRefused, UnitFacts } from '../plan';
 import type { Sibling } from '../siblings';
+import type { MediaAccess } from './media_access';
 import type { PolkitState } from './parse/polkit';
 import type { SudoFlavor } from './parse/sudoers';
 
@@ -343,6 +344,11 @@ export interface DeclaredFacts {
     readonly worldReadable: readonly string[];
     readonly worldReadableCount: number;
   };
+  /**
+   * Shared media only (media_access.ts): can the agent's identity reach and list the media root?
+   * Absent/null: no shared root, or the root does not resolve (the mount itself is missing).
+   */
+  readonly mediaAccess?: MediaAccess | null;
   /** `restorecon -n -v` on our targets. */
   readonly selinuxPending: readonly { readonly path: string; readonly from: string; readonly to: string }[];
   readonly hostShared: {

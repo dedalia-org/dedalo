@@ -1775,7 +1775,7 @@ describe("the socket group: the work system's installer put www-data in the acco
     expect(await init(w, firstRun(w, { ...PANEL_DRAFT, work }))).toBe(EXIT.OK);
     expect(socketCalls(w)).toEqual([`groupadd ${GROUP}`, `usermod -aG ${GROUP} ded_museo`]);
     expect(w.host.pairCalls.map(call => call.dryRun)).toEqual([true, false]);
-    expect(w.out.join('\n')).toContain('Dédalo has the group only once it is started again: stop it and start it again as ded_museo, the way you start it');
+    expect(w.out.join('\n')).toContain('Dédalo has the group only once it is started again FROM A NEW LOGIN of ded_museo: stop it, log out and in again (an open shell, or a tmux or screen session, keeps the groups it had)');
   });
 });
 
@@ -3311,6 +3311,62 @@ describe('C6 campaign shape (Ubuntu 24.04 S1): a work system with NO publication
     expect(v1).toContain("$DEFAULT_DDBB = 'museo_web';");
     expect(v1).toContain("define('MYSQL_DEDALO_USERNAME_CONN', 'museo_ro');");
     expect(w.host.body(join(w.layout.state.apis.v2.shared, 'v2.env')) ?? '').toContain("DB_USER='museo_ro'");
+  });
+});
+
+describe('C6: the shared media root under a home the agent cannot enter (0750) — init says so, with the exact lines', () => {
+  const MEDIA = '/home/ded_museo/dedalo/media';
+  function mediaHost(): World {
+    const w = makeWorld({ declaration: expectedDeclaration(PROFILES.debian, { media: { mode: 'shared', root: MEDIA } }) });
+    for (const [path, mode] of [['/home/ded_museo', 0o750], ['/home/ded_museo/dedalo', 0o755], [MEDIA, 0o755]] as const) {
+      w.host.seedDir(path);
+      Object.assign(w.host.entries.get(path) as object, { uid: 1500, gid: 1500, mode });
+    }
+    return w;
+  }
+  const mediaDraft = { ...DRAFT, media: { mode: 'shared', root: MEDIA } } as DraftDeclaration;
+
+  test('named under "needs your action" with the setfacl line; nothing is asked for it; the install still converges', async () => {
+    const w = mediaHost();
+    const prompter = scriptedPrompter(operator(w));
+    w.prompter = prompter;
+    expect(await init(w, firstRun(w, mediaDraft))).toBe(EXIT.OK);
+    expect(prompter.asked).not.toContain('choose account.media_access');
+    const at = w.out.findIndex(line => line.startsWith('needs your action ('));
+    const block = w.out.slice(at);
+    expect(block).toContain(`  let the agent read the media directory ${MEDIA}`);
+    expect(block).toContain('      $ setfacl -m u:test_agent:x /home/ded_museo');
+    expect(block.join('\n')).toContain('Media mount as BLOCKED (absent)');
+    expect(block).toContain('      what this means and how to fix it: https://dedalo.dev/docs/v7/install/publication_host_troubleshooting/#init-account-media-access');
+    // The account did not exist when the host was read: the permission bits are exact, the kernel is not asked.
+    expect(w.host.accessCalls).toEqual([]);
+    // Nothing of the operator's was changed.
+    expect(w.host.lstat('/home/ded_museo')).toMatchObject({ uid: 1500, gid: 1500, mode: 0o750 });
+    expect(w.out.join('\n')).toContain("instance 'test' converged");
+  });
+
+  test('once the ACL is granted the next run SEES it (asked of the system as the agent): right, never asked for again', async () => {
+    const w = mediaHost();
+    useOperator(w);
+    expect(await init(w, firstRun(w, mediaDraft))).toBe(EXIT.OK);
+    w.host.aclGrants.add('test_agent:/home/ded_museo');
+    seedSource(w.host);
+    w.out.length = 0;
+    w.prompter = scriptedPrompter({});
+    expect(await init(w, ['test', ...sourceArgs(w)])).toBe(EXIT.OK);
+    expect(listOf(w, 'account.media_access')).toBe(1);
+    // Asked only about the one directory its permission bits close (the host is read more than once in a run).
+    expect([...new Set(w.host.accessCalls.map(call => `${call.user} ${call.group} ${call.need} ${call.path}`))]).toEqual(['test_agent dedalo search /home/ded_museo']);
+    expect(w.out).not.toContain(`  let the agent read the media directory ${MEDIA}`);
+    // MUTATION GUARD: without the grant the same run still names it.
+    const still = mediaHost();
+    useOperator(still);
+    await init(still, firstRun(still, mediaDraft));
+    seedSource(still.host);
+    still.out.length = 0;
+    still.prompter = scriptedPrompter({});
+    await init(still, ['test', ...sourceArgs(still)]);
+    expect(still.out).toContain(`  let the agent read the media directory ${MEDIA}`);
   });
 });
 

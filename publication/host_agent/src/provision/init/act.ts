@@ -39,6 +39,7 @@ import type { LockHandle } from '../lock';
 import type { PathFacts, PinExpectation } from '../plan';
 import type { V1Values, V2Values } from './api_config';
 import { ApiConfigRefused, renderV1Config, renderV2Env, verifyV2RoundTrip } from './api_config';
+import { restartByHandLine } from './item_text';
 import { KEPT_DIR_NAME, RERUN_ENV_NAME, STAGE_DIR_NAME } from './constants';
 import { ensureDir, initTempPath, INIT_TEMP_SUFFIX } from './host_io';
 import { processGroupsOf } from './observe';
@@ -332,7 +333,7 @@ function holdsAfterRestart(ctx: ActContext, unit: string, gid: number): boolean 
  */
 function restartForGroup(ctx: ActContext, action: Extract<InitAction, { kind: 'engine_group' }>, gid: number): { readonly restarted: boolean; readonly line: string } {
   const unit = action.unit;
-  const byHand = `Dédalo has the group only once it is started again: stop it and start it again as ${action.user}, the way you start it`;
+  const byHand = restartByHandLine(action.user, action.group);
   if (unit === null) return { restarted: false, line: byHand };
   if (!ctx.exec.unitState(unit).active) return { restarted: false, line: `${unit} is not running: it has the group when it is next started (systemctl start ${unit})` };
   if (processHolds(ctx, unit, gid) === true) return { restarted: false, line: `${unit} already runs with the group` };

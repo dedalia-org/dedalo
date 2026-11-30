@@ -241,7 +241,21 @@ export interface GrantsRequest {
   readonly password: string;
 }
 
-/** `provision init`'s closed set (30 commands, spec §2.4). Synchronous, timeout COMMAND_TIMEOUT_MS. */
+/**
+ * `accessAs` (init/media_access.ts): may THIS identity search (`x`) or list (`r-x`) a directory?
+ * The identity is the agent unit's: its account, its Group=, its supplementary groups.
+ */
+export interface AccessRequest {
+  readonly user: string;
+  /** The process's primary group (the unit's Group=, else the account's own). */
+  readonly group: string;
+  /** Its supplementary groups, each named. */
+  readonly groups: readonly string[];
+  readonly path: string;
+  readonly need: 'search' | 'list';
+}
+
+/** `provision init`'s closed set (31 commands, spec §2.4). Synchronous, timeout COMMAND_TIMEOUT_MS. */
 export interface InitExec {
   unameMachine(): ExecResult; //                         ['uname','-m']
   passwdDb(): ExecResult; //                             ['getent','passwd']
@@ -290,6 +304,12 @@ export interface InitExec {
    * (root has a password, MariaDB is elsewhere) means "not known", never a failure. 127 = no client.
    */
   mariadbAdminDatabases(socket: string): ExecResult;
+  /**
+   * READ-ONLY: `/usr/sbin/runuser -u <user> -g <group> [-G <g>]… -- /usr/bin/test -x <path>`
+   * (`list`: `-r <path> -a -x <path>`): exit 0 = that identity may, 1 = it may not. The kernel
+   * answers, so an ACL counts. Every name and the path are judged first; nothing is written.
+   */
+  accessAs(request: AccessRequest): ExecResult;
   /**
    * Removes the one-use option directories a killed earlier run left behind (each held a
    * password): only `<base>/dedalo_mariadb_grants.XXXXXX`, a real directory (never a link), owned

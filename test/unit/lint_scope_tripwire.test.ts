@@ -345,7 +345,7 @@ const PUBLICATION_BUDGET_EXCLUSIONS = [
  * ceiling in the same commit; raising one is never the fix.
  */
 const PUBLICATION_BUDGETS: Record<string, number> = {
-	'publication/host_agent': 436,
+	'publication/host_agent': 430,
 	'publication/server_api/v2': 126,
 	'publication/site_builder': 350,
 };

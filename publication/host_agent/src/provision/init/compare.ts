@@ -32,6 +32,7 @@ import {
   canonicalDeclaration,
   DEFAULT_PATHS,
   dedicatedEngineGroup,
+  ENGINE_ACCOUNT_PLACEHOLDER,
   FAPOLICYD_CONF,
   FAPOLICYD_TRUST_DIR,
   HOME_RELOCATED_NAMES,
@@ -46,7 +47,6 @@ import {
 } from '../layout';
 import { INIT_BASE } from '../lock';
 import { rotatedWebLog, rotatedWebLogName, WEB_LOG_SUFFIX } from '../render/logrotate';
-import { rotatingPattern } from './parse/logrotate';
 import {
   escapeSpec,
   HOME_TRAVERSE_TYPE,
@@ -81,10 +81,12 @@ import {
 import { siteOrigin } from './final_screen';
 import { DOCS_BASE } from './help';
 import { assertExplained, assertNoSkipTrap, hasControl, skipTrapChains } from './item_rules';
-import { BY_HAND, BY_HAND_LABEL, BY_HAND_ONLY_STOP, leaveIt, whyOf } from './item_text';
+import { BY_HAND, BY_HAND_LABEL, BY_HAND_ONLY_STOP, leaveIt, restartByHandLine, whyOf } from './item_text';
+import { aclCommands } from './media_access';
 import { pairItem, pairPlan, WORK_PAIR_SOURCE, workRulesName, workUnitLabel } from './pair';
 import { groupHolders } from './parse/accounts';
 import { STRICT_INTEGRITY } from './parse/fapolicyd';
+import { rotatingPattern } from './parse/logrotate';
 import { unsupportedReason } from './parse/os';
 import { POLKIT_DBUS_SERVICE, POLKIT_JS_FLOOR, POLKIT_UNIT } from './parse/polkit';
 import type {
@@ -173,6 +175,7 @@ export const ITEM_IDS = Object.freeze([
   'account.v2_user',
   'account.v1_user',
   'account.engine_group',
+  'account.media_access',
   'home.root',
   'selinux.home_traverse',
   'selinux.proxy_connect',
@@ -583,6 +586,7 @@ export function compare(
     ...hostItems(env),
     ...declarationItems(env),
     ...accountItems(env),
+    ...mediaAgentAccessItem(env),
     ...homeItems(env),
     ...selinuxItems(env),
   ];
@@ -1270,7 +1274,7 @@ function engineGroupDecision(group: string, work: WorkUnit, need: Extract<Engine
   ];
   const does =
     unit === null
-      ? `init ${steps.join(', then ')}. It cannot restart Dédalo here (no service runs it): afterwards, stop Dédalo and start it again as ${user}, the way you start it. Until then Dédalo cannot reach the agent`
+      ? `init ${steps.join(', then ')}. It cannot restart Dédalo here (no service runs it), and until Dédalo runs with the group the work system's panel shows this host as unreachable. Afterwards: ${restartByHandLine(user, group)}`
       : `init ${steps.join(', then ')}. Dédalo does not answer for a few seconds while it restarts`;
   const facts = [
     need.create
@@ -1441,6 +1445,48 @@ function accountItems(env: Env): ComparedItem[] {
 }
 
 /* ── 4. home.* (layout home) ──────────────────────────────────────────────────────── */
+
+/**
+ * account.media_access (media_access.ts): on a SHARED media root the agent only reads — and it
+ * must be able to. Right when its identity passes every directory above the root and lists the
+ * root and its marker directories; else something only the operator can grant (the directories
+ * are theirs): named with the exact ACL lines, and the group alternative with what it opens.
+ * Never blocking: the APIs install and answer without it; the panel's media checks do not.
+ */
+function mediaAgentAccessItem(env: Env): ComparedItem[] {
+  const { layout, declared, facts } = env;
+  const access = declared?.mediaAccess ?? null;
+  if (layout === null || access === null || access.levels.length === 0) return [];
+  const agent = layout.identity.agentUser;
+  const title = `the agent can read the media directory ${access.root}`;
+  if (access.blocked === null) {
+    return [right('account.media_access', 'account', title, [`${agent} passes every directory above ${access.root} and can list it${access.judgedBy === 'kernel' ? ' (asked of the system as that account: an access list counts)' : ''}`])];
+  }
+  const { blocked } = access;
+  const nameOf = (uid: number) => facts.accounts.users.find(row => row.uid === uid)?.name ?? `uid ${uid}`;
+  const groupOf = (gid: number) => facts.accounts.groups.find(row => row.gid === gid)?.name ?? `gid ${gid}`;
+  const group = groupOf(blocked.gid);
+  const groupBits = (blocked.mode >> 3) & 0o7;
+  return [
+    item('account.media_access', 'account', 'decision', `let the agent read the media directory ${access.root}`, {
+      facts: [
+        `${blocked.path} is ${nameOf(blocked.uid)}:${group} ${modeText(blocked.mode)}: the agent's account ${agent} is neither its owner nor in its group, so it cannot ${blocked.need === 'search' ? 'pass through it' : 'list it'}`,
+        `until it can, the work system's panel shows this host's Media mount as BLOCKED (absent), and Probe media answers that the media root cannot be inspected (EACCES). The public APIs are not affected`,
+        `the lines below give ${agent}, and no other account, passage through the directories above the media directory and the right to list it and its publication markers (setfacl is in the package acl). They change no owner and no mode`,
+        `the other way is to put ${agent} in the group ${group} (usermod -aG ${group} ${agent}, then systemctl restart ${layout.agentUnitName}): the agent then reads everything that group reads on this server${(groupBits & 0o2) !== 0 ? `, and may WRITE where the group may — a shared media directory must be read-only to the agent, so prefer the lines below` : ''}`,
+      ],
+      commands: aclCommands(access, agent),
+      options: [
+        byHand(
+          `init changes nothing in your directories and shows you the lines. It goes on with the whole install; run them at any time, then run init again (or press Probe media in the work system's panel) to see it right`,
+          "I'll grant it",
+        ),
+      ],
+      defaultOption: 'manual',
+      optional: true,
+    }),
+  ];
+}
 
 function homeItems(env: Env): ComparedItem[] {
   const { declared, facts } = env;
@@ -1966,7 +2012,12 @@ function applyItems(env: Env, earlier: readonly ComparedItem[]): ComparedItem[] 
       }),
     );
   } else if (!Array.isArray(plan)) {
-    const reasons = (plan as { readonly reasons: readonly string[] }).reasons;
+    // The plan reads the declaration alone, which does not name the account that runs Dédalo; init
+    // knows it (the work system it found, or the draft's work block): never a placeholder (C6).
+    const account = env.completion.workUnit?.user ?? null;
+    const reasons = (plan as { readonly reasons: readonly string[] }).reasons.map(reason =>
+      account === null ? reason : reason.replaceAll(ENGINE_ACCOUNT_PLACEHOLDER, account),
+    );
     const handEdits = reasons.filter(
       (reason) => HAND_EDIT.test(reason) || FOREIGN_FILE.test(reason),
     );

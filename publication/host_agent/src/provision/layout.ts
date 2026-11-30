@@ -359,6 +359,12 @@ export type LayoutKind = 'home' | 'system';
 export const HOME_LAYOUT_NAMES = Object.freeze({ stateRoot: 'dedalo', agentDir: 'host_agent', bunDir: '.bun' });
 
 /**
+ * How a plan refusal names the account that runs Dédalo: the declaration does not carry it.
+ * `provision init` knows the account and puts its name there (init/compare.ts applyItems).
+ */
+export const ENGINE_ACCOUNT_PLACEHOLDER = '<that account>';
+
+/**
  * THE SITE'S WEB SERVER LOGS (owner decision 1(c), 2026-10-09): OUTSIDE the home, in the
  * distribution's own log directory, one subdirectory per site — `/var/log/apache2/<domain>`
  * (Debian, Ubuntu), `/var/log/httpd/<domain>` (EL), `/var/log/nginx/<domain>` (every family).

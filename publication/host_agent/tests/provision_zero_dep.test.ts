@@ -72,6 +72,7 @@ const ZERO_DEP = [
   'init/api_questions.ts',
   'init/api_ask.ts',
   'init/draft_kept.ts',
+  'init/media_access.ts',
   // Init's last screen (clarity plan P4) and the `--questions` census (P5): the one list of public
   // addresses (the work system's panel imports it), what a fetched address answered, the grants
   // of the APIs' account, the screen itself, the census prompter — run.ts injects the doors.

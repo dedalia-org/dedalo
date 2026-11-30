@@ -351,7 +351,7 @@ describe("the agent's socket group on one machine (owner decision 2026-11-29)", 
     const none = museum();
     const byHand = executeItems([groupItem({ unit: null })], none.ctx);
     expect(socketCalls(none)).toEqual([`groupadd ${GROUP}`, `usermod -aG ${GROUP} ded_museo`]);
-    expect(byHand.outcomes[0]?.detail).toContain('Dédalo has the group only once it is started again: stop it and start it again as ded_museo, the way you start it');
+    expect(byHand.outcomes[0]?.detail).toContain('Dédalo has the group only once it is started again FROM A NEW LOGIN of ded_museo: stop it, log out and in again (an open shell, or a tmux or screen session, keeps the groups it had), check that the command id names ded_museo_pubagent, then start Dédalo the way you start it. To start it without logging in again, give your start command, in quotes, to: sg ded_museo_pubagent -c');
     const stopped = museum();
     stopped.host.units.set('dedalo-ts', { enabled: true, active: false });
     const report = executeItems([groupItem()], stopped.ctx);

@@ -94,6 +94,19 @@ function withModule(module: SelinuxModuleObserved): DeclaredFacts {
   return { ...declaredFresh(), hostState: { selinux: { module } } as unknown as HostState };
 }
 
+/** The campaign's finding (media_access.ts): blocked at the 0750 home above the shared media root. */
+const MEDIA_BLOCKED = {
+  root: '/home/dedalo/media',
+  levels: [
+    { path: '/home', need: 'search' as const },
+    { path: '/home/dedalo', need: 'search' as const },
+    { path: '/home/dedalo/media', need: 'list' as const },
+  ],
+  blocked: { path: '/home/dedalo', need: 'search' as const, uid: 1000, gid: 1000, mode: 0o750 },
+  judgedBy: 'mode' as const,
+  grant: [{ path: '/home/dedalo', need: 'search' as const }],
+};
+
 function run(scn: Scn = {}) {
   const facts = scn.facts ?? debianHost();
   const answers = new Map(Object.entries(scn.answers ?? {}));
@@ -471,6 +484,10 @@ const ROWS: readonly (readonly [string, () => Scn, string, Expect])[] = [
   // The consent folds into the declaration (media.selinux_label), so provision apply labels it.
   ['media local shared, answered act: the consent is declared', () => ({ facts: elHost(), answers: { 'selinux.media_access': 'act' } }), 'selinux.media_access', { list: 'right', fact: /media\.selinux_label/ }],
   ['media local shared, consent in the draft', () => ({ facts: elHost(), draft: draft({ media: { mode: 'shared', root: '/mnt/dedalo_media', selinux_label: true } }) }), 'selinux.media_access', { list: 'right', fact: /provision apply registers/ }],
+  // C6 (every OS): the shared media root under a 0750 home — the agent could not stat it and init said nothing.
+  ['agent cannot pass a 0750 directory above the shared media root: yours to grant, the exact ACL lines, never blocking', () => ({ declared: { ...declaredFresh(), mediaAccess: MEDIA_BLOCKED } }), 'account.media_access', { list: 'decision', optional: true, blocking: false, options: ['manual'], defaultOption: 'manual', command: /^setfacl -m u:demo_agent:x \/home\/dedalo$/, fact: /\/home\/dedalo is uid 1000:gid 1000 0750: the agent's account demo_agent is neither its owner nor in its group, so it cannot pass through it[\s\S]*Media mount as BLOCKED \(absent\)[\s\S]*usermod -aG gid 1000 demo_agent/ }],
+  ['agent reaches the shared media root: right', () => ({ declared: { ...declaredFresh(), mediaAccess: { ...MEDIA_BLOCKED, blocked: null, judgedBy: 'kernel' as const, grant: [] } } }), 'account.media_access', { list: 'right', fact: /asked of the system as that account: an access list counts/ }],
+  ['no shared media root that resolves: nothing to judge', () => ({}), 'account.media_access', { absent: true }],
   ['media copy local: the provisioner labels it', () => ({ facts: elHost(), draft: draft({ media: { mode: 'copy', root: '/srv/dedalo_media' } }) }), 'selinux.media_access', { absent: true }],
   // bun.install
   ['bun change', () => ({}), 'bun.install', { list: 'change', action: 'bun_install' }],
@@ -554,6 +571,8 @@ const ROWS: readonly (readonly [string, () => Scn, string, Expect])[] = [
   ],
   ['apply selinux refusal', () => ({ declared: { ...declaredFresh(), plan: { reasons: ["an operator fcontext rule on '/x' has type var_t"] } as never } }), 'provision.apply', { blocking: true, command: /semanage fcontext -l -C/ }],
   ['apply refusal before the accounts', () => ({ declared: { ...declaredFresh(), plan: { reasons: ["user 'demo_agent' does not exist"] } as never } }), 'provision.apply', { list: 'change', fact: /recomputed after/ }],
+  // C6 (Ubuntu 24.04 F7, Debian 13 F10): the report printed `usermod -aG dedalo_pubagent <that account>` — init knew the account.
+  ['apply refusal naming the account that runs Dédalo: init fills it in, never a placeholder', () => converged(undefined, { plan: { reasons: ["group 'x' (engine_group) does not exist — provision init creates it (<that account>_pubagent); by hand: usermod -aG x <that account>, then restart Dédalo"] } as never }), 'provision.apply', { blocking: true, fact: /creates it \(dedalo_pubagent\); by hand: usermod -aG x dedalo, then restart Dédalo$/ }],
   ['apply refusal on a converged host', () => converged(undefined, { plan: { reasons: ['something else'] } as never }), 'provision.apply', { blocking: true }],
   // provision.restart
   ['restart after code', () => ({}), 'provision.restart', { list: 'change', action: 'unit_restart', after: ['provision.apply', 'code.install', 'bun.install'] }],
@@ -1066,7 +1085,7 @@ describe("compare: the agent's socket group on one machine (owner decision 2026-
     const row = item({ draft: dedicated, facts: { ...debianHost(), work: [fromDraft] } });
     expect(row.action).toEqual({ kind: 'engine_group', group: 'dedalo_pubagent', user: 'dedalo', unit: null, installAccounts: OURS });
     expect(row.commands).toEqual(['groupadd --system dedalo_pubagent', 'usermod -aG dedalo_pubagent dedalo']);
-    expect(row.options?.[0]?.effect).toContain('It cannot restart Dédalo here (no service runs it): afterwards, stop Dédalo and start it again as dedalo, the way you start it');
+    expect(row.options?.[0]?.effect).toContain('It cannot restart Dédalo here (no service runs it), and until Dédalo runs with the group the work system\'s panel shows this host as unreachable. Afterwards: Dédalo has the group only once it is started again FROM A NEW LOGIN of dedalo: stop it, log out and in again (an open shell, or a tmux or screen session, keeps the groups it had), check that the command id names dedalo_pubagent, then start Dédalo the way you start it. To start it without logging in again, give your start command, in quotes, to: sg dedalo_pubagent -c');
     expect(itemJargon(row)).toEqual([]);
   });
 

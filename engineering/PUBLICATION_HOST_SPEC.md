@@ -909,14 +909,18 @@ Every command of both sets spawns with a finite timeout (SIGKILL, exit 124): `CO
 `UNIT_JOB_TIMEOUT_MS` for the systemd jobs, `RELABEL_TIMEOUT_MS` for `semanage import` /
 `restorecon` / `semodule -E|-i|-r` / the tree removal — init runs several of
 them while it holds the host web lock (`tests/provision_exec.test.ts`). `initExec()` is a separate closed
-set of **30** commands for init alone (discovery, the account creators, `a2enmod`/`a2dismod`
+set of **31** commands for init alone (discovery, the account creators, `a2enmod`/`a2dismod`
 on Debian, `setsebool`, the Bun unpack, the three of the agent's socket group on one machine —
 `/usr/sbin/groupadd --system <account>_pubagent`, `/usr/sbin/usermod -aG <account>_pubagent
 <account>` (an account into its own dedicated group, never root, no other group) and the restart
 of a `dedalo-ts` / `dedalo-ts@<site>` unit — and the pairing child `setsid --wait runuser -u <engine
 user> -- <bun> --no-install <checkout>/scripts/publication_host_pair.ts …`, whose token reaches
 stdin only — the two read-only doors of init's last screen, below, the two `SHOW DATABASES`
-doors, below them, and the sweep of the option directories a killed run left). The two sets are disjoint (`publication/host_agent/tests/init_exec.test.ts`); the
+doors, below them, the sweep of the option directories a killed run left, and the read-only
+`accessAs` door — `/usr/sbin/runuser -u <agent account> -g <group> [-G <group>]… -- /usr/bin/test
+[-r <dir> -a] -x <dir>`: whether the agent's own identity can pass or list one directory of a
+shared media root, asked of the kernel so that an ACL counts (`init/media_access.ts`,
+`account.media_access`)). The two sets are disjoint (`publication/host_agent/tests/init_exec.test.ts`); the
 counts here are held to the code (`publication/host_agent/tests/spec_privileges.test.ts`). The
 fapolicyd trust oneshot (§9.11) has its own closed set, `trustExec()`: `systemctl is-active --quiet
 fapolicyd.service`, `fapolicyd-cli --update` and `fapolicyd-cli --dump-db`, fixed argv, root PATH,

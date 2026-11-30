@@ -54,6 +54,7 @@ import {
 import type { HostState, PathFacts } from '../plan';
 import { ancestorsBelow, PlanRefused, plan, trustProblem } from '../plan';
 import { FINGERPRINT_PENDING, renderFacts } from '../render/engine_fragment';
+import { agentUnitGroups } from '../render/unit_agent';
 import { parseDeclaration } from '../schema';
 import type { SelinuxRuleFacts } from '../selinux';
 import {
@@ -71,6 +72,8 @@ import type { DraftApis } from './draft';
 import { draftServesV1 } from './draft';
 import { lstatFacts } from './host_io';
 import { stripControls } from './item_rules';
+import type { MediaAccess } from './media_access';
+import { judgeMediaAccess } from './media_access';
 import {
   nssFilesOnly,
   parseGroup,
@@ -1107,6 +1110,35 @@ function observeSiblings(layout: AgentLayout, ports: DeclaredPorts): Sibling[] {
 }
 
 /** DeclaredFacts for one derived layout (spec §3.1). */
+/**
+ * The agent's access to a SHARED media root (media_access.ts): its identity is the unit's — the
+ * account, Group= (the engine group on a unix listener, else the account's own group) and the
+ * supplementary groups, plus what the group database gives the account. The kernel is asked (the
+ * accessAs door) only when the account and every group it runs under already exist; before that
+ * the permission bits are exact.
+ */
+function observeMediaAccess(layout: AgentLayout, facts: HostFacts, ports: DeclaredPorts): MediaAccess | null {
+  if (layout.media.mode !== 'shared' || layout.media.root === null) return null;
+  const root = ports.fs.realpath(layout.media.root);
+  if (root === null) return null;
+  const { users, groups } = facts.accounts;
+  const user = layout.identity.agentUser;
+  const account = users.find(row => row.name === user) ?? null;
+  const unit = agentUnitGroups(layout);
+  const primary = unit.group ?? groups.find(row => row.gid === account?.gid)?.name ?? null;
+  const held = groups.filter(row => row.members.includes(user)).map(row => row.name);
+  const named = [...new Set([...unit.supplementary, ...held])].filter(name => name !== primary);
+  const gidOf = (name: string | null) => groups.find(row => row.name === name)?.gid ?? null;
+  const gids = [primary, ...named].map(gidOf).filter((gid): gid is number => gid !== null);
+  const askable = account !== null && primary !== null && [primary, ...named].every(name => gidOf(name) !== null);
+  return Object.freeze(
+    judgeMediaAccess(root, { uid: account?.uid ?? null, gids }, {
+      lstat: path => ports.fs.lstat(path),
+      asAgent: askable ? level => ports.exec.accessAs({ user, group: primary, groups: named, path: level.path, need: level.need }).code === 0 : null,
+    }),
+  );
+}
+
 export function observeDeclared(layout: AgentLayout, facts: HostFacts, ports: DeclaredPorts, options: DeclaredOptions = {}): DeclaredFacts {
   const { fs, io, exec } = ports;
   const trustRoot = options.trustRoot ?? '/';
@@ -1171,6 +1203,7 @@ export function observeDeclared(layout: AgentLayout, facts: HostFacts, ports: De
     siblings: Object.freeze(siblings),
     stateRoot: stateRootKind(fs, io, layout),
     home: observeHome(layout, facts, ports, options),
+    mediaAccess: observeMediaAccess(layout, facts, ports),
     selinuxPending,
     hostShared: Object.freeze({
       group: facts.accounts.groups.some(group => group.name === PUBHOST_GROUP),

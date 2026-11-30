@@ -322,6 +322,38 @@ changing nothing, when:
 - the work system's service sets `Group=` to another group, so a restart would not give the
   running Dédalo this one: remove that `Group=` line, or use `<account>_pubagent`.
 
+When no service runs Dédalo, init cannot restart it and says what to do. A process keeps the
+groups it was started with, and so does the shell it is started from: stop Dédalo, **log out
+and in again** (an open shell, or a `tmux` or `screen` session, keeps the groups it had), check
+that `id` names the group, then start Dédalo. Until then the panel shows the host as
+*unreachable* ([the panel says why](#panel-reachable-group)).
+
+#### `account.media_access` {#init-account-media-access}
+
+*let the agent read the media directory /srv/dedalo/museum/dedalo/media* (shared media; under
+**needs your action**, never asked). The agent runs as its own account, which is neither the
+owner of the work system's media directory nor in its group. When a directory above the media
+directory keeps others out (a home of mode `0750`), the agent cannot even see that the media
+directory exists: the panel shows **Media mount** as *BLOCKED* with `absent`, and **Probe
+media** answers *the media root … cannot be inspected (EACCES)*. The public APIs are not
+affected, and init goes on with the install.
+
+init names the first directory the agent cannot pass, its owner and its mode, and prints the
+lines that grant exactly what is missing, for the agent's account alone. They change no owner
+and no mode (`setfacl` is in the package `acl`):
+
+```bash
+setfacl -m u:museum_org_agent:x /srv/dedalo/museum
+setfacl -m u:museum_org_agent:rx /srv/dedalo/museum/dedalo/media/.publication/pub
+```
+
+Run them, then run init again or press **Probe media** in the panel. init asks the system as
+the agent's account, so it sees the grant and lists the item as already right. The other way,
+adding the agent's account to the directory's group (`usermod -aG <group> <agent account>`,
+then restart the agent's service), also works, but the agent then reads everything that
+group reads, and writes where the group may: a shared media directory must stay read-only to
+the agent, so prefer the lines above.
+
 #### `home.root` {#init-home-root}
 
 *give /home/museum.org to root*. In the home layout root runs Bun and the agent from inside
@@ -735,6 +767,8 @@ again.
 | pairing mismatch | the publication host was re-provisioned (new token), or another host answers at that address | `replace` the host with its current fragment and token (step 8) |
 | rejected credentials | the agent refused the token | `replace` the host (step 8) |
 | unreachable, or did not answer in time | the agent is down, the firewall blocks the port, the address changed, or a proxy is in the way | check the agent's service, the firewall and `NO_PROXY`; nothing was applied |
+| <a id="panel-reachable-group"></a>**Reachable** is *BLOCKED* on one machine, and its detail says *this running Dédalo is not in the group … that may open the agent's socket* | init added the account that runs Dédalo to the group of the agent's socket, but the Dédalo that is running was started before that. A process keeps the groups it was started with; so does a shell, or a `tmux` or `screen` session, opened earlier, and everything started from it | restart Dédalo from its service (`systemctl restart dedalo-ts@<instance>`), or, when you start it by hand, stop it, log out and in again, check that `id` names the group, and start it. Without logging in again: `sg <group> -c` followed by your start command in quotes |
+| **Media mount** is *BLOCKED* with `absent` or `pub_unreadable` | the agent's account cannot reach the media directory (`absent`: it is missing, or a directory above it keeps the agent out, for example a home of mode `0750`), or cannot list its publication markers (`pub_unreadable`) | on the publication host, run init again: [`account.media_access`](#init-account-media-access) names the directory and prints the `setfacl` lines that grant it. For a network mount that is missing, mount it |
 | unreachable, on one machine, with the reason `socket_perms` | the work system refuses the agent's socket before connecting: its directory is writable by group or others, the socket or a directory above it is owned by an account other than root, the Dédalo user or the directory's owner, or it sits under a shared sticky directory such as `/tmp` | keep the socket where the provisioner puts it: the agent's runtime directory under `/run`. Never move it to `/tmp` or loosen a directory's mode |
 | Media rules green, but the site still serves unpublished files | the virtual host does not include the rules file | add the `IncludeOptional` line (step 9) and reload the web server |
 | **Apply media rules** or **Push API releases** fails with *Interactive authentication required* or *Access denied* | the web server reload or the v2 restart was not authorised: `polkitd` is missing or older than 0.106, so it ignores the agent's rules file (`/etc/polkit-1/rules.d/60-dedalo-publication-host-museum_org.rules`) | install `polkitd` (Ubuntu 24.04 or Debian 12 and newer; see [Before you start](publication_host_manual.md#before-you-start)), check `systemctl is-active polkit`, then try again |

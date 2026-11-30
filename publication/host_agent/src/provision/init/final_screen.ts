@@ -182,9 +182,10 @@ const CERTIFICATE_LINES: readonly string[] = Object.freeze([
  */
 export type ApisState = 'unknown' | 'not_pushed' | 'partly_pushed' | 'answering' | 'not_answering';
 
-export function apisState(
-	screen: Pick<FinalScreen, 'target' | 'installed' | 'probed'>,
-): { readonly state: ApisState; readonly missing: readonly ('v2' | 'v1')[] } {
+export function apisState(screen: Pick<FinalScreen, 'target' | 'installed' | 'probed'>): {
+	readonly state: ApisState;
+	readonly missing: readonly ('v2' | 'v1')[];
+} {
 	if (screen.target === null) return { state: 'unknown', missing: [] };
 	const served = (['v2', 'v1'] as const).filter((api) => screen.installed[api] !== null);
 	const missing = served.filter((api) => screen.installed[api] !== true);
@@ -202,7 +203,11 @@ const NO_APIS: ReturnType<typeof apisState> = Object.freeze({ state: 'unknown', 
  * The next TRUE step of a paired host (C6, every OS: a run after First use, all addresses [ok],
  * still ended "press First use"): read from what is on the host, never assumed.
  */
-function pairedNextStep(pairName: string, apis: ReturnType<typeof apisState>, rerun: string): string {
+function pairedNextStep(
+	pairName: string,
+	apis: ReturnType<typeof apisState>,
+	rerun: string,
+): string {
 	const panel = `in the work system, open ${PANEL_PLACE}, find '${pairName}'`;
 	switch (apis.state) {
 		case 'answering':

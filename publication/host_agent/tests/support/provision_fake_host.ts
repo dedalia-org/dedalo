@@ -19,7 +19,7 @@
  */
 import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
-import type { ExecResult, GrantsRequest, InitExec, PairInvocation, ProvisionExec, PublicProbeRequest, RestoreconTarget, SemanageKind, TrustExec } from '../../src/provision/exec_contract';
+import type { AccessRequest, ExecResult, GrantsRequest, InitExec, PairInvocation, ProvisionExec, PublicProbeRequest, RestoreconTarget, SemanageKind, TrustExec } from '../../src/provision/exec_contract';
 import type { TrustIo } from '../../src/provision/fapolicyd_trust';
 import { deriveTrust, trustLinesOf, trustRootsOf } from '../../src/provision/fapolicyd_trust';
 import { SELINUX_BOOLEANS } from '../../src/provision/exec_contract';
@@ -737,6 +737,9 @@ export class FakeInitHost extends FakeHost implements InitIo {
   kernelRelease = '6.1.0-25-amd64';
   fapolicydActive = false;
   polkit: number | null = 126;
+  /** accessAs: `<user>:<path>` pairs an ACL grants (what the permission bits do not show). */
+  aclGrants = new Set<string>();
+  accessCalls: AccessRequest[] = [];
   readonly mounts: MountRow[] = [
     { mountPoint: '/', fsType: 'ext4', readOnly: false, noexec: false, seclabel: false, context: null },
   ];
@@ -976,6 +979,11 @@ export class FakeInitHost extends FakeHost implements InitIo {
       mariadbShowDatabases: request => {
         this.calls.push(`show databases ${request.user}`);
         return this.databasesResult;
+      },
+      accessAs: request => {
+        this.calls.push(`access as ${request.user} ${request.need} ${request.path}`);
+        this.accessCalls.push(request);
+        return { code: this.aclGrants.has(`${request.user}:${request.path}`) ? 0 : 1, stdout: '', stderr: '' };
       },
       mariadbAdminDatabases: socket => {
         this.calls.push(`admin databases ${socket}`);
