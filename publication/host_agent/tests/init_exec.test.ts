@@ -53,6 +53,15 @@ function invocation(overrides: Partial<PairInvocation> = {}): PairInvocation {
   };
 }
 
+test('a stated command count is the set\'s own: exec_contract.ts says each, exec.ts restates none (review 2c8d3d9bb9 F10)', () => {
+  const contract = readFileSync(new URL('../src/provision/exec_contract.ts', import.meta.url), 'utf8');
+  const said = (pattern: RegExp): number => Number(pattern.exec(contract)?.[1] ?? Number.NaN);
+  expect(said(/`provision init`'s closed set \((\d+) commands/)).toBe(Object.keys(initExec()).length);
+  expect(said(/The provisioner's closed set \((\d+) commands/)).toBe(Object.keys(provisionExec()).length);
+  // exec.ts's header said 30 beside a set of 31: a number written twice is a number that drifts.
+  expect(readFileSync(new URL('../src/exec.ts', import.meta.url), 'utf8')).not.toMatch(/\(\d+ commands\)/);
+});
+
 test('the closed set: exactly these 31 named commands (spec §2.4)', () => {
   expect(Object.keys(initExec()).sort()).toEqual([
     'accessAs',

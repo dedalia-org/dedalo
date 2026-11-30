@@ -371,9 +371,11 @@ export function trustExec(spawner: SyncSpawner = provisionSpawner): TrustExec {
 // validated before anything spawns (a failure throws `exec: …` and spawns nothing), no free
 // argv. They never read the agent's config (tests/provision_exec.test.ts imports this module
 // with an empty env). The contracts are src/provision/exec_contract.ts's:
-//   - provisionExec(): `provision check|apply` (29 commands);
-//   - initExec():      `provision init` only (30 commands) — the account creators, the socket-group doors, a2enmod,
+//   - provisionExec(): `provision check|apply`;
+//   - initExec():      `provision init` only — the account creators, the socket-group doors, a2enmod,
 //                      setsebool and the pairing child exist ONLY there.
+// How many commands each holds is exec_contract.ts's to say (tests/init_exec.test.ts holds its
+// counts to the sets; this header states none).
 // ─────────────────────────────────────────────────────────────────────────────────────
 
 /** A fixed PATH: the provisioner runs as root and never inherits one. */
