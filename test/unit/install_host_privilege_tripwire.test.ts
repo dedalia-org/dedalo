@@ -371,10 +371,11 @@ describe('host/** is off the server import closure (d)', () => {
 		expect(closure.length).toBeGreaterThan(20);
 		expect(FORBIDDEN.filter((module) => closure.includes(module))).toEqual([]);
 		expect(closure.filter((file) => computedImports(join(REPO_ROOT, file)) > 0)).toEqual([]);
-		// controls: the same walk DOES reach the configuration from the module that loads it,
-		// and a computed `import(` IS seen
+		// controls: the same walk DOES reach the configuration from a module that loads it
+		// statically (directories.ts; writable_roots.ts no longer does since RCX-186 —
+		// it reads the runtime-path census), and a computed `import(` IS seen
 		expect(
-			runtimeClosure(['src/config/writable_roots.ts']).map((file) =>
+			runtimeClosure(['src/core/install/directories.ts']).map((file) =>
 				file.slice(REPO_ROOT.length + 1),
 			),
 		).toContain('src/config/config.ts');
