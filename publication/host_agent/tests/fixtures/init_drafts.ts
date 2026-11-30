@@ -231,7 +231,7 @@ export function debianHost(): HostFacts {
     },
     fpm: [debianFpm()],
     ports: [22, 80, 443, 3306],
-    mariadb: { socket: '/run/mysqld/mysqld.sock', tcp3306: true },
+    mariadb: { socket: '/run/mysqld/mysqld.sock', tcp3306: true, admin: { reachable: false, reason: 'refused' } },
     work: [workUnit()],
   };
 }

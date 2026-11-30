@@ -47,7 +47,8 @@
  * PURE, ZERO-DEPENDENCY.
  */
 import type { ExecResult } from '../exec_contract';
-import { DATABASE_NAME } from '../exec_contract';
+import { DATABASE_CREATE_OPTIONS, DATABASE_NAME, MARIADB_DOOR_GRAMMARS } from '../exec_contract';
+import type { MariadbAdmin } from './types';
 
 /** One `GRANT … ON … TO …` line, as far as it is read. */
 export interface GrantLine {
@@ -431,7 +432,7 @@ export function grantsLines(user: string, verdict: GrantsVerdict): string[] {
 
 /** The statement that creates one database as the work system's publication needs it. */
 export function createDatabaseStatement(name: string): string {
-	return `CREATE DATABASE IF NOT EXISTS \`${name}\` CHARACTER SET utf8mb4;`;
+	return `CREATE DATABASE IF NOT EXISTS \`${name}\` ${DATABASE_CREATE_OPTIONS};`;
 }
 
 /** `SHOW DATABASES`'s rows, as the client's batch mode printed them: the names (exec_contract.ts DATABASE_NAME), nothing else. */
@@ -504,4 +505,48 @@ export function databasesLines(
 		);
 	}
 	return lines;
+}
+
+/* ── may init create the databases and the account itself? ─────────────────────────── */
+
+/** Why the administrator's first question got no answer. */
+function adminRefusal(result: ExecResult): MariadbAdmin {
+	if (result.code === 127) return { reachable: false, reason: 'no_client' };
+	const error = clientError(result.stderr);
+	if (error === 1045 || error === 1698) return { reachable: false, reason: 'refused' };
+	return { reachable: false, reason: 'no_answer' };
+}
+
+/** The account holds every privilege on every database AND may grant: MariaDB's administrator. */
+function isAdministrator(grants: ExecResult): boolean {
+	if (grants.code !== 0) return false;
+	return parseGrants(grants.stdout).grants.some(
+		(grant) => grant.object === '*.*' && givesAll(grant) && grant.grantOption,
+	);
+}
+
+/**
+ * What the three read-only answers of MariaDB's local socket say (types.ts MariadbAdmin): `ask`
+ * runs one of them, and the later ones are asked only when the earlier answered. Reachable only
+ * when all three answered and the account is the administrator: init creates nothing as an account
+ * that may not, and learns that before its first statement, not from a failed one.
+ */
+export function judgeAdmin(ask: {
+	readonly databases: () => ExecResult;
+	readonly grants: () => ExecResult;
+	readonly accounts: () => ExecResult;
+}): MariadbAdmin {
+	const databases = ask.databases();
+	if (databases.code !== 0) return adminRefusal(databases);
+	if (!isAdministrator(ask.grants())) return { reachable: false, reason: 'not_administrator' };
+	const accounts = ask.accounts();
+	if (accounts.code !== 0) return { reachable: false, reason: 'not_administrator' };
+	return {
+		reachable: true,
+		databases: parseDatabases(databases.stdout),
+		accounts: accounts.stdout
+			.split('\n')
+			.map((row) => unescapeBatch(row.trim()))
+			.filter((name) => MARIADB_DOOR_GRAMMARS.user.test(name)),
+	};
 }

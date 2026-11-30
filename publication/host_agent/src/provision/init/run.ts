@@ -49,7 +49,9 @@
  * I/O: everything goes through the injected InitWorld (production: initHostDeps()). init/* never
  * imports src/config.ts.
  */
+import { randomBytes } from 'node:crypto';
 import { basename, join } from 'node:path';
+import { parseEnvFile } from '../../env_file';
 import { initExec, provisionExec } from '../../exec';
 import { observeHost as observeProvisionHost } from '../apply';
 import type { ProvisionDeps } from '../cli';
@@ -85,15 +87,15 @@ import type { Sibling } from '../siblings';
 import type { ActContext, ActPorts, ActReport, PortResult } from './act';
 import { cleanupAfterSuccess, executeItems, rerunEnvText, resumeOpen } from './act';
 import { ANSWER_KEPT_ITEM, isKeptAnswer, keptAnswerDetail, keptAnswers, withKeptAnswer } from './answers_kept';
-import type { ApiNeed, ApiTyped } from './api_ask';
-import { askApiValues } from './api_ask';
-import type { V1Values, V2Values } from './api_config';
-import { ApiConfigRefused, v1Literals, v2Assignments } from './api_config';
+import type { AccountPlan, ApiNeed, ApiTyped } from './api_ask';
+import { askApiValues, proposedAccount } from './api_ask';
+import type { V1Values, V2Values, WrittenAccount } from './api_config';
+import { ApiConfigRefused, generatedPassword, readV1Account, readV2Account, v1Literals, v2Assignments } from './api_config';
 import { SECRET_PROMPTS } from './api_questions';
 import { initUsageLines, parseInitArgs } from './args';
 import { BunInstallFailed, BunInstallRefused, installBun } from './bun_install';
 import type { ComparedItem } from './compare';
-import { accountsAfterEngineGroup, compare, isKnownItemId, unknownAnswers } from './compare';
+import { accountsAfterEngineGroup, compare, DATABASE_ACCOUNT_ITEM, isKnownItemId, unknownAnswers } from './compare';
 import {
   BUN_CONFIG_FLAG_PREFIX,
   BUN_HANDOVER_FLAGS,
@@ -187,6 +189,8 @@ export interface InitWorld extends InitPorts {
   readonly root: { readonly uid: number; readonly gid: number };
   /** Ancestors at or above this are not judged. Production '/'. */
   readonly trustRoot: string;
+  /** The random bytes a generated password is drawn from (default: node:crypto randomBytes; a gate fixes it). */
+  readonly random?: (count: number) => Uint8Array;
 }
 
 export interface InitDeps {
@@ -763,16 +767,100 @@ export { SECRET_PROMPTS };
  * two files are to be written, v1's transport as its decision settled it, the local socket
  * discovery found, and the database names the draft carries (facts: never asked).
  */
-function apiNeed(secretItems: readonly Item[], computed: Computed, instance: string): ApiNeed {
+function apiNeed(world: InitWorld, runnable: readonly Item[], computed: Computed, instance: string): ApiNeed {
+  const secretItems = runnable.filter(row => row.secret !== undefined);
   const v1 = secretItems.find(row => row.secret === 'v1_config')?.action;
+  // The work system's own entity name when its draft carries it (never asked); else the instance.
+  const entity = computed.completion.entity ?? instance;
   return {
-    // The work system's own entity name when its draft carries it (never asked); else the instance.
-    entity: computed.completion.entity ?? instance,
+    entity,
     found: computed.facts.mariadb.socket,
     databases: computed.completion.databases,
     v2: secretItems.some(row => row.secret === 'v2_env'),
     v1: v1?.kind === 'v1_config' ? { transport: v1.transport } : null,
+    account: apiAccountPlan(world, runnable, computed, entity),
   };
+}
+
+/** A configuration file this run is to write: its action says where the account comes from. */
+type ConfigAction = Extract<InitAction, { kind: 'v2_env' | 'v1_config' }>;
+const isConfigAction = (action: InitAction | undefined): action is ConfigAction => action?.kind === 'v2_env' || action?.kind === 'v1_config';
+
+/**
+ * HOW THE APIs' ACCOUNT IS SETTLED IN THIS RUN (api_ask.ts AccountPlan), from what compare decided
+ * (each configuration action's `account`) and what the operator answered (the
+ * `api_config.database_account` item as resolved: its action says create, keep or reset). The
+ * census of the questions and the real run both come through here, so they ask the same.
+ */
+function apiAccountPlan(world: InitWorld, runnable: readonly Item[], computed: Computed, entity: string): AccountPlan {
+  const config = runnable.map(row => row.action).find(isConfigAction);
+  if (config === undefined) return { mode: 'ask', reason: null };
+  const source = config.account;
+  if (source.how === 'by_hand') return { mode: 'ask', reason: source.reason };
+  return source.how === 'sibling' ? reusedPlan(world, computed, source.from, config) : createdPlan(runnable, entity);
+}
+
+/** The account init creates itself: what the resolved `api_config.database_account` item says (create, keep, reset). */
+function createdPlan(runnable: readonly Item[], entity: string): AccountPlan {
+  const created = runnable.find(row => row.id === DATABASE_ACCOUNT_ITEM)?.action;
+  const user = proposedAccount(entity);
+  // compare puts every configuration file AFTER the account's item, so one never runs without the
+  // other; were it ever to, the account is asked rather than assumed.
+  if (created?.kind !== 'mariadb_account' || user === null) return { mode: 'ask', reason: 'the step that creates the account is not part of this run' };
+  return { mode: created.account, user };
+}
+
+/** The other API's file holds an account MariaDB accepts: used as it is. Otherwise asked, and said why. */
+function reusedPlan(world: InitWorld, computed: Computed, from: 'v2' | 'v1', writing: ConfigAction): AccountPlan {
+  const held = siblingAccount(world, computed, from, writing);
+  if (held !== null) return { mode: 'reuse', user: held.user, password: held.password, from };
+  return { mode: 'ask', reason: `API ${from}'s configuration file on this server holds no account that MariaDB accepts through the socket file found here, and init never changes a configuration file that exists` };
+}
+
+/** Where the other API's configuration file is (layout.ts), or null when this instance has none. */
+function siblingPath(layout: AgentLayout, from: 'v2' | 'v1'): string | null {
+  if (from === 'v2') return join(layout.state.apis.v2.shared, 'v2.env');
+  return layout.v1 === null ? null : join(layout.v1.dirs.shared, 'server_config_api.php');
+}
+
+/** The account that file holds, read by root: every value under the grammar it was written with, nothing of it printed. */
+function heldBy(world: InitWorld, path: string | null, from: 'v2' | 'v1'): WrittenAccount | null {
+  const text = path === null ? null : world.io.readRootFile(path);
+  if (text === null) return null;
+  return from === 'v2' ? readV2Account(text, parseEnvFile) : readV1Account(text);
+}
+
+/** Does MariaDB let that account in through the socket file? (`SHOW GRANTS` as the account: read-only.) */
+function mariadbAccepts(world: InitWorld, socket: string, held: WrittenAccount): boolean {
+  try {
+    return world.exec.mariadbShowGrants({ socket, host: 'localhost', port: String(MARIADB_TCP_PORT), user: held.user, password: held.password }).code === 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The account the OTHER API's configuration file on this server already holds, when it can serve
+ * the file about to be written: that file reaches MariaDB through the socket file found here, as
+ * the new one will, and MariaDB lets the account in with the password it holds. Null otherwise —
+ * the account is then asked.
+ */
+function siblingAccount(world: InitWorld, computed: Computed, from: 'v2' | 'v1', writing: ConfigAction): WrittenAccount | null {
+  const layout = computed.completion.layout;
+  const socket = computed.facts.mariadb.socket;
+  if (layout === null || socket === null || overNetwork(writing)) return null;
+  const held = heldBy(world, siblingPath(layout, from), from);
+  return acceptedAt(world, socket, held) ? held : null;
+}
+
+/** The file about to be written reaches MariaDB over the network (v1 decided over TCP): another file's socket account does not serve it. */
+function overNetwork(writing: ConfigAction): boolean {
+  return writing.kind === 'v1_config' && writing.transport !== 'socket';
+}
+
+/** The held account is for THIS socket file, and MariaDB lets it in. */
+function acceptedAt(world: InitWorld, socket: string, held: WrittenAccount | null): boolean {
+  return held !== null && held.socket === socket && mariadbAccepts(world, socket, held);
 }
 
 /**
@@ -811,8 +899,34 @@ function secretNotTyped(item: Item, how: string): Item {
 }
 
 interface TypedSecrets {
-  readonly secrets: { v2?: V2Values; v1?: V1Values };
+  readonly secrets: ActContext['secrets'];
   readonly open: Item[];
+}
+
+/**
+ * How the conversation speaks. On a terminal: at once. Without one the conversation still runs —
+ * where init creates the account itself it may have nothing to ask — but says nothing unless it
+ * reached its end (`flush`): a prompt it cannot put ends it, and its lines with it.
+ */
+function conversationVoice(interactive: boolean, sinks: Sinks): { readonly say: (line: string) => void; readonly flush: () => void } {
+  if (interactive) return { say: sinks.out, flush: () => {} };
+  const held: string[] = [];
+  return {
+    say: line => void held.push(line),
+    flush: () => {
+      for (const line of held) sinks.out(line);
+    },
+  };
+}
+
+/** What init is to create in MariaDB, as the conversation settled it (nothing on the by-hand path). */
+function settledProvision(typed: ApiTyped): Pick<ActContext['secrets'], 'provision'> {
+  return typed.provision === undefined ? {} : { provision: typed.provision };
+}
+
+/** A new password for the account init creates: the world's random bytes (node:crypto's in production). */
+function newPassword(world: InitWorld): string {
+  return generatedPassword(world.random ?? (count => randomBytes(count)));
 }
 
 /**
@@ -820,20 +934,25 @@ interface TypedSecrets {
  * (api_ask.ts), then each item's values judged. No terminal, or an aborted prompt, makes each
  * item a decision; a value outside its grammar is named (never shown) and its item stays open.
  */
-async function typeSecrets(world: InitWorld, sinks: Sinks, secretItems: readonly Item[], computed: Computed, instance: string, interactive: boolean): Promise<TypedSecrets> {
-  const secrets: { v2?: V2Values; v1?: V1Values } = {};
+async function typeSecrets(world: InitWorld, sinks: Sinks, runnable: readonly Item[], computed: Computed, instance: string, interactive: boolean): Promise<TypedSecrets> {
+  const secrets: { v2?: V2Values; v1?: V1Values; provision?: ApiTyped['provision'] } = {};
+  const secretItems = runnable.filter(row => row.secret !== undefined);
   if (secretItems.length === 0) return { secrets, open: [] };
-  const notTyped = (): TypedSecrets => ({ secrets: {}, open: secretItems.map(item => secretNotTyped(item, 'create it on a terminal, or by hand as the install guide describes')) });
-  if (!interactive) return notTyped();
+  // The step that creates the account waits with the files it serves: what it sends was not settled either.
+  const waiting = [...runnable.filter(row => row.id === DATABASE_ACCOUNT_ITEM), ...secretItems];
+  const notTyped = (): TypedSecrets => ({ secrets: {}, open: waiting.map(item => secretNotTyped(item, 'create it on a terminal, or by hand as the install guide describes')) });
+  const voice = conversationVoice(interactive, sinks);
   let typed: ApiTyped | null;
   try {
-    typed = await askApiValues(world.prompter, sinks.out, { ...apiNeed(secretItems, computed, instance), existing: socket => existingDatabases(world, socket) });
+    typed = await askApiValues(world.prompter, voice.say, { ...apiNeed(world, runnable, computed, instance), existing: socket => existingDatabases(world, socket), generate: () => newPassword(world) });
   } catch (error) {
     if (!(error instanceof ApiConfigRefused)) throw error;
     sinks.err(`provision init: ${error.message}`);
-    return { secrets: {}, open: secretItems.map(item => secretNotTyped(item, 'the typed value was refused')) };
+    return { secrets: {}, open: waiting.map(item => secretNotTyped(item, 'the typed value was refused')) };
   }
   if (typed === null) return notTyped();
+  voice.flush();
+  Object.assign(secrets, settledProvision(typed));
   const open: Item[] = [];
   for (const item of secretItems) {
     try {
@@ -1223,19 +1342,19 @@ async function listQuestions(world: InitWorld, sinks: Sinks, inputs: Inputs, com
   const resolution = resolve(settled.items, answers);
   const stopped = [...resolution.open.filter(item => item.blocking), ...resolution.manual.filter(item => unasked.needsAction.has(item.id) && item.blocking && !item.optional)];
   const provided = { ...resolution, open: resolution.open.filter(item => !stopped.includes(item)), manual: resolution.manual.filter(item => !stopped.includes(item)) };
-  const conditional = await askActs(census.prompter, inputs, settled, provided);
+  const conditional = await askActs(world, census.prompter, inputs, settled, provided);
   const first = stopped.map(item => ({ title: item.title, commands: item.commands }));
   for (const line of questionLines(census.asked, first, conditional)) sinks.out(line);
   return EXIT.OK;
 }
 
 /** The census past the decisions: the confirmation, the API values, the kit — and the questions only a reply would bring. */
-async function askActs(prompter: Prompter, inputs: Inputs, settled: Computed, resolution: ReturnType<typeof resolve>): Promise<ConditionalQuestion[]> {
+async function askActs(world: InitWorld, prompter: Prompter, inputs: Inputs, settled: Computed, resolution: ReturnType<typeof resolve>): Promise<ConditionalQuestion[]> {
   const heldBack = heldBackByManual(resolution.acts, resolution.manual, settled.items);
   const runnable = independent(resolution.acts, resolution.open, settled.items).filter(item => !heldBack.includes(item));
   if (runnable.length > 0) await prompter.confirm(applyQuestion(runnable.length));
   const secretItems = runnable.filter(row => row.secret !== undefined);
-  if (secretItems.length > 0) await askApiValues(prompter, () => {}, apiNeed(secretItems, settled, inputs.args.instance));
+  if (secretItems.length > 0) await askApiValues(prompter, () => {}, apiNeed(world, runnable, settled, inputs.args.instance));
   if (inputs.args.kitFile !== null) await prompter.confirm(kitQuestion(inputs.args.kitFile));
   return runnable.some(item => item.id === 'pair.engine') ? [await replaceQuestion(inputs.args.pairName)] : [];
 }
@@ -1487,7 +1606,7 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
       if (!confirmed) throw refuse('refused.declined', 'provision init: declined by the operator; nothing was done');
     }
     // The secrets, typed before the first begin (spec §1.2): no TTY makes each a decision.
-    const { secrets, open: secretOpen } = await typeSecrets(world, sinks, runnable.filter(row => row.secret !== undefined), computed, args.instance, interactive);
+    const { secrets, open: secretOpen } = await typeSecrets(world, sinks, runnable, computed, args.instance, interactive);
     // The sealed package shows its passphrase once on the terminal: without one it is not written
     // (the loose-file pairing instructions stay in its commands).
     if (!interactive) {

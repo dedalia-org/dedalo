@@ -89,6 +89,10 @@ const ALL: ComparedItem[] = [];
  * proved in tests/init_pair.test.ts.
  */
 const UNPROVED_WHY: readonly string[] = ['account.agent_user', 'account.v2_user', 'pair.package'];
+/** A host whose MariaDB lets root in through its socket file as the administrator: its accounts at 'localhost' and its databases. */
+function mariadbAdmin(accounts: readonly string[] = [], databases: readonly string[] = []): HostFacts {
+  return { ...debianHost(), mariadb: { socket: '/run/mysqld/mysqld.sock', tcp3306: true, admin: { reachable: true, accounts, databases } } };
+}
 /** Every list compare returned, whole (the cross-item laws read a list, not a pile of items). */
 const LISTS: ComparedItem[][] = [];
 
@@ -469,9 +473,9 @@ const ROWS: readonly (readonly [string, () => Scn, string, Expect])[] = [
   ['db transport known: a local socket is said, not asked', () => ({}), 'api_config.v1_db_transport', { list: 'right', fact: /through the local socket file \/run\/mysqld\/mysqld\.sock, found on this server[\s\S]*--decide api_config\.v1_db_transport=tcp/ }],
   ['db transport decided over tcp beside a local socket: the decision, answered', () => ({ answers: { 'api_config.v1_db_transport': 'tcp' } }), 'api_config.v1_db_transport', { list: 'decision', options: ['socket', 'tcp'], defaultOption: 'socket' }],
   // B4: no local socket → TCP 127.0.0.1:3306 is the default, still a decision; the default drives what follows.
-  ['db transport no socket', () => ({ facts: { ...debianHost(), mariadb: { socket: null, tcp3306: false } } }), 'api_config.v1_db_transport', { list: 'decision', defaultOption: 'tcp', fact: /no local MariaDB socket .*default is TCP 127\.0\.0\.1:3306[\s\S]*nothing listens on TCP 3306/ }],
+  ['db transport no socket', () => ({ facts: { ...debianHost(), mariadb: { socket: null, tcp3306: false, admin: { reachable: false, reason: 'no_socket' } } } }), 'api_config.v1_db_transport', { list: 'decision', defaultOption: 'tcp', fact: /no local MariaDB socket .*default is TCP 127\.0\.0\.1:3306[\s\S]*nothing listens on TCP 3306/ }],
   ['db transport socket named', () => ({ answers: { 'api_config.v1_db_transport': 'socket' } }), 'api_config.v1_db_transport', { fact: /a local MariaDB socket: \/run\/mysqld\/mysqld\.sock/ }],
-  ['db connect by the tcp default', () => ({ facts: { ...elHost(), mariadb: { socket: null, tcp3306: true } } }), 'selinux.db_connect', { list: 'decision', hostWide: true, action: 'sebool' }],
+  ['db connect by the tcp default', () => ({ facts: { ...elHost(), mariadb: { socket: null, tcp3306: true, admin: { reachable: false, reason: 'no_socket' } } } }), 'selinux.db_connect', { list: 'decision', hostWide: true, action: 'sebool' }],
   ['db connect not asked with a socket default', () => ({ facts: elHost() }), 'selinux.db_connect', { absent: true }],
   ['db transport not asked once v1 exists', () => converged(), 'api_config.v1_db_transport', { absent: true }],
   ['db connect over tcp', () => ({ facts: elHost(), answers: { 'api_config.v1_db_transport': 'tcp' } }), 'selinux.db_connect', { list: 'decision', hostWide: true, action: 'sebool', after: ['api_config.v1_db_transport'] }],
@@ -616,6 +620,20 @@ const ROWS: readonly (readonly [string, () => Scn, string, Expect])[] = [
   ['v1 config right', () => converged(), 'api_config.v1_config', { list: 'right' }],
   ['v1 config, source without the v1 sample (a v2-only kit)', () => ({ ctx: { source: stagedSource({ v1Sample: null }) } }), 'api_config.v1_config', { blocking: true, fact: /carries no v1 sample/, command: /hostagent:pack -- --draft/ }],
   ['v2 env, source without the v1 sample (a v2-only kit)', () => ({ draft: v2Draft(), ctx: { source: stagedSource({ v1Sample: null }) } }), 'api_config.v2_env', { list: 'change', action: 'v2_env' }],
+  // api_config.database_account (owner decision 2026-11-30): init creates the databases and the APIs' account itself where it is MariaDB's administrator.
+  ['database account: root is not let into MariaDB → no item (by hand)', () => ({}), 'api_config.database_account', { absent: true }],
+  ['database account: by hand says WHY init does not create it', () => ({}), 'api_config.v2_env', { after: ['provision.apply'], fact: /init asks for a MariaDB account that can only read[\s\S]*init does not create it itself here: MariaDB did not let root in through its socket file without a password[\s\S]*the password is typed on this terminal/ }],
+  ['database account: no socket file → by hand, said', () => ({ facts: { ...debianHost(), mariadb: { socket: null, tcp3306: true, admin: { reachable: false, reason: 'no_socket' } } } }), 'api_config.v2_env', { fact: /init does not create it itself here: no MariaDB socket file was found on this server/ }],
+  ['database account: administrator, the account absent → a plain change, nothing named is missing', () => ({ facts: mariadbAdmin([], ['web_db']), draft: draft({ databases: { v2: ['web_db'], v1: 'web_db' } }) }), 'api_config.database_account', { list: 'change', action: 'mariadb_account', after: ['provision.apply', 'api_config.v1_db_transport'], fact: /init is the administrator of this server's MariaDB \(root, through the socket file \/run\/mysqld\/mysqld\.sock, with no password\)[\s\S]*the database web_db exists in this MariaDB already[\s\S]*SELECT\) web_db and nothing else[\s\S]*never shown or logged/ }],
+  ['database account: a named database that is missing is created, said in the title', () => ({ facts: mariadbAdmin([], ['web_a']), draft: draft({ databases: { v2: ['web_a', 'web_b'] } }) }), 'api_config.database_account', { list: 'change', fact: /init creates, empty, the database web_b[\s\S]*; web_a exists already/ }],
+  ['database account: the configuration files run AFTER it, and say nothing is asked', () => ({ facts: mariadbAdmin() }), 'api_config.v2_env', { list: 'change', after: ['provision.apply', 'api_config.database_account'], fact: /init creates the MariaDB account the public APIs connect as, demo_ro, itself[\s\S]*the password is generated by init, never shown or logged/ }],
+  ['database account: …v1 too', () => ({ facts: mariadbAdmin() }), 'api_config.v1_config', { after: ['provision.apply', 'api_config.v1_db_transport', 'api_config.database_account'] }],
+  ['database account: it already exists → a decision: keep its password (recommended) or a new one', () => ({ facts: mariadbAdmin(['demo_ro']) }), 'api_config.database_account', { list: 'decision', blocking: false, optional: false, options: ['keep', 'reset'], defaultOption: 'keep', action: 'mariadb_account', fact: /demo_ro, is already in this server's MariaDB, and no API configuration on this server holds its password/ }],
+  ['database account: v1 decided over the network → by hand, said', () => ({ facts: mariadbAdmin(), answers: { 'api_config.v1_db_transport': 'tcp' } }), 'api_config.database_account', { absent: true }],
+  ['database account: …and the file says why', () => ({ facts: mariadbAdmin(), answers: { 'api_config.v1_db_transport': 'tcp' } }), 'api_config.v1_config', { fact: /init does not create it itself here: API v1 reaches MariaDB over the network, as decided/ }],
+  ['database account: the other API is already configured → no item; its account is used', () => ({ facts: mariadbAdmin(['demo_ro']), declared: { ...declaredFresh(), apiConfig: { v2: { exists: true, uid: 0, gid: 2000, mode: 0o640 }, v1: null } } }), 'api_config.database_account', { absent: true }],
+  ['database account: …said under the file still to write', () => ({ facts: mariadbAdmin(['demo_ro']), declared: { ...declaredFresh(), apiConfig: { v2: { exists: true, uid: 0, gid: 2000, mode: 0o640 }, v1: null } } }), 'api_config.v1_config', { after: ['provision.apply', 'api_config.v1_db_transport'], fact: /taken from API v2's configuration file, already on this server, when MariaDB still accepts them \(not asked\)/ }],
+  ['database account: both files written → nothing to create', () => converged(withInstanceAccounts(mariadbAdmin(['demo_ro']))), 'api_config.database_account', { absent: true }],
   // web.modules
   ['modules debian missing', () => ({ facts: { ...debianHost(), web: { ...debianHost().web, modules: ['ssl_module', 'proxy_module'] } } }), 'web.modules', { list: 'change', action: 'apache_modules', command: /^a2enmod -q proxy_http proxy_fcgi headers rewrite$/ }],
   ['modules el ssl', () => ({ facts: { ...elHost(), web: { ...elHost().web, modules: ['proxy_module', 'proxy_http_module', 'proxy_fcgi_module', 'headers_module', 'rewrite_module'] } } }), 'web.modules', { blocking: true, command: /^dnf install mod_ssl$/ }],
@@ -680,8 +698,8 @@ const ROWS: readonly (readonly [string, () => Scn, string, Expect])[] = [
   ['v2 only: no fpm decision with several installs', () => ({ facts: { ...elHost(), fpm: [remiFpm('8.2'), remiFpm('8.4')] }, draft: v2Draft() }), 'declaration.fpm', { absent: true }],
   ['v2 only: no v1 account decision', () => ({ draft: v2Draft() }), 'declaration.v1_user', { absent: true }],
   ['v2 only: no v1 account', () => ({ draft: v2Draft() }), 'account.v1_user', { absent: true }],
-  ['v2 only: no v1 db transport', () => ({ facts: { ...elHost(), mariadb: { socket: null, tcp3306: true } }, draft: v2Draft() }), 'api_config.v1_db_transport', { absent: true }],
-  ['v2 only: no v1 db connect boolean', () => ({ facts: { ...elHost(), mariadb: { socket: null, tcp3306: true } }, draft: v2Draft() }), 'selinux.db_connect', { absent: true }],
+  ['v2 only: no v1 db transport', () => ({ facts: { ...elHost(), mariadb: { socket: null, tcp3306: true, admin: { reachable: false, reason: 'no_socket' } } }, draft: v2Draft() }), 'api_config.v1_db_transport', { absent: true }],
+  ['v2 only: no v1 db connect boolean', () => ({ facts: { ...elHost(), mariadb: { socket: null, tcp3306: true, admin: { reachable: false, reason: 'no_socket' } } }, draft: v2Draft() }), 'selinux.db_connect', { absent: true }],
   ['v2 only: no v1 config', () => ({ draft: v2Draft() }), 'api_config.v1_config', { absent: true }],
   ['v2 only: the v2 env stays', () => ({ draft: v2Draft() }), 'api_config.v2_env', { list: 'change', action: 'v2_env' }],
   ['v2 only: proxy_fcgi is not needed', () => ({ facts: { ...debianHost(), web: { ...debianHost().web, modules: ['ssl_module', 'proxy_module', 'proxy_http_module', 'headers_module', 'rewrite_module'] } }, draft: v2Draft() }), 'web.modules', { list: 'right', fact: /^ssl, proxy, proxy_http, headers, rewrite are loaded$/ }],
@@ -1034,6 +1052,32 @@ describe('compare: every question explains itself (clarity plan §3.2)', () => {
     // A key no scenario reaches as a decision is not proved by this census: name them, shrink-only.
     const unproved = WHY_KEYS.filter((key) => !used.has(key)).sort();
     expect(unproved).toEqual([...UNPROVED_WHY]);
+  });
+
+  test('the MariaDB account that already exists: the answer that resets its password is the ONLY typed one, and the only one that may alter (owner decision 2026-11-30)', () => {
+    const decision = run({ facts: mariadbAdmin(['demo_ro']) }).get('api_config.database_account');
+    if (decision === undefined) throw new Error('api_config.database_account not emitted');
+    expect(decision.options?.map(option => [option.id, option.resolves, option.confirm ?? null])).toEqual([['keep', 'act', null], ['reset', 'act', 'typed']]);
+    expect(decision.defaultOption).toBe('keep');
+    // Enter alone never settles it (a typed answer is among the options); no option leaves it undone.
+    expect(classifyDecision(decision)).toEqual({ kind: 'typed', enter: null });
+    expect(decision.options?.some(option => option.resolves === 'skip' || option.resolves === 'manual')).toBe(false);
+    expect(typedMarkProblems(decision)).toEqual([]);
+    // MUTATION: the same decision with the mark taken off `reset` is refused by the producers' gate…
+    const unmarked = { ...decision, options: decision.options?.map(({ confirm: _confirm, ...option }) => option) };
+    expect(typedMarkProblems(unmarked)).toEqual(["api_config.database_account=reset is not marked confirm: 'typed' (it replaces the password of a MariaDB account that already exists)"]);
+    // …and a mark on the answer that keeps the password would be one too many.
+    const overmarked = { ...decision, options: decision.options?.map(option => ({ ...option, confirm: 'typed' as const })) };
+    expect(typedMarkProblems(overmarked)).toHaveLength(1);
+    // The two answers send different things: only `reset` may alter the account.
+    expect(decision.action).toEqual({ kind: 'mariadb_account', socket: '/run/mysqld/mysqld.sock', account: 'keep' });
+    expect(decision.optionActions).toEqual({ reset: { kind: 'mariadb_account', socket: '/run/mysqld/mysqld.sock', account: 'reset' } });
+    // What a new password breaks is said where it is chosen; the why says when it is the right answer.
+    expect(decision.options?.[1]?.effect).toContain('Anything else that connects to MariaDB as demo_ro with the old password stops working');
+    expect(decision.why).toContain('init never changes the password of an account it did not just create unless you say so');
+    // The account that does not exist is created without a question: a plain change, one action.
+    const created = run({ facts: mariadbAdmin() }).get('api_config.database_account');
+    expect([created?.list, created?.options, created?.action]).toEqual(['change', undefined, { kind: 'mariadb_account', socket: '/run/mysqld/mysqld.sock', account: 'create' }]);
   });
 
   test("the group question (measured 2026-11-28: \"engine_group 'x' does not exist\" — a new group? the work system's? must I create it?)", () => {

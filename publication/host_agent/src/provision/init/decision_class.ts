@@ -11,7 +11,8 @@
  *      facts, its commands and the re-run command.
  *   2. `typed` — an option carries `confirm: 'typed'` (it edits a file of the operator's — or
  *      changes the owner of a directory of theirs, the site's home: 2026-11-30 —, removes a
- *      secret or replaces a pairing — owner decision 2026-11-28: NOTHING ELSE; an SELinux boolean or
+ *      secret, replaces the password of a MariaDB account that already exists (2026-11-30) or
+ *      replaces a pairing — owner decision 2026-11-28: NOTHING ELSE; an SELinux boolean or
  *      a host-wide setting is an ordinary numbered choice): Enter ALONE never settles it. The
  *      operator picks an option (its number, or Enter for the recommended one) and, when the picked
  *      option is the marked one, types `yes` (tty.ts). The mark is the PRODUCER's (compare.ts,
@@ -98,18 +99,22 @@ export function typedMarkProblems(item: MarkedItem): string[] {
   for (const option of item.options ?? []) {
     const acting = option.resolves === 'act' || option.resolves === 'replace';
     const action = item.optionActions?.[option.id] ?? item.action;
-    const reasons = !acting
-      ? []
-      : [
-          action !== undefined && TYPED_ACTION_KINDS.includes(action.kind) ? `its action is ${action.kind}` : null,
-          item.operatorFile ? 'the item edits an operator file' : null,
-          item.id === 'pair.engine' && option.resolves === 'replace' ? 'it replaces the pairing' : null,
-          item.id === OWNER_CHANGE_ITEM && action?.kind === 'path_meta' ? 'it changes the owner of a directory of yours' : null,
-        ].filter((reason): reason is string => reason !== null);
+    const reasons = acting ? TYPED_REASONS.map(reason => reason(item, option, action)).filter((reason): reason is string => reason !== null) : [];
     if (reasons.length > 0 && !isTypedOption(option)) problems.push(`${item.id}=${option.id} is not marked confirm: 'typed' (${reasons.join('; ')})`);
     if (reasons.length === 0 && isTypedOption(option)) {
-      problems.push(`${item.id}=${option.id} is marked confirm: 'typed' but edits no operator file, changes no owner, removes no secret and replaces no pairing`);
+      problems.push(`${item.id}=${option.id} is marked confirm: 'typed' but edits no operator file, changes no owner, removes or replaces no secret and replaces no pairing`);
     }
   }
   return problems;
 }
+
+/** WHY an acting option must be confirmed by typing — each rule says its reason, or null when it does not apply. */
+const TYPED_REASONS: readonly ((item: MarkedItem, option: ItemOption, action: InitAction | undefined) => string | null)[] = Object.freeze([
+  (_item: MarkedItem, _option: ItemOption, action: InitAction | undefined) => (action !== undefined && TYPED_ACTION_KINDS.includes(action.kind) ? `its action is ${action.kind}` : null),
+  (item: MarkedItem) => (item.operatorFile ? 'the item edits an operator file' : null),
+  (item: MarkedItem, option: ItemOption) => (item.id === 'pair.engine' && option.resolves === 'replace' ? 'it replaces the pairing' : null),
+  (item: MarkedItem, _option: ItemOption, action: InitAction | undefined) => (item.id === OWNER_CHANGE_ITEM && action?.kind === 'path_meta' ? 'it changes the owner of a directory of yours' : null),
+  // Owner decision 2026-11-30: an account that exists gets a new password only on a typed yes.
+  (_item: MarkedItem, _option: ItemOption, action: InitAction | undefined) =>
+    action?.kind === 'mariadb_account' && action.account === 'reset' ? 'it replaces the password of a MariaDB account that already exists' : null,
+]);

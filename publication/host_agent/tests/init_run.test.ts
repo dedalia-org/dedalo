@@ -18,7 +18,7 @@ import { EXIT, run } from '../src/provision/cli';
 import type { ExecResult } from '../src/provision/exec_contract';
 import type { DraftDeclaration } from '../src/provision/init/draft';
 import { vhostSha8 } from '../src/provision/init/draft';
-import { allApiQuestions, foundSocketFact, sameAccountFact } from '../src/provision/init/api_questions';
+import { allApiQuestions, createdAccountFact, foundSocketFact, keptAccountFact, reusedAccountFact, sameAccountFact } from '../src/provision/init/api_questions';
 import { classifyDecision } from '../src/provision/init/decision_class';
 import { lastKept } from '../src/provision/init/draft_kept';
 import { registeredDecisionItem } from '../src/provision/init/pair';
@@ -72,8 +72,6 @@ const WEB_CODE = 'web-user-code-123';
 const MARKER = 'vhost_reference';
 
 const sha = (text: string) => createHash('sha256').update(text).digest('hex');
-/** The typed questions' labels the ratchet names (API v2). */
-const P_LABELS = SECRET_PROMPTS.v2;
 const OK: ExecResult = { code: 0, stdout: '', stderr: '' };
 
 /* ── the two host profiles ───────────────────────────────────────────────────────── */
@@ -506,7 +504,7 @@ function sourceMode(w: World): void {
   w.proc.set('/proc/self/cmdline', `${STAGE}/bun/bun\0--no-env-file\0--no-install\0--config=${STAGE}/empty.bunfig.toml\0${SOURCE}/publication/host_agent/src/provision/cli.ts\0init\0test\0`);
 }
 
-const MUTATING = /^(mkdir|writeTemp|chown|chmod|rename|appendOnly|writeBytesAtomic|writeTempNamed|removeInitTemp|removeTree|renameDir|appendSync|symlink|groupadd|useradd|usermod|setsebool|a2enmod|a2dismod|semanage import|reload|restart|start|enable|daemon-reload|pair) /;
+const MUTATING = /^(mkdir|writeTemp|chown|chmod|rename|appendOnly|writeBytesAtomic|writeTempNamed|removeInitTemp|removeTree|renameDir|appendSync|symlink|groupadd|useradd|usermod|setsebool|a2enmod|a2dismod|semanage import|reload|restart|start|enable|daemon-reload|pair|admin provision) /;
 
 /** The host's mutations outside init's own stage (removed on every success; install.sh recreates it). */
 function hostMutations(w: World): string[] {
@@ -2513,6 +2511,289 @@ describe("the API databases: the draft carries only their NAMES; the account is 
 
 /* ── what init remembers of a draft: the work system and the database names ───────── */
 
+/* ── init creates the databases and the APIs' account itself (owner 2026-11-30) ────── */
+
+describe('init creates the databases and the read-only account itself, where it is MariaDB\'s administrator (owner decision 2026-11-30)', () => {
+  const DATABASES = { v2: ['web_museum', 'web_shop'], v1: 'web_museum' };
+  const P = SECRET_PROMPTS;
+  /** What the fixed random source below generates (byte 6 → 'G', then byte 33 → 'h'). */
+  const GENERATED = 'G'.repeat(40);
+  const questions = (prompter: { readonly asked: string[] }) => prompter.asked.filter(line => /^(visible|secret) /.test(line));
+  const everywhere = (w: World, prompter?: { readonly shown: string[] }) => [...w.out, ...w.err, ...w.host.calls, journalText(w), ...(prompter?.shown ?? [])].join('\n');
+  const v2Env = (w: World) => w.host.body(join(w.layout.state.apis.v2.shared, 'v2.env')) ?? '';
+  const v1Path = (w: World) => join(w.layout.v1!.dirs.shared, 'server_config_api.php');
+  const v1Config = (w: World) => w.host.body(v1Path(w)) ?? '';
+  const accountRecords = (w: World) =>
+    journalText(w).split('\n').filter(line => line.includes('"api_config.database_account"')).map(line => JSON.parse(line) as { phase: string; detail: Record<string, unknown> });
+
+  /** A server whose MariaDB lets root in through its socket file as the administrator; the random source is fixed. */
+  function adminHost(accounts: Record<string, string> = {}, databases: readonly string[] = [], fill = 6): World {
+    const w = makeWorld();
+    w.host.seedDir('/run/mysqld');
+    w.host.entries.set('/run/mysqld/mysqld.sock', { type: 'other' as never, uid: 0, gid: 0, mode: 0o777, body: '' });
+    w.host.mariadbModel = { databases: new Set(databases), accounts: new Map(Object.entries(accounts).map(([user, password]) => [user, { password, grants: new Set<string>() }])) };
+    (w.world as { -readonly [K in keyof InitWorld]: InitWorld[K] }).random = count => new Uint8Array(count).fill(fill);
+    return w;
+  }
+  /** The operator of these runs: never an account name, never a database password unless a test gives one. */
+  function operate(w: World, choices: Record<string, string> = {}, secrets: Record<string, string> = {}) {
+    const prompter = scriptedPrompter({ ...operator(w, choices), visible: {}, secrets: { [P.v1.webUserCode]: WEB_CODE, ...secrets } });
+    w.prompter = prompter;
+    return prompter;
+  }
+  const DRAFTED = { ...DRAFT, databases: DATABASES };
+
+  test('the account does not exist: NOTHING about it is asked; the exact statements; the generated password in both files and nowhere else', async () => {
+    const w = adminHost({}, ['web_shop']);
+    const prompter = operate(w);
+    expect(await init(w, firstRun(w, DRAFTED))).toBe(EXIT.OK);
+    // No account name, no password: only v1's access code is typed.
+    expect(questions(prompter)).toEqual([`secret ${P.v1.webUserCode}`]);
+    expect(prompter.asked).not.toContain('choose api_config.database_account');
+    // What init sent MariaDB, whole: the databases, the account, SELECT on each — nothing wider.
+    expect(w.host.adminStatements).toEqual([
+      'CREATE DATABASE IF NOT EXISTS `web_museum` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;',
+      'CREATE DATABASE IF NOT EXISTS `web_shop` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;',
+      `CREATE USER IF NOT EXISTS 'test_ro'@'localhost' IDENTIFIED BY '${GENERATED}';`,
+      "GRANT SELECT ON `web\\_museum`.* TO 'test_ro'@'localhost';",
+      "GRANT SELECT ON `web\\_shop`.* TO 'test_ro'@'localhost';",
+    ]);
+    expect(w.host.adminProvisionCalls).toEqual([{ socket: '/run/mysqld/mysqld.sock', databases: ['web_museum', 'web_shop'], user: 'test_ro', account: 'create', password: GENERATED }]);
+    // MariaDB now holds them, and the account reads exactly the named databases.
+    expect([...(w.host.mariadbModel?.databases ?? [])].sort()).toEqual(['web_museum', 'web_shop']);
+    expect(w.host.mariadbModel?.accounts.get('test_ro')).toEqual({ password: GENERATED, grants: new Set(['web_museum', 'web_shop']) });
+    // The ONE password, in both files, under the modes they always had.
+    expect(v2Env(w)).toContain("DB_USER='test_ro'");
+    expect(v2Env(w)).toContain(`DB_PASSWORD='${GENERATED}'`);
+    expect(v2Env(w)).toContain("DB_SOCKET='/run/mysqld/mysqld.sock'");
+    expect(v1Config(w)).toContain("define('MYSQL_DEDALO_USERNAME_CONN', 'test_ro');");
+    expect(v1Config(w)).toContain(`define('MYSQL_DEDALO_PASSWORD_CONN', '${GENERATED}');`);
+    expect(w.host.lstat(join(w.layout.state.apis.v2.shared, 'v2.env'))).toMatchObject({ uid: 0, mode: 0o640 });
+    expect(w.host.lstat(v1Path(w))).toMatchObject({ gid: 0, mode: 0o400 });
+    // NEVER shown, logged or journaled: not on the screen, not in a command line, not in the journal, not in the "shown once" lines.
+    expect(everywhere(w, prompter)).not.toContain(GENERATED);
+    expect(everywhere(w, prompter)).not.toMatch(/IDENTIFIED BY/);
+    // The plan said what it would do, the journal what it did — by NAME.
+    expect(listOf(w, 'api_config.database_account')).toBe(2);
+    expect(reportOf(w, 'api_config.database_account').join('\n')).toContain('create the MariaDB account test_ro, read-only, and the database web_museum');
+    expect(accountRecords(w)).toEqual([
+      { phase: 'begin', detail: { user: 'test_ro', databases: ['web_museum', 'web_shop'], outcome: 'create' } },
+      { phase: 'done', detail: { user: 'test_ro', databases: ['web_museum', 'web_shop'], outcome: 'created' } },
+    ].map(row => expect.objectContaining(row)));
+    // MariaDB first, the files after: a file never names an account that does not exist.
+    const sent = w.host.calls.findIndex(call => call.startsWith('admin provision create test_ro'));
+    const wrote = w.host.calls.findIndex(call => call.includes('v2.env'));
+    expect(sent).toBeGreaterThan(-1);
+    expect(wrote).toBeGreaterThan(sent);
+    // The last screen's own check, as the account: it can only read, and every database is there.
+    expect(w.out).toContain('the MariaDB account test_ro can only read (SELECT): as it should be');
+    expect(w.out.join('\n')).not.toMatch(/WARNING: (the MariaDB|.*does not exist yet)/);
+    // What was said instead of asked.
+    expect(w.out).toContain(createdAccountFact('test_ro', 'create'));
+    expect(w.out.join('\n')).not.toContain('create it now: in another terminal');
+  });
+
+  test('…and the SAME command again on that converged host asks nothing and sends MariaDB nothing', async () => {
+    const w = adminHost();
+    operate(w);
+    expect(await init(w, firstRun(w, DRAFTED))).toBe(EXIT.OK);
+    const before = hostMutations(w).length;
+    w.out.length = 0;
+    rerunMode(w);
+    const second = scriptedPrompter({ interactive: false });
+    w.prompter = second;
+    expect(await init(w, ['test', '--yes'])).toBe(EXIT.OK);
+    expect(questions(second)).toEqual([]);
+    expect(w.out.find(line => line.startsWith('2. will change'))).toBe('2. will change (0)');
+    expect(w.host.adminProvisionCalls).toHaveLength(1);
+    expect(hostMutations(w).slice(before)).toEqual([]);
+    expect(listOf(w, 'api_config.database_account')).toBeNull();
+  });
+
+  test('MUTATION: without the door\'s answer (root is not let in) the same host is asked the account and its password, by hand — and told why', async () => {
+    const w = adminHost();
+    w.host.mariadbModel = null; // root has a password there: ERROR 1698
+    const prompter = scriptedPrompter({ ...operator(w), visible: { [P.v2.user]: 'web_ro' }, secrets: { [P.v2.password]: PASSWORD, [P.v1.webUserCode]: WEB_CODE } });
+    w.prompter = prompter;
+    expect(await init(w, firstRun(w, DRAFTED))).toBe(EXIT.OK);
+    expect(questions(prompter)).toEqual([`visible ${P.v2.user}`, `secret ${P.v2.password}`, `secret ${P.v1.webUserCode}`]);
+    expect(w.host.adminProvisionCalls).toEqual([]);
+    expect(listOf(w, 'api_config.database_account')).toBeNull();
+    expect(w.out).toContain(
+      'init does not create the databases and the account itself here: MariaDB did not let root in through its socket file without a password. So it asks for the account, and shows the statements that create it.',
+    );
+    expect(w.out.map(line => line.trim())).toContain("CREATE USER IF NOT EXISTS 'web_ro'@'localhost' IDENTIFIED BY '<the password you will type next>';");
+    expect(v2Env(w)).toContain(`DB_PASSWORD='${PASSWORD}'`);
+  });
+
+  describe('the account already exists: its password is somebody\'s', () => {
+    const THEIRS = 'the-operators-own-password';
+
+    test('never reset silently: unanswered (no terminal, --yes), nothing is sent to MariaDB and no file is written', async () => {
+      const w = adminHost({ test_ro: THEIRS });
+      w.prompter = scriptedPrompter({ interactive: false });
+      const code = await init(w, firstRun(w, DRAFTED, ['--yes']));
+      expect(code).not.toBe(EXIT.OK);
+      expect(w.host.adminProvisionCalls).toEqual([]);
+      expect(w.host.mariadbModel?.accounts.get('test_ro')?.password).toBe(THEIRS);
+      expect(w.host.lstat(join(w.layout.state.apis.v2.shared, 'v2.env'))).toBeNull();
+      // It is a decision, with both answers and which one is recommended.
+      expect(listOf(w, 'api_config.database_account')).toBe(3);
+      const block = reportOf(w, 'api_config.database_account').join('\n');
+      expect(block).toContain('I know its password: I will type it (recommended)');
+      expect(block).toContain('Give it a new password');
+      expect(block).toContain('--decide api_config.database_account=<keep | reset>');
+    });
+
+    test('keep (the recommended answer): only its password is asked, checked against MariaDB FIRST; no statement names a password', async () => {
+      const w = adminHost({ test_ro: THEIRS });
+      const prompter = operate(w, { 'api_config.database_account': 'keep' }, { [P.v2.existingPassword]: THEIRS });
+      expect(await init(w, firstRun(w, DRAFTED))).toBe(EXIT.OK);
+      expect(questions(prompter)).toEqual([`secret ${P.v2.existingPassword}`, `secret ${P.v1.webUserCode}`]);
+      expect(w.host.adminStatements.map(line => line.split(' ').slice(0, 2).join(' '))).toEqual(['CREATE DATABASE', 'CREATE DATABASE', 'GRANT SELECT', 'GRANT SELECT']);
+      expect(w.host.adminStatements.join('\n')).not.toMatch(/IDENTIFIED|ALTER USER|CREATE USER/);
+      expect(w.host.mariadbModel?.accounts.get('test_ro')?.password).toBe(THEIRS);
+      expect(v2Env(w)).toContain(`DB_PASSWORD='${THEIRS}'`);
+      expect(v1Config(w)).toContain(`define('MYSQL_DEDALO_PASSWORD_CONN', '${THEIRS}');`);
+      expect(everywhere(w, prompter)).not.toContain(THEIRS);
+      expect(accountRecords(w).at(-1)).toMatchObject({ phase: 'done', detail: { user: 'test_ro', outcome: 'kept' } });
+      expect(w.out).toContain(keptAccountFact('test_ro'));
+    });
+
+    test('keep with a password that is not the account\'s: refused before anything changes — no grant, no database, no file', async () => {
+      const w = adminHost({ test_ro: THEIRS });
+      const prompter = operate(w, { 'api_config.database_account': 'keep' }, { [P.v2.existingPassword]: 'not-the-right-one' });
+      expect(await init(w, firstRun(w, DRAFTED))).toBe(EXIT.REFUSED);
+      expect(w.host.adminProvisionCalls).toEqual([]);
+      expect([...(w.host.mariadbModel?.databases ?? [])]).toEqual([]);
+      expect(w.host.lstat(join(w.layout.state.apis.v2.shared, 'v2.env'))).toBeNull();
+      expect(w.host.lstat(v1Path(w))).toBeNull();
+      expect(w.err.join('\n')).toContain('MariaDB does not let test_ro in with the password you typed; nothing was changed');
+      expect(everywhere(w, prompter)).not.toContain('not-the-right-one');
+    });
+
+    test('a new password ONLY on the answer that says so: ALTER USER, the generated password in MariaDB and in both files', async () => {
+      const w = adminHost({ test_ro: THEIRS }, [], 33);
+      const NEW = 'h'.repeat(40);
+      const prompter = operate(w, { 'api_config.database_account': 'reset' });
+      expect(await init(w, firstRun(w, DRAFTED))).toBe(EXIT.OK);
+      // Nothing typed about the account: the new password is init's.
+      expect(questions(prompter)).toEqual([`secret ${P.v1.webUserCode}`]);
+      expect(w.host.adminStatements).toContain(`ALTER USER 'test_ro'@'localhost' IDENTIFIED BY '${NEW}';`);
+      expect(w.host.mariadbModel?.accounts.get('test_ro')?.password).toBe(NEW);
+      expect(v2Env(w)).toContain(`DB_PASSWORD='${NEW}'`);
+      expect(v1Config(w)).toContain(`define('MYSQL_DEDALO_PASSWORD_CONN', '${NEW}');`);
+      expect(everywhere(w, prompter)).not.toContain(NEW);
+      expect(accountRecords(w).at(-1)).toMatchObject({ phase: 'done', detail: { outcome: 'password_set' } });
+      expect(w.out).toContain(createdAccountFact('test_ro', 'reset'));
+    });
+  });
+
+  test('MariaDB refuses a statement: the step fails by its error number alone, no file is written, and the password is still nowhere', async () => {
+    const w = adminHost();
+    w.host.adminProvisionRefusal = { code: 1, stdout: '', stderr: 'ERROR 1396 at line 3' };
+    const prompter = operate(w);
+    expect(await init(w, firstRun(w, DRAFTED))).toBe(EXIT.FAILED);
+    expect(w.err.join('\n')).toContain('init could not create the databases and the account test_ro in MariaDB: MariaDB answered ERROR 1396 at line 3. The API configuration was not written');
+    expect(w.host.lstat(join(w.layout.state.apis.v2.shared, 'v2.env'))).toBeNull();
+    expect(w.host.lstat(v1Path(w))).toBeNull();
+    expect(everywhere(w, prompter)).not.toContain(GENERATED);
+    expect(accountRecords(w).at(-1)).toMatchObject({ phase: 'failed' });
+  });
+
+  test('the account was created by somebody else meanwhile (CREATE USER IF NOT EXISTS kept ITS password): init proves the account before writing, and stops', async () => {
+    const w = adminHost();
+    const prompter = operate(w);
+    // Observed absent, present by the time the statements run: the model keeps the other password.
+    const provision = w.world.exec.mariadbAdminProvision;
+    (w.world.exec as { mariadbAdminProvision: typeof provision }).mariadbAdminProvision = request => {
+      w.host.mariadbModel?.accounts.set('test_ro', { password: 'somebody-elses-password', grants: new Set() });
+      return provision(request);
+    };
+    expect(await init(w, firstRun(w, DRAFTED))).toBe(EXIT.FAILED);
+    expect(w.err.join('\n')).toContain('MariaDB took the statements but does not let test_ro in with the password init gave it; the API configuration was not written');
+    expect(w.host.lstat(join(w.layout.state.apis.v2.shared, 'v2.env'))).toBeNull();
+    expect(everywhere(w, prompter)).not.toContain(GENERATED);
+  });
+
+  test('no names in the draft: they are asked, then created — the account still is not', async () => {
+    const w = adminHost();
+    const prompter = scriptedPrompter({ ...operator(w), visible: { [P.v2.names]: 'web_one, web_two' }, secrets: { [P.v1.webUserCode]: WEB_CODE } });
+    w.prompter = prompter;
+    expect(await init(w, firstRun(w))).toBe(EXIT.OK);
+    expect(questions(prompter)).toEqual([`visible ${P.v2.names}`, `visible ${P.v1.db}`, `secret ${P.v1.webUserCode}`]);
+    expect(w.host.adminProvisionCalls[0]).toMatchObject({ databases: ['web_one', 'web_two'], user: 'test_ro', account: 'create' });
+    expect(reportOf(w, 'api_config.database_account').join('\n')).toContain('the draft names no database: init asks for the names after you confirm the changes, and creates each one that is missing');
+  });
+
+  test('v1 decided over the network: init creates nothing; by hand, and the plan says why', async () => {
+    const w = adminHost();
+    const prompter = scriptedPrompter({ ...operator(w), visible: { [P.v2.user]: 'web_ro' }, secrets: { [P.v2.password]: PASSWORD, [P.v1.webUserCode]: WEB_CODE } });
+    w.prompter = prompter;
+    expect(await init(w, firstRun(w, DRAFTED, ['--decide', 'api_config.v1_db_transport=tcp']))).toBe(EXIT.OK);
+    expect(w.host.adminProvisionCalls).toEqual([]);
+    expect(questions(prompter)).toContain(`visible ${P.v2.user}`);
+    expect(reportOf(w, 'api_config.v1_config').join('\n')).toContain('init does not create it itself here: API v1 reaches MariaDB over the network, as decided');
+  });
+
+  describe('one API is already configured on this server: its account serves the other', () => {
+    /** A converged v1+v2 host whose v1 configuration then went missing (v1 added later, or a run that died between the two files). */
+    async function withoutV1(): Promise<World> {
+      const w = adminHost();
+      operate(w);
+      expect(await init(w, firstRun(w, DRAFTED))).toBe(EXIT.OK);
+      w.host.entries.delete(v1Path(w));
+      seedSource(w.host);
+      w.out.length = 0;
+      w.err.length = 0;
+      return w;
+    }
+
+    test('MariaDB still accepts what v2.env holds: nothing is asked but v1\'s code, nothing is sent to MariaDB, the same password is written', async () => {
+      const w = await withoutV1();
+      const prompter = operate(w);
+      expect(await init(w, firstRun(w, DRAFTED))).toBe(EXIT.OK);
+      expect(questions(prompter)).toEqual([`secret ${P.v1.webUserCode}`]);
+      expect(w.host.adminProvisionCalls).toHaveLength(1); // the first run's
+      expect(v1Config(w)).toContain("define('MYSQL_DEDALO_USERNAME_CONN', 'test_ro');");
+      expect(v1Config(w)).toContain(`define('MYSQL_DEDALO_PASSWORD_CONN', '${GENERATED}');`);
+      expect(w.out).toContain(reusedAccountFact('test_ro', 'v2'));
+      expect(listOf(w, 'api_config.database_account')).toBeNull();
+      expect(everywhere(w, prompter)).not.toContain(GENERATED);
+    });
+
+    test('MariaDB no longer accepts it: the account is asked, by hand, and said why — v2.env is never rewritten, the account never reset', async () => {
+      const w = await withoutV1();
+      (w.host.mariadbModel?.accounts.get('test_ro') as { password: string }).password = 'changed-behind-our-back';
+      const before = v2Env(w);
+      const prompter = scriptedPrompter({ ...operator(w), visible: { [P.v2.user]: 'test_ro' }, secrets: { [P.v2.password]: 'changed-behind-our-back', [P.v1.webUserCode]: WEB_CODE } });
+      w.prompter = prompter;
+      expect(await init(w, firstRun(w, DRAFTED))).toBe(EXIT.OK);
+      expect(questions(prompter)).toEqual([`visible ${P.v2.user}`, `secret ${P.v2.password}`, `secret ${P.v1.webUserCode}`]);
+      expect(w.out.join('\n')).toContain("API v2's configuration file on this server holds no account that MariaDB accepts through the socket file found here, and init never changes a configuration file that exists");
+      expect(w.host.adminProvisionCalls).toHaveLength(1);
+      expect(v2Env(w)).toBe(before);
+      expect(w.host.mariadbModel?.accounts.get('test_ro')?.password).toBe('changed-behind-our-back');
+    });
+  });
+
+  test('without a terminal, a v2-only site whose every decision is answered converges: there is nothing left to type', async () => {
+    const w = makeWorld({ declaration: expectedV2Only(PROFILES.debian) });
+    w.host.seedDir('/run/mysqld');
+    w.host.entries.set('/run/mysqld/mysqld.sock', { type: 'other' as never, uid: 0, gid: 0, mode: 0o777, body: '' });
+    w.host.mariadbModel = { databases: new Set(), accounts: new Map() };
+    (w.world as { -readonly [K in keyof InitWorld]: InitWorld[K] }).random = count => new Uint8Array(count).fill(6);
+    w.prompter = scriptedPrompter({ interactive: false });
+    const { apis: _apis, ...v2Only } = DRAFT;
+    const code = await init(w, firstRun(w, { ...v2Only, databases: { v2: ['web_museum'] } }, ['--yes', '--decide', `${vhostId(w)}=act`, '--decide', 'home.root=act']));
+    expect(w.host.adminProvisionCalls).toEqual([{ socket: '/run/mysqld/mysqld.sock', databases: ['web_museum'], user: 'test_ro', account: 'create', password: GENERATED }]);
+    expect(v2Env(w)).toContain(`DB_PASSWORD='${GENERATED}'`);
+    expect(w.out).toContain(createdAccountFact('test_ro', 'create'));
+    expect([...w.out, ...w.err, journalText(w)].join('\n')).not.toContain(GENERATED);
+    expect(code).toBe(EXIT.OK);
+  });
+});
+
 describe('a re-run WITHOUT --draft still knows the work system and the databases (the journal remembers them)', () => {
   // Measured (C5 Ubuntu 24.04 F7, Debian 13 F8): the documented re-run printed the pairing with
   // <work checkout>, <engine user> and <the work system's pinned bun> although the first run's
@@ -2812,8 +3093,9 @@ describe('P4: the last screen — the end is proved from outside', () => {
       w.host.grantsResult = { code: 0, stdout: GRANT_SELECT, stderr: '' };
       w.host.databasesResult = { code: 0, stdout: 'information_schema\n', stderr: '' };
       await converged(w);
-      expect(w.host.adminDatabasesCalls).toEqual(['/run/mysqld/mysqld.sock']);
-      const create = w.out.indexOf('    CREATE DATABASE IF NOT EXISTS `web_db` CHARACTER SET utf8mb4;');
+      // Asked of MariaDB through its socket file and nowhere else (when init looks at the server, and before the statements).
+      expect([...new Set(w.host.adminDatabasesCalls)]).toEqual(['/run/mysqld/mysqld.sock']);
+      const create = w.out.indexOf('    CREATE DATABASE IF NOT EXISTS `web_db` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;');
       expect(create).toBeGreaterThan(0);
       expect(create).toBeLessThan(w.out.findIndex(line => line.includes("GRANT SELECT ON `web\\_db`.* TO 'web_user'@'localhost';")));
       expect(w.out).toContain('the MariaDB account web_user can only read (SELECT): as it should be');
@@ -3005,6 +3287,8 @@ describe('`provision init --questions`: every question this host would be asked,
     Object.assign(w.host.entries.get(PRIVATE) as object, { uid: 1500, gid: 1500, mode: 0o700 });
     w.host.seedDir('/run/mysqld');
     w.host.entries.set('/run/mysqld/mysqld.sock', { type: 'other' as never, uid: 0, gid: 0, mode: 0o777, body: '' });
+    // MariaDB as the distributions install it: root gets in through the socket file, no password (owner decision 2026-11-30: init then creates the databases and the account itself).
+    w.host.mariadbModel = { databases: new Set(), accounts: new Map() };
     return w;
   }
   /** The same reference host, its site also serving API v1 (PHP-FPM as Debian ships it). */
@@ -3017,6 +3301,8 @@ describe('`provision init --questions`: every question this host would be asked,
     Object.assign(w.host.entries.get(PRIVATE) as object, { uid: 1500, gid: 1500, mode: 0o700 });
     w.host.seedDir('/run/mysqld');
     w.host.entries.set('/run/mysqld/mysqld.sock', { type: 'other' as never, uid: 0, gid: 0, mode: 0o777, body: '' });
+    // MariaDB as the distributions install it: root gets in through the socket file, no password (owner decision 2026-11-30: init then creates the databases and the account itself).
+    w.host.mariadbModel = { databases: new Set(), accounts: new Map() };
     return w;
   }
   const KIND_OF_WORDS: Record<string, string> = {
@@ -3156,8 +3442,8 @@ describe('`provision init --questions`: every question this host would be asked,
     { kind: 'typed_choice', title: 'give /home/example.org to root' },
     { kind: 'confirm', title: 'Apply these <n> changes?' },
     { kind: 'typed_choice', title: "add the instance's include to /etc/apache2/sites-enabled/example.org.conf" },
-    { kind: 'value', title: P_LABELS.user },
-    { kind: 'secret', title: P_LABELS.password },
+    // 2026-11-30 (owner: "init creates them"): the account's name and its password left the list —
+    // init creates the databases and the read-only account itself, with a password it generates.
   ];
 
   test("RATCHET: a one-machine draft as the work system's panel builds it, on the reference host — what is still asked", async () => {
@@ -3166,9 +3452,11 @@ describe('`provision init --questions`: every question this host would be asked,
     const listed = census(w).map(row => ({ kind: row.kind, title: row.title.replace(/^Apply these \d+ changes\?$/, 'Apply these <n> changes?') }));
     const byTitle = (rows: readonly { kind: string; title: string }[]) => [...rows].sort((a, b) => (a.title < b.title ? -1 : 1));
     expect(byTitle(listed)).toEqual(byTitle(REFERENCE_QUESTIONS));
-    expect(listed.length).toBeLessThanOrEqual(6);
-    // What the panel knows is never asked: no database name, no entity, no work system, no account of the host.
-    expect(listed.map(row => row.title).join('\n')).not.toMatch(/Databases API v2 reads|entity|checkout|host for API|port for API|socket file for API/i);
+    expect(listed.length).toBeLessThanOrEqual(4);
+    // What the panel knows is never asked: no database name, no entity, no work system, no account of the host —
+    // and nothing about MariaDB at all: no value is typed, no secret.
+    expect(listed.map(row => row.title).join('\n')).not.toMatch(/Databases API v2 reads|entity|checkout|host for API|port for API|socket file for API|MariaDB|password/i);
+    expect(listed.filter(row => row.kind === 'value' || row.kind === 'secret')).toEqual([]);
   });
 
   test('…and the real run on that host asks exactly those, converges, pairs by itself and writes the entity nowhere but where v1 would read it', async () => {
@@ -3176,12 +3464,13 @@ describe('`provision init --questions`: every question this host would be asked,
     const prompter = scriptedPrompter({
       confirm: true,
       choices: { 'account.engine_group': SCRIPTED_ENTER, [vhostId(w)]: 'act', 'home.root': 'act' },
-      visible: { [SECRET_PROMPTS.v2.user]: 'web_ro' },
-      secrets: { [SECRET_PROMPTS.v2.password]: PASSWORD },
     });
     w.prompter = prompter;
     expect(await init(w, firstRun(w, PANEL_ONE_MACHINE_DRAFT as DraftDeclaration))).toBe(EXIT.OK);
     expect(askedOf(prompter).filter(row => row.kind !== 'confirm' || !/^The install converged/.test(row.title ?? ''))).toHaveLength(REFERENCE_QUESTIONS.length);
+    // The account was created, read-only, under the name the work system's entity gives it; its password is in v2.env only.
+    expect(w.host.adminProvisionCalls.map(({ password: _password, ...rest }) => rest)).toEqual([{ socket: '/run/mysqld/mysqld.sock', databases: [...PANEL_ONE_MACHINE_DRAFT.databases.v2], user: 'museo_ro', account: 'create' }]);
+    expect(w.out).toContain('the MariaDB account museo_ro can only read (SELECT): as it should be');
     expect(w.host.pairCalls.map(call => call.dryRun)).toEqual([true, false]);
     // The pairing records the origin the last screen fetched (the panel then opens those addresses).
     expect(w.host.pairCalls.map(call => call.publicUrl)).toEqual(['https://example.org', 'https://example.org']);
@@ -3220,8 +3509,8 @@ describe('`provision init --questions`: every question this host would be asked,
     const listed = census(w).map(row => ({ kind: row.kind, title: row.title.replace(/^Apply these \d+ changes\?$/, 'Apply these <n> changes?') }));
     const byTitle = (rows: readonly { kind: string; title: string }[]) => [...rows].sort((a, b) => (a.title < b.title ? -1 : 1));
     expect(byTitle(listed)).toEqual(byTitle(REFERENCE_QUESTIONS_V1_V2));
-    expect(listed.length).toBeLessThanOrEqual(7);
-    expect(listed.map(row => row.title).join('\n')).not.toMatch(/Database API v1 reads|Databases API v2 reads|entity|checkout|socket file for API|how v1 reaches MariaDB|account for API v1/i);
+    expect(listed.length).toBeLessThanOrEqual(5);
+    expect(listed.map(row => row.title).join('\n')).not.toMatch(/Database API v1 reads|Databases API v2 reads|entity|checkout|socket file for API|how v1 reaches MariaDB|account for API v1|MariaDB account|Password of/i);
   });
 
   test('…and the real run on that host asks exactly those and converges', async () => {
@@ -3229,8 +3518,7 @@ describe('`provision init --questions`: every question this host would be asked,
     const prompter = scriptedPrompter({
       confirm: true,
       choices: { 'account.engine_group': SCRIPTED_ENTER, [vhostId(w)]: 'act', 'home.root': 'act' },
-      visible: { [SECRET_PROMPTS.v2.user]: 'web_ro' },
-      secrets: SECRETS,
+      secrets: { [SECRET_PROMPTS.v1.webUserCode]: WEB_CODE },
     });
     w.prompter = prompter;
     expect(await init(w, firstRun(w, PANEL_ONE_MACHINE_DRAFT_V1_V2 as DraftDeclaration))).toBe(EXIT.OK);
@@ -3253,9 +3541,7 @@ describe('C6 campaign shape (Ubuntu 24.04 S1): a work system with NO publication
     'confirm: Apply these <n> changes?',
     // The work system publishes to no database yet: only the operator knows the name it will use.
     `value: ${SECRET_PROMPTS.v2.names}`,
-    // Asked, with a proposed name (owner decision 2026-11-28: the account is the APIs' own, typed here).
-    `value: ${SECRET_PROMPTS.v2.user}`,
-    `secret: ${SECRET_PROMPTS.v2.password}`,
+    // 2026-11-30 (owner: "init creates them"): the account's name and password are no longer asked.
     `secret: ${SECRET_PROMPTS.v1.webUserCode}`,
   ];
   function campaignHost(): World {
@@ -3274,6 +3560,8 @@ describe('C6 campaign shape (Ubuntu 24.04 S1): a work system with NO publication
         '  ErrorLog ${APACHE_LOG_DIR}/example.org_error.log\n  CustomLog ${APACHE_LOG_DIR}/example.org_access.log combined\n</VirtualHost>\n'.replaceAll('${APACHE_LOG_DIR}', '/var/log/apache2'),
     );
     w.host.seedFile('/etc/logrotate.d/apache2', '/var/log/apache2/*.log {\n\tdaily\n\trotate 14\n}\n');
+    // MariaDB as the distributions install it: root gets in through the socket file, no password (owner decision 2026-11-30: init then creates the databases and the account itself).
+    w.host.mariadbModel = { databases: new Set(), accounts: new Map() };
     return w;
   }
   const listedOf = (w: World) =>
@@ -3284,11 +3572,19 @@ describe('C6 campaign shape (Ubuntu 24.04 S1): a work system with NO publication
       return [`${kind}: ${(match[1] as string).replace(/^Apply these \d+ changes\?$/, 'Apply these <n> changes?')}`];
     });
 
-  test('RATCHET: 11 → 8 (7 where the site home is already root\'s or does not exist yet) — the logs, how v1 reaches MariaDB, v1\'s default database and v1\'s account are no longer asked', async () => {
+  test('RATCHET: 11 → 8 → 6 (5 where the site home is already root\'s or does not exist yet) — the logs, how v1 reaches MariaDB, v1\'s default database, v1\'s account, and now the APIs\' account and its password are no longer asked', async () => {
     const w = campaignHost();
     expect(await init(w, [...firstRun(w, NO_DATABASES as DraftDeclaration), '--questions'])).toBe(EXIT.OK);
     expect(listedOf(w)).toEqual([...CAMPAIGN_QUESTIONS]);
-    expect(w.out.at(-1)).toBe('provision init: 8 in all: numbered choices 3 (of them confirmed by typing yes: 2), typed values 2, secrets 2, yes-or-no 1');
+    expect(w.out.at(-1)).toBe('provision init: 6 in all: numbered choices 3 (of them confirmed by typing yes: 2), typed values 1, secrets 1, yes-or-no 1');
+    expect(w.out.join('\n')).not.toContain(SECRET_PROMPTS.v2.user);
+  });
+
+  test('MUTATION: the same host with a MariaDB that does not let root in is asked the account and its password again (the census follows the server, not a wish)', async () => {
+    const w = campaignHost();
+    w.host.mariadbModel = null;
+    expect(await init(w, [...firstRun(w, NO_DATABASES as DraftDeclaration), '--questions'])).toBe(EXIT.OK);
+    expect(listedOf(w)).toEqual([...CAMPAIGN_QUESTIONS.slice(0, -1), `value: ${SECRET_PROMPTS.v2.user}`, `secret: ${SECRET_PROMPTS.v2.password}`, CAMPAIGN_QUESTIONS.at(-1) as string]);
     // The account's question proposes a name: Enter takes it.
     const at = w.out.findIndex(line => line.includes(SECRET_PROMPTS.v2.user));
     expect(w.out.slice(at, at + 3)).toContain('       Enter takes: museo_ro');
@@ -3300,14 +3596,17 @@ describe('C6 campaign shape (Ubuntu 24.04 S1): a work system with NO publication
       confirm: true,
       choices: { 'account.engine_group': SCRIPTED_ENTER, [vhostId(w)]: 'act', 'home.root': 'act' },
       visible: { [SECRET_PROMPTS.v2.names]: 'museo_web' },
-      secrets: SECRETS,
+      secrets: { [SECRET_PROMPTS.v1.webUserCode]: WEB_CODE },
     });
     w.prompter = prompter;
     expect(await init(w, firstRun(w, NO_DATABASES as DraftDeclaration))).toBe(EXIT.OK);
     const asked = prompter.asked.filter(line => /^(choose|confirm|visible|secret) /.test(line) && !line.startsWith('confirm The install converged'));
     expect(asked).toHaveLength(CAMPAIGN_QUESTIONS.length);
-    expect(asked.map(line => line.split(' ')[0])).toEqual(['choose', 'choose', 'choose', 'confirm', 'visible', 'visible', 'secret', 'secret']);
-    // One name typed: v1 reads it; Enter on the account: the proposed name, in both files.
+    expect(asked.map(line => line.split(' ')[0])).toEqual(['choose', 'choose', 'choose', 'confirm', 'visible', 'secret']);
+    // The database typed a moment ago is created, and the account with it.
+    expect([...(w.host.mariadbModel?.databases ?? [])]).toEqual(['museo_web']);
+    expect(w.host.mariadbModel?.accounts.get('museo_ro')?.grants).toEqual(new Set(['museo_web']));
+    // One name typed: v1 reads it; the account init created, in both files.
     const v1 = w.host.body(join(w.layout.v1!.dirs.shared, 'server_config_api.php')) ?? '';
     expect(v1).toContain("$DEFAULT_DDBB = 'museo_web';");
     expect(v1).toContain("define('MYSQL_DEDALO_USERNAME_CONN', 'museo_ro');");
@@ -3422,8 +3721,7 @@ describe('C6 campaign shape on RHEL 10 (S4): SELinux enforcing, fapolicyd, httpd
     "add the instance's include to /etc/httpd/conf.d/example.org.conf",
     'Apply these <n> changes?',
     'Databases API v2 reads (names, separated by commas)',
-    'MariaDB account for the public APIs (read-only)',
-    'Password of the MariaDB account for the public APIs',
+    // 2026-11-30 (owner: "init creates them"): the account's name and its password left the list.
     'Access code of API v1 (API_WEB_USER_CODE)',
   ];
   function rhelHost(): World {
@@ -3448,6 +3746,8 @@ describe('C6 campaign shape on RHEL 10 (S4): SELinux enforcing, fapolicyd, httpd
         '  ErrorLog /var/log/httpd/example.org_error_log\n  CustomLog /var/log/httpd/example.org_access_log combined\n</VirtualHost>\n',
     );
     w.host.seedFile('/etc/logrotate.d/httpd', '/var/log/httpd/*log {\n    missingok\n}\n');
+    // MariaDB as the distributions install it: root gets in through the socket file, no password (owner decision 2026-11-30: init then creates the databases and the account itself).
+    w.host.mariadbModel = { databases: new Set(), accounts: new Map() };
     return w;
   }
 
@@ -3459,7 +3759,8 @@ describe('C6 campaign shape on RHEL 10 (S4): SELinux enforcing, fapolicyd, httpd
       return match === null ? [] : [(match[1] as string).replace(/^Apply these \d+ changes\?$/, 'Apply these <n> changes?')];
     });
     expect(titles).toEqual(RHEL_QUESTIONS);
-    expect(titles.join('\n')).not.toMatch(/move the vhost logs|how v1 reaches MariaDB|Database API v1 reads|account for API v1/);
+    expect(titles.join('\n')).not.toMatch(/move the vhost logs|how v1 reaches MariaDB|Database API v1 reads|account for API v1|MariaDB account|Password of/);
+    expect(titles).toHaveLength(9);
   });
 });
 

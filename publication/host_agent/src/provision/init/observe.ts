@@ -70,6 +70,7 @@ import type { ForeignMapFacts } from './compare';
 import { MARIADB_SOCKET_CANDIDATES, MARIADB_TCP_PORT } from './constants';
 import type { DraftApis } from './draft';
 import { draftServesV1 } from './draft';
+import { judgeAdmin } from './grants';
 import { lstatFacts } from './host_io';
 import { stripControls } from './item_rules';
 import type { MediaAccess } from './media_access';
@@ -151,6 +152,7 @@ import type {
   HostFacts,
   InitIo,
   MapDef,
+  MariadbAdmin,
   PasswdRow,
   SecretFileMeta,
   UnitSandbox,
@@ -384,13 +386,33 @@ export function observeHostWide(draft: ObserveDraft, ports: ObservePorts): HostF
     web,
     fpm: Object.freeze(fpmLabelled),
     ports: Object.freeze(listening),
-    mariadb: Object.freeze({
-      // A socket is what lstat reports as none of file, directory or link (PathFacts 'other').
-      socket: MARIADB_SOCKET_CANDIDATES.find(path => fs.lstat(path)?.type === 'other') ?? null,
-      tcp3306: listening.includes(MARIADB_TCP_PORT),
-    }),
+    mariadb: observeMariadb(ports, listening),
     work: Object.freeze(observeWork(draft, ports, units, accounts.users, accounts.groups)),
   });
+}
+
+/**
+ * A local MariaDB: its socket file, whether TCP 3306 listens, and whether init — root, through
+ * that socket, no password — is its administrator (three read-only questions; none is asked
+ * without a socket file). A door that throws is "no answer", never a failed observation.
+ */
+function observeMariadb(ports: ObservePorts, listening: readonly number[]): HostFacts['mariadb'] {
+  const { exec, fs } = ports;
+  // A socket is what lstat reports as none of file, directory or link (PathFacts 'other').
+  const socket = MARIADB_SOCKET_CANDIDATES.find(path => fs.lstat(path)?.type === 'other') ?? null;
+  let admin: MariadbAdmin = { reachable: false, reason: 'no_socket' };
+  if (socket !== null) {
+    try {
+      admin = judgeAdmin({
+        databases: () => exec.mariadbAdminDatabases(socket),
+        grants: () => exec.mariadbAdminGrants(socket),
+        accounts: () => exec.mariadbAdminAccounts(socket),
+      });
+    } catch {
+      admin = { reachable: false, reason: 'no_answer' };
+    }
+  }
+  return Object.freeze({ socket, tcp3306: listening.includes(MARIADB_TCP_PORT), admin: Object.freeze(admin) });
 }
 
 function observeAccounts(ports: ObservePorts): HostFacts['accounts'] {

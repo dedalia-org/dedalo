@@ -209,6 +209,27 @@ describe('ttyPrompter', () => {
     expect(manual.output.text).not.toContain(TYPED_CONFIRM_PROMPT);
   });
 
+  test('choose: a recommended answer that is NOT the typed one is taken by Enter as it is; the typed one beside it still asks for yes (the MariaDB account that exists)', async () => {
+    const MIXED: Item = {
+      ...TYPED,
+      options: [
+        { id: 'keep', label: 'I know its password', resolves: 'act', effect: 'the account keeps its password' },
+        { id: 'reset', label: 'Give it a new password', resolves: 'act', effect: 'init sets a new password', confirm: 'typed' },
+      ],
+      defaultOption: 'keep',
+    };
+    const enter = terminal('\r');
+    expect(await enter.prompter.choose(MIXED)).toBe('keep');
+    expect(enter.output.text).not.toContain(TYPED_CONFIRM_PROMPT);
+    // The new password: never on its number alone.
+    const refused = terminal('2\r', 'no\r', '2\r', '\r', '\r');
+    expect(await refused.prompter.choose(MIXED)).toBe('keep');
+    expect(refused.output.text.split('not confirmed: nothing was chosen')).toHaveLength(3);
+    const confirmed = terminal('2\r', 'yes\r');
+    expect(await confirmed.prompter.choose(MIXED)).toBe('reset');
+    expect(confirmed.output.text).toContain(`Give it a new password: ${TYPED_CONFIRM_PROMPT}: `);
+  });
+
   test('choose: a decision that recommends no option takes nothing on Enter and says why', async () => {
     const open: Item = {
       ...DECISION,

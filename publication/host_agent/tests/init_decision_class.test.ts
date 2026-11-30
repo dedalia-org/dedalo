@@ -83,7 +83,7 @@ describe('typedMarkProblems', () => {
   });
 
   test('ONLY those are typed (owner decision 2026-11-28): a mark on an SELinux boolean, a host-wide setting or a by-hand answer is a problem too', () => {
-    const excess = "is marked confirm: 'typed' but edits no operator file, changes no owner, removes no secret and replaces no pairing";
+    const excess = "is marked confirm: 'typed' but edits no operator file, changes no owner, removes or replaces no secret and replaces no pairing";
     // A host-wide setting is an ordinary numbered choice: no mark is asked for, and one is refused.
     expect(typedMarkProblems(decision([ACT, MANUAL], { hostWide: true }))).toEqual([]);
     expect(typedMarkProblems(decision([ACT_TYPED, MANUAL], { hostWide: true }))).toEqual([`declaration.layout=act ${excess}`]);

@@ -9,7 +9,12 @@
  *      v1 follows v2's answer when both are configured in this run and reach MariaDB the same way;
  *   3. the database names, ONLY when the draft names none; v1's default database is not asked
  *      when v2 reads exactly one (it is that one);
- *   4. why the account is the APIs' own and read-only, then its name (Enter takes the proposed
+ *   4. THE ACCOUNT (AccountPlan, owner decision 2026-11-30): where init is the administrator of
+ *      this server's MariaDB (root through the socket file), it creates the databases and the
+ *      read-only account `<entity>_ro` itself, with a password it generates — nothing of 4 to 6
+ *      is asked but v1's access code (an account that already exists and keeps its password is
+ *      asked that password alone). Otherwise, BY HAND, as before:
+ *      why the account is the APIs' own and read-only, then its name (Enter takes the proposed
  *      `<entity>_ro`); v1 uses that same account, not asked, whenever it reads the same MariaDB
  *      as v2 (asked only when v1 reaches another MariaDB);
  *   5. whether each named database exists (asked of MariaDB through its local socket, never of
@@ -28,6 +33,7 @@
  * PURE but for the injected prompter and `say` (run.ts passes its output sink: every line goes
  * through the output law).
  */
+import type { AdminProvisionRequest } from '../exec_contract';
 import type { V1Values, V2Values } from './api_config';
 import { ApiConfigRefused, checkValue } from './api_config';
 import type { AccountUse, ApiQuestion } from './api_questions';
@@ -35,10 +41,14 @@ import {
 	ACCOUNT_WHY_LINES,
 	API_QUESTIONS,
 	accountStatementLines,
+	byHandLines,
 	connectionFact,
+	createdAccountFact,
 	databaseIntroLines,
 	foundSocketFact,
+	keptAccountFact,
 	onlyDatabaseFact,
+	reusedAccountFact,
 	sameAccountFact,
 } from './api_questions';
 import { MARIADB_SOCKET_CANDIDATES, MARIADB_TCP_HOST, MARIADB_TCP_PORT } from './constants';
@@ -63,12 +73,43 @@ export interface ApiNeed {
 	 * questions: nothing is asked of MariaDB then.
 	 */
 	readonly existing?: (socket: string) => readonly string[] | null;
+	/** How the APIs' account is settled in this run (AccountPlan). Absent = asked, as `ask` with no reason. */
+	readonly account?: AccountPlan;
+	/** A new password for the account init creates (api_config.ts generatedPassword). Absent in a census: nothing is generated. */
+	readonly generate?: () => string;
 }
+
+/**
+ * HOW THE APIs' ACCOUNT IS SETTLED (owner decision 2026-11-30: init creates it itself when it can):
+ *   - `create` / `reset` — init creates `user` (or gives the existing one a new password, typed
+ *     yes): neither its name nor a password is asked;
+ *   - `keep` — `user` exists and keeps its password: only that password is asked;
+ *   - `reuse` — an API configuration file already on this server holds `user` and a password
+ *     MariaDB accepts: nothing is asked;
+ *   - `ask` — the by-hand path (init cannot be MariaDB's administrator here, or MariaDB is
+ *     reached over the network): the name and the password are asked, the statements shown;
+ *     `reason` says why, when there is one to give.
+ * Every mode but `ask` is only ever planned for a MariaDB reached through the local socket file.
+ */
+export type AccountPlan =
+	| { readonly mode: 'ask'; readonly reason: string | null }
+	| { readonly mode: 'create' | 'reset' | 'keep'; readonly user: string }
+	| {
+			readonly mode: 'reuse';
+			readonly user: string;
+			readonly password: string;
+			readonly from: 'v2' | 'v1';
+	  };
 
 export interface ApiTyped {
 	readonly v2?: Omit<V2Values, 'deploymentMode'>;
 	readonly v1?: Omit<V1Values, 'transport'>;
+	/** What init creates in MariaDB itself before it writes the files (the exec door's request); absent on the by-hand and `reuse` paths. */
+	readonly provision?: AdminProvisionRequest;
 }
+
+/** What stands for a generated password where none is generated (a census of the questions): never written anywhere. */
+const UNGENERATED_PASSWORD = 'not-generated-in-a-census';
 
 /** What is typed in place of a socket file to say "none". */
 export const NO_SOCKET = 'none';
@@ -258,6 +299,140 @@ async function v1Account(
 	return checkValue('the v1 account', 'user', await ask.visible(API_QUESTIONS.v1.user, first));
 }
 
+/** Where each API reaches MariaDB and what it reads, as the conversation settled them before the account. */
+interface Reached {
+	readonly v2Conn: Connection | null;
+	readonly names: readonly string[] | null;
+	readonly v1Conn: Connection | null;
+	readonly v1Db: string | null;
+}
+
+interface SettledAccount {
+	readonly first: string;
+	readonly v1User: string | null;
+	readonly password: string;
+	readonly v1Password: string;
+	readonly provision?: AdminProvisionRequest;
+}
+
+/** The accounts as the two APIs use them, from what was answered (an API not configured in this run uses none). */
+function answeredUses(reached: Reached, first: string, v1User: string | null): AccountUse[] {
+	const { v2Conn, names, v1Conn, v1Db } = reached;
+	const v2 = v2Conn === null || names === null ? null : { user: first, connection: v2Conn, names };
+	const v1 =
+		v1Conn === null || v1User === null || v1Db === null
+			? null
+			: { user: v1User, connection: v1Conn, db: v1Db };
+	return accountUses(v2, v1);
+}
+
+/**
+ * THE BY-HAND PATH: why the account is the APIs' own, its name (and v1's when v1 reaches another
+ * MariaDB), the statements for exactly what was answered, then one password per account.
+ */
+async function askedAccount(
+	ask: Asker,
+	need: ApiNeed,
+	reason: string | null,
+	reached: Reached,
+): Promise<SettledAccount> {
+	if (reason !== null) ask.say(byHandLines(reason));
+	ask.say(ACCOUNT_WHY_LINES);
+	const first = checkValue(
+		'the account',
+		'user',
+		await ask.visible(API_QUESTIONS.v2.user, proposedAccount(need.entity)),
+	);
+	const v1User =
+		reached.v1Conn === null ? null : await v1Account(ask, first, reached.v1Conn, reached.v2Conn);
+
+	// The statements for exactly what was answered, before any password.
+	for (const use of answeredUses(reached, first, v1User))
+		ask.say(accountStatementLines(use, existingFor(use, need)));
+
+	// The secrets: one password per account.
+	const password = await ask.secret(API_QUESTIONS.v2.password);
+	const sameAccount = v1User === null || v1User === first;
+	const v1Password = sameAccount ? password : await ask.secret(API_QUESTIONS.v1.password);
+	return { first, v1User, password, v1Password };
+}
+
+/** Every database the planned account must read: v2's, and v1's default when it is another. */
+function databasesRead(reached: Reached): string[] {
+	const all = [...(reached.names ?? [])];
+	if (reached.v1Db !== null && !all.includes(reached.v1Db)) all.push(reached.v1Db);
+	return all;
+}
+
+/**
+ * The ONE local socket file every API configured in this run reaches MariaDB through. A planned
+ * account exists only for that: an API that reaches MariaDB any other way here is a contradiction
+ * of the plan, refused rather than created at a host part nobody checked.
+ */
+function plannedSocket(reached: Reached): string {
+	const sockets = [reached.v2Conn, reached.v1Conn].flatMap((conn) =>
+		conn === null ? [] : [conn.socket],
+	);
+	const socket = sockets[0] ?? null;
+	if (socket === null || sockets.some((other) => other !== socket)) {
+		throw new ApiConfigRefused(
+			'the account',
+			'init settles it itself only for a MariaDB both APIs reach through the same local socket file',
+		);
+	}
+	return socket;
+}
+
+/** The password of a planned account, and what init is to send MariaDB for it (nothing for `reuse`). */
+async function plannedPassword(
+	ask: Asker,
+	need: ApiNeed,
+	plan: Exclude<AccountPlan, { mode: 'ask' }>,
+	request: Pick<AdminProvisionRequest, 'socket' | 'databases' | 'user'>,
+): Promise<{ readonly password: string; readonly provision?: AdminProvisionRequest }> {
+	if (plan.mode === 'reuse') {
+		ask.say([reusedAccountFact(plan.user, plan.from)]);
+		return { password: plan.password };
+	}
+	if (plan.mode === 'keep') {
+		ask.say([keptAccountFact(plan.user)]);
+		const password = await ask.secret(API_QUESTIONS.v2.existingPassword);
+		return { password, provision: { ...request, account: 'keep', password: null } };
+	}
+	ask.say([createdAccountFact(plan.user, plan.mode)]);
+	const password = need.generate === undefined ? UNGENERATED_PASSWORD : need.generate();
+	return { password, provision: { ...request, account: plan.mode, password } };
+}
+
+/**
+ * THE ACCOUNT INIT SETTLES ITSELF (AccountPlan, every mode but `ask`): one account for both APIs,
+ * its name never asked. A password is asked only of an account that exists and keeps its own.
+ */
+async function plannedAccount(
+	ask: Asker,
+	need: ApiNeed,
+	plan: Exclude<AccountPlan, { mode: 'ask' }>,
+	reached: Reached,
+): Promise<SettledAccount> {
+	const user = checkValue('the account', 'user', plan.user);
+	const socket = plannedSocket(reached);
+	ask.say(ACCOUNT_WHY_LINES);
+	const both = reached.v1Conn !== null && reached.v2Conn !== null;
+	if (both) ask.say([sameAccountFact(user)]);
+	const settled = await plannedPassword(ask, need, plan, {
+		socket,
+		databases: databasesRead(reached),
+		user,
+	});
+	return {
+		first: user,
+		v1User: reached.v1Conn === null ? null : user,
+		password: settled.password,
+		v1Password: settled.password,
+		...(settled.provision === undefined ? {} : { provision: settled.provision }),
+	};
+}
+
 async function converse(ask: Asker, need: ApiNeed): Promise<ApiTyped> {
 	const apis = [
 		...(need.v2 ? (['v2'] as const) : []),
@@ -274,29 +449,14 @@ async function converse(ask: Asker, need: ApiNeed): Promise<ApiTyped> {
 		need.v1 !== null ? await v1Connection(ask, need.v1.transport, need.found, v2Conn) : null;
 	const v1Db = need.v1 !== null ? await v1Database(ask, need.databases, names) : null;
 
-	// The account: why, its name, and — for v1 after v2 — Enter keeps the same one.
-	ask.say(ACCOUNT_WHY_LINES);
-	const first = checkValue(
-		'the account',
-		'user',
-		await ask.visible(API_QUESTIONS.v2.user, proposedAccount(need.entity)),
-	);
-	const v1User = v1Conn === null ? null : await v1Account(ask, first, v1Conn, v2Conn);
-
-	// The statements for exactly what was answered, before any password.
-	const uses = accountUses(
-		v2Conn === null || names === null ? null : { user: first, connection: v2Conn, names },
-		v1Conn === null || v1User === null || v1Db === null
-			? null
-			: { user: v1User, connection: v1Conn, db: v1Db },
-	);
-	for (const use of uses) ask.say(accountStatementLines(use, existingFor(use, need)));
-
-	// The secrets: one password per account, then v1's access code.
-	const password = await ask.secret(API_QUESTIONS.v2.password);
-	const v1Password =
-		v1User === null || v1User === first ? password : await ask.secret(API_QUESTIONS.v1.password);
-	const typed: { v2?: ApiTyped['v2']; v1?: ApiTyped['v1'] } = {};
+	const plan: AccountPlan = need.account ?? { mode: 'ask', reason: null };
+	const settled =
+		plan.mode === 'ask'
+			? await askedAccount(ask, need, plan.reason, { v2Conn, names, v1Conn, v1Db })
+			: await plannedAccount(ask, need, plan, { v2Conn, names, v1Conn, v1Db });
+	const { first, v1User, password, v1Password } = settled;
+	const typed: { v2?: ApiTyped['v2']; v1?: ApiTyped['v1']; provision?: AdminProvisionRequest } = {};
+	if (settled.provision !== undefined) typed.provision = settled.provision;
 	if (v2Conn !== null && names !== null)
 		typed.v2 = { ...v2Conn, user: first, password, dbNames: names };
 	if (v1Conn !== null && v1User !== null && v1Db !== null) {

@@ -798,8 +798,9 @@ describe('API config (§5.8)', () => {
     w.host.users.set('test_v1', 3002);
     return w;
   }
-  const v2 = (): Item => item({ kind: 'v2_env', sample: V2_SAMPLE, path: v2Path, deploymentMode: 'nginx', socket: '/run/mysqld/mysqld.sock' }, 'change', 'api_config.v2_env');
-  const v1 = (transport: 'socket' | 'tcp' = 'socket'): Item => item({ kind: 'v1_config', sample: V1_SAMPLE, path: v1Path, owner: 'test_v1', transport, socket: '/run/mysqld/mysqld.sock' }, 'change', 'api_config.v1_config');
+  const BY_HAND = { how: 'by_hand', reason: 'a gate' } as const;
+  const v2 = (): Item => item({ kind: 'v2_env', sample: V2_SAMPLE, path: v2Path, deploymentMode: 'nginx', socket: '/run/mysqld/mysqld.sock', account: BY_HAND }, 'change', 'api_config.v2_env');
+  const v1 = (transport: 'socket' | 'tcp' = 'socket'): Item => item({ kind: 'v1_config', sample: V1_SAMPLE, path: v1Path, owner: 'test_v1', transport, socket: '/run/mysqld/mysqld.sock', account: BY_HAND }, 'change', 'api_config.v1_config');
 
   test('rendered from the template, written with the MODES rows; the action’s deployment mode wins', () => {
     const w = apiWorld();

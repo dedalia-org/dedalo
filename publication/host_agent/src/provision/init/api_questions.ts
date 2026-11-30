@@ -6,8 +6,11 @@
  * `why`, printed before it is asked; item_rules.ts questionProblems refuses one without.
  *
  * OWNER DECISION 2026-11-28: the work system's draft carries only the database NAMES. The account
- * and its password are typed here, they are NOT the work system's, and the account must be
- * read-only: init says why and prints the exact statements that create it.
+ * and its password are NOT the work system's, and the account must be read-only.
+ * OWNER DECISION 2026-11-30: where init is the administrator of this server's MariaDB it creates
+ * the databases and that account itself, with a password it generates — the account's name and
+ * password are then not asked at all (api_ask.ts AccountPlan; the lines said instead are below).
+ * Otherwise they are typed here: init says why and prints the exact statements that create it.
  *
  * Measured, C5 baseline runs (Ubuntu 24.04 F8, Debian 13 F5): v1 asked every database answer
  * again right after v2's; `v1 API entity` was asked with no explanation (it is only a name v1
@@ -56,6 +59,10 @@ export const API_QUESTIONS = Object.freeze({
 			'Password of the MariaDB account for the public APIs',
 			'the password of that account, the one you put in the CREATE USER statement above. It is typed twice, never shown, and written only to the API configuration files',
 		),
+		existingPassword: question(
+			'Current password of the MariaDB account for the public APIs',
+			'the account already exists in this MariaDB and you chose to keep its password, so only you can give it. It is typed twice, never shown, and written only to the API configuration files. init checks it against MariaDB before it writes anything',
+		),
 	}),
 	v1: Object.freeze({
 		socket: question('MariaDB socket file for API v1', V1_SOCKET_WHY),
@@ -89,6 +96,7 @@ export const SECRET_PROMPTS = Object.freeze({
 		names: API_QUESTIONS.v2.names.label,
 		user: API_QUESTIONS.v2.user.label,
 		password: API_QUESTIONS.v2.password.label,
+		existingPassword: API_QUESTIONS.v2.existingPassword.label,
 	}),
 	v1: Object.freeze({
 		socket: API_QUESTIONS.v1.socket.label,
@@ -136,6 +144,37 @@ export const ACCOUNT_WHY_LINES: readonly string[] = Object.freeze([
 	'  - the work system writes the published data with its own account; the public APIs only ever read it;',
 	'  - the APIs answer the open internet. If their name and password ever leaked, a read-only account could not change or delete what is published.',
 ]);
+
+/* ── the account init creates itself (owner decision 2026-11-30) ───────────────────── */
+
+/**
+ * Said INSTEAD of asking the account's name and password: init creates it. `reset`: the account
+ * exists and the operator typed yes to a new password.
+ */
+export function createdAccountFact(user: string, mode: 'create' | 'reset'): string {
+	const does =
+		mode === 'create'
+			? `init creates the MariaDB account ${user} itself (not asked)`
+			: `init gives the MariaDB account ${user} a new password, as you confirmed (not asked)`;
+	return `  ${does}: it may only read (SELECT) the databases named above, and its password is one init generates, sends to MariaDB and writes into the API configuration files. It is never shown: read it there if a website of yours ever needs it`;
+}
+
+/** Said before the kept account's password is asked. */
+export function keptAccountFact(user: string): string {
+	return `  The MariaDB account ${user} already exists and keeps its password, as you chose: init only gives it the right to read (SELECT) the databases named above where it lacks it, and creates a named database that is missing`;
+}
+
+/** Said INSTEAD of asking: an API configuration file already on this server holds the account, and MariaDB accepts it. */
+export function reusedAccountFact(user: string, from: 'v2' | 'v1'): string {
+	return `  The MariaDB account is ${user}, with the password API ${from}'s configuration file on this server already holds (not asked): MariaDB accepts it`;
+}
+
+/** Why init does not create the account itself on this server — said before the by-hand questions. */
+export function byHandLines(reason: string): string[] {
+	return [
+		`init does not create the databases and the account itself here: ${reason}. So it asks for the account, and shows the statements that create it.`,
+	];
+}
 
 /** Where MariaDB is reached, as a fact (said instead of a question when v1 follows v2's answers). */
 export function connectionFact(

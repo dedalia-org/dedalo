@@ -467,12 +467,32 @@ already guarded by one fact, and deleting v1 deletes those branches.
   v1?: name}`, strict) carries ONLY the NAMES of the MariaDB databases the public APIs read:
   the panel fills them from the work system's diffusion targets
   (`diffusion/api/info.ts publicationTargetDatabases`), on one machine and in a kit. Never an
-  account or a password: init asks for a READ-ONLY account of the APIs' own, once for both
-  APIs, says why, and prints its `CREATE USER` / `GRANT SELECT` statements
-  (`init/api_questions.ts`, `init/api_ask.ts`). The draft-only blocks (`work`, `databases`)
+  account or a password. **Owner decision 2026-11-30: init creates the databases and the
+  account itself.** Where the account init runs as (root) is the administrator of this
+  server's MariaDB through its socket file — `facts.mariadb.admin`, three read-only questions
+  judged by `init/grants.ts judgeAdmin` — the item `api_config.database_account` creates each
+  named database that is missing, the READ-ONLY account `<entity>_ro` at `'localhost'` with a
+  password init generates (`init/api_config.ts generatedPassword`: 40 letters and digits from
+  `node:crypto`), and `GRANT SELECT` on those databases and nothing else; it then connects AS
+  the account before any configuration file is written. Neither the account's name nor a
+  password is asked; the password goes to MariaDB on the client's stdin and into the two API
+  configuration files (their usual owners and modes), never to the screen, a log or the
+  journal. An account of that name that ALREADY exists is a decision: keep its password (the
+  recommended answer: only that password is asked, checked against MariaDB first) or give it a
+  new one — the one answer confirmed by typing yes, the only one that sends `ALTER USER`. When
+  the OTHER API's configuration file is already on the server, the account and password it
+  holds are used if MariaDB still accepts them (`run.ts siblingAccount`); init never rewrites a
+  configuration file that exists. **By hand** — as before: a READ-ONLY account of the APIs'
+  own is asked once for both APIs, with why and its `CREATE USER` / `GRANT SELECT` statements
+  (`init/api_questions.ts`, `init/api_ask.ts`) — whenever init is not that administrator (no
+  socket file, no client, root asks for a password, an account that may not create accounts),
+  when v1 reaches MariaDB over the network, or when the derived name is not an account name;
+  the plan and the conversation say which. init never revokes: a wider grant is reported by
+  the last screen's check. The draft-only blocks (`work`, `databases`)
   are kept in init's journal (`draft.kept`, `init/draft_kept.ts`) for a re-run without
   `--draft`. Gates: `test/unit/publication_host_databases_native.test.ts`,
-  `publication/host_agent/tests/init_api_questions.test.ts`, `tests/init_run.test.ts`.
+  `publication/host_agent/tests/init_api_questions.test.ts`, `tests/init_run.test.ts`,
+  `tests/init_database_account.test.ts`.
 - **The entity (2026-11-29).** The draft-only key `entity` (a string, `VALUE_GRAMMARS.entity`)
   carries the work system's own entity name (its `DEDALO_ENTITY`): the panel writes it into the
   draft FILE (the one-machine block and the kit's `draft.json`: `drafts.ts draftFileJson`) and
@@ -988,7 +1008,7 @@ Both only read, neither changes the run's exit code, and nothing they send leave
   database to an account only when it exists and the account may read it, so a named database
   missing from the list is said on the last screen as what it is — it does not exist yet (a
   `SELECT` of the account covers the name: the `CREATE DATABASE IF NOT EXISTS … CHARACTER SET
-  utf8mb4` is printed, never a `REVOKE`), or the account has no `SELECT` on it (that statement
+  utf8mb4 COLLATE utf8mb4_unicode_ci` is printed, never a `REVOKE`), or the account has no `SELECT` on it (that statement
   and the `GRANT`). `mariadbAdminDatabases(socket)` connects through the LOCAL socket as the
   account init runs as (root, MariaDB's `unix_socket` administrator): its option file carries
   the socket and `protocol=socket` and NOTHING else — no account, no password. init calls it in

@@ -184,6 +184,82 @@ export function readOnlyAccountStatements(user: string, hostParts: readonly stri
   ];
 }
 
+/* ── the account init creates itself (owner decision 2026-11-30) ─────────────────────── */
+
+/** The alphabet of a generated password: letters and digits, so no grammar that reads it (MariaDB's, the env file's, PHP's) can read it otherwise. */
+export const GENERATED_PASSWORD_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+export const GENERATED_PASSWORD_LENGTH = 40;
+
+/**
+ * The password of the account init creates: GENERATED_PASSWORD_LENGTH characters drawn evenly
+ * from GENERATED_PASSWORD_ALPHABET (a byte that would favour the first letters is drawn again).
+ * `random` is node:crypto's randomBytes in production. Never shown, never logged: it goes to
+ * MariaDB on the client's stdin and into the API configuration files, nowhere else.
+ */
+export function generatedPassword(random: (count: number) => Uint8Array): string {
+  const size = GENERATED_PASSWORD_ALPHABET.length;
+  const even = 256 - (256 % size);
+  let password = '';
+  for (let round = 0; password.length < GENERATED_PASSWORD_LENGTH; round += 1) {
+    if (round >= 64) throw new ApiConfigRefused('the generated password', 'the random source gave no usable byte');
+    for (const byte of random(2 * GENERATED_PASSWORD_LENGTH)) {
+      if (byte < even && password.length < GENERATED_PASSWORD_LENGTH) password += GENERATED_PASSWORD_ALPHABET[byte % size];
+    }
+  }
+  return checkValue('the generated password', 'secret', password);
+}
+
+/** The account one API configuration file already holds, and where that file says MariaDB is. */
+export interface WrittenAccount {
+  readonly user: string;
+  readonly password: string;
+  readonly socket: string | null;
+}
+
+function writtenAccount(user: string | undefined, password: string | undefined, socket: string | undefined): WrittenAccount | null {
+  try {
+    return {
+      user: checkValue('the account', 'user', user),
+      password: checkValue('the password', 'secret', password),
+      socket: socket === undefined || socket === '' ? null : checkValue('the socket', 'socket', socket),
+    };
+  } catch (error) {
+    if (error instanceof ApiConfigRefused) return null;
+    throw error;
+  }
+}
+
+/**
+ * The account a v2.env on this server holds (`parse`: src/env_file.ts parseEnvFile, injected as
+ * for the round trip), or null when the file does not read as one init wrote: every value must
+ * pass the grammar it was written under.
+ */
+export function readV2Account(text: string, parse: (text: string, path: string) => Record<string, string>): WrittenAccount | null {
+  let env: Record<string, string>;
+  try {
+    env = parse(text, 'v2.env');
+  } catch {
+    return null;
+  }
+  return writtenAccount(env.DB_USER, env.DB_PASSWORD, env.DB_SOCKET);
+}
+
+/** One `define('KEY', '<value>');` of the v1 configuration, as init writes it; undefined when absent, repeated or not a plain literal. */
+function v1Defined(lines: readonly string[], key: string): string | undefined {
+  const pattern = new RegExp(`^\\s*define\\(\\s*'${escapeRegex(key)}'\\s*,\\s*'([^'\\\\]*)'\\s*\\);\\s*$`);
+  const found = lines.flatMap(line => {
+    const match = pattern.exec(line);
+    return match === null ? [] : [match[1] as string];
+  });
+  return found.length === 1 ? found[0] : undefined;
+}
+
+/** The account a v1 `server_config_api.php` on this server holds, or null (as readV2Account). */
+export function readV1Account(text: string): WrittenAccount | null {
+  const { lines } = split(text);
+  return writtenAccount(v1Defined(lines, 'MYSQL_DEDALO_USERNAME_CONN'), v1Defined(lines, 'MYSQL_DEDALO_PASSWORD_CONN'), v1Defined(lines, 'MYSQL_DEDALO_SOCKET_CONN'));
+}
+
 /* ── the templates: exactly-one-line replacement ─────────────────────────────────────── */
 
 interface TemplateLines {

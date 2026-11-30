@@ -62,6 +62,7 @@ import {
   selinuxModulePath,
   V2_TREE_TYPE,
 } from '../selinux_module';
+import { proposedAccount } from './api_ask';
 import { MARIADB_SOCKET_CANDIDATES, MARIADB_TCP_HOST, MARIADB_TCP_PORT } from './constants';
 import { lineEditDiff, unifiedDiff } from './diff';
 import type { DraftCompletion, DraftDecision } from './draft';
@@ -92,6 +93,7 @@ import { unsupportedReason } from './parse/os';
 import { POLKIT_DBUS_SERVICE, POLKIT_JS_FLOOR, POLKIT_UNIT } from './parse/polkit';
 import type {
   Action,
+  ApiAccountSource,
   CompareCtx,
   DeclaredFacts,
   FpmInstall,
@@ -189,6 +191,7 @@ export const ITEM_IDS = Object.freeze([
   'declaration.write',
   'provision.apply',
   'provision.restart',
+  'api_config.database_account',
   'api_config.v2_env',
   'api_config.v1_config',
   'web.modules',
@@ -2163,7 +2166,7 @@ function v1Transport(env: Env): 'socket' | 'tcp' {
  * here, that a READ-ONLY account of the APIs' own is asked for, and the databases the work system
  * named in the draft (or that init will ask for them).
  */
-function databaseFacts(env: Env, secret: 'v2_env' | 'v1_config'): string[] {
+function databaseFacts(env: Env, secret: 'v2_env' | 'v1_config', account: AccountSettling): string[] {
   const api = secret === 'v2_env' ? 'v2' : 'v1';
   const socket = env.facts.mariadb.socket;
   const found =
@@ -2178,8 +2181,185 @@ function databaseFacts(env: Env, secret: 'v2_env' | 'v1_config'): string[] {
     named.length > 0
       ? `the work system named, in the draft, the ${named.length === 1 ? 'database' : 'databases'} it reads: ${named.join(', ')}`
       : 'the draft names no database: init asks for the name after you confirm the changes',
-    'after you confirm the changes, init asks for a MariaDB account that can only read, and its password: an account of the public APIs, never the one the work system uses',
+    accountFact(account),
   ];
+}
+
+/* ── who creates the APIs' MariaDB account (owner decision 2026-11-30) ───────────────── */
+
+/** The item that creates it (ITEM_IDS). */
+export const DATABASE_ACCOUNT_ITEM = 'api_config.database_account';
+
+/**
+ * How the account the public APIs connect as is settled, for the configuration files this run is
+ * to write (run.ts apiAccountPlan reads the same answer from the items):
+ *   - `init` — init is the administrator of this server's MariaDB (facts.mariadb.admin) and every
+ *     file to write reaches it through the socket file: init creates `user` (`exists`: it is
+ *     there already — a decision: keep its password, or a new one on a typed yes);
+ *   - `sibling` — the other API's configuration file is already on this server: the account and
+ *     password it holds are used when MariaDB still accepts them (run.ts), else asked;
+ *   - `by_hand` — asked, with the statements, and `reason` said.
+ */
+export type AccountSettling =
+  | { readonly how: 'init'; readonly user: string; readonly socket: string; readonly exists: boolean; readonly existing: readonly string[] }
+  | { readonly how: 'sibling'; readonly from: 'v2' | 'v1' }
+  | { readonly how: 'by_hand'; readonly reason: string };
+
+/** Why init is not MariaDB's administrator here, in the operator's words (types.ts MariadbAdminRefusal). */
+export const ADMIN_REFUSAL_WORDS: Readonly<Record<Exclude<HostFacts['mariadb']['admin'], { reachable: true }>['reason'], string>> = Object.freeze({
+  no_socket: 'no MariaDB socket file was found on this server (MariaDB is on another machine, or is not installed yet)',
+  no_client: 'this server has no MariaDB command-line client (the command mariadb)',
+  refused: 'MariaDB did not let root in through its socket file without a password',
+  not_administrator: 'root reaches MariaDB through its socket file, but not as an administrator that may create accounts',
+  no_answer: 'MariaDB did not answer through its socket file',
+});
+
+/** This server's MariaDB as its administrator: the socket file init reaches it through, and what it holds. */
+interface AdministeredMariadb {
+  readonly socket: string;
+  readonly accounts: readonly string[];
+  readonly databases: readonly string[];
+}
+
+/**
+ * The MariaDB init may create the account in — it is its administrator through the socket file
+ * and no file to write goes over the network — or why it does not create it.
+ */
+function administered(env: Env, writes: readonly ('v2' | 'v1')[]): AdministeredMariadb | { readonly reason: string } {
+  const { socket, admin } = env.facts.mariadb;
+  if (!admin.reachable) return { reason: ADMIN_REFUSAL_WORDS[admin.reason] };
+  if (socket === null) return { reason: ADMIN_REFUSAL_WORDS.no_socket };
+  const v1OverNetwork = writes.includes('v1') && v1Transport(env) === 'tcp';
+  if (v1OverNetwork) return { reason: 'API v1 reaches MariaDB over the network, as decided, and init creates an account only for a MariaDB reached through its socket file' };
+  return { socket, accounts: admin.accounts, databases: admin.databases };
+}
+
+/** See AccountSettling. `writes`: the APIs whose file this run writes; `present`: those whose file already exists. */
+function accountSettling(env: Env, writes: readonly ('v2' | 'v1')[], present: readonly ('v2' | 'v1')[]): AccountSettling {
+  if (present.length > 0) return { how: 'sibling', from: present[0] as 'v2' | 'v1' };
+  const mariadb = administered(env, writes);
+  if ('reason' in mariadb) return { how: 'by_hand', reason: mariadb.reason };
+  const entity = env.completion.entity ?? env.ctx.args.instance;
+  const user = proposedAccount(entity);
+  if (user === null) return { how: 'by_hand', reason: `the name init would give the account (${entity}_ro) is longer than an account name may be` };
+  return { how: 'init', user, socket: mariadb.socket, exists: mariadb.accounts.includes(user), existing: mariadb.databases };
+}
+
+/** What the configuration file's action carries of it (types.ts ApiAccountSource): how, never a name. */
+function accountSource(account: AccountSettling): ApiAccountSource {
+  if (account.how === 'init') return { how: 'init' };
+  return account.how === 'sibling' ? { how: 'sibling', from: account.from } : { how: 'by_hand', reason: account.reason };
+}
+
+/** The plan's line about the account, under each configuration file to write. */
+function accountFact(account: AccountSettling): string {
+  if (account.how === 'init') {
+    return account.exists
+      ? `the MariaDB account the public APIs connect as, ${account.user}, already exists: see "the MariaDB account ${account.user}" among the decisions`
+      : `init creates the MariaDB account the public APIs connect as, ${account.user}, itself: it can only read, it is never the one the work system uses, and nothing about it is asked`;
+  }
+  if (account.how === 'sibling') {
+    return `the MariaDB account and its password are taken from API ${account.from}'s configuration file, already on this server, when MariaDB still accepts them (not asked); otherwise init asks for them after you confirm the changes`;
+  }
+  return `after you confirm the changes, init asks for a MariaDB account that can only read, and its password: an account of the public APIs, never the one the work system uses. init does not create it itself here: ${account.reason}`;
+}
+
+/** Where the password in the file comes from, and that it is never shown. */
+function passwordFact(account: AccountSettling, owner: string, mode: number): string {
+  const from = account.how === 'init' && !account.exists ? 'the password is generated by init' : account.how === 'sibling' ? 'the password is read from that file, or typed on this terminal' : 'the password is typed on this terminal';
+  return `${from}, never shown or logged; the file's owner is ${owner} ${modeText(mode)}`;
+}
+
+/** The databases the draft names for both APIs, each once. */
+function namedDatabases(env: Env): string[] {
+  const { v2, v1 } = env.completion.databases ?? {};
+  return [...new Set([...(v2 ?? []), ...(v1 === undefined ? [] : [v1])])];
+}
+
+/** `the database a` / `the databases a, b`. */
+function databasesWord(names: readonly string[]): string {
+  return `${names.length === 1 ? 'the database' : 'the databases'} ${names.join(', ')}`;
+}
+
+/** What the plan says about the databases themselves: asked, all there, or which ones init creates. */
+function databasesFact(named: readonly string[], missing: readonly string[]): string {
+  if (named.length === 0) return 'the draft names no database: init asks for the names after you confirm the changes, and creates each one that is missing';
+  const present = named.filter(name => !missing.includes(name));
+  if (missing.length === 0) return `${databasesWord(named)} ${existWord(named)} in this MariaDB already (init asked it): nothing is created there`;
+  const created = `init creates, empty, ${databasesWord(missing)}: the work system fills ${missing.length === 1 ? 'it' : 'them'} when it publishes`;
+  return present.length === 0 ? created : `${created}; ${present.join(', ')} ${existWord(present)} already`;
+}
+
+/** `exists` for one name, `exist` for several. */
+function existWord(names: readonly string[]): string {
+  return names.length === 1 ? 'exists' : 'exist';
+}
+
+/** The two answers when the account already exists: keep its password (typed, checked), or a new one (a typed yes). */
+function existingAccountOptions(user: string): ItemOption[] {
+  return [
+    Object.freeze({
+      id: 'keep',
+      label: 'I know its password: I will type it',
+      resolves: 'act' as const,
+      effect: `the account keeps its password, and whatever already connects as ${user} goes on working. init asks you for that password after you confirm the changes, checks it against MariaDB, and writes it into the API configuration files`,
+    }),
+    Object.freeze({
+      id: 'reset',
+      label: 'Give it a new password',
+      resolves: 'act' as const,
+      confirm: 'typed' as const,
+      effect: `init generates a new password for ${user}, sets it in MariaDB and writes it into the API configuration files. Anything else that connects to MariaDB as ${user} with the old password stops working until you give it the new one`,
+    }),
+  ];
+}
+
+/**
+ * `api_config.database_account`: what init creates in MariaDB before it writes the configuration
+ * files. A plain change when the account does not exist; a decision when it does — its password
+ * is somebody's: kept (and typed) unless the operator types yes to a new one.
+ */
+function databaseAccountItem(env: Env, account: Extract<AccountSettling, { how: 'init' }>, after: readonly string[]): ComparedItem {
+  const named = namedDatabases(env);
+  const missing = named.filter(name => !account.existing.includes(name));
+  const reach = `init is the administrator of this server's MariaDB (root, through the socket file ${account.socket}, with no password), so it does this itself instead of asking you to`;
+  const shared = [reach, databasesFact(named, missing), `the account gets the right to read (SELECT) ${named.length === 0 ? 'the named databases' : named.join(', ')} and nothing else, on nothing else`];
+  const action = (mode: 'create' | 'reset' | 'keep'): InitAction => ({ kind: 'mariadb_account', socket: account.socket, account: mode });
+  if (account.exists) {
+    return item(DATABASE_ACCOUNT_ITEM, 'api_config', 'decision', `the MariaDB account ${account.user} already exists`, {
+      facts: [`the account the public APIs connect as, ${account.user}, is already in this server's MariaDB, and no API configuration on this server holds its password`, ...shared],
+      options: existingAccountOptions(account.user),
+      defaultOption: 'keep',
+      action: action('keep'),
+      optionActions: { reset: action('reset') },
+      after: [...after],
+    });
+  }
+  return item(DATABASE_ACCOUNT_ITEM, 'api_config', 'change', `create the MariaDB account ${account.user}, read-only${missing.length > 0 ? `, and ${databasesWord(missing)}` : ''}`, {
+    facts: [...shared, 'its password is generated by init, sent to MariaDB and written into the API configuration files: it is never shown or logged'],
+    action: action('create'),
+    after: [...after],
+  });
+}
+
+/** One API configuration file as compare judges it. */
+interface ApiConfigRow {
+  readonly secret: 'v2_env' | 'v1_config';
+  readonly meta: { readonly exists: boolean } | null;
+  readonly sample: string | null;
+}
+
+/**
+ * The account for the configuration files of this run: how it is settled, the item that creates
+ * it (none unless init does), and what every file to write then runs after.
+ */
+function apiAccount(env: Env, rows: readonly ApiConfigRow[]): { readonly account: AccountSettling; readonly items: ComparedItem[]; readonly after: readonly string[] } {
+  const apiOf = (row: ApiConfigRow): 'v2' | 'v1' => (row.secret === 'v2_env' ? 'v2' : 'v1');
+  const writes = rows.filter(row => row.meta?.exists !== true && row.sample !== null).map(apiOf);
+  const account = accountSettling(env, writes, rows.filter(row => row.meta?.exists === true).map(apiOf));
+  if (writes.length === 0 || account.how !== 'init') return { account, items: [], after: [] };
+  const after = writes.includes('v1') ? ['provision.apply', 'api_config.v1_db_transport'] : ['provision.apply'];
+  return { account, items: [databaseAccountItem(env, account, after)], after: [DATABASE_ACCOUNT_ITEM] };
 }
 
 function apiConfigItems(env: Env): ComparedItem[] {
@@ -2204,7 +2384,7 @@ function apiConfigItems(env: Env): ComparedItem[] {
     mode: MODES.v2Env.mode,
     owner: `root:${layout.identity.v2Group}`,
     sample: template('.env.example', 'publication/server_api/v2/.env.example'),
-    action: (sample: string, path: string): InitAction => ({ kind: 'v2_env', sample, path, deploymentMode: layout.web.server, socket: facts.mariadb.socket }),
+    action: (sample: string, path: string, account: ApiAccountSource): InitAction => ({ kind: 'v2_env', sample, path, deploymentMode: layout.web.server, socket: facts.mariadb.socket, account }),
   };
   const rows = [v2Row];
   // The v1 configuration: only for an instance that serves v1 (a v2-only one has no v1 tree).
@@ -2220,19 +2400,22 @@ function apiConfigItems(env: Env): ComparedItem[] {
       mode: MODES.v1Config.mode,
       owner: `${v1.user}:root`,
       sample: template('sample.server_config_api.php', 'publication/server_api/v1/config_api/sample.server_config_api.php'),
-      action: (sample: string, path: string): InitAction => ({
+      action: (sample: string, path: string, account: ApiAccountSource): InitAction => ({
         kind: 'v1_config',
         sample,
         path,
         owner: v1.user,
         transport: v1Transport(env),
         socket: facts.mariadb.socket,
+        account,
       }),
     });
   }
+  const { account, items: accountItems, after: afterAccount } = apiAccount(env, rows);
+  out.push(...accountItems);
   for (const row of rows) {
     const title = `the ${row.secret === 'v2_env' ? 'v2' : 'v1'} database configuration`;
-    const after = row.secret === 'v1_config' ? ['provision.apply', 'api_config.v1_db_transport'] : ['provision.apply'];
+    const after = [...(row.secret === 'v1_config' ? ['provision.apply', 'api_config.v1_db_transport'] : ['provision.apply']), ...afterAccount];
     if (row.meta?.exists === true) {
       if (row.meta.uid === row.uid && row.meta.gid === row.gid && row.meta.mode === row.mode) {
         out.push(right(row.id, 'api_config', title, [`${row.path} exists (${row.owner} ${modeText(row.mode)}); it is never overwritten`]));
@@ -2259,8 +2442,8 @@ function apiConfigItems(env: Env): ComparedItem[] {
     } else {
       out.push(
         item(row.id, 'api_config', 'change', `write ${row.path}`, {
-          facts: [...databaseFacts(env, row.secret), `the password is typed on this terminal, never shown or logged; the file's owner is ${row.owner} ${modeText(row.mode)}`],
-          action: row.action(row.sample, row.path),
+          facts: [...databaseFacts(env, row.secret, account), passwordFact(account, row.owner, row.mode)],
+          action: row.action(row.sample, row.path, accountSource(account)),
           secret: row.secret,
           after,
         }),

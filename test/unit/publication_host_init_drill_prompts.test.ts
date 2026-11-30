@@ -47,7 +47,12 @@ const visible = (label: string, defaultValue: string | null): string =>
 
 describe('the drill has an answer for every question init types', () => {
 	test('the secrets: the database password for both accounts, the access code for v1 — never mixed', () => {
-		for (const question of [API_QUESTIONS.v2.password, API_QUESTIONS.v1.password]) {
+		// existingPassword: the account already exists on the host and keeps its password (2026-11-30).
+		for (const question of [
+			API_QUESTIONS.v2.password,
+			API_QUESTIONS.v1.password,
+			API_QUESTIONS.v2.existingPassword,
+		]) {
 			for (const suffix of [' (hidden): ', ' again: ']) {
 				expect(drillAnswer(`${question.label}${suffix}`)?.typed, question.label).toBe(
 					SECRETS.dbPassword,
@@ -100,7 +105,7 @@ describe('the drill has an answer for every question init types', () => {
 				...Object.values(API_QUESTIONS.v1).map((row) => row.label),
 			].sort(),
 		);
-		expect(allApiQuestions()).toHaveLength(13);
+		expect(allApiQuestions()).toHaveLength(14);
 	});
 
 	test('MUTATION GUARD: a label the drill does not know gets NO answer (the gate can go red)', () => {

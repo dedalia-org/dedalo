@@ -356,7 +356,7 @@ describe('judgeDatabases: do the named databases exist, asked as the account', (
 		const lines = databasesLines('web_ro', ['localhost'], verdict);
 		expect(lines[0]).toStartWith('WARNING: the MariaDB database web_museum does not exist yet.');
 		expect(lines[0]).toContain('Nothing is wrong with the account web_ro');
-		expect(lines).toContain('    CREATE DATABASE IF NOT EXISTS `web_museum` CHARACTER SET utf8mb4;');
+		expect(lines).toContain('    CREATE DATABASE IF NOT EXISTS `web_museum` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;');
 		expect(lines.join('\n')).not.toContain('REVOKE');
 		expect(lines.join('\n')).not.toContain('GRANT');
 		// and the grants themselves are read as read-only: no second warning
@@ -368,7 +368,7 @@ describe('judgeDatabases: do the named databases exist, asked as the account', (
 		expect(verdict).toEqual({ kind: 'missing', missing: [{ name: 'web_shop', granted: false }] });
 		const lines = databasesLines('web_ro', ['localhost', '127.0.0.1'], verdict);
 		expect(lines[0]).toStartWith('WARNING: the MariaDB account web_ro cannot read the database web_shop');
-		expect(lines).toContain('    CREATE DATABASE IF NOT EXISTS `web_shop` CHARACTER SET utf8mb4;');
+		expect(lines).toContain('    CREATE DATABASE IF NOT EXISTS `web_shop` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;');
 		expect(lines).toContain("    GRANT SELECT ON `web\\_shop`.* TO 'web_ro'@'localhost';");
 		expect(lines).toContain("    GRANT SELECT ON `web\\_shop`.* TO 'web_ro'@'127.0.0.1';");
 	});
@@ -394,7 +394,7 @@ describe('judgeDatabases: do the named databases exist, asked as the account', (
 			'web_museum',
 		]);
 		expect(createDatabaseStatement('web_museum')).toBe(
-			'CREATE DATABASE IF NOT EXISTS `web_museum` CHARACTER SET utf8mb4;',
+			'CREATE DATABASE IF NOT EXISTS `web_museum` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;',
 		);
 	});
 });

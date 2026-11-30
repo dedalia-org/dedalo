@@ -161,6 +161,8 @@ const WHY: Readonly<Record<string, string>> = Object.freeze({
 		"the agent's code is installed from the copy you brought. That copy has to hold exactly the production packages, or what root runs is not what was verified",
 	'provision.apply':
 		'this step writes the service files, the permissions and the web server include from the declaration. Nothing is served until it has run',
+	'api_config.database_account':
+		"the public APIs read the published data as a MariaDB account of their own, one that can only read. That account already exists here, so its password is somebody's: init never changes the password of an account it did not just create unless you say so, because whatever else connects with it would stop working. If an earlier run of init created the account and stopped before it wrote the API configuration, nobody knows its password: give it a new one",
 	'api_config.v2_env': DB_CONFIG_WHY,
 	'api_config.v1_config': DB_CONFIG_WHY,
 	'web.modules':

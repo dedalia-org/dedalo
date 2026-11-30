@@ -422,11 +422,31 @@ asked: v1 goes through that file, and the item is listed under *already right*. 
 server that also runs one, run init with `--decide api_config.v1_db_transport=tcp`
 ([the database account](publication_host_one_machine.md#the-database-account-of-the-public-apis)).
 
+#### `api_config.database_account` {#init-api-config-database-account}
+
+*create the MariaDB account …, read-only* or *the MariaDB account … already exists*. On a
+server whose MariaDB lets `root` in through its socket file, init creates the databases the
+draft names and the read-only account of the public APIs itself, before it writes the API
+configuration files
+([what it does](publication_host_one_machine.md#init-creates-the-databases-and-the-account)).
+It is a question only when the account already exists
+([keep its password or give it a new one](publication_host_one_machine.md#the-account-already-exists)).
+Answer it without a terminal with `--decide api_config.database_account=keep` (its password is
+still typed on a terminal) or `--decide api_config.database_account=reset`.
+
+| What init says | Cause | Fix |
+|---|---|---|
+| <a id="init-database-account-by-hand"></a>*init does not create the databases and the account itself here: …* | init is not this MariaDB's administrator, or MariaDB is reached over the network. The sentence names which ([the six cases](publication_host_one_machine.md#when-init-asks-for-the-account)) | nothing is wrong: init asks for the account and its password and prints the statements that create it. Run them in another terminal as a MariaDB administrator, then answer |
+| *MariaDB does not let … in with the password you typed; nothing was changed* | the password typed for an account that already exists is not its password | run init again and type it once more, or choose **Give it a new password** |
+| *init could not create the databases and the account … in MariaDB: MariaDB answered ERROR …* | MariaDB refused a statement. Only its error number and line are shown: the statement itself may hold the password | look the number up in MariaDB's documentation. No API configuration was written. Fix the cause and run init again |
+| *MariaDB took the statements but does not let … in with the password init gave it* | another program created the same account while init ran, with another password | run init again: it finds the account and asks whether to keep its password |
+
 #### `api_config.v2_env` {#init-api-config-v2-env}
 
 The v2 configuration file, `v2.env`, with the read-only database account. Written after
-init asked for the account and its password; an existing file is never overwritten. It stays
-under *still to do* without a terminal or when a typed secret is refused.
+init created the account, or after it asked for the account and its password; an existing
+file is never overwritten. It stays under *still to do* when a value must be typed and there
+is no terminal, or when a typed secret is refused.
 
 #### `api_config.v1_config` {#init-api-config-v1-config}
 
@@ -803,7 +823,7 @@ again.
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| <a id="scratch-database-unreachable"></a>a v2 push fails with `scratch_database_unreachable` (the panel: *could not read a MariaDB database it is configured for*) | a database named for API v2 (`DB_NAMES` in its `v2.env`) does not exist yet on the publication host, or the public APIs' read-only account has no `SELECT` on it. The agent's journal names the database | nothing was switched. On the publication host, as a MariaDB administrator: ``CREATE DATABASE IF NOT EXISTS `web_museum` CHARACTER SET utf8mb4;`` and, if the account lacks it, ``GRANT SELECT ON `web\_museum`.* TO 'museum_ro'@'localhost';``. Then press **Push API releases** again. The database starts empty; the work system fills it when it publishes |
+| <a id="scratch-database-unreachable"></a>a v2 push fails with `scratch_database_unreachable` (the panel: *could not read a MariaDB database it is configured for*) | a database named for API v2 (`DB_NAMES` in its `v2.env`) does not exist yet on the publication host, or the public APIs' read-only account has no `SELECT` on it. The agent's journal names the database | nothing was switched. On the publication host, as a MariaDB administrator: ``CREATE DATABASE IF NOT EXISTS `web_museum` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;`` and, if the account lacks it, ``GRANT SELECT ON `web\_museum`.* TO 'museum_ro'@'localhost';``. Then press **Push API releases** again. The database starts empty; the work system fills it when it publishes |
 | a v2 install fails with `scratch_health_failed` | the new release did not answer healthy in its scratch copy | nothing was switched: the release that was current still serves. Read `journalctl -u 'dedalo-publication-api-v2-museum_org-scratch@*'` (often `v2.env`) and the agent's own journal, which gives the last answer of the health check; fix it, push again |
 | a v2 install fails its health check (`health_failed`), with a previous release | the new release did not answer healthy after the switch | the previous release is `current` again and serving; the audit log names both releases |
 | a v2 install fails its health check (`health_failed`), on the first release (*there was no previous release*) | the first release did not answer healthy after the switch, and there was nothing to go back to | `current` was removed and v2 is not serving. Read `journalctl -u dedalo-publication-api-v2-museum_org` (often `v2.env`), fix it, and push again |

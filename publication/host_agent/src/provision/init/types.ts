@@ -312,9 +312,25 @@ export interface HostFacts {
    * A LOCAL MariaDB (spec §5.8, the v1 transport): the first MARIADB_SOCKET_CANDIDATES path that is
    * a socket (lstat: not a file, directory or link), or null; and whether anything listens on TCP 3306.
    */
-  readonly mariadb: { readonly socket: string | null; readonly tcp3306: boolean };
+  readonly mariadb: { readonly socket: string | null; readonly tcp3306: boolean; readonly admin: MariadbAdmin };
   readonly work: readonly WorkUnit[];
 }
+
+/**
+ * CAN INIT CREATE THE DATABASES AND THE APIs' ACCOUNT ITSELF? (owner decision 2026-11-30.) What the
+ * account init runs as (root) sees of this server's MariaDB through its socket file, with no
+ * password anywhere — read-only questions (exec doors mariadbAdminDatabases / Grants / Accounts,
+ * judged by grants.ts judgeAdmin):
+ *   - `reachable`: it answered AND that account is its administrator (every privilege on every
+ *     database, with the right to grant): the databases that exist, and the names of the accounts
+ *     at 'localhost';
+ *   - else why not — init then keeps the by-hand path and says this reason.
+ */
+export type MariadbAdmin =
+  | { readonly reachable: true; readonly databases: readonly string[]; readonly accounts: readonly string[] }
+  | { readonly reachable: false; readonly reason: MariadbAdminRefusal };
+/** `no_socket`: no local socket file. `refused`: root is not let in without a password. */
+export type MariadbAdminRefusal = 'no_socket' | 'no_client' | 'refused' | 'not_administrator' | 'no_answer';
 
 /* ── DeclaredFacts (pass 2: about the declared layout) ───────────────────────────────── */
 
@@ -562,7 +578,14 @@ export type InitAction =
       readonly installAccounts: readonly string[];
     }
   /** `socket`: the local MariaDB socket discovery found (facts.mariadb), the typed prompt's default; null = TCP by default. Never a secret. */
-  | { readonly kind: 'v2_env'; readonly sample: string; readonly path: string; readonly deploymentMode: WebServer | 'standalone'; readonly socket: string | null }
+  | {
+      readonly kind: 'v2_env';
+      readonly sample: string;
+      readonly path: string;
+      readonly deploymentMode: WebServer | 'standalone';
+      readonly socket: string | null;
+      readonly account: ApiAccountSource;
+    }
   | {
       readonly kind: 'v1_config';
       readonly sample: string;
@@ -570,7 +593,18 @@ export type InitAction =
       readonly owner: string;
       readonly transport: 'socket' | 'tcp';
       readonly socket: string | null;
+      readonly account: ApiAccountSource;
     }
+  /**
+   * What init creates in MariaDB itself (owner decision 2026-11-30), through the local `socket` as
+   * its administrator: each database the APIs read that is missing, the APIs' read-only account,
+   * SELECT on those databases and nothing else. `account`: `create` (it does not exist: a password
+   * init generates), `reset` (it exists: a new generated password — typed yes only), `keep` (it
+   * exists and keeps its password, which the operator types). The account's name, the database
+   * names and the password are the run's (ActContext.secrets.provision), never the action's: an
+   * action is journaled and printed.
+   */
+  | { readonly kind: 'mariadb_account'; readonly socket: string; readonly account: 'create' | 'reset' | 'keep' }
   | { readonly kind: 'apache_modules'; readonly mods: readonly string[] }
   /** act computes `after` with web_edit.ts, re-read under the TOCTOU check (beforeSha). */
   /**
@@ -606,6 +640,19 @@ export type InitAction =
   | { readonly kind: 'pair_package_remove'; readonly path: string };
 
 export type InitActionKind = InitAction['kind'];
+
+/**
+ * WHERE THE MARIADB ACCOUNT WRITTEN INTO AN API CONFIGURATION FILE COMES FROM (compare.ts
+ * accountSettling decides; run.ts apiAccountPlan turns it into the conversation's plan):
+ *   - `init` — init creates it itself (the `mariadb_account` action of the same run);
+ *   - `sibling` — the other API's configuration file, already on this server, holds it;
+ *   - `by_hand` — asked on the terminal, with the statements; `reason`: why init does not create it here.
+ * Never a name, never a password.
+ */
+export type ApiAccountSource =
+  | { readonly how: 'init' }
+  | { readonly how: 'sibling'; readonly from: 'v2' | 'v1' }
+  | { readonly how: 'by_hand'; readonly reason: string };
 
 /* ── the operator (init/tty.ts) ──────────────────────────────────────────────────────── */
 

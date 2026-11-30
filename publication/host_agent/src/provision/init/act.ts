@@ -31,8 +31,8 @@
 import { createHash } from 'node:crypto';
 import { basename, dirname, join } from 'node:path';
 import { parseEnvFile } from '../../env_file';
-import type { InitExec, ProvisionExec, RestoreconTarget } from '../exec_contract';
-import { NOLOGIN_SHELLS, SELINUX_READ_ONLY_BOOLEANS } from '../exec_contract';
+import type { AdminProvisionRequest, InitExec, ProvisionExec, RestoreconTarget } from '../exec_contract';
+import { MARIADB_LOCAL_HOST, NOLOGIN_SHELLS, SELINUX_READ_ONLY_BOOLEANS } from '../exec_contract';
 import type { AgentLayout, HostDeclaration, WebServer } from '../layout';
 import { ABSOLUTE_PATH_PATTERN, canonicalDeclaration, dedicatedEngineGroup, HOME_ROOT_MODE, MODES } from '../layout';
 import type { LockHandle } from '../lock';
@@ -40,7 +40,7 @@ import type { PathFacts, PinExpectation } from '../plan';
 import type { V1Values, V2Values } from './api_config';
 import { ApiConfigRefused, renderV1Config, renderV2Env, verifyV2RoundTrip } from './api_config';
 import { restartByHandLine } from './item_text';
-import { KEPT_DIR_NAME, RERUN_ENV_NAME, STAGE_DIR_NAME } from './constants';
+import { KEPT_DIR_NAME, MARIADB_TCP_PORT, RERUN_ENV_NAME, STAGE_DIR_NAME } from './constants';
 import { ensureDir, initTempPath, INIT_TEMP_SUFFIX } from './host_io';
 import { processGroupsOf } from './observe';
 import { PAIRING_PACKAGE_MODE } from './pair';
@@ -163,7 +163,12 @@ export interface ActContext {
   /** The OS row's package family: a2enmod/a2dismod are Debian-only. */
   readonly family: 'debian' | 'el';
   /** Typed BEFORE the first begin (spec §1.2 TTY); absent = nothing typed (no TTY, or aborted). */
-  readonly secrets: { readonly v2?: V2Values; readonly v1?: V1Values };
+  readonly secrets: {
+    readonly v2?: V2Values;
+    readonly v1?: V1Values;
+    /** What init creates in MariaDB itself before it writes the files (api_ask.ts ApiTyped.provision); absent on the by-hand path. */
+    readonly provision?: AdminProvisionRequest;
+  };
   /** Who "root" is for what act creates (0:0 in production; a scratch gate's own ids). */
   readonly root?: { readonly uid: number; readonly gid: number };
   readonly ports: ActPorts;
@@ -674,6 +679,78 @@ function apiConfig(ctx: ActContext, action: Extract<InitAction, { kind: 'v2_env'
   return { outcome: 'done', detail: secretMeta(ctx, action.path) };
 }
 
+/* ── the databases and the APIs' account (owner decision 2026-11-30) ────────────────── */
+
+/** What the step did to the account, as the journal names it. */
+const ACCOUNT_OUTCOMES = Object.freeze({ create: 'created', reset: 'password_set', keep: 'kept' } as const);
+
+/** The NAMES the journal holds of what was settled: the account and the databases — never a password, never a statement. */
+function accountNames(plan: AdminProvisionRequest | undefined): { user: string; databases: string[] } {
+  return plan === undefined ? { user: '-', databases: [] } : { user: plan.user, databases: [...plan.databases] };
+}
+
+/** Does MariaDB let `user` in through the socket with this password? (`SHOW GRANTS` as the account: the door of the last screen.) */
+function accountAnswers(ctx: ActContext, plan: AdminProvisionRequest, password: string): boolean {
+  return ctx.exec.mariadbShowGrants({ socket: plan.socket, host: MARIADB_LOCAL_HOST, port: String(MARIADB_TCP_PORT), user: plan.user, password }).code === 0;
+}
+
+/** The password typed for an account that keeps its own: the one about to be written into the API files. */
+function typedPassword(ctx: ActContext): string | undefined {
+  return ctx.secrets.v2?.password ?? ctx.secrets.v1?.password;
+}
+
+/**
+ * What the conversation settled for this step, held to what the plan showed: the request for the
+ * door, and the password the account is then proved with (the generated one, or the one typed
+ * for an account that keeps its own). A refusal when nothing was settled, or something else was.
+ */
+function settledAccount(ctx: ActContext, action: Extract<InitAction, { kind: 'mariadb_account' }>): { plan: AdminProvisionRequest; password: string } {
+  const plan = ctx.secrets.provision;
+  if (plan === undefined) {
+    throw new StepError('the MariaDB account was not settled before the first change (this step needs the answers given on a terminal)', { refused: true });
+  }
+  const detail = accountNames(plan);
+  if (plan.socket !== action.socket || plan.account !== action.account) {
+    throw new StepError('what was settled for the MariaDB account is not what the plan showed; nothing was sent to MariaDB', { refused: true, detail });
+  }
+  const password = plan.password ?? typedPassword(ctx);
+  if (password === undefined) throw new StepError(`no password was given for the MariaDB account ${plan.user}`, { refused: true, detail });
+  return { plan, password };
+}
+
+/** Why the door did not do it, by what it may say: no client, no answer in time, or MariaDB's error number and line — never its text. */
+function provisionRefusal(result: { readonly code: number; readonly stderr: string }): string {
+  if (result.code === 127) return 'this server has no MariaDB command-line client';
+  if (result.code === 124) return 'MariaDB did not answer in time';
+  return result.stderr === '' ? `the MariaDB client ended with exit ${result.code}` : `MariaDB answered ${result.stderr}`;
+}
+
+/**
+ * `api_config.database_account`: init creates in MariaDB what the API configuration files are
+ * about to name — each missing database, the read-only account, SELECT on those databases — then
+ * PROVES the account by connecting as it, before any file is written. Nothing here journals,
+ * prints or returns a password: the detail holds the account's and the databases' NAMES.
+ *   - `keep`: the typed password is checked FIRST; a wrong one changes nothing.
+ *   - a refusal by MariaDB is reported by its error number alone (the client's own text may
+ *     repeat the statement it was running).
+ */
+function mariadbAccount(ctx: ActContext, action: Extract<InitAction, { kind: 'mariadb_account' }>): StepDone {
+  const { plan, password } = settledAccount(ctx, action);
+  const detail = accountNames(plan);
+  const kept = plan.account === 'keep';
+  if (kept && !accountAnswers(ctx, plan, password)) {
+    throw new StepError(`MariaDB does not let ${plan.user} in with the password you typed; nothing was changed. Run init again and type it once more, or choose a new password for the account`, { refused: true, detail });
+  }
+  const result = ctx.exec.mariadbAdminProvision(plan);
+  if (result.code !== 0) {
+    throw new StepError(`init could not create the databases and the account ${plan.user} in MariaDB: ${provisionRefusal(result)}. The API configuration was not written`, { detail: { ...detail, exit: result.code } });
+  }
+  if (!accountAnswers(ctx, plan, password)) {
+    throw new StepError(`MariaDB took the statements but does not let ${plan.user} in with the password init ${kept ? 'was given' : 'gave it'}; the API configuration was not written. Run init again`, { detail });
+  }
+  return { outcome: 'done', detail: { ...detail, outcome: ACCOUNT_OUTCOMES[plan.account] } };
+}
+
 /* ── the web server (§5.9 modules, §5.10 operator files) ──────────────────────────── */
 
 /**
@@ -798,6 +875,9 @@ function beginDetail(ctx: ActContext, action: InitAction): Record<string, unknow
       return { units: action.units };
     case 'engine_group':
       return { group: action.group, user: action.user, ...(action.unit === null ? {} : { unit: action.unit }) };
+    case 'mariadb_account':
+      // The names only: the account and the databases (never the password, never a statement).
+      return { ...accountNames(ctx.secrets.provision), outcome: action.account };
     case 'v2_env':
     case 'v1_config':
       return { path: action.path, exists: ctx.lstat(action.path) !== null, temps: [initTempPath(action.path)] };
@@ -972,6 +1052,8 @@ function step(ctx: ActContext, item: Item, action: InitAction, state: RunState):
     }
     case 'engine_group':
       return engineGroupStep(ctx, action);
+    case 'mariadb_account':
+      return mariadbAccount(ctx, action);
     case 'v2_env':
     case 'v1_config':
       return apiConfig(ctx, action);

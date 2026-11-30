@@ -96,7 +96,7 @@ describe('the one database-name grammar', () => {
 	test('the statements init prints carry every such name between backticks, where none of its signs means anything', () => {
 		for (const name of NAMES.filter((each) => DATABASE_NAME.test(each))) {
 			expect(createDatabaseStatement(name)).toBe(
-				`CREATE DATABASE IF NOT EXISTS \`${name}\` CHARACTER SET utf8mb4;`,
+				`CREATE DATABASE IF NOT EXISTS \`${name}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;`,
 			);
 			const grants = readOnlyAccountStatements('web_ro', ['localhost'], [name]).join('\n');
 			// `_` is the one sign a GRANT pattern reads apart: written `\_`. Nothing else is touched.

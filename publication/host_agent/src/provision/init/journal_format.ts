@@ -107,6 +107,8 @@ export const DETAIL_KEYS: Readonly<Record<string, DetailShape>> = Object.freeze(
   databasesV2: 'words',
   databaseV1: 'word',
   apiEntity: 'word',
+  // what init created in MariaDB (act.ts mariadbAccount): the NAMES — never a password (the account is `user`, what was done `outcome`)
+  databases: 'words',
   reason: 'text',
   previous: 'previous',
   remove: 'specs',

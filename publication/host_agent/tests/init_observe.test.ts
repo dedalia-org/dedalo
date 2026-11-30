@@ -764,6 +764,45 @@ describe('observeHostWide — a local MariaDB (B4: the v1 transport default)', (
     const facts = observeHostWide({ apis: 'v1_and_v2', instance: 'museum_org' }, ports(debianApacheHost()));
     expect(facts.mariadb.tcp3306).toBe(facts.ports.includes(3306));
   });
+
+  test('is init its administrator? (owner decision 2026-11-30) — asked through the socket file found, three read-only questions; never asked without one', () => {
+    const asked = (host: ReturnType<typeof debianApacheHost>) => host.calls.filter(call => call.name.startsWith('mariadbAdmin')).map(call => [call.name, ...call.args]);
+    // No socket file: nothing is asked of MariaDB.
+    const none = debianApacheHost();
+    expect(observeHostWide({ apis: 'v1_and_v2', instance: 'museum_org' }, ports(none)).mariadb.admin).toEqual({ reachable: false, reason: 'no_socket' });
+    expect(asked(none)).toEqual([]);
+    // root through the socket file: the administrator, with what MariaDB holds.
+    const admin = debianApacheHost();
+    put(admin, '/run/mysqld/mysqld.sock', null, SOCKET);
+    Object.assign(admin.handlers, {
+      mariadbAdminDatabases: () => r('information_schema\nmysql\nweb_museum\n'),
+      mariadbAdminGrants: () => r("GRANT ALL PRIVILEGES ON *.* TO `root`@`localhost` IDENTIFIED VIA mysql_native_password USING 'invalid' OR unix_socket WITH GRANT OPTION\n"),
+      mariadbAdminAccounts: () => r('mariadb.sys\nmuseum_ro\nroot\n'),
+    } satisfies Handlers);
+    expect(observeHostWide({ apis: 'v1_and_v2', instance: 'museum_org' }, ports(admin)).mariadb.admin).toEqual({
+      reachable: true,
+      databases: ['information_schema', 'mysql', 'web_museum'],
+      accounts: ['mariadb.sys', 'museum_ro', 'root'],
+    });
+    expect(asked(admin)).toEqual([
+      ['mariadbAdminDatabases', '/run/mysqld/mysqld.sock'],
+      ['mariadbAdminGrants', '/run/mysqld/mysqld.sock'],
+      ['mariadbAdminAccounts', '/run/mysqld/mysqld.sock'],
+    ]);
+    // root has a password there: said as that, and the two later questions are not asked.
+    const refused = debianApacheHost();
+    put(refused, '/run/mysqld/mysqld.sock', null, SOCKET);
+    refused.handlers.mariadbAdminDatabases = () => r('', 1, "ERROR 1698 (28000): Access denied for user 'root'@'localhost'");
+    expect(observeHostWide({ apis: 'v1_and_v2', instance: 'museum_org' }, ports(refused)).mariadb.admin).toEqual({ reachable: false, reason: 'refused' });
+    expect(asked(refused)).toEqual([['mariadbAdminDatabases', '/run/mysqld/mysqld.sock']]);
+    // A door that throws is "no answer": the observation of the host does not fail with it.
+    const thrown = debianApacheHost();
+    put(thrown, '/run/mysqld/mysqld.sock', null, SOCKET);
+    thrown.handlers.mariadbAdminDatabases = () => {
+      throw new Error('exec: the MariaDB option directory base is not absolute');
+    };
+    expect(observeHostWide({ apis: 'v1_and_v2', instance: 'museum_org' }, ports(thrown)).mariadb.admin).toEqual({ reachable: false, reason: 'no_answer' });
+  });
 });
 
 describe('observeHostWide — Debian 12 nginx, the guide\'s hand map', () => {

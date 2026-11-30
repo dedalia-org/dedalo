@@ -640,7 +640,7 @@ describe('the last screen', () => {
 		expect(asked).toEqual(['web_ro']);
 		expect(screen[0]).toBe('the MariaDB account web_ro can only read (SELECT): as it should be');
 		expect(screen[1]).toStartWith('WARNING: the MariaDB database web_museo does not exist yet.');
-		expect(screen).toContain('    CREATE DATABASE IF NOT EXISTS `web_museo` CHARACTER SET utf8mb4;');
+		expect(screen).toContain('    CREATE DATABASE IF NOT EXISTS `web_museo` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;');
 		expect(screen.join('\n')).not.toContain('REVOKE');
 		for (const row of screen) expect(jargonIn(row), row).toEqual([]);
 	});

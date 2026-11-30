@@ -54,7 +54,7 @@ const CODE = 'web-user-code-123';
 describe('every typed question explains itself (clarity plan §3.2, held for what is not an item)', () => {
 	test('the table: a label, and a why that is an explanation — never blank, never the label again', () => {
 		const rows = allApiQuestions();
-		expect(rows).toHaveLength(13);
+		expect(rows).toHaveLength(14);
 		expect(rows.flatMap(questionProblems)).toEqual([]);
 		expect(new Set(rows.map((row) => row.label)).size).toBe(rows.length);
 	});
@@ -299,14 +299,14 @@ describe('one conversation for both APIs', () => {
 		await run.typed;
 		expect(sockets).toEqual(['/run/mysqld/mysqld.sock']);
 		const said = run.said.map((line) => line.trim());
-		expect(said).toContain('CREATE DATABASE IF NOT EXISTS `web_b` CHARACTER SET utf8mb4;');
+		expect(said).toContain('CREATE DATABASE IF NOT EXISTS `web_b` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;');
 		expect(said.some((line) => line.startsWith('CREATE DATABASE IF NOT EXISTS `web_a`'))).toBe(false);
 		expect(said.some((line) => line.startsWith('The database web_a exists in this MariaDB'))).toBe(true);
 		expect(
 			said.some((line) => line.startsWith('The database web_b does not exist in this MariaDB yet')),
 		).toBe(true);
 		// the statement comes before the password is asked, with the account's own
-		const create = said.indexOf('CREATE DATABASE IF NOT EXISTS `web_b` CHARACTER SET utf8mb4;');
+		const create = said.indexOf('CREATE DATABASE IF NOT EXISTS `web_b` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;');
 		expect(create).toBeLessThan(said.findIndex((line) => line.startsWith('CREATE USER')));
 		// nothing new is ASKED
 		expect(asked(run.prompter)).toEqual([P.v2.user, P.v2.password, P.v1.webUserCode]);
@@ -316,7 +316,7 @@ describe('one conversation for both APIs', () => {
 		const silent = converse({ databases: { v2: ['web_a'], v1: 'web_a' }, existing: () => null });
 		await silent.typed;
 		expect(silent.said.map((line) => line.trim())).toContain(
-			'CREATE DATABASE IF NOT EXISTS `web_a` CHARACTER SET utf8mb4;',
+			'CREATE DATABASE IF NOT EXISTS `web_a` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;',
 		);
 		expect(silent.said.some((line) => line.includes('init could not ask this MariaDB whether the database web_a exists'))).toBe(true);
 
@@ -336,7 +336,7 @@ describe('one conversation for both APIs', () => {
 		await network.typed;
 		expect(calls).toBe(0); // no local socket: init cannot be MariaDB's administrator there
 		expect(network.said.map((line) => line.trim())).toContain(
-			'CREATE DATABASE IF NOT EXISTS `web_a` CHARACTER SET utf8mb4;',
+			'CREATE DATABASE IF NOT EXISTS `web_a` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;',
 		);
 	});
 
