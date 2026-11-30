@@ -1042,6 +1042,16 @@
 				color: @color_grey_4;
 				font-variant-numeric: tabular-nums;
 
+				// phone: stays a TABLE at its content width. tool_responsive's
+				// last-resort `table {display:block; max-width:100%}` crushed the
+				// columns to the screen (a link cell 17px wide); this grid already
+				// scrolls inside .export_data_container, its own box
+				@media screen and (max-width: @width_break_point_phone) {
+					display: table;
+					max-width: none;
+					overflow-x: visible;
+				}
+
 				// sticky header
 				.row_header > th {
 					position: sticky;

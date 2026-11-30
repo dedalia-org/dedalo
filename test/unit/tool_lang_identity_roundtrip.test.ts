@@ -2019,11 +2019,32 @@ else {
 			);
 			for (const [alias, examples] of Object.entries(ALIASES)) {
 				for (const example of examples) {
+					// the alias's OWN pattern matches the example whole (not a vacuous example)
+					expect(
+						example.match(tr.get_mark_pattern(alias) as RegExp),
+						`${alias} own: ${example}`,
+					).toEqual([example]);
 					expect(
 						B.extract_dedalo_marks(`a ${example} b`).map((item: { mark: string }) => item.mark),
 						`${alias}: ${example}`,
 					).toEqual([example]);
 				}
+			}
+			// person_tag at its edges: the alias and the shield agree on every boundary — what
+			// person_tag scans, the pipeline shields whole; what it refuses, nothing half-shields
+			const label22 = 'L'.repeat(22);
+			for (const [tag, scanned] of [
+				[`[person-a-123456-${label22}-data::data]`, true], // 6-digit id, 22-char label
+				['[person-a-1234567-Ana-data::data]', false], // 7-digit id
+				[`[person-a-12-${label22}L-data::data]`, false], // 23-char label
+				['[person-a-12-An-a-data::data]', false], // '-' in the label
+			] as const) {
+				const own = tag.match(tr.get_mark_pattern('person_tag') as RegExp);
+				const shielded = B.extract_dedalo_marks(`a ${tag} b`).map(
+					(item: { mark: string }) => item.mark,
+				);
+				expect([tag, own], 'person_tag scan').toEqual([tag, scanned ? [tag] : null]);
+				expect([tag, shielded], 'shield').toEqual([tag, scanned ? [tag] : []]);
 			}
 			// the worker's copy is the same list
 			expect(B.mark_pattern_sources().map((item: { source: string }) => item.source)).toEqual(

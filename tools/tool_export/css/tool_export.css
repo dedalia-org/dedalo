@@ -812,6 +812,13 @@
   color: var(--color_grey_4);
   font-variant-numeric: tabular-nums;
 }
+@media screen and (max-width: 600px) {
+  .wrapper_tool.tool_export > .content_data > .export_data_container .export_flat_table {
+    display: table;
+    max-width: none;
+    overflow-x: visible;
+  }
+}
 .wrapper_tool.tool_export > .content_data > .export_data_container .export_flat_table .row_header > th {
   position: sticky;
   top: 0;

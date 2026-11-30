@@ -74,6 +74,13 @@ export type ToolPhoneProbe =
 			 * buttons are never rendered, and a break in them passes unseen.
 			 */
 			queue_file?: boolean;
+			/**
+			 * The clicks a user makes on the OPENED tool before it is judged, then the
+			 * selector that must become visible: a pane that is hidden until the user
+			 * acts (tool_export's pager shows only once a preview page is loaded) is
+			 * otherwise never measured.
+			 */
+			after_open?: { clicks: string[]; wait: string };
 	  }
 	| {
 			kind: 'button';
@@ -173,7 +180,15 @@ export const PHONE_CASES: Record<string, ToolPhoneProbe> = {
 		url: 'tipo=test3&mode=list&menu=false',
 		clicks: ['.error_report_edge_tab'],
 	},
-	tool_export: test3Section(),
+	// run an export so its preview page loads: the pager (« ‹ › », a tap target each) is
+	// hidden until then (RCD-04 review of fb44472be6, #1)
+	tool_export: {
+		...test3Section(),
+		after_open: {
+			clicks: ['.activate_all_columns', '.button_export'],
+			wait: '.export_pager:not(.hide) .pager_button',
+		},
+	},
 	tool_hierarchy: {
 		// hierarchy1/244 = `lg`, the CORE hierarchy every install seed ships (its registry
 		// record is in install/db/seed/matrix_hierarchy_main.copy.gz; install_seed_drift

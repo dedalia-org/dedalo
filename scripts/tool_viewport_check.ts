@@ -402,6 +402,22 @@ try {
 					await new Promise((r) => setTimeout(r, 300));
 				}
 			}
+			// a pane hidden until the user acts: make those clicks, wait for it to show
+			const afterOpen = (probe as { after_open?: { clicks: string[]; wait: string } }).after_open;
+			if (afterOpen) {
+				for (const selector of afterOpen.clicks) {
+					await toolPage
+						.click(`.wrapper_tool.${tool} ${selector}`)
+						.catch(() => problems.push(`after_open: no ${selector} to click`));
+				}
+				await toolPage
+					.waitForSelector(`.wrapper_tool.${tool} ${afterOpen.wait}`, {
+						visible: true,
+						timeout: 60_000,
+					})
+					.catch(() => problems.push(`after_open: ${afterOpen.wait} never shown`));
+				await toolPage.waitForNetworkIdle({ idleTime: 500, timeout: 20_000 }).catch(() => {});
+			}
 			problems.push(...(await judge(toolPage, tool, toolPage === opener, opened.root)));
 			if (shotsDir)
 				await toolPage.screenshot({ path: join(shotsDir, `${tool}.png`), fullPage: true });
