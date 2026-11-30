@@ -1188,6 +1188,18 @@ describe('case 9b: a refused provision apply answered `manual` stops what depend
     expect(refusal).toContain(
       'they wait for provision apply is refused, which you chose to do by hand',
     );
+    // Review C9 #7: the summary before acting names what the run WILL do — a change held back by
+    // that blocking manual answer is not under "init will do" (it was, though the run then did not).
+    const summaries = w.out.filter(line => /^provision init: (init will do|you decide|only you can do)/.test(line));
+    expect(summaries.length).toBeGreaterThan(0);
+    for (const line of summaries) {
+      // "init will do: …" up to the next part (titles hold dots: a path, a domain).
+      const willDo = line.startsWith('provision init: init will do: ') ? (line.slice('provision init: init will do: '.length).split(/\. (?:you decide|only you can do): /)[0] ?? '') : '';
+      expect(willDo).not.toContain(`write ${join(w.layout.state.apis.v2.shared, 'v2.env')}`);
+    }
+    expect(summaries.some(line => line.includes('only you can do: provision apply is refused'))).toBe(true);
+    // not vacuous: the summary does name what the run will do (the independent changes)
+    expect(summaries.some(line => line.startsWith('provision init: init will do: '))).toBe(true);
   });
 });
 
@@ -1843,6 +1855,25 @@ describe("the socket group: the work system's installer put www-data in the acco
     const status = w.host.procFiles.get(`/proc/${w.host.unitProps.get('dedalo-ts')?.MainPID}/status`) ?? '';
     return (/^Groups:\t(.*)$/m.exec(status)?.[1] ?? '').trim().split(' ').map(Number);
   };
+
+  // Review C9 #2: a run that created the group and joined the account, then FAILED later: the exit-4
+  // undo takes the member out BEFORE the group goes (gpasswd -d, then groupdel), newest first.
+  test('created + joined, then a later step fails: the undo holds gpasswd -d then groupdel, in that order, newest first', async () => {
+    const w = museum();
+    // A step AFTER the group's (the restart is the group step's own): the web server dies at its reload.
+    w.reloadKills = (unit) => unit === 'apache2';
+    expect(await init(w, firstRun(w, PANEL_DRAFT))).toBe(EXIT.FAILED);
+    expect(socketCalls(w).slice(0, 2)).toEqual([`groupadd ${GROUP}`, `usermod -aG ${GROUP} ded_museo`]);
+    const undoAt = w.out.indexOf('to undo what this run changed — ONLY if you abandon the install (a re-run keeps these changes and goes on; do not run them to finish):');
+    expect(undoAt).toBeGreaterThan(-1);
+    const undo = w.out.slice(undoAt + 1).filter(line => line.startsWith('  $ ')).map(line => line.slice(4));
+    const accounts = undo.filter(line => /^(userdel|groupdel|gpasswd) /.test(line));
+    const ours = accounts.filter(line => line.endsWith(GROUP));
+    expect(ours).toEqual([`gpasswd -d ded_museo ${GROUP}`, `groupdel ${GROUP}`]);
+    // Newest first: the group (created after the instance's accounts) comes before their lines.
+    expect(accounts.indexOf(`gpasswd -d ded_museo ${GROUP}`)).toBe(0);
+    expect(accounts.slice(2).every(line => !line.endsWith(GROUP))).toBe(true);
+  });
 
   test('converges: the group created, ONLY the account added, Dédalo restarted, the pairing run after it — and www-data exactly as it was', async () => {
     const w = museum();
@@ -3100,6 +3131,38 @@ describe('init creates the databases and the read-only account itself, where it 
       expect(block).toContain('I know its password: I will type it (recommended)');
       expect(block).toContain('Give it a new password');
       expect(block).toContain('--decide api_config.database_account=<keep | reset>');
+    });
+
+    // Review C9 #1/#3: MariaDB stopped when the KEPT password is proved (SHOW GRANTS as the account
+    // answers ERROR 2002): not "does not let … in with the password you typed" (a refusal, asking a
+    // correct password again) — MariaDB is not running, the unit named, the next run tries again.
+    test('keep, MariaDB stopped at the password proof (ERROR 2002): "MariaDB is not running", a failure not a refusal, nothing sent; the next run asks no by-hand question', async () => {
+      const w = adminHost({ test_ro: THEIRS });
+      operate(w, { 'api_config.database_account': 'keep' }, { [P.v2.existingPassword]: THEIRS });
+      w.host.grantsOverride = { code: 1, stdout: '', stderr: 'ERROR 2002 (HY000): Can\'t connect to local server through socket' };
+      expect(await init(w, firstRun(w, DRAFTED))).toBe(EXIT.FAILED);
+      const said = w.err.join('\n');
+      expect(said).toContain('[failed] api_config.database_account: MariaDB is not running: it did not answer through its socket file /run/mysqld/mysqld.sock (ERROR 2002), so nothing was sent to it and the API configuration was not written. Start it — systemctl start mariadb — then run init again');
+      expect(said).not.toContain('does not let test_ro in with the password you typed');
+      expect(said).not.toMatch(/by hand/);
+      expect(w.host.adminProvisionCalls).toEqual([]);
+      w.host.grantsOverride = null;
+      w.out.length = 0;
+      w.prompter = scriptedPrompter({ interactive: false });
+      await init(w, [...firstRun(w, DRAFTED), '--dry-run']);
+      expect(w.out.join('\n')).not.toContain('MariaDB refused it in an earlier run');
+    });
+
+    test("the unit named is the one systemd has loaded: a host whose MariaDB unit is 'mysql' ('mariadb' not-found) is told 'systemctl start mysql'", async () => {
+      const w = adminHost({ test_ro: THEIRS });
+      w.host.unitProps.delete('mariadb');
+      w.host.unitProps.set('mysql', { LoadState: 'loaded', ActiveState: 'inactive' });
+      operate(w, { 'api_config.database_account': 'keep' }, { [P.v2.existingPassword]: THEIRS });
+      w.host.grantsOverride = { code: 1, stdout: '', stderr: 'ERROR 2002' };
+      expect(await init(w, firstRun(w, DRAFTED))).toBe(EXIT.FAILED);
+      const said = w.err.join('\n');
+      expect(said).toContain('Start it — systemctl start mysql — then run init again');
+      expect(said).not.toContain('systemctl start mariadb');
     });
 
     test('keep (the recommended answer): only its password is asked, checked against MariaDB FIRST; no statement names a password', async () => {
@@ -5036,7 +5099,11 @@ describe('a shared media root that resolves to a path with a space and an accent
     expect(text).toContain("$ setfacl -m u:test_agent:x '/home/ded museo'");
     expect(text).toContain(`$ setfacl -m u:test_agent:rx '${REAL}'`);
     expect(text).toContain("instance 'test' is right; nothing was changed");
-    // The door was never handed the path it refuses (it refuses before it spawns: no call is recorded for it).
+    // Review C9 #5 (the old 'never handed' line was empty by the fake's construction): the door IS
+    // handed the path, refuses it before it spawns (it throws), and the run reports that level as
+    // not judged (the line above) instead of dying. Attempts are recorded before the door's check.
+    const refused = w.host.accessAttempts.filter(call => /[^\x21-\x7e]/.test(call.path));
+    expect(refused.map(call => call.path)).toContain('/home/ded museo');
     expect(w.host.accessCalls.filter(call => /[^\x21-\x7e]/.test(call.path))).toEqual([]);
   });
 });

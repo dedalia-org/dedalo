@@ -13,6 +13,8 @@ import {
 	grantsLines,
 	judgeDatabases,
 	judgeGrants,
+	MARIADB_NOT_REACHED,
+	mariadbNotReached,
 	parseDatabases,
 	parseGrants,
 	patternMatches,
@@ -533,5 +535,26 @@ describe('applying the printed statements: SELECT survives on every needed datab
 		apply(rows, "GRANT SELECT ON `web\\_museo`.* TO 'web_ro'@'localhost'");
 		apply(rows, "REVOKE ALL PRIVILEGES ON `web\\_museo`.* FROM 'web_ro'@'localhost'");
 		expect(reads(rows, 'web_museo')).toBe(false);
+	});
+});
+
+// Review C9 #3c: what counts as "MariaDB not reached" — a failure that tries again by itself, never a refusal.
+describe('mariadbNotReached: the client errors that mean MariaDB never answered', () => {
+	test.each([
+		["ERROR 2002 (HY000): Can't connect to local server through socket", true],
+		["ERROR 2003 (HY000): Can't connect to MySQL server", true],
+		['ERROR 2006 (HY000): MySQL server has gone away', true],
+		['ERROR 2013 (HY000): Lost connection to server during query', true],
+		['MariaDB answered ERROR 2002', true], // the sentence an older run journaled
+		["ERROR 1045 (28000): Access denied for user 'x'@'localhost'", false],
+		['ERROR 1396 (HY000) at line 3: Operation CREATE USER failed', false],
+		['ERROR 1819 (HY000): Your password does not satisfy the current policy', false],
+		['ERROR 20021', false],
+		['', false],
+	] as const)('%s → %p', (text, reached) => {
+		expect(mariadbNotReached(text)).toBe(reached);
+	});
+	test('the set is exactly 2002, 2003, 2006, 2013', () => {
+		expect([...MARIADB_NOT_REACHED]).toEqual([2002, 2003, 2006, 2013]);
 	});
 });

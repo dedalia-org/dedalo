@@ -183,6 +183,15 @@ describe('renderLists: three lists, whole, in order', () => {
     );
   });
 
+  test('review C9 #7: a change the run will NOT do (dropped by a skip, held back by a blocking manual) is never under "init will do"', () => {
+    expect(leftLine(items, true, new Map(), new Set(['accounts.agent']))).toBe(
+      'you decide: reference the include from the vhost; let httpd into the home',
+    );
+    expect(leftLine(items, true, new Map([['web.vhost_reference', 'act']]), new Set(['web.vhost_reference']))).toBe(
+      'init will do: create the agent user. you decide: let httpd into the home',
+    );
+  });
+
   test('C9 S4 F7: an ANSWERED decision is no longer "you decide" — act joins what init will do, manual what only you can do', () => {
     expect(leftLine(items, true, new Map([['web.vhost_reference', 'act'], ['selinux.home_traverse', 'boolean']]))).toBe(
       'init will do: create the agent user; reference the include from the vhost; let httpd into the home',

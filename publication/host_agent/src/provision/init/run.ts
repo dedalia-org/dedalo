@@ -1314,7 +1314,13 @@ async function act(a: ActWorld, items: readonly Item[]): Promise<ActReport> {
  */
 function printReport(sinks: Sinks, items: readonly Item[], answers: ReadonlyMap<string, string>, terminal: boolean): void {
   for (const line of renderLists(items, { answers, interactive: terminal })) sinks.out(line);
-  sinks.out(`provision init: ${leftLine(items, terminal, answers)}`);
+  sinks.out(`provision init: ${leftLine(items, terminal, answers, notDoneThisRun(items, answers))}`);
+}
+
+/** The listed changes this run will NOT do with these answers: dropped by a skip (its cascade), or held back by a blocking manual — the run's own resolution. */
+function notDoneThisRun(items: readonly Item[], answers: ReadonlyMap<string, string>): ReadonlySet<string> {
+  const resolution = resolve(items, answers);
+  return new Set([...resolution.dropped, ...heldBackByManual(resolution.acts, resolution.manual, items)].map(item => item.id));
 }
 
 /**

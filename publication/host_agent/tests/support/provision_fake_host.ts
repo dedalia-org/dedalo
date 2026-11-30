@@ -743,6 +743,8 @@ export class FakeInitHost extends FakeHost implements InitIo {
   /** accessAs: `<user>:<path>` pairs an ACL grants (what the permission bits do not show). */
   aclGrants = new Set<string>();
   accessCalls: AccessRequest[] = [];
+  /** Every request HANDED to the door, recorded before its argv check (a refused one included). */
+  accessAttempts: AccessRequest[] = [];
   readonly mounts: MountRow[] = [
     { mountPoint: '/', fsType: 'ext4', readOnly: false, noexec: false, seclabel: false, context: null },
   ];
@@ -752,6 +754,8 @@ export class FakeInitHost extends FakeHost implements InitIo {
    * MARIADB_SOCKET_CANDIDATES is planted) — so the MariaDB questions are asked, as these hosts always
    * were. A gate of the missing-MariaDB prerequisite (compare host.mariadb) deletes this entry.
    */
+  /** Every `SHOW GRANTS` answers this (e.g. ERROR 2002: MariaDB stopped) whatever the model holds; null = the model / grantsResult. */
+  grantsOverride: { code: number; stdout: string; stderr: string } | null = null;
   readonly unitProps = new Map<string, Record<string, string>>([['mariadb', { LoadState: 'loaded', ActiveState: 'active' }]]);
   readonly candidateUnits: string[] = [];
   /** Candidate units listed `loaded inactive dead` (a stopped unit systemd keeps loaded); every other one is listed running. */
@@ -1002,6 +1006,7 @@ export class FakeInitHost extends FakeHost implements InitIo {
         // The password is in grantsCalls only (a gate asserts it is nowhere else).
         this.calls.push(`show grants ${request.user}`);
         this.grantsCalls.push(request);
+        if (this.grantsOverride !== null) return this.grantsOverride;
         if (this.mariadbModel === null) return this.grantsResult;
         const account = this.modelAccount(request);
         if (account === null) return { code: 1, stdout: '', stderr: "ERROR 1045 (28000): Access denied for user 'x'@'localhost' (using password: YES)" };
@@ -1046,6 +1051,7 @@ export class FakeInitHost extends FakeHost implements InitIo {
         return { code: 0, stdout: '', stderr: '' };
       },
       accessAs: request => {
+        this.accessAttempts.push(request);
         // The real door judges every value before it spawns, and THROWS (exec.ts accessAsArgv): so does this one.
         accessAsArgv(request);
         this.calls.push(`access as ${request.user} ${request.need} ${request.path}`);

@@ -4,9 +4,13 @@
  * site's spec URL — v2 had already switched that off, v1 had not).
  *
  * Measured on the options the page REALLY passes: its inline script is run against a recording
- * stand-in for SwaggerUIBundle, then `window.onload` fires. The option name is checked against
- * the vendored bundle, so an upgrade that renames it is red instead of silently ignored.
- * Plus: the page names no absolute URL in its markup (it loads only its vendored copy).
+ * stand-in for SwaggerUIBundle, then `window.onload` fires. Whether the vendored bundle READS that
+ * option is checked by SPELLING (a minified bundle cannot be run here): its three read sites as
+ * this version writes them — the config destructuring, the validator's default address, and the
+ * nullable caster that lets null switch it off. An upgrade that rewrites any of them is red and
+ * must be looked at again; it is not proof the option is honoured at run time.
+ * Plus: the page names no absolute URL in its markup — a census FLOORED by the relative addresses
+ * it must have read (the vendored bundle, preset and stylesheet).
  * The v2 twin: publication/server_api/v2/tests/docs-no-third-party.test.ts.
  */
 import { describe, expect, test } from 'bun:test';
@@ -42,11 +46,22 @@ describe('publication API v1 docs: Swagger UI reaches no server of the vendor', 
 		expect(calls[0]!.validatorUrl).toBeNull();
 		// the spec is this site's own (not vacuous: the stand-in really ran the page's onload)
 		expect(String(calls[0]!.url).startsWith('https://archive.example.org/api/v1/docu/ui/json/json.php')).toBe(true);
-		expect(readFileSync(join(UI, 'swagger-ui', 'swagger-ui-bundle.js'), 'utf-8')).toContain('validatorUrl');
 	});
 
-	test('no absolute URL in the markup', () => {
-		const absolute = [...page.matchAll(/\b(?:href|src|action)\s*=\s*["']?\s*((?:[a-z][a-z0-9+.-]*:)?\/\/[^"'\s>]*)/gi)].map(match => match[1]);
+	test("the vendored bundle's read sites of validatorUrl, by spelling (see the header: a presence check of three sites, not a run)", () => {
+		const bundle = readFileSync(join(UI, 'swagger-ui', 'swagger-ui-bundle.js'), 'utf-8');
+		// the config read: `{validatorUrl:x}=getConfigs()`
+		expect(bundle).toMatch(/\{validatorUrl:\w+\}=\w+\(\)/);
+		// what it reaches when not switched off
+		expect(bundle).toContain('validatorUrl:"https://validator.swagger.io/validator"');
+		// null is a value the option takes
+		expect(bundle).toContain('validatorUrl:{typeCaster:nullable_string}');
+	});
+
+	test('no absolute URL in the markup — and the walk read the page (its vendored addresses are seen)', () => {
+		const addresses = [...page.matchAll(/\b(?:href|src|action)\s*=\s*["']\s*([^"'\s>]*)/gi)].map(match => match[1] as string);
+		expect(addresses).toEqual(expect.arrayContaining(['./swagger-ui/swagger-ui-bundle.js', './swagger-ui/swagger-ui-standalone-preset.js', './swagger-ui/swagger-ui.css']));
+		const absolute = addresses.filter(address => /^(?:[a-z][a-z0-9+.-]*:)?\/\//i.test(address));
 		expect(absolute).toEqual([]);
 	});
 });
