@@ -784,6 +784,7 @@
 	"publication_hosts_draft_engine_group_help": "تجویز کردہ نام برقرار رکھیں: رہنمائی والی تنصیب یہ گروپ بناتی ہے اور اس میں صرف وہ اکاؤنٹ ڈالتی ہے جو Dédalo چلاتا ہے۔ اس اکاؤنٹ کا اپنا گروپ استعمال نہ کریں: ویب سرور اس میں شامل ہے۔",
 	"publication_hosts_draft_instance": "انسٹینس",
 	"publication_hosts_draft_layout": "ترتیب",
+	"publication_hosts_draft_layout_help": "اشاعتی سرور پر ایجنٹ، اس کا Bun اور اس کا ڈیٹا کہاں رکھا جائے۔ سائٹ کا ہوم: ویب سائٹ کی اپنی ڈائریکٹری کے اندر (/home/<domain>، یا جہاں سے اس کا ورچوئل ہوسٹ اسے پیش کرتا ہے)؛ تب رہنما تنصیب وہ ڈائریکٹری root کو دے دیتی ہے، اور ایسا کرنے سے پہلے پوچھتی ہے۔ /opt اور /srv: سسٹم ڈائریکٹریوں میں، اس Dédalo کے ساتھ جسے اس کے انسٹالر نے قائم کیا؛ ویب سائٹ کی ڈائریکٹری کو نہیں چھیڑا جاتا۔ جب اس سرور کا اپنا Dédalo اسی طرح نصب ہو تو «تجویز» /opt اور /srv چنتا ہے۔",
 	"publication_hosts_draft_layout_home": "/home/<domain> (سائٹ کا ہوم)",
 	"publication_hosts_draft_layout_system": "/opt اور /srv",
 	"publication_hosts_draft_listen": "ایجنٹ یہاں سنتا ہے",

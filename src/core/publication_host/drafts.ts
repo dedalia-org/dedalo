@@ -800,12 +800,18 @@ export interface ProposalInput {
 	 * the host does not tell (a developer checkout, two machines), and the proposal is Apache.
 	 */
 	webServer?: 'apache' | 'nginx' | null;
+	/**
+	 * one machine: this work system was set up by Dédalo's installer, in the system directories
+	 * (work_web_server.ts workInstallInstance names its instance). false or absent: the host does
+	 * not tell (a checkout run from a home, two machines).
+	 */
+	systemInstall?: boolean;
 }
 
 /**
  * The draft the form starts from: init's own proposals (draft.ts DEFAULTS) for this instance,
  * the next free v2 port among the drafts on that machine, the next free TLS port on that
- * address, and the default layout (/home/<domain>). Never stored: the operator edits, then saves.
+ * address, and the layout this server's own Dédalo suggests (proposedLayout). Never stored: the operator edits, then saves.
  * A domain it cannot derive from is refused (DraftInvalid on `site.domain`, proposalDomainProblem),
  * never answered with empty names.
  */
@@ -819,7 +825,7 @@ export function proposeDraft(
 	const { listen, v2Port } = proposedListen(input, context);
 	const draft: PanelDraft = {
 		instance,
-		layout: 'home',
+		layout: proposedLayout(input),
 		apis: input.apis,
 		listen,
 		agent_user: DEFAULTS.agentUser(instance),
@@ -837,6 +843,25 @@ export function proposeDraft(
 	const databases = proposedDatabases(input);
 	if (databases !== null) draft.databases = databases;
 	return { name: instance, draft };
+}
+
+/**
+ * WHERE THE PUBLICATION HOST'S OWN FILES GO (C8 S3 F2: the form offered "home" on a server whose
+ * Dédalo lives in /opt and /srv, and said nothing of what the choice means).
+ *
+ * `system` on ONE machine whose work system Dédalo's installer set up: that server already
+ * keeps Dédalo in the system directories (/opt/dedalo, /srv/dedalo/<instance>, root's, with a
+ * service account), so the agent, its Bun and its state go beside them (/opt and /srv
+ * …/dedalo_publication_host) — and the guided install never has to make the WEBSITE's home
+ * directory root's, which the home layout needs (root runs the Bun and the agent from beneath
+ * it) and asks for with a typed confirmation.
+ * `home` otherwise — a work system run from a home directory (a checkout, a hand-made service:
+ * the server is laid out by homes, and the guided install finds the site's from its virtual
+ * host), and two machines (the other server is not this one's to know; `home` is init's own
+ * default there).
+ */
+function proposedLayout(input: Pick<ProposalInput, 'machines' | 'systemInstall'>): PanelDraft['layout'] {
+	return input.machines === 'one' && input.systemInstall === true ? 'system' : 'home';
 }
 
 /**

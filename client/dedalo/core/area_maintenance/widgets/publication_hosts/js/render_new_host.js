@@ -798,8 +798,8 @@ const render_draft_form = function (self, parent, body_response) {
 	const text_field = (path, label_text, help_text) => {
 		inputs[path] = labelled(fields, path, label_text, 'input', help_text);
 	};
-	const select_field = (path, label_text, options) => {
-		const select = labelled(fields, path, label_text, 'select');
+	const select_field = (path, label_text, options, help_text) => {
+		const select = labelled(fields, path, label_text, 'select', help_text);
 		for (const [option_value, option_text] of options) {
 			const option = ui.create_dom_element({
 				element_type: 'option',
@@ -845,10 +845,18 @@ const render_draft_form = function (self, parent, body_response) {
 
 	text_field('name', get_label.publication_hosts_draft_name || 'Host name (in this panel)');
 	text_field('instance', get_label.publication_hosts_draft_instance || 'Instance');
-	select_field('layout', get_label.publication_hosts_draft_layout || 'Layout', [
-		['home', get_label.publication_hosts_draft_layout_home || '/home/<domain> (the site home)'],
-		['system', get_label.publication_hosts_draft_layout_system || '/opt and /srv'],
-	]);
+	// what the choice MEANS, under it (C8 S3 F2: two bare paths said nothing of the consequence);
+	// Propose sets it from how this server's own Dédalo is installed (drafts.ts proposedLayout)
+	select_field(
+		'layout',
+		get_label.publication_hosts_draft_layout || 'Layout',
+		[
+			['home', get_label.publication_hosts_draft_layout_home || '/home/<domain> (the site home)'],
+			['system', get_label.publication_hosts_draft_layout_system || '/opt and /srv'],
+		],
+		get_label.publication_hosts_draft_layout_help ||
+			"Where the agent, its Bun and its data go on the publication server. Site home: inside the website's own directory (/home/<domain>, or where its virtual host serves from); the guided install then gives that directory to root, and asks before it does. /opt and /srv: in the system directories, beside a Dédalo set up by its installer; the website's directory is not touched. Propose picks /opt and /srv when this server's own Dédalo is installed that way.",
+	);
 	text_field(
 		'site.home',
 		get_label.publication_hosts_draft_site_home ||

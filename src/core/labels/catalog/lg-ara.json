@@ -784,6 +784,7 @@
 	"publication_hosts_draft_engine_group_help": "أبقِ الاسم المقترح: التثبيت الموجَّه ينشئ هذه المجموعة ويضع فيها فقط الحساب الذي يشغّل Dédalo. لا تستخدم المجموعة الخاصة بذلك الحساب: خادم الويب عضو فيها.",
 	"publication_hosts_draft_instance": "المثيل",
 	"publication_hosts_draft_layout": "التخطيط",
+	"publication_hosts_draft_layout_help": "أين يوضع الوكيل و Bun الخاص به وبياناته على خادم النشر. مجلد الموقع: داخل المجلد الخاص بالموقع (/home/<domain>، أو من حيث يقدّمه المضيف الافتراضي)؛ عندها يمنح التثبيت الموجَّه ذلك المجلد إلى root، ويسأل قبل أن يفعل. /opt و /srv: في مجلدات النظام، بجانب Dédalo أعدّه مثبّته؛ ولا يُمسّ مجلد الموقع. يختار «اقتراح» /opt و /srv عندما يكون Dédalo هذا الخادم مثبّتاً بهذه الطريقة.",
 	"publication_hosts_draft_layout_home": "/home/<domain> (المجلد الرئيسي للموقع)",
 	"publication_hosts_draft_layout_system": "/opt و /srv",
 	"publication_hosts_draft_listen": "يستمع الوكيل على",

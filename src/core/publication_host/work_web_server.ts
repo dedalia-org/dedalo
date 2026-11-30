@@ -90,6 +90,18 @@ async function hasSite(
 	return false;
 }
 
+/**
+ * The instance Dédalo's installer made this work system as (its manifest, else the installer's
+ * unit it runs as), or null: a checkout started by hand, docker, a hand-made unit. An installer
+ * instance lives in the SYSTEM directories (/opt/dedalo, /srv/dedalo/<i>, a service account) —
+ * what the panel's proposed layout reads (drafts.ts proposedLayout).
+ */
+export async function workInstallInstance(reads: WorkWebServerReads = {}): Promise<string | null> {
+	const manifestPath =
+		'manifestPath' in reads ? reads.manifestPath : readEnv('DEDALO_WRITABLE_ROOTS_MANIFEST');
+	return ownInstance(manifestPath, reads.readText ?? readTextOrNull);
+}
+
 /** The web server Dédalo's installer set this work system up behind, or null when the host does not tell (see the header). */
 export async function workWebServer(reads: WorkWebServerReads = {}): Promise<WorkWebServer | null> {
 	const readText = reads.readText ?? readTextOrNull;

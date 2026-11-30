@@ -14,7 +14,10 @@
  *      server's stamped site → that server; none, both, another instance's file, a hand-made unit
  *      → null (never guessed);
  *   3. the proposal: one machine takes it, two machines and "not known" stay Apache;
- *   4. the panel action passes it for one machine only.
+ *   4. the panel action passes it for one machine only;
+ *   5. the LAYOUT (C8 S3 F2): the same reading names the installer's instance; one machine whose
+ *      work system the installer laid out in /opt and /srv is proposed `system`, every other
+ *      case `home`; the panel action asks on one machine only.
  */
 
 import { describe, expect, test } from 'bun:test';
@@ -35,7 +38,11 @@ import { productionMediaRules, renderNginxSite } from '../../src/core/install/ho
 import type { SiteInput } from '../../src/core/install/host/web/site.ts';
 import type { InstallAnswers } from '../../src/core/install/install_plan.ts';
 import { proposeDraft } from '../../src/core/publication_host/drafts.ts';
-import { WORK_SITE_FILES, workWebServer } from '../../src/core/publication_host/work_web_server.ts';
+import {
+	WORK_SITE_FILES,
+	workInstallInstance,
+	workWebServer,
+} from '../../src/core/publication_host/work_web_server.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 
 const INSTANCE = 'museo';
@@ -233,6 +240,7 @@ describe('the panel action', () => {
 				asked.push(1);
 				return webServer;
 			},
+			engineInstallInstance: async () => null,
 			publicationDatabases: async () => ({ databases: [], invalid: [] }),
 		};
 		return { run: createSetupActions(async () => deps), asked };
@@ -262,6 +270,92 @@ describe('the panel action', () => {
 				),
 			),
 		).toBe('apache');
+		expect(two.asked).toHaveLength(0);
+	});
+});
+
+describe('the layout the panel proposes (C8 S3 F2)', () => {
+	const ROOT: Principal = { userId: -1, isGlobalAdmin: true, isDeveloper: true };
+	const context = { drafts: [], registry: { version: 1, hosts: [] } } as never;
+	const layoutOf = (machines: 'one' | 'two', systemInstall?: boolean) =>
+		proposeDraft(
+			{
+				domain: 'museum.org',
+				machines,
+				listenHost: machines === 'two' ? '10.8.0.2' : '',
+				apis: 'v2_only',
+				engineAccount: 'ded_museo',
+				mediaRoot: '/srv/dedalo/museo/dedalo/media',
+				...(systemInstall === undefined ? {} : { systemInstall }),
+			},
+			context,
+		).draft.layout;
+
+	test("the installer's instance is read from the manifest, else from the unit; a checkout names none", async () => {
+		expect(
+			await workInstallInstance({
+				manifestPath: MANIFEST_PATH,
+				readText: host({ [MANIFEST_PATH]: MANIFEST }).readText,
+			}),
+		).toBe(INSTANCE);
+		const unit = '0::/system.slice/system-dedalo\\x2dts.slice/dedalo-ts@museo.service\n';
+		expect(
+			await workInstallInstance({
+				manifestPath: undefined,
+				readText: host({ [CGROUP]: unit }).readText,
+			}),
+		).toBe(INSTANCE);
+		expect(
+			await workInstallInstance({ manifestPath: undefined, readText: host({}).readText }),
+		).toBeNull();
+	});
+
+	test('one machine + a work system the installer laid out in the system directories → system; else home', () => {
+		expect(layoutOf('one', true)).toBe('system');
+		expect(layoutOf('one', false)).toBe('home');
+		expect(layoutOf('one')).toBe('home');
+	});
+
+	test("MUTATION: two machines stay home — this server's layout says nothing of the other's", () => {
+		expect(layoutOf('two', true)).toBe('home');
+	});
+
+	async function actions(instance: string | null) {
+		const real = await loadDefaultSetupDeps();
+		const asked: number[] = [];
+		const deps: SetupDeps = {
+			...real,
+			loadRegistry: () => ({ version: 1, hosts: [] }) as never,
+			loadDrafts: () => ({ version: 1, drafts: [] }) as never,
+			engineAccount: () => 'ded_museo',
+			engineMediaRoot: () => '/srv/dedalo/museo/dedalo/media',
+			engineWebServer: async () => null,
+			engineInstallInstance: async () => {
+				asked.push(1);
+				return instance;
+			},
+			publicationDatabases: async () => ({ databases: [], invalid: [] }),
+		};
+		return { run: createSetupActions(async () => deps), asked };
+	}
+	const layout = (answer: { data?: unknown }) =>
+		(answer.data as { draft: { layout: string; site: { home?: string } } }).draft.layout;
+
+	test('propose_draft: one machine asks and follows; two machines never ask', async () => {
+		const system = await actions('museo');
+		expect(layout(await system.run.propose_draft({ domain: 'museum.org' }, ROOT))).toBe('system');
+		expect(system.asked).toHaveLength(1);
+		const checkout = await actions(null);
+		expect(layout(await checkout.run.propose_draft({ domain: 'museum.org' }, ROOT))).toBe('home');
+		const two = await actions('museo');
+		expect(
+			layout(
+				await two.run.propose_draft(
+					{ domain: 'museum.org', machines: 'two', listen_host: '10.8.0.2' },
+					ROOT,
+				),
+			),
+		).toBe('home');
 		expect(two.asked).toHaveLength(0);
 	});
 });

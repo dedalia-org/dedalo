@@ -784,6 +784,7 @@
 	"publication_hosts_draft_engine_group_help": "प्रस्तावित नाम रखें: निर्देशित इंस्टॉलेशन यह समूह बनाता है और इसमें केवल वह खाता जोड़ता है जो Dédalo चलाता है। उस खाते के अपने समूह का उपयोग न करें: वेब सर्वर उसमें है।",
 	"publication_hosts_draft_instance": "इंस्टेंस",
 	"publication_hosts_draft_layout": "लेआउट",
+	"publication_hosts_draft_layout_help": "प्रकाशन सर्वर पर एजेंट, उसका Bun और उसका डेटा कहाँ रखा जाए। साइट का होम: वेबसाइट की अपनी डायरेक्टरी के भीतर (/home/<domain>, या जहाँ से उसका वर्चुअल होस्ट उसे परोसता है); तब निर्देशित इंस्टॉल वह डायरेक्टरी root को दे देता है, और ऐसा करने से पहले पूछता है। /opt और /srv: सिस्टम डायरेक्टरियों में, उस Dédalo के साथ जिसे उसके इंस्टॉलर ने स्थापित किया; वेबसाइट की डायरेक्टरी को छुआ नहीं जाता। जब इस सर्वर का अपना Dédalo इसी तरह इंस्टॉल हो, तो «प्रस्ताव» /opt और /srv चुनता है।",
 	"publication_hosts_draft_layout_home": "/home/<domain> (साइट का होम)",
 	"publication_hosts_draft_layout_system": "/opt और /srv",
 	"publication_hosts_draft_listen": "एजेंट यहाँ सुनता है",

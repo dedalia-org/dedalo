@@ -612,14 +612,32 @@ describe('PUBLICATION HOST SETUP (New publication host)', function () {
 		assert.isNotNull(help, 'the field has a help text');
 		assert.isAbove(help.textContent.trim().length, 20);
 		assert.notStrictEqual(help.textContent, label.querySelector('.host_field_label').textContent);
-		// one help per field that has one (the group, the databases), each inside its own label:
-		// this one is inside the label that two machines hide
+		// one help per field that has one (the layout, the group, the databases), each inside its
+		// own label: this one is inside the label that two machines hide
 		assert.strictEqual(label.querySelectorAll('.host_field_help').length, 1);
-		assert.strictEqual(content.querySelectorAll('.host_field_help').length, 2);
+		assert.strictEqual(content.querySelectorAll('.host_field_help').length, 3);
 		assert.isFalse(label.hidden);
 		inputs['listen.kind'].value = 'tls';
 		inputs['listen.kind'].dispatchEvent(new Event('change'));
 		assert.isTrue(label.hidden);
+	});
+
+	// C8 S3 F2: "Layout: /home/<domain> (the site home) | /opt and /srv" said nothing of what
+	// either choice does to the server.
+	it('the Layout choice says, under it, what each option does (which directory becomes root\'s) and what Propose picks', async () => {
+		const content = await mount(build_widget(value([])));
+		const label = inputs_of(content).layout.closest('label');
+		const help = label.querySelector('.host_field_help');
+		assert.isNotNull(help, 'the layout select has a help text');
+		const text = help.textContent;
+		assert.include(text, '/opt', 'the system option is explained');
+		assert.include(text, '/home/<domain>', 'the home option is explained');
+		assert.include(text, 'root', 'the consequence for the site home is said');
+		assert.strictEqual(
+			text,
+			(window.get_label || {}).publication_hosts_draft_layout_help || text,
+			'the catalog label when there is one',
+		);
 	});
 
 	it('an awaiting one-machine draft shows the install block as text (copyable), the kit folded; no package upload', async () => {

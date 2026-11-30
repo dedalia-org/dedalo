@@ -784,6 +784,7 @@
 	"publication_hosts_draft_engine_group_help": "Mantendu proposatutako izena: instalazio gidatuak talde hau sortzen du eta Dédalo exekutatzen duen kontua bakarrik sartzen du bertan. Ez erabili kontu horren berezko taldea: web zerbitzaria bertan dago.",
 	"publication_hosts_draft_instance": "Instantzia",
 	"publication_hosts_draft_layout": "Antolaketa",
+	"publication_hosts_draft_layout_help": "Non kokatzen diren agentea, bere Bun eta bere datuak argitalpen-zerbitzarian. Gunearen home: webgunearen berezko direktorioaren barruan (/home/<domain>, edo bere virtual host-ak zerbitzatzen duen lekuan); instalazio gidatuak direktorio hori root-i ematen dio orduan, eta egin aurretik galdetzen du. /opt eta /srv: sistemaren direktorioetan, bere instalatzaileak jarritako Dédalo baten ondoan; webgunearen direktorioa ez da ukitzen. Proposatu aukerak /opt eta /srv hautatzen ditu zerbitzari honetako Dédalo horrela instalatuta dagoenean.",
 	"publication_hosts_draft_layout_home": "/home/<domain> (gunearen home-a)",
 	"publication_hosts_draft_layout_system": "/opt eta /srv",
 	"publication_hosts_draft_listen": "Agentea hemen entzuten du",

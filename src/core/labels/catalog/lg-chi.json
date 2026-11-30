@@ -784,6 +784,7 @@
 	"publication_hosts_draft_engine_group_help": "请保留建议的名称：引导安装会创建此组，并且只把运行 Dédalo 的账户加入其中。不要使用该账户自己的组：Web 服务器在其中。",
 	"publication_hosts_draft_instance": "实例",
 	"publication_hosts_draft_layout": "布局",
+	"publication_hosts_draft_layout_help": "代理、它的 Bun 及其数据在发布服务器上的存放位置。站点主目录：位于网站自己的目录内（/home/<domain>，或其虚拟主机提供服务的位置）；引导式安装随后会把该目录交给 root，并在执行前询问。/opt 和 /srv：位于系统目录中，与由安装程序部署的 Dédalo 并列；不会触及网站的目录。当本服务器自身的 Dédalo 以这种方式安装时，“建议”会选择 /opt 和 /srv。",
 	"publication_hosts_draft_layout_home": "/home/<domain>（站点主目录）",
 	"publication_hosts_draft_layout_system": "/opt 和 /srv",
 	"publication_hosts_draft_listen": "代理监听于",

@@ -784,6 +784,7 @@
 	"publication_hosts_draft_engine_group_help": "제안된 이름을 그대로 두십시오. 안내 설치가 이 그룹을 만들고 Dédalo를 실행하는 계정만 넣습니다. 그 계정 자체의 그룹은 사용하지 마십시오. 웹 서버가 그 그룹에 속해 있습니다.",
 	"publication_hosts_draft_instance": "인스턴스",
 	"publication_hosts_draft_layout": "레이아웃",
+	"publication_hosts_draft_layout_help": "게시 서버에서 에이전트, 그 Bun 및 데이터를 둘 위치입니다. 사이트 홈: 웹사이트 자체 디렉터리 안(/home/<domain>, 또는 가상 호스트가 제공하는 위치)에 둡니다. 이 경우 안내 설치가 해당 디렉터리를 root에게 넘기며, 그 전에 묻습니다. /opt 및 /srv: 시스템 디렉터리에, 설치 프로그램이 구성한 Dédalo 옆에 둡니다. 웹사이트 디렉터리는 건드리지 않습니다. 이 서버의 Dédalo가 그렇게 설치되어 있으면 «제안»이 /opt 및 /srv를 선택합니다.",
 	"publication_hosts_draft_layout_home": "/home/<domain> (사이트 홈)",
 	"publication_hosts_draft_layout_system": "/opt 및 /srv",
 	"publication_hosts_draft_listen": "에이전트 수신 위치",

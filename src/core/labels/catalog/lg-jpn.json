@@ -784,6 +784,7 @@
 	"publication_hosts_draft_engine_group_help": "提案された名前のままにしてください。ガイド付きインストールがこのグループを作成し、Dédalo を実行するアカウントだけを入れます。そのアカウント自身のグループは使わないでください。ウェブサーバーが所属しています。",
 	"publication_hosts_draft_instance": "インスタンス",
 	"publication_hosts_draft_layout": "レイアウト",
+	"publication_hosts_draft_layout_help": "公開サーバー上でエージェント、その Bun、そのデータを置く場所です。サイトのホーム：ウェブサイト自身のディレクトリ内（/home/<domain>、またはバーチャルホストが配信している場所）。この場合、ガイド付きインストールはそのディレクトリを root のものにし、実行前に確認します。/opt と /srv：システムディレクトリ内で、インストーラーが設置した Dédalo の隣に置きます。ウェブサイトのディレクトリには触れません。このサーバー自身の Dédalo がその形でインストールされている場合、「提案」は /opt と /srv を選びます。",
 	"publication_hosts_draft_layout_home": "/home/<domain>（サイトのホーム）",
 	"publication_hosts_draft_layout_system": "/opt と /srv",
 	"publication_hosts_draft_listen": "エージェントの待ち受け先",

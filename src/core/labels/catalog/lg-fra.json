@@ -784,6 +784,7 @@
 	"publication_hosts_draft_engine_group_help": "Gardez le nom proposé : l'installation guidée crée ce groupe et n'y met que le compte qui exécute Dédalo. N'utilisez pas le groupe propre de ce compte : le serveur web en fait partie.",
 	"publication_hosts_draft_instance": "Instance",
 	"publication_hosts_draft_layout": "Disposition",
+	"publication_hosts_draft_layout_help": "Où vont l'agent, son Bun et ses données sur le serveur de publication. Home du site : dans le répertoire propre du site web (/home/<domain>, ou là d'où son hôte virtuel le sert) ; l'installation guidée donne alors ce répertoire à root, et demande avant de le faire. /opt et /srv : dans les répertoires système, à côté d'un Dédalo mis en place par son installateur ; le répertoire du site web n'est pas touché. Proposer choisit /opt et /srv quand le Dédalo de ce serveur est installé ainsi.",
 	"publication_hosts_draft_layout_home": "/home/<domain> (le home du site)",
 	"publication_hosts_draft_layout_system": "/opt et /srv",
 	"publication_hosts_draft_listen": "L'agent écoute sur",

@@ -784,6 +784,7 @@
 	"publication_hosts_draft_engine_group_help": "Behalten Sie den vorgeschlagenen Namen bei: Die geführte Installation legt diese Gruppe an und nimmt nur das Konto auf, das Dédalo ausführt. Verwenden Sie nicht die eigene Gruppe dieses Kontos: Der Webserver gehört ihr an.",
 	"publication_hosts_draft_instance": "Instanz",
 	"publication_hosts_draft_layout": "Layout",
+	"publication_hosts_draft_layout_help": "Wohin der Agent, sein Bun und seine Daten auf dem Publikationsserver kommen. Home der Website: im eigenen Verzeichnis der Website (/home/<domain>, oder von wo ihr virtueller Host sie ausliefert); die geführte Installation übergibt dieses Verzeichnis dann an root und fragt vorher. /opt und /srv: in den Systemverzeichnissen, neben einem von seinem Installer eingerichteten Dédalo; das Verzeichnis der Website wird nicht angerührt. Vorschlagen wählt /opt und /srv, wenn das Dédalo dieses Servers so installiert ist.",
 	"publication_hosts_draft_layout_home": "/home/<domain> (das Home der Website)",
 	"publication_hosts_draft_layout_system": "/opt und /srv",
 	"publication_hosts_draft_listen": "Agent lauscht auf",

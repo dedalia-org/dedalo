@@ -784,6 +784,7 @@
 	"publication_hosts_draft_engine_group_help": "Manteniu el nom proposat: la instal·lació guiada crea aquest grup i hi posa només el compte que executa Dédalo. No useu el grup propi d'aquest compte: el servidor web hi és.",
 	"publication_hosts_draft_instance": "Instància",
 	"publication_hosts_draft_layout": "Disposició",
+	"publication_hosts_draft_layout_help": "On van l'agent, el seu Bun i les seves dades al servidor de publicació. Home del lloc: dins del directori propi del lloc web (/home/<domain>, o des d'on el serveix el seu virtual host); la instal·lació guiada lliura llavors aquest directori a root, i pregunta abans de fer-ho. /opt i /srv: als directoris del sistema, al costat d'un Dédalo instal·lat pel seu instal·lador; el directori del lloc web no es toca. Proposa tria /opt i /srv quan el Dédalo d'aquest servidor està instal·lat així.",
 	"publication_hosts_draft_layout_home": "/home/<domain> (el home del lloc)",
 	"publication_hosts_draft_layout_system": "/opt i /srv",
 	"publication_hosts_draft_listen": "L'agent escolta a",

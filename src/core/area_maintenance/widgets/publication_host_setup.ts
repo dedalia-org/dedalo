@@ -171,6 +171,8 @@ export interface SetupDeps {
 	engineMediaRoot(): string | null;
 	/** The web server this work system runs behind (one machine: the draft's default), or null when the host does not tell. */
 	engineWebServer(): Promise<'apache' | 'nginx' | null>;
+	/** The instance Dédalo's installer made this work system as (system directories), or null (one machine: the draft's layout). */
+	engineInstallInstance(): Promise<string | null>;
 	/**
 	 * The NAMES of the MariaDB databases this work system publishes into (its diffusion domain's
 	 * targets), and the labels that name no database. Names only: the panel never reads, and a
@@ -256,6 +258,10 @@ export async function loadDefaultSetupDeps(): Promise<SetupDeps> {
 		engineWebServer: async () => {
 			const { workWebServer } = await import('../../publication_host/work_web_server.ts');
 			return workWebServer();
+		},
+		engineInstallInstance: async () => {
+			const { workInstallInstance } = await import('../../publication_host/work_web_server.ts');
+			return workInstallInstance();
 		},
 		// Through the diffusion FACADE, lazily (the boundary every core widget keeps): the same
 		// names the publish path writes to, each through its identifier chokepoint.
@@ -621,6 +627,8 @@ const proposeDraftAction: Action = async (options, principal, loadDeps) => {
 		mediaRoot: machines === 'one' ? deps.engineMediaRoot() : null,
 		// one machine: the publication site is one more site of the work system's own web server
 		webServer: machines === 'one' ? await deps.engineWebServer() : null,
+		// one machine: a work system the installer laid out in /opt and /srv suggests the same layout
+		systemInstall: machines === 'one' && (await deps.engineInstallInstance()) !== null,
 		databases: targets.databases,
 	};
 	let proposal: ReturnType<typeof deps.proposeDraft>;
