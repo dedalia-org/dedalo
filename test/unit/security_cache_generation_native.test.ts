@@ -22,7 +22,11 @@
  */
 
 import { afterEach, describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { Glob } from 'bun';
 import { seedProcessEnv, unsetProcessEnv } from '../../src/config/env.ts';
+import { isInTransaction, withTransaction } from '../../src/core/db/postgres.ts';
 import { fireSaveEvent } from '../../src/core/section_record/save_event.ts';
 import '../../src/core/security/filter_records.ts';
 import '../../src/core/security/permissions.ts';
@@ -124,6 +128,119 @@ describe('a read straddling the revoking COMMIT is never memoized', () => {
 			await cache.read(key, async () => 'fresh');
 			expect([cache.name, cache.peek(key)]).toEqual([cache.name, 'fresh']);
 		}
+	});
+});
+
+describe('a load run inside an open transaction is never memoized (S1-14 rule)', () => {
+	test('every cache: served inside the transaction, absent afterwards', async () => {
+		for (const cache of caches()) {
+			cache.clear();
+			const key = scratchKeyOf(cache);
+			let sawTransaction = false;
+			const served = await withTransaction(async () =>
+				cache.read(key, async () => {
+					sawTransaction = isInTransaction();
+					return `in-tx:${cache.name}`;
+				}),
+			);
+			expect([cache.name, sawTransaction]).toEqual([cache.name, true]); // the leg is not vacuous
+			expect(served).toBe(`in-tx:${cache.name}`);
+			expect([cache.name, cache.peek(key)]).toEqual([cache.name, undefined]);
+			// control: the identical read outside a transaction IS memoized
+			await cache.read(key, async () => `out:${cache.name}`);
+			expect([cache.name, cache.peek(key)]).toEqual([cache.name, `out:${cache.name}`]);
+		}
+	});
+});
+
+/**
+ * THE CENSUS (W4 review #4): every cache built over the save-event channel in the
+ * authorization modules is a SecurityCache, or a NAMED exemption with its reason.
+ * A raw createDataCache / createOntologyCache added there reddens here, so the
+ * RCX-046/047/048 refill race cannot return through a cache the registry never saw.
+ */
+const REPO_ROOT = join(import.meta.dir, '..', '..');
+const CENSUS_SCOPE = ['src/core/security/**/*.ts', 'src/core/tools/registry.ts'];
+const CACHE_FACTORY = /\b(createDataCache|createOntologyCache|createSecurityCache)\s*[<(]/g;
+const NAMED_SITE =
+	/\bconst\s+(\w+)\s*(?::[^=]+)?=\s*(createDataCache|createOntologyCache|createSecurityCache)\s*[<(]/g;
+const RAW_CACHE_EXEMPTIONS: Readonly<Record<string, string>> = {
+	'src/core/security/security_cache.ts:entries':
+		'the SecurityCache primitive itself: its one raw map is what read() guards (generation + transaction rule).',
+	'src/core/security/permissions.ts:tmNoteFactsCache':
+		"a PROMISE cache: the entry is stored before the load's first await, so a save-event clear mid-read evicts it (no refill after the clear); a read inside an open transaction is served and not stored (tmNoteFacts). Bounded by TM_NOTE_FACTS_MAX_ENTRIES (tm_note_facts_cache_bound_native).",
+};
+
+interface CacheSite {
+	file: string;
+	name: string | null;
+	factory: string;
+}
+
+function cacheSites(file: string, source: string): CacheSite[] {
+	const code = source
+		.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, '')
+		// A declaration is not a call site.
+		.replace(/\bfunction\s+\w+/g, '');
+	const named = [...code.matchAll(NAMED_SITE)].map((m) => ({
+		file,
+		name: m[1] as string,
+		factory: m[2] as string,
+	}));
+	const total = [...code.matchAll(CACHE_FACTORY)].length;
+	const unnamed = Array.from({ length: total - named.length }, () => ({
+		file,
+		name: null,
+		factory: 'unnamed call',
+	}));
+	return [...named, ...unnamed];
+}
+
+function censusSites(): CacheSite[] {
+	const sites: CacheSite[] = [];
+	for (const pattern of CENSUS_SCOPE) {
+		for (const file of new Glob(pattern).scanSync({ cwd: REPO_ROOT })) {
+			sites.push(...cacheSites(file, readFileSync(join(REPO_ROOT, file), 'utf8')));
+		}
+	}
+	return sites;
+}
+
+function offenders(sites: readonly CacheSite[]): string[] {
+	return sites
+		.filter((site) => site.factory !== 'createSecurityCache')
+		.map((site) => `${site.file}:${site.name ?? '<unnamed>'}`)
+		.filter((key) => RAW_CACHE_EXEMPTIONS[key] === undefined);
+}
+
+describe('the security-cache census', () => {
+	test('every cache site in the authorization modules is a SecurityCache or a named exemption', () => {
+		const sites = censusSites();
+		// FLOOR: the walk found the migrated caches (the census read something).
+		expect(
+			sites.filter((site) => site.factory === 'createSecurityCache').length,
+		).toBeGreaterThanOrEqual(7);
+		expect(offenders(sites)).toEqual([]);
+	});
+
+	test('no stale exemption: every exempted site still exists as a raw cache', () => {
+		const raw = new Set(
+			censusSites()
+				.filter((site) => site.factory !== 'createSecurityCache')
+				.map((site) => `${site.file}:${site.name}`),
+		);
+		expect(Object.keys(RAW_CACHE_EXEMPTIONS).filter((key) => !raw.has(key))).toEqual([]);
+	});
+
+	test('positive control: a planted raw cache (named or not) reddens', () => {
+		const planted = cacheSites(
+			'src/core/security/zz_planted.ts',
+			'const grantCache = createDataCache<number, number>(() => {});\nexport default createOntologyCache(() => {});',
+		);
+		expect(offenders(planted)).toEqual([
+			'src/core/security/zz_planted.ts:grantCache',
+			'src/core/security/zz_planted.ts:<unnamed>',
+		]);
 	});
 });
 

@@ -34,7 +34,7 @@ import {
 } from '../concepts/section.ts';
 import { classifyWireSectionId } from '../concepts/section_id.ts';
 import { readMatrixRecord } from '../db/matrix.ts';
-import { sql } from '../db/postgres.ts';
+import { isInTransaction, sql } from '../db/postgres.ts';
 import { readTimeMachineRow } from '../db/time_machine.ts';
 import { isErrorInDomain } from '../errors/dedalo_error.ts';
 import { createDataCache } from '../ontology/cache_factory.ts';
@@ -1142,6 +1142,10 @@ async function readTmNoteFacts(noteId: number): Promise<TmNoteFacts | null> {
 function tmNoteFacts(noteId: number): Promise<TmNoteFacts> {
 	const cached = readFresh(tmNoteFactsCache, noteId);
 	if (cached !== undefined) return cached;
+	// A read inside an open transaction may see its own uncommitted rsc832 rows,
+	// and a rollback fires no save event: served, never remembered (the
+	// SecurityCache rule; security_cache_census exemption).
+	if (isInTransaction()) return readTmNoteFacts(noteId).then((facts) => facts ?? ABSENT_NOTE_FACTS);
 	const pending = readTmNoteFacts(noteId).then((facts) => {
 		// No record is no answer worth keeping (the key is caller-chosen).
 		if (facts === null) dropTmNoteFactsEntry(noteId, pending);

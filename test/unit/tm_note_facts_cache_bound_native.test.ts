@@ -28,7 +28,7 @@ import {
 	insertMatrixRecordWithCounter,
 	insertMatrixRecordWithExplicitId,
 } from '../../src/core/db/matrix_write.ts';
-import { sql } from '../../src/core/db/postgres.ts';
+import { sql, withTransaction } from '../../src/core/db/postgres.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import {
 	clearTmNoteFactsCache,
@@ -133,4 +133,16 @@ describe('RCD-47 tmNoteFactsCache bound', () => {
 		expect(peak).toBeLessThanOrEqual(TM_NOTE_FACTS_MAX_ENTRIES);
 		expect(peak).toBeGreaterThan(TM_NOTE_FACTS_MAX_ENTRIES / 2);
 	}, 120_000);
+});
+
+describe('a read inside an open transaction is served, never remembered (W4 review #4)', () => {
+	test('in a transaction the cache stays empty; the same ask outside it is kept', async () => {
+		const [noteId] = await mintNotes(1);
+		clearTmNoteFactsCache();
+		const inside = await withTransaction(() => ask(noteId as number));
+		expect(tmNoteFactsCacheSize()).toBe(0);
+		const outside = await ask(noteId as number);
+		expect(outside).toBe(inside);
+		expect(tmNoteFactsCacheSize()).toBe(1); // control: the leg can see a store
+	});
 });
