@@ -82,7 +82,7 @@
  * anything about what the suite's index happens to contain.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { RagConfig } from '../../src/ai/rag/config.ts';
@@ -97,6 +97,7 @@ import type { MultimodalEmbeddingProvider } from '../../src/ai/rag/multimodal_em
 import { ObjectRetrieval } from '../../src/ai/rag/object_retrieval.ts';
 import { retrievePassages, semanticSearch } from '../../src/ai/rag/retrieval.ts';
 import type { Candidate, EmbeddingRow, RecordLocator } from '../../src/ai/rag/types.ts';
+import * as vectorStore from '../../src/ai/rag/vector_store.ts';
 import type { ApiRequestContext } from '../../src/core/api/dispatch.ts';
 import type { IdentifyByImageDeps } from '../../src/core/api/handlers/dd_identify_api.ts';
 import { buildIdentifyByImage } from '../../src/core/api/handlers/dd_identify_api.ts';
@@ -195,6 +196,27 @@ const SUPERUSER: Principal = { userId: -1, isGlobalAdmin: true, isDeveloper: tru
  * see (it is the pre-fix behaviour). */
 type Outcome = { ok: true; value: unknown } | { ok: false; error: unknown };
 
+/**
+ * PROOF OF PASSAGE, observed: run `call` with the vector-store door `door`
+ * spied (and restored), and return the outcome plus every query vector the door
+ * received. A guard that refused never calls the door; a healthy vector reaches
+ * it. (Until 2026-11-30 the proof was a NaN LIMIT the store choked on — the RAG
+ * row ceiling, RCX-033, now clamps every LIMIT, so a store error is no longer
+ * guaranteed and the door call itself is what is measured.)
+ */
+async function storeDoorReached(
+	door: 'denseSearch' | 'queryDense',
+	call: () => Promise<unknown>,
+): Promise<{ outcome: Outcome; vectors: unknown[] }> {
+	const spy = spyOn(vectorStore, door);
+	try {
+		const outcome = await outcomeOf(call());
+		return { outcome, vectors: spy.mock.calls.map((args) => args[1]) };
+	} finally {
+		spy.mockRestore();
+	}
+}
+
 async function outcomeOf(call: Promise<unknown>): Promise<Outcome> {
 	return call.then(
 		(value) => ({ ok: true as const, value }),
@@ -275,23 +297,21 @@ describe('SITE retrieval.ts#embed — the query embedder (the load-bearing one)'
 	test('NEGATIVE CONTROL: a healthy vector passes the guard, into the store', async () => {
 		sidecarMode = 'healthy';
 		const before = sidecarRequests;
-		// POISONED_LIMIT, the search-path spelling. What makes it a proof of passage
-		// is not WHERE `limit` is read — `Math.max(limit * 4, 20)` is an ARGUMENT to
-		// hybridCandidates, so the NaN is produced BEFORE the guard runs and merely
-		// carried past it — but that it stays INERT until it is bound into the
-		// store's LIMIT, deep past the refusal. Nothing between here and there
-		// inspects it, so reaching the store's own complaint is only possible if the
-		// guard let the call through. So the failure below is
-		// the PROOF OF PASSAGE — measured on this machine as the store's own
-		// `bigint out of range`, and on a runner with no Postgres it is the pool's
-		// connection error, which is the same proof: the query was issued.
-		const outcome = await outcomeOf(semanticSearch(SUPERUSER, 'a roman denarius', Number.NaN));
+		// A NaN limit too: past the guard it is clamped by the row ceiling (RCX-033)
+		// — the call must still go through, which the door spy observes.
+		const { outcome, vectors } = await storeDoorReached('denseSearch', () =>
+			semanticSearch(SUPERUSER, 'a roman denarius', Number.NaN),
+		);
 		expect(sidecarRequests).toBe(before + 1);
-		expect(outcome.ok, 'a well-formed vector must reach the store leg').toBe(false);
-		// And the failure must be the STORE's, never ours: a refusal that fires on a
-		// healthy provider too is not a guard, it is an outage, and only this tells
-		// the two apart. Nothing here asserts what the suite's index CONTAINS —
-		// that is another gate's business, and another agent's in a parallel run.
+		expect(vectors.length, 'a well-formed vector must reach the store leg').toBeGreaterThan(0);
+		for (const vector of vectors) {
+			expect(Array.isArray(vector) && vector.length > 0).toBe(true);
+			expect((vector as number[]).every(Number.isFinite)).toBe(true);
+		}
+		// And no failure may be OURS: a refusal that fires on a healthy provider
+		// too is not a guard, it is an outage, and only this tells the two apart.
+		// Nothing here asserts what the suite's index CONTAINS — that is another
+		// gate's business, and another agent's in a parallel run.
 		expect(
 			outcome.ok ? null : outcome.error,
 			'a healthy provider must NOT trip the embedding refusal; any failure past the guard belongs to the store',
@@ -513,19 +533,18 @@ describe('SITE object_retrieval.ts#embedTextForImageSearch — text→image', ()
 	});
 
 	test('NEGATIVE CONTROL: a healthy vector is passed on to the store', async () => {
-		const outcome = await outcomeOf(
+		const { outcome, vectors } = await storeDoorReached('queryDense', () =>
 			new ObjectRetrieval(stubMultimodal([[0.1, 0.2, 0.3]])).searchByTextImage(
 				SUPERUSER,
 				'a coin',
 				POISONED_LIMIT,
 			),
 		);
-		// The reason both tests carry POISONED_LIMIT: the empty answer above is
-		// returned BEFORE queryDense, so the poisoned limit is never seen; a
-		// well-formed vector reaches the store, and the store is the only thing that
-		// can reject it. The failure IS the proof of passage — and it must not be
-		// OUR refusal, which would mean the guard fired on a healthy vector.
-		expect(outcome.ok, 'a well-formed vector must reach the store leg').toBe(false);
+		// The empty answer above is returned BEFORE queryDense; a well-formed
+		// vector reaches it — observed at the door, exactly as embedded — and no
+		// failure may be OUR refusal, which would mean the guard fired on a
+		// healthy vector.
+		expect(vectors, 'a well-formed vector must reach the store leg').toEqual([[0.1, 0.2, 0.3]]);
 		expect(outcome.ok ? null : outcome.error).not.toBeInstanceOf(DedaloError);
 	}, 20000);
 });
