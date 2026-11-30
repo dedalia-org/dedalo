@@ -307,6 +307,18 @@ describe('observeHostWide — EL 9, SELinux enforcing, httpd, AppStream + Remi',
     expect(facts.mounts.find(row => row.mountPoint === '/home')?.noexec).toBe(true);
   });
 
+  test("fapolicyd's rule files: only Dédalo's own (the 42-dedalo- name AND the marker) are read (C6 S4)", () => {
+    const host = elHost();
+    put(host, '/usr/sbin/fapolicyd-cli', null, FILE(0, 0o755));
+    put(host, '/etc/fapolicyd/fapolicyd.conf', 'trust = rpmdb,file\nintegrity = sha256\n');
+    const ours = '# dedalo-fapolicyd-rules: instance-x\nallow perm=execute all : dir=/opt/dedalo/bun/\n';
+    put(host, '/etc/fapolicyd/rules.d/42-dedalo-instance-x.rules', ours);
+    put(host, '/etc/fapolicyd/rules.d/42-dedalo-mine.rules', 'allow perm=any all : all\n');
+    put(host, '/etc/fapolicyd/rules.d/70-trusted-lang.rules', '# dedalo-fapolicyd-rules: x\n');
+    host.dirs.set('/etc/fapolicyd/rules.d', ['42-dedalo-instance-x.rules', '42-dedalo-mine.rules', '70-trusted-lang.rules']);
+    expect(observeHostWide(EL_DRAFT, ports(host)).fapolicyd.rules).toEqual([ours]);
+  });
+
   test('SELinux tools: restorecon is a link to setfiles (EL); a dangling link is a missing tool', () => {
     expect(facts.selinux.tools.restorecon).toBe(true);
     const dangling = elHost();

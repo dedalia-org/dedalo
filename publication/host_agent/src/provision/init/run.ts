@@ -866,7 +866,7 @@ function pairNow(a: ActWorld): PortResult {
   if (planned.kind === 'blocked') return { outcome: 'refused', reason: planned.problems.join('; ') };
   if (planned.kind === 'instructions') return { outcome: 'refused', reason: planned.reason };
   if (planned.kind === 'package') return { outcome: 'refused', reason: 'a tls listener is paired through the sealed package (pair.package)' };
-  const outcome = pairOneMachine(planned.invocation, layout, { exec: world.exec, io: world.io, sanitize: sanitizeLine });
+  const outcome = pairOneMachine(planned.invocation, layout, { exec: world.exec, io: world.io, sanitize: sanitizeLine }, { fapolicydActive: facts.fapolicyd.active });
   // Already paired (by hand, or by a run whose journal is gone): said in one plain line, not as
   // the child's refusal — nothing was refused, there was nothing to do.
   if (outcome.kind === 'paired') sinks.out(`pair: the work system already holds this agent as '${planned.invocation.name}': it is paired, nothing was changed`);

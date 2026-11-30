@@ -1,0 +1,197 @@
+/**
+ * THE BOOTSTRAP UNDER FAPOLICYD (C6 campaign 2026-11-30, S4: RHEL 10.2, fapolicyd running). Measured:
+ * the production install died with `bun-shared/<pin>/bun: Operation not permitted`, then 426 EPERM
+ * package copies, and install.sh blamed the npm registry; trusting the work tree file by file
+ * overflowed fapolicyd's database (MDB_MAP_FULL). Held here, against install.sh in library mode:
+ *
+ *   - its rule file IS fapolicyd_rules.ts's (constants and bytes — the shell twin cannot drift);
+ *   - the file is written only when it changed, and a file of our name that is not ours is refused;
+ *   - with fapolicyd running, root writes it and restarts fapolicyd; another account is refused
+ *     WITH the file root would write; with fapolicyd not running nothing happens;
+ *   - a failed dependency install is named as fapolicyd (EPERM) when it runs, as the network when not;
+ *   - main() runs the gate BEFORE the dependency install (the first Bun that reads a .js file).
+ *
+ * fapolicyd itself is not here (macOS CI has none): a fake `systemctl` on PATH plays it, and the rules
+ * directory is repointed after sourcing — the gate reads it through $FAPOLICYD_RULES_DIR.
+ */
+
+import { afterAll, describe, expect, test } from 'bun:test';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+	FAPOLICYD_RULES_DIR,
+	FAPOLICYD_RULES_PREFIX,
+	renderFapolicydRules,
+} from '../../publication/host_agent/src/provision/fapolicyd_rules.ts';
+
+const INSTALL_SH = join(import.meta.dir, '../../install.sh');
+const scratch = mkdtempSync(join(tmpdir(), 'dedalo_bootstrap_fapolicyd_'));
+afterAll(() => rmSync(scratch, { recursive: true, force: true }));
+let serial = 0;
+const dir = (name: string) => {
+	const path = join(scratch, `${name}_${serial++}`);
+	mkdirSync(path, { recursive: true });
+	return path;
+};
+
+/** A fake systemctl: `is-active` answers <active>, every call is logged. */
+function fakeSystemctl(active: boolean): { bin: string; log: string } {
+	const bin = dir('bin');
+	const log = join(bin, 'calls.log');
+	writeFileSync(
+		join(bin, 'systemctl'),
+		`#!/bin/sh\necho "$*" >> "${log}"\ncase "$1" in is-active) exit ${active ? 0 : 3} ;; esac\nexit 0\n`,
+	);
+	chmodSync(join(bin, 'systemctl'), 0o755);
+	return { bin, log };
+}
+
+function lib(body: string, path = '/usr/bin:/bin:/usr/sbin:/sbin') {
+	const child = Bun.spawnSync(['sh', '-c', `set -- --lib; . "${INSTALL_SH}"; ${body}`], {
+		cwd: scratch,
+		env: { PATH: path, HOME: scratch },
+		stdout: 'pipe',
+		stderr: 'pipe',
+	});
+	return { code: child.exitCode ?? -1, stdout: child.stdout.toString(), stderr: child.stderr.toString() };
+}
+
+describe("the bootstrap's rule file is fapolicyd_rules.ts's", () => {
+	test('the constants are equal', () => {
+		const said = lib('printf "%s|%s" "$FAPOLICYD_RULES_DIR" "$FAPOLICYD_RULES_PREFIX"');
+		expect(said.stdout).toBe(`${FAPOLICYD_RULES_DIR}|${FAPOLICYD_RULES_PREFIX}`);
+	});
+
+	test('the bytes are equal (one and several runtimes and trees)', () => {
+		const cases = [
+			{ runtimes: ['/var/lib/dedalo-install/bun'], trees: ['/home/op/dedalo'] },
+			{
+				runtimes: ['/var/lib/dedalo-install/bun', '/var/lib/dedalo-install/bun-shared'],
+				trees: ['/home/op/dedalo', '/var/lib/dedalo-install', '/home/op/.bun/install/cache'],
+			},
+		];
+		for (const { runtimes, trees } of cases) {
+			const writer = "install.sh (the installer's bootstrap)";
+			const shell = lib(`fapolicyd_rules_text installer "${writer}" '${runtimes.join(' ')}' '${trees.join(' ')}'`);
+			expect(shell.code).toBe(0);
+			expect(shell.stdout).toBe(renderFapolicydRules({ name: 'installer', writer, runtimes, trees }));
+		}
+	});
+
+	test('a directory a rule cannot name unquoted is refused; a symbolic link is named resolved', () => {
+		const spaced = dir('with space');
+		const refused = lib(`rule_dir '${spaced}'`);
+		expect(refused.code).toBe(3);
+		expect(refused.stderr).toContain('cannot be named in a rule');
+		const real = dir('real');
+		const link = join(scratch, `link_${serial++}`);
+		symlinkSync(real, link);
+		const resolved = lib(`rule_dir '${link}'`);
+		expect(resolved.stdout.trim()).toBe(lib(`cd '${real}' && pwd -P`).stdout.trim());
+	});
+});
+
+describe('the file is written once, and only ours is replaced', () => {
+	const TEXT = renderFapolicydRules({ name: 'installer', writer: 'w', runtimes: ['/r'], trees: ['/t'] }).trimEnd();
+
+	test('written, then unchanged (status 1), then rewritten when the text changes', () => {
+		const rules = dir('rules');
+		const file = join(rules, `${FAPOLICYD_RULES_PREFIX}installer.rules`);
+		expect(lib(`fapolicyd_write_rules '${rules}' installer '${TEXT}'; echo "status $?"`).stdout).toBe('status 0\n');
+		expect(readFileSync(file, 'utf8')).toBe(`${TEXT}\n`);
+		expect(lib(`fapolicyd_write_rules '${rules}' installer '${TEXT}' || echo "status $?"`).stdout).toBe('status 1\n');
+		const next = TEXT.replace('dir=/t/', 'dir=/u/');
+		expect(lib(`fapolicyd_write_rules '${rules}' installer '${next}'; echo "status $?"`).stdout).toBe('status 0\n');
+		expect(readFileSync(file, 'utf8')).toBe(`${next}\n`);
+		expect(existsSync(`${file}.new`)).toBe(false);
+	});
+
+	test("an operator's file of that name is refused and kept", () => {
+		const rules = dir('rules');
+		const file = join(rules, `${FAPOLICYD_RULES_PREFIX}installer.rules`);
+		writeFileSync(file, 'allow perm=any all : all\n');
+		const refused = lib(`fapolicyd_write_rules '${rules}' installer '${TEXT}'`);
+		expect(refused.code).toBe(3);
+		expect(refused.stderr).toContain("is not Dédalo's");
+		expect(readFileSync(file, 'utf8')).toBe('allow perm=any all : all\n');
+	});
+});
+
+describe('fapolicyd_gate', () => {
+	const cache = dir('cache');
+	const tree = dir('tree');
+
+	test('fapolicyd not running: nothing is written, nothing restarted', () => {
+		const rules = dir('rules');
+		const fake = fakeSystemctl(false);
+		const run = lib(`FAPOLICYD_RULES_DIR='${rules}'; fapolicyd_gate 0 '${cache}' '${tree}' Darwin; echo done`, `${fake.bin}:/usr/bin:/bin`);
+		expect(run.stdout).toBe('done\n');
+		expect(existsSync(join(rules, `${FAPOLICYD_RULES_PREFIX}installer.rules`))).toBe(false);
+		expect(readFileSync(fake.log, 'utf8')).not.toContain('restart');
+	});
+
+	test('fapolicyd running, root: the file names the bootstrap runtimes and trees; fapolicyd is restarted once', () => {
+		const rules = dir('rules');
+		const fake = fakeSystemctl(true);
+		const gate = `FAPOLICYD_RULES_DIR='${rules}'; fapolicyd_gate 0 '${cache}' '${tree}' Darwin`;
+		const run = lib(gate, `${fake.bin}:/usr/bin:/bin`);
+		expect(run.code).toBe(0);
+		expect(run.stderr).toContain('fapolicyd is running: wrote');
+		const real = (path: string) => lib(`cd '${path}' && pwd -P`).stdout.trim();
+		const text = readFileSync(join(rules, `${FAPOLICYD_RULES_PREFIX}installer.rules`), 'utf8');
+		expect(text).toContain(`allow perm=execute all : dir=${real(cache)}/bun/\n`);
+		expect(text).toContain(`allow perm=execute all : dir=${real(cache)}/bun-shared/\n`);
+		expect(text).toContain(`allow perm=open dir=${real(cache)}/bun/ : dir=${real(tree)}/\n`);
+		expect(text).toContain(`allow perm=open dir=${real(cache)}/bun/ : dir=${real(cache)}/\n`);
+		expect(text.split('\n').filter((line) => !line.startsWith('#')).join('\n')).not.toMatch(/trust|perm=any/);
+		// Unchanged on a second run: no second restart.
+		expect(lib(gate, `${fake.bin}:/usr/bin:/bin`).code).toBe(0);
+		const restarts = readFileSync(fake.log, 'utf8').split('\n').filter((line) => line === 'try-restart fapolicyd');
+		expect(restarts.length).toBe(1);
+	});
+
+	test('fapolicyd running, another account: refused, naming fapolicyd and printing the file root would write', () => {
+		const rules = dir('rules');
+		const fake = fakeSystemctl(true);
+		const run = lib(`FAPOLICYD_RULES_DIR='${rules}'; fapolicyd_gate 1000 '${cache}' '${tree}' Darwin`, `${fake.bin}:/usr/bin:/bin`);
+		expect(run.code).toBe(3);
+		expect(run.stderr).toContain('fapolicyd is running on this host');
+		expect(run.stderr).toContain('# dedalo-fapolicyd-rules: installer');
+		expect(run.stderr).toContain('fagenrules --load');
+		expect(existsSync(join(rules, `${FAPOLICYD_RULES_PREFIX}installer.rules`))).toBe(false);
+	});
+});
+
+describe('a failed dependency install is named by its cause', () => {
+	test('fapolicyd running: EPERM is fapolicyd, not the network', () => {
+		const fake = fakeSystemctl(true);
+		const run = lib('deps_failed', `${fake.bin}:/usr/bin:/bin`);
+		expect(run.code).toBe(3);
+		expect(run.stderr).toContain('fapolicyd is running on this host');
+		expect(run.stderr).toContain('Operation not permitted');
+		expect(run.stderr).not.toContain('npm registry');
+	});
+
+	test('fapolicyd not running: the registry, as before', () => {
+		const fake = fakeSystemctl(false);
+		const run = lib('deps_failed', `${fake.bin}:/usr/bin:/bin`);
+		expect(run.stderr).toContain('npm registry');
+		expect(run.stderr).not.toContain('fapolicyd');
+	});
+
+	test('every dependency-install failure goes through deps_failed', () => {
+		const source = readFileSync(INSTALL_SH, 'utf8');
+		const body = source.slice(source.indexOf('install_deps() {'), source.indexOf('\n}\n', source.indexOf('install_deps() {')));
+		expect(body.match(/" install --frozen-lockfile/g)?.length).toBe(3);
+		expect(body.match(/\|\| deps_failed/g)?.length).toBe(3);
+	});
+});
+
+test('main() runs the fapolicyd gate before the first Bun that reads a .js file (the dependency install)', () => {
+	const source = readFileSync(INSTALL_SH, 'utf8');
+	const main = source.slice(source.indexOf('\nmain() {'));
+	const gate = main.indexOf('fapolicyd_gate "$_uid" "$CACHE" "$SRC" "$KERNEL"');
+	expect(gate).toBeGreaterThan(-1);
+	expect(gate).toBeLessThan(main.indexOf('install_deps "$BUN"'));
+});

@@ -36,6 +36,7 @@ import {
 } from '../../rules/directives';
 import type { InitExec, ProvisionExec, RestoreconTarget } from '../exec_contract';
 import { SELINUX_BOOLEANS } from '../exec_contract';
+import { FAPOLICYD_RULES_DIR, FAPOLICYD_RULES_MARKER, FAPOLICYD_RULES_PREFIX } from '../fapolicyd_rules';
 import { MAP_RENDERER_VERSION_FILE, parseRendererVersion } from '../host_map_renderer';
 import type { AgentLayout, WebServer } from '../layout';
 import {
@@ -776,6 +777,16 @@ function observeFapolicyd(ports: ObservePorts): HostFacts['fapolicyd'] {
     active: parseUnitShow(exec.unitShow('fapolicyd').stdout).get('ActiveState') === 'active',
     installed,
     conf: text === null ? null : parseFapolicydConf(text),
+    rules: installed ? dedaloRules(ports) : [],
+  });
+}
+
+/** The texts of Dédalo's rule files (`42-dedalo-*.rules` carrying the marker); others are not read. */
+function dedaloRules(ports: ObservePorts): string[] {
+  const names = (ports.fs.readDir(FAPOLICYD_RULES_DIR) ?? []).filter(name => name.startsWith(FAPOLICYD_RULES_PREFIX) && name.endsWith('.rules'));
+  return names.flatMap(name => {
+    const text = ports.io.readRootFile(`${FAPOLICYD_RULES_DIR}/${name}`);
+    return text !== null && text.startsWith(`${FAPOLICYD_RULES_MARKER} `) ? [text] : [];
   });
 }
 

@@ -101,6 +101,11 @@ export interface HostCreated {
 	 * record written before it existed: none.
 	 */
 	tls_dir?: string | null;
+	/**
+	 * The fapolicyd rule file THIS install wrote (/etc/fapolicyd/rules.d/42-dedalo-instance-<i>.rules),
+	 * removed by --abort; null/absent: none.
+	 */
+	fapolicyd_rules?: string | null;
 	selinux_fcontexts: string[];
 	/** The host-wide SELinux module was installed by this install (refcounted). */
 	selinux_module: boolean;
@@ -163,6 +168,7 @@ export function emptyHostCreated(): HostCreated {
 		site_files: [],
 		cert_name: null,
 		tls_dir: null,
+		fapolicyd_rules: null,
 		selinux_fcontexts: [],
 		selinux_module: false,
 		watchdog_armed: false,

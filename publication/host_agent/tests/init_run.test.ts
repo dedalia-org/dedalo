@@ -1328,7 +1328,7 @@ describe('case 18: hardened hosts', () => {
     w.host.fapolicydActive = true;
     w.host.fapolicydDaemon.active = true;
     w.host.seedFile('/usr/sbin/fapolicyd-cli', '', 0o755);
-    w.host.seedFile('/etc/fapolicyd/fapolicyd.conf', `permissive = 0\ntrust = rpmdb,file\nintegrity = ${integrity}\nallow_filesystem_mark = 1\n`);
+    w.host.seedFile('/etc/fapolicyd/fapolicyd.conf', `permissive = 0\ntrust = rpmdb,file\nintegrity = ${integrity}\nallow_filesystem_mark = 0\n`);
     w.host.seedDir('/etc/fapolicyd/trust.d');
   }
 

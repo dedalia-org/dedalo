@@ -35,17 +35,18 @@
 
 import { join } from 'node:path';
 import { AUDIT_ACTION_ORIGIN } from '../../audit_actions';
-import { PAIR_NAME_PATTERN } from '../exec_contract';
 import type { InitExec } from '../exec_contract';
+import { PAIR_NAME_PATTERN } from '../exec_contract';
+import { fapolicydRulesPath } from '../fapolicyd_rules';
 import type { AgentLayout } from '../layout';
 import { ABSOLUTE_PATH_PATTERN, dedicatedEngineGroup } from '../layout';
 import { INIT_BASE } from '../lock';
-import { FINGERPRINT_PENDING } from '../render/engine_fragment';
 import { newPassphrase, PairingPackageRefused, sealPairingPackage } from '../pairing_package';
+import { FINGERPRINT_PENDING } from '../render/engine_fragment';
+import { checkedItem } from './item_rules';
 import { BY_HAND_ONLY, whyOf } from './item_text';
 import type { GroupRow, HostFacts, InitArgs, InitIo, Item, ItemOption, PairInvocation, PasswdRow, WorkUnit } from './types';
 import { DRAFT_WORK_UNIT } from './types';
-import { checkedItem } from './item_rules';
 
 /** The work engine's units (spec §6 B5 step 1). */
 export const WORK_UNIT_PATTERN = /^dedalo-ts(@[A-Za-z0-9_.-]{1,64})?$/;
@@ -55,6 +56,30 @@ export const PAIR_CHILD_PATH = '/usr/local/bin:/usr/bin:/bin';
 const DEDALO_ENV_KEY = /^DEDALO_[A-Z0-9_]+$/;
 /** The work system's pairing command, as run from its checkout (package.json script). */
 export const PAIR_SCRIPT_NAME = 'dedalo:pair-publication-host';
+
+/** The file the pairing makes the work system's Bun open first (what PAIR_SCRIPT_NAME runs). */
+export const WORK_PAIR_SOURCE = 'scripts/publication_host_pair.ts';
+
+/** The fapolicyd rule file's name for a work account (compare.ts host.fapolicyd_work): `work-<account>`. */
+export function workRulesName(user: string): string {
+  return `work-${user.toLowerCase().replace(/[^a-z0-9_-]/g, '-')}`.slice(0, 64);
+}
+
+/** A child's denial: what fapolicyd (and a file mode) answers — never the network. */
+const DENIED_PATTERN = /\bEPERM\b|Operation not permitted/;
+
+/**
+ * C6 campaign 2026-11-30, S4: the pairing died reading scripts/publication_host_pair.ts with EPERM
+ * (fapolicyd denying the work system's Bun) and init said only "ended with exit 1". A denial is
+ * named by its cause, with the fix; null when the output holds none.
+ */
+export function pairDeniedReason(text: string, invocation: Pick<PairInvocation, 'bun' | 'checkout' | 'user'>, fapolicydActive: boolean): string | null {
+  if (!DENIED_PATTERN.test(text)) return null;
+  if (!fapolicydActive) {
+    return `the work system's Bun (${invocation.bun}) was denied a file of ${invocation.checkout} (EPERM, 'Operation not permitted') — not a network problem: the account ${invocation.user} cannot read or run it (a file mode, a noexec mount); safe to re-run once fixed`;
+  }
+  return `fapolicyd denied the work system's Bun (${invocation.bun}) its checkout ${invocation.checkout} (EPERM, 'Operation not permitted') — not a network problem: no Dédalo rule file lets that Bun run and open it. Write ${fapolicydRulesPath(workRulesName(invocation.user))} with the commands of the item host.fapolicyd_work (run provision init again to see them), then run init again; the pairing is safe to re-run`;
+}
 /** The pairing CLI's two slot refusals (scripts/publication_host_pair.ts assertSlot). */
 export const ALREADY_REGISTERED = /already registered\. Use `replace`/;
 /**
@@ -626,7 +651,7 @@ export function pairOneMachine(
   invocation: Omit<PairInvocation, 'token'>,
   layout: AgentLayout,
   ports: PairPorts,
-  options: { readonly dryRunOnly?: boolean } = {},
+  options: { readonly dryRunOnly?: boolean; readonly fapolicydActive?: boolean } = {},
 ): PairOutcome {
   const token = ports.io.readRootFile(layout.serviceTokenPath)?.trim() ?? '';
   if (token.length < MIN_TOKEN_LENGTH) {
@@ -681,6 +706,8 @@ export function pairOneMachine(
       }
       return { kind: 'refused', lines: collected };
     }
+    const denied = pairDeniedReason(text, invocation, options.fapolicydActive === true);
+    if (denied !== null) return { kind: 'failed', reason: denied, lines: collected };
     if (result.code === TIMEOUT_EXIT) {
       return { kind: 'failed', reason: 'the pairing command did not finish in time (killed after 120 s); safe to re-run', lines: collected };
     }

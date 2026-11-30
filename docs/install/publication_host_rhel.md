@@ -178,7 +178,7 @@ is never trusted:
 The service records each run in `/etc/dedalo_publication_host/<instance>/fapolicyd_trust.json`,
 and the agent's status reports it.
 
-init's three fapolicyd items only check that this can work:
+init's fapolicyd items only check that this can work:
 
 - `host.fapolicyd` stops init when fapolicyd's `trust` setting lacks the `file` source (it would
   never read `trust.d`), or when `/etc/fapolicyd/fapolicyd.conf` cannot be read.
@@ -186,19 +186,21 @@ init's three fapolicyd items only check that this can work:
   trusted file that is changed later and keeps its path (or its size) would still run. With
   `integrity = sha256`, fapolicyd hashes a trusted file when it is opened and refuses it after any
   change.
-- `host.fapolicyd_mounts` warns when `allow_filesystem_mark` is `0` (fapolicyd's default).
+- `host.fapolicyd_mounts` is right with `allow_filesystem_mark = 0`, fapolicyd's default.
   fapolicyd then watches mounts, not filesystems, and never sees what a service with its own
-  mount namespace opens. The agent, v2 and the trust service all have one, so they run
-  unchecked, trusted or not (measured, RHEL 9.8). With `allow_filesystem_mark = 1` fapolicyd
-  checks them; what containers and overlay mounts open on the host is then checked too.
+  mount namespace opens: the agent, v2, the trust service and the web server run unchecked by it
+  (measured, RHEL 9.8). Keep it so. With `allow_filesystem_mark = 1` fapolicyd checks the
+  sandboxed web server too, and denies it every untrusted language file it serves: the work
+  system's published client (`.js`) answered *403 Forbidden* (measured, RHEL 10.2). init warns
+  when it finds `1` and prints the lines that set it back.
+- `host.fapolicyd_work` checks the work system on the same machine (see the next section).
 
-Both warnings print the commands; they change fapolicyd for every program on the host, so the
-choice is yours:
+The integrity warning prints the commands; it changes fapolicyd for every program on the host,
+so the choice is yours:
 
 ```bash
 # publication host, as root (recommended)
 grep -qE '^[[:space:]]*integrity[[:space:]]*=' /etc/fapolicyd/fapolicyd.conf && sed -i -E 's/^[[:space:]]*integrity[[:space:]]*=.*/integrity = sha256/' /etc/fapolicyd/fapolicyd.conf || echo 'integrity = sha256' >> /etc/fapolicyd/fapolicyd.conf
-grep -qE '^[[:space:]]*allow_filesystem_mark[[:space:]]*=' /etc/fapolicyd/fapolicyd.conf && sed -i -E 's/^[[:space:]]*allow_filesystem_mark[[:space:]]*=.*/allow_filesystem_mark = 1/' /etc/fapolicyd/fapolicyd.conf || echo 'allow_filesystem_mark = 1' >> /etc/fapolicyd/fapolicyd.conf
 systemctl try-restart fapolicyd
 ```
 
@@ -217,8 +219,9 @@ untrusted rules file then fails to load, and every reload the agent asks for ans
 `/etc/polkit-1/rules.d/49-polkit-pkla-compat.rules`) are not in fapolicyd's rpm trust, so with
 that setting they stop loading too, at polkit's next reload, for every program on the host
 (measured, RHEL 10.2: `journalctl -u polkit` shows *Error loading script* for each). That is a
-host-wide consequence of the setting, not of Dédalo: weigh it before you set
-`allow_filesystem_mark = 1`, and trust the rules your host relies on:
+host-wide consequence of the setting, not of Dédalo, and one more reason to keep
+`allow_filesystem_mark = 0`. If your host needs `1` for its own reasons, trust the rules it
+relies on:
 
 ```bash
 # publication host, as root
@@ -228,6 +231,43 @@ fapolicyd-cli --update && systemctl restart polkit
 journalctl -u polkit -n 20 --no-pager    # no "Error loading script" line
 ```
 Uninstall fapolicyd, and the next `provision apply` removes the service and the trust file.
+
+### The work system under fapolicyd
+
+The work system's Bun is an interpreter: it reads its own code, every dependency and its package
+cache, all of them files fapolicyd types as a language, and its service account is unprivileged.
+With fapolicyd's default rules every one of them is denied (*Operation not permitted*, `EPERM`):
+measured on RHEL 10.2, the work system's install failed at its first `bun install`, the panel's
+dependency step failed copying its first package, and init's pairing failed reading
+`scripts/publication_host_pair.ts`. Trusting the files one by one does not work: the work tree
+alone is some 35 000 files, which overflowed fapolicyd's trust database (`MDB_MAP_FULL`), and
+every update would need it again.
+
+Dédalo writes a **rule file** instead, one per purpose, under `/etc/fapolicyd/rules.d/`. It names
+directories, never files, and adds nothing to the trust database:
+
+- `allow perm=execute all : dir=<runtime directory>/` lets any account run the Bun under that
+  root-owned directory;
+- `allow perm=open dir=<runtime directory>/ : dir=<tree>/` lets that Bun open the Dédalo tree.
+
+Nothing else gains anything; every other program stays under the host's own rules. The files are
+named `42-dedalo-<name>.rules`, so they come after fapolicyd's ELF checks and before its denials.
+Each starts with the line `# dedalo-fapolicyd-rules: <name>`; a file of that name without it is
+yours, and Dédalo never replaces it.
+
+- The installer's bootstrap (`install.sh`, run as root) writes `42-dedalo-installer.rules` for its
+  own Bun under `/var/lib/dedalo-install`, then restarts fapolicyd. Run as another account it
+  stops and prints the file for root to write.
+- The work system's production install writes `42-dedalo-instance-<instance>.rules`: the Bun
+  under `/opt/dedalo/bun` may open the install folder and `/srv/dedalo/<instance>`. `--abort`
+  removes it.
+- On a one-machine host, init's `host.fapolicyd_work` checks that one of these files lets the
+  work system's Bun run and open its checkout. When none does, it prints the commands that write
+  `42-dedalo-work-<account>.rules`; run them as root before the pairing.
+
+A dependency install or a pairing that fails with `EPERM` while fapolicyd runs is named as
+fapolicyd, with the file to write, not as a network problem. To see what fapolicyd denied:
+`journalctl -u fapolicyd`; to check the compiled rules: `fagenrules --check`.
 
 ## EL 8 is not supported
 

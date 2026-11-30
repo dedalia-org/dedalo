@@ -6,7 +6,9 @@
  * earlier items, the --yes law (a hostWide or operatorFile item is never a plain change), vhost
  * edits as {path, beforeSha, edit}, the declaration body = canonicalDeclaration.
  */
+
 import { describe, expect, test } from 'bun:test';
+import { renderFapolicydRules } from '../src/provision/fapolicyd_rules';
 import { stamp } from '../src/provision/hash';
 import { parseInitArgs } from '../src/provision/init/args';
 import type { ComparedItem } from '../src/provision/init/compare';
@@ -293,8 +295,16 @@ const ROWS: readonly (readonly [string, () => Scn, string, Expect])[] = [
   ['fapolicyd.conf unreadable: blocking', () => ({ facts: { ...elHost(), fapolicyd: { ...FAPOLICYD, conf: null } } }), 'host.fapolicyd', { list: 'decision', blocking: true, fact: /could not be read/ }],
   ['integrity sha256: right', () => ({ facts: { ...elHost(), fapolicyd: FAPOLICYD } }), 'host.fapolicyd_integrity', { list: 'right', fact: /integrity = sha256/ }],
   ['integrity none: an optional host-wide warning recommending sha256', () => ({ facts: { ...elHost(), fapolicyd: { ...FAPOLICYD, conf: { trust: ['rpmdb', 'file'], integrity: 'none', filesystemMark: true } } } }), 'host.fapolicyd_integrity', { list: 'decision', blocking: false, optional: true, hostWide: true, options: ['manual', 'skip'], defaultOption: 'manual', fact: /its path only — a release or agent file changed AFTER it was trusted would still run/, command: /integrity = sha256/ }],
-  ['allow_filesystem_mark = 1: right', () => ({ facts: { ...elHost(), fapolicyd: FAPOLICYD } }), 'host.fapolicyd_mounts', { list: 'right', fact: /checks what the sandboxed services open/ }],
-  ['allow_filesystem_mark = 0 (the default): an optional host-wide warning — the units run unchecked', () => ({ facts: { ...elHost(), fapolicyd: { ...FAPOLICYD, conf: { trust: ['rpmdb', 'file'], integrity: 'sha256', filesystemMark: false } } } }), 'host.fapolicyd_mounts', { list: 'decision', blocking: false, optional: true, hostWide: true, options: ['manual', 'skip'], fact: /run unchecked, trusted or not/, command: /allow_filesystem_mark = 1/ }],
+  // host.fapolicyd_mounts (C6 campaign 2026-11-30, S4): 0 is RIGHT; 1 makes fapolicyd check the
+  // sandboxed web server, which is then denied the untrusted .js it serves (403) — set it back.
+  ['allow_filesystem_mark = 0 (the default): right — 1 is not recommended', () => ({ facts: { ...elHost(), fapolicyd: { ...FAPOLICYD, conf: { trust: ['rpmdb', 'file'], integrity: 'sha256', filesystemMark: false } } } }), 'host.fapolicyd_mounts', { list: 'right', fact: /answered 403 .* keep 0/ }],
+  ['allow_filesystem_mark = 1: an optional host-wide warning recommending 0 — the web server is denied what it serves', () => ({ facts: { ...elHost(), fapolicyd: FAPOLICYD } }), 'host.fapolicyd_mounts', { list: 'decision', blocking: false, optional: true, hostWide: true, options: ['manual', 'skip'], defaultOption: 'manual', fact: /answered 403/, command: /allow_filesystem_mark = 0/ }],
+  // host.fapolicyd_work (C6 S4): the pairing runs the work system's Bun as its account.
+  ['work system here, no Dédalo rule for its Bun: the rule file to write, by directory, recommended by hand', () => ({ facts: { ...elHost(), fapolicyd: FAPOLICYD } }), 'host.fapolicyd_work', { list: 'decision', blocking: false, optional: true, hostWide: true, options: ['manual', 'skip'], defaultOption: 'manual', fact: /EPERM/, command: /42-dedalo-work-dedalo\.rules <<'DEDALO_FAPOLICYD_RULES'\n[\s\S]*allow perm=open dir=\/opt\/dedalo\/bun\/bin\/ : dir=\/opt\/dedalo\/master_dedalo\// }],
+  ['work system here, a Dédalo rule covers its Bun and checkout: right', () => ({ facts: { ...elHost(), fapolicyd: { ...FAPOLICYD, rules: [renderFapolicydRules({ name: 'instance-x', writer: 't', runtimes: ['/opt/dedalo/bun'], trees: ['/opt/dedalo'] })] } } }), 'host.fapolicyd_work', { list: 'right', fact: /lets the work system's Bun run and open its checkout/ }],
+  ['work system here, an operator file (no marker) is not ours: still the rule to write', () => ({ facts: { ...elHost(), fapolicyd: { ...FAPOLICYD, rules: [renderFapolicydRules({ name: 'instance-x', writer: 't', runtimes: ['/opt/dedalo/bun'], trees: ['/opt/dedalo'] }).split('\n').slice(1).join('\n')] } } }), 'host.fapolicyd_work', { list: 'decision' }],
+  ['no work system here: no work item', () => ({ facts: { ...elHost(), fapolicyd: FAPOLICYD, work: [] } }), 'host.fapolicyd_work', { absent: true }],
+  ['fapolicyd not installed: no work item', () => ({}), 'host.fapolicyd_work', { absent: true }],
   ['fapolicyd not installed: no mounts item', () => ({}), 'host.fapolicyd_mounts', { absent: true }],
   ['integrity size: the same warning', () => ({ facts: { ...elHost(), fapolicyd: { ...FAPOLICYD, conf: { trust: ['rpmdb', 'file'], integrity: 'size', filesystemMark: true } } } }), 'host.fapolicyd_integrity', { list: 'decision', fact: /its size only/ }],
   // host.unit_sandbox

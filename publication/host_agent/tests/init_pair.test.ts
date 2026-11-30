@@ -13,13 +13,14 @@ import type { ExecResult, PairInvocation } from '../src/provision/exec_contract'
 import { classifyDecision, typedMarkProblems } from '../src/provision/init/decision_class';
 import {
   ALREADY_REGISTERED,
-  SAME_AGENT_REGISTERED,
   detectWorkSystem,
   engineContactSince,
   PACKAGE_KEEP,
   PACKAGE_REMOVE,
   PAIR_CHILD_PATH,
   type PairPorts,
+  packageInstructions,
+  pairDeniedReason,
   pairEnv,
   pairInvocation,
   pairItem,
@@ -27,8 +28,8 @@ import {
   pairPlan,
   pairPortResult,
   pairPreconditions,
+  SAME_AGENT_REGISTERED,
   TWIN_REGISTERED,
-  packageInstructions,
   twoMachineInstructions,
   unitOptionId,
   writePairingPackage,
@@ -568,5 +569,36 @@ describe('the package after the pairing: engineContactSince + writtenPackageItem
       expect(typedMarkProblems(item)).toEqual([]);
       expect(classifyDecision(item)).toEqual({ kind: 'typed', enter: null });
     }
+  });
+});
+
+/* ── a denial is named by its cause (C6 campaign 2026-11-30, S4) ───────────────────── */
+
+describe("the pairing denied a file (EPERM): fapolicyd when it runs, never 'exit 1'", () => {
+  const EPERM = "error: EPERM: Operation not permitted, open '/opt/dedalo/master_dedalo/scripts/publication_host_pair.ts'";
+
+  test('fapolicyd running: the reason names it, the rule file and the item that prints it', () => {
+    const r = runner([{ code: 1, stdout: '', stderr: EPERM }]);
+    const outcome = pairOneMachine(INV, UNIX, r.ports, { fapolicydActive: true });
+    expect(outcome.kind).toBe('failed');
+    const reason = outcome.kind === 'failed' ? outcome.reason : '';
+    expect(reason).toContain('fapolicyd denied');
+    expect(reason).toContain('/etc/fapolicyd/rules.d/42-dedalo-work-dedalo.rules');
+    expect(reason).toContain('host.fapolicyd_work');
+    expect(reason).not.toContain('ended with exit');
+    expect(r.calls.map(c => c.dryRun)).toEqual([true]); // the dry run's denial stops it
+  });
+
+  test('fapolicyd not running: a denial of the account, not the network', () => {
+    const reason = pairDeniedReason(EPERM, INV, false) ?? '';
+    expect(reason).toContain('not a network problem');
+    expect(reason).not.toContain('fapolicyd');
+  });
+
+  test('no denial in the output: the old reading stands', () => {
+    expect(pairDeniedReason('error: something else', INV, true)).toBeNull();
+    const r = runner([{ code: 1, stdout: '', stderr: 'error: something else' }]);
+    const outcome = pairOneMachine(INV, UNIX, r.ports, { fapolicydActive: true });
+    expect(outcome.kind === 'failed' && outcome.reason).toBe('the pairing command ended with exit 1; safe to re-run');
   });
 });

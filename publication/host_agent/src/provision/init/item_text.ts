@@ -88,7 +88,9 @@ const WHY: Readonly<Record<string, string>> = Object.freeze({
 	'host.fapolicyd':
 		'fapolicyd decides which programs may run on this server. The agent and each API release have to be on its trust list, or they are denied',
 	'host.fapolicyd_mounts':
-		'as it is configured, fapolicyd does not check what sandboxed services run, and the agent and the Publication API are sandboxed: its protection does not cover them',
+		'fapolicyd checks either the sandboxed services too or not at all, and the web server that serves the site is one of them: checked, it is denied the files it serves',
+	'host.fapolicyd_work':
+		"the pairing runs the work system's own Bun on this server, and fapolicyd denies an unprivileged account every program and script it does not trust: without a rule for that Bun the pairing cannot run",
 	'host.fapolicyd_integrity':
 		'as it is configured, fapolicyd would still run a trusted file after somebody changed it',
 	'host.unit_sandbox':

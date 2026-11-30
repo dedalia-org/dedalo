@@ -35,6 +35,9 @@
  *    instance's code does not refresh them (it runs as the instance): the
  *    installer's `--refresh-units` verb does, from a verified release (RCD-04,
  *    refresh_units_verb.ts) — told on Done (critique A8).
+ *  - FAPOLICYD (RHEL, C6 campaign): when the package is installed, ONE named rule file lets the
+ *    runtimes under /opt/dedalo/bun run and open the install folder and /srv/dedalo/<i>, written
+ *    before the first Bun the instance runs (fapolicyd.ts).
  */
 
 import { unitsRefreshClause } from '../../../../config/units_refresh_command.ts';
@@ -51,6 +54,14 @@ import { dropEntry, otherEntries, updateEntry } from '../registry.ts';
 import { bunAssetHashes, sourceText } from '../source.ts';
 import { ROOT_RUN_SCRIPTS } from '../systemd/render.ts';
 import { exec, probe, probeText, ran, remember, verdictOf } from './common.ts';
+import {
+	assertFapolicydFileOurs,
+	fapolicydCheck,
+	fapolicydCommands,
+	fapolicydRulesFile,
+	hasFapolicyd,
+	undoFapolicyd,
+} from './fapolicyd.ts';
 
 /** The Bun asset of this host (AVX2 → the regular x64 build, else baseline; arm64). */
 export function bunAsset(ctx: HostPlanCtx): string {
@@ -251,7 +262,12 @@ export function scriptWrites(ctx: HostPlanCtx): HostCommand[] {
 }
 
 export function runtimeCommands(ctx: HostPlanCtx): HostCommand[] {
-	return [...bunFetch(ctx), ...bunInstall(ctx), ...releaseCommands(ctx), ...scriptWrites(ctx)];
+	return [...bunFetch(ctx), ...afterFetch(ctx)];
+}
+
+/** Everything after the download: the runtime, fapolicyd's rules (before the first Bun the instance runs), the release, the scripts. */
+function afterFetch(ctx: HostPlanCtx): HostCommand[] {
+	return [...bunInstall(ctx), ...fapolicydCommands(ctx), ...releaseCommands(ctx), ...scriptWrites(ctx)];
 }
 
 /** The zip must hash to its committed .bun-sha256 row — checked BEFORE it is extracted. */
@@ -272,7 +288,8 @@ function assertVerifiedZip(ctx: HostCtx): void {
 async function runRuntime(ctx: HostCtx) {
 	await executeCommands(bunFetch(ctx), ctx);
 	assertVerifiedZip(ctx);
-	await executeCommands([...bunInstall(ctx), ...releaseCommands(ctx), ...scriptWrites(ctx)], ctx);
+	assertFapolicydFileOurs(ctx);
+	await executeCommands(afterFetch(ctx), ctx);
 	updateEntry(ctx.fs, ctx.paths, { bun_pin: pinOf(ctx) });
 	return ran(`Bun ${pinOf(ctx)} at ${ctx.paths.bun}; release at ${ctx.paths.tree}`, {
 		told: [
@@ -328,8 +345,9 @@ async function undoRuntime(ctx: HostCtx): Promise<string> {
 		await removeTree(ctx, ctx.paths.releaseDir, 'remove the release hand-over dir');
 	}
 	const bun = await undoBun(ctx);
+	const fapolicyd = await undoFapolicyd(ctx);
 	dropEntry(ctx.fs, ctx.paths);
-	return `scripts and release removed${bun}`;
+	return `scripts and release removed${bun}${fapolicyd}`;
 }
 
 export const host_runtime: HostStepDefinition = {
@@ -358,6 +376,7 @@ export const host_runtime: HostStepDefinition = {
 				[ctx.fs.exists(`${ctx.paths.tree}/package.json`), `${ctx.paths.tree} holds no release`],
 				[ctx.fs.exists(`${ctx.paths.tree}/node_modules`), 'the dependencies are not installed'],
 				...scriptChecks(ctx),
+				...fapolicydCheck(ctx),
 			],
 			`Bun ${pinOf(ctx)}, release and scripts in place`,
 		);
@@ -366,6 +385,7 @@ export const host_runtime: HostStepDefinition = {
 	intent: (ctx) => {
 		ctx.created.bun_dir ||= !ctx.fs.exists(ctx.paths.bunDir);
 		ctx.created.release_dir = true;
+		if (hasFapolicyd(ctx)) ctx.created.fapolicyd_rules ??= fapolicydRulesFile(ctx);
 		for (const write of scriptWrites(ctx))
 			if (write.kind === 'write') remember(ctx.created.scripts, write.path);
 	},

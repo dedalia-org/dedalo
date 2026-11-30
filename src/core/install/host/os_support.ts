@@ -116,7 +116,13 @@ export type Binary =
 	| 'find'
 	/** The generated salt read back from the instance's .env, as the instance (C3-18). */
 	| 'grep'
-	| 'test';
+	| 'test'
+	/**
+	 * fapolicyd's rule compiler (C6 campaign, RHEL 10): `--load` compiles rules.d and has a
+	 * running daemon read it. Where the fapolicyd package puts it on every row (RHEL ships it in
+	 * the base OS; Debian and Ubuntu package it too). Run only when that package is installed.
+	 */
+	| 'fagenrules';
 
 export interface OsRow {
 	readonly id: OsRowId;
@@ -218,6 +224,7 @@ const SHARED_BINARIES = {
 	find: '/usr/bin/find',
 	grep: '/usr/bin/grep',
 	test: '/usr/bin/test',
+	fagenrules: '/usr/sbin/fagenrules',
 } as const;
 
 const APT_BINARIES = {

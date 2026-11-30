@@ -105,10 +105,20 @@ fapolicyd for every program on the host.
 
 #### `host.fapolicyd_mounts` {#init-host-fapolicyd-mounts}
 
-*fapolicyd and the services*. A decision: `allow_filesystem_mark` is `0`, so fapolicyd never
-sees what the sandboxed agent and v2 open. **Fix:** `allow_filesystem_mark = 1`, after weighing
-what it does to polkit's own rules
+*fapolicyd and the services*. Right with `allow_filesystem_mark = 0`, fapolicyd's default: the
+sandboxed services run unchecked by it. A decision when it is `1`: fapolicyd then also checks the
+sandboxed web server, which is denied the untrusted `.js` it serves (*403 Forbidden*), and
+polkit's own rules stop loading. **Fix:** set it back to `0` with the commands init prints
 ([RHEL page](publication_host_rhel.md#hardened-hosts-noexec-and-fapolicyd)).
+
+#### `host.fapolicyd_work` {#init-host-fapolicyd-work}
+
+*fapolicyd and the work system*. A decision: the work system runs on this machine, fapolicyd is
+installed, and no Dédalo rule file lets the work system's Bun run and open its checkout, so the
+pairing fails with `EPERM` (*Operation not permitted*). **Fix:** run the commands init prints, as
+root: they write `/etc/fapolicyd/rules.d/42-dedalo-work-<account>.rules` (directories only, no
+trust entry) and load it with `fagenrules --load`
+([the work system under fapolicyd](publication_host_rhel.md#the-work-system-under-fapolicyd)).
 
 #### `host.unit_sandbox` {#init-host-unit-sandbox}
 

@@ -221,6 +221,8 @@ export interface HostFacts {
     readonly active: boolean;
     readonly installed: boolean;
     readonly conf: { readonly trust: readonly string[]; readonly integrity: string; readonly filesystemMark: boolean } | null;
+    /** The texts of Dédalo's own rule files in /etc/fapolicyd/rules.d (fapolicyd_rules.ts); absent = not read. */
+    readonly rules?: readonly string[];
   };
   readonly selinux: {
     readonly mode: SelinuxMode;

@@ -42,6 +42,8 @@ const ZERO_DEP = [
   'retire.ts',
   // The fapolicyd trust set (owner decision 2026-10-09): plan.ts renders the trust file with it.
   'fapolicyd_trust.ts',
+  // The fapolicyd rule file (C6 S4): init's host.fapolicyd_work prints it; install.sh holds its twin.
+  'fapolicyd_rules.ts',
   // The host-wide nginx map grammar and merge (spec §13.3): root's renderer copy loads them bare.
   '../rules/directives.ts',
   '../rules/host_map.ts',
