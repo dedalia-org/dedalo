@@ -237,6 +237,15 @@
   written, `--allow-downgrade` and the CLI deps carry the opt-out, equal/earlier/absent record
   runs and advances it, the runtime step refuses; mutants — check skipped, runtime call removed,
   order flipped — red).
+- **Addendum 16 (2026-11-30, W8b #10 / RCX-246):** TWO BUILDS OF ONE RELEASE ARE ORDERED.
+  `bin/.release` gains `build_date` (the stage's build_info.txt commit date, `%cI`), beside
+  `build_sha` (schema stays `/1`: an added field; a record without it reads as date-unknown).
+  The floor now also refuses, before any write, a stage of the SAME identity whose build commit
+  differs from the recorded one unless its commit date is STRICTLY later — equal dates or a
+  record without a date are undecidable (a sha has no order) and refused, naming both commits;
+  `--allow-downgrade` skips it as before. An unstamped side (sha null) is judged by the identity
+  alone. Gate: `test/unit/release_provenance_native.test.ts` (older build refused, later and
+  same pass, undecidable refused, unstamped by identity; mutant — the build branch removed — red).
 - **Not changed:** the update run still never writes `/etc/systemd` (it offers, root runs); the
   `/health` wire view; a pre-RCD-04 manifest keeps its old `refresh` bytes until the verb re-renders it
   (harmless — nothing reads it).

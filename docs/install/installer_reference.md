@@ -1430,9 +1430,13 @@ takes exactly `--route production --instance <i>`, with no other flag except
 - when the archive is an OLDER release than the one root last copied into the
   instance's `bin/` folder. Every copy of the root-run scripts, by the install and
   by this verb, also writes `/opt/dedalo/instances/<i>/bin/.release`, a
-  root-owned record of the release it came from. The build stamp in the instance
-  folder belongs to the service user, so it is only compared, never trusted as a
-  floor. If you really mean to go back to an older release, add
+  root-owned record of the release it came from and of its build (commit and
+  commit date). Two builds of one release, as on the developer channel, count as
+  older unless the archive's commit is dated strictly later than the recorded
+  one; when that cannot be told (the same date, or a record written before the
+  date was kept), the verb refuses as well and names both commits. The build
+  stamp in the instance folder belongs to the service user, so it is only
+  compared, never trusted as a floor. If you really mean to go back to an older release, add
   `--allow-downgrade` after `--refresh-units`: the verb then copies the older
   scripts and the record names that release. The flag is refused with any other
   command;

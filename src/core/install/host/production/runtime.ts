@@ -65,7 +65,12 @@ import {
 	hasFapolicyd,
 	undoFapolicyd,
 } from './fapolicyd.ts';
-import { assertNotDowngrade, provenancePath, renderProvenance } from './release_provenance.ts';
+import {
+	assertNotDowngrade,
+	provenancePath,
+	type ReleaseProvenance,
+	renderProvenance,
+} from './release_provenance.ts';
 
 /** The Bun asset of this host (AVX2 → the regular x64 build, else baseline; arm64). */
 export function bunAsset(ctx: HostPlanCtx): string {
@@ -257,6 +262,12 @@ export function stagedReleaseIdentity(): string {
 	return installerIdentity().version;
 }
 
+/** What a stage from `source` IS: the identity plus the build it carries (W8b #10 — the record and the floor read one derivation). */
+export function stagedProvenance(source: string): ReleaseProvenance {
+	const build = readBuildInfoOf(source);
+	return { release: stagedReleaseIdentity(), build_sha: build.sha, build_date: build.build };
+}
+
 /**
  * The root-run scripts, root:root 0755 in the instance's bin dir — and, LAST,
  * root's record of the release they came from (RCX-246, release_provenance.ts),
@@ -280,10 +291,7 @@ export function scriptWrites(ctx: HostPlanCtx): HostCommand[] {
 			mode: 0o644,
 			owner: 'root',
 			group: 'root',
-			content: renderProvenance({
-				release: stagedReleaseIdentity(),
-				build_sha: readBuildInfoOf(ctx.source).sha,
-			}),
+			content: renderProvenance(stagedProvenance(ctx.source)),
 			label: 'the release the root-run scripts came from (RCX-246)',
 		},
 	];
@@ -324,7 +332,7 @@ async function runRuntime(ctx: HostCtx) {
 	assertFapolicydFileOurs(ctx);
 	assertRuntimeRootOnly(ctx);
 	// RCX-246: never stage the root-run scripts of an OLDER release over a later one
-	assertNotDowngrade(ctx.fs, ctx.paths.binDir, stagedReleaseIdentity(), false);
+	assertNotDowngrade(ctx.fs, ctx.paths.binDir, stagedProvenance(ctx.source), false);
 	await executeCommands(afterFetch(ctx), ctx);
 	updateEntry(ctx.fs, ctx.paths, { bun_pin: pinOf(ctx) });
 	return ran(`Bun ${pinOf(ctx)} at ${ctx.paths.bun}; release at ${ctx.paths.tree}`, {

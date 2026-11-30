@@ -52,7 +52,7 @@ import { hostRefuse } from '../refuse.ts';
 import { pathUnderRoot } from '../systemd/render.ts';
 import { recordedPlanContext } from './instance_record.ts';
 import { assertNotDowngrade } from './release_provenance.ts';
-import { scriptWrites, stagedReleaseIdentity } from './runtime.ts';
+import { scriptWrites, stagedProvenance } from './runtime.ts';
 import { instanceBuildInfo, siblingTreeVerdict } from './units.ts';
 import {
 	refreshInstanceUnits,
@@ -251,7 +251,7 @@ export function refreshUnitsVerb(
 		assertNotDowngrade(
 			deps.fs,
 			ctx.paths.binDir,
-			stagedReleaseIdentity(),
+			stagedProvenance(stage),
 			deps.allowDowngrade === true,
 		);
 		const writes = scriptWrites(ctx);
