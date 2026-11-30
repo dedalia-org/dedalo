@@ -17,6 +17,8 @@
     written. With dev mode on: unchanged (WC-021).
   - `long_process_stream`: unchanged, available everywhere (it touches no data;
     it diagnoses proxy SSE buffering, useful on production installs).
+    **Corrected 2026-11-30:** refused outside dev mode since RCX-297 — see
+    WC-2026-11-30-long-process-dev-only.
   - client: "Open JS unit test" + the test list render only when
     `harness_available === true`; the reset form only when `dev_mode === true`;
     otherwise an info line says why. A null value hides both (fail closed).

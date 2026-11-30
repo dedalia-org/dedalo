@@ -182,6 +182,14 @@ describe('client render follows the posture', () => {
 		expect(gate).toBeGreaterThan(-1);
 		expect(source.indexOf('`Open JS unit test`')).toBeGreaterThan(gate);
 		expect(source).toContain('if (dev_mode && self.caller?.init_form) {');
+		// RCX-297 (W9 review2 S3-18): the long-process probe, refused by the server
+		// outside dev mode, is offered only behind the dev_mode guard — and exactly once
+		const probe = source.indexOf('render_long_process()');
+		expect(probe).toBeGreaterThan(-1);
+		expect(source.indexOf('render_long_process()', probe + 1)).toBe(-1);
+		const devGuard = source.lastIndexOf('if (dev_mode) {', probe);
+		expect(devGuard).toBeGreaterThan(-1);
+		expect(source.slice(devGuard, probe)).not.toContain('}');
 		// fail closed: only a literal `true` from the server enables either
 		expect(source).toContain('value.dev_mode===true');
 		expect(source).toContain('value.harness_available===true');
