@@ -28,6 +28,7 @@ import { loadMediaSource } from '../../src/ai/mcp/tools/media.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
+import { runWithRequestContext } from '../../src/core/security/request_context.ts';
 import { scratchDir } from '../helpers/scratch_dir.ts';
 import { cleanScratchRecord } from '../helpers/test_data.ts';
 
@@ -245,6 +246,14 @@ describe('write gate chain (denied user is denied everywhere)', () => {
 	});
 });
 
+/** What ai/mcp/server.ts puts in context for a stdio call. */
+const STDIO_CONTEXT = {
+	session: null,
+	requestId: 'mcp-stdio-test',
+	clientIp: 'unknown',
+	surface: 'mcp_stdio' as const,
+};
+
 describe('media source gating (pure — no DB, no ingest)', () => {
 	const ROOT = scratchDir('mcp_media');
 	const OUTSIDE = scratchDir('mcp_outside');
@@ -253,7 +262,8 @@ describe('media source gating (pure — no DB, no ingest)', () => {
 		const saved = process.env.DEDALO_MCP_MEDIA_IMPORT_DIR;
 		if (dir === undefined) process.env.DEDALO_MCP_MEDIA_IMPORT_DIR = '';
 		else process.env.DEDALO_MCP_MEDIA_IMPORT_DIR = dir;
-		return run().finally(() => {
+		// The drop-box serves the stand-alone stdio surface only (RCX-032).
+		return runWithRequestContext(STDIO_CONTEXT, run).finally(() => {
 			if (saved === undefined) {
 				// undefined assignment leaves the STRING 'undefined'
 				delete process.env.DEDALO_MCP_MEDIA_IMPORT_DIR;
@@ -269,6 +279,38 @@ describe('media source gating (pure — no DB, no ingest)', () => {
 				code: 'mcp.media_path_disabled',
 			});
 		});
+	});
+
+	test('RCX-032: the drop-box answers ONLY the stdio surface — the web door is refused like an unset dir', async () => {
+		mkdirSync(ROOT, { recursive: true });
+		writeFileSync(`${ROOT}/staged.jpg`, 'operator material');
+		const saved = process.env.DEDALO_MCP_MEDIA_IMPORT_DIR;
+		process.env.DEDALO_MCP_MEDIA_IMPORT_DIR = ROOT;
+		try {
+			const source = { kind: 'path' as const, path: `${ROOT}/staged.jpg` };
+			// No context at all, and a web request (the in-app assistant's
+			// mcp_proxy / agent_apply run here): refused, nothing read.
+			await expect(loadMediaSource(source)).rejects.toMatchObject({
+				code: 'mcp.media_path_disabled',
+			});
+			const web = { session: null, requestId: 'web', clientIp: '127.0.0.1' };
+			await expect(runWithRequestContext(web, () => loadMediaSource(source))).rejects.toMatchObject(
+				{ code: 'mcp.media_path_disabled' },
+			);
+			// A missing name answers the same as a present one off stdio (no oracle).
+			await expect(
+				runWithRequestContext(web, () =>
+					loadMediaSource({ kind: 'path', path: `${ROOT}/absent.jpg` }),
+				),
+			).rejects.toMatchObject({ code: 'mcp.media_path_disabled' });
+			// The stdio surface is served.
+			const loaded = await runWithRequestContext(STDIO_CONTEXT, () => loadMediaSource(source));
+			expect(new TextDecoder().decode(loaded.bytes)).toBe('operator material');
+		} finally {
+			if (saved === undefined) delete process.env.DEDALO_MCP_MEDIA_IMPORT_DIR;
+			else process.env.DEDALO_MCP_MEDIA_IMPORT_DIR = saved;
+			rmSync(ROOT, { recursive: true, force: true });
+		}
 	});
 
 	test('containment: inside OK; ../ traversal and symlink escapes rejected', async () => {

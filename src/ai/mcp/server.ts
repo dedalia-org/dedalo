@@ -172,6 +172,8 @@ async function runToolCall(
 		session: null,
 		requestId: `mcp-stdio-${crypto.randomUUID()}`,
 		clientIp: STDIO_CLIENT_HOST,
+		// The one surface the media import drop-box serves (RCX-032).
+		surface: 'mcp_stdio' as const,
 	};
 	return runWithRequestContext(context, async () =>
 		asToolResult(await runTool(spec, current, args, gates)),

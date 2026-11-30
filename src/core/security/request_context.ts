@@ -56,6 +56,14 @@ export interface RequestContext {
 	 * no array at all.
 	 */
 	frontierRefusals?: FrontierRefusal[];
+	/**
+	 * The process-local surface this request came through, when it is not the
+	 * web: ONLY the stand-alone MCP stdio server sets `'mcp_stdio'`
+	 * (ai/mcp/server.ts). Doors that serve the operator's own machine and
+	 * nobody else (the MCP media import drop-box, RCX-032) refuse every request
+	 * without it — the web, the in-app assistant and its bridge never carry it.
+	 */
+	readonly surface?: 'mcp_stdio';
 }
 
 const requestContextStore = new AsyncLocalStorage<RequestContext>();

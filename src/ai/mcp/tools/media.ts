@@ -36,6 +36,7 @@ import {
 } from '../../../core/ontology/resolver.ts';
 import { assertValidTipo } from '../../../core/search/identifier_gate.ts';
 import type { Principal } from '../../../core/security/permissions.ts';
+import { currentRequestContext } from '../../../core/security/request_context.ts';
 import { defineTool, type ToolSpec } from '../tool_spec.ts';
 import { resolveFieldReference } from './discovery.ts';
 
@@ -99,7 +100,15 @@ export async function loadMediaSource(
 	const maxBytes = Number.isFinite(parsedCap) && parsedCap > 0 ? parsedCap : DEFAULT_MAX_BYTES;
 
 	if (source.kind === 'path') {
-		const importDir = readEnv('DEDALO_MCP_MEDIA_IMPORT_DIR');
+		// THE DROP-BOX IS THE STAND-ALONE SERVER'S (RCX-032): the key lives in the
+		// shared .env, so the web process sees it too — the in-app assistant, its
+		// mcp_proxy bridge and agent_apply must not read the operator's staged
+		// files. Only a request the stdio server put in context may; every other
+		// door is refused exactly like an unset directory (no name oracle).
+		const importDir =
+			currentRequestContext()?.surface === 'mcp_stdio'
+				? readEnv('DEDALO_MCP_MEDIA_IMPORT_DIR')
+				: undefined;
 		if (importDir === undefined || importDir.trim() === '') {
 			throw new DedaloError('mcp.media_path_disabled', {
 				publicMessage: 'File-path media sources are disabled on this deployment.',
