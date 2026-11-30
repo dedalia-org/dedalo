@@ -1,6 +1,6 @@
 # Endpoint reference
 
-The authoritative, one-section-per-endpoint reference for the Dédalo Publication API **v2** (OpenAPI 3.1, spec version `2.1.0`): method, path, parameters, response shape and a working `curl` example for every route.
+The authoritative, one-section-per-endpoint reference for the Dédalo Publication API **v2** (OpenAPI 3.1, spec version `2.2.0`): method, path, parameters, response shape and a working `curl` example for every route.
 
 The API is read-only and multi-database. Every data route is scoped by a `{db}` path segment that must appear in the server's `DB_NAMES` allowlist (otherwise the request is rejected with `404`). Records are identified by `section_id`; multilingual values are stored one row per language in a `lang` column (`lg-xxx` format).
 
@@ -34,7 +34,7 @@ API index. Entry point with `BASE_PATH`-prefixed links to the main resources.
 ```json
 {
   "name": "Dédalo Publication API",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "links": {
     "databases": "/publication/server_api/v2/databases",
     "docs": "/publication/server_api/v2/docs",
@@ -468,7 +468,7 @@ Pings every configured database. Returns `200` when all are connected, `503` if 
   "databases": { "dedalo_web": "connected" },
   "uptime": 3600.5,
   "timestamp": "2026-06-10T12:00:00.000Z",
-  "version": "2.1.0"
+  "version": "2.2.0"
 }
 ```
 
@@ -502,7 +502,7 @@ open http://localhost:3100/publication/server_api/v2/docs
 
 ## GET /openapi.yaml
 
-Returns the OpenAPI 3.1 specification (spec version `2.1.0`) that powers `/docs`.
+Returns the OpenAPI 3.1 specification (spec version `2.2.0`) that powers `/docs`.
 
 **Example**
 

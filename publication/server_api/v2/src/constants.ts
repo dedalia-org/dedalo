@@ -24,7 +24,7 @@
  */
 
 // Reported in the discovery index, /health and the MCP server handshake.
-export const API_VERSION = '2.1.0';
+export const API_VERSION = '2.2.0';
 
 // The table and column an MCP agent or a fragments call gets when it names neither: the
 // interview transcription, which is what the overwhelming majority of queries are after.

@@ -1,6 +1,7 @@
 # WC-2026-11-30-publication-api-v2-timing-header — Publication API v2 reports its processing time in the `X-Response-Time` header only; JSON bodies are served as the handler serialised them
 
 - **Date:** 2026-11-30 (deep RC audit 2026-11-29, RCX-118, W7).
+- **API version:** ships in Publication API **2.2.0** (was 2.1.0; `API_VERSION`, `package.json` and the OpenAPI `info.version` bumped together — W7 review #18, gate `publication/server_api/v2/tests/version-agreement.test.ts`).
 - **Decision:** none beyond the audit's fix (header only, no re-parse).
 - **Why:** `middleware/timing.ts` merged `meta.response_time_ms` into every JSON 200 by
   `res.text()` → `JSON.parse` → `JSON.stringify` — three extra copies of a body that can run to

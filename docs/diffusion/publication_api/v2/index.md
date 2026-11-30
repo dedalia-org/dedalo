@@ -9,7 +9,7 @@ API serves those databases to websites, integrations and AI agents — without e
 editing back-end.
 
 !!! info "What it is, in one sentence"
-    A resource-oriented, multi-database, read-only REST API (OpenAPI 3.1, spec version **2.1.0**)
+    A resource-oriented, multi-database, read-only REST API (OpenAPI 3.1, spec version **2.2.0**)
     over the diffusion-produced publication databases, built with **Bun + TypeScript**.
 
 ## What it is
@@ -155,7 +155,7 @@ The API index (`GET /`) returns the `BASE_PATH`-prefixed entry-point links:
 ```json
 {
   "name": "Dédalo Publication API",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "links": {
     "databases": "/publication/server_api/v2/databases",
     "docs": "/publication/server_api/v2/docs",
@@ -180,7 +180,7 @@ offline, with no CDN dependencies:
 | `GET {BASE_PATH}/docs` | Interactive documentation landing |
 | `GET {BASE_PATH}/docs/swagger` | Swagger UI (plus its asset subpaths) |
 | `GET {BASE_PATH}/docs/scalar` | Scalar API reference (plus its asset subpaths) |
-| `GET {BASE_PATH}/openapi.yaml` | The raw OpenAPI 3.1 spec (version 2.1.0) |
+| `GET {BASE_PATH}/openapi.yaml` | The raw OpenAPI 3.1 spec (version 2.2.0) |
 
 ```bash
 # Fetch the machine-readable contract
@@ -204,7 +204,7 @@ publication/server_api/v2/
 ├── src/
 │   ├── index.ts        # Entry point: Bun.serve + middleware chain
 │   ├── config.ts       # Env config (Zod-validated) + derived lists (dbNames, apiKeys)
-│   ├── constants.ts    # API_VERSION = "2.1.0"
+│   ├── constants.ts    # API_VERSION = "2.2.0"
 │   ├── router.ts       # Path-parameter router; static routes first, then /:db/...
 │   ├── routes/         # One handler per resource (discovery, tables, records,
 │   │                   #   table-search, fragments, av-indexation-fragment, batch,

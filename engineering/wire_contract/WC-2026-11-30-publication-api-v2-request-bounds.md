@@ -2,6 +2,7 @@
 
 - **Date:** 2026-11-30 (deep RC audit 2026-11-29, W7: RCX-115, RCX-116, RCX-117, RCX-118,
   RCX-264, RCX-266, RCX-268, RCX-270).
+- **API version:** ships in Publication API **2.2.0** (was 2.1.0; `API_VERSION`, `package.json` and the OpenAPI `info.version` bumped together — W7 review #18, gate `publication/server_api/v2/tests/version-agreement.test.ts`).
 - **Decision:** audit remediation W7 ("v2 gets per-request row, byte and time bounds, and the
   anonymous MCP batch and SSE get caps").
 - **Shape before → after** (every door: REST, `/batch` sub-queries, MCP tools):

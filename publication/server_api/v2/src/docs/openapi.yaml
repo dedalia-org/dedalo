@@ -89,7 +89,7 @@ info:
     ## Rate limiting
     Default: 100 requests per minute per IP address. Exceeding it returns
     a 429 problem response.
-  version: 2.1.0
+  version: 2.2.0
   contact:
     name: Dédalo Support
     url: https://dedalo.dev
@@ -129,7 +129,7 @@ paths:
             application/json:
               example:
                 name: Dédalo Publication API
-                version: 2.1.0
+                version: 2.2.0
                 links:
                   databases: /publication/server_api/v2/databases
                   docs: /publication/server_api/v2/docs
@@ -254,6 +254,8 @@ paths:
                   total: 142
         '400':
           $ref: '#/components/responses/ValidationError'
+        '413':
+          $ref: '#/components/responses/ResponseTooLarge'
         '404':
           $ref: '#/components/responses/NotFound'
         '500':
@@ -304,6 +306,8 @@ paths:
                   languages: [lg-eng, lg-spa]
         '400':
           $ref: '#/components/responses/ValidationError'
+        '413':
+          $ref: '#/components/responses/ResponseTooLarge'
         '404':
           $ref: '#/components/responses/NotFound'
         '500':
@@ -365,6 +369,8 @@ paths:
                   offset: 0
         '400':
           $ref: '#/components/responses/ValidationError'
+        '413':
+          $ref: '#/components/responses/ResponseTooLarge'
         '404':
           $ref: '#/components/responses/NotFound'
         '500':
@@ -406,6 +412,8 @@ paths:
                   terms: war
         '400':
           $ref: '#/components/responses/ValidationError'
+        '413':
+          $ref: '#/components/responses/ResponseTooLarge'
         '404':
           $ref: '#/components/responses/NotFound'
         '500':
@@ -447,6 +455,8 @@ paths:
                   terms: border
         '400':
           $ref: '#/components/responses/ValidationError'
+        '413':
+          $ref: '#/components/responses/ResponseTooLarge'
         '404':
           $ref: '#/components/responses/NotFound'
         '500':
@@ -503,6 +513,8 @@ paths:
                     - { term_id: ts1_23, term: Exile }
         '400':
           $ref: '#/components/responses/ValidationError'
+        '413':
+          $ref: '#/components/responses/ResponseTooLarge'
         '404':
           $ref: '#/components/responses/NotFound'
         '500':
@@ -558,6 +570,8 @@ paths:
                       detail: 'Unknown table: ts_themes'
         '400':
           $ref: '#/components/responses/ValidationError'
+        '413':
+          $ref: '#/components/responses/ResponseTooLarge'
         '500':
           $ref: '#/components/responses/InternalServerError'
 
@@ -577,7 +591,7 @@ paths:
                 databases: { dedalo_web: connected }
                 uptime: 3600.5
                 timestamp: '2026-06-10T12:00:00.000Z'
-                version: 2.1.0
+                version: 2.2.0
         '503':
           description: One or more databases unreachable
 
@@ -804,6 +818,21 @@ components:
             status: 404
             detail: 'Record not found: interview/9999'
             instance: /dedalo_web/tables/interview/records/9999
+    ResponseTooLarge:
+      description: >-
+        The request would read more than one response may carry (20,000 rows or about 32 MB,
+        across every statement of the request, a /batch envelope included). Refused before the
+        data is read: select fewer columns (fields), a smaller limit or fewer resolve keys.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: https://dedalo.dev/api/problems/response-too-large
+            title: Response Too Large
+            status: 413
+            detail: This request would return more than one response may carry (20000 rows / 33554432 bytes). Select fewer columns (fields), reduce the page size (limit) or the resolve_relations keys, or split the work across requests.
+            instance: /dedalo_web/tables/interview/records?limit=1000
     InternalServerError:
       description: Unexpected server error
       content:

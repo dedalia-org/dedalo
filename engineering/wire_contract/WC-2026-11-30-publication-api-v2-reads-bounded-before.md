@@ -2,6 +2,7 @@
 
 - **Date:** 2026-11-30 (deep RC audit 2026-11-29, W7 review of 2b81fe9749..5187eb29d3: #5, #7;
   amends WC-2026-11-30-publication-api-v2-request-bounds).
+- **API version:** ships in Publication API **2.2.0** (was 2.1.0; `API_VERSION`, `package.json` and the OpenAPI `info.version` bumped together — W7 review #18, gate `publication/server_api/v2/tests/version-agreement.test.ts`).
 - **Decision:** W7 review — "bound the read before it happens"; "do the exact match in SQL".
 - **Shape before → after:**
   - **Oversized page (#5).** The 413 of the request-bounds entry came only after the whole result
