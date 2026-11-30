@@ -284,6 +284,60 @@ describe('an oversized page is refused through the real chain, not materialised 
 	});
 });
 
+describe('W7 review 2 #3/#4: a row read and its probe share ONE projection', () => {
+	test('a declaration that repeats a column is refused before anything is sent', async () => {
+		statements.length = 0;
+		await expect(
+			dbExecute(DB, 'SELECT `section_id`, `section_id` FROM `src`', [], {
+				columns: ['section_id', 'section_id'],
+			}),
+		).rejects.toThrow('declared the column "section_id" twice');
+		expect(statements).toEqual([]);
+	});
+
+	test('a read returning other columns than its probe measured fails closed', async () => {
+		const answer = (extra: boolean) => async (_db: string, sql: string) =>
+			sql.includes(PROBE_ALIAS)
+				? [{ probe_rows: 1, probe_chars: 20 }]
+				: [extra ? { section_id: 1, lang: 'lg-eng' } : { section_id: 1 }];
+		try {
+			__setTestDbExecute(answer(true), { probes: true });
+			await expect(
+				dbExecute(DB, 'SELECT `section_id` FROM `src`', [], { columns: ['section_id'] }),
+			).rejects.toThrow('other columns than its probe measured');
+			// Control: the rows the probe measured pass.
+			__setTestDbExecute(answer(false), { probes: true });
+			expect(
+				await dbExecute(DB, 'SELECT `section_id` FROM `src`', [], { columns: ['section_id'] }),
+			).toEqual([{ section_id: 1 }]);
+		} finally {
+			__setTestDbExecute(seam);
+		}
+	});
+
+	test('?fields naming a column twice is ONE projected column, served (was 500: errno 1060)', async () => {
+		statements.length = 0;
+		const res = await get(`/${DB}/tables/src/records?limit=1&fields=section_id,lang,section_id`);
+		expect(res.status).toBe(200);
+		const read = statements.find(
+			(sql) => /FROM `src`/.test(sql) && !sql.includes(PROBE_ALIAS) && !sql.includes('COUNT('),
+		);
+		expect(read).toStartWith('SELECT `section_id`, `lang` FROM `src`');
+	});
+
+	test('the whole-table read projects the columns EXPLICITLY, never `*`', async () => {
+		statements.length = 0;
+		const res = await get(`/${DB}/tables/src/records?limit=1`);
+		expect(res.status).toBe(200);
+		const read = statements.find(
+			(sql) => /FROM `src`/.test(sql) && !sql.includes(PROBE_ALIAS) && !sql.includes('COUNT('),
+		);
+		expect(read).toStartWith(
+			`SELECT ${(COLUMNS_OF.src as string[]).map((c) => `\`${c}\``).join(', ')} FROM`,
+		);
+	});
+});
+
 describe('a resolve target must be a record key, and its statement is bounded (RCX-115)', () => {
 	const page = [{ section_id: 1, rel: JSON.stringify([0, 1]) }];
 

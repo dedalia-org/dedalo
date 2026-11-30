@@ -17,7 +17,7 @@
 import { executeQuery } from '../db/query-builder';
 import { NotFoundError, ValidationError } from '../errors';
 import { COLUMNS } from '../constants';
-import { assertTableExists, tableColumnNames, tableHasColumn } from './schema.service';
+import { assertTableExists, tableHasColumn, withTableProjection } from './schema.service';
 import { resolveRelations, resolveInverseRelations, normalizeResolveRelations, normalizeResolveInverseRelations } from './resolve.service';
 import { condition } from '../utils/query-params';
 import type { FilterCondition, OrderClause } from '../utils/query-params';
@@ -138,17 +138,19 @@ export async function listRecords(
     conditions.push(condition(COLUMNS.LANG, 'eq', [options.lang]));
   }
 
-  const { rows, total } = await executeQuery({
-    db,
-    table,
-    fields: options.fields,
-    conditions,
-    order: options.order,
-    limit: options.limit,
-    offset: options.offset,
-    withTotal: options.withTotal,
-    tableColumns: await tableColumnNames(db, table),
-  });
+  const { rows, total } = await withTableProjection(db, table, tableColumns =>
+    executeQuery({
+      db,
+      table,
+      fields: options.fields,
+      conditions,
+      order: options.order,
+      limit: options.limit,
+      offset: options.offset,
+      withTotal: options.withTotal,
+      tableColumns,
+    }),
+  );
 
   const resolved = await applyResolvers(db, rows as Record<string, unknown>[], options);
 
@@ -198,14 +200,9 @@ export async function getRecord(
   // storage engine happens to return is not a contract, and clients index into this.
   const order: OrderClause[] = hasLang ? [{ field: COLUMNS.LANG, direction: 'ASC' }] : [];
 
-  const { rows } = await executeQuery({
-    db,
-    table,
-    fields,
-    conditions,
-    order,
-    tableColumns: await tableColumnNames(db, table),
-  });
+  const { rows } = await withTableProjection(db, table, tableColumns =>
+    executeQuery({ db, table, fields, conditions, order, tableColumns }),
+  );
 
   // No rows at all means the section_id does not exist (or not in that language) — the
   // 404 lives here rather than in the route, because only this layer knows the keying.

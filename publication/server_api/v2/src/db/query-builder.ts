@@ -67,9 +67,9 @@ export interface QueryOptions {
   offset?: number;
   withTotal?: boolean;
   /**
-   * The table's columns, in order (schema.service tableColumnNames): the projection of the
-   * `SELECT *` this builds when `fields` is absent, which the pool measures before the read
-   * is sent (db/pool.ts ReadDeclaration, W7 review #5).
+   * The table's columns, in order — handed in by schema.service withTableProjection: the
+   * EXPLICIT projection this builds when `fields` is absent, the very list the pool measures
+   * before the read is sent (db/pool.ts ReadDeclaration, W7 review #5 / review 2 #3).
    */
   tableColumns: readonly string[];
 }
@@ -94,11 +94,14 @@ export async function executeQuery<T extends TableRow = TableRow>(
 
   validateTableName(table);
 
-  // No `fields` means SELECT * — the published tables are the projection, and a
-  // client that wants a subset supplies it, one validated identifier at a time.
-  const selectFields = fields && fields.length > 0
-    ? fields.map(f => { validateColumnName(f); return `\`${f}\``; }).join(', ')
-    : '*';
+  // No `fields` means the whole table — as an EXPLICIT list (tableColumns), never `*`: the
+  // pool probes this very list before the read is sent, so the two share one projection
+  // (W7 review 2 #3). A client that wants a subset supplies it, one validated identifier at a
+  // time, each ONCE (`fields=title,title` is one column — a repeated name is a duplicate
+  // column of the probe's derived table, errno 1060; W7 review 2 #4).
+  const projection = [...new Set(fields && fields.length > 0 ? fields : tableColumns)];
+  for (const column of projection) validateColumnName(column);
+  const selectFields = projection.map(column => `\`${column}\``).join(', ');
 
   const { sql: whereSql, params: whereParams } = buildWhere(conditions);
   const orderSql = buildOrder(order);
@@ -138,7 +141,7 @@ export async function executeQuery<T extends TableRow = TableRow>(
   // `pagination.total`.
   const rows = boundedLimitValue === 0
     ? []
-    : await dbExecute<DbRow[]>(db, sql, params, { columns: fields && fields.length > 0 ? fields : tableColumns });
+    : await dbExecute<DbRow[]>(db, sql, params, { columns: projection });
 
   let total: number | undefined;
   if (withTotal) {

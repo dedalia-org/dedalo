@@ -26,7 +26,10 @@ import { NotFoundError, ValidationError, isMissingTableOrColumnError } from '../
 import { COLUMNS } from '../constants';
 import { extractFragments, extractPreviewFragments, pageAtPosition, timecodesAtPosition } from '../utils/fragments';
 import { resolveRelations, resolveInverseRelations, normalizeResolveRelations, normalizeResolveInverseRelations } from './resolve.service';
-import { assertTableExists, tableColumnNames, tableHasColumn } from './schema.service';
+import { assertTableExists, quotedColumns, tableHasColumn, withTableProjection } from './schema.service';
+
+/** The key the fulltext score is answered under (it stands in for a published column of that name). */
+const RELEVANCE = 'relevance';
 import type { TextFragment, AvFragment, MediaInfo } from '../db/types';
 import type { DbRow } from '../db/types';
 import { clampLimit, clampOffset } from '../validators';
@@ -110,17 +113,24 @@ export async function fulltextSearch(
   // skip the search entirely and fall through to the COUNT below.
   let rows: Record<string, unknown>[] = [];
   if (limit > 0) {
-    const sql = `
-      SELECT *, MATCH(${escapedCol}) AGAINST(? IN BOOLEAN MODE) as relevance
+    // An EXPLICIT projection the pool probes as is (W7 review 2 #3). The score is the
+    // `relevance` key of the answer, so a published column of that name is NOT projected —
+    // the score always stood in its place (a `SELECT *, … AS relevance` row kept the last
+    // value), and a repeated name is a duplicate column of the probe's derived table (errno
+    // 1060 → 500; W7 review 2 #11).
+    const result = await withTableProjection(db, table, tableColumns => {
+      const columns = tableColumns.filter(name => name !== RELEVANCE);
+      const sql = `
+      SELECT ${quotedColumns(columns)}, MATCH(${escapedCol}) AGAINST(? IN BOOLEAN MODE) AS \`${RELEVANCE}\`
       FROM \`${table}\`
       WHERE MATCH(${escapedCol}) AGAINST(? IN BOOLEAN MODE)${langClause}
-      ORDER BY relevance DESC
+      ORDER BY \`${RELEVANCE}\` DESC
       LIMIT ? OFFSET ?
     `;
-    const result = await dbExecute<DbRow[]>(db, sql, [q, q, ...langParams, limit, offset], {
-      columns: [...(await tableColumnNames(db, table)), 'relevance'],
-    })
-      .catch(error => mapFulltextError(error, column));
+      return dbExecute<DbRow[]>(db, sql, [q, q, ...langParams, limit, offset], {
+        columns: [...columns, RELEVANCE],
+      });
+    }).catch(error => mapFulltextError(error, column));
 
     // Each hit is decorated with the passages that produced it. The excerpt window (320
     // chars, up to 3 per term) is fixed here rather than exposed: these are result
@@ -202,7 +212,9 @@ async function fetchRecordText(
   }
   sql += ' LIMIT 1';
 
-  const rows = await dbExecute<DbRow[]>(db, sql, params, 'bounded'); // LIMIT 1
+  // LIMIT 1 bounds the ROWS, not the bytes (one 50 MB transcription is one row): probed
+  // like every row read (W7 review 2 #13).
+  const rows = await dbExecute<DbRow[]>(db, sql, params, { columns: [...new Set(columns)] });
 
   if (rows.length === 0) {
     const langSuffix = lang ? ` (lang: ${lang})` : '';
@@ -272,24 +284,38 @@ export async function avFragments(
 
   // Media table/column are configured (AV_* keys, boot-validated identifiers), not
   // hardcoded to the oral-history ontology — see src/config.ts.
-  let sql = `
-    SELECT i.*, a.\`${COLUMNS.IMAGE}\`, a.\`${avSchema.videoColumn}\` as video
+  //
+  // An EXPLICIT projection, probed like every row read (W7 review 2 #13 — LIMIT 1 bounds the
+  // rows, not the bytes): only what a fragment reads — the transcription under whichever of
+  // its two published names the table carries, and the joined media columns. Never `i.*`: a
+  // record column named like a media one was a duplicate column of the probe (errno 1060).
+  const rows = await withTableProjection(db, table, tableColumns => {
+    const textColumns = [...new Set(['transcription', avSchema.transcriptionColumn])].filter(name =>
+      tableColumns.includes(name),
+    );
+    const projection = [
+      quotedColumns(textColumns, 'i'),
+      `a.\`${COLUMNS.IMAGE}\``,
+      `a.\`${avSchema.videoColumn}\` AS video`,
+    ].filter(part => part !== '');
+    let sql = `
+    SELECT ${projection.join(', ')}
     FROM \`${table}\` i
     LEFT JOIN \`${avSchema.mediaTable}\` a ON i.\`${COLUMNS.SECTION_ID}\` = a.\`${COLUMNS.SECTION_ID}\`
     WHERE i.\`${COLUMNS.SECTION_ID}\` = ?
   `;
-  const params: (string | number)[] = [id];
+    const params: (string | number)[] = [id];
 
-  if (lang && hasLang) {
-    sql += ` AND i.\`${COLUMNS.LANG}\` = ?`;
-    params.push(lang);
-  }
-  if (hasLang) {
-    sql += ` ORDER BY i.\`${COLUMNS.LANG}\` ASC`;
-  }
-  sql += ' LIMIT 1';
-
-  const rows = await dbExecute<DbRow[]>(db, sql, params, 'bounded').catch(error => { // LIMIT 1
+    if (lang && hasLang) {
+      sql += ` AND i.\`${COLUMNS.LANG}\` = ?`;
+      params.push(lang);
+    }
+    if (hasLang) {
+      sql += ` ORDER BY i.\`${COLUMNS.LANG}\` ASC`;
+    }
+    sql += ' LIMIT 1';
+    return dbExecute<DbRow[]>(db, sql, params, { columns: [...textColumns, COLUMNS.IMAGE, 'video'] });
+  }).catch(error => {
     if (isMissingTableOrColumnError(error)) {
       throw new ValidationError(
         `AV fragments are not available on this database: its "${avSchema.mediaTable}" table is missing or lacks the AV_* columns (${(error as Error).message})`,

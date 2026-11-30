@@ -293,7 +293,8 @@ describe('API integration (mocked DB)', () => {
     const { res } = await get(`/${MOCK_DB}/tables/interview/records?filter%5Bcode%5D%5Blike%5D=OH-%25&filter%5Blang%5D=lg-eng&sort=-section_id`);
     expect(res.status).toBe(200);
 
-    const dataQuery = sqlLog.find(q => q.sql.includes('SELECT *'));
+    // The row read projects the table's columns EXPLICITLY (W7 review 2 #3), never `*`.
+    const dataQuery = sqlLog.find(q => q.sql.startsWith('SELECT `') && q.sql.includes('FROM `interview`'));
     expect(dataQuery).toBeTruthy();
     expect(dataQuery!.sql).toContain('`code` LIKE ?');
     expect(dataQuery!.sql).toContain('`lang` = ?');

@@ -26,7 +26,7 @@ import {
   refuseResultBeyondBudget,
 } from '../security/request-budget';
 import { remainingRequestMs } from '../security/request-deadline';
-import { type ProbedResult, probedResultOf, resultProbeSql } from './result-probe';
+import { type ProbedResult, probedResultOf, projectionMismatch, repeatedColumn, resultProbeSql } from './result-probe';
 import type { DbRow } from './types';
 
 /**
@@ -174,9 +174,13 @@ export function __setTestDbExecute(fn: DbExecuteFn | null, options: { probes?: b
  *   - `{ columns }` — a ROW READ of a published table. Inside a served request it is first
  *     PROBED (db/result-probe.ts) and refused with the result budget's 413 BEFORE it is sent
  *     when what it would return does not fit; `columns` is the statement's own projection
- *     (the table's columns for `SELECT *`, plus any computed column it adds).
- *   - `'bounded'` — an answer bounded by the statement's own shape: an aggregate, `LIMIT 1`,
- *     schema metadata, `SELECT 1`. Charged after the read like every result set.
+ *     — an EXPLICIT column list (schema.service withTableProjection), never `*`, each name
+ *     once; the rows that come back must carry exactly these columns (W7 review 2 #3).
+ *   - `'bounded'` — an answer bounded IN BYTES by the statement's own shape: an aggregate,
+ *     schema metadata, `SELECT 1`, a capped list of short columns. A `LIMIT 1` read of a
+ *     published row is NOT bounded — one row can be a 50 MB transcription — it is a row read
+ *     (W7 review 2 #13). Every 'bounded' site is enumerated, with its reason, by
+ *     tests/read-declaration-census.test.ts. Charged after the read like every result set.
  */
 export type ReadDeclaration = { readonly columns: readonly string[] } | 'bounded';
 
@@ -194,6 +198,9 @@ export async function dbExecute<T extends DbRow[] = DbRow[]>(
   // below, so a gate can count exactly what production would spend. See
   // security/request-budget.ts for why the budget is per REQUEST and not per service call.
   chargeQuery();
+  // The declaration must BE a projection (W7 review 2 #3/#4): a repeated name is refused
+  // before anything is sent.
+  if (read !== 'bounded') assertProjection(read.columns);
   // A row read that would not fit the request's result budget is refused BEFORE it is sent
   // (W7 review #5): the probe is the statement's own WHERE / ORDER BY / LIMIT, measured.
   if (read !== 'bounded' && insideRequestBudget()) {
@@ -207,10 +214,30 @@ export async function dbExecute<T extends DbRow[] = DbRow[]>(
       ? await testExecute(db, sql, params, limitMs)
       : await runBounded(getPool(db), sql, params, limitMs),
   );
+  // What came back is what the probe measured, or the read fails closed (W7 review 2 #3): a
+  // declaration that drifted from its statement would make every later probe a guess. The
+  // seam's canned rows are held to it only when it plays the probes too.
+  if (read !== 'bounded' && (testExecute === null || testProbes)) assertReadMatchesProbe(rows, read.columns);
   // What came BACK is charged here too, for the same reason the statement is: this is the one
   // function every result set passes through, the test seam included (RCX-115/118).
   chargeResult(rows);
   return rows as T;
+}
+
+/** A declared projection that repeats a column is no projection: refused, nothing sent. */
+function assertProjection(columns: readonly string[]): void {
+  const repeated = repeatedColumn(columns);
+  if (repeated !== null) {
+    throw new Error(`a row read declared the column "${repeated}" twice — its probe would not measure it`);
+  }
+}
+
+/** The read returned the columns its probe measured — else an internal error, never a silent pass. */
+function assertReadMatchesProbe(rows: DbRow[], columns: readonly string[]): void {
+  const mismatch = projectionMismatch(rows, columns);
+  if (mismatch !== null) {
+    throw new Error(`a row read returned other columns than its probe measured: ${mismatch}`);
+  }
 }
 
 /**

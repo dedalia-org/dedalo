@@ -151,6 +151,40 @@ export async function tableColumnNames(db: string, table: string): Promise<strin
   return (await getTableColumns(db, table)).map(column => column.name);
 }
 
+/**
+ * A ROW READ of a published table's columns — THE door that gives the read and its result-size
+ * probe ONE projection (W7 review 2 #3). `read` builds its statement from `columns` (an
+ * EXPLICIT list, never `SELECT *`), and the pool probes exactly that list: what the probe
+ * measures is what the read returns, whatever the table became since the lookup was cached.
+ *
+ * The list is the cached lookup (30 s). A table republished inside that window with a column
+ * DROPPED makes the explicit read fail (errno 1054) at its probe, before any row is read: the
+ * entry is dropped and the read is built ONCE more from the live list. A column ADDED inside
+ * the window is simply not read until the entry expires — never read unmeasured.
+ */
+export async function withTableProjection<T>(
+  db: string,
+  table: string,
+  read: (columns: readonly string[]) => Promise<T>,
+): Promise<T> {
+  try {
+    return await read(await tableColumnNames(db, table));
+  } catch (error) {
+    if ((error as { errno?: unknown } | null)?.errno !== ER_BAD_FIELD) throw error;
+    columnCache.invalidate(`${db}:${table}`);
+    return read(await tableColumnNames(db, table));
+  }
+}
+
+/** MariaDB ER_BAD_FIELD_ERROR: an unknown column in the statement. */
+const ER_BAD_FIELD = 1054;
+
+/** One identifier list, back-tick quoted (each name already allowlisted by the caller's lookup). */
+export function quotedColumns(columns: readonly string[], qualifier?: string): string {
+  const prefix = qualifier === undefined ? '' : `${qualifier}.`;
+  return columns.map(column => `${prefix}\`${column.replaceAll('`', '``')}\``).join(', ');
+}
+
 /** Whether the table exists — the same cached lookup, answered instead of thrown. */
 export async function tableExists(db: string, table: string): Promise<boolean> {
   try {

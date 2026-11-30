@@ -45,7 +45,7 @@ import { validateTableName, validateColumnName } from '../db/query-builder';
 import { parseJsonStrings } from '../utils/parse-json';
 import { ValidationError, isNoSuchTableError, isRequestStop } from '../errors';
 import { COLUMNS, PUBLICATION_SCHEMA_TABLE, PUBLICATION_SCHEMA_ID, MAX_RESOLVE_DEPTH, MAX_RESOLVE_ROWS, MAX_RESOLVE_ROWS_PER_ID, MAX_RESOLVE_KEYS } from '../constants';
-import { columnIsRecordKey, tableColumnNames, tableExists } from './schema.service';
+import { columnIsRecordKey, quotedColumns, tableExists, withTableProjection } from './schema.service';
 import { TTLCache } from '../db/schema-cache';
 import type { DbRow } from '../db/types';
 
@@ -78,7 +78,9 @@ export async function getPublicationSchema(db: string): Promise<InverseRelationM
   const sql = `SELECT data FROM \`${PUBLICATION_SCHEMA_TABLE}\` WHERE id = ?`;
   let rows: DbRow[];
   try {
-    rows = await dbExecute<DbRow[]>(db, sql, [PUBLICATION_SCHEMA_ID], 'bounded'); // one row, by id
+    // A ROW READ (W7 review 2 #13): one row by id, but its `data` is as large as the
+    // publication's relation map — probed like every row read.
+    rows = await dbExecute<DbRow[]>(db, sql, [PUBLICATION_SCHEMA_ID], { columns: ['data'] });
   } catch (error) {
     // errno 1146 (no such table): a publication written without a schema table (one
     // published before diffusion wrote it) is the same client-side 400 as an empty one.
@@ -500,8 +502,15 @@ async function fetchRowsByIds(
   // database stops at the bound; the result is then charged, rows and bytes, against the
   // request's budget like every other (db/pool.ts → request-budget chargeResult).
   const rowLimit = params.length * MAX_RESOLVE_ROWS_PER_ID;
-  const sql = `SELECT * FROM \`${table}\` WHERE \`${matchColumn}\` IN (${placeholders}) LIMIT ${rowLimit}`;
-  const rows = await dbExecute<DbRow[]>(db, sql, params, { columns: await tableColumnNames(db, table) });
+  // An EXPLICIT projection the pool probes as is (W7 review 2 #3): one list for both.
+  const rows = await withTableProjection(db, table, columns =>
+    dbExecute<DbRow[]>(
+      db,
+      `SELECT ${quotedColumns(columns)} FROM \`${table}\` WHERE \`${matchColumn}\` IN (${placeholders}) LIMIT ${rowLimit}`,
+      params,
+      { columns },
+    ),
+  );
   return parseJsonStrings(rows as Record<string, unknown>[]);
 }
 

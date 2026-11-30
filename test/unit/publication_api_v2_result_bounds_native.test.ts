@@ -27,6 +27,19 @@
  *   T — the terms of (section_id 1, test36, tag 3): exactly the terms with ONE locator carrying
  *       every key (numbers and strings alike), none of the RCX-264 traps, and the two real
  *       matches survive 600 large coarse candidates ordered before them.
+ *
+ * W7 review 2 #2/#3/#4/#11/#13 — EVERY call shape's probe, through the real service, against
+ * the real database: a recording seam forwards each statement to the real pool ({ probes:
+ * true }), and every probe is paired with the read it measured. Each pair must agree — the
+ * rows, and the size (the probe's own arithmetic mirrored over the rows read).
+ *   F — fulltext search on a table that HAS a `relevance` column (was a 500: duplicate column
+ *       of the probe's derived table); the score is the answered `relevance`.
+ *   A — the AV indexation fragment (record × media × speaker join) and the AV text fragment
+ *       (a LIMIT 1 read, now probed) on a record table carrying an `image` column.
+ *   R — resolve_relations (fetchRowsByIds) against a record-keyed table.
+ *   S — a column DROPPED and a large one ADDED inside the 30 s column-cache TTL: the read
+ *       never fails and never reads a column its probe did not measure.
+ *   D — `fields=title,title` is one column, served (was a 500: errno 1060).
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
@@ -45,6 +58,11 @@ const TERMS_B = 'api_rb_terms_b';
 const SRC_ROWS = 40;
 const TEXT_CHARS = 50_000;
 const DECOYS = 600;
+const FT = 'api_rb_ft';
+const AV = 'api_rb_av';
+const AV_MEDIA = 'api_rb_av_media';
+const AV_SPEAKER = 'api_rb_av_spk';
+const DRIFT = 'api_rb_drift';
 
 /** The transcription of row `i`: TEXT_CHARS characters, multibyte ones included. */
 const transcription = (i: number) => `${i}ñ`.padEnd(TEXT_CHARS, 'á·x');
@@ -81,6 +99,76 @@ if (leg === 'B') {
   const servedSent = (await sent()) - start;
   out = { refused, refusedSent, served: served.value?.rows.length ?? served, servedSent };
 }
+if (['F', 'A', 'R', 'S', 'D'].includes(leg)) {
+  const { __setTestDbExecute, getPool } = await import('./src/db/pool');
+  const { PROBE_ALIAS } = await import('./src/db/result-probe');
+  const { fulltextSearch, avFragments, textFragments } = await import('./src/services/search.service');
+  const { getAvIndexationFragment } = await import('./src/services/av-indexation.service');
+  const { listRecords } = await import('./src/services/records.service');
+  const { resolveRelations } = await import('./src/services/resolve.service');
+  const log = [];
+  __setTestDbExecute(async (name, sql, params) => {
+    const rows = await getPool(name).unsafe(sql, params);
+    log.push({ sql, rows });
+    return rows;
+  }, { probes: true });
+  // A probe is SELECT … FROM (<the read>) AS <alias>: its first 'FROM (' opens the read.
+  const innerOf = sql => sql.endsWith(') AS ' + PROBE_ALIAS) ? sql.slice(sql.indexOf('FROM (') + 6, -(') AS ' + PROBE_ALIAS).length) : undefined;
+  // The probe's own arithmetic (result-probe.ts) over the rows the read returned.
+  const mirror = rows => rows.reduce((sum, row) => sum + Object.entries(row).reduce(
+    (size, [key, value]) => size + key.length + (value === null || value === undefined ? 8 : [...String(value)].length), 0), 0);
+  const pairs = () => {
+    const found = [];
+    log.forEach((entry, index) => {
+      const inner = innerOf(entry.sql);
+      if (inner === undefined) return;
+      const read = log.slice(index + 1).find(next => next.sql === inner);
+      found.push({
+        probed: { rows: Number(entry.rows[0].probe_rows), bytes: Number(entry.rows[0].probe_chars) },
+        read: read === undefined ? null : { rows: read.rows.length, bytes: mirror(read.rows) },
+      });
+    });
+    log.length = 0;
+    return found;
+  };
+  const served = fn => withRequestBudget(fn, 500, { rows: 20000, bytes: 32_000_000 });
+  if (leg === 'F') {
+    const result = await served(() => fulltextSearch(db, '${FT}', { q: 'alpha', column: 'transcription', limit: 3, offset: 0 }));
+    out = { rows: result.rows.length, relevance: result.rows.map(row => typeof row.relevance), pairs: pairs() };
+  }
+  if (leg === 'A') {
+    const indexation = await served(() => getAvIndexationFragment(db, { section_id: 1, section_tipo: 'test3', component_tipo: 'test36', tag_id: 3, tc_in: 0, tc_out: 10 }));
+    const indexationPairs = pairs();
+    const fragments = await served(() => avFragments(db, '${AV}', 1, { terms: 'alpha', max_characters: 200, max_occurrences: 2 }));
+    const fragmentPairs = pairs();
+    const text = await served(() => textFragments(db, '${AV}', 1, { terms: 'alpha', max_characters: 200, max_occurrences: 2 }));
+    out = {
+      text: { count: text.length, pairs: pairs() },
+      indexation: { video: indexation.media.video_url !== '', speakers: indexation.speakers.length, pairs: indexationPairs },
+      fragments: { count: fragments.length, video: fragments[0]?.media.video_url !== '', image: fragments[0]?.media.image_url !== '', pairs: fragmentPairs },
+    };
+  }
+  if (leg === 'R') {
+    const rows = await served(() => resolveRelations(db, [{ section_id: 1, rel: [1, 2, 3] }], JSON.stringify({ rel: '${SRC}' })));
+    out = { resolved: Array.isArray(rows[0].rel) ? rows[0].rel.length : -1, pairs: pairs() };
+  }
+  if (leg === 'S') {
+    const keys = async () => Object.keys((await served(() => listRecords(db, '${DRIFT}', { limit: 5 }))).rows[0]).sort();
+    const pool = getPool(db);
+    const before = await keys();
+    await pool.unsafe('ALTER TABLE \`${DRIFT}\` DROP COLUMN extra', []);
+    const dropped = await keys();
+    await pool.unsafe('ALTER TABLE \`${DRIFT}\` ADD COLUMN big MEDIUMTEXT', []);
+    await pool.unsafe("UPDATE \`${DRIFT}\` SET big = REPEAT('b', 200000)", []);
+    log.length = 0;
+    const added = await keys();
+    out = { before, dropped, added, pairs: pairs() };
+  }
+  if (leg === 'D') {
+    const result = await served(() => listRecords(db, '${DRIFT}', { fields: ['title', 'title'], limit: 5 }));
+    out = { keys: Object.keys(result.rows[0]), rows: result.rows.length, pairs: pairs() };
+  }
+}
 if (leg === 'T') {
   const tables = ['\`${TERMS_A}\`', '\`${TERMS_B}\`'];
   const ids = async (key) => {
@@ -97,7 +185,9 @@ console.log(JSON.stringify(out));
 await closePools();
 `;
 
-async function runLeg(leg: 'P' | 'B' | 'T'): Promise<Record<string, unknown>> {
+type Leg = 'P' | 'B' | 'T' | 'F' | 'A' | 'R' | 'S' | 'D';
+
+async function runLeg(leg: Leg): Promise<Record<string, unknown>> {
 	const child = Bun.spawn([process.execPath, '-e', DRIVER], {
 		cwd: API_DIR,
 		env: {
@@ -110,6 +200,12 @@ async function runLeg(leg: 'P' | 'B' | 'T'): Promise<Record<string, unknown>> {
 			DB_POOL_MAX: '1',
 			DB_STATEMENT_TIMEOUT_MS: '0',
 			MCP_ENABLED: 'false',
+			AV_TABLE: AV,
+			AV_MEDIA_TABLE: AV_MEDIA,
+			AV_SPEAKER_TABLE: AV_SPEAKER,
+			AV_TRANSCRIPTION_COLUMN: 'transcription',
+			AV_VIDEO_COLUMN: 'rb_video',
+			AV_THESAURUS_TABLES: `${TERMS_A},${TERMS_B}`,
 			LEG: leg,
 		},
 		stdout: 'pipe',
@@ -164,7 +260,7 @@ function termRows(): [string, string, string][] {
 
 async function dropTables(): Promise<void> {
 	const pool = getTargetPool(TARGET_DATABASE);
-	for (const table of [SRC, TERMS_A, TERMS_B])
+	for (const table of [SRC, TERMS_A, TERMS_B, FT, AV, AV_MEDIA, AV_SPEAKER, DRIFT])
 		await pool.unsafe(`DROP TABLE IF EXISTS \`${table}\``, []);
 }
 
@@ -193,11 +289,59 @@ beforeAll(async () => {
 			`term ${termId}`,
 			cell,
 		]);
+	await pool.unsafe(
+		`CREATE TABLE \`${FT}\` (section_id INT NOT NULL PRIMARY KEY, lang VARCHAR(16), relevance VARCHAR(16), transcription MEDIUMTEXT, FULLTEXT KEY ft (transcription)) DEFAULT CHARSET=utf8mb4`,
+		[],
+	);
+	for (let i = 1; i <= 5; i++)
+		await pool.unsafe(`INSERT INTO \`${FT}\` VALUES (?, 'lg-eng', 'own', ?)`, [
+			i,
+			`alpha ${'ñá·'.repeat(i * 1000)}`,
+		]);
+	await pool.unsafe(
+		`CREATE TABLE \`${AV}\` (section_id INT NOT NULL, lang VARCHAR(16) NOT NULL, code VARCHAR(32), title VARCHAR(255), image VARCHAR(255), transcription MEDIUMTEXT, PRIMARY KEY (section_id, lang)) DEFAULT CHARSET=utf8mb4`,
+		[],
+	);
+	await pool.unsafe(`INSERT INTO \`${AV}\` VALUES (1, 'lg-eng', 'C1', 'Title', 'own.jpg', ?)`, [
+		`[TC_00:00:01.000_TC] alpha ${'ñ'.repeat(5000)} [TC_00:00:09.000_TC] alpha end`,
+	]);
+	await pool.unsafe(
+		`CREATE TABLE \`${AV_MEDIA}\` (section_id INT NOT NULL PRIMARY KEY, image VARCHAR(255), rb_video VARCHAR(255)) DEFAULT CHARSET=utf8mb4`,
+		[],
+	);
+	await pool.unsafe(`INSERT INTO \`${AV_MEDIA}\` VALUES (1, 'poster.jpg', 'clip.mp4')`, []);
+	await pool.unsafe(
+		`CREATE TABLE \`${AV_SPEAKER}\` (section_id INT NOT NULL PRIMARY KEY, name VARCHAR(64), surname VARCHAR(64)) DEFAULT CHARSET=utf8mb4`,
+		[],
+	);
+	await pool.unsafe(`INSERT INTO \`${AV_SPEAKER}\` VALUES (1, 'Ana', 'Ruiz')`, []);
+	await pool.unsafe(
+		`CREATE TABLE \`${DRIFT}\` (section_id INT NOT NULL, lang VARCHAR(16) NOT NULL, title VARCHAR(255), extra VARCHAR(255), PRIMARY KEY (section_id, lang)) DEFAULT CHARSET=utf8mb4`,
+		[],
+	);
+	for (let i = 1; i <= 3; i++)
+		await pool.unsafe(`INSERT INTO \`${DRIFT}\` VALUES (?, 'lg-eng', ?, 'x')`, [i, `title ${i}`]);
 }, 120_000);
 
 afterAll(async () => {
 	await dropTables();
 }, 60_000);
+
+type Pair = { probed: { rows: number; bytes: number }; read: { rows: number; bytes: number } | null };
+
+/** Every probe was followed by ITS read, and measured exactly what that read returned. */
+function expectPairsAgree(pairs: Pair[], count: number, slackPerRow = 0): void {
+	expect(pairs).toHaveLength(count);
+	for (const pair of pairs) {
+		expect(pair.read, 'a probe whose read never followed').not.toBeNull();
+		expect(pair.probed.rows).toBe(pair.read?.rows as number);
+		expect(pair.read?.rows).toBeGreaterThan(0);
+		expect(
+			Math.abs(pair.probed.bytes - (pair.read?.bytes as number)),
+			`probe measured ${pair.probed.bytes}, the read returned ${pair.read?.bytes}`,
+		).toBeLessThanOrEqual(slackPerRow * pair.probed.rows);
+	}
+}
 
 describe('Publication API v2: a read is bounded before it happens (W7 #5, #7)', () => {
 	test('P: the probe measures exactly what the read returns', async () => {
@@ -232,4 +376,61 @@ describe('Publication API v2: a read is bounded before it happens (W7 #5, #7)', 
 		// A LIKE wildcard in the caller's component_tipo is matched literally, never as a pattern.
 		expect(result.wild).toEqual([]);
 	}, 60_000);
+});
+
+describe('Publication API v2: every call shape\'s probe measures its own read (W7 review 2)', () => {
+	test('F: fulltext on a table with its own `relevance` column — served, the score answered, probe = read', async () => {
+		const result = (await runLeg('F')) as { rows: number; relevance: string[]; pairs: Pair[] };
+		expect(result.rows).toBe(3);
+		expect(result.relevance).toEqual(['number', 'number', 'number']);
+		// The score is a DOUBLE: its text form is the one value the mirror may read differently.
+		expectPairsAgree(result.pairs, 1, 32);
+	}, 30_000);
+
+	test('A: the AV indexation join, the AV fragment and the text fragment (both LIMIT 1) are probed, probe = read', async () => {
+		const result = (await runLeg('A')) as {
+			indexation: { video: boolean; speakers: number; pairs: Pair[] };
+			fragments: { count: number; video: boolean; image: boolean; pairs: Pair[] };
+			text: { count: number; pairs: Pair[] };
+		};
+		expect(result.indexation.video).toBe(true);
+		expect(result.indexation.speakers).toBe(1);
+		expectPairsAgree(result.indexation.pairs, 1);
+		expect(result.fragments.count).toBeGreaterThan(0);
+		expect(result.fragments.video).toBe(true);
+		expect(result.fragments.image).toBe(true);
+		expectPairsAgree(result.fragments.pairs, 1);
+		// The text fragment's LIMIT 1 read (fetchRecordText) is probed too.
+		expect(result.text.count).toBeGreaterThan(0);
+		expectPairsAgree(result.text.pairs, 1);
+	}, 30_000);
+
+	test('R: resolve_relations reads its targets probed, probe = read', async () => {
+		const result = (await runLeg('R')) as { resolved: number; pairs: Pair[] };
+		expect(result.resolved).toBe(3);
+		expectPairsAgree(result.pairs, 1);
+	}, 30_000);
+
+	test('S: columns dropped and added inside the cache TTL — served, nothing read unmeasured', async () => {
+		const result = (await runLeg('S')) as {
+			before: string[];
+			dropped: string[];
+			added: string[];
+			pairs: Pair[];
+		};
+		expect(result.before).toEqual(['extra', 'lang', 'section_id', 'title']);
+		// The dropped column: the cached projection failed at its PROBE, was rebuilt once.
+		expect(result.dropped).toEqual(['lang', 'section_id', 'title']);
+		// The added 200 000-char column is not read until the entry expires — and what was
+		// read is what was measured.
+		expect(result.added).toEqual(['lang', 'section_id', 'title']);
+		expectPairsAgree(result.pairs, 1);
+	}, 30_000);
+
+	test('D: fields=title,title is one column, served, probe = read', async () => {
+		const result = (await runLeg('D')) as { keys: string[]; rows: number; pairs: Pair[] };
+		expect(result.keys).toEqual(['title']);
+		expect(result.rows).toBe(3);
+		expectPairsAgree(result.pairs, 1);
+	}, 30_000);
 });

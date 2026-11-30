@@ -19,8 +19,17 @@
  * text form — never more than the estimate's fixed cost by much, and the post-read charge
  * still runs: the probe bounds what is READ, chargeResult still decides on what was.
  *
- * Pure: no config, no pool — the root suite runs it against its own MariaDB
- * (test/unit/publication_api_result_probe_native.test.ts).
+ * ONE PROJECTION (W7 review 2 #3): the declared `columns` must BE the statement's own
+ * projection — every row read builds an explicit column list (schema.service
+ * withTableProjection), and the pool holds each read to it: a declaration that repeats a
+ * name is refused before anything is sent (it is a duplicate column of the derived table),
+ * and a read whose rows carry other columns than the probe measured fails closed
+ * (projectionMismatch).
+ *
+ * Pure: no config, no pool. Gates: the root suite runs it against its own MariaDB
+ * (test/unit/publication_api_v2_result_bounds_native.test.ts — legs P and B, and the
+ * per-call-shape legs F/A/R/S/D), the package suite through the seam
+ * (tests/response-bounds.test.ts).
  */
 
 /** The derived-table alias of a probe (also how the test seam recognises one). */
@@ -42,6 +51,32 @@ export function resultProbeSql(sql: string, columns: readonly string[]): string 
 		(column) => `COALESCE(CHAR_LENGTH(${PROBE_ALIAS}.${quoted(column)}), ${NULL_CHARS})`,
 	);
 	return `SELECT COUNT(*) AS probe_rows, COALESCE(SUM(${keyChars} + ${valueChars.join(' + ')}), 0) AS probe_chars FROM (${sql}) AS ${PROBE_ALIAS}`;
+}
+
+/** Why a declaration is not a projection (a repeated name), or null when it is one. */
+export function repeatedColumn(columns: readonly string[]): string | null {
+	const seen = new Set<string>();
+	for (const column of columns) {
+		if (seen.has(column)) return column;
+		seen.add(column);
+	}
+	return null;
+}
+
+/**
+ * Why `rows` were not what the probe measured, or null when they were: the first row's
+ * columns must be exactly the declared ones (order aside — one row answers for all of them).
+ */
+export function projectionMismatch(
+	rows: readonly Record<string, unknown>[],
+	columns: readonly string[],
+): string | null {
+	const row = rows[0];
+	if (row === undefined) return null;
+	const read = Object.keys(row);
+	const declared = new Set(columns);
+	if (read.length === declared.size && read.every((column) => declared.has(column))) return null;
+	return `read [${read.join(', ')}], probed [${columns.join(', ')}]`;
 }
 
 /** What a probe measured: rows, and their estimated size (request-budget.ts units). */

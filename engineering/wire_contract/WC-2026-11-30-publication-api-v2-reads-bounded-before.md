@@ -33,3 +33,36 @@
   rows served), T (exact one-locator match, numbers and strings, RCX-264 traps, two matches
   ordered after 600 large coarse candidates). Mutants red: probe off, size measured as a constant,
   each key dropped from the match, the JSON-array guard dropped.
+
+## Addendum 2026-11-30 — one projection for the read and its probe (W7 review 2 of 8d128d5a2c^..57c90405ad: #2, #3, #4, #11, #13)
+
+- **Shape before → after:**
+  - **`?fields=title,title` (#4).** A repeated field was a duplicate column of the probe's derived
+    table (MariaDB errno 1060) → `500`. → Each named field is projected ONCE (first occurrence
+    order); the answer is the same as `?fields=title`.
+  - **Fulltext search on a table with its own `relevance` column (#11).** Was a `500` (the same
+    duplicate column). → Served; the table's own `relevance` column is not projected and the
+    MATCH score stands under `relevance` — what a `SELECT *, … AS relevance` row already answered
+    when it did not fail (the later value won).
+  - **Whole-table reads (records list / record / resolve targets / fulltext).** Built as an
+    EXPLICIT column list from the 30 s cached column lookup, never `SELECT *`, so the probe
+    measures exactly what is read (#3). A column DROPPED inside that window makes the probe fail
+    (errno 1054) before any row is read; the lookup is refreshed and the read rebuilt ONCE
+    (served, not a 500). A column ADDED inside the window is answered once the entry expires (at
+    most 30 s later) — never read unmeasured.
+  - **`/fragments` and `/av-fragments` (#13).** Their `LIMIT 1` record read was declared
+    `'bounded'` and never probed (one row can be a 50 MB transcription). → Probed like every row
+    read; `/av-fragments` now reads only the transcription (under either published name), the
+    media `image` and the video — the answer is unchanged. Each costs one more statement of the
+    request's query budget.
+  - A row read whose rows carry other columns than its probe measured fails closed (`500`, never
+    a silent pass); a declaration repeating a name is refused before anything is sent.
+- **Gates:** `test/unit/publication_api_v2_result_bounds_native.test.ts` legs F (fulltext with an
+  own `relevance` column), A (AV indexation join, AV fragment, text fragment), R (resolve
+  targets), S (column dropped and added inside the TTL), D (repeated field) — each probe paired
+  with ITS read through a recording seam on the real pool, rows and size agreeing; package
+  `tests/response-bounds.test.ts` (repeated declaration refused unsent, mismatched read fails
+  closed, explicit projection, repeated field served); `tests/read-declaration-census.test.ts`
+  (every `'bounded'` site enumerated with its reason). Mutants red: own-`relevance` filter
+  dropped, the 1054 refresh dropped, field dedupe dropped, each LIMIT 1 read back to `'bounded'`,
+  both pool checks dropped.
