@@ -1933,7 +1933,8 @@ export async function startServer() {
 	// backfill; then the pure decision (bootRunDecision) drives every branch.
 	// The production seams live in run/boot_schema_seams.ts (W8b review #1/#3): the
 	// migrations, the search-store backfill and the failed-schema mark run ONLY inside
-	// them — gated by boot_schema_wiring_native (one call here, none outside it).
+	// them — gated by test/unit/update_run_boot_native.test.ts, describe 'server.ts runs
+	// the preamble with the production seams…' (one call here, none outside it).
 	const { bootRun, decision: bootDecision } = await runBootSchemaPreamble(
 		smokeBoot,
 		productionBootSchemaSeams(),

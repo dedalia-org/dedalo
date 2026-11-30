@@ -4,8 +4,10 @@
  * here, not inline in startServer, so a gate can build the very seams the
  * server runs and confirm what they read — the data version through the
  * STRICT reader (a database error must classify as `unknown`, never as an
- * empty, migratable version) — while boot_wiring keeps server.ts honest:
- * one preamble call, given these seams, and no migration/backfill outside it.
+ * empty, migratable version) — while the wiring gate keeps server.ts honest:
+ * one preamble call, given these seams, and no migration/backfill outside it
+ * (test/unit/update_run_boot_native.test.ts, describe 'server.ts runs the
+ * preamble with the production seams…').
  */
 
 import { runBootSchema } from '../../../../install/db/migrate.ts';
