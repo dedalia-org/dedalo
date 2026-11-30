@@ -539,12 +539,48 @@ describe('media.manifest', () => {
       'image/thumb/0/test99_test3_1.jpg',
     ];
     const regular = { path: 'image/thumb/0/test99_test3_2.jpg', size: 7, sha256: sha('regular') };
-    expect(await mediaManifest(COPY, null, 100)).toEqual({ entries: [regular], irregular, markers: [K1], next: null });
+    expect(await mediaManifest(COPY, null, 100)).toEqual({ entries: [regular], irregular, markers: [K1], unaddressable: [], next: null });
 
     expect(await deleteMediaFiles(COPY, irregular, ACTOR)).toEqual({ deleted: irregular, absent: [], failed: [] });
     expect(readFileSync(master, 'utf8')).toBe('a master tree file');
     expect(readdirSync(outside)).toEqual(['test99_test3_1.tif']);
-    expect(await mediaManifest(COPY, null, 100)).toEqual({ entries: [regular], irregular: [], markers: [K1], next: null });
+    expect(await mediaManifest(COPY, null, 100)).toEqual({ entries: [regular], irregular: [], markers: [K1], unaddressable: [], next: null });
+  });
+
+  test('RCX-205: a name outside the shared grammar is reported as unaddressable on exactly one page, never an entry, an irregular path or a cursor', async () => {
+    const regular = ['image/1.5MB/0/a_test3_1.jpg', 'image/1.5MB/0/m_test3_2.jpg', 'image/1.5MB/0/z_test3_3.jpg'];
+    for (const file of regular) plant(file, `bytes of ${file}`);
+    const bad = [
+      'image/1.5MB/0/b\\x_test3_1.jpg',
+      'image/1.5MB/0/n\nl_test3_1.jpg',
+      `image/1.5MB/0/${'l'.repeat(200)}/${'o'.repeat(200)}/${'n'.repeat(200)}/${'g'.repeat(200)}/${'x'.repeat(220)}.jpg`,
+    ];
+    // the over-long name exists only where the OS allows paths past 1024 bytes (Linux, not macOS)
+    for (const file of [...bad]) {
+      try {
+        plant(file, 'foreign');
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENAMETOOLONG') throw error;
+        bad.splice(bad.indexOf(file), 1);
+      }
+    }
+    expect(bad.length).toBeGreaterThanOrEqual(2);
+    for (const limit of [1, 2, 100]) {
+      const entries: string[] = [];
+      const irregular: string[] = [];
+      const unaddressable: string[] = [];
+      let cursor: string | null = null;
+      do {
+        const page = await mediaManifest(COPY, cursor, limit);
+        entries.push(...page.entries.map(entry => entry.path));
+        irregular.push(...page.irregular);
+        unaddressable.push(...page.unaddressable);
+        cursor = page.next;
+      } while (cursor !== null);
+      expect(entries).toEqual(regular);
+      expect(irregular).toEqual([]);
+      expect(unaddressable.sort()).toEqual([...bad].sort());
+    }
   });
 
   test('a file changed behind the index is re-hashed, never served from the cache', async () => {
@@ -558,7 +594,7 @@ describe('media.manifest', () => {
   });
 
   test('an empty copy root answers an empty first page', async () => {
-    expect(await mediaManifest(COPY, null, 10)).toEqual({ entries: [], irregular: [], markers: [], next: null });
+    expect(await mediaManifest(COPY, null, 10)).toEqual({ entries: [], irregular: [], markers: [], unaddressable: [], next: null });
   });
 
   test('a cursor that is not ours, and a limit out of range, are 400', async () => {

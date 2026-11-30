@@ -38,7 +38,13 @@
  * the disk is the truth); EVERY other non-directory entry (a symlink, never followed nor
  * descended; a fifo, socket or device; a hidden file; a file under a hidden directory) is
  * an `irregular` path on the page where it falls. A planted link or dotfile is therefore
- * visible to reconcile and to deletion verification, and deletable. An unreadable
+ * visible to reconcile and to deletion verification, and deletable. A leaf whose path is
+ * OUTSIDE the shared path grammar (a C0/DEL byte, a backslash, over 1024 bytes — what the
+ * engine can neither put nor name in a delete) is neither: it goes to `unaddressable` on the
+ * page where it falls, never counts toward the limit and never becomes a cursor (RCX-205: one
+ * such name in `entries` made the engine refuse the WHOLE manifest, stopping that host's media
+ * copy until someone removed the file by hand). It is reported, not deleted: it is not a file
+ * the engine put, and the operator decides. An unreadable
  * directory FAILS the call: a shorter list would let the engine record an unpublish as
  * verified while the bytes are still there.
  *
@@ -511,6 +517,8 @@ export interface ManifestPage {
   irregular: string[];
   /** Every non-directory `pub/` entry named like a key, sorted — first page only; later pages carry []. */
   markers: string[];
+  /** Leaves on this page's range whose path is outside the shared grammar (RCX-205): reported only. */
+  unaddressable: string[];
   next: string | null;
 }
 
@@ -538,16 +546,25 @@ export async function mediaManifest(target: CopyTarget, cursor: string | null, l
   }
   const after = cursor === null ? null : decodeCursor(cursor);
   const listed: Listed[] = [];
-  await walk(root, '', false, after, limit + 1, listed);
+  const unaddressable: string[] = [];
+  await walk(root, '', false, after, limit + 1, { listed, unaddressable });
   const page = listed.slice(0, limit);
   const { entries, irregular } = await describePage(root, page);
   const last = page[page.length - 1];
+  const next = listed.length > limit && last !== undefined ? last.path : null;
   return {
     entries,
     irregular,
     markers: after === null ? await listMarkers(root) : [],
-    next: listed.length > limit && last !== undefined ? encodeCursor(last.path) : null,
+    // past the cursor, the next page walks them again: each is reported on exactly one page
+    unaddressable: unaddressable.filter(path => next === null || path < next),
+    next: next === null ? null : encodeCursor(next),
   };
+}
+
+/** A path the engine can name (put, delete, verify): the agent's own delete grammar (RCX-205). */
+function addressable(path: string): boolean {
+  return classifyMediaPath(path, 'delete').ok;
 }
 
 async function describePage(root: string, page: Listed[]): Promise<{ entries: ManifestEntry[]; irregular: string[] }> {
@@ -600,6 +617,13 @@ function subtreeBefore(prefix: string, after: string | null): boolean {
   return after !== null && prefix < after && !after.startsWith(prefix);
 }
 
+interface WalkOut {
+  /** Addressable leaves, path order; the page limit counts these only. */
+  listed: Listed[];
+  /** Leaves outside the shared grammar met on the way (never counted, never a cursor). */
+  unaddressable: string[];
+}
+
 /** `hidden`: an ancestor segment starts with '.' — every leaf below it is irregular. */
 async function walk(
   root: string,
@@ -607,13 +631,15 @@ async function walk(
   hidden: boolean,
   after: string | null,
   max: number,
-  out: Listed[],
+  out: WalkOut,
 ): Promise<void> {
   for (const child of await children(root, rel)) {
-    if (out.length >= max) return;
+    if (out.listed.length >= max) return;
     const path = rel === '' ? child.name : `${rel}/${child.name}`;
     if (child.kind !== 'dir') {
-      if (after === null || path > after) out.push({ path, irregular: hidden || child.kind === 'irregular' });
+      if (after !== null && path <= after) continue;
+      if (!addressable(path)) out.unaddressable.push(path);
+      else out.listed.push({ path, irregular: hidden || child.kind === 'irregular' });
       continue;
     }
     if (!subtreeBefore(`${path}/`, after)) await walk(root, path, hidden || child.name.startsWith('.'), after, max, out);

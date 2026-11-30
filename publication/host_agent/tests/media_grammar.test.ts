@@ -43,6 +43,7 @@ describe('classifyMediaPath(put): only what the publication_host gate could serv
     ['image/thumb/0/.x_test3_770.jpg', 'hidden_segment'],
     ['image/1.5MB/0/test99_test3_770.jpg\u0000', 'control_char'],
     ['image/1.5MB/0/test99\ntest3_770.jpg', 'control_char'],
+    ['image/1.5MB/0/test99\\test3_770.jpg', 'backslash'],
     ['image/test99_test3_770.jpg', 'too_shallow'],
     ['image/original/0/test99_test3_770.tif', 'master_tier'],
     ['image/ORIGINAL/0/test99_test3_770.tif', 'master_tier'],

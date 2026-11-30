@@ -66,6 +66,7 @@ export type MediaPathPurpose = 'put' | 'delete';
 export type MediaPathRefusal =
   | 'too_long'
   | 'control_char'
+  | 'backslash'
   | 'not_relative'
   | 'empty_segment'
   | 'dot_segment'
@@ -119,6 +120,9 @@ function shapeRefusal(path: string, purpose: MediaPathPurpose): MediaPathVerdict
     return refuse('too_long', `it is longer than ${MAX_MEDIA_PATH_BYTES} bytes`);
   }
   if (CONTROL_CHAR.test(path)) return refuse('control_char', 'it contains a control character');
+  // the engine's segment grammar (src/core/publication_host/transport.ts MEDIA_SEGMENT) refuses
+  // it too: the two grammars are ONE, or a name only one side accepts wedges the copy (RCX-205)
+  if (path.includes('\\')) return refuse('backslash', 'it contains a backslash');
   if (path.startsWith('/')) return refuse('not_relative', 'it must be relative to the media root');
   const segments = path.split('/');
   for (const segment of segments) {
