@@ -164,6 +164,30 @@ describe('resolveExternalLaw — closed refusals (no law falls back to another)'
 		}
 	});
 
+	test('law (c) with a malformed scope or seed → inverse_search_malformed (RCX-256)', () => {
+		const ok = { component_to_search: ['test6157'] };
+		for (const bad of [
+			{ ...ok, section_to_search: 'test3' },
+			{ ...ok, section_to_search: [''] },
+			{ ...ok, section_to_search: [7] },
+			{ ...ok, section_to_search: {} },
+			{ ...ok, data_from_field: 'test6157' },
+			{ ...ok, data_from_field: null },
+		]) {
+			const law = refusalOf(bad);
+			expect(law.reason).toBe('inverse_search_malformed');
+			expect(law.counters).toEqual(REFUSED_ALIASES);
+		}
+		// controls: absent / 'all' / an array scope, an array seed — law (c)
+		for (const good of [
+			ok,
+			{ ...ok, section_to_search: 'all' },
+			{ ...ok, section_to_search: ['test3'], data_from_field: ['test6157'] },
+		]) {
+			expect(resolveExternalLaw(node(good)).kind).toBe('inverse_search');
+		}
+	});
+
 	test('a missing node refuses as node_missing, counted like an absent source', () => {
 		const law = resolveExternalLaw(null, 'zzxlcgone1');
 		expect(law).toMatchObject({

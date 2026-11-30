@@ -211,14 +211,38 @@ function classifyInverseSearch(observerTipo: string, source: Record<string, unkn
 			COMPONENT_TO_SEARCH_MISSING_COUNTERS,
 		);
 	}
+	const malformed = inverseSearchShapeDefect(source);
+	if (malformed !== null) {
+		return refused(observerTipo, 'inverse_search_malformed', malformed);
+	}
 	return {
 		kind: 'inverse_search',
 		observerTipo,
 		componentToSearch,
-		// Verbatim, like the kernel always passed it (the search validates).
 		sectionToSearch: (source.section_to_search ?? 'all') as readonly string[] | 'all',
 		dataFromField: source.data_from_field,
 	};
+}
+
+/**
+ * Law (c)'s scope and seed keys, judged HERE (RCX-256) — never handed on
+ * verbatim: a scalar `section_to_search` threw a TypeError in every recompute
+ * (the search maps it), and a non-array `data_from_field` silently disabled the
+ * seed peers. Null when well-formed.
+ */
+function inverseSearchShapeDefect(source: Record<string, unknown>): string | null {
+	const scope = source.section_to_search;
+	const scopeOk =
+		scope === undefined ||
+		scope === 'all' ||
+		(Array.isArray(scope) && scope.every((tipo) => typeof tipo === 'string' && tipo !== ''));
+	if (!scopeOk) {
+		return `properties.source.section_to_search must be absent, 'all' or an array of section tipos (got ${JSON.stringify(scope)})`;
+	}
+	if ('data_from_field' in source && !Array.isArray(source.data_from_field)) {
+		return `properties.source.data_from_field must be an array of component tipos (got ${JSON.stringify(source.data_from_field)})`;
+	}
+	return null;
 }
 
 /** The one sub-law key a source declares: `null` for none, `'both'` when ambiguous. */

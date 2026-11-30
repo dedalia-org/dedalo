@@ -130,6 +130,12 @@ export type ExternalLawRefusalReason =
 	| 'source_not_object'
 	/** Law (c) shape without a string `component_to_search`. */
 	| 'component_to_search_missing'
+	/**
+	 * Law (c) with a malformed scope or seed (RCX-256): `section_to_search` that is
+	 * not absent / 'all' / an array of non-empty strings, or a `data_from_field`
+	 * that is present but not an array.
+	 */
+	| 'inverse_search_malformed'
 	/** Both sub-laws declared (PHP would take set_observed_data first). */
 	| 'both_sublaws'
 	/** A sub-law next to a top-level `data_from_field` (law (c)'s seed key). */
