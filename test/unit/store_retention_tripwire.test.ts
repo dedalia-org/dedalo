@@ -38,6 +38,7 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { CONFIG_CATALOG } from '../../src/config/catalog/index.ts';
 import { listRetentions, REGISTERED_NAMES } from '../../src/core/retention/registry.ts';
 import { engineSourceFilesRelative } from '../helpers/engine_source_corpus.ts';
 import '../../src/core/retention/prune.ts';
@@ -172,6 +173,22 @@ describe('store retention tripwire (audit 2026-08-26 P2-9)', () => {
 				'window',
 			);
 		}
+	});
+
+	// RCX-184: the operator doc of the scheduler must name every window that DELETES
+	// at defaults — it once said "nothing to do at defaults" while three did.
+	test('every window that prunes at defaults is named in the scheduler doc', () => {
+		const doc = CONFIG_CATALOG.DEDALO_RETENTION_SCHEDULER_ENABLED?.doc ?? '';
+		const defaultDays = (key: string, live: () => number): number => {
+			const entry = CONFIG_CATALOG[key];
+			return entry === undefined ? live() : Number(entry.default ?? 0);
+		};
+		const active = definitions.filter(
+			(d) => d.policy.kind === 'window' && defaultDays(d.policy.configKey, d.policy.windowDays) > 0,
+		);
+		expect(active.length).toBeGreaterThan(0);
+		const unnamed = active.filter((d) => !doc.includes(`\`${d.name}\``)).map((d) => d.name);
+		expect(unnamed, `named nowhere in the doc: ${unnamed.join(', ')}`).toEqual([]);
 	});
 
 	test('REGISTERED_NAMES is the closed set the catalog produces', () => {

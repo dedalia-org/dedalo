@@ -700,9 +700,12 @@ DEDALO_DIFFUSION_LEDGER_RETENTION_DAYS=365
 		heading: 'Retention scheduler',
 		typeLabel: 'bool',
 		doc: `Whether **this** server applies the configured retention windows by itself, once
-after boot and then daily. With every window at its default (\`0\` = keep everything) it has
-nothing to do, so leaving it on costs nothing and means that the day an operator sets a
-window, it takes effect.
+after boot and then daily, so the day an operator sets a window, it takes effect. It is
+**not** idle at defaults: \`error_reports\` are deleted after 90 days and beyond 100000
+rows (\`DEDALO_ERROR_REPORT_RETENTION_DAYS\`), terminal publication jobs
+(\`diffusion_jobs\`) after 7 days, and expired sessions, login buckets and password
+resets (\`session_store\`) after a day. The activity log and the publication ledger are
+kept for ever until you set their window.
 
 Set it to \`false\` on an instance that shares a database with the live installation — a
 maintenance or smoke-test copy — where a scheduled delete would act on data it does not own.
