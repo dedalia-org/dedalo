@@ -59,6 +59,7 @@
 // resolution touches component models (see core/ontology/resolver.ts seam note).
 import '../core/components/registry.ts';
 import { readOptionalString, readString } from '../config/readers.ts';
+import { isTestProcess } from '../config/suite_database.ts';
 import { closeDatabasePool, withTransaction } from '../core/db/postgres.ts';
 import {
 	DIFFUSION_ACTION,
@@ -656,7 +657,16 @@ function runFailureMsg(error: DedaloError, refusedBeforeRun: boolean): string {
 	return `Error. Diffusion run failed: ${toErrorBody(error).message}`;
 }
 
-async function runJob(jobId: string, epoch: number): Promise<void> {
+/**
+ * `testProcess` is THIS process's identity (isTestProcess) — a parameter only
+ * so the gate can drive the refusal of a stored `stub_run` outside a test
+ * process through the real runner (diffusion_runner_native.test.ts).
+ */
+async function runJob(
+	jobId: string,
+	epoch: number,
+	testProcess: boolean = isTestProcess(),
+): Promise<void> {
 	const lease: JobLease = { job_id: jobId, attempt: epoch };
 	const job = await getJobById(jobId);
 	if (job === null) {
@@ -712,7 +722,7 @@ async function runJob(jobId: string, epoch: number): Promise<void> {
 			throw error;
 		}
 		if ((job.spec.options as { stub_run?: unknown }).stub_run === true) {
-			assertRunnableStub();
+			assertRunnableStub(testProcess);
 			await runStubJob(job, lease);
 		} else {
 			await runPublicationJob(job, lease);

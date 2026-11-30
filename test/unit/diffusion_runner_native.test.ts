@@ -570,6 +570,20 @@ describe('DIFF-Q6: a job queued before its element was excluded is refused at ex
 		expect(finished?.totals.counter).toBe(job.totals.counter);
 	}, 120_000);
 
+	test('RCX-057: a stored stub_run OUTSIDE a test process is refused BY THE RUNNER — failed, no stub progress', async () => {
+		const job = await enqueueAndClaim(ZZDIF_FILE_ELEMENT, { stub_run: true });
+		await runJob(job.job_id, job.attempt, false);
+		const finished = await getJobById(job.job_id);
+		expect(finished?.state).toBe('failed');
+		expect((finished?.result?.error as { code: string }).code).toBe('internal.invariant');
+		expect(finished?.checkpoint).toEqual(job.checkpoint);
+		expect(finished?.totals.counter).toBe(job.totals.counter);
+		// anti-over-refusal: the same stored spec in a test process runs the stub to completion
+		const allowed = await enqueueAndClaim(ZZDIF_FILE_ELEMENT, { stub_run: true });
+		await runJob(allowed.job_id, allowed.attempt, true);
+		expect((await getJobById(allowed.job_id))?.state).toBe('completed');
+	}, 120_000);
+
 	test('a RESUMED attempt (sweeper requeue, reclaim) is checked again → refused at attempt 2', async () => {
 		await freshSite();
 		const first = await enqueueAndClaim(ZZDIF_FILE_ELEMENT);
