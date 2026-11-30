@@ -17,6 +17,7 @@
  * nothing, and every way out (INT, TERM, HUP; a terminal-confirmed digest) undoes.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -457,6 +458,43 @@ stat() { _hooked=$(shim_stat "$@"); _rc=$?; if [ "$3" = '${target}' ] && [ ! -e 
     });
   }
 
+  /** flock(2) on the inherited fd 9, after <before> (shell) — util-linux flock's own call, on every host. */
+  const flockAfter = (before: string) => `flock() { ${before}; perl -MFcntl=:flock -e 'open(my $h, ">>&=", 9) or exit 1; flock($h, LOCK_EX|LOCK_NB) ? exit 0 : exit 1'; }`;
+
+  // review12 #3: what this run made on ANY turn is undone — INIT_BASE made on the first turn, found
+  // there (its own) on the second.
+  test('INIT_BASE made on the first turn, the state dir and lock removed under it: taken again, and INIT_BASE removed at the end', () => {
+    const h = host({ fapolicyd: false });
+    const state = h.state('museo');
+    const done = join(h.root, 'ended');
+    const hook = flockAfter(`if [ ! -e '${done}' ]; then : > '${done}'; rm -f '${state}/${INSTALL_LOCK_NAME}'; rmdir '${state}'; fi`);
+    const digest = digestOf(h, 'museo');
+    expect(h.seen().base).toEqual(['(absent)']);
+    const run = h.runWith(h.argsOf('museo', ['--source-digest', digest, '--', '--questions']), hook);
+    expect(run.code, run.err).toBe(0);
+    expect(existsSync(done)).toBe(true);
+    expect(h.said().filter(line => line.startsWith('init '))).toHaveLength(1);
+    expect(h.seen().base).toEqual(['(absent)']);
+    expect(run.err).not.toContain('--questions left');
+  });
+
+  // review12 #2/#8: the lock file replaced every time it is locked — after 3 turns the run ends,
+  // init never started, the host as it was.
+  test("the lock file replaced every time it is locked: exit 3 after 3 turns, init never started, nothing changed", () => {
+    const h = host({ fapolicyd: true });
+    const state = h.state('museo');
+    otherInstance(h.base, 'museo');
+    const lock = join(state, INSTALL_LOCK_NAME);
+    const hook = flockAfter(`cp -p '${lock}' '${lock}.x' && mv -f '${lock}.x' '${lock}'`);
+    const digest = digestOf(h, 'museo');
+    const before = h.seen();
+    const run = runMain(h.base, h.argsOf('museo', ['--source-digest', digest, '--', '--questions']), `${h.extra}\n${hook}`, {}, 20000);
+    expect(run.code, run.err).toBe(3);
+    expect(run.err).toBe(`install.sh: ${state} or its install lock went away 3 times as this run took it (runs of this instance starting and ending together): run install.sh again\n`);
+    expect(h.said().filter(line => line.startsWith('init '))).toHaveLength(0);
+    expect(h.seen()).toEqual(before);
+  });
+
   // review8 #12: the lock before the stage is cleared, by outcome — a run that installs, refused at
   // the lock, never clears the stage the holder's init reads.
   test('a run that installs, refused at the install lock: the stage of the run holding it is left as it is', async () => {
@@ -501,8 +539,13 @@ stat() { _hooked=$(shim_stat "$@"); _rc=$?; if [ "$3" = '${target}' ] && [ ! -e 
 
   // review8 #13: the rule file is put back beside itself and renamed over — a copy that fails leaves
   // the live file whole (never half-written), no temporary, and says where the copy is.
-  test('the rule file cannot be put back: the live file is left whole, no temporary, the copy named', () => {
-    const h = host({ fapolicyd: true });
+  /**
+   * A --questions run whose restore of the rule file fails (the copy beside it cannot be written):
+   * the live file holds the run's rules whole, the stage stays as the copy. <meanwhile>: what other
+   * processes put under INIT_BASE during the listing.
+   */
+  const failedRestore = (meanwhile?: (base: string) => string) => {
+    const h = host({ fapolicyd: true, ...(meanwhile === undefined ? {} : { meanwhile }) });
     const live = join(h.rules, '40-dedalo-pubhost-init-museo.rules');
     const original = '# dedalo-fapolicyd-rules: pubhost-init-museo\nallow perm=execute all : dir=/elsewhere/\n';
     writeFileSync(live, original);
@@ -517,17 +560,38 @@ stat() { _hooked=$(shim_stat "$@"); _rc=$?; if [ "$3" = '${target}' ] && [ ! -e 
     expect(readFileSync(copy, 'utf8')).toBe(original);
     const kept = copy.slice(0, -'/rules.before'.length);
     expect(kept.startsWith(`${h.state('museo')}/`)).toBe(true);
-    expect(run.err).toContain(`--questions: ${live} still holds this run's rules — as root: cp -p ${copy} ${live} && systemctl try-restart fapolicyd, then rm -rf ${kept}, and fapolicyd has read its rules again`);
-    expect(run.err).toContain(`--questions left ${h.state('museo')}: it holds this run's copy of the rule file as it was (${copy})\n`);
-    expect(run.err).toContain(`--questions left ${h.base}: it holds ${h.state('museo')} (above)\n`);
+    // review12 #4: the printed restore is the undo's own (beside + rename), each step after the last.
+    const restore = `cp -pP ${copy} ${live}.new && mv -f ${live}.new ${live} && systemctl try-restart fapolicyd && rm -rf ${kept}`;
+    expect(run.err).toContain(`--questions: ${live} still holds this run's rules — as root: ${restore}, and fapolicyd has read its rules again\n`);
     expect(run.err).not.toContain('is as it was');
-    expect(run.err).not.toContain('another process');
-    expect(run.err).not.toContain('another instance');
     expect(readdirSync(h.rules).sort()).toEqual(['10-languages.rules', '40-dedalo-pubhost-init-museo.rules']);
     const text = readFileSync(live, 'utf8');
     expect(text.startsWith('# dedalo-fapolicyd-rules: pubhost-init-museo\n')).toBe(true);
     expect(text).toContain('allow perm=open dir='); // the run's own file, whole
     expect(text.endsWith('\n')).toBe(true);
+    return { h, run, live, original, copy, kept, restore };
+  };
+
+  test('the rule file cannot be put back: the live file is left whole, no temporary, the copy named', () => {
+    const { h, run, live, original, copy, kept, restore } = failedRestore();
+    expect(run.err).toContain(`--questions left ${h.state('museo')}: it holds this run's copy of the rule file as it was (${copy})\n`);
+    expect(run.err).toContain(`--questions left ${h.base}: it holds ${h.state('museo')} (above)\n`);
+    expect(run.err).not.toContain('another process');
+    expect(run.err).not.toContain('another instance');
+    // the printed command, run as printed (systemctl: the host's stand-in), puts the file back
+    const ran = spawnSync('sh', ['-c', `systemctl() { printf 'restart\\n'; }\n${restore}`], { encoding: 'utf8' });
+    expect([ran.status, ran.stdout, ran.stderr]).toEqual([0, 'restart\n', '']);
+    expect(readFileSync(live, 'utf8')).toBe(original);
+    expect(readdirSync(h.rules).sort()).toEqual(['10-languages.rules', '40-dedalo-pubhost-init-museo.rules']);
+    expect(existsSync(kept)).toBe(false);
+  });
+
+  // review12 #10: the kept-copy wording beside what others put there — both said, neither blamed.
+  test('the rule file cannot be put back while others put things under INIT_BASE: the state line names both, INIT_BASE names the other instance', () => {
+    const { h, run, copy } = failedRestore(base => `printf 'x' > '${base}/museo/other.lock'; mkdir -m 0700 '${base}/archive'`);
+    expect(run.err).toContain(`--questions left ${h.state('museo')}: it holds this run's copy of the rule file as it was (${copy}), and what another process put there (other.lock)\n`);
+    expect(run.err).toContain(`--questions left ${h.base}: another instance has its state there now\n`);
+    expect(run.err).not.toContain('(above)');
   });
 
   // review8 #10: the child init's environment and argv, as it receives them (not the line's spelling).

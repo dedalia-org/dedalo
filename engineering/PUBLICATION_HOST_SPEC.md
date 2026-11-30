@@ -559,12 +559,16 @@ already guarded by one fact, and deleting v1 deletes those branches.
   state dir and INIT_BASE it made by `rmdir` only — what another process (another instance's run)
   put there stays, and is said. A rule file that cannot be put back is said as it is: the live
   file still holds this run's rules, the stage stays as the copy (`rules.before`), the command to
-  restore it is printed, and the dirs left are said to hold that copy (review10 #5). Removing the
+  restore it is printed (sh-quoted, the undo's own beside + rename, `&&`-chained up to the removal of
+  the kept stage), and the dirs left are said to hold that copy (review10 #5, review12 #4). Removing the
   lock file while holding it is safe for every locker because the lock is LOCK-THEN-RECHECK
   (review10 #4/#6): after `flock -n 9`, `take_install_lock` compares fd 9's device+inode
   (`/proc/self/fd/9`) with the path's; a mismatch (the file was unlinked between open and lock) or
   a state dir gone before the open lets fd 9 go, and main takes INIT_BASE, the state dir and the
-  lock again from the top (3 turns, then exit 3 "run again"). An unloaded instance rule file is refused, not loaded (installed
+  lock again from the top (3 turns, then exit 3 "run again"); what this run's mkdir made on ANY
+  turn is recorded. HOLD_LOCK_MADE is decided by the create itself (`set -C`, O_EXCL). root_dir
+  returns 1 (taken again) when the dir vanishes before its stat or another process makes it as its
+  mkdir runs (EEXIST); any other mkdir failure dies with mkdir's own words (review12 #3/#5/#6/#7). An unloaded instance rule file is refused, not loaded (installed
   Bun, `installed_bun_gate`). Gate: `tests/init_install_sh_questions.test.ts` — INIT_BASE tree,
   rules dir and loaded-rules snapshots equal before/after, including the refusal of an unloaded
   instance rule file, a held lock (and what its holder writes meanwhile), the lock file or the

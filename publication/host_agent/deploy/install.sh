@@ -189,14 +189,14 @@ refuse_kernel() {
 # `exec`, since `command exec 9>>…` makes bash 3.2 spin at exit; a directory removed in the
 # instant between the check and the open ends the run with the shell's own error, holding
 # nothing — run again).
-# HOLD_LOCK_MADE=1: the file was not there as this call opened it (a run that raced it into being
-# and lost the lock has died: no holder is left on it).
+# HOLD_LOCK_MADE=1: THIS call created the file — decided by the create itself (O_EXCL: `set -C`
+# in a subshell, dash and bash 3.2 alike), never by a look before it (review12 #5).
 take_install_lock() {
   _lock=$1/$INSTALL_LOCK_NAME
   [ -L "$_lock" ] && die "$_lock is a symlink"
   HOLD_LOCK_MADE=
-  [ -e "$_lock" ] || HOLD_LOCK_MADE=1
   [ -d "$1" ] || return 1
+  if (set -C && : >"$_lock") 2>/dev/null; then HOLD_LOCK_MADE=1; fi
   exec 9>>"$_lock"
   flock -n 9 ||
     die "another install.sh (or its init) is running for this instance (it holds $_lock): wait for it to finish, then re-run"
@@ -550,13 +550,21 @@ fapolicyd_gate() {
 }
 
 # root_dir <path>: when present, a root:root real directory not writable by group/other; else made 0700
-# — then ROOT_DIR_MADE=1: THIS call's mkdir made it (a mkdir that finds it there fails: dies). Returns
-# 1 when its parent is gone as it makes it; every caller but main's lock loop dies then.
+# — then ROOT_DIR_MADE=1: THIS call's mkdir made it. Returns 1 when the path changes under it — gone
+# between the look and its stat, made by another process as this mkdir runs (EEXIST), or its parent
+# gone (review12 #6/#7); every caller but main's lock loop dies then. Any other mkdir failure dies
+# with mkdir's own words.
 root_dir() {
   ROOT_DIR_MADE=
   if [ -e "$1" ] || [ -L "$1" ]; then
-    if [ -L "$1" ] || [ ! -d "$1" ]; then die "$1 must be a real directory (not a symlink)"; fi
-    _meta=$(stat -c '%u %g %a' "$1")
+    if [ -L "$1" ] || [ ! -d "$1" ]; then
+      [ -e "$1" ] || [ -L "$1" ] || return 1
+      die "$1 must be a real directory (not a symlink)"
+    fi
+    if ! _meta=$(stat -c '%u %g %a' "$1" 2>/dev/null); then
+      [ -e "$1" ] || [ -L "$1" ] || return 1
+      die "cannot read the owner and mode of $1"
+    fi
     case "$_meta" in
       '0 0 '*) ;;
       *) die "$1 must be root:root (is uid/gid ${_meta% *}); fix: chown root:root '$1' && chmod 0700 '$1'" ;;
@@ -568,10 +576,11 @@ root_dir() {
       *) die "$1 is group- or other-writable (mode $_mode); fix: chmod 0700 '$1'" ;;
     esac
   else
-    if ! mkdir -m 0700 "$1" 2>/dev/null; then
-      # its parent went away (a --questions run that made it just ended): the caller takes it again
-      [ -d "$(dirname "$1")" ] || return 1
-      die "cannot create $1"
+    if ! _mkdir_err=$(mkdir -m 0700 "$1" 2>&1); then
+      # made meanwhile by another process, or its parent went away (a --questions run that made it
+      # just ended): the caller takes it again
+      if [ -e "$1" ] || [ -L "$1" ] || [ ! -d "$(dirname "$1")" ]; then return 1; fi
+      die "cannot create $1: ${_mkdir_err:-mkdir failed}"
     fi
     ROOT_DIR_MADE=1
   fi
@@ -655,6 +664,15 @@ questions_arm() {
   arm_exit
 }
 
+# questions_restore_line: the command that puts the kept copy back as the undo would have — beside
+# the live file and renamed over it (never cp onto it in place), fapolicyd made to read it, then
+# the kept stage removed; every path quoted, each step only after the last one succeeded.
+questions_restore_line() {
+  printf 'cp -pP %s %s && mv -f %s %s && systemctl try-restart fapolicyd && rm -rf %s' \
+    "$(sh_quote "$Q_KEPT/rules.before")" "$(sh_quote "$Q_RULES.new")" "$(sh_quote "$Q_RULES.new")" \
+    "$(sh_quote "$Q_RULES")" "$(sh_quote "$Q_KEPT")"
+}
+
 # questions_undo: a --questions run ends, however it ends, still holding the install lock — the
 # fapolicyd rule file as it was before (written beside it and renamed over, as write_init_rules
 # writes it; fapolicyd made to read it again, as the run made it read ours), the run's own stage
@@ -680,7 +698,7 @@ questions_undo() {
       rm -f "$Q_RULES" 2>/dev/null
     fi
     if [ -n "$Q_KEPT" ]; then
-      _was="still holds this run's rules — as root: cp -p $Q_KEPT/rules.before $Q_RULES && systemctl try-restart fapolicyd, then rm -rf $Q_KEPT"
+      _was="still holds this run's rules — as root: $(questions_restore_line)"
     else
       _was='is as it was'
     fi
@@ -826,7 +844,7 @@ forget_kept_answers() {
 abort_kept_answers() {
   if [ -e "$1" ] || [ -L "$1" ]; then
     command -v flock >/dev/null 2>&1 || die "missing 'flock': $(pkg_hint "$(family_of /etc/os-release)")"
-    root_dir "$1" || die "cannot create $1"
+    root_dir "$1" || die "$1 went away as this run took it (a --questions run of this instance had just ended): run install.sh again"
     hold_install_lock "$1"
   fi
   forget_kept_answers "$1"

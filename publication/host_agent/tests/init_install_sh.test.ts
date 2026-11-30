@@ -438,6 +438,90 @@ describe('install.sh library', () => {
     expect(run.stdout).toBe('first=1\nfd9=closed\nsecond=0 made=1\nheld=path\nanother=1\n');
   });
 
+  /** flock(2) on the inherited fd 9 — util-linux flock's own call, on every host. */
+  const FD9_FLOCK = `perl -MFcntl=:flock -e 'open(my $h, ">>&=", 9) or exit 1; flock($h, LOCK_EX|LOCK_NB) ? exit 0 : exit 1'`;
+  /** <lines> in library mode, $d = <dir>, the lock-identity seams where the host lacks them. */
+  const lockLib = (dir: string, lines: readonly string[]) => {
+    const run = spawnSync('sh', ['-c', ['script=$0; d=$1; set -- --lib; . "$script"', LOCK_IDENTITY_SHIMS, ...lines].join('\n'), INSTALL_SH, dir], { encoding: 'utf8', env: { PATH: '/usr/bin:/bin', LC_ALL: 'C' }, timeout: 20000 });
+    return { code: run.status ?? -1, out: run.stdout, err: run.stderr };
+  };
+  let lockDirs = 0;
+  const lockDir = (lock: boolean) => {
+    const dir = join(SCRATCH, `lock_dir_${lockDirs++}`);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    if (lock) writeFileSync(join(dir, INSTALL_LOCK_NAME), '');
+    return dir;
+  };
+
+  // review12 #1: a NEW file at the same path (another run's) — the recheck is by device+inode, not
+  // by the path existing.
+  test('take_install_lock: the file replaced by a new one between its open and its flock — let go, then the new file locked', () => {
+    const run = lockLib(lockDir(true), [
+      `flock() { if [ ! -e "$d/raced" ]; then : > "$d/raced"; rm -f "$d/${INSTALL_LOCK_NAME}"; : > "$d/${INSTALL_LOCK_NAME}"; fi; ${FD9_FLOCK}; }`,
+      'take_install_lock "$d"; echo "first=$?"',
+      'echo "fd9=$(lock_fd_identity || echo closed)"',
+      `before=$(stat -c '%d %i' "$d/${INSTALL_LOCK_NAME}")`,
+      'take_install_lock "$d"; echo "second=$? made=$HOLD_LOCK_MADE"',
+      `[ "$(lock_fd_identity)" = "$before" ] && echo held=new`,
+    ]);
+    expect([run.code, run.err]).toEqual([0, '']);
+    expect(run.out).toBe('first=1\nfd9=closed\nsecond=0 made=\nheld=new\n');
+  });
+
+  // review12 #5: HOLD_LOCK_MADE by the create itself (O_EXCL), not a look before it.
+  test('take_install_lock: HOLD_LOCK_MADE only when this call created the file', () => {
+    const made = lockLib(lockDir(false), [`flock() { ${FD9_FLOCK}; }`, 'take_install_lock "$d"; echo "rc=$? made=$HOLD_LOCK_MADE"']);
+    expect([made.code, made.out, made.err]).toEqual([0, 'rc=0 made=1\n', '']);
+    const there = lockLib(lockDir(true), [`flock() { ${FD9_FLOCK}; }`, 'take_install_lock "$d"; echo "rc=$? made=$HOLD_LOCK_MADE"']);
+    expect([there.code, there.out, there.err]).toEqual([0, 'rc=0 made=\n', '']);
+  });
+
+  // review12 #2/#9: hold_install_lock (--abort's, no loop) on a lock whose file keeps being replaced.
+  test("hold_install_lock: the file replaced as it is locked — exit 3, 'went away … run install.sh again'", () => {
+    const dir = lockDir(true);
+    const run = lockLib(dir, [`flock() { cp -p "$d/${INSTALL_LOCK_NAME}" "$d/x" && mv -f "$d/x" "$d/${INSTALL_LOCK_NAME}"; ${FD9_FLOCK}; }`, 'hold_install_lock "$d"; echo reached']);
+    expect([run.code, run.out]).toEqual([3, '']);
+    expect(run.err).toBe(`install.sh: the install lock ${dir}/${INSTALL_LOCK_NAME} went away as this run took it (a --questions run of this instance had just ended): run install.sh again\n`);
+  });
+
+  // review12 #6: the directory gone between root_dir's look and its stat — 1 (taken again), never
+  // a die about its owner.
+  test('root_dir: the directory gone before its stat answers — 1, nothing said', () => {
+    const dir = lockDir(false);
+    const shimStat = (LOCK_IDENTITY_SHIMS.split('\n')[0] as string).replace(/^stat\(\)/, 'shim_stat()');
+    const run = lockLib(dir, [shimStat, `stat() { [ "$3" = "$d" ] && rmdir "$d"; shim_stat "$@"; }`, 'root_dir "$d"; echo "rc=$? made=$ROOT_DIR_MADE"']);
+    expect([run.code, run.out, run.err]).toEqual([0, 'rc=1 made=\n', '']);
+  });
+
+  // review12 #7: mkdir's failure judged — made meanwhile by another process: 1 (taken again);
+  // anything else: dies with mkdir's own words.
+  test("root_dir: mkdir beaten by another process -> 1; mkdir refused -> exit 3 with mkdir's words", () => {
+    const parent = lockDir(false);
+    const raced = lockLib(join(parent, 'a'), [`mkdir() { command mkdir "$@"; printf 'mkdir: %s: File exists\\n' "$3" >&2; return 1; }`, 'root_dir "$d"; echo "rc=$? made=$ROOT_DIR_MADE"']);
+    expect([raced.code, raced.out, raced.err]).toEqual([0, 'rc=1 made=\n', '']);
+    const refused = lockLib(join(parent, 'b'), [`mkdir() { printf 'mkdir: %s: Permission denied\\n' "$3" >&2; return 1; }`, 'root_dir "$d"; echo reached']);
+    expect([refused.code, refused.out]).toEqual([3, '']);
+    expect(refused.err).toBe(`install.sh: cannot create ${join(parent, 'b')}: mkdir: ${join(parent, 'b')}: Permission denied\n`);
+  });
+
+  // review12 #4: the printed manual restore, run as printed, with paths a shell would split.
+  test('questions_restore_line: every path quoted; run as printed it puts the copy back beside + rename, then removes the kept stage', () => {
+    const dir = lockDir(false);
+    const kept = join(dir, "kept it's here");
+    const rules = join(dir, 'rules d', 'init x.rules');
+    mkdirSync(kept, { recursive: true });
+    mkdirSync(join(dir, 'rules d'));
+    writeFileSync(join(kept, 'rules.before'), 'as it was\n', { mode: 0o640 });
+    chmodSync(join(kept, 'rules.before'), 0o640);
+    writeFileSync(rules, 'this run\n');
+    const run = lockLib(dir, ['Q_KEPT=$(printf %s "$d/kept it\'s here"); Q_RULES="$d/rules d/init x.rules"', 'line=$(questions_restore_line)', 'systemctl() { echo restart; }', 'eval "$line"; echo "rc=$?"']);
+    expect([run.code, run.out, run.err]).toEqual([0, 'restart\nrc=0\n', '']);
+    expect(readFileSync(rules, 'utf8')).toBe('as it was\n');
+    expect((lstatSync(rules).mode & 0o777).toString(8)).toBe('640');
+    expect(readdirSync(join(dir, 'rules d'))).toEqual(['init x.rules']);
+    expect(existsSync(kept)).toBe(false);
+  });
+
   test('family_of refuses another OS and a missing file, and never sources the file', () => {
     expect(lib('family_of', join(OS_RELEASE, 'alpine')).code).toBe(3);
     expect(lib('family_of', join(OS_RELEASE, 'absent')).code).toBe(3);
@@ -641,6 +725,20 @@ describe('install.sh --abort: forgets the kept answers with no source and no Bun
     }
     expect(main(at.name, '--', '--abort').code).toBe(0); // let go: forgotten
     expect(existsSync(at.file)).toBe(false);
+  });
+
+  // review12 #2/#9: --abort takes the lock once (no loop): a lock file replaced as it is locked ends
+  // the run, the kept answers untouched.
+  test("main --abort while the lock file is replaced as it is locked: exit 3 'went away', the file kept", () => {
+    const at = instance();
+    const body = readFileSync(at.file, 'utf8');
+    const lock = join(at.dir, INSTALL_LOCK_NAME);
+    const hook = `flock() { cp -p '${lock}' '${lock}.x' && mv -f '${lock}.x' '${lock}'; perl -MFcntl=:flock -e 'open(my $h, ">>&=", 9) or exit 1; flock($h, LOCK_EX|LOCK_NB) ? exit 0 : exit 1'; }`;
+    const run = runMain(mainBase, [at.name, '--', '--abort'], hook, {}, 20000);
+    expect([run.code, run.out]).toEqual([3, '']);
+    expect(run.err).toContain(`the install lock ${at.dir}/${INSTALL_LOCK_NAME} went away as this run took it`);
+    expect(readFileSync(at.file, 'utf8')).toBe(body);
+    expect(readdirSync(at.dir).sort()).toEqual([INSTALL_LOCK_NAME, PENDING_ANSWERS_NAME].sort());
   });
 
   test('main --abort with a source, kit, digest, draft, offline or mirror flag: exit 3, the file kept', () => {
