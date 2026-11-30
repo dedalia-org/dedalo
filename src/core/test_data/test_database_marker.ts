@@ -58,11 +58,10 @@
  * is safe: the connection is frozen at config import (src/config/config.ts),
  * so one process never changes database under itself.
  *
- * THE ONE BYPASS. `src/core/install/db_restore.ts` materializes the `test` TLD
- * ONTOLOGY on a fresh REAL install (definitions, no records) — the one
- * legitimate test-data call outside a test database. It opts out explicitly
- * with `allowAnyDatabase: true` on `materializeTestTldOntology`, which is the
- * ONLY bypass in the tree and is asserted to be by the tripwire.
+ * NO BYPASS EXISTS. The install seed is core-only and an installation receives
+ * no test fixture (no `test` TLD, no test3), so no door outside the suite ever
+ * calls a test-data writer. test/unit/test_db_marker_tripwire.test.ts asserts
+ * every writer refuses an unmarked database and that no opt-out exists.
  */
 
 import { sql } from '../db/postgres.ts';
