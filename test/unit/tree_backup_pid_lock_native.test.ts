@@ -445,6 +445,75 @@ describe('a flock-mode run and a --pid-lock run on one --dest exclude each other
 		expect(generations(dest)).toHaveLength(1);
 		expect(readdirSync(dest).filter((name) => name.startsWith('.tree-backup.lock.'))).toEqual([]);
 	}, 30_000);
+
+	// W8b review5 S2 — the minute rule is for an EMPTY dir only. A REAL, LIVE
+	// --pid-lock holder whose lock dir is old (a long copy) names its pid: the
+	// nightly flock run must refuse, never take over and sweep its work tree.
+	test('a LIVE --pid-lock holder whose lock dir is ten minutes old: the flock run is refused, the holder keeps lock and work tree', async () => {
+		expect(realRsync).not.toBe('');
+		const dest = freshDest();
+		const holder = await startHolder(dest, true);
+		try {
+			const pidFile = join(lockDir(dest), 'pid');
+			const before = readFileSync(pidFile, 'utf8');
+			expect(before.trim()).toBe(String(holder.pid));
+			const old = new Date(Date.now() - 10 * 60_000);
+			utimesSync(lockDir(dest), old, old);
+			const taker = runAuto(dest);
+			expect(taker.status).not.toBe(0);
+			expect(taker.stderr).toContain('NOTHING was copied');
+			expect(taker.stderr).toContain(`pid ${holder.pid}`);
+			expect(readFileSync(pidFile, 'utf8')).toBe(before);
+			expect(generations(dest)).toEqual([]);
+			expect(readdirSync(dest).filter((name) => name.startsWith('.incomplete_'))).toHaveLength(1);
+			expect(await holder.finish()).toBe(0);
+			expect(generations(dest)).toHaveLength(1);
+		} finally {
+			holder.kill();
+		}
+	}, 40_000);
+
+	// W8b review5 #3 — "empty" is judged by size, not by what cat could read: a
+	// pid file the run cannot read names a holder it cannot judge, so it counts as
+	// ALIVE however old. Under uid 0 a mode-000 file is still readable: SKIPPED.
+	test.skipIf(process.getuid?.() === 0)(
+		'an old lock dir whose pid file is unreadable (mode 000) is refused, not taken as empty — SKIPPED under uid 0: root reads mode 000',
+		() => {
+			const dest = freshDest();
+			plantLock(dest, String(process.pid));
+			const pidFile = join(lockDir(dest), 'pid');
+			chmodSync(pidFile, 0o000);
+			try {
+				const probe = spawnSync('cat', [pidFile], { encoding: 'utf8' });
+				expect(probe.status, 'the precondition: cat cannot read it').not.toBe(0);
+				const old = new Date(Date.now() - 10 * 60_000);
+				utimesSync(lockDir(dest), old, old);
+				const auto = runAuto(dest);
+				expect(auto.status).not.toBe(0);
+				expect(auto.stderr).toContain('NOTHING was copied');
+				expect(auto.stderr).toContain('pid unknown');
+				expect(generations(dest)).toEqual([]);
+				expect(existsSync(pidFile)).toBe(true);
+			} finally {
+				chmodSync(pidFile, 0o644);
+			}
+		},
+		30_000,
+	);
+
+	// W8b review5 #4 — a takeover already in progress on an EMPTY stale lock: the
+	// refusal names no blank pid ('pid  is dead'), it says unknown.
+	test('an old empty lock dir already being taken over: refused, the message says pid unknown', () => {
+		const dest = freshDest();
+		mkdirSync(join(lockDir(dest), 'takeover'), { recursive: true });
+		const old = new Date(Date.now() - 10 * 60_000);
+		utimesSync(lockDir(dest), old, old);
+		const auto = runAuto(dest);
+		expect(auto.status).not.toBe(0);
+		expect(auto.stderr).toContain('(pid unknown is dead)');
+		expect(auto.stderr).toContain('NOTHING was copied');
+		expect(generations(dest)).toEqual([]);
+	}, 30_000);
 });
 
 /**

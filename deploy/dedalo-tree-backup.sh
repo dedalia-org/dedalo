@@ -158,7 +158,9 @@ mkdir -p "$DEST" || fail "cannot create the destination '$DEST'"
 #    such process". EPERM (a live run of ANOTHER user, e.g. the root unit against
 #    an operator's by-hand run) is alive. An empty or unreadable `pid` (a taker
 #    between its mkdir and its write) is alive too: refuse, never guess (the one
-#    exception: the minute-old empty directory under the flock, above).
+#    exception: the minute-old empty directory under the flock, above — "empty"
+#    meaning no pid or mode file with a byte in it, by size, so an unreadable pid
+#    file still names a holder).
 #  - Stale takeover is serialised by a mutex INSIDE that stale lock: `takeover/`.
 #    Whoever creates it re-reads the pid; if it is still the dead one, nobody else
 #    can remove that lock (its owner is dead; every other taker is refused by the
@@ -197,14 +199,17 @@ if ! take_lock; then
 	held_mode=$(cat "$LOCK/mode" 2>/dev/null || true)
 	if [ "$FLOCKED" = 1 ] && [ "$held_mode" = flock ]; then
 		: # left by a flock-mode run that no longer holds the flock: dead
-	elif [ "$FLOCKED" = 1 ] && [ -z "$holder" ] && [ -z "$held_mode" ] &&
+	elif [ "$FLOCKED" = 1 ] && [ ! -s "$LOCK/pid" ] && [ ! -s "$LOCK/mode" ] &&
 		[ -n "$(find "$LOCK" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then
-		: # empty for over a minute, under the flock: killed between mkdir and write
+		# empty for over a minute, under the flock: killed between mkdir and write.
+		# Judged by SIZE, never by what cat read: an unreadable pid file reads as
+		# empty but names a holder (W8b review5 #3)
+		:
 	elif holder_alive "$holder"; then
 		fail "another tree backup (pid ${holder:-unknown}) is running into '$DEST' (it holds '$LOCK'); NOTHING was copied by this run. If no such run exists, remove '$LOCK' by hand"
 	fi
 	mkdir "$LOCK/takeover" 2>/dev/null ||
-		fail "another run is taking over the stale lock '$LOCK' (pid $holder is dead); NOTHING was copied by this run. If '$LOCK/takeover' outlives every run, remove '$LOCK' by hand"
+		fail "another run is taking over the stale lock '$LOCK' (pid ${holder:-unknown} is dead); NOTHING was copied by this run. If '$LOCK/takeover' outlives every run, remove '$LOCK' by hand"
 	now=$(cat "$LOCK/pid" 2>/dev/null || true)
 	if [ "$now" != "$holder" ]; then
 		rmdir "$LOCK/takeover" 2>/dev/null
