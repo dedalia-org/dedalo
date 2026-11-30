@@ -33,6 +33,10 @@
  *      predates it; a changed or duplicated kept item is refused;   (red before)
  *   T9 a MALFORMED member alias (a retired v5 key) does not turn the foreign
  *      refusal into its ontology error.                              (red before)
+ *   T10 a DATAFRAME SLOT restore (applyDataframeRestore, the one slot writer of
+ *      apply_value AND the legacy bulk path) writing frames under a slot the
+ *      record's section does not store → refused, slot not written; removing
+ *      such a slot is served (RCX-299).                             (red before)
  *
  * Situation: scratch zztmm section + one translatable component (FOREIGN to
  * test3), test3 records minted at runtime; all swept in afterAll.
@@ -54,7 +58,7 @@ import {
 } from '../../src/core/db/matrix_write.ts';
 import { sql, withTransaction } from '../../src/core/db/postgres.ts';
 import { clearOntologyDerivedCaches } from '../../src/core/ontology/cache_invalidation.ts';
-import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
+import { getColumnNameByModel, getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
 import { isSectionStoredTipo } from '../../src/core/section/record/stored_members.ts';
@@ -62,6 +66,7 @@ import type { Principal } from '../../src/core/security/permissions.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { toolTimeMachineBulkRevert } from '../../tools/tool_time_machine/server/bulk_revert.ts';
 import { writeComposedUnit } from '../../tools/tool_time_machine/server/bulk_revert_undo.ts';
+import { applyDataframeRestore } from '../../tools/tool_time_machine/server/dataframe_restore.ts';
 import { toolTimeMachineApplyValue } from '../../tools/tool_time_machine/server/tool_time_machine.ts';
 import { refusalOf } from '../helpers/refusal.ts';
 
@@ -72,6 +77,7 @@ const MODEL = 'component_input_text';
 const TLD = 'zztmm';
 const FOREIGN_SECTION = `${TLD}1`;
 const FOREIGN = `${TLD}2`; // translatable component_input_text of FOREIGN_SECTION
+const FOREIGN_SLOT = `${TLD}3`; // component_dataframe of FOREIGN_SECTION (RCX-299)
 const SUPERUSER: Principal = { userId: -1, isGlobalAdmin: true, isDeveloper: true };
 
 const item = (value: string) => [{ id: 1, lang: 'lg-eng', value }];
@@ -106,10 +112,21 @@ beforeAll(async () => {
 		is_translatable: true,
 		is_main: false,
 	});
+	await upsertDdOntologyNode({
+		tipo: FOREIGN_SLOT,
+		parent: FOREIGN_SECTION,
+		model: 'component_dataframe',
+		tld: TLD,
+		term: { 'lg-spa': 'scratch tm membership dataframe slot' },
+		is_model: false,
+		is_translatable: false,
+		is_main: false,
+	});
 	await clearOntologyDerivedCaches();
 	// The situation stated: FOREIGN is no key of test3, MEMBER is.
 	expect(await isSectionStoredTipo(SECTION, FOREIGN)).toBe(false);
 	expect(await isSectionStoredTipo(SECTION, MEMBER)).toBe(true);
+	expect(await isSectionStoredTipo(SECTION, FOREIGN_SLOT)).toBe(false);
 }, 30000);
 
 afterAll(async () => {
@@ -412,6 +429,50 @@ describe('the Time Machine key restores refuse a component its section does not 
 			await deleteDdOntologyNode(BAD);
 			await clearOntologyDerivedCaches();
 		}
+	}, 60_000);
+
+	test('T10 a dataframe slot the section does not store: frames refused, its removal served', async () => {
+		const column = getColumnNameByModel('component_dataframe') as string;
+		const frame = {
+			id: 1,
+			type: 'dd490',
+			section_tipo: SECTION,
+			section_id: '1',
+			from_component_tipo: FOREIGN_SLOT,
+			main_component_tipo: MEMBER,
+			id_key: 1,
+		};
+		const restore = (id: number, frames: Record<string, unknown>[]) =>
+			withTransaction(() =>
+				applyDataframeRestore(
+					{ table, sectionTipo: SECTION, sectionId: id },
+					MEMBER,
+					[{ slotTipo: FOREIGN_SLOT, frames }],
+					null,
+					SUPERUSER.userId,
+					async () => {},
+				),
+			);
+		const slotOf = async (id: number) =>
+			(
+				(await sql.unsafe(
+					`SELECT ${column}->$3 AS v FROM ${table} WHERE section_tipo = $1 AND section_id = $2`,
+					[SECTION, id, FOREIGN_SLOT],
+				)) as { v: unknown }[]
+			)[0]?.v ?? null;
+		const fresh = await mint({});
+		const before = await rowText(fresh);
+		expect((await refusalOf(restore(fresh, [frame]))).code).toBe('request.invalid_data');
+		expect(await rowText(fresh)).toBe(before);
+		// control: a record carrying the legacy slot gets it REMOVED (absence writes nothing)
+		const legacy = await mint({});
+		await sql.unsafe(
+			`UPDATE ${table} SET ${column} = COALESCE(${column}, '{}'::jsonb) || jsonb_build_object($3::text, $4::text::jsonb)
+			  WHERE section_tipo = $1 AND section_id = $2`,
+			[SECTION, legacy, FOREIGN_SLOT, encodeForJsonb([frame])],
+		);
+		await restore(legacy, []);
+		expect(await slotOf(legacy)).toBeNull();
 	}, 60_000);
 
 	test('T6 wiring census: every key restore write is judged', () => {

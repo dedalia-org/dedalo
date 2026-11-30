@@ -97,7 +97,7 @@ import {
 	persistRecordKeys,
 	type RecordWriteTarget,
 } from '../../../src/core/section_record/index.ts';
-import { readComponentItems } from './restore_common.ts';
+import { assertRestoredKeysStored, readComponentItems } from './restore_common.ts';
 
 /** One slot's restored content: `frames` empty ⇒ the key is removed (the wipe). */
 export interface DataframeSlotRestore {
@@ -359,6 +359,14 @@ export async function applyDataframeRestore(
 	const column = getColumnNameByModel('component_dataframe') as MatrixJsonbColumn;
 	const writes = await plannedSlotWrites(target, mainTipo, plan, slice);
 	for (const { slotTipo } of writes) await authorizeSlot(slotTipo);
+	// THE SECTION-MEMBERSHIP LAW (RCX-299, RCD-50 TM twin): a slot named only by a
+	// recorded frame's from_component_tipo may be one the record's section does
+	// not store — refused BEFORE any slot is written (this is the one slot writer
+	// of apply_value and the legacy bulk path). A removal (null) passes.
+	await assertRestoredKeysStored(
+		target,
+		writes.map(({ slotTipo, next }) => ({ column, key: slotTipo, value: next })),
+	);
 	for (const { slotTipo, next, written } of writes) {
 		// THE VALUE GATES (C58): a slot's frames pass the gates a save of the slot
 		// passes — today none keys on a dataframe, so the frames come back as they
