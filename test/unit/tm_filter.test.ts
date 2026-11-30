@@ -12,9 +12,14 @@
 
 import { describe, expect, test } from 'bun:test';
 import type { Rqo } from '../../src/core/concepts/rqo.ts';
+import { sql } from '../../src/core/db/postgres.ts';
 import { countTimeMachineData } from '../../src/core/resolve/read_tm.ts';
 import { assertNoTmReferencedBy, conformTmFilter } from '../../src/core/resolve/tm_filter.ts';
+import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
+import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
+import { countRecordActivityRows, sweepRecordActivityRows } from '../helpers/activity_rows.ts';
 import { refusalOf, refusalOfSync } from '../helpers/refusal.ts';
+import { cleanScratchRecord } from '../helpers/test_data.ts';
 
 /** Run one leaf (unwrapped) through the conformer; returns {sql, params}. */
 function one(componentTipo: string, q: unknown, qOperator: string) {
@@ -199,10 +204,30 @@ describe('the int4 law on a TM history pin (RCX-180)', () => {
 		}
 	});
 
-	test('CONTROL: a valid pin still counts through the same clause', async () => {
-		const count = await countTimeMachineData(
-			tmRqo({ filter_by_locators: [{ section_tipo: 'test3', section_id: 1 }] }),
-		);
-		expect(Number.isInteger(count)).toBe(true);
+	// CONTROL on a row THIS test owns: a valid pin counts exactly its row — an
+	// implementation that refused every pin (0) is red here.
+	test('CONTROL: a valid pin counts exactly the row it names', async () => {
+		await assertTestDatabase('tm_filter.int4_control');
+		const id = await createSectionRecord('test3', -1);
+		try {
+			await sql.unsafe(
+				`INSERT INTO matrix_time_machine (section_id, section_tipo, tipo, lang, timestamp, user_id, data)
+				 VALUES ($1, 'test3', 'test52', 'lg-eng', now(), -1, '[{"id":1,"lang":"lg-eng","value":"x"}]'::jsonb)`,
+				[id],
+			);
+			const [own] = (await sql.unsafe(
+				`SELECT count(*)::int AS n FROM matrix_time_machine WHERE section_tipo = 'test3' AND section_id = $1`,
+				[id],
+			)) as { n: number }[];
+			expect(own?.n, 'FLOOR: the planted row').toBeGreaterThanOrEqual(1);
+			const count = await countTimeMachineData(
+				tmRqo({ filter_by_locators: [{ section_tipo: 'test3', section_id: id }] }),
+			);
+			expect(count).toBe(own?.n);
+		} finally {
+			await cleanScratchRecord('test3', id);
+			await sweepRecordActivityRows('test3', [id]);
+		}
+		expect(await countRecordActivityRows('test3', [id])).toBe(0);
 	});
 });

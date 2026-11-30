@@ -17,13 +17,14 @@
  * can produce on demand); record + rows swept after.
  */
 
-import { afterAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { deleteMatrixRecord } from '../../src/core/db/matrix_write.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { readTimeMachineHistory } from '../../src/core/db/time_machine.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
+import { countRecordActivityRows, sweepRecordActivityRows } from '../helpers/activity_rows.ts';
 
 const SECTION = 'test3';
 const TIPO = 'test52';
@@ -38,17 +39,23 @@ async function historyRow(id: number, stamp: string, value: string): Promise<num
 	return Number(rows[0]?.id);
 }
 
+beforeAll(async () => {
+	await assertTestDatabase('tm_history_insertion_order_native');
+});
+
 afterAll(async () => {
 	const table = (await getMatrixTableFromTipo(SECTION)) as string;
 	for (const id of minted) {
 		await deleteMatrixRecord(table, SECTION, id);
 		await sql`DELETE FROM matrix_time_machine WHERE section_tipo = ${SECTION} AND section_id = ${id}`;
 	}
+	// the create logged a NEW activity row per record: none may outlive the gate
+	await sweepRecordActivityRows(SECTION, minted);
+	expect(await countRecordActivityRows(SECTION, minted)).toBe(0);
 });
 
 describe('TM history is insertion-ordered (RCX-195)', () => {
 	test('A. a later write stamped earlier (a DST fold) is still the newest', async () => {
-		await assertTestDatabase('tm_history_insertion_order_native');
 		const id = await createSectionRecord(SECTION, -1);
 		minted.push(id);
 		const first = await historyRow(id, '2026-10-25 02:30:00', 'first');

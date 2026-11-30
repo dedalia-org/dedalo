@@ -476,11 +476,10 @@ describe('D3 kernel wiring (static pins)', () => {
 		expect(lawCSource).toContain('findInverseReferences(seed');
 	});
 
-	test('the write-path search is uncapped (limit: false) with the pure-SQL PHP order', () => {
+	test('the write-path search keeps the pure-SQL PHP order', () => {
 		const search = lawCSource.slice(lawCSource.indexOf('findInverseReferences(seed'));
-		// RCX-255: bounded at FREEZE+1 under the lock (above it nothing is written,
-		// so nothing is omitted); the unlocked dry run stays uncapped.
-		expect(search.slice(0, 200)).toContain('limit: lock ? EXTERNAL_REFERENCES_FREEZE + 1 : false,');
+		// The LIMIT is measured, not spelled: the freeze case's findInverseReferences
+		// spy reads 2001 rows under the lock and every row on the dry run (RCX-255).
 		expect(search.slice(0, 200)).toContain("order: 'section_tipo_section_id',");
 		expect(kernelSource).toContain("incrementCounter('observers_references_limit_refused')");
 		expect(kernelSource).toContain("incrementCounter('observers_big_result_refused')");

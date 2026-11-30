@@ -121,8 +121,11 @@ import {
 import { mayDeclareOrder } from '../../relations/order_locators.ts';
 import { failureSentence } from '../../section_record/pending_task_store.ts';
 import { dbTimestamp } from './create_record.ts';
-// type-only: the law registry (external_laws/) is reached by DYNAMIC import on
-// the compute path; these erase at build.
+// external_laws/: the law registry (classify / resolvers / compute) is reached
+// ONLY by dynamic import on the compute path. Static imports from it are
+// type-only, except types.ts — an import-free leaf (constants + types), the one
+// module of the directory this file may import by value (no cycle can form
+// through it; import_scc_tripwire guards the rest).
 import type { ObservableTarget } from './external_laws/inverse_search.ts';
 import {
 	EXTERNAL_REFERENCES_FREEZE,

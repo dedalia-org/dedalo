@@ -6,14 +6,13 @@
  * (job queue, locks, session mirrors, …) AND, through the NAMED classes below
  * only, the SHARED matrix / dd_ontology schema and rows — an existing install
  * (seed-restored once at birth, or v6-migrated with no seed at all) receives
- * shared changes through no other lane. The shared-touching files today:
- * 0004/0008 (seed-defect corrections on rows), 0010/0015 (additive columns),
- * 0013 (a NOT VALID check constraint), 0016 (a new matrix table), and 0006 —
- * a pre-ONLINE-class boot file that builds three matrix_time_machine indexes
- * (+ ANALYZE) and one matrix_activity index NON-concurrently, grandfathered
- * by migration_shared_row_tripwire. On a v6-migrated database 0006 is still
- * pending at the first v7 boot, so it is a LONG pre-listen step there (a full
- * TM heap build per index), not a no-op.
+ * shared changes through no other lane. WHICH files touch the shared schema is
+ * not listed here (a hand-kept list drifts): migration_shared_row_tripwire
+ * judges every file against the named classes, per file. One cost note it
+ * backs (BOOT_INDEX_GRANDFATHERED): 0006 is a pre-ONLINE-class boot file that
+ * builds matrix_time_machine / matrix_activity indexes NON-concurrently — on a
+ * v6-migrated database it is still pending at the first v7 boot, so it is a
+ * LONG pre-listen step there (a full TM heap build per index), not a no-op.
  *
  * ONE NAMED EXCEPTION — a "seed-defect correction on shared rows" (2026-08-16,
  * first instance 0004_dd560_drop_view_tree.sql). A shipped seed can carry a

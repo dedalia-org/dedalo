@@ -37,3 +37,12 @@ No frozen-fixture gate carries an out-of-int4 locator id; no fixture edit. Gate:
 `test/unit/search_locator_id_int4_native.test.ts` (situation `zzlpi`: executed rank rows with pins
 past both int4 ends and at the exact edge, the count path, all-out-of-range; related find OR/AND,
 breakdown, count over past-int4, string, non-integer ids).
+- **Addendum 2026-11-30 (RCX-180, W5; review part 2 #10) — the Time Machine history pin:**
+  `read_tm.ts` buildTmWhere's `filter_by_locators` pin now applies the same int4 law. A
+  `section_id` the int4 column cannot hold (non-numeric, past INT4) emits `false` and is never
+  bound. **Wire: unchanged, MEASURED.** With the clause reverted, the gate's non-numeric /
+  out-of-int4 pins still count 0 on this path (no 22P02/22003 500 was reproducible), so this is
+  a defence: the pin no longer depends on how the driver binds a NaN or an over-range number.
+  Gate: `test/unit/tm_filter.test.ts` 'the int4 law on a TM history pin' — the refusal leg, plus
+  a CONTROL on a TM row the test plants that counts exactly that row. An implementation refusing
+  every pin is red. No fixture change.
