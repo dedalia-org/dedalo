@@ -933,6 +933,8 @@ This parameter defines the type of the image file used to create the posterframe
 
 The posterframe is the image that will show before load the audiovisual files and identify it. This parameter define the type of this image. By default Dédalo use jpg standard to create the posterframe.
 
+Allowed values: `jpg`, `jpeg`, `png`, `webp` (case-insensitive) — raster images a browser shows as an inert picture, never a document. Any other value stops the server at start, naming this key.
+
 ```bash
 DEDALO_AV_POSTERFRAME_EXTENSION="jpg"
 ```
@@ -3345,6 +3347,12 @@ before swapping in a new release, so a failed update can be rolled back. Keep it
 outside the served tree for security. Defaults to `<install>/../backups/code`.
 This is distinct from `DEDALO_BACKUP_DIR`, which sets the directory for database
 backups (see [Database connection](config_db.md)).
+
+**On an instance the installer set up, leave it unset.** That instance's rollback and
+watchdog units are pinned to `<install>/../backups/code` and never read this file. A
+code update whose root is anywhere else is refused, because no supervisor would find
+its restore point. To keep code backups on other storage, mount that storage at the
+pinned directory instead.
 
 ```bash
 DEDALO_BACKUP_PATH="/srv/dedalo/backups/code"

@@ -104,6 +104,7 @@ import {
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { config } from '../../config/config.ts';
 import { liveProcessEnv, privateDir, projectRoot, readEnv } from '../../config/env.ts';
+import { parseWritableRootsManifest } from '../../config/writable_roots.ts';
 import { DedaloError, ok } from '../errors/index.ts';
 import type { ApiEnvelope } from '../errors/schema.ts';
 import { holdFileLock } from '../files/atomic_json.ts';
@@ -361,6 +362,8 @@ export interface CodeUpdateSeams {
 	verifySha?: (filePath: string) => string;
 	/** Override supervisor detection (tests). */
 	supervised?: boolean;
+	/** The writable-roots manifest naming the supervisor's pinned code-backup root (RCX-070; default DEDALO_WRITABLE_ROOTS_MANIFEST). */
+	writableRootsManifest?: string;
 	/**
 	 * Read the selected master's offered items (U-41: the engine pins the
 	 * requested archive to the master's OWN manifest). Default: the guarded
@@ -1418,14 +1421,16 @@ function refuseRuntimeDataInsideTree(targetRoot: string): void {
  * on a panel that must not throw; the refusal below adds the verdict.
  */
 export function resolveCodeBackupRoot(): string {
-	return (
-		(readEnv('DEDALO_BACKUP_PATH') as string | undefined) ??
-		join(projectRoot, '..', 'backups', 'code')
-	);
+	return (readEnv('DEDALO_BACKUP_PATH') as string | undefined) ?? layoutCodeBackupRoot();
+}
+
+/** The layout's code-backup root: `<instance dir>/backups/code` (install/host/layout.ts codeBackupRoot). */
+function layoutCodeBackupRoot(): string {
+	return join(projectRoot, '..', 'backups', 'code');
 }
 
 /** Resolve the backup root and refuse one that sits inside the tree the swap
- * renames away (its own swap would move it). */
+ * renames away (its own swap would move it), or that the supervisor does not read (RCX-070). */
 export function resolveBackupRootOrRefuse(targetRoot: string, seams: CodeUpdateSeams): string {
 	const backupRoot = seams.backupRoot ?? resolveCodeBackupRoot();
 	if (backupRootIsInsideTree(backupRoot, targetRoot)) {
@@ -1434,7 +1439,42 @@ export function resolveBackupRootOrRefuse(targetRoot: string, seams: CodeUpdateS
 			'Error. The code-backup dir resolves INSIDE the code tree — its own swap would move it. Point DEDALO_BACKUP_PATH outside the tree.',
 		);
 	}
+	const unread = supervisorBackupRootRefusal(backupRoot, seams.writableRootsManifest);
+	if (unread !== null) refuseUpdate('update.refused', unread);
 	return backupRoot;
+}
+
+/**
+ * THE SUPERVISOR READS ONE ROOT (RCX-070). An installer instance's rollback and
+ * watchdog units are PINNED to the code-backup root with `--backup-root` (root
+ * runs them; they never read the service user's .env). The swap puts the
+ * previous tree and the pending sentinel under the ENGINE's root — so a
+ * DEDALO_BACKUP_PATH that moves it leaves both supervisors finding "nothing to
+ * do": a new tree that never comes up stays down. Such a swap is refused before
+ * it starts. The pin is the manifest's `code_backup_root`, or — on a manifest
+ * rendered before it — the layout's root, which the installer has always pinned.
+ * No manifest: not an installer instance, nothing pins it (null).
+ */
+export function supervisorBackupRootRefusal(
+	backupRoot: string,
+	manifestPath: string | undefined = readEnv('DEDALO_WRITABLE_ROOTS_MANIFEST'),
+): string | null {
+	const pinned = supervisorPinnedBackupRoot(manifestPath);
+	if (pinned === null || resolve(pinned) === resolve(backupRoot)) return null;
+	return `Error. The code-backup root ${resolve(backupRoot)} (DEDALO_BACKUP_PATH) is not the one this instance's rollback and watchdog units read (${pinned}): the previous tree and the pending sentinel would land where no supervisor looks, and a new tree that never comes up would stay down. Remove DEDALO_BACKUP_PATH from .env (or set it to ${pinned}) and restart; to use other storage, mount it at ${pinned}.`;
+}
+
+/** The root the supervisor units are pinned to, or null when no manifest is named. */
+function supervisorPinnedBackupRoot(manifestPath: string | undefined): string | null {
+	if (manifestPath === undefined || manifestPath.trim() === '') return null;
+	let manifest: ReturnType<typeof parseWritableRootsManifest>;
+	try {
+		manifest = parseWritableRootsManifest(readFileSync(manifestPath, 'utf8'));
+	} catch {
+		return layoutCodeBackupRoot();
+	}
+	if (typeof manifest === 'string') return layoutCodeBackupRoot();
+	return manifest.code_backup_root ?? layoutCodeBackupRoot();
 }
 
 /** Does a backup root sit inside the tree the swap renames away? The ONE

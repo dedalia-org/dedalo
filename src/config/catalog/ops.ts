@@ -72,6 +72,12 @@ outside the served tree for security. Defaults to \`<install>/../backups/code\`.
 This is distinct from \`DEDALO_BACKUP_DIR\`, which sets the directory for database
 backups (see [Database connection](config_db.md)).
 
+**On an instance the installer set up, leave it unset.** That instance's rollback and
+watchdog units are pinned to \`<install>/../backups/code\` and never read this file. A
+code update whose root is anywhere else is refused, because no supervisor would find
+its restore point. To keep code backups on other storage, mount that storage at the
+pinned directory instead.
+
 \`\`\`bash
 DEDALO_BACKUP_PATH="/srv/dedalo/backups/code"
 \`\`\``,

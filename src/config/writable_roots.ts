@@ -74,6 +74,13 @@ export interface WritableRootsManifest {
 	 * re-rendered. Empty on a manifest written before 2026-11-28 (no judgement).
 	 */
 	planned: Record<string, string>;
+	/**
+	 * The code-backup root the rollback and watchdog units are pinned to with
+	 * `--backup-root` (RCX-070): the code update refuses a swap whose root is not
+	 * it (code_update.ts supervisorBackupRootRefusal). Absent on a manifest
+	 * rendered before 2026-11-30: the layout's root, the only one ever pinned.
+	 */
+	code_backup_root?: string;
 }
 
 /** The .env keys whose place the install's plan fixes (render.ts writableRootsManifest writes them). */
@@ -117,6 +124,9 @@ export function parseWritableRootsManifest(text: string): WritableRootsManifest 
 	}
 	const planned = parsePlanned(parsed.planned);
 	if (planned === null) return 'planned is not a map of absolute paths';
+	if (parsed.code_backup_root !== undefined && !isAbsolutePath(parsed.code_backup_root)) {
+		return 'code_backup_root is not an absolute path';
+	}
 	return {
 		format: parsed.format,
 		instance: parsed.instance,
@@ -124,6 +134,7 @@ export function parseWritableRootsManifest(text: string): WritableRootsManifest 
 		read_write_paths: parsed.read_write_paths,
 		refresh: parsed.refresh,
 		planned,
+		...(parsed.code_backup_root === undefined ? {} : { code_backup_root: parsed.code_backup_root }),
 	};
 }
 

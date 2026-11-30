@@ -192,6 +192,9 @@ export function writableRootsManifest(
 				DEDALO_BACKUP_DIR: paths.backupDir,
 				SERVER_UNIX_SOCKET: paths.socket,
 			} satisfies Record<PlannedKey, string>,
+			// The root the rollback and watchdog units are pinned to (RCX-070): the
+			// code update refuses a swap that would put its backup anywhere else.
+			code_backup_root: paths.codeBackupRoot,
 		},
 		null,
 		'\t',
