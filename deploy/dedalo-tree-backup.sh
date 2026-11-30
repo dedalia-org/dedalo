@@ -119,6 +119,33 @@ command -v rsync >/dev/null 2>&1 || fail "rsync is not installed; refusing to ha
 
 mkdir -p "$DEST" || fail "cannot create the destination '$DEST'"
 
+# ONE RUN PER DESTINATION (W8 review2 #6/#7). The nightly unit and a by-hand run
+# against the same --dest would otherwise interleave: the stale-tree sweep below
+# would delete the other run's live work tree, and a gutted tree could be promoted
+# as a complete generation. flock(1) where the host has it (util-linux, busybox:
+# the kernel drops the lock when the holder dies); otherwise an O_EXCL pid file,
+# taken over only when its pid is dead. A held lock is a loud refusal, never a wait.
+LOCK="$DEST/.tree-backup.lock"
+if command -v flock >/dev/null 2>&1; then
+	exec 9>>"$LOCK" || fail "cannot open the lock '$LOCK'"
+	flock -n 9 || fail "another tree backup is running into '$DEST' (it holds '$LOCK'); NOTHING was copied by this run"
+else
+	take_pid_lock() { (set -C; echo "$$" >"$LOCK") 2>/dev/null; }
+	if ! take_pid_lock; then
+		holder=$(cat "$LOCK" 2>/dev/null || true)
+		case "$holder" in
+		'' | *[!0-9]*) holder='' ;;
+		esac
+		if [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null; then
+			fail "another tree backup (pid $holder) is running into '$DEST'; NOTHING was copied by this run"
+		fi
+		rm -f "$LOCK"
+		take_pid_lock || fail "another tree backup took '$LOCK' first; NOTHING was copied by this run"
+	fi
+	trap 'rm -f "$LOCK"' EXIT
+	trap 'exit 1' INT TERM HUP
+fi
+
 # The newest existing generation, by name — the names are timestamps, so the
 # lexical order IS the chronological one. It becomes --link-dest, and it is read
 # before anything is written so a failed run cannot change what the next one links
@@ -138,8 +165,9 @@ if [ -e "$TARGET" ]; then
 fi
 
 # RCX-247: an earlier failed run left its .incomplete_ tree as evidence (one, the
-# newest failure's: each run removes the previous one here). Never a generation
-# name, so a finished generation is never touched.
+# newest failure's: each run removes the previous one here). Safe only because
+# this run holds the destination's lock: no other run is alive to own one. Never a
+# generation name, so a finished generation is never touched.
 for stale in "$DEST"/.incomplete_*; do
 	[ -d "$stale" ] && rm -rf "$stale"
 done

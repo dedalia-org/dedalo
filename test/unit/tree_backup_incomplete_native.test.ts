@@ -6,11 +6,27 @@
  * evidence. The cleanup once removed only THIS run's name (which never exists),
  * so every failed night added a partial tree forever. Driven for real: rsync is
  * shimmed to fail (exit 23) for two runs, then the real rsync runs once.
+ *
+ * W8 review2 #6/#7: the sweep is safe only because one run holds the
+ * destination: a second run started while the first is mid-copy must refuse,
+ * write nothing, and leave the first's work tree alone (driven with a shim rsync
+ * that blocks until released, then hands over to the real one). #9: a failure
+ * AFTER a finished generation leaves that generation byte-identical, and an
+ * operator's own dotfile survives.
  */
 
 import { afterAll, describe, expect, test } from 'bun:test';
-import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -37,6 +53,10 @@ function run(failing: boolean): number {
 	}).status as number;
 }
 
+const REAL_RSYNC = spawnSync('sh', ['-c', 'command -v rsync'], { encoding: 'utf8' }).stdout.trim();
+const generations = () =>
+	readdirSync(dest).filter((name) => /^\d{4}-\d{2}-\d{2}_\d{6}$/.test(name));
+
 const incomplete = () => readdirSync(dest).filter((name) => name.startsWith('.incomplete_'));
 
 describe('the tree backup keeps one failed tree at most (RCX-247)', () => {
@@ -50,5 +70,55 @@ describe('the tree backup keeps one failed tree at most (RCX-247)', () => {
 		expect(readdirSync(dest).filter((name) => /^\d{4}-\d{2}-\d{2}_\d{6}$/.test(name))).toHaveLength(
 			1,
 		);
+	}, 30_000);
+
+	test('#9: a failure after a finished generation leaves it identical; an operator dotfile survives', () => {
+		const [kept] = generations();
+		expect(kept).toBeDefined();
+		writeFileSync(join(dest, '.operator_note'), 'mine');
+		expect(run(true)).not.toBe(0);
+		expect(generations()).toEqual([kept as string]);
+		expect(readFileSync(join(dest, kept as string, 'a.txt'), 'utf8')).toBe('a');
+		expect(incomplete()).toHaveLength(1);
+		expect(readFileSync(join(dest, '.operator_note'), 'utf8')).toBe('mine');
+	}, 30_000);
+
+	test('#6/#7: a second run while the first is mid-copy refuses and leaves its work tree alone', async () => {
+		expect(REAL_RSYNC).not.toBe('');
+		const blockShim = join(scratch, 'block_shim');
+		const release = join(scratch, 'release');
+		mkdirSync(blockShim);
+		writeFileSync(
+			join(blockShim, 'rsync'),
+			`#!/bin/sh\nlast=$(eval echo \\\${$#})\nmkdir -p "$last" && echo live >"$last/in_progress.txt"\n` +
+				`while [ ! -e '${release}' ]; do sleep 0.1; done\nexec '${REAL_RSYNC}' "$@"\n`,
+		);
+		chmodSync(join(blockShim, 'rsync'), 0o755);
+		Bun.sleepSync(1100);
+		const first = spawn('sh', [SCRIPT, '--source', source, '--dest', dest], {
+			env: { ...process.env, PATH: `${blockShim}:${process.env.PATH ?? ''}` },
+			stdio: 'ignore',
+		});
+		const firstExit = new Promise<number>((resolve) =>
+			first.on('exit', (code) => resolve(code ?? -1)),
+		);
+		const deadline = Date.now() + 10_000;
+		let live: string | undefined;
+		while (live === undefined && Date.now() < deadline) {
+			live = incomplete().find((name) => existsSync(join(dest, name, 'in_progress.txt')));
+			if (live === undefined) await Bun.sleep(50);
+		}
+		expect(live).toBeDefined();
+		const before = generations();
+		// the second run (rsync would succeed for it) must refuse and touch nothing
+		expect(run(false)).not.toBe(0);
+		expect(existsSync(join(dest, live as string, 'in_progress.txt'))).toBe(true);
+		expect(generations()).toEqual(before);
+		writeFileSync(release, '');
+		expect(await firstExit).toBe(0);
+		const promoted = generations().filter((name) => !before.includes(name));
+		expect(promoted).toHaveLength(1);
+		expect(readFileSync(join(dest, promoted[0] as string, 'a.txt'), 'utf8')).toBe('a');
+		expect(incomplete()).toEqual([]);
 	}, 30_000);
 });
