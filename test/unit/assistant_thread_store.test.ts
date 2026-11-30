@@ -50,9 +50,9 @@ const globals = globalThis as unknown as {
 const priorWindow = globals.window;
 const priorPageGlobals = globals.page_globals;
 afterAll(() => {
-	if (priorWindow === undefined) delete globals.window;
+	if (priorWindow === undefined) Reflect.deleteProperty(globals, 'window');
 	else globals.window = priorWindow;
-	if (priorPageGlobals === undefined) delete globals.page_globals;
+	if (priorPageGlobals === undefined) Reflect.deleteProperty(globals, 'page_globals');
 	else globals.page_globals = priorPageGlobals;
 });
 globals.window = { localStorage: storage };

@@ -8,7 +8,8 @@
  * second setter — a web handler, the in-app assistant's bridge, a helper that
  * "just marks" its context — would hand the drop-box to the web.
  *
- * MEASURED ON THE PARSED PROGRAM, over every `.ts`/`.js` under src/ and tools/:
+ * MEASURED ON THE PARSED PROGRAM, over the write-path corpus (every non-test
+ * `.ts` under src/, tools/, scripts/ — test/helpers/write_path_corpus.ts):
  * EVERY occurrence of the literal `mcp_stdio` (string literal or template
  * chunk) is classified, and only three positions are legal —
  *   - the TYPE (`readonly surface?: 'mcp_stdio'`) in request_context.ts;
@@ -24,11 +25,15 @@
  */
 
 import { describe, expect, test } from 'bun:test';
-import { readdirSync, readFileSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { parse } from '@babel/parser';
+import {
+	REPO_ROOT,
+	WRITE_PATH_CORPUS_FLOOR,
+	writePathSourceFiles,
+} from '../helpers/write_path_corpus.ts';
 
-const ROOT = join(import.meta.dir, '..', '..');
 const SURFACE = 'mcp_stdio';
 const TYPE_FILE = 'src/core/security/request_context.ts';
 const SETTER_FILE = 'src/ai/mcp/server.ts';
@@ -137,28 +142,15 @@ function violations(sites: Site[]): string[] {
 	return out;
 }
 
-function sourceFiles(): string[] {
-	const files: string[] = [];
-	for (const tree of ['src', 'tools']) {
-		for (const entry of readdirSync(join(ROOT, tree), { recursive: true }).map(String)) {
-			if (entry.includes('node_modules')) continue;
-			if (!/\.(ts|js)$/.test(entry) || entry.endsWith('.d.ts')) continue;
-			files.push(join(ROOT, tree, entry));
-		}
-	}
-	return files;
-}
-
 describe('mcp_stdio: the stand-alone MCP server is the ONE setter', () => {
 	test('census over src/ and tools/: every site is the type, the setter or a reader', () => {
-		const files = sourceFiles();
-		expect(files.length).toBeGreaterThan(1_000);
+		const files = writePathSourceFiles();
+		expect(files.length).toBeGreaterThan(WRITE_PATH_CORPUS_FLOOR);
 		const sites: Site[] = [];
 		const unparsed: string[] = [];
-		for (const path of files) {
-			const source = readFileSync(path, 'utf8');
+		for (const file of files) {
+			const source = readFileSync(join(REPO_ROOT, file), 'utf8');
 			if (!source.includes(SURFACE)) continue;
-			const file = relative(ROOT, path).split('\\').join('/');
 			try {
 				sites.push(...sitesIn(file, source));
 			} catch (error) {
