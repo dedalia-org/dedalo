@@ -2131,7 +2131,7 @@ describe('B5 on two machines: the sealed pairing package (tls listener)', () => 
     trail(w, auditLine('2999-01-01T00:00:00.000Z', 'rules.apply') + automatic.repeat(Math.ceil((AUDIT_SCAN_BUDGET_BYTES + 1) / automatic.length)));
     expect(await rerunYes(w)).toBe(EXIT.OK);
     const item = reportOf(w, 'pair.package').join('\n');
-    expect(item).toContain(`the newest 8 MiB of the agent's audit trail (${w.layout.state.auditFile}) record no work-host command and do not reach back to when it was written`);
+    expect(item).toContain(`the newest 8 MiB of the agent's audit trail (${w.layout.state.auditFile}) record no work-host command and are not the whole trail`);
     expect(item).not.toContain('has recorded no work-host command');
     const all = w.out.join('\n');
     expect(all).toContain(`Pairing: not known — the newest 8 MiB of the agent's audit trail (${w.layout.state.auditFile}) record no work-host command; init does not read further back.`);

@@ -343,12 +343,13 @@ function auditEntryOf(line: string, since: string): { readonly action: string; r
  * trail is append-only and never rotated: a long-lived host's passes any whole-file cap, and a
  * whole-file read made init say "not known" forever — C9 follow-up). The walk stops at the first
  * (newest) work-host command after `since`, else at the start of the file or after `budgetBytes`.
- * An entry stamped at or before `since` NEVER ends it (review C9-3 #2): the agent stamps wall-clock
- * time, which may step back (NTP, a VM resume), so an older stamp can sit after a newer contact —
- * it only tells "none" (the walk reached back past `since`) from "beyond" (it did not).
+ * A stamp proves no ORDER: the agent stamps wall-clock time, which may step back (NTP, a VM resume),
+ * so an entry stamped at or before `since` can sit after a newer contact — it neither ends the walk
+ * (review C9-3 #2) nor stands for "reached back past `since`" (review C9-4 #4). Only the start of
+ * the file proves nothing older is unread.
  *   contact — a work-host command after `since`;
- *   none    — no file, the start reached, or a work-host command at or before `since` seen: none after;
- *   beyond  — the budget spent, no command after `since` and none at or before it seen: older entries unread;
+ *   none    — no file, or the walk reached the start of the file: no command after `since` anywhere;
+ *   beyond  — the budget spent with no command after `since`, whatever older stamps it saw: the rest unread;
  *   unread  — the file exists but the door refused it (the only "could not read").
  */
 export type TrailContact =
@@ -365,19 +366,15 @@ export function trailContact(
 ): TrailContact {
   if (!exists) return { kind: 'none' };
   let found: { readonly action: string; readonly ts: string } | null = null;
-  let reachedSince = false;
   const ended = read((line) => {
     const entry = auditEntryOf(line, since);
-    if (entry === 'older') {
-      reachedSince = true;
-      return false; // never a stop: a stepped-back clock can put it after a newer contact
-    }
+    if (entry === 'older') return false; // never a stop, never "reached": a stepped-back clock can put it after a newer contact
     if (entry !== null) found = entry;
     return entry !== null;
   }, budgetBytes);
   if (ended === null) return { kind: 'unread' };
   if (found !== null) return { kind: 'contact', ...(found as { action: string; ts: string }) };
-  return ended === 'budget' && !reachedSince ? { kind: 'beyond', budgetBytes } : { kind: 'none' };
+  return ended === 'budget' ? { kind: 'beyond', budgetBytes } : { kind: 'none' };
 }
 
 /**
@@ -410,7 +407,7 @@ export function writtenPackageItem(
           ? 'an earlier run wrote it (journal); the agent has recorded no work-host command since, so the pairing is not proved yet'
           : state.unknown.why === 'unread'
             ? `an earlier run wrote it (journal); init could not read the agent's audit trail (${state.unknown.path}), so whether a work host has used it is not known: look at that file as root (ls -l ${state.unknown.path})`
-            : `an earlier run wrote it (journal); ${scanBoundWords(state.unknown.budgetBytes ?? AUDIT_SCAN_BUDGET_BYTES)} of the agent's audit trail (${state.unknown.path}) record no work-host command and do not reach back to when it was written, so whether a work host has used it is not known from what init reads`,
+            : `an earlier run wrote it (journal); ${scanBoundWords(state.unknown.budgetBytes ?? AUDIT_SCAN_BUDGET_BYTES)} of the agent's audit trail (${state.unknown.path}) record no work-host command and are not the whole trail, so whether a work host has used it is not known from what init reads`,
         `remove it once the work host is paired: --decide pair.package=${PACKAGE_REMOVE}`,
         again,
       ],

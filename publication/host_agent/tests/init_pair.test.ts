@@ -574,13 +574,27 @@ describe('the package after the pairing: trailContact + writtenPackageItem', () 
       expect(trailContact(over(text), true, since, text.length)).toMatchObject({ kind: 'contact', action: 'rules.apply' });
     });
 
-    test('a work-host command at or before `since` NEVER ends the walk; seen within the budget it makes "none" (not "beyond")', () => {
+    test('review C9-4 #4: an older-stamped command proves no order — a budget stop is "beyond" whatever it saw; only the start of the file is "none"', () => {
       const old = Array.from({ length: 2000 }, () => line('2026-10-01T00:00:00.000Z', 'rules.apply'));
       const text = [...old, ...filler(0, 3)].join('\n') + '\n';
+      expect(text.length).toBeGreaterThan(budget * 20);
       let visited = 0;
       const got = trailContact((visit, b) => readLinesBackwardOver(Buffer.from(text), l => { visited++; return visit(l); }, b), true, since, budget);
-      expect(got).toEqual({ kind: 'none' });
+      expect(got).toEqual({ kind: 'beyond', budgetBytes: budget });
       expect(visited).toBeGreaterThan(4); // walked on past the first older command, to the budget
+      // the same trail read to its start: "none"
+      expect(trailContact(over(text), true, since, text.length + 1)).toEqual({ kind: 'none' });
+      // and a contact hidden only by older stamps the budget does not cover stays "beyond", never "none"
+      const hidden = [line('2026-10-09T10:00:05.000Z', 'rules.apply'), ...old].join('\n') + '\n';
+      expect(trailContact(over(hidden), true, since, budget)).toEqual({ kind: 'beyond', budgetBytes: budget });
+    });
+
+    test('review C9-4 #2: the contact behind TWO older engine entries (stepped-back clock) is seen — no stop at the Nth older entry', () => {
+      const text = [line('2026-10-09T10:00:05.000Z', 'rules.apply'), line('2026-10-09T09:59:55.000Z', 'rules.map'), line('2026-10-09T09:59:56.000Z', 'rules.apply'), ...filler(0, 3)].join('\n') + '\n';
+      let visited = 0;
+      const got = trailContact((visit, b) => readLinesBackwardOver(Buffer.from(text), l => { visited++; return visit(l); }, b), true, since, budget);
+      expect(got).toEqual({ kind: 'contact', action: 'rules.apply', ts: '2026-10-09T10:00:05.000Z' });
+      expect(visited).toBe(6); // 3 filler, 2 older, the contact: every line, stopping on the contact
     });
 
     test('review C9-3 #2: a WORK-HOST command stamped before `since` (clock stepped back) after a newer contact does not hide it', () => {

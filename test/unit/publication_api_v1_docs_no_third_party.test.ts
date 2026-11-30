@@ -24,16 +24,17 @@ const page = readFileSync(join(UI, 'index.html'), 'utf-8');
 const addressesOf = (html: string): string[] =>
 	[...html.matchAll(/\b(?:href|src|action)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/gi)].map(match => (match[1] ?? match[2] ?? match[3] ?? '').trim());
 
-/** The page with every INLINE script's body emptied (a `<script src=…>` tag and its attributes stay). */
-const outsideInlineScripts = (html: string): string => html.replace(/(<script\b[^>]*>)[\s\S]*?(<\/script>)/gi, '$1$2');
+/** ONE definition of an inline script: any `<script …>` WITHOUT a src= (type=module included) — its body. */
+const INLINE_SCRIPT = /<script\b(?![^>]*\bsrc\s*=)[^>]*>([\s\S]*?)<\/script>/gi;
+const inlineScripts = (html: string): string[] => [...html.matchAll(INLINE_SCRIPT)].map(match => match[1] as string);
 
-/** Every absolute address (a scheme, or protocol-relative) anywhere in `text`: any attribute, CSS url()/@import, text. */
+/**
+ * Every absolute address in `text` — markup, CSS url()/@import, text AND executed script bodies:
+ * `scheme://…`, or a protocol-relative `//host.name` after a quote, `(`, `=`, `,` or a space (so a
+ * JavaScript `// comment` is not one unless its first word is a dotted host name).
+ */
 const absoluteIn = (text: string): string[] =>
-	[...text.matchAll(/(?:\b[a-z][a-z0-9+.-]*:)?\/\/[^\s"'<>()]+/gi)].map((match) => match[0]);
-
-/** The inline (src-less) scripts of the page. */
-const inlineScripts = (html: string): string[] =>
-	[...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(match => match[1]!);
+	[...text.matchAll(/(?:\b[a-z][a-z0-9+.-]*:\/\/|(?<=["'(=,\s])\/\/(?=[a-z0-9-]+(?:\.[a-z0-9-]+)+))[^\s"'<>()`]*/gi)].map((match) => match[0]);
 
 describe('publication API v1 docs: Swagger UI reaches no server of the vendor', () => {
 	test('validatorUrl is null in the options the page really passes; the bundle reads that option', () => {
@@ -69,14 +70,13 @@ describe('publication API v1 docs: Swagger UI reaches no server of the vendor', 
 		expect(bundle).toContain('validatorUrl:{typeCaster:nullable_string}');
 	});
 
-	test('no absolute URL anywhere outside the inline script — and the walk read the page (its vendored addresses are seen)', () => {
+	test('no absolute URL anywhere in the page, its inline scripts included — and the walk read the page (its vendored addresses are seen)', () => {
 		expect(addressesOf(page)).toEqual(expect.arrayContaining(['./swagger-ui/swagger-ui-bundle.js', './swagger-ui/swagger-ui-standalone-preset.js', './swagger-ui/swagger-ui.css']));
-		const markup = outsideInlineScripts(page);
-		expect(markup).toContain('./swagger-ui/swagger-ui.css'); // the scan's subject is the page, not an empty string
-		expect(absoluteIn(markup)).toEqual([]);
+		expect(inlineScripts(page).join('')).toContain('SwaggerUIBundle('); // the executed script is part of the subject
+		expect(absoluteIn(page)).toEqual([]);
 	});
 
-	test('the scan sees an absolute address in ANY attribute or CSS, quoted or not (positive controls)', () => {
+	test('the scan sees an absolute address in ANY attribute, CSS or inline script, quoted or not (positive controls)', () => {
 		const planted = [
 			'<script src=https://x.example/a.js></script>',
 			'<link rel=stylesheet href=//x.example/b.css>',
@@ -86,7 +86,7 @@ describe('publication API v1 docs: Swagger UI reaches no server of the vendor', 
 			'<style>@import "https://i.example/c.css"; .x { background: url(//u.example/d.png) }</style>',
 			'<div style="background-image: url(\'https://v.example/e.png\')"></div>',
 		].join('');
-		expect(absoluteIn(outsideInlineScripts(planted))).toEqual([
+		expect(absoluteIn(planted)).toEqual([
 			'https://x.example/a.js',
 			'//x.example/b.css',
 			'https://y.example',
@@ -97,7 +97,11 @@ describe('publication API v1 docs: Swagger UI reaches no server of the vendor', 
 			'//u.example/d.png',
 			'https://v.example/e.png',
 		]);
-		// the inline script itself is not scanned (its options are run, in the leg above)
-		expect(absoluteIn(outsideInlineScripts('<script>const u = "https://w.example";</script>'))).toEqual([]);
+		// executed script bodies are scanned too: a module script's import, a classic script's string
+		const scripts = '<script type="module">import "https://m.example/x.js";</script><script>const u = "//w.example/y";</script>';
+		expect(inlineScripts(scripts)).toHaveLength(2);
+		expect(absoluteIn(scripts)).toEqual(['https://m.example/x.js', '//w.example/y']);
+		// a JavaScript comment is not an address
+		expect(absoluteIn('<script>// Begin region\n//No space\nx = 1; // done</script>')).toEqual([]);
 	});
 });
