@@ -20,12 +20,13 @@
 // Migrated to the generic `test` TLD 2026-08-19: the propagated component is an opaque
 // input_text tipo, so it now names the generic `test52`.
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { config } from '../../src/config/config.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { termByTipo } from '../../src/core/ontology/labels.ts';
 import { getModelByTipo } from '../../src/core/ontology/resolver.ts';
 import { runWithRequestLangs } from '../../src/core/resolve/request_lang.ts';
+import * as searchStatement from '../../src/core/search/search_statement.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
 import type { ToolActionContext, ToolResponse } from '../../src/core/tools/module.ts';
@@ -358,5 +359,46 @@ describe('T2-OX7-1a: the section label speaks the REQUEST application lang', () 
 		const data = response.data as { section_label: string; bulk_process_id?: unknown };
 		if (typeof data.bulk_process_id === 'number') mintedBulkIds.push(data.bulk_process_id);
 		expect(data.section_label).toBe(wanted);
+	});
+});
+
+/** The rows the tool's selection handed back (RCX-144): addresses only, never a record's columns. */
+const RECORD_COLUMNS = [
+	'data',
+	'relation',
+	'string',
+	'date',
+	'iri',
+	'geo',
+	'number',
+	'media',
+	'misc',
+	'meta',
+];
+async function selectionRows(run: () => Promise<unknown>): Promise<Record<string, unknown>[]> {
+	const spy = spyOn(searchStatement, 'runSearch');
+	try {
+		await run();
+		const results = await Promise.all(spy.mock.results.map((result) => result.value));
+		return (results as unknown[][]).flat() as Record<string, unknown>[];
+	} finally {
+		spy.mockRestore();
+	}
+}
+
+describe('RCX-144: propagate selects ADDRESSES, not records', () => {
+	test('the selection rows carry section_tipo/section_id and no jsonb column', async () => {
+		const run = await handler();
+		const rows = await selectionRows(async () => {
+			const response = await run(
+				contextOf(optionsFor({ propagate_data_value: [{ lang: LANG, value: 'IDS-ONLY' }] })),
+			);
+			const bulkId = (response.data as { bulk_process_id?: number | null }).bulk_process_id;
+			if (typeof bulkId === 'number') mintedBulkIds.push(bulkId);
+		});
+		expect(rows.length).toBe(IDS.length); // FLOOR: the run selected the matched records
+		for (const row of rows) {
+			expect(Object.keys(row).filter((key) => RECORD_COLUMNS.includes(key))).toEqual([]);
+		}
 	});
 });

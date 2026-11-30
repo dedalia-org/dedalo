@@ -24,11 +24,12 @@
  * and the dd800 runs are swept. assertTestDatabase first.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { sql, withTransaction } from '../../src/core/db/postgres.ts';
 import { perRecordLockWaitMs } from '../../src/core/media/tools/files_info_persist.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { runWithRequestLangs } from '../../src/core/resolve/request_lang.ts';
+import * as searchStatement from '../../src/core/search/search_statement.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
@@ -324,5 +325,42 @@ describe('T2-OX7-1a: the run label is resolved in the REQUEST application lang',
 		const label = rows[0]?.v?.[0]?.value ?? '';
 		expect(label).toContain('Unit Test Section');
 		expect(label).not.toContain('Test Unit (data on matrix_test)');
+	}, 90_000);
+});
+
+/** The rows the tool's selection handed back (RCX-144): addresses only, never a record's columns. */
+const RECORD_COLUMNS = [
+	'data',
+	'relation',
+	'string',
+	'date',
+	'iri',
+	'geo',
+	'number',
+	'media',
+	'misc',
+	'meta',
+];
+async function selectionRows(run: () => Promise<unknown>): Promise<Record<string, unknown>[]> {
+	const spy = spyOn(searchStatement, 'runSearch');
+	try {
+		await run();
+		const results = await Promise.all(spy.mock.results.map((result) => result.value));
+		return (results as unknown[][]).flat() as Record<string, unknown>[];
+	} finally {
+		spy.mockRestore();
+	}
+}
+
+describe('RCX-144: the sweep selects ADDRESSES, not records', () => {
+	test('the selection rows carry section_tipo/section_id and no jsonb column', async () => {
+		const id = await newRecord();
+		await seed(id, [{ id: 1, lang: 'lg-spa', value: 'ids only probe' }]);
+		const rows = await selectionRows(() => runSweep(id));
+		expect(rows.length).toBeGreaterThan(0); // FLOOR: the sweep selected through runSearch
+		for (const row of rows) {
+			expect(Number(row.section_id)).toBe(id);
+			expect(Object.keys(row).filter((key) => RECORD_COLUMNS.includes(key))).toEqual([]);
+		}
 	}, 90_000);
 });

@@ -337,7 +337,9 @@ async function propagateComponentData(ctx: ToolActionContext): Promise<ToolRespo
 	const sqo = sanitizeClientSqo(structuredClone(sqoRaw) as Record<string, unknown>);
 	(sqo as { limit?: unknown; offset?: unknown }).limit = null;
 	(sqo as { limit?: unknown; offset?: unknown }).offset = 0;
-	const built = await buildSearchSql(sqo, { principal });
+	// ids only (RCX-144): the loop reads each record again under its lock; the 10 jsonb columns of
+	// every matched record, held at once, were GBs on a whole-section sweep
+	const built = await buildSearchSql(sqo, { principal, idsOnly: true });
 	const rows = (await runSearch(built)) as {
 		section_tipo: string;
 		section_id: number;
