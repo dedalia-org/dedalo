@@ -75,7 +75,9 @@ export const push_outcome = function (panel, host_name) {
  * WAIT_FOR_PUSH
  * Re-reads the widget value every `poll_ms` until the push ended or `max_ms`
  * passed. `on_tick(elapsed_ms)` runs before each wait (the caller shows the
- * elapsed time). A read that throws is one missed tick, never the end.
+ * elapsed time). A failed read is one missed tick, never the end: one that
+ * throws, or one that resolves without a value or with `self.read_error` set
+ * (area_maintenance get_value: a failed request never throws).
  * @param {Object} self - the widget instance (get_value)
  * @param {{on_tick?: function, poll_ms?: number, max_ms?: number, sleep?: function}} [options]
  * @returns {Promise<{ended: boolean, value: Object|null, elapsed_ms: number}>}
@@ -94,6 +96,12 @@ export const wait_for_push = async function (self, options = {}) {
 			value = await self.get_value();
 		} catch (error) {
 			console.error('publication_hosts: reading the push state failed:', error);
+			continue;
+		}
+		// get_value does not throw on a failed request: it resolves without data and leaves the
+		// ApiError on read_error. Either is a missed tick, never "a server that does not say".
+		if (self.read_error != null || value == null) {
+			console.error('publication_hosts: reading the push state failed:', self.read_error);
 			continue;
 		}
 		const ended = push_ended(value);

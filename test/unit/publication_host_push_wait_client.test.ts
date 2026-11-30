@@ -43,21 +43,34 @@ const row = (
 });
 const OK = { state: 'ok', release: '7.0.0_abc1234', error: null, at: 'T' };
 
+/**
+ * A failed read AS THE REAL get_value MAKES IT (area_maintenance.js): data_manager.request never
+ * throws — the read resolves null (no response data) and leaves its ApiError on `read_error`.
+ */
+const FAILED_READ = Symbol('failed read');
+
 /** A widget whose reads are scripted; `sleep` is counted, never waited. */
 function widget(reads: Array<unknown | Error>) {
 	const slept: number[] = [];
 	let asked = 0;
+	const self: { read_error: unknown; get_value: () => Promise<unknown> } = {
+		read_error: null,
+		get_value: async () => {
+			asked += 1;
+			const next = reads.shift();
+			if (next instanceof Error) throw next;
+			if (next === FAILED_READ) {
+				self.read_error = { code: 'client.network', message: 'network' };
+				return null;
+			}
+			self.read_error = null;
+			return next;
+		},
+	};
 	return {
 		slept,
 		asked: () => asked,
-		self: {
-			get_value: async () => {
-				asked += 1;
-				const next = reads.shift();
-				if (next instanceof Error) throw next;
-				return next;
-			},
-		},
+		self,
 		sleep: async (ms: number) => {
 			slept.push(ms);
 		},
@@ -149,6 +162,40 @@ describe('wait_for_push: polls until the server says the push ended', () => {
 		const w = widget([new Error('network'), panel(true), ended]);
 		const waited = await wait_for_push(w.self, { sleep: w.sleep, poll_ms: 10 });
 		expect(waited).toEqual({ ended: true, value: ended, elapsed_ms: 30 });
+	});
+
+	// Review 5efca2cddb..1f2927897d #3: the real get_value does not throw on a failed read (it
+	// resolves null and sets read_error), so the first failed poll ended the wait as "a server that
+	// does not say".
+	test('MUTATION: a read that FAILS as the real one does (null + read_error) is a missed tick, never the end', async () => {
+		const ended = panel(false);
+		const w = widget([FAILED_READ, panel(true), FAILED_READ, ended]);
+		const waited = await wait_for_push(w.self, { sleep: w.sleep, poll_ms: 10 });
+		expect(waited).toEqual({ ended: true, value: ended, elapsed_ms: 40 });
+		expect(w.asked()).toBe(4);
+	});
+
+	test('MUTATION: a read that resolves with no value at all (no read_error) is a missed tick too — only a value that lacks running ends the wait', async () => {
+		const ended = panel(false);
+		const w = widget([null, undefined, ended]);
+		const waited = await wait_for_push(w.self, { sleep: w.sleep, poll_ms: 10 });
+		expect(waited).toEqual({ ended: true, value: ended, elapsed_ms: 30 });
+	});
+
+	test('MUTATION: a value left stale by a failed read is not trusted — read_error alone makes the tick a miss', async () => {
+		// a widget whose failed read still hands back some value: the error decides, not the value
+		const ended = panel(false);
+		const w = widget([panel(undefined), ended]);
+		const self = { ...w.self, read_error: null as unknown };
+		let first = true;
+		self.get_value = async () => {
+			const value = await w.self.get_value();
+			self.read_error = first ? { code: 'client.network' } : null;
+			first = false;
+			return value;
+		};
+		const waited = await wait_for_push(self, { sleep: w.sleep, poll_ms: 10 });
+		expect(waited).toEqual({ ended: true, value: ended, elapsed_ms: 20 });
 	});
 
 	test('MUTATION: bounded — it stops at max_ms and does not claim the push ended', async () => {
