@@ -430,14 +430,25 @@ with exit 3 naming them. Answer them with `--decide`, or run init on a terminal.
 
 ## nginx: one media map for the host
 
-On nginx the media rules need an `http{}` map, and nginx accepts only one per host. When
+On nginx the media rules need an `http{}` map. nginx accepts two maps of the same variable
+without a word and uses only the one it loads last, so the publication instances of a host share
+ONE map, which the work system fills. When
 `conf.d` is included inside `http{}` (Debian and RHEL both do), init declares
 `"nginx_map": "conf_d"`: `apply` writes the host-wide include
 `/etc/nginx/conf.d/dedalo_media_map.conf` and the root service `dedalo-pubhost-map`, and from then
 on the work system's **Apply media rules** pushes the map into it, for every instance on the host.
 On such a host the map must not be placed by hand. A map you placed earlier is found and offered
 as a decision (`web.nginx_manual_map.<id>`): init moves it into the host map in one configuration
-test and reload, with a backup, so the media rules never lose their variables. When `conf.d` is
+test and reload, with a backup, so the media rules never lose their variables. When another file
+includes that map's file by name, the file stays and only its map blocks are removed: nginx
+refuses its whole configuration when a file named that way is missing.
+
+The media map of a Dédalo work system installed on the same server is not a map placed by hand:
+the work system's installer wrote it, includes it by name and rewrites it whenever its rules are
+refreshed. init never moves or edits it. It names it on the line *the host-wide nginx media map*
+and says how it stands beside the host map: the only map loaded (before the first rules push), the
+same map (the usual case: the work system that pushes the rules is the one on this server), or a
+different one, with the file nginx loads last, which is the one in effect. When `conf.d` is
 not inside `http{}`, init prints the one `include` line to add to `nginx.conf` (it never edits that
 file) and writes `"nginx_map": "none"`. After adding the line, set `"nginx_map": "conf_d"` under
 `web` in `/etc/dedalo_publication_host/museum_org.json` and re-run: a re-run keeps what the

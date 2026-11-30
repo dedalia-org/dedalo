@@ -170,7 +170,7 @@ const WHY: Readonly<Record<string, string>> = Object.freeze({
 	'web.manual_lines.':
 		'these lines were added by hand, following the manual guide. The file init manages now does the same job, and with both in place the APIs are configured twice',
 	'web.nginx_manual_map.':
-		'nginx lets each of these variables be defined only once: the hand-placed map and the one init manages cannot both be loaded',
+		'nginx accepts two maps of the same variable without a word and uses only the one it loads last. Left beside the map init manages, this hand-placed one either hides it, so the media rules the Dédalo panel applies never take effect here, or is hidden by it',
 	'web.vhost.':
 		'the site serves the Publication APIs, and protects unpublished media, only once its web server block loads the file init manages. This is the one edit init makes to a file of yours: two lines',
 	'web.nginx_map':

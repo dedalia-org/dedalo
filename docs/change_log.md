@@ -1030,10 +1030,10 @@ Merged since the last release; these ship with the next one.
     npm registry could not be reached; the publication host's dependency step and init's pairing
     failed the same way. Trusting the work tree file by file overflowed fapolicyd's trust database.
     Dédalo now writes one rule file per purpose under `/etc/fapolicyd/rules.d/`
-    (`42-dedalo-<name>.rules`). It names directories only: the root-owned Bun directory may run and
+    (`40-dedalo-<name>.rules`). It names directories only: the root-owned Bun directory may run and
     open the Dédalo trees, and nothing is added to the trust database. The installer's bootstrap
-    writes `42-dedalo-installer.rules` when run as root. The production install writes
-    `42-dedalo-instance-<instance>.rules` before its first `bun install`, and `--abort` removes it.
+    writes `40-dedalo-installer.rules` when run as root. The production install writes
+    `40-dedalo-instance-<instance>.rules` before its first `bun install`, and `--abort` removes it.
     On a one-machine publication host, init's new item `host.fapolicyd_work` prints the file for
     the work system's Bun: one file per work account, for every work system that account runs. A
     rule is written or printed only for a Bun directory that is root's alone (owned by root, not
@@ -1055,6 +1055,18 @@ Merged since the last release; these ship with the next one.
     fix and the command to run again when an address does not answer, and *none on this host*
     once everything is installed and answers
     ([the last screen](./install/publication_host_init.md#the-last-screen)).
+
+- **Publication host init works on a server whose Dédalo work system runs on nginx**
+
+    On one machine with nginx serving both the work system and the publication site, the guided
+    install of a publication host stopped before its first question (`parse(nginx) … unexpected '}'`),
+    and after First use every later run stopped the same way: init could not read the `${name}` form
+    of an nginx variable, which Dédalo's own media rules use. It now reads nginx's configuration by
+    nginx's own rules. It also no longer calls the work system's media map "hand-placed" nor offers to
+    move it: that file belongs to the work system's installer, which includes it by name, so removing
+    it made nginx refuse its configuration and init undid the change, never reaching the site and the
+    pairing. init leaves that map as it is and says how it stands beside the one it manages
+    ([one media map for the host](./install/publication_host_init.md#nginx-one-media-map-for-the-host)).
 
 - **Publication host init checks what only you can install before it asks anything**
 

@@ -136,6 +136,25 @@ export interface MapDef {
 }
 
 /**
+ * The work system's own media map on this host: a map file loaded by the include file DÉDALO'S
+ * INSTALLER writes (its first line is the installer's marker). It is the work system's, refreshed
+ * by its own rules script and named literally by its include: init never moves or edits it.
+ */
+export interface InstallerMap {
+  /** The map file (the installer's root-owned copy) and the installer's include that loads it. */
+  readonly file: string;
+  readonly include: string;
+  /**
+   * Against the host map init manages: `none` — no host map is loaded yet (before the first push);
+   * `same` — both carry one `# config-hash:`; `differs` — they do not, and nginx uses the one it
+   * loads last.
+   */
+  readonly hostMap: 'none' | 'same' | 'differs';
+  /** `differs`: the file nginx loads last of the two (the one in effect). */
+  readonly inEffect?: string;
+}
+
+/**
  * ONE ROW PER VHOST AND PORT, never per listen address: a block on several addresses of one port
  * (Apache `<VirtualHost 192.0.2.1:443 [2001:db8::1]:443>`, nginx `listen 443; listen [::]:443;`)
  * is one row whose `addresses` lists them all. Two SEPARATE blocks of one site, one per address
@@ -295,8 +314,10 @@ export interface HostFacts {
     readonly globalPhpHandler: { readonly file: string; readonly pattern: string; readonly insideIf: boolean } | null;
     /** nginx: conf.d is included inside http{}; null on apache. */
     readonly confDInHttp: boolean | null;
-    /** nginx maps that define our variables. */
+    /** nginx maps that define our variables, outside our files and outside the work system's own (installerMaps). */
     readonly foreignMaps: readonly MapDef[];
+    /** nginx: the work system's own media maps, placed by Dédalo's installer (never moved); empty on apache. */
+    readonly installerMaps: readonly InstallerMap[];
     readonly vhosts: readonly Vhost[];
     /**
      * The web server package's own log rotation (parse/logrotate.ts): the file read and the path

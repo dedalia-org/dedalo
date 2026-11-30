@@ -11,6 +11,8 @@ import {
   findMapDefinitions,
   findServers,
   globToRegExp,
+  includeSites,
+  mapConfigHash,
   matchServerNames,
   nginxRunUser,
   parseListen,
@@ -174,6 +176,52 @@ describe('maps (web.nginx_manual_map)', () => {
     ]);
     expect(OUR_MAP_VARIABLES).toEqual(['$dedalo_auth_key', '$dedalo_svg_disposition', '$dedalo_svg_csp']);
     expect(findMapDefinitions(expandIncludes(splitNginxT(fixture('captured/rocky9/nginx_T.txt'))), OUR_MAP_VARIABLES)).toEqual([]);
+  });
+});
+
+describe('who loads a file (includeSites) and a generated map\'s hash', () => {
+  const dump = [
+    '# configuration file /etc/nginx/nginx.conf:',
+    'http {',
+    '    include /etc/nginx/conf.d/*.conf;',
+    '    include /etc/nginx/named.conf;',
+    '}',
+    '# configuration file /etc/nginx/conf.d/a.conf:',
+    'include /etc/nginx/maps/one.conf;',
+    'include /etc/nginx/maps/tw[o].conf;',
+    '# configuration file /etc/nginx/maps/one.conf:',
+    'map $uri $dedalo_svg_csp { default ""; }',
+    '# configuration file /etc/nginx/maps/two.conf:',
+    'map $uri $dedalo_svg_disposition { default ""; }',
+    '# configuration file /etc/nginx/named.conf:',
+    'server_tokens off;',
+    '',
+  ].join('\n');
+  const sites = includeSites(expandIncludes(splitNginxT(dump)));
+
+  test('each loaded file names the include that loads it DIRECTLY, with its place and whether it is a plain name', () => {
+    expect(sites.get('/etc/nginx/maps/one.conf')).toEqual([{ file: '/etc/nginx/conf.d/a.conf', line: 1, pattern: '/etc/nginx/maps/one.conf', literal: true }]);
+    expect(sites.get('/etc/nginx/maps/two.conf')).toEqual([{ file: '/etc/nginx/conf.d/a.conf', line: 2, pattern: '/etc/nginx/maps/tw[o].conf', literal: false }]);
+    expect(sites.get('/etc/nginx/conf.d/a.conf')).toEqual([{ file: '/etc/nginx/nginx.conf', line: 2, pattern: '/etc/nginx/conf.d/*.conf', literal: false }]);
+    expect(sites.get('/etc/nginx/named.conf')).toEqual([{ file: '/etc/nginx/nginx.conf', line: 3, pattern: '/etc/nginx/named.conf', literal: true }]);
+    // The main file is loaded by no include; a file is listed once per include, not per directive.
+    expect(sites.has('/etc/nginx/nginx.conf')).toBe(false);
+    expect([...sites.keys()].sort()).toEqual(['/etc/nginx/conf.d/a.conf', '/etc/nginx/maps/one.conf', '/etc/nginx/maps/two.conf', '/etc/nginx/named.conf']);
+  });
+
+  test('`?` and `*` are wildcards too; a file two includes load lists both', () => {
+    const twice = includeSites(
+      expandIncludes(splitNginxT('# configuration file /n/nginx.conf:\ninclude /n/m?.conf;\ninclude /n/m1.conf;\n# configuration file /n/m1.conf:\nserver_tokens off;\n')),
+    );
+    expect(twice.get('/n/m1.conf')?.map(site => [site.line, site.literal])).toEqual([[1, false], [2, true]]);
+  });
+
+  test('mapConfigHash: the generated map\'s own line, 64 hex, anywhere in its lead; else null', () => {
+    const hash = 'ab'.repeat(32);
+    expect(mapConfigHash(`# Dédalo media access control\n# config-hash: ${hash}\nmap $uri $x { }\n`)).toBe(hash);
+    expect(mapConfigHash('map $uri $x { }\n')).toBeNull();
+    expect(mapConfigHash(`# config-hash: ${hash.slice(2)}\n`)).toBeNull();
+    expect(mapConfigHash(`  # config-hash: ${hash}\n`)).toBeNull();
   });
 });
 

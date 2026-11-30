@@ -109,11 +109,14 @@ import {
 import { parseLogrotatePatterns } from './parse/logrotate';
 import { isNetworkFs, mountOf, parseMountinfo } from './parse/mounts';
 import { parseProcNetTcp } from './parse/net';
+import type { DumpedFile, IncludeSite } from './parse/nginx';
 import {
   confDIncludedInHttp,
   expandIncludes,
   findMapDefinitions,
   findServers,
+  includeSites,
+  mapConfigHash,
   matchServerNames,
   nginxRunUser,
   splitNginxT,
@@ -151,6 +154,7 @@ import type {
   GroupRow,
   HostFacts,
   InitIo,
+  InstallerMap,
   MapDef,
   MariadbAdmin,
   PasswdRow,
@@ -160,6 +164,7 @@ import type {
   WorkUnit,
 } from './types';
 import { DRAFT_WORK_UNIT } from './types';
+import { HOST_MAP_LIVE_NAME } from '../render/nginx_map_include';
 import { handMapLines } from './web_txn';
 
 /* ── the doors ───────────────────────────────────────────────────────────────────── */
@@ -604,6 +609,7 @@ function observeWeb(
     globalPhpHandler: null,
     confDInHttp: null,
     foreignMaps: Object.freeze([]),
+    installerMaps: Object.freeze([]),
     vhosts: Object.freeze([]),
   } satisfies HostFacts['web'];
   if (server === null) return Object.freeze(empty);
@@ -706,7 +712,11 @@ function observeWeb(
   const confD = draft.paths?.nginx_conf_d ?? DEFAULT_PATHS.nginxConfD;
   const hostBase = draft.paths?.host_base ?? HOST_BASE;
   const ownMapFiles = (file: string): boolean => file === join(confD, NGINX_MAP_INCLUDE_NAME) || file.startsWith(`${hostBase}/`);
-  const foreignMaps: MapDef[] = foreignMapFacts(ports, findMapDefinitions(tree, OUR_MAP_VARIABLES).filter(map => !ownMapFiles(map.file)));
+  const loadedBy = includeSites(tree);
+  const maps = findMapDefinitions(tree, OUR_MAP_VARIABLES).filter(map => !ownMapFiles(map.file));
+  const installerMaps = installerMapFacts(files, loadedBy, maps, join(hostBase, 'nginx_map', HOST_MAP_LIVE_NAME));
+  const theirs = new Set(installerMaps.map(map => map.file));
+  const foreignMaps: MapDef[] = foreignMapFacts(ports, maps.filter(map => !theirs.has(map.file)), loadedBy);
   const vhosts: Vhost[] = [];
   if (domain !== null) {
     const servers = findServers(tree, files, { referenceInclude: webReferenceInclude(configBase, draft.instance) });
@@ -762,18 +772,49 @@ function observeWeb(
     runGroup: runAs?.group ?? runAs?.user ?? null,
     confDInHttp: confDIncludedInHttp(tree, confD, NGINX_MAP_INCLUDE_NAME),
     foreignMaps: Object.freeze(foreignMaps),
+    installerMaps: Object.freeze(installerMaps),
     vhosts: Object.freeze(vhosts),
   });
 }
 
 /**
+ * The first line of the include file Dédalo's Production installer writes for the work system's
+ * media map (src/core/install/host/web/nginx.ts mapInclude; the same text the manual install page
+ * prints). test/unit/publication_host_init_installer_map.test.ts holds the two equal.
+ */
+export const INSTALLER_MAP_MARKER = '# dedalo-install media map';
+
+/**
+ * The work system's own maps among `maps`: the files an include of an installer-marked file loads.
+ * Read from the dump alone (nothing else is opened): which map files, whether the host map is
+ * loaded too and says the same (`# config-hash:`), and — when they differ — which nginx loads last
+ * (`nginx -T` prints the files in the order it first loads them; the later map of a variable is
+ * the one in effect: measured, test/unit/publication_host_nginx_map_syntax.test.ts).
+ */
+export function installerMapFacts(files: readonly DumpedFile[], loadedBy: ReadonlyMap<string, readonly IncludeSite[]>, maps: readonly MapDef[], hostMapFile: string): InstallerMap[] {
+  const text = new Map(files.map(file => [file.file, file.text]));
+  const order = new Map(files.map((file, index) => [file.file, index]));
+  const hostHash = text.has(hostMapFile) ? mapConfigHash(text.get(hostMapFile) as string) : null;
+  const out: InstallerMap[] = [];
+  for (const file of new Set(maps.map(map => map.file))) {
+    const include = (loadedBy.get(file) ?? []).find(site => (text.get(site.file) ?? '').startsWith(INSTALLER_MAP_MARKER));
+    if (include === undefined) continue;
+    if (!text.has(hostMapFile)) out.push(Object.freeze({ file, include: include.file, hostMap: 'none' as const }));
+    else if (hostHash !== null && hostHash === mapConfigHash(text.get(file) ?? '')) out.push(Object.freeze({ file, include: include.file, hostMap: 'same' as const }));
+    else out.push(Object.freeze({ file, include: include.file, hostMap: 'differs' as const, inEffect: (order.get(file) ?? 0) > (order.get(hostMapFile) ?? 0) ? file : hostMapFile }));
+  }
+  return out;
+}
+
+/**
  * What the hand-map migration (compare `web.nginx_manual_map`, act `nginx_map_seed`) needs of each
- * file a foreign map lives in: its sha (act proves it unchanged), whether it holds only the maps
- * (`standalone`: the file is removed, else only the blocks), and why its blocks would not pass the
+ * file a foreign map lives in: its sha (act proves it unchanged), whether the whole file can go
+ * (`standalone`: it holds only the maps AND no include names it without a wildcard — else only the
+ * blocks are removed and the file stays, `namedBy` saying which include), and why its blocks would not pass the
  * map grammar as one contribution (null: they do). The same reading web_txn.seedNginxMap performs.
  */
-function foreignMapFacts(ports: ObservePorts, maps: readonly MapDef[]): ForeignMapFacts[] {
-  const byFile = new Map<string, { fileSha: string; standalone: boolean; parseProblem: string | null }>();
+function foreignMapFacts(ports: ObservePorts, maps: readonly MapDef[], loadedBy: ReadonlyMap<string, readonly IncludeSite[]>): ForeignMapFacts[] {
+  const byFile = new Map<string, { fileSha: string; standalone: boolean; parseProblem: string | null; namedBy?: string }>();
   for (const map of maps) {
     if (byFile.has(map.file)) continue;
     const realpath = ports.fs.realpath(map.file) ?? map.file;
@@ -786,7 +827,11 @@ function foreignMapFacts(ports: ObservePorts, maps: readonly MapDef[]): ForeignM
     }
     const all = text.split('\n');
     const own = new Set(found.lines);
-    const standalone = all.every((line, index) => own.has(index) || line.trim() === '' || line.trim().startsWith('#'));
+    // An include that names the file without a wildcard: nginx refuses its whole configuration
+    // when that file is gone, so the file is never removed — only its map blocks are.
+    const named = (loadedBy.get(map.file) ?? []).find(site => site.literal);
+    const namedBy = named === undefined ? undefined : `${named.file}:${named.line}`;
+    const standalone = named === undefined && all.every((line, index) => own.has(index) || line.trim() === '' || line.trim().startsWith('#'));
     const parsed = parseNginxMap(standalone ? text : `${found.lines.map(index => all[index]).join('\n')}\n`);
     let parseProblem: string | null = null;
     if (isMapRefusal(parsed)) parseProblem = `line ${parsed.line}: ${parsed.why}`;
@@ -794,7 +839,7 @@ function foreignMapFacts(ports: ObservePorts, maps: readonly MapDef[]): ForeignM
       const contribution = contributionOf(parsed, SEED_CONTRIBUTION);
       if (typeof contribution === 'string') parseProblem = contribution;
     }
-    byFile.set(map.file, { fileSha: file.sha, standalone, parseProblem });
+    byFile.set(map.file, { fileSha: file.sha, standalone, parseProblem, ...(namedBy === undefined ? {} : { namedBy }) });
   }
   return maps.map(map => Object.freeze({ ...map, ...(byFile.get(map.file) as object) }) as ForeignMapFacts);
 }

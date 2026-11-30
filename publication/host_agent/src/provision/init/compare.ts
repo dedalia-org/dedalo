@@ -98,6 +98,7 @@ import type {
   DeclaredFacts,
   FpmInstall,
   HostFacts,
+  InstallerMap,
   InitAction,
   Item,
   ItemArea,
@@ -2603,6 +2604,17 @@ function apiConfigItems(env: Env): ComparedItem[] {
 /* ── 12-17. web.* ─────────────────────────────────────────────────────────────────── */
 
 /**
+ * The work system's own map beside the host map (types.ts InstallerMap): said, never acted on —
+ * Dédalo's installer wrote it, includes it by name and puts it back at every rules refresh.
+ */
+function installerMapFact(map: InstallerMap): string {
+  const kept = `the work system's own media map (${map.file}, loaded by ${map.include}, which Dédalo's installer wrote) is left exactly as it is`;
+  if (map.hostMap === 'none') return `${kept}; until the first rules push it is the only media map nginx loads`;
+  if (map.hostMap === 'same') return `${kept}; it and the host map are the same map, so nginx loading both changes nothing`;
+  return `${kept}; it and the host map differ, and nginx uses the one it loads last: ${map.inEffect}`;
+}
+
+/**
  * A foreign nginx map (spec §4.3 item 14). GAP (types.ts MapDef is P1's, observe.ts P2's): the seed
  * transaction needs the file's sha, whether it holds only the maps, and whether its three blocks
  * pass parseNginxMap — read here when observe adds them; without the sha the item stays a
@@ -2612,6 +2624,8 @@ export interface ForeignMapFacts extends MapDef {
   readonly fileSha?: string;
   readonly standalone?: boolean;
   readonly parseProblem?: string | null;
+  /** `<file>:<line>` of an include that names the map's file without a wildcard: the file stays, only its blocks go. */
+  readonly namedBy?: string;
 }
 
 /**
@@ -2728,13 +2742,13 @@ function webItems(env: Env): ComparedItem[] {
       const first = rows[0] as ForeignMapFacts;
       const problem = rows.find(row => row.parseProblem)?.parseProblem ?? null;
       const title = `the hand-placed media map in ${file}`;
-      const why = `${file} defines ${variables}: removing it first breaks the loaded media includes, adding the host map first defines them twice — so the switch is one transaction`;
+      const why = `${file} defines ${variables}: nginx would load this map and the host map together and use only the later one, so the two become one; and removing it before the host map is loaded leaves the media includes without their variables — so the switch is one transaction`;
       if (problem !== null) out.push(blocked(id, 'web', title, [why, `it does not parse as the generated map: ${problem}`]));
       else if (first.fileSha === undefined) out.push(blocked(id, 'web', title, [why, 'discovery did not hash the file, so init cannot prove it unchanged when it acts'], [`remove the three map blocks from ${file} by hand, then re-run`]));
       else {
         out.push(
           item(id, 'web', 'decision', `move the media map from ${file} into the host map`, {
-            facts: [why, first.standalone === true ? `${file} holds only those maps: it is removed (backed up)` : `the three map blocks are removed from ${file} (backed up)`],
+            facts: [why, first.standalone === true ? `${file} holds only those maps: it is removed (backed up)` : first.namedBy !== undefined ? `the three map blocks are removed from ${file} (backed up); the file itself stays: ${first.namedBy} includes it by name, and nginx refuses its configuration when a file named that way is missing` : `the three map blocks are removed from ${file} (backed up)`],
             commands: [`one configtest and reload under the host web lock; on failure ${file} is restored`],
             options: [
               actOnYourFile(
@@ -2811,7 +2825,7 @@ function webItems(env: Env): ComparedItem[] {
   // web.nginx_map (Q1)
   if (server === 'nginx') {
     const shared = 'one map serves every instance on this host; the panel\'s apply_rules pushes it';
-    if (layout.web.nginxMap === 'conf_d') out.push(right('web.nginx_map', 'web', 'the host-wide nginx media map', [`provisioned as ${layout.host.nginxMapInclude}; ${shared}`]));
+    if (layout.web.nginxMap === 'conf_d') out.push(right('web.nginx_map', 'web', 'the host-wide nginx media map', [`provisioned as ${layout.host.nginxMapInclude}; ${shared}`, ...facts.web.installerMaps.map(installerMapFact)]));
     else if (facts.web.confDInHttp === false) {
       out.push(
         item('web.nginx_map', 'web', 'decision', 'the host-wide nginx media map', {

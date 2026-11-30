@@ -21,7 +21,7 @@
  *      verdict nginx itself gives (`nginx -t`), so "as nginx reads it" is measured, not recalled.
  */
 
-import { describe, expect, test } from 'bun:test';
+import { afterAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -390,6 +390,7 @@ const EDGE_CASES: readonly (readonly [string, 'accepted' | 'refused'])[] = [
 
 describe("the lexer's rules against nginx itself", () => {
 	const dir = mkdtempSync(join(tmpdir(), 'zz-init-nginx-lexer-'));
+	afterAll(() => rmSync(dir, { recursive: true, force: true }));
 	const nginxSays = (body: string): 'accepted' | 'refused' => {
 		const path = join(dir, 'case.conf');
 		writeFileSync(
@@ -428,8 +429,4 @@ describe("the lexer's rules against nginx itself", () => {
 			if (NGINX !== null) expect(nginxSays(body)).toBe(verdict);
 		});
 	}
-
-	test('cleanup', () => {
-		rmSync(dir, { recursive: true, force: true });
-	});
 });

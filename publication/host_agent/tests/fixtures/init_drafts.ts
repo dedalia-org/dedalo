@@ -227,6 +227,7 @@ export function debianHost(): HostFacts {
       globalPhpHandler: null,
       confDInHttp: null,
       foreignMaps: [],
+      installerMaps: [],
       vhosts: [vhost()],
     },
     fpm: [debianFpm()],

@@ -521,8 +521,15 @@ reloads. It only reports (never edits) a file that is not root's or is writable 
 #### `web.nginx_manual_map.<sha8>` {#init-web-nginx-manual-map}
 
 *move the media map from <file> into the host map*: a map you placed by hand, moved in one
-configuration test and reload, with a backup (typed `yes`). It stops when the file does not
-parse as the generated map: remove the three map blocks by hand, then re-run.
+configuration test and reload, with a backup (typed `yes`). nginx would load it and the host map
+together and use only the later one, so one of the two would be ignored without any error. A file
+that holds only the map is removed; one that another file includes by name stays, without its map
+blocks. It stops when the file does not parse as the generated map: remove the three map blocks
+by hand, then re-run.
+
+The map of a Dédalo work system on the same server (written by its installer, loaded by
+`/etc/nginx/conf.d/dedalo-00-media-map.conf`) never appears here: init leaves it as it is and
+names it on the line *the host-wide nginx media map*.
 
 #### `web.vhost.<sha8>` {#init-web-vhost}
 

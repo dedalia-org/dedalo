@@ -19,6 +19,7 @@ import {
   declaredWritePaths,
   ENGINE_FRAGMENT_NAME,
   hostObserveFs,
+  INSTALLER_MAP_MARKER,
   OUR_MAP_VARIABLES,
   observeDeclared,
   observeHostWide,
@@ -382,6 +383,7 @@ describe('observeHostWide — EL 9, SELinux enforcing, httpd, AppStream + Remi',
       globalPhpHandler: { file: '/etc/httpd/conf.d/php.conf', pattern: '\\.(php|phar)$', insideIf: false },
       confDInHttp: null,
       foreignMaps: [],
+      installerMaps: [],
     });
     expect(facts.web.modules).toContain('ssl');
     expect(facts.web.modulesD.some(line => line.module === 'ssl_module' && !line.commented)).toBe(true);
@@ -841,6 +843,82 @@ describe('observeHostWide — Debian 12 nginx, the guide\'s hand map', () => {
     own.handlers.nginxDump = () =>
       r(fixture('typed/nginx/nginx_T_typed.txt').replace('/etc/nginx/conf.d/dedalo_hand_map.conf', '/var/lib/dedalo_publication_host/_host/nginx_map/dedalo_media_map.nginx.conf'));
     expect(observeHostWide({ apis: 'v1_and_v2', instance: 'museum_org' }, ports(own)).web.foreignMaps).toEqual([]);
+  });
+
+  /* The work system's own map, as Dédalo's Production installer places it (C7 S3 F2): its include
+     file (the marker on line 1) names a root-owned copy of the map BY NAME. */
+  const INSTALLER_INCLUDE = '/etc/nginx/conf.d/dedalo-00-media-map.conf';
+  const INSTALLER_COPY = '/etc/nginx/dedalo/museo/media_protection_map.conf';
+  const HOST_LIVE = '/var/lib/dedalo_publication_host/_host/nginx_map/dedalo_media_map.nginx.conf';
+  const HASH_A = 'a1'.repeat(32);
+  const HASH_B = 'b2'.repeat(32);
+  /** The typed dump with the hand map turned into `include` → `copy` (in the hand map's place), then `tail` sections. */
+  function mapHost(shape: { firstLine: string; include?: string; includeFile?: string; hash?: string | null; tail?: string }): FakeHost {
+    const typed = fixture('typed/nginx/nginx_T_typed.txt');
+    const handHeader = '# configuration file /etc/nginx/conf.d/dedalo_hand_map.conf:\n';
+    const [before, rest] = typed.split(handHeader) as [string, string];
+    const cut = rest.indexOf('# configuration file ');
+    const mapText = `${shape.hash === null ? '' : `# config-hash: ${shape.hash ?? HASH_A}\n`}${rest.slice(0, cut)}`;
+    const includeFile = shape.includeFile ?? INSTALLER_INCLUDE;
+    const dump = [
+      before,
+      `# configuration file ${includeFile}:\n${shape.firstLine}\ninclude ${shape.include ?? INSTALLER_COPY};\n\n`,
+      `# configuration file ${INSTALLER_COPY}:\n${mapText}`,
+      rest.slice(cut),
+      shape.tail ?? '',
+    ].join('');
+    const host = debianNginxHost();
+    put(host, INSTALLER_COPY, mapText);
+    host.handlers.nginxDump = () => r(dump);
+    return host;
+  }
+  const liveMap = (hash: string) => `\n# configuration file ${HOST_LIVE}:\n# config-hash: ${hash}\nmap $uri $dedalo_svg_csp { default ""; }\n`;
+  const webOf = (host: FakeHost) => observeHostWide({ apis: 'v1_and_v2', instance: 'museum_org' }, ports(host)).web;
+  const MARKED = `${INSTALLER_MAP_MARKER} — WRITTEN BY THE INSTALLER. The media gate's map variables`;
+
+  test("the work system's own map (the installer's marked include) is never a hand map: named, compared with the host map, left alone", () => {
+    const none = webOf(mapHost({ firstLine: MARKED }));
+    expect(none.foreignMaps).toEqual([]);
+    expect(none.installerMaps).toEqual([{ file: INSTALLER_COPY, include: INSTALLER_INCLUDE, hostMap: 'none' }]);
+    // The host map loaded too: one hash → the same map; another → they differ, the later one is in effect.
+    expect(webOf(mapHost({ firstLine: MARKED, tail: liveMap(HASH_A) })).installerMaps).toEqual([{ file: INSTALLER_COPY, include: INSTALLER_INCLUDE, hostMap: 'same' }]);
+    const differs = webOf(mapHost({ firstLine: MARKED, tail: liveMap(HASH_B) }));
+    expect(differs.installerMaps).toEqual([{ file: INSTALLER_COPY, include: INSTALLER_INCLUDE, hostMap: 'differs', inEffect: HOST_LIVE }]);
+    expect(differs.foreignMaps).toEqual([]);
+  });
+
+  test('MUTATION: "in effect" is the file nginx loads LAST, read from the dump\'s order; a map with no hash line never counts as the same', () => {
+    // The installer's include loaded AFTER the host map (the dump prints files in first-load order).
+    const typed = fixture('typed/nginx/nginx_T_typed.txt').replace(/# configuration file \/etc\/nginx\/conf\.d\/dedalo_hand_map\.conf:\n[\s\S]*?(?=# configuration file )/, '');
+    const late = debianNginxHost();
+    const copy = `# config-hash: ${HASH_A}\nmap $uri $dedalo_svg_csp { default ""; }\n`;
+    put(late, INSTALLER_COPY, copy);
+    late.handlers.nginxDump = () => r(`${typed}${liveMap(HASH_B)}\n# configuration file /etc/nginx/conf.d/zz.conf:\n${MARKED}\ninclude ${INSTALLER_COPY};\n# configuration file ${INSTALLER_COPY}:\n${copy}`.replace('include /etc/nginx/conf.d/*.conf;', 'include /etc/nginx/conf.d/*.conf;\n    include /var/lib/dedalo_publication_host/_host/nginx_map/*.conf;'));
+    expect(webOf(late).installerMaps).toEqual([{ file: INSTALLER_COPY, include: '/etc/nginx/conf.d/zz.conf', hostMap: 'differs', inEffect: INSTALLER_COPY }]);
+    const unhashed = webOf(mapHost({ firstLine: MARKED, tail: liveMap(HASH_A).replace(/# config-hash: .*\n/, '') }));
+    expect(unhashed.installerMaps[0]).toMatchObject({ hostMap: 'differs' });
+    // …not even when NEITHER carries one: two unknowns are not known to be equal.
+    const neither = webOf(mapHost({ firstLine: MARKED, hash: null, tail: liveMap(HASH_A).replace(/# config-hash: .*\n/, '') }));
+    expect(neither.installerMaps[0]).toMatchObject({ hostMap: 'differs', inEffect: HOST_LIVE });
+  });
+
+  test('MUTATION: without the marker on the include\'s first line the same file is a hand map — and one an include names plainly is never removed whole', () => {
+    for (const firstLine of ['# my own include', `# see ${INSTALLER_MAP_MARKER}`, `${INSTALLER_MAP_MARKER.replace('dedalo-install', 'dedalo-installer')} x`]) {
+      const web = webOf(mapHost({ firstLine }));
+      expect(web.installerMaps).toEqual([]);
+      expect(web.foreignMaps.map(map => map.file)).toEqual([INSTALLER_COPY, INSTALLER_COPY, INSTALLER_COPY]);
+      // It holds only the maps, yet `include <its name>;` (line 2 of the include file) would fail without it.
+      expect(web.foreignMaps[0]).toMatchObject({ standalone: false, namedBy: `${INSTALLER_INCLUDE}:2` });
+    }
+    // Loaded through a wildcard: nginx accepts the file's absence, so a maps-only file can go.
+    const globbed = webOf(mapHost({ firstLine: '# my own include', include: `${INSTALLER_COPY.slice(0, -1)}[f]` })).foreignMaps[0] as unknown as Record<string, unknown>;
+    expect(globbed).toMatchObject({ standalone: true });
+    expect('namedBy' in globbed).toBe(false);
+    // The typed hand map (conf.d/*.conf loads it) stays stand-alone, as before.
+    const hand = facts.web.foreignMaps[0] as unknown as Record<string, unknown>;
+    expect(hand.standalone).toBe(true);
+    expect('namedBy' in hand).toBe(false);
+    expect(facts.web.installerMaps).toEqual([]);
   });
 
   test('both servers installed: the draft picks; without one, no server is chosen', () => {

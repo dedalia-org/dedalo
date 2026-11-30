@@ -341,6 +341,33 @@ export function findMapDefinitions(tree: readonly NginxDirective[], vars: readon
   return out;
 }
 
+/** One `include` directive that loads a dumped file directly. */
+export interface IncludeSite {
+  /** The file the `include` stands in, and its line. */
+  readonly file: string;
+  readonly line: number;
+  readonly pattern: string;
+  /** No wildcard: nginx refuses its whole configuration when the named file is gone (a glob matching nothing is accepted). */
+  readonly literal: boolean;
+}
+
+/** Every `include` anywhere in the tree, by the file it loads directly (a file that holds no directive is not listed). */
+export function includeSites(tree: readonly NginxDirective[]): Map<string, IncludeSite[]> {
+  const out = new Map<string, IncludeSite[]>();
+  walk(tree, directive => {
+    if (directive.name !== 'include' || directive.block !== null) return;
+    const pattern = directive.args[0] ?? '';
+    const site: IncludeSite = Object.freeze({ file: directive.file, line: directive.line, pattern, literal: !/[*?[]/.test(pattern) });
+    for (const loaded of new Set(directive.included.map(child => child.file))) out.set(loaded, [...(out.get(loaded) ?? []), site]);
+  });
+  return out;
+}
+
+/** The `# config-hash:` line of a generated map file's text, or null. */
+export function mapConfigHash(text: string): string | null {
+  return /^# config-hash: ([0-9a-f]{64})$/m.exec(text)?.[1] ?? null;
+}
+
 /* ── server blocks ───────────────────────────────────────────────────────────────── */
 
 export interface NginxListen {
