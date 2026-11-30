@@ -140,8 +140,12 @@ export function probeAll(
 
 /* ── the lines ───────────────────────────────────────────────────────────────────── */
 
-/** How this host stands with a work system at the end of the run. */
-export type PairingState = 'paired' | 'package' | 'not_paired';
+/**
+ * How this host stands with a work system at the end of the run. `unreadAudit`: the run wrote a
+ * sealed package and the agent's audit trail (the only record of a work host using it) exists but
+ * could not be read — never said as "not paired yet", which a refused read cannot know.
+ */
+export type PairingState = 'paired' | 'package' | 'not_paired' | { readonly unreadAudit: string };
 
 /** The panel's name for its one-button first deployment (src/core/labels/master.json publication_hosts_first_use). */
 export const FIRST_USE = 'First use';
@@ -227,6 +231,12 @@ function pairingLines(
 	apis: ReturnType<typeof apisState> = NO_APIS,
 	rerun = '',
 ): string[] {
+	if (typeof state === 'object') {
+		return [
+			`Pairing: not known — init could not read the agent's audit trail (${state.unreadAudit}), the record of a work host using the sealed package this run wrote.`,
+			`Next step: look at that file as root (ls -l ${state.unreadAudit}); once it reads, run init again to see the pairing: ${rerun}`,
+		];
+	}
 	if (state === 'paired') {
 		return [
 			`Pairing: this host is paired with the work system as '${pairName}'.`,

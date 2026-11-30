@@ -26,6 +26,7 @@ import { registeredDecisionItem } from '../src/provision/init/pair';
 import { decodeJournal, encodeRecord } from '../src/provision/init/journal_format';
 import { parseRestoreconDryRun } from '../src/provision/init/parse/selinux';
 import type { InitWorld, Unasked } from '../src/provision/init/run';
+import { READ_CAP_BYTES } from '../src/provision/init/host_io';
 import {
   footgunProblems,
   INTERRUPTED_ITEM,
@@ -2064,6 +2065,39 @@ describe('B5 on two machines: the sealed pairing package (tls listener)', () => 
   };
   /** One audit line as the agent writes it (src/audit.ts). */
   const auditLine = (ts: string, action: string) => `${JSON.stringify({ ts, actor: 'engine', action, outcome: 'ok' })}\n`;
+
+  // C9 follow-up (S1 F3's twin): the audit trail read REFUSED (here: over the read cap) once read as "nothing recorded" — the package item said no work host had used it, the
+  // last screen "not paired yet". A refused read is named, never "nothing there".
+  test('the audit trail exists but cannot be read: NAMED on the package item and the last screen — never "no work-host command", never "not paired yet"', async () => {
+    const w = tlsWorld();
+    expect(await init(w, firstRun(w, tlsDraft))).toBe(EXIT.OK);
+    // The append-only trail is never rotated: past the read door's cap (host_io.ts READ_CAP_BYTES)
+    // the read is refused — a work host's contact is IN it, unread.
+    trail(w, auditLine('2999-01-01T00:00:00.000Z', 'rules.apply') + 'x'.repeat(READ_CAP_BYTES));
+    rerunMode(w);
+    w.out.length = 0;
+    w.prompter = scriptedPrompter({ interactive: false });
+    expect(await init(w, ['test', '--yes'])).toBe(EXIT.OK);
+    const item = reportOf(w, 'pair.package').join('\n');
+    expect(item).toContain(`init could not read the agent's audit trail (${w.layout.state.auditFile}), so whether a work host has used it is not known`);
+    expect(item).not.toContain('has recorded no work-host command');
+    const all = w.out.join('\n');
+    expect(all).toContain(`Pairing: not known — init could not read the agent's audit trail (${w.layout.state.auditFile})`);
+    expect(all).not.toContain('this host is not paired with a work system yet');
+    expect(all).not.toContain('this host is paired with the work system');
+  });
+
+  test('control: the same trail READABLE — the contact is seen (stale package, paired), nothing said about an unread trail', async () => {
+    const w = tlsWorld();
+    expect(await init(w, firstRun(w, tlsDraft))).toBe(EXIT.OK);
+    trail(w, auditLine('2999-01-01T00:00:00.000Z', 'rules.apply'));
+    rerunMode(w);
+    w.out.length = 0;
+    w.prompter = scriptedPrompter({ interactive: false });
+    await init(w, ['test', '--dry-run']);
+    expect(reportOf(w, 'pair.package').join('\n')).toContain('the sealed pairing package is stale');
+    expect(w.out.join('\n')).not.toContain('could not read the agent');
+  });
 
   test('once the agent records a work-host command after it was written: STALE — the decision to remove it; --decide pair.package=remove removes it, journaled', async () => {
     const w = tlsWorld();

@@ -32,7 +32,7 @@ import type { AccountGroups } from '../../src/provision/access';
 import type { DirFacts, LockFileSpec, LockIo, LockMode } from '../../src/provision/lock';
 import type { HostState, PathFacts, PinExpectation, UnitFacts } from '../../src/provision/plan';
 import { AGENT_TREE_WALK_CAP } from '../../src/provision/plan';
-import { INIT_TEMP_SUFFIX, procPathAllowed } from '../../src/provision/init/host_io';
+import { INIT_TEMP_SUFFIX, procPathAllowed, READ_CAP_BYTES } from '../../src/provision/init/host_io';
 import type { InitIo, MountRow, OperatorFile, SelinuxMode } from '../../src/provision/init/types';
 
 interface Entry {
@@ -1242,6 +1242,8 @@ export class FakeInitHost extends FakeHost implements InitIo {
     this.opened.add(path);
     if (this.untrustedRead(path, pin)) return null;
     const entry = this.entries.get(path);
+    // As the real door: a file over READ_CAP_BYTES is refused (host_io.ts readAll).
+    if (entry?.type === 'file' && Buffer.byteLength(entry.body) > READ_CAP_BYTES) return null;
     return entry?.type === 'file' ? entry.body : null;
   }
 

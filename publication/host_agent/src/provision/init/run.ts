@@ -537,8 +537,10 @@ function adjustPackage(items: ComparedItem[], facts: HostFacts, completion: Draf
   const decided = inputs.args.decide.get('pair.package');
   if (written !== undefined && decided !== PACKAGE_AGAIN) {
     const present = world.fs.lstat(plan.path)?.type === 'file';
-    const contact = present ? engineContactSince(world.io.readRootFile(layout.state.auditFile), written.at) : null;
-    items[index] = writtenPackageItem(planned, plan.path, { present, contact, removeAsked: decided === PACKAGE_REMOVE }) as ComparedItem;
+    const trail = present ? auditTrail(world, layout) : { text: null, unread: false };
+    const contact = engineContactSince(trail.text, written.at);
+    const unreadAudit = trail.unread ? { unreadAudit: layout.state.auditFile } : {};
+    items[index] = writtenPackageItem(planned, plan.path, { present, contact, removeAsked: decided === PACKAGE_REMOVE, ...unreadAudit }) as ComparedItem;
     return;
   }
   items[index] = Object.freeze({ ...planned }) as ComparedItem;
@@ -1571,7 +1573,22 @@ function pairingState(world: InitWorld, layout: AgentLayout, items: readonly Ite
     items.some(item => item.id === 'pair.engine' && item.list === 'right');
   if (paired) return 'paired';
   if (!items.some(item => item.id === 'pair.package')) return 'not_paired';
-  return engineContactSince(world.io.readRootFile(layout.state.auditFile), '') === null ? 'package' : 'paired';
+  const trail = auditTrail(world, layout);
+  if (trail.unread) return { unreadAudit: layout.state.auditFile };
+  return engineContactSince(trail.text, '') === null ? 'package' : 'paired';
+}
+
+/**
+ * The agent's audit trail, for the pairing judgement. No file = nothing recorded (text null). A file
+ * that exists but cannot be read (readRootFile's refusal: an untrusted ancestor, not a regular file,
+ * too large…) is `unread` and NAMED by its reader — never "nothing recorded" (C9 follow-up of S1 F3:
+ * a refused read had silently read as "not paired yet"). The path's ancestry is trusted by layout
+ * (audit/ and the state root are root's: STATE_TREE_OWNERSHIP), so a plain read is the right door.
+ */
+function auditTrail(world: InitWorld, layout: AgentLayout): { readonly text: string | null; readonly unread: boolean } {
+  if (world.fs.lstat(layout.state.auditFile) === null) return { text: null, unread: false };
+  const text = world.io.readRootFile(layout.state.auditFile);
+  return { text, unread: text === null };
 }
 
 /**

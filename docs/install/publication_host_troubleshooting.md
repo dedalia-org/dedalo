@@ -621,6 +621,11 @@ Two machines: *write the sealed pairing package*, its passphrase shown once
 lost passphrase: `--decide pair.package=again`. Once the work system is paired the package is
 stale, and init offers to remove it (typed `yes`; `--decide pair.package=remove`).
 
+Init tells whether a work system has used the package from the agent's audit trail
+(`audit/audit.jsonl` under the state root). If that file exists but init cannot read it (it is
+larger than init reads, or not a regular file), init says so, names the file, and the last
+screen reads *Pairing: not known*: look at the file as root (`ls -l <path>`), then run init again.
+
 #### `pair.instructions` {#init-pair-instructions}
 
 *pair the agent with the work system (by hand)*: init cannot pair here, and prints the

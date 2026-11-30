@@ -344,7 +344,13 @@ export function engineContactSince(auditText: string | null, since: string): { r
 export function writtenPackageItem(
   planned: Item,
   path: string,
-  state: { readonly present: boolean; readonly contact: { readonly action: string; readonly ts: string } | null; readonly removeAsked: boolean },
+  state: {
+    readonly present: boolean;
+    readonly contact: { readonly action: string; readonly ts: string } | null;
+    readonly removeAsked: boolean;
+    /** The agent's audit trail exists but could not be read (its path): the contact is NOT KNOWN, never "none". */
+    readonly unreadAudit?: string;
+  },
 ): Item {
   const again = `a new one (new passphrase), if a work host must pair again: --decide pair.package=again`;
   if (!state.present) {
@@ -356,7 +362,9 @@ export function writtenPackageItem(
       list: 'right',
       title: `the sealed pairing package was written (${path})`,
       facts: [
-        'an earlier run wrote it (journal); the agent has recorded no work-host command since, so the pairing is not proved yet',
+        state.unreadAudit === undefined
+          ? 'an earlier run wrote it (journal); the agent has recorded no work-host command since, so the pairing is not proved yet'
+          : `an earlier run wrote it (journal); init could not read the agent's audit trail (${state.unreadAudit}), so whether a work host has used it is not known: look at that file as root (ls -l ${state.unreadAudit})`,
         `remove it once the work host is paired: --decide pair.package=${PACKAGE_REMOVE}`,
         again,
       ],

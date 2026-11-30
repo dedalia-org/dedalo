@@ -25,6 +25,8 @@ import type { InitIo } from '../src/provision/init/types';
 import type { PinExpectation } from '../src/provision/plan';
 import { BINARY_READ_CAP_BYTES } from '../src/provision/init/types';
 import { freshScratch } from './fixtures/instance';
+import { MODES } from '../src/provision/layout';
+import { STATE_TREE_OWNERSHIP } from '../src/instance/roots';
 
 const UID = process.getuid?.() ?? 0;
 const GID = process.getgid?.() ?? 0;
@@ -157,6 +159,22 @@ describe('the ancestry is judged at the moment of every write', () => {
     expect(io.readRootFile(file, { ...sharedRow(shared), mode: 0o755 })).toBeNull();
     symlinkSync(file, join(shared, 'link'));
     expect(io.readRootFile(join(shared, 'link'), sharedRow(shared))).toBeNull();
+  });
+
+  // C9 follow-up: the agent's AUDIT TRAIL (pairingState / the package item) is NOT behind an
+  // untrusted ancestor — audit/ and the state root are root's (STATE_TREE_OWNERSHIP, MODES rows):
+  // the plain door reads it, no pin. Its realistic refusal is the cap (append-only, never rotated):
+  // null, which run.ts auditTrail NAMES (init_run "the audit trail exists but cannot be read").
+  test('the audit trail under its MODES rows is read by the plain door; over the cap it is refused (null), never truncated', () => {
+    expect([STATE_TREE_OWNERSHIP.stateRoot, STATE_TREE_OWNERSHIP.audit]).toEqual(['root', 'root']);
+    const audit = nested('state', 'audit');
+    chmodSync(join(root, 'state'), 0o755);
+    chmodSync(audit, MODES.audit.mode);
+    const file = join(audit, 'audit.jsonl');
+    writeFileSync(file, '{"ts":"2999-01-01T00:00:00.000Z","action":"rules.apply"}\n', { mode: 0o600 });
+    expect(io.readRootFile(file)).toBe('{"ts":"2999-01-01T00:00:00.000Z","action":"rules.apply"}\n');
+    writeFileSync(file, 'x'.repeat(READ_CAP_BYTES + 1), { mode: 0o600 });
+    expect(io.readRootFile(file)).toBeNull();
   });
 
   test('an untrusted grandparent: a parent swapped for a link, or one others may write, is refused and nothing is written', () => {
