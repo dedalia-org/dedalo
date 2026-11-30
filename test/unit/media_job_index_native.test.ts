@@ -158,7 +158,7 @@ describe('live-by-target index', () => {
 	test('an untargeted job never blocks anything', () => {
 		const manager = new MediaJobManager({ budgets: { media: 2, maintenance: 2 } });
 		const { worker, release } = blockingWorker();
-		manager.submit('backup', worker, { lane: 'maintenance' });
+		manager.submit('backup', worker, { lane: 'maintenance', userId: -1 });
 		expect(manager.hasLiveJobForTarget(target('404'))).toBe(false);
 		release();
 	});
@@ -197,7 +197,7 @@ describe('jobsForRecord', () => {
 
 	test('an untargeted job is not attributed to any record', async () => {
 		const manager = new MediaJobManager({ budgets: { media: 2, maintenance: 2 } });
-		manager.submit('backup', async () => 'done', { lane: 'maintenance' });
+		manager.submit('backup', async () => 'done', { lane: 'maintenance', userId: -1 });
 		await Bun.sleep(20);
 		expect(manager.jobsForRecord('test94', 7)).toEqual([]);
 	});

@@ -744,7 +744,7 @@ describe.if(REAL_BYTES_READY)('OPS-2: handle, ownership, stop, retirement', () =
 					await gate.promise;
 					return true;
 				},
-				{ lane: 'maintenance', deadlineMs: 0 },
+				{ lane: 'maintenance', userId: -1, deadlineMs: 0 },
 			);
 		}
 		let response: BackupResponse | null = null;

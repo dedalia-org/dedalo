@@ -1013,10 +1013,25 @@ export interface MediaJobManagerOptions {
 	lockMountProbe?: MountProbe;
 }
 
+/**
+ * A MAINTENANCE-lane job always has an owner (RC deep RCX-140). The status
+ * stream treats an unowned job as open (the AV transcodes' path), and a
+ * maintenance job is operator work on stored data whose frames carry its report
+ * and whose stop aborts it — an unowned one was readable and stoppable by any
+ * session once maintenance mode was lifted. Refused before an id is spent.
+ */
+function assertMaintenanceOwner(kind: string, meta: JobSubmitMeta): void {
+	if (meta.lane !== 'maintenance' || Number.isSafeInteger(meta.userId)) return;
+	throw new DedaloError('internal.invariant', {
+		message: `maintenance job '${kind}' submitted without an owner (meta.userId) — refused`,
+	});
+}
+
 /** What a submit site must declare. `lane` is REQUIRED — see `submit`. */
 export interface JobSubmitMeta {
 	/** The work class. Explicit at the call site; never inferred from `kind`. */
 	lane: JobLane;
+	/** The owner. REQUIRED on the maintenance lane (assertMaintenanceOwner). */
 	userId?: number;
 	target?: JobTarget;
 	/** Override the lane's default deadline for THIS job (ms; 0 = none). */
@@ -1831,6 +1846,7 @@ export class MediaJobManager {
 	 */
 	submit(kind: string, worker: JobWorker, meta: JobSubmitMeta): JobRecord {
 		assertNotReadOnlyRequest('MediaJobManager.submit');
+		assertMaintenanceOwner(kind, meta);
 		// The id first (a refused submit spends one counter value, nothing else),
 		// so the component lock is taken under the job's own name. Then, before
 		// anything is registered: a refusal here leaves no trace.

@@ -352,7 +352,7 @@ await leg('background', async () => {
 			reconcileMirrors: async () => ({ repaired: 0, shrinksSkipped: 0 }),
 		},
 		{ signal },
-	), { lane: 'maintenance' });
+	), { lane: 'maintenance', userId: -1 });
 	const deadline = Date.now() + 20000;
 	let status = mediaJobs.status(record.id);
 	while (status !== null && (status.status === 'queued' || status.status === 'running') && Date.now() < deadline) {

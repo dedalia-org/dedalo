@@ -27,8 +27,10 @@ async function seedJob(userId?: number): Promise<string> {
 	const record = mediaJobs.submit(
 		'test_report_job',
 		async () => ({ secret_report: 'another users import report' }),
+		// An unowned job lives on a lane that allows one (the AV transcodes'
+		// media lane): the maintenance lane refuses it (RCX-140).
 		userId === undefined
-			? { lane: 'maintenance' as const }
+			? { lane: 'media' as const }
 			: { lane: 'maintenance' as const, userId },
 	);
 	// The worker resolves on the next tick; poll until terminal so `data` is set.

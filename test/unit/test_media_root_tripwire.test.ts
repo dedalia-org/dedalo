@@ -952,6 +952,7 @@ async function runProbeJob(): Promise<string> {
 	});
 	const record = manager.submit('tripwire_processes_probe', async () => 'ok', {
 		lane: 'maintenance',
+		userId: -1,
 		onTerminal: () => settle(),
 	});
 	await settled;
@@ -1039,6 +1040,7 @@ describe('test media root — RULE 8: the job registry never lands in the instal
 				expect(() =>
 					manager.submit(kind, async () => 'ok', {
 						lane: 'maintenance',
+						userId: -1,
 						target,
 						onTerminal: () => {
 							terminalCalls += 1;

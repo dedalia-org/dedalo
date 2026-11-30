@@ -96,6 +96,7 @@ describe('per-lane budgets hold under load (PERF-11)', () => {
 		// behind it, an operator's maintenance job must start NOW.
 		const operatorJob = manager.submit('update_code', maintenance.worker, {
 			lane: 'maintenance',
+			userId: -1,
 		});
 		await until(() => maintenance.entered() > 0);
 		expect(maintenance.entered()).toBe(1);
@@ -185,7 +186,7 @@ describe('per-job deadlines actually fire (PERF-11)', () => {
 			deadlinesMs: { maintenance: 120 },
 		});
 		const blocker = gatedWorker();
-		manager.submit('long_import', blocker.worker, { lane: 'maintenance' });
+		manager.submit('long_import', blocker.worker, { lane: 'maintenance', userId: -1 });
 		await until(() => blocker.entered() > 0);
 
 		// Queued behind it for longer than the whole deadline.
@@ -196,7 +197,7 @@ describe('per-job deadlines actually fire (PERF-11)', () => {
 				ran = true;
 				return 'ok';
 			},
-			{ lane: 'maintenance' },
+			{ lane: 'maintenance', userId: -1 },
 		);
 		await Bun.sleep(200); // > the 120 ms deadline, all of it spent QUEUED
 		expect(manager.status(waiter.id)?.status).toBe('queued');

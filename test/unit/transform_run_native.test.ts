@@ -1063,7 +1063,7 @@ describe('runTransform execute: a stop rolls the running file back; a concurrent
 		// Occupy every maintenance slot, so the execute's job waits in the queue.
 		const gate = deferred();
 		const blockers = Array.from({ length: mediaJobs.laneDepths().maintenance.max }, () =>
-			mediaJobs.submit('zz_transform_blocker', async () => gate.promise, { lane: 'maintenance' }),
+			mediaJobs.submit('zz_transform_blocker', async () => gate.promise, { lane: 'maintenance', userId: -1 }),
 		);
 		const waitTerminal = async (id: string) => {
 			let record = mediaJobs.status(id);

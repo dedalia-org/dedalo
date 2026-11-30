@@ -946,6 +946,7 @@ describe('widget open mode (mocked gate; engine short-circuits on the empty cata
 			expect(record?.deadline_ms, 'the update job inherits the lane deadline').toBe(0);
 			const control = mediaJobs.submit('zz_update_deadline_control', async () => true, {
 				lane: 'maintenance',
+				userId: -1,
 			});
 			expect(
 				control.deadline_ms,
