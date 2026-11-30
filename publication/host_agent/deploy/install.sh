@@ -185,19 +185,24 @@ refuse_kernel() {
 # before that may lock an inode no path names any more, while a later run locks a new file. Held,
 # the lock is this instance's only while the path still names the locked file (lock_fd_identity
 # equals the path's device and inode); otherwise fd 9 is let go and 1 returned: take it again. 1
-# too when its directory is gone as the file is opened (checked just before the open: a plain
-# `exec`, since `command exec 9>>…` makes bash 3.2 spin at exit; a directory removed in the
-# instant between the check and the open ends the run with the shell's own error, holding
-# nothing — run again).
-# HOLD_LOCK_MADE=1: THIS call created the file — decided by the create itself (O_EXCL: `set -C`
-# in a subshell, dash and bash 3.2 alike), never by a look before it (review12 #5).
+# too when the file (or its directory) is gone before it is opened.
+# The file is CREATED only by an exclusive create (O_EXCL: `set -C` in a subshell, dash and bash 3.2
+# alike) — then HOLD_LOCK_MADE=1, THIS call made it (review12 #5) — and OPENED only without O_CREAT
+# (`exec 9<`, read-only: flock(2) needs no write), so the open never makes a file this call would
+# then call someone else's (review13 #3). A file gone between the look after a failed create and
+# the open ends the run with the shell's own error (a plain `exec`: `command exec` makes bash 3.2
+# spin at exit), holding and having made nothing — run again.
 take_install_lock() {
   _lock=$1/$INSTALL_LOCK_NAME
   [ -L "$_lock" ] && die "$_lock is a symlink"
   HOLD_LOCK_MADE=
   [ -d "$1" ] || return 1
-  if (set -C && : >"$_lock") 2>/dev/null; then HOLD_LOCK_MADE=1; fi
-  exec 9>>"$_lock"
+  if (set -C && : >"$_lock") 2>/dev/null; then
+    HOLD_LOCK_MADE=1
+  elif [ ! -e "$_lock" ]; then
+    return 1
+  fi
+  exec 9<"$_lock"
   flock -n 9 ||
     die "another install.sh (or its init) is running for this instance (it holds $_lock): wait for it to finish, then re-run"
   _held=$(lock_fd_identity)

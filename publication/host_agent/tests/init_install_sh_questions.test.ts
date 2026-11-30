@@ -98,6 +98,12 @@ function host(opts: { readonly fapolicyd: boolean; readonly initExit?: number; r
   mkdirSync(rules);
   writeFileSync(join(rules, '10-languages.rules'), 'deny perm=any all : ftype=text/x-java\n');
   writeFileSync(log, '');
+  // hang: init BECOMES one process that says 'hanging' and sleeps (exec perl), so a signal sent once
+  // it said so ends it as it ends Bun. Not a shell loop of short sleeps: a non-interactive bash
+  // (Darwin's /bin/sh) that gets SIGINT while it waits for a child that then exits normally keeps
+  // running (wait-and-cooperative-exit) — the stand-in outlived Ctrl-C about 1 run in 20, and
+  // install.sh rightly waited for it (stress 2026-11-30: ps at the deadline showed dash waiting on
+  // the stand-in, the stand-in in `sleep 0.05`).
   // The stand-in init: `--version` as Bun answers it; else what a Bun running init leaves (a cache
   // under HOME, a file in its working directory), its HOME, cwd and argv logged — and init's status.
   const bun = `#!/bin/sh
@@ -107,7 +113,7 @@ env | LC_ALL=C sort > '${root}/init.env'
 ${opts.meanwhile?.(base) ?? ''}
 case "$HOME" in '${root}'/*) mkdir -p "$HOME/.bun/install/cache" && printf 'cache' > "$HOME/.bun/install/cache/x.ts" ;; esac
 printf 'census' > ./census.tmp
-${opts.hang === true ? "n=0; while [ $n -lt 600 ]; do sleep 0.05; n=$((n+1)); done" : ''}
+${opts.hang === true ? `exec perl -e 'open(my $f, ">>", $ARGV[0]) or die; print $f "hanging\\n"; close $f; sleep 30' '${log}'` : ''}
 exit ${opts.initExit ?? 0}
 `;
   const env = () => readFileSync(join(root, 'init.env'), 'utf8').split('\n').filter(Boolean);
@@ -291,12 +297,21 @@ describe('install.sh --questions changes nothing on the host (C9 #5)', () => {
       };
       try {
         const until = Date.now() + 15000;
-        while (!h.said().some(line => line.startsWith('init ')) && Date.now() < until) await Bun.sleep(20);
+        while (!h.said().includes('hanging') && Date.now() < until) await Bun.sleep(20);
         expect(h.said().filter(line => line.startsWith('init '))).toHaveLength(1);
+        expect(h.said()).toContain('hanging'); // init is the sleeping process now: the signal reaches it, not a shell
         process.kill(-child.pid, signal); // the whole foreground group, as a terminal or a session end does
-        const timer = setTimeout(kill, 10000);
-        expect(await child.exited).toBe(status);
+        // at the deadline: where every process of the group stands, in the failure itself
+        let stuck = '';
+        const timer = setTimeout(() => {
+          stuck = spawnSync('ps', ['-o', 'pid,ppid,stat,etime,command', '-g', String(child.pid)], { encoding: 'utf8' }).stdout;
+          kill();
+        }, 10000);
+        const code = await child.exited;
         clearTimeout(timer);
+        expect({ code, stuck }).toEqual({ code: status, stuck: '' });
+        // nothing of the run outlives it (init, a sleep of its own)
+        expect(() => process.kill(-child.pid, 0)).toThrow();
         expect(h.seen()).toEqual(before);
       } finally {
         kill();
@@ -459,7 +474,7 @@ stat() { _hooked=$(shim_stat "$@"); _rc=$?; if [ "$3" = '${target}' ] && [ ! -e 
   }
 
   /** flock(2) on the inherited fd 9, after <before> (shell) — util-linux flock's own call, on every host. */
-  const flockAfter = (before: string) => `flock() { ${before}; perl -MFcntl=:flock -e 'open(my $h, ">>&=", 9) or exit 1; flock($h, LOCK_EX|LOCK_NB) ? exit 0 : exit 1'; }`;
+  const flockAfter = (before: string) => `flock() { ${before}; perl -MFcntl=:flock -e 'open(my $h, "<&=", 9) or exit 1; flock($h, LOCK_EX|LOCK_NB) ? exit 0 : exit 1'; }`;
 
   // review12 #3: what this run made on ANY turn is undone — INIT_BASE made on the first turn, found
   // there (its own) on the second.

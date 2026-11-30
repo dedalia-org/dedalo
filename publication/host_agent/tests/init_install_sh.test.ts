@@ -426,7 +426,7 @@ describe('install.sh library', () => {
       LOCK_IDENTITY_SHIMS,
       // flock(2) on the inherited fd 9 (util-linux flock's own call); the first time, the file is
       // unlinked first, as a --questions run that made it ends.
-      `flock() { if [ ! -e "$d/raced" ]; then : > "$d/raced"; rm -f "$d/${INSTALL_LOCK_NAME}"; fi; perl -MFcntl=:flock -e 'open(my $h, ">>&=", 9) or exit 1; flock($h, LOCK_EX|LOCK_NB) ? exit 0 : exit 1'; }`,
+      `flock() { if [ ! -e "$d/raced" ]; then : > "$d/raced"; rm -f "$d/${INSTALL_LOCK_NAME}"; fi; perl -MFcntl=:flock -e 'open(my $h, "<&=", 9) or exit 1; flock($h, LOCK_EX|LOCK_NB) ? exit 0 : exit 1'; }`,
       'take_install_lock "$d"; echo "first=$?"',
       'echo "fd9=$(lock_fd_identity || echo closed)"',
       'take_install_lock "$d"; echo "second=$? made=$HOLD_LOCK_MADE"',
@@ -439,7 +439,7 @@ describe('install.sh library', () => {
   });
 
   /** flock(2) on the inherited fd 9 — util-linux flock's own call, on every host. */
-  const FD9_FLOCK = `perl -MFcntl=:flock -e 'open(my $h, ">>&=", 9) or exit 1; flock($h, LOCK_EX|LOCK_NB) ? exit 0 : exit 1'`;
+  const FD9_FLOCK = `perl -MFcntl=:flock -e 'open(my $h, "<&=", 9) or exit 1; flock($h, LOCK_EX|LOCK_NB) ? exit 0 : exit 1'`;
   /** <lines> in library mode, $d = <dir>, the lock-identity seams where the host lacks them. */
   const lockLib = (dir: string, lines: readonly string[]) => {
     const run = spawnSync('sh', ['-c', ['script=$0; d=$1; set -- --lib; . "$script"', LOCK_IDENTITY_SHIMS, ...lines].join('\n'), INSTALL_SH, dir], { encoding: 'utf8', env: { PATH: '/usr/bin:/bin', LC_ALL: 'C' }, timeout: 20000 });
@@ -482,6 +482,69 @@ describe('install.sh library', () => {
     const run = lockLib(dir, [`flock() { cp -p "$d/${INSTALL_LOCK_NAME}" "$d/x" && mv -f "$d/x" "$d/${INSTALL_LOCK_NAME}"; ${FD9_FLOCK}; }`, 'hold_install_lock "$d"; echo reached']);
     expect([run.code, run.out]).toEqual([3, '']);
     expect(run.err).toBe(`install.sh: the install lock ${dir}/${INSTALL_LOCK_NAME} went away as this run took it (a --questions run of this instance had just ended): run install.sh again\n`);
+  });
+
+  /**
+   * <lines> in library mode under `bash --posix` with the `[` built-in disabled (`enable -n [`): every
+   * `[` the code runs is a PATH stand-in that runs the real test — and, the first time its argv is
+   * exactly <hook.args>, <hook.before> before it and <hook.after> after it. The instant between two
+   * of the code's own steps, made reachable.
+   */
+  const bracketLib = (dir: string, lines: readonly string[], hook: { readonly args: string; readonly before?: string; readonly after?: string }) => {
+    const bin = join(SCRATCH, `bracket_${lockDirs++}`);
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, '['), '#!/bin/sh\nhooked=\nif [ "$*" = "$HOOK_ARGS" ] && [ ! -e "$HOOK_DONE" ]; then : > "$HOOK_DONE"; hooked=1; eval "$HOOK_BEFORE"; fi\n[ "$@"\nrc=$?\n[ -z "$hooked" ] || eval "$HOOK_AFTER"\nexit $rc\n');
+    chmodSync(join(bin, '['), 0o755);
+    const done = join(bin, 'done');
+    const run = spawnSync('bash', ['--posix', '-c', ['enable -n [', 'script=$0; d=$1; set -- --lib; . "$script"', LOCK_IDENTITY_SHIMS, ...lines].join('\n'), INSTALL_SH, dir], {
+      encoding: 'utf8',
+      env: { PATH: `${bin}:/usr/bin:/bin`, LC_ALL: 'C', HOOK_ARGS: hook.args, HOOK_DONE: done, HOOK_BEFORE: hook.before ?? ':', HOOK_AFTER: hook.after ?? ':' },
+      timeout: 20000,
+    });
+    expect(existsSync(done), 'the hooked step ran').toBe(true);
+    return { code: run.status ?? -1, out: run.stdout, err: run.stderr };
+  };
+
+  // review13 #1: another run creates the lock file in the instant before this call's create — this
+  // call did NOT make it (a look before the open would say it did).
+  test('take_install_lock: the file created by another run just before this call creates it — HOLD_LOCK_MADE empty', () => {
+    const dir = lockDir(false);
+    const run = bracketLib(dir, [`flock() { ${FD9_FLOCK}; }`, 'take_install_lock "$d"; echo "rc=$? made=$HOLD_LOCK_MADE"'], { args: `-d ${dir} ]`, before: `: > '${dir}/${INSTALL_LOCK_NAME}'` });
+    expect([run.code, run.out, run.err]).toEqual([0, 'rc=0 made=\n', '']);
+  });
+
+  // review13 #3: the file there at the create, gone before the open — the open creates nothing (no
+  // O_CREAT): the run ends, no file left that it would call another's.
+  test('take_install_lock: the file gone between the failed create and the open — the run ends, no file created', () => {
+    const dir = lockDir(true);
+    const run = bracketLib(dir, [`flock() { ${FD9_FLOCK}; }`, 'take_install_lock "$d"; echo "rc=$? made=$HOLD_LOCK_MADE"'], { args: `! -e ${dir}/${INSTALL_LOCK_NAME} ]`, after: `rm -f '${dir}/${INSTALL_LOCK_NAME}'` });
+    expect(run.code).not.toBe(0);
+    expect(run.out).toBe('');
+    expect(run.err).toContain(`${dir}/${INSTALL_LOCK_NAME}`);
+    expect(existsSync(join(dir, INSTALL_LOCK_NAME))).toBe(false);
+  });
+
+  // review13 #3: the directory gone after its -d look — the exclusive create fails, nothing there:
+  // 1 (taken again), never an open that ends the run.
+  test('take_install_lock: the directory gone between its -d look and the create — 1, nothing said', () => {
+    const dir = lockDir(false);
+    const run = bracketLib(dir, [`flock() { ${FD9_FLOCK}; }`, 'take_install_lock "$d"; echo "rc=$? made=$HOLD_LOCK_MADE"'], { args: `-d ${dir} ]`, after: `rmdir '${dir}'` });
+    expect([run.code, run.out, run.err]).toEqual([0, 'rc=1 made=\n', '']);
+  });
+
+  // review13 #4: root_dir's -d look meets a directory already gone — 1 (taken again), not 'must be a real directory'.
+  test('root_dir: the directory gone at its -d look — 1, nothing said', () => {
+    const dir = lockDir(false);
+    const run = bracketLib(dir, ['root_dir "$d"; echo "rc=$? made=$ROOT_DIR_MADE"'], { args: `! -d ${dir} ]`, before: `rmdir '${dir}'` });
+    expect([run.code, run.out, run.err]).toEqual([0, 'rc=1 made=\n', '']);
+  });
+
+  // review13 #4: stat fails while the directory is still there — a die naming it, never a silent retry.
+  test('root_dir: stat failing on a directory still there — exit 3, named', () => {
+    const dir = lockDir(false);
+    const run = lockLib(dir, [`stat() { return 1; }`, 'root_dir "$d"; echo reached']);
+    expect([run.code, run.out]).toEqual([3, '']);
+    expect(run.err).toBe(`install.sh: cannot read the owner and mode of ${dir}\n`);
   });
 
   // review12 #6: the directory gone between root_dir's look and its stat — 1 (taken again), never
@@ -733,7 +796,7 @@ describe('install.sh --abort: forgets the kept answers with no source and no Bun
     const at = instance();
     const body = readFileSync(at.file, 'utf8');
     const lock = join(at.dir, INSTALL_LOCK_NAME);
-    const hook = `flock() { cp -p '${lock}' '${lock}.x' && mv -f '${lock}.x' '${lock}'; perl -MFcntl=:flock -e 'open(my $h, ">>&=", 9) or exit 1; flock($h, LOCK_EX|LOCK_NB) ? exit 0 : exit 1'; }`;
+    const hook = `flock() { cp -p '${lock}' '${lock}.x' && mv -f '${lock}.x' '${lock}'; perl -MFcntl=:flock -e 'open(my $h, "<&=", 9) or exit 1; flock($h, LOCK_EX|LOCK_NB) ? exit 0 : exit 1'; }`;
     const run = runMain(mainBase, [at.name, '--', '--abort'], hook, {}, 20000);
     expect([run.code, run.out]).toEqual([3, '']);
     expect(run.err).toContain(`the install lock ${at.dir}/${INSTALL_LOCK_NAME} went away as this run took it`);
@@ -752,6 +815,18 @@ describe('install.sh --abort: forgets the kept answers with no source and no Bun
     }
     expect(main(at.name, '--', '--abort', '--yes').code).toBe(3);
     expect(existsSync(at.file)).toBe(true);
+  });
+
+  // review13 #5: the state dir gone as --abort judges it (a --questions run that made it just
+  // ended) — exit 3, said, nothing made.
+  test("main --abort while the state dir goes away under root_dir: exit 3 'went away … run install.sh again', nothing made", () => {
+    const at = instance(null);
+    const shimStat = (LOCK_IDENTITY_SHIMS.split('\n')[0] as string).replace(/^stat\(\)/, 'shim_stat()');
+    const hook = `${shimStat}\nstat() { if [ "$3" = '${at.dir}' ]; then rm -f '${at.dir}/${INSTALL_LOCK_NAME}'; rmdir '${at.dir}'; fi; shim_stat "$@"; }`;
+    const run = runMain(mainBase, [at.name, '--', '--abort'], hook, {}, 20000);
+    expect([run.code, run.out]).toEqual([3, '']);
+    expect(run.err).toBe(`install.sh: ${at.dir} went away as this run took it (a --questions run of this instance had just ended): run install.sh again\n`);
+    expect(existsSync(at.dir)).toBe(false);
   });
 
   test('main --abort for an instance init never ran here: nothing to forget, nothing created', () => {

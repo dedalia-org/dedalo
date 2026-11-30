@@ -566,7 +566,8 @@ already guarded by one fact, and deleting v1 deletes those branches.
   (`/proc/self/fd/9`) with the path's; a mismatch (the file was unlinked between open and lock) or
   a state dir gone before the open lets fd 9 go, and main takes INIT_BASE, the state dir and the
   lock again from the top (3 turns, then exit 3 "run again"); what this run's mkdir made on ANY
-  turn is recorded. HOLD_LOCK_MADE is decided by the create itself (`set -C`, O_EXCL). root_dir
+  turn is recorded. HOLD_LOCK_MADE is decided by the create itself (`set -C`, O_EXCL), and the open never
+  creates (`exec 9<`, read-only; flock needs no write) (review13 #3). root_dir
   returns 1 (taken again) when the dir vanishes before its stat or another process makes it as its
   mkdir runs (EEXIST); any other mkdir failure dies with mkdir's own words (review12 #3/#5/#6/#7). An unloaded instance rule file is refused, not loaded (installed
   Bun, `installed_bun_gate`). Gate: `tests/init_install_sh_questions.test.ts` — INIT_BASE tree,

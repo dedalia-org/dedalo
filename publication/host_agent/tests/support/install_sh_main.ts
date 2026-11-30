@@ -23,13 +23,13 @@ export const LOCK_IDENTITY_SHIMS = [
   `stat() { if [ "$1" = -c ]; then _sf=$2; _sp=$3; _sm=$(command stat -c %a "$_sp" 2>/dev/null || command stat -f %Lp "$_sp") || return 1; _so=$(command stat -c %u "$_sp" 2>/dev/null || command stat -f %u "$_sp"); _sg=$(command stat -c %g "$_sp" 2>/dev/null || command stat -f %g "$_sp"); _sd=$(command stat -c %d "$_sp" 2>/dev/null || command stat -f %d "$_sp"); _si=$(command stat -c %i "$_sp" 2>/dev/null || command stat -f %i "$_sp"); _sn=$_so; if [ "$_so" = "$(command id -u)" ]; then _so=0; _sg=0; _sn=root; fi; printf '%s\\n' "$_sf" | sed "s/%u/$_so/; s/%g/$_sg/; s/%a/$_sm/; s/%U/$_sn/; s/%d/$_sd/; s/%i/$_si/"; else command stat "$@"; fi; }`,
   // Linux reads the locked file's identity from /proc/self/fd/9 (as shipped); where there is no /proc,
   // the same fact from the same inherited descriptor (perl's fstat).
-  `[ -d /proc/self/fd ] || lock_fd_identity() { perl -e 'open(my $h, ">&=", 9) or exit 1; my @s = stat($h) or exit 1; print "$s[0] $s[1]\\n"'; }`,
+  `[ -d /proc/self/fd ] || lock_fd_identity() { perl -e 'open(my $h, "<&=", 9) or exit 1; my @s = stat($h) or exit 1; print "$s[0] $s[1]\\n"'; }`,
 ].join('\n');
 
 export const MAIN_SHIMS = [
   'refuse_host() { :; }',
   LOCK_IDENTITY_SHIMS,
-  `command -v flock >/dev/null 2>&1 || flock() { perl -MFcntl=:flock -e 'open(my $h, ">>&=", $ARGV[1]) or exit 1; flock($h, LOCK_EX|LOCK_NB) ? exit 0 : exit 1' -- "$@"; }`,
+  `command -v flock >/dev/null 2>&1 || flock() { perl -MFcntl=:flock -e 'open(my $h, "<&=", $ARGV[1]) or exit 1; flock($h, LOCK_EX|LOCK_NB) ? exit 0 : exit 1' -- "$@"; }`,
   'command -v runuser >/dev/null 2>&1 || runuser() { return 1; }',
   'command -v setsid >/dev/null 2>&1 || setsid() { return 1; }',
 ].join('\n');
