@@ -106,6 +106,10 @@ export interface FakeHostState {
   /** Whether releases/<id> already held its sha record when it was scratch-booted (must be never). */
   scratchHadRecord: boolean[];
   scratchBoots: string[];
+  /** Scratch units started and not stopped yet (RCX-267: what systemd would list). */
+  scratchRunning: Map<string, { dir: string; halt: () => void }>;
+  /** Each orphan stop: the unit, and whether its release dir still existed when it was stopped. */
+  orphanStops: { unit: string; dirExisted: boolean }[];
   /** What an UNHEALTHY scratch boot answers, by the number of the request (from 1); null = a bare 503. */
   scratchAnswer: ((request: number) => Response) | null;
   restarts: number;
@@ -128,6 +132,8 @@ export function fakeReleaseHost(): FakeReleaseHost {
     scratchDirs: [],
     scratchHadRecord: [],
     scratchBoots: [],
+    scratchRunning: new Map(),
+    orphanStops: [],
     scratchAnswer: null,
     restarts: 0,
     live: null,
@@ -179,12 +185,24 @@ export function fakeReleaseHost(): FakeReleaseHost {
           return state.scratchAnswer === null ? new Response(null, { status: 503 }) : state.scratchAnswer(requests);
         },
       });
+      state.scratchRunning.set(unit.unit, { dir: releaseDir, halt: () => server.stop(true) });
       return {
         unit: unit.unit,
         stop: async () => {
           server.stop(true);
+          state.scratchRunning.delete(unit.unit);
         },
       };
+    },
+    v2ScratchStopOrphans: async () => {
+      const units = [...state.scratchRunning.keys()].sort();
+      for (const unit of units) {
+        const running = state.scratchRunning.get(unit) as { dir: string; halt: () => void };
+        state.orphanStops.push({ unit, dirExisted: existsSync(running.dir) });
+        running.halt();
+        state.scratchRunning.delete(unit);
+      }
+      return units;
     },
   };
   return {
@@ -198,6 +216,9 @@ export function fakeReleaseHost(): FakeReleaseHost {
       state.scratchDirs.length = 0;
       state.scratchHadRecord.length = 0;
       state.scratchBoots.length = 0;
+      for (const running of state.scratchRunning.values()) running.halt();
+      state.scratchRunning.clear();
+      state.orphanStops.length = 0;
       state.scratchAnswer = null;
       state.restarts = 0;
       state.live = null;

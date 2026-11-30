@@ -136,7 +136,10 @@ daemon on the publication host (`publication/host_agent/`, its own package, its 
    rendered into both the sudoers rule and the agent env `WEB_CONFIGTEST_BIN`), and a **polkit** rule allowing `reload` of the
    observed web unit, `restart` of the v2 unit, and `start`/`stop` of the v2 scratch
    template unit `<v2 unit>-scratch@<port>` (port 1024–65535; the `publication/site_builder`
-   precedent) — and, on an nginx host whose http{} map is provisioned (§9.7), `start` of
+   precedent; RCX-267: before a v2 release dir left by an interrupted install is swept, the
+   agent lists its scratch units with an unprivileged `systemctl list-units` and stops each
+   through the same pair, so a scratch the agent died before stopping never runs from a removed
+   tree) — and, on an nginx host whose http{} map is provisioned (§9.7), `start` of
    `dedalo-pubhost-map.service`, a root oneshot that takes no argument. fapolicyd adds NO pair
    (§9.11: the releases run by a rule file root wrote at provision time, so the agent asks root
    for nothing at a push). There is no shell and no free argv. The media include the agent installs

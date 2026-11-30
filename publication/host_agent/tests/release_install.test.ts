@@ -239,6 +239,28 @@ describe('v2 install', () => {
     expect(await stagingEntries('v2')).toEqual([]);
   });
 
+  test("RCX-267: an agent killed mid scratch-health left its scratch running — the next install stops it BEFORE sweeping its release dir", async () => {
+    host.state.scratchHealthy.add(A);
+    host.state.liveHealthy.add(A);
+    // the interrupted install: B committed, its scratch started, the agent died before stop and record
+    const leftover = join(apiLayout('v2').releases, B);
+    await mkdir(join(leftover, 'node_modules'), { recursive: true });
+    const orphan = await host.exec.v2ScratchBoot(leftover, 39_000 + (process.pid % 1000));
+    expect([...host.state.scratchRunning.keys()]).toEqual([orphan.unit]);
+
+    await install('v2', A, V2_TREE);
+    expect(host.state.orphanStops).toEqual([{ unit: orphan.unit, dirExisted: true }]);
+    expect(host.state.scratchRunning.size).toBe(0);
+    expect(await releaseIds('v2')).toEqual([A]);
+  });
+
+  test('no unrecorded release dir: no orphan sweep is asked', async () => {
+    host.state.scratchHealthy.add(A);
+    host.state.liveHealthy.add(A);
+    await install('v2', A, V2_TREE);
+    expect(host.state.orphanStops).toEqual([]);
+  });
+
   // C6 (Ubuntu 24.04 F1, Debian 13 F1): the database named at init did not exist. The scratch
   // boot answered 503 naming it, then its own rate limit (429): the refusal said "last: HTTP 429".
   test('a scratch boot that names a database it cannot read is refused as that, with the names', async () => {

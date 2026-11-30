@@ -123,6 +123,13 @@ export interface Exec {
   phpLint(file: string): Promise<ExecResult>;
   v2ScratchBoot(releaseDir: string, port: number): Promise<ScratchProcess>;
   /**
+   * RCX-267: stop every `<V2_UNIT>-scratch@<port>.service` systemd still lists (an agent killed
+   * between a scratch start and its stop leaves one running from releases/<id>); answers the units
+   * stopped. Read with an unprivileged `systemctl list-units`, stopped through the polkit start/stop
+   * pair. Called before a release dir is swept, so no orphan runs from a removed tree.
+   */
+  v2ScratchStopOrphans(): Promise<string[]>;
+  /**
    * `systemctl start dedalo-pubhost-map.service` — no argument (spec §13.5): the root oneshot
    * renders the host-wide nginx map from every contribution; polkit grants exactly this pair.
    */
@@ -265,6 +272,33 @@ export function createExec(cfg: AgentConfig, spawner: Spawner = bunSpawner): Exe
           stopped = true;
         },
       };
+    },
+    v2ScratchStopOrphans: async () => {
+      const prefix = `${cfg.V2_UNIT}${V2_SCRATCH_TEMPLATE_SUFFIX}`;
+      const listed = await spawner.run(
+        [SYSTEMCTL, 'list-units', '--all', '--plain', '--no-legend', `${prefix}*.service`],
+        { env: env() },
+      );
+      if (listed.code !== 0) {
+        throw new HostActionFailedError(
+          `systemctl list-units ${prefix}*.service exited ${listed.code}: ${listed.stderr.split('\n')[0] ?? ''}`,
+          'scratch_stop_failed',
+        );
+      }
+      const shape = new RegExp(`^${prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\d{4,5}\\.service$`);
+      const units = [...new Set(listed.stdout.split('\n').map(line => line.trim().split(/\s+/)[0] ?? ''))]
+        .filter(unit => shape.test(unit))
+        .sort();
+      for (const unit of units) {
+        const result = await spawner.run([SYSTEMCTL, 'stop', unit], { env: env() });
+        if (result.code !== 0) {
+          throw new HostActionFailedError(
+            `systemctl stop ${unit} (an interrupted install's scratch) exited ${result.code}: ${result.stderr.split('\n')[0] ?? ''}`,
+            'scratch_stop_failed',
+          );
+        }
+      }
+      return units;
     },
   };
 }

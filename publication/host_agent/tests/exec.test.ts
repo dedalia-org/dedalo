@@ -263,6 +263,36 @@ describe('the named commands', () => {
     expect(calls).toEqual([]);
   });
 
+  test('RCX-267 v2ScratchStopOrphans: lists this instance\'s scratch units (unprivileged) and stops exactly those', async () => {
+    const calls: string[][] = [];
+    const listing = [
+      'dedalo-v2-test-scratch@3200.service loaded active running Dédalo v2 scratch',
+      'dedalo-v2-test-scratch@41234.service loaded failed failed Dédalo v2 scratch',
+      'dedalo-v2-other-scratch@3300.service loaded active running another instance',
+      'dedalo-v2-test-scratch@x.service loaded active running not a port',
+      '',
+    ].join('\n');
+    const spawner = {
+      async run(argv: readonly string[]) {
+        calls.push([...argv]);
+        return { code: 0, stdout: argv[1] === 'list-units' ? listing : '', stderr: '' };
+      },
+    };
+    const x = createExec({ ...config, V2_UNIT: 'dedalo-v2-test' }, spawner);
+    expect(await x.v2ScratchStopOrphans()).toEqual(['dedalo-v2-test-scratch@3200.service', 'dedalo-v2-test-scratch@41234.service']);
+    expect(calls).toEqual([
+      [SYSTEMCTL, 'list-units', '--all', '--plain', '--no-legend', 'dedalo-v2-test-scratch@*.service'],
+      [SYSTEMCTL, 'stop', 'dedalo-v2-test-scratch@3200.service'],
+      [SYSTEMCTL, 'stop', 'dedalo-v2-test-scratch@41234.service'],
+    ]);
+    const failing = createExec({ ...config, V2_UNIT: 'dedalo-v2-test' }, {
+      async run(argv: readonly string[]) {
+        return argv[1] === 'list-units' ? { code: 0, stdout: listing, stderr: '' } : { code: 1, stdout: '', stderr: 'denied' };
+      },
+    });
+    await expect(failing.v2ScratchStopOrphans()).rejects.toThrow(/scratch/);
+  });
+
   test('v2ScratchBoot STARTS THE TEMPLATE UNIT (v2 user, polkit), never release code as the agent', async () => {
     const { spawner, calls } = recordingSpawner();
     const root = await stateTree('ex_v2_unit');
@@ -322,12 +352,13 @@ describe('the named commands', () => {
 });
 
 describe('the host-map commands (spec §13.5)', () => {
-  test('the agent set is closed: exactly these six commands', () => {
+  test('the agent set is closed: exactly these seven commands', () => {
     expect(Object.keys(createExec(config, recordingSpawner().spawner)).sort()).toEqual([
       'phpLint',
       'startHostMap',
       'v2Restart',
       'v2ScratchBoot',
+      'v2ScratchStopOrphans',
       'webConfigtest',
       'webReload',
     ]);
@@ -430,6 +461,7 @@ describe('the test override', () => {
       v2Restart: async () => ({ code: 0, stdout: '', stderr: '' }),
       phpLint: async () => ({ code: 0, stdout: '', stderr: '' }),
       v2ScratchBoot: async () => ({ unit: 'stand-in', stop: async () => {} }),
+      v2ScratchStopOrphans: async () => [],
       startHostMap: async () => ({ code: 0, stdout: '', stderr: '' }),
     };
     const restore = setExecForTests(standIn);

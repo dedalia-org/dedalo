@@ -291,8 +291,11 @@ function hasRecord(api: ApiName, releaseId: string): boolean {
 async function sweepInterrupted(api: ApiName): Promise<string[]> {
   const current = currentRelease(api);
   const swept: string[] = [];
-  for (const id of listReleases(api)) {
-    if (id === current || hasRecord(api, id)) continue;
+  const unrecorded = listReleases(api).filter(id => id !== current && !hasRecord(api, id));
+  // RCX-267: an agent killed mid scratch-health left its scratch unit running from one of these
+  // dirs; stop every scratch of this API first (under the per-API lock none is legitimately live)
+  if (api === 'v2' && unrecorded.length > 0) await exec().v2ScratchStopOrphans();
+  for (const id of unrecorded) {
     await rm(join(apiLayout(api).releases, id), { recursive: true, force: true });
     swept.push(id);
   }

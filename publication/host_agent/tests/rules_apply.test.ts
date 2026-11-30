@@ -164,6 +164,9 @@ function installFakeExec(script: { configtest?: number[]; reload?: number[]; con
     v2ScratchBoot() {
       throw new Error('rules.apply must never boot a v2 scratch');
     },
+    async v2ScratchStopOrphans() {
+      throw new Error('rules.apply must never stop a v2 scratch');
+    },
     async startHostMap() {
       throw new Error('rules.apply must never start the host map renderer');
     },

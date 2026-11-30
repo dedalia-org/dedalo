@@ -112,6 +112,9 @@ function install(options: { server?: 'apache' | 'nginx'; mode?: 'conf_d' | 'none
     phpLint: async () => {
       throw new Error('no');
     },
+    v2ScratchStopOrphans: async () => {
+      throw new Error('rules.map never stops a v2 scratch');
+    },
     v2ScratchBoot: () => {
       throw new Error('no');
     },
