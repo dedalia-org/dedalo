@@ -1,0 +1,106 @@
+// @license magnet:?xt=urn:btih:0b31508aeb0634b347b8270c7bee4d411b5d4109&dn=agpl-3.0.txt AGPL-3.0
+/*global it, describe, afterEach, assert */
+/*eslint no-undef: "error"*/
+
+/**
+ * TEST_PUBLICATION_API_PANEL
+ * Maintenance › Publication server API (C8 F6 / C9 F8): the panel says what the publication runs
+ * with in words — a labelled line per fact — and never dumps the widget value as raw JSON under
+ * the buttons (the dump also printed every API v1 access code). An unset value reads "not set";
+ * an API v1 database is named, its code never shown; values render as text, never markup.
+ *
+ * Backend-free: the REAL widget instance renders a value of the server's shape.
+ */
+
+import { publication_api } from '../../../core/area_maintenance/widgets/publication_api/js/publication_api.js';
+
+const container = document.getElementById('content');
+const mounted = [];
+
+const CODE = 'k3y_9f2a_never_shown';
+
+const make_value = (over = {}) =>
+	Object.assign(
+		{
+			dedalo_diffusion_domain: 'museo',
+			dedalo_diffusion_resolve_levels: 2,
+			api_web_user_code_multiple: [{ db_name: 'web_museo', code: CODE, api_ui: null }],
+			publication_api_docs: [],
+			publication_api_docs_problem: null,
+			publication_api_v2_url: null,
+			dedalo_diffusion_langs: ['lg-spa', 'lg-eng'],
+			diffusion_map: { sections: ['test3', 'test52', 'test71'], engine_reachable: null },
+		},
+		over,
+	);
+
+const render = async (value) => {
+	const self = new publication_api();
+	self.id = 'publication_api';
+	self.value = value;
+	self.caller = null;
+	self.events_tokens = [];
+	const node = await self.list({ render_level: 'content' });
+	container.appendChild(node);
+	mounted.push(node);
+	return node;
+};
+
+const facts = (node) => {
+	const terms = [...node.querySelectorAll('dl.publication_api_facts > dt')].map((dt) => dt.textContent);
+	const values = [...node.querySelectorAll('dl.publication_api_facts > dd')].map((dd) => dd.textContent);
+	return Object.fromEntries(terms.map((term, i) => [term, values[i]]));
+};
+
+describe('PUBLICATION SERVER API PANEL — facts in words, never a JSON dump', function () {
+
+	afterEach(function () {
+		while (mounted.length) mounted.pop().remove();
+	});
+
+	it('one labelled line per fact', async function () {
+		const node = await render(make_value());
+		assert.deepEqual(facts(node), {
+			'Diffusion domain': 'museo',
+			'Publication languages': 'lg-spa, lg-eng',
+			'Resolve levels': '2',
+			'API v1 databases': 'web_museo',
+			'Sections the ontology publishes': '3',
+		});
+	});
+
+	it('no raw JSON of the value, and no access code anywhere in the panel', async function () {
+		const node = await render(make_value());
+		assert.equal(node.querySelector('pre'), null);
+		assert.notInclude(node.textContent, '"dedalo_diffusion_domain"');
+		assert.notInclude(node.textContent, '{');
+		assert.notInclude(node.innerHTML, CODE);
+		// the Swagger button for the database is still there (the code rides only its click)
+		assert.include([...node.querySelectorAll('button')].map((b) => b.textContent), 'Open Swagger UI web_museo');
+	});
+
+	it('an unset value is said, never blank', async function () {
+		const node = await render(make_value({
+			dedalo_diffusion_domain: null,
+			dedalo_diffusion_resolve_levels: null,
+			api_web_user_code_multiple: [],
+			dedalo_diffusion_langs: [],
+			diffusion_map: { sections: [], engine_reachable: null },
+		}));
+		assert.deepEqual(facts(node), {
+			'Diffusion domain': 'not set',
+			'Publication languages': 'none',
+			'Resolve levels': 'not set (the default applies)',
+			'API v1 databases': 'none',
+			'Sections the ontology publishes': '0',
+		});
+	});
+
+	it('a value is text, never markup', async function () {
+		const node = await render(make_value({ dedalo_diffusion_domain: '<img src=x onerror=alert(1)>' }));
+		assert.equal(node.querySelector('img'), null);
+		assert.equal(facts(node)['Diffusion domain'], '<img src=x onerror=alert(1)>');
+	});
+});
+
+// @license-end

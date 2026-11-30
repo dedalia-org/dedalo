@@ -25,12 +25,10 @@
 *      present (off-server publication endpoints) and falls back to the default
 *      `DEDALO_ROOT_WEB`-relative path `publication/server_api/v1/docu/ui/`.
 *
-*   2. A `<pre>` block with a pretty-printed JSON dump of the full `value`
-*      object (the diffusion configuration snapshot populated by the server in
-*      `class.area_maintenance.php`). This lets admins verify live runtime
-*      values such as `dedalo_diffusion_domain`, `dedalo_diffusion_langs`,
-*      `dedalo_diffusion_resolve_levels`, and the `diffusion_map` network probe
-*      results without leaving the maintenance area.
+*   2. The configuration facts in words (render_publication_api_facts): the
+*      diffusion domain, the publication languages, the resolve levels, the
+*      API v1 databases (names only, never their access codes) and how many
+*      sections the ontology publishes. Never a raw JSON dump of `value`.
 *
 * Widget data flow:
 *   widget_common.load() → `self.value` is populated with a diffusion config
@@ -196,6 +194,51 @@ export const render_publication_api_docs = function(value, parent) {
 
 
 /**
+* RENDER_PUBLICATION_API_FACTS
+* Appends what the publication runs with, one labelled line per fact, to `parent`: the diffusion
+* domain, the publication languages, the resolve levels, the API v1 databases (by name: an access
+* code is never shown) and the number of sections the ontology publishes. An unset value is said
+* as such ("not set"), never left blank. Every value is text, never HTML.
+* @param {Object} value - the widget value
+* @param {HTMLElement} parent
+* @returns {HTMLElement} the facts list
+*/
+export const render_publication_api_facts = function(value, parent) {
+
+	const list = ui.create_dom_element({
+		element_type	: 'dl',
+		class_name		: 'publication_api_facts',
+		parent			: parent
+	})
+	const fact = (label, text) => {
+		ui.create_dom_element({ element_type : 'dt', text_content : label, parent : list })
+		ui.create_dom_element({ element_type : 'dd', text_content : text, parent : list })
+	}
+	const listed = (items) => items.length > 0 ? items.join(', ') : 'none'
+
+	const domain = value.dedalo_diffusion_domain
+	fact('Diffusion domain', domain ? String(domain) : 'not set')
+
+	const langs = Array.isArray(value.dedalo_diffusion_langs) ? value.dedalo_diffusion_langs.map(String) : []
+	fact('Publication languages', listed(langs))
+
+	const levels = value.dedalo_diffusion_resolve_levels
+	fact('Resolve levels', (levels === null || levels === undefined) ? 'not set (the default applies)' : String(levels))
+
+	const users = Array.isArray(value.api_web_user_code_multiple) ? value.api_web_user_code_multiple : []
+	fact('API v1 databases', listed(users.filter(Boolean).map(user => String(user.db_name))))
+
+	const sections = value.diffusion_map && Array.isArray(value.diffusion_map.sections)
+		? value.diffusion_map.sections.length
+		: 0
+	fact('Sections the ontology publishes', String(sections))
+
+	return list
+}//end render_publication_api_facts
+
+
+
+/**
 * GET_CONTENT_DATA_EDIT
 * Builds the inner content DOM for the publication_api widget.
 *
@@ -208,10 +251,7 @@ export const render_publication_api_docs = function(value, parent) {
 *     query-string from the entry's `code`, `db_name`, and the current
 *     application language (`page_globals.dedalo_application_lang`), then
 *     opens the resulting Swagger UI URL in a new browser tab.
-*   - A <pre> block rendering a full JSON dump of `self.value`, allowing
-*     admins to inspect the complete diffusion configuration snapshot that
-*     the server computed for this maintenance session (domain, langs,
-*     resolve levels, diffusion map with live connection status).
+*   - The configuration facts in words (render_publication_api_facts).
 *   - An empty `body_response` <div> appended after the dump. It exists as
 *     a placeholder that callers or future code may use to display async
 *     feedback; it is not populated by this render path.
@@ -231,7 +271,7 @@ export const render_publication_api_docs = function(value, parent) {
 *   reads `self.value` (an object) and `self.value.api_web_user_code_multiple`
 *   (an Array of API user entries). Both default to empty safely.
 * @returns {Promise<HTMLElement>} content_data - A <div> containing the per-
-*   database Swagger buttons, the config JSON dump, and the body_response
+*   database Swagger buttons, the configuration facts, and the body_response
 *   placeholder; intended to be passed to `ui.widget.build_wrapper_edit`.
 */
 const get_content_data_edit = async function(self) {
@@ -303,16 +343,10 @@ const get_content_data_edit = async function(self) {
 				button_open.addEventListener('click', click_handler)
 		}
 
-	// diffusion_values (from config file)
-	// Pretty-print the full value object so admins can verify all diffusion
-	// constants (domain, langs, resolve levels, diffusion_map connection probe)
-	// that were active when area_maintenance rendered this widget.
-		ui.create_dom_element({
-			element_type	: 'pre',
-			class_name		: '',
-			text_content	: JSON.stringify(value, null, 2),
-			parent			: content_data
-		})
+	// configuration facts
+	// What the publication runs with, in words — never a raw JSON dump of the value (C8 F6 / C9 F8:
+	// the panel printed the whole object under the buttons, API access codes included).
+		render_publication_api_facts(value, content_data)
 
 	// body_response
 	// Empty placeholder <div> reserved for async feedback or future UI additions.
