@@ -69,9 +69,12 @@ const TABLE_NAME_RE = /^[a-z_][a-z0-9_]*$/;
  * inserts (nextval keeps moving, rows commit above the read), a panel load
  * rewound the sequence below committed rows — the next inserts on that table
  * failed with duplicate keys. setval is not transactional; nothing undid it.
- * The sequence is resolved by pg_get_serial_sequence, never by name-building.
- * Returns the sequence's value after the call, or null when `table` has no id
- * sequence.
+ * The sequence is the one the audit found: `public.<table>_id_seq`, resolved
+ * by to_regclass (W9 review2 S2-3: pg_get_serial_sequence follows only OWNED
+ * BY, and 20 of the seed's sequences — matrix_id_seq among them — are a bare
+ * `DEFAULT nextval`, so the repair silently stopped on every core table).
+ * A lookup error is thrown, never swallowed. Returns the sequence's value
+ * after the call, or null when `table` has no such sequence.
  */
 export async function raiseSequenceToTableMax(table: string): Promise<number | null> {
 	if (!TABLE_NAME_RE.test(table)) {
@@ -81,18 +84,34 @@ export async function raiseSequenceToTableMax(table: string): Promise<number | n
 	}
 	// The sequence first (a table with no `id` serial has none, and its MAX(id)
 	// would not even parse); the raise itself stays ONE statement.
-	const [owned] = (await sql
-		.unsafe(`SELECT pg_get_serial_sequence($1, 'id') AS seq`, [`public.${table}`])
-		.catch(() => [])) as { seq: string | null }[];
-	if (owned?.seq === null || owned?.seq === undefined) return null;
+	const [named] = (await sql.unsafe(`SELECT to_regclass($1)::text AS seq`, [
+		`public."${table}_id_seq"`,
+	])) as { seq: string | null }[];
+	if (named?.seq === null || named?.seq === undefined) return null;
 	const rows = (await sql.unsafe(
 		`SELECT setval($1::regclass, GREATEST(
 		          COALESCE((SELECT MAX(id) FROM "${table}"), 0),
 		          COALESCE(pg_sequence_last_value($1::regclass), 0),
 		          1), true) AS value`,
-		[owned.seq],
+		[named.seq],
 	)) as { value: number | string }[];
 	return rows[0] === undefined ? null : Number(rows[0].value);
+}
+
+/**
+ * Raise a sequence found BEHIND its table. A repair that did not happen (no
+ * such sequence, or the statement failed) is a FAILED repair: the manual hint,
+ * and result false — never the "FIX AUTOMATIC" line alone (W9 review2 S2-3).
+ */
+async function repairBehindSequence(
+	table: string,
+	lastId: string,
+	response: { result: boolean; msg: string },
+): Promise<void> {
+	const raised = await raiseSequenceToTableMax(table).catch(() => null);
+	if (raised !== null) return;
+	response.msg += `Use: <b>SELECT setval('public.${table}_id_seq', ${lastId}, true);</b>`;
+	response.result = false;
 }
 
 /**
@@ -111,9 +130,12 @@ export async function raiseSequenceToTableMax(table: string): Promise<number | n
  * builds the catalog (including test/parity/widgets_differential.test.ts, which
  * runs credlessly under ORACLE_MODE=fixtures) advances sequences in whatever
  * database is bound — dedalo_mib_v7_test on every parity run. A gate must NEVER
- * call checkSequences(); gate `sequenceVerdict` instead.
+ * call checkSequences() over the whole database; it passes `tables` (its own
+ * scratch table) — the SAME door body, narrowed (W9 review2 S2-2/6).
  */
-export async function checkSequences(): Promise<Record<string, unknown>> {
+export async function checkSequences(
+	options: { tables?: readonly string[] } = {},
+): Promise<Record<string, unknown>> {
 	const response: {
 		result: boolean;
 		msg: string;
@@ -123,8 +145,10 @@ export async function checkSequences(): Promise<Record<string, unknown>> {
 	response.msg += `TEST ALL SEQUENCES IN DATABASE: ${config.db.database}`;
 
 	const tables = (await sql.unsafe(
-		`SELECT table_name FROM information_schema.tables WHERE table_schema='public' ORDER BY table_name ASC`,
-		[],
+		`SELECT table_name FROM information_schema.tables
+		  WHERE table_schema='public' AND ($1::text[] IS NULL OR table_name = ANY($1::text[]))
+		  ORDER BY table_name ASC`,
+		[options.tables === undefined ? null : [...options.tables]],
 	)) as { table_name: string }[];
 
 	for (const { table_name } of tables) {
@@ -168,12 +192,7 @@ export async function checkSequences(): Promise<Record<string, unknown>> {
 		if (verdict.needsSetval) {
 			response.msg += `<br><b>   WARNING: seq last_id > last_value [${lastId} > ${lastValue}]</b>`;
 			response.msg += `<br>FIX AUTOMATIC TO ${lastId} start</pre>`;
-			try {
-				await raiseSequenceToTableMax(table_name);
-			} catch {
-				response.msg += `Use: <b>SELECT setval('public.${table_name}_id_seq', ${lastId}, true);</b>`;
-				response.result = false;
-			}
+			await repairBehindSequence(table_name, lastId, response);
 		}
 		// The report line and the result flip are ONE branch here because the
 		// verdict makes them coincide (`resultFalse` is `warnStartValue`): PHP
@@ -195,5 +214,5 @@ export const widget: WidgetModule = {
 		class: 'width_100',
 		label: { kind: 'literal', text: 'DB sequences status' },
 	},
-	eagerValue: checkSequences,
+	eagerValue: () => checkSequences(),
 };

@@ -3,10 +3,10 @@
  * checkSequences (plan §4.1.7), plus the SEQUENCE_SKIP_TABLES membership
  * contract.
  *
- * checkSequences() itself is NEVER called from a gate: it fires
- * `SELECT setval('public.<table>_id_seq', <lastId>, true)` on what is a panel
- * READ path (plan §4.4 D2, ledgered in the function header), so calling it
- * would advance sequences in the shared suite database.
+ * checkSequences() is never called over the WHOLE database from a gate: it
+ * repairs sequences on what is a panel READ path (plan §4.4 D2, ledgered in
+ * the function header). The RCX-293 legs drive the real door narrowed to this
+ * gate's own scratch tables (`tables`, W9 review2 S2-2/6).
  *
  * The extraction is REWIRED, not copied — the last test asserts the inline
  * predicates are gone from checkSequences, because an extraction that leaves
@@ -15,6 +15,7 @@
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import {
+	checkSequences,
 	raiseSequenceToTableMax,
 	SEQUENCE_SKIP_TABLES,
 	sequenceVerdict,
@@ -125,6 +126,17 @@ describe('the extraction is REWIRED, not duplicated', () => {
 		expect(body).not.toContain('Number(lastId) > Number(lastValue)');
 		expect(body).not.toContain("startValue !== '1'");
 		expect(body).not.toContain('lastValue !== lastId');
+		// RCX-293 (W9 review2 S2-2/6): the repair goes through the forward-only
+		// statement — no setval of a READ id is sent from the door itself (the
+		// rewind race needs concurrency the outcome legs below cannot stage)
+		const door = body.slice(0, body.indexOf('export const widget'));
+		expect(door).toContain('repairBehindSequence(table_name, lastId, response)');
+		const repair = source.slice(
+			source.indexOf('async function repairBehindSequence'),
+			source.indexOf('export async function checkSequences'),
+		);
+		expect(repair).toContain('raiseSequenceToTableMax(table)');
+		for (const code of [door, repair]) expect(code).not.toMatch(/sql\.unsafe\([^;]*setval/s);
 	});
 });
 
@@ -159,10 +171,86 @@ describe('RCX-293: the sequence repair only ever moves a sequence FORWARD', () =
 		expect(await currentValue()).toBe(900);
 	});
 
+	test('THE DOOR (checkSequences, narrowed to this table) never rewinds a sequence ahead of MAX(id)', async () => {
+		await sql.unsafe(`SELECT setval('${TABLE}_id_seq', 5000, true)`, []);
+		const report = (await checkSequences({ tables: [TABLE] })) as { result: boolean };
+		expect(report.result).toBe(true);
+		expect(await currentValue()).toBe(5000);
+	});
+
+	test('THE DOOR raises a sequence BEHIND MAX(id) through the forward-only statement', async () => {
+		await sql.unsafe(`INSERT INTO "${TABLE}" (id, v) VALUES (7000, 'c')`, []);
+		const report = (await checkSequences({ tables: [TABLE] })) as { result: boolean; msg: string };
+		expect(await currentValue()).toBe(7000);
+		expect(report.msg).toContain('FIX AUTOMATIC TO 7000');
+		expect(report.result).toBe(true);
+	});
+
 	test('a table without an id sequence answers null; a non-plain name is refused', async () => {
 		expect(await raiseSequenceToTableMax('matrix_counter')).toBeNull();
 		await expect(raiseSequenceToTableMax('x"; DROP TABLE y; --')).rejects.toMatchObject({
 			code: 'internal.invariant',
 		});
+	});
+});
+
+describe("W9 review2 S2-3: a sequence that is NOT owned by its column (the seed's bare DEFAULT nextval) is still repaired", () => {
+	const TABLE = 'zz_w9_sequence_unowned';
+	const currentValue = async (): Promise<number> => {
+		const rows = (await sql.unsafe(`SELECT last_value FROM pg_sequences WHERE sequencename = $1`, [
+			`${TABLE}_id_seq`,
+		])) as { last_value: number | string | null }[];
+		return Number(rows[0]?.last_value ?? 0);
+	};
+	beforeAll(async () => {
+		await assertTestDatabase('sequence_verdict_native S2-3');
+		await sql.unsafe(`DROP TABLE IF EXISTS "${TABLE}"`, []);
+		await sql.unsafe(`DROP SEQUENCE IF EXISTS "${TABLE}_id_seq"`, []);
+		// the install seed's shape (schema.sql: matrix_id_seq) — no OWNED BY
+		await sql.unsafe(`CREATE SEQUENCE "${TABLE}_id_seq"`, []);
+		await sql.unsafe(
+			`CREATE TABLE "${TABLE}" (id integer DEFAULT nextval('"${TABLE}_id_seq"') PRIMARY KEY, v text)`,
+			[],
+		);
+	});
+	afterAll(async () => {
+		await sql.unsafe(`DROP TABLE IF EXISTS "${TABLE}"`, []);
+		await sql.unsafe(`DROP SEQUENCE IF EXISTS "${TABLE}_id_seq"`, []);
+	});
+
+	test('pg_get_serial_sequence cannot see it — the repair must not depend on it', async () => {
+		const rows = (await sql.unsafe(`SELECT pg_get_serial_sequence($1, 'id') AS seq`, [
+			`public.${TABLE}`,
+		])) as { seq: string | null }[];
+		expect(rows[0]?.seq).toBeNull();
+	});
+
+	test('a repair that FAILS is reported as failed — the hint, result false (never "FIX AUTOMATIC" alone)', async () => {
+		// a sequence capped below the table's ids: setval past MAXVALUE errors
+		await sql.unsafe(`ALTER SEQUENCE "${TABLE}_id_seq" MAXVALUE 100`, []);
+		await sql.unsafe(`INSERT INTO "${TABLE}" (v) VALUES ('primed')`, []);
+		await sql.unsafe(`INSERT INTO "${TABLE}" (id, v) VALUES (500, 'over')`, []);
+		try {
+			const report = (await checkSequences({ tables: [TABLE] })) as {
+				result: boolean;
+				msg: string;
+			};
+			expect(report.result).toBe(false);
+			expect(report.msg).toContain(
+				`Use: <b>SELECT setval('public.${TABLE}_id_seq', 500, true);</b>`,
+			);
+		} finally {
+			await sql.unsafe(`DELETE FROM "${TABLE}"`, []);
+			await sql.unsafe(`ALTER SEQUENCE "${TABLE}_id_seq" NO MAXVALUE`, []);
+		}
+	});
+
+	test('the door raises it to MAX(id) and reports success', async () => {
+		// a used sequence (last_value non-NULL, the failed leg above primed it),
+		// behind the rows a restore brought
+		await sql.unsafe(`INSERT INTO "${TABLE}" (id, v) VALUES (321, 'x')`, []);
+		const report = (await checkSequences({ tables: [TABLE] })) as { result: boolean };
+		expect(await currentValue()).toBe(321);
+		expect(report.result).toBe(true);
 	});
 });
