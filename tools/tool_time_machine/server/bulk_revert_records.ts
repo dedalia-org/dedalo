@@ -93,7 +93,6 @@
 
 import { canonicalJson } from '../../../src/core/concepts/canonical_json.ts';
 import { regionOf, restoreRegion } from '../../../src/core/concepts/lang_region.ts';
-import { compareLocators } from '../../../src/core/concepts/locator.ts';
 import {
 	MATRIX_JSONB_COLUMNS,
 	type MatrixJsonbColumn,
@@ -539,21 +538,6 @@ export function isOwnRecord(unit: RevertUnit, marker: RecordMarker): boolean {
 	return marker.sectionTipo === unit.sectionTipo && marker.sectionId === unit.sectionId;
 }
 
-/** Whether a value holds a locator (or frame) addressing the record. */
-function referencesRecord(value: unknown, sectionTipo: string, sectionId: number): boolean {
-	if (!Array.isArray(value)) return false;
-	return value.some(
-		(item) =>
-			item !== null &&
-			typeof item === 'object' &&
-			compareLocators(
-				item as Parameters<typeof compareLocators>[0],
-				{ section_tipo: sectionTipo, section_id: sectionId },
-				['section_tipo', 'section_id'],
-			),
-	);
-}
-
 /**
  * The cascade markers each unit RE-LINKS: those whose record a restore image of
  * the unit references — a BEFORE image of an exact key (what the revert writes
@@ -822,11 +806,6 @@ function snapshotValues(marker: RecordMarker): unknown[] {
 		if (bag !== null && typeof bag === 'object') values.push(...Object.values(bag));
 	}
 	return values;
-}
-
-/** Whether two markers are of the same record address. */
-function sameRecord(a: RecordMarker, b: RecordMarker): boolean {
-	return a.sectionTipo === b.sectionTipo && a.sectionId === b.sectionId;
 }
 
 /**

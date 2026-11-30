@@ -774,7 +774,7 @@ describe('the >2000-reference freeze refuses the persist (PHP :2087 parity)', ()
 			);
 			const read = await Promise.all(spy.mock.results.map((result) => result.value));
 			expect(read.length).toBeGreaterThan(0);
-			expect(Math.max(...read.map((rows: unknown[]) => rows.length))).toBe(2001);
+			expect(Math.max(...read.map((rows) => (rows as unknown[]).length))).toBe(2001);
 		} finally {
 			spy.mockRestore();
 		}

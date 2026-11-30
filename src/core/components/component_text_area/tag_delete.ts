@@ -66,103 +66,106 @@ export interface DeleteTagResult {
  * potentially write) slices that do not exist.
  */
 export async function deleteTagFromAllLangs(request: DeleteTagRequest): Promise<DeleteTagResult> {
-	const { componentTipo, sectionTipo, sectionId, tagId, tagType } = request;
-
 	// Throws on a bad type/id BEFORE any read — the validation is the guard.
-	const shape = markShapeById(tagType, tagId);
-
-	const model = await getModelByTipo(componentTipo);
-	const table = await getMatrixTableFromTipo(sectionTipo);
-	if (model === null || table === null) {
-		return { langsChanged: [], removedCount: 0, error: 'component or section not found' };
-	}
-	const column = getColumnNameByModel(model);
-	if (column === null) {
-		return { langsChanged: [], removedCount: 0, error: 'component has no matrix column' };
-	}
+	const shape = markShapeById(request.tagType, request.tagId);
+	const target = await deleteTagTarget(request);
+	if ('error' in target) return { langsChanged: [], removedCount: 0, error: target.error };
 	// ONE transaction from the locked read to the last save (RCD-40's lesson,
 	// RCX-176): every lang's slice is computed from the row AS IT STANDS under
 	// the lock and saved whole; saveComponentData JOINS the transaction. An
 	// unlocked snapshot let a transcription autosave committed in between be
 	// silently reverted by the slice replace.
 	return await withTransaction(async () => {
-		const locked = await readMatrixKeyForUpdate(
-			table,
-			sectionTipo,
-			sectionId,
-			column as MatrixJsonbColumn,
-			componentTipo,
-		);
-		const record = locked === null ? null : await readMatrixRecord(table, sectionTipo, sectionId);
-		if (record === null) {
+		const storedItems = await lockedComponentItems(request, target);
+		if (storedItems === null) {
 			return { langsChanged: [], removedCount: 0, error: 'record not found' };
 		}
-		return await stripTagFromLangs(
-			request,
-			shape,
-			readComponentItems(record, componentTipo, model) ?? [],
-		);
+		const result: DeleteTagResult = { langsChanged: [], removedCount: 0 };
+		for (const { lang, slice, removed } of strippedSlices(storedItems, shape)) {
+			// ONE save for the whole slice (PHP set_dato + Save per lang). 'set_data'
+			// is lang-sliced for translation-supporting literals, so the sibling
+			// languages are untouched; the data write + TM row land in one tx.
+			const saved = await saveComponentData({
+				componentTipo: request.componentTipo,
+				sectionTipo: request.sectionTipo,
+				sectionId: request.sectionId,
+				lang,
+				changedData: [{ action: 'set_data', value: slice }],
+				userId: request.userId,
+			});
+			if (!saved.ok) {
+				// Loud + honest: report what DID change rather than claiming a clean
+				// failure. The operation is idempotent, so a retry finishes the job.
+				return {
+					...result,
+					error: `save failed for lang '${lang}': ${saved.message ?? 'unknown error'}`,
+				};
+			}
+			result.langsChanged.push(lang);
+			result.removedCount += removed;
+		}
+		return result;
 	});
 }
 
-/** Each lang slice that holds the mark, stripped and saved whole (inside the caller's locked transaction). */
-async function stripTagFromLangs(
+/** Where the component lives: its model, table and matrix column — or why it cannot be addressed. */
+async function deleteTagTarget(
 	request: DeleteTagRequest,
-	shape: ReturnType<typeof markShapeById>,
-	storedItems: unknown[],
-): Promise<DeleteTagResult> {
-	const { componentTipo, sectionTipo, sectionId, userId } = request;
+): Promise<{ model: string; table: string; column: string } | { error: string }> {
+	const model = await getModelByTipo(request.componentTipo);
+	const table = await getMatrixTableFromTipo(request.sectionTipo);
+	if (model === null || table === null) return { error: 'component or section not found' };
+	const column = getColumnNameByModel(model);
+	if (column === null) return { error: 'component has no matrix column' };
+	return { model, table, column };
+}
 
+/** The component's stored items read UNDER THE ROW LOCK (null: no record). */
+async function lockedComponentItems(
+	request: DeleteTagRequest,
+	target: { model: string; table: string; column: string },
+): Promise<unknown[] | null> {
+	const { sectionTipo, sectionId, componentTipo } = request;
+	const locked = await readMatrixKeyForUpdate(
+		target.table,
+		sectionTipo,
+		sectionId,
+		target.column as MatrixJsonbColumn,
+		componentTipo,
+	);
+	if (locked === null) return null;
+	const record = await readMatrixRecord(target.table, sectionTipo, sectionId);
+	if (record === null) return null;
+	return readComponentItems(record, componentTipo, target.model) ?? [];
+}
+
+/**
+ * Each lang slice that holds the mark, stripped (PURE — the save is the
+ * caller's). The language list is the set of langs PRESENT in the stored
+ * items, in stored order; read and write address the SAME slice (the tool_tc
+ * lesson), so the slice uses the write engine's own lang filter.
+ */
+function strippedSlices(
+	storedItems: unknown[],
+	shape: ReturnType<typeof markShapeById>,
+): { lang: string; slice: unknown[]; removed: number }[] {
 	const langs: string[] = [];
 	for (const item of storedItems) {
 		const lang = (item as { lang?: unknown } | null)?.lang;
-		if (typeof lang === 'string' && lang !== '' && !langs.includes(lang)) {
-			langs.push(lang);
-		}
+		if (typeof lang === 'string' && lang !== '' && !langs.includes(lang)) langs.push(lang);
 	}
-
-	const langsChanged: string[] = [];
-	let removedCount = 0;
-
+	const out: { lang: string; slice: unknown[]; removed: number }[] = [];
 	for (const lang of langs) {
-		// The slice this lang's save will replace whole — read and write must
-		// address the SAME slice (the tool_tc lesson), so the read uses the
-		// write engine's own lang filter.
-		const slice = filterItemsByLang(storedItems, lang);
-		let langRemoved = 0;
-		const newSlice = slice.map((item) => {
+		let removed = 0;
+		const slice = filterItemsByLang(storedItems, lang).map((item) => {
 			const value = (item as { value?: unknown } | null)?.value;
 			if (typeof value !== 'string' || value === '') return item;
 			const matches = scanMarks(value, shape).length;
 			if (matches === 0) return item;
-			langRemoved += matches;
+			removed += matches;
 			return { ...(item as Record<string, unknown>), value: stripMarks(value, shape) };
 		});
-		if (langRemoved === 0) continue;
-
-		// ONE save for the whole slice (PHP set_dato + Save per lang). 'set_data'
-		// is lang-sliced for translation-supporting literals, so the sibling
-		// languages are untouched; the data write + TM row land in one tx.
-		const saved = await saveComponentData({
-			componentTipo,
-			sectionTipo,
-			sectionId,
-			lang,
-			changedData: [{ action: 'set_data', value: newSlice }],
-			userId,
-		});
-		if (!saved.ok) {
-			// Loud + honest: report what DID change rather than claiming a clean
-			// failure. The operation is idempotent, so a retry finishes the job.
-			return {
-				langsChanged,
-				removedCount,
-				error: `save failed for lang '${lang}': ${saved.message ?? 'unknown error'}`,
-			};
-		}
-		langsChanged.push(lang);
-		removedCount += langRemoved;
+		if (removed > 0) out.push({ lang, slice, removed });
 	}
-
-	return { langsChanged, removedCount };
+	return out;
 }

@@ -128,10 +128,7 @@ import { saveTranscriptionResult } from '../../src/core/tools/transcription_asr.
 import { setComponentsData } from '../../tools/tool_import_files/server/index.ts';
 import { executeRdfImport } from '../../tools/tool_import_rdf/server/rdf_import_execute.ts';
 import { tool as propagateTool } from '../../tools/tool_propagate_component_data/server/index.ts';
-import {
-	revertBatch,
-	toolTimeMachineBulkRevert,
-} from '../../tools/tool_time_machine/server/bulk_revert.ts';
+import { revertBatch } from '../../tools/tool_time_machine/server/bulk_revert.ts';
 import {
 	AUTHZ_3D,
 	AUTHZ_AV,

@@ -24,7 +24,6 @@ import {
 	type MarkMatch,
 	type MarkShape,
 	markAt,
-	replaceMarks,
 	scanMarks,
 } from '../../resolve/tr_mark_scan.ts';
 import {
