@@ -686,21 +686,25 @@ describe('the clear, end to end through the save door', () => {
 	});
 	test('the clear unit, REPLAY (RCD-24): a slot written since the original save is not cleared from the stale payload (TM-proven, counted); one untouched since is', async () => {
 		await setMilestone(milestone1);
-		const replayGuard = () => ({
+		// `since` = the stored write's instant; the clear's own `now` is the drain's
+		const replayGuard = (since: Date) => ({
 			depth: 0,
 			maxDepth: MAX_CASCADE_DEPTH,
 			visited: new Set<string>(),
 			recomputed: new Set<string>(),
 			resaved: new Set<string>(),
 			chain: ['gate'],
-			replay: true as const,
+			replay: { since },
 		});
 		const host1 = { section_tipo: HOST, section_id: host };
 		// the original save happened BEFORE the milestone was picked: the curator's value stands
 		const supersededBefore = counter('observers_refresh_data_replay_superseded');
 		const earlier = new Date(Date.now() - 120_000);
+		// the drain runs a full second after the pick: a probe asked at the DRAIN
+		// instant (not the stored one) would see no later write and clear (RCX-104)
+		await Bun.sleep(1100);
 		expect(
-			await applyRefreshDataClear(MILESTONE_FIELD, host1, USER_ID, earlier, replayGuard()),
+			await applyRefreshDataClear(MILESTONE_FIELD, host1, USER_ID, new Date(), replayGuard(earlier)),
 		).toEqual({ kind: 'replay_superseded' });
 		expect(counter('observers_refresh_data_replay_superseded') - supersededBefore).toBe(1);
 		expect(await milestoneOnHost()).toEqual([expect.objectContaining({ section_id: milestone1 })]);
@@ -711,8 +715,8 @@ describe('the clear, end to end through the save door', () => {
 			MILESTONE_FIELD,
 			host1,
 			USER_ID,
-			later,
-			replayGuard(),
+			new Date(),
+			replayGuard(later),
 		);
 		expect(outcome.kind, 'a replay of a save made AFTER the last write of the slot clears it').toBe(
 			'cleared',

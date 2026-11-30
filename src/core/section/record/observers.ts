@@ -275,9 +275,13 @@ export interface CascadeGuard {
 	 * payload, possibly old. The recomputes read truth and are idempotent; the
 	 * one edge-triggered effect — the `refresh_data` clear — is re-run only on
 	 * a slot nobody wrote since the original save (applyRefreshDataClear).
+	 * `since` is that ORIGINAL write's instant — the probe's only use of it:
+	 * every write a replay makes is stamped at the drain (`now`), never at the
+	 * stored instant, or a target's modified date and its TM history would go
+	 * backwards (RCX-104, WC-2026-11-30-replay-stamps-drain-time).
 	 * SHARED by reference with every child guard, like `failures`.
 	 */
-	replay?: true;
+	replay?: { readonly since: Date };
 }
 
 /** Push a swallowed failure onto the guard's drain sink (CascadeGuard.failures). */
@@ -396,7 +400,7 @@ export async function emitCascadeHop(
 		depth: nextDepth,
 		chain: [...guard.chain, chainLabel],
 		failures: guard.failures,
-		...(guard.replay === true ? { replay: true as const } : {}),
+		...(guard.replay !== undefined ? { replay: guard.replay } : {}),
 	};
 	const hop = () =>
 		runObserverCascadeHop(observerTipo, sectionTipo, sectionId, userId, now, childGuard, removed);
@@ -1339,7 +1343,7 @@ async function dispatchRefreshData(
 
 /**
  * A REPLAYED clear (guard.replay) whose slot was written since the original
- * save (`now` — the payload's): the TM says so (time_machine.ts
+ * save (`guard.replay.since` — the payload's instant; `now` is the drain's): the TM says so (time_machine.ts
  * slotHasTimeMachineRowSince — the curator's later value, or the original
  * drain's own clear). Read under the slot's row lock, so no save slips between
  * the probe and the clear.
@@ -1348,10 +1352,14 @@ async function replaySuperseded(
 	guard: CascadeGuard,
 	target: { section_tipo: string; section_id: number },
 	observerTipo: string,
-	now: Date,
 ): Promise<boolean> {
-	if (guard.replay !== true) return false;
-	return slotHasTimeMachineRowSince(target.section_tipo, target.section_id, observerTipo, now);
+	if (guard.replay === undefined) return false;
+	return slotHasTimeMachineRowSince(
+		target.section_tipo,
+		target.section_id,
+		observerTipo,
+		guard.replay.since,
+	);
 }
 
 /** What one refresh_data clear did (applyRefreshDataClear) — the gates read it. */
@@ -1435,7 +1443,7 @@ export async function applyRefreshDataClear(
 		// null = no row; [] = the key is absent or already empty: nothing to clear.
 		if (stored === null) return { kind: 'absent' };
 		if (stored.length === 0) return { kind: 'already_empty' };
-		if (await replaySuperseded(guard, target, observerTipo, now)) {
+		if (await replaySuperseded(guard, target, observerTipo)) {
 			incrementCounter('observers_refresh_data_replay_superseded');
 			return { kind: 'replay_superseded' };
 		}

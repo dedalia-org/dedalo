@@ -982,7 +982,15 @@ export async function awaitObligationDrains(deadline: number): Promise<number> {
 	return inFlightDrains.size;
 }
 
-/** A replayed row's payload as a ledger entry (no receipt: nobody awaits it). */
+/**
+ * A replayed row's payload as a ledger entry (no receipt: nobody awaits it).
+ * Stamped at the DRAIN, not at the stored write (RCX-104,
+ * WC-2026-11-30-replay-stamps-drain-time): every derived write the replay makes
+ * — a mirror value, the target's modified date (dd201), its TM rows — happens
+ * now, so a target edited after the original save never has its modified date
+ * or its history moved backwards. The actor stays the original writer's; the
+ * stored instant reaches only the refresh_data probe (replayGuardFor).
+ */
 function entryOfPayload(payload: ObligationPayload): LedgerEntry {
 	return {
 		target: payload.target,
@@ -992,7 +1000,7 @@ function entryOfPayload(payload: ObligationPayload): LedgerEntry {
 		origin: payload.origin,
 		written: payload.written,
 		actor: payload.actor,
-		now: new Date(payload.now),
+		now: new Date(),
 		receipt: undefined,
 	};
 }
@@ -1199,7 +1207,7 @@ async function replayPage(
 			return;
 		}
 		const settled = await inWriterScope(item.payload, () =>
-			replayItem(item, entryOfPayload(item.payload), guard),
+			replayItem(item, entryOfPayload(item.payload), replayGuardFor(guard, item.payload)),
 		);
 		outcome[settled === 'settled' ? 'replayed' : settled] += 1;
 	}
@@ -1208,7 +1216,17 @@ async function replayPage(
 /** A replay's guard (CascadeGuard.replay: the refresh_data clear is TM-guarded). */
 async function replayGuard(group: string): Promise<CascadeGuard> {
 	const guard = await rootGuard(`ledger:replay:${group}`);
-	guard.replay = true;
+	guard.replay = { since: new Date(0) };
+	return guard;
+}
+
+/**
+ * The group's guard, aimed at ONE row: its `replay.since` is that row's stored
+ * write instant (the refresh_data probe's question — was the slot written after
+ * it?). Rows replay one at a time, so re-aiming the shared guard is safe.
+ */
+function replayGuardFor(guard: CascadeGuard, payload: ObligationPayload): CascadeGuard {
+	guard.replay = { since: new Date(payload.now) };
 	return guard;
 }
 
