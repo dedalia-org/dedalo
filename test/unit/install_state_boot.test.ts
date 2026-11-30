@@ -610,6 +610,82 @@ describe('RCX-186: the writable-roots check judges the whole runtime-path census
 		expect(unmovable.length, `unmovable: ${unmovable.join(', ')}`).toBeLessThanOrEqual(2);
 	});
 
+	/**
+	 * W8b r3 #10 — THE KEY-LESS ENTRIES. The leg above plants a key, so it skips
+	 * every entry without one (media_copy_state_dir, the three publication-host
+	 * stores): a configuredWritablePaths that dropped them stayed green. A
+	 * key-less path cannot be moved, so the manifest moves instead: its roots are
+	 * every judged path EXCEPT those covering the entry's own path, and the boot
+	 * check is asked. A judged entry must be refused naming its census id and its
+	 * path; an exempt one carries a reason and must not be named. Floored.
+	 */
+	test('every KEY-LESS census entry is judged: roots sparing its path refuse the boot naming it — or exempt (W8b r3 #10)', () => {
+		const covers = (root: string, path: string): boolean =>
+			path === root || path.startsWith(root.endsWith('/') ? root : `${root}/`);
+		const refusalSparing = (
+			want: string,
+			name: string,
+			paths: () => readonly { path: string; label: string }[] = configuredWritablePaths,
+		): string | null => {
+			const manifestFile = join(SCRATCH, `w8b_r3_10_${name}.json`);
+			writeFileSync(
+				manifestFile,
+				JSON.stringify({
+					format: 1,
+					instance: 'zzisb',
+					stamp: 'abcdef0123456789',
+					read_write_paths: configuredWritablePaths()
+						.map(({ path }) => path)
+						.filter((root) => !covers(root, want)),
+					refresh: 'x',
+					planned: {},
+				}),
+			);
+			return writableRootsRefusal(
+				manifestFile,
+				paths as () => ReturnType<typeof configuredWritablePaths>,
+			);
+		};
+		const judged: string[] = [];
+		const exempted: string[] = [];
+		const wrong: string[] = [];
+		let control: { want: string; id: string } | null = null;
+		for (const entry of RUNTIME_PATH_CENSUS) {
+			if (entry.envKey !== null) continue;
+			const check = entry.bootCheck;
+			const raw = entryPath(entry);
+			if (raw === null || raw.trim() === '') {
+				wrong.push(`${entry.id}: a key-less writer that answers no path cannot be judged`);
+				continue;
+			}
+			const want = check === 'directory' ? resolve(raw, '..') : resolve(raw);
+			const refusal = refusalSparing(want, entry.id);
+			const named = refusal?.includes(entry.id) === true && refusal.includes(want);
+			if (typeof check === 'object' && 'exempt' in check) {
+				expect(check.exempt.length, `${entry.id}: exemption reason`).toBeGreaterThan(20);
+				if (named) wrong.push(`${entry.id}: EXEMPT but the boot refused it`);
+				else exempted.push(entry.id);
+			} else if (named) {
+				judged.push(entry.id);
+				control ??= { want, id: entry.id };
+			} else wrong.push(`${entry.id}: ${want} uncovered and the boot did not name it`);
+		}
+		expect(wrong, 'key-less census entries the boot check misjudges').toEqual([]);
+		// THE FLOOR: today 4 key-less writers (media_copy_state_dir, publication_hosts_{registry,runtime,secrets}).
+		expect(judged.length, `judged: ${judged.join(', ')}`).toBeGreaterThanOrEqual(4);
+		// THE PLANTED CONTROL: the same probe over a path list WITHOUT the entry
+		// (what a check that skipped key-less entries would judge) does not name it —
+		// so a naming above is the check judging, not the probe naming everything.
+		expect(control).not.toBeNull();
+		if (control !== null) {
+			const { want, id } = control;
+			const without = refusalSparing(want, `${id}_control`, () =>
+				configuredWritablePaths().filter(({ label }) => !label.startsWith(id)),
+			);
+			expect(without?.includes(id) === true && without.includes(want)).toBe(false);
+		}
+	});
+
 	test('the file-format publication root and the media process dir are census writers', () => {
 		const keys = RUNTIME_PATH_CENSUS.map((entry) => entry.envKey);
 		expect(keys).toContain('DEDALO_DIFFUSION_FILES_ROOT');
