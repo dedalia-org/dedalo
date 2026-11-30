@@ -707,8 +707,12 @@ describe('every item init can report has its troubleshooting anchor, and no anch
 describe('the audit-trail read bound in the manual is the engine constant', () => {
 	test('#init-pair-package names scanBoundWords(AUDIT_SCAN_BUDGET_BYTES)', () => {
 		const trouble = publicationHostPage('troubleshooting');
-		const section = trouble.slice(trouble.indexOf('{#init-pair-package}'), trouble.indexOf('{#init-pair-instructions}'));
-		expect(section.length).toBeGreaterThan(0);
+		// The section: from its anchor to the NEXT `{#init-` anchor — both found, start before end.
+		const start = trouble.indexOf('{#init-pair-package}');
+		const end = trouble.indexOf('{#init-', start + 1);
+		expect(start).toBeGreaterThan(-1);
+		expect(end).toBeGreaterThan(start);
+		const section = trouble.slice(start, end);
 		expect(section.replace(/\s+/g, ' ')).toContain(`init reads at most ${scanBoundWords(AUDIT_SCAN_BUDGET_BYTES)}`);
 	});
 });

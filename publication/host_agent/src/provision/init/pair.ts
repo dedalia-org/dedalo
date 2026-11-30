@@ -341,13 +341,14 @@ function auditEntryOf(line: string, since: string): { readonly action: string; r
 /**
  * What the audit trail says about a work host's contact since `since`, read FROM ITS END (the
  * trail is append-only and never rotated: a long-lived host's passes any whole-file cap, and a
- * whole-file read made init say "not known" forever — C9 follow-up). The newest command after
- * `since` is the answer; the walk stops there, or at the first WORK-HOST command at or before
- * `since` (commands are in time order; an automatic record never ends it — its clock may have
- * stepped back), or after `budgetBytes`.
+ * whole-file read made init say "not known" forever — C9 follow-up). The walk stops at the first
+ * (newest) work-host command after `since`, else at the start of the file or after `budgetBytes`.
+ * An entry stamped at or before `since` NEVER ends it (review C9-3 #2): the agent stamps wall-clock
+ * time, which may step back (NTP, a VM resume), so an older stamp can sit after a newer contact —
+ * it only tells "none" (the walk reached back past `since`) from "beyond" (it did not).
  *   contact — a work-host command after `since`;
- *   none    — no file, or read back to `since` or to the start: no command after `since`;
- *   beyond  — the newest `budgetBytes` hold none and do not reach `since`: older entries unread;
+ *   none    — no file, the start reached, or a work-host command at or before `since` seen: none after;
+ *   beyond  — the budget spent, no command after `since` and none at or before it seen: older entries unread;
  *   unread  — the file exists but the door refused it (the only "could not read").
  */
 export type TrailContact =
@@ -364,15 +365,19 @@ export function trailContact(
 ): TrailContact {
   if (!exists) return { kind: 'none' };
   let found: { readonly action: string; readonly ts: string } | null = null;
+  let reachedSince = false;
   const ended = read((line) => {
     const entry = auditEntryOf(line, since);
-    if (entry === 'older') return true;
+    if (entry === 'older') {
+      reachedSince = true;
+      return false; // never a stop: a stepped-back clock can put it after a newer contact
+    }
     if (entry !== null) found = entry;
     return entry !== null;
   }, budgetBytes);
   if (ended === null) return { kind: 'unread' };
   if (found !== null) return { kind: 'contact', ...(found as { action: string; ts: string }) };
-  return ended === 'budget' ? { kind: 'beyond', budgetBytes } : { kind: 'none' };
+  return ended === 'budget' && !reachedSince ? { kind: 'beyond', budgetBytes } : { kind: 'none' };
 }
 
 /**

@@ -24,8 +24,12 @@ const page = readFileSync(join(UI, 'index.html'), 'utf-8');
 const addressesOf = (html: string): string[] =>
 	[...html.matchAll(/\b(?:href|src|action)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/gi)].map(match => (match[1] ?? match[2] ?? match[3] ?? '').trim());
 
-/** An address that names another origin (a scheme, or protocol-relative). */
-const isAbsolute = (address: string): boolean => /^(?:[a-z][a-z0-9+.-]*:)?\/\//i.test(address);
+/** The page with every INLINE script's body emptied (a `<script src=…>` tag and its attributes stay). */
+const outsideInlineScripts = (html: string): string => html.replace(/(<script\b[^>]*>)[\s\S]*?(<\/script>)/gi, '$1$2');
+
+/** Every absolute address (a scheme, or protocol-relative) anywhere in `text`: any attribute, CSS url()/@import, text. */
+const absoluteIn = (text: string): string[] =>
+	[...text.matchAll(/(?:\b[a-z][a-z0-9+.-]*:)?\/\/[^\s"'<>()]+/gi)].map((match) => match[0]);
 
 /** The inline (src-less) scripts of the page. */
 const inlineScripts = (html: string): string[] =>
@@ -65,14 +69,35 @@ describe('publication API v1 docs: Swagger UI reaches no server of the vendor', 
 		expect(bundle).toContain('validatorUrl:{typeCaster:nullable_string}');
 	});
 
-	test('no absolute URL in the markup — and the walk read the page (its vendored addresses are seen)', () => {
-		const addresses = addressesOf(page);
-		expect(addresses).toEqual(expect.arrayContaining(['./swagger-ui/swagger-ui-bundle.js', './swagger-ui/swagger-ui-standalone-preset.js', './swagger-ui/swagger-ui.css']));
-		expect(addresses.filter(isAbsolute)).toEqual([]);
+	test('no absolute URL anywhere outside the inline script — and the walk read the page (its vendored addresses are seen)', () => {
+		expect(addressesOf(page)).toEqual(expect.arrayContaining(['./swagger-ui/swagger-ui-bundle.js', './swagger-ui/swagger-ui-standalone-preset.js', './swagger-ui/swagger-ui.css']));
+		const markup = outsideInlineScripts(page);
+		expect(markup).toContain('./swagger-ui/swagger-ui.css'); // the scan's subject is the page, not an empty string
+		expect(absoluteIn(markup)).toEqual([]);
 	});
 
-	test('the census sees an absolute address quoted or NOT (positive controls)', () => {
-		const planted = '<script src=https://x.example/a.js></script><link rel=stylesheet href=//x.example/b.css><a href="https://y.example">y</a><form action=\'//z.example\'>';
-		expect(addressesOf(planted).filter(isAbsolute)).toEqual(['https://x.example/a.js', '//x.example/b.css', 'https://y.example', '//z.example']);
+	test('the scan sees an absolute address in ANY attribute or CSS, quoted or not (positive controls)', () => {
+		const planted = [
+			'<script src=https://x.example/a.js></script>',
+			'<link rel=stylesheet href=//x.example/b.css>',
+			'<a href="https://y.example">y</a>',
+			"<form action='//z.example'><button formaction=https://f.example/go>go</button></form>",
+			'<img srcset="a.png 1x, https://s.example/b.png 2x">',
+			'<style>@import "https://i.example/c.css"; .x { background: url(//u.example/d.png) }</style>',
+			'<div style="background-image: url(\'https://v.example/e.png\')"></div>',
+		].join('');
+		expect(absoluteIn(outsideInlineScripts(planted))).toEqual([
+			'https://x.example/a.js',
+			'//x.example/b.css',
+			'https://y.example',
+			'//z.example',
+			'https://f.example/go',
+			'https://s.example/b.png',
+			'https://i.example/c.css',
+			'//u.example/d.png',
+			'https://v.example/e.png',
+		]);
+		// the inline script itself is not scanned (its options are run, in the leg above)
+		expect(absoluteIn(outsideInlineScripts('<script>const u = "https://w.example";</script>'))).toEqual([]);
 	});
 });

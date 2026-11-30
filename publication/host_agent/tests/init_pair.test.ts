@@ -574,21 +574,23 @@ describe('the package after the pairing: trailContact + writtenPackageItem', () 
       expect(trailContact(over(text), true, since, text.length)).toMatchObject({ kind: 'contact', action: 'rules.apply' });
     });
 
-    test('reaching `since` stops the walk: "none" (nothing older can be after it), however large the rest', () => {
+    test('a work-host command at or before `since` NEVER ends the walk; seen within the budget it makes "none" (not "beyond")', () => {
       const old = Array.from({ length: 2000 }, () => line('2026-10-01T00:00:00.000Z', 'rules.apply'));
       const text = [...old, ...filler(0, 3)].join('\n') + '\n';
       let visited = 0;
       const got = trailContact((visit, b) => readLinesBackwardOver(Buffer.from(text), l => { visited++; return visit(l); }, b), true, since, budget);
       expect(got).toEqual({ kind: 'none' });
-      expect(visited).toBe(4); // 3 automatic lines, then the first older one
+      expect(visited).toBeGreaterThan(4); // walked on past the first older command, to the budget
+    });
+
+    test('review C9-3 #2: a WORK-HOST command stamped before `since` (clock stepped back) after a newer contact does not hide it', () => {
+      const text = [line('2026-10-09T10:00:05.000Z', 'rules.apply'), line('2026-10-09T09:59:55.000Z', 'rules.map')].join('\n') + '\n';
+      expect(trailContact(over(text), true, since, budget)).toEqual({ kind: 'contact', action: 'rules.apply', ts: '2026-10-09T10:00:05.000Z' });
     });
 
     test('review C9-2 #4: an AUTOMATIC record dated before `since` (a clock stepped back) after a contact does not hide it', () => {
       const text = [line('2026-10-01T00:00:00.000Z', 'rules.apply'), line('2026-10-09T10:00:05.000Z', 'rules.apply'), line('2026-10-09T09:59:55.000Z', 'media.repair')].join('\n') + '\n';
       expect(trailContact(over(text), true, since, budget)).toEqual({ kind: 'contact', action: 'rules.apply', ts: '2026-10-09T10:00:05.000Z' });
-      // control: a WORK-HOST command older than `since` still ends the walk (the contact above it is never reached)
-      const ended = [line('2026-10-09T10:00:05.000Z', 'rules.apply'), line('2026-10-09T09:59:55.000Z', 'rules.map')].join('\n') + '\n';
-      expect(trailContact(over(ended), true, since, budget)).toEqual({ kind: 'none' });
     });
 
     test('no file: none; a refused door: unread (the only "could not read")', () => {
