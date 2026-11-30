@@ -201,10 +201,23 @@ function registryLink(fromComponent: string, sectionTipo: string, sectionId: num
 /**
  * CREATE the registry row of `meta` and write every identity field the entry
  * carries — ONE transaction (a failed write leaves no half-described row).
+ *
+ * SERIALIZED PER TLD (RCX-237): matrix_hierarchy_main has no uniqueness on
+ * hierarchy6, and the caller's lookup is an unlocked SELECT — two activations of
+ * one tld at once (two maintenance users, a double-submitted request) both saw no
+ * row and both created one. The transaction takes the tld's advisory lock and
+ * RE-READS under it: a row a concurrent activation committed first is answered
+ * (`created: false`), never duplicated.
  */
-async function createRegistryRow(meta: HierarchyMeta, userId: number): Promise<number> {
+async function createRegistryRow(
+	meta: HierarchyMeta,
+	userId: number,
+): Promise<{ sectionId: number; created: boolean }> {
 	const tld = meta.tld.trim().toLowerCase();
 	return withTransaction(async () => {
+		await sql.unsafe('SELECT pg_advisory_xact_lock(hashtext($1))', [`hierarchy_registry:${tld}`]);
+		const existing = await findHierarchyByTld(tld);
+		if (existing !== null) return { sectionId: existing, created: false };
 		const sectionId = await createSectionRecord(HIERARCHY_SECTION, userId);
 		const write = (column: 'relation' | 'string' | 'misc', tipo: string, value: unknown) =>
 			updateMatrixKeyData(HIERARCHY_MAIN_TABLE, HIERARCHY_SECTION, sectionId, column, tipo, value);
@@ -232,7 +245,7 @@ async function createRegistryRow(meta: HierarchyMeta, userId: number): Promise<n
 		if (meta.dependencies !== undefined) {
 			await write('misc', HIERARCHY_DEPENDENCIES, dependenciesMiscItems(meta.dependencies));
 		}
-		return sectionId;
+		return { sectionId, created: true };
 	});
 }
 
@@ -275,8 +288,9 @@ export async function activateHierarchy(
 			outcome.errors.push(blocker);
 			return outcome;
 		}
-		sectionId = await createRegistryRow(meta, userId);
-		outcome.created = true;
+		const registered = await createRegistryRow(meta, userId);
+		sectionId = registered.sectionId;
+		outcome.created = registered.created;
 	}
 	return converge(outcome, sectionId, userId, meta.active_in_thesaurus);
 }

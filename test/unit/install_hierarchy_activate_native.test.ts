@@ -84,6 +84,8 @@ const PRE_TYPOLOGY_TLD = 'zzhty';
 const PRE_SOURCE_TLD = 'zzhs';
 /** Terms already imported, no registry row (an interrupted run): the next run converges. */
 const CONVERGE_TLD = 'zzhc';
+/** An EMPTY entry activated TWICE AT ONCE (RCX-237): one registry row, never two. */
+const RACE_TLD = 'zzhrace';
 /**
  * DECLARING thesauri: zzda needs zzdab (mandatory); zzdc needs a thesaurus with
  * no entry; zzdo needs an ONTOLOGY this installation does not have (mandatory).
@@ -106,6 +108,7 @@ const SCRATCH_TLDS = [
 	PRE_TYPOLOGY_TLD,
 	PRE_SOURCE_TLD,
 	CONVERGE_TLD,
+	RACE_TLD,
 ];
 /** A hierarchy13 id no installation has (the reader admits it: the manifest lists it). */
 const MISSING_TYPOLOGY = 999;
@@ -563,6 +566,33 @@ describe('install: activate an imported hierarchy', () => {
 		});
 		// No dependencies declared → none written (absent ≠ []).
 		expect(row?.misc?.hierarchy60).toBeUndefined();
+	});
+});
+
+describe('install: concurrent activations of ONE tld (RCX-237)', () => {
+	test('two activations of an entry with no registry row at once leave EXACTLY ONE row, both answering its id', async () => {
+		const entry = scratchHierarchyEntry({
+			tld: RACE_TLD,
+			name: 'ZZ Raced Land',
+			langSectionId,
+			realSectionTipo: null,
+		});
+		expect(await registryIdsOf(RACE_TLD)).toEqual([]);
+		// Several pairs: one unlucky interleaving is all the old check-then-create needed.
+		const outcomes = await Promise.all([
+			activateHierarchy(entry, USER_ID),
+			activateHierarchy(entry, USER_ID),
+			activateHierarchy(entry, USER_ID),
+			activateHierarchy(entry, USER_ID),
+		]);
+		const ids = await registryIdsOf(RACE_TLD);
+		expect(ids.length).toBe(1);
+		for (const outcome of outcomes) {
+			expect(outcome.errors).toEqual([]);
+			expect(outcome.sectionId).toBe(ids[0] ?? -1);
+		}
+		// Exactly one of them CREATED the row; the rest found it under the lock.
+		expect(outcomes.filter((outcome) => outcome.created).length).toBe(1);
 	});
 });
 
