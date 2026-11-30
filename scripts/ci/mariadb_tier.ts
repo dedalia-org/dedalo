@@ -205,6 +205,12 @@ export const ROW_CONTRACT: ReadonlyMap<string, RowContract> = new Map<string, Ro
 		},
 	],
 	[
+		'test/unit/public_tier_shared_table_skip_native.test.ts',
+		{
+			none: 'RCX-056 (2026-11-30, from the leg — not yet measured in ci:local): the public-tier reconcile DRY scan reads the suite targets (a missing zzpts table reads as empty) and writes nothing',
+		},
+	],
+	[
 		'test/unit/diffusion_row_size_native.test.ts',
 		{
 			none: "Its live legs calibrate the plan compile's row-width rule against the server: CREATE TABLE at the 65535-byte boundary (one accepted, one refused 1118) and DROP of those scratch tables — DDL only, no row is written",
