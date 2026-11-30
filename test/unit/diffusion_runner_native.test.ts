@@ -69,7 +69,7 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { sql } from '../../src/core/db/postgres.ts';
+import { runDetachedFromTransaction, sql } from '../../src/core/db/postgres.ts';
 import {
 	activityTable,
 	DECIDED_BY_RUNNER,
@@ -78,8 +78,10 @@ import {
 	REPUBLISHED_REASON,
 	registerNativeDiffusionSqlDelete,
 	resetNativeDiffusionSqlDeleteForTests,
-	retryPendingDiffusion,
+	type SettleProbes,
+	settlePendingRowForTests,
 } from '../../src/core/diffusion_bridge/diffusion_delete.ts';
+import { getSectionDiffusionTargets } from '../../src/core/diffusion_bridge/diffusion_map.ts';
 import { EXCLUSION_KEY, EXCLUSION_TOOL } from '../../src/diffusion/api/excluded_elements.ts';
 import {
 	checkpointJob,
@@ -456,6 +458,31 @@ describe('runJob — the sql element publishes into its OWN table on the suite M
 	}, 120_000);
 
 	// W7 review 2 #1: a republish settles the runner debt it outran.
+	/** Every ZZDIF dd1758 row out (W7 review 3 #5): a leg starts from its own rows only. */
+	async function sweepZzdifLedger(): Promise<void> {
+		await sql.unsafe(
+			`DELETE FROM "${activityTable()}" WHERE section_tipo = 'dd1758'
+			   AND relation->'dd1763'->0->>'section_tipo' = $1`,
+			[ZZDIF_SECTION],
+		);
+	}
+
+	/** One ledger row as the settle door reads it (ZZDIF_ELEMENT's dd1766 halves). */
+	function pendingOf(rowId: number, decidedBy: string | null) {
+		return {
+			section_id: rowId,
+			target_section: ZZDIF_SECTION,
+			target_id: String(ZZDIF_PUBLISHABLE_ID),
+			element_section: ZZDIF_ELEMENT.replace(/[0-9]+$/, '0'),
+			element_id: ZZDIF_ELEMENT.replace(/^[a-z]+/, ''),
+			decided_by: decidedBy,
+		};
+	}
+
+	/** The hostile verdict: the record reads deleted ('absent') at every probe. */
+	const ABSENT: SettleProbes['verdicts'] = async (_sectionTipo, ids) =>
+		new Map(ids.map((id) => [id, 'absent' as const]));
+
 	async function owedRow(
 		rowId: number,
 	): Promise<{ action: number; stamp: Record<string, unknown> }> {
@@ -478,6 +505,7 @@ describe('runJob — the sql element publishes into its OWN table on the suite M
 					id,
 				])) as unknown[]
 			).length > 0;
+		await sweepZzdifLedger();
 		// The debt a run decided for this record (a plan override / failed gate);
 		// the record is publishable again and the next run of the element writes it.
 		const rowId = await logDiffusionActivity({
@@ -510,8 +538,16 @@ describe('runJob — the sql element publishes into its OWN table on the suite M
 				[recordLevel],
 			);
 
+			// The settle door on THIS row only (W7 review 3 #5 — never the whole queue), with
+			// the most hostile verdict: the locked re-check reads the row superseded and
+			// removes nothing.
 			registerNativeDiffusionSqlDelete(executeSqlDeleteTargets);
-			await retryPendingDiffusion();
+			expect(
+				await settlePendingRowForTests(pendingOf(rowId, DECIDED_BY_RUNNER), {
+					verdicts: ABSENT,
+					targets: getSectionDiffusionTargets,
+				}),
+			).toBe(true);
 			expect(await tableHas(ZZDIF_PUBLISHABLE_ID), 'the retry removed a republished record').toBe(
 				true,
 			);
@@ -522,6 +558,72 @@ describe('runJob — the sql element publishes into its OWN table on the suite M
 				`DELETE FROM "${activityTable()}" WHERE section_tipo = 'dd1758' AND section_id IN ($1, $2)`,
 				[rowId, recordLevel],
 			);
+		}
+	}, 120_000);
+
+	test("W7 review 3 #1: a delete intent committed WHILE the unit writes is not the run's to settle — it stays owed and its settle removes the record", async () => {
+		const pool = getTargetPool(SQL_DATABASE);
+		sqlTablesCreated.add(SQL_PRIMARY_TABLE);
+		const tableHas = async (id: number): Promise<boolean> =>
+			(
+				(await pool.unsafe(`SELECT 1 FROM \`${SQL_PRIMARY_TABLE}\` WHERE section_id = ? LIMIT 1`, [
+					id,
+				])) as unknown[]
+			).length > 0;
+		await sweepZzdifLedger();
+		// The race: the unit has found the record present (existingSectionIds) and is
+		// writing it; a user deletes the record and the delete door's transaction
+		// commits its intent row on its OWN connection — before the unit's tail.
+		let intent: number | null = null;
+		const original = mediaIndex.applyTableState;
+		const deleteMidUnit = spyOn(mediaIndex, 'applyTableState').mockImplementation(
+			async (database, table, sectionTipo, published, unpublished) => {
+				if (intent === null && published.map(String).includes(String(ZZDIF_PUBLISHABLE_ID))) {
+					intent = await runDetachedFromTransaction(() =>
+						logDiffusionActivity({
+							sectionTipo: ZZDIF_SECTION,
+							sectionId: ZZDIF_PUBLISHABLE_ID,
+							elementTipo: ZZDIF_ELEMENT,
+							action: DIFFUSION_ACTION.unpublishPending,
+							userId: OWNER,
+						}),
+					);
+				}
+				return original(database, table, sectionTipo, published, unpublished);
+			},
+		);
+		try {
+			let run: DiffusionJobRow;
+			try {
+				run = await runSql();
+			} finally {
+				deleteMidUnit.mockRestore();
+			}
+			expect(run.state).toBe('completed');
+			if (intent === null)
+				throw new Error('the unit never published the record — no race was played');
+			const intentRow: number = intent;
+			expect(await tableHas(ZZDIF_PUBLISHABLE_ID)).toBe(true);
+			// The run settles only its OWN debt: the intent is still owed …
+			const owed = await owedRow(intentRow);
+			expect(owed.action).toBe(DIFFUSION_ACTION.unpublishPending);
+			expect(owed.stamp.superseded, 'the run superseded a delete it never decided').toBeUndefined();
+			// … so its settle (the record reads deleted) removes the public row.
+			registerNativeDiffusionSqlDelete(executeSqlDeleteTargets);
+			expect(
+				await settlePendingRowForTests(pendingOf(intentRow, null), {
+					verdicts: ABSENT,
+					targets: getSectionDiffusionTargets,
+				}),
+			).toBe(true);
+			expect(await tableHas(ZZDIF_PUBLISHABLE_ID), 'a deleted record stayed public').toBe(false);
+			expect((await owedRow(intentRow)).action).toBe(DIFFUSION_ACTION.unpublished);
+		} finally {
+			resetNativeDiffusionSqlDeleteForTests();
+			await sweepZzdifLedger();
+			// The record is not really deleted (the verdict was played): publish it back.
+			await runSql().catch(() => undefined);
+			await sweepZzdifLedger();
 		}
 	}, 120_000);
 });

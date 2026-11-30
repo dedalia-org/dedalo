@@ -716,12 +716,19 @@ export const REPUBLISHED_REASON =
 /**
  * A PUBLICATION SETTLES THE DEBT IT OUTRAN (W7 review 2 #1). The runner calls
  * this inside its fenced unit, with the rows it just wrote: every OWED dd1758
- * row of these records for THIS element is superseded, in the same transaction
- * as the write. Without it a runner-decided row (DECIDED_BY_RUNNER — probeRowOwed
- * never reads it 'live') outlived the republish, and the next retry REMOVED the
- * freshly published record. A record-level row (no element) is left alone: it
- * addresses every element, and this run published one. The stamp MERGES into
- * the retry object (attempts kept). Returns how many rows it superseded.
+ * row of these records for THIS element that a RUN decided is superseded, in
+ * the same transaction as the write. Without it a runner-decided row
+ * (DECIDED_BY_RUNNER — probeRowOwed never reads it 'live') outlived the
+ * republish, and the next retry REMOVED the freshly published record.
+ *
+ * ONLY the runner's own debt (W7 review 3 #1): a delete door's intent row can be
+ * committed WHILE this unit writes (the unit checked existence before), and this
+ * READ COMMITTED statement sees it — superseding it would leave a deleted record
+ * public with no debt anywhere. A matrix-decided row is settled by the matrix
+ * read at settle time (probeRowOwed 'live' → RESTORED_REASON), never here.
+ * A record-level row (no element) is left alone: it addresses every element,
+ * and this run published one. The stamp MERGES into the retry object (attempts
+ * kept). Returns how many rows it superseded.
  */
 export async function supersedeOwedUnpublishesOnPublish(
 	sectionTipo: string,
@@ -746,6 +753,7 @@ export async function supersedeOwedUnpublishesOnPublish(
 		     )
 		 WHERE section_tipo = 'dd1758'
 		   AND ${owed}
+		   AND misc->>'${DECIDED_BY_KEY}' = ${bind(DECIDED_BY_RUNNER)}
 		   AND relation->'dd1763'->0->>'section_tipo' = ${bind(sectionTipo)}
 		   AND relation->'dd1763'->0->>'section_id' IN (${ids})
 		   AND relation->'dd1766'->0->>'section_tipo' = ${bind(`${match[1]}0`)}
