@@ -84,6 +84,8 @@ export interface TxnResult {
   readonly outcome: 'done' | 'rolled_back' | 'failed';
   /** One of OUR sentences (never file content). */
   readonly reason?: string;
+  /** The web server's own configtest lines when it refused (web_txn.ts configtestLines): shown, never journaled. */
+  readonly configtestSaid?: readonly string[];
   readonly exit1?: number;
   readonly exit2?: number;
   readonly modsEnabled?: readonly string[];
@@ -188,6 +190,8 @@ export interface ActOutcome {
   readonly status: ActStatus;
   /** One line. Never a secret, never file content. */
   readonly detail: string;
+  /** What the program that refused printed (the web server's configtest), shown under the line as it said it. */
+  readonly said?: readonly string[];
 }
 
 export interface ActReport {
@@ -221,12 +225,15 @@ class StepError extends Error {
   readonly refused: boolean;
   readonly detail: Readonly<Record<string, unknown>>;
   readonly rolledBack: boolean;
-  constructor(message: string, options: { refused?: boolean; detail?: Record<string, unknown>; rolledBack?: boolean } = {}) {
+  /** Lines a program printed that the operator must see (a web server's configtest error): shown under the outcome, never journaled. */
+  readonly said: readonly string[];
+  constructor(message: string, options: { refused?: boolean; detail?: Record<string, unknown>; rolledBack?: boolean; said?: readonly string[] } = {}) {
     super(message);
     this.name = 'StepError';
     this.refused = options.refused ?? false;
     this.detail = options.detail ?? {};
     this.rolledBack = options.rolledBack ?? false;
+    this.said = options.said ?? [];
   }
 }
 
@@ -1037,6 +1044,7 @@ function settleTxn(result: TxnResult, detail: Record<string, unknown>): StepDone
   throw new StepError(result.reason ?? `the transaction ${result.outcome === 'rolled_back' ? 'was rolled back' : 'failed'}`, {
     rolledBack: result.outcome === 'rolled_back',
     detail: terms,
+    ...(result.configtestSaid === undefined ? {} : { said: result.configtestSaid }),
   });
 }
 
@@ -1097,14 +1105,21 @@ function fromPort(result: PortResult, what: string): StepDone {
   throw new StepError(result.reason ?? `${what} ${result.outcome}`, { refused: result.outcome === 'refused' });
 }
 
+/** A step that created something: its undo line, kept for a run that does not finish (printed newest first). */
+function undoneBy(state: RunState, done: StepDone, undo: string): StepDone {
+  if (done.outcome === 'done') state.undo.push(undo);
+  return done;
+}
+
 function step(ctx: ActContext, item: Item, action: InitAction, state: RunState): StepDone {
   switch (action.kind) {
     case 'group_add':
-      return createAccount(ctx, 'group', action.name, () => ctx.exec.groupAdd(action.name));
+      return undoneBy(state, createAccount(ctx, 'group', action.name, () => ctx.exec.groupAdd(action.name)), `groupdel ${action.name}`);
     case 'user_add_own':
-      return createAccount(ctx, 'user', action.name, () => ctx.exec.userAddOwnGroup(action.name, nologinShell(ctx)));
+      // userdel removes the account's own group with it (the group useradd --user-group made).
+      return undoneBy(state, createAccount(ctx, 'user', action.name, () => ctx.exec.userAddOwnGroup(action.name, nologinShell(ctx))), `userdel ${action.name}`);
     case 'user_add_in':
-      return createAccount(ctx, 'user', action.name, () => ctx.exec.userAddInGroup(action.name, action.group, nologinShell(ctx)));
+      return undoneBy(state, createAccount(ctx, 'user', action.name, () => ctx.exec.userAddInGroup(action.name, action.group, nologinShell(ctx))), `userdel ${action.name}`);
     case 'path_meta': {
       const done = pathMeta(ctx, item, action);
       if (done.outcome === 'done') {
@@ -1147,8 +1162,13 @@ function step(ctx: ActContext, item: Item, action: InitAction, state: RunState):
       commitTrees(ctx, state);
       return done;
     }
-    case 'engine_group':
-      return engineGroupStep(ctx, action);
+    case 'engine_group': {
+      const done = engineGroupStep(ctx, action);
+      // Pushed oldest first (printed reversed): the member leaves before the group goes.
+      if (done.detail?.created === true) state.undo.push(`groupdel ${action.group}`);
+      if (done.detail?.joined === true) state.undo.push(`gpasswd -d ${action.user} ${action.group}`);
+      return done;
+    }
     case 'mariadb_account':
       return mariadbAccount(ctx, action);
     case 'v2_env':
@@ -1268,13 +1288,14 @@ export function executeItems(items: readonly Item[], ctx: ActContext): ActReport
       } catch {
         ctx.journal.append(item.id, phase, { reason: 'the failure detail is not journalable; see the output' });
       }
-      outcomes.push({ item: item.id, status: failure.refused ? 'refused' : phase, detail: failure.message });
+      outcomes.push({ item: item.id, status: failure.refused ? 'refused' : phase, detail: failure.message, ...(failure.said.length > 0 ? { said: failure.said } : {}) });
       exit = failure.refused ? EXIT_REFUSED : EXIT_FAILED;
       for (const line of restoreTrees(ctx, state)) outcomes.push({ item: item.id, status: 'rolled_back', detail: line });
     }
   }
   if (exit === EXIT_OK) commitTrees(ctx, state);
-  return { ok: exit === EXIT_OK, exit, outcomes, undoIfAbandoned: exit === EXIT_OK ? [] : [...state.undo] };
+  // Newest first: what a later step built on (an account in a group) is taken back before it.
+  return { ok: exit === EXIT_OK, exit, outcomes, undoIfAbandoned: exit === EXIT_OK ? [] : [...state.undo].reverse() };
 }
 
 /**

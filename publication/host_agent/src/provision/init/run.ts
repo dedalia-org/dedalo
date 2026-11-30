@@ -1919,6 +1919,10 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
         const line = `[${outcome.status}] ${outcome.item}: ${outcome.detail}`;
         if (outcome.status === 'failed' || outcome.status === 'refused' || outcome.status === 'rolled_back') sinks.err(line);
         else sinks.out(line);
+        if ((outcome.said?.length ?? 0) > 0) {
+          sinks.err('    the web server\'s configuration test said:');
+          for (const said of outcome.said ?? []) sinks.err(`      ${said}`);
+        }
       }
     }
 

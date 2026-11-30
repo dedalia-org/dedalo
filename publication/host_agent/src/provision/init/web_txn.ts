@@ -70,6 +70,11 @@ export interface MapSeedRequest {
 export interface TxnResult {
   readonly outcome: 'done' | 'rolled_back' | 'failed';
   readonly reason?: string;
+  /**
+   * What the web server's configtest printed when it refused (C9 S4 F6: the rollback said only
+   * "exit 1", never why): its own lines, for the operator's screen — never journaled.
+   */
+  readonly configtestSaid?: readonly string[];
   readonly exit1?: number;
   readonly exit2?: number;
   readonly modsEnabled?: readonly string[];
@@ -155,6 +160,20 @@ function removeCreated(io: InitIo, path: string): void {
   io.removeInitTemp(temp);
 }
 
+/** How many of the configtest's own lines the screen shows, and how long each may be. */
+const CONFIGTEST_LINES = 8;
+const CONFIGTEST_LINE_CHARS = 300;
+
+/** The configtest's own words (stderr, then stdout): non-empty lines, control characters removed, capped. */
+export function configtestLines(result: { readonly stdout: string; readonly stderr: string }): string[] {
+  return `${result.stderr}\n${result.stdout}`
+    .split('\n')
+    .map(line => line.replace(/[\x00-\x1f\x7f]/g, ' ').trim())
+    .filter(line => line !== '' && !/^Syntax OK$|test is successful$/.test(line))
+    .slice(0, CONFIGTEST_LINES)
+    .map(line => (line.length > CONFIGTEST_LINE_CHARS ? `${line.slice(0, CONFIGTEST_LINE_CHARS)}…` : line));
+}
+
 /**
  * Configtest, then reload with the active poll. `restore` puts every touched file back (and
  * relabels); it runs on a failing configtest (then configtest again) and on a unit that dies at the
@@ -166,10 +185,13 @@ function testAndReload(ports: WebTxnPorts, restore: () => void, extra: Partial<T
     restore();
     onFail();
     const again = ports.exec.webConfigtest(ports.web.bin, ports.web.server);
+    // Failing again with the previous file: the error is not in init's lines (another file, C9 S4 F6).
+    const before = again.code === 0 ? '' : '. The configuration was already broken before this change: the configtest fails with the previous file too, so the error below is not in the lines init added — fix it, then run init again';
     return {
       ...extra,
       outcome: 'rolled_back',
-      reason: `the configtest failed with the new file (exit ${first.code}); the previous file was restored (configtest after the restore: exit ${again.code}); nothing was reloaded`,
+      reason: `the configtest failed with the new file (exit ${first.code}); the previous file was restored (configtest after the restore: exit ${again.code}); nothing was reloaded${before}`,
+      configtestSaid: configtestLines(first),
       exit1: first.code,
       exit2: again.code,
     };

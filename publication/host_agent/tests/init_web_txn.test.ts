@@ -8,7 +8,7 @@ import { describe, expect, test } from 'bun:test';
 import { derive } from '../src/provision/layout';
 import type { HostDeclaration } from '../src/provision/layout';
 import type { WebTxnPorts } from '../src/provision/init/web_txn';
-import { editOperatorFile, handMapLines, seedNginxMap, sha256 } from '../src/provision/init/web_txn';
+import { configtestLines, editOperatorFile, handMapLines, seedNginxMap, sha256 } from '../src/provision/init/web_txn';
 import { insertApacheReference } from '../src/provision/init/web_edit';
 import { NGINX_MAP_PINS, envelopePcre, parseNginxMap } from '../src/rules/directives';
 import { renderHostMap } from '../src/rules/host_map';
@@ -99,6 +99,33 @@ describe('editOperatorFile', () => {
     expect(host.calls.filter(call => call === 'configtest apache')).toHaveLength(2);
     expect(host.calls).not.toContain('reload apache2');
     expect(host.lockIo.heldBySelf(webLock(ports))).toBeNull();
+  });
+
+  // C9 S4 F6: the rollback said "exit 1" and never why; a break in ANOTHER file looked like init's.
+  test("C9: the configtest's own lines come with the rollback; a configuration already broken before the change is said to be", () => {
+    const { host, ports } = world();
+    host.configtestBreakers.push('BROKEN');
+    const ours = editOperatorFile(edit(`${TEXT}BROKEN\n`), ports);
+    expect(ours.configtestSaid).toEqual(['configtest apache: syntax error (a breaker is in the tree)']);
+    expect(ours.reason).not.toContain('already broken');
+    // Another file breaks the tree: the restore does not cure it.
+    const other = world();
+    other.host.configtestBreakers.push('InvalidDirectiveC9');
+    other.host.seedFile('/etc/apache2/conf-enabled/zz-c9-break.conf', 'InvalidDirectiveC9\n');
+    const theirs = editOperatorFile(edit(), other.ports);
+    expect(theirs).toMatchObject({ outcome: 'rolled_back', exit1: 1, exit2: 1 });
+    expect(theirs.reason).toContain('The configuration was already broken before this change: the configtest fails with the previous file too, so the error below is not in the lines init added');
+    expect(theirs.configtestSaid?.length).toBe(1);
+  });
+
+  test('configtestLines: the web server\'s words, control characters out, capped in count and length, "Syntax OK" dropped', () => {
+    expect(configtestLines({ stdout: 'Syntax OK\n', stderr: "AH00526: Syntax error on line 1 of /etc/httpd/conf.d/zz.conf:\nInvalid command 'X\u001b[31m', perhaps misspelled\n\n" })).toEqual([
+      'AH00526: Syntax error on line 1 of /etc/httpd/conf.d/zz.conf:',
+      "Invalid command 'X [31m', perhaps misspelled",
+    ]);
+    const many = configtestLines({ stdout: '', stderr: Array.from({ length: 20 }, (_, i) => `${i}`.padEnd(400, 'x')).join('\n') });
+    expect(many).toHaveLength(8);
+    expect(many.every(line => line.length <= 301)).toBe(true);
   });
 
   test('the master dies at the reload (the EL AVC case): restore, configtest, restart, rolled_back{reload}', () => {

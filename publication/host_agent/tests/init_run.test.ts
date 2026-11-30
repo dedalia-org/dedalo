@@ -4596,6 +4596,18 @@ describe('C6 campaign shape (Ubuntu 24.04 S1): a work system with NO publication
      * It was reported as "MariaDB refused it", and the next run asked "MariaDB refused it in an
      * earlier run" with "by hand" recommended (typed SQL and a password). Not reached is not refused.
      */
+    test("C9 S4 F6: a vhost edit the configtest refuses is rolled back, and the screen shows what the web server's configtest said", async () => {
+      const w = campaignHost();
+      w.host.configtestBreakers.push(MARKER);
+      w.prompter = scriptedPrompter(CAMPAIGN_OPERATOR(w));
+      expect(await init(w, firstRun(w, NO_DATABASES as DraftDeclaration))).toBe(EXIT.FAILED);
+      const at = w.err.findIndex(line => line.startsWith(`[rolled_back] ${vhostId(w)}: the configtest failed with the new file`));
+      expect(at).toBeGreaterThan(-1);
+      expect(w.err.slice(at + 1, at + 3)).toEqual(["    the web server's configuration test said:", '      configtest apache: syntax error (a breaker is in the tree)']);
+      // Never journaled: the web server's words may quote a configuration line.
+      expect(w.host.body(JOURNAL)).not.toContain('a breaker is in the tree');
+    });
+
     describe('C9 S2 F2: MariaDB not running when the account is created (ERROR 2002) is not a refusal', () => {
       const NOT_REACHED = { code: 1, stdout: '', stderr: 'ERROR 2002' };
       async function stoppedOnce(): Promise<World> {
@@ -4826,6 +4838,12 @@ describe('C6: the shared media root under a home the agent cannot enter (0750) â
     const block = w.out.slice(at).join('\n');
     expect(block).toContain('$ setfacl -m u:test_agent:x /home/ded_museo');
     expect(block).not.toContain('does not exist yet');
+    // C9 S3 F5: the exit-4 screen says how to take back what this run created, newest first.
+    const undoAt = w.out.indexOf('to undo what this run changed â€” ONLY if you abandon the install (a re-run keeps these changes and goes on; do not run them to finish):');
+    expect(undoAt).toBeGreaterThan(-1);
+    const undo = w.out.slice(undoAt + 1).filter(line => line.startsWith('  $ ')).map(line => line.slice(4));
+    // Every account and group this run created (groupadd dedalo_pubhost, test_v2; useradd test_agent, test_v2, test_v1), newest first.
+    expect(undo.filter(line => /^(userdel|groupdel|gpasswd) /.test(line))).toEqual(['userdel test_v1', 'userdel test_v2', 'userdel test_agent', 'groupdel test_v2', 'groupdel dedalo_pubhost']);
   });
 
   test('once the ACL is granted the next run SEES it (asked of the system as the agent): right, never asked for again', async () => {
