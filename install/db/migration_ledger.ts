@@ -105,7 +105,10 @@ const COMPATIBLE_SHAPES: readonly RegExp[] = [
 	/^DROP INDEX (?:CONCURRENTLY )?IF EXISTS [a-z0-9_."]+(?: ?, ?[a-z0-9_."]+)*$/i,
 	/^ANALYZE(?: [a-z0-9_."]+(?: ?\( ?[a-z0-9_" ,]+\))?)?$/i,
 	/^COMMENT ON [^;]+$/i,
-	/^CREATE TABLE IF NOT EXISTS [^;]+$/i,
+	// a plain new-table definition only: a column list first, and never a
+	// partition of / child of an existing table (its writes and reads change)
+	// nor a CREATE TABLE … AS (RCX-239)
+	/^CREATE TABLE IF NOT EXISTS [a-z0-9_."]+ ?\((?![^;]*\b(?:AS|INHERITS|PARTITION OF)\b)[^;]+$/i,
 	// a new sequence (the id / section_id default of a new table) and its
 	// ownership by that table's column: neither touches an existing object's
 	// reads or writes (0016_matrix_pending_task.sql)
@@ -147,14 +150,27 @@ function commentToken(sql: string, at: number): Token | null | undefined {
 	return end === -1 ? null : { text: ' ', end: end + 2 };
 }
 
-/** One token at `at`: a comment (→ space), a quoted run (→ its empty quotes), or one char. */
+/**
+ * One token at `at`: a comment (→ space), a quoted run (→ its empty quotes), or
+ * one char. Null (not provable) for an E-string — `E'…'` takes backslash
+ * escapes this lexer does not read, so `E'\''; DROP …` would hide a statement
+ * inside what it took for a literal (RCX-239).
+ */
 function skipToken(sql: string, at: number): Token | null {
 	const comment = commentToken(sql, at);
 	if (comment !== undefined) return comment;
 	const quote = sql[at] as string;
 	if (quote !== "'" && quote !== '"') return { text: quote, end: at + 1 };
+	if (quote === "'" && isEscapeStringPrefix(sql, at)) return null;
 	const end = closingQuote(sql, at + 1, quote);
 	return end === -1 ? null : { text: quote + quote, end: end + 1 };
+}
+
+/** Is the `'` at `at` opened by an `E`/`e` prefix (not the tail of a longer identifier)? */
+function isEscapeStringPrefix(sql: string, at: number): boolean {
+	const prefix = sql[at - 1];
+	if (prefix !== 'E' && prefix !== 'e') return false;
+	return !/[\p{L}\p{N}_$]/u.test(sql[at - 2] ?? '');
 }
 
 /** The index of the quote closing a run opened before `from` (a doubled quote is an escape). */
@@ -174,10 +190,11 @@ export function migrationStatements(sql: string): string[] {
 
 /**
  * Is every statement of `sql` a compatible shape? A dollar-quoted body (a
- * function, a DO block) is never provable — its inside is not lexed.
+ * function, a DO block) is never provable — its inside is not lexed. Any tag
+ * Postgres accepts counts, digits and non-ASCII letters included (`$a1$`).
  */
 export function isProvablyCompatible(sql: string): boolean {
-	if (/\$[a-z_]*\$/i.test(sql) || blankCommentsAndLiterals(sql) === null) return false;
+	if (/\$[\p{L}\p{N}_]*\$/u.test(sql) || blankCommentsAndLiterals(sql) === null) return false;
 	const statements = migrationStatements(sql);
 	return (
 		statements.length > 0 &&

@@ -166,6 +166,19 @@ describe('migration content-hash tripwire — install/db/migrations.lock.json', 
 			'CREATE SEQUENCE IF NOT EXISTS public.x_seq OWNED BY public.matrix.id;',
 			'ALTER SEQUENCE public.x_seq RESTART WITH 1;',
 			'ALTER SEQUENCE public.x_seq OWNED BY public.x.id, RESTART;',
+			// RCX-239: an E-string takes backslash escapes the lexer does not —
+			// Postgres reads E'\'' as one literal, then runs the DROP
+			"COMMENT ON TABLE matrix IS E'\\''; DROP TABLE matrix_x; --'",
+			"COMMENT ON TABLE matrix IS e'\\''; DROP TABLE matrix_x; --'",
+			// a digit-bearing dollar tag is still a dollar-quoted (unlexed) body:
+			// Postgres reads $q1$'$q1$ as the literal ', then runs the DROP
+			"COMMENT ON TABLE t IS $q1$'$q1$; DROP TABLE matrix_x; --'",
+			'DO $a1$ BEGIN DROP TABLE matrix_x; END $a1$;',
+			// a new table that changes an existing one's reads/writes, or is not a plain definition
+			'CREATE TABLE IF NOT EXISTS matrix_p PARTITION OF matrix FOR VALUES IN (1);',
+			'CREATE TABLE IF NOT EXISTS matrix_copy AS SELECT * FROM matrix;',
+			'CREATE TABLE IF NOT EXISTS matrix_copy (id, data) AS SELECT id, data FROM matrix;',
+			'CREATE TABLE IF NOT EXISTS matrix_child (x int) INHERITS (matrix);',
 		]) {
 			expect(isProvablyCompatible(incompatible), incompatible).toBe(false);
 		}
