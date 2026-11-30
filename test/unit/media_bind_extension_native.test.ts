@@ -32,10 +32,14 @@
  *  B. the posterframe bind refuses non-raster bytes under any name; nothing lands.
  *  C. the ingest refuses a declaration contradicting the staged name; the
  *     staged file stays put.
- *  D. the dd655 containment attack → request.invalid_tipo, through BOTH media
- *     context builders: the component-API handler (move_file_to_dir) and the
- *     media TOOL door (tool_request → tool_media_versions → resolveMediaToolContext),
- *     each with its in-section control.
+ *  D. the dd655 containment attack, through BOTH media context builders, each
+ *     with its in-section control: the component-API builder in READ posture
+ *     (resolveMediaActionContext minLevel 1 — the write door's membership step is
+ *     not asked on a read, so the builder's own containment answers
+ *     request.invalid_tipo), the media TOOL door (tool_request →
+ *     tool_media_versions → resolveMediaToolContext → request.invalid_tipo), and
+ *     a WRITE action (move_file_to_dir) which the write door's step 4b refuses
+ *     first (request.invalid_data).
  *  E. an off-list DEDALO_AV_POSTERFRAME_EXTENSION STOPS THE BOOT (config import
  *     throws, naming the key) — it never reaches the read path, where every av/3d
  *     emit builds the posterframe URL. The in-process backstop in
@@ -43,7 +47,7 @@
  *     was validated at load) and answers internal.invariant if it ever is.
  *
  * Mutants (each red): containment call removed from resolveMediaToolContext (D2);
- * from media_action_context (D1); `choices` dropped from the catalog entry or
+ * from media_action_context (D1, the read-posture leg); `choices` dropped from the catalog entry or
  * ignored by readString (E).
  */
 
@@ -54,6 +58,7 @@ import { config } from '../../src/config/config.ts';
 import type { ApiRequestContext } from '../../src/core/api/handler_context.ts';
 import { component3dApiActions } from '../../src/core/api/handlers/dd_component_3d_api.ts';
 import { toolsApiActions } from '../../src/core/api/handlers/dd_tools_api.ts';
+import { resolveMediaActionContext } from '../../src/core/api/handlers/media_action_context.ts';
 import { isMediaModel, type MediaModel, mediaTypeOf } from '../../src/core/concepts/media.ts';
 import type { Rqo } from '../../src/core/concepts/rqo.ts';
 import { deleteMatrixRecord } from '../../src/core/db/matrix_write.ts';
@@ -330,6 +335,43 @@ describe.if(DB_READY)(
 			await assertMediaComponentOfSection(AUTHZ_3D, AUTHZ_SECTION);
 			const refusal = await refusalOf(assertMediaComponentOfSection(AUTHZ_3D, PRESET_SECTION));
 			expect(refusal.code).toBe('request.invalid_tipo');
+		});
+
+		test('D1. the component-API builder in READ posture (minLevel 1 — write door step 4b not asked): the dd655 preset with a foreign component_3d → request.invalid_tipo; the in-section record resolves', async () => {
+			// The superuser passes every record gate and a read never asks the
+			// membership law, so media_action_context's OWN containment is the only
+			// thing that can refuse here — remove that call and this resolves.
+			const principal: Principal = await resolvePrincipal(-1);
+			const context = {
+				requestId: 'media-bind-read',
+				clientIp: '127.0.0.1',
+				session: {
+					userId: principal.userId,
+					username: `zzauthz_${principal.userId}`,
+					isGlobalAdmin: principal.isGlobalAdmin,
+					csrfToken: 'x',
+					applicationLang: null,
+					dataLang: null,
+				} as Session,
+				csrfCandidate: null,
+				principal,
+			} as ApiRequestContext;
+			const resolveFor = (sectionTipo: string, sectionId: number) =>
+				resolveMediaActionContext(
+					{
+						action: 'get_media_streams',
+						source: { section_tipo: sectionTipo, tipo: AUTHZ_3D, section_id: sectionId },
+					} as unknown as Rqo,
+					context,
+					1,
+					'component_3d',
+					'media-bind-read',
+				);
+			const refusal = await refusalOf(resolveFor(PRESET_SECTION, presetId));
+			expect(refusal.code).toBe('request.invalid_tipo');
+			const resolved = await resolveFor(AUTHZ_SECTION, ownId);
+			expect(resolved.grant.componentTipo).toBe(AUTHZ_3D);
+			expect(resolved.grant.mode).toBe('read');
 		});
 
 		// The record write door (write_door.ts step 4b, the section-membership law)
