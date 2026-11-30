@@ -2315,6 +2315,31 @@ describe('the kit install.sh was given: offered for removal once the install con
       expect(bare.out.join('\n')).not.toContain(INIT_RULES);
     });
 
+    // Review 5efca2cddb..1f2927897d #4: a run refused by the footgun guards or by INIT_BASE's
+    // ancestry took the instance lock in its `finally` (mkdir + owner record as root, under the
+    // chain it had just refused to trust) to withdraw the file. It touches nothing.
+    test('a run refused by the footgun guards or by refused.trust takes no lock, writes no owner record and leaves the file', async () => {
+      const footgun = staged();
+      footgun.proc.set('/proc/self/environ', 'PATH=/usr/bin\0BUN_OPTIONS=--preload x\0');
+      const trust = staged();
+      // the Bun, the code and the working directory elsewhere (trusted): only INIT_BASE's chain fails
+      const away = trust.world as { -readonly [K in keyof InitWorld]: InitWorld[K] };
+      away.execPath = '/opt/run/bun';
+      away.codeDir = '/opt/run/init';
+      away.cwd = '/opt/run';
+      trust.host.seedFile('/opt/run/bun', '', 0o755);
+      trust.host.seedDir('/opt/run/init');
+      trust.proc.set('/proc/self/cmdline', '/opt/run/bun\0--no-env-file\0--no-install\0--config=/opt/run/empty.bunfig.toml\0cli.ts\0init\0test\0');
+      trust.host.entries.set('/var/lib', { type: 'dir', uid: 1000, gid: 1000, mode: 0o755, body: '' });
+      for (const [w, id] of [[trust, 'refused.trust'], [footgun, 'refused.start']] as const) {
+        expect(await init(w, [...firstRun(w, DRAFT), '--questions']), id).toBe(EXIT.REFUSED);
+        expect(w.err.join('\n'), id).toContain(id === 'refused.start' ? 'BUN_OPTIONS' : "INIT_BASE '/var/lib/dedalo_publication_host_init'");
+        expect(w.host.body(INIT_RULES), id).toBe(INIT_RULES_TEXT);
+        expect(w.host.calls.filter(call => /lock|removeOperatorFile|fagenrules/.test(call)), id).toEqual([]);
+        expect(w.host.lockIo.calls, id).toEqual([]); // the lock door: no mkdir, no open, no owner record
+      }
+    });
+
     test('a census while another run holds the instance leaves the file: that run may be running by it', async () => {
       const w = staged();
       const holder = acquireInstanceLockSync('test', 'ex', { base: w.world.initBase, io: w.world.lock, verb: 'init', uid: w.world.root.uid, gid: w.world.root.gid });

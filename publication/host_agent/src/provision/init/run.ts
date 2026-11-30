@@ -1681,11 +1681,12 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
   let journalOfRun: Journal | null = null;
   // The install converged and its stage was removed: what a Ctrl-C after that point may truthfully say.
   let converged = false;
-  // The host this run acts on, once it is known: the way out withdraws the guided install's rule file there.
+  // The host this run acts on, once its guards passed: the way out withdraws the guided install's
+  // rule file there. Never before (review 5efca2cddb..1f2927897d #4): a run refused by the footgun
+  // guards or by INIT_BASE's ancestry takes no lock and touches no file under a chain it refused.
   let worldOfRun: InitWorld | null = null;
   try {
     const world = deps.world();
-    worldOfRun = world;
     // 1. The footgun guards, before any other work.
     const guards = footgunProblems(world);
     if (guards.length > 0) throw refuse('refused.start', ...guards.map(line => `provision init: ${line} — ${HANDOVER_HINT}`));
@@ -1693,6 +1694,7 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     // 2. INIT_BASE's ancestry, then the instance lock (dry run: a peek).
     const ancestry = judgeAncestors(`INIT_BASE '${world.initBase}'`, join(world.initBase, args.instance), world.trustRoot, p => world.fs.lstat(p), world.root.uid, new Set());
     if (ancestry.length > 0) throw refuse('refused.trust', ...ancestry.map(line => `provision init: ${line}`));
+    worldOfRun = world;
     const initDir = join(world.initBase, args.instance);
     // No TTY without --yes IS a dry run (spec §1.2): no lock taken, no journal, nothing written.
     const dry = args.dryRun || (!world.prompter.interactive && !args.yes);
