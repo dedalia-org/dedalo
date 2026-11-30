@@ -223,7 +223,7 @@ describe('the int4 law on a TM history pin (RCX-180)', () => {
 			const count = await countTimeMachineData(
 				tmRqo({ filter_by_locators: [{ section_tipo: 'test3', section_id: id }] }),
 			);
-			expect(count).toBe(own?.n);
+			expect(count).toBe(Number(own?.n));
 		} finally {
 			await cleanScratchRecord('test3', id);
 			await sweepRecordActivityRows('test3', [id]);
