@@ -142,6 +142,12 @@ export const ALREADY_REGISTERED = /already registered\. Use `replace`/;
  * before — by hand, or by a run whose journal is gone. Nothing to do, and never a failure.
  */
 export const SAME_AGENT_REGISTERED = /is already registered with this same agent/;
+/**
+ * The proof's own closing line (scripts/publication_host_pair.ts, `--dry-run`). True of the proof
+ * alone: when the real pairing follows it is not relayed (C8 S1 F7: it read as if the pairing
+ * had been a dry run).
+ */
+export const PROOF_CLOSING = /^\[publication_host_pair\] --dry-run: nothing was kept\b/;
 export const TWIN_REGISTERED = /this agent is already registered as '([a-z][a-z0-9_]{1,31})'/;
 /** The pairing CLI's exit codes (scripts/publication_host_pair.ts EXIT). */
 const PAIR_EXIT = Object.freeze({ ok: 0, usage: 2, refused: 3, failed: 4 });
@@ -687,6 +693,12 @@ export type PairOutcome =
   | { readonly kind: 'refused'; readonly lines: readonly string[] }
   | { readonly kind: 'failed'; readonly reason: string; readonly lines: readonly string[] };
 
+/** One run's lines as relayed: a successful proof the real pairing follows loses its closing line (PROOF_CLOSING). */
+function relayed(lines: readonly string[], run: { readonly dryRun: boolean; readonly dryRunOnly: boolean; readonly code: number }): readonly string[] {
+  const proofThenReal = run.dryRun && !run.dryRunOnly && run.code === PAIR_EXIT.ok;
+  return proofThenReal ? lines.filter(line => !PROOF_CLOSING.test(line)) : lines;
+}
+
 /** The child's output, sanitized, the token replaced, empty lines dropped. */
 function childLines(stdout: string, stderr: string, token: string, sanitize: (line: string) => string): string[] {
   return `${stdout}\n${stderr}`
@@ -722,7 +734,7 @@ export function pairOneMachine(
       return { kind: 'refused', lines: [...collected, ...childLines(message, '', token, ports.sanitize)] };
     }
     const lines = childLines(result.stdout, result.stderr, token, ports.sanitize);
-    collected.push(...lines);
+    collected.push(...relayed(lines, { dryRun, dryRunOnly: options.dryRunOnly === true, code: result.code }));
     if (result.code === PAIR_EXIT.ok) continue;
     const text = lines.join('\n');
     if (result.code === PAIR_EXIT.refused) {

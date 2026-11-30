@@ -367,12 +367,16 @@ describe('pairOneMachine (spec §6 B5 steps 4-5)', () => {
     expect(outcome.kind).toBe('done');
     expect(r.calls.map(c => c.dryRun)).toEqual([true, false]);
     expect(r.calls.every(c => c.token === TOKEN)).toBe(true);
-    expect(outcome.lines).toHaveLength(3);
+    // C8 S1 F7: the proof's own closing line ("--dry-run: nothing was kept") read as if the real
+    // pairing had been a dry run: a real pairing follows the proof, so it is not relayed.
+    expect(outcome.lines).toEqual([`${TAG} pairing proved`, `${TAG} added 'museum_org'`]);
   });
 
-  test('dryRunOnly stops after the proof', () => {
-    const r = runner([{ code: 0, stdout: 'ok', stderr: '' }]);
-    expect(pairOneMachine(INV, UNIX, r.ports, { dryRunOnly: true }).kind).toBe('done');
+  test('dryRunOnly stops after the proof — and then its closing line IS the truth, and is kept', () => {
+    const r = runner([{ code: 0, stdout: `${TAG} pairing proved\n${TAG} --dry-run: nothing was kept (the proof's transient staging was removed).`, stderr: '' }]);
+    const outcome = pairOneMachine(INV, UNIX, r.ports, { dryRunOnly: true });
+    expect(outcome.kind).toBe('done');
+    expect(outcome.lines).toContain(`${TAG} --dry-run: nothing was kept (the proof's transient staging was removed).`);
     expect(r.calls.map(c => c.dryRun)).toEqual([true]);
   });
 
