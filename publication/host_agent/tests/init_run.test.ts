@@ -4813,6 +4813,21 @@ describe('C6: the shared media root under a home the agent cannot enter (0750) �
     expect(w.out.join('\n')).toContain("instance 'test' converged");
   });
 
+  // C9 S3 F5 / S1 F5 / S4 F5: a run that CREATED the agent's account, then failed at a later change,
+  // still said "the account … does not exist yet" and printed no setfacl line — they came a run later.
+  test('a run that created the account and then FAILED judges the item on the host it left: the lines are printed, never "does not exist yet"', async () => {
+    const w = mediaHost();
+    w.reloadKills = (unit) => unit === 'apache2';
+    useOperator(w);
+    expect(await init(w, firstRun(w, mediaDraft))).toBe(EXIT.FAILED);
+    expect(w.host.users.has('test_agent')).toBe(true);
+    const at = w.out.findIndex(line => line.startsWith('needs your action ('));
+    expect(at).toBeGreaterThan(-1);
+    const block = w.out.slice(at).join('\n');
+    expect(block).toContain('$ setfacl -m u:test_agent:x /home/ded_museo');
+    expect(block).not.toContain('does not exist yet');
+  });
+
   test('once the ACL is granted the next run SEES it (asked of the system as the agent): right, never asked for again', async () => {
     const w = mediaHost();
     useOperator(w);

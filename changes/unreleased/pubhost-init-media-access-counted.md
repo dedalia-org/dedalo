@@ -11,3 +11,6 @@ from the install's own working directory, which the agent's account may not ente
 program it used reported that as a failure. It now runs from `/`, and the system's answer
 decides at every directory, access lists included
 ([`account.media_access`](./install/publication_host_troubleshooting.md#init-account-media-access)).
+
+A run that created the agent's account and then stopped at a later change also prints those
+lines now, instead of saying the account did not exist yet.

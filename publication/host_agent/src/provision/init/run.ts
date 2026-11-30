@@ -1947,7 +1947,7 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     // and commands, and how to run init again once they are done (rerun.env is read NOW: this run's
     // keep_ref may just have written it).
     // The host as this run left it, read again whole (the declaration it wrote, the journal it kept).
-    const stillNeeded = needsActionAfter(needsAction, runnable.length > 0 && report.ok, () => compute(world, readInputs(world, args, initDir, journal, lockState), observe(), answers).items);
+    const stillNeeded = needsActionAfter(needsAction, report.outcomes.some(outcome => outcome.status === 'done'), () => compute(world, readInputs(world, args, initDir, journal, lockState), observe(), answers).items);
     if (stillNeeded.length > 0) for (const line of renderNeedsAction(stillNeeded, rerun())) sinks.out(line);
     if (!report.ok) return report.exit;
     const requiredOpen = stillOpen.filter(item => !item.optional);
@@ -2138,7 +2138,8 @@ function openDecisionLines(open: readonly Item[], rerun: string): string[] {
  * F1): judged again on the host as it is now — an item may hang on what this run created (the
  * agent's account: the setfacl lines name it, and the kernel can be asked as it only now). One
  * that is right now is gone; the rest carry what is true after the run. A run that changed nothing
- * shows them as judged.
+ * shows them as judged. A run that FAILED after changing something is judged again too (C9 S3 F5:
+ * it created the agent's account, failed later, and still said the account did not exist yet).
  */
 function needsActionAfter(needsAction: readonly Item[], changed: boolean, rejudge: () => readonly Item[]): readonly Item[] {
   if (needsAction.length === 0 || !changed) return needsAction;
