@@ -120,6 +120,12 @@ export interface PublicTierScan {
 	missing: PublicTierMissing[];
 	/** MariaDB databases that did not answer (their rows could not be compared). */
 	unreachable: string[];
+	/**
+	 * RCX-056: source tables more than one section claims (`db|table: A, B`) —
+	 * keyed (section_id, lang) only, their rows cannot be attributed to one
+	 * section, so they are neither compared nor applied. An ontology defect.
+	 */
+	shared_tables: string[];
 	/** dd1758 unpublish_pending rows still retryable. */
 	pending_debt: number;
 	/** dd1758 rows no retry can settle (reason in misc.dd1758_retry.terminal). */
@@ -262,6 +268,31 @@ async function debtCounts(
 	return counts;
 }
 
+/** The target's tables to scan: its globals always, its source table unless shared (RCX-056). */
+function scannableTablesOf(
+	scan: PublicTierScan,
+	target: DiffusionSqlTarget,
+	sectionTipo: string,
+): ReturnType<typeof sqlTablesOf> {
+	const shared = skipSharedSource(scan, target, sectionTipo);
+	return sqlTablesOf(target).filter((table) => table.global || !shared);
+}
+
+/** RCX-056: a source table other sections also claim is reported once, never scanned. */
+function skipSharedSource(
+	scan: PublicTierScan,
+	target: DiffusionSqlTarget,
+	sectionTipo: string,
+): boolean {
+	if (target.shared_with === undefined || target.shared_with.length === 0) return false;
+	const line = `${target.database_name}|${target.table_name}`;
+	if (!scan.shared_tables.some((entry) => entry.startsWith(`${line}:`))) {
+		const sections = [sectionTipo, ...target.shared_with].sort();
+		scan.shared_tables.push(`${line}: claimed by ${sections.join(', ')}`);
+	}
+	return true;
+}
+
 /**
  * THE DRY RUN: compare every tier store against the matrix. Writes nothing.
  */
@@ -271,6 +302,7 @@ export async function scanPublicTier(scope?: readonly string[]): Promise<PublicT
 		ghosts: [],
 		missing: [],
 		unreachable: [],
+		shared_tables: [],
 		pending_debt: 0,
 		terminal_debt: 0,
 		examined: { targets: 0, markers: 0, mariadb_rows: 0, files: 0 },
@@ -348,7 +380,7 @@ export async function scanPublicTier(scope?: readonly string[]): Promise<PublicT
 			if (target.type === 'sql' || target.type === 'socrata') {
 				if (target.database_name === '' || target.table_name === '') continue; // terminal, on the ledger
 				const written = globalWrittenProbe(planOf, target, sectionTipo);
-				for (const table of sqlTablesOf(target)) {
+				for (const table of scannableTablesOf(scan, target, sectionTipo)) {
 					await scanSqlTable(scan, {
 						database: target.database_name,
 						table: table.name,

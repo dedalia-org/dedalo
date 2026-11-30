@@ -97,6 +97,7 @@ import {
 	type RdfCompileContext,
 	rdfLinkErrors,
 } from './rdf_compile.ts';
+import { sourceTableOwnerErrors } from './source_table_owners.ts';
 import type {
 	ColumnDef,
 	FieldPlan,
@@ -1296,6 +1297,10 @@ export async function compileElementPlan(
 		if (target?.kind === 'table') {
 			diagnostics.errors.push(
 				...(await globalRowWriterErrors(tree, elementTipo, target.database, sections)),
+			);
+			// RCX-056: one owner section per source table (plan/source_table_owners.ts).
+			diagnostics.errors.push(
+				...sourceTableOwnerErrors(tree, elementTipo, target.database, sections),
 			);
 		}
 	}

@@ -708,6 +708,25 @@ async function underDatabaseFence<T>(
 }
 
 /**
+ * RCX-066: the "db/table" dirs more than one section claims, with their
+ * sections. A source table is keyed (section_id, lang) — no section_tipo — so a
+ * diff-sync per claiming section would unlink the other's markers and mint its
+ * own under the other's ids. Such a dir is never synced nor swept, and named.
+ */
+function sharedTableDirs(targets: readonly RebuildTarget[]): Map<string, string[]> {
+	const owners = new Map<string, Set<string>>();
+	for (const target of targets) {
+		const dir = `${target.database_name}/${target.table_name}`;
+		const set = owners.get(dir) ?? new Set<string>();
+		set.add(target.section_tipo);
+		owners.set(dir, set);
+	}
+	const shared = new Map<string, string[]>();
+	for (const [dir, set] of owners) if (set.size > 1) shared.set(dir, [...set].sort());
+	return shared;
+}
+
+/**
  * THE REBUILD IS FENCED PER DATABASE (DIFF-2): a runner batch holding
  * `sql:<db>` inserts row K and writes marker K in one unit, so the rebuild's
  * SELECT → readdir → diff-sync of that database must not interleave with it —
@@ -738,9 +757,16 @@ export async function rebuildMediaIndexStore(
 	const deadline = Date.now() + (options.boundMs ?? MEDIA_INDEX_FENCE_BOUND_MS);
 	const errors: string[] = [];
 	const validDirs = new Set<string>(); // "db/table" covered by the ontology
+	const shared = sharedTableDirs(targets);
+	for (const [dir, sections] of shared) {
+		errors.push(
+			`${dir}: one table claimed by sections ${sections.join(', ')} — its ids cannot be attributed to one section, so its markers are left as they are (RCX-066); give each section its own table`,
+		);
+	}
 	const byDatabase = new Map<string, RebuildTarget[]>();
 	for (const target of targets) {
 		validDirs.add(`${target.database_name}/${target.table_name}`);
+		if (shared.has(`${target.database_name}/${target.table_name}`)) continue;
 		const group = byDatabase.get(target.database_name) ?? [];
 		group.push(target);
 		byDatabase.set(target.database_name, group);

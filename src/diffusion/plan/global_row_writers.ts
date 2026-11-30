@@ -49,7 +49,7 @@ interface Claim {
 }
 
 /** The sanitized SQL name of a label (null = a name the compile refuses anyway). */
-function sqlNameOf(label: string | null): string | null {
+export function sqlNameOf(label: string | null): string | null {
 	const name = sanitizeSqlName(label ?? '');
 	return isValidSqlIdentifier(name) ? name : null;
 }
@@ -71,7 +71,7 @@ function claimsOf(sections: readonly SectionPlan[]): Map<string, Claim> {
 }
 
 /** The OTHER table-format elements of the domain whose database resolves to `database`. */
-function otherElementsInDatabase(
+export function otherElementsInDatabase(
 	tree: VirtualDiffusionTree,
 	elementTipo: string,
 	database: string,
