@@ -10,7 +10,7 @@
  */
 import { describe, expect, test } from 'bun:test';
 import type { ApiNeed } from '../src/provision/init/api_ask';
-import { askApiValues, NO_SOCKET, proposedAccount } from '../src/provision/init/api_ask';
+import { askApiValues, NO_SOCKET, proposedAccount, proposedDatabase } from '../src/provision/init/api_ask';
 import {
 	ApiConfigRefused,
 	accountHostPart,
@@ -393,6 +393,30 @@ describe('one conversation for both APIs', () => {
 			v1: null,
 		});
 		expect(typed?.v2?.user).toBe('museo_ro');
+	});
+
+	test('C7 S3 F6: no name in the draft — the question proposes a NEW name, web_<entity> (Enter takes it), and its Why is true of a work system that publishes nowhere yet', async () => {
+		expect(proposedDatabase('museo')).toBe('web_museo');
+		expect(proposedDatabase('a b')).toBeNull();
+		expect(proposedDatabase('x'.repeat(80))).toBeNull();
+		// Enter (nothing scripted for the question): the proposed name is the database both APIs read.
+		const prompter = scriptedPrompter({ visible: {}, secrets: { [P.v2.password]: PASSWORD, [P.v1.webUserCode]: CODE } });
+		const typed = await askApiValues(prompter, () => {}, { entity: 'museo', found: '/s', databases: null, v2: true, v1: { transport: 'socket' } });
+		expect(prompter.asked).toContain(`visible ${P.v2.names}`);
+		expect(typed?.v2?.dbNames).toEqual(['web_museo']);
+		expect(typed?.v1?.db).toBe('web_museo');
+		// A typed answer wins over the proposal.
+		expect((await converse({ entity: 'museo' }, { [P.v2.names]: 'web_a' }).typed)?.v2?.dbNames).toEqual(['web_a']);
+		// An entity that gives no name proposes none: nothing is taken on Enter, and nothing is kept.
+		const none = scriptedPrompter({ visible: {}, secrets: { [P.v2.password]: PASSWORD } });
+		expect(await askApiValues(none, () => {}, { entity: 'a b', found: '/s', databases: null, v2: true, v1: null })).toBeNull();
+		expect(none.asked).toEqual([`visible ${P.v2.names}`]);
+		// The Why no longer sends the operator to publication targets that may not exist.
+		const why = API_QUESTIONS.v2.names.why;
+		expect(why).toContain('A work system that publishes nowhere yet has none, and the name is a new one');
+		expect(why).toContain('press Enter to take the proposed name');
+		expect(why).toContain('created empty');
+		expect(why).not.toContain('They are the MariaDB databases the work system publishes to');
 	});
 
 	test(`no socket found, or "${NO_SOCKET}" typed: host and port are asked; v1 on its socket is then asked its own`, async () => {

@@ -49,7 +49,7 @@ export const API_QUESTIONS = Object.freeze({
 		port: question('MariaDB port for API v2', PORT_WHY),
 		names: question(
 			'Databases API v2 reads (names, separated by commas)',
-			'the draft names no database, so init cannot know them. They are the MariaDB databases the work system publishes to: its panel lists them when it creates a draft, and they are the names of its publication targets',
+			'the draft names no database, so init cannot know them. A work system that already publishes names them itself: they are its publication targets, which its panel lists when it creates a draft. Type those names. A work system that publishes nowhere yet has none, and the name is a new one: press Enter to take the proposed name, or type the one you want. A database that does not exist yet is created empty, and the work system fills it once it publishes to a database of that name',
 		),
 		user: question(
 			'MariaDB account for the public APIs (read-only)',

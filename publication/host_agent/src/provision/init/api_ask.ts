@@ -227,9 +227,24 @@ function namesOf(typed: string): string[] {
 	return names;
 }
 
-async function v2Names(ask: Asker, databases: DraftDatabases | null): Promise<string[]> {
-	if (databases?.v2 !== undefined) return [...databases.v2];
-	return namesOf(await ask.visible(API_QUESTIONS.v2.names, null));
+async function v2Names(ask: Asker, need: ApiNeed): Promise<string[]> {
+	if (need.databases?.v2 !== undefined) return [...need.databases.v2];
+	return namesOf(await ask.visible(API_QUESTIONS.v2.names, proposedDatabase(need.entity)));
+}
+
+/**
+ * The name proposed when the draft names no database (Enter takes it): `web_<entity>` — a work
+ * system that publishes nowhere yet has no name to give, so this one is new (C7 S3 F6: the
+ * question pointed at publication targets that did not exist). Null when the entity gives no name
+ * inside the database grammar.
+ */
+export function proposedDatabase(entity: string): string | null {
+	try {
+		return checkValue('the database', 'db', `web_${entity}`);
+	} catch (error) {
+		if (error instanceof ApiConfigRefused) return null;
+		throw error;
+	}
 }
 
 async function v1Database(
@@ -478,7 +493,7 @@ async function converse(ask: Asker, need: ApiNeed): Promise<ApiTyped> {
 
 	// Where MariaDB is, and which databases.
 	const v2Conn = need.v2 ? await v2Connection(ask, need) : null;
-	const names = need.v2 ? await v2Names(ask, need.databases) : null;
+	const names = need.v2 ? await v2Names(ask, need) : null;
 	const v1Conn =
 		need.v1 !== null ? await v1Connection(ask, need.v1.transport, need.found, v2Conn) : null;
 	const v1Db = need.v1 !== null ? await v1Database(ask, need.databases, names) : null;
