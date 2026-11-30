@@ -146,7 +146,9 @@ export function planFingerprint(item: PlannedItem): string {
 
 const HEX64 = /^[0-9a-f]{64}$/;
 const WORD = /^[a-z0-9_.-]{1,128}$/;
-const AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/;
+// Exactly what init writes (Date#toISOString: milliseconds always, three digits) — no other spelling
+// of a time is read back (review5 #1), so one instant has one spelling in an accepted file.
+const AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what is refused
 const TEXT = /^[^\u0000-\u001f\u007f]{0,1024}$/;
 
@@ -266,9 +268,21 @@ export function pendingRunTimes(text: string): readonly string[] | null {
 	const times = [...answers.decisions, ...answers.values, ...answers.confirmed].map(
 		(row) => row.at,
 	);
-	// By the instant, not the spelling: the grammar admits a time with or without milliseconds, and
-	// '…:00.500Z' sorts before '…:00Z' as text though it is later.
-	return [...new Set(times)].sort((a, b) => Date.parse(a) - Date.parse(b) || (a < b ? -1 : a > b ? 1 : 0));
+	return byInstant(times);
+}
+
+/**
+ * Times, each INSTANT once (its first spelling kept), oldest first by the instant — never by the
+ * text ('…:00.500Z' sorts before '…:00Z' as text though it is later). The file's grammar admits one
+ * spelling only; this is what every reader of its times orders them by all the same (review5 #1).
+ */
+export function byInstant(times: readonly string[]): string[] {
+	const seen = new Map<number, string>();
+	for (const time of times) {
+		const instant = Date.parse(time);
+		if (!seen.has(instant)) seen.set(instant, time);
+	}
+	return [...seen.entries()].sort(([a], [b]) => a - b).map(([, time]) => time);
 }
 
 /** Removes the file; true when there was one. */
@@ -333,13 +347,8 @@ export function allConfirmed(answers: PendingAnswers | null, runnable: readonly 
 /** When the earlier run confirmed those changes (the latest of them). */
 export function confirmedAt(answers: PendingAnswers | null, runnable: readonly Item[]): string {
 	const ids = new Set(runnable.map((item) => item.id));
-	return (
-		(answers?.confirmed ?? [])
-			.filter((row) => ids.has(row.id))
-			.map((row) => row.at)
-			.sort()
-			.at(-1) ?? ''
-	);
+	const times = (answers?.confirmed ?? []).filter((row) => ids.has(row.id)).map((row) => row.at);
+	return byInstant(times).at(-1) ?? '';
 }
 
 /** The line that says an answer was taken from the earlier run. */

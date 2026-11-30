@@ -7,6 +7,7 @@ import { describe, expect, test } from 'bun:test';
 import type { PendingAnswers } from '../src/provision/init/answers_pending';
 import {
 	allConfirmed,
+	byInstant,
 	confirmedAt,
 	confirmedNow,
 	forgetPending,
@@ -173,33 +174,58 @@ describe('the file: read back under its grammar, never trusted because root wrot
 	});
 
 	// Review4 #6/#8: what `--abort` says it forgot is these times — each run once, oldest first.
-	test('pendingRunTimes: each run once, oldest first by the instant; none for an empty file; null for one init did not write', () => {
-		const EARLY = '2026-11-29T09:00:00Z'; // the grammar's other spelling: no milliseconds
-		const NOON = '2026-11-30T12:00:00Z';
-		const NOON_HALF = '2026-11-30T12:00:00.500Z'; // later than NOON, though it sorts BEFORE it as text
+	test('pendingRunTimes: each run once, oldest first; none for an empty file; null for one init did not write', () => {
+		const EARLY = '2026-11-29T09:00:00.000Z';
+		const NOON = '2026-11-30T12:00:00.000Z';
 		const two: PendingAnswers = {
 			...good(),
 			decisions: [
 				{ id: 'web.vhost.0123abcd', option: 'act', sha: 'a'.repeat(64), at: LATER },
-				{ id: 'web.vhost.4567abcd', option: 'act', sha: 'a'.repeat(64), at: NOON_HALF },
+				{ id: 'web.vhost.4567abcd', option: 'act', sha: 'a'.repeat(64), at: NOON },
 			],
-			values: [
-				{ label: API_QUESTIONS.v2.names.label, enter: null, value: 'museo_web', at: AT },
-				{ label: API_QUESTIONS.v2.names.label, enter: null, value: 'museo_web', at: NOON },
-			],
+			values: [{ label: API_QUESTIONS.v2.names.label, enter: null, value: 'museo_web', at: AT }],
 			confirmed: [
 				{ id: 'bun.install', sha: 'b'.repeat(64), at: LATER },
 				{ id: 'bun.shared', sha: 'b'.repeat(64), at: EARLY },
 				{ id: 'bun.other', sha: 'b'.repeat(64), at: AT },
 			],
 		};
-		expect(pendingRunTimes(JSON.stringify(two))).toEqual([EARLY, AT, LATER, NOON, NOON_HALF]);
+		expect(pendingRunTimes(JSON.stringify(two))).toEqual([EARLY, AT, LATER, NOON]);
 		expect(pendingRunTimes(JSON.stringify(good()))).toEqual([AT]);
 		expect(
 			pendingRunTimes(JSON.stringify({ ...good(), decisions: [], values: [], confirmed: [] })),
 		).toEqual([]);
 		expect(pendingRunTimes('{not json')).toBeNull();
 		expect(pendingRunTimes(JSON.stringify({ ...good(), v: 2 }))).toBeNull();
+	});
+
+	// Review5 #1: init writes a time ONE way (toISOString); another spelling of it is not init's file.
+	test('a time is read back only as init writes it: milliseconds, three digits', () => {
+		const spelled = (at: string) =>
+			parsePending(
+				JSON.stringify({ ...good(), confirmed: [{ id: 'bun.install', sha: 'b'.repeat(64), at }] }),
+			);
+		expect(spelled('2026-11-30T10:00:00.000Z')).not.toBeNull();
+		for (const other of [
+			'2026-11-30T10:00:00Z',
+			'2026-11-30T10:00:00.5Z',
+			'2026-11-30T10:00:00.50Z',
+			'2026-11-30T10:00:00.0000Z',
+		])
+			expect(spelled(other), other).toBeNull();
+	});
+
+	// Review5 #1: every reader of the times orders them the same way — by the instant, each once.
+	test('byInstant: each instant once (its first spelling), oldest first by the instant, never by the text', () => {
+		expect(
+			byInstant([
+				'2026-11-30T10:00:00.500Z',
+				'2026-11-30T10:00:00Z', // earlier, though it sorts AFTER '….500Z' as text
+				'2026-11-30T10:00:00.000Z', // the same instant as the line above: not twice
+				'2026-11-29T23:00:00.000Z',
+			]),
+		).toEqual(['2026-11-29T23:00:00.000Z', '2026-11-30T10:00:00Z', '2026-11-30T10:00:00.500Z']);
+		expect(byInstant([])).toEqual([]);
 	});
 
 	test("read: absent says nothing; not init's, or another site's, is not used and said; ours is used and said", () => {
@@ -296,6 +322,15 @@ describe('using them', () => {
 		expect(confirmedAt(answers, [a, b])).toBe(LATER);
 		expect(confirmedAt(answers, [a])).toBe(AT);
 		expect(confirmedAt(null, [a])).toBe('');
+		// Review5 #1: the latest by the instant, not by the text ('…:00Z' sorts after '….500Z').
+		const spelled: PendingAnswers = {
+			...empty(),
+			confirmed: [
+				{ id: 'a.one', sha: planFingerprint(a), at: '2026-11-30T10:00:00.500Z' },
+				{ id: 'b.two', sha: planFingerprint(b), at: '2026-11-30T10:00:00Z' },
+			],
+		};
+		expect(confirmedAt(spelled, [a, b])).toBe('2026-11-30T10:00:00.500Z');
 		expect(
 			allConfirmed(answers, [a, decision({ id: 'c.new', list: 'change', options: undefined })]),
 		).toBe(false);
