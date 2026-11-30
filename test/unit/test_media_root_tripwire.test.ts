@@ -220,6 +220,49 @@ describe('test media root — RULE 1: the resolver inventory is derived', () => 
 	});
 });
 
+/**
+ * RULE 1's token is the FROZEN field (`config.media.rootPath`); the root can also
+ * be read BY KEY (`readEnv('MEDIA_PATH')`, `optional('MEDIA_PATH')`), which that
+ * token never sees (W8b #5: the RCX-186 census read moved to that spelling). So
+ * every file naming the key literal is listed, each with what it DOES with it —
+ * a new by-key reader is a stray and goes red, whatever its reader is called.
+ */
+const MEDIA_KEY = 'MEDIA_PATH';
+const MEDIA_KEY_OWNERS: Record<string, string> = {
+	'src/config/config.ts':
+		'THE resolver (buildMediaConfig): the test seam outranks MEDIA_PATH, and every write door then guards config.media.rootPath (RULE 1).',
+	'src/core/install/runtime_paths.ts':
+		'The runtime-path census (media_root): mirrors buildMediaConfig, seam FIRST, as a pure string the boot check and the updater compare; it writes nothing.',
+	'src/config/catalog/media.ts':
+		'DEFINES the key: its catalog default is the legacy-aware directory (legacyAwareDefaultDir names the key for its warning only).',
+	'src/core/install/install_plan.ts':
+		'WRITES the key name + the operator-chosen value into the .env the installer composes; it resolves no root and touches no media file.',
+	'src/config/writable_roots.ts':
+		'NAMES the key in PLANNED_KEYS so a boot refusal can tell the operator which .env key to move; the path it judges comes from the census.',
+	'src/core/install/host/systemd/render.ts':
+		'PASSES the key NAME as --source-key to the backup unit (dedalo-tree-backup.sh reads it from the .env and only READS the tree it archives).',
+};
+
+describe('test media root — RULE 1b: MEDIA_PATH is read by key only by its known readers', () => {
+	const readers = scannedFiles().filter((file) =>
+		namesPathKey(stripComments(read(file)), MEDIA_KEY),
+	);
+
+	test('the scan finds the owners, and the classifier sees a by-key read (anti-vacuity)', () => {
+		for (const owner of Object.keys(MEDIA_KEY_OWNERS)) expect(readers).toContain(owner);
+		expect(namesPathKey(`const root = optional('${MEDIA_KEY}') ?? dflt;`, MEDIA_KEY)).toBe(true);
+		expect(namesPathKey(`log(\`set ${MEDIA_KEY} in .env\`);`, MEDIA_KEY)).toBe(false);
+	});
+
+	test('nothing else names the key', () => {
+		const strays = readers.filter((file) => MEDIA_KEY_OWNERS[file] === undefined);
+		expect(
+			strays,
+			`These files name '${MEDIA_KEY}' as a key. A by-key read skips the seam (only buildMediaConfig follows DEDALO_TEST_MEDIA_ROOT) — read config.media.rootPath through a guarded door instead, or add an owner stating what the file DOES with it: ${strays.join(', ')}`,
+		).toEqual([]);
+	});
+});
+
 // ---------------------------------------------------------------------------
 // RULE 2 — the doors REFUSE an unmarked root, and write nothing.
 // ---------------------------------------------------------------------------
@@ -674,27 +717,60 @@ describe('test media root — RULE 6b: the tree pairs with the database, by deri
 
 const EXPORT_STORE_FILE = 'tools/tool_export/server/artifact_store.ts';
 
-/** The ONLY files that may name the configured key (the definition + the store). */
+/**
+ * Does this (comment-stripped) source READ a path key? Two spellings count,
+ * because a reader can take either door (W8b #5): the frozen config field, or the
+ * RAW key named as a quoted string — `readString('<KEY>')`, `optional('<KEY>')`,
+ * a key list. RCX-186 moved the census's read to the raw spelling and a
+ * field-only regex went blind to it; the key literal is what every by-key read
+ * must spell, whatever the reader function is called.
+ */
+function namesPathKey(source: string, key: string, field?: string): boolean {
+	if (field !== undefined && new RegExp(`\\b${field}\\b`).test(source)) return true;
+	return new RegExp(`['"\`]${key}['"\`]`).test(source);
+}
+
+const EXPORT_KEY = 'DEDALO_EXPORT_ARTIFACTS_DIR';
+const readsExportKey = (source: string): boolean =>
+	namesPathKey(source, EXPORT_KEY, 'exportArtifactsDir');
+
+/**
+ * The ONLY files that may read the configured key. Each reason says what the
+ * file DOES with the value — none may write under it except the store, whose
+ * root follows the seam.
+ */
 const EXPORT_ROOT_KEY_OWNERS: Record<string, string> = {
 	'src/config/config.ts': 'DEFINES the key (readString of DEDALO_EXPORT_ARTIFACTS_DIR).',
 	[EXPORT_STORE_FILE]:
 		'THE store: resolves the root through defaultExportArtifactsRoot(), which the seam redirects, and every write door asks assertExportArtifactsRoot.',
+	'src/core/install/runtime_paths.ts':
+		'The runtime-path census (export_artifacts_dir): a PURE string read the writable-roots boot check and the updater COMPARE against other paths; it mkdirs, writes and deletes nothing. It cannot consume config.ops (the census must see env mutations and stay off the frozen config — its module header), so it reads the key by name.',
+	'src/config/migration_map.ts':
+		'LISTS the key as new in v7 (a name in an array; nothing resolves it).',
 };
 
 describe('test media root — RULE 7a: one reader of the export-artifacts root key', () => {
-	const readers = scannedFiles().filter((file) =>
-		/\bexportArtifactsDir\b/.test(stripComments(read(file))),
-	);
+	const readers = scannedFiles().filter((file) => readsExportKey(stripComments(read(file))));
 
 	test('the scan finds the owners (anti-vacuity)', () => {
 		for (const owner of Object.keys(EXPORT_ROOT_KEY_OWNERS)) expect(readers).toContain(owner);
+	});
+
+	test('the classifier sees BOTH spellings of a read, and not prose (planted controls)', () => {
+		// The census's own spelling — the one a field-only regex missed.
+		expect(readsExportKey(`const root = readString('${EXPORT_KEY}');`)).toBe(true);
+		expect(readsExportKey(`const root = optional("${EXPORT_KEY}") ?? fallback;`)).toBe(true);
+		expect(readsExportKey('const root = config.ops.exportArtifactsDir;')).toBe(true);
+		// A message that merely MENTIONS the key inside a sentence is no read.
+		expect(readsExportKey(`throw new Error(\`set ${EXPORT_KEY} to a directory\`);`)).toBe(false);
+		expect(readsExportKey('const exportArtifactsDirMode = 0o700;')).toBe(false);
 	});
 
 	test('nothing else reads the key', () => {
 		const strays = readers.filter((file) => EXPORT_ROOT_KEY_OWNERS[file] === undefined);
 		expect(
 			strays,
-			`These files read config.ops.exportArtifactsDir directly. Under bun test that is the INSTALLATION's export tree (only defaultExportArtifactsRoot() follows the seam). Go through openArtifactStore() instead: ${strays.join(', ')}`,
+			`These files read the export-artifacts root (config.ops.exportArtifactsDir or the raw '${EXPORT_KEY}' key) directly. Under bun test that is the INSTALLATION's export tree (only defaultExportArtifactsRoot() follows the seam). Go through openArtifactStore() instead: ${strays.join(', ')}`,
 		).toEqual([]);
 	});
 });
