@@ -41,7 +41,7 @@ import { createSectionRecord } from '../../../src/core/section/record/create_rec
 import { deleteRecordsThroughDoor } from '../../../src/core/section/record/delete_door.ts';
 import { saveComponentData } from '../../../src/core/section/record/save_component.ts';
 import { isRecordInScope } from '../../../src/core/security/record_scope.ts';
-import { withLiveBulkRun } from '../../../src/core/tools/bulk_run_registry.ts';
+import { withRunMintedOnFirstWrite } from '../../../src/core/tools/bulk_run_registry.ts';
 import { createBulkProcessRecord } from '../../../src/core/tools/import_execute.ts';
 import {
 	type ToolActionContext,
@@ -445,7 +445,15 @@ interface Writer {
 }
 
 /** A tool context inside a commit run: the run's dd800 id rides it (null outside one). */
-type CommitContext = ToolActionContext & { bulkProcessId?: number | null };
+/**
+ * The commit's context: the batch's run id once minted (every write stamps it), and the
+ * mint-at-first-write hook — a lot calls it before its first write, so a batch whose every lot is
+ * already imported leaves no dd800 behind (W5 review #13).
+ */
+type CommitContext = ToolActionContext & {
+	bulkProcessId?: number | null;
+	ensureRun?: () => Promise<void>;
+};
 
 function writerOf(context: CommitContext): Writer {
 	return { userId: context.userId, bulkProcessId: context.bulkProcessId ?? null };
@@ -1381,6 +1389,56 @@ async function matchLotType(
 }
 
 /**
+ * The lot already imported, PROVED WITHOUT WRITING (W5 review #13): by its lot key under an
+ * Auction this batch already resolved (the cache — resolving it here could create one), or by its
+ * canonical URL. Unlocked and read-only: a miss is not a verdict (the locked re-check inside the
+ * birth transaction is), only a hit lets the lot skip before the batch mints its run.
+ */
+async function importedBeforeAnyWrite(
+	context: CommitContext,
+	auctionCache: Map<string, ResolvedAuction>,
+	auctionKey: string,
+	lotNumber: string,
+	lotUrlKey: string | null,
+): Promise<{ sectionId: number; auctionSectionId: number | null } | null> {
+	const auctionSectionId = auctionCache.get(auctionKey)?.sectionId ?? null;
+	const byLotKey =
+		auctionSectionId !== null && lotNumber !== ''
+			? await findExistingLot(auctionSectionId, lotNumber, context)
+			: null;
+	const sectionId =
+		byLotKey ?? (lotUrlKey !== null ? await findExistingLotByUrl(lotUrlKey, context) : null);
+	return sectionId === null ? null : { sectionId, auctionSectionId };
+}
+
+/** A lot that already exists: nothing written, its Auction as far as this batch resolved it. */
+function skippedLotResult(
+	l: Record<string, unknown>,
+	sectionId: number,
+	auctionSectionId: number | null,
+	auctionCreated: boolean | null,
+	auctionError: ApiErrorBody | null,
+): CommitOneLotResult {
+	return {
+		lot_identifier: l.lotIdentifier,
+		section_tipo: T().object,
+		section_id: sectionId,
+		error: null,
+		skipped: true,
+		fields_written: [],
+		auction_section_id: auctionSectionId,
+		auction_created: auctionSectionId === null ? auctionCreated : (auctionCreated ?? false),
+		auction_error: auctionError,
+		type_section_id: null,
+		type_citation: null,
+		type_error: null,
+		images_created: null,
+		images_error: null,
+		images_orphaned: [],
+	};
+}
+
+/**
  * Creates a numisdata4 record from one previewed lot, writes its fields, and
  * resolves/links Auction, Type, and image. Auction RESOLUTION and Type LOOKUP
  * are best-effort and run before the record exists (a failure is surfaced in
@@ -1449,6 +1507,20 @@ async function commitOneLot(
 		effectiveAuctionNumber = split?.label ?? '';
 		effectiveAuctionTitle = split?.label ?? null;
 	}
+
+	// ALREADY IMPORTED, proved before anything is written (W5 review #13): the batch's run is
+	// minted only by a lot that will write. The locked re-check below stays the dedup authority.
+	const imported = await importedBeforeAnyWrite(
+		context,
+		auctionCache,
+		`${effectiveAuctionHouse} ${effectiveAuctionNumber}`,
+		lotNumber,
+		lotUrlKey,
+	);
+	if (imported !== null) {
+		return skippedLotResult(l, imported.sectionId, imported.auctionSectionId, false, null);
+	}
+	await context.ensureRun?.();
 
 	// Resolved BEFORE the lot record (review item G: "re-committing the same lots duplicates
 	// them") - a re-commit needs the Auction's section_id to check whether THIS lot already
@@ -1612,23 +1684,7 @@ async function commitOneLot(
 	});
 
 	if (skipped) {
-		return {
-			lot_identifier: l.lotIdentifier,
-			section_tipo: T().object,
-			section_id: sectionId,
-			error: null,
-			skipped: true,
-			fields_written: [],
-			auction_section_id: auctionSectionId,
-			auction_created: auctionCreated,
-			auction_error: auctionError,
-			type_section_id: null,
-			type_citation: null,
-			type_error: null,
-			images_created: null,
-			images_error: null,
-			images_orphaned: [],
-		};
+		return skippedLotResult(l, sectionId, auctionSectionId, auctionCreated, auctionError);
 	}
 
 	let imagesCreated: string[] | null = null;
@@ -1817,76 +1873,84 @@ async function commitLots(context: CommitContext): Promise<ToolResponse> {
 	const results: CommitOneLotResult[] = [];
 	let counter = 0;
 	let stopped = false;
-	// RCX-146: the batch is ONE bulk run — a dd800 minted before the first write, every create /
-	// save / delete of every lot carries its id, so the run can be listed and reverted as a whole.
-	const bulkProcessId = await createBulkProcessRecord(T().object, context.userId, {
-		bulkLabel: `Numisdata acquisition: ${lots.length} lot(s)${auctionHouse !== '' ? ` from ${auctionHouse}` : ''}`,
-	});
-	const run: CommitContext = { ...context, bulkProcessId };
-	await withLiveBulkRun(bulkProcessId, async () => {
-		for (const [lotIndex, lot] of lots.entries()) {
-			// Checked at the loop boundary, same idiom as tool_import_files: a lot is committed whole or
-			// not at all (C1's own transaction already guarantees that per lot), so stopping HERE never
-			// leaves a half-written record - it just leaves the REST of the batch uncommitted, reported
-			// back as a partial summary rather than running to completion regardless of Stop (review item:
-			// "the cancel signal is never read" - a 3000-lot import at >=3s/request otherwise runs 2.5h+
-			// and holds its media lane slot the whole time, impossible to end).
-			if (context.signal?.aborted) {
-				stopped = true;
-				break;
-			}
-			if (lot === null || typeof lot !== 'object') continue;
-			counter += 1;
-			const l = lot as Record<string, unknown>;
-			const lotUrlKey = lotUrlKeys[lotIndex] ?? null;
-			context.publishProgress?.({
-				msg: `Creating record for lot ${typeof l.lotNumber === 'string' ? l.lotNumber : counter}`,
-				counter,
-				total: lots.length,
-			});
-			// Never narrow scope silently: a commitOneLot throw (e.g. its own
-			// transaction rolling back) must not abort the rest of the batch, or
-			// every lot already committed goes unreported and gets duplicated on
-			// retry (review item C1).
-			try {
-				results.push(
-					await commitOneLot(
-						run,
-						l,
-						auctionHouse,
-						auctionNumber,
-						auctionTitle,
-						auctionSourceDomain,
-						companySelection,
-						auctionCache,
-						catalogueIndex,
-						lotUrlKey,
-					),
-				);
-			} catch (error) {
-				results.push({
-					lot_identifier: l.lotIdentifier,
-					section_tipo: T().object,
-					section_id: null,
-					error: toErrorBody(toDedaloError(error)),
-					skipped: false,
-					fields_written: [],
-					auction_section_id: null,
-					auction_created: null,
-					auction_error: null,
-					type_section_id: null,
-					type_citation: null,
-					type_error: null,
-					images_created: null,
-					images_error: null,
-					images_orphaned: [],
+	// RCX-146: the batch is ONE bulk run — every create / save / delete of every lot carries its
+	// id, so the run can be listed and reverted as a whole. Minted at the batch's FIRST write (W5
+	// review #13): a re-commit of lots already imported writes nothing and leaves no empty dd800
+	// behind (bulk_process_id null).
+	const run: CommitContext = { ...context, bulkProcessId: null };
+	await withRunMintedOnFirstWrite(
+		() =>
+			createBulkProcessRecord(T().object, context.userId, {
+				bulkLabel: `Numisdata acquisition: ${lots.length} lot(s)${auctionHouse !== '' ? ` from ${auctionHouse}` : ''}`,
+			}),
+		async (firstWrite) => {
+			run.ensureRun = async () => {
+				run.bulkProcessId = await firstWrite.ensure();
+			};
+			for (const [lotIndex, lot] of lots.entries()) {
+				// Checked at the loop boundary, same idiom as tool_import_files: a lot is committed whole or
+				// not at all (C1's own transaction already guarantees that per lot), so stopping HERE never
+				// leaves a half-written record - it just leaves the REST of the batch uncommitted, reported
+				// back as a partial summary rather than running to completion regardless of Stop (review item:
+				// "the cancel signal is never read" - a 3000-lot import at >=3s/request otherwise runs 2.5h+
+				// and holds its media lane slot the whole time, impossible to end).
+				if (context.signal?.aborted) {
+					stopped = true;
+					break;
+				}
+				if (lot === null || typeof lot !== 'object') continue;
+				counter += 1;
+				const l = lot as Record<string, unknown>;
+				const lotUrlKey = lotUrlKeys[lotIndex] ?? null;
+				context.publishProgress?.({
+					msg: `Creating record for lot ${typeof l.lotNumber === 'string' ? l.lotNumber : counter}`,
+					counter,
+					total: lots.length,
 				});
+				// Never narrow scope silently: a commitOneLot throw (e.g. its own
+				// transaction rolling back) must not abort the rest of the batch, or
+				// every lot already committed goes unreported and gets duplicated on
+				// retry (review item C1).
+				try {
+					results.push(
+						await commitOneLot(
+							run,
+							l,
+							auctionHouse,
+							auctionNumber,
+							auctionTitle,
+							auctionSourceDomain,
+							companySelection,
+							auctionCache,
+							catalogueIndex,
+							lotUrlKey,
+						),
+					);
+				} catch (error) {
+					results.push({
+						lot_identifier: l.lotIdentifier,
+						section_tipo: T().object,
+						section_id: null,
+						error: toErrorBody(toDedaloError(error)),
+						skipped: false,
+						fields_written: [],
+						auction_section_id: null,
+						auction_created: null,
+						auction_error: null,
+						type_section_id: null,
+						type_citation: null,
+						type_error: null,
+						images_created: null,
+						images_error: null,
+						images_orphaned: [],
+					});
+				}
 			}
-		}
-	});
+		},
+	);
 
 	return ok(
-		{ results, stopped, lots_total: lots.length, bulk_process_id: bulkProcessId },
+		{ results, stopped, lots_total: lots.length, bulk_process_id: run.bulkProcessId ?? null },
 		{ requestId: toolRequestId(context) },
 	);
 }

@@ -33,3 +33,21 @@
   else's write. Two ways to let the revert remove it:
   - attribute media write-backs on a run-born record to the run (a TM row with the bulk id);
   - have `holdsForeignValue` treat the media key written to a run-born record as run-owned.
+- **Addendum (same day, W5 review part 1 I):** the bibliography commit now HAS a behavioural
+  gate — its tipos live in ONE object (`lib/domain/targets.ts`), rebound by the zz-only seam
+  `withBibliographySeamForTests`. Gate `tool_bibliography_acquisition_commit_native`: one dd800,
+  every TM row of publication/person/series carries it, the revert removes all three. The "no
+  behavioural gate" open item above is closed.
+- **Addendum (same day, W5 review part 1 #13) — the run is minted at the batch's FIRST write.**
+  A re-commit whose every item is already imported wrote nothing but still minted a dd800: an
+  empty run in the Processes list, attributed to nothing. Both commits now mint through
+  `bulk_run_registry.ts withRunMintedOnFirstWrite` — an item calls `ensure()` before its first
+  write, outside any transaction (refused inside one: a rollback would orphan the id). A
+  publication skips on its unlocked Code lookup; a lot skips when proved imported WITHOUT
+  writing (`importedBeforeAnyWrite`: its lot key under an Auction this batch already resolved,
+  or its canonical URL) — the locked re-check stays the dedup authority. Such a pre-write skip
+  reports `auction_section_id` only as far as the batch resolved it (null when not yet).
+  **Response shape:** `bulk_process_id` is `number | null` — null when the batch wrote nothing.
+  The clients do not read it. Gates: numisdata (b) and bibliography re-commit (null, dd800 count
+  unchanged; eager-mint mutant red); the helper's contract (one mint, live, in-tx refusal; guard
+  mutant red).

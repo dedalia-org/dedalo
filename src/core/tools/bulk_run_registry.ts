@@ -25,7 +25,9 @@
  * module_state_tripwire with that lifecycle.
  */
 
+import { isInTransaction } from '../db/postgres.ts';
 import { ensureTmHistoryReady } from '../db/record_generation.ts';
+import { DedaloError } from '../errors/dedalo_error.ts';
 
 /** Bulk ids whose run is executing in this process. Cleared in the run's `finally`. */
 const liveBulkRuns = new Set<number>();
@@ -90,6 +92,51 @@ export async function withLazyLiveBulkRun<T>(
 	} finally {
 		for (const bulkId of entered) liveBulkRuns.delete(bulkId);
 	}
+}
+
+/** A batch door's run, minted at its FIRST write ({@link withRunMintedOnFirstWrite}). */
+export interface FirstWriteRun {
+	/** The run id, minting it now when this is the batch's first write. */
+	readonly ensure: () => Promise<number>;
+	/** The run id when minted, else null (a batch that wrote nothing). */
+	readonly current: () => number | null;
+}
+
+/**
+ * MINT-AT-FIRST-WRITE for a batch door whose items are each written or skipped
+ * (the acquisition commits, W5 review #13): a re-commit whose every item is
+ * already imported writes nothing and must leave no dd800 behind — an empty run
+ * in the operator's Processes list, attributed to nothing, that no revert will
+ * ever name. The door calls `ensure()` before an item's first write; the first
+ * call mints (`mint`) and registers the run live (withLazyLiveBulkRun), later
+ * calls return the same id.
+ *
+ * OUTSIDE ANY TRANSACTION, refused otherwise (internal.invariant): a mint that
+ * an item's rollback took away would leave the id stamped on every later write
+ * with no dd800 row behind it. So `ensure()` runs before the item's own
+ * transactions open — an item that then rolls back leaves the run (possibly
+ * empty), as an up-front mint always did.
+ */
+export async function withRunMintedOnFirstWrite<T>(
+	mint: () => Promise<number>,
+	work: (run: FirstWriteRun) => Promise<T>,
+): Promise<T> {
+	return withLazyLiveBulkRun(async ({ enter }) => {
+		let id: number | null = null;
+		const ensure = async (): Promise<number> => {
+			if (id !== null) return id;
+			if (isInTransaction()) {
+				throw new DedaloError('internal.invariant', {
+					message: 'a first-write bulk run must be minted outside any transaction',
+				});
+			}
+			const minted = await mint();
+			enter(minted);
+			id = minted;
+			return minted;
+		};
+		return work({ ensure, current: () => id });
+	});
 }
 
 /** Whether the bulk run `bulkId` is executing in this process right now. */

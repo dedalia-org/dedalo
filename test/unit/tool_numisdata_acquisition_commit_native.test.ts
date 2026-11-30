@@ -218,16 +218,25 @@ async function commit(
 	const response = (await withAcquisitionSeamForTests(
 		{ targets: { ...TARGETS, ...targets }, harvest: scriptedSite() },
 		async () => action.handler(await contextFor(options)),
-	)) as { ok: boolean; data: { results: LotResult[]; bulk_process_id: number } };
+	)) as { ok: boolean; data: { results: LotResult[]; bulk_process_id: number | null } };
 	expect(response.ok).toBe(true);
 	lastBulkProcessId = response.data.bulk_process_id;
-	bulkProcessIds.push(lastBulkProcessId);
+	if (lastBulkProcessId !== null) bulkProcessIds.push(lastBulkProcessId);
 	return response.data.results;
 }
 
 /** Every dd800 run a commit minted (swept after), and the latest one. */
 const bulkProcessIds: number[] = [];
-let lastBulkProcessId = 0;
+let lastBulkProcessId: number | null = 0;
+
+/** How many dd800 run records exist (a batch that writes nothing must add none). */
+async function bulkRunCount(): Promise<number> {
+	const bulkTable = (await getMatrixTableFromTipo('dd800')) as string;
+	const rows = (await sql.unsafe(
+		`SELECT count(*)::int AS n FROM "${bulkTable}" WHERE section_tipo = 'dd800'`,
+	)) as { n: number }[];
+	return rows[0]?.n ?? 0;
+}
 
 /** The bulk ids on every TM row of one record (null = an unattributed row). */
 async function tmBulkIds(sectionTipo: string, sectionId: number): Promise<(number | null)[]> {
@@ -401,6 +410,7 @@ describe('commit_lots writes through the engine, once per lot', () => {
 			objects: await idsOf(TARGETS.object),
 			auctions: await idsOf(TARGETS.auctionSection),
 			images: await idsOf(TARGETS.imageSection),
+			runs: await bulkRunCount(),
 		};
 		const options = {
 			auction: AUCTION,
@@ -413,6 +423,9 @@ describe('commit_lots writes through the engine, once per lot', () => {
 		const [byUrl] = await commit({ ...options, lots: [lot(' 9215 ', '215')] });
 		expect(byUrl?.skipped).toBe(true);
 		expect(byUrl?.section_id).toBe(before.objects[0] as number);
+		// W5 review #13: a batch that wrote nothing minted no run (no empty dd800 behind it)
+		expect(lastBulkProcessId).toBeNull();
+		expect(await bulkRunCount()).toBe(before.runs);
 		expect(await idsOf(TARGETS.object)).toEqual(before.objects);
 		expect(await idsOf(TARGETS.auctionSection)).toEqual(before.auctions);
 		expect(await idsOf(TARGETS.imageSection)).toEqual(before.images);

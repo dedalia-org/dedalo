@@ -29,7 +29,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { sql } from '../../src/core/db/postgres.ts';
+import { sql, withTransaction } from '../../src/core/db/postgres.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import {
@@ -38,6 +38,10 @@ import {
 	residueOf,
 	situation,
 } from '../../src/core/test_data/situations/situation.ts';
+import {
+	isBulkRunLive,
+	withRunMintedOnFirstWrite,
+} from '../../src/core/tools/bulk_run_registry.ts';
 import type { ToolActionContext } from '../../src/core/tools/module.ts';
 import { tool } from '../../tools/tool_bibliography_acquisition/server/index.ts';
 import {
@@ -162,16 +166,16 @@ interface PublicationResult {
 
 async function commit(publications: Record<string, unknown>[]): Promise<{
 	results: PublicationResult[];
-	bulk_process_id: number;
+	bulk_process_id: number | null;
 }> {
 	const action = tool.apiActions?.commit_publications as {
 		handler: (context: ToolActionContext) => Promise<unknown>;
 	};
 	const response = (await withBibliographySeamForTests({ targets: TARGETS }, async () =>
 		action.handler(await contextFor({ publications })),
-	)) as { ok: boolean; data: { results: PublicationResult[]; bulk_process_id: number } };
+	)) as { ok: boolean; data: { results: PublicationResult[]; bulk_process_id: number | null } };
 	expect(response.ok, JSON.stringify(response)).toBe(true);
-	bulkProcessIds.push(Number(response.data.bulk_process_id));
+	if (response.data.bulk_process_id !== null) bulkProcessIds.push(response.data.bulk_process_id);
 	return response.data;
 }
 
@@ -181,6 +185,15 @@ async function tmBulkIds(sectionTipo: string, sectionId: number): Promise<(numbe
 		[sectionTipo, sectionId],
 	)) as { bulk_process_id: number | null }[];
 	return rows.map((row) => (row.bulk_process_id === null ? null : Number(row.bulk_process_id)));
+}
+
+/** How many dd800 run records exist (a batch that writes nothing must add none). */
+async function bulkRunCount(): Promise<number> {
+	const bulkTable = (await getMatrixTableFromTipo('dd800')) as string;
+	const rows = (await sql.unsafe(
+		`SELECT count(*)::int AS n FROM "${bulkTable}" WHERE section_tipo = 'dd800'`,
+	)) as { n: number }[];
+	return rows[0]?.n ?? 0;
 }
 
 async function exists(sectionTipo: string, sectionId: number): Promise<boolean> {
@@ -287,6 +300,49 @@ describe.if(DB_READY)('tool_bibliography_acquisition — the commit is ONE rever
 			);
 		}
 	}, 120000);
+
+	test('a re-commit of the same publication writes nothing and mints NO run (W5 review #13)', async () => {
+		const runsBefore = await bulkRunCount();
+		const publication = { publicationIdentifier: 'oai:zz.example:article/2', title: 'Zz twice' };
+		const first = await commit([publication]);
+		expect(first.results[0]?.skipped).toBe(false); // FLOOR: the first commit wrote
+		expect(first.bulk_process_id).toBeGreaterThan(0);
+		made[T.publication] = [...(made[T.publication] ?? []), first.results[0]?.section_id as number];
+		expect(await bulkRunCount()).toBe(runsBefore + 1);
+		const again = await commit([publication]);
+		expect(again.results[0]?.skipped).toBe(true);
+		expect(again.results[0]?.section_id).toBe(first.results[0]?.section_id as number);
+		expect(again.bulk_process_id).toBeNull();
+		expect(await bulkRunCount()).toBe(runsBefore + 1);
+	}, 120000);
+
+	test('the first-write run: minted once, live while the batch runs, never inside a transaction', async () => {
+		const FAKE_RUN = 2_000_000_001; // registered in-process only, never a row
+		let mints = 0;
+		const mint = async () => {
+			mints += 1;
+			return FAKE_RUN;
+		};
+		const seen = await withRunMintedOnFirstWrite(mint, async (run) => {
+			expect(run.current()).toBeNull();
+			const first = await run.ensure();
+			const second = await run.ensure();
+			return { first, second, live: isBulkRunLive(FAKE_RUN), current: run.current() };
+		});
+		expect(seen).toEqual({ first: FAKE_RUN, second: FAKE_RUN, live: true, current: FAKE_RUN });
+		expect(mints).toBe(1);
+		expect(isBulkRunLive(FAKE_RUN)).toBe(false);
+		// a mint inside an item's transaction is refused: its rollback would orphan the id
+		mints = 0;
+		const refusal = await withRunMintedOnFirstWrite(mint, (run) =>
+			withTransaction(() => run.ensure()),
+		).then(
+			() => 'minted',
+			(error: unknown) => (error as { code?: string }).code ?? String(error),
+		);
+		expect(refusal).toBe('internal.invariant');
+		expect(mints).toBe(0);
+	});
 
 	test('seam scope: a non-scratch, non-shipped target is refused before the work runs', async () => {
 		let ran = false;

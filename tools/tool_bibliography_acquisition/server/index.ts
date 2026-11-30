@@ -31,7 +31,7 @@ import {
 	installedDataLangs,
 	saveComponentData,
 } from '../../../src/core/section/record/save_component.ts';
-import { withLiveBulkRun } from '../../../src/core/tools/bulk_run_registry.ts';
+import { withRunMintedOnFirstWrite } from '../../../src/core/tools/bulk_run_registry.ts';
 import { textAsParagraph } from '../../../src/core/tools/import_code_lookup.ts';
 import { createBulkProcessRecord } from '../../../src/core/tools/import_execute.ts';
 import {
@@ -230,7 +230,15 @@ interface Writer {
 }
 
 /** A tool context inside a commit run: the run's dd800 id rides it (null outside one). */
-type CommitContext = ToolActionContext & { bulkProcessId?: number | null };
+/**
+ * The commit's context: the batch's run id once minted (every write stamps it), and the
+ * mint-at-first-write hook — an item calls it before its first write, so a batch whose every
+ * publication is already imported leaves no dd800 behind (W5 review #13).
+ */
+type CommitContext = ToolActionContext & {
+	bulkProcessId?: number | null;
+	ensureRun?: () => Promise<void>;
+};
 
 function writerOf(context: CommitContext): Writer {
 	return { userId: context.userId, bulkProcessId: context.bulkProcessId ?? null };
@@ -1010,6 +1018,10 @@ async function commitOnePublication(
 		}
 	}
 
+	// The item WILL write (its Series/Person find-or-create, its birth): the batch's run is minted
+	// now, outside any transaction, if no earlier item minted it.
+	await context.ensureRun?.();
+
 	const publicationTitle = typeof p.title === 'string' ? p.title : null;
 	const authors = Array.isArray(p.authors)
 		? p.authors.filter((a): a is string => typeof a === 'string')
@@ -1284,60 +1296,72 @@ async function commitPublications(context: CommitContext): Promise<ToolResponse>
 	const results: CommitOnePublicationResult[] = [];
 	let counter = 0;
 	let stopped = false;
-	// RCX-146: the batch is ONE bulk run — a dd800 minted before the first write, every create /
-	// save of every publication (and its series / authors) carries its id, so the run can be
-	// listed and reverted as a whole.
-	const bulkProcessId = await createBulkProcessRecord(T().publication, context.userId, {
-		bulkLabel: `Bibliography acquisition: ${publications.length} publication(s)`,
-	});
-	const run: CommitContext = { ...context, bulkProcessId };
-	await withLiveBulkRun(bulkProcessId, async () => {
-		for (const publication of publications) {
-			// Checked at the loop boundary, same idiom as tool_import_files: a publication is committed
-			// whole or not at all (C1's own transaction already guarantees that per record), so stopping
-			// HERE never leaves a half-written record - it just leaves the REST of the batch uncommitted,
-			// reported back as a partial summary rather than running to completion regardless of Stop.
-			if (context.signal?.aborted) {
-				stopped = true;
-				break;
-			}
-			if (publication === null || typeof publication !== 'object') continue;
-			counter += 1;
-			const p = publication as Record<string, unknown>;
-			context.publishProgress?.({
-				msg: `Creating record for "${typeof p.title === 'string' ? p.title : `publication ${counter}`}"`,
-				counter,
-				total: publications.length,
-			});
-			// Never narrow scope silently: a commitOnePublication throw (e.g. its own
-			// transaction rolling back) must not abort the rest of the batch, or
-			// every publication already committed goes unreported and gets
-			// duplicated on retry (review item C1).
-			try {
-				results.push(await commitOnePublication(run, p, seriesCache, personCache));
-			} catch (error) {
-				results.push({
-					publication_identifier: p.publicationIdentifier,
-					section_tipo: T().publication,
-					section_id: null,
-					error: toErrorBody(toDedaloError(error)),
-					skipped: false,
-					fields_written: [],
-					abstract_skipped: [],
-					series_section_id: null,
-					series_created: null,
-					series_error: null,
-					author_section_ids: [],
-					author_errors: [],
-					document_imported: false,
-					document_error: null,
+	// RCX-146: the batch is ONE bulk run — every create / save of every publication (and its
+	// series / authors) carries its id, so the run can be listed and reverted as a whole. Minted at
+	// the batch's FIRST write (W5 review #13): a re-commit of publications already imported
+	// writes nothing and leaves no empty dd800 behind (bulk_process_id null).
+	const run: CommitContext = { ...context, bulkProcessId: null };
+	await withRunMintedOnFirstWrite(
+		() =>
+			createBulkProcessRecord(T().publication, context.userId, {
+				bulkLabel: `Bibliography acquisition: ${publications.length} publication(s)`,
+			}),
+		async (firstWrite) => {
+			run.ensureRun = async () => {
+				run.bulkProcessId = await firstWrite.ensure();
+			};
+			for (const publication of publications) {
+				// Checked at the loop boundary, same idiom as tool_import_files: a publication is committed
+				// whole or not at all (C1's own transaction already guarantees that per record), so stopping
+				// HERE never leaves a half-written record - it just leaves the REST of the batch uncommitted,
+				// reported back as a partial summary rather than running to completion regardless of Stop.
+				if (context.signal?.aborted) {
+					stopped = true;
+					break;
+				}
+				if (publication === null || typeof publication !== 'object') continue;
+				counter += 1;
+				const p = publication as Record<string, unknown>;
+				context.publishProgress?.({
+					msg: `Creating record for "${typeof p.title === 'string' ? p.title : `publication ${counter}`}"`,
+					counter,
+					total: publications.length,
 				});
+				// Never narrow scope silently: a commitOnePublication throw (e.g. its own
+				// transaction rolling back) must not abort the rest of the batch, or
+				// every publication already committed goes unreported and gets
+				// duplicated on retry (review item C1).
+				try {
+					results.push(await commitOnePublication(run, p, seriesCache, personCache));
+				} catch (error) {
+					results.push({
+						publication_identifier: p.publicationIdentifier,
+						section_tipo: T().publication,
+						section_id: null,
+						error: toErrorBody(toDedaloError(error)),
+						skipped: false,
+						fields_written: [],
+						abstract_skipped: [],
+						series_section_id: null,
+						series_created: null,
+						series_error: null,
+						author_section_ids: [],
+						author_errors: [],
+						document_imported: false,
+						document_error: null,
+					});
+				}
 			}
-		}
-	});
+		},
+	);
 
 	return ok(
-		{ results, stopped, publications_total: publications.length, bulk_process_id: bulkProcessId },
+		{
+			results,
+			stopped,
+			publications_total: publications.length,
+			bulk_process_id: run.bulkProcessId ?? null,
+		},
 		{ requestId: toolRequestId(context) },
 	);
 }
