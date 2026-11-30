@@ -22,12 +22,12 @@
  */
 
 import { describe, test, expect, afterEach } from 'bun:test';
-import { chmodSync, existsSync, fstatSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { chmodSync, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { SCRATCH_ROOT } from './fixtures/instance';
 import * as applyModule from '../src/provision/apply';
 import { chmodNoFollow, hostIo, writeFileAtomic } from '../src/provision/apply';
-import { renamePinned } from '../src/provision/pinned_path';
+import { renamePinned, syncOf } from '../src/provision/pinned_path';
 
 /** This gate's own corner, outside every root, so no reset walks over it. */
 const GATE_DIR = join(SCRATCH_ROOT, 'host_io_gate');
@@ -360,6 +360,73 @@ describe('RCX-113 residual: an intermediate component is never walked by path', 
     }
   });
 
+  test('THE SWAP OF THE SOURCE SIDE of a rename across directories: root never moves a file out of the tree a link names', () => {
+    // Both parents are pinned; then the SOURCE's directory `real` is renamed away and a link to the
+    // outside tree takes its name. By path, `real/source` is now outside/source — a root file the
+    // rename would hand to the daemon. With /proc/self/fd the source is named by HANDLE, so the
+    // payload moves from the directory pinned; without it the by-path fallback must notice and refuse.
+    const { tree, outside } = scene();
+    mkdirSync(join(tree, 'a', 'b'), { recursive: true });
+    writeFileSync(join(tree, 'real', 'source'), 'payload\n');
+    writeFileSync(join(outside, 'source'), 'twin\n', { mode: 0o600 });
+    const before = snapshot(outside);
+    let swaps = 0;
+    const io = hostIo({
+      onPinned: () => {
+        if (swaps++ > 0) return;
+        renameSync(join(tree, 'real'), join(tree, 'real.away'));
+        symlinkSync(outside, join(tree, 'real'));
+      },
+    });
+    const dest = join(tree, 'a', 'b', 'made');
+    const act = (): void => io.rename(join(tree, 'real', 'source'), dest);
+    if (existsSync('/proc/self/fd')) {
+      act();
+      expect(readFileSync(dest, 'utf8')).toBe('payload\n');
+      expect(existsSync(join(tree, 'real.away', 'source'))).toBe(false);
+    } else {
+      expect(act).toThrow(/was replaced while it was being walked/);
+      expect(readFileSync(join(tree, 'real.away', 'source'), 'utf8')).toBe('payload\n');
+      expect(existsSync(dest)).toBe(false);
+    }
+    expect(swaps).toBe(1);
+    expect(snapshot(outside)).toBe(before);
+  });
+
+  test('EVERY door hostIo() has is classified: read-only with its reason, or probed against the planted link', () => {
+    // The door set is READ from hostIo(), not listed: a door added tomorrow is in neither table
+    // and is red here until someone says which it is — and, if it changes the host, proves it pinned.
+    const READ_ONLY: Readonly<Record<string, string>> = {
+      stat: 'lstat by path: reports what is there, changes nothing (a link reports as a link)',
+      readFile: 'opens for reading only; never creates, truncates or re-modes',
+      exec: 'runs an argv from the plan; takes no path of this io to resolve',
+      mintToken: 'random bytes; touches no file',
+      hashPassword: 'a bcrypt hash; touches no file',
+    };
+    type Io = ReturnType<typeof hostIo>;
+    const PROBES: Readonly<Record<string, (io: Io, at: { mid: string; tree: string }) => void>> = {
+      mkdir: (io, { mid }) => io.mkdir(join(mid, 'b', 'probe')),
+      writeFile: (io, { mid }) => io.writeFile(join(mid, 'b', 'probe'), 'x', 0o600),
+      symlink: (io, { mid }) => io.symlink(join(mid, 'b', 'probe'), '/etc'),
+      chown: (io, { mid }) => io.chown(join(mid, 'shadow'), ME, MY_GROUP),
+      chmod: (io, { mid }) => io.chmod(join(mid, 'shadow'), 0o666),
+      rename: (io, { mid, tree }) => io.rename(join(mid, 'shadow'), join(tree, 'real', 'stolen')),
+      unlink: (io, { mid }) => io.unlink(join(mid, 'shadow')),
+    };
+    const doors = Object.keys(hostIo()).sort();
+    expect(doors.length).toBeGreaterThanOrEqual(12); // anti-vacuity: the real seam, not an empty object
+    expect(doors.filter(door => READ_ONLY[door] === undefined && PROBES[door] === undefined)).toEqual([]);
+    expect(Object.keys({ ...READ_ONLY, ...PROBES }).filter(door => !doors.includes(door))).toEqual([]); // no stale row
+    expect(Object.keys(READ_ONLY).filter(door => PROBES[door] !== undefined)).toEqual([]);
+    for (const door of doors.filter(name => PROBES[name] !== undefined)) {
+      const { tree, outside, mid } = scene();
+      const before = snapshot(outside);
+      expect(() => (PROBES[door] as (io: Io, at: { mid: string; tree: string }) => void)(hostIo(), { mid, tree }), door).toThrow(REFUSAL);
+      expect(snapshot(outside), door).toBe(before);
+      rmSync(GATE_DIR, { recursive: true, force: true });
+    }
+  });
+
   test('THE SWAP WHILE ENTERING: a component replaced by a link between its open and the move into it is refused — nothing is done there', () => {
     // `open(name, O_NOFOLLOW)` saw a real directory; the instant before `chdir(name)` it becomes a
     // link. The process would now stand in outside/b: the dev+ino proof is what says it does not.
@@ -463,10 +530,7 @@ describe('the writer is durable, and chmod says what really happened', () => {
       else if (entry.isDirectory()) seen.push(`dir ino-is-parent=${entry.ino === statSync(dir()).ino} renamed=${existsSync(path)}`);
     });
     expect(seen).toEqual(['file size=7 renamed=false', 'dir ino-is-parent=true renamed=true']);
-    // Through the door too (the pinned parent is `.`), and a failed data fsync fails the write
-    // and leaves neither the name nor a temporary.
-    hostIo().writeFile(path, 'again\n', 0o644);
-    expect(readFileSync(path, 'utf8')).toBe('again\n');
+    // A failed data fsync fails the write and leaves neither the name nor a temporary.
     const other = join(realpathSync(dir()), 'never.service');
     expect(() =>
       writeFileAtomic(other, 'x', 0o644, undefined, () => {
@@ -474,6 +538,49 @@ describe('the writer is durable, and chmod says what really happened', () => {
       }),
     ).toThrow('EIO');
     expect(readdirSync(dir()).sort()).toEqual(['unit.service']);
+  });
+
+  test('THE DOORS flush for real: the seam defaults to fsyncSync, and write, mkdir and rename each hand it the handles they changed', () => {
+    // The flush is one resolution (syncOf) and its default is the real fsync…
+    expect(syncOf()).toBe(fsyncSync);
+    expect(syncOf({})).toBe(fsyncSync);
+    // …and every door goes through it: a recorder in its place sees what production flushes.
+    const base = realpathSync(dir());
+    mkdirSync(join(base, 'p', 'q'), { recursive: true });
+    const ino = (path: string): string => String(statSync(path).ino);
+    const seen: string[] = [];
+    const io = hostIo({
+      sync: fd => {
+        const entry = fstatSync(fd);
+        seen.push(`${entry.isDirectory() ? 'dir' : 'file'}:${entry.ino}`);
+      },
+    });
+    const flushed = (act: () => void): string[] => {
+      seen.length = 0;
+      act();
+      return [...seen];
+    };
+    const file = join(base, 'p', 'unit.service');
+    const written = flushed(() => io.writeFile(file, '[Unit]\n', 0o644));
+    expect(written).toEqual([`file:${ino(file)}`, `dir:${ino(join(base, 'p'))}`]);
+    // mkdir -p: each directory that gained an entry, in order; an existing path flushes nothing.
+    expect(flushed(() => io.mkdir(join(base, 'p', 'n1', 'n2')))).toEqual([`dir:${ino(join(base, 'p'))}`, `dir:${ino(join(base, 'p', 'n1'))}`]);
+    expect(flushed(() => io.mkdir(join(base, 'p', 'n1', 'n2')))).toEqual([]);
+    // rename within one directory: that directory; across two: the destination's, then the source's.
+    expect(flushed(() => io.rename(file, join(base, 'p', 'renamed')))).toEqual([`dir:${ino(join(base, 'p'))}`]);
+    expect(flushed(() => io.rename(join(base, 'p', 'renamed'), join(base, 'p', 'q', 'moved')))).toEqual([`dir:${ino(join(base, 'p', 'q'))}`, `dir:${ino(join(base, 'p'))}`]);
+    // Best effort for a DIRECTORY: a filesystem that refuses the flush does not fail the door.
+    const refusing = hostIo({
+      sync: () => {
+        throw new Error('EINVAL');
+      },
+    });
+    refusing.mkdir(join(base, 'p', 'still-made'));
+    refusing.rename(join(base, 'p', 'q', 'moved'), join(base, 'p', 'back'));
+    expect(existsSync(join(base, 'p', 'still-made')) && existsSync(join(base, 'p', 'back'))).toBe(true);
+    // …but a FILE whose bytes could not be flushed is not written.
+    expect(() => refusing.writeFile(join(base, 'p', 'never'), 'x', 0o600)).toThrow('EINVAL');
+    expect(existsSync(join(base, 'p', 'never'))).toBe(false);
   });
 
   test('a path that is GONE is reported as gone — only a link is called a link', () => {
@@ -492,14 +599,27 @@ describe('the writer is durable, and chmod says what really happened', () => {
   });
 
   const HAS_MKFIFO = Bun.which('mkfifo') !== null;
-  test.if(HAS_MKFIFO)('a FIFO is refused at once — never opened blocking, never chmodded', () => {
-    const fifo = join(dir(), 'a-fifo');
-    expect(Bun.spawnSync(['mkfifo', '-m', '600', fifo]).exitCode).toBe(0);
-    const started = Date.now();
-    expect(() => hostIo().chmod(fifo, 0o666)).toThrow(/neither a regular file nor a directory/);
-    expect(Date.now() - started).toBeLessThan(2000);
-    expect(lstatSync(fifo).mode & 0o7777).toBe(0o600);
-  });
+  test.if(HAS_MKFIFO)(
+    'a FIFO is refused at once — never opened blocking, never chmodded',
+    () => {
+      // In a CHILD with a deadline: a blocking open of a FIFO never returns, and a synchronous
+      // hang in this process would stop the whole suite instead of failing this one test.
+      const fifo = join(dir(), 'a-fifo');
+      expect(Bun.spawnSync(['mkfifo', '-m', '600', fifo]).exitCode).toBe(0);
+      const apply = resolve(import.meta.dir, '../src/provision/apply.ts');
+      const script =
+        `const { hostIo } = await import(${JSON.stringify(apply)});` +
+        `try { hostIo().chmod(${JSON.stringify(fifo)}, 0o666); console.log('CHMODDED'); }` +
+        `catch (error) { console.log('REFUSED: ' + error.message); process.exit(3); }`;
+      const child = Bun.spawnSync([process.execPath, '-e', script], { timeout: 5000, stdout: 'pipe', stderr: 'pipe' });
+      const said = child.stdout.toString() + child.stderr.toString();
+      expect(child.exitedDueToTimeout ?? false, `the chmod HUNG on the FIFO: ${said}`).toBe(false);
+      expect(child.exitCode, said).toBe(3);
+      expect(said).toMatch(/REFUSED: .*neither a regular file nor a directory/);
+      expect(lstatSync(fifo).mode & 0o7777).toBe(0o600);
+    },
+    20_000,
+  );
 });
 
 describe('the rest of the seam', () => {

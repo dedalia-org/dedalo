@@ -25,6 +25,7 @@ Merged since the last release; these ship with the next one.
     - Publication API v2 bounds what one request may read, and the MCP endpoint is bounded like /batch
     - Publication API v2 reports its processing time only in the X-Response-Time header
     - The semantic index no longer stores oversized fragments of Chinese, Japanese or unpunctuated text.
+    - Semantic searches now use the vector index instead of reading every stored fragment.
     - The web server no longer follows a symlink in an instance's media or client tree to a file another account owns.
     - The Publication server API panel opens the API docs on the paired publication host
     - Publication host: the v2 API documentation pages work under the site's API path.
@@ -808,7 +809,7 @@ Merged since the last release; these ship with the next one.
 
     One kind of link is still followed: a link that sits in a directory owned by root and not writable by group or others, such as a `/srv` that an administrator pointed at another disk. If your site builder roots sit below a link in a directory that another account can write, `provision apply` now stops and names that link: declare the real path instead.
 
-    The files it writes are also flushed to disk before they take their final name, and the directory after, so a power cut during `provision apply` cannot leave an empty vhost, unit or credential file behind. A mode change on a path that has disappeared now says so, instead of reporting a symbolic link.
+    The files it writes are also flushed to disk before they take their final name, and the directory after, so a power cut during `provision apply` cannot leave an empty vhost, unit or credential file behind. A directory it creates, and both directories of a tree it renames, are flushed as well. A mode change on a path that has disappeared now says so, instead of reporting a symbolic link.
 
 - **Text tags hidden inside another tag's data can no longer add attributes to the rendered page.**
 
@@ -1923,12 +1924,14 @@ Merged since the last release; these ship with the next one.
     *Operations* in the RAG administration guide); each record's fragments are cut the new way on its
     next indexing, and the old fragments keep working until then.
 
-- **Semantic searches now use the vector index instead of reading every stored fragment.**
+- **Semantic searches now use the vector index instead of reading every stored fragment.** *(action needed)*
 
     The vector index of the semantic search was never used: the searches compared the question with
     every stored fragment of the model, which grows slower with every indexed record. Now they use the
     index, and they keep searching until they have as many results as asked for, so a search limited
-    to a small section still finds its fragments. Requires pgvector 0.8 or newer.
+    to a small section still finds its fragments. **Requires pgvector 0.8 or newer** in the vector
+    database: with an older one every semantic search is refused with `rag.store_unsupported`
+    instead of returning short results — upgrade it with `ALTER EXTENSION vector UPDATE`.
 
 - **With semantic search on, a missing index queue no longer makes every save fail.**
 

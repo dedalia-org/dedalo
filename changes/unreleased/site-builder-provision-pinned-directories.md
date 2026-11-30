@@ -8,4 +8,4 @@ date: 2026-11-30
 
 One kind of link is still followed: a link that sits in a directory owned by root and not writable by group or others, such as a `/srv` that an administrator pointed at another disk. If your site builder roots sit below a link in a directory that another account can write, `provision apply` now stops and names that link: declare the real path instead.
 
-The files it writes are also flushed to disk before they take their final name, and the directory after, so a power cut during `provision apply` cannot leave an empty vhost, unit or credential file behind. A mode change on a path that has disappeared now says so, instead of reporting a symbolic link.
+The files it writes are also flushed to disk before they take their final name, and the directory after, so a power cut during `provision apply` cannot leave an empty vhost, unit or credential file behind. A directory it creates, and both directories of a tree it renames, are flushed as well. A mode change on a path that has disappeared now says so, instead of reporting a symbolic link.

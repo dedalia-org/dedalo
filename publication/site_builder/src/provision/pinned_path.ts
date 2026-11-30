@@ -38,11 +38,15 @@
  * proof and the `rename(2)`, on that fallback only. A Linux host without /proc is refused, never
  * downgraded. A rename inside one directory is two bare names and has no window anywhere.
  *
+ * DURABILITY. A directory whose entries a door changed is flushed through the handle already
+ * held: the parent after a `mkdir`, both parents after a rename (best effort — the change is made
+ * either way). The file writer flushes its own file and directory (apply.ts writeFileAtomic).
+ *
  * THE WORKING DIRECTORY IS PROCESS STATE. Every door restores it before returning; the
  * provisioner is one synchronous CLI, so nothing else can observe the walk in between.
  */
 
-import { closeSync, constants as FS, fstatSync, lstatSync, mkdirSync, openSync, readlinkSync, renameSync, statSync } from 'node:fs';
+import { closeSync, constants as FS, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readlinkSync, renameSync, statSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 
 /** How many root-placed links one walk may follow before it is a loop. */
@@ -64,6 +68,29 @@ export interface PinOptions {
    * instant a swap can land the process elsewhere, which the dev+ino proof then refuses.
    */
   readonly onEntering?: (name: string) => void;
+  /**
+   * GATES ONLY: what flushes a handle to disk (default `fsyncSync` — `syncOf`). Every door that
+   * changes a directory's entries hands the handles it flushes to this.
+   */
+  readonly sync?: (fd: number) => void;
+}
+
+/** THE ONE resolution of the flush: `fsyncSync` unless a gate injected a recorder. */
+export function syncOf(options: PinOptions = {}): (fd: number) => void {
+  return options.sync ?? fsyncSync;
+}
+
+/**
+ * Flush a pinned DIRECTORY, so the entry just created or moved in it survives a power cut.
+ * Best-effort durability, never a correctness condition: the change is already made, and some
+ * filesystems refuse fsync on a directory handle.
+ */
+function syncDirectory(dir: Pinned, options: PinOptions): void {
+  try {
+    syncOf(options)(dir.fd);
+  } catch {
+    // refused by the filesystem: nothing to undo, nothing to say
+  }
 }
 
 /** A directory held open: its handle, its identity, and whether only root can change its entries. */
@@ -149,6 +176,8 @@ function walk(path: string, parts: readonly string[], create: boolean, options: 
             // under the same law (a link is refused on the next turn of this loop).
             try {
               mkdirSync(name);
+              // The new entry in the directory held: a file written under it is only as durable.
+              syncDirectory(current, options);
             } catch (mkdirError) {
               if (codeOf(mkdirError) !== 'EEXIST') throw mkdirError;
             }
@@ -267,11 +296,14 @@ export function renamePinned(from: string, to: string, options: PinOptions = {},
         options.onPinned?.(resolve(to, '..'));
         if (source.dev === target.dev && source.ino === target.ino) {
           renameSync(fromName, toName);
+          syncDirectory(target, options);
           return;
         }
         const via = handlePath(source.fd);
         if (via !== null) {
           renameSync(`${via}/${fromName}`, toName);
+          syncDirectory(target, options);
+          syncDirectory(source, options);
           return;
         }
         if (platform === 'linux') {
@@ -284,6 +316,8 @@ export function renamePinned(from: string, to: string, options: PinOptions = {},
           throw refuse(from, `'${sourceDir}' was replaced while it was being walked — a link there could redirect a root rename`);
         }
         renameSync(from, toName);
+        syncDirectory(target, options);
+        syncDirectory(source, options);
       } finally {
         closeSync(target.fd);
       }

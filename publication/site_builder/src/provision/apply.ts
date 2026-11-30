@@ -56,7 +56,6 @@ import {
   existsSync,
   fchmodSync,
   fstatSync,
-  fsyncSync,
   lstatSync,
   mkdirSync,
   openSync,
@@ -77,7 +76,7 @@ import { type AgentLedger, ledgerAllOrdinals, ledgerOrdinals, parseAgentLedger }
 import { INSTANCE_MARKER, type InstanceLayout, type InstanceManifest } from './layout';
 import { renderAll } from './render';
 import { SHIM_RELATIVE } from './render/agent_units';
-import { inPinnedParent, mkdirPinned, type PinOptions, renamePinned } from './pinned_path';
+import { inPinnedParent, mkdirPinned, type PinOptions, renamePinned, syncOf } from './pinned_path';
 import { retiredName } from './remove';
 import {
   changesTheHost,
@@ -1066,7 +1065,8 @@ export function temporaryNameFor(path: string): string {
  * and re-mode whatever it pointed at — /etc/shadow, a sudoers file. The mode is set on the
  * HANDLE (`fchmod`: creation honours the umask), the bytes go through the handle, and only then
  * is the name renamed over `path` — after an fsync of the handle, and followed by one of the
- * directory, so neither an empty file nor a missing entry survives a power cut. What the owner of the directory can still do after the
+ * directory, so neither an empty file nor a missing entry survives a power cut (a directory
+ * `mkdir` or `rename` just changed is flushed by those doors: pinned_path.ts). What the owner of the directory can still do after the
  * exclusive create — unlink or swap OUR temporary — moves names inside a directory that is
  * theirs anyway; no byte and no mode of root's ever lands outside the inode root created.
  */
@@ -1075,7 +1075,7 @@ export function writeFileAtomic(
   body: string,
   mode: number,
   temporary: string = temporaryNameFor(path),
-  sync: (fd: number) => void = fsyncSync,
+  sync: (fd: number) => void = syncOf(),
 ): void {
   const fd = openSync(temporary, FS.O_WRONLY | FS.O_CREAT | FS.O_EXCL | FS.O_NOFOLLOW, mode);
   try {
@@ -1182,7 +1182,7 @@ export function hostIo(pin: PinOptions = {}): ProvisionIo {
      * never readable through a wider mode than §3 allows, not even briefly.
      */
     writeFile(path: string, body: string, mode: number): void {
-      inPinnedParent(path, name => writeFileAtomic(name, body, mode), pin);
+      inPinnedParent(path, name => writeFileAtomic(name, body, mode, undefined, syncOf(pin)), pin);
     },
     symlink(path: string, target: string): void {
       inPinnedParent(path, name => symlinkSync(target, name), pin);
