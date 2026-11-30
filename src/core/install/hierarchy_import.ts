@@ -443,19 +443,25 @@ export async function importHierarchyRows(
 	} & UnitRunOptions,
 ): Promise<ImportOutcome> {
 	const replace = options.replace === true;
-	if (replace && !Number.isInteger(options.actorId)) {
-		return importRefused(
-			'a reset deletes records and must name its acting user (actorId) for their Time Machine rows — refused, nothing written',
-		);
-	}
 	const seeds = await verifySeedFiles(options.importDir ?? HIERARCHY_IMPORT_DIR, options.dataFiles);
 	if ('problem' in seeds) return importRefused(seeds.problem);
-	const present = replace ? null : await presentRowsOutcome(conn, seeds);
-	if (present !== null) return present;
+	// A reset must name its actor; an import skips a present tld. Either answers before any write.
+	const early = replace
+		? anonymousResetRefusal(options.actorId)
+		: await presentRowsOutcome(conn, seeds);
+	if (early !== null) return early;
 	const { res, attempts } = await runUnitRetryingLockWaits(conn, tld, replace, seeds, options);
 	if (res.exitCode !== 0) return importRefused(failedImportMessage(replace, res, attempts));
 	await announceChangedSections([...seeds.dataRows.keys(), ...res.removedSections]);
 	return { ok: true, msg: 'copied' };
+}
+
+/** A reset deletes records: it must name the actor of their Time Machine rows (RCX-240). */
+function anonymousResetRefusal(actorId: number | undefined): ImportOutcome | null {
+	if (Number.isInteger(actorId)) return null;
+	return importRefused(
+		'a reset deletes records and must name its acting user (actorId) for their Time Machine rows — refused, nothing written',
+	);
 }
 
 /**
