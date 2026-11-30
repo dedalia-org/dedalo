@@ -242,7 +242,9 @@ explains it. The draft in the panel then reads *Paired as* `museum_org`.
 Under the paired draft, set the public URL and the probe files with **Edit settings**, then
 press **First use**: it applies the media rules, pushes the API releases to this host and
 probes the public gate, in that order
-([step 10](publication_host_manual.md#10-first-use-rules-releases-public-check)).
+([step 10](publication_host_manual.md#10-first-use-rules-releases-public-check)). The public URL is the site's address: type it with or without `https://`
+(`www.museum.org` is read as `https://www.museum.org`; `http://` is kept for a site that has no
+https; any other scheme is refused by name).
 
 ## 6. How to know it worked {#how-to-know-it-worked}
 

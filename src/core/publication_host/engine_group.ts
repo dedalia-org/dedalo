@@ -59,11 +59,15 @@ export function groupNameOf(groupFile: string | null, gid: number): string | nul
  */
 export function engineGroupGap(socket: string, ports: EngineGroupPorts): EngineGroupGap | null {
 	const owner = ports.dirOwner(dirname(socket));
-	const euid = ports.euid();
-	if (owner === null || euid === null || euid === 0 || owner.uid === euid) return null;
+	if (owner === null || entersAsOwner(owner.uid, ports.euid())) return null;
 	const held = processGids(ports.readText('/proc/self/status') ?? '');
 	if (held === null || held.includes(owner.gid)) return null;
 	return { gid: owner.gid, name: groupNameOf(ports.readText('/etc/group'), owner.gid) };
+}
+
+/** No group is needed (root, or the directory's own account) — or who this process is cannot be told. */
+function entersAsOwner(ownerUid: number, euid: number | null): boolean {
+	return euid === null || euid === 0 || ownerUid === euid;
 }
 
 /** What the panel's Reachable row says about it (the engine's own fact, never the agent's words). */

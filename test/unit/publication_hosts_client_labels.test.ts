@@ -67,6 +67,32 @@ describe('publication_hosts client labels', () => {
 		expect(DYNAMIC_KEYS.filter((key) => master[key] === undefined)).toEqual([]);
 	});
 
+	// C6 RHEL 10 F11: with no host paired the panel said "Pair one on this server with
+	// <command>" — a command with no arguments — beside a draft whose install pairs by itself.
+	test('the empty panel names the install that pairs by itself BEFORE the hand command, in every language', () => {
+		let read = 0;
+		for (const name of ['master.json', ...readdirSync(join(LABELS_DIR, 'catalog')).sort()]) {
+			const catalog = readJson(
+				name === 'master.json' ? join(LABELS_DIR, name) : join(LABELS_DIR, 'catalog', name),
+			);
+			const note = catalog.publication_hosts_none;
+			if (note === undefined) continue; // the master-source lang: a sparse override
+			read += 1;
+			const button = catalog.publication_hosts_new_title ?? master.publication_hosts_new_title;
+			expect(button, name).toBeTruthy();
+			const at = note.indexOf(button as string);
+			const command = note.indexOf('${command}');
+			expect(at, `${name}: the note names its own "${button}"`).toBeGreaterThanOrEqual(0);
+			expect(command, name).toBeGreaterThan(at);
+			// the command is explained (something follows it): never the note's last word
+			expect(note.length - (command + '${command}'.length), name).toBeGreaterThan(10);
+			expect(catalog.publication_hosts_lead, name).toContain(button as string);
+		}
+		expect(read).toBeGreaterThanOrEqual(18);
+		expect(master.publication_hosts_none).not.toContain('Pair one on this server with');
+		expect(master.publication_hosts_lead).not.toContain('paired on the command line');
+	});
+
 	test('every dynamically resolved key is translated in every non-master catalog', () => {
 		const gaps: string[] = [];
 		const scanned: string[] = [];

@@ -688,6 +688,34 @@ function parseUrl(value: string): URL | null {
 	}
 }
 
+const HTTP_SCHEME = /^https?:\/\//i;
+const ANY_SCHEME = /^([a-z][a-z0-9+.-]*):\/\//i;
+
+/**
+ * A public URL AS IT IS TYPED, made a URL the grammar below can judge (C5 F5, C6 S1 F10: a
+ * value typed after the form's proposed `https://` reached the server as `https://https://…`
+ * and was refused — whatever the client does, the server reads what a person means):
+ *   - the surrounding blanks go;
+ *   - an http(s) scheme written in front of ANOTHER scheme is the proposed one left there by
+ *     the form: the inner one is what was typed (`https://http://x` is `http://x`);
+ *   - no scheme at all is https, the default (`www.museum.org`);
+ *   - any other scheme is refused BY NAME — never rewritten into https.
+ */
+export function typedPublicUrl(raw: string): string {
+	let text = raw.trim();
+	while (HTTP_SCHEME.test(text) && ANY_SCHEME.test(text.replace(HTTP_SCHEME, ''))) {
+		text = text.replace(HTTP_SCHEME, '');
+	}
+	const scheme = ANY_SCHEME.exec(text)?.[1]?.toLowerCase();
+	if (scheme === undefined) return `https://${text}`;
+	if (scheme !== 'https' && scheme !== 'http') {
+		refuseAction(
+			`Error. public_url uses the scheme '${scheme}': a public website is https (or http for an http-only site). Type the site's address with or without https://.`,
+		);
+	}
+	return text;
+}
+
 /**
  * An http(s) ORIGIN and nothing else: no credentials, path, query or fragment. Stored as
  * `url.origin`, then judged by the registry's own grammar (`isPublicUrlOrigin`, the one
@@ -698,7 +726,7 @@ function parseUrl(value: string): URL | null {
  */
 export function normalizePublicUrl(value: unknown): string | null {
 	if (value === null) return null;
-	const url = typeof value === 'string' ? parseUrl(value) : null;
+	const url = typeof value === 'string' ? parseUrl(typedPublicUrl(value)) : null;
 	if (
 		url === null ||
 		url.href !== `${url.protocol}//${url.host}/` ||

@@ -152,11 +152,14 @@ const get_content_data = function (self) {
 		ui.create_dom_element({
 			element_type: 'div',
 			class_name: 'dd_note no_hosts',
-			// ${command}: the pair command with this server's own account, Bun and checkout
-			// (value.pair_command, root only) — never a placeholder the shell would misread
+			// The way a host is paired is the draft's install (C6 RHEL 10 F11: the note said
+			// "pair one with <command>" — a command with no arguments — beside a draft that pairs
+			// itself). ${command}: only for an agent installed by hand, the pair command with this
+			// server's own account, Bun and checkout (value.pair_command, root only) — never a
+			// placeholder the shell would misread; run as it is, it prints its usage.
 			text_content: (
 				get_label.publication_hosts_none ||
-				'No publication host is paired. Pair one on this server with ${command}.'
+				'No publication host is paired. Press “New publication host”: the install it prepares pairs the host by itself. An agent installed by hand is paired with ${command} (run as it is, it lists the arguments it needs).'
 			).replace('${command}', value.pair_command || NO_PAIR_COMMAND),
 			parent: content_data,
 		});

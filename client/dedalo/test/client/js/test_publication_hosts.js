@@ -398,6 +398,21 @@ describe('PUBLICATION_HOSTS WIDGET', function () {
 			const note = content.querySelector('.no_hosts');
 			assert.ok(note, 'the no-host note renders');
 			assert.include(note.textContent, pair_command, 'the command as the server filled it');
+			// C6 RHEL 10 F11: the note leads with the way that pairs by itself (the button, by its
+			// own label in the page's language), and the command — which has no arguments — is
+			// said to be what it is: something follows it, it is never the end of the note
+			const button = labels().publication_hosts_new_title || 'New publication host';
+			assert.include(note.textContent, button, 'the draft path is named');
+			assert.isBelow(
+				note.textContent.indexOf(button),
+				note.textContent.indexOf(pair_command),
+				'the install that pairs by itself is named before the hand command',
+			);
+			assert.isAbove(
+				note.textContent.length - (note.textContent.indexOf(pair_command) + pair_command.length),
+				10,
+				'the bare command is explained, never the last word',
+			);
 			assert.notInclude(note.textContent, '<engine user>', 'never a placeholder to paste');
 			assert.notInclude(note.textContent, '${command}', 'the label placeholder is filled');
 			assert.notMatch(note.textContent, /sudo -u \S+ bun /, 'never a bare bun after sudo');

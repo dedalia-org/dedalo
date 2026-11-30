@@ -1048,6 +1048,18 @@ Merged since the last release; these ship with the next one.
     as right. The panel's row now says where the fix is
     ([`account.media_access`](./install/publication_host_troubleshooting.md#init-account-media-access)).
 
+- **Publication hosts panel: a public URL is read as typed, and the empty panel points to the install that pairs by itself**
+
+    A public URL typed after the form's proposed `https://` could reach the server as
+    `https://https://…` and be refused. The server now reads what was typed: with or without a
+    scheme (`www.museum.org` is `https://www.museum.org`), a scheme repeated in front of another
+    is dropped, `http://` is kept, and any other scheme is refused by name.
+
+    With no host paired, the panel said *Pair one on this server with* a command that had no
+    arguments, next to a draft that pairs itself. It now names **New publication host** first, and
+    says of the command what it is: the way to pair an agent installed by hand, which lists its own
+    arguments when run as it is.
+
 - **Publication host: "unreachable" after the install now says that Dédalo must be started from a new login**
 
     init adds the account that runs Dédalo to the group of the agent's socket. When no service

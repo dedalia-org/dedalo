@@ -1379,9 +1379,40 @@ describe('set_host_fields', () => {
 			'http://intranet.museum.test:8080',
 		);
 		expect(normalizePublicUrl(null)).toBeNull();
+		// C6 S1 F10 (C5 F5 again): what a person types is read as what they mean — with or
+		// without a scheme, and a scheme typed after the form's proposed `https://` is not doubled.
+		expect(normalizePublicUrl('www.museum.test')).toBe('https://www.museum.test');
+		expect(normalizePublicUrl('  www.museum.test:8443/ ')).toBe('https://www.museum.test:8443');
+		expect(normalizePublicUrl('https://https://www.museum.test')).toBe('https://www.museum.test');
+		expect(normalizePublicUrl('https://https://https://www.museum.test/')).toBe(
+			'https://www.museum.test',
+		);
+		expect(normalizePublicUrl('https://http://intranet.museum.test')).toBe(
+			'http://intranet.museum.test',
+		);
+		expect(normalizePublicUrl('HTTPS://WWW.Museum.test')).toBe('https://www.museum.test');
+		// Another scheme is refused BY NAME (never rewritten into https), also behind the proposed one.
+		for (const [typed, scheme] of [
+			['ftp://www.museum.test', 'ftp'],
+			['https://ftp://www.museum.test', 'ftp'],
+			['file:///etc/passwd', 'file'],
+		] as const) {
+			let refused: unknown = null;
+			try {
+				normalizePublicUrl(typed);
+			} catch (error) {
+				refused = error;
+			}
+			expect(refused, typed).toBeInstanceOf(DedaloError);
+			expect((refused as DedaloError).publicMessage, typed).toContain(
+				`public_url uses the scheme '${scheme}'`,
+			);
+		}
 		for (const bad of [
 			'ftp://www.museum.test',
-			'www.museum.test',
+			'javascript:alert(1)',
+			'',
+			'https://',
 			'http://www.museum.test/site',
 			'http://u:pw@www.museum.test',
 			'https://www.museum.test/site',
