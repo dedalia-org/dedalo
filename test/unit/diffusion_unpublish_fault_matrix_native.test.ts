@@ -439,10 +439,14 @@ describe.if(DB_READY)('unpublish fails closed — the fault-injection matrix (D7
 		};
 		try {
 			await pool.unsafe(`DROP TABLE IF EXISTS \`${section.tableName}\``, []);
-			const session = await mariadbSqlWriter.open(plan);
-			await session.ensureSchema();
-			await session.writeRows(section, [{ sectionId, lang: 'lg-eng', columns: {} }]);
-			await session.close();
+			/** One publication of the record (what a run's writeRows does). */
+			const publish = async (): Promise<void> => {
+				const session = await mariadbSqlWriter.open(plan);
+				await session.ensureSchema();
+				await session.writeRows(section, [{ sectionId, lang: 'lg-eng', columns: {} }]);
+				await session.close();
+			};
+			await publish();
 			expect(await published()).toBe(1);
 			registerNativeDiffusionSqlDelete(executeSqlDeleteTargets);
 
@@ -506,6 +510,30 @@ describe.if(DB_READY)('unpublish fails closed — the fault-injection matrix (D7
 			const stampedRow = await ledgerRow(stamped.section_id);
 			expect(stampedRow.stamp.superseded).toBe(REPUBLISHED_REASON);
 			expect(stampedRow.stamp.attempts).toBe(1);
+
+			// W7 review 3 #2/#4: the door REALLY removed the record (still owed under the
+			// lock), then a run republished it and superseded the row BEFORE the flip —
+			// the flip must not stamp 'unpublished' on a record that is public again.
+			const raced = await pendingRow(sectionId, DECIDED_BY_RUNNER);
+			const republishAfterRemoval: SettleProbes['verdicts'] = async (sectionTipo, ids) => {
+				if ((await published()) === 0) {
+					await publish();
+					await supersedeOwedUnpublishesOnPublish(sectionTipo, ids, SQL_ELEMENT_ONE);
+				}
+				return new Map(ids.map((id) => [id, 'absent' as MatrixVerdict]));
+			};
+			expect(
+				await settlePendingRowForTests(raced, {
+					verdicts: republishAfterRemoval,
+					targets: REAL_TARGETS,
+				}),
+			).toBe(true);
+			expect(await published(), 'the race was not played: nothing republished').toBe(1);
+			const racedRow = await ledgerRow(raced.section_id);
+			expect(racedRow.action, 'flipped to unpublished over a republish').toBe(
+				DIFFUSION_ACTION.unpublishPending,
+			);
+			expect(racedRow.stamp.superseded).toBe(REPUBLISHED_REASON);
 
 			// Control, same door: still owed under the lock → removed and flipped.
 			const owed = await pendingRow(sectionId);
