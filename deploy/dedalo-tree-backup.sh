@@ -137,7 +137,12 @@ if [ -e "$TARGET" ]; then
 	fail "generation '$TARGET' already exists — refusing to write over a copy that is already made"
 fi
 
-rm -rf "$WORK"
+# RCX-247: an earlier failed run left its .incomplete_ tree as evidence (one, the
+# newest failure's: each run removes the previous one here). Never a generation
+# name, so a finished generation is never touched.
+for stale in "$DEST"/.incomplete_*; do
+	[ -d "$stale" ] && rm -rf "$stale"
+done
 
 set -- --archive --delete --delete-excluded
 for pattern in $EXCLUDES; do
@@ -155,7 +160,7 @@ rsync "$@" "$SOURCE/" "$WORK/"
 code=$?
 if [ "$code" -ne 0 ]; then
 	# The incomplete tree is kept, under its .incomplete_ name: it is evidence, and
-	# it is never mistaken for a generation. The next run removes its own.
+	# it is never mistaken for a generation. The next run removes it.
 	fail "rsync exited $code — '$WORK' is INCOMPLETE and was not promoted to a generation"
 fi
 
