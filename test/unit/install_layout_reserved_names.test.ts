@@ -66,7 +66,7 @@ function shFunctions(text: string): Map<string, string[]> {
  * propagated through `"$k"` re-passing). Only segments an instance name could
  * spell (`[a-z_]+`) are returned — `bun-shared` cannot collide.
  */
-export function installShChildren(text: string): Set<string> {
+function installShChildren(text: string): Set<string> {
 	const functions = shFunctions(text);
 	const carriers = new Map<string, Set<number>>();
 	const isCarrier = (scope: string | null, token: string): boolean => {
