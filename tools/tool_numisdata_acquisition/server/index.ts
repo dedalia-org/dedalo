@@ -41,6 +41,8 @@ import { createSectionRecord } from '../../../src/core/section/record/create_rec
 import { deleteRecordsThroughDoor } from '../../../src/core/section/record/delete_door.ts';
 import { saveComponentData } from '../../../src/core/section/record/save_component.ts';
 import { isRecordInScope } from '../../../src/core/security/record_scope.ts';
+import { withLiveBulkRun } from '../../../src/core/tools/bulk_run_registry.ts';
+import { createBulkProcessRecord } from '../../../src/core/tools/import_execute.ts';
 import {
 	type ToolActionContext,
 	type ToolResponse,
@@ -291,7 +293,7 @@ function findAdapterOrThrow(url: string) {
  * to hit the client's own retry timeout and collide with the idempotency
  * lock on the still-running attempt) — progress is published per page.
  */
-async function previewUrl(context: ToolActionContext): Promise<ToolResponse> {
+async function previewUrl(context: CommitContext): Promise<ToolResponse> {
 	const url = assertUrlOption(context.options);
 	const adapter = findAdapterOrThrow(url);
 
@@ -340,7 +342,7 @@ async function previewUrl(context: ToolActionContext): Promise<ToolResponse> {
  * Single-page only — no live fetch here to drive a pagination walk, so a
  * multi-page sale needs one preview_html call per page.
  */
-async function previewHtml(context: ToolActionContext): Promise<ToolResponse> {
+async function previewHtml(context: CommitContext): Promise<ToolResponse> {
 	const url = assertUrlOption(context.options);
 	const html = context.options.html;
 	if (typeof html !== 'string' || html.trim() === '') {
@@ -432,6 +434,30 @@ function formatAuctionNumberTitle(auctionNumber: string, title: string | null): 
 	return cleanTitle ? cleanTitle : auctionNumber;
 }
 
+/**
+ * WHO writes, and under WHICH run (RCX-146): every write of a commit carries the
+ * batch's dd800 id, so the whole batch is undone by ONE bulk revert. Outside a
+ * commit run (a single picker create) the id is null.
+ */
+interface Writer {
+	userId: number;
+	bulkProcessId: number | null;
+}
+
+/** A tool context inside a commit run: the run's dd800 id rides it (null outside one). */
+type CommitContext = ToolActionContext & { bulkProcessId?: number | null };
+
+function writerOf(context: CommitContext): Writer {
+	return { userId: context.userId, bulkProcessId: context.bulkProcessId ?? null };
+}
+
+/** The run-attributed birth: actor, now, an allocated id, and the run's dd800 id on the birth marker (RCX-146). */
+function runBirth(
+	context: CommitContext,
+): [number, Date, undefined, { bulkProcessId: number | null }] {
+	return [context.userId, new Date(), undefined, { bulkProcessId: context.bulkProcessId ?? null }];
+}
+
 /** Writes one field as a fresh 'set_data' (a bare {id, value} item).
  * `sectionTipo` MUST be the tipo `sectionId` actually belongs to — a prior
  * version hard-coded the object section (numisdata4) here, which silently no-opped
@@ -442,7 +468,7 @@ async function writeField(
 	sectionTipo: string,
 	componentTipo: string,
 	value: string | number,
-	userId: number,
+	writer: Writer,
 	// Defaults to NO_LANG for the (majority) non-translatable call sites; a
 	// translatable component (numisdata150/231/763/1029/1372 - review item C5)
 	// must instead pass currentDataLang(), or the write lands in a slot the
@@ -455,7 +481,8 @@ async function writeField(
 		sectionTipo,
 		sectionId,
 		lang,
-		userId,
+		userId: writer.userId,
+		bulkProcessId: writer.bulkProcessId,
 		changedData: [{ action: 'set_data', value: [{ id: 1, value }] }],
 	});
 	if (!save.ok) {
@@ -482,14 +509,15 @@ async function writeIriField(
 	sectionTipo: string,
 	componentTipo: string,
 	iri: string,
-	userId: number,
+	writer: Writer,
 ): Promise<void> {
 	const save = await saveComponentData({
 		componentTipo,
 		sectionTipo,
 		sectionId,
 		lang: NO_LANG,
-		userId,
+		userId: writer.userId,
+		bulkProcessId: writer.bulkProcessId,
 		changedData: [{ action: 'set_data', value: [{ id: 1, iri }] }],
 	});
 	if (!save.ok) {
@@ -529,7 +557,7 @@ type ImageImportResult =
  * Exported for tool_numisdata_acquisition_commit_native only.
  */
 export async function removeCreatedImageRecords(
-	context: ToolActionContext,
+	context: CommitContext,
 	sectionIds: readonly number[],
 ): Promise<number[]> {
 	const orphaned: number[] = [];
@@ -541,7 +569,7 @@ export async function removeCreatedImageRecords(
 
 /** One removeCreatedImageRecords step: true when the door deleted the record (else logged). */
 async function removeCreatedImageRecord(
-	context: ToolActionContext,
+	context: CommitContext,
 	imageSectionId: number,
 ): Promise<boolean> {
 	const coordinates = {
@@ -558,6 +586,9 @@ async function removeCreatedImageRecord(
 			deleteWithChildren: false,
 			clientIp: context.clientIp,
 			revocationReason: 'numisdata acquisition image cleanup',
+			...(context.bulkProcessId != null
+				? { engine: { bulkProcessId: context.bulkProcessId } }
+				: {}),
 		});
 		if (outcome.deleted.includes(imageSectionId)) return true;
 		// Neither removed nor KEPT (notDeleted: a tree parent with children): the engine
@@ -584,7 +615,7 @@ async function removeCreatedImageRecord(
  * (obverse linked, reverse missing) is never left behind.
  */
 async function importImagesForLot(
-	context: ToolActionContext,
+	context: CommitContext,
 	lot: Record<string, unknown>,
 	sectionId: number,
 ): Promise<ImageImportResult> {
@@ -600,7 +631,7 @@ async function importImagesForLot(
 /** importImagesForLot's body. Pushes each rsc170 id into `createdIds` the moment its record exists,
  * so the caller can undo exactly what this call made when a later face fails. */
 async function importImagePair(
-	context: ToolActionContext,
+	context: CommitContext,
 	lot: Record<string, unknown>,
 	sectionId: number,
 	createdIds: number[],
@@ -704,6 +735,7 @@ async function importImagePair(
 				sectionId,
 				lang: NO_LANG,
 				userId: context.userId,
+				bulkProcessId: context.bulkProcessId ?? null,
 				principal: context.principal,
 				// T0-2 / D3 REVISED: the portal create is a TOOL's — the server-minted
 				// access asks the SECTION level + target_sections, not the New button.
@@ -763,10 +795,7 @@ type CompanySelection = { sectionId: number } | { create: true; name: string };
  * `{principal}` option), so it only sees Entities the caller can read — never
  * a hand-written SQL WHERE that bypasses the projects filter.
  */
-async function findEntityByExactName(
-	name: string,
-	context: ToolActionContext,
-): Promise<number | null> {
+async function findEntityByExactName(name: string, context: CommitContext): Promise<number | null> {
 	const sqo = sanitizeClientSqo({
 		section_tipo: [T().entitySection],
 		limit: 1,
@@ -794,7 +823,7 @@ async function findEntityByExactName(
  * picker normally provides for the batch's own auction. */
 async function resolveCompanySelectionByName(
 	name: string,
-	context: ToolActionContext,
+	context: CommitContext,
 ): Promise<CompanySelection> {
 	const existing = await findEntityByExactName(name, context);
 	return existing !== null ? { sectionId: existing } : { create: true, name };
@@ -813,7 +842,7 @@ async function resolveCompanySelectionByName(
  * outside any lock, so two concurrent "create new Entity 'X'" commits could
  * otherwise both miss each other and both create it (review item C4). */
 async function resolveCompanyEntityId(
-	context: ToolActionContext,
+	context: CommitContext,
 	selection: CompanySelection,
 ): Promise<number> {
 	if ('sectionId' in selection) return selection.sectionId;
@@ -821,8 +850,14 @@ async function resolveCompanyEntityId(
 		await acquireDedupLock('rsc106:name:', selection.name);
 		const existing = await findEntityByExactName(selection.name, context);
 		if (existing !== null) return existing;
-		const sectionId = await createSectionRecord(T().entitySection, context.userId);
-		await writeField(sectionId, T().entitySection, T().entityName, selection.name, context.userId);
+		const sectionId = await createSectionRecord(T().entitySection, ...runBirth(context));
+		await writeField(
+			sectionId,
+			T().entitySection,
+			T().entityName,
+			selection.name,
+			writerOf(context),
+		);
 		return sectionId;
 	});
 }
@@ -831,7 +866,7 @@ async function resolveCompanyEntityId(
  * shape as linkAuction/linkType below, not the free-text writeField call this
  * replaces. */
 async function linkCompany(
-	context: ToolActionContext,
+	context: CommitContext,
 	auctionSectionId: number,
 	entitySectionId: number,
 ): Promise<void> {
@@ -841,6 +876,7 @@ async function linkCompany(
 		sectionId: auctionSectionId,
 		lang: NO_LANG,
 		userId: context.userId,
+		bulkProcessId: context.bulkProcessId ?? null,
 		changedData: [
 			{
 				action: 'set_data',
@@ -876,7 +912,7 @@ async function linkCompany(
 async function findExistingAuction(
 	companyEntityId: number,
 	auctionNumber: string,
-	context: ToolActionContext,
+	context: CommitContext,
 ): Promise<number | null> {
 	const sqo = sanitizeClientSqo({
 		section_tipo: [T().auctionSection],
@@ -921,7 +957,7 @@ async function findExistingAuction(
 async function findExistingLot(
 	auctionSectionId: number,
 	lotNumber: string,
-	context: ToolActionContext,
+	context: CommitContext,
 ): Promise<number | null> {
 	const sqo = sanitizeClientSqo({
 		section_tipo: [T().object],
@@ -963,7 +999,7 @@ async function findExistingLot(
  */
 async function findExistingLotByUrl(
 	lotUrl: string,
-	context: ToolActionContext,
+	context: CommitContext,
 ): Promise<number | null> {
 	const sqo = sanitizeClientSqo({
 		section_tipo: [T().object],
@@ -992,7 +1028,7 @@ async function findExistingLotByUrl(
 async function checkExistingAuctionStatus(
 	auctionHouse: string,
 	auctionNumber: string,
-	context: ToolActionContext,
+	context: CommitContext,
 ): Promise<{ exists: boolean; section_id: number | null }> {
 	if (auctionHouse === '' || auctionNumber === '') return { exists: false, section_id: null };
 	const entityId = await findEntityByExactName(auctionHouse, context);
@@ -1010,7 +1046,7 @@ async function checkExistingAuctionStatus(
  * commit_lots jobs for the same sale used to both miss the lookup and both
  * create the Auction — review item C4. */
 async function findOrCreateAuction(
-	context: ToolActionContext,
+	context: CommitContext,
 	companySelection: CompanySelection,
 	auctionNumber: string,
 	title: string | null,
@@ -1022,21 +1058,21 @@ async function findOrCreateAuction(
 		const found = await findExistingAuction(entityId, auctionNumber, context);
 		if (found !== null) return { sectionId: found, created: false };
 
-		const sectionId = await createSectionRecord(T().auctionSection, context.userId);
+		const sectionId = await createSectionRecord(T().auctionSection, ...runBirth(context));
 		await linkCompany(context, sectionId, entityId);
 		await writeField(
 			sectionId,
 			T().auctionSection,
 			T().auctionNumberTitle,
 			formatAuctionNumberTitle(auctionNumber, title),
-			context.userId,
+			writerOf(context),
 		);
 		await writeField(
 			sectionId,
 			T().auctionSection,
 			T().auctionCode,
 			auctionNumber,
-			context.userId,
+			writerOf(context),
 			currentDataLang(),
 		);
 		return { sectionId, created: true };
@@ -1047,7 +1083,7 @@ async function findOrCreateAuction(
  * real relation (numisdata147 carries a `source` config), so this goes
  * through save_component.ts's validateRelationInsert path. */
 async function linkAuction(
-	context: ToolActionContext,
+	context: CommitContext,
 	lotSectionId: number,
 	auctionSectionId: number,
 ): Promise<void> {
@@ -1057,6 +1093,7 @@ async function linkAuction(
 		sectionId: lotSectionId,
 		lang: NO_LANG,
 		userId: context.userId,
+		bulkProcessId: context.bulkProcessId ?? null,
 		changedData: [
 			{
 				action: 'set_data',
@@ -1092,7 +1129,7 @@ type CatalogueIndex = Map<string, number>;
  * citation match (review item B3). `limit: 'all'` (set after sanitization,
  * the same override matchFreeName in tool_import_files uses): the index must
  * see every name the caller can read, not just the first page of them. */
-async function loadCatalogueIndex(context: ToolActionContext): Promise<CatalogueIndex> {
+async function loadCatalogueIndex(context: CommitContext): Promise<CatalogueIndex> {
 	const index: CatalogueIndex = new Map();
 	const sqo = sanitizeClientSqo({ section_tipo: [T().catalogueSection] });
 	// Server-side override AFTER the gate (same as tool_import_files' matchFreeName):
@@ -1162,7 +1199,7 @@ function extractCatalogueCitation(
 async function findExistingType(
 	catalogueSectionId: number,
 	code: string,
-	context: ToolActionContext,
+	context: CommitContext,
 ): Promise<number | null> {
 	const sqo = sanitizeClientSqo({
 		section_tipo: [T().typeSection],
@@ -1197,7 +1234,7 @@ async function findExistingType(
 /** Links numisdata4's Type field to an EXISTING numisdata3 record — same
  * relation-write shape as linkAuction. */
 async function linkType(
-	context: ToolActionContext,
+	context: CommitContext,
 	lotSectionId: number,
 	typeSectionId: number,
 ): Promise<void> {
@@ -1207,6 +1244,7 @@ async function linkType(
 		sectionId: lotSectionId,
 		lang: NO_LANG,
 		userId: context.userId,
+		bulkProcessId: context.bulkProcessId ?? null,
 		changedData: [
 			{
 				action: 'set_data',
@@ -1282,7 +1320,7 @@ interface ResolvedAuction {
  * (house, number) — a distinct auction resolves once no matter how many
  * lots in the batch share it. */
 async function resolveAuctionCached(
-	context: ToolActionContext,
+	context: CommitContext,
 	cache: Map<string, ResolvedAuction>,
 	auctionHouse: string,
 	auctionNumber: string,
@@ -1318,7 +1356,7 @@ function splitSearchAuctionCategory(category: string): { house: string; label: s
  * it BEFORE the lot's birth transaction and links the result inside it. Best-effort: a failed
  * lookup is reported in `typeError` and leaves the lot unlinked, never fails it. */
 async function matchLotType(
-	context: ToolActionContext,
+	context: CommitContext,
 	description: string | null,
 	catalogueIndex: CatalogueIndex,
 ): Promise<{
@@ -1355,7 +1393,7 @@ async function matchLotType(
  * splitSearchAuctionCategory) so it resolves against its real auction.
  */
 async function commitOneLot(
-	context: ToolActionContext,
+	context: CommitContext,
 	lot: Record<string, unknown>,
 	auctionHouse: string,
 	auctionNumber: string,
@@ -1483,17 +1521,17 @@ async function commitOneLot(
 				skipped: true as const,
 			};
 		}
-		const newSectionId = await createSectionRecord(T().object, context.userId);
+		const newSectionId = await createSectionRecord(T().object, ...runBirth(context));
 
 		const written: string[] = [];
 		const weight = parseLeadingNumber(l.weight);
 		if (weight !== null) {
-			await writeField(newSectionId, T().object, T().weight, weight, context.userId);
+			await writeField(newSectionId, T().object, T().weight, weight, writerOf(context));
 			written.push(T().weight);
 		}
 		const diameter = parseLeadingNumber(l.diameter);
 		if (diameter !== null) {
-			await writeField(newSectionId, T().object, T().diameter, diameter, context.userId);
+			await writeField(newSectionId, T().object, T().diameter, diameter, writerOf(context));
 			written.push(T().diameter);
 		}
 		if (lotNumber !== '') {
@@ -1501,7 +1539,7 @@ async function commitOneLot(
 			// untrimmed l.lotNumber here (while the lookup compared against the trimmed one) meant a
 			// lot number with incidental whitespace never matched its own stored value on a
 			// re-commit's exact '==' search, duplicating the lot (review item: dedup gaps).
-			await writeField(newSectionId, T().object, T().inventoryNumber, lotNumber, context.userId);
+			await writeField(newSectionId, T().object, T().inventoryNumber, lotNumber, writerOf(context));
 			written.push(T().inventoryNumber);
 		}
 		if (typeof l.datePeriod === 'string' && l.datePeriod.trim() !== '') {
@@ -1510,7 +1548,7 @@ async function commitOneLot(
 				T().object,
 				T().dateText,
 				l.datePeriod,
-				context.userId,
+				writerOf(context),
 				currentDataLang(),
 			);
 			written.push(T().dateText);
@@ -1522,7 +1560,7 @@ async function commitOneLot(
 				T().object,
 				T().obverseDesign,
 				obverseDesign,
-				context.userId,
+				writerOf(context),
 				currentDataLang(),
 			);
 			written.push(T().obverseDesign);
@@ -1533,7 +1571,7 @@ async function commitOneLot(
 				T().object,
 				T().reverseDesign,
 				reverseDesign,
-				context.userId,
+				writerOf(context),
 				currentDataLang(),
 			);
 			written.push(T().reverseDesign);
@@ -1549,7 +1587,7 @@ async function commitOneLot(
 				T().object,
 				T().publicRemark,
 				description,
-				context.userId,
+				writerOf(context),
 				currentDataLang(),
 			);
 			written.push(T().publicRemark);
@@ -1557,7 +1595,7 @@ async function commitOneLot(
 		if (lotUrlKey !== null) {
 			// Written in the SAME canonical form findExistingLotByUrl matches on, inside the same
 			// transaction as the record: a lot is never committed without the key that dedups it.
-			await writeIriField(newSectionId, T().object, T().sourceUri, lotUrlKey, context.userId);
+			await writeIriField(newSectionId, T().object, T().sourceUri, lotUrlKey, writerOf(context));
 			written.push(T().sourceUri);
 		}
 		// The links, in the birth transaction (see above). The Auction was resolved before it
@@ -1694,7 +1732,7 @@ function batchLotUrlKeys(lots: readonly unknown[], sourceDomain: string): (strin
  * minutes, long enough to hit the client's retry window. Progress is
  * published per lot.
  */
-async function commitLots(context: ToolActionContext): Promise<ToolResponse> {
+async function commitLots(context: CommitContext): Promise<ToolResponse> {
 	const lots = context.options.lots;
 	if (!Array.isArray(lots) || lots.length === 0) {
 		throw new DedaloError('request.invalid_options', {
@@ -1779,67 +1817,78 @@ async function commitLots(context: ToolActionContext): Promise<ToolResponse> {
 	const results: CommitOneLotResult[] = [];
 	let counter = 0;
 	let stopped = false;
-	for (const [lotIndex, lot] of lots.entries()) {
-		// Checked at the loop boundary, same idiom as tool_import_files: a lot is committed whole or
-		// not at all (C1's own transaction already guarantees that per lot), so stopping HERE never
-		// leaves a half-written record - it just leaves the REST of the batch uncommitted, reported
-		// back as a partial summary rather than running to completion regardless of Stop (review item:
-		// "the cancel signal is never read" - a 3000-lot import at >=3s/request otherwise runs 2.5h+
-		// and holds its media lane slot the whole time, impossible to end).
-		if (context.signal?.aborted) {
-			stopped = true;
-			break;
-		}
-		if (lot === null || typeof lot !== 'object') continue;
-		counter += 1;
-		const l = lot as Record<string, unknown>;
-		const lotUrlKey = lotUrlKeys[lotIndex] ?? null;
-		context.publishProgress?.({
-			msg: `Creating record for lot ${typeof l.lotNumber === 'string' ? l.lotNumber : counter}`,
-			counter,
-			total: lots.length,
-		});
-		// Never narrow scope silently: a commitOneLot throw (e.g. its own
-		// transaction rolling back) must not abort the rest of the batch, or
-		// every lot already committed goes unreported and gets duplicated on
-		// retry (review item C1).
-		try {
-			results.push(
-				await commitOneLot(
-					context,
-					l,
-					auctionHouse,
-					auctionNumber,
-					auctionTitle,
-					auctionSourceDomain,
-					companySelection,
-					auctionCache,
-					catalogueIndex,
-					lotUrlKey,
-				),
-			);
-		} catch (error) {
-			results.push({
-				lot_identifier: l.lotIdentifier,
-				section_tipo: T().object,
-				section_id: null,
-				error: toErrorBody(toDedaloError(error)),
-				skipped: false,
-				fields_written: [],
-				auction_section_id: null,
-				auction_created: null,
-				auction_error: null,
-				type_section_id: null,
-				type_citation: null,
-				type_error: null,
-				images_created: null,
-				images_error: null,
-				images_orphaned: [],
+	// RCX-146: the batch is ONE bulk run — a dd800 minted before the first write, every create /
+	// save / delete of every lot carries its id, so the run can be listed and reverted as a whole.
+	const bulkProcessId = await createBulkProcessRecord(T().object, context.userId, {
+		bulkLabel: `Numisdata acquisition: ${lots.length} lot(s)${auctionHouse !== '' ? ` from ${auctionHouse}` : ''}`,
+	});
+	const run: CommitContext = { ...context, bulkProcessId };
+	await withLiveBulkRun(bulkProcessId, async () => {
+		for (const [lotIndex, lot] of lots.entries()) {
+			// Checked at the loop boundary, same idiom as tool_import_files: a lot is committed whole or
+			// not at all (C1's own transaction already guarantees that per lot), so stopping HERE never
+			// leaves a half-written record - it just leaves the REST of the batch uncommitted, reported
+			// back as a partial summary rather than running to completion regardless of Stop (review item:
+			// "the cancel signal is never read" - a 3000-lot import at >=3s/request otherwise runs 2.5h+
+			// and holds its media lane slot the whole time, impossible to end).
+			if (context.signal?.aborted) {
+				stopped = true;
+				break;
+			}
+			if (lot === null || typeof lot !== 'object') continue;
+			counter += 1;
+			const l = lot as Record<string, unknown>;
+			const lotUrlKey = lotUrlKeys[lotIndex] ?? null;
+			context.publishProgress?.({
+				msg: `Creating record for lot ${typeof l.lotNumber === 'string' ? l.lotNumber : counter}`,
+				counter,
+				total: lots.length,
 			});
+			// Never narrow scope silently: a commitOneLot throw (e.g. its own
+			// transaction rolling back) must not abort the rest of the batch, or
+			// every lot already committed goes unreported and gets duplicated on
+			// retry (review item C1).
+			try {
+				results.push(
+					await commitOneLot(
+						run,
+						l,
+						auctionHouse,
+						auctionNumber,
+						auctionTitle,
+						auctionSourceDomain,
+						companySelection,
+						auctionCache,
+						catalogueIndex,
+						lotUrlKey,
+					),
+				);
+			} catch (error) {
+				results.push({
+					lot_identifier: l.lotIdentifier,
+					section_tipo: T().object,
+					section_id: null,
+					error: toErrorBody(toDedaloError(error)),
+					skipped: false,
+					fields_written: [],
+					auction_section_id: null,
+					auction_created: null,
+					auction_error: null,
+					type_section_id: null,
+					type_citation: null,
+					type_error: null,
+					images_created: null,
+					images_error: null,
+					images_orphaned: [],
+				});
+			}
 		}
-	}
+	});
 
-	return ok({ results, stopped, lots_total: lots.length }, { requestId: toolRequestId(context) });
+	return ok(
+		{ results, stopped, lots_total: lots.length, bulk_process_id: bulkProcessId },
+		{ requestId: toolRequestId(context) },
+	);
 }
 
 export const tool: ToolServerModule = {

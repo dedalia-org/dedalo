@@ -257,6 +257,82 @@ describe('census — every dd800 bulk door declares its create-failure posture',
 	});
 });
 
+/* ═══════════ BACKGROUND-RUNNABLE WRITERS MINT A RUN (RCX-146) ═══════════ */
+
+/**
+ * A tool action that runs in the background and WRITES records is a bulk run,
+ * whatever it is called: the acquisition commits created and saved hundreds of
+ * records per batch with no dd800, so `bulk_revert_process` had nothing to key
+ * on and the batch could only be undone record by record.
+ *
+ * DERIVED census: every tool whose `server/index.ts` declares `backgroundRunnable`
+ * and whose server tree calls a record writer must mint a run in that tree
+ * (`createBulkProcessRecord`, the shared executor `importMappedRecords`, or a
+ * door-local dd800 mint) — or stand in {@link PENDING_BACKGROUND_WRITERS} with a
+ * reason. Shrink-only. The behavioural half for the acquisition commits is
+ * `acquisition_commit_bulk_run_native`.
+ */
+const PENDING_BACKGROUND_WRITERS: ReadonlyMap<string, string> = new Map([
+	[
+		'tools/tool_import_files',
+		'Its creates/saves run per file with no dd800 (RCX-146 residue): the file-import door is W11’s (the explicit-id headroom wiring, RCX-079) and gets its run mint with it.',
+	],
+]);
+
+const RECORD_WRITER =
+	/\b(?:createSectionRecord|saveComponentData|deleteRecordsThroughDoor|importMappedRecords)\(/;
+const RUN_MINT =
+	/\b(?:createBulkProcessRecord|importMappedRecords|createBulkProcess|createRevertBulkProcess)\(|createSectionRecord\(\s*BULK_PROCESS_(?:TIPOS\.section|SECTION_TIPO)/;
+
+function serverTreeSources(toolDir: string): string[] {
+	const glob = new Glob('**/*.ts');
+	const root = join(REPO_ROOT, toolDir, 'server');
+	return [...glob.scanSync(root)]
+		.filter((rel) => !rel.endsWith('.test.ts'))
+		.map((rel) => readFileSync(join(root, rel), 'utf8'));
+}
+
+function censusBackgroundWriters(): { tool: string; mints: boolean }[] {
+	const out: { tool: string; mints: boolean }[] = [];
+	for (const rel of new Glob('*/server/index.ts').scanSync(join(REPO_ROOT, 'tools'))) {
+		const index = readFileSync(join(REPO_ROOT, 'tools', rel), 'utf8');
+		if (!/\bbackgroundRunnable\s*:/.test(index)) continue;
+		const tool = `tools/${rel.split('/')[0]}`;
+		const sources = serverTreeSources(tool);
+		if (!sources.some((source) => RECORD_WRITER.test(source))) continue;
+		out.push({ tool, mints: sources.some((source) => RUN_MINT.test(source)) });
+	}
+	return out.sort((a, b) => a.tool.localeCompare(b.tool));
+}
+
+describe('census — a background-runnable writer mints its run (RCX-146)', () => {
+	const writers = censusBackgroundWriters();
+
+	test('FLOOR: the census sees the known writers', () => {
+		const tools = writers.map((w) => w.tool);
+		expect(tools).toContain('tools/tool_numisdata_acquisition');
+		expect(tools).toContain('tools/tool_bibliography_acquisition');
+		expect(tools).toContain('tools/tool_import_dedalo_csv');
+	});
+
+	test('every background writer mints a dd800 run (or is a reasoned PENDING)', () => {
+		const unminted = writers
+			.filter((w) => !w.mints && !PENDING_BACKGROUND_WRITERS.has(w.tool))
+			.map((w) => w.tool);
+		if (unminted.length > 0) {
+			throw new Error(
+				`Background-runnable tool(s) write records with no dd800 run:\n  ${unminted.join('\n  ')}\nMint one with createBulkProcessRecord before the first write, wrap the run in withLiveBulkRun, and thread its id into every create/save/delete — or the batch cannot be reverted as one.`,
+			);
+		}
+		expect(unminted).toEqual([]);
+	});
+
+	test('PENDING is shrink-only: an entry that now mints (or no longer writes) is removed', () => {
+		const stillPending = new Set(writers.filter((w) => !w.mints).map((w) => w.tool));
+		expect([...PENDING_BACKGROUND_WRITERS.keys()].filter((t) => !stillPending.has(t))).toEqual([]);
+	});
+});
+
 /* ═════════════════ THE TM ROWS, MEASURED ON THE SUITE DB ═════════════════ */
 
 async function tmRows(sectionId: number): Promise<{ tipo: string; bulk: number | null }[]> {

@@ -31,7 +31,9 @@ import {
 	installedDataLangs,
 	saveComponentData,
 } from '../../../src/core/section/record/save_component.ts';
+import { withLiveBulkRun } from '../../../src/core/tools/bulk_run_registry.ts';
 import { textAsParagraph } from '../../../src/core/tools/import_code_lookup.ts';
+import { createBulkProcessRecord } from '../../../src/core/tools/import_execute.ts';
 import {
 	type ToolActionContext,
 	type ToolResponse,
@@ -136,7 +138,7 @@ function findAdapterOrThrow(url: string) {
  * journal's history. Also runs a read-only Series existence check so the review screen can show
  * "will link" vs "will create". Runs as a background job - one GetRecord fetch per article.
  */
-async function previewUrl(context: ToolActionContext): Promise<ToolResponse> {
+async function previewUrl(context: CommitContext): Promise<ToolResponse> {
 	const url = assertUrlOption(context.options);
 	const adapter = findAdapterOrThrow(url);
 
@@ -184,7 +186,7 @@ async function previewUrl(context: ToolActionContext): Promise<ToolResponse> {
  * pages: a Cloudflare challenge, HTTP 200, not a 403 our code can detect by status code alone).
  * Single-page only - no live fetch here to drive resumptionToken pagination.
  */
-async function previewHtml(context: ToolActionContext): Promise<ToolResponse> {
+async function previewHtml(context: CommitContext): Promise<ToolResponse> {
 	const url = assertUrlOption(context.options);
 	const html = context.options.html;
 	if (typeof html !== 'string' || html.trim() === '') {
@@ -252,6 +254,26 @@ function readAbstractVariants(p: Record<string, unknown>): { lang: string | null
 	return out;
 }
 
+/** Who a commit write is attributed to: the actor, and the run's dd800 id (RCX-146). */
+interface Writer {
+	userId: number;
+	bulkProcessId: number | null;
+}
+
+/** A tool context inside a commit run: the run's dd800 id rides it (null outside one). */
+type CommitContext = ToolActionContext & { bulkProcessId?: number | null };
+
+function writerOf(context: CommitContext): Writer {
+	return { userId: context.userId, bulkProcessId: context.bulkProcessId ?? null };
+}
+
+/** The run-attributed birth: actor, now, an allocated id, and the run's dd800 id on the birth marker (RCX-146). */
+function runBirth(
+	context: CommitContext,
+): [number, Date, undefined, { bulkProcessId: number | null }] {
+	return [context.userId, new Date(), undefined, { bulkProcessId: context.bulkProcessId ?? null }];
+}
+
 /** Writes one field as a fresh 'set_data' (a bare {id, value} item). saveComponentData does not
  * throw on a refused write - it returns {ok: false, message} - so a discarded result here would let
  * a field the engine refused still get reported to the cataloguer as written. Never narrow scope
@@ -261,7 +283,7 @@ async function writeField(
 	sectionTipo: string,
 	componentTipo: string,
 	value: string | number,
-	userId: number,
+	writer: Writer,
 	// Defaults to NO_LANG for the (majority) non-translatable call sites; the
 	// one translatable field here (rsc221, Abstract - review item C5) passes
 	// the installed data lang planAbstractLangs chose for each variant, or the
@@ -273,7 +295,8 @@ async function writeField(
 		sectionTipo,
 		sectionId,
 		lang,
-		userId,
+		userId: writer.userId,
+		bulkProcessId: writer.bulkProcessId,
 		changedData: [{ action: 'set_data', value: [{ id: 1, value }] }],
 	});
 	if (!save.ok) {
@@ -302,14 +325,15 @@ async function writeIriField(
 	componentTipo: string,
 	iri: string,
 	title: string | null,
-	userId: number,
+	writer: Writer,
 ): Promise<void> {
 	const save = await saveComponentData({
 		componentTipo,
 		sectionTipo,
 		sectionId,
 		lang: NO_LANG,
-		userId,
+		userId: writer.userId,
+		bulkProcessId: writer.bulkProcessId,
 		changedData: [{ action: 'set_data', value: [{ id: 1, iri, title: title ?? '' }] }],
 	});
 	if (!save.ok) {
@@ -333,14 +357,15 @@ async function writeDateField(
 	sectionTipo: string,
 	componentTipo: string,
 	date: { year: number; month: number; day: number },
-	userId: number,
+	writer: Writer,
 ): Promise<void> {
 	const save = await saveComponentData({
 		componentTipo,
 		sectionTipo,
 		sectionId,
 		lang: NO_LANG,
-		userId,
+		userId: writer.userId,
+		bulkProcessId: writer.bulkProcessId,
 		changedData: [
 			{
 				action: 'set_data',
@@ -367,7 +392,7 @@ async function writeDateField(
  * item B3). */
 async function findExistingPublication(
 	identifier: string,
-	context: ToolActionContext,
+	context: CommitContext,
 ): Promise<number | null> {
 	const sqo = sanitizeClientSqo({
 		section_tipo: [PUBLICATION_TIPO],
@@ -393,10 +418,7 @@ async function findExistingPublication(
  * findExistingPublication above). Same search-then-exact-compare as findExistingPerson: the `==`
  * operator only NARROWS (accent/case-insensitive, f_unaccent), so "Saguntum" and "SAGUNTUM" would
  * otherwise be one series; each candidate's own stored name is compared byte-exact (trimmed). */
-async function findExistingSeries(
-	name: string,
-	context: ToolActionContext,
-): Promise<number | null> {
+async function findExistingSeries(name: string, context: CommitContext): Promise<number | null> {
 	const sqo = sanitizeClientSqo({
 		section_tipo: [SERIES_SECTION_TIPO],
 		limit: LOOKALIKE_WINDOW,
@@ -459,7 +481,7 @@ function foldNameForLock(name: string): string {
  * any lock was held, so two concurrent commits for the same new series name used to both miss it
  * and both create one, and a failed name write left an unnamed orphan behind (review items C1, C4). */
 async function findOrCreateSeries(
-	context: ToolActionContext,
+	context: CommitContext,
 	name: string,
 ): Promise<{ sectionId: number; created: boolean }> {
 	const found = await findExistingSeries(name, context);
@@ -471,15 +493,15 @@ async function findOrCreateSeries(
 		await claimSeriesName(name);
 		const existing = await findExistingSeries(name, context);
 		if (existing !== null) return { sectionId: existing, created: false };
-		const sectionId = await createSectionRecord(SERIES_SECTION_TIPO, context.userId);
-		await writeField(sectionId, SERIES_SECTION_TIPO, SERIES_NAME_TIPO, name, context.userId);
+		const sectionId = await createSectionRecord(SERIES_SECTION_TIPO, ...runBirth(context));
+		await writeField(sectionId, SERIES_SECTION_TIPO, SERIES_NAME_TIPO, name, writerOf(context));
 		return { sectionId, created: true };
 	});
 }
 
 /** Links the Publication's Series field to an EXISTING rsc212 record. */
 async function linkSeries(
-	context: ToolActionContext,
+	context: CommitContext,
 	publicationSectionId: number,
 	seriesSectionId: number,
 ): Promise<void> {
@@ -489,6 +511,7 @@ async function linkSeries(
 		sectionId: publicationSectionId,
 		lang: NO_LANG,
 		userId: context.userId,
+		bulkProcessId: context.bulkProcessId ?? null,
 		changedData: [
 			{
 				action: 'set_data',
@@ -516,7 +539,7 @@ async function linkSeries(
  * Bibliographic typology (always "journal article") and Type of standard number (always "ISSN"),
  * neither of which needs a dynamic lookup since we only ever recognize one term for each. */
 async function linkFixedTerm(
-	context: ToolActionContext,
+	context: CommitContext,
 	publicationSectionId: number,
 	componentTipo: string,
 	targetSectionTipo: string,
@@ -528,6 +551,7 @@ async function linkFixedTerm(
 		sectionId: publicationSectionId,
 		lang: NO_LANG,
 		userId: context.userId,
+		bulkProcessId: context.bulkProcessId ?? null,
 		changedData: [
 			{
 				action: 'set_data',
@@ -603,7 +627,7 @@ function storedTextMatches(
 async function findExistingPerson(
 	surname: string,
 	givenName: string | null,
-	context: ToolActionContext,
+	context: CommitContext,
 ): Promise<number | null> {
 	const sqo = sanitizeClientSqo({
 		section_tipo: [PEOPLE_SECTION_TIPO],
@@ -648,7 +672,7 @@ async function findExistingPerson(
  * any lock was held, so two concurrent commits for the same new person used to both miss it and
  * both create one, and a failed name write left an unnamed orphan behind (review items C1, C4). */
 async function findOrCreatePerson(
-	context: ToolActionContext,
+	context: CommitContext,
 	surname: string,
 	givenName: string | null,
 ): Promise<{ sectionId: number; created: boolean }> {
@@ -661,15 +685,21 @@ async function findOrCreatePerson(
 		);
 		const existing = await findExistingPerson(surname, givenName, context);
 		if (existing !== null) return { sectionId: existing, created: false };
-		const sectionId = await createSectionRecord(PEOPLE_SECTION_TIPO, context.userId);
-		await writeField(sectionId, PEOPLE_SECTION_TIPO, PERSON_SURNAME_TIPO, surname, context.userId);
+		const sectionId = await createSectionRecord(PEOPLE_SECTION_TIPO, ...runBirth(context));
+		await writeField(
+			sectionId,
+			PEOPLE_SECTION_TIPO,
+			PERSON_SURNAME_TIPO,
+			surname,
+			writerOf(context),
+		);
 		if (givenName !== null) {
 			await writeField(
 				sectionId,
 				PEOPLE_SECTION_TIPO,
 				PERSON_GIVEN_NAME_TIPO,
 				givenName,
-				context.userId,
+				writerOf(context),
 			);
 		}
 		return { sectionId, created: true };
@@ -680,7 +710,7 @@ async function findOrCreatePerson(
  * component_portal is multi-valued (not in save_component.ts's MONOVALUE_MODELS), so a single
  * set_data with N items is the correct way to write N authors, not N separate calls. */
 async function linkAuthors(
-	context: ToolActionContext,
+	context: CommitContext,
 	publicationSectionId: number,
 	personSectionIds: number[],
 ): Promise<void> {
@@ -690,6 +720,7 @@ async function linkAuthors(
 		sectionId: publicationSectionId,
 		lang: NO_LANG,
 		userId: context.userId,
+		bulkProcessId: context.bulkProcessId ?? null,
 		changedData: [
 			{
 				action: 'set_data',
@@ -762,7 +793,7 @@ async function pdfUrlForPublication(
  * transaction commits: the media ingest writes files, which a rollback could not undo.
  */
 async function importDocumentForPublication(
-	context: ToolActionContext,
+	context: CommitContext,
 	pdfUrl: string,
 	sectionId: number,
 ): Promise<{
@@ -856,7 +887,7 @@ interface ResolvedPerson {
 }
 
 async function resolveSeriesCached(
-	context: ToolActionContext,
+	context: CommitContext,
 	cache: Map<string, ResolvedSeries>,
 	name: string,
 ): Promise<ResolvedSeries> {
@@ -868,7 +899,7 @@ async function resolveSeriesCached(
 }
 
 async function resolvePersonCached(
-	context: ToolActionContext,
+	context: CommitContext,
 	cache: Map<string, ResolvedPerson>,
 	surname: string,
 	givenName: string | null,
@@ -933,7 +964,7 @@ interface CommitOnePublicationResult {
  * transaction, findOrCreateSeries). Best-effort: a failure is reported, and the publication is
  * born without the link. */
 async function resolveSeriesForPublication(
-	context: ToolActionContext,
+	context: CommitContext,
 	publication: Record<string, unknown>,
 	seriesCache: Map<string, ResolvedSeries>,
 ): Promise<{ series: ResolvedSeries | null; error: ApiErrorBody | null }> {
@@ -950,7 +981,7 @@ async function resolveSeriesForPublication(
  * own locked transaction, findOrCreatePerson). Best-effort per author: a failure is reported and
  * that author is left out of the link. */
 async function resolveAuthorsForPublication(
-	context: ToolActionContext,
+	context: CommitContext,
 	authors: string[],
 	personCache: Map<string, ResolvedPerson>,
 ): Promise<{ sectionIds: number[]; errors: ApiErrorBody[] }> {
@@ -980,7 +1011,7 @@ async function resolveAuthorsForPublication(
  * clobbering a cataloger's later edits.
  */
 async function commitOnePublication(
-	context: ToolActionContext,
+	context: CommitContext,
 	publication: Record<string, unknown>,
 	seriesCache: Map<string, ResolvedSeries>,
 	personCache: Map<string, ResolvedPerson>,
@@ -1054,19 +1085,19 @@ async function commitOnePublication(
 			}
 		}
 
-		const newSectionId = await createSectionRecord(PUBLICATION_TIPO, context.userId);
+		const newSectionId = await createSectionRecord(PUBLICATION_TIPO, ...runBirth(context));
 		const written: string[] = [];
 
 		if (identifier !== null) {
-			await writeField(newSectionId, PUBLICATION_TIPO, CODE_TIPO, identifier, context.userId);
+			await writeField(newSectionId, PUBLICATION_TIPO, CODE_TIPO, identifier, writerOf(context));
 			written.push(CODE_TIPO);
 		}
 		if (typeof p.title === 'string' && p.title.trim() !== '') {
-			await writeField(newSectionId, PUBLICATION_TIPO, TITLE_TIPO, p.title, context.userId);
+			await writeField(newSectionId, PUBLICATION_TIPO, TITLE_TIPO, p.title, writerOf(context));
 			written.push(TITLE_TIPO);
 		}
 		if (typeof p.pages === 'string' && p.pages.trim() !== '') {
-			await writeField(newSectionId, PUBLICATION_TIPO, PAGES_TIPO, p.pages, context.userId);
+			await writeField(newSectionId, PUBLICATION_TIPO, PAGES_TIPO, p.pages, writerOf(context));
 			written.push(PAGES_TIPO);
 		}
 		// rsc221 is a component_text_area (stores HTML) - Cheerio's own .text() decodes entities, so
@@ -1095,14 +1126,20 @@ async function commitOnePublication(
 				PUBLICATION_TIPO,
 				ABSTRACT_TIPO,
 				textAsParagraph(variant.text),
-				context.userId,
+				writerOf(context),
 				variant.lang,
 			);
 			abstractWritten = true;
 		}
 		if (abstractWritten) written.push(ABSTRACT_TIPO);
 		if (typeof p.publisher === 'string' && p.publisher.trim() !== '') {
-			await writeField(newSectionId, PUBLICATION_TIPO, PUBLISHER_TIPO, p.publisher, context.userId);
+			await writeField(
+				newSectionId,
+				PUBLICATION_TIPO,
+				PUBLISHER_TIPO,
+				p.publisher,
+				writerOf(context),
+			);
 			written.push(PUBLISHER_TIPO);
 		}
 		if (typeof p.seriesNumber === 'string' && p.seriesNumber.trim() !== '') {
@@ -1111,7 +1148,7 @@ async function commitOnePublication(
 				PUBLICATION_TIPO,
 				SERIES_NUMBER_TIPO,
 				p.seriesNumber,
-				context.userId,
+				writerOf(context),
 			);
 			written.push(SERIES_NUMBER_TIPO);
 		}
@@ -1122,7 +1159,7 @@ async function commitOnePublication(
 				URL_TIPO,
 				p.landingPageUrl,
 				publicationTitle,
-				context.userId,
+				writerOf(context),
 			);
 			written.push(URL_TIPO);
 		}
@@ -1132,7 +1169,7 @@ async function commitOnePublication(
 				PUBLICATION_TIPO,
 				PERSONAL_NAME_TIPO,
 				authors.join('; '),
-				context.userId,
+				writerOf(context),
 			);
 			written.push(PERSONAL_NAME_TIPO);
 		}
@@ -1144,7 +1181,7 @@ async function commitOnePublication(
 				PUBLICATION_TIPO,
 				PUBLICATION_DATE_TIPO,
 				parsedDate,
-				context.userId,
+				writerOf(context),
 			);
 			written.push(PUBLICATION_DATE_TIPO);
 		}
@@ -1167,7 +1204,7 @@ async function commitOnePublication(
 				PUBLICATION_TIPO,
 				STANDARD_NUMBER_TIPO,
 				p.issn,
-				context.userId,
+				writerOf(context),
 			);
 			written.push(STANDARD_NUMBER_TIPO);
 			await linkFixedTerm(
@@ -1195,7 +1232,7 @@ async function commitOnePublication(
 				PDF_URI_TIPO,
 				pdfResolution.url,
 				publicationTitle,
-				context.userId,
+				writerOf(context),
 			);
 			written.push(PDF_URI_TIPO);
 		}
@@ -1263,7 +1300,7 @@ async function commitOnePublication(
  * full-journal batch (hundreds of records, each a create + several field writes + author/series
  * resolution) is easily minutes. Progress is published per publication.
  */
-async function commitPublications(context: ToolActionContext): Promise<ToolResponse> {
+async function commitPublications(context: CommitContext): Promise<ToolResponse> {
 	const publications = context.options.publications;
 	if (!Array.isArray(publications) || publications.length === 0) {
 		throw new DedaloError('request.invalid_options', {
@@ -1284,51 +1321,60 @@ async function commitPublications(context: ToolActionContext): Promise<ToolRespo
 	const results: CommitOnePublicationResult[] = [];
 	let counter = 0;
 	let stopped = false;
-	for (const publication of publications) {
-		// Checked at the loop boundary, same idiom as tool_import_files: a publication is committed
-		// whole or not at all (C1's own transaction already guarantees that per record), so stopping
-		// HERE never leaves a half-written record - it just leaves the REST of the batch uncommitted,
-		// reported back as a partial summary rather than running to completion regardless of Stop.
-		if (context.signal?.aborted) {
-			stopped = true;
-			break;
-		}
-		if (publication === null || typeof publication !== 'object') continue;
-		counter += 1;
-		const p = publication as Record<string, unknown>;
-		context.publishProgress?.({
-			msg: `Creating record for "${typeof p.title === 'string' ? p.title : `publication ${counter}`}"`,
-			counter,
-			total: publications.length,
-		});
-		// Never narrow scope silently: a commitOnePublication throw (e.g. its own
-		// transaction rolling back) must not abort the rest of the batch, or
-		// every publication already committed goes unreported and gets
-		// duplicated on retry (review item C1).
-		try {
-			results.push(await commitOnePublication(context, p, seriesCache, personCache));
-		} catch (error) {
-			results.push({
-				publication_identifier: p.publicationIdentifier,
-				section_tipo: PUBLICATION_TIPO,
-				section_id: null,
-				error: toErrorBody(toDedaloError(error)),
-				skipped: false,
-				fields_written: [],
-				abstract_skipped: [],
-				series_section_id: null,
-				series_created: null,
-				series_error: null,
-				author_section_ids: [],
-				author_errors: [],
-				document_imported: false,
-				document_error: null,
+	// RCX-146: the batch is ONE bulk run — a dd800 minted before the first write, every create /
+	// save of every publication (and its series / authors) carries its id, so the run can be
+	// listed and reverted as a whole.
+	const bulkProcessId = await createBulkProcessRecord(PUBLICATION_TIPO, context.userId, {
+		bulkLabel: `Bibliography acquisition: ${publications.length} publication(s)`,
+	});
+	const run: CommitContext = { ...context, bulkProcessId };
+	await withLiveBulkRun(bulkProcessId, async () => {
+		for (const publication of publications) {
+			// Checked at the loop boundary, same idiom as tool_import_files: a publication is committed
+			// whole or not at all (C1's own transaction already guarantees that per record), so stopping
+			// HERE never leaves a half-written record - it just leaves the REST of the batch uncommitted,
+			// reported back as a partial summary rather than running to completion regardless of Stop.
+			if (context.signal?.aborted) {
+				stopped = true;
+				break;
+			}
+			if (publication === null || typeof publication !== 'object') continue;
+			counter += 1;
+			const p = publication as Record<string, unknown>;
+			context.publishProgress?.({
+				msg: `Creating record for "${typeof p.title === 'string' ? p.title : `publication ${counter}`}"`,
+				counter,
+				total: publications.length,
 			});
+			// Never narrow scope silently: a commitOnePublication throw (e.g. its own
+			// transaction rolling back) must not abort the rest of the batch, or
+			// every publication already committed goes unreported and gets
+			// duplicated on retry (review item C1).
+			try {
+				results.push(await commitOnePublication(run, p, seriesCache, personCache));
+			} catch (error) {
+				results.push({
+					publication_identifier: p.publicationIdentifier,
+					section_tipo: PUBLICATION_TIPO,
+					section_id: null,
+					error: toErrorBody(toDedaloError(error)),
+					skipped: false,
+					fields_written: [],
+					abstract_skipped: [],
+					series_section_id: null,
+					series_created: null,
+					series_error: null,
+					author_section_ids: [],
+					author_errors: [],
+					document_imported: false,
+					document_error: null,
+				});
+			}
 		}
-	}
+	});
 
 	return ok(
-		{ results, stopped, publications_total: publications.length },
+		{ results, stopped, publications_total: publications.length, bulk_process_id: bulkProcessId },
 		{ requestId: toolRequestId(context) },
 	);
 }

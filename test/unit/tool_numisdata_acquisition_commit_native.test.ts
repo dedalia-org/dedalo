@@ -217,9 +217,24 @@ async function commit(
 	const response = (await withAcquisitionSeamForTests(
 		{ targets: { ...TARGETS, ...targets }, harvest: scriptedSite() },
 		async () => action.handler(await contextFor(options)),
-	)) as { ok: boolean; data: { results: LotResult[] } };
+	)) as { ok: boolean; data: { results: LotResult[]; bulk_process_id: number } };
 	expect(response.ok).toBe(true);
+	lastBulkProcessId = response.data.bulk_process_id;
+	bulkProcessIds.push(lastBulkProcessId);
 	return response.data.results;
+}
+
+/** Every dd800 run a commit minted (swept after), and the latest one. */
+const bulkProcessIds: number[] = [];
+let lastBulkProcessId = 0;
+
+/** The bulk ids on every TM row of one record (null = an unattributed row). */
+async function tmBulkIds(sectionTipo: string, sectionId: number): Promise<(number | null)[]> {
+	const rows = (await sql.unsafe(
+		`SELECT bulk_process_id FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = $2`,
+		[sectionTipo, sectionId],
+	)) as { bulk_process_id: number | null }[];
+	return rows.map((row) => (row.bulk_process_id === null ? null : Number(row.bulk_process_id)));
 }
 
 /** The section ids a section holds now. */
@@ -328,6 +343,17 @@ afterAll(async () => {
 	sweepMedia(config.media.rootPath);
 	// The tool's own staging directory under the suite root (its `.names` map included).
 	rmSync(stagingDir(USER_ID, 'numisdata_acquisition'), { recursive: true, force: true });
+	const bulkTable = (await getMatrixTableFromTipo('dd800')) as string;
+	for (const id of bulkProcessIds) {
+		await sql.unsafe(
+			`DELETE FROM "${bulkTable}" WHERE section_tipo = 'dd800' AND section_id = $1`,
+			[id],
+		);
+		await sql.unsafe(
+			`DELETE FROM matrix_time_machine WHERE section_tipo = 'dd800' AND section_id = $1`,
+			[id],
+		);
+	}
 	await sweepActivityRows(TARGETS.imageSection);
 	expect(await countActivityRows(TARGETS.imageSection)).toBe(0);
 	expect(await dropSituation(SITUATION)).toBe(0);
@@ -458,5 +484,33 @@ describe('commit_lots writes through the engine, once per lot', () => {
 		expect(await idsOf(TARGETS.imageSection)).toEqual(imagesBefore.filter((id) => id !== live));
 		expect(await deleteActivityRows(TARGETS.imageSection, live)).toBe(1);
 		expect(await deleteActivityRows(TARGETS.imageSection, gone)).toBe(0);
+	}, 120000);
+
+	test('(f) the batch is ONE bulk run: every TM row of every record it wrote carries its dd800 id (RCX-146)', async () => {
+		const [result] = await commit({
+			lots: [lot('316')],
+			auction: { ...AUCTION, auctionNumber: '181' },
+			company_selection: { create: true, name: 'Zz Run House' },
+		});
+		expect(result?.error).toBeNull();
+		expect(lastBulkProcessId).toBeGreaterThan(0);
+		const bulkTable = (await getMatrixTableFromTipo('dd800')) as string;
+		const minted = (await sql.unsafe(
+			`SELECT count(*)::int AS n FROM "${bulkTable}" WHERE section_tipo = 'dd800' AND section_id = $1`,
+			[lastBulkProcessId],
+		)) as { n: number }[];
+		expect(minted[0]?.n).toBe(1);
+		const written: [string, number][] = [
+			[TARGETS.object, result?.section_id as number],
+			[TARGETS.auctionSection, result?.auction_section_id as number],
+		];
+		for (const [sectionTipo, sectionId] of written) {
+			const ids = await tmBulkIds(sectionTipo, sectionId);
+			expect(ids.length, `${sectionTipo}/${sectionId} has TM rows`).toBeGreaterThan(0); // FLOOR
+			expect(
+				ids.every((id) => id === lastBulkProcessId),
+				`${sectionTipo}/${sectionId}: ${ids}`,
+			).toBe(true);
+		}
 	}, 120000);
 });

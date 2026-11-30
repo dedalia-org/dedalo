@@ -1074,6 +1074,24 @@ else {
 			},
 		},
 		// --- ACQUISITION TOOLS (harvested source → records born in the same call) ---
+		'tools/tool_numisdata_acquisition/server/index.ts :: commitLots': {
+			doors: {
+				'src/core/tools/import_execute.ts#createBulkProcessRecord': {
+					verdict: 'new-record',
+					reason:
+						'the lot batch’s own dd800 bulk-process record (RCX-146), minted before the first write — the revert handle every create/save of the batch carries; never a curated record.',
+				},
+			},
+		},
+		'tools/tool_bibliography_acquisition/server/index.ts :: commitPublications': {
+			doors: {
+				'src/core/tools/import_execute.ts#createBulkProcessRecord': {
+					verdict: 'new-record',
+					reason:
+						'the publication batch’s own dd800 bulk-process record (RCX-146), minted before the first write — the revert handle every create/save of the batch carries; never a curated record.',
+				},
+			},
+		},
 		'tools/tool_numisdata_acquisition/server/index.ts :: commitOneLot': {
 			doors: {
 				createSectionRecord: {
