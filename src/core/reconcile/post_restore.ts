@@ -160,7 +160,11 @@ export interface PostRestoreStepResult {
 
 export interface PostRestoreReport {
 	readonly steps: readonly PostRestoreStepResult[];
-	/** Names whose dry run reported drift the operator must still decide on. */
+	/**
+	 * Names with drift the operator must still decide on: a dry step's drift, AND an
+	 * apply step that left drift unapplied (counters_media's suspect ids are drift it
+	 * never applies — RCX-097 review: a held raise must not read clean).
+	 */
 	readonly held: readonly string[];
 	/** Names whose step threw. */
 	readonly failed: readonly string[];
@@ -204,7 +208,7 @@ export async function runPostRestore(
 	return {
 		steps,
 		held: steps
-			.filter((s) => !s.apply && s.report !== null && s.report.drift > 0)
+			.filter((s) => s.report !== null && s.report.drift > (s.apply ? s.report.applied : 0))
 			.map((s) => s.name),
 		failed: steps.filter((s) => s.error !== null).map((s) => s.name),
 	};

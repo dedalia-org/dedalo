@@ -113,6 +113,22 @@ export interface MediaLocation {
  * {@link mediaFileId}, which an image's `properties.image_id` stem overrides.
  * Both tipos pass the identifier gate; section_id must be a positive integer.
  */
+/**
+ * THE media file-name grammar's variable parts — ONE definition, read by the
+ * builder below AND by every parser of an engine-named file
+ * (counter_reconcile.MEDIA_IDENTIFIER), so a name the engine writes is always one
+ * the engine reads back (RCX-097 review).
+ *
+ * A media lang is `lg-` + lower-case letters/digits: NO underscore. The `_` is the
+ * identifier's field separator; a lang carrying one let a user-named file smuggle
+ * a forged `_{section}_{id}` tail past an end-anchored parser.
+ */
+export const MEDIA_LANG_GRAMMAR = 'lg-[a-z0-9]+';
+/** A media file extension: letters/digits, either case (PHP-era masters keep `.TIF`). */
+export const MEDIA_EXTENSION_GRAMMAR = '[A-Za-z0-9]+';
+const MEDIA_LANG = new RegExp(`^${MEDIA_LANG_GRAMMAR}$`);
+const MEDIA_EXTENSION = new RegExp(`^${MEDIA_EXTENSION_GRAMMAR}$`);
+
 export function buildMediaIdentifier(identity: MediaIdentity): string {
 	const componentTipo = assertValidTipo(identity.componentTipo, 'media identifier component_tipo');
 	const sectionTipo = assertValidTipo(identity.sectionTipo, 'media identifier section_tipo');
@@ -126,7 +142,7 @@ export function buildMediaIdentifier(identity: MediaIdentity): string {
 	if (identity.lang !== null && identity.lang !== '') {
 		// lang is a controlled 'lg-*' code; the gate lives in the section read layer,
 		// here we only guard the charset so it can't inject a path separator.
-		if (!/^lg-[a-z0-9_]+$/.test(identity.lang)) {
+		if (!MEDIA_LANG.test(identity.lang)) {
 			throw new DedaloError('media.invalid_identifier', {
 				message: `Invalid media identifier lang '${identity.lang}'`,
 				coordinates: { section_tipo: sectionTipo, component_tipo: componentTipo },
@@ -333,7 +349,7 @@ function locationNamed(
 	const safeQuality = assertValidQuality(spec, quality);
 	const identifier = nameOf();
 	const cleanExtension = String(extension).replace(/^\./, '');
-	if (!/^[A-Za-z0-9]+$/.test(cleanExtension)) {
+	if (!MEDIA_EXTENSION.test(cleanExtension)) {
 		throw new DedaloError('media.invalid_extension', {
 			message: `Invalid media extension '${extension}'`,
 			coordinates: { model: spec.model },
@@ -521,7 +537,7 @@ export function absoluteFromRelative(relativePath: string, mediaRoot?: string): 
 export function subtitlesRelativePath(identity: MediaIdentity, lang: string): string {
 	const spec = mediaTypeOf('component_av');
 	if (spec === null) throw new Error('component_av media spec is not registered');
-	if (!/^lg-[a-z0-9_]+$/.test(lang)) {
+	if (!MEDIA_LANG.test(lang)) {
 		throw new DedaloError('media.invalid_identifier', {
 			message: `Invalid subtitles lang '${lang}'`,
 		});

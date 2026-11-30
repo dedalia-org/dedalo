@@ -21,15 +21,23 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { config } from '../../src/config/config.ts';
+import { widget as countersStatusWidget } from '../../src/core/area_maintenance/widgets/counters_status.ts';
+import { type MediaModel, mediaTypeOf } from '../../src/core/concepts/media.ts';
 import { deleteTldNodes, upsertDdOntologyNode } from '../../src/core/db/dd_ontology.ts';
 import { insertMatrixRecordWithCounter } from '../../src/core/db/matrix_write.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import {
+	COUNTERS_MEDIA_RECONCILE,
 	MEDIA_WITNESS_MAX_JUMP,
 	reconcileCountersWithMedia,
 	scanMediaSectionIds,
 } from '../../src/core/media/counter_reconcile.ts';
 import { webImageRelDir } from '../../src/core/media/ingest/upload.ts';
+import { buildMediaIdentifier, buildMediaLocation } from '../../src/core/media/path.ts';
+import { runPostRestore } from '../../src/core/reconcile/post_restore.ts';
+import { resolvePrincipal } from '../../src/core/security/permissions.ts';
+import { mustGet } from '../helpers/assert.ts';
 import { resetMediaRoot, scratchMediaRoot } from '../helpers/media_scratch_root.ts';
 import { cleanScratchTipo } from '../helpers/test_data.ts';
 
@@ -176,8 +184,151 @@ describe('post-restore counter reconcile against the media tree', () => {
 		putMediaFile(2);
 		putMediaFile(MEDIA_WITNESS_MAX_JUMP + 50);
 		const outcome = await reconcileCountersWithMedia({ apply: true, mediaRoot: ROOT });
-		expect(outcome.raises.find((raise) => raise.sectionTipo === TIPO)).toBeUndefined();
+		// The far id is refused; the genuine one below it is still raised.
+		expect(outcome.raises.find((raise) => raise.sectionTipo === TIPO)?.after).toBe(2);
 		expect(outcome.suspect.some((line) => line.startsWith(`${TIPO}:`))).toBe(true);
+		expect(await counterValue()).toBe(2);
+	});
+
+	/**
+	 * RCX-097 review — the parser's grammar is the BUILDER's: every name below is
+	 * produced by buildMediaLocation itself (every media model, its default
+	 * quality and extension, a lang-suffixed translatable twin, an upper-case
+	 * PHP-era extension), never a hand-written literal. Each carries the highest id
+	 * in turn and must become the witness — drop the lang group, the case-insensitive
+	 * extension, or a type folder from the walk, and a leg goes red.
+	 */
+	test('RCX-097: every name the builder writes is a witness (each model, lang-suffixed, upper-case ext)', async () => {
+		const models: MediaModel[] = [
+			'component_3d',
+			'component_av',
+			'component_image',
+			'component_pdf',
+			'component_svg',
+		];
+		const cases: { model: MediaModel; lang: string | null; ext?: string }[] = [];
+		for (const model of models) {
+			cases.push({ model, lang: null });
+			cases.push({ model, lang: 'lg-spa' });
+		}
+		cases.push({ model: 'component_image', lang: null, ext: 'TIF' });
+		cases.push({ model: 'component_pdf', lang: 'lg-eng', ext: 'PDF' });
+		let id = 100;
+		for (const { model, lang, ext } of cases) {
+			id += 10;
+			const spec = mustGet(mediaTypeOf(model), `spec ${model}`);
+			const location = buildMediaLocation(
+				spec,
+				{ componentTipo: COMPONENT, sectionTipo: TIPO, sectionId: id, lang },
+				spec.defaultQuality,
+				ext ?? spec.defaultExtension,
+				{ initialMediaPath: '', maxItemsFolder: 1000, mediaRoot: ROOT },
+			);
+			mkdirSync(join(location.absolutePath, '..'), { recursive: true });
+			writeFileSync(location.absolutePath, 'x');
+			const { witnesses } = await scanMediaSectionIds(ROOT);
+			const label = `${model} lang=${lang} ext=${ext ?? spec.defaultExtension}`;
+			expect(witnesses.get(TIPO)?.maxSectionId, label).toBe(id);
+			expect(witnesses.get(TIPO)?.sample, label).toBe(location.relativePath.replace(/^\/+/, ''));
+		}
+	});
+
+	test('RCX-097 review: the builder refuses a lang carrying `_` — the field separator the parser cannot read back', () => {
+		const identity = { componentTipo: COMPONENT, sectionTipo: TIPO, sectionId: 8 };
+		expect(buildMediaIdentifier({ ...identity, lang: 'lg-spa' })).toBe(
+			`${COMPONENT}_${TIPO}_8_lg-spa`,
+		);
+		let code = '';
+		try {
+			buildMediaIdentifier({ ...identity, lang: 'lg-x_test26' });
+		} catch (error) {
+			code = String((error as { code?: string }).code);
+		}
+		expect(code).toBe('media.invalid_identifier');
+	});
+
+	test('RCX-097 review: one implausible file never hides the genuine gap — the plausible max is raised, the outlier reported', async () => {
+		for (let i = 0; i < 3; i++) {
+			await insertMatrixRecordWithCounter(TABLE, TIPO, {
+				string: { [COMPONENT]: [{ id: 1, lang: 'lg-nolan', value: 'x' }] },
+			});
+		}
+		const genuine = putMediaFile(3 + 50);
+		putMediaFile(3 + 20);
+		const junk = putMediaFile(3 + 2 * MEDIA_WITNESS_MAX_JUMP);
+		const outcome = await reconcileCountersWithMedia({ apply: true, mediaRoot: ROOT });
+		const raise = outcome.raises.find((r) => r.sectionTipo === TIPO);
+		expect(raise?.after).toBe(53);
+		expect(raise?.witness).toBe(genuine);
+		expect(await counterValue()).toBe(53);
+		const line = outcome.suspect.find((l) => l.startsWith(`${TIPO}:`)) ?? '';
+		expect(line).toContain(junk);
+		expect(line).toContain(String(3 + 2 * MEDIA_WITNESS_MAX_JUMP));
+	});
+});
+
+/**
+ * RCX-097 review — a suspect id is work the operator still owes, so every surface
+ * that reports this reconcile says so: the registry counts it as drift (an apply
+ * run then reports drift > applied), the post-restore report HOLDS the step, and
+ * the maintenance widget never answers 'OK … nothing to reconcile'. Planted in the
+ * SUITE media root (the surfaces read the configured root), under the image type
+ * folder, swept after.
+ */
+describe('RCX-097 review: suspect ids reach every operator surface', () => {
+	const SUSPECT_ID = 2 * MEDIA_WITNESS_MAX_JUMP + 7;
+	let dir = '';
+
+	beforeAll(async () => {
+		await deleteTldNodes(TLD);
+		await upsertDdOntologyNode({
+			tipo: TIPO,
+			model: 'section',
+			tld: TLD,
+			term: { 'lg-eng': 'Media reconcile scratch section' },
+			properties: {},
+			relations: [{ tipo: MATRIX_TEST_RELATION }],
+		});
+		await cleanScratchTipo(TIPO, TABLE);
+		const root = config.media.rootPath;
+		if (root === null) throw new Error('suite media root not configured');
+		dir = join(root, config.media.image.folder.replace(/^\/+/, ''), 'zz_counter_suspect_scratch');
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(join(dir, `${COMPONENT}_${TIPO}_${SUSPECT_ID}.jpg`), 'x');
+	});
+
+	afterAll(async () => {
+		if (dir !== '') rmSync(dir, { recursive: true, force: true });
+		await cleanScratchTipo(TIPO, TABLE);
+		await deleteTldNodes(TLD);
+	});
+
+	test('the registry counts it as drift; an apply run reports drift > applied', async () => {
+		const run = await COUNTERS_MEDIA_RECONCILE.run({ apply: false });
+		const detail = run.detail as { raises: unknown[]; suspect: string[] };
+		expect(detail.suspect.some((l) => l.startsWith(`${TIPO}:`))).toBe(true);
+		expect(run.drift).toBe(detail.raises.length + detail.suspect.length);
+		expect(run.drift).toBeGreaterThan(0);
+	});
+
+	test('the post-restore report HOLDS the apply step', async () => {
+		const report = await runPostRestore({
+			plan: [{ name: 'counters_media', apply: true, why: 'gate' }],
+		});
+		expect(report.failed).toEqual([]);
+		expect(report.held).toContain('counters_media');
 		expect(await counterValue()).toBeNull();
+	});
+
+	test("the widget names it and never answers 'OK'", async () => {
+		const action = mustGet(
+			countersStatusWidget.apiActions?.reconcile_media_counters,
+			'reconcile_media_counters',
+		);
+		const response = await action({ apply: false }, await resolvePrincipal(-1));
+		expect(String(response.msg)).not.toMatch(/^OK\./);
+		expect(String(response.msg)).toContain(String(SUSPECT_ID));
+		const extend = response.extend as { suspect?: string[] };
+		expect(extend.suspect?.some((l) => l.startsWith(`${TIPO}:`))).toBe(true);
 	});
 });

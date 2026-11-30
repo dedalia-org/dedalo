@@ -41,18 +41,21 @@ import { sql } from '../db/postgres.ts';
 import { getMatrixTableFromTipo, getModelByTipo } from '../ontology/resolver.ts';
 import type { ReconcileDefinition } from '../reconcile/registry.ts';
 import { webImageRelDir } from './ingest/upload.ts';
-import { requireMediaRoot } from './path.ts';
+import { MEDIA_EXTENSION_GRAMMAR, MEDIA_LANG_GRAMMAR, requireMediaRoot } from './path.ts';
 
 /**
  * A media file name, back to the identity that built it — END-ANCHORED, the exact
- * grammar `buildMediaIdentifier` writes: `{component}_{section}_{id}[_{lang}].{ext}`.
- * Tipos are `^[a-z]+[0-9]+$` (no underscore) and a lang is `lg-` + letters, so
+ * grammar `buildMediaIdentifier` writes: `{component}_{section}_{id}[_{lang}].{ext}`,
+ * its lang and extension parts imported from path.ts (one definition).
+ * Tipos are `^[a-z]+[0-9]+$` (no underscore) and a lang has no underscore, so
  * nothing may follow the id but an optional lang and the extension (RCX-097: the
  * old start-anchored pattern with a loose `lg-[a-z0-9_]+` tail read a user-named
  * rich-text image `dd1_rsc170_2147483647_lg-x_<tipo>_<id>.jpg` as rsc170's id
  * 2147483647).
  */
-const MEDIA_IDENTIFIER = /^([a-z]+[0-9]+)_([a-z]+[0-9]+)_([0-9]+)(?:_lg-[a-z]+)?\.[a-z0-9]+$/;
+const MEDIA_IDENTIFIER = new RegExp(
+	`^([a-z]+[0-9]+)_([a-z]+[0-9]+)_([0-9]+)(?:_${MEDIA_LANG_GRAMMAR})?\\.${MEDIA_EXTENSION_GRAMMAR}$`,
+);
 
 /** The id ceiling of `matrix_counter.value` (integer): a witness at or above it is never applied. */
 const INT4_MAX = 2147483647;
@@ -101,6 +104,12 @@ export interface MediaWitness {
 	maxSectionId: number;
 	/** One file that named it — so a surprising number can be traced by hand. */
 	sample: string;
+	/**
+	 * EVERY distinct id the files name → one file naming it. Plausibility is judged
+	 * PER ID against the floor (raiseNeededFor), so one implausible file can never
+	 * hide the genuine restore gap below it (RCX-097 review).
+	 */
+	ids: Map<number, string>;
 }
 
 /**
@@ -119,15 +128,18 @@ export async function scanMediaSectionIds(
 	const record = (path: string, fileName: string): void => {
 		const parsed = parseMediaIdentifier(fileName);
 		if (parsed === null) return;
-		const seen = witnesses.get(parsed.sectionTipo);
-		if (seen === undefined || parsed.sectionId > seen.maxSectionId) {
-			witnesses.set(parsed.sectionTipo, {
-				sectionTipo: parsed.sectionTipo,
-				maxSectionId: parsed.sectionId,
-				// RELATIVE path, not the bare name: an operator must see WHERE the
-				// witness lives to judge it.
-				sample: relative(root, path),
-			});
+		// RELATIVE path, not the bare name: an operator must see WHERE the
+		// witness lives to judge it.
+		const sample = relative(root, path);
+		let seen = witnesses.get(parsed.sectionTipo);
+		if (seen === undefined) {
+			seen = { sectionTipo: parsed.sectionTipo, maxSectionId: 0, sample, ids: new Map() };
+			witnesses.set(parsed.sectionTipo, seen);
+		}
+		if (!seen.ids.has(parsed.sectionId)) seen.ids.set(parsed.sectionId, sample);
+		if (parsed.sectionId > seen.maxSectionId) {
+			seen.maxSectionId = parsed.sectionId;
+			seen.sample = sample;
 		}
 	};
 
@@ -175,7 +187,7 @@ async function countableTableFor(sectionTipo: string): Promise<string | null> {
  * time-machine witness), not merely the stored counter: where that floor is
  * already higher, the media adds nothing and raising would be noise.
  */
-async function raiseNeededFor(witness: MediaWitness): Promise<CounterRaise | null> {
+async function raiseNeededFor(witness: MediaWitness): Promise<WitnessVerdict | null> {
 	// Only a real SECTION owns a counter; a file naming anything else is not
 	// evidence about an allocator.
 	const table = await countableTableFor(witness.sectionTipo);
@@ -192,39 +204,93 @@ async function raiseNeededFor(witness: MediaWitness): Promise<CounterRaise | nul
 	)) as { floor_value: number }[];
 	const floor = Number(floorRows[0]?.floor_value ?? 0);
 	if (floor >= witness.maxSectionId) return null;
-	assertPlausibleWitness(witness, floor);
+	const before = current[0] === undefined ? null : Number(current[0].value);
+	return verdictOf(witness, floor, before);
+}
 
+/** A witness's ids judged against `floor`: the plausible raise and the suspect line. */
+function verdictOf(witness: MediaWitness, floor: number, before: number | null): WitnessVerdict {
+	const { plausible, implausible } = splitByPlausibility(witness.ids, floor);
 	return {
-		sectionTipo: witness.sectionTipo,
-		before: current[0] === undefined ? null : Number(current[0].value),
-		after: witness.maxSectionId,
-		witness: witness.sample,
+		raise:
+			plausible === null
+				? null
+				: {
+						sectionTipo: witness.sectionTipo,
+						before,
+						after: plausible.id,
+						witness: plausible.sample,
+					},
+		suspect:
+			implausible === null
+				? null
+				: `${witness.sectionTipo}: ${implausible.count} file id(s) more than ${MEDIA_WITNESS_MAX_JUMP} above the allocator floor ${floor} (highest ${implausible.id}, ${implausible.sample}) — not applied; verify and raise by hand if genuine`,
 	};
 }
 
-/** A witness too far above the floor to be a restore gap (RCX-097): reported, never applied. */
-class SuspectWitness extends Error {}
+/** What one section's files say against its floor: the raise owed, and what was refused. */
+interface WitnessVerdict {
+	raise: CounterRaise | null;
+	/** One operator line naming the implausible ids (RCX-097), or null. */
+	suspect: string | null;
+}
 
-/** Throws SuspectWitness for an id at INT4 or more than MEDIA_WITNESS_MAX_JUMP above `floor`. */
-function assertPlausibleWitness(witness: MediaWitness, floor: number): void {
-	if (witness.maxSectionId < INT4_MAX && witness.maxSectionId - floor <= MEDIA_WITNESS_MAX_JUMP) {
-		return;
+/**
+ * Split a section's ids ABOVE `floor` into the highest PLAUSIBLE one (below INT4 and
+ * at most MEDIA_WITNESS_MAX_JUMP above the floor — a restore rolls back a backup's
+ * worth of records, not a billion) and the implausible rest (count + highest).
+ * Judged per id, so a stray far-above file never hides the genuine gap.
+ */
+function splitByPlausibility(
+	ids: ReadonlyMap<number, string>,
+	floor: number,
+): {
+	plausible: IdWitness | null;
+	implausible: (IdWitness & { count: number }) | null;
+} {
+	let plausible: IdWitness | null = null;
+	let implausibleTop: IdWitness | null = null;
+	let implausibleCount = 0;
+	for (const [id, sample] of ids) {
+		if (id <= floor) continue;
+		if (isPlausibleId(id, floor)) {
+			plausible = higherOf(plausible, { id, sample });
+			continue;
+		}
+		implausibleCount += 1;
+		implausibleTop = higherOf(implausibleTop, { id, sample });
 	}
-	throw new SuspectWitness(
-		`${witness.sectionTipo}: ${witness.sample} names id ${witness.maxSectionId}, more than ${MEDIA_WITNESS_MAX_JUMP} above the allocator floor ${floor} — not applied; verify the file and raise by hand if it is genuine`,
-	);
+	const implausible =
+		implausibleTop === null ? null : { ...implausibleTop, count: implausibleCount };
+	return { plausible, implausible };
+}
+
+/** One id and a file naming it. */
+interface IdWitness {
+	id: number;
+	sample: string;
+}
+
+/** Below INT4 and at most MEDIA_WITNESS_MAX_JUMP above the floor. */
+function isPlausibleId(id: number, floor: number): boolean {
+	return id < INT4_MAX && id - floor <= MEDIA_WITNESS_MAX_JUMP;
+}
+
+/** The higher-id of the two (the first may be absent). */
+function higherOf(current: IdWitness | null, candidate: IdWitness): IdWitness {
+	return current === null || candidate.id > current.id ? candidate : current;
 }
 
 /** RAISE-ONLY: the media can only ever move a counter forward. */
-async function applyRaise(witness: MediaWitness): Promise<void> {
-	const table = await countableTableFor(witness.sectionTipo);
+async function applyRaise(raise: CounterRaise): Promise<void> {
+	const table = await countableTableFor(raise.sectionTipo);
 	if (table === null) return;
 	const counterTable = counterTableFor(table);
 	await sql.unsafe(
 		`INSERT INTO "${counterTable}" (tipo, value) VALUES ($1, $2)
 		 ON CONFLICT (tipo) DO UPDATE
 		    SET value = GREATEST("${counterTable}".value, EXCLUDED.value)`,
-		[witness.sectionTipo, witness.maxSectionId],
+		[raise.sectionTipo, raise.after],
 	);
 }
 
@@ -237,6 +303,18 @@ export interface CounterRaise {
 	witness: string;
 }
 
+/** File one verdict: its suspect line, its raise (applied when `apply`). */
+async function recordVerdict(
+	verdict: WitnessVerdict,
+	apply: boolean,
+	into: { raises: CounterRaise[]; suspect: string[] },
+): Promise<void> {
+	if (verdict.suspect !== null) into.suspect.push(verdict.suspect);
+	if (verdict.raise === null) return;
+	into.raises.push(verdict.raise);
+	if (apply) await applyRaise(verdict.raise);
+}
+
 /** Judge one witness into the run's three lists (raise / suspect / skipped); never throws. */
 async function judgeWitness(
 	witness: MediaWitness,
@@ -244,15 +322,9 @@ async function judgeWitness(
 	into: { raises: CounterRaise[]; skipped: string[]; suspect: string[] },
 ): Promise<void> {
 	try {
-		const raise = await raiseNeededFor(witness);
-		if (raise === null) return;
-		into.raises.push(raise);
-		if (apply) await applyRaise(witness);
+		const verdict = await raiseNeededFor(witness);
+		if (verdict !== null) await recordVerdict(verdict, apply, into);
 	} catch (error) {
-		if (error instanceof SuspectWitness) {
-			into.suspect.push(error.message);
-			return;
-		}
 		into.skipped.push(
 			`${witness.sectionTipo}: ${error instanceof Error ? error.message : String(error)}`,
 		);
@@ -295,8 +367,11 @@ export async function reconcileCountersWithMedia(
 
 /**
  * The registry shape of this reconcile (core/reconcile/registry.ts, S-10):
- * drift = counters the media tree proves too low; apply = the raise-only
- * upsert above. Unscopable — the evidence is the whole media tree.
+ * drift = counters the media tree proves too low PLUS sections holding suspect
+ * ids (never applied — so an apply run with suspects reports drift > applied and
+ * the post-restore report HOLDS it for the operator instead of reading clean);
+ * apply = the raise-only upsert above. Unscopable — the evidence is the whole
+ * media tree.
  */
 export const COUNTERS_MEDIA_RECONCILE: ReconcileDefinition = {
 	name: 'counters_media',
@@ -310,7 +385,7 @@ export const COUNTERS_MEDIA_RECONCILE: ReconcileDefinition = {
 	async run({ apply }) {
 		const outcome = await reconcileCountersWithMedia({ apply });
 		return {
-			drift: outcome.raises.length,
+			drift: outcome.raises.length + outcome.suspect.length,
 			applied: apply ? outcome.raises.length : 0,
 			detail: outcome,
 		};
