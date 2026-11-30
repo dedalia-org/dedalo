@@ -482,6 +482,7 @@ describe.if(READY)('restore door — the artifact, the writers, the failure, the
 			expect(error.message).toContain('end of file');
 			// RCX-213: a refusal after the quiesce phase says the stamp stays on
 			expect(error.message).toContain(MAINTENANCE_STAYS_ON);
+			expect(error.coordinates?.maintenance_mode).toBe('on');
 			expect(await databasesLike(TARGET)).toEqual([TARGET]);
 			expect(await fingerprint(TARGET)).toBe(before);
 			expect(await scalar(TARGET, 'SELECT v FROM restore_door_sentinel')).toBe('old contents');
@@ -491,6 +492,37 @@ describe.if(READY)('restore door — the artifact, the writers, the failure, the
 			// restore failed still wants a restarted engine to refuse ordinary logins.
 			expect(getServerState().maintenance_mode).toBe(true);
 			setServerState({ maintenance_mode: false });
+		},
+		RESTORE_TIMEOUT_MS,
+	);
+
+	test(
+		'3b. a REHEARSAL refused after the quiesce phase does NOT claim maintenance mode is on (W8 review2 #5)',
+		async () => {
+			// Same genuine mid-restore failure as leg 3 (its wrapper), but no
+			// configuredDatabase: the door compares against the suite config, so this is
+			// `--database other` — nothing was stamped, and the refusal must not say so.
+			setServerState({ maintenance_mode: false });
+			const wrapper = join(scratch, 'pg_restore_midfail.sh');
+			expect(existsSync(wrapper)).toBe(true);
+			const seam = recorder();
+			const error = await refusal(
+				runRestoreDoor({
+					artifact: CLEAN,
+					connection: target,
+					pgRestoreBin: wrapper,
+					reconcile: seam.run,
+					journalDir: JOURNAL_DIR,
+					stamp: nextStamp(),
+				}),
+			);
+			expect(error.code).toBe('recovery.restore_failed');
+			expect(error.message).toContain('end of file');
+			expect(error.message).not.toContain(MAINTENANCE_STAYS_ON);
+			expect(error.coordinates?.maintenance_mode).toBeUndefined();
+			expect(getServerState().maintenance_mode).toBe(false);
+			expect(await databasesLike(TARGET)).toEqual([TARGET]);
+			expect(seam.calls).toEqual([]);
 		},
 		RESTORE_TIMEOUT_MS,
 	);
