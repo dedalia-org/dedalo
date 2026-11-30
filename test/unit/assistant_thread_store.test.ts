@@ -116,6 +116,18 @@ describe('the thread store is keyed by the user', () => {
 		expect(storage.getItem('dedalo_assistant_threads_v2::zzentity::202')).toBeNull();
 	});
 
+	test("an OLDER key version of THIS installation is purged on open; another installation's stays", () => {
+		storage.setItem('dedalo_assistant_threads_v1::zzentity', 'V1-SHARED');
+		storage.setItem('dedalo_assistant_threads_v1::zzentity::202', 'V1-PREVIOUS-USER');
+		storage.setItem('dedalo_assistant_threads_v1::otherentity', 'V1-OTHER-INSTALL');
+		storage.setItem('dedalo_assistant_threads_v1::zzentity::x::7', 'V1-NESTED-ENTITY');
+		userOpens(101);
+		expect(storage.getItem('dedalo_assistant_threads_v1::zzentity')).toBeNull();
+		expect(storage.getItem('dedalo_assistant_threads_v1::zzentity::202')).toBeNull();
+		expect(storage.getItem('dedalo_assistant_threads_v1::otherentity')).toBe('V1-OTHER-INSTALL');
+		expect(storage.getItem('dedalo_assistant_threads_v1::zzentity::x::7')).toBe('V1-NESTED-ENTITY');
+	});
+
 	test('no user id gets its own namespace, never a shared one', () => {
 		const anon = userOpens(null);
 		anon.save(anon.create(), [{ role: 'user', text: 'q' }]);

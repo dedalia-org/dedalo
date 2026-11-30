@@ -45,6 +45,8 @@
 // `model_id` (the per-thread catalog model choice). Bumping the suffix means
 // v1 blobs are simply ignored — no migration step (the module's design).
 const STORAGE_PREFIX	= 'dedalo_assistant_threads_v2::'
+// Every version of the key shares this stem: `<stem>v<N>::<entity>[::<user>]`.
+const THREADS_KEY_STEM	= 'dedalo_assistant_threads_'
 const MAX_THREADS		= 25
 const MAX_MESSAGES		= 200
 // cap on the serialized wire history per thread — oldest entries drop first
@@ -54,9 +56,10 @@ const MAX_HISTORY_BYTES	= 200 * 1024
 
 /**
 * PURGE_ENTITY_THREADS
-* Removes THIS installation's other assistant-thread keys from localStorage:
-* another user's (`<prefix><entity>::<user>` ≠ `keep_key`) and the pre-RCX-036
-* per-installation key (`<prefix><entity>`, no user part). Another
+* Removes THIS installation's other assistant-thread keys from localStorage,
+* in EVERY key version (`dedalo_assistant_threads_v<N>::`, v1 included):
+* another user's (`…<entity>::<user>` ≠ `keep_key`) and the per-installation
+* key (`…<entity>`, no user part). Another
 * installation served from the same origin keeps its own — only logout purges
 * the whole family (page.delete_cache). Never throws: a browser without
 * storage has nothing to purge.
@@ -65,8 +68,15 @@ const MAX_HISTORY_BYTES	= 200 * 1024
 * @returns {number} how many keys were removed
 */
 const purge_entity_threads = function (entity, keep_key) {
-	const legacy_key	= STORAGE_PREFIX + entity
-	const user_prefix	= legacy_key + '::'
+	// `<stem>v<N>::` → the rest after it, or null when the key is not one of ours
+	const versioned_rest = (key) => {
+		if (!key.startsWith(THREADS_KEY_STEM + 'v')) return null
+		const after_stem = key.slice(THREADS_KEY_STEM.length + 1)
+		const sep = after_stem.indexOf('::')
+		if (sep < 1 || !/^[0-9]+$/.test(after_stem.slice(0, sep))) return null
+		return after_stem.slice(sep + 2)
+	}
+	const user_prefix = entity + '::'
 	let removed = 0
 	try {
 		const storage = window.localStorage
@@ -74,9 +84,11 @@ const purge_entity_threads = function (entity, keep_key) {
 		for (let i = 0; i < storage.length; i++) {
 			const key = storage.key(i)
 			if (!key || key === keep_key) continue
+			const rest = versioned_rest(key)
+			if (rest === null) continue
 			// a user part never holds '::' — `<entity>::x::7` is another entity's
-			const other_user = key.startsWith(user_prefix) && !key.slice(user_prefix.length).includes('::')
-			if (key === legacy_key || other_user) doomed.push(key)
+			const other_user = rest.startsWith(user_prefix) && !rest.slice(user_prefix.length).includes('::')
+			if (rest === entity || other_user) doomed.push(key)
 		}
 		for (const key of doomed) {
 			storage.removeItem(key)
@@ -101,8 +113,9 @@ export const conversation_store = class conversation_store {
 	 * record content: on a shared reading-room browser the next user must never
 	 * see them. So the key carries the principal (an absent id gets its own
 	 * 'anon' namespace, never everyone's), and opening the store PURGES this
-	 * installation's other thread keys — a previous user's, or the pre-RCX-036
-	 * per-installation key — never another installation's on the same origin.
+	 * installation's other thread keys, in every key version — a previous
+	 * user's, or the per-installation key — never another installation's on the
+	 * same origin.
 	 * Logout purges the whole family (page.delete_cache).
 	 */
 	constructor() {
