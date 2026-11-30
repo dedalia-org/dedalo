@@ -1065,6 +1065,16 @@ describe("the engine's media rules reach root's nginx only as validated copies (
 			'if (-f /srv/dedalo/other/.publication/auth/$x) { set $dd_pass 1; }',
 		],
 		['an unterminated quote', 'add_header X "open'],
+		// RCX-084: nginx opens a single-quoted string at a token's ' and runs it across
+		// lines; every line below matched a fixed form, and nginx read an access_log.
+		[
+			"a single quote that spans lines (the audit's payload)",
+			"location ~ 'a {\nadd_header X \"' { access_log /ANY/PATH; } location /zz { #\" always;\n}",
+		],
+		["a location opened with a single-quoted token", "location ~ 'x' {\n}"],
+		["a single quote inside a bare token", "location ~ a'b {\n}"],
+		['a backslash-escaped space in a bare token', 'location ~ a\\ b {\n}'],
+		['a backslash-escaped brace in a bare token', 'location ~ a\\{ {\n}'],
 	];
 	for (const [name, line] of SERVER_ATTACKS) {
 		test(`server scope refused, nothing installed: ${name}`, () => {

@@ -20,7 +20,8 @@
 # the map file exactly the three Dédalo maps with the auth-key sanitizer pinned
 # byte for byte (a looser one could make `$dedalo_auth_key` a path and open
 # another instance's media). Anything else — include, *_log, log_format, server,
-# alias, root, proxy_*, an unbalanced quote — refuses the WHOLE copy, nothing
+# alias, root, proxy_*, an unbalanced quote, a single quote or a backslash
+# escape that changes nginx's tokens — refuses the WHOLE copy, nothing
 # installed. The map's values may not contain `/` (no value can become a path).
 #
 # Usage:
@@ -79,8 +80,15 @@ MAP_COPY="media_protection_map.conf"
 Q='"([^"\\]|\\.)*"'
 # A quoted map value: no slash (never a path), no backslash.
 V='"[^"/\\]*"'
-# A bare token: no whitespace, quote, brace or semicolon.
-T='[^"[:space:]{};]+'
+# A bare token: no whitespace, quote (EITHER kind), brace or semicolon; a
+# backslash only as an escape pair whose second character is none of those
+# either (RCX-084). nginx opens a SINGLE-quoted string at a token's ' and runs it
+# across lines to the next ', and its backslash makes the next character (a
+# space, a brace, a semicolon, a quote) part of the word — either one lets a line
+# that matches a fixed form here hide other directives from nginx. With neither
+# possible, no quote state outlives its line and nginx's tokens are these.
+SQ="'"
+T="([^\"$SQ\\\\[:space:]{};]|\\\\[^\"$SQ[:space:]{};])+"
 # An ERE-escaped dollar: nginx variable names in the patterns below are spelled
 # "${DL}name" — never a bare dollar-name, which would read as a shell expansion.
 DL='\$'
