@@ -28,9 +28,9 @@ Use it when: the same component value must be set, appended, or removed across a
 6. **Security total check:** if the server's row count is *greater* than the client-supplied `total`, it aborts — the SQO may have drifted between client and server, so a larger-than-expected match set is refused rather than silently over-writing more records than the user saw.
 7. Creates a **bulk process** record (section `dd800`, label component `dd796`) and its label in ONE transaction, **fail-closed**: if the mint fails the run is refused before a record is touched (an unattributable run is one no revert can name). The returned `bulk_process_id` is the audit handle for the whole run, and the run is held in the in-process live-run registry while it writes, so a revert of it is refused until it ends.
 8. Iterates the result rows. Each record is ONE transaction: `readMatrixKeyForUpdate` locks the row and reads the stored key; `applyPropagation` (`propagate.ts`, pure and unit-tested) computes the final value per action (replace overwrites; delete unsets matching items — locator-keyed for relation components, then re-indexes; add appends absent items) over the **save path's language region** (`regionOf` with `isLangSlicedModel` — a translatable relation is not lang-sliced, so its region is the whole key); and only when the data changed, `saveComponentData` `set_data` joins the transaction under the run's bulk id. The engine save records the run's undo pair (a hidden BEFORE image + the visible after-row, one language per row — [tm_record](../../../core/system/tm_record.md#the-bulk-undo-log)), stamps the modified metadata and fires the observers post-commit. A record deleted since the search is skipped, never recreated.
-9. Returns `{result, msg, errors, action, section_label, total, counter, memory}`; per-row failures are collected in `errors` (and downgrade the message to "done with warnings") without aborting the batch.
+9. Returns `data: {summary, errors, action, section_label, total, counter, records, stopped, bulk_process_id}`; per-row failures are collected in `errors` (and downgrade the summary to "done with warnings") without aborting the batch.
 
-The action is also listed in `backgroundRunnable`; the client always invokes it with `background_running: true`. `scheduleBackground` (`src/core/tools/background.ts`) runs the handler as a fire-and-forget promise and returns `{result:true, background_job_id}` immediately — see [Server contract](../server_contract.md). ⬜ **Gap:** the client polls `dd_utils_api.get_process_status` for live per-row progress (see *Client* below). That action exists and is registered (`src/core/api/handlers/dd_utils_api.ts`), but it reads from a different job registry — the pfile-keyed store in `src/core/media/jobs.ts` used for AV transcode and backup jobs — than the one `scheduleBackground` writes to (the UUID-keyed job table in `src/core/tools/background.ts`, exposed via `getBackgroundJob(id)`). A background propagate run therefore starts and completes correctly, but polling it through `get_process_status` with the `{pid, pfile}` shape the client sends will not find a matching record; the client would need to poll `getBackgroundJob(id)` (keyed by the returned `background_job_id`) instead to observe progress.
+The action is also listed in `backgroundRunnable`; the client always invokes it with `background_running: true`. `scheduleBackground` (`src/core/tools/background.ts`) runs the handler as a fire-and-forget promise and returns `{ ok:true, data:true }` immediately, with the job handles as extension keys (`job_id`, `background_job_id`, `pid`, `pfile`) — see [Server contract](../server_contract.md). ⬜ **Gap:** the client polls `dd_utils_api.get_process_status` for live per-row progress (see *Client* below). That action exists and is registered (`src/core/api/handlers/dd_utils_api.ts`), but it reads from a different job registry — the pfile-keyed store in `src/core/media/jobs.ts` used for AV transcode and backup jobs — than the one `scheduleBackground` writes to (the UUID-keyed job table in `src/core/tools/background.ts`, exposed via `getBackgroundJob(id)`). A background propagate run therefore starts and completes correctly, but polling it through `get_process_status` with the `{pid, pfile}` shape the client sends will not find a matching record; the client would need to poll `getBackgroundJob(id)` (keyed by the returned `background_job_id`) instead to observe progress.
 
 **Client** (`tools/tool_propagate_component_data/js/`):
 
@@ -110,14 +110,19 @@ A successful (non-background) response object:
 
 ```json
 {
-    "result": true,
-    "msg": "OK. replace data of 'Conservation' in section 'Coins' successfully.",
-    "errors": [],
-    "action": "replace",
-    "section_label": "Coins",
-    "total": 800,
-    "counter": 800,
-    "memory": "42.5 MB"
+    "ok": true,
+    "request_id": "…",
+    "data": {
+        "summary": "OK. replace data of '…' in section 'Coins' successfully. 800 of 800 record(s) processed.",
+        "errors": [],
+        "action": "replace",
+        "section_label": "Coins",
+        "total": 800,
+        "counter": 800,
+        "records": 800,
+        "stopped": false,
+        "bulk_process_id": …
+    }
 }
 ```
 

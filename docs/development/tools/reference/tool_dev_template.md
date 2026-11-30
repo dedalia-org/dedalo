@@ -86,7 +86,8 @@ const response = await self.tool_request({
         tipo         : self.main_element.tipo
     }
 })
-// response → { result: { section_tipo, tipo, read: true }, msg: 'OK', errors: [] }
+// response → { ok: true, request_id: '…', data: { section_tipo, tipo, read: true } }
+// response_data(response) → { section_tipo, tipo, read: true }
 ```
 
 A background action sets `background: true`, and the framework returns immediately with a job id:
@@ -97,7 +98,7 @@ const response = await self.tool_request({
     background  : true,
     options     : { section_tipo: self.main_element.section_tipo }
 })
-// response → { result: true, msg: 'OK. Background process started', background_job_id: … }
+// response → { ok: true, request_id: '…', data: true, job_id: …, background_job_id: …, pid: …, pfile: … }
 ```
 
 ## Related

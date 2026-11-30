@@ -64,7 +64,7 @@ sequenceDiagram
     DOM->>INST: page_instance.build(true)
     INST->>DM: request({body: start RQO})
     DM->>API: POST (X-Dedalo-Csrf-Token)
-    API-->>DM: {result:{context,data}}, csrf_token
+    API-->>DM: {ok:true, data:{context,data}}, csrf_token
     DM-->>INST: ddo
     INST->>EM: publish built_<id>
     DOM->>REN: page_instance.render()
@@ -315,7 +315,7 @@ When the user changes a value, the component calls
    `update_data_value`.
 3. Calls `self.save(changed_data)`.
 4. On success, resets `self.data.changed_data = []`, and (when not standalone)
-   `update_datum(api_response.result)`.
+   `update_datum(response_data(api_response))`.
 5. Optionally `refresh`es, then publishes `sync_data_<id_base_lang>` (refresh
    sibling/TM DOM) and `update_value_<id_base>` (fire ontology-configured
    observers).
@@ -452,7 +452,7 @@ field `rsc110` from `"old"` to `"new"`.
 
     The request carries `X-Dedalo-Csrf-Token`; the server validates
     permissions, persists through the section's `section_record`, returns
-    `{ result: {...}, csrf_token: "…" }`, and the client refreshes
+    `{ ok: true, request_id: "…", data: {...}, csrf_token: "…" }`, and the client refreshes
     `page_globals.csrf_token`. The `<input>` wrapper flashes `saving` then
     clears it.
 

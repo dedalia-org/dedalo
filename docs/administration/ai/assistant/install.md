@@ -95,7 +95,8 @@ A healthy response looks like:
 
 ```json
 {
-  "result": true,
+  "ok": true,
+  "request_id": "…",
   "data": {
     "models": [
       { "id": "local", "label": "Llama 3.1 (local)", "egress": "local", "vision": false, "default": true }
@@ -111,7 +112,7 @@ Notice what is **not** there: no endpoint URL, no key name, no provider-native m
 
 ## Troubleshooting
 
-**`agent_models` returns `{"result":false,"msg":"Undefined or unauthorized method (action)"}`.**
+**`agent_models` answers HTTP 400 with `"ok":false` and `"error":{"code":"request.unknown_action", …}`.**
 The master switch is off for the process serving that request. Confirm `DEDALO_AGENT_HTTP_ENABLED=true` is in the `.env` the running server actually loaded, and that you restarted *that* process. A common trap is a second server instance (a `--watch` dev server) still holding the socket with the old environment.
 
 **The chat panel says the assistant is disabled.**

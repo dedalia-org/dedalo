@@ -260,7 +260,7 @@ const rqo = {
     }
 }
 data_manager.request({ body: rqo })
-// → { result:true, url:'…/media/av/subtitles/rsc35_rsc167_1_lg-spa.vtt', msg:'OK. Request done successfully' }
+// → { ok:true, request_id:'…', data:true, url:'…/media/av/subtitles/rsc35_rsc167_1_lg-spa.vtt' }   (url: extension key)
 ```
 
 The browser-Whisper path instead calls the `create_transcribable_audio_file` action (to get the 16 kHz WAV URL) and runs the model in a Web Worker client-side, writing the result straight into the text component with `set_value`.

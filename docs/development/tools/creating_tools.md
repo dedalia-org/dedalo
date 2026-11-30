@@ -164,12 +164,18 @@ One language label is enough — the client falls back across languages. The `$s
 `server/index.ts` exports `const tool: ToolServerModule`, declaring its callable actions in `apiActions` — preferably with a **declarative permission** per action so the framework enforces the gate before your handler runs:
 
 ``` ts
-import type { ToolActionContext, ToolResponse, ToolServerModule } from '../../../src/core/tools/module.ts';
+import { ok } from '../../../src/core/errors/index.ts';
+import {
+	type ToolActionContext,
+	type ToolResponse,
+	type ToolServerModule,
+	toolRequestId,
+} from '../../../src/core/tools/module.ts';
 
 async function importFile(context: ToolActionContext): Promise<ToolResponse> {
 	// context.options is already permission-checked for (section_tipo, level>=2)
-	// your logic here...
-	return { result: true, msg: 'OK', errors: [] };
+	// your logic here... a refusal is a thrown DedaloError, never a body
+	return ok({ imported: true }, { requestId: toolRequestId(context) });
 }
 
 export const tool: ToolServerModule = {

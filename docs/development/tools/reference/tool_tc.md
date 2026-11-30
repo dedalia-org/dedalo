@@ -73,7 +73,7 @@ const rqo = {
     }
 }
 data_manager.request({ body: rqo, retries: 1, timeout: 120 * 1000 })
-// → response.result: { "0": { "00:01:37.960": "00:01:49.960", … } }  (or false when nothing changed)
+// → response_data(response): { changes: { "0": { "00:01:37.960": "00:01:49.960", … } }, changed: 1 }  (changed: 0 when nothing moved)
 ```
 
 ## Related

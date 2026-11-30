@@ -856,10 +856,10 @@ The full list of `interface` keys, their defaults, and what each controls is the
 }
 ```
 
-Response (`result` is the new `section_id` as a string, or `false` on failure):
+Response (`data` is the new `section_id`; a refusal throws — e.g. `request.invalid_source` without `section_tipo`, a permission code below the create level — and arrives as a non-2xx `ok: false` envelope):
 
 ```json
-{ "result": "1042", "msg": "OK. Request done successfully", "errors": [] }
+{ "ok": true, "request_id": "…", "data": 1042 }
 ```
 
 **Step 2 — read** that record in edit mode, filtered to the new id:

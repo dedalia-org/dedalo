@@ -80,7 +80,8 @@ browser cannot address a unix socket directly.
 first match wins:
 
 1. **`GET /health`** — liveness probe for the reverse proxy / process manager;
-   returns `{ result: 'ok', entity, request_id }`.
+   returns `{ result: 'ok', entity, version, db, install_digest, request_id }`
+   (`src/core/api/health_payload.ts` — a probe body of its own, not the API envelope).
 2. **`GET /api/v1/counters`** — the operational counters endpoint; session-gated
    and global-admin-only, fail-closed `404` (see [Performance metrics](metrics.md)).
 3. **`GET /dedalo/<mediaDir>/…`** — the dev media route (see below); **requires a

@@ -136,15 +136,17 @@ const rqo = {
 }
 ```
 
-The server replies (CLI-backed; final response after the batch):
+The server replies at once with the background job handle, and the stream's final frame carries the run's envelope (per-file failures are payload in `data.errors`; the batch never aborts on one file):
 
 ```json
 {
-  "result": true,
-  "msg": "Import files done successfully. Imported: 1 of 1",
-  "errors": [],
-  "time": "0.9 s",
-  "memory": "…"
+  "ok": true,
+  "request_id": "…",
+  "data": {
+    "summary": "OK. Imported 1 of 1 (… mode).",
+    "errors": [],
+    "imported": 1
+  }
 }
 ```
 

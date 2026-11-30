@@ -48,7 +48,7 @@ the list mode shows **many** records, each collapsed to a configured set of
 readSection() / readSectionRows()   ── SQO ──► search engine ──► rows
         │                             (src/core/section/read.ts)
         │  builds envelope inline: {typo:'sections', tipo, section_tipo:[], entries:[…]}
-        │  JSON API { result: { context, data:[{ typo:'sections', entries:[…] }] } }
+        │  JSON API { ok: true, data: { context, data:[{ typo:'sections', entries:[…] }] } }
         ▼
 section instance (list mode)  ── self.data.entries  +  self.columns_map  +  self.paginator
         │

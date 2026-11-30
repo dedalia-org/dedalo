@@ -98,7 +98,8 @@ curl -s -b "$COOKIE" -X POST "$API" \
 
 ```json
 {
-  "result": true,
+  "ok": true,
+  "request_id": "…",
   "data": {
     "models": [
       { "id": "local", "label": "Llama 3.1 (local)", "egress": "local", "vision": false, "default": true },

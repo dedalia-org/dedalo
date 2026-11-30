@@ -201,8 +201,10 @@ gate.
   `src/core/relations/save.ts` refuse when `getPermissions(...) < 2`.
 - **API gates** — tool actions gate inline in `src/core/tools/security.ts`
   (project-scope check) and `dispatch.ts` (section-permission check). A failed
-  gate returns the same uniform `{result:false, errors:[...]}` shape from an
-  early `return` — there is no separate exception type.
+  gate THROWS a coded error (`perm.denied`, `perm.out_of_scope`, …) and the
+  dispatcher answers it as the one failure shape: `{ ok: false, request_id,
+  error: { code, … } }` with the code's HTTP status (403 for a permission
+  refusal) — see [errors](../core/system/errors.md).
 
 The full enforcement diagram and method list are in
 [security](../core/system/security.md#how-permissions-are-enforced).

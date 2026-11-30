@@ -100,27 +100,36 @@ A response on a record that needed repairing:
 
 ```json
 {
-    "result": true,
-    "msg": "Hierarchy 'al' is ready",
-    "errors": [],
-    "applied": [
-        "flagged active",
-        "provisioned the ontology (al0, al1, al2)",
-        "hierarchy45: created the root al1/1",
-        "hierarchy45: named the root al1/1 after the hierarchy"
-    ],
-    "state": { "tld": "al", "usable": true, "checks": [] }
+    "ok": true,
+    "request_id": "…",
+    "data": {
+        "state": { "tld": "al", "usable": true, "checks": [] },
+        "applied": [
+            "flagged active",
+            "provisioned the ontology (al0, al1, al2)",
+            "hierarchy45: created the root al1/1",
+            "hierarchy45: named the root al1/1 after the hierarchy"
+        ],
+        "summary": "Hierarchy 'al' is ready"
+    }
 }
 ```
 
-A refusal — the tool does **not** paper over an operator error:
+A refusal — the tool does **not** paper over an operator error. It answers HTTP 500 with the checklist `state` and the per-check `errors` beside the error, so the panel can re-render it:
 
 ```json
 {
-    "result": false,
-    "msg": "the source section 'actv1' (hierarchy109) is not a section — fix \"Real section tipo\" first",
-    "applied": [],
-    "state": { "usable": false, "checks": [] }
+    "ok": false,
+    "request_id": "…",
+    "error": {
+        "code": "tool.action_failed",
+        "category": "internal",
+        "message": "the source section 'actv1' (hierarchy109) is not a section — fix \"Real section tipo\" first",
+        "label_key": "error_tool_action_failed",
+        "retryable": false
+    },
+    "state": { "usable": false, "checks": [] },
+    "errors": [ … ]
 }
 ```
 

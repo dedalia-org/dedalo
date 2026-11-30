@@ -161,6 +161,111 @@ const WHY_NO_REWRITE_PATH =
 const WHY_LINKS_RESOLVE =
 	'Broken or escaping links fail `mkdocs build --strict`. Repo paths outside docs/ (engineering/, src/, scripts/) must be named in `code font` as PLAIN TEXT, never linked — engineering/ deliberately keeps its PHP references, so linking the manual into it would re-import PHP through the back door.';
 
+/**
+ * RCX-218: the REMOVED API envelope (`result` / `msg` / `errors`, HTTP 200 + `result:false`)
+ * may not be taught in docs/. Envelope v2 (engineering/ERRORS_SPEC.md §3) is
+ * `{ok, request_id, data | error:{code,…}}`, `ok:false` ⇒ a non-2xx status, and `result` is a
+ * FORBIDDEN top-level key — a tool author copying `api_response.result` reads undefined forever.
+ * Scanned in prose AND code: a sample is exactly what a reader copies. Excluded: the generated
+ * change_log.md (history), and the LEGITIMATE `result` keys below — a payload whose own field is
+ * named `result` (inside `data`, or a non-envelope endpoint), each a file + the exact line text,
+ * reason-stamped, and held live (a stale entry is red).
+ */
+const LEGACY_ENVELOPE_PATTERNS: readonly RegExp[] = [
+	/\b(?:api_)?response\??\.result\b/, // reading the removed compat mirror
+	/["']?\bresult["']?\s*:\s*(?:false|true)\b/, // result:false / "result": true
+	/\{\s*["']?result["']?\s*:/, // an envelope sample opening with result
+];
+const LEGACY_ENVELOPE_EXCLUDED_FILES: ReadonlySet<string> = new Set(['change_log.md']);
+const LEGACY_ENVELOPE_ALLOWED: readonly { file: string; line: string; reason: string }[] = [
+	{
+		file: 'docs/install/production.md',
+		line: '{"result":"ok","entity":"<entity>"',
+		reason:
+			'/health is a probe body of its own (src/core/api/health_payload.ts buildHealthPayload), not the API envelope: its `result` is the liveness verdict',
+	},
+	{
+		file: 'docs/development/runtime_and_workers.md',
+		line: "returns `{ result: 'ok', entity, version, db, install_digest, request_id }`",
+		reason:
+			'the /health probe body (src/core/api/health_payload.ts), not the API envelope: its `result` is the liveness verdict',
+	},
+	{
+		file: 'docs/core/areas/area_thesaurus.md',
+		line: '"ts_search": { "result": [], "found": [], "total": 0 }',
+		reason:
+			'ts_search is a payload FIELD whose own key is `result` (src/core/ts_object/search.ts returns {result, found, total}), inside data',
+	},
+	{
+		file: 'docs/api/classes/dd_diffusion_api.md',
+		line: 'data: { result: <plan|null>, errors, warnings, degradations }',
+		reason:
+			"the compile report's own `result` field (the plan), INSIDE `data` of an ok:true envelope — not the removed top-level key",
+	},
+	{
+		file: 'docs/api/sqo.md',
+		line: 'K{{"result ::',
+		reason: 'a mermaid node label naming the search result rows, not an API body',
+	},
+	{
+		file: 'docs/diffusion/publication_api/publication_api.md',
+		line: '"result"  : false,',
+		reason:
+			"the standalone publication API v1 (a separate public server with its own frozen response shape), not the engine's API envelope",
+	},
+	{
+		file: 'docs/development/tools/reference/tool_lang.md',
+		line: "the call resolves `{result: true, msg: 'OK. Translation saved with warnings'",
+		reason:
+			"the browser translation engine's LOCAL Promise value (tools/tool_lang/js/browser_translation.js) — no server round-trip, not a wire envelope",
+	},
+	{
+		file: 'docs/development/tools/reference/tool_lang_multi.md',
+		line: 'the driver resolved `{result: true, warnings}`',
+		reason:
+			"the browser translation driver's LOCAL Promise value (tools/tool_lang/js/browser_translation.js run_browser_translation), not a wire envelope",
+	},
+	{
+		file: 'docs/api/classes/dd_component_info.md',
+		line: 'a failure is no longer an HTTP-200 body with `result: false`',
+		reason:
+			'names the REMOVED shape to say it is gone (history sentence beside the v2 envelope it replaced)',
+	},
+	{
+		file: 'docs/api/classes/dd_ts_api.md',
+		line: 'a failure is no longer an HTTP-200 body with `result: false`',
+		reason:
+			'names the REMOVED shape to say it is gone (history sentence beside the v2 envelope it replaced)',
+	},
+	{
+		file: 'docs/api/rqo.md',
+		line: 'the previous `result:false` / `msg` /',
+		reason:
+			'names the REMOVED mirror to say it was removed on 2026-08-16, right after the v2 failure shape',
+	},
+	{
+		file: 'docs/development/errors_cookbook.md',
+		line: '| Reading `api_response.result` / `.msg` on the client |',
+		reason:
+			'an anti-pattern table row: names the removed read as the thing NOT to do, with the gate that refuses it',
+	},
+];
+const WHY_NO_LEGACY_ENVELOPE =
+	'The `result`/`msg`/`errors` envelope was removed (engineering/ERRORS_SPEC.md §3): a body is {ok, request_id, data} or {ok:false, request_id, error:{code,…}} with a non-2xx status, and `result` is a forbidden top-level key. Client code reads response_data(api_response) / request_failed(api_response) / api_response.error.code (client/dedalo/core/common/js/api_error.js). Rewrite the sample; a payload whose OWN field is named `result` goes in LEGACY_ENVELOPE_ALLOWED with a reason.';
+
+function legacyEnvelopeHits(file: string): string[] {
+	const lines = readFileSync(join(DOCS_DIR, file), 'utf8').split('\n');
+	const out: string[] = [];
+	lines.forEach((line, i) => {
+		if (!LEGACY_ENVELOPE_PATTERNS.some((pattern) => pattern.test(line))) return;
+		const allowed = LEGACY_ENVELOPE_ALLOWED.some(
+			(entry) => entry.file === `docs/${file}` && line.includes(entry.line),
+		);
+		if (!allowed) out.push(`docs/${file}:${i + 1}: ${line.trim().slice(0, 140)}`);
+	});
+	return out;
+}
+
 describe('docs current-engine tripwire', () => {
 	test('no PHP reference in docs/, outside the reason-stamped allowlist', () => {
 		const offenders: string[] = [];
@@ -235,6 +340,51 @@ describe('docs current-engine tripwire', () => {
 		}
 		for (const reason of Object.values(PHP_ALLOWLIST)) {
 			expect(reason.length, 'every allowlist entry carries a written reason').toBeGreaterThan(10);
+		}
+	});
+
+	test('RCX-218: no sample of the removed result/msg/errors envelope in docs/', () => {
+		const offenders: string[] = [];
+		for (const file of docsTextFiles()) {
+			if (!file.endsWith('.md') || LEGACY_ENVELOPE_EXCLUDED_FILES.has(file)) continue;
+			offenders.push(...legacyEnvelopeHits(file));
+		}
+		expect(offenders, `${WHY_NO_LEGACY_ENVELOPE}\n${offenders.join('\n')}`).toEqual([]);
+	});
+
+	test('RCX-218: every allowed `result` line is live and reason-stamped', () => {
+		for (const entry of LEGACY_ENVELOPE_ALLOWED) {
+			expect(entry.reason.length, `${entry.file}: reason`).toBeGreaterThan(20);
+			const text = readFileSync(join(REPO_ROOT, entry.file), 'utf8');
+			const live = text
+				.split('\n')
+				.some(
+					(line) => line.includes(entry.line) && LEGACY_ENVELOPE_PATTERNS.some((p) => p.test(line)),
+				);
+			expect(live, `stale allowance: ${entry.file} no longer has "${entry.line}"`).toBe(true);
+		}
+	});
+
+	test('RCX-218 anti-vacuity: the patterns catch the removed shapes', () => {
+		for (const sample of [
+			'if (api_response.result && api_response.result>0) {',
+			'return { status: 200, body: { result: false, msg: outcome.message } };',
+			'{ "result": false, "msg": [" Forbidden record"], "errors": ["forbidden"] }',
+			"// response → { result:true, msg:'OK', errors:[] }",
+		]) {
+			expect(
+				LEGACY_ENVELOPE_PATTERNS.some((pattern) => pattern.test(sample)),
+				sample,
+			).toBe(true);
+		}
+		for (const sample of [
+			'const data = response_data(api_response)',
+			"{ ok: false, request_id, error: { code: 'auth.forbidden' } }",
+		]) {
+			expect(
+				LEGACY_ENVELOPE_PATTERNS.some((pattern) => pattern.test(sample)),
+				sample,
+			).toBe(false);
 		}
 	});
 });

@@ -98,7 +98,7 @@ into `buildStructureContext()` / `getMenuTreeDatalist()`):
 
 The menu does not persist anything. Its wire shape is the standard
 `{context, data}` datum: `readMenu()` (`src/core/api/handlers/dd_core_api.ts`) returns
-`{result: {context, data}, msg}` for the `menu` read action.
+`ok({context, data})` — `{ok: true, request_id, data: {context, data}}` — for the `menu` read action.
 
 ### `data` — the navigation datalist + info
 

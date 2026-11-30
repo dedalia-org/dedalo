@@ -94,16 +94,16 @@ Six fields carry contracts the client must not flatten:
 - **`restricted_criteria`** are the criteria this caller has no grant on, for the run as a whole — so **the scores in the answer are partial**, computed over the rest, and a colleague with more permissions sees a different number for the same pair. Rendered as its own notice, never merged with `blind_criteria`, for the reason above. It is not an existence oracle: it names the caller's own grants (uniform across the section, derivable from their profile), never anything a record holds.
 - **`more_available`** is a boolean, because the pool query fetches `cap + 2` rows purely to answer "is there more?" — one spare row for the probe, one for the seed, which matches its own filter and is dropped from its own results. Rendering it as a count would claim a number nobody measured.
 
-Declines arrive as **HTTP 200 with `result:false`** and a single stable code in `errors`, never as a 500. The tool maps each to its own message and tone:
+Declines arrive as **envelope-v2 failures** (`ok:false`, HTTP 400, or 403 for `perm.denied`) carrying a single registered code in `error.code`, never as a 500. They are still answers, not engine faults. The tool maps each to its own message and tone:
 
 | Code | Meaning | Rendered as |
 | --- | --- | --- |
-| `no_profile` | The section declares no identification profile | information — a section that does not do identification is a normal section |
-| `invalid_profile` | The descriptor exists but is malformed | failure, **with the parser's exact message printed verbatim** |
-| `forbidden` | The caller may not read the section or the record | information |
-| `missing_seed` | No usable `section_tipo` / `section_id` | information |
-| `no_type_section` | The profile declares no Type section: this collection has no typology to promote a group into | information, **with the server's sentence** — and the promote control is not rendered at all |
-| `no_link_component` | No criterion reaches the Type section in one hop, so the component that links a record to its Type cannot be derived | failure, with the server's sentence; the engine refuses to guess which component it is |
+| `identify.no_profile` | The section declares no identification profile | information — a section that does not do identification is a normal section |
+| `identify.invalid_profile` | The descriptor exists but is malformed | failure, **with the parser's exact message printed verbatim** |
+| `perm.denied` | The caller may not read the section or the record | information |
+| `identify.missing_seed` | No usable `section_tipo` / `section_id` | information |
+| `identify.no_type_section` | The profile declares no Type section: this collection has no typology to promote a group into | information, **with the server's sentence** — and the promote control is not rendered at all |
+| `identify.no_link_component` | No criterion reaches the Type section in one hop, so the component that links a record to its Type cannot be derived | failure, with the server's sentence; the engine refuses to guess which component it is |
 | *(anything else, or a transport error)* | — | generic failure with the detail shown |
 
 The section read grant is checked **before** the profile is loaded, so the decline codes cannot become an oracle for which sections have a descriptor.
@@ -224,14 +224,21 @@ const api_response = await data_manager.request({
     }
 })
 
-const result = api_response ? api_response.result : null
-if (!result || typeof result!=='object') {
-    // a DECLINE (HTTP 200, result:false) or an unusable envelope — keep the
-    // code and the server's own message; they are the answer, not a failure
-    const errors = (api_response && Array.isArray(api_response.errors)) ? api_response.errors : []
-    self.decline = { code : errors[0] || 'failed', msg : api_response ? api_response.msg : null }
+// clean decline: an envelope-v2 failure. data_manager has already turned
+// it into the ApiError under `error` — the tool never reads tokens.
+if (request_failed(api_response)) {
+    self.decline = api_response.error
     return false
 }
+
+const result = response_data(api_response)
+
+// a 2xx answer that is not the report object
+if (!result || typeof result!=='object') {
+    self.decline = unusable_answer(api_response)
+    return false
+}
+
 self.report = result
 ```
 

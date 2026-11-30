@@ -333,20 +333,22 @@ curl -s "$DEDALO/api/v1/json" \
 ```
 
 ```jsonc
-// success — result is the widget's raw item array
-{ "result": [ { "widget": "user_activity", "key": 0, "widget_id": "totals", "value": { "who": [], "what": [], "where": [], "when": [], "publish": [] } } ],
-  "msg": "OK. Request done successfully", "errors": [] }
+// success (HTTP 200) — data is the widget's raw item array
+{ "ok": true, "request_id": "…",
+  "data": [ { "widget": "user_activity", "key": 0, "widget_id": "totals", "value": { "who": [], "what": [], "where": [], "when": [], "publish": [] } } ] }
 
-// unknown widget_name (exact error bytes preserved as the wire contract)
-{ "result": false, "msg": [" Empty widget_obj for widget user_activity"], "errors": [] }
+// unknown widget_name (HTTP 400)
+{ "ok": false, "request_id": "…",
+  "error": { "code": "widget.not_defined", "category": "caller", "message": "Widget name is not defined", "label_key": "error_widget_not_defined", "retryable": false } }
 
-// forbidden record (AUTHZ-01 gate)
-{ "result": false, "msg": [" Forbidden record"], "errors": ["forbidden"] }
+// forbidden record (AUTHZ-01 gate, HTTP 403)
+{ "ok": false, "request_id": "…",
+  "error": { "code": "perm.denied", "category": "permission", "message": "Insufficient permissions", "label_key": "no_access_page", "retryable": false } }
 ```
 
 !!! note "The handler AUTHZ-01-gates the record"
-    `get_widget_data` calls `principalCanAccessRecord(section_tipo, section_id,
-    principal)` before any compute — an access check enforced on this path. See
+    `get_widget_data` passes the record through the read door
+    (`authorizeRecordAccess` in read mode) before any compute — an access check enforced on this path. See
     `src/core/api/handlers/dd_component_info.ts`.
 
 ---

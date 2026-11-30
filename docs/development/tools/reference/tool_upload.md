@@ -29,7 +29,7 @@ Use it as: the ingest step behind the media component's upload button and behind
 | Action | Gate | Background | Options it reads | Returns |
 | --- | --- | --- | --- | --- |
 | `process_uploaded_file` | `record`, level 2 | — (AV work runs in the media job manager, not a background fork) | `tipo`, `section_tipo`, `section_id`; `file_data` (`{ key_dir, tmp_name, extension, name, size, type, error }`); `key_dir`; `process_options`; `caller_type`; `quality`; `target_dir` | `{ original_file_name, extension, files_info, derivative_errors, ingest_notices }`, plus the top-level `job_id` — the AV transcode or PDF OCR job id, else `null` |
-| `get_job_status` | `null` (dispatch gates 1–4 only) | — | `job_id` | Top-level `JobStatusFrame` fields (`pid`, `pfile`, `is_running`, `data`, `errors`, `total_time`) plus the tool envelope; `{ result:false, errors:['job_not_found'] }` on an unknown id |
+| `get_job_status` | `null` (dispatch gates 1–4 only) | — | `job_id` | The frame payload as `data`, the other `JobStatusFrame` fields (`pid`, `pfile`, `is_running`, `errors`, `total_time`) as top-level extension keys; an unknown id is refused with `tool.job_not_found` |
 
 `file_data` is the descriptor `service_upload` writes for the staged file; `process_options` carries the upload panel's OCR choice (`{ ocr, ocr_lang }`, see above); `caller_type` (`'tool'` or `'component'`, from the client's `caller.context.type`) lets the client branch its post-processing (component callers render a preview; tool callers do not). `quality` and `target_dir` are optional placement overrides used by callers that redirect where the file lands (e.g. `'modified'` for the background-removal output).
 
@@ -86,7 +86,7 @@ const rqo = {
     options : { job_id: 'av_transcode_1234_5' }
 }
 const response = await data_manager.request({ body: rqo })
-// response → { result:true, msg:'ok', is_running:false, data:{...}, errors:[], total_time: 12.4, ... }
+// response → { ok:true, request_id:'…', data:{...}, pid:…, pfile:'…', is_running:false, errors:[], total_time: 12.4 }
 ```
 
 The `file_data` descriptor `service_upload` stages (shape read by `process_uploaded_file`):

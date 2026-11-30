@@ -99,7 +99,7 @@ const rqo = {
     options : { section_tipo : self.caller.section_tipo }
 }
 const response = await data_manager.request({ body: rqo }) // → the main work API
-// response.result → { resolve_levels, skip_publication_state_check, … }
+// response_data(response) → { resolve_levels, skip_publication_state_check, … }
 ```
 
 Launching a publish for the current selection and streaming progress (as in `export()`):

@@ -270,9 +270,11 @@ itself through the `dd_component_info` API. The single allowed action is
 The handler AUTHZ-01-gates the record, finds the matching `properties.widgets`
 entry by `widget_name`, runs `widgetComputeData(descriptor)(ipo, context)` (this
 channel computes async widgets — it is their only delivery), and returns the
-item array in `result`. A failure still returns HTTP 200 with
-`{result: false, msg: [...], errors: [...]}`; success returns
-`{result: widgetData, msg: 'OK. Request done successfully', errors: []}`.
+item array in `data`: success returns
+`{ok: true, request_id, data: widgetData}`. A refusal is a thrown registry code
+answered with a non-2xx `{ok: false, request_id, error: {code, …}}` envelope —
+`widget.not_defined` / `widget.empty` (HTTP 400), `perm.denied` /
+`perm.out_of_scope` (HTTP 403), `request.invalid_source` (HTTP 400).
 Full request/response shapes:
 [component_info → get_widget_data](../components/component_info.md#the-get_widget_data-api-action).
 `user_activity` is the only ontology-declared async widget; its data comes from

@@ -234,7 +234,7 @@ const removed = await deletePortalLocator(
   { tipo: 'rsc200', section_tipo: 'rsc197', section_id: 1 },
   { locator: { section_tipo: 'oh1', section_id: 7 } },
 );
-// removed → { result: <removed count>, msg: [], errors: [] }
+// removed → { removed: <removed count>, msg: [...] } (a refusal throws: perm.denied, perm.out_of_scope, …)
 ```
 
 !!! note "Mutations persist immediately — there is no in-memory staging step"

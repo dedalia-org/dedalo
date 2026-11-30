@@ -462,10 +462,12 @@ const principal = context.principal ?? (await resolvePrincipal(context.session.u
 ```ts
 const outcome = await login('render', plaintext, clientIp);
 if (!outcome.ok) {
-    // outcome.message is the ambiguous LOGIN_FAILED_MESSAGE on any deny
-    return { status: 200, body: { result: false, msg: outcome.message } };
+    // ONE ambiguous refusal on any deny: auth.login_failed's registry message
+    // IS LOGIN_FAILED_MESSAGE (non-2xx failure envelope, no account oracle)
+    throw new DedaloError('auth.login_failed', { coordinates: { client_ip: clientIp } });
 }
-// success: outcome.sessionToken → the dedalo_ts_session cookie
+// success: ok(true, { requestId, extend: { user_id, user_image, csrf_token, session_user_id } })
+// and outcome.sessionToken → the dedalo_ts_session cookie
 ```
 
 ### Log out

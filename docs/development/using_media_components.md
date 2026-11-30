@@ -31,6 +31,7 @@ Step by step:
     // necessary imports
         import {data_manager} from '../../common/js/data_manager.js'
         import {get_instance} from '../../common/js/instances.js'
+        import {request_failed, response_data} from '../../common/js/api_error.js'
         import {open_tool} from '../../../tools/tool_common/js/tool_common.js'
     ```
 
@@ -58,10 +59,11 @@ Step by step:
         body : rqo
     })
 
-    // if the API result is ok go ahead
-    if (api_response.result && api_response.result>0) {
-        // section_id of the new record
-        const section_id = api_response.result
+    // a refusal (no write permission…) comes back with `error` and no data
+    // (request_failed / response_data: client/dedalo/core/common/js/api_error.js)
+    if (!request_failed(api_response) && response_data(api_response) > 0) {
+        // section_id of the new record: the envelope's `data`
+        const section_id = response_data(api_response)
 
         // data to be stored into ...., it will be used to load the image
         // the storage could be an array of images objects as:

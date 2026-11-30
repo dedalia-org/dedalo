@@ -71,7 +71,7 @@ const rqo = {
     }
 }
 const response = await data_manager.request({ body: rqo })
-// response → { result:true, msg:'ok', errors:[], rotated:[...], cropped:[], files_info:[...] }
+// response_data(response) → { rotated:[...], cropped:[], files_info:[...], errors:[] }
 ```
 
 Rotate a small angle and crop (crop box read from the overlay's `render_tool_image_crop.crop_area`):

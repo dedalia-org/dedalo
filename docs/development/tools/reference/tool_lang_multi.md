@@ -59,7 +59,7 @@ Options read by `automatic_translation` (same contract as `tool_lang`, one targe
 | `translator` | string | Engine name resolved against the `tool_lang` config (`'babel'` default). |
 | `config` | object | Optional translator-config object from the client; the server prefers the stored config. |
 
-Response: `{ result: bool, msg: string, errors: string[] }`.
+Response: the same as `tool_lang` (the shared core) — on success `{ ok: true, request_id, data: true, msg, count }` with `msg` and `count` as top-level extension keys; a refused language throws, and the client reads `response.error` (`request_failed(response)`).
 
 ## How it is registered & surfaced
 
@@ -93,7 +93,7 @@ const rqo = {
     }
 }
 const api_response = await data_manager.request({ body: rqo, retries: 1, timeout: 3600 * 1000 })
-// api_response → { result:true, msg:'OK…', errors:[] }
+// api_response → { ok:true, request_id:'…', data:true, msg:'OK…', count:… }
 ```
 
 For the translate-all run, `automatic_translation_all()` loops the configured languages (except the source) and calls the above once per target — serially for the browser engine, in batches of four for a server engine.

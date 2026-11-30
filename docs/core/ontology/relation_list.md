@@ -183,31 +183,38 @@ const grid = await buildRelationList('oh1', 1, { limit: false, lang: 'lg-eng' })
 // grid = { context: [...columns...], data: [...rows...], unresolved: [...model names...] }
 ```
 
-The API entry point is the `get_relation_list` branch of
-`src/core/section/read_facade.ts`: it validates `source.section_tipo`/`section_id`,
-gates on read permission (≥1) to the **host** section, returns the empty shell
-for any `mode` other than `'edit'`, derives `sectionTipos` from the client SQO's
-`section_tipo` axis, and otherwise calls `buildRelationList()` and wraps the
-result as `{result:{context,data}, msg, errors?}` — `errors` is populated from
-`grid.unresolved` when any cell model went unresolved.
+The API entry point is the `get_relation_list` route of
+`src/core/section/read_facade.ts` (`readRelationList`): it validates
+`source.section_tipo`/`section_id` (else throws `request.invalid_source`), gates
+on read permission (≥1) to the **host** section (else throws `perm.denied`),
+returns the empty shell for any `mode` other than `'edit'`, derives
+`sectionTipos` from the client SQO's `section_tipo` axis, and otherwise calls
+`buildRelationList()` and answers `ok({context, data})` — when any cell model
+went unresolved, `grid.unresolved` becomes an `engine.uncovered_scope` entry in
+`notices` (non-fatal; the models go to the operator log).
 
 ```ts
-// src/core/section/read_facade.ts (get_relation_list branch, abbreviated)
-if (source.action === 'get_relation_list') {
-	if ((source.mode ?? 'list') !== 'edit') {
-		return { status: 200, body: { result: { context: [], data: [] }, msg: 'OK' } };
-	}
-	// section_tipo axis narrows the owning sections ('all' = no narrowing)
-	const sectionTipos =
-		rawSectionTipos.length === 0 || rawSectionTipos.includes('all') ? 'all' : rawSectionTipos;
-	const relationList = await buildRelationList(hostSectionTipo, hostSectionId, {
-		limit: sqoOptions.limit ?? false,
-		offset: sqoOptions.offset,
-		lang: source.lang,
-		sectionTipos,
-	});
-	// ...
+// src/core/section/read_facade.ts (readRelationList, abbreviated)
+if ((source.mode ?? 'list') !== 'edit') {
+	return emptyShell(); // { status: 200, body: ok({ context: [], data: [] }, { requestId }) }
 }
+// section_tipo axis narrows the owning sections ('all' = no narrowing)
+const sectionTipos = owningSectionTipos(sqoOptions.section_tipo);
+const relationList = await buildRelationList(hostSectionTipo, hostSectionId, {
+	limit: page.limit,
+	offset: page.offset,
+	lang: source.lang,
+	sectionTipos,
+	principal,
+});
+// ...
+return {
+	status: 200,
+	body: ok(
+		{ context: relationList.context, data: relationList.data },
+		{ requestId, notices: joinNotices(pageNotices, uncoveredCellNotices(relationList.unresolved)) },
+	),
+};
 ```
 
 ## Public API

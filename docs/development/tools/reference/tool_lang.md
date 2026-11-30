@@ -58,7 +58,7 @@ Options read by `automatic_translation`:
 | `translator` | string | Engine name resolved against the tool config (`'babel'` default, `'google_translation'` not implemented, `'browser_transformer'` server-rejected). |
 | `config` | object | Optional translator-config object passed from the client; the server prefers the stored tool config (dd996/dd1633). |
 
-Response: `{ result: bool, msg: string, errors: string[] }`, plus a `debug` object (`translated_data`, `raw_result`) when `SHOW_DEBUG===true`.
+Response: on success `{ ok: true, request_id, data: true, msg, count }` — `msg` and `count` are top-level extension keys (`response_extension(response, 'msg')`). A failure throws instead: `translation.provider_failed`, `translation.empty_result` or `translation.not_configured` (HTTP 503), `request.invalid_options`, or `record.save_failed`; the client reads `response.error` (`request_failed(response)`).
 
 ## How it is registered & surfaced
 
@@ -93,7 +93,7 @@ const rqo = {
 }
 // long timeout: machine translation of a long text can take a while
 const response = await data_manager.request({ body: rqo, retries: 5, timeout: 3600 * 1000 })
-// response → { result:true, msg:'OK. Request done [automatic_translation]', errors:[] }
+// response → { ok:true, request_id:'…', data:true, msg:'OK. Request done', count:1 }
 ```
 
 Engine selection (the data the client reads from `translator_engine`, `client:true`):

@@ -34,7 +34,7 @@ A record is always projected at its own address: a record of `dd0` with `section
 **Client (JS).** `tools/tool_ontology/js/` wires the standard `tool_common` lifecycle:
 
 - `tool_ontology.js` is the instance (`init` / `build` delegate to `tool_common`). Its `set_records_in_dd_ontology()` method builds the request envelope (`dd_api: 'dd_tools_api'`, `action: 'tool_request'`, `source` from `create_source(self, 'set_records_in_dd_ontology')`) with `options: { section_id, section_tipo, mode }` taken from `self.caller`, and sends it via `data_manager.request({ body, retries: 1, timeout: 60000 })`. `on_close_actions()` destroys the instance so the modal can be reopened.
-- `render_tool_ontology.js` builds the panel body (`get_content_data`): a header showing the tool label and, depending on caller type, either the component's `tld + section_id` (edit) or the section's tipo plus a **total records** count, a components container, the **Process** button, and a messages container. For a **component** caller it derives the TLD by stripping trailing digits from `section_tipo` (`dmm0 → dmm`) and uses the component's `section_id`; for a **section** caller (inspector) it reads the TLD/section_id from the caller's `hierarchy6` / `ontology7` datum entry. The Process button shows a spinner, calls `self.set_records_in_dd_ontology()`, and renders `msg`/`errors`, flagging the messages container with the `error` class when `result === false`.
+- `render_tool_ontology.js` builds the panel body (`get_content_data`): a header showing the tool label and, depending on caller type, either the component's `tld + section_id` (edit) or the section's tipo plus a **total records** count, a components container, the **Process** button, and a messages container. For a **component** caller it derives the TLD by stripping trailing digits from `section_tipo` (`dmm0 → dmm`) and uses the component's `section_id`; for a **section** caller (inspector) it reads the TLD/section_id from the caller's `hierarchy6` / `ontology7` datum entry. The Process button shows a spinner, calls `self.set_records_in_dd_ontology()`, and renders the payload's `summary`/`errors`, flagging the messages container with the `error` class when the request failed (`request_failed(api_response)`).
 
 The tool opens **as a modal** and registers a `keyup` event so **Ctrl+S** triggers the Process action (see `properties` below).
 
@@ -69,7 +69,7 @@ Two operating modes of the single action:
 - `dd1335` **properties** (UI hints): `open_as: "modal"`, `windowFeatures: { width: "40rem" }`, and an `events` entry binding a `keyup` with `ctrlKey + s` to the click/Process action (the Ctrl+S shortcut).
 - `dd1372` **labels** — the localized UI strings the client reads via `get_tool_label(...)`: `process` (the button) and `export_to_jer_dd` (the header).
 
-**Where it appears.** On ontology elements whose tipo matches `affected_tipos`: inline on the matching **component** (`show_in_component`, edit mode) and in the section **inspector** (`show_in_inspector`, list/batch mode). It does **not** appear on ordinary content sections/components, nor on areas. Profile authorization applies as for any tool, but the action itself is hard-gated to developers/superusers regardless of profile, so non-developers who reach the button get a `permissions_denied` response.
+**Where it appears.** On ontology elements whose tipo matches `affected_tipos`: inline on the matching **component** (`show_in_component`, edit mode) and in the section **inspector** (`show_in_inspector`, list/batch mode). It does **not** appear on ordinary content sections/components, nor on areas. Profile authorization applies as for any tool, but the action itself is hard-gated to developers/superusers regardless of profile, so non-developers who reach the button get a `perm.denied` refusal.
 
 ## Examples
 
@@ -92,7 +92,7 @@ const response = await data_manager.request({
     retries : 1,
     timeout : 60 * 1000
 })
-// response → { result:true, msg:"OK. Request completed … | 12 ms", errors:[] }
+// response → { ok:true, request_id:"…", data:{ summary:"OK. Request completed … | 12 ms", errors:[] } }
 ```
 
 **List / batch mode** is the same call with `section_id` omitted and the caller list's live sqo attached — the server re-syncs every record that sqo matches in one partial-success batch:
@@ -104,11 +104,11 @@ options : {
     sqo          : structuredClone(list_sqo),  // its section_tipo must be exactly ['dmm0']
     mode         : self.caller.mode
 }
-// response → { result:true, msg:"OK. … | 84 ms", errors:[] }
-// or partial:  { result:true, msg:"… Partial success", errors:["Failed to process dd_ontology record …"] }
+// response → { ok:true, request_id:"…", data:{ summary:"OK. … | 84 ms", errors:[] } }
+// or partial:  { ok:true, request_id:"…", data:{ summary:"… Partial success", errors:["Failed to process dd_ontology record …"] } }
 ```
 
-A non-developer (or an unauthenticated caller) is refused before any work: the dispatcher returns the standard `permissions_denied` response because `assert_developer()` throws a `permission_exception`.
+A non-developer (or an unauthenticated caller) is refused before any work: the dispatcher's `developer` permission check answers the standard `perm.denied` refusal (`ok:false`, non-2xx), and the handler's own re-check throws `perm.developer_required`.
 
 ## Related
 

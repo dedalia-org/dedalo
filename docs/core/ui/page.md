@@ -253,13 +253,17 @@ Lifecycle stages, in order:
    `os-windows` / `os-macintosh` to `<body>`), and publish itself as
    `window.dd_page`. Has a duplicate-init guard.
 2. **`build(autoload=true)`** — issue the `start` RQO
-   (`{action:'start', options:{search_obj, menu}}`), validate
-   `api_response.result` and `api_response.environment`, run `set_environment()`,
+   (`{action:'start', options:{search_obj, menu}}`), check
+   `request_failed(api_response)` (a `perm.denied` refusal — HTTP 403,
+   `api_response.error.code === 'perm.denied'` — still carries `environment`, so
+   the no-access panel renders in the user's language; any other failure goes to
+   `set_page_error(api_response.error)`), validate `response_data(api_response)`
+   and the `environment` extension key, run `set_environment()`,
    then `await load_labels(page_globals.dedalo_application_lang,
    page_globals.labels_version)` (`common/js/labels.js` — fetches the UI-label
    dictionary from `/api/v1/labels` and sets the global `get_label`; a failure
    stops the build through `set_page_error`), then set
-   `self.context = api_response.result.context`. On the first start only.
+   `self.context = response_data(api_response).context`. On the first start only.
 3. **`render()` → `edit()`** — build the `.wrapper.page` node, the `content_data`
    container, and the `bubbles_notification_container`; `get_content_data()`
    instantiates/builds/renders each context element (with spinners) and publishes

@@ -75,7 +75,7 @@ const rqo = {
     options : { ar_requested_tools : ['tool_time_machine'] }
 }
 const response  = await data_manager.request({ body: rqo })
-const tool_tm   = response.result.find(el => el.name === 'tool_time_machine')
+const tool_tm   = response_data(response).find(el => el.name === 'tool_time_machine')
 // if tool_tm is present → render the Time Machine button in the header
 ```
 

@@ -72,7 +72,7 @@ const rqo = {
     timeout : 20 * 1000
 }
 const api_response = await data_manager.request({ body: rqo })
-// → api_response.result: { total: N }   (count mode)
+// → response_data(api_response): { total: N }   (count mode)
 ```
 
 Facet roles are resolved from the `ddo_map` during `build()`:

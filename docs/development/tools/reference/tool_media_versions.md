@@ -31,7 +31,7 @@ Use it when: derived media qualities are missing, broken, rotated, un-seekable, 
 | `sync_files` | re-reads data then re-derives the component's stored `files_info` |
 | `delete_version` | the thumb-specific delete path for the thumb quality, else the general file-ops delete |
 
-All eight actions return the standard `{ result, msg, errors }` envelope; the write actions merge the engine response into that envelope. `sync_files` re-reads current data **before** regenerating, so the regeneration runs against current data. `rotate` reads the component's `files_info`, matches the requested `quality`, and runs the rotation for each matching entry — gated against real ImageMagick/ffmpeg output on scratch media.
+All eight actions return the standard `{ ok, request_id, data }` envelope; the write actions put the engine outcome in `data`. `sync_files` re-reads current data **before** regenerating, so the regeneration runs against current data. `rotate` reads the component's `files_info`, matches the requested `quality`, and runs the rotation for each matching entry — gated against real ImageMagick/ffmpeg output on scratch media.
 
 **Client** (`tools/tool_media_versions/js/`). `tool_media_versions.js` is the instance; it extends the standard tool lifecycle (`init` / `build` / `render` / `edit` from `tool_common`). In `build()` it resolves its `main_element` from `tool_config.ddo_map` (the ddo flagged with `role: 'main_element'`), finds that component instance in `ar_instances`, and pre-computes the file sets it needs: `files_info_db` (from the record's `entries[0].files_info`), `files_info_disk` (fetched live via `get_files_info`), and filtered views (`files_info_safe`, `files_info_alternative`, `files_info_original`). `render_tool_media_versions.js` builds the DOM: the read-only main-element preview, the sync/regenerate row, and the versions grid. Each client method (`delete_quality`, `build_version`, `conform_headers`, `rotate`, `sync_files`, `delete_version`, `get_job_status`) builds an RQO with `dd_api: 'dd_tools_api'`, `action: 'tool_request'`, `source: create_source(self, '<action>')`, and the options above, then calls `data_manager.request()`. The destructive/long actions confirm first (`confirm(get_label.sure)`) and use a long client timeout (`3600 * 1000` ms) with a single retry, because rebuilds can take minutes.
 
@@ -50,10 +50,10 @@ All actions read the same three required options — `tipo` (the component tipo)
 
 | Action | Gate | Extra required / read options | Purpose |
 | --- | --- | --- | --- |
-| `get_files_info` | `record_tipo`, level 1 | — | Probe disk for every quality; returns the `files_info` array (existence, name, path, url, size, time per quality) as `result`, plus `files_info_db` — what the RECORD stores for the same lang, read in the same breath. The panel compares the two to raise the "files info data is unsync" warning, so both sides must come from one answer: taking the DB side from the component's cached data made every delete raise a false alarm that a page reload cleared. |
+| `get_files_info` | `record_tipo`, level 1 | — | Probe disk for every quality; returns `data.files_info` (existence, name, path, url, size, time per quality), plus `data.files_info_db` — what the RECORD stores for the same lang, read in the same breath. The panel compares the two to raise the "files info data is unsync" warning, so both sides must come from one answer: taking the DB side from the component's cached data made every delete raise a false alarm that a page reload cleared. |
 | `delete_quality` | `record_tipo`, level 2 | `quality` (req.) | Delete the file of one quality. |
-| `build_version` | `record_tipo`, level 2 | `quality` (req.), `extension` (optional), `async` (default `true`) | (Re)build the requested quality from the original (falling back to the default-quality file when the box has no original). For av it returns `job_id` and encodes in the background; refusals that are knowable up front — no source, no encode profile for the tier, no audio stream for an audio tier, the original as target — come back as `result:false` **before** a job exists. One av build per component: while the component holds an upload claim, the ingest transcode or a build of any tier (its own included), the build is refused with `media.build_running` (409) before the source is looked for, and again by the exclusive submit if a race slips past (wire contract `WC-2026-11-22-av-upload-build-running`). |
-| `get_job_status` | dispatch gates 1–4 (+ job ownership) | `job_id` (req.) | Poll one media job: top-level `JobStatusFrame` fields (`pid`, `pfile`, `is_running`, `data`, `errors`, `total_time`); `{result:false, errors:['job_not_found']}` on an unknown id. |
+| `build_version` | `record_tipo`, level 2 | `quality` (req.), `extension` (optional), `async` (default `true`) | (Re)build the requested quality from the original (falling back to the default-quality file when the box has no original). For av it returns `job_id` and encodes in the background; refusals that are knowable up front — no source, no encode profile for the tier, no audio stream for an audio tier, the original as target — are thrown (`media.file_not_found`, `media.unsupported_operation`) **before** a job exists. One av build per component: while the component holds an upload claim, the ingest transcode or a build of any tier (its own included), the build is refused with `media.build_running` (409) before the source is looked for, and again by the exclusive submit if a race slips past (wire contract `WC-2026-11-22-av-upload-build-running`). |
+| `get_job_status` | dispatch gates 1–4 (+ job ownership) | `job_id` (req.) | Poll one media job: the frame payload as `data`, the other `JobStatusFrame` fields (`pid`, `pfile`, `is_running`, `errors`, `total_time`) as top-level extension keys; an unknown id is refused with `tool.job_not_found`. |
 | `conform_headers` | `record_tipo`, level 2 | `quality` (req.) | Rebuild a quality rewriting file headers (AV seek/compatibility fix). |
 | `rotate` | `record_tipo`, level 2 | `quality` (req.), `degrees` (req., e.g. `-90` / `90`) | Rotate the matching quality entries. |
 | `sync_files` | `record_tipo`, level 2 | `regenerate_options` (object, e.g. `{ delete_normalized_files: bool }`) | Re-read data and regenerate the component so `files_info` matches disk. Rebuilds only what is missing — including the browser-viewable `<id>.<defaultExtension>` copy of an image master tier whose raw upload is a `.tif`/`.psd` (see `buildMasterNormalizedCopy`); a second pass changes nothing. A lost `original_file_name` is restored from the component's `properties.target_filename` field the same way `tool_update_cache` restores it (`src/core/media/provenance_repair.ts`: the item of the caller's data language, `original_normalized_name` = file id + lowercase extension, only keys that are absent), before the re-scan. Files are read from the record's own folder, `properties.additional_path` included. For a `component_pdf` it then runs `transcribeStoredPdf` (`src/core/media/ingest/pdf_transcription.ts`) in **fill-only-if-empty** mode, as its own locked transaction after the re-index: the related `component_text_area` slice in the caller's data language is filled from the PDF text when empty, kept when it holds text, and no OCR runs. The response adds `transcription` (`written`, `kept`, `no_text`, `not_pdf`, `no_target`, `failed`, or `null` for other models) and a clause in `summary`; a failure joins `errors` beside the success. See [component_pdf › Transcription and OCR](../../../core/components/component_pdf.md#transcription-and-ocr). |
@@ -63,7 +63,7 @@ All actions read the same three required options — `tipo` (the component tipo)
 
 **The panel agrees with the component rule.** `get_record_jobs` rows carry `scope` (`'component'` for the av build family). The building tier (and its `also_qualities`) renders the progress readout (`live_job_for_quality`); every OTHER tier's build gear renders greyed — class `component_busy`, `aria-disabled`, inert click, title from the tool label `component_busy` plus the building tier — while `live_component_job` finds a live component-scoped job of the panel's component. A finished job re-renders the grid; a FAILED one keeps its reason in its cell and gives the greyed gears back (`release_component_busy_gears`). Holders that are not jobs (an upload before its transcode, the synchronous operations above) are not in `get_record_jobs`: the server refusal covers them. Rows also carry `record.lang` (null when untranslatable), and both matchers compare it with the panel's lang (the data lang when the component is translatable, else null — the server's media-context rule), so a per-lang build greys only its own lang's gears. A build THIS browser starts greys the other tiers as soon as the server accepts it (`grey_component_gears`) and releases them if it fails. Every gear is `role="button"` + `tabindex="0"` (Enter/Space activate it); a greyed gear stays focusable and names its reason through `aria-describedby` (visually-hidden `.component_busy_reason`). Client gate: `client/dedalo/test/client/js/test_tool_media_versions.js`.
 
-Response shape for every action: `{ result, msg, errors }`. For `get_files_info`, `result` is the files-info array (or `false` on failure) and `files_info_db` carries the stored array beside it; for the write actions `result` is the boolean / merged result of the delegated engine call.
+Every action answers the standard envelope `{ ok:true, request_id, data }`; a refusal is a thrown error (`ok:false` + `error.code`, non-2xx status). For `get_files_info`, `data` is `{ files_info, files_info_db }`; for the write actions `data` carries `summary` (the sentence the panel shows), `errors` (per-file failures beside a success) and the refreshed `files_info`, plus action-specific fields (`built`, `moved`, `retired`, `transcription`). `build_version` adds the `job_id` extension key (`null` for a synchronous build).
 
 `delete_quality` vs `delete_version`: `delete_quality` removes a quality regardless of extension; `delete_version` targets one concrete file, handling the thumb specially and accepting an `extension` to disambiguate when a quality has more than one file (e.g. a `.pdf` main file alongside derivatives).
 
@@ -95,7 +95,7 @@ const rqo = {
     }
 }
 const response = await data_manager.request({ body: rqo, use_worker: true })
-// response.result → [{ quality:'original', file_exist:true, file_name:'rsc167_rsc176_25.tif', file_size: 1234567, ... }, ...]
+// response_data(response).files_info → [{ quality:'original', file_exist:true, file_name:'rsc167_rsc176_25.tif', file_size: 1234567, ... }, ...]
 ```
 
 Rotate the `default` quality 90° (write action, long timeout, confirm-gated client-side):
@@ -114,7 +114,7 @@ const rqo = {
     }
 }
 const response = await data_manager.request({ body: rqo, retries: 1, timeout: 3600 * 1000 })
-// response → { result:true, msg:'Success. Request done.', errors:[] }
+// response → { ok:true, request_id:'…', data:{ summary:'Success. Request done.', errors:[], files_info:[…] } }
 ```
 
 Re-sync after files were removed on disk (rebuild + write correct `files_info`):
@@ -132,7 +132,7 @@ const rqo = {
     }
 }
 const response = await data_manager.request({ body: rqo, retries: 1, timeout: 3600 * 1000 })
-// response → { result:true, msg:'Success. Request done' }
+// response → { ok:true, request_id:'…', data:{ summary:'Success. Request done', errors:[], files_info:[…], transcription:null } }
 ```
 
 ## Related

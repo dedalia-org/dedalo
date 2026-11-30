@@ -69,11 +69,11 @@ Filtering **hides** rows, it never re-renders them: every checkbox keeps its sta
 
 | Action | Permission | Reads from `options` | Returns |
 | --- | --- | --- | --- |
-| `get_ontologies` | `developer` | — | `{ result: ontologies[], errors }` |
-| `inspect_ontologies` | `developer` | `selected_ontologies` | `{ result, states: [{tld, drift, inSync, mainNodeOk, matrixNodes, storedNodes, foreignNodes, tldlessNodes, tldlessRecords, modelRuleViolationNodes, modelRuleViolations, …}] }` |
-| `repair_tlds` | `developer` | `selected_ontologies` | `{ result, msg, errors, ar_msg }` |
-| `regenerate_ontologies` | `developer` | `selected_ontologies` | `{ result, msg, errors, ar_msg }` |
-| `export_ontologies` | `developer` | `selected_ontologies` | `{ result, msg, errors, ar_msg }` |
+| `get_ontologies` | `developer` | — | `data`: `ontologies[]`; extension key `errors` (census notes) |
+| `inspect_ontologies` | `developer` | `selected_ontologies` | `data`: `{ states: [{tld, drift, inSync, mainNodeOk, matrixNodes, storedNodes, foreignNodes, tldlessNodes, tldlessRecords, modelRuleViolationNodes, modelRuleViolations, …}] }` |
+| `repair_tlds` | `developer` | `selected_ontologies` | `data`: `{ summary, ar_msg }`; with errors: `tool.action_failed` carrying `errors` + `ar_msg` extension keys |
+| `regenerate_ontologies` | `developer` | `selected_ontologies` | `data`: `{ summary, ar_msg }`; with errors: `tool.action_failed` carrying `errors` + `ar_msg` extension keys |
+| `export_ontologies` | `developer` | `selected_ontologies` | `data`: `{ summary, ar_msg }`; with errors: `tool.action_failed` carrying `errors` + `ar_msg` extension keys |
 
 ### Why `repair_tlds` exists, and why it is separate
 

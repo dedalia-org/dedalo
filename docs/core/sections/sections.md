@@ -185,7 +185,7 @@ const rqo = {
   source: { section_tipo: 'oh1', delete_mode: 'delete_record' },
   sqo: { section_tipo: ['oh1'], filter_by_locators: [{ section_tipo: 'oh1', section_id: 127 }] },
 };
-// → { result: ['127'], msg: 'OK. Request done' }
+// → { ok: true, request_id: '…', data: [127] } (parents refused for their children ride in notices: record.delete_children_refused)
 ```
 
 ## Related

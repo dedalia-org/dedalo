@@ -28,7 +28,7 @@ Concrete scenario: an `oh1` interview video is open. The operator scrubs to `00:
 3. **Resolve the target image path** on that new record (media-path helpers, `original` quality).
 4. **Find the source AV file** via the shared media-tool-context resolver; refuses if the source component isn't `component_av`.
 5. **Extract the frame** with `createIdentifyingImageCore` (`src/core/media/tools/posterframe.ts`) — the real ffmpeg extraction core, unit-gated.
-6. Returns `{result:true, msg:'OK. Posterframe created successfully', section_id, files_info}` on success; any thrown error is caught and returned as `{result:false, msg, errors}`.
+6. Returns `data: { section_id, files_info }` on success; a failed step throws (`tool.action_failed`, `tool.unsupported_target`, `record.save_failed`, `request.invalid_options`) and reaches the client as the `ok:false` envelope.
 
 **`get_ar_identifying_image`** — populates the selector (`getArIdentifyingImage`). It requires `section_tipo` + a positive `section_id` (covered by the declarative `record`/1 gate), walks the section's **inverse references** (`findInverseReferences`, `src/core/search/search_related.ts`), and for each referencing section resolves the first `component_portal` of its edit scope whose `properties.identifying_image` is set — packaging `{section_id, section_tipo, component_portal, component_image, label}`. The edit scope is `editScopeComponents` (`src/core/ontology/virtual_scope.ts`): for a virtual section (for example `tch1` → `tch7`) it is the real section's components minus the subtrees its first `exclude_elements` node names; the virtual's own children are never part of it. The descriptor keeps the referencing (virtual) `section_tipo` and label, and names the real portal. Each distinct section is resolved once per request. Returns the array of all such matches, or an empty array when none.
 
@@ -98,7 +98,7 @@ const rqo = {
 Server reply on success:
 
 ```json
-{ "result": true, "msg": "OK. Posterframe created successfully", "errors": [] }
+{ "ok": true, "request_id": "…", "data": { "section_id": …, "files_info": [ … ] } }
 ```
 
 ### Populating the selector (get_ar_identifying_image)
@@ -110,7 +110,7 @@ const rqo = {
     source  : create_source(self, 'get_ar_identifying_image'),
     options : { section_tipo: 'oh1', section_id: 5 }
 }
-// response.result →
+// response_data(response) →
 // [ { section_id:318, section_tipo:'rsc197', component_portal:'rsc205',
 //     component_image:'rsc29', label:'Person' }, ... ]
 ```
