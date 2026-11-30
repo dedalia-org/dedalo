@@ -266,7 +266,9 @@ export function pendingRunTimes(text: string): readonly string[] | null {
 	const times = [...answers.decisions, ...answers.values, ...answers.confirmed].map(
 		(row) => row.at,
 	);
-	return [...new Set(times)].sort();
+	// By the instant, not the spelling: the grammar admits a time with or without milliseconds, and
+	// '…:00.500Z' sorts before '…:00Z' as text though it is later.
+	return [...new Set(times)].sort((a, b) => Date.parse(a) - Date.parse(b) || (a < b ? -1 : a > b ? 1 : 0));
 }
 
 /** Removes the file; true when there was one. */

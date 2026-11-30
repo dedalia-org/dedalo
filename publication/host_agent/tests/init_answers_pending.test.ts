@@ -18,6 +18,7 @@ import {
 	pendingIdentity,
 	pendingOf,
 	pendingPath,
+	pendingRunTimes,
 	planFingerprint,
 	readPending,
 	VALUE_LABELS,
@@ -169,6 +170,36 @@ describe('the file: read back under its grammar, never trusted because root wrot
 		for (const value of bad)
 			expect(parsePending(JSON.stringify(value)), JSON.stringify(value)).toBeNull();
 		expect(parsePending('{not json')).toBeNull();
+	});
+
+	// Review4 #6/#8: what `--abort` says it forgot is these times — each run once, oldest first.
+	test('pendingRunTimes: each run once, oldest first by the instant; none for an empty file; null for one init did not write', () => {
+		const EARLY = '2026-11-29T09:00:00Z'; // the grammar's other spelling: no milliseconds
+		const NOON = '2026-11-30T12:00:00Z';
+		const NOON_HALF = '2026-11-30T12:00:00.500Z'; // later than NOON, though it sorts BEFORE it as text
+		const two: PendingAnswers = {
+			...good(),
+			decisions: [
+				{ id: 'web.vhost.0123abcd', option: 'act', sha: 'a'.repeat(64), at: LATER },
+				{ id: 'web.vhost.4567abcd', option: 'act', sha: 'a'.repeat(64), at: NOON_HALF },
+			],
+			values: [
+				{ label: API_QUESTIONS.v2.names.label, enter: null, value: 'museo_web', at: AT },
+				{ label: API_QUESTIONS.v2.names.label, enter: null, value: 'museo_web', at: NOON },
+			],
+			confirmed: [
+				{ id: 'bun.install', sha: 'b'.repeat(64), at: LATER },
+				{ id: 'bun.shared', sha: 'b'.repeat(64), at: EARLY },
+				{ id: 'bun.other', sha: 'b'.repeat(64), at: AT },
+			],
+		};
+		expect(pendingRunTimes(JSON.stringify(two))).toEqual([EARLY, AT, LATER, NOON, NOON_HALF]);
+		expect(pendingRunTimes(JSON.stringify(good()))).toEqual([AT]);
+		expect(
+			pendingRunTimes(JSON.stringify({ ...good(), decisions: [], values: [], confirmed: [] })),
+		).toEqual([]);
+		expect(pendingRunTimes('{not json')).toBeNull();
+		expect(pendingRunTimes(JSON.stringify({ ...good(), v: 2 }))).toBeNull();
 	});
 
 	test("read: absent says nothing; not init's, or another site's, is not used and said; ours is used and said", () => {

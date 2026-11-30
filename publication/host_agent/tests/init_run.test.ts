@@ -4631,8 +4631,30 @@ describe('C6 campaign shape (Ubuntu 24.04 S1): a work system with NO publication
       const failed = await vhostFailedOnce();
       failed.host.seedFile(`${INIT}/test/journal.jsonl`, 'not a journal\n', 0o600);
       failed.prompter = scriptedPrompter({ interactive: false });
+      expect(failed.host.lstat(PENDING)).not.toBeNull(); // review4 #6: there WAS a file to forget
       expect(await init(failed, ['test', '--abort'])).toBe(EXIT.OK);
+      expect(failed.out.at(-1)).toBe(`provision init: --abort forgot the answers kept from the run of 2026-10-08T12:00:00.000Z (removed ${PENDING}): the next run asks every question again. --abort removed nothing else`);
       expect(failed.host.lstat(PENDING)).toBeNull();
+    });
+
+    // Review4 #6/#8: what --abort says it forgot is what the file held — several runs, none, or a file init could not read.
+    test('review4 #6: --abort names every run whose answers it forgot (each once, oldest first), an empty file as empty, and a file it could not read as such — and removes each', async () => {
+      const said = async (body: (identity: string) => string): Promise<string | undefined> => {
+        const w = await vhostFailedOnce();
+        const identity = (pendingOfHost(w) as { identity: string }).identity;
+        w.host.seedFile(PENDING, body(identity), 0o600);
+        w.prompter = scriptedPrompter({ interactive: false });
+        expect(await init(w, ['test', '--abort'])).toBe(EXIT.OK);
+        expect(w.host.lstat(PENDING)).toBeNull();
+        return w.out.at(-1);
+      };
+      const T1 = '2026-10-07T09:00:00.000Z';
+      const T2 = '2026-10-08T12:00:00.000Z';
+      const row = (id: string, at: string) => ({ id, sha: 'b'.repeat(64), at });
+      const tail = `(removed ${PENDING}): the next run asks every question again. --abort removed nothing else`;
+      expect(await said(identity => JSON.stringify({ v: 1, identity, decisions: [], values: [], confirmed: [row('a.b', T2), row('c.d', T1), row('e.f', T2)] }))).toBe(`provision init: --abort forgot the answers kept from the runs of ${T1}, ${T2} ${tail}`);
+      expect(await said(identity => JSON.stringify({ v: 1, identity, decisions: [], values: [], confirmed: [] }))).toBe(`provision init: --abort forgot the kept answers (the file held none) ${tail}`);
+      expect(await said(() => 'not as init writes it\n')).toBe(`provision init: --abort forgot a file of kept answers init could not read ${tail}`);
     });
 
     test('answers kept for another site are not used, and that is said', async () => {
