@@ -358,4 +358,50 @@ describe(`COMPONENT_INVERSE SEARCH DATA OPERATIONS`, function() {
 
 
 
+describe(`COMPONENT_INVERSE CLAMPED TOTAL (RCX-045)`, function() {
+
+	this.timeout(10000);
+
+	// the server emits at most its ceiling of backlinks plus `entries_total`; the
+	// edit view says how many exist when it holds fewer than that
+	const render_with = async function(data_patch) {
+		const instance = await get_instance({
+			model			: 'component_inverse',
+			tipo			: tipo,
+			section_tipo	: section_tipo,
+			section_id		: section_id,
+			lang			: lang,
+			mode			: 'edit',
+			view			: 'default',
+			id_variant		: 'clamped_total_' + Math.random()
+		})
+		await instance.build(true)
+		const entries = (instance.data && instance.data.entries && instance.data.entries.length > 0)
+			? instance.data.entries.slice(0, 1)
+			: [{ from_section_id: '1', from_section_tipo: section_tipo, from_component_tipo: tipo }]
+		instance.data = { ...(instance.data || {}), entries, ...data_patch(entries) }
+		const node = await instance.render()
+		return { instance, node }
+	}
+
+	it(`a clamped emission renders "Total: N" with the server's total`, async function() {
+		const { instance, node } = await render_with(() => ({ entries_total: 600 }))
+		const total = node.querySelector('.inverse_total')
+		assert.isOk(total, '.inverse_total expected when entries_total > entries.length')
+		assert.isOk(
+			total.textContent.endsWith(': 600'),
+			`total text expected to end with ": 600", got "${total.textContent}"`
+		)
+		await instance.destroy(true)
+	});
+
+	it(`control: a complete emission renders no total`, async function() {
+		const { instance, node } = await render_with((entries) => ({ entries_total: entries.length }))
+		assert.equal(node.querySelector('.inverse_total'), null, 'no .inverse_total expected')
+		await instance.destroy(true)
+	});
+});
+
+
+
 // @license-end
