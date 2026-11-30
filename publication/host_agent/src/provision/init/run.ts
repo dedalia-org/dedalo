@@ -1047,6 +1047,25 @@ export interface Unasked {
   readonly auto: Map<string, string>;
 }
 
+/** The decision classes init settles without a prompt (decision_class.ts). */
+const UNPROMPTED_KINDS: ReadonlySet<string> = new Set(['needs_action', 'auto']);
+
+/**
+ * True when the run will stop before anything is done, whatever is answered next: a required
+ * prerequisite only the operator can provide (a blocking decision init answered `manual` itself,
+ * or one that has no option at all). Asking the remaining questions then would only make the next
+ * run ask them again.
+ */
+export function stopsBeforeQuestions(items: readonly Item[], answers: ReadonlyMap<string, string>, unasked: Pick<Unasked, 'needsAction'>): boolean {
+  return items.some(
+    item =>
+      item.list === 'decision' &&
+      item.blocking === true &&
+      !item.optional &&
+      (unasked.needsAction.has(item.id) || (!answers.has(item.id) && (item.options?.length ?? 0) === 0)),
+  );
+}
+
 /**
  * Settles every unanswered decision (interactive only) by its class (decision_class.ts, the one
  * rule): `needs_action` answered manual and `auto` answered with its only option WITHOUT asking;
@@ -1061,11 +1080,23 @@ export async function settleDecisions<T extends { readonly items: readonly Item[
   answers: Map<string, string>,
   unasked: Unasked,
   recompute: (current: T, id: string, answer: string) => T,
+  options: { readonly stopAtPrerequisite?: boolean } = {},
 ): Promise<T> {
   const declined = new Set<string>();
   let current = computed;
   for (;;) {
-    const next = current.items.find(item => item.list === 'decision' && !answers.has(item.id) && !declined.has(item.id) && (item.options?.length ?? 0) > 0);
+    const pending = current.items.filter(item => item.list === 'decision' && !answers.has(item.id) && !declined.has(item.id) && (item.options?.length ?? 0) > 0);
+    const first = pending[0];
+    if (first === undefined) return current;
+    // A prerequisite only the operator can provide, found BEFORE this question (the list's order:
+    // the host's own requirements come first), ends the ASKING: the run stops before anything is
+    // done, and an answer given now would only be asked again by the next run (C6 Debian 13:
+    // polkitd was named after three answers). What init settles by itself is still settled, so the
+    // refusal lists everything that is the operator's to do. A prerequisite found after a question
+    // may hang on its answer (host.web's brings the vhost of the server chosen): the order is kept.
+    const asks = (item: Item) => !UNPROMPTED_KINDS.has(classifyDecision(item).kind);
+    const stop = options.stopAtPrerequisite !== false && asks(first) && stopsBeforeQuestions(current.items.slice(0, current.items.indexOf(first)), answers, unasked);
+    const next = stop ? pending.find(item => !asks(item)) : first;
     if (next === undefined) return current;
     const prompt = classifyDecision(next);
     let answer: string | null;
@@ -1086,11 +1117,11 @@ export async function settleDecisions<T extends { readonly items: readonly Item[
 }
 
 /** settleDecisions on the run's world: host.web's answer, when it changes the server, observes again. */
-function askDecisions(world: InitWorld, inputs: Inputs, computed: Computed, answers: Map<string, string>, observe: () => HostFacts, unasked: Unasked, prompter: Prompter = world.prompter): Promise<Computed> {
+function askDecisions(world: InitWorld, inputs: Inputs, computed: Computed, answers: Map<string, string>, observe: () => HostFacts, unasked: Unasked, prompter: Prompter = world.prompter, options: { readonly stopAtPrerequisite?: boolean } = {}): Promise<Computed> {
   return settleDecisions(prompter, computed, answers, unasked, (current, id, answer) => {
     const reobserve = id === 'host.web' && answer !== current.facts.web.server;
     return compute(world, inputs, reobserve ? observe() : current.facts, answers);
-  });
+  }, options);
 }
 
 /**
@@ -1123,17 +1154,23 @@ async function replaceQuestion(name: string): Promise<ConditionalQuestion> {
 /**
  * `--questions`: the run's own asking code (the decisions, the confirmation, the API
  * configuration, the kit) on the census prompter — every question is written down, nothing is
- * typed, nothing is changed. A decision init cannot settle (blocking, by hand only) stops a real
- * run before its later questions: the census stops there too and says so.
+ * typed, nothing is changed. A prerequisite init cannot provide (blocking, by hand only) stops a
+ * real run BEFORE its first question: the census names it first, with its commands, then lists
+ * the questions the run asks once it is provided.
  */
 async function listQuestions(world: InitWorld, sinks: Sinks, inputs: Inputs, computed: Computed, answers: Map<string, string>, observe: () => HostFacts): Promise<number> {
   const census = censusPrompter();
   const unasked: Unasked = { needsAction: new Set(), auto: new Map() };
-  const settled = await askDecisions(world, inputs, computed, answers, observe, unasked, census.prompter);
+  // The census goes on past a prerequisite (a real run stops at it before its first question): what
+  // is listed is what the run asks once the operator has provided it (C6 Debian 13: the census
+  // stopped at polkitd and never named the database account nor the secrets).
+  const settled = await askDecisions(world, inputs, computed, answers, observe, unasked, census.prompter, { stopAtPrerequisite: false });
   const resolution = resolve(settled.items, answers);
   const stopped = [...resolution.open.filter(item => item.blocking), ...resolution.manual.filter(item => unasked.needsAction.has(item.id) && item.blocking && !item.optional)];
-  const conditional = stopped.length === 0 ? await askActs(census.prompter, inputs, settled, resolution) : [];
-  for (const line of questionLines(census.asked, stopped.map(item => item.title), conditional)) sinks.out(line);
+  const provided = { ...resolution, open: resolution.open.filter(item => !stopped.includes(item)), manual: resolution.manual.filter(item => !stopped.includes(item)) };
+  const conditional = await askActs(census.prompter, inputs, settled, provided);
+  const first = stopped.map(item => ({ title: item.title, commands: item.commands }));
+  for (const line of questionLines(census.asked, first, conditional)) sinks.out(line);
   return EXIT.OK;
 }
 

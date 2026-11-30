@@ -295,8 +295,20 @@ provision init: 5 in all: numbered choices 2 (of them confirmed by typing yes: 1
 The list is made by running init's own questions with nobody answering: a choice takes what
 Enter takes, a secret is not asked for. Another answer than Enter's can bring another question
 (*TCP* for v1 brings back the question of where v2 reaches MariaDB). What init finds on the
-host is said, never asked: the local MariaDB socket file is one such fact. When something only you can do
-stops the run first (a missing virtual host), the list ends there and says so.
+host is said, never asked: the local MariaDB socket file is one such fact.
+
+Something only you can do (a missing package such as `polkitd`, a missing virtual host) stops
+the run **before its first question**: init checks those first, so no answer is asked for and
+then asked again by the next run. `--questions` names such a stop first, with its command, and
+then lists what the run asks once you have done it:
+
+```text
+provision init: before its first question the run stops until you have done this by hand (init cannot do it):
+  - polkit
+      $ apt install polkitd
+provision init: once that is done, the run asks what is listed below (what you do by hand may add or remove a question: list them again then)
+```
+
 A question only an answer from elsewhere brings is listed after the others, under *asked only
 if*, and not counted: on one machine, when the work system already holds the pairing name for
 another agent, init asks whether to pair again under that name (confirmed by typing `yes`).

@@ -33,6 +33,7 @@ import {
   runInit,
   SECRET_PROMPTS,
   settleDecisions,
+  stopsBeforeQuestions,
 } from '../src/provision/init/run';
 import { sourceDigest } from '../src/provision/init/source';
 import type { ScriptedAnswers } from '../src/provision/init/tty';
@@ -2022,12 +2023,14 @@ describe('P2: settleDecisions asks only what has a real choice', () => {
       operatorFile: true,
     },
   ];
-  async function settle(choices: Record<string, string>) {
+  /** The same decisions, the by-hand one not blocking: the run goes on, so the others are asked. */
+  const goesOn: Item[] = items.map(item => (item.id === 'declaration.v2_port' ? { ...item, blocking: false } : item));
+  async function settle(choices: Record<string, string>, list: Item[] = goesOn) {
     const prompter = scriptedPrompter({ choices });
     const answers = new Map<string, string>();
     const unasked: Unasked = { needsAction: new Set(), auto: new Map() };
     let recomputed = 0;
-    await settleDecisions(prompter, { items }, answers, unasked, current => {
+    await settleDecisions(prompter, { items: list }, answers, unasked, current => {
       recomputed += 1;
       return current;
     });
@@ -2039,6 +2042,22 @@ describe('P2: settleDecisions asks only what has a real choice', () => {
     expect(prompter.asked.some(line => line.includes('declaration.v2_port'))).toBe(false);
     expect(answers.get('declaration.v2_port')).toBe('manual');
     expect([...unasked.needsAction]).toEqual(['declaration.v2_port']);
+  });
+
+  test('C6: a prerequisite only the operator can provide is found BEFORE the first question — nothing is asked, so nothing is asked twice', async () => {
+    // The blocking by-hand item comes first, as the host's own requirements do (polkitd, Debian 13).
+    const { prompter, answers, unasked } = await settle({ 'declaration.layout': SCRIPTED_ENTER, 'web.vhost.0123abcd': 'act' }, items);
+    expect(prompter.asked).toEqual([]);
+    expect([...unasked.needsAction]).toEqual(['declaration.v2_port']);
+    expect(answers.has('declaration.layout')).toBe(false);
+    expect(answers.has('web.vhost.0123abcd')).toBe(false);
+    expect(stopsBeforeQuestions(items, answers, unasked)).toBe(true);
+    // The census goes on past it (run.ts listQuestions): the questions the run asks once it is provided.
+    const census = scriptedPrompter({ choices: { 'declaration.layout': SCRIPTED_ENTER, 'web.vhost.0123abcd': 'act' } });
+    await settleDecisions(census, { items }, new Map(), { needsAction: new Set(), auto: new Map() }, current => current, { stopAtPrerequisite: false });
+    expect(census.asked.filter(line => line.startsWith('choose '))).toEqual(['choose declaration.layout', 'choose web.vhost.0123abcd']);
+    // Not blocking, or optional: the run goes on, the questions are asked.
+    expect(stopsBeforeQuestions(goesOn, new Map([['declaration.v2_port', 'manual']]), { needsAction: new Set(['declaration.v2_port']) })).toBe(false);
   });
 
   test('a single-option decision (not manual, not typed) is resolved without asking: "auto: the only option"', async () => {
@@ -2063,7 +2082,7 @@ describe('P2: settleDecisions asks only what has a real choice', () => {
     const prompter = scriptedPrompter({});
     const given = new Map([['declaration.v2_port', 'manual'], ['host.web', 'apache'], ['declaration.layout', 'system'], ['web.vhost.0123abcd', 'manual']]);
     const unasked: Unasked = { needsAction: new Set(), auto: new Map() };
-    await settleDecisions(prompter, { items }, given, unasked, current => current);
+    await settleDecisions(prompter, { items: goesOn }, given, unasked, current => current);
     expect(prompter.asked).toEqual([]);
     expect([unasked.needsAction.size, unasked.auto.size]).toEqual([0, 0]);
   });
@@ -3000,13 +3019,39 @@ describe('`provision init --questions`: every question this host would be asked,
     expect(census(w).at(-1)).toEqual({ title: 'The install converged. Remove the kit /root/kit.tar you gave install.sh (a re-run needs no kit)?', kind: 'confirm' });
   });
 
-  test('a host init cannot go on with (something only the operator can do) stops the census where the run would stop', async () => {
+  test('C6: a missing package is named BEFORE the questions, with its command, and the census goes on to what the run asks once it is installed', async () => {
+    const w = makeWorld();
+    w.host.polkit = null; // Debian 13 as installed: no polkitd
+    expect(await init(w, [...firstRun(w), '--questions'])).toBe(EXIT.OK);
+    const at = w.out.indexOf('provision init: before its first question the run stops until you have done this by hand (init cannot do it):');
+    expect(at).toBe(0);
+    expect(w.out.slice(at + 1, at + 3)).toEqual(['  - polkit', '      $ apt install polkitd']);
+    // …and what comes after it is listed: the same questions a host with polkit is asked.
+    const with_ = makeWorld();
+    await init(with_, [...firstRun(with_), '--questions']);
+    expect(census(w)).toEqual(census(with_));
+    expect(census(w).some(row => row.kind === 'secret')).toBe(true);
+  });
+
+  test('C6: …and the REAL run on that host asks nothing before it stops (no answer is asked again by the next run)', async () => {
+    const w = makeWorld();
+    w.host.polkit = null;
+    const prompter = scriptedPrompter(operator(w));
+    w.prompter = prompter;
+    expect(await init(w, firstRun(w))).toBe(EXIT.REFUSED);
+    expect(prompter.asked).toEqual([]);
+    expect(hostMutations(w)).toEqual([]);
+    expect(w.err.some(line => line.includes('need your action before anything is done: polkit'))).toBe(true);
+    expect(w.out).toContain('      $ apt install polkitd');
+  });
+
+  test('a prerequisite a decision brings (no vhost for the site) is named first too', async () => {
     const w = makeWorld();
     w.host.entries.delete(w.profile.vhost); // no vhost for the site: the operator creates it
     w.vhostText = null;
     expect(await init(w, [...firstRun(w), '--questions'])).toBe(EXIT.OK);
-    expect(w.out.some(line => line.startsWith('provision init: the run would stop here until you have done this by hand: '))).toBe(true);
-    expect(census(w).some(row => row.kind === 'secret' || row.kind === 'confirm')).toBe(false);
+    expect(w.out[0]).toBe('provision init: before its first question the run stops until you have done this by hand (init cannot do it):');
+    expect(w.out.some(line => line.startsWith('provision init: once that is done, the run asks what is listed below'))).toBe(true);
   });
 
   test('--questions takes neither --yes nor --resume', async () => {

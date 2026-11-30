@@ -169,7 +169,6 @@ export function questionCounts(
 	return counts;
 }
 
-/** The census as it is printed. `stopped`: what would stop the run before its later questions. */
 /** A question asked only when something the run meets says so (not counted with the others). */
 export interface ConditionalQuestion {
 	/** When it is asked, completing "asked only if …". */
@@ -177,25 +176,46 @@ export interface ConditionalQuestion {
 	readonly question: AskedQuestion;
 }
 
+/** Something only the operator can do, which a real run stops at before its first question. */
+export interface Prerequisite {
+	readonly title: string;
+	readonly commands: readonly string[];
+}
+
+/**
+ * The census as it is printed. `first`: what a real run stops at BEFORE its first question (init
+ * cannot do it) — named first, with its commands; the questions listed are what the run asks once
+ * it is done.
+ */
 export function questionLines(
 	asked: readonly AskedQuestion[],
-	stopped: readonly string[] = [],
+	first: readonly Prerequisite[] = [],
 	conditional: readonly ConditionalQuestion[] = [],
 ): string[] {
 	const counts = questionCounts(asked);
-	const lines = [
+	const lines: string[] = [];
+	if (first.length > 0) {
+		lines.push(
+			'provision init: before its first question the run stops until you have done this by hand (init cannot do it):',
+		);
+		for (const { title, commands } of first) {
+			lines.push(`  - ${title}`, ...commands.map((command) => `      $ ${command}`));
+		}
+		lines.push(
+			'provision init: once that is done, the run asks what is listed below (what you do by hand may add or remove a question: list them again then)',
+		);
+	}
+	lines.push(
 		asked.length === 0
 			? 'provision init: this host would be asked nothing'
 			: `provision init: the ${asked.length} questions this host would be asked, in order (nothing was changed, nothing was typed):`,
 		...asked.flatMap((question, index) => questionBlock(question, index + 1)),
-	];
-	if (stopped.length > 0) {
-		lines.push(
-			`provision init: the run would stop here until you have done this by hand: ${stopped.join('; ')}. The questions that come after it are not listed`,
-		);
-	}
+	);
 	for (const { when, question } of conditional) {
-		lines.push(`provision init: asked only if ${when}:`, ...questionBlock(question, 1).map((line) => line.replace(/^ {2}1\. /, '  - ')));
+		lines.push(
+			`provision init: asked only if ${when}:`,
+			...questionBlock(question, 1).map((line) => line.replace(/^ {2}1\. /, '  - ')),
+		);
 	}
 	if (asked.length > 0) {
 		lines.push(
