@@ -27,12 +27,14 @@ import {
 	existsSync,
 	fchmodSync,
 	fchownSync,
+	fstatSync,
 	fsyncSync,
 	lstatSync,
 	mkdirSync,
 	openSync,
 	readdirSync,
 	readFileSync,
+	readSync,
 	renameSync,
 	rmdirSync,
 	rmSync,
@@ -61,6 +63,13 @@ export interface HostFs {
 	real(path: string): string;
 	exists(path: string): boolean;
 	readText(path: string): string | null;
+	/**
+	 * RCX-244 — a file the SERVICE USER can write (its tree's build stamp), read
+	 * by root: no symlink (O_NOFOLLOW), never blocks (O_NONBLOCK: a FIFO), a
+	 * regular file only, at most `maxBytes` (a /dev/zero or a huge file is no
+	 * stamp). Anything else answers null — the caller's "unknown".
+	 */
+	readUntrustedText(path: string, maxBytes: number): string | null;
 	/** sha256 hex of the file's BYTES, or null when it cannot be read. */
 	sha256(path: string): string | null;
 	stat(path: string): HostStat | null;
@@ -179,6 +188,27 @@ function fixDirectory(real: string, mode: number, ids: OwnerIds): void {
 	}
 }
 
+/** readUntrustedText's door (see HostFs): null for anything but a small regular file. */
+function readBoundedRegular(path: string, maxBytes: number): string | null {
+	let fd: number;
+	try {
+		fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+	} catch {
+		return null;
+	}
+	try {
+		const stat = fstatSync(fd);
+		if (!stat.isFile() || stat.size > maxBytes) return null;
+		const buffer = Buffer.alloc(maxBytes + 1);
+		const read = readSync(fd, buffer, 0, maxBytes + 1, 0);
+		return read > maxBytes ? null : buffer.subarray(0, read).toString('utf8');
+	} catch {
+		return null;
+	} finally {
+		closeSync(fd);
+	}
+}
+
 /**
  * A HostFs over `root` ('' = the real `/`). `ownersFile` given = a scratch
  * root: owners go to that sidecar instead of chown.
@@ -198,6 +228,7 @@ export function hostFs(root: string, ownersFile?: string): HostFs {
 				return null;
 			}
 		},
+		readUntrustedText: (path, maxBytes) => readBoundedRegular(real(path), maxBytes),
 		sha256: (path) => {
 			try {
 				return createHash('sha256')

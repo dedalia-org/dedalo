@@ -64,6 +64,7 @@ import {
 	readFileSync,
 	rmSync,
 	statSync,
+	symlinkSync,
 	writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -2077,6 +2078,23 @@ describe('an abort undoes only what it measured as created (review)', () => {
 		expect(refreshInstanceUnits(INSTANCE, deps).blockers[0]?.remedy).toContain(
 			'cannot be compared',
 		);
+		// RCX-244: the service user owns that stamp. A FIFO, a /dev/zero link or an
+		// oversize file is "no stamp" — answered at once, never a hang or an OOM.
+		const stampFile = join(host.root, otherTree, BUILD_INFO_PATH);
+		const plantOdd = (make: () => void) => {
+			rmSync(stampFile, { force: true });
+			make();
+			const started = performance.now();
+			expect(siblingTreeVerdict(deps.fs, otherTree, host.source)).toBe('unknown');
+			expect(performance.now() - started).toBeLessThan(2000);
+		};
+		plantOdd(() => Bun.spawnSync(['mkfifo', stampFile]));
+		plantOdd(() => symlinkSync('/dev/zero', stampFile));
+		plantOdd(() => writeFileSync(stampFile, `${stamp('a'.repeat(40))}${'#'.repeat(8192)}\n`));
+		// control: the same stamp as a small regular file is read
+		rmSync(stampFile, { force: true });
+		plantTree(stamp('a'.repeat(40)));
+		expect(siblingTreeVerdict(deps.fs, otherTree, host.source)).toBe('same_release');
 		rmSync(join(host.root, otherTree), { recursive: true, force: true });
 		expect(siblingTreeVerdict(deps.fs, otherTree, host.source)).toBe('unknown');
 		// every refresh above reloaded once and wrote nothing of the sibling's

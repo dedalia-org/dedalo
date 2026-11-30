@@ -220,6 +220,20 @@ function sourceBuildSha(source: string): string | null {
 	}
 }
 
+/** Bytes a build_info.txt can honestly hold — a larger file is no stamp. */
+const BUILD_INFO_MAX_BYTES = 4096;
+
+/**
+ * An instance tree's build stamp, as root reads it (RCX-244): the service user
+ * owns that file, so it is read through the bounded no-follow door — a FIFO, a
+ * /dev/zero link or a huge file is "no stamp", never a hang.
+ */
+export function instanceBuildInfo(fs: HostFs, tree: string): ReturnType<typeof parseBuildInfo> {
+	return parseBuildInfo(
+		fs.readUntrustedText(`${tree}/${BUILD_INFO_PATH}`, BUILD_INFO_MAX_BYTES) ?? '',
+	);
+}
+
 /**
  * Judge another instance's tree (through the host fs — a scratch root in a
  * gate) against this source tree: is it the SAME SOURCE (the archive's commit sha in build_info.txt — the one
@@ -227,7 +241,7 @@ function sourceBuildSha(source: string): string | null {
  * holds the placeholder and compares with nothing).
  */
 export function siblingTreeVerdict(fs: HostFs, tree: string, source: string): SiblingTreeVerdict {
-	const sibling = parseBuildInfo(fs.readText(`${tree}/${BUILD_INFO_PATH}`) ?? '').sha;
+	const sibling = instanceBuildInfo(fs, tree).sha;
 	const ours = sourceBuildSha(source);
 	if (sibling === null || ours === null) return 'unknown';
 	return sibling === ours ? 'same_release' : 'other_release';

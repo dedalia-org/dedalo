@@ -48,13 +48,13 @@ import { hostRefuse } from '../refuse.ts';
 import { pathUnderRoot } from '../systemd/render.ts';
 import { recordedPlanContext } from './instance_record.ts';
 import { scriptWrites } from './runtime.ts';
-import { siblingTreeVerdict } from './units.ts';
-import { ruleRefreshArgv } from './web.ts';
+import { instanceBuildInfo, siblingTreeVerdict } from './units.ts';
 import {
 	refreshInstanceUnits,
 	type UnitsRefreshDeps,
 	type UnitsRefreshReport,
 } from './units_refresh.ts';
+import { ruleRefreshArgv } from './web.ts';
 
 /** Where install.sh stages a verified release, as root (install.sh ROOT_CACHE/release). */
 export const VERIFIED_STAGE_ROOT = '/var/lib/dedalo-install/release';
@@ -176,7 +176,7 @@ function assertSameRelease(deps: RefreshUnitsVerbDeps, tree: string, source: str
 	if (verdict === 'same_release') return;
 	// the stage is a real path (this process's tree); the instance's tree is the host's (the fs)
 	const ours = parseBuildInfo(readTextOrEmpty(join(source, BUILD_INFO_PATH)));
-	const theirs = parseBuildInfo(deps.fs.readText(`${tree}/${BUILD_INFO_PATH}`) ?? '');
+	const theirs = instanceBuildInfo(deps.fs, tree);
 	// the tag alone cannot tell two builds of one release apart: the commit says which
 	const named = (info: typeof ours) =>
 		info.sha === null
