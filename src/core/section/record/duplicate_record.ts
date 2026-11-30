@@ -206,40 +206,88 @@ const USERS_SECTION_TIPO = 'dd128';
  */
 const ACCOUNT_IDENTITY_TIPOS: readonly string[] = ['dd132', 'dd133', 'dd134'];
 
-/**
- * Step 1d. On a dd128 duplicate, drop {@link ACCOUNT_IDENTITY_TIPOS} from every
- * copied column and from the copied list (no history row, no touched key);
- * their inherited meta counters go in step 3a ({@link stripAccountIdentityMeta}).
- * Any other section: untouched.
- */
-function stripAccountIdentity(
-	sectionTipo: string,
-	values: Partial<Record<MatrixJsonbColumn, unknown>>,
-	copied: CopiedComponent[],
-): void {
-	if (sectionTipo !== USERS_SECTION_TIPO) return;
-	for (const columnData of Object.values(values)) {
-		if (columnData === null || typeof columnData !== 'object') continue;
-		for (const tipo of ACCOUNT_IDENTITY_TIPOS) delete (columnData as Record<string, unknown>)[tipo];
-	}
-	const kept = copied.filter((component) => !ACCOUNT_IDENTITY_TIPOS.includes(component.tipo));
-	copied.splice(0, copied.length, ...kept);
+/** Step 1d's set: a USER's login identity components (dd128 only). */
+function accountIdentityTipos(sectionTipo: string): ReadonlySet<string> {
+	return new Set(sectionTipo === USERS_SECTION_TIPO ? ACCOUNT_IDENTITY_TIPOS : []);
 }
 
 /**
- * Step 3a. The meta half of step 1d: copyMetaAndIndexBase starts the clone's
- * meta from the SOURCE's whole meta column, so the source's dd132/dd133/dd134
- * item counters would survive on a clone holding none of those values. Run
- * after step 3 (meta is built there); `values.meta` is that fresh object.
+ * Step 1e. THE CLONE WRITES ONLY WHAT ITS AUTHOR MAY WRITE (RCX-154,
+ * WC-2026-11-30-duplicate-writable-only). A duplicate is a write of every
+ * component it copies, so each copied component needs what a save of it needs:
+ * level 2 on the (section, component) pair for the duplicating user. The door
+ * asked only the section level — a user manager with read on dd244/dd1725 cloned
+ * a global admin and got an admin account with the admin's profile. A
+ * component the user cannot write is NOT copied (with the frames that pair to
+ * it, its media claim and its counter); the clone is a template the user
+ * completes within their own grants. Logged, never silent.
  */
-function stripAccountIdentityMeta(
+async function unwritableCopiedTipos(
 	sectionTipo: string,
+	userId: number,
+	copied: readonly CopiedComponent[],
+): Promise<Set<string>> {
+	const { getPermissions, resolvePrincipal } = await import('../../security/permissions.ts');
+	const principal = await resolvePrincipal(userId);
+	const withheld = new Set<string>();
+	for (const tipo of new Set(copied.map((component) => component.tipo))) {
+		if ((await getPermissions(principal, sectionTipo, tipo)) < 2) withheld.add(tipo);
+	}
+	return withheld;
+}
+
+/**
+ * Drop `tipos` from every copied column, every frame that pairs to one of them
+ * (`main_component_tipo`), the copied list and the media claims (no history
+ * row, no touched key). Their inherited meta counters go in step 3a
+ * ({@link dropComponentMeta}).
+ */
+function dropCopiedComponents(
+	tipos: ReadonlySet<string>,
+	values: Partial<Record<MatrixJsonbColumn, unknown>>,
+	copied: CopiedComponent[],
+	claimed: Map<string, number>,
+): void {
+	if (tipos.size === 0) return;
+	for (const columnData of Object.values(values)) {
+		if (columnData === null || typeof columnData !== 'object') continue;
+		for (const tipo of tipos) delete (columnData as Record<string, unknown>)[tipo];
+	}
+	const relation = values.relation as Record<string, unknown> | undefined;
+	if (relation !== undefined && relation !== null) dropOrphanedFrames(relation, tipos);
+	for (const tipo of tipos) claimed.delete(tipo);
+	const kept = copied.filter((component) => !tipos.has(component.tipo));
+	copied.splice(0, copied.length, ...kept);
+	if (relation !== undefined && relation !== null) followRelationDrop(copied, relation);
+}
+
+/** Remove the frames whose main is a dropped component; an emptied slot goes. */
+function dropOrphanedFrames(relation: Record<string, unknown>, mains: ReadonlySet<string>): void {
+	for (const [tipo, items] of Object.entries(relation)) {
+		if (!Array.isArray(items)) continue;
+		const kept = items.filter(
+			(item) =>
+				!mains.has(String((item as { main_component_tipo?: unknown } | null)?.main_component_tipo)),
+		);
+		if (kept.length === items.length) continue;
+		if (kept.length === 0) delete relation[tipo];
+		else relation[tipo] = kept;
+	}
+}
+
+/**
+ * Step 3a. The meta half of steps 1d/1e: copyMetaAndIndexBase starts the
+ * clone's meta from the SOURCE's whole meta column, so a dropped component's
+ * item counter would survive on a clone holding none of its values. Run after
+ * step 3 (meta is built there); `values.meta` is that fresh object.
+ */
+function dropComponentMeta(
+	tipos: ReadonlySet<string>,
 	values: Partial<Record<MatrixJsonbColumn, unknown>>,
 ): void {
-	if (sectionTipo !== USERS_SECTION_TIPO) return;
 	const meta = values.meta as Record<string, unknown> | undefined;
-	if (meta === undefined || meta === null) return;
-	for (const tipo of ACCOUNT_IDENTITY_TIPOS) delete meta[tipo];
+	if (meta === undefined || meta === null || tipos.size === 0) return;
+	for (const tipo of tipos) delete meta[tipo];
 	if (Object.keys(meta).length === 0) Reflect.deleteProperty(values, 'meta');
 }
 
@@ -369,15 +417,24 @@ export async function duplicateSectionRecord(
 	}
 
 	// 1d. A USER's login identity is never cloned (RCD-19,
-	//     WC-2026-11-28-user-duplicate-identity): see stripAccountIdentity.
-	stripAccountIdentity(sectionTipo, values, copied);
+	//     WC-2026-11-28-user-duplicate-identity): see ACCOUNT_IDENTITY_TIPOS.
+	// 1e. Nor any component its author may not write (RCX-154): see
+	//     unwritableCopiedTipos.
+	const withheld = await unwritableCopiedTipos(sectionTipo, userId, copied);
+	if (withheld.size > 0) {
+		console.info(
+			`[duplicate_record] the clone of ${sectionTipo}/${sourceSectionId} does not carry ${[...withheld].join(',')}: user ${userId} may not write them`,
+		);
+	}
+	const dropped = new Set([...accountIdentityTipos(sectionTipo), ...withheld]);
+	dropCopiedComponents(dropped, values, copied, claimed);
 
 	// 2. Fresh audit metadata: created AND modified stamps (stampDuplicateAudit).
 	await stampDuplicateAudit(values, sectionTipo, userId, now);
 	// 3. meta counters + the source's relation_search as the BASE (copyMetaAndIndexBase).
 	copyMetaAndIndexBase(values, source, copied);
-	// 3a. ...minus the source's identity counters (step 1d's meta half).
-	stripAccountIdentityMeta(sectionTipo, values);
+	// 3a. ...minus the dropped components' counters (steps 1d/1e, meta half).
+	dropComponentMeta(dropped, values);
 
 	// 3a'. THE PARENT-LINK RULE (relations/parent_link_rule.ts, RCD-21 birth
 	//     twin): the clone ADDS every parent link it copies — each must pass the

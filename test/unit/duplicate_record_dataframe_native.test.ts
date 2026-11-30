@@ -435,6 +435,15 @@ async function installReaderIdentity(): Promise<void> {
 				{ id: 3, tipo: CROSS_HOST, section_tipo: CROSS_HOST, value: READER_HOST_LEVEL },
 				{ id: 4, tipo: CROSS_GRANTED, section_tipo: CROSS_GRANTED, value: READER_HOST_LEVEL },
 				{ id: 5, tipo: CROSS_DENIED, section_tipo: CROSS_DENIED, value: READER_FRAME_LEVEL },
+				// The host COMPONENTS the duplicate copies: a clone carries only what
+				// its author may write (RCX-154, duplicate_record.ts step 1e), so
+				// without these pair grants the frames would never reach the re-mint
+				// this gate examines.
+				{ id: 6, tipo: MAIN, section_tipo: HOST_SECTION, value: READER_HOST_LEVEL },
+				{ id: 7, tipo: FRAME, section_tipo: HOST_SECTION, value: READER_HOST_LEVEL },
+				{ id: 8, tipo: CROSS_MAIN, section_tipo: CROSS_HOST, value: READER_HOST_LEVEL },
+				{ id: 9, tipo: CROSS_FRAME_GRANTED, section_tipo: CROSS_HOST, value: READER_HOST_LEVEL },
+				{ id: 10, tipo: CROSS_FRAME_DENIED, section_tipo: CROSS_HOST, value: READER_HOST_LEVEL },
 			],
 		},
 	});
