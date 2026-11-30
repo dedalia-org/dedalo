@@ -206,6 +206,19 @@ export const MARIADB_GRANTS_TIMEOUT_MS = 15_000;
 export const MARIADB_GRANTS_STATEMENT = 'SHOW GRANTS';
 /** The other statement the door sends: the databases the connected account can see. */
 export const MARIADB_DATABASES_STATEMENT = 'SHOW DATABASES';
+/**
+ * The third fixed statement, asked only as the administrator: the accounts MariaDB holds at the
+ * host part a socket connection comes from. Names only (no password hash is selected).
+ */
+export const MARIADB_LOCAL_ACCOUNTS_STATEMENT = "SELECT User FROM mysql.user WHERE Host = 'localhost'";
+/** The host part of the account init creates: MariaDB sees a connection through its socket file as coming from localhost. */
+export const MARIADB_LOCAL_HOST = 'localhost';
+/**
+ * How a database init creates is made (the by-hand statement init prints is the same one,
+ * init/grants.ts createDatabaseStatement): the character set and collation the work system's
+ * publication gives every table it writes (src/diffusion/targets/mariadb/sql_generator.ts).
+ */
+export const DATABASE_CREATE_OPTIONS = 'CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci';
 /** The option file's name inside the door's own one-use 0700 directory. */
 export const MARIADB_OPTION_FILE = 'client.cnf';
 /**
@@ -264,6 +277,31 @@ export interface GrantsRequest {
 }
 
 /**
+ * WHAT INIT CREATES IN MARIADB ITSELF (owner decision 2026-11-30: `provision init` creates the
+ * databases the draft names and the APIs' read-only account, instead of printing the statements):
+ * through the LOCAL socket, as the account init runs as (root: MariaDB's unix_socket
+ * administrator). The statements are built by the door from these values alone (src/exec.ts
+ * adminProvisionStatements) — each database created if it is missing, the account as `account`
+ * says, `GRANT SELECT` on each named database and nothing else — and reach the client on its
+ * STDIN: the password is never in argv, the environment, a file or a log.
+ */
+export interface AdminProvisionRequest {
+  readonly socket: string;
+  /** Each under DATABASE_NAME; at least one, none twice. */
+  readonly databases: readonly string[];
+  /** The account, at MARIADB_LOCAL_HOST. */
+  readonly user: string;
+  /**
+   * `create`: CREATE USER IF NOT EXISTS with `password`. `reset`: the same, then ALTER USER — an
+   * account that exists gets `password` (the operator typed yes to exactly that). `keep`: no
+   * statement names a password; the account exists and keeps its own.
+   */
+  readonly account: 'create' | 'reset' | 'keep';
+  /** Required for `create` and `reset` (the `secret` grammar); null for `keep`. */
+  readonly password: string | null;
+}
+
+/**
  * `accessAs` (init/media_access.ts): may THIS identity search (`x`) or list (`r-x`) a directory?
  * The identity is the agent unit's: its account, its Group=, its supplementary groups.
  */
@@ -277,7 +315,7 @@ export interface AccessRequest {
   readonly need: 'search' | 'list';
 }
 
-/** `provision init`'s closed set (31 commands, spec §2.4). Synchronous, timeout COMMAND_TIMEOUT_MS. */
+/** `provision init`'s closed set (34 commands, spec §2.4). Synchronous, timeout COMMAND_TIMEOUT_MS. */
 export interface InitExec {
   unameMachine(): ExecResult; //                         ['uname','-m']
   passwdDb(): ExecResult; //                             ['getent','passwd']
@@ -326,6 +364,18 @@ export interface InitExec {
    * (root has a password, MariaDB is elsewhere) means "not known", never a failure. 127 = no client.
    */
   mariadbAdminDatabases(socket: string): ExecResult;
+  /** `SHOW GRANTS` the same way: what the account init reaches MariaDB as may do (is it the administrator?). */
+  mariadbAdminGrants(socket: string): ExecResult;
+  /** MARIADB_LOCAL_ACCOUNTS_STATEMENT the same way: the names of the accounts at 'localhost'. */
+  mariadbAdminAccounts(socket: string): ExecResult;
+  /**
+   * THE ONE DOOR THAT CHANGES MARIADB (AdminProvisionRequest; init/act.ts is the only caller):
+   * `<mariadb client> --defaults-file=<one-use 0600 file: the socket only> --batch
+   * --skip-column-names`, the statements on STDIN. Every value is judged before anything is
+   * written or spawned. stderr comes back as the client's error number and line ONLY: on an
+   * error the client echoes the statement it was running, which may hold the password.
+   */
+  mariadbAdminProvision(request: AdminProvisionRequest): ExecResult;
   /**
    * READ-ONLY: `/usr/sbin/runuser -u <user> -g <group> [-G <g>]… -- /usr/bin/test -x <path>`
    * (`list`: `-r <path> -a -x <path>`): exit 0 = that identity may, 1 = it may not. The kernel

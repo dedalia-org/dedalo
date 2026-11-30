@@ -40,6 +40,7 @@ import { ConflictError, HostActionFailedError, ValidationError } from './errors'
 import { PUBLICATION_API_DIR } from './instance/roots';
 import type {
   AccessRequest,
+  AdminProvisionRequest,
   ExecResult,
   GrantsRequest,
   InitExec,
@@ -54,12 +55,16 @@ import {
   APACHE_MODULES,
   BUN_ASSETS,
   CANDIDATE_UNIT_PATTERNS,
+  DATABASE_CREATE_OPTIONS,
+  DATABASE_NAME,
   MARIADB_CLIENT_CANDIDATES,
   MARIADB_CONNECT_SECONDS,
   MARIADB_DATABASES_STATEMENT,
   MARIADB_DOOR_GRAMMARS,
   MARIADB_GRANTS_STATEMENT,
   MARIADB_GRANTS_TIMEOUT_MS,
+  MARIADB_LOCAL_ACCOUNTS_STATEMENT,
+  MARIADB_LOCAL_HOST,
   MARIADB_OPTION_FILE,
   MARIADB_OPTION_STALE_MS,
   NOLOGIN_SHELLS,
@@ -384,7 +389,7 @@ export const PROVISION_PATH = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
 export interface SyncSpawnOptions {
   readonly cwd?: string;
   readonly env: Readonly<Record<string, string>>;
-  /** Bytes for the child's stdin (only pairAsEngine passes any); otherwise stdin is 'ignore'. */
+  /** Bytes for the child's stdin (only pairAsEngine and mariadbAdminProvision pass any); otherwise stdin is 'ignore'. */
   readonly input?: Uint8Array;
   /**
    * Killed (SIGKILL) after this many ms; the result is then code 124. Both closed sets always
@@ -997,20 +1002,73 @@ function adminOptionFile(socket: string): string {
   return ['[client]', `socket=${path}`, 'protocol=socket', ''].join('\n');
 }
 
+/**
+ * THE STATEMENTS mariadbAdminProvision SENDS, from the request's values alone — the whole text of
+ * what init changes in MariaDB:
+ *   - `CREATE DATABASE IF NOT EXISTS` for each named database (one that exists is left as it is);
+ *   - the account at 'localhost' as `account` says: created if it is missing (`create`), created
+ *     and then given `password` (`reset`), or not named in any password statement (`keep`);
+ *   - `GRANT SELECT` on each named database — SELECT and nothing else, on those and nothing else.
+ *     A `_` in a name is written `\_`: in a database-level GRANT a bare `_` matches any character.
+ * Every value passed its grammar first: a database name or an account holds no backtick, quote or
+ * backslash, the password no quote and no backslash, so each literal reads back as given.
+ */
+export function adminProvisionStatements(request: AdminProvisionRequest): string[] {
+  const user = grantsValue('user', request.user);
+  const databases = provisionDatabases(request.databases);
+  const account = `'${user}'@'${MARIADB_LOCAL_HOST}'`;
+  return [
+    ...databases.map(name => `CREATE DATABASE IF NOT EXISTS \`${name}\` ${DATABASE_CREATE_OPTIONS};`),
+    ...accountStatements(request, account),
+    ...databases.map(name => `GRANT SELECT ON \`${name.replace(/_/g, '\\_')}\`.* TO ${account};`),
+  ];
+}
+
+/** The request's database names, each under DATABASE_NAME: at least one, none twice. */
+function provisionDatabases(databases: unknown): readonly string[] {
+  if (!Array.isArray(databases) || databases.length === 0) throw new Error('exec: the MariaDB door needs at least one database');
+  if (databases.some(name => typeof name !== 'string' || !DATABASE_NAME.test(name))) throw new Error('exec: a MariaDB database name is outside its grammar');
+  if (new Set(databases).size !== databases.length) throw new Error('exec: a MariaDB database is named twice');
+  return databases as readonly string[];
+}
+
+/** The statements that name a password: none for `keep`; CREATE USER for `create`; ALTER USER after it for `reset`. */
+function accountStatements(request: AdminProvisionRequest, account: string): string[] {
+  if (request.account === 'keep') {
+    if (request.password !== null) throw new Error('exec: an account that keeps its password is given none');
+    return [];
+  }
+  if (request.account !== 'create' && request.account !== 'reset') throw new Error("exec: the MariaDB account is 'create', 'reset' or 'keep'");
+  const password = grantsValue('secret', request.password);
+  const create = `CREATE USER IF NOT EXISTS ${account} IDENTIFIED BY '${password}';`;
+  return request.account === 'reset' ? [create, `ALTER USER ${account} IDENTIFIED BY '${password}';`] : [create];
+}
+
+/**
+ * What survives of the client's stderr after mariadbAdminProvision: its error number and the
+ * statement's line (`ERROR 1396 at line 2`), or nothing. On an error the client prints the
+ * statement it was running — a CREATE USER or ALTER USER holds the password.
+ */
+function adminErrorOnly(stderr: string): string {
+  const match = /\bERROR (\d{4})\b(?: \([0-9A-Z]{5}\))?(?: at line (\d{1,4}))?/.exec(stderr);
+  if (match === null) return '';
+  return `ERROR ${match[1]}${match[2] === undefined ? '' : ` at line ${match[2]}`}`;
+}
+
 export function initExec(spawner: SyncSpawner = provisionSpawner, probe: ExecProbe = hostProbe, optionBase: string = MARIADB_OPTION_BASE, seams: GrantsDoorSeams = {}): InitExec {
   const signals = seams.signals ?? processSignals;
   const owner = seams.owner ?? process.getuid?.() ?? 0;
   const now = seams.now ?? Date.now;
   const run = (argv: readonly string[], timeoutMs: number = COMMAND_TIMEOUT_MS): ExecResult =>
     spawner.run(argv, { env: { PATH: PROVISION_PATH, LC_ALL: 'C' }, timeoutMs });
-  /** The ONE runner with stdin: reachable only from pairAsEngine. */
+  /** The runner with stdin: reachable only from pairAsEngine (mariadbAdminProvision has its own, below). */
   const runWithInput = (argv: readonly string[], input: Uint8Array, cwd: string, env: Record<string, string>, timeoutMs: number) =>
     spawner.run(argv, { cwd, env, input, timeoutMs });
   /**
    * ONE fixed statement through the MariaDB client, its connection in a one-use option file.
    * `text` is already judged (every value passed its grammar) BEFORE anything is written or spawned.
    */
-  const askMariadb = (text: string, statement: string): ExecResult => {
+  const withOptionFile = (text: string, send: (clientArgv: readonly string[]) => ExecResult): ExecResult => {
     provisionAbsolute('MariaDB option directory base', optionBase);
     const client = MARIADB_CLIENT_CANDIDATES.find(candidate => probe.lstat(candidate) !== null);
     if (client === undefined) return { code: 127, stdout: '', stderr: 'no MariaDB client' };
@@ -1022,14 +1080,27 @@ export function initExec(spawner: SyncSpawner = provisionSpawner, probe: ExecPro
       writeFileSync(file, text, { mode: 0o600, flag: 'wx' });
       // --defaults-file FIRST, and it replaces every other option file: neither /etc/mysql nor
       // root's own ~/.my.cnf decides which account answers.
-      return run(
-        [client, `--defaults-file=${file}`, '--batch', '--skip-column-names', `--connect-timeout=${MARIADB_CONNECT_SECONDS}`, `--execute=${statement}`],
-        MARIADB_GRANTS_TIMEOUT_MS,
-      );
+      return send([client, `--defaults-file=${file}`, '--batch', '--skip-column-names', `--connect-timeout=${MARIADB_CONNECT_SECONDS}`]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
       release();
     }
+  };
+  const askMariadb = (text: string, statement: string): ExecResult =>
+    withOptionFile(text, clientArgv => run([...clientArgv, `--execute=${statement}`], MARIADB_GRANTS_TIMEOUT_MS));
+  /**
+   * The statements on the client's STDIN, never in argv (one of them may hold a password): the
+   * client stops at the first that fails. Its stderr is reduced before anyone sees it.
+   */
+  const provisionMariadb = (request: AdminProvisionRequest): ExecResult => {
+    // Judged whole BEFORE the option file is written or anything is spawned.
+    const statements = adminProvisionStatements(request);
+    const option = adminOptionFile(request.socket);
+    const result = withOptionFile(option, clientArgv =>
+      spawner.run(clientArgv, { env: { PATH: PROVISION_PATH, LC_ALL: 'C' }, input: new TextEncoder().encode(`${statements.join('\n')}\n`), timeoutMs: MARIADB_GRANTS_TIMEOUT_MS }),
+    );
+    if (result.code === 127 || result.code === 124) return { code: result.code, stdout: '', stderr: '' };
+    return { code: result.code, stdout: '', stderr: adminErrorOnly(result.stderr) };
   };
   return Object.freeze({
     unameMachine: () => run(['uname', '-m']),
@@ -1106,6 +1177,9 @@ export function initExec(spawner: SyncSpawner = provisionSpawner, probe: ExecPro
     mariadbShowGrants: (request: GrantsRequest) => askMariadb(grantsOptionFile(request), MARIADB_GRANTS_STATEMENT),
     mariadbShowDatabases: (request: GrantsRequest) => askMariadb(grantsOptionFile(request), MARIADB_DATABASES_STATEMENT),
     mariadbAdminDatabases: (socket: string) => askMariadb(adminOptionFile(socket), MARIADB_DATABASES_STATEMENT),
+    mariadbAdminGrants: (socket: string) => askMariadb(adminOptionFile(socket), MARIADB_GRANTS_STATEMENT),
+    mariadbAdminAccounts: (socket: string) => askMariadb(adminOptionFile(socket), MARIADB_LOCAL_ACCOUNTS_STATEMENT),
+    mariadbAdminProvision: provisionMariadb,
     accessAs: (request: AccessRequest) => run(accessAsArgv(request)),
     sweepMariadbOptionDirs(): readonly string[] {
       provisionAbsolute('MariaDB option directory base', optionBase);

@@ -18,9 +18,9 @@
  * holders on a fake clock. Shared by the init gates (P4 act, P1 run integration).
  */
 import { createHash } from 'node:crypto';
-import { accessAsArgv } from '../../src/exec';
+import { accessAsArgv, adminProvisionStatements } from '../../src/exec';
 import { dirname, join } from 'node:path';
-import type { AccessRequest, ExecResult, GrantsRequest, InitExec, PairInvocation, ProvisionExec, PublicProbeRequest, RestoreconTarget, SemanageKind, TrustExec } from '../../src/provision/exec_contract';
+import type { AccessRequest, AdminProvisionRequest, ExecResult, GrantsRequest, InitExec, PairInvocation, ProvisionExec, PublicProbeRequest, RestoreconTarget, SemanageKind, TrustExec } from '../../src/provision/exec_contract';
 import type { TrustIo } from '../../src/provision/fapolicyd_trust';
 import { deriveTrust, trustLinesOf, trustRootsOf } from '../../src/provision/fapolicyd_trust';
 import { SELINUX_BOOLEANS } from '../../src/provision/exec_contract';
@@ -785,6 +785,19 @@ export class FakeInitHost extends FakeHost implements InitIo {
   databasesResult: ExecResult = { code: 0, stdout: 'information_schema\nweb_db\n', stderr: '' };
   adminDatabasesResult: ExecResult = { code: 1, stdout: '', stderr: "ERROR 1698 (28000): Access denied for user 'root'@'localhost'" };
   readonly adminDatabasesCalls: string[] = [];
+  /**
+   * A MARIADB WHOSE ADMINISTRATOR INIT IS (root through the socket file, no password): its
+   * databases and its accounts at 'localhost'. null (the default) = init is not let in:
+   * `adminDatabasesResult` answers, and the account doors answer `grantsResult` / `databasesResult`.
+   * With a model, EVERY MariaDB door answers from it, and mariadbAdminProvision changes it by
+   * reading the statements the real door would send (src/exec.ts adminProvisionStatements).
+   */
+  mariadbModel: { readonly databases: Set<string>; readonly accounts: Map<string, { password: string; readonly grants: Set<string> }> } | null = null;
+  /** Every request the provisioning door was given, and every statement it would have sent on stdin. */
+  readonly adminProvisionCalls: AdminProvisionRequest[] = [];
+  readonly adminStatements: string[] = [];
+  /** A refusal MariaDB answers the provisioning door with (null: it applies the statements). */
+  adminProvisionRefusal: ExecResult | null = null;
   /** Supplementary members per group (`getent group`'s 4th field); usermod -aG adds to it. */
   readonly groupMembers = new Map<string, string[]>();
   /** The pid the next (re)start of a work unit gets; its /proc/<pid>/status is written from the account's groups then. */
@@ -975,11 +988,41 @@ export class FakeInitHost extends FakeHost implements InitIo {
         // The password is in grantsCalls only (a gate asserts it is nowhere else).
         this.calls.push(`show grants ${request.user}`);
         this.grantsCalls.push(request);
-        return this.grantsResult;
+        if (this.mariadbModel === null) return this.grantsResult;
+        const account = this.modelAccount(request);
+        if (account === null) return { code: 1, stdout: '', stderr: "ERROR 1045 (28000): Access denied for user 'x'@'localhost' (using password: YES)" };
+        const lines = [`GRANT USAGE ON *.* TO \`${request.user}\`@\`localhost\` IDENTIFIED BY PASSWORD '*0000'`, ...[...account.grants].map(name => `GRANT SELECT ON \`${name.replace(/_/g, '\\\\_')}\`.* TO \`${request.user}\`@\`localhost\``)];
+        return { code: 0, stdout: `${lines.join('\n')}\n`, stderr: '' };
       },
       mariadbShowDatabases: request => {
         this.calls.push(`show databases ${request.user}`);
-        return this.databasesResult;
+        if (this.mariadbModel === null) return this.databasesResult;
+        const account = this.modelAccount(request);
+        if (account === null) return { code: 1, stdout: '', stderr: 'ERROR 1045 (28000): Access denied' };
+        const seen = [...account.grants].filter(name => this.mariadbModel?.databases.has(name));
+        return { code: 0, stdout: `${['information_schema', ...seen].join('\n')}\n`, stderr: '' };
+      },
+      mariadbAdminGrants: socket => {
+        this.calls.push(`admin grants ${socket}`);
+        if (this.mariadbModel === null) return this.adminDatabasesResult;
+        return { code: 0, stdout: "GRANT ALL PRIVILEGES ON *.* TO `root`@`localhost` IDENTIFIED VIA mysql_native_password USING 'invalid' OR unix_socket WITH GRANT OPTION\nGRANT PROXY ON ''@'%' TO 'root'@'localhost' WITH GRANT OPTION\n", stderr: '' };
+      },
+      mariadbAdminAccounts: socket => {
+        this.calls.push(`admin accounts ${socket}`);
+        if (this.mariadbModel === null) return this.adminDatabasesResult;
+        return { code: 0, stdout: `${['mariadb.sys', 'root', ...this.mariadbModel.accounts.keys()].join('\n')}\n`, stderr: '' };
+      },
+      mariadbAdminProvision: request => {
+        // The real door's own judgement and its own statements (it throws on a value outside its grammar).
+        const statements = adminProvisionStatements(request);
+        // Never the request's password in `calls`: the gates read adminProvisionCalls / adminStatements.
+        this.calls.push(`admin provision ${request.account} ${request.user} ${request.databases.join(',')}`);
+        this.adminProvisionCalls.push(request);
+        this.adminStatements.push(...statements);
+        if (this.adminProvisionRefusal !== null) return this.adminProvisionRefusal;
+        if (this.mariadbModel === null) return { code: 1, stdout: '', stderr: 'ERROR 1698' };
+        for (const statement of statements) this.applyStatement(statement);
+        return { code: 0, stdout: '', stderr: '' };
       },
       accessAs: request => {
         // The real door judges every value before it spawns, and THROWS (exec.ts accessAsArgv): so does this one.
@@ -991,9 +1034,48 @@ export class FakeInitHost extends FakeHost implements InitIo {
       mariadbAdminDatabases: socket => {
         this.calls.push(`admin databases ${socket}`);
         this.adminDatabasesCalls.push(socket);
-        return this.adminDatabasesResult;
+        if (this.mariadbModel === null) return this.adminDatabasesResult;
+        return { code: 0, stdout: `${['information_schema', 'mysql', ...this.mariadbModel.databases].join('\n')}\n`, stderr: '' };
       },
     };
+  }
+
+  /** The model's account a request connects as, when its password is the account's; else null (MariaDB's 1045). */
+  private modelAccount(request: GrantsRequest): { password: string; readonly grants: Set<string> } | null {
+    const account = this.mariadbModel?.accounts.get(request.user);
+    return account === undefined || account.password !== request.password ? null : account;
+  }
+
+  /**
+   * One statement of the provisioning door, applied to the model as MariaDB would: the four shapes
+   * the door sends and no other (a statement of another shape is a gate failure, thrown).
+   */
+  private applyStatement(statement: string): void {
+    const model = this.mariadbModel;
+    if (model === null) return;
+    const create = /^CREATE DATABASE IF NOT EXISTS `([^`]+)` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;$/.exec(statement);
+    if (create !== null) return void model.databases.add(create[1] as string);
+    const user = /^CREATE USER IF NOT EXISTS '([^']+)'@'localhost' IDENTIFIED BY '([^']+)';$/.exec(statement);
+    if (user !== null) {
+      // IF NOT EXISTS: an account that exists keeps its password.
+      if (!model.accounts.has(user[1] as string)) model.accounts.set(user[1] as string, { password: user[2] as string, grants: new Set() });
+      return;
+    }
+    const alter = /^ALTER USER '([^']+)'@'localhost' IDENTIFIED BY '([^']+)';$/.exec(statement);
+    if (alter !== null) {
+      const account = model.accounts.get(alter[1] as string);
+      if (account === undefined) throw new Error('fake MariaDB: ALTER USER of an account that does not exist');
+      account.password = alter[2] as string;
+      return;
+    }
+    const grant = /^GRANT SELECT ON `([^`]+)`\.\* TO '([^']+)'@'localhost';$/.exec(statement);
+    if (grant !== null) {
+      const account = model.accounts.get(grant[2] as string);
+      if (account === undefined) throw new Error('fake MariaDB: GRANT to an account that does not exist');
+      account.grants.add((grant[1] as string).replace(/\\_/g, '_'));
+      return;
+    }
+    throw new Error(`fake MariaDB: a statement of a shape the door must never send (${statement.split(' ').slice(0, 2).join(' ')} …)`);
   }
 
   /* ── facts the act/observe passes read ── */

@@ -62,7 +62,7 @@ test('a stated command count is the set\'s own: exec_contract.ts says each, exec
   expect(readFileSync(new URL('../src/exec.ts', import.meta.url), 'utf8')).not.toMatch(/\(\d+ commands\)/);
 });
 
-test('the closed set: exactly these 31 named commands (spec §2.4)', () => {
+test('the closed set: exactly these named commands (spec §2.4)', () => {
   expect(Object.keys(initExec()).sort()).toEqual([
     'accessAs',
     'apacheModules',
@@ -77,7 +77,10 @@ test('the closed set: exactly these 31 named commands (spec §2.4)', () => {
     'groupDb',
     'groupLookup',
     'listCandidateUnits',
+    'mariadbAdminAccounts',
     'mariadbAdminDatabases',
+    'mariadbAdminGrants',
+    'mariadbAdminProvision',
     'mariadbShowDatabases',
     'mariadbShowGrants',
     'pairAsEngine',

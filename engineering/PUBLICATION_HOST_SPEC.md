@@ -909,14 +909,15 @@ Every command of both sets spawns with a finite timeout (SIGKILL, exit 124): `CO
 `UNIT_JOB_TIMEOUT_MS` for the systemd jobs, `RELABEL_TIMEOUT_MS` for `semanage import` /
 `restorecon` / `semodule -E|-i|-r` / the tree removal — init runs several of
 them while it holds the host web lock (`tests/provision_exec.test.ts`). `initExec()` is a separate closed
-set of **31** commands for init alone (discovery, the account creators, `a2enmod`/`a2dismod`
+set of **34** commands for init alone (discovery, the account creators, `a2enmod`/`a2dismod`
 on Debian, `setsebool`, the Bun unpack, the three of the agent's socket group on one machine —
 `/usr/sbin/groupadd --system <account>_pubagent`, `/usr/sbin/usermod -aG <account>_pubagent
 <account>` (an account into its own dedicated group, never root, no other group) and the restart
 of a `dedalo-ts` / `dedalo-ts@<site>` unit — and the pairing child `setsid --wait runuser -u <engine
 user> -- <bun> --no-install <checkout>/scripts/publication_host_pair.ts …`, whose token reaches
 stdin only — the two read-only doors of init's last screen, below, the two `SHOW DATABASES`
-doors, below them, the sweep of the option directories a killed run left, and the read-only
+doors, below them, the three doors through which init creates the databases and the APIs'
+account itself (two that read, one that changes MariaDB), below those, the sweep of the option directories a killed run left, and the read-only
 `accessAs` door — `/usr/sbin/runuser -u <agent account> -g <group> [-G <group>]… -- /usr/bin/test
 [-r <dir> -a] -x <dir>`: whether the agent's own identity can pass or list one directory of a
 shared media root, asked of the kernel so that an ACL counts (`init/media_access.ts`,
@@ -995,9 +996,37 @@ Both only read, neither changes the run's exit code, and nothing they send leave
   are there instead of asking: the statements it prints for the operator then carry a `CREATE
   DATABASE` for exactly the missing ones. An answer that is not exit 0 (root has a password
   there, MariaDB is on another machine, no client) means "not known": every named database then
-  gets its `CREATE DATABASE IF NOT EXISTS`. init itself never creates a database, an account or
-  a grant: the door's two statements only read. Gates: `init_exec_last_screen.test.ts`,
-  `init_grants.test.ts`, `init_api_questions.test.ts`.
+  gets its `CREATE DATABASE IF NOT EXISTS`. These doors' two statements only read. Gates:
+  `init_exec_last_screen.test.ts`, `init_grants.test.ts`, `init_api_questions.test.ts`.
+- `mariadbAdminGrants`, `mariadbAdminAccounts` and `mariadbAdminProvision` (owner decision
+  2026-11-30: init creates the databases and the APIs' account itself). The first two are
+  read-only and use the administrator's option file of `mariadbAdminDatabases` (the socket and
+  `protocol=socket`, nothing else): `--execute='SHOW GRANTS'` and `--execute="SELECT User FROM
+  mysql.user WHERE Host = 'localhost'"` (names only, no hash). With `mariadbAdminDatabases`
+  they are what `observe.ts` asks of a MariaDB whose socket file it found; `judgeAdmin` calls
+  init the administrator only when all three answered and the account holds `ALL PRIVILEGES ON
+  *.*` WITH GRANT OPTION — known before the first statement, never learned from a failed one.
+  `mariadbAdminProvision(request)` is THE ONE DOOR THAT CHANGES MARIADB, and `init/act.ts` its
+  only caller. The same client and option file, argv `<client> --defaults-file=<file> --batch
+  --skip-column-names --connect-timeout=5` with NO `--execute`: the statements reach the client
+  on its STDIN, so the password is in no argv, no environment and no file. They are built by
+  the door from the request alone (`src/exec.ts adminProvisionStatements`), each value under
+  its grammar first (`DATABASE_NAME`, the account and secret grammars of
+  `MARIADB_DOOR_GRAMMARS`), names between backticks, the account and password between single
+  quotes: ``CREATE DATABASE IF NOT EXISTS `db` CHARACTER SET utf8mb4 COLLATE
+  utf8mb4_unicode_ci`` per database (the character set and collation the work system's
+  publication gives its tables; the by-hand statement init prints is the same one); `CREATE
+  USER IF NOT EXISTS '<user>'@'localhost' IDENTIFIED BY '<password>'` (`create`, `reset`);
+  `ALTER USER … IDENTIFIED BY …` (`reset` only: an existing account's password changes on
+  the typed answer and on no other path); no statement naming a password (`keep`); ``GRANT
+  SELECT ON `db`.* TO '<user>'@'localhost'`` per database, a `_` written `\_`. Nothing
+  wider exists in the door: no `*.*`, no other privilege, no other host part, no `REVOKE`. The
+  client stops at the first statement MariaDB refuses; ITS STDERR NEVER COMES BACK AS IT CAME —
+  on an error the client prints the statement it was running, password included — only `ERROR
+  <number> at line <n>`. Measured against MariaDB 12.2 with a `unix_socket` administrator
+  (2026-11-30): the statements, `IF NOT EXISTS` leaving an existing password alone, the
+  account refused a `CREATE TABLE` in a database it reads. Gate:
+  `publication/host_agent/tests/init_database_account.test.ts`.
 
 ### 9.4 Artifacts and validators
 
