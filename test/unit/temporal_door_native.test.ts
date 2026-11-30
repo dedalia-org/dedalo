@@ -22,6 +22,11 @@ import { dispatchRqo } from '../../src/core/api/dispatch.ts';
 import type { Rqo } from '../../src/core/concepts/rqo.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { applyTemporalLiteralChanges } from '../../src/core/section/record/temporal.ts';
+import {
+	clearTemporalScratch,
+	readTemporalScratch,
+	temporalScratchAddress,
+} from '../../src/core/section/record/temporal_store.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { createSession, getSession } from '../../src/core/security/session_store.ts';
 import { registerSessionCleanup } from '../helpers/session_cleanup.ts';
@@ -446,6 +451,63 @@ describe('WC-059 — add_new_element creates the TARGET, never the host', () => 
 			[SECTION, SENTINEL_ID],
 		)) as { row_text: string }[];
 		expect(hostAfter[0]?.row_text).toBe(hostBefore[0]?.row_text);
+	});
+});
+
+describe('W5 review #16 — the created link takes the next position-local id (withScratchItemIds)', () => {
+	const SCOPE = 'w5_scratch_item_ids';
+
+	afterAll(async () => {
+		await clearTemporalScratch(-1, SCOPE);
+	});
+
+	test('a persisted add_new_element stores the new locator at id = max(existing) + 1', async () => {
+		await clearTemporalScratch(-1, SCOPE);
+		const existing = createdTargets[0];
+		expect(existing, 'FLOOR: the add_new_element leg above created a target').toBeDefined();
+		const source = {
+			model: 'component_portal',
+			tipo: PORTAL,
+			section_tipo: SECTION,
+			section_id: SENTINEL_ID,
+			mode: 'edit',
+			lang: 'lg-nolan',
+			is_temporal: true,
+			temporal_scope: SCOPE,
+		};
+		const response = await dispatchRqo(
+			{
+				action: 'save',
+				dd_api: 'dd_core_api',
+				prevent_lock: true,
+				source,
+				data: {
+					entries: [
+						{
+							type: 'dd151',
+							section_tipo: existing?.sectionTipo,
+							section_id: String(existing?.sectionId),
+							from_component_tipo: PORTAL,
+						},
+					],
+					changed_data: [{ action: 'add_new_element', value: SECTION }],
+				},
+			} as unknown as Rqo,
+			tsContext as never,
+		);
+		expect(response.status).toBe(200);
+		const created = (response.body as { data: { created_section_id?: unknown } }).data
+			.created_section_id;
+		expect(Number.isInteger(created)).toBe(true);
+		createdTargets.push({ sectionTipo: SECTION, sectionId: created as number });
+		const address = await temporalScratchAddress(source as never);
+		expect(address, 'FLOOR: the source opted into the scratch store').not.toBeNull();
+		const stored = (await readTemporalScratch(-1, address as never)) as Record<string, unknown>[];
+		// the base carries id 1 (positional re-stamp); the created link is the next id
+		expect(stored.map((item) => [Number(item.section_id), item.id])).toEqual([
+			[existing?.sectionId, 1],
+			[created, 2],
+		]);
 	});
 });
 

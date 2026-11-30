@@ -44,7 +44,7 @@
  * refusal comes back in `refused`. Such a door never uninstalls a TLD: on a
  * registry section every target is refused `registry_record` — the cascade is
  * an operator's act, never a revert's side effect. Direct engine callers are
- * censused: test/unit/delete_door_census_tripwire.test.ts.
+ * censused: test/unit/delete_door_census_native.test.ts.
  */
 
 import { DedaloError } from '../../errors/dedalo_error.ts';
