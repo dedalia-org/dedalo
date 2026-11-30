@@ -11,8 +11,9 @@ names that is missing, creates the account `<entity>_ro` with a password it gene
 it `SELECT` on those databases and nothing else, checks the account by connecting as it, and
 writes the password into the API configuration files. The password is never shown.
 
-An account of that name that already exists keeps its password unless you choose a new one and
-type `yes`. Where `root` is not let into MariaDB through its socket file, or MariaDB is on
+An account of that name that already exists, at any host part, keeps its password unless you
+choose a new one and type `yes`. When MariaDB refuses init's statements (a password rule, for
+example), the next run offers to go on by hand instead of sending them again. Where `root` is not let into MariaDB through its socket file, or MariaDB is on
 another machine, init asks for the account as before and says why. See
 [the database account of the public APIs](./install/publication_host_one_machine.md#the-database-account-of-the-public-apis).
 

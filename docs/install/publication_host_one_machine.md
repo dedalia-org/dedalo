@@ -145,7 +145,8 @@ it, and init runs as `root`. When the API configuration files are missing, init:
    publishes. A database that exists is left as it is;
 2. creates the account `<entity>_ro` at `localhost`, where `<entity>` is the work system's
    entity name from the draft (the instance name without one), with a password that init
-   generates: 40 random letters and digits;
+   generates: 40 random characters with at least one upper-case letter, one lower-case
+   letter, one digit and one of `-_.+:`, so that a MariaDB with a password rule takes it;
 3. gives that account `SELECT` on each named database, and nothing else on anything else;
 4. connects as the account to prove it, and only then writes the API configuration files with
    that name and password.
@@ -153,7 +154,9 @@ it, and init runs as `root`. When the API configuration files are missing, init:
 Nothing about the account is asked. The password is sent to MariaDB and written into the
 configuration files (`v2.env`, and `server_config_api.php` for v1), with the owners and modes
 they always had. It is never shown, never written to the journal and never passed on a
-command line. If a website of yours ever needs it, read it in those files as `root`.
+command line. To prove the account, init connects as it once: for that moment the password is
+in a file only root can read, under `/run`, removed before init goes on. If a website of
+yours ever needs the password, read it in the configuration files as `root`.
 
 The plan lists this step before you confirm, as *create the MariaDB account museum_ro,
 read-only*, with the databases it will create. Two things are still typed in some installs:
@@ -167,7 +170,10 @@ name you created yourself is found, and handled as described next.
 
 When MariaDB already holds an account named `<entity>_ro` and no API configuration on this
 server has its password, init does not know that password and does not replace it on its own.
-It asks:
+That holds for an account at any host part, `'museum_ro'@'%'` as much as
+`'museum_ro'@'localhost'`: init never creates a second one beside it, which would take over
+every connection through the socket file. Whatever it then does (a grant, a new password) it
+does to the account where it is. It asks:
 
 ```text
 the MariaDB account museum_ro already exists
@@ -188,10 +194,31 @@ the MariaDB account museum_ro already exists
 
 When one API is already configured on the server and the other is not (v1 added later, for
 example), init reads the account and password from the file that exists, checks that MariaDB
-still accepts them, and writes them into the missing file. It asks nothing. init never rewrites
-a configuration file that exists and never takes a privilege away: an account that can do more
-than read is reported on [the last screen](publication_host_init.md#the-last-screen), with
-the statements that fix it.
+still accepts them, and writes them into the missing file. It asks nothing, and gives that
+account what the new file needs: a named database that is missing, and `SELECT` on it. When
+MariaDB no longer accepts that password, init asks the question above about that account. A
+new password is then written into the new file only: init never rewrites a configuration file
+that exists, so copy it into the other one yourself. init never takes a privilege away: an
+account that can do more than read is reported on
+[the last screen](publication_host_init.md#the-last-screen), with the statements that fix it.
+
+#### MariaDB refuses what init sends {#mariadb-refuses-what-init-sends}
+
+MariaDB can refuse the statements: a password rule stricter than the usual ones, a read-only
+server, a full disk. init then stops with MariaDB's error number, for example
+*MariaDB answered ERROR 1819 at line 3*, and writes no configuration file. Run init again. It
+does not send the same statements a second time on its own; it asks:
+
+```text
+the MariaDB account museum_ro: MariaDB refused it in an earlier run
+  1) I will create them by hand (recommended)
+  2) Let init try again
+```
+
+**By hand** sends MariaDB nothing: init shows the statements
+([below](#when-init-asks-for-the-account)), you run them with a password of your own
+choosing, and init asks for the account and that password. **Try again** is right only when
+you removed what made MariaDB refuse.
 
 #### When init asks for the account {#when-init-asks-for-the-account}
 
@@ -203,7 +230,9 @@ the questions then say which of these it met:
 | *no MariaDB socket file was found on this server* | MariaDB runs on another machine, or is not installed yet |
 | *this server has no MariaDB command-line client* | install the client package (`mariadb-client` on Debian and Ubuntu, `mariadb` on RHEL, Rocky and Alma) and run init again, or go on by hand |
 | *MariaDB did not let root in through its socket file without a password* | `root` has a password in this MariaDB |
-| *root reaches MariaDB through its socket file, but not as an administrator that may create accounts* | the account `root` connects as does not hold every privilege with the right to grant |
+| *init could not confirm that root, through the socket file, may create databases and accounts and grant SELECT* | the account `root` connects as does not show `ALL PRIVILEGES`, or `SELECT`, `CREATE` and `CREATE USER`, on every database with the right to grant. After a MariaDB upgrade, `mariadb-upgrade` brings its privileges up to date |
+| *the account … exists in this MariaDB at a host part init cannot write in a statement* | an account of that name exists at a host part with a netmask or another unusual form |
+| *in an earlier run MariaDB answered ERROR …, and you chose to create the databases and the account by hand* | [MariaDB refused what init sent](#mariadb-refuses-what-init-sends) |
 | *MariaDB did not answer through its socket file* | the service is stopped, or too slow to answer |
 | *API v1 reaches MariaDB over the network, as decided* | you ran init with `--decide api_config.v1_db_transport=tcp` |
 
@@ -242,8 +271,10 @@ GRANT SELECT ON `web\_shop`.* TO 'museum_ro'@'localhost';
   the connection as coming from `localhost`. Over TCP from this same server it sees
   `127.0.0.1`, which it keeps apart from `localhost`: the account is then created at
   `'museum_ro'@'127.0.0.1'`. A MariaDB on another machine sees this server under its own
-  address: init prints `'%'` (any host), to be replaced by that address when you know it. When
-  v1 and v2 reach MariaDB in different ways, init prints the statements for both host parts.
+  address: the statements init prints for you then say `'%'` (any host), to be replaced by
+  that address when you know it. When v1 and v2 reach MariaDB in different ways, init prints
+  the statements for both host parts. This is about the statements you run by hand: an account
+  init creates itself is always at `'localhost'`.
 - **A database name** is letters, digits, `_`, `.`, `@` and `-`, at most 64 characters
   (MariaDB's own limit). Init, the API configurations and the agent's release check all read
   it under that one rule.

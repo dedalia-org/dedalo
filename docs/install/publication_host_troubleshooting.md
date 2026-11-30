@@ -432,13 +432,16 @@ configuration files
 It is a question only when the account already exists
 ([keep its password or give it a new one](publication_host_one_machine.md#the-account-already-exists)).
 Answer it without a terminal with `--decide api_config.database_account=keep` (its password is
-still typed on a terminal) or `--decide api_config.database_account=reset`.
+still typed on a terminal) or `--decide api_config.database_account=reset`; after MariaDB
+refused init's statements, with `=by_hand` or `=retry`.
 
 | What init says | Cause | Fix |
 |---|---|---|
 | <a id="init-database-account-by-hand"></a>*init does not create the databases and the account itself here: …* | init is not this MariaDB's administrator, or MariaDB is reached over the network. The sentence names which ([the six cases](publication_host_one_machine.md#when-init-asks-for-the-account)) | nothing is wrong: init asks for the account and its password and prints the statements that create it. Run them in another terminal as a MariaDB administrator, then answer |
 | *MariaDB does not let … in with the password you typed; nothing was changed* | the password typed for an account that already exists is not its password | run init again and type it once more, or choose **Give it a new password** |
-| *init could not create the databases and the account … in MariaDB: MariaDB answered ERROR …* | MariaDB refused a statement. Only its error number and line are shown: the statement itself may hold the password | look the number up in MariaDB's documentation. No API configuration was written. Fix the cause and run init again |
+| <a id="init-database-account-refused"></a>*init could not create the databases and the account … in MariaDB: MariaDB answered ERROR …* | MariaDB refused a statement. Only its error number and line are shown: the statement itself may hold the password. `ERROR 1819` is a password rule (a plugin such as `simple_password_check` or `cracklib_password_check`) that the generated password does not meet; `ERROR 1290` or `1836` a read-only server | no API configuration was written. Run init again: it asks whether to go on **by hand** (recommended: you create the account with a password of your own, and init asks for it) or to **try again** once the cause is gone ([what it asks](publication_host_one_machine.md#mariadb-refuses-what-init-sends)). Without a terminal: `--decide api_config.database_account=by_hand` |
+| *the password of …: the API configuration files cannot carry it* | the password typed for an account that already exists holds a `'`, a `\` or a `$`, or is shorter than 8 characters: the configuration files cannot store it safely | nothing was changed. Run init again and choose **Give it a new password**, or change the account's password yourself to one without those signs |
+| *api config: DB_NAMES: names a database twice* | the same database name was typed twice in the list | nothing was changed. Run init again and type each name once |
 | *MariaDB took the statements but does not let … in with the password init gave it* | another program created the same account while init ran, with another password | run init again: it finds the account and asks whether to keep its password |
 
 #### `api_config.v2_env` {#init-api-config-v2-env}
