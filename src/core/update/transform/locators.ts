@@ -22,11 +22,15 @@ import { encodeForJsonb } from '../../db/json_codec.ts';
 import { BULK_WRITABLE_MATRIX_TABLES, MATRIX_JSONB_COLUMNS } from '../../db/matrix.ts';
 import { sql } from '../../db/postgres.ts';
 import { ensureRecordGenerationTable } from '../../db/record_generation.ts';
+import type { KeyChange } from '../../section_record/obligation_ledger.ts';
 import {
 	carryPendingTaskAddresses,
 	PENDING_TASK_TABLE,
 	type PendingTaskAddressMove,
 } from '../../section_record/pending_task_store.ts';
+import { afterRecordWrite } from '../../section_record/record_write.ts';
+import { fireRagRecordEvent } from '../../section_record/save_event.ts';
+import { transformActorUserId } from './actor.ts';
 import type { TipoMoveItem } from './definitions.ts';
 import { rebaseLocatorsInValue } from './locator_rewrite.ts';
 import {
@@ -210,40 +214,35 @@ export async function executeChangesInLocators(
 		const movedIds: number[] = [];
 		let movedCount = 0;
 
+		// 0. the Pending tasks: their store carries them (the walks below cannot).
+		//    FIRST, before this move enqueues obligations of its own (W9 review3
+		//    S2-1): those are already about the right addresses — a death at the
+		//    OLD one, a rebased referencer's `removed` old locator — and a carry
+		//    after them would re-address them onto the new record.
+		await carryPendingTasks(
+			{ kind: 'section', oldTipo, newTipo, idOffset: base },
+			oldTipo,
+			recorder,
+		);
+
 		// 1. move the primary records: section_tipo→new, section_id += base.
 		for (const table of BULK_WRITABLE_MATRIX_TABLES) {
 			if (table === 'matrix_counter' || table === 'matrix_counter_dd') continue;
-			if (recorder.dryRun) {
-				const count = await scalarCount(
-					`SELECT count(*)::int AS count FROM "${table}" WHERE section_tipo = $1`,
-					[oldTipo],
-				);
-				movedCount += count;
-				if (count > 0) {
-					touched.push(table);
-					recorder.record({
-						op: 'update',
-						table,
-						target: oldTipo,
-						detail: `→${newTipo}, id+=${base} (${count} rows)`,
-					});
-				}
-			} else {
-				const rows = (await sql.unsafe(
-					`UPDATE "${table}" SET section_tipo = $1, section_id = section_id + $2 WHERE section_tipo = $3 RETURNING section_id`,
-					[newTipo, base, oldTipo],
-				)) as { section_id: unknown }[];
-				for (const row of rows) movedIds.push(Number(row.section_id));
-				movedCount += rows.length;
-				if (rows.length > 0) {
-					touched.push(table);
-					recorder.record({
-						op: 'update',
-						table,
-						target: oldTipo,
-						detail: `→${newTipo}, id+=${base} (${rows.length} rows)`,
-					});
-				}
+			const count = recorder.dryRun
+				? await scalarCount(
+						`SELECT count(*)::int AS count FROM "${table}" WHERE section_tipo = $1`,
+						[oldTipo],
+					)
+				: await movePrimaryRows(table, { oldTipo, newTipo, base }, movedIds);
+			movedCount += count;
+			if (count > 0) {
+				touched.push(table);
+				recorder.record({
+					op: 'update',
+					table,
+					target: oldTipo,
+					detail: `→${newTipo}, id+=${base} (${count} rows)`,
+				});
 			}
 		}
 
@@ -264,13 +263,6 @@ export async function executeChangesInLocators(
 		await rebaseReferencingLocators('matrix_time_machine', oldTipo, newTipo, base, recorder, {
 			columns: ['data'],
 		});
-		// 2b. the Pending tasks: their store carries them (the walks above cannot).
-		await carryPendingTasks(
-			{ kind: 'section', oldTipo, newTipo, idOffset: base },
-			oldTipo,
-			recorder,
-		);
-
 		// 3. set_move_identification_value hooks (append a "Moved from X" locator
 		//    to every moved record — move_identification.ts, RCX-148).
 		await applyIdentificationHooks(
@@ -280,6 +272,115 @@ export async function executeChangesInLocators(
 			recorder,
 		);
 	}
+}
+
+/** One section move: the old tipo, the new one, the id offset (the destination counter). */
+interface SectionMove {
+	oldTipo: string;
+	newTipo: string;
+	base: number;
+}
+
+/** A moved primary row: its NEW id and its record columns (decoded jsonb). */
+type MovedPrimaryRow = Record<string, unknown> & { section_id: unknown };
+
+/**
+ * Move one table's rows of the section, page by page (the walk's bound —
+ * RCX-303: never a whole section's records in one array), and discharge each
+ * moved row's post-write obligations (W9 review3 S2-1). Answers how many moved;
+ * pushes their NEW ids onto `movedIds`.
+ *
+ * A move CHANGES A RECORD'S ADDRESS: to everything downstream the record at the
+ * old address is gone and one at the new address is born. So each row is a
+ * DEATH at the old address (every target its edges pointed at drops it; the
+ * section's data caches fan out; the RAG index forgets the old address) and a
+ * BIRTH at the new one (the targets list it; the RAG index indexes it) — the
+ * same two declarations the record delete and create make.
+ *
+ * No page lock is needed: the UPDATE takes the row locks itself, and its
+ * re-checked `section_tipo = $3` (READ COMMITTED re-evaluates the WHERE on a
+ * row a concurrent writer changed) keeps a row moved once. The RETURNING image
+ * is the row as the UPDATE wrote it — the latest committed content.
+ */
+async function movePrimaryRows(
+	table: string,
+	move: SectionMove,
+	movedIds: number[],
+): Promise<number> {
+	const actor = transformActorUserId('move_locator');
+	const columns = MATRIX_JSONB_COLUMNS.map((column) => `t."${column}"`).join(', ');
+	let moved = 0;
+	for (;;) {
+		const rows = (await sql.unsafe(
+			`WITH page AS (SELECT id FROM "${table}" WHERE section_tipo = $3 ORDER BY id LIMIT ${REBASE_PAGE_SIZE})
+			 UPDATE "${table}" t SET section_tipo = $1, section_id = t.section_id + $2
+			   FROM page WHERE t.id = page.id AND t.section_tipo = $3
+			 RETURNING t.section_id, ${columns}`,
+			[move.newTipo, move.base, move.oldTipo],
+		)) as MovedPrimaryRow[];
+		for (const row of rows) {
+			movedIds.push(Number(row.section_id));
+			await dischargeAddressMove(table, move, row, actor);
+		}
+		moved += rows.length;
+		if (rows.length < REBASE_PAGE_SIZE) return moved;
+	}
+}
+
+/** The moved row's record columns (the jsonb set), and every component key they carry. */
+function recordColumnsOf(row: MovedPrimaryRow): {
+	columns: Record<string, unknown>;
+	keys: string[];
+} {
+	const columns: Record<string, unknown> = {};
+	const keys = new Set<string>();
+	for (const column of MATRIX_JSONB_COLUMNS) {
+		const value = row[column];
+		if (value === null || value === undefined) continue;
+		columns[column] = value;
+		for (const key of keyedColumnKeys(value)) keys.add(key);
+	}
+	return { columns, keys: [...keys] };
+}
+
+/** The component keys of a keyed (object) column; any other value holds none. */
+function keyedColumnKeys(value: unknown): string[] {
+	return typeof value === 'object' && value !== null && !Array.isArray(value)
+		? Object.keys(value)
+		: [];
+}
+
+/** One moved row's obligations: a death at the old address, a birth at the new one. */
+async function dischargeAddressMove(
+	table: string,
+	move: SectionMove,
+	row: MovedPrimaryRow,
+	actor: number,
+): Promise<void> {
+	const newId = Number(row.section_id);
+	const { columns, keys } = recordColumnsOf(row);
+	const oldAddress = { table, sectionTipo: move.oldTipo, sectionId: newId - move.base };
+	await afterRecordWrite(oldAddress, {
+		door: 'move_locator',
+		touchedKeys: keys,
+		// the old address holds no record any more: its index entry is DELETED below
+		rag: null,
+		observed: { kind: 'death', columns, actor },
+	});
+	await fireRagRecordEvent({
+		kind: 'delete',
+		sectionTipo: oldAddress.sectionTipo,
+		sectionId: oldAddress.sectionId,
+	});
+	await afterRecordWrite(
+		{ table, sectionTipo: move.newTipo, sectionId: newId },
+		{
+			door: 'move_locator',
+			touchedKeys: keys,
+			rag: 'index',
+			observed: { kind: 'birth', columns, actor },
+		},
+	);
 }
 
 /** Run the entry's `set_move_identification_value` hooks (any other fn is ignored). */
@@ -369,41 +470,50 @@ export async function rebaseReferencingLocators(
 	const pageSize = Math.max(1, Math.trunc(options.pageSize ?? REBASE_PAGE_SIZE));
 	const columnList = columns.map((column) => `"${column}"::text AS ${column}`).join(',');
 	const whereAny = columns.map((column) => `"${column}"::text LIKE $1`).join(' OR ');
-	const pageSql = `SELECT id::text AS id, ${columnList} FROM "${table}" WHERE id > $2 AND (${whereAny})
+	const pageSql = `SELECT id::text AS id, section_tipo, section_id::text AS section_id, ${columnList} FROM "${table}" WHERE id > $2 AND (${whereAny})
 		 ORDER BY id LIMIT ${pageSize}${recorder.dryRun ? '' : ' FOR NO KEY UPDATE'}`;
 	const rebase = { oldTipo, newTipo, baseCounter: base };
+	const actor = recorder.dryRun ? null : transformActorUserId('move_locator');
 	let after = '0';
 	for (;;) {
 		const rows = (await sql.unsafe(pageSql, [`%"${oldTipo}"%`, after])) as RebaseRow[];
 		await options.onPage?.(rows.length);
-		for (const row of rows) await rebaseRow(table, row, columns, rebase, recorder);
+		for (const row of rows) await rebaseRow(table, row, { columns, rebase, actor }, recorder);
 		const last = rows[rows.length - 1];
 		if (last === undefined || rows.length < pageSize) return;
 		after = last.id;
 	}
 }
 
-/** Rebase one fetched row's matching columns and write back the changed ones. */
+/** What one row's rebase needs: the walked columns, the move, the actor (null: a dry run). */
+interface RowRebase {
+	columns: readonly string[];
+	rebase: { oldTipo: string; newTipo: string; baseCounter: number };
+	actor: number | null;
+}
+
+/**
+ * Rebase one fetched row's matching columns and write back the changed ones.
+ * An executed write-back IS A RECORD WRITE (W9 review3 S2-1): the chokepoint's
+ * post-write hook runs for the row — the section's cache fan-out, the RAG
+ * index, and the observer obligation with every rebased key's before/after (an
+ * observer of a rebased relation recomputes). Time Machine rows are history,
+ * not records: rebased, no hook.
+ */
 async function rebaseRow(
 	table: string,
 	row: RebaseRow,
-	columns: readonly string[],
-	rebase: { oldTipo: string; newTipo: string; baseCounter: number },
+	walk: RowRebase,
 	recorder: TransformRecorder,
 ): Promise<void> {
-	const changedColumns: Record<string, unknown> = {};
-	for (const column of columns) {
-		const text = row[column];
-		if (text === null || text === undefined || !text.includes(`"${rebase.oldTipo}"`)) continue;
-		const decoded = JSON.parse(text);
-		if (rebaseLocatorsInValue(decoded, rebase)) changedColumns[column] = decoded;
-	}
+	const { changedColumns, changes } = rebasedColumns(row, walk);
 	const changed = Object.keys(changedColumns);
 	if (changed.length === 0) return;
-	if (!recorder.dryRun) {
+	if (walk.actor !== null) {
 		const setClauses = changed.map((column, index) => `"${column}" = $${index + 2}::text::jsonb`);
 		const params = [row.id, ...changed.map((column) => encodeForJsonb(changedColumns[column]))];
 		await sql.unsafe(`UPDATE "${table}" SET ${setClauses.join(',')} WHERE id = $1`, params);
+		if (table !== TIME_MACHINE_TABLE) await dischargeRebase(table, row, changes, walk.actor);
 	}
 	recorder.record({
 		op: 'rewrite_locator',
@@ -411,4 +521,63 @@ async function rebaseRow(
 		target: `id ${row.id}`,
 		detail: `rebase ${changed.join(',')}`,
 	});
+}
+
+/** The row's columns the rebase changed (decoded, rebased), and every changed key's before/after. */
+function rebasedColumns(
+	row: RebaseRow,
+	walk: RowRebase,
+): { changedColumns: Record<string, unknown>; changes: KeyChange[] } {
+	const changes: KeyChange[] = [];
+	const changedColumns: Record<string, unknown> = {};
+	for (const column of walk.columns) {
+		const text = row[column];
+		if (typeof text !== 'string' || !text.includes(`"${walk.rebase.oldTipo}"`)) continue;
+		const decoded = JSON.parse(text);
+		if (!rebaseLocatorsInValue(decoded, walk.rebase)) continue;
+		changedColumns[column] = decoded;
+		changes.push(...keyChangesOf(column, JSON.parse(text), decoded));
+	}
+	return { changedColumns, changes };
+}
+
+/** The Time Machine table: its payload rows are rebased, but they are history, not records. */
+const TIME_MACHINE_TABLE = 'matrix_time_machine';
+
+/** A jsonb value as an item array (a non-array holds none). */
+function itemArray(value: unknown): unknown[] {
+	return Array.isArray(value) ? value : [];
+}
+
+/** The keys of one keyed column whose value the rebase changed, with before/after. */
+function keyChangesOf(column: string, before: unknown, after: unknown): KeyChange[] {
+	if (after === null || typeof after !== 'object' || Array.isArray(after)) return [];
+	const previous = (before ?? {}) as Record<string, unknown>;
+	const next = after as Record<string, unknown>;
+	return Object.keys(next)
+		.filter((tipo) => JSON.stringify(previous[tipo]) !== JSON.stringify(next[tipo]))
+		.map((tipo) => ({
+			column,
+			tipo,
+			before: itemArray(previous[tipo]),
+			after: itemArray(next[tipo]),
+		}));
+}
+
+/** The rebased row's post-write obligations — a keys write of the rebased keys. */
+async function dischargeRebase(
+	table: string,
+	row: RebaseRow,
+	changes: readonly KeyChange[],
+	actor: number,
+): Promise<void> {
+	await afterRecordWrite(
+		{ table, sectionTipo: String(row.section_tipo), sectionId: Number(row.section_id) },
+		{
+			door: 'move_locator',
+			touchedKeys: [...new Set(changes.map((change) => change.tipo))],
+			rag: 'index',
+			observed: { kind: 'keys', changes, actor },
+		},
+	);
 }

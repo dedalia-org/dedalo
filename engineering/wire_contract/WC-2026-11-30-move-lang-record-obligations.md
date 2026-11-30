@@ -28,3 +28,22 @@
   observer of a relabelled key fires), `write_obligations_tripwire` B4 (lang.ts#dischargeObligations
   enumerated), `transform_locators_native` S2-1 (a concurrent save survives the walk).
 - **Fixtures:** none.
+- **Addendum 2026-11-30 (W9 review3 S2-1, #20):** the title's move_locator half was not true — only
+  its page lock had landed. Now:
+  - the PRIMARY MOVE is keyset-paged (500) and each moved row is a DEATH at the old address
+    (`afterRecordWrite` door `move_locator`, observed `death` with the row's columns, rag null +
+    a RAG `delete` of the old address) and a BIRTH at the new one (observed `birth`, rag `index`);
+  - each rebased row of the walk runs `afterRecordWrite` (observed `keys` with every rebased key's
+    before/after, rag `index`); Time Machine rows are rebased, no hook (history, not records);
+  - the page locks are `FOR NO KEY UPDATE` (T1-19), not `FOR UPDATE` as written above;
+  - the Pending-task CARRY runs FIRST, before the move enqueues obligations of its own (a
+    carry after them re-addressed the death of the old address, and a rebased row's `removed`
+    old locator, onto the new record);
+  - BOTH transforms refuse an execute with no acting principal: `update.refused`, rule
+    `move_lang_no_principal` / `move_locator_no_principal`, before any write (was: actor -1 for
+    move_lang). The job door always carries one; a dry run asks for none.
+  - Gates: `obligation_ledger_native` 7f (a moved referencer is mirrored at its new address) / 7g
+    (a rebased referencer is mirrored at the moved target), `write_obligations_tripwire` B4
+    (`locators.ts#dischargeAddressMove`, `#dischargeRebase`), `transform_locators_native` (RAG
+    delete/index + fan-out per written row; no-principal refusal; the concurrency leg waits on
+    `pg_blocking_pids`, no timer), `transform_lang_native` (no-principal refusal).

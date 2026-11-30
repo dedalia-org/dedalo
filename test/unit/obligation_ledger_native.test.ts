@@ -66,6 +66,10 @@
  *       referencer first: its propagation recomputes the mirror with NO drift
  *       (no hop), and the host's covered-slot recompute still HOPS — a live
  *       observer of the mirror learns the host back.
+ *   7e  a move_lang relabel of an observed key fires its observers; 7f a
+ *       move_locator PRIMARY MOVE is a birth at the new address (the moved
+ *       referencer is mirrored there); 7g its REBASE of an observed key is a
+ *       keys write (the rebased referencer is mirrored at the moved target).
  *   7d  a CREATE: an `_hi` default is indexed by its literal chain and a
  *       covered slot's dato_default is never stored (the birth-column law).
  *   12  a pure INSERT (the atomic-append entry): mirrored, history written,
@@ -156,7 +160,16 @@ import {
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { ensureSituation, situation } from '../../src/core/test_data/situations/situation.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
-import { executeMoveLang } from '../../src/core/update/transform/lang.ts';
+import { executeMoveLang as executeMoveLangUnscoped } from '../../src/core/update/transform/lang.ts';
+import { executeChangesInLocators as executeChangesInLocatorsUnscoped } from '../../src/core/update/transform/locators.ts';
+import { asTransformOperator } from '../helpers/transform_operator.ts';
+
+/** The executor as its job door runs it: under the operator's principal. */
+const executeMoveLang = (...args: Parameters<typeof executeMoveLangUnscoped>) =>
+	asTransformOperator(() => executeMoveLangUnscoped(...args));
+const executeChangesInLocators = (...args: Parameters<typeof executeChangesInLocatorsUnscoped>) =>
+	asTransformOperator(() => executeChangesInLocatorsUnscoped(...args));
+
 import { TransformRecorder } from '../../src/core/update/transform/report.ts';
 import { toolTimeMachineBulkRevert } from '../../tools/tool_time_machine/server/bulk_revert.ts';
 import {
@@ -301,6 +314,22 @@ const NESTED = 'zzot35';
 const NEST_MIRROR = 'zzot36';
 const NLINK_SECTION = 'zzot37';
 const NLINK = 'zzot38';
+
+/**
+ * Scratch SOURCE tipos of the move_locator cases (7f, 7g): no ontology node, so
+ * nothing observes a record planted there — only the move's own declarations
+ * can reach an observer.
+ */
+const MOVE_FROM_REF = 'zzot97';
+const MOVE_FROM_TERM = 'zzot96';
+
+/** A section's record counter (the move's id offset). */
+async function counterOf(tipo: string): Promise<number> {
+	const rows = (await sql.unsafe('SELECT value FROM matrix_counter WHERE tipo = $1', [tipo])) as {
+		value: unknown;
+	}[];
+	return Number(rows[0]?.value ?? 0);
+}
 
 /** Sections whose records this file creates at runtime (swept in afterAll). */
 const RUNTIME_SECTIONS = [
@@ -1094,6 +1123,11 @@ afterAll(async () => {
 		await sql.unsafe('DELETE FROM matrix_counter WHERE tipo = $1', [runtime]);
 		await sql.unsafe('DELETE FROM dedalo_ts_record_generation WHERE section_tipo = $1', [runtime]);
 	}
+	// the move_locator scratch sources (7f, 7g): their records moved out; a failed run leaves them
+	for (const source of [MOVE_FROM_REF, MOVE_FROM_TERM]) {
+		await sql.unsafe(`DELETE FROM "${TABLE}" WHERE section_tipo = $1`, [source]);
+		await sql.unsafe('DELETE FROM matrix_time_machine WHERE section_tipo = $1', [source]);
+	}
 	for (const id of runs) {
 		await sql.unsafe(
 			`DELETE FROM "${bulkTable}" WHERE section_tipo = 'dd800' AND section_id = $1`,
@@ -1390,6 +1424,76 @@ describe('the INSERT and DELETE doors declare their change (birth, death)', () =
 			await historyRows(TERM_SECTION, T58, RELAY_INFO),
 			'move_lang rewrote r’s observed key but the relay observer at 58 never fired — the transform declared no change to the ledger',
 		).toBeGreaterThan(before);
+	}, 60_000);
+
+	test('7f: a move_locator PRIMARY MOVE is a birth at the new address — the moved referencer is mirrored there and its observers fire', async () => {
+		// The moved record: a referencer of 58 under a scratch tipo nothing
+		// observes, planted raw (the plant itself propagates nothing).
+		await sql.unsafe(
+			`INSERT INTO "${TABLE}" (section_tipo, section_id, relation)
+			 VALUES ($1, 1, jsonb_build_object($2::text, jsonb_build_array($3::text::jsonb)))`,
+			[MOVE_FROM_REF, INDEXER, JSON.stringify({ id: 1, ...indexerLocator(T58) })],
+		);
+		const base = await counterOf(REF_SECTION);
+		const moved = 1 + base;
+		const before = await historyRows(TERM_SECTION, T58, RELAY_INFO);
+		const recorder = new TransformRecorder(false);
+		await executeChangesInLocators(
+			[{ old: MOVE_FROM_REF, new: REF_SECTION, type: 'section' }],
+			recorder,
+		);
+		expect(recorder.errors).toEqual([]);
+		// FLOOR: the record moved (else nothing was written to observe).
+		expect(await keyOf(REF_SECTION, moved, 'relation', INDEXER)).toEqual([
+			expect.objectContaining({ section_id: T58 }),
+		]);
+		expect(
+			await mirrorOf(T58),
+			'the moved referencer points at 58 from its NEW address, but 58’s mirror does not list it — the move declared no BIRTH to the ledger',
+		).toContain(moved);
+		expect(
+			await historyRows(TERM_SECTION, T58, RELAY_INFO),
+			'the relay observer at 58 never fired for the moved referencer',
+		).toBeGreaterThan(before);
+	}, 60_000);
+
+	test('7g: a move_locator REBASE of an observed key — the rebased referencer is mirrored at the moved target and its observers fire', async () => {
+		// The moved TARGET (a bare record under a scratch tipo) and a referencer
+		// whose observed key points at it, planted raw.
+		await sql.unsafe(
+			`INSERT INTO "${TABLE}" (section_tipo, section_id, relation) VALUES ($1, 1, '{}'::jsonb)`,
+			[MOVE_FROM_TERM],
+		);
+		const r = await newRef();
+		await sql.unsafe(
+			`UPDATE "${TABLE}" SET relation = COALESCE(relation, '{}'::jsonb) || jsonb_build_object($3::text, jsonb_build_array($4::text::jsonb))
+			  WHERE section_tipo = $1 AND section_id = $2`,
+			[
+				REF_SECTION,
+				r,
+				INDEXER,
+				JSON.stringify({ id: 1, ...indexerLocator(1), section_tipo: MOVE_FROM_TERM }),
+			],
+		);
+		const term = 1 + (await counterOf(TERM_SECTION));
+		const recorder = new TransformRecorder(false);
+		await executeChangesInLocators(
+			[{ old: MOVE_FROM_TERM, new: TERM_SECTION, type: 'section' }],
+			recorder,
+		);
+		expect(recorder.errors).toEqual([]);
+		// FLOOR: the referencer's locator was rebased onto the moved target.
+		expect(await keyOf(REF_SECTION, r, 'relation', INDEXER)).toEqual([
+			expect.objectContaining({ section_tipo: TERM_SECTION, section_id: term }),
+		]);
+		expect(
+			await mirrorOf(term),
+			'the rebased referencer points at the moved term, but its mirror does not list it — the rebase declared no change to the ledger',
+		).toEqual([r]);
+		expect(
+			await historyRows(TERM_SECTION, term, RELAY_INFO),
+			'the relay observer at the moved term never fired for the rebased referencer',
+		).toBeGreaterThan(0);
 	}, 60_000);
 
 	test('7d: a CREATE stores the birth-column law — an `_hi` default indexed by its literal chain, a covered slot’s default NEVER stored', async () => {

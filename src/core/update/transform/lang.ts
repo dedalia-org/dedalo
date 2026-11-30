@@ -38,7 +38,7 @@ import { encodeForJsonb } from '../../db/json_codec.ts';
 import { BULK_WRITABLE_MATRIX_TABLES, MATRIX_JSONB_COLUMNS } from '../../db/matrix.ts';
 import { sql } from '../../db/postgres.ts';
 import { afterRecordWrite } from '../../section_record/record_write.ts';
-import { currentPrincipal } from '../../security/request_context.ts';
+import { transformActorUserId } from './actor.ts';
 import type { LangMoveItem } from './definitions.ts';
 import type { TransformRecorder } from './report.ts';
 import { scalarCount } from './sql_util.ts';
@@ -252,6 +252,8 @@ async function relabelPages(
 	recorder: TransformRecorder,
 	options: MoveLangOptions,
 ): Promise<number> {
+	// the operator the job carries — resolved BEFORE the first write; none refuses (W9 review3 #20)
+	const actor = transformActorUserId('move_lang');
 	const pageSize = Math.max(1, Math.trunc(options.pageSize ?? MOVE_LANG_PAGE_SIZE));
 	let after = '0';
 	let total = 0;
@@ -261,7 +263,7 @@ async function relabelPages(
 		total += rows.length;
 		if (rows.length > 0) {
 			await relabelTimeMachine(move, rows, recorder);
-			await dischargeObligations(table, column, move, rows);
+			await dischargeObligations({ table, column, move, actor }, rows);
 		}
 		if (rows.length < pageSize) return total;
 		after = lastId(rows);
@@ -352,15 +354,14 @@ function itemArray(value: unknown): unknown[] {
  * Each moved row is a record write: the chokepoint's post-write hook runs for
  * it (cache fan-out, RAG index, the observer obligation with the component's
  * before/after items) — deferred to the file transaction's COMMIT where the
- * hook defers. The actor: the principal the job carries, else the updater (-1).
+ * hook defers. The actor: the principal the job carries (resolved by the walk
+ * before its first write — a run without one is refused, never stamped -1).
  */
 async function dischargeObligations(
-	table: string,
-	column: string,
-	move: LangMove,
+	page: { table: string; column: string; move: LangMove; actor: number },
 	rows: readonly MovedRow[],
 ): Promise<void> {
-	const actor = currentPrincipal()?.userId ?? -1;
+	const { table, column, move, actor } = page;
 	for (const row of rows) {
 		await afterRecordWrite(
 			{ table, sectionTipo: row.section_tipo, sectionId: Number(row.section_id) },

@@ -67,6 +67,11 @@ export function registerRagRecordHook(hook: RagRecordHook | null): void {
 	ragRecordHook = hook;
 }
 
+/** The registered RAG handler — a gate that swaps in its own restores this one after. */
+export function registeredRagRecordHook(): RagRecordHook | null {
+	return ragRecordHook;
+}
+
 /**
  * Fire the RAG seam for a record write/delete. Best-effort: a hook failure is
  * logged and swallowed — it must never fail the triggering write (PHP posture).

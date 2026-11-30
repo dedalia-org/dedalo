@@ -17,9 +17,14 @@
  */
 
 import { afterAll, beforeAll, expect, test } from 'bun:test';
-import { config } from '../../src/config/config.ts';
+import { config, INSTALLED_DATA_LANGS } from '../../src/config/config.ts';
 import { sql, withMaintenanceTransaction } from '../../src/core/db/postgres.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
+import {
+	type RagRecordEvent,
+	registeredRagRecordHook,
+	registerRagRecordHook,
+} from '../../src/core/section_record/save_event.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { runWithRequestContext } from '../../src/core/security/request_context.ts';
 import {
@@ -37,6 +42,8 @@ const REF = 'zzmid4';
 const TEXT = 'zzmid5';
 const IRI = 'zzmid6';
 const LINK = 'zzmid7';
+/** W9 review3 S2-2: a NON-translatable text — every save of it is stored lg-nolan. */
+const PLAIN = 'zzmid8';
 const LANG = config.lang.dataLangDefault;
 const Q = 'Moved from ZZMID';
 const SLOW = 240_000;
@@ -66,6 +73,7 @@ const S = situation({
 			is_translatable: true,
 			term: { 'lg-eng': 'Name' },
 		},
+		{ tipo: PLAIN, parent: REF, model: 'component_input_text', term: { 'lg-eng': 'Code' } },
 		// W9 review2 S2-1/S3-17: a reference whose value is NOT a `{value}` item
 		{ tipo: IRI, parent: REF, model: 'component_iri', term: { 'lg-eng': 'URL' } },
 		{
@@ -138,10 +146,13 @@ async function stampsOf(
 	return rows[0]?.items ?? [];
 }
 
-async function referenceValues(sectionId: number): Promise<{ lang: string; value: unknown }[]> {
+async function referenceValues(
+	sectionId: number,
+	tipo: string = TEXT,
+): Promise<{ lang: string; value: unknown }[]> {
 	const rows = (await sql.unsafe(
 		'SELECT "string" -> $1 AS items FROM matrix_test WHERE section_tipo = $2 AND section_id = $3',
-		[TEXT, REF, sectionId],
+		[tipo, REF, sectionId],
 	)) as { items: { lang: string; value: unknown }[] | null }[];
 	return (rows[0]?.items ?? []).map((item) => ({ lang: item.lang, value: item.value }));
 }
@@ -376,10 +387,14 @@ test(
 		]);
 		expect(iri.errors).toEqual([]);
 
+		// refused BEFORE the reference is minted (review3 #7/#15): no transaction
+		// here (moveOne), so only a refusal ahead of the mint leaves none
 		await reset();
 		await expect(moveOne({ value: { 'lg-zzz': ['not installed'] } })).rejects.toMatchObject({
 			code: 'update.refused',
+			coordinates: { rule: 'move_identification_no_language' },
 		});
+		expect(await idsOf(REF), 'the refused hook minted an empty reference').toEqual([]);
 	},
 	SLOW,
 );
@@ -423,6 +438,64 @@ test(
 	SLOW,
 );
 
+test(
+	'S2-2 (review3): a NON-translatable literal in an installed language is written — its one value, stored lg-nolan',
+	async () => {
+		await reset();
+		const recorder = await moveOne({ component_tipo: PLAIN, value: { [LANG]: [Q] } });
+		expect(recorder.errors).toEqual([]);
+		const refs = await idsOf(REF);
+		expect(refs).toHaveLength(1);
+		expect(await referenceValues(refs[0] as number, PLAIN)).toEqual([
+			{ lang: 'lg-nolan', value: Q },
+		]);
+		expect(
+			(await stampsOf((await idsOf(NEW))[0] as number)).map((s) => Number(s.section_id)),
+		).toEqual(refs);
+	},
+	SLOW,
+);
+
+test(
+	'S2-2 (review3): TWO installed languages on a non-translatable literal — the first is its one value, the second reported, never written over it',
+	async () => {
+		const second = [...INSTALLED_DATA_LANGS].find((lang) => lang !== LANG);
+		// FLOOR: the suite installs a second data language (else this leg is the one-lang leg)
+		expect(second).toBeDefined();
+		await reset();
+		const recorder = await moveOne({
+			component_tipo: PLAIN,
+			value: { [LANG]: [Q], [second as string]: ['second language'] },
+		});
+		const [ref] = await idsOf(REF);
+		expect(await referenceValues(ref as number, PLAIN)).toEqual([{ lang: 'lg-nolan', value: Q }]);
+		expect(recorder.errors).toEqual([
+			`set_move_identification_value: '${Q}' ${second} not written — not a translatable component: one value (${LANG})`,
+		]);
+	},
+	SLOW,
+);
+
+test(
+	'S2-2 (review3): beside an UNINSTALLED language, the installed value wins — never overwritten by the neutral base',
+	async () => {
+		await reset();
+		const recorder = await moveOne({
+			component_tipo: PLAIN,
+			value: { [LANG]: [Q], 'lg-zzz': ['other language'] },
+		});
+		const [ref] = await idsOf(REF);
+		expect(await referenceValues(ref as number, PLAIN)).toEqual([{ lang: 'lg-nolan', value: Q }]);
+		expect(recorder.errors).toEqual([
+			`set_move_identification_value: '${Q}' lg-zzz not written — not an installed data language`,
+		]);
+		expect(recorder.sample).not.toContainEqual(
+			expect.objectContaining({ detail: expect.stringContaining('language-neutral base') }),
+		);
+	},
+	SLOW,
+);
+
 /** Run `options`' definition as the engine runs a file: ONE maintenance transaction. */
 function inFileTransaction(options: Record<string, unknown>): Promise<void> {
 	return asOperator(() =>
@@ -439,8 +512,27 @@ test(
 		await reset();
 		const old = await createSectionRecord(OLD, -1);
 		const tmBefore = await tmRows();
-		// the reference is CREATED, then the stamp onto a text component refuses
-		await expect(inFileTransaction({ from_component_tipo: TEXT })).rejects.toBeDefined();
+		// the reference is CREATED, then the stamp onto a text component that is no
+		// member of the moved-to section refuses at the save door — pinned to THAT
+		// refusal (review3 #6), and the reference's own RAG index event (fired
+		// inside the transaction) floors that it was written first
+		const ragEvents: RagRecordEvent[] = [];
+		const previousRag = registeredRagRecordHook();
+		registerRagRecordHook(async (event) => {
+			ragEvents.push(event);
+		});
+		try {
+			await expect(inFileTransaction({ from_component_tipo: TEXT })).rejects.toMatchObject({
+				code: 'request.invalid_data',
+				coordinates: { section_tipo: NEW, tipo: TEXT },
+			});
+		} finally {
+			registerRagRecordHook(previousRag);
+		}
+		expect(
+			ragEvents.some((event) => event.kind === 'index' && event.sectionTipo === REF),
+			'FLOOR: the reference was never written inside the unit — the refusal came before the path it claims to roll back',
+		).toBe(true);
 		expect(await idsOf(OLD)).toEqual([old]);
 		expect(await idsOf(NEW)).toEqual([]);
 		expect(await idsOf(REF)).toEqual([]);

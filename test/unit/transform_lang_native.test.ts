@@ -38,15 +38,23 @@ import { sql } from '../../src/core/db/postgres.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
 import {
+	registeredRagRecordHook,
 	registerRagRecordHook,
 	registerSectionDataListener,
+	unregisterSectionDataListener,
 } from '../../src/core/section_record/save_event.ts';
 import {
 	dropSituation,
 	ensureSituation,
 	situation,
 } from '../../src/core/test_data/situations/situation.ts';
-import { executeMoveLang } from '../../src/core/update/transform/lang.ts';
+import { executeMoveLang as executeMoveLangUnscoped } from '../../src/core/update/transform/lang.ts';
+import { asTransformOperator } from '../helpers/transform_operator.ts';
+
+/** The executor as its job door runs it: under the operator's principal. */
+const executeMoveLang = (...args: Parameters<typeof executeMoveLangUnscoped>) =>
+	asTransformOperator(() => executeMoveLangUnscoped(...args));
+
 import { TransformRecorder } from '../../src/core/update/transform/report.ts';
 
 const SECTION = 'zzt02s1';
@@ -747,6 +755,34 @@ describe('executeMoveLang — guards', () => {
 	);
 
 	test(
+		'W9 review3 #20: an EXECUTE with no acting principal is refused before any write (never stamped -1)',
+		async () => {
+			await wipeScratch();
+			await seedRow(902021, { zzt021: items({ 'lg-spa': ['hola'] }) });
+			const before = await readDataText(902021);
+			await expect(
+				executeMoveLangUnscoped(
+					[{ component_tipo: 'zzt021', from_lang: 'lg-spa', to_lang: 'lg-eng' }],
+					new TransformRecorder(false),
+				),
+			).rejects.toMatchObject({
+				code: 'update.refused',
+				coordinates: { rule: 'move_lang_no_principal' },
+			});
+			expect(await readDataText(902021)).toBe(before);
+			// FLOOR: the same move under the operator lands (the refusal was the principal)
+			const recorder = new TransformRecorder(false);
+			await executeMoveLang(
+				[{ component_tipo: 'zzt021', from_lang: 'lg-spa', to_lang: 'lg-eng' }],
+				recorder,
+			);
+			expect(recorder.errors).toEqual([]);
+			expect(await readData(902021)).toEqual({ zzt021: items({ 'lg-eng': ['hola'] }) });
+		},
+		SLOW,
+	);
+
+	test(
 		'non-array rawItems are a no-op, never a throw',
 		async () => {
 			await wipeScratch();
@@ -909,7 +945,12 @@ describe('executeMoveLang — a record the ENGINE wrote (save path), not a hand 
 			expect(saved.ok).toBe(true);
 			const notified: string[] = [];
 			const indexed: { kind: string; sectionTipo: string; sectionId: number }[] = [];
-			registerSectionDataListener((tipo) => notified.push(tipo));
+			// one named listener, unregistered after; the previous RAG hook restored (review3 #16)
+			const listener = (tipo: string): void => {
+				notified.push(tipo);
+			};
+			const previousRag = registeredRagRecordHook();
+			registerSectionDataListener(listener);
 			registerRagRecordHook(async (event) => {
 				indexed.push({
 					kind: event.kind,
@@ -922,7 +963,8 @@ describe('executeMoveLang — a record the ENGINE wrote (save path), not a hand 
 				await executeMoveLang([{ component_tipo: ENGINE_TEXT, to_nolan: true }], recorder);
 				expect(recorder.errors).toEqual([]);
 			} finally {
-				registerRagRecordHook(null);
+				unregisterSectionDataListener(listener);
+				registerRagRecordHook(previousRag);
 			}
 			expect(notified).toContain(ENGINE_SECTION);
 			expect(indexed).toContainEqual({ kind: 'index', sectionTipo: ENGINE_SECTION, sectionId });

@@ -95,8 +95,16 @@ import {
 	pendingTaskHighWater,
 } from '../../src/core/section_record/pending_task_store.ts';
 import { currentPrincipal } from '../../src/core/security/request_context.ts';
-import { executeMoveLang } from '../../src/core/update/transform/lang.ts';
-import { executeChangesInLocators } from '../../src/core/update/transform/locators.ts';
+import { executeMoveLang as executeMoveLangUnscoped } from '../../src/core/update/transform/lang.ts';
+import { executeChangesInLocators as executeChangesInLocatorsUnscoped } from '../../src/core/update/transform/locators.ts';
+import { asTransformOperator } from '../helpers/transform_operator.ts';
+
+/** The executors as their job door runs them: under the operator's principal. */
+const executeMoveLang = (...args: Parameters<typeof executeMoveLangUnscoped>) =>
+	asTransformOperator(() => executeMoveLangUnscoped(...args));
+const executeChangesInLocators = (...args: Parameters<typeof executeChangesInLocatorsUnscoped>) =>
+	asTransformOperator(() => executeChangesInLocatorsUnscoped(...args));
+
 import { TransformRecorder } from '../../src/core/update/transform/report.ts';
 import { executeMoveToTable } from '../../src/core/update/transform/tables.ts';
 import { executeChangesInTipos } from '../../src/core/update/transform/tipos.ts';
@@ -1146,7 +1154,9 @@ process.exit(0);
 			);
 			// FLOOR: the transform ran — the ordinary record was re-keyed
 			// (v7 items `[{id, lang, value}]` — RCX-149: move_lang relabels the item's `lang`)
-			expect(await keysOf(TABLE, REF_SECTION, r)).toEqual([{ id: 1, lang: 'lg-zzt', value: 'probe' }]);
+			expect(await keysOf(TABLE, REF_SECTION, r)).toEqual([
+				{ id: 1, lang: 'lg-zzt', value: 'probe' },
+			]);
 			expect(await snapshot(id), 'move_lang rewrote a dd1604 row').toEqual(before);
 			// DRY RUN: the refusal path is the same, and a regression only records an op
 			const moves = new TransformRecorder(true);
@@ -1981,6 +1991,14 @@ describe('L: a section move carries its Pending tasks — the store rebases them
 		situation: { r: number; self: number; pointer: number },
 		id: number,
 	) {
+		// The move itself now discharges its rebase (W9 review3 S2-1), so the
+		// destination's mirror may already list the referencer: PLANT the state a
+		// lost drain leaves (the mirror emptied, raw) — only the CARRIED task's
+		// replay can then recompute it.
+		await sql.unsafe(
+			`UPDATE "${TABLE}" SET relation = relation - $3::text WHERE section_tipo = $1 AND section_id = $2`,
+			[DESTINATION, id, MIRROR],
+		);
 		expect(await mirrorAt(DESTINATION, id), 'FLOOR: nothing mirrored before the replay').toEqual(
 			[],
 		);
@@ -2019,6 +2037,14 @@ describe('L: a section move carries its Pending tasks — the store rebases them
 			await taskById(situation.self),
 			'FLOOR: the task settled before the carry',
 		).toBeUndefined();
+		// The move itself now discharges its rebase (W9 review3 S2-1), so the
+		// destination's mirror may already list the referencer: PLANT the state a
+		// lost drain leaves (the mirror emptied, raw) — only the CARRIED task's
+		// replay can then recompute it.
+		await sql.unsafe(
+			`UPDATE "${TABLE}" SET relation = relation - $3::text WHERE section_tipo = $1 AND section_id = $2`,
+			[DESTINATION, id, MIRROR],
+		);
 		expect(await mirrorAt(DESTINATION, id), 'FLOOR: nothing mirrored before the replay').toEqual(
 			[],
 		);

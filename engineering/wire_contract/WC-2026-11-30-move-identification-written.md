@@ -50,3 +50,17 @@
     across two runs, neutral base / refusal, malformed shape, nothing moved, and the hook run
     inside `withMaintenanceTransaction` — a failed stamp leaves OLD, NEW, REF and the TM as
     they were; the committing control lands).
+- **Addendum 2026-11-30 (W9 review3 S2-2, #6, #7/#15):**
+  - the literal's saves are PLANNED before the reference is minted (`planLiteralSaves`): the
+    no-installed-language refusal (`move_identification_no_language`) now fires before
+    `createSectionRecord` — no empty reference even with no transaction.
+  - a NON-translatable literal (no `translatable`, no lang versions: every save stamped
+    `lg-nolan`) stores ONE value — the first installed language's. It used to be refused
+    (`ids` read under the request lang found none) or overwritten by an uninstalled language's
+    neutral base. Each further installed language is an error line `'<q>' <lang> not written —
+    not a translatable component: one value (<first lang>)`; ids are read under the lang the
+    save stored.
+  - Gates: `transform_move_identification_native` S2-2 legs (alone; beside an uninstalled lang;
+    two installed langs), the S3-7 leg counts REF (none after the refusal), the S2-5 leg pins the
+    stamp's refusal (`request.invalid_data` at the save door) and floors the reference's RAG
+    index event inside the rolled-back unit.

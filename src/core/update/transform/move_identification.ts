@@ -48,11 +48,12 @@ import {
 	getMatrixTableFromTipo,
 	getModelByTipo,
 	getTranslatableByTipo,
+	savesInRequestLang,
 } from '../../ontology/resolver.ts';
 import { isFieldlessValueItem } from '../../resolve/data_item_emptiness.ts';
 import { createSectionRecord } from '../../section/record/create_record.ts';
 import { isInstalledDataLang, saveComponentData } from '../../section/record/save_component.ts';
-import { currentPrincipal } from '../../security/request_context.ts';
+import { transformActorUserId } from './actor.ts';
 import { planPortalWrite } from './portalize_plan.ts';
 import type { TransformRecorder } from './report.ts';
 
@@ -265,8 +266,7 @@ async function stampLocatorFor(
 	const cacheKey = `${hook.sectionTipo}|${hook.componentTipo}|${hook.q}`;
 	const cached = at.cache.get(cacheKey);
 	if (cached !== undefined) return cached;
-	const sectionId =
-		at.found ?? (await createReference(hook, at.target.column, at.userId, recorder));
+	const sectionId = at.found ?? (await createReference(hook, at.target, at.userId, recorder));
 	const locator: StampLocator = {
 		type: hook.type,
 		section_tipo: hook.sectionTipo,
@@ -334,16 +334,9 @@ async function findReference(
 	return rows[0] === undefined ? null : Number(rows[0].section_id);
 }
 
-/** The operator the transform runs as (the job carries the submitter's principal). */
+/** The operator the transform runs as (the job carries the submitter's principal; none refuses). */
 function actingUserId(): number {
-	const principal = currentPrincipal();
-	if (principal === undefined) {
-		throw new DedaloError('update.refused', {
-			message: `${HOOK}: no acting principal — the stamp is written as the operator who ran the move`,
-			coordinates: { rule: 'move_identification_no_principal' },
-		});
-	}
-	return principal.userId;
+	return transformActorUserId('move_identification');
 }
 
 /** Throw unless a save answered ok (the move rolls back with it). */
@@ -357,16 +350,17 @@ function assertSaved(result: { ok: boolean; message: string }, what: string): vo
 
 /**
  * Create the ONE reference record and write its value: a relation as one
- * block, a literal once per INSTALLED language (an undeclared one is reported
- * and skipped — never a migration escape), the translations sharing the id the
- * first save minted.
+ * block, a literal as its planned saves (planLiteralSaves). A literal that
+ * cannot be written is refused BEFORE the record is minted (W9 review3 #7/#15):
+ * a refusal leaves no empty reference, inside a transaction or not.
  */
 async function createReference(
 	hook: MoveIdentificationHook,
-	column: string,
+	target: ComponentTarget,
 	userId: number,
 	recorder: TransformRecorder,
 ): Promise<number> {
+	const plan = target.column === 'relation' ? null : await planLiteralSaves(hook, target.model);
 	const sectionId = await createSectionRecord(hook.sectionTipo, userId);
 	const save = (lang: string, value: unknown[]) =>
 		saveComponentData({
@@ -377,10 +371,10 @@ async function createReference(
 			changedData: [{ action: 'set_data', value }],
 			userId,
 		});
-	if (column === 'relation') {
+	if (plan === null) {
 		assertSaved(await save(NOLAN, hook.value as unknown[]), `${hook.componentTipo} value`);
 	} else {
-		await saveLiteralLangs(hook, save, recorder);
+		await saveLiteralPlan(hook, plan, save, recorder);
 	}
 	recorder.record({
 		op: 'insert',
@@ -397,54 +391,90 @@ type LiteralSave = (
 ) => Promise<{ ok: boolean; message: string; data?: unknown[] }>;
 
 /**
- * One literal save per installed language; ids minted by the first, shared
- * after. A language this installation does not declare is reported and
- * skipped. When NONE was written: a non-translatable model (an iri) takes the
- * first one as its language-neutral base; a translatable one refuses — a
- * reference with no value is never minted (W9 review2 S3-7).
+ * The literal's saves, decided before anything is written:
+ *  - `saves`: the request langs to save, each `[lang, values]`. A component
+ *    that keeps the request lang (translatable, or with lang versions — an
+ *    iri) gets one save per INSTALLED language; the translations share the ids
+ *    the first save minted. A NON-translatable one stores ONE value whatever
+ *    the request lang (the save door stamps it `lg-nolan`): the first installed
+ *    language's (W9 review3 S2-2 — its other languages would overwrite it).
+ *  - `neutral`: no installed language — the first value written as the
+ *    language-neutral base, for a non-translatable model only;
+ *  - `perLang`: whether the saves keep their lang (ids are read under it);
+ *  - `unwritten`: every value left out, with why (reported, never silent).
+ * A translatable model with no installed language REFUSES (W9 review2 S3-7).
  */
-async function saveLiteralLangs(
+interface LiteralPlan {
+	saves: [string, unknown[]][];
+	neutral: [string, unknown[]] | null;
+	perLang: boolean;
+	unwritten: string[];
+}
+
+async function planLiteralSaves(hook: MoveIdentificationHook, model: string): Promise<LiteralPlan> {
+	const entries = literalEntries(hook);
+	const installed = entries.filter(([lang]) => isInstalledDataLang(lang));
+	const notInstalled = entries.filter(([lang]) => !isInstalledDataLang(lang));
+	const perLang = await savesInRequestLang(hook.componentTipo, model);
+	const saves = perLang ? installed : installed.slice(0, 1);
+	const neutral = saves.length === 0 ? await neutralBaseOf(hook, notInstalled) : null;
+	const unwritten = [
+		...installed
+			.filter((entry) => !saves.includes(entry))
+			.map(
+				([lang]) =>
+					`${lang} not written — not a translatable component: one value (${saves[0]?.[0]})`,
+			),
+		...notInstalled
+			.filter((entry) => entry !== neutral)
+			.map(([lang]) => `${lang} not written — not an installed data language`),
+	];
+	return { saves, neutral, perLang, unwritten };
+}
+
+/** No installed language: the first value as the neutral base of a non-translatable model, else refuse. */
+async function neutralBaseOf(
 	hook: MoveIdentificationHook,
+	notInstalled: [string, unknown[]][],
+): Promise<[string, unknown[]]> {
+	const [first] = notInstalled;
+	if (first !== undefined && !(await getTranslatableByTipo(hook.componentTipo))) return first;
+	const langs = notInstalled.map(([lang]) => lang).join(', ') || 'none';
+	throw new DedaloError('update.refused', {
+		message: `${HOOK}: '${hook.q}' has no value in an installed data language (${langs}) — the move is not run with an empty provenance reference`,
+		publicMessage: `The move's identification value has no installed language (${langs}).`,
+		coordinates: { rule: 'move_identification_no_language' },
+	});
+}
+
+/** Run a literal plan: its saves (ids shared from the first), or the neutral base; report the rest. */
+async function saveLiteralPlan(
+	hook: MoveIdentificationHook,
+	plan: LiteralPlan,
 	save: LiteralSave,
 	recorder: TransformRecorder,
 ): Promise<void> {
 	let ids: unknown[] = [];
-	const skipped: [string, unknown[]][] = [];
-	for (const [lang, list] of literalEntries(hook)) {
-		if (!isInstalledDataLang(lang)) {
-			skipped.push([lang, list]);
-			continue;
-		}
+	for (const [lang, list] of plan.saves) {
 		const result = await save(
 			lang,
 			list.map((value, index) => literalItem(value, lang, ids[index])),
 		);
 		assertSaved(result, `${hook.componentTipo} ${lang}`);
-		if (ids.length === 0) ids = idsIn(result.data, lang);
+		// the minted ids, read under the lang the save STORED (lg-nolan unless per-lang)
+		if (ids.length === 0) ids = idsIn(result.data, plan.perLang ? lang : NOLAN);
 	}
-	if (ids.length === 0) return saveNeutralBase(hook, skipped, save, recorder);
-	for (const [lang] of skipped) {
-		recorder.error(`${HOOK}: '${hook.q}' ${lang} not written — not an installed data language`);
-	}
+	if (plan.neutral !== null) await saveNeutralBase(hook, plan.neutral, save, recorder);
+	for (const line of plan.unwritten) recorder.error(`${HOOK}: '${hook.q}' ${line}`);
 }
 
-/** No installed language was written: the neutral base of a non-translatable model, else refuse. */
+/** The neutral base: the value of a language this installation does not declare, as lg-nolan. */
 async function saveNeutralBase(
 	hook: MoveIdentificationHook,
-	skipped: [string, unknown[]][],
+	[lang, list]: [string, unknown[]],
 	save: LiteralSave,
 	recorder: TransformRecorder,
 ): Promise<void> {
-	const [first] = skipped;
-	if (first === undefined || (await getTranslatableByTipo(hook.componentTipo))) {
-		const langs = skipped.map(([lang]) => lang).join(', ') || 'none';
-		throw new DedaloError('update.refused', {
-			message: `${HOOK}: '${hook.q}' has no value in an installed data language (${langs}) — the move is not run with an empty provenance reference`,
-			publicMessage: `The move's identification value has no installed language (${langs}).`,
-			coordinates: { rule: 'move_identification_no_language' },
-		});
-	}
-	const [lang, list] = first;
 	const result = await save(
 		NOLAN,
 		list.map((value) => literalItem(value, NOLAN, undefined)),
