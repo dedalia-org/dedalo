@@ -717,16 +717,18 @@ test('S2-1: an executing walk locks its page — a concurrent save to the same c
 	await withTransaction(async () => {
 		await rebaseReferencingLocators('matrix_test', OLD_TIPO, NEW_TIPO, 100, recorder, {
 			onPage: async (rows) => {
-				if (rows === 0 || save !== null) return;
-				save = runDetachedFromTransaction(() =>
-					sql.unsafe(
-						`UPDATE matrix_test SET relation = jsonb_set(relation, '{zztlocsaved}', '["user"]'::jsonb) WHERE id = $1`,
-						[id],
-					),
-				);
-				// unlocked, the save commits inside this window — and the write-back
-				// below then overwrites it; locked, it waits for the walk's COMMIT
-				await Promise.race([save, new Promise((resolve) => setTimeout(resolve, 400))]);
+				// the FIRST non-empty page only (no early return: gate_vacuity census)
+				if (rows > 0 && save === null) {
+					save = runDetachedFromTransaction(() =>
+						sql.unsafe(
+							`UPDATE matrix_test SET relation = jsonb_set(relation, '{zztlocsaved}', '["user"]'::jsonb) WHERE id = $1`,
+							[id],
+						),
+					);
+					// unlocked, the save commits inside this window — and the write-back
+					// below then overwrites it; locked, it waits for the walk's COMMIT
+					await Promise.race([save, new Promise((resolve) => setTimeout(resolve, 400))]);
+				}
 			},
 		});
 	});
