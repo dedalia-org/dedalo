@@ -31,3 +31,21 @@
 - **To verify on a real install:** numisdata563's targets come from `hierarchy_types` 7; a legend
   whose svg tags address a section outside that set is no longer mirrored (logged + counted).
 - **Gate reconciliation:** no fixture holds a forged tag payload; no fixture change.
+- **Addendum (same day, W5 review part 2 #4–#6/#8/#16) — a failed recompute reaches EVERY
+  consumer of the sweep:** the registry report (`observerMirrorsReport`, which
+  `OBSERVER_MIRRORS_RECONCILE.run` now calls) counts `recomputeFailed` in `drift` and never in
+  `applied`. So post_restore lists the step as **held** (drift > applied), the scheduler sees
+  drift, and the maintenance widget shows it. Before: drift == applied, a clean report. The update
+  engine's post-COMMIT line gains `, <n> record(s) FAILED to recompute (not reconciled)`. The
+  ancillary phase failure carries a vetted publicMessage with the count, nothing raw. Gates
+  (`observer_reconcile_sweep_native`):
+  - The registry report under a throwing io leaves drift − applied ≥ 1, dry run and apply alike;
+    the control with the real io has drift == applied.
+  - `reconcileSummaryLine` names FAILED, and not at 0.
+  - The real CLI, spawned with `test/helpers/observer_reconcile_poison_preload.ts`, exits 1 and
+    exits 0 on the control.
+  - `update_run_ancillary_native` fails the phase at observer_mirrors naming the count, with a
+    0 control.
+
+  Mutants red: drift without the failed term, the ancillary `if`, the engine clause, the CLI
+  always exiting 0.

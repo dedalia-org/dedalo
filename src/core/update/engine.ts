@@ -516,21 +516,26 @@ async function runSteps(run: StepRun): Promise<void> {
  * refusals AND the >2000-reference freeze (computed, not written) must be
  * visible in the update message, not only in the log file (review 2026-08-02).
  */
-function reconcileSummaryLine(summary: {
+export function reconcileSummaryLine(summary: {
 	repaired: number;
 	shrinksSkipped: number;
 	sublawRefused?: number;
 	bigResultRefused?: number;
+	recomputeFailed?: number;
 }): string {
-	const sublaw =
-		(summary.sublawRefused ?? 0) > 0
-			? `, ${summary.sublawRefused} observer(s) REFUSED (ambiguous or malformed value law)`
-			: '';
-	const frozen =
-		(summary.bigResultRefused ?? 0) > 0
-			? `, ${summary.bigResultRefused} record(s) at the >2000-reference freeze (not written)`
-			: '';
-	return `Observer mirrors reconciled: ${summary.repaired} repaired, ${summary.shrinksSkipped} shrink(s) held${sublaw}${frozen} (see update log)`;
+	const clauses = [
+		countClause(summary.sublawRefused, 'observer(s) REFUSED (ambiguous or malformed value law)'),
+		countClause(summary.bigResultRefused, 'record(s) at the >2000-reference freeze (not written)'),
+		// a record whose recompute threw is NOT reconciled — the sweep counts it and
+		// goes on, so it never reaches reconcileAfterCommit's catch
+		countClause(summary.recomputeFailed, 'record(s) FAILED to recompute (not reconciled)'),
+	].join('');
+	return `Observer mirrors reconciled: ${summary.repaired} repaired, ${summary.shrinksSkipped} shrink(s) held${clauses} (see update log)`;
+}
+
+/** `, <n> <what>` when n > 0, else nothing. */
+function countClause(count: number | undefined, what: string): string {
+	return (count ?? 0) > 0 ? `, ${count} ${what}` : '';
 }
 
 /** The observer mirror heal, strictly after COMMIT (see the header). Returns its msg line. */

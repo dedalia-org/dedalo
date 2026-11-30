@@ -47,6 +47,7 @@
 // regenerate the baseline (`bun run scripts/generic_tld_baseline.ts`).
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { join } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { getMatrixTableFromTipo, getSectionRealTipo } from '../../src/core/ontology/resolver.ts';
@@ -55,6 +56,7 @@ import { sectionDeclaresComponent } from '../../src/core/section/record/external
 import {
 	defaultReconcileIO,
 	exceedsShrinkBudget,
+	observerMirrorsReport,
 	type ReconcileIO,
 	type ReconcileRecord,
 	reconcileObserverMirrors,
@@ -62,6 +64,7 @@ import {
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { isSuiteDatabaseName } from '../../src/core/test_data/test_database_marker_constants.ts';
+import { reconcileSummaryLine } from '../../src/core/update/engine.ts';
 import {
 	ensureObserverTerm,
 	INDEXER,
@@ -1105,6 +1108,70 @@ describe('reconcileObserverMirrors — the COPY LAWS and the NON-HOST branch, re
 		expect(summary.recomputeFailed).toBe(1);
 		expect(visited, 'the sweep stopped at the poisoned candidate').toContain(legend);
 		expect(lines.some((line) => line.includes(`/${POISONED}: FAILED`))).toBe(true);
+	}, 120_000);
+
+	test('the CLI exits 1 when a recompute threw, 0 when none did (W5 review #16)', async () => {
+		const cli = (extra: string[]) => {
+			const child = Bun.spawn(
+				[
+					process.execPath,
+					'--preload',
+					join(import.meta.dir, '..', 'helpers', 'observer_reconcile_poison_preload.ts'),
+					join(import.meta.dir, '..', '..', 'scripts', 'observer_reconcile.ts'),
+					'--observer',
+					TAG_SLOT,
+					'--section',
+					LEGEND_SECTION,
+					...extra,
+				],
+				{ stdout: 'pipe', stderr: 'pipe', env: { ...process.env } },
+			);
+			return Promise.all([
+				child.exited,
+				new Response(child.stdout).text(),
+				new Response(child.stderr).text(),
+			]);
+		};
+		const [failedExit, failedOut, failedErr] = await cli(['--poison', '2000000005']);
+		expect(failedExit, failedErr).toBe(1);
+		expect(failedOut).toContain('1 record(s) whose recompute THREW');
+		const [cleanExit, cleanOut, cleanErr] = await cli([]);
+		expect(cleanExit, cleanErr).toBe(0);
+		expect(cleanOut).toContain('TOTAL:');
+		expect(cleanOut).not.toContain('THREW');
+	}, 120_000);
+
+	test('the REGISTRY report and the update line carry a failed recompute: drift never applied, FAILED named (W5 review #5/#6)', async () => {
+		const POISONED = 2_000_000_003;
+		const io: ReconcileIO = {
+			...defaultReconcileIO,
+			async candidateIds(tuple, hostTable, onlyId) {
+				const ids = await defaultReconcileIO.candidateIds(tuple, hostTable, onlyId);
+				return tuple.observerTipo === TAG_SLOT ? [POISONED, ...ids] : ids;
+			},
+			recompute(observerTipo, hostSection, id, userId, at, opts) {
+				if (id === POISONED) throw new Error('lock_timeout (injected)');
+				return defaultReconcileIO.recompute(observerTipo, hostSection, id, userId, at, opts);
+			},
+		};
+		for (const apply of [false, true]) {
+			const report = await observerMirrorsReport(apply, [LEGEND_SECTION], io);
+			expect(report.detail.recomputeFailed).toBe(1);
+			// post_restore's `held` (drift > applied) and the scheduler's drift > 0
+			// both see it — was drift == applied, a clean report
+			expect(report.drift - report.applied).toBeGreaterThanOrEqual(1);
+		}
+		// control: the same sweep with the real io leaves nothing held
+		const clean = await observerMirrorsReport(true, [LEGEND_SECTION]);
+		expect(clean.detail.recomputeFailed).toBe(0);
+		expect(clean.drift).toBe(clean.applied);
+		// the update engine's post-COMMIT line says so (it never reaches the catch)
+		expect(reconcileSummaryLine({ repaired: 0, shrinksSkipped: 0, recomputeFailed: 1 })).toContain(
+			', 1 record(s) FAILED to recompute (not reconciled)',
+		);
+		expect(
+			reconcileSummaryLine({ repaired: 0, shrinksSkipped: 0, recomputeFailed: 0 }),
+		).not.toContain('FAILED');
 	}, 120_000);
 
 	test('a NON-HOST tuple (zzot4 @ zzot7) is NEVER swept: its stored slots are COUNTED, left untouched even on apply, and tagged so', async () => {

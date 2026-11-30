@@ -357,6 +357,46 @@ describe('a throwing reconciler', () => {
 	});
 });
 
+describe('a mirror sweep whose recompute THREW (RCX-106 consumer)', () => {
+	const MIRRORS_FIELDS = {
+		tuples: 3,
+		candidates: 9,
+		drifted: 0,
+		repaired: 0,
+		shrinksSkipped: 0,
+		sublawRefused: 0,
+		bigResultRefused: 0,
+		droppedRecords: 0,
+		droppedLocators: 0,
+		degradedSeedRecords: 0,
+		reindexed: 0,
+		notHostSlots: 0,
+	};
+	const run = (recomputeFailed: number) => {
+		const { deps, calls } = recordingDeps({
+			reconcileObserverMirrors: async () => ({ ...MIRRORS_FIELDS, recomputeFailed }),
+		});
+		return quietly(() =>
+			runAncillaryPhase(journalWith([{ kind: 'data', outcome: 'ok' }]), deps),
+		).then((result) => ({ result, calls }));
+	};
+
+	test('recomputeFailed 2 fails the phase at observer_mirrors, naming the count', async () => {
+		const { result } = await run(2);
+		expect(result.outcome).toBe('failed');
+		const evidence = result.evidence as { failed: string; summary: string };
+		expect(evidence.failed).toBe('observer_mirrors');
+		expect(evidence.summary).toBe(
+			'ancillary reconciler observer_mirrors failed: 2 record(s) whose observer mirror could not be recomputed — not reconciled (named in the server log)',
+		);
+	});
+
+	test('control: recomputeFailed 0 — the mirrors phase passes', async () => {
+		const { result } = await run(0);
+		expect(result.outcome).not.toBe('failed');
+	});
+});
+
 // ── the derivation stamp ────────────────────────────────────────────────────
 
 const DECLARED = declaredSearchStoreDerivations();

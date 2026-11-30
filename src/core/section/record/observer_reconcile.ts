@@ -16,7 +16,7 @@
 import { incrementCounter } from '../../api/counters.ts';
 import { sql, withUnboundedStatements } from '../../db/postgres.ts';
 import { getMatrixTableFromTipo, getNode, listSectionNodes } from '../../ontology/resolver.ts';
-import type { ReconcileDefinition } from '../../reconcile/registry.ts';
+import type { ReconcileDefinition, ReconcileReport } from '../../reconcile/registry.ts';
 import { isStoredExternalLaw, resolveExternalLaw } from './external_laws/classify.ts';
 import {
 	classifyObserverServerShape,
@@ -869,6 +869,60 @@ function tupleLine(
  * row-locked recompute with `write:true`. `scope` = host section tipos (the
  * `--section` narrowing of the CLI shell, scripts/observer_reconcile.ts).
  */
+/**
+ * The registry report of one observer-mirror sweep (per scoped section, or one
+ * unscoped sweep — summed field by field). `io` is the kernel's seam (tests
+ * inject a throwing recompute). A failed recompute is drift, never applied.
+ */
+export async function observerMirrorsReport(
+	apply: boolean,
+	scope: readonly string[] | undefined,
+	io: ReconcileIO = defaultReconcileIO,
+): Promise<ReconcileReport> {
+	const summary: ReconcileSummary = {
+		tuples: 0,
+		candidates: 0,
+		drifted: 0,
+		repaired: 0,
+		shrinksSkipped: 0,
+		sublawRefused: 0,
+		bigResultRefused: 0,
+		droppedRecords: 0,
+		droppedLocators: 0,
+		degradedSeedRecords: 0,
+		reindexed: 0,
+		notHostSlots: 0,
+		recomputeFailed: 0,
+	};
+	const records: ReconcileRecord[] = [];
+	// One sweep per scoped section (the kernel narrows by ONE section), or one
+	// unscoped sweep — summed field by field.
+	for (const onlySection of scope === undefined ? [null] : scope) {
+		const part = await reconcileObserverMirrors(
+			{
+				apply,
+				onlySection,
+				onRecord: (record) => {
+					records.push(record);
+				},
+			},
+			io,
+		);
+		for (const key of Object.keys(summary) as (keyof ReconcileSummary)[]) {
+			summary[key] += part[key];
+		}
+	}
+	// An index-only drift is drift the registry reports (and an apply repairs).
+	// A record whose recompute THREW is drift NOTHING applied: counted in, never
+	// out — post_restore lists the step as held, the scheduler re-reports it
+	// (was: swallowed into a clean drift == applied).
+	return {
+		drift: summary.drifted + summary.reindexed + summary.recomputeFailed,
+		applied: summary.repaired + (apply ? summary.reindexed : 0),
+		detail: { ...summary, records },
+	};
+}
+
 export const OBSERVER_MIRRORS_RECONCILE: ReconcileDefinition = {
 	name: 'observer_mirrors',
 	stores: [
@@ -887,42 +941,5 @@ export const OBSERVER_MIRRORS_RECONCILE: ReconcileDefinition = {
 		'scripts/observer_reconcile.ts',
 		'src/core/update/engine.ts',
 	],
-	async run({ apply, scope }) {
-		const summary: ReconcileSummary = {
-			tuples: 0,
-			candidates: 0,
-			drifted: 0,
-			repaired: 0,
-			shrinksSkipped: 0,
-			sublawRefused: 0,
-			bigResultRefused: 0,
-			droppedRecords: 0,
-			droppedLocators: 0,
-			degradedSeedRecords: 0,
-			reindexed: 0,
-			notHostSlots: 0,
-			recomputeFailed: 0,
-		};
-		const records: ReconcileRecord[] = [];
-		// One sweep per scoped section (the kernel narrows by ONE section), or one
-		// unscoped sweep — summed field by field.
-		for (const onlySection of scope === undefined ? [null] : scope) {
-			const part = await reconcileObserverMirrors({
-				apply,
-				onlySection,
-				onRecord: (record) => {
-					records.push(record);
-				},
-			});
-			for (const key of Object.keys(summary) as (keyof ReconcileSummary)[]) {
-				summary[key] += part[key];
-			}
-		}
-		// An index-only drift is drift the registry reports (and an apply repairs).
-		return {
-			drift: summary.drifted + summary.reindexed,
-			applied: summary.repaired + (apply ? summary.reindexed : 0),
-			detail: { ...summary, records },
-		};
-	},
+	run: ({ apply, scope }) => observerMirrorsReport(apply, scope),
 };

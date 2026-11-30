@@ -11,3 +11,7 @@ thesaurus indexation lists and could not be removed. Only the record a tag point
 now, and only when the field may point to that kind of record. A tag with an impossibly large
 record number no longer breaks the field for good, and the observer repair tool now reports such
 a record by name and keeps going instead of stopping.
+
+A record whose observer mirror could not be recomputed during a reconcile is no longer reported as
+reconciled. The maintenance report and the post-restore summary list the step as held, and the
+update message names how many records failed.

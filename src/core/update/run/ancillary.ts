@@ -148,6 +148,8 @@ async function reconcileMirrors({
 		// the sweep ran to the end (RCX-106); a mirror it could not recompute is still a failure here
 		throw new DedaloError('internal.unexpected', {
 			message: `observer mirror reconcile: ${summary.recomputeFailed} record(s) whose recompute threw (named in the reconcile log)`,
+			// a count and a pointer, nothing raw: the phase evidence shows it
+			publicMessage: `${summary.recomputeFailed} record(s) whose observer mirror could not be recomputed — not reconciled (named in the server log)`,
 		});
 	}
 	return {
