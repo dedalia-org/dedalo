@@ -48,8 +48,10 @@
  *
  * STUB MODE (spec.options.stub_run === true): the P0 lifecycle harness —
  * deterministic fake batches, no plan, no writes. Kept for the queue/SSE
- * gates (test/unit/diffusion_actions.test.ts); the real client never sends
- * the flag, and a stub run publishes nothing (no dd1758 'published' rows).
+ * gates (test/unit/diffusion_actions.test.ts). A TEST-PROCESS seam only
+ * (RCX-057): the diffuse door stores it only under isTestProcess, and this
+ * runner refuses it again outside one (jobs/runner_options.ts) — a stub run
+ * publishes nothing (no dd1758 'published' rows) yet would report done.
  */
 
 // S2-20 boot registration: the runner is its own process — load the component
@@ -87,6 +89,7 @@ import {
 	readRunLedger,
 	removedIdsFor,
 } from './jobs/run_ledger.ts';
+import { assertRunnableStub } from './jobs/runner_options.ts';
 import { RUNNER_HEARTBEAT_MS } from './jobs/scheduler.ts';
 import {
 	assertRunnerPool,
@@ -709,6 +712,7 @@ async function runJob(jobId: string, epoch: number): Promise<void> {
 			throw error;
 		}
 		if ((job.spec.options as { stub_run?: unknown }).stub_run === true) {
+			assertRunnableStub();
 			await runStubJob(job, lease);
 		} else {
 			await runPublicationJob(job, lease);

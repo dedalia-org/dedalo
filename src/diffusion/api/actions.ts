@@ -44,6 +44,7 @@ import {
 	listJobsForCaller,
 	requestCancel,
 } from '../jobs/queue.ts';
+import { runnerOptionsFor } from '../jobs/runner_options.ts';
 import {
 	getMaxRunners,
 	isSchedulerDraining,
@@ -61,7 +62,6 @@ import {
 	queueJobView,
 	sseResponseHeaders,
 } from '../jobs/sse.ts';
-import { diffusionResolveLevels } from '../plan/compile.ts';
 import {
 	auditPublishedLangs,
 	type LangCoherenceReport,
@@ -597,28 +597,11 @@ export async function diffuseAction(rqo: Rqo, principal: Principal): Promise<Api
 			: `process_diffusion_${principal.userId}_${elementTipo}_${sectionTipo}`;
 
 	const estimatedTotal = Number(options.total ?? 0) || 0;
-	const { process_id: _clientLabel, ...rawRunnerOptions } = options;
-
-	// DIFF-B (2026-07-28 audit): the job spec is server-authoritative for the
-	// publication SCOPE, not only the SQO. A read-level caller must not be able to
-	// (a) switch OFF the fail-closed per-record publication gate, nor (b) expand a
-	// one-record run into a transitive-closure publication of the relation graph.
-	const runnerOptions: Record<string, unknown> = { ...rawRunnerOptions };
-	// (a) skip_publication_state_check is a GLOBAL-ADMIN operation — strip it for
-	// everyone else (a non-admin can never publish embargoed/draft records).
-	if (!principal.isGlobalAdmin) {
-		// biome-ignore lint/performance/noDelete: the key must VANISH — a present-but-undefined option still reads as "explicitly set" downstream
-		delete runnerOptions.skip_publication_state_check;
-	}
-	// (b) clamp the recursion budget to the configured server ceiling; a non-
-	// positive / absent value falls back to the plan default at run time.
-	const requestedLevels = Number(runnerOptions.levels);
-	if (Number.isFinite(requestedLevels) && requestedLevels > 0) {
-		runnerOptions.levels = Math.min(requestedLevels, diffusionResolveLevels());
-	} else {
-		// biome-ignore lint/performance/noDelete: same — absence is the signal the runner's default detection reads
-		delete runnerOptions.levels;
-	}
+	// DIFF-B / RCX-057: the job spec is server-authoritative for the publication
+	// SCOPE, not only the SQO — the runner options are an ALLOWLIST built by rule
+	// (levels clamped, skip_publication_state_check global-admin only, stub_run
+	// test-process only); every other client key is dropped.
+	const runnerOptions = runnerOptionsFor(options, principal);
 
 	const { job } = await enqueueDiffusionJob({
 		ownerUserId: principal.userId,
@@ -629,7 +612,7 @@ export async function diffuseAction(rqo: Rqo, principal: Principal): Promise<Api
 			type: typeof options.type === 'string' ? options.type : 'sql',
 			sqo: sqo as unknown as Record<string, unknown>,
 			estimated_total: estimatedTotal,
-			options: runnerOptions,
+			options: runnerOptions as Record<string, unknown>,
 		},
 	});
 

@@ -225,4 +225,13 @@ describe.if(DB_READY)('DIFF-B — diffuse publication scope is server-authoritat
 		const stored = await storedRunnerOptions(reader, `${ELEMENT_PREFIX}6`, { levels: -3 });
 		expect(Object.hasOwn(stored, 'levels')).toBe(false);
 	});
+
+	test('(c) RCX-057 — the stored options are an ALLOWLIST: no other client key survives', async () => {
+		const stored = await storedRunnerOptions(admin, `${ELEMENT_PREFIX}7`, {
+			dangerous_future_flag: true,
+		});
+		// type/total/diffusion_element_tipo/process_id live elsewhere in the spec;
+		// stub_run stays (this IS a test process — jobs/runner_options.ts).
+		expect(Object.keys(stored).sort()).toEqual(['stub_run']);
+	});
 });
