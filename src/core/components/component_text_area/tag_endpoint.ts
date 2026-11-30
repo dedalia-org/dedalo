@@ -19,8 +19,10 @@
  *      these reference a real component's media file (usually an SVG drawing). We
  *      resolve the file's media URL and 302-REDIRECT to it so media-protection
  *      stays the single enforcement point (the /dedalo/<media>/ route + the
- *      reverse proxy). ACL: a valid session is required; anything unresolved is a
+ *      reverse proxy). Anything unresolved or unreadable is a
  *      fail-closed 404 that never reveals whether the record/file exists (spec §7).
+ *      ACL: the session's principal must READ the record the locator names
+ *      (section, pair and record scope — RCX-133); a session alone is not enough.
  */
 
 import { config } from '../../../config/config.ts';
@@ -103,14 +105,44 @@ function svgResponse(svg: string, request: Request, versioned: boolean): Respons
 	});
 }
 
+/** The READ door a locator tag passes (read_door: http:GET …/component_text_area/tag). */
+export const TAG_LOCATOR_DOOR = 'http:GET /dedalo/core/component_text_area/tag';
+
+/** May this request's session read the record the locator names? Every refusal is `false`. */
+async function mayReadTagLocator(tag: LocatorTag, request: Request): Promise<boolean> {
+	const session = liveSessionFromCookie(request.headers.get('cookie'));
+	if (session === null) return false;
+	const { resolvePrincipal } = await import('../../security/permissions.ts');
+	const { authorizeRecordAccess } = await import('../../security/write_door.ts');
+	try {
+		await authorizeRecordAccess(
+			await resolvePrincipal(session.userId),
+			{
+				section_tipo: tag.section_tipo,
+				component_tipo: tag.component_tipo,
+				section_id: tag.section_id,
+			},
+			{ mode: 'read', level: 1, sectionFloor: 1, door: TAG_LOCATOR_DOOR },
+		);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
 /**
  * Resolve a locator tag to its component media file URL and 302-redirect.
  * Fail-closed 404 on any miss (unauthenticated, invalid tipo, non-media model,
  * path build failure) — never distinguishes "no access" from "does not exist".
  */
 async function resolveLocatorTag(tag: LocatorTag, request: Request): Promise<Response> {
-	// ACL: authenticated only. The redirect target enforces media-protection again.
-	if (liveSessionFromCookie(request.headers.get('cookie')) === null) return notFound();
+	// ACL (RC deep RCX-133): the redirect's Location discloses the record's media
+	// path — built from ITS image_id / additional_path component values — so the
+	// locator is a READ of that record: the section grant, the pair grant and the
+	// record scope, the same door get_tags_info passes. Any refusal is the same
+	// generic miss as "does not exist". (The redirect target enforces
+	// media-protection again.)
+	if (!(await mayReadTagLocator(tag, request))) return notFound();
 
 	try {
 		// The ONE tag-locator resolver (T0-10): §7.6 shape gate, the locator's own

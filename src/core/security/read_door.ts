@@ -797,6 +797,15 @@ export const READ_DOOR_POSTURE: ReadonlyMap<string, ReadDoorPosture> = new Map<
 		},
 	],
 	[
+		'http:GET /dedalo/core/component_text_area/tag',
+		{
+			posture: 'component',
+			gate: 'test/unit/tag_endpoint_read_door_native.test.ts',
+			reason:
+				"component_text_area/tag_endpoint.ts — a LOCATOR tag 302s to the named record's media path, built from its image_id / additional_path values: authorizeRecordAccess in READ mode (section floor 1, the pair, the record scope) before the path is built; every refusal is the generic 404 (RCX-133). The badge tags read nothing from the database.",
+		},
+	],
+	[
 		'http:GET /dedalo/core/api/v1/map_tile',
 		{
 			posture: 'component',
@@ -818,4 +827,8 @@ export const READ_DOOR_POSTURE: ReadonlyMap<string, ReadDoorPosture> = new Map<
 export const READ_DOOR_EXTRA_DOORS: readonly { key: string; file: string }[] = [
 	{ key: 'http:GET /dedalo/core/api/v1/raw', file: 'src/core/api/raw_view.ts' },
 	{ key: 'http:GET /dedalo/core/api/v1/map_tile', file: 'src/core/api/map_tile.ts' },
+	{
+		key: 'http:GET /dedalo/core/component_text_area/tag',
+		file: 'src/core/components/component_text_area/tag_endpoint.ts',
+	},
 ];
