@@ -730,6 +730,18 @@ async function buildDrillArchive(scratch: string, suiteDb: string): Promise<stri
 	return out;
 }
 
+/**
+ * A planted dump's path, in the grammar the backup scan accepts as a dump OF
+ * this database (`<stamp>.<db>.<tail>`, backup.ts isDumpOf — RCX-141): the
+ * consumer runs on the suite database main() pins DB_NAME to.
+ */
+function drillDumpPath(dir: string, label: string): string {
+	const database = process.env.DB_NAME; // main() pins it to the suite database
+	if (database === undefined || database === '')
+		throw new Error('drillDumpPath: DB_NAME is not pinned');
+	return join(dir, `drill.${database}.${label}.custom.backup`);
+}
+
 /** Plant `bytes` as a database backup `minutesOld` minutes old. */
 function plantDatabaseBackup(path: string, bytes: Uint8Array, minutesOld: number): void {
 	writeFileSync(path, bytes, { mode: 0o600 });
@@ -1304,7 +1316,7 @@ async function prereleaseLeg(ctx: {
 	// The PRERELEASE consumer, at the FROM end.
 	const consumer = await ctx.bootConsumer();
 	plantDatabaseBackup(
-		join(consumer.dbBackupDir, 'drill_complete.custom.backup'),
+		drillDumpPath(consumer.dbBackupDir, 'complete'),
 		readFileSync(ctx.drillArchive),
 		5,
 	);
@@ -1764,7 +1776,7 @@ async function main(): Promise<void> {
 		// the tree. Plant exactly that — a REAL archive's first 60%, ten minutes
 		// old — and nothing else.
 		const archiveBytes = readFileSync(drillArchive);
-		const cutPath = join(consumerDbBackupDir, 'drill_died_at_60_percent.custom.backup');
+		const cutPath = drillDumpPath(consumerDbBackupDir, 'died_at_60_percent');
 		plantDatabaseBackup(
 			cutPath,
 			archiveBytes.subarray(0, Math.floor(archiveBytes.length * 0.6)),
@@ -1817,7 +1829,7 @@ async function main(): Promise<void> {
 		// `*.backup` grammar) and plant the complete archive, NEWER, so steps 7–8
 		// run over a genuine restore point.
 		renameSync(cutPath, `${cutPath}.failed`);
-		plantDatabaseBackup(join(consumerDbBackupDir, 'drill_complete.custom.backup'), archiveBytes, 5);
+		plantDatabaseBackup(drillDumpPath(consumerDbBackupDir, 'complete'), archiveBytes, 5);
 
 		// ---------------------------------------------------------------
 		// STEP 7 — NEGATIVE, TWICE: a digest the master does not publish is
