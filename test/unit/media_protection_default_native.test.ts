@@ -26,6 +26,8 @@
  */
 
 import { afterEach, describe, expect, test } from 'bun:test';
+import { parseEnvFile } from '../../src/config/env.ts';
+import { classifyLegacyKey, encodeEnvValue } from '../../src/config/migration_map.ts';
 import { readMediaAccessMode } from '../../src/config/readers.ts';
 import { resolveModeSource } from '../../src/core/media/protection.ts';
 
@@ -101,5 +103,40 @@ describe('media protection: the default is fail-closed', () => {
 	test('the mode source no longer describes the default as world-readable', () => {
 		// The old string is the finding, quoted. If it ever comes back, so has the hole.
 		expect(resolveModeSource()).not.toContain('world-readable');
+	});
+});
+
+/**
+ * RCX-051 — the legacy key is honoured when the mode key is truly ABSENT. The legs above
+ * spell absence as '' (process.env cannot hide the private file's value), which is
+ * exactly why the absent path went untested: readString folded an absent mode key into
+ * the catalog default and never reached the legacy branch. An injected reader drives
+ * real absence.
+ */
+describe('media protection: the legacy flag with the mode key ABSENT (RCX-051)', () => {
+	const readerOf =
+		(values: Readonly<Record<string, string>>) =>
+		(key: string): string | undefined =>
+			values[key];
+
+	test('legacy true → private; legacy false → off; nothing → publication', () => {
+		expect(readMediaAccessMode(readerOf({ DEDALO_PROTECT_MEDIA_FILES: 'true' }))).toBe('private');
+		expect(readMediaAccessMode(readerOf({ DEDALO_PROTECT_MEDIA_FILES: 'false' }))).toBe(false);
+		expect(readMediaAccessMode(readerOf({}))).toBe('publication');
+		expect(readMediaAccessMode(readerOf({ DEDALO_PROTECT_MEDIA_FILES: '' }))).toBe('publication');
+	});
+
+	test('a configured mode key still wins over the legacy flag', () => {
+		const both = { DEDALO_MEDIA_ACCESS_MODE: 'publication', DEDALO_PROTECT_MEDIA_FILES: 'true' };
+		expect(readMediaAccessMode(readerOf(both))).toBe('publication');
+	});
+
+	test('a v6-migrated .env (the legacy line alone) resolves to private', () => {
+		// The migration carries the v6 constant over verbatim; the v6 fixture defines only it.
+		expect(classifyLegacyKey('DEDALO_PROTECT_MEDIA_FILES')).toBeDefined();
+		const line = `DEDALO_PROTECT_MEDIA_FILES=${encodeEnvValue(true)}`;
+		const migrated = parseEnvFile(`# migrated from v6\n${line}\n`);
+		expect(migrated.DEDALO_MEDIA_ACCESS_MODE).toBeUndefined();
+		expect(readMediaAccessMode(readerOf(migrated))).toBe('private');
 	});
 });

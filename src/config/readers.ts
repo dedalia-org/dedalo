@@ -242,19 +242,26 @@ export function readMap(key: string): Readonly<Record<string, string>> {
  * serves an open media tree (a fully public collection behind its own web server rules)
  * said so, and this must not silently overrule them. What is refused is SILENCE.
  */
-export function readMediaAccessMode(): 'private' | 'publication' | false {
-	const mode = readString('DEDALO_MEDIA_ACCESS_MODE');
+export function readMediaAccessMode(
+	read: (key: string) => string | undefined = readEnv,
+): 'private' | 'publication' | false {
+	// RAW reads, never readString (RCX-051): readString folds an ABSENT mode key into the
+	// catalog default 'publication', so the legacy branch below ran only for a mode key
+	// that was PRESENT and EMPTY — and absent is exactly the state a v6-migrated .env is
+	// in (it carries DEDALO_PROTECT_MEDIA_FILES alone). `read` is the env reader; a gate
+	// injects a map to drive true absence, which process.env + the private file cannot.
+	const mode = read('DEDALO_MEDIA_ACCESS_MODE')?.trim();
 	if (mode === 'private' || mode === 'publication') return mode;
 	// The EXPLICIT opt-out, on either key. `readBool` is not used for the mode key
 	// because it must distinguish "the operator wrote false" from "unset".
 	if (mode === 'false' || mode === 'off' || mode === '0') return false;
-	// The legacy key, whose EMPTY value is absence and not an opt-out — an append-only
-	// .env accumulates empty keys, and reading one as "the operator chose an open tree"
-	// would hand the old world-readable behaviour back to exactly the installs this
-	// default exists for.
-	const legacy = readString('DEDALO_PROTECT_MEDIA_FILES');
-	if (legacy !== undefined && legacy !== '') {
-		return readBool('DEDALO_PROTECT_MEDIA_FILES') ? 'private' : false;
+	// The legacy key, consulted whenever the mode key is absent OR empty. Its EMPTY value
+	// is absence and not an opt-out — an append-only .env accumulates empty keys, and
+	// reading one as "the operator chose an open tree" would hand the old world-readable
+	// behaviour back to exactly the installs this default exists for.
+	const legacy = read('DEDALO_PROTECT_MEDIA_FILES')?.trim();
+	if (legacy !== undefined && legacy !== '' && (mode === undefined || mode === '')) {
+		return legacy === 'true' ? 'private' : false;
 	}
 	// A non-empty value that is neither a known mode nor an opt-out is almost
 	// certainly a typo ('privat', 'public'). It used to coerce to OFF — a typo that
