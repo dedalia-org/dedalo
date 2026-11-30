@@ -106,13 +106,41 @@ describe("an execute rule only for a runtime directory that is root's alone (rev
 	test('root-owned, not group/other-writable, no symbolic link — the directory AND every one above it', () => {
 		expect(judgeRuntimeDir('/opt/dedalo/bun', hostWith()).ok).toBe(true);
 		const refusals: [string, Record<string, RuntimePathFact | null>, RegExp][] = [
-			["the account's own .bun", { '/home/dedalo': { type: 'dir', uid: 1001, mode: 0o750 } }, /\/home\/dedalo is not root's \(uid 1001\)/],
-			['the directory itself user-owned', { [BUN_DIR]: { type: 'dir', uid: 1001, mode: 0o755 } }, /\.bun\/bin is not root's/],
-			['group-writable', { [BUN_DIR]: { type: 'dir', uid: 0, mode: 0o775 } }, /writable by group or others \(0775\)/],
-			['other-writable ancestor (sticky too)', { '/home': { type: 'dir', uid: 0, mode: 0o1777 } }, /\/home is writable by group or others \(01777\)/],
-			['a symbolic link above', { '/home/dedalo/.bun': { type: 'symlink', uid: 0, mode: 0o777 } }, /\/home\/dedalo\/\.bun is a symbolic link/],
-			['the root directory itself', { '/': { type: 'dir', uid: 0, mode: 0o777 } }, /^\/ is writable/],
-			['a file in the way', { '/home/dedalo/.bun': { type: 'file', uid: 0, mode: 0o644 } }, /is not a directory/],
+			[
+				"the account's own .bun",
+				{ '/home/dedalo': { type: 'dir', uid: 1001, mode: 0o750 } },
+				/\/home\/dedalo is not root's \(uid 1001\)/,
+			],
+			[
+				'the directory itself user-owned',
+				{ [BUN_DIR]: { type: 'dir', uid: 1001, mode: 0o755 } },
+				/\.bun\/bin is not root's/,
+			],
+			[
+				'group-writable',
+				{ [BUN_DIR]: { type: 'dir', uid: 0, mode: 0o775 } },
+				/writable by group or others \(0775\)/,
+			],
+			[
+				'other-writable ancestor (sticky too)',
+				{ '/home': { type: 'dir', uid: 0, mode: 0o1777 } },
+				/\/home is writable by group or others \(01777\)/,
+			],
+			[
+				'a symbolic link above',
+				{ '/home/dedalo/.bun': { type: 'symlink', uid: 0, mode: 0o777 } },
+				/\/home\/dedalo\/\.bun is a symbolic link/,
+			],
+			[
+				'the root directory itself',
+				{ '/': { type: 'dir', uid: 0, mode: 0o777 } },
+				/^\/ is writable/,
+			],
+			[
+				'a file in the way',
+				{ '/home/dedalo/.bun': { type: 'file', uid: 0, mode: 0o644 } },
+				/is not a directory/,
+			],
 			['a level that cannot be read', { [BUN_DIR]: null }, /could not be read/],
 		];
 		for (const [label, rows, reason] of refusals) {
@@ -127,9 +155,13 @@ describe("an execute rule only for a runtime directory that is root's alone (rev
 	test("root_creates: a missing level is the root writer's to create; one that exists is still judged", () => {
 		const absent = { '/opt/dedalo': null, '/opt/dedalo/bun': null };
 		expect(judgeRuntimeDir('/opt/dedalo/bun', hostWith(absent)).ok).toBe(false);
-		expect(judgeRuntimeDir('/opt/dedalo/bun', hostWith(absent), { absent: 'root_creates' }).ok).toBe(true);
+		expect(
+			judgeRuntimeDir('/opt/dedalo/bun', hostWith(absent), { absent: 'root_creates' }).ok,
+		).toBe(true);
 		const loose = { ...absent, '/opt': { type: 'dir', uid: 0, mode: 0o777 } };
-		expect(judgeRuntimeDir('/opt/dedalo/bun', hostWith(loose), { absent: 'root_creates' }).ok).toBe(false);
+		expect(judgeRuntimeDir('/opt/dedalo/bun', hostWith(loose), { absent: 'root_creates' }).ok).toBe(
+			false,
+		);
 	});
 
 	test('the renderer refuses a runtime it did not judge: a bare path, a look-alike object, a cast', () => {
@@ -146,7 +178,9 @@ describe("an execute rule only for a runtime directory that is root's alone (rev
 			expect(() => fapolicydRulesCommands(rules)).toThrow(/was not judged root's alone/);
 		}
 		// One unjudged runtime among judged ones refuses the whole file.
-		expect(() => fapolicydRuleLines({ ...RULES, runtimes: [...RULES.runtimes, forged[1] as RootOnlyRuntime] })).toThrow();
+		expect(() =>
+			fapolicydRuleLines({ ...RULES, runtimes: [...RULES.runtimes, forged[1] as RootOnlyRuntime] }),
+		).toThrow();
 	});
 
 	test("a user-writable directory ON DISK is refused, and the advice names root's layout — never a rule", () => {
@@ -165,7 +199,10 @@ describe("an execute rule only for a runtime directory that is root's alone (rev
 		};
 		const verdict = judgeRuntimeDir(realpathSync(scratch), real);
 		if (process.getuid?.() !== 0) expect(verdict.ok).toBe(false);
-		const advice = runtimeRefusedAdvice('/home/dedalo/.bun/bin/bun', "/home/dedalo is not root's (uid 1001)");
+		const advice = runtimeRefusedAdvice(
+			'/home/dedalo/.bun/bin/bun',
+			"/home/dedalo is not root's (uid 1001)",
+		);
 		expect(advice).toContain(`${RECOMMENDED_RUNTIME_ROOT}/<version>/`);
 		expect(advice).toContain('no rule is printed');
 		expect(advice).not.toMatch(/allow perm=/);

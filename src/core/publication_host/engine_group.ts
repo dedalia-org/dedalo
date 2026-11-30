@@ -75,7 +75,7 @@ export async function engineGroupGap(
 	ports: EngineGroupPorts,
 ): Promise<EngineGroupGap | null> {
 	const dir = await ports.dirFacts(dirname(socket));
-	if (dir === null || entersAsOwner(dir.uid, ports.euid()) || !groupIsTheWayIn(dir)) return null;
+	if (dir === null || !groupDecides(dir, ports.euid())) return null;
 	const held = processGids((await ports.readText('/proc/self/status')) ?? '');
 	if (held === null || held.includes(dir.gid)) return null;
 	return { gid: dir.gid, name: groupNameOf(await ports.readText('/etc/group'), dir.gid) };
@@ -90,6 +90,11 @@ export function groupIsTheWayIn(dir: Pick<DirFacts, 'gid' | 'mode'>): boolean {
 	const groupEnters = (dir.mode & 0o010) !== 0;
 	const othersEnter = (dir.mode & 0o001) !== 0;
 	return groupEnters && !othersEnter && dir.gid !== 0;
+}
+
+/** Is the directory's group what decides whether THIS process enters it? (Not its owner, not root, and the mode makes the group the way in.) */
+function groupDecides(dir: DirFacts, euid: number | null): boolean {
+	return !entersAsOwner(dir.uid, euid) && groupIsTheWayIn(dir);
 }
 
 /** No group is needed (root, or the directory's own account) — or who this process is cannot be told. */

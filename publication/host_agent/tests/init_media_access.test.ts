@@ -199,7 +199,13 @@ describe('a level the kernel cannot be asked about is reported, never thrown (re
 	/** The real door's own judgement, as observe.ts wraps it. */
 	const door = (level: AccessLevel) => {
 		try {
-			accessAsArgv({ user: 'site_agent', group: 'g', groups: [], path: level.path, need: level.need });
+			accessAsArgv({
+				user: 'site_agent',
+				group: 'g',
+				groups: [],
+				path: level.path,
+				need: level.need,
+			});
 			return false;
 		} catch (error) {
 			return { unaskable: (error as Error).message };
@@ -208,11 +214,22 @@ describe('a level the kernel cannot be asked about is reported, never thrown (re
 
 	test('the real door refuses such a path by throwing — the judge turns it into "not judged", naming the level', () => {
 		expect(() => door({ path: '/home/ok', need: 'search' })).not.toThrow();
-		expect(door({ path: '/home/ded museo', need: 'search' })).toMatchObject({ unaskable: expect.stringMatching(/not a clean absolute path/) });
+		expect(door({ path: '/home/ded museo', need: 'search' })).toMatchObject({
+			unaskable: expect.stringMatching(/not a clean absolute path/),
+		});
 		const paths = spacedTree();
-		const access = judgeMediaAccess(SPACED, AGENT, { lstat: (path) => paths.get(path) ?? null, asAgent: door });
+		const access = judgeMediaAccess(SPACED, AGENT, {
+			lstat: (path) => paths.get(path) ?? null,
+			asAgent: door,
+		});
 		expect(access.blocked).toBeNull();
-		expect(access.unjudged).toMatchObject({ path: '/home/ded museo', need: 'search', uid: 1000, gid: 1000, mode: 0o750 });
+		expect(access.unjudged).toMatchObject({
+			path: '/home/ded museo',
+			need: 'search',
+			uid: 1000,
+			gid: 1000,
+			mode: 0o750,
+		});
 		expect(access.unjudged?.why).toMatch(/not a clean absolute path/);
 		// It and the dark level below it are what a grant settles.
 		expect(access.grant.map((level) => level.path)).toEqual(['/home/ded museo', SPACED]);
@@ -222,13 +239,26 @@ describe('a level the kernel cannot be asked about is reported, never thrown (re
 		const paths = spacedTree();
 		paths.set('/home/ded museo', dir(1000, 1000, 0o755));
 		paths.set(SPACED, dir(1000, 1000, 0o755));
-		const access = judgeMediaAccess(SPACED, AGENT, { lstat: (path) => paths.get(path) ?? null, asAgent: door });
-		expect([access.blocked, access.unjudged ?? null, access.judgedBy]).toEqual([null, null, 'mode']);
+		const access = judgeMediaAccess(SPACED, AGENT, {
+			lstat: (path) => paths.get(path) ?? null,
+			asAgent: door,
+		});
+		expect([access.blocked, access.unjudged ?? null, access.judgedBy]).toEqual([
+			null,
+			null,
+			'mode',
+		]);
 	});
 });
 
 describe('the ACL lines are ONE shell word per path (review 2c8d3d9bb9 F3)', () => {
-	const NASTY = ['/srv/my media', "/srv/it's here", '/srv/$HOME; touch pwned', '/srv/a"b`id`', '/srv/plain'];
+	const NASTY = [
+		'/srv/my media',
+		"/srv/it's here",
+		'/srv/$HOME; touch pwned',
+		'/srv/a"b`id`',
+		'/srv/plain',
+	];
 	const access = (paths: string[], need: 'search' | 'list'): MediaAccess => ({
 		root: '/srv/x',
 		levels: [],
@@ -241,7 +271,10 @@ describe('the ACL lines are ONE shell word per path (review 2c8d3d9bb9 F3)', () 
 		const scratch = mkdtempSync(join(tmpdir(), 'dedalo_acl_words_'));
 		try {
 			// A setfacl that writes its arguments, one per line, NUL-free names only.
-			writeFileSync(join(scratch, 'setfacl'), '#!/bin/sh\nfor a in "$@"; do printf \'%s\\n\' "$a"; done >> "$OUT"\n');
+			writeFileSync(
+				join(scratch, 'setfacl'),
+				'#!/bin/sh\nfor a in "$@"; do printf \'%s\\n\' "$a"; done >> "$OUT"\n',
+			);
 			chmodSync(join(scratch, 'setfacl'), 0o755);
 			for (const need of ['search', 'list'] as const) {
 				const out = join(scratch, `args_${need}`);
@@ -253,7 +286,11 @@ describe('the ACL lines are ONE shell word per path (review 2c8d3d9bb9 F3)', () 
 					stderr: 'pipe',
 				});
 				expect(child.exitCode).toBe(0);
-				expect(readFileSync(out, 'utf8').split('\n').slice(0, -1)).toEqual(['-m', `u:site_agent:${need === 'search' ? 'x' : 'rx'}`, ...NASTY]);
+				expect(readFileSync(out, 'utf8').split('\n').slice(0, -1)).toEqual([
+					'-m',
+					`u:site_agent:${need === 'search' ? 'x' : 'rx'}`,
+					...NASTY,
+				]);
 			}
 			expect(readdirSync(scratch).sort()).toEqual(['args_list', 'args_search', 'setfacl']);
 		} finally {
@@ -262,7 +299,9 @@ describe('the ACL lines are ONE shell word per path (review 2c8d3d9bb9 F3)', () 
 	});
 
 	test('a plain path is printed as it is; one holding a control character is in no command, and named', () => {
-		expect(aclCommands(access(['/home/dedalo'], 'search'), 'a')).toEqual(['setfacl -m u:a:x /home/dedalo']);
+		expect(aclCommands(access(['/home/dedalo'], 'search'), 'a')).toEqual([
+			'setfacl -m u:a:x /home/dedalo',
+		]);
 		const odd = access(['/srv/a\nrm -rf x', '/srv/ok'], 'list');
 		expect(aclCommands(odd, 'a')).toEqual(['setfacl -m u:a:rx /srv/ok']);
 		expect(aclUnprintable(odd)).toEqual(['/srv/a\nrm -rf x']);

@@ -466,10 +466,7 @@ export function judgeDatabases(
 ): DatabasesVerdict {
 	if (shown.code !== 0) return { kind: 'unknown' };
 	const present = new Set(parseDatabases(shown.stdout));
-	const selects =
-		grants.code === 0
-			? parseGrants(grants.stdout).grants.filter(givesRead)
-			: [];
+	const selects = grants.code === 0 ? parseGrants(grants.stdout).grants.filter(givesRead) : [];
 	const missing = wanted
 		.filter((name) => !present.has(name))
 		.map((name) => ({

@@ -12,7 +12,6 @@ import { fapolicydRulesCover, judgeRuntimeDir, type RootOnlyRuntime, renderFapol
 import { stamp } from '../src/provision/hash';
 import { answerFingerprint, withKeptAnswer } from '../src/provision/init/answers_kept';
 import { parseInitArgs } from '../src/provision/init/args';
-import { pairDeniedReason } from '../src/provision/init/pair';
 import type { ComparedItem } from '../src/provision/init/compare';
 import {
   accountsAfterEngineGroup,
@@ -38,6 +37,7 @@ import {
   skipTrapChains,
 } from '../src/provision/init/item_rules';
 import { BY_HAND, WHY_KEYS, whyOf } from '../src/provision/init/item_text';
+import { pairDeniedReason } from '../src/provision/init/pair';
 import type { CompareCtx, DeclaredFacts, HostFacts, InitAction } from '../src/provision/init/types';
 import { insertApacheReference, insertNginxReference } from '../src/provision/init/web_edit';
 import type { HostDeclaration } from '../src/provision/layout';
@@ -49,6 +49,7 @@ import { renderSelinuxModule, SELINUX_MODULE_KIND } from '../src/provision/selin
 import {
   appStreamFpm,
   args,
+  bunLevels,
   compareCtx,
   DOMAIN,
   debianFpm,
@@ -66,7 +67,6 @@ import {
   vhost,
   withInstanceAccounts,
   workUnit,
-  bunLevels,
 } from './fixtures/init_drafts';
 import { itemJargon, jargonIn } from './fixtures/init_jargon';
 

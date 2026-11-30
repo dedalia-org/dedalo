@@ -228,8 +228,8 @@ describe('fapolicyd_gate', () => {
 	});
 
 	test("root, a runtime directory that is not root's alone: no rule file, the bootstrap stops (review 2c8d3d9bb9 F2)", () => {
-		// The scratch cache is this account's own (and under a temp tree): exactly the case.
-		if (process.getuid?.() === 0) return;
+		// The scratch cache is this account's own, under a temp tree that is another account's or
+		// writable by all (so the case holds whoever runs the suite, root included).
 		const rules = dir('rules');
 		const fake = fakeSystemctl(true);
 		const run = lib(
@@ -244,11 +244,13 @@ describe('fapolicyd_gate', () => {
 		expect(readFileSync(fake.log, 'utf8')).not.toContain('restart');
 	});
 
-	test("root_only_dir: root's own tree passes (an absent leaf too); an account's directory, a writable one and a symbolic link are refused", () => {
+	test("root_only_dir: root's own tree passes, an absent leaf too", () => {
 		// /usr/lib: root-owned, 0755, under root-owned / and /usr on every supported host and on macOS.
 		expect(lib('root_only_dir /usr/lib; echo ok').stdout).toBe('ok\n');
 		expect(lib('root_only_dir /usr/lib/dedalo_absent_x/bun; echo ok').stdout).toBe('ok\n');
-		if (process.getuid?.() === 0) return;
+	});
+
+	test("root_only_dir: a directory under an account's or a world-writable tree, and a symbolic link, are refused", () => {
 		const own = dir('own');
 		const refused = lib(`root_only_dir '${own}/bun'; echo went-on`);
 		expect([refused.code, refused.stdout]).toEqual([3, '']);

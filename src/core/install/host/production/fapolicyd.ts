@@ -45,7 +45,8 @@ const AS_PLANNED: RuntimeLstat = () => ({ type: 'dir', uid: 0, mode: 0o755 });
 /** The runtime root as the plan renders it; the host's own state is assertRuntimeRootOnly's. */
 function plannedRuntime(): RootOnlyRuntime {
 	const verdict = judgeRuntimeDir(RUNTIME_ROOT, AS_PLANNED);
-	if (!verdict.ok) throw new Error(verdict.reason);
+	// AS_PLANNED answers root 0755 at every level: a refusal here is the path itself (a rule cannot name it).
+	if (!verdict.ok) return hostRefuse('install.step_failed', `fapolicyd: ${verdict.reason}`);
 	return verdict.runtime;
 }
 
