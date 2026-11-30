@@ -193,8 +193,13 @@ export interface ActReport {
   /** 0 ok, 3 refused, 4 failed (cli.ts EXIT). */
   readonly exit: 0 | 3 | 4;
   readonly outcomes: readonly ActOutcome[];
-  /** Commands the operator may run to undo what stayed changed (home.root, booleans), printed under "still to do". */
-  readonly stillToDo: readonly string[];
+  /**
+   * Commands that UNDO what a run that then failed left changed (home.root, booleans) — for an
+   * operator who abandons the install, never steps of it: a re-run keeps those changes and goes on
+   * (C8 campaign S4 F3: printed under "still to do", they read as steps, and running them undid two
+   * decisions just taken). run.ts prints them under their own heading.
+   */
+  readonly undoIfAbandoned: readonly string[];
 }
 
 const EXIT_OK = 0;
@@ -1159,7 +1164,7 @@ export function executeItems(items: readonly Item[], ctx: ActContext): ActReport
       ok: false,
       exit: EXIT_REFUSED,
       outcomes: unresolved.map(item => ({ item: item.id, status: 'refused', detail: 'still needs your decision — nothing was done' })),
-      stillToDo: [],
+      undoIfAbandoned: [],
     };
   }
   const outcomes: ActOutcome[] = [];
@@ -1198,7 +1203,7 @@ export function executeItems(items: readonly Item[], ctx: ActContext): ActReport
     }
   }
   if (exit === EXIT_OK) commitTrees(ctx, state);
-  return { ok: exit === EXIT_OK, exit, outcomes, stillToDo: exit === EXIT_OK ? [] : [...state.undo] };
+  return { ok: exit === EXIT_OK, exit, outcomes, undoIfAbandoned: exit === EXIT_OK ? [] : [...state.undo] };
 }
 
 /**

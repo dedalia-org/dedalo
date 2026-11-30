@@ -201,7 +201,7 @@ describe('executeItems decides nothing', () => {
     const bare = { ...item({ kind: 'verify_agent' }) };
     delete (bare as { action?: InitAction }).action;
     const report = executeItems([right, bare], w.ctx);
-    expect(report).toEqual({ ok: true, exit: 0, outcomes: [], stillToDo: [] });
+    expect(report).toEqual({ ok: true, exit: 0, outcomes: [], undoIfAbandoned: [] });
     expect(w.host.groups.has('newgroup')).toBe(false);
   });
 });
@@ -516,7 +516,7 @@ describe('home.root and directories (§5.2)', () => {
     const report = executeItems([homeRoot(), item({ kind: 'provision_apply', instance: 'test' })], w.ctx);
     expect(report.exit).toBe(4);
     expect(w.host.lstat(HOME)?.uid).toBe(0);
-    expect(report.stillToDo).toEqual([`chown 1001:1001 '${HOME}' && chmod 0700 '${HOME}'`]);
+    expect(report.undoIfAbandoned).toEqual([`chown 1001:1001 '${HOME}' && chmod 0700 '${HOME}'`]);
   });
 
   test('mkdir creates root-owned; never chowns an existing directory with other metadata', () => {
@@ -560,7 +560,7 @@ describe('SELinux booleans (§5.3)', () => {
     w.host.failOn = null;
     w.behave.verify = 'failed';
     const later = executeItems([relay(), item({ kind: 'verify_agent' })], w.ctx);
-    expect(later.stillToDo).toEqual(['setsebool -P httpd_can_network_relay off']);
+    expect(later.undoIfAbandoned).toEqual(['setsebool -P httpd_can_network_relay off']);
   });
 
   test('an unreadable boolean is a failure; readSebool parses only its own line', () => {

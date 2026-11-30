@@ -4668,3 +4668,31 @@ describe('the runtime-opens census: everything init opens under the INSTALLED Bu
   });
 });
 
+
+/* C8 campaign S4 F3: after a failed run, "still to do" listed the commands that UNDO what the run
+   had changed (the site home given back to its account, the SELinux boolean off) — read as steps,
+   run, and two decisions just taken were undone. They are for an operator who abandons. */
+describe('a failed run: what to finish and what would undo it are said apart', () => {
+  test('the undo commands are under their own heading (only if you abandon), never under "still to do"', async () => {
+    const w = makeWorld();
+    useOperator(w);
+    // bun.install fails after home.root was done: the unpacked Bun does not answer.
+    const exec = w.world.exec;
+    (w.world as { exec: InitWorld['exec'] }).exec = new Proxy(exec, {
+      get(target, name: string) {
+        if (name === 'unzipBun') return () => ({ code: 9, stdout: '', stderr: 'unzip failed' });
+        const value = Reflect.get(target, name);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    w.host.bunVersions.delete(w.layout.bunBin);
+    expect(await init(w, firstRun(w, DRAFT))).toBe(EXIT.FAILED);
+    const said = w.out;
+    const undoAt = said.findIndex(line => line.startsWith('to undo what this run changed — ONLY if you abandon the install'));
+    expect(undoAt).toBeGreaterThan(-1);
+    expect(said[undoAt + 1]).toMatch(/^ {2}\$ chown \d+:\d+ '.*' && chmod 0\d+ '.*'$/);
+    const stillAt = said.indexOf('still to do:');
+    const stillBlock = stillAt === -1 ? [] : said.slice(stillAt + 1).filter(line => line.startsWith('  ')).slice(0, said.slice(stillAt + 1).findIndex(line => !line.startsWith('  ')));
+    expect(stillBlock.some(line => /chown|setsebool/.test(line))).toBe(false);
+  });
+});

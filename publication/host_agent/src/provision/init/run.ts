@@ -1241,7 +1241,7 @@ async function askReplace(a: ActWorld, items: readonly Item[], report: ActReport
   a.replacePairing = true;
   const again = executeItems(items.slice(at), ctx);
   const kept = report.outcomes.filter(outcome => !items.slice(at).some(item => item.id === outcome.item));
-  return { ok: again.ok, exit: again.exit, outcomes: [...kept, ...again.outcomes], stillToDo: [...report.stillToDo, ...again.stillToDo] };
+  return { ok: again.ok, exit: again.exit, outcomes: [...kept, ...again.outcomes], undoIfAbandoned: [...report.undoIfAbandoned, ...again.undoIfAbandoned] };
 }
 
 const B4_ITEMS = new Set(['verify.agent', 'pair.engine', 'pair.package', 'init.keep_ref']);
@@ -1268,7 +1268,7 @@ async function act(a: ActWorld, items: readonly Item[]): Promise<ActReport> {
     ok: after.ok,
     exit: after.exit,
     outcomes: [...before.outcomes, ...after.outcomes],
-    stillToDo: [...before.stillToDo, ...after.stillToDo],
+    undoIfAbandoned: [...before.undoIfAbandoned, ...after.undoIfAbandoned],
   };
 }
 
@@ -1838,7 +1838,7 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     rememberDraft(journal, inputs);
     rememberAnswers(journal, inputs, computed.items, answers);
     const layout = computed.completion.layout;
-    let report: ActReport = { ok: true, exit: 0, outcomes: [], stillToDo: [] };
+    let report: ActReport = { ok: true, exit: 0, outcomes: [], undoIfAbandoned: [] };
     if (runnable.length > 0) {
       if (layout === null || journal === null || lock === null) throw refuse('refused.layout', 'provision init: there is something to do but no layout derives from the draft');
       report = await act({ world, sinks, layout, facts: computed.facts, completion: computed.completion, inputs, journal, lock, secrets, answers, verified: null }, runnable);
@@ -1851,7 +1851,6 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
 
     // 8. Still to do; cleanup.
     const still = [
-      ...report.stillToDo.map(line => `$ ${line}`),
       ...resolution.manual
         .filter((item) => !unasked.needsAction.has(item.id))
         .flatMap((item) => [
@@ -1870,6 +1869,7 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
       sinks.out('still to do:');
       for (const line of still) sinks.out(`  ${line}`);
     }
+    printUndo(sinks, report.undoIfAbandoned);
     // The non-blocking needs_action decisions (a blocking one refused above): last, with their facts
     // and commands, and how to run init again once they are done (rerun.env is read NOW: this run's
     // keep_ref may just have written it).
@@ -1919,6 +1919,16 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     withdrawAtTheEnd(worldOfRun, converged, args.instance, sinks, lock);
     lock?.release();
   }
+}
+
+/**
+ * What a failed run left changed, and how to take it back — ONLY for an operator who abandons the
+ * install (C8 S4 F3). Never "still to do": a re-run keeps these changes and goes on from them.
+ */
+function printUndo(sinks: Sinks, undo: readonly string[]): void {
+  if (undo.length === 0) return;
+  sinks.out('to undo what this run changed — ONLY if you abandon the install (a re-run keeps these changes and goes on; do not run them to finish):');
+  for (const line of undo) sinks.out(`  $ ${line}`);
 }
 
 /**
