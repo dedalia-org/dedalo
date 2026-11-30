@@ -362,6 +362,20 @@ export type GrantsVerdict =
 	/** Not checked: why, in words, and what to do. Never a failure of the install. */
 	| { readonly kind: 'note'; readonly reason: string };
 
+/**
+ * The client's errors that say MariaDB was NOT REACHED — nothing was sent to it, nothing refused
+ * (C9 campaign 2026-11-30, S2 F2 on every VM): 2002 no socket answer (the service is stopped),
+ * 2003 nothing listens on the port, 2006 / 2013 the server went away mid-connection. A refusal is
+ * an answer from MariaDB itself (1045, 1819, 1290…); these are not.
+ */
+export const MARIADB_NOT_REACHED = Object.freeze([2002, 2003, 2006, 2013] as const);
+
+/** True when a client's stderr (or a sentence quoting it, `MariaDB answered ERROR 2002`) says MariaDB was not reached. */
+export function mariadbNotReached(text: string): boolean {
+	const error = clientError(text);
+	return error !== null && (MARIADB_NOT_REACHED as readonly number[]).includes(error);
+}
+
 /** MariaDB's client error number (`ERROR 1045 (28000): …`), or null. */
 function clientError(stderr: string): number | null {
 	const match = /\bERROR (\d{4})\b/.exec(stderr);

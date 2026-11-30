@@ -4591,6 +4591,67 @@ describe('C6 campaign shape (Ubuntu 24.04 S1): a work system with NO publication
       expect(asked).toEqual(census);
     });
 
+    /*
+     * C9 campaign 2026-11-30, S2 F2 on every VM: MariaDB STOPPED at the Apply prompt (ERROR 2002).
+     * It was reported as "MariaDB refused it", and the next run asked "MariaDB refused it in an
+     * earlier run" with "by hand" recommended (typed SQL and a password). Not reached is not refused.
+     */
+    describe('C9 S2 F2: MariaDB not running when the account is created (ERROR 2002) is not a refusal', () => {
+      const NOT_REACHED = { code: 1, stdout: '', stderr: 'ERROR 2002' };
+      async function stoppedOnce(): Promise<World> {
+        const w = campaignHost();
+        w.host.adminProvisionRefusal = NOT_REACHED;
+        const prompter = scriptedPrompter(CAMPAIGN_OPERATOR(w));
+        w.prompter = prompter;
+        expect(await init(w, firstRun(w, NO_DATABASES as DraftDeclaration))).toBe(EXIT.FAILED);
+        w.host.adminProvisionRefusal = null;
+        return w;
+      }
+
+      test('the failed run says MariaDB is not running, names the unit to start, and that the next run tries again by itself — never "by hand"', async () => {
+        const w = await stoppedOnce();
+        const said = w.err.join('\n');
+        expect(said).toContain(`[failed] api_config.database_account: MariaDB is not running: it did not answer through its socket file ${w.host.adminProvisionCalls[0]?.socket} (ERROR 2002), so nothing was sent to it and the API configuration was not written. Start it — systemctl start mariadb — then run init again: it tries again by itself, asking nothing`);
+        expect(said).not.toMatch(/by hand|refused/);
+        // Journaled whole (the sentence is what the next run reads): never "not journalable".
+        expect(w.host.body(JOURNAL)).toContain('MariaDB is not running: it did not answer through its socket file');
+      });
+
+      test('the next run (MariaDB back) asks NO MariaDB question, creates the account and converges; the census lists the same', async () => {
+        const w = await stoppedOnce();
+        w.out.length = 0;
+        w.err.length = 0;
+        expect(await init(w, [...firstRun(w, NO_DATABASES as DraftDeclaration), '--questions'])).toBe(EXIT.OK);
+        const listed = listedOf(w);
+        expect(listed.filter(row => row.includes('MariaDB'))).toEqual([]);
+        const again = scriptedPrompter({ confirm: true, choices: {}, secrets: { [SECRET_PROMPTS.v1.webUserCode]: WEB_CODE } });
+        w.prompter = again;
+        w.out.length = 0;
+        expect(await init(w, firstRun(w, NO_DATABASES as DraftDeclaration))).toBe(EXIT.OK);
+        const asked = questionsOf(again);
+        expect(asked.filter(line => line.startsWith('choose'))).toEqual([]);
+        expect(w.out.join('\n')).not.toContain('MariaDB refused it');
+        expect(w.host.mariadbModel?.accounts.has('museo_ro')).toBe(true);
+        expect(w.host.lstat(PENDING)).toBeNull();
+      });
+
+      test('MUTATION GUARD: a REAL refusal (ERROR 1396) before a not-reached run still offers the by-hand way — not reached hides no refusal', async () => {
+        const w = campaignHost();
+        w.host.adminProvisionRefusal = { code: 1, stdout: '', stderr: 'ERROR 1396 at line 3' };
+        w.prompter = scriptedPrompter(CAMPAIGN_OPERATOR(w));
+        expect(await init(w, firstRun(w, NO_DATABASES as DraftDeclaration))).toBe(EXIT.FAILED);
+        w.host.adminProvisionRefusal = NOT_REACHED;
+        w.prompter = scriptedPrompter({ ...CAMPAIGN_OPERATOR(w), choices: { ...CAMPAIGN_OPERATOR(w).choices, 'api_config.database_account': 'retry' } });
+        expect(await init(w, firstRun(w, NO_DATABASES as DraftDeclaration))).toBe(EXIT.FAILED);
+        w.host.adminProvisionRefusal = null;
+        w.out.length = 0;
+        w.prompter = scriptedPrompter({ interactive: false });
+        await init(w, [...firstRun(w, NO_DATABASES as DraftDeclaration), '--dry-run']);
+        // Still the refusal's decision (answered 'retry' by the second run): the not-reached run did not erase it.
+        expect(w.out.join('\n')).toContain('the MariaDB account museo_ro: MariaDB refused it in an earlier run');
+      });
+    });
+
     test('--abort forgets them, changes nothing else, and the next run asks everything again; it takes none of the acting flags', async () => {
       const w = await vhostFailedOnce();
       const others = () => hostMutations(w).filter(call => !call.includes('answers_pending') && !call.includes('/locks/') && !call.includes('.lock'));

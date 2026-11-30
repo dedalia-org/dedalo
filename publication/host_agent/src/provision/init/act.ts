@@ -39,9 +39,10 @@ import type { LockHandle } from '../lock';
 import type { PathFacts, PinExpectation } from '../plan';
 import type { V1Values, V2Values } from './api_config';
 import { ApiConfigRefused, renderV1Config, renderV2Env, verifyV2RoundTrip } from './api_config';
-import { parseDatabases } from './grants';
+import { mariadbNotReached, parseDatabases } from './grants';
+import { parseUnitShow } from './parse/systemd';
 import { restartByHandLine } from './item_text';
-import { KEPT_DIR_NAME, MARIADB_TCP_PORT, RERUN_ENV_NAME, STAGE_DIR_NAME } from './constants';
+import { KEPT_DIR_NAME, MARIADB_TCP_PORT, MARIADB_UNIT, MARIADB_UNIT_NAMES, RERUN_ENV_NAME, STAGE_DIR_NAME } from './constants';
 import { fapolicydRulesPath, isOurFapolicydRules, RECOMMENDED_RUNTIME_ROOT } from '../fapolicyd_rules';
 import { rootProgramProblem } from '../root_program';
 import { ensureDir, initTempPath, INIT_TEMP_SUFFIX } from './host_io';
@@ -711,7 +712,41 @@ function accountNames(plan: AdminProvisionRequest | undefined): { user: string; 
 
 /** Does MariaDB let `user` in through the socket with this password? (`SHOW GRANTS` as the account: the door of the last screen.) */
 function accountAnswers(ctx: ActContext, plan: AdminProvisionRequest, password: string): boolean {
-  return ctx.exec.mariadbShowGrants({ socket: plan.socket, host: MARIADB_LOCAL_HOST, port: String(MARIADB_TCP_PORT), user: plan.user, password }).code === 0;
+  return accountProof(ctx, plan, password).code === 0;
+}
+
+/** `SHOW GRANTS` as the account, through the socket file: the door's whole answer. */
+function accountProof(ctx: ActContext, plan: AdminProvisionRequest, password: string): { readonly code: number; readonly stderr: string } {
+  return ctx.exec.mariadbShowGrants({ socket: plan.socket, host: MARIADB_LOCAL_HOST, port: String(MARIADB_TCP_PORT), user: plan.user, password });
+}
+
+/** The unit of this server's MariaDB as systemd knows it (the first of its names that is loaded), else the package's own name. */
+function mariadbUnitHere(ctx: ActContext): string {
+  for (const name of MARIADB_UNIT_NAMES) {
+    try {
+      const load = parseUnitShow(ctx.exec.unitShow(name).stdout).get('LoadState');
+      if (load !== undefined && load !== 'not-found') return name;
+    } catch {
+      // no answer for that name: the next one
+    }
+  }
+  return MARIADB_UNIT;
+}
+
+/**
+ * MariaDB was NOT REACHED (grants.ts MARIADB_NOT_REACHED — C9 campaign S2 F2: a stopped MariaDB,
+ * ERROR 2002, was reported as "MariaDB refused it", and the next run recommended creating the
+ * account by hand). Nothing was sent, nothing refused: the sentence names the socket file, the
+ * unit to start, and that the next run tries again by itself. The journaled sentence quotes the
+ * error number: run.ts lastAccountRefusal never reads it as a refusal (grants.ts mariadbNotReached).
+ */
+function notRunning(ctx: ActContext, plan: AdminProvisionRequest, stderr: string, detail: Record<string, unknown>): StepError {
+  const error = /\bERROR (\d{4})\b/.exec(stderr)?.[1] ?? '';
+  const unit = mariadbUnitHere(ctx);
+  return new StepError(
+    `MariaDB is not running: it did not answer through its socket file ${plan.socket} (ERROR ${error}), so nothing was sent to it and the API configuration was not written. Start it — systemctl start ${unit} — then run init again: it tries again by itself, asking nothing`,
+    { detail: { ...detail, unit } },
+  );
 }
 
 /** What was settled is what the plan showed and the operator confirmed: the socket, what is done to the account, its name and its host parts. */
@@ -764,11 +799,16 @@ function mariadbAccount(ctx: ActContext, action: Extract<InitAction, { kind: 'ma
   const { plan, password } = settledAccount(ctx, action);
   const detail = accountNames(plan);
   const kept = plan.account === 'keep';
-  if (kept && !accountAnswers(ctx, plan, password)) {
-    throw new StepError(`MariaDB does not let ${plan.user} in with the password you typed; nothing was changed. Run init again and type it once more, or choose a new password for the account`, { refused: true, detail });
+  if (kept) {
+    const proved = accountProof(ctx, plan, password);
+    if (proved.code !== 0 && mariadbNotReached(proved.stderr)) throw notRunning(ctx, plan, proved.stderr, detail);
+    if (proved.code !== 0) {
+      throw new StepError(`MariaDB does not let ${plan.user} in with the password you typed; nothing was changed. Run init again and type it once more, or choose a new password for the account`, { refused: true, detail });
+    }
   }
   const before = databasesNow(ctx, plan.socket);
   const result = ctx.exec.mariadbAdminProvision(plan);
+  if (result.code !== 0 && mariadbNotReached(result.stderr)) throw notRunning(ctx, plan, result.stderr, detail);
   if (result.code !== 0) {
     // The sentence is journaled: the next run reads what MariaDB answered from it (run.ts lastAccountRefusal) and offers the by-hand way first.
     throw new StepError(`init could not create the databases and the account ${plan.user} in MariaDB: ${provisionRefusal(result)}. The API configuration was not written. Run init again: it offers to go on by hand`, { detail: { ...detail, exit: result.code } });

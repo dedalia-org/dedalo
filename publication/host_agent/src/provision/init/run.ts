@@ -120,7 +120,7 @@ import { DRAFT_KEPT_ITEM, keptDetail, keptOf, lastKept, sameKept, withKept } fro
 import { DraftError, parseDraft } from './draft_schema';
 import type { GrantsAccount, PairingState } from './final_screen';
 import { finalScreenParts, siteOrigin } from './final_screen';
-import { parseDatabases } from './grants';
+import { mariadbNotReached, parseDatabases } from './grants';
 import type { RefusalId } from './help';
 import { helpLine } from './help';
 import { initHostIo } from './host_io';
@@ -587,7 +587,12 @@ const REFUSAL_SAID = /(MariaDB answered ERROR \d{4}(?: at line \d{1,4})?|the Mar
  * a success, or when the step never ran or stopped for another reason (a mistyped password).
  */
 function lastAccountRefusal(history: readonly JournalRecord[]): string | null {
-  const last = history.filter(record => record.item === DATABASE_ACCOUNT_ITEM && record.phase !== 'begin').at(-1);
+  // MariaDB NOT REACHED (stopped: ERROR 2002 …) is not a refusal (C9 campaign S2 F2): nothing was
+  // sent, so it neither makes a refusal nor hides an earlier one — such a record is passed over,
+  // by the error number its sentence quotes (this version's "… (ERROR 2002) …", or an older run's
+  // "MariaDB answered ERROR 2002").
+  const answered = (record: JournalRecord) => !mariadbNotReached(typeof record.detail.reason === 'string' ? record.detail.reason : '');
+  const last = history.filter(record => record.item === DATABASE_ACCOUNT_ITEM && record.phase !== 'begin' && answered(record)).at(-1);
   if (last === undefined || last.phase !== 'failed' || typeof last.detail.exit !== 'number') return null;
   const said = REFUSAL_SAID.exec(typeof last.detail.reason === 'string' ? last.detail.reason : '');
   return said === null ? 'MariaDB refused what init sent it' : (said[1] as string);

@@ -268,6 +268,13 @@ the MariaDB account museum_ro: MariaDB refused it in an earlier run
 choosing, and init asks for the account and that password. **Try again** is right only when
 you removed what made MariaDB refuse.
 
+A MariaDB that is not running is not a refusal. When it stops between the questions and the
+change (*ERROR 2002*: nothing answers through its socket file), init sends nothing and says
+so: *MariaDB is not running: it did not answer through its socket file
+/run/mysqld/mysqld.sock (ERROR 2002) … Start it — systemctl start mariadb — then run init
+again*. The unit is the one systemd has on this server. The next run tries again by itself
+and asks nothing about the account.
+
 #### When init asks for the account {#when-init-asks-for-the-account}
 
 init creates nothing in MariaDB when it is not its administrator on this server. The plan and
