@@ -23,6 +23,8 @@
  * never be able to fail somebody's upload.
  */
 
+import { withSavepointIfInTransaction } from '../../db/postgres.ts';
+
 /** One media component of one record whose files just changed. */
 export interface MediaIngestEvent {
 	componentTipo: string;
@@ -46,9 +48,12 @@ export function registerMediaIngestHook(hook: MediaIngestHook | null): void {
  * a logged warning, not a failed upload.
  */
 export async function fireMediaIngestEvent(event: MediaIngestEvent): Promise<void> {
-	if (mediaIngestHook === null) return;
+	const hook = mediaIngestHook;
+	if (hook === null) return;
 	try {
-		await mediaIngestHook(event);
+		// Under a savepoint when a transaction is ambient (RCX-310): a failed
+		// statement in the hook must not abort the caller's transaction.
+		await withSavepointIfInTransaction(async () => hook(event));
 	} catch (error) {
 		console.warn(
 			`[media_ingest] hook failed for ${event.sectionTipo}/${event.sectionId} (${event.componentTipo}): ${String(error)}`,

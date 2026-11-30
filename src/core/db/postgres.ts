@@ -1853,6 +1853,17 @@ export async function withSavepoint<T>(work: () => Promise<T>): Promise<T> {
 }
 
 /**
+ * Run a BEST-EFFORT side job (a hook whose failure must never fail the write
+ * that fired it) so a failed statement inside it cannot ABORT the ambient
+ * transaction (RCX-310): under a transaction it runs in {@link withSavepoint}
+ * (a failure rolls back only its own work; the transaction goes on), outside
+ * one it runs bare. The error is still rethrown — the caller swallows/logs it.
+ */
+export async function withSavepointIfInTransaction<T>(work: () => Promise<T>): Promise<T> {
+	return activeTransaction() === undefined ? work() : withSavepoint(work);
+}
+
+/**
  * The `SET LOCAL statement_timeout` value that puts `handle`'s recorded ceiling
  * (`previousMs`) back. DEFAULT restores the lane's own ceiling without
  * recording an explicit lift.

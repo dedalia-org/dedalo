@@ -40,7 +40,7 @@
  * with about-to-be-stale or uncommitted state).
  */
 
-import { deferPostTransaction } from '../db/postgres.ts';
+import { deferPostTransaction, withSavepointIfInTransaction } from '../db/postgres.ts';
 import {
 	PROFILE_SECTION_TIPO,
 	TOOLS_CONFIG_SECTION_TIPO,
@@ -71,9 +71,12 @@ export function registerRagRecordHook(hook: RagRecordHook | null): void {
  * logged and swallowed — it must never fail the triggering write (PHP posture).
  */
 export async function fireRagRecordEvent(event: RagRecordEvent): Promise<void> {
-	if (ragRecordHook === null) return;
+	const hook = ragRecordHook;
+	if (hook === null) return;
 	try {
-		await ragRecordHook(event);
+		// Under a savepoint (RCX-310): the hook's swallowed SQL failure (a missing
+		// queue table) would otherwise leave the save's transaction aborted (25P02).
+		await withSavepointIfInTransaction(() => hook(event));
 	} catch (error) {
 		console.error(
 			`save_event: RAG ${event.kind} hook failed for ${event.sectionTipo}/${event.sectionId}:`,
