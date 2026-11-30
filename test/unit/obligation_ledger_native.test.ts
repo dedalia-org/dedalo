@@ -3034,7 +3034,9 @@ describe('16e: an observed_data (S7) slot is covered — its restore converges o
 		const coinA = await create(COIN_SECTION);
 		const coinB = await create(COIN_SECTION);
 		const phantom = await create(COIN_SECTION);
-		const source = await createSectionRecord(LEGEND_SECTION, USER_ID);
+		// tracked (W9 review5 #6): its record moves away, but the TM rows the create
+		// and the text save wrote stay at (LEGEND_SECTION, source) — afterAll sweeps them
+		const source = await create(LEGEND_SECTION);
 		const lang = config.lang.dataLangDefault;
 		const saved = await saveComponentData({
 			componentTipo: LEGEND_TEXT,
