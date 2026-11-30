@@ -47,6 +47,7 @@ import {
 } from '../../src/core/section_record/save_event.ts';
 import {
 	executeChangesInLocators as executeChangesInLocatorsUnscoped,
+	REBASE_PAGE_SIZE,
 	rebaseReferencingLocators as rebaseReferencingLocatorsUnscoped,
 } from '../../src/core/update/transform/locators.ts';
 import { TransformRecorder } from '../../src/core/update/transform/report.ts';
@@ -610,6 +611,33 @@ test(
 
 		expect(recorder.errors).toEqual([`changes_in_locators: invalid item ${OLD_TIPO}→ZZTLOC MVB1`]);
 		expect((await readRow(idA)).section_tipo).toBe(NEW_TIPO);
+	},
+	RUN_TIMEOUT,
+);
+
+test(
+	'W9 review4 #1/#5: a SELF-move (old === new) over more than a page of rows is refused — no row changes, the walk never starts',
+	async () => {
+		await cleanScratch();
+		// more rows than one page: the old page-by-tipo walk re-took the same page forever
+		await sql.unsafe(
+			`INSERT INTO matrix_test (section_id, section_tipo, data)
+			 SELECT 902100 + n, $1, '{}'::jsonb FROM generate_series(1, $2::int) n`,
+			[OLD_TIPO, REBASE_PAGE_SIZE + 20],
+		);
+		const before = await readSection(OLD_TIPO);
+		expect(before).toHaveLength(REBASE_PAGE_SIZE + 20);
+
+		const recorder = new TransformRecorder(false);
+		await executeChangesInLocators(
+			[{ old: OLD_TIPO, new: OLD_TIPO, type: 'section', perform: [] }],
+			recorder,
+		);
+		expect(recorder.errors).toEqual([
+			`changes_in_locators: self-move ${OLD_TIPO}→${OLD_TIPO} refused`,
+		]);
+		expect(recorder.counts).toEqual({});
+		expect(await readSection(OLD_TIPO)).toEqual(before);
 	},
 	RUN_TIMEOUT,
 );

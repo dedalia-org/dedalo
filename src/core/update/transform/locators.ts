@@ -72,8 +72,12 @@ function collectSectionMoves(items: TipoMoveItem[], recorder: TransformRecorder)
 	const moves: TipoMoveItem[] = [];
 	for (const item of items) {
 		if (item.type !== 'section') continue;
-		if (isTipoPair(item)) moves.push(item);
-		else recorder.error(`changes_in_locators: invalid item ${item.old}→${item.new}`);
+		if (!isTipoPair(item))
+			recorder.error(`changes_in_locators: invalid item ${item.old}→${item.new}`);
+		// a section moved onto ITSELF is no move: refused, never walked (W9 review4 #1/#5)
+		else if (item.old === item.new)
+			recorder.error(`changes_in_locators: self-move ${item.old}→${item.new} refused`);
+		else moves.push(item);
 	}
 	return moves;
 }
@@ -310,15 +314,20 @@ async function movePrimaryRows(
 	const actor = transformActorUserId('move_locator');
 	const columns = MATRIX_JSONB_COLUMNS.map((column) => `t."${column}"`).join(', ');
 	let moved = 0;
+	// keyset on id (W9 review4 #1/#5): every pass starts past the last row it
+	// took, so the walk progresses whatever the write does to the page predicate
+	let after = 0;
 	for (;;) {
 		const rows = (await sql.unsafe(
-			`WITH page AS (SELECT id FROM "${table}" WHERE section_tipo = $3 ORDER BY id LIMIT ${REBASE_PAGE_SIZE})
+			`WITH page AS (SELECT id FROM "${table}" WHERE section_tipo = $3 AND id > $4
+			                ORDER BY id LIMIT ${REBASE_PAGE_SIZE})
 			 UPDATE "${table}" t SET section_tipo = $1, section_id = t.section_id + $2
 			   FROM page WHERE t.id = page.id AND t.section_tipo = $3
-			 RETURNING t.section_id, ${columns}`,
-			[move.newTipo, move.base, move.oldTipo],
-		)) as MovedPrimaryRow[];
+			 RETURNING t.id, t.section_id, ${columns}`,
+			[move.newTipo, move.base, move.oldTipo, after],
+		)) as (MovedPrimaryRow & { id: number | string })[];
 		for (const row of rows) {
+			after = Math.max(after, Number(row.id));
 			movedIds.push(Number(row.section_id));
 			await dischargeAddressMove(table, move, row, actor);
 		}
