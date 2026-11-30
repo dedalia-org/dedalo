@@ -325,7 +325,7 @@ const ONLINE_TAG = '-- ONLINE MIGRATION:';
  */
 const BOOT_INDEX_GRANDFATHERED: Readonly<Record<string, string>> = {
 	'0006_declared_indexes.sql':
-		'applied on every install before the ONLINE class (2026-09-27); its IF NOT EXISTS indexes are no-ops after the first boot',
+		'sealed before the ONLINE class (2026-09-27): it cannot move lanes. Its IF NOT EXISTS indexes are no-ops once built, but a v6-migrated database reaches its first v7 boot with 0006 still pending, so there it IS a long pre-listen full-heap build (RCX-196, stated in install/db/migrate.ts)',
 };
 
 /** The one admissible shape: an UPDATE, whose statement text is then inspected. */
