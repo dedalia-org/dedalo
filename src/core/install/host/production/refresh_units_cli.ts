@@ -82,7 +82,10 @@ function runRoot(argv: readonly string[]): { exitCode: number; output: string } 
 			output: `${run.stdout.toString()}${run.stderr.toString()}`,
 		};
 	} catch (error) {
-		return { exitCode: 127, output: (error as Error).message };
+		// A deliberate sentence, never the raw exception text (A6): the operator
+		// needs which command could not start and the errno class to fix it.
+		const code = (error as NodeJS.ErrnoException).code ?? 'unknown error';
+		return { exitCode: 127, output: `could not start ${argv[0] ?? '(empty argv)'} (${code})` };
 	}
 }
 
