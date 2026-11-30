@@ -753,6 +753,79 @@ describe('install.sh confirm_terminal: a pasted block does not answer the questi
     expect(TEXT.match(/confirm_terminal "/g)?.length).toBe(2);
     expect(TEXT).toContain(`confirm_terminal "Code from $SOURCE (digest $DIGEST) will run as root. Continue? [y/N] " || die 'declined: nothing was run'`);
     expect(TEXT).not.toMatch(/read -r _answer \|\|/);
-    expect(TEXT).toContain('read -r _answer </dev/tty');
+    expect(TEXT).toContain('read -r _answer 2>/dev/null </dev/tty');
+  });
+
+  // Review febefad040 F7. (a) `cmd </dev/tty 2>/dev/null`: the shell opens the input FIRST, so a
+  // /dev/tty that cannot be opened was reported on the standard error before it was silenced.
+  // (b) between its two stty calls the terminal has no line discipline: a Ctrl-C there left it so.
+  describe('discard_typed_ahead leaves no trace: nothing on stderr without a terminal, and the terminal put back when it is interrupted', () => {
+    /** `sh` with NO controlling terminal (a new session): /dev/tty cannot be opened there. */
+    function detached(body: string): { code: number; out: string; err: string } {
+      const script = `script=$0; set -- --lib; . "$script"; ${body}`;
+      const argv = Bun.which('setsid') !== null ? ['setsid', 'sh', '-c', script, INSTALL_SH] : ['perl', '-e', 'use POSIX; POSIX::setsid(); exec @ARGV or die', 'sh', '-c', script, INSTALL_SH];
+      const run = spawnSync(argv[0] as string, argv.slice(1), { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', LC_ALL: 'C' } });
+      return { code: run.status ?? -1, out: run.stdout, err: run.stderr };
+    }
+
+    test('the premise: in a new session /dev/tty cannot be opened, and a redirection written input-first says so on stderr', () => {
+      const got = detached('stty -g </dev/tty 2>/dev/null; echo "rc=$?"');
+      expect(got.out).toMatch(/^rc=[1-9]\d*\n$/); // dash answers 2, bash 1
+      expect(got.err).toContain('/dev/tty');
+    });
+
+    test('without a terminal: discard_typed_ahead and confirm_terminal print NOTHING on stderr; the question is declined', () => {
+      expect(detached('discard_typed_ahead; echo "rc=$?"')).toEqual({ code: 0, out: 'rc=0\n', err: '' });
+      expect(detached('if confirm_terminal "Q? "; then echo yes; else echo no; fi')).toEqual({ code: 0, out: 'Q? no\n', err: '' });
+    });
+
+    test('no command of the file reads /dev/tty before it silences stderr', () => {
+      expect(TEXT.split('\n').filter(line => !line.trimStart().startsWith('#') && /<\/dev\/tty\s+2>/.test(line))).toEqual([]);
+      expect(TEXT.match(/2>\/dev\/null <\/dev\/tty/g)?.length).toBe(5);
+    });
+
+    test('Ctrl-C while the terminal is in the mode it reads typed-ahead bytes in: exit 130, and the terminal is canonical again', async () => {
+      let screen = '';
+      // No interactive shell around it: bash puts a terminal back itself when a job dies of a
+      // signal, which would hide the fault. The outer `sh -c` only survives the interrupt
+      // (`trap : INT`: a handler, so the inner shell still gets the default), then prints the
+      // inner exit and the terminal's mode. `dd` is held open (a function of that name) so the
+      // interrupt lands between the two stty calls.
+      const inner = `script=$0; set -- --lib; . "$script"; dd() { echo IN-RAW >/dev/tty; sleep 20; }; discard_typed_ahead; echo NOT-STOPPED`;
+      const outer = `trap : INT; sh -c '${inner}' ${INSTALL_SH}; echo "EXIT=$?"; stty -a </dev/tty | tr ";" "\\n" | grep -w icanon | tr -d " " | sed "s/^/MODE=/"; echo END`;
+      const proc = Bun.spawn(['sh', '-c', outer], {
+        env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', LC_ALL: 'C' },
+        terminal: {
+          cols: 200,
+          rows: 50,
+          data(_terminal, bytes) {
+            screen += new TextDecoder().decode(bytes);
+          },
+        },
+      });
+      const terminal = proc.terminal;
+      if (terminal === undefined) throw new Error('no terminal');
+      const until = async (seen: RegExp, what: string): Promise<void> => {
+        const deadline = Date.now() + 15_000;
+        while (!seen.test(screen)) {
+          if (Date.now() > deadline) throw new Error(`${what}: ${JSON.stringify(screen)}`);
+          await Bun.sleep(20);
+        }
+      };
+      try {
+        await until(/IN-RAW/, 'the raw mode was never entered');
+        terminal.write('\x03');
+        await until(/END/, 'the run did not end after the interrupt');
+        expect(screen).toContain('EXIT=130');
+        expect(screen).not.toContain('NOT-STOPPED');
+        const mode = /MODE=(\S+)/.exec(screen)?.[1] ?? '';
+        expect(mode).toContain('icanon');
+        expect(mode).not.toContain('-icanon');
+      } finally {
+        proc.kill('SIGKILL');
+        await proc.exited;
+        terminal.close();
+      }
+    });
   });
 });

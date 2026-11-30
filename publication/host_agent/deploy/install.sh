@@ -504,18 +504,43 @@ root_dir() {
   fi
 }
 
+# restore_tty: puts back the terminal settings discard_typed_ahead saved — once (a second call,
+# from the EXIT trap after the INT trap, does nothing).
+restore_tty() {
+  [ -n "${_tty_saved:-}" ] || return 0
+  stty "$_tty_saved" 2>/dev/null </dev/tty
+  _tty_saved=''
+}
+
 # discard_typed_ahead: throws away what the terminal holds that nobody has read yet. A block pasted
 # into a root shell reaches the terminal WHOLE, before its first line runs: every line the shell has
 # not consumed when a question is printed (an empty line after the last command is enough) would be
 # taken as its answer, and the answer the operator then types would be lost (measured, Ubuntu 24.04
 # and Debian 13, 2026-11-30: the panel's block, `y`, "declined: nothing was run"). Non-canonical
 # mode with no wait (min 0, time 0) makes every pending byte readable at once, whatever mode it
-# arrived in; the saved settings are put back. Without a terminal it does nothing.
+# arrived in; the saved settings are put back. Without a terminal it does nothing, and says nothing.
+#
+# Two laws of this function (review febefad040 F7):
+#   - THE TERMINAL IS PUT BACK HOWEVER THIS ENDS. Between the two stty calls the operator's
+#     terminal has no line discipline: a Ctrl-C or a kill there left the root shell reading
+#     end-of-file at once (it exits) or without line editing. So the restore is trapped for INT,
+#     TERM and EXIT before the mode is changed, and the traps are lifted once it is back.
+#   - `2>/dev/null` IS WRITTEN BEFORE `</dev/tty`. Redirections are made left to right: with the
+#     input first, a /dev/tty that cannot be opened (no controlling terminal: cron, ssh without
+#     -t, a pipe from CI) is reported by the shell on the standard error BEFORE it is silenced.
 discard_typed_ahead() {
-  _tty_saved=$(stty -g </dev/tty 2>/dev/null) || return 0
-  stty -icanon min 0 time 0 </dev/tty 2>/dev/null || return 0
-  while [ "$(dd bs=1024 count=1 </dev/tty 2>/dev/null | wc -c | tr -d ' ')" -gt 0 ]; do :; done
-  stty "$_tty_saved" </dev/tty 2>/dev/null
+  _tty_saved=$(stty -g 2>/dev/null </dev/tty) || {
+    _tty_saved=''
+    return 0
+  }
+  trap restore_tty EXIT
+  trap 'restore_tty; trap - EXIT; exit 130' INT
+  trap 'restore_tty; trap - EXIT; exit 143' TERM
+  if stty -icanon min 0 time 0 2>/dev/null </dev/tty; then
+    while [ "$(dd bs=1024 count=1 2>/dev/null </dev/tty | wc -c | tr -d ' ')" -gt 0 ]; do :; done
+  fi
+  restore_tty
+  trap - EXIT INT TERM
   return 0
 }
 
@@ -525,7 +550,7 @@ discard_typed_ahead() {
 confirm_terminal() {
   discard_typed_ahead
   printf '%s' "$1"
-  read -r _answer </dev/tty || _answer=''
+  read -r _answer 2>/dev/null </dev/tty || _answer=''
   case "$_answer" in y | Y | yes | YES) return 0 ;; *) return 1 ;; esac
 }
 

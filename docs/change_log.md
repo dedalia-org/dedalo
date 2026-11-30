@@ -1216,6 +1216,13 @@ Merged since the last release; these ship with the next one.
     removes the file with the stage once the install converged. No trust entry is written
     ([RHEL](./install/publication_host_rhel.md)).
 
+- **install.sh of the publication host puts the terminal back when it is interrupted**
+
+    Before it asks a question, `install.sh` discards what was pasted ahead of it, and for a moment
+    the terminal reads without waiting for a line. Pressing Ctrl-C in that moment left the root
+    shell's terminal in that mode. The terminal's settings are now put back however the script
+    ends. Run without a terminal, the script also no longer prints a stray line about `/dev/tty`.
+
 - **Publication host: init says when the agent cannot reach the media directory, with the lines that grant it**
 
     On one machine the work system's media directory often sits under a directory that keeps
