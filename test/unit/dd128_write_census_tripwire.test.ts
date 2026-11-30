@@ -130,6 +130,8 @@ const NON_PRIMITIVE_EXPORTS: Record<string, string> = {
 		"§3k the derived-slot judge (U11 review): a PURE comparison of a stored covered slot with the value a hand write would store — by address, in the law's merge order. Writes nothing; assertGuardedKeys throws on its false.",
 	ownDataCoveredSlots:
 		'a section census (the covered copy-law slots it declares — source_overwrite / observed_data), READ-ONLY: the create/duplicate births add it to their selfRecompute; it writes nothing.',
+	wholeRowCoveredSlots:
+		'a READ-ONLY census of a whole-row write’s covered observer slots (the relation bag’s ∪ the section-declared): the archive restore hands it to its declaration as selfRecompute; it writes nothing.',
 	dropCoveredObserverUnits:
 		'the covered-unit half of the birth law, IN MEMORY: removes each covered observer mirror AND its own dataframe frames from a column set (the duplicate calls it before its frame-target re-mint); it writes nothing.',
 	requestCoveredSlotRecompute:
@@ -456,7 +458,7 @@ const CENSUS: Record<string, CensusRow> = {
 	'tools/tool_bibliography_acquisition/server/index.ts': {
 		verdict: 'not-dd128',
 		reason:
-			'commit_publications writes only HARD-BOUND sections and components named by module constants, never by the payload: PUBLICATION_TIPO (the publication), PEOPLE_SECTION_TIPO (People), SERIES_SECTION_TIPO (Series). Each is declared in its `targets` list — the section AND every (section, component) pair it writes, DOCUMENT_TIPO (the PDF) included — and src/core/tools/security.ts gates every entry through authorizeSectionTarget (level 2, the dd128-aware pair) before the handler runs. Existing People/Series and the fixed dd810/dd292 terms are only LOCATOR targets, never written.',
+			'commit_publications writes only HARD-BOUND sections and components named by module constants, never by the payload: targets.publication (the publication), targets.peopleSection (People), targets.seriesSection (Series). Each is declared in its `targets` list — the section AND every (section, component) pair it writes, targets.document (the PDF) included — and src/core/tools/security.ts gates every entry through authorizeSectionTarget (level 2, the dd128-aware pair) before the handler runs. Existing People/Series and the fixed dd810/dd292 terms are only LOCATOR targets, never written. Every tipo lives in ONE object (lib/domain/targets.ts BIBLIOGRAPHY_ACQUISITION_TARGETS); the test seam withBibliographySeamForTests may rebind a target only to the shipped tipo or a zz-prefixed scratch tipo — any other (dd128 included) refuses internal.invariant before the work runs (gate tool_bibliography_acquisition_commit_native, seam leg).',
 	},
 	'tools/tool_posterframe/server/index.ts': {
 		verdict: 'delegates',

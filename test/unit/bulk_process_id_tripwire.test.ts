@@ -270,7 +270,8 @@ describe('census — every dd800 bulk door declares its create-failure posture',
  * (`createBulkProcessRecord`, the shared executor `importMappedRecords`, or a
  * door-local dd800 mint) — or stand in {@link PENDING_BACKGROUND_WRITERS} with a
  * reason. Shrink-only. The behavioural half for the acquisition commits is
- * `acquisition_commit_bulk_run_native`.
+ * `tool_numisdata_acquisition_commit_native` (f) and
+ * `tool_bibliography_acquisition_commit_native` (one run, every TM row, revert).
  */
 const PENDING_BACKGROUND_WRITERS: ReadonlyMap<string, string> = new Map([
 	[

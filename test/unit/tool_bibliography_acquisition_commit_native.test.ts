@@ -1,0 +1,319 @@
+/**
+ * tool_bibliography_acquisition commit_publications — ONE bulk run, revertable
+ * as a whole (RCX-146; W5 review part 1 I).
+ *
+ * The tool's write path had no behavioural gate: its targets were fixed install
+ * tipos (rsc205/rsc197/rsc212) the suite database never holds. They now live in
+ * ONE object (lib/domain/targets.ts), rebound here by
+ * `withBibliographySeamForTests` to a scratch `zzbqa` situation.
+ *
+ * OUTCOME, one commit of one publication (title, pages, abstract, publisher,
+ * series number, ISSN + its type term, the article typology term, one author,
+ * one series), as the superuser:
+ *   - exactly ONE dd800 run record is minted (the response's bulk_process_id);
+ *   - every TM row of every record the commit wrote — the publication, the
+ *     author's new Person, the new Series — carries that run id;
+ *   - the bulk revert of that run removes all three records.
+ * Red with the run id dropped from the commit context (TM rows unattributed,
+ * the revert finds nothing).
+ *
+ * SEAM SCOPE (the dd128 census's `not-dd128` verdict rests on the targets
+ * being module constants): a seam naming a non-scratch tipo that is not the
+ * shipped one (dd128 as the publication section) is REFUSED before the work
+ * runs; the shipped targets themselves name `dd` tipos only as the two
+ * match-only LOCATOR sections.
+ *
+ * No network: the publication carries no landing page / PDF URL, so no
+ * adapter or harvest hop runs. Situation, dd800 runs, TM and activity rows are
+ * swept after, residue asserted 0.
+ */
+
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { sql } from '../../src/core/db/postgres.ts';
+import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
+import { resolvePrincipal } from '../../src/core/security/permissions.ts';
+import {
+	dropSituation,
+	ensureSituation,
+	residueOf,
+	situation,
+} from '../../src/core/test_data/situations/situation.ts';
+import type { ToolActionContext } from '../../src/core/tools/module.ts';
+import { tool } from '../../tools/tool_bibliography_acquisition/server/index.ts';
+import {
+	BIBLIOGRAPHY_ACQUISITION_TARGETS,
+	type BibliographyTargets,
+	withBibliographySeamForTests,
+} from '../../tools/tool_bibliography_acquisition/server/lib/domain/targets.ts';
+import { toolTimeMachineBulkRevert } from '../../tools/tool_time_machine/server/bulk_revert.ts';
+import {
+	countActivityRows,
+	countRecordActivityRows,
+	sweepActivityRows,
+	sweepRecordActivityRows,
+} from '../helpers/activity_rows.ts';
+import { DB_READY } from '../helpers/db_ready.ts';
+
+const USER_ID = -1;
+
+const TARGETS: BibliographyTargets = {
+	publication: 'zzbqa1',
+	code: 'zzbqa2',
+	title: 'zzbqa3',
+	authorship: 'zzbqa4',
+	personalName: 'zzbqa5',
+	pages: 'zzbqa6',
+	abstract: 'zzbqa7',
+	publisher: 'zzbqa8',
+	seriesRelation: 'zzbqa9',
+	seriesNumber: 'zzbqa10',
+	publicationDate: 'zzbqa11',
+	url: 'zzbqa12',
+	pdfUri: 'zzbqa13',
+	document: 'zzbqa14',
+	typologyRelation: 'zzbqa15',
+	standardNumber: 'zzbqa16',
+	standardNumberTypeRelation: 'zzbqa17',
+	peopleSection: 'zzbqa20',
+	personSurname: 'zzbqa21',
+	personGivenName: 'zzbqa22',
+	seriesSection: 'zzbqa30',
+	seriesName: 'zzbqa31',
+	typologySection: 'zzbqa40',
+	standardNumberTypeSection: 'zzbqa50',
+};
+
+const term = (tipo: string) => ({ 'lg-eng': `zz ${tipo}`, 'lg-spa': `zz ${tipo}` });
+const section = (tipo: string) => ({
+	tipo,
+	parent: 'test1',
+	model: 'section',
+	term: term(tipo),
+	relations: [{ tipo: 'test24' }],
+});
+const component = (tipo: string, parent: string, model: string, translatable = false) => ({
+	tipo,
+	parent,
+	model,
+	is_translatable: translatable,
+	term: term(tipo),
+});
+
+const T = TARGETS;
+const SITUATION = situation({
+	tld: 'zzbqa',
+	name: 'bibliography acquisition commit',
+	nodes: [
+		section(T.publication),
+		component(T.code, T.publication, 'component_input_text'),
+		component(T.title, T.publication, 'component_input_text', true),
+		component(T.authorship, T.publication, 'component_autocomplete'),
+		component(T.personalName, T.publication, 'component_input_text'),
+		component(T.pages, T.publication, 'component_input_text'),
+		component(T.abstract, T.publication, 'component_text_area', true),
+		component(T.publisher, T.publication, 'component_input_text'),
+		component(T.seriesRelation, T.publication, 'component_portal'),
+		component(T.seriesNumber, T.publication, 'component_input_text'),
+		component(T.publicationDate, T.publication, 'component_date'),
+		component(T.url, T.publication, 'component_iri'),
+		component(T.pdfUri, T.publication, 'component_iri'),
+		component(T.document, T.publication, 'component_pdf'),
+		component(T.typologyRelation, T.publication, 'component_select'),
+		component(T.standardNumber, T.publication, 'component_input_text'),
+		component(T.standardNumberTypeRelation, T.publication, 'component_select'),
+		section(T.peopleSection),
+		component(T.personSurname, T.peopleSection, 'component_input_text'),
+		component(T.personGivenName, T.peopleSection, 'component_input_text'),
+		section(T.seriesSection),
+		component(T.seriesName, T.seriesSection, 'component_input_text'),
+		section(T.typologySection),
+		section(T.standardNumberTypeSection),
+	],
+	// the match-only terms the tool links by fixed id (article = 8, ISSN = 2)
+	records: [
+		{ section_tipo: T.typologySection, section_id: 8, columns: {} },
+		{ section_tipo: T.standardNumberTypeSection, section_id: 2, columns: {} },
+	],
+});
+
+const bulkProcessIds: number[] = [];
+const made: Record<string, number[]> = {};
+
+async function contextFor(options: Record<string, unknown>): Promise<ToolActionContext> {
+	return {
+		principal: await resolvePrincipal(USER_ID),
+		userId: USER_ID,
+		options,
+		background: false,
+	};
+}
+
+interface PublicationResult {
+	section_id: number | null;
+	error: unknown;
+	skipped: boolean;
+	fields_written: string[];
+	series_section_id: number | null;
+	series_created: boolean | null;
+	series_error: unknown;
+	author_section_ids: number[];
+	author_errors: unknown[];
+}
+
+async function commit(publications: Record<string, unknown>[]): Promise<{
+	results: PublicationResult[];
+	bulk_process_id: number;
+}> {
+	const action = tool.apiActions?.commit_publications as {
+		handler: (context: ToolActionContext) => Promise<unknown>;
+	};
+	const response = (await withBibliographySeamForTests({ targets: TARGETS }, async () =>
+		action.handler(await contextFor({ publications })),
+	)) as { ok: boolean; data: { results: PublicationResult[]; bulk_process_id: number } };
+	expect(response.ok, JSON.stringify(response)).toBe(true);
+	bulkProcessIds.push(Number(response.data.bulk_process_id));
+	return response.data;
+}
+
+async function tmBulkIds(sectionTipo: string, sectionId: number): Promise<(number | null)[]> {
+	const rows = (await sql.unsafe(
+		`SELECT bulk_process_id FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = $2`,
+		[sectionTipo, sectionId],
+	)) as { bulk_process_id: number | null }[];
+	return rows.map((row) => (row.bulk_process_id === null ? null : Number(row.bulk_process_id)));
+}
+
+async function exists(sectionTipo: string, sectionId: number): Promise<boolean> {
+	const rows = (await sql.unsafe(
+		`SELECT 1 FROM matrix_test WHERE section_tipo = $1 AND section_id = $2`,
+		[sectionTipo, sectionId],
+	)) as unknown[];
+	return rows.length > 0;
+}
+
+describe.if(DB_READY)('tool_bibliography_acquisition — the commit is ONE revertable run', () => {
+	beforeAll(async () => {
+		await dropSituation(SITUATION);
+		await ensureSituation(SITUATION);
+	}, 60000);
+
+	afterAll(async () => {
+		const bulkTable = (await getMatrixTableFromTipo('dd800')) as string;
+		for (const id of bulkProcessIds) {
+			await sql.unsafe(
+				`DELETE FROM "${bulkTable}" WHERE section_tipo = 'dd800' AND section_id = $1`,
+				[id],
+			);
+			await sql.unsafe(
+				`DELETE FROM matrix_time_machine WHERE section_tipo = 'dd800' AND section_id = $1`,
+				[id],
+			);
+		}
+		await sweepRecordActivityRows('dd800', bulkProcessIds);
+		expect(await countRecordActivityRows('dd800', bulkProcessIds)).toBe(0);
+		for (const [sectionTipo, ids] of Object.entries(made)) {
+			await sweepActivityRows(sectionTipo);
+			await sweepRecordActivityRows(sectionTipo, ids);
+			expect(await countActivityRows(sectionTipo)).toBe(0);
+			expect(await countRecordActivityRows(sectionTipo, ids)).toBe(0);
+		}
+		expect(await dropSituation(SITUATION)).toBe(0);
+		expect(await residueOf(SITUATION)).toBe(0);
+	});
+
+	test('every TM row of every record it wrote carries the ONE run id; the revert removes them', async () => {
+		const { results, bulk_process_id: run } = await commit([
+			{
+				publicationIdentifier: 'oai:zz.example:article/1',
+				title: 'Zz run publication',
+				pages: '1-10',
+				abstract: 'An abstract',
+				publisher: 'Zz Press',
+				seriesNumber: '7',
+				seriesName: 'Zz Run Series',
+				authors: ['Doe, Jane'],
+				publicationDate: '2020',
+				types: ['info:eu-repo/semantics/article'],
+				issn: '1234-5678',
+			},
+		]);
+		const [result] = results;
+		expect(result?.error).toBeNull();
+		expect(result?.skipped).toBe(false);
+		expect(result?.series_error).toBeNull();
+		expect(result?.author_errors).toEqual([]);
+		expect(result?.series_created).toBe(true);
+		// FLOOR: the commit wrote the fields and both link terms
+		expect(result?.fields_written).toEqual(
+			expect.arrayContaining([
+				T.code,
+				T.title,
+				T.typologyRelation,
+				T.standardNumberTypeRelation,
+				T.seriesRelation,
+				T.authorship,
+			]),
+		);
+		expect(run).toBeGreaterThan(0);
+		const bulkTable = (await getMatrixTableFromTipo('dd800')) as string;
+		const minted = (await sql.unsafe(
+			`SELECT count(*)::int AS n FROM "${bulkTable}" WHERE section_tipo = 'dd800' AND section_id = $1`,
+			[run],
+		)) as { n: number }[];
+		expect(minted[0]?.n).toBe(1);
+
+		const written: [string, number][] = [
+			[T.publication, result?.section_id as number],
+			[T.seriesSection, result?.series_section_id as number],
+			...(result?.author_section_ids ?? []).map((id): [string, number] => [T.peopleSection, id]),
+		];
+		expect(written.length, 'FLOOR: publication + series + one person').toBe(3);
+		for (const [sectionTipo, sectionId] of written) {
+			made[sectionTipo] = [...(made[sectionTipo] ?? []), sectionId];
+			const ids = await tmBulkIds(sectionTipo, sectionId);
+			expect(ids.length, `${sectionTipo}/${sectionId} has TM rows`).toBeGreaterThan(0); // FLOOR
+			expect(
+				ids.every((id) => id === run),
+				`${sectionTipo}/${sectionId}: ${ids}`,
+			).toBe(true);
+		}
+
+		const response = await toolTimeMachineBulkRevert(await contextFor({ bulk_process_id: run }));
+		expect(response.ok, JSON.stringify(response)).toBe(true);
+		bulkProcessIds.push(Number((response.data as { bulk_process_id: number }).bulk_process_id));
+		for (const [sectionTipo, sectionId] of written) {
+			expect(await exists(sectionTipo, sectionId), `${sectionTipo}/${sectionId} reverted`).toBe(
+				false,
+			);
+		}
+	}, 120000);
+
+	test('seam scope: a non-scratch, non-shipped target is refused before the work runs', async () => {
+		let ran = false;
+		const refusal = await withBibliographySeamForTests(
+			{ targets: { ...TARGETS, publication: 'dd128' } },
+			async () => {
+				ran = true;
+			},
+		).then(
+			() => 'ran',
+			(error: unknown) => (error as { code?: string }).code ?? String(error),
+		);
+		expect(refusal).toBe('internal.invariant');
+		expect(ran).toBe(false);
+		// control: the shipped targets, and the zz situation, run
+		expect(
+			await withBibliographySeamForTests(
+				{ targets: BIBLIOGRAPHY_ACQUISITION_TARGETS },
+				async () => 'ran',
+			),
+		).toBe('ran');
+		expect(await withBibliographySeamForTests({ targets: TARGETS }, async () => 'ran')).toBe('ran');
+		// the shipped `dd` tipos are the two match-only locator sections, nothing written
+		const ddTipos = Object.entries(BIBLIOGRAPHY_ACQUISITION_TARGETS)
+			.filter(([, tipo]) => tipo.startsWith('dd'))
+			.map(([field]) => field)
+			.sort();
+		expect(ddTipos).toEqual(['standardNumberTypeSection', 'typologySection']);
+	});
+});

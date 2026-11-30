@@ -45,54 +45,23 @@ import {
 	type AbstractSkip,
 	planAbstractLangs,
 } from './lib/domain/abstract_langs.ts';
-import {
-	CODE_TIPO,
-	claimPublicationCode,
-	claimSeriesName,
-	PUBLICATION_TIPO,
-	SERIES_NAME_TIPO,
-	SERIES_SECTION_TIPO,
-} from './lib/domain/publication_claim.ts';
+import { claimPublicationCode, claimSeriesName } from './lib/domain/publication_claim.ts';
+import { bibliographyTargets as T } from './lib/domain/targets.ts';
 import { parseDcDate, splitAuthorName } from './lib/extraction/parser-utils.ts';
 import { ojsOaiAdapter } from './lib/sources/ojs_oai/adapter.ts';
 import type { RawSource } from './lib/sources/types.ts';
 
-// PUBLICATION_TIPO (rsc205) / CODE_TIPO (rsc137, the dedup key) live with the code claim
-// (lib/domain/publication_claim.ts): the identity the mapped importers claim too.
-const TITLE_TIPO = 'rsc140'; // component_input_text, "Title"
-const AUTHORSHIP_RELATION_TIPO = 'rsc139'; // component_autocomplete_hi -> rsc197 (People)
-const PERSONAL_NAME_TIPO = 'rsc349'; // component_input_text, quick-paste author text
-const PAGES_TIPO = 'rsc223'; // component_input_text, "Pages. Physical description"
-const ABSTRACT_TIPO = 'rsc221'; // component_text_area, parent rsc397 "Other descriptions" -> rsc3
-const PUBLISHER_TIPO = 'rsc219'; // component_input_text, parent rsc129 (same group as Title)
-const SERIES_RELATION_TIPO = 'rsc211'; // component_portal -> rsc212 (Series), no autocomplete
-// UI config in the ontology - doesn't block a server-resolved write, same as
-// numisdata147/161 not depending on their own UI config either.
-const SERIES_NUMBER_TIPO = 'rsc384'; // component_input_text, "Serie/magazine/collection number"
-const PUBLICATION_DATE_TIPO = 'rsc224'; // component_date, date_mode: "range"
-const URL_TIPO = 'rsc217'; // component_iri
-const PDF_URI_TIPO = 'rsc668'; // component_iri
-const DOCUMENT_TIPO = 'rsc209'; // component_pdf, direct field on the Publication record itself
-
-// Thesaurus-backed (component_select -> dd810), unlike every other field here - match-only, same
-// spirit as the coin tool's Type linking. section_id=8 confirmed real: tool_import_zotero's own
-// production config maps CSL "article"/"article-journal" to it, and its dd812 label reads
-// "Artículo en revista científica" / "Scientific journal article" - exactly what dc:type's
-// "info:eu-repo/semantics/article" means.
-const TYPOLOGY_RELATION_TIPO = 'rsc138';
-const TYPOLOGY_SECTION_TIPO = 'dd810';
+// Every section/component tipo lives in ONE object (lib/domain/targets.ts — a gate rebinds it to a
+// zz situation); the code/series-name claims read the same object (publication_claim.ts).
+//
+// Match-only thesaurus terms (component_select -> dd810 / dd292), unlike every other field here -
+// same spirit as the coin tool's Type linking. dd810 section_id=8 confirmed real:
+// tool_import_zotero's own production config maps CSL "article"/"article-journal" to it, and its
+// dd812 label reads "Artículo en revista científica" / "Scientific journal article" - exactly what
+// dc:type's "info:eu-repo/semantics/article" means. dd292 section_id=2 confirmed the same way:
+// tool_import_zotero's config maps CSL "ISSN" to it, whose dd296 label reads "ISSN".
 const ARTICLE_TYPOLOGY_SECTION_ID = 8;
-
-// Same match-only pattern, confirmed the same way: tool_import_zotero's config maps CSL "ISSN" to
-// dd292 section_id=2, whose dd296 label reads "ISSN".
-const STANDARD_NUMBER_TIPO = 'rsc147'; // component_input_text, holds the ISBN/ISSN value itself
-const STANDARD_NUMBER_TYPE_RELATION_TIPO = 'rsc249';
-const STANDARD_NUMBER_TYPE_SECTION_TIPO = 'dd292';
 const ISSN_TYPE_SECTION_ID = 2;
-
-const PEOPLE_SECTION_TIPO = 'rsc197'; // also virtual (relations -> rsc75); same storage rule applies
-const PERSON_SURNAME_TIPO = 'rsc86';
-const PERSON_GIVEN_NAME_TIPO = 'rsc85';
 
 const RELATION_TYPE_LINK = 'dd151';
 const IMPORT_KEY_DIR = 'bibliography_acquisition';
@@ -395,13 +364,13 @@ async function findExistingPublication(
 	context: CommitContext,
 ): Promise<number | null> {
 	const sqo = sanitizeClientSqo({
-		section_tipo: [PUBLICATION_TIPO],
+		section_tipo: [T().publication],
 		limit: 1,
 		filter: {
 			$and: [
 				{
 					q: `==${identifier}`,
-					path: [{ section_tipo: PUBLICATION_TIPO, component_tipo: CODE_TIPO }],
+					path: [{ section_tipo: T().publication, component_tipo: T().code }],
 				},
 			],
 		},
@@ -420,13 +389,13 @@ async function findExistingPublication(
  * otherwise be one series; each candidate's own stored name is compared byte-exact (trimmed). */
 async function findExistingSeries(name: string, context: CommitContext): Promise<number | null> {
 	const sqo = sanitizeClientSqo({
-		section_tipo: [SERIES_SECTION_TIPO],
+		section_tipo: [T().seriesSection],
 		limit: LOOKALIKE_WINDOW,
 		filter: {
 			$and: [
 				{
 					q: `==${name}`,
-					path: [{ section_tipo: SERIES_SECTION_TIPO, component_tipo: SERIES_NAME_TIPO }],
+					path: [{ section_tipo: T().seriesSection, component_tipo: T().seriesName }],
 				},
 			],
 		},
@@ -436,11 +405,11 @@ async function findExistingSeries(name: string, context: CommitContext): Promise
 		section_id: number;
 	} & Record<string, unknown>)[];
 
-	const column = await dataColumnOf(SERIES_NAME_TIPO);
+	const column = await dataColumnOf(T().seriesName);
 	if (column === null) return null;
 	const wanted = name.trim();
 	for (const row of rows) {
-		if (storedTextMatches(row, column, SERIES_NAME_TIPO, wanted)) return row.section_id;
+		if (storedTextMatches(row, column, T().seriesName, wanted)) return row.section_id;
 	}
 	return null;
 }
@@ -493,8 +462,8 @@ async function findOrCreateSeries(
 		await claimSeriesName(name);
 		const existing = await findExistingSeries(name, context);
 		if (existing !== null) return { sectionId: existing, created: false };
-		const sectionId = await createSectionRecord(SERIES_SECTION_TIPO, ...runBirth(context));
-		await writeField(sectionId, SERIES_SECTION_TIPO, SERIES_NAME_TIPO, name, writerOf(context));
+		const sectionId = await createSectionRecord(T().seriesSection, ...runBirth(context));
+		await writeField(sectionId, T().seriesSection, T().seriesName, name, writerOf(context));
 		return { sectionId, created: true };
 	});
 }
@@ -506,8 +475,8 @@ async function linkSeries(
 	seriesSectionId: number,
 ): Promise<void> {
 	const save = await saveComponentData({
-		componentTipo: SERIES_RELATION_TIPO,
-		sectionTipo: PUBLICATION_TIPO,
+		componentTipo: T().seriesRelation,
+		sectionTipo: T().publication,
 		sectionId: publicationSectionId,
 		lang: NO_LANG,
 		userId: context.userId,
@@ -520,8 +489,8 @@ async function linkSeries(
 						id: 1,
 						type: RELATION_TYPE_LINK,
 						section_id: seriesSectionId,
-						section_tipo: SERIES_SECTION_TIPO,
-						from_component_tipo: SERIES_RELATION_TIPO,
+						section_tipo: T().seriesSection,
+						from_component_tipo: T().seriesRelation,
 					},
 				],
 			},
@@ -529,7 +498,7 @@ async function linkSeries(
 	});
 	if (!save.ok) {
 		throw new DedaloError('record.save_failed', {
-			coordinates: { component_tipo: SERIES_RELATION_TIPO, section_id: publicationSectionId },
+			coordinates: { component_tipo: T().seriesRelation, section_id: publicationSectionId },
 			cause: save,
 		});
 	}
@@ -547,7 +516,7 @@ async function linkFixedTerm(
 ): Promise<void> {
 	const save = await saveComponentData({
 		componentTipo,
-		sectionTipo: PUBLICATION_TIPO,
+		sectionTipo: T().publication,
 		sectionId: publicationSectionId,
 		lang: NO_LANG,
 		userId: context.userId,
@@ -630,17 +599,17 @@ async function findExistingPerson(
 	context: CommitContext,
 ): Promise<number | null> {
 	const sqo = sanitizeClientSqo({
-		section_tipo: [PEOPLE_SECTION_TIPO],
+		section_tipo: [T().peopleSection],
 		limit: LOOKALIKE_WINDOW,
 		filter: {
 			$and: [
 				{
 					q: `==${surname}`,
-					path: [{ section_tipo: PEOPLE_SECTION_TIPO, component_tipo: PERSON_SURNAME_TIPO }],
+					path: [{ section_tipo: T().peopleSection, component_tipo: T().personSurname }],
 				},
 				{
 					q: givenName === null ? '!*' : `==${givenName}`,
-					path: [{ section_tipo: PEOPLE_SECTION_TIPO, component_tipo: PERSON_GIVEN_NAME_TIPO }],
+					path: [{ section_tipo: T().peopleSection, component_tipo: T().personGivenName }],
 				},
 			],
 		},
@@ -650,16 +619,16 @@ async function findExistingPerson(
 		section_id: number;
 	} & Record<string, unknown>)[];
 
-	const surnameColumn = await dataColumnOf(PERSON_SURNAME_TIPO);
-	const givenNameColumn = await dataColumnOf(PERSON_GIVEN_NAME_TIPO);
+	const surnameColumn = await dataColumnOf(T().personSurname);
+	const givenNameColumn = await dataColumnOf(T().personGivenName);
 	if (surnameColumn === null || givenNameColumn === null) return null;
 
 	const wantedSurname = surname.trim();
 	const wantedGivenName = (givenName ?? '').trim();
 	for (const row of rows) {
 		if (
-			storedTextMatches(row, surnameColumn, PERSON_SURNAME_TIPO, wantedSurname) &&
-			storedTextMatches(row, givenNameColumn, PERSON_GIVEN_NAME_TIPO, wantedGivenName)
+			storedTextMatches(row, surnameColumn, T().personSurname, wantedSurname) &&
+			storedTextMatches(row, givenNameColumn, T().personGivenName, wantedGivenName)
 		) {
 			return row.section_id;
 		}
@@ -685,19 +654,13 @@ async function findOrCreatePerson(
 		);
 		const existing = await findExistingPerson(surname, givenName, context);
 		if (existing !== null) return { sectionId: existing, created: false };
-		const sectionId = await createSectionRecord(PEOPLE_SECTION_TIPO, ...runBirth(context));
-		await writeField(
-			sectionId,
-			PEOPLE_SECTION_TIPO,
-			PERSON_SURNAME_TIPO,
-			surname,
-			writerOf(context),
-		);
+		const sectionId = await createSectionRecord(T().peopleSection, ...runBirth(context));
+		await writeField(sectionId, T().peopleSection, T().personSurname, surname, writerOf(context));
 		if (givenName !== null) {
 			await writeField(
 				sectionId,
-				PEOPLE_SECTION_TIPO,
-				PERSON_GIVEN_NAME_TIPO,
+				T().peopleSection,
+				T().personGivenName,
 				givenName,
 				writerOf(context),
 			);
@@ -715,8 +678,8 @@ async function linkAuthors(
 	personSectionIds: number[],
 ): Promise<void> {
 	const save = await saveComponentData({
-		componentTipo: AUTHORSHIP_RELATION_TIPO,
-		sectionTipo: PUBLICATION_TIPO,
+		componentTipo: T().authorship,
+		sectionTipo: T().publication,
 		sectionId: publicationSectionId,
 		lang: NO_LANG,
 		userId: context.userId,
@@ -728,15 +691,15 @@ async function linkAuthors(
 					id: index + 1,
 					type: RELATION_TYPE_LINK,
 					section_id: personSectionId,
-					section_tipo: PEOPLE_SECTION_TIPO,
-					from_component_tipo: AUTHORSHIP_RELATION_TIPO,
+					section_tipo: T().peopleSection,
+					from_component_tipo: T().authorship,
 				})),
 			},
 		],
 	});
 	if (!save.ok) {
 		throw new DedaloError('record.save_failed', {
-			coordinates: { component_tipo: AUTHORSHIP_RELATION_TIPO, section_id: publicationSectionId },
+			coordinates: { component_tipo: T().authorship, section_id: publicationSectionId },
 			cause: save,
 		});
 	}
@@ -828,7 +791,7 @@ async function importDocumentForPublication(
 		};
 	}
 	const bytes = pdfResponse.bytes;
-	const fileName = `${PUBLICATION_TIPO}_${sectionId}.pdf`;
+	const fileName = `${T().publication}_${sectionId}.pdf`;
 
 	const staged = receiveUpload(
 		{
@@ -854,8 +817,8 @@ async function importDocumentForPublication(
 
 	const spec = requireMediaSpec('component_pdf');
 	const { identity, pathOpts } = await resolveMediaToolContext({
-		component_tipo: DOCUMENT_TIPO,
-		section_tipo: PUBLICATION_TIPO,
+		component_tipo: T().document,
+		section_tipo: T().publication,
 		section_id: sectionId,
 	});
 	// THE ingest door: ingest, persist, then the deferred jobs (ingest_and_persist.ts).
@@ -1030,7 +993,7 @@ async function commitOnePublication(
 		if (existingSectionId !== null) {
 			return {
 				publication_identifier: p.publicationIdentifier,
-				section_tipo: PUBLICATION_TIPO,
+				section_tipo: T().publication,
 				section_id: existingSectionId,
 				error: null,
 				skipped: true,
@@ -1056,7 +1019,7 @@ async function commitOnePublication(
 	// find-or-create run in their own locked transactions and return ids, and the PDF URL may need
 	// a network fetch, which must never hold a transaction open. The links themselves are then
 	// written INSIDE the birth transaction. They used to be written after it committed, a window in
-	// which a curator's edit to SERIES_RELATION_TIPO / AUTHORSHIP_RELATION_TIPO / PDF_URI_TIPO on
+	// which a curator's edit to the series / authorship / PDF URI links on
 	// the fresh record would have been replaced. HONEST LIMIT: a Series/Person created here stays
 	// when the birth transaction then rolls back or finds a concurrent duplicate - a well-formed
 	// find-or-create record the next import reuses, never a half-written one.
@@ -1085,20 +1048,20 @@ async function commitOnePublication(
 			}
 		}
 
-		const newSectionId = await createSectionRecord(PUBLICATION_TIPO, ...runBirth(context));
+		const newSectionId = await createSectionRecord(T().publication, ...runBirth(context));
 		const written: string[] = [];
 
 		if (identifier !== null) {
-			await writeField(newSectionId, PUBLICATION_TIPO, CODE_TIPO, identifier, writerOf(context));
-			written.push(CODE_TIPO);
+			await writeField(newSectionId, T().publication, T().code, identifier, writerOf(context));
+			written.push(T().code);
 		}
 		if (typeof p.title === 'string' && p.title.trim() !== '') {
-			await writeField(newSectionId, PUBLICATION_TIPO, TITLE_TIPO, p.title, writerOf(context));
-			written.push(TITLE_TIPO);
+			await writeField(newSectionId, T().publication, T().title, p.title, writerOf(context));
+			written.push(T().title);
 		}
 		if (typeof p.pages === 'string' && p.pages.trim() !== '') {
-			await writeField(newSectionId, PUBLICATION_TIPO, PAGES_TIPO, p.pages, writerOf(context));
-			written.push(PAGES_TIPO);
+			await writeField(newSectionId, T().publication, T().pages, p.pages, writerOf(context));
+			written.push(T().pages);
 		}
 		// rsc221 is a component_text_area (stores HTML) - Cheerio's own .text() decodes entities, so
 		// writing the plain text straight in makes e.g. "p < 0.05 &" invalid markup the moment the
@@ -1123,67 +1086,67 @@ async function commitOnePublication(
 		for (const variant of abstractPlan.writes) {
 			await writeField(
 				newSectionId,
-				PUBLICATION_TIPO,
-				ABSTRACT_TIPO,
+				T().publication,
+				T().abstract,
 				textAsParagraph(variant.text),
 				writerOf(context),
 				variant.lang,
 			);
 			abstractWritten = true;
 		}
-		if (abstractWritten) written.push(ABSTRACT_TIPO);
+		if (abstractWritten) written.push(T().abstract);
 		if (typeof p.publisher === 'string' && p.publisher.trim() !== '') {
 			await writeField(
 				newSectionId,
-				PUBLICATION_TIPO,
-				PUBLISHER_TIPO,
+				T().publication,
+				T().publisher,
 				p.publisher,
 				writerOf(context),
 			);
-			written.push(PUBLISHER_TIPO);
+			written.push(T().publisher);
 		}
 		if (typeof p.seriesNumber === 'string' && p.seriesNumber.trim() !== '') {
 			await writeField(
 				newSectionId,
-				PUBLICATION_TIPO,
-				SERIES_NUMBER_TIPO,
+				T().publication,
+				T().seriesNumber,
 				p.seriesNumber,
 				writerOf(context),
 			);
-			written.push(SERIES_NUMBER_TIPO);
+			written.push(T().seriesNumber);
 		}
 		if (typeof p.landingPageUrl === 'string' && p.landingPageUrl.trim() !== '') {
 			await writeIriField(
 				newSectionId,
-				PUBLICATION_TIPO,
-				URL_TIPO,
+				T().publication,
+				T().url,
 				p.landingPageUrl,
 				publicationTitle,
 				writerOf(context),
 			);
-			written.push(URL_TIPO);
+			written.push(T().url);
 		}
 		if (authors.length > 0) {
 			await writeField(
 				newSectionId,
-				PUBLICATION_TIPO,
-				PERSONAL_NAME_TIPO,
+				T().publication,
+				T().personalName,
 				authors.join('; '),
 				writerOf(context),
 			);
-			written.push(PERSONAL_NAME_TIPO);
+			written.push(T().personalName);
 		}
 		const parsedDate =
 			typeof p.publicationDate === 'string' ? parseDcDate(p.publicationDate) : null;
 		if (parsedDate !== null) {
 			await writeDateField(
 				newSectionId,
-				PUBLICATION_TIPO,
-				PUBLICATION_DATE_TIPO,
+				T().publication,
+				T().publicationDate,
 				parsedDate,
 				writerOf(context),
 			);
-			written.push(PUBLICATION_DATE_TIPO);
+			written.push(T().publicationDate);
 		}
 		const types = Array.isArray(p.types)
 			? p.types.filter((t): t is string => typeof t === 'string')
@@ -1192,49 +1155,49 @@ async function commitOnePublication(
 			await linkFixedTerm(
 				context,
 				newSectionId,
-				TYPOLOGY_RELATION_TIPO,
-				TYPOLOGY_SECTION_TIPO,
+				T().typologyRelation,
+				T().typologySection,
 				ARTICLE_TYPOLOGY_SECTION_ID,
 			);
-			written.push(TYPOLOGY_RELATION_TIPO);
+			written.push(T().typologyRelation);
 		}
 		if (typeof p.issn === 'string' && p.issn.trim() !== '') {
 			await writeField(
 				newSectionId,
-				PUBLICATION_TIPO,
-				STANDARD_NUMBER_TIPO,
+				T().publication,
+				T().standardNumber,
 				p.issn,
 				writerOf(context),
 			);
-			written.push(STANDARD_NUMBER_TIPO);
+			written.push(T().standardNumber);
 			await linkFixedTerm(
 				context,
 				newSectionId,
-				STANDARD_NUMBER_TYPE_RELATION_TIPO,
-				STANDARD_NUMBER_TYPE_SECTION_TIPO,
+				T().standardNumberTypeRelation,
+				T().standardNumberTypeSection,
 				ISSN_TYPE_SECTION_ID,
 			);
-			written.push(STANDARD_NUMBER_TYPE_RELATION_TIPO);
+			written.push(T().standardNumberTypeRelation);
 		}
 		if (seriesResolution.series !== null) {
 			await linkSeries(context, newSectionId, seriesResolution.series.sectionId);
-			written.push(SERIES_RELATION_TIPO);
+			written.push(T().seriesRelation);
 		}
 		if (authorResolution.sectionIds.length > 0) {
 			await linkAuthors(context, newSectionId, authorResolution.sectionIds);
-			written.push(AUTHORSHIP_RELATION_TIPO);
+			written.push(T().authorship);
 		}
 		if (pdfResolution.url !== null) {
 			// Written even when the byte download later fails: the URL is what the source states.
 			await writeIriField(
 				newSectionId,
-				PUBLICATION_TIPO,
-				PDF_URI_TIPO,
+				T().publication,
+				T().pdfUri,
 				pdfResolution.url,
 				publicationTitle,
 				writerOf(context),
 			);
-			written.push(PDF_URI_TIPO);
+			written.push(T().pdfUri);
 		}
 		return {
 			created: true as const,
@@ -1247,7 +1210,7 @@ async function commitOnePublication(
 	if (!coreResult.created) {
 		return {
 			publication_identifier: p.publicationIdentifier,
-			section_tipo: PUBLICATION_TIPO,
+			section_tipo: T().publication,
 			section_id: coreResult.sectionId,
 			error: null,
 			skipped: true,
@@ -1279,7 +1242,7 @@ async function commitOnePublication(
 
 	return {
 		publication_identifier: p.publicationIdentifier,
-		section_tipo: PUBLICATION_TIPO,
+		section_tipo: T().publication,
 		section_id: sectionId,
 		error: null,
 		skipped: false,
@@ -1324,7 +1287,7 @@ async function commitPublications(context: CommitContext): Promise<ToolResponse>
 	// RCX-146: the batch is ONE bulk run — a dd800 minted before the first write, every create /
 	// save of every publication (and its series / authors) carries its id, so the run can be
 	// listed and reverted as a whole.
-	const bulkProcessId = await createBulkProcessRecord(PUBLICATION_TIPO, context.userId, {
+	const bulkProcessId = await createBulkProcessRecord(T().publication, context.userId, {
 		bulkLabel: `Bibliography acquisition: ${publications.length} publication(s)`,
 	});
 	const run: CommitContext = { ...context, bulkProcessId };
@@ -1355,7 +1318,7 @@ async function commitPublications(context: CommitContext): Promise<ToolResponse>
 			} catch (error) {
 				results.push({
 					publication_identifier: p.publicationIdentifier,
-					section_tipo: PUBLICATION_TIPO,
+					section_tipo: T().publication,
 					section_id: null,
 					error: toErrorBody(toDedaloError(error)),
 					skipped: false,
@@ -1390,7 +1353,7 @@ export const tool: ToolServerModule = {
 		preview_url: {
 			permission: 'targets',
 			minLevel: 1,
-			targets: () => [{ section_tipo: PUBLICATION_TIPO }],
+			targets: () => [{ section_tipo: T().publication }],
 			handler: previewUrl,
 		},
 		// Same gate - no network request (parses HTML/XML the operator already fetched), but still
@@ -1398,7 +1361,7 @@ export const tool: ToolServerModule = {
 		preview_html: {
 			permission: 'targets',
 			minLevel: 1,
-			targets: () => [{ section_tipo: PUBLICATION_TIPO }],
+			targets: () => [{ section_tipo: T().publication }],
 			handler: previewHtml,
 		},
 		// 'targets' (not 'section'): the handler always writes rsc205/rsc197/
@@ -1413,28 +1376,28 @@ export const tool: ToolServerModule = {
 			permission: 'targets',
 			minLevel: 2,
 			targets: () => [
-				{ section_tipo: PUBLICATION_TIPO },
-				{ section_tipo: PUBLICATION_TIPO, tipo: CODE_TIPO },
-				{ section_tipo: PUBLICATION_TIPO, tipo: TITLE_TIPO },
-				{ section_tipo: PUBLICATION_TIPO, tipo: PAGES_TIPO },
-				{ section_tipo: PUBLICATION_TIPO, tipo: ABSTRACT_TIPO },
-				{ section_tipo: PUBLICATION_TIPO, tipo: PUBLISHER_TIPO },
-				{ section_tipo: PUBLICATION_TIPO, tipo: SERIES_NUMBER_TIPO },
-				{ section_tipo: PUBLICATION_TIPO, tipo: URL_TIPO },
-				{ section_tipo: PUBLICATION_TIPO, tipo: PERSONAL_NAME_TIPO },
-				{ section_tipo: PUBLICATION_TIPO, tipo: PUBLICATION_DATE_TIPO },
-				{ section_tipo: PUBLICATION_TIPO, tipo: TYPOLOGY_RELATION_TIPO },
-				{ section_tipo: PUBLICATION_TIPO, tipo: STANDARD_NUMBER_TIPO },
-				{ section_tipo: PUBLICATION_TIPO, tipo: STANDARD_NUMBER_TYPE_RELATION_TIPO },
-				{ section_tipo: PUBLICATION_TIPO, tipo: SERIES_RELATION_TIPO },
-				{ section_tipo: PUBLICATION_TIPO, tipo: AUTHORSHIP_RELATION_TIPO },
-				{ section_tipo: PUBLICATION_TIPO, tipo: PDF_URI_TIPO },
-				{ section_tipo: PUBLICATION_TIPO, tipo: DOCUMENT_TIPO },
-				{ section_tipo: PEOPLE_SECTION_TIPO },
-				{ section_tipo: PEOPLE_SECTION_TIPO, tipo: PERSON_SURNAME_TIPO },
-				{ section_tipo: PEOPLE_SECTION_TIPO, tipo: PERSON_GIVEN_NAME_TIPO },
-				{ section_tipo: SERIES_SECTION_TIPO },
-				{ section_tipo: SERIES_SECTION_TIPO, tipo: SERIES_NAME_TIPO },
+				{ section_tipo: T().publication },
+				{ section_tipo: T().publication, tipo: T().code },
+				{ section_tipo: T().publication, tipo: T().title },
+				{ section_tipo: T().publication, tipo: T().pages },
+				{ section_tipo: T().publication, tipo: T().abstract },
+				{ section_tipo: T().publication, tipo: T().publisher },
+				{ section_tipo: T().publication, tipo: T().seriesNumber },
+				{ section_tipo: T().publication, tipo: T().url },
+				{ section_tipo: T().publication, tipo: T().personalName },
+				{ section_tipo: T().publication, tipo: T().publicationDate },
+				{ section_tipo: T().publication, tipo: T().typologyRelation },
+				{ section_tipo: T().publication, tipo: T().standardNumber },
+				{ section_tipo: T().publication, tipo: T().standardNumberTypeRelation },
+				{ section_tipo: T().publication, tipo: T().seriesRelation },
+				{ section_tipo: T().publication, tipo: T().authorship },
+				{ section_tipo: T().publication, tipo: T().pdfUri },
+				{ section_tipo: T().publication, tipo: T().document },
+				{ section_tipo: T().peopleSection },
+				{ section_tipo: T().peopleSection, tipo: T().personSurname },
+				{ section_tipo: T().peopleSection, tipo: T().personGivenName },
+				{ section_tipo: T().seriesSection },
+				{ section_tipo: T().seriesSection, tipo: T().seriesName },
 			],
 			handler: commitPublications,
 		},
@@ -1445,6 +1408,6 @@ export const tool: ToolServerModule = {
 	backgroundLanes: { preview_url: 'maintenance', commit_publications: 'media' },
 	// rsc3 covered too in case the resolved/real tipo is what reaches isAvailable instead of rsc205.
 	isAvailable: (availabilityContext) =>
-		availabilityContext.sectionTipo === PUBLICATION_TIPO ||
+		availabilityContext.sectionTipo === T().publication ||
 		availabilityContext.sectionTipo === 'rsc3',
 };

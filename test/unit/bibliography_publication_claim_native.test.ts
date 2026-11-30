@@ -229,7 +229,7 @@ describe('RCD-22 sibling: the acquisition and the importers share one code claim
 		expect(tx).toBeGreaterThan(0);
 		const claim = body.indexOf('await claimPublicationCode(identifier);', tx);
 		const recheck = body.indexOf('await findExistingPublication(identifier, context);', tx);
-		const create = body.indexOf('await createSectionRecord(PUBLICATION_TIPO', tx);
+		const create = body.indexOf('await createSectionRecord(T().publication', tx);
 		expect(claim).toBeGreaterThan(tx);
 		expect(recheck).toBeGreaterThan(claim);
 		expect(create).toBeGreaterThan(recheck);
@@ -278,7 +278,7 @@ describe('Series twin: the acquisition and the Zotero container-title link share
 		expect(tx).toBeGreaterThan(0);
 		const claim = body.indexOf('await claimSeriesName(name);', tx);
 		const recheck = body.indexOf('await findExistingSeries(name, context);', tx);
-		const create = body.indexOf('await createSectionRecord(SERIES_SECTION_TIPO', tx);
+		const create = body.indexOf('await createSectionRecord(T().seriesSection', tx);
 		expect(claim).toBeGreaterThan(tx);
 		expect(recheck).toBeGreaterThan(claim);
 		expect(create).toBeGreaterThan(recheck);

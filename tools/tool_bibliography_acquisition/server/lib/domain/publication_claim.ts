@@ -20,7 +20,10 @@
 import { claimSpellings } from '../../../../../src/core/tools/import_code_lookup.ts';
 import { lockCodeClaim } from '../../../../../src/core/tools/import_execute.ts';
 import { lockRecordName } from '../../../../../src/core/tools/import_link.ts';
+import { bibliographyTargets } from './targets.ts';
 
+// The shipped identity the importers claim (BIBLIOGRAPHY_ACQUISITION_TARGETS holds the same
+// values; the claims below read the targets in force, so a gate's zz situation claims its own).
 // rsc205 is a VIRTUAL section (relations -> rsc3) but real records are stamped section_tipo='rsc205'
 // itself, not rsc3 - confirmed against rsc170 (the coin tool's own virtual image section), whose
 // 1,820 real rows all carry section_tipo='rsc170'.
@@ -35,14 +38,19 @@ export const SERIES_NAME_TIPO = 'rsc214'; // the name the Zotero container-title
 
 /** Claim `identifier` as the Code of a Publication about to be created — the importers' claim. */
 export async function claimPublicationCode(identifier: string): Promise<void> {
+	const targets = bibliographyTargets();
 	await lockCodeClaim({
-		sectionTipo: PUBLICATION_TIPO,
-		componentTipo: CODE_TIPO,
+		sectionTipo: targets.publication,
+		componentTipo: targets.code,
 		codes: claimSpellings(identifier),
 	});
 }
 
 /** Claim `name` as the name of a Series about to be created — the importers' link lock. */
 export async function claimSeriesName(name: string): Promise<void> {
-	await lockRecordName({ sectionTipo: SERIES_SECTION_TIPO, componentTipo: SERIES_NAME_TIPO }, name);
+	const targets = bibliographyTargets();
+	await lockRecordName(
+		{ sectionTipo: targets.seriesSection, componentTipo: targets.seriesName },
+		name,
+	);
 }
