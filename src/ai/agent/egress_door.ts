@@ -46,7 +46,7 @@
  * invalidates every seal, which costs an external conversation its earlier
  * answers (they become placeholders) — the fail-closed side.
  *
- * Gate: test/unit/agent_egress_door_native.test.ts.
+ * Gate: test/unit/agent_egress_door.test.ts.
  */
 
 import { createHmac, timingSafeEqual } from 'node:crypto';

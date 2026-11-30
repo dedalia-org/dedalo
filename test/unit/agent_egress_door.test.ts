@@ -16,7 +16,10 @@
  * Pure: a scripted provider, opaque tipos, no DB, no network.
  */
 
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, spyOn, test } from 'bun:test';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { AnthropicProvider } from '../../src/ai/agent/anthropic_provider.ts';
 import type { AgentEgressOptions } from '../../src/ai/agent/egress.ts';
 import {
 	historyEntries,
@@ -209,24 +212,86 @@ describe('the judge refuses by construction', () => {
 		expect(code).toBe('mcp.egress_restricted');
 	});
 
-	test('a real provider refuses a request the judge did not produce — no byte sent', async () => {
-		let fetched = false;
-		const provider = new OpenAiCompatProvider({
-			endpoint: 'http://127.0.0.1:1/v1',
-			model: 'm',
-			fetchImpl: (async () => {
-				fetched = true;
-				return new Response('{}');
-			}) as unknown as typeof fetch,
-		});
-		const unjudged = { system: 's', tools: [], transcript: [q()] } as unknown as JudgedTurnRequest;
-		let code: string | undefined;
-		try {
-			await provider.createTurn(unjudged);
-		} catch (error) {
-			code = codeOf(error);
+	// EVERY real provider, derived from the source: a class that `implements
+	// AgentLlmProvider` under src/ must have a factory here, so a new provider
+	// without this leg is red. Each is built with a transport that records any
+	// byte it would send (its own fetch seam, and the process fetch).
+	const SRC = join(import.meta.dir, '..', '..', 'src');
+	const FAKE_KEY_ENV = 'ZZ_EGRESS_DOOR_FAKE_KEY';
+	const REAL_PROVIDERS: Record<string, (sent: () => void) => AgentLlmProvider> = {
+		OpenAiCompatProvider: (sent) =>
+			new OpenAiCompatProvider({
+				endpoint: 'http://127.0.0.1:1/v1',
+				model: 'm',
+				fetchImpl: (async () => {
+					sent();
+					return new Response('{}');
+				}) as unknown as typeof fetch,
+			}),
+		AnthropicProvider: (sent) => {
+			const provider = new AnthropicProvider({ apiKeyEnvKey: FAKE_KEY_ENV, model: 'm' });
+			// The SDK client is the only way out: a recording stand-in.
+			(provider as unknown as { client: unknown }).client = {
+				messages: {
+					stream: () => {
+						sent();
+						throw new Error('unreachable: the door must refuse first');
+					},
+				},
+			};
+			return provider;
+		},
+	};
+
+	function providerClassesInSource(): string[] {
+		const found: string[] = [];
+		for (const entry of readdirSync(SRC, { recursive: true }).map(String)) {
+			if (!entry.endsWith('.ts')) continue;
+			const text = readFileSync(join(SRC, entry), 'utf8');
+			for (const match of text.matchAll(
+				/class\s+(\w+)[^{]*\bimplements\s+[^{]*\bAgentLlmProvider\b/g,
+			)) {
+				found.push(match[1] as string);
+			}
 		}
-		expect(code).toBe('internal.invariant');
-		expect(fetched).toBe(false);
+		return found.sort();
+	}
+
+	test('the provider census sees every real provider (and has a floor)', () => {
+		const classes = providerClassesInSource();
+		expect(classes.length).toBeGreaterThanOrEqual(2);
+		expect(classes).toEqual(Object.keys(REAL_PROVIDERS).sort());
 	});
+
+	for (const name of Object.keys(REAL_PROVIDERS)) {
+		test(`${name} refuses a request the judge did not produce — no byte sent`, async () => {
+			process.env[FAKE_KEY_ENV] = 'zz-not-a-key';
+			let sent = false;
+			const globalFetch = spyOn(globalThis, 'fetch').mockImplementation((async () => {
+				sent = true;
+				return new Response('{}');
+			}) as unknown as typeof fetch);
+			try {
+				const provider = (REAL_PROVIDERS[name] as (sent: () => void) => AgentLlmProvider)(() => {
+					sent = true;
+				});
+				const unjudged = {
+					system: 's',
+					tools: [],
+					transcript: [q()],
+				} as unknown as JudgedTurnRequest;
+				let code: string | undefined;
+				try {
+					await provider.createTurn(unjudged);
+				} catch (error) {
+					code = codeOf(error);
+				}
+				expect(code).toBe('internal.invariant');
+				expect(sent).toBe(false);
+			} finally {
+				globalFetch.mockRestore();
+				delete process.env[FAKE_KEY_ENV];
+			}
+		});
+	}
 });
