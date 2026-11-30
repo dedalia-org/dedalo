@@ -38,3 +38,11 @@
     widget door's refusal, yields that id's label; a label for every id, read from the imported
     table), `image_update_request_native` (nightly → `nightly_image`, each data-version verdict
     → its id).
+- **Addendum 2026-11-30 (W9 review4 #4/#6):** the closed id set is now TYPED — `IMAGE_REQUEST_REFUSALS`
+  is `Record<ImageRequestRefusal | CancelRefusal, string>` and `imageRequestRefusal(reason)` takes that
+  union, so a producer id without a row (and so without a label row the render gate walks) fails `tsc`.
+  The data-version ids are DERIVED: `DataVersionRefusal = data_version_${Exclude<DataVersionStateName,'ok'>}`,
+  mapped exhaustively; a door rule outside that set is no longer narrowed into `data_version_unknown`
+  (another verdict's remedy) — it throws `internal.invariant` (coordinates: module, rule). Gate:
+  image_update_request_native walks every refused verdict (pending/ahead/unreachable/unknown) and pins
+  the walk equal to `DATA_VERSION_REFUSAL_IDS`.

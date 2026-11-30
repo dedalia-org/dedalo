@@ -483,7 +483,10 @@ export async function writeRequest(
 		: { ok: false, reason: 'request_pending' };
 }
 
-export type CancelResult = { ok: true } | { ok: false; reason: 'request_claimed' | 'no_request' };
+/** Why a cancel is refused — part of the closed refusal id set (update_code.ts IMAGE_REQUEST_REFUSALS). */
+export type CancelRefusal = 'request_claimed' | 'no_request';
+
+export type CancelResult = { ok: true } | { ok: false; reason: CancelRefusal };
 
 /** Remove an UNCLAIMED request. A claimed one is already running on the host. */
 export function cancelRequest(dir: string = imageUpdateDir()): CancelResult {

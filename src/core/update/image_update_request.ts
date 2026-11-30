@@ -49,6 +49,7 @@ import { randomUUID } from 'node:crypto';
 import { projectRoot } from '../../config/env.ts';
 import { DedaloError, isDedaloError } from '../errors/index.ts';
 import { type Principal, SUPERUSER_ID } from '../security/permissions.ts';
+import type { DataVersionStateName } from './boot_state.ts';
 import { DEDALO_ENGINE_VERSION } from './build_stamp.ts';
 import { type DeploymentChannel, detectDeploymentChannel } from './channel.ts';
 import {
@@ -76,19 +77,27 @@ export type ImageRequestRefusal =
 	| 'nightly_image'
 	| DataVersionRefusal;
 
-/** The data-version door's refusal, one id per verdict (each says its own remedy). */
-export type DataVersionRefusal =
-	| 'data_version_pending'
-	| 'data_version_ahead'
-	| 'data_version_unreachable'
-	| 'data_version_unknown';
+/**
+ * The data-version door's refusal, one id per verdict (each says its own
+ * remedy) — DERIVED from the verdict type (W9 review4 #6): a new verdict is a
+ * new id, and the exhaustive map below fails `tsc` until it is named.
+ */
+export type DataVersionRefusal = `data_version_${Exclude<DataVersionStateName, 'ok'>}`;
 
-const DATA_VERSION_REFUSALS: ReadonlySet<string> = new Set<DataVersionRefusal>([
-	'data_version_pending',
-	'data_version_ahead',
-	'data_version_unreachable',
-	'data_version_unknown',
-]);
+/** Every refused verdict → its id (exhaustive: a missing verdict is a type error). */
+const DATA_VERSION_REFUSALS: Readonly<
+	Record<Exclude<DataVersionStateName, 'ok'>, DataVersionRefusal>
+> = Object.freeze({
+	pending: 'data_version_pending',
+	ahead: 'data_version_ahead',
+	unreachable: 'data_version_unreachable',
+	unknown: 'data_version_unknown',
+});
+
+/** The closed data-version ids, from the map (the gate walks them). */
+export const DATA_VERSION_REFUSAL_IDS: readonly DataVersionRefusal[] = Object.freeze(
+	Object.values(DATA_VERSION_REFUSALS),
+);
 
 export type ImageRequestResult =
 	| { ok: true; request: PendingRequestView }
@@ -260,10 +269,19 @@ async function dataVersionRefusal(seams: ImageRequestSeams): Promise<ImageReques
 	}
 }
 
-/** The door's rule IS the id (data_version_<state>); an unknown rule is the unknown state. */
+/**
+ * The door's rule IS the id (data_version_<state>). A rule outside the closed
+ * set is an engine defect (the door and this map disagree) — thrown, never
+ * narrowed into another verdict's id and remedy (W9 review4 #6).
+ */
 function dataVersionRefusalId(coordinates: unknown): DataVersionRefusal {
 	const rule = String((coordinates as { rule?: unknown } | undefined)?.rule ?? '');
-	return DATA_VERSION_REFUSALS.has(rule) ? (rule as DataVersionRefusal) : 'data_version_unknown';
+	if ((DATA_VERSION_REFUSAL_IDS as readonly string[]).includes(rule))
+		return rule as DataVersionRefusal;
+	throw new DedaloError('internal.invariant', {
+		message: `image update request: the data-version door refused with rule '${rule}', which names no data_version_<state> id`,
+		coordinates: { module: 'core/update/image_update_request.ts', rule },
+	});
 }
 
 /**

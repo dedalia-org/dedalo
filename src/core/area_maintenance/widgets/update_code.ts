@@ -19,6 +19,8 @@
 import { config } from '../../../config/config.ts';
 import { DedaloError } from '../../errors/index.ts';
 import type { Principal } from '../../security/permissions.ts';
+import type { CancelRefusal } from '../../update/image_update_channel.ts';
+import type { ImageRequestRefusal } from '../../update/image_update_request.ts';
 import {
 	engineDenied,
 	fromEnvelope,
@@ -26,6 +28,9 @@ import {
 	type WidgetModule,
 	type WidgetResponse,
 } from './support.ts';
+
+/** Every refusal id the request and cancel doors return (W9 review4 #4: the table is keyed by it). */
+export type ImageRefusalId = ImageRequestRefusal | CancelRefusal;
 
 /**
  * The operator sentence of each request refusal — THE closed id set
@@ -36,7 +41,7 @@ import {
  * situations are distinct ids, so a label never gives another one's remedy
  * (W9 review3 #4: a nightly target and each data-version verdict).
  */
-export const IMAGE_REQUEST_REFUSALS: Readonly<Record<string, string>> = Object.freeze({
+export const IMAGE_REQUEST_REFUSALS: Readonly<Record<ImageRefusalId, string>> = Object.freeze({
 	not_image_channel:
 		'Error. This installation does not run from a container image; update it with the code update.',
 	host_updater_not_alive:
@@ -66,7 +71,11 @@ export const IMAGE_REQUEST_REFUSALS: Readonly<Record<string, string>> = Object.f
  * log-only coordinate (W9 review S2-4: coordinates were the only carrier, and
  * they never serialize).
  */
-export function imageRequestRefusal(reason: string, walk?: string, message?: string): DedaloError {
+export function imageRequestRefusal(
+	reason: ImageRefusalId,
+	walk?: string,
+	message?: string,
+): DedaloError {
 	// The refusal's own sentence (the door's: a nightly names its tag, a data-version
 	// verdict its versions) wins over the generic line for its id.
 	return new DedaloError('update.image_request_refused', {

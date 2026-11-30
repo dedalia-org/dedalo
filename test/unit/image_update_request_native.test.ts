@@ -369,6 +369,8 @@ describe("RCX-150: the image request asks the tree swap's data-version door (U-0
 	const cases: [string, () => Promise<number[]>][] = [
 		['pending', async () => [major as number, minor as number, (patch as number) - 1]],
 		['ahead', async () => [major as number, minor as number, (patch as number) + 1]],
+		// a database from a major no catalog walk starts at (below the lowest reachable one)
+		['unreachable', async () => [1, 0, 0]],
 		[
 			'unknown',
 			async () => {
@@ -391,6 +393,15 @@ describe("RCX-150: the image request asks the tree swap's data-version door (U-0
 			expect(requestFiles(dir)).toEqual([]);
 		});
 	}
+
+	test('W9 review4 #6: the cases walk EVERY refused verdict — each id derived from the verdict type', async () => {
+		const { DATA_VERSION_REFUSAL_IDS } = await import(
+			'../../src/core/update/image_update_request.ts'
+		);
+		expect(cases.map(([state]) => `data_version_${state}`).sort()).toEqual(
+			[...DATA_VERSION_REFUSAL_IDS].sort(),
+		);
+	});
 
 	test('current: the request is written (control)', async () => {
 		const m = await modules();

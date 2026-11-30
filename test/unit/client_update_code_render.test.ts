@@ -1501,7 +1501,7 @@ describe('image request refusal: the panel words the serialized id', () => {
 
 	test('every closed id, through the converter, is worded by ITS label — never the English fallback', () => {
 		expect(fn, 'image_refusal_text moved — update this gate').toBeDefined();
-		const ids = Object.keys(IMAGE_REQUEST_REFUSALS);
+		const ids = Object.keys(IMAGE_REQUEST_REFUSALS) as (keyof typeof IMAGE_REQUEST_REFUSALS)[];
 		expect(ids.length).toBeGreaterThan(0);
 		for (const id of ids) {
 			expect({ id, text: image_refusal_text(bodyOf(imageRequestRefusal(id))) }).toEqual({
@@ -1522,7 +1522,7 @@ describe('image request refusal: the panel words the serialized id', () => {
 			),
 		).toBe(master_labels.update_code_image_refused_nightly_image as string);
 		// control: an id with no label falls back to the server sentence (the function is live)
-		expect(image_refusal_text(bodyOf(imageRequestRefusal('zz_unlabelled')))).toStartWith(
+		expect(image_refusal_text(bodyOf(imageRequestRefusal('zz_unlabelled' as never)))).toStartWith(
 			'SERVER: ',
 		);
 	});
