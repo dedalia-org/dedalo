@@ -1994,7 +1994,7 @@ else {
 				referenceOut: ['[/reference-n-6-ref-data:{}:data]'],
 				// the strict speaker tag (tool_transcription's linear scan): every match is a `person` match
 				person_tag: [
-					'[person-a-12-Ana-data:{"section_tipo":"rsc197","section_id":"12"}:data]',
+					'[person-a-12-Ana-data:{"section_tipo":"test3","section_id":"12"}:data]',
 					'[person-b-123456--data::data]',
 				],
 			};
