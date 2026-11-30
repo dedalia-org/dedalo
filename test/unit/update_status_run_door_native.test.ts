@@ -130,20 +130,11 @@ describe('RCX-302: update_run readiness = the run door', () => {
 		writeFileSync(root, 'not a directory');
 		const line = await updateRunCheck(root);
 		expect(line.state).toBe('blocked');
-		// …and the door agrees: it refuses (any refusal but the probe plan's own).
-		let refused: unknown = null;
-		try {
-			await startPlannedRun(
-				{ ok: false, refusal: 'probe_plan', detail: 'probe' } as never,
-				{ root } as unknown as RunEffects,
-			);
-		} catch (error) {
-			refused = error;
-		}
-		expect(refused).not.toBeNull();
-		expect((refused as { coordinates?: { rule?: string } }).coordinates?.rule).not.toBe(
-			'probe_plan',
-		);
+		// …and the door agrees, through the file's own pinned helpers (review3 #11):
+		// a typed refusal (a raw ENOTDIR escaping is a crash, rethrown) with the
+		// unreadable-journal rule, and the line and the door agree on it.
+		expect(await doorRule(root)).toBe('run_in_flight');
+		await agree(root, 'ENOTDIR root');
 	});
 
 	test('consumerStatus carries the line and is not ready while it is blocked', async () => {

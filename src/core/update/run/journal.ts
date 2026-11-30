@@ -383,6 +383,20 @@ export interface RunDoorBlock {
 }
 
 export async function runDoorBlock(root: string): Promise<RunDoorBlock | null> {
+	try {
+		return await journalDoorBlock(root);
+	} catch (error) {
+		// A runs root that cannot be LISTED (ENOTDIR, EACCES, EIO…) proves no run
+		// is out of flight either: the door's own typed answer, never a raw fs
+		// error escaping the start door (W9 review3 #11). A non-fs throw is a bug.
+		const cause = (error as { code?: unknown }).code;
+		if (typeof cause !== 'string') throw error;
+		return { reason: 'journal_unreadable', run_id: null, state: null, file: root, cause };
+	}
+}
+
+/** {@link runDoorBlock} over a listable root. */
+async function journalDoorBlock(root: string): Promise<RunDoorBlock | null> {
 	const pending = await unclosedRestore(root);
 	if (pending !== null) {
 		return { reason: 'restore_pending', run_id: pending.run_id, state: pending.state };
