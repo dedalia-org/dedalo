@@ -18,8 +18,9 @@ network)** and type the agent's private address, then **Build kit** and **Downlo
 On two machines, build ONE file on the work host — the **kit** — and carry only that. It holds
 the [source](publication_host_init.md#the-source) (the agent's code with its production dependencies, installed for the kit,
 without the tests), your draft and `install.sh`, plus a `MANIFEST` of every file's sha256. It
-carries no secret: the database passwords are typed on the publication host, and the agent's
-token is created there.
+carries no secret: the database account and its password are created on the publication host
+(by init itself where it can, [typed there otherwise](publication_host_one_machine.md#the-database-account-of-the-public-apis)),
+and the agent's token is created there.
 
 ```bash
 # work host, in the work checkout

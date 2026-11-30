@@ -10,7 +10,10 @@ looks at the host, compares it with what the instance needs, shows you **everyth
 change, and changes it only after you confirm. Every change it makes is a step of the manual install, which stays the reference.
 
 It never installs a package (it prints the `apt` or `dnf` command), and it never edits a file
-of yours, sets an SELinux boolean or types a password without your answer.
+of yours, sets an SELinux boolean or changes the password of a MariaDB account that already
+exists without your answer. On a server that runs its own MariaDB it creates the databases the
+draft names and the read-only account of the public APIs
+([how](publication_host_one_machine.md#init-creates-the-databases-and-the-account)).
 
 !!! warning "Whoever can write the source can become root"
     init runs, as root, the agent code you give it: the **source**. On one machine that is
@@ -395,7 +398,8 @@ site, init says so once, then fetches the addresses without that check so their 
 stand.
 
 **The read-only account.** After it wrote the API configuration, init connects to MariaDB
-**as the account you typed** and asks what that account may do (`SHOW GRANTS`). Only `SELECT`,
+**as the account in it** (the one init created, or the one you typed) and asks what that
+account may do (`SHOW GRANTS`). Only `SELECT`,
 and only on the databases the APIs read: one line says so. Anything more is a `WARNING` that
 names each privilege and prints the exact `REVOKE` statement; the install is not undone. Reading
 too much is a warning too: `SELECT` on every database (`*.*`), on a database the APIs do not

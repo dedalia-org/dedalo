@@ -57,8 +57,9 @@ questions. It changes nothing before you answer `Apply these N changes? [y/N]`.
 ## 3. Answer the questions
 
 On one machine with a panel draft, init knows almost everything. What it still asks: the
-socket group, the vhost edit, the confirmation, the read-only database account (Enter takes
-the proposed name) and its password. When the site's home already exists and belongs to the
+socket group, the vhost edit and the confirmation. It asks nothing about MariaDB: it creates
+the databases and the read-only account of the public APIs itself
+([below](#the-database-account-of-the-public-apis)). When the site's home already exists and belongs to the
 site's account, init also asks before it gives that directory to root
 ([`home.root`](publication_host_troubleshooting.md#init-home-root)). A site that also serves API v1 adds v1's access code. A
 work system that publishes to no database yet adds the database names. On RHEL an SELinux
@@ -133,7 +134,80 @@ work system's panel fills them in from its own publication targets (the `databas
 [the draft](publication_host_init.md#the-draft)); init states them as facts and does not ask for them. Without the
 block, init asks for the names.
 
-When the API configuration files are missing, init asks, once for both APIs:
+#### init creates the databases and the account {#init-creates-the-databases-and-the-account}
+
+On a server that runs its own MariaDB, init does this itself. `root` reaches MariaDB through
+its socket file with no password, which is how Debian, Ubuntu, RHEL, Rocky and Alma install
+it, and init runs as `root`. When the API configuration files are missing, init:
+
+1. creates each database the draft names that does not exist yet, empty
+   (`CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`). The work system fills it when it
+   publishes. A database that exists is left as it is;
+2. creates the account `<entity>_ro` at `localhost`, where `<entity>` is the work system's
+   entity name from the draft (the instance name without one), with a password that init
+   generates: 40 random letters and digits;
+3. gives that account `SELECT` on each named database, and nothing else on anything else;
+4. connects as the account to prove it, and only then writes the API configuration files with
+   that name and password.
+
+Nothing about the account is asked. The password is sent to MariaDB and written into the
+configuration files (`v2.env`, and `server_config_api.php` for v1), with the owners and modes
+they always had. It is never shown, never written to the journal and never passed on a
+command line. If a website of yours ever needs it, read it in those files as `root`.
+
+The plan lists this step before you confirm, as *create the MariaDB account museum_ro,
+read-only*, with the databases it will create. Two things are still typed in some installs:
+the database **names** when the draft carries none, and, for v1 only, the access code
+(`API_WEB_USER_CODE`) a website sends with every request to v1.
+
+The account's name is not asked on this path: it is always `<entity>_ro`. An account of that
+name you created yourself is found, and handled as described next.
+
+#### The account already exists {#the-account-already-exists}
+
+When MariaDB already holds an account named `<entity>_ro` and no API configuration on this
+server has its password, init does not know that password and does not replace it on its own.
+It asks:
+
+```text
+the MariaDB account museum_ro already exists
+  1) I know its password: I will type it (recommended)
+  2) Give it a new password (asks you to type yes)
+```
+
+- **I know its password.** The account keeps it, and whatever already connects as
+  `museum_ro` goes on working. init asks for the password, checks it against MariaDB before it
+  changes anything, gives the account `SELECT` on the named databases where it lacks it, and
+  writes the password into the configuration files. A password MariaDB does not accept stops
+  the run with nothing changed.
+- **Give it a new password.** init generates one, sets it in MariaDB and writes it into the
+  configuration files. Anything else that connects as `museum_ro` with the old password stops
+  working until you give it the new one, so this answer is confirmed by typing `yes`. It is
+  the right answer when an earlier run of init created the account and stopped before it wrote
+  the configuration: nobody knows that password.
+
+When one API is already configured on the server and the other is not (v1 added later, for
+example), init reads the account and password from the file that exists, checks that MariaDB
+still accepts them, and writes them into the missing file. It asks nothing. init never rewrites
+a configuration file that exists and never takes a privilege away: an account that can do more
+than read is reported on [the last screen](publication_host_init.md#the-last-screen), with
+the statements that fix it.
+
+#### When init asks for the account {#when-init-asks-for-the-account}
+
+init creates nothing in MariaDB when it is not its administrator on this server. The plan and
+the questions then say which of these it met:
+
+| What init says | What it means |
+|---|---|
+| *no MariaDB socket file was found on this server* | MariaDB runs on another machine, or is not installed yet |
+| *this server has no MariaDB command-line client* | install the client package (`mariadb-client` on Debian and Ubuntu, `mariadb` on RHEL, Rocky and Alma) and run init again, or go on by hand |
+| *MariaDB did not let root in through its socket file without a password* | `root` has a password in this MariaDB |
+| *root reaches MariaDB through its socket file, but not as an administrator that may create accounts* | the account `root` connects as does not hold every privilege with the right to grant |
+| *MariaDB did not answer through its socket file* | the service is stopped, or too slow to answer |
+| *API v1 reaches MariaDB over the network, as decided* | you ran init with `--decide api_config.v1_db_transport=tcp` |
+
+init then asks, once for both APIs:
 
 1. where MariaDB is, **only when init cannot know it**. When it finds the local socket file
    (`/run/mysqld/mysqld.sock` on Debian and Ubuntu, `/var/lib/mysql/mysql.sock` on RHEL, Rocky and
@@ -178,15 +252,16 @@ GRANT SELECT ON `web\_shop`.* TO 'museum_ro'@'localhost';
 - **One `GRANT` per database.** The account reads the databases named and no other.
 
 **The databases themselves must exist.** A public API cannot start without every database it
-reads, and neither init nor the work system creates one. When MariaDB runs on this server, init
+reads, and on this by-hand path neither init nor the work system creates one. When MariaDB runs
+on this server, init
 asks it which of the named databases are there (it does not ask you), and for each one that is
 missing it prints one more statement before the ones above, to run in the same terminal:
-``CREATE DATABASE IF NOT EXISTS `web_shop` CHARACTER SET utf8mb4;``. The database starts
+``CREATE DATABASE IF NOT EXISTS `web_shop` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;``. The database starts
 empty: the work system fills it when it publishes. When init cannot ask (MariaDB is on another
 machine, or its administrator needs a password), it prints that statement for every named
 database: it creates only what is missing.
 
-On its last screen init connects as that account and checks both things: that it holds `SELECT`
+On its last screen, whoever created the account, init connects as it and checks both things: that it holds `SELECT`
 and nothing else on those databases, and that each database exists. You can look yourself with
 `SHOW GRANTS FOR 'museum_ro'@'localhost';`.
 
