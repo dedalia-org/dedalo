@@ -125,7 +125,7 @@ steps 3–4 above — lives in `client/dedalo/core/component_security_access/`.
 
 1. Go to the **Users** section.
 2. Create a new record and fill the login name (`dd132`) and password (`dd133`;
-   min length 8 — see the gap noted below).
+   8 to 64 characters, and the other rules the form shows as you type).
 3. Set **Active account** (`dd131`) to *Yes* — an inactive account is refused at
    login.
 4. Assign a **profile**. A user with no profile is
@@ -150,17 +150,16 @@ steps 3–4 above — lives in `client/dedalo/core/component_security_access/`.
     login name, root still logs in (with root's password) and the other record
     cannot use that name; the server log names it so you can rename it.
 
-!!! warning "Gap: password hashing on save is not implemented"
-    The `component_password` descriptor
-    (`src/core/components/component_password/descriptor.ts`) is currently a
-    plain string column with no save-time hashing hook — the server can only
-    **verify** an existing `$argon2id$…` hash at login
-    (`src/core/security/auth.ts`); it cannot **create** one through the
-    ordinary Users-section save path yet. Until this is implemented, create or
-    reset a user's password by setting the hash directly in SQL, the way
-    [changing the root password](#changing-the-root-password) describes for
-    root — the same `matrix_users` row, the same `dd133` component, keyed by
-    that user's `section_id`.
+!!! note "Set or reset a password in the Users section, never in SQL"
+    Saving the password field (`dd133`) in the Users section is the one path that
+    does everything a password change must do. The server checks the password
+    policy, stores only an Argon2id hash, writes a Time Machine row, and ends
+    every open session of that account, its media cookie and any pending
+    recovery code. That makes it the right way to cut off a compromised or
+    departing account. An `UPDATE` of `matrix_users` in SQL does none of that:
+    the old sessions keep working until they expire. SQL is only for
+    [the root password](#changing-the-root-password), which has its own procedure
+    and its own step to end the sessions.
 
 !!! note "Who can create whom"
     Per the [management index](index.md), root creates the first general admin;
