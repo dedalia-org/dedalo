@@ -6,8 +6,12 @@
  *
  *   - its rule file IS fapolicyd_rules.ts's (constants and bytes — the shell twin cannot drift);
  *   - the file is written only when it changed, and a file of our name that is not ours is refused;
- *   - with fapolicyd running, root writes it and restarts fapolicyd; another account is refused
- *     WITH the file root would write; with fapolicyd not running nothing happens;
+ *   - with fapolicyd running, root writes it and restarts fapolicyd — only for runtime directories
+ *     that are root's alone, all the way up (root_only_dir: an execute rule lets every account run
+ *     any program under the directory it names); another account is refused and told to run as
+ *     root, with NO rule for the Bun under its own cache; with fapolicyd not running nothing happens;
+ *   - a directory a rule cannot name stops the gate, whichever argument holds it (`die` inside
+ *     $(…) ends only the subshell: each directory is resolved in an assignment of its own);
  *   - a failed dependency install is named as fapolicyd (EPERM) when it runs, as the network when not;
  *   - main() runs the gate BEFORE the dependency install (the first Bun that reads a .js file).
  *
@@ -162,10 +166,13 @@ describe('fapolicyd_gate', () => {
 		expect(readFileSync(fake.log, 'utf8')).not.toContain('restart');
 	});
 
+	/** The gate's own test: the scratch directories are this account's, never root's — stubbed HERE only. */
+	const ROOTS_ALONE = 'root_only_dir() { :; }; ';
+
 	test('fapolicyd running, root: the file names the bootstrap runtimes and trees; fapolicyd is restarted once', () => {
 		const rules = dir('rules');
 		const fake = fakeSystemctl(true);
-		const gate = `FAPOLICYD_RULES_DIR='${rules}'; fapolicyd_gate 0 '${cache}' '${tree}' Darwin`;
+		const gate = `${ROOTS_ALONE}FAPOLICYD_RULES_DIR='${rules}'; fapolicyd_gate 0 '${cache}' '${tree}' Darwin`;
 		const run = lib(gate, `${fake.bin}:/usr/bin:/bin`);
 		expect(run.code).toBe(0);
 		expect(run.stderr).toContain('fapolicyd is running: wrote');
@@ -189,18 +196,85 @@ describe('fapolicyd_gate', () => {
 		expect(restarts.length).toBe(1);
 	});
 
-	test('fapolicyd running, another account: refused, naming fapolicyd and printing the file root would write', () => {
+	test('fapolicyd running, another account: refused and told to run as root — no rule for a Bun under its own cache (review 2c8d3d9bb9 F2)', () => {
 		const rules = dir('rules');
 		const fake = fakeSystemctl(true);
 		const run = lib(
-			`FAPOLICYD_RULES_DIR='${rules}'; fapolicyd_gate 1000 '${cache}' '${tree}' Darwin`,
+			`FAPOLICYD_RULES_DIR='${rules}'; fapolicyd_gate 1000 '${cache}' '${tree}' Darwin; echo went-on`,
 			`${fake.bin}:/usr/bin:/bin`,
 		);
 		expect(run.code).toBe(3);
+		expect(run.stdout).toBe('');
 		expect(run.stderr).toContain('fapolicyd is running on this host');
-		expect(run.stderr).toContain('# dedalo-fapolicyd-rules: installer');
-		expect(run.stderr).toContain('fagenrules --load');
+		expect(run.stderr).toContain('run this bootstrap as root');
+		expect(run.stderr).toContain('/var/lib/dedalo-install');
+		// Nothing an operator could paste as a rule: no rule line, no marker line.
+		expect(run.stderr).not.toMatch(/allow perm=|# dedalo-fapolicyd-rules:/);
 		expect(existsSync(join(rules, `${FAPOLICYD_RULES_PREFIX}installer.rules`))).toBe(false);
+	});
+
+	test("root, a runtime directory that is not root's alone: no rule file, the bootstrap stops (review 2c8d3d9bb9 F2)", () => {
+		// The scratch cache is this account's own (and under a temp tree): exactly the case.
+		if (process.getuid?.() === 0) return;
+		const rules = dir('rules');
+		const fake = fakeSystemctl(true);
+		const run = lib(
+			`FAPOLICYD_RULES_DIR='${rules}'; fapolicyd_gate 0 '${cache}' '${tree}' Darwin; echo went-on`,
+			`${fake.bin}:/usr/bin:/bin`,
+		);
+		expect(run.code).toBe(3);
+		expect(run.stdout).toBe('');
+		expect(run.stderr).toContain("is not root's alone");
+		expect(run.stderr).toContain('no rule is written');
+		expect(existsSync(join(rules, `${FAPOLICYD_RULES_PREFIX}installer.rules`))).toBe(false);
+		expect(readFileSync(fake.log, 'utf8')).not.toContain('restart');
+	});
+
+	test("root_only_dir: root's own tree passes (an absent leaf too); an account's directory, a writable one and a symbolic link are refused", () => {
+		// /usr/lib: root-owned, 0755, under root-owned / and /usr on every supported host and on macOS.
+		expect(lib('root_only_dir /usr/lib; echo ok').stdout).toBe('ok\n');
+		expect(lib('root_only_dir /usr/lib/dedalo_absent_x/bun; echo ok').stdout).toBe('ok\n');
+		if (process.getuid?.() === 0) return;
+		const own = dir('own');
+		const refused = lib(`root_only_dir '${own}/bun'; echo went-on`);
+		expect([refused.code, refused.stdout]).toEqual([3, '']);
+		expect(refused.stderr).toContain("is not root's alone");
+		const link = join(scratch, `runtime_link_${serial++}`);
+		symlinkSync('/usr/lib', link);
+		const linked = lib(`root_only_dir '${link}'; echo went-on`);
+		expect([linked.code, linked.stdout]).toEqual([3, '']);
+		expect(linked.stderr).toContain('is a symbolic link');
+	});
+
+	test('a directory a rule cannot name stops the gate, whichever argument holds it (review 2c8d3d9bb9 F5)', () => {
+		// Measured before the fix: `_trees="$(rule_dir <tree>) $(rule_dir <cache>)"` — the refusal was
+		// printed by the first substitution's subshell, the assignment took the LAST one's status (0),
+		// and the bootstrap went on to write a rule file with a hole in it.
+		const spacedTree = dir('tree with space');
+		const spacedCache = dir('cache with space');
+		for (const [cacheArg, treeArg] of [
+			[cache, spacedTree],
+			[spacedCache, tree],
+		]) {
+			const rules = dir('rules');
+			const fake = fakeSystemctl(true);
+			const run = lib(
+				`${ROOTS_ALONE}FAPOLICYD_RULES_DIR='${rules}'; fapolicyd_gate 0 '${cacheArg}' '${treeArg}' Darwin; echo went-on`,
+				`${fake.bin}:/usr/bin:/bin`,
+			);
+			expect([run.code, run.stdout]).toEqual([3, '']);
+			expect(run.stderr).toContain('cannot be named in a rule');
+			expect(existsSync(join(rules, `${FAPOLICYD_RULES_PREFIX}installer.rules`))).toBe(false);
+			expect(readFileSync(fake.log, 'utf8')).not.toContain('restart');
+		}
+	});
+
+	test('no assignment in install.sh holds two command substitutions that can refuse (the shape of F5)', () => {
+		const source = readFileSync(INSTALL_SH, 'utf8');
+		const twice = source
+			.split('\n')
+			.filter((line) => /^\s*_?[A-Za-z_]+="?[^#]*\$\((rule_dir|deps_user|cache_root)\b.*\$\(/.test(line));
+		expect(twice).toEqual([]);
 	});
 });
 

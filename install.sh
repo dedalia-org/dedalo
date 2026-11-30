@@ -50,7 +50,8 @@
 #      owner's package cache — by directory, never trust-database entries
 #      (campaign C6: 35 318 entries overflowed it); a dependency failure there
 #      is named as fapolicyd, not as the network. Another account than root
-#      is refused, with the file root would write;
+#      is refused and told to run as root (no rule for a Bun under a cache
+#      an unprivileged account writes);
 #   5. `exec bun scripts/install.ts <your arguments>` — stdin and the terminal
 #      are the installer's; your arguments reach it unchanged. Bun starts with
 #      --no-env-file (no stray .env), --no-install and the release's own
@@ -509,25 +510,55 @@ fapolicyd_write_rules() {
 	(umask 022 && printf '%s\n' "$3" >"$_file.new" && mv -f "$_file.new" "$_file") || die "cannot write $_file"
 }
 
+# root_only_dir <dir>: <dir> — or, while it does not exist yet, the nearest directory above it —
+# and every directory above it up to /: owned by root, not writable by group or others, and no
+# symbolic link. An `allow perm=execute all : dir=<dir>/` rule lets EVERY account run ANY program
+# found under <dir>: whoever can write there, or rename a directory above it, runs what they
+# like past fapolicyd — so the rule is written only for such a directory. Dies otherwise.
+root_only_dir() {
+	_at=$1
+	while :; do
+		[ ! -L "$_at" ] \
+			|| die "fapolicyd rules: $_at (the Bun directory $1, or a directory above it) is a symbolic link — no rule is written for it: a rule lets every account run any program under the directory it names, so it must be root's all the way up. Use $ROOT_CACHE (run this bootstrap as root with its own cache)"
+		if [ -e "$_at" ]; then
+			_loose=$(find "$_at" -prune \( ! -user 0 -o -perm -020 -o -perm -002 \) -print) \
+				|| die "fapolicyd rules: cannot read the owner and mode of $_at"
+			[ -z "$_loose" ] \
+				|| die "fapolicyd rules: $_at (the Bun directory $1, or a directory above it) is not root's alone (another owner, or writable by group or others) — no rule is written for it: a rule lets every account run any program under the directory it names. Use $ROOT_CACHE: chown root and chmod go-w every directory from / down to it"
+		fi
+		[ "$_at" != / ] || return 0
+		_at=$(dirname "$_at")
+	done
+}
+
 # fapolicyd_gate <uid> <cache> <tree> <kernel>: with fapolicyd running, the bootstrap's Bun (the
 # verified one under <cache>/bun, the shared copy under <cache>/bun-shared) may run and open the
 # release, the cache, and the checkout owner's package cache — through ONE named rule file
-# (fapolicyd_rules.ts's header says why not trust entries). Root writes it and has fapolicyd read
-# it; another account cannot: refused with the file root would write.
+# (fapolicyd_rules.ts's header says why not trust entries). Root writes it, for runtime
+# directories that are root's alone (root_only_dir), and has fapolicyd read it. Another account
+# is refused and told to run as root: its cache is its own, and a rule that lets every account
+# run programs from a directory an unprivileged account writes is never printed.
+# Each directory is resolved in an assignment of its own: `die` inside $(…) ends only the
+# subshell, and of two substitutions in one assignment `set -e` sees the last status alone.
 fapolicyd_gate() {
 	fapolicyd_active || return 0
-	_runtimes="$(rule_dir "$2")/bun $(rule_dir "$2")/bun-shared"
-	_trees="$(rule_dir "$3") $(rule_dir "$2")"
+	if [ "$1" != 0 ]; then
+		die "fapolicyd is running on this host: it denies Bun every program and every .js/.ts file, so nothing below can run (an 'Operation not permitted'). Only root can let it, and only for a Bun in a directory nobody but root can write: run this bootstrap as root (with sudo) — it then keeps its Bun under $ROOT_CACHE and writes $FAPOLICYD_RULES_DIR/${FAPOLICYD_RULES_PREFIX}installer.rules itself. No rule is offered for the Bun under your own cache ($2): it would let every account run any program put there"
+	fi
+	_cache=$(rule_dir "$2") || exit 3
+	_tree=$(rule_dir "$3") || exit 3
+	_runtimes="$_cache/bun $_cache/bun-shared"
+	for _runtime in $_runtimes; do root_only_dir "$_runtime"; done
+	_trees="$_tree $_cache"
 	_owner=$(deps_user "$3" "$1" "$4") || exit 3
 	if [ -n "$_owner" ]; then
 		_home=$(getent passwd "$_owner" | cut -d: -f6) || true
-		[ -z "$_home" ] || _trees="$_trees $(rule_dir "$_home")/.bun/install/cache"
+		if [ -n "$_home" ]; then
+			_home=$(rule_dir "$_home") || exit 3
+			_trees="$_trees $_home/.bun/install/cache"
+		fi
 	fi
 	_text=$(fapolicyd_rules_text installer "install.sh (the installer's bootstrap)" "$_runtimes" "$_trees") || exit 3
-	if [ "$1" != 0 ]; then
-		die "fapolicyd is running on this host: it denies Bun every program and every .js/.ts file, so nothing below can run (an 'Operation not permitted'). Only root can let it: run this bootstrap as root (with sudo), or have root save the text below as $FAPOLICYD_RULES_DIR/${FAPOLICYD_RULES_PREFIX}installer.rules and run 'fagenrules --load':
-$_text"
-	fi
 	if fapolicyd_write_rules "$FAPOLICYD_RULES_DIR" installer "$_text"; then
 		say "fapolicyd is running: wrote $FAPOLICYD_RULES_DIR/${FAPOLICYD_RULES_PREFIX}installer.rules (Bun under $2 may run and open the release — by directory, no trust entry) and restarted fapolicyd to read it"
 		systemctl try-restart fapolicyd || die "fapolicyd did not restart with $FAPOLICYD_RULES_DIR/${FAPOLICYD_RULES_PREFIX}installer.rules — read why: systemctl status fapolicyd; fagenrules --check"
