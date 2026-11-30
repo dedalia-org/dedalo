@@ -98,8 +98,8 @@ import {
 	refusedRedirectLocation,
 } from '../security/ssrf_guard.ts';
 import { hostMediaManifest, hostStatus } from './agent_client.ts';
-import { getHost, loadRegistry, type PublicationHostRecord } from './registry.ts';
 import { PROBE_NOT_SET_UP } from './host_status.ts';
+import { getHost, loadRegistry, type PublicationHostRecord } from './registry.ts';
 import { type HostRuntime, loadRuntime, updateHostRuntime } from './runtime.ts';
 
 export { PROBE_NOT_SET_UP };
@@ -324,13 +324,38 @@ async function walkQuality(walk: ProposalWalk, quality: string): Promise<void> {
 		const rel = queue.shift() as string;
 		for (const entry of await sortedEntries(join(walk.root, rel))) {
 			if (walkDone(walk)) return;
-			walk.budget -= 1;
-			walk.examined += 1;
-			const child = `${rel}/${entry.name}`;
-			if (entry.isDirectory()) queue.push(child);
-			else if (entry.isFile()) await considerProbeFile(walk, child);
+			await visitEntry(walk, queue, `${rel}/${entry.name}`, entry);
 		}
 	}
+}
+
+/** One directory entry, counted: a directory is queued, a regular file considered, anything else (a link) passed by. */
+async function visitEntry(
+	walk: ProposalWalk,
+	queue: string[],
+	child: string,
+	entry: { isDirectory(): boolean; isFile(): boolean },
+): Promise<void> {
+	walk.budget -= 1;
+	walk.examined += 1;
+	if (entry.isDirectory()) queue.push(child);
+	else if (entry.isFile()) await considerProbeFile(walk, child);
+}
+
+/** A fresh walk over the work media tree, or null when the installation has no media root. */
+function newProposalWalk(record: PublicationHostRecord, budget: number): ProposalWalk | null {
+	const root = mediaRoot();
+	const base = markerStoreBase();
+	if (root === null || base === null) return null;
+	return {
+		root,
+		base,
+		qualities: hostQualities(record),
+		budget,
+		examined: 0,
+		published: null,
+		unpublished: null,
+	};
 }
 
 /**
@@ -344,26 +369,15 @@ export async function proposeProbePaths(
 	record: PublicationHostRecord,
 	maxEntries: number = PROBE_PROPOSAL_MAX_ENTRIES,
 ): Promise<ProbeProposal> {
-	const root = mediaRoot();
-	const base = markerStoreBase();
-	const walk: ProposalWalk = {
-		root: root ?? '',
-		base: base ?? '',
-		qualities: hostQualities(record),
-		budget: maxEntries,
-		examined: 0,
-		published: null,
-		unpublished: null,
-	};
-	if (root !== null && base !== null) {
-		for (const quality of walk.qualities) await walkQuality(walk, quality);
-	}
-	const found = walk.published !== null && walk.unpublished !== null;
+	const walk = newProposalWalk(record, maxEntries);
+	if (walk === null) return { published: null, unpublished: null, examined: 0, capped: false };
+	for (const quality of walk.qualities) await walkQuality(walk, quality);
 	return {
 		published: walk.published,
 		unpublished: walk.unpublished,
 		examined: walk.examined,
-		capped: !found && walk.budget <= 0,
+		// stopped by the budget, not by having found both
+		capped: walk.budget <= 0 && (walk.published === null || walk.unpublished === null),
 	};
 }
 

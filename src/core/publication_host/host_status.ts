@@ -710,5 +710,7 @@ export const PROVEN_BY_PUBLIC_GATE = 'proven_by_public_gate';
 function provenByPublicGate(check: HostCheck, gate: HostCheck): HostCheck {
 	const unverified =
 		check.id === 'media_web_traversable' && check.detail === 'unverified_owner_group';
-	return unverified && gate.state === 'ok' ? { ...check, state: 'ok', detail: PROVEN_BY_PUBLIC_GATE } : check;
+	return unverified && gate.state === 'ok'
+		? { ...check, state: 'ok', detail: PROVEN_BY_PUBLIC_GATE }
+		: check;
 }

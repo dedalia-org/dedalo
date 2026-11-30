@@ -59,8 +59,8 @@ import type {
 } from '../../src/core/publication_host/drafts.ts';
 import {
 	HOST_CHECK_IDS,
-	PROBE_NOT_SET_UP,
 	type HostStatusInput,
+	PROBE_NOT_SET_UP,
 	buildHostPanelRow as realBuildHostPanelRow,
 	registryInvalidCheck,
 	statusOutcomeFromError,
@@ -1789,12 +1789,18 @@ describe('New publication host on the panel: one machine first, then First use',
 		expect(unset.extend).toEqual({ set_up: false });
 		// MUTATION: any OTHER unknown stays a warning, and a proven gate is set up
 		const other = harness([record('pub_a')], {
-			probePublicGate: async () => ({ ...PROBED, state: 'unknown' as const, detail: 'the public URL is not set' }),
+			probePublicGate: async () => ({
+				...PROBED,
+				state: 'unknown' as const,
+				detail: 'the public URL is not set',
+			}),
 		});
 		const warned = await run(other, 'probe_public', { name: 'pub_a' });
 		expect(warned.msg).toStartWith("Warning. 'pub_a': the public URL is not set");
 		expect(warned.extend).toEqual({ set_up: true });
-		expect((await run(harness([record('pub_a')]), 'probe_public', { name: 'pub_a' })).extend).toEqual({
+		expect(
+			(await run(harness([record('pub_a')]), 'probe_public', { name: 'pub_a' })).extend,
+		).toEqual({
 			set_up: true,
 		});
 	});
@@ -1813,15 +1819,23 @@ describe('New publication host on the panel: one machine first, then First use',
 			examined: 7,
 			capped: false,
 		});
-		expect(answer.msg).toStartWith("OK. 'pub_a': proposed a published file (image/1.5MB/0/a_test3_1.jpg)");
+		expect(answer.msg).toStartWith(
+			"OK. 'pub_a': proposed a published file (image/1.5MB/0/a_test3_1.jpg)",
+		);
 		expect(answer.msg).toContain('Nothing is stored until you save');
 		expect(both.registry().hosts[0]?.probe).toEqual(record('pub_a').probe);
 		expect(both.calls).toEqual(['loadRegistry']);
 		// the fresh host: nothing published — said, with what to do
-		const fresh = await run(found(null, 'image/1.5MB/0/a_test3_2.jpg'), 'propose_probe', { name: 'pub_a' });
+		const fresh = await run(found(null, 'image/1.5MB/0/a_test3_2.jpg'), 'propose_probe', {
+			name: 'pub_a',
+		});
 		expect(fresh.msg).toStartWith("Partly. 'pub_a': no file of a PUBLISHED record was found");
 		expect(fresh.msg).toContain('publish a record that has media');
-		const allPublished = await run(found('image/1.5MB/0/a_test3_1.jpg', null, true), 'propose_probe', { name: 'pub_a' });
+		const allPublished = await run(
+			found('image/1.5MB/0/a_test3_1.jpg', null, true),
+			'propose_probe',
+			{ name: 'pub_a' },
+		);
 		expect(allPublished.msg).toContain('no file of an UNPUBLISHED record was found');
 		expect(allPublished.msg).toContain('the look stops there');
 		const none = await run(found(null, null), 'propose_probe', { name: 'pub_a' });

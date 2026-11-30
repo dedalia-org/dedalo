@@ -525,8 +525,15 @@ describe('reconcilePublicationApis — apply', () => {
 		});
 		const dry = await reconcilePublicationApis({ apply: false, actor: ACTOR }, h.deps);
 		expect(dry.release).toBe(REL);
+		// C8 S1 F2: the panel that was answered "still running" polls THIS to show the outcome —
+		// true while the apply round runs (a dry run beside it changes nothing), false once it ended
+		expect(buildApiLockstepPanel([], {}).running).toBe(true);
 		release();
 		await first;
+		expect(buildApiLockstepPanel([], {}).running).toBe(false);
+		await reconcilePublicationApis({ apply: false, actor: ACTOR }, h.deps);
+		expect(buildApiLockstepPanel([], {}).running).toBe(false);
+		expect(apiLockstepPanel(null, [], {}, 'verified').running).toBe(false);
 		await expect(
 			reconcilePublicationApis({ apply: true, actor: ACTOR }, h.deps),
 		).resolves.toBeDefined();

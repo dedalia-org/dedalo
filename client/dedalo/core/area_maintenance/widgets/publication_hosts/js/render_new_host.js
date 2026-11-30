@@ -11,6 +11,7 @@ import { handle_api_error } from '../../../../common/js/error_dispatch.js';
 import { error_text } from '../../../../common/js/render_api_error.js';
 import { ui } from '../../../../common/js/ui.js';
 import { fact_row, section } from '../../update_code/js/render_update_status.js';
+import { follow_push } from './push_wait.js';
 import { release_kind_text, release_text } from './render_api_lockstep.js';
 
 /**
@@ -509,8 +510,8 @@ const kit_fold = function (card) {
  * Docs step 10, in its order: the widget's OWN root-only actions, each its own
  * request. Chained here, not in one server action, because each is already
  * bounded below the server idle timeout (push_apis answers `running` and goes
- * on detached): three bounded requests cannot overrun it, one request holding
- * all three could. `state` reads each answer (push_apis answers false when a
+ * on detached — run_first_use then waits for it with push_wait.js follow_push):
+ * three bounded requests cannot overrun it, one request holding all three could. `state` reads each answer (push_apis answers false when a
  * host×API failed; probe_public answers the probe's own verdict).
  */
 export const FIRST_USE_STEPS = Object.freeze([
@@ -607,6 +608,19 @@ export const run_first_use = async function (
 			outcomes.push(outcome);
 			stopped = outcome.stop === true;
 			show();
+			// a push still running when its bounded answer came: wait for it HERE and show
+			// its outcome in place (C8 S1 F2: "reload this panel" left the operator polling
+			// by hand) — and the probe that follows then runs against the pushed release
+			if (outcome.state === 'running') {
+				const started = outcome.text;
+				const ended = await follow_push(self, host_name, (text) => {
+					outcome.text = `${started}\n${text}`;
+					show();
+				});
+				outcome.state = ended.state;
+				outcome.text = `${started}\n${ended.text}`;
+				show();
+			}
 		}
 		show();
 	} finally {

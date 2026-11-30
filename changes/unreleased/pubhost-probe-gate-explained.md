@@ -3,6 +3,7 @@ title: The publication host's public-gate check explains itself, and the panel p
 type: changed
 audience: admin
 date: 2026-11-30
+wc: WC-2026-10-03-publication-hosts-widget
 ---
 On a freshly paired publication host, **First use** ended with *Warning … probe paths are not
 set*, and **Edit settings** showed *Public qualities* and two *Probe file* fields with nothing

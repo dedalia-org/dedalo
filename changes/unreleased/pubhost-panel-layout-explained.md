@@ -3,6 +3,7 @@ title: The publication host form explains its Layout choice and proposes the one
 type: changed
 audience: admin
 date: 2026-11-30
+wc: WC-2026-10-03-publication-hosts-widget
 ---
 **New publication host › Create a draft** offered *Layout: /home/&lt;domain&gt; | /opt and
 /srv* with nothing saying what either does. The choice now carries its explanation under it:

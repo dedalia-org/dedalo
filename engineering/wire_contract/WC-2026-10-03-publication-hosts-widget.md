@@ -387,6 +387,14 @@ Each host row gains `public_api` (`{urls, paths_from}` or `null`): every public 
   nothing, dials nothing; reads at most `PROBE_PROPOSAL_MAX_ENTRIES` directory entries.
 - **`propose_draft`** proposes `layout: "system"` on one machine whose work system Dédalo's
   installer set up (`work_web_server.ts workInstallInstance`); `home` otherwise, as before.
+- **`api_lockstep.running`** (boolean, always present): an apply round (a push) is running in
+  this process now. `push_apis`' bounded `running: true` answer no longer tells the operator to
+  reload: the client (`push_wait.js`) re-reads the value every 5 s until `running` is `false`
+  (bounded at 30 min) and shows, in place, what the round recorded for the host(s) — First
+  use's probe step runs only after it. A first push of a release takes minutes by nature
+  (measured 2026-11-30 on Ubuntu 24.04: 82 s building and packing the v2 dependencies on the
+  work system, 67.6 s for the agent to unpack some 40 000 files; the scratch boot itself under
+  a second).
 - New labels (master + every catalog): `publication_hosts_draft_layout_help`,
   `publication_hosts_qualities_help`, `publication_hosts_probe_published_help`,
   `publication_hosts_probe_unpublished_help`, `publication_hosts_propose_probe`, and the
@@ -395,5 +403,6 @@ Each host row gains `public_api` (`{urls, paths_from}` or `null`): every public 
 
 Gates: `test/unit/publication_host_probe_native.test.ts`,
 `publication_host_widget_native.test.ts`, `publication_host_work_web_server_native.test.ts`,
-`publication_hosts_client_labels.test.ts`, the agent's `tests/media_probe.test.ts`, the client
+`publication_hosts_client_labels.test.ts`, `publication_host_push_wait_client.test.ts`,
+`publication_host_api_reconcile.test.ts`, the agent's `tests/media_probe.test.ts`, the client
 suites `test_publication_hosts.js` / `test_publication_host_setup.js`.

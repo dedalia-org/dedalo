@@ -249,7 +249,9 @@ describe('publication_hosts.push_apis', () => {
 			expect(response.data).toBeNull();
 			expect(response.extend).toEqual({ report: null, running: true });
 			expect(response.msg).toContain('still running');
-			expect(response.msg).toContain('reload this panel');
+			// C8 S1 F2: the panel waits for the round itself — the sentence never hands that to the operator
+			expect(response.msg).not.toContain('reload');
+			expect(response.msg).toContain('this panel shows it when the push ends');
 			finish(okReport);
 			await pending;
 			await Bun.sleep(0);

@@ -15,6 +15,7 @@ import { check_row, fact_row, section } from '../../update_code/js/render_update
 import { has_media_copy } from './media_copy_view.js';
 import { probe_facts } from './probe_view.js';
 import { render_public_api } from './public_api_view.js';
+import { follow_push } from './push_wait.js';
 import { render_api_lockstep, render_runtime_invalid } from './render_api_lockstep.js';
 import { render_new_host } from './render_new_host.js';
 
@@ -937,19 +938,31 @@ export const push_subject = function (panel) {
  * request, the server's sentence shown (it names a refusal or each failed host and
  * API), then the value reloads so every row shows its new last push. A round that
  * outlives the server's bounded wait answers `running` (its sentence says so) and
- * finishes detached; a later reload shows its outcome.
+ * finishes detached; the panel waits for it (push_wait.js) and shows its outcome.
  * @returns {Promise<boolean>}
  */
 const push_apis = function (self, panel, button, body_response) {
 	const release = push_subject(panel);
+	const heading = 'Publication APIs · push_apis\n';
 	return run_action(self, {
 		button: button,
 		body_response: body_response,
 		action: 'push_apis',
 		options: {},
-		heading: 'Publication APIs · push_apis\n',
+		heading: heading,
 		result_text: (api_response) => String(response_extension(api_response, 'msg') || ''),
 		confirm_text: `${get_label.sure || 'Are you sure?'}\nPush Publication API ${release} (v2, then v1) to every paired host`,
+		// a round that outlived the bounded answer: wait for it and show its outcome in
+		// place (push_wait.js), then reload — never "reload this panel" left to the operator
+		on_success: async (api_response) => {
+			if (response_extension(api_response, 'running') !== true) return;
+			const started = String(response_extension(api_response, 'msg') || '');
+			const show = (text) => {
+				self.last_outcome = `${heading}${started}\n${text}`;
+				body_response.textContent = self.last_outcome;
+			};
+			show((await follow_push(self, null, show)).text);
+		},
 		reload: true,
 	});
 }; //end push_apis
@@ -1006,7 +1019,7 @@ export const run_action = async function (self, spec) {
 				: JSON.stringify(response_data(api_response) ?? null, null, 2),
 		);
 		if (typeof spec.on_success === 'function') {
-			spec.on_success(api_response);
+			await spec.on_success(api_response);
 		}
 		if (spec.reload === true) {
 			await self.reload();

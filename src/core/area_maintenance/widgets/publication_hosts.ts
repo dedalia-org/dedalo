@@ -121,11 +121,11 @@ import {
 	type GateProbe,
 	NEVER_PROBED,
 	PROBE_MAX_AGE_MS,
+	PROBE_NOT_SET_UP,
+	type ProbeProposal,
 	probeAfterRulesApplied,
 	probePublicGate,
 	proposeProbePaths,
-	type ProbeProposal,
-	PROBE_NOT_SET_UP,
 } from '../../publication_host/probe.ts';
 import {
 	HOST_NAME,
@@ -1095,10 +1095,10 @@ const probePublicAction: BoundAction = async (options, principal, loadDeps) => {
 
 /** What propose_probe says: what it found, and that nothing is stored until Save. */
 function proposalSentence(name: string, found: ProbeProposal): string {
-	const looked = `${found.examined} entries of the public media folders read${found.capped ? ' (the look stops there: name the files by hand if these are not enough)' : ''}`;
 	if (found.published !== null && found.unpublished !== null) {
 		return `OK. '${name}': proposed a published file (${found.published}) and an unpublished one (${found.unpublished}). Nothing is stored until you save.`;
 	}
+	const looked = proposalLooked(found);
 	if (found.published === null && found.unpublished === null) {
 		return `Nothing to propose for '${name}': no media file under its public qualities (${looked}). Publish a record that has media, then propose again.`;
 	}
@@ -1107,6 +1107,14 @@ function proposalSentence(name: string, found: ProbeProposal): string {
 			? 'no file of a PUBLISHED record was found: publish a record that has media, then propose again'
 			: 'no file of an UNPUBLISHED record was found: every media file seen is published';
 	return `Partly. '${name}': ${missing} (${looked}). The file found is filled in; nothing is stored until you save.`;
+}
+
+/** How far the look went, and that it stopped at its bound when it did. */
+function proposalLooked(found: ProbeProposal): string {
+	const stopped = found.capped
+		? ' (the look stops there: name the files by hand if these are not enough)'
+		: '';
+	return `${found.examined} entries of the public media folders read${stopped}`;
 }
 
 /**
@@ -1298,7 +1306,9 @@ const pushApisAction: BoundAction = async (options, principal, loadDeps) => {
 		);
 		return {
 			data: null,
-			msg: `Push started and still running after ${Math.round(waitMs / 1000)} s (a new release builds its dependencies and streams to every host). Its outcome is recorded per host and API: reload this panel to see each row's last push. A second push is refused until this one ends.`,
+			// The panel waits for the round itself (push_wait.js polls api_lockstep.running) and
+			// shows the outcome in place: this sentence no longer hands the waiting to the operator.
+			msg: `Push started and still running after ${Math.round(waitMs / 1000)} s: a first push of a release builds the API's dependencies and copies them to every host, which takes minutes. Its outcome is recorded per host and API, and this panel shows it when the push ends. A second push is refused until then.`,
 			extend: { report: null, running: true },
 		};
 	}

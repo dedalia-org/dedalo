@@ -848,16 +848,70 @@ describe('PUBLICATION HOST SETUP (New publication host)', function () {
 			if (action === 'probe_public') return { ok: true, data: { state: 'failed' }, msg: 'Error.' };
 			return { ok: true, data: { host: 'h' }, msg: 'OK. Media rules applied.' };
 		};
+		// C8 S1 F2: the push outlives its bounded answer — First use WAITS for it (re-reading the
+		// value until api_lockstep.running is false) and shows its outcome in place; the probe
+		// runs only after it. Never "reload this panel".
+		const lockstep = (running, rows) => ({ api_lockstep: { running, refused: null, rows } });
+		const reads = [
+			lockstep(true, []),
+			lockstep(false, [
+				{ host: 'pub_a', api: 'v2', state: 'ok', last_push: { state: 'ok', release: '7.0.0_abc1234' } },
+				{ host: 'pub_a', api: 'v1', state: 'not_served', last_push: null },
+				{ host: 'other', api: 'v2', state: 'failed', last_push: { state: 'failed', error: 'x' } },
+			]),
+		];
+		const seen = [];
+		self.push_poll_ms = 1;
+		self.get_value = async () => {
+			seen.push(self.calls.map((call) => call.action).join(','));
+			seen.push(console_node.textContent);
+			return reads.shift();
+		};
 		const outcomes = await run_first_use(self, 'pub_a', console_node, null);
 		assert.deepEqual(
 			outcomes.map((o) => [o.action, o.state]),
 			[
 				['apply_rules', 'ok'],
-				['push_apis', 'running'],
+				['push_apis', 'ok'],
 				['probe_public', 'failed'],
 			],
 		);
-		assert.include(console_node.textContent, 'Running · ');
+		assert.strictEqual(reads.length, 0, 'read until the push ended, no further');
+		assert.strictEqual(seen[0], 'apply_rules,push_apis', 'the probe waits for the push');
+		assert.include(seen[1], 'Running · ', 'while it runs the step reads Running…');
+		assert.include(seen[1], 'Still running: 0 s', '…with the time it has taken');
+		assert.include(outcomes[1].text, 'pub_a · v2: ok 7.0.0_abc1234', "this host's outcome, in place");
+		assert.notInclude(outcomes[1].text, 'other', "another host's rows are not this push's");
+		assert.notInclude(outcomes[1].text, 'v1', 'an API the host does not serve is not a line');
+		assert.include(console_node.textContent, 'OK · ');
+
+		// a push that FAILED after the answer: the step is an error, with the recorded reason
+		const failing = build_widget(value([]));
+		failing.next_response = self.next_response;
+		failing.push_poll_ms = 1;
+		failing.get_value = async () =>
+			lockstep(false, [
+				{
+					host: 'pub_a',
+					api: 'v2',
+					state: 'failed',
+					last_push: { state: 'failed', release: '7.0.0_abc1234', error: 'publication_host.rejected:x' },
+					last_push_reason: 'The host refused the release.',
+				},
+			]);
+		const failed = await run_first_use(failing, 'pub_a', console_node, null);
+		assert.strictEqual(failed[1].state, 'failed');
+		assert.include(failed[1].text, 'The host refused the release.');
+
+		// a wait that gives up says the push goes on — it never claims an outcome
+		const endless = build_widget(value([]));
+		endless.next_response = self.next_response;
+		endless.push_poll_ms = 1;
+		endless.push_wait_max_ms = 3;
+		endless.get_value = async () => lockstep(true, []);
+		const waiting = await run_first_use(endless, 'pub_a', console_node, null);
+		assert.strictEqual(waiting[1].state, 'running');
+		assert.include(waiting[1].text, 'The push goes on');
 
 		// C7/C8: a fresh host has no probe files — the check is optional, never a "Warning"
 		const fresh = build_widget(value([]));

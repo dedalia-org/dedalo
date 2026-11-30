@@ -860,7 +860,9 @@ export function proposeDraft(
  * host), and two machines (the other server is not this one's to know; `home` is init's own
  * default there).
  */
-function proposedLayout(input: Pick<ProposalInput, 'machines' | 'systemInstall'>): PanelDraft['layout'] {
+function proposedLayout(
+	input: Pick<ProposalInput, 'machines' | 'systemInstall'>,
+): PanelDraft['layout'] {
 	return input.machines === 'one' && input.systemInstall === true ? 'system' : 'home';
 }
 
@@ -869,7 +871,9 @@ function proposedLayout(input: Pick<ProposalInput, 'machines' | 'systemInstall'>
  * is one more site of it). Otherwise Apache: on two machines the other server is not this one's
  * to know, and the guided install reads it there and says so when the draft differs.
  */
-function proposedWebServer(input: Pick<ProposalInput, 'machines' | 'webServer'>): 'apache' | 'nginx' {
+function proposedWebServer(
+	input: Pick<ProposalInput, 'machines' | 'webServer'>,
+): 'apache' | 'nginx' {
 	return input.machines === 'one' && input.webServer === 'nginx' ? 'nginx' : 'apache';
 }
 

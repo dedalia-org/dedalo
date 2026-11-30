@@ -703,6 +703,13 @@ export interface ApiLockstepPanel {
 	refused: string | null;
 	/** When the shown verdict was reached; null = no round since boot (not verified yet). */
 	checked_at: string | null;
+	/**
+	 * A push (an apply round) is running in this process NOW. The panel that started it was
+	 * answered `running` after the bounded wait (a first push builds the v2 dependencies and
+	 * copies some 40 000 files to the host: minutes, measured 2.5 min in C8); it polls this to
+	 * show the outcome when the round ends, instead of telling the operator to reload.
+	 */
+	running: boolean;
 	rows: ApiLockstepRow[];
 }
 
@@ -712,6 +719,7 @@ export function apiLockstepPanel(
 	hosts: readonly LockstepHostInput[],
 	runtime: Readonly<Record<string, HostRuntime>>,
 	engineKind: ReleaseKind,
+	running = false,
 ): ApiLockstepPanel {
 	const release = verdict?.target.releaseId ?? null;
 	return {
@@ -719,6 +727,7 @@ export function apiLockstepPanel(
 		engine_release: release,
 		refused: verdict?.target.refused ?? null,
 		checked_at: verdict?.at ?? null,
+		running,
 		rows: hosts.flatMap((host) =>
 			API_PUSH_ORDER.map((api) => lockstepRow(release, host, api, runtime[host.name] ?? null)),
 		),
@@ -798,5 +807,6 @@ export function buildApiLockstepPanel(
 		})),
 		runtime,
 		engineReleaseKind(),
+		applyRunning,
 	);
 }

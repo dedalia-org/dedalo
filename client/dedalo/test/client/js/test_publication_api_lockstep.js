@@ -254,7 +254,8 @@ describe('PUBLICATION HOSTS — API LOCKSTEP', function () {
 		assert.strictEqual(self.reloads, 1, 'value reloaded once');
 	});
 
-	it('a push still running server-side shows its sentence and reloads', async function () {
+	// C8 S1 F2: the sentence used to end "reload this panel" — the panel now waits itself
+	it('a push still running server-side is WAITED for: its sentence, then the recorded outcome, then one reload', async function () {
 		const self = build_widget(panel_value());
 		self.next_response = {
 			ok: true,
@@ -263,11 +264,39 @@ describe('PUBLICATION HOSTS — API LOCKSTEP', function () {
 			running: true,
 			report: null,
 		};
+		const reads = [
+			{ api_lockstep: { running: true, refused: null, rows: [] } },
+			{
+				api_lockstep: {
+					running: false,
+					refused: null,
+					rows: [
+						{
+							host: 'www',
+							api: 'v2',
+							state: 'ok',
+							last_push: { state: 'ok', release: ENGINE },
+						},
+					],
+				},
+			},
+		];
+		let reloads_while_waiting = null;
+		self.push_poll_ms = 1;
+		self.get_value = async () => {
+			reloads_while_waiting = self.reloads;
+			return reads.shift();
+		};
 		const content = await mount(self);
 		content.querySelector('button.push_apis').click();
 		await settle();
+		for (let tries = 0; tries < 50 && self.reloads === 0; tries++) await settle();
 		assert.deepEqual(self.calls, [{ action: 'push_apis', options: {} }]);
-		assert.include(content.querySelector('.body_response').textContent, 'still running');
+		const text = content.querySelector('.body_response').textContent;
+		assert.include(text, 'still running', 'the server sentence stays');
+		assert.include(text, `www · v2: ok ${ENGINE}`, 'the outcome, in place');
+		assert.strictEqual(reads.length, 0);
+		assert.strictEqual(reloads_while_waiting, 0, 'the reload comes after the outcome');
 		assert.strictEqual(self.reloads, 1);
 	});
 
