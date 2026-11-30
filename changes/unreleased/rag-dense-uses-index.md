@@ -1,0 +1,10 @@
+---
+title: Semantic searches now use the vector index instead of reading every stored fragment.
+type: fixed
+audience: admin
+date: 2026-11-30
+---
+The vector index of the semantic search was never used: the searches compared the question with
+every stored fragment of the model, which grows slower with every indexed record. Now they use the
+index, and they keep searching until they have as many results as asked for, so a search limited
+to a small section still finds its fragments. Requires pgvector 0.8 or newer.

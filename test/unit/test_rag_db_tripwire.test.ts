@@ -334,13 +334,17 @@ function lineOf(source: string, index: number): number {
  * about what the function DOES, never "it looked safe". STALENESS IS FAILURE.
  */
 const EXEMPT_DOORS: Readonly<Record<string, string>> = {
-	// EMPTY, and that is the strongest state this map has: today every function
-	// of the store that carries a statement asks the guard first. The map stays
+	// One entry: every OTHER function of the store that carries a statement asks
+	// the guard first. The map stays
 	// because the alternative to an exemption WITH a reason is an exemption in
 	// someone's head. `deleteRecord` is not listed — it carries no statement at
 	// all (it is one call to `deleteRecordChunks`), so the classifier never
 	// classifies it as a door and an entry here would be stale on arrival; the
 	// delegation is asserted on its own below.
+	runDense:
+		'READ-ONLY (RCX-158): opens a transaction only so two set_config(…, true) calls — ' +
+		'hnsw.ef_search and hnsw.iterative_scan — are LOCAL to the one dense SELECT it runs; ' +
+		'no row, table or partition is written.',
 };
 
 const STORE_SOURCE = stripComments(read(VECTOR_STORE));
