@@ -128,6 +128,7 @@ import type { KeyChange, ObservedDeclaration } from '../section_record/obligatio
 import {
 	afterRecordWrite,
 	pinCoveredObserverSlots,
+	rederiveHiIndex,
 	wholeRowCoveredSlots,
 } from '../section_record/record_write.ts';
 import {
@@ -764,9 +765,10 @@ function verbatimValues(line: ArchiveRecordLine): MatrixWriteValues {
  * recompute read the ARCHIVE bag as `existing`, so its hop announced no removal
  * (live {A,B} -> archive {A}: B stayed in every mirror-of-mirror) and a phantom
  * referencer was served until the drain. Pinned, `existing` is the live unit
- * (main AND frames) and the recompute's hop carries the true drop. In place on
- * `values` (bound parsed, no longer verbatim) and `snapshot` (the TM row records
- * the bytes stored). A birth has no live unit (null): untouched.
+ * (main AND frames) and the recompute's hop carries the true drop; the `_hi`
+ * index is re-derived with it. In place on `values` (relation + relation_search
+ * bound parsed, no longer verbatim) and `snapshot` (the TM row records the bytes
+ * stored). A birth has no live unit (null): untouched.
  */
 async function keepLiveCoveredUnits(
 	values: MatrixWriteValues,
@@ -776,8 +778,15 @@ async function keepLiveCoveredUnits(
 ): Promise<void> {
 	if (live === null || covered.length === 0) return;
 	values.relation = snapshot.relation ?? null;
+	values.relation_search = snapshot.relation_search ?? null;
 	await pinCoveredObserverSlots(values, bagOf(live.relation));
+	// THE PAIR (W5 review 4 #1/#2): the `_hi` index is derived from the value in
+	// the SAME write — the chokepoint replace re-derives after its pin
+	// (persistRecordColumns). Pinned without it, the index stayed the archive's
+	// while the value was the live one, and the no-drift recompute never repaired it.
+	await rederiveHiIndex(values, live);
 	snapshot.relation = values.relation;
+	snapshot.relation_search = values.relation_search;
 }
 
 /**

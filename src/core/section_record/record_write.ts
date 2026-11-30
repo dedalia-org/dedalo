@@ -1811,7 +1811,7 @@ export async function dropCoveredObserverUnits(
  * before the index existed (PHP-era history) carries none, and falling back to
  * `{}` would silently drop every other key.
  */
-async function rederiveHiIndex(
+export async function rederiveHiIndex(
 	values: MatrixWriteValues,
 	liveColumns: Record<string, unknown> | null,
 ): Promise<void> {

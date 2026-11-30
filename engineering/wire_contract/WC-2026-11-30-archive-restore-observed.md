@@ -57,3 +57,16 @@
   the referencer's back-view; overwrite whose archive mirror lacks B → B leaves the mirror AND
   its back-view; red without the pin). `write_obligations_tripwire` PENDING hash re-pinned.
 - **Response shape:** unchanged.
+
+## Addendum 2026-11-30 (W5 review 4 #1/#2) — the pinned unit's `_hi` index is re-derived in the same write
+
+- **Erratum to the review-3 addendum.** Pinning the live covered unit into `relation` left
+  `relation_search` the archive's bytes: an `autocomplete_hi` mirror stored the live value beside
+  the archive's ancestor index, and a no-drift recompute never repairs the index (only the
+  reconcile sweep's `repairIndex` does) — a broader-term search missed the record.
+- **Shape after:** the overwrite re-derives the index after the pin, exactly as the chokepoint
+  replace does (`record_write.ts rederiveHiIndex`, now exported; base = the archive's index, its
+  `_hi` keys re-derived from the written relation). The TM row records both stored columns.
+- **Gate:** `archive_restore_observers_native` H (archive with a stale `_hi` back-view mirror and
+  no index; after the overwrite the stored index equals the live one — the broader term indexed;
+  red without the re-derive).

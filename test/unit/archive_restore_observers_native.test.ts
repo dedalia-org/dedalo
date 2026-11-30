@@ -285,7 +285,9 @@ const MM_TERM = 'zzmmo1';
 const MM_MIRROR = 'zzmmo2'; // the term's covered mirror of its referencers
 const MM_REF = 'zzmmo5';
 const MM_INDEX = 'zzmmo6'; // a referencer's index of terms (observed by MM_MIRROR)
-const MM_BACK = 'zzmmo7'; // a referencer's view of the terms whose mirror lists it (observes MM_MIRROR)
+const MM_BACK = 'zzmmo7'; // a referencer's view of the terms whose mirror lists it (observes MM_MIRROR); `_hi`: indexed
+const MM_PARENT = 'zzmmo3'; // the term's parent — gives MM_BACK's targets ancestors to index
+const MM_MAP = 'zzmmo4';
 
 const externalObserve = (observed: string) => [
 	{
@@ -305,6 +307,13 @@ const MM = situation({
 	name: 'archive restore mirror of a mirror',
 	nodes: [
 		{ tipo: MM_TERM, model: 'section', parent: 'dd14' },
+		{ tipo: MM_PARENT, model: 'component_relation_parent', parent: MM_TERM },
+		{
+			tipo: MM_MAP,
+			model: 'section_map',
+			parent: MM_TERM,
+			properties: { thesaurus: { parent: MM_PARENT, term: MM_PARENT } },
+		},
 		{
 			tipo: MM_MIRROR,
 			model: 'component_autocomplete',
@@ -327,7 +336,7 @@ const MM = situation({
 		},
 		{
 			tipo: MM_BACK,
-			model: 'component_autocomplete',
+			model: 'component_autocomplete_hi',
 			parent: MM_REF,
 			properties: {
 				source: {
@@ -358,6 +367,20 @@ async function idsIn(
 		.filter((entry) => (entry as { section_tipo?: unknown }).section_tipo === pointed)
 		.map((entry) => Number((entry as { section_id: unknown }).section_id))
 		.sort((a, b) => a - b);
+}
+
+/** One slot of one column as jsonb text (null when absent). */
+async function slotText(
+	sectionTipo: string,
+	id: number,
+	column: 'relation' | 'relation_search',
+	tipo: string,
+): Promise<string | null> {
+	const rows = (await sql.unsafe(
+		`SELECT (${column}->$3)::text AS value FROM "${TABLE}" WHERE section_tipo = $1 AND section_id = $2`,
+		[sectionTipo, id, tipo],
+	)) as { value: string | null }[];
+	return rows[0]?.value ?? null;
 }
 
 async function indexTerms(ref: number, terms: number[]): Promise<void> {
@@ -430,5 +453,60 @@ describe('M. an overwrite keeps the live mirror, so its recompute tells the mirr
 		expect(await idsIn(MM_TERM, term, MM_MIRROR, MM_REF)).toEqual([refA]);
 		expect(await idsIn(MM_REF, refB, MM_BACK, MM_TERM)).toEqual([]);
 		expect(await idsIn(MM_REF, refA, MM_BACK, MM_TERM)).toEqual([term]); // control
+	}, 60_000);
+
+	test('H. the overwrite re-derives the `_hi` index of the pinned mirror (W5 review 4 #1/#2)', async () => {
+		// a broader term: `term` gets a parent, so MM_BACK's targets have ancestors
+		const broader = await createSectionRecord(MM_TERM, USER_ID);
+		await sql.unsafe(
+			`UPDATE "${TABLE}" SET relation = COALESCE(relation, '{}'::jsonb) || $3::text::jsonb
+			  WHERE section_tipo = $1 AND section_id = $2`,
+			[
+				MM_TERM,
+				term,
+				JSON.stringify({
+					[MM_PARENT]: [
+						{
+							id: 1,
+							type: 'dd47',
+							section_tipo: MM_TERM,
+							section_id: broader,
+							from_component_tipo: MM_PARENT,
+						},
+					],
+				}),
+			],
+		);
+		await indexTerms(refA, []); // a fresh derive under the new chain
+		await indexTerms(refA, [term]);
+		const liveBack = await slotText(MM_REF, refA, 'relation', MM_BACK);
+		const liveIndex = await slotText(MM_REF, refA, 'relation_search', MM_BACK);
+		expect(await idsIn(MM_REF, refA, MM_BACK, MM_TERM)).toEqual([term]); // FLOOR: mirrored
+		expect(liveIndex).toContain(`"section_id": ${broader}`); // FLOOR: the broader term is indexed
+		// the archive holds refA with a STALE back-view (no mirror, no index)
+		await sql.unsafe(
+			`UPDATE "${TABLE}" SET relation = relation - $3, relation_search = relation_search - $3
+			  WHERE section_tipo = $1 AND section_id = $2`,
+			[MM_REF, refA, MM_BACK],
+		);
+		const archive = join(mmScratch, 'hi_index');
+		await extractArchive({ sectionTipos: [MM_REF], outDir: archive, mediaRoot });
+		// live again: the mirror and its index (the truth the recompute will agree with)
+		await sql.unsafe(
+			`UPDATE "${TABLE}" SET relation = jsonb_set(relation, ARRAY[$3::text], $4::text::jsonb),
+			        relation_search = jsonb_set(COALESCE(relation_search, '{}'::jsonb), ARRAY[$3::text], $5::text::jsonb)
+			  WHERE section_tipo = $1 AND section_id = $2`,
+			[MM_REF, refA, MM_BACK, liveBack, liveIndex],
+		);
+		await restoreArchive({
+			archiveDir: archive,
+			userId: USER_ID,
+			mediaRoot,
+			onExistingRecord: 'overwrite',
+		});
+		await awaitObligationDrains(Date.now() + 10_000);
+		expect(await idsIn(MM_REF, refA, MM_BACK, MM_TERM)).toEqual([term]); // the live unit, pinned
+		// the index paired with it: a broader-term search still finds refA
+		expect(await slotText(MM_REF, refA, 'relation_search', MM_BACK)).toBe(liveIndex);
 	}, 60_000);
 });
