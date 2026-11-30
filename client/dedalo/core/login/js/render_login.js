@@ -884,7 +884,15 @@ const get_content_data = function(self) {
 			self.status = 'rendered'
 			reset_request_button.classList.remove('white')
 
-			// store the opaque reset_id for State B (response is always generic)
+			// A REFUSED request (auth.maintenance while the system is held, or a
+			// transport failure) sends no code: say so and stay on this view —
+			// never the 'code sent' message with no reset_id behind it.
+			if (request_failed(api_response)) {
+				ui.show_message(messages_container, error_text(api_response.error), 'error', 'component_message', true)
+				return false
+			}
+
+			// store the opaque reset_id for State B (an accepted answer is always generic)
 			self.reset_id = (api_response && api_response.reset_id) ? api_response.reset_id : null
 			ui.show_message(
 				messages_container,

@@ -25,6 +25,12 @@
   - a non-root session under maintenance may still call
     `MAINTENANCE_OWN_SESSION_ACTIONS` (`login`, `quit`, `get_login_context`,
     `change_lang`); every other action is still `auth.maintenance`.
+- **Client half (2026-11-30, W4 review #3):** the login panel's recovery-code
+  request (`render_login.js` reset_request_handler) branches on
+  `request_failed(api_response)`: a refused request (`auth.maintenance`) shows
+  its error and stays on the request view — never "code sent" with no
+  `reset_id`. The confirm handler already rendered `error_text`. Gate: client
+  suite `test_login_reset_refusal`.
 - **Reason:** D5 (root-only); maintenance means no writes; a held session must
   be able to leave and let root in.
 - **Gate reconciliation:** no parity fixture exercises maintenance; TS-native.

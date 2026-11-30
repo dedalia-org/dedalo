@@ -337,13 +337,15 @@ login.prototype.login = async function(options) {
 * (username or email) to dd_utils_api and returns the raw API response, which
 * carries an opaque reset_id used by confirm_password_reset().
 *
-* The response is deliberately generic (it does not reveal whether an account
-* exists). Callers should always advance to the code-entry view regardless of
-* result and use the returned reset_id for the confirm step.
+* An ACCEPTED answer is deliberately generic (it does not reveal whether an
+* account exists): the caller advances to the code-entry view and keeps the
+* returned reset_id for the confirm step. A REFUSED answer (ok:false — e.g.
+* auth.maintenance while the system is held) sent no code: the caller shows its
+* error (request_failed / error_text) and stays on the request view.
 *
 * @param {Object} options
 * @param {string} options.identifier - username or email address
-* @returns {Promise<Object>} Raw API response { result, msg, reset_id }
+* @returns {Promise<Object>} Raw API envelope (v2): { ok, data, reset_id } or { ok:false, error }
 */
 login.prototype.request_password_reset = async function(options) {
 
