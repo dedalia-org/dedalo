@@ -62,12 +62,16 @@ async function deleteParent(parentId: number) {
 	});
 }
 
-/** Wait until some backend is blocked on a lock (the delete's FOR UPDATE). */
-async function waitForLockWaiter(): Promise<void> {
+/**
+ * Wait until a backend is blocked BY THE LINKER (pg_blocking_pids of the
+ * linker's pid): the delete's FOR UPDATE on the parent. A database-wide
+ * `wait_event_type = 'Lock'` probe was satisfied by any other lane's lock wait.
+ */
+async function waitForLockWaiter(holderPid: number): Promise<void> {
 	for (let attempt = 0; attempt < 100; attempt++) {
 		const rows = (await sql`
 			SELECT count(*)::int AS n FROM pg_stat_activity
-			WHERE datname = current_database() AND wait_event_type = 'Lock'
+			WHERE ${holderPid}::int = ANY(pg_blocking_pids(pid))
 		`) as { n: number }[];
 		if ((rows[0]?.n ?? 0) > 0) return;
 		await Bun.sleep(50);
@@ -94,8 +98,11 @@ describe('the children refusal is decided under the delete’s lock', () => {
 		const parentId = await record();
 		const childId = await record();
 		const linker = await sql.reserve();
+		let pending: ReturnType<typeof deleteParent> | null = null;
+		let committed = false;
 		try {
 			await linker`BEGIN`;
+			const [holder] = (await linker`SELECT pg_backend_pid() AS pid`) as { pid: number }[];
 			await linker`SELECT 1 FROM matrix_test WHERE section_tipo = ${SECTION} AND section_id = ${parentId} FOR KEY SHARE`;
 			await linker.unsafe(
 				`UPDATE ${TABLE}
@@ -103,15 +110,20 @@ describe('the children refusal is decided under the delete’s lock', () => {
 				 WHERE section_tipo = $3 AND section_id = $4`,
 				[PARENT_COMPONENT, parentLink(parentId), SECTION, childId],
 			);
-			const pending = deleteParent(parentId);
-			await waitForLockWaiter();
+			pending = deleteParent(parentId);
+			await waitForLockWaiter(Number(holder?.pid));
 			await linker`COMMIT`;
+			committed = true;
 			const outcome = await pending;
 			expect(outcome.deleted).toEqual([]);
 			expect(outcome.notDeleted).toEqual([parentId]);
 			expect(outcome.deleted.length + outcome.notDeleted.length).toBe(1);
 		} finally {
+			// a failure before COMMIT must not return the connection mid-transaction,
+			// nor leave the delete running past the test
+			if (!committed) await linker`ROLLBACK`.catch(() => undefined);
 			linker.release();
+			await pending?.catch(() => undefined);
 		}
 		expect(await readMatrixRecord(TABLE, SECTION, parentId)).not.toBeNull();
 		const child = await readMatrixRecord(TABLE, SECTION, childId);
