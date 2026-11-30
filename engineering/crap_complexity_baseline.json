@@ -543,7 +543,7 @@
 		"src/core/update/transform/definitions.ts": 9,
 		"src/core/update/transform/lang.ts": 11,
 		"src/core/update/transform/locator_rewrite.ts": 11,
-		"src/core/update/transform/locators.ts": 15,
+		"src/core/update/transform/locators.ts": 13,
 		"src/core/update/transform/portalize.ts": 10,
 		"src/core/update/transform/portalize_plan.ts": 8,
 		"src/core/update/transform/tipos.ts": 12

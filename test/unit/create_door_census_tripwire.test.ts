@@ -255,6 +255,13 @@ const CENSUS: Readonly<Record<string, Readonly<Record<string, CensusRow>>>> = {
 			reason:
 				'a code-update data transform run by the updater as userId -1: the target section is DERIVED from the release’s portalize transform definition (repo-owned update catalog), never from a request.',
 		},
+		'src/core/update/transform/move_identification.ts#createReference': {
+			verdict: 'system',
+			binding: 'derived',
+			sectionArgs: ['hook.sectionTipo'],
+			reason:
+				'a code-update data transform run by the updater (RCX-148: the move’s provenance reference, created once per run when the release definition’s q is not found): the section is DERIVED from the release’s move definition hook (repo-owned update catalog), never from a request.',
+		},
 		'src/core/tools/import_execute.ts#createBulkProcessRecord': {
 			verdict: 'system',
 			binding: 'module-constant',

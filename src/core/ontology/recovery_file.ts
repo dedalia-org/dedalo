@@ -47,7 +47,7 @@ import {
 	swapRecoverySliceIntoDdOntology,
 	withRecoverySliceLock,
 } from '../db/dd_ontology.ts';
-import { fsyncFile } from '../files/durable.ts';
+import { fsyncDirectory, fsyncFile } from '../files/durable.ts';
 import { isTempSibling, tempPathFor } from '../files/temp_path.ts';
 import { resolvePgBinary } from '../install/pg_bin.ts';
 import { connArgs, connFromConfig, type DbConnDescriptor, runPsql } from '../install/pg_exec.ts';
@@ -262,7 +262,7 @@ async function judgedSlice(
 		const counts = await sliceCounts();
 		const refusal = sliceRefusalLines(
 			counts,
-			previousCounts(outFile),
+			await previousCounts(outFile),
 			slice.skipped.length,
 			acceptShrink,
 		);
@@ -340,7 +340,8 @@ async function buildUnderLock(
 		// fsynced by the compressor; the rename is made durable here — a power
 		// cut after `ok` never leaves an empty or torn file in the slot. The
 		// file it replaces is kept as a generation (RCX-296), never overwritten.
-		publishRecoveryFile(partFile, outFile, counts);
+		await publishRecoveryFile(partFile, outFile, counts);
+		fsyncDirectory(dirname(outFile));
 		response.ok = true;
 		response.msg = 'OK. Request done successfully';
 		response.file_size = `${statSync(outFile).size} Bytes`;

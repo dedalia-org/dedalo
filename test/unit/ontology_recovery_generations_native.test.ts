@@ -45,7 +45,7 @@ import type { Principal } from '../../src/core/security/permissions.ts';
 let workDir = '';
 
 beforeAll(() => {
-	workDir = mkdtempSync(join(tmpdir(), 'zzrcx296-'));
+	workDir = mkdtempSync(join(tmpdir(), 'recovery-generations-'));
 });
 
 afterAll(async () => {
@@ -97,13 +97,13 @@ describe('sliceRefusalLines', () => {
 });
 
 describe('publishRecoveryFile', () => {
-	test('the replaced file is kept as a generation with its manifest; the newest N survive', () => {
+	test('the replaced file is kept as a generation with its manifest; the newest N survive', async () => {
 		const dir = mkdtempSync(join(workDir, 'gen-'));
 		const slot = join(dir, 'slot.sql.gz');
 		for (let i = 0; i < RECOVERY_GENERATIONS + 2; i += 1) {
 			const built = join(dir, 'slot.sql.gz.part');
 			writeFileSync(built, `build ${i}`);
-			publishRecoveryFile(built, slot, { dd: 100 + i });
+			await publishRecoveryFile(built, slot, { dd: 100 + i });
 			// distinct mtimes → distinct generation stamps
 			const t = new Date(Date.UTC(2026, 0, 1, 0, 0, i));
 			utimesSync(slot, t, t);

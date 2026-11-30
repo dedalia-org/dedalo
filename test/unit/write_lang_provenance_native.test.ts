@@ -371,6 +371,14 @@ const SAVE_DOORS: ReadonlyMap<string, { lang: string; reason: string }> = new Ma
 		},
 	],
 	[
+		'src/core/update/transform/move_identification.ts',
+		{
+			lang: 'items+nolan',
+			reason:
+				'A code-update move’s provenance stamp (RCX-148): the reference record’s literal is saved once per INSTALLED lang the release definition’s value carries (a lang the install lacks is skipped, translations share one id); the stamp on each moved record is a portal locator, saved lg-nolan.',
+		},
+	],
+	[
 		'src/core/tools/import_csv_execute.ts',
 		{
 			lang: 'caller+items',

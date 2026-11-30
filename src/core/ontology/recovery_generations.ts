@@ -15,18 +15,10 @@
  * the offline repair (ontology_recover) swaps back into dd_ontology.
  */
 
-import {
-	existsSync,
-	readdirSync,
-	readFileSync,
-	renameSync,
-	rmSync,
-	statSync,
-	writeFileSync,
-} from 'node:fs';
+import { existsSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
+import { readFile, rename, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { sql } from '../db/postgres.ts';
-import { fsyncDirectory } from '../files/durable.ts';
 
 /** Previous recovery files kept beside the live slot. */
 export const RECOVERY_GENERATIONS = 3;
@@ -58,10 +50,10 @@ export async function sliceCounts(): Promise<RecoveryCounts> {
 }
 
 /** The previous file's counts, or null (first build, or a file from before manifests). */
-export function previousCounts(slot: string): RecoveryCounts | null {
+export async function previousCounts(slot: string): Promise<RecoveryCounts | null> {
 	try {
 		const manifest = JSON.parse(
-			readFileSync(recoveryManifestPath(slot), 'utf8'),
+			await readFile(recoveryManifestPath(slot), 'utf8'),
 		) as RecoveryManifest;
 		return manifest.counts !== null && typeof manifest.counts === 'object' ? manifest.counts : null;
 	} catch {
@@ -132,8 +124,13 @@ export function recoveryGenerations(slot: string): string[] {
  * Publish a built file onto the slot: the file it replaces (and its manifest)
  * renamed aside as the newest generation, the oldest beyond
  * RECOVERY_GENERATIONS pruned, then the new file and its manifest moved in.
+ * The CALLER fsyncs the directory after (recovery_file.ts — the renames durable).
  */
-export function publishRecoveryFile(builtFile: string, slot: string, counts: RecoveryCounts): void {
+export async function publishRecoveryFile(
+	builtFile: string,
+	slot: string,
+	counts: RecoveryCounts,
+): Promise<void> {
 	if (existsSync(slot)) {
 		const stamp = new Date(statSync(slot).mtimeMs).toISOString().replace(/[:.]/g, '-');
 		renameSync(slot, `${slot}.${stamp}.prev`);
@@ -147,7 +144,6 @@ export function publishRecoveryFile(builtFile: string, slot: string, counts: Rec
 	renameSync(builtFile, slot);
 	const manifest: RecoveryManifest = { built: new Date().toISOString(), counts };
 	const tmp = `${recoveryManifestPath(slot)}.tmp`;
-	writeFileSync(tmp, `${JSON.stringify(manifest, null, '\t')}\n`);
-	renameSync(tmp, recoveryManifestPath(slot));
-	fsyncDirectory(dirname(slot));
+	await writeFile(tmp, `${JSON.stringify(manifest, null, '\t')}\n`);
+	await rename(tmp, recoveryManifestPath(slot));
 }

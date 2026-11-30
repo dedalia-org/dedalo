@@ -206,7 +206,7 @@ async function findReference(
 		        WHERE e.value->>'value' = $3)
 		  ORDER BY section_id LIMIT 1`,
 		[hook.sectionTipo, hook.componentTipo, hook.q],
-	)) as { section_id: number | string }[];
+	)) as { section_id: unknown }[];
 	return rows[0] === undefined ? null : Number(rows[0].section_id);
 }
 

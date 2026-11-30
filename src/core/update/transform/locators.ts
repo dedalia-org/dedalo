@@ -232,7 +232,7 @@ export async function executeChangesInLocators(
 				const rows = (await sql.unsafe(
 					`UPDATE "${table}" SET section_tipo = $1, section_id = section_id + $2 WHERE section_tipo = $3 RETURNING section_id`,
 					[newTipo, base, oldTipo],
-				)) as { section_id: number | string }[];
+				)) as { section_id: unknown }[];
 				for (const row of rows) movedIds.push(Number(row.section_id));
 				movedCount += rows.length;
 				if (rows.length > 0) {
@@ -333,7 +333,8 @@ export interface RebaseWalkOptions {
 	onPage?: (rows: number) => void;
 }
 
-type RebaseRow = Record<string, string | null> & { id: number | string };
+/** One fetched row: `id` as text (a bigint key; only ever compared and bound back). */
+type RebaseRow = Record<string, string | null> & { id: string };
 
 /**
  * Rebase every locator referencing `oldTipo` inside one table's jsonb columns.
@@ -359,10 +360,10 @@ export async function rebaseReferencingLocators(
 	const pageSize = Math.max(1, Math.trunc(options.pageSize ?? REBASE_PAGE_SIZE));
 	const columnList = columns.map((column) => `"${column}"::text AS ${column}`).join(',');
 	const whereAny = columns.map((column) => `"${column}"::text LIKE $1`).join(' OR ');
-	const pageSql = `SELECT id, ${columnList} FROM "${table}" WHERE id > $2 AND (${whereAny})
+	const pageSql = `SELECT id::text AS id, ${columnList} FROM "${table}" WHERE id > $2 AND (${whereAny})
 		 ORDER BY id LIMIT ${pageSize}`;
 	const rebase = { oldTipo, newTipo, baseCounter: base };
-	let after: number | string = 0;
+	let after = '0';
 	for (;;) {
 		const rows = (await sql.unsafe(pageSql, [`%"${oldTipo}"%`, after])) as RebaseRow[];
 		options.onPage?.(rows.length);
