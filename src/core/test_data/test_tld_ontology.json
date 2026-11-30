@@ -88653,7 +88653,7 @@
 			"tipo": "test3412",
 			"parent": "test3411",
 			"term": {
-				"lg-spa": "web_mdcat"
+				"lg-spa": "test3412_web_mdcat"
 			},
 			"model": "database",
 			"order_number": 1,
@@ -175816,7 +175816,7 @@
 			"tipo": "test6345",
 			"parent": "test6359",
 			"term": {
-				"lg-spa": "web_sardinia"
+				"lg-spa": "test6345_web_sardinia"
 			},
 			"model": "database",
 			"order_number": 1,
@@ -182088,7 +182088,7 @@
 			"tipo": "test6466",
 			"parent": "test6429",
 			"term": {
-				"lg-spa": "web_numisdata_default"
+				"lg-spa": "test6466_web_numisdata_default"
 			},
 			"model": "database",
 			"order_number": 1,
@@ -201172,7 +201172,7 @@
 			"tipo": "test6884",
 			"parent": "test6868",
 			"term": {
-				"lg-spa": "web_default"
+				"lg-spa": "test6884_web_default"
 			},
 			"model": "database",
 			"order_number": 1,

@@ -78,6 +78,7 @@ import { gunzipSync } from 'node:zlib';
 import type { DdOntologyNode } from '../src/core/db/dd_ontology.ts';
 import { deriveLegacyMachineName, modelNameOf } from '../src/core/ontology/machine_name.ts';
 import { phpPrettyJsonEncode } from '../src/core/ontology/parser.ts';
+import { clonedDatabaseName, clonedDatabaseTerm } from './lib/test_tld_clone_naming.ts';
 
 const REPO = join(import.meta.dir, '..');
 
@@ -521,7 +522,12 @@ function genericDomainTerm(
 	return out;
 }
 
-/** Term of a cloned node: sections disambiguated, diffusion domains de-installed. */
+/**
+ * Term of a cloned node: sections disambiguated, diffusion domains
+ * de-installed, diffusion databases renamed (RCX-056 — a clone keeps its
+ * source's domain, so a verbatim database name publishes into the install's
+ * own tables: scripts/lib/test_tld_clone_naming.ts).
+ */
 function cloneTerm(
 	node: SourceNode,
 	target: string,
@@ -529,7 +535,14 @@ function cloneTerm(
 ): Record<string, string> | null {
 	if (node.model === 'section') return disambiguatedSectionTerm(node.term, targetTld);
 	if (node.model === 'diffusion_domain') return genericDomainTerm(node.term, target);
+	if (node.model === 'database') return clonedDatabaseTerm(node.term, target);
 	return node.term;
+}
+
+/** A cloned database's machine name follows its term (the name the engine reads first). */
+function cloneMachineName(node: SourceNode, target: string): string | null {
+	if (node.model !== 'database' || node.machine_name === null) return node.machine_name;
+	return clonedDatabaseName(target, node.machine_name);
 }
 
 /**
@@ -1204,8 +1217,9 @@ function main(): void {
 			is_main: false,
 			// v5 legacy blob — never cloned (manifest policy.propiedades).
 			propiedades: null,
-			// A machine name is a language-free identifier: cloned verbatim.
-			machine_name: node.machine_name,
+			// A machine name is a language-free identifier: cloned verbatim, except a
+			// diffusion database's (cloneMachineName).
+			machine_name: cloneMachineName(node, target),
 			use_machine_name: node.use_machine_name,
 		});
 	}

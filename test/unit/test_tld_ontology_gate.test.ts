@@ -33,6 +33,7 @@
  */
 
 import { beforeAll, describe, expect, test } from 'bun:test';
+import { isClonedDatabaseName } from '../../scripts/lib/test_tld_clone_naming.ts';
 import type { DdOntologyNode, DdOntologyRow } from '../../src/core/db/dd_ontology.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { isNameClassNode } from '../../src/core/ontology/machine_name.ts';
@@ -269,6 +270,45 @@ describe('test TLD ontology — the JSON source (hermetic)', () => {
 		).toEqual([]);
 		expect(collided.sort()).toEqual([]);
 	});
+});
+
+// RCX-056 (WC-2026-11-30-test-tld-clone-database-names): a diffusion
+// `database` node's name IS the MariaDB database its element publishes into. A
+// clone keeps its source's domain, so a test database sitting in an INSTALL
+// domain (its domain ancestor is not a test node — `test6868` under `dd348`)
+// with the install's name publishes into the install's own tables: two
+// sections, one (section_id, lang)-keyed table. Every such node carries the
+// tipo-derived name (scripts/lib/test_tld_clone_naming.ts), which no install
+// database name can equal.
+test('a test diffusion database in an INSTALL domain never takes an install name', () => {
+	const byTipo = new Map(NODES.map((node) => [node.tipo, node]));
+	const domainOf = (node: DdOntologyNode): string | null => {
+		let parent = node.parent;
+		while (parent !== null) {
+			const up = byTipo.get(parent);
+			if (up === undefined || up.model === 'diffusion_domain') return parent;
+			parent = up.parent;
+		}
+		return null;
+	};
+	const inInstallDomain = NODES.filter((node) => {
+		if (node.model !== 'database') return false;
+		const domain = domainOf(node);
+		return domain !== null && !/^test[a-z]*[0-9]+$/.test(domain);
+	});
+	expect(inInstallDomain.length).toBeGreaterThan(0); // anti-vacuity: test6884 (dd348) today
+	const installNamed: string[] = [];
+	for (const node of inInstallDomain) {
+		const names = [...Object.values(node.term ?? {}), node.machine_name ?? ''].filter(Boolean);
+		expect(names.length, `${node.tipo} has no name`).toBeGreaterThan(0);
+		for (const name of names) {
+			if (!isClonedDatabaseName(node.tipo, name)) installNamed.push(`${node.tipo}: '${name}'`);
+		}
+	}
+	expect(
+		installNamed.sort(),
+		"a test diffusion database in an install domain under an install's name — it publishes into the install's tables (scripts/clone_into_test_tld.ts cloneTerm → clonedDatabaseTerm)",
+	).toEqual([]);
 });
 
 describe('test TLD ontology — the inverse parser (hermetic)', () => {
