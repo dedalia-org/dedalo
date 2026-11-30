@@ -103,6 +103,19 @@ describe('the thread store is keyed by the user', () => {
 		expect(storage.getItem('dedalo_assistant_threads_v2::zzentity')).toBeNull();
 	});
 
+	test("opening the store never touches ANOTHER installation's keys on the same origin", () => {
+		storage.setItem('dedalo_assistant_threads_v2::otherentity::101', 'OTHER-INSTALL');
+		storage.setItem('dedalo_assistant_threads_v2::otherentity', 'OTHER-LEGACY');
+		storage.setItem('dedalo_assistant_threads_v2::zzentity::x::7', 'NESTED-ENTITY');
+		storage.setItem('dedalo_assistant_threads_v2::zzentity::202', 'PREVIOUS-USER');
+		userOpens(101);
+		expect(storage.getItem('dedalo_assistant_threads_v2::otherentity::101')).toBe('OTHER-INSTALL');
+		expect(storage.getItem('dedalo_assistant_threads_v2::otherentity')).toBe('OTHER-LEGACY');
+		expect(storage.getItem('dedalo_assistant_threads_v2::zzentity::x::7')).toBe('NESTED-ENTITY');
+		// …while this installation's previous user is gone.
+		expect(storage.getItem('dedalo_assistant_threads_v2::zzentity::202')).toBeNull();
+	});
+
 	test('no user id gets its own namespace, never a shared one', () => {
 		const anon = userOpens(null);
 		anon.save(anon.create(), [{ role: 'user', text: 'q' }]);
@@ -110,21 +123,64 @@ describe('the thread store is keyed by the user', () => {
 	});
 });
 
-describe('logout (page.delete_cache) purges every assistant-thread key', () => {
-	test('the real delete_cache body empties the store family, other keys untouched', async () => {
-		const source = readFileSync(join(REPO, 'client/dedalo/core/page/js/page.js'), 'utf8');
-		const start = source.indexOf('page.prototype.delete_cache = async function () {');
-		const end = source.indexOf('}//end delete_cache');
+describe('logout (page.delete_cache) purges every assistant-thread key — and only logout', () => {
+	const PAGE = readFileSync(join(REPO, 'client/dedalo/core/page/js/page.js'), 'utf8');
+	const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor as new (
+		...args: string[]
+	) => (...values: unknown[]) => Promise<void>;
+
+	/** The REAL delete_cache, cut from page.js at its own markers. */
+	function realDeleteCache(data_manager: unknown) {
+		const signature = 'page.prototype.delete_cache = async function (options = {}) {';
+		const start = PAGE.indexOf(signature);
+		const end = PAGE.indexOf('}//end delete_cache');
 		expect(start).toBeGreaterThan(0);
-		const body = source.slice(source.indexOf('{', start) + 1, end);
+		const body = PAGE.slice(start + signature.length, end);
+		const run = new AsyncFunction('data_manager', 'window', 'options', body);
+		return (options?: { logout?: boolean }) =>
+			run(data_manager, { localStorage: storage }, options ?? {});
+	}
+
+	/** The argument each event handler hands delete_cache, read from init(). */
+	function handlerCall(handler: string): string {
+		const at = PAGE.indexOf(`const ${handler} = () => {`);
+		expect(at).toBeGreaterThan(0);
+		const call = PAGE.slice(at, at + 200).match(/self\.delete_cache\(([^)]*)\)/);
+		expect(call).not.toBeNull();
+		return (call as RegExpMatchArray)[1] as string;
+	}
+
+	function plant(): void {
 		storage.setItem('dedalo_assistant_threads_v2::zzentity::101', 'A');
 		storage.setItem('dedalo_assistant_threads_v2::zzentity', 'legacy');
+		storage.setItem('dedalo_assistant_threads_v2::otherentity::5', 'other install');
 		storage.setItem('dedalo_assistant_prefs', 'keep');
-		const data_manager = { delete_local_db_data_by_prefix: async () => {} };
-		const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor as new (
-			...args: string[]
-		) => (...values: unknown[]) => Promise<void>;
-		await new AsyncFunction('data_manager', 'window', body)(data_manager, { localStorage: storage });
+	}
+
+	test('quit → logout purge: the whole family goes, other keys untouched', async () => {
+		plant();
+		const quitArgument = handlerCall('quit_handler');
+		const options = new Function(`return (${quitArgument})`)() as { logout?: boolean };
+		await realDeleteCache({ delete_local_db_data_by_prefix: async () => {} })(options);
 		expect(storage.keys()).toEqual(['dedalo_assistant_prefs']);
+	});
+
+	test('change_lang keeps the threads (same user, same browser)', async () => {
+		plant();
+		expect(handlerCall('change_lang_handler')).toBe('');
+		await realDeleteCache({ delete_local_db_data_by_prefix: async () => {} })();
+		expect(storage.keys().length).toBe(4);
+	});
+
+	test('the purge runs BEFORE the first await: IndexedDB deletes that never resolve still see it', () => {
+		plant();
+		const pending = realDeleteCache({
+			delete_local_db_data_by_prefix: () => new Promise(() => {}),
+		})({
+			logout: true,
+		});
+		// Synchronously after the call — no microtask has run, the deletes hang.
+		expect(storage.keys()).toEqual(['dedalo_assistant_prefs']);
+		void pending;
 	});
 });

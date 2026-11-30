@@ -45,8 +45,6 @@
 // `model_id` (the per-thread catalog model choice). Bumping the suffix means
 // v1 blobs are simply ignored — no migration step (the module's design).
 const STORAGE_PREFIX	= 'dedalo_assistant_threads_v2::'
-// Every version of the store's key, past and present (the purge's reach).
-const THREADS_KEY_FAMILY = 'dedalo_assistant_threads_'
 const MAX_THREADS		= 25
 const MAX_MESSAGES		= 200
 // cap on the serialized wire history per thread — oldest entries drop first
@@ -55,21 +53,30 @@ const MAX_HISTORY_BYTES	= 200 * 1024
 
 
 /**
-* PURGE_ASSISTANT_THREADS
-* Removes every assistant-thread key from localStorage except `keep_key`
-* (none when omitted — the logout purge). Never throws: a browser without
+* PURGE_ENTITY_THREADS
+* Removes THIS installation's other assistant-thread keys from localStorage:
+* another user's (`<prefix><entity>::<user>` ≠ `keep_key`) and the pre-RCX-036
+* per-installation key (`<prefix><entity>`, no user part). Another
+* installation served from the same origin keeps its own — only logout purges
+* the whole family (page.delete_cache). Never throws: a browser without
 * storage has nothing to purge.
-* @param {string} [keep_key]
+* @param {string} entity
+* @param {string} keep_key
 * @returns {number} how many keys were removed
 */
-export const purge_assistant_threads = function (keep_key) {
+const purge_entity_threads = function (entity, keep_key) {
+	const legacy_key	= STORAGE_PREFIX + entity
+	const user_prefix	= legacy_key + '::'
 	let removed = 0
 	try {
 		const storage = window.localStorage
 		const doomed = []
 		for (let i = 0; i < storage.length; i++) {
 			const key = storage.key(i)
-			if (key && key.startsWith(THREADS_KEY_FAMILY) && key !== keep_key) doomed.push(key)
+			if (!key || key === keep_key) continue
+			// a user part never holds '::' — `<entity>::x::7` is another entity's
+			const other_user = key.startsWith(user_prefix) && !key.slice(user_prefix.length).includes('::')
+			if (key === legacy_key || other_user) doomed.push(key)
 		}
 		for (const key of doomed) {
 			storage.removeItem(key)
@@ -79,7 +86,7 @@ export const purge_assistant_threads = function (keep_key) {
 		// no storage — nothing to purge
 	}
 	return removed
-}//end purge_assistant_threads
+}//end purge_entity_threads
 
 
 
@@ -93,10 +100,10 @@ export const conversation_store = class conversation_store {
 	 * AND THE USER (RCX-036). The threads hold prompts and model answers quoting
 	 * record content: on a shared reading-room browser the next user must never
 	 * see them. So the key carries the principal (an absent id gets its own
-	 * 'anon' namespace, never everyone's), and opening the store PURGES every
-	 * other assistant-thread key in this browser — a previous user's, or the
-	 * pre-RCX-036 per-installation key. Logout purges them all too
-	 * (page.delete_cache).
+	 * 'anon' namespace, never everyone's), and opening the store PURGES this
+	 * installation's other thread keys — a previous user's, or the pre-RCX-036
+	 * per-installation key — never another installation's on the same origin.
+	 * Logout purges the whole family (page.delete_cache).
 	 */
 	constructor() {
 		const globals = (typeof page_globals !== 'undefined' && page_globals) ? page_globals : null
@@ -108,7 +115,7 @@ export const conversation_store = class conversation_store {
 			: 'anon'
 		// Full localStorage key, e.g. "dedalo_assistant_threads_v2::my_entity::42".
 		this._key = STORAGE_PREFIX + this._entity + '::' + user_id
-		purge_assistant_threads(this._key)
+		purge_entity_threads(this._entity, this._key)
 	}//end constructor
 
 
