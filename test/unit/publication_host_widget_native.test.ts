@@ -59,6 +59,7 @@ import type {
 } from '../../src/core/publication_host/drafts.ts';
 import {
 	HOST_CHECK_IDS,
+	PROBE_NOT_SET_UP,
 	type HostStatusInput,
 	buildHostPanelRow as realBuildHostPanelRow,
 	registryInvalidCheck,
@@ -99,6 +100,7 @@ const ACTIONS = [
 	'push_apis', // phase 4 (publication_host_push_apis_widget.test.ts gates its behaviour)
 	'reconcile_media_copy', // phase 5 (publication_host_media_copy_widget_native.test.ts too)
 	'probe_public', // phase 6 (publication_host_probe_native.test.ts gates it against the real stores)
+	'propose_probe', // C8 F6 (publication_host_probe_native.test.ts gates the look itself)
 	// "New publication host" (publication_host_setup_native.test.ts gates their behaviour)
 	'propose_draft',
 	'save_draft',
@@ -326,6 +328,10 @@ function harness(
 		probeAfterRulesApplied: async (name) => {
 			calls.push(`probeAfterRulesApplied:${name}`);
 			return { ...PROBED };
+		},
+		proposeProbePaths: async (host) => {
+			calls.push(`proposeProbePaths:${host.name}`);
+			return { published: null, unpublished: null, examined: 0, capped: false };
 		},
 		publicApiDocs: (registry) => publicationApiDocs(registry, []),
 		...over,
@@ -1763,6 +1769,70 @@ describe('New publication host on the panel: one machine first, then First use',
 			);
 			expect(fresh.loads()).toBe(0);
 		}
+	});
+
+	// C7/C8, every OS: First use on a fresh host ended "Warning. '<host>': probe paths are not set".
+	test('probe_public on a host with no probe files is NOT a warning: "Not set up", the explanation, and set_up:false for First use', async () => {
+		const h = harness([record('pub_a')], {
+			probePublicGate: async () => ({
+				state: 'unknown' as const,
+				at: '2026-10-03T12:00:00.000Z',
+				published_status: null,
+				unpublished_status: null,
+				detail: PROBE_NOT_SET_UP,
+			}),
+		});
+		const unset = await run(h, 'probe_public', { name: 'pub_a' });
+		expect(unset.msg).toStartWith("Not set up. 'pub_a': ");
+		expect(unset.msg).not.toContain('Warning');
+		expect(unset.msg).toContain('optional');
+		expect(unset.extend).toEqual({ set_up: false });
+		// MUTATION: any OTHER unknown stays a warning, and a proven gate is set up
+		const other = harness([record('pub_a')], {
+			probePublicGate: async () => ({ ...PROBED, state: 'unknown' as const, detail: 'the public URL is not set' }),
+		});
+		const warned = await run(other, 'probe_public', { name: 'pub_a' });
+		expect(warned.msg).toStartWith("Warning. 'pub_a': the public URL is not set");
+		expect(warned.extend).toEqual({ set_up: true });
+		expect((await run(harness([record('pub_a')]), 'probe_public', { name: 'pub_a' })).extend).toEqual({
+			set_up: true,
+		});
+	});
+
+	test('propose_probe: root only, a registered host only, the proposal as data and a sentence per case; nothing stored, nothing dialled', async () => {
+		const found = (published: string | null, unpublished: string | null, capped = false) =>
+			harness([record('pub_a')], {
+				proposeProbePaths: async () => ({ published, unpublished, examined: 7, capped }),
+			});
+		const both = found('image/1.5MB/0/a_test3_1.jpg', 'image/1.5MB/0/a_test3_2.jpg');
+		const answer = await run(both, 'propose_probe', { name: 'pub_a' });
+		expect(answer.data).toEqual({
+			host: 'pub_a',
+			published: 'image/1.5MB/0/a_test3_1.jpg',
+			unpublished: 'image/1.5MB/0/a_test3_2.jpg',
+			examined: 7,
+			capped: false,
+		});
+		expect(answer.msg).toStartWith("OK. 'pub_a': proposed a published file (image/1.5MB/0/a_test3_1.jpg)");
+		expect(answer.msg).toContain('Nothing is stored until you save');
+		expect(both.registry().hosts[0]?.probe).toEqual(record('pub_a').probe);
+		expect(both.calls).toEqual(['loadRegistry']);
+		// the fresh host: nothing published — said, with what to do
+		const fresh = await run(found(null, 'image/1.5MB/0/a_test3_2.jpg'), 'propose_probe', { name: 'pub_a' });
+		expect(fresh.msg).toStartWith("Partly. 'pub_a': no file of a PUBLISHED record was found");
+		expect(fresh.msg).toContain('publish a record that has media');
+		const allPublished = await run(found('image/1.5MB/0/a_test3_1.jpg', null, true), 'propose_probe', { name: 'pub_a' });
+		expect(allPublished.msg).toContain('no file of an UNPUBLISHED record was found');
+		expect(allPublished.msg).toContain('the look stops there');
+		const none = await run(found(null, null), 'propose_probe', { name: 'pub_a' });
+		expect(none.msg).toStartWith("Nothing to propose for 'pub_a'");
+		// refusals
+		expect(await codeOf(run(found(null, null), 'propose_probe', { name: 'pub_z' }))).toBe(
+			'maintenance.action_refused',
+		);
+		const admin = harness([record('pub_a')]);
+		expect(await codeOf(run(admin, 'propose_probe', { name: 'pub_a' }, ADMIN))).toBe('perm.denied');
+		expect(admin.loads()).toBe(0);
 	});
 
 	test('the pairing answer names First use as the next step', () => {

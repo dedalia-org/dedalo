@@ -231,6 +231,7 @@ server applies.
 | `publication_hosts.probe` | read | the superuser |
 | `publication_hosts.probe_public` | read | the superuser |
 | `publication_hosts.propose_draft` | reversible_admin | the superuser |
+| `publication_hosts.propose_probe` | read | the superuser |
 | `publication_hosts.push_apis` | reversible_admin | the superuser |
 | `publication_hosts.reconcile_media_copy` | reversible_admin | the superuser |
 | `publication_hosts.remove_draft` | reversible_admin | the superuser |

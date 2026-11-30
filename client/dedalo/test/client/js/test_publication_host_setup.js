@@ -859,6 +859,25 @@ describe('PUBLICATION HOST SETUP (New publication host)', function () {
 		);
 		assert.include(console_node.textContent, 'Running · ');
 
+		// C7/C8: a fresh host has no probe files — the check is optional, never a "Warning"
+		const fresh = build_widget(value([]));
+		fresh.next_response = (action) =>
+			action === 'probe_public'
+				? {
+						ok: true,
+						data: { state: 'unknown' },
+						msg: "Not set up. 'pub_a': no probe files are chosen",
+						set_up: false,
+					}
+				: { ok: true, data: true, msg: 'OK.' };
+		const unset = await run_first_use(fresh, 'pub_a', console_node, null);
+		assert.strictEqual(unset[2].state, 'not_set_up');
+		assert.include(console_node.textContent, 'Not set up (optional) · ');
+		assert.notInclude(console_node.textContent, 'Warning');
+		// any other unknown stays a warning
+		fresh.next_response = () => ({ ok: true, data: { state: 'unknown' }, msg: 'Warning.', set_up: true });
+		assert.strictEqual((await run_first_use(fresh, 'pub_a', console_node, null))[2].state, 'warning');
+
 		const declined = build_widget(value([]));
 		declined.confirm_action = () => false;
 		assert.isNull(await run_first_use(declined, 'pub_a', console_node, null));

@@ -123,6 +123,9 @@ import {
 	PROBE_MAX_AGE_MS,
 	probeAfterRulesApplied,
 	probePublicGate,
+	proposeProbePaths,
+	type ProbeProposal,
+	PROBE_NOT_SET_UP,
 } from '../../publication_host/probe.ts';
 import {
 	HOST_NAME,
@@ -259,6 +262,8 @@ export interface PublicationHostsDeps {
 	now(): number;
 	/** Phase 6: probe ONE host's gate through its PUBLIC URL now and record runtime.probe. */
 	probePublicGate(name: string): Promise<GateProbe>;
+	/** Two probe files the validation accepts today, from a bounded look at the work media tree. */
+	proposeProbePaths(record: PublicationHostRecord): Promise<ProbeProposal>;
 	/** Phase 6: the same, after apply_rules — never throws (an `unknown` verdict instead). */
 	probeAfterRulesApplied(name: string): Promise<GateProbe>;
 	/** Every host's public API addresses (publication_api.ts publicationApiDocs over the drafts). */
@@ -322,6 +327,7 @@ export async function loadDefaultDeps(): Promise<PublicationHostsDeps> {
 		mediaCopyRound: runMediaCopyReconcileFor,
 		now: () => Date.now(),
 		probePublicGate: (name) => probePublicGate(name),
+		proposeProbePaths: (record) => proposeProbePaths(record),
 		probeAfterRulesApplied: (name) => probeAfterRulesApplied(name),
 		publicApiDocs: (registry) => {
 			// The drafts only refine the paths (publication_api.ts loadPublicationApiDocs): an
@@ -1053,8 +1059,16 @@ function probeSentence(name: string, probe: GateProbe): string {
 		// An ok proof can still carry a note (§7: an http public URL that upgraded to https).
 		return probe.detail === null ? proven : `${proven} ${probe.detail}.`;
 	}
+	// Nothing chosen to probe is not a warning: the check is optional, and its own sentence says
+	// what it does and how to set it up (host_status.ts PROBE_NOT_SET_UP).
+	if (probeNotSetUp(probe)) return `Not set up. '${name}': ${probe.detail}.`;
 	const level = probe.state === 'failed' ? 'Error' : 'Warning';
 	return `${level}. '${name}': ${probe.detail ?? probe.state}`;
+}
+
+/** The probe ran against a host with no probe files chosen (the fresh host). */
+function probeNotSetUp(probe: GateProbe): boolean {
+	return probe.state === 'unknown' && probe.detail === PROBE_NOT_SET_UP;
 }
 
 /**
@@ -1070,7 +1084,43 @@ const probePublicAction: BoundAction = async (options, principal, loadDeps) => {
 	requireHost(deps, name);
 	const probe = await deps.probePublicGate(name);
 	logMutation('probe_public', name, principal, `state=${probe.state}`);
-	return { data: probe, msg: probeSentence(name, probe) };
+	// `set_up`: false when no probe files are chosen — First use reads it to say "not set up",
+	// never "Warning" (the sentence explains the check).
+	return {
+		data: probe,
+		msg: probeSentence(name, probe),
+		extend: { set_up: !probeNotSetUp(probe) },
+	};
+};
+
+/** What propose_probe says: what it found, and that nothing is stored until Save. */
+function proposalSentence(name: string, found: ProbeProposal): string {
+	const looked = `${found.examined} entries of the public media folders read${found.capped ? ' (the look stops there: name the files by hand if these are not enough)' : ''}`;
+	if (found.published !== null && found.unpublished !== null) {
+		return `OK. '${name}': proposed a published file (${found.published}) and an unpublished one (${found.unpublished}). Nothing is stored until you save.`;
+	}
+	if (found.published === null && found.unpublished === null) {
+		return `Nothing to propose for '${name}': no media file under its public qualities (${looked}). Publish a record that has media, then propose again.`;
+	}
+	const missing =
+		found.published === null
+			? 'no file of a PUBLISHED record was found: publish a record that has media, then propose again'
+			: 'no file of an UNPUBLISHED record was found: every media file seen is published';
+	return `Partly. '${name}': ${missing} (${looked}). The file found is filled in; nothing is stored until you save.`;
+}
+
+/**
+ * propose_probe (C8 F6): two probe files the probe's own validation accepts today — a
+ * published record's and an unpublished one's, under the host's public qualities — for the
+ * edit form to fill in. ROOT ONLY (E10). Reads a bounded number of directory entries of the
+ * work media tree (probe.ts proposeProbePaths); stores nothing, dials nothing.
+ */
+const proposeProbeAction: BoundAction = async (options, principal, loadDeps) => {
+	requireRoot(principal, 'propose_probe');
+	const name = hostName(options);
+	const deps = await loadDeps();
+	const found = await deps.proposeProbePaths(requireHost(deps, name));
+	return { data: { host: name, ...found }, msg: proposalSentence(name, found) };
 };
 
 /** The most agent problem lines one probe answer carries to the wire (then '… N more'). */
@@ -1427,6 +1477,7 @@ export function createPublicationHostsWidget(
 			push_apis: bind(pushApisAction),
 			reconcile_media_copy: bind(reconcileMediaCopyAction),
 			probe_public: bind(probePublicAction),
+			propose_probe: bind(proposeProbeAction),
 			// "New publication host" (root only): drafts, the kit, the sealed-package pairing
 			...createSetupActions(loadSetupDeps),
 		},

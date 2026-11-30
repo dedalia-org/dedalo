@@ -663,25 +663,54 @@ const render_edit_form = function (self, host, card, body_response) {
 				proposed_url ?? host.public_url,
 			),
 		),
+		// each of these three says, under it, what it is for (C7/C8: four bare labels, and a
+		// fresh host has nothing published to copy a probe file from)
 		qualities: field(
 			fields,
 			'qualities',
 			get_label.publication_hosts_qualities || 'Public qualities',
 			Array.isArray(host.qualities) ? host.qualities.join(', ') : '',
+			get_label.publication_hosts_qualities_help ||
+				'The media quality folders this website may serve (for example image/1.5MB), separated by commas. Empty: the ones this Dédalo declares public. The original files are never served.',
 		),
 		probe_published: field(
 			fields,
 			'probe_published',
 			get_label.publication_hosts_probe_published || 'Probe file (published)',
 			probe.published,
+			get_label.publication_hosts_probe_published_help ||
+				'Optional. A media file of a published record, as its path under a public quality (for example image/1.5MB/0/<file>.jpg). Probe public gate fetches it through the public URL: the web server must serve it.',
 		),
 		probe_unpublished: field(
 			fields,
 			'probe_unpublished',
 			get_label.publication_hosts_probe_unpublished || 'Probe file (unpublished)',
 			probe.unpublished,
+			get_label.publication_hosts_probe_unpublished_help ||
+				'Optional. A media file of a record that is not published. Probe public gate fetches it too: the web server must refuse it (404). Propose probe files finds one of each.',
 		),
 	};
+
+	// fills the two probe fields from a bounded look at the media tree; nothing is stored until Save
+	const button_propose = action_button(
+		fields,
+		'button_propose_probe',
+		get_label.publication_hosts_propose_probe || 'Propose probe files',
+		false,
+	);
+	button_propose.addEventListener('click', async (e) => {
+		e.stopPropagation();
+		await run_action(self, {
+			button: button_propose,
+			body_response: body_response,
+			action: 'propose_probe',
+			options: { name: host.name },
+			confirm_text: null,
+			result_text: (api_response) => String(response_extension(api_response, 'msg') || ''),
+			on_success: (api_response) => fill_probe_proposal(inputs, response_data(api_response)),
+			reload: false,
+		});
+	});
 
 	const button_save = action_button(
 		fields,
@@ -709,6 +738,21 @@ const render_edit_form = function (self, host, card, body_response) {
 
 	return details;
 }; //end render_edit_form
+
+/**
+ * FILL_PROBE_PROPOSAL
+ * Pure on its inputs: a proposed file goes into its field; a side the look did
+ * not find leaves what the operator has there.
+ * @param {{probe_published: HTMLInputElement, probe_unpublished: HTMLInputElement}} inputs
+ * @param {{published?: string|null, unpublished?: string|null}|null|undefined} proposal
+ * @returns {void}
+ */
+export const fill_probe_proposal = function (inputs, proposal) {
+	if (typeof proposal?.published === 'string') inputs.probe_published.value = proposal.published;
+	if (typeof proposal?.unpublished === 'string') {
+		inputs.probe_unpublished.value = proposal.unpublished;
+	}
+}; //end fill_probe_proposal
 
 /**
  * The scheme the panel proposes for a public URL: https (§7). http is still
@@ -813,7 +857,7 @@ export const public_url_value = function (raw) {
  * A labelled text input (the label wraps the input: named by construction).
  * @returns {HTMLInputElement}
  */
-const field = function (parent, name, label_text, value) {
+const field = function (parent, name, label_text, value, help_text) {
 	const label_node = ui.create_dom_element({
 		element_type: 'label',
 		class_name: 'host_field',
@@ -832,6 +876,15 @@ const field = function (parent, name, label_text, value) {
 		parent: label_node,
 	});
 	input.value = value === null || value === undefined ? '' : String(value);
+	// what the field is for, under it (the draft form's own class: render_new_host.js labelled)
+	if (help_text) {
+		ui.create_dom_element({
+			element_type: 'span',
+			class_name: 'host_field_label host_field_help',
+			text_content: help_text,
+			parent: label_node,
+		});
+	}
 
 	return input;
 }; //end field
@@ -921,7 +974,8 @@ export const refusal_text = function (api_error) {
  * @param {Object} self - the widget instance
  * `spec.heading` / `spec.result_text(api_response)` override the outcome's
  * first line and body (push_apis has no host name and shows the server sentence).
- * @param {{button, body_response, action, options, confirm_text, reload, heading?, result_text?}} spec
+ * `spec.on_success(api_response)` runs after the outcome is shown, before any reload.
+ * @param {{button, body_response, action, options, confirm_text, reload, heading?, result_text?, on_success?}} spec
  * @returns {Promise<boolean>} true on success
  */
 export const run_action = async function (self, spec) {
@@ -951,6 +1005,9 @@ export const run_action = async function (self, spec) {
 				? spec.result_text(api_response)
 				: JSON.stringify(response_data(api_response) ?? null, null, 2),
 		);
+		if (typeof spec.on_success === 'function') {
+			spec.on_success(api_response);
+		}
 		if (spec.reload === true) {
 			await self.reload();
 		}

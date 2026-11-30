@@ -125,6 +125,7 @@ function harness(options: HarnessOptions = {}) {
 		mediaCopyRound: unused('mediaCopyRound'),
 		now: () => Date.now(),
 		probePublicGate: unused('probePublicGate'),
+		proposeProbePaths: unused('proposeProbePaths'),
 		probeAfterRulesApplied: unused('probeAfterRulesApplied'),
 		publicApiDocs: () => [],
 	};

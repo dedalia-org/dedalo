@@ -973,6 +973,67 @@ describe('PUBLICATION_HOSTS WIDGET', function () {
 			assert.isUndefined(window.__probe_xss);
 		});
 
+		// C7/C8, every OS: Edit settings showed four bare labels, and on a fresh host there was no
+		// published file to copy a probe path from.
+		it('the edit form: qualities and both probe files say what they are for; Propose probe files fills the fields and stores nothing', async function () {
+			const self = build_widget(ok_value([build_host()]));
+			const content = await mount(self);
+			const form = content.querySelector('.host_edit');
+			for (const name of ['qualities', 'probe_published', 'probe_unpublished']) {
+				const help = form
+					.querySelector(`input[name="${name}"]`)
+					.closest('label')
+					.querySelector('.host_field_help');
+				assert.isNotNull(help, `${name} has a help text`);
+				assert.isAbove(help.textContent.trim().length, 40, name);
+			}
+			assert.isNull(
+				form.querySelector('input[name="public_url"]').closest('label').querySelector('.host_field_help'),
+				'no help invented for a field that needs none',
+			);
+			self.next_response = {
+				ok: true,
+				data: {
+					host: 'www',
+					published: 'image/web/0/a_test3_1.jpg',
+					unpublished: null,
+					examined: 4,
+					capped: false,
+				},
+				msg: "Partly. 'www': no file of an UNPUBLISHED record was found",
+			};
+			form.querySelector('input[name="probe_unpublished"]').value = 'kept/by/the/operator.jpg';
+			form.querySelector('.button_propose_probe').click();
+			await settle();
+			assert.deepEqual(self.calls, [{ action: 'propose_probe', options: { name: 'www' } }]);
+			assert.strictEqual(self.confirms.length, 0, 'a proposal asks nothing');
+			assert.strictEqual(self.reloads, 0, 'no reload: it would drop the proposal');
+			assert.strictEqual(
+				form.querySelector('input[name="probe_published"]').value,
+				'image/web/0/a_test3_1.jpg',
+			);
+			assert.strictEqual(
+				form.querySelector('input[name="probe_unpublished"]').value,
+				'kept/by/the/operator.jpg',
+				'a side the look did not find keeps what was there',
+			);
+			assert.include(content.querySelector('.body_response').textContent, 'Partly.');
+		});
+
+		it('a public gate that is unknown says, under it, what the check does and how to set it up', async () => {
+			const lbl = window.get_label || {};
+			if (!lbl.publication_hosts_note_public_gate_unknown) return; // a server without the catalog
+			const host = build_host({
+				checks: [
+					...build_host().checks,
+					{ id: 'public_gate', state: 'unknown', detail: 'not_set_up' },
+				],
+			});
+			const content = await mount(build_widget(ok_value([host])));
+			const notes = [...content.querySelectorAll('.check_note')].map((node) => node.textContent);
+			assert.include(notes, lbl.publication_hosts_note_public_gate_unknown);
+		});
+
 		it('set_host_fields sends the edited fields; a blank field is null', async function () {
 			const self = build_widget(ok_value([build_host()]));
 			self.next_response = {

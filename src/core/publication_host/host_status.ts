@@ -629,15 +629,31 @@ function answersFact(probe: GateProbe): string {
 	return `published:${statusFact(probe.published_status)} unpublished:${statusFact(probe.unpublished_status)}`;
 }
 
+/**
+ * What an unconfigured host answers (C7/C8, every OS: First use on a fresh host ended "Warning …
+ * probe paths are not set" — two words for a check nobody had explained, on a host where nothing
+ * was published and so nothing COULD be named). Not a fault and not a warning: the check is
+ * optional, and this says what it does and how to set it up. Defined HERE (pure) and written by
+ * probe.ts validateProbePaths: the panel check and the widget's sentence read this exact text to
+ * say "not set up" instead of "unproven" / "Warning".
+ */
+export const PROBE_NOT_SET_UP =
+	'no probe files are chosen for this host yet (this check is optional). It fetches one published and one unpublished media file through the public URL: the web server must serve the first and refuse the second. Once a record with media is published, open Edit settings, press Propose probe files (or name one file of each kind), save, and probe again';
+
+/** never probed / probed with nothing to probe (`not_set_up`) / probed and not proven. */
+function unprovenDetail(probe: GateProbe): string {
+	if (probe.at === null) return 'never_probed';
+	return probe.detail === PROBE_NOT_SET_UP ? 'not_set_up' : 'unproven';
+}
+
 function unprovenCheck(probe: GateProbe): HostCheck {
-	const detail = probe.at === null ? 'never_probed' : 'unproven';
-	return { id: PUBLIC_GATE_CHECK_ID, state: 'unknown', detail };
+	return { id: PUBLIC_GATE_CHECK_ID, state: 'unknown', detail: unprovenDetail(probe) };
 }
 
 /**
  * The panel check for the public-URL probe (phase 6). Failed → blocked; unknown or never
  * probed → unknown; an ok proof older than `maxAgeMs` (or with an unreadable time) → warn.
- * `detail` is a fact (the answers, `stale:<at>`, `never_probed`, `unproven`); the probe's
+ * `detail` is a fact (the answers, `stale:<at>`, `never_probed`, `not_set_up`, `unproven`); the probe's
  * own sentence travels in the row's `probe.detail`.
  */
 export function publicGateCheck(probe: GateProbe, nowMs: number, maxAgeMs: number): HostCheck {

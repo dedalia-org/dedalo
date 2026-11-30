@@ -217,6 +217,7 @@ export const DOOR_CLASSES: Readonly<Record<string, DoorDeclaration>> = Object.fr
 	// --- read ---
 	'publication_hosts.probe': RS,
 	'publication_hosts.probe_public': RS,
+	'publication_hosts.propose_probe': RS,
 	'publication_hosts.download_kit': RS,
 	'dataframe_control.get_value': R,
 	'dataframe_control.run_check': R,

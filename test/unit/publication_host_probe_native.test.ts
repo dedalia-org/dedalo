@@ -14,7 +14,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { config } from '../../src/config/config.ts';
@@ -38,12 +38,14 @@ import {
 	httpsUpgradeOf,
 	NEVER_PROBED,
 	PROBE_MAX_AGE_MS,
+	PROBE_NOT_SET_UP,
 	type ProbeDeps,
 	PUBLICATION_PROBE_EVERY_MS,
 	PUBLICATION_PROBE_RECONCILE,
 	probeAfterRulesApplied,
 	probeHostRecord,
 	probePublicGate,
+	proposeProbePaths,
 	scheduleProbeAfterChange,
 	scheduleProbeAfterCopyBatch,
 	validateProbePaths,
@@ -173,6 +175,76 @@ afterEach(() => {
 	rmSync(scratch, { recursive: true, force: true });
 });
 
+describe('proposeProbePaths (C8 F6): two files the validation accepts, found in the work media tree', () => {
+	test('the first published and the first unpublished file under a public quality — and the validation accepts exactly them', async () => {
+		const proposal = await proposeProbePaths(record({ probe: { published: null, unpublished: null } }));
+		expect(proposal).toMatchObject({ published: PUB_PATH, unpublished: UNPUB_PATH, capped: false });
+		expect(
+			await validateProbePaths(
+				record({ probe: { published: proposal.published, unpublished: proposal.unpublished } }),
+			),
+		).toEqual({ ok: true });
+	});
+
+	test('MUTATION: never a master, a working file, a name outside the grammar, or a file outside the public qualities', async () => {
+		rmSync(join(media, QUALITY), { recursive: true });
+		plantMedia(`image/original/0/${PUB_FILE}`);
+		plantMedia(`${QUALITY}/0/test99_test3_1.jpg.deleted`);
+		plantMedia(`${QUALITY}/0/notes.txt`);
+		plantMedia(`image/thumb/0/${PUB_FILE}`);
+		plantMedia(`${QUALITY}/0/.hidden/${UNPUB_FILE}`);
+		const proposal = await proposeProbePaths(
+			record({ qualities: [QUALITY, 'image/original'], probe: { published: null, unpublished: null } }),
+		);
+		expect(proposal.published).toBeNull();
+		expect(proposal.unpublished).toBeNull();
+		expect(proposal.examined).toBeGreaterThan(0);
+		expect(proposal.capped).toBe(false);
+	});
+
+	test('nothing published yet (the fresh host): an unpublished file only; no media tree: nothing, and nothing thrown', async () => {
+		rmSync(join(media, '.publication'), { recursive: true });
+		expect(await proposeProbePaths(record())).toMatchObject({
+			published: null,
+			unpublished: PUB_PATH,
+			capped: false,
+		});
+		rmSync(join(media, 'image'), { recursive: true });
+		expect(await proposeProbePaths(record())).toEqual({
+			published: null,
+			unpublished: null,
+			examined: 0,
+			capped: false,
+		});
+	});
+
+	test('MUTATION: the look is bounded — it stops at the entry budget and says so', async () => {
+		rmSync(join(media, QUALITY), { recursive: true });
+		for (let index = 10; index < 40; index++) plantMedia(`${QUALITY}/0/test99_test3_${index}.jpg`);
+		plantMedia(`${QUALITY}/9/${PUB_FILE}`);
+		const bounded = await proposeProbePaths(record(), 8);
+		expect(bounded).toEqual({
+			published: null,
+			unpublished: `${QUALITY}/0/test99_test3_10.jpg`,
+			examined: 8,
+			capped: true,
+		});
+		const whole = await proposeProbePaths(record());
+		expect(whole).toMatchObject({ published: `${QUALITY}/9/${PUB_FILE}`, capped: false });
+	});
+
+	test('a link is never followed', async () => {
+		rmSync(join(media, QUALITY), { recursive: true });
+		const outside = join(scratch, 'outside');
+		mkdirSync(outside, { recursive: true });
+		writeFileSync(join(outside, UNPUB_FILE), 'bytes');
+		mkdirSync(join(media, QUALITY), { recursive: true });
+		symlinkSync(outside, join(media, QUALITY, 'linked'));
+		symlinkSync(join(outside, UNPUB_FILE), join(media, QUALITY, UNPUB_FILE));
+		expect(await proposeProbePaths(record())).toMatchObject({ published: null, unpublished: null });
+	});
+});
+
 describe('validateProbePaths (P1): the paths must mean what they claim', () => {
 	test('a published + an unpublished file in a public quality validate', async () => {
 		expect(await validateProbePaths(record())).toEqual({ ok: true });
@@ -182,7 +254,12 @@ describe('validateProbePaths (P1): the paths must mean what they claim', () => {
 		const unset = await validateProbePaths(
 			record({ probe: { published: null, unpublished: UNPUB_PATH } }),
 		);
-		expect(unset).toEqual({ ok: false, reason: 'probe paths are not set' });
+		// C7/C8: "probe paths are not set" explained nothing. The refusal says the check is optional,
+		// what it fetches and proves, and how to set it up.
+		expect(unset).toEqual({ ok: false, reason: PROBE_NOT_SET_UP });
+		for (const said of ['optional', 'published', 'unpublished', 'public URL', 'Edit settings']) {
+			expect(PROBE_NOT_SET_UP).toContain(said);
+		}
 		const same = await validateProbePaths(
 			record({ probe: { published: PUB_PATH, unpublished: PUB_PATH } }),
 		);
@@ -882,6 +959,10 @@ describe('publicGateCheck / attachProbe (pure panel rows; detail is a FACT, neve
 				PROBE_MAX_AGE_MS,
 			),
 		).toEqual({ id: PUBLIC_GATE_CHECK_ID, state: 'unknown', detail: 'unproven' });
+		// probed with nothing chosen to probe: its own fact (the panel's note explains the check)
+		expect(
+			publicGateCheck({ ...NEVER_PROBED, at: fresh.at, detail: PROBE_NOT_SET_UP }, NOW, PROBE_MAX_AGE_MS),
+		).toEqual({ id: PUBLIC_GATE_CHECK_ID, state: 'unknown', detail: 'not_set_up' });
 	});
 
 	test('attachProbe adds the probe + ONE public_gate check, replacing a previous one', () => {

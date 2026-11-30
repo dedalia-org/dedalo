@@ -31,6 +31,11 @@ const CHECK_IDS = [...HOST_CHECK_IDS, ...DECORATOR_CHECK_IDS];
  * directory reads `absent` (C6 campaign: both rows were red with no word of the fix).
  */
 const NOTE_CHECK_IDS = ['bun_version', 'media_mount', 'reachable'] as const;
+/**
+ * Notes keyed by STATE (check_row's `<prefix>_note_<id>_<state>`): a public gate that is unknown is
+ * unexplained otherwise (C7/C8: "UNKNOWN unproven" on every fresh host).
+ */
+const STATE_NOTE_KEYS = ['publication_hosts_note_public_gate_unknown'] as const;
 const PROBE_FACT_KEYS = probe_facts({
 	public_probe: { state: 'failed', at: 'x', detail: 'y' },
 }).map(([key]) => key);
@@ -40,6 +45,7 @@ const DYNAMIC_KEYS = [
 	...PROBE_FACT_KEYS,
 	// check_row's `<prefix>_note_<id>`: what a row that is not ok says under its state.
 	...NOTE_CHECK_IDS.map((id) => `publication_hosts_note_${id}`),
+	...STATE_NOTE_KEYS,
 ];
 
 const readJson = (path: string): Record<string, string> =>
@@ -54,7 +60,11 @@ describe('publication_hosts client labels', () => {
 		expect(CHECK_IDS).toContain('media_copy');
 		expect(PROBE_FACT_KEYS).toHaveLength(2);
 		expect(DYNAMIC_KEYS).toHaveLength(
-			CHECK_IDS.length + 1 + PROBE_FACT_KEYS.length + NOTE_CHECK_IDS.length,
+			CHECK_IDS.length +
+				1 +
+				PROBE_FACT_KEYS.length +
+				NOTE_CHECK_IDS.length +
+				STATE_NOTE_KEYS.length,
 		);
 		for (const id of NOTE_CHECK_IDS) expect(CHECK_IDS as readonly string[]).toContain(id);
 		// each note names where its fix is explained

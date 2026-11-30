@@ -53,6 +53,7 @@ export const PUBLICATION_HOST_ACTIONS = Object.freeze([
 	'push_apis',
 	'reconcile_media_copy',
 	'probe_public',
+	'propose_probe',
 	// "New publication host" (render_new_host.js; server: publication_host_setup.ts)
 	'propose_draft',
 	'save_draft',

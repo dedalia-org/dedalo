@@ -534,6 +534,9 @@ export const FIRST_USE_STEPS = Object.freeze([
 		label: () => get_label.publication_hosts_probe_public || 'Probe public gate',
 		options: (host_name) => ({ name: host_name }),
 		state: (api_response) => {
+			// no probe files chosen (every fresh host): the check is optional and its sentence
+			// explains it — never a warning (the server says `set_up: false`)
+			if (response_extension(api_response, 'set_up') === false) return 'not_set_up';
 			const probe_state = response_data(api_response)?.state;
 			return probe_state === 'ok' ? 'ok' : probe_state === 'failed' ? 'failed' : 'warning';
 		},
@@ -546,6 +549,7 @@ const FIRST_USE_STATE_TEXT = Object.freeze({
 	failed: 'Error',
 	running: 'Running',
 	warning: 'Warning',
+	not_set_up: 'Not set up (optional)',
 	not_run: 'Not run',
 });
 

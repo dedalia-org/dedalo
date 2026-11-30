@@ -122,6 +122,8 @@ const ENGINE_NATIVE: Record<string, string> = {
 		'root-only door onto the registered media_copy reconcile (core/reconcile): copies/unmarks/deletes published public-quality media on ONE copy-mode publication host through the copy worker lane and the paired agent channel (phase 5) — no PHP-tree surface',
 	'publication_hosts.probe_public':
 		'TS-native publication-host public-URL probe (phase 6): two bounded GETs through the public door (fetchGuardedText) + the runtime observation file — root-only, writes no gate, media or registry',
+	'publication_hosts.propose_probe':
+		'TS-native probe-file proposal for the publication-host edit form: a bounded listing of the work media tree\'s public-quality folders + pub/ marker stats — root-only, writes nothing, dials nothing, no PHP-tree surface',
 	'publication_hosts.propose_draft':
 		'TS-native "New publication host" form proposal: reads the publication-host registry + drafts file — root-only, writes nothing, no PHP-tree surface',
 	'publication_hosts.save_draft':

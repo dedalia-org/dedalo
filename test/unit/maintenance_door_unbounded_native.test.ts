@@ -923,6 +923,8 @@ const REQUEST_BOUNDED: Readonly<Record<string, string>> = {
 	// Phase 6: the public-URL probe of one host.
 	'publication_hosts.probe_public':
 		'two bounded GETs through the public door (10 s deadline, 1 KiB cap each) + one runtime-file write; no database statement',
+	'publication_hosts.propose_probe':
+		'lists at most PROBE_PROPOSAL_MAX_ENTRIES (5000) directory entries of the public-quality media folders and stats one pub/ marker per candidate file; no database statement, no dial',
 	'error_reports.get_reports': 'one LIMITed page + one count of the error-report table',
 	// "New publication host" (publication_host_setup.ts): drafts, the kit, the sealed package.
 	'publication_hosts.propose_draft':
