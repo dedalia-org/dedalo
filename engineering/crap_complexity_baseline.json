@@ -368,7 +368,7 @@
 		"src/core/concepts/subdatum.ts": 7,
 		"src/core/db/db_assets.ts": 17,
 		"src/core/db/dd_ontology.ts": 16,
-		"src/core/db/json_codec.ts": 14,
+		"src/core/db/json_codec.ts": 9,
 		"src/core/db/matrix_index_policy.ts": 11,
 		"src/core/db/matrix_write.ts": 10,
 		"src/core/db/postgres.ts": 8,

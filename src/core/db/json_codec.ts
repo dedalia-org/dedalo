@@ -57,6 +57,52 @@ export function asRawJsonText(jsonText: string): RawJsonText {
 	return jsonText as RawJsonText;
 }
 
+/** An unpaired UTF-16 surrogate (String.prototype.isWellFormed's negation, without the es2024 lib). */
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+/**
+ * A string jsonb cannot hold (RCX-192): U+0000 (jsonb refuses it, 22P05) or a
+ * non-well-formed UTF-16 string (a lone surrogate, which JSON.stringify writes
+ * as an escape Postgres refuses, 22P02). Refused HERE as a request-level error
+ * with its path, never an untyped database error after the write began. Object
+ * KEYS are judged too: they reach jsonb the same way.
+ */
+function assertJsonbString(value: string, path: string): void {
+	if (!value.includes('\u0000') && !LONE_SURROGATE.test(value)) return;
+	throw new DedaloError('request.invalid_data', {
+		message: `json_codec: a string at ${path} holds ${value.includes('\u0000') ? 'a NUL character (U+0000)' : 'an unpaired surrogate'} — not storable in jsonb`,
+		coordinates: { path },
+	});
+}
+
+/** The array branch of {@link assertJsonSafe}: no undefined/sparse slot, every item safe. */
+function assertJsonSafeArray(value: readonly unknown[], path: string): void {
+	value.forEach((item, index) => {
+		// Sparse/undefined array slots become null silently — reject.
+		if (item === undefined) {
+			throw new DedaloError('internal.invariant', {
+				message: `json_codec: undefined array item at ${path}[${index}]`,
+				coordinates: { path },
+			});
+		}
+		assertJsonSafe(item, `${path}[${index}]`);
+	});
+}
+
+/** The object branch of {@link assertJsonSafe}: no undefined property, every key and entry safe. */
+function assertJsonSafeObject(value: object, path: string): void {
+	for (const [key, entry] of Object.entries(value)) {
+		if (entry === undefined) {
+			throw new DedaloError('internal.invariant', {
+				message: `json_codec: undefined property at ${path}.${key} — JSON.stringify would silently drop the key`,
+				coordinates: { path },
+			});
+		}
+		assertJsonbString(key, `${path} (key)`);
+		assertJsonSafe(entry, `${path}.${key}`);
+	}
+}
+
 /**
  * Walk a value and throw on anything JSON cannot represent faithfully.
  * `path` accumulates a human-readable location for the error message.
@@ -65,6 +111,8 @@ function assertJsonSafe(value: unknown, path: string): void {
 	if (value === null) return;
 	switch (typeof value) {
 		case 'string':
+			assertJsonbString(value, path);
+			return;
 		case 'boolean':
 			return;
 		case 'number':
@@ -80,38 +128,16 @@ function assertJsonSafe(value: unknown, path: string): void {
 				message: `json_codec: undefined at ${path} — JSON.stringify would silently drop it; use null or omit the key explicitly`,
 				coordinates: { path },
 			});
-		case 'function':
-		case 'symbol':
-		case 'bigint':
+		case 'object':
+			if (Array.isArray(value)) assertJsonSafeArray(value, path);
+			else assertJsonSafeObject(value, path);
+			return;
+		default:
+			// function / symbol / bigint
 			throw new DedaloError('internal.invariant', {
 				message: `json_codec: unencodable ${typeof value} at ${path}`,
 				coordinates: { path },
 			});
-		case 'object': {
-			if (Array.isArray(value)) {
-				value.forEach((item, index) => {
-					// Sparse/undefined array slots become null silently — reject.
-					if (item === undefined) {
-						throw new DedaloError('internal.invariant', {
-							message: `json_codec: undefined array item at ${path}[${index}]`,
-							coordinates: { path },
-						});
-					}
-					assertJsonSafe(item, `${path}[${index}]`);
-				});
-				return;
-			}
-			for (const [key, entry] of Object.entries(value)) {
-				if (entry === undefined) {
-					throw new DedaloError('internal.invariant', {
-						message: `json_codec: undefined property at ${path}.${key} — JSON.stringify would silently drop the key`,
-						coordinates: { path },
-					});
-				}
-				assertJsonSafe(entry, `${path}.${key}`);
-			}
-			return;
-		}
 	}
 }
 

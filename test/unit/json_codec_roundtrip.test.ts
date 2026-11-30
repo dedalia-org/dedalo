@@ -95,6 +95,40 @@ describe('json_codec round-trip against real data (Phase 2 gate)', () => {
 		expect(failures).toEqual([]);
 	}, 60000);
 
+	test('codec refuses strings jsonb cannot hold, typed and with the path (RCX-192)', async () => {
+		const code = (value: unknown) => {
+			try {
+				encodeForJsonb(value);
+				return null;
+			} catch (error) {
+				return (error as { code?: string }).code ?? 'untyped';
+			}
+		};
+		for (const bad of ['a\u0000b', 'x\uD800', '\uDC00y', { ['k\u0000']: 1 }, [{ v: 'z\uDBFF' }]]) {
+			expect(code(bad)).toBe('request.invalid_data');
+		}
+		// controls: a well-formed pair, ordinary text and every other JSON scalar pass
+		for (const good of ['\uD83D\uDE00', 'plain', '', { a: ['b', 1, true, null] }]) {
+			expect(code(good)).toBeNull();
+		}
+		// and what passes, jsonb takes (the refusal is exactly jsonb's own set)
+		const rows = (await sql.unsafe('SELECT $1::text::jsonb AS v', [
+			encodeForJsonb('\uD83D\uDE00'),
+		])) as {
+			v: unknown;
+		}[];
+		expect(rows[0]?.v).toBe('\uD83D\uDE00');
+		for (const raw of ['"a\\u0000b"', '"x\\ud800"']) {
+			let refused = false;
+			try {
+				await sql.unsafe('SELECT $1::text::jsonb AS v', [raw]);
+			} catch {
+				refused = true;
+			}
+			expect(refused).toBe(true);
+		}
+	});
+
 	test('codec rejects JSON-unrepresentable values loudly', () => {
 		expect(() => encodeForJsonb(undefined)).toThrow(/undefined/);
 		expect(() => encodeForJsonb({ a: undefined })).toThrow(/undefined property/);
