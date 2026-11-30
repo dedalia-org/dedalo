@@ -418,6 +418,7 @@
 	"error_tree_node_write_failed": "树写入失败，已回滚",
 	"error_tree_parent_unresolved": "无法为此分区解析树的父级组件",
 	"error_update_failed": "无法完成更新",
+	"error_update_image_request_refused": "镜像更新请求被拒绝（${refusal}）",
 	"error_update_refused": "在当前状态下更新被拒绝",
 	"error_update_server_refused": "此服务器不处理该请求",
 	"error_validation_invalid_date_format": "日期格式无效",

@@ -418,6 +418,7 @@
 	"error_tree_node_write_failed": "Das Schreiben in den Baum ist fehlgeschlagen und wurde zurückgesetzt",
 	"error_tree_parent_unresolved": "Die übergeordnete Baumkomponente konnte für diese Sektion nicht aufgelöst werden",
 	"error_update_failed": "Die Aktualisierung konnte nicht abgeschlossen werden",
+	"error_update_image_request_refused": "Die Anfrage zur Image-Aktualisierung wurde abgelehnt (${refusal})",
 	"error_update_refused": "Die Aktualisierung wurde im aktuellen Zustand abgelehnt",
 	"error_update_server_refused": "Dieser Server bedient diese Anfrage nicht",
 	"error_validation_invalid_date_format": "Das Datumsformat ist ungültig",

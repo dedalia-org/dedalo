@@ -17,19 +17,19 @@
  */
 
 import { config } from '../../../config/config.ts';
+import { DedaloError } from '../../errors/index.ts';
 import type { Principal } from '../../security/permissions.ts';
 import {
 	engineDenied,
 	fromEnvelope,
 	gated,
-	refuseAction,
 	type WidgetModule,
 	type WidgetResponse,
 } from './support.ts';
 
 /**
  * The operator sentence of each request refusal. The CLIENT words them from
- * labels keyed by `coordinates.reason` (update_code_image_refused_<reason>);
+ * labels keyed by `details.refusal` (update_code_image_refused_<reason>);
  * this sentence is the error envelope's own public message, for the log and
  * any surface that does not know the id.
  */
@@ -48,7 +48,13 @@ const IMAGE_REQUEST_REFUSALS: Readonly<Record<string, string>> = Object.freeze({
 	no_request: 'Error. There is no pending image update request.',
 });
 
-/** Refuse with the reason id in the coordinates (and the walk verdict, when there is one). */
+/**
+ * Refuse an image request: `update.image_request_refused` with the refusal id
+ * in `details.refusal` — the ONLY channel the converter puts on the wire (the
+ * panel words it from `update_code_image_refused_<id>`); the walk verdict and
+ * the data version are log-only coordinates (W9 review S2-4: they used to be
+ * the only carrier, and coordinates never serialize).
+ */
 function refuseImageRequest(
 	reason: string,
 	walk?: string,
@@ -57,16 +63,18 @@ function refuseImageRequest(
 ): never {
 	// The refusal's own sentence (a nightly names itself: nightlyImageMessage) wins over the
 	// generic line for its id.
-	refuseAction(
-		message !== undefined
-			? `Error. ${message}`
-			: (IMAGE_REQUEST_REFUSALS[reason] ?? `Error. ${reason}`),
-		{
+	throw new DedaloError('update.image_request_refused', {
+		publicMessage:
+			message !== undefined
+				? `Error. ${message}`
+				: (IMAGE_REQUEST_REFUSALS[reason] ?? `Error. ${reason}`),
+		details: { refusal: reason },
+		coordinates: {
 			reason,
 			...(walk === undefined ? {} : { walk }),
 			...(dataVersion === undefined ? {} : { data_version: dataVersion }),
 		},
-	);
+	});
 }
 
 /**

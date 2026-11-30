@@ -8,7 +8,7 @@
  * (version_walk.ts identityWalkRefusal — the data walk's on a release or -dev
  * target, a prerelease named by its identity); a claimed request cannot be
  * cancelled. The widget's own door is asked once, on this real checkout, for
- * the refusal → `coordinates.reason` mapping.
+ * the refusal → `details.refusal` mapping (the serialized body).
  *
  * Recovered 2026-10-30 from update_code_widget_native.test.ts (update audit
  * 2026-10-29, Phase 2 #4/#14), where the block had been dropped.
@@ -342,20 +342,25 @@ describe('the image-update request (D3/D4): gates, one write, and the walk rule'
 		expect(requestFiles(other)).toEqual([]);
 	});
 
-	test('the widget door maps a refusal to maintenance.action_refused with coordinates.reason', async () => {
+	test('the widget door refuses update.image_request_refused, and the SERIALIZED body carries details.refusal (W9 review S2-4)', async () => {
 		const m = await modules();
 		// THIS checkout is tree_swap, so the first state gate refuses before
 		// anything reads or writes the private dir
 		const { widget } = await import('../../src/core/area_maintenance/widgets/update_code.ts');
+		const { toDedaloError, toErrorBody } = await import('../../src/core/errors/convert.ts');
 		expect(typeof widget.apiActions?.request_image_update).toBe('function');
+		let thrown: unknown = null;
 		try {
 			await widget.apiActions?.request_image_update?.({ version: '7.0.1' }, m.superuser);
-			throw new Error('expected a refusal');
 		} catch (error) {
-			const typed = error as { code?: string; coordinates?: Record<string, unknown> };
-			expect(typed.code).toBe('maintenance.action_refused');
-			expect(typed.coordinates).toEqual({ reason: 'not_image_channel' });
+			thrown = error;
 		}
+		expect(thrown).not.toBeNull();
+		// What the CLIENT receives — the converter's body, never the thrown object.
+		const body = toErrorBody(toDedaloError(thrown)) as unknown as Record<string, unknown>;
+		expect(body.code).toBe('update.image_request_refused');
+		expect(body.details).toEqual({ refusal: 'not_image_channel' });
+		expect(body).not.toHaveProperty('coordinates');
 	});
 });
 

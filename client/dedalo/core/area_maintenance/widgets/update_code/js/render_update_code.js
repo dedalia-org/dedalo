@@ -2023,14 +2023,14 @@ const render_image_command_panel = function(self, image, footer, response, body_
 
 /**
 * IMAGE_REFUSAL_TEXT
-* A request refusal, worded from labels by its `coordinates.reason` id; the
+* A request refusal, worded from labels by its `details.refusal` id; the
 * server's own sentence when the id has no label yet.
 * @param {Object} error - the envelope's error
 * @returns {string}
 */
 const image_refusal_text = function(error) {
 
-	const reason = error?.coordinates?.reason
+	const reason = error?.details?.refusal
 	const label = reason ? get_label['update_code_image_refused_' + reason] : null
 
 	return label || error_text(error)

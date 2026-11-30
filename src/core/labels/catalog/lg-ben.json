@@ -418,6 +418,7 @@
 	"error_tree_node_write_failed": "বৃক্ষে লেখা ব্যর্থ হয়েছে এবং পূর্বাবস্থায় ফেরানো হয়েছে",
 	"error_tree_parent_unresolved": "এই বিভাগের জন্য বৃক্ষের মূল উপাদান নির্ধারণ করা যায়নি",
 	"error_update_failed": "হালনাগাদ সম্পন্ন করা যায়নি",
+	"error_update_image_request_refused": "ইমেজ হালনাগাদের অনুরোধ প্রত্যাখ্যাত হয়েছে (${refusal})",
 	"error_update_refused": "বর্তমান অবস্থায় হালনাগাদ প্রত্যাখ্যাত হয়েছে",
 	"error_update_server_refused": "এই সার্ভার ওই অনুরোধ পরিবেশন করে না",
 	"error_validation_invalid_date_format": "তারিখের ফরম্যাটটি অবৈধ",

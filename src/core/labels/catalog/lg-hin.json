@@ -418,6 +418,7 @@
 	"error_tree_node_write_failed": "वृक्ष में लिखना विफल रहा और पूर्ववत कर दिया गया",
 	"error_tree_parent_unresolved": "इस अनुभाग के लिए वृक्ष का पैरेंट घटक निर्धारित नहीं किया जा सका",
 	"error_update_failed": "अपडेट पूरा नहीं किया जा सका",
+	"error_update_image_request_refused": "इमेज अपडेट अनुरोध अस्वीकार कर दिया गया (${refusal})",
 	"error_update_refused": "वर्तमान स्थिति में अपडेट अस्वीकार कर दिया गया",
 	"error_update_server_refused": "यह सर्वर वह अनुरोध सेवा नहीं देता",
 	"error_validation_invalid_date_format": "दिनांक प्रारूप अमान्य है",

@@ -2375,6 +2375,20 @@ export const ERROR_REGISTRY = {
 		disclosure: 'public',
 		retryable: false,
 	},
+	// The image-channel request refusals (W9 review S2-4): the refusal id rides
+	// `details.refusal` (a closed set — update_code.ts IMAGE_REQUEST_REFUSALS)
+	// so the panel words it from its own label; the walk verdict and the data
+	// version stay log-only coordinates.
+	'update.image_request_refused': {
+		category: 'conflict',
+		status: 409,
+		label_key: 'error_update_image_request_refused',
+		message: 'The image update request was refused',
+		severity: 'warn',
+		disclosure: 'public',
+		retryable: false,
+		details_keys: ['refusal'],
+	},
 	'update.failed': {
 		category: 'unavailable',
 		status: 503,

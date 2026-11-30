@@ -418,6 +418,7 @@
 	"error_tree_node_write_failed": "ツリーへの書き込みが失敗し、ロールバックされました",
 	"error_tree_parent_unresolved": "このセクションのツリーの親コンポーネントを解決できませんでした",
 	"error_update_failed": "更新を完了できませんでした",
+	"error_update_image_request_refused": "イメージ更新リクエストは拒否されました（${refusal}）",
 	"error_update_refused": "現在の状態では更新は拒否されました",
 	"error_update_server_refused": "このサーバーはそのリクエストを処理しません",
 	"error_validation_invalid_date_format": "日付の形式が無効です",

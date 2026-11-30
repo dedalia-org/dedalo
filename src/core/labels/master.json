@@ -418,6 +418,7 @@
 	"error_tree_node_write_failed": "The tree write failed and was rolled back",
 	"error_tree_parent_unresolved": "The tree parent component could not be resolved for this section",
 	"error_update_failed": "The update could not be completed",
+	"error_update_image_request_refused": "The image update request was refused (${refusal})",
 	"error_update_refused": "The update was refused in the current state",
 	"error_update_server_refused": "This server does not serve that request",
 	"error_validation_invalid_date_format": "The date format is invalid",

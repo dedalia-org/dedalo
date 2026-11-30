@@ -16,3 +16,5 @@
   ahead / unknown refused, nothing written; current control), `labels_tripwire`.
 - **Fixtures:** none.
 - **Open:** the host CLI's `check-target` (a DB-free leaf) does not ask the door yet.
+
+**Addendum 2026-11-30 (W9 review S2-4):** the refusal id never reached the wire through `coordinates` (they never serialize). Superseded by WC-2026-11-30-image-request-refusal-details: `update.image_request_refused` with `details.refusal`; walk / data_version are log-only.

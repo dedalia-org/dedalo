@@ -418,6 +418,7 @@
 	"error_tree_node_write_failed": "वृक्षमा लेखन असफल भयो र पूर्ववत गरियो",
 	"error_tree_parent_unresolved": "यो खण्डका लागि वृक्षको अभिभावक कम्पोनेन्ट निर्धारण गर्न सकिएन",
 	"error_update_failed": "अद्यावधिक पूरा गर्न सकिएन",
+	"error_update_image_request_refused": "इमेज अद्यावधिक अनुरोध अस्वीकार गरियो (${refusal})",
 	"error_update_refused": "हालको अवस्थामा अद्यावधिक अस्वीकार गरियो",
 	"error_update_server_refused": "यो सर्भरले त्यो अनुरोध सेवा गर्दैन",
 	"error_validation_invalid_date_format": "मिति ढाँचा अमान्य छ",

@@ -418,6 +418,7 @@
 	"error_tree_node_write_failed": "فشلت الكتابة في الشجرة وتم التراجع عنها",
 	"error_tree_parent_unresolved": "تعذّر تحديد مكوّن الأصل في الشجرة لهذا القسم",
 	"error_update_failed": "تعذّر إكمال التحديث",
+	"error_update_image_request_refused": "رُفض طلب تحديث الصورة (${refusal})",
 	"error_update_refused": "رُفض التحديث في الحالة الحالية",
 	"error_update_server_refused": "هذا الخادم لا يخدم هذا الطلب",
 	"error_validation_invalid_date_format": "صيغة التاريخ غير صالحة",

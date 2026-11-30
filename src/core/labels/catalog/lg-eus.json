@@ -418,6 +418,7 @@
 	"error_tree_node_write_failed": "Zuhaitzeko idazketak huts egin du eta desegin egin da",
 	"error_tree_parent_unresolved": "Ezin izan da zuhaitzaren guraso-osagaia ebatzi atal honetarako",
 	"error_update_failed": "Ezin izan da eguneratzea osatu",
+	"error_update_image_request_refused": "Irudia eguneratzeko eskaera baztertu egin da (${refusal})",
 	"error_update_refused": "Eguneratzea baztertu egin da uneko egoeran",
 	"error_update_server_refused": "Zerbitzari honek ez du eskaera hori zerbitzatzen",
 	"error_validation_invalid_date_format": "Data-formatua ez da baliozkoa",

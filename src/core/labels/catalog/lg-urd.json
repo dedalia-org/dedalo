@@ -418,6 +418,7 @@
 	"error_tree_node_write_failed": "درخت میں لکھنا ناکام ہوا اور واپس لے لیا گیا",
 	"error_tree_parent_unresolved": "اس سیکشن کے لیے درخت کے والد جزو کا تعین نہیں ہو سکا",
 	"error_update_failed": "اپ ڈیٹ مکمل نہیں ہو سکی",
+	"error_update_image_request_refused": "امیج اپ ڈیٹ کی درخواست مسترد کر دی گئی (${refusal})",
 	"error_update_refused": "موجودہ حالت میں اپ ڈیٹ مسترد کر دی گئی",
 	"error_update_server_refused": "یہ سرور یہ درخواست پیش نہیں کرتا",
 	"error_validation_invalid_date_format": "تاریخ کا فارمیٹ غلط ہے",

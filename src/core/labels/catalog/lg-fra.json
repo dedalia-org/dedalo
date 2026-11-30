@@ -418,6 +418,7 @@
 	"error_tree_node_write_failed": "L'écriture dans l'arborescence a échoué et a été annulée",
 	"error_tree_parent_unresolved": "Le composant parent de l'arborescence n'a pas pu être résolu pour cette section",
 	"error_update_failed": "La mise à jour n'a pas pu être terminée",
+	"error_update_image_request_refused": "La demande de mise à jour de l'image a été refusée (${refusal})",
 	"error_update_refused": "La mise à jour a été refusée dans l'état actuel",
 	"error_update_server_refused": "Ce serveur ne prend pas en charge cette requête",
 	"error_validation_invalid_date_format": "Le format de date n'est pas valide",

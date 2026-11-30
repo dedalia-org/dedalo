@@ -418,6 +418,7 @@
 	"error_tree_node_write_failed": "Ha fallat l'escriptura a l'arbre i s'ha revertit",
 	"error_tree_parent_unresolved": "No s'ha pogut resoldre el component pare de l'arbre per a aquesta secció",
 	"error_update_failed": "No s'ha pogut completar l'actualització",
+	"error_update_image_request_refused": "S'ha rebutjat la sol·licitud d'actualització d'imatge (${refusal})",
 	"error_update_refused": "S'ha rebutjat l'actualització en l'estat actual",
 	"error_update_server_refused": "Aquest servidor no atén aquesta petició",
 	"error_validation_invalid_date_format": "El format de data no és vàlid",

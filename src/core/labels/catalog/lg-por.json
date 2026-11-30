@@ -418,6 +418,7 @@
 	"error_tree_node_write_failed": "A escrita na árvore falhou e foi revertida",
 	"error_tree_parent_unresolved": "Não foi possível resolver o componente pai da árvore para esta secção",
 	"error_update_failed": "Não foi possível concluir a atualização",
+	"error_update_image_request_refused": "O pedido de atualização da imagem foi recusado (${refusal})",
 	"error_update_refused": "A atualização foi recusada no estado atual",
 	"error_update_server_refused": "Este servidor não serve esse pedido",
 	"error_validation_invalid_date_format": "O formato da data é inválido",

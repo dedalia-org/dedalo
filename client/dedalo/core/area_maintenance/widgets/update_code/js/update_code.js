@@ -457,7 +457,7 @@ update_code.prototype.delete_restore_point = async function ( options ) {
 * @param {string} [options.release] - a prerelease item's release identity
 *   ('7.0.1-beta.2'): the image tag it names (sent only when given)
 * @returns {Promise<Object>} api_response — `data.request` (the recorded request)
-*   on success; `error` with `coordinates.reason` on a refusal
+*   on success; `error` with `details.refusal` on a refusal
 */
 update_code.prototype.request_image_update = async function ( options ) {
 
@@ -494,7 +494,7 @@ update_code.prototype.request_image_update = async function ( options ) {
 * CANCEL_IMAGE_UPDATE_REQUEST
 * Withdraws the pending image-update request, while the host updater has not
 * claimed it yet. A claimed request is already running on the Docker host and
-* the server refuses (`coordinates.reason: 'request_claimed'`).
+* the server refuses (`details.refusal: 'request_claimed'`).
 * @returns {Promise<Object>} api_response — `data.cancelled` on success
 */
 update_code.prototype.cancel_image_update_request = async function () {

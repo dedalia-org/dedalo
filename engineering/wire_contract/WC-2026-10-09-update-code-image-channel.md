@@ -154,3 +154,5 @@ service_major_mismatch` with the previous checkout (and its stack file) restored
 re-pinned or recreated (the dump of step 5 and the rollback tag of step 6 may already exist).
 A same-major pin the release moves is reconciled by step 7b like any other drift. Pull mode
 unchanged. Gate: `image_update_script_native` (RCD-12 block: stub + REAL git cases).
+
+**Addendum 2026-11-30 (W9 review S2-4):** the refusal id never reached the wire through `coordinates` (they never serialize). Superseded by WC-2026-11-30-image-request-refusal-details: `update.image_request_refused` with `details.refusal`; walk / data_version are log-only.

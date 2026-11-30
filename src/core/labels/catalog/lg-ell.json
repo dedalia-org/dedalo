@@ -418,6 +418,7 @@
 	"error_tree_node_write_failed": "Η εγγραφή στο δέντρο απέτυχε και αναιρέθηκε",
 	"error_tree_parent_unresolved": "Δεν ήταν δυνατός ο προσδιορισμός του συστατικού γονέα του δέντρου για αυτό το τμήμα",
 	"error_update_failed": "Δεν ήταν δυνατή η ολοκλήρωση της ενημέρωσης",
+	"error_update_image_request_refused": "Το αίτημα ενημέρωσης της εικόνας απορρίφθηκε (${refusal})",
 	"error_update_refused": "Η ενημέρωση απορρίφθηκε στην τρέχουσα κατάσταση",
 	"error_update_server_refused": "Αυτός ο διακομιστής δεν εξυπηρετεί αυτό το αίτημα",
 	"error_validation_invalid_date_format": "Η μορφή ημερομηνίας δεν είναι έγκυρη",
