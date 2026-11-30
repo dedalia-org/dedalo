@@ -278,7 +278,10 @@ const LEGACY_STAMP_RE = new RegExp(`^(${SHA}) (${ISO_DATE})$`);
  * That trailing space is what tells an untagged three-field stamp from a
  * legacy two-field one, so the line is never right-trimmed before matching.
  */
-const DESCRIBED_STAMP_RE = new RegExp(`^(${SHA}) (${ISO_DATE}) (\\S*)$`);
+// RCX-246: printable ASCII only (a tag, `-<n>-g<sha>`, an old git's unexpanded
+// `%(describe…)`). A service-user-written stamp with control bytes is NO stamp —
+// root prints this field into the operator's terminal.
+const DESCRIBED_STAMP_RE = new RegExp(`^(${SHA}) (${ISO_DATE}) ([\\x21-\\x7e]*)$`);
 
 /**
  * Parse build_info.txt content (a string — reading the file is build_stamp.ts's

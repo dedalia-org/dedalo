@@ -44,6 +44,8 @@ const DATE = '2026-08-23T10:15:00+02:00';
 const SCRATCH = mkdtempSync(join(tmpdir(), 'dedalo-build-stamp-'));
 afterAll(() => rmSync(SCRATCH, { recursive: true, force: true }));
 
+const NO_STAMP = { sha: null, build: null, describe: null, legacy: false };
+
 describe('parseBuildInfo', () => {
 	test('the unexpanded placeholder (current and legacy) means no stamp', () => {
 		const none = { sha: null, build: null, describe: null, legacy: false };
@@ -59,6 +61,9 @@ describe('parseBuildInfo', () => {
 			describe: 'v7.0.0-beta.6',
 			legacy: false,
 		});
+		// RCX-246: a describe with control bytes (a forged stamp root would print) is no stamp
+		expect(parseBuildInfo(`${SHA} ${DATE} v7.0.0\u001b[2Kforged\n`)).toEqual(NO_STAMP);
+		expect(parseBuildInfo(`${SHA} ${DATE} v7.0.0\u0007\n`)).toEqual(NO_STAMP);
 		expect(parseBuildInfo(`${SHA} ${DATE} v7.0.0-beta.5-889-g2915808635\n`).describe).toBe(
 			'v7.0.0-beta.5-889-g2915808635',
 		);
