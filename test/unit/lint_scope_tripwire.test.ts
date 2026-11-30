@@ -22,7 +22,15 @@
  */
 
 import { describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+	copyFileSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
@@ -35,6 +43,19 @@ import { daemonPackages } from '../helpers/daemon_package_corpus.ts';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..');
 const CONFIG = join(REPO_ROOT, 'biome.jsonc');
+const BIOME = join(REPO_ROOT, 'node_modules', '.bin', 'biome');
+/**
+ * The .gitignore files that can reach `directory`: the root's and each ancestor's —
+ * git applies no other, so these are biome's whole ignore input the day
+ * `vcs.useIgnoreFile` is on. A path computation, not a walk.
+ */
+function ignoreFilesFor(directory: string): string[] {
+	const parts = directory.split('/');
+	const candidates = [...parts.keys(), parts.length].map((depth) =>
+		join(...parts.slice(0, depth), '.gitignore'),
+	);
+	return candidates.filter((relative) => existsSync(join(REPO_ROOT, relative)));
+}
 
 /**
  * The closed census of what biome does not read. Grouped as biome.jsonc groups
@@ -169,22 +190,35 @@ const MUST_BE_LINTED = [
  * None of those moves a `!` pattern. Asking biome what it actually does is the
  * only question with one answer.
  */
-function isLinted(directory: string, configPath?: string): boolean {
+function isLinted(directory: string, configPath: string = CONFIG): boolean {
 	const dir = join(REPO_ROOT, directory);
 	// A tree that MOVED is not a tree that is linted — say so, rather than dying
 	// on an ENOENT that reads like a broken test.
 	if (!existsSync(dir)) throw new Error(`${directory} does not exist — fix MUST_BE_LINTED`);
-	const probe = join(dir, 'zz_lint_scope_probe.ts');
+	// THE PROBE NEVER TOUCHES THE CHECKOUT (RC deep audit, W8): biome's scope is
+	// path-based and its stdin mode neither names the rule nor honours the excludes
+	// (measured 2026-10-21), so the probe must exist on disk — but not in src/, where
+	// a tree-walking gate in a concurrent worker (job_lane_census, the hermetic
+	// parallel batch) read it mid-delete. It sits at the SAME relative path in a
+	// scratch MIRROR of everything biome's scope reads: the config, the .gitignore
+	// files that reach the path (`vcs.useIgnoreFile` would hand scope to them) and a
+	// git root.
+	const mirror = mkdtempSync(join(tmpdir(), 'dedalo-lint-scope-'));
 	try {
+		copyFileSync(configPath, join(mirror, 'biome.jsonc'));
+		for (const ignoreFile of ignoreFilesFor(directory)) {
+			mkdirSync(dirname(join(mirror, ignoreFile)), { recursive: true });
+			copyFileSync(join(REPO_ROOT, ignoreFile), join(mirror, ignoreFile));
+		}
+		Bun.spawnSync(['git', 'init', '-q'], { cwd: mirror });
+		mkdirSync(join(mirror, directory), { recursive: true });
+		const probe = join(mirror, directory, 'zz_lint_scope_probe.ts');
 		// `var` (style/noVar) and `debugger` (suspicious/noDebugger) are both
 		// recommended-preset rules this repo declares explicitly.
 		writeFileSync(probe, 'var zzProbe = 1;\ndebugger;\nexport default zzProbe;\n');
-		const command =
-			configPath === undefined
-				? ['bunx', 'biome', 'lint', probe]
-				: ['bunx', 'biome', 'lint', `--config-path=${configPath}`, probe];
-		const run = Bun.spawnSync(command, {
-			cwd: REPO_ROOT,
+		// The repo's own biome (bunx from the mirror would resolve another one).
+		const run = Bun.spawnSync([BIOME, 'lint', `--config-path=${mirror}`, probe], {
+			cwd: mirror,
 			stdout: 'pipe',
 			stderr: 'pipe',
 		});
@@ -193,7 +227,7 @@ function isLinted(directory: string, configPath?: string): boolean {
 		const output = run.stdout.toString() + run.stderr.toString();
 		return /noVar|noDebugger/.test(output);
 	} finally {
-		rmSync(probe, { force: true });
+		rmSync(mirror, { force: true, recursive: true });
 	}
 }
 

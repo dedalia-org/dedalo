@@ -627,11 +627,6 @@ HERMETIC_TRIPWIRES=(
 # file here is a scheduling decision with a reason, never a way to quieten a flake: fix
 # the file to stop sharing, then delete its line.
 HERMETIC_SERIAL_LANE=(
-	# Plants zz_lint_scope_probe.ts INSIDE every MUST_BE_LINTED repo dir and lints it:
-	# biome's scope is path-based, and its stdin mode neither names the rule nor honours
-	# the excludes (measured 2026-10-21), so the probe must exist on disk. A tree-walking
-	# gate in a sibling worker read it mid-delete (ENOENT, the first --parallel run).
-	test/unit/lint_scope_tripwire.test.ts
 	# Flips the server_state maintenance flag (one file under the private dir that
 	# every worker's maintenance gate reads) to prove the destructive doors refuse
 	# outside maintenance: a sibling worker would see the install closed mid-run.

@@ -5,7 +5,8 @@
  * hermetic.sh runs its tripwires under `bun test --parallel`: every file in its own
  * worker, many at once, over ONE checkout. A file that writes into the repo tree races
  * every gate that walks that tree. Measured on the first parallel run:
- * `lint_scope_tripwire` planted `test/unit/zz_lint_scope_probe.ts`, and
+ * `lint_scope_tripwire` planted `test/unit/zz_lint_scope_probe.ts` (since 2026-11-30 it
+ * probes a scratch mirror instead), and
  * `diffusion_scratch_tables_tripwire`, walking `test/unit/` in a sibling worker, read it
  * mid-delete (ENOENT). The audit that followed found `operator_commands_tripwire`
  * building fixed-name scratch trees under `test/` — which `tier_wiring_tripwire` stats
@@ -225,9 +226,13 @@ describe('hermetic parallel safety — no parallel-lane tripwire writes into the
 		expect(Object.keys(WRITERS_IN_TREE).length).toBeLessThanOrEqual(1);
 	});
 
-	test('the serial lane holds the file that motivated it, and the scan SEES its write (named anchor)', () => {
-		expect(SERIAL_LANE.has('test/unit/lint_scope_tripwire.test.ts')).toBe(true);
-		expect(inTreeWrites(read('test/unit/lint_scope_tripwire.test.ts')).length).toBeGreaterThan(0);
+	test('the file that motivated the rule left the serial lane by writing nowhere in-tree (named anchor)', () => {
+		// lint_scope_tripwire planted its probe in src/ and test/ (the first --parallel
+		// run's ENOENT; RC deep audit W8: job_lane_census in verify read it too). Its probe
+		// now sits in a scratch mirror of biome's scope, so it runs in the parallel batch —
+		// and the scan, which SAW the old write (positive control below), sees none.
+		expect(PARALLEL).toContain('test/unit/lint_scope_tripwire.test.ts');
+		expect(inTreeWrites(read('test/unit/lint_scope_tripwire.test.ts'))).toEqual([]);
 	});
 
 	test('POSITIVE CONTROL — the scan flags each in-tree shape and passes the mkdtemp ones', () => {
