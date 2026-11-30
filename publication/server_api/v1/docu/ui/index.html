@@ -83,6 +83,9 @@
       // Begin Swagger UI call region
       const ui = SwaggerUIBundle({
         url: url,
+        // No third party: the default validatorUrl hands validator.swagger.io this site's spec URL
+        // for a badge (C9 campaign, measured on every host). Gate: publication_api_v1_docs_no_third_party.
+        validatorUrl: null,
         dom_id: '#swagger-ui',
         deepLinking: true,
         presets: [
