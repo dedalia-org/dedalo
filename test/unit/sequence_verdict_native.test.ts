@@ -13,11 +13,14 @@
  * the original live gates a copy of the decision and nothing else.
  */
 
-import { describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import {
+	raiseSequenceToTableMax,
 	SEQUENCE_SKIP_TABLES,
 	sequenceVerdict,
 } from '../../src/core/area_maintenance/widgets/sequences_status.ts';
+import { sql } from '../../src/core/db/postgres.ts';
+import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 
 describe('sequenceVerdict truth table', () => {
 	test('a sequence BEHIND its table needs a setval — compared NUMERICALLY', () => {
@@ -122,5 +125,44 @@ describe('the extraction is REWIRED, not duplicated', () => {
 		expect(body).not.toContain('Number(lastId) > Number(lastValue)');
 		expect(body).not.toContain("startValue !== '1'");
 		expect(body).not.toContain('lastValue !== lastId');
+	});
+});
+
+describe('RCX-293: the sequence repair only ever moves a sequence FORWARD', () => {
+	// A scratch table of this gate (suite DB only), dropped after.
+	const TABLE = 'zz_w9_sequence_gate';
+	const currentValue = async (): Promise<number> => {
+		const rows = (await sql.unsafe(`SELECT last_value FROM pg_sequences WHERE sequencename = $1`, [
+			`${TABLE}_id_seq`,
+		])) as { last_value: number | string | null }[];
+		return Number(rows[0]?.last_value ?? 0);
+	};
+	beforeAll(async () => {
+		await assertTestDatabase('sequence_verdict_native RCX-293');
+		await sql.unsafe(`DROP TABLE IF EXISTS "${TABLE}"`, []);
+		await sql.unsafe(`CREATE TABLE "${TABLE}" (id serial PRIMARY KEY, v text)`, []);
+	});
+	afterAll(async () => {
+		await sql.unsafe(`DROP TABLE IF EXISTS "${TABLE}"`, []);
+	});
+
+	test('a sequence AHEAD of MAX(id) (the state a concurrent insert leaves) is never rewound', async () => {
+		await sql.unsafe(`INSERT INTO "${TABLE}" (id, v) VALUES (5, 'a')`, []);
+		await sql.unsafe(`SELECT setval('${TABLE}_id_seq', 50, true)`, []);
+		expect(await raiseSequenceToTableMax(TABLE)).toBe(50);
+		expect(await currentValue()).toBe(50);
+	});
+
+	test('a sequence BEHIND MAX(id) is raised to it', async () => {
+		await sql.unsafe(`INSERT INTO "${TABLE}" (id, v) VALUES (900, 'b')`, []);
+		expect(await raiseSequenceToTableMax(TABLE)).toBe(900);
+		expect(await currentValue()).toBe(900);
+	});
+
+	test('a table without an id sequence answers null; a non-plain name is refused', async () => {
+		expect(await raiseSequenceToTableMax('matrix_counter')).toBeNull();
+		await expect(raiseSequenceToTableMax('x"; DROP TABLE y; --')).rejects.toMatchObject({
+			code: 'internal.invariant',
+		});
 	});
 });

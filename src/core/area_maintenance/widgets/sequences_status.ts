@@ -5,6 +5,7 @@
 
 import { config } from '../../../config/config.ts';
 import { sql } from '../../db/postgres.ts';
+import { DedaloError } from '../../errors/index.ts';
 import type { WidgetModule } from './support.ts';
 
 /**
@@ -56,6 +57,44 @@ export function sequenceVerdict(
 	};
 }
 
+/** A plain identifier (the table names information_schema lists for this audit). */
+const TABLE_NAME_RE = /^[a-z_][a-z0-9_]*$/;
+
+/**
+ * Raise `table`'s id sequence to the table's MAX(id) — NEVER lower it (RCX-293).
+ *
+ * ONE statement, the target taken as GREATEST(MAX(id), the sequence's own last
+ * value) at the moment of the write. The audit used to setval an id it had READ
+ * earlier, in a separate statement: on a lagging sequence under concurrent
+ * inserts (nextval keeps moving, rows commit above the read), a panel load
+ * rewound the sequence below committed rows — the next inserts on that table
+ * failed with duplicate keys. setval is not transactional; nothing undid it.
+ * The sequence is resolved by pg_get_serial_sequence, never by name-building.
+ * Returns the sequence's value after the call, or null when `table` has no id
+ * sequence.
+ */
+export async function raiseSequenceToTableMax(table: string): Promise<number | null> {
+	if (!TABLE_NAME_RE.test(table)) {
+		throw new DedaloError('internal.invariant', {
+			message: `raiseSequenceToTableMax: '${table}' is not a plain table name`,
+		});
+	}
+	// The sequence first (a table with no `id` serial has none, and its MAX(id)
+	// would not even parse); the raise itself stays ONE statement.
+	const [owned] = (await sql
+		.unsafe(`SELECT pg_get_serial_sequence($1, 'id') AS seq`, [`public.${table}`])
+		.catch(() => [])) as { seq: string | null }[];
+	if (owned?.seq === null || owned?.seq === undefined) return null;
+	const rows = (await sql.unsafe(
+		`SELECT setval($1::regclass, GREATEST(
+		          COALESCE((SELECT MAX(id) FROM "${table}"), 0),
+		          COALESCE(pg_sequence_last_value($1::regclass), 0),
+		          1), true) AS value`,
+		[owned.seq],
+	)) as { value: number | string }[];
+	return rows[0] === undefined ? null : Number(rows[0].value);
+}
+
 /**
  * The DB sequence audit (PHP db_tasks::check_sequences) — for every public
  * table with an id sequence: the sequence's start/last values against the
@@ -66,9 +105,9 @@ export function sequenceVerdict(
  * behaviour intentionally UNCHANGED). This function is wired as the widget's
  * `eagerValue`, so it runs whenever the maintenance CATALOG is built — a panel
  * LOAD — and when a sequence is behind its table it fires
- * `SELECT setval('public.<table>_id_seq', <lastId>, true)` (:below). It is the
- * PHP auto-repair posture, and it only ever moves a sequence FORWARD to the
- * table's true max, but it is still a write on a read path: any code path that
+ * raiseSequenceToTableMax (above — one GREATEST statement, forward only by
+ * construction since RCX-293). It is the PHP auto-repair posture, but it is
+ * still a write on a read path: any code path that
  * builds the catalog (including test/parity/widgets_differential.test.ts, which
  * runs credlessly under ORACLE_MODE=fixtures) advances sequences in whatever
  * database is bound — dedalo_mib_v7_test on every parity run. A gate must NEVER
@@ -130,10 +169,7 @@ export async function checkSequences(): Promise<Record<string, unknown>> {
 			response.msg += `<br><b>   WARNING: seq last_id > last_value [${lastId} > ${lastValue}]</b>`;
 			response.msg += `<br>FIX AUTOMATIC TO ${lastId} start</pre>`;
 			try {
-				await sql.unsafe(
-					`SELECT setval('public.${table_name}_id_seq', ${Number(lastId)}, true)`,
-					[],
-				);
+				await raiseSequenceToTableMax(table_name);
 			} catch {
 				response.msg += `Use: <b>SELECT setval('public.${table_name}_id_seq', ${lastId}, true);</b>`;
 				response.result = false;
