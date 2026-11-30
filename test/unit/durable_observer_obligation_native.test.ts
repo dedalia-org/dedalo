@@ -2197,47 +2197,52 @@ describe('L: a section move carries its Pending tasks — the store rebases them
 			section_id: situation.term,
 			from_component_tipo: INDEXER,
 		};
-		type Task = { tipo: string; sid: number; payload: Record<string, unknown> };
-		let own: Task[] = [];
-		const recorder = new TransformRecorder(false);
-		await expect(
-			withTransaction(async () => {
-				await executeChangesInLocators(
-					[{ old: MOVED, new: DESTINATION, type: 'section' }],
-					recorder,
-				);
-				// the rows the move wrote ITSELF (not the two planted), inside its transaction
-				own = (await sql.unsafe(
-					`SELECT string->'dd1609'->0->>'value' AS tipo, (number->'dd1610'->0->>'value')::int AS sid,
-					        misc->'dd1611'->0->'value' AS payload
-					   FROM "${PENDING_TASK_TABLE}"
-					  WHERE section_tipo = 'dd1604' AND NOT (section_id = ANY($1::int[]))
-					    AND misc->'dd1611'->0->'value'->>'origin' = 'keys'
-					    AND string->'dd1609'->0->>'value' IN ($2, $3)`,
-					[[situation.self, situation.pointer], MOVED, REF_SECTION],
-				)) as Task[];
-				throw new Error('zz: rolled back — the leg only reads the uncommitted ledger');
-			}),
-		).rejects.toThrow('rolled back');
-		// the real run carried exactly the two pre-existing tasks — never its own
-		expect(carriedReport(recorder)).toEqual(['pending tasks carried (2)']);
-		// (the death at the old address writes no row here — nothing observes the
-		// term; the rebased referencer's keys row is what a late carry rewrites)
-		const rebased = own.filter(
-			(task) =>
-				task.payload.origin === 'keys' && task.tipo === REF_SECTION && task.sid === situation.r,
-		);
-		expect(rebased, 'FLOOR: the rebased referencer wrote its obligation').toHaveLength(1);
-		const change = (
-			rebased[0]?.payload.changes as { tipo: string; removed: unknown[]; saved: unknown[] }[]
-		).find((entry) => entry.tipo === INDEXER);
-		expect(change?.removed, 'the rebase removal was re-addressed by the carry').toEqual([
-			oldLocator,
-		]);
-		expect(change?.saved).toEqual([{ ...oldLocator, section_tipo: DESTINATION, section_id: id }]);
-		// rolled back: the record and both planted tasks are where they were
-		expect(await recordCount(MOVED, situation.term)).toBe(1);
-		await removeLeftInMoved(situation.term);
+		// cleaned up on EVERY outcome (W9 review5 #5): a red assertion must not
+		// leave the zzot7 record and its tasks for the next leg
+		try {
+			type Task = { tipo: string; sid: number; payload: Record<string, unknown> };
+			let own: Task[] = [];
+			const recorder = new TransformRecorder(false);
+			await expect(
+				withTransaction(async () => {
+					await executeChangesInLocators(
+						[{ old: MOVED, new: DESTINATION, type: 'section' }],
+						recorder,
+					);
+					// the rows the move wrote ITSELF (not the two planted), inside its transaction
+					own = (await sql.unsafe(
+						`SELECT string->'dd1609'->0->>'value' AS tipo, (number->'dd1610'->0->>'value')::int AS sid,
+						        misc->'dd1611'->0->'value' AS payload
+						   FROM "${PENDING_TASK_TABLE}"
+						  WHERE section_tipo = 'dd1604' AND NOT (section_id = ANY($1::int[]))
+						    AND misc->'dd1611'->0->'value'->>'origin' = 'keys'
+						    AND string->'dd1609'->0->>'value' IN ($2, $3)`,
+						[[situation.self, situation.pointer], MOVED, REF_SECTION],
+					)) as Task[];
+					throw new Error('zz: rolled back — the leg only reads the uncommitted ledger');
+				}),
+			).rejects.toThrow('rolled back');
+			// the real run carried exactly the two pre-existing tasks — never its own
+			expect(carriedReport(recorder)).toEqual(['pending tasks carried (2)']);
+			// (the death at the old address writes no row here — nothing observes the
+			// term; the rebased referencer's keys row is what a late carry rewrites)
+			const rebased = own.filter(
+				(task) =>
+					task.payload.origin === 'keys' && task.tipo === REF_SECTION && task.sid === situation.r,
+			);
+			expect(rebased, 'FLOOR: the rebased referencer wrote its obligation').toHaveLength(1);
+			const change = (
+				rebased[0]?.payload.changes as { tipo: string; removed: unknown[]; saved: unknown[] }[]
+			).find((entry) => entry.tipo === INDEXER);
+			expect(change?.removed, 'the rebase removal was re-addressed by the carry').toEqual([
+				oldLocator,
+			]);
+			expect(change?.saved).toEqual([{ ...oldLocator, section_tipo: DESTINATION, section_id: id }]);
+			// rolled back: the record and both planted tasks are where they were
+			expect(await recordCount(MOVED, situation.term)).toBe(1);
+		} finally {
+			await removeLeftInMoved(situation.term);
+		}
 	}, 120_000);
 
 	test('move_to_table zzot7 matrix_test → matrix_notes and back: the tasks about the section name the table it now lives in', async () => {
