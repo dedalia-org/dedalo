@@ -374,6 +374,57 @@ test(
 );
 
 test(
+	'W9 review3 #19: a reference holding only PART of the value is never reused — relation block and literal',
+	async () => {
+		await reset();
+		const [first, second] = [
+			await createSectionRecord(NEW, -1),
+			await createSectionRecord(NEW, -1),
+		];
+		const link = (ids: number[]) => ({
+			component_tipo: LINK,
+			model: 'component_portal',
+			q: 'zzmid link',
+			value: ids.map((id) => ({ type: 'dd151', section_tipo: NEW, section_id: String(id) })),
+		});
+		// a reference holding ONE of the two locators: not the block's
+		await moveOne(link([first]));
+		await moveOne(link([first, second]));
+		const relationRefs = await idsOf(REF);
+		expect(relationRefs).toHaveLength(2);
+		// …and the whole block IS found again (a re-run mints none), as is the one-locator one
+		await moveOne(link([first, second]));
+		await moveOne(link([first]));
+		expect(await idsOf(REF)).toEqual(relationRefs);
+		// the moved record of the block run carries the block's reference, not the partial one
+		const moved = (await idsOf(NEW)).filter((id) => id !== first && id !== second);
+		expect((await stampsOf(moved[1] as number)).map((stamp) => Number(stamp.section_id))).toEqual([
+			relationRefs[1] as number,
+		]);
+
+		// a reference holding MORE than the block (a superset) is not it either
+		await reset();
+		const [third, fourth] = [
+			await createSectionRecord(NEW, -1),
+			await createSectionRecord(NEW, -1),
+		];
+		await moveOne(link([third, fourth]));
+		await moveOne(link([third]));
+		expect(await idsOf(REF)).toHaveLength(2);
+
+		// a literal: one of its values held is not the value
+		await reset();
+		await moveOne({ value: { [LANG]: ['zzmid one'] } });
+		await moveOne({ value: { [LANG]: ['zzmid one', 'zzmid two'] } });
+		const literalRefs = await idsOf(REF);
+		expect(literalRefs).toHaveLength(2);
+		await moveOne({ value: { [LANG]: ['zzmid one', 'zzmid two'] } });
+		expect(await idsOf(REF)).toEqual(literalRefs);
+	},
+	SLOW,
+);
+
+test(
 	'S3-7: no installed language — an iri takes the neutral base, a translatable text REFUSES (no empty reference)',
 	async () => {
 		await reset();

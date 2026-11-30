@@ -205,18 +205,36 @@ export async function setMoveIdentificationValue(
 	cache: MoveIdentificationCache,
 	recorder: TransformRecorder,
 ): Promise<void> {
-	const hook = moveIdentificationHookOf(options);
-	if (typeof hook === 'string') return refuse(hook, recorder);
-	const target = await componentTarget(hook);
-	if (typeof target === 'string') return refuse(target, recorder);
-	const shape = valueShapeRefusal(hook, target);
-	if (shape !== null) return refuse(shape, recorder);
+	const valid = await validHook(options, recorder);
+	if (valid === null) return;
+	const { hook, target } = valid;
 	if (movedNothing(moved, recorder)) return recordNothingMoved(hook, moved, recorder);
-	const found = await findReference(hook, target);
+	// the literal's saves, decided ONCE: what a found reference must hold is what
+	// a created one would (W9 review3 #19)
+	const plan = target.column === 'relation' ? null : await planLiteralSaves(hook, target.model);
+	const found = await findReference(hook, target, plan);
 	if (recorder.dryRun) return predictStamp(hook, found, moved, recorder);
 	const userId = actingUserId();
-	const locator = await stampLocatorFor(hook, { target, found, cache, userId }, recorder);
+	const locator = await stampLocatorFor(hook, { plan, found, cache, userId }, recorder);
 	await stampMovedRecords(moved, locator, userId, recorder);
+}
+
+/** The hook and its component's storage, or null once refused (a dry run records the refusal). */
+async function validHook(
+	options: unknown,
+	recorder: TransformRecorder,
+): Promise<{ hook: MoveIdentificationHook; target: ComponentTarget } | null> {
+	const hook = moveIdentificationHookOf(options);
+	const target = typeof hook === 'string' ? hook : await componentTarget(hook);
+	const reason =
+		typeof hook === 'string' || typeof target === 'string'
+			? (target as string)
+			: valueShapeRefusal(hook, target);
+	if (reason !== null) {
+		refuse(reason, recorder);
+		return null;
+	}
+	return { hook: hook as MoveIdentificationHook, target: target as ComponentTarget };
 }
 
 /** No record moved: no reference is created or stamped — one line says so. */
@@ -256,7 +274,7 @@ function predictStamp(
 async function stampLocatorFor(
 	hook: MoveIdentificationHook,
 	at: {
-		target: ComponentTarget;
+		plan: LiteralPlan | null;
 		found: number | null;
 		cache: MoveIdentificationCache;
 		userId: number;
@@ -266,7 +284,7 @@ async function stampLocatorFor(
 	const cacheKey = `${hook.sectionTipo}|${hook.componentTipo}|${hook.q}`;
 	const cached = at.cache.get(cacheKey);
 	if (cached !== undefined) return cached;
-	const sectionId = at.found ?? (await createReference(hook, at.target, at.userId, recorder));
+	const sectionId = at.found ?? (await createReference(hook, at.plan, at.userId, recorder));
 	const locator: StampLocator = {
 		type: hook.type,
 		section_tipo: hook.sectionTipo,
@@ -288,17 +306,29 @@ async function componentTarget(hook: MoveIdentificationHook): Promise<ComponentT
 }
 
 /**
- * What a stored item must carry to BE the hook's value: a locator's
- * section_tipo + section_id, a literal item's value fields (identity dropped).
+ * What a reference must hold to be REUSED — every needle (W9 review3 #19):
+ *  - a relation: each of the hook's locators on the canonical locator fields
+ *    the save stores (section_tipo, section_id, from_component_tipo = this
+ *    component, and type when the hook names one — else the save stamps the
+ *    component's own); the block's cardinality is checked by findReference;
+ *  - a literal: each value the plan WRITES (its saves and neutral base — never
+ *    a language it leaves out), on its value fields (any stored language).
  */
-function referenceNeedles(hook: MoveIdentificationHook, target: ComponentTarget): unknown[] {
-	if (target.column === 'relation') {
+function referenceNeedles(
+	hook: MoveIdentificationHook,
+	target: ComponentTarget,
+	plan: LiteralPlan | null,
+): Record<string, unknown>[] {
+	if (target.column === 'relation' || plan === null) {
 		return (hook.value as Record<string, unknown>[]).map((locator) => ({
+			...(typeof locator.type === 'string' ? { type: locator.type } : {}),
 			section_tipo: locator.section_tipo,
-			section_id: locator.section_id,
+			section_id: String(locator.section_id),
+			from_component_tipo: hook.componentTipo,
 		}));
 	}
-	return literalEntries(hook).flatMap(([lang, list]) =>
+	const written = plan.neutral === null ? plan.saves : [...plan.saves, plan.neutral];
+	return written.flatMap(([lang, list]) =>
 		list.map((value) =>
 			Object.fromEntries(
 				Object.entries(literalItem(value, lang, undefined)).filter(
@@ -310,26 +340,34 @@ function referenceNeedles(hook: MoveIdentificationHook, target: ComponentTarget)
 }
 
 /**
- * The existing reference record whose component holds one of the hook's
- * values (any language, any model), lowest id first, or null. A stored item
- * matches a needle when it carries every needle field with the same text.
+ * The existing reference record whose component holds the hook's value — EVERY
+ * needle matched by one of its stored items (a stored item matches a needle
+ * when it carries every needle field with the same text), and for a relation
+ * exactly as many locators as the hook's block — lowest id first, or null. A
+ * record holding only part of it is never reused: its locator would stamp
+ * provenance the moved rows do not have (W9 review3 #19).
  */
 async function findReference(
 	hook: MoveIdentificationHook,
 	target: ComponentTarget,
+	plan: LiteralPlan | null,
 ): Promise<number | null> {
+	const needles = referenceNeedles(hook, target, plan);
+	// no needle would make EVERY record match: an empty value holds nothing to reuse
+	if (needles.length === 0) return null;
 	const rows = (await sql.unsafe(
 		`SELECT section_id FROM "${target.table}"
 		  WHERE section_tipo = $1
-		    AND EXISTS (SELECT 1 FROM jsonb_array_elements(
-		          CASE WHEN jsonb_typeof("${target.column}" -> $2) = 'array'
-		               THEN "${target.column}" -> $2 ELSE '[]'::jsonb END) e,
-		        jsonb_array_elements($3::text::jsonb) n
-		        WHERE jsonb_typeof(e.value) = 'object'
-		          AND NOT EXISTS (SELECT 1 FROM jsonb_each_text(n.value) f
-		                           WHERE (e.value ->> f.key) IS DISTINCT FROM f.value))
+		    AND jsonb_typeof("${target.column}" -> $2) = 'array'
+		    AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements($3::text::jsonb) n
+		        WHERE NOT EXISTS (SELECT 1 FROM jsonb_array_elements("${target.column}" -> $2) e
+		          WHERE jsonb_typeof(e.value) = 'object'
+		            AND NOT EXISTS (SELECT 1 FROM jsonb_each_text(n.value) f
+		                             WHERE (e.value ->> f.key) IS DISTINCT FROM f.value)))
+		    AND (NOT $4::boolean
+		         OR jsonb_array_length("${target.column}" -> $2) = jsonb_array_length($3::text::jsonb))
 		  ORDER BY section_id LIMIT 1`,
-		[hook.sectionTipo, hook.componentTipo, JSON.stringify(referenceNeedles(hook, target))],
+		[hook.sectionTipo, hook.componentTipo, JSON.stringify(needles), target.column === 'relation'],
 	)) as { section_id: unknown }[];
 	return rows[0] === undefined ? null : Number(rows[0].section_id);
 }
@@ -349,18 +387,18 @@ function assertSaved(result: { ok: boolean; message: string }, what: string): vo
 }
 
 /**
- * Create the ONE reference record and write its value: a relation as one
- * block, a literal as its planned saves (planLiteralSaves). A literal that
- * cannot be written is refused BEFORE the record is minted (W9 review3 #7/#15):
+ * Create the ONE reference record and write its value: a relation (no plan) as
+ * one block, a literal as its planned saves (planLiteralSaves, decided by the
+ * caller). A literal that cannot be written is refused BEFORE the record is
+ * minted — the plan is made before it (W9 review3 #7/#15):
  * a refusal leaves no empty reference, inside a transaction or not.
  */
 async function createReference(
 	hook: MoveIdentificationHook,
-	target: ComponentTarget,
+	plan: LiteralPlan | null,
 	userId: number,
 	recorder: TransformRecorder,
 ): Promise<number> {
-	const plan = target.column === 'relation' ? null : await planLiteralSaves(hook, target.model);
 	const sectionId = await createSectionRecord(hook.sectionTipo, userId);
 	const save = (lang: string, value: unknown[]) =>
 		saveComponentData({

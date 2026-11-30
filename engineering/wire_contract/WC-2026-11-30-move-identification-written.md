@@ -64,3 +64,11 @@
     two installed langs), the S3-7 leg counts REF (none after the refusal), the S2-5 leg pins the
     stamp's refusal (`request.invalid_data` at the save door) and floors the reference's RAG
     index event inside the rolled-back unit.
+- **Addendum 2026-11-30 (W9 review3 #19):** an existing reference is REUSED only when it holds
+  the hook's WHOLE value — every needle matched (was: any one). A relation block matches on
+  section_tipo, section_id, from_component_tipo (= the reference component) and type when the
+  hook names one, with the SAME number of locators; a literal on every value the plan writes
+  (its saves + neutral base, never a language it leaves out). A partial holder is never
+  stamped: a new reference is created. The plan is made once, before the lookup — so the
+  no-installed-language refusal now also fires on a dry run. Gate: transform_move_identification_native
+  partial-overlap leg (relation block + literal; the whole value found again, no third mint).
