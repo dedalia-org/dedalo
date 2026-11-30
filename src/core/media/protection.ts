@@ -44,6 +44,7 @@ import {
 	unlinkSync,
 	writeFileSync,
 } from 'node:fs';
+import { readdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { config } from '../../config/config.ts';
 import { privateDir, readEnv } from '../../config/env.ts';
@@ -239,6 +240,38 @@ export function mediaTreeUnreachableReason(): string | null {
 		return null;
 	}
 	return null;
+}
+
+/**
+ * THIS work system's marker store, as facts for the publication hosts panel (review
+ * febefad040 F3): is `<media>/.publication` there, and how many records are published (the
+ * regular files of `pub/`, which media_index.ts owns — READ here, never written). A shared
+ * publication host reads this very store through its mount, so these are what it must be
+ * seeing: a host that counts no marker while this counts some has no export mounted (or the
+ * wrong media root), which the host alone cannot tell from "nothing was published yet"
+ * (publication_host/host_status.ts emptyStoreCheck).
+ *
+ * `markers`: 0 when `pub/` is not there (its one writer makes it with the first marker); null
+ * when it is there and cannot be listed — "nothing published" is then not ours to say. An unset
+ * media root has no store and no markers. The RAW root, as mediaTreeUnreachableReason reads it:
+ * a read-only probe, answerable while the test-media guard is armed.
+ */
+export async function markerStoreFacts(): Promise<{ present: boolean; markers: number | null }> {
+	const root =
+		pathOverridesForTests !== null ? pathOverridesForTests.mediaRoot : config.media.rootPath;
+	if (root === null) return { present: false, markers: 0 };
+	const base = join(root, '.publication');
+	const present = await stat(base).then(
+		(found) => found.isDirectory(),
+		() => false,
+	);
+	try {
+		const entries = await readdir(join(base, 'pub'), { withFileTypes: true });
+		return { present, markers: entries.filter((entry) => entry.isFile()).length };
+	} catch (error) {
+		const absent = ABSENT_ROOT_ERRNOS.has((error as NodeJS.ErrnoException).code ?? '');
+		return { present, markers: absent ? 0 : null };
+	}
 }
 
 /**

@@ -110,6 +110,7 @@ function harness(options: HarnessOptions = {}) {
 		filterPublicQualities: (configured) => [...configured],
 		engineVersion: () => '7.0.3',
 		bunPin: () => '1.4.2',
+		workMarkerStore: async () => ({ present: true, markers: 3 }),
 		loadPanelRuntime: async () => {
 			counts.runtimeReads += 1;
 			return { runtime: {}, runtime_invalid: options.runtimeInvalid ?? null };

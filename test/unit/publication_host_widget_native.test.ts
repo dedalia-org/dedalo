@@ -26,7 +26,7 @@
  * updateRegistry/validateRegistry in a marker scratch dir. No network, no mock.module.
  */
 
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DEFAULT_API_PATHS } from '../../publication/host_agent/src/provision/layout.ts';
@@ -165,6 +165,8 @@ function mediaProbe(over: Partial<MediaProbe> = {}): MediaProbe {
 		read_only: true,
 		pub_readable: true,
 		web_traversable: true,
+		publication_dir: true,
+		own_filesystem: true,
 		pub_markers: 3,
 		problems: [],
 		...over,
@@ -305,6 +307,7 @@ function harness(
 			configured.map((q) => q.replace(/^\/+|\/+$/g, '')).filter((q) => !q.endsWith('/original')),
 		engineVersion: () => '7.0.0',
 		bunPin: () => '1.4.2',
+		workMarkerStore: async () => ({ present: true, markers: 3 }),
 		loadPanelRuntime: async () => ({ runtime: {}, runtime_invalid: null }),
 		buildApiLockstepPanel,
 		reconcilePublicationApis: async () => {
@@ -474,8 +477,62 @@ describe('get_value (panel)', () => {
 		expect(h.rowInputs[0]?.expected).toEqual(EXPECTED_OUTCOME);
 		expect(h.rowInputs[0]?.engineVersion).toBe('7.0.0');
 		expect(h.rowInputs[0]?.bunPin).toBe('1.4.2');
+		// the work system's own marker store reaches the row builder as read (review febefad040 F3)
+		expect(h.rowInputs[0]?.workStore).toEqual({ present: true, markers: 3 });
 		// the Task 1 outcome reaches Task 6 UNCHANGED (refused included)
 		expect(h.rowInputs[0]?.secrets).toEqual(PRESENT);
+	});
+
+	// Review febefad040 F3: the work system's own marker store is what a shared host must be seeing.
+	test('the work marker store is read ONCE per panel and decides the Media mount of a shared host that sees no marker', async () => {
+		let reads = 0;
+		const empty = () =>
+			agentStatus({
+				media: mediaProbe({ pub_markers: 0, publication_dir: false, own_filesystem: false }),
+			});
+		const published = harness([record('pub_a'), record('pub_b')], {
+			hostStatus: async () => empty(),
+			workMarkerStore: async () => {
+				reads += 1;
+				return { present: true, markers: 12 };
+			},
+		});
+		const blocked = rows(await panel(published));
+		expect(reads).toBe(1);
+		expect(blocked.map((row) => checkOf(row, 'media_mount'))).toEqual([
+			{ id: 'media_mount', state: 'blocked', detail: 'no_markers_of_12:root_not_a_mount' },
+			{ id: 'media_mount', state: 'blocked', detail: 'no_markers_of_12:root_not_a_mount' },
+		]);
+		const nothing = harness([record('pub_a')], {
+			hostStatus: async () => empty(),
+			workMarkerStore: async () => ({ present: false, markers: 0 }),
+		});
+		expect(checkOf(rows(await panel(nothing))[0] ?? {}, 'media_mount')).toEqual({
+			id: 'media_mount',
+			state: 'ok',
+			detail: 'nothing_published_yet',
+		});
+	});
+
+	test('a work marker store that cannot be read never blanks the panel: the row is served, and "nothing published" is UNKNOWN', async () => {
+		const errors = spyOn(console, 'error').mockImplementation(() => {});
+		try {
+			const h = harness([record('pub_a')], {
+				hostStatus: async () => agentStatus({ media: mediaProbe({ pub_markers: 0 }) }),
+				workMarkerStore: async () => {
+					throw new Error('EIO');
+				},
+			});
+			const [row] = rows(await panel(h));
+			expect(checkOf(row ?? {}, 'media_mount')).toEqual({
+				id: 'media_mount',
+				state: 'unknown',
+				detail: 'work_store_unreadable',
+			});
+			expect(errors).toHaveBeenCalledTimes(1);
+		} finally {
+			errors.mockRestore();
+		}
 	});
 
 	test('a pairing mismatch: the code reaches Task 6, no expectation computed, no agent fact', async () => {
@@ -1261,6 +1318,8 @@ describe('probe and rollback_api', () => {
 		expect(Object.keys(probe).sort()).toEqual(
 			[
 				'mode',
+				'own_filesystem',
+				'publication_dir',
 				'pub_markers',
 				'pub_readable',
 				'present',

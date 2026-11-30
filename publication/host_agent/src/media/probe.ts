@@ -20,6 +20,18 @@
  *   read-only to it) — so before the first publication it is not there, and a 404 for every
  *   file is the right answer. Any OTHER errno (EACCES: it exists and the agent cannot list it)
  *   stays a problem. ENOENT is only believed below a root that IS a directory (`present`).
+ * - publication_dir / own_filesystem (review febefad040 F3): "zero markers" is what a host
+ *   nothing was published to answers — and exactly what an UNMOUNTED shared export answers, whose
+ *   mountpoint directory stays there, empty (and what a wrong MEDIA_ROOT answers). The agent
+ *   cannot tell the two apart: only the work system knows whether it has published. So the probe
+ *   reports the two facts the work system needs to say which it is, and judges neither:
+ *   `publication_dir` — `.publication/` itself is a directory (the work system's store is there
+ *   from its first login, long before the first marker); `own_filesystem` — the root is on
+ *   another device than its parent directory (st_dev), i.e. a filesystem is mounted there. st_dev
+ *   and not the mount table: the agent's unit runs in its own mount namespace, where systemd
+ *   binds the paths it grants — the root is a "mount point" there whether or not anything is
+ *   mounted on the host, but a bind keeps the device of what it binds. The panel
+ *   (host_status.ts) compares with the work system's own store.
  * - web_traversable: pub_readable is measured AS THE AGENT, so it cannot see what the web
  *   server sees. The rules stat `.publication/pub/<key>` as the web user, who is not the
  *   agent and not in its group: every level root → `.publication` → `pub` (down to the deepest
@@ -40,7 +52,7 @@
 
 import { randomBytes } from 'node:crypto';
 import { opendir, stat, unlink } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { config } from '../config';
 import { PRIVATE_FILE_MODE, createFileExact } from './fs_modes';
 
@@ -53,6 +65,10 @@ export interface MediaProbe {
   pub_markers: number | null;
   /** Every level root → `.publication/pub` (deepest existing) has o+x; null when unmeasured. */
   web_traversable: boolean | null;
+  /** `<root>/.publication` is a directory; null when unmeasured (mode none, root absent, or it cannot be inspected). */
+  publication_dir: boolean | null;
+  /** The root is on another device than its parent directory: a filesystem is mounted there. null when unmeasured. */
+  own_filesystem: boolean | null;
   problems: string[];
 }
 
@@ -63,7 +79,7 @@ export interface ProbeTarget {
   root: string | null;
 }
 
-/** The five filesystem questions the probe asks — nothing else is reachable through it. */
+/** The six filesystem questions the probe asks — nothing else is reachable through it. */
 export interface ProbeFs {
   /** true for a directory; false for ENOENT/ENOTDIR/not-a-directory; throws on any other errno. */
   isDirectory(path: string): Promise<boolean>;
@@ -74,10 +90,13 @@ export interface ProbeFs {
   countFiles(dir: string): Promise<number>;
   /** st_mode of `path` (stat: the web server follows links too); null for ENOENT/ENOTDIR. */
   modeOf(path: string): Promise<number | null>;
+  /** st_dev of `path` (stat); null for ENOENT/ENOTDIR. */
+  deviceOf(path: string): Promise<number | null>;
 }
 
 export const PROBE_FILE_PREFIX = '.dedalo_host_agent_probe.';
-export const PUB_DIR = join('.publication', 'pub');
+export const PUBLICATION_DIR = '.publication';
+export const PUB_DIR = join(PUBLICATION_DIR, 'pub');
 /** The errnos that mean "the agent cannot create a file here". */
 export const READ_ONLY_CODES: readonly string[] = Object.freeze(['EROFS', 'EACCES', 'EPERM']);
 
@@ -112,6 +131,15 @@ export const nodeProbeFs: ProbeFs = {
   async modeOf(path) {
     try {
       return (await stat(path)).mode;
+    } catch (error) {
+      const code = errorCode(error);
+      if (code === 'ENOENT' || code === 'ENOTDIR') return null;
+      throw error;
+    }
+  },
+  async deviceOf(path) {
+    try {
+      return (await stat(path)).dev;
     } catch (error) {
       const code = errorCode(error);
       if (code === 'ENOENT' || code === 'ENOTDIR') return null;
@@ -179,9 +207,30 @@ async function probeTraversable(target: ProbeTarget & { root: string }, fs: Prob
   }
 }
 
+/** `.publication/` is a directory below a root that is one; null when it cannot be inspected (said). */
+async function probePublicationDir(root: string, fs: ProbeFs, problems: string[]): Promise<boolean | null> {
+  const dir = join(root, PUBLICATION_DIR);
+  try {
+    return await fs.isDirectory(dir);
+  } catch (error) {
+    problems.push(`${dir} cannot be inspected (${errorCode(error)})`);
+    return null;
+  }
+}
+
+/** The root is on another device than its parent (see the header); null when either cannot be read — never a problem line: a fact for the panel. */
+async function probeOwnFilesystem(root: string, fs: ProbeFs): Promise<boolean | null> {
+  try {
+    const [own, parent] = [await fs.deviceOf(root), await fs.deviceOf(dirname(root))];
+    return own === null || parent === null ? null : own !== parent;
+  } catch {
+    return null;
+  }
+}
+
 export async function probeMediaTarget(target: ProbeTarget, fs: ProbeFs): Promise<MediaProbe> {
   const problems: string[] = [];
-  const unmeasured = { read_only: null, pub_readable: null, pub_markers: null, web_traversable: null } as const;
+  const unmeasured = { read_only: null, pub_readable: null, pub_markers: null, web_traversable: null, publication_dir: null, own_filesystem: null } as const;
 
   if (target.mode === 'none') {
     return { mode: 'none', root: null, present: false, ...unmeasured, problems };
@@ -236,7 +285,9 @@ export async function probeMediaTarget(target: ProbeTarget, fs: ProbeFs): Promis
   }
 
   const web_traversable = await probeTraversable({ mode: target.mode, root }, fs, problems);
-  return { mode: target.mode, root, present: true, read_only, pub_readable, pub_markers, web_traversable, problems };
+  const publication_dir = await probePublicationDir(root, fs, problems);
+  const own_filesystem = await probeOwnFilesystem(root, fs);
+  return { mode: target.mode, root, present: true, read_only, pub_readable, pub_markers, web_traversable, publication_dir, own_filesystem, problems };
 }
 
 /** The configured media root, probed with the real filesystem. No route passes a path. */

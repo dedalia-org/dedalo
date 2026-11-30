@@ -308,7 +308,19 @@ then be enough to drive the host. With mTLS it is useless without the engine's c
   while the agent itself reads it fine); `false` in SHARED mode is `unknown`
   `unverified_owner_group` (the read-only export is the work host's, and the web user may
   reach it as its owner or group, which o+x does not show); `null` on a serving host is
-  `unknown` `unmeasured`, mode `none` is `ok`. `reported` is null unless the status is
+  `unknown` `unmeasured`, mode `none` is `ok`. `media_mount` of a SHARED host that lists its
+  store and counts no marker is decided WITH THE WORK SYSTEM'S OWN STORE (review febefad040 F3;
+  `HostStatusInput.workStore`, read once per panel by `media/protection.ts markerStoreFacts`):
+  zero markers is what a host nothing was published to answers and exactly what an unmounted
+  export answers (the mountpoint directory stays, empty), and a wrong `media.root` — the agent
+  cannot tell which, the work system can. It has published n and the host counts none →
+  `blocked` `no_markers_of_<n>:<cause>`; nothing is published yet but its `.publication` is
+  there and the host's root has none → `blocked` `store_not_seen:<cause>`; its own `pub/` could
+  not be listed → `unknown` `work_store_unreadable`; ONLY "the work system published nothing AND
+  the host sees nothing" is `ok` `nothing_published_yet`. `<cause>` is the probe's
+  `own_filesystem`: `root_not_a_mount` (the root is on its parent's device: nothing is mounted
+  there), `mount_without_the_store` (a filesystem is mounted, not this work system's media),
+  `mount_unknown`. `reported` is null unless the status is
   trusted and shaped, so agent text never reaches the row. Exact equality because the
   engine and the agent share Bun-coupled behaviour (`Bun.sql`, `Bun.serve`). A
   failure minted before anything was dialled (the local token-vs-registry pairing check,
@@ -743,7 +755,7 @@ are spelled out one per API (the copy-mode media path travels in the query of
 |---|---|---|
 | (pairing) | `GET /health` | liveness + `instance_fingerprint` (§2.3); unauthenticated |
 | `status` | `GET /v1/status` | agent + Bun version, platform, fingerprint, per-API `current`/`previous` release, applied rule hash, media probe, state-root free bytes |
-| `media.probe` | `GET /v1/media/probe` | mount present, read-only, `pub/` readable (as the agent), `web_traversable` (every dir from the media root to `.publication/pub` grants o+x, so the web server can stat a marker: `false` = a dark dir, with a `problems[]` line naming it — in copy mode every published file 404s; in shared mode the line is advisory, owner/group access not verified; `null` = not measured — mode `none`, root absent; mode bits only, ACLs/SELinux are not judged), marker count. The engine REQUIRES every field: a probe or status from an agent that predates one is unreadable (`agent_client.ts isMediaProbe`) — engine and agent ship from one tree, no skew window is carried (TS-era beta) |
+| `media.probe` | `GET /v1/media/probe` | mount present, read-only, `pub/` readable (as the agent), `web_traversable` (every dir from the media root to `.publication/pub` grants o+x, so the web server can stat a marker: `false` = a dark dir, with a `problems[]` line naming it — in copy mode every published file 404s; in shared mode the line is advisory, owner/group access not verified; `null` = not measured — mode `none`, root absent; mode bits only, ACLs/SELinux are not judged), marker count, `publication_dir` (`<root>/.publication` is a directory) and `own_filesystem` (the root is on another device than its parent directory — `st_dev`, not the mount table: the agent's unit runs in its own mount namespace, where systemd binds the paths it grants, so the root is a mount point there whatever is mounted on the host, while a bind keeps the device of what it binds). The agent judges neither of the last two: they are the facts the panel's `media_mount` needs (§2.3). The engine REQUIRES every field: a probe or status from an agent that predates one is unreadable (`agent_client.ts isMediaProbe`) — engine and agent ship from one tree, no skew window is carried (TS-era beta) |
 | `rules.apply {server, text, hash}` | `POST /v1/rules/apply` | write the include, `configtest`, reload; on a failed configtest restore the previous file, re-run configtest, never reload |
 | `rules.map {text, hash}` | `POST /v1/rules/map` | nginx only (§9.7). Validate the pushed http{} map against the closed map grammar, write THIS instance's contribution (one envelope) into the host-wide sticky `contrib/` store, start the root map renderer (`dedalo-pubhost-map.service`) and answer from its `result.json`: `{hash, host_hash, contributions, reloaded}`. The agent never writes the live map. `map_unmanaged` (409) when the host's `web.nginx_map` is `none`; `server_mismatch` on apache |
 | `release.install {api: v1, release, sha256, bundle}` | `POST /v1/releases/v1` | §3 install of a v1 release; the bundle is the request body; a release the host already holds is promoted with NO body (D9: recorded sha = `X-Bundle-Sha256`, body unread) — an absent body (`Content-Length: 0`, `req.body === null`) is refused `body_invalid` only when the release must be staged |

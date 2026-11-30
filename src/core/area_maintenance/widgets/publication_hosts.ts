@@ -109,6 +109,7 @@ import {
 	attachProbe,
 	type HostPanelRow,
 	type HostStatusInput,
+	type WorkMarkerStore,
 	registryInvalidCheck,
 	type StatusOutcome,
 	withNginxMapCheck,
@@ -229,6 +230,11 @@ export interface PublicationHostsDeps {
 	engineVersion(): string;
 	/** The work system's pinned Bun (code_restore.ts bunPinOf(projectRoot)); null when unpinned. */
 	bunPin(): string | null;
+	/**
+	 * This work system's own marker store (media/protection.ts markerStoreFacts): what a shared
+	 * host must be seeing. Read ONCE per panel, never per row.
+	 */
+	workMarkerStore(): Promise<WorkMarkerStore>;
 	/** THE one runtime read of a get_value (phase 4): a corrupt file → runtime_invalid. */
 	loadPanelRuntime(): Promise<PanelRuntime>;
 	/** The last round's lockstep verdict vs each row — never hashes the tree. */
@@ -308,6 +314,7 @@ export async function loadDefaultDeps(): Promise<PublicationHostsDeps> {
 		filterPublicQualities: protection.filterPublicQualities,
 		engineVersion: () => formatVersion(DEDALO_DATA_VERSION),
 		bunPin: () => bunPinOf(projectRoot),
+		workMarkerStore: () => protection.markerStoreFacts(),
 		loadPanelRuntime: () => loadPanelRuntime(),
 		buildApiLockstepPanel: lockstep.buildApiLockstepPanel,
 		reconcilePublicationApis: (opts) => lockstep.reconcilePublicationApis(opts),
@@ -595,6 +602,7 @@ async function hostRow(
 	deps: PublicationHostsDeps,
 	isRoot: boolean,
 	publicApi: PublicApiPanel | null,
+	workStore: WorkMarkerStore,
 ): Promise<ServedHostRow> {
 	const secrets = deps.secretPresenceOutcome(record.name);
 	const status = dialable(record, secrets) ? await readStatus(record, deps) : notDialled();
@@ -605,12 +613,27 @@ async function hostRow(
 		expected: readExpected(record, status, deps),
 		engineVersion: deps.engineVersion(),
 		bunPin: deps.bunPin(),
+		workStore,
 	});
 	// The row builder is host_status.ts's (never patched here); a pairing it did not prove
 	// contributes no map state either. The map's state is a CHECK (host_status.ts
 	// withNginxMapCheck), so a map not loaded is counted like every other red line.
 	const nginxMap = row.pairing_proved ? readMapPanel(record, status, deps) : null;
 	return servedRow(withNginxMapCheck(row, nginxMap), record, isRoot, nginxMap, publicApi);
+}
+
+/**
+ * The work system's marker store never blanks the panel: a read that throws is a store nothing
+ * can be said of (`markers: null` — a shared host that sees no marker then reads UNKNOWN, never
+ * "nothing published yet").
+ */
+async function workStoreOrUnknown(deps: PublicationHostsDeps): Promise<WorkMarkerStore> {
+	try {
+		return await deps.workMarkerStore();
+	} catch (error) {
+		console.error('[publication_hosts] the work marker store could not be read', error);
+		return { present: false, markers: null };
+	}
 }
 
 /** The host's last public-URL probe from the panel's ONE runtime read, or never probed. */
@@ -670,8 +693,9 @@ export async function publicationHostsValue(
 	}
 	const now = deps.now();
 	const docs = publicApiDocsOrNone(deps, read.file);
+	const workStore = await workStoreOrUnknown(deps);
 	const rows = read.file.hosts.map((record) =>
-		hostRow(record, deps, isRoot, publicApiPanelOf(docs, record.name)),
+		hostRow(record, deps, isRoot, publicApiPanelOf(docs, record.name), workStore),
 	);
 	const hosts = (await Promise.all(rows))
 		.map((row) => withMediaCopyCheck(row, panelRuntime.runtime, now))
@@ -1085,6 +1109,8 @@ export function boundMediaProbe(probe: MediaProbe): MediaProbe {
 		read_only: probe.read_only,
 		pub_readable: probe.pub_readable,
 		web_traversable: probe.web_traversable,
+		publication_dir: probe.publication_dir,
+		own_filesystem: probe.own_filesystem,
 		pub_markers: probe.pub_markers,
 		problems: extra > 0 ? [...lines, `… ${extra} more`] : lines,
 	};

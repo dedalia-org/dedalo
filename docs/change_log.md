@@ -18,6 +18,7 @@ Merged since the last release; these ship with the next one.
 !!! warning "Action needed when you update"
 
     - Publication host init asks before it gives an existing site home to root
+    - The publication hosts panel no longer shows Media mount as OK when the shared export is not mounted
     - The Publication server API panel opens the API docs on the paired publication host
     - Publication host: the v2 API documentation pages work under the site's API path.
     - Re-rendering an instance's units is the installer's `--refresh-units` verb: root never runs a file of the instance folder.
@@ -1222,6 +1223,26 @@ Merged since the last release; these ship with the next one.
     account (a space, an accented letter), init says which directory it could not judge instead
     of stopping.
 
+- **The publication hosts panel no longer shows Media mount as OK when the shared export is not mounted** *(action needed)*
+
+    A publication host with shared media that found no publication markers read **Media mount**
+    *OK* `nothing_published_yet`. A shared export that is not mounted looks exactly like that from
+    the publication host, because the empty directory it is mounted on stays there, and so does a
+    wrong media directory. The panel said OK while every published file answered 404.
+
+    The work system now compares with its own store. **Media mount** is *BLOCKED* when the work
+    system has published records, or already has its `.publication` directory, and the host sees
+    none of it. The detail gives the number of records the host should see and whether anything is
+    mounted at the media directory (`no_markers_of_12:root_not_a_mount`). *OK*
+    `nothing_published_yet` is shown only when the work system has published nothing and the host
+    sees nothing ([troubleshooting](./install/publication_host_troubleshooting.md)).
+
+    The agent on the publication host reports two more facts for this, so its code must be
+    updated with the work system's: run the guided install again on the publication host from the
+    new kit. Until then its row shows the agent's answer as unreadable.
+
+    Wire contract: `WC-2026-11-30-publication-host-markers-expected`.
+
 - **A publication host nothing was published to yet no longer shows Media mount as blocked**
 
     A freshly installed publication host showed **Media mount** *BLOCKED* `pub_unreadable` and the
@@ -1911,7 +1932,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-11-27-indexation-grid-tool-mode`.
 
-??? note "Wire contract — 66 entries"
+??? note "Wire contract — 67 entries"
 
     - `WC-2026-11-27-implicit-section-ddo-own-mode`
     - `WC-2026-11-27-indexation-grid-tool-mode`
@@ -1976,6 +1997,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-11-28-zotero-batch-size-ceiling`
     - `WC-2026-11-29-publication-api-unreleased-build`
     - `WC-2026-11-30-publication-host-fapolicyd-rules`
+    - `WC-2026-11-30-publication-host-markers-expected`
     - `WC-2026-11-30-publication-host-nothing-published`
     - `WC-2026-11-30-publication-host-push-reason`
     - `WC-2026-11-30-publication-host-reachable-cause`

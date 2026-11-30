@@ -121,6 +121,22 @@ export interface HostStatusInput {
 	 * the agent share Bun-coupled behaviour (Bun.sql, Bun.serve), so a drift is red.
 	 */
 	bunPin: string | null;
+	/**
+	 * THIS work system's own marker store (core/media/protection.ts markerStoreFacts), read once
+	 * per panel: what a SHARED host must be seeing, since it reads this very store through its
+	 * mount. Without it "the host sees no marker" cannot be told from "nothing was published".
+	 */
+	workStore: WorkMarkerStore;
+}
+
+/**
+ * The work system's `<media>/.publication`: `present` — the directory is there (it is from the
+ * first login: the auth markers live in it); `markers` — the regular files of `pub/` (0 when
+ * `pub/` is not there yet; null when it is there and could not be listed).
+ */
+export interface WorkMarkerStore {
+	present: boolean;
+	markers: number | null;
 }
 
 export interface HostPanelRow {
@@ -318,32 +334,77 @@ function mediaModeCheck(status: AgentStatus | null): HostCheck {
 	return check('media_mode', mode === 'none' ? 'warn' : 'ok', mode);
 }
 
-/** The Media mount detail of a shared host that reads its marker store and finds no marker. */
+/** The Media mount detail of a shared host that reads its marker store and finds no marker — and the work system has none either. */
 export const NOTHING_PUBLISHED_YET = 'nothing_published_yet';
 
 /**
- * A shared host's marker store (`.publication/pub`, written by this work system's diffusion and
- * by nothing else: engineering/MEDIA_PROTECTION.md). Listed with no marker — or not there at
- * all, which the agent's probe reports as zero markers: its one writer makes it with the first
- * one — is a host nothing was published to yet: OK, said in words, never a bare `0` and never
- * blocked (C7 campaign 2026-11-30: every fresh host showed BLOCKED `pub_unreadable`). Blocked is
- * a store that IS there and the agent cannot list.
+ * WHY a shared host that must be seeing the work system's store does not (the suffix of the
+ * blocked detail), from the agent's `own_filesystem`: the media root is on its parent's device —
+ * NOTHING IS MOUNTED there (the export is not mounted and the agent reads the empty mountpoint,
+ * or, on one machine, `media.root` is not the work system's media directory); it is a filesystem
+ * of its own — something IS mounted, and it is not this work system's media (another export);
+ * or the agent could not tell.
  */
-function publishedMarkersCheck(media: MediaProbe): HostCheck {
-	if (media.mode !== 'shared') return check('media_mount', 'ok', 'present');
-	if (media.pub_readable !== true) return check('media_mount', 'blocked', 'pub_unreadable');
-	return check(
-		'media_mount',
-		'ok',
-		media.pub_markers === 0 ? NOTHING_PUBLISHED_YET : String(media.pub_markers),
-	);
+export const MOUNT_CAUSES = Object.freeze({
+	notMounted: 'root_not_a_mount',
+	otherMount: 'mount_without_the_store',
+	unknown: 'mount_unknown',
+} as const);
+
+function mountCause(media: MediaProbe): string {
+	if (media.own_filesystem === null) return MOUNT_CAUSES.unknown;
+	return media.own_filesystem ? MOUNT_CAUSES.otherMount : MOUNT_CAUSES.notMounted;
 }
 
-function mediaMountCheck(status: AgentStatus | null): HostCheck {
+/**
+ * What the host fails to see of the work system's store, or null: `no_markers_of_<n>` — the
+ * work system has published n records and the host counts none; `store_not_seen` — nothing is
+ * published yet, but the work system's `.publication` is there and the host's root has none.
+ */
+function unseenStore(media: MediaProbe, work: WorkMarkerStore): string | null {
+	if (work.markers !== null && work.markers > 0) return `no_markers_of_${work.markers}`;
+	return work.present && media.publication_dir === false ? 'store_not_seen' : null;
+}
+
+/**
+ * A shared host that lists its store and counts NO marker (review febefad040 F3). That is what
+ * a host nothing was published to answers — and exactly what an unmounted export answers (the
+ * mountpoint directory stays there, empty: `pub/` ENOENT, zero markers), and a wrong
+ * `media.root`. The agent cannot tell which; the work system can, because the store is its own:
+ *   - it sees what the host must be seeing and the host does not → BLOCKED, with what is missing
+ *     and why (`no_markers_of_12:root_not_a_mount`): every published file answers 404;
+ *   - its own `pub/` could not be listed → UNKNOWN (`work_store_unreadable`): "nothing
+ *     published" is not something this work system can say;
+ *   - it has published nothing AND the host sees nothing → OK `nothing_published_yet`. Only that.
+ */
+function emptyStoreCheck(media: MediaProbe, work: WorkMarkerStore): HostCheck {
+	const unseen = unseenStore(media, work);
+	if (unseen !== null) return check('media_mount', 'blocked', `${unseen}:${mountCause(media)}`);
+	if (work.markers === null) return check('media_mount', 'unknown', 'work_store_unreadable');
+	return check('media_mount', 'ok', NOTHING_PUBLISHED_YET);
+}
+
+/**
+ * A shared host's marker store (`.publication/pub`, written by this work system's diffusion and
+ * by nothing else: engineering/MEDIA_PROTECTION.md). Markers counted: OK with the count. None:
+ * emptyStoreCheck — never a bare `0`, and never OK on the host's word alone. Blocked
+ * `pub_unreadable` is a store that IS there and the agent cannot list (C7 campaign 2026-11-30:
+ * every fresh host showed it for a `pub/` that did not exist yet).
+ */
+function publishedMarkersCheck(media: MediaProbe, work: WorkMarkerStore): HostCheck {
+	if (media.mode !== 'shared') return check('media_mount', 'ok', 'present');
+	if (media.pub_readable !== true) return check('media_mount', 'blocked', 'pub_unreadable');
+	if (media.pub_markers === 0) return emptyStoreCheck(media, work);
+	return check('media_mount', 'ok', String(media.pub_markers));
+}
+
+function mediaMountCheck(status: AgentStatus | null, work: WorkMarkerStore): HostCheck {
 	if (status === null) return unavailable('media_mount');
 	const { media } = status;
 	if (media.mode === 'none') return check('media_mount', 'ok', 'none');
-	return media.present ? publishedMarkersCheck(media) : check('media_mount', 'blocked', 'absent');
+	return media.present
+		? publishedMarkersCheck(media, work)
+		: check('media_mount', 'blocked', 'absent');
 }
 
 function mediaReadOnlyCheck(status: AgentStatus | null): HostCheck {
@@ -433,7 +494,7 @@ function heldReleaseCheck(id: HostCheckId, current: string, engineVersion: strin
 }
 
 export function buildHostChecks(input: HostStatusInput): HostCheck[] {
-	const { record, secrets, status, expected, engineVersion, bunPin } = input;
+	const { record, secrets, status, expected, engineVersion, bunPin, workStore } = input;
 	const trusted = trustedStatus(record, status);
 	return [
 		check('registry', 'ok', record.paired_at),
@@ -443,7 +504,7 @@ export function buildHostChecks(input: HostStatusInput): HostCheck[] {
 		agentVersionCheck(trusted),
 		bunVersionCheck(trusted, bunPin),
 		mediaModeCheck(trusted),
-		mediaMountCheck(trusted),
+		mediaMountCheck(trusted, workStore),
 		mediaReadOnlyCheck(trusted),
 		mediaWebTraversableCheck(trusted),
 		rulesHashCheck(trusted, expected),

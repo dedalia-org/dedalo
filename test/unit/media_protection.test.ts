@@ -648,3 +648,43 @@ describe('server state round-trip', () => {
 		expect(getServerState().media_access_mode).toBe('publication');
 	});
 });
+
+// Review febefad040 F3: what a SHARED publication host must be seeing is this store, read through
+// its mount — the panel tells "nothing published yet" from "the export is not mounted" by it.
+describe('markerStoreFacts — this work system\'s own marker store, as the publication hosts panel reads it', () => {
+	const pub = () => join(mediaRoot, '.publication', 'pub');
+
+	test('no store yet: absent, zero markers; the store without pub/ (a login made it): present, still zero', async () => {
+		expect(await protection.markerStoreFacts()).toEqual({ present: false, markers: 0 });
+		mkdirSync(join(mediaRoot, '.publication', 'auth'), { recursive: true });
+		expect(await protection.markerStoreFacts()).toEqual({ present: true, markers: 0 });
+	});
+
+	test('published records are the REGULAR FILES of pub/ — a directory there is not one', async () => {
+		mkdirSync(join(pub(), 'not_a_marker'), { recursive: true });
+		for (const key of ['test3_1', 'test3_2', 'test3_7']) writeFileSync(join(pub(), key), '');
+		expect(await protection.markerStoreFacts()).toEqual({ present: true, markers: 3 });
+	});
+
+	test('a pub/ that is there and cannot be listed is null — never zero: "nothing published" is not ours to say', async () => {
+		mkdirSync(join(mediaRoot, '.publication'), { recursive: true });
+		// A directory this account may not list answers EACCES — the case that must not read as zero.
+		mkdirSync(pub());
+		writeFileSync(join(pub(), 'test3_1'), '');
+		chmodSync(pub(), 0o000);
+		try {
+			const facts = await protection.markerStoreFacts();
+			// root lists anything: the gate is only meaningful (and only asserted) for another account.
+			expect(facts).toEqual({ present: true, markers: process.getuid?.() === 0 ? 1 : null });
+		} finally {
+			chmodSync(pub(), 0o755);
+		}
+	});
+
+	test('a READ-ONLY fact: it answers for a root the write door would refuse (not a declared test media root), and writes nothing', async () => {
+		overrideMediaProtectionPathsForTests({ mediaRoot: join(scratch, 'never_marked'), authStorePath: authStore });
+		// Not a declared test media root: mediaRoot() would refuse it; a read-only fact answers.
+		expect(await protection.markerStoreFacts()).toEqual({ present: false, markers: 0 });
+		expect(existsSync(join(scratch, 'never_marked'))).toBe(false);
+	});
+});

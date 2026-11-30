@@ -68,6 +68,8 @@ describe('media.probe shape guard: web_traversable', () => {
 		read_only: false,
 		pub_readable: true,
 		web_traversable: true,
+		publication_dir: true,
+		own_filesystem: true,
 		pub_markers: 3,
 		problems: [],
 	};
@@ -75,6 +77,20 @@ describe('media.probe shape guard: web_traversable', () => {
 	test('true, false and null (unmeasured) are accepted', () => {
 		for (const web_traversable of [true, false, null]) {
 			expect(isMediaProbe({ ...probe, web_traversable })).toBe(true);
+		}
+	});
+
+	// Review febefad040 F3: the two facts the panel tells "nothing published" from "not mounted" by.
+	test('publication_dir and own_filesystem: true, false and null are accepted; absent and a non-boolean are refused', () => {
+		for (const field of ['publication_dir', 'own_filesystem'] as const) {
+			for (const value of [true, false, null]) {
+				expect(isMediaProbe({ ...probe, [field]: value })).toBe(true);
+			}
+			const { [field]: _absent, ...older } = probe;
+			expect(isMediaProbe(older)).toBe(false);
+			for (const value of ['yes', 1, 0, {}, undefined]) {
+				expect(isMediaProbe({ ...probe, [field]: value })).toBe(false);
+			}
 		}
 	});
 

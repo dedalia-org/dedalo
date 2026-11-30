@@ -115,6 +115,16 @@ export interface MediaProbe {
 	 */
 	web_traversable: boolean | null;
 	pub_markers: number | null;
+	/**
+	 * `<root>/.publication` is a directory, and the root is on another device than its parent
+	 * directory (a filesystem is mounted there). The two facts host_status.ts tells "nothing was
+	 * published yet" from "the shared export is not mounted / media.root is wrong" by: zero
+	 * markers is what both answer, and only the work system knows whether it has published
+	 * (WC-2026-11-30-publication-host-markers-expected). `null`: not measured. Required, as
+	 * `web_traversable` is: no compat with an agent that predates them.
+	 */
+	publication_dir: boolean | null;
+	own_filesystem: boolean | null;
 	problems: string[];
 }
 
@@ -573,6 +583,8 @@ function isProbeTail(value: Record<string, unknown>): boolean {
 		isNullableBoolean(value.read_only) &&
 		isNullableBoolean(value.pub_readable) &&
 		isNullableBoolean(value.web_traversable) &&
+		isNullableBoolean(value.publication_dir) &&
+		isNullableBoolean(value.own_filesystem) &&
 		isNullableCount(value.pub_markers)
 	);
 }

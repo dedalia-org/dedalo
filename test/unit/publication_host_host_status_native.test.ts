@@ -86,6 +86,8 @@ function agentStatus(patch: StatusPatch = {}): AgentStatus {
 			read_only: true,
 			pub_readable: true,
 			web_traversable: true,
+			publication_dir: true,
+			own_filesystem: true,
 			pub_markers: 3,
 			problems: [],
 			...patch.media,
@@ -102,6 +104,7 @@ function healthy(patch: Partial<HostStatusInput> = {}): HostStatusInput {
 		expected: { ok: true, hash: HASH, dropped: [] },
 		engineVersion: ENGINE,
 		bunPin: BUN_PIN,
+		workStore: { present: true, markers: 3 },
 		...patch,
 	};
 }
@@ -360,9 +363,30 @@ describe('media', () => {
 		});
 	});
 
-	test('a shared host nothing was published to yet is OK and says so (C7: it showed BLOCKED pub_unreadable)', () => {
+	/** A shared host that lists its store and counts no marker, against what the work system holds. */
+	const emptyHost = (
+		media: Partial<MediaProbe>,
+		workStore: HostStatusInput['workStore'],
+	): Omit<HostCheck, 'id'> | undefined =>
+		checkOf(
+			healthy({
+				status: {
+					ok: true,
+					status: agentStatus({ media: { pub_readable: true, pub_markers: 0, ...media } }),
+				},
+				workStore,
+			}),
+			'media_mount',
+		);
+
+	test('a shared host nothing was published to yet is OK and says so — ONLY when the work system has published nothing either (C7: it showed BLOCKED pub_unreadable)', () => {
+		expect(emptyHost({}, { present: true, markers: 0 })).toEqual({
+			state: 'ok',
+			detail: 'nothing_published_yet',
+		});
+		// A work system that never logged anyone in has no store at all: still nothing published.
 		expect(
-			checkOf(withStatus({ media: { pub_readable: true, pub_markers: 0 } }), 'media_mount'),
+			emptyHost({ publication_dir: false, own_filesystem: false }, { present: false, markers: 0 }),
 		).toEqual({ state: 'ok', detail: 'nothing_published_yet' });
 		expect(
 			checkOf(withStatus({ media: { pub_readable: true, pub_markers: 3 } }), 'media_mount'),
@@ -371,6 +395,84 @@ describe('media', () => {
 		expect(
 			checkOf(withStatus({ media: { pub_readable: false, pub_markers: 0 } }), 'media_mount'),
 		).toEqual({ state: 'blocked', detail: 'pub_unreadable' });
+	});
+
+	// Review febefad040 F3: 121a1ee4fe made "pub/ absent" read `nothing_published_yet` on the HOST's
+	// word alone. An unmounted shared export answers exactly that (the mountpoint directory stays,
+	// empty), and so does a wrong media.root: the panel said OK while every published file was a 404.
+	test('THE WORK SYSTEM HAS PUBLISHED and the shared host sees none: BLOCKED, with the count it must be seeing and why it is not', () => {
+		const work = { present: true, markers: 12 };
+		// The mountpoint directory with nothing mounted on it (or, on one machine, a wrong media.root).
+		expect(emptyHost({ publication_dir: false, own_filesystem: false }, work)).toEqual({
+			state: 'blocked',
+			detail: 'no_markers_of_12:root_not_a_mount',
+		});
+		// Something IS mounted there, and it is not this work system's media.
+		expect(emptyHost({ publication_dir: false, own_filesystem: true }, work)).toEqual({
+			state: 'blocked',
+			detail: 'no_markers_of_12:mount_without_the_store',
+		});
+		// The agent could not tell: blocked all the same, the cause said unknown.
+		expect(emptyHost({ publication_dir: null, own_filesystem: null }, work)).toEqual({
+			state: 'blocked',
+			detail: 'no_markers_of_12:mount_unknown',
+		});
+		// Even with a `.publication` of its own (a stale copy, another work system's): 12 are missing.
+		expect(emptyHost({ publication_dir: true, own_filesystem: true }, work)?.state).toBe('blocked');
+	});
+
+	test('nothing published yet, but the work system\'s store IS there and the host\'s root has none: the export is not mounted — caught before the first publication', () => {
+		const work = { present: true, markers: 0 };
+		expect(emptyHost({ publication_dir: false, own_filesystem: false }, work)).toEqual({
+			state: 'blocked',
+			detail: 'store_not_seen:root_not_a_mount',
+		});
+		expect(emptyHost({ publication_dir: false, own_filesystem: true }, work)).toEqual({
+			state: 'blocked',
+			detail: 'store_not_seen:mount_without_the_store',
+		});
+		// The host sees the store (or could not look): nothing published is then all there is to say.
+		for (const publication_dir of [true, null]) {
+			expect(emptyHost({ publication_dir, own_filesystem: false }, work)).toEqual({
+				state: 'ok',
+				detail: 'nothing_published_yet',
+			});
+		}
+	});
+
+	test('a work store that could not be listed: "nothing published" is not ours to say — UNKNOWN, never OK', () => {
+		expect(emptyHost({}, { present: true, markers: null })).toEqual({
+			state: 'unknown',
+			detail: 'work_store_unreadable',
+		});
+		expect(emptyHost({}, { present: false, markers: null })).toEqual({
+			state: 'unknown',
+			detail: 'work_store_unreadable',
+		});
+		// …and what the host fails to see is still said first.
+		expect(emptyHost({ publication_dir: false }, { present: true, markers: null })?.state).toBe(
+			'blocked',
+		);
+	});
+
+	test('the work store is a SHARED host\'s concern alone: a copy host owns its store, and markers the host does count are its answer', () => {
+		const work = { present: true, markers: 12 };
+		const copy = { mode: 'copy' as const, read_only: false, pub_markers: 0 };
+		expect(
+			checkOf(
+				healthy({ status: { ok: true, status: agentStatus({ media: copy }) }, workStore: work }),
+				'media_mount',
+			),
+		).toEqual({ state: 'ok', detail: 'present' });
+		expect(
+			checkOf(
+				healthy({
+					status: { ok: true, status: agentStatus({ media: { pub_markers: 5 } }) },
+					workStore: work,
+				}),
+				'media_mount',
+			),
+		).toEqual({ state: 'ok', detail: '5' });
 	});
 
 	test('an absent root and an unreadable marker store are blocked', () => {

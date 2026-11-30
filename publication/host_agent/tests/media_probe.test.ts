@@ -44,6 +44,8 @@ function fakeFs(over: Partial<ProbeFs> = {}): { fs: ProbeFs; created: string[]; 
     },
     countFiles: async () => 3,
     modeOf: async () => 0o40755,
+    // The root on its own device (a mounted export), its parent on another.
+    deviceOf: async (path) => (path === ROOT ? 64 : 2),
     ...over,
   };
   return { fs, created, removed };
@@ -58,6 +60,7 @@ const untouchable: ProbeFs = {
   remove: refuse,
   countFiles: refuse,
   modeOf: refuse,
+  deviceOf: refuse,
 };
 
 describe('probeMediaTarget — modes without a root', () => {
@@ -70,6 +73,8 @@ describe('probeMediaTarget — modes without a root', () => {
       pub_readable: null,
       pub_markers: null,
       web_traversable: null,
+      publication_dir: null,
+      own_filesystem: null,
       problems: [],
     });
   });
@@ -96,6 +101,8 @@ describe('probeMediaTarget — present', () => {
       pub_readable: null,
       pub_markers: null,
       web_traversable: null,
+      publication_dir: null,
+      own_filesystem: null,
       problems: [`media root ${ROOT} is not a directory: the read-only mount is missing`],
     });
     expect(created).toEqual([]);
@@ -136,6 +143,8 @@ describe('probeMediaTarget — read_only is measured by a write that must fail',
         pub_readable: true,
         pub_markers: 3,
         web_traversable: true,
+        publication_dir: true,
+        own_filesystem: true,
         problems: [],
       });
       expect(removed).toEqual([]);
@@ -213,6 +222,69 @@ describe('probeMediaTarget — read_only is measured by a write that must fail',
     const probe = await probeMediaTarget({ mode: 'copy', root: ROOT }, fs);
     expect(probe.read_only).toBe(false);
     expect(probe.problems).toEqual([]);
+  });
+});
+
+// Review febefad040 F3: "zero markers" is what a host nothing was published to answers AND what an
+// unmounted shared export answers (the mountpoint directory stays, empty). The agent cannot tell
+// which: it reports the two facts the work system needs, and judges neither.
+describe('probeMediaTarget — the two facts the panel tells "nothing published" from "not mounted" by', () => {
+  const emptyMountpoint = (over: Partial<ProbeFs> = {}) =>
+    fakeFs({
+      // The mountpoint directory, nothing mounted: below it there is nothing, and it is on its parent's device.
+      isDirectory: async (path) => path === ROOT,
+      createExclusive: async () => {
+        throw errno('EROFS');
+      },
+      countFiles: async () => {
+        throw errno('ENOENT');
+      },
+      modeOf: async (path) => (path === ROOT ? 0o40755 : null),
+      deviceOf: async () => 2,
+      ...over,
+    });
+
+  test('an unmounted export: the root is there, `.publication` is not, and the root is on its parent\'s device — reported, with no problem line (the agent cannot know anything was published)', async () => {
+    const probe = await probeMediaTarget({ mode: 'shared', root: ROOT }, emptyMountpoint().fs);
+    expect(probe).toMatchObject({ present: true, pub_readable: true, pub_markers: 0, publication_dir: false, own_filesystem: false, problems: [] });
+  });
+
+  test('a mounted export with its store: both true; mounted with no store yet: own_filesystem alone', async () => {
+    expect(await probeMediaTarget({ mode: 'shared', root: ROOT }, fakeFs().fs)).toMatchObject({ publication_dir: true, own_filesystem: true });
+    const fresh = emptyMountpoint({ deviceOf: async (path) => (path === ROOT ? 64 : 2) });
+    expect(await probeMediaTarget({ mode: 'shared', root: ROOT }, fresh.fs)).toMatchObject({ publication_dir: false, own_filesystem: true, pub_markers: 0 });
+  });
+
+  test('the device is asked of the root and of its PARENT directory, nothing else', async () => {
+    const asked: string[] = [];
+    const { fs } = fakeFs({
+      deviceOf: async (path) => {
+        asked.push(path);
+        return 2;
+      },
+    });
+    await probeMediaTarget({ mode: 'copy', root: '/srv/site/media' }, fs);
+    expect(asked).toEqual(['/srv/site/media', '/srv/site']);
+  });
+
+  test('what cannot be read is null, never a guess: a device that cannot be stat\'ed (no line), a `.publication` that cannot be inspected (said)', async () => {
+    const noDevice = fakeFs({
+      deviceOf: async () => {
+        throw errno('EACCES');
+      },
+    });
+    expect(await probeMediaTarget({ mode: 'shared', root: ROOT }, noDevice.fs)).toMatchObject({ own_filesystem: null, problems: [`media root ${ROOT} is WRITABLE by the agent: shared mode requires a read-only mount (spec §5.1)`] });
+    const gone = fakeFs({ deviceOf: async (path) => (path === ROOT ? 64 : null) });
+    expect((await probeMediaTarget({ mode: 'copy', root: ROOT }, gone.fs)).own_filesystem).toBeNull();
+    const dark = fakeFs({
+      isDirectory: async (path) => {
+        if (path === ROOT) return true;
+        throw errno('EACCES');
+      },
+    });
+    const probe = await probeMediaTarget({ mode: 'copy', root: ROOT }, dark.fs);
+    expect(probe.publication_dir).toBeNull();
+    expect(probe.problems).toEqual([`${ROOT}/.publication cannot be inspected (EACCES)`]);
   });
 });
 
@@ -358,6 +430,9 @@ describe('nodeProbeFs — the real filesystem', () => {
       pub_readable: true,
       pub_markers: 2,
       web_traversable: true,
+      publication_dir: true,
+      // A scratch directory of the suite: on the device of its parent, nothing mounted on it.
+      own_filesystem: false,
       problems: [],
     });
     expect((await readdir(root)).filter((name) => name.startsWith(PROBE_FILE_PREFIX))).toEqual([]);
