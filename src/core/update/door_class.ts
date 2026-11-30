@@ -36,6 +36,12 @@
  *                       or developer granted dd88 at level 2 — T2-O15-2)
  *   read                no write — the same maintenance gate
  *
+ * `superuser: true` on a reversible_admin / read door: that door is ALSO the
+ * superuser's, refused HERE (enterDoor) before its handler runs (RC deep
+ * RCX-295/296) — so the per-door rule table the manual renders from this table
+ * (door_class_table.ts → docs/core/areas/area_maintenance.md) is the rule the
+ * dispatcher enforces, never a claim beside it.
+ *
  * A door that submits a BACKGROUND JOB (`job: true`) cannot keep a lock the
  * request releases on return: the dispatcher checks the rules at submission,
  * and the job body holds the lock itself (`holdUpdateRunLock`) for its whole
@@ -72,12 +78,17 @@ export interface DoorDeclaration {
 	dryRun?: { option: string; absentMeansDry: boolean };
 	/** Why this class, where it is not obvious. */
 	reason?: string;
+	/** reversible_admin / read: the superuser only, enforced by enterDoor (RCX-295). */
+	superuser?: true;
 }
 
 const D: DoorDeclaration = { class: 'destructive_shared' };
 const DJ: DoorDeclaration = { class: 'destructive_shared', job: true };
 const A: DoorDeclaration = { class: 'reversible_admin' };
 const R: DoorDeclaration = { class: 'read' };
+/** reversible_admin / read doors that are the superuser's (publication hosts: E10). */
+const AS: DoorDeclaration = { ...A, superuser: true };
+const RS: DoorDeclaration = { ...R, superuser: true };
 const MOVE_DRY_RUN = { option: 'dry_run', absentMeansDry: true };
 
 /** `<widget_id>.<action>` → its class. The tripwire keeps it equal to the live registry. */
@@ -117,7 +128,7 @@ export const DOOR_CLASSES: Readonly<Record<string, DoorDeclaration>> = Object.fr
 	},
 	// --- reversible_admin ---
 	'update_code.delete_restore_point': {
-		...A,
+		...AS,
 		reason:
 			'superuser-gated in code_restore.ts; never touches the live tree (no maintenance, by design)',
 	},
@@ -129,17 +140,17 @@ export const DOOR_CLASSES: Readonly<Record<string, DoorDeclaration>> = Object.fr
 		...A,
 		reason: 'additive: activates a hierarchy, replaces nothing',
 	},
-	'publication_hosts.apply_rules': A,
-	'publication_hosts.rollback_api': A,
-	'publication_hosts.set_host_fields': A,
-	'publication_hosts.remove_host': A,
-	'publication_hosts.push_apis': A,
-	'publication_hosts.reconcile_media_copy': A,
-	'publication_hosts.propose_draft': A,
-	'publication_hosts.save_draft': A,
-	'publication_hosts.remove_draft': A,
-	'publication_hosts.build_kit': A,
-	'publication_hosts.pair_package': A,
+	'publication_hosts.apply_rules': AS,
+	'publication_hosts.rollback_api': AS,
+	'publication_hosts.set_host_fields': AS,
+	'publication_hosts.remove_host': AS,
+	'publication_hosts.push_apis': AS,
+	'publication_hosts.reconcile_media_copy': AS,
+	'publication_hosts.propose_draft': AS,
+	'publication_hosts.save_draft': AS,
+	'publication_hosts.remove_draft': AS,
+	'publication_hosts.build_kit': AS,
+	'publication_hosts.pair_package': AS,
 	'dataframe_control.run_fix': A,
 	'menu_skip_tipos.save_menu_skip_tipos': A,
 	'counters_status.modify_counter': A,
@@ -195,14 +206,18 @@ export const DOOR_CLASSES: Readonly<Record<string, DoorDeclaration>> = Object.fr
 			'the same password in the only form the login accepts: written only when the v6 value DECRYPTS with the typed keys and is still the value read, dry unless execute — the dispatcher maintenance gate (canAccessMaintenanceArea)',
 	},
 	'build_database_version.build_install_version': A,
-	'build_database_version.build_recovery_version_file': A,
+	'build_database_version.build_recovery_version_file': {
+		...AS,
+		reason:
+			'the offline repair’s safety net; the replaced file is kept as a generation and a degraded slice is refused (RCX-296)',
+	},
 	'export_hierarchy.sync_hierarchy_active_status': A,
 	'export_hierarchy.export_hierarchy': A,
 	'export_hierarchy.export_hierarchy_json': A,
 	// --- read ---
-	'publication_hosts.probe': R,
-	'publication_hosts.probe_public': R,
-	'publication_hosts.download_kit': R,
+	'publication_hosts.probe': RS,
+	'publication_hosts.probe_public': RS,
+	'publication_hosts.download_kit': RS,
 	'dataframe_control.get_value': R,
 	'dataframe_control.run_check': R,
 	'counters_status.get_value': R,
@@ -331,6 +346,18 @@ function requireMaintenance(what: string): void {
 	}
 }
 
+/** The classes that are the superuser's alone, and the doors that declare `superuser: true`. */
+const SUPERUSER_CLASSES: ReadonlySet<DoorClass> = new Set([
+	'release_build',
+	'update_run',
+	'superuser_state',
+]);
+
+/** Whether `what`, run under `declared`, is the superuser's alone (destructive_shared checks its own). */
+function superuserOnly(what: string, declared: DoorClass): boolean {
+	return SUPERUSER_CLASSES.has(declared) || DOOR_CLASSES[what]?.superuser === true;
+}
+
 /**
  * Enforce `what`'s class for one request. Returns the release to call when the
  * handler ends. An unclassified door is refused (the tripwire keeps that from
@@ -348,9 +375,7 @@ export async function enterDoor(
 			message: `maintenance door ${what} declares no precondition class (src/core/update/door_class.ts)`,
 		});
 	}
-	if (declared === 'release_build' || declared === 'update_run' || declared === 'superuser_state') {
-		return requireSuperuser(principal, what);
-	}
+	if (superuserOnly(what, declared)) return requireSuperuser(principal, what);
 	if (declared !== 'destructive_shared') return async () => {};
 	return enterDestructiveDoor(what, principal, options, deps);
 }

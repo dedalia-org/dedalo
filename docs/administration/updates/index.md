@@ -143,7 +143,7 @@ Every maintenance action declares a precondition class, and the maintenance disp
 | `update_code.request_image_update` | update run: files the request the host image updater runs (superuser and maintenance mode; the host takes its own backup) |
 | `update_code.cancel_image_update_request` | update run: withdraws that request (superuser) |
 
-A `move_*` action is a dry run unless its request says `dry_run: false`; a dry run is an ordinary administrator action. Building a release on a code server (`serve_code.build_version_from_git_master`) needs the superuser only. Every other maintenance action needs a global administrator.
+A `move_*` action is a dry run unless its request says `dry_run: false`; a dry run is an ordinary administrator action. Building a release on a code server (`serve_code.build_version_from_git_master`) needs the superuser only. Every other maintenance action needs a maintenance administrator, unless the [per-operation table](../../core/areas/area_maintenance.md#who-may-run-each-operation) says the superuser.
 
 ## How do I know when new versions are released?
 

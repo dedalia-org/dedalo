@@ -152,8 +152,110 @@ flowchart TB
 !!! warning "Dispatchability is not authorization"
     `apiActions` answers *"is this method reachable at all?"*. It is orthogonal
     to what the operation itself checks. Several widgets add their own
-    conditions on top — the data-version upgrade requires maintenance mode, and
-    the state-writing operations are root-only.
+    conditions on top — the data-version upgrade requires maintenance mode, for
+    example. Who may call each operation is the door class the dispatcher
+    enforces, listed in [Who may run each operation](#who-may-run-each-operation).
+
+## Who may run each operation
+
+Every operation declares a door class, and the dispatcher enforces it before the
+operation runs. Two kinds of caller appear in the table:
+
+- **the superuser** — the root account, and nobody else;
+- **a maintenance admin** — the superuser, or a global administrator or developer
+  granted the maintenance area (`dd88`) at level 2. Giving a colleague that grant
+  lets them run every operation marked *a maintenance admin*, including those
+  that write state: the area and menu lists, counters, caches, database assets,
+  tools, diffusion jobs, backups.
+
+The table is generated from the engine's door table, so it is the rule the
+server applies.
+
+<!-- door-classes:begin — GENERATED from src/core/update/door_class.ts by `bun run scripts/render_door_classes.ts`; never edit by hand -->
+
+| Operation | Class | Who may run it |
+|---|---|---|
+| `add_hierarchy.install_hierarchies` | reversible_admin | a maintenance admin |
+| `add_hierarchy.reset_hierarchies` | destructive_shared | the superuser, in maintenance mode, with a fresh database backup (or `waive_backup: true`), no update run in flight |
+| `build_database_version.build_install_version` | reversible_admin | a maintenance admin |
+| `build_database_version.build_recovery_version_file` | reversible_admin | the superuser |
+| `build_database_version.restore_dd_ontology_recovery_from_file` | destructive_shared | the superuser, in maintenance mode, with a fresh database backup (or `waive_backup: true`), no update run in flight |
+| `build_database_version.seed_preflight` | read | a maintenance admin |
+| `check_config.set_maintenance_mode` | superuser_state | the superuser |
+| `check_config.set_notification` | superuser_state | the superuser |
+| `config_areas.save_config_areas` | reversible_admin | a maintenance admin |
+| `counters_status.get_value` | read | a maintenance admin |
+| `counters_status.modify_counter` | reversible_admin | a maintenance admin |
+| `counters_status.reconcile_media_counters` | reversible_admin | a maintenance admin |
+| `counters_status.repair_all_counters` | reversible_admin | a maintenance admin |
+| `database_info.analyze_db` | reversible_admin | a maintenance admin |
+| `database_info.analyze_statistics` | reversible_admin | a maintenance admin |
+| `database_info.backfill_search_stores` | reversible_admin | a maintenance admin |
+| `database_info.consolidate_tables` | reversible_admin | a maintenance admin |
+| `database_info.optimize_tables` | reversible_admin | a maintenance admin |
+| `database_info.rebuild_db_constraints` | reversible_admin | a maintenance admin |
+| `database_info.rebuild_db_functions` | reversible_admin | a maintenance admin |
+| `database_info.rebuild_db_indexes` | reversible_admin | a maintenance admin |
+| `database_info.rebuild_user_stats` | reversible_admin | a maintenance admin |
+| `database_info.recreate_db_assets` | reversible_admin | a maintenance admin |
+| `database_info.relation_integrity_report` | read | a maintenance admin |
+| `dataframe_control.get_value` | read | a maintenance admin |
+| `dataframe_control.run_check` | read | a maintenance admin |
+| `dataframe_control.run_fix` | reversible_admin | a maintenance admin |
+| `diffusion_server_control.cancel_process` | reversible_admin | a maintenance admin |
+| `diffusion_server_control.get_value` | read | a maintenance admin |
+| `diffusion_server_control.purge_jobs` | reversible_admin | a maintenance admin |
+| `diffusion_server_control.requeue_job` | reversible_admin | a maintenance admin |
+| `diffusion_server_control.retry_pending_deletions` | reversible_admin | a maintenance admin |
+| `diffusion_server_control.set_scheduler` | reversible_admin | a maintenance admin |
+| `error_reports.get_reports` | read | a maintenance admin |
+| `export_hierarchy.export_hierarchy` | reversible_admin | a maintenance admin |
+| `export_hierarchy.export_hierarchy_json` | reversible_admin | a maintenance admin |
+| `export_hierarchy.sync_hierarchy_active_status` | reversible_admin | a maintenance admin |
+| `legacy_passwords.migrate` | reversible_admin | a maintenance admin |
+| `make_backup.get_dedalo_backup_files` | read | a maintenance admin |
+| `make_backup.make_psql_backup` | reversible_admin | a maintenance admin |
+| `media_control.get_value` | read | a maintenance admin |
+| `media_control.rebuild_media_index` | reversible_admin | a maintenance admin |
+| `media_control.set_media_access_mode` | reversible_admin | a maintenance admin |
+| `menu_skip_tipos.save_menu_skip_tipos` | reversible_admin | a maintenance admin |
+| `move_lang.move_lang` | destructive_shared | the superuser, in maintenance mode, with a fresh database backup (or `waive_backup: true`), no update run in flight; its dry run (the default): a maintenance admin |
+| `move_locator.move_locator` | destructive_shared | the superuser, in maintenance mode, with a fresh database backup (or `waive_backup: true`), no update run in flight; its dry run (the default): a maintenance admin |
+| `move_tld.move_tld` | destructive_shared | the superuser, in maintenance mode, with a fresh database backup (or `waive_backup: true`), no update run in flight; its dry run (the default): a maintenance admin |
+| `move_to_portal.move_to_portal` | destructive_shared | the superuser, in maintenance mode, with a fresh database backup (or `waive_backup: true`), no update run in flight; its dry run (the default): a maintenance admin |
+| `move_to_table.move_to_table` | destructive_shared | the superuser, in maintenance mode, with a fresh database backup (or `waive_backup: true`), no update run in flight; its dry run (the default): a maintenance admin |
+| `publication_hosts.apply_rules` | reversible_admin | the superuser |
+| `publication_hosts.build_kit` | reversible_admin | the superuser |
+| `publication_hosts.download_kit` | read | the superuser |
+| `publication_hosts.pair_package` | reversible_admin | the superuser |
+| `publication_hosts.probe` | read | the superuser |
+| `publication_hosts.probe_public` | read | the superuser |
+| `publication_hosts.propose_draft` | reversible_admin | the superuser |
+| `publication_hosts.push_apis` | reversible_admin | the superuser |
+| `publication_hosts.reconcile_media_copy` | reversible_admin | the superuser |
+| `publication_hosts.remove_draft` | reversible_admin | the superuser |
+| `publication_hosts.remove_host` | reversible_admin | the superuser |
+| `publication_hosts.rollback_api` | reversible_admin | the superuser |
+| `publication_hosts.save_draft` | reversible_admin | the superuser |
+| `publication_hosts.set_host_fields` | reversible_admin | the superuser |
+| `reconcile_status.run_reconcile` | reversible_admin | a maintenance admin |
+| `register_tools.register_tools` | reversible_admin | a maintenance admin |
+| `runtime_info.clear_cache_files` | reversible_admin | a maintenance admin |
+| `runtime_info.clear_session_files` | reversible_admin | a maintenance admin |
+| `serve_code.build_version_from_git_master` | release_build | the superuser |
+| `unit_test.create_test_record` | reversible_admin | a maintenance admin |
+| `unit_test.long_process_stream` | reversible_admin | a maintenance admin |
+| `update_code.cancel_image_update_request` | update_run | the superuser (starts or withdraws an update run) |
+| `update_code.delete_restore_point` | reversible_admin | the superuser |
+| `update_code.request_image_update` | update_run | the superuser (starts or withdraws an update run) |
+| `update_code.restore_code` | destructive_shared | the superuser, in maintenance mode, with a fresh database backup (or `waive_backup: true`), no update run in flight |
+| `update_code.update_code` | update_run | the superuser (starts or withdraws an update run) |
+| `update_data_version.update_data_version` | destructive_shared | the superuser, in maintenance mode, with a fresh database backup (or `waive_backup: true`), no update run in flight |
+| `update_ontology.export_to_translate` | read | a maintenance admin |
+| `update_ontology.rebuild_lang_files` | read | a maintenance admin |
+| `update_ontology.update_ontology` | update_run | the superuser (starts or withdraws an update run) |
+
+<!-- door-classes:end -->
 
 ## The catalog
 
