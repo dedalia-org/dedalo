@@ -136,13 +136,15 @@ async function quietly<T>(run: () => Promise<T>): Promise<T> {
 async function loginWhile(during: () => Promise<void>): Promise<Awaited<ReturnType<typeof login>>> {
 	const realVerify = Bun.password.verify.bind(Bun.password);
 	let interleaved = 0;
-	const verify = spyOn(Bun.password, 'verify').mockImplementation(async (plain, hash, algorithm) => {
-		if (hash === slowHash && interleaved === 0) {
-			interleaved++;
-			await during();
-		}
-		return await realVerify(plain, hash, algorithm);
-	});
+	const verify = spyOn(Bun.password, 'verify').mockImplementation(
+		async (plain, hash, algorithm) => {
+			if (hash === slowHash && interleaved === 0) {
+				interleaved++;
+				await during();
+			}
+			return await realVerify(plain, hash, algorithm);
+		},
+	);
 	try {
 		const result = await quietly(() => login(USERNAME, PASSWORD, IP));
 		expect(interleaved).toBe(1);
