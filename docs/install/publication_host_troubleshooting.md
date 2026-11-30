@@ -53,6 +53,17 @@ own file, so `sudo` must be installed and its policy must read `/etc/sudoers.d`.
 `apt install sudo` / `dnf install sudo`; the sudo-rs and *not followed* cases are rows of the
 [guided install table](publication_host_init.md).
 
+#### `host.mariadb` {#init-host-mariadb}
+
+*MariaDB is not installed on this server* (or *is not running*). The public APIs read the
+published data from MariaDB, and init configures them against one this server reaches; it
+installs no database server. It looked for MariaDB's socket file, for something listening on
+port 3306, and asked systemd for `mariadb.service`. **Fix:** `apt install mariadb-server` /
+`dnf install mariadb-server` (a MariaDB that is installed but stopped: `systemctl enable --now
+mariadb`), then run init again: it creates the databases and the read-only account itself.
+When MariaDB runs on another machine, run init with `--decide host.mariadb=elsewhere`: it then
+asks that MariaDB's host and port, and the account you create there.
+
 #### `host.web` {#init-host-web}
 
 *web server*. init found no `apache2`, `httpd` or `nginx` unit (it never installs one), or

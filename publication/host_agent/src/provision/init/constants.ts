@@ -119,5 +119,8 @@ export const KIT_MAX_ENTRIES = 20000;
  */
 export const MARIADB_SOCKET_CANDIDATES: readonly string[] = Object.freeze(['/run/mysqld/mysqld.sock', '/var/lib/mysql/mysql.sock']);
 /** The TCP default when no local socket exists: the loopback address, never `localhost` (PHP's mysqli reads `localhost` as "use the socket"). */
+/** The MariaDB server's unit and package, the same name on Debian, Ubuntu, RHEL, Rocky and Alma. */
+export const MARIADB_UNIT = 'mariadb';
+export const MARIADB_SERVER_PACKAGE = 'mariadb-server';
 export const MARIADB_TCP_HOST = '127.0.0.1';
 export const MARIADB_TCP_PORT = 3306;

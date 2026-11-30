@@ -1,0 +1,70 @@
+/**
+ * A MARIADB THIS SERVER DOES NOT HAVE YET IS A PREREQUISITE (C7 S3 F5).
+ *
+ * Measured 2026-11-30, Ubuntu 26.04, API v2 only, no MariaDB installed: init asked six MariaDB
+ * questions — a socket file to "keep" that it could not propose, a host, a port, the database
+ * names, an account, a password — and never said that MariaDB was missing. Installing it is the
+ * operator's (init installs no server); so, like a missing polkit, it is said BEFORE the first
+ * question, with the command (compare.ts `host.mariadb`).
+ *
+ * This file is the pure half both sides read:
+ *   - mariadbMissing: does this run need a MariaDB that discovery did not find on this server?
+ *   - asIfMariadbInstalled: the host's facts once the command shown has run — the census of the
+ *     questions (`--questions`) lists what the run asks THEN, not six questions it will never ask.
+ *     What `apt-get install mariadb-server` / `dnf install mariadb-server` gives is measured
+ *     (C7 S3, Ubuntu 26.04; C6 RHEL 10): the distribution's socket file, root let in through it
+ *     without a password as the administrator, no database and no account of ours yet.
+ *
+ * PURE, ZERO-DEPENDENCY.
+ */
+import { MARIADB_SOCKET_CANDIDATES } from './constants';
+import type { HostFacts } from './types';
+
+/** The decision's id, and the answer that says MariaDB is on another machine (`--decide host.mariadb=elsewhere`). */
+export const MARIADB_ITEM = 'host.mariadb';
+export const MARIADB_ELSEWHERE = 'elsewhere';
+
+/** What compare needs to know of the configuration files (declared.apiConfig) and of the answers. */
+export interface MariadbNeed {
+	/** API v2's configuration file is already on this server. */
+	readonly v2Configured: boolean;
+	/** The instance serves API v1 and its configuration file is not on this server yet. */
+	readonly v1Pending: boolean;
+	/** `--decide api_config.v1_db_transport=tcp`: the MariaDB v1 reads is reached over the network. */
+	readonly v1OverNetwork: boolean;
+}
+
+/**
+ * The state of the missing MariaDB (`absent` or `stopped`), or null when nothing is missing: a
+ * MariaDB was found, systemd did not tell, or no configuration file that this run writes reaches
+ * a MariaDB of this server (both exist already; or only v1's is missing and it goes over the network).
+ */
+export function mariadbMissing(
+	mariadb: HostFacts['mariadb'],
+	need: MariadbNeed,
+): 'absent' | 'stopped' | null {
+	if (mariadb.server === undefined) return null;
+	const writesOne = !need.v2Configured || (need.v1Pending && !need.v1OverNetwork);
+	return writesOne ? mariadb.server : null;
+}
+
+/** The socket file the distribution's own package uses: RHEL-family keeps it under /var/lib/mysql. */
+export function packagedSocket(el: boolean): string {
+	return MARIADB_SOCKET_CANDIDATES[el ? 1 : 0] as string;
+}
+
+/** The host's facts once the MariaDB server the item names is installed and running (see the header). */
+export function asIfMariadbInstalled(facts: HostFacts, el: boolean): HostFacts {
+	return Object.freeze({
+		...facts,
+		mariadb: Object.freeze({
+			socket: packagedSocket(el),
+			tcp3306: true,
+			admin: Object.freeze({
+				reachable: true as const,
+				databases: Object.freeze([]),
+				accounts: Object.freeze([]),
+			}),
+		}),
+	});
+}

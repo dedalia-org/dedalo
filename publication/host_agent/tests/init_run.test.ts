@@ -3858,6 +3858,78 @@ describe('C6 campaign shape (Ubuntu 24.04 S1): a work system with NO publication
     expect(v1).toContain("define('MYSQL_DEDALO_USERNAME_CONN', 'museo_ro');");
     expect(w.host.body(join(w.layout.state.apis.v2.shared, 'v2.env')) ?? '').toContain("DB_USER='museo_ro'");
   });
+  /* C7 S3 (Ubuntu 26.04, 2026-11-30): the same host BEFORE `apt install mariadb-server`. It was asked
+     six MariaDB questions and never told that MariaDB was missing. */
+  function withoutMariadb(state: 'absent' | 'stopped' = 'absent'): World {
+    const w = campaignHost();
+    w.host.entries.delete('/run/mysqld/mysqld.sock');
+    w.host.mariadbModel = null;
+    if (state === 'absent') w.host.unitProps.delete('mariadb');
+    else w.host.unitProps.set('mariadb', { LoadState: 'loaded', ActiveState: 'inactive' });
+    return w;
+  }
+  const FIRST = 'provision init: before its first question the run stops until you have done this by hand (init cannot do it):';
+  const MARIADB_PROMPTS = [SECRET_PROMPTS.v2.socket, SECRET_PROMPTS.v2.host, SECRET_PROMPTS.v2.port, SECRET_PROMPTS.v2.user, SECRET_PROMPTS.v2.password, SECRET_PROMPTS.v1.socket, SECRET_PROMPTS.v1.host];
+
+  test('C7: no MariaDB on the server — `--questions` names it FIRST with the package to install, then lists what the run asks once it is there: the same questions as the host that has it', async () => {
+    const w = withoutMariadb();
+    expect(await init(w, [...firstRun(w, NO_DATABASES as DraftDeclaration), '--questions'])).toBe(EXIT.OK);
+    expect(w.out.slice(0, 4)).toEqual([
+      FIRST,
+      '  - MariaDB is not installed on this server',
+      '      $ apt install mariadb-server',
+      'provision init: once that is done, the run asks what is listed below (what you do by hand may add or remove a question: list them again then)',
+    ]);
+    // Census == the run that follows the install: exactly the campaign's questions, none about where MariaDB is or its account.
+    expect(listedOf(w)).toEqual([...CAMPAIGN_QUESTIONS]);
+    const said = w.out.join('\n');
+    for (const prompt of MARIADB_PROMPTS) expect(said).not.toContain(prompt);
+    expect(w.out.at(-1)).toBe('provision init: 6 in all: numbered choices 3 (of them confirmed by typing yes: 2), typed values 1, secrets 1, yes-or-no 1');
+  });
+
+  test('C7: …and the REAL run asks NOTHING: it stops before its first question with the command, why, and the way out for a MariaDB on another machine', async () => {
+    const w = withoutMariadb();
+    const prompter = scriptedPrompter(operator(w));
+    w.prompter = prompter;
+    expect(await init(w, firstRun(w, NO_DATABASES as DraftDeclaration))).toBe(EXIT.REFUSED);
+    expect(prompter.asked).toEqual([]);
+    expect(hostMutations(w)).toEqual([]);
+    expect(w.err.some(line => line.includes('need your action before anything is done: MariaDB is not installed on this server'))).toBe(true);
+    const at = w.out.findIndex(line => line.startsWith('needs your action ('));
+    const block = w.out.slice(at);
+    expect(block).toContain('  MariaDB is not installed on this server');
+    expect(block).toContain('      $ apt install mariadb-server');
+    expect(block.some(line => line.startsWith('      Why: the public APIs read the published data from MariaDB'))).toBe(true);
+    expect(block.join('\n')).toContain('--decide host.mariadb=elsewhere');
+    expect(block.join('\n')).toContain('#init-host-mariadb');
+  });
+
+  test('C7: a MariaDB that is installed but stopped is told apart: the command starts it', async () => {
+    const w = withoutMariadb('stopped');
+    expect(await init(w, [...firstRun(w, NO_DATABASES as DraftDeclaration), '--questions'])).toBe(EXIT.OK);
+    expect(w.out.slice(0, 3)).toEqual([FIRST, '  - MariaDB is not running on this server', '      $ systemctl enable --now mariadb']);
+    expect(listedOf(w)).toEqual([...CAMPAIGN_QUESTIONS]);
+  });
+
+  test('C7: `--decide host.mariadb=elsewhere` — MariaDB runs on another machine: no stop, and init asks where it is and for the account, as before', async () => {
+    const w = withoutMariadb();
+    expect(await init(w, [...firstRun(w, NO_DATABASES as DraftDeclaration), '--decide', 'host.mariadb=elsewhere', '--questions'])).toBe(EXIT.OK);
+    expect(w.out).not.toContain(FIRST);
+    const listed = listedOf(w);
+    for (const prompt of [SECRET_PROMPTS.v2.socket, SECRET_PROMPTS.v2.host, SECRET_PROMPTS.v2.port, SECRET_PROMPTS.v2.names, SECRET_PROMPTS.v2.user]) expect(listed).toContain(`value: ${prompt}`);
+    expect(listed).toContain(`secret: ${SECRET_PROMPTS.v2.password}`);
+  });
+
+  test('MUTATION: an option the item does not offer is a usage error; a host whose systemd runs a MariaDB on a socket file init does not look at is asked, never stopped', async () => {
+    const w = withoutMariadb();
+    expect(await init(w, [...firstRun(w, NO_DATABASES as DraftDeclaration), '--decide', 'host.mariadb=act', '--questions'])).toBe(EXIT.USAGE);
+    expect(w.err.join('\n')).toContain('--decide host.mariadb=act: the options are manual, elsewhere');
+    const running = withoutMariadb();
+    running.host.unitProps.set('mariadb', { LoadState: 'loaded', ActiveState: 'active' });
+    expect(await init(running, [...firstRun(running, NO_DATABASES as DraftDeclaration), '--questions'])).toBe(EXIT.OK);
+    expect(running.out).not.toContain(FIRST);
+    expect(listedOf(running)).toContain(`value: ${SECRET_PROMPTS.v2.socket}`);
+  });
 });
 
 describe('C6: the shared media root under a home the agent cannot enter (0750) — init says so, with the exact lines', () => {

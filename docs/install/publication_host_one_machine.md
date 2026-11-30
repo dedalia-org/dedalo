@@ -62,13 +62,17 @@ the databases and the read-only account of the public APIs itself
 ([below](#the-database-account-of-the-public-apis)). When the site's home already exists and belongs to the
 site's account, init also asks before it gives that directory to root
 ([`home.root`](publication_host_troubleshooting.md#init-home-root)). A site that also serves API v1 adds v1's access code. A
-work system that publishes to no database yet adds the database names. On RHEL an SELinux
+work system that publishes to no database yet adds the database names (init proposes a new
+one, `web_<entity>`: Enter takes it). On RHEL an SELinux
 boolean is asked too. Everything else is read from the host and said as a fact: where MariaDB
 is, how v1 reaches it, which database v1 reads when only one is named, that v1 uses the same
 account, and that logs in the web server's own log directory are already rotated.
 
 What only you can provide (a missing package, a missing virtual host) is checked **before the
-first question**: init stops there with the command, and asks nothing it would ask again.
+first question**: init stops there with the command, and asks nothing it would ask again. A
+server with no MariaDB is one of those: init says *MariaDB is not installed on this server*
+with the command that installs it ([`host.mariadb`](publication_host_troubleshooting.md#init-host-mariadb)),
+and asks nothing about a MariaDB that is not there.
 
 ### How a decision is asked {#how-a-decision-is-asked}
 
@@ -132,7 +136,9 @@ it can **only read**:
 So a draft carries only the **names** of the databases, never an account or a password. The
 work system's panel fills them in from its own publication targets (the `databases` block of
 [the draft](publication_host_init.md#the-draft)); init states them as facts and does not ask for them. Without the
-block, init asks for the names.
+block, init asks for the names. A work system that publishes nowhere yet has no name to give:
+the name is then a new one. init proposes `web_<entity>` (Enter takes it), creates that
+database empty, and the work system fills it once it publishes to a database of that name.
 
 #### init creates the databases and the account {#init-creates-the-databases-and-the-account}
 
@@ -227,7 +233,7 @@ the questions then say which of these it met:
 
 | What init says | What it means |
 |---|---|
-| *no MariaDB socket file was found on this server* | MariaDB runs on another machine, or is not installed yet |
+| *no MariaDB socket file was found on this server* | MariaDB runs on another machine (you ran init with `--decide host.mariadb=elsewhere`), or on this one with its socket file somewhere init does not look. A server with no MariaDB at all is stopped at earlier, with the command that installs it ([`host.mariadb`](publication_host_troubleshooting.md#init-host-mariadb)) |
 | *this server has no MariaDB command-line client* | install the client package (`mariadb-client` on Debian and Ubuntu, `mariadb` on RHEL, Rocky and Alma) and run init again, or go on by hand |
 | *MariaDB did not let root in through its socket file without a password* | `root` has a password in this MariaDB |
 | *init could not confirm that root, through the socket file, may create databases and accounts and grant SELECT* | the account `root` connects as does not show `ALL PRIVILEGES`, or `SELECT`, `CREATE` and `CREATE USER`, on every database with the right to grant. After a MariaDB upgrade, `mariadb-upgrade` brings its privileges up to date |

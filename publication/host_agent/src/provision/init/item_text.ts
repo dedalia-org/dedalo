@@ -74,6 +74,8 @@ const WHY: Readonly<Record<string, string>> = Object.freeze({
 		'the agent and the Publication API run as systemd services, and the protections they are started with need this systemd version',
 	'host.polkit':
 		'the agent may reload the web server only through one narrow polkit permission. Without a working polkit it could never apply a media rule',
+	'host.mariadb':
+		'the public APIs read the published data from MariaDB, and they are configured against one this server can reach. Installing a database server is yours to do: init installs none. Once MariaDB is here, init creates the databases and the read-only account of the public APIs itself',
 	'host.sudo':
 		"the agent tests the web server's configuration through one sudo rule kept in its own file: sudo has to be installed and has to read that directory",
 	'host.web':

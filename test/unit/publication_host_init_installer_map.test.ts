@@ -72,10 +72,7 @@ function dump(options: { include?: string; hostMap?: string | null } = {}): stri
 		section('/etc/nginx/nginx.conf', 'events {}\nhttp {\n\tinclude /etc/nginx/conf.d/*.conf;\n}'),
 		section(NGINX_MAP_INCLUDE, options.include ?? mapInclude(INSTANCE)),
 		section(COPY, buildNginxMap()),
-		section(
-			PROVISIONED,
-			`include ${HOST_LIVE.slice(0, -1)}[${HOST_LIVE.slice(-1)}];`,
-		),
+		section(PROVISIONED, `include ${HOST_LIVE.slice(0, -1)}[${HOST_LIVE.slice(-1)}];`),
 		...(options.hostMap === undefined || options.hostMap === null
 			? []
 			: [section(HOST_LIVE, options.hostMap)]),
@@ -105,15 +102,18 @@ describe("the installer's own renders", () => {
 		expect(before.installer).toEqual([{ file: COPY, include: NGINX_MAP_INCLUDE, hostMap: 'none' }]);
 	});
 
-	test('one machine paired with itself: the host map root renders from the push IS the installer\'s map', () => {
+	test("one machine paired with itself: the host map root renders from the push IS the installer's map", () => {
 		expect(hostMapText()).toBe(buildNginxMap());
 		expect(read(dump({ hostMap: hostMapText() })).installer).toEqual([
 			{ file: COPY, include: NGINX_MAP_INCLUDE, hostMap: 'same' },
 		]);
 	});
 
-	test('MUTATION: another engine\'s push (another hash) is said to differ, naming the later file; an unmarked include is not the installer\'s', () => {
-		const other = buildNginxMap().replace(/^# config-hash: [0-9a-f]{64}$/m, `# config-hash: ${'c'.repeat(64)}`);
+	test("MUTATION: another engine's push (another hash) is said to differ, naming the later file; an unmarked include is not the installer's", () => {
+		const other = buildNginxMap().replace(
+			/^# config-hash: [0-9a-f]{64}$/m,
+			`# config-hash: ${'c'.repeat(64)}`,
+		);
 		expect(read(dump({ hostMap: other })).installer).toEqual([
 			{ file: COPY, include: NGINX_MAP_INCLUDE, hostMap: 'differs', inEffect: HOST_LIVE },
 		]);
@@ -142,12 +142,20 @@ describe('what nginx itself says of the two maps', () => {
 
 	/** The host's files in the scratch prefix: the installer's include (its real text, the path moved), init's include, the gate. */
 	function host(): string {
-		for (const dir of [confD, join(DIR, 'dedalo', INSTANCE), join(DIR, 'nginx_map'), join(DIR, 'tmp')])
+		for (const dir of [
+			confD,
+			join(DIR, 'dedalo', INSTANCE),
+			join(DIR, 'nginx_map'),
+			join(DIR, 'tmp'),
+		])
 			mkdirSync(dir, { recursive: true });
 		const include = mapInclude(INSTANCE);
 		expect(include).toContain(`include ${COPY};`);
 		writeFileSync(join(confD, 'dedalo-00-media-map.conf'), include.replace(COPY, copy));
-		writeFileSync(join(confD, 'dedalo_media_map.conf'), `include ${live.slice(0, -1)}[${live.slice(-1)}];\n`);
+		writeFileSync(
+			join(confD, 'dedalo_media_map.conf'),
+			`include ${live.slice(0, -1)}[${live.slice(-1)}];\n`,
+		);
 		writeFileSync(rules, buildNginxConf('publication', ['image/thumb']));
 		const main = join(DIR, 'nginx.conf');
 		writeFileSync(
@@ -174,41 +182,54 @@ describe('what nginx itself says of the two maps', () => {
 	test('nginx is present (RED on Linux when missing)', () => {
 		if (missing && process.platform === 'linux')
 			throw new Error('nginx is not installed: the installer-map gate cannot run');
-		if (missing) console.warn('[init_installer_map] nginx not installed here: the nginx cases are skipped');
+		if (missing)
+			console.warn('[init_installer_map] nginx not installed here: the nginx cases are skipped');
 	});
 
-	test.skipIf(missing)('the installer\'s map alone, then with the host map loaded too: nginx accepts both', () => {
-		const main = host();
-		writeFileSync(copy, buildNginxMap());
-		rmSync(live, { force: true });
-		expect(configtest(main).code).toBe(0);
-		writeFileSync(live, hostMapText());
-		const both = configtest(main);
-		expect(both.out).toContain('test is successful');
-		expect(both.code).toBe(0);
-	});
+	test.skipIf(missing)(
+		"the installer's map alone, then with the host map loaded too: nginx accepts both",
+		() => {
+			const main = host();
+			writeFileSync(copy, buildNginxMap());
+			rmSync(live, { force: true });
+			expect(configtest(main).code).toBe(0);
+			writeFileSync(live, hostMapText());
+			const both = configtest(main);
+			expect(both.out).toContain('test is successful');
+			expect(both.code).toBe(0);
+		},
+	);
 
-	test.skipIf(missing)('the copy removed (what "move it" did): nginx refuses — the installer names it by name', () => {
-		const main = host();
-		writeFileSync(live, hostMapText());
-		rmSync(copy, { force: true });
-		const result = configtest(main);
-		expect(result.code).not.toBe(0);
-		expect(result.out).toMatch(/open\(\) ".*media_protection_map\.conf" failed/);
-	});
+	test.skipIf(missing)(
+		'the copy removed (what "move it" did): nginx refuses — the installer names it by name',
+		() => {
+			const main = host();
+			writeFileSync(live, hostMapText());
+			rmSync(copy, { force: true });
+			const result = configtest(main);
+			expect(result.code).not.toBe(0);
+			expect(result.out).toMatch(/open\(\) ".*media_protection_map\.conf" failed/);
+		},
+	);
 
-	test.skipIf(missing)('a file an include names plainly, emptied of its map blocks and kept: nginx accepts', () => {
-		const main = host();
-		writeFileSync(live, hostMapText());
-		const text = buildNginxMap();
-		const found = handMapLines(text);
-		if ('why' in found) throw new Error(found.why);
-		const drop = new Set(found.lines);
-		const kept = text.split('\n').filter((_, index) => !drop.has(index)).join('\n');
-		expect(kept).not.toContain('map $');
-		writeFileSync(copy, kept);
-		const result = configtest(main);
-		expect(result.out).toContain('test is successful');
-		expect(result.code).toBe(0);
-	});
+	test.skipIf(missing)(
+		'a file an include names plainly, emptied of its map blocks and kept: nginx accepts',
+		() => {
+			const main = host();
+			writeFileSync(live, hostMapText());
+			const text = buildNginxMap();
+			const found = handMapLines(text);
+			if ('why' in found) throw new Error(found.why);
+			const drop = new Set(found.lines);
+			const kept = text
+				.split('\n')
+				.filter((_, index) => !drop.has(index))
+				.join('\n');
+			expect(kept).not.toContain('map $');
+			writeFileSync(copy, kept);
+			const result = configtest(main);
+			expect(result.out).toContain('test is successful');
+			expect(result.code).toBe(0);
+		},
+	);
 });

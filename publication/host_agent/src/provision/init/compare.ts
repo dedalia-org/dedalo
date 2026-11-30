@@ -61,7 +61,8 @@ import {
   V2_TREE_TYPE,
 } from '../selinux_module';
 import { proposedAccount } from './api_ask';
-import { MARIADB_SOCKET_CANDIDATES, MARIADB_TCP_HOST, MARIADB_TCP_PORT } from './constants';
+import { MARIADB_SERVER_PACKAGE, MARIADB_SOCKET_CANDIDATES, MARIADB_TCP_HOST, MARIADB_TCP_PORT, MARIADB_UNIT } from './constants';
+import { MARIADB_ELSEWHERE, MARIADB_ITEM, mariadbMissing } from './mariadb_prerequisite';
 import { lineEditDiff, unifiedDiff } from './diff';
 import type { DraftCompletion, DraftDecision } from './draft';
 import {
@@ -139,6 +140,7 @@ export const ITEM_IDS = Object.freeze([
   'host.systemd',
   'host.polkit',
   'host.sudo',
+  'host.mariadb',
   'host.web',
   'host.php_mode',
   'host.fpm_install',
@@ -562,6 +564,43 @@ export function compare(
 
 /* ── 1. host.* (never acted on) ───────────────────────────────────────────────────── */
 
+/**
+ * host.mariadb (C7 S3 F5, mariadb_prerequisite.ts): a configuration file this run writes reaches a
+ * MariaDB of this server, and there is none (or it is stopped) — a prerequisite, said before the
+ * first question with its command. Nothing when a MariaDB was found. `--decide
+ * host.mariadb=elsewhere` says it runs on another machine: init then asks where, as before.
+ */
+function mariadbItems(env: Env, install: (packages: string) => string): ComparedItem[] {
+  const { facts, declared, layout } = env;
+  const missing = mariadbMissing(facts.mariadb, {
+    v2Configured: declared?.apiConfig.v2?.exists === true,
+    v1Pending: layout?.v1 != null && declared?.apiConfig.v1?.exists !== true,
+    v1OverNetwork: env.answers.get('api_config.v1_db_transport') === 'tcp',
+  });
+  if (missing === null) return [];
+  if (env.answers.get(MARIADB_ITEM) === MARIADB_ELSEWHERE) {
+    return [right(MARIADB_ITEM, 'host', 'MariaDB', ['MariaDB runs on another machine, as you said: init asks its host and port, and the account of the public APIs'])];
+  }
+  const elsewhere = `a MariaDB on another machine instead: run init again with --decide ${MARIADB_ITEM}=${MARIADB_ELSEWHERE}, and it asks its host and port`;
+  const found =
+    missing === 'absent'
+      ? 'MariaDB is not installed on this server: no socket file, nothing listening on port 3306, and systemd knows no mariadb.service'
+      : 'MariaDB is installed on this server but is not running: no socket file, nothing listening on port 3306';
+  return [
+    blocked(MARIADB_ITEM, 'host', missing === 'absent' ? 'MariaDB is not installed on this server' : 'MariaDB is not running on this server', [found, elsewhere], [missing === 'absent' ? install(MARIADB_SERVER_PACKAGE) : `systemctl enable --now ${MARIADB_UNIT}`], {
+      options: [BY_HAND_ONLY_STOP, MARIADB_ELSEWHERE_OPTION],
+    }),
+  ];
+}
+
+/** Offered to `--decide` only (both options are the operator's to do, so the item is never prompted: decision_class.ts). */
+const MARIADB_ELSEWHERE_OPTION: ItemOption = Object.freeze({
+  id: MARIADB_ELSEWHERE,
+  label: 'MariaDB runs on another machine',
+  resolves: 'manual',
+  effect: 'init looks for no MariaDB on this server: it asks the host and port of the one you run elsewhere, and the read-only account you create there',
+});
+
 function hostItems(env: Env): ComparedItem[] {
   const { facts, layout, decl, el, pkg } = env;
   const out: ComparedItem[] = [];
@@ -629,6 +668,8 @@ function hostItems(env: Env): ComparedItem[] {
   } else {
     out.push(right('host.sudo', 'host', 'sudo', [`${facts.sudo.flavor} reads ${sudoersDir} (through ${facts.sudo.policyFile})`, ...facts.sudo.skipped.map(line => `not followed: ${line}`)]));
   }
+
+  out.push(...mariadbItems(env, install));
 
   // host.web (several servers is a completion decision)
   const webDecision = env.completion.decisions.find(row => row.id === 'host.web');

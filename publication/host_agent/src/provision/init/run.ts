@@ -118,6 +118,7 @@ import { initHostIo } from './host_io';
 import type { Journal } from './journal';
 import { JOURNAL_NAME, openJournal } from './journal';
 import { decodeJournal, JournalFormatError, unfinished as unfinishedOf } from './journal_format';
+import { asIfMariadbInstalled, MARIADB_ITEM } from './mariadb_prerequisite';
 import type { DeclaredPorts, ObserveFs } from './observe';
 import { hostObserveFs, observeDeclared, observeHostWide } from './observe';
 import {
@@ -1364,6 +1365,11 @@ export function rerunCommand(instance: string, agentDir: string | null, rerunEnv
   return `sh install.sh ${instance} with the same --source or --kit as this run (no agent code is installed yet, so a re-run needs it)`;
 }
 
+/** The MariaDB prerequisite as compare emits it while it stands (answered `elsewhere`, it is a fact, not this). */
+function isMissingMariadb(item: Item): boolean {
+  return item.id === MARIADB_ITEM && item.list === 'decision' && item.blocking === true;
+}
+
 /** The question offerKitRemoval asks (the census names it too). */
 const kitQuestion = (path: string) => `The install converged. Remove the kit ${path} you gave install.sh (a re-run needs no kit)?`;
 /** The confirmation before the first change. */
@@ -1390,15 +1396,22 @@ async function replaceQuestion(name: string): Promise<ConditionalQuestion> {
 async function listQuestions(world: InitWorld, sinks: Sinks, inputs: Inputs, computed: Computed, answers: Map<string, string>, observe: () => HostFacts): Promise<number> {
   const census = censusPrompter();
   const unasked: Unasked = { needsAction: new Set(), auto: new Map() };
+  // A MariaDB this server does not have yet (host.mariadb) is named first, and what is listed is
+  // what the run asks ONCE IT IS INSTALLED: the host's facts as the command shown leaves them
+  // (mariadb_prerequisite.ts) — never the six by-hand questions of a server without one.
+  const missingMariadb = computed.items.filter(isMissingMariadb);
+  const el = computed.facts.os.family === 'el';
+  const asProvided = (facts: HostFacts): HostFacts => (missingMariadb.length > 0 ? asIfMariadbInstalled(facts, el) : facts);
+  const start = missingMariadb.length > 0 ? compute(world, inputs, asProvided(computed.facts), answers) : computed;
   // The census goes on past a prerequisite (a real run stops at it before its first question): what
   // is listed is what the run asks once the operator has provided it (C6 Debian 13: the census
   // stopped at polkitd and never named the database account nor the secrets).
-  const settled = await askDecisions(world, inputs, computed, answers, observe, unasked, census.prompter, { stopAtPrerequisite: false });
+  const settled = await askDecisions(world, inputs, start, answers, () => asProvided(observe()), unasked, census.prompter, { stopAtPrerequisite: false });
   const resolution = resolve(settled.items, answers);
   const stopped = [...resolution.open.filter(item => item.blocking), ...resolution.manual.filter(item => unasked.needsAction.has(item.id) && item.blocking && !item.optional)];
   const provided = { ...resolution, open: resolution.open.filter(item => !stopped.includes(item)), manual: resolution.manual.filter(item => !stopped.includes(item)) };
   const conditional = await askActs(world, census.prompter, inputs, settled, provided);
-  const first = stopped.map(item => ({ title: item.title, commands: item.commands }));
+  const first = [...missingMariadb, ...stopped].map(item => ({ title: item.title, commands: item.commands }));
   for (const line of questionLines(census.asked, first, conditional)) sinks.out(line);
   return EXIT.OK;
 }

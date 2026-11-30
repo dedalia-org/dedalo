@@ -123,6 +123,9 @@ const MEDIA_BLOCKED = {
   grant: [{ path: '/home/dedalo', need: 'search' as const }],
 };
 
+/** `facts` with no trace of a MariaDB (no socket file, nothing on 3306) and what systemd says of its unit. */
+const noMariadb = (facts: HostFacts, server: 'absent' | 'stopped'): HostFacts => ({ ...facts, mariadb: { socket: null, tcp3306: false, admin: { reachable: false, reason: 'no_socket' }, server } });
+
 function run(scn: Scn = {}) {
   const facts = scn.facts ?? debianHost();
   const answers = new Map(Object.entries(scn.answers ?? {}));
@@ -243,6 +246,17 @@ const ROWS: readonly (readonly [string, () => Scn, string, Expect])[] = [
   ['systemd unknown', () => ({ facts: { ...debianHost(), systemd: null } }), 'host.systemd', { blocking: true }],
   // host.polkit
   ['polkit missing debian', () => ({ facts: { ...debianHost(), polkit: { version: null, state: 'not_activatable' } } }), 'host.polkit', { blocking: true, command: /^apt install polkitd$/ }],
+  // host.mariadb (C7 S3 F5): a MariaDB this server does not have is a prerequisite, said before any question.
+  ['mariadb not installed, debian', () => ({ facts: noMariadb(debianHost(), 'absent') }), 'host.mariadb', { list: 'decision', blocking: true, optional: false, options: ['manual', 'elsewhere'], defaultOption: 'manual', action: null, command: /^apt install mariadb-server$/, fact: /^MariaDB is not installed on this server: no socket file, nothing listening on port 3306, and systemd knows no mariadb\.service\na MariaDB on another machine instead: run init again with --decide host\.mariadb=elsewhere, and it asks its host and port$/ }],
+  ['mariadb not installed, el', () => ({ facts: noMariadb(elHost(), 'absent') }), 'host.mariadb', { blocking: true, command: /^dnf install mariadb-server$/ }],
+  ['mariadb installed, not running', () => ({ facts: noMariadb(debianHost(), 'stopped') }), 'host.mariadb', { blocking: true, command: /^systemctl enable --now mariadb$/, fact: /^MariaDB is installed on this server but is not running/ }],
+  ['mariadb elsewhere, as answered: a fact, no stop', () => ({ facts: noMariadb(debianHost(), 'absent'), answers: { 'host.mariadb': 'elsewhere' } }), 'host.mariadb', { list: 'right', fact: /^MariaDB runs on another machine, as you said/ }],
+  ['mariadb found (a socket file): no item', () => ({}), 'host.mariadb', { absent: true }],
+  ['mariadb: systemd does not tell (no socket, no port): no item — never guessed', () => ({ facts: { ...debianHost(), mariadb: { socket: null, tcp3306: false, admin: { reachable: false, reason: 'no_socket' } } } }), 'host.mariadb', { absent: true }],
+  ['mariadb not installed, v2 already configured, v2 only: nothing this run writes needs it', () => ({ facts: noMariadb(debianHost(), 'absent'), declared: V2_CONFIGURED, draft: v2Draft() }), 'host.mariadb', { absent: true }],
+  ['mariadb not installed, v2 configured, v1 still to write: needed', () => ({ facts: noMariadb(debianHost(), 'absent'), declared: V2_CONFIGURED }), 'host.mariadb', { blocking: true }],
+  ['mariadb not installed, v2 configured, v1 over the network as decided: not needed here', () => ({ facts: noMariadb(debianHost(), 'absent'), declared: V2_CONFIGURED, answers: { 'api_config.v1_db_transport': 'tcp' } }), 'host.mariadb', { absent: true }],
+  ['mariadb not installed, nothing configured, v1 over the network: v2 still needs it', () => ({ facts: noMariadb(debianHost(), 'absent'), answers: { 'api_config.v1_db_transport': 'tcp' } }), 'host.mariadb', { blocking: true }],
   ['polkit missing el', () => ({ facts: { ...elHost(), polkit: { version: null, state: 'not_activatable' } } }), 'host.polkit', { blocking: true, command: /^dnf install polkit$/ }],
   ['polkit 0.105', () => ({ facts: { ...debianHost(), polkit: { version: 105, state: 'running' } } }), 'host.polkit', { blocking: true, fact: /0\.105/ }],
   // D-Bus-activated: an idle host's polkit is not running, and that is right (the drill's Debian 13 / Ubuntu 26.04 case).

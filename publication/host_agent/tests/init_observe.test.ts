@@ -767,6 +767,41 @@ describe('observeHostWide — a local MariaDB (B4: the v1 transport default)', (
     expect(facts.mariadb.tcp3306).toBe(facts.ports.includes(3306));
   });
 
+  test('no socket file and nothing on 3306: is a MariaDB server installed at all? — what systemd says of mariadb.service, asked only then (C7 S3 F5)', () => {
+    const asked = (host: ReturnType<typeof debianApacheHost>) => host.calls.filter(call => call.name === 'unitShow' && call.args[0] === 'mariadb').length;
+    const withUnit = (text: string | Error) => {
+      const host = debianApacheHost();
+      const base = host.handlers.unitShow as (unit: string) => ReturnType<typeof r>;
+      host.handlers.unitShow = (unit: string) => {
+        if (unit !== 'mariadb') return base(unit);
+        if (text instanceof Error) throw text;
+        return r(text);
+      };
+      return host;
+    };
+    const mariadbOf = (host: ReturnType<typeof debianApacheHost>) => observeHostWide({ apis: 'v1_and_v2', instance: 'museum_org' }, ports(host)).mariadb;
+    const absent = withUnit('LoadState=not-found\nActiveState=inactive\n');
+    expect(mariadbOf(absent)).toEqual({ socket: null, tcp3306: false, admin: { reachable: false, reason: 'no_socket' }, server: 'absent' });
+    expect(asked(absent)).toBe(1);
+    expect(mariadbOf(withUnit('LoadState=loaded\nActiveState=inactive\n')).server).toBe('stopped');
+    expect(mariadbOf(withUnit('LoadState=masked\nActiveState=failed\n')).server).toBe('stopped');
+    // It runs (on a socket file or a port discovery does not look at), or systemd says nothing: never guessed.
+    for (const text of ['LoadState=loaded\nActiveState=active\n', '', 'ActiveState=inactive\n', new Error('exec: systemctl')]) {
+      expect('server' in mariadbOf(withUnit(text))).toBe(false);
+    }
+    // A MariaDB that was found is not asked about: its socket file, or something listening on 3306.
+    const found = withUnit('LoadState=not-found\n');
+    put(found, '/run/mysqld/mysqld.sock', null, SOCKET);
+    expect('server' in mariadbOf(found)).toBe(false);
+    expect(asked(found)).toBe(0);
+    const listening = withUnit('LoadState=not-found\n');
+    listening.proc.set('/proc/net/tcp', `${listening.proc.get('/proc/net/tcp') ?? ''}   9: 0100007F:0CEA 00000000:0000 0A 00000000:00000000 00:00000000 00000000   110        0 22222 1 0000000000000000 100 0 0 10 0\n`);
+    const facts = mariadbOf(listening);
+    expect(facts.tcp3306).toBe(true);
+    expect('server' in facts).toBe(false);
+    expect(asked(listening)).toBe(0);
+  });
+
   test('is init its administrator? (owner decision 2026-11-30) — asked through the socket file found, three read-only questions; never asked without one', () => {
     const asked = (host: ReturnType<typeof debianApacheHost>) => host.calls.filter(call => call.name.startsWith('mariadbAdmin')).map(call => [call.name, ...call.args]);
     // No socket file: nothing is asked of MariaDB.

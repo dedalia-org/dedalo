@@ -333,11 +333,15 @@ describe('the source census: every file that writes nginx is parsed here', () =>
 				.map((token) => token.value);
 		const work = braces(buildNginxConf('publication', QUALITIES));
 		const pushed = braces(
-			buildPublicationHostNginxConf({ root: '/srv/dedalo/museo/dedalo/media', qualities: QUALITIES }),
+			buildPublicationHostNginxConf({
+				root: '/srv/dedalo/museo/dedalo/media',
+				qualities: QUALITIES,
+			}),
 		);
 		expect(work.length).toBeGreaterThan(0);
 		expect(pushed.length).toBeGreaterThan(0);
-		for (const word of [...work, ...pushed]) expect(word).toMatch(/\/pub\/\$\{dd_s\}_\$\{dd_i\}\)?$/);
+		for (const word of [...work, ...pushed])
+			expect(word).toMatch(/\/pub\/\$\{dd_s\}_\$\{dd_i\}\)?$/);
 	});
 });
 

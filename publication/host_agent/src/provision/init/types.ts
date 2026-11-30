@@ -333,7 +333,17 @@ export interface HostFacts {
    * A LOCAL MariaDB (spec §5.8, the v1 transport): the first MARIADB_SOCKET_CANDIDATES path that is
    * a socket (lstat: not a file, directory or link), or null; and whether anything listens on TCP 3306.
    */
-  readonly mariadb: { readonly socket: string | null; readonly tcp3306: boolean; readonly admin: MariadbAdmin };
+  readonly mariadb: {
+    readonly socket: string | null;
+    readonly tcp3306: boolean;
+    readonly admin: MariadbAdmin;
+    /**
+     * Looked at ONLY with no socket file and nothing on TCP 3306: `absent` — this server has no
+     * MariaDB server (systemd knows no mariadb.service); `stopped` — it has one that is not running.
+     * Not set when a MariaDB was found, or when systemd does not tell (never guessed).
+     */
+    readonly server?: 'absent' | 'stopped';
+  };
   readonly work: readonly WorkUnit[];
 }
 

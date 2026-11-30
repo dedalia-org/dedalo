@@ -73,6 +73,8 @@ const ZERO_DEP = [
   'init/api_ask.ts',
   'init/draft_kept.ts',
   'init/media_access.ts',
+  // The missing-MariaDB prerequisite's pure half (C7 S3 F5): compare.ts and run.ts read it.
+  'init/mariadb_prerequisite.ts',
   // Init's last screen (clarity plan P4) and the `--questions` census (P5): the one list of public
   // addresses (the work system's panel imports it), what a fetched address answered, the grants
   // of the APIs' account, the screen itself, the census prompter — run.ts injects the doors.

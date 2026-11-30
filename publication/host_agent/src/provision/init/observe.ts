@@ -67,7 +67,7 @@ import type { Sibling } from '../siblings';
 import { anySiblingHomeBound } from '../siblings';
 import { webIncludePath, webReferenceInclude } from '../web_reference';
 import type { ForeignMapFacts } from './compare';
-import { MARIADB_SOCKET_CANDIDATES, MARIADB_TCP_PORT } from './constants';
+import { MARIADB_SOCKET_CANDIDATES, MARIADB_TCP_PORT, MARIADB_UNIT } from './constants';
 import type { DraftApis } from './draft';
 import { draftServesV1 } from './draft';
 import { judgeAdmin } from './grants';
@@ -417,7 +417,27 @@ function observeMariadb(ports: ObservePorts, listening: readonly number[]): Host
       admin = { reachable: false, reason: 'no_answer' };
     }
   }
-  return Object.freeze({ socket, tcp3306: listening.includes(MARIADB_TCP_PORT), admin: Object.freeze(admin) });
+  const tcp3306 = listening.includes(MARIADB_TCP_PORT);
+  // No trace of a running MariaDB: is one installed at all? (compare host.mariadb: a prerequisite.)
+  const server = socket === null && !tcp3306 ? mariadbServerState(exec) : undefined;
+  return Object.freeze({ socket, tcp3306, admin: Object.freeze(admin), ...(server === undefined ? {} : { server }) });
+}
+
+/**
+ * What systemd knows of the MariaDB server's unit: `absent` (no such unit: the package is not
+ * installed), `stopped` (a unit that is not active), or undefined — it runs (on a socket file or a
+ * port discovery does not look at), or systemd did not answer. A door that throws is "no answer".
+ */
+function mariadbServerState(exec: ObservePorts['exec']): 'absent' | 'stopped' | undefined {
+  let show: ReadonlyMap<string, string>;
+  try {
+    show = parseUnitShow(exec.unitShow(MARIADB_UNIT).stdout);
+  } catch {
+    return undefined;
+  }
+  const load = show.get('LoadState');
+  if (load === 'not-found') return 'absent';
+  return load === undefined || show.get('ActiveState') === 'active' ? undefined : 'stopped';
 }
 
 function observeAccounts(ports: ObservePorts): HostFacts['accounts'] {

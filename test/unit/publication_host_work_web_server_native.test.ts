@@ -35,10 +35,7 @@ import { productionMediaRules, renderNginxSite } from '../../src/core/install/ho
 import type { SiteInput } from '../../src/core/install/host/web/site.ts';
 import type { InstallAnswers } from '../../src/core/install/install_plan.ts';
 import { proposeDraft } from '../../src/core/publication_host/drafts.ts';
-import {
-	WORK_SITE_FILES,
-	workWebServer,
-} from '../../src/core/publication_host/work_web_server.ts';
+import { WORK_SITE_FILES, workWebServer } from '../../src/core/publication_host/work_web_server.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 
 const INSTANCE = 'museo';
@@ -82,7 +79,10 @@ const APACHE_EL = '/etc/httpd/conf.d/dedalo-museo.conf';
 const CGROUP = '/proc/self/cgroup';
 
 /** A host of exactly these files; every other read answers "not there". */
-function host(files: Record<string, string>): { readText: (path: string) => Promise<string | null>; asked: string[] } {
+function host(files: Record<string, string>): {
+	readText: (path: string) => Promise<string | null>;
+	asked: string[];
+} {
 	const asked: string[] = [];
 	return {
 		asked,
@@ -94,7 +94,7 @@ function host(files: Record<string, string>): { readText: (path: string) => Prom
 }
 
 describe("the twins: the reader's paths and stamp are the installer's", () => {
-	test('WORK_SITE_FILES holds exactly the site paths of the installer\'s OS rows, per web server', () => {
+	test("WORK_SITE_FILES holds exactly the site paths of the installer's OS rows, per web server", () => {
 		for (const kind of ['nginx', 'apache'] as const) {
 			const rows = [...new Set(OS_ROWS.map((row) => row.web[kind].sitePath))].sort();
 			expect(rows.length).toBeGreaterThan(0);
@@ -102,7 +102,7 @@ describe("the twins: the reader's paths and stamp are the installer's", () => {
 		}
 	});
 
-	test('the site file\'s first line is the instance\'s stamp, in both servers\' renders', () => {
+	test("the site file's first line is the instance's stamp, in both servers' renders", () => {
 		for (const text of [renderNginxSite(siteInput()), renderApacheSite(siteInput())]) {
 			expect(text.split('\n')[0]).toMatch(/^# dedalo-install museo [0-9a-f]{16}$/);
 		}
@@ -112,45 +112,77 @@ describe("the twins: the reader's paths and stamp are the installer's", () => {
 describe('which web server this work system runs behind', () => {
 	test('the instance from the manifest, its nginx site → nginx (the C7 S3 host); its Apache site, either layout → apache', async () => {
 		const nginx = host({ [MANIFEST_PATH]: MANIFEST, [NGINX_SITE]: renderNginxSite(siteInput()) });
-		expect(await workWebServer({ manifestPath: MANIFEST_PATH, readText: nginx.readText })).toBe('nginx');
+		expect(await workWebServer({ manifestPath: MANIFEST_PATH, readText: nginx.readText })).toBe(
+			'nginx',
+		);
 		// The manifest named the instance: the running unit was never asked.
 		expect(nginx.asked).not.toContain(CGROUP);
 		for (const path of [APACHE_DEBIAN, APACHE_EL]) {
 			const apache = host({ [MANIFEST_PATH]: MANIFEST, [path]: renderApacheSite(siteInput()) });
-			expect(await workWebServer({ manifestPath: MANIFEST_PATH, readText: apache.readText })).toBe('apache');
+			expect(await workWebServer({ manifestPath: MANIFEST_PATH, readText: apache.readText })).toBe(
+				'apache',
+			);
 		}
 	});
 
 	test('no manifest (an install older than it), or one that cannot be read: the instance is the unit this process runs as', async () => {
 		const unit = '0::/system.slice/system-dedalo\\x2dts.slice/dedalo-ts@museo.service\n';
 		const files = { [CGROUP]: unit, [NGINX_SITE]: renderNginxSite(siteInput()) };
-		expect(await workWebServer({ manifestPath: undefined, readText: host(files).readText })).toBe('nginx');
+		expect(await workWebServer({ manifestPath: undefined, readText: host(files).readText })).toBe(
+			'nginx',
+		);
 		expect(await workWebServer({ manifestPath: '', readText: host(files).readText })).toBe('nginx');
-		expect(await workWebServer({ manifestPath: MANIFEST_PATH, readText: host(files).readText })).toBe('nginx');
 		expect(
-			await workWebServer({ manifestPath: MANIFEST_PATH, readText: host({ ...files, [MANIFEST_PATH]: '{"format":1}' }).readText }),
+			await workWebServer({ manifestPath: MANIFEST_PATH, readText: host(files).readText }),
+		).toBe('nginx');
+		expect(
+			await workWebServer({
+				manifestPath: MANIFEST_PATH,
+				readText: host({ ...files, [MANIFEST_PATH]: '{"format":1}' }).readText,
+			}),
 		).toBe('nginx');
 	});
 
-	test('MUTATION: never guessed — no instance, no site, both servers\' sites, another instance\'s file, a hand-made unit', async () => {
+	test("MUTATION: never guessed — no instance, no site, both servers' sites, another instance's file, a hand-made unit", async () => {
 		const nginxSite = renderNginxSite(siteInput());
 		const apacheSite = renderApacheSite(siteInput());
-		const read = (files: Record<string, string>, manifestPath: string | undefined = MANIFEST_PATH) =>
-			workWebServer({ manifestPath, readText: host(files).readText });
+		const read = (
+			files: Record<string, string>,
+			manifestPath: string | undefined = MANIFEST_PATH,
+		) => workWebServer({ manifestPath, readText: host(files).readText });
 		// A developer checkout: no manifest, no unit — the site files of some instance prove nothing.
 		expect(await read({ [NGINX_SITE]: nginxSite }, undefined)).toBeNull();
 		// The instance is known, no site file of it.
 		expect(await read({ [MANIFEST_PATH]: MANIFEST })).toBeNull();
 		// Both servers hold a site of this instance (moved from one to the other): not this code's to pick.
-		expect(await read({ [MANIFEST_PATH]: MANIFEST, [NGINX_SITE]: nginxSite, [APACHE_EL]: apacheSite })).toBeNull();
+		expect(
+			await read({ [MANIFEST_PATH]: MANIFEST, [NGINX_SITE]: nginxSite, [APACHE_EL]: apacheSite }),
+		).toBeNull();
 		// A file at the path that is not this instance's render (another instance's stamp; no stamp; the stamp below line 1).
-		for (const text of [renderNginxSite(siteInput('otro')), 'server { }\n', `# mine\n${nginxSite}`, nginxSite.replace('# dedalo-install museo ', '# dedalo-install museo2 ')]) {
+		for (const text of [
+			renderNginxSite(siteInput('otro')),
+			'server { }\n',
+			`# mine\n${nginxSite}`,
+			nginxSite.replace('# dedalo-install museo ', '# dedalo-install museo2 '),
+		]) {
 			expect(await read({ [MANIFEST_PATH]: MANIFEST, [NGINX_SITE]: text })).toBeNull();
 		}
 		// …and with the Apache site beside such a file, Apache it is.
-		expect(await read({ [MANIFEST_PATH]: MANIFEST, [NGINX_SITE]: 'server { }\n', [APACHE_DEBIAN]: apacheSite })).toBe('apache');
+		expect(
+			await read({
+				[MANIFEST_PATH]: MANIFEST,
+				[NGINX_SITE]: 'server { }\n',
+				[APACHE_DEBIAN]: apacheSite,
+			}),
+		).toBe('apache');
 		// A unit the installer never makes names no instance.
-		const hand = { [CGROUP]: '0::/system.slice/dedalo-ts@master7.dedalo.dev.service\n', '/etc/nginx/conf.d/dedalo-master7.dedalo.dev.conf': nginxSite.replace('# dedalo-install museo ', '# dedalo-install master7.dedalo.dev ') };
+		const hand = {
+			[CGROUP]: '0::/system.slice/dedalo-ts@master7.dedalo.dev.service\n',
+			'/etc/nginx/conf.d/dedalo-master7.dedalo.dev.conf': nginxSite.replace(
+				'# dedalo-install museo ',
+				'# dedalo-install master7.dedalo.dev ',
+			),
+		};
 		expect(await read(hand, undefined)).toBeNull();
 	});
 });
@@ -171,14 +203,14 @@ describe('the proposal', () => {
 			context,
 		).draft.web.server;
 
-	test('one machine: the work system\'s own web server; Apache only when the host does not tell', () => {
+	test("one machine: the work system's own web server; Apache only when the host does not tell", () => {
 		expect(propose('one', 'nginx')).toBe('nginx');
 		expect(propose('one', 'apache')).toBe('apache');
 		expect(propose('one', null)).toBe('apache');
 		expect(propose('one')).toBe('apache');
 	});
 
-	test('MUTATION: two machines never take this server\'s — the other machine\'s is not known here', () => {
+	test("MUTATION: two machines never take this server's — the other machine's is not known here", () => {
 		expect(propose('two', 'nginx')).toBe('apache');
 	});
 });
@@ -186,7 +218,9 @@ describe('the proposal', () => {
 describe('the panel action', () => {
 	const ROOT: Principal = { userId: -1, isGlobalAdmin: true, isDeveloper: true };
 
-	async function actions(webServer: 'apache' | 'nginx' | null): Promise<{ run: ReturnType<typeof createSetupActions>; asked: number[] }> {
+	async function actions(
+		webServer: 'apache' | 'nginx' | null,
+	): Promise<{ run: ReturnType<typeof createSetupActions>; asked: number[] }> {
 		const real = await loadDefaultSetupDeps();
 		const asked: number[] = [];
 		const deps: SetupDeps = {
@@ -203,19 +237,31 @@ describe('the panel action', () => {
 		};
 		return { run: createSetupActions(async () => deps), asked };
 	}
-	const proposed = (answer: { data?: unknown }) => (answer.data as { draft: { web: { server: string } } }).draft.web.server;
+	const proposed = (answer: { data?: unknown }) =>
+		(answer.data as { draft: { web: { server: string } } }).draft.web.server;
 
 	test('propose_draft on one machine asks which web server this work system runs behind and proposes it', async () => {
 		const nginx = await actions('nginx');
-		expect(proposed(await nginx.run.propose_draft({ domain: 'museum.org', machines: 'one' }, ROOT))).toBe('nginx');
+		expect(
+			proposed(await nginx.run.propose_draft({ domain: 'museum.org', machines: 'one' }, ROOT)),
+		).toBe('nginx');
 		expect(nginx.asked).toHaveLength(1);
 		const unknown = await actions(null);
-		expect(proposed(await unknown.run.propose_draft({ domain: 'museum.org' }, ROOT))).toBe('apache');
+		expect(proposed(await unknown.run.propose_draft({ domain: 'museum.org' }, ROOT))).toBe(
+			'apache',
+		);
 	});
 
 	test('MUTATION: on two machines it is not even asked', async () => {
 		const two = await actions('nginx');
-		expect(proposed(await two.run.propose_draft({ domain: 'museum.org', machines: 'two', listen_host: '10.8.0.2' }, ROOT))).toBe('apache');
+		expect(
+			proposed(
+				await two.run.propose_draft(
+					{ domain: 'museum.org', machines: 'two', listen_host: '10.8.0.2' },
+					ROOT,
+				),
+			),
+		).toBe('apache');
 		expect(two.asked).toHaveLength(0);
 	});
 });

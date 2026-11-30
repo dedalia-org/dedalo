@@ -721,7 +721,12 @@ export class FakeInitHost extends FakeHost implements InitIo {
     { mountPoint: '/', fsType: 'ext4', readOnly: false, noexec: false, seclabel: false, context: null },
   ];
   /** `systemctl show <unit>` properties per bare unit name. */
-  readonly unitProps = new Map<string, Record<string, string>>();
+  /**
+   * `mariadb`: a server that runs, on a socket file discovery does not look at (no file of
+   * MARIADB_SOCKET_CANDIDATES is planted) — so the MariaDB questions are asked, as these hosts always
+   * were. A gate of the missing-MariaDB prerequisite (compare host.mariadb) deletes this entry.
+   */
+  readonly unitProps = new Map<string, Record<string, string>>([['mariadb', { LoadState: 'loaded', ActiveState: 'active' }]]);
   readonly candidateUnits: string[] = [];
   /** Candidate units listed `loaded inactive dead` (a stopped unit systemd keeps loaded); every other one is listed running. */
   readonly listedInactive = new Set<string>();
