@@ -456,6 +456,10 @@ const ALLOWLISTED_MODULE_MAPSET = new Set<string>([
 	// verify options), deleted when the walk settles — the panel's bounded wait
 	// and the pipeline's settled ask share one walk. No request identity.
 	'core/area_maintenance/backup.ts:scanInFlight',
+	// Number-typed config keys already reported as non-numeric (RCX-053): one
+	// loud line per key per process, never the value. Process config, not
+	// request identity; bounded by the catalog's key count, never cleared.
+	'config/readers.ts:reportedNonNumeric',
 	// The update PANEL's code-tree size measurements (`du`): in flight or settled
 	// for 10 min, keyed on the tree path + preserved set — one walk shared by every
 	// asker, the pipeline never reads it. No request identity.

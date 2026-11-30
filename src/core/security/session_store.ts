@@ -32,7 +32,7 @@ import { Database } from 'bun:sqlite';
 import { chmodSync, mkdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { privateDir, readEnv } from '../../config/env.ts';
-import { readString } from '../../config/readers.ts';
+import { readNumber } from '../../config/readers.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { dropAuthMarker } from '../media/protection.ts';
 import { throttleSource } from './throttle_source.ts';
@@ -40,17 +40,17 @@ import { throttleSource } from './throttle_source.ts';
 /** Session cookie name — TS-native, distinct from any PHP cookie. */
 export const SESSION_COOKIE = 'dedalo_ts_session';
 
-const SESSION_TTL_SECONDS = Number(readString('SESSION_TTL_SECONDS')); // 12h
+const SESSION_TTL_SECONDS = readNumber('SESSION_TTL_SECONDS'); // 12h
 /**
  * Absolute session lifetime (L3): a session is rejected once it is older than
  * this since CREATION, regardless of activity — an idle-only TTL let a session
  * used at least once per window live forever, so a stolen token never aged out.
  * Default 30 days; set 0 to disable the absolute cap (idle-only).
  */
-const SESSION_ABSOLUTE_TTL_SECONDS = Number(readString('SESSION_ABSOLUTE_TTL_SECONDS'));
-export const LOGIN_MAX_ATTEMPTS = Number(readString('LOGIN_MAX_ATTEMPTS'));
-export const LOGIN_ATTEMPT_WINDOW_SECONDS = Number(readString('LOGIN_ATTEMPT_WINDOW'));
-export const LOGIN_LOCKOUT_SECONDS = Number(readString('LOGIN_LOCKOUT_SECONDS'));
+const SESSION_ABSOLUTE_TTL_SECONDS = readNumber('SESSION_ABSOLUTE_TTL_SECONDS');
+export const LOGIN_MAX_ATTEMPTS = readNumber('LOGIN_MAX_ATTEMPTS');
+export const LOGIN_ATTEMPT_WINDOW_SECONDS = readNumber('LOGIN_ATTEMPT_WINDOW');
+export const LOGIN_LOCKOUT_SECONDS = readNumber('LOGIN_LOCKOUT_SECONDS');
 /**
  * Account-global lockout threshold (per-username, IP-independent). A DEFENSE against
  * IP-rotation brute force that the per-IP bucket alone cannot stop. Deliberately
@@ -58,7 +58,7 @@ export const LOGIN_LOCKOUT_SECONDS = Number(readString('LOGIN_LOCKOUT_SECONDS'))
  * account with a burst of bad passwords (a self-inflicted DoS). Set it very high
  * to effectively disable the account dimension.
  */
-export const LOGIN_ACCOUNT_MAX_ATTEMPTS = Number(readString('LOGIN_ACCOUNT_MAX_ATTEMPTS'));
+export const LOGIN_ACCOUNT_MAX_ATTEMPTS = readNumber('LOGIN_ACCOUNT_MAX_ATTEMPTS');
 
 /**
  * SOURCE-GLOBAL lockout threshold: failed logins from ONE address, whatever
@@ -79,7 +79,7 @@ export const LOGIN_ACCOUNT_MAX_ATTEMPTS = Number(readString('LOGIN_ACCOUNT_MAX_A
  * the address behind a large institution's NAT is exactly the case that needs to
  * raise it, and a code edit is not a knob.
  */
-export const LOGIN_SOURCE_MAX_ATTEMPTS = Number(readString('LOGIN_SOURCE_MAX_ATTEMPTS'));
+export const LOGIN_SOURCE_MAX_ATTEMPTS = readNumber('LOGIN_SOURCE_MAX_ATTEMPTS');
 
 /** One authenticated session as the dispatch layer consumes it. */
 export interface Session {

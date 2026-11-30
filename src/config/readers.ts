@@ -83,7 +83,19 @@ function requiredValue(key: string): unknown {
 // Scalars
 // ---------------------------------------------------------------------------
 
+/**
+ * A key's value as text. A key the catalog types `number` answers its
+ * readNumber value (RCX-053): the raw configured text of a number key is never
+ * handed out, so `Number(readString(k))` — spelled at many call sites — cannot
+ * see `7200 # 2h` / `12h` and turn it into a NaN that silently switches off
+ * every comparison it feeds (idle expiry, the login throttle). An unset key
+ * with no default stays ''.
+ */
 export function readString(key: string): string {
+	if (catalogEntry(key).type === 'number') {
+		const value = readNumber(key);
+		return Number.isFinite(value) ? String(value) : '';
+	}
 	const value = resolve(key);
 	return value === undefined ? '' : String(value);
 }
@@ -104,7 +116,11 @@ export function readNumber(key: string): number {
 		value = Number(defaultOf(key));
 	} else {
 		const parsed = Number(configured);
-		value = Number.isFinite(parsed) ? parsed : Number(defaultOf(key));
+		if (Number.isFinite(parsed)) value = parsed;
+		else {
+			value = Number(defaultOf(key));
+			warnNonNumeric(key);
+		}
 	}
 	const { clamp } = entry;
 	if (clamp !== undefined) {
@@ -112,6 +128,18 @@ export function readNumber(key: string): number {
 		if (clamp.max !== undefined) value = Math.min(clamp.max, value);
 	}
 	return value;
+}
+
+/** Keys already reported as non-numeric — one loud line per key per process. */
+const reportedNonNumeric = new Set<string>();
+
+/** Say, once, that a number key's configured value was not a number. Never echoes the value. */
+function warnNonNumeric(key: string): void {
+	if (reportedNonNumeric.has(key)) return;
+	reportedNonNumeric.add(key);
+	console.error(
+		`[config] ${key} is not a number in the configuration — using its default. A value must be a plain number: no unit, no inline comment.`,
+	);
 }
 
 export function readBool(key: string): boolean {

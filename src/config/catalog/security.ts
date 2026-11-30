@@ -271,6 +271,7 @@ DEDALO_SINGLE_SESSION=false
 	LOGIN_ACCOUNT_MAX_ATTEMPTS: {
 		type: 'number',
 		scope: 'operator',
+		clamp: { min: 1 },
 		default: 50,
 		heading: 'Defining the account-wide login attempt limit',
 		typeLabel: 'int',
@@ -292,6 +293,7 @@ LOGIN_ACCOUNT_MAX_ATTEMPTS=50
 	LOGIN_SOURCE_MAX_ATTEMPTS: {
 		type: 'number',
 		scope: 'operator',
+		clamp: { min: 1 },
 		default: 100,
 		heading: 'Defining the source-wide login attempt limit',
 		typeLabel: 'int',
@@ -317,6 +319,7 @@ LOGIN_SOURCE_MAX_ATTEMPTS=100
 	LOGIN_ATTEMPT_WINDOW: {
 		type: 'number',
 		scope: 'operator',
+		clamp: { min: 1 },
 		default: 900,
 		heading: 'Defining the login attempt window',
 		typeLabel: 'int',
@@ -335,6 +338,7 @@ LOGIN_ATTEMPT_WINDOW=900
 	LOGIN_LOCKOUT_SECONDS: {
 		type: 'number',
 		scope: 'operator',
+		clamp: { min: 1 },
 		default: 900,
 		heading: 'Defining the login lockout time',
 		typeLabel: 'int',
@@ -352,6 +356,7 @@ LOGIN_LOCKOUT_SECONDS=900
 	LOGIN_MAX_ATTEMPTS: {
 		type: 'number',
 		scope: 'operator',
+		clamp: { min: 1 },
 		default: 10,
 		heading: 'Defining the login attempt limit per address',
 		typeLabel: 'int',
@@ -392,6 +397,7 @@ MEDIA_HTACCESS_ADDONS=["RewriteCond %{REMOTE_ADDR} ^10\\\\.0\\\\.","RewriteRule 
 	PERMISSIONS_CACHE_TTL_SECONDS: {
 		type: 'number',
 		scope: 'operator',
+		clamp: { min: 0 },
 		default: 300,
 		heading: 'Defining the permissions cache lifetime',
 		typeLabel: 'int',
@@ -414,6 +420,7 @@ PERMISSIONS_CACHE_TTL_SECONDS=300
 	SESSION_ABSOLUTE_TTL_SECONDS: {
 		type: 'number',
 		scope: 'operator',
+		clamp: { min: 0 },
 		default: 43200,
 		heading: 'Defining the absolute session lifetime',
 		typeLabel: 'int',
@@ -462,6 +469,7 @@ SESSION_COOKIE_SECURE=true
 	SESSION_TTL_SECONDS: {
 		type: 'number',
 		scope: 'operator',
+		clamp: { min: 1 },
 		default: 3600,
 		heading: 'Defining the session idle timeout',
 		typeLabel: 'int',
