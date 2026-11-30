@@ -214,6 +214,8 @@ interface Expect {
   readonly defaultOption?: string;
   readonly fact?: RegExp;
   readonly command?: RegExp;
+  /** No command of the row matches. */
+  readonly noCommand?: RegExp;
   readonly action?: InitAction['kind'] | null;
   readonly after?: readonly string[];
   readonly absent?: true;
@@ -529,7 +531,9 @@ const ROWS: readonly (readonly [string, () => Scn, string, Expect])[] = [
   ['media local shared, answered act: the consent is declared', () => ({ facts: elHost(), answers: { 'selinux.media_access': 'act' } }), 'selinux.media_access', { list: 'right', fact: /media\.selinux_label/ }],
   ['media local shared, consent in the draft', () => ({ facts: elHost(), draft: draft({ media: { mode: 'shared', root: '/mnt/dedalo_media', selinux_label: true } }) }), 'selinux.media_access', { list: 'right', fact: /provision apply registers/ }],
   // C6 (every OS): the shared media root under a 0750 home — the agent could not stat it and init said nothing.
-  ['agent cannot pass a 0750 directory above the shared media root: yours to grant, the exact ACL lines, never blocking', () => ({ declared: { ...declaredFresh(), mediaAccess: MEDIA_BLOCKED } }), 'account.media_access', { list: 'decision', optional: true, blocking: false, options: ['manual'], defaultOption: 'manual', command: /^setfacl -m u:demo_agent:x \/home\/dedalo$/, fact: /\/home\/dedalo is uid 1000:gid 1000 0750: the agent's account demo_agent is neither its owner nor in its group, so it cannot pass through it[\s\S]*Media mount as BLOCKED \(absent\)[\s\S]*usermod -aG gid 1000 demo_agent/ }],
+  // C8 S2 F1: no setfacl line for an account that does not exist yet (setfacl: "Invalid argument").
+  ['agent account not created yet: the ACL lines are not printed, and when they come is said', () => ({ declared: { ...declaredFresh(), mediaAccess: MEDIA_BLOCKED } }), 'account.media_access', { list: 'decision', optional: true, blocking: false, options: ['manual'], noCommand: /setfacl/, fact: /the account demo_agent does not exist yet: this install creates it\. The setfacl lines [\s\S]*at the end of the run that creates it/ }],
+  ['agent cannot pass a 0750 directory above the shared media root: yours to grant, the exact ACL lines, never blocking', () => ({ facts: withInstanceAccounts(debianHost()), declared: { ...declaredFresh(), mediaAccess: MEDIA_BLOCKED } }), 'account.media_access', { list: 'decision', optional: true, blocking: false, options: ['manual'], defaultOption: 'manual', command: /^setfacl -m u:demo_agent:x \/home\/dedalo$/, fact: /\/home\/dedalo is uid 1000:gid 1000 0750: the agent's account demo_agent is neither its owner nor in its group, so it cannot pass through it[\s\S]*the agent cannot check that directory for the work system[\s\S]*usermod -aG gid 1000 demo_agent/ }],
   ['agent reaches the shared media root: right', () => ({ declared: { ...declaredFresh(), mediaAccess: { ...MEDIA_BLOCKED, blocked: null, judgedBy: 'kernel' as const, grant: [] } } }), 'account.media_access', { list: 'right', fact: /asked of the system as that account: an access list counts/ }],
   // C7 S1 F4: the WEB SERVER's account serves the media and stats the markers — judged as the agent's is, for that account.
   ['web server cannot pass a 0750 directory above the shared media root: the exact ACL lines for ITS account, never blocking', () => ({ declared: { ...declaredFresh(), mediaWebAccess: { ...MEDIA_BLOCKED, user: 'www-data' } } }), 'account.media_web_access', { list: 'decision', optional: true, blocking: false, options: ['manual'], defaultOption: 'manual', command: /^setfacl -m u:www-data:x \/home\/dedalo$/, fact: /\/home\/dedalo is uid 1000:gid 1000 0750: the web server's account www-data is neither its owner nor in its group, so it cannot pass through it[\s\S]*every media file answers 404, published or not[\s\S]*usermod -aG gid 1000 www-data/ }],
@@ -803,6 +807,7 @@ describe('compare: one row per §4.3 branch', () => {
       if (want.defaultOption !== undefined) expect(row.defaultOption).toBe(want.defaultOption);
       if (want.fact !== undefined) expect(row.facts.join('\n')).toMatch(want.fact);
       if (want.command !== undefined) expect(row.commands.some(command => (want.command as RegExp).test(command))).toBe(true);
+      if (want.noCommand !== undefined) expect(row.commands.filter(command => (want.noCommand as RegExp).test(command))).toEqual([]);
       if (want.action !== undefined) expect(row.action?.kind ?? null).toBe(want.action);
       if (want.after !== undefined) expect([...row.after].sort()).toEqual([...want.after].sort());
       if (row.blocking) expect(row.list).not.toBe('right');

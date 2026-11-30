@@ -102,9 +102,11 @@ import {
   BUN_CONFIG_FLAG_PREFIX,
   BUN_HANDOVER_FLAGS,
   EMPTY_BUNFIG_NAME,
+  INVOCATION_NAME,
   KEPT_DIR_NAME,
   MARIADB_TCP_PORT,
   RERUN_ENV_NAME,
+  STAGE_DIR_NAME,
 } from './constants';
 import { classifyDecision } from './decision_class';
 import type { DraftCompletion, DraftDeclaration } from './draft';
@@ -1384,11 +1386,31 @@ function askDecisions(world: InitWorld, inputs: Inputs, computed: Computed, answ
  * The command that runs init again for this instance (the end of a run that left something to the
  * operator). Once rerun.env exists (keep_ref wrote it: the agent code is installed), the installed
  * install.sh needs no source; before that, the operator's own first command is the only one that
- * works — init never saw it whole (install.sh hands over a staged copy), so it is named, not quoted.
+ * works: quoted exactly as install.sh wrote it into the stage (INVOCATION_NAME, C8 S2 F2 — a line
+ * to copy, not a description), and named only when that file is absent or not the one line
+ * install.sh writes.
  */
-export function rerunCommand(instance: string, agentDir: string | null, rerunEnvPresent: boolean): string {
+export function rerunCommand(instance: string, agentDir: string | null, rerunEnvPresent: boolean, invocation: string | null = null): string {
   if (rerunEnvPresent && agentDir !== null) return `sh ${join(agentDir, 'deploy', 'install.sh')} ${instance}`;
+  const line = invocation === null ? null : invocationLine(invocation);
+  if (line !== null) return line;
   return `sh install.sh ${instance} with the same --source or --kit as this run (no agent code is installed yet, so a re-run needs it)`;
+}
+
+/** The longest invocation line quoted back (install.sh's own command with its paths fits many times over). */
+const INVOCATION_MAX = 4096;
+
+/**
+ * install.sh's invocation_text, or null: exactly one line, `cd <dir> && sh <script> …`, no other
+ * control character, bounded — anything else is not what install.sh writes and is never printed
+ * as a command to run as root.
+ */
+export function invocationLine(text: string): string | null {
+  const line = text.endsWith('\n') ? text.slice(0, -1) : text;
+  if (line.length === 0 || line.length > INVOCATION_MAX) return null;
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what is refused
+  if (/[\u0000-\u001f\u007f]/.test(line)) return null;
+  return /^cd \S.* && sh \S/.test(line) ? line : null;
 }
 
 /** The MariaDB prerequisite as compare emits it while it stands (answered `elsewhere`, it is a fact, not this). */
@@ -1753,10 +1775,7 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
         const label = row?.options?.find((candidate) => candidate.id === option)?.label ?? option;
         sinks.out(`${row?.title ?? id}: auto: the only option — ${label}`);
       }
-      if (answers.size !== before.size) {
-        sinks.out('provision init: the report with your answers:');
-        printReport(sinks, computed.items, answers, true);
-      }
+      reprintWithAnswers(sinks, computed.items, answers, before, unasked);
     }
     const resolution = resolve(computed.items, answers);
     const somethingToDo = resolution.acts.length > 0 || resolution.open.some(item => !item.optional);
@@ -1779,38 +1798,8 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     // pre-P2 rule, heldBackByManual). A non-blocking one is listed at the end of the run.
     const needsAction = resolution.manual.filter(item => unasked.needsAction.has(item.id));
     const blockingAction = needsAction.filter(item => item.blocking && !item.optional);
-    const rerun = () => rerunCommand(args.instance, computed.completion.layout?.agentDir ?? null, world.fs.lstat(join(initDir, RERUN_ENV_NAME)) !== null);
-    if (blockingOpen.length > 0 || blockingAction.length > 0) {
-      if (needsAction.length > 0) for (const line of renderNeedsAction(needsAction, rerun())) sinks.out(line);
-      // Without a terminal a manual-only decision stays open (--yes resolves none): the report kept
-      // it in list 3 with its --decide; the refusal names what is still the operator's to do by
-      // hand and how to run init again, as the report's own line does.
-      const manualOnlyOpen = blockingOpen.filter(item => classifyDecision(item).kind === 'needs_action');
-      throw refuse(
-        'refused.decision',
-        ...(blockingOpen.length > 0
-          ? [
-              `provision init: these need your decision before anything is done: ${titles(blockingOpen)}`,
-              // The one place a refusal names an id: how each is answered without a terminal.
-              ...blockingOpen.flatMap((item) => [
-                `  ${item.title} — ${decideHint(item)}`,
-                ...item.commands.map((command) => `  $ ${command}`),
-                `    ${helpLine(item.id)}`,
-              ]),
-              ...(manualOnlyOpen.length > 0
-                ? [
-                    `provision init: init cannot do this for you (${titles(manualOnlyOpen)}): do it by hand (the commands above), then: ${rerun()}`,
-                  ]
-                : []),
-            ]
-          : []),
-        ...(blockingAction.length > 0
-          ? [
-              `provision init: these need your action before anything is done: ${titles(blockingAction)} — do them (the commands are above), then: ${rerun()}`,
-            ]
-          : []),
-      );
-    }
+    const rerun = () => rerunCommand(args.instance, computed.completion.layout?.agentDir ?? null, world.fs.lstat(join(initDir, RERUN_ENV_NAME)) !== null, world.io.readRootFile(join(initDir, STAGE_DIR_NAME, INVOCATION_NAME)));
+    if (blockingOpen.length > 0 || blockingAction.length > 0) stopBeforeAnything(sinks, { blockingOpen, blockingAction, needsAction, asked: interactive }, rerun());
     // A blocking item answered `manual` holds back what runs after it, exactly as an open decision does.
     const heldBack = heldBackByManual(resolution.acts, resolution.manual, computed.items);
     let runnable = independent(resolution.acts, resolution.open, computed.items).filter(item => !heldBack.includes(item));
@@ -1873,7 +1862,9 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     // The non-blocking needs_action decisions (a blocking one refused above): last, with their facts
     // and commands, and how to run init again once they are done (rerun.env is read NOW: this run's
     // keep_ref may just have written it).
-    if (needsAction.length > 0) for (const line of renderNeedsAction(needsAction, rerun())) sinks.out(line);
+    // The host as this run left it, read again whole (the declaration it wrote, the journal it kept).
+    const stillNeeded = needsActionAfter(needsAction, runnable.length > 0 && report.ok, () => compute(world, readInputs(world, args, initDir, journal, lockState), observe(), answers).items);
+    if (stillNeeded.length > 0) for (const line of renderNeedsAction(stillNeeded, rerun())) sinks.out(line);
     if (!report.ok) return report.exit;
     const requiredOpen = stillOpen.filter(item => !item.optional);
     if (requiredOpen.length > 0) {
@@ -1919,6 +1910,81 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     withdrawAtTheEnd(worldOfRun, converged, args.instance, sinks, lock);
     lock?.release();
   }
+}
+
+/**
+ * "the report with your answers": printed again only when the operator ANSWERED something — the
+ * needs-action items init settles by itself without asking are not answers (C8 S2 F2: a stop
+ * before any question printed the whole report twice).
+ */
+function reprintWithAnswers(sinks: Sinks, items: readonly Item[], answers: ReadonlyMap<string, string>, before: ReadonlyMap<string, string>, unasked: Unasked): void {
+  const given = [...answers.keys()].filter(id => !before.has(id) && !unasked.needsAction.has(id));
+  if (given.length === 0) return;
+  sinks.out('provision init: the report with your answers:');
+  printReport(sinks, items, answers, true);
+}
+
+interface StopFacts {
+  readonly blockingOpen: readonly Item[];
+  readonly blockingAction: readonly Item[];
+  readonly needsAction: readonly Item[];
+  /** A terminal run: the open decisions were left unasked by the stop, never declined. */
+  readonly asked: boolean;
+}
+
+/**
+ * The run stops BEFORE anything is done (C8 campaign S2 F2): a prerequisite only the operator can
+ * provide (blockingAction), or a decision left open (blockingOpen). On a prerequisite stop:
+ *   - only the prerequisites are shown under "needs your action": an optional item may name an
+ *     account this install has not created yet (S2 F1: setfacl for the agent before it existed);
+ *   - a decision the stop left UNASKED is what comes next ("once these are done, init asks"),
+ *     never "these need your decision" — nothing was asked, and no --decide is needed.
+ * The re-run line is the run's own command (rerunCommand).
+ */
+function stopBeforeAnything(sinks: Sinks, stop: StopFacts, rerun: string): never {
+  const prerequisite = stop.blockingAction.length > 0;
+  const shown = prerequisite ? stop.blockingAction : stop.needsAction;
+  for (const line of renderNeedsAction(shown, rerun)) sinks.out(line);
+  throw refuse('refused.decision', ...(prerequisite ? prerequisiteStopLines(stop, rerun) : openDecisionLines(stop.blockingOpen, rerun)));
+}
+
+/** The refusal of a prerequisite stop: on a terminal the open decisions come NEXT (unasked), without one they are still open. */
+function prerequisiteStopLines(stop: StopFacts, rerun: string): string[] {
+  const next = stop.asked ? stop.blockingOpen : [];
+  return [
+    ...openDecisionLines(stop.asked ? [] : stop.blockingOpen, rerun),
+    ...(next.length > 0 ? [`provision init: once these are done, init asks about: ${titles(next)}`] : []),
+    `provision init: these need your action before anything is done: ${titles(stop.blockingAction)} — do them (the commands are above), then run: ${rerun}`,
+  ];
+}
+
+/**
+ * Decisions left open (without a terminal: --yes resolves none). The report kept each in list 3
+ * with its --decide; the refusal names what is still the operator's to do by hand and how to run
+ * init again, as the report's own line does.
+ */
+function openDecisionLines(open: readonly Item[], rerun: string): string[] {
+  if (open.length === 0) return [];
+  const manualOnlyOpen = open.filter(item => classifyDecision(item).kind === 'needs_action');
+  return [
+    `provision init: these need your decision before anything is done: ${titles(open)}`,
+    // The one place a refusal names an id: how each is answered without a terminal.
+    ...open.flatMap(item => [`  ${item.title} — ${decideHint(item)}`, ...item.commands.map(command => `  $ ${command}`), `    ${helpLine(item.id)}`]),
+    ...(manualOnlyOpen.length > 0 ? [`provision init: init cannot do this for you (${titles(manualOnlyOpen)}): do it by hand (the commands above), then: ${rerun}`] : []),
+  ];
+}
+
+/**
+ * The needs-action items as they stand at the END of a run that changed the host (C8 campaign S2
+ * F1): judged again on the host as it is now — an item may hang on what this run created (the
+ * agent's account: the setfacl lines name it, and the kernel can be asked as it only now). One
+ * that is right now is gone; the rest carry what is true after the run. A run that changed nothing
+ * shows them as judged.
+ */
+function needsActionAfter(needsAction: readonly Item[], changed: boolean, rejudge: () => readonly Item[]): readonly Item[] {
+  if (needsAction.length === 0 || !changed) return needsAction;
+  const ids = new Set(needsAction.map(item => item.id));
+  return rejudge().filter(item => ids.has(item.id) && item.list === 'decision');
 }
 
 /**

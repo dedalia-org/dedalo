@@ -1493,9 +1493,9 @@ function mediaAgentAccessItem(env: Env): ComparedItem[] {
     item('account.media_access', 'account', 'decision', `let the agent read the media directory ${access.root}`, {
       facts: [
         `${blocked.path} is ${nameOf(blocked.uid)}:${group} ${modeText(blocked.mode)}: the agent's account ${agent} is neither its owner nor in its group, so it cannot ${blocked.need === 'search' ? 'pass through it' : 'list it'}`,
-        `until it can, the work system's panel shows this host's Media mount as BLOCKED (absent), and Probe media answers that the media root cannot be inspected (EACCES). The public APIs are not affected`,
+        `until it can, the agent cannot check that directory for the work system (that it is there, that it cannot be written from here, which records are published): Probe media in the work system's panel answers that the media root cannot be inspected (EACCES). The public APIs are not affected`,
         ...setfaclMissingFact(env),
-        `the lines below give ${agent}, and no other account, passage through the directories above the media directory and the right to list it and its publication markers. They change no owner and no mode`,
+        ...aclLinesFact(env, agent),
         `the other way is to put ${agent} in the group ${group} (usermod -aG ${group} ${agent}, then systemctl restart ${layout.agentUnitName}): the agent then reads everything that group reads on this server${(groupBits & 0o2) !== 0 ? `, and may WRITE where the group may — a shared media directory must be read-only to the agent, so prefer the lines below` : ''}`,
         ...unprintable,
       ],
@@ -1521,9 +1521,24 @@ function mediaAgentAccessItem(env: Env): ComparedItem[] {
 function setfaclMissingFact(env: Env): string[] {
   return env.facts.tools.setfacl ? [] : [`setfacl is not installed on this server (the package acl): the first line below installs it, and the others need it`];
 }
+/** Does the account exist on the host as observed? (A name in an ACL line must resolve, or setfacl answers "Invalid argument".) */
+function accountExists(env: Env, account: string): boolean {
+  return env.facts.accounts.users.some(row => row.name === account);
+}
+
+/** What the lines below give — or, for an account this install has not created yet, when they come (C8 campaign S2 F1). */
+function aclLinesFact(env: Env, account: string): string[] {
+  if (!accountExists(env, account)) {
+    return [`the account ${account} does not exist yet: this install creates it. The setfacl lines that give it, and no other account, that passage are printed once it exists — at the end of the run that creates it`];
+  }
+  return [`the lines below give ${account}, and no other account, passage through the directories above the media directory and the right to list it and its publication markers. They change no owner and no mode`];
+}
+
+/** The ACL lines — never for an account that does not exist yet (setfacl refuses the name); the acl package first where it is missing. */
 function aclLines(env: Env, access: MediaAccess, account: string): string[] {
-  const lines = aclCommands(access, account);
-  return lines.length === 0 || env.facts.tools.setfacl ? lines : [`${env.pkg} install acl`, ...lines];
+  const lines = accountExists(env, account) ? aclCommands(access, account) : [];
+  const needed = lines.length > 0 || !accountExists(env, account);
+  return env.facts.tools.setfacl || !needed ? lines : [`${env.pkg} install acl`, ...lines];
 }
 
 /**
@@ -1600,7 +1615,7 @@ function mediaUnjudgedItem(
   return item('account.media_access', 'account', 'decision', `check that the agent can read the media directory ${access.root}`, {
     facts: [
       `init cannot tell whether the agent's account ${agent} can ${unjudged.need === 'search' ? 'pass through' : 'list'} ${JSON.stringify(unjudged.path)} (${nameOf(unjudged.uid)}:${groupOf(unjudged.gid)} ${modeText(unjudged.mode)}): its permission bits do not let it, and whether an access list does could not be asked — ${unjudged.why}`,
-      `the directories below it were not judged. When the agent cannot read the media directory, the work system's panel shows this host's Media mount as BLOCKED (absent). The public APIs are not affected`,
+      `the directories below it were not judged. When the agent cannot read the media directory it cannot check it for the work system: Probe media in the work system's panel answers that the media root cannot be inspected (EACCES). The public APIs are not affected`,
       ...setfaclMissingFact(env),
       `the lines below give ${agent}, and no other account, that passage; they change no owner and no mode, and are harmless where the entry is already there. To see what is granted now: getfacl on that directory`,
       ...unprintable,

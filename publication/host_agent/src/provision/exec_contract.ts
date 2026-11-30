@@ -397,9 +397,11 @@ export interface InitExec {
    */
   mariadbAdminProvision(request: AdminProvisionRequest): ExecResult;
   /**
-   * READ-ONLY: `/usr/sbin/runuser -u <user> -g <group> [-G <g>]… -- /usr/bin/test -x <path>`
-   * (`list`: `-r <path> -a -x <path>`): exit 0 = that identity may, 1 = it may not. The kernel
-   * answers, so an ACL counts. Every name and the path are judged first; nothing is written.
+   * READ-ONLY: `/usr/sbin/runuser -u <user> -g <group> [-G <g>]… -- /usr/bin/test -e <path>/.`
+   * (`list`: `-- /usr/bin/ls -A -- <path>/.`): exit 0 = that identity may, non-zero = it may not.
+   * The program DOES the lookup (and the read), so the kernel answers and an ACL counts — never a
+   * permission question a `test` may answer from the bits (src/exec.ts ACCESS_TEST). Every name and
+   * the path are judged first; nothing is written.
    */
   accessAs(request: AccessRequest): ExecResult;
   /**

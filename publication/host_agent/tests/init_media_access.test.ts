@@ -4,9 +4,9 @@
  * mode 0750; the agent could not stat it, init said nothing, the panel said "BLOCKED absent".
  */
 import { describe, expect, test } from 'bun:test';
-import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { accessAsArgv } from '../src/exec';
 import type { AccessLevel, MediaAccess } from '../src/provision/init/media_access';
 import {
@@ -170,7 +170,7 @@ describe('the accessAs door: read-only, every value judged first', () => {
 		need: 'list' as const,
 	};
 
-	test('the argv: runuser as that whole identity, then coreutils test — nothing else', () => {
+	test('the argv: runuser as that whole identity, then a program that DOES the lookup (and the read) — never a permission question', () => {
 		expect(accessAsArgv(request)).toEqual([
 			'/usr/sbin/runuser',
 			'-u',
@@ -182,19 +182,50 @@ describe('the accessAs door: read-only, every value judged first', () => {
 			'-G',
 			'site_v2',
 			'--',
-			'/usr/bin/test',
-			'-r',
-			ROOT,
-			'-a',
-			'-x',
-			ROOT,
+			'/usr/bin/ls',
+			'-A',
+			'--',
+			`${ROOT}/.`,
 		]);
 		expect(accessAsArgv({ ...request, groups: [], need: 'search' }).slice(-4)).toEqual([
 			'--',
 			'/usr/bin/test',
-			'-x',
-			ROOT,
+			'-e',
+			`${ROOT}/.`,
 		]);
+	});
+
+	/*
+	 * C8 campaign S3 F1 (Ubuntu 26.04): uutils' `test -x`/`-r` answer from the permission bits and the
+	 * real uid/gid — an access list never counted, and init asked for the setfacl lines forever. The
+	 * door's tail is RUN here, as this account, on real directories: its answer must be the kernel's
+	 * (the lookup through the directory, the read of it), whatever the bits a reader would see.
+	 */
+	test("the door's programs answer what the KERNEL allows this account (run here, without runuser)", () => {
+		if (process.getuid?.() === 0) return; // root passes every bit: nothing to tell apart
+		const base = mkdtempSync(join(tmpdir(), 'dd_access_'));
+		const open = join(base, 'open');
+		const searchOnly = join(base, 'search_only');
+		const closed = join(base, 'closed');
+		try {
+			for (const [path, mode] of [[open, 0o700], [searchOnly, 0o100], [closed, 0o000]] as const) {
+				mkdirSync(path);
+				chmodSync(path, mode);
+			}
+			const answers = (path: string, need: 'search' | 'list') => {
+				const argv = accessAsArgv({ user: 'u', group: 'g', groups: [], path, need });
+				const [program = '', ...rest] = argv.slice(argv.indexOf('--') + 1);
+				// macOS keeps both programs in /bin (the door's /usr/bin is Linux's merged /usr).
+				const here = existsSync(program) ? program : join('/bin', basename(program));
+				return Bun.spawnSync([here, ...rest], { stdout: 'ignore', stderr: 'ignore' }).exitCode === 0;
+			};
+			expect([answers(open, 'search'), answers(open, 'list')]).toEqual([true, true]);
+			expect([answers(searchOnly, 'search'), answers(searchOnly, 'list')]).toEqual([true, false]);
+			expect([answers(closed, 'search'), answers(closed, 'list')]).toEqual([false, false]);
+		} finally {
+			for (const path of [open, searchOnly, closed]) chmodSync(path, 0o700);
+			rmSync(base, { recursive: true, force: true });
+		}
 	});
 
 	test('a name or a path outside its grammar is refused before anything is spawned', () => {

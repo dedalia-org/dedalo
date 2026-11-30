@@ -24,12 +24,14 @@ import { basename, join } from 'node:path';
 import { scratchDir } from '../../../test/helpers/scratch_dir';
 import { BUN_ASSETS } from '../src/provision/exec_contract';
 import { INIT_FLAGS } from '../src/provision/init/args';
+import { invocationLine } from '../src/provision/init/run';
 import { BUN_RELEASE_BASE, SHA_TABLE_PIN_LINE, SHA_TABLE_SIGNED_BY_LINE, sha256Hex } from '../src/provision/init/bun_asset';
 import {
   BUN_HANDOVER_FLAGS,
   EMPTY_BUNFIG_NAME,
   INIT_FLAGS_HANDOVER,
   INSTALL_LOCK_NAME,
+  INVOCATION_NAME,
   RERUN_ENV_NAME,
   SOURCE_MANIFEST,
   STAGE_DIR_NAME,
@@ -107,6 +109,7 @@ describe('install.sh constants equal the TS ones', () => {
     expect(shConst('EMPTY_BUNFIG_NAME')).toBe(EMPTY_BUNFIG_NAME);
     expect(shConst('STAGE_DIR_NAME')).toBe(STAGE_DIR_NAME);
     expect(shConst('RERUN_ENV_NAME')).toBe(RERUN_ENV_NAME);
+    expect(shConst('INVOCATION_NAME')).toBe(INVOCATION_NAME);
     expect(shConst('INSTALL_LOCK_NAME')).toBe(INSTALL_LOCK_NAME);
     expect(shConst('ENTRY_REL')).toBe('publication/host_agent/src/provision/cli.ts');
   });
@@ -428,6 +431,44 @@ describe('install.sh library', () => {
     expect(lib('pick_asset', 'x86_64', join(SCRATCH, 'cpu_old')).out.trim()).toBe('bun-linux-x64-baseline');
     expect(lib('pick_asset', 'aarch64', '/nonexistent').out.trim()).toBe('bun-linux-aarch64');
     expect(lib('pick_asset', 'riscv64', '/nonexistent').code).toBe(3);
+  });
+});
+
+/**
+ * C8 campaign 2026-11-30, S2 F2: the stop's re-run line named the first command ("with the same
+ * --source or --kit") instead of quoting it. install.sh writes the operator's own command into the
+ * stage as one line; init quotes it back (run.ts rerunCommand / invocationLine).
+ */
+describe('install.sh invocation_text: the operator\'s command, one line a shell reads back word for word', () => {
+  const words = ['install.sh', 'museum_org', '--kit', "it's a kit.tar.gz", '--kit-sha256', 'c'.repeat(64), '--', '--decide', 'host.web=apache', '$(id)', '`id`', ''];
+  test('quoted: run back through sh, each word comes out as it went in; safe words stay bare', () => {
+    const made = lib('invocation_text', '/root/my dir', ...words);
+    expect(made.code).toBe(0);
+    expect(made.out.split('\n')).toHaveLength(2); // one line + the final newline
+    expect(made.out).toStartWith("cd '/root/my dir' && sh install.sh museum_org --kit 'it'\\''s a kit.tar.gz' --kit-sha256 ");
+    expect(invocationLine(made.out)).toBe(made.out.slice(0, -1));
+    // the words after `sh`, read back by a shell (printf, never run)
+    const tail = made.out.slice(made.out.indexOf(' && sh ') + ' && sh '.length, -1);
+    const back = spawnSync('sh', ['-c', `for w in ${tail}; do printf '%s\\0' "$w"; done`], { encoding: 'utf8' });
+    expect(back.stdout.split('\0').slice(0, -1)).toEqual(words);
+  });
+
+  test('--dry-run and --questions after `--` are left out (the line is for the run that changes the host)', () => {
+    const made = lib('invocation_text', '/root', 'install.sh', 'museum_org', '--', '--dry-run', '--decide', 'a=b', '--questions');
+    expect(made.out).toBe('cd /root && sh install.sh museum_org -- --decide a=b\n');
+  });
+
+  test('main: captured before any argument is shifted, written into the stage after it is recreated, before the hand-over', () => {
+    const at = (needle: string): number => {
+      const index = TEXT.indexOf(needle);
+      expect(index, needle).toBeGreaterThan(-1);
+      return index;
+    };
+    const captured = at('INVOCATION=$(invocation_text "$(pwd -P)" "$0" "$@") || exit 3');
+    expect(captured).toBeLessThan(at('  INSTANCE=$1\n  shift'));
+    const written = at('"$INVOCATION" >"$STAGE/$INVOCATION_NAME"');
+    expect(written).toBeGreaterThan(at('mkdir -m 0700 "$STAGE"'));
+    expect(written).toBeLessThan(at('exec env -i'));
   });
 });
 

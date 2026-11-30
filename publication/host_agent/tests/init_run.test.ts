@@ -31,6 +31,7 @@ import {
   INTERRUPTED_ITEM,
   initHostDeps,
   productionWorld,
+  invocationLine,
   rerunCommand,
   runInit,
   SECRET_PROMPTS,
@@ -2450,6 +2451,14 @@ describe('P2: settleDecisions asks only what has a real choice', () => {
     expect(rerunCommand('test', '/home/example.org/host_agent', true)).toBe('sh /home/example.org/host_agent/deploy/install.sh test');
     expect(rerunCommand('test', '/home/example.org/host_agent', false)).toStartWith('sh install.sh test with the same --source or --kit');
     expect(rerunCommand('test', null, true)).toStartWith('sh install.sh test with the same --source or --kit');
+    // C8 S2 F2: install.sh's own line, quoted back exactly — and only that line.
+    const line = "cd '/root/my kits' && sh install.sh test --kit kit.tar.gz --kit-sha256 " + 'a'.repeat(64);
+    expect(rerunCommand('test', null, false, `${line}\n`)).toBe(line);
+    expect(rerunCommand('test', '/home/example.org/host_agent', true, `${line}\n`)).toBe('sh /home/example.org/host_agent/deploy/install.sh test');
+    for (const bad of ['', 'sh install.sh test\n', `${line}\n${line}\n`, `${line}\u001b[2J`, `rm -rf / ; ${line}`, `cd /root && sh ${'x'.repeat(5000)}`]) {
+      expect(invocationLine(bad), JSON.stringify(bad.slice(0, 40))).toBeNull();
+      expect(rerunCommand('test', null, false, bad)).toStartWith('sh install.sh test with the same --source or --kit');
+    }
   });
 });
 
@@ -2503,8 +2512,9 @@ describe('P2 in a whole run', () => {
     expect(w.out.join('\n')).not.toContain('converged');
     const at = w.out.findIndex(line => line.startsWith('needs your action ('));
     expect(w.out.slice(at)).toContain('  the vhost that serves example.org');
-    // A non-blocking needs-action item (the optional pairing by hand) is listed with it.
-    expect(w.out.slice(at)).toContain('  pair the agent with the work system (by hand)');
+    // C8 S2 F1: a stop shows only what stops it — an optional item (the pairing by hand) belongs to
+    // the run that gets through, and may name what this install has not created yet.
+    expect(w.out.slice(at)).not.toContain('  pair the agent with the work system (by hand)');
   });
 
   test('without a terminal nothing is answered for the operator (--yes resolves no decision): the blocking manual-only decision stays open', async () => {
@@ -4221,6 +4231,23 @@ describe('C6 campaign shape (Ubuntu 24.04 S1): a work system with NO publication
     expect(block.some(line => line.startsWith('      Why: the public APIs read the published data from MariaDB'))).toBe(true);
     expect(block.join('\n')).toContain('--decide host.mariadb=elsewhere');
     expect(block.join('\n')).toContain('#init-host-mariadb');
+    // C8 S2 F2: a stop before any question asked nothing — no "need your decision", the report once,
+    // and only the prerequisite under "needs your action" (no optional item naming an uncreated account).
+    const all = [...w.out, ...w.err].join('\n');
+    expect(all).not.toContain('need your decision');
+    expect(all).not.toContain('the report with your answers');
+    expect(w.err.some(line => line.startsWith('provision init: once these are done, init asks about: '))).toBe(true);
+    expect(block.filter(line => /^ {2}\S/.test(line))).toEqual(['  MariaDB is not installed on this server']);
+  });
+
+  test('C8 S2 F2: the stop quotes the operator\'s own install.sh line (stage/invocation) as the command to run again', async () => {
+    const w = withoutMariadb();
+    const line = "cd /root && sh install.sh test --kit 'my kit.tar.gz' --kit-sha256 " + 'b'.repeat(64);
+    w.host.seedFile(`${INIT}/test/stage/invocation`, `${line}\n`, 0o600);
+    w.prompter = scriptedPrompter(operator(w));
+    expect(await init(w, firstRun(w, NO_DATABASES as DraftDeclaration))).toBe(EXIT.REFUSED);
+    expect(w.err.some(line2 => line2.endsWith(`then run: ${line}`))).toBe(true);
+    expect([...w.out, ...w.err].join('\n')).not.toContain('with the same --source or --kit');
   });
 
   test('C7: a MariaDB that is installed but stopped is told apart: the command starts it', async () => {
@@ -4342,10 +4369,16 @@ describe('C6: the shared media root under a home the agent cannot enter (0750) �
     const block = w.out.slice(at);
     expect(block).toContain(`  let the agent read the media directory ${MEDIA}`);
     expect(block).toContain('      $ setfacl -m u:test_agent:x /home/ded_museo');
-    expect(block.join('\n')).toContain('Media mount as BLOCKED (absent)');
+    expect(block.join('\n')).toContain('the agent cannot check that directory for the work system');
     expect(block).toContain('      what this means and how to fix it: https://dedalo.dev/docs/v7/install/publication_host_troubleshooting/#init-account-media-access');
-    // The account did not exist when the host was read: the permission bits are exact, the kernel is not asked.
-    expect(w.host.accessCalls.filter(call => call.user === 'test_agent')).toEqual([]);
+    // C8 S2 F1: the account did not exist when the host was read — the report before Apply prints NO
+    // setfacl line naming it (setfacl answered "Invalid argument"), and says when the lines come.
+    // The end of the run is judged on the host this run left: the account exists, the kernel is
+    // asked as it (here it still says no), and the lines are printed.
+    const before = w.out.slice(0, at).join('\n');
+    expect(before).not.toContain('setfacl -m u:test_agent');
+    expect(before).toContain('the account test_agent does not exist yet: this install creates it');
+    expect(w.host.accessCalls.filter(call => call.user === 'test_agent').length).toBeGreaterThan(0);
     // C7 S1 F4: the WEB SERVER's account is judged too — it serves the media files and stats the markers.
     expect(block).toContain(`  let the web server reach the media directory ${MEDIA}`);
     expect(block).toContain(`      $ setfacl -m u:${WEB_ACCOUNT}:x /home/ded_museo`);

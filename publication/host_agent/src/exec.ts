@@ -851,8 +851,19 @@ function engineJoinArgv(group: string, user: string, installAccounts: readonly s
   return [ENGINE_USERMOD, '-aG', name, account];
 }
 
-/** coreutils' test, by absolute path (the child runs with no PATH lookup of ours). */
+/**
+ * The two programs accessAs runs AS the identity, by absolute path (the child runs with no PATH
+ * lookup of ours). Neither is asked a permission question: each does the operation, and the
+ * KERNEL answers it (C8 campaign 2026-11-30, S3 F1). `test -x`/`test -r` were — and on Ubuntu
+ * 26.04, whose coreutils is uutils, test judges -r/-w/-x from the permission bits and the real
+ * uid/gid alone: an access list (the setfacl lines init prints) never counted, so a granted agent
+ * stayed "needs your action" on every re-run.
+ *   search: `test -e <dir>/.` — the lookup of `.` INSIDE <dir> is path resolution through it,
+ *           which the kernel allows only with search permission on <dir> (ACL included);
+ *   list:   `ls -A -- <dir>/.` — the same lookup, then <dir> opened and read.
+ */
 export const ACCESS_TEST = '/usr/bin/test';
+export const ACCESS_LIST = '/usr/bin/ls';
 
 /**
  * accessAs's argv (exec_contract.ts AccessRequest): every name and the path judged first. The
@@ -871,10 +882,7 @@ export function accessAsArgv(request: AccessRequest): string[] {
     provisionName(group),
     ...groups.flatMap(name => ['-G', provisionName(name)]),
     '--',
-    ACCESS_TEST,
-    ...(need === 'list' ? ['-r', target, '-a'] : []),
-    '-x',
-    target,
+    ...(need === 'list' ? [ACCESS_LIST, '-A', '--', `${target}/.`] : [ACCESS_TEST, '-e', `${target}/.`]),
   ];
 }
 

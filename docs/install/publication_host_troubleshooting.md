@@ -364,7 +364,11 @@ setfacl -m u:museum_org_agent:rx /srv/dedalo/museum/dedalo/media/.publication/pu
 ```
 
 Run them, then run init again or press **Probe media** in the panel. init asks the system as
-the agent's account, so it sees the grant and lists the item as already right. The other way,
+the agent's account, so it sees the grant and lists the item as already right: the system's
+own answer counts, access lists included, never the mode bits alone. On a first install the
+agent's account does not exist yet, so init prints no `setfacl` line for it before it creates
+the account: it says the account does not exist yet, and prints the lines at the end of the
+run that creates it. The other way,
 adding the agent's account to the directory's group (`usermod -aG <group> <agent account>`,
 then restart the agent's service), also works, but the agent then reads everything that
 group reads, and writes where the group may: a shared media directory must stay read-only to
@@ -705,7 +709,14 @@ another option for the decision the line names, or do that item by hand first.
 anything is done*: nothing was changed. A decision: answer each with the `--decide` line
 printed under it, or run init on a terminal. An action: something only you can do (an
 unsupported system, a missing virtual host): do what its commands say, then run the command
-init prints after `then:`. Each named item has its own entry above.
+init prints after `then run:`. Each named item has its own entry above.
+
+When the run stops for an action before it asked anything, it lists only those actions, then
+*once these are done, init asks about: …*: those questions come in the run that follows, with
+no `--decide` needed. The command after `then run:` is your own `install.sh` command, quoted
+as you typed it, with the directory you ran it from (`cd /root && sh install.sh museum_org
+--kit …`). Copy it whole. Once the agent code is installed, it is the installed `install.sh`,
+which needs no kit.
 
 #### `refused.declined` {#init-refused-declined}
 
@@ -744,7 +755,7 @@ again.
 | init refuses with *start init through deploy/install.sh* | it was started by hand, with an environment, a working directory or flags `install.sh` never uses | start it through `install.sh`, never with `bun …/cli.ts init` |
 | init refuses: an unfinished run | the journal shows a change that began and did not end (a power cut, `kill`) | run it again with `-- --resume` |
 | init refuses: *these need your decision before anything is done* | `--yes` never answers a decision | answer each with `-- --decide <item-id>=<option>` (the line under each one names it), or run it on a terminal |
-| init stops: *these need your action before anything is done* | a blocking item can only be done by hand (an unsupported system, a missing vhost…); nothing was changed | do what each item's commands say, then run the command init prints after `then:` |
+| init stops: *these need your action before anything is done* | a blocking item can only be done by hand (an unsupported system, a missing vhost…); nothing was changed | do what each item's commands say, then run the command init prints after `then run:` (your own `install.sh` command, quoted) |
 | init says *no option is recommended (…): type a number* | the decision recommends none of its options (several virtual hosts and no single TLS one, or a work system service whose `EnvironmentFile` init never reads), so Enter alone takes nothing | read why under `No option is recommended:`, then type the number of the option you want ([how a decision is asked](publication_host_one_machine.md#how-a-decision-is-asked)) |
 | init asks *type yes to confirm, anything else to go back* | the option you chose edits a file of yours, removes a secret or replaces a pairing | type `yes` to take it; anything else prints *not confirmed: nothing was chosen* and shows the choices again |
 | `declaration.vhost`: *only redirects claim it* | every virtual host named after the domain only redirects (the `:80` block certbot writes); the TLS one is missing | create the TLS virtual host (certbot does), then run init again ([the site's virtual host](publication_host_init.md#the-sites-virtual-host)) |

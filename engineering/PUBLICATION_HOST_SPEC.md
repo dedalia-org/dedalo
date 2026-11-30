@@ -981,9 +981,12 @@ stdin only — the two read-only doors of init's last screen, below, the two `SH
 doors, below them, the three doors through which init creates the databases and the APIs'
 account itself (two that read, one that changes MariaDB), below those, the sweep of the option directories a killed run left, and the read-only
 `accessAs` door — `/usr/sbin/runuser -u <agent account> -g <group> [-G <group>]… -- /usr/bin/test
-[-r <dir> -a] -x <dir>`: whether the agent's own identity can pass or list one directory of a
-shared media root, asked of the kernel so that an ACL counts (`init/media_access.ts`,
-`account.media_access`)). The two sets are disjoint (`publication/host_agent/tests/init_exec.test.ts`); the
+-e <dir>/.` (pass) or `… -- /usr/bin/ls -A -- <dir>/.` (list): whether that identity can pass or
+list one directory of a shared media root. The program DOES the lookup and the read, so the
+kernel answers and an ACL counts — never `test -x`/`-r`, which uutils' test (Ubuntu 26.04's
+coreutils) answers from the permission bits alone (C8 campaign S3 F1: a granted agent stayed
+"needs your action" on every re-run) (`init/media_access.ts`, `account.media_access`,
+`account.media_web_access`)). The two sets are disjoint (`publication/host_agent/tests/init_exec.test.ts`); the
 counts here are held to the code (`publication/host_agent/tests/spec_privileges.test.ts`). The
 `provision apply`'s fapolicyd ops (§9.11) have their own closed set, `fapolicydExec()`: `systemctl
 is-active --quiet fapolicyd.service`, `fagenrules --load`, `fapolicyd-cli --update` and `systemctl
@@ -1848,8 +1851,15 @@ the dry-run state). Each typed decision carries the hint line *type the option: 
 your files or the whole host, so Enter takes nothing*; the count line ends `…, N need your
 action`. After acting, `renderNeedsAction` lists the manual items left with their facts and
 commands, then `then re-run: <command>` (`rerunCommand`: `sh <agent_dir>/deploy/install.sh
-<instance>` once `rerun.env` exists, else the first run's `install.sh <instance>` with its
-`--source` or `--kit`).
+<instance>` once `rerun.env` exists, else the operator's own command quoted back: install.sh
+writes it into the stage as `invocation` — one line, `cd <dir> && sh <script> <args…>`, each
+word shell-quoted, `--dry-run`/`--questions` after `--` left out — and `invocationLine` takes it
+only as that one bounded line without control characters; anything else falls back to naming
+the first command, never printing it). A stop before the first question (a prerequisite only
+the operator provides) shows only those prerequisites, then *once these are done, init asks
+about: …* — never *need your decision*, since nothing was asked — and prints the report again
+only when the operator answered something. Gates: `tests/init_run.test.ts` (C7/C8 S2 F2),
+`tests/init_install_sh.test.ts` (`invocation_text` round-trip through sh).
 
 Gates: `publication/host_agent/tests/init_decision_class.test.ts` (the classification),
 `tests/init_tty.test.ts` (Enter takes the default, Enter refused for a typed one),

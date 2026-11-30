@@ -81,6 +81,7 @@ INSTALL_LOCK_NAME=install.lock
 EL_MAJOR_FLOOR=9
 BUN_KERNEL_FLOOR=5.1
 RERUN_ENV_NAME=rerun.env
+INVOCATION_NAME=invocation
 INSTANCE_RE='^[a-z][a-z0-9_]{1,31}$'
 PIN_RE='^[0-9]+\.[0-9]+\.[0-9]+$'
 TABLE_PIN_RE='^# bun-v[0-9]+\.[0-9]+\.[0-9]+$'
@@ -571,6 +572,34 @@ trusted_chain() {
   done
 }
 
+# sh_quote <word>: the word as a shell reads it back unchanged (bare when it holds only safe
+# characters, else single-quoted with each ' written '\'').
+sh_quote() {
+  case $1 in
+    '' | *[!A-Za-z0-9._/=:@+,-]*) printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")" ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
+# invocation_text <cwd> <script> <args...>: the command that ran this install as ONE line a root
+# shell runs again from anywhere — `cd <cwd> && sh <script> <args...>`. After `--`, --dry-run and
+# --questions are left out (the line is for the run that changes the host). init quotes it as its
+# re-run command until rerun.env exists (init/constants.ts INVOCATION_NAME).
+invocation_text() {
+  _cwd=$1
+  shift
+  printf 'cd %s && sh' "$(sh_quote "$_cwd")"
+  _after=''
+  for _word in "$@"; do
+    if [ -n "$_after" ]; then
+      case $_word in --dry-run | --questions) continue ;; esac
+    fi
+    [ "$_word" != -- ] || _after=1
+    printf ' %s' "$(sh_quote "$_word")"
+  done
+  printf '\n'
+}
+
 usage() {
   die 'usage: sh deploy/install.sh <instance> [--source <dir> | --kit <kit.tar.gz> [--kit-sha256 <sha256>]] [--draft <file>] [--offline <bun zip> [<SHASUMS256.txt>]] [--mirror <https base url>] [--source-digest <sha256>] [-- <init flags>]'
 }
@@ -581,6 +610,7 @@ main() {
   umask 077
   refuse_host "$(id -u)" "$(uname -s)"
   [ $# -ge 1 ] || usage
+  INVOCATION=$(invocation_text "$(pwd -P)" "$0" "$@") || exit 3
   INSTANCE=$1
   shift
   printf '%s\n' "$INSTANCE" | grep -Eq "$INSTANCE_RE" || die "instance '$INSTANCE' must match $INSTANCE_RE"
@@ -667,6 +697,7 @@ main() {
   rm -rf "$STAGE" || die "cannot clear $STAGE"
   mkdir -m 0700 "$STAGE" || die "cannot create $STAGE"
   if ! : >"$STAGE/$EMPTY_BUNFIG_NAME" || ! chmod 0600 "$STAGE/$EMPTY_BUNFIG_NAME"; then die 'cannot write the empty bunfig'; fi
+  if ! printf '%s\n' "$INVOCATION" >"$STAGE/$INVOCATION_NAME" || ! chmod 0600 "$STAGE/$INVOCATION_NAME"; then die 'cannot write the invocation'; fi
 
   if [ -n "$DRAFT" ]; then
     if [ -L "$DRAFT" ] || [ ! -f "$DRAFT" ]; then die "--draft $DRAFT must be a regular file (not a symlink)"; fi

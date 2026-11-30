@@ -84,6 +84,14 @@ export const STAGE_DIR_NAME = 'stage';
  * inherited lock on the same file would refuse init itself.
  */
 export const INSTALL_LOCK_NAME = 'install.lock';
+/**
+ * The operator's own install.sh command, as one line a root shell runs again from anywhere
+ * (`cd <dir> && sh <script> <args…>`, each word shell-quoted; `--dry-run`/`--questions` after
+ * `--` left out): written into the stage by install.sh (invocation_text) before the hand-over,
+ * read by run.ts rerunCommand while no rerun.env exists yet (C8 S2 F2: the re-run line named the
+ * first command instead of quoting it). root:root 0600.
+ */
+export const INVOCATION_NAME = 'invocation';
 /** The re-run trampoline file (spec §1.1 step 2): `BUN=` and `AGENT=` lines, root:root 0600. */
 export const RERUN_ENV_NAME = 'rerun.env';
 /** Root copies of the source's templates kept for re-runs without --source (spec §1.2). */
