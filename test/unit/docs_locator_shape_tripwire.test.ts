@@ -257,10 +257,6 @@ const RESULT_ALLOWLIST: Record<string, Entry> = {
 	// FROZEN DEBT below: pages the 2026-08 correctness pass did not reach. Each still
 	// prints a v1 envelope for a CURRENT engine endpoint and must be rewritten to
 	// {ok, request_id, data, notices, error}. Counts may only FALL.
-	'docs/core/request_config_examples.md': {
-		max: 1,
-		reason: 'frozen debt: the create-record example still prints the v1 {result,msg,errors}',
-	},
 	'docs/api/sqo.md': {
 		max: 1,
 		reason: 'frozen debt: the mixed-section search example wraps in v1 result',
@@ -269,46 +265,10 @@ const RESULT_ALLOWLIST: Record<string, Entry> = {
 		max: 1,
 		reason: 'frozen debt: the list payload example wraps context/data in a v1 result',
 	},
-	'docs/core/components/component_info.md': {
-		max: 3,
-		reason: 'frozen debt: the widget response + two failure examples are v1 envelopes',
-	},
-	'docs/core/components/component_info_cookbook.md': {
-		max: 3,
-		reason: 'frozen debt: the widget response + two failure examples are v1 envelopes',
-	},
-	'docs/administration/ai/assistant/install.md': {
-		max: 2,
-		reason: 'frozen debt: the agent_models health-check + its failure line are v1 envelopes',
-	},
 	'docs/administration/ai/assistant/cookbook.md': {
-		max: 2,
+		max: 1,
 		reason:
-			'frozen debt: one v1 envelope, plus a NESTED per-op `result` the depth-blind rule counts',
-	},
-	'docs/api/rqo.md': {
-		max: 1,
-		reason: 'frozen debt: the create example prints {"result":"128"} — v1 AND a string address',
-	},
-	'docs/development/tools/reference/tool_posterframe.md': {
-		max: 1,
-		reason: 'frozen debt: the posterframe success response is a v1 envelope',
-	},
-	'docs/development/tools/reference/tool_hierarchy.md': {
-		max: 2,
-		reason: 'frozen debt: the repair success + failure responses are v1 envelopes',
-	},
-	'docs/development/tools/reference/tool_update_cache.md': {
-		max: 1,
-		reason: 'frozen debt: the cache-rebuild response is a v1 envelope',
-	},
-	'docs/development/tools/reference/tool_import_files.md': {
-		max: 1,
-		reason: 'frozen debt: the import response is a v1 envelope',
-	},
-	'docs/development/tools/reference/tool_propagate_component_data.md': {
-		max: 1,
-		reason: 'frozen debt: the propagate response is a v1 envelope',
+			'a NESTED per-op `result` the depth-blind rule counts (its v1 envelope was rewritten, RCX-218)',
 	},
 	'docs/development/tools/reference/tool_import_dedalo_csv.md': {
 		max: 1,
@@ -502,20 +462,10 @@ describe('docs locator/storage/envelope shape tripwire', () => {
 		expect(Object.keys(RELATIONS_ALLOWLIST)).toEqual([]);
 		expect(Object.keys(RESULT_ALLOWLIST).sort()).toEqual([
 			'docs/administration/ai/assistant/cookbook.md',
-			'docs/administration/ai/assistant/install.md',
-			'docs/api/rqo.md',
 			'docs/api/sqo.md',
 			'docs/core/areas/area_thesaurus.md',
-			'docs/core/components/component_info.md',
-			'docs/core/components/component_info_cookbook.md',
-			'docs/core/request_config_examples.md',
 			'docs/core/sections/section_list.md',
-			'docs/development/tools/reference/tool_hierarchy.md',
 			'docs/development/tools/reference/tool_import_dedalo_csv.md',
-			'docs/development/tools/reference/tool_import_files.md',
-			'docs/development/tools/reference/tool_posterframe.md',
-			'docs/development/tools/reference/tool_propagate_component_data.md',
-			'docs/development/tools/reference/tool_update_cache.md',
 			'docs/diffusion/publication_api/publication_api.md',
 			'docs/install/production.md',
 		]);
