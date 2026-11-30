@@ -835,6 +835,7 @@ function sentinelStatus(world: World): string | null {
 type Health = ReturnType<Engine['health']['buildHealthPayload']>;
 
 function assertHealth(
+	e: Engine,
 	health: Health,
 	journal: RunJournal,
 	expected: { on_target: boolean; result: 'ok' | 'error' },
@@ -846,7 +847,9 @@ function assertHealth(
 			run_id: journal.run_id,
 			state: journal.state,
 			target: journal.to.release,
-			owns_boot: journal.phases.some((phase) => phase.step.kind === 'code'),
+			// The engine's OWN rule (RCX-301): a drill-side copy of it drifted once
+			// (RCD-11 made every terminal run own no boot) and hid RUN 3 behind a red.
+			owns_boot: e.production.runFactsOf(journal)?.owns_boot,
 			on_target: expected.on_target,
 		},
 		`${label}: /health update_run reads the run as it is`,
@@ -1081,6 +1084,7 @@ async function legOntologyMinRefusal(c: Context): Promise<void> {
 	equal(sentinelStatus(world), null, 'RUN 1: no code sentinel (nothing swapped)');
 	equal(await runLockHolders(e), 0, 'RUN 1: the UPDATE_RUN lock is released');
 	assertHealth(
+		e,
 		readJson<Health>(healthFile(world, 'run1')),
 		journal,
 		{ on_target: false, result: 'ok' },
@@ -1136,6 +1140,7 @@ async function killMidRung(c: Context, runId: string): Promise<void> {
 	equal(a.child.exitCode, null, 'RUN 2: child A is alive, parked inside the rung');
 	equal(await runLockHolders(e), 1, 'RUN 2 (parked): child A holds the UPDATE_RUN lock');
 	assertHealth(
+		e,
 		readJson<Health>(healthFile(world, 'a')),
 		journal,
 		{ on_target: true, result: 'ok' },
@@ -1185,6 +1190,7 @@ async function legWalkKillResume(c: Context): Promise<RunJournal> {
 	equal(sentinelStatus(world), 'pending', 'RUN 2: the swap left a pending sentinel');
 	equal(await runLockHolders(e), 0, 'RUN 2: the dying process released the lock');
 	assertHealth(
+		e,
 		readJson<Health>(healthFile(world, 'run2_start')),
 		journal,
 		{ on_target: false, result: 'ok' },
@@ -1287,7 +1293,7 @@ async function legWalkKillResume(c: Context): Promise<RunJournal> {
 	equal(sentinelStatus(world), 'confirmed', 'RUN 2: the sentinel is confirmed only after VERIFIED');
 	check(!maintenanceFlag(world), "RUN 2: maintenance restored to the operator's (off)");
 	equal(await runLockHolders(e), 0, 'RUN 2: lock released');
-	assertHealth(b.health, journal, { on_target: true, result: 'ok' }, 'RUN 2 (child B)');
+	assertHealth(e, b.health, journal, { on_target: true, result: 'ok' }, 'RUN 2 (child B)');
 
 	// B2 (fixed 2026-10-30): each schema phase applies its OWN release's files —
 	// 7.1.0's incompatible file runs in '7.1.0 schema', after the 7.1.0 ontology step.
@@ -1378,7 +1384,7 @@ async function legNeedsDbRestore(c: Context): Promise<void> {
 		'RUN 3: the sentinel says needs_restore — no supervisor rolls back',
 	);
 	equal(await runLockHolders(e), 0, 'RUN 3: lock released');
-	assertHealth(result.health, journal, { on_target: true, result: 'ok' }, 'RUN 3 (child C)');
+	assertHealth(e, result.health, journal, { on_target: true, result: 'ok' }, 'RUN 3 (child C)');
 
 	// D-2 after the stop (B3/B4, fixed 2026-10-30): a new run is refused until a
 	// human closes the run with the report's own step 4 (`bun run update abort`).
