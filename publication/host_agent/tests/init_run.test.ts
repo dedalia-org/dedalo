@@ -2165,6 +2165,126 @@ describe('the kit install.sh was given: offered for removal once the install con
     expect(w.err.join('\n')).toContain('it is a symbolic link');
   });
 
+  // Review febefad040 F4: install.sh's own fapolicyd rule file (the staged Bun: every file) was
+  // withdrawn by the LAST statement of the happy path — after the kit question and the last
+  // screen. Ctrl-C at that question (exit 130) or a throw from the screen left it loaded, naming
+  // a stage directory that no longer exists.
+  describe("the guided install's own fapolicyd rule file goes however a converged run ends", () => {
+    const INIT_RULES = '/etc/fapolicyd/rules.d/40-dedalo-pubhost-init-test.rules';
+    const INIT_RULES_TEXT = `# dedalo-fapolicyd-rules: pubhost-init-test\nallow perm=execute all : dir=${STAGE}/bun/\nallow perm=open dir=${STAGE}/bun/ : all\n`;
+    const WITHDRAWN = `provision init: removed ${INIT_RULES} (the rule that let the staged Bun of this install run: the stage is gone) and fapolicyd read its rules again`;
+    /** A first run on a host where install.sh wrote its rule file and fapolicyd loaded it. */
+    function staged(): World {
+      const w = makeWorld();
+      w.host.seedFile(KIT, KIT_BYTES, 0o600);
+      w.host.seedFile(INIT_RULES, INIT_RULES_TEXT);
+      w.host.fapolicydExec.fapolicydRulesLoad();
+      w.host.calls.length = 0;
+      useOperator(w);
+      return w;
+    }
+    const loadsAfterRemoval = (w: World): boolean => {
+      const removed = w.host.calls.indexOf(`removeOperatorFile ${INIT_RULES}`);
+      return removed !== -1 && w.host.calls.indexOf('fagenrules --load', removed) > removed;
+    };
+
+    test('the happy path: withdrawn LAST, after the kit question and the last screen (this process is that Bun)', async () => {
+      const w = staged();
+      expect(await init(w, firstRun(w, DRAFT, kitArgs()))).toBe(EXIT.OK);
+      expect(w.host.lstat(INIT_RULES)).toBeNull();
+      expect(w.host.fapolicydDaemon.loaded.has(INIT_RULES)).toBe(false);
+      expect(w.out.at(-1)).toBe(WITHDRAWN);
+      expect(w.out.filter(line => line === WITHDRAWN)).toHaveLength(1);
+      expect(w.out.indexOf(WITHDRAWN)).toBeGreaterThan(w.out.indexOf(`removed the kit ${KIT}`));
+    });
+
+    test('Ctrl-C at the kit question: exit 130, the rule file withdrawn and fapolicyd told all the same; the kit kept; what is said is true of a run that HAD converged', async () => {
+      const w = staged();
+      const scripted = scriptedPrompter(operator(w));
+      w.prompter = {
+        ...scripted,
+        confirm: async (question: string) => {
+          if (question.includes(`Remove the kit ${KIT}`)) throw new Interrupted();
+          return scripted.confirm(question);
+        },
+      };
+      expect(await init(w, firstRun(w, DRAFT, kitArgs()))).toBe(EXIT.INTERRUPTED);
+      expect(w.host.lstat(INIT_RULES)).toBeNull();
+      expect(w.host.fapolicydDaemon.loaded.has(INIT_RULES)).toBe(false);
+      expect(loadsAfterRemoval(w)).toBe(true);
+      expect(w.out).toContain(WITHDRAWN);
+      expect(w.host.lstat(KIT)?.type).toBe('file');
+      // The install is done: the declaration is written, the stage gone, the lock released.
+      expect(w.host.lstat(w.layout.declarationPath)?.type).toBe('file');
+      expect(w.host.lstat(STAGE)).toBeNull();
+      expect(w.host.lockIo.heldBySelf(instanceLockPath(INIT, 'test'))).toBeNull();
+      expect(w.err).toEqual([
+        'provision init: STOPPED — you pressed Ctrl-C at a question. The install had already converged and nothing of it was undone; the kit was left in place and the last screen was not printed.',
+        'provision init: run the same command again to see the last screen: init reads this server again and changes nothing that is right.',
+      ]);
+      expect(w.err.join('\n')).not.toContain('Nothing was changed after that point');
+      expect(decodeJournal(w.host.body(JOURNAL) ?? '').records.at(-1)).toMatchObject({
+        item: INTERRUPTED_ITEM,
+        detail: { reason: 'stopped by the operator (Ctrl-C) at the question about the kit: the install had converged' },
+      });
+    });
+
+    test('a throw after the stage was removed (here: the output refuses a line of the end): FAILED as before, and the rule file is withdrawn all the same', async () => {
+      const w = staged();
+      const code = await runInit(firstRun(w, DRAFT, kitArgs()), {
+        out: line => {
+          if (line === "provision init: instance 'test' converged") throw new Error('the terminal went away');
+          w.out.push(line);
+        },
+        err: line => w.err.push(line),
+        world: () => w.world,
+      });
+      expect(code).toBe(EXIT.FAILED);
+      expect(w.err.at(-1)).toBe('provision init: FAILED: the terminal went away');
+      expect(w.host.lstat(INIT_RULES)).toBeNull();
+      expect(loadsAfterRemoval(w)).toBe(true);
+      expect(w.out).toContain(WITHDRAWN);
+    });
+
+    test('a withdrawal that itself fails on the way out never replaces what ended the run: 130 stays 130, and the file and the command are named', async () => {
+      const w = staged();
+      const scripted = scriptedPrompter(operator(w));
+      w.prompter = {
+        ...scripted,
+        confirm: async (question: string) => {
+          if (question.includes(`Remove the kit ${KIT}`)) throw new Interrupted();
+          return scripted.confirm(question);
+        },
+      };
+      const io = w.world.io;
+      (w.world as { io: InitWorld['io'] }).io = new Proxy(io, {
+        get(target, name: string) {
+          if (name === 'removeOperatorFile') {
+            return (path: string, digest: string) => {
+              if (path === INIT_RULES) throw new Error('EROFS: read-only file system');
+              return target.removeOperatorFile(path, digest);
+            };
+          }
+          const value = Reflect.get(target, name);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+      expect(await init(w, firstRun(w, DRAFT, kitArgs()))).toBe(EXIT.INTERRUPTED);
+      expect(w.err[0]).toBe(
+        `provision init: ${INIT_RULES} (the rule that let the staged Bun of this install run) could not be removed: EROFS: read-only file system. Remove it: rm ${INIT_RULES} && fagenrules --load`,
+      );
+      expect(w.err[1]).toContain('STOPPED — you pressed Ctrl-C');
+    });
+
+    test('a run that did NOT converge keeps the rule file: its next run is that Bun again', async () => {
+      const w = staged();
+      w.prompter = scriptedPrompter({ interactive: false });
+      expect(await init(w, firstRun(w, DRAFT, ['--yes', ...kitArgs()]))).toBe(EXIT.REFUSED);
+      expect(w.host.body(INIT_RULES)).toBe(INIT_RULES_TEXT);
+      expect(w.host.calls).not.toContain('fagenrules --load');
+    });
+  });
+
   test('a run that does not converge offers nothing', async () => {
     const w = makeWorld();
     w.host.seedFile(KIT, KIT_BYTES, 0o600);

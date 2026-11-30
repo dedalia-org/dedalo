@@ -150,7 +150,8 @@ it itself, in two steps, and **nothing is done by hand**:
    directory is root's, mode `0700`, all the way up from `/`, so no other account reaches that
    Bun; `install.sh` checks it and writes nothing otherwise. No file is added to fapolicyd's
    trust database. Once init converged it removes the stage and this rule file, and has
-   fapolicyd read its rules again (`fagenrules --load`); its last line says so. A re-run uses
+   fapolicyd read its rules again (`fagenrules --load`); its last line says so. It does so
+   however the run ends after that point, also when you press Ctrl-C at its last question. A re-run uses
    the installed Bun, which runs by the instance's rule file (step 2), never by this one. If
    fapolicyd denies that Bun on a re-run, `install.sh` looks at the instance's rule file. When
    the file is there, fapolicyd had not loaded it: `install.sh` restarts fapolicyd, checks

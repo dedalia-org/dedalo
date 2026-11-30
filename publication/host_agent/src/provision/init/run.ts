@@ -67,7 +67,8 @@ import {
 import type { BunAsset, GrantsRequest } from '../exec_contract';
 import { flockIo } from '../flock';
 import type { AgentLayout, HostDeclaration } from '../layout';
-import { canonicalDeclaration, DEFAULT_PATHS, PUBHOST_GROUP } from '../layout';
+import { canonicalDeclaration, DEFAULT_PATHS, initFapolicydRulesName, PUBHOST_GROUP } from '../layout';
+import { fapolicydRulesPath } from '../fapolicyd_rules';
 import type { LockHandle, LockState } from '../lock';
 import {
   acquireHostLockSync,
@@ -1508,7 +1509,8 @@ export const INTERRUPTED_ITEM = 'init.interrupted';
  * gets one more record saying where the run stopped (a dry run has no journal and changed
  * nothing). Exit 130.
  */
-function interrupted(journal: Journal | null, deps: Pick<InitDeps, 'err'>): number {
+function interrupted(journal: Journal | null, deps: Pick<InitDeps, 'err'>, converged: boolean): number {
+  if (converged) return interruptedAfterConverging(journal, deps);
   const reason = 'stopped by the operator (Ctrl-C) at a question: nothing was changed after this point';
   let journaled = journal !== null;
   try {
@@ -1525,9 +1527,26 @@ function interrupted(journal: Journal | null, deps: Pick<InitDeps, 'err'>): numb
   return EXIT.INTERRUPTED;
 }
 
+/**
+ * Ctrl-C at the one question asked AFTER the install converged (the kit's removal): the install
+ * is done and stays done, and what the run still owed the host — its own fapolicyd rule file —
+ * was withdrawn on the way out (runInit's `finally`), so "nothing was changed after that point"
+ * would not be true here. Said as it is. Exit 130.
+ */
+function interruptedAfterConverging(journal: Journal | null, deps: Pick<InitDeps, 'err'>): number {
+  try {
+    journal?.append(INTERRUPTED_ITEM, 'noop', { reason: 'stopped by the operator (Ctrl-C) at the question about the kit: the install had converged' });
+  } catch {
+    // The journal is a record, never a condition of stopping.
+  }
+  deps.err('provision init: STOPPED — you pressed Ctrl-C at a question. The install had already converged and nothing of it was undone; the kit was left in place and the last screen was not printed.');
+  deps.err('provision init: run the same command again to see the last screen: init reads this server again and changes nothing that is right.');
+  return EXIT.INTERRUPTED;
+}
+
 /** How a run that threw ends: stopped by the operator, refused (its lines and where to read more), or failed. */
-function failureExit(error: unknown, deps: Pick<InitDeps, 'err'>, journal: Journal | null): number {
-  if (error instanceof Interrupted) return interrupted(journal, deps);
+function failureExit(error: unknown, deps: Pick<InitDeps, 'err'>, journal: Journal | null, converged = false): number {
+  if (error instanceof Interrupted) return interrupted(journal, deps, converged);
   if (error instanceof Refusal) {
     for (const line of [...error.lines, refusalHelp(error.id)]) deps.err(sanitizeLine(line));
     return error.code;
@@ -1545,6 +1564,24 @@ function failureExit(error: unknown, deps: Pick<InitDeps, 'err'>, journal: Journ
 function withdrawInstallerRules(world: InitWorld, instance: string, sinks: Sinks): void {
   const withdrawn = removeInstallerFapolicydRules({ instance, io: world.io, lstat: path => world.fs.lstat(path) });
   if (withdrawn !== null) sinks.out(`provision init: ${withdrawn}`);
+}
+
+/**
+ * The same, on the way out of a run that is ENDING ANOTHER WAY (Ctrl-C at the kit question, a
+ * throw from the last screen): the rule goes all the same, and a failure to remove it is said
+ * and never replaces what ended the run.
+ */
+function withdrawInstallerRulesOnTheWayOut(world: InitWorld, instance: string, sinks: Sinks): void {
+  try {
+    withdrawInstallerRules(world, instance, sinks);
+  } catch (error) {
+    const path = fapolicydRulesPath(initFapolicydRulesName(instance));
+    try {
+      sinks.err(`provision init: ${path} (the rule that let the staged Bun of this install run) could not be removed: ${error instanceof Error ? (error.message.split('\n')[0] ?? '') : String(error)}. Remove it: rm ${path} && fagenrules --load`);
+    } catch {
+      // The output law refused the line: what ended the run is still what is reported.
+    }
+  }
 }
 
 export async function runInit(argv: readonly string[], deps: InitDeps = initHostDeps()): Promise<number> {
@@ -1570,6 +1607,8 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
   let lock: LockHandle | null = null;
   // The run's journal, for the one catch that writes to it (Ctrl-C at a question).
   let journalOfRun: Journal | null = null;
+  // The install converged and its stage was removed: what a Ctrl-C after that point may truthfully say.
+  let converged = false;
   try {
     const world = deps.world();
     // 1. The footgun guards, before any other work.
@@ -1801,15 +1840,26 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
       return EXIT.REFUSED;
     }
     if (journal !== null) cleanupAfterSuccess({ initDir, io: world.io, lstat: path => world.fs.lstat(path) });
-    await offerKitRemoval(world, args, sinks, journal);
-    sinks.out(`provision init: instance '${args.instance}' ${runnable.length === 0 ? 'is right; nothing was changed' : 'converged'}`);
-    // 9. The last screen: the end is proved from outside.
-    printFinalScreen(world, sinks, computed, args, report, secrets, rerun());
-    // Last of all (this process is the staged Bun the rule lets run): the installer's own fapolicyd rule file.
+    // The install converged and the stage is gone. From here the installer's own fapolicyd rule
+    // file (install.sh's, for the staged Bun: every file) names a directory that no longer
+    // exists, and it is withdrawn HOWEVER the run ends (review febefad040 F4: it was the last
+    // statement of the happy path — Ctrl-C at the kit question, which exits 130, or a throw from
+    // the last screen left it loaded). Still last on the happy path: this process is that Bun.
+    converged = true;
+    let ended = false;
+    try {
+      await offerKitRemoval(world, args, sinks, journal);
+      sinks.out(`provision init: instance '${args.instance}' ${runnable.length === 0 ? 'is right; nothing was changed' : 'converged'}`);
+      // 9. The last screen: the end is proved from outside.
+      printFinalScreen(world, sinks, computed, args, report, secrets, rerun());
+      ended = true;
+    } finally {
+      if (!ended) withdrawInstallerRulesOnTheWayOut(world, args.instance, sinks);
+    }
     withdrawInstallerRules(world, args.instance, sinks);
     return EXIT.OK;
   } catch (error) {
-    return failureExit(error, deps, journalOfRun);
+    return failureExit(error, deps, journalOfRun, converged);
   } finally {
     lock?.release();
   }
