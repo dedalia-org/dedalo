@@ -25,6 +25,7 @@ import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	readdirSync,
 	readFileSync,
 	rmSync,
 	symlinkSync,
@@ -69,10 +70,36 @@ function fakeSystemctl(active: boolean): { bin: string; log: string } {
 	return { bin, log };
 }
 
+/**
+ * util-linux `flock` where the host has it (Linux, CI); on Darwin (none) a stand-in with the same
+ * semantics for the forms install.sh uses (`flock [-s|-x] [-n] <fd>`): perl's flock(2) on the
+ * INHERITED descriptor, so the lock sits on the shell's open file description and outlives the
+ * stand-in, exactly as with util-linux.
+ */
+const FLOCK_DIR = (() => {
+	if (Bun.which('flock', { PATH: '/usr/bin:/bin:/usr/sbin:/sbin' }) !== null) return null;
+	const bin = join(scratch, 'flock_bin');
+	mkdirSync(bin, { recursive: true });
+	writeFileSync(
+		join(bin, 'flock'),
+		`#!/bin/sh
+exec perl -MFcntl=:flock -e 'my ($m,$n,$fd)=(LOCK_EX,0); for (@ARGV) { if ($_ eq "-s") {$m=LOCK_SH} elsif ($_ eq "-x") {$m=LOCK_EX} elsif ($_ eq "-n") {$n=LOCK_NB} elsif (/^\\d+$/) {$fd=$_} else { die "flock stand-in: $_\n" } } open(my $h, ">>&=", $fd) or die "fd $fd: $!\n"; flock($h, $m|$n) ? exit 0 : exit 1' -- "$@"
+`,
+	);
+	chmodSync(join(bin, 'flock'), 0o755);
+	return bin;
+})();
+let holds = 0;
+
+/**
+ * Runs <body> with install.sh sourced in library mode. FAPOLICYD_HOLD_LOCK is a fresh file of the
+ * scratch tree per call (never /run), unless <body> sets its own after it.
+ */
 function lib(body: string, path = '/usr/bin:/bin:/usr/sbin:/sbin') {
-	const child = Bun.spawnSync(['sh', '-c', `set -- --lib; . "${INSTALL_SH}"; ${body}`], {
+	const hold = join(scratch, `hold_${holds++}.lock`);
+	const child = Bun.spawnSync(['sh', '-c', `set -- --lib; . "${INSTALL_SH}"; FAPOLICYD_HOLD_LOCK='${hold}'; ${body}`], {
 		cwd: scratch,
-		env: { PATH: path, HOME: scratch },
+		env: { PATH: FLOCK_DIR === null ? path : `${FLOCK_DIR}:${path}`, HOME: scratch },
 		stdout: 'pipe',
 		stderr: 'pipe',
 	});
@@ -193,9 +220,9 @@ describe('fapolicyd_gate', () => {
 		const gate = `${ROOTS_ALONE}FAPOLICYD_RULES_DIR='${rules}'; fapolicyd_gate 0 '${cache}' '${tree}' Darwin`;
 		// The file as it stands WHILE the run holds it (it is withdrawn when the run ends).
 		const run = lib(`${gate}; cat '${join(rules, `${FAPOLICYD_RULES_PREFIX}installer.rules`)}'`, `${fake.bin}:/usr/bin:/bin`);
-		expect(run.code).toBe(0);
+		expect(run.code, run.stderr).toBe(0);
 		expect(run.stderr).toContain('fapolicyd is running: wrote');
-		expect(run.stderr).toContain('for this run only');
+		expect(run.stderr).toContain('removed when the last run of it ends');
 		const real = (path: string) => lib(`cd '${path}' && pwd -P`).stdout.trim();
 		const text = run.stdout;
 		expect(text.startsWith('# dedalo-fapolicyd-rules: installer\n')).toBe(true);
@@ -412,6 +439,37 @@ describe("the bootstrap's rule file is withdrawn by the run that held it", () =>
 		expect(at.restarts()).toBe(1);
 	});
 
+	// Review 5efca2cddb..1f2927897d #2: the file is SHARED by every bootstrap run on the host. A second
+	// run that found it in place withdrew it as that run ended, under a first run still installing.
+	test('two runs: the one that ends first while the other still holds it leaves the file — the last one to end removes it', async () => {
+		const at = setup();
+		const hold = join(scratch, `shared_${serial++}.lock`);
+		const go = join(scratch, `go_${serial++}`);
+		const env = { PATH: FLOCK_DIR === null ? at.path : `${FLOCK_DIR}:${at.path}`, HOME: scratch };
+		// Run A: the gate, then an installer that runs until it is told to end.
+		const first = Bun.spawn(
+			['sh', '-c', `set -- --lib; . "${INSTALL_SH}"; FAPOLICYD_HOLD_LOCK='${hold}'; ${at.gate}; start_installer sh -c 'echo started; while [ ! -e "$1" ]; do sleep 0.05; done; test -e "$2" && echo still-held' installer '${go}' '${at.file}'`],
+			{ cwd: scratch, env, stdout: 'pipe', stderr: 'pipe' },
+		);
+		const reader = first.stdout.getReader();
+		const firstLine = new TextDecoder().decode((await reader.read()).value);
+		expect(firstLine).toBe('started\n');
+		// Run B: same host, same lock; finds the file in place, ends while A still installs.
+		const second = lib(`FAPOLICYD_HOLD_LOCK='${hold}'; ${at.gate}; start_installer sh -c 'exit 0'`, at.path);
+		expect(second.code).toBe(0);
+		expect(existsSync(at.file)).toBe(true);
+		expect(second.stderr).toContain(`fapolicyd: left ${at.file} in place — another run of this installer is still using it`);
+		expect(second.stderr).not.toContain('fapolicyd: removed');
+		// A ends: it is the last, it removes the file.
+		writeFileSync(go, '');
+		expect(await first.exited).toBe(0);
+		const rest = new TextDecoder().decode((await reader.read()).value ?? new Uint8Array());
+		expect(rest).toBe('still-held\n');
+		expect(existsSync(at.file)).toBe(false);
+		expect(await new Response(first.stderr).text()).toContain(`fapolicyd: removed ${at.file}`);
+		expect(readdirSync(at.rules)).toEqual([]); // no temporary of either run left behind
+	});
+
 	test('a withdrawal that fails never changes the status, and gives the two commands', () => {
 		const rules = dir('w_rules_fail');
 		const bin = dir('bin_fail');
@@ -437,7 +495,9 @@ describe("the bootstrap's rule file is withdrawn by the run that held it", () =>
 		expect(code.filter((line) => /scripts\/install\.ts" "\$@"/.test(line))).toEqual([
 			'start_installer "$BUN" --no-env-file --no-install --config="$CONFIG" "$SRC/scripts/install.ts" "$@"',
 		]);
-		expect(code.filter((line) => /^\s*(\[.*\|\| )?exec /.test(line)).length).toBe(1);
+		// The one exec that is not a program: the shared hold's descriptor (a redirection only).
+		expect(code.filter((line) => /^\s*exec \d+[<>]/.test(line))).toEqual(['\texec 7>>"$FAPOLICYD_HOLD_LOCK"']);
+		expect(code.filter((line) => /^\s*(\[.*\|\| )?exec (?!\d+[<>])/.test(line)).length).toBe(1);
 	});
 });
 

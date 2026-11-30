@@ -99,6 +99,14 @@ FAPOLICYD_RULES_DIR=/etc/fapolicyd/rules.d
 FAPOLICYD_RULES_PREFIX=40-dedalo-
 # Set by fapolicyd_gate once this run holds the bootstrap's rule file (fapolicyd_withdraw removes it).
 FAPOLICYD_HELD=
+# The rule file is SHARED by every bootstrap run on the host (one name, the same bytes): each run
+# that relies on it holds a SHARED flock on this file (descriptor 7, inherited by the installer it
+# starts) for its whole life, and a run withdraws the rule file only when it can turn that into an
+# EXCLUSIVE lock without waiting — no other run holds it. Review 5efca2cddb..1f2927897d #2: a
+# second run that merely found the file removed it as it ended, under the first run's feet.
+FAPOLICYD_HOLD_LOCK=/run/dedalo-installer-fapolicyd.lock
+# This run's own temporary file while it writes the rule file (never another run's).
+FAPOLICYD_TMP=
 
 die() {
 	printf 'install.sh: %s\n' "$*" >&2
@@ -525,7 +533,10 @@ fapolicyd_write_rules() {
 			|| die "$_file is not Dédalo's (its first line is not '# dedalo-fapolicyd-rules: $2'): left as it is — rename yours, then run again"
 		[ "$(cat "$_file")" != "$3" ] || return 1
 	fi
-	(umask 022 && printf '%s\n' "$3" >"$_file.new" && mv -f "$_file.new" "$_file") || die "cannot write $_file"
+	# A temporary of this run's own (another run may be writing the same file): never `$_file.new`.
+	FAPOLICYD_TMP=$(mktemp "$_file.XXXXXX") || die "cannot write $_file"
+	(chmod 0644 "$FAPOLICYD_TMP" && printf '%s\n' "$3" >"$FAPOLICYD_TMP" && mv -f "$FAPOLICYD_TMP" "$_file") || die "cannot write $_file"
+	FAPOLICYD_TMP=
 }
 
 # root_only_dir <dir>: <dir> — or, while it does not exist yet, the nearest directory above it —
@@ -577,6 +588,12 @@ fapolicyd_gate() {
 		fi
 	fi
 	_text=$(fapolicyd_rules_text installer "install.sh (the installer's bootstrap)" "$_runtimes" "$_trees") || exit 3
+	# This run relies on the file from here: a SHARED hold on FAPOLICYD_HOLD_LOCK, taken BEFORE the
+	# file is looked at (a run withdrawing it holds the lock exclusively until the file is gone; this
+	# one then writes it anew). flock is util-linux's (fapolicyd runs on EL only).
+	(: >>"$FAPOLICYD_HOLD_LOCK") 2>/dev/null || die "cannot open $FAPOLICYD_HOLD_LOCK"
+	exec 7>>"$FAPOLICYD_HOLD_LOCK"
+	flock -s 7 || die "cannot take a shared lock on $FAPOLICYD_HOLD_LOCK"
 	# From here the file is this run's to withdraw, however the run ends (fapolicyd_withdraw): the
 	# trap is armed BEFORE the write, so a write that dies half-way is still cleaned up.
 	FAPOLICYD_HELD=1
@@ -585,7 +602,7 @@ fapolicyd_gate() {
 	trap 'exit 143' TERM
 	trap 'exit 129' HUP
 	if fapolicyd_write_rules "$FAPOLICYD_RULES_DIR" installer "$_text"; then
-		say "fapolicyd is running: wrote $FAPOLICYD_RULES_DIR/${FAPOLICYD_RULES_PREFIX}installer.rules (Bun under $2 may run and open the release — by directory, no trust entry) and restarted fapolicyd to read it. It is for this run only: it is removed when the installer ends"
+		say "fapolicyd is running: wrote $FAPOLICYD_RULES_DIR/${FAPOLICYD_RULES_PREFIX}installer.rules (Bun under $2 may run and open the release — by directory, no trust entry) and restarted fapolicyd to read it. It is for this installer only: it is removed when the last run of it ends"
 		systemctl try-restart fapolicyd || die "fapolicyd did not restart with $FAPOLICYD_RULES_DIR/${FAPOLICYD_RULES_PREFIX}installer.rules — read why: systemctl status fapolicyd; fagenrules --check"
 	fi
 }
@@ -596,14 +613,20 @@ fapolicyd_gate() {
 # rule file (40-dedalo-instance-<i>.rules), and the next `sh install.sh` writes this one again —
 # so the run that held it removes it and has fapolicyd read its rules again, on every way out
 # (the EXIT trap fapolicyd_gate arms; INT, TERM and HUP exit through it). Only Dédalo's file (its
-# first line) is removed. It never fails the run: it executes while the shell is already
+# first line) is removed, and only by a run that can take FAPOLICYD_HOLD_LOCK exclusively (no
+# other run holds it shared: that run removes it as IT ends). It never fails the run: it executes while the shell is already
 # exiting, so what it could not do is said, with the two commands.
 fapolicyd_withdraw() {
 	[ -n "$FAPOLICYD_HELD" ] || return 0
 	FAPOLICYD_HELD=
 	_held=$FAPOLICYD_RULES_DIR/${FAPOLICYD_RULES_PREFIX}installer.rules
-	rm -f "$_held.new" 2>/dev/null || true
+	[ -z "$FAPOLICYD_TMP" ] || rm -f "$FAPOLICYD_TMP" 2>/dev/null || true
 	[ -e "$_held" ] || return 0
+	# Another run still relies on it (its shared hold): it is that run's to withdraw.
+	if ! flock -x -n 7 2>/dev/null; then
+		say "fapolicyd: left $_held in place — another run of this installer is still using it (the last one to end removes it)"
+		return 0
+	fi
 	[ "$(head -n 1 "$_held" 2>/dev/null)" = '# dedalo-fapolicyd-rules: installer' ] || return 0
 	if rm -f "$_held" 2>/dev/null && systemctl try-restart fapolicyd 2>/dev/null; then
 		say "fapolicyd: removed $_held and restarted fapolicyd — that file only let this installer's own Bun run; an installed instance keeps its own rule file (${FAPOLICYD_RULES_PREFIX}instance-<instance>.rules)"

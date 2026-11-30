@@ -1,0 +1,11 @@
+---
+title: Two installer runs at once on a fapolicyd server no longer break each other.
+type: fixed
+audience: admin
+date: 2026-11-30
+---
+On a server running fapolicyd (RHEL), `install.sh` writes `40-dedalo-installer.rules` so its own
+Bun may run, and removes it when it ends. When a second `install.sh` ran while the first was
+still installing, the second removed that file as it ended, and the first then failed part-way
+with *Operation not permitted*. Each run now marks that it is using the file, and only the last
+run to end removes it. The run that ends first says it left the file in place.
