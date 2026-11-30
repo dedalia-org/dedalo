@@ -20,6 +20,13 @@ import { join } from 'node:path';
 const UI = join(import.meta.dir, '../../publication/server_api/v1/docu/ui');
 const page = readFileSync(join(UI, 'index.html'), 'utf-8');
 
+/** Every href/src/action value of `html`, quoted ("…", '…') or not. */
+const addressesOf = (html: string): string[] =>
+	[...html.matchAll(/\b(?:href|src|action)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/gi)].map(match => (match[1] ?? match[2] ?? match[3] ?? '').trim());
+
+/** An address that names another origin (a scheme, or protocol-relative). */
+const isAbsolute = (address: string): boolean => /^(?:[a-z][a-z0-9+.-]*:)?\/\//i.test(address);
+
 /** The inline (src-less) scripts of the page. */
 const inlineScripts = (html: string): string[] =>
 	[...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(match => match[1]!);
@@ -59,9 +66,13 @@ describe('publication API v1 docs: Swagger UI reaches no server of the vendor', 
 	});
 
 	test('no absolute URL in the markup — and the walk read the page (its vendored addresses are seen)', () => {
-		const addresses = [...page.matchAll(/\b(?:href|src|action)\s*=\s*["']\s*([^"'\s>]*)/gi)].map(match => match[1] as string);
+		const addresses = addressesOf(page);
 		expect(addresses).toEqual(expect.arrayContaining(['./swagger-ui/swagger-ui-bundle.js', './swagger-ui/swagger-ui-standalone-preset.js', './swagger-ui/swagger-ui.css']));
-		const absolute = addresses.filter(address => /^(?:[a-z][a-z0-9+.-]*:)?\/\//i.test(address));
-		expect(absolute).toEqual([]);
+		expect(addresses.filter(isAbsolute)).toEqual([]);
+	});
+
+	test('the census sees an absolute address quoted or NOT (positive controls)', () => {
+		const planted = '<script src=https://x.example/a.js></script><link rel=stylesheet href=//x.example/b.css><a href="https://y.example">y</a><form action=\'//z.example\'>';
+		expect(addressesOf(planted).filter(isAbsolute)).toEqual(['https://x.example/a.js', '//x.example/b.css', 'https://y.example', '//z.example']);
 	});
 });

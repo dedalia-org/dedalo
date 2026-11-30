@@ -231,6 +231,45 @@ describe('the ancestry is judged at the moment of every write', () => {
     expect(process.cwd()).not.toBe(loose);
   });
 
+  // Review C9-2 #1: readRootFileBackward is the same door — its ancestry and pin refusals, twin of
+  // the readRootFile leg above.
+  test('readRootFileBackward, an untrusted GRANDPARENT: read only through the right pin — never without it, never another, never a wrong mode, never a link', () => {
+    const shared = nested('publication_api', 'v1', 'shared');
+    chmodSync(join(root, 'publication_api', 'v1'), 0o777);
+    chmodSync(shared, 0o750);
+    const file = join(shared, 'trail.jsonl');
+    writeFileSync(file, 'older\nnewest\n');
+    const seen: string[] = [];
+    const take = (line: string) => { seen.push(line); return true; };
+    expect(io.readRootFileBackward(file, take, 1024)).toBeNull();
+    expect(io.readRootFileBackward(file, take, 1024, sharedRow(join(root, 'publication_api', 'v1')))).toBeNull();
+    expect(io.readRootFileBackward(file, take, 1024, { ...sharedRow(shared), mode: 0o755 })).toBeNull();
+    // a well-formed pin naming ANOTHER directory that holds a file of the same name: never read there
+    const decoy = nested('decoy_shared');
+    chmodSync(decoy, 0o750);
+    writeFileSync(join(decoy, 'trail.jsonl'), 'decoy\n');
+    expect(io.readRootFileBackward(file, take, 1024, sharedRow(decoy))).toBeNull();
+    expect(seen).toEqual([]);
+    const cwd = process.cwd();
+    expect(io.readRootFileBackward(file, take, 1024, sharedRow(shared))).toBe('stopped');
+    expect(seen).toEqual(['newest']);
+    expect(process.cwd()).toBe(cwd);
+    symlinkSync(file, join(shared, 'link'));
+    expect(io.readRootFileBackward(join(shared, 'link'), take, 1024, sharedRow(shared))).toBeNull();
+  });
+
+  test('readRootFileBackward, an untrusted ancestor ABOVE the grandparent: refused, pin or not', () => {
+    const shared = nested('loose', 'api', 'v1', 'shared');
+    chmodSync(join(root, 'loose'), 0o777);
+    const file = join(shared, 'trail.jsonl');
+    writeFileSync(file, 'line\n');
+    expect(io.readRootFileBackward(file, () => true, 1024)).toBeNull();
+    expect(io.readRootFileBackward(file, () => true, 1024, sharedRow(shared))).toBeNull();
+    // control: the same tree trusted reads
+    chmodSync(join(root, 'loose'), 0o755);
+    expect(io.readRootFileBackward(file, () => true, 1024)).toBe('stopped');
+  });
+
   test('S3-1: the pinned parent must be the MODES row the caller expects — any other root directory is refused', () => {
     const v2 = nested('publication_api', 'v2');
     chmodSync(v2, 0o777);

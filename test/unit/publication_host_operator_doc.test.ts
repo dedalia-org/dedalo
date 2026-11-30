@@ -38,6 +38,7 @@ import {
 	TROUBLESHOOTING_URL,
 } from '../../publication/host_agent/src/provision/init/help';
 import { OS_SUPPORT } from '../../publication/host_agent/src/provision/init/parse/os';
+import { AUDIT_SCAN_BUDGET_BYTES, scanBoundWords } from '../../publication/host_agent/src/provision/init/types';
 import {
 	RECOMMENDED_MARK,
 	TYPED_MARK,
@@ -698,5 +699,16 @@ describe('every item init can report has its troubleshooting anchor, and no anch
 		expect(trouble).toContain('at the anchor `#init-<id>` with every `.` and `_` written `-`');
 		expect(anchorOf('host.os')).toBe('init-host-os');
 		expect(trouble).toContain('(`host.os` is\n`#init-host-os`)');
+	});
+});
+
+// Review C9-2 #2: the bound init reads the audit trail to is ONE constant; the manual names it by the
+// same words init prints (scanBoundWords), so raising the constant without the doc is red.
+describe('the audit-trail read bound in the manual is the engine constant', () => {
+	test('#init-pair-package names scanBoundWords(AUDIT_SCAN_BUDGET_BYTES)', () => {
+		const trouble = publicationHostPage('troubleshooting');
+		const section = trouble.slice(trouble.indexOf('{#init-pair-package}'), trouble.indexOf('{#init-pair-instructions}'));
+		expect(section.length).toBeGreaterThan(0);
+		expect(section.replace(/\s+/g, ' ')).toContain(`init reads at most ${scanBoundWords(AUDIT_SCAN_BUDGET_BYTES)}`);
 	});
 });

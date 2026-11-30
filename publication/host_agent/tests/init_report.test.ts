@@ -3,6 +3,7 @@
  * redactor. Every rule is held by a line it must change AND a neighbour it must leave alone; the
  * redacted output must pass cli.ts `guarded` (the placeholder sits below its secret floor).
  */
+import { notDoneThisRun } from '../src/provision/init/run';
 import { describe, expect, test } from 'bun:test';
 import { guarded } from '../src/provision/cli';
 import {
@@ -181,6 +182,26 @@ describe('renderLists: three lists, whole, in order', () => {
     expect(leftLine(many, true)).toBe(
       'init will do: step a; step b; step c; step d; step e; and 3 more (listed above)',
     );
+  });
+
+  // Review C9-2 #5: the SKIP half of notDoneThisRun (resolve()'s `after` cascade), from the run's own
+  // resolution — no item compare emits today carries both a skip option and a dependent, so this is
+  // the function's gate (the held-back half has its run-level leg in init_run case 9b).
+  test('review C9-2 #5: notDoneThisRun — a skipped decision drops what runs after it; the independent change is still named', () => {
+    const rows: Item[] = [
+      item('x.decide', 'decision', { title: 'the optional thing', optional: true, options: [
+        { id: 'act', label: 'do it', resolves: 'act', effect: 'init does it' },
+        { id: 'skip', label: 'leave it', resolves: 'skip', effect: 'nothing' },
+      ], action: { kind: 'provision_apply', instance: 't' } as never }),
+      item('x.dependent', 'change', { title: 'the dependent change', after: ['x.decide'], action: { kind: 'provision_apply', instance: 't' } as never }),
+      item('x.independent', 'change', { title: 'the independent change', action: { kind: 'provision_apply', instance: 't' } as never }),
+    ];
+    const answers = new Map([['x.decide', 'skip']]);
+    const notDone = notDoneThisRun(rows, answers);
+    expect([...notDone].sort()).toEqual(['x.decide', 'x.dependent']);
+    expect(leftLine(rows, true, answers, notDone)).toBe('init will do: the independent change');
+    // control: answered act, nothing is dropped
+    expect([...notDoneThisRun(rows, new Map([['x.decide', 'act']]))]).toEqual([]);
   });
 
   test('review C9 #7: a change the run will NOT do (dropped by a skip, held back by a blocking manual) is never under "init will do"', () => {

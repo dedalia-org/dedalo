@@ -623,8 +623,8 @@ stale, and init offers to remove it (typed `yes`; `--decide pair.package=remove`
 
 Init tells whether a work system has used the package from the agent's audit trail
 (`audit/audit.jsonl` under the state root), read from its end: init stops at the newest
-work-system command, or once it reaches entries older than the package. The trail only grows,
-so init reads at most its newest 8 MiB. If those hold no work-system command and do not reach
+work-system command, and a work-system command older than the package ends the search. The
+trail only grows, so init reads at most the newest 8 MiB. If those hold no work-system command and do not reach
 back to when the package was written, init says the pairing is not known from what it reads,
 and the last screen reads *Pairing: not known*. If the file exists but cannot be read at all,
 init names it: look at the file as root (`ls -l <path>`), then run init again.

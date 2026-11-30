@@ -583,6 +583,14 @@ describe('the package after the pairing: trailContact + writtenPackageItem', () 
       expect(visited).toBe(4); // 3 automatic lines, then the first older one
     });
 
+    test('review C9-2 #4: an AUTOMATIC record dated before `since` (a clock stepped back) after a contact does not hide it', () => {
+      const text = [line('2026-10-01T00:00:00.000Z', 'rules.apply'), line('2026-10-09T10:00:05.000Z', 'rules.apply'), line('2026-10-09T09:59:55.000Z', 'media.repair')].join('\n') + '\n';
+      expect(trailContact(over(text), true, since, budget)).toEqual({ kind: 'contact', action: 'rules.apply', ts: '2026-10-09T10:00:05.000Z' });
+      // control: a WORK-HOST command older than `since` still ends the walk (the contact above it is never reached)
+      const ended = [line('2026-10-09T10:00:05.000Z', 'rules.apply'), line('2026-10-09T09:59:55.000Z', 'rules.map')].join('\n') + '\n';
+      expect(trailContact(over(ended), true, since, budget)).toEqual({ kind: 'none' });
+    });
+
     test('no file: none; a refused door: unread (the only "could not read")', () => {
       expect(trailContact(() => { throw new Error('never read'); }, false, since)).toEqual({ kind: 'none' });
       expect(trailContact(() => null, true, since)).toEqual({ kind: 'unread' });

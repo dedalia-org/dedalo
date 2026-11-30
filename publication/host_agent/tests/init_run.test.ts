@@ -3150,7 +3150,12 @@ describe('init creates the databases and the read-only account itself, where it 
       w.host.grantsOverride = null;
       w.out.length = 0;
       w.prompter = scriptedPrompter({ interactive: false });
-      await init(w, [...firstRun(w, DRAFTED), '--dry-run']);
+      // Review C9-2 #6: the re-run REACHED the item — its exit says there is still work (DRIFT), and
+      // the account item is the existing-account decision (keep recommended), not the refusal's.
+      expect(await init(w, [...firstRun(w, DRAFTED), '--dry-run'])).toBe(EXIT.DRIFT);
+      const item = reportOf(w, 'api_config.database_account');
+      expect(item[0]).toBe('  the MariaDB account test_ro already exists');
+      expect(item).toContain('      1) I know its password: I will type it (recommended)');
       expect(w.out.join('\n')).not.toContain('MariaDB refused it in an earlier run');
     });
 

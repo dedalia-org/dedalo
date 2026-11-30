@@ -332,16 +332,19 @@ function auditEntryOf(line: string, since: string): { readonly action: string; r
     return null; // a torn or foreign line proves nothing
   }
   if (typeof entry?.ts !== 'string' || typeof entry.action !== 'string') return null;
-  if (entry.ts <= since) return 'older';
-  return NOT_ENGINE_ACTIONS.has(entry.action) ? null : { action: entry.action, ts: entry.ts };
+  // An automatic record proves nothing — not even "older": its wall-clock stamp may step back (NTP,
+  // a VM resume) after a newer contact, and must not end the search before it (review C9-2 #4).
+  if (NOT_ENGINE_ACTIONS.has(entry.action)) return null;
+  return entry.ts <= since ? 'older' : { action: entry.action, ts: entry.ts };
 }
 
 /**
  * What the audit trail says about a work host's contact since `since`, read FROM ITS END (the
  * trail is append-only and never rotated: a long-lived host's passes any whole-file cap, and a
  * whole-file read made init say "not known" forever — C9 follow-up). The newest command after
- * `since` is the answer; the walk stops there, or at the first entry at or before `since` (the
- * trail is in time order: nothing older can be after `since`), or after `budgetBytes`.
+ * `since` is the answer; the walk stops there, or at the first WORK-HOST command at or before
+ * `since` (commands are in time order; an automatic record never ends it — its clock may have
+ * stepped back), or after `budgetBytes`.
  *   contact — a work-host command after `since`;
  *   none    — no file, or read back to `since` or to the start: no command after `since`;
  *   beyond  — the newest `budgetBytes` hold none and do not reach `since`: older entries unread;
