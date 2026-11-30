@@ -32,13 +32,28 @@ export const privateDir: string =
 
 /**
  * Parse a dotenv-style file into a plain map.
- * Supports `KEY=value`, blank lines, `#` comments, and single/double-quoted values.
+ * Supports `KEY=value`, blank lines, `#` comments ON THEIR OWN LINE, and
+ * single/double-quoted values.
  * Intentionally minimal — no interpolation, no multiline values (boring on purpose).
+ *
+ * AN INLINE COMMENT IS REFUSED, NOT GUESSED (RCX-054). `KEY=2   # note` has three
+ * readings among the parsers that read this same file — compose strips the
+ * tail, systemd's EnvironmentFile= (the backup units) keeps it, the deploy
+ * shell readers keep it — and this one kept it too, so a documented tuning
+ * line silently fell back to the default (`Number('2   # note')` is NaN). The
+ * one grammar every reader agrees on is "no such line": an unquoted value with
+ * whitespace before a `#`, or a quoted value with text after its closing
+ * quote, throws EnvFileSyntaxError naming the line and key (never the value —
+ * it may be a secret). A `#` with no whitespace before it (`a#b`, a URL
+ * fragment) is part of the value, as everywhere; a value that needs ` #` is
+ * quoted, which envQuote (core/install/config_persist.ts) already writes.
+ * Gate: test/unit/env_inline_comment_refusal.test.ts.
  */
 export function parseEnvFile(fileContent: string): Record<string, string> {
 	const parsedEntries: Record<string, string> = {};
-	for (const rawLine of fileContent.split('\n')) {
-		const line = rawLine.trim();
+	const lines = fileContent.split('\n');
+	for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
+		const line = (lines[lineIndex] as string).trim();
 		if (line.length === 0 || line.startsWith('#')) {
 			continue;
 		}
@@ -48,6 +63,9 @@ export function parseEnvFile(fileContent: string): Record<string, string> {
 		}
 		const key = line.slice(0, separatorIndex).trim();
 		let value = line.slice(separatorIndex + 1).trim();
+		if (isAmbiguousEnvValue(value)) {
+			throw new EnvFileSyntaxError(lineIndex + 1, key);
+		}
 		// Strip one matching pair of surrounding quotes, if present. Inside DOUBLE
 		// quotes `\"` is an escaped quote — the exact inverse of the installer's
 		// envQuote (core/install/config_persist.ts), so a written value containing
@@ -62,6 +80,34 @@ export function parseEnvFile(fileContent: string): Record<string, string> {
 		parsedEntries[key] = value;
 	}
 	return parsedEntries;
+}
+
+/** A .env line no reader can agree on (see parseEnvFile). Names line + key, never the value. */
+export class EnvFileSyntaxError extends Error {
+	readonly line: number;
+	readonly key: string;
+	constructor(line: number, key: string) {
+		super(
+			`.env line ${line} (${key}): a '#' after the value is not a comment here — ` +
+				'move the comment to its own line, or quote the value if the # belongs to it',
+		);
+		this.name = 'EnvFileSyntaxError';
+		this.line = line;
+		this.key = key;
+	}
+}
+
+/**
+ * True when a trimmed value carries text a reader may take as a comment: an
+ * unquoted value with whitespace before a `#`, or a value that OPENS a quote
+ * and does not end with the same quote (`"a" # note`, `'a`).
+ */
+function isAmbiguousEnvValue(value: string): boolean {
+	const opener = value[0];
+	if (opener === '"' || opener === "'") {
+		return value.length < 2 || !value.endsWith(opener);
+	}
+	return /\s#/.test(value);
 }
 
 /**

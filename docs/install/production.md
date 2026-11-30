@@ -433,16 +433,20 @@ journalctl -u dedalo-ts@<i> -f
 The installer wrote `<dir>/private/.env` (the keys are [listed in the reference](installer_reference.md#what-privateenv-does-and-does-not-get)). The instance is fully configured to boot; the operational tuning is yours. Edit the file as the instance user, then `systemctl restart dedalo-ts@<i>` — configuration is read once, at boot.
 
 !!! danger "`.env` is append-only, documented keys only"
-    Add a line for a new key, or change a value on its existing line — never a second line for a key that is already there, and never delete one. Every key is documented in the [configuration reference](../administration/configuration/index.md).
+    Add a line for a new key, or change a value on its existing line — never a second line for a key that is already there, and never delete one. Every key is documented in the [configuration reference](../administration/configuration/index.md). A comment goes on its own line: `KEY=value   # note` stops the boot, naming the line (quote the value if the `#` belongs to it).
 
 ```dotenv
 # --- Serving ---
-SERVER_IDLE_TIMEOUT_S=255        # runtime max; the web server's read timeout must be >= this
-TRUSTED_PROXY_HOPS=1             # count of proxies that append X-Forwarded-For
+# runtime max; the web server's read timeout must be >= this
+SERVER_IDLE_TIMEOUT_S=255
+# count of proxies that append X-Forwarded-For
+TRUSTED_PROXY_HOPS=1
 
 # --- Database pool (per process) ---
-DB_POOL_MAX=10                   # budget the SUM across processes against max_connections
-DB_STATEMENT_TIMEOUT_MS=60000    # the default — caps one runaway query (0 = off)
+# budget the SUM across processes against max_connections
+DB_POOL_MAX=10
+# the default — caps one runaway query (0 = off)
+DB_STATEMENT_TIMEOUT_MS=60000
 
 # --- Observability ---
 DEDALO_ACCESS_LOG=true

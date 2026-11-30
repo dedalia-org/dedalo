@@ -50,9 +50,10 @@ DEDALO_AGENT_MODELS=[{"id":"local","label":"Llama 3.1 (local)","provider":"opena
 
 By default the assistant is **read-only**: it can search, read and explain, but the write tools are not even offered to the model. To let it *propose* edits (which a human still confirms), opt in:
 
-```bash
+```dotenv
 DEDALO_AGENT_ALLOW_WRITE=true
-DEDALO_AGENT_WRITE_SECTIONS=oh1,rsc197        # optional allowlist of writable sections
+# optional allowlist of writable sections
+DEDALO_AGENT_WRITE_SECTIONS=oh1,rsc197
 ```
 
 Two things stay true regardless: the loop that talks to the model **never writes** (it only produces a change plan you confirm), and write capability is **refused to global-administrator sessions** as a confused-deputy safeguard — use a scoped, least-privilege account for write work. See [Privacy & security](privacy_and_security.md#write-mode-propose--confirm--apply).

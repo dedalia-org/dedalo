@@ -201,12 +201,14 @@ A museum catalogues *Objects* in Spanish, English and Catalan, and wants to publ
 
 **1 — Configure the project languages.** Set them in `../private/.env` as key/value entries (the server reads its config from there):
 
-```shell
+```dotenv
 # project content languages (the per-value slots + component_select_lang options)
 DEDALO_PROJECTS_DEFAULT_LANGS=["lg-spa","lg-eng","lg-cat"]
 # install defaults for the two current-language values (overridable per session)
-DEDALO_DATA_LANG=lg-spa            # primary content language (DEDALO_DATA_LANG default)
-DEDALO_APPLICATION_LANG=lg-eng     # default UI language (DEDALO_APPLICATION_LANG default)
+# primary content language
+DEDALO_DATA_LANG=lg-spa
+# default UI language
+DEDALO_APPLICATION_LANG=lg-eng
 ```
 
 This single change makes the three per-value slots appear on every translatable component and the three choices appear in `component_select_lang` option lists. No table or schema change — languages are data and config.

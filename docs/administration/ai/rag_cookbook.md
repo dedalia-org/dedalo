@@ -626,7 +626,8 @@ the typology / period / material:
 
 ```dotenv
 DEDALO_RAG_MEDIA_ENABLED=true
-DEDALO_RAG_MULTIMODAL_ENDPOINT=http://127.0.0.1:8089   # CLIP/SigLIP sidecar; unset ⇒ deterministic
+# CLIP/SigLIP sidecar; unset ⇒ deterministic
+DEDALO_RAG_MULTIMODAL_ENDPOINT=http://127.0.0.1:8089
 DEDALO_RAG_MULTIMODAL_MODEL=clip-ViT-B-32
 ```
 

@@ -105,8 +105,10 @@ buy a fresh one.
 The MCP streaming endpoint is always exempt from the race, so long-lived agent sessions are not cut off; there `DB_STATEMENT_TIMEOUT_MS` alone bounds each statement a tool sends. Setting either variable to `0` disables that bound; with both at `0` nothing limits a statement.
 
 ```env
-REQUEST_TIMEOUT_MS=10000        # ms, bounds the whole request; 0 = disabled
-DB_STATEMENT_TIMEOUT_MS=10000   # ms, bounds each statement (MariaDB max_statement_time); 0 = disabled
+# ms, bounds the whole request; 0 = disabled
+REQUEST_TIMEOUT_MS=10000
+# ms, bounds each statement (MariaDB max_statement_time); 0 = disabled
+DB_STATEMENT_TIMEOUT_MS=10000
 ```
 
 Requesting more than the page cap is a validation error, not a silent clamp:
@@ -145,9 +147,12 @@ A timed-out request returns the standard problem body with status `504`:
 Every request is metered by a **token bucket per client**. Each bucket starts full with `RATE_LIMIT_RPM` tokens (default `100`); one token is spent per request and the bucket refills to its maximum every 60-second window. When a bucket is empty the request is rejected with `429 Too Many Requests`.
 
 ```env
-RATE_LIMIT_RPM=100              # requests per minute per client
-RATE_LIMIT_IPV6_PREFIX=64       # an IPv6 client is its /64 network
-RATE_LIMIT_MAX_BUCKETS=100000   # most clients metered at once
+# requests per minute per client
+RATE_LIMIT_RPM=100
+# an IPv6 client is its /64 network
+RATE_LIMIT_IPV6_PREFIX=64
+# most clients metered at once
+RATE_LIMIT_MAX_BUCKETS=100000
 ```
 
 A client is an IPv4 address, or an IPv6 **network**: every address in the same `/64`
