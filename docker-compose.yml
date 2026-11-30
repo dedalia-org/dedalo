@@ -347,9 +347,11 @@ services:
       # Same media root the engine and the proxy use, mounted read-only below.
       MEDIA_PATH: /srv/dedalo/media
       DEDALO_BACKUP_STATE_DIR: /backups
-      # How many dated generations of the media originals and of /private to keep.
-      # A one-generation mirror propagates a mass deletion within a day; these are
-      # hard-linked, so a fortnight of them costs about one copy plus the changes.
+      # How many dated generations of the media originals and of /private to keep
+      # (hard-linked: a fortnight costs about one copy plus the changes), and how
+      # many nightly database dumps — each one a FULL dump, plus the newest of each
+      # of the last 12 months. A one-generation mirror propagates a mass deletion
+      # within a day; a series nothing prunes fills the disk (RCX-086).
       DEDALO_BACKUP_KEEP: "14"
     volumes:
       - ./deploy:/opt/dedalo/master_dedalo/deploy:ro
@@ -382,6 +384,7 @@ services:
           rm -rf "$$DEDALO_BACKUP_STATUS_DIR"
           "$$D/dedalo-backup-step.sh" run matrix_db \
             "$$D/dedalo-db-backup.sh" --label compose --dir /backups/db \
+            --keep "$$DEDALO_BACKUP_KEEP" --keep-monthly 12 \
             --db-key DB_NAME --host-key DB_HOST --port-key DB_PORT \
             --user-key DB_USER --password-key DB_PASSWORD \
             --pg-dump pg_dump --pg-restore pg_restore

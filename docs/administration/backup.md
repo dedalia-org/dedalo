@@ -94,6 +94,18 @@ Each unit declares the stores it promises (`DEDALO_BACKUP_EXPECTED_STORES`), and
 a run that leaves one of them without a status fails, so a truncated store list
 cannot report success.
 
+**How long the database dumps are kept.** Each run writes a full dump, so the
+job prunes them after the new one is verified: it keeps the 14 newest nightly
+dumps and the newest dump of each of the last 12 months (`--keep 14
+--keep-monthly 12` in the unit; in the compose stacks `DEDALO_BACKUP_KEEP` and
+12). It removes only its own nightly series: dumps made from the maintenance
+panel or before a code update, and any file you put in the directory, are never
+pruned, so remove those yourself when you no longer need them (the Docker image
+updater keeps its own 5 newest pre-update dumps). A unit written before this
+change has no `--keep`: its runs still make and keep the dump, but report a
+failure until the units are rendered again ([Re-rendering the units](../install/multi_instance.md#re-rendering-the-units)). The media and
+`private` copies keep 14 dated generations.
+
 ## Backup the work system
 
 Work system use PostgreSQL database, doing a backup of this database you will create the full copy of your data.

@@ -109,12 +109,12 @@ UMask=0077
 #    route would be a second, disagreeing answer to "which server holds the
 #    catalogue". Before 2026-10-09 the installer wrote DEDALO_SOCKET_CONN and
 #    nothing read it; it is now DB_SOCKET's fallback spelling.
-ExecStart=-@ROOT_BIN_DIR@/dedalo-backup-step.sh run matrix_db @ROOT_BIN_DIR@/dedalo-db-backup.sh --label timer --dir-key DEDALO_BACKUP_DIR --dir INSTANCE_DIR/private/backups/db --db-key DB_NAME --host-key DB_HOST --port-key DB_PORT --user-key DB_USER --password-key DB_PASSWORD --socket-key DB_SOCKET --pg-dump pg_dump --pg-restore pg_restore
+ExecStart=-@ROOT_BIN_DIR@/dedalo-backup-step.sh run matrix_db @ROOT_BIN_DIR@/dedalo-db-backup.sh --label timer --dir-key DEDALO_BACKUP_DIR --dir INSTANCE_DIR/private/backups/db --keep 14 --keep-monthly 12 --db-key DB_NAME --host-key DB_HOST --port-key DB_PORT --user-key DB_USER --password-key DB_PASSWORD --socket-key DB_SOCKET --pg-dump pg_dump --pg-restore pg_restore
 # 2. RAG pgvector DB — UNCOMMENT when the semantic index is enabled. Its keys fall
 #    back to the main database's in the ENGINE, but not here on purpose: a backup
 #    that silently dumps the catalogue a second time because DEDALO_RAG_DB_NAME is
 #    unset would look like a RAG backup and be none.
-#ExecStart=-@ROOT_BIN_DIR@/dedalo-backup-step.sh run rag_db @ROOT_BIN_DIR@/dedalo-db-backup.sh --label rag --dir INSTANCE_DIR/private/backups/rag --db-key DEDALO_RAG_DB_NAME --host-key DEDALO_RAG_DB_HOSTNAME_CONN --port-key DEDALO_RAG_DB_PORT_CONN --user-key DEDALO_RAG_DB_USERNAME_CONN --password-key DEDALO_RAG_DB_PASSWORD_CONN --socket-key DEDALO_RAG_DB_SOCKET_CONN --pg-dump pg_dump --pg-restore pg_restore
+#ExecStart=-@ROOT_BIN_DIR@/dedalo-backup-step.sh run rag_db @ROOT_BIN_DIR@/dedalo-db-backup.sh --label rag --dir INSTANCE_DIR/private/backups/rag --keep 14 --keep-monthly 12 --db-key DEDALO_RAG_DB_NAME --host-key DEDALO_RAG_DB_HOSTNAME_CONN --port-key DEDALO_RAG_DB_PORT_CONN --user-key DEDALO_RAG_DB_USERNAME_CONN --password-key DEDALO_RAG_DB_PASSWORD_CONN --socket-key DEDALO_RAG_DB_SOCKET_CONN --pg-dump pg_dump --pg-restore pg_restore
 # 3. Media originals — dated generations, hard-linked to the previous one, 14 kept.
 #    The source is read from MEDIA_PATH (or its PHP alias); an unset key is a loud
 #    refusal, never a guess, because the engine's own default is one of two paths

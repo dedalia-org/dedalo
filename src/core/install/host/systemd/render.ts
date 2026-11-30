@@ -240,6 +240,8 @@ export function backupStores(paths: InstancePaths, row: OsRow): StoreLine[] {
 			args: [
 				`${bin}/dedalo-db-backup.sh`,
 				...['--label', 'timer', '--dir-key', 'DEDALO_BACKUP_DIR', '--dir', `${paths.backupDir}/db`],
+				// RCX-086: the series is pruned — 14 nightly dumps + one per month for a year.
+				...['--keep', '14', '--keep-monthly', '12'],
 				...['--db-key', 'DB_NAME', '--host-key', 'DB_HOST', '--port-key', 'DB_PORT'],
 				...['--user-key', 'DB_USER', '--password-key', 'DB_PASSWORD', '--socket-key', 'DB_SOCKET'],
 				...['--pg-dump', `${row.pgBinDir}/pg_dump`, '--pg-restore', `${row.pgBinDir}/pg_restore`],

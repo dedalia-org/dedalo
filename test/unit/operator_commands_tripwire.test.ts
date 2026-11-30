@@ -1904,6 +1904,9 @@ describe('the nightly backup unit reads keys that exist and reports the failures
 						join(REPO_ROOT, DB_SCRIPT),
 						'--dir',
 						dir,
+						// retention is not this leg's subject (db_backup_retention_native)
+						'--keep',
+						'100',
 						'--db',
 						'scratch_museum',
 						'--pg-dump',
@@ -2005,6 +2008,9 @@ describe('the nightly backup unit reads keys that exist and reports the failures
 					join(REPO_ROOT, DB_SCRIPT),
 					'--dir',
 					dir,
+					// retention is not this leg's subject (db_backup_retention_native)
+					'--keep',
+					'100',
 					'--db',
 					'scratch_museum',
 					'--pg-dump',

@@ -366,6 +366,8 @@ interface RetentionScan {
 	readonly deletingRsyncs: readonly { line: string; at: number }[];
 	/** dedalo-tree-backup.sh invocations (logical lines). */
 	readonly treeBackups: readonly { line: string; at: number }[];
+	/** dedalo-db-backup.sh invocations (logical lines) — RCX-086: a dump series is pruned too. */
+	readonly dbBackups: readonly { line: string; at: number }[];
 	/** Does the file build --link-dest generations under a stated retention? */
 	readonly generational: boolean;
 }
@@ -375,6 +377,7 @@ function scanRetention(text: string): RetentionScan {
 	const assemblesDelete = lines.some((l) => /\bset\s+--.*--delete\b/.test(l));
 	const deletingRsyncs: { line: string; at: number }[] = [];
 	const treeBackups: { line: string; at: number }[] = [];
+	const dbBackups: { line: string; at: number }[] = [];
 	lines.forEach((line, i) => {
 		// `rsync` as a command, not the word in a message or a `command -v` probe.
 		if (/(^|[\s=;|&(`/])rsync\s+(?!>)/.test(line) && !/command -v rsync|echo|fail "/.test(line)) {
@@ -387,13 +390,16 @@ function scanRetention(text: string): RetentionScan {
 		) {
 			treeBackups.push({ line, at: i + 1 });
 		}
+		if (/dedalo-db-backup\.sh"?\s+--/.test(line) && !/\bcp\b|\bchmod\b|\binstall\b/.test(line)) {
+			dbBackups.push({ line, at: i + 1 });
+		}
 	});
 	// On CODE lines only: dedalo-tree-backup.sh's header explains --link-dest at
 	// length, and a scanner reading comments would call a script that lost the
 	// flag generational on the strength of its own documentation.
 	const code = lines.join('\n');
 	const generational = /--link-dest/.test(code) && (/--keep\b/.test(code) || /\bKEEP\b/.test(code));
-	return { deletingRsyncs, treeBackups, generational };
+	return { deletingRsyncs, treeBackups, dbBackups, generational };
 }
 
 /** A deleting rsync in a file that is NOT a generation store. */
@@ -403,6 +409,11 @@ function bareMirrors(scanned: RetentionScan): number[] {
 /** A tree-backup invocation without `--keep`. */
 function keeplessTreeBackups(scanned: RetentionScan): number[] {
 	return scanned.treeBackups.filter((t) => !/--keep\b/.test(t.line)).map((t) => t.at);
+}
+
+/** A db-backup invocation without `--keep` (the script then prunes nothing and exits 3). */
+function keeplessDbBackups(scanned: RetentionScan): number[] {
+	return scanned.dbBackups.filter((t) => !/--keep\s/.test(t.line)).map((t) => t.at);
 }
 
 /**
@@ -599,6 +610,26 @@ describe('deploy_env_contract_tripwire', () => {
 			keeplessTreeBackups(s).map((at) => `${s.file}:${at}`),
 		);
 		expect(offenders).toEqual([]);
+	});
+
+	test('G. every dedalo-db-backup.sh invocation prunes its dump series (--keep, RCX-086)', () => {
+		// The systemd reference unit (2: matrix + the commented-out rag line is not code),
+		// both compose stacks, the image updater's pre-update dump.
+		expect(RETENTION_SCANS.flatMap((s) => s.dbBackups).length).toBeGreaterThanOrEqual(4);
+		const offenders = RETENTION_SCANS.flatMap((s) =>
+			keeplessDbBackups(s).map((at) => `${s.file}:${at}`),
+		);
+		expect(offenders).toEqual([]);
+		// positive control: the pre-RCX-086 compose shape is caught, a split --keep is not.
+		const before = scanRetention(
+			[
+				'"$$D/dedalo-db-backup.sh" --label compose --dir /backups/db \\',
+				'  --db-key DB_NAME --pg-dump pg_dump',
+				'"$$D/dedalo-db-backup.sh" --label compose --dir /backups/db \\',
+				'  --keep "$$DEDALO_BACKUP_KEEP" --db-key DB_NAME',
+			].join('\n'),
+		);
+		expect(keeplessDbBackups(before)).toEqual([1]);
 	});
 
 	test('G. positive control — the historical --delete mirror is a bare mirror, the generation build is not', () => {

@@ -48,6 +48,7 @@
 # Usage (the nightly unit's ExecStart, and the same thing by hand):
 #
 #     dedalo-db-backup.sh --dir <directory> [--dir-key <KEY>] --label <label> \
+#         --keep <n> [--keep-monthly <m>] \
 #         --db-key <KEY> --host-key <KEY> --port-key <KEY> \
 #         --user-key <KEY> --password-key <KEY> [--socket-key <KEY>] \
 #         [--db <name>] [--pg-dump <bin>] [--pg-restore <bin>]
@@ -59,7 +60,20 @@
 # that knows about the TS-native/PHP-alias pair. `--db` overrides the resolved
 # database name for a caller that has one but no key.
 #
-# Exit 0 only when a verified artifact exists under its final name.
+# RETENTION (RCX-086). Every run adds a full dump, so a series that is never
+# pruned fills the disk — and then Postgres, on the same disk, stops writing.
+# `--keep <n>` is REQUIRED: after the new dump is verified and promoted, the
+# series is pruned to the n newest dumps, plus, with `--keep-monthly <m>`, the
+# newest dump of each of the last m calendar months that has one (PRODUCTION.md
+# §6.3: dailies plus monthlies). The SERIES is this database and this label
+# only — `<Y-m-d_His>.<db>.postgresql_<label>.custom.backup`, exactly — so a
+# panel dump, another label's series, another database's dumps, a `.part` and an
+# `.orphaned` file are never touched, and the dump just made is always kept.
+# Without --keep the dump is still made and kept (a missing flag never costs a
+# restore point), nothing is pruned, and the run exits 3 so the alarm names it.
+#
+# Exit 0 only when a verified artifact exists under its final name (and the
+# series was pruned).
 set -u
 
 DIR=''
@@ -74,6 +88,8 @@ SOCKET_KEY=''
 DB_OVERRIDE=''
 PG_DUMP='pg_dump'
 PG_RESTORE='pg_restore'
+KEEP=''
+KEEP_MONTHLY='0'
 
 fail() {
 	echo "dedalo-db-backup: $*" >&2
@@ -85,6 +101,8 @@ while [ "$#" -gt 0 ]; do
 	--dir) DIR=${2:-}; shift 2 ;;
 	--dir-key) DIR_KEY=${2:-}; shift 2 ;;
 	--label) LABEL=${2:-}; shift 2 ;;
+	--keep) KEEP=${2:-}; shift 2 ;;
+	--keep-monthly) KEEP_MONTHLY=${2:-}; shift 2 ;;
 	--db-key) DB_KEY=${2:-}; shift 2 ;;
 	--host-key) HOST_KEY=${2:-}; shift 2 ;;
 	--port-key) PORT_KEY=${2:-}; shift 2 ;;
@@ -154,6 +172,20 @@ if [ -n "$DIR_KEY" ]; then
 fi
 
 [ -n "$DIR" ] || fail "--dir is required"
+
+case "$KEEP" in
+'') ;;
+*[!0-9]*) fail "--keep must be a whole number, got '$KEEP'" ;;
+*) [ "$KEEP" -ge 1 ] || fail "--keep must be at least 1: the dump just made is always kept" ;;
+esac
+case "$KEEP_MONTHLY" in
+'' | *[!0-9]*) fail "--keep-monthly must be a whole number, got '$KEEP_MONTHLY'" ;;
+esac
+# The label names the series the retention prunes: a glob character in it would
+# widen the series past this job's own dumps.
+case "$LABEL" in
+'' | *[!A-Za-z0-9_-]*) fail "--label must be [A-Za-z0-9_-]+, got '$LABEL'" ;;
+esac
 
 DB=$DB_OVERRIDE
 [ -n "$DB" ] || DB=$(resolve_key "$DB_KEY")
@@ -386,3 +418,51 @@ sync
 
 SIZE=$(wc -c < "$FINAL" | tr -d ' ')
 echo "dedalo-db-backup: verified $FINAL ($SIZE bytes)"
+
+# RETENTION (see the header). Only after a verified dump is under its final name.
+if [ -z "$KEEP" ]; then
+	echo "dedalo-db-backup: NO --keep — nothing was pruned and this series grows by one full dump per run until the disk is full. Add --keep <n> [--keep-monthly <m>] to the job (re-render the units)." >&2
+	exit 3
+fi
+
+# The series, newest first: exactly `<Y-m-d_His>.<db>.postgresql_<label>.custom.backup`.
+# `case` on the stamp, so `*` in the glob cannot widen it; $DB is quoted in the glob
+# (a literal there), and LABEL is checked above.
+series() {
+	for file in "$DIR"/*."$DB".postgresql_"$LABEL".custom.backup; do
+		[ -f "$file" ] || continue
+		[ -L "$file" ] && continue
+		base=${file##*/}
+		stamp=${base%%.*}
+		case "$stamp" in
+		[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]_[0-9][0-9][0-9][0-9][0-9][0-9]) ;;
+		*) continue ;;
+		esac
+		[ "$base" = "$stamp.$DB.postgresql_$LABEL.custom.backup" ] || continue
+		printf '%s\n' "$base"
+	done | sort -r
+}
+
+kept=0
+months=0
+last_month=''
+series | while IFS= read -r base; do
+	month=$(printf '%s' "$base" | cut -c1-7)
+	# `months` = this month's place in the series (0 = the newest month present).
+	newest_of_month=false
+	if [ "$month" != "$last_month" ]; then
+		[ -n "$last_month" ] && months=$((months + 1))
+		last_month=$month
+		newest_of_month=true
+	fi
+	keep_it=false
+	[ "$kept" -lt "$KEEP" ] && keep_it=true
+	# The newest dump of one of the last KEEP_MONTHLY months: a monthly.
+	[ "$newest_of_month" = true ] && [ "$months" -lt "$KEEP_MONTHLY" ] && keep_it=true
+	kept=$((kept + 1))
+	if [ "$keep_it" = false ]; then
+		[ "$DIR/$base" = "$FINAL" ] && continue
+		echo "dedalo-db-backup: retention: removing $base (keeping the $KEEP newest + $KEEP_MONTHLY monthlies)"
+		rm -f -- "$DIR/$base"
+	fi
+done

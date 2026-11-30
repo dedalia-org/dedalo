@@ -1215,9 +1215,18 @@ The rule for an installation:
 
 - **Database dumps: keep generations, not a file.** At minimum seven dailies
   plus one monthly kept for a year. The nightly unit's dump name carries
-  `date +%F_%H%M%S`, so generations accumulate by construction — and so does
-  the disk usage. Something must prune them, and pruning is where a policy
-  becomes real.
+  `date +%F_%H%M%S`, so generations accumulate by construction — and so would
+  the disk usage. `deploy/dedalo-db-backup.sh` prunes its own series after a
+  verified dump is promoted (RCX-086): `--keep N` (required — without it the
+  dump is kept, nothing is pruned and the run exits 3) the N newest, plus
+  `--keep-monthly M` the newest of each of the last M months. The series is
+  exactly `<stamp>.<db>.postgresql_<label>.custom.backup` for this database
+  and label: a panel dump, another label's or database's dumps, a `.part` or
+  `.orphaned` file are never touched. The systemd unit passes
+  `--keep 14 --keep-monthly 12`, the compose stacks `DEDALO_BACKUP_KEEP` and 12,
+  the image updater's pre-update dumps `--keep 5`. Leg G (below) holds every
+  shipped invocation to `--keep`; `test/unit/db_backup_retention_native.test.ts`
+  runs the pruning.
 - **A `--delete` mirror is ONE generation, and the shipped jobs no longer
   ship one.** Stores 3 and 4 are copied by `deploy/dedalo-tree-backup.sh`:
   dated `rsync --link-dest` generations (one hardlink per unchanged file),

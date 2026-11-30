@@ -805,7 +805,7 @@ take_backup() {
 		finish refused backup_failed 'the backup service is not running — start it (up -d backup), or waive the backup with --no-backup'
 	say 'taking a verified database backup first…'
 	said="$(dc exec -T backup /opt/dedalo/master_dedalo/deploy/dedalo-db-backup.sh \
-		--label pre-image-update --dir /backups/db \
+		--label pre-image-update --dir /backups/db --keep 5 \
 		--db-key DB_NAME --host-key DB_HOST --port-key DB_PORT \
 		--user-key DB_USER --password-key DB_PASSWORD --socket-key DB_SOCKET \
 		--pg-dump pg_dump --pg-restore pg_restore)" || finish failed backup_failed 'the database backup failed — nothing was changed'
