@@ -323,28 +323,29 @@ export function segmentUnit(
 export function packSegments(segments: string[], maxTokens: number, minTokens: number): string[] {
 	const chunks: string[] = [];
 	let current = '';
-	let currentTok = 0;
 
 	for (const seg of segments) {
-		const segTok = estimateTokens(seg);
-
-		if (segTok > maxTokens) {
+		if (estimateTokens(seg) > maxTokens) {
 			if (current !== '') {
 				chunks.push(current);
 				current = '';
-				currentTok = 0;
 			}
 			for (const piece of hardSplit(seg, maxTokens)) chunks.push(piece);
 			continue;
 		}
-
-		if (currentTok + segTok <= maxTokens || current === '') {
-			current = current === '' ? seg : `${current}\n${seg}`;
-			currentTok += segTok;
+		if (current === '') {
+			current = seg;
+			continue;
+		}
+		// Measure the JOINED candidate, never a sum of per-segment estimates: the
+		// estimate is not additive (the joining newline is a char, and the char
+		// term of many short no-space sentences outgrows their summed maxima).
+		const joined = `${current}\n${seg}`;
+		if (estimateTokens(joined) <= maxTokens) {
+			current = joined;
 		} else {
 			chunks.push(current);
 			current = seg;
-			currentTok = segTok;
 		}
 	}
 	if (current !== '') chunks.push(current);

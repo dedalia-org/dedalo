@@ -67,6 +67,18 @@ describe('every emitted chunk is at most max_tokens', () => {
 		expect(packSegments(['a'.repeat(400), orphan], MAX, 40).length).toBe(1);
 	});
 
+	test('packing measures the JOINED chunk: many short CJK sentences summing to exactly max', () => {
+		// 8 no-space chars: estimate 2 each; 225 of them sum to MAX (450) — joined
+		// with newlines they estimate ~2.25 per sentence, well past the bound.
+		const sentences = Array.from({ length: MAX / 2 }, (_, i) => `漢字漢字漢字${String(i % 10)}。`);
+		for (const sentence of sentences) expect(estimateTokens(sentence)).toBe(2);
+		expect(sentences.reduce((sum, s) => sum + estimateTokens(s), 0)).toBe(MAX);
+		const packed = packSegments(sentences, MAX, 40);
+		expect(packed.length).toBeGreaterThan(1);
+		for (const piece of packed) expect(estimateTokens(piece)).toBeLessThanOrEqual(MAX);
+		expect(packed.join('\n')).toBe(sentences.join('\n')); // nothing lost or reordered
+	});
+
 	test('CJK terminators end a sentence without following whitespace', () => {
 		expect(splitSentences('一。二！三？四')).toEqual(['一。', '二！', '三？', '四']);
 		expect(splitSentences('3.14 is pi. Next')).toEqual(['3.14 is pi.', 'Next']);
