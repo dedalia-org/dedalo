@@ -75,6 +75,11 @@ export const EXIT = Object.freeze({
    * shared wait; nothing was checked. A monitor reads it as "unknown", never as an alert (spec S12).
    */
   BUSY: 5,
+  /**
+   * `init` only: the operator pressed Ctrl-C at a question (init/tty.ts Interrupted). The run stopped
+   * there — nothing changed after that point. 128 + SIGINT: what a shell reports for an interrupted command.
+   */
+  INTERRUPTED: 130,
 });
 export type ExitCode = (typeof EXIT)[keyof typeof EXIT];
 

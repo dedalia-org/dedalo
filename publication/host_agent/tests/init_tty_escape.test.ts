@@ -8,7 +8,7 @@
  */
 import { describe, expect, test } from 'bun:test';
 import type { TtyInput, TtyOutput } from '../src/provision/init/tty';
-import { ttyPrompter } from '../src/provision/init/tty';
+import { Interrupted, ttyPrompter } from '../src/provision/init/tty';
 
 class FakeInput implements TtyInput {
 	isTTY = true;
@@ -67,11 +67,12 @@ describe('raw readLine: an escape sequence is discarded whole', () => {
 		expect(t.output.text).not.toContain('[D');
 	});
 
-	test('a lone ESC then Enter still ends the line; Ctrl-C inside a sequence still aborts', async () => {
+	test('a lone ESC then Enter still ends the line; Ctrl-D inside a sequence still ends the question, Ctrl-C still stops init', async () => {
 		expect(await answer('abc\x1b\r').value).toBe('abc');
 		expect(await answer('abc\x1b[\r').value).toBe('abc');
-		const aborted = answer('abc\x1b[\x03');
+		const aborted = answer('abc\x1b[\x04');
 		expect(await aborted.value).toBeNull();
 		expect(aborted.output.text).toContain('aborted by operator');
+		await expect(answer('abc\x1b[\x03').value).rejects.toBeInstanceOf(Interrupted);
 	});
 });

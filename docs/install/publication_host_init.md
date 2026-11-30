@@ -260,6 +260,7 @@ by id, in [troubleshooting](publication_host_troubleshooting.md#init-items).
 | 3 | refused: a decision is still open, a blocking item needs your action, you declined, a check failed, a secret was needed without a terminal, or another run holds the instance |
 | 4 | a change failed: what was rolled back, and how, is printed |
 | 5 | `provision check` only: init or `provision apply` is changing the instance; nothing was checked |
+| 130 | you pressed Ctrl-C at a question. init stops there: no later question is asked or answered for you, nothing is changed after that point, and the journal records where it stopped. Run the same command again to go on (Ctrl-D only leaves the one question unanswered) |
 
 | `provision init` flag | Meaning |
 | --- | --- |

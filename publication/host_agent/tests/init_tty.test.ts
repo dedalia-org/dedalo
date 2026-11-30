@@ -12,6 +12,7 @@ import {
   SCRIPTED_ENTER,
   SECRET_ATTEMPTS,
   scriptedPrompter,
+  Interrupted,
   TYPED_CONFIRM_PROMPT,
   ttyPrompter,
 } from '../src/provision/init/tty';
@@ -295,25 +296,53 @@ describe('ttyPrompter', () => {
     expect(never.input.rawNow).toBe(false);
   });
 
-  test('Ctrl-C and Ctrl-D abort the item (null) and restore the terminal', async () => {
-    for (const key of ['\x03', '\x04']) {
-      const t = terminal(`abc${key}`);
-      expect(await t.prompter.secret('pw')).toBeNull();
-      expect(t.output.text).toContain('aborted by operator; nothing was written for this item');
-      expect(t.input.raw).toEqual([true, false]);
-    }
-    const c = terminal('\x03');
-    expect(await c.prompter.choose(DECISION)).toBeNull();
-    expect(await terminal('\x03').prompter.confirm('Apply?')).toBe(false);
+  test('Ctrl-D ends the question with no answer (null) and restores the terminal', async () => {
+    const t = terminal('abc\x04');
+    expect(await t.prompter.secret('pw')).toBeNull();
+    expect(t.output.text).toContain('aborted by operator; nothing was written for this item');
+    expect(t.input.raw).toEqual([true, false]);
+    expect(await terminal('\x04').prompter.choose(DECISION)).toBeNull();
+    expect(await terminal('\x04').prompter.confirm('Apply?')).toBe(false);
   });
 
-  test('SIGINT while a question is open restores raw mode and aborts the item', async () => {
+  // C7 campaign 2026-11-30, S1 F5: Ctrl-C ended only the question, and init went on to the next one.
+  test('Ctrl-C STOPS INIT at every kind of question: it throws Interrupted (never an answer, never null), the terminal restored', async () => {
+    const kinds: readonly [string, (p: ReturnType<typeof terminal>['prompter']) => Promise<unknown>][] = [
+      ['secret', p => p.secret('pw')],
+      ['choose', p => p.choose(DECISION)],
+      ['confirm', p => p.confirm('Apply?')],
+      ['visible', p => p.visible('name', 'proposed')],
+    ];
+    for (const [kind, ask] of kinds) {
+      for (const typed of ['\x03', 'abc\x03', '\x1b[\x03']) {
+        const t = terminal(typed);
+        let thrown: unknown = null;
+        const answer = await ask(t.prompter).catch(error => {
+          thrown = error;
+          return 'threw';
+        });
+        expect([kind, answer, thrown instanceof Interrupted]).toEqual([kind, 'threw', true]);
+        expect(t.input.rawNow).toBe(false);
+        expect(t.signals.listeners).toEqual([]);
+        expect(t.output.text).not.toContain('aborted by operator');
+        expect(t.output.text).toContain('^C');
+      }
+    }
+  });
+
+  test('a typed choice: Ctrl-C at "type yes to confirm" stops init too — it does not go back to the choices', async () => {
+    const t = terminal('1\r\x03');
+    await expect(t.prompter.choose(TYPED)).rejects.toBeInstanceOf(Interrupted);
+    expect(t.input.rawNow).toBe(false);
+  });
+
+  test('SIGINT while a question is open restores raw mode and stops init', async () => {
     const t = terminal();
     const pending = t.prompter.secret('pw');
     await Promise.resolve();
     expect(t.signals.listeners).toHaveLength(1);
     t.signals.listeners[0]?.();
-    expect(await pending).toBeNull();
+    await expect(pending).rejects.toBeInstanceOf(Interrupted);
     expect(t.input.rawNow).toBe(false);
     expect(t.signals.listeners).toEqual([]); // the handler is removed with the question
   });

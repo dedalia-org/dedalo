@@ -318,11 +318,14 @@ describe('the guided install (provision init) states what the code does', () => 
 		expect(GUIDED).toContain('`--declaration` is refused');
 	});
 
-	test('the exit-code table names cli.ts EXIT 0..5, busy for check only', () => {
+	test('the exit-code table names every cli.ts EXIT, busy for check only', () => {
 		const exit = rows(
 			section('| Exit code | Meaning |\n| --- | --- |\n| 0 | done', '| `provision init` flag'),
 		);
-		expect(exit.slice(1).map((cells) => Number(cells[0]))).toEqual(Object.values(EXIT).sort());
+		expect(exit.slice(1).map((cells) => Number(cells[0]))).toEqual(
+			// numeric: the default sort compares as text, and 130 (Ctrl-C at a question) would land after 1
+			Object.values(EXIT).sort((a, b) => a - b),
+		);
 		expect(exit.find((cells) => cells[0] === String(EXIT.BUSY))?.[1]).toMatch(
 			/^`provision check` only/,
 		);

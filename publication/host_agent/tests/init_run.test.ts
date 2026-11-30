@@ -28,6 +28,7 @@ import { parseRestoreconDryRun } from '../src/provision/init/parse/selinux';
 import type { InitWorld, Unasked } from '../src/provision/init/run';
 import {
   footgunProblems,
+  INTERRUPTED_ITEM,
   initHostDeps,
   productionWorld,
   rerunCommand,
@@ -38,7 +39,7 @@ import {
 } from '../src/provision/init/run';
 import { sourceDigest } from '../src/provision/init/source';
 import type { ScriptedAnswers } from '../src/provision/init/tty';
-import { SCRIPTED_ENTER, scriptedPrompter } from '../src/provision/init/tty';
+import { Interrupted, SCRIPTED_ENTER, scriptedPrompter } from '../src/provision/init/tty';
 import type { Item, ItemOption, MountRow, Prompter } from '../src/provision/init/types';
 import type { AgentLayout, HostDeclaration } from '../src/provision/layout';
 import { canonicalDeclaration, derive } from '../src/provision/layout';
@@ -585,6 +586,79 @@ function listOf(w: World, id: string): 1 | 2 | 3 | 4 | null {
 }
 
 /* ── 1. converge, and a second run is all right ──────────────────────────────────── */
+
+/* C7 campaign 2026-11-30, S1 F5: Ctrl-C at a question ended that question only — init showed the
+   next one, and after four Ctrl-C refused "these need your decision". */
+describe('Ctrl-C at a question stops the whole run', () => {
+  /** The operator's answers, until the `at`-th question of `kind`, where Ctrl-C is pressed (tty.ts throws Interrupted). */
+  function interruptAt(w: World, kind: 'choose' | 'confirm' | 'secret' | 'visible', at: number): { asked: string[] } {
+    const scripted = scriptedPrompter(operator(w));
+    const asked: string[] = [];
+    let seen = 0;
+    const gate = <A extends unknown[], R>(name: string, inner: (...args: A) => Promise<R>) =>
+      async (...args: A): Promise<R> => {
+        asked.push(name);
+        if (name === kind) {
+          seen += 1;
+          if (seen === at) throw new Interrupted();
+        }
+        return inner(...args);
+      };
+    w.prompter = {
+      ...scripted,
+      choose: gate('choose', item => scripted.choose(item)),
+      confirm: gate('confirm', question => scripted.confirm(question)),
+      secret: gate('secret', label => scripted.secret(label)),
+      visible: gate('visible', (label, value) => scripted.visible(label, value)),
+    };
+    return { asked };
+  }
+
+  test('at the first decision: exit 130, no later question, nothing changed, the lock released, and the journal says where it stopped', async () => {
+    const w = makeWorld();
+    const { asked } = interruptAt(w, 'choose', 1);
+    expect(await init(w, firstRun(w))).toBe(EXIT.INTERRUPTED);
+    expect(EXIT.INTERRUPTED).toBe(130);
+    expect(asked).toEqual(['choose']);
+    expect(hostMutations(w).filter(call => !call.includes(JOURNAL))).toEqual([]);
+    expect(w.host.lstat(w.layout.declarationPath)).toBeNull();
+    expect(w.host.lockIo.heldBySelf(instanceLockPath(INIT, 'test'))).toBeNull();
+    const records = decodeJournal(w.host.body(JOURNAL) ?? '').records;
+    expect(records.at(-1)).toMatchObject({ item: INTERRUPTED_ITEM, phase: 'noop', detail: { reason: 'stopped by the operator (Ctrl-C) at a question: nothing was changed after this point' } });
+    expect(w.err).toEqual([
+      'provision init: STOPPED — you pressed Ctrl-C at a question. Nothing was changed after that point, and no later question was answered for you.',
+      'provision init: the journal records where it stopped. Run the same command again to go on: init reads this server again and asks what is still open.',
+    ]);
+    expect(w.err.join('\n')).not.toMatch(/REFUSED|FAILED|need your decision/);
+  });
+
+  test('at "Apply these N changes?": exit 130 and nothing applied — never read as "no"', async () => {
+    const w = makeWorld();
+    interruptAt(w, 'confirm', 1);
+    expect(await init(w, firstRun(w))).toBe(EXIT.INTERRUPTED);
+    expect(hostMutations(w).filter(call => !call.includes(JOURNAL))).toEqual([]);
+    expect(w.host.lstat(w.layout.declarationPath)).toBeNull();
+    expect(decodeJournal(w.host.body(JOURNAL) ?? '').records.at(-1)?.item).toBe(INTERRUPTED_ITEM);
+  });
+
+  test('at a secret: exit 130, nothing changed', async () => {
+    const w = makeWorld();
+    interruptAt(w, 'secret', 1);
+    expect(await init(w, firstRun(w))).toBe(EXIT.INTERRUPTED);
+    expect(hostMutations(w).filter(call => !call.includes(JOURNAL))).toEqual([]);
+  });
+
+  test('the next run is a normal one: no --resume asked for, the same questions, and it converges', async () => {
+    const w = makeWorld();
+    interruptAt(w, 'choose', 1);
+    expect(await init(w, firstRun(w))).toBe(EXIT.INTERRUPTED);
+    w.err.length = 0;
+    useOperator(w);
+    expect(await init(w, firstRun(w))).toBe(EXIT.OK);
+    expect(w.err.join('\n')).not.toContain('--resume');
+    expect(w.host.lstat(w.layout.declarationPath)).not.toBeNull();
+  });
+});
 
 describe('case 1: a fresh host converges; a second run is all right with zero mutations', () => {
   for (const variant of ['debian', 'el', 'el10'] as const) {

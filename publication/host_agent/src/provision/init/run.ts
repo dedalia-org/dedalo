@@ -44,7 +44,7 @@
  * `--questions` (questions.ts): the questions this host would be asked, listed by running steps
  * 4-5 on a prompter that answers nothing real. A dry run.
  *
- * Exit codes are cli.ts EXIT: 0, 1 (dry run / no TTY and something would change), 2, 3, 4.
+ * Exit codes are cli.ts EXIT: 0, 1 (dry run / no TTY and something would change), 2, 3, 4, and 130 (Ctrl-C at a question).
  *
  * I/O: everything goes through the injected InitWorld (production: initHostDeps()). init/* never
  * imports src/config.ts.
@@ -142,7 +142,7 @@ import { censusPrompter, questionLines } from './questions';
 import { decideHint, leftLine, renderLists, renderNeedsAction, sanitizeLine } from './report';
 import { confirmedDigestProblem, readStagedSource, SourceRefused } from './source';
 import { hostTreeReader, hostTreeWriter, type TreeReader, type TreeWriter } from './tree_copy';
-import { ttyPrompter } from './tty';
+import { Interrupted, ttyPrompter } from './tty';
 import type {
   AccountKnown,
   DeclaredFacts,
@@ -1499,6 +1499,32 @@ function lockFailure(error: unknown, instance: string): Refusal | null {
   return null;
 }
 
+/** The journal item of a run the operator stopped with Ctrl-C at a question. */
+export const INTERRUPTED_ITEM = 'init.interrupted';
+
+/**
+ * Ctrl-C at a question (tty.ts Interrupted): the run ends THERE. Nothing is asked, decided or
+ * changed after that point; what was done before it stays done and is in the journal, which
+ * gets one more record saying where the run stopped (a dry run has no journal and changed
+ * nothing). Exit 130.
+ */
+function interrupted(journal: Journal | null, deps: Pick<InitDeps, 'err'>): number {
+  const reason = 'stopped by the operator (Ctrl-C) at a question: nothing was changed after this point';
+  let journaled = journal !== null;
+  try {
+    journal?.append(INTERRUPTED_ITEM, 'noop', { reason });
+  } catch {
+    journaled = false;
+  }
+  deps.err('provision init: STOPPED — you pressed Ctrl-C at a question. Nothing was changed after that point, and no later question was answered for you.');
+  deps.err(
+    journaled
+      ? 'provision init: the journal records where it stopped. Run the same command again to go on: init reads this server again and asks what is still open.'
+      : 'provision init: run the same command again to go on: init reads this server again and asks what is still open.',
+  );
+  return EXIT.INTERRUPTED;
+}
+
 export async function runInit(argv: readonly string[], deps: InitDeps = initHostDeps()): Promise<number> {
   const guardedOut = guarded(deps.out);
   const guardedErr = guarded(deps.err);
@@ -1520,6 +1546,8 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     return EXIT.USAGE;
   }
   let lock: LockHandle | null = null;
+  // The run's journal, for the one catch that writes to it (Ctrl-C at a question).
+  let journalOfRun: Journal | null = null;
   try {
     const world = deps.world();
     // 1. The footgun guards, before any other work.
@@ -1551,6 +1579,7 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     if (!dry) {
       try {
         journal = openJournal(initDir, world.io, { uid: world.root.uid, gid: world.root.gid, now: world.now });
+        journalOfRun = journal;
       } catch (error) {
         if (error instanceof JournalFormatError) throw refuse('refused.journal', `provision init: the journal in ${initDir} is not one init wrote: ${error.message}`);
         throw error;
@@ -1759,6 +1788,7 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     if (withdrawn !== null) sinks.out(`provision init: ${withdrawn}`);
     return EXIT.OK;
   } catch (error) {
+    if (error instanceof Interrupted) return interrupted(journalOfRun, deps);
     if (error instanceof Refusal) {
       for (const line of [...error.lines, refusalHelp(error.id)]) deps.err(sanitizeLine(line));
       return error.code;

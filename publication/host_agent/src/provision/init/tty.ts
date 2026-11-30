@@ -5,9 +5,13 @@
  *     caller turns that into "not a terminal: re-run with --yes / --decide …" or a REFUSED secret).
  *   - Everything is read in RAW mode, one character at a time: visible answers are echoed by this
  *     module, hidden ones never are. Backspace edits, Enter ends, an escape sequence (a cursor
- *     key) is discarded whole, Ctrl-C / Ctrl-D abort (null:
- *     "aborted by operator; nothing was written for this item"). Raw mode is restored in `finally`
- *     and on SIGINT (a signal sent from outside while a question is open).
+ *     key) is discarded whole. Ctrl-D ends the question with no answer (null: "aborted by
+ *     operator; nothing was written for this item"). Ctrl-C — typed, or a SIGINT sent from outside
+ *     while a question is open — STOPS INIT: the question throws `Interrupted`, which no caller
+ *     turns into an answer (run.ts ends the run there: nothing is changed after that point, the
+ *     journal says so, exit 130). It used to end only the question: init went on to the next one,
+ *     and four Ctrl-C later refused for want of answers (C7 campaign 2026-11-30, S1 F5). Raw mode
+ *     is restored in `finally` either way.
  *   - A secret is asked twice and must match; three mismatches abort.
  *   - A decision is shown as report.ts decisionLines renders it: its title, why it matters, and its
  *     options NUMBERED with what each does, the recommended one marked. The operator answers with
@@ -63,8 +67,20 @@ const ENTER = new Set(['\r', '\n']);
 /** Secrets: how many times a mismatching pair is asked again before the item is aborted. */
 export const SECRET_ATTEMPTS = 3;
 
-/** Thrown inside the reader when the operator aborts; becomes `null` at the API. */
+/** Thrown inside the reader when the operator ends a question with no answer (Ctrl-D); becomes `null` at the API. */
 class Aborted extends Error {}
+
+/**
+ * The operator pressed Ctrl-C at a question (or SIGINT arrived while one was open): init stops.
+ * Thrown THROUGH the Prompter API — never an answer, never `null` — after the terminal is restored.
+ */
+export class Interrupted extends Error {
+  constructor() {
+    super('interrupted by the operator (Ctrl-C) at a question');
+    this.name = 'Interrupted';
+  }
+}
+
 
 /**
  * One raw-mode session: characters arrive through the `data` listener into a queue; `nextChar`
@@ -180,7 +196,11 @@ async function readLine(reader: RawReader, output: TtyOutput, echo: boolean): Pr
         continue;
       }
     }
-    if (char === CTRL_C || char === CTRL_D) {
+    if (char === CTRL_C) {
+      output.write('^C\n');
+      throw new Interrupted();
+    }
+    if (char === CTRL_D) {
       output.write('\n');
       throw new Aborted();
     }
