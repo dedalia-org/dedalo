@@ -473,7 +473,7 @@ async function countersStatusReconcileMediaCounters(
 
 	return {
 		data: true,
-		msg: reconcileMediaMessage({
+		msg: mediaCounterRunMessage({
 			apply,
 			raises,
 			applied,
@@ -502,7 +502,7 @@ async function countersStatusReconcileMediaCounters(
  * reconcile' while a suspect id is held (RCX-097 review): an id refused as
  * implausible is work the operator still owes, and it is named.
  */
-function reconcileMediaMessage(run: {
+function mediaCounterRunMessage(run: {
 	apply: boolean;
 	raises: readonly unknown[];
 	/** Upserts that RESOLVED — what 'RAISED' may claim (a failed one is in skipped). */

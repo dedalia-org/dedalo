@@ -26,9 +26,18 @@
     writes nothing stays OWED (still in `raises`) and is named in a new `failed` list;
   - the walk FAILS CLOSED: a directory under a type folder it cannot read is a `skipped` line
     (`media tree <dir> (<code>): unreadable …`), counted as drift, never an empty tree. A type
-    folder that does not exist at all is not unreadable, but only under a media ROOT that is
-    there: a missing or non-directory root (an unmounted volume) is one skipped line
-    (`media tree . (ENOENT|ENOTDIR: the media root …)`) and nothing is walked;
+    folder that does not exist at all is not unreadable, but only while a SIBLING type folder
+    is there. The root itself yields one skipped line and nothing judged when it is:
+    - not stat-able: `media tree . (<code>: the media root cannot be read)`, `<code>` being
+      the stat error code as raised (ENOENT for a missing root, EACCES, ELOOP, EIO…;
+      `unknown` when none);
+    - not a directory: `media tree . (ENOTDIR: the media root is not a directory)`;
+    - a directory holding NONE of the managed type folders — the bare mount point an
+      unmounted Linux volume leaves, or Docker's auto-created bind source:
+      `media tree . (EMPTY: no managed media type folder under the media root — an unmounted
+      volume?)`. A fresh install that stored no media yet reads the same (unjudgeable, never
+      clean). A wrong volume mounted with type folders in it is NOT caught — its files are
+      the evidence;
   - registry drift = `raises.length + suspect.length + skipped.length` (`skipped` = sections
     the run could not judge). An apply run that leaves anything owed reports `drift > applied`;
   - `PostRestoreReport.held` is GENERIC: every step with drift left for the operator — a dry
@@ -66,6 +75,8 @@
   readable control; a section uncountable at apply never counted applied; an unreadable TYPE
   folder (EACCES) and a subfolder vanishing mid-walk (ENOENT) skipped; a missing and a
   non-directory media root skipped (resolver spied, as an unarmed install returns the path
-  unchecked). The chmod legs skip under uid 0, which ignores mode bits. Builder-derived names cover every media model (derived,
+  unchecked); a PRESENT EMPTY root skipped (EMPTY) with its control (one type folder present
+  is clean), mutant (all-absent check removed) red; a root whose parent cannot be searched
+  (EACCES) skipped with its code. The chmod legs skip under uid 0, which ignores mode bits. Builder-derived names cover every media model (derived,
   floored at 5) × {none, lg-spa, lg-x1}; the subtitles path refuses a lang with `_`. TS-native;
   no oracle fixture involved.

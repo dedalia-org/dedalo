@@ -123,10 +123,16 @@ export interface MediaWitness {
  * (relative path + error code), never swallowed as empty — an unreadable tree may
  * hold the very ids a restore lost, so the run must not read clean over it. The
  * one exemption is a type folder that does not exist at all (an install that
- * never stored that media type): absence is not unreadability — but only UNDER a
- * root that is there. The ROOT itself is checked first: missing or not a
- * directory (an unmounted volume, a moved tree) is named and nothing is walked,
- * or all five type folders would read as absent and the run as clean (review 4).
+ * never stored that media type): absence is not unreadability — but only while a
+ * SIBLING type folder is there. Two root states are named and nothing is judged:
+ *  - the root cannot be stat'ed or is not a directory (`<code>`: a missing root, a
+ *    parent that cannot be searched; ENOTDIR) — review 4;
+ *  - the root is a directory holding NONE of the managed type folders (EMPTY): what
+ *    an unmounted Linux volume leaves behind (its bare mount point) and what Docker
+ *    creates for a missing bind source — review 5. A fresh install that stored no
+ *    media at all reads the same way: correctly unjudgeable, never clean.
+ * Not caught: a mounted-over root that does hold type folders (e.g. a wrong volume)
+ * — the files in it are then the evidence the run judges.
  */
 async function walkManagedFiles(
 	root: string,
@@ -136,11 +142,13 @@ async function walkManagedFiles(
 	if (rootProblem !== null) return [rootProblem];
 	const { roots, skip } = managedRoots(root);
 	const unreadable: string[] = [];
+	let absentTypeRoots = 0;
 	const walk = async (dir: string, isTypeRoot: boolean): Promise<void> => {
 		if (skip.has(dir)) return;
 		const entries = await readdir(dir, { withFileTypes: true }).catch((error: unknown) => {
 			const code = (error as { code?: string }).code ?? 'unknown';
-			if (!(isTypeRoot && code === 'ENOENT')) unreadable.push(`${relative(root, dir)} (${code})`);
+			if (isTypeRoot && code === 'ENOENT') absentTypeRoots++;
+			else unreadable.push(`${relative(root, dir)} (${code})`);
 			return [];
 		});
 		for (const entry of entries) {
@@ -150,10 +158,15 @@ async function walkManagedFiles(
 		}
 	};
 	for (const dir of roots) await walk(dir, true);
+	if (absentTypeRoots === roots.length) unreadable.push(NO_TYPE_FOLDER);
 	return unreadable;
 }
 
-/** Why the media root itself cannot be walked (missing / not a directory), or null. */
+/** The skipped line for a present root holding none of the managed type folders. */
+const NO_TYPE_FOLDER =
+	'. (EMPTY: no managed media type folder under the media root — an unmounted volume?)';
+
+/** Why the media root itself cannot be walked (any stat error code / ENOTDIR), or null. */
 async function mediaRootProblem(root: string): Promise<string | null> {
 	try {
 		const info = await stat(root);

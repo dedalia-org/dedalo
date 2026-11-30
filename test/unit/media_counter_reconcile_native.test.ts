@@ -755,13 +755,55 @@ describe('RCX-097 review: an unjudgeable section is held drift', () => {
 					spy.mockRestore();
 				}
 			}
-			// Control: the same scratch root, present and empty — nothing skipped.
-			const present = await reconcileCountersWithMedia({ apply: false, mediaRoot: scratch });
-			expect(present.skipped).toEqual([]);
 		} finally {
 			rmSync(scratch, { recursive: true, force: true });
 		}
 	});
+
+	/**
+	 * The common unmounted volume on Linux: the mount point is still there as an EMPTY
+	 * directory (Docker also creates one for a missing bind source). stat passes and
+	 * every type folder is ENOENT — so NO managed type folder under a present root is
+	 * one named skipped line, never a clean run (review 5). Control: one type folder
+	 * present (an install that stored only images) — the absent others stay exempt.
+	 */
+	test('a PRESENT but EMPTY media root (bare mount point) is skipped drift — one type folder present is clean', async () => {
+		const scratch = resetMediaRoot(scratchMediaRoot('dedalo_counter_reconcile_'));
+		try {
+			const bare = await reconcileCountersWithMedia({ apply: false, mediaRoot: scratch });
+			expect(bare.skipped.length).toBe(1);
+			expect(bare.skipped[0]).toContain('EMPTY');
+			expect(bare.skipped[0]).toContain('no managed media type folder');
+			expect(bare.filesScanned).toBe(0);
+			mkdirSync(join(scratch, config.media.image.folder.replace(/^\/+/, '')), { recursive: true });
+			const oneType = await reconcileCountersWithMedia({ apply: false, mediaRoot: scratch });
+			expect(oneType.skipped).toEqual([]);
+		} finally {
+			rmSync(scratch, { recursive: true, force: true });
+		}
+	});
+
+	test.skipIf(RUNS_AS_ROOT)(
+		'a media root whose PARENT cannot be searched (EACCES on stat) is skipped drift, its code named',
+		async () => {
+			const scratch = resetMediaRoot(scratchMediaRoot('dedalo_counter_reconcile_'));
+			const parent = join(scratch, 'zz_shut_parent');
+			const root = join(parent, 'media');
+			mkdirSync(join(root, config.media.image.folder.replace(/^\/+/, '')), { recursive: true });
+			const spy = spyOn(pathModule, 'requireMediaRoot').mockImplementation(() => root);
+			try {
+				chmodSync(parent, 0o000);
+				const outcome = await reconcileCountersWithMedia({ apply: false });
+				expect(outcome.skipped.length).toBe(1);
+				expect(outcome.skipped[0]).toContain('EACCES');
+				expect(outcome.skipped[0]).toContain('media root');
+			} finally {
+				spy.mockRestore();
+				chmodSync(parent, 0o755);
+				rmSync(scratch, { recursive: true, force: true });
+			}
+		},
+	);
 
 	test('a SUBfolder that vanishes mid-walk (ENOENT below a type folder) is skipped drift — only a type folder may be absent', async () => {
 		const scratch = resetMediaRoot(scratchMediaRoot('dedalo_counter_reconcile_'));
