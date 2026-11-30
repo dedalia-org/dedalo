@@ -132,6 +132,10 @@ const NON_PRIMITIVE_EXPORTS: Record<string, string> = {
 		'a section census (the covered copy-law slots it declares — source_overwrite / observed_data), READ-ONLY: the create/duplicate births add it to their selfRecompute; it writes nothing.',
 	wholeRowCoveredSlots:
 		'a READ-ONLY census of a whole-row write’s covered observer slots (the relation bag’s ∪ the section-declared): the archive restore hands it to its declaration as selfRecompute; it writes nothing.',
+	pinCoveredObserverSlots:
+		'the covered-unit half of the replace law, IN MEMORY: sets each covered observer unit (main AND its frames) of a column set to its LIVE image (the archive restore’s overwrite calls it before its write, W5 review 3 #1); it writes nothing.',
+	rederiveHiIndex:
+		'IN MEMORY: re-derives the `_hi` ancestor index of a column set from its relation value (reads the thesaurus chain; the archive restore pairs it with the pin, W5 review 4 #1); it writes nothing.',
 	dropCoveredObserverUnits:
 		'the covered-unit half of the birth law, IN MEMORY: removes each covered observer mirror AND its own dataframe frames from a column set (the duplicate calls it before its frame-target re-mint); it writes nothing.',
 	requestCoveredSlotRecompute:

@@ -326,26 +326,38 @@ function closureWritingTools(): Set<string> {
 const RUN_MINT =
 	/\b(?:createBulkProcessRecord|importMappedRecords|createBulkProcess|createRevertBulkProcess|withRunMintedOnFirstWrite)\(|createSectionRecord\(\s*BULK_PROCESS_(?:TIPOS\.section|SECTION_TIPO)/;
 
-function serverTreeSources(toolDir: string): string[] {
-	const glob = new Glob('**/*.ts');
-	const root = join(REPO_ROOT, toolDir, 'server');
-	return [...glob.scanSync(root)]
-		.filter((rel) => !rel.endsWith('.test.ts'))
-		.map((rel) => readFileSync(join(root, rel), 'utf8'));
+/** Every tool's server-tree sources, by tool dir (`tools/<tool>`) — ONE walk of `tools/`. */
+function serverTreeSourcesByTool(): Map<string, string[]> {
+	const byTool = new Map<string, string[]>();
+	for (const rel of new Glob('*/server/**/*.ts').scanSync(join(REPO_ROOT, 'tools'))) {
+		if (rel.endsWith('.test.ts')) continue;
+		const tool = `tools/${rel.split('/')[0]}`;
+		const sources = byTool.get(tool) ?? [];
+		sources.push(readFileSync(join(REPO_ROOT, 'tools', rel), 'utf8'));
+		byTool.set(tool, sources);
+	}
+	return byTool;
 }
 
 function censusBackgroundWriters(): { tool: string; mints: boolean }[] {
 	const writing = closureWritingTools();
-	const out: { tool: string; mints: boolean }[] = [];
-	for (const rel of new Glob('*/server/index.ts').scanSync(join(REPO_ROOT, 'tools'))) {
-		const index = readFileSync(join(REPO_ROOT, 'tools', rel), 'utf8');
-		if (!/\bbackgroundRunnable\s*:/.test(index)) continue;
-		const tool = `tools/${rel.split('/')[0]}`;
-		const sources = serverTreeSources(tool);
-		if (!writing.has(tool)) continue;
-		out.push({ tool, mints: sources.some((source) => RUN_MINT.test(source)) });
+	const trees = serverTreeSourcesByTool();
+	const out: { tool: string; mints: boolean; background: boolean }[] = [];
+	for (const [tool, sources] of trees) {
+		const index =
+			sources.length > 0 ? readFileSync(join(REPO_ROOT, tool, 'server', 'index.ts'), 'utf8') : '';
+		out.push({
+			tool,
+			mints: sources.some((source) => RUN_MINT.test(source)),
+			background: /\bbackgroundRunnable\s*:/.test(index),
+		});
 	}
-	return out.sort((a, b) => a.tool.localeCompare(b.tool));
+	// the closure's verdict and the background flag narrow the RESULTS, never the
+	// walk (census_derivation reads a guard on the root inside the loop as opaque)
+	return out
+		.filter((entry) => entry.background && writing.has(entry.tool))
+		.map(({ tool, mints }) => ({ tool, mints }))
+		.sort((a, b) => a.tool.localeCompare(b.tool));
 }
 
 describe('census — a background-runnable writer mints its run (RCX-146)', () => {

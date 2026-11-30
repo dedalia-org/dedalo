@@ -626,6 +626,9 @@ HERMETIC_TRIPWIRES=(
 	# W8 review2 #1 (2026-11-30): docs==code set tripwires, DB-free (DB_PORT=59999: 2 pass).
 	test/unit/no_login_actions_doc_tripwire.test.ts
 	test/unit/retired_keys_doc_tripwire.test.ts
+	# W5 review 4 #3 (2026-11-30): write-door classifier census, DB-free — a parsed-program
+	#     scan of the write-path corpus plus planted sources (DB_PORT=59999: 5 pass / 0 fail).
+	test/unit/record_door_classifier_census_native.test.ts
 )
 
 # THE SERIAL LANE — tripwires that cannot share the machine with another test file, run

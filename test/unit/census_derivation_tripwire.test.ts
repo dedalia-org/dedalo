@@ -290,8 +290,6 @@ const FLOORLESS_WALK_BASELINE: Readonly<Record<string, string>> = {
 		'NOT-A-CENSUS: `git ls-files -s -- <path>` queries the index mode of ONE named symlink.',
 	'test/unit/config_declaration_tripwire.test.ts':
 		'DEBT: `envKeysReadInSrc()` is consumed without a floor (the 264 floor is on the catalog, not the scan).',
-	'test/unit/bulk_process_id_tripwire.test.ts':
-		'DEBT: `censusBulkDoors()` is never floored (floors are on the rows the doors write).',
 	'test/unit/client_relation_move_native.test.ts':
 		'NOT-A-CENSUS: `readdirSync` lists a scratch media directory the test itself created.',
 	'test/unit/config_census_tripwire.test.ts':
@@ -360,7 +358,8 @@ const PRIVATE_ROOT_WALKERS: Readonly<Record<string, string>> = {
 		'ROOTS: `src`; `tools` — the engine tree, and the tool servers that reach it by relative path.',
 	'test/unit/build_context_secret_tripwire.test.ts':
 		'ROOTS: `.` ×3; `deploy` — `git ls-files` over the whole index, the deploy/ tree, and a scratch build-context tree that resolves to no repo directory.',
-	'test/unit/bulk_process_id_tripwire.test.ts': 'ROOTS: `src` `tools`.',
+	'test/unit/bulk_process_id_tripwire.test.ts':
+		'ROOTS: `src` `tools`; `tools` — the bulk-door walk; the background tools’ server trees.',
 	'test/unit/catalog_behaviour_tripwire.test.ts':
 		'ROOTS: `client` `src` `tools` — PRODUCTION_ROOTS.',
 	'test/unit/census_derivation_tripwire.test.ts':
@@ -657,7 +656,17 @@ const SHARED_LISTERS: Readonly<Record<string, SharedLister>> = {
 	},
 	'test/helpers/operator_text_corpus.ts': {
 		// ONE walk site (the recursive filesUnder), fed every root below
-		roots: [['docs', 'deploy', 'src', 'scripts', 'tools', 'client/dedalo/core', 'src/core/labels/catalog']],
+		roots: [
+			[
+				'docs',
+				'deploy',
+				'src',
+				'scripts',
+				'tools',
+				'client/dedalo/core',
+				'src/core/labels/catalog',
+			],
+		],
 		scope:
 			"what an operator is told to run as root and the sources that can tell them (operator_sudo_commands_tripwire, RCD-04): ONE corpus for both rules — the manual's text files (docs/, the generated changelog excepted), every shipped deploy/ file, engineering/PRODUCTION.md + TRIPWIRES.md, binary files dropped once — and the engine trees whose .ts/.js/.sh text holds a `sudo `; and the label catalogs (src/core/labels/catalog/lg-*.json, master.json, every tool's register.json) whose string values the installer-spelling census reads",
 	},

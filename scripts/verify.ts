@@ -500,6 +500,8 @@ const TRIPWIRES = [
 	'test/unit/security_cache_generation_native.test.ts',
 	// W4 review 2 #5 — no door hands out a secret slice, door set derived (2026-11-30).
 	'test/unit/secret_value_never_raw_native.test.ts',
+	// W5 review 4 #3 — every write-door caller classifies refusals with the ONE classifier (2026-11-30).
+	'test/unit/record_door_classifier_census_native.test.ts',
 	// W8 review2 #1 — documented docs==code sets (RCX-219 / RCX-215), indexed 2026-11-30.
 	'test/unit/no_login_actions_doc_tripwire.test.ts',
 	'test/unit/retired_keys_doc_tripwire.test.ts',
