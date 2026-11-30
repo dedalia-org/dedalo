@@ -9,7 +9,7 @@ hands.
 
 ## Before you start
 
-**Or use the panel.** As the Dédalo root user, **Maintenance → Publication hosts → New
+**Or use the panel.** As the Dédalo root user, **Maintenance › Publication › Publication hosts › New
 publication host** makes the draft, builds the kit and, on two machines, pairs the host from
 its sealed package: see [New publication host](publication_host_operations.md#new-publication-host). The command-line paths
 below stay, every step of them.
@@ -1169,7 +1169,7 @@ answers 503 and (v1 only) `v1/current` does not exist.
 
 ### 10. First use: rules, releases, public check
 
-**On:** the work system, **Maintenance › Publication hosts** · **As:** the Dédalo root user
+**On:** the work system, **Maintenance › Publication › Publication hosts** · **As:** the Dédalo root user
 
 **Changes:** the media rules and the API releases on the publication host, and the host's
 settings in the work system.

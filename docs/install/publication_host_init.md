@@ -19,8 +19,8 @@ draft names and the read-only account of the public APIs
     init runs, as root, the agent code you give it: the **source**. On one machine that is
     the work system's checkout; on two machines, the kit built on the work host (or the entries
     you copied from it). Anyone who can write the source before you run init chooses the code
-    root runs. init shows the source's digest (and its git commit and the number of uncommitted
-    files), or the kit's sha256, and asks you to confirm it; give it only a source you trust.
+    root runs. init shows the source's digest (and, when the source is a git checkout, its git commit and
+    the number of uncommitted changes), or the kit's sha256, and asks you to confirm it; give it only a source you trust.
 
 ## The source {#the-source}
 

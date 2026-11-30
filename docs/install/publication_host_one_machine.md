@@ -10,7 +10,9 @@ the panel fills in your own.
 
 ## 1. Copy the block from the panel
 
-As the Dédalo root user, open **Maintenance › Publication hosts › New publication host**.
+As the Dédalo root user, open **Maintenance**, select the **Publication** node of the map and
+open its **Publication hosts** panel (in the list view: the **Publication** group). Under
+**New publication host**, open **Create a draft**.
 Type the site's domain, keep **On this server (another vhost)**, choose the APIs (v2 only,
 the default; v1 and v2 only for a website built for Dédalo v6 that still calls v1), then
 **Propose** and **Save draft**. The panel fills in every name, the web server this Dédalo runs
@@ -48,8 +50,9 @@ source*). The arguments are the ones the kit build uses, so both paths install t
 A tree that still holds `node_modules/.cache/` or a development package counts as not ready:
 the panel shows this step, which reinstalls `node_modules/`.
 
-`install.sh` shows the source's digest (with its git commit and the number of uncommitted
-files) and asks you to confirm it before any of its code runs as root:
+`install.sh` shows the source's digest (and, only when the source is a git checkout, a line
+above it with its git commit and the number of uncommitted changes; a work system installed by
+the production installer is not one) and asks you to confirm it before any of its code runs as root:
 [whoever can write the source can become root](publication_host_init.md). Type `y` once the
 question is on the screen: the answer is read from the terminal after the question is printed,
 so whatever the paste carried after the last command (an empty line, for example) is discarded
