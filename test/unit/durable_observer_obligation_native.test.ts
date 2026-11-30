@@ -1119,13 +1119,15 @@ process.exit(0);
 
 	test('move_lang leaves a pending row byte-identical (a payload holds no lang-keyed data); move_to_table refuses the table as source and target', async () => {
 		// WHY byte-identical is RIGHT here (unlike move_tld / a section move — leg L): a
-		// lang move re-keys `<column> -> <tipo> -> <lang>` component data; a dd1604
+		// lang move relabels the `lang` of `<column> -> <tipo>` items (RCX-149); a dd1604
 		// row's slots are lg-nolan items and its payload stores the writer's request
-		// langs as VALUES, never a lang-keyed value object — there is nothing to carry
+		// langs as VALUES, never a component's items — there is nothing to carry. The
+		// SAME v7 item is planted on both rows: the ordinary one moves (floor), the
+		// dd1604 one must not (the walk skips the guarded table)
 		const id = await plantRecomputeTask(T58);
 		const r = await newRef();
 		const KEY = 'zzdurob9';
-		const plant = `UPDATE "%s" SET misc = COALESCE(misc, '{}'::jsonb) || jsonb_build_object('${KEY}', jsonb_build_object('lg-zzf', '"probe"'::jsonb)) WHERE section_tipo = $1 AND section_id = $2`;
+		const plant = `UPDATE "%s" SET misc = COALESCE(misc, '{}'::jsonb) || jsonb_build_object('${KEY}', jsonb_build_array(jsonb_build_object('id', 1, 'lang', 'lg-zzf', 'value', 'probe'))) WHERE section_tipo = $1 AND section_id = $2`;
 		await sql.unsafe(plant.replace('%s', T), ['dd1604', id]);
 		await sql.unsafe(plant.replace('%s', TABLE), [REF_SECTION, r]);
 		const before = await snapshot(id);
@@ -1143,7 +1145,8 @@ process.exit(0);
 				recorder,
 			);
 			// FLOOR: the transform ran — the ordinary record was re-keyed
-			expect(await keysOf(TABLE, REF_SECTION, r)).toEqual({ 'lg-zzt': 'probe' });
+			// (v7 items `[{id, lang, value}]` — RCX-149: move_lang relabels the item's `lang`)
+			expect(await keysOf(TABLE, REF_SECTION, r)).toEqual([{ id: 1, lang: 'lg-zzt', value: 'probe' }]);
 			expect(await snapshot(id), 'move_lang rewrote a dd1604 row').toEqual(before);
 			// DRY RUN: the refusal path is the same, and a regression only records an op
 			const moves = new TransformRecorder(true);
