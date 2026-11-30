@@ -156,6 +156,19 @@ describe('PUBLICATION HOSTS — API LOCKSTEP', function () {
 		assert.ok(rows[2].querySelector('.dd_badge.state_warning'));
 	});
 
+	it("a failed push whose record names the host's reason shows the server's sentence, as text", function () {
+		const panel = make_panel();
+		panel.rows[1].last_push.error = 'publication_host.rejected:scratch_database_unreachable';
+		panel.rows[1].last_push_reason = 'The database does not exist yet <b>x</b>.';
+		const rows = render_api_lockstep(panel).querySelectorAll('.lockstep_row');
+		const reason = rows[1].querySelector('.last_push_reason');
+		assert.ok(reason);
+		assert.strictEqual(reason.textContent, 'The database does not exist yet <b>x</b>.');
+		assert.strictEqual(reason.querySelector('b'), null);
+		assert.strictEqual(rows[0].querySelector('.last_push_reason'), null);
+		assert.strictEqual(rows[2].querySelector('.last_push_reason'), null);
+	});
+
 	it("a v2-only site's v1 row reads Not served on a plain badge — never amber or red", function () {
 		const panel = make_panel({
 			rows: [

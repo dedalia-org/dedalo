@@ -88,6 +88,11 @@ export const REASON_CODES = Object.freeze([
   // trust the release before it would run (install: before the scratch boot; rollback: before
   // the swap). 422 ReleaseRefusedError; the previous release still serves.
   'trust_failed',
+  // The v2 release booted on its scratch port and ANSWERED its health route, naming at least one
+  // of its MariaDB databases unreadable (the database does not exist yet, or the API's read-only
+  // account has no SELECT on it): a fault of the host's MariaDB, not of the release. 422
+  // ReleaseRefusedError with `databases`; the previous release still serves.
+  'scratch_database_unreachable',
 ] as const);
 
 export type ReasonCode = (typeof REASON_CODES)[number];
@@ -223,6 +228,8 @@ export const RELEASE_REFUSAL_REASONS = Object.freeze([
   'api_not_served',
   /** fapolicyd: the trust oneshot did not trust the release before it ran; `trust` carries its record. */
   'trust_failed',
+  /** The scratch boot answered its health route naming databases it cannot read; `databases` carries their names. */
+  'scratch_database_unreachable',
 ] as const satisfies readonly ReasonCode[]);
 
 export type ReleaseRefusalReason = (typeof RELEASE_REFUSAL_REASONS)[number];

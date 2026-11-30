@@ -444,6 +444,13 @@ async function scratchHealth(releaseDir: string, releaseId: string): Promise<voi
   const scratch = await exec().v2ScratchBoot(releaseDir, port);
   try {
     const health = await waitHealthy(scratchHealthUrl(port), timing.scratchHealthMs);
+    if (!health.ok && health.databases.length > 0) {
+      throw new ReleaseRefusedError(
+        'scratch_database_unreachable',
+        `v2 release ${releaseId} booted on 127.0.0.1:${port} and answered, but it could not read ${health.databases.length === 1 ? 'the MariaDB database' : 'the MariaDB databases'} ${health.databases.join(', ')} (last: ${health.last}): each one does not exist yet, or the API's read-only account has no SELECT on it; the live release was not touched`,
+        { databases: health.databases },
+      );
+    }
     if (!health.ok) {
       throw new ReleaseRefusedError(
         'scratch_health_failed',
@@ -475,9 +482,72 @@ function freeLoopbackPort(): number {
   return port;
 }
 
-async function waitHealthy(url: string, boundMs: number): Promise<{ ok: true } | { ok: false; last: string }> {
+/** What an unhealthy poll ended with: the last answer that says something, and the databases it named. */
+interface Unhealthy {
+  ok: false;
+  last: string;
+  /** The databases the release's own health answer reported unreadable (v2 `/health`: `databases.<name> = "error"`). */
+  databases: string[];
+}
+
+/** The v2 release's own rate limit: it says the poll was too fast, never why the release is unhealthy. */
+const RATE_LIMITED = 429;
+/** A health answer is a few hundred bytes; more is not read. */
+const HEALTH_BODY_CAP = 16 * 1024;
+/** MariaDB's unquoted identifier alphabet: the only names a refusal repeats. */
+const DATABASE_NAME = /^[A-Za-z0-9_$]{1,64}$/;
+const MAX_NAMED_DATABASES = 16;
+
+/**
+ * The databases a v2 health body reports as unreadable. The body is the RELEASE's text: it is
+ * read up to a cap, as JSON, and only names in MariaDB's plain alphabet are taken. Anything
+ * else is "it named none".
+ */
+export function unreadableDatabases(body: string): string[] {
+  try {
+    const parsed: unknown = JSON.parse(body);
+    const databases = (parsed as { databases?: unknown } | null)?.databases;
+    if (typeof databases !== 'object' || databases === null || Array.isArray(databases)) return [];
+    return Object.entries(databases)
+      .filter(([name, state]) => state === 'error' && DATABASE_NAME.test(name))
+      .map(([name]) => name)
+      .sort()
+      .slice(0, MAX_NAMED_DATABASES);
+  } catch {
+    return [];
+  }
+}
+
+async function cappedText(response: Response): Promise<string> {
+  const reader = response.body?.getReader();
+  if (reader === undefined) return '';
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    while (size < HEALTH_BODY_CAP) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      size += value.byteLength;
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+  return Buffer.concat(chunks).subarray(0, HEALTH_BODY_CAP).toString('utf8');
+}
+
+/**
+ * Poll `url` until it answers 200 or `boundMs` passes. `last` is the last answer that SAYS
+ * something: once the release has answered a status of its own (a 503 from its health route), a
+ * later 429 — its rate limit, spent by this very poll (measured, C6 Debian 13: 60 x 503 then 429,
+ * and the refusal named the 429) — is counted beside it and never replaces it.
+ */
+async function waitHealthy(url: string, boundMs: number): Promise<{ ok: true } | Unhealthy> {
   const deadline = Date.now() + boundMs;
   let last = 'no answer';
+  let databases: string[] = [];
+  let answered = false;
+  let limited = 0;
   while (Date.now() < deadline) {
     try {
       const remaining = Math.max(1, deadline - Date.now());
@@ -485,15 +555,25 @@ async function waitHealthy(url: string, boundMs: number): Promise<{ ok: true } |
         redirect: 'manual',
         signal: AbortSignal.timeout(Math.min(timing.probeTimeoutMs, remaining)),
       });
-      await response.body?.cancel();
-      if (response.status === 200) return { ok: true };
-      last = `HTTP ${response.status}`;
+      if (response.status === 200) {
+        await response.body?.cancel();
+        return { ok: true };
+      }
+      if (response.status === RATE_LIMITED && answered) {
+        await response.body?.cancel();
+        limited += 1;
+      } else {
+        last = `HTTP ${response.status}`;
+        answered = true;
+        databases = response.status === 503 ? unreadableDatabases(await cappedText(response)) : [];
+        if (response.status !== 503) await response.body?.cancel();
+      }
     } catch (error) {
-      last = error instanceof Error ? error.name : String(error);
+      if (!answered) last = error instanceof Error ? error.name : String(error);
     }
     await Bun.sleep(timing.pollIntervalMs);
   }
-  return { ok: false, last };
+  return { ok: false, last: limited === 0 ? last : `${last}; then its own rate limit, HTTP ${RATE_LIMITED}, ${limited} times`, databases };
 }
 
 /** systemctl restart + health; null = healthy, else a one-line diagnosis. */

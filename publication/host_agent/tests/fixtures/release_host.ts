@@ -106,6 +106,8 @@ export interface FakeHostState {
   /** Whether releases/<id> already held its sha record when it was scratch-booted (must be never). */
   scratchHadRecord: boolean[];
   scratchBoots: string[];
+  /** What an UNHEALTHY scratch boot answers, by the number of the request (from 1); null = a bare 503. */
+  scratchAnswer: ((request: number) => Response) | null;
   restarts: number;
   live: string | null;
   /**
@@ -133,6 +135,7 @@ export function fakeReleaseHost(): FakeReleaseHost {
     scratchDirs: [],
     scratchHadRecord: [],
     scratchBoots: [],
+    scratchAnswer: null,
     restarts: 0,
     live: null,
     trustCalls: [],
@@ -180,10 +183,15 @@ export function fakeReleaseHost(): FakeReleaseHost {
       const id = basename(releaseDir);
       state.scratchBoots.push(id);
       const healthy = state.scratchHealthy.has(id);
+      let requests = 0;
       const server = Bun.serve({
         hostname: '127.0.0.1',
         port,
-        fetch: () => new Response(null, { status: healthy ? 200 : 503 }),
+        fetch: () => {
+          requests += 1;
+          if (healthy) return new Response(null, { status: 200 });
+          return state.scratchAnswer === null ? new Response(null, { status: 503 }) : state.scratchAnswer(requests);
+        },
       });
       return {
         unit: unit.unit,
@@ -204,6 +212,7 @@ export function fakeReleaseHost(): FakeReleaseHost {
       state.scratchDirs.length = 0;
       state.scratchHadRecord.length = 0;
       state.scratchBoots.length = 0;
+      state.scratchAnswer = null;
       state.restarts = 0;
       state.live = null;
       state.trustCalls.length = 0;

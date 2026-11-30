@@ -155,6 +155,8 @@ export const AGENT_REASON_SENTENCES: Readonly<Record<string, string>> = Object.f
 		'The release bundle lacks its dependencies, which the publication host never installs itself. The previous release still serves.',
 	scratch_health_failed:
 		'The new release did not answer its health check when started on the side. The previous release still serves.',
+	scratch_database_unreachable:
+		"The new release started on the side but could not read a MariaDB database it is configured for: the database does not exist yet, or the public APIs' read-only account has no SELECT on it. On the publication host, as a MariaDB administrator, create each database API v2 reads (CREATE DATABASE IF NOT EXISTS name CHARACTER SET utf8mb4) and give that account SELECT on it; the agent's journal names the database. Then push again. Any previous release still serves.",
 	rollback_unhealthy:
 		'The new release failed its health check, and the previous release failed it too after the return. An operator must act on the publication host now.',
 	no_current_release: 'There is no current release on the publication host for that API.',
@@ -336,6 +338,42 @@ export function agentResponseError(
 		publicMessage: publicSentence(code, reason),
 		coordinates: { publication_host: hostName, agent_status: status, agent_reason: reason },
 	});
+}
+
+/**
+ * `<code>:<reason>` — how a recorded failure names an answer error whose reason is known (the
+ * push record, api_reconcile.ts). `reason` is `details.reason`: a DETAIL_REASONS member by
+ * construction (only this module mints it), never agent text. Null for anything else, and for
+ * `unspecified` (it names nothing).
+ */
+export function answerReason(error: unknown): string | null {
+	if (!(error instanceof DedaloError)) return null;
+	if (!(AGENT_ANSWER_CODES as readonly string[]).includes(error.code)) return null;
+	const reason = error.details?.reason;
+	return typeof reason === 'string' && reason !== UNSPECIFIED && DETAIL_REASONS.has(reason)
+		? reason
+		: null;
+}
+
+/**
+ * The engine-authored sentence of a RECORDED failure (`<code>:<reason>`, as answerReason's
+ * callers store it), or null when the record names no known reason. What the panel shows under
+ * a failed push: the cause and what to do, never a bare code (C6: `publication_host.rejected`
+ * alone told the operator nothing).
+ */
+export function recordedReasonSentence(recorded: string | null | undefined): string | null {
+	const [code, reason] = (recorded ?? '').split(':', 2);
+	if (reason === undefined || !(AGENT_ANSWER_CODES as readonly string[]).includes(code as string))
+		return null;
+	return sentenceOf(reason);
+}
+
+/** The engine-authored sentence of a closed reason (agent's or engine's own), or null. */
+function sentenceOf(reason: string): string | null {
+	for (const table of [AGENT_REASON_SENTENCES, ENGINE_REASON_SENTENCES as Record<string, string>]) {
+		if (Object.hasOwn(table, reason)) return table[reason] ?? null;
+	}
+	return null;
 }
 
 /**

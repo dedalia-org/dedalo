@@ -20,6 +20,7 @@ import {
   isPrivateV1Config,
   rollbackRelease,
   setInstallSeamsForTests,
+  unreadableDatabases,
 } from '../src/releases/install';
 import { apiLayout, createStaging, currentRelease } from '../src/releases/store';
 import type { ApiName } from '../src/releases/ustar';
@@ -68,12 +69,12 @@ function install(api: ApiName, releaseId: string, tree: BundleTree, sha?: string
   return installRelease({ api, releaseId, sha256: sha ?? sha256Hex(bytes), actor: 'tester', body: streamOf(bytes) });
 }
 
-async function refusal(promise: Promise<unknown>): Promise<{ status: number; reason: unknown; ext: Record<string, unknown> }> {
+async function refusal(promise: Promise<unknown>): Promise<{ status: number; reason: unknown; detail: string; ext: Record<string, unknown> }> {
   try {
     await promise;
   } catch (error) {
     const apiError = error as ApiError;
-    return { status: apiError.status, reason: apiError.extensions?.reason, ext: apiError.extensions ?? {} };
+    return { status: apiError.status, reason: apiError.extensions?.reason, detail: apiError.detail, ext: apiError.extensions ?? {} };
   }
   throw new Error('expected a refusal, the operation succeeded');
 }
@@ -236,6 +237,47 @@ describe('v2 install', () => {
     expect(host.state.restarts).toBe(restarts);
     expect(await releaseIds('v2')).toEqual([A]);
     expect(await stagingEntries('v2')).toEqual([]);
+  });
+
+  // C6 (Ubuntu 24.04 F1, Debian 13 F1): the database named at init did not exist. The scratch
+  // boot answered 503 naming it, then its own rate limit (429): the refusal said "last: HTTP 429".
+  test('a scratch boot that names a database it cannot read is refused as that, with the names', async () => {
+    host.state.scratchAnswer = () =>
+      Response.json({ status: 'error', databases: { web_museo: 'error', web_other: 'connected', 'bad`name': 'error' } }, { status: 503 });
+
+    const r = await refusal(install('v2', A, V2_TREE));
+    expect(r.status).toBe(422);
+    expect(r.reason).toBe('scratch_database_unreachable');
+    expect(r.ext.databases).toEqual(['web_museo']);
+    expect(r.detail).toContain('web_museo');
+    expect(r.detail).not.toContain('bad`name');
+    expect(currentRelease('v2')).toBeNull();
+    expect(await releaseIds('v2')).toEqual([]);
+  });
+
+  test("the release's own rate limit never replaces the answer that says why it is unhealthy", async () => {
+    host.state.scratchAnswer = (request) =>
+      request <= 2 ? Response.json({ status: 'error', databases: { web_museo: 'error' } }, { status: 503 }) : new Response(null, { status: 429 });
+
+    const r = await refusal(install('v2', A, V2_TREE));
+    expect(r.reason).toBe('scratch_database_unreachable');
+    expect(r.detail).toContain('last: HTTP 503; then its own rate limit, HTTP 429');
+  });
+
+  test('a 503 that names no database stays scratch_health_failed, and says 503 after a 429 too', async () => {
+    host.state.scratchAnswer = (request) => new Response('not json', { status: request === 1 ? 503 : 429 });
+
+    const r = await refusal(install('v2', A, V2_TREE));
+    expect(r.reason).toBe('scratch_health_failed');
+    expect(r.detail).toContain('last: HTTP 503; then its own rate limit, HTTP 429');
+  });
+
+  test('unreadableDatabases reads only names in the plain alphabet, from a JSON object', () => {
+    expect(unreadableDatabases('{"databases":{"b":"error","a":"error","c":"connected"}}')).toEqual(['a', 'b']);
+    expect(unreadableDatabases('{"databases":{"a b":"error","x\\ny":"error"}}')).toEqual([]);
+    expect(unreadableDatabases('{"databases":["a"]}')).toEqual([]);
+    expect(unreadableDatabases('null')).toEqual([]);
+    expect(unreadableDatabases('<html>')).toEqual([]);
   });
 
   test('a healthy release is promoted, the unit restarted once, health polled', async () => {

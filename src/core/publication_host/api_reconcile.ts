@@ -37,7 +37,9 @@
  * `not_served`: no bundle is built for it, nothing is sent or recorded, it is never drift,
  * and the panel shows it neutral (WC-2026-10-09-publication-host-v2-only-site).
  *
- * Failures are recorded by CODE, never agent prose: a DedaloError's code;
+ * Failures are recorded by CODE, never agent prose: a DedaloError's code — and, for a host's
+ * answer whose closed reason is known, `<code>:<reason>` (wire.ts answerReason), with the
+ * engine's sentence for it in the report's `detail` and in the panel row (`last_push_reason`);
  * `bundle_refused:<reason>` (api_bundles.ts ApiBundleError, its paths named in the
  * report's `detail`); `bundle_write:<reason>` (bundle_writer.ts); `runtime_invalid`
  * (runtime.ts); else `internal.unexpected` with the text logged. A runtime write that
@@ -78,7 +80,7 @@ import { loadRegistry, RegistryError } from './registry.ts';
 import { type ReleaseKind, releaseKindOfId } from './release_id.ts';
 import { type HostRuntime, RuntimeStateError, updateHostRuntime } from './runtime.ts';
 import { censusUnreleasedBuild, type UnreleasedBuild } from './unreleased_build.ts';
-import { registryError } from './wire.ts';
+import { answerReason, recordedReasonSentence, registryError } from './wire.ts';
 
 export type { ApiBundle, ReleaseKind };
 
@@ -110,7 +112,7 @@ export type ApiAction = {
 	action: 'none' | 'install' | 'promote_existing';
 	result: 'ok' | 'failed' | 'dry_run' | 'skipped' | 'not_served';
 	error?: string;
-	/** The paths a bundle refusal named (engine-generated, never agent prose). */
+	/** The paths a bundle refusal named, or the engine's sentence for a host's closed reason (never agent prose). */
 	detail?: string;
 };
 
@@ -542,7 +544,11 @@ function failedAction(action: ApiAction['action'], error: unknown): ApiAction {
 }
 
 function errorCode(error: unknown): string {
-	if (error instanceof DedaloError) return error.code;
+	if (error instanceof DedaloError) {
+		// the host's own closed reason rides the record: the panel names the cause from it
+		const reason = answerReason(error);
+		return reason === null ? error.code : `${error.code}:${reason}`;
+	}
 	if (error instanceof ApiBundleError) return `bundle_refused:${error.reason}`;
 	if (error instanceof BundleWriteError) return `bundle_write:${error.reason}`;
 	if (error instanceof RuntimeStateError) return 'runtime_invalid';
@@ -550,10 +556,14 @@ function errorCode(error: unknown): string {
 	return 'internal.unexpected';
 }
 
-/** The paths a bundle refusal named — engine-generated tree keys, never agent text. */
+/**
+ * The paths a bundle refusal named, or the engine's sentence for the host's closed reason —
+ * engine-generated either way, never agent text.
+ */
 function errorDetail(error: unknown): string | null {
-	if (!(error instanceof ApiBundleError) || error.paths.length === 0) return null;
-	return namedList(error.paths);
+	if (error instanceof ApiBundleError)
+		return error.paths.length === 0 ? null : namedList(error.paths);
+	return recordedReasonSentence(errorCode(error));
 }
 
 /** Registry shape: drift = host×API not proven in step; applied = pushes that landed. */
@@ -675,6 +685,11 @@ export interface ApiLockstepRow {
 	/** The kind the host's current id spells (release_id.ts); null when it holds none. */
 	host_kind: ReleaseKind | null;
 	last_push: ApiRuntimeEntry | null;
+	/**
+	 * The engine's sentence for a failed last push whose record names the host's reason
+	 * (`<code>:<reason>`): the cause and what to do. Null otherwise.
+	 */
+	last_push_reason: string | null;
 	state: LockstepState;
 }
 
@@ -726,6 +741,7 @@ function lockstepRow(
 			host_current: null,
 			host_kind: null,
 			last_push: lastPush,
+			last_push_reason: null,
 			state: 'not_served',
 		};
 	}
@@ -738,8 +754,14 @@ function lockstepRow(
 		host_current: current ?? null,
 		host_kind: releaseKindOfId(current ?? null),
 		last_push: lastPush,
+		last_push_reason: failedPushReason(lastPush),
 		state: lockstepState(release, current, lastPush?.state === 'failed'),
 	};
+}
+
+/** The engine's sentence for a FAILED last push whose record names the host's reason; else null. */
+function failedPushReason(lastPush: ApiRuntimeEntry | null): string | null {
+	return lastPush?.state === 'failed' ? recordedReasonSentence(lastPush.error) : null;
 }
 
 /** A reached host whose declaration does not serve `api` (unknown `served` = serves all). */

@@ -40,6 +40,7 @@ import {
 	AGENT_REASON_SENTENCES,
 	agentReason,
 	agentResponseError,
+	answerReason,
 	DETAIL_REASONS,
 	ENGINE_REASON_SENTENCES,
 	engineFailure,
@@ -48,6 +49,7 @@ import {
 	PUBLICATION_HOST_CODES,
 	type PublicationHostCode,
 	parseAgentProblem,
+	recordedReasonSentence,
 	registryError,
 } from '../../src/core/publication_host/wire.ts';
 import { stripComments } from '../helpers/strip_comments.ts';
@@ -247,6 +249,53 @@ describe('the reason vocabularies — agent table ≡ agent closed lists; engine
 		expect(agentReason({})).toBe('unspecified');
 		expect(agentReason(parseAgentProblem('[1,2]'))).toBe('unspecified');
 		expect(agentReason(parseAgentProblem('not json'))).toBe('unspecified');
+	});
+});
+
+describe('a recorded failure names its reason — answerReason / recordedReasonSentence', () => {
+	const refusal = (reason: string) => agentResponseError('www', 422, JSON.stringify({ reason }));
+
+	test('answerReason: the closed reason of an answer error, never `unspecified`, never another code', () => {
+		expect(answerReason(refusal('scratch_database_unreachable'))).toBe(
+			'scratch_database_unreachable',
+		);
+		expect(answerReason(refusal('made_up'))).toBeNull();
+		expect(answerReason(agentResponseError('www', 500, 'not json'))).toBeNull();
+		expect(answerReason(engineFailure('www', 'body_cap'))).toBe('body_cap');
+		expect(answerReason(hostError('publication_host.unreachable', 'www'))).toBeNull();
+		expect(answerReason(new Error('x'))).toBeNull();
+	});
+
+	test('recordedReasonSentence: only `<answer code>:<known reason>` has a sentence', () => {
+		for (const reason of Object.keys(AGENT_REASON_SENTENCES)) {
+			expect(recordedReasonSentence(`publication_host.rejected:${reason}`), reason).toBe(
+				AGENT_REASON_SENTENCES[reason] as string,
+			);
+		}
+		expect(recordedReasonSentence('publication_host.failed:unreadable_body')).toBe(
+			ENGINE_REASON_SENTENCES.unreadable_body,
+		);
+		for (const record of [
+			null,
+			undefined,
+			'',
+			'publication_host.rejected',
+			'publication_host.rejected:',
+			'publication_host.rejected:unspecified',
+			'publication_host.rejected:toString',
+			'publication_host.busy:busy',
+			'bundle_refused:drift',
+		]) {
+			expect(recordedReasonSentence(record), String(record)).toBeNull();
+		}
+	});
+
+	test('the sentence of an unreadable database names the cause and where the fix is printed', () => {
+		const sentence = AGENT_REASON_SENTENCES.scratch_database_unreachable as string;
+		expect(sentence).toContain('does not exist yet');
+		expect(sentence).toContain('SELECT');
+		expect(sentence).toContain('CREATE DATABASE IF NOT EXISTS');
+		expect(sentence).toContain('Then push again');
 	});
 });
 
@@ -538,6 +587,8 @@ describe('source law: rejected / failed are minted only by wire.ts', () => {
 		parseAgentProblem: 'no_code',
 		agentReason: 'no_code', // returns a reason, never a code
 		isAgentRefusal: 'no_code', // a predicate over an answer error: reads the code, mints none
+		answerReason: 'no_code', // an answer error's closed reason: reads the code, mints none
+		recordedReasonSentence: 'no_code', // `<code>:<reason>` record → the engine's sentence
 		agentResponseError: 'minter', // rejected/failed always WITH details.reason
 		engineFailure: 'minter',
 		engineRefusal: 'minter',

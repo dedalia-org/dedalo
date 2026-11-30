@@ -32,6 +32,10 @@ import {
 import { BundleWriteError } from '../../src/core/publication_host/bundle_writer.ts';
 import { loadPanelRuntime } from '../../src/core/publication_host/panel_runtime.ts';
 import { type HostRuntime, RuntimeStateError } from '../../src/core/publication_host/runtime.ts';
+import {
+	AGENT_REASON_SENTENCES,
+	agentResponseError,
+} from '../../src/core/publication_host/wire.ts';
 
 const REL = '7.0.3_a1b2c3d';
 const OLD = '7.0.2_0f0f0f0';
@@ -284,6 +288,42 @@ describe('reconcilePublicationApis — apply', () => {
 			`both:v1:install:${REL}:${ACTOR}`,
 		]);
 		expect(h.calls.bundle).toEqual(['v2', 'v1']);
+	});
+
+	// C6 (Ubuntu 24.04 / Debian 13 F1): the panel showed `publication_host.rejected` and nothing
+	// else. The host's closed reason rides the record, and the engine's sentence the report.
+	test("a host's refusal is recorded with its reason, and reported with the engine's sentence for it", async () => {
+		const h = harness({
+			hosts: { a: held(OLD) },
+			installFails: {
+				'a:v2': agentResponseError(
+					'a',
+					422,
+					JSON.stringify({ reason: 'scratch_database_unreachable', detail: 'agent prose' }),
+				),
+			},
+		});
+		const report = await reconcilePublicationApis({ apply: true, actor: ACTOR }, h.deps);
+		const v2 = report.hosts[0]?.v2;
+		expect(v2?.error).toBe('publication_host.rejected:scratch_database_unreachable');
+		expect(v2?.detail).toBe(AGENT_REASON_SENTENCES.scratch_database_unreachable);
+		expect(v2?.detail).not.toContain('agent prose');
+		expect(h.recorded.get('a:v2')?.error).toBe(
+			'publication_host.rejected:scratch_database_unreachable',
+		);
+	});
+
+	test('an answer whose reason is outside the closed list is recorded by its code alone', async () => {
+		const h = harness({
+			hosts: { a: held(OLD) },
+			installFails: { 'a:v2': agentResponseError('a', 422, JSON.stringify({ reason: 'made_up' })) },
+		});
+		const report = await reconcilePublicationApis({ apply: true, actor: ACTOR }, h.deps);
+		expect(report.hosts[0]?.v2).toEqual({
+			action: 'install',
+			result: 'failed',
+			error: 'publication_host.rejected',
+		});
 	});
 
 	test('L6: a failed v2 does not stop v1, and each is recorded on its own', async () => {
@@ -599,6 +639,34 @@ describe('apiLockstepPanel — engine release vs each host (panel rows, no hashi
 		at: NOW,
 	};
 
+	test("a failed push that names the host's reason carries the engine's sentence; any other record none", () => {
+		const row = (error: string, state: ApiRuntimeEntry['state'] = 'failed') =>
+			apiLockstepPanel(
+				{ target: { releaseId: REL, refused: null, kind: 'verified' }, at: NOW },
+				[
+					{
+						name: 'www',
+						reachable: true,
+						apis: { v2: { current: null }, v1: { current: null } },
+						served: ['v1', 'v2'],
+					},
+				],
+				{ www: runtimeWith({ v2: { ...failedPush, state, error } }) },
+				'verified',
+			).rows[0]?.last_push_reason;
+		const sentence = row('publication_host.rejected:scratch_database_unreachable');
+		expect(sentence).toBe(AGENT_REASON_SENTENCES.scratch_database_unreachable);
+		expect(sentence).toContain('CREATE DATABASE IF NOT EXISTS');
+		expect(row('publication_host.failed:body_cap')).toContain('larger than this server accepts');
+		expect(row('publication_host.rejected')).toBeNull();
+		expect(row('publication_host.rejected:made_up')).toBeNull();
+		expect(row('publication_host.rejected:constructor')).toBeNull();
+		expect(row('bundle_refused:drift')).toBeNull();
+		expect(row('other.code:scratch_health_failed')).toBeNull();
+		// only a FAILED push explains itself
+		expect(row('publication_host.rejected:scratch_database_unreachable', 'ok')).toBeNull();
+	});
+
 	test('ok / failed / mismatch / unknown, v2 row first per host, with the verdict time', () => {
 		const panel = apiLockstepPanel(
 			{ target: { releaseId: REL, refused: null, kind: 'verified' }, at: NOW },
@@ -637,6 +705,7 @@ describe('apiLockstepPanel — engine release vs each host (panel rows, no hashi
 			'down:v1:unknown',
 		]);
 		expect(panel.rows[1]?.last_push).toEqual(failedPush);
+		expect(panel.rows.map((row) => row.last_push_reason)).toEqual([null, null, null, null, null, null]);
 		expect(panel.rows[4]?.host_current).toBeNull();
 	});
 

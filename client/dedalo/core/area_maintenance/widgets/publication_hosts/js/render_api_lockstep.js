@@ -172,6 +172,16 @@ const render_rows = function (rows, parent) {
 				parent: tr,
 			});
 		}
+		// a failed push whose record names the host's reason: the cause and what to do, in
+		// the server's own sentence (api_reconcile.ts last_push_reason), under the code
+		if (row.last_push_reason) {
+			ui.create_dom_element({
+				element_type: 'div',
+				class_name: 'last_push_reason',
+				text_content: String(row.last_push_reason),
+				parent: tr.lastChild,
+			});
+		}
 		const state_cell = ui.create_dom_element({
 			element_type: 'div',
 			class_name: 'dd_td',
