@@ -746,8 +746,10 @@ Merged since the last release; these ship with the next one.
     re-runs are no longer written again behind an *Apply these 1 changes?*.
 
     The site's home no longer has to be typed in the panel when it is not `/home/<domain>`: with
-    the field left empty, init takes the directory that holds the `DocumentRoot` of the site's own
-    virtual host.
+    the field left empty, a first install takes the directory that holds the `DocumentRoot` of the
+    site's own virtual host, when that directory is clearly the site's own (inside `/home`, `/srv`
+    or `/var/www`, and shared with no other site). A site that is already installed keeps its
+    home on every later run.
 
     For a MariaDB on another machine on a server that also runs one, run init with
     `--decide api_config.v1_db_transport=tcp`

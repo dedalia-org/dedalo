@@ -185,9 +185,14 @@ directory, as in the [manual install](publication_host_manual.md#lay-out-each-si
 If the site's home is not `/home/<domain>` (for example `/home/www/vhosts/museum.org`), init
 finds it by itself: when the draft names no home, it takes the directory that holds the
 `DocumentRoot` of the site's virtual host (`/home/www/vhosts/museum.org/httpdocs` gives
-`/home/www/vhosts/museum.org`), and says so under *the site home* in its report. A
-`DocumentRoot` directly under a directory that holds other sites (`/var/www/html`) says nothing
-of a home: `/home/<domain>` is then used. To install somewhere else, set `site.home` in the
+`/home/www/vhosts/museum.org`), and says so under *the site home* in its report. It does so on
+the first install only, and only when that directory is clearly the site's own: inside `/home`,
+`/srv` or `/var/www`, not a directory that holds many sites (`/var/www/html`, `/var/www/vhosts`,
+`/srv/www`), and with no other site's `DocumentRoot` inside it. A `DocumentRoot` in a system
+directory (`/usr/share/nginx/html`, `/usr/local/apache2/htdocs`) says nothing of a home. In
+every other case `/home/<domain>` is used and nothing is asked. Once the site is installed, its
+home never changes by itself: a later run keeps the home of the existing declaration, wherever
+the virtual host serves from. To install somewhere else, set `site.home` in the
 declaration, or fill **Site home** in the panel's draft form. It applies to the `home` layout
 only; with `system` it is refused.
 

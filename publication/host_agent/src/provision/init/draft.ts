@@ -356,18 +356,70 @@ function socketOf(handler: string | null): string | null {
 /* ── the home (decision B) ────────────────────────────────────────────────────────────── */
 
 /**
+ * WHERE A HOME MAY BE READ FROM A VHOST (review 2c8d3d9bb9 F1). A home the operator TYPES is
+ * refused only when it certainly holds other sites (FORBIDDEN_HOMES). One init READS, with nobody
+ * asked, must be positively a site's own directory: root lays the whole install under it.
+ *   - strictly inside a tree where sites are kept, each in a directory of its own (SITE_TREES) —
+ *     never a system tree (`/usr/share/nginx`, `/usr/local/apache2`, `/etc`, `/opt`, `/var/lib`…);
+ *   - not a directory that holds many sites or a distribution's default one (FORBIDDEN_HOMES,
+ *     SHARED_SITE_DIRS);
+ *   - no OTHER site's DocumentRoot at it or below it (it is then not this site's alone).
+ * Anything else: the default `/home/<domain>` stands, and nothing is asked.
+ */
+export const SITE_TREES: readonly string[] = Object.freeze(['/home', '/srv', '/var/www']);
+export const SHARED_SITE_DIRS: readonly string[] = Object.freeze([
+  '/srv/www',
+  '/srv/http',
+  '/srv/www/htdocs',
+  '/srv/www/vhosts',
+  '/var/www/vhosts',
+  '/var/www/htdocs',
+  '/var/www/localhost',
+  '/home/www',
+  '/home/www/vhosts',
+  '/home/vhosts',
+  '/home/httpd',
+]);
+
+const inside = (path: string, dir: string): boolean => path === dir || path.startsWith(`${dir}/`);
+
+/** Is `home` a directory init may take as a site's own without asking? (The rule above.) */
+export function dedicatedSiteDir(home: string, domain: string, others: readonly Pick<Vhost, 'serverName' | 'documentRoot'>[]): boolean {
+  if (!SITE_TREES.some(tree => home !== tree && inside(home, tree))) return false;
+  if (FORBIDDEN_HOMES.includes(home) || SHARED_SITE_DIRS.includes(home)) return false;
+  return !others.some(row => row.serverName !== domain && row.documentRoot !== null && inside(row.documentRoot.replace(/\/+$/, ''), home));
+}
+
+/**
  * The site's home as its vhost shows it: the directory that HOLDS the DocumentRoot
  * (`/home/www/vhosts/museum.org/httpdocs` → `/home/www/vhosts/museum.org`). Null when there is
  * nothing to read (no vhost, no DocumentRoot), when that directory is the default anyway, or when
- * it is one that holds other sites (FORBIDDEN_HOMES: a DocumentRoot of `/var/www/html` says
- * nothing about a home) — the default `/home/<domain>` then stands.
+ * it is not positively the site's own directory (dedicatedSiteDir: a DocumentRoot of
+ * `/var/www/html` or `/usr/share/nginx/html` says nothing of a home) — the default
+ * `/home/<domain>` then stands. `others`: every vhost of the host (another site under the same
+ * directory makes it shared).
  */
-export function homeOfVhost(domain: string, vhost: Pick<Vhost, 'documentRoot'> | null): string | null {
+export function homeOfVhost(
+  domain: string,
+  vhost: Pick<Vhost, 'documentRoot'> | null,
+  others: readonly Pick<Vhost, 'serverName' | 'documentRoot'>[] = [],
+): string | null {
   const root = vhost?.documentRoot ?? null;
   if (root === null || !ABSOLUTE_PATH_PATTERN.test(root) || root.split('/').includes('..')) return null;
   const home = dirname(root.replace(/\/+$/, '') || '/');
-  if (FORBIDDEN_HOMES.includes(home) || home === join('/home', domain)) return null;
+  if (home === join('/home', domain) || !dedicatedSiteDir(home, domain, others)) return null;
   return home;
+}
+
+/**
+ * The home of a site that is ALREADY INSTALLED (review 2c8d3d9bb9 F1): what its declaration
+ * says — its `site.home`, or the default when it names none. Null when no site is declared yet.
+ * It always wins over what a vhost shows: a host installed at `/home/<domain>` whose vhost
+ * serves from elsewhere was re-laid under the vhost's directory by the next run, unasked.
+ */
+export function installedHome(existing: HostDeclaration | null): string | null {
+  const site = existing?.site;
+  return site === undefined ? null : (site.home ?? join('/home', site.domain));
 }
 
 /**
@@ -714,10 +766,17 @@ export function completeDraft(draft: DraftDeclaration, facts: HostFacts, options
     // The site's home, when the draft names none: where the site REALLY is (its vhost's
     // DocumentRoot), not the `/home/<domain>` default (C6, every OS: the panel's default was wrong
     // for every museum whose sites live elsewhere, and the operator had to type the path).
-    const read = site.home === undefined ? homeOfVhost(site.domain, vhost) : null;
-    if (read !== null) {
-      site = { ...site, home: read };
-      homeFromVhost = true;
+    // Only on a FIRST install: a site already declared keeps the home it was installed at
+    // (installedHome) — reading the vhost again would move the whole layout on a re-run.
+    const installed = installedHome(existing);
+    if (site.home === undefined && installed !== null) {
+      if (existing?.site?.domain === site.domain && existing.site.home !== undefined) site = { ...site, home: existing.site.home };
+    } else if (site.home === undefined) {
+      const read = homeOfVhost(site.domain, vhost, facts.web.vhosts);
+      if (read !== null) {
+        site = { ...site, home: read };
+        homeFromVhost = true;
+      }
     }
     if (choice.decision !== null) decisions.push(choice.decision);
     const candidates = servesV1 ? fpmCandidates(facts) : [];

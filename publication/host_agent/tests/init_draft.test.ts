@@ -6,7 +6,8 @@
  */
 import { describe, expect, test } from 'bun:test';
 import type { DraftCompletion, DraftDeclaration } from '../src/provision/init/draft';
-import { DEFAULTS, LAYOUTS, addressFamily, completeDraft, describeVhost, draftServesV1, fpmOptionId, homeCannotBeRoot, homeOfVhost, layoutDecisionFor, versionAtLeast, vhostSha8, draftWorkProblem, draftDatabasesProblem, proposedEngineGroup } from '../src/provision/init/draft';
+import { DEFAULTS, LAYOUTS, addressFamily, completeDraft, describeVhost, draftServesV1, fpmOptionId, homeCannotBeRoot, homeOfVhost,
+  installedHome, layoutDecisionFor, versionAtLeast, vhostSha8, draftWorkProblem, draftDatabasesProblem, proposedEngineGroup } from '../src/provision/init/draft';
 import { DRAFT_APIS, DraftError, draftSchema, parseDraft } from '../src/provision/init/draft_schema';
 import type { HostFacts } from '../src/provision/init/types';
 import { DECLARATION_KEY_ORDER, canonicalDeclaration, parseDeclaration } from '../src/provision/schema';
@@ -308,6 +309,43 @@ describe("the site's home, when the draft names none, is READ from its vhost", (
     for (const shared of ['/var/www/html', '/var/www/example.org', '/srv/site', '/home/site', '/htdocs', 'relative/root', '/a/../etc/x']) {
       expect(homeOfVhost('example.org', { documentRoot: shared }), shared).toBeNull();
     }
+    // Review 2c8d3d9bb9 F1: a home nobody typed must be positively a site's own directory — never a
+    // system tree (the stock DocumentRoots of nginx and httpd, anything under /usr, /etc, /opt, /var
+    // outside /var/www, /root, /tmp…), never a directory known to hold many sites.
+    for (const system of [
+      '/usr/share/nginx/html',
+      '/usr/local/apache2/htdocs',
+      '/usr/share/httpd/noindex',
+      '/srv/www/htdocs',
+      '/srv/http/site',
+      '/etc/site/www',
+      '/root/site/www',
+      '/tmp/site/www',
+      '/usr/site',
+      '/var/lib/site/www',
+      '/var/site',
+      '/opt/site/www',
+      '/boot/x/y',
+      '/proc/1/root',
+      '/sys/x/y',
+      '/dev/shm/www',
+      '/var/www/vhosts/example.org',
+      '/home/www/example.org',
+      '/mnt/data/site/www',
+    ]) {
+      expect(homeOfVhost('example.org', { documentRoot: system }), system).toBeNull();
+    }
+    // ...and the trees where sites are kept, one directory each, are read.
+    expect(homeOfVhost('example.org', { documentRoot: '/srv/museum/www' })).toBe('/srv/museum');
+    expect(homeOfVhost('example.org', { documentRoot: '/var/www/example.org/public' })).toBe('/var/www/example.org');
+    expect(homeOfVhost('example.org', { documentRoot: '/var/www/vhosts/example.org/httpdocs' })).toBe('/var/www/vhosts/example.org');
+    // Another site served from the same directory: it is not this site's alone.
+    const others = [
+      { serverName: 'example.org', documentRoot: '/srv/museum/www' },
+      { serverName: 'other.example', documentRoot: '/srv/museum/other' },
+    ];
+    expect(homeOfVhost('example.org', { documentRoot: '/srv/museum/www' }, others)).toBeNull();
+    expect(homeOfVhost('example.org', { documentRoot: '/srv/museum/www' }, others.slice(0, 1))).toBe('/srv/museum');
     expect(homeOfVhost('example.org', { documentRoot: null })).toBeNull();
     expect(homeOfVhost('example.org', null)).toBeNull();
   });
@@ -325,6 +363,60 @@ describe("the site's home, when the draft names none, is READ from its vhost", (
     expect([named.homeFromVhost, named.declaration?.site?.home]).toEqual([false, '/home/example.org']);
     const stock = completeDraft(draft(), { ...debianHost(), web: { ...debianHost().web, vhosts: [vhost({ documentRoot: '/var/www/html' })] } });
     expect([stock.homeFromVhost, stock.declaration?.site?.home, stock.layout?.site?.home]).toEqual([false, undefined, '/home/example.org']);
+  });
+});
+
+// Review 2c8d3d9bb9 F1: "read, not asked" re-laid an installed host. A host installed at
+// /home/<domain> (its declaration names no home) whose vhost serves from elsewhere got its state
+// root, agent directory and Bun moved under the vhost's directory by the next run, unasked.
+describe("a re-run never moves an installed site: the existing declaration's home always wins", () => {
+  const MUSEUM = '/home/www/vhosts/example.org';
+  const elsewhere = () => ({ ...debianHost(), web: { ...debianHost().web, vhosts: [vhost({ documentRoot: `${MUSEUM}/httpdocs` })] } });
+  const paths = (completion: ReturnType<typeof completeDraft>) => [completion.layout?.site?.home, completion.layout?.stateRoot, completion.layout?.agentDir, completion.layout?.bunBin];
+
+  test('installed at the default, the vhost serves elsewhere: the declaration as draft (a plain re-run) keeps every path', () => {
+    const installed = valid(completeDraft(draft(), debianHost())).declaration;
+    expect(installed.site?.home).toBeUndefined();
+    expect(installedHome(installed)).toBe('/home/example.org');
+    const first = completeDraft(installed, debianHost(), { existing: installed });
+    const rerun = completeDraft(installed, elsewhere(), { existing: installed });
+    expect(rerun.homeFromVhost).toBe(false);
+    expect(rerun.declaration?.site?.home).toBeUndefined();
+    expect(paths(rerun)).toEqual(paths(first));
+    expect(paths(rerun)[0]).toBe('/home/example.org');
+    expect(rerun.declaration).toEqual(first.declaration);
+  });
+
+  test('the same with a separate --draft that names no home (the panel\'s): still the installed home', () => {
+    const installed = valid(completeDraft(draft(), debianHost())).declaration;
+    const rerun = completeDraft(draft(), elsewhere(), { existing: installed });
+    expect([rerun.homeFromVhost, rerun.layout?.site?.home]).toEqual([false, '/home/example.org']);
+  });
+
+  test('installed at the home read from its vhost on the FIRST run: a later draft that names none keeps it, whatever the vhost says now', () => {
+    const installed = valid(completeDraft(draft(), elsewhere())).declaration;
+    expect(installed.site?.home).toBe(MUSEUM);
+    const moved = { ...debianHost(), web: { ...debianHost().web, vhosts: [vhost({ documentRoot: '/srv/new_place/www' })] } };
+    for (const facts of [elsewhere(), debianHost(), moved]) {
+      const rerun = completeDraft(draft(), facts, { existing: installed });
+      expect([rerun.homeFromVhost, rerun.declaration?.site?.home, rerun.layout?.site?.home]).toEqual([false, MUSEUM, MUSEUM]);
+    }
+  });
+
+  test('a home the draft names still stands over the existing one (the operator typed it); a first install still reads the vhost', () => {
+    const installed = valid(completeDraft(draft(), debianHost())).declaration;
+    const named = completeDraft(draft({ site: { domain: 'example.org', home: '/srv/museum' } }), elsewhere(), { existing: installed });
+    expect(named.declaration?.site?.home).toBe('/srv/museum');
+    expect(completeDraft(draft(), elsewhere()).homeFromVhost).toBe(true);
+    expect(installedHome(null)).toBeNull();
+  });
+
+  test("a first install whose vhost serves from a system tree: the default stands and no home question is asked", () => {
+    for (const root of ['/usr/share/nginx/html', '/usr/local/apache2/htdocs', '/srv/www/htdocs', '/opt/site/www']) {
+      const completion = completeDraft(draft(), { ...debianHost(), web: { ...debianHost().web, vhosts: [vhost({ documentRoot: root })] } });
+      expect([completion.homeFromVhost, completion.declaration?.site?.home, completion.layout?.site?.home], root).toEqual([false, undefined, '/home/example.org']);
+      expect(completion.decisions.map(row => row.id).filter(id => /home/.test(id)), root).toEqual([]);
+    }
   });
 });
 
