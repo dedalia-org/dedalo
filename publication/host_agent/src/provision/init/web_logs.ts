@@ -25,44 +25,75 @@ import { rotatingPattern } from './parse/logrotate';
 import type { HostFacts, Vhost } from './types';
 
 export interface SiteLogs {
-  /** Every log destination of the site, with the first block that names it. */
-  readonly logOf: ReadonlyMap<string, Vhost>;
-  readonly notFiles: readonly string[];
-  /** The destinations that are files. */
-  readonly logs: readonly string[];
-  readonly inSiteDir: readonly string[];
-  /** file → the pattern of the distribution's rotation that covers it. */
-  readonly byDistribution: ReadonlyMap<string, string>;
-  readonly unresolved: readonly string[];
-  /** Files no rotation covers, the unresolved ones included (they are listed with why). */
-  readonly unrotated: readonly string[];
-  readonly elsewhere: boolean;
+	/** Every log destination of the site, with the first block that names it. */
+	readonly logOf: ReadonlyMap<string, Vhost>;
+	readonly notFiles: readonly string[];
+	/** The destinations that are files. */
+	readonly logs: readonly string[];
+	readonly inSiteDir: readonly string[];
+	/** file → the pattern of the distribution's rotation that covers it. */
+	readonly byDistribution: ReadonlyMap<string, string>;
+	readonly unresolved: readonly string[];
+	/** Files no rotation covers, the unresolved ones included (they are listed with why). */
+	readonly unrotated: readonly string[];
+	readonly elsewhere: boolean;
 }
 
 /** A log destination that is a file path: not a pipe, syslog, nginx's stderr or memory buffer. */
 export function isLogFile(destination: string): boolean {
-  return !/^(\||syslog(:|$)|stderr$|memory:)/.test(destination.trim());
+	return !/^(\||syslog(:|$)|stderr$|memory:)/.test(destination.trim());
 }
 
 /** A path Apache would still expand: where it leads is not known. */
 export function isUnresolvedLog(file: string): boolean {
-  return file.includes('${');
+	return file.includes('${');
 }
 
-export function judgeSiteLogs(logsDir: string, vhosts: readonly Vhost[], distribution: HostFacts['web']['logRotation']): SiteLogs {
-  const logOf = new Map<string, Vhost>();
-  for (const row of vhosts) {
-    for (const file of [row.errorLog, ...row.accessLogs]) if (file !== null && !logOf.has(file)) logOf.set(file, row);
-  }
-  const notFiles = [...logOf.keys()].filter(file => !isLogFile(file));
-  const logs = [...logOf.keys()].filter(isLogFile);
-  const unresolved = logs.filter(isUnresolvedLog);
-  const byDistribution = new Map<string, string>();
-  for (const file of logs) {
-    const pattern = distribution == null || isUnresolvedLog(file) ? null : rotatingPattern(distribution.patterns, file);
-    if (pattern !== null) byDistribution.set(file, pattern);
-  }
-  const inSiteDir = logs.filter(file => rotatedWebLog(logsDir, file));
-  const unrotated = logs.filter(file => !rotatedWebLog(logsDir, file) && !byDistribution.has(file));
-  return { logOf, notFiles, logs, inSiteDir, byDistribution, unresolved, unrotated, elsewhere: inSiteDir.length === 0 && unrotated.length === 0 };
+/** Every log destination of the blocks, with the first block that names it. */
+function destinationsOf(vhosts: readonly Vhost[]): Map<string, Vhost> {
+	const logOf = new Map<string, Vhost>();
+	for (const row of vhosts) {
+		for (const file of [row.errorLog, ...row.accessLogs])
+			if (file !== null && !logOf.has(file)) logOf.set(file, row);
+	}
+	return logOf;
+}
+
+/** file → the pattern of the distribution's rotation that covers it (never an unresolved path). */
+function coveredByDistribution(
+	logs: readonly string[],
+	distribution: HostFacts['web']['logRotation'],
+): Map<string, string> {
+	const covered = new Map<string, string>();
+	if (distribution == null) return covered;
+	for (const file of logs.filter((log) => !isUnresolvedLog(log))) {
+		const pattern = rotatingPattern(distribution.patterns, file);
+		if (pattern !== null) covered.set(file, pattern);
+	}
+	return covered;
+}
+
+export function judgeSiteLogs(
+	logsDir: string,
+	vhosts: readonly Vhost[],
+	distribution: HostFacts['web']['logRotation'],
+): SiteLogs {
+	const logOf = destinationsOf(vhosts);
+	const notFiles = [...logOf.keys()].filter((file) => !isLogFile(file));
+	const logs = [...logOf.keys()].filter(isLogFile);
+	const byDistribution = coveredByDistribution(logs, distribution);
+	const inSiteDir = logs.filter((file) => rotatedWebLog(logsDir, file));
+	const unrotated = logs.filter(
+		(file) => !rotatedWebLog(logsDir, file) && !byDistribution.has(file),
+	);
+	return {
+		logOf,
+		notFiles,
+		logs,
+		inSiteDir,
+		byDistribution,
+		unresolved: logs.filter(isUnresolvedLog),
+		unrotated,
+		elsewhere: inSiteDir.length === 0 && unrotated.length === 0,
+	};
 }

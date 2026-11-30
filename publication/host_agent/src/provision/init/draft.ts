@@ -659,6 +659,44 @@ function nextFreePort(facts: HostFacts, from: number, taken: ReadonlySet<number>
   return null;
 }
 
+/** What siteWebLogs reads: the site as completed so far, its vhost blocks and the package's rotation. */
+interface SiteWebLogsInput {
+  readonly site: { readonly domain: string; readonly os_family?: OsFamily } | undefined;
+  readonly siteFpm: { readonly flavor: FpmFlavor } | undefined;
+  readonly osFamily: OsFamily | undefined;
+  readonly server: WebServer | undefined;
+  readonly vhost: Vhost | null;
+  readonly vhostTwins: readonly Vhost[];
+  readonly logBase: string | undefined;
+  readonly rotation: HostFacts['web']['logRotation'];
+}
+
+/** The declaration's `site.web_logs`, only when there is something to state. */
+function webLogsField(webLogs: 'elsewhere' | undefined): { web_logs?: 'elsewhere' } {
+  return webLogs === undefined ? {} : { web_logs: webLogs };
+}
+
+/** The family that places the site's log directory, as derive() takes it: declared, else the FPM flavour's, else the filled one. */
+function logFamilyOf(input: SiteWebLogsInput): OsFamily | undefined {
+  if (input.site?.os_family !== undefined) return input.site.os_family;
+  return input.siteFpm !== undefined ? familyOfFlavor(input.siteFpm.flavor) : input.osFamily;
+}
+
+/** The site's own log directory as derive() places it, or null while the site, the server or the family is not known. */
+function siteLogsDirOf(input: SiteWebLogsInput): string | null {
+  const family = logFamilyOf(input);
+  if (input.site === undefined || input.server === undefined || family === undefined) return null;
+  return join(input.logBase ?? webLogBase(input.server, family), input.site.domain);
+}
+
+/** `site.web_logs` as READ (value, where it was read): 'elsewhere', or undefined — nothing is stated. */
+function siteWebLogs(input: SiteWebLogsInput): ['elsewhere' | undefined, string] {
+  const logsDir = siteLogsDirOf(input);
+  if (logsDir === null || input.vhost === null) return [undefined, ''];
+  const judged = judgeSiteLogs(logsDir, [input.vhost, ...input.vhostTwins], input.rotation);
+  return [judged.elsewhere ? 'elsewhere' : undefined, `the log paths of ${input.vhost.realpath} and ${input.rotation?.file ?? "the web server's own rotation"}`];
+}
+
 /** The log directories of the site's blocks (the chosen vhost and its twins: each may name its own). */
 function logDirs(vhosts: readonly Vhost[]): string[] {
   const files = vhosts.flatMap(vhost => [vhost.errorLog, ...vhost.accessLogs]).filter((file): file is string => file !== null);
@@ -1083,16 +1121,7 @@ export function completeDraft(draft: DraftDeclaration, facts: HostFacts, options
   // when nothing of the site needs the instance's own log directory (web_logs.ts judgeSiteLogs:
   // the same judgement init's web.logs item shows). Without a vhost, a server or a family nothing is
   // known, and nothing is stated (the directory and its rotation are provisioned, as before).
-  const logFamily = site?.os_family ?? (siteFpm !== undefined ? familyOfFlavor(siteFpm.flavor) : osFamily);
-  const webLogs: 'elsewhere' | undefined =
-    site === undefined || vhost === null || server === undefined || logFamily === undefined
-      ? undefined
-      : fill(
-          'site.web_logs',
-          undefined,
-          judgeSiteLogs(join(draft.paths?.web_log_base ?? webLogBase(server, logFamily), site.domain), [vhost, ...vhostTwins], facts.web.logRotation ?? null).elsewhere ? ('elsewhere' as const) : undefined,
-          `the log paths of ${vhost.realpath} and ${facts.web.logRotation?.file ?? "the web server's own rotation"}`,
-        );
+  const webLogs = fill('site.web_logs', undefined, ...siteWebLogs({ site, siteFpm, osFamily, server, vhost, vhostTwins, logBase: draft.paths?.web_log_base, rotation: facts.web.logRotation }));
 
   /* assemble */
   const layoutDecision = (finalKind: LayoutKind | null): void => {
@@ -1124,7 +1153,7 @@ export function completeDraft(draft: DraftDeclaration, facts: HostFacts, options
             domain: site.domain,
             ...(site.home === undefined ? {} : { home: site.home }),
             ...(osFamily === undefined ? {} : { os_family: osFamily }),
-            ...(webLogs === undefined ? {} : { web_logs: webLogs }),
+            ...webLogsField(webLogs),
             ...(site.api_paths === undefined ? {} : { api_paths: site.api_paths }),
             // v2-only: a draft's site.fpm is kept so derive() refuses it by name (never dropped).
             ...(siteFpm !== undefined ? { fpm: siteFpm } : site.fpm !== undefined ? { fpm: site.fpm } : {}),

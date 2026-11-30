@@ -88,7 +88,15 @@ export type AgentAnswer = boolean | { readonly unaskable: string };
 const PUBLICATION_DIRS = ['.publication', join('.publication', 'pub')];
 
 /** The levels of a media root: each directory above it (search), then the root and the marker directories that exist (list). */
-export function mediaLevels(root: string, exists: (path: string) => boolean): AccessLevel[] {
+export function mediaLevels(
+	root: string,
+	exists: (path: string) => boolean,
+	need: AccessNeed | null = null,
+): AccessLevel[] {
+	return levelsOf(root, exists).map((level) => (need === null ? level : { ...level, need }));
+}
+
+function levelsOf(root: string, exists: (path: string) => boolean): AccessLevel[] {
 	const above: string[] = [];
 	for (let at = dirname(root); at !== '/' && at !== '.'; at = dirname(at)) above.unshift(at);
 	return [
@@ -134,9 +142,7 @@ export function judgeMediaAccess(
 	const levels =
 		ports.lstat(root) === null
 			? []
-			: mediaLevels(root, (path) => ports.lstat(path)?.type === 'dir').map((level) =>
-					need === null ? level : { ...level, need },
-				);
+			: mediaLevels(root, (path) => ports.lstat(path)?.type === 'dir', need);
 	let judgedBy: MediaAccess['judgedBy'] = 'mode';
 	for (const level of levels) {
 		const facts = ports.lstat(level.path);

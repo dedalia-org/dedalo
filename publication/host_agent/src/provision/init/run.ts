@@ -1525,6 +1525,28 @@ function interrupted(journal: Journal | null, deps: Pick<InitDeps, 'err'>): numb
   return EXIT.INTERRUPTED;
 }
 
+/** How a run that threw ends: stopped by the operator, refused (its lines and where to read more), or failed. */
+function failureExit(error: unknown, deps: Pick<InitDeps, 'err'>, journal: Journal | null): number {
+  if (error instanceof Interrupted) return interrupted(journal, deps);
+  if (error instanceof Refusal) {
+    for (const line of [...error.lines, refusalHelp(error.id)]) deps.err(sanitizeLine(line));
+    return error.code;
+  }
+  if (error instanceof SecretOutputRefused) {
+    deps.err(error.message);
+    return EXIT.REFUSED;
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  deps.err(sanitizeLine(`provision init: FAILED: ${message.split('\n')[0]}`));
+  return EXIT.FAILED;
+}
+
+/** The guided install's own fapolicyd rule file goes with the stage (act.ts removeInstallerFapolicydRules), said in one line. */
+function withdrawInstallerRules(world: InitWorld, instance: string, sinks: Sinks): void {
+  const withdrawn = removeInstallerFapolicydRules({ instance, io: world.io, lstat: path => world.fs.lstat(path) });
+  if (withdrawn !== null) sinks.out(`provision init: ${withdrawn}`);
+}
+
 export async function runInit(argv: readonly string[], deps: InitDeps = initHostDeps()): Promise<number> {
   const guardedOut = guarded(deps.out);
   const guardedErr = guarded(deps.err);
@@ -1784,22 +1806,10 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     // 9. The last screen: the end is proved from outside.
     printFinalScreen(world, sinks, computed, args, report, secrets, rerun());
     // Last of all (this process is the staged Bun the rule lets run): the installer's own fapolicyd rule file.
-    const withdrawn = removeInstallerFapolicydRules({ instance: args.instance, io: world.io, lstat: path => world.fs.lstat(path) });
-    if (withdrawn !== null) sinks.out(`provision init: ${withdrawn}`);
+    withdrawInstallerRules(world, args.instance, sinks);
     return EXIT.OK;
   } catch (error) {
-    if (error instanceof Interrupted) return interrupted(journalOfRun, deps);
-    if (error instanceof Refusal) {
-      for (const line of [...error.lines, refusalHelp(error.id)]) deps.err(sanitizeLine(line));
-      return error.code;
-    }
-    if (error instanceof SecretOutputRefused) {
-      deps.err(error.message);
-      return EXIT.REFUSED;
-    }
-    const message = error instanceof Error ? error.message : String(error);
-    deps.err(sanitizeLine(`provision init: FAILED: ${message.split('\n')[0]}`));
-    return EXIT.FAILED;
+    return failureExit(error, deps, journalOfRun);
   } finally {
     lock?.release();
   }

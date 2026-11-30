@@ -1514,46 +1514,49 @@ function aclLines(env: Env, access: MediaAccess, account: string): string[] {
  * fix for that account. Never blocking: the APIs install and answer without it.
  */
 function mediaWebAccessItem(env: Env): ComparedItem[] {
-  const { layout, declared, facts } = env;
-  const access = declared?.mediaWebAccess ?? null;
-  if (layout === null || access === null || access.levels.length === 0) return [];
-  const web = access.user;
-  const title = `the web server can reach the media directory ${access.root}`;
-  const nameOf = (uid: number) => facts.accounts.users.find(row => row.uid === uid)?.name ?? `uid ${uid}`;
-  const groupOf = (gid: number) => facts.accounts.groups.find(row => row.gid === gid)?.name ?? `gid ${gid}`;
+  const access = judgedWebAccess(env);
+  if (access === null) return [];
   const stands = access.blocked ?? access.unjudged ?? null;
-  if (stands === null) {
-    return [
-      right('account.media_web_access', 'account', title, [
-        `the web server's account ${web} passes every directory down to ${access.root} and its publication markers${access.judgedBy === 'kernel' ? ' (asked of the system as that account: an access list counts)' : ''}`,
-        'whether each media file is readable by it is not checked here: the public gate probe in the work system\'s panel proves it once a record is published',
-      ]),
-    ];
-  }
+  return [stands === null ? mediaWebRight(access) : mediaWebBlocked(env, access, stands)];
+}
+
+/** The web server's judged access, or null: no layout, no shared root that resolves, an account not known, or nothing to judge. */
+function judgedWebAccess(env: Env): NonNullable<DeclaredFacts['mediaWebAccess']> | null {
+  const access = env.declared?.mediaWebAccess ?? null;
+  return env.layout === null || access === null || access.levels.length === 0 ? null : access;
+}
+
+function mediaWebRight(access: NonNullable<DeclaredFacts['mediaWebAccess']>): ComparedItem {
+  return right('account.media_web_access', 'account', `the web server can reach the media directory ${access.root}`, [
+    `the web server's account ${access.user} passes every directory down to ${access.root} and its publication markers${access.judgedBy === 'kernel' ? ' (asked of the system as that account: an access list counts)' : ''}`,
+    "whether each media file is readable by it is not checked here: the public gate probe in the work system's panel proves it once a record is published",
+  ]);
+}
+
+function mediaWebBlocked(env: Env, access: NonNullable<DeclaredFacts['mediaWebAccess']>, stands: NonNullable<MediaAccess['blocked']>): ComparedItem {
+  const { users, groups } = env.facts.accounts;
+  const web = access.user;
+  const owner = users.find(row => row.uid === stands.uid)?.name ?? `uid ${stands.uid}`;
+  const group = groups.find(row => row.gid === stands.gid)?.name ?? `gid ${stands.gid}`;
+  const where = `${JSON.stringify(stands.path).slice(1, -1)} is ${owner}:${group} ${modeText(stands.mode)}`;
   const unprintable = aclUnprintable(access).map(path => `${JSON.stringify(path)} holds a control character: no command can carry it safely — grant it by hand (setfacl, the same entry)`);
-  const group = groupOf(stands.gid);
-  const where = `${JSON.stringify(stands.path).slice(1, -1)} is ${nameOf(stands.uid)}:${group} ${modeText(stands.mode)}`;
-  return [
-    item('account.media_web_access', 'account', 'decision', `let the web server reach the media directory ${access.root}`, {
-      facts: [
-        access.blocked !== null
-          ? `${where}: the web server's account ${web} is neither its owner nor in its group, so it cannot pass through it`
-          : `init cannot tell whether the web server's account ${web} can pass through it: ${where}, its permission bits do not let it, and whether an access list does could not be asked — ${access.unjudged?.why ?? ''}`,
-        `the website serves the media files from this directory, and the generated media rules look for each record's publication marker in it. Until the web server can pass every directory down to it, every media file answers 404, published or not. The public APIs are not affected`,
-        ...setfaclMissingFact(env),
-        `the lines below give ${web}, and no other account, passage through those directories. They change no owner and no mode, and give no right to list a directory or to write`,
-        `the media files themselves must be readable by ${web} too. That is not checked here: the public gate probe in the work system's panel proves it once a record is published`,
-        `the other way is to put ${web} in the group ${group} (usermod -aG ${group} ${web}, then restart the web server): it then reads everything that group reads on this server`,
-        ...unprintable,
-      ],
-      commands: aclLines(env, access, web),
-      options: [
-        byHand(`init changes nothing in your directories and shows you the lines. It goes on with the whole install; run them at any time, then run init again to see it right`, "I'll grant it"),
-      ],
-      defaultOption: 'manual',
-      optional: true,
-    }),
-  ];
+  return item('account.media_web_access', 'account', 'decision', `let the web server reach the media directory ${access.root}`, {
+    facts: [
+      access.blocked !== null
+        ? `${where}: the web server's account ${web} is neither its owner nor in its group, so it cannot pass through it`
+        : `init cannot tell whether the web server's account ${web} can pass through it: ${where}, its permission bits do not let it, and whether an access list does could not be asked — ${access.unjudged?.why ?? ''}`,
+      `the website serves the media files from this directory, and the generated media rules look for each record's publication marker in it. Until the web server can pass every directory down to it, every media file answers 404, published or not. The public APIs are not affected`,
+      ...setfaclMissingFact(env),
+      `the lines below give ${web}, and no other account, passage through those directories. They change no owner and no mode, and give no right to list a directory or to write`,
+      `the media files themselves must be readable by ${web} too. That is not checked here: the public gate probe in the work system's panel proves it once a record is published`,
+      `the other way is to put ${web} in the group ${group} (usermod -aG ${group} ${web}, then restart the web server): it then reads everything that group reads on this server`,
+      ...unprintable,
+    ],
+    commands: aclLines(env, access, web),
+    options: [byHand(`init changes nothing in your directories and shows you the lines. It goes on with the whole install; run them at any time, then run init again to see it right`, "I'll grant it")],
+    defaultOption: 'manual',
+    optional: true,
+  });
 }
 
 /**

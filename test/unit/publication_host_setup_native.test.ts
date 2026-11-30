@@ -591,6 +591,27 @@ function heredocBody(command: string): string {
 }
 
 describe('the one-machine install: ONE block, run here as root (§1.1)', () => {
+	// C7 campaign 2026-11-30 (S1 F1): whatever a paste carries after the install.sh line is waiting
+	// in the terminal when install.sh asks "Continue? [y/N]". install.sh discards it now
+	// (publication/host_agent/tests/init_install_sh.test.ts, a real terminal); the block itself
+	// leaves nothing there: the command that asks is its LAST line, ended by ONE newline.
+	test('the block ends with the install.sh line and exactly one newline — in every shape of it', () => {
+		const shapes = [
+			oneMachineInstall('museum_org', unixDraft(), SOURCE),
+			oneMachineInstall('museum_org', unixDraft(), { ...SOURCE, agentDeps: false }),
+			oneMachineInstall('another_name', unixDraft(), SOURCE),
+		];
+		for (const { command } of shapes) {
+			expect(command.endsWith('\n')).toBe(true);
+			expect(command.endsWith('\n\n')).toBe(false);
+			const lines = command.slice(0, -1).split('\n');
+			expect(lines.at(-1)).toMatch(
+				/^sh \/opt\/dedalo\/master_dedalo\/publication\/host_agent\/deploy\/install\.sh \S+ --source /,
+			);
+			expect(lines.filter((line) => line.trim() === '')).toEqual([]);
+		}
+	});
+
 	test('the block: the draft as a root-only file, then install.sh --source <this release tree> — no kit, no package', () => {
 		const install = oneMachineInstall('museum_org', unixDraft(), SOURCE);
 		expect(install).toMatchObject({

@@ -544,6 +544,20 @@ function loaded(units: readonly ListedUnit[], unit: string): ListedUnit | undefi
   return units.find(entry => entry.unit === `${unit}.service` && entry.load === 'loaded');
 }
 
+/** Debian's Apache environment (parse/apache.ts parseApacheEnvvars) under the Defines `-S` lists: a Define wins, as in Apache. */
+function apacheVariables(ports: ObservePorts, flavor: string | null, defines: ReadonlyMap<string, string>): Map<string, string> {
+  const envvars = flavor === 'debian' && isFile(ports.fs, APACHE_ENVVARS) ? parseApacheEnvvars(decode(ports.io.readOperatorFile(APACHE_ENVVARS).bytes)) : new Map<string, string>();
+  return new Map([...envvars, ...defines]);
+}
+
+/** A block's log destinations as Apache expands them. */
+function expandedLogs(block: { readonly errorLog: string | null; readonly accessLogs: readonly string[] }, variables: ReadonlyMap<string, string>): Pick<Vhost, 'errorLog' | 'accessLogs'> {
+  return {
+    errorLog: block.errorLog === null ? null : expandApacheVariables(block.errorLog, variables),
+    accessLogs: Object.freeze(block.accessLogs.map(file => expandApacheVariables(file, variables))),
+  };
+}
+
 /** The rotation the web server's package installs (`/etc/logrotate.d/<unit>`), as its stanzas' patterns; null without the file. */
 function distributionLogRotation(ports: ObservePorts, unit: string): NonNullable<HostFacts['web']['logRotation']> | null {
   const file = join(DEFAULT_PATHS.logrotateDir, unit);
@@ -682,7 +696,7 @@ function observeWeb(
     const vhosts: Vhost[] = [];
     // What a `${NAME}` in a log path expands to: a Define (`-S` lists them), else — Debian — the
     // environment apache2ctl gives the server (parse/apache.ts parseApacheEnvvars).
-    const variables = new Map([...(flavor === 'debian' && isFile(fs, APACHE_ENVVARS) ? parseApacheEnvvars(decode(ports.io.readOperatorFile(APACHE_ENVVARS).bytes)) : []), ...vhostsS.defines]);
+    const variables = apacheVariables(ports, flavor, vhostsS.defines);
     if (domain !== null) {
       const referencePath = webIncludePath(configBase, draft.instance, 'apache');
       const read = new Map<string, { realpath: string; text: string; sha: string; trust: string[] }>();
@@ -711,8 +725,7 @@ function observeWeb(
             serverName: block.serverName ?? sEntry.serverName,
             matchedBy,
             documentRoot: block.documentRoot,
-            errorLog: block.errorLog === null ? null : expandApacheVariables(block.errorLog, variables),
-            accessLogs: Object.freeze(block.accessLogs.map(file => expandApacheVariables(file, variables))),
+            ...expandedLogs(block, variables),
             fpmHandler: block.fpmHandler,
             ourReference: block.ourReference,
             manualLines: block.manualLines,
@@ -1268,35 +1281,42 @@ function observeMediaAccess(layout: AgentLayout, facts: HostFacts, ports: Declar
  * database (nothing can be asked as it, and nothing is guessed).
  */
 function observeMediaWebAccess(layout: AgentLayout, facts: HostFacts, ports: DeclaredPorts): DeclaredFacts['mediaWebAccess'] {
+  const root = sharedMediaRoot(layout, ports);
+  const who = webIdentity(facts);
+  if (root === null || who === null) return null;
+  const access = judgeMediaAccess(root, { uid: who.uid, gids: who.gids }, { lstat: path => ports.fs.lstat(path), asAgent: who.primary === null ? null : askedAs(ports, who.user, who.primary, who.named) }, 'search');
+  return Object.freeze({ ...access, user: who.user });
+}
+
+/** A shared media root as it resolves, or null (another mode, no root, or the mount itself is missing). */
+function sharedMediaRoot(layout: AgentLayout, ports: DeclaredPorts): string | null {
   if (layout.media.mode !== 'shared' || layout.media.root === null) return null;
-  const root = ports.fs.realpath(layout.media.root);
+  return ports.fs.realpath(layout.media.root);
+}
+
+/** The web server's account as the account database has it: its uid, primary group and every group that lists it. */
+function webIdentity(facts: HostFacts): { user: string; uid: number; primary: string | null; named: string[]; gids: number[] } | null {
   const user = facts.web.runUser;
-  if (root === null || user === null) return null;
   const { users, groups } = facts.accounts;
-  const account = users.find(row => row.name === user) ?? null;
-  if (account === null) return null;
-  const primary = groups.find(row => row.gid === account.gid)?.name ?? null;
-  const named = groups.filter(row => row.members.includes(user) && row.name !== primary).map(row => row.name);
-  const gids = [account.gid, ...groups.filter(row => named.includes(row.name)).map(row => row.gid)];
-  const access = judgeMediaAccess(
-    root,
-    { uid: account.uid, gids },
-    {
-      lstat: path => ports.fs.lstat(path),
-      asAgent:
-        primary === null
-          ? null
-          : level => {
-              try {
-                return ports.exec.accessAs({ user, group: primary, groups: named, path: level.path, need: level.need }).code === 0;
-              } catch (error) {
-                return { unaskable: stripControls(error instanceof Error ? error.message : String(error)).replace(/^exec: /, '') };
-              }
-            },
-    },
-    'search',
-  );
-  return Object.freeze({ ...access, user });
+  const account = users.find(row => row.name === user);
+  if (user === null || account === undefined) return null;
+  const member = groups.filter(row => row.members.includes(user) && row.gid !== account.gid);
+  return { user, uid: account.uid, primary: groups.find(row => row.gid === account.gid)?.name ?? null, named: member.map(row => row.name), gids: [account.gid, ...member.map(row => row.gid)] };
+}
+
+/**
+ * The kernel asked as one identity (exec door accessAs). The door judges every value before it
+ * spawns and THROWS on a path it does not take (a space, an accent): reported as not askable,
+ * never an abort.
+ */
+function askedAs(ports: DeclaredPorts, user: string, group: string, groups: readonly string[]): NonNullable<Parameters<typeof judgeMediaAccess>[2]['asAgent']> {
+  return level => {
+    try {
+      return ports.exec.accessAs({ user, group, groups: [...groups], path: level.path, need: level.need }).code === 0;
+    } catch (error) {
+      return { unaskable: stripControls(error instanceof Error ? error.message : String(error)).replace(/^exec: /, '') };
+    }
+  };
 }
 
 export function observeDeclared(layout: AgentLayout, facts: HostFacts, ports: DeclaredPorts, options: DeclaredOptions = {}): DeclaredFacts {
