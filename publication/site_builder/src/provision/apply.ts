@@ -76,7 +76,7 @@ import { type AgentLedger, ledgerAllOrdinals, ledgerOrdinals, parseAgentLedger }
 import { INSTANCE_MARKER, type InstanceLayout, type InstanceManifest } from './layout';
 import { renderAll } from './render';
 import { SHIM_RELATIVE } from './render/agent_units';
-import { inPinnedParent, mkdirPinned, type PinOptions, renamePinned, syncOf } from './pinned_path';
+import { inPinnedParent, isUnsupportedDirectoryFlush, mkdirPinned, type PinOptions, renamePinned, syncOf } from './pinned_path';
 import { retiredName } from './remove';
 import {
   changesTheHost,
@@ -1103,9 +1103,9 @@ export function writeFileAtomic(
 
 /**
  * fsync the DIRECTORY a rename just changed, so the new entry survives a power cut with the
- * bytes the file's own fsync forced. Best-effort durability, never a correctness condition: the
- * file is already in place, so a directory that cannot be opened (`O_NOFOLLOW`: never through a
- * link) or a filesystem that refuses a directory fsync is skipped. Under `hostIo` the path is a
+ * bytes the file's own fsync forced. A directory that cannot be opened (`O_NOFOLLOW`: never
+ * through a link) or a filesystem that does not flush a directory handle is skipped; any other
+ * flush error (EIO) is thrown — the file is in place, but not reported durable. Under `hostIo` the path is a
  * bare name and `.` is the PINNED parent.
  */
 function syncDirectoryOf(path: string, sync: (fd: number) => void): void {
@@ -1117,8 +1117,9 @@ function syncDirectoryOf(path: string, sync: (fd: number) => void): void {
   }
   try {
     sync(fd);
-  } catch {
-    // some filesystems refuse fsync on a directory handle
+  } catch (error) {
+    // Only "this filesystem does not flush a directory handle" is skipped; EIO is the write's failure.
+    if (!isUnsupportedDirectoryFlush(error)) throw error;
   } finally {
     closeSync(fd);
   }
@@ -1185,7 +1186,7 @@ export function hostIo(pin: PinOptions = {}): ProvisionIo {
       inPinnedParent(path, name => writeFileAtomic(name, body, mode, undefined, syncOf(pin)), pin);
     },
     symlink(path: string, target: string): void {
-      inPinnedParent(path, name => symlinkSync(target, name), pin);
+      inPinnedParent(path, name => symlinkSync(target, name), pin, true);
     },
     chown(path: string, owner: string, group: string): void {
       // Through `chown -h`, with the NAMES: the action carries 'www-data', and resolving
@@ -1222,6 +1223,7 @@ export function hostIo(pin: PinOptions = {}): ProvisionIo {
           unlinkSync(name);
         },
         pin,
+        true,
       );
     },
     exec(argv: readonly string[]): ExecResult {

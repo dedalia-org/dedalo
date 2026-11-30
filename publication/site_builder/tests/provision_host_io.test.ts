@@ -393,15 +393,24 @@ describe('RCX-113 residual: an intermediate component is never walked by path', 
     expect(snapshot(outside)).toBe(before);
   });
 
-  test('EVERY door hostIo() has is classified: read-only with its reason, or probed against the planted link', () => {
+  test('EVERY door hostIo() has is classified: read-only, a path door probed against the planted link, or the one mutating door that is not a path door', () => {
     // The door set is READ from hostIo(), not listed: a door added tomorrow is in neither table
     // and is red here until someone says which it is — and, if it changes the host, proves it pinned.
     const READ_ONLY: Readonly<Record<string, string>> = {
       stat: 'lstat by path: reports what is there, changes nothing (a link reports as a link)',
       readFile: 'opens for reading only; never creates, truncates or re-modes',
-      exec: 'runs an argv from the plan; takes no path of this io to resolve',
       mintToken: 'random bytes; touches no file',
       hashPassword: 'a bcrypt hash; touches no file',
+    };
+    /**
+     * MUTATING, AND NOT A PATH DOOR — named, not excused. `exec` runs a root command and changes
+     * the host; it resolves no path of its own, so there is nothing here to pin or probe, and the
+     * pinned-directory law does NOT cover what the command it runs does with a path in its argv
+     * (the plan's `normalise_ownership` chown -R -h -P <workspace> is one). What holds it instead:
+     * the argv is the plan's, closed, and printed by `provision --check` before anything runs.
+     */
+    const MUTATING_NOT_A_PATH_DOOR: Readonly<Record<string, string>> = {
+      exec: 'runs a root command from the plan (argv shown in --check); the command, not this io, resolves any path in it',
     };
     type Io = ReturnType<typeof hostIo>;
     const PROBES: Readonly<Record<string, (io: Io, at: { mid: string; tree: string }) => void>> = {
@@ -415,9 +424,13 @@ describe('RCX-113 residual: an intermediate component is never walked by path', 
     };
     const doors = Object.keys(hostIo()).sort();
     expect(doors.length).toBeGreaterThanOrEqual(12); // anti-vacuity: the real seam, not an empty object
-    expect(doors.filter(door => READ_ONLY[door] === undefined && PROBES[door] === undefined)).toEqual([]);
-    expect(Object.keys({ ...READ_ONLY, ...PROBES }).filter(door => !doors.includes(door))).toEqual([]); // no stale row
-    expect(Object.keys(READ_ONLY).filter(door => PROBES[door] !== undefined)).toEqual([]);
+    const classes = [READ_ONLY, MUTATING_NOT_A_PATH_DOOR, PROBES].map(table => Object.keys(table));
+    // Exactly one class per door: none unclassified, none stale, none in two.
+    expect(doors.filter(door => classes.filter(names => names.includes(door)).length !== 1)).toEqual([]);
+    expect(classes.flat().filter(door => !doors.includes(door))).toEqual([]);
+    // The third class is ONE door. A second root-command door is a decision, not a row to append.
+    expect(Object.keys(MUTATING_NOT_A_PATH_DOOR)).toEqual(['exec']);
+    expect(Object.keys(READ_ONLY).sort()).toEqual(['hashPassword', 'mintToken', 'readFile', 'stat']);
     for (const door of doors.filter(name => PROBES[name] !== undefined)) {
       const { tree, outside, mid } = scene();
       const before = snapshot(outside);
@@ -569,17 +582,48 @@ describe('the writer is durable, and chmod says what really happened', () => {
     // rename within one directory: that directory; across two: the destination's, then the source's.
     expect(flushed(() => io.rename(file, join(base, 'p', 'renamed')))).toEqual([`dir:${ino(join(base, 'p'))}`]);
     expect(flushed(() => io.rename(join(base, 'p', 'renamed'), join(base, 'p', 'q', 'moved')))).toEqual([`dir:${ino(join(base, 'p', 'q'))}`, `dir:${ino(join(base, 'p'))}`]);
-    // Best effort for a DIRECTORY: a filesystem that refuses the flush does not fail the door.
-    const refusing = hostIo({
+    // symlink and unlink change the parent's entries too: the parent, once each.
+    const link = join(base, 'p', 'q', 'served');
+    expect(flushed(() => io.symlink(link, '/a/release'))).toEqual([`dir:${ino(join(base, 'p', 'q'))}`]);
+    expect(flushed(() => io.unlink(join(base, 'p', 'q', 'moved')))).toEqual([`dir:${ino(join(base, 'p', 'q'))}`]);
+    // chown and chmod change no entry: nothing to flush.
+    expect(flushed(() => io.chmod(join(base, 'p', 'n1'), 0o750))).toEqual([]);
+
+    // A filesystem that does not flush a DIRECTORY handle does not fail the door — each such errno.
+    const failing = (code: string) =>
+      hostIo({
+        sync: fd => {
+          if (fstatSync(fd).isDirectory()) throw Object.assign(new Error(`${code}: fsync`), { code });
+        },
+      });
+    for (const code of ['EINVAL', 'ENOTSUP', 'EOPNOTSUPP', 'EBADF']) {
+      const tolerant = failing(code);
+      const at = join(base, 'p', `unsupported-${code}`);
+      tolerant.mkdir(at);
+      tolerant.writeFile(join(at, 'f'), 'x', 0o600);
+      tolerant.rename(join(at, 'f'), join(at, 'g'));
+      tolerant.symlink(join(at, 'l'), '/x');
+      tolerant.unlink(join(at, 'g'));
+      expect(readdirSync(at), code).toEqual(['l']);
+    }
+    // EIO is not that: the entry may not be on disk, and every door says so instead of "done".
+    const broken = failing('EIO');
+    const at = join(base, 'p', 'io');
+    hostIo().mkdir(at);
+    writeFileSync(join(at, 'old'), 'x');
+    expect(() => broken.mkdir(join(at, 'd'))).toThrow(/EIO/);
+    expect(() => broken.writeFile(join(at, 'f'), 'x', 0o600)).toThrow(/EIO/);
+    expect(() => broken.rename(join(at, 'old'), join(at, 'new'))).toThrow(/EIO/);
+    expect(() => broken.symlink(join(at, 'l'), '/x')).toThrow(/EIO/);
+    expect(() => broken.unlink(join(at, 'new'))).toThrow(/EIO/);
+    expect(() => broken.rename(join(at, 'f'), join(base, 'p', 'q', 'f'))).toThrow(/EIO/); // across directories
+    // …and a FILE whose bytes could not be flushed is not written at all, whatever the errno.
+    const noData = hostIo({
       sync: () => {
-        throw new Error('EINVAL');
+        throw Object.assign(new Error('EINVAL: fsync'), { code: 'EINVAL' });
       },
     });
-    refusing.mkdir(join(base, 'p', 'still-made'));
-    refusing.rename(join(base, 'p', 'q', 'moved'), join(base, 'p', 'back'));
-    expect(existsSync(join(base, 'p', 'still-made')) && existsSync(join(base, 'p', 'back'))).toBe(true);
-    // …but a FILE whose bytes could not be flushed is not written.
-    expect(() => refusing.writeFile(join(base, 'p', 'never'), 'x', 0o600)).toThrow('EINVAL');
+    expect(() => noData.writeFile(join(base, 'p', 'never'), 'x', 0o600)).toThrow('EINVAL');
     expect(existsSync(join(base, 'p', 'never'))).toBe(false);
   });
 

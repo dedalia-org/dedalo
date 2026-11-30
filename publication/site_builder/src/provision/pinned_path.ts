@@ -39,8 +39,9 @@
  * downgraded. A rename inside one directory is two bare names and has no window anywhere.
  *
  * DURABILITY. A directory whose entries a door changed is flushed through the handle already
- * held: the parent after a `mkdir`, both parents after a rename (best effort — the change is made
- * either way). The file writer flushes its own file and directory (apply.ts writeFileAtomic).
+ * held: the parent after a `mkdir`, a `symlink` or an `unlink`, both parents after a rename. A
+ * filesystem that does not flush a directory handle is skipped; any other flush error (EIO) is
+ * thrown. The file writer flushes its own file and directory (apply.ts writeFileAtomic).
  *
  * THE WORKING DIRECTORY IS PROCESS STATE. Every door restores it before returning; the
  * provisioner is one synchronous CLI, so nothing else can observe the walk in between.
@@ -81,15 +82,26 @@ export function syncOf(options: PinOptions = {}): (fd: number) => void {
 }
 
 /**
- * Flush a pinned DIRECTORY, so the entry just created or moved in it survives a power cut.
- * Best-effort durability, never a correctness condition: the change is already made, and some
- * filesystems refuse fsync on a directory handle.
+ * The errnos that mean "this filesystem does not flush a DIRECTORY handle" — the one harmless
+ * failure of a directory fsync. Anything else (EIO above all: the entry may not be on disk) is
+ * the door's failure and is thrown.
+ */
+const DIRECTORY_FLUSH_UNSUPPORTED: ReadonlySet<string> = new Set(['EINVAL', 'ENOTSUP', 'EOPNOTSUPP', 'EBADF']);
+
+export function isUnsupportedDirectoryFlush(error: unknown): boolean {
+  return DIRECTORY_FLUSH_UNSUPPORTED.has((error as NodeJS.ErrnoException).code ?? '');
+}
+
+/**
+ * Flush a pinned DIRECTORY, so the entry just created, moved or removed in it survives a power
+ * cut. A filesystem that does not support the flush is skipped (isUnsupportedDirectoryFlush);
+ * every other error is thrown — the change is made, but the caller must not report it durable.
  */
 function syncDirectory(dir: Pinned, options: PinOptions): void {
   try {
     syncOf(options)(dir.fd);
-  } catch {
-    // refused by the filesystem: nothing to undo, nothing to say
+  } catch (error) {
+    if (!isUnsupportedDirectoryFlush(error)) throw error;
   }
 }
 
@@ -251,16 +263,19 @@ export function mkdirPinned(path: string, options: PinOptions = {}): void {
 
 /**
  * Run `fn(name)` with the working directory PINNED to `path`'s parent: `name` is the final
- * component, to be used bare. The parent must exist (`mkdirPinned` makes one).
+ * component, to be used bare. The parent must exist (`mkdirPinned` makes one). `changesEntries`:
+ * `fn` adds or removes an entry of the parent (symlink, unlink), so the parent is flushed after it.
  */
-export function inPinnedParent<T>(path: string, fn: (name: string) => T, options: PinOptions = {}): T {
+export function inPinnedParent<T>(path: string, fn: (name: string) => T, options: PinOptions = {}, changesEntries = false): T {
   return restoringCwd(() => {
     const parts = components(path);
     if (parts.length === 0) throw refuse(path, 'the filesystem root is not an entry of anything');
     const parent = walk(path, parts.slice(0, -1), false, options);
     try {
       options.onPinned?.(resolve(path, '..'));
-      return fn(parts[parts.length - 1] as string);
+      const result = fn(parts[parts.length - 1] as string);
+      if (changesEntries) syncDirectory(parent, options);
+      return result;
     } finally {
       closeSync(parent.fd);
     }
