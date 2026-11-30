@@ -511,7 +511,7 @@ const T2_PSQL_WRITE_CHANNEL: Readonly<Record<string, { writes: number; reason: s
 	'src/core/install/hierarchy_import.ts': {
 		writes: 3,
 		reason:
-			"`\\copy matrix_hierarchy FROM STDIN` of a shipped .copy.gz (COPY text is the table's own dump format), the scoped REPLACE pre-DELETE, the reset's AUDIT — one matrix_time_machine delete row per record that DELETE removed, in the same statement and transaction (resetDeleteSql, RCX-240; the image built server-side with jsonb_build_object, no encoding hop) — and the GREATEST counter upsert (counter gate law). Not counted here (not a matrix table): the reset's epoch upsert on dedalo_ts_record_generation for every re-created term with history (rebornEpochSql, W8b #1/#2), whose text is record_generation.ts openEpochsIfRebornSql — the one statement openEpochIfReborn also runs.",
+			"`\\copy matrix_hierarchy FROM STDIN` of a shipped .copy.gz (COPY text is the table's own dump format), the scoped REPLACE pre-DELETE, the reset's AUDIT — one matrix_time_machine delete row per record that DELETE removed, in the same statement and transaction (resetDeleteSql, RCX-240; the image built server-side with jsonb_build_object, no encoding hop) — and the GREATEST counter upsert (counter gate law). Not counted here (not a matrix table): the unit's epoch upsert on dedalo_ts_record_generation for every term its COPY (re-)created at an address with history, import AND reset (rebornEpochSql, W8b #1/#2, W8b r3 #2), whose text is record_generation.ts openEpochsIfRebornSql — the one statement openEpochIfReborn also runs.",
 	},
 	'src/core/ontology/data_io_import.ts': {
 		writes: 8,

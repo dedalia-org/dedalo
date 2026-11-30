@@ -39,17 +39,20 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { encodeCopyField } from '../../src/core/db/copy_text.ts';
+import { deleteTldNodes, upsertDdOntologyNode } from '../../src/core/db/dd_ontology.ts';
 import { MATRIX_COPY_COLUMNS } from '../../src/core/db/matrix_write.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { ensureRecordGenerationTable, recordEpoch } from '../../src/core/db/record_generation.ts';
 import { readTimeMachineHistory } from '../../src/core/db/time_machine.ts';
 import { importHierarchyRows, runImportUnit } from '../../src/core/install/hierarchy_import.ts';
 import { connFromConfig } from '../../src/core/install/pg_exec.ts';
+import { clearOntologyDerivedCaches } from '../../src/core/ontology/cache_invalidation.ts';
 import {
 	type HierarchyDataFile,
 	sha256Hex,
 } from '../../src/core/ontology/hierarchy_manifest_format.ts';
 import { countTimeMachineData, readTimeMachineData } from '../../src/core/resolve/read_tm.ts';
+import { deleteSectionRecord } from '../../src/core/section/record/delete_record.ts';
 import {
 	registerSectionDataListener,
 	unregisterSectionDataListener,
@@ -74,6 +77,9 @@ async function sweep(): Promise<void> {
 		`DELETE FROM dedalo_ts_record_generation WHERE section_tipo ~ '^${TLD}[0-9]+$'`,
 		[],
 	);
+	// (i)'s scratch section node (zzhio1 → matrix_hierarchy), so the delete door can route it.
+	await deleteTldNodes(TLD);
+	await clearOntologyDerivedCaches();
 }
 
 interface TmRow {
@@ -396,5 +402,59 @@ describe('a RESET is audited in the Time Machine (RCX-240)', () => {
 		expect(await recordEpoch(`${TLD}1`, 1)).toBe(Number(latest?.id) + 1);
 		expect((await readTimeMachineHistory(`${TLD}1`, 1, `${TLD}1`)).map((r) => r.id)).toEqual([]);
 		expect((await deletedList(`${TLD}1`)).ids).toEqual([discarded]);
+	});
+
+	test('(i) a PLAIN import (no reset) into a tld whose terms were deleted through the delete door re-creates them as a new generation (W8b r3 #2): epoch past the delete row, not listed as deleted, no dead image in its history; a live record of an unlisted section keeps its whole history', async () => {
+		// The delete door routes by the section's matrix_table relation: a scratch
+		// zzhio1 section node → dd425 (matrix_hierarchy), swept with the tld.
+		await upsertDdOntologyNode({
+			tipo: `${TLD}1`,
+			model: 'section',
+			tld: TLD,
+			term: { 'lg-eng': 'Hierarchy import obligations scratch terms' },
+			properties: {},
+			relations: [{ tipo: 'dd425' }],
+		});
+		await clearOntologyDerivedCaches();
+		const dataFiles = [writeListed(`${TLD}1`, TERMS)];
+		const first = await importHierarchyRows(conn, TLD, { importDir, dataFiles });
+		expect(first, JSON.stringify(first)).toMatchObject({ ok: true });
+
+		// An operator deletes every term through the REAL delete door (its TM delete row each).
+		for (const id of [1, 2]) {
+			const deleted = await deleteSectionRecord(`${TLD}1`, id, ACTOR);
+			expect(deleted, JSON.stringify(deleted)).toMatchObject({ deleted: [id], removed: true });
+		}
+		const deletions = (await sql.unsafe(
+			`SELECT id, section_id FROM matrix_time_machine
+			  WHERE section_tipo = '${TLD}1' ORDER BY section_id`,
+			[],
+		)) as { id: number; section_id: number }[];
+		// FLOOR: the door wrote a delete row per term, and both list as deleted before the import.
+		expect(deletions.map((row) => Number(row.section_id))).toEqual([1, 2]);
+		expect((await deletedList(`${TLD}1`)).count).toBe(2);
+
+		// A LIVE record of an UNLISTED section of the tld, with history of its own: the
+		// plain import leaves it standing, so its history must stay whole (epoch 0).
+		await sql.unsafe(
+			`INSERT INTO matrix_hierarchy (section_id, section_tipo, data) VALUES (5, '${TLD}3', '{"label": "curated"}')`,
+			[],
+		);
+		await sql.unsafe(
+			`INSERT INTO matrix_time_machine (section_id, section_tipo, tipo, lang, timestamp, user_id, data)
+			 VALUES (5, '${TLD}3', '${TLD}3', 'lg-nolan', now(), '${ACTOR}', '{"label": "earlier"}')`,
+			[],
+		);
+
+		// The plain import (replace=false) re-creates both at the SAME addresses.
+		const again = await importHierarchyRows(conn, TLD, { importDir, dataFiles });
+		expect(again, JSON.stringify(again)).toMatchObject({ ok: true });
+		expect(await recordEpoch(`${TLD}3`, 5)).toBe(0);
+		for (const row of deletions) {
+			const id = Number(row.section_id);
+			expect(await recordEpoch(`${TLD}1`, id)).toBe(Number(row.id) + 1);
+			expect((await readTimeMachineHistory(`${TLD}1`, id, `${TLD}1`)).map((r) => r.id)).toEqual([]);
+		}
+		expect(await deletedList(`${TLD}1`)).toEqual({ ids: [], count: 0 });
 	});
 });

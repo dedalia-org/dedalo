@@ -77,7 +77,7 @@ export async function ensureRecordGenerationTable(): Promise<void> {
 
 /**
  * The epoch store's DDL — ONE text for ensureRecordGenerationTable and for a
- * psql unit that opens epochs in its own session (hierarchy_import.ts reset),
+ * psql unit that opens epochs in its own session (hierarchy_import.ts, import AND reset),
  * which cannot call the pool-bound ensure. Idempotent (IF NOT EXISTS);
  * transactional, so a unit that rolls back takes it with it.
  */
@@ -371,7 +371,7 @@ export function withTmHistory(whereSql: string, alias = 'matrix_time_machine'): 
 
 /**
  * THE EPOCH-OPENING STATEMENT — one text for every rebirth door, single or set
- * (openEpochIfReborn; the thesaurus reset's psql unit, hierarchy_import.ts), so
+ * (openEpochIfReborn; the thesaurus import/reset psql unit, hierarchy_import.ts), so
  * the two can never drift.
  *
  * For each address `addressesSql` yields — a row source of
