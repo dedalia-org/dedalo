@@ -66,6 +66,12 @@ const DIFFUSION_IMPORT_SEAMS = new Set([
 	// (src/diffusion/api/actions.ts), lazily — the same shape as the reconcile
 	// catalog above.
 	'core/retention/prune.ts',
+	// The publication-host setup widget (C8 campaign): the draft proposes API v2's
+	// database names from the publication targets the diffusion ontology names —
+	// read through the diffusion FACADE (src/diffusion/api/info.ts
+	// publicationTargetDatabases, names only), lazily, the check_config shape. A
+	// work system without diffusion pays nothing until a draft is proposed.
+	'core/area_maintenance/widgets/publication_host_setup.ts',
 ]);
 const DISPATCH_SEAM = 'core/api/handlers/dd_diffusion_api.ts';
 
