@@ -2031,10 +2031,11 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
   } finally {
     // C8 campaign (S4 F2/F7): the guided install's own rule file (install.sh's, for the staged Bun;
     // rewritten by bun.install for the Bun it installs) is for THIS run — it goes however a run
-    // that holds the lock ends: refused, failed, stopped by Ctrl-C, or the census (--questions). A
-    // converged run withdrew it already (endConverged). LAST: this process may be that Bun. A run
-    // without the lock (a dry run) leaves it: a run that holds the lock may be using it.
-    withdrawAtTheEnd(worldOfRun, converged, args.instance, sinks, lock);
+    // that holds the lock ends: refused, failed, stopped by Ctrl-C. A converged run withdrew it
+    // already (endConverged). LAST: this process may be that Bun. A run without the lock (a dry
+    // run) leaves it: a run that holds the lock may be using it. The census (--questions) never
+    // touches it: install.sh puts it back as it was (questions_undo).
+    withdrawAtTheEnd(worldOfRun, converged, args.questions, args.instance, sinks, lock);
     lock?.release();
   }
 }
@@ -2207,14 +2208,20 @@ function printUndo(sinks: Sinks, undo: readonly string[]): void {
 
 /**
  * The guided install's rule file, withdrawn as a run that did not converge ends (runInit's
- * `finally`). A run holding the instance lock withdraws it. A run without it (a dry run, the
- * census `--questions` — C8 S4 F2: install.sh wrote the file for THIS Bun and it stayed loaded
- * after a run that said "nothing was changed") takes the lock for that alone, without waiting,
- * and only when the file is there: a run that holds the lock may be running by it, and then it is
- * left to that run.
+ * `finally`). A run holding the instance lock withdraws it. A dry run without it (C8 S4 F2:
+ * install.sh wrote the file for THIS Bun and it stayed loaded) takes the lock for that alone,
+ * without waiting, and only when the file is there: a run that holds the lock may be running by
+ * it, and then it is left to that run.
+ * The census (`--questions`) is the exception: it changes NOTHING on the host — no withdrawal,
+ * and so no lock (taking it creates `<INIT_BASE>/<instance>/init.lock`, and on a fresh host the
+ * directories above it; C9 follow-up: install.sh, which now removes only what it made, left them).
+ * The file is not the census's to undo: started by install.sh (the only start the footgun guards
+ * admit), install.sh put it there for this run and puts it back as it was however the run ends
+ * (questions_undo); a file a dead run left is the next real run's.
  */
-function withdrawAtTheEnd(world: InitWorld | null, converged: boolean, instance: string, sinks: Sinks, lock: LockHandle | null): void {
+function withdrawAtTheEnd(world: InitWorld | null, converged: boolean, census: boolean, instance: string, sinks: Sinks, lock: LockHandle | null): void {
   if (world === null || converged) return; // no host known yet, or a converged run (endConverged withdrew it)
+  if (census) return; // --questions writes nothing: install.sh restores the file (questions_undo)
   if (lock !== null) {
     withdrawInstallerRulesOnTheWayOut(world, instance, sinks, false);
     return;

@@ -1441,9 +1441,12 @@ inside the CI image's container, with no privileged sibling and no SELinux kerne
   an unprivileged account may not run it at all. `install.sh` probes the read before the
   hand-over (`fapolicyd_gate`) and writes the staged Bun's own every-file rule — root must read the
   installer's code before any unit exists. That file is for ONE run (C8 campaign 2026-11-30, S4
-  F2/F7): init withdraws it as the run ends, however it ends (converged, refused, failed, Ctrl-C,
-  the `--questions` census — a run without the instance lock takes it, without waiting, for that
-  alone, and leaves the file to a run that holds it). `bun.install` rewrites the same file BEFORE
+  F2/F7): init withdraws it as the run ends, however it ends (converged, refused, failed, Ctrl-C;
+  a dry run without the instance lock takes it, without waiting, for that alone, and leaves the
+  file to a run that holds it). The `--questions` census is the exception: it creates, changes and
+  removes NOTHING — no withdrawal, so no instance lock (C9 follow-up: the lock created
+  `<INIT_BASE>/<instance>/init.lock`, which install.sh, removing only what it made, left behind);
+  install.sh puts the file back as it was (`questions_undo`). `bun.install` rewrites the same file BEFORE
   its first exec (`init/bun_admit.ts`, S4 F1: fapolicyd's 90-deny-execute denied the extracted Bun
   and the installed one, exit 127, blamed on glibc): the extract directory joins the closed
   runtimes, `dirname(bun_bin)` is EXECUTE-ONLY (`FapolicydRules.executeOnly`: root's alone up to

@@ -2458,16 +2458,27 @@ describe('the kit install.sh was given: offered for removal once the install con
       expect(w.err.join('\n')).toContain('STOPPED — you pressed Ctrl-C');
     });
 
-    test('the census (--questions) withdraws it as it ends and says so; with no such file it takes no lock and changes nothing', async () => {
-      const w = staged();
-      expect(await init(w, [...firstRun(w, DRAFT), '--questions'])).toBe(EXIT.OK);
-      expect(w.host.lstat(INIT_RULES)).toBeNull();
-      expect(loadsAfterRemoval(w)).toBe(true);
-      expect(w.out.at(-1)).toBe(NOT_CONVERGED);
-      const bare = makeWorld();
-      expect(await init(bare, [...firstRun(bare, DRAFT), '--questions'])).toBe(EXIT.OK);
-      expect(hostMutations(bare)).toEqual([]);
-      expect(bare.out.join('\n')).not.toContain(INIT_RULES);
+    // C9 follow-up (install.sh d181c5fb3f removes only what it provably made): the census took the
+    // instance lock to withdraw the file, creating <INIT_BASE>/<instance>/init.lock (+ owner record,
+    // + the directories on a fresh host), which install.sh then left behind. The census creates,
+    // changes and removes NOTHING; the file is install.sh's to put back (questions_undo).
+    const treeOf = (w: World): string[] => [
+      ...[...w.host.entries].map(([path, e]) => `${path} ${e.type} ${e.uid}:${(e as { gid?: number }).gid ?? ''} ${e.mode.toString(8)} ${Bun.hash(e.body ?? '')}`),
+      ...[...w.host.lockIo.files].map(([path, f]) => `lock ${path} ${f.type} ${f.uid}:${f.gid} ${f.mode.toString(8)}`),
+    ].sort();
+    test('the census (--questions) creates no file — no instance lock, no directory — and leaves the rule file to install.sh', async () => {
+      for (const w of [staged(), makeWorld()]) {
+        const argv = [...firstRun(w, DRAFT), '--questions'];
+        const before = treeOf(w);
+        const lockPath = instanceLockPath(w.world.initBase, 'test');
+        expect(before.some(line => line.includes(`${lockPath} `))).toBe(false); // a fresh host: no instance lock yet
+        expect(await init(w, argv)).toBe(EXIT.OK);
+        expect(treeOf(w)).toEqual(before);
+        expect(hostMutations(w)).toEqual([]);
+        expect(w.host.lockIo.calls).toEqual([]); // not even an open: the lock door is never reached
+        expect(w.out.join('\n')).not.toContain(INIT_RULES);
+      }
+      expect(staged().host.body(INIT_RULES)).toBe(INIT_RULES_TEXT); // control: the file the census leaves is there
     });
 
     // Review 5efca2cddb..1f2927897d #4: a run refused by the footgun guards or by INIT_BASE's
