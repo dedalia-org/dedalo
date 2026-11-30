@@ -318,11 +318,25 @@ function mediaModeCheck(status: AgentStatus | null): HostCheck {
 	return check('media_mode', mode === 'none' ? 'warn' : 'ok', mode);
 }
 
+/** The Media mount detail of a shared host that reads its marker store and finds no marker. */
+export const NOTHING_PUBLISHED_YET = 'nothing_published_yet';
+
+/**
+ * A shared host's marker store (`.publication/pub`, written by this work system's diffusion and
+ * by nothing else: engineering/MEDIA_PROTECTION.md). Listed with no marker — or not there at
+ * all, which the agent's probe reports as zero markers: its one writer makes it with the first
+ * one — is a host nothing was published to yet: OK, said in words, never a bare `0` and never
+ * blocked (C7 campaign 2026-11-30: every fresh host showed BLOCKED `pub_unreadable`). Blocked is
+ * a store that IS there and the agent cannot list.
+ */
 function publishedMarkersCheck(media: MediaProbe): HostCheck {
 	if (media.mode !== 'shared') return check('media_mount', 'ok', 'present');
-	return media.pub_readable === true
-		? check('media_mount', 'ok', String(media.pub_markers))
-		: check('media_mount', 'blocked', 'pub_unreadable');
+	if (media.pub_readable !== true) return check('media_mount', 'blocked', 'pub_unreadable');
+	return check(
+		'media_mount',
+		'ok',
+		media.pub_markers === 0 ? NOTHING_PUBLISHED_YET : String(media.pub_markers),
+	);
 }
 
 function mediaMountCheck(status: AgentStatus | null): HostCheck {

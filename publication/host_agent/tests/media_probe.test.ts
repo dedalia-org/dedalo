@@ -217,7 +217,9 @@ describe('probeMediaTarget — read_only is measured by a write that must fail',
 });
 
 describe('probeMediaTarget — pub/', () => {
-  test('an unlistable pub/ is explained: every media request will 404', async () => {
+  test('shared mode, nothing published yet: no pub/ is zero markers, not a problem (the work system makes it with the first marker)', async () => {
+    // Measured on all four OS of the C7 campaign (2026-11-30): a fresh shared host's panel said
+    // "Media mount BLOCKED pub_unreadable … run init again", and init said everything was right.
     const { fs } = fakeFs({
       createExclusive: async () => {
         throw errno('EROFS');
@@ -227,11 +229,25 @@ describe('probeMediaTarget — pub/', () => {
       },
     });
     const probe = await probeMediaTarget({ mode: 'shared', root: ROOT }, fs);
-    expect(probe.pub_readable).toBe(false);
-    expect(probe.pub_markers).toBeNull();
-    expect(probe.problems).toEqual([
-      `${join(ROOT, PUB_DIR)} cannot be listed (ENOENT): the generated rules answer 404 for every media file`,
-    ]);
+    expect(probe.pub_readable).toBe(true);
+    expect(probe.pub_markers).toBe(0);
+    expect(probe.problems).toEqual([]);
+  });
+
+  test.each(['shared', 'copy'] as const)('%s mode: a pub/ that is there and cannot be listed (EACCES, ENOTDIR, EIO) is a problem, never zero markers', async mode => {
+    for (const code of ['EACCES', 'ENOTDIR', 'EIO']) {
+      const { fs } = fakeFs({
+        createExclusive: async () => {
+          if (mode === 'shared') throw errno('EROFS');
+        },
+        countFiles: async () => {
+          throw errno(code);
+        },
+      });
+      const probe = await probeMediaTarget({ mode, root: ROOT }, fs);
+      expect([code, probe.pub_readable, probe.pub_markers]).toEqual([code, false, null]);
+      expect(probe.problems).toContain(`${join(ROOT, PUB_DIR)} cannot be listed (${code}): the generated rules answer 404 for every media file`);
+    }
   });
 
   test('copy mode, nothing copied yet: no pub/ is zero markers, not a problem (the agent creates it with the first marker)', async () => {

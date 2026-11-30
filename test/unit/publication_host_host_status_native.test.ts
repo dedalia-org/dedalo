@@ -360,6 +360,19 @@ describe('media', () => {
 		});
 	});
 
+	test('a shared host nothing was published to yet is OK and says so (C7: it showed BLOCKED pub_unreadable)', () => {
+		expect(
+			checkOf(withStatus({ media: { pub_readable: true, pub_markers: 0 } }), 'media_mount'),
+		).toEqual({ state: 'ok', detail: 'nothing_published_yet' });
+		expect(
+			checkOf(withStatus({ media: { pub_readable: true, pub_markers: 3 } }), 'media_mount'),
+		).toEqual({ state: 'ok', detail: '3' });
+		// zero markers never hides a store that cannot be listed
+		expect(
+			checkOf(withStatus({ media: { pub_readable: false, pub_markers: 0 } }), 'media_mount'),
+		).toEqual({ state: 'blocked', detail: 'pub_unreadable' });
+	});
+
 	test('an absent root and an unreadable marker store are blocked', () => {
 		expect(
 			checkOf(withStatus({ media: { present: false, read_only: null } }), 'media_mount'),

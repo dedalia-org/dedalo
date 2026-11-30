@@ -13,8 +13,13 @@
  *   is unlinked at once; a failed unlink is itself a problem naming the path, so a probe
  *   never leaves a file silently. Any other errno ⇒ null, explained.
  * - pub_readable / pub_markers: `.publication/pub/` (engineering/MEDIA_PROTECTION.md: one
- *   flat file per published record) can be listed, and how many regular files it holds. In copy
- *   mode an ABSENT pub/ is zero markers (the agent creates it with the first one), never a problem.
+ *   flat file per published record) can be listed, and how many regular files it holds. An
+ *   ABSENT pub/ is zero markers in every mode, never a problem: nothing is published yet. pub/
+ *   has ONE writer, which makes it with the first marker — the agent in copy mode (copy.ts), the
+ *   work system's diffusion in shared mode (media_index.ts; the agent cannot: the export is
+ *   read-only to it) — so before the first publication it is not there, and a 404 for every
+ *   file is the right answer. Any OTHER errno (EACCES: it exists and the agent cannot list it)
+ *   stays a problem. ENOENT is only believed below a root that IS a directory (`present`).
  * - web_traversable: pub_readable is measured AS THE AGENT, so it cannot see what the web
  *   server sees. The rules stat `.publication/pub/<key>` as the web user, who is not the
  *   agent and not in its group: every level root → `.publication` → `pub` (down to the deepest
@@ -216,10 +221,11 @@ export async function probeMediaTarget(target: ProbeTarget, fs: ProbeFs): Promis
     pub_markers = await fs.countFiles(pubDir);
     pub_readable = true;
   } catch (error) {
-    if (target.mode === 'copy' && errorCode(error) === 'ENOENT') {
-      // Copy mode: the agent is pub/'s only writer and creates it with the first marker (copy.ts).
-      // Absent = nothing published yet: zero markers, and a 404 for every file is the right answer
-      // (measured, RHEL 10.2 drill: a freshly paired copy host's first probe reported it as a problem).
+    if (errorCode(error) === 'ENOENT') {
+      // pub/ is made by its one writer with the first marker (see the header): absent = nothing
+      // published yet, in every mode. Measured as a problem twice: RHEL 10.2 drill (a freshly paired
+      // copy host), then C7 2026-11-30 on all four OS (a fresh shared host: the panel said BLOCKED
+      // and "run init again", and init said everything was right).
       pub_readable = true;
       pub_markers = 0;
     } else {
