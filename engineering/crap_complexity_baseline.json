@@ -541,7 +541,7 @@
 		"src/core/ts_object/ts_object.ts": 19,
 		"src/core/update/code_download.ts": 7,
 		"src/core/update/transform/definitions.ts": 9,
-		"src/core/update/transform/lang.ts": 16,
+		"src/core/update/transform/lang.ts": 11,
 		"src/core/update/transform/locator_rewrite.ts": 11,
 		"src/core/update/transform/locators.ts": 15,
 		"src/core/update/transform/portalize.ts": 10,
