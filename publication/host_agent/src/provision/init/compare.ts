@@ -1109,7 +1109,11 @@ function declarationItems(env: Env): ComparedItem[] {
   // declaration.home
   if (site !== undefined && decl !== null) {
     const home = site.home ?? join('/home', site.domain);
-    const homeFacts = [`home ${home}`];
+    const homeFacts = [
+      completion.homeFromVhost === true
+        ? `home ${home}: where the site's own vhost serves it from (DocumentRoot ${env.vhost?.documentRoot}); the draft names no home, so it is read, not asked. To install elsewhere, set site.home in the draft`
+        : `home ${home}`,
+    ];
     if (env.vhost?.documentRoot && !env.vhost.documentRoot.startsWith(`${home}/`) && env.vhost.documentRoot !== home) {
       homeFacts.push(`the vhost's DocumentRoot ${env.vhost.documentRoot} lies outside ${home}`);
     }

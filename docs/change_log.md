@@ -745,6 +745,10 @@ Merged since the last release; these ship with the next one.
     as it is* is remembered until what it was about changes, and the templates init keeps for
     re-runs are no longer written again behind an *Apply these 1 changes?*.
 
+    The site's home no longer has to be typed in the panel when it is not `/home/<domain>`: with
+    the field left empty, init takes the directory that holds the `DocumentRoot` of the site's own
+    virtual host.
+
     For a MariaDB on another machine on a server that also runs one, run init with
     `--decide api_config.v1_db_transport=tcp`
     ([the questions](./install/publication_host_one_machine.md#3-answer-the-questions)).

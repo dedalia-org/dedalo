@@ -35,6 +35,7 @@ import type {
 } from '../layout';
 import {
   ABSOLUTE_PATH_PATTERN,
+  FORBIDDEN_HOMES,
   FORBIDDEN_V1_USERS,
   HOME_LAYOUT_NAMES,
   HOME_RELOCATED_NAMES,
@@ -279,6 +280,8 @@ export interface DraftCompletion {
   readonly existing: HostDeclaration | null;
   /** The draft's site domain (the site exists even when its declaration could not be completed). */
   readonly siteDomain: string | null;
+  /** The site's home was read from its vhost's DocumentRoot (the draft named none): homeOfVhost. */
+  readonly homeFromVhost?: boolean;
   /** The answers this completion applied (compare reads option-dependent output from them). */
   readonly answers: ReadonlyMap<string, string>;
   /** Does the instance serve the Publication API v1 (draftServesV1)? False: v2-only, no PHP item. */
@@ -351,6 +354,21 @@ function socketOf(handler: string | null): string | null {
 }
 
 /* ── the home (decision B) ────────────────────────────────────────────────────────────── */
+
+/**
+ * The site's home as its vhost shows it: the directory that HOLDS the DocumentRoot
+ * (`/home/www/vhosts/museum.org/httpdocs` → `/home/www/vhosts/museum.org`). Null when there is
+ * nothing to read (no vhost, no DocumentRoot), when that directory is the default anyway, or when
+ * it is one that holds other sites (FORBIDDEN_HOMES: a DocumentRoot of `/var/www/html` says
+ * nothing about a home) — the default `/home/<domain>` then stands.
+ */
+export function homeOfVhost(domain: string, vhost: Pick<Vhost, 'documentRoot'> | null): string | null {
+  const root = vhost?.documentRoot ?? null;
+  if (root === null || !ABSOLUTE_PATH_PATTERN.test(root) || root.split('/').includes('..')) return null;
+  const home = dirname(root.replace(/\/+$/, '') || '/');
+  if (FORBIDDEN_HOMES.includes(home) || home === join('/home', domain)) return null;
+  return home;
+}
 
 /**
  * Why the site home cannot be given to root (spec S6), one fact per reason. From the host facts:
@@ -683,22 +701,32 @@ export function completeDraft(draft: DraftDeclaration, facts: HostFacts, options
         );
 
   /* site: vhost, FPM, home */
-  const site = draft.site;
+  let site = draft.site;
   let vhost: Vhost | null = null;
   let vhostTwins: readonly Vhost[] = [];
   let fpm: FpmInstall | null = null;
   let siteFpm: { flavor: FpmFlavor; version: string } | undefined;
+  let homeFromVhost = false;
   if (site !== undefined) {
     const choice = chooseVhost(site.domain, facts, answers.get('declaration.vhost'));
     vhost = choice.vhost;
     vhostTwins = choice.twins;
+    // The site's home, when the draft names none: where the site REALLY is (its vhost's
+    // DocumentRoot), not the `/home/<domain>` default (C6, every OS: the panel's default was wrong
+    // for every museum whose sites live elsewhere, and the operator had to type the path).
+    const read = site.home === undefined ? homeOfVhost(site.domain, vhost) : null;
+    if (read !== null) {
+      site = { ...site, home: read };
+      homeFromVhost = true;
+    }
     if (choice.decision !== null) decisions.push(choice.decision);
     const candidates = servesV1 ? fpmCandidates(facts) : [];
     if (!servesV1) {
       // A v2-only site: no FPM install is chosen (a declared site.fpm is derive's to refuse, by name).
     } else if (site.fpm !== undefined) {
-      siteFpm = { ...site.fpm };
-      fpm = facts.fpm.find(install => install.flavor === site.fpm?.flavor && install.version === site.fpm.version) ?? null;
+      const wanted = site.fpm;
+      siteFpm = { ...wanted };
+      fpm = facts.fpm.find(install => install.flavor === wanted.flavor && install.version === wanted.version) ?? null;
     } else if (candidates.length === 0) {
       unfilled.push({ field: 'site.fpm', reason: `no PHP-FPM ≥ ${V1_PHP_FLOOR} is installed` });
     } else {
@@ -997,7 +1025,7 @@ export function completeDraft(draft: DraftDeclaration, facts: HostFacts, options
   };
   if (unfilled.length > 0 || server === undefined || webUnit === undefined || agentUser === undefined || (servesV1 && v1User === undefined) || v2User === undefined || v2Group === undefined) {
     layoutDecision(kindSource === 'paths' ? null : kind);
-    return freeze({ declaration: null, layout: null, layoutError: null, kind: null, kindSource, sources, decisions, unfilled, homeReasons, vhost, vhostTwins, fpm, workUnit, existing, siteDomain: site?.domain ?? null, answers, servesV1, databases: draft.databases ?? null, entity: draft.entity ?? null });
+    return freeze({ declaration: null, layout: null, layoutError: null, kind: null, kindSource, sources, decisions, unfilled, homeReasons, vhost, vhostTwins, fpm, workUnit, existing, siteDomain: site?.domain ?? null, homeFromVhost, answers, servesV1, databases: draft.databases ?? null, entity: draft.entity ?? null });
   }
   const web: HostDeclaration['web'] = {
     server,
@@ -1067,6 +1095,7 @@ export function completeDraft(draft: DraftDeclaration, facts: HostFacts, options
     workUnit,
     existing,
     siteDomain: site?.domain ?? null,
+    homeFromVhost,
     answers,
     servesV1,
     databases: draft.databases ?? null,

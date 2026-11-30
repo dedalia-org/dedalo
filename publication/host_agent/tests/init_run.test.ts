@@ -3370,6 +3370,62 @@ describe('C6: the shared media root under a home the agent cannot enter (0750) �
   });
 });
 
+describe('C6 campaign shape on RHEL 10 (S4): SELinux enforcing, fapolicyd, httpd, v1 + v2, no publication target yet', () => {
+  /** It was asked 14 questions. SHRINK-ONLY, as the ratchets above. */
+  const { databases: _databases, ...NO_DATABASES } = PANEL_ONE_MACHINE_DRAFT_V1_V2;
+  const RHEL_QUESTIONS: string[] = [
+    // fapolicyd is the operator's own host hardening: its two questions are RHEL's alone.
+    'fapolicyd and the work system',
+    'fapolicyd integrity',
+    'the group that may reach the publication agent (ded_museo_pubagent)',
+    // The site's home exists and is the site account's: its owner changes only on a typed yes.
+    'give /home/example.org to root',
+    // This fixture's media directory is not labelled for the web server yet (the campaign's was).
+    'httpd can read the media root /srv/dedalo_media',
+    "add the instance's include to /etc/httpd/conf.d/example.org.conf",
+    'Apply these <n> changes?',
+    'Databases API v2 reads (names, separated by commas)',
+    'MariaDB account for the public APIs (read-only)',
+    'Password of the MariaDB account for the public APIs',
+    'Access code of API v1 (API_WEB_USER_CODE)',
+  ];
+  function rhelHost(): World {
+    const w = makeWorld({ os: 'el', el10: true, declaration: expectedDeclaration(PROFILES.el, { engine_group: PANEL_ONE_MACHINE_DRAFT.engine_group, media: PANEL_ONE_MACHINE_DRAFT.media }) });
+    // fapolicyd running, as RHEL ships its configuration (integrity = none, allow_filesystem_mark = 0).
+    w.host.fapolicydActive = true;
+    w.host.fapolicydDaemon.active = true;
+    w.host.seedFile('/usr/sbin/fapolicyd-cli', '', 0o755);
+    w.host.seedFile('/etc/fapolicyd/fapolicyd.conf', 'permissive = 0\ntrust = rpmdb,file\nintegrity = none\nallow_filesystem_mark = 0\n');
+    w.host.seedDir('/etc/fapolicyd/trust.d');
+    w.host.users.set('ded_museo', 1500);
+    w.host.groups.set('ded_museo', 1500);
+    w.host.accountGroups.set('ded_museo', { primary: 1500, all: [1500] });
+    const privateDir = PANEL_ONE_MACHINE_DRAFT.work.private_dir;
+    w.host.seedDir(privateDir);
+    Object.assign(w.host.entries.get(privateDir) as object, { uid: 1500, gid: 1500, mode: 0o700 });
+    w.host.seedDir('/var/lib/mysql');
+    w.host.entries.set('/var/lib/mysql/mysql.sock', { type: 'other' as never, uid: 0, gid: 0, mode: 0o777, body: '' });
+    w.host.seedFile(
+      w.profile.vhost,
+      '<VirtualHost *:443>\n  ServerName example.org\n  DocumentRoot /home/example.org/public_html\n  SSLEngine on\n' +
+        '  ErrorLog /var/log/httpd/example.org_error_log\n  CustomLog /var/log/httpd/example.org_access_log combined\n</VirtualHost>\n',
+    );
+    w.host.seedFile('/etc/logrotate.d/httpd', '/var/log/httpd/*log {\n    missingok\n}\n');
+    return w;
+  }
+
+  test('RATCHET: what RHEL is still asked — never the logs, how v1 reaches MariaDB, v1\'s database or v1\'s account', async () => {
+    const w = rhelHost();
+    expect(await init(w, [...firstRun(w, NO_DATABASES as DraftDeclaration), '--questions'])).toBe(EXIT.OK);
+    const titles = w.out.flatMap(line => {
+      const match = /^ {2}\d+\. (.*) {2}\(([^()]+)\)$/.exec(line);
+      return match === null ? [] : [(match[1] as string).replace(/^Apply these \d+ changes\?$/, 'Apply these <n> changes?')];
+    });
+    expect(titles).toEqual(RHEL_QUESTIONS);
+    expect(titles.join('\n')).not.toMatch(/move the vhost logs|how v1 reaches MariaDB|Database API v1 reads|account for API v1/);
+  });
+});
+
 describe('clarity plan §3.5: every stop links its fix', () => {
   const URL = 'https://dedalo.dev/docs/v7/install/publication_host_troubleshooting/';
 

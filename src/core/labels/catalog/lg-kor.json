@@ -799,7 +799,7 @@
 	"publication_hosts_draft_name": "호스트 이름 (이 패널에서)",
 	"publication_hosts_draft_one_machine": "소켓 (이 머신)",
 	"publication_hosts_draft_paired": "페어링 이름",
-	"publication_hosts_draft_site_home": "사이트 홈 (비우면 /home/<domain>)",
+	"publication_hosts_draft_site_home": "사이트 홈 (비우면 사이트의 vhost가 제공하는 위치, 없으면 /home/<domain>)",
 	"publication_hosts_draft_site_home_fact": "사이트 홈",
 	"publication_hosts_draft_state": "상태",
 	"publication_hosts_draft_v1_user": "v1 풀 계정",

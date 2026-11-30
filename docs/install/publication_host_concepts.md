@@ -182,9 +182,14 @@ directory, as in the [manual install](publication_host_manual.md#lay-out-each-si
 | the site's web server logs | `/var/log/apache2/museum.org` (RHEL `/var/log/httpd/…`, nginx `/var/log/nginx/…`): never in the home | where your virtual host puts them |
 | the v2 API's SELinux type (RHEL, Rocky, Alma) | `dedalo_publication_v2_t`, from the publication host's own policy module ([below](publication_host_rhel.md)) | the same |
 
-If the site's home is not `/home/<domain>` (for example `/home/www/vhosts/museum.org`), set `site.home` to
-that directory in the declaration, or fill **Site home** in the panel's draft form. It applies to the
-`home` layout only; with `system` it is refused.
+If the site's home is not `/home/<domain>` (for example `/home/www/vhosts/museum.org`), init
+finds it by itself: when the draft names no home, it takes the directory that holds the
+`DocumentRoot` of the site's virtual host (`/home/www/vhosts/museum.org/httpdocs` gives
+`/home/www/vhosts/museum.org`), and says so under *the site home* in its report. A
+`DocumentRoot` directly under a directory that holds other sites (`/var/www/html`) says nothing
+of a home: `/home/<domain>` is then used. To install somewhere else, set `site.home` in the
+declaration, or fill **Site home** in the panel's draft form. It applies to the `home` layout
+only; with `system` it is refused.
 
 Root runs the Bun and the agent code from beneath the home, so the home must belong to root.
 A home that does not exist yet is created root's. A home that exists and belongs to another

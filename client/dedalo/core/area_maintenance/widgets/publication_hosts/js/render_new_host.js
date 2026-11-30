@@ -851,7 +851,8 @@ const render_draft_form = function (self, parent, body_response) {
 	]);
 	text_field(
 		'site.home',
-		get_label.publication_hosts_draft_site_home || 'Site home (empty = /home/<domain>)',
+		get_label.publication_hosts_draft_site_home ||
+			"Site home (empty = where the site's vhost serves it from, else /home/<domain>)",
 	);
 	inputs['site.home'].placeholder = '/home/<domain>';
 	text_field('listen.port', get_label.publication_hosts_draft_listen_port || 'Agent port');

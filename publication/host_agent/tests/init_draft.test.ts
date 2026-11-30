@@ -6,7 +6,7 @@
  */
 import { describe, expect, test } from 'bun:test';
 import type { DraftCompletion, DraftDeclaration } from '../src/provision/init/draft';
-import { DEFAULTS, LAYOUTS, addressFamily, completeDraft, describeVhost, draftServesV1, fpmOptionId, homeCannotBeRoot, layoutDecisionFor, versionAtLeast, vhostSha8, draftWorkProblem, draftDatabasesProblem, proposedEngineGroup } from '../src/provision/init/draft';
+import { DEFAULTS, LAYOUTS, addressFamily, completeDraft, describeVhost, draftServesV1, fpmOptionId, homeCannotBeRoot, homeOfVhost, layoutDecisionFor, versionAtLeast, vhostSha8, draftWorkProblem, draftDatabasesProblem, proposedEngineGroup } from '../src/provision/init/draft';
 import { DRAFT_APIS, DraftError, draftSchema, parseDraft } from '../src/provision/init/draft_schema';
 import type { HostFacts } from '../src/provision/init/types';
 import { DECLARATION_KEY_ORDER, canonicalDeclaration, parseDeclaration } from '../src/provision/schema';
@@ -294,6 +294,39 @@ describe('completeDraft: layout', () => {
 });
 
 /* ── completeDraft: what discovery fills ─────────────────────────────────────────────── */
+
+// C6 (Ubuntu 24.04 F7, Debian 13 F7, RHEL 10 F12): the panel left Site home empty (= /home/<domain>)
+// while the site's vhost, on the same server, served /home/www/vhosts/<domain>/httpdocs.
+describe("the site's home, when the draft names none, is READ from its vhost", () => {
+  const MUSEUM = '/home/www/vhosts/example.org';
+  const elsewhere = () => ({ ...debianHost(), web: { ...debianHost().web, vhosts: [vhost({ documentRoot: `${MUSEUM}/httpdocs` })] } });
+
+  test('homeOfVhost: the directory that holds the DocumentRoot; never a directory that holds other sites; null when it is the default anyway', () => {
+    expect(homeOfVhost('example.org', { documentRoot: `${MUSEUM}/httpdocs` })).toBe(MUSEUM);
+    expect(homeOfVhost('example.org', { documentRoot: `${MUSEUM}/httpdocs/` })).toBe(MUSEUM);
+    expect(homeOfVhost('example.org', { documentRoot: '/home/example.org/public_html' })).toBeNull();
+    for (const shared of ['/var/www/html', '/var/www/example.org', '/srv/site', '/home/site', '/htdocs', 'relative/root', '/a/../etc/x']) {
+      expect(homeOfVhost('example.org', { documentRoot: shared }), shared).toBeNull();
+    }
+    expect(homeOfVhost('example.org', { documentRoot: null })).toBeNull();
+    expect(homeOfVhost('example.org', null)).toBeNull();
+  });
+
+  test('no site.home in the draft: the declaration, the layout and every path follow the vhost — nothing is asked', () => {
+    const completion = completeDraft(draft(), elsewhere());
+    expect(completion.homeFromVhost).toBe(true);
+    expect(completion.declaration?.site?.home).toBe(MUSEUM);
+    expect(completion.layout?.site?.home).toBe(MUSEUM);
+    expect(completion.layout?.agentDir).toBe(`${MUSEUM}/host_agent`);
+  });
+
+  test("a home the draft names stands, whatever the vhost says; the default stands when the vhost says nothing of a home", () => {
+    const named = completeDraft(draft({ site: { domain: 'example.org', home: '/home/example.org' } }), elsewhere());
+    expect([named.homeFromVhost, named.declaration?.site?.home]).toEqual([false, '/home/example.org']);
+    const stock = completeDraft(draft(), { ...debianHost(), web: { ...debianHost().web, vhosts: [vhost({ documentRoot: '/var/www/html' })] } });
+    expect([stock.homeFromVhost, stock.declaration?.site?.home, stock.layout?.site?.home]).toEqual([false, undefined, '/home/example.org']);
+  });
+});
 
 describe('completeDraft: fields', () => {
   test('Debian: the S5 FPM row, the derived web user, accounts proposed per instance, a source per field', () => {
