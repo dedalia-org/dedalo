@@ -63,6 +63,7 @@ import {
 	countPendingDiffusion,
 	DECIDED_BY_RUNNER,
 	DIFFUSION_ACTION,
+	ensureDiffusionActivityTable,
 	logDiffusionActivity,
 	RETRY_STAMP_KEY,
 	registerNativeDiffusionSqlDelete,
@@ -77,8 +78,14 @@ import type { MatrixVerdict } from '../../src/core/diffusion_bridge/record_verdi
 const TABLE = 'matrix_test';
 /** The publication component of test3 (its YES locator makes a record publishable). */
 const PUBLICATION_TIPO = 'test92';
-/** An id band no matrix row holds (the record is "deleted"). */
-const ABSENT_ID = 932700;
+/**
+ * Ids of DELETED records, derived at runtime (W7 review #20 — no id band: a real
+ * section may hold any id). beforeAll creates a record in SQL_SECTION and deletes
+ * it, once per id: the allocator never hands an id out twice, so no later leg's
+ * record can take it.
+ */
+const deletedIds: number[] = [];
+let ABSENT_ID = 0;
 /** A database name the suite user holds NO grant on: the server answers errno 1044. */
 const UNGRANTED_DB = 'zzd_w7_never_granted';
 
@@ -166,6 +173,25 @@ describe.if(DB_READY)('unpublish fails closed — the fault-injection matrix (D7
 		await ensureDiffusionScratchTables();
 		const { preCount } = await seedZzdOntology();
 		expect(preCount).toBe(0);
+		// W7 review #16: a run that died before afterAll leaves pending rows the first
+		// drain would execute — sweep, then PROVE the ledger empty before any leg.
+		await ensureDiffusionActivityTable();
+		await sql.unsafe(`DELETE FROM "${SCRATCH_ACTIVITY_TABLE}" WHERE section_tipo = 'dd1758'`);
+		const residue = (await sql.unsafe(
+			`SELECT count(*)::int AS n FROM "${SCRATCH_ACTIVITY_TABLE}" WHERE section_tipo = 'dd1758'`,
+		)) as { n: number }[];
+		expect(residue[0]?.n).toBe(0);
+		for (let index = 0; index < 4; index++) {
+			const id = await insertMatrixRecordWithCounter(TABLE, SQL_SECTION, {
+				data: { label: 'w7 fault matrix: a record that will be deleted' },
+			});
+			await sql.unsafe(`DELETE FROM "${TABLE}" WHERE section_tipo = $1 AND section_id = $2`, [
+				SQL_SECTION,
+				id,
+			]);
+			deletedIds.push(id);
+		}
+		ABSENT_ID = deletedIds[0] as number;
 	}, 120_000);
 
 	afterEach(() => {
@@ -264,7 +290,7 @@ describe.if(DB_READY)('unpublish fails closed — the fault-injection matrix (D7
 
 	test("RUNNER: removeOrLedgerDebt's rows are the runner's own debt (decided_by)", async () => {
 		const errorLines: string[] = [];
-		const sectionId = 1; // the session below deletes nothing: only the ledger row is read
+		const sectionId = deletedIds[3] as number; // the session deletes nothing: only the ledger row is read
 		await removeOrLedgerDebt(
 			{
 				removeRecords: async () => ({
@@ -411,7 +437,7 @@ describe.if(DB_READY)('unpublish fails closed — the fault-injection matrix (D7
 		const section = plan.sections.find((entry) => entry.sectionTipo === SQL_SECTION);
 		if (section === undefined) throw new Error(`no ${SQL_SECTION} section in the plan`);
 		const pool = getTargetPool(plan.target.database);
-		const sectionId = ABSENT_ID + 1;
+		const sectionId = deletedIds[1] as number;
 		let unlinkSpy: ReturnType<typeof spyOn> | null = null;
 		try {
 			await pool.unsafe(`DROP TABLE IF EXISTS \`${section.tableName}\``, []);
@@ -457,14 +483,14 @@ describe.if(DB_READY)('unpublish fails closed — the fault-injection matrix (D7
 		await removeOrLedgerDebt(
 			{ removeRecords: async () => ({ written: 0, deleted: 1 }) },
 			{ sectionTipo: SQL_SECTION } as Parameters<typeof removeOrLedgerDebt>[1],
-			[ABSENT_ID + 2],
+			[deletedIds[2] as number],
 			{ elementTipo: SQL_ELEMENT_ONE, userId: 77, errorLines },
 		);
 		expect(errorLines).toEqual([]);
 		const owed = (await sql.unsafe(
 			`SELECT count(*)::int AS n FROM "${SCRATCH_ACTIVITY_TABLE}"
 			 WHERE section_tipo = 'dd1758' AND relation->'dd1763'->0->>'section_id' = $1`,
-			[String(ABSENT_ID + 2)],
+			[String(deletedIds[2])],
 		)) as { n: number }[];
 		expect(owed[0]?.n).toBe(0);
 	});
