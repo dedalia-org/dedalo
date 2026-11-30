@@ -73,7 +73,8 @@ and A3's guard has nothing stale to probe.
 ## C. Reverse proxy, timeouts, streaming (PRODUCTION §3)
 
 **C1. Socket-only serving through the proxy.**
-▢ Front the socket with the `PRODUCTION §3` nginx sketch; drive the client
+▢ Front the socket with the site the installer generated (a hand-built box:
+`deploy/nginx.conf`, PRODUCTION §3 — never a reduced sketch); drive the client
 through the proxy end-to-end (log in, edit a record, run a tool).
 ✅ Everything works over the socket; the dev TCP port is **not** exposed.
 
@@ -186,24 +187,28 @@ table — confirm staging uses the real table and the flake memory is retired.
 ## H. section_id int migration drill (WC-2026-08-10-section-id-int-canonical)
 
 Before running `scripts/migrate_section_id_locators.ts --apply` on ANY real
-install, rehearse the full cycle against the pinned snapshot pair:
+install, rehearse the full cycle on a SCRATCH database restored from that
+install's own newest artifact. Every step names the scratch database: the
+scripts read `DB_NAME` and the process environment wins over `../private/.env`,
+so a step without the prefix runs against the LIVE database (RCX-214).
 
 ```bash
-# 1. restore the frozen 2026-07-11 snapshot into a scratch database
-pg_restore -d <scratch_db> private/backups/db/2026-07-11_102750.*.custom.backup
+# 1. restore the install's newest artifact into the scratch database (the
+#    engine's restore door: the configured database is never touched)
+bun scripts/restore.ts <artifact> --database <scratch_db>
 
 # 2. census (read-only) — record the convertible count
-bun scripts/census_section_id.ts
+DB_NAME=<scratch_db> bun scripts/census_section_id.ts
 
 # 3. dry-run — the report's residue must be ONLY: external-skip (zenon),
 #    token classes documented in the WC entry, null-value metadata
-bun scripts/migrate_section_id_locators.ts --all --user <id>
+DB_NAME=<scratch_db> bun scripts/migrate_section_id_locators.ts --all --user <id>
 
 # 4. apply — post-verify (independent jsonb_path census) must exit 0
-bun scripts/migrate_section_id_locators.ts --all --user <id> --apply
+DB_NAME=<scratch_db> bun scripts/migrate_section_id_locators.ts --all --user <id> --apply
 
 # 5. idempotence — a re-run dry-run must report 0 changed rows
-bun scripts/migrate_section_id_locators.ts --all --user <id>
+DB_NAME=<scratch_db> bun scripts/migrate_section_id_locators.ts --all --user <id>
 
 # 6. parity replay against the frozen store (the normalizeSectionIdTypes
 #    transform absorbs the type flip; any OTHER divergence is a finding)
