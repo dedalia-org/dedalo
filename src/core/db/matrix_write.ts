@@ -40,6 +40,7 @@ import {
 	pruneInBatches,
 	pruneStepResult,
 } from './batched_prune.ts';
+import { sessionWallClockCutoff } from './db_timestamp.ts';
 import { asRawJsonText, encodeForJsonb, type RawJsonText } from './json_codec.ts';
 import {
 	assertMatrixTable,
@@ -1348,7 +1349,7 @@ async function pruneMatrixEventRowsStep(
 		: ', d AS (SELECT 1 WHERE false)';
 	const rows = (await sql.unsafe(
 		`WITH b AS (SELECT "timestamp" AS ts, id FROM "${tableName}"
-		            WHERE "timestamp" < $1${keyset}
+		            WHERE "timestamp" < ${sessionWallClockCutoff('$1')}${keyset}
 		            ORDER BY "timestamp", id LIMIT $2)${removal},
 		      l AS (SELECT ts::text AS last_ts, id AS last_id FROM b ORDER BY ts DESC, id DESC LIMIT 1)
 		 SELECT (SELECT count(*) FROM b)::int AS seen, (SELECT count(*) FROM d)::int AS deleted,

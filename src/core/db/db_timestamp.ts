@@ -55,3 +55,17 @@ export const BACKFILL_LEAD_MS = 60_000;
 export function backfillTimestamp(now: Date): string {
 	return dbTimestamp(new Date(now.getTime() - BACKFILL_LEAD_MS));
 }
+
+/**
+ * RCX-188 — THE AGE CUTOFF IN THE COLUMN'S OWN CLOCK. The event tables
+ * (matrix_activity, the dd1758 ledger) stamp `"timestamp" timestamp without
+ * time zone DEFAULT now()`: wall-clock time in the Postgres SESSION zone. A
+ * window's cutoff is an INSTANT (a JS Date / UTC ISO string); compared raw,
+ * Postgres drops its `Z` and reads UTC wall clock as session wall clock, so a
+ * session west of UTC pruned audit rows hours before their window ended.
+ * Every age-window predicate converts the bound instant here — `param` is the
+ * placeholder carrying the ISO instant.
+ */
+export function sessionWallClockCutoff(param: string): string {
+	return `(${param}::timestamptz AT TIME ZONE current_setting('TimeZone'))`;
+}

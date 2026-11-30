@@ -52,6 +52,7 @@ import {
 	pruneInBatches,
 	pruneStepResult,
 } from '../db/batched_prune.ts';
+import { sessionWallClockCutoff } from '../db/db_timestamp.ts';
 import { isInTransaction, sql } from '../db/postgres.ts';
 import { DedaloError } from '../errors/index.ts';
 import { fsyncDirectory } from '../files/durable.ts';
@@ -274,11 +275,18 @@ export function resetNativeMediaIndexForTests(): void {
  * compiler refuses an element without a database or table label, so a
  * delete-side target with an empty name has NOTHING to unpublish — terminal,
  * never pending (PUB-02: these rows used to sit at the head of the retry
- * queue forever).
+ * queue forever). A table another section also claims is terminal too
+ * (RCX-056): deleting by section_id there could remove the other's record.
+ * Exported for its gate; deleteDiffusionRecord is its one caller.
  */
-function sqlTargetTerminalReason(target: DiffusionSqlTarget): string | null {
+export function sqlTargetTerminalReason(target: DiffusionSqlTarget): string | null {
 	if (target.database_name === '') return 'sql element has no database node — never published';
 	if (target.table_name === '') return 'sql element has no table label — never published';
+	// RCX-056: rows keyed (section_id, lang) only — a DELETE by section_id would
+	// remove the other section's record of the same id. Nothing is deleted.
+	if (target.shared_with !== undefined && target.shared_with.length > 0) {
+		return `table '${target.database_name}.${target.table_name}' is also claimed by section(s) ${target.shared_with.join(', ')} — its rows cannot be attributed to one section, so nothing is deleted; give each section its own table`;
+	}
 	return null;
 }
 
@@ -819,7 +827,7 @@ async function pruneSettledLedgerStep(
 		: ', d AS (SELECT 1 WHERE false)';
 	const rows = (await sql.unsafe(
 		`WITH b AS (SELECT "timestamp" AS ts, id FROM "${table}"
-		            WHERE "timestamp" < $1 AND NOT ${owed}${keyset}
+		            WHERE "timestamp" < ${sessionWallClockCutoff('$1')} AND NOT ${owed}${keyset}
 		            ORDER BY "timestamp", id LIMIT $2)${removal},
 		      l AS (SELECT ts::text AS last_ts, id AS last_id FROM b ORDER BY ts DESC, id DESC LIMIT 1)
 		 SELECT (SELECT count(*) FROM b)::int AS seen, (SELECT count(*) FROM d)::int AS deleted,
