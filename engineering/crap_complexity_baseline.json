@@ -387,7 +387,7 @@
 		"src/core/install/db_probe_plan.ts": 8,
 		"src/core/install/db_restore.ts": 7,
 		"src/core/install/directories.ts": 12,
-		"src/core/install/media_tree.ts": 20,
+		"src/core/install/media_tree.ts": 16,
 		"src/core/labels/catalog.ts": 8,
 		"src/core/mailer/mailer.ts": 11,
 		"src/core/media/alternate_preflight.ts": 7,

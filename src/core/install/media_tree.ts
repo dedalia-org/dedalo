@@ -107,7 +107,11 @@ import {
 	mediaTypeOf,
 	thumbQuality,
 } from '../concepts/media.ts';
-import { assertTestMediaRoot } from '../media/test_media_root.ts';
+import {
+	assertTestMediaRoot,
+	mediaRootIsMarked,
+	testMediaGuardArmed,
+} from '../media/test_media_root.ts';
 import { dirIsWritable } from './dir_probe.ts';
 
 /**
@@ -179,7 +183,9 @@ export type MediaTreeProblemKind =
 	| 'mode_differs'
 	| 'create_failed'
 	/** The pass ran out of its wall-clock budget; the rest of the tree is UNCHECKED. */
-	| 'timed_out';
+	| 'timed_out'
+	/** Under the test-media seam: an EXTERNAL entry outside every marked root is never created. */
+	| 'refused';
 
 export interface MediaTreeProblem {
 	/** The entry's media-root-relative path (matches MediaTreeEntry.path). */
@@ -598,68 +604,10 @@ export function provisionMediaTree(options: ProvisionMediaTreeOptions = {}): Med
 		}
 
 		if (stats === null) {
-			// A dangling symlink is NOT "missing" — creating over it would either
-			// fail or silently write through to wherever it points once the target
-			// reappears. Report the surprise.
-			let dangling = false;
-			try {
-				lstatSync(absolute);
-				dangling = true;
-			} catch {
-				dangling = false;
-			}
-			if (dangling) {
-				problems.push({
-					path: entry.path,
-					absolute,
-					kind: 'not_a_directory',
-					severity: 'error',
-					detail: `dangling symlink where a directory is required (${entry.reason})`,
-				});
-				continue;
-			}
-			if (!create) {
-				problems.push({
-					path: entry.path,
-					absolute,
-					kind: 'missing',
-					severity: 'error',
-					detail: `missing (${entry.reason})`,
-				});
-				continue;
-			}
-			// AN EXTERNAL ENTRY IS CREATED, ITS VOLUME IS NOT. Every `media` entry's
-			// ancestors are declared, so its parent exists by construction; an
-			// absolute path on another volume has no declared ancestors, and creating
-			// them would mean minting the mount point of a volume that simply has not
-			// come up — which is how an export bundle lands on the system disk and
-			// fills it. Report the parent instead; an operator decides.
-			if (entry.base === 'external' && !existsSync(dirname(absolute))) {
-				problems.push({
-					path: entry.path,
-					absolute,
-					kind: 'missing',
-					severity: 'error',
-					detail: `missing, and its parent directory '${dirname(absolute)}' does not exist either — Dédalo creates the directory but never the volume above it (${entry.reason})`,
-				});
-				continue;
-			}
-			try {
-				mkdirSync(absolute, { mode: MEDIA_DIR_MODE });
-				// Force the exact mode: mkdir's is masked by the process umask, and
-				// "one consistent mode" must not depend on how the server was started.
-				chmodSync(absolute, MEDIA_DIR_MODE);
-				created.push(entry.path);
-			} catch (error) {
-				problems.push({
-					path: entry.path,
-					absolute,
-					kind: 'create_failed',
-					severity: 'error',
-					detail: `could not be created (${entry.reason}): ${(error as Error).message}`,
-				});
-				continue;
-			}
+			const problem =
+				missingEntryProblem(entry, absolute, create) ?? createEntryDir(entry, absolute);
+			if (problem === null) created.push(entry.path);
+			else problems.push(problem);
 			continue;
 		}
 
@@ -710,6 +658,100 @@ export function provisionMediaTree(options: ProvisionMediaTreeOptions = {}): Med
 		problems: Object.freeze(problems),
 		result: !problems.some((problem) => problem.severity === 'error'),
 	});
+}
+
+/**
+ * Why a MISSING entry must not be created (a problem), or null when it may be.
+ *  - A dangling symlink is NOT "missing" — creating over it would either fail or
+ *    silently write through to wherever it points once the target reappears.
+ *  - A verification pass creates nothing.
+ *  - AN EXTERNAL ENTRY IS CREATED, ITS VOLUME IS NOT. Every `media` entry's ancestors
+ *    are declared, so its parent exists by construction; an absolute path on another
+ *    volume has no declared ancestors, and creating them would mean minting the mount
+ *    point of a volume that simply has not come up — which is how an export bundle
+ *    lands on the system disk and fills it. Report the parent instead.
+ *  - THE FILE-WRITE LAW (CLAUDE.md): under the test-media seam only the ROOT is
+ *    marker-checked, and an external entry is by definition outside it — the
+ *    install's export volume, reached through ambient config. Created only under a
+ *    root that SAYS it is disposable; otherwise named, nothing written.
+ */
+function missingEntryProblem(
+	entry: MediaTreeEntry,
+	absolute: string,
+	create: boolean,
+): MediaTreeProblem | null {
+	const problem = (kind: MediaTreeProblemKind, detail: string): MediaTreeProblem => ({
+		path: entry.path,
+		absolute,
+		kind,
+		severity: 'error',
+		detail,
+	});
+	if (isDanglingSymlink(absolute)) {
+		return problem(
+			'not_a_directory',
+			`dangling symlink where a directory is required (${entry.reason})`,
+		);
+	}
+	if (!create) return problem('missing', `missing (${entry.reason})`);
+	if (entry.base !== 'external') return null;
+	if (!existsSync(dirname(absolute))) {
+		return problem(
+			'missing',
+			`missing, and its parent directory '${dirname(absolute)}' does not exist either — Dédalo creates the directory but never the volume above it (${entry.reason})`,
+		);
+	}
+	if (refusedUnderTestSeam(absolute)) {
+		return problem(
+			'refused',
+			`NOT created: the test-media seam is armed and '${absolute}' is under no root carrying the test-media marker — it may be an installation's export volume (${entry.reason})`,
+		);
+	}
+	return null;
+}
+
+/** True when `path` is a symlink whose target is gone (stat failed, lstat did not). */
+function isDanglingSymlink(path: string): boolean {
+	try {
+		lstatSync(path);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Create one directory at exactly MEDIA_DIR_MODE (forced with a chmod: mkdir's mode is
+ * masked by the process umask, and "one consistent mode" must not depend on how the
+ * server was started). A problem on failure, null on success.
+ */
+function createEntryDir(entry: MediaTreeEntry, absolute: string): MediaTreeProblem | null {
+	try {
+		mkdirSync(absolute, { mode: MEDIA_DIR_MODE });
+		chmodSync(absolute, MEDIA_DIR_MODE);
+		return null;
+	} catch (error) {
+		return {
+			path: entry.path,
+			absolute,
+			kind: 'create_failed',
+			severity: 'error',
+			detail: `could not be created (${entry.reason}): ${(error as Error).message}`,
+		};
+	}
+}
+
+/** Under the armed test-media seam: a path under no marked root is never written. */
+function refusedUnderTestSeam(path: string): boolean {
+	return testMediaGuardArmed() && !underMarkedRoot(path);
+}
+
+/** True when `path` or one of its ancestors carries the test-media marker. */
+function underMarkedRoot(path: string): boolean {
+	for (let dir = dirname(path); ; dir = dirname(dir)) {
+		if (mediaRootIsMarked(dir)) return true;
+		if (dirname(dir) === dir) return false;
+	}
 }
 
 /** Verify the tree WITHOUT creating anything (the reporting half). */

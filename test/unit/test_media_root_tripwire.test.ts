@@ -362,6 +362,40 @@ describe('test media root — RULE 2: every door refuses an unmarked root', () =
 		}
 	});
 
+	/**
+	 * The one tree entry OUTSIDE the root: an absolute DEDALO_TOOL_EXPORT_FOLDER_PATH
+	 * (the install's export volume, reached through ambient config). Only the root is
+	 * marker-checked, so the guard must refuse that entry itself — created only under a
+	 * marked root, otherwise named and NOT written (RCX-097 review 7 #4).
+	 */
+	test('provisionMediaTree refuses an EXTERNAL export folder under no marked root — a marked volume is the control', async () => {
+		const root = markMediaRoot(unmarkedRoot());
+		const volume = unmarkedRoot();
+		const target = join(volume, 'dedalo_bundles');
+		const previous = process.env.DEDALO_TOOL_EXPORT_FOLDER_PATH;
+		process.env.DEDALO_TOOL_EXPORT_FOLDER_PATH = target;
+		try {
+			const { provisionMediaTree } = await import('../../src/core/install/media_tree.ts');
+			const refused = provisionMediaTree({ root, create: true });
+			const problem = refused.problems.find((p) => p.absolute === target);
+			expect(problem?.kind).toBe('refused');
+			expect(problem?.severity).toBe('error');
+			expect(refused.result).toBe(false);
+			expect(readdirSync(volume)).toEqual([]);
+			// The root's own tree is still provisioned: one refused entry hides nothing.
+			expect(existsSync(join(root, 'image'))).toBe(true);
+			markMediaRoot(volume);
+			const allowed = provisionMediaTree({ root, create: true });
+			expect(allowed.result).toBe(true);
+			expect(existsSync(target)).toBe(true);
+		} finally {
+			if (previous === undefined) delete process.env.DEDALO_TOOL_EXPORT_FOLDER_PATH;
+			else process.env.DEDALO_TOOL_EXPORT_FOLDER_PATH = previous;
+			rmSync(root, { recursive: true, force: true });
+			rmSync(volume, { recursive: true, force: true });
+		}
+	});
+
 	test('the marker predicate is not vacuous', () => {
 		const root = unmarkedRoot();
 		try {

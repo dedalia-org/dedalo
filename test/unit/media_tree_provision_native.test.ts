@@ -356,7 +356,9 @@ describe('media tree folder names come from the config catalog', () => {
 
 	test('an export path on ANOTHER volume is provisioned there — the capability PHP had', () => {
 		withScratchRoot((root) => {
-			const volume = mkdtempSync(join(tmpdir(), 'dedalo_export_volume_'));
+			// Marked: under the test-media seam an external entry is created only under a
+			// root that declares itself disposable (test_media_root_tripwire, RULE 2).
+			const volume = markMediaRoot(mkdtempSync(join(tmpdir(), 'dedalo_export_volume_')));
 			const target = join(volume, 'dedalo_bundles');
 			try {
 				withEnv({ DEDALO_TOOL_EXPORT_FOLDER_PATH: target }, () => {
@@ -830,6 +832,9 @@ const MEDIA_ROOT_DOORS: Readonly<Record<string, RegExp>> = Object.freeze({
 const MEDIA_ROOT_DOOR_FILES: readonly string[] = [
 	'test/unit/install_persist_config.test.ts',
 	'test/unit/media_tree_provision_native.test.ts',
+	// Provisions the SUITE root (config.media.testRoot — armed seam only) so its
+	// post-restore legs judge an installed tree, never one another file mkdir'd.
+	'test/unit/restore_door_native.test.ts',
 	// The test-media-root tripwire PROVES `provisionMediaTree` refuses an unmarked
 	// root and writes into a marked one — it cannot do that without opening the
 	// door, and both roots it opens are mkdtemp'd and removed in the same test.
