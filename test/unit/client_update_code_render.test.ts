@@ -1460,7 +1460,10 @@ describe('update_code image channel: source shape', () => {
 			widget_src.indexOf('});', widget_src.indexOf('const IMAGE_REQUEST_REFUSALS')),
 		);
 		const reasons = [...refusal_block.matchAll(/^\t([a-z_]+):/gm)].map((match) => match[1]);
-		expect(reasons.length).toBe(7); // dev_channel_not_enabled retired (Docker has no dev images)
+		// dev_channel_not_enabled retired (Docker has no dev images); data_version_not_current
+		// added (RCX-150, the U-04 door on the image path)
+		expect(reasons.length).toBe(8);
+		expect(reasons).toContain('data_version_not_current');
 		expect(
 			reasons.filter(
 				(reason) => master_labels[`update_code_image_refused_${reason}`] === undefined,
