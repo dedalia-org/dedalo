@@ -1465,7 +1465,7 @@ const RAW_WRITERS: Readonly<Record<string, ParentWriteClass>> = {
 		no_parent_link:
 			'the HIERARCHY INVARIANT writer: registry keys (active, general term, sections)',
 	},
-	'src/core/ontology/hierarchy_state.ts#nameRootTerm': {
+	'src/core/ontology/hierarchy_state.ts#writeProvisionedRootName': {
 		no_parent_link: 'writes a root term record’s TERM (string) key',
 	},
 	'src/core/retention/prune.ts#registerRetentionCatalog': {

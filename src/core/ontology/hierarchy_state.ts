@@ -82,7 +82,9 @@ import { DedaloError } from '../errors/dedalo_error.ts';
 import type { ReconcileDefinition } from '../reconcile/registry.ts';
 import { getParentTipo } from '../relations/children.ts';
 import { applyAddNewElement } from '../relations/save.ts';
+import { saveComponentData } from '../section/record/save_component.ts';
 import { type Principal, resolvePrincipal } from '../security/permissions.ts';
+import { authorizeRecordAccess } from '../security/write_door.ts';
 import { clearOntologyDerivedCaches } from './cache_invalidation.ts';
 import { generateVirtualSection } from './hierarchy_provision.ts';
 import { deleteOwnedHierarchyOntology } from './ontology_delete.ts';
@@ -1113,6 +1115,7 @@ async function nameRootTerm(
 	targetSectionTipo: string,
 	rootSectionId: number,
 	row: RegistryRow | null,
+	writeName: RootNameWriter = writeProvisionedRootName,
 ): Promise<{ named: boolean; error: string | null }> {
 	const nameItems = row?.string?.[HIERARCHY_TERM];
 	if (!Array.isArray(nameItems) || nameItems.length === 0) {
@@ -1148,15 +1151,110 @@ async function nameRootTerm(
 		Array.isArray(current) && current.some((item) => String(item?.value ?? '').trim() !== '');
 	if (hasTerm) return { named: false, error: null };
 
-	await updateMatrixKeyData(
+	const refusal = await writeName({
 		table,
-		targetSectionTipo,
-		rootSectionId,
-		column,
+		sectionTipo: targetSectionTipo,
+		sectionId: rootSectionId,
 		termTipo,
-		structuredClone(nameItems),
+		items: structuredClone(nameItems) as Record<string, unknown>[],
+	});
+	return refusal === null ? { named: true, error: null } : { named: false, error: refusal };
+}
+
+/** Where a root's name goes; answers null when written, else why not (nothing written). */
+type RootNameWriter = (target: {
+	table: string;
+	sectionTipo: string;
+	sectionId: number;
+	termTipo: string;
+	items: Record<string, unknown>[];
+}) => Promise<string | null>;
+
+/**
+ * The hierarchy's OWN provisioned root (isOwnProvisionedSection): system state
+ * no user curates — the raw per-key fill, as provisioning writes it.
+ */
+const writeProvisionedRootName: RootNameWriter = async (target) => {
+	await updateMatrixKeyData(
+		target.table,
+		target.sectionTipo,
+		target.sectionId,
+		'string',
+		target.termTipo,
+		target.items,
 	);
-	return { named: true, error: null };
+	return null;
+};
+
+/**
+ * A root in a section the operator DECLARED (hierarchy53/58 may name any
+ * section — RCX-111, WC-2026-11-30-hierarchy-root-name-write-grant): the name is
+ * a curated value in someone else's record, so it is written only when the
+ * ACTING principal may write that term on that record (section floor, the
+ * (section, term) pair at 2, record scope — authorizeRecordAccess), and through
+ * the save door, one language per save: a TM row, the modified stamp, the save
+ * event, the observers. A refusal writes nothing and is reported.
+ */
+function principalRootNameWriter(principal: Principal, door: string): RootNameWriter {
+	return async (target) => {
+		try {
+			await authorizeRecordAccess(
+				principal,
+				{
+					section_tipo: target.sectionTipo,
+					component_tipo: target.termTipo,
+					section_id: target.sectionId,
+				},
+				{ mode: 'write', level: 2, sectionFloor: 1, door },
+			);
+		} catch (error) {
+			if (!(error instanceof DedaloError) || !error.code.startsWith('perm.')) throw error;
+			return `the acting user may not write ${target.sectionTipo}/${target.sectionId} ${target.termTipo} (${error.code})`;
+		}
+		for (const [lang, items] of itemsByLang(target.items)) {
+			const result = await saveComponentData({
+				componentTipo: target.termTipo,
+				sectionTipo: target.sectionTipo,
+				sectionId: target.sectionId,
+				lang,
+				userId: principal.userId,
+				changedData: [{ action: 'set_data', value: items }],
+			} as never);
+			if (result.ok !== true) return `the name was refused by the save door (${result.message})`;
+		}
+		return null;
+	};
+}
+
+/** Name items grouped by their language, in first-seen order. */
+function itemsByLang(items: readonly Record<string, unknown>[]): Map<string, unknown[]> {
+	const byLang = new Map<string, unknown[]>();
+	for (const item of items) {
+		const lang = typeof item.lang === 'string' ? item.lang : 'lg-nolan';
+		byLang.set(lang, [...(byLang.get(lang) ?? []), item]);
+	}
+	return byLang;
+}
+
+/**
+ * Name the root (step 2 of ensureRootTerm): the system fill in the hierarchy's
+ * OWN provisioned section, the acting principal's save anywhere else.
+ */
+async function nameEnsuredRoot(
+	targetSectionTipo: string,
+	rootId: number,
+	row: RegistryRow | null,
+	actor: { tld: string; userId: number },
+	sectionId: number,
+): Promise<{ named: boolean; error: string | null }> {
+	if (await isOwnProvisionedSection(targetSectionTipo, actor.tld, row, sectionId)) {
+		return nameRootTerm(targetSectionTipo, rootId, row);
+	}
+	const writer = principalRootNameWriter(
+		await resolvePrincipal(actor.userId),
+		'tool_hierarchy.name_root',
+	);
+	return nameRootTerm(targetSectionTipo, rootId, row, writer);
 }
 
 /**
@@ -1372,7 +1470,7 @@ async function ensureRootTerm(
 	// Runs on EVERY branch, not just creation: the roots minted before this existed are
 	// unnamed, and backfilling them is exactly what an idempotent converge is for. Existing
 	// names are never touched (nameRootTerm is fill-only).
-	const named = await nameRootTerm(targetSectionTipo, rootId, row);
+	const named = await nameEnsuredRoot(targetSectionTipo, rootId, row, actor, sectionId);
 	if (named.error !== null) {
 		// Non-fatal: the root EXISTS and the hierarchy is usable; it is just unnamed.
 		changed.push(`${componentTipo}: root left unnamed (${named.error})`);

@@ -1105,7 +1105,7 @@ const SAVE_RULES_OUTSIDE: Readonly<Record<string, string>> = {
 		'the update-process portalize transform relocates a column verbatim (WC-025); a re-sort is the declared-order reconcile’s to apply.',
 	'src/core/ontology/hierarchy_state.ts#write':
 		'the hierarchy single writer stores engine-composed locators on the hierarchy registry rows; a declared order on one of those components is the reconcile’s to apply.',
-	'src/core/ontology/hierarchy_state.ts#nameRootTerm':
+	'src/core/ontology/hierarchy_state.ts#writeProvisionedRootName':
 		'the hierarchy single writer naming a root term record (system state); any relation key it writes is the reconcile’s to re-sort.',
 	'src/core/ontology/hierarchy_provision.ts#provisionVirtualSections':
 		'hierarchy provisioning writes the descriptor / model twin rows’ relation keys raw at fixed ids; the reconcile is their declared-order backstop.',

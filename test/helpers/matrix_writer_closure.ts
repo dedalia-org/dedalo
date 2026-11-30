@@ -1130,8 +1130,8 @@ export const SANCTIONED_DERIVED_WRITERS: Readonly<Record<string, string>> = {
 		'the dataframe SLOT strip of a removed main item (REL-01): no TM row by contract — the main’s own chokepoint write records the full state.',
 	'src/core/ontology/hierarchy_state.ts#write':
 		'the HIERARCHY INVARIANT single writer on the hierarchy registry rows — system state, not curated content.',
-	'src/core/ontology/hierarchy_state.ts#nameRootTerm':
-		'the hierarchy single writer naming a root term record — see #write.',
+	'src/core/ontology/hierarchy_state.ts#writeProvisionedRootName':
+		'the hierarchy single writer naming the root of the hierarchy’s OWN provisioned section (isOwnProvisionedSection) — system state; a declared foreign root is named through the save door under the actor’s grant (RCX-111).',
 	'src/core/ontology/hierarchy_provision.ts#provisionVirtualSections':
 		'hierarchy PROVISIONING of the `<tld>0` descriptor / model twin records at fixed ids.',
 	'src/core/ontology/ontology_write.ts#writeOntologyMainKey':

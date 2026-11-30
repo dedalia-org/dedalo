@@ -339,6 +339,11 @@ const CENSUS: Record<string, CensusRow> = {
 		verdict: 'system',
 		reason: 'hierarchy provisioning; ontology/hierarchy sections only.',
 	},
+	'src/core/ontology/hierarchy_state.ts': {
+		verdict: 'not-dd128',
+		reason:
+			'ensure names a root (RCX-111): its one saveComponentData writes the TERM component of the section_map `thesaurus` scope of the section a registry row declares (nameRootTerm refuses a section without one, and only a string term) — dd128 declares no thesaurus scope, so no dd128 component is reachable; the save is also asked of authorizeRecordAccess (write, level 2, record scope) as the acting principal, which applies the own-record rule.',
+	},
 	'src/core/ontology/data_io.ts': {
 		verdict: 'system',
 		reason: 'ontology import/export of the `<tld>0` info sections.',
