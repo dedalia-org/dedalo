@@ -25,7 +25,11 @@
  * assert nothing.
  */
 
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, describe, expect, test } from 'bun:test';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { parseEnvFile } from '../../src/config/env.ts';
 import { classifyLegacyKey, encodeEnvValue } from '../../src/config/migration_map.ts';
 import { readMediaAccessMode } from '../../src/config/readers.ts';
@@ -138,5 +142,58 @@ describe('media protection: the legacy flag with the mode key ABSENT (RCX-051)',
 		const migrated = parseEnvFile(`# migrated from v6\n${line}\n`);
 		expect(migrated.DEDALO_MEDIA_ACCESS_MODE).toBeUndefined();
 		expect(readMediaAccessMode(readerOf(migrated))).toBe('private');
+	});
+});
+
+/**
+ * RCX-051 — the DEFAULT reader, through TRUE absence. The legs above inject a map
+ * reader, so a default parameter that folds an absent key into the catalog default
+ * (`read = (k) => readString(k) || undefined`, the original defect) stayed green.
+ * Here `readMediaAccessMode()` is called with NO argument in a child process whose
+ * private dir (DEDALO_PRIVATE_DIR) is a scratch dir holding only the file under test,
+ * and whose environment carries neither key: the same state a v6-migrated install
+ * boots in. In-process this cannot be expressed — this checkout's own ../private/.env
+ * sets the mode key and process.env cannot hide it.
+ */
+describe('media protection: the DEFAULT reader with the mode key truly absent (RCX-051)', () => {
+	const READERS = join(import.meta.dir, '../../src/config/readers.ts');
+	const ENV_MODULE = join(import.meta.dir, '../../src/config/env.ts');
+	const scratch = mkdtempSync(join(tmpdir(), 'dedalo-media-mode-'));
+	afterAll(() => rmSync(scratch, { recursive: true, force: true }));
+
+	/** readMediaAccessMode() (default reader) + readEnv of the mode key, with `envFile` as the private .env. */
+	function resolveIn(name: string, envFile: string): { mode: unknown; modeKey: unknown } {
+		const dir = join(scratch, name);
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(join(dir, '.env'), envFile);
+		const script = [
+			`import { readMediaAccessMode } from ${JSON.stringify(READERS)};`,
+			`import { readEnv } from ${JSON.stringify(ENV_MODULE)};`,
+			`console.log(JSON.stringify({ mode: readMediaAccessMode(), modeKey: readEnv('DEDALO_MEDIA_ACCESS_MODE') ?? null }));`,
+		].join('\n');
+		const child = spawnSync(process.execPath, ['-e', script], {
+			cwd: dir,
+			encoding: 'utf8',
+			env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: dir, DEDALO_PRIVATE_DIR: dir },
+		});
+		expect({ status: child.status, stderr: child.status === 0 ? '' : child.stderr }).toEqual({
+			status: 0,
+			stderr: '',
+		});
+		const last = child.stdout.trim().split('\n').at(-1) ?? '';
+		return JSON.parse(last) as { mode: unknown; modeKey: unknown };
+	}
+
+	test('a v6-migrated .env (legacy true alone) → private; the mode key reads as absent', () => {
+		const line = `DEDALO_PROTECT_MEDIA_FILES=${encodeEnvValue(true)}`;
+		expect(resolveIn('migrated_true', `# migrated from v6\n${line}\n`)).toEqual({
+			mode: 'private',
+			modeKey: null,
+		});
+	});
+
+	test('legacy false alone → off; nothing at all → publication (controls)', () => {
+		expect(resolveIn('migrated_false', 'DEDALO_PROTECT_MEDIA_FILES=false\n').mode).toBe(false);
+		expect(resolveIn('nothing', '# empty\n').mode).toBe('publication');
 	});
 });
