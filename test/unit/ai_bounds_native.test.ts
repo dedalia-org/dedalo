@@ -18,7 +18,7 @@
  *
  * No provider, no network: a scripted provider; unknown tool names keep the
  * calls off the database. The store legs write rows straight into the suite
- * RAG store under a private model partition (`zzbounds-model`, dropped after)
+ * RAG store under a private model partition (`zzaibnd-model`, dropped after)
  * and an opaque section string no ontology names — store rows only, no record.
  */
 
@@ -190,10 +190,10 @@ describe('RCX-029 — a cluster node asks for at most CLUSTER_NEIGHBOUR_TOP_K_MA
 	});
 });
 
-const MODEL = 'zzbounds-model';
-const SECTION = 'zzbounds1';
+const MODEL = 'zzaibnd-model';
+const SECTION = 'zzaibnd1';
 const DIM = 8;
-const WORD = 'zzboundsword';
+const WORD = 'zzaibndword';
 
 function row(
 	sectionId: number,
@@ -208,11 +208,11 @@ function row(
 		componentTipo,
 		lang,
 		chunkIndex,
-		provider: 'zzbounds',
+		provider: 'zzaibnd',
 		model: MODEL,
 		dimension: DIM,
 		embedding,
-		sourceHash: `zzbounds-${sectionId}-${componentTipo}-${lang}-${chunkIndex}`,
+		sourceHash: `zzaibnd-${sectionId}-${componentTipo}-${lang}-${chunkIndex}`,
 		sourceText: `${WORD} ${chunkIndex}`,
 		tokenCount: 2,
 		parentKey: null,
@@ -228,13 +228,13 @@ describe('the vector store is bounded (suite RAG store, private partition)', () 
 		await assertTestDatabase('ai_bounds_native');
 		const rows: EmbeddingRow[] = [];
 		// The SEED (id 1): 3 texts x 2 langs x 50 chunks = 300 stored vectors.
-		for (const component of ['zzbt1', 'zzbt2', 'zzbt3']) {
+		for (const component of ['zzaibt1', 'zzaibt2', 'zzaibt3']) {
 			for (const lang of [otherLang, dataLang]) {
 				for (let chunk = 0; chunk < 50; chunk++) rows.push(row(1, component, lang, chunk));
 			}
 		}
 		// A partition over the row ceiling: 1 200 more rows across records 2..1201.
-		for (let id = 2; id <= 1_201; id++) rows.push(row(id, 'zzbt1', dataLang, 0));
+		for (let id = 2; id <= 1_201; id++) rows.push(row(id, 'zzaibt1', dataLang, 0));
 		await upsertEmbeddingRows(rows);
 	});
 
@@ -248,7 +248,7 @@ describe('the vector store is bounded (suite RAG store, private partition)', () 
 		const seeds = await getRecordVectors({ sectionTipo: SECTION, sectionId: 1 }, MODEL);
 		expect(seeds.length).toBe(similarSeedLimit());
 		const firsts = seeds.filter((seed) => seed.chunkIndex === 0).map((seed) => seed.componentTipo);
-		expect(firsts.sort()).toEqual(['zzbt1', 'zzbt2', 'zzbt3']);
+		expect(firsts.sort()).toEqual(['zzaibt1', 'zzaibt2', 'zzaibt3']);
 		expect(Math.max(...seeds.map((seed) => seed.chunkIndex))).toBeLessThan(similarSeedLimit());
 	});
 

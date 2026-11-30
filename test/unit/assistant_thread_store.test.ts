@@ -12,7 +12,7 @@
  * from page.js at its own markers) runs against the same storage.
  */
 
-import { beforeEach, describe, expect, test } from 'bun:test';
+import { afterAll, beforeEach, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -42,9 +42,19 @@ class MemoryStorage {
 
 const storage = new MemoryStorage();
 const globals = globalThis as unknown as {
-	window: { localStorage: MemoryStorage };
-	page_globals: { dedalo_entity?: string; user_id?: number | string | null };
+	window?: { localStorage: MemoryStorage };
+	page_globals?: { dedalo_entity?: string; user_id?: number | string | null };
 };
+// Browser globals for this file only — `bun test` is ONE process; a `window`
+// left behind makes every later file believe it runs in a browser.
+const priorWindow = globals.window;
+const priorPageGlobals = globals.page_globals;
+afterAll(() => {
+	if (priorWindow === undefined) delete globals.window;
+	else globals.window = priorWindow;
+	if (priorPageGlobals === undefined) delete globals.page_globals;
+	else globals.page_globals = priorPageGlobals;
+});
 globals.window = { localStorage: storage };
 globals.page_globals = { dedalo_entity: 'zzentity', user_id: 101 };
 
@@ -114,7 +124,7 @@ describe('logout (page.delete_cache) purges every assistant-thread key', () => {
 		const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor as new (
 			...args: string[]
 		) => (...values: unknown[]) => Promise<void>;
-		await new AsyncFunction('data_manager', 'window', body)(data_manager, globals.window);
+		await new AsyncFunction('data_manager', 'window', body)(data_manager, { localStorage: storage });
 		expect(storage.keys()).toEqual(['dedalo_assistant_prefs']);
 	});
 });

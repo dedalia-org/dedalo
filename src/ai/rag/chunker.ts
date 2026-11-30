@@ -348,20 +348,21 @@ export function packSegments(segments: string[], maxTokens: number, minTokens: n
 		}
 	}
 	if (current !== '') chunks.push(current);
-
-	// orphan absorption: a final chunk below the floor merges into its prev —
-	// only when the merge stays within max_tokens (the bound wins over the floor)
-	const n = chunks.length;
-	if (
-		n >= 2 &&
-		estimateTokens(chunks[n - 1] as string) < minTokens &&
-		estimateTokens(`${chunks[n - 2] as string}\n${chunks[n - 1] as string}`) <= maxTokens
-	) {
-		chunks[n - 2] = `${chunks[n - 2] as string}\n${chunks[n - 1] as string}`;
-		chunks.pop();
-	}
-
+	absorbOrphan(chunks, maxTokens, minTokens);
 	return chunks;
+}
+
+/**
+ * Orphan absorption: a final chunk below the floor merges into its prev — only
+ * when the merge stays within max_tokens (the bound wins over the floor).
+ */
+function absorbOrphan(chunks: string[], maxTokens: number, minTokens: number): void {
+	const n = chunks.length;
+	if (n < 2 || estimateTokens(chunks[n - 1] as string) >= minTokens) return;
+	const merged = `${chunks[n - 2] as string}\n${chunks[n - 1] as string}`;
+	if (estimateTokens(merged) > maxTokens) return;
+	chunks[n - 2] = merged;
+	chunks.pop();
 }
 
 /**
@@ -370,19 +371,23 @@ export function packSegments(segments: string[], maxTokens: number, minTokens: n
  * cut by `windowCut` — no piece is ever over max_tokens (RCX-031).
  */
 function hardSplit(text: string, maxTokens: number): string[] {
+	const pieces = splitSentences(text).flatMap((sentence) =>
+		estimateTokens(sentence) > maxTokens ? windowCut(sentence, maxTokens) : [sentence],
+	);
+	return packPieces(pieces, maxTokens);
+}
+
+/** Greedy space-joined packing of pieces (each ≤ bound) into runs ≤ bound tokens. */
+function packPieces(pieces: readonly string[], bound: number): string[] {
 	const out: string[] = [];
 	let cur = '';
-	for (const sentence of splitSentences(text)) {
-		const pieces =
-			estimateTokens(sentence) > maxTokens ? windowCut(sentence, maxTokens) : [sentence];
-		for (const piece of pieces) {
-			const next = cur === '' ? piece : `${cur} ${piece}`;
-			if (cur !== '' && estimateTokens(next) > maxTokens) {
-				out.push(cur);
-				cur = piece;
-			} else {
-				cur = next;
-			}
+	for (const piece of pieces) {
+		const next = cur === '' ? piece : `${cur} ${piece}`;
+		if (cur !== '' && estimateTokens(next) > bound) {
+			out.push(cur);
+			cur = piece;
+		} else {
+			cur = next;
 		}
 	}
 	if (cur !== '') out.push(cur);
@@ -407,22 +412,11 @@ function codePointWindows(text: string, size: number): string[] {
  */
 export function windowCut(text: string, maxTokens: number): string[] {
 	const bound = Math.max(MIN_CHUNK_TOKENS, Math.trunc(maxTokens));
-	const out: string[] = [];
-	let cur = '';
-	for (const word of text.split(/\s+/u)) {
-		if (word === '') continue;
-		for (const piece of codePointWindows(word, bound * 2)) {
-			const next = cur === '' ? piece : `${cur} ${piece}`;
-			if (cur !== '' && estimateTokens(next) > bound) {
-				out.push(cur);
-				cur = piece;
-			} else {
-				cur = next;
-			}
-		}
-	}
-	if (cur !== '') out.push(cur);
-	return out;
+	const pieces = text
+		.split(/\s+/u)
+		.filter((word) => word !== '')
+		.flatMap((word) => codePointWindows(word, bound * 2));
+	return packPieces(pieces, bound);
 }
 
 /** The first `maxTokens` of `text` (windowCut's first piece) — a budget fit. */

@@ -89,6 +89,27 @@ function containedImportFile(importDir: string, requested: string): string {
 	throw unreadableImportPath();
 }
 
+/**
+ * The media import drop-box, or a refusal. THE DROP-BOX IS THE STAND-ALONE
+ * SERVER'S (RCX-032): the key lives in the shared .env, so the web process sees
+ * it too — the in-app assistant, its mcp_proxy bridge and agent_apply must not
+ * read the operator's staged files. Only a request the stdio server put in
+ * context may; every other door is refused exactly like an unset directory (no
+ * name oracle).
+ */
+function stdioImportDir(): string {
+	const importDir =
+		currentRequestContext()?.surface === 'mcp_stdio'
+			? (readEnv('DEDALO_MCP_MEDIA_IMPORT_DIR') ?? '')
+			: '';
+	if (importDir.trim() === '') {
+		throw new DedaloError('mcp.media_path_disabled', {
+			publicMessage: 'File-path media sources are disabled on this deployment.',
+		});
+	}
+	return importDir;
+}
+
 /** Gate + load the bytes of a media source (fail-closed on every branch). */
 export async function loadMediaSource(
 	source: MediaSource,
@@ -100,20 +121,7 @@ export async function loadMediaSource(
 	const maxBytes = Number.isFinite(parsedCap) && parsedCap > 0 ? parsedCap : DEFAULT_MAX_BYTES;
 
 	if (source.kind === 'path') {
-		// THE DROP-BOX IS THE STAND-ALONE SERVER'S (RCX-032): the key lives in the
-		// shared .env, so the web process sees it too — the in-app assistant, its
-		// mcp_proxy bridge and agent_apply must not read the operator's staged
-		// files. Only a request the stdio server put in context may; every other
-		// door is refused exactly like an unset directory (no name oracle).
-		const importDir =
-			currentRequestContext()?.surface === 'mcp_stdio'
-				? readEnv('DEDALO_MCP_MEDIA_IMPORT_DIR')
-				: undefined;
-		if (importDir === undefined || importDir.trim() === '') {
-			throw new DedaloError('mcp.media_path_disabled', {
-				publicMessage: 'File-path media sources are disabled on this deployment.',
-			});
-		}
+		const importDir = stdioImportDir();
 		if (!isAbsolute(source.path)) {
 			throw new DedaloError('request.invalid', {
 				publicMessage: 'media source.path must be absolute.',

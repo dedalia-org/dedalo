@@ -984,6 +984,10 @@ export const NEW_IN_V7: readonly string[] = [
 	'DEDALO_RAG_IMAGE_HYBRID',
 	'DEDALO_RAG_NEAR_DUPLICATE_SIMILARITY',
 	'DEDALO_RAG_CHARACTERIZE_TOP_K',
+	// AI request bounds (RC audit 2026-11-29 W10, RCX-028/033; src/ai/bounds.ts).
+	'DEDALO_RAG_SIMILAR_MAX_SEEDS',
+	'DEDALO_AGENT_MAX_TOOL_CALLS_PER_TURN',
+	'DEDALO_AGENT_TOOL_CONCURRENCY',
 	// In-browser inference (transcription, translation): where the model weights
 	// live, and whether a public hub may be used at all. No v6 equivalent — v6 had
 	// no local AI. See engineering/TRANSCRIPTION.md.

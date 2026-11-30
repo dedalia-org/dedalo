@@ -149,27 +149,31 @@ export function fitTokenBudget(
 	query: string,
 	budget: number,
 ): RagPassageHit[] {
-	if (passages.length === 0) return [];
-	const overhead = estimateTokens(system) + estimateTokens(query);
-	const kept: RagPassageHit[] = [];
-	let used = overhead;
-	for (const passage of passages) {
-		const tokens = estimateTokens(passage.snippet ?? '');
-		if (used + tokens <= budget) {
-			kept.push(passage);
-			used += tokens;
-			continue;
-		}
-		// The top passage is always kept — CUT to what is left of the budget
-		// (at least a sliver), never sent whole over it (RCX-031: a chunk stored
-		// before the chunker was bounded can be any size).
-		if (kept.length === 0) {
-			const room = Math.max(budget - used, 64);
-			kept.push({ ...passage, snippet: truncateToTokens(passage.snippet ?? '', room) });
-		}
-		break;
+	const [top, ...rest] = passages;
+	if (top === undefined) return [];
+	let used = estimateTokens(system) + estimateTokens(query);
+	// The top passage is always kept — CUT to what is left of the budget (at
+	// least a sliver), never sent whole over it (RCX-031: a chunk stored before
+	// the chunker was bounded can be any size); a cut top is the whole answer.
+	if (used + snippetTokens(top) > budget) return [cutToRoom(top, budget - used)];
+	const kept: RagPassageHit[] = [top];
+	used += snippetTokens(top);
+	for (const passage of rest) {
+		const tokens = snippetTokens(passage);
+		if (used + tokens > budget) break;
+		kept.push(passage);
+		used += tokens;
 	}
 	return kept;
+}
+
+function snippetTokens(passage: RagPassageHit): number {
+	return estimateTokens(passage.snippet ?? '');
+}
+
+/** The passage with its snippet cut to `room` tokens (never under a 64-token sliver). */
+function cutToRoom(passage: RagPassageHit, room: number): RagPassageHit {
+	return { ...passage, snippet: truncateToTokens(passage.snippet ?? '', Math.max(room, 64)) };
 }
 
 function toLlmPassages(passages: RagPassageHit[]): LlmPassage[] {
