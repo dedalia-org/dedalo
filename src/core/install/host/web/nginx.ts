@@ -58,6 +58,21 @@ function proxied(name: string, path: string, extra: readonly string[] = []): str
 	];
 }
 
+/**
+ * THE SYMLINK POLICY (RCX-085), server scope so every location inherits it — the
+ * included media gate's, the client alias, the challenge root. The web user is in
+ * EVERY instance's group, and the media and client-publish trees are the instance
+ * user's: without it, a link ded_A plants in its own media
+ * (`x.jpg -> /srv/dedalo/B/…/original/…` or B's TLS key, 0640 root:<web user>) is
+ * followed and served under A's gate. `if_not_owner` (not `on`): a link is followed
+ * only when it and its target have ONE owner, so the engine's own client release
+ * link (`<publish>/dedalo -> releases/<id>/dedalo`, client_publish.ts) still
+ * resolves, and no `from=` either — the alias root of the client location IS that
+ * link, which `from=$document_root` would exempt from the check. Gate:
+ * test/unit/web_symlink_plant_drill.test.ts (a real nginx serving the rendered site).
+ */
+export const NGINX_SYMLINK_POLICY = 'disable_symlinks if_not_owner;';
+
 /** The plain-HTTP server: the challenge root (Let's Encrypt) and the redirect. */
 function httpServer(input: SiteInput): string[] {
 	const { answers, paths } = input;
@@ -75,6 +90,7 @@ function httpServer(input: SiteInput): string[] {
 		`\tlisten [::]:${answers.http_port};`,
 		`\tserver_name ${siteNames(answers).join(' ')};`,
 		'\tserver_tokens off;',
+		`\t${NGINX_SYMLINK_POLICY}`,
 		...acme,
 		`\tlocation / { return 301 https://$host${httpsOrigin(answers)}$request_uri; }`,
 		'}',
@@ -186,6 +202,7 @@ function httpsServer(input: SiteInput, cert: { fullchain: string; key: string })
 		`\terror_log  ${input.logDir}/dedalo-${name}.error.log;`,
 		'\t# THE ROOT RULE: root + /dedalo/<media dir>/… == MEDIA_PATH/…',
 		`\troot ${paths.webRoot};`,
+		`\t${NGINX_SYMLINK_POLICY}`,
 		'\tclient_max_body_size 300m;',
 		...headerLines('\t'),
 		...mediaLines(input),

@@ -690,6 +690,7 @@ server {
 	listen [::]:80;
 	server_name @@SERVER_NAME@@;
 	server_tokens off;
+	disable_symlinks if_not_owner;
 	location ^~ /.well-known/acme-challenge/ {
 		root /var/lib/dedalo-install/acme/@@INSTANCE@@;
 		default_type text/plain;
@@ -840,6 +841,7 @@ server {
 	listen [::]:80;
 	server_name @@SERVER_NAME@@;
 	server_tokens off;
+	disable_symlinks if_not_owner;
 	location ^~ /.well-known/acme-challenge/ {
 		root /var/lib/dedalo-install/acme/@@INSTANCE@@;
 		default_type text/plain;
@@ -860,6 +862,7 @@ server {
 	error_log  @@LOG_DIR@@/dedalo-@@INSTANCE@@.error.log;
 	# THE ROOT RULE: root + /dedalo/<media dir>/… == MEDIA_PATH/…
 	root /srv/dedalo/@@INSTANCE@@;
+	disable_symlinks if_not_owner;
 	client_max_body_size 300m;
 	add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
 	add_header X-Content-Type-Options "nosniff" always;
@@ -1038,16 +1041,16 @@ render > "$SITE" <<'EOF'
 		# The generated .htaccess IS the gate: without these overrides it is ignored, OPEN.
 		# Only what it uses — never All (the instance user writes it).
 		AllowOverride AuthConfig FileInfo Options=Indexes,ExecCGI
-		Options -Indexes -ExecCGI
+		Options -Indexes -ExecCGI -FollowSymLinks +SymLinksIfOwnerMatch
 		Require all granted
 	</Directory>
 	# Merged after every .htaccess: whatever the media tree says, no listing, no CGI.
 	<Location "/dedalo/media/">
-		Options -Indexes -ExecCGI
+		Options -Indexes -ExecCGI -FollowSymLinks +SymLinksIfOwnerMatch
 	</Location>
 	Alias /dedalo /srv/dedalo/@@INSTANCE@@/client/dedalo
 	<Directory /srv/dedalo/@@INSTANCE@@/client/dedalo>
-		Options -Indexes
+		Options -Indexes -FollowSymLinks +SymLinksIfOwnerMatch
 		AllowOverride None
 		Require all granted
 		Header set Cache-Control "no-cache"

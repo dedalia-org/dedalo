@@ -126,6 +126,20 @@ function proxyLines(input: SiteInput): string[] {
 	];
 }
 
+/**
+ * THE SYMLINK POLICY (RCX-085) of every served directory. Apache's default
+ * (`<Directory />` usually FollowSymLinks) and a relative `Options -Indexes` keep
+ * following links, and the web user is in every instance's group: a link the
+ * instance user plants in its own media or client tree (to another instance's
+ * master, or its TLS key) would be served. SymLinksIfOwnerMatch follows a link
+ * only when it and its target have one owner — the engine's client release link
+ * still resolves, and mod_rewrite's per-directory rules (the media .htaccess)
+ * keep the symlink option they require. The .htaccess override is
+ * `Options=Indexes,ExecCGI`, so the instance cannot switch FollowSymLinks back
+ * on. Gate: test/unit/web_symlink_plant_drill.test.ts (a real Apache).
+ */
+export const APACHE_SYMLINK_OPTIONS = '-FollowSymLinks +SymLinksIfOwnerMatch';
+
 /** The media directory: the generated .htaccess gate (only the overrides it uses), or open. */
 function mediaLines(input: SiteInput): string[] {
 	const media = input.paths.media;
@@ -143,12 +157,12 @@ function mediaLines(input: SiteInput): string[] {
 		`\tAlias /dedalo/media ${media}`,
 		`\t<Directory ${media}>`,
 		...override,
-		'\t\tOptions -Indexes -ExecCGI',
+		`\t\tOptions -Indexes -ExecCGI ${APACHE_SYMLINK_OPTIONS}`,
 		'\t\tRequire all granted',
 		'\t</Directory>',
 		'\t# Merged after every .htaccess: whatever the media tree says, no listing, no CGI.',
 		'\t<Location "/dedalo/media/">',
-		'\t\tOptions -Indexes -ExecCGI',
+		`\t\tOptions -Indexes -ExecCGI ${APACHE_SYMLINK_OPTIONS}`,
 		'\t</Location>',
 	];
 }
@@ -159,7 +173,7 @@ function clientLines(input: SiteInput): string[] {
 	return [
 		`\tAlias /dedalo ${client}`,
 		`\t<Directory ${client}>`,
-		'\t\tOptions -Indexes',
+		`\t\tOptions -Indexes ${APACHE_SYMLINK_OPTIONS}`,
 		'\t\tAllowOverride None',
 		'\t\tRequire all granted',
 		'\t\tHeader set Cache-Control "no-cache"',
