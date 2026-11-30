@@ -225,7 +225,7 @@ describe('the image-update request (D3/D4): gates, one write, and the walk rule'
 		).toEqual({ ok: false, reason: 'version_refused', walk: 'not_newer_release' });
 	});
 
-	test('a -dev image is never requested, on any installation: version_refused with the nightly sentence, nothing written', async () => {
+	test('a -dev image is never requested, on any installation: nightly_image with the nightly sentence, nothing written', async () => {
 		// Docker has no nightly images (VERSIONING_SPEC S3). The refusal is the same whatever
 		// the installation runs, release or developer, and it writes no request.
 		const m = await modules();
@@ -238,7 +238,7 @@ describe('the image-update request (D3/D4): gates, one write, and the walk rule'
 				{ version: '7.0.1', channel: 'dev' },
 			]) {
 				const result = await m.requestImageUpdate(options, m.superuser, seams(dir));
-				expect(result).toMatchObject({ ok: false, reason: 'version_refused' });
+				expect(result).toMatchObject({ ok: false, reason: 'nightly_image' });
 				expect(result.ok === false && result.message).toContain('Docker has no nightly images');
 				asked++;
 			}
@@ -283,7 +283,7 @@ describe('the image-update request (D3/D4): gates, one write, and the walk rule'
 			...seams(devDir),
 			running: '7.0.0-dev',
 		});
-		expect(dev).toMatchObject({ ok: false, reason: 'version_refused' });
+		expect(dev).toMatchObject({ ok: false, reason: 'nightly_image' });
 		expect(readdirSync(devDir)).toEqual(['host_updater.json']);
 		// an inflight request blocks a new one too
 		const busy = channelDir();
@@ -377,19 +377,17 @@ describe("RCX-150: the image request asks the tree swap's data-version door (U-0
 		],
 	];
 	for (const [state, read] of cases) {
-		test(`${state}: refused data_version_not_current, the door's sentence kept, NOTHING written`, async () => {
+		test(`${state}: refused data_version_${state}, the door's sentence kept, NOTHING written`, async () => {
 			const m = await modules();
 			const dir = channelDir();
 			const result = await m.requestImageUpdate({ version: '7.0.1' }, m.superuser, {
 				...seams(dir),
 				installedDataVersion: read,
 			});
-			expect(result.ok).toBe(false);
-			if (result.ok) return;
-			expect(result.reason).toBe('data_version_not_current');
-			expect(result.data_version).toBe(state);
-			expect(result.message ?? '').not.toStartWith('Error.');
-			expect((result.message ?? '').length).toBeGreaterThan(10);
+			expect(result).toMatchObject({ ok: false, reason: `data_version_${state}` });
+			const message = result.ok ? '' : (result.message ?? '');
+			expect(message).not.toStartWith('Error.');
+			expect(message.length).toBeGreaterThan(10);
 			expect(requestFiles(dir)).toEqual([]);
 		});
 	}

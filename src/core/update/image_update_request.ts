@@ -19,8 +19,10 @@
  *      claim would sit there until the next unrelated install;
  *   4. nothing is pending or in flight — one update at a time;
  *   5. a developer (-dev) target is refused, whatever the installation runs:
- *      Docker has no nightly images (VERSIONING_SPEC §2, §3, S3). The refusal
- *      carries nightlyImageMessage (update/release_identity.ts). The host
+ *      Docker has no nightly images (VERSIONING_SPEC §2, §3, S3). Its own id,
+ *      `nightly_image` (never `version_refused`: that one's remedy — install
+ *      the releases in order — never yields a nightly image), carrying
+ *      nightlyImageMessage (update/release_identity.ts). The host
  *      updater refuses the same tags (deploy/dedalo-image-updater.sh
  *      host_floor_refusal);
  *   6. the target is a legal step of the IDENTITY walk from what this engine
@@ -30,13 +32,15 @@
  *      code_manifest.ts), never by the bare triple its `version` carries;
  *   7. the installed data version equals the one this code declares
  *      (preconditions.ts requireDataVersionCurrent, U-04 — THE door the tree
- *      swap refuses on; RCX-150): a pending rung, a database ahead of the code
- *      or an unreadable version refuses `data_version_not_current`, its own
- *      sentence carried, the verdict in `data_version`. NOT yet asked by the
+ *      swap refuses on; RCX-150): a pending rung, a database ahead of the code,
+ *      one from an unreachable older major or an unreadable version refuses
+ *      with that verdict's own id (`data_version_<state>` — each needs its own
+ *      remedy, W9 review3 #4), the door's sentence carried. NOT yet asked by the
  *      host's check-target (a DB-free leaf CLI) — a host-run `--version` update
  *      is still gated only by the walk (RCX-150 host half, open).
  * Refusals are returned as machine ids; the widget turns them into
- * `maintenance.action_refused` with `coordinates.reason`, the client words them.
+ * `update.image_request_refused` with the id in `details.refusal`, the client
+ * words them (update_code_image_refused_<id>).
  *
  * Gate: test/unit/image_update_request_native.test.ts.
  */
@@ -69,7 +73,22 @@ export type ImageRequestRefusal =
 	| 'request_pending'
 	| 'malformed_version'
 	| 'version_refused'
-	| 'data_version_not_current';
+	| 'nightly_image'
+	| DataVersionRefusal;
+
+/** The data-version door's refusal, one id per verdict (each says its own remedy). */
+export type DataVersionRefusal =
+	| 'data_version_pending'
+	| 'data_version_ahead'
+	| 'data_version_unreachable'
+	| 'data_version_unknown';
+
+const DATA_VERSION_REFUSALS: ReadonlySet<string> = new Set<DataVersionRefusal>([
+	'data_version_pending',
+	'data_version_ahead',
+	'data_version_unreachable',
+	'data_version_unknown',
+]);
 
 export type ImageRequestResult =
 	| { ok: true; request: PendingRequestView }
@@ -78,8 +97,6 @@ export type ImageRequestResult =
 			reason: ImageRequestRefusal;
 			walk?: WalkRefusal;
 			message?: string;
-			/** data_version_not_current: the verdict (pending | ahead | unreachable | unknown). */
-			data_version?: string;
 	  };
 
 /** Test seams — production passes none. */
@@ -140,7 +157,7 @@ async function stateRefusal(
 /** Gate 5: Docker has no nightly images — a -dev target is refused, whatever runs now (S3). */
 function devImageRefusal(target: ImageTag): ImageRequestResult | null {
 	if (target.channel !== 'dev') return null;
-	return { ok: false, reason: 'version_refused', message: nightlyImageMessage(target.tag) };
+	return { ok: false, reason: 'nightly_image', message: nightlyImageMessage(target.tag) };
 }
 
 /** The request record a valid target becomes. */
@@ -238,8 +255,10 @@ async function dataVersionRefusal(seams: ImageRequestSeams): Promise<ImageReques
 		const rule = String((error.coordinates as { rule?: unknown } | undefined)?.rule ?? '');
 		return {
 			ok: false,
-			reason: 'data_version_not_current',
-			data_version: rule.replace(/^data_version_/, ''),
+			// the door's rule IS the id (data_version_<state>); an unknown rule is the unknown state
+			reason: DATA_VERSION_REFUSALS.has(rule)
+				? (rule as DataVersionRefusal)
+				: 'data_version_unknown',
 			message: String(error.publicMessage ?? '').replace(/^Error\. /, ''),
 		};
 	}

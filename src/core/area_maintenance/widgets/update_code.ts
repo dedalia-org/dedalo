@@ -28,12 +28,15 @@ import {
 } from './support.ts';
 
 /**
- * The operator sentence of each request refusal. The CLIENT words them from
- * labels keyed by `details.refusal` (update_code_image_refused_<reason>);
- * this sentence is the error envelope's own public message, for the log and
- * any surface that does not know the id.
+ * The operator sentence of each request refusal — THE closed id set
+ * (`details.refusal`). The CLIENT words them from labels keyed by the id
+ * (update_code_image_refused_<id>, one per id — client_update_code_render
+ * holds both halves); this sentence is the error envelope's own public
+ * message, for the log and any surface that does not know the id. Distinct
+ * situations are distinct ids, so a label never gives another one's remedy
+ * (W9 review3 #4: a nightly target and each data-version verdict).
  */
-const IMAGE_REQUEST_REFUSALS: Readonly<Record<string, string>> = Object.freeze({
+export const IMAGE_REQUEST_REFUSALS: Readonly<Record<string, string>> = Object.freeze({
 	not_image_channel:
 		'Error. This installation does not run from a container image; update it with the code update.',
 	host_updater_not_alive:
@@ -41,39 +44,38 @@ const IMAGE_REQUEST_REFUSALS: Readonly<Record<string, string>> = Object.freeze({
 	request_pending: 'Error. An image update is already requested or running.',
 	malformed_version: 'Error. Invalid release version.',
 	version_refused: 'Error. That release is not on the upgrade path from the running version.',
-	data_version_not_current:
-		'Error. The database is not on the data version this code declares; settle the data version first.',
+	nightly_image:
+		'Error. Docker has no nightly images; a Docker installation runs tagged releases only.',
+	data_version_pending:
+		'Error. The database is on an older data version than this code declares; run "Update data" first.',
+	data_version_ahead:
+		'Error. The database is on a newer data version than this code; restore a compatible backup or install the matching code first.',
+	data_version_unreachable:
+		'Error. The database is from an older major version this code cannot update from; run the major-version migration first.',
+	data_version_unknown:
+		'Error. The installed data version could not be read; fix the database before updating the code.',
 	request_claimed:
 		'Error. The host updater has already started this update; it can no longer be cancelled.',
 	no_request: 'Error. There is no pending image update request.',
 });
 
 /**
- * Refuse an image request: `update.image_request_refused` with the refusal id
+ * An image-request refusal: `update.image_request_refused` with the refusal id
  * in `details.refusal` — the ONLY channel the converter puts on the wire (the
- * panel words it from `update_code_image_refused_<id>`); the walk verdict and
- * the data version are log-only coordinates (W9 review S2-4: they used to be
- * the only carrier, and coordinates never serialize).
+ * panel words it from `update_code_image_refused_<id>`); the walk verdict is a
+ * log-only coordinate (W9 review S2-4: coordinates were the only carrier, and
+ * they never serialize).
  */
-function refuseImageRequest(
-	reason: string,
-	walk?: string,
-	message?: string,
-	dataVersion?: string,
-): never {
-	// The refusal's own sentence (a nightly names itself: nightlyImageMessage) wins over the
-	// generic line for its id.
-	throw new DedaloError('update.image_request_refused', {
+export function imageRequestRefusal(reason: string, walk?: string, message?: string): DedaloError {
+	// The refusal's own sentence (the door's: a nightly names its tag, a data-version
+	// verdict its versions) wins over the generic line for its id.
+	return new DedaloError('update.image_request_refused', {
 		publicMessage:
 			message !== undefined
 				? `Error. ${message}`
 				: (IMAGE_REQUEST_REFUSALS[reason] ?? `Error. ${reason}`),
 		details: { refusal: reason },
-		coordinates: {
-			reason,
-			...(walk === undefined ? {} : { walk }),
-			...(dataVersion === undefined ? {} : { data_version: dataVersion }),
-		},
+		coordinates: { reason, ...(walk === undefined ? {} : { walk }) },
 	});
 }
 
@@ -251,8 +253,8 @@ async function restoreCodeOwned(
 /**
  * The OPEN image-update REQUEST: records a request the host updater claims
  * (core/update/image_update_request.ts — the gates and why each one). The
- * preconditions' own typed errors propagate; every other refusal carries its
- * id in `coordinates.reason`.
+ * preconditions' own typed errors propagate; every other refusal is
+ * `update.image_request_refused` with its id in `details.refusal`.
  */
 async function requestImageUpdateOwned(
 	options: Record<string, unknown>,
@@ -260,8 +262,7 @@ async function requestImageUpdateOwned(
 ): Promise<WidgetResponse> {
 	const { requestImageUpdate } = await import('../../update/image_update_request.ts');
 	const result = await requestImageUpdate(options, principal);
-	if (!result.ok)
-		refuseImageRequest(result.reason, result.walk, result.message, result.data_version);
+	if (!result.ok) throw imageRequestRefusal(result.reason, result.walk, result.message);
 	return { data: { request: result.request } };
 }
 
@@ -272,7 +273,7 @@ async function cancelImageUpdateRequestOwned(
 ): Promise<WidgetResponse> {
 	const { cancelImageUpdateRequest } = await import('../../update/image_update_request.ts');
 	const result = cancelImageUpdateRequest(principal);
-	if (!result.ok) refuseImageRequest(result.reason);
+	if (!result.ok) throw imageRequestRefusal(result.reason);
 	return { data: { cancelled: true } };
 }
 

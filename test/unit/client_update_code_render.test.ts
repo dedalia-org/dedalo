@@ -70,6 +70,14 @@ import {
 	run_progress,
 	UPDATE_PHASES,
 } from '../../client/dedalo/core/area_maintenance/widgets/update_code/js/update_code_phases.js';
+import {
+	IMAGE_REQUEST_REFUSALS,
+	imageRequestRefusal,
+	widget as update_code_widget,
+} from '../../src/core/area_maintenance/widgets/update_code.ts';
+import { toDedaloError, toErrorBody } from '../../src/core/errors/convert.ts';
+import { getServerState, setServerState } from '../../src/core/resolve/server_state.ts';
+import { SUPERUSER_ID } from '../../src/core/security/permissions.ts';
 
 describe('update_code source shape', () => {
 	test('no blocking dialogs: every confirm is ui.confirm, no alert at all', () => {
@@ -1455,19 +1463,88 @@ describe('update_code image channel: source shape', () => {
 		expect(
 			types.filter((type) => master_labels[`update_code_change_${type}`] === undefined),
 		).toEqual([]);
-		const refusal_block = widget_src.slice(
-			widget_src.indexOf('const IMAGE_REQUEST_REFUSALS'),
-			widget_src.indexOf('});', widget_src.indexOf('const IMAGE_REQUEST_REFUSALS')),
-		);
-		const reasons = [...refusal_block.matchAll(/^\t([a-z_]+):/gm)].map((match) => match[1]);
-		// dev_channel_not_enabled retired (Docker has no dev images); data_version_not_current
-		// added (RCX-150, the U-04 door on the image path)
-		expect(reasons.length).toBe(8);
-		expect(reasons).toContain('data_version_not_current');
+		// every refusal id the widget can put in details.refusal: the CLOSED table
+		// itself (imported, not parsed — W9 review3 S2-3)
+		const reasons = Object.keys(IMAGE_REQUEST_REFUSALS);
+		expect(reasons.length).toBe(12);
+		for (const id of ['nightly_image', 'data_version_pending', 'data_version_ahead'])
+			expect(reasons).toContain(id);
 		expect(
 			reasons.filter(
 				(reason) => master_labels[`update_code_image_refused_${reason}`] === undefined,
 			),
 		).toEqual([]);
+	});
+});
+
+// ---------------------------------------------------------------------------
+// W9 review3 S2-3/#13: the CLIENT half of the refusal wording. The server gate
+// (image_update_request_native) proves the serialized body carries
+// details.refusal; this proves the panel READS it: image_refusal_text, extracted
+// from the client source and run on the converter's real body.
+// ---------------------------------------------------------------------------
+describe('image request refusal: the panel words the serialized id', () => {
+	const fn =
+		/const image_refusal_text = function\(error\) \{([\s\S]*?)\n\}\/\/end image_refusal_text/.exec(
+			render_src,
+		)?.[1];
+	/** The client function, with the master catalog as get_label and a marked server-sentence fallback. */
+	const image_refusal_text = new Function(
+		'get_label',
+		'error_text',
+		'error',
+		fn ?? 'throw new Error("image_refusal_text moved — update this gate")',
+	).bind(null, master_labels, (error: { message?: string }) => `SERVER: ${error?.message}`) as (
+		error: unknown,
+	) => string;
+	const bodyOf = (error: unknown) => toErrorBody(toDedaloError(error));
+
+	test('every closed id, through the converter, is worded by ITS label — never the English fallback', () => {
+		expect(fn, 'image_refusal_text moved — update this gate').toBeDefined();
+		const ids = Object.keys(IMAGE_REQUEST_REFUSALS);
+		expect(ids.length).toBeGreaterThan(0);
+		for (const id of ids) {
+			expect({ id, text: image_refusal_text(bodyOf(imageRequestRefusal(id))) }).toEqual({
+				id,
+				text: master_labels[`update_code_image_refused_${id}`] as string,
+			});
+		}
+		// a refusal that carried the door's own sentence is still worded by its id's label
+		expect(
+			image_refusal_text(
+				bodyOf(
+					imageRequestRefusal(
+						'nightly_image',
+						undefined,
+						'Docker has no nightly images: 7.1.0-dev …',
+					),
+				),
+			),
+		).toBe(master_labels.update_code_image_refused_nightly_image as string);
+		// control: an id with no label falls back to the server sentence (the function is live)
+		expect(image_refusal_text(bodyOf(imageRequestRefusal('zz_unlabelled')))).toStartWith(
+			'SERVER: ',
+		);
+	});
+
+	test('the REAL widget door (this checkout is no image install) reaches the panel as not_image_channel', async () => {
+		// the door's own preconditions first (superuser, maintenance mode — as
+		// image_update_request_native drives it), restored after
+		const was = getServerState().maintenance_mode;
+		setServerState({ maintenance_mode: true });
+		let thrown: unknown = null;
+		try {
+			await update_code_widget.apiActions?.request_image_update?.({ version: '7.0.1' }, {
+				userId: SUPERUSER_ID,
+			} as never);
+		} catch (error) {
+			thrown = error;
+		} finally {
+			setServerState({ maintenance_mode: was });
+		}
+		expect(thrown).not.toBeNull();
+		expect(image_refusal_text(bodyOf(thrown))).toBe(
+			master_labels.update_code_image_refused_not_image_channel as string,
+		);
 	});
 });

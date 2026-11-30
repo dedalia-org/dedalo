@@ -22,3 +22,19 @@
   `code: update.image_request_refused`, `details: {refusal}`, no `coordinates`);
   `error_registry_native` (label placeholder ≡ details_keys).
 - **Fixtures:** none.
+- **Addendum 2026-11-30 (W9 review3 S2-3, #4, #5, #13):**
+  - the closed set changes: `data_version_not_current` is replaced by one id per verdict —
+    `data_version_pending`, `data_version_ahead`, `data_version_unreachable`,
+    `data_version_unknown` — and a nightly (`-dev`) target refuses `nightly_image` (was
+    `version_refused`). Each id's label gives ITS remedy: label-first wording with a shared id
+    told a nightly to "install the releases in order" and an ahead database to "run Update
+    data". The `data_version` coordinate is gone (the id carries it); `walk` stays log-only.
+    Twelve ids: update_code.ts `IMAGE_REQUEST_REFUSALS` (exported, with `imageRequestRefusal`).
+  - Labels: `update_code_image_refused_data_version_not_current` renamed
+    `…_data_version_pending` (text kept); `…_nightly_image`, `…_data_version_ahead`,
+    `…_data_version_unreachable`, `…_data_version_unknown` added, all 18 catalogs.
+  - Gates: `client_update_code_render` "image request refusal" (the client's
+    `image_refusal_text`, extracted and run on `toErrorBody` of every closed id and of the real
+    widget door's refusal, yields that id's label; a label for every id, read from the imported
+    table), `image_update_request_native` (nightly → `nightly_image`, each data-version verdict
+    → its id).
