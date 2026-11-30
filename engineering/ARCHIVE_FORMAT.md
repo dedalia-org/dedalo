@@ -140,8 +140,13 @@ the same transaction as its rows would resolve to no table. The ontology commit 
 Every restored row DECLARES the engine's post-write obligations through `afterRecordWrite` (the
 same hook the create and duplicate doors end in): the save event that drops data-derived caches,
 the security reaction (a restored users/profiles row is judged like a save), and the RAG index
-event — so a restored record reaches the vector store like any other. Pinned by
-`write_obligations_tripwire` (the restore is a raw `matrix_write` caller that reaches the hook).
+event — so a restored record reaches the vector store like any other — and WHAT it changed, for
+the observer cascade: a new row is a birth of the archived columns, an overwritten one a replace
+of each key's live value by the archived one, so the records that observe a restored record (a
+mirror, an info widget, a copy law outside the archive) are recomputed as after the Time
+Machine's whole-record restore (WC-2026-11-30-archive-restore-observed; gate
+`archive_restore_observers_native`). Pinned by `write_obligations_tripwire` (the restore is a raw
+`matrix_write` caller that reaches the hook).
 
 The reader side is confined too: every path a manifest names (`ontology.file`, `sections[].file`,
 `media[].path`) is resolved and refused if it escapes the archive directory BEFORE it is read — a

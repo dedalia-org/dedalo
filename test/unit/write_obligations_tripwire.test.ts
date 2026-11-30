@@ -732,7 +732,11 @@ const PENDING: Record<string, { closes: string; body: string }> = {
 	// chokepoint's §3l/§3j verdicts (judgeUsersRow) before the passthrough — a JUDGE,
 	// not a route through the chokepoint, so still PENDING (gate
 	// archive_restore_username_rule_native).
-	'src/core/archive/restore.ts#writeRecordRow': { closes: ARCHIVE, body: '696f6cd3fe8e56fb' },
+	// RE-PINNED 2026-11-30 (RCX-052): the row now DECLARES its observer half
+	// (restoredObservation: birth / replace with the live before-image) — the
+	// cascade is reached, but the bytes still bypass persist*, so still PENDING
+	// (gate archive_restore_observers_native).
+	'src/core/archive/restore.ts#writeRecordRow': { closes: ARCHIVE, body: '1654f72ba5b18659' },
 };
 
 const bodyHash = (body: string): string =>

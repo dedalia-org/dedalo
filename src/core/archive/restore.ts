@@ -32,9 +32,11 @@
  * component chokepoint by design (it carries every column at once), so — like
  * the duplicate and create doors — it declares the post-write obligations for
  * itself through `afterRecordWrite`: the save event (tool/context caches), the
- * security reaction (a restored users/profiles row is judged like a save) and
- * the RAG index event (a restored record must reach the vector store like any
- * other). Pinned by write_obligations_tripwire.
+ * security reaction (a restored users/profiles row is judged like a save), the
+ * RAG index event (a restored record must reach the vector store like any
+ * other) and the observer cascade (restoredObservation: a birth or a replace,
+ * so the records observing a restored one are recomputed). Pinned by
+ * write_obligations_tripwire.
  *
  * A USERS ROW IS JUDGED LIKE A SAVE (RC-delta residual, round 4;
  * WC-2026-11-28-username-unique-on-save addendum). The verbatim passthrough
@@ -117,6 +119,7 @@ import { clearOntologyDerivedCaches } from '../ontology/cache_invalidation.ts';
 import { tldHasSourceRecords } from '../ontology/ontology_state.ts';
 import { getMatrixTableFromTipo } from '../ontology/resolver.ts';
 import { getTldFromTipo } from '../ontology/tld.ts';
+import type { KeyChange, ObservedDeclaration } from '../section_record/obligation_ledger.ts';
 import { afterRecordWrite } from '../section_record/record_write.ts';
 import {
 	assertUsernamesFree,
@@ -574,6 +577,11 @@ async function writeRecordRow(line: ArchiveRecordLine, ctx: RowWriteContext): Pr
 		ctx.outcome.records.inserted += 1;
 	}
 	await judgeUsersRow(line, ctx);
+	// The before-image of an overwrite, read under the row's lock (judgeUsersRow
+	// above): the observer half of the declaration needs what each key held.
+	const live = ctx.existing.has(line.section_id)
+		? ((await readMatrixRecord(ctx.table, ctx.sectionTipo, line.section_id))?.columns ?? {})
+		: null;
 	await updateMatrixRecord(ctx.table, ctx.sectionTipo, line.section_id, values, {
 		rawTextPassthrough: true,
 	});
@@ -595,12 +603,62 @@ async function writeRecordRow(line: ArchiveRecordLine, ctx: RowWriteContext): Pr
 			door: 'restoreArchive',
 			touchedKeys: touchedKeysOf(snapshot),
 			rag: 'index',
-			observed: {
-				kind: 'none',
-				reason: 'PENDING: archive restore → persistRecordColumns/persistRecordBirth (owner step)',
-			},
+			observed: restoredObservation(snapshot, live, ctx.userId),
 		},
 	);
+}
+
+/**
+ * WHAT A RESTORED ROW CHANGED, for the observer cascade (RCX-052,
+ * WC-2026-11-30-archive-restore-observed): the records that observe the restored
+ * one — a mirror, an info widget, a copy law in a destination record that is
+ * not in the archive — are recomputed exactly as after the Time Machine's
+ * whole-record restore. A new row is a BIRTH of the archived columns (verbatim:
+ * the restore keeps the archive's own stamps); an overwritten row a REPLACE,
+ * each key's before (the live row) against its after (the archive). The row's
+ * own bytes stay the archive's: nothing here rewrites them.
+ */
+function restoredObservation(
+	snapshot: Record<string, unknown>,
+	live: Record<string, unknown> | null,
+	actor: number,
+): ObservedDeclaration {
+	const now = new Date();
+	if (live === null) return { kind: 'birth', columns: snapshot, verbatim: true, actor, now };
+	return {
+		kind: 'replace',
+		changes: restoredKeyChanges(snapshot, live),
+		selfRecompute: [],
+		actor,
+		now,
+	};
+}
+
+/** Every key of every value column, before (live) and after (archive); derived columns skipped. */
+function restoredKeyChanges(
+	snapshot: Record<string, unknown>,
+	live: Record<string, unknown>,
+): KeyChange[] {
+	const changes: KeyChange[] = [];
+	for (const column of MATRIX_JSONB_COLUMNS) {
+		if (column === 'relation_search' || column === 'meta' || column === 'data') continue;
+		const before = bagOf(live[column]);
+		const after = bagOf(snapshot[column]);
+		for (const tipo of new Set([...Object.keys(before), ...Object.keys(after)])) {
+			changes.push({ column, tipo, before: itemsOf(before[tipo]), after: itemsOf(after[tipo]) });
+		}
+	}
+	return changes;
+}
+
+function bagOf(value: unknown): Record<string, unknown> {
+	return value !== null && typeof value === 'object' && !Array.isArray(value)
+		? (value as Record<string, unknown>)
+		: {};
+}
+
+function itemsOf(value: unknown): unknown[] {
+	return Array.isArray(value) ? value : [];
 }
 
 /**
