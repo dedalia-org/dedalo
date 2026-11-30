@@ -403,6 +403,41 @@ describe("RCX-150: the image request asks the tree swap's data-version door (U-0
 		);
 	});
 
+	test('W9 review5 #2/#4: a door rule naming NO verdict is thrown (internal.invariant), never narrowed into data_version_unknown', async () => {
+		const m = await modules();
+		const { DedaloError } = await import('../../src/core/errors/index.ts');
+		const dir = channelDir();
+		const bogus = async () => {
+			throw new DedaloError('update.refused', {
+				message: 'zz: a door spelling no verdict',
+				coordinates: { rule: 'data_version_zz_bogus' },
+			});
+		};
+		await expect(
+			m.requestImageUpdate({ version: '7.0.1' }, m.superuser, {
+				...seams(dir),
+				dataVersionDoor: bogus,
+			}),
+		).rejects.toMatchObject({
+			code: 'internal.invariant',
+			coordinates: { rule: 'data_version_zz_bogus' },
+		});
+		// control: the same seam with a KNOWN rule is that verdict's id
+		const known = async () => {
+			throw new DedaloError('update.refused', {
+				message: 'zz: ahead',
+				coordinates: { rule: 'data_version_ahead' },
+			});
+		};
+		expect(
+			await m.requestImageUpdate({ version: '7.0.1' }, m.superuser, {
+				...seams(dir),
+				dataVersionDoor: known,
+			}),
+		).toMatchObject({ ok: false, reason: 'data_version_ahead' });
+		expect(requestFiles(dir)).toEqual([]);
+	});
+
 	test('current: the request is written (control)', async () => {
 		const m = await modules();
 		const dir = channelDir();

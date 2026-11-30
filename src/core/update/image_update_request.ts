@@ -121,6 +121,12 @@ export interface ImageRequestSeams {
 	running?: string;
 	/** The installed data version the U-04 gate reads (default: the strict DB read). */
 	installedDataVersion?: () => Promise<number[]>;
+	/**
+	 * The data-version door itself (default: preconditions.ts
+	 * requireDataVersionCurrent) — a gate plants a refusal whose rule names no
+	 * verdict, to prove it is thrown, never narrowed (W9 review5 #2/#4).
+	 */
+	dataVersionDoor?: (installedDataVersion?: () => Promise<number[]>) => Promise<unknown>;
 }
 
 /** The tag suffix of each channel a manifest item can carry (an absent channel is a release). */
@@ -257,7 +263,7 @@ export async function requestImageUpdate(
  */
 async function dataVersionRefusal(seams: ImageRequestSeams): Promise<ImageRequestResult | null> {
 	try {
-		await requireDataVersionCurrent(seams.installedDataVersion);
+		await (seams.dataVersionDoor ?? requireDataVersionCurrent)(seams.installedDataVersion);
 		return null;
 	} catch (error) {
 		if (!isDedaloError(error) || error.code !== 'update.refused') throw error;
