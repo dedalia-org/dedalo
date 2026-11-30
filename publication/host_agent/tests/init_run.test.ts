@@ -2531,7 +2531,7 @@ describe('P2: settleDecisions asks only what has a real choice', () => {
     expect(rerunCommand('test', '/home/example.org/host_agent', false)).toStartWith('sh install.sh test with the same --source or --kit');
     expect(rerunCommand('test', null, true)).toStartWith('sh install.sh test with the same --source or --kit');
     // C8 S2 F2: install.sh's own line, quoted back exactly — and only that line.
-    const line = "cd '/root/my kits' && sh install.sh test --kit kit.tar.gz --kit-sha256 " + 'a'.repeat(64);
+    const line = `cd '/root/my kits' && sh install.sh test --kit kit.tar.gz --kit-sha256 ${'a'.repeat(64)}`;
     expect(rerunCommand('test', null, false, `${line}\n`)).toBe(line);
     expect(rerunCommand('test', '/home/example.org/host_agent', true, `${line}\n`)).toBe('sh /home/example.org/host_agent/deploy/install.sh test');
     for (const bad of ['', 'sh install.sh test\n', `${line}\n${line}\n`, `${line}\u001b[2J`, `rm -rf / ; ${line}`, `cd /root && sh ${'x'.repeat(5000)}`]) {
@@ -4335,7 +4335,7 @@ describe('C6 campaign shape (Ubuntu 24.04 S1): a work system with NO publication
 
   test('C8 S2 F2: the stop quotes the operator\'s own install.sh line (stage/invocation) as the command to run again', async () => {
     const w = withoutMariadb();
-    const line = "cd /root && sh install.sh test --kit 'my kit.tar.gz' --kit-sha256 " + 'b'.repeat(64);
+    const line = `cd /root && sh install.sh test --kit 'my kit.tar.gz' --kit-sha256 ${'b'.repeat(64)}`;
     w.host.seedFile(`${INIT}/test/stage/invocation`, `${line}\n`, 0o600);
     w.prompter = scriptedPrompter(operator(w));
     expect(await init(w, firstRun(w, NO_DATABASES as DraftDeclaration))).toBe(EXIT.REFUSED);

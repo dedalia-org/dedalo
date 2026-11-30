@@ -16,6 +16,7 @@ import { join } from 'node:path';
 import { parseEnvFile } from '../src/env_file';
 import { adminProvisionStatements } from '../src/exec';
 import type { ExecResult } from '../src/provision/exec_contract';
+import { accountDoneLine } from '../src/provision/init/act';
 import {
 	GENERATED_PASSWORD_ALPHABET,
 	GENERATED_PASSWORD_CLASSES,
@@ -29,7 +30,6 @@ import {
 	renderV2Env,
 	VALUE_GRAMMARS,
 } from '../src/provision/init/api_config';
-import { accountDoneLine } from '../src/provision/init/act';
 import { createDatabaseStatement, judgeAdmin } from '../src/provision/init/grants';
 
 const PASSWORD = 'Zx9Qw3Er7Ty1Ui5Op2As4Df6Gh8Jk0LzXcVbNm1Q';
@@ -318,7 +318,12 @@ describe('the account a configuration file already on this server holds', () => 
 			socket: null,
 			port: '3310',
 		});
-		expect(readV1Connection(tcp, '3306')).toMatchObject({ host: '10.0.0.5', port: '3310', socket: null, databases: ['web_shop'] });
+		expect(readV1Connection(tcp, '3306')).toMatchObject({
+			host: '10.0.0.5',
+			port: '3310',
+			socket: null,
+			databases: ['web_shop'],
+		});
 		expect(readV2Connection(V2_TEMPLATE, parseEnvFile, '3306')).toBeNull();
 		expect(readV1Connection('<?php\n', '3306')).toBeNull();
 	});
@@ -354,8 +359,13 @@ describe('the account a configuration file already on this server holds', () => 
 
 /** C8 S1 F3 / S2 F6 / S3 F5: `[done] api_config.database_account: done` named nothing it created. */
 describe('accountDoneLine: what the step did, by name', () => {
-	const plan = { databases: ['web_museo', 'web_shop'], user: 'museo_ro', hosts: ['localhost'], account: 'create' as const };
-	test('created vs found, by the administrator\'s list taken before; the account and what it reads', () => {
+	const plan = {
+		databases: ['web_museo', 'web_shop'],
+		user: 'museo_ro',
+		hosts: ['localhost'],
+		account: 'create' as const,
+	};
+	test("created vs found, by the administrator's list taken before; the account and what it reads", () => {
 		expect(accountDoneLine(plan, ['mysql', 'web_shop'])).toBe(
 			'created the empty database web_museo; database web_shop already there, left as it is; created the MariaDB account museo_ro@localhost — it can only read: SELECT on web_museo, web_shop',
 		);
@@ -364,8 +374,17 @@ describe('accountDoneLine: what the step did, by name', () => {
 		);
 	});
 	test('before-state unknown: never claims it created what may have been there; reset and keep say so', () => {
-		expect(accountDoneLine(plan, null)).toStartWith('database web_museo, web_shop created where it was missing; created the MariaDB account');
-		expect(accountDoneLine({ ...plan, account: 'reset' }, ['web_museo', 'web_shop'])).toContain('gave the MariaDB account museo_ro@localhost a new password');
-		expect(accountDoneLine({ ...plan, account: 'keep', hosts: ['localhost', '127.0.0.1'] }, ['web_museo', 'web_shop'])).toContain('kept the MariaDB account museo_ro@localhost, 127.0.0.1 and its password');
+		expect(accountDoneLine(plan, null)).toStartWith(
+			'database web_museo, web_shop created where it was missing; created the MariaDB account',
+		);
+		expect(accountDoneLine({ ...plan, account: 'reset' }, ['web_museo', 'web_shop'])).toContain(
+			'gave the MariaDB account museo_ro@localhost a new password',
+		);
+		expect(
+			accountDoneLine({ ...plan, account: 'keep', hosts: ['localhost', '127.0.0.1'] }, [
+				'web_museo',
+				'web_shop',
+			]),
+		).toContain('kept the MariaDB account museo_ro@localhost, 127.0.0.1 and its password');
 	});
 });
