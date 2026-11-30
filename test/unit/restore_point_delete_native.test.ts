@@ -188,6 +188,37 @@ describe('RCX-304: a delete never runs beside a restore or an update (the run lo
 	});
 });
 
+describe('RCX-151: the live rollback is ordered by the SWAP, never by a directory mtime', () => {
+	/** A point whose name carries its swap stamp, its directory mtime set to `mtimeS`. */
+	function plantStamped(name: string, mtimeS: number): string {
+		const dir = plant(name, { bootable: true });
+		utimesSync(dir, mtimeS, mtimeS);
+		return dir;
+	}
+
+	test('restore-then-update on a tree without .git: the tree C replaced (A) is protected, not B', async () => {
+		// A built at T1, B at T2. Restore A over B → B a point (mtime ~T2). Update A to
+		// C → A a point (mtime ~T1). The swap stamps say A became a point LAST.
+		const b = plantStamped('dedalo_7.0.1_bbbbbbb_2026-11-01T10-00-00', PLANT_EPOCH_S + 2000);
+		const a = plantStamped('dedalo_7.0.0_aaaaaaa_2026-11-02T10-00-00', PLANT_EPOCH_S + 1000);
+		await expect(call('dedalo_7.0.0_aaaaaaa_2026-11-02T10-00-00')).rejects.toThrow(DedaloError);
+		expect(existsSync(a)).toBe(true);
+		await call('dedalo_7.0.1_bbbbbbb_2026-11-01T10-00-00');
+		expect(existsSync(b)).toBe(false);
+	});
+
+	test("the sentinel's own backupDir is protected whatever the stamps say", async () => {
+		const replaced = plantStamped('dedalo_7.0.0_ccccccc_2026-10-01T10-00-00', PLANT_EPOCH_S);
+		plantStamped('dedalo_7.0.2_ddddddd_2026-11-05T10-00-00', PLANT_EPOCH_S);
+		writeFileSync(
+			join(root, 'last_code_update.json'),
+			JSON.stringify({ status: 'confirmed', backupDir: replaced }),
+		);
+		await expect(call('dedalo_7.0.0_ccccccc_2026-10-01T10-00-00')).rejects.toThrow(DedaloError);
+		expect(existsSync(replaced)).toBe(true);
+	});
+});
+
 /**
  * THE BOOT-PATH RETENTION WIRING — the S1 this review found.
  *

@@ -58,6 +58,33 @@ export interface DeletableFacts {
 	bootable: boolean;
 }
 
+/** The swap stamp backupDirName mints (`toISOString().slice(0,19)` with `:` → `-`), at the name's end. */
+const SWAP_STAMP = /_(\d{4})-(\d{2})-(\d{2})T(\d{2})-(\d{2})-(\d{2})$/;
+
+/**
+ * WHEN A POINT BECAME A RESTORE POINT (RCX-151): the swap stamp in its name, as
+ * ms epoch — or null for a name the swap did not mint. NEVER the directory's
+ * mtime: a directory's mtime moves only when an entry inside it changes, and a
+ * rename across parents (the swap) does not touch it, so on a release-archive
+ * install (no `.git` carried) each point kept the time its QUARANTINE was built,
+ * and after a restore-then-update history the protection landed on the tree the
+ * operator had rolled back FROM.
+ */
+export function swapStampOf(name: string): number | null {
+	const match = SWAP_STAMP.exec(name);
+	if (match === null) return null;
+	const [, year, month, day, hour, minute, second] = match;
+	const ms = Date.UTC(
+		Number(year),
+		Number(month) - 1,
+		Number(day),
+		Number(hour),
+		Number(minute),
+		Number(second),
+	);
+	return Number.isNaN(ms) ? null : ms;
+}
+
 /**
  * The name of the point that is the CURRENT ROLLBACK: newest by stamp among the
  * bootable ones. Null when nothing on disk could be booted back into — and then
@@ -87,8 +114,14 @@ export function liveRollbackName(points: readonly DeletableFacts[]): string | nu
 export function deletabilityOf(
 	point: DeletableFacts,
 	points: readonly DeletableFacts[],
+	/**
+	 * RCX-151: the sentinel's own backupDir name — the tree the LAST swap (update
+	 * or restore) replaced, so the rollback of the code running now whatever any
+	 * stamp says. null = no sentinel.
+	 */
+	sentinelBackupName: string | null = null,
 ): { deletable: boolean; reason: DeleteBlockReason | null } {
-	if (point.name === liveRollbackName(points)) {
+	if (point.name === sentinelBackupName || point.name === liveRollbackName(points)) {
 		return { deletable: false, reason: 'live_rollback' };
 	}
 	return { deletable: true, reason: null };
@@ -212,8 +245,7 @@ function prunable(
 	all: readonly DeletableFacts[],
 	protectedName: string | null,
 ): boolean {
-	if (point.name === protectedName) return false;
-	return deletabilityOf(point, all).deletable === true;
+	return deletabilityOf(point, all, protectedName).deletable === true;
 }
 
 /**

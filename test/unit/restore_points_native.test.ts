@@ -34,6 +34,7 @@ import {
 	RESTORE_POINT_PREFIX,
 	removeRestorePointDir,
 	resolveRestorePointOrRefuse,
+	swapStampOf,
 } from '../../src/core/update/restore_points.ts';
 
 /**
@@ -337,5 +338,42 @@ describe('retention keeps the newest and never the rollback', () => {
 		const report = pruneRestorePoints({ points, backupRoot: root, keep: 1 });
 		expect(report.deleted).toEqual([`${RESTORE_POINT_PREFIX}absent`]);
 		expect(report.failed).toEqual([]);
+	});
+});
+
+describe('RCX-151: swapStampOf reads the stamp the swap minted, nothing else', () => {
+	test('the minted shapes (with and without a digest) parse to UTC ms', () => {
+		expect(swapStampOf('dedalo_7.0.0_2026-11-02T10-00-00')).toBe(Date.UTC(2026, 10, 2, 10, 0, 0));
+		expect(swapStampOf('dedalo_7.0.0-beta.6_abcdef1_2026-11-02T10-00-05')).toBe(
+			Date.UTC(2026, 10, 2, 10, 0, 5),
+		);
+	});
+
+	test('a name the swap never minted has no stamp (never a guess)', () => {
+		for (const name of [
+			'dedalo_old',
+			'dedalo_7.0.0',
+			'dedalo_7.0.0_2026-11-02',
+			'dedalo_x_2026-11-02T10:00:00',
+		]) {
+			expect(swapStampOf(name)).toBeNull();
+		}
+	});
+
+	test('deletabilityOf protects the sentinel backupDir even when an unrelated point is newer', () => {
+		const older: DeletableFacts = {
+			name: 'dedalo_a_2026-10-01T00-00-00',
+			stamp: 1,
+			bootable: true,
+		};
+		const newer: DeletableFacts = {
+			name: 'dedalo_b_2026-11-01T00-00-00',
+			stamp: 2,
+			bootable: true,
+		};
+		const points = [older, newer];
+		expect(deletabilityOf(older, points, older.name).deletable).toBe(false);
+		expect(deletabilityOf(newer, points, older.name).deletable).toBe(false);
+		expect(deletabilityOf(older, points).deletable).toBe(true);
 	});
 });
