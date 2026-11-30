@@ -16,7 +16,16 @@
  */
 
 import { afterAll, describe, expect, test } from 'bun:test';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -54,7 +63,11 @@ function lib(body: string, path = '/usr/bin:/bin:/usr/sbin:/sbin') {
 		stdout: 'pipe',
 		stderr: 'pipe',
 	});
-	return { code: child.exitCode ?? -1, stdout: child.stdout.toString(), stderr: child.stderr.toString() };
+	return {
+		code: child.exitCode ?? -1,
+		stdout: child.stdout.toString(),
+		stderr: child.stderr.toString(),
+	};
 }
 
 describe("the bootstrap's rule file is fapolicyd_rules.ts's", () => {
@@ -73,9 +86,13 @@ describe("the bootstrap's rule file is fapolicyd_rules.ts's", () => {
 		];
 		for (const { runtimes, trees } of cases) {
 			const writer = "install.sh (the installer's bootstrap)";
-			const shell = lib(`fapolicyd_rules_text installer "${writer}" '${runtimes.join(' ')}' '${trees.join(' ')}'`);
+			const shell = lib(
+				`fapolicyd_rules_text installer "${writer}" '${runtimes.join(' ')}' '${trees.join(' ')}'`,
+			);
 			expect(shell.code).toBe(0);
-			expect(shell.stdout).toBe(renderFapolicydRules({ name: 'installer', writer, runtimes, trees }));
+			expect(shell.stdout).toBe(
+				renderFapolicydRules({ name: 'installer', writer, runtimes, trees }),
+			);
 		}
 	});
 
@@ -93,16 +110,27 @@ describe("the bootstrap's rule file is fapolicyd_rules.ts's", () => {
 });
 
 describe('the file is written once, and only ours is replaced', () => {
-	const TEXT = renderFapolicydRules({ name: 'installer', writer: 'w', runtimes: ['/r'], trees: ['/t'] }).trimEnd();
+	const TEXT = renderFapolicydRules({
+		name: 'installer',
+		writer: 'w',
+		runtimes: ['/r'],
+		trees: ['/t'],
+	}).trimEnd();
 
 	test('written, then unchanged (status 1), then rewritten when the text changes', () => {
 		const rules = dir('rules');
 		const file = join(rules, `${FAPOLICYD_RULES_PREFIX}installer.rules`);
-		expect(lib(`fapolicyd_write_rules '${rules}' installer '${TEXT}'; echo "status $?"`).stdout).toBe('status 0\n');
+		expect(
+			lib(`fapolicyd_write_rules '${rules}' installer '${TEXT}'; echo "status $?"`).stdout,
+		).toBe('status 0\n');
 		expect(readFileSync(file, 'utf8')).toBe(`${TEXT}\n`);
-		expect(lib(`fapolicyd_write_rules '${rules}' installer '${TEXT}' || echo "status $?"`).stdout).toBe('status 1\n');
+		expect(
+			lib(`fapolicyd_write_rules '${rules}' installer '${TEXT}' || echo "status $?"`).stdout,
+		).toBe('status 1\n');
 		const next = TEXT.replace('dir=/t/', 'dir=/u/');
-		expect(lib(`fapolicyd_write_rules '${rules}' installer '${next}'; echo "status $?"`).stdout).toBe('status 0\n');
+		expect(
+			lib(`fapolicyd_write_rules '${rules}' installer '${next}'; echo "status $?"`).stdout,
+		).toBe('status 0\n');
 		expect(readFileSync(file, 'utf8')).toBe(`${next}\n`);
 		expect(existsSync(`${file}.new`)).toBe(false);
 	});
@@ -125,7 +153,10 @@ describe('fapolicyd_gate', () => {
 	test('fapolicyd not running: nothing is written, nothing restarted', () => {
 		const rules = dir('rules');
 		const fake = fakeSystemctl(false);
-		const run = lib(`FAPOLICYD_RULES_DIR='${rules}'; fapolicyd_gate 0 '${cache}' '${tree}' Darwin; echo done`, `${fake.bin}:/usr/bin:/bin`);
+		const run = lib(
+			`FAPOLICYD_RULES_DIR='${rules}'; fapolicyd_gate 0 '${cache}' '${tree}' Darwin; echo done`,
+			`${fake.bin}:/usr/bin:/bin`,
+		);
 		expect(run.stdout).toBe('done\n');
 		expect(existsSync(join(rules, `${FAPOLICYD_RULES_PREFIX}installer.rules`))).toBe(false);
 		expect(readFileSync(fake.log, 'utf8')).not.toContain('restart');
@@ -144,17 +175,27 @@ describe('fapolicyd_gate', () => {
 		expect(text).toContain(`allow perm=execute all : dir=${real(cache)}/bun-shared/\n`);
 		expect(text).toContain(`allow perm=open dir=${real(cache)}/bun/ : dir=${real(tree)}/\n`);
 		expect(text).toContain(`allow perm=open dir=${real(cache)}/bun/ : dir=${real(cache)}/\n`);
-		expect(text.split('\n').filter((line) => !line.startsWith('#')).join('\n')).not.toMatch(/trust|perm=any/);
+		expect(
+			text
+				.split('\n')
+				.filter((line) => !line.startsWith('#'))
+				.join('\n'),
+		).not.toMatch(/trust|perm=any/);
 		// Unchanged on a second run: no second restart.
 		expect(lib(gate, `${fake.bin}:/usr/bin:/bin`).code).toBe(0);
-		const restarts = readFileSync(fake.log, 'utf8').split('\n').filter((line) => line === 'try-restart fapolicyd');
+		const restarts = readFileSync(fake.log, 'utf8')
+			.split('\n')
+			.filter((line) => line === 'try-restart fapolicyd');
 		expect(restarts.length).toBe(1);
 	});
 
 	test('fapolicyd running, another account: refused, naming fapolicyd and printing the file root would write', () => {
 		const rules = dir('rules');
 		const fake = fakeSystemctl(true);
-		const run = lib(`FAPOLICYD_RULES_DIR='${rules}'; fapolicyd_gate 1000 '${cache}' '${tree}' Darwin`, `${fake.bin}:/usr/bin:/bin`);
+		const run = lib(
+			`FAPOLICYD_RULES_DIR='${rules}'; fapolicyd_gate 1000 '${cache}' '${tree}' Darwin`,
+			`${fake.bin}:/usr/bin:/bin`,
+		);
 		expect(run.code).toBe(3);
 		expect(run.stderr).toContain('fapolicyd is running on this host');
 		expect(run.stderr).toContain('# dedalo-fapolicyd-rules: installer');
@@ -182,7 +223,10 @@ describe('a failed dependency install is named by its cause', () => {
 
 	test('every dependency-install failure goes through deps_failed', () => {
 		const source = readFileSync(INSTALL_SH, 'utf8');
-		const body = source.slice(source.indexOf('install_deps() {'), source.indexOf('\n}\n', source.indexOf('install_deps() {')));
+		const body = source.slice(
+			source.indexOf('install_deps() {'),
+			source.indexOf('\n}\n', source.indexOf('install_deps() {')),
+		);
 		expect(body.match(/" install --frozen-lockfile/g)?.length).toBe(3);
 		expect(body.match(/\|\| deps_failed/g)?.length).toBe(3);
 	});

@@ -63,7 +63,12 @@ export function fapolicydCommands(ctx: HostPlanCtx): HostCommand[] {
 			content: fapolicydRulesText(ctx),
 			label: `fapolicyd: let the instance's Bun run and open its trees (${fapolicydRulesFile(ctx)}; by directory, no trust entry)`,
 		},
-		exec(ctx, 'fagenrules', ['--load'], 'fapolicyd: compile the rules and have a running daemon read them'),
+		exec(
+			ctx,
+			'fagenrules',
+			['--load'],
+			'fapolicyd: compile the rules and have a running daemon read them',
+		),
 	];
 }
 
@@ -71,7 +76,11 @@ export function fapolicydCommands(ctx: HostPlanCtx): HostCommand[] {
 export function assertFapolicydFileOurs(ctx: HostCtx): void {
 	if (!hasFapolicyd(ctx)) return;
 	const path = fapolicydRulesFile(ctx);
-	if (!ctx.fs.exists(path) || isOurFapolicydRules(ctx.fs.readText(path) ?? '', fapolicydRulesName(ctx))) return;
+	if (
+		!ctx.fs.exists(path) ||
+		isOurFapolicydRules(ctx.fs.readText(path) ?? '', fapolicydRulesName(ctx))
+	)
+		return;
 	hostRefuse(
 		'install.step_failed',
 		`${path} exists and is not Dedalo's (its first line is not the Dedalo marker): left as it is — rename it, then resume`,
@@ -82,16 +91,27 @@ export function assertFapolicydFileOurs(ctx: HostCtx): void {
 export function fapolicydCheck(ctx: HostCtx): [boolean, string][] {
 	if (!hasFapolicyd(ctx)) return [];
 	const path = fapolicydRulesFile(ctx);
-	return [[ctx.fs.readText(path) === fapolicydRulesText(ctx), `${path} is missing or differs from the rules this install writes`]];
+	return [
+		[
+			ctx.fs.readText(path) === fapolicydRulesText(ctx),
+			`${path} is missing or differs from the rules this install writes`,
+		],
+	];
 }
 
 /** --abort: the file this install wrote, then the reload (fapolicyd forgets the rules). */
 export async function undoFapolicyd(ctx: HostCtx): Promise<string> {
 	const path = ctx.created.fapolicyd_rules;
 	if (!path) return '';
-	if (ctx.fs.exists(path) && isOurFapolicydRules(ctx.fs.readText(path) ?? '', fapolicydRulesName(ctx))) {
+	if (
+		ctx.fs.exists(path) &&
+		isOurFapolicydRules(ctx.fs.readText(path) ?? '', fapolicydRulesName(ctx))
+	) {
 		ctx.fs.remove(path);
-		await executeCommands([exec(ctx, 'fagenrules', ['--load'], 'fapolicyd: forget the instance rules')], ctx);
+		await executeCommands(
+			[exec(ctx, 'fagenrules', ['--load'], 'fapolicyd: forget the instance rules')],
+			ctx,
+		);
 	}
 	ctx.created.fapolicyd_rules = null;
 	return '; fapolicyd rules removed';

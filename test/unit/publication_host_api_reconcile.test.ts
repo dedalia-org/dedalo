@@ -705,7 +705,14 @@ describe('apiLockstepPanel — engine release vs each host (panel rows, no hashi
 			'down:v1:unknown',
 		]);
 		expect(panel.rows[1]?.last_push).toEqual(failedPush);
-		expect(panel.rows.map((row) => row.last_push_reason)).toEqual([null, null, null, null, null, null]);
+		expect(panel.rows.map((row) => row.last_push_reason)).toEqual([
+			null,
+			null,
+			null,
+			null,
+			null,
+			null,
+		]);
 		expect(panel.rows[4]?.host_current).toBeNull();
 	});
 

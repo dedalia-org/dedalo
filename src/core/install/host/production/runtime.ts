@@ -267,7 +267,12 @@ export function runtimeCommands(ctx: HostPlanCtx): HostCommand[] {
 
 /** Everything after the download: the runtime, fapolicyd's rules (before the first Bun the instance runs), the release, the scripts. */
 function afterFetch(ctx: HostPlanCtx): HostCommand[] {
-	return [...bunInstall(ctx), ...fapolicydCommands(ctx), ...releaseCommands(ctx), ...scriptWrites(ctx)];
+	return [
+		...bunInstall(ctx),
+		...fapolicydCommands(ctx),
+		...releaseCommands(ctx),
+		...scriptWrites(ctx),
+	];
 }
 
 /** The zip must hash to its committed .bun-sha256 row — checked BEFORE it is extracted. */

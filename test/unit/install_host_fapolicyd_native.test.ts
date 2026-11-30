@@ -29,14 +29,17 @@ function withFapolicyd(variant: (typeof HOST_VARIANTS)[number]) {
 	return { ...ctx, facts: { ...ctx.facts, packages: [...ctx.facts.packages, 'fapolicyd'] } };
 }
 
-const runsBun = (command: HostCommand, bun: string) => command.kind === 'exec' && command.argv[0] === bun;
+const runsBun = (command: HostCommand, bun: string) =>
+	command.kind === 'exec' && command.argv[0] === bun;
 
 describe('host_runtime writes the fapolicyd rules before the first Bun the instance runs', () => {
 	for (const variant of HOST_VARIANTS) {
 		test(`${variant.os} ${variant.web} ${variant.tls}`, () => {
 			const ctx = withFapolicyd(variant);
 			const commands = host_runtime.commands(ctx);
-			const write = commands.findIndex((command) => command.kind === 'write' && command.path === fapolicydRulesFile(ctx));
+			const write = commands.findIndex(
+				(command) => command.kind === 'write' && command.path === fapolicydRulesFile(ctx),
+			);
 			const firstBun = commands.findIndex((command) => runsBun(command, ctx.paths.bun));
 			expect(write).toBeGreaterThan(-1);
 			expect(firstBun).toBeGreaterThan(write);
@@ -57,16 +60,27 @@ describe('host_runtime writes the fapolicyd rules before the first Bun the insta
 
 			// No fapolicyd: none of it.
 			const plain = host_runtime.commands(productionPlanCtx(variant));
-			expect(plain.some((command) => command.kind === 'write' && command.path.startsWith('/etc/fapolicyd/'))).toBe(false);
-			expect(plain.some((command) => command.kind === 'exec' && command.argv[0]?.endsWith('fagenrules'))).toBe(false);
+			expect(
+				plain.some(
+					(command) => command.kind === 'write' && command.path.startsWith('/etc/fapolicyd/'),
+				),
+			).toBe(false);
+			expect(
+				plain.some((command) => command.kind === 'exec' && command.argv[0]?.endsWith('fagenrules')),
+			).toBe(false);
 		});
 	}
 });
 
-describe("only our file is replaced, and --abort removes it", () => {
-	function fakeCtx(files: Map<string, string>, created = emptyHostCreated()): { ctx: HostCtx; ran: string[][] } {
+describe('only our file is replaced, and --abort removes it', () => {
+	function fakeCtx(
+		files: Map<string, string>,
+		created = emptyHostCreated(),
+	): { ctx: HostCtx; ran: string[][] } {
 		const ran: string[][] = [];
-		const base = withFapolicyd(HOST_VARIANTS.find((variant) => variant.os === 'el10') ?? (HOST_VARIANTS[0] as never));
+		const base = withFapolicyd(
+			HOST_VARIANTS.find((variant) => variant.os === 'el10') ?? (HOST_VARIANTS[0] as never),
+		);
 		const ctx = {
 			...base,
 			created,

@@ -103,7 +103,10 @@ describe('every .htaccess of the v1 release is translated into the include', () 
 		expect(at).toBeGreaterThan(-1);
 		const block = apacheLines.slice(at + 1, apacheLines.indexOf('</Directory>', at));
 		const rendered = block.filter((line) => !line.startsWith('RewriteBase'));
-		expect(rendered).toEqual([...release.slice(0, 3), `RewriteRule ${V1_JSON_ROUTE.pattern} ${V1_JSON_ROUTE.target} [QSA,L]`]);
+		expect(rendered).toEqual([
+			...release.slice(0, 3),
+			`RewriteRule ${V1_JSON_ROUTE.pattern} ${V1_JSON_ROUTE.target} [QSA,L]`,
+		]);
 		// Alias-mapped: the relative substitution is resolved against the API's public path.
 		expect(block).toContain(`RewriteBase ${V1_PATH}/${V1_JSON_ROUTE.dir}/`);
 	});
@@ -133,7 +136,9 @@ describe('every .htaccess of the v1 release is translated into the include', () 
 		for (const name of corpus) {
 			const a = theirs.exec(name);
 			const b = ours.exec(name);
-			expect(`${JSON.stringify(name)} ${b?.[1] ?? null}`).toBe(`${JSON.stringify(name)} ${a?.[1] ?? null}`);
+			expect(`${JSON.stringify(name)} ${b?.[1] ?? null}`).toBe(
+				`${JSON.stringify(name)} ${a?.[1] ?? null}`,
+			);
 		}
 		// No nested quantifier: a long non-matching word fails at once (the release's backtracks).
 		expect(V1_JSON_ROUTE.pattern).not.toMatch(/\)\+/);
@@ -141,7 +146,9 @@ describe('every .htaccess of the v1 release is translated into the include', () 
 
 	test("the router's directory holds nothing its pattern names: nginx's unconditioned rewrite routes the same requests", () => {
 		const ours = new RegExp(V1_JSON_ROUTE.pattern);
-		const names = readdirSync(join(V1_TREE, V1_JSON_ROUTE.dir)).filter((name) => name !== '.htaccess');
+		const names = readdirSync(join(V1_TREE, V1_JSON_ROUTE.dir)).filter(
+			(name) => name !== '.htaccess',
+		);
 		expect(names).toContain('index.php');
 		expect(names.filter((name) => ours.test(name))).toEqual([]);
 		expect(nginxLines).toContain(
