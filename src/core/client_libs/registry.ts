@@ -253,9 +253,19 @@ export function isDevMode(): boolean {
 	return readString('DEDALO_DEV_MODE') === 'true';
 }
 
+/**
+ * The registered lib of `id`, or null — THE allowlist lookup. An OWN key only
+ * (RCX-181): `CLIENT_LIBS` is an object literal, so a bare index answers
+ * `constructor` / `toString` / `__proto__` with Object.prototype's members and
+ * an anonymous GET of one threw a 500 instead of the 404.
+ */
+export function registeredClientLib(id: string): ClientLib | null {
+	return Object.hasOwn(CLIENT_LIBS, id) ? (CLIENT_LIBS[id] as ClientLib) : null;
+}
+
 /** Absolute filesystem root for a lib id, or null when the id is not registered. */
 export function libRoot(id: string): string | null {
-	const lib = CLIENT_LIBS[id];
-	if (lib === undefined) return null;
+	const lib = registeredClientLib(id);
+	if (lib === null) return null;
 	return resolve(projectRoot, lib.base);
 }

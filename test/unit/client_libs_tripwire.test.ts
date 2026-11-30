@@ -514,6 +514,10 @@ describe('client libs — the registry is a chokepoint, not a passthrough', () =
 	test('an unregistered id 404s', async () => {
 		expect((await get('/dedalo/lib/zod/package.json')).status).toBe(404);
 		expect((await get('/dedalo/lib/nvd3/build/nv.d3.min.js')).status).toBe(404);
+		// RCX-181: Object.prototype's names are not registered ids (a bare index threw a 500)
+		for (const id of ['constructor', '__proto__', 'toString', 'hasOwnProperty', 'valueOf']) {
+			expect((await get(`/dedalo/lib/${id}/x.js`)).status, id).toBe(404);
+		}
 	});
 
 	test("the SERVER's own dependencies are not reachable", async () => {

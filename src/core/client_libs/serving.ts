@@ -18,7 +18,7 @@ import { existsSync, realpathSync } from 'node:fs';
 import { extname, resolve, sep } from 'node:path';
 import { staticAssetResponse } from '../api/static_asset.ts';
 import { DedaloError, toErrorEnvelope } from '../errors/index.ts';
-import { CLIENT_LIBS, isDevMode, libRoot } from './registry.ts';
+import { isDevMode, libRoot, registeredClientLib } from './registry.ts';
 
 /** URL prefix every registered lib is served at. */
 export const CLIENT_LIB_URL_PREFIX = '/dedalo/lib/';
@@ -79,8 +79,8 @@ function notFound(): Response {
  * standing a server up.
  */
 export function resolveClientLibPath(id: string, subPath: string): string | null {
-	const lib = CLIENT_LIBS[id];
-	if (lib === undefined) return null; // ← the allowlist. Nothing else may be reached.
+	const lib = registeredClientLib(id);
+	if (lib === null) return null; // ← the allowlist. Nothing else may be reached.
 	if (lib.devOnly === true && !isDevMode()) return null;
 
 	const root = libRoot(id);
