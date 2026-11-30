@@ -8,16 +8,22 @@
  *   - the file lets that Bun run and open the release, its node_modules, its package cache and the
  *     published client — and names directories only (no trust entry, no `perm=any`, no `all : all`);
  *   - without fapolicyd the plan carries none of it;
- *   - an operator's file of that name refuses the step and is kept; --abort removes ours.
+ *   - an operator's file of that name refuses the step and is kept; --abort removes ours;
+ *   - the execute rule is written only when /opt/dedalo/bun and every directory above it is root's
+ *     alone ON THE HOST (review 2c8d3d9bb9 F2): otherwise the step is refused before any write.
  */
 
 import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { fapolicydRulesCover } from '../../publication/host_agent/src/provision/fapolicyd_rules.ts';
 import type { HostCommand, HostCtx } from '../../src/core/install/host/contract.ts';
 import {
 	assertFapolicydFileOurs,
+	assertRuntimeRootOnly,
 	fapolicydRulesFile,
 	fapolicydRulesText,
+	RUNTIME_ROOT,
 	undoFapolicyd,
 } from '../../src/core/install/host/production/fapolicyd.ts';
 import { host_runtime } from '../../src/core/install/host/production/runtime.ts';
@@ -118,5 +124,69 @@ describe('only our file is replaced, and --abort removes it', () => {
 		files.set(fapolicydRulesFile(ctx), fapolicydRulesText(ctx));
 		await undoFapolicyd(ctx).catch(() => undefined);
 		expect(files.has(fapolicydRulesFile(ctx))).toBe(false);
+	});
+});
+
+describe("the execute rule is written only for a runtime root that is root's alone on the host (review 2c8d3d9bb9 F2)", () => {
+	type Row = { owner?: string; mode?: number; link?: boolean; file?: boolean } | null;
+	function ctxWith(rows: Record<string, Row>, fapolicyd = true): HostCtx {
+		const variant = HOST_VARIANTS.find((row) => row.os === 'el10') ?? (HOST_VARIANTS[0] as never);
+		const base = fapolicyd ? withFapolicyd(variant) : productionPlanCtx(variant);
+		return {
+			...base,
+			fs: {
+				stat: (path: string) => {
+					const row = path in rows ? rows[path] : {};
+					if (row === null || row === undefined) return null;
+					return {
+						mode: row.mode ?? 0o755,
+						owner: row.owner ?? 'root',
+						group: 'root',
+						isDirectory: row.link !== true && row.file !== true,
+						isFile: row.file === true,
+						isSymlink: row.link === true,
+						mtimeMs: 0,
+					};
+				},
+			},
+		} as unknown as HostCtx;
+	}
+
+	test("root's alone all the way up (and levels the step will create): written", () => {
+		expect(RUNTIME_ROOT).toBe('/opt/dedalo/bun');
+		expect(() => assertRuntimeRootOnly(ctxWith({}))).not.toThrow();
+		expect(() =>
+			assertRuntimeRootOnly(ctxWith({ '/opt/dedalo': null, '/opt/dedalo/bun': null })),
+		).not.toThrow();
+	});
+
+	test('another owner, group/other-writable, or a symbolic link at any level: refused, naming the level', () => {
+		const cases: [Record<string, Row>, RegExp][] = [
+			[{ '/opt/dedalo': { owner: 'dedalo' } }, /\/opt\/dedalo is not root's \(another owner\)/],
+			[
+				{ '/opt/dedalo/bun': { mode: 0o775 } },
+				/\/opt\/dedalo\/bun is writable by group or others \(0775\)/,
+			],
+			[{ '/opt': { mode: 0o777 } }, /\/opt is writable by group or others/],
+			[{ '/opt': { link: true } }, /\/opt is a symbolic link/],
+			[{ '/': { owner: 'admin' } }, /\/ is not root's/],
+		];
+		for (const [rows, reason] of cases) {
+			expect(() => assertRuntimeRootOnly(ctxWith(rows))).toThrow(reason);
+			expect(() => assertRuntimeRootOnly(ctxWith(rows))).toThrow(/no rule is written/);
+			// No fapolicyd on the host: no rule, nothing to refuse.
+			expect(() => assertRuntimeRootOnly(ctxWith(rows, false))).not.toThrow();
+		}
+	});
+
+	test('the step asks before it writes: the judgement precedes every command of the step after the download', () => {
+		const source = readFileSync(
+			join(import.meta.dir, '../../src/core/install/host/production/runtime.ts'),
+			'utf8',
+		);
+		const body = source.slice(source.indexOf('async function runRuntime('));
+		const judged = body.indexOf('assertRuntimeRootOnly(ctx);');
+		expect(judged).toBeGreaterThan(-1);
+		expect(judged).toBeLessThan(body.indexOf('executeCommands(afterFetch(ctx), ctx)'));
 	});
 });

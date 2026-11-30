@@ -25,7 +25,7 @@ import { createHash } from 'node:crypto';
 import { basename, dirname, join, posix } from 'node:path';
 import type { SelinuxBoolean } from '../exec_contract';
 import { APACHE_MODULES, BUN_ASSETS, NOLOGIN_SHELLS } from '../exec_contract';
-import { FAPOLICYD_RULES_NAME, fapolicydRulesCommands, fapolicydRulesCover, fapolicydRulesPath } from '../fapolicyd_rules';
+import { fapolicydRulesCommands, fapolicydRulesCover, fapolicydRulesPath, RECOMMENDED_RUNTIME_ROOT } from '../fapolicyd_rules';
 import type { AgentLayout, HostDeclaration } from '../layout';
 import {
   BUN_KERNEL_FLOOR,
@@ -83,7 +83,7 @@ import { DOCS_BASE } from './help';
 import { assertExplained, assertNoSkipTrap, hasControl, skipTrapChains } from './item_rules';
 import { BY_HAND, BY_HAND_LABEL, BY_HAND_ONLY_STOP, leaveIt, restartByHandLine, whyOf } from './item_text';
 import { aclCommands } from './media_access';
-import { pairItem, pairPlan, WORK_PAIR_SOURCE, workRulesName, workUnitLabel } from './pair';
+import { pairItem, pairPlan, WORK_PAIR_SOURCE, workRuleFiles, workUnitLabel } from './pair';
 import { groupHolders } from './parse/accounts';
 import { STRICT_INTEGRITY } from './parse/fapolicyd';
 import { rotatingPattern } from './parse/logrotate';
@@ -405,7 +405,9 @@ function fapolicydMountsItem(filesystemMark: boolean): ComparedItem {
  * EPERM reading scripts/publication_host_pair.ts, no pairing). Right when one of Dédalo's rule files
  * (the work installer writes one per instance) already lets that Bun run and open the checkout;
  * else the rule file to write, by directory — never trust entries (35 318 of them overflowed
- * fapolicyd's database). Printed, written by the operator: init writes no file under /etc/fapolicyd.
+ * fapolicyd's database). One file per work account with all its runtimes and trees, and an execute
+ * rule only for a Bun directory that is root's alone (pair.ts workRuleFiles). Printed, written by
+ * the operator: init writes no file under /etc/fapolicyd.
  */
 function fapolicydWorkItem(facts: HostFacts): ComparedItem | null {
   if (facts.work.length === 0) return null;
@@ -416,28 +418,23 @@ function fapolicydWorkItem(facts: HostFacts): ComparedItem | null {
       `a Dédalo rule file in /etc/fapolicyd/rules.d lets the work system's Bun run and open its checkout (${facts.work.map(unit => unit.checkout).join(', ')}): the pairing can run`,
     ]);
   }
-  const commands: string[] = [];
-  const unnamed: string[] = [];
-  for (const unit of uncovered) {
-    const name = workRulesName(unit.user);
-    try {
-      if (!FAPOLICYD_RULES_NAME.test(name)) throw new Error(name);
-      commands.push(...fapolicydRulesCommands({ name, writer: 'provision init (the work system on this host)', runtimes: [dirname(unit.bun)], trees: [unit.checkout] }).slice(0, 1));
-    } catch {
-      unnamed.push(`${unit.bun} or ${unit.checkout} cannot be named in a fapolicyd rule (a space or a sign fapolicyd reads apart): move it to a plain path`);
-    }
-  }
+  const { files, refused } = workRuleFiles(facts.work, uncovered);
+  const commands = files.map(file => fapolicydRulesCommands(file)[0] as string);
   if (commands.length > 0) commands.push('fagenrules --load');
-  const files = uncovered.map(unit => fapolicydRulesPath(FAPOLICYD_RULES_NAME.test(workRulesName(unit.user)) ? workRulesName(unit.user) : 'work'));
+  const paths = files.map(file => fapolicydRulesPath(file.name));
   return item('host.fapolicyd_work', 'host', 'decision', 'fapolicyd and the work system', {
     facts: [
       `fapolicyd is installed (${facts.fapolicyd.active ? 'running' : 'not running now'}) and no Dédalo rule file lets the work system's Bun (${uncovered.map(unit => unit.bun).join(', ')}) run and open its checkout: the pairing runs that Bun as ${uncovered.map(unit => unit.user).join(', ')}, and fapolicyd denies it (EPERM, 'Operation not permitted' — measured, RHEL 10.2)`,
-      `the commands write ${files.join(', ')}: that Bun's directory may run and open the checkout, by directory — no file is added to the trust database (trusting the tree file by file overflowed it: MDB_MAP_FULL), then fagenrules loads it`,
-      ...unnamed,
+      ...(paths.length === 0
+        ? []
+        : [`the commands write ${paths.join(', ')} (one file per work account, with every Bun directory and checkout of that account's work systems): that Bun's directory may run and open the checkout, by directory — no file is added to the trust database (trusting the tree file by file overflowed it: MDB_MAP_FULL), then fagenrules loads it`]),
+      ...refused,
     ],
     commands,
     options: [
-      byHand(`you run the commands shown as root (a file of Dédalo's own under /etc/fapolicyd/rules.d; one already there that is not Dédalo's is left as it is). init goes on meanwhile; the pairing ${facts.fapolicyd.active ? 'fails until it is loaded' : 'needs it once fapolicyd runs'}`, "I'll write it by hand"),
+      commands.length === 0
+        ? byHand(`there is no command to run: you install Bun under ${RECOMMENDED_RUNTIME_ROOT} (root-owned) and point the work system's service at it, then run init again for the rule. init goes on meanwhile; the pairing ${facts.fapolicyd.active ? 'fails until then' : 'needs it once fapolicyd runs'}`, "I'll move Bun by hand")
+        : byHand(`you run the commands shown as root (a file of Dédalo's own under /etc/fapolicyd/rules.d; one already there that is not Dédalo's is left as it is). init goes on meanwhile; the pairing ${facts.fapolicyd.active ? 'fails until it is loaded' : 'needs it once fapolicyd runs'}`, "I'll write it by hand"),
       leaveIt(`no rule is written: while fapolicyd runs, the pairing fails with EPERM (init names fapolicyd as the cause)`),
     ],
     defaultOption: 'manual',

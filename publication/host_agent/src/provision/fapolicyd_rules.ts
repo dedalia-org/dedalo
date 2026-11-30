@@ -16,8 +16,9 @@
  * the same again. A rule file names DIRECTORIES:
  *
  *   allow perm=execute all : dir=<runtime dir>/
- *       any account may run a program under the runtime directory (a root-owned directory only
- *       root can put a program in: /opt/dedalo/bun/, the bootstrap's /var/lib/dedalo-install/bun/);
+ *       any account may run a program under the runtime directory — so it is a directory only
+ *       root can put a program in (/opt/dedalo/bun/, the bootstrap's /var/lib/dedalo-install/bun/),
+ *       and the renderer takes it only as a RootOnlyRuntime: judged, never assumed (below);
  *   allow perm=open dir=<runtime dir>/ : dir=<tree>/
  *       a program under the runtime directory may open every file of the tree (the Dédalo code,
  *       its node_modules, its package cache, the published client).
@@ -61,13 +62,102 @@ export const FAPOLICYD_RULES_NAME = /^[a-z][a-z0-9_-]{0,63}$/;
  */
 export const FAPOLICYD_RULE_DIR = /^(\/[A-Za-z0-9._@+,=:~-]+)+$/;
 
+/**
+ * Where a runtime belongs when its own directory cannot be named in an execute rule: the layout
+ * the work system's installer uses (src/core/install/host/layout.ts: `/opt/dedalo/bun/<pin>/bun`,
+ * root-owned 0755 all the way up).
+ */
+export const RECOMMENDED_RUNTIME_ROOT = '/opt/dedalo/bun';
+
+/** What lstat says of one path — never following a link (the provisioner's PathFacts, narrowed). */
+export interface RuntimePathFact {
+	/** 'dir', 'symlink', or anything else lstat can name. */
+	readonly type: string;
+	readonly uid: number;
+	/** Permission bits. */
+	readonly mode: number;
+}
+/** lstat of one path; null when nothing is there. */
+export type RuntimeLstat = (path: string) => RuntimePathFact | null;
+
+/**
+ * A RUNTIME DIRECTORY AN EXECUTE RULE MAY NAME (review 2c8d3d9bb9 F2). `allow perm=execute all :
+ * dir=<d>/` lets EVERY account run ANY program found under <d>: whoever can write into <d>, or
+ * rename a directory above it, runs what they like past fapolicyd. So the renderer takes no bare
+ * path: only a value judgeRuntimeDir issued — <d> and every directory above it up to `/` is a
+ * real directory (no symbolic link: fapolicyd matches the resolved path), owned by root, not
+ * writable by group or others. The value cannot be built any other way (the renderer checks the
+ * issue list, so a cast is refused too).
+ */
+export interface RootOnlyRuntime {
+	readonly dir: string;
+}
+const ISSUED = new WeakSet<RootOnlyRuntime>();
+
+export type RuntimeVerdict =
+	| { readonly ok: true; readonly runtime: RootOnlyRuntime }
+	| { readonly ok: false; readonly reason: string };
+
+export interface RuntimeJudgeOptions {
+	/**
+	 * A level that does not exist. 'refused' (the default): a runtime that runs is there to be
+	 * read. 'root_creates': the writer is root and creates the missing levels itself, root 0755,
+	 * before anything runs from them (the installer's plan) — every level that EXISTS is still
+	 * judged.
+	 */
+	readonly absent?: 'refused' | 'root_creates';
+}
+
+function levelProblem(at: string, fact: RuntimePathFact): string | null {
+	if (fact.type === 'symlink') return `${at} is a symbolic link`;
+	if (fact.type !== 'dir') return `${at} is not a directory`;
+	if (fact.uid !== 0) return `${at} is not root's (uid ${fact.uid})`;
+	if ((fact.mode & 0o022) !== 0)
+		return `${at} is writable by group or others (0${(fact.mode & 0o7777).toString(8).padStart(3, '0')})`;
+	return null;
+}
+
+/** May an execute rule name `dir`? Judged on `dir` and every directory above it (see RootOnlyRuntime). */
+export function judgeRuntimeDir(
+	dir: string,
+	lstat: RuntimeLstat,
+	options: RuntimeJudgeOptions = {},
+): RuntimeVerdict {
+	if (!FAPOLICYD_RULE_DIR.test(dir) || dir.split('/').some((part) => part === '.' || part === '..'))
+		return {
+			ok: false,
+			reason: `${JSON.stringify(dir).slice(1, -1)} cannot be named in a fapolicyd rule (a space or a sign fapolicyd reads apart)`,
+		};
+	const levels = dir
+		.split('/')
+		.slice(1)
+		.map((_, index, parts) => `/${parts.slice(0, index + 1).join('/')}`);
+	for (const at of ['/', ...levels]) {
+		const fact = lstat(at);
+		if (fact === null) {
+			if (options.absent === 'root_creates') continue;
+			return { ok: false, reason: `${at} could not be read (its owner and mode are unknown)` };
+		}
+		const problem = levelProblem(at, fact);
+		if (problem !== null) return { ok: false, reason: problem };
+	}
+	const runtime: RootOnlyRuntime = Object.freeze({ dir });
+	ISSUED.add(runtime);
+	return { ok: true, runtime };
+}
+
+/** What an operator is told when a runtime's directory is refused: where Bun belongs instead. */
+export function runtimeRefusedAdvice(bun: string, reason: string): string {
+	return `no rule is printed for the Bun at ${bun}: ${reason}, and a fapolicyd execute rule lets every account run any program under the directory it names — so it is only ever written for a directory that is root's alone, all the way up. Install Bun under ${RECOMMENDED_RUNTIME_ROOT}/<version>/ (root-owned, mode 0755: the layout the Dédalo installer uses), point the work system's service at it, then run init again`;
+}
+
 export interface FapolicydRules {
 	/** The file is `42-dedalo-<name>.rules`. */
 	readonly name: string;
 	/** Who renders it (the header names it). */
 	readonly writer: string;
-	/** Root-owned directories holding the Bun runtimes the rules let run. */
-	readonly runtimes: readonly string[];
+	/** The directories holding the Bun runtimes the rules let run — each judged root's alone (judgeRuntimeDir). */
+	readonly runtimes: readonly RootOnlyRuntime[];
 	/** The trees those runtimes may open. */
 	readonly trees: readonly string[];
 }
@@ -94,7 +184,13 @@ function checkedDir(what: string, dir: string): string {
 
 /** The rule lines alone (what fapolicyd reads), in the file's order. */
 export function fapolicydRuleLines(rules: FapolicydRules): string[] {
-	const runtimes = rules.runtimes.map((dir) => checkedDir('runtime directory', dir));
+	const runtimes = rules.runtimes.map((runtime) => {
+		if (!ISSUED.has(runtime))
+			throw new Error(
+				`fapolicyd rules: the runtime directory '${JSON.stringify(String((runtime as { dir?: unknown } | null)?.dir ?? runtime)).slice(1, -1)}' was not judged root's alone (judgeRuntimeDir): no execute rule is rendered for it`,
+			);
+		return checkedDir('runtime directory', runtime.dir);
+	});
 	const trees = rules.trees.map((dir) => checkedDir('tree', dir));
 	if (runtimes.length === 0 || trees.length === 0)
 		throw new Error(

@@ -35,8 +35,17 @@ import { join } from 'node:path';
 import {
 	FAPOLICYD_RULES_DIR,
 	FAPOLICYD_RULES_PREFIX,
+	judgeRuntimeDir,
+	type RootOnlyRuntime,
 	renderFapolicydRules,
 } from '../../publication/host_agent/src/provision/fapolicyd_rules.ts';
+
+/** A runtime directory as the renderer takes it: judged, here on a host where it is root's alone. */
+function rootOnly(dir: string): RootOnlyRuntime {
+	const verdict = judgeRuntimeDir(dir, () => ({ type: 'dir', uid: 0, mode: 0o755 }));
+	if (!verdict.ok) throw new Error(verdict.reason);
+	return verdict.runtime;
+}
 
 const INSTALL_SH = join(import.meta.dir, '../../install.sh');
 const scratch = mkdtempSync(join(tmpdir(), 'dedalo_bootstrap_fapolicyd_'));
@@ -95,7 +104,12 @@ describe("the bootstrap's rule file is fapolicyd_rules.ts's", () => {
 			);
 			expect(shell.code).toBe(0);
 			expect(shell.stdout).toBe(
-				renderFapolicydRules({ name: 'installer', writer, runtimes, trees }),
+				renderFapolicydRules({
+					name: 'installer',
+					writer,
+					runtimes: runtimes.map(rootOnly),
+					trees,
+				}),
 			);
 		}
 	});
@@ -117,7 +131,7 @@ describe('the file is written once, and only ours is replaced', () => {
 	const TEXT = renderFapolicydRules({
 		name: 'installer',
 		writer: 'w',
-		runtimes: ['/r'],
+		runtimes: [rootOnly('/r')],
 		trees: ['/t'],
 	}).trimEnd();
 
@@ -273,7 +287,9 @@ describe('fapolicyd_gate', () => {
 		const source = readFileSync(INSTALL_SH, 'utf8');
 		const twice = source
 			.split('\n')
-			.filter((line) => /^\s*_?[A-Za-z_]+="?[^#]*\$\((rule_dir|deps_user|cache_root)\b.*\$\(/.test(line));
+			.filter((line) =>
+				/^\s*_?[A-Za-z_]+="?[^#]*\$\((rule_dir|deps_user|cache_root)\b.*\$\(/.test(line),
+			);
 		expect(twice).toEqual([]);
 	});
 });

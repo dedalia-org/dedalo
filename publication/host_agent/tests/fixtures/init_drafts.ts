@@ -9,6 +9,7 @@
  * `declaredFor(layout)` is the second pass of a FRESH host (nothing of ours exists yet);
  * `compareCtx()` a source-mode run. Instance `demo`, domain `example.org` (RFC 2606).
  */
+import { dirname } from 'node:path';
 import type { AgentLayout } from '../../src/provision/layout';
 import type { DraftDeclaration } from '../../src/provision/init/draft';
 import type {
@@ -110,13 +111,27 @@ export function appStreamFpm(version = '8.0', overrides: Partial<FpmInstall> = {
   };
 }
 
+/**
+ * WorkUnit.bunLevels for a Bun whose directory is root's alone all the way up (root, 0755) — but
+ * for the rows given (a level owned by an account, writable, a link; null = nothing there).
+ */
+export function bunLevels(bun: string, rows: Record<string, PathFacts | null> = {}): Map<string, PathFacts | null> {
+  const levels = new Map<string, PathFacts | null>();
+  for (let at = dirname(bun); ; at = dirname(at)) {
+    levels.set(at, at in rows ? (rows[at] as PathFacts | null) : { type: 'dir', uid: 0, gid: 0, mode: 0o755 });
+    if (at === '/') return levels;
+  }
+}
+
 export function workUnit(overrides: Partial<WorkUnit> = {}): WorkUnit {
+  const bun = overrides.bun ?? '/opt/dedalo/bun/bin/bun';
   return {
     unit: 'dedalo-ts',
     user: 'dedalo',
     group: 'dedalo',
     checkout: '/opt/dedalo/master_dedalo',
-    bun: '/opt/dedalo/bun/bin/bun',
+    bun,
+    bunLevels: bunLevels(bun),
     env: { DEDALO_PRIVATE_DIR: '/opt/dedalo/private' },
     privateDir: '/opt/dedalo/private',
     privateUid: 1001,

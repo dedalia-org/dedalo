@@ -10,6 +10,13 @@
  *   runtime  /opt/dedalo/bun/          (root-owned; every pin of every instance)
  *   trees    <install folder>, /srv/dedalo/<i>
  *
+ * THE RUNTIME DIRECTORY IS JUDGED, NEVER ASSUMED (review 2c8d3d9bb9 F2). The execute rule lets every
+ * account run any program under /opt/dedalo/bun, so the renderer takes that directory only as a
+ * RootOnlyRuntime. The plan (pure, no host read) renders it from what the plan itself creates —
+ * host_identity makes /opt/dedalo and /opt/dedalo/bun root 0755 — and the STEP reads the host
+ * before it writes: assertRuntimeRootOnly refuses when that directory or one above it (/opt, /)
+ * is not root's alone, or is a symbolic link. No rule file is written then.
+ *
  * Written when the fapolicyd package is installed (a stopped daemon reads it when it starts), then
  * `fagenrules --load` (compiles rules.d; a running daemon reloads). A file of that name that is not
  * ours refuses the step (never replaced). --abort removes the file this install wrote.
@@ -18,6 +25,10 @@
 import {
 	fapolicydRulesPath,
 	isOurFapolicydRules,
+	judgeRuntimeDir,
+	RECOMMENDED_RUNTIME_ROOT,
+	type RootOnlyRuntime,
+	type RuntimeLstat,
 	renderFapolicydRules,
 } from '../../../../../publication/host_agent/src/provision/fapolicyd_rules.ts';
 import type { HostCommand, HostCtx, HostPlanCtx } from '../contract.ts';
@@ -26,7 +37,46 @@ import { hostRefuse } from '../refuse.ts';
 import { exec } from './common.ts';
 
 /** The directory every runtime of every instance lives under (instancePaths' bunDir parent). */
-export const RUNTIME_ROOT = '/opt/dedalo/bun';
+export const RUNTIME_ROOT = RECOMMENDED_RUNTIME_ROOT;
+
+/** What the plan itself establishes: every level root's, 0755 (host_identity's rootDir rows). */
+const AS_PLANNED: RuntimeLstat = () => ({ type: 'dir', uid: 0, mode: 0o755 });
+
+/** The runtime root as the plan renders it; the host's own state is assertRuntimeRootOnly's. */
+function plannedRuntime(): RootOnlyRuntime {
+	const verdict = judgeRuntimeDir(RUNTIME_ROOT, AS_PLANNED);
+	if (!verdict.ok) throw new Error(verdict.reason);
+	return verdict.runtime;
+}
+
+/** The host's lstat as the judge reads it (HostFs.stat never follows a link). */
+function hostLstat(ctx: HostCtx): RuntimeLstat {
+	return (path) => {
+		const found = ctx.fs.stat(path);
+		if (found === null) return null;
+		return {
+			type: found.isSymlink ? 'symlink' : found.isDirectory ? 'dir' : 'file',
+			uid: found.owner === 'root' ? 0 : -1,
+			mode: found.mode,
+		};
+	};
+}
+
+/**
+ * Before writing: /opt/dedalo/bun and every directory above it is root's alone on THIS host (a
+ * level not there yet is the step's to create, as root). Otherwise the step is refused and no
+ * rule file is written — an execute rule for a directory another account can write would let
+ * that account run any program past fapolicyd.
+ */
+export function assertRuntimeRootOnly(ctx: HostCtx): void {
+	if (!hasFapolicyd(ctx)) return;
+	const verdict = judgeRuntimeDir(RUNTIME_ROOT, hostLstat(ctx), { absent: 'root_creates' });
+	if (verdict.ok) return;
+	hostRefuse(
+		'install.step_failed',
+		`fapolicyd: no rule is written for the Bun under ${RUNTIME_ROOT} — ${verdict.reason.replace(/\(uid -1\)/, '(another owner)')}. The rule lets every account run any program under that directory, so it and every directory above it must be root's alone: chown root and chmod go-w it (a symbolic link: replace it with the directory), then resume`,
+	);
+}
 
 /** Does this host run fapolicyd's policy (the package is installed)? */
 export function hasFapolicyd(ctx: HostPlanCtx): boolean {
@@ -45,7 +95,7 @@ export function fapolicydRulesText(ctx: HostPlanCtx): string {
 	return renderFapolicydRules({
 		name: fapolicydRulesName(ctx),
 		writer: `the Dedalo installer (instance ${ctx.paths.instance})`,
-		runtimes: [RUNTIME_ROOT],
+		runtimes: [plannedRuntime()],
 		trees: [ctx.paths.instanceDir, ctx.paths.srv],
 	});
 }

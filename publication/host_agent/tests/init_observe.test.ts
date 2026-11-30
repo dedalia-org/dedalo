@@ -416,6 +416,13 @@ describe('observeHostWide — EL 9, SELinux enforcing, httpd, AppStream + Remi',
         group: 'dedalo_site',
         checkout: '/srv/dedalo/site/master_dedalo',
         bun: '/usr/local/bin/bun',
+        // lstat of the Bun's directory and of every one above it (what an execute rule is judged on).
+        bunLevels: new Map<string, { type: 'dir'; uid: number; gid: number; mode: number } | null>([
+          ['/usr/local/bin', null],
+          ['/usr/local', null],
+          ['/usr', { type: 'dir', uid: 0, gid: 0, mode: 0o755 }],
+          ['/', { type: 'dir', uid: 0, gid: 0, mode: 0o755 }],
+        ]),
         env: {},
         privateDir: '/srv/dedalo/site/private',
         privateUid: 1500,
@@ -561,7 +568,10 @@ describe('observeHostWide — SELinux branches and loud failures', () => {
     const work = { checkout: '/srv/dedalo/site/master_dedalo', user: 'dedalo_site', bun: '/usr/local/bin/bun' };
     const named = observeHostWide({ ...EL_DRAFT, work }, ports(bareHost()));
     expect(named.work).toEqual([
-      { unit: 'draft.work', origin: 'draft', ...work, group: 'dedalo_site', env: {}, privateDir: '/srv/dedalo/site/private', privateUid: 1500, fragmentPending: true },
+      { unit: 'draft.work', origin: 'draft', ...work, bunLevels: expect.any(Map), group: 'dedalo_site', env: {}, privateDir: '/srv/dedalo/site/private', privateUid: 1500, fragmentPending: true },
+    ]);
+    // The block's Bun is read like a unit's: its directory and every one above it, up to /.
+    expect([...(named.work[0]?.bunLevels?.keys() ?? [])]).toEqual(['/usr/local/bin', '/usr/local', '/usr', '/'
     ]);
     const relocated = observeHostWide({ ...EL_DRAFT, work: { ...work, private_dir: '/nowhere/private' } }, ports(bareHost()));
     expect(relocated.work[0]).toMatchObject({ env: { DEDALO_PRIVATE_DIR: '/nowhere/private' }, privateDir: '/nowhere/private', privateUid: null });

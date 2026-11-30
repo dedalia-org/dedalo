@@ -1,10 +1,12 @@
 /**
  * The Dédalo fapolicyd rule file (C6 campaign 2026-11-30, S4): directories, never trust entries; a
  * name only fapolicyd's ordering puts before its denials; only our files are replaced; the commands
- * init prints write exactly the rendered file, refuse an operator's file, and load it.
+ * init prints write exactly the rendered file, refuse an operator's file, and load it. An execute
+ * rule is rendered only for a runtime directory judged root's alone, all the way up (review
+ * 2c8d3d9bb9 F2): the renderer takes no bare path.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -14,13 +16,31 @@ import {
 	fapolicydRulesCover,
 	fapolicydRulesPath,
 	isOurFapolicydRules,
+	judgeRuntimeDir,
+	RECOMMENDED_RUNTIME_ROOT,
+	type RootOnlyRuntime,
+	type RuntimeLstat,
+	type RuntimePathFact,
 	renderFapolicydRules,
+	runtimeRefusedAdvice,
 } from '../src/provision/fapolicyd_rules';
+
+const ROOT_DIR: RuntimePathFact = { type: 'dir', uid: 0, mode: 0o755 };
+/** A host where every directory is root's, 0755 — but for the rows given. */
+const hostWith =
+	(rows: Record<string, RuntimePathFact | null> = {}): RuntimeLstat =>
+	(path) =>
+		path in rows ? (rows[path] as RuntimePathFact | null) : ROOT_DIR;
+function rootOnly(dir: string): RootOnlyRuntime {
+	const verdict = judgeRuntimeDir(dir, hostWith());
+	if (!verdict.ok) throw new Error(verdict.reason);
+	return verdict.runtime;
+}
 
 const RULES = {
 	name: 'instance-demo',
 	writer: 'the test',
-	runtimes: ['/opt/dedalo/bun'],
+	runtimes: [rootOnly('/opt/dedalo/bun')],
 	trees: ['/opt/dedalo/demo', '/srv/dedalo/demo'],
 };
 const scratch = mkdtempSync(join(tmpdir(), 'dedalo_fapolicyd_rules_'));
@@ -77,6 +97,78 @@ describe('the rule file', () => {
 		expect(fapolicydRuleLines({ ...RULES, trees: ['/home/op/.bun/install/cache'] })[1]).toContain(
 			'/.bun/install/cache/',
 		);
+	});
+});
+
+describe("an execute rule only for a runtime directory that is root's alone (review 2c8d3d9bb9 F2)", () => {
+	const BUN_DIR = '/home/dedalo/.bun/bin';
+
+	test('root-owned, not group/other-writable, no symbolic link — the directory AND every one above it', () => {
+		expect(judgeRuntimeDir('/opt/dedalo/bun', hostWith()).ok).toBe(true);
+		const refusals: [string, Record<string, RuntimePathFact | null>, RegExp][] = [
+			["the account's own .bun", { '/home/dedalo': { type: 'dir', uid: 1001, mode: 0o750 } }, /\/home\/dedalo is not root's \(uid 1001\)/],
+			['the directory itself user-owned', { [BUN_DIR]: { type: 'dir', uid: 1001, mode: 0o755 } }, /\.bun\/bin is not root's/],
+			['group-writable', { [BUN_DIR]: { type: 'dir', uid: 0, mode: 0o775 } }, /writable by group or others \(0775\)/],
+			['other-writable ancestor (sticky too)', { '/home': { type: 'dir', uid: 0, mode: 0o1777 } }, /\/home is writable by group or others \(01777\)/],
+			['a symbolic link above', { '/home/dedalo/.bun': { type: 'symlink', uid: 0, mode: 0o777 } }, /\/home\/dedalo\/\.bun is a symbolic link/],
+			['the root directory itself', { '/': { type: 'dir', uid: 0, mode: 0o777 } }, /^\/ is writable/],
+			['a file in the way', { '/home/dedalo/.bun': { type: 'file', uid: 0, mode: 0o644 } }, /is not a directory/],
+			['a level that cannot be read', { [BUN_DIR]: null }, /could not be read/],
+		];
+		for (const [label, rows, reason] of refusals) {
+			const verdict = judgeRuntimeDir(BUN_DIR, hostWith(rows));
+			expect(verdict.ok, label).toBe(false);
+			expect(verdict.ok ? '' : verdict.reason, label).toMatch(reason);
+		}
+		expect(judgeRuntimeDir('/with space/bin', hostWith()).ok).toBe(false);
+		expect(judgeRuntimeDir('/a/../b', hostWith()).ok).toBe(false);
+	});
+
+	test("root_creates: a missing level is the root writer's to create; one that exists is still judged", () => {
+		const absent = { '/opt/dedalo': null, '/opt/dedalo/bun': null };
+		expect(judgeRuntimeDir('/opt/dedalo/bun', hostWith(absent)).ok).toBe(false);
+		expect(judgeRuntimeDir('/opt/dedalo/bun', hostWith(absent), { absent: 'root_creates' }).ok).toBe(true);
+		const loose = { ...absent, '/opt': { type: 'dir', uid: 0, mode: 0o777 } };
+		expect(judgeRuntimeDir('/opt/dedalo/bun', hostWith(loose), { absent: 'root_creates' }).ok).toBe(false);
+	});
+
+	test('the renderer refuses a runtime it did not judge: a bare path, a look-alike object, a cast', () => {
+		const forged = [
+			'/home/dedalo/.bun/bin',
+			{ dir: '/home/dedalo/.bun/bin' },
+			Object.freeze({ dir: '/opt/dedalo/bun' }),
+			{ ...rootOnly('/opt/dedalo/bun') },
+		] as unknown as RootOnlyRuntime[];
+		for (const runtime of forged) {
+			const rules = { ...RULES, runtimes: [runtime] };
+			expect(() => fapolicydRuleLines(rules)).toThrow(/was not judged root's alone/);
+			expect(() => renderFapolicydRules(rules)).toThrow(/was not judged root's alone/);
+			expect(() => fapolicydRulesCommands(rules)).toThrow(/was not judged root's alone/);
+		}
+		// One unjudged runtime among judged ones refuses the whole file.
+		expect(() => fapolicydRuleLines({ ...RULES, runtimes: [...RULES.runtimes, forged[1] as RootOnlyRuntime] })).toThrow();
+	});
+
+	test("a user-writable directory ON DISK is refused, and the advice names root's layout — never a rule", () => {
+		// The real thing: a scratch directory this account owns, read with lstat.
+		const real: RuntimeLstat = (path) => {
+			try {
+				const stats = lstatSync(path);
+				return {
+					type: stats.isSymbolicLink() ? 'symlink' : stats.isDirectory() ? 'dir' : 'file',
+					uid: stats.uid,
+					mode: stats.mode & 0o7777,
+				};
+			} catch {
+				return null;
+			}
+		};
+		const verdict = judgeRuntimeDir(realpathSync(scratch), real);
+		if (process.getuid?.() !== 0) expect(verdict.ok).toBe(false);
+		const advice = runtimeRefusedAdvice('/home/dedalo/.bun/bin/bun', "/home/dedalo is not root's (uid 1001)");
+		expect(advice).toContain(`${RECOMMENDED_RUNTIME_ROOT}/<version>/`);
+		expect(advice).toContain('no rule is printed');
+		expect(advice).not.toMatch(/allow perm=/);
 	});
 });
 

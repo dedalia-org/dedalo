@@ -1015,7 +1015,12 @@ Merged since the last release; these ship with the next one.
     writes `42-dedalo-installer.rules` when run as root. The production install writes
     `42-dedalo-instance-<instance>.rules` before its first `bun install`, and `--abort` removes it.
     On a one-machine publication host, init's new item `host.fapolicyd_work` prints the file for
-    the work system's Bun. A dependency install or a pairing denied by fapolicyd now says so, with
+    the work system's Bun: one file per work account, for every work system that account runs. A
+    rule is written or printed only for a Bun directory that is root's alone (owned by root, not
+    writable by group or others, no symbolic link, all the way up to `/`), because the rule lets
+    every account run any program under it. For a Bun under an account's own directory, init
+    prints no rule and says to install Bun under `/opt/dedalo/bun/`; the bootstrap run as another
+    account than root asks to be run as root. A dependency install or a pairing denied by fapolicyd now says so, with
     the fix. The publication host's dependency step keeps its package cache next to the release
     tree instead of `/tmp`. init no longer recommends `allow_filesystem_mark = 1`: with it,
     fapolicyd denies the web server the `.js` files it serves (*403*), so init now warns when it

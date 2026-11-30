@@ -185,6 +185,12 @@ export interface WorkUnit {
   readonly group: string;
   readonly checkout: string;
   readonly bun: string;
+  /**
+   * lstat (never following a link) of the directory holding `bun` and of every directory above it
+   * up to `/`; null = nothing there. What fapolicyd_rules.ts judgeRuntimeDir reads before an
+   * execute rule may name that directory. Absent = not read: no rule is printed for it.
+   */
+  readonly bunLevels?: ReadonlyMap<string, PathFacts | null>;
   readonly env: Readonly<Record<string, string>>;
   readonly privateDir: string;
   readonly privateUid: number | null;

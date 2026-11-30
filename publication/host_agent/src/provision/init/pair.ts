@@ -33,11 +33,12 @@
  * as root from the credential file, never leaves this module.
  */
 
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { AUDIT_ACTION_ORIGIN } from '../../audit_actions';
 import type { InitExec } from '../exec_contract';
 import { PAIR_NAME_PATTERN } from '../exec_contract';
-import { fapolicydRulesPath } from '../fapolicyd_rules';
+import type { FapolicydRules, RootOnlyRuntime } from '../fapolicyd_rules';
+import { FAPOLICYD_RULE_DIR, fapolicydRulesPath, judgeRuntimeDir, runtimeRefusedAdvice } from '../fapolicyd_rules';
 import type { AgentLayout } from '../layout';
 import { ABSOLUTE_PATH_PATTERN, dedicatedEngineGroup } from '../layout';
 import { INIT_BASE } from '../lock';
@@ -63,6 +64,59 @@ export const WORK_PAIR_SOURCE = 'scripts/publication_host_pair.ts';
 /** The fapolicyd rule file's name for a work account (compare.ts host.fapolicyd_work): `work-<account>`. */
 export function workRulesName(user: string): string {
   return `work-${user.toLowerCase().replace(/[^a-z0-9_-]/g, '-')}`.slice(0, 64);
+}
+
+/** May a fapolicyd execute rule name the directory of this unit's Bun? (Its lstat facts, observe.ts bunLevelsOf.) */
+function workRuntime(unit: Pick<WorkUnit, 'bun' | 'bunLevels'>): ReturnType<typeof judgeRuntimeDir> {
+  return judgeRuntimeDir(dirname(unit.bun), path => unit.bunLevels?.get(path) ?? null);
+}
+
+export interface WorkRuleFiles {
+  /** One rule file per work account, by name; each carries EVERY runtime and tree of that account. */
+  readonly files: readonly FapolicydRules[];
+  /** Why a work unit gets no rule (one line per unit left out), for the operator. */
+  readonly refused: readonly string[];
+}
+
+/**
+ * The rule files `host.fapolicyd_work` prints (review 2c8d3d9bb9 F2, F9), for the accounts of the
+ * units in `needing`:
+ *   - ONE file per account (workRulesName) holding ALL of that account's work units — the file
+ *     is rewritten whole, so a second unit of the same account never replaces the first one's
+ *     rules, and a unit already covered by it stays covered;
+ *   - a unit's runtime only when its directory is root's alone all the way up (judgeRuntimeDir):
+ *     otherwise no execute rule, and the reason with where Bun belongs;
+ *   - sorted (accounts, runtimes, trees): a re-run on the same host prints the same bytes.
+ */
+export function workRuleFiles(work: readonly WorkUnit[], needing: readonly WorkUnit[]): WorkRuleFiles {
+  const refused: string[] = [];
+  const files: FapolicydRules[] = [];
+  for (const name of [...new Set(needing.map(unit => workRulesName(unit.user)))].sort()) {
+    const runtimes = new Map<string, RootOnlyRuntime>();
+    const trees = new Set<string>();
+    for (const unit of work.filter(row => workRulesName(row.user) === name)) {
+      const verdict = workRuntime(unit);
+      const problem = !verdict.ok
+        ? runtimeRefusedAdvice(unit.bun, verdict.reason)
+        : FAPOLICYD_RULE_DIR.test(unit.checkout)
+          ? null
+          : `${unit.checkout} cannot be named in a fapolicyd rule (a space or a sign fapolicyd reads apart): move it to a plain path`;
+      if (problem !== null || !verdict.ok) {
+        if (needing.includes(unit)) refused.push(problem as string);
+        continue;
+      }
+      if (!runtimes.has(verdict.runtime.dir)) runtimes.set(verdict.runtime.dir, verdict.runtime);
+      trees.add(unit.checkout);
+    }
+    if (runtimes.size === 0) continue;
+    files.push({
+      name,
+      writer: 'provision init (the work system on this host)',
+      runtimes: [...runtimes.keys()].sort().map(dir => runtimes.get(dir) as RootOnlyRuntime),
+      trees: [...trees].sort(),
+    });
+  }
+  return { files, refused };
 }
 
 /** A child's denial: what fapolicyd (and a file mode) answers — never the network. */

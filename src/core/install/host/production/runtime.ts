@@ -56,6 +56,7 @@ import { ROOT_RUN_SCRIPTS } from '../systemd/render.ts';
 import { exec, probe, probeText, ran, remember, verdictOf } from './common.ts';
 import {
 	assertFapolicydFileOurs,
+	assertRuntimeRootOnly,
 	fapolicydCheck,
 	fapolicydCommands,
 	fapolicydRulesFile,
@@ -294,6 +295,7 @@ async function runRuntime(ctx: HostCtx) {
 	await executeCommands(bunFetch(ctx), ctx);
 	assertVerifiedZip(ctx);
 	assertFapolicydFileOurs(ctx);
+	assertRuntimeRootOnly(ctx);
 	await executeCommands(afterFetch(ctx), ctx);
 	updateEntry(ctx.fs, ctx.paths, { bun_pin: pinOf(ctx) });
 	return ran(`Bun ${pinOf(ctx)} at ${ctx.paths.bun}; release at ${ctx.paths.tree}`, {

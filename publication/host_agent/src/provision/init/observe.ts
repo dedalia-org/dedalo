@@ -883,6 +883,16 @@ export function processGroupsOf(io: Pick<InitIo, 'readProcFile'>, mainPid: strin
   return text === null ? null : parseStatusGroups(text);
 }
 
+/** lstat of the directory holding `bun` and of each directory above it (WorkUnit.bunLevels). */
+export function bunLevelsOf(fs: Pick<ObserveFs, 'lstat'>, bun: string): ReadonlyMap<string, PathFacts | null> {
+  const levels = new Map<string, PathFacts | null>();
+  if (!bun.startsWith('/')) return levels;
+  for (let at = dirname(bun); ; at = dirname(at)) {
+    levels.set(at, fs.lstat(at));
+    if (at === '/') return levels;
+  }
+}
+
 function observeWork(
   draft: ObserveDraft,
   ports: ObservePorts,
@@ -921,6 +931,7 @@ function observeWork(
         group,
         checkout,
         bun: command?.argv[0] ?? command?.path ?? '',
+        bunLevels: bunLevelsOf(fs, command?.argv[0] ?? command?.path ?? ''),
         env: Object.freeze(env),
         privateDir,
         privateUid: privateDir === '' ? null : ownerOf(fs, privateDir),
@@ -945,6 +956,7 @@ function observeWork(
         group: groups.find(row => row.gid === primary?.gid)?.name ?? '',
         checkout: work.checkout,
         bun: work.bun,
+        bunLevels: bunLevelsOf(fs, work.bun),
         // The private directory reaches the child the way a unit's Environment= would.
         env: Object.freeze<Record<string, string>>(work.private_dir === undefined ? {} : { DEDALO_PRIVATE_DIR: work.private_dir }),
         privateDir,

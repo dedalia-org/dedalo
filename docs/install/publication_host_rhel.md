@@ -257,13 +257,29 @@ yours, and Dédalo never replaces it.
 
 - The installer's bootstrap (`install.sh`, run as root) writes `42-dedalo-installer.rules` for its
   own Bun under `/var/lib/dedalo-install`, then restarts fapolicyd. Run as another account it
-  stops and prints the file for root to write.
+  stops and asks to be run as root: that account's Bun is under its own cache, and no rule is
+  ever written for a directory an unprivileged account can write (see below).
 - The work system's production install writes `42-dedalo-instance-<instance>.rules`: the Bun
   under `/opt/dedalo/bun` may open the install folder and `/srv/dedalo/<instance>`. `--abort`
   removes it.
 - On a one-machine host, init's `host.fapolicyd_work` checks that one of these files lets the
   work system's Bun run and open its checkout. When none does, it prints the commands that write
-  `42-dedalo-work-<account>.rules`; run them as root before the pairing.
+  `42-dedalo-work-<account>.rules`; run them as root before the pairing. There is one file per
+  account: it holds the Bun directory and the checkout of every work system that account runs.
+
+**The Bun directory must be root's alone.** The first rule lets *every* account run *any* program
+found under the runtime directory. An account that can write there, or rename a directory above
+it, could run whatever it likes past fapolicyd. So a rule is written or printed only when the
+directory and every directory above it, up to `/`, is owned by root, not writable by group or
+others, and not a symbolic link. Otherwise:
+
+- init prints no command for that Bun (one under `~/.bun/bin`, say). It names the directory that
+  is not root's and asks you to install Bun under `/opt/dedalo/bun/<version>/` (root-owned,
+  `0755`: the layout the Dédalo installer uses), point the work system's service at it, and run
+  init again;
+- the production install stops at its runtime step and names the directory; `chown root` and
+  `chmod go-w` it, then resume;
+- the bootstrap stops, as root, when its cache is not root's alone.
 
 A dependency install or a pairing that fails with `EPERM` while fapolicyd runs is named as
 fapolicyd, with the file to write, not as a network problem. To see what fapolicyd denied:
