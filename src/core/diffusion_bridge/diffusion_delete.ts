@@ -199,8 +199,24 @@ export interface NativeSqlDeleteTarget {
 	section_tipo?: string;
 }
 
+/**
+ * THE VERDICT RE-ASKED UNDER THE DELETE-DOOR LOCK (W7 review #13). A settle
+ * proves the record no longer belongs in the public tier BEFORE it removes
+ * anything — but that read holds no lock, and a restore + republish landing
+ * between it and the DELETE would be removed. Every delete door
+ * (executeSqlDeleteTargets per database, unlinkPublishedFiles per directory)
+ * calls this INSIDE its withDeleteDoorLock, right before the removal: a run's
+ * batch revalidates under the SAME lock, so a republish is either already
+ * written (then this answers false and nothing is removed) or waits for the
+ * lock and writes the record back after. false = remove NOTHING (the target
+ * stays unconfirmed); absent = a caller with no verdict to keep (a record
+ * delete's own unpublish).
+ */
+export type StillOwed = () => Promise<boolean>;
+
 type NativeSqlDeleteExecutor = (
 	targets: NativeSqlDeleteTarget[],
+	stillOwed?: StillOwed,
 ) => Promise<{ deleted: string[]; errors: string[] }>;
 
 /**
@@ -305,6 +321,8 @@ export async function deleteDiffusionRecord(
 	 * record's; absent → every element of the section.
 	 */
 	onlyElementTipos?: readonly string[],
+	/** Re-asked under each delete door's lock before its removal (StillOwed). */
+	stillOwed?: StillOwed,
 ): Promise<DiffusionDeleteOutcome> {
 	const outcome: DiffusionDeleteOutcome = { deleted: [], pending: [], terminal: [] };
 	// Hoisted so the dd1758 fold below sees the SAME (restricted) target set
@@ -326,6 +344,8 @@ export async function deleteDiffusionRecord(
 				target.type,
 				sectionTipo,
 				sectionId,
+				undefined,
+				stillOwed,
 			);
 			if (unlinked.kind === 'unpublished') outcome.deleted.push(targetKey(target));
 			else if (unlinked.kind === 'terminal') {
@@ -362,6 +382,7 @@ export async function deleteDiffusionRecord(
 				sectionTipo,
 				sectionId,
 				outcome,
+				stillOwed,
 			);
 		}
 	} catch (error) {
@@ -399,8 +420,12 @@ async function executeNativeSqlDeletes(
 	sectionTipo: string,
 	sectionId: number,
 	outcome: DiffusionDeleteOutcome,
+	stillOwed?: StillOwed,
 ): Promise<void> {
-	const native = await executor(nativeDeleteTargetsOf(sqlTargets, sectionTipo, sectionId));
+	const native = await executor(
+		nativeDeleteTargetsOf(sqlTargets, sectionTipo, sectionId),
+		stillOwed,
+	);
 	const confirmed = new Set(native.deleted);
 	for (const target of sqlTargets) {
 		const key = targetKey(target);
@@ -988,6 +1013,7 @@ async function settlePendingRow(
 	const sectionId = Number(row.target_id);
 	const blocked = await settlePreconditions(row, element, sectionId, probes);
 	if (blocked !== null) return blocked;
+	const recheck = lockedRecheck(probes, row, sectionId);
 	const retry = await deleteDiffusionRecord(
 		row.target_section,
 		sectionId,
@@ -998,16 +1024,19 @@ async function settlePendingRow(
 		// — record-level `retry.deleted.length > 0` — marks a still-failing
 		// element 'unpublished' because a SIBLING element succeeded.
 		elementRestriction(element),
+		recheck.stillOwed,
 	);
 	// Settled ⇔ something confirmed AND nothing this row addresses is still
 	// owed: the AND law of the element fold, applied to the row. For an
 	// element-restricted row that is the element's own targets; for a
 	// record-level row (resolution threw at delete time) it is EVERY element —
 	// one confirmed sibling must not flip a row that still owes another.
-	if (!isSettled(retry)) return stampAttempt(row.section_id, terminalReasonOf(retry));
-	// The record came back WHILE the delete ran: its public copy is gone, but
-	// 'unpublished' would be a false entry for a live record — superseded (its
-	// next publication run writes it back).
+	if (!isSettled(retry)) return settleUnfinished(row.section_id, retry, recheck.verdict);
+	// The record came back AFTER a door removed it under the lock (the locked
+	// re-check still said owed): its public copy is gone, but 'unpublished'
+	// would be a false entry for a live record — superseded. Its next
+	// publication run writes it back, exactly as for any record re-flagged
+	// publishable after an unpublish.
 	const after = await probeRowOwed(probes, row, sectionId);
 	if (after === 'live') return supersedePendingRow(row.section_id, RESTORED_DURING_REASON);
 	await flipPendingRowUnpublished(row.section_id);
@@ -1040,6 +1069,39 @@ async function settlePreconditions(
 	if (addressed === null) return stampAttempt(row.section_id, null);
 	if (addressed > 0) return null;
 	return stampAttempt(row.section_id, noLongerAddressedReason(row.target_section, element));
+}
+
+/**
+ * The verdict a delete door re-asks under its lock (StillOwed), remembering the
+ * last answer: 'gone' = still owed; 'live' or 'unknown' = remove nothing (a read
+ * that fails touches nothing — fail closed).
+ */
+function lockedRecheck(
+	probes: SettleProbes,
+	row: PendingRow & { target_section: string },
+	sectionId: number,
+): { stillOwed: StillOwed; verdict: 'live' | 'gone' | 'unknown' | null } {
+	const recheck = {
+		verdict: null as 'live' | 'gone' | 'unknown' | null,
+		stillOwed: async () => {
+			recheck.verdict = await probeRowOwed(probes, row, sectionId);
+			return recheck.verdict === 'gone';
+		},
+	};
+	return recheck;
+}
+
+/**
+ * A retry that did not settle: superseded when the locked re-check found the
+ * record publishable again (a door removed nothing), else one more attempt.
+ */
+function settleUnfinished(
+	rowId: number,
+	retry: DiffusionDeleteOutcome,
+	lockedVerdict: 'live' | 'gone' | 'unknown' | null,
+): Promise<boolean> {
+	if (lockedVerdict === 'live') return supersedePendingRow(rowId, RESTORED_REASON);
+	return stampAttempt(rowId, terminalReasonOf(retry));
 }
 
 /** The element restriction of a row: its own element, or none (record-level row). */
@@ -1476,6 +1538,8 @@ export async function unlinkPublishedFiles(
 	sectionTipo: string,
 	sectionId: number,
 	mediaRoot?: string,
+	/** Re-asked under the directory's lock before any unlink (StillOwed). */
+	stillOwed?: StillOwed,
 ): Promise<UnlinkOutcome> {
 	try {
 		const resolved = await resolvePublishedFile(
@@ -1487,9 +1551,11 @@ export async function unlinkPublishedFiles(
 		);
 		if (resolved.kind === 'terminal') return resolved;
 		if (resolved.kind === 'unavailable') return { kind: 'pending', reason: resolved.reason };
-		const held = await withDeleteDoorLock(fileTargetLockKey(type, resolved.dirLabel), async () =>
-			unlinkRecordFiles(resolved.path, type),
-		);
+		const held = await withDeleteDoorLock(fileTargetLockKey(type, resolved.dirLabel), async () => {
+			if (stillOwed !== undefined && !(await stillOwed())) return false;
+			unlinkRecordFiles(resolved.path, type);
+			return true;
+		});
 		if (!held.acquired) {
 			return {
 				kind: 'pending',
@@ -1497,12 +1563,17 @@ export async function unlinkPublishedFiles(
 					'publication target busy (another writer holds it) — the unpublish stays pending for the retry queue',
 			};
 		}
+		if (!held.value) return { kind: 'pending', reason: NOT_OWED_UNDER_LOCK };
 		return { kind: 'unpublished' }; // nothing to unlink = already removed (idempotent)
 	} catch (error) {
 		console.error('published-file unlink failed:', error);
 		return { kind: 'pending', reason: 'published-file unlink failed (see log)' };
 	}
 }
+
+/** The answer of a door whose locked re-check found the record not owed any more. */
+export const NOT_OWED_UNDER_LOCK =
+	'record is not owed an unpublish any more (re-checked under the delete-door lock) — nothing removed';
 
 /** Unlink one record's file (+ the rdf legacy variants), then fsync the directory. */
 function unlinkRecordFiles(filePath: string, type: string): void {

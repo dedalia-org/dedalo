@@ -14,7 +14,10 @@
  *       TERMINAL (reported), never rotated forever (RCX-200);
  *   P3  every addressed target confirmed — a DENIED database (errno 1044) proves
  *       nothing about what is published there and stays pending (RCX-062);
- *   P4  the verdict still holds AFTER the removal (restored mid-run → superseded).
+ *   P4  the verdict is RE-ASKED under the delete-door lock, right before the
+ *       removal (W7 review #13): publishable again by then → nothing removed,
+ *       superseded; and it still holds AFTER the removal (restored mid-run →
+ *       superseded).
  *
  * And the RUNNER's unpublish (removeRecords) that could not withdraw the media
  * markers is a run error AND durable dd1758 debt (RCX-065), never a log line.
@@ -181,7 +184,7 @@ describe.if(DB_READY)('unpublish fails closed — the fault-injection matrix (D7
 			`SELECT count(*)::int AS n FROM "${SCRATCH_ACTIVITY_TABLE}" WHERE section_tipo = 'dd1758'`,
 		)) as { n: number }[];
 		expect(residue[0]?.n).toBe(0);
-		for (let index = 0; index < 4; index++) {
+		for (let index = 0; index < 5; index++) {
 			const id = await insertMatrixRecordWithCounter(TABLE, SQL_SECTION, {
 				data: { label: 'w7 fault matrix: a record that will be deleted' },
 			});
@@ -412,6 +415,80 @@ describe.if(DB_READY)('unpublish fails closed — the fault-injection matrix (D7
 		expect(after.action).toBe(DIFFUSION_ACTION.unpublishPending);
 		expect(String(after.stamp.superseded)).toContain('while its unpublish ran');
 	});
+
+	test('P4 LOCKED (real door): publishable again by the time the door holds its lock → NOTHING removed, superseded', async () => {
+		silence();
+		const base = mkdtempSync(join(tmpdir(), 'dedalo_w7_fault_locked_'));
+		overrideMediaIndexBaseForTests(base);
+		const tree = await buildVirtualDiffusionTree(readEnv('DEDALO_DIFFUSION_DOMAIN'));
+		if (tree === null) throw new Error('the zzd domain did not resolve after seed');
+		const plan = await compileElementPlan(SQL_ELEMENT_ONE, { tree });
+		if (plan.target.kind !== 'table') throw new Error(`${SQL_ELEMENT_ONE} is not a table plan`);
+		const section = plan.sections.find((entry) => entry.sectionTipo === SQL_SECTION);
+		if (section === undefined) throw new Error(`no ${SQL_SECTION} section in the plan`);
+		const pool = getTargetPool(plan.target.database);
+		const sectionId = deletedIds[4] as number;
+		const published = async (): Promise<number> => {
+			const rows = (await pool.unsafe(
+				`SELECT count(*) AS n FROM \`${section.tableName}\` WHERE section_id = ?`,
+				[sectionId],
+			)) as { n: number | bigint }[];
+			return Number(rows[0]?.n ?? 0);
+		};
+		try {
+			await pool.unsafe(`DROP TABLE IF EXISTS \`${section.tableName}\``, []);
+			const session = await mariadbSqlWriter.open(plan);
+			await session.ensureSchema();
+			await session.writeRows(section, [{ sectionId, lang: 'lg-eng', columns: {} }]);
+			await session.close();
+			expect(await published()).toBe(1);
+			registerNativeDiffusionSqlDelete(executeSqlDeleteTargets);
+
+			// The unlocked precondition reads 'absent'; the record is republished
+			// before the door takes its lock — the locked re-check reads publishable.
+			const row = await pendingRow(sectionId);
+			const settled = await settlePendingRowForTests(row, {
+				verdicts: verdictProbe('absent', 'publishable'),
+				targets: REAL_TARGETS,
+			});
+			expect(settled).toBe(true);
+			expect(await published(), 'the door DELETEd a record publishable again').toBe(1);
+			const after = await ledgerRow(row.section_id);
+			expect(after.action).toBe(DIFFUSION_ACTION.unpublishPending);
+			expect(String(after.stamp.superseded)).toContain('publishable again');
+
+			// The locked re-check cannot read the verdict → fail closed: nothing
+			// removed, one more attempt (never superseded, never flipped).
+			const blind = await pendingRow(sectionId);
+			const unread = await settlePendingRowForTests(blind, {
+				verdicts: verdictProbe('absent', new Error('injected verdict outage under the lock')),
+				targets: REAL_TARGETS,
+			});
+			expect(unread).toBe(false);
+			expect(await published(), 'an unreadable locked verdict removed the record').toBe(1);
+			const blindRow = await ledgerRow(blind.section_id);
+			expect(blindRow.action).toBe(DIFFUSION_ACTION.unpublishPending);
+			expect(blindRow.stamp.superseded).toBeUndefined();
+			expect(blindRow.stamp.attempts).toBe(1);
+			await sql.unsafe(`DELETE FROM "${SCRATCH_ACTIVITY_TABLE}" WHERE section_id = $1`, [
+				blind.section_id,
+			]);
+
+			// Control, same door: still owed under the lock → removed and flipped.
+			const owed = await pendingRow(sectionId);
+			const removed = await settlePendingRowForTests(owed, {
+				verdicts: verdictProbe('absent'),
+				targets: REAL_TARGETS,
+			});
+			expect(removed).toBe(true);
+			expect(await published()).toBe(0);
+			expect((await ledgerRow(owed.section_id)).action).toBe(DIFFUSION_ACTION.unpublished);
+		} finally {
+			overrideMediaIndexBaseForTests(null);
+			rmSync(base, { recursive: true, force: true });
+			await pool.unsafe(`DROP TABLE IF EXISTS \`${section.tableName}\``, []).catch(() => {});
+		}
+	}, 60_000);
 
 	test('control: every proof held → flipped to unpublished', async () => {
 		const row = await pendingRow(ABSENT_ID);

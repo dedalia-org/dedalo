@@ -24,6 +24,7 @@ import { sql } from '../../src/core/db/postgres.ts';
 import {
 	activityTable,
 	deleteDiffusionRecord,
+	NOT_OWED_UNDER_LOCK,
 	registerNativeDiffusionSqlDelete,
 	resetNativeDiffusionSqlDeleteForTests,
 	resolvePublishedFile,
@@ -359,6 +360,18 @@ describe('resolvePublishedFilePath', () => {
 		expect(await unlinkPublishedFiles('zzd8', 'rdf', FILE_SECTION, 7, FILE_ROOT)).toEqual({
 			kind: 'unpublished',
 		});
+		// W7 review #13: the locked re-check answers 'not owed' → nothing unlinked,
+		// pending (the settle supersedes it); 'owed' → unlinked as before.
+		const kept = `${xmlDir}/zzd9_8.xml`;
+		writeFileSync(kept, 'x');
+		expect(
+			await unlinkPublishedFiles('zzd8', 'xml', FILE_SECTION, 8, FILE_ROOT, async () => false),
+		).toEqual({ kind: 'pending', reason: NOT_OWED_UNDER_LOCK });
+		expect(existsSync(kept)).toBe(true);
+		expect(
+			await unlinkPublishedFiles('zzd8', 'xml', FILE_SECTION, 8, FILE_ROOT, async () => true),
+		).toEqual({ kind: 'unpublished' });
+		expect(existsSync(kept)).toBe(false);
 		// never publishable → terminal (ledgered with its reason, never retried)
 		const terminal = await unlinkPublishedFiles('zzd7', 'rdf', FILE_SECTION, 7, FILE_ROOT);
 		expect(terminal.kind).toBe('terminal');

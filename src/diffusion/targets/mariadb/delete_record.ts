@@ -27,6 +27,7 @@
  * confirmed, which reported 'unpublished' over media still served.
  */
 
+import type { StillOwed } from '../../../core/diffusion_bridge/diffusion_delete.ts';
 import {
 	boundSqlTargetStatement,
 	sqlTargetLockKey,
@@ -64,6 +65,8 @@ export interface SqlDeleteResult {
  */
 export async function executeSqlDeleteTargets(
 	targets: SqlDeleteTarget[],
+	/** Re-asked under each database's lock before its DELETE (W7 review #13). */
+	stillOwed?: StillOwed,
 ): Promise<SqlDeleteResult> {
 	const result: SqlDeleteResult = { deleted: [], errors: [] };
 	const byDatabase = new Map<string, SqlDeleteTarget[]>();
@@ -78,6 +81,10 @@ export async function executeSqlDeleteTargets(
 		// row pending — only an exclusive writer (a runner's unit, the lang sweep,
 		// the media rebuild) is.
 		const fenced = await withDeleteDoorLock(sqlTargetLockKey(database), async () => {
+			if (stillOwed !== undefined && !(await stillOwed())) {
+				for (const target of group) result.errors.push(notOwedLine(target));
+				return;
+			}
 			for (const target of group) await deleteOneTarget(target, result);
 		});
 		if (!fenced.acquired) {
@@ -89,6 +96,11 @@ export async function executeSqlDeleteTargets(
 		}
 	}
 	return result;
+}
+
+/** The error line of a target the locked re-check left untouched (stays unconfirmed). */
+function notOwedLine(target: SqlDeleteTarget): string {
+	return `${target.database_name}|${target.table_name}: record is not owed an unpublish any more (re-checked under the delete-door lock) — nothing removed`;
 }
 
 /**
