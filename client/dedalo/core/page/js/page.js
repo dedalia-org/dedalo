@@ -1822,6 +1822,22 @@ page.prototype.delete_cache = async function () {
 	// key now carries the principal (tool_transcription.js::partial_id), which
 	// stops the OFFER; this stops the DATA outliving the session at all.
 	await data_manager.delete_local_db_data_by_prefix('status', 'transcription_partial_')
+
+	// The AI assistant's conversation threads (RCX-036): prompts and model
+	// answers quoting record content, kept in localStorage. Every version of the
+	// key goes — the next user of this browser must not see them, not even from
+	// DevTools on the login page.
+	try {
+		const storage = window.localStorage
+		const doomed = []
+		for (let i = 0; i < storage.length; i++) {
+			const key = storage.key(i)
+			if (key && key.startsWith('dedalo_assistant_threads_')) doomed.push(key)
+		}
+		for (const key of doomed) storage.removeItem(key)
+	} catch (error) {
+		// no storage — nothing to purge
+	}
 }//end delete_cache
 
 

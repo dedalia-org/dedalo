@@ -45,10 +45,41 @@
 // `model_id` (the per-thread catalog model choice). Bumping the suffix means
 // v1 blobs are simply ignored — no migration step (the module's design).
 const STORAGE_PREFIX	= 'dedalo_assistant_threads_v2::'
+// Every version of the store's key, past and present (the purge's reach).
+const THREADS_KEY_FAMILY = 'dedalo_assistant_threads_'
 const MAX_THREADS		= 25
 const MAX_MESSAGES		= 200
 // cap on the serialized wire history per thread — oldest entries drop first
 const MAX_HISTORY_BYTES	= 200 * 1024
+
+
+
+/**
+* PURGE_ASSISTANT_THREADS
+* Removes every assistant-thread key from localStorage except `keep_key`
+* (none when omitted — the logout purge). Never throws: a browser without
+* storage has nothing to purge.
+* @param {string} [keep_key]
+* @returns {number} how many keys were removed
+*/
+export const purge_assistant_threads = function (keep_key) {
+	let removed = 0
+	try {
+		const storage = window.localStorage
+		const doomed = []
+		for (let i = 0; i < storage.length; i++) {
+			const key = storage.key(i)
+			if (key && key.startsWith(THREADS_KEY_FAMILY) && key !== keep_key) doomed.push(key)
+		}
+		for (const key of doomed) {
+			storage.removeItem(key)
+			removed++
+		}
+	} catch (e) {
+		// no storage — nothing to purge
+	}
+	return removed
+}//end purge_assistant_threads
 
 
 
@@ -58,20 +89,26 @@ export const conversation_store = class conversation_store {
 
 	/**
 	 * CONSTRUCTOR
-	 * Resolves the storage key for this browser session from the Dédalo entity.
-	 * Falls back to 'default' when `page_globals` is not yet available or has no
-	 * `dedalo_entity` value, so the store is always safe to instantiate at module
-	 * load time regardless of page_globals readiness.
+	 * Resolves the storage key for this browser session from the Dédalo entity
+	 * AND THE USER (RCX-036). The threads hold prompts and model answers quoting
+	 * record content: on a shared reading-room browser the next user must never
+	 * see them. So the key carries the principal (an absent id gets its own
+	 * 'anon' namespace, never everyone's), and opening the store PURGES every
+	 * other assistant-thread key in this browser — a previous user's, or the
+	 * pre-RCX-036 per-installation key. Logout purges them all too
+	 * (page.delete_cache).
 	 */
 	constructor() {
-		// Resolve the entity name that scopes this store's localStorage key.
-		// page_globals is an AMD/browser global injected by Dédalo's PHP renderer.
-		this._entity = (typeof page_globals !== 'undefined' && page_globals && page_globals.dedalo_entity)
-			? String(page_globals.dedalo_entity)
+		const globals = (typeof page_globals !== 'undefined' && page_globals) ? page_globals : null
+		this._entity = (globals && globals.dedalo_entity)
+			? String(globals.dedalo_entity)
 			: 'default'
-		// Full localStorage key, e.g. "dedalo_assistant_threads_v1::my_entity".
-		// The v1 suffix allows a future migration to a new schema without touching old data.
-		this._key = STORAGE_PREFIX + this._entity
+		const user_id = (globals && globals.user_id !== undefined && globals.user_id !== null && globals.user_id !== '')
+			? String(globals.user_id)
+			: 'anon'
+		// Full localStorage key, e.g. "dedalo_assistant_threads_v2::my_entity::42".
+		this._key = STORAGE_PREFIX + this._entity + '::' + user_id
+		purge_assistant_threads(this._key)
 	}//end constructor
 
 
