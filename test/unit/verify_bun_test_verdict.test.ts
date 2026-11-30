@@ -22,11 +22,13 @@
  */
 
 import { afterAll, describe, expect, test } from 'bun:test';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { $ } from 'bun';
 import { bunTestSummary, judgeBunTestRun } from '../../scripts/lib/bun_test_verdict.ts';
+import { daemonStageEnv, runDaemonStage } from '../../scripts/lib/daemon_stage.ts';
 import { removeScratchDir, scratchDir } from '../helpers/scratch_dir.ts';
+import { SUITE_RUN_ROOT_VAR } from '../helpers/suite_run_root.ts';
 
 const HOSTILE_LINES = ['reloading apache2 failed', 'ffmpeg pass 1 failed', ' 7 fail', '3 fail'];
 
@@ -110,12 +112,17 @@ describe('verify.ts daemon stages — judged on the runner, not on a log line', 
 	test('wiring: both daemon stages hand their run to the judge; no unanchored tally regex remains', () => {
 		const src = readFileSync(join(import.meta.dir, '../../scripts/verify.ts'), 'utf8');
 		for (const stage of ['site_builder', 'host_agent']) {
-			const start = src.indexOf(`cd publication/${stage} && bunx tsc --noEmit && bun test`);
-			expect(start, `${stage}: stage command not found`).toBeGreaterThan(0);
+			// The stage spawns through the lib (measured below), WITH the run's scratch root.
+			const start = src.indexOf(
+				`runDaemonStage('publication/${stage}', daemonStageEnv(daemonRoot()))`,
+			);
+			expect(start, `${stage}: stage call not found`).toBeGreaterThan(0);
 			const body = src.slice(start, src.indexOf('results.push', start) + 120);
 			expect(body, stage).toContain('judgeBunTestRun(r.exitCode, text)');
 			expect(body, stage).toContain('ok: verdict.ok');
 		}
+		// No daemon stage spawns on its own any more (one would carry no run root).
+		expect(src).not.toMatch(/\$`bash -c "cd publication\//);
 		// In CODE (comment lines dropped), a `(\d+) pass|fail` regex literal must be
 		// line-anchored (`^…$`) — the summary shape, not a substring of the log.
 		const code = src
@@ -128,4 +135,35 @@ describe('verify.ts daemon stages — judged on the runner, not on a log line', 
 		expect(tallies.length).toBeGreaterThan(0); // runTestFiles' anchored pass regex: the scan sees code
 		for (const t of tallies) expect(t.startsWith('^') && t.endsWith('$'), t).toBe(true);
 	});
+	/**
+	 * THE RUN ROOT REACHES THE SUITE (scripts/lib/daemon_stage.ts). The stage the verify run
+	 * spawns is run here for real — `cd <pkg> && bunx tsc --noEmit && bun test` — against a
+	 * scratch package (a local no-op `tsc`, so bunx needs no network) whose suite prints the
+	 * variable it RECEIVED: the spawned environment is what is asserted. Control: the same
+	 * stage without daemonStageEnv carries no root (an ambient one is stripped first).
+	 */
+	test('the daemon stage hands the suite this verify run’s root (DEDALO_SUITE_RUN_ROOT), measured in the spawned process', async () => {
+		const pkg = scratchDir('verify_daemon_stage', { realpath: true });
+		scratch.push(pkg);
+		mkdirSync(join(pkg, 'node_modules', '.bin'), { recursive: true });
+		writeFileSync(join(pkg, 'node_modules', '.bin', 'tsc'), '#!/bin/sh\nexit 0\n');
+		chmodSync(join(pkg, 'node_modules', '.bin', 'tsc'), 0o755);
+		writeFileSync(
+			join(pkg, 'env.test.ts'),
+			`import { expect, test } from 'bun:test';\ntest('env', () => { console.log('SEEN_ROOT=' + (process.env.${SUITE_RUN_ROOT_VAR} ?? '(unset)')); expect(1).toBe(1); });\n`,
+		);
+		const base = Object.fromEntries(
+			Object.entries(process.env).filter(([key]) => key !== SUITE_RUN_ROOT_VAR),
+		);
+		const root = '/verify/run/root-under-test';
+		const seen = (text: string) => [...text.matchAll(/^SEEN_ROOT=(.*)$/gm)].map((m) => m[1]);
+
+		const run = await runDaemonStage(pkg, daemonStageEnv(root, base));
+		expect(judgeBunTestRun(run.exitCode, run.text).ok, run.text).toBe(true);
+		expect(seen(run.text)).toEqual([root]);
+
+		const control = await runDaemonStage(pkg, base);
+		expect(judgeBunTestRun(control.exitCode, control.text).ok, control.text).toBe(true);
+		expect(seen(control.text)).toEqual(['(unset)']);
+	}, 60_000);
 });

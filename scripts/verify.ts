@@ -35,8 +35,10 @@ import { $ } from 'bun';
 import { removeScratchDir } from '../test/helpers/scratch_dir.ts';
 // One scratch root per verify run for the daemon suites (two lanes' verify in one tree used
 // to share <package>/.test-tmp and wipe each other's roots): test/helpers/suite_run_root.ts.
-import { makeRunRoot, SUITE_RUN_ROOT_VAR } from '../test/helpers/suite_run_root.ts';
+import { makeRunRoot } from '../test/helpers/suite_run_root.ts';
 import { judgeBunTestRun } from './lib/bun_test_verdict.ts';
+// The daemon stage's spawn lives in a lib so a gate can measure the env it hands the suite.
+import { daemonStageEnv, runDaemonStage } from './lib/daemon_stage.ts';
 // The neighbour selector lives in a lib so a gate can exercise it — verify.ts
 // runs on import and cannot itself be imported (scripts/lib/neighbour_tests.ts).
 import { neighbourTests } from './lib/neighbour_tests.ts';
@@ -673,9 +675,9 @@ async function runTestFiles(name: string, files: string[], forgiven?: Set<string
 // removed before the verdict. Each suite takes its own subdirectory of it (its test preload reads
 // SUITE_RUN_ROOT_VAR), so a second verify running in the same tree has other roots entirely.
 let daemonRunRoot: string | null = null;
-function daemonStageEnv(): Record<string, string | undefined> {
+function daemonRoot(): string {
 	daemonRunRoot ??= makeRunRoot('verify_run');
-	return { ...process.env, [SUITE_RUN_ROOT_VAR]: daemonRunRoot };
+	return daemonRunRoot;
 }
 
 // ---------------------------------------------------------------------------
@@ -768,11 +770,8 @@ if (runTests) {
 	// scripts/ci/hermetic.sh daemon_gate().
 	if (changed.some((f) => f.startsWith('publication/site_builder/'))) {
 		banner('site_builder (tsc + bun test in publication/site_builder)');
-		const r = await $`bash -c "cd publication/site_builder && bunx tsc --noEmit && bun test 2>&1"`
-			.env(daemonStageEnv())
-			.quiet()
-			.nothrow();
-		const text = r.stdout.toString() + r.stderr.toString();
+		const r = await runDaemonStage('publication/site_builder', daemonStageEnv(daemonRoot()));
+		const text = r.text;
 		console.log(text.split('\n').slice(-6).join('\n'));
 		// The runner's verdict (exit code + bun's summary block), never a regex over
 		// the log: a test that prints `reloading apache2 failed` is not a failure.
@@ -789,11 +788,8 @@ if (runTests) {
 	// timeout (test_timeout_tripwire DAEMON_EXEMPT names this site).
 	if (changed.some((f) => f.startsWith('publication/host_agent/'))) {
 		banner('host_agent (tsc + bun test in publication/host_agent)');
-		const r = await $`bash -c "cd publication/host_agent && bunx tsc --noEmit && bun test 2>&1"`
-			.env(daemonStageEnv())
-			.quiet()
-			.nothrow();
-		const text = r.stdout.toString() + r.stderr.toString();
+		const r = await runDaemonStage('publication/host_agent', daemonStageEnv(daemonRoot()));
+		const text = r.text;
 		console.log(text.split('\n').slice(-6).join('\n'));
 		// The runner's verdict (exit code + bun's summary block), never a regex over
 		// the log: a test that prints `reloading apache2 failed` is not a failure.

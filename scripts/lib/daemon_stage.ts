@@ -1,0 +1,48 @@
+/**
+ * scripts/verify.ts's DAEMON STAGE — one isolated package's `tsc + bun test`, run with the
+ * verify run's scratch root in its environment.
+ *
+ * WHY A LIB. verify.ts runs on import, so a gate cannot call its stages; the spawn lives here
+ * and verify.ts calls it for each daemon package (publication/site_builder,
+ * publication/host_agent). The gate (test/unit/verify_bun_test_verdict.test.ts) runs THIS
+ * function against a scratch package whose suite prints the variable it received — the
+ * spawned environment is measured, not the spelling — and a source leg holds verify.ts to
+ * calling it for both packages with daemonStageEnv.
+ *
+ * The root itself is test/helpers/suite_run_root.ts's: each package's test preload reads
+ * SUITE_RUN_ROOT_VAR and takes `<root>/<package>` as its own, so two verify runs in one tree
+ * never share a scratch tree.
+ */
+
+import { $ } from 'bun';
+import { SUITE_RUN_ROOT_VAR } from '../../test/helpers/suite_run_root.ts';
+
+export interface DaemonStageRun {
+	readonly exitCode: number;
+	/** stdout + stderr, for the judge (scripts/lib/bun_test_verdict.ts). */
+	readonly text: string;
+}
+
+/** The stage's environment: the caller's, with this verify run's scratch root named. */
+export function daemonStageEnv(
+	runRoot: string,
+	base: Record<string, string | undefined> = process.env,
+): Record<string, string | undefined> {
+	return { ...base, [SUITE_RUN_ROOT_VAR]: runRoot };
+}
+
+/**
+ * `cd <packageDir> && bunx tsc --noEmit && bun test`, stderr folded in, under `env`. The
+ * directory rides as a positional argument (`$1`), never spliced into the script text.
+ */
+export async function runDaemonStage(
+	packageDir: string,
+	env: Record<string, string | undefined>,
+): Promise<DaemonStageRun> {
+	const r =
+		await $`bash -c ${'cd "$1" && bunx tsc --noEmit && bun test 2>&1'} daemon_stage ${packageDir}`
+			.env(env)
+			.quiet()
+			.nothrow();
+	return { exitCode: r.exitCode, text: r.stdout.toString() + r.stderr.toString() };
+}
