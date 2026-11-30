@@ -27,6 +27,7 @@ import {
 	type SearchStoreStampObservation,
 	writeSearchStoreStamp,
 } from '../../src/core/db/db_assets.ts';
+import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import type { ImportReportItem } from '../../src/core/tools/register.ts';
 import {
@@ -35,7 +36,6 @@ import {
 	runAncillaryPhase,
 	runMovedMirrors,
 } from '../../src/core/update/run/ancillary.ts';
-import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import {
 	createRunJournal,
 	failureSentence,
@@ -409,7 +409,10 @@ describe('a mirror sweep whose recompute THREW (RCX-106 consumer)', () => {
 			message: 'raw',
 			publicMessage: 'operator detail',
 		});
-		const publicCode = new DedaloError('update.failed', { message: 'raw', publicMessage: 'vetted' });
+		const publicCode = new DedaloError('update.failed', {
+			message: 'raw',
+			publicMessage: 'vetted',
+		});
 		const [operatorSentence, publicSentence] = await quietly(async () => [
 			failureSentence('where', operator),
 			failureSentence('where', publicCode),
