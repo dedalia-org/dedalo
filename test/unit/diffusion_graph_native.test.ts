@@ -530,6 +530,37 @@ describe('walkDiffusionTargets — address materialization', () => {
 	});
 });
 
+describe('walkDiffusionTargets — one owner section per table (RCX-056/066)', () => {
+	test('a node relating TWO sections targets only the FIRST (the one the runner publishes)', async () => {
+		const graph = makeGraph([
+			{ tipo: 'D', model: 'diffusion_domain' },
+			{ tipo: 'E', parent: 'D', model: 'diffusion_element', properties: SQL_ELEMENT },
+			{ tipo: 'DB', parent: 'E', model: 'database', term: t('web_a') },
+			{ tipo: 'T', parent: 'DB', model: 'table', term: t('people'), relations: ['sec1', 'sec2'] },
+			{ tipo: 'sec1', model: 'section' },
+			{ tipo: 'sec2', model: 'section' },
+		]);
+		const map = await walkDiffusionTargets(graph, 'D');
+		expect(map.get('sec1')?.map((target) => target.table_name)).toEqual(['people']);
+		expect(map.has('sec2')).toBe(false);
+	});
+
+	test('two table nodes of one name for two sections: both targets are marked shared_with', async () => {
+		const graph = makeGraph([
+			{ tipo: 'D', model: 'diffusion_domain' },
+			{ tipo: 'E', parent: 'D', model: 'diffusion_element', properties: SQL_ELEMENT },
+			{ tipo: 'DB', parent: 'E', model: 'database', term: t('web_a') },
+			{ tipo: 'T1', parent: 'DB', model: 'table', term: t('people'), relations: ['sec1'] },
+			{ tipo: 'T2', parent: 'DB', model: 'table', term: t('people'), relations: ['sec2'] },
+			{ tipo: 'sec1', model: 'section' },
+			{ tipo: 'sec2', model: 'section' },
+		]);
+		const map = await walkDiffusionTargets(graph, 'D');
+		expect(map.get('sec1')?.[0]?.shared_with).toEqual(['sec2']);
+		expect(map.get('sec2')?.[0]?.shared_with).toEqual(['sec1']);
+	});
+});
+
 describe('walkDiffusionTargets — element type', () => {
 	test('properties.diffusion.type drives the type; a missing/empty one is "unknown"', async () => {
 		const build = (properties: Record<string, unknown> | null): DiffusionGraph =>

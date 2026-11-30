@@ -68,6 +68,14 @@ export interface DiffusionSqlTarget {
 	 * target is confirmed only when they are. Absent = none.
 	 */
 	global_tables?: string[];
+	/**
+	 * RCX-056/066: the OTHER sections whose targets name this same (database,
+	 * table). A source table has no section_tipo column — its rows are keyed
+	 * (section_id, lang) only — so its ids cannot be attributed to one section:
+	 * no delete, reconcile or marker rebuild may act on it (the compile refuses
+	 * the shape; this marks what an uncompiled ontology still says). Absent = sole owner.
+	 */
+	shared_with?: string[];
 }
 
 /** One media-index publication target (PHP resolve_media_index_targets). */
@@ -414,22 +422,69 @@ interface TargetHit {
 	globalTables: string[];
 }
 
-/** The hits a node under an element contributes: one per section it relates to. */
+/**
+ * The hit a node under an element contributes: its FIRST related section only
+ * (RCX-066) — the section the runner publishes through it (plan/virtual_tree.ts
+ * getSectionsForElement takes `relatedSections[0]`). A second related section
+ * was never written there; emitting it made the delete door and the media-index
+ * rebuild act on another section's rows under its ids.
+ */
 async function sectionHitsOf(
 	graph: DiffusionGraph,
 	node: { tipo: string; realTipo: string | null; model: string; label: string | null },
 	element: ElementContext,
 ): Promise<TargetHit[]> {
-	const sections = await relatedSections(graph, node.tipo, node.realTipo);
-	if (sections.length === 0) return [];
+	const [section] = await relatedSections(graph, node.tipo, node.realTipo);
+	if (section === undefined) return [];
 	const globalTables = await globalTablesOfNode(graph, node.tipo, node.realTipo);
-	return sections.map((section) => ({
-		section,
-		element,
-		table: node.label,
-		tableIsAlias: node.model === 'table_alias',
-		globalTables,
-	}));
+	return [
+		{
+			section,
+			element,
+			table: node.label,
+			tableIsAlias: node.model === 'table_alias',
+			globalTables,
+		},
+	];
+}
+
+/** The (database, table) a SOURCE-table target writes, or null (file type / unaddressed). */
+function sourceTableKey(target: DiffusionSqlTarget): string | null {
+	if (target.type !== 'sql' && target.type !== 'socrata') return null;
+	if (target.database_name === '' || target.table_name === '') return null;
+	return `${target.database_name}|${target.table_name}`;
+}
+
+/**
+ * RCX-056/066: mark every source-table target whose (database, table) more
+ * than one section claims — `shared_with` names the others. ONE rule, read by
+ * every consumer that would attribute a table's ids to one section.
+ */
+export function markSharedSourceTables(map: ReadonlyMap<string, DiffusionSqlTarget[]>): void {
+	const owners = sourceTableOwners(map);
+	for (const [section, list] of map) {
+		for (const target of list) {
+			const set = owners.get(sourceTableKey(target) ?? '');
+			if (set === undefined || set.size < 2) continue;
+			target.shared_with = [...set].filter((other) => other !== section).sort();
+		}
+	}
+}
+
+/** (database|table) → the sections whose source-table targets name it. */
+function sourceTableOwners(
+	map: ReadonlyMap<string, readonly DiffusionSqlTarget[]>,
+): Map<string, Set<string>> {
+	const owners = new Map<string, Set<string>>();
+	for (const [section, list] of map) {
+		for (const key of list.map(sourceTableKey)) {
+			if (key === null) continue;
+			const set = owners.get(key) ?? new Set<string>();
+			set.add(section);
+			owners.set(key, set);
+		}
+	}
+	return owners;
 }
 
 /** Add one hit to the per-section target map (dedup by element + db|table; globals merged). */
@@ -469,7 +524,9 @@ function materializeHit(map: Map<string, DiffusionSqlTarget[]>, hit: TargetHit):
 
 /**
  * Per-section publish targets: every virtual node under a diffusion element
- * that relates to a section becomes a target — the pair (database node label
+ * becomes a target of its FIRST related section (the one the runner publishes
+ * through it; RCX-066), and a (database, table) more than one section claims
+ * is marked `shared_with` (RCX-056) — the pair (database node label
  * under the element, the node's own label) is the published table address.
  * File-based types (rdf/xml/markdown) come out with empty db/table.
  *
@@ -536,6 +593,7 @@ export async function walkDiffusionTargets(
 	// materialize (database labels resolved after the full walk), dedup per
 	// section by db|table
 	for (const hit of pending) materializeHit(map, hit);
+	markSharedSourceTables(map);
 	return map;
 }
 
