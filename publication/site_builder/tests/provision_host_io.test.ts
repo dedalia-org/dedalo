@@ -22,9 +22,10 @@
  */
 
 import { describe, test, expect, afterEach } from 'bun:test';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { SCRATCH_ROOT } from './fixtures/instance';
+import * as applyModule from '../src/provision/apply';
 import { hostIo } from '../src/provision/apply';
 
 /** This gate's own corner, outside every root, so no reset walks over it. */
@@ -90,6 +91,106 @@ describe('the file writer', () => {
     expect(() => hostIo().writeFile(path, 'x', 0o644)).toThrow();
     expect(existsSync(join(GATE_DIR, 'no-such-directory'))).toBe(false);
     expect(readdirSync(GATE_DIR)).toEqual([]);
+  });
+});
+
+/**
+ * RCX-113 — ROOT WRITES THROUGH NOTHING A DIRECTORY'S OWNER PLANTED.
+ *
+ * `provision apply` is root, and three of the directories it writes a marker into are NOT
+ * root's: the workspaces root and every webspace are the daemon's (the agent identities can
+ * write the first too). The old writer created `.<name>.dedalo-provision.<pid>.tmp` with a plain
+ * `writeFileSync` (O_CREAT|O_TRUNC, links followed) and then `chmod`ed that PATH: whoever owned
+ * the directory planted a symlink at that name — the pid is a small range, or read from /proc —
+ * and root truncated the link's target, wrote `<instance>\n` over it and set it 0644.
+ * /etc/shadow, a sudoers file, any root credential.
+ *
+ * The law now: the temporary's name is 128 random bits; it is opened O_CREAT|O_EXCL|O_NOFOLLOW,
+ * so a name that exists — a file, a link, a dangling link — is a refusal and is never opened;
+ * the mode is set on the HANDLE; and `chmod` opens its path O_NOFOLLOW and sets the mode on the
+ * handle too, so a directory swapped for a link after it was looked at is refused, not followed.
+ */
+describe('RCX-113: a planted link is never written or chmodded through', () => {
+  const VICTIM_BODY = 'root:$6$a-credential-root-must-keep\n';
+
+  /** A file standing for /etc/shadow: outside the written directory, 0600. */
+  function victim(): string {
+    const path = join(dir(), 'victim-outside');
+    writeFileSync(path, VICTIM_BODY, { mode: 0o600 });
+    chmodSync(path, 0o600);
+    return path;
+  }
+
+  function owned(): string {
+    const path = join(dir(), 'daemon-owned-root');
+    mkdirSync(path, { recursive: true });
+    return path;
+  }
+
+  test("a link at the old writer's temporary name is not followed: the target keeps its bytes and its mode", () => {
+    const target = victim();
+    const root = owned();
+    const marker = join(root, '.dedalo_site_builder_instance');
+    // The plant: every name the pid-derived scheme could produce for THIS process.
+    // (`.<basename>…`, and the marker's own name starts with a dot.)
+    symlinkSync(target, join(root, `..dedalo_site_builder_instance.dedalo-provision.${process.pid}.tmp`));
+    hostIo().writeFile(marker, 'myinstance\n', 0o644);
+    expect(readFileSync(target, 'utf8')).toBe(VICTIM_BODY);
+    expect(statSync(target).mode & 0o7777).toBe(0o600);
+    expect(lstatSync(marker).isFile()).toBe(true);
+    expect(readFileSync(marker, 'utf8')).toBe('myinstance\n');
+  });
+
+  test('chmod never follows a link: a path swapped for one is refused and the target keeps its mode', () => {
+    const target = victim();
+    const link = join(owned(), 'swapped-after-the-look');
+    symlinkSync(target, link);
+    expect(() => hostIo().chmod(link, 0o644)).toThrow(/symlink|link/);
+    expect(statSync(target).mode & 0o7777).toBe(0o600);
+    // …and it still does its job on what is really there: a file, a directory.
+    const file = join(owned(), 'a-file');
+    writeFileSync(file, 'x', { mode: 0o600 });
+    hostIo().chmod(file, 0o640);
+    expect(statSync(file).mode & 0o7777).toBe(0o640);
+    const directory = join(owned(), 'a-directory');
+    mkdirSync(directory, { mode: 0o700 });
+    hostIo().chmod(directory, 0o2750);
+    expect(statSync(directory).mode & 0o7777).toBe(0o2750);
+  });
+
+  test('the temporary is created EXCLUSIVELY: a name that already exists — file, link, dangling link — is refused, never opened', () => {
+    const write = (applyModule as unknown as { writeFileAtomic: (path: string, body: string, mode: number, temporary?: string) => void }).writeFileAtomic;
+    expect(typeof write).toBe('function');
+    const target = victim();
+    const root = owned();
+    const marker = join(root, 'marker');
+    const plants: readonly (readonly [string, (at: string) => void])[] = [
+      ['a link to a file', at => symlinkSync(target, at)],
+      ['a dangling link', at => symlinkSync(join(dir(), 'created-by-root-nowhere'), at)],
+      ['a regular file', at => writeFileSync(at, 'planted', { mode: 0o666 })],
+    ];
+    for (const [name, plant] of plants) {
+      const temporary = join(root, `.planted-${name.replace(/ /g, '-')}`);
+      plant(temporary);
+      expect(() => write(marker, 'myinstance\n', 0o644, temporary)).toThrow(/EEXIST/);
+      // Not ours, so not removed either: what was planted is still exactly what was planted.
+      expect(lstatSync(temporary).isSymbolicLink() || readFileSync(temporary, 'utf8') === 'planted').toBe(true);
+      expect(existsSync(marker)).toBe(false);
+    }
+    expect(readFileSync(target, 'utf8')).toBe(VICTIM_BODY);
+    expect(statSync(target).mode & 0o7777).toBe(0o600);
+    expect(existsSync(join(dir(), 'created-by-root-nowhere'))).toBe(false);
+  });
+
+  test('the temporary name cannot be guessed: 128 random bits, no pid, a new one every time', () => {
+    const nameFor = (applyModule as unknown as { temporaryNameFor: (path: string) => string }).temporaryNameFor;
+    expect(typeof nameFor).toBe('function');
+    const names = new Set(Array.from({ length: 64 }, () => nameFor('/srv/site_builder/workspaces/.marker')));
+    expect(names.size).toBe(64);
+    for (const name of names) {
+      expect(name).toMatch(/^\/srv\/site_builder\/workspaces\/\.\.marker\.dedalo-provision\.[0-9a-f]{32}\.tmp$/);
+      expect(name).not.toContain(`.${process.pid}.`);
+    }
   });
 });
 

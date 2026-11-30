@@ -51,10 +51,10 @@
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import {
-  chmodSync,
   closeSync,
   constants as FS,
   existsSync,
+  fchmodSync,
   fstatSync,
   lstatSync,
   mkdirSync,
@@ -1044,6 +1044,79 @@ export function readRegularFile(path: string): string | null {
   }
 }
 
+/**
+ * THE TEMPORARY BESIDE `path` (RCX-113): 128 random bits, never the pid. The provisioner is
+ * root and three of the directories it writes into are not root's (the workspaces root, every
+ * webspace: the daemon's, and the agent identities can write the first). A name their owner can
+ * compute — the pid is a small range, and readable in /proc — is a name they plant a link at.
+ */
+export function temporaryNameFor(path: string): string {
+  return join(dirname(path), `.${basename(path)}.dedalo-provision.${randomBytes(16).toString('hex')}.tmp`);
+}
+
+/**
+ * WRITE SOMEWHERE ELSE, THEN RENAME — THROUGH NOTHING THE DIRECTORY'S OWNER PLANTED (RCX-113).
+ *
+ * The temporary is opened `O_CREAT|O_EXCL|O_NOFOLLOW`: the name must not exist. A file, a link
+ * or a dangling link standing there is `EEXIST` and is never opened, never truncated, never
+ * removed (it is not ours). The old writer was `writeFileSync` (`O_CREAT|O_TRUNC`, links
+ * followed) plus `chmod` on the PATH: a link planted at the predictable name made root truncate
+ * and re-mode whatever it pointed at — /etc/shadow, a sudoers file. The mode is set on the
+ * HANDLE (`fchmod`: creation honours the umask), the bytes go through the handle, and only then
+ * is the name renamed over `path`. What the owner of the directory can still do after the
+ * exclusive create — unlink or swap OUR temporary — moves names inside a directory that is
+ * theirs anyway; no byte and no mode of root's ever lands outside the inode root created.
+ */
+export function writeFileAtomic(path: string, body: string, mode: number, temporary: string = temporaryNameFor(path)): void {
+  const fd = openSync(temporary, FS.O_WRONLY | FS.O_CREAT | FS.O_EXCL | FS.O_NOFOLLOW, mode);
+  try {
+    try {
+      fchmodSync(fd, mode);
+      writeFileSync(fd, body, { encoding: 'utf8' });
+    } finally {
+      closeSync(fd);
+    }
+    renameSync(temporary, path);
+  } catch (error) {
+    try {
+      unlinkSync(temporary);
+    } catch {
+      // Already gone. Nothing to clean up, and nothing to say.
+    }
+    throw error;
+  }
+}
+
+/**
+ * `chmod` THAT NEVER FOLLOWS A LINK (RCX-113). `chmodSync(path)` follows one, and every caller
+ * looks first (`stat` says "a directory", "not a symlink") and sets the mode after: a directory
+ * its owner swaps for a link in between had root re-mode the link's target. So the path is
+ * OPENED `O_NOFOLLOW` (a link is ELOOP: a refusal), proved a regular file or a directory ON THE
+ * HANDLE, and the mode is set on that handle. `O_NONBLOCK`: a FIFO planted there opens at once
+ * and is then refused, instead of hanging the root CLI.
+ */
+export function chmodNoFollow(path: string, mode: number): void {
+  let fd: number;
+  try {
+    fd = openSync(path, FS.O_RDONLY | FS.O_NOFOLLOW | FS.O_NONBLOCK);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code ?? 'error';
+    throw new Error(
+      `apply: chmod '${path}' refused (${code}): it is a symlink, or cannot be opened without following one. ` +
+        'A mode is only ever set on the file or directory that is really there.',
+    );
+  }
+  try {
+    const entry = fstatSync(fd);
+    if (!entry.isFile() && !entry.isDirectory()) {
+      throw new Error(`apply: chmod '${path}' refused: it is neither a regular file nor a directory.`);
+    }
+    fchmodSync(fd, mode);
+  } finally {
+    closeSync(fd);
+  }
+}
+
 /** Everything here is the boring implementation; the decisions are all in `apply`. */
 export function hostIo(): ProvisionIo {
   return {
@@ -1060,20 +1133,7 @@ export function hostIo(): ProvisionIo {
      * never readable through a wider mode than §3 allows, not even briefly.
      */
     writeFile(path: string, body: string, mode: number): void {
-      const temporary = join(dirname(path), `.${basename(path)}.dedalo-provision.${process.pid}.tmp`);
-      try {
-        writeFileSync(temporary, body, { encoding: 'utf8', mode });
-        // `writeFileSync` honours the umask on creation, so the mode is asserted explicitly.
-        chmodSync(temporary, mode);
-        renameSync(temporary, path);
-      } catch (error) {
-        try {
-          unlinkSync(temporary);
-        } catch {
-          // It may never have been created. Nothing to clean up, and nothing to say.
-        }
-        throw error;
-      }
+      writeFileAtomic(path, body, mode);
     },
     symlink(path: string, target: string): void {
       symlinkSync(target, path);
@@ -1091,7 +1151,7 @@ export function hostIo(): ProvisionIo {
       }
     },
     chmod(path: string, mode: number): void {
-      chmodSync(path, mode);
+      chmodNoFollow(path, mode);
     },
     rename(from: string, to: string): void {
       renameSync(from, to);
