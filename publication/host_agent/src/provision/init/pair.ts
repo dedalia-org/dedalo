@@ -132,7 +132,7 @@ export function pairDeniedReason(text: string, invocation: Pick<PairInvocation, 
   if (!fapolicydActive) {
     return `the work system's Bun (${invocation.bun}) was denied a file of ${invocation.checkout} (EPERM, 'Operation not permitted') — not a network problem: the account ${invocation.user} cannot read or run it (a file mode, a noexec mount); safe to re-run once fixed`;
   }
-  return `fapolicyd denied the work system's Bun (${invocation.bun}) its checkout ${invocation.checkout} (EPERM, 'Operation not permitted') — not a network problem: no Dédalo rule file lets that Bun run and open it. Write ${fapolicydRulesPath(workRulesName(invocation.user))} with the commands of the item host.fapolicyd_work (run provision init again to see them), then run init again; the pairing is safe to re-run`;
+  return `fapolicyd denied the work system's Bun (${invocation.bun}) its checkout ${invocation.checkout} (EPERM, 'Operation not permitted') — not a network problem: no Dédalo rule file lets that Bun run and open it. Write ${fapolicydRulesPath(workRulesName(invocation.user))} with the commands of the item host.fapolicyd_work (run provision init again to see them: they are listed under it even when you answered 'leave it' before; --decide host.fapolicyd_work=manual asks again), then run init again; the pairing is safe to re-run`;
 }
 /** The pairing CLI's two slot refusals (scripts/publication_host_pair.ts assertSlot). */
 export const ALREADY_REGISTERED = /already registered\. Use `replace`/;

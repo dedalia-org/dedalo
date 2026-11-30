@@ -10,7 +10,9 @@
 import { describe, expect, test } from 'bun:test';
 import { fapolicydRulesCover, judgeRuntimeDir, type RootOnlyRuntime, renderFapolicydRules } from '../src/provision/fapolicyd_rules';
 import { stamp } from '../src/provision/hash';
+import { answerFingerprint, withKeptAnswer } from '../src/provision/init/answers_kept';
 import { parseInitArgs } from '../src/provision/init/args';
+import { pairDeniedReason } from '../src/provision/init/pair';
 import type { ComparedItem } from '../src/provision/init/compare';
 import {
   accountsAfterEngineGroup,
@@ -1605,5 +1607,44 @@ describe('host.fapolicyd_work: which rule file is printed, and for which Bun (re
     expect([...written(mixed).keys()]).toEqual(['/etc/fapolicyd/rules.d/42-dedalo-work-museum_b.rules']);
     expect([...written(mixed).values()].join('')).not.toContain('/home/dedalo');
     expect(mixed.facts.join('\n')).toMatch(/no rule is printed for the Bun at \/home\/dedalo/);
+  });
+});
+
+// Review 2c8d3d9bb9 F6: the operator answered "leave it" to host.fapolicyd_work; the pairing then
+// failed with EPERM and init said "…with the commands of the item host.fapolicyd_work (run
+// provision init again to see them)" — and the re-run showed the item as right with NO command.
+describe('a kept "leave it" still shows the commands a later message sends the operator back for (review 2c8d3d9bb9 F6)', () => {
+  const asked = () => run({ facts: { ...elHost(), fapolicyd: FAPOLICYD } }).get('host.fapolicyd_work') as ComparedItem;
+  const keptAs = (row: ComparedItem, option: string) => withKeptAnswer(row, new Map([[row.id, { option, fingerprint: answerFingerprint(row) }]]));
+
+  test('host.fapolicyd_work left as it is: listed as right, nothing asked — and every command is still there, said to be for reference', () => {
+    const row = asked();
+    expect(row.commands.length).toBeGreaterThan(0);
+    const kept = keptAs(row, 'skip') as ComparedItem;
+    expect([kept.list, kept.options, kept.defaultOption, kept.blocking]).toEqual(['right', undefined, undefined, false]);
+    expect(kept.commands).toEqual(row.commands);
+    expect(kept.facts.at(-1)).toMatch(/shown for reference, not asked, and init runs none of them/);
+    expect(kept.facts.join('\n')).toContain('--decide host.fapolicyd_work=<manual | skip>');
+    // What the pairing's denial tells the operator to look for IS on the re-run's screen.
+    const reason = pairDeniedReason('error: EPERM reading x', { bun: '/opt/dedalo/bun/bin/bun', checkout: '/opt/dedalo/master_dedalo', user: 'dedalo' }, true) as string;
+    expect(reason).toContain('the commands of the item host.fapolicyd_work (run provision init again to see them');
+    const file = /Write (\S+) with the commands/.exec(reason)?.[1] as string;
+    expect(kept.commands.some(command => command.includes(`cat > ${file} <<`))).toBe(true);
+    expect(reason).toContain('--decide host.fapolicyd_work=manual');
+  });
+
+  test('every optional decision that offers "leave it" keeps its commands when kept; an item without commands gains no line about them', () => {
+    const { items } = run({ facts: { ...elHost(), fapolicyd: FAPOLICYD } });
+    const skippable = items.filter(row => row.list === 'decision' && row.optional && (row.options ?? []).some(option => option.resolves === 'skip'));
+    expect(skippable.length).toBeGreaterThan(1);
+    for (const row of skippable) {
+      const kept = keptAs(row, 'skip') as ComparedItem;
+      expect(kept.commands, row.id).toEqual(row.commands);
+      expect(kept.facts.some(fact => fact.includes('shown for reference')), row.id).toBe(row.commands.length > 0);
+    }
+    // Never kept: a by-hand answer, a changed decision.
+    const row = asked();
+    expect(keptAs(row, 'manual')).toBeNull();
+    expect(withKeptAnswer(row, new Map([[row.id, { option: 'skip', fingerprint: 'another' }]]))).toBeNull();
   });
 });

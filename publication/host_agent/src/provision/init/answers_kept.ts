@@ -11,6 +11,12 @@
  * `{ name: <item id>, outcome: <option id>, sha: <fingerprint> }` — keys of the journal's closed
  * grammar). The LAST record for an item is the one read.
  *
+ * WHAT A KEPT ITEM STILL SHOWS (review 2c8d3d9bb9 F6): its COMMANDS. "Leave it" does not make
+ * them wrong — a later failure sends the operator back here for them (pair.ts pairDeniedReason:
+ * "the commands of the item host.fapolicyd_work (run provision init again to see them)"), and an
+ * item that had dropped them answered that with nothing. They are printed under the item as
+ * information; nothing is asked, and init runs none of them.
+ *
  * WHEN IT STOPS HOLDING: the fingerprint is the decision as it was put — its title, facts,
  * commands and options. Anything the host shows differently (another log file, another reason)
  * is another decision: it is asked again. `--decide <id>=…` always asks init to decide again.
@@ -87,8 +93,13 @@ export function withKeptAnswer<T extends Item>(
 		facts: [
 			...item.facts,
 			`left as it is: "${label}" is what you answered in an earlier run, and nothing about it changed since. To decide again: --decide ${item.id}=<${ids}>`,
+			...(item.commands.length === 0
+				? []
+				: [
+						'the commands below are the ones that answer would have had you run: shown for reference, not asked, and init runs none of them',
+					]),
 		],
-		commands: [],
+		commands: [...item.commands],
 		options: undefined,
 		defaultOption: undefined,
 		blocking: false,
