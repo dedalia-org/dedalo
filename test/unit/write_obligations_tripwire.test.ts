@@ -1273,11 +1273,6 @@ const BARE_DELETE_CALLERS: Record<string, { fns: string[]; reason: string }> = {
 		reason:
 			'force_to_create: rebuildHierarchy’s deliberate TLD teardown (owned case-1 hierarchies only, classifyHierarchyRebuild) — it removes the WHOLE provisioned tree, so a children refusal would refuse it by construction; the same teardown the door’s own registry cascade runs without a per-record Activity row.',
 	},
-	'tools/tool_time_machine/server/bulk_revert_records.ts': {
-		fns: ['deleteIfSafe'],
-		reason:
-			'D2 of a bulk revert: the delete of a record the reverted run BORE, under the revert’s bulk id and a LOCKED precondition (foreign value / referenced) the door carries neither of. `referenced` subsumes the children refusal (a child’s parent locator is an inverse reference: kept); its audit is the role-4 TM twin under the bulk id, as for every key the revert writes (none writes an Activity row); it calls the revocation seam itself; the door’s security-cache clear is the engine’s own (deleteSectionRecord’s fireSaveEvent → the dd128/dd234 data listeners of the permissions/projects/principal caches).',
-	},
 };
 
 describe('S. spelling checks (source text — labelled, not proof)', () => {
@@ -1347,7 +1342,8 @@ describe('S. spelling checks (source text — labelled, not proof)', () => {
 		const declared = Object.fromEntries(
 			Object.entries(BARE_DELETE_CALLERS).map(([file, row]) => [file, [...row.fns].sort()]),
 		);
-		expect(Object.keys(derived).length).toBeGreaterThanOrEqual(5);
+		// floor 4 since RCX-143 (79cbf83c4d): the bulk revert's D2 delete goes through the door
+		expect(Object.keys(derived).length).toBeGreaterThanOrEqual(4);
 		expect(derived).toEqual(declared);
 		for (const [file, row] of Object.entries(BARE_DELETE_CALLERS)) {
 			expect(row.reason.length, `${file}: the reason is too short to be a reason`).toBeGreaterThan(
