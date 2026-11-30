@@ -345,6 +345,8 @@ stages for the listing go in a directory of their own and are removed when the l
 (an earlier run's stage is left as it was), and so is the directory of the instance when the
 listing made it. Where fapolicyd runs and has to be told about that Bun, the rule file is put
 back as it was and fapolicyd is restarted again to read it — both said as they happen.
+It still asks you to confirm the source's digest (or the kit's sha256) first, as every run does:
+the listing runs that code as root. The question says so, and that the listing changes nothing.
 
 Something only you can do (a missing package such as `polkitd`, a missing virtual host) stops
 the run **before its first question**: init checks those first, so no answer is asked for and

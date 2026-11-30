@@ -824,6 +824,11 @@ main() {
   for _arg in "$@"; do
     [ "$_arg" != --questions ] || QUESTIONS=1
   done
+  # What the kit's or the source's confirmation says the code does: --questions runs it as root too
+  # (so it is still asked), only to list the questions — and the run changes nothing (C9 #7).
+  AS_ROOT='will run as root'
+  [ -z "$QUESTIONS" ] ||
+    AS_ROOT='will run as root to list the questions; it changes nothing on this host (what it stages is removed when it ends)'
   if [ -n "$KIT" ]; then
     [ -z "$SOURCE" ] || die '--kit and --source are exclusive (the kit IS the source)'
     [ -z "$DRAFT" ] || die '--kit carries its draft: drop --draft (or build a new kit from the draft you want)'
@@ -914,7 +919,7 @@ main() {
       [ "$KIT_SHA_GIVEN" = "$KIT_SHA" ] ||
         die "the kit $KIT has sha256 $KIT_SHA, not the --kit-sha256 $KIT_SHA_GIVEN the work host printed: refusing it (nothing was extracted)"
     elif [ -t 0 ] && [ -t 1 ]; then
-      confirm_terminal "Kit $KIT (sha256 $KIT_SHA): compare it with the sha256 the work host printed. Its code will run as root. Continue? [y/N] " ||
+      confirm_terminal "Kit $KIT (sha256 $KIT_SHA): compare it with the sha256 the work host printed. Its code $AS_ROOT. Continue? [y/N] " ||
         die 'declined: nothing was extracted'
     else
       die "not a terminal: confirm the kit with --kit-sha256 <the sha256 the work host printed> (this file is $KIT_SHA)"
@@ -978,7 +983,7 @@ main() {
       printf 'source %s: git %s, %s uncommitted change(s)\n' "$SOURCE" "${_head:-unknown}" "${_dirty:-?}"
     fi
     if [ -t 0 ] && [ -t 1 ]; then
-      confirm_terminal "Code from $SOURCE (digest $DIGEST) will run as root. Continue? [y/N] " || die 'declined: nothing was run'
+      confirm_terminal "Code from $SOURCE (digest $DIGEST) $AS_ROOT. Continue? [y/N] " || die 'declined: nothing was run'
     else
       [ "$DIGEST_GIVEN" = "$DIGEST" ] || die "not a terminal: confirm the source with --source-digest $DIGEST"
     fi

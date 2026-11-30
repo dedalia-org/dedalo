@@ -122,7 +122,23 @@ exit ${opts.initExit ?? 0}
   /** fapolicyd reads the rules dir as it is now (a restart before the run). */
   const loadNow = () => writeFileSync(loaded, readdirSync(rules).sort().map(name => `${name}\n${readFileSync(join(rules, name), 'utf8')}`).join(''));
   loadNow();
-  return { root, base, rules, state, run, spawn, seen, said, loadNow };
+  /**
+   * The run on a TERMINAL (Bun's pty), so main asks its confirmation: confirm_terminal stands in to
+   * print the question and decline. The screen.
+   */
+  const onTerminal = async (instance: string, ...flags: string[]): Promise<string> => {
+    let screen = '';
+    const proc = Bun.spawn(mainArgv(argsOf(instance, flags), `${extra}\nconfirm_terminal() { printf 'QUESTION<%s>\\n' "$1"; return 1; }`), {
+      env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', LC_ALL: 'C', T_BASE: base },
+      terminal: { cols: 400, rows: 50, data(_terminal, bytes) { screen += new TextDecoder().decode(bytes); } },
+    });
+    const timer = setTimeout(() => proc.kill('SIGKILL'), 20000);
+    expect(await proc.exited).toBe(3); // declined: nothing was run
+    clearTimeout(timer);
+    proc.terminal?.close();
+    return screen.replace(/\r/g, '');
+  };
+  return { root, base, rules, state, run, spawn, onTerminal, seen, said, loadNow, source };
 }
 
 /** The digest main asks for (no terminal): taken from its own refusal — a refusal that, too, must leave nothing. */
@@ -225,6 +241,19 @@ describe('install.sh --questions changes nothing on the host (C9 #5)', () => {
       kill();
     }
   }, 30000);
+
+  // C9 #7: --questions still asks before it runs the code as root (the real risk), and says what it does.
+  test('on a terminal the source is confirmed all the same; under --questions the question says it only lists, changing nothing', async () => {
+    const h = host({ fapolicyd: false });
+    const before = h.seen();
+    const asked = (screen: string) => /QUESTION<([^>]*)>/.exec(screen)?.[1];
+    const listing = await h.onTerminal('museo', '--', '--questions');
+    expect(asked(listing)).toMatch(new RegExp(`^Code from ${h.source} \\(digest [0-9a-f]{64}\\) will run as root to list the questions; it changes nothing on this host \\(what it stages is removed when it ends\\)\\. Continue\\? \\[y/N\\] $`));
+    expect(listing).toContain('declined: nothing was run');
+    expect(h.seen()).toEqual(before);
+    const installing = await h.onTerminal('museo', '--', '--dry-run');
+    expect(asked(installing)).toMatch(new RegExp(`^Code from ${h.source} \\(digest [0-9a-f]{64}\\) will run as root\\. Continue\\? \\[y/N\\] $`));
+  }, 60000);
 
   test('without --questions the run still installs: the stage stays for init, init is handed the shell (exec)', () => {
     const h = host({ fapolicyd: false });
