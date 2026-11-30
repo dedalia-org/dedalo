@@ -323,7 +323,7 @@ v6 computed some settings instead of stating them — the host from the request,
 | `MEDIA_PATH` | the absolute media root on the **new** host — the directory holding `image/`, `av/`, `pdf/`, `3d/`, `svg/` |
 | `DEDALO_HOST`, `DEDALO_PROTOCOL` | the server's real public hostname and scheme |
 | `ONTOLOGY_DATA_IO_DIR`, `UPDATE_LOG_FILE` | paths on the new host |
-| `DEDALO_BACKUP_PATH` | nothing: delete the line. The v7 rollback and watchdog units read the code backups from one pinned directory, and on an installer instance a code update refuses any other |
+| `DEDALO_BACKUP_DIR` (listed as `DEDALO_BACKUP_PATH_DB → DEDALO_BACKUP_DIR`) | the directory for **database dumps** on the new host — your v6 `<backup root>/db`. Put it on other storage than the database: a dump on the same disk is not a backup. Do **not** set `DEDALO_BACKUP_PATH`: in v7 that key is only where a code update keeps the previous tree, it normally stays unset, and the tool drops the v6 line |
 | `DEDALO_APPLICATION_LANG`, `DEDALO_DATA_LANG` | the defaults you used in v6 |
 | `DEDALO_FILTER_SECTION_TIPO_DEFAULT` | as in v6, if you set it |
 | `AREAS_DENY` | your denied areas, as a JSON array of tipos — v6 did not express them as a setting |

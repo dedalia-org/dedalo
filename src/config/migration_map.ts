@@ -56,7 +56,7 @@ export interface MigrationRule {
 }
 
 // ---------------------------------------------------------------------------
-// SAME — the v6 constant name IS the v7 env key (92).
+// SAME — the v6 constant name IS the v7 env key, WITH the v6 meaning (91).
 // ---------------------------------------------------------------------------
 
 const SAME_KEYS: readonly string[] = [
@@ -154,8 +154,7 @@ const SAME_KEYS: readonly string[] = [
 	'MEDIA_HTACCESS_ADDONS',
 	'DEDALO_UPLOAD_SERVICE_CHUNK_FILES',
 	'DEDALO_UPLOAD_SERVICE_MAX_CONCURRENT',
-	// ops / backup
-	'DEDALO_BACKUP_PATH',
+	// ops / backup (DEDALO_BACKUP_PATH changed meaning: RESHAPED/DROPPED below)
 	'DEDALO_BACKUP_TIME_RANGE',
 	'UPDATE_LOG_FILE',
 	// ontology io + code update
@@ -247,6 +246,11 @@ const RESHAPED: Readonly<Record<string, MigrationRule>> = {
 	// Binary paths: v6 = a directory ('/usr/bin/'), v7 = the executable itself.
 	MAGICK_PATH: { cls: 'RESHAPED', target: 'DEDALO_MAGICK_PATH', transform: asBinary('magick') },
 	DB_BIN_PATH: { cls: 'RESHAPED', target: 'DEDALO_PG_BIN_PATH', transform: asDir },
+
+	// RCX-217: v6 DEDALO_BACKUP_PATH_DB (stock: DEDALO_BACKUP_PATH . '/db') is where the
+	// database dumps go — v7's DEDALO_BACKUP_DIR. A runtime v6 root (dirname()) folds to
+	// runtime and is reported NOT MIGRATABLE, never guessed.
+	DEDALO_BACKUP_PATH_DB: { cls: 'RESHAPED', target: 'DEDALO_BACKUP_DIR', transform: asDir },
 };
 
 // ---------------------------------------------------------------------------
@@ -262,6 +266,14 @@ const dropped = (names: readonly string[], reason: string): Record<string, Migra
 	Object.fromEntries(names.map((n) => [n, { cls: 'DROPPED' as const, reason }]));
 
 const DROPPED: Readonly<Record<string, MigrationRule>> = {
+	// RCX-217: the v7 key of this NAME is the code-update staging root (pinned by the
+	// installer's supervisors; normally unset) — a v6 backup volume carried into it
+	// blocks code updates and never moves a dump. The dumps migrate via _DB above.
+	DEDALO_BACKUP_PATH: {
+		cls: 'DROPPED',
+		reason:
+			'meaning changed: v7 DEDALO_BACKUP_PATH is the code-update staging root (leave unset); database dumps → DEDALO_BACKUP_DIR (from DEDALO_BACKUP_PATH_DB)',
+	},
 	// Paths and URLs the engine derives from its own location / the request.
 	...dropped(
 		[
@@ -302,7 +314,6 @@ const DROPPED: Readonly<Record<string, MigrationRule>> = {
 			// the widget derives it from the repo root (HIERARCHY_IMPORT_DIR) —
 			// src/core/area_maintenance/widgets/export_hierarchy.ts.
 			'EXPORT_HIERARCHY_PATH',
-			'DEDALO_BACKUP_PATH_DB',
 			'DEDALO_BACKUP_PATH_ONTOLOGY',
 			'DEDALO_BACKUP_PATH_TEMP',
 			'DEDALO_BACKUP_PATH_STRUCTURE',
@@ -677,6 +688,9 @@ export const V6_MIGRATION: Readonly<Record<string, MigrationRule>> = build();
  * the moment to document it.
  */
 export const NEW_IN_V7: readonly string[] = [
+	// RCX-217: the NAME existed in v6 (the backup root), the meaning is new — the
+	// code-update staging root. The v6 define is DROPPED with that reason.
+	'DEDALO_BACKUP_PATH',
 	// identity: the installation colour (src/config/instance_color.ts)
 	'DEDALO_INSTANCE_COLOR',
 	// server / runtime

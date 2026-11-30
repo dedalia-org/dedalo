@@ -121,6 +121,8 @@ fallback, so a migrated `.env` needs no edit; the v7 name wins when both are set
 | `MYSQL_DEDALO_PASSWORD_CONN` | `DEDALO_DIFFUSION_DB_PASSWORD` | ” |
 | `MAGICK_PATH` | `DEDALO_MAGICK_PATH` | v6 held a **directory** (`/usr/bin/`); v7 holds the **executable** (`/usr/bin/magick`) |
 | `DB_BIN_PATH` | `DEDALO_PG_BIN_PATH` | same idea: a bare directory, no trailing slash |
+| `DEDALO_BACKUP_PATH_DB` | `DEDALO_BACKUP_DIR` | where the database dumps go (v6: `<backup root>/db`). Keep it off the database's disk |
+| `DEDALO_BACKUP_PATH` | — (dropped) | **same name, new meaning**: v6's backup root; v7's key is only where a code update keeps the previous tree, and normally stays unset. Carrying a v6 backup volume into it blocks code updates and moves no dump |
 
 `MYSQL_DEDALO_DATABASE_CONN` has no v7 equivalent: a diffusion publication now
 carries its own target database, so there is no single configured name.
@@ -173,7 +175,7 @@ dropping them silently.
 `DEDALO_EXTRAS_URL`, `DEDALO_INSTALL_PATH`, `DEDALO_INSTALL_URL`,
 `DEDALO_API_URL`, `DEDALO_MEDIA_URL`, `DEDALO_IMAGE_FILE_URL`,
 `DEDALO_UPLOAD_TMP_DIR`, `DEDALO_UPLOAD_TMP_URL`,
-`DEDALO_BACKUP_PATH_DB`, `DEDALO_BACKUP_PATH_TEMP`, `DEDALO_BACKUP_PATH_ONTOLOGY`,
+`DEDALO_BACKUP_PATH_TEMP`, `DEDALO_BACKUP_PATH_ONTOLOGY`,
 `COLOR_PROFILES_PATH`, `ONTOLOGY_DATA_IO_URL`, and the rest of the `*_PATH` /
 `*_URL` family.
 

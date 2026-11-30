@@ -250,6 +250,21 @@ describe('the mapping applied to a REAL v6 config (the vendored fixture)', () =>
 		expect(JSON.parse(out as string)).toEqual([real]);
 	});
 
+	test('RCX-217: the v6 backup root reaches DEDALO_BACKUP_DIR as <root>/db, never the code-staging key', () => {
+		// the v7 key named DEDALO_BACKUP_PATH is the code-update staging root: no v6 value lands there
+		for (const rule of Object.values(V6_MIGRATION))
+			expect(rule.target).not.toBe('DEDALO_BACKUP_PATH');
+		const php = `define('DEDALO_BACKUP_PATH', '/mnt/vol/backups');
+define('DEDALO_BACKUP_PATH_DB', DEDALO_BACKUP_PATH . '/db/');`;
+		const record = defineOf(php, 'DEDALO_BACKUP_PATH_DB');
+		const rule = V6_MIGRATION.DEDALO_BACKUP_PATH_DB;
+		expect(rule?.target).toBe('DEDALO_BACKUP_DIR');
+		expect(rule?.transform?.(record?.value)).toBe('/mnt/vol/backups/db');
+		// the stock v6 root is dirname(): runtime, reported NOT MIGRATABLE, never guessed
+		const stock = extracted.records.get('DEDALO_BACKUP_PATH_DB');
+		expect(stock?.kind).toBe('runtime');
+	});
+
 	test('the MariaDB connection moves to the DEDALO_DIFFUSION_DB_* family', () => {
 		expect(V6_MIGRATION.MYSQL_DEDALO_HOSTNAME_CONN?.target).toBe('DEDALO_DIFFUSION_DB_HOST');
 		expect(V6_MIGRATION.MYSQL_DEDALO_PASSWORD_CONN?.target).toBe('DEDALO_DIFFUSION_DB_PASSWORD');
