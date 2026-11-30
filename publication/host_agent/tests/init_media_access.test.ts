@@ -4,10 +4,14 @@
  * mode 0750; the agent could not stat it, init said nothing, the panel said "BLOCKED absent".
  */
 import { describe, expect, test } from 'bun:test';
+import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { accessAsArgv } from '../src/exec';
-import type { AccessLevel } from '../src/provision/init/media_access';
+import type { AccessLevel, MediaAccess } from '../src/provision/init/media_access';
 import {
 	aclCommands,
+	aclUnprintable,
 	judgeMediaAccess,
 	mediaLevels,
 	modeAllows,
@@ -180,5 +184,87 @@ describe('the accessAs door: read-only, every value judged first', () => {
 		]) {
 			expect(() => accessAsArgv(bad), JSON.stringify(bad)).toThrow(/^exec: /);
 		}
+	});
+});
+
+describe('a level the kernel cannot be asked about is reported, never thrown (review 2c8d3d9bb9 F3)', () => {
+	const SPACED = '/home/ded museo/Médiathèque';
+	function spacedTree(): Map<string, PathFacts> {
+		return new Map([
+			['/home', dir(0, 0, 0o755)],
+			['/home/ded museo', dir(1000, 1000, 0o750)],
+			[SPACED, dir(1000, 1000, 0o750)],
+		]);
+	}
+	/** The real door's own judgement, as observe.ts wraps it. */
+	const door = (level: AccessLevel) => {
+		try {
+			accessAsArgv({ user: 'site_agent', group: 'g', groups: [], path: level.path, need: level.need });
+			return false;
+		} catch (error) {
+			return { unaskable: (error as Error).message };
+		}
+	};
+
+	test('the real door refuses such a path by throwing — the judge turns it into "not judged", naming the level', () => {
+		expect(() => door({ path: '/home/ok', need: 'search' })).not.toThrow();
+		expect(door({ path: '/home/ded museo', need: 'search' })).toMatchObject({ unaskable: expect.stringMatching(/not a clean absolute path/) });
+		const paths = spacedTree();
+		const access = judgeMediaAccess(SPACED, AGENT, { lstat: (path) => paths.get(path) ?? null, asAgent: door });
+		expect(access.blocked).toBeNull();
+		expect(access.unjudged).toMatchObject({ path: '/home/ded museo', need: 'search', uid: 1000, gid: 1000, mode: 0o750 });
+		expect(access.unjudged?.why).toMatch(/not a clean absolute path/);
+		// It and the dark level below it are what a grant settles.
+		expect(access.grant.map((level) => level.path)).toEqual(['/home/ded museo', SPACED]);
+	});
+
+	test('a level the bits open is never asked: an unaskable name above an open directory changes nothing', () => {
+		const paths = spacedTree();
+		paths.set('/home/ded museo', dir(1000, 1000, 0o755));
+		paths.set(SPACED, dir(1000, 1000, 0o755));
+		const access = judgeMediaAccess(SPACED, AGENT, { lstat: (path) => paths.get(path) ?? null, asAgent: door });
+		expect([access.blocked, access.unjudged ?? null, access.judgedBy]).toEqual([null, null, 'mode']);
+	});
+});
+
+describe('the ACL lines are ONE shell word per path (review 2c8d3d9bb9 F3)', () => {
+	const NASTY = ['/srv/my media', "/srv/it's here", '/srv/$HOME; touch pwned', '/srv/a"b`id`', '/srv/plain'];
+	const access = (paths: string[], need: 'search' | 'list'): MediaAccess => ({
+		root: '/srv/x',
+		levels: [],
+		blocked: null,
+		judgedBy: 'mode',
+		grant: paths.map((path) => ({ path, need })),
+	});
+
+	test('run by sh, each path reaches setfacl as exactly one argument, byte for byte — nothing else runs', () => {
+		const scratch = mkdtempSync(join(tmpdir(), 'dedalo_acl_words_'));
+		try {
+			// A setfacl that writes its arguments, one per line, NUL-free names only.
+			writeFileSync(join(scratch, 'setfacl'), '#!/bin/sh\nfor a in "$@"; do printf \'%s\\n\' "$a"; done >> "$OUT"\n');
+			chmodSync(join(scratch, 'setfacl'), 0o755);
+			for (const need of ['search', 'list'] as const) {
+				const out = join(scratch, `args_${need}`);
+				const [command] = aclCommands(access(NASTY, need), 'site_agent');
+				const child = Bun.spawnSync(['sh', '-c', command as string], {
+					cwd: scratch,
+					env: { PATH: `${scratch}:/usr/bin:/bin`, OUT: out, HOME: '/nonexistent-home' },
+					stdout: 'pipe',
+					stderr: 'pipe',
+				});
+				expect(child.exitCode).toBe(0);
+				expect(readFileSync(out, 'utf8').split('\n').slice(0, -1)).toEqual(['-m', `u:site_agent:${need === 'search' ? 'x' : 'rx'}`, ...NASTY]);
+			}
+			expect(readdirSync(scratch).sort()).toEqual(['args_list', 'args_search', 'setfacl']);
+		} finally {
+			rmSync(scratch, { recursive: true, force: true });
+		}
+	});
+
+	test('a plain path is printed as it is; one holding a control character is in no command, and named', () => {
+		expect(aclCommands(access(['/home/dedalo'], 'search'), 'a')).toEqual(['setfacl -m u:a:x /home/dedalo']);
+		const odd = access(['/srv/a\nrm -rf x', '/srv/ok'], 'list');
+		expect(aclCommands(odd, 'a')).toEqual(['setfacl -m u:a:rx /srv/ok']);
+		expect(aclUnprintable(odd)).toEqual(['/srv/a\nrm -rf x']);
 	});
 });

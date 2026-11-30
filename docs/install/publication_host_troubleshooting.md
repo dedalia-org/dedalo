@@ -356,6 +356,14 @@ then restart the agent's service), also works, but the agent then reads everythi
 group reads, and writes where the group may: a shared media directory must stay read-only to
 the agent, so prefer the lines above.
 
+A directory name with a space, a quote or a `$` is printed quoted, as one word: paste the line
+as it is. When the media directory, or one above it, has such a name (a space or an accented
+letter, often behind a symbolic link), init cannot ask the system as the agent's account there.
+It then says *check that the agent can read the media directory …*: it names that directory,
+says that it could not judge it or the ones below, and prints the same lines. Run them, or
+answer *Leave it as it is* when an access list already grants it; **Probe media** in the panel
+tells which.
+
 #### `home.root` {#init-home-root}
 
 *give /home/museum.org to root*. In the home layout root runs Bun and the agent from inside

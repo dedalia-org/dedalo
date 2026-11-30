@@ -1146,7 +1146,18 @@ function observeMediaAccess(layout: AgentLayout, facts: HostFacts, ports: Declar
   return Object.freeze(
     judgeMediaAccess(root, { uid: account?.uid ?? null, gids }, {
       lstat: path => ports.fs.lstat(path),
-      asAgent: askable ? level => ports.exec.accessAs({ user, group: primary, groups: named, path: level.path, need: level.need }).code === 0 : null,
+      asAgent: askable
+        ? (level) => {
+            // The door judges every value before it spawns and THROWS on a path it does not take
+            // (a space, an accent: realpath of a linked media root gave one, and every init run
+            // died here). This item never blocks: the level is reported as not judged.
+            try {
+              return ports.exec.accessAs({ user, group: primary, groups: named, path: level.path, need: level.need }).code === 0;
+            } catch (error) {
+              return { unaskable: stripControls(error instanceof Error ? error.message : String(error)).replace(/^exec: /, '') };
+            }
+          }
+        : null,
     }),
   );
 }

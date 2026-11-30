@@ -3370,6 +3370,42 @@ describe('C6: the shared media root under a home the agent cannot enter (0750) �
   });
 });
 
+// Review 2c8d3d9bb9 F3: the declared media root is a link to a directory whose name the access
+// door does not take (a space, an accent). The kernel is asked along the REAL path, the door
+// threw, and every init run on that host died — for an item documented as never blocking.
+describe('a shared media root that resolves to a path with a space and an accent: init runs, and says what it could not judge', () => {
+  const LINK = '/srv/dedalo_media';
+  const REAL = '/home/ded museo/Médiathèque';
+  function linkedHost(): World {
+    const w = makeWorld({ declaration: expectedDeclaration(PROFILES.debian, { media: { mode: 'shared', root: LINK } }) });
+    for (const [path, mode] of [['/home/ded museo', 0o750], [REAL, 0o750]] as const) {
+      w.host.seedDir(path);
+      Object.assign(w.host.entries.get(path) as object, { uid: 1500, gid: 1500, mode });
+    }
+    w.host.entries.set(LINK, { type: 'symlink', uid: 0, gid: 0, mode: 0o777, body: '', target: REAL });
+    return w;
+  }
+  const linkedDraft = { ...DRAFT, media: { mode: 'shared', root: LINK } } as DraftDeclaration;
+
+  test('the first run and the re-run (the account exists: the kernel is asked) both end OK; the item names the level and quotes its lines', async () => {
+    const w = linkedHost();
+    useOperator(w);
+    expect(await init(w, firstRun(w, linkedDraft))).toBe(EXIT.OK);
+    seedSource(w.host);
+    w.out.length = 0;
+    w.prompter = scriptedPrompter({});
+    expect(await init(w, ['test', ...sourceArgs(w)])).toBe(EXIT.OK);
+    const text = w.out.join('\n');
+    expect(text).toContain(`check that the agent can read the media directory ${REAL}`);
+    expect(text).toContain('init cannot tell whether the agent\'s account test_agent can pass through "/home/ded museo"');
+    expect(text).toContain("$ setfacl -m u:test_agent:x '/home/ded museo'");
+    expect(text).toContain(`$ setfacl -m u:test_agent:rx '${REAL}'`);
+    expect(text).toContain("instance 'test' is right; nothing was changed");
+    // The door was never handed the path it refuses.
+    expect(w.host.accessCalls).toEqual([]);
+  });
+});
+
 describe('C6 campaign shape on RHEL 10 (S4): SELinux enforcing, fapolicyd, httpd, v1 + v2, no publication target yet', () => {
   /** It was asked 14 questions. SHRINK-ONLY, as the ratchets above. */
   const { databases: _databases, ...NO_DATABASES } = PANEL_ONE_MACHINE_DRAFT_V1_V2;

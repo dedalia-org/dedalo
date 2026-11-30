@@ -80,9 +80,10 @@ import {
 } from './draft';
 import { siteOrigin } from './final_screen';
 import { DOCS_BASE } from './help';
-import { assertExplained, assertNoSkipTrap, hasControl, skipTrapChains } from './item_rules';
+import { assertExplained, assertNoSkipTrap, shellWord, skipTrapChains } from './item_rules';
 import { BY_HAND, BY_HAND_LABEL, BY_HAND_ONLY_STOP, leaveIt, restartByHandLine, whyOf } from './item_text';
-import { aclCommands } from './media_access';
+import type { MediaAccess } from './media_access';
+import { aclCommands, aclUnprintable } from './media_access';
 import { pairItem, pairPlan, WORK_PAIR_SOURCE, workRuleFiles, workUnitLabel } from './pair';
 import { groupHolders } from './parse/accounts';
 import { STRICT_INTEGRITY } from './parse/fapolicyd';
@@ -308,16 +309,7 @@ function fromDecision(decision: DraftDecision, after: readonly string[] = []): C
   });
 }
 
-/**
- * `text` as ONE word of a POSIX shell command an operator may paste: itself when it is plain,
- * single-quoted otherwise (a `'` as `'\''`). null when it holds a control character: no quoting
- * makes that safe to print, so the caller states it as a fact instead of a command.
- */
-export function shellWord(text: string): string | null {
-  if (hasControl(text)) return null;
-  if (/^[A-Za-z0-9_\/.:@%+=,-]+$/.test(text)) return text;
-  return `'${text.replace(/'/g, `'\\''`)}'`;
-}
+export { shellWord };
 
 function sha8(text: string): string {
   return createHash('sha256').update(text).digest('hex').slice(0, 8);
@@ -1460,12 +1452,14 @@ function mediaAgentAccessItem(env: Env): ComparedItem[] {
   if (layout === null || access === null || access.levels.length === 0) return [];
   const agent = layout.identity.agentUser;
   const title = `the agent can read the media directory ${access.root}`;
+  const nameOf = (uid: number) => facts.accounts.users.find(row => row.uid === uid)?.name ?? `uid ${uid}`;
+  const groupOf = (gid: number) => facts.accounts.groups.find(row => row.gid === gid)?.name ?? `gid ${gid}`;
+  const unprintable = aclUnprintable(access).map(path => `${JSON.stringify(path)} holds a control character: no command can carry it safely — grant it by hand (setfacl, the same entry)`);
+  if (access.blocked === null && access.unjudged != null) return [mediaUnjudgedItem(access, access.unjudged, agent, nameOf, groupOf, unprintable)];
   if (access.blocked === null) {
     return [right('account.media_access', 'account', title, [`${agent} passes every directory above ${access.root} and can list it${access.judgedBy === 'kernel' ? ' (asked of the system as that account: an access list counts)' : ''}`])];
   }
   const { blocked } = access;
-  const nameOf = (uid: number) => facts.accounts.users.find(row => row.uid === uid)?.name ?? `uid ${uid}`;
-  const groupOf = (gid: number) => facts.accounts.groups.find(row => row.gid === gid)?.name ?? `gid ${gid}`;
   const group = groupOf(blocked.gid);
   const groupBits = (blocked.mode >> 3) & 0o7;
   return [
@@ -1475,6 +1469,7 @@ function mediaAgentAccessItem(env: Env): ComparedItem[] {
         `until it can, the work system's panel shows this host's Media mount as BLOCKED (absent), and Probe media answers that the media root cannot be inspected (EACCES). The public APIs are not affected`,
         `the lines below give ${agent}, and no other account, passage through the directories above the media directory and the right to list it and its publication markers (setfacl is in the package acl). They change no owner and no mode`,
         `the other way is to put ${agent} in the group ${group} (usermod -aG ${group} ${agent}, then systemctl restart ${layout.agentUnitName}): the agent then reads everything that group reads on this server${(groupBits & 0o2) !== 0 ? `, and may WRITE where the group may — a shared media directory must be read-only to the agent, so prefer the lines below` : ''}`,
+        ...unprintable,
       ],
       commands: aclCommands(access, agent),
       options: [
@@ -1487,6 +1482,38 @@ function mediaAgentAccessItem(env: Env): ComparedItem[] {
       optional: true,
     }),
   ];
+}
+
+/**
+ * account.media_access when ONE level could not be judged (review 2c8d3d9bb9 F3): its permission
+ * bits refuse the agent, and the system could not be asked as the agent there (the access check
+ * takes no path with a space, an accent…). Said as what it is — unknown at that level, nothing
+ * below it judged — with the grant that settles it. Never blocking, and "leave it" is offered:
+ * where an access list already grants it, there is nothing to do and init stops asking.
+ */
+function mediaUnjudgedItem(
+  access: MediaAccess,
+  unjudged: NonNullable<MediaAccess['unjudged']>,
+  agent: string,
+  nameOf: (uid: number) => string,
+  groupOf: (gid: number) => string,
+  unprintable: readonly string[],
+): ComparedItem {
+  return item('account.media_access', 'account', 'decision', `check that the agent can read the media directory ${access.root}`, {
+    facts: [
+      `init cannot tell whether the agent's account ${agent} can ${unjudged.need === 'search' ? 'pass through' : 'list'} ${JSON.stringify(unjudged.path)} (${nameOf(unjudged.uid)}:${groupOf(unjudged.gid)} ${modeText(unjudged.mode)}): its permission bits do not let it, and whether an access list does could not be asked — ${unjudged.why}`,
+      `the directories below it were not judged. When the agent cannot read the media directory, the work system's panel shows this host's Media mount as BLOCKED (absent). The public APIs are not affected`,
+      `the lines below give ${agent}, and no other account, that passage (setfacl is in the package acl); they change no owner and no mode, and are harmless where the entry is already there. To see what is granted now: getfacl on that directory`,
+      ...unprintable,
+    ],
+    commands: aclCommands(access, agent),
+    options: [
+      byHand(`init changes nothing in your directories and shows you the lines. It goes on with the whole install; run them at any time, then press Probe media in the work system's panel to see the media directory read`, "I'll grant it"),
+      leaveIt(`nothing is granted: right when an access list already lets ${agent} in — the panel's Probe media tells. init does not ask again until something about it changes`),
+    ],
+    defaultOption: 'manual',
+    optional: true,
+  });
 }
 
 function homeItems(env: Env): ComparedItem[] {

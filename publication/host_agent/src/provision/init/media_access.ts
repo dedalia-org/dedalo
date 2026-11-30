@@ -16,6 +16,9 @@
  *      `accessAs` runs `test` AS that identity (an ACL the operator added is seen; init never
  *      keeps asking for something already granted).
  * The first level the agent cannot pass is the finding; levels below it cannot be judged.
+ * A level whose bits say no and where the kernel COULD NOT BE ASKED (the door takes no such
+ * path: a space, an accent — or the question itself failed) is not a refusal and never an
+ * abort: it is reported as `unjudged`, with why, and judging stops there (review 2c8d3d9bb9 F3).
  *
  * THE FIX IT NAMES: an ACL entry for the agent's account on exactly those directories (the
  * narrowest grant: search on the directories above, read on the root and its marker
@@ -26,6 +29,7 @@
  */
 import { dirname, join } from 'node:path';
 import type { PathFacts } from '../plan';
+import { shellWord } from './item_rules';
 
 /** What the agent needs of one directory. */
 export type AccessNeed = 'search' | 'list';
@@ -63,7 +67,15 @@ export interface MediaAccess {
 	 * A directory already open to it is never named.
 	 */
 	readonly grant: readonly AccessLevel[];
+	/**
+	 * The level that could not be judged (never beside `blocked`): the bits refuse the agent there
+	 * and the kernel could not be asked. `grant` then names it and the dark levels below it.
+	 */
+	readonly unjudged?: (AccessBlock & { readonly why: string }) | null;
 }
+
+/** The kernel's answer for one level, or why it could not be asked there. */
+export type AgentAnswer = boolean | { readonly unaskable: string };
 
 const PUBLICATION_DIRS = ['.publication', join('.publication', 'pub')];
 
@@ -96,7 +108,7 @@ export function modeAllows(
 export interface AccessPorts {
 	readonly lstat: (path: string) => PathFacts | null;
 	/** The kernel asked as the agent's identity (exec door accessAs); null: it cannot be asked (the account does not exist yet). */
-	readonly asAgent: ((level: AccessLevel) => boolean) | null;
+	readonly asAgent: ((level: AccessLevel) => AgentAnswer) | null;
 }
 
 /** The access of one identity to a media root that exists, level by level (the header's order). */
@@ -114,21 +126,31 @@ export function judgeMediaAccess(
 		const facts = ports.lstat(level.path);
 		if (facts === null) continue;
 		if (modeAllows(facts, who, level.need)) continue;
+		let unaskable: string | null = null;
 		if (ports.asAgent !== null) {
-			judgedBy = 'kernel';
-			if (ports.asAgent(level)) continue;
+			const answer = ports.asAgent(level);
+			if (answer === true) {
+				judgedBy = 'kernel';
+				continue;
+			}
+			if (answer === false) judgedBy = 'kernel';
+			else unaskable = answer.unaskable;
 		}
 		const below = levels.slice(levels.indexOf(level) + 1).filter((row) => {
 			const found = ports.lstat(row.path);
 			return found !== null && !modeAllows(found, who, row.need);
 		});
-		return {
-			root,
-			levels,
-			judgedBy,
-			blocked: { ...level, uid: facts.uid, gid: facts.gid, mode: facts.mode },
-			grant: [level, ...below],
-		};
+		const stands = { ...level, uid: facts.uid, gid: facts.gid, mode: facts.mode };
+		return unaskable === null
+			? { root, levels, judgedBy, blocked: stands, grant: [level, ...below] }
+			: {
+					root,
+					levels,
+					judgedBy,
+					blocked: null,
+					grant: [level, ...below],
+					unjudged: { ...stands, why: unaskable },
+				};
 	}
 	return { root, levels, blocked: null, judgedBy, grant: [] };
 }
@@ -136,17 +158,27 @@ export function judgeMediaAccess(
 /**
  * The ACL lines that give the agent exactly what it lacks (MediaAccess.grant): search on a
  * directory above the root, read and search on the root and its marker directories. One line
- * per need (setfacl takes several paths).
+ * per need (setfacl takes several paths). Every path is ONE shell word (item_rules.ts shellWord:
+ * a space, a quote, a `$` are single-quoted — these are the operator's directory names, pasted
+ * into a root shell); a path no quoting makes safe (a control character) is left out and named
+ * by aclUnprintable.
  */
 export function aclCommands(access: MediaAccess, agentUser: string): string[] {
-	const paths = (need: AccessNeed) =>
-		access.grant.filter((level) => level.need === need).map((level) => level.path);
+	const words = (need: AccessNeed) =>
+		access.grant
+			.filter((level) => level.need === need)
+			.flatMap((level) => shellWord(level.path) ?? []);
 	return [
-		...(paths('search').length > 0
-			? [`setfacl -m u:${agentUser}:x ${paths('search').join(' ')}`]
+		...(words('search').length > 0
+			? [`setfacl -m u:${agentUser}:x ${words('search').join(' ')}`]
 			: []),
-		...(paths('list').length > 0
-			? [`setfacl -m u:${agentUser}:rx ${paths('list').join(' ')}`]
+		...(words('list').length > 0
+			? [`setfacl -m u:${agentUser}:rx ${words('list').join(' ')}`]
 			: []),
 	];
+}
+
+/** The paths of the grant no command can carry (a control character in the name). */
+export function aclUnprintable(access: MediaAccess): string[] {
+	return access.grant.map((level) => level.path).filter((path) => shellWord(path) === null);
 }

@@ -18,6 +18,7 @@
  * holders on a fake clock. Shared by the init gates (P4 act, P1 run integration).
  */
 import { createHash } from 'node:crypto';
+import { accessAsArgv } from '../../src/exec';
 import { dirname, join } from 'node:path';
 import type { AccessRequest, ExecResult, GrantsRequest, InitExec, PairInvocation, ProvisionExec, PublicProbeRequest, RestoreconTarget, SemanageKind, TrustExec } from '../../src/provision/exec_contract';
 import type { TrustIo } from '../../src/provision/fapolicyd_trust';
@@ -981,6 +982,8 @@ export class FakeInitHost extends FakeHost implements InitIo {
         return this.databasesResult;
       },
       accessAs: request => {
+        // The real door judges every value before it spawns, and THROWS (exec.ts accessAsArgv): so does this one.
+        accessAsArgv(request);
         this.calls.push(`access as ${request.user} ${request.need} ${request.path}`);
         this.accessCalls.push(request);
         return { code: this.aclGrants.has(`${request.user}:${request.path}`) ? 0 : 1, stdout: '', stderr: '' };

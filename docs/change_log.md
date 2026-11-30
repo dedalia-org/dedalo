@@ -1059,6 +1059,11 @@ Merged since the last release; these ship with the next one.
     as right. The panel's row now says where the fix is
     ([`account.media_access`](./install/publication_host_troubleshooting.md#init-account-media-access)).
 
+    Directory names with a space, a quote or a `$` are printed quoted, so the lines can be pasted
+    as they are. Where the name of a directory keeps init from asking the system as the agent's
+    account (a space, an accented letter), init says which directory it could not judge instead
+    of stopping.
+
 - **Publication hosts panel: a public URL is read as typed, and the empty panel points to the install that pairs by itself**
 
     A public URL typed after the form's proposed `https://` could reach the server as

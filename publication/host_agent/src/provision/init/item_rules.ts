@@ -127,3 +127,14 @@ export function stripControls(text: string): string {
     .filter(char => !isControl(char))
     .join('');
 }
+
+/**
+ * `text` as ONE word of a POSIX shell command an operator may paste: itself when it is plain,
+ * single-quoted otherwise (a `'` as `'\''`). null when it holds a control character: no quoting
+ * makes that safe to print, so the caller states it as a fact instead of a command.
+ */
+export function shellWord(text: string): string | null {
+  if (hasControl(text)) return null;
+  if (/^[A-Za-z0-9_\/.:@%+=,-]+$/.test(text)) return text;
+  return `'${text.replace(/'/g, `'\\''`)}'`;
+}
