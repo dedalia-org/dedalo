@@ -28,7 +28,7 @@
  * against real rows.
  */
 
-import { INT4_MAX } from '../concepts/section_id.ts';
+import { EXPLICIT_ID_CEILING, INT4_MAX } from '../concepts/section_id.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { assertNotReadOnlyRequest } from '../security/read_only_scope.ts';
 import {
@@ -967,6 +967,23 @@ export async function insertMatrixRecordWithCounter(
 }
 
 /**
+ * Every explicit-id insert — every door, every caller — refuses an id the
+ * counter could not be raised to and survive (EXPLICIT_ID_CEILING, RCX-079):
+ * nothing is locked, raised or written.
+ */
+function assertExplicitIdBelowCeiling(
+	tableName: string,
+	sectionTipo: string,
+	sectionId: number,
+): void {
+	if (Number.isSafeInteger(sectionId) && sectionId <= EXPLICIT_ID_CEILING) return;
+	throw new DedaloError('request.invalid_data', {
+		message: `explicit section_id ${String(sectionId)} for '${sectionTipo}' is above the explicit-id ceiling (${EXPLICIT_ID_CEILING}): a counter raised there would leave the section unable to create records`,
+		coordinates: { table: tableName, section_tipo: sectionTipo },
+	});
+}
+
+/**
  * THE explicit-id INSERT statement (see insertMatrixRecordWithExplicitId): the
  * advisory lock, the counter raise, the row. Answers the inserted section_id,
  * or `undefined` when `tolerateConflict` let an existing row stand (ON CONFLICT
@@ -982,6 +999,7 @@ async function insertExplicitIdRow(
 	// the counter lane first: no capability makes it legal for a sequence table
 	assertCounterLaneTable(tableName, 'insertExplicitIdRow');
 	assertWritableTable(tableName, 'insertExplicitIdRow');
+	assertExplicitIdBelowCeiling(tableName, sectionTipo, sectionId);
 	const counterTable = counterTableFor(tableName);
 
 	// $1 = section_tipo, $2 = section_id, then each provided jsonb column.

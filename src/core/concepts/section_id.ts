@@ -97,6 +97,17 @@ export function sectionIdAddressSqlValue(textExpression: string): string {
 export const INT4_MIN = -2147483648;
 export const INT4_MAX = 2147483647;
 
+/**
+ * THE HIGHEST id an EXPLICIT-id insert may raise a section's counter to
+ * (RCX-079, WC-2026-11-30-explicit-id-ceiling). A counter can only go up (no
+ * writer may lower one), and the counter-driven allocator adds 1 to it: an
+ * explicit id at INT4_MAX — a CSV key, a filename's digits — left every later
+ * create of the section failing with integer-out-of-range, for good. The
+ * ceiling keeps 2^20 creates of headroom above any explicit id. Not an id
+ * band: every id below it stays legal.
+ */
+export const EXPLICIT_ID_CEILING = INT4_MAX - 1_048_576;
+
 /** True when the value already IS a record address (safe integer). */
 export function isSectionId(value: unknown): value is SectionId {
 	return typeof value === 'number' && Number.isSafeInteger(value);
