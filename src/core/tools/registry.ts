@@ -35,12 +35,12 @@
 import { isConsultationOnlySection, TIME_MACHINE_SECTION_TIPO } from '../concepts/section.ts';
 import { sectionIdAddressSqlValue } from '../concepts/section_id.ts';
 import { sql } from '../db/postgres.ts';
-import { createDataCache } from '../ontology/cache_factory.ts';
 import { translationLangOf } from '../resolve/lang_alias.ts';
 import { resolveLangItems } from '../resolve/lang_fallback.ts';
 import { currentApplicationLang } from '../resolve/request_lang.ts';
 import { composeContains, locatorJsonVariants } from '../search/containment.ts';
 import { SUPERUSER_ID } from '../security/permissions.ts';
+import { createSecurityCache } from '../security/security_cache.ts';
 import {
 	AFFECTED_MODELS_SECTION_TIPO,
 	MODEL_NAME_COMPONENT,
@@ -64,6 +64,19 @@ export const TOOLS_SECTION_TIPO = TOOLS_REGISTER_SECTION_TIPO;
  * PROFILE ASSIGNMENT, which is one of the two inputs to the grants cache below.
  */
 const USERS_SECTION_TIPO = 'dd128';
+
+/** The one key of the registry-wide (not per-user) security caches below. */
+const ALL = 'all' as const;
+
+/**
+ * The sections a registry-wide tool cache derives from: the registry rows
+ * themselves and the affected-models names they point at. A dd1324/dd996/dd234
+ * write also clears them through invalidateAllToolCaches (save_event.ts).
+ */
+const TOOL_CACHE_SECTIONS: readonly string[] = [
+	TOOLS_REGISTER_SECTION_TIPO,
+	AFFECTED_MODELS_SECTION_TIPO,
+];
 
 /**
  * Tools whose availability the section-tools filter cannot yet decide because
@@ -187,11 +200,14 @@ export async function getUserTools(
  * the profile record (dd1067 grants), so a write/delete of either section drops
  * it via the save-event channel — coarse clear, since the reverse
  * profile→users mapping is not known here. Registered BY CONSTRUCTION through
- * createDataCache (WS-B/DEC-13 rule 1), so it can never be forgotten.
+ * createSecurityCache (security/security_cache.ts — the generation-guarded
+ * store, RCX-048: a read straddling the revoking COMMIT is never memoized), so it
+ * can never be forgotten.
  */
-const profileToolGrantsCache = createDataCache<number, Set<number>>((cache, sectionTipo) => {
-	if (sectionTipo === USERS_SECTION_TIPO || sectionTipo === PROFILE_SECTION_TIPO) cache.clear();
-});
+const profileToolGrantsCache = createSecurityCache<number, Set<number>>('profile_tool_grants', [
+	USERS_SECTION_TIPO,
+	PROFILE_SECTION_TIPO,
+]);
 
 /**
  * The tool-registry section_ids one user's profile authorizes (PHP
@@ -199,8 +215,11 @@ const profileToolGrantsCache = createDataCache<number, Set<number>>((cache, sect
  * empty set — fail-closed; only always_active tools then survive the filter.
  */
 export async function getProfileGrantedToolIds(userId: number): Promise<Set<number>> {
-	const cached = profileToolGrantsCache.get(userId);
-	if (cached !== undefined) return cached;
+	return await profileToolGrantsCache.read(userId, () => readProfileGrantedToolIds(userId));
+}
+
+/** One uncached read of {@link getProfileGrantedToolIds}. */
+async function readProfileGrantedToolIds(userId: number): Promise<Set<number>> {
 	const allowedIds = new Set<number>();
 	// The user's dd1725 profile locator id goes through the address law: a
 	// non-address id reaches no profile (fail-closed) instead of a wrong one or
@@ -222,7 +241,6 @@ export async function getProfileGrantedToolIds(userId: number): Promise<Set<numb
 			allowedIds.add(Number(locator.section_id));
 		}
 	}
-	profileToolGrantsCache.set(userId, allowedIds);
 	return allowedIds;
 }
 
@@ -265,9 +283,11 @@ async function currentActorToolNames(): Promise<ReadonlySet<string> | null> {
  * re-issued once per rendered list row).
  */
 async function fetchActiveToolRows(): Promise<(ToolRow & { section_id: number })[]> {
-	if (activeToolRowsCache !== null) {
-		return activeToolRowsCache;
-	}
+	return await activeToolRowsCache.read(ALL, readActiveToolRows);
+}
+
+/** One uncached read of {@link fetchActiveToolRows}. */
+async function readActiveToolRows(): Promise<(ToolRow & { section_id: number })[]> {
 	// The dd64/1 active flag is probed in BOTH typed section_id forms
 	// (WC-2026-08-10-section-id-int-canonical): registry locators are stored
 	// string-form until the int sweep and int-form after, and jsonb `@>` is
@@ -291,7 +311,6 @@ async function fetchActiveToolRows(): Promise<(ToolRow & { section_id: number })
 		 ORDER BY section_id`,
 		queryParams,
 	)) as (ToolRow & { section_id: number })[];
-	activeToolRowsCache = rows;
 	return rows;
 }
 
@@ -462,7 +481,10 @@ async function getAffectedModelNameMap(): Promise<Map<string, string>> {
  * coexistence-era S2-09 TTL that bounded PHP-side-write staleness is deleted;
  * rewrite/COEXISTENCE.md history.)
  */
-let registeredToolsCache: RegisteredTool[] | null = null;
+const registeredToolsCache = createSecurityCache<typeof ALL, RegisteredTool[]>(
+	'registered_tools',
+	TOOL_CACHE_SECTIONS,
+);
 
 /**
  * The RAW active-registry rows behind every reader in this file — same
@@ -481,7 +503,10 @@ let registeredToolsCache: RegisteredTool[] | null = null;
  * currentApplicationLang), so caching a built context would serve one request's
  * language to the next. Callers still build per request from these rows.
  */
-let activeToolRowsCache: (ToolRow & { section_id: number })[] | null = null;
+const activeToolRowsCache = createSecurityCache<typeof ALL, (ToolRow & { section_id: number })[]>(
+	'active_tool_rows',
+	TOOL_CACHE_SECTIONS,
+);
 
 /**
  * Reset the registry reader caches. Prefer invalidateAllToolCaches() (./cache.ts).
@@ -494,16 +519,18 @@ let activeToolRowsCache: (ToolRow & { section_id: number })[] | null = null;
  * the documented invariant honest.
  */
 export function resetRegistryCache(): void {
-	registeredToolsCache = null;
-	activeToolRowsCache = null;
+	registeredToolsCache.clear();
+	activeToolRowsCache.clear();
 	profileToolGrantsCache.clear();
 }
 
 /** Read every active tool with the extra fields the section filter needs. */
 async function getRegisteredTools(): Promise<RegisteredTool[]> {
-	if (registeredToolsCache !== null) {
-		return registeredToolsCache;
-	}
+	return await registeredToolsCache.read(ALL, readRegisteredTools);
+}
+
+/** One uncached read of {@link getRegisteredTools}. */
+async function readRegisteredTools(): Promise<RegisteredTool[]> {
 	const modelNames = await getAffectedModelNameMap();
 	// Same active-registry rows every other reader uses — this used to be a
 	// second, byte-identical copy of that query behind its own cache.
@@ -541,7 +568,6 @@ async function getRegisteredTools(): Promise<RegisteredTool[]> {
 			requirementTranslatable: radioIsYes(row.relation, TIPO.REQUIRE_TRANSLATABLE),
 		});
 	}
-	registeredToolsCache = registered;
 	return registered;
 }
 

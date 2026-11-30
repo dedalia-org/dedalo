@@ -20,7 +20,7 @@
  * dd774 data or a user's profile assignment changes (clearPermissionsCache).
  */
 
-import { readString } from '../../config/readers.ts';
+import { readNumber } from '../../config/readers.ts';
 import { allComponentModels, getComponentModel } from '../components/registry.ts';
 import { AREA_ONTOLOGY_TIPO, areaBehaviorOf } from '../concepts/area.ts';
 import {
@@ -41,6 +41,7 @@ import { createDataCache } from '../ontology/cache_factory.ts';
 import { THESAURUS_SECTION } from '../ontology/ontology_tipos.ts';
 import { getMatrixTableFromTipo, getModelByTipo } from '../ontology/resolver.ts';
 import { scheduleAccountTransitionRevocation } from './revocation.ts';
+import { createSecurityCache } from './security_cache.ts';
 
 /**
  * Bounded-staleness backstop for the per-user caches below. Explicit
@@ -49,7 +50,7 @@ import { scheduleAccountTransitionRevocation } from './revocation.ts';
  * another worker process, whose Map this process cannot reach) can linger.
  * PERMISSIONS_CACHE_TTL_SECONDS=0 disables the TTL (invalidation-only).
  */
-const CACHE_TTL_MS = Math.max(0, Number(readString('PERMISSIONS_CACHE_TTL_SECONDS'))) * 1000;
+const CACHE_TTL_MS = readNumber('PERMISSIONS_CACHE_TTL_SECONDS') * 1000;
 
 interface CacheEntry<V> {
 	value: V;
@@ -155,9 +156,7 @@ async function readUserRelationTargetId(
  * delete/restore drops it via the event channel, same contract as
  * userProjectsCache; the shared TTL is the missed-invalidation backstop.
  */
-const principalCache = createDataCache<number, CacheEntry<Principal>>((cache, sectionTipo) => {
-	if (sectionTipo === USERS_SECTION) cache.clear();
-});
+const principalCache = createSecurityCache<number, Principal>('principal', [USERS_SECTION]);
 
 export function clearPrincipalCache(userId?: number): void {
 	if (userId === undefined) principalCache.clear();
@@ -174,19 +173,17 @@ export async function resolvePrincipal(userId: number): Promise<Principal> {
 	if (userId === SUPERUSER_ID) {
 		return { userId, isGlobalAdmin: true, isDeveloper: true };
 	}
-	const cached = readFresh(principalCache, userId);
-	if (cached !== undefined) return cached;
-	const [adminTarget, developerTarget] = await Promise.all([
-		readUserRelationTargetId(userId, GLOBAL_ADMIN_COMPONENT),
-		readUserRelationTargetId(userId, DEVELOPER_COMPONENT),
-	]);
-	const principal: Principal = Object.freeze({
-		userId,
-		isGlobalAdmin: adminTarget === 1,
-		isDeveloper: developerTarget === 1,
+	return await principalCache.read(userId, async () => {
+		const [adminTarget, developerTarget] = await Promise.all([
+			readUserRelationTargetId(userId, GLOBAL_ADMIN_COMPONENT),
+			readUserRelationTargetId(userId, DEVELOPER_COMPONENT),
+		]);
+		return Object.freeze({
+			userId,
+			isGlobalAdmin: adminTarget === 1,
+			isDeveloper: developerTarget === 1,
+		});
 	});
-	storeEntry(principalCache, userId, principal);
-	return principal;
 }
 
 /**
@@ -219,9 +216,7 @@ export const FILTER_MASTER_COMPONENT = 'dd170';
 // persistRecordColumns, which bypass the per-component
 // invalidatePermissionsForWrite (S3-18); the TTL below remains only the
 // missed-invalidation backstop.
-const userProjectsCache = createDataCache<number, CacheEntry<number[]>>((cache, sectionTipo) => {
-	if (sectionTipo === USERS_SECTION) cache.clear();
-});
+const userProjectsCache = createSecurityCache<number, number[]>('user_projects', [USERS_SECTION]);
 
 export function clearUserProjectsCache(userId?: number): void {
 	if (userId === undefined) userProjectsCache.clear();
@@ -232,17 +227,15 @@ export function clearUserProjectsCache(userId?: number): void {
 // dd170 bag is unswept jsonb, so a legacy string project address must still
 // resolve (WC-2026-08-10-section-id-int-canonical); the returned ids are ints.
 export async function getUserProjects(userId: number): Promise<number[]> {
-	const cached = readFresh(userProjectsCache, userId);
-	if (cached !== undefined) return cached;
-	const rows = (await sql.unsafe(
-		'SELECT relation->$2 AS items FROM matrix_users WHERE section_tipo = $1 AND section_id = $3 LIMIT 1',
-		[USERS_SECTION, FILTER_MASTER_COMPONENT, userId],
-	)) as { items: { section_id?: string | number }[] | null }[];
-	const projects = (rows[0]?.items ?? [])
-		.map((locator) => Number(locator.section_id))
-		.filter((id) => Number.isFinite(id));
-	storeEntry(userProjectsCache, userId, projects);
-	return projects;
+	return await userProjectsCache.read(userId, async () => {
+		const rows = (await sql.unsafe(
+			'SELECT relation->$2 AS items FROM matrix_users WHERE section_tipo = $1 AND section_id = $3 LIMIT 1',
+			[USERS_SECTION, FILTER_MASTER_COMPONENT, userId],
+		)) as { items: { section_id?: string | number }[] | null }[];
+		return (rows[0]?.items ?? [])
+			.map((locator) => Number(locator.section_id))
+			.filter((id) => Number.isFinite(id));
+	});
 }
 
 /** One dd774 grant. */
@@ -259,10 +252,9 @@ interface SecurityAccessEntry {
  * via the event channel (S3-18; coarse clear, the reverse profile→users
  * mapping is not known here).
  */
-const permissionsTableCache = createDataCache<number, CacheEntry<Map<string, number>>>(
-	(cache, sectionTipo) => {
-		if (sectionTipo === USERS_SECTION || sectionTipo === PROFILES_SECTION) cache.clear();
-	},
+const permissionsTableCache = createSecurityCache<number, Map<string, number>>(
+	'permissions_table',
+	[USERS_SECTION, PROFILES_SECTION],
 );
 
 /** Clear the cache (call after a profile's dd774 data or assignment changes). */
@@ -375,9 +367,11 @@ export function invalidateSecurityCachesForSection(sectionTipo: string): void {
  * has no profile.
  */
 async function getPermissionsTable(userId: number): Promise<Map<string, number>> {
-	const cached = readFresh(permissionsTableCache, userId);
-	if (cached !== undefined) return cached;
+	return await permissionsTableCache.read(userId, () => readPermissionsTable(userId));
+}
 
+/** One uncached read of {@link getPermissionsTable}. */
+async function readPermissionsTable(userId: number): Promise<Map<string, number>> {
 	const table = new Map<string, number>();
 	const profileId = await resolveProfileId(userId);
 	if (profileId !== null) {
@@ -390,7 +384,6 @@ async function getPermissionsTable(userId: number): Promise<Map<string, number>>
 			table.set(`${entry.section_tipo}_${entry.tipo}`, entry.value);
 		}
 	}
-	storeEntry(permissionsTableCache, userId, table);
 	return table;
 }
 

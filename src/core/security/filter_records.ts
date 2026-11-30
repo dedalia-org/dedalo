@@ -39,7 +39,7 @@
  */
 
 import { sql } from '../db/postgres.ts';
-import { createDataCache } from '../ontology/cache_factory.ts';
+import { createSecurityCache } from './security_cache.ts';
 
 /** dd478 — the component_filter_records datum on a USER record (misc column). */
 export const FILTER_RECORDS_COMPONENT = 'dd478';
@@ -58,9 +58,9 @@ interface FilterRecordsEntry {
  * the getUserProjects posture (security/permissions.ts). Keyed by user_id, so
  * no cross-request bleed is possible.
  */
-const filterRecordsCache = createDataCache<number, Map<string, number[]>>((cache, sectionTipo) => {
-	if (sectionTipo === USERS_SECTION) cache.clear();
-});
+const filterRecordsCache = createSecurityCache<number, Map<string, number[]>>('filter_records', [
+	USERS_SECTION,
+]);
 
 /** Drop one user's cached allow-list (or all of them). Test/ops seam. */
 export function clearUserFilterRecordsCache(userId?: number): void {
@@ -104,17 +104,13 @@ function collectEntry(allowed: Map<string, number[]>, entry: FilterRecordsEntry)
  * An EMPTY map means "no restriction anywhere" — the normal case.
  */
 export async function getUserFilterRecords(userId: number): Promise<Map<string, number[]>> {
-	const cached = filterRecordsCache.get(userId);
-	if (cached !== undefined) return cached;
-
-	const rows = (await sql.unsafe(
-		'SELECT misc->$2 AS entries FROM matrix_users WHERE section_tipo = $1 AND section_id = $3 LIMIT 1',
-		[USERS_SECTION, FILTER_RECORDS_COMPONENT, userId],
-	)) as { entries: FilterRecordsEntry[] | null }[];
-
-	const allowed = new Map<string, number[]>();
-	for (const entry of rows[0]?.entries ?? []) collectEntry(allowed, entry);
-
-	filterRecordsCache.set(userId, allowed);
-	return allowed;
+	return await filterRecordsCache.read(userId, async () => {
+		const rows = (await sql.unsafe(
+			'SELECT misc->$2 AS entries FROM matrix_users WHERE section_tipo = $1 AND section_id = $3 LIMIT 1',
+			[USERS_SECTION, FILTER_RECORDS_COMPONENT, userId],
+		)) as { entries: FilterRecordsEntry[] | null }[];
+		const allowed = new Map<string, number[]>();
+		for (const entry of rows[0]?.entries ?? []) collectEntry(allowed, entry);
+		return allowed;
+	});
 }

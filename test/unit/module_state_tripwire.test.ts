@@ -227,15 +227,10 @@ const ALLOWLISTED_MODULE_LET = new Set<string>([
 	// rebuilt per scan, cleared by resetLoadedTools. No request identity.
 	'core/tools/loader.ts:failedLoads',
 	'core/tools/loader.ts:loadingPromise',
-	// Lang-INDEPENDENT registry row data only (S1-13): the per-request label is
-	// resolved per call in getElementTools, which also builds a fresh
-	// simpleContext per call — nothing cache-owned reaches a caller.
-	'core/tools/registry.ts:registeredToolsCache',
-	// The RAW rows the line above (and every other registry reader) is built
-	// from — same lifecycle, cleared by the same resetRegistryCache(). Raw rows
-	// only: the lang-dependent label is resolved per request by the callers, so
-	// nothing lang-bearing is cache-owned.
-	'core/tools/registry.ts:activeToolRowsCache',
+	// The SECURITY GENERATION (RCX-046/047/048): a counter every security-cache
+	// clear bumps, compared for equality by a read that captured it before its
+	// load. No request identity; never reset (monotonic within the process).
+	'core/security/security_cache.ts:securityGeneration',
 	'core/tools/paths.ts:rootsCache',
 	'core/tools/config.ts:defaultConfigCache',
 	'core/tools/config.ts:installConfigCache',
@@ -1055,6 +1050,10 @@ const ALLOWLISTED_MODULE_CONST = new Set<string>([
 	// alone, with exactly its lifecycle (public provider data, no request identity);
 	// `clearAnswerMemoryForTests` zeroes it with the map.
 	'core/geo_services/answer_memory.ts:RUNNING',
+	// The SECURITY CACHE registry (RCX-046/047/048): every cache built through
+	// createSecurityCache, pushed once at module load, never per request — the
+	// interleave gate's derived list. Holds cache handles, no identity.
+	'core/security/security_cache.ts:registry',
 ]);
 
 /** Mutation shapes for a named binding: assignment, ++/--, mutating methods. */
