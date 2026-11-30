@@ -23,6 +23,7 @@ import {
 	resetBootStateForTest,
 } from '../../src/core/update/boot_state.ts';
 import { DEDALO_ENGINE_VERSION } from '../../src/core/update/build_stamp.ts';
+import { isTerminal, type RunState } from '../../src/core/update/run/states.ts';
 import { DEDALO_DATA_VERSION } from '../../src/core/update/version.ts';
 import { createRequestContext, handleRequest } from '../../src/server.ts';
 
@@ -121,6 +122,8 @@ describe('/health serves the update run (design §3.5)', () => {
 		target: DEDALO_ENGINE_VERSION,
 		owns_boot: true,
 		on_target: onTarget,
+		terminal: isTerminal(state as RunState),
+		phase: null,
 	});
 
 	test('a run applying the schema: boot_schema skipped + data pending is NOT red, update_run served', async () => {
@@ -131,7 +134,7 @@ describe('/health serves the update run (design §3.5)', () => {
 		expect(body.boot_schema).toBe('skipped');
 		// The state only — the panel's run_progress reads nothing else; run id,
 		// target and owns_boot/on_target stay off the anonymous wire (review #17).
-		expect(body.update_run).toEqual({ state: 'CODE_SWAPPED' });
+		expect(body.update_run).toEqual({ state: 'CODE_SWAPPED', terminal: false });
 	});
 
 	test('an ORDERED code rollback on the target tree is red — the supervisor puts the old tree back', async () => {

@@ -27,7 +27,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BootSchemaVerdict } from '../../install/db/migrate.ts';
-import { buildHealthPayload } from '../../src/core/api/health_payload.ts';
+import { anonymousHealthView, buildHealthPayload } from '../../src/core/api/health_payload.ts';
 import {
 	type CodeUpdateSentinel,
 	confirmBootedCodeUpdate,
@@ -363,5 +363,60 @@ describe('RCX-153: the post-listen confirmation is retried until the database an
 		expect(source.slice(driver, settle)).toContain('probe: () => probeDatabaseForConfirmation()');
 		// exactly one confirmation call site, inside the driver
 		expect(source.split('settleBootConfirmation(').length - 1).toBe(1);
+	});
+});
+
+describe('RCX-040: /health tells a poller whether the run is OVER and which phase runs', () => {
+	const wireRunOf = (journal: RunJournal) =>
+		anonymousHealthView(
+			buildHealthPayload({
+				dbOk: true,
+				entity: 'test',
+				installDigest: null,
+				requestId: 'r',
+				updateRun: runFactsOf(journal),
+			}),
+		).update_run;
+
+	test('P: for EVERY run state, the anonymous wire carries terminal = the server verdict', () => {
+		for (const state of ALL_STATES) {
+			const run = wireRunOf(runAt(state));
+			expect(run?.state).toBe(state);
+			expect(run?.terminal).toBe(isTerminal(state));
+		}
+		// anti-vacuity: both verdicts occur
+		expect(ALL_STATES.some(isTerminal)).toBe(true);
+		expect(ALL_STATES.some((state) => !isTerminal(state))).toBe(true);
+	});
+
+	test('a phase journaled running is advertised (kind + start); none between phases', () => {
+		const journal = runAt('SCHEMA_APPLIED');
+		const started = '2026-11-30T10:00:00.000Z';
+		const running: RunJournal = {
+			...journal,
+			phases: [
+				...journal.phases,
+				{
+					release: DEDALO_ENGINE_VERSION,
+					step: { kind: 'data' } as never,
+					started,
+					finished: null,
+					outcome: 'running',
+					evidence: {},
+				},
+			],
+		};
+		expect(wireRunOf(running)).toEqual({
+			state: 'SCHEMA_APPLIED',
+			terminal: false,
+			phase: { kind: 'data', started },
+		});
+		expect(wireRunOf(journal)).toEqual({ state: 'SCHEMA_APPLIED', terminal: false });
+	});
+
+	test('the run id, target and boot facts stay off the anonymous wire (review #17)', () => {
+		const run = wireRunOf(runAt('CODE_SWAPPED')) as Record<string, unknown>;
+		for (const key of ['run_id', 'target', 'owns_boot', 'on_target'])
+			expect(key in run).toBe(false);
 	});
 });

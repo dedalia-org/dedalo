@@ -64,6 +64,14 @@ export interface UpdateRunFacts {
 	owns_boot: boolean;
 	/** This process runs the tree the run installs (executor.ts runsTargetTree). */
 	on_target: boolean;
+	/**
+	 * The run is OVER (run/states.ts isTerminal) — the server's own verdict, so a
+	 * poller never derives "finished" from a state list or a deadline of its own
+	 * (RCX-040: the panel declared an update done while a long phase still ran).
+	 */
+	terminal: boolean;
+	/** The phase executing now (its step kind + when it started), or null between phases. */
+	phase: { kind: string; started: string } | null;
 }
 
 interface BootStateFacts {

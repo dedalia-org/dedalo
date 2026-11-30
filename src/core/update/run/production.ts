@@ -206,7 +206,15 @@ export function runFactsOf(journal: RunJournal): Parameters<typeof recordUpdateR
 			release: DEDALO_ENGINE_VERSION,
 			digest: INSTALLED_DIGEST,
 		}),
+		terminal: isTerminal(journal.state),
+		phase: runningPhaseOf(journal),
 	};
+}
+
+/** The phase a run is executing now: the last one journaled `running`, or null. */
+export function runningPhaseOf(journal: RunJournal): { kind: string; started: string } | null {
+	const phase = [...journal.phases].reverse().find((record) => record.outcome === 'running');
+	return phase === undefined ? null : { kind: phase.step.kind, started: phase.started };
 }
 
 /**

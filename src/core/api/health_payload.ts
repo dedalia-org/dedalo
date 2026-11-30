@@ -171,14 +171,18 @@ function healthNotices(
  * THE WIRE VIEW of the payload: /health answers anyone (supervisors, load
  * balancers, the panel's post-restart poll — no session), so the update facts
  * are cut to what those readers act on (update audit 2026-10-29 review, #17):
- * `update_run` → its `state` (the panel's run_progress), `data_version` → its
- * `state` (the watchdog's `ahead`). The run id, its target release, owns_boot /
+ * `update_run` → its `state` (the panel's run_progress), whether it is
+ * `terminal` and the `phase` executing now (RCX-040: a poller keeps following a
+ * run the SERVER says is not over, however long a phase takes), `data_version`
+ * → its `state` (the watchdog's `ahead`). The run id, its target release, owns_boot /
  * on_target and the installed/code version pair are not an anonymous caller's
  * business; `bun run update status` shows them to the operator. The verdict
  * (`result`) is computed from the FULL facts before the cut.
  */
 export type HealthWireView = Omit<HealthPayload, 'update_run' | 'data_version'> & {
-	update_run?: Pick<UpdateRunFacts, 'state'>;
+	update_run?: Pick<UpdateRunFacts, 'state' | 'terminal'> & {
+		phase?: UpdateRunFacts['phase'] & {};
+	};
 	data_version?: Pick<DataVersionState, 'state'>;
 };
 
@@ -186,8 +190,17 @@ export function anonymousHealthView(payload: HealthPayload): HealthWireView {
 	const { update_run: run, data_version: data, ...rest } = payload;
 	return {
 		...rest,
-		...(run === undefined ? {} : { update_run: { state: run.state } }),
+		...(run === undefined ? {} : { update_run: runWireView(run) }),
 		...(data === undefined ? {} : { data_version: { state: data.state } }),
+	};
+}
+
+/** The anonymous slice of the run facts: state, terminal, the running phase (omitted between phases). */
+function runWireView(run: UpdateRunFacts): NonNullable<HealthWireView['update_run']> {
+	return {
+		state: run.state,
+		terminal: run.terminal,
+		...(run.phase === null ? {} : { phase: { kind: run.phase.kind, started: run.phase.started } }),
 	};
 }
 
