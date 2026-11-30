@@ -118,6 +118,10 @@ const REACHABLE_OUTSIDE_CORPUS = [
 	'publication/host_agent/src/provision/init/draft.ts',
 	'publication/host_agent/src/provision/layout.ts',
 	'publication/host_agent/src/provision/pairing_package.ts',
+	// The ONE list of a host's public API addresses (pure, import-free: no I/O at all), reached
+	// from the publication_api widget so the panel's documentation buttons open exactly what
+	// provision init's last screen fetched.
+	'publication/host_agent/src/provision/public_urls.ts',
 	'publication/host_agent/src/provision/siblings.ts',
 ];
 

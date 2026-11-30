@@ -681,7 +681,7 @@ describe('every item init can report has its troubleshooting anchor, and no anch
 		const siteUrl = /^site_url: (\S+)$/m.exec(
 			readFileSync(join(import.meta.dir, '..', '..', 'mkdocs.yml'), 'utf8'),
 		)?.[1];
-		expect(`${DOCS_BASE}/`).toBe(siteUrl as string);
+		expect(DOCS_BASE).toBe(siteUrl as string);
 		expect(TROUBLESHOOTING_URL).toBe(
 			`${siteUrl}${PUBLICATION_HOST_PAGES.troubleshooting.replace(/^docs\//, '').replace(/\.md$/, '/')}`,
 		);

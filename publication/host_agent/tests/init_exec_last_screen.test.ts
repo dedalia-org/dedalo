@@ -12,6 +12,7 @@ import { describe, expect, test } from 'bun:test';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { absentScratchPath } from '../../../test/helpers/scratch_dir';
 import type { ExecProbe, ExecResult, SignalPort, SyncSpawner, SyncSpawnOptions } from '../src/exec';
 import { initExec, MARIADB_OPTION_PREFIX, PROVISION_PATH } from '../src/exec';
 import type { GrantsRequest, PublicProbeRequest } from '../src/provision/exec_contract';
@@ -574,6 +575,6 @@ describe('sweepMariadbOptionDirs: what a killed run left (SIGKILL, a power cut) 
 	});
 
 	test('a base that does not exist: nothing to sweep', () => {
-		expect(initExec(recording().spawner, probeOf([]), join(tmpdir(), 'dd_no_such_base_x')).sweepMariadbOptionDirs()).toEqual([]);
+		expect(initExec(recording().spawner, probeOf([]), absentScratchPath('dd_no_such_base')).sweepMariadbOptionDirs()).toEqual([]);
 	});
 });

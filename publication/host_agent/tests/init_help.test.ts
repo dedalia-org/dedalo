@@ -30,7 +30,7 @@ test("the anchor rule: init- + the id, `.` and `_` as `-`; a per-file id has its
 });
 
 test('the address: the published troubleshooting page, the anchor after it', () => {
-	expect(TROUBLESHOOTING_URL).toBe(`${DOCS_BASE}/install/publication_host_troubleshooting/`);
+	expect(TROUBLESHOOTING_URL).toBe(`${DOCS_BASE}install/publication_host_troubleshooting/`);
 	expect(helpUrl('host.os')).toBe(
 		'https://dedalo.dev/docs/v7/install/publication_host_troubleshooting/#init-host-os',
 	);

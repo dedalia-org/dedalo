@@ -240,7 +240,10 @@ describe('THE HOST CARD LABELS every address by its id', () => {
 		) as Record<string, string>;
 		// The key public_api_view.js public_api_label_key builds: dots (any run of non-alphanumerics)
 		// as '_'. The browser suite (test_publication_hosts.js) proves the rendered row reads that key.
-		const missing = [...V2_PUBLIC_ENTRIES, ...V1_PUBLIC_ENTRIES]
+		const entries = [...V2_PUBLIC_ENTRIES, ...V1_PUBLIC_ENTRIES];
+		// corpus floor: an empty list would make "no label missing" vacuous (v2 alone lists 10)
+		expect(entries.length).toBeGreaterThan(10);
+		const missing = entries
 			.map((entry) => `publication_hosts_api_url_${entry.id.replace(/[^a-z0-9]+/gi, '_')}`)
 			.filter((key) => typeof master[key] !== 'string');
 		expect(missing).toEqual([]);

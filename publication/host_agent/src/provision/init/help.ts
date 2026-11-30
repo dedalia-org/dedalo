@@ -14,10 +14,11 @@
  * PURE, ZERO-DEPENDENCY.
  */
 
-/** The published manual (mkdocs.yml `site_url`; a root gate holds the two equal). No trailing '/'. */
-export const DOCS_BASE = 'https://dedalo.dev/docs/v7';
+/** The published manual (mkdocs.yml `site_url`; a root gate holds the two equal), WITH its trailing '/':
+ * written whole, the version segment is visibly a directory (docs_versioning_tripwire). */
+export const DOCS_BASE = 'https://dedalo.dev/docs/v7/';
 /** The troubleshooting page as the site serves it (directory URLs). */
-export const TROUBLESHOOTING_URL = `${DOCS_BASE}/install/publication_host_troubleshooting/`;
+export const TROUBLESHOOTING_URL = `${DOCS_BASE}install/publication_host_troubleshooting/`;
 
 /** Why init refused to go on. Each has a troubleshooting entry headed by its id. */
 export const REFUSAL_IDS = Object.freeze([

@@ -622,7 +622,7 @@ function hostItems(env: Env): ComparedItem[] {
   } else {
     // parse/os.ts names why (Ubuntu 22.04: polkit; EL 8: systemd and kernel; the rest: not supported).
     const why = unsupportedReason({ id: facts.os.id, versionId: facts.os.versionId, idLike: facts.os.family === 'el' ? ['rhel'] : [], prettyName: os }) ?? `${os} is not supported`;
-    out.push(blocked('host.os', 'host', 'operating system', [why], [`${DOCS_BASE}/install/publication_host_manual/ (the manual install)`]));
+    out.push(blocked('host.os', 'host', 'operating system', [why], [`${DOCS_BASE}install/publication_host_manual/ (the manual install)`]));
   }
 
   // host.panel
