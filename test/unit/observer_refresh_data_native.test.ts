@@ -529,7 +529,9 @@ describe('the clear, end to end through the save door', () => {
 		expect(await milestoneOnHost()).toEqual([expect.objectContaining({ section_id: milestone1 })]);
 		const before = snapshot();
 
-		const copy = await duplicateSectionRecord(HOST, host, USER_ID);
+		// as root: a duplicate copies only what its author may write (RCX-154), and
+		// USER_ID is an actor id with no user record — no grant, nothing copied
+		const copy = await duplicateSectionRecord(HOST, host, -1);
 
 		expect(await relationKey(HOST, copy, PERSON_FIELD)).toEqual([
 			expect.objectContaining({ section_tipo: PERSON, section_id: personA }),
