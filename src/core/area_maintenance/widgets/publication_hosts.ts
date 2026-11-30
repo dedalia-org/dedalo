@@ -473,15 +473,19 @@ function notDialled(): StatusOutcome {
  * its socket (engine_group.ts — a Dédalo started before its account joined it)? Then the row
  * says so, with the fix. Only for `unreachable` on a unix socket; anything else is left as it is.
  */
-function withEngineCause(
-	record: PublicationHostRecord,
-	outcome: StatusOutcome,
+async function withEngineCause(
+	socket: string,
+	outcome: StatusOutcome & { ok: false },
 	deps: PublicationHostsDeps,
-): StatusOutcome {
-	if (outcome.ok || outcome.code !== 'publication_host.unreachable') return outcome;
-	if (record.address.kind !== 'unix') return outcome;
-	const gap = engineGroupGap(record.address.socket, deps.engineGroupPorts ?? hostEngineGroupPorts);
+): Promise<StatusOutcome> {
+	const gap = await engineGroupGap(socket, deps.engineGroupPorts ?? hostEngineGroupPorts);
 	return gap === null ? outcome : { ...outcome, cause: engineGroupSentence(gap) };
+}
+
+/** The socket to look at: only an `unreachable` agent on this machine (a unix socket). */
+function unreachableSocket(record: PublicationHostRecord, outcome: StatusOutcome): string | null {
+	if (outcome.ok || outcome.code !== 'publication_host.unreachable') return null;
+	return record.address.kind === 'unix' ? record.address.socket : null;
 }
 
 /** The agent's status, or the registered CODE of why there is none (Task 6). Never the message. */
@@ -493,7 +497,11 @@ async function readStatus(
 	try {
 		return { ok: true, status: await deps.hostStatus(name) };
 	} catch (error) {
-		const outcome = withEngineCause(record, deps.statusOutcomeFromError(error), deps);
+		const failed = deps.statusOutcomeFromError(error);
+		const socket = unreachableSocket(record, failed);
+		// awaited only when there is something to read: every other failure answers as before
+		const outcome =
+			socket === null || failed.ok ? failed : await withEngineCause(socket, failed, deps);
 		console.warn(
 			`[publication_hosts] status failed host=${name} code=${outcome.ok ? 'none' : outcome.code}`,
 		);

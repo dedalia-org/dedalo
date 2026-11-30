@@ -10,10 +10,10 @@
  * very process holds (/proc/self/status `Gid:` and `Groups:`). Missing = the cause is known, and
  * so is the fix: start Dédalo again from its service or from a NEW login.
  *
- * Read-only, three small reads, Linux only (no /proc: nothing is said). PURE but for the
+ * Read-only, three small bounded async reads, Linux only (no /proc: nothing is said). PURE but for the
  * injected reads; never throws.
  */
-import { lstatSync, readFileSync } from 'node:fs';
+import { lstat, open } from 'node:fs/promises';
 import { dirname } from 'node:path';
 
 export interface EngineGroupGap {
@@ -24,9 +24,9 @@ export interface EngineGroupGap {
 
 export interface EngineGroupPorts {
 	/** lstat of a directory: its owner and group, or null when it cannot be read. */
-	dirOwner(path: string): { readonly uid: number; readonly gid: number } | null;
-	/** A small text file, or null. */
-	readText(path: string): string | null;
+	dirOwner(path: string): Promise<{ readonly uid: number; readonly gid: number } | null>;
+	/** A small text file (read up to READ_CAP_BYTES, never whole), or null. */
+	readText(path: string): Promise<string | null>;
 	euid(): number | null;
 }
 
@@ -57,12 +57,15 @@ export function groupNameOf(groupFile: string | null, gid: number): string | nul
  * The group THIS process lacks to enter the directory of `socket`, or null: it holds it, it
  * owns the directory, it is root, or nothing can be read (the cause is then not this one).
  */
-export function engineGroupGap(socket: string, ports: EngineGroupPorts): EngineGroupGap | null {
-	const owner = ports.dirOwner(dirname(socket));
+export async function engineGroupGap(
+	socket: string,
+	ports: EngineGroupPorts,
+): Promise<EngineGroupGap | null> {
+	const owner = await ports.dirOwner(dirname(socket));
 	if (owner === null || entersAsOwner(owner.uid, ports.euid())) return null;
-	const held = processGids(ports.readText('/proc/self/status') ?? '');
+	const held = processGids((await ports.readText('/proc/self/status')) ?? '');
 	if (held === null || held.includes(owner.gid)) return null;
-	return { gid: owner.gid, name: groupNameOf(ports.readText('/etc/group'), owner.gid) };
+	return { gid: owner.gid, name: groupNameOf(await ports.readText('/etc/group'), owner.gid) };
 }
 
 /** No group is needed (root, or the directory's own account) — or who this process is cannot be told. */
@@ -76,19 +79,33 @@ export function engineGroupSentence(gap: EngineGroupGap): string {
 	return `this running Dédalo is not in the group ${group} that may open the agent's socket: it was started before its account joined that group. Restart Dédalo from its service, or from a NEW login (a shell or tmux session opened earlier keeps the old groups)`;
 }
 
-/** The production reads. */
+/** The most that is read of /proc/self/status or /etc/group: a ceiling, never the whole file. */
+const READ_CAP_BYTES = 256 * 1024;
+
+/** The production reads: async, each bounded (nothing here stalls the event loop). */
 export const hostEngineGroupPorts: EngineGroupPorts = {
-	dirOwner(path) {
+	async dirOwner(path) {
 		try {
-			const facts = lstatSync(path);
+			const facts = await lstat(path);
 			return facts.isDirectory() ? { uid: facts.uid, gid: facts.gid } : null;
 		} catch {
 			return null;
 		}
 	},
-	readText(path) {
+	async readText(path) {
 		try {
-			return readFileSync(path, 'utf8');
+			const file = await open(path, 'r');
+			try {
+				const { bytesRead, buffer } = await file.read(
+					Buffer.alloc(READ_CAP_BYTES),
+					0,
+					READ_CAP_BYTES,
+					0,
+				);
+				return buffer.subarray(0, bytesRead).toString('utf8');
+			} finally {
+				await file.close();
+			}
 		} catch {
 			return null;
 		}

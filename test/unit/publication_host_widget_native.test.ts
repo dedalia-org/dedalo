@@ -504,8 +504,8 @@ describe('get_value (panel)', () => {
 			throw new DedaloError('publication_host.unreachable');
 		};
 		const lacking = {
-			dirOwner: () => ({ uid: 901, gid: 984 }),
-			readText: (path: string) =>
+			dirOwner: async () => ({ uid: 901, gid: 984 }),
+			readText: async (path: string) =>
 				path === '/proc/self/status'
 					? 'Gid:\t1000\t1000\t1000\t1000\nGroups:\t27 1000 \n'
 					: 'dedalo_pubagent:x:984:dedalo\n',
@@ -527,7 +527,7 @@ describe('get_value (panel)', () => {
 			hostStatus: unreachable,
 			engineGroupPorts: {
 				...lacking,
-				readText: () => 'Gid:\t1000\t1000\t1000\t1000\nGroups:\t984 1000 \n',
+				readText: async () => 'Gid:\t1000\t1000\t1000\t1000\nGroups:\t984 1000 \n',
 			},
 		});
 		await panel(held);

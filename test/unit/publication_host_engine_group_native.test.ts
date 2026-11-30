@@ -45,8 +45,8 @@ function ports(
 	};
 	return {
 		read,
-		dirOwner: (path) => (read.push(`dir ${path}`), state.dir),
-		readText: (path) => (
+		dirOwner: async (path) => (read.push(`dir ${path}`), state.dir),
+		readText: async (path) => (
 			read.push(path),
 			path === '/proc/self/status' ? state.status : path === '/etc/group' ? state.group : null
 		),
@@ -65,9 +65,9 @@ describe('engine_group: the groups THIS process holds against the group of the s
 		expect(groupNameOf(null, 984)).toBeNull();
 	});
 
-	test('C6: started before its account joined the group — the gap is found, by the socket directory, and named', () => {
+	test('C6: started before its account joined the group — the gap is found, by the socket directory, and named', async () => {
 		const p = ports();
-		expect(engineGroupGap(SOCKET, p)).toEqual({ gid: 984, name: 'dedalo_pubagent' });
+		expect(await engineGroupGap(SOCKET, p)).toEqual({ gid: 984, name: 'dedalo_pubagent' });
 		// The DIRECTORY is read (the socket inside it cannot even be stat'ed without the group).
 		expect(p.read[0]).toBe('dir /run/dedalo_publication_host/site_a');
 		expect(engineGroupSentence({ gid: 984, name: 'dedalo_pubagent' })).toBe(
@@ -78,15 +78,15 @@ describe('engine_group: the groups THIS process holds against the group of the s
 		);
 	});
 
-	test('no gap is claimed when it is not the cause: the process holds the group, owns the directory, is root, or nothing can be read', () => {
-		expect(engineGroupGap(SOCKET, ports({ status: STATUS_NEW }))).toBeNull();
-		expect(engineGroupGap(SOCKET, ports({ dir: { uid: 1000, gid: 984 } }))).toBeNull();
-		expect(engineGroupGap(SOCKET, ports({ euid: 0 }))).toBeNull();
-		expect(engineGroupGap(SOCKET, ports({ dir: null }))).toBeNull(); // no agent installed: another cause
-		expect(engineGroupGap(SOCKET, ports({ status: null }))).toBeNull(); // no /proc (not Linux)
-		expect(engineGroupGap(SOCKET, ports({ euid: null }))).toBeNull();
+	test('no gap is claimed when it is not the cause: the process holds the group, owns the directory, is root, or nothing can be read', async () => {
+		expect(await engineGroupGap(SOCKET, ports({ status: STATUS_NEW }))).toBeNull();
+		expect(await engineGroupGap(SOCKET, ports({ dir: { uid: 1000, gid: 984 } }))).toBeNull();
+		expect(await engineGroupGap(SOCKET, ports({ euid: 0 }))).toBeNull();
+		expect(await engineGroupGap(SOCKET, ports({ dir: null }))).toBeNull(); // no agent installed: another cause
+		expect(await engineGroupGap(SOCKET, ports({ status: null }))).toBeNull(); // no /proc (not Linux)
+		expect(await engineGroupGap(SOCKET, ports({ euid: null }))).toBeNull();
 		// The group is not in /etc/group (LDAP): still found, named by its gid.
-		expect(engineGroupGap(SOCKET, ports({ group: null }))).toEqual({ gid: 984, name: null });
+		expect(await engineGroupGap(SOCKET, ports({ group: null }))).toEqual({ gid: 984, name: null });
 	});
 });
 
