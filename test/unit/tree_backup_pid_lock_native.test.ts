@@ -24,6 +24,7 @@ import {
 	readdirSync,
 	readFileSync,
 	rmSync,
+	utimesSync,
 	writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -365,6 +366,35 @@ describe('a flock-mode run and a --pid-lock run on one --dest exclude each other
 		expect(generations(dest)).toEqual([]);
 		const auto = runAuto(dest);
 		expect(auto.status, auto.stderr).toBe(0);
+		expect(generations(dest)).toHaveLength(1);
+		expect(readdirSync(dest).filter((name) => name.startsWith('.tree-backup.lock.'))).toEqual([]);
+	}, 30_000);
+
+	// W8b review4 #3 — a run killed between its mkdir and its first write leaves
+	// an EMPTY lock dir (no pid, no mode). DECIDED: under the flock it is stale
+	// once more than a minute old — no live taker sits between mkdir and write
+	// that long, and a live flock-mode run would still hold the flock — so the
+	// kernel's auto-release holds for this window too. A FRESH empty dir may be
+	// a --pid-lock taker mid-write: refused. --pid-lock keeps its law unchanged:
+	// an empty pid counts as ALIVE, whatever its age (it cannot know that no
+	// flock-mode run is alive).
+	test('an empty lock dir (killed between mkdir and write): taken over under the flock once a minute old; fresh, or under --pid-lock, refused', () => {
+		const dest = freshDest();
+		mkdirSync(lockDir(dest));
+		const fresh = runAuto(dest);
+		expect(fresh.status).not.toBe(0);
+		expect(fresh.stderr).toContain('NOTHING was copied');
+		expect(generations(dest)).toEqual([]);
+		const old = new Date(Date.now() - 10 * 60_000);
+		utimesSync(lockDir(dest), old, old);
+		const forced = runForced(dest);
+		expect(forced.status).not.toBe(0);
+		expect(forced.stderr).toContain('NOTHING was copied');
+		expect(generations(dest)).toEqual([]);
+		expect(existsSync(lockDir(dest))).toBe(true);
+		const auto = runAuto(dest);
+		expect(auto.status, auto.stderr).toBe(0);
+		expect(auto.stdout).toContain('took over the lock');
 		expect(generations(dest)).toHaveLength(1);
 		expect(readdirSync(dest).filter((name) => name.startsWith('.tree-backup.lock.'))).toEqual([]);
 	}, 30_000);

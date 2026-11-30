@@ -145,11 +145,20 @@ mkdir -p "$DEST" || fail "cannot create the destination '$DEST'"
 # directory `mode` = flock. Under the flock, a lock directory marked flock is
 # stale by construction — its run would still hold the flock if it were alive —
 # so it is taken over whatever its pid now names (the kernel's auto-release,
-# pid reuse included). Any other holder is judged by its pid:
+# pid reuse included). So is, under the flock, an EMPTY lock directory (no pid,
+# no mode) more than a minute old (`find -mmin +1`): a run killed between its
+# mkdir and its first write (W8b review4 #3). The only live taker that can show
+# an empty directory is a --pid-lock run in that same microsecond window, never
+# a minute long; a FRESH empty one is refused. Not a rename-into-place: neither
+# POSIX mv nor the macOS one can rename a directory onto a path and fail if it
+# exists (mv moves INTO an existing directory), and rename(2) silently replaces
+# an EMPTY directory — a --pid-lock taker's, mid-write. Any other holder is
+# judged by its pid:
 #  - Held: the holder counts as ALIVE unless `kill -0` affirmatively says "No
 #    such process". EPERM (a live run of ANOTHER user, e.g. the root unit against
 #    an operator's by-hand run) is alive. An empty or unreadable `pid` (a taker
-#    between its mkdir and its write) is alive too: refuse, never guess.
+#    between its mkdir and its write) is alive too: refuse, never guess (the one
+#    exception: the minute-old empty directory under the flock, above).
 #  - Stale takeover is serialised by a mutex INSIDE that stale lock: `takeover/`.
 #    Whoever creates it re-reads the pid; if it is still the dead one, nobody else
 #    can remove that lock (its owner is dead; every other taker is refused by the
@@ -185,8 +194,12 @@ take_lock() {
 }
 if ! take_lock; then
 	holder=$(cat "$LOCK/pid" 2>/dev/null || true)
-	if [ "$FLOCKED" = 1 ] && [ "$(cat "$LOCK/mode" 2>/dev/null || true)" = flock ]; then
+	held_mode=$(cat "$LOCK/mode" 2>/dev/null || true)
+	if [ "$FLOCKED" = 1 ] && [ "$held_mode" = flock ]; then
 		: # left by a flock-mode run that no longer holds the flock: dead
+	elif [ "$FLOCKED" = 1 ] && [ -z "$holder" ] && [ -z "$held_mode" ] &&
+		[ -n "$(find "$LOCK" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then
+		: # empty for over a minute, under the flock: killed between mkdir and write
 	elif holder_alive "$holder"; then
 		fail "another tree backup (pid ${holder:-unknown}) is running into '$DEST' (it holds '$LOCK'); NOTHING was copied by this run. If no such run exists, remove '$LOCK' by hand"
 	fi
@@ -200,7 +213,7 @@ if ! take_lock; then
 	aside="$DEST/.tree-backup.lock.stale.$$"
 	mv "$LOCK" "$aside" || fail "could not set the stale lock '$LOCK' aside"
 	rm -rf "$aside"
-	echo "dedalo-tree-backup${LABEL:+ [$LABEL]}: took over the lock of dead pid $holder"
+	echo "dedalo-tree-backup${LABEL:+ [$LABEL]}: took over the lock of dead pid ${holder:-unknown}"
 	take_lock || fail "another tree backup took '$LOCK' first; NOTHING was copied by this run"
 fi
 trap '[ "$(cat "$LOCK/pid" 2>/dev/null)" = "$$" ] && rm -rf "$LOCK"' EXIT
