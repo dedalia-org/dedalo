@@ -22,11 +22,14 @@ import {
 	GENERATED_PASSWORD_LENGTH,
 	generatedPassword,
 	readV1Account,
+	readV1Connection,
 	readV2Account,
+	readV2Connection,
 	renderV1Config,
 	renderV2Env,
 	VALUE_GRAMMARS,
 } from '../src/provision/init/api_config';
+import { accountDoneLine } from '../src/provision/init/act';
 import { createDatabaseStatement, judgeAdmin } from '../src/provision/init/grants';
 
 const PASSWORD = 'Zx9Qw3Er7Ty1Ui5Op2As4Df6Gh8Jk0LzXcVbNm1Q';
@@ -277,6 +280,49 @@ describe('the account a configuration file already on this server holds', () => 
 		expect(readV1Account(v1)).toEqual({ user: 'museo_ro', password: PASSWORD, socket: SOCKET });
 	});
 
+	// C8 S1 F4 / S2 F5 / S3 F3: the re-run's last screen checks the account a file holds, where it connects and what it reads.
+	test('the connection read back: host, port and the databases each file names (v2 DB_NAMES, v1 $DEFAULT_DDBB)', () => {
+		const shop = renderV2Env(V2_TEMPLATE, {
+			host: 'db.example.org',
+			port: '3307',
+			socket: null,
+			user: 'museo_ro',
+			password: PASSWORD,
+			dbNames: ['web_museum', 'web_shop'],
+			deploymentMode: 'apache',
+		});
+		expect(readV2Connection(shop, parseEnvFile, '3306')).toEqual({
+			user: 'museo_ro',
+			password: PASSWORD,
+			socket: null,
+			host: 'db.example.org',
+			port: '3307',
+			databases: ['web_museum', 'web_shop'],
+		});
+		expect(readV1Connection(v1, '3306')).toEqual({
+			user: 'museo_ro',
+			password: PASSWORD,
+			socket: SOCKET,
+			host: 'localhost',
+			port: '3306',
+			databases: ['web_museum'],
+		});
+		const tcp = renderV1Config(V1_TEMPLATE, {
+			host: '10.0.0.5',
+			user: 'museo_ro',
+			password: PASSWORD,
+			entity: 'museo',
+			webUserCode: 'web-code-12345',
+			db: 'web_shop',
+			transport: 'tcp',
+			socket: null,
+			port: '3310',
+		});
+		expect(readV1Connection(tcp, '3306')).toMatchObject({ host: '10.0.0.5', port: '3310', socket: null, databases: ['web_shop'] });
+		expect(readV2Connection(V2_TEMPLATE, parseEnvFile, '3306')).toBeNull();
+		expect(readV1Connection('<?php\n', '3306')).toBeNull();
+	});
+
 	test('a file over the network holds no socket; one that does not read as init wrote it holds nothing', () => {
 		const tcp = renderV1Config(V1_TEMPLATE, {
 			host: '127.0.0.1',
@@ -303,5 +349,23 @@ describe('the account a configuration file already on this server holds', () => 
 		expect(
 			readV2Account(v2.replace("DB_USER='museo_ro'", "DB_USER='a b'"), parseEnvFile),
 		).toBeNull();
+	});
+});
+
+/** C8 S1 F3 / S2 F6 / S3 F5: `[done] api_config.database_account: done` named nothing it created. */
+describe('accountDoneLine: what the step did, by name', () => {
+	const plan = { databases: ['web_museo', 'web_shop'], user: 'museo_ro', hosts: ['localhost'], account: 'create' as const };
+	test('created vs found, by the administrator\'s list taken before; the account and what it reads', () => {
+		expect(accountDoneLine(plan, ['mysql', 'web_shop'])).toBe(
+			'created the empty database web_museo; database web_shop already there, left as it is; created the MariaDB account museo_ro@localhost — it can only read: SELECT on web_museo, web_shop',
+		);
+		expect(accountDoneLine({ ...plan, databases: ['web_museo'] }, [])).toBe(
+			'created the empty database web_museo; created the MariaDB account museo_ro@localhost — it can only read: SELECT on web_museo',
+		);
+	});
+	test('before-state unknown: never claims it created what may have been there; reset and keep say so', () => {
+		expect(accountDoneLine(plan, null)).toStartWith('database web_museo, web_shop created where it was missing; created the MariaDB account');
+		expect(accountDoneLine({ ...plan, account: 'reset' }, ['web_museo', 'web_shop'])).toContain('gave the MariaDB account museo_ro@localhost a new password');
+		expect(accountDoneLine({ ...plan, account: 'keep', hosts: ['localhost', '127.0.0.1'] }, ['web_museo', 'web_shop'])).toContain('kept the MariaDB account museo_ro@localhost, 127.0.0.1 and its password');
 	});
 });

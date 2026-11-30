@@ -267,6 +267,45 @@ export function readV2Account(text: string, parse: (text: string, path: string) 
   return writtenAccount(env.DB_USER, env.DB_PASSWORD, env.DB_SOCKET);
 }
 
+/**
+ * The account AND where it connects, as one API's configuration file on this server holds them:
+ * the last screen's read-only check on a run that wrote neither file (C8 S1 F4 / S2 F5 / S3 F3:
+ * a re-run said nothing about the account). Never printed but its user and databases.
+ */
+export interface HeldConnection extends WrittenAccount {
+  readonly host: string;
+  readonly port: string;
+  readonly databases: readonly string[];
+}
+
+/** The v2.env connection (readV2Account + DB_HOST, DB_PORT, DB_NAMES), or null as readV2Account. */
+export function readV2Connection(text: string, parse: (text: string, path: string) => Record<string, string>, defaultPort: string): HeldConnection | null {
+  const account = readV2Account(text, parse);
+  if (account === null) return null;
+  const env = parse(text, 'v2.env'); // readV2Account parsed it already
+  const databases = (env.DB_NAMES ?? '').split(',').filter(name => DATABASE_NAME.test(name));
+  return { ...account, host: env.DB_HOST || 'localhost', port: env.DB_PORT || defaultPort, databases };
+}
+
+/** The v1 connection (readV1Account + host, port, `$DEFAULT_DDBB`), or null as readV1Account. */
+export function readV1Connection(text: string, defaultPort: string): HeldConnection | null {
+  const account = readV1Account(text);
+  if (account === null) return null;
+  const { lines } = split(text);
+  const one = (pattern: RegExp): string | undefined => {
+    const found = lines.flatMap(line => pattern.exec(line)?.slice(1, 2) ?? []);
+    return found.length === 1 ? found[0] : undefined;
+  };
+  const db = one(/^\s*\$DEFAULT_DDBB\s*=\s*'([^'\\]*)'\s*;\s*$/);
+  const port = one(/^\s*define\(\s*'MYSQL_DEDALO_DB_PORT_CONN'\s*,\s*'?(\d{1,5})'?\s*\);\s*$/);
+  return {
+    ...account,
+    host: v1Defined(lines, 'MYSQL_DEDALO_HOSTNAME_CONN') ?? 'localhost',
+    port: port ?? defaultPort,
+    databases: db !== undefined && DATABASE_NAME.test(db) ? [db] : [],
+  };
+}
+
 /** One `define('KEY', '<value>');` of the v1 configuration, as init writes it; undefined when absent, repeated or not a plain literal. */
 function v1Defined(lines: readonly string[], key: string): string | undefined {
   const pattern = new RegExp(`^\\s*define\\(\\s*'${escapeRegex(key)}'\\s*,\\s*'([^'\\\\]*)'\\s*\\);\\s*$`);

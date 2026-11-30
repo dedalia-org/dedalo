@@ -39,6 +39,7 @@ import type { LockHandle } from '../lock';
 import type { PathFacts, PinExpectation } from '../plan';
 import type { V1Values, V2Values } from './api_config';
 import { ApiConfigRefused, renderV1Config, renderV2Env, verifyV2RoundTrip } from './api_config';
+import { parseDatabases } from './grants';
 import { restartByHandLine } from './item_text';
 import { KEPT_DIR_NAME, MARIADB_TCP_PORT, RERUN_ENV_NAME, STAGE_DIR_NAME } from './constants';
 import { fapolicydRulesPath, isOurFapolicydRules, RECOMMENDED_RUNTIME_ROOT } from '../fapolicyd_rules';
@@ -766,6 +767,7 @@ function mariadbAccount(ctx: ActContext, action: Extract<InitAction, { kind: 'ma
   if (kept && !accountAnswers(ctx, plan, password)) {
     throw new StepError(`MariaDB does not let ${plan.user} in with the password you typed; nothing was changed. Run init again and type it once more, or choose a new password for the account`, { refused: true, detail });
   }
+  const before = databasesNow(ctx, plan.socket);
   const result = ctx.exec.mariadbAdminProvision(plan);
   if (result.code !== 0) {
     // The sentence is journaled: the next run reads what MariaDB answered from it (run.ts lastAccountRefusal) and offers the by-hand way first.
@@ -774,7 +776,36 @@ function mariadbAccount(ctx: ActContext, action: Extract<InitAction, { kind: 'ma
   if (!accountAnswers(ctx, plan, password)) {
     throw new StepError(`MariaDB took the statements but does not let ${plan.user} in with the password init ${kept ? 'was given' : 'gave it'}; the API configuration was not written. Run init again`, { detail });
   }
-  return { outcome: 'done', detail: { ...detail, outcome: ACCOUNT_OUTCOMES[plan.account] } };
+  return { outcome: 'done', detail: { ...detail, outcome: ACCOUNT_OUTCOMES[plan.account] }, line: accountDoneLine(plan, before) };
+}
+
+/** The databases MariaDB holds now, as its administrator sees them; null when it did not answer (the line then says less, never more). */
+function databasesNow(ctx: ActContext, socket: string): readonly string[] | null {
+  try {
+    const answer = ctx.exec.mariadbAdminDatabases(socket);
+    return answer.code === 0 ? parseDatabases(answer.stdout) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * What the step did, by NAME (C8 S1 F3 / S2 F6 / S3 F5: `[done] …: done` named nothing): the
+ * databases it created (those absent before it ran) and the ones it found, the account and what
+ * it may read. Before-state unknown: the databases are named as "created where missing".
+ */
+export function accountDoneLine(plan: Pick<AdminProvisionRequest, 'databases' | 'user' | 'hosts' | 'account'>, before: readonly string[] | null): string {
+  const names = (list: readonly string[]) => list.join(', ');
+  const created = before === null ? [] : plan.databases.filter(name => !before.includes(name));
+  const found = before === null ? [] : plan.databases.filter(name => before.includes(name));
+  const databases = [
+    ...(before === null ? [`database ${names(plan.databases)} created where it was missing`] : []),
+    ...(created.length > 0 ? [`created the empty database ${names(created)}`] : []),
+    ...(found.length > 0 ? [`database ${names(found)} already there, left as it is`] : []),
+  ];
+  const account = `${plan.user}@${names(plan.hosts)}`;
+  const did = { create: `created the MariaDB account ${account}`, reset: `gave the MariaDB account ${account} a new password`, keep: `kept the MariaDB account ${account} and its password` }[plan.account];
+  return `${[...databases, did].join('; ')} — it can only read: SELECT on ${names(plan.databases)}`;
 }
 
 /* ── the web server (§5.9 modules, §5.10 operator files) ──────────────────────────── */

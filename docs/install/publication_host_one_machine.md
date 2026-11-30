@@ -178,6 +178,9 @@ work system's panel fills them in from its own publication targets (the `databas
 block, init asks for the names. A work system that publishes nowhere yet has no name to give:
 the name is then a new one. init proposes `web_<entity>` (Enter takes it), creates that
 database empty, and the work system fills it once it publishes to a database of that name.
+After it acted, init's line for the step names what it did: *created the empty database
+web_museum; created the MariaDB account museum_ro@localhost — it can only read: SELECT on
+web_museum*.
 
 #### init creates the databases and the account {#init-creates-the-databases-and-the-account}
 
@@ -405,7 +408,8 @@ https; any other scheme is refused by name).
 init ends with `provision init: instance 'museum_org' converged` and exit 0, after the agent
 answered its health check and the pairing was done. Its **last screen** then lists the public
 addresses of the APIs and what each answered when init fetched it through this server's web
-server, says whether the database account can only read, and gives the pairing state and the
+server, says whether the database account can only read (on every run: a run that typed no
+account reads it from the APIs' configuration files on this server), and gives the pairing state and the
 next step ([the last screen](publication_host_init.md#the-last-screen)). On a first install
 it says that the APIs are not installed yet and that **First use** pushes them: run the same
 command again after First use to see every address fetched. A later run of the same command says

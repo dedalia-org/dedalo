@@ -90,8 +90,8 @@ import { cleanupAfterSuccess, executeItems, removeInstallerFapolicydRules, rerun
 import { ANSWER_KEPT_ITEM, ANSWER_STATED_ITEM, isKeptAnswer, keptAnswerDetail, keptAnswers, statedAnswerRecords, statedAnswers, withKeptAnswer } from './answers_kept';
 import type { AccountPlan, ApiNeed, ApiTyped } from './api_ask';
 import { askApiValues, proposedAccount } from './api_ask';
-import type { V1Values, V2Values, WrittenAccount } from './api_config';
-import { ApiConfigRefused, generatedPassword, readV1Account, readV2Account, v1Literals, v2Assignments } from './api_config';
+import type { HeldConnection, V1Values, V2Values, WrittenAccount } from './api_config';
+import { ApiConfigRefused, generatedPassword, readV1Account, readV1Connection, readV2Account, readV2Connection, v1Literals, v2Assignments } from './api_config';
 import { SECRET_PROMPTS } from './api_questions';
 import { initUsageLines, parseInitArgs } from './args';
 import { admitBunInstall } from './bun_admit';
@@ -1483,18 +1483,43 @@ async function askActs(world: InitWorld, prompter: Prompter, inputs: Inputs, set
  * reached only when every one of them finished: typed here means written.
  */
 function writtenAccounts(secrets: ActContext['secrets']): GrantsAccount[] {
-  const accounts: { request: GrantsRequest; databases: string[] }[] = [];
-  const add = (request: GrantsRequest, databases: readonly string[]): void => {
-    const same = (other: GrantsRequest) => other.user === request.user && other.socket === request.socket && other.host === request.host && other.port === request.port;
-    const found = accounts.find(account => same(account.request));
-    // One account serving both APIs reads both APIs' databases.
-    if (found === undefined) accounts.push({ request, databases: [...databases] });
-    else for (const name of databases) if (!found.databases.includes(name)) found.databases.push(name);
-  };
+  const accounts: ScreenAccount[] = [];
   const { v2, v1 } = secrets;
-  if (v2 !== undefined) add({ socket: v2.socket, host: v2.host, port: v2.port, user: v2.user, password: v2.password }, v2.dbNames);
-  if (v1 !== undefined) add({ socket: v1.socket, host: v1.host, port: v1.port ?? String(MARIADB_TCP_PORT), user: v1.user, password: v1.password }, [v1.db]);
+  if (v2 !== undefined) addAccount(accounts, { socket: v2.socket, host: v2.host, port: v2.port, user: v2.user, password: v2.password }, v2.dbNames);
+  if (v1 !== undefined) addAccount(accounts, { socket: v1.socket, host: v1.host, port: v1.port ?? String(MARIADB_TCP_PORT), user: v1.user, password: v1.password }, [v1.db]);
   return accounts;
+}
+
+type ScreenAccount = { request: GrantsRequest; databases: string[] };
+
+/** One account once: an account serving both APIs reads both APIs' databases. */
+function addAccount(accounts: ScreenAccount[], request: GrantsRequest, databases: readonly string[]): void {
+  const same = (other: GrantsRequest) => other.user === request.user && other.socket === request.socket && other.host === request.host && other.port === request.port;
+  const found = accounts.find(account => same(account.request));
+  if (found === undefined) accounts.push({ request, databases: [...databases] });
+  else for (const name of databases) if (!found.databases.includes(name)) found.databases.push(name);
+}
+
+/**
+ * The accounts the last screen checks: those THIS run wrote, and — for an API whose file this run
+ * did not write (a re-run, C8 S1 F4 / S2 F5 / S3 F3: the read-only line was on the first run's
+ * screen only) — the account its configuration file on this server holds, read by root.
+ */
+function screenAccounts(world: InitWorld, layout: AgentLayout, secrets: ActContext['secrets']): GrantsAccount[] {
+  const accounts = writtenAccounts(secrets) as ScreenAccount[];
+  for (const from of ['v2', 'v1'] as const) {
+    if (secrets[from] !== undefined) continue;
+    const held = heldConnection(world, siblingPath(layout, from), from);
+    if (held !== null) addAccount(accounts, { socket: held.socket, host: held.host, port: held.port, user: held.user, password: held.password }, held.databases);
+  }
+  return accounts;
+}
+
+/** The connection one API's configuration file holds, read by root; null when there is none or it does not read as init wrote it. */
+function heldConnection(world: InitWorld, path: string | null, from: 'v2' | 'v1'): HeldConnection | null {
+  const text = path === null ? null : world.io.readRootFile(path);
+  if (text === null) return null;
+  return from === 'v2' ? readV2Connection(text, parseEnvFile, String(MARIADB_TCP_PORT)) : readV1Connection(text, String(MARIADB_TCP_PORT));
 }
 
 /** How the host stands with a work system now: this run's pairing, an earlier one's, or the agent's own record of a work-host command (two machines). */
@@ -1516,7 +1541,7 @@ function printFinalScreen(world: InitWorld, sinks: Sinks, computed: Computed, ar
   const layout = computed.completion.layout;
   if (layout === null) return;
   const parts = finalScreenParts(
-    { layout, vhost: computed.completion.vhost, accounts: writtenAccounts(secrets), pairing: pairingState(world, layout, computed.items, report), pairName: args.pairName, rerun },
+    { layout, vhost: computed.completion.vhost, accounts: screenAccounts(world, layout, secrets), pairing: pairingState(world, layout, computed.items, report), pairName: args.pairName, rerun },
     { probe: request => world.exec.publicProbe(request), grants: request => world.exec.mariadbShowGrants(request), databases: request => world.exec.mariadbShowDatabases(request), exists: path => world.fs.lstat(path) !== null },
   );
   for (const lines of parts) {

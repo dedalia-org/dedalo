@@ -2964,6 +2964,8 @@ describe('init creates the databases and the read-only account itself, where it 
     const wrote = w.host.calls.findIndex(call => call.includes('v2.env'));
     expect(sent).toBeGreaterThan(-1);
     expect(wrote).toBeGreaterThan(sent);
+    // C8 S1 F3 / S2 F6 / S3 F5: what the step did is said by NAME, not `done`.
+    expect(w.out).toContain('[done] api_config.database_account: created the empty database web_museum; database web_shop already there, left as it is; created the MariaDB account test_ro@localhost — it can only read: SELECT on web_museum, web_shop');
     // The last screen's own check, as the account: it can only read, and every database is there.
     expect(w.out).toContain('the MariaDB account test_ro can only read (SELECT): as it should be');
     expect(w.out.join('\n')).not.toMatch(/WARNING: (the MariaDB|.*does not exist yet)/);
@@ -2987,6 +2989,10 @@ describe('init creates the databases and the read-only account itself, where it 
     expect(w.host.adminProvisionCalls).toHaveLength(1);
     expect(hostMutations(w).slice(before)).toEqual([]);
     expect(listOf(w, 'api_config.database_account')).toBeNull();
+    // C8 S1 F4 / S2 F5 / S3 F3: the re-run's last screen checks the account too — read from the
+    // configuration files on this server, since this run typed and wrote none.
+    expect(w.out).toContain('the MariaDB account test_ro can only read (SELECT): as it should be');
+    expect(w.out.join('\n')).not.toContain(GENERATED);
   });
 
   test('MUTATION: without the door\'s answer (root is not let in) the same host is asked the account and its password, by hand — and told why', async () => {
@@ -3835,7 +3841,7 @@ describe('P4: the last screen — the end is proved from outside', () => {
       }
     });
 
-    test('a different account for v1 is checked too; a run that writes no API configuration asks MariaDB nothing', async () => {
+    test('a different account for v1 is checked too — and again by a run that writes no API configuration (C8 S1 F4: read from the files on this server)', async () => {
       const w = localMariadb();
       w.host.grantsResult = { code: 0, stdout: GRANT_SELECT, stderr: '' };
       w.prompter = scriptedPrompter({ ...operator(w), visible: { ...VISIBLE, [P.v1.user]: 'web_v1' }, secrets: { ...SECRETS, [P.v1.password]: 'another-horse-battery' } });
@@ -3848,8 +3854,13 @@ describe('P4: the last screen — the end is proved from outside', () => {
       expect(everywhere(w)).not.toContain('another-horse-battery');
       const asked = w.host.grantsCalls.length;
       expect(await again(w)).toBe(EXIT.OK);
-      expect(w.host.grantsCalls).toHaveLength(asked);
-      expect(w.out.join('\n')).not.toContain('MariaDB account');
+      expect(w.host.grantsCalls.slice(asked).map(call => [call.user, call.password])).toEqual([
+        ['web_user', PASSWORD],
+        ['web_v1', 'another-horse-battery'],
+      ]);
+      expect(w.out).toContain('the MariaDB account web_user can only read (SELECT): as it should be');
+      expect(w.out).toContain('the MariaDB account web_v1 can only read (SELECT): as it should be');
+      expect(everywhere(w)).not.toContain('another-horse-battery');
     });
   });
 });
