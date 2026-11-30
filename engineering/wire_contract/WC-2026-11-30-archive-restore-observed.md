@@ -38,3 +38,22 @@
   after an overwrite AND a birth; red with `selfRecompute: []`). Activity rows swept + counted 0.
   `write_obligations_tripwire` PENDING hash re-pinned (`7e3e50dd7499a506`).
 - **Response shape:** unchanged.
+
+## Addendum 2026-11-30 (W5 review 3 #1) — an overwrite keeps the LIVE covered units
+
+- **Erratum to the G+H addendum.** "The row's bytes are still the archive's at COMMIT" was the
+  defect: an overwrite stored the archive's mirror, so the post-COMMIT recompute read the
+  ARCHIVE bag as its `existing`, saw no drift for a live→archive removal (live {A,B}, archive
+  {A}, truth {A}), wrote nothing and emitted no hop — the mirror's own observers (a
+  mirror-of-mirror) never heard that B left. Reverse case: an archive phantom was served
+  between COMMIT and the drain.
+- **Shape after:** the overwrite branch pins every covered unit to its LIVE image — main AND its
+  frames — before the write, through the chokepoint replace's own primitive
+  (`record_write.ts pinCoveredObserverSlots`, now exported). Those slots stay `selfRecompute`
+  and out of `changes`; the recompute's `existing` is the live unit, so its hop carries the true
+  dropped set. The restore's TM row records the bytes stored (the pinned relation). A birth is
+  unchanged (no live unit; the archive's mirror is recomputed from truth).
+- **Gate:** `archive_restore_observers_native` M (scratch TLD `zzmmo`: term mirror observed by
+  the referencer's back-view; overwrite whose archive mirror lacks B → B leaves the mirror AND
+  its back-view; red without the pin). `write_obligations_tripwire` PENDING hash re-pinned.
+- **Response shape:** unchanged.

@@ -13,3 +13,7 @@ recalculates them, as restoring a record from its history already did.
 A restored record's own calculated lists (such as a term's list of the records indexed with it)
 are also recalculated from the current data, instead of keeping the copy the archive was taken
 with. And a save that lands on a record while the restore is overwriting it is no longer missed.
+
+When a restore overwrites a record, its calculated lists keep their current values until they
+are recalculated, so a record that left such a list is now also removed from the fields that
+depend on that list.

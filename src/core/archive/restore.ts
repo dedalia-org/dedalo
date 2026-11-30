@@ -125,7 +125,11 @@ import { tldHasSourceRecords } from '../ontology/ontology_state.ts';
 import { getMatrixTableFromTipo } from '../ontology/resolver.ts';
 import { getTldFromTipo } from '../ontology/tld.ts';
 import type { KeyChange, ObservedDeclaration } from '../section_record/obligation_ledger.ts';
-import { afterRecordWrite, wholeRowCoveredSlots } from '../section_record/record_write.ts';
+import {
+	afterRecordWrite,
+	pinCoveredObserverSlots,
+	wholeRowCoveredSlots,
+} from '../section_record/record_write.ts';
 import {
 	assertUsernamesFree,
 	USERNAME_COMPONENT,
@@ -719,10 +723,24 @@ async function writeRecordRow(line: ArchiveRecordLine, ctx: RowWriteContext): Pr
 	const target = { table: ctx.table, sectionTipo: ctx.sectionTipo, sectionId: line.section_id };
 	const live = ctx.existing.has(line.section_id) ? await liveColumnsLocked(target) : null;
 	await judgeUsersRow(line, ctx, live ?? {});
+	const snapshot = snapshotOf(line.columns);
+	const covered = await restoredCoveredSlots(ctx.sectionTipo, snapshot, live);
+	// AN OVERWRITE KEEPS THE LIVE COVERED UNITS (W5 review 3 #1) — the chokepoint
+	// replace's own law (record_write.ts pinCoveredObserverSlots): the archive's
+	// mirror is whoever referenced the record THEN. Bound verbatim, the post-COMMIT
+	// recompute read the ARCHIVE bag as `existing`, so its hop announced no
+	// removal (live {A,B} -> archive {A}: B stayed in every mirror-of-mirror) and a
+	// phantom referencer was served until the drain. Pinned, `existing` is the
+	// live unit (main AND frames) and the recompute's hop carries the true drop.
+	// The TM row records the bytes stored. A birth has no live unit (null).
+	if (live !== null && covered.length > 0) {
+		values.relation = snapshot.relation ?? null;
+		await pinCoveredObserverSlots(values, bagOf(live.relation));
+		snapshot.relation = values.relation;
+	}
 	await updateMatrixRecord(ctx.table, ctx.sectionTipo, line.section_id, values, {
 		rawTextPassthrough: true,
 	});
-	const snapshot = snapshotOf(line.columns);
 	await recordTimeMachine(
 		{
 			sectionTipo: ctx.sectionTipo,
@@ -740,12 +758,7 @@ async function writeRecordRow(line: ArchiveRecordLine, ctx: RowWriteContext): Pr
 			door: 'restoreArchive',
 			touchedKeys: touchedKeysOf(snapshot),
 			rag: 'index',
-			observed: restoredObservation(
-				snapshot,
-				live,
-				ctx.userId,
-				await restoredCoveredSlots(ctx.sectionTipo, snapshot, live),
-			),
+			observed: restoredObservation(snapshot, live, ctx.userId, covered),
 		},
 	);
 }

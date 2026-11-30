@@ -17,6 +17,8 @@
  */
 
 import { sql } from '../../src/core/db/postgres.ts';
+import { getTldFromTipo } from '../../src/core/ontology/tld.ts';
+import { RESERVED_TLD } from '../../src/core/test_data/situations/situation.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 
 const WHERE = `section_tipo = 'dd542' AND string->'dd546'->0->>'value' = $1`;
@@ -104,7 +106,7 @@ const OF_SECTION = `section_tipo = 'dd542'
 	     OR misc->'dd551'->0->'value'->>'section_tipo' = $1)`;
 
 function assertScratchSection(sectionTipo: string): void {
-	if (!sectionTipo.startsWith('zz')) {
+	if (!RESERVED_TLD.test(getTldFromTipo(sectionTipo) ?? '')) {
 		throw new Error(`activity sweep by section is for zz scratch sections only ('${sectionTipo}')`);
 	}
 }

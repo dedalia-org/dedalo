@@ -27,6 +27,15 @@
  *      truth after COMMIT (selfRecompute) — the phantom is gone, the real
  *      referencer stays. Old body: the archive's phantom stood.
  *
+ *   M. MIRROR OF A MIRROR (W5 review 3 #1) — an overwrite whose archive mirror
+ *      lacks B (B's index was emptied behind the mirror's back: truth {A},
+ *      live mirror {A,B}). The overwrite PINS the live covered unit, so the
+ *      post-COMMIT recompute drifts {A,B} -> {A} and its hop announces B's
+ *      removal: B's own observer of the mirror (the terms listing it) empties.
+ *      Old body: the archive's {A} was stored, the recompute saw no drift, no
+ *      hop — B's observer kept the term forever.
+ *      Situation: scratch TLD zzmmo (built here, dropped after).
+ *
  * Situation: the `zzot` observer term fixture (test/helpers/observer_term_seed.ts),
  * runtime referencers, archives in a scratch dir; all dropped after (fixture
  * residue asserted 0, activity rows swept and counted 0).
@@ -41,6 +50,12 @@ import { sql } from '../../src/core/db/postgres.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
 import { awaitObligationDrains } from '../../src/core/section_record/obligation_ledger.ts';
+import {
+	dropSituation,
+	ensureSituation,
+	residueOf,
+	situation,
+} from '../../src/core/test_data/situations/situation.ts';
 import {
 	countActivityRows,
 	countRecordActivityRows,
@@ -264,3 +279,154 @@ async function plantInMirror(id: number): Promise<void> {
 		[TERM_SECTION, TERM, MIRROR, item],
 	);
 }
+
+// ── M. mirror of a mirror (W5 review 3 #1) ──────────────────────────────────
+const MM_TERM = 'zzmmo1';
+const MM_MIRROR = 'zzmmo2'; // the term's covered mirror of its referencers
+const MM_REF = 'zzmmo5';
+const MM_INDEX = 'zzmmo6'; // a referencer's index of terms (observed by MM_MIRROR)
+const MM_BACK = 'zzmmo7'; // a referencer's view of the terms whose mirror lists it (observes MM_MIRROR)
+
+const externalObserve = (observed: string) => [
+	{
+		component_tipo: observed,
+		server: {
+			config: { use_self_section: false, use_observable_dato: true },
+			perform: {
+				function: 'set_dato_external',
+				params: { save: true, changed: false, current_dato: false, references_limit: 0 },
+			},
+		},
+	},
+];
+
+const MM = situation({
+	tld: 'zzmmo',
+	name: 'archive restore mirror of a mirror',
+	nodes: [
+		{ tipo: MM_TERM, model: 'section', parent: 'dd14' },
+		{
+			tipo: MM_MIRROR,
+			model: 'component_autocomplete',
+			parent: MM_TERM,
+			properties: {
+				source: { mode: 'external', section_to_search: [MM_REF], component_to_search: [MM_INDEX] },
+				observe: externalObserve(MM_INDEX),
+				observers: [{ section_tipo: MM_REF, component_tipo: MM_BACK }],
+			},
+		},
+		{ tipo: MM_REF, model: 'section', parent: 'dd14' },
+		{
+			tipo: MM_INDEX,
+			model: 'component_autocomplete_hi',
+			parent: MM_REF,
+			properties: {
+				config_relation: { relation_type: 'dd96' },
+				observers: [{ section_tipo: MM_TERM, component_tipo: MM_MIRROR }],
+			},
+		},
+		{
+			tipo: MM_BACK,
+			model: 'component_autocomplete',
+			parent: MM_REF,
+			properties: {
+				source: {
+					mode: 'external',
+					section_to_search: [MM_TERM],
+					component_to_search: [MM_MIRROR],
+				},
+				observe: externalObserve(MM_MIRROR),
+			},
+		},
+	],
+	records: [],
+});
+
+/** The section ids a slot's stored bag points at (of `pointed` section). */
+async function idsIn(
+	sectionTipo: string,
+	id: number,
+	tipo: string,
+	pointed: string,
+): Promise<number[]> {
+	const rows = (await sql.unsafe(
+		`SELECT relation->$3 AS value FROM "${TABLE}" WHERE section_tipo = $1 AND section_id = $2`,
+		[sectionTipo, id, tipo],
+	)) as { value: unknown }[];
+	const bag = rows[0]?.value;
+	return (Array.isArray(bag) ? bag : [])
+		.filter((entry) => (entry as { section_tipo?: unknown }).section_tipo === pointed)
+		.map((entry) => Number((entry as { section_id: unknown }).section_id))
+		.sort((a, b) => a - b);
+}
+
+async function indexTerms(ref: number, terms: number[]): Promise<void> {
+	const result = await saveComponentData({
+		componentTipo: MM_INDEX,
+		sectionTipo: MM_REF,
+		sectionId: ref,
+		lang: 'lg-nolan',
+		userId: USER_ID,
+		changedData: [
+			{
+				action: 'set_data',
+				value: terms.map((term) => ({
+					type: 'dd96',
+					section_tipo: MM_TERM,
+					section_id: term,
+					from_component_tipo: MM_INDEX,
+				})),
+			},
+		],
+	} as never);
+	expect(result.ok, result.message).toBe(true);
+	await awaitObligationDrains(Date.now() + 10_000);
+}
+
+describe('M. an overwrite keeps the live mirror, so its recompute tells the mirror’s observers (W5 review 3 #1)', () => {
+	const mmScratch = join(SCRATCH, 'mirror_of_mirror');
+	let term = 0;
+	let refA = 0;
+	let refB = 0;
+	beforeAll(async () => {
+		await dropSituation(MM);
+		await ensureSituation(MM);
+		mediaRoot = resetMediaRoot(join(mmScratch, 'media_root'));
+		term = await createSectionRecord(MM_TERM, USER_ID);
+		refA = await createSectionRecord(MM_REF, USER_ID);
+		refB = await createSectionRecord(MM_REF, USER_ID);
+	}, 60_000);
+	afterAll(async () => {
+		rmSync(mmScratch, { recursive: true, force: true });
+		for (const section of [MM_TERM, MM_REF]) await sweepActivityRows(section);
+		expect(await countActivityRows(MM_TERM)).toBe(0);
+		expect(await countActivityRows(MM_REF)).toBe(0);
+		expect(await dropSituation(MM)).toBe(0);
+		expect(await residueOf(MM)).toBe(0);
+	});
+
+	test('the archive lacks B: B leaves the mirror AND B’s observer of the mirror', async () => {
+		await indexTerms(refA, [term]);
+		expect(await idsIn(MM_TERM, term, MM_MIRROR, MM_REF)).toEqual([refA]); // FLOOR
+		const archive = join(mmScratch, 'archive');
+		await extractArchive({ sectionTipos: [MM_TERM], outDir: archive, mediaRoot });
+		await indexTerms(refB, [term]);
+		expect(await idsIn(MM_TERM, term, MM_MIRROR, MM_REF)).toEqual([refA, refB]); // FLOOR
+		expect(await idsIn(MM_REF, refB, MM_BACK, MM_TERM)).toEqual([term]); // FLOOR: the 2nd hop fires
+		// truth goes back to {A} behind the mirror (no propagation)
+		await sql.unsafe(
+			`UPDATE "${TABLE}" SET relation = relation - $3 WHERE section_tipo = $1 AND section_id = $2`,
+			[MM_REF, refB, MM_INDEX],
+		);
+		await restoreArchive({
+			archiveDir: archive,
+			userId: USER_ID,
+			mediaRoot,
+			onExistingRecord: 'overwrite',
+		});
+		await awaitObligationDrains(Date.now() + 10_000);
+		expect(await idsIn(MM_TERM, term, MM_MIRROR, MM_REF)).toEqual([refA]);
+		expect(await idsIn(MM_REF, refB, MM_BACK, MM_TERM)).toEqual([]);
+		expect(await idsIn(MM_REF, refA, MM_BACK, MM_TERM)).toEqual([term]); // control
+	}, 60_000);
+});

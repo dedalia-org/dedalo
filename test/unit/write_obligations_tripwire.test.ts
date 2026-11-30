@@ -741,7 +741,7 @@ const PENDING: Record<string, { closes: string; body: string }> = {
 	// under the row's writer lock (liveColumnsLocked, all sections), and the
 	// row's COVERED slots are selfRecompute, never edges (wholeRowCoveredSlots) —
 	// still past persist*, so still PENDING (gate archive_restore_observers_native L/C).
-	'src/core/archive/restore.ts#writeRecordRow': { closes: ARCHIVE, body: '7e3e50dd7499a506' },
+	'src/core/archive/restore.ts#writeRecordRow': { closes: ARCHIVE, body: 'd34a253e1267b95a' },
 };
 
 const bodyHash = (body: string): string =>

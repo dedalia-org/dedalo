@@ -1762,7 +1762,7 @@ async function coveredSlotsOf(
  * the main is queued for a recompute from truth. `relation` untouched by the
  * write ⇒ nothing to pin. Returns the pinned mains.
  */
-async function pinCoveredObserverSlots(
+export async function pinCoveredObserverSlots(
 	values: MatrixWriteValues,
 	live: Record<string, unknown>,
 ): Promise<string[]> {
