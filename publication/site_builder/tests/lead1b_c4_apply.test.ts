@@ -574,6 +574,8 @@ describe('G18 — provision apply, in the spec §5 order', () => {
       [user, withHome(['--home-dir', join(s.layout.agentStateRoot, 'x')])], // HOME under the agent state
       [user, withHome([`--home-dir=${join(webspace, 'x')}`])], // as a flag's value, under a webspace
       [group, [...group.argv.slice(0, -1), '--prefix', alpha, group.name]], // a group command naming a workspace (groupadd -P)
+      [user, [...user.argv.slice(0, -1), '-K', `HOME_X=${join(s.layout.agentStateRoot, 'x')}`, user.name]], // a bare KEY=<path> (useradd -K)
+      [user, [...user.argv.slice(0, -1), `--key=HOME_X=${join(webspace, 'x')}`, user.name]], // nested --flag=KEY=<path>
     ] as const) {
       expect(() => assertPlanIsCoherent(plantedIn(target, [...argv]), s.layout), `${target.kind}: ${argv.join(' ')}`).toThrow(/names '.*', a path under a tree this instance declares/);
     }

@@ -2625,10 +2625,15 @@ export function declaredTrees(actions: readonly Action[], layout: InstanceLayout
   return [...trees].filter(tree => tree.startsWith('/') && tree !== '/');
 }
 
-/** The absolute paths one argv word carries: the word itself, or the value of `--flag=<path>`. */
+/**
+ * The absolute paths one argv word carries: the word itself, and the value after EVERY '=' in it
+ * — `--flag=<path>`, a bare `KEY=<path>` (useradd -K, env-style operands) and the nested
+ * `--flag=KEY=<path>` alike. A command reads such a value as a path whatever spells the key.
+ */
 function argvPaths(word: string): string[] {
-  const value = word.startsWith('-') && word.includes('=') ? word.slice(word.indexOf('=') + 1) : word;
-  return value.startsWith('/') ? [normalize(value)] : [];
+  const values = [word];
+  for (let at = word.indexOf('='); at >= 0; at = word.indexOf('=', at + 1)) values.push(word.slice(at + 1));
+  return values.filter(value => value.startsWith('/')).map(value => normalize(value));
 }
 
 export function assertPlanIsCoherent(actions: readonly Action[], layout: InstanceLayout): void {
