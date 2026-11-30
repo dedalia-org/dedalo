@@ -84,7 +84,7 @@ async function clone(table: string, section: string, source: number, userId: num
 	const id = await duplicateSectionRecord(section, source, userId);
 	made.push({ table, section, id });
 	const record = await readMatrixRecord(table, section, id);
-	const keys = (column: string) =>
+	const keys = (column: 'relation' | 'string' | 'meta') =>
 		Object.keys((record?.columns[column] as Record<string, unknown> | null) ?? {});
 	return { relation: keys('relation'), string: keys('string'), meta: keys('meta') };
 }
