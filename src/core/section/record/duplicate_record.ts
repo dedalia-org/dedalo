@@ -232,13 +232,28 @@ async function unwritableCopiedTipos(
 	);
 	const principal = await resolvePrincipal(userId);
 	const withheld = new Set<string>();
-	for (const tipo of new Set(copied.map((component) => component.tipo))) {
+	const judged = new Set<string>();
+	const judge = async (tipo: string): Promise<void> => {
+		if (judged.has(tipo)) return;
+		judged.add(tipo);
+		if ((await getPermissions(principal, sectionTipo, tipo)) < 2) withheld.add(tipo);
+	};
+	for (const component of copied) {
 		// A FIXED dataframe slot (dd560) is shared, never a child of the section:
 		// no profile names (section, dd560), so its own level is 0 for everyone but
-		// root. It is judged by its MAINS (T0-4) — the frames of a withheld main go
-		// with it (dropOrphanedFrames); the frames of a written main are kept.
-		if (isFixedDataframeSlot(tipo)) continue;
-		if ((await getPermissions(principal, sectionTipo, tipo)) < 2) withheld.add(tipo);
+		// root. It is judged by its MAINS (T0-4) — EVERY main its frames name, copied
+		// or not (W5 review 3 #3: an orphan frame whose main has no copied value was
+		// never judged, so a clone carried frames of a main its author may not
+		// write). A withheld main's frames go (dropOrphanedFrames); a written
+		// main's are kept.
+		if (isFixedDataframeSlot(component.tipo)) {
+			for (const item of component.items) {
+				const main = (item as { main_component_tipo?: unknown }).main_component_tipo;
+				if (typeof main === 'string' && main !== '') await judge(main);
+			}
+			continue;
+		}
+		await judge(component.tipo);
 	}
 	return withheld;
 }

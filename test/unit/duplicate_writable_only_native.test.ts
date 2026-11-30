@@ -209,6 +209,43 @@ describe('a clone carries only what its author may write', () => {
 		expect(frames.map((entry) => entry.main_component_tipo)).toEqual([IRI]);
 	});
 
+	test('O. an ORPHAN fixed-slot frame (its main holds no copied value) is judged by that main', async () => {
+		// W5 review 3 #3: PORTAL (level 1) has no value of its own on the source —
+		// only a dd560 frame naming it. Judged only against copied mains, it was kept.
+		const targetKept = await born('matrix_test', SECTION, {});
+		const targetOrphan = await born('matrix_test', SECTION, {});
+		const frame = (main: string, target: number) => ({
+			id: target,
+			type: 'dd490',
+			id_key: 1,
+			section_tipo: SECTION,
+			section_id: target,
+			from_component_tipo: FIXED_SLOT,
+			main_component_tipo: main,
+		});
+		const source = await born('matrix_test', SECTION, {
+			relation: {
+				[IRI]: [
+					{ id: 1, type: 'dd151', section_tipo: 'dd64', section_id: 1, from_component_tipo: IRI },
+				],
+				[FIXED_SLOT]: [frame(IRI, targetKept), frame(PORTAL, targetOrphan)],
+			},
+		});
+		const id = await duplicateSectionRecord(SECTION, source, ACL_NON_ADMIN_USER_ID);
+		made.push({ table: 'matrix_test', section: SECTION, id });
+		const record = await readMatrixRecord('matrix_test', SECTION, id);
+		const relation = (record?.columns.relation ?? {}) as Record<
+			string,
+			{ main_component_tipo?: string; section_id?: number }[]
+		>;
+		const frames = relation[FIXED_SLOT] ?? [];
+		for (const entry of frames) {
+			made.push({ table: 'matrix_test', section: SECTION, id: Number(entry.section_id) });
+		}
+		expect(frames.length).toBe(1); // FLOOR: the written main's frame is kept
+		expect(frames.map((entry) => entry.main_component_tipo)).toEqual([IRI]);
+	});
+
 	test('R. root copies every component', async () => {
 		const source = await born('matrix_users', USERS, adminColumns());
 		const copy = await clone('matrix_users', USERS, source, -1);

@@ -700,8 +700,7 @@ interface UsernameClaim {
  * passthrough —, stamp the audit row, declare the write obligations.
  */
 async function writeRecordRow(line: ArchiveRecordLine, ctx: RowWriteContext): Promise<void> {
-	const values: MatrixWriteValues = {};
-	for (const column of MATRIX_JSONB_COLUMNS) values[column] = line.columns[column] ?? null;
+	const values = verbatimValues(line);
 	if (ctx.existing.has(line.section_id)) {
 		ctx.outcome.records.overwritten += 1;
 	} else {
@@ -725,19 +724,7 @@ async function writeRecordRow(line: ArchiveRecordLine, ctx: RowWriteContext): Pr
 	await judgeUsersRow(line, ctx, live ?? {});
 	const snapshot = snapshotOf(line.columns);
 	const covered = await restoredCoveredSlots(ctx.sectionTipo, snapshot, live);
-	// AN OVERWRITE KEEPS THE LIVE COVERED UNITS (W5 review 3 #1) — the chokepoint
-	// replace's own law (record_write.ts pinCoveredObserverSlots): the archive's
-	// mirror is whoever referenced the record THEN. Bound verbatim, the post-COMMIT
-	// recompute read the ARCHIVE bag as `existing`, so its hop announced no
-	// removal (live {A,B} -> archive {A}: B stayed in every mirror-of-mirror) and a
-	// phantom referencer was served until the drain. Pinned, `existing` is the
-	// live unit (main AND frames) and the recompute's hop carries the true drop.
-	// The TM row records the bytes stored. A birth has no live unit (null).
-	if (live !== null && covered.length > 0) {
-		values.relation = snapshot.relation ?? null;
-		await pinCoveredObserverSlots(values, bagOf(live.relation));
-		snapshot.relation = values.relation;
-	}
+	await keepLiveCoveredUnits(values, snapshot, live, covered);
 	await updateMatrixRecord(ctx.table, ctx.sectionTipo, line.section_id, values, {
 		rawTextPassthrough: true,
 	});
@@ -761,6 +748,36 @@ async function writeRecordRow(line: ArchiveRecordLine, ctx: RowWriteContext): Pr
 			observed: restoredObservation(snapshot, live, ctx.userId, covered),
 		},
 	);
+}
+
+/** The archived row's columns, bound verbatim (the lossless passthrough); absent = SQL NULL. */
+function verbatimValues(line: ArchiveRecordLine): MatrixWriteValues {
+	const values: MatrixWriteValues = {};
+	for (const column of MATRIX_JSONB_COLUMNS) values[column] = line.columns[column] ?? null;
+	return values;
+}
+
+/**
+ * AN OVERWRITE KEEPS THE LIVE COVERED UNITS (W5 review 3 #1) — the chokepoint
+ * replace's own law (record_write.ts pinCoveredObserverSlots): the archive's
+ * mirror is whoever referenced the record THEN. Bound verbatim, the post-COMMIT
+ * recompute read the ARCHIVE bag as `existing`, so its hop announced no removal
+ * (live {A,B} -> archive {A}: B stayed in every mirror-of-mirror) and a phantom
+ * referencer was served until the drain. Pinned, `existing` is the live unit
+ * (main AND frames) and the recompute's hop carries the true drop. In place on
+ * `values` (bound parsed, no longer verbatim) and `snapshot` (the TM row records
+ * the bytes stored). A birth has no live unit (null): untouched.
+ */
+async function keepLiveCoveredUnits(
+	values: MatrixWriteValues,
+	snapshot: Record<string, unknown>,
+	live: Record<string, unknown> | null,
+	covered: readonly string[],
+): Promise<void> {
+	if (live === null || covered.length === 0) return;
+	values.relation = snapshot.relation ?? null;
+	await pinCoveredObserverSlots(values, bagOf(live.relation));
+	snapshot.relation = values.relation;
 }
 
 /**

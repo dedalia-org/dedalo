@@ -30,3 +30,15 @@
   frame-target law as before. Gate: `test/unit/duplicate_writable_only_native.test.ts` F — a
   non-root writer of test140 (level 2) keeps its dd560 frame; test80's frame (level 1, withheld)
   goes. Slot-skip removed → red. The gate also sweeps its activity rows and asserts 0.
+
+## Addendum 2026-11-30 (W5 review 3 #3) — every fixed-slot frame is judged by its own main
+
+- **Shape after:** the fixed dataframe slot (dd560) is judged by EVERY main its frames name —
+  `main_component_tipo` of each item, copied or not — at level 2 for the duplicating user. Before,
+  only mains present among the copied components were judged, so an orphan frame (its main holds
+  no copied value) was kept whatever the author's grant on that main. A frame whose main the
+  author may not write is not copied; its main is named in the existing `[duplicate_record] …
+  does not carry …` log line.
+- **Gate:** `duplicate_writable_only_native` O (orphan frame of a level-1 main dropped, the written
+  main's frame kept; red with the main-judging removed).
+- **Response shape:** unchanged.
