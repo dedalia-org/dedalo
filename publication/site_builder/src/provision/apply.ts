@@ -76,7 +76,7 @@ import { type AgentLedger, ledgerAllOrdinals, ledgerOrdinals, parseAgentLedger }
 import { INSTANCE_MARKER, type InstanceLayout, type InstanceManifest } from './layout';
 import { renderAll } from './render';
 import { SHIM_RELATIVE } from './render/agent_units';
-import { inPinnedParent, isUnsupportedDirectoryFlush, mkdirPinned, type PinOptions, renamePinned, syncOf } from './pinned_path';
+import { inPinnedDirectory, inPinnedParent, isUnsupportedDirectoryFlush, mkdirPinned, type PinOptions, renamePinned, syncOf } from './pinned_path';
 import { retiredName } from './remove';
 import {
   changesTheHost,
@@ -161,8 +161,13 @@ export interface ProvisionIo {
   /** `chown -h`: sets the LINK's ownership, never the target's. */
   chown(path: string, owner: string, group: string): void;
   chmod(path: string, mode: number): void;
-  /** Run a command. The argv comes from the plan; it never carries a credential VALUE. */
-  exec(argv: readonly string[]): ExecResult;
+  /**
+   * Run a command. The argv comes from the plan; it never carries a credential VALUE — and never
+   * a path under a declared tree (`assertPlanIsCoherent`, law 5): a command that works over one
+   * names it `.` and is run IN it (`inDir`), the directory reached pinned (RCX-113). A directory
+   * that cannot be reached that way is a failed command (126), never a run somewhere else.
+   */
+  exec(argv: readonly string[], inDir?: string): ExecResult;
   /**
    * Rename a tree aside (LEAD-1b: the retired agent HOME, a removed site's agent state). The
    * one way this io moves bytes; nothing is ever copied or deleted through it.
@@ -236,6 +241,8 @@ export interface CheckReport {
   readonly writes: readonly { readonly path: string; readonly disposition: string }[];
   /** Commands that would run, verbatim. An operator must read the exact argv beforehand. */
   readonly execs: readonly (readonly string[])[];
+  /** Per entry of `execs`: the directory the command runs IN (its `.`), or null. Absent = all null. */
+  readonly execDirs?: readonly (string | null)[];
   /** Files only an operator can supply. A non-empty list is a run that will not finish. */
   readonly awaiting: readonly string[];
 }
@@ -308,7 +315,12 @@ function reconcileAccess(
 }
 
 /** Run one command and turn it into an outcome. The argv is reported verbatim. */
-function runCommand(io: ProvisionIo, argv: readonly string[], succeedsOn: readonly number[] = [0]): { ok: boolean; detail: string } {
+function runCommand(
+  io: ProvisionIo,
+  argv: readonly string[],
+  succeedsOn: readonly number[] = [0],
+  inDir?: string,
+): { ok: boolean; detail: string } {
   if (!Array.isArray(argv) || argv.length === 0 || argv.some(part => typeof part !== 'string')) {
     return {
       ok: false,
@@ -317,8 +329,8 @@ function runCommand(io: ProvisionIo, argv: readonly string[], succeedsOn: readon
         'the plan, so that an operator reads the exact argv in --check before it runs as root.',
     };
   }
-  const result = io.exec(argv);
-  const spelled = argv.join(' ');
+  const result = inDir === undefined ? io.exec(argv) : io.exec(argv, inDir);
+  const spelled = inDir === undefined ? argv.join(' ') : `${argv.join(' ')} (in ${inDir})`;
   if (succeedsOn.includes(result.code)) return { ok: true, detail: spelled };
   const output = firstLines(`${result.stderr}\n${result.stdout}`);
   return { ok: false, detail: `\`${spelled}\` exited ${result.code}${output ? `: ${output}` : ''}` };
@@ -501,7 +513,7 @@ function executeOne(action: Action, io: ProvisionIo, state: RunState): ActionOut
     // on: `web_configtest` stands immediately before `web_reload`, so halting here is the
     // mechanism that makes reloading a broken configuration impossible.
     case 'exec': {
-      const result = runCommand(io, action.argv, action.succeedsOn);
+      const result = runCommand(io, action.argv, action.succeedsOn, action.in);
       if (result.ok) return { action, status: 'done', detail: result.detail };
       // A failure over a path that does not exist (a declared site's workspace the museum
       // has not created yet) is a skip, and says so; any other failure halts the run.
@@ -930,6 +942,7 @@ export function check(actions: readonly Action[]): CheckReport {
   const byKind: Record<string, number> = {};
   const writes: { path: string; disposition: string }[] = [];
   const execs: (readonly string[])[] = [];
+  const execDirs: (string | null)[] = [];
   const awaiting: string[] = [];
 
   for (const action of actions) {
@@ -947,10 +960,12 @@ export function check(actions: readonly Action[]): CheckReport {
         break;
       case 'exec':
         execs.push(action.argv);
+        execDirs.push(action.in ?? null);
         break;
       case 'group':
       case 'user':
         execs.push(action.argv);
+        execDirs.push(null);
         break;
       case 'archive':
         writes.push({ path: action.from, disposition: `archive -> ${archiveTarget(action)}` });
@@ -975,6 +990,7 @@ export function check(actions: readonly Action[]): CheckReport {
     byKind: Object.freeze(byKind),
     writes: Object.freeze(writes.map(entry => Object.freeze(entry))),
     execs: Object.freeze(execs),
+    execDirs: Object.freeze(execDirs),
     awaiting: Object.freeze(awaiting),
   });
 }
@@ -1226,16 +1242,28 @@ export function hostIo(pin: PinOptions = {}): ProvisionIo {
         true,
       );
     },
-    exec(argv: readonly string[]): ExecResult {
+    exec(argv: readonly string[], inDir?: string): ExecResult {
       const [command, ...args] = argv;
-      const result = spawnSync(command as string, args, { encoding: 'utf8' });
-      return Object.freeze({
-        // A command that could not be spawned at all reports no status; 127 is the shell's
-        // own "not found", which is what an operator will recognise in the report.
-        code: result.status ?? 127,
-        stdout: result.stdout ?? '',
-        stderr: result.stderr ?? (result.error ? String(result.error.message) : ''),
-      });
+      const run = (): ExecResult => {
+        const result = spawnSync(command as string, args, { encoding: 'utf8' });
+        return Object.freeze({
+          // A command that could not be spawned at all reports no status; 127 is the shell's
+          // own "not found", which is what an operator will recognise in the report.
+          code: result.status ?? 127,
+          stdout: result.stdout ?? '',
+          stderr: result.stderr ?? (result.error ? String(result.error.message) : ''),
+        });
+      };
+      if (inDir === undefined) return run();
+      // IN a directory: reached pinned, and the child inherits that working directory — the
+      // command's `.` is the inode walked to, whatever its path names by now. A directory that
+      // cannot be reached that way (a link on the way, absent) is a command that did not run:
+      // 126, the shell's "found but cannot be run", with the refusal as its message.
+      try {
+        return inPinnedDirectory(inDir, run, pin);
+      } catch (error) {
+        return Object.freeze({ code: 126, stdout: '', stderr: error instanceof Error ? error.message : String(error) });
+      }
     },
     mintToken(bytes: number, encoding: 'base64url'): string {
       return randomBytes(bytes).toString(encoding);

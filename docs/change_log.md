@@ -40,8 +40,9 @@ Merged since the last release; these ship with the next one.
     The assistant kept its conversations in the browser under a name shared by every user of the
     installation, and logging out did not remove them: the next person to log in on the same browser
     saw the previous user's conversation, and it was sent again under their session. Now each user's
-    conversations are kept apart, a different user's are deleted when the assistant opens, and logging
-    out deletes them all.
+    conversations are kept apart, a different user's are deleted when the assistant opens (another
+    installation's on the same web address are left alone), and logging out deletes them all — changing
+    the interface language does not.
 
 - **A media file is stored only under a file type the server chose and checked, never one sent by the browser.**
 
@@ -217,6 +218,13 @@ Merged since the last release; these ship with the next one.
     qualifiers. An old history entry could name a frame field that the record's section does not
     have, and the restore wrote it anyway, as hidden data no form shows. Such a restore is now
     refused, as restoring the value itself already was, and nothing is written.
+
+- **The export preview is usable on a phone.**
+
+    On a phone, the export tool's page buttons (« ‹ › ») were too narrow to tap reliably. They are now
+    full-size touch targets. The preview table also squeezed every column to the screen width, so a
+    link could end up one character wide. The table now keeps its normal column widths and scrolls
+    sideways inside its own box.
 
 - **Media folder names may no longer contain & # ? % or a backslash.**
 
@@ -688,7 +696,8 @@ Merged since the last release; these ship with the next one.
     change. Now a login opens a session only if no revocation happened while it was checking; otherwise
     it is refused. Related fixes: a correct password on a deactivated account now counts as a failed
     attempt for the login throttle; while the server is in maintenance mode, every login except root's
-    gets the maintenance message whether the password is right or wrong, and nothing is written; and the
+    gets the maintenance message whether the password is right or wrong, nothing is written, and the
+    refusal leaves the account's failed-attempt count as it was (it no longer resets the lockout); and the
     automatic upgrade of an old password hash at login can no longer overwrite a password changed in the
     same moment.
 
@@ -805,7 +814,7 @@ Merged since the last release; these ship with the next one.
 
 - **The site builder's provisioner reaches every directory it writes in one real directory at a time, so a link planted above the file is refused.**
 
-    `provision apply`, `adopt` and `remove` run as root and create directories, set owners and modes, rename trees aside, place links and write files under directories the site builder's daemon and its agent identities own. The last name of each path was already protected, but the directories above it were still resolved by path: an account that owns one of them could swap it for a symbolic link and have root create, chown, move or remove an entry somewhere else on the server. Every such operation now walks from `/` to the parent directory, entering each directory only if it is a real directory, and then acts on the bare name inside the directory it holds. A symbolic link on the way is refused with a message naming it, and nothing is changed.
+    `provision apply`, `adopt` and `remove` run as root and create directories, set owners and modes, rename trees aside, place links and write files under directories the site builder's daemon and its agent identities own. The last name of each path was already protected, but the directories above it were still resolved by path: an account that owns one of them could swap it for a symbolic link and have root create, chown, move or remove an entry somewhere else on the server. Every such operation now walks from `/` to the parent directory, entering each directory only if it is a real directory, and then acts on the bare name inside the directory it holds. A symbolic link on the way is refused with a message naming it, and nothing is changed. The two commands that walk a whole workspace during an upgrade (the ownership and mode normalisation) are run inside the workspace directory reached the same way, and name it `.`; `provision check` prints that directory beside each such command.
 
     One kind of link is still followed: a link that sits in a directory owned by root and not writable by group or others, such as a `/srv` that an administrator pointed at another disk. If your site builder roots sit below a link in a directory that another account can write, `provision apply` now stops and names that link: declare the real path instead.
 
@@ -1201,6 +1210,28 @@ Merged since the last release; these ship with the next one.
     done and names `--decide home.root=act`. Scripts that install onto an existing, non-root site
     home with `--yes` must add that option
     ([`home.root`](./install/publication_host_troubleshooting.md#init-home-root)).
+
+- **The publication host form explains its Layout choice and proposes the one that fits the server**
+
+    **New publication host › Create a draft** offered *Layout: /home/&lt;domain&gt; | /opt and
+    /srv* with nothing saying what either does. The choice now carries its explanation under it:
+    with the site home, the guided install gives the website's own directory to root (and asks
+    first); with /opt and /srv the website's directory is not touched. **Propose** no longer always
+    answers the site home: on one machine whose Dédalo was set up by its installer (it lives in
+    /opt and /srv already) it proposes /opt and /srv; a Dédalo run from a home directory, and a
+    publication host on another machine, keep the site home.
+
+- **The publication host's public-gate check explains itself, and the panel proposes its probe files**
+
+    On a freshly paired publication host, **First use** ended with *Warning … probe paths are not
+    set*, and **Edit settings** showed *Public qualities* and two *Probe file* fields with nothing
+    saying what they are for. The check is optional and is now said to be: First use reports *Not
+    set up (optional)* with what the check does (it fetches one published and one unpublished media
+    file through the public URL: the first must be served, the second refused) and how to set it
+    up; the *Public gate* row carries the same explanation while it is unknown; each of the three
+    fields has its help under it. A new button, **Propose probe files**, finds one file of a
+    published record and one of an unpublished record under the host's public qualities and fills
+    the two fields in; nothing is stored until you save.
 
 - **/health now says whether an update run is finished and which phase it is applying.**
 
@@ -1829,6 +1860,19 @@ Merged since the last release; these ship with the next one.
     says of the command what it is: the way to pair an agent installed by hand, which lists its own
     arguments when run as it is.
 
+- **The publication host panel says who can tell whether the web server reaches the media, and turns OK once it is proved**
+
+    On one machine, after giving the web server's account access to the media directory with the
+    `setfacl` lines the guided install prints, the panel's **Media reachable by the web server**
+    row stayed *UNKNOWN unverified_owner_group* while the guided install said the directory was
+    reachable. The publication agent is an unprivileged account and can only read permission bits,
+    which do not show an access list. The row now says so under it, and says what can tell: the
+    guided install (it asks the system as the web server's account on every run) and the web
+    server itself. Once **Probe public gate** has fetched a published file through the public URL,
+    the row reads *OK proven_by_public_gate*.
+
+    Wire contract: `WC-2026-10-03-publication-hosts-widget`.
+
 - **A new publication host on this server is proposed with the web server Dédalo already runs behind**
 
     In Maintenance, Publication hosts, **Propose** left *Web server* on Apache even when the work
@@ -1881,6 +1925,17 @@ Merged since the last release; these ship with the next one.
     declaration's `site` block. On a host installed before, the next run of init proposes that
     change and `apply` removes the rotation file it wrote; the empty directory is left in place
     ([`web.logs`](./install/publication_host_troubleshooting.md#init-web-logs)).
+
+- **The Publication API v2 documentation pages no longer contact any other server.**
+
+    Opening `<API v2 address>/docs/swagger` made the visitor's browser ask `validator.swagger.io`
+    for a badge, with your site's OpenAPI address in the request; `/docs/scalar` loaded its fonts
+    from `fonts.scalar.com`. Both are off now, together with Scalar's telemetry, AI agent, MCP and
+    share panels and its "open in the hosted client" button. Every page under `/docs` is also
+    answered with a `Content-Security-Policy` that lets the browser load and reach your own
+    address only, so a later version of either viewer cannot start calling out again. The pages
+    look the same, except that Scalar uses the reader's system fonts. **Try it out** still works:
+    it calls the API on the same address.
 
 - **Publication host: a database that does not exist yet is said, with the statement that creates it; a failed API push says why.**
 
@@ -2692,6 +2747,12 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-11-30-publication-api-v2-request-bounds`.
 
+- **Publication API v2 resolves relations matched on a textual key**
+
+    A `resolve_relations` target of the form `table.column` on a textual key, such as a thesaurus `term_id` like `es1_23`, never resolved: the ids were read as numbers and dropped, so the column came back unchanged. Ids are now read as the type of the column they are matched against, so such a column returns the rows it names. Relation ids that are not integers are no longer sent to the database when the match is on `section_id`.
+
+    Wire contract: `WC-2026-11-30-publication-api-v2-resolve-typed-ids`.
+
 - **Time Machine "Who" and "Created by" now point to the user as a number, like every other record link.**
 
     The history list sent the user link of the Who and Created by columns with the record id as text
@@ -2706,7 +2767,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-11-27-indexation-grid-tool-mode`.
 
-??? note "Wire contract — 107 entries"
+??? note "Wire contract — 108 entries"
 
     - `WC-2026-11-27-implicit-section-ddo-own-mode`
     - `WC-2026-11-27-indexation-grid-tool-mode`
@@ -2798,6 +2859,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-11-30-observed-data-tag-projection`
     - `WC-2026-11-30-posterframe-extension-server-owned`
     - `WC-2026-11-30-publication-api-v2-request-bounds`
+    - `WC-2026-11-30-publication-api-v2-resolve-typed-ids`
     - `WC-2026-11-30-publication-api-v2-timing-header`
     - `WC-2026-11-30-publication-host-fapolicyd-rules`
     - `WC-2026-11-30-publication-host-markers-expected`

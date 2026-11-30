@@ -56,7 +56,7 @@
  * from the writer, because here the writer runs as root on a museum's host.
  */
 
-import { basename, dirname, join, relative, resolve } from 'node:path';
+import { basename, dirname, join, normalize, relative, resolve } from 'node:path';
 import {
   agentHomeFor,
   agentIdentityName,
@@ -487,6 +487,14 @@ export interface ExecAction extends ActionBase {
   readonly kind: 'exec';
   readonly step: ExecStep;
   readonly argv: readonly string[];
+  /**
+   * THE DIRECTORY THE COMMAND RUNS IN, when it works over a declared tree (RCX-113). The argv
+   * then names that tree `.` and never by path: apply reaches the directory one real component
+   * at a time and the command inherits it as its working directory, so a link swapped in above
+   * it cannot send a root `chown -R` or `find` somewhere else. Law 5 of `assertPlanIsCoherent`
+   * refuses an argv that names a declared tree by path.
+   */
+  readonly in?: string;
   /**
    * A path whose ABSENCE makes a failure of this command a skip rather than a halt — for the
    * ownership normalisation, which runs over a declared site's workspace that may not have
@@ -1763,19 +1771,21 @@ function quiesceActions(layout: InstanceLayout, host: HostState, agents: AgentPl
         kind: 'exec',
         phase: 'quiesce',
         step: 'normalise_ownership',
-        argv: ['chown', '-R', '-h', '-P', `--from=${owner}`, site.name, root],
+        argv: ['chown', '-R', '-h', '-P', `--from=${owner}`, site.name, '.'],
+        in: root,
         absentOk: root,
         reason:
           `site '${site.slug}' now runs as '${site.name}' (s${site.k}); what '${owner}' wrote in its workspace ` +
           `becomes that identity's, so its runs can keep writing it`,
       });
     }
-    for (const argv of svcModesArgvs(root, layout.identity.user)) {
+    for (const argv of svcModesArgvs(layout.identity.user)) {
       actions.push({
         kind: 'exec',
         phase: 'quiesce',
         step: 'normalise_modes',
         argv,
+        in: root,
         absentOk: root,
         reason:
           `what an agent wrote in '${site.slug}' as the service user '${layout.identity.user}' before per-site ` +
@@ -1820,17 +1830,16 @@ function quiesceActions(layout: InstanceLayout, host: HostState, agents: AgentPl
  * 0027 made 2750/0640 (a read-only git object stays read-only). Below the root, `-execdir` runs
  * each chmod from the entry's own directory on its own name, so no intermediate component is
  * resolved by path (the starting point is kept out of `-execdir`: BSD find runs it from the
- * caller's directory). The final component is resolved by path once: the walk runs in the
- * quiesce, with the daemon stopped (its runs with it), the pre-LEAD-1b transient runs stopped
- * and every earlier owner proved to have no process — no writer is left to swap it.
+ * caller's directory). The starting point is `.`: the action runs IN the workspace (ExecAction
+ * `in`), which apply reaches pinned, so the workspace's own path is never resolved by find.
  */
-export function svcModesArgvs(root: string, serviceUser: string): string[][] {
+export function svcModesArgvs(serviceUser: string): string[][] {
   const user = ['-user', serviceUser];
   return [
-    ['find', '-P', root, '-maxdepth', '0', ...user, '-type', 'd', '-exec', 'chmod', 'g+rwx', '{}', '+'],
+    ['find', '-P', '.', '-maxdepth', '0', ...user, '-type', 'd', '-exec', 'chmod', 'g+rwx', '{}', '+'],
     [
-      'find', '-P', root, '-mindepth', '1', '-xdev',
-      '-path', join(root, '.builder'), '-prune',
+      'find', '-P', '.', '-mindepth', '1', '-xdev',
+      '-path', './.builder', '-prune',
       '-o', ...user, '-type', 'd', '-execdir', 'chmod', 'g+rwx', '{}', '+',
       '-o', ...user, '-type', 'f', '-perm', '-u=w', '-execdir', 'chmod', 'g+rw', '{}', '+',
     ],
@@ -2543,7 +2552,7 @@ export function describe(action: Action): string {
         `${action.owner}:${action.group} — ${action.reason}`
       );
     case 'exec':
-      return `exec    ${action.argv.join(' ')} — ${action.reason}`;
+      return `exec    ${action.argv.join(' ')}${action.in === undefined ? '' : ` (in ${action.in})`} — ${action.reason}`;
     case 'archive':
       return `archive ${action.from} (closed root:root 0700) -> ${'beside' in action.to ? `${action.from}.retired-<utc>` : `${action.to.dir}/${action.to.stem}.<utc>`} — ${action.reason}`;
     case 'unlink':
@@ -2603,6 +2612,25 @@ function contentLabel(content: FileContent): string {
  * each of the five ways, which is exactly the position this function is in the day a
  * planning rule changes and stops producing a lawful list.
  */
+/**
+ * THE TREES AN INSTANCE DECLARES — derived, never listed: every root of the layout (whatever
+ * `roots` holds), every site's webspace, the agent state root, and every directory THIS plan
+ * creates for or hands to an account that is not root.
+ */
+export function declaredTrees(actions: readonly Action[], layout: InstanceLayout): string[] {
+  const trees = new Set<string>([...Object.values(layout.roots), ...layout.sites.map(site => site.webspace), layout.agentStateRoot]);
+  for (const action of actions) {
+    if (action.kind === 'dir' && action.owner !== 'root') trees.add(action.path);
+  }
+  return [...trees].filter(tree => tree.startsWith('/') && tree !== '/');
+}
+
+/** The absolute paths one argv word carries: the word itself, or the value of `--flag=<path>`. */
+function argvPaths(word: string): string[] {
+  const value = word.startsWith('-') && word.includes('=') ? word.slice(word.indexOf('=') + 1) : word;
+  return value.startsWith('/') ? [normalize(value)] : [];
+}
+
 export function assertPlanIsCoherent(actions: readonly Action[], layout: InstanceLayout): void {
   // Every refusal below opens with the instance, because `--all` refuses ONE museum and
   // carries on with the rest: a message that does not say whose plan was rejected is a
@@ -2759,6 +2787,26 @@ export function assertPlanIsCoherent(actions: readonly Action[], layout: Instanc
           `instance's files, and a removed site is a museum's site going dark. Nothing was ` +
           `planned.`,
       );
+    }
+  }
+
+  // 5. NO COMMAND NAMES A DECLARED TREE BY PATH (RCX-113). The trees this instance declares —
+  //    its roots, every webspace, the agent state, and every directory this very plan gives to
+  //    an account that is not root — are owned by accounts that can swap a component for a
+  //    link. A path in an argv is resolved by the command, as root, at the moment it runs. A
+  //    command that works over such a tree is run IN it (`in`, reached pinned) and says `.`.
+  const trees = declaredTrees(actions, layout);
+  for (const action of actions) {
+    if (action.kind !== 'exec' && action.kind !== 'user' && action.kind !== 'group') continue;
+    for (const word of action.argv) {
+      const named = argvPaths(word).find(path => trees.some(tree => path === tree || path.startsWith(`${tree}/`)));
+      if (named !== undefined) {
+        throw new Error(
+          `${who}: '${action.argv.join(' ')}' names '${named}', a path under a tree this instance declares. ` +
+            `A root command never resolves such a path itself: the action runs IN the directory ` +
+            `(ExecAction.in, reached one real directory at a time) and names it '.'. Nothing was planned.`,
+        );
+      }
     }
   }
 

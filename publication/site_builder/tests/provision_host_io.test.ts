@@ -393,7 +393,7 @@ describe('RCX-113 residual: an intermediate component is never walked by path', 
     expect(snapshot(outside)).toBe(before);
   });
 
-  test('EVERY door hostIo() has is classified: read-only, a path door probed against the planted link, or the one mutating door that is not a path door', () => {
+  test('EVERY door hostIo() has is classified: read-only with its reason, or a path door probed against the planted link (exec included, for the directory it runs in)', () => {
     // The door set is READ from hostIo(), not listed: a door added tomorrow is in neither table
     // and is red here until someone says which it is — and, if it changes the host, proves it pinned.
     const READ_ONLY: Readonly<Record<string, string>> = {
@@ -402,17 +402,11 @@ describe('RCX-113 residual: an intermediate component is never walked by path', 
       mintToken: 'random bytes; touches no file',
       hashPassword: 'a bcrypt hash; touches no file',
     };
-    /**
-     * MUTATING, AND NOT A PATH DOOR — named, not excused. `exec` runs a root command and changes
-     * the host; it resolves no path of its own, so there is nothing here to pin or probe, and the
-     * pinned-directory law does NOT cover what the command it runs does with a path in its argv
-     * (the plan's `normalise_ownership` chown -R -h -P <workspace> is one). What holds it instead:
-     * the argv is the plan's, closed, and printed by `provision --check` before anything runs.
-     */
-    const MUTATING_NOT_A_PATH_DOOR: Readonly<Record<string, string>> = {
-      exec: 'runs a root command from the plan (argv shown in --check); the command, not this io, resolves any path in it',
-    };
     type Io = ReturnType<typeof hostIo>;
+    // `exec` is a path door for the directory it runs a command IN (probed below: a refusal is
+    // exit 126, never a run somewhere else). The ARGV is the other half, and it is not this io's:
+    // the plan may not name a declared tree in one (assertPlanIsCoherent law 5, gated in
+    // tests/lead1b_c4_apply.test.ts over the real plans).
     const PROBES: Readonly<Record<string, (io: Io, at: { mid: string; tree: string }) => void>> = {
       mkdir: (io, { mid }) => io.mkdir(join(mid, 'b', 'probe')),
       writeFile: (io, { mid }) => io.writeFile(join(mid, 'b', 'probe'), 'x', 0o600),
@@ -421,15 +415,17 @@ describe('RCX-113 residual: an intermediate component is never walked by path', 
       chmod: (io, { mid }) => io.chmod(join(mid, 'shadow'), 0o666),
       rename: (io, { mid, tree }) => io.rename(join(mid, 'shadow'), join(tree, 'real', 'stolen')),
       unlink: (io, { mid }) => io.unlink(join(mid, 'shadow')),
+      exec: (io, { mid }) => {
+        const ran = io.exec(['touch', 'probe'], join(mid, 'b'));
+        if (ran.code === 126) throw new Error(ran.stderr);
+      },
     };
     const doors = Object.keys(hostIo()).sort();
     expect(doors.length).toBeGreaterThanOrEqual(12); // anti-vacuity: the real seam, not an empty object
-    const classes = [READ_ONLY, MUTATING_NOT_A_PATH_DOOR, PROBES].map(table => Object.keys(table));
+    const classes = [READ_ONLY, PROBES].map(table => Object.keys(table));
     // Exactly one class per door: none unclassified, none stale, none in two.
     expect(doors.filter(door => classes.filter(names => names.includes(door)).length !== 1)).toEqual([]);
     expect(classes.flat().filter(door => !doors.includes(door))).toEqual([]);
-    // The third class is ONE door. A second root-command door is a decision, not a row to append.
-    expect(Object.keys(MUTATING_NOT_A_PATH_DOOR)).toEqual(['exec']);
     expect(Object.keys(READ_ONLY).sort()).toEqual(['hashPassword', 'mintToken', 'readFile', 'stat']);
     for (const door of doors.filter(name => PROBES[name] !== undefined)) {
       const { tree, outside, mid } = scene();
@@ -438,6 +434,47 @@ describe('RCX-113 residual: an intermediate component is never walked by path', 
       expect(snapshot(outside), door).toBe(before);
       rmSync(GATE_DIR, { recursive: true, force: true });
     }
+  });
+
+  test('a command runs IN the directory pinned: its "." is the inode walked to, a planted or swapped-in link never its working directory', () => {
+    const { tree, outside, mid } = scene();
+    mkdirSync(join(tree, 'a', 'b'), { recursive: true });
+    const cwd = process.cwd();
+    // In a real tree: the command's working directory is that directory, and `.` is it.
+    const here = hostIo().exec(['pwd', '-P'], join(tree, 'a', 'b'));
+    expect([here.code, here.stdout.trim()]).toEqual([0, join(tree, 'a', 'b')]);
+    // A recursive walk over '.', for real (`--from` is GNU-only, so not here): exits 0, nothing outside touched.
+    writeFileSync(join(tree, 'a', 'b', 'f'), 'x');
+    const before = snapshot(outside);
+    expect(hostIo().exec(['chown', '-R', '-P', ME, '.'], join(tree, 'a')).code).toBe(0);
+    // A link on the way: the command DOES NOT RUN (126 + the refusal), nothing appears behind it.
+    const refused = hostIo().exec(['touch', 'probe'], join(mid, 'b'));
+    expect(refused.code).toBe(126);
+    expect(refused.stderr).toMatch(REFUSAL);
+    // The directory itself a link: refused too (never a command run in a link's target).
+    symlinkSync(join(outside, 'b'), join(tree, 'real', 'linked'));
+    expect(hostIo().exec(['touch', 'probe'], join(tree, 'real', 'linked')).code).toBe(126);
+    // Absent: 126 and says so — apply's `absentOk` then reads it as "nothing to do yet".
+    const absent = hostIo().exec(['touch', 'probe'], join(tree, 'real', 'not-created-yet'));
+    expect([absent.code, /does not exist/.test(absent.stderr)]).toEqual([126, true]);
+    expect(snapshot(outside)).toBe(before);
+    // THE SWAP AFTER THE PIN: `a` renamed away and a link to the outside tree in its place — the
+    // command still works in the directory pinned.
+    let swaps = 0;
+    const io = hostIo({
+      onPinned: () => {
+        if (swaps++ > 0) return;
+        renameSync(join(tree, 'a'), join(tree, 'a.away'));
+        symlinkSync(outside, join(tree, 'a'));
+      },
+    });
+    expect(io.exec(['touch', 'made'], join(tree, 'a', 'b')).code).toBe(0);
+    expect(swaps).toBe(1);
+    expect(existsSync(join(tree, 'a.away', 'b', 'made'))).toBe(true);
+    expect(snapshot(outside)).toBe(before);
+    expect(process.cwd()).toBe(cwd);
+    // Without a directory, exec is what it was.
+    expect(hostIo().exec(['pwd', '-P']).stdout.trim()).toBe(realpathSync(cwd));
   });
 
   test('THE SWAP WHILE ENTERING: a component replaced by a link between its open and the move into it is refused — nothing is done there', () => {

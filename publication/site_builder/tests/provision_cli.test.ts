@@ -676,11 +676,18 @@ describe('check (P3)', () => {
   test('the exact argv of every command is printed — that is what the operator is deciding about', () => {
     const { deps } = fakeDeps(fleetOf([EXAMPLE]), {
       plans: { example: [action('reload nginx')] },
-      checkExtras: { execs: [['nginx', '-t'], ['systemctl', 'reload', 'nginx']] },
+      checkExtras: {
+        execs: [['nginx', '-t'], ['chown', '-R', '-h', '-P', '--from=old', 'new', '.'], ['systemctl', 'reload', 'nginx']],
+        execDirs: [null, '/var/lib/dedalo_sites/example/workspaces/alpha', null],
+      },
     });
     const result = invoke(['check', '--all'], { deps });
     expect(joined(result.out)).toContain('nginx -t');
     expect(joined(result.out)).toContain('systemctl reload nginx');
+    // A command that works over a tree says '.': the directory it runs IN is printed with it,
+    // on its line and on no other — '.' alone tells an operator nothing.
+    const lines = joined(result.out).split('\n');
+    expect(lines.filter(line => line.includes('(run in'))).toEqual(['    chown -R -h -P --from=old new .   (run in /var/lib/dedalo_sites/example/workspaces/alpha)']);
   });
 
   test('a plan waiting on a file only a human can place is REFUSED, not merely drifted', () => {

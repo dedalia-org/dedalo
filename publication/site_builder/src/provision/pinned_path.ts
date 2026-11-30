@@ -26,6 +26,8 @@
  *      location, not a write — and the proof refuses it. That is `fchdir(fd)` by construction.
  *   3. the operation by bare name: `mkdir(name)`, `chown -h … ./name` (the child inherits the
  *      pinned working directory), `symlink(target, name)`, `unlink(name)`, the exclusive write.
+ *      A command that walks a whole tree (`chown -R`, `find`) runs with the tree's root AS its
+ *      working directory and `.` as its operand (inPinnedDirectory).
  *      A bare name relative to a pinned working directory is exactly the `*at(dirfd, name)` call.
  * No residual window for any single-directory operation, on any platform.
  *
@@ -278,6 +280,24 @@ export function inPinnedParent<T>(path: string, fn: (name: string) => T, options
       return result;
     } finally {
       closeSync(parent.fd);
+    }
+  });
+}
+
+/**
+ * Run `fn` with the working directory PINNED to `path` ITSELF (every component, the last one
+ * included, entered as a real directory). For a command that must work over a whole tree: the
+ * child inherits this working directory and is handed `.`, so no component of the tree's own path
+ * is resolved again by the command (apply.ts hostIo().exec with a directory).
+ */
+export function inPinnedDirectory<T>(path: string, fn: () => T, options: PinOptions = {}): T {
+  return restoringCwd(() => {
+    const dir = walk(path, components(path), false, options);
+    try {
+      options.onPinned?.(resolve(path));
+      return fn();
+    } finally {
+      closeSync(dir.fd);
     }
   });
 }

@@ -893,7 +893,10 @@ function runCheck(context: VerbContext): number {
     // The exact argv, verbatim, because that is what an operator is actually deciding about.
     if (report.execs.length > 0) {
       out('  commands:');
-      for (const argv of report.execs) out(`    ${argv.join(' ')}`);
+      report.execs.forEach((argv, index) => {
+        const dir = report.execDirs?.[index] ?? null;
+        out(`    ${argv.join(' ')}${dir === null ? '' : `   (run in ${dir})`}`);
+      });
     }
 
     out('');
