@@ -34,7 +34,7 @@ import { dirname } from 'node:path';
 import { unitsRefreshCommand as refreshUnitsVerb } from '../../../../config/units_refresh_command.ts';
 import type { PlannedKey } from '../../../../config/writable_roots.ts';
 import type { InstallAnswers } from '../../install_plan.ts';
-import { LOCAL_PG_SOCKET_DIR } from '../../install_plan.ts';
+import { backupDbDir, LOCAL_PG_SOCKET_DIR } from '../../install_plan.ts';
 import type { InstancePaths } from '../layout.ts';
 import type { OsRow } from '../os_support.ts';
 import { systemdEnvironment, systemdQuoted } from '../quote.ts';
@@ -189,7 +189,8 @@ export function writableRootsManifest(
 			// The plan's places by .env key (RCD-33): a re-render renders these, never .env.
 			planned: {
 				MEDIA_PATH: paths.media,
-				DEDALO_BACKUP_DIR: paths.backupDir,
+				// the .env line's own derivation (RCX-216): the units' backup dir + /db
+				DEDALO_BACKUP_DIR: backupDbDir(answers),
 				SERVER_UNIX_SOCKET: paths.socket,
 			} satisfies Record<PlannedKey, string>,
 			// The root the rollback and watchdog units are pinned to (RCX-070): the

@@ -469,7 +469,7 @@ Environment="DEDALO_WRITABLE_ROOTS_MANIFEST=/etc/systemd/system/dedalo-ts@@@INST
 EOF
 ```
 
-The same roots go into a small JSON file beside the drop-in, the **writable-roots manifest** the drop-in's last line names: at every boot the engine checks each path it is configured to write (`MEDIA_PATH`, `DEDALO_BACKUP_DIR`, the private directory, the export artifacts…) against this list and refuses to start, naming the path, when one lies outside it — a path moved in `.env` to a place the unit does not allow would otherwise fail at its first write. systemd ignores the file (it reads only `.conf` there). The `refresh` line names the installer's re-render command, the `--refresh-units` verb ([Re-rendering the units](multi_instance.md#re-rendering-the-units)). The engine does not read the command from this file; it derives it from `instance`. The `planned` map holds the three places the install fixes (the same values as in `.env`): when one of them is moved in `.env`, the refusal says to set it back, because the web server and the backup units still use the planned place. On a hand install, edit the drop-in and this file together, then `systemctl daemon-reload`.
+The same roots go into a small JSON file beside the drop-in, the **writable-roots manifest** the drop-in's last line names: at every boot the engine checks each path it is configured to write (`MEDIA_PATH`, `DEDALO_BACKUP_DIR`, the private directory, the export artifacts…) against this list and refuses to start, naming the path, when one lies outside it — a path moved in `.env` to a place the unit does not allow would otherwise fail at its first write. systemd ignores the file (it reads only `.conf` there). The `refresh` line names the installer's re-render command, the `--refresh-units` verb ([Re-rendering the units](multi_instance.md#re-rendering-the-units)). The engine does not read the command from this file; it derives it from `instance`. The `planned` map holds the three places the install fixes (the same values as in `.env`): when one of them is moved in `.env`, the refusal says to set it back, because the web server and the backup units still use the planned place. `code_backup_root` is the directory the rollback and watchdog units are pinned to (`--backup-root`): a code update refuses to put its restore point anywhere else. On a hand install, edit the drop-in and this file together, then `systemctl daemon-reload`.
 
 ```shell
 render > "/etc/systemd/system/dedalo-ts@$I.service.d/dedalo-writable-roots.json" <<'EOF'
@@ -489,9 +489,10 @@ render > "/etc/systemd/system/dedalo-ts@$I.service.d/dedalo-writable-roots.json"
 	"refresh": "sudo sh install.sh --release \"$URL\" --release-sha256 \"$SHA\" -- --route production --instance @@INSTANCE@@ --refresh-units  # `install.sh` is a copy you downloaded, never the one inside the instance folder.",
 	"planned": {
 		"MEDIA_PATH": "/srv/dedalo/@@INSTANCE@@/dedalo/media",
-		"DEDALO_BACKUP_DIR": "@@BACKUP_DIR@@",
+		"DEDALO_BACKUP_DIR": "@@BACKUP_DIR@@/db",
 		"SERVER_UNIX_SOCKET": "/run/dedalo-@@INSTANCE@@/dedalo_ts.sock"
-	}
+	},
+	"code_backup_root": "@@DIR@@/backups/code"
 }
 EOF
 ```

@@ -283,7 +283,7 @@ describe('RCD-33: the writable-roots refusal names a remedy that fixes the cause
 	const OFFERED = unitsRefreshClause('rcdi33');
 	const PLANNED = {
 		MEDIA_PATH: '/srv/dedalo/rcdi33/dedalo/media',
-		DEDALO_BACKUP_DIR: '/home/ded_rcdi33/backups',
+		DEDALO_BACKUP_DIR: '/home/ded_rcdi33/backups/db',
 		SERVER_UNIX_SOCKET: '/run/dedalo-rcdi33/dedalo_ts.sock',
 	};
 	const manifestText = (over: Record<string, unknown> = {}) =>
@@ -384,7 +384,7 @@ describe('RCD-33: the writable-roots refusal names a remedy that fixes the cause
 		]) as string;
 		expect(refusal).toContain('lie outside');
 		expect(refusal).toContain('MEDIA_PATH=/srv/dedalo/rcdi33/dedalo/media in .env again');
-		expect(refusal).toContain('DEDALO_BACKUP_DIR=/home/ded_rcdi33/backups in .env again');
+		expect(refusal).toContain('DEDALO_BACKUP_DIR=/home/ded_rcdi33/backups/db in .env again');
 		expect(refusal).toContain('Move DEDALO_GEOIP_DIR back under a listed root');
 		expect(refusal.indexOf('MEDIA_PATH=/srv')).toBeLessThan(
 			refusal.indexOf('Move DEDALO_GEOIP_DIR'),

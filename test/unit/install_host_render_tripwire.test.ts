@@ -113,7 +113,7 @@ import {
 import { CATCH_ALL_STAMP, catchAllPath } from '../../src/core/install/host/web/catch_all.ts';
 import { nginxSites } from '../../src/core/install/host/web/clash.ts';
 import { SECURITY_HEADERS } from '../../src/core/install/host/web/site.ts';
-import { buildInstallPlan } from '../../src/core/install/install_plan.ts';
+import { backupDbDir, buildInstallPlan } from '../../src/core/install/install_plan.ts';
 import { buildNginxConf, buildNginxMap } from '../../src/core/media/protection.ts';
 import {
 	HOST_VARIANTS,
@@ -806,10 +806,11 @@ describe('the writable roots: ReadWritePaths= covers every answered path; the ma
 				).toEqual(['MEDIA_PATH /data/elsewhere/dedalo/media']);
 				// RCD-33: the plan's places, by .env key — exactly the engine's planned keys
 				expect(Object.keys(manifest.planned).sort()).toEqual([...PLANNED_KEYS].sort());
+				// RCX-216: each planned value IS the value the plan writes into .env
 				expect(manifest.planned).toEqual({
-					MEDIA_PATH: paths.media,
-					DEDALO_BACKUP_DIR: paths.backupDir,
-					SERVER_UNIX_SOCKET: paths.socket,
+					MEDIA_PATH: answers.media_path,
+					DEDALO_BACKUP_DIR: backupDbDir(answers),
+					SERVER_UNIX_SOCKET: answers.unix_socket,
 				});
 				// … and the render's own planned places pass the engine's judge
 				const planned = PLANNED_KEYS.map((key) => {
@@ -1069,10 +1070,10 @@ describe("the engine's media rules reach root's nginx only as validated copies (
 		// lines; every line below matched a fixed form, and nginx read an access_log.
 		[
 			"a single quote that spans lines (the audit's payload)",
-			"location ~ 'a {\nadd_header X \"' { access_log /ANY/PATH; } location /zz { #\" always;\n}",
+			'location ~ \'a {\nadd_header X "\' { access_log /ANY/PATH; } location /zz { #" always;\n}',
 		],
-		["a location opened with a single-quoted token", "location ~ 'x' {\n}"],
-		["a single quote inside a bare token", "location ~ a'b {\n}"],
+		['a location opened with a single-quoted token', "location ~ 'x' {\n}"],
+		['a single quote inside a bare token', "location ~ a'b {\n}"],
 		['a backslash-escaped space in a bare token', 'location ~ a\\ b {\n}'],
 		['a backslash-escaped brace in a bare token', 'location ~ a\\{ {\n}'],
 	];
