@@ -892,6 +892,11 @@ function mapSeed(ctx: ActContext, item: Item, action: Extract<InitAction, { kind
   return settleTxn(ctx.ports.seedNginxMap(request), { target: request.target });
 }
 
+/** rerun.env's two lines (install.sh reads them on a re-run); ONE spelling, read by run.ts to know it is already written. */
+export function rerunEnvText(layout: Pick<AgentLayout, 'bunBin' | 'agentDir'>): string {
+  return `BUN=${layout.bunBin}\nAGENT=${layout.agentDir}\n`;
+}
+
 function keepRef(ctx: ActContext, action: Extract<InitAction, { kind: 'keep_ref' }>): StepDone {
   const { uid, gid } = rootIds(ctx);
   const kept = join(ctx.initDir, KEPT_DIR_NAME);
@@ -905,8 +910,7 @@ function keepRef(ctx: ActContext, action: Extract<InitAction, { kind: 'keep_ref'
   for (const [key, value] of [['BUN', ctx.layout.bunBin], ['AGENT', ctx.layout.agentDir]] as const) {
     if (!RERUN_PATH_PATTERN.test(value)) throw new StepError(`rerun.env ${key} '${value}' is outside ${RERUN_PATH_PATTERN.source}`, { refused: true });
   }
-  const rerun = `BUN=${ctx.layout.bunBin}\nAGENT=${ctx.layout.agentDir}\n`;
-  ctx.io.writeBytesAtomic(join(ctx.initDir, RERUN_ENV_NAME), new TextEncoder().encode(rerun), 0o600, uid, gid);
+  ctx.io.writeBytesAtomic(join(ctx.initDir, RERUN_ENV_NAME), new TextEncoder().encode(rerunEnvText(ctx.layout)), 0o600, uid, gid);
   return { outcome: 'done', detail: { files: names, path: join(ctx.initDir, RERUN_ENV_NAME) } };
 }
 

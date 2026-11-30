@@ -49,7 +49,7 @@
  * I/O: everything goes through the injected InitWorld (production: initHostDeps()). init/* never
  * imports src/config.ts.
  */
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { initExec, provisionExec } from '../../exec';
 import { observeHost as observeProvisionHost } from '../apply';
 import type { ProvisionDeps } from '../cli';
@@ -83,7 +83,8 @@ import { DeclarationError, parseDeclaration } from '../schema';
 import { escapeSpec, REMOVABLE_SELINUX_TYPES } from '../selinux';
 import type { Sibling } from '../siblings';
 import type { ActContext, ActPorts, ActReport, PortResult } from './act';
-import { cleanupAfterSuccess, executeItems, resumeOpen } from './act';
+import { cleanupAfterSuccess, executeItems, rerunEnvText, resumeOpen } from './act';
+import { ANSWER_KEPT_ITEM, isKeptAnswer, keptAnswerDetail, keptAnswers, withKeptAnswer } from './answers_kept';
 import type { ApiNeed, ApiTyped } from './api_ask';
 import { askApiValues } from './api_ask';
 import type { V1Values, V2Values } from './api_config';
@@ -590,8 +591,63 @@ function compute(world: InitWorld, inputs: Inputs, facts: HostFacts, answers: Re
     journalOpen: inputs.journalOpen,
     lock: inputs.lockState,
   };
-  const items = adjustPairing(compare(facts, completion, declared, ctx), facts, completion, inputs, world);
+  const compared = adjustPairing(compare(facts, completion, declared, ctx), facts, completion, inputs, world);
+  const items = keptTemplates(withKeptAnswers(compared, inputs), world, inputs, completion.layout);
   return { facts, completion, declared, items };
+}
+
+/**
+ * The optional decisions an earlier run's answer still settles (answers_kept.ts): shown as right,
+ * never asked again while the host shows the same thing. `--decide <id>=…` decides again.
+ */
+function withKeptAnswers(items: readonly ComparedItem[], inputs: Inputs): ComparedItem[] {
+  const kept = keptAnswers(inputs.history);
+  return items.map(item => (inputs.args.decide.has(item.id) ? item : (withKeptAnswer(item, kept) ?? item)));
+}
+
+/** Writes down each "leave it as it is" given in this run (answers_kept.ts), unless the journal already holds it. */
+function rememberAnswers(journal: Journal | null, inputs: Inputs, items: readonly Item[], answers: ReadonlyMap<string, string>): void {
+  if (journal === null) return;
+  const kept = keptAnswers(inputs.history);
+  for (const item of items) {
+    const option = answers.get(item.id);
+    if (option === undefined || !isKeptAnswer(item, option)) continue;
+    const detail = keptAnswerDetail(item, option);
+    const before = kept.get(item.id);
+    if (before?.option === option && before.fingerprint === detail.sha) continue;
+    journal.append(ANSWER_KEPT_ITEM, 'done', detail);
+  }
+}
+
+/**
+ * init.keep_ref ON A RE-RUN: the root copies of the templates and rerun.env are already what this
+ * run would write (same bytes) — the item is right, not "Apply these 1 changes?" on every run of a
+ * converged host (C6, every OS).
+ */
+function keptTemplates(items: ComparedItem[], world: InitWorld, inputs: Inputs, layout: AgentLayout | null): ComparedItem[] {
+  const index = items.findIndex(row => row.id === 'init.keep_ref' && row.list === 'change' && row.action?.kind === 'keep_ref');
+  const action = items[index]?.action;
+  if (layout === null || action?.kind !== 'keep_ref' || !templatesKept(world, inputs.initDir, action.files, layout)) return items;
+  items[index] = Object.freeze({
+    ...(items[index] as ComparedItem),
+    list: 'right',
+    title: 'templates for re-runs',
+    facts: [`${join(inputs.initDir, KEPT_DIR_NAME)} already holds these templates, byte for byte, and ${RERUN_ENV_NAME} names this Bun and this agent tree`],
+    action: undefined,
+  }) as ComparedItem;
+  return items;
+}
+
+/** What keep_ref writes (act.ts keepRef) is already there: each kept copy has its source's sha256, rerun.env its two lines. */
+function templatesKept(world: InitWorld, initDir: string, files: readonly string[], layout: AgentLayout): boolean {
+  const kept = readKept(world, initDir);
+  if (kept === null) return false;
+  try {
+    if (!files.every(file => kept.files[basename(file)] === world.io.readOperatorFile(file).sha)) return false;
+  } catch {
+    return false;
+  }
+  return world.io.readRootFile(join(initDir, RERUN_ENV_NAME)) === rerunEnvText(layout);
 }
 
 /* ── resolution ──────────────────────────────────────────────────────────────────── */
@@ -1449,6 +1505,7 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     // 6-7. Act, B4, B5. The draft's blocks are remembered only now, once the plan was shown and
     // confirmed: a declined or refused run with another --draft leaves what the journal remembers.
     rememberDraft(journal, inputs);
+    rememberAnswers(journal, inputs, computed.items, answers);
     const layout = computed.completion.layout;
     let report: ActReport = { ok: true, exit: 0, outcomes: [], stillToDo: [] };
     if (runnable.length > 0) {

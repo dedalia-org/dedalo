@@ -1,0 +1,96 @@
+/**
+ * AN ANSWER INIT REMEMBERS (C6 campaign, P-A7: "a second run on a correct host asks nothing") —
+ * an OPTIONAL decision the operator answered "leave it as it is" was asked again by every later
+ * run (the vhost logs: four times on one Debian host), so a re-run never ended "is right".
+ *
+ * WHAT IS KEPT: only such an answer — an optional item, an option that resolves `skip`. Never an
+ * answer that makes init act (the host then shows it: the item is right by itself), never a
+ * by-hand one (the work is still to do), never a required decision.
+ *
+ * WHERE: one record in init's journal per answer (item ANSWER_KEPT_ITEM, phase `done`, detail
+ * `{ name: <item id>, outcome: <option id>, sha: <fingerprint> }` — keys of the journal's closed
+ * grammar). The LAST record for an item is the one read.
+ *
+ * WHEN IT STOPS HOLDING: the fingerprint is the decision as it was put — its title, facts,
+ * commands and options. Anything the host shows differently (another log file, another reason)
+ * is another decision: it is asked again. `--decide <id>=…` always asks init to decide again.
+ *
+ * PURE, ZERO-DEPENDENCY (node:crypto).
+ */
+import { createHash } from 'node:crypto';
+import type { Item, JournalRecord } from './types';
+
+/** The journal item of a remembered answer (not a compared item: nothing on the host changes). */
+export const ANSWER_KEPT_ITEM = 'answer.kept';
+
+export interface KeptAnswer {
+	readonly option: string;
+	readonly fingerprint: string;
+}
+
+type Asked = Pick<Item, 'title' | 'facts' | 'commands' | 'options'>;
+
+/** The decision as it was put to the operator, as one sha256. */
+export function answerFingerprint(item: Asked): string {
+	const put = [item.title, item.facts, item.commands, (item.options ?? []).map((row) => row.id)];
+	return createHash('sha256').update(JSON.stringify(put)).digest('hex');
+}
+
+/** True for the one kind of answer that is remembered: "leave it" on an optional decision. */
+export function isKeptAnswer(
+	item: Pick<Item, 'list' | 'optional' | 'options'>,
+	option: string,
+): boolean {
+	if (item.list !== 'decision' || !item.optional) return false;
+	return item.options?.find((row) => row.id === option)?.resolves === 'skip';
+}
+
+/** What the journal remembers: the last record of each item, read back under the record's own shapes. */
+export function keptAnswers(history: readonly JournalRecord[]): Map<string, KeptAnswer> {
+	const kept = new Map<string, KeptAnswer>();
+	for (const record of history) {
+		if (record.item !== ANSWER_KEPT_ITEM || record.phase !== 'done') continue;
+		const { name, outcome, sha } = record.detail as Record<string, unknown>;
+		if (typeof name !== 'string' || typeof outcome !== 'string' || typeof sha !== 'string')
+			continue;
+		kept.set(name, { option: outcome, fingerprint: sha });
+	}
+	return kept;
+}
+
+/** The record's detail for one answer. */
+export function keptAnswerDetail(
+	item: Asked & Pick<Item, 'id'>,
+	option: string,
+): Record<string, unknown> {
+	return { name: item.id, outcome: option, sha: answerFingerprint(item) };
+}
+
+/**
+ * `item` as a later run shows it when its remembered answer still holds: already right, saying
+ * whose answer it is and how to be asked again. Null when nothing is remembered for it, when the
+ * decision is no longer the one that was answered, or when the answer is no longer one it offers.
+ */
+export function withKeptAnswer<T extends Item>(
+	item: T,
+	kept: ReadonlyMap<string, KeptAnswer>,
+): T | null {
+	const answer = kept.get(item.id);
+	if (answer === undefined || !isKeptAnswer(item, answer.option)) return null;
+	if (answer.fingerprint !== answerFingerprint(item)) return null;
+	const label = item.options?.find((row) => row.id === answer.option)?.label ?? answer.option;
+	const ids = (item.options ?? []).map((row) => row.id).join(' | ');
+	return Object.freeze({
+		...item,
+		list: 'right',
+		title: `${item.title}: left as it is`,
+		facts: [
+			...item.facts,
+			`left as it is: "${label}" is what you answered in an earlier run, and nothing about it changed since. To decide again: --decide ${item.id}=<${ids}>`,
+		],
+		commands: [],
+		options: undefined,
+		defaultOption: undefined,
+		blocking: false,
+	}) as T;
+}

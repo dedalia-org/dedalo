@@ -10,7 +10,7 @@
  */
 import { describe, expect, test } from 'bun:test';
 import type { ApiNeed } from '../src/provision/init/api_ask';
-import { askApiValues, NO_SOCKET } from '../src/provision/init/api_ask';
+import { askApiValues, NO_SOCKET, proposedAccount } from '../src/provision/init/api_ask';
 import {
 	ApiConfigRefused,
 	accountHostPart,
@@ -27,7 +27,9 @@ import {
 	connectionFact,
 	databaseIntroLines,
 	foundSocketFact,
+	onlyDatabaseFact,
 	SECRET_PROMPTS,
+	sameAccountFact,
 } from '../src/provision/init/api_questions';
 import {
 	DRAFT_KEPT_ITEM,
@@ -220,15 +222,11 @@ const asked = (prompter: { readonly asked: string[] }) =>
 	prompter.asked.map((line) => line.replace(/^(visible|secret) /, ''));
 
 describe('one conversation for both APIs', () => {
-	test('names from the draft, a local socket: 2 visible questions (1 answered by Enter) and 2 secrets — the same account and password in both', async () => {
+	test('names from the draft, a local socket: ONE visible question and 2 secrets — the same account and password in both (C6: v1\'s account is said, not asked)', async () => {
 		const run = converse({ databases: { v2: ['web_a', 'web_b'], v1: 'web_b' } });
 		const typed = await run.typed;
-		expect(asked(run.prompter)).toEqual([
-			P.v2.user,
-			P.v1.user,
-			P.v2.password,
-			P.v1.webUserCode,
-		]);
+		expect(asked(run.prompter)).toEqual([P.v2.user, P.v2.password, P.v1.webUserCode]);
+		expect(run.said).toContain(sameAccountFact('web_ro'));
 		expect(typed?.v2).toEqual({
 			socket: '/run/mysqld/mysqld.sock',
 			host: 'localhost',
@@ -311,7 +309,7 @@ describe('one conversation for both APIs', () => {
 		const create = said.indexOf('CREATE DATABASE IF NOT EXISTS `web_b` CHARACTER SET utf8mb4;');
 		expect(create).toBeLessThan(said.findIndex((line) => line.startsWith('CREATE USER')));
 		// nothing new is ASKED
-		expect(asked(run.prompter)).toEqual([P.v2.user, P.v1.user, P.v2.password, P.v1.webUserCode]);
+		expect(asked(run.prompter)).toEqual([P.v2.user, P.v2.password, P.v1.webUserCode]);
 	});
 
 	test('MariaDB did not answer init, or is reached over the network: every CREATE DATABASE is printed, IF NOT EXISTS', async () => {
@@ -359,12 +357,42 @@ describe('one conversation for both APIs', () => {
 			P.v2.names,
 			P.v1.db,
 			P.v2.user,
-			P.v1.user,
 			P.v2.password,
 			P.v1.webUserCode,
 		]);
 		expect(typed?.v2?.dbNames).toEqual(['web_a', 'web_b']);
 		expect(typed?.v1?.db).toBe('web_a');
+	});
+
+	// C6 (Ubuntu 24.04, RHEL 10): "Database API v1 reads by default [museo_web]" had one possible answer.
+	test('ONE name typed for v2: v1 reads that one — said, never asked', async () => {
+		const run = converse({}, { [P.v2.names]: 'museo_web' });
+		const typed = await run.typed;
+		expect(asked(run.prompter)).toEqual([P.v2.names, P.v2.user, P.v2.password, P.v1.webUserCode]);
+		expect(run.said).toContain(onlyDatabaseFact('museo_web'));
+		expect(typed?.v1?.db).toBe('museo_web');
+		// The draft naming one for v2 and none for v1 is the same fact.
+		const draft = converse({ databases: { v2: ['web_a'] } });
+		expect((await draft.typed)?.v1?.db).toBe('web_a');
+		expect(asked(draft.prompter)).not.toContain(P.v1.db);
+	});
+
+	test('the account has a proposed name, <entity>_ro (Enter takes it); an entity outside the account grammar proposes none', async () => {
+		expect(proposedAccount('museo')).toBe('museo_ro');
+		expect(proposedAccount('a b')).toBeNull();
+		expect(proposedAccount('x'.repeat(80))).toBeNull();
+		const prompter = scriptedPrompter({
+			visible: {},
+			secrets: { [P.v2.password]: PASSWORD },
+		});
+		const typed = await askApiValues(prompter, () => {}, {
+			entity: 'museo',
+			found: '/s',
+			databases: { v2: ['web_a'] },
+			v2: true,
+			v1: null,
+		});
+		expect(typed?.v2?.user).toBe('museo_ro');
 	});
 
 	test(`no socket found, or "${NO_SOCKET}" typed: host and port are asked; v1 on its socket is then asked its own`, async () => {
@@ -431,13 +459,19 @@ describe('one conversation for both APIs', () => {
 		expect(typedTcp?.v1).toMatchObject({ socket: null, host: 'db.internal' });
 	});
 
-	test('a different v1 account: its password is asked, and it is the one v1 gets', async () => {
+	test('v1 on ANOTHER MariaDB than v2: only then is its account asked; a different one gets its own password', async () => {
 		const run = converse(
-			{ databases: { v2: ['a'], v1: 'b' } },
-			{ [P.v1.user]: 'web_v1' },
+			{ v1: { transport: 'tcp' }, databases: { v2: ['a'], v1: 'b' } },
+			{
+				[P.v2.socket]: '/run/mysqld/mysqld.sock',
+				[P.v1.host]: 'db.internal',
+				[P.v1.port]: '3306',
+				[P.v1.user]: 'web_v1',
+			},
 			{ [P.v1.password]: 'another-password-9' },
 		);
 		const typed = await run.typed;
+		expect(asked(run.prompter)).toContain(P.v1.user);
 		expect(asked(run.prompter)).toContain(P.v1.password);
 		expect(typed?.v1).toMatchObject({ user: 'web_v1', password: 'another-password-9', db: 'b' });
 		expect(typed?.v2).toMatchObject({ user: 'web_ro', password: PASSWORD });

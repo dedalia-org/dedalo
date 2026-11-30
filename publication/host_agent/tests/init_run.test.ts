@@ -18,7 +18,7 @@ import { EXIT, run } from '../src/provision/cli';
 import type { ExecResult } from '../src/provision/exec_contract';
 import type { DraftDeclaration } from '../src/provision/init/draft';
 import { vhostSha8 } from '../src/provision/init/draft';
-import { allApiQuestions, foundSocketFact } from '../src/provision/init/api_questions';
+import { allApiQuestions, foundSocketFact, sameAccountFact } from '../src/provision/init/api_questions';
 import { classifyDecision } from '../src/provision/init/decision_class';
 import { lastKept } from '../src/provision/init/draft_kept';
 import { registeredDecisionItem } from '../src/provision/init/pair';
@@ -685,6 +685,65 @@ describe("case 1c: an optional decision answered with its default `skip` holds n
     // The vhost's own log lines were left as they are.
     expect(w.host.body(w.profile.vhost)).toContain('ErrorLog /var/log/apache2/example.org-error.log');
   });
+  // C6 (Ubuntu 24.04 F6, Debian 13 F5, RHEL 10 F6): those logs ARE rotated — by the web server
+  // package's own /etc/logrotate.d file. init reads it and asks nothing.
+  test('C6: logs the distribution already rotates (its own logrotate file says so) are right — no question', async () => {
+    const w = makeWorld();
+    w.host.seedFile(w.profile.vhost, LOGGED.replaceAll('-error.log', '_error.log').replaceAll('-access.log', '_access.log'));
+    w.host.seedFile('/etc/logrotate.d/apache2', '/var/log/apache2/*.log {\n\tdaily\n\trotate 14\n}\n');
+    const prompter = scriptedPrompter(operator(w));
+    w.prompter = prompter;
+    expect(await init(w, firstRun(w))).toBe(EXIT.OK);
+    expect(prompter.asked).not.toContain('choose web.logs');
+    expect(listOf(w, 'web.logs')).toBe(1);
+    expect(reportOf(w, 'web.logs').join('\n')).toContain("/var/log/apache2/example.org_error.log: rotated by the distribution's own /etc/logrotate.d/apache2 (/var/log/apache2/*.log); it stays where it is");
+    // MUTATION GUARD: without that file nothing says they are rotated — the question stands.
+    const bare = makeWorld();
+    bare.host.seedFile(bare.profile.vhost, LOGGED);
+    const asks = scriptedPrompter(operator(bare, { 'web.logs': 'skip' }));
+    bare.prompter = asks;
+    expect(await init(bare, firstRun(bare))).toBe(EXIT.OK);
+    expect(asks.asked).toContain('choose web.logs');
+  });
+
+  // C6 P-A7 (every OS): "Leave the logs where they are" was asked again by every later run, and
+  // `Apply these 1 changes?` for templates already kept: a converged host never said "is right".
+  test('C6: a SECOND run of a converged host asks nothing — the answer given is remembered, the templates are already kept', async () => {
+    const w = makeWorld();
+    w.host.seedFile(w.profile.vhost, LOGGED);
+    useOperator(w, { 'web.logs': 'skip' });
+    expect(await init(w, firstRun(w))).toBe(EXIT.OK);
+    const stage = (again: World) => {
+      // install.sh stages the source again for every run (run.ts cleans it after a success).
+      seedSource(again.host);
+      again.out.length = 0;
+      again.err.length = 0;
+    };
+    stage(w);
+    const second = scriptedPrompter({});
+    w.prompter = second;
+    const before = hostMutations(w).length;
+    expect(await init(w, ['test', ...sourceArgs(w)])).toBe(EXIT.OK);
+    expect(second.asked).toEqual([]);
+    expect(w.out).toContain('2. will change (0)');
+    expect(w.out).toContain('3. needs your decision (0)');
+    expect(w.out).toContain("provision init: instance 'test' is right; nothing was changed");
+    expect(hostMutations(w)).toHaveLength(before);
+    expect(listOf(w, 'web.logs')).toBe(1);
+    expect(reportOf(w, 'web.logs').join('\n')).toContain('left as it is: "Leave the logs where they are" is what you answered in an earlier run');
+    expect(listOf(w, 'init.keep_ref')).toBe(1);
+    // --decide asks init to decide again; and a log that moved is another decision: asked again.
+    stage(w);
+    expect(await init(w, ['test', ...sourceArgs(w), '--dry-run', '--decide', 'web.logs=manual'])).not.toBe(EXIT.FAILED);
+    expect(listOf(w, 'web.logs')).toBe(3);
+    stage(w);
+    w.host.seedFile(w.profile.vhost, (w.host.body(w.profile.vhost) ?? '').replace('example.org-error.log', 'example.org-errors.txt'));
+    const third = scriptedPrompter({ choices: { 'web.logs': 'skip' } });
+    w.prompter = third;
+    await init(w, ['test', ...sourceArgs(w)]);
+    expect(third.asked).toContain('choose web.logs');
+  });
+
   // Measured 2026-11-28 (a Debian site, unsandboxed apache2): the vhost logged under the home, so
   // web.logs was REQUIRED yet offered `skip`; the answer refused the run naming web.logs and
   // init.keep_ref. Unsandboxed, the server runs: skip is a recommendation declined, nothing held back.
@@ -2331,13 +2390,16 @@ describe("the API databases: the draft carries only their NAMES; the account is 
     const w = localMariadb();
     const prompter = typed(w);
     expect(await init(w, firstRun(w, { ...DRAFT, databases: DATABASES }))).toBe(EXIT.OK);
-    // The socket found is said, never asked; one account (Enter keeps it for v1), one password, v1's code.
+    // The socket found is said, never asked; one account (v1's is the same: said, not asked), one password, v1's code.
     expect(questions(prompter)).toEqual([
       `visible ${P.v2.user}`,
-      `visible ${P.v1.user}`,
       `secret ${P.v2.password}`,
       `secret ${P.v1.webUserCode}`,
     ]);
+    expect(w.out).toContain(sameAccountFact('web_ro'));
+    // …and how v1 reaches MariaDB is a fact of this server, not a question (C6).
+    expect(prompter.asked).not.toContain('choose api_config.v1_db_transport');
+    expect(listOf(w, 'api_config.v1_db_transport')).toBe(1);
     const out = w.out.join('\n');
     // The names are facts: stated in the plan and before the questions, never asked.
     expect(reportOf(w, 'api_config.v2_env').join('\n')).toContain('the work system named, in the draft, the databases it reads: web_museum, web_shop');
@@ -2398,23 +2460,24 @@ describe("the API databases: the draft carries only their NAMES; the account is 
     expect(v1Config(w)).toContain("$DEFAULT_DDBB = 'web_one';");
   });
 
-  test('a different account for v1: its own password is asked, and each account gets its own statements', async () => {
+  test('v1 decided over the network (--decide), a different account for it: its own password is asked, and each account gets its own statements', async () => {
     const w = localMariadb();
     const prompter = typed(w, { [P.v1.user]: 'web_v1' }, { [P.v1.password]: 'another-password-9' });
-    expect(await init(w, firstRun(w, { ...DRAFT, databases: DATABASES }))).toBe(EXIT.OK);
+    expect(await init(w, firstRun(w, { ...DRAFT, databases: DATABASES }, ['--decide', 'api_config.v1_db_transport=tcp']))).toBe(EXIT.OK);
+    expect(questions(prompter)).toContain(`visible ${P.v1.user}`);
     expect(questions(prompter)).toContain(`secret ${P.v1.password}`);
     const printed = w.out.map(line => line.trim());
     expect(printed).toContain("GRANT SELECT ON `web\\_shop`.* TO 'web_ro'@'localhost';");
-    expect(printed).toContain("GRANT SELECT ON `web\\_museum`.* TO 'web_v1'@'localhost';");
-    expect(printed).not.toContain("GRANT SELECT ON `web\\_shop`.* TO 'web_v1'@'localhost';");
+    expect(printed).toContain("GRANT SELECT ON `web\\_museum`.* TO 'web_v1'@'127.0.0.1';");
+    expect(printed).not.toContain("GRANT SELECT ON `web\\_shop`.* TO 'web_v1'@'127.0.0.1';");
     expect(v1Config(w)).toContain("define('MYSQL_DEDALO_PASSWORD_CONN', 'another-password-9');");
     expect(v2Env(w)).toContain(`DB_PASSWORD='${PASSWORD}'`);
   });
 
   test('v1 over TCP beside v2 on the socket: the account is created at BOTH host parts', async () => {
     const w = localMariadb();
-    w.prompter = scriptedPrompter({ ...operator(w, { 'api_config.v1_db_transport': 'tcp' }), visible: { [P.v2.user]: 'web_ro' }, secrets: { [P.v2.password]: PASSWORD, [P.v1.webUserCode]: WEB_CODE } });
-    expect(await init(w, firstRun(w, { ...DRAFT, databases: DATABASES }))).toBe(EXIT.OK);
+    w.prompter = scriptedPrompter({ ...operator(w), visible: { [P.v2.user]: 'web_ro' }, secrets: { [P.v2.password]: PASSWORD, [P.v1.webUserCode]: WEB_CODE } });
+    expect(await init(w, firstRun(w, { ...DRAFT, databases: DATABASES }, ['--decide', 'api_config.v1_db_transport=tcp']))).toBe(EXIT.OK);
     const printed = w.out.map(line => line.trim());
     expect(printed).toContain("CREATE USER IF NOT EXISTS 'web_ro'@'localhost' IDENTIFIED BY '<the password you will type next>';");
     expect(printed).toContain("CREATE USER IF NOT EXISTS 'web_ro'@'127.0.0.1' IDENTIFIED BY '<the password you will type next>';");
@@ -2852,7 +2915,8 @@ describe('P4: the last screen — the end is proved from outside', () => {
       const w = localMariadb();
       w.host.grantsResult = { code: 0, stdout: GRANT_SELECT, stderr: '' };
       w.prompter = scriptedPrompter({ ...operator(w), visible: { ...VISIBLE, [P.v1.user]: 'web_v1' }, secrets: { ...SECRETS, [P.v1.password]: 'another-horse-battery' } });
-      expect(await init(w, firstRun(w))).toBe(EXIT.OK);
+      // v1 on another connection than v2 (decided over the network): only then has it an account of its own.
+      expect(await init(w, firstRun(w, DRAFT, ['--decide', 'api_config.v1_db_transport=tcp']))).toBe(EXIT.OK);
       expect(w.host.grantsCalls.map(call => [call.user, call.password])).toEqual([
         ['web_user', PASSWORD],
         ['web_v1', 'another-horse-battery'],
@@ -3006,7 +3070,7 @@ describe('`provision init --questions`: every question this host would be asked,
       real.prompter = prompter;
       expect(await init(real, firstRun(real, draft))).toBe(EXIT.OK);
       const asked = askedOf(prompter);
-      expect(asked.length).toBeGreaterThanOrEqual(10);
+      expect(asked.length).toBeGreaterThanOrEqual(8);
       expect(census(listed).map(row => row.kind.replace('typed_choice', 'choice'))).toEqual(asked.map(row => row.kind));
       for (const [index, row] of asked.entries()) if (row.title !== null) expect(census(listed)[index]?.title).toBe(row.title);
     }
@@ -3102,6 +3166,18 @@ describe('`provision init --questions`: every question this host would be asked,
     expect(w.out.some(line => line.includes(' add test --fragment ') && line.endsWith('--token-stdin --public-url https://example.org'))).toBe(true);
     expect(w.out.some(line => line.startsWith('The public addresses of example.org,'))).toBe(true);
     expect(w.out.at(-2)).toBe("Pairing: this host is paired with the work system as 'test'.");
+    // C6 P-A7: the SAME command again on that converged, paired host — every item already right, nothing asked.
+    seedSource(w.host);
+    w.out.length = 0;
+    const second = scriptedPrompter({});
+    w.prompter = second;
+    const before = hostMutations(w).length;
+    expect(await init(w, firstRun(w, PANEL_ONE_MACHINE_DRAFT as DraftDeclaration))).toBe(EXIT.OK);
+    expect(second.asked).toEqual([]);
+    expect(w.out).toContain('provision init: everything is already right: nothing is left to do');
+    expect(w.out).toContain("provision init: instance 'test' is right; nothing was changed");
+    expect(w.out.filter(line => /^\d\. /.test(line)).slice(1)).toEqual(['2. will change (0)', '3. needs your decision (0)']);
+    expect(hostMutations(w)).toHaveLength(before);
   });
 
   /**
@@ -3110,8 +3186,8 @@ describe('`provision init --questions`: every question this host would be asked,
    */
   const REFERENCE_QUESTIONS_V1_V2: readonly { readonly kind: string; readonly title: string }[] = [
     ...REFERENCE_QUESTIONS,
-    { kind: 'choice', title: 'how v1 reaches MariaDB' },
-    { kind: 'value', title: SECRET_PROMPTS.v1.user },
+    // 2026-11-30 (C6): `how v1 reaches MariaDB` and v1's account left the list — the socket file
+    // found on the server and "the same MariaDB, so the same account" are facts init says.
     { kind: 'secret', title: SECRET_PROMPTS.v1.webUserCode },
   ];
 
@@ -3121,21 +3197,96 @@ describe('`provision init --questions`: every question this host would be asked,
     const listed = census(w).map(row => ({ kind: row.kind, title: row.title.replace(/^Apply these \d+ changes\?$/, 'Apply these <n> changes?') }));
     const byTitle = (rows: readonly { kind: string; title: string }[]) => [...rows].sort((a, b) => (a.title < b.title ? -1 : 1));
     expect(byTitle(listed)).toEqual(byTitle(REFERENCE_QUESTIONS_V1_V2));
-    expect(listed.length).toBeLessThanOrEqual(8);
-    expect(listed.map(row => row.title).join('\n')).not.toMatch(/Database API v1 reads|Databases API v2 reads|entity|checkout|socket file for API/i);
+    expect(listed.length).toBeLessThanOrEqual(6);
+    expect(listed.map(row => row.title).join('\n')).not.toMatch(/Database API v1 reads|Databases API v2 reads|entity|checkout|socket file for API|how v1 reaches MariaDB|account for API v1/i);
   });
 
   test('…and the real run on that host asks exactly those and converges', async () => {
     const w = referenceHostV1();
     const prompter = scriptedPrompter({
       confirm: true,
-      choices: { 'account.engine_group': SCRIPTED_ENTER, 'api_config.v1_db_transport': SCRIPTED_ENTER, [vhostId(w)]: 'act' },
+      choices: { 'account.engine_group': SCRIPTED_ENTER, [vhostId(w)]: 'act' },
       visible: { [SECRET_PROMPTS.v2.user]: 'web_ro' },
       secrets: SECRETS,
     });
     w.prompter = prompter;
     expect(await init(w, firstRun(w, PANEL_ONE_MACHINE_DRAFT_V1_V2 as DraftDeclaration))).toBe(EXIT.OK);
     expect(askedOf(prompter).filter(row => row.kind !== 'confirm' || !/^The install converged/.test(row.title ?? ''))).toHaveLength(REFERENCE_QUESTIONS_V1_V2.length);
+  });
+});
+
+describe('C6 campaign shape (Ubuntu 24.04 S1): a work system with NO publication target yet, a stock vhost — what is still asked', () => {
+  /**
+   * The host the campaign installed: v1 + v2, a MariaDB on the server, the vhost logging into the
+   * distribution's log directory, and a draft that names NO database (the work system publishes to
+   * none yet). It was asked 11 questions; 6 "could have been known". SHRINK-ONLY, as the ratchets above.
+   */
+  const { databases: _databases, ...NO_DATABASES } = PANEL_ONE_MACHINE_DRAFT_V1_V2;
+  const CAMPAIGN_QUESTIONS: readonly string[] = [
+    'choice: the group that may reach the publication agent (ded_museo_pubagent)',
+    "typed_choice: add the instance's include to /etc/apache2/sites-enabled/example.org.conf",
+    'confirm: Apply these <n> changes?',
+    // The work system publishes to no database yet: only the operator knows the name it will use.
+    `value: ${SECRET_PROMPTS.v2.names}`,
+    // Asked, with a proposed name (owner decision 2026-11-28: the account is the APIs' own, typed here).
+    `value: ${SECRET_PROMPTS.v2.user}`,
+    `secret: ${SECRET_PROMPTS.v2.password}`,
+    `secret: ${SECRET_PROMPTS.v1.webUserCode}`,
+  ];
+  function campaignHost(): World {
+    const w = makeWorld({ declaration: expectedDeclaration(PROFILES.debian, { engine_group: PANEL_ONE_MACHINE_DRAFT.engine_group, media: PANEL_ONE_MACHINE_DRAFT.media }) });
+    w.host.users.set('ded_museo', 1500);
+    w.host.groups.set('ded_museo', 1500);
+    w.host.accountGroups.set('ded_museo', { primary: 1500, all: [1500] });
+    const privateDir = PANEL_ONE_MACHINE_DRAFT.work.private_dir;
+    w.host.seedDir(privateDir);
+    Object.assign(w.host.entries.get(privateDir) as object, { uid: 1500, gid: 1500, mode: 0o700 });
+    w.host.seedDir('/run/mysqld');
+    w.host.entries.set('/run/mysqld/mysqld.sock', { type: 'other' as never, uid: 0, gid: 0, mode: 0o777, body: '' });
+    w.host.seedFile(
+      w.profile.vhost,
+      '<VirtualHost *:443>\n  ServerName example.org\n  DocumentRoot /home/example.org/public_html\n  SSLEngine on\n' +
+        '  ErrorLog ${APACHE_LOG_DIR}/example.org_error.log\n  CustomLog ${APACHE_LOG_DIR}/example.org_access.log combined\n</VirtualHost>\n'.replaceAll('${APACHE_LOG_DIR}', '/var/log/apache2'),
+    );
+    w.host.seedFile('/etc/logrotate.d/apache2', '/var/log/apache2/*.log {\n\tdaily\n\trotate 14\n}\n');
+    return w;
+  }
+  const listedOf = (w: World) =>
+    w.out.flatMap(line => {
+      const match = /^ {2}\d+\. (.*) {2}\(([^()]+)\)$/.exec(line);
+      if (match === null) return [];
+      const kind = { 'a numbered choice': 'choice', 'a numbered choice, confirmed by typing yes': 'typed_choice', 'a value you type': 'value', 'a secret: typed twice, never shown': 'secret', 'yes or no': 'confirm' }[match[2] as string];
+      return [`${kind}: ${(match[1] as string).replace(/^Apply these \d+ changes\?$/, 'Apply these <n> changes?')}`];
+    });
+
+  test('RATCHET: 11 → 7 — the logs, how v1 reaches MariaDB, v1\'s default database and v1\'s account are no longer asked', async () => {
+    const w = campaignHost();
+    expect(await init(w, [...firstRun(w, NO_DATABASES as DraftDeclaration), '--questions'])).toBe(EXIT.OK);
+    expect(listedOf(w)).toEqual([...CAMPAIGN_QUESTIONS]);
+    expect(w.out.at(-1)).toBe('provision init: 7 in all: numbered choices 2 (of them confirmed by typing yes: 1), typed values 2, secrets 2, yes-or-no 1');
+    // The account's question proposes a name: Enter takes it.
+    const at = w.out.findIndex(line => line.includes(SECRET_PROMPTS.v2.user));
+    expect(w.out.slice(at, at + 3)).toContain('       Enter takes: museo_ro');
+  });
+
+  test('…and the real run asks exactly those seven, in that order, and converges', async () => {
+    const w = campaignHost();
+    const prompter = scriptedPrompter({
+      confirm: true,
+      choices: { 'account.engine_group': SCRIPTED_ENTER, [vhostId(w)]: 'act' },
+      visible: { [SECRET_PROMPTS.v2.names]: 'museo_web' },
+      secrets: SECRETS,
+    });
+    w.prompter = prompter;
+    expect(await init(w, firstRun(w, NO_DATABASES as DraftDeclaration))).toBe(EXIT.OK);
+    const asked = prompter.asked.filter(line => /^(choose|confirm|visible|secret) /.test(line) && !line.startsWith('confirm The install converged'));
+    expect(asked).toHaveLength(CAMPAIGN_QUESTIONS.length);
+    expect(asked.map(line => line.split(' ')[0])).toEqual(['choose', 'choose', 'confirm', 'visible', 'visible', 'secret', 'secret']);
+    // One name typed: v1 reads it; Enter on the account: the proposed name, in both files.
+    const v1 = w.host.body(join(w.layout.v1!.dirs.shared, 'server_config_api.php')) ?? '';
+    expect(v1).toContain("$DEFAULT_DDBB = 'museo_web';");
+    expect(v1).toContain("define('MYSQL_DEDALO_USERNAME_CONN', 'museo_ro');");
+    expect(w.host.body(join(w.layout.state.apis.v2.shared, 'v2.env')) ?? '').toContain("DB_USER='museo_ro'");
   });
 });
 

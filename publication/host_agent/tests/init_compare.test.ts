@@ -441,10 +441,12 @@ const ROWS: readonly (readonly [string, () => Scn, string, Expect])[] = [
   ['proxy connect right (graceful)', () => ({ facts: elHost() }), 'selinux.proxy_connect', { list: 'right' }],
   ['proxy connect booleans off', () => ({ facts: withSelinux(elHost(), { booleans: booleans({ httpd_graceful_shutdown: false }) }) }), 'selinux.proxy_connect', { list: 'decision', hostWide: true, options: ['act', 'connect', 'manual'], action: 'sebool' }],
   ['proxy connect right (connect)', () => ({ facts: withSelinux(elHost(), { booleans: booleans({ httpd_graceful_shutdown: false, httpd_can_network_connect: true }) }) }), 'selinux.proxy_connect', { list: 'right' }],
-  ['db transport asked', () => ({}), 'api_config.v1_db_transport', { list: 'decision', options: ['socket', 'tcp'], defaultOption: 'socket' }],
+  // C6: a socket file found on this server IS the answer — said, not asked; --decide still brings the decision.
+  ['db transport known: a local socket is said, not asked', () => ({}), 'api_config.v1_db_transport', { list: 'right', fact: /through the local socket file \/run\/mysqld\/mysqld\.sock, found on this server[\s\S]*--decide api_config\.v1_db_transport=tcp/ }],
+  ['db transport decided over tcp beside a local socket: the decision, answered', () => ({ answers: { 'api_config.v1_db_transport': 'tcp' } }), 'api_config.v1_db_transport', { list: 'decision', options: ['socket', 'tcp'], defaultOption: 'socket' }],
   // B4: no local socket → TCP 127.0.0.1:3306 is the default, still a decision; the default drives what follows.
   ['db transport no socket', () => ({ facts: { ...debianHost(), mariadb: { socket: null, tcp3306: false } } }), 'api_config.v1_db_transport', { list: 'decision', defaultOption: 'tcp', fact: /no local MariaDB socket .*default is TCP 127\.0\.0\.1:3306[\s\S]*nothing listens on TCP 3306/ }],
-  ['db transport socket named', () => ({}), 'api_config.v1_db_transport', { fact: /a local MariaDB socket: \/run\/mysqld\/mysqld\.sock/ }],
+  ['db transport socket named', () => ({ answers: { 'api_config.v1_db_transport': 'socket' } }), 'api_config.v1_db_transport', { fact: /a local MariaDB socket: \/run\/mysqld\/mysqld\.sock/ }],
   ['db connect by the tcp default', () => ({ facts: { ...elHost(), mariadb: { socket: null, tcp3306: true } } }), 'selinux.db_connect', { list: 'decision', hostWide: true, action: 'sebool' }],
   ['db connect not asked with a socket default', () => ({ facts: elHost() }), 'selinux.db_connect', { absent: true }],
   ['db transport not asked once v1 exists', () => converged(), 'api_config.v1_db_transport', { absent: true }],
@@ -612,6 +614,10 @@ const ROWS: readonly (readonly [string, () => Scn, string, Expect])[] = [
     { list: 'right', fact: /stays yours/ },
   ],
   ['logs outside', () => ({ facts: { ...debianHost(), web: { ...debianHost().web, vhosts: [vhost({ errorLog: '/var/log/apache2/example.err' })] } } }), 'web.logs', { list: 'decision', optional: true, after: ['provision.apply'] }],
+  // C6 (every OS): a stock vhost logs into the distribution's log directory, which the web server package's own rotation covers.
+  ['logs rotated by the distribution: right, not asked', () => ({ facts: { ...debianHost(), web: { ...debianHost().web, logRotation: { file: '/etc/logrotate.d/apache2', patterns: ['/var/log/apache2/*.log'] }, vhosts: [vhost({ errorLog: '/var/log/apache2/example.org_error.log', accessLogs: ['/var/log/apache2/example.org_access.log'] })] } } }), 'web.logs', { list: 'right', fact: /\/var\/log\/apache2\/example\.org_error\.log: rotated by the distribution's own \/etc\/logrotate\.d\/apache2 \(\/var\/log\/apache2\/\*\.log\); it stays where it is[\s\S]*nothing writes into it now/ }],
+  ['logs in the distribution directory under a name its rotation does NOT match: still asked', () => ({ facts: { ...debianHost(), web: { ...debianHost().web, logRotation: { file: '/etc/logrotate.d/apache2', patterns: ['/var/log/apache2/*.log'] }, vhosts: [vhost({ errorLog: '/var/log/apache2/example.err' })] } } }), 'web.logs', { list: 'decision', optional: true }],
+  ['logs in the distribution directory, no package rotation file read: still asked (never assumed)', () => ({ facts: { ...debianHost(), web: { ...debianHost().web, logRotation: null, vhosts: [vhost({ errorLog: '/var/log/apache2/example.org_error.log' })] } } }), 'web.logs', { list: 'decision', optional: true }],
   ['logs right', () => ({}), 'web.logs', { list: 'right', fact: /logrotate\.d\/dedalo_demo_web rotates \/var\/log\/apache2\/example\.org/ }],
   // owner decision 1(c): a log under the home is never the default; under a sandboxed unit (Ubuntu 26.04's
   // ProtectHome=read-only apache2.service) the unit cannot start, so nothing can be skipped.

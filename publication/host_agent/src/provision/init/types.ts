@@ -291,6 +291,12 @@ export interface HostFacts {
     /** nginx maps that define our variables. */
     readonly foreignMaps: readonly MapDef[];
     readonly vhosts: readonly Vhost[];
+    /**
+     * The web server package's own log rotation (parse/logrotate.ts): the file read and the path
+     * patterns of its stanzas. Null/absent: no such file — nothing but this install's own stanza
+     * rotates a web log here.
+     */
+    readonly logRotation?: { readonly file: string; readonly patterns: readonly string[] } | null;
   };
   readonly fpm: readonly FpmInstall[];
   /** Listening TCP ports (/proc/net/tcp{,6}). */

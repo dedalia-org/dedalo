@@ -366,7 +366,10 @@ needed.
 
 #### `api_config.v1_db_transport` {#init-api-config-v1-db-transport}
 
-*how v1 reaches MariaDB* (v1): `socket` or `tcp`, proposed from what init found
+*how v1 reaches MariaDB* (v1). When init finds a MariaDB socket file on the server it is not
+asked: v1 goes through that file, and the item is listed under *already right*. It is asked
+(`socket` or `tcp`) only when no socket file was found. For a MariaDB on another machine on a
+server that also runs one, run init with `--decide api_config.v1_db_transport=tcp`
 ([the database account](publication_host_one_machine.md#the-database-account-of-the-public-apis)).
 
 #### `api_config.v2_env` {#init-api-config-v2-env}
@@ -424,10 +427,17 @@ stops, naming the `LoadModule` line commented out in `/etc/httpd/conf.modules.d/
 
 #### `web.logs` {#init-web-logs}
 
-*move the vhost logs to /var/log/apache2/museum.org*. Optional: the virtual host logs under the
-home, or under a name that is not rotated. With a sandboxed web server unit (`ProtectHome=`)
-it blocks, because the server could not start. **Fix:** point the logs at `.log` files in the
-site's log directory ([logs](publication_host_manual.md#lay-out-each-site-in-its-home-directory)).
+*move the vhost logs to /var/log/apache2/museum.org*. Optional, and asked only for a log
+**nothing rotates**: one under the home, or under a name no rotation matches. init reads the
+web server package's own rotation (`/etc/logrotate.d/apache2`, `httpd` or `nginx`): a log it
+covers, such as `/var/log/apache2/museum.org_error.log`, is listed as already right and stays
+where it is. With a sandboxed web server unit (`ProtectHome=`) a log under the home blocks,
+because the server could not start. **Fix:** point the logs at `.log` files in the site's log
+directory ([logs](publication_host_manual.md#lay-out-each-site-in-its-home-directory)), or
+choose *Leave the logs where they are*: init remembers that answer and does not ask again
+while the same files are in the same place (`--decide web.logs=manual` asks it to decide
+again). The site's log directory and its rotation file are created either way and stay empty
+until a log is moved there.
 
 #### `web.manual_lines.<sha8>` {#init-web-manual-lines}
 

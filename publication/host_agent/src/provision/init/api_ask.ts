@@ -7,9 +7,11 @@
  *      contradicts it (v1 was not decided over TCP) — said as a fact (owner 2026-11-29: never ask
  *      what the machine knows); else ONE question (host and port only without a socket);
  *      v1 follows v2's answer when both are configured in this run and reach MariaDB the same way;
- *   3. the database names, ONLY when the draft names none;
- *   4. why the account is the APIs' own and read-only, then its name; for v1, Enter keeps that
- *      same account (a different one is typed only when v1 must connect as another);
+ *   3. the database names, ONLY when the draft names none; v1's default database is not asked
+ *      when v2 reads exactly one (it is that one);
+ *   4. why the account is the APIs' own and read-only, then its name (Enter takes the proposed
+ *      `<entity>_ro`); v1 uses that same account, not asked, whenever it reads the same MariaDB
+ *      as v2 (asked only when v1 reaches another MariaDB);
  *   5. whether each named database exists (asked of MariaDB through its local socket, never of
  *      the operator), then the exact CREATE DATABASE (only for a missing one) / CREATE USER /
  *      GRANT SELECT statements for what was just answered;
@@ -27,7 +29,7 @@
  * through the output law).
  */
 import type { V1Values, V2Values } from './api_config';
-import { checkValue } from './api_config';
+import { ApiConfigRefused, checkValue } from './api_config';
 import type { AccountUse, ApiQuestion } from './api_questions';
 import {
 	ACCOUNT_WHY_LINES,
@@ -36,6 +38,8 @@ import {
 	connectionFact,
 	databaseIntroLines,
 	foundSocketFact,
+	onlyDatabaseFact,
+	sameAccountFact,
 } from './api_questions';
 import { MARIADB_SOCKET_CANDIDATES, MARIADB_TCP_HOST, MARIADB_TCP_PORT } from './constants';
 import type { DraftDatabases } from './draft';
@@ -180,7 +184,32 @@ async function v1Database(
 	v2: readonly string[] | null,
 ): Promise<string> {
 	if (databases?.v1 !== undefined) return databases.v1;
+	// One database named for v2 (typed a moment ago, or the draft's): v1 can only read that one.
+	const only = v2 !== null && v2.length === 1 ? (v2[0] as string) : null;
+	if (only !== null) {
+		ask.say([onlyDatabaseFact(only)]);
+		return only;
+	}
 	return checkValue('$DEFAULT_DDBB', 'db', await ask.visible(API_QUESTIONS.v1.db, v2?.[0] ?? null));
+}
+
+/** Both APIs reach the SAME MariaDB the same way: one account serves both, and none is asked for v1. */
+function sameServer(a: Connection, b: Connection): boolean {
+	return a.socket === b.socket && (a.socket !== null || (a.host === b.host && a.port === b.port));
+}
+
+/**
+ * The name proposed for the APIs' account (Enter takes it): `<entity>_ro`, never the work system's
+ * own account. Null when the entity gives no name inside the account grammar.
+ */
+export function proposedAccount(entity: string): string | null {
+	const name = `${entity}_ro`;
+	try {
+		return checkValue('the account', 'user', name);
+	} catch (error) {
+		if (error instanceof ApiConfigRefused) return null;
+		throw error;
+	}
 }
 
 /** The accounts to create: one when both APIs share it, else one per API. */
@@ -210,6 +239,25 @@ function existingFor(use: AccountUse, need: ApiNeed): readonly string[] | null {
 	return need.existing(socket);
 }
 
+/**
+ * v1's account: the one just named whenever v1 reads the same MariaDB as v2 (said, not asked —
+ * C6: asked on every install, answered Enter on every one). Asked only when v1 reaches another
+ * MariaDB than v2, where the same name may not exist.
+ */
+async function v1Account(
+	ask: Asker,
+	first: string,
+	v1: Connection,
+	v2: Connection | null,
+): Promise<string> {
+	if (v2 === null) return first;
+	if (sameServer(v1, v2)) {
+		ask.say([sameAccountFact(first)]);
+		return first;
+	}
+	return checkValue('the v1 account', 'user', await ask.visible(API_QUESTIONS.v1.user, first));
+}
+
 async function converse(ask: Asker, need: ApiNeed): Promise<ApiTyped> {
 	const apis = [
 		...(need.v2 ? (['v2'] as const) : []),
@@ -228,13 +276,12 @@ async function converse(ask: Asker, need: ApiNeed): Promise<ApiTyped> {
 
 	// The account: why, its name, and — for v1 after v2 — Enter keeps the same one.
 	ask.say(ACCOUNT_WHY_LINES);
-	const first = checkValue('the account', 'user', await ask.visible(API_QUESTIONS.v2.user, null));
-	const v1User =
-		v1Conn === null
-			? null
-			: v2Conn === null
-				? first
-				: checkValue('the v1 account', 'user', await ask.visible(API_QUESTIONS.v1.user, first));
+	const first = checkValue(
+		'the account',
+		'user',
+		await ask.visible(API_QUESTIONS.v2.user, proposedAccount(need.entity)),
+	);
+	const v1User = v1Conn === null ? null : await v1Account(ask, first, v1Conn, v2Conn);
 
 	// The statements for exactly what was answered, before any password.
 	const uses = accountUses(

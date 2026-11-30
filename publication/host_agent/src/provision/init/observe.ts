@@ -102,6 +102,7 @@ import {
   parsePhpVersion,
   parsePoolSections,
 } from './parse/fpm';
+import { parseLogrotatePatterns } from './parse/logrotate';
 import { isNetworkFs, mountOf, parseMountinfo } from './parse/mounts';
 import { parseProcNetTcp } from './parse/net';
 import {
@@ -485,6 +486,13 @@ function loaded(units: readonly ListedUnit[], unit: string): ListedUnit | undefi
   return units.find(entry => entry.unit === `${unit}.service` && entry.load === 'loaded');
 }
 
+/** The rotation the web server's package installs (`/etc/logrotate.d/<unit>`), as its stanzas' patterns; null without the file. */
+function distributionLogRotation(ports: ObservePorts, unit: string): NonNullable<HostFacts['web']['logRotation']> | null {
+  const file = join(DEFAULT_PATHS.logrotateDir, unit);
+  const text = ports.io.readRootFile(file);
+  return text === null ? null : Object.freeze({ file, patterns: Object.freeze(parseLogrotatePatterns(text)) });
+}
+
 function sandboxOf(ports: ObservePorts, unit: string): UnitSandbox {
   return unitSandbox(parseUnitShow(ports.exec.unitShow(unit).stdout));
 }
@@ -583,7 +591,7 @@ function observeWeb(
   const configtestBin = isFile(fs, picked) ? picked : null;
   const dumpBin = server === 'apache' ? (APACHE_DUMP_CANDIDATES.find(path => isFile(fs, path)) ?? null) : configtestBin;
   const version = dumpBin === null ? null : parseWebVersion(server, both(exec.webVersion(dumpBin)));
-  const base = { ...empty, unit: entry.unit, flavor, configtestBin, dumpBin, version, unitSandbox: sandboxOf(ports, entry.unit) };
+  const base = { ...empty, unit: entry.unit, flavor, configtestBin, dumpBin, version, unitSandbox: sandboxOf(ports, entry.unit), logRotation: distributionLogRotation(ports, entry.unit) };
   if (dumpBin === null) return Object.freeze(base);
 
   const domain = draft.site?.domain ?? null;

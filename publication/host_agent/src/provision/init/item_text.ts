@@ -170,7 +170,7 @@ const WHY: Readonly<Record<string, string>> = Object.freeze({
 	'web.nginx_map':
 		"nginx needs one shared map file to protect unpublished media. It has to be loaded from nginx's main configuration, which init never edits",
 	'web.logs':
-		"the site's log files belong outside the site's home directory, in the system log directory, where they are rotated. A log under the home is a file root writes inside a directory the site account controls",
+		"a log file that nothing rotates grows until the disk is full, and one under the site's home is a file root writes inside a directory the site account controls. init read where this site logs and what the system rotates: the files listed are the ones no rotation covers",
 	'pair.engine': PAIR_WHY,
 	'pair.instructions': PAIR_WHY,
 	'pair.package':

@@ -50,7 +50,7 @@ export const API_QUESTIONS = Object.freeze({
 		),
 		user: question(
 			'MariaDB account for the public APIs (read-only)',
-			'the name of the account described above. If it does not exist yet, type the name you want: init shows next the statements that create it',
+			'the name of the account described above. Press Enter to take the proposed name, or type the name of the account you already have, or the one you want: init shows next the statements that create it if it does not exist yet',
 		),
 		password: question(
 			'Password of the MariaDB account for the public APIs',
@@ -67,7 +67,7 @@ export const API_QUESTIONS = Object.freeze({
 		),
 		user: question(
 			'MariaDB account for API v1 (read-only)',
-			'one read-only account serves both APIs, since they read the same published data: press Enter to use for v1 the account you just named. Type another name only when v1 must connect as a different account',
+			'API v1 reaches another MariaDB than API v2, so init cannot know that the account you just named exists there too: press Enter if it does, or type the name of the account v1 connects as',
 		),
 		password: question(
 			'Password of the MariaDB account for API v1',
@@ -157,6 +157,16 @@ export function foundSocketFact(api: 'v2' | 'v1', socket: string): string {
 			? "For a MariaDB on another machine, set DB_HOST and DB_PORT and empty DB_SOCKET in API v2's configuration file after the run"
 			: 'For a MariaDB on another machine, choose the network in how v1 reaches MariaDB';
 	return `  API ${api} reaches MariaDB through the socket file ${socket}, found on this server (not asked). ${elsewhere}`;
+}
+
+/** v1's default database, said instead of asked: v2 reads exactly one, so there is nothing to choose. */
+export function onlyDatabaseFact(name: string): string {
+	return `  Database API v1 reads by default (not asked): ${name}, the only database named`;
+}
+
+/** v1's account, said instead of asked: both APIs read the same MariaDB. */
+export function sameAccountFact(user: string): string {
+	return `  API v1 connects as the same account, ${user} (not asked): one read-only account serves both APIs, since they read the same published data from the same MariaDB`;
 }
 
 /** Why the account is created at this host part (accountHostPart's three answers). */

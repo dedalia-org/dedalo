@@ -46,6 +46,7 @@ import {
 } from '../layout';
 import { INIT_BASE } from '../lock';
 import { rotatedWebLog, rotatedWebLogName, WEB_LOG_SUFFIX } from '../render/logrotate';
+import { rotatingPattern } from './parse/logrotate';
 import {
   escapeSpec,
   HOME_TRAVERSE_TYPE,
@@ -1607,7 +1608,18 @@ function selinuxItems(env: Env): ComparedItem[] {
   // default follows discovery (facts.mariadb): the local socket when one exists, else TCP
   // 127.0.0.1:3306 — still a decision either way (--yes never settles it).
   const transport = v1Transport(env);
-  if (decl !== null && env.v1 && !v1Right) {
+  // A MariaDB socket file found on this server IS the answer (C6: asked on every v1 install,
+  // answered Enter on every one, while v2 was told the same file as a fact): said, not asked.
+  // `--decide api_config.v1_db_transport=tcp` still brings the decision, for a MariaDB elsewhere.
+  const v1SocketKnown = facts.mariadb.socket !== null && !env.answers.has('api_config.v1_db_transport');
+  if (decl !== null && env.v1 && !v1Right && v1SocketKnown) {
+    out.push(
+      right('api_config.v1_db_transport', 'api_config', 'how v1 reaches MariaDB', [
+        `through the local socket file ${facts.mariadb.socket}, found on this server: no network and no port (not asked)`,
+        'when the MariaDB that v1 reads runs on another machine, run init with --decide api_config.v1_db_transport=tcp: it then asks its host and port',
+      ]),
+    );
+  } else if (decl !== null && env.v1 && !v1Right) {
     const found = facts.mariadb.socket;
     out.push(
       item('api_config.v1_db_transport', 'api_config', 'decision', 'how v1 reaches MariaDB', {
@@ -2411,7 +2423,17 @@ function webItems(env: Env): ComparedItem[] {
     const logs = [...logOf.keys()].filter(isLogFile);
     // "Right" is ROTATED, not merely inside the directory: the stanza globs `<dir>/*.log` one level
     // (render/logrotate.ts rotatedWebLog), so Apache's own `error_log` there grows unrotated.
-    const unrotated = logs.filter(file => !rotatedWebLog(logsDir, file));
+    // …or rotated by the web server package's OWN rotation, as that file says today (parse/logrotate.ts):
+    // a stock vhost logs `/var/log/apache2/<domain>_error.log`, which `/var/log/apache2/*.log` covers.
+    // Asking to move those was a question on a false premise, on every run (C6, every OS).
+    const distribution = facts.web.logRotation ?? null;
+    const byDistribution = new Map<string, string>();
+    for (const file of logs) {
+      const pattern = distribution === null ? null : rotatingPattern(distribution.patterns, file);
+      if (pattern !== null) byDistribution.set(file, pattern);
+    }
+    const inSiteDir = logs.filter(file => rotatedWebLog(logsDir, file));
+    const unrotated = logs.filter(file => !rotatedWebLog(logsDir, file) && !byDistribution.has(file));
     const inHome = unrotated.filter(file => file === layout.site?.home || file.startsWith(`${layout.site?.home}/`));
     const sandboxed = facts.web.unitSandbox !== null && facts.web.unitSandbox.protectHome !== 'no' && facts.web.unitSandbox.protectHome !== '';
     // Only a sandboxed unit with a log under the home cannot run: that alone is required (MANUAL
@@ -2423,9 +2445,13 @@ function webItems(env: Env): ComparedItem[] {
     out.push(
       unrotated.length === 0
         ? right('web.logs', 'web', 'the site logs', [
-            logs.length === 0 ? `the vhost names no log file of its own; ${logsDir} is ready for it` : `the vhost logs into ${logsDir}`,
+            ...(logs.length === 0 ? [`the vhost names no log file of its own; ${logsDir} is ready for it`] : []),
+            ...(inSiteDir.length > 0 ? [`the vhost logs into ${logsDir}`] : []),
+            ...[...byDistribution].map(([file, pattern]) => `${file}: rotated by the distribution's own ${distribution?.file} (${pattern}); it stays where it is`),
             ...notFiles.map(file => `${file}: not a file — the operator's own handling`),
-            `${layout.logrotatePath} rotates ${logsDir}/*${WEB_LOG_SUFFIX} (the distribution's own rotation reads one level only)`,
+            inSiteDir.length > 0 || logs.length === 0
+              ? `${layout.logrotatePath} rotates ${logsDir}/*${WEB_LOG_SUFFIX} (the distribution's own rotation reads one level only)`
+              : `${logsDir} and its rotation (${layout.logrotatePath}) are kept for a log of this site you may move there later: nothing writes into it now, and the rotation skips a directory with no log`,
           ])
         : item('web.logs', 'web', 'decision', `move the vhost logs to ${logsDir}`, {
             facts: [

@@ -57,8 +57,15 @@ questions. It changes nothing before you answer `Apply these N changes? [y/N]`.
 ## 3. Answer the questions
 
 On one machine with a panel draft, init knows almost everything. What it still asks: the
-vhost edit, the socket group, the read-only database account and its password, and only on
-some hosts the logs, how v1 reaches MariaDB (v1 only) and, on RHEL, an SELinux boolean.
+socket group, the vhost edit, the confirmation, the read-only database account (Enter takes
+the proposed name) and its password. A site that also serves API v1 adds v1's access code. A
+work system that publishes to no database yet adds the database names. On RHEL an SELinux
+boolean is asked too. Everything else is read from the host and said as a fact: where MariaDB
+is, how v1 reaches it, which database v1 reads when only one is named, that v1 uses the same
+account, and that logs in the web server's own log directory are already rotated.
+
+What only you can provide (a missing package, a missing virtual host) is checked **before the
+first question**: init stops there with the command, and asks nothing it would ask again.
 
 ### How a decision is asked {#how-a-decision-is-asked}
 
@@ -129,13 +136,16 @@ When the API configuration files are missing, init asks, once for both APIs:
 1. where MariaDB is, **only when init cannot know it**. When it finds the local socket file
    (`/run/mysqld/mysqld.sock` on Debian and Ubuntu, `/var/lib/mysql/mysql.sock` on RHEL, Rocky and
    Alma), init says so instead of asking: *API v2 reaches MariaDB through the socket file
-   /run/mysqld/mysqld.sock, found on this server (not asked)*. It asks only when it finds no
-   socket file, or when you chose the network for v1 (`api_config.v1_db_transport=tcp`): then it
+   /run/mysqld/mysqld.sock, found on this server (not asked)*, and v1 goes through the same
+   file. It asks only when it finds no socket file, or when you run init with
+   `--decide api_config.v1_db_transport=tcp` (the MariaDB that v1 reads is elsewhere): then it
    proposes the file it found, and `none` (a MariaDB on another machine) asks its host and port.
    For a MariaDB on another machine on a server that also runs one, set `DB_HOST` and `DB_PORT`
    and empty `DB_SOCKET` in API v2's configuration file after the run;
-2. the name of the read-only account. For v1, Enter keeps the same account (one account serves
-   both APIs);
+2. the name of the read-only account. init proposes `<entity>_ro` (Enter takes it); type
+   another name for an account you already have. v1 uses the same account, and init says so
+   instead of asking: one account serves both APIs. Only when v1 reaches another MariaDB than
+   v2 is v1's account asked. With one database named, v1 reads that one (not asked);
 3. its password, typed without echo, twice; and, for v1 only, the access code
    (`API_WEB_USER_CODE`) a website sends with every request to v1.
 
