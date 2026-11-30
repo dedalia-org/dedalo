@@ -46,18 +46,18 @@ function plant(root: string, files: ReadonlyMap<string, string>): void {
 
 let counter = 0;
 
-/** A planted, empty scratch host of the scene's variant under `base` (the caller's mkdtemp). */
-export function sceneHost(base: string): ScratchHost {
+/**
+ * A planted, empty scratch host under `base` (the caller's mkdtemp) — of the
+ * scene's variant, or of `variant` (a local_ca host for the TLS-renew leg, W8b #12).
+ */
+export function sceneHost(base: string, variant: HostVariant = SCENE_VARIANT): ScratchHost {
 	counter += 1;
 	const root = join(base, `h${counter}`, 'root');
 	const source = join(base, `h${counter}`, 'source');
-	plant(root, hostFiles(SCENE_VARIANT, null));
+	plant(root, hostFiles(variant, null));
 	plant(source, sourceFiles());
 	mkdirSync(join(root, SCRATCH_DIR), { recursive: true });
-	writeFileSync(
-		join(root, SCRATCH_DIR, 'responses.json'),
-		JSON.stringify(hostResponses(SCENE_VARIANT)),
-	);
+	writeFileSync(join(root, SCRATCH_DIR, 'responses.json'), JSON.stringify(hostResponses(variant)));
 	return { root, source };
 }
 
