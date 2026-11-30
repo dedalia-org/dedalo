@@ -28,7 +28,7 @@
  * chokepoint's post-write hook (record_write.ts afterRecordWrite: the
  * data-cache fan-out, the RAG index event, the observer obligation with the
  * component's before/after items), and the relabel is KEYSET-PAGED
- * (MOVE_LANG_PAGE_SIZE rows, locked FOR UPDATE in the UPDATE itself), its TM
+ * (MOVE_LANG_PAGE_SIZE rows, locked FOR NO KEY UPDATE in the UPDATE itself), its TM
  * tail relabelled page by page — no address set of a whole table is ever held
  * in the server process.
  */
@@ -308,9 +308,11 @@ interface MovedRow {
 }
 
 /**
- * Relabel ONE keyset page: the movable rows past `after`, locked FOR UPDATE
- * and rewritten in the same statement (the jsonb is computed in SQL from the
- * locked row — no read-modify-write window).
+ * Relabel ONE keyset page: the movable rows past `after`, locked FOR NO KEY
+ * UPDATE (the lock-mode law, T1-19: a non-deleting write) and rewritten in the
+ * same statement — the relabelled jsonb is computed in the locking CTE from the
+ * LOCKED row version (no read-modify-write window), and the SET assigns that
+ * column (GATE-18: no computed expression in a jsonb write position).
  */
 async function relabelPage(
 	table: string,
@@ -321,10 +323,12 @@ async function relabelPage(
 ): Promise<MovedRow[]> {
 	return (await sql.unsafe(
 		`WITH page AS (
-		   SELECT r.id, r."${column}" -> $1::text AS before FROM "${table}" r
+		   SELECT r.id, r."${column}" -> $1::text AS before,
+		          jsonb_set(r."${column}", ARRAY[$1::text], ${relabelled(`r."${column}" -> $1::text`)}) AS relabelled_value
+		     FROM "${table}" r
 		    WHERE r.id > $4::bigint AND ${langPredicates('r', column).movable}
-		    ORDER BY r.id LIMIT ${pageSize} FOR UPDATE)
-		 UPDATE "${table}" t SET "${column}" = jsonb_set(t."${column}", ARRAY[$1::text], ${relabelled(`t."${column}" -> $1::text`)})
+		    ORDER BY r.id LIMIT ${pageSize} FOR NO KEY UPDATE)
+		 UPDATE "${table}" t SET "${column}" = page.relabelled_value
 		   FROM page WHERE t.id = page.id
 		 RETURNING t.id::text AS id, t.section_tipo, t.section_id, page.before, t."${column}" -> $1::text AS after`,
 		[move.tipo, move.fromLang, move.toLang, after],
@@ -395,11 +399,18 @@ async function relabelTimeMachine(
 	const rows = (await sql.unsafe(
 		`UPDATE matrix_time_machine tm
 		    SET lang = CASE WHEN tm.lang = $2 THEN $3 ELSE tm.lang END,
-		        data = CASE WHEN jsonb_typeof(tm.data) = 'array' THEN ${relabelled('tm.data')} ELSE tm.data END
-		   FROM jsonb_to_recordset($4::text::jsonb) AS moved(section_tipo text, section_id int)
-		  WHERE tm.tipo = $1 AND tm.section_tipo = moved.section_tipo AND tm.section_id = moved.section_id
-		    AND (tm.lang = $2 OR EXISTS (SELECT 1 FROM jsonb_array_elements(${itemsOf('tm.data')}) f
-		                                 WHERE f.value->>'lang' = $2::text))
+		        data = target.relabelled_data
+		   FROM (SELECT h.id,
+		                CASE WHEN jsonb_typeof(h.data) = 'array' THEN ${relabelled('h.data')} ELSE h.data END
+		                  AS relabelled_data
+		           FROM matrix_time_machine h
+		           JOIN jsonb_to_recordset($4::text::jsonb) AS moved(section_tipo text, section_id int)
+		             ON h.section_tipo = moved.section_tipo AND h.section_id = moved.section_id
+		          WHERE h.tipo = $1
+		            AND (h.lang = $2 OR EXISTS (SELECT 1 FROM jsonb_array_elements(${itemsOf('h.data')}) f
+		                                        WHERE f.value->>'lang' = $2::text))
+		          FOR NO KEY UPDATE OF h) AS target
+		  WHERE tm.id = target.id
 		 RETURNING tm.id`,
 		[
 			move.tipo,

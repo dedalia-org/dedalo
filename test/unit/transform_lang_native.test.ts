@@ -223,6 +223,56 @@ describe('executeMoveLang — execute', () => {
 	);
 
 	test(
+		'a concurrent save holding the row first is WAITED for and kept — the page is relabelled from the locked row (W9 lock-mode follow-up)',
+		async () => {
+			await wipeScratch();
+			await seedRow(902401, { zzt021: items({ 'lg-spa': ['aquí'] }) });
+			// another session's save: it holds the row (uncommitted) before the move starts
+			const writer = await sql.reserve();
+			try {
+				await writer.unsafe('BEGIN', []);
+				await writer.unsafe(
+					`UPDATE matrix_test SET data = jsonb_set(data, '{zzt029}', '["saved"]'::jsonb)
+					  WHERE section_tipo = $1 AND section_id = $2`,
+					[SECTION, 902401],
+				);
+				const moving = executeMoveLang(
+					[{ component_tipo: 'zzt021', from_lang: 'lg-spa', to_lang: 'lg-cat' }],
+					new TransformRecorder(false),
+				);
+				// commit only once the move is WAITING on the writer's row lock (scoped
+				// to the writer's own pid: another lane's wait never satisfies it)
+				const pid = (
+					(await writer.unsafe('SELECT pg_backend_pid() AS pid', [])) as { pid: number }[]
+				)[0]?.pid;
+				const deadline = Date.now() + 10_000;
+				for (;;) {
+					const [row] = (await sql.unsafe(
+						`SELECT count(*)::int AS waiting FROM pg_stat_activity
+						  WHERE $1 = ANY(pg_blocking_pids(pid))`,
+						[pid],
+					)) as { waiting: number }[];
+					if ((row?.waiting ?? 0) > 0) break;
+					if (Date.now() > deadline)
+						throw new Error(
+							'within 10 s the move never waited on the writer: it did not lock the row',
+						);
+					await Bun.sleep(20);
+				}
+				await writer.unsafe('COMMIT', []);
+				await moving;
+			} finally {
+				writer.release();
+			}
+			const data = await readData(902401);
+			// unlocked, the move computed the page from its snapshot and wrote the save away
+			expect(data.zzt029).toEqual(['saved']);
+			expect(data.zzt021).toEqual(items({ 'lg-cat': ['aquí'] }));
+		},
+		SLOW,
+	);
+
+	test(
 		'a row whose target-lang Time Machine LANE is occupied is refused: data and history left in place',
 		async () => {
 			await wipeScratch();

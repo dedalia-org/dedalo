@@ -382,12 +382,12 @@ const T2_DML_OUTSIDE_WRITER: Readonly<Record<string, { writes: number; reason: s
 	'src/core/update/transform/lang.ts': {
 		writes: 2,
 		reason:
-			'move_lang: an in-SQL jsonb relabel of ONE component’s v7 items (`${table}`), keyset-paged and locked FOR UPDATE in the statement itself, and the matrix_time_machine relabel bound to the addresses that page returned (RCX-149, W9 review); each moved row then runs the record chokepoint’s afterRecordWrite (cache, RAG, observer obligations). No JS read-modify-write.',
+			'move_lang: an in-SQL jsonb relabel of ONE component’s v7 items (`${table}`), keyset-paged and locked FOR NO KEY UPDATE in the statement itself, and the matrix_time_machine relabel bound to the addresses that page returned (RCX-149, W9 review); each moved row then runs the record chokepoint’s afterRecordWrite (cache, RAG, observer obligations). No JS read-modify-write.',
 	},
 	'src/core/update/transform/locators.ts': {
 		writes: 3,
 		reason:
-			"locator move: the section's own rows moved by one in-SQL UPDATE, then the referencing locators rebased over keyset pages read FOR UPDATE (W9 review S2-1: it runs on the serving engine) and written back per row, in the file's transaction; the counter INSERT is the counter gate's.",
+			"locator move: the section's own rows moved by one in-SQL UPDATE, then the referencing locators rebased over keyset pages read FOR NO KEY UPDATE (W9 review S2-1: it runs on the serving engine) and written back per row, in the file's transaction; the counter INSERT is the counter gate's.",
 	},
 	'src/core/update/transform/portalize.ts': {
 		writes: 1,

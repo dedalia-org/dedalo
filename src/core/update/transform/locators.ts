@@ -349,7 +349,8 @@ type RebaseRow = Record<string, string | null> & { id: string };
  * (11 columns as text) of a whole table in one array in the shared server
  * process, enough on a large install to kill it mid-move.
  *
- * W9 review S2-1 (2026-11-30): an executing walk reads each page FOR UPDATE.
+ * W9 review S2-1 (2026-11-30): an executing walk reads each page FOR NO KEY
+ * UPDATE (the lock-mode law, T1-19: the write-back changes no key).
  * The move runs on the serving engine (the move_locator maintenance widget)
  * while users save; an unlocked page read then a whole-column write-back
  * silently overwrote a save that committed in between (READ COMMITTED: a
@@ -369,7 +370,7 @@ export async function rebaseReferencingLocators(
 	const columnList = columns.map((column) => `"${column}"::text AS ${column}`).join(',');
 	const whereAny = columns.map((column) => `"${column}"::text LIKE $1`).join(' OR ');
 	const pageSql = `SELECT id::text AS id, ${columnList} FROM "${table}" WHERE id > $2 AND (${whereAny})
-		 ORDER BY id LIMIT ${pageSize}${recorder.dryRun ? '' : ' FOR UPDATE'}`;
+		 ORDER BY id LIMIT ${pageSize}${recorder.dryRun ? '' : ' FOR NO KEY UPDATE'}`;
 	const rebase = { oldTipo, newTipo, baseCounter: base };
 	let after = '0';
 	for (;;) {

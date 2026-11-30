@@ -105,9 +105,9 @@ const EXEMPT_TM_READERS: Readonly<
 			'v6→v7 UPDATE_PROCESS address rebase — it REWRITES addresses across every generation and must see all of them. It re-keys the generation store with the same transform (moveTimeMachineRows), so the fence moves with the history rather than being dropped.',
 	},
 	'src/core/update/transform/lang.ts': {
-		reads: 2,
+		reads: 4,
 		reason:
-			'The same migration lane, rewriting the lang column across every generation. It changes no ADDRESS, so no fence moves with it.',
+			"The same migration lane, rewriting the lang column across every generation: the address-bound UPDATE + its relabel subselect, and the dry run's prediction of that count. It changes no ADDRESS, so no fence moves with it. The fourth is the W9 lane guard (laneOccupied): a target-lang history in ANY generation refuses the relabel — narrowing would let two histories interleave in a dead generation.",
 	},
 	'src/core/update/transform/portalize.ts': {
 		reads: 1,
