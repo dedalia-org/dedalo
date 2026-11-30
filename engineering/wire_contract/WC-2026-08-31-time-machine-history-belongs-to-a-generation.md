@@ -139,3 +139,54 @@ merged, and separating them would require evidence that was never recorded.
 - No parity fixture is affected and no re-harvest is needed: the frozen store
   holds READ responses captured on addresses that were never reborn, and epoch 0
   serves them unchanged.
+
+## Addendum 2026-11-30 — the thesaurus import/reset psql unit is a rebirth door (W8b #1/#2, W8b r3 #2/#4, RCX-240)
+
+**Amends §Shape now pt 2 and pt 3.** Pt 2's "ONE door" and pt 3's "an import"
+no longer describe the whole engine. Since this date:
+
+1. **A third epoch-opening door**: the hierarchy import unit
+   (`src/core/install/hierarchy_import.ts` `runImportUnit` → `rebornEpochSql`).
+   It runs in its own psql session, so it cannot call `openEpochIfReborn`.
+   It runs the SAME statement text (`record_generation.ts`
+   `openEpochsIfRebornSql`, a set form: one LATERAL `MAX(id)+1` per address,
+   GREATEST on conflict) after the `\copy` and before `COMMIT`, in the unit's
+   one transaction. The store DDL is shared as `RECORD_GENERATION_TABLE_DDL`.
+2. **It opens epochs on a RESET and on a plain IMPORT.** A reset's scoped
+   DELETE writes the delete door's Time Machine row for every record it
+   removes (RCX-240, `resetDeleteSql`). The COPY then re-creates the vendored
+   terms at those same addresses. A plain import runs only when the listed
+   sections have no live row, but "no live row" does not mean "no history".
+   A term an operator deleted through the delete door keeps its delete row
+   at that address. Without an epoch, either path made the live term inherit
+   the dead record's history.
+3. **Why this does not contradict pt 3.** Pt 3 still holds for
+   `insertMatrixRecordWithExplicitId`: its caller believes the id belongs to
+   the record it writes. A vendored file's term written at an address whose
+   record was DELETED is not that record continuing. The term is the shipped
+   seed value, not the curator's deleted version, so it is a new generation.
+   The undelete path (pt 3, `updateMatrixRecord`'s upsert-INSERT) is
+   unchanged.
+4. **Address set**: exactly the rows the unit's own transaction wrote
+   (`xmin = xid(pg_current_xact_id())`, i.e. the COPY's births; the reset's
+   DELETE writes no `matrix_hierarchy` row). It is never every `<tld>N` row,
+   because a plain import leaves the tld's UNLISTED sections live, and a live
+   record there keeps its whole history (epoch 0). An address with no history
+   gets no row, so pt 2's "sparse" still holds.
+5. **What the read surfaces now serve** for a term the unit re-created at a
+   dead address: the dd15 panel (all four query shapes and the count) does not
+   list it as deleted. The restore identity gate and the component TM
+   preview offer no pre-delete or pre-reset image as its base. Its history
+   starts empty and fills only with its own later writes. A term the files do
+   not re-create keeps its deletion event in the dd15 deleted list.
+6. **Gate**: `test/unit/hierarchy_import_obligations_native.test.ts`.
+   - Leg (h), reset: epoch = audit row id + 1, moving forward on a second
+     reset. Empty whole-record history. The deleted list holds only the
+     discarded term.
+   - Leg (i), plain import after delete-door deletions: epoch past each
+     delete row, empty history, empty deleted list. A live unlisted-section
+     record keeps epoch 0.
+   - Mutants: the `replace ?` gate restored, and the `xmin` scope dropped.
+     Each goes red.
+   No parity fixture is affected: the frozen store holds no reborn thesaurus
+   address.
