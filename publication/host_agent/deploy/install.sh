@@ -458,8 +458,8 @@ installed_bun_gate() {
 # campaign 2026-11-30, S4: the hand-run trust entry for that Bun (file dedalo_init_<i>)
 # was the last stop of a RHEL install). fapolicyd is restarted to read it (its ExecStartPre runs
 # fagenrules; Type=notify: back once the rules are loaded) and the read is probed again: still
-# denied is said with what shows which rule decided. init removes the file with the stage once
-# the install converged. The INSTALLED Bun (a re-run) is never given this rule: its directory is
+# denied is said with what shows which rule decided. init removes the file when its run ends —
+# converged, failed, stopped, or the census (C8 campaign S4 F2/F7). The INSTALLED Bun (a re-run) is never given this rule: its directory is
 # not closed, and provision apply's own rule file (40-dedalo-pubhost-<instance>.rules) names it —
 # installed_bun_gate.
 fapolicyd_gate() {
@@ -481,7 +481,7 @@ fapolicyd_gate() {
   systemctl try-restart fapolicyd || die "fapolicyd did not restart with $_file — read why: systemctl status fapolicyd; fagenrules --check"
   fapolicyd_reads "$1" "$2" "$3" ||
     die "fapolicyd still denies $1 the code it runs ($2) with $_file loaded: a rule read before it decides (the first rule that matches wins). See which: ausearch -m fanotify -ts recent; fapolicyd-cli --list"
-  printf 'fapolicyd is running: wrote %s (the staged Bun may run and read, by directory: no trust entry) and restarted fapolicyd to read it; init removes the file once the install converged\n' "$_file"
+  printf 'fapolicyd is running: wrote %s (the staged Bun may run and read, by directory: no trust entry) and restarted fapolicyd to read it; init removes the file when its run ends, however it ends\n' "$_file"
 }
 
 # root_dir <path>: when present, a root:root real directory not writable by group/other; else made 0700.

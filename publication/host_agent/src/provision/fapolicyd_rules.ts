@@ -251,6 +251,14 @@ export interface FapolicydRules {
 	 */
 	readonly openFiles?: readonly string[];
 	/**
+	 * Runtime directories whose programs may RUN and nothing more (`allow perm=execute all :
+	 * dir=<d>/`, no open line): the guided install's `bun.install` (C8 campaign, S4 F1) — the Bun it
+	 * extracts and the one it installs answer `--version` before the instance's own rule file
+	 * exists. Each judged root's alone (judgeRuntimeDir) like every runtime; never CLOSED, so never
+	 * given every file. Rendered after the runtimes' execute lines.
+	 */
+	readonly executeOnly?: readonly RootOnlyRuntime[];
+	/**
 	 * The runtimes may open EVERY file (`allow perm=open dir=<runtime>/ : all`) — the installer's
 	 * own runtime only (see the header): every runtime must be CLOSED (judgeClosedRuntimeDir), and
 	 * no tree is named (`trees` is empty: "every file" holds them all).
@@ -291,8 +299,19 @@ function namedCount(rules: FapolicydRules): number {
 	);
 }
 
-/** The installer's rule lines: each CLOSED runtime may run, and open every file. Nothing else fits beside them. */
-function everyFileLines(rules: FapolicydRules, runtimes: readonly string[]): string[] {
+/** A runtime list, each value one judgeRuntimeDir issued and a directory a rule line can carry. */
+function issuedDirs(list: readonly RootOnlyRuntime[]): string[] {
+	return list.map((runtime) => {
+		if (!ISSUED.has(runtime))
+			throw new Error(
+				`fapolicyd rules: the runtime directory '${JSON.stringify(String((runtime as { dir?: unknown } | null)?.dir ?? runtime)).slice(1, -1)}' was not judged root's alone (judgeRuntimeDir): no execute rule is rendered for it`,
+			);
+		return checkedDir('runtime directory', runtime.dir);
+	});
+}
+
+/** The installer's rule lines: each CLOSED runtime may run, and open every file; an execute-only runtime may run. Nothing else fits beside them. */
+function everyFileLines(rules: FapolicydRules, runtimes: readonly string[], executeOnly: readonly string[]): string[] {
 	const open = rules.runtimes.find((runtime) => !CLOSED.has(runtime));
 	if (open !== undefined)
 		throw new Error(
@@ -303,22 +322,17 @@ function everyFileLines(rules: FapolicydRules, runtimes: readonly string[]): str
 			'fapolicyd rules: an every-file rule set names at least one runtime directory, and no tree or file (every file holds them all)',
 		);
 	return [
-		...runtimes.map((runtime) => `allow perm=execute all : dir=${runtime}/`),
+		...[...runtimes, ...executeOnly].map((runtime) => `allow perm=execute all : dir=${runtime}/`),
 		...runtimes.map((runtime) => `allow perm=open dir=${runtime}/ : all`),
 	];
 }
 
 /** The rule lines alone (what fapolicyd reads), in the file's order. */
 export function fapolicydRuleLines(rules: FapolicydRules): string[] {
-	const runtimes = rules.runtimes.map((runtime) => {
-		if (!ISSUED.has(runtime))
-			throw new Error(
-				`fapolicyd rules: the runtime directory '${JSON.stringify(String((runtime as { dir?: unknown } | null)?.dir ?? runtime)).slice(1, -1)}' was not judged root's alone (judgeRuntimeDir): no execute rule is rendered for it`,
-			);
-		return checkedDir('runtime directory', runtime.dir);
-	});
+	const runtimes = issuedDirs(rules.runtimes);
+	const executeOnly = issuedDirs(rules.executeOnly ?? []);
 	const trees = rules.trees.map((dir) => checkedDir('tree', dir));
-	if (rules.everyFile === true) return everyFileLines(rules, runtimes);
+	if (rules.everyFile === true) return everyFileLines(rules, runtimes, executeOnly);
 	if (runtimes.length === 0 || trees.length === 0)
 		throw new Error(
 			'fapolicyd rules: a rule set names at least one runtime directory and one tree',
@@ -327,7 +341,7 @@ export function fapolicydRuleLines(rules: FapolicydRules): string[] {
 	const openTrees = checkedList('tree every program may open', rules.openTrees);
 	const openFiles = checkedList('file every program may open', rules.openFiles);
 	return [
-		...runtimes.map((runtime) => `allow perm=execute all : dir=${runtime}/`),
+		...[...runtimes, ...executeOnly].map((runtime) => `allow perm=execute all : dir=${runtime}/`),
 		...runtimes.flatMap((runtime) =>
 			trees.map((tree) => `allow perm=open dir=${runtime}/ : dir=${tree}/`),
 		),
@@ -339,6 +353,23 @@ export function fapolicydRuleLines(rules: FapolicydRules): string[] {
 	];
 }
 
+/** What an every-file rule set says of itself (and of its execute-only directories, when it names any). */
+function everyFileHeader(rules: FapolicydRules): string[] {
+	const executeOnly =
+		(rules.executeOnly ?? []).length === 0
+			? []
+			: [
+					'# The Bun this install puts in place may RUN from the other directories named (its version is checked',
+					'# there); it opens nothing by this file. The file goes when the install ends.',
+				];
+	return [
+		'# untrusted program. These rules let the Bun under the named directory run, and open every file: it is the',
+		'# guided install, run by root, which reads the host it configures. The directory is closed to every account',
+		'# but root (0700), so nobody else reaches that Bun. No file is added to the trust database.',
+		...executeOnly,
+	];
+}
+
 /** The whole file. ASCII only: the shell twin prints the same bytes with printf. */
 export function renderFapolicydRules(rules: FapolicydRules): string {
 	const path = fapolicydRulesPath(rules.name);
@@ -347,11 +378,7 @@ export function renderFapolicydRules(rules: FapolicydRules): string {
 		`# GENERATED by ${rules.writer} - do not edit: it is rewritten. To withdraw it: rm ${path} && fagenrules --load`,
 		'# fapolicyd denies an untrusted program every language file (.js, .ts) and an unprivileged account every',
 		...(rules.everyFile === true
-			? [
-					'# untrusted program. These rules let the Bun under the named directory run, and open every file: it is the',
-					'# guided install, run by root, which reads the host it configures. The directory is closed to every account',
-					'# but root (0700), so nobody else reaches that Bun. No file is added to the trust database.',
-				]
+			? everyFileHeader(rules)
 			: [
 					'# untrusted program. These rules let the Bun runtimes under the named directories run, and open the named',
 					'# Dedalo trees; nothing else is allowed by this file, and no file is added to the trust database.',

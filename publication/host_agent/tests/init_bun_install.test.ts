@@ -376,6 +376,74 @@ function realPorts(stateDir: string): BunInstallPorts {
   };
 }
 
+/*
+ * C8 campaign S4 F1 (RHEL 10.2, default fapolicyd): the extracted Bun and the installed one were
+ * denied execution (90-deny-execute, exit 127) and init blamed glibc. fapolicyd is modelled here:
+ * a program runs only from a directory the admit door has admitted.
+ */
+describe('installBun under a running fapolicyd (C8 S4 F1)', () => {
+  /** The fake fapolicyd: an execute denied (127, as the spawner reports EPERM) outside an admitted directory. */
+  function underFapolicyd(w: FakeWorld, admitted: string[]): BunInstallPorts {
+    const base = fakePorts(w);
+    return {
+      ...base,
+      exec: {
+        ...base.exec,
+        bunVersion: (bin: string) => {
+          if (!admitted.some(dir => dirname(bin) === dir)) {
+            w.calls.push(`denied ${bin}`);
+            return { code: 127, stdout: '', stderr: 'EPERM' };
+          }
+          return base.exec.bunVersion(bin);
+        },
+      },
+      fapolicyd: {
+        admit: (extract: string, target: string) => {
+          w.calls.push(`admit ${extract} ${target}`);
+          admitted.push(extract, dirname(target));
+          return '/etc/fapolicyd/rules.d/40-dedalo-pubhost-init-inst.rules';
+        },
+      },
+    };
+  }
+
+  test('both Buns are admitted BEFORE the first of them runs, and the install completes', () => {
+    const w = world();
+    const target = '/opt/dd/bun/bin/bun';
+    installBun(ARCHIVE, null, PIN, CPU, target, underFapolicyd(w, []));
+    const admit = w.calls.indexOf(`admit ${EXTRACT} ${target}`);
+    expect(admit).toBeGreaterThan(w.calls.indexOf(`unzip ${ARCHIVE} ${ASSET} ${EXTRACT}`));
+    expect(admit).toBeLessThan(w.calls.indexOf(`version ${EXTRACT}/bun`));
+    expect(w.calls.filter(call => call.startsWith('denied'))).toEqual([]);
+    expect(w.calls).toContain(`version ${target}`);
+    expect(w.calls.filter(call => call.startsWith('admit'))).toHaveLength(1);
+  });
+
+  test('a denial that still happens names fapolicyd and the rule file, never glibc; nothing is written', () => {
+    const w = world();
+    const ports = underFapolicyd(w, []);
+    const denied: BunInstallPorts = { ...ports, fapolicyd: { admit: () => '/etc/fapolicyd/rules.d/40-dedalo-pubhost-init-inst.rules' } };
+    let message = '';
+    try {
+      installBun(ARCHIVE, null, PIN, CPU, '/opt/dd/bun/bin/bun', denied);
+    } catch (error) {
+      expect(error).toBeInstanceOf(BunInstallFailed);
+      message = (error as Error).message;
+    }
+    expect(message).toContain('fapolicyd denied running');
+    expect(message).toContain('40-dedalo-pubhost-init-inst.rules');
+    expect(message).toContain('ausearch -m fanotify');
+    expect(message).not.toContain('glibc');
+    expect(w.calls.some(call => call.startsWith('write '))).toBe(false);
+  });
+
+  test('without fapolicyd a 127 still names glibc (the door is absent: nothing is admitted, nothing named)', () => {
+    const w = world();
+    w.versions.set(`${EXTRACT}/bun`, { code: 127, stdout: '', stderr: '' });
+    expect(() => installBun(ARCHIVE, null, PIN, CPU, '/opt/dd/bun/bin/bun', { ...fakePorts(w), fapolicyd: null })).toThrow(/glibc/);
+  });
+});
+
 describe('installBun (real unzip, real files)', () => {
   beforeAll(() => {
     mkdirSync(join(SCRATCH, 'state'), { mode: 0o700 });

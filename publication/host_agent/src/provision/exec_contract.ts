@@ -110,6 +110,13 @@ export interface FapolicydExec {
   fapolicydRulesLoad(): ExecResult;
   /** `fapolicyd-cli --update`: the daemon rereads its trust sources (the `fapolicyd-update` op, after a retired trust file went). */
   fapolicydUpdate(): ExecResult;
+  /**
+   * `systemctl try-restart fapolicyd.service`: a running daemon restarted, so it has READ rules.d
+   * when the command returns (its ExecStartPre runs fagenrules; Type=notify) — `fagenrules --load`
+   * only signals it, and a program run right after may still meet the old rules. init's `bun.install`
+   * (init/bun_admit.ts): the Bun it extracts runs the moment the rule that admits it is written.
+   */
+  fapolicydRestart(): ExecResult;
 }
 
 /**

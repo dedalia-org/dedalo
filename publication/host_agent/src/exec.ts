@@ -388,6 +388,7 @@ export function fapolicydExec(spawner: SyncSpawner = provisionSpawner): Fapolicy
     fapolicydActive: () => spawner.run([SYSTEMCTL, 'is-active', '--quiet', FAPOLICYD_UNIT], options).code === 0,
     fapolicydRulesLoad: () => spawner.run([FAGENRULES, '--load'], options),
     fapolicydUpdate: () => spawner.run([FAPOLICYD_CLI, '--update'], options),
+    fapolicydRestart: () => spawner.run([SYSTEMCTL, 'try-restart', FAPOLICYD_UNIT], options),
   });
 }
 

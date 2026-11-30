@@ -400,7 +400,7 @@ describe("fapolicyd's commands (provision apply, root only — C7 campaign 2026-
     expect(Object.keys(createExec(config, recordingSpawner().spawner))).not.toContain('startTrust');
   });
 
-  test("root's set: is-active, fagenrules --load, --update — fixed argv, fixed root PATH, bounded, no argument from anyone", () => {
+  test("root's set: is-active, fagenrules --load, --update, try-restart — fixed argv, fixed root PATH, bounded, no argument from anyone", () => {
     const calls: { argv: readonly string[]; env: Readonly<Record<string, string>>; timeoutMs?: number }[] = [];
     const t = fapolicydExec({
       run(argv, options) {
@@ -408,22 +408,24 @@ describe("fapolicyd's commands (provision apply, root only — C7 campaign 2026-
         return { code: 0, stdout: '', stderr: '' };
       },
     });
-    expect(Object.keys(t).sort()).toEqual(['fapolicydActive', 'fapolicydRulesLoad', 'fapolicydUpdate']);
+    expect(Object.keys(t).sort()).toEqual(['fapolicydActive', 'fapolicydRestart', 'fapolicydRulesLoad', 'fapolicydUpdate']);
     expect(t.fapolicydActive()).toBe(true);
     t.fapolicydRulesLoad();
     t.fapolicydUpdate();
+    t.fapolicydRestart();
     expect(FAPOLICYD_CLI).toBe('/usr/sbin/fapolicyd-cli');
     expect(FAGENRULES).toBe('/usr/sbin/fagenrules');
     expect(calls.map(c => c.argv)).toEqual([
       [SYSTEMCTL, 'is-active', '--quiet', 'fapolicyd.service'],
       [FAGENRULES, '--load'],
       [FAPOLICYD_CLI, '--update'],
+      [SYSTEMCTL, 'try-restart', 'fapolicyd.service'],
     ]);
     for (const c of calls) {
       expect(c.env).toEqual({ PATH: PROVISION_PATH, LC_ALL: 'C' });
       expect(c.timeoutMs).toBe(FAPOLICYD_COMMAND_TIMEOUT_MS);
     }
-    expect([t.fapolicydActive, t.fapolicydRulesLoad, t.fapolicydUpdate].map(fn => fn.length)).toEqual([0, 0, 0]);
+    expect([t.fapolicydActive, t.fapolicydRulesLoad, t.fapolicydUpdate, t.fapolicydRestart].map(fn => fn.length)).toEqual([0, 0, 0, 0]);
   });
 
   test('a daemon that is not active answers false (the exit is the answer)', () => {

@@ -476,20 +476,25 @@ export class FakeHost implements ProvisionIo {
   /** The daemon fapolicydExec talks to: running or not, the rule files it read at its last load, and its group's gid (null = no such group). */
   readonly fapolicydDaemon: { active: boolean; loaded: Map<string, string>; gid: number | null } = { active: true, loaded: new Map(), gid: 973 };
 
+  /** The daemon reads every rules.d file of this tree (a load, or a restart of a running daemon). */
+  private fapolicydRead(call: string): ExecResult {
+    const result = this.command(call);
+    if (result.code === 0) {
+      this.fapolicydDaemon.loaded = new Map(
+        [...this.entries].filter(([path, entry]) => entry.type === 'file' && dirname(path) === '/etc/fapolicyd/rules.d').map(([path, entry]) => [path, entry.body]),
+      );
+    }
+    return result;
+  }
+
   /** ProvisionIo.fapolicydExec: `fagenrules --load` reads every rules.d file of this tree. */
   get fapolicydExec(): FapolicydExec {
     return {
       fapolicydActive: () => this.fapolicydDaemon.active,
-      fapolicydRulesLoad: () => {
-        const result = this.command('fagenrules --load');
-        if (result.code === 0) {
-          this.fapolicydDaemon.loaded = new Map(
-            [...this.entries].filter(([path, entry]) => entry.type === 'file' && dirname(path) === '/etc/fapolicyd/rules.d').map(([path, entry]) => [path, entry.body]),
-          );
-        }
-        return result;
-      },
+      fapolicydRulesLoad: () => this.fapolicydRead('fagenrules --load'),
       fapolicydUpdate: () => this.command('fapolicyd-cli --update'),
+      // try-restart: a stopped daemon stays stopped (and reads the rules when it starts).
+      fapolicydRestart: () => (this.fapolicydDaemon.active ? this.fapolicydRead('systemctl try-restart fapolicyd') : this.command('systemctl try-restart fapolicyd')),
     };
   }
 

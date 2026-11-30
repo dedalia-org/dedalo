@@ -94,6 +94,7 @@ import type { V1Values, V2Values, WrittenAccount } from './api_config';
 import { ApiConfigRefused, generatedPassword, readV1Account, readV2Account, v1Literals, v2Assignments } from './api_config';
 import { SECRET_PROMPTS } from './api_questions';
 import { initUsageLines, parseInitArgs } from './args';
+import { admitBunInstall } from './bun_admit';
 import { BunInstallFailed, BunInstallRefused, installBun } from './bun_install';
 import type { ComparedItem } from './compare';
 import { accountsAfterEngineGroup, compare, DATABASE_ACCOUNT_ITEM, isKnownItemId, unknownAnswers } from './compare';
@@ -1141,6 +1142,29 @@ function declarationProblems(a: ActWorld, body: string): string[] {
   }
 }
 
+/**
+ * fapolicyd running: the door that admits the Bun `bun.install` is about to run (bun_admit.ts).
+ * Asked of the daemon at the step, not of the observation: a daemon started meanwhile denies all
+ * the same. No fapolicyd door (a host without it): null.
+ */
+function bunAdmitDoor(a: ActWorld): { readonly admit: (extract: string, target: string) => string } | null {
+  const { world, layout, sinks } = a;
+  const fapolicyd = world.io.fapolicydExec;
+  if (!a.facts.fapolicyd.installed || fapolicyd === undefined || !fapolicyd.fapolicydActive()) return null;
+  return {
+    admit: (extract, target) =>
+      admitBunInstall(extract, target, {
+        instance: layout.instance,
+        initDir: a.inputs.initDir,
+        lstat: path => world.fs.lstat(path),
+        list: dir => world.fs.readDir(dir),
+        io: world.io,
+        restart: () => fapolicyd.fapolicydRestart(),
+        say: line => sinks.out(line),
+      }),
+  };
+}
+
 function actContext(a: ActWorld): ActContext {
   const { world, layout, facts, journal, sinks } = a;
   const agentSpec = `${escapeSpec(layout.agentDir)}(/.*)?`;
@@ -1156,6 +1180,7 @@ function actContext(a: ActWorld): ActContext {
           lstat: path => world.fs.lstat(path),
           table: request.table,
           stateDir: a.inputs.initDir,
+          fapolicyd: bunAdmitDoor(a),
         });
         return { outcome: 'done' };
       } catch (error) {
@@ -1561,8 +1586,8 @@ function failureExit(error: unknown, deps: Pick<InitDeps, 'err'>, journal: Journ
 }
 
 /** The guided install's own fapolicyd rule file goes with the stage (act.ts removeInstallerFapolicydRules), said in one line. */
-function withdrawInstallerRules(world: InitWorld, instance: string, sinks: Sinks): void {
-  const withdrawn = removeInstallerFapolicydRules({ instance, io: world.io, lstat: path => world.fs.lstat(path) });
+function withdrawInstallerRules(world: InitWorld, instance: string, sinks: Sinks, stageGone = true): void {
+  const withdrawn = removeInstallerFapolicydRules({ instance, io: world.io, lstat: path => world.fs.lstat(path) }, stageGone);
   if (withdrawn !== null) sinks.out(`provision init: ${withdrawn}`);
 }
 
@@ -1571,9 +1596,9 @@ function withdrawInstallerRules(world: InitWorld, instance: string, sinks: Sinks
  * throw from the last screen): the rule goes all the same, and a failure to remove it is said
  * and never replaces what ended the run.
  */
-function withdrawInstallerRulesOnTheWayOut(world: InitWorld, instance: string, sinks: Sinks): void {
+function withdrawInstallerRulesOnTheWayOut(world: InitWorld, instance: string, sinks: Sinks, stageGone = true): void {
   try {
-    withdrawInstallerRules(world, instance, sinks);
+    withdrawInstallerRules(world, instance, sinks, stageGone);
   } catch (error) {
     const path = fapolicydRulesPath(initFapolicydRulesName(instance));
     try {
@@ -1634,8 +1659,11 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
   let journalOfRun: Journal | null = null;
   // The install converged and its stage was removed: what a Ctrl-C after that point may truthfully say.
   let converged = false;
+  // The host this run acts on, once it is known: the way out withdraws the guided install's rule file there.
+  let worldOfRun: InitWorld | null = null;
   try {
     const world = deps.world();
+    worldOfRun = world;
     // 1. The footgun guards, before any other work.
     const guards = footgunProblems(world);
     if (guards.length > 0) throw refuse('refused.start', ...guards.map(line => `provision init: ${line} — ${HANDOVER_HINT}`));
@@ -1883,6 +1911,40 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
   } catch (error) {
     return failureExit(error, deps, journalOfRun, converged);
   } finally {
+    // C8 campaign (S4 F2/F7): the guided install's own rule file (install.sh's, for the staged Bun;
+    // rewritten by bun.install for the Bun it installs) is for THIS run — it goes however a run
+    // that holds the lock ends: refused, failed, stopped by Ctrl-C, or the census (--questions). A
+    // converged run withdrew it already (endConverged). LAST: this process may be that Bun. A run
+    // without the lock (a dry run) leaves it: a run that holds the lock may be using it.
+    withdrawAtTheEnd(worldOfRun, converged, args.instance, sinks, lock);
     lock?.release();
+  }
+}
+
+/**
+ * The guided install's rule file, withdrawn as a run that did not converge ends (runInit's
+ * `finally`). A run holding the instance lock withdraws it. A run without it (a dry run, the
+ * census `--questions` — C8 S4 F2: install.sh wrote the file for THIS Bun and it stayed loaded
+ * after a run that said "nothing was changed") takes the lock for that alone, without waiting,
+ * and only when the file is there: a run that holds the lock may be running by it, and then it is
+ * left to that run.
+ */
+function withdrawAtTheEnd(world: InitWorld | null, converged: boolean, instance: string, sinks: Sinks, lock: LockHandle | null): void {
+  if (world === null || converged) return; // no host known yet, or a converged run (endConverged withdrew it)
+  if (lock !== null) {
+    withdrawInstallerRulesOnTheWayOut(world, instance, sinks, false);
+    return;
+  }
+  if (world.fs.lstat(fapolicydRulesPath(initFapolicydRulesName(instance))) === null) return;
+  let taken: LockHandle;
+  try {
+    taken = acquireInstanceLockSync(instance, 'ex', { base: world.initBase, io: world.lock, verb: 'init', uid: world.root.uid, gid: world.root.gid, waitMs: 0 });
+  } catch {
+    return; // another run holds the instance: the file may be what it runs by
+  }
+  try {
+    withdrawInstallerRulesOnTheWayOut(world, instance, sinks, false);
+  } finally {
+    taken.release();
   }
 }

@@ -1224,7 +1224,7 @@ export function cleanupAfterSuccess(ctx: Pick<ActContext, 'initDir' | 'io' | 'ls
  * by the hash just read; then fapolicyd reads its rules again. Called LAST: this process is that
  * Bun. Returns what to tell the operator, or null when no such file is there.
  */
-export function removeInstallerFapolicydRules(ctx: Pick<ActContext, 'instance' | 'io' | 'lstat'>): string | null {
+export function removeInstallerFapolicydRules(ctx: Pick<ActContext, 'instance' | 'io' | 'lstat'>, stageGone = true): string | null {
   const name = initFapolicydRulesName(ctx.instance);
   const path = fapolicydRulesPath(name);
   if (ctx.lstat(path)?.type !== 'file') return null;
@@ -1232,8 +1232,10 @@ export function removeInstallerFapolicydRules(ctx: Pick<ActContext, 'instance' |
   if (!isOurFapolicydRules(new TextDecoder().decode(file.bytes), name)) return null;
   ctx.io.removeOperatorFile(path, file.sha);
   const load = ctx.io.fapolicydExec?.fapolicydRulesLoad() ?? null;
-  if (load?.code === 0) return `removed ${path} (the rule that let the staged Bun of this install run: the stage is gone) and fapolicyd read its rules again`;
-  return `removed ${path} (the rule that let the staged Bun of this install run), but fapolicyd did not read its rules again: the rule it still holds names a directory that no longer exists. Run: fagenrules --load`;
+  // A run that did not converge keeps its stage: the next `sh install.sh` writes the file again for it.
+  const why = stageGone ? 'the rule that let the staged Bun of this install run: the stage is gone' : 'the rule that let the Bun of this run run; install.sh writes it again when it runs again';
+  if (load?.code === 0) return `removed ${path} (${why}) and fapolicyd read its rules again`;
+  return `removed ${path} (${why}), but fapolicyd did not read its rules again: it still holds that rule. Run: fagenrules --load`;
 }
 
 /* ── resume (§7) ──────────────────────────────────────────────────────────────────── */

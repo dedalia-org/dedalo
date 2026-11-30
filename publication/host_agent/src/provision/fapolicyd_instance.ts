@@ -77,11 +77,23 @@ export function instanceRulesWriter(instance: string): string {
  * deploy/install.sh writes these bytes (its twin `init_rules_text`).
  */
 export function installerFapolicydRules(instance: string, runtime: RootOnlyRuntime): FapolicydRules {
+  return { ...installRunFapolicydRules(instance, [runtime], []), writer: `deploy/install.sh (the guided install of instance ${instance})` };
+}
+
+/**
+ * The same file as init rewrites it for `bun.install` (init/bun_admit.ts, C8 campaign S4 F1): the
+ * CLOSED runtimes (the staged Bun's directory when there is one, and the extract directory) may run
+ * and open every file; the directory of the Bun being installed may only RUN. Same name (one file
+ * of the guided install's) — install.sh's next run puts its own bytes back, init withdraws it when
+ * its run ends.
+ */
+export function installRunFapolicydRules(instance: string, closed: readonly RootOnlyRuntime[], executeOnly: readonly RootOnlyRuntime[]): FapolicydRules {
   return {
     name: initFapolicydRulesName(instance),
-    writer: `deploy/install.sh (the guided install of instance ${instance})`,
-    runtimes: [runtime],
+    writer: `provision init (the guided install of instance ${instance}, installing its Bun)`,
+    runtimes: closed,
     trees: [],
+    ...(executeOnly.length > 0 ? { executeOnly } : {}),
     everyFile: true,
   };
 }

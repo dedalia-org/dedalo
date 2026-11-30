@@ -6,9 +6,13 @@
  *   1. the archive's sha256, computed HERE on the bytes read, against the committed table
  *      (and SHASUMS when given) — bun_asset.ts verifyArchive; mismatch → BunInstallRefused;
  *   2. unzipBun into a fresh `<stateDir>/bun_extract/` (root 0700, wiped first);
+ *   2b. fapolicyd running: the rule that lets the extracted Bun AND dirname(target) run is written
+ *      and READ by fapolicyd before either runs (init/bun_admit.ts — C8 campaign S4 F1: the
+ *      instance's own rule file comes later, from provision apply);
  *   3. the extracted binary's `--version` = pin (it is the first Bun code to run, and only
  *      after step 1, and only as a file that is root's alone — root_program.ts, RCX-112);
- *      exit 126 names noexec/fapolicyd, any other failure names glibc;
+ *      exit 126/127 under a running fapolicyd names fapolicyd and the rule file; otherwise 126
+ *      names noexec/fapolicyd, any other failure names glibc;
  *   4. the missing directories of dirname(target) are created root:root 0755 — an EXISTING
  *      ancestor is never chowned or chmodded; one that is not a root-owned, non-writable real
  *      directory refuses (compare offered `relocate` for that, spec S6);
@@ -57,6 +61,12 @@ export interface BunInstallPorts {
   readonly table: string;
   /** `<INIT_BASE>/<instance>`: `bun_extract/` is created under it and removed again. */
   readonly stateDir: string;
+  /**
+   * fapolicyd running (absent/null: not running): `admit(extract, target)` writes and has fapolicyd
+   * READ the rule letting both run, before either does, and returns that file's path (named in a
+   * denial). init/bun_admit.ts admitBunInstall; it throws BunInstallRefused / BunInstallFailed.
+   */
+  readonly fapolicyd?: { readonly admit: (extract: string, target: string) => string } | null;
 }
 
 export interface BunInstalled {
@@ -88,7 +98,15 @@ function readRootOwned(io: BunInstallPorts['io'], what: string, path: string): O
   return file;
 }
 
-function versionProblem(result: { code: number; stdout: string }, pin: string, bin: string, stateDir: string): string | null {
+/** A program that could not be started (126/127) while fapolicyd runs: fapolicyd's denial, said with the rule file — never glibc. */
+function fapolicydDenial(code: number, bin: string, rules: string | null): string | null {
+  if (rules === null || (code !== 126 && code !== 127)) return null;
+  return `bun: fapolicyd denied running '${bin}' (exit ${code}) although ${rules} lets its directory run: a rule read before it decides (the first that matches wins) — see which: ausearch -m fanotify -ts recent; fapolicyd-cli --list`;
+}
+
+function versionProblem(result: { code: number; stdout: string }, pin: string, bin: string, stateDir: string, rules: string | null): string | null {
+  const denied = fapolicydDenial(result.code, bin, rules);
+  if (denied !== null) return denied;
   if (result.code === 126) {
     return `bun: '${bin}' could not be executed (exit 126): '${stateDir}' is on a noexec filesystem (or fapolicyd denies it): see \`findmnt -T ${stateDir}\` / \`fapolicyd-cli --list\``;
   }
@@ -105,10 +123,10 @@ function versionProblem(result: { code: number; stdout: string }, pin: string, b
  * (a regular root-owned file under a root-owned chain, no link): this is root, and `--version`
  * runs the file.
  */
-function versionOf(bin: string, pin: string, ports: Pick<BunInstallPorts, 'exec' | 'lstat' | 'stateDir'>): string | null {
+function versionOf(bin: string, pin: string, ports: Pick<BunInstallPorts, 'exec' | 'lstat' | 'stateDir'>, rules: string | null): string | null {
   const unsafe = rootProgramProblem(bin, ports.lstat);
   if (unsafe !== null) return `bun: '${bin}' was not run (root runs only a program that is root's alone): ${unsafe}`;
-  return versionProblem(ports.exec.bunVersion(bin), pin, bin, ports.stateDir);
+  return versionProblem(ports.exec.bunVersion(bin), pin, bin, ports.stateDir, rules);
 }
 
 /** The directories of `dir` that do not exist yet, outermost first; every existing one is judged. */
@@ -133,6 +151,11 @@ function missingChain(dir: string, lstat: BunInstallPorts['lstat']): string[] {
     }
   }
   return missing;
+}
+
+/** 2b: the rule file that lets both Buns run (its path), or null when fapolicyd does not run. */
+function admitted(ports: BunInstallPorts, extract: string, target: string): string | null {
+  return ports.fapolicyd?.admit(extract, target) ?? null;
 }
 
 /**
@@ -184,8 +207,11 @@ export function installBun(
     if (unzipped.code !== 0) throw new BunInstallFailed(`bun: unzip of ${asset}.zip failed (exit ${unzipped.code}); bun_bin unchanged`);
     const extracted = `${extract}/bun`;
 
+    // 2b. fapolicyd: both Buns admitted before either runs
+    const rules = admitted(ports, extract, target);
+
     // 3. the extracted binary answers the pin
-    const early = versionOf(extracted, pin, ports);
+    const early = versionOf(extracted, pin, ports, rules);
     if (early !== null) throw new BunInstallFailed(`${early}; bun_bin unchanged`);
     const binary = readRootOwned(io, 'extracted binary', extracted).bytes;
 
@@ -200,7 +226,7 @@ export function installBun(
     io.writeBytesAtomic(target, binary, BIN_MODE, 0, 0);
 
     // 6. the installed file answers the pin, or the previous bytes come back
-    const late = versionOf(target, pin, ports);
+    const late = versionOf(target, pin, ports, rules);
     if (late !== null) {
       if (previous !== null) io.writeBytesAtomic(target, previous, BIN_MODE, 0, 0);
       throw new BunInstallFailed(`${late}; ${previous !== null ? 'the previous bun_bin was restored' : "there was no previous bun_bin of root's own to restore (the new file stays and the next run judges it again)"}`);

@@ -2276,12 +2276,54 @@ describe('the kit install.sh was given: offered for removal once the install con
       expect(w.err[1]).toContain('STOPPED — you pressed Ctrl-C');
     });
 
-    test('a run that did NOT converge keeps the rule file: its next run is that Bun again', async () => {
+    // C8 campaign S4 F7: Ctrl-C before convergence (and every other run that did not converge) left
+    // the file loaded until a later run converged; F2: so did the census, which said "nothing was
+    // changed". The file is for the run it was written for: it goes as that run ends.
+    const NOT_CONVERGED = `provision init: removed ${INIT_RULES} (the rule that let the Bun of this run run; install.sh writes it again when it runs again) and fapolicyd read its rules again`;
+
+    test('a run that did NOT converge (refused) withdraws it too, LAST — after the refusal is said; install.sh writes it again for the next run', async () => {
       const w = staged();
       w.prompter = scriptedPrompter({ interactive: false });
       expect(await init(w, firstRun(w, DRAFT, ['--yes', ...kitArgs()]))).toBe(EXIT.REFUSED);
+      expect(w.host.lstat(INIT_RULES)).toBeNull();
+      expect(w.host.fapolicydDaemon.loaded.has(INIT_RULES)).toBe(false);
+      expect(loadsAfterRemoval(w)).toBe(true);
+      expect(w.out.at(-1)).toBe(NOT_CONVERGED);
+    });
+
+    test('Ctrl-C at the first question of a run: exit 130, the rule file withdrawn on the way out', async () => {
+      const w = staged();
+      const scripted = scriptedPrompter(operator(w));
+      w.prompter = { ...scripted, choose: async () => { throw new Interrupted(); } };
+      expect(await init(w, firstRun(w, DRAFT, kitArgs()))).toBe(EXIT.INTERRUPTED);
+      expect(w.host.lstat(INIT_RULES)).toBeNull();
+      expect(loadsAfterRemoval(w)).toBe(true);
+      expect(w.out.at(-1)).toBe(NOT_CONVERGED);
+      expect(w.err.join('\n')).toContain('STOPPED — you pressed Ctrl-C');
+    });
+
+    test('the census (--questions) withdraws it as it ends and says so; with no such file it takes no lock and changes nothing', async () => {
+      const w = staged();
+      expect(await init(w, [...firstRun(w, DRAFT), '--questions'])).toBe(EXIT.OK);
+      expect(w.host.lstat(INIT_RULES)).toBeNull();
+      expect(loadsAfterRemoval(w)).toBe(true);
+      expect(w.out.at(-1)).toBe(NOT_CONVERGED);
+      const bare = makeWorld();
+      expect(await init(bare, [...firstRun(bare, DRAFT), '--questions'])).toBe(EXIT.OK);
+      expect(hostMutations(bare)).toEqual([]);
+      expect(bare.out.join('\n')).not.toContain(INIT_RULES);
+    });
+
+    test('a census while another run holds the instance leaves the file: that run may be running by it', async () => {
+      const w = staged();
+      const holder = acquireInstanceLockSync('test', 'ex', { base: w.world.initBase, io: w.world.lock, verb: 'init', uid: w.world.root.uid, gid: w.world.root.gid });
+      try {
+        expect(await init(w, [...firstRun(w, DRAFT), '--questions'])).toBe(EXIT.OK);
+      } finally {
+        holder.release();
+      }
       expect(w.host.body(INIT_RULES)).toBe(INIT_RULES_TEXT);
-      expect(w.host.calls).not.toContain('fagenrules --load');
+      expect(w.host.calls).not.toContain(`removeOperatorFile ${INIT_RULES}`);
     });
   });
 

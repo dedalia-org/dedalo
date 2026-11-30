@@ -149,9 +149,15 @@ it itself, in two steps, and **nothing is done by hand**:
    every file: the guided install is run by root and reads the host it configures. That
    directory is root's, mode `0700`, all the way up from `/`, so no other account reaches that
    Bun; `install.sh` checks it and writes nothing otherwise. No file is added to fapolicyd's
-   trust database. Once init converged it removes the stage and this rule file, and has
-   fapolicyd read its rules again (`fagenrules --load`); its last line says so. It does so
-   however the run ends after that point, also when you press Ctrl-C at its last question. A re-run uses
+   trust database. The file is for that one run: init removes it as the run ends, however it
+   ends — converged, stopped by a refusal or a failed step, Ctrl-C at any question, or the
+   listing of the questions (`--questions`) — and has fapolicyd read its rules again
+   (`fagenrules --load`); its last line says so. The next `sh install.sh` writes it again. A
+   converged run also removes the stage. While init installs the site's Bun it rewrites the same
+   file, so the Bun it unpacks (in `bun_extract/`, beside the stage, also `0700`) and the Bun at
+   its final place (only to run: its version is checked there) can run before the instance's own
+   rule file exists; fapolicyd is restarted to read it before either runs. That place must be
+   root's all the way up and hold only Bun, as step 2 requires too. A re-run uses
    the installed Bun, which runs by the instance's rule file (step 2), never by this one. If
    fapolicyd denies that Bun on a re-run, `install.sh` looks at the instance's rule file. When
    the file is there, fapolicyd had not loaded it: `install.sh` restarts fapolicyd, checks
