@@ -423,9 +423,9 @@ Both are read-only by default and additive on top of `dd_rag_api` — the MCP/ag
   ```cron
   * * * * * cd /path/to/dedalo-ts && bun run src/ai/rag/cli/rag_drain.ts >> /var/log/dedalo/rag_drain.log 2>&1
   ```
-  It no-ops cleanly (logs and exits 0) when `DEDALO_RAG_ENABLED` is off; it is safe to overlap (single-flighted by `pg_try_advisory_lock`, key `918273645`). A failing record backs off exponentially (`2^attempts` minutes, capped at 30) and is dropped after `DrainOptions.maxAttempts` (default 5).
+  It no-ops cleanly (logs and exits 0) when `DEDALO_RAG_ENABLED` is off; it is safe to overlap (single-flighted by `pg_try_advisory_lock`, key `918273645`). A failing record backs off exponentially (`2^attempts` minutes, capped at 30) and past `DrainOptions.maxAttempts` (default 5) is **parked**, never dropped: the marker stays queued, is retried every 30 minutes, is logged on each failure, and is counted by `RagQueue.stats().parked` — a fixed cause (provider back, section_map corrected) reindexes it without a new save.
 - **Backfill.** No dedicated CLI yet — enqueue a section's ids via `RagQueue.enqueue()` and let the drain process them, or drive `RagIndexer.indexRecord(locator)` (`buildRagIndexer()`) over them directly. Both refresh text AND images; `indexRecordText` alone re-embeds text only and leaves image rows stale (an image row indexed before an image staleness-key change stays withheld or thumbnail-less until its record passes through `indexRecord`).
-- **Monitoring.** `RagQueue.stats()` reports `{ pending, ready, blocked, failed, oldestAgeSec }` over `rag_index_queue`.
+- **Monitoring.** `RagQueue.stats()` reports `{ pending, ready, blocked, failed, parked, oldestAgeSec }` over `rag_index_queue`.
 - **Reconcile.** `RagIndexer.reconcileSection(sectionTipo, matrixIds, enqueue)` diffs matrix-side ids against `listSectionIds()` (the vector store's distinct `section_id`s) and enqueues `index`/`delete` corrections for the drift — the matrix id source and the enqueue callback are both injected, so this is wired per-caller rather than a standalone CLI.
 
 ## Extending

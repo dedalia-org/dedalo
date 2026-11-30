@@ -124,6 +124,7 @@ class FakeMatrix implements MatrixQueryer {
 			const ready = this.rows.filter((r) => r.next_attempt_at <= this.now()).length;
 			const blocked = this.rows.filter((r) => r.next_attempt_at > this.now()).length;
 			const failed = this.rows.filter((r) => r.attempts > 0).length;
+			const parked = this.rows.filter((r) => r.attempts >= (params[0] as number)).length;
 			const oldest = this.rows.length ? Math.min(...this.rows.map((r) => r.enqueued_at)) : null;
 			return [
 				{
@@ -131,6 +132,7 @@ class FakeMatrix implements MatrixQueryer {
 					ready,
 					blocked,
 					failed,
+					parked,
 					oldest_age_sec: oldest === null ? null : this.now() - oldest,
 				},
 			] as unknown as T[];
@@ -262,17 +264,23 @@ describe('RagQueue.drain', () => {
 		expect(row.next_attempt_at).toBeGreaterThan(m.clock); // backed off (not ready now)
 	});
 
-	test('drops a row after the attempts cap (default 5)', async () => {
+	test('RCX-157: past the attempts cap a marker is PARKED — kept, retried at the cap, never dropped', async () => {
 		const m = new FakeMatrix();
 		const q = new RagQueue(m).setIndexer(stubIndexer(() => false));
 		await q.enqueue({ sectionTipo: 'dd_x', sectionId: 7 });
-		// pre-age attempts to 4 so the next failure (→5) hits the cap and drops it.
+		// pre-age attempts to 4 so the next failure (→5) reaches the cap.
 		m.rows[0]!.attempts = 4;
 
-		const res = await q.drain();
-		expect(res.failed).toBe(1);
-		expect(res.droppedAfterMaxAttempts).toBe(1);
-		expect(m.rows.length).toBe(0);
+		for (let pass = 0; pass < 3; pass++) {
+			m.clock = m.rows[0]!.next_attempt_at; // ready again
+			const res = await q.drain();
+			expect(res.failed).toBe(1);
+			expect(res.parked).toBe(1);
+			expect(m.rows.length).toBe(1); // never dropped
+		}
+		expect(m.rows[0]!.attempts).toBe(7);
+		expect(m.rows[0]!.next_attempt_at - m.clock).toBe(30); // retried at the backoff cap
+		expect((await q.stats()).parked).toBe(1); // visible to monitoring
 	});
 
 	test('a thrown indexer is treated as a retryable failure (not a crash)', async () => {

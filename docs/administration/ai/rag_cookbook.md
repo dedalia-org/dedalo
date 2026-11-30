@@ -453,7 +453,8 @@ bun run src/ai/rag/cli/rag_drain.ts 200
 ```
 
 A record that fails backs off exponentially (`2^attempts` min, capped at 30) and
-is dropped after 5 attempts.
+is **parked** after 5 attempts — kept and retried every 30 minutes, never dropped
+(`RagQueue.stats().parked` counts them).
 
 ### R4 — Call `semantic_search` from the API
 
