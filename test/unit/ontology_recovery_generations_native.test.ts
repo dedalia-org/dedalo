@@ -8,7 +8,13 @@
  *   - a slice judged degraded against the previous manifest (an emptied TLD, a
  *     shrink below the floor) is REFUSED and the slot is left byte-identical;
  *   - accept_shrink lets a shrink through, never an emptied TLD;
- *   - the widget door is the superuser's (perm.superuser_required).
+ *   - the widget door is the superuser's (perm.superuser_required) — driven
+ *     with the slot REPOINTED into scratch, so even a red run never writes
+ *     the installation's recovery file (W9 review2 S2-4);
+ *   - the guard never fails OPEN (W9 review2 S3-13): a missing manifest falls
+ *     back to the newest generation's, a torn one refuses; the manifest is
+ *     written before the slot is touched (a failure leaves the slot as it was)
+ *     and the slot is never absent (S3-14).
  *
  * Mutations (each red): publish renames over the slot (no generation) → the
  * generation leg; sliceRefusalLines ignores the previous manifest → the
@@ -33,6 +39,7 @@ import { sql } from '../../src/core/db/postgres.ts';
 import { connFromConfig } from '../../src/core/install/pg_exec.ts';
 import { buildRecoveryVersionFile } from '../../src/core/ontology/recovery_file.ts';
 import {
+	previousCounts,
 	publishRecoveryFile,
 	RECOVERY_GENERATIONS,
 	type RecoveryCounts,
@@ -120,6 +127,72 @@ describe('publishRecoveryFile', () => {
 		// nothing else lingers: slot + manifest + N × (prev + manifest)
 		expect(readdirSync(dir)).toHaveLength(2 + 2 * RECOVERY_GENERATIONS);
 	});
+
+	test('S3-13/14: a manifest that cannot be written leaves the slot, its manifest and the generations untouched', async () => {
+		const dir = mkdtempSync(join(workDir, 'fail-'));
+		const slot = join(dir, 'slot.sql.gz');
+		const first = join(dir, 'built-1');
+		writeFileSync(first, 'good');
+		await publishRecoveryFile(first, slot, { dd: 100 });
+		const built = join(dir, 'built-2');
+		writeFileSync(built, 'new');
+		// counts that cannot be serialized: the manifest step fails, and it is FIRST
+		const unserializable = { dd: 1n } as unknown as RecoveryCounts;
+		await expect(publishRecoveryFile(built, slot, unserializable)).rejects.toBeDefined();
+		expect(readFileSync(slot, 'utf8')).toBe('good');
+		expect(manifestCounts(slot)).toEqual({ dd: 100 });
+		expect(recoveryGenerations(slot)).toEqual([]);
+		expect(readdirSync(dir).sort()).toEqual(['built-2', 'slot.sql.gz', 'slot.sql.gz.counts.json']);
+	});
+
+	test('S3-14: the slot is never absent — a replacement that fails mid-publish leaves the old slot in place', async () => {
+		const dir = mkdtempSync(join(workDir, 'window-'));
+		const slot = join(dir, 'slot.sql.gz');
+		const first = join(dir, 'built-1');
+		writeFileSync(first, 'good');
+		await publishRecoveryFile(first, slot, { dd: 100 });
+		// the built file vanished before its rename: the replace step itself fails
+		await expect(publishRecoveryFile(join(dir, 'gone'), slot, { dd: 200 })).rejects.toBeDefined();
+		expect(readFileSync(slot, 'utf8')).toBe('good');
+		expect(manifestCounts(slot)).toEqual({ dd: 100 });
+	});
+});
+
+describe('previousCounts never fails OPEN (S3-13)', () => {
+	async function slotWithGeneration(): Promise<string> {
+		const dir = mkdtempSync(join(workDir, 'prev-'));
+		const slot = join(dir, 'slot.sql.gz');
+		for (const [n, dd] of [
+			[0, 100],
+			[1, 120],
+		] as const) {
+			const built = join(dir, `built-${n}`);
+			writeFileSync(built, `build ${n}`);
+			await publishRecoveryFile(built, slot, { dd });
+			const t = new Date(Date.UTC(2026, 0, 1, 0, 0, n));
+			utimesSync(slot, t, t);
+		}
+		return slot;
+	}
+
+	test('the slot manifest is read when present', async () => {
+		const slot = await slotWithGeneration();
+		expect(await previousCounts(slot)).toEqual({ counts: { dd: 120 }, unreadable: null });
+	});
+
+	test('a DELETED slot manifest falls back to the newest generation’s', async () => {
+		const slot = await slotWithGeneration();
+		rmSync(recoveryManifestPath(slot));
+		expect(await previousCounts(slot)).toEqual({ counts: { dd: 100 }, unreadable: null });
+	});
+
+	test('a TORN (zero-byte) manifest is unreadable — never "a first build"', async () => {
+		const slot = await slotWithGeneration();
+		writeFileSync(recoveryManifestPath(slot), '');
+		const previous = await previousCounts(slot);
+		expect(previous.counts).toBeNull();
+		expect(previous.unreadable).not.toBeNull();
+	});
 });
 
 describe('buildRecoveryVersionFile (judged against the previous manifest)', () => {
@@ -139,6 +212,22 @@ describe('buildRecoveryVersionFile (judged against the previous manifest)', () =
 		expect(generations).toHaveLength(1);
 		expect(readFileSync(generations[0] as string).equals(firstBytes)).toBe(true);
 	}, 120_000);
+
+	test('a torn manifest REFUSES the build (accept_shrink waives it)', async () => {
+		const dir = mkdtempSync(join(workDir, 'torn-'));
+		const slot = join(dir, 'recovery.sql.gz');
+		expect((await buildRecoveryVersionFile(connFromConfig(), slot)).ok).toBe(true);
+		const before = readFileSync(slot);
+		writeFileSync(recoveryManifestPath(slot), '{"built":');
+		const torn = await buildRecoveryVersionFile(connFromConfig(), slot);
+		expect(torn.ok).toBe(false);
+		expect(
+			torn.errors.some((line) => line.includes('the previous counts manifest cannot be read')),
+		).toBe(true);
+		expect(readFileSync(slot).equals(before)).toBe(true);
+		const accepted = await buildRecoveryVersionFile(connFromConfig(), slot, { acceptShrink: true });
+		expect(accepted.ok).toBe(true);
+	}, 180_000);
 
 	test('a degraded slice is REFUSED and the slot is untouched; accept_shrink lets a shrink through', async () => {
 		const dir = mkdtempSync(join(workDir, 'refuse-'));
@@ -188,13 +277,22 @@ describe('the widget door', () => {
 		const admin: Principal = { userId: 2, isGlobalAdmin: true, isDeveloper: true };
 		const action = widget.apiActions?.build_recovery_version_file;
 		expect(action).toBeDefined();
+		// The door resolves its slot from the config key: pointed into scratch, so
+		// a regressed check writes there — never the installation's safety net.
+		const slot = join(mkdtempSync(join(workDir, 'door-')), 'recovery.sql.gz');
+		const saved = process.env.DEDALO_ONTOLOGY_RECOVERY_PATH;
+		process.env.DEDALO_ONTOLOGY_RECOVERY_PATH = slot;
 		let code = '';
 		try {
 			await action?.({}, admin);
 		} catch (error) {
 			code = String((error as { code?: string }).code);
+		} finally {
+			if (saved === undefined) delete process.env.DEDALO_ONTOLOGY_RECOVERY_PATH;
+			else process.env.DEDALO_ONTOLOGY_RECOVERY_PATH = saved;
 		}
 		expect(code).toBe('perm.superuser_required');
+		expect(existsSync(slot)).toBe(false);
 		const slice = await sql.unsafe("SELECT to_regclass('dd_ontology_recovery')::text AS t", []);
 		expect((slice as unknown as { t: string | null }[])[0]?.t).toBeNull();
 	});

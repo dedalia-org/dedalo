@@ -13,12 +13,21 @@
  *     accepts the shrink). A refused build leaves the slot untouched.
  * Before, a build over a damaged ontology answered ok and replaced the ONE slot
  * the offline repair (ontology_recover) swaps back into dd_ontology.
+ *
+ * DURABILITY (W9 review2 S3-13/14/15): the slot is NEVER absent — the file it
+ * replaces is hard-linked aside as the generation, then the built file is
+ * renamed over it (one atomic replacement); the manifest is written to THIS
+ * session's temp sibling and fsynced BEFORE the slot is touched. The guard never
+ * fails OPEN: a missing manifest falls back to the newest generation's, and a
+ * present-but-unreadable one refuses (unless the operator accepts the shrink).
  */
 
-import { existsSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
-import { readFile, rename, writeFile } from 'node:fs/promises';
+import { existsSync, linkSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
+import { readFile, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { sql } from '../db/postgres.ts';
+import { fsyncFile } from '../files/durable.ts';
+import { tempPathFor } from '../files/temp_path.ts';
 
 /** Previous recovery files kept beside the live slot. */
 export const RECOVERY_GENERATIONS = 3;
@@ -49,16 +58,54 @@ export async function sliceCounts(): Promise<RecoveryCounts> {
 	return Object.fromEntries(rows.map((row) => [row.tld, Number(row.n)]));
 }
 
-/** The previous file's counts, or null (first build, or a file from before manifests). */
-export async function previousCounts(slot: string): Promise<RecoveryCounts | null> {
+/** What the next build is judged against. */
+export interface PreviousCounts {
+	/** Rows per TLD of the file it would replace; null = nothing to judge against. */
+	counts: RecoveryCounts | null;
+	/** Why a manifest that EXISTS could not be read (a torn write), or null. */
+	unreadable: string | null;
+}
+
+/** One manifest's counts, or why it cannot be read. */
+async function readManifest(path: string): Promise<RecoveryCounts | string> {
 	try {
-		const manifest = JSON.parse(
-			await readFile(recoveryManifestPath(slot), 'utf8'),
-		) as RecoveryManifest;
-		return manifest.counts !== null && typeof manifest.counts === 'object' ? manifest.counts : null;
-	} catch {
-		return null;
+		const counts = (JSON.parse(await readFile(path, 'utf8')) as RecoveryManifest).counts;
+		if (counts !== null && typeof counts === 'object' && !Array.isArray(counts)) return counts;
+		return `${path} holds no counts`;
+	} catch (error) {
+		return `${path}: ${(error as Error).message}`;
 	}
+}
+
+/**
+ * The counts the next build is judged against: the slot's manifest; when it is
+ * ABSENT (a crash between the publish steps of an older build), the newest
+ * generation's; none at all = a first build (or a file from before manifests).
+ * A manifest that exists but cannot be read is reported, never read as "none".
+ */
+export async function previousCounts(slot: string): Promise<PreviousCounts> {
+	const own = recoveryManifestPath(slot);
+	const candidates = existsSync(own)
+		? [own]
+		: recoveryGenerations(slot)
+				.map((generation) => generation.replace(/\.prev$/, '.counts.json'))
+				.filter((path) => existsSync(path))
+				.slice(0, 1);
+	const [path] = candidates;
+	if (path === undefined) return { counts: null, unreadable: null };
+	const read = await readManifest(path);
+	return typeof read === 'string'
+		? { counts: null, unreadable: read }
+		: { counts: read, unreadable: null };
+}
+
+/** The refusal line of an unreadable manifest (waived by an accepted shrink), or null. */
+export function unreadableManifestLine(
+	previous: PreviousCounts,
+	acceptShrink: boolean,
+): string | null {
+	if (previous.unreadable === null || acceptShrink) return null;
+	return `the previous counts manifest cannot be read (${previous.unreadable}) — the shrink guard cannot judge this build (accept_shrink to rebuild anyway)`;
 }
 
 /** One TLD's verdict against its previous count, or null when it may be replaced. */
@@ -120,30 +167,51 @@ export function recoveryGenerations(slot: string): string[] {
 		.map((name) => join(dir, name));
 }
 
+/** `<slot>.<mtime stamp>` naming no existing generation (a link never replaces one). */
+function freeGenerationName(slot: string): string {
+	const stamp = new Date(statSync(slot).mtimeMs).toISOString().replace(/[:.]/g, '-');
+	let name = `${slot}.${stamp}`;
+	for (let n = 1; existsSync(`${name}.prev`); n++) name = `${slot}.${stamp}_${n}`;
+	return name;
+}
+
 /**
- * Publish a built file onto the slot: the file it replaces (and its manifest)
- * renamed aside as the newest generation, the oldest beyond
- * RECOVERY_GENERATIONS pruned, then the new file and its manifest moved in.
- * The CALLER fsyncs the directory after (recovery_file.ts — the renames durable).
+ * Publish a built file onto the slot, the slot never absent (W9 review2
+ * S3-13/14/15):
+ *   1. the new manifest is written to THIS session's temp sibling and fsynced
+ *      — a failure here leaves the slot and its manifest untouched;
+ *   2. the file it replaces (and its manifest) are HARD-LINKED aside as the
+ *      newest generation (same directory) — the slot stays in place;
+ *   3. the built file is renamed over the slot (one atomic replacement), then
+ *      the manifest over the slot's manifest;
+ *   4. generations beyond RECOVERY_GENERATIONS are pruned — only now.
+ * A crash between 3's two renames leaves the new file judged by the previous
+ * manifest next time: stricter, never open. The CALLER fsyncs the directory
+ * after (recovery_file.ts — the renames durable).
  */
 export async function publishRecoveryFile(
 	builtFile: string,
 	slot: string,
 	counts: RecoveryCounts,
 ): Promise<void> {
-	if (existsSync(slot)) {
-		const stamp = new Date(statSync(slot).mtimeMs).toISOString().replace(/[:.]/g, '-');
-		renameSync(slot, `${slot}.${stamp}.prev`);
-		const manifest = recoveryManifestPath(slot);
-		if (existsSync(manifest)) renameSync(manifest, `${slot}.${stamp}.counts.json`);
+	const manifestPath = recoveryManifestPath(slot);
+	const manifestTmp = tempPathFor(manifestPath);
+	const manifest: RecoveryManifest = { built: new Date().toISOString(), counts };
+	try {
+		await writeFile(manifestTmp, `${JSON.stringify(manifest, null, '\t')}\n`);
+		fsyncFile(manifestTmp);
+		if (existsSync(slot)) {
+			const generation = freeGenerationName(slot);
+			linkSync(slot, `${generation}.prev`);
+			if (existsSync(manifestPath)) linkSync(manifestPath, `${generation}.counts.json`);
+		}
+		renameSync(builtFile, slot);
+		renameSync(manifestTmp, manifestPath);
+	} finally {
+		rmSync(manifestTmp, { force: true });
 	}
 	for (const old of recoveryGenerations(slot).slice(RECOVERY_GENERATIONS)) {
 		rmSync(old, { force: true });
 		rmSync(old.replace(/\.prev$/, '.counts.json'), { force: true });
 	}
-	renameSync(builtFile, slot);
-	const manifest: RecoveryManifest = { built: new Date().toISOString(), counts };
-	const tmp = `${recoveryManifestPath(slot)}.tmp`;
-	await writeFile(tmp, `${JSON.stringify(manifest, null, '\t')}\n`);
-	await rename(tmp, recoveryManifestPath(slot));
 }

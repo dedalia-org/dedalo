@@ -57,8 +57,10 @@ import {
 	previousCounts,
 	publishRecoveryFile,
 	type RecoveryCounts,
+	recoveryManifestPath,
 	sliceCounts,
 	sliceRefusalLines,
+	unreadableManifestLine,
 } from './recovery_generations.ts';
 
 /** PHP installer whitelist (narrower than config to_preserve_tld). */
@@ -260,12 +262,12 @@ async function judgedSlice(
 		const slice = await createRecoverySlice(RECOVERY_PRESERVE_TLDS);
 		response.errors.push(...skippedSliceLines(slice.skipped));
 		const counts = await sliceCounts();
-		const refusal = sliceRefusalLines(
-			counts,
-			await previousCounts(outFile),
-			slice.skipped.length,
-			acceptShrink,
-		);
+		const previous = await previousCounts(outFile);
+		const unreadable = unreadableManifestLine(previous, acceptShrink);
+		const refusal = [
+			...(unreadable === null ? [] : [unreadable]),
+			...sliceRefusalLines(counts, previous.counts, slice.skipped.length, acceptShrink),
+		];
 		if (refusal.length === 0) return counts;
 		response.errors.push(...refusal.map((line) => `dd_ontology_recovery: ${line}`));
 		response.msg = 'Error. The recovery file was NOT rebuilt: the current ontology looks degraded';
@@ -299,6 +301,7 @@ async function buildUnderLock(
 	const partFile = tempPathFor(outFile);
 	try {
 		sweepStaleTempSiblings(outFile);
+		sweepStaleTempSiblings(recoveryManifestPath(outFile));
 		// The private-dir slot ('<private>/db/') may not exist on a box whose
 		// dump always landed in-tree before; the build creates its parent.
 		mkdirSync(dirname(outFile), { recursive: true });

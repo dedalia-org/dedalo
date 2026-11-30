@@ -10,18 +10,30 @@
   - the action throws `perm.superuser_required` for any principal but the superuser;
   - new option `accept_shrink` (boolean, default false);
   - the slice is judged against the previous file's `<slot>.counts.json` (rows per TLD) before
-    pg_dump: refusal = `ok:false`, `msg` "Error. The recovery file was NOT rebuilt: the current
-    ontology looks degraded", one `errors` line per reason, each prefixed
-    `dd_ontology_recovery: ` — `N row(s) would be left out (run reconcile ontology_identifiers
+    pg_dump. ON THE WIRE (corrected 2026-11-30, W9 review2 S3-9 — the earlier text gave the
+    internal outcome): a refusal is envelope v2 `ok:false`, `error.code`
+    `maintenance.action_failed` (500, public), `error.message` = "Error. The recovery file was
+    NOT rebuilt: the current ontology looks degraded (<reasons joined by '; '>)" — there is no
+    top-level `msg` and no `errors` key. Each reason is prefixed `dd_ontology_recovery: ` — `N row(s) would be left out (run reconcile ontology_identifiers
     first)`, `the dd TLD has no rows`, `the <tld> TLD has no rows (the previous recovery file
     held N)`, `the <tld> TLD shrank from A to B rows (accept_shrink to rebuild anyway)` (below
     0.5 of the previous count; waived by `accept_shrink`, the others never). The slot is untouched.
   - an accepted build renames the file it replaces to `<slot>.<mtime>.prev` (+ its manifest),
     keeps the newest 3, then publishes the new file and writes its manifest.
 - **Compatibility:** a slot with no manifest (built before this) is judged on its own lines
-  only; its first rebuild writes the manifest. The left-out-rows case changed from "built,
-  rows named" to "refused" (`ontology_recovery_file_native` SURF-1 leg edited deliberately).
+  only; its first rebuild writes the manifest. The left-out-rows case changed from an ok
+  answer naming the rows (`errors` lines) to this thrown `maintenance.action_failed` (`ontology_recovery_file_native` SURF-1 leg edited deliberately).
 - **Gates:** `test/unit/ontology_recovery_generations_native.test.ts` (refusal lines, generation
   rotation + pruning, degraded refused with the slot byte-identical, emptied TLD refused even
   with accept_shrink, accepted shrink keeps a generation, non-superuser refused).
 - **Fixtures:** none.
+- **Addendum 2026-11-30 (W9 review2 S3-13/14/15):** a counts manifest that EXISTS but cannot be
+  read (a torn write) adds the refusal reason `dd_ontology_recovery: the previous counts
+  manifest cannot be read (<path>: <error>) — the shrink guard cannot judge this build
+  (accept_shrink to rebuild anyway)` (same `maintenance.action_failed` envelope); a MISSING slot
+  manifest is replaced by the newest generation's `.counts.json`. Publishing: the manifest is
+  written to a per-session temp sibling and fsynced BEFORE the slot is touched; the replaced file
+  is HARD-LINKED aside as the generation and the built file renamed over the slot (the slot is
+  never absent); generations are pruned last. Gates: the same file (torn → refused, deleted →
+  generation fallback, unserializable counts → slot/manifest/generations untouched, failed
+  replace → old slot in place, door slot repointed into scratch).
