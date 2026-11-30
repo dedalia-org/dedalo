@@ -15,3 +15,5 @@ release, *Operation not permitted*): that second run is now refused and says why
 the first has ended.
 Two runs started at the same moment, on a file left by a run that was killed, are no longer refused:
 a run counts as using the file only once the file holds its folders.
+A run that starts while another is ending now waits for that run to finish removing the file, instead
+of being refused and leaving the file behind on the server.

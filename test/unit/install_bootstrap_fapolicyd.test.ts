@@ -346,6 +346,75 @@ describe('fapolicyd_gate', () => {
 });
 
 /**
+ * Kills a process group (a child spawned `detached` leads its own). Called after the leader was
+ * awaited too, to sweep what it left: ESRCH (nothing left) is the clean case.
+ */
+function killGroup(pid: number): void {
+	try {
+		process.kill(-pid, 'SIGKILL');
+	} catch {
+		// ESRCH: the group is empty.
+	}
+}
+
+/** Polls <ready> (bounded) — a leg waits for what it OBSERVES, never for a guessed time. */
+async function waitFor(ready: () => boolean, what: string, ms = 15000): Promise<void> {
+	const until = Date.now() + ms;
+	while (!ready()) {
+		if (Date.now() > until) throw new Error(`timed out waiting for ${what}`);
+		await Bun.sleep(20);
+	}
+}
+
+/** The util-linux flock, or this file's stand-in where the host has none. */
+const REAL_FLOCK =
+	FLOCK_DIR === null
+		? (Bun.which('flock', { PATH: '/usr/bin:/bin:/usr/sbin:/sbin' }) as string)
+		: join(FLOCK_DIR, 'flock');
+
+/**
+ * A leg's own lock-and-restart rig (review4 #1–#5): ONE event log, in the order things happened, written by
+ *   - a `flock` that logs `<shell pid> want <args>` BEFORE the call (so "queued" is observed, never
+ *     slept for) and `<shell pid> got|refused <args>` after it, then answers as the real one;
+ *   - a `systemctl` (fapolicyd running) that logs `<shell pid> restarted` once a try-restart is done,
+ *     and, when <arm>ed, blocks the FIRST try-restart after it until <unblock>: a run held in its
+ *     restart, with every lock it holds.
+ */
+function lockRig() {
+	const bin = dir('rig');
+	const events = join(bin, 'events.log');
+	const armed = join(bin, 'arm');
+	const blocked = join(bin, 'blocked');
+	const unblocked = join(bin, 'unblock');
+	writeFileSync(
+		join(bin, 'flock'),
+		`#!/bin/sh\necho "$PPID want $*" >> "${events}"\n"${REAL_FLOCK}" "$@"; rc=$?\nif [ $rc = 0 ]; then echo "$PPID got $*" >> "${events}"; else echo "$PPID refused $*" >> "${events}"; fi\nexit $rc\n`,
+	);
+	writeFileSync(
+		join(bin, 'systemctl'),
+		`#!/bin/sh\ncase "$1" in is-active) exit 0 ;; esac\nif [ "$1" = try-restart ] && mv "${armed}" "${armed}.$$" 2>/dev/null; then\n\t: > "${blocked}"; n=0\n\twhile [ ! -e "${unblocked}" ] && [ $n -lt 600 ]; do sleep 0.05; n=$((n+1)); done\nfi\necho "$PPID restarted" >> "${events}"\nexit 0\n`,
+	);
+	chmodSync(join(bin, 'flock'), 0o755);
+	chmodSync(join(bin, 'systemctl'), 0o755);
+	const lines = () => (existsSync(events) ? readFileSync(events, 'utf8').split('\n') : []);
+	return {
+		/** The PATH of a run on this rig: its flock and systemctl first. */
+		path: `${bin}:/usr/bin:/bin`,
+		lines,
+		/** Where <line> first stands in the log (-1: absent). */
+		at: (line: string) => lines().indexOf(line),
+		/** Where <line> last stands in the log (-1: absent). */
+		last: (line: string) => lines().lastIndexOf(line),
+		/** How many times <line> stands in the log. */
+		count: (line: string) => lines().filter((each) => each === line).length,
+		arm: () => writeFileSync(armed, ''),
+		isBlocked: () => existsSync(blocked),
+		unblock: () => writeFileSync(unblocked, ''),
+	};
+}
+
+/**
+ * C8 S4 F8 (RHEL 10.2):/**
  * C8 S4 F8 (RHEL 10.2): `40-dedalo-installer.rules` stayed on the host after the work install,
  * unannounced, naming the checkout owner's package cache. It is for the bootstrap's own run: the
  * run that holds it removes it, however it ends, and says so. Measured on the FILE and on what
@@ -460,36 +529,49 @@ describe("the bootstrap's rule file is withdrawn by the run that held it", () =>
 
 	/**
 	 * Run A of a two-run leg: the gate (<gate>), then an installer that runs until <go> exists, then
-	 * says whether the rule file is still there. Returned with an `end()` the leg's `finally` calls:
-	 * whatever assertion goes red mid-leg, A is told to end, killed if it does not, and awaited —
-	 * never a child left polling a scratch path afterAll deletes (pubhost review2 #6).
+	 * says whether the rule file is still there. Returned with `go()` (tell it to end, without
+	 * waiting) and an `end()` the leg's `finally` calls: whatever assertion goes red mid-leg, A is told
+	 * to end, killed if it does not, and awaited — never a child left polling a scratch path afterAll
+	 * deletes (pubhost review2 #6). A runs in a process group of its own and `end()` kills the WHOLE
+	 * group (review4): a stub systemctl, an installer or a flock it started holds the lock
+	 * descriptors it inherited, and killing the shell alone left them holding.
+	 * <opts.path> replaces the PATH (a leg's own flock / systemctl first); <opts.afterGate> runs
+	 * between the gate and the installer (a leg's own EXIT trap).
 	 */
 	async function holdingRun(
 		at: ReturnType<typeof setup>,
 		gate: string,
 		hold = join(scratch, `shared_${serial++}.lock`),
+		opts: { readonly path?: string; readonly afterGate?: string } = {},
 	) {
 		const go = join(scratch, `go_${serial++}`);
-		const env = { PATH: FLOCK_DIR === null ? at.path : `${FLOCK_DIR}:${at.path}`, HOME: scratch };
+		const env = {
+			PATH: opts.path ?? (FLOCK_DIR === null ? at.path : `${FLOCK_DIR}:${at.path}`),
+			HOME: scratch,
+		};
 		const first = Bun.spawn(
 			[
 				'sh',
 				'-c',
-				`set -- --lib; . "${INSTALL_SH}"; FAPOLICYD_HOLD_LOCK='${hold}'; ${gate}; start_installer sh -c 'echo started; n=0; while [ ! -e "$1" ] && [ $n -lt 1200 ]; do sleep 0.05; n=$((n+1)); done; test -e "$2" && echo still-held' installer '${go}' '${at.file}'`,
+				`set -- --lib; . "${INSTALL_SH}"; FAPOLICYD_HOLD_LOCK='${hold}'; ${gate}; ${opts.afterGate ?? ':'}; start_installer sh -c 'echo started; n=0; while [ ! -e "$1" ] && [ $n -lt 1200 ]; do sleep 0.05; n=$((n+1)); done; test -e "$2" && echo still-held' installer '${go}' '${at.file}'`,
 			],
-			{ cwd: scratch, env, stdout: 'pipe', stderr: 'pipe' },
+			{ cwd: scratch, env, stdout: 'pipe', stderr: 'pipe', detached: true },
 		);
 		const reader = first.stdout.getReader();
-		const end = async () => {
+		const tell = () => {
 			if (!existsSync(go)) writeFileSync(go, '');
-			const timer = setTimeout(() => first.kill(), 5000);
+		};
+		const end = async () => {
+			tell();
+			const timer = setTimeout(() => killGroup(first.pid), 5000);
 			try {
 				return await first.exited;
 			} finally {
 				clearTimeout(timer);
+				killGroup(first.pid); // what the shell left running in its group (none when it ended cleanly)
 			}
 		};
-		return { first, reader, hold, end };
+		return { first, reader, hold, go: tell, end };
 	}
 
 	// Review 5efca2cddb..1f2927897d #2: the file is SHARED by every bootstrap run on the host. A second
@@ -587,6 +669,42 @@ describe("the bootstrap's rule file is withdrawn by the run that held it", () =>
 		}
 	}
 
+	/**
+	 * X: holds the compare-and-write lock (<lock>, descriptor 8) until `release()` (bounded), in a
+	 * process group of its own — `release()` awaits it and sweeps the group.
+	 */
+	function holdingX(lock: string) {
+		const release = join(scratch, `release_${serial++}`);
+		const env = {
+			PATH: FLOCK_DIR === null ? '/usr/bin:/bin' : `${FLOCK_DIR}:/usr/bin:/bin`,
+			HOME: scratch,
+		};
+		const x = Bun.spawn(
+			[
+				'sh',
+				'-c',
+				`exec 8>>"$1"; flock -x 8 && echo locked; n=0; while [ ! -e "$2" ] && [ $n -lt 600 ]; do sleep 0.05; n=$((n+1)); done`,
+				'x',
+				lock,
+				release,
+			],
+			{ cwd: scratch, env, stdout: 'pipe', stderr: 'pipe', detached: true },
+		);
+		return {
+			reader: x.stdout.getReader(),
+			release: async () => {
+				if (!existsSync(release)) writeFileSync(release, '');
+				const timer = setTimeout(() => killGroup(x.pid), 5000);
+				try {
+					return await x.exited;
+				} finally {
+					clearTimeout(timer);
+					killGroup(x.pid);
+				}
+			},
+		};
+	}
+
 	const STALE = '# dedalo-fapolicyd-rules: installer\nallow perm=open dir=/x/ : dir=/left/\n';
 
 	// Review3 #3/#5: after a stale rewrite the run took descriptor 7 EXCLUSIVELY; nothing proved it
@@ -624,33 +742,26 @@ describe("the bootstrap's rule file is withdrawn by the run that held it", () =>
 	// holder of the file's text: the other upgrades the stale file, and both go on (same tree).
 	test('a stale file and two runs queued for the write lock: neither is refused — a queued run holds nothing yet', async () => {
 		const at = setup();
+		const rig = lockRig();
 		writeFileSync(at.file, STALE);
 		const hold = join(scratch, `shared_${serial++}.lock`);
-		const release = join(scratch, `release_${serial++}`);
-		const env = { PATH: FLOCK_DIR === null ? at.path : `${FLOCK_DIR}:${at.path}`, HOME: scratch };
-		// X: holds the compare-and-write lock until <release> exists (bounded), so B and C queue on it.
-		const x = Bun.spawn(
-			[
-				'sh',
-				'-c',
-				`exec 8>>"$1"; flock -x 8 && echo locked; n=0; while [ ! -e "$2" ] && [ $n -lt 600 ]; do sleep 0.05; n=$((n+1)); done`,
-				'x',
-				`${hold}.write`,
-				release,
-			],
-			{ cwd: scratch, env, stdout: 'pipe', stderr: 'pipe' },
-		);
+		const x = holdingX(`${hold}.write`);
 		const runs: Awaited<ReturnType<typeof holdingRun>>[] = [];
 		try {
-			expect(await firstLine(x.stdout.getReader())).toBe('locked\n');
-			runs.push(await holdingRun(at, at.gate, hold));
-			runs.push(await holdingRun(at, at.gate, hold));
-			// Both queued behind X (the old order had each take its shared hold BEFORE queueing).
-			await Bun.sleep(600);
-			expect(readFileSync(at.file, 'utf8')).toBe(STALE);
-			writeFileSync(release, '');
-			expect(await x.exited).toBe(0);
+			expect(await firstLine(x.reader)).toBe('locked\n');
+			runs.push(await holdingRun(at, at.gate, hold, { path: rig.path }));
+			runs.push(await holdingRun(at, at.gate, hold, { path: rig.path }));
 			const [b, c] = runs as [(typeof runs)[0], (typeof runs)[0]];
+			// Both OBSERVED queued behind X (review4 #5/#7: was a fixed 600 ms sleep). The old order had
+			// each take its shared hold BEFORE this call: then both hold it from here on, certainly.
+			await waitFor(
+				() =>
+					rig.count(`${b.first.pid} want -x 8`) === 1 &&
+					rig.count(`${c.first.pid} want -x 8`) === 1,
+				'both runs to queue for the write lock',
+			);
+			expect(readFileSync(at.file, 'utf8')).toBe(STALE);
+			expect(await x.release()).toBe(0);
 			expect([await firstLine(b.reader), await firstLine(c.reader)]).toEqual([
 				'started\n',
 				'started\n',
@@ -666,12 +777,184 @@ describe("the bootstrap's rule file is withdrawn by the run that held it", () =>
 			expect(existsSync(at.file)).toBe(false);
 			expect(readdirSync(at.rules)).toEqual([]);
 		} finally {
-			if (!existsSync(release)) writeFileSync(release, '');
-			const timer = setTimeout(() => x.kill(), 5000);
-			await x.exited;
-			clearTimeout(timer);
+			await x.release();
 			for (const run of runs) await run.end();
 		}
+	});
+
+	// Review4 #1/#2/#4: the withdrawal decides and removes UNDER the write lock — held by the outcome,
+	// not by how the exec lines are spelled. Without it, a run ending removes the file in the window
+	// between another run's write and that run's shared hold.
+	test('a withdrawal waits for the write lock: while another holds it the file stays and the run has not ended; released, the run removes it and exits 0', async () => {
+		const at = setup();
+		const rig = lockRig();
+		const a = await holdingRun(at, at.gate, undefined, { path: rig.path });
+		let x: ReturnType<typeof holdingX> | undefined;
+		try {
+			expect(await firstLine(a.reader)).toBe('started\n');
+			x = holdingX(`${a.hold}.write`);
+			expect(await firstLine(x.reader)).toBe('locked\n');
+			a.go();
+			await waitFor(
+				() => rig.count(`${a.first.pid} want -x 8`) === 2 || a.first.exitCode !== null,
+				"A's withdrawal to ask for the write lock (or A to end)",
+			);
+			expect(a.first.exitCode).toBeNull();
+			expect(existsSync(at.file)).toBe(true);
+			expect(rig.count(`${a.first.pid} got -x 8`)).toBe(1); // the gate's; the withdrawal waits
+			expect(await x.release()).toBe(0);
+			expect(await a.end()).toBe(0);
+			expect(existsSync(at.file)).toBe(false);
+			expect(await new Response(a.first.stderr).text()).toContain(`fapolicyd: removed ${at.file}`);
+		} finally {
+			await x?.release();
+			await a.end();
+		}
+	});
+
+	/**
+	 * A's shell outlives its withdrawal until <exit> exists (bounded): the moment between the
+	 * withdrawal's last lock and the shell's exit, stretched so a leg sees it every time.
+	 */
+	const lingering = () => {
+		const withdrawn = join(scratch, `withdrawn_${serial++}`);
+		const exit = join(scratch, `exit_${serial++}`);
+		return {
+			withdrawn,
+			trap: `trap 'fapolicyd_withdraw; : > "${withdrawn}"; n=0; while [ ! -e "${exit}" ] && [ $n -lt 600 ]; do sleep 0.05; n=$((n+1)); done' EXIT`,
+			exit: () => {
+				if (!existsSync(exit)) writeFileSync(exit, '');
+			},
+		};
+	};
+
+	// Review4 #3: the withdrawal kept descriptor 7 EXCLUSIVE after giving up descriptor 8, across an
+	// uncapped fapolicyd restart and until its shell exited. A run starting then wrote its rules, died
+	// at its shared hold ('cannot take a shared lock'), and its own withdrawal, seeing the first still
+	// holding, left the file — no run was left to remove it.
+	test('a run starts while another ends (held in its fapolicyd restart): it waits for the re-read, is not refused, and the file is its own until IT ends', async () => {
+		const at = setup();
+		const rig = lockRig();
+		const tail = lingering();
+		const a = await holdingRun(at, at.gate, undefined, { path: rig.path, afterGate: tail.trap });
+		const runs = [a];
+		try {
+			expect(await firstLine(a.reader)).toBe('started\n');
+			rig.arm();
+			a.go();
+			await waitFor(rig.isBlocked, "A's withdrawal to be held in its fapolicyd restart");
+			expect(existsSync(at.file)).toBe(false); // A removed it, under the write lock
+			const b = await holdingRun(at, at.gate, a.hold, { path: rig.path });
+			runs.push(b);
+			await waitFor(
+				() => rig.count(`${b.first.pid} want -x 8`) === 1,
+				'B to queue for the write lock',
+			);
+			rig.unblock();
+			await waitFor(
+				() => existsSync(tail.withdrawn) || a.first.exitCode !== null,
+				"A's withdrawal to end",
+			);
+			expect(a.first.exitCode).toBeNull(); // A's shell is still there: its locks must not be
+			expect(await firstLine(b.reader)).toBe('started\n'); // B is not refused
+			// B took the write lock only once fapolicyd had re-read A's removal.
+			expect(rig.at(`${b.first.pid} got -x 8`)).toBeGreaterThan(
+				rig.last(`${a.first.pid} restarted`),
+			);
+			expect(
+				readFileSync(at.file, 'utf8').startsWith('# dedalo-fapolicyd-rules: installer\n'),
+			).toBe(true);
+			tail.exit();
+			expect(await a.end()).toBe(0);
+			expect(existsSync(at.file)).toBe(true); // B's, B still runs
+			expect(await b.end()).toBe(0);
+			expect(existsSync(at.file)).toBe(false);
+			expect(await new Response(b.first.stderr).text()).not.toContain('cannot take a shared lock');
+		} finally {
+			tail.exit();
+			for (const run of runs) await run.end();
+		}
+	});
+
+	// Review4 #3 (the other way out): a run that leaves the file to another still holds its shared
+	// hold until its shell exits; that other run, ending meanwhile, saw it and left the file too.
+	test('two runs ending together: the one that leaves the file to the other gives its hold up first — the other removes it', async () => {
+		const at = setup();
+		const rig = lockRig();
+		const tail = lingering();
+		const a = await holdingRun(at, at.gate, undefined, { path: rig.path, afterGate: tail.trap });
+		const runs = [a];
+		try {
+			expect(await firstLine(a.reader)).toBe('started\n');
+			const c = await holdingRun(at, at.gate, a.hold, { path: rig.path });
+			runs.push(c);
+			expect(await firstLine(c.reader)).toBe('started\n');
+			a.go();
+			await waitFor(
+				() => existsSync(tail.withdrawn) || a.first.exitCode !== null,
+				"A's withdrawal to end",
+			);
+			expect(a.first.exitCode).toBeNull();
+			expect(existsSync(at.file)).toBe(true); // left to C
+			expect(await c.end()).toBe(0); // A's shell still there
+			expect(existsSync(at.file)).toBe(false);
+			expect(await new Response(c.first.stderr).text()).toContain(`fapolicyd: removed ${at.file}`);
+		} finally {
+			tail.exit();
+			for (const run of runs) await run.end();
+		}
+	});
+
+	// Review4 #3 (the gate's side of the same rule): whoever holds the write lock changes the file AND
+	// has fapolicyd read it. A run finding the same text writes and restarts nothing, so it may go on
+	// only after the writer's restart is done — never while fapolicyd still denies its Bun.
+	test('a run finding the file another run just wrote waits until fapolicyd has read it', async () => {
+		const at = setup();
+		const rig = lockRig();
+		rig.arm();
+		const a = await holdingRun(at, at.gate, undefined, { path: rig.path });
+		const runs = [a];
+		try {
+			await waitFor(rig.isBlocked, "A's gate to be held in its fapolicyd restart");
+			const b = await holdingRun(at, at.gate, a.hold, { path: rig.path });
+			runs.push(b);
+			await waitFor(
+				() => rig.count(`${b.first.pid} want -x 8`) === 1,
+				'B to queue for the write lock',
+			);
+			rig.unblock();
+			expect([await firstLine(a.reader), await firstLine(b.reader)]).toEqual([
+				'started\n',
+				'started\n',
+			]);
+			expect(rig.at(`${b.first.pid} got -x 8`)).toBeGreaterThan(rig.at(`${a.first.pid} restarted`));
+			expect(rig.count(`${b.first.pid} restarted`)).toBe(0); // the same text: B wrote nothing
+			expect(await b.end()).toBe(0);
+			expect(await a.end()).toBe(0);
+			expect(existsSync(at.file)).toBe(false);
+		} finally {
+			for (const run of runs) await run.end();
+		}
+	});
+
+	// Review4 #9: the write lock cannot be opened as the run ends — the file is left, said with the two commands, the status is the installer's.
+	test('a write lock the withdrawal cannot open: the file is left, the two commands are given, the status is unchanged', () => {
+		const at = setup();
+		const run = lib(
+			`${at.gate}; rm -f "$FAPOLICYD_HOLD_LOCK.write"; mkdir "$FAPOLICYD_HOLD_LOCK.write"; start_installer sh -c 'exit 6'`,
+			at.path,
+		);
+		expect(run.code).toBe(6);
+		expect(existsSync(at.file)).toBe(true);
+		expect(run.stderr).toMatch(
+			new RegExp(
+				`fapolicyd: left ${at.file.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} in place — \\S+\\.write cannot be opened`,
+			),
+		);
+		expect(run.stderr).toContain(`as root: rm -f ${at.file} && systemctl try-restart fapolicyd`);
+		expect(run.stderr).not.toContain('fapolicyd: removed');
+		expect(at.restarts()).toBe(1); // the write's only: nothing was withdrawn
+		rmSync(at.file);
 	});
 
 	test('a withdrawal that fails never changes the status, and gives the two commands', () => {
@@ -701,14 +984,20 @@ describe("the bootstrap's rule file is withdrawn by the run that held it", () =>
 		]);
 		// The execs that are not a program (redirections only): the shared hold's descriptor, and the
 		// compare-and-write lock's, opened and closed around the write (never inherited by the installer).
+		// A secondary census only: what these descriptors DO is held by the legs above (review4 #1–#4).
 		expect(code.filter((line) => /^\s*exec \d+[<>]/.test(line))).toEqual([
 			'\texec 7>>"$FAPOLICYD_HOLD_LOCK"',
 			'\texec 8>>"$_wlock"',
 			'\texec 8>&-',
-			// fapolicyd_withdraw decides and removes under the same compare-and-write lock (review3 #4).
+			// fapolicyd_withdraw decides and removes under the same compare-and-write lock (review3 #4),
+			// and gives descriptor 7 up before descriptor 8 on every way out (review4 #3).
+			'\t\texec 7>&-',
 			'\texec 8>>"$_wlock"',
+			'\t\texec 7>&-',
 			'\t\texec 8>&-',
+			'\t\texec 7>&-',
 			'\t\texec 8>&-',
+			'\texec 7>&-',
 			'\texec 8>&-',
 		]);
 		expect(code.filter((line) => /^\s*(\[.*\|\| )?exec (?!\d+[<>])/.test(line)).length).toBe(1);
