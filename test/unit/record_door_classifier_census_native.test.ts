@@ -1,6 +1,6 @@
 /**
  * THE RECORD DOOR'S REFUSAL CLASSIFIER IS ONE — census (W5 review 3 #2/#9/#10,
- * review 4 #3/#4).
+ * review 4 #3/#4, review 5 #1/#3/#4).
  *
  * write_door.ts `isRecordDoorRefusal` / `isMembershipRefusal` are THE classifiers
  * of a write-door refusal: a batch door (a sweep, an import, a revert, an
@@ -12,13 +12,18 @@
  * THE LAW, derived from the source (Babel AST, not a spelling list): in every
  * src/ + tools/ + scripts/ module (the write-path corpus, test/helpers/write_path_corpus.ts)
  * that calls `authorizeRecordAccess` — by its name, an ALIASED
- * import or a NAMESPACE member — an INLINE test of a door code family must sit
+ * import or a NAMESPACE member, static or a `const … = await import(…)`
+ * declarator — an INLINE test of a door code family must sit
  * in a scope (its nearest `catch` clause, else its function) that ALSO calls one
  * of the two classifiers (aliases resolved too); else it is a named exemption
- * below, with its reason. A stale exemption is red too: shrink-only.
+ * below, with its reason, PINNED to its exact count of unclassified rows: one
+ * more row in an exempt unit is an offender, one fewer a stale exemption
+ * (shrink-only).
  *
  * An inline door-code test is any of (a "code read" is `<x>.code`, or a local
- * bound from one — `const { code } = error`, `const code = error.code`):
+ * bound from one — `const { code } = error`, `const code = error.code` — seen
+ * through TS wrappers `as` / `!` / `satisfies` / `<T>` and on the left of
+ * `??` / `||`):
  *   - `<code read> ===|!==|==|!= 'perm…' | 'request.invalid…'` (either side);
  *   - `<code read>.startsWith('perm…' | 'request…')`;
  *   - `switch (<code read>)` with a `case 'perm…' | 'request.invalid…'`;
@@ -39,7 +44,8 @@
  * outcome gates update_cache_foreign_row_native / propagate_foreign_row_native
  * drive two adopters end to end); a code test in a helper FUNCTION outside any
  * door-calling file is out of the corpus; a `.code` read through a computed or
- * dynamic property is not seen.
+ * dynamic property is not seen; a dynamic import bound any other way
+ * (`.then(m => …)`, a namespace destructured on a later line) is not seen.
  *
  * Mutation-checked: reverting any adopter (bulk_revert_records mayWriteWipedKeys,
  * bulk_revert_undo authorizeKeyWrite, companion_writes companionGrant,
@@ -59,18 +65,38 @@ const DOOR_FILE = 'src/core/security/write_door.ts';
 const DOOR = 'authorizeRecordAccess';
 const CLASSIFIERS = new Set(['isRecordDoorRefusal', 'isMembershipRefusal']);
 
-/** Units (`file#function`) that test a door code inline WITHOUT the classifier — and why that is right. */
-const EXEMPT: Readonly<Record<string, string>> = {
-	'src/core/tools/import_execute.ts#recordDoorRefusal':
-		'a RECORD-level door (no component_tipo): step 4b is unreachable, and the address is one the importer itself matched or minted — only a perm.* verdict is a per-record refusal; anything else rolls the record back and the run reports it.',
-	'src/core/ontology/hierarchy_state.ts#principalRootNameWriter':
-		'ONE target per call — the hierarchy’s own term component on its own root record (the ontology names both, never a payload). A membership refusal here is a misconfigured hierarchy, not a foreign row of a batch: it propagates loudly instead of being reported as a permission verdict.',
-	'src/core/ontology/hierarchy_state.ts#ensureRootTerm':
-		'classifies the CREATE rule’s refusal of a root term (mintDeclaredRootTerm — a section-level create, no component target): step 4b never answers it.',
-	'src/core/tools/security.ts#toCheck':
-		'the DECLARATIVE tool gate of ONE request (a kind’s up-front check, before the handler), not a batch: it maps perm.denied / perm.out_of_scope / request.invalid to the kind’s wire sentence and lets every other code — step 4b’s request.invalid_data included — propagate as the refusal it is (no row to skip).',
-	'src/core/relations/save.ts#validateRelationInsertVerdict':
-		'a FALSE POSITIVE of the deliberately over-approximate `.has(<code read>)` shape: `PHP_ERA_DROPS.has(outcome.code)` reads a relation-insert constraint verdict’s code (RelationInsertRefusalCode), never a write-door refusal.',
+/**
+ * Units (`file#function`) that test a door code inline WITHOUT the classifier —
+ * and why that is right — PINNED to their exact count of unclassified rows, so a
+ * NEW unclassified test inside an exempt unit is red (an exemption is per row
+ * count, not a blanket over the function).
+ */
+const EXEMPT: Readonly<Record<string, { reason: string; rows: number }>> = {
+	'src/core/tools/import_execute.ts#recordDoorRefusal': {
+		rows: 1,
+		reason:
+			'a RECORD-level door (no component_tipo): step 4b is unreachable, and the address is one the importer itself matched or minted — only a perm.* verdict is a per-record refusal; anything else rolls the record back and the run reports it.',
+	},
+	'src/core/ontology/hierarchy_state.ts#principalRootNameWriter': {
+		rows: 1,
+		reason:
+			'ONE target per call — the hierarchy’s own term component on its own root record (the ontology names both, never a payload). A membership refusal here is a misconfigured hierarchy, not a foreign row of a batch: it propagates loudly instead of being reported as a permission verdict.',
+	},
+	'src/core/ontology/hierarchy_state.ts#ensureRootTerm': {
+		rows: 1,
+		reason:
+			'classifies the CREATE rule’s refusal of a root term (mintDeclaredRootTerm — a section-level create, no component target): step 4b never answers it.',
+	},
+	'src/core/tools/security.ts#toCheck': {
+		rows: 1,
+		reason:
+			'the DECLARATIVE tool gate of ONE request (a kind’s up-front check, before the handler), not a batch: it maps perm.denied / perm.out_of_scope / request.invalid to the kind’s wire sentence and lets every other code — step 4b’s request.invalid_data included — propagate as the refusal it is (no row to skip).',
+	},
+	'src/core/relations/save.ts#validateRelationInsertVerdict': {
+		rows: 1,
+		reason:
+			'a FALSE POSITIVE of the deliberately over-approximate `.has(<code read>)` shape: `PHP_ERA_DROPS.has(outcome.code)` reads a relation-insert constraint verdict’s code (RelationInsertRefusalCode), never a write-door refusal.',
+	},
 };
 
 /** The batch doors that adopted the classifier (W5 review #7/#9, c09d905a7a) — the walk's floor. */
@@ -132,6 +158,7 @@ function bindingsOf(program: AstNode): Bindings {
 		}
 		if (node.type === 'VariableDeclarator') {
 			const id = node.id as AstNode;
+			if (isDoorModuleImport(node.init)) bindDynamicImport(id, bindings);
 			if (id.type === 'ObjectPattern') {
 				for (const property of id.properties as AstNode[]) {
 					if (property.type === 'ObjectProperty' && nameOf(property.key) === 'code') {
@@ -141,7 +168,7 @@ function bindingsOf(program: AstNode): Bindings {
 					}
 				}
 			}
-			if (id.type === 'Identifier' && isMemberCodeRead(node.init)) {
+			if (id.type === 'Identifier' && isMemberCodeRead(unwrap(node.init))) {
 				bindings.codeLocals.add(nameOf(id));
 			}
 		}
@@ -149,8 +176,56 @@ function bindingsOf(program: AstNode): Bindings {
 	return bindings;
 }
 
+const isDoorModule = (from: string): boolean =>
+	from.endsWith('security/write_door.ts') || from.endsWith('security/write_door');
+
+/** Is `node` (through `await` and TS wrappers) a dynamic `import('…write_door…')`? */
+function isDoorModuleImport(node: unknown): boolean {
+	let call = unwrap(node) as AstNode | undefined | null;
+	if (call?.type === 'AwaitExpression') call = unwrap(call.argument) as AstNode | undefined | null;
+	if (call?.type === 'ImportExpression') return isDoorModule(literalSpecifier(call.source) ?? '');
+	if (call?.type !== 'CallExpression' || (call.callee as AstNode).type !== 'Import') return false;
+	return isDoorModule(literalSpecifier((call.arguments as AstNode[])[0]) ?? '');
+}
+
+/** `const { authorizeRecordAccess: door } = await import(…)` / `const wd = await import(…)`. */
+function bindDynamicImport(id: AstNode, bindings: Bindings): void {
+	if (id.type === 'Identifier') {
+		bindings.namespaces.add(nameOf(id));
+		return;
+	}
+	if (id.type !== 'ObjectPattern') return;
+	for (const property of id.properties as AstNode[]) {
+		if (property.type !== 'ObjectProperty') continue;
+		const imported = nameOf(property.key);
+		const value = property.value as AstNode;
+		const local = nameOf(value.type === 'AssignmentPattern' ? value.left : value);
+		if (imported === DOOR) bindings.door.add(local);
+		if (CLASSIFIERS.has(imported)) bindings.classifiers.add(local);
+	}
+}
+
+const TS_WRAPPERS = new Set([
+	'TSAsExpression',
+	'TSNonNullExpression',
+	'TSSatisfiesExpression',
+	'TSTypeAssertion',
+	'ParenthesizedExpression',
+]);
+
+/** Strip TS wrappers (`as` / `!` / `satisfies` / `<T>`) and take the LEFT of `??` / `||`. */
+function unwrap(node: unknown): unknown {
+	let current = node as AstNode | undefined | null;
+	for (;;) {
+		if (current && TS_WRAPPERS.has(current.type)) current = current.expression as AstNode;
+		else if (current?.type === 'LogicalExpression' && current.operator !== '&&') {
+			current = current.left as AstNode;
+		} else return current;
+	}
+}
+
 function isMemberCodeRead(node: unknown): boolean {
-	const member = node as AstNode | undefined | null;
+	const member = unwrap(node) as AstNode | undefined | null;
 	if (member?.type !== 'MemberExpression' && member?.type !== 'OptionalMemberExpression') {
 		return false;
 	}
@@ -159,7 +234,7 @@ function isMemberCodeRead(node: unknown): boolean {
 }
 
 function isCodeRead(node: unknown, bindings: Bindings): boolean {
-	const identifier = node as AstNode | undefined | null;
+	const identifier = unwrap(node) as AstNode | undefined | null;
 	if (identifier?.type === 'Identifier' && bindings.codeLocals.has(nameOf(identifier))) return true;
 	return isMemberCodeRead(node);
 }
@@ -365,6 +440,24 @@ const PLANTS: Readonly<Record<string, string>> = {
 async function aliasedDoor() {
 	try { await door(); } catch (error) { if ((error as any).code === 'request.invalid') return 1; }
 }`,
+	aliasedDynamicDoor: `async function aliasedDynamicDoor() {
+	const { authorizeRecordAccess: door } = await import('../security/write_door.ts');
+	try { await door(); } catch (error) { if ((error as any).code === 'request.invalid') return 1; }
+}`,
+	namespaceDynamicDoor: `async function namespaceDynamicDoor() {
+	const wd = (await import('../security/write_door.ts')) as any;
+	try { await wd.authorizeRecordAccess(); } catch (error) { if ((error as any).code === 'request.invalid') return 1; }
+}`,
+	asWrapped: plant('asWrapped', `if (((error as any).code as string) === 'perm.denied') return 1;`),
+	nonNullWrapped: plant(
+		'nonNullWrapped',
+		`if ((error as any).code!.startsWith('perm.')) return 1;`,
+	),
+	nullishLeft: plant(
+		'nullishLeft',
+		`if (((error as any).code ?? '') === 'request.invalid') return 1;`,
+	),
+	orLeft: plant('orLeft', `switch ((error as any).code || '') { case 'perm.denied': return 1; }`),
 	namespaceDoor: `import * as wd from '../security/write_door.ts';
 async function namespaceDoor() {
 	try { await wd.authorizeRecordAccess(); } catch (error) { if ((error as any).code === 'request.invalid') return 1; }
@@ -412,8 +505,10 @@ async function twin() {
 	test('no inline door-code test outside a classifier scope, beyond the named exemptions', () => {
 		const offenders: string[] = [];
 		for (const [key, rows] of census.inline) {
-			if (key in EXEMPT) continue;
-			for (const row of rows) if (!row.classified) offenders.push(`${key} (line ${row.line})`);
+			const open = rows.filter((row) => !row.classified);
+			// an exempt unit holds EXACTLY its pinned rows; one more is an offender
+			if (open.length === EXEMPT[key]?.rows) continue;
+			for (const row of open) offenders.push(`${key} (line ${row.line})`);
 		}
 		expect(
 			offenders,
@@ -422,12 +517,10 @@ async function twin() {
 	});
 
 	test('every exemption is live (shrink-only) and carries a reason', () => {
-		for (const [key, reason] of Object.entries(EXEMPT)) {
-			const rows = census.inline.get(key) ?? [];
-			expect(
-				rows.some((row) => !row.classified),
-				`stale exemption ${key}`,
-			).toBe(true);
+		for (const [key, { reason, rows }] of Object.entries(EXEMPT)) {
+			const open = (census.inline.get(key) ?? []).filter((row) => !row.classified);
+			expect(rows, `${key}: an exemption pins at least one row`).toBeGreaterThan(0);
+			expect(open.length, `exemption ${key}: pinned ${rows} unclassified row(s)`).toBe(rows);
 			expect(reason.length).toBeGreaterThan(40);
 		}
 	});
