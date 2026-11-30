@@ -132,6 +132,26 @@ describe('1. totality', () => {
 		await release();
 	});
 
+	test('a system-wide switch (superuser_state — D5, RCX-138) is the superuser’s alone, through the real dispatcher', async () => {
+		const switches = Object.entries(DOOR_CLASSES)
+			.filter(([, declared]) => declared.class === 'superuser_state')
+			.map(([what]) => what)
+			.sort();
+		expect(switches).toEqual([
+			'check_config.set_maintenance_mode',
+			'check_config.set_notification',
+		]);
+		const before = getServerState();
+		for (const what of switches) {
+			const [model, action] = what.split('.') as [string, string];
+			const value = action === 'set_maintenance_mode' ? !before.maintenance_mode : 'zz banner';
+			expect(await refusalOf(dispatchWidgetRequest(ADMIN, { model, action }, { value }))).toBe(
+				`perm.superuser_required @ ${what}`,
+			);
+			expect(getServerState()).toEqual(before); // refused before the switch moved
+		}
+	});
+
 	test('a door that starts an update run refuses a non-superuser AT THE DOOR — before any manifest fetch, lock or journal', async () => {
 		const runDoors = Object.entries(DOOR_CLASSES)
 			.filter(([, declared]) => declared.class === 'update_run')

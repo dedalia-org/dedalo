@@ -38,7 +38,7 @@ import { toErrorEnvelope } from '../errors/convert.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { logError } from '../errors/log.ts';
 import { resolvePrincipal } from '../security/permissions.ts';
-import { refusedUnderMaintenance } from '../security/session_gate.ts';
+import { maintenanceModeHeld, refusedUnderMaintenance } from '../security/session_gate.ts';
 import { verifyCsrf } from '../security/session_store.ts';
 import { logApiAccess } from './access_log.ts';
 import type { ActionHandler, ApiRequestContext } from './handler_context.ts';
@@ -92,6 +92,38 @@ export const NO_LOGIN_ACTIONS: ReadonlySet<string> = new Set([
 	// manifest, fail-closed on IS_A_CODE_SERVER + a configured CODE_SERVERS code.
 	'dd_utils_api:get_code_update_info',
 ]);
+
+/**
+ * THE CALLER'S OWN LOGIN, under maintenance (RC deep RCX-292). Gate 2b refuses
+ * every non-root session while maintenance is on — and a browser still holding
+ * one could then neither log in as root (login answered auth.maintenance) nor
+ * log out (quit too): a relogin loop until the idle TTL. These actions touch
+ * only the caller's own login or session, so 2b lets them through: login
+ * decides maintenance itself (auth.ts — every non-root login refused before the
+ * verify), quit ends the caller's own session, and the login panel's context
+ * and language selector render the form. Everything else stays refused.
+ */
+export const MAINTENANCE_OWN_SESSION_ACTIONS: ReadonlySet<string> = new Set([
+	'dd_utils_api:login',
+	'dd_utils_api:quit',
+	'dd_utils_api:get_login_context',
+	'dd_utils_api:change_lang',
+]);
+
+/**
+ * May an ANONYMOUS caller run `actionKey` while maintenance is on (RC deep
+ * RCX-290)? DERIVED, fail closed: a pre-auth action that is not declared
+ * idempotent in {@link ACTION_IDEMPOTENCY} is a write (the password-reset doors
+ * rewrite dd133 and mint codes) and is held, unless it is the caller's own
+ * login ({@link MAINTENANCE_OWN_SESSION_ACTIONS}). A new pre-auth write is held
+ * until someone says otherwise.
+ */
+export function anonymousOpenUnderMaintenance(actionKey: string): boolean {
+	return (
+		MAINTENANCE_OWN_SESSION_ACTIONS.has(actionKey) ||
+		ACTION_IDEMPOTENCY.get(actionKey) === 'idempotent'
+	);
+}
 
 /**
  * Actions exempt from CSRF (PHP CSRF_EXEMPT_ACTIONS, trimmed to implemented).
@@ -1176,7 +1208,10 @@ function unknownAction(action: unknown): DedaloError {
  * the exact corruption window this closes. Re-checked per request; refuses
  * every non-superuser session with `auth.maintenance` (401 — the
  * unauthenticated status, so the client's relogin policy keys on BOTH codes)
- * so only root — who enables and lifts maintenance — traverses.
+ * so only root — who enables and lifts maintenance — traverses. Two carve-outs
+ * (RCX-290 / RCX-292): a session may still run its OWN login/logout
+ * (MAINTENANCE_OWN_SESSION_ACTIONS), and an anonymous pre-auth WRITE (the
+ * password-reset doors) is held too (anonymousOpenUnderMaintenance).
  * `session.userId` is the user's section_id (-1 === SUPERUSER_ID for root),
  * the same identity the login gate keys on; getServerState() reads
  * ts_state.json uncached, so the flag is live the instant root sets it.
@@ -1195,9 +1230,14 @@ async function runAuthGates(
 ): Promise<void> {
 	if (context.session === null) {
 		if (!NO_LOGIN_ACTIONS.has(actionKey)) throw new DedaloError('auth.not_logged');
+		if (maintenanceModeHeld() && !anonymousOpenUnderMaintenance(actionKey)) {
+			throw new DedaloError('auth.maintenance');
+		}
 		return;
 	}
-	await refuseUnderMaintenance(context.session.userId);
+	if (!MAINTENANCE_OWN_SESSION_ACTIONS.has(actionKey)) {
+		await refuseUnderMaintenance(context.session.userId);
+	}
 	if (!CSRF_EXEMPT_ACTIONS.has(actionKey) && !verifyCsrf(context.session, context.csrfCandidate)) {
 		// ONE diagnostic line, in the LOG only (the wire body is unchanged — envelope
 		// keys are contract). `auth.csrf_failed` alone cannot be acted on: a token that

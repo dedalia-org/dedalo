@@ -25,6 +25,10 @@
  *                       an archive built from any ref is served integrity-verified)
  *                       — the SUPERUSER only; no maintenance (the live tree is
  *                       untouched). Signing is out by owner decision D-10.
+ *   superuser_state     a system-wide switch every user meets (owner ruling D5,
+ *                       RC deep RCX-138: maintenance mode, the banner) — the
+ *                       SUPERUSER only; no maintenance or backup (it is how
+ *                       maintenance is entered and left)
  *   reversible_admin    writes that can be undone or rebuilt (re-registering the
  *                       release's tools, derived assets, settings, dry runs) —
  *                       the dispatcher's maintenance gate (security/permissions.ts
@@ -50,6 +54,7 @@ export type DoorClass =
 	| 'destructive_shared'
 	| 'update_run'
 	| 'release_build'
+	| 'superuser_state'
 	| 'reversible_admin'
 	| 'read';
 
@@ -149,10 +154,13 @@ export const DOOR_CLASSES: Readonly<Record<string, DoorDeclaration>> = Object.fr
 	'diffusion_server_control.retry_pending_deletions': A,
 	'make_backup.make_psql_backup': A,
 	'check_config.set_maintenance_mode': {
-		...A,
-		reason: 'the switch the destructive class requires',
+		class: 'superuser_state',
+		reason: 'the switch the destructive class requires; root-only (D5)',
 	},
-	'check_config.set_notification': A,
+	'check_config.set_notification': {
+		class: 'superuser_state',
+		reason: 'the site-wide banner every user sees; root-only (D5)',
+	},
 	'runtime_info.clear_cache_files': A,
 	'runtime_info.clear_session_files': A,
 	'unit_test.create_test_record': A,
@@ -301,7 +309,8 @@ export async function enterDestructiveDoor(
 }
 
 /**
- * The superuser only (destructive_shared, update_run, release_build — U-25, and
+ * The superuser only (destructive_shared, update_run, release_build — U-25,
+ * superuser_state — D5, and
  * an update run refused at its door, before any outbound fetch, lock or journal).
  * The refusal names the DOOR: the gate proves it came from here, not from a
  * handler's own check.
@@ -339,7 +348,7 @@ export async function enterDoor(
 			message: `maintenance door ${what} declares no precondition class (src/core/update/door_class.ts)`,
 		});
 	}
-	if (declared === 'release_build' || declared === 'update_run') {
+	if (declared === 'release_build' || declared === 'update_run' || declared === 'superuser_state') {
 		return requireSuperuser(principal, what);
 	}
 	if (declared !== 'destructive_shared') return async () => {};

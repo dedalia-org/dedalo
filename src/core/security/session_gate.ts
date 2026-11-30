@@ -51,7 +51,12 @@ export function readCookie(cookieHeader: string, name: string): string | undefin
  * (getServerState reads ts_state.json), so it bites the instant root sets it.
  */
 export function refusedUnderMaintenance(userId: number): boolean {
-	return userId !== SUPERUSER_ID && getServerState().maintenance_mode === true;
+	return userId !== SUPERUSER_ID && maintenanceModeHeld();
+}
+
+/** Is the system held in maintenance mode right now (live, uncached)? */
+export function maintenanceModeHeld(): boolean {
+	return getServerState().maintenance_mode === true;
 }
 
 /**
@@ -78,8 +83,9 @@ export function liveSessionFromCookie(cookieHeader: string | null): Session | nu
  * The session and its raw token for the RQO DISPATCHER's request context — and for
  * nothing else. NO maintenance verdict here on purpose: the dispatcher applies
  * Gate 2b itself (dispatch.ts runAuthGates), where the refusal is the typed
- * `auth.maintenance` the client renders, and where the few pre-auth actions
- * (login, the environment bootstrap) stay reachable. Every other route reads
+ * `auth.maintenance` the client renders, and where the anonymous pre-auth reads
+ * and the caller's own login/logout (dispatch.ts MAINTENANCE_OWN_SESSION_ACTIONS)
+ * stay reachable. Every other route reads
  * {@link liveSessionFromCookie}.
  */
 export function dispatchSessionFromCookie(cookieHeader: string | null): {
