@@ -402,7 +402,10 @@ too much is a warning too: `SELECT` on every database (`*.*`), on a database the
 read, or on a name pattern (an unescaped `_` or `%` in the `GRANT` matches other databases:
 write `web\_museum`, not `web_museum`). When that wide grant is also the one the APIs read
 through, the screen prints the narrow `GRANT` first and the `REVOKE` after it: run them in that
-order and the APIs never lose their read. Init then asks, still as that account, which
+order and the APIs never lose their read. `ALL PRIVILEGES` on a database the APIs read holds
+`SELECT` too, and MariaDB keeps both in one entry, so its `REVOKE ALL PRIVILEGES` is printed
+with the `GRANT SELECT` after it **on the same line**: run the whole line, or the APIs stop
+reading. Init then asks, still as that account, which
 databases it sees (`SHOW DATABASES`). A named database that is not there is said as that, with
 its `CREATE DATABASE` statement, and never as a grant to take away; a database the account has
 no `SELECT` on gets the `GRANT` too. When the account does not exist yet, MariaDB

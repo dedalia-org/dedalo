@@ -398,3 +398,140 @@ describe('judgeDatabases: do the named databases exist, asked as the account', (
 		);
 	});
 });
+
+/**
+ * FOLLOWING THE SCREEN LEAVES THE READ, AND ONLY THE READ (review 2c8d3d9bb9 F4). Measured before:
+ * `GRANT ALL PRIVILEGES ON \`web\_museo\`.*` printed `REVOKE ALL PRIVILEGES` alone — run as
+ * printed, the public APIs lost their SELECT and stopped answering.
+ *
+ * The gate does what the operator does: it takes the statements grantsLines PRINTS, in the order
+ * printed, and applies them to the account's grant rows the way MariaDB does (one row per object;
+ * REVOKE ALL PRIVILEGES empties the row; a REVOKE on an object with no row is ERROR 1141). Then:
+ * every needed database that was readable still is, nothing but SELECT is left anywhere, and no
+ * other database is readable.
+ */
+describe('applying the printed statements: SELECT survives on every needed database, and nothing else does', () => {
+	const ACCOUNT = "'web_ro'@'localhost'";
+	const EVERY = ['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'CREATE', 'DROP', 'ALTER', 'INDEX', 'CREATE VIEW', 'TRIGGER'];
+	/** Names a grant could reach: the needed ones, the work system's own, MariaDB's, a look-alike. */
+	const PROBES = ['web_museo', 'web_archivo', 'webXmuseo', 'dedalo_work', 'mysql'];
+
+	interface Row {
+		privileges: Set<string>;
+		grantOption: boolean;
+	}
+	function rowsOf(lines: readonly string[]): Map<string, Row> {
+		const rows = new Map<string, Row>();
+		for (const grant of parseGrants(lines.join('\n')).grants) {
+			const row = rows.get(grant.object) ?? { privileges: new Set<string>(), grantOption: false };
+			for (const name of grant.privileges) {
+				if (name === 'USAGE') continue;
+				for (const each of name === 'ALL PRIVILEGES' ? EVERY : [name]) row.privileges.add(each);
+			}
+			row.grantOption ||= grant.grantOption;
+			rows.set(grant.object, row);
+		}
+		return rows;
+	}
+	/** One statement, as MariaDB applies it to this account's rows. */
+	function apply(rows: Map<string, Row>, statement: string): void {
+		const grant = /^GRANT SELECT ON (\S+) TO (.+)$/.exec(statement);
+		const revoke = /^REVOKE ([A-Z ]+?) ON (\S+) FROM (.+)$/.exec(statement);
+		if (grant !== null) {
+			expect(grant[2]).toBe(ACCOUNT);
+			const row = rows.get(grant[1] as string) ?? { privileges: new Set<string>(), grantOption: false };
+			row.privileges.add('SELECT');
+			rows.set(grant[1] as string, row);
+			return;
+		}
+		if (revoke === null) throw new Error(`not a statement the screen should print: ${statement}`);
+		expect(revoke[3]).toBe(ACCOUNT);
+		const row = rows.get(revoke[2] as string);
+		if (row === undefined) throw new Error(`ERROR 1141: there is no such grant defined on ${revoke[2]} (${statement})`);
+		if (revoke[1] === 'ALL PRIVILEGES') row.privileges.clear();
+		else if (revoke[1] === 'GRANT OPTION') row.grantOption = false;
+		else row.privileges.delete(revoke[1] as string);
+		if (row.privileges.size === 0 && !row.grantOption) rows.delete(revoke[2] as string);
+	}
+	/** Can the account read the whole database `name`? (`*.*`, or a database-level pattern that matches it.) */
+	function reads(rows: Map<string, Row>, name: string): boolean {
+		return [...rows].some(([object, row]) => {
+			if (!row.privileges.has('SELECT')) return false;
+			if (object === '*.*') return true;
+			const pattern = /^`([^`]+)`\.\*$/.exec(object)?.[1];
+			return pattern !== undefined && patternMatches(pattern, name);
+		});
+	}
+	/** The statements of the screen, in the order printed (a line may hold two). */
+	function printed(lines: readonly string[], wanted: readonly string[]): string[] {
+		const verdict = judgeGrants(answer(...lines), wanted);
+		if (verdict.kind !== 'excess') return [];
+		return grantsLines('web_ro', verdict)
+			.filter((line) => /^ {4}(GRANT|REVOKE) /.test(line))
+			.flatMap((line) => line.trim().split(';'))
+			.map((statement) => statement.trim())
+			.filter((statement) => statement !== '');
+	}
+	const to = (grant: string) => `GRANT ${grant} TO \`web_ro\`@\`localhost\``;
+
+	const CASES: [string, string[], string[]][] = [
+		['ALL PRIVILEGES on the one needed database (the measured case)', ['web_museo'], [to('ALL PRIVILEGES ON `web\\_museo`.*')]],
+		['…with the right to grant', ['web_museo'], [`${to('ALL PRIVILEGES ON `web\\_museo`.*')} WITH GRANT OPTION`]],
+		['ALL PRIVILEGES on every database', ['web_museo'], [to('ALL PRIVILEGES ON *.*')]],
+		['ALL PRIVILEGES on every database, with the right to grant', ['web_museo'], [`${to('ALL PRIVILEGES ON *.*')} WITH GRANT OPTION`]],
+		['ALL on *.* beside an exact SELECT', ['web_museo'], [to('ALL PRIVILEGES ON *.*'), to('SELECT ON `web\\_museo`.*')]],
+		['SELECT on *.* beside an exact ALL', ['web_museo'], [to('SELECT ON *.*'), to('ALL PRIVILEGES ON `web\\_museo`.*')]],
+		['ALL on *.* beside an exact ALL', ['web_museo'], [to('ALL PRIVILEGES ON *.*'), to('ALL PRIVILEGES ON `web\\_museo`.*')]],
+		['ALL through an unescaped name (a pattern: _ is a wildcard)', ['web_museo'], [to('ALL PRIVILEGES ON `web_museo`.*')]],
+		['ALL through a % pattern', ['web_museo', 'web_archivo'], [to('ALL PRIVILEGES ON `web%`.*')]],
+		['a mixed list on the needed database', ['web_museo'], [to('SELECT, INSERT, UPDATE, DELETE ON `web\\_museo`.*')]],
+		['a mixed list on every database', ['web_museo'], [to('SELECT, INSERT, CREATE VIEW ON *.*')]],
+		['a mixed list through a wildcard', ['web_museo', 'web_archivo'], [to('SELECT, DROP ON `web\\_%`.*')]],
+		['two needed databases: ALL on one, SELECT on the other', ['web_museo', 'web_archivo'], [to('ALL PRIVILEGES ON `web\\_museo`.*'), to('SELECT ON `web\\_archivo`.*')]],
+		['two needed databases: ALL on both', ['web_museo', 'web_archivo'], [to('ALL PRIVILEGES ON `web\\_museo`.*'), to('ALL PRIVILEGES ON `web\\_archivo`.*')]],
+		['ALL on a database the APIs do not read, SELECT on the needed one', ['web_museo'], [to('ALL PRIVILEGES ON `dedalo\\_work`.*'), to('SELECT ON `web\\_museo`.*')]],
+		['SELECT on *.*, a mixed list on the needed one', ['web_museo'], [to('SELECT ON *.*'), to('SELECT, INSERT ON `web\\_museo`.*')]],
+		['writing only, no read at all (nothing to keep)', ['web_museo'], [to('INSERT, UPDATE ON `web\\_museo`.*')]],
+	];
+
+	for (const [label, wanted, lines] of CASES) {
+		test(label, () => {
+			// Every order MariaDB could list the lines in.
+			for (const ordered of lines.length === 1 ? [lines] : [lines, [...lines].reverse()]) {
+				const rows = rowsOf(ordered);
+				const readBefore = wanted.filter((name) => reads(rows, name));
+				const statements = printed(ordered, wanted);
+				expect(statements.length).toBeGreaterThan(0);
+				for (const statement of statements) apply(rows, statement);
+				// The APIs keep every database they read…
+				expect(wanted.filter((name) => reads(rows, name))).toEqual(readBefore);
+				// …and the account can do nothing else: no other privilege, no right to grant, no other database.
+				expect([...rows.values()].flatMap((row) => [...row.privileges]).filter((name) => name !== 'SELECT')).toEqual([]);
+				expect([...rows.values()].some((row) => row.grantOption)).toBe(false);
+				expect(PROBES.filter((name) => !wanted.includes(name) && reads(rows, name))).toEqual([]);
+				// And the screen is then right about it: asked again, MariaDB's answer is read-only.
+				const after = [...rows].map(([object, row]) => to(`${[...row.privileges].join(', ')} ON ${object}`).replaceAll('\\', '\\'));
+				expect(grantExcess(parseGrants([USAGE, ...after].join('\n')), wanted)).toEqual([]);
+			}
+		});
+	}
+
+	test('a table of a needed database held with ALL: the same line gives its SELECT back', () => {
+		const lines = [to('ALL PRIVILEGES ON `web_museo`.`objects`')];
+		const rows = rowsOf(lines);
+		for (const statement of printed(lines, ['web_museo'])) apply(rows, statement);
+		expect([...(rows.get('`web_museo`.`objects`')?.privileges ?? [])]).toEqual(['SELECT']);
+	});
+
+	test('the screen says to run the whole line when a REVOKE carries its GRANT; a GRANT before the same-object REVOKE would not survive', () => {
+		const verdict = judgeGrants(answer(to('ALL PRIVILEGES ON `web\\_museo`.*')), ['web_museo']);
+		const lines = grantsLines('web_ro', verdict);
+		expect(lines).toContain("    REVOKE ALL PRIVILEGES ON `web\\_museo`.* FROM 'web_ro'@'localhost'; GRANT SELECT ON `web\\_museo`.* TO 'web_ro'@'localhost';");
+		expect(lines.some((line) => line.includes('Run every line whole'))).toBe(true);
+		// The simulator's own control: the other order loses the read (one row holds both).
+		const rows = rowsOf([to('ALL PRIVILEGES ON `web\\_museo`.*')]);
+		apply(rows, "GRANT SELECT ON `web\\_museo`.* TO 'web_ro'@'localhost'");
+		apply(rows, "REVOKE ALL PRIVILEGES ON `web\\_museo`.* FROM 'web_ro'@'localhost'");
+		expect(reads(rows, 'web_museo')).toBe(false);
+	});
+});

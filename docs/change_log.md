@@ -1117,7 +1117,9 @@ Merged since the last release; these ship with the next one.
     - **The last screen no longer warns about the grant init itself printed.** It read
       `web\_museum` in MariaDB's answer as another database and printed a `REVOKE` that failed
       (`ERROR 1141`). When a grant really is too wide and is also the one the APIs read through,
-      the narrow `GRANT` is now printed before the `REVOKE`.
+      the narrow `GRANT` is now printed before the `REVOKE`. For `ALL PRIVILEGES` on a database
+      the APIs read, the `REVOKE` comes with the `GRANT SELECT` that gives the read back, on the
+      same line: following the screen never leaves the APIs without their read.
     - **A failed push names its cause in the panel.** The Last push cell shows the host's reason
       and a sentence saying what to do. A release that started but could not read one of its
       databases is reported as that (`scratch_database_unreachable`), and the agent's journal names

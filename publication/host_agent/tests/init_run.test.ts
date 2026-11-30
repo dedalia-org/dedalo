@@ -2906,7 +2906,8 @@ describe('P4: the last screen — the end is proved from outside', () => {
       const at = w.out.findIndex(line => line.startsWith('WARNING: the MariaDB account web_user can do more than read.'));
       expect(at).toBeGreaterThan(0);
       expect(w.out).toContain('    ALL PRIVILEGES on `web\\_db`.*');
-      expect(w.out).toContain("    REVOKE ALL PRIVILEGES ON `web\\_db`.* FROM 'web_user'@'localhost';");
+      // web_db is a database the APIs read: the REVOKE's own line gives the SELECT back (review 2c8d3d9bb9 F4).
+      expect(w.out).toContain("    REVOKE ALL PRIVILEGES ON `web\\_db`.* FROM 'web_user'@'localhost'; GRANT SELECT ON `web\\_db`.* TO 'web_user'@'localhost';");
       expect(w.out).toContain("    REVOKE GRANT OPTION ON `web\\_db`.* FROM 'web_user'@'localhost';");
       expect(w.err).toEqual([]);
       expect(everywhere(w)).not.toContain(PASSWORD);

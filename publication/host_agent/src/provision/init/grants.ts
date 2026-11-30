@@ -16,6 +16,12 @@
  *   - ANYTHING ELSE — another privilege, ALL PRIVILEGES, the right to grant, a role — → a plain
  *     WARNING naming it, with the exact REVOKE statement. Never a refusal: the install is done,
  *     and the operator may have reasons init cannot know;
+ *   - FOLLOWING THE SCREEN ALWAYS LEAVES THE READ (review 2c8d3d9bb9 F4). ALL PRIVILEGES holds
+ *     SELECT: `REVOKE ALL PRIVILEGES ON \`web\_museo\`.*` alone took the APIs' read away with the
+ *     rest. On a database the APIs read, the GRANT SELECT that gives it back is printed ON THE
+ *     SAME LINE, after the REVOKE (a GRANT before it would be revoked with the rest: one row holds
+ *     both); on anything wider (`*.*`, a pattern), the narrow GRANT comes first, as for a wide
+ *     SELECT. Gate: tests/init_grants.test.ts applies the printed statements to the grant set;
  *   - the account does not exist yet, its password differs, MariaDB does not answer, or this
  *     server has no MariaDB client → a NOTE (the account may be created later), never a block.
  *
@@ -150,11 +156,25 @@ export function parseGrants(stdout: string): ParsedGrants {
 /** USAGE is MariaDB's word for "no privilege": it and SELECT are what a read-only account holds. */
 const READ_ONLY = new Set(['SELECT', 'USAGE']);
 
+/** MariaDB's words for "every privilege on this object" — SELECT among them. */
+const EVERYTHING = new Set(['ALL PRIVILEGES', 'ALL']);
+const givesAll = (grant: Pick<GrantLine, 'privileges'>): boolean =>
+	grant.privileges.some((name) => EVERYTHING.has(name));
+/** Does this grant let the account READ its object? SELECT, or everything. */
+const givesRead = (grant: Pick<GrantLine, 'privileges'>): boolean =>
+	grant.privileges.includes('SELECT') || givesAll(grant);
+
 /** One thing the account may do beyond reading, and the statement that takes it away. */
 export interface GrantExcess {
 	/** What it is, in words (`INSERT on \`web\`.*`). */
 	readonly what: string;
+	/**
+	 * The line to run. One REVOKE — or, when that REVOKE takes a needed SELECT away with the rest
+	 * (`regrants`), the REVOKE and the GRANT SELECT that gives it back, in that order, on one line.
+	 */
 	readonly revoke: string;
+	/** True when `revoke` ends with the GRANT SELECT that keeps the APIs reading (see `revoke`). */
+	readonly regrants?: true;
 	/** True when it is READING, but more than the named databases (the rest is more than reading). */
 	readonly scope?: true;
 	/**
@@ -253,11 +273,41 @@ function scopeExcesses(
 	];
 }
 
-/** `<account> <name>` for every named database an account already reads through its own exact grant. */
+/**
+ * ALL PRIVILEGES on one object: SELECT is among them, so the REVOKE alone would take the APIs'
+ * read away. On an object the APIs read (a named database, or a table of one): the GRANT SELECT
+ * on that same object follows the REVOKE on the same line. On a wider one: the narrow GRANTs it
+ * was the only source of come first, and the whole wide grant goes.
+ */
+function allExcess(
+	grant: GrantLine,
+	wanted: readonly string[],
+	keptNarrow: ReadonlySet<string>,
+): GrantExcess {
+	const what = `ALL PRIVILEGES on ${grant.object}`;
+	const revoke = `REVOKE ALL PRIVILEGES ON ${grant.object} FROM ${grant.account};`;
+	if (isExact(grant.object, wanted)) {
+		return {
+			what,
+			revoke: `${revoke} GRANT SELECT ON ${grant.object} TO ${grant.account};`,
+			regrants: true,
+		};
+	}
+	const before = namesRead(grant.object, wanted)
+		.filter((name) => !keptNarrow.has(`${grant.account} ${name}`))
+		.map((name) => narrowGrant(name, grant.account));
+	return { what, revoke, ...(before.length > 0 ? { before } : {}) };
+}
+
+/**
+ * `<account> <name>` for every named database an account already reads through its own exact
+ * grant — one that is still there once every printed line has run (an exact ALL PRIVILEGES
+ * counts: its line ends with the GRANT SELECT on the same object).
+ */
 function narrowlyRead(parsed: ParsedGrants, wanted: readonly string[]): Set<string> {
 	const kept = new Set<string>();
 	for (const grant of parsed.grants) {
-		if (!grant.privileges.includes('SELECT') || !isDatabaseLevel(grant.object)) continue;
+		if (!givesRead(grant) || !isDatabaseLevel(grant.object)) continue;
 		if (!isExact(grant.object, wanted)) continue;
 		kept.add(`${grant.account} ${literalOf(databaseOf(grant.object) as string)}`);
 	}
@@ -273,7 +323,10 @@ export function grantExcess(parsed: ParsedGrants, wanted: readonly string[]): Gr
 	const keptNarrow = narrowlyRead(parsed, wanted);
 	for (const grant of parsed.grants) {
 		excess.push(...scopeExcesses(grant, wanted, keptNarrow));
-		for (const privilege of grant.privileges.filter((name) => !READ_ONLY.has(name))) {
+		if (givesAll(grant)) excess.push(allExcess(grant, wanted, keptNarrow));
+		for (const privilege of grant.privileges.filter(
+			(name) => !READ_ONLY.has(name) && !EVERYTHING.has(name),
+		)) {
 			excess.push({
 				what: `${privilege} on ${grant.object}`,
 				revoke: `REVOKE ${privilege} ON ${grant.object} FROM ${grant.account};`,
@@ -356,12 +409,18 @@ export function grantsLines(user: string, verdict: GrantsVerdict): string[] {
 		? `WARNING: the MariaDB account ${user} can read more than the databases the public APIs publish. The APIs answer the open internet: if their password leaked, this account could read that too. It holds`
 		: `WARNING: the MariaDB account ${user} can do more than read. The public APIs answer the open internet: if their password leaked, this account could change what is published. It holds`;
 	const before = [...new Set(verdict.excess.flatMap((row) => row.before ?? []))];
+	const regrants = verdict.excess.some((row) => row.regrants === true);
 	return [
 		header,
 		...verdict.excess.map((row) => `    ${row.what}`),
 		before.length === 0
 			? '  Take it away, as a MariaDB administrator (in a root shell, the command mariadb):'
 			: '  Replace it, as a MariaDB administrator (in a root shell, the command mariadb). Run the statements in this order: the GRANT first, so that the public APIs keep reading what they publish:',
+		...(regrants
+			? [
+					'  REVOKE ALL PRIVILEGES takes SELECT away with the rest: the GRANT SELECT after it, on the same line, gives the read back. Run every line whole:',
+				]
+			: []),
 		...before.map((statement) => `    ${statement}`),
 		...verdict.excess.map((row) => `    ${row.revoke}`),
 	];
@@ -411,7 +470,7 @@ export function judgeDatabases(
 	const present = new Set(parseDatabases(shown.stdout));
 	const selects =
 		grants.code === 0
-			? parseGrants(grants.stdout).grants.filter((grant) => grant.privileges.includes('SELECT'))
+			? parseGrants(grants.stdout).grants.filter(givesRead)
 			: [];
 	const missing = wanted
 		.filter((name) => !present.has(name))
