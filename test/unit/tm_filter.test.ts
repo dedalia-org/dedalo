@@ -183,3 +183,26 @@ describe('conformTmFilter — referenced_by leaf refused, never widened', () => 
 		expect(locatorSurface.code).toBe('engine.uncovered_scope');
 	});
 });
+
+describe('the int4 law on a TM history pin (RCX-180)', () => {
+	const tmRqo = (sqo: Record<string, unknown>) =>
+		({ action: 'count', sqo: { section_tipo: ['dd15'], mode: 'tm', ...sqo } }) as unknown as Rqo;
+
+	test('a non-numeric or out-of-int4 pin matches no row — never a 22P02/22003 500', async () => {
+		for (const section_id of ['abc', 99_999_999_999, '99999999999']) {
+			expect(
+				await countTimeMachineData(
+					tmRqo({ filter_by_locators: [{ section_tipo: 'test3', section_id }] }),
+				),
+				String(section_id),
+			).toBe(0);
+		}
+	});
+
+	test('CONTROL: a valid pin still counts through the same clause', async () => {
+		const count = await countTimeMachineData(
+			tmRqo({ filter_by_locators: [{ section_tipo: 'test3', section_id: 1 }] }),
+		);
+		expect(Number.isInteger(count)).toBe(true);
+	});
+});

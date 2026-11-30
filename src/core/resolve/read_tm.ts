@@ -68,6 +68,7 @@ import {
 import { resolveDataframeSlotTipos, splitComposed } from '../relations/dataframe_slots.ts';
 import type { ElementNode, ElementNodeRegistry } from '../relations/element_registry.ts';
 import { laneLaw, NOLAN } from '../relations/main_lanes.ts';
+import { fitsInt4Id } from '../search/int4_id.ts';
 import { currentTimeMachineScopeSection } from '../section/list_definitions/tm_scope_context.ts';
 import type {
 	EmitDdo,
@@ -347,8 +348,15 @@ async function buildTmWhere(sqo: Record<string, unknown>): Promise<{
 			const clauses: string[] = [];
 			params.push(String(locator.section_tipo ?? ''));
 			clauses.push(`section_tipo = $${params.length}`);
-			params.push(Number(locator.section_id ?? 0));
-			clauses.push(`section_id = $${params.length}`);
+			// The int4 law (RCX-180): a pin the int4 column cannot hold matches NO
+			// row - never a cast (22P02/22003 aborted the read as a 500).
+			const pinned = Number(locator.section_id ?? 0);
+			if (!fitsInt4Id(pinned)) {
+				clauses.push('false');
+			} else {
+				params.push(pinned);
+				clauses.push(`section_id = $${params.length}`);
+			}
 			if (typeof locator.tipo === 'string' && locator.tipo !== '') {
 				params.push(locator.tipo);
 				clauses.push(`tipo = $${params.length}`);
