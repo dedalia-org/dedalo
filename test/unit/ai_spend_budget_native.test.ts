@@ -160,6 +160,17 @@ const OTHER_KEYS = [
 /** The provider stand-in reports this usage on every turn (3 in + 2 out). */
 const TURN_TOKENS = 5;
 
+/** A request carrying this reports its real input size (RCX-030 legs). */
+const HONEST_MARK = 'zzspend-honest';
+
+/** A resent history of ~250 KB (just under HISTORY_MAX_BYTES), 60 entries. */
+function largeHistory(): { role: 'user' | 'assistant'; text: string }[] {
+	return Array.from({ length: 60 }, (_, index) => ({
+		role: index % 2 === 0 ? ('user' as const) : ('assistant' as const),
+		text: `${HONEST_MARK} ${index} ${'x'.repeat(4_150)}`,
+	}));
+}
+
 let ids: AuthzIdentities;
 let root: Principal;
 let resolverUser: Principal;
@@ -298,8 +309,23 @@ describe.if(DB_READY)('TOOLS-4 — AI spend is granted and metered', () => {
 					return Response.json({ embeddings: items.map(() => [1, 0, 0, 0, 0, 0, 0, 0]) });
 				}
 				providerCalls++;
-				const body = (await request.json().catch(() => ({}))) as { stream?: boolean };
-				const usage = { prompt_tokens: 3, completion_tokens: 2, total_tokens: TURN_TOKENS };
+				const raw = await request.text();
+				const body = (() => {
+					try {
+						return JSON.parse(raw) as { stream?: boolean };
+					} catch {
+						return {};
+					}
+				})();
+				// An HONEST stand-in for the RCX-030 legs: the input it reports grows
+				// with what was sent (≈ 4 bytes per token), as a real provider's does.
+				const honest = raw.includes(HONEST_MARK);
+				const promptTokens = honest ? Math.ceil(raw.length / 4) : 3;
+				const usage = {
+					prompt_tokens: promptTokens,
+					completion_tokens: 2,
+					total_tokens: promptTokens + 2,
+				};
 				if (body.stream === true) {
 					const chunk = {
 						choices: [{ index: 0, delta: { content: 'zzspend' }, finish_reason: 'stop' }],
@@ -849,6 +875,57 @@ describe.if(DB_READY)('TOOLS-4 — AI spend is granted and metered', () => {
 				code: 'ai.budget_exhausted',
 			});
 			expect(providerCalls).toBe(before);
+		});
+
+		test('RCX-030: a turn whose INPUT ceiling does not fit is refused before the provider', async () => {
+			// One turn's output (max_tokens 1000) fits; the ~250 KB history does not.
+			await budgets({ tokens: 50_000 });
+			await sweepAiSpendLedger([AUTHZ_TOOL_GRANTED_USER_ID]);
+			const before = providerCalls;
+			const result = await call(
+				'dd_mcp_api',
+				'agent_chat',
+				{ question: `${HONEST_MARK} q`, model: 'zzspendmodel', history: largeHistory() },
+				ids.toolGranted,
+			);
+			expect({ status: result.status, code: errorCode(result.body) }).toEqual({
+				status: 429,
+				code: 'ai.budget_exhausted',
+			});
+			expect(providerCalls).toBe(before);
+			expect((await readAiSpend(ids.toolGranted)).tokens).toBe(0);
+		});
+
+		test('RCX-030: concurrent runs with a large resent history never pass the day limit', async () => {
+			const limit = 400_000;
+			await budgets({ tokens: limit });
+			await sweepAiSpendLedger([AUTHZ_TOOL_GRANTED_USER_ID]);
+			const before = providerCalls;
+			const results = await Promise.all(
+				Array.from({ length: 6 }, (_, index) =>
+					call(
+						'dd_mcp_api',
+						'agent_chat',
+						{
+							question: `${HONEST_MARK} run ${index}`,
+							model: 'zzspendmodel',
+							history: largeHistory(),
+						},
+						ids.toolGranted,
+					),
+				),
+			);
+			const served = results.filter((result) => result.status === 200).length;
+			const spent = (await readAiSpend(ids.toolGranted)).tokens;
+			// Each served run reported ~65k input tokens: the ledger holds them all…
+			expect(served).toBeGreaterThan(0);
+			expect(spent).toBeGreaterThan(served * 60_000);
+			// …and never more than the limit, however many were in flight.
+			expect(spent).toBeLessThanOrEqual(limit);
+			expect(providerCalls - before).toBe(served);
+			for (const result of results) {
+				if (result.status !== 200) expect(errorCode(result.body)).toBe('ai.budget_exhausted');
+			}
 		});
 
 		test('the ledger is DB state: clearing the principal / permission caches resets nothing', async () => {

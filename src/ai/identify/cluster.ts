@@ -120,6 +120,7 @@ import type {
 } from '../../core/identify/types.ts';
 import type { Principal } from '../../core/security/permissions.ts';
 import { scopeRecordHits } from '../../core/security/record_scope.ts';
+import { CLUSTER_NEIGHBOUR_TOP_K_MAX } from '../bounds.ts';
 import { defaultOntologyPort, RagConfig } from '../rag/config.ts';
 import {
 	buildMultimodalProvider,
@@ -539,7 +540,12 @@ export async function clusterRecords(input: ClusterInput): Promise<ClusterReport
 	const { principal } = input;
 	const sectionTipos = [...new Set(input.sectionTipos)].filter((tipo) => tipo !== '');
 	const cap = Math.max(1, Math.trunc(input.cap ?? DEFAULT_CLUSTER_POOL_CAP));
-	const topK = Math.max(1, Math.trunc(input.neighbourTopK ?? DEFAULT_NEIGHBOUR_TOP_K));
+	// BOUNDED (RCX-029): a caller's top-k is clamped here, the one door every
+	// cluster run passes — each node asks the image index for that many.
+	const topK = Math.min(
+		Math.max(1, Math.trunc(input.neighbourTopK ?? DEFAULT_NEIGHBOUR_TOP_K)),
+		CLUSTER_NEIGHBOUR_TOP_K_MAX,
+	);
 	const minClusterSize = Math.max(2, Math.trunc(input.minClusterSize ?? 2));
 	const imageThreshold = input.imageThreshold ?? multimodalConfigFromEnv().nearDuplicateSimilarity;
 	const ports = { ...defaultClusterPorts(), ...(input.ports ?? {}) };

@@ -42,8 +42,16 @@
  */
 
 import { toDedaloError, toStructuredErr } from '../../core/errors/convert.ts';
+import { DedaloError } from '../../core/errors/dedalo_error.ts';
 import { logError } from '../../core/errors/log.ts';
 import type { Principal } from '../../core/security/permissions.ts';
+import {
+	AGENT_TOOL_RESULT_MAX_CHARS,
+	AGENT_TURN_RESULTS_MAX_CHARS,
+	agentToolCallsPerTurn,
+	agentToolConcurrency,
+	mapBounded,
+} from '../bounds.ts';
 import {
 	getToolSpec,
 	type RegistryGates,
@@ -70,13 +78,16 @@ import {
 	toolResultsEntry,
 } from './egress_door.ts';
 import type {
+	AgentAssistantTurn,
 	AgentImage,
 	AgentLlmProvider,
 	AgentToolDefinition,
 	AgentToolResult,
+	AgentToolUse,
 	AgentTranscriptEntry,
 	AgentTurnDelta,
 	AgentTurnUsage,
+	JudgedTurnRequest,
 } from './llm_provider.ts';
 import { type AgentUiContext, buildSystemPrompt } from './system_prompt.ts';
 
@@ -86,19 +97,76 @@ export type { AgentHistoryEntry } from './egress_door.ts';
 const MAX_ITERATIONS = 12;
 
 /**
- * The token RESERVATION of one run (security/ai_spend.ts): the most OUTPUT it
- * can produce — the per-turn output limit times MAX_ITERATIONS. Input is not
- * bounded ahead of the run; the reservation is replaced by the reported usage
- * when the run ends (`reportedRunTokens`).
+ * The TOKEN METER of one run (security/ai_spend.ts behind it; RCX-030). The
+ * spend is reserved PER PROVIDER CALL, before the call, for the call's whole
+ * possible cost: an upper bound of its INPUT (`requestTokenCeiling` — the
+ * resent history, the context block, the tool results carried so far) plus the
+ * most OUTPUT one turn may produce. A reservation that would pass the caller's
+ * daily limit throws (`ai.budget_exhausted`) and the run stops there; each
+ * reservation is settled with that turn's reported usage, or stays charged
+ * whole when the provider reported none or the call failed. Required: a run
+ * cannot be started without one.
  */
-export function agentRunTokenReservation(maxTokensPerTurn: number): number {
-	return maxTokensPerTurn * MAX_ITERATIONS;
+export interface AgentTurnMeter {
+	/** The most output tokens one provider turn may produce (the model's max_tokens). */
+	readonly outputTokensPerTurn: number;
+	/** Reserve `tokens` before a provider call; throws when it would pass the limit. */
+	reserve(tokens: number): Promise<{ settle(reported: number | null): Promise<void> }>;
 }
 
 /**
- * A run's reported usage as ONE token count (input + output + cache reads: every
- * token the provider says it processed), or null when the provider reported
- * none — which keeps the full reservation charged.
+ * Upper bound of one image's input tokens. Providers price an image by its
+ * PIXELS after their own downscale (≈1.6k tokens at the Anthropic ceiling,
+ * ≈1.1k for OpenAI high detail, ≈2.9k for the largest LLaVA tilings), never by
+ * its bytes — so a fixed ceiling above all of them, not the base64 length.
+ */
+export const IMAGE_TOKEN_CEILING = 8_192;
+
+/** Per-entry allowance for the provider's own message framing (role markers, block wrappers). */
+const ENTRY_FRAMING_TOKENS = 16;
+
+/**
+ * An UPPER BOUND of a request's input tokens: its UTF-8 bytes (a byte-level
+ * tokenizer never emits a token for less than one byte) with images priced at
+ * IMAGE_TOKEN_CEILING instead of their base64, plus per-entry framing.
+ */
+export function requestTokenCeiling(request: JudgedTurnRequest): number {
+	let images = 0;
+	const textual = JSON.stringify(request, (key, value) => {
+		if (key === 'images' && Array.isArray(value)) {
+			images += value.length;
+			return undefined;
+		}
+		return value;
+	});
+	const bytes = Buffer.byteLength(textual, 'utf8');
+	return bytes + images * IMAGE_TOKEN_CEILING + request.transcript.length * ENTRY_FRAMING_TOKENS;
+}
+
+/**
+ * THE METERED CALL: reserve input ceiling + output, call, settle with the
+ * turn's reported usage (none reported, or a throw: the reservation stays).
+ */
+async function meteredTurn(
+	provider: AgentLlmProvider,
+	request: JudgedTurnRequest,
+	meter: AgentTurnMeter,
+	onEvent: ((event: AgentTurnDelta) => void) | undefined,
+): Promise<AgentAssistantTurn> {
+	const reservation = await meter.reserve(requestTokenCeiling(request) + meter.outputTokensPerTurn);
+	let turn: AgentAssistantTurn | undefined;
+	try {
+		turn = await provider.createTurn(request, onEvent);
+		return turn;
+	} finally {
+		await reservation.settle(reportedRunTokens(turn?.usage));
+	}
+}
+
+/**
+ * A turn's reported usage as ONE token count (input + output + cache reads:
+ * every token the provider says it processed), or null when the provider
+ * reported none — which keeps the full reservation charged.
  */
 export function reportedRunTokens(usage: AgentTurnUsage | undefined): number | null {
 	if (usage === undefined) return null;
@@ -401,6 +469,8 @@ export interface AgentRunOptions {
 	onEvent?: (event: AgentLoopEvent) => void;
 	/** Prebuilt system prompt; defaults to buildSystemPrompt(mode, egress). */
 	systemPrompt?: string;
+	/** The per-turn spend meter (RCX-030) — required: no unmetered run. */
+	meter: AgentTurnMeter;
 }
 
 export interface AgentRunResult {
@@ -427,7 +497,7 @@ export async function runAgent(
 	principal: Principal,
 	question: AgentQuestion,
 	provider: AgentLlmProvider,
-	options: AgentRunOptions = {},
+	options: AgentRunOptions,
 ): Promise<AgentRunResult> {
 	const writeMode = options.mode === 'write';
 	const gates: RegistryGates = {
@@ -500,10 +570,18 @@ export async function runAgent(
 		return result;
 	};
 
+	/** A result the loop itself decides (a refusal): the structured error, nothing ran. */
+	const refusedResult = (toolUseId: string, error: unknown): AgentToolResult =>
+		toolResult(egress, {
+			tool_use_id: toolUseId,
+			content: JSON.stringify(toStructuredErr(error)),
+			is_error: true,
+		});
+
 	for (let iteration = 0; iteration < MAX_ITERATIONS; iteration++) {
 		options.onEvent?.({ type: 'iteration', n: iteration + 1, max: MAX_ITERATIONS });
 		const request = judgeTurnRequest(egress, { system, tools, transcript });
-		const turn = await provider.createTurn(request, options.onEvent);
+		const turn = await meteredTurn(provider, request, options.meter, options.onEvent);
 		addUsage(turn.usage);
 		transcript.push(assistantEntry(egress, turn));
 
@@ -538,18 +616,11 @@ export async function runAgent(
 			} catch (error) {
 				// Every tool_use of the turn needs a result (Messages-API contract):
 				// the failed proposal becomes is_error; sibling READ calls execute.
-				const results = await Promise.all(
-					turn.tool_uses.map((use) =>
-						use.id === proposal.id
-							? Promise.resolve(
-									toolResult(egress, {
-										tool_use_id: use.id,
-										content: JSON.stringify(toStructuredErr(error)),
-										is_error: true,
-									}),
-								)
-							: runOne(use),
-					),
+				const results = await runTurnTools(
+					turn.tool_uses,
+					(use) =>
+						use.id === proposal.id ? Promise.resolve(refusedResult(use.id, error)) : runOne(use),
+					refusedResult,
 				);
 				transcript.push(toolResultsEntry(egress, results));
 				continue;
@@ -558,7 +629,7 @@ export async function runAgent(
 
 		// Execute ALL requested tools (parallel-safe: every handler is read-only
 		// and principal-scoped) and feed the results back as one entry.
-		const results = await Promise.all(turn.tool_uses.map((use) => runOne(use)));
+		const results = await runTurnTools(turn.tool_uses, runOne, refusedResult);
 		transcript.push(toolResultsEntry(egress, results));
 	}
 
@@ -570,6 +641,49 @@ export async function runAgent(
 		usage,
 		history: historyOut(cappedAnswer),
 	};
+}
+
+/**
+ * Execute ONE turn's tool calls within the AI bounds (RCX-028; src/ai/bounds.ts):
+ *  - at most `agentToolCallsPerTurn()` run; every call past the cap gets an
+ *    is_error result (every tool_use needs one — Messages-API contract) and
+ *    nothing executes for it;
+ *  - at most `agentToolConcurrency()` run at once (never Promise.all over a
+ *    model-sized list: each RAG call fans out to an embed + store + ACL queries);
+ *  - a result over AGENT_TOOL_RESULT_MAX_CHARS, or past the turn's
+ *    AGENT_TURN_RESULTS_MAX_CHARS in call order, is replaced by an is_error
+ *    result asking the model to narrow the call.
+ */
+async function runTurnTools(
+	uses: readonly AgentToolUse[],
+	run: (use: AgentToolUse) => Promise<AgentToolResult>,
+	refused: (toolUseId: string, error: unknown) => AgentToolResult,
+): Promise<AgentToolResult[]> {
+	const cap = agentToolCallsPerTurn();
+	const executed = await mapBounded(uses.slice(0, cap), agentToolConcurrency(), run);
+	let budget = AGENT_TURN_RESULTS_MAX_CHARS;
+	const bounded = executed.map((result) => {
+		const size = result.content.length;
+		if (size > AGENT_TOOL_RESULT_MAX_CHARS || size > budget) {
+			return refused(
+				result.tool_use_id,
+				new DedaloError('request.invalid', {
+					publicMessage: `tool result too large (${size} chars; at most ${Math.min(AGENT_TOOL_RESULT_MAX_CHARS, budget)} left in this step) — narrow the call (a smaller limit, fewer fields)`,
+				}),
+			);
+		}
+		budget -= size;
+		return result;
+	});
+	const overflow = uses.slice(cap).map((use) =>
+		refused(
+			use.id,
+			new DedaloError('request.invalid', {
+				publicMessage: `too many tool calls in one step (at most ${cap}) — this call was not run; ask for fewer at a time`,
+			}),
+		),
+	);
+	return [...bounded, ...overflow];
 }
 
 /** Pull the envelope error code out of an is_error tool result (best effort). */

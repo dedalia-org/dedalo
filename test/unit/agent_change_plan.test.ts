@@ -51,6 +51,7 @@ import {
 	installAclIdentityFixture,
 	removeAclIdentityFixture,
 } from '../helpers/acl_identity_fixture.ts';
+import { TEST_METER } from '../helpers/agent_meter.ts';
 import { cleanScratchRecord, createScratchRecord } from '../helpers/test_data.ts';
 
 const SUPERUSER: Principal = { userId: -1, isGlobalAdmin: true, isDeveloper: true };
@@ -184,6 +185,7 @@ describe('images through the provider seam (pure)', () => {
 			SUPERUSER,
 			{ text: 'analyze', images: [{ media_type: 'image/png', data_base64: 'eA==' }] },
 			provider,
+			{ meter: TEST_METER },
 		);
 		const first = provider.seenTranscripts[0]?.[0] as { images?: unknown[] };
 		expect(first.images?.length).toBe(1);
@@ -200,7 +202,10 @@ describe('propose_change_plan (scripted loop, write mode)', () => {
 				stop_reason: 'tool_use',
 			},
 		]);
-		const run = await runAgent(SUPERUSER, 'file this', provider, { mode: 'write' });
+		const run = await runAgent(SUPERUSER, 'file this', provider, {
+			meter: TEST_METER,
+			mode: 'write',
+		});
 		expect(run.stop).toBe('change_plan');
 		expect(run.change_plan).toBeDefined();
 		expect(run.change_plan?.plan_hash).toMatch(/^[0-9a-f]{64}$/);
@@ -233,7 +238,10 @@ describe('propose_change_plan (scripted loop, write mode)', () => {
 			},
 			{ text: 'done', tool_uses: [], stop_reason: 'end_turn' },
 		]);
-		const run = await runAgent(SUPERUSER, 'create it', provider, { mode: 'write' });
+		const run = await runAgent(SUPERUSER, 'create it', provider, {
+			meter: TEST_METER,
+			mode: 'write',
+		});
 		expect(run.stop).toBe('end_turn');
 		const results = provider.seenTranscripts[1]?.find((entry) => entry.role === 'tool_results') as {
 			results: { is_error: boolean; content: string }[];
@@ -263,7 +271,10 @@ describe('propose_change_plan (scripted loop, write mode)', () => {
 			},
 			{ text: 'repaired answer', tool_uses: [], stop_reason: 'end_turn' },
 		]);
-		const run = await runAgent(SUPERUSER, 'file this', provider, { mode: 'write' });
+		const run = await runAgent(SUPERUSER, 'file this', provider, {
+			meter: TEST_METER,
+			mode: 'write',
+		});
 		expect(run.stop).toBe('end_turn');
 		expect(run.change_plan).toBeUndefined();
 		const results = provider.seenTranscripts[1]?.find((entry) => entry.role === 'tool_results') as {

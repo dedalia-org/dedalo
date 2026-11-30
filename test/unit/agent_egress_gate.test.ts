@@ -26,6 +26,7 @@ import type {
 } from '../../src/ai/agent/llm_provider.ts';
 import { runAgent } from '../../src/ai/agent/loop.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
+import { TEST_METER } from '../helpers/agent_meter.ts';
 
 const SUPERUSER: Principal = { userId: -1, isGlobalAdmin: true, isDeveloper: true };
 
@@ -267,7 +268,10 @@ describe('loop integration — external conversations get NO restricted record c
 			},
 			{ text: 'done', tool_uses: [], stop_reason: 'end_turn' },
 		]);
-		const run = await runAgent(SUPERUSER, 'read it', provider, { egress: RESTRICT_ALL });
+		const run = await runAgent(SUPERUSER, 'read it', provider, {
+			meter: TEST_METER,
+			egress: RESTRICT_ALL,
+		});
 		const second = provider.seenTranscripts[1] as AgentTranscriptEntry[];
 		const resultsEntry = second.find((entry) => entry.role === 'tool_results') as {
 			results: { content: string; is_error: boolean }[];
@@ -296,7 +300,7 @@ describe('loop integration — external conversations get NO restricted record c
 			},
 			{ text: 'done', tool_uses: [], stop_reason: 'end_turn' },
 		]);
-		await runAgent(SUPERUSER, 'search it', provider, { egress: LOCAL });
+		await runAgent(SUPERUSER, 'search it', provider, { meter: TEST_METER, egress: LOCAL });
 		const second = provider.seenTranscripts[1] as AgentTranscriptEntry[];
 		const resultsEntry = second.find((entry) => entry.role === 'tool_results') as {
 			results: { content: string; is_error: boolean }[];

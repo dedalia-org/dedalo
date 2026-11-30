@@ -36,6 +36,7 @@ import { runAgent } from '../../src/ai/agent/loop.ts';
 import { OpenAiCompatProvider } from '../../src/ai/agent/openai_compat_provider.ts';
 import { isDedaloError } from '../../src/core/errors/index.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
+import { TEST_METER } from '../helpers/agent_meter.ts';
 
 const CURATOR: Principal = { userId: 7, isGlobalAdmin: false, isDeveloper: false };
 const OTHER: Principal = { userId: 8, isGlobalAdmin: false, isDeveloper: false };
@@ -67,6 +68,7 @@ describe('external egress: no source carries a protected value to the provider',
 	test('the UI context summary is dropped; the address stays', async () => {
 		const provider = new RecordingProvider([END]);
 		await runAgent(CURATOR, 'summarise this', provider, {
+			meter: TEST_METER,
 			egress: EXTERNAL,
 			uiContext: { section_tipo: 'secret7', section_id: 42, summary: PROTECTED },
 		});
@@ -79,6 +81,7 @@ describe('external egress: no source carries a protected value to the provider',
 	test('an unsealed (local-model) answer in history is withheld', async () => {
 		const provider = new RecordingProvider([END]);
 		await runAgent(CURATOR, 'go on', provider, {
+			meter: TEST_METER,
 			egress: EXTERNAL,
 			history: [
 				{ role: 'user', text: 'who is the informant?' },
@@ -95,6 +98,7 @@ describe('external egress: no source carries a protected value to the provider',
 		for (const seal of ['f'.repeat(64), sealAnswer(OTHER.userId, PROTECTED)]) {
 			const provider = new RecordingProvider([END]);
 			await runAgent(CURATOR, 'go on', provider, {
+				meter: TEST_METER,
 				egress: EXTERNAL,
 				history: [
 					{ role: 'user', text: 'q' },
@@ -120,7 +124,7 @@ describe('external egress: no source carries a protected value to the provider',
 			},
 			END,
 		]);
-		await runAgent(CURATOR, 'read it', provider, { egress: EXTERNAL });
+		await runAgent(CURATOR, 'read it', provider, { meter: TEST_METER, egress: EXTERNAL });
 		expect(provider.seen[1]).toContain('mcp.egress_restricted');
 	});
 });
@@ -128,7 +132,7 @@ describe('external egress: no source carries a protected value to the provider',
 describe('seals: what an external run produced may go back to an external run', () => {
 	test('an external run seals its answer for its user; the seal round-trips', async () => {
 		const provider = new RecordingProvider([{ ...END, text: 'public answer' }]);
-		const run = await runAgent(CURATOR, 'q', provider, { egress: EXTERNAL });
+		const run = await runAgent(CURATOR, 'q', provider, { meter: TEST_METER, egress: EXTERNAL });
 		const answer = run.history.at(-1);
 		expect(answer?.role).toBe('assistant');
 		expect(sealIsValid(CURATOR.userId, 'public answer', answer?.seal)).toBe(true);
@@ -136,13 +140,20 @@ describe('seals: what an external run produced may go back to an external run', 
 		expect(sealIsValid(CURATOR.userId, 'public answer!', answer?.seal)).toBe(false);
 
 		const next = new RecordingProvider([END]);
-		await runAgent(CURATOR, 'and then?', next, { egress: EXTERNAL, history: run.history });
+		await runAgent(CURATOR, 'and then?', next, {
+			meter: TEST_METER,
+			egress: EXTERNAL,
+			history: run.history,
+		});
 		expect(next.seen[0]).toContain('public answer');
 		expect(next.seen[0]).not.toContain(WITHHELD_ANSWER.slice(0, 30));
 	});
 
 	test('a local run seals nothing (its answers may quote restricted records)', async () => {
-		const run = await runAgent(CURATOR, 'q', new RecordingProvider([END]), { egress: LOCAL });
+		const run = await runAgent(CURATOR, 'q', new RecordingProvider([END]), {
+			meter: TEST_METER,
+			egress: LOCAL,
+		});
 		expect(run.history.at(-1)?.seal).toBeUndefined();
 	});
 });
@@ -151,6 +162,7 @@ describe('local egress keeps every source (never gated)', () => {
 	test('summary and unsealed history reach a local model verbatim', async () => {
 		const provider = new RecordingProvider([END]);
 		await runAgent(CURATOR, 'q', provider, {
+			meter: TEST_METER,
 			egress: LOCAL,
 			uiContext: { section_tipo: 'secret7', summary: PROTECTED },
 			history: [

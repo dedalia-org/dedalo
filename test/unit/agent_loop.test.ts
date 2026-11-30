@@ -25,6 +25,7 @@ import type {
 import { runAgent } from '../../src/ai/agent/loop.ts';
 import * as realRetrieval from '../../src/ai/rag/retrieval.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
+import { TEST_METER } from '../helpers/agent_meter.ts';
 import { ensureCanonicalTest3 } from '../helpers/test_data.ts';
 
 /**
@@ -112,7 +113,9 @@ function searchThenAnswerScript(): AgentAssistantTurn[] {
 describe('agent loop (Phase 8 gate — offline scripted provider)', () => {
 	test('executes real tool calls under the principal and feeds results back', async () => {
 		const provider = new ScriptedProvider(searchThenAnswerScript());
-		const run = await runAgent(SUPERUSER, 'How many playground records are there?', provider);
+		const run = await runAgent(SUPERUSER, 'How many playground records are there?', provider, {
+			meter: TEST_METER,
+		});
 
 		expect(run.stop).toBe('end_turn');
 		expect(run.answer).toBe('FINAL ANSWER');
@@ -136,7 +139,9 @@ describe('agent loop (Phase 8 gate — offline scripted provider)', () => {
 
 	test('a user the human API denies gets NOTHING from the same trajectory (DoD)', async () => {
 		const provider = new ScriptedProvider(searchThenAnswerScript());
-		const run = await runAgent(NO_ACCESS, 'How many playground records are there?', provider);
+		const run = await runAgent(NO_ACCESS, 'How many playground records are there?', provider, {
+			meter: TEST_METER,
+		});
 
 		const secondTranscript = provider.seenTranscripts[1] as AgentTranscriptEntry[];
 		const resultsEntry = secondTranscript.find((entry) => entry.role === 'tool_results') as {
@@ -167,7 +172,7 @@ describe('agent loop (Phase 8 gate — offline scripted provider)', () => {
 			},
 			{ text: 'ok', tool_uses: [], stop_reason: 'end_turn' },
 		]);
-		await runAgent(SUPERUSER, 'q', provider);
+		await runAgent(SUPERUSER, 'q', provider, { meter: TEST_METER });
 		const secondTranscript = provider.seenTranscripts[1] as AgentTranscriptEntry[];
 		const resultsEntry = secondTranscript.find((entry) => entry.role === 'tool_results') as {
 			results: { content: string; is_error: boolean }[];
@@ -184,7 +189,7 @@ describe('agent loop (Phase 8 gate — offline scripted provider)', () => {
 				stop_reason: 'tool_use',
 			},
 		]);
-		const run = await runAgent(SUPERUSER, 'loop forever', provider);
+		const run = await runAgent(SUPERUSER, 'loop forever', provider, { meter: TEST_METER });
 		expect(run.stop).toBe('max_iterations');
 	});
 
@@ -193,6 +198,7 @@ describe('agent loop (Phase 8 gate — offline scripted provider)', () => {
 		const provider = new ScriptedProvider(searchThenAnswerScript());
 		const events: { type: string; name?: string; ok?: boolean }[] = [];
 		await runAgent(SUPERUSER, 'q', provider, {
+			meter: TEST_METER,
 			onEvent: (event) => events.push(event as { type: string }),
 		});
 		const types = events.map((event) => event.type);
@@ -260,7 +266,9 @@ describe('agent loop — RAG tools (2026-07-22 scope/group + passages)', () => {
 				limit: 5,
 			}),
 		);
-		const run = await runAgent(SUPERUSER, 'find warfare publications', provider);
+		const run = await runAgent(SUPERUSER, 'find warfare publications', provider, {
+			meter: TEST_METER,
+		});
 		expect(run.stop).toBe('end_turn');
 		const result = toolResultOf(provider);
 		expect(result.is_error).toBe(false);
@@ -283,7 +291,7 @@ describe('agent loop — RAG tools (2026-07-22 scope/group + passages)', () => {
 				limit: 500, // must clamp to 20
 			}),
 		);
-		const run = await runAgent(SUPERUSER, 'ground it', provider);
+		const run = await runAgent(SUPERUSER, 'ground it', provider, { meter: TEST_METER });
 		expect(run.stop).toBe('end_turn');
 		const result = toolResultOf(provider);
 		expect(result.is_error).toBe(false);
@@ -315,7 +323,7 @@ describe('agent loop — RAG tools (2026-07-22 scope/group + passages)', () => {
 				limit: 2,
 			}),
 		);
-		const run = await runAgent(SUPERUSER, 'q', provider);
+		const run = await runAgent(SUPERUSER, 'q', provider, { meter: TEST_METER });
 		expect(run.stop).toBe('end_turn');
 		expect(toolResultOf(provider).is_error).toBe(false);
 	});
@@ -355,7 +363,10 @@ describe('agent loop — a failed RAG tool tells the model a CODE, never the exc
 			console.error = () => {};
 			let run: Awaited<ReturnType<typeof runAgent>>;
 			try {
-				run = await runAgent(SUPERUSER, 'q', provider, { onEvent: (event) => events.push(event) });
+				run = await runAgent(SUPERUSER, 'q', provider, {
+					meter: TEST_METER,
+					onEvent: (event) => events.push(event),
+				});
 			} finally {
 				console.error = quiet;
 			}

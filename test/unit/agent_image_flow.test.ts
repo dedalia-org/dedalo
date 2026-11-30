@@ -42,6 +42,7 @@ import { runAgent } from '../../src/ai/agent/loop.ts';
 import { readSectionRecord } from '../../src/ai/mcp/tools/records_read.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
+import { TEST_METER } from '../helpers/agent_meter.ts';
 import { cleanScratchRecord } from '../helpers/test_data.ts';
 
 const SUPERUSER: Principal = { userId: -1, isGlobalAdmin: true, isDeveloper: true };
@@ -138,7 +139,7 @@ describe('image → people → ontology (offline E2E)', () => {
 				images: [{ media_type: 'image/png', data_base64: ONE_PX_PNG }],
 			},
 			provider,
-			{ mode: 'write' },
+			{ mode: 'write', meter: TEST_METER },
 		);
 		expect(run.stop).toBe('change_plan');
 		expect(run.change_plan).toBeDefined();

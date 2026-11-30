@@ -49,6 +49,8 @@ import {
 import { readString } from '../../config/readers.ts';
 import { suitePoolRefusal } from '../../config/suite_database.ts';
 import { DedaloError } from '../../core/errors/index.ts';
+import { currentDataLang } from '../../core/resolve/request_lang.ts';
+import { boundedRowLimit, similarSeedLimit } from '../bounds.ts';
 import { assertTestRagDatabase, testRagDatabaseName } from './test_rag_db.ts';
 import type { Candidate, EmbeddingRow, RecordLocator } from './types.ts';
 
@@ -235,7 +237,7 @@ export async function denseSearch(
 		params.push(...sectionTipos);
 		where += ` AND section_tipo IN (${placeholders})`;
 	}
-	params.push(limit);
+	params.push(boundedRowLimit(limit));
 	const rows = (await ragSql.unsafe(
 		`SELECT section_tipo, section_id, component_tipo, lang, chunk_index, source_text, chunk_meta,
 			1 - (embedding <=> $1::vector) AS score
@@ -270,7 +272,7 @@ export async function lexicalSearch(
 		params.push(...sectionTipos);
 		where += ` AND section_tipo IN (${placeholders})`;
 	}
-	params.push(limit);
+	params.push(boundedRowLimit(limit));
 	const rows = (await ragSql.unsafe(
 		`SELECT section_tipo, section_id, component_tipo, lang, chunk_index, source_text, chunk_meta,
 			ts_rank(
@@ -488,9 +490,16 @@ export interface StoredRecordVector {
 
 /**
  * A record's stored raw vectors for a model + modality — used by similar_to and
- * object retrieval to find neighbours WITHOUT re-embedding the seed. Ordered by
- * chunk_index; carries the chunk_meta.view + source_text (image context summary).
- * `componentTipo` narrows the SEED to one facet (`rag:<group>`).
+ * object retrieval to find neighbours WITHOUT re-embedding the seed. Carries the
+ * chunk_meta.view + source_text (image context summary). `componentTipo`
+ * narrows the SEED to one facet (`rag:<group>`).
+ *
+ * BOUNDED (RCX-033): every seed is one dense scan downstream, and a long
+ * transcription indexed in several langs holds hundreds of chunks. At most
+ * `similarSeedLimit()` rows come back: the request's data lang first, then the
+ * FIRST chunk of every stored text before any second chunk (round-robin over
+ * component x lang by chunk_index), so the seeds cover the record rather than
+ * the head of its longest field.
  */
 export async function getRecordVectors(
 	locator: RecordLocator,
@@ -504,11 +513,19 @@ export async function getRecordVectors(
 		params.push(componentTipo);
 		where += ` AND component_tipo = $${params.length}`;
 	}
+	params.push(currentDataLang());
+	const langParam = params.length;
+	params.push(similarSeedLimit());
 	const rows = (await ragSql.unsafe(
-		`SELECT chunk_index, component_tipo, chunk_meta, source_text, embedding::text AS emb
-		 FROM rag_embeddings
-		 WHERE ${where}
-		 ORDER BY chunk_index`,
+		`SELECT chunk_index, component_tipo, chunk_meta, source_text, emb FROM (
+			SELECT chunk_index, component_tipo, chunk_meta, source_text, embedding::text AS emb,
+				(lang IS DISTINCT FROM $${langParam}) AS other_lang,
+				ROW_NUMBER() OVER (PARTITION BY component_tipo, lang ORDER BY chunk_index) AS nth
+			FROM rag_embeddings
+			WHERE ${where}
+		 ) seeds
+		 ORDER BY other_lang, nth, component_tipo, chunk_index
+		 LIMIT $${params.length}`,
 		params,
 	)) as {
 		chunk_index: number | string;
@@ -575,7 +592,7 @@ export async function queryDense(
 		params.push(filters.maxDistance);
 		next++;
 	}
-	params.push(Math.max(1, limit));
+	params.push(boundedRowLimit(limit));
 	const rows = (await ragSql.unsafe(
 		`SELECT section_tipo, section_id, component_tipo, lang, chunk_index,
 			source_text, source_kind, modality, egress_class, parent_key, chunk_meta,
@@ -609,7 +626,7 @@ export async function lexicalQuery(
 		params.push(...filters.sectionTipos);
 		next += filters.sectionTipos.length;
 	}
-	params.push(Math.max(1, limit));
+	params.push(boundedRowLimit(limit));
 	const rows = (await ragSql.unsafe(
 		`SELECT section_tipo, section_id, component_tipo, lang, chunk_index,
 			source_text, source_kind, modality, egress_class, parent_key, chunk_meta,

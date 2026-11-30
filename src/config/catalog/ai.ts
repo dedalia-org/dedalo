@@ -137,6 +137,40 @@ missing or non-positive value falls back to the default \`16000\`.
 DEDALO_AGENT_MAX_TOKENS=16000
 \`\`\``,
 	},
+	DEDALO_AGENT_MAX_TOOL_CALLS_PER_TURN: {
+		type: 'number',
+		scope: 'operator',
+		default: 16,
+		clamp: { min: 1, max: 32 },
+		heading: 'Limiting the assistant tool calls per step',
+		typeLabel: 'int',
+		doc: `The most tool calls the assistant runs in one step of a conversation. A model may ask for
+many searches or record reads at once; each one is a query against the database (a semantic
+search is hundreds), so an unbounded request lets one conversation hold the whole server.
+Calls past this number are not run: the model is told to ask for fewer.
+
+16 covers a model that compares a handful of records or searches a few terms side by side.
+The value is kept between 1 and 32 whatever is written here.
+
+\`\`\`bash
+DEDALO_AGENT_MAX_TOOL_CALLS_PER_TURN=16
+\`\`\``,
+	},
+	DEDALO_AGENT_TOOL_CONCURRENCY: {
+		type: 'number',
+		scope: 'operator',
+		default: 4,
+		clamp: { min: 1, max: 8 },
+		heading: 'Limiting the assistant tool calls run at once',
+		typeLabel: 'int',
+		doc: `How many of the tool calls of one assistant step run at the same time; the others wait for
+a free slot. It keeps one conversation from taking every database connection while other
+people work. 4 is a fraction of the default connection pool. The value is kept between 1 and 8.
+
+\`\`\`bash
+DEDALO_AGENT_TOOL_CONCURRENCY=4
+\`\`\``,
+	},
 	DEDALO_AGENT_MODELS: {
 		type: 'json_array',
 		scope: 'operator',
@@ -844,6 +878,23 @@ it.
 
 \`\`\`bash
 DEDALO_RAG_CHARACTERIZE_TOP_K=20
+\`\`\``,
+	},
+	DEDALO_RAG_SIMILAR_MAX_SEEDS: {
+		type: 'number',
+		scope: 'operator',
+		default: 8,
+		clamp: { min: 1, max: 32 },
+		heading: 'Limiting the fragments a similarity search starts from',
+		typeLabel: 'int',
+		doc: `"Find similar records" compares the stored fragments of one record against the index. A long
+transcription indexed in several languages has hundreds of fragments, and each one is a
+search of the whole index. This sets how many of the record's fragments are used: the first
+ones of each text, in the language of the request when the record has it. 8 keeps the
+answer close to what the record is about. The value is kept between 1 and 32.
+
+\`\`\`bash
+DEDALO_RAG_SIMILAR_MAX_SEEDS=8
 \`\`\``,
 	},
 	DEDALO_RAG_PROVIDER_TIMEOUT: {

@@ -14,6 +14,7 @@ import type {
 } from '../../src/ai/agent/llm_provider.ts';
 import { runAgent } from '../../src/ai/agent/loop.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
+import { TEST_METER } from '../helpers/agent_meter.ts';
 
 const SUPERUSER: Principal = { userId: -1, isGlobalAdmin: true, isDeveloper: true };
 
@@ -43,6 +44,7 @@ describe('multi-turn threading (stateless)', () => {
 	test('history entries map onto plain transcript entries AHEAD of the question', async () => {
 		const provider = new ScriptedProvider([ANSWER]);
 		await runAgent(SUPERUSER, 'third question', provider, {
+			meter: TEST_METER,
 			history: [
 				{ role: 'user', text: 'first question' },
 				{ role: 'assistant', text: 'first answer' },
@@ -62,6 +64,7 @@ describe('multi-turn threading (stateless)', () => {
 	test('the result returns ready-to-resend history (prior + this turn)', async () => {
 		const provider = new ScriptedProvider([ANSWER]);
 		const run = await runAgent(SUPERUSER, 'q2', provider, {
+			meter: TEST_METER,
 			history: [
 				{ role: 'user', text: 'q1' },
 				{ role: 'assistant', text: 'a1' },
@@ -78,6 +81,7 @@ describe('multi-turn threading (stateless)', () => {
 	test('the context block rides on THIS turn only — never into history', async () => {
 		const provider = new ScriptedProvider([ANSWER]);
 		const run = await runAgent(SUPERUSER, 'what is in this record?', provider, {
+			meter: TEST_METER,
 			uiContext: { section_tipo: 'test6813', section_id: 42, mode: 'edit' },
 		});
 		const transcript = provider.seenTranscripts[0] as AgentTranscriptEntry[];
@@ -108,7 +112,7 @@ describe('multi-turn threading (stateless)', () => {
 			),
 			withUsage(ANSWER, 200, 20),
 		]);
-		const run = await runAgent(SUPERUSER, 'q', provider);
+		const run = await runAgent(SUPERUSER, 'q', provider, { meter: TEST_METER });
 		expect(run.usage).toEqual({ input_tokens: 300, output_tokens: 30 });
 	});
 });
