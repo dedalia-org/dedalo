@@ -412,7 +412,9 @@ describe('M. an overwrite keeps the live mirror, so its recompute tells the mirr
 		await extractArchive({ sectionTipos: [MM_TERM], outDir: archive, mediaRoot });
 		await indexTerms(refB, [term]);
 		expect(await idsIn(MM_TERM, term, MM_MIRROR, MM_REF)).toEqual([refA, refB]); // FLOOR
-		expect(await idsIn(MM_REF, refB, MM_BACK, MM_TERM)).toEqual([term]); // FLOOR: the 2nd hop fires
+		const backBefore = await idsIn(MM_REF, refB, MM_BACK, MM_TERM);
+		expect(backBefore.length).toBe(1); // FLOOR: the 2nd hop fires
+		expect(backBefore).toEqual([term]);
 		// truth goes back to {A} behind the mirror (no propagation)
 		await sql.unsafe(
 			`UPDATE "${TABLE}" SET relation = relation - $3 WHERE section_tipo = $1 AND section_id = $2`,

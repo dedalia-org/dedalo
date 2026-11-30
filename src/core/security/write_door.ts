@@ -577,7 +577,10 @@ export function isMembershipRefusal(error: unknown): boolean {
  * classifier: a batch door (a sweep, an import, a revert) skips and reports
  * such a row and goes on; matching an exact code instead let step 4b's
  * `request.invalid_data` abort a multi-section run on its first foreign row.
- * Only for a try that wraps the door call alone.
+ * Only for a try that wraps the door call alone. Gate:
+ * test/unit/record_door_classifier_census_native.test.ts (an inline perm./
+ * request.invalid code test in a door caller without this classifier is red,
+ * beyond its named exemptions).
  */
 export function isRecordDoorRefusal(error: unknown): error is DedaloError {
 	return (
