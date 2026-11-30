@@ -28,6 +28,7 @@
  * against real rows.
  */
 
+import { INT4_MAX } from '../concepts/section_id.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { assertNotReadOnlyRequest } from '../security/read_only_scope.ts';
 import {
@@ -650,11 +651,27 @@ export async function allocateComponentItemId(
 			jsonb_build_array(jsonb_build_object('count', COALESCE((meta->'${componentTipo}'->0->>'count')::int, 0) + 1))
 		 )
 		 WHERE section_tipo = $1 AND section_id = $2
+		   AND COALESCE((meta->'${componentTipo}'->0->>'count')::bigint, 0) < ${INT4_MAX}
 		 RETURNING (meta->'${componentTipo}'->0->>'count')::int AS new_id`,
 		[sectionTipo, sectionId],
 	)) as { new_id: number }[];
 	const newId = rows[0]?.new_id;
 	if (newId === undefined) {
+		// THE CEILING, TYPED (RCX-155): a counter at int4 max mints nothing — said
+		// with the component named, never a Postgres 22003 out of the arithmetic.
+		// The save door keeps every caller id ITEM_ID_HEADROOM below it
+		// (section/record/item_id_law.ts), so only data written past that law lands here.
+		if (await componentCounterRowExists(tableName, sectionTipo, sectionId)) {
+			throw new DedaloError('internal.invariant', {
+				message: `allocateComponentItemId: the item counter of '${componentTipo}' on ${sectionTipo}/${sectionId} is at the int4 ceiling (${INT4_MAX}); no id can be minted`,
+				coordinates: {
+					table: tableName,
+					section_tipo: sectionTipo,
+					section_id: sectionId,
+					tipo: componentTipo,
+				},
+			});
+		}
 		throw new DedaloError('internal.invariant', {
 			message: `allocateComponentItemId: record ${sectionTipo}/${sectionId} not found in ${tableName}`,
 			coordinates: {
@@ -666,6 +683,19 @@ export async function allocateComponentItemId(
 		});
 	}
 	return newId;
+}
+
+/** Whether the record row exists (the ceiling vs not-found split above). */
+async function componentCounterRowExists(
+	tableName: string,
+	sectionTipo: string,
+	sectionId: number,
+): Promise<boolean> {
+	const rows = (await sql.unsafe(
+		`SELECT 1 FROM "${tableName}" WHERE section_tipo = $1 AND section_id = $2`,
+		[sectionTipo, sectionId],
+	)) as unknown[];
+	return rows.length > 0;
 }
 
 /**
@@ -720,6 +750,19 @@ export async function absorbComponentItemIds(
 		if (Number.isFinite(id) && id > maxId) maxId = Math.trunc(id);
 	}
 	if (maxId <= 0) return;
+	if (maxId > INT4_MAX) {
+		// Typed, never a 22003 out of the cast (RCX-155): an id the counter column
+		// cannot hold names no item the engine could ever have minted.
+		throw new DedaloError('request.invalid_data', {
+			message: `absorbComponentItemIds: item id ${maxId} of '${componentTipo}' on ${sectionTipo}/${sectionId} is past the int4 item counter`,
+			coordinates: {
+				table: tableName,
+				section_tipo: sectionTipo,
+				section_id: sectionId,
+				tipo: componentTipo,
+			},
+		});
+	}
 	// Single guarded UPDATE: GREATEST + the WHERE recheck make the raise
 	// atomic at the row level (never lowers, never lost between engines —
 	// there is only this one since the 2026-07-11 cutover).

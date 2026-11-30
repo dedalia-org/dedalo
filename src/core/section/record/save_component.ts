@@ -108,6 +108,7 @@ import type { AppendMergeResult, RelationAppendValidator } from './append_merge.
 import { beginSaveHistory, finishSaveHistory } from './bulk_capture.ts';
 import { iriLabelIdRefusal } from './iri_label_guard.ts';
 import { applyItemGate } from './item_gates.ts';
+import { clientItemIdRefusal, introducedDuplicateIds } from './item_id_law.ts';
 import { assertSectionStoresTipo } from './stored_members.ts';
 import { valueShapeRefusal } from './value_shape.ts';
 import { applyWriteValueGates } from './write_value_gates.ts';
@@ -1253,6 +1254,14 @@ export async function saveComponentData(givenRequest: SaveRequest): Promise<Save
 		});
 	}
 
+	// THE ITEM-ID LAW, leg A (item_id_law.ts; RCX-155): an id the caller names in a
+	// value is a positive integer within ITEM_ID_MAX, or absent — the engine mints
+	// it. Same pre-transaction reasoning: a property of the incoming changes alone.
+	const idRefusal = clientItemIdRefusal(effectiveRequest.changedData);
+	if (idRefusal !== null) {
+		throw itemIdLawError(effectiveRequest, dataModel, idRefusal);
+	}
+
 	// THE NO-FIELD REFUSAL (fieldlessValueRefusal above; B3 review M2). Same
 	// pre-transaction reasoning, AFTER the shape law (items are objects by then):
 	// nothing written, no counter raised, no Time Machine row.
@@ -1392,6 +1401,41 @@ function ownedSaveRequest(request: SaveRequest): SaveRequest {
 // (refuseAbsentRecord, WC-2026-11-10-save-never-creates), so no refused part
 // can leave a NEW activity row or bulk-run BIRTH marker behind.
 // ---------------------------------------------------------------------------
+
+/** The item-id law's refusal (item_id_law.ts), the component named. */
+function itemIdLawError(request: SaveRequest, model: string | null, why: string): DedaloError {
+	const message = `${model ?? 'unknown model'} '${request.componentTipo}': ${why}`;
+	return new DedaloError('request.invalid_data', {
+		message: `saveComponentData: ${message}`,
+		publicMessage: message,
+		coordinates: {
+			tipo: request.componentTipo,
+			model: model ?? 'unknown',
+			section_tipo: request.sectionTipo,
+			section_id: request.sectionId,
+		},
+	});
+}
+
+/**
+ * LEG B of the item-id law (item_id_law.ts): the value about to be written
+ * holds no (lang, id) pair twice that the stored value did not already hold
+ * twice. A throw: the enclosing transaction rolls every allocation back.
+ */
+function assertNoIntroducedDuplicateIds(
+	request: SaveRequest,
+	model: string,
+	stored: readonly unknown[],
+	written: readonly unknown[],
+): void {
+	const introduced = introducedDuplicateIds(stored, written);
+	if (introduced.length === 0) return;
+	throw itemIdLawError(
+		request,
+		model,
+		`two items would hold one id (${introduced.join(', ')}); each item keeps its own id`,
+	);
+}
 
 /** The refusal in flight — thrown inside the transaction, caught right here. */
 /**
@@ -2481,6 +2525,7 @@ async function applySaveComponentData(
 			callerDataframe,
 			componentTipo,
 		);
+		assertNoIntroducedDuplicateIds(request, model, storedValue, merged ?? []);
 		await persistRecordKeys(
 			writeTarget,
 			[{ column, key: componentTipo, value: merged }],
@@ -2489,6 +2534,7 @@ async function applySaveComponentData(
 		);
 		items = merged ?? [];
 	} else if (hasUpdates) {
+		assertNoIntroducedDuplicateIds(request, model, storedValue, items);
 		// Per-KEY write (PHP update_by_key / jsonb_set): only this component's
 		// tipo key changes — sibling components untouched. The echo is the value
 		// AS STORED: the chokepoint's key save rules may have re-sorted it (a
@@ -2503,6 +2549,8 @@ async function applySaveComponentData(
 		);
 		items = echo.valueOr(items);
 	} else if (atomicInserts.length > 0) {
+		// `items` is the stored value plus the inserts (insert branch above).
+		assertNoIntroducedDuplicateIds(request, model, storedValue, items);
 		// Pure inserts: atomic concatenation — concurrent inserts both survive.
 		// (Deliberate divergence from the read-modify-write chokepoint shape.) The
 		// chokepoint's APPEND entry carries every obligation of the branch: the

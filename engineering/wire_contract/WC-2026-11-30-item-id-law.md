@@ -1,0 +1,34 @@
+# WC-2026-11-30-item-id-law — client item ids are bounded, no save leaves two items one id, add_new_element and duplicate never reuse a retired id
+
+- **Date:** 2026-11-30 (RC deep audit RCX-155, RCX-306, RCX-309).
+- **Decision:** DEC-12 (gated: `test/unit/item_id_law_native.test.ts`).
+- Code: `src/core/section/record/item_id_law.ts` (`ITEM_ID_MAX`, `clientItemIdRefusal`,
+  `introducedDuplicateIds`), `save_component.ts` (legs A and B), `relations/save.ts`
+  (`applyAddNewElement`), `duplicate_record.ts` (`cloneItemCounters`), `db/matrix_write.ts`
+  (`allocateComponentItemId`, `absorbComponentItemIds`).
+- **Shape before (TS):** an `id` in a save value (`insert`/`update` value, `set_data` item) was
+  stored as sent — any number, `'abc'`, `0`, `2147483647`; the latter raised the item counter to
+  int4 max and every later id-less insert on that component of that record failed with Postgres
+  22003 (500). An insert naming a stored id, an update re-addressing an item onto a sibling's id
+  and a `set_data` repeating an id were stored as two items with one id. `add_new_element` gave
+  the new link `max(stored id) + 1` (reusing a removed item's id); a duplicate set the clone's
+  counter to `max(copied id)`.
+- **Shape after (TS):**
+  - **A.** a value item's `id` is absent, `null`, `''` (minted by the engine) or a positive
+    integer `≤ ITEM_ID_MAX` (= 2147483647 − 2^24; a numeric string is read as its number).
+    Anything else → `request.invalid_data`, the component named, before the transaction (nothing
+    written, counter unmoved). An `update`/`remove` TARGET (`change.id`) is an address, not
+    judged.
+  - **B.** the value a save writes holds no (`lang`, `id`) pair more often than the stored value
+    did → otherwise `request.invalid_data`, rolled back. Translations share ids by design (the
+    pair is keyed on `lang`); a duplicate already stored may be re-sent.
+  - `add_new_element`'s link takes its id from the component counter (the save's id safety
+    net). The temporal-scratch door, which has no record and no counter, keeps the
+    position-local id it always produced.
+  - a duplicate's per-component counter = max(source counter, largest copied id, largest
+    `id_key` a copied frame pairs to that component).
+  - a counter at the int4 ceiling → typed `internal.invariant` naming the component (was 22003);
+    `absorbComponentItemIds` of an id past int4 → `request.invalid_data` (was 22003).
+- **Not migrated:** stored duplicates and stored over-bound ids stay as they are; a curator can
+  still edit them (leg B judges only what a save introduces).
+- **Gate reconciliation:** TS-native only; no frozen fixture replays these saves.

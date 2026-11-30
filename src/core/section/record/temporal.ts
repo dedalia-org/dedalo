@@ -508,7 +508,11 @@ export async function resolveTemporalSave(rqo: Rqo, principal: Principal): Promi
 					coordinates: { target_section_tipo: targetSectionTipo, tipo: componentTipo },
 				});
 			}
-			picked = outcome.items as Record<string, unknown>[];
+			// The temporal scratch has no record and so no item counter: the new
+			// link takes the next position-local id, as it did before
+			// applyAddNewElement stopped minting one (RCX-306). Unchanged behaviour:
+			// the scratch value is the caller's to send back, through the save door.
+			picked = withScratchItemIds(outcome.items as Record<string, unknown>[]);
 			createdSectionId = outcome.sectionId;
 		}
 		// TEMPORAL SCRATCH (WC-079). Persist the RAW picked locators, and do it
@@ -572,4 +576,12 @@ export async function resolveTemporalSave(rqo: Rqo, principal: Principal): Promi
 		status: 200,
 		body: ok({ context: [], data: [dataItem] }, { requestId: currentRequestId() }),
 	};
+}
+
+/** Id-less scratch locators get the next position-local id (see the add_new_element branch). */
+function withScratchItemIds(items: Record<string, unknown>[]): Record<string, unknown>[] {
+	let next = items.reduce((max, item) => Math.max(max, Number(item.id ?? 0) || 0), 0);
+	return items.map((item) =>
+		item.id === undefined || item.id === null ? { ...item, id: ++next } : item,
+	);
 }

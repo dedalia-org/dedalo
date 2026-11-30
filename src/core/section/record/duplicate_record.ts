@@ -247,7 +247,7 @@ function stripAccountIdentityMeta(
 const SKIP_COPY_COLUMNS: ReadonlySet<string> = new Set(['data', 'meta', 'relation_search']);
 
 /** One copied component slice: its column, tipo, and item array. */
-interface CopiedComponent {
+export interface CopiedComponent {
 	column: MatrixJsonbColumn;
 	tipo: string;
 	items: { id?: number; lang?: string }[];
@@ -738,19 +738,61 @@ function copyMetaAndIndexBase(
 	source: DuplicateSource,
 	copied: readonly CopiedComponent[],
 ): void {
-	const meta: Record<string, unknown> = {
-		...((source.columns.meta as Record<string, unknown>) ?? {}),
-	};
-	for (const component of copied) {
-		const maxId = component.items.reduce(
-			(max, item) => (typeof item.id === 'number' && item.id > max ? item.id : max),
-			0,
-		);
-		if (maxId > 0) meta[component.tipo] = [{ count: maxId }];
-	}
+	const sourceMeta = (source.columns.meta as Record<string, unknown>) ?? {};
+	const meta: Record<string, unknown> = { ...sourceMeta, ...cloneItemCounters(sourceMeta, copied) };
 	if (Object.keys(meta).length > 0) values.meta = meta;
 	if (source.columns.relation_search != null)
 		values.relation_search = source.columns.relation_search;
+}
+
+/**
+ * THE CLONE NEVER COUNTS BELOW ITS SOURCE (RCX-309, item_id_law.ts). Per copied
+ * component, the clone's item counter is the highest of: the source's own
+ * counter (it may stand far above the surviving ids after removes), the largest
+ * copied id, and the largest id_key a copied frame pairs to that component.
+ * max(copied id) alone handed a retired id to the clone's next item, and an
+ * orphaned frame copied with it re-paired to that new item.
+ */
+export function cloneItemCounters(
+	sourceMeta: Readonly<Record<string, unknown>>,
+	copied: readonly CopiedComponent[],
+): Record<string, [{ count: number }]> {
+	const counters: Record<string, [{ count: number }]> = {};
+	for (const component of copied) {
+		const count = Math.max(
+			counterOf(sourceMeta[component.tipo]),
+			largestItemId(component.items),
+			largestPairedIdKey(copied, component.tipo),
+		);
+		if (count > 0) counters[component.tipo] = [{ count }];
+	}
+	return counters;
+}
+
+/** A stored `meta.<tipo>` counter (`[{count: N}]`), 0 when absent or malformed. */
+function counterOf(entry: unknown): number {
+	const count = Array.isArray(entry) ? Number((entry[0] as { count?: unknown } | null)?.count) : 0;
+	return Number.isSafeInteger(count) && count > 0 ? count : 0;
+}
+
+function largestItemId(items: readonly { id?: unknown }[]): number {
+	return items.reduce<number>((max, item) => {
+		const id = Number(item?.id);
+		return Number.isSafeInteger(id) && id > max ? id : max;
+	}, 0);
+}
+
+/** The largest `id_key` any copied frame (dd490) pairs to the main `mainTipo`. */
+function largestPairedIdKey(copied: readonly CopiedComponent[], mainTipo: string): number {
+	let max = 0;
+	for (const component of copied) {
+		for (const item of component.items as Record<string, unknown>[]) {
+			if (item?.main_component_tipo !== mainTipo) continue;
+			const idKey = Number(item.id_key);
+			if (Number.isSafeInteger(idKey) && idKey > max) max = idKey;
+		}
+	}
+	return max;
 }
 
 /**

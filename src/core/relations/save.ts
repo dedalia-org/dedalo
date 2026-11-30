@@ -584,14 +584,12 @@ export async function applyAddNewElement(
 	// DATA-19, 2026-09-03 — PHP logged it at the engine, section::create_record
 	// step 7, which add_new_element reaches like every other create door).
 
-	// append the link locator (dedup like PHP add_locator_to_data). PHP's
-	// save assigns the next ITEM id (1 on an empty portal).
-	const maxId = (items as { id?: unknown }[]).reduce(
-		(max, item) => Math.max(max, Number(item?.id ?? 0) || 0),
-		0,
-	);
+	// append the link locator (dedup like PHP add_locator_to_data). NO item id
+	// here (RCX-306, item_id_law.ts): the save door's safety net mints it from the
+	// component's counter, which never goes back. `max(stored id) + 1` reused the
+	// id of a removed item, and its orphaned dataframe frames (paired by id_key)
+	// re-attached to the new link.
 	const locator = {
-		id: maxId + 1,
 		type: 'dd151',
 		// WC-2026-08-10-section-id-int-canonical: createSectionRecord already
 		// returns the int address — minting it as text was the old string law.
