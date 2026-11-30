@@ -295,7 +295,7 @@ describe('nginx: what the allowlist accepts, nginx reads as listed directives on
       return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
     };
   }
-  const PIECES = ['a', 'N', 'x_1', '/m/', '$v', '${v}', '${', '${x', '}', '{', '\;', '\\ ', '\\.', '\\{', '"', "'", '"q r"', "'q;r'", '"a{2}"', '#', ';', ' ', '\f', '\n', ')', '~', '.+'];
+  const PIECES = ['a', 'N', 'x_1', '/m/', '$v', '${v}', '${', '${x', '}', '{', '\\;', '\\ ', '\\.', '\\{', '"', "'", '"q r"', "'q;r'", '"a{2}"', '#', ';', ' ', '\f', '\n', ')', '~', '.+'];
   const DOORS = ['access_log /etc/cron.d/x;', 'error_log /etc/cron.d/x;', 'include /etc/x;', 'alias /etc/;', 'root /;', 'load_module /tmp/x.so;'];
 
   function generated(count: number): string[] {
@@ -321,6 +321,10 @@ describe('nginx: what the allowlist accepts, nginx reads as listed directives on
 
   test('the property holds over 20 000 generated includes, and the generator reaches both sides', () => {
     const texts = generated(20_000);
+    // The escape that MOVES a statement boundary is in the corpus: a backslash directly before
+    // `;`. (The piece was once spelled '\;' in a single-quoted string, which is just ';' — no
+    // generated include held the shape.)
+    expect(texts.filter(text => text.includes('\\;')).length).toBeGreaterThan(100);
     let accepted = 0;
     let acceptedWithShapes = 0;
     const offences: string[] = [];
