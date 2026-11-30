@@ -32,11 +32,7 @@ import { chmodSync, existsSync, readFileSync, unlinkSync } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { join, resolve, sep } from 'node:path';
 import { Glob } from 'bun';
-import {
-	runBootSchema,
-	startOnlineMigrations,
-	stopOnlineMigrations,
-} from '../install/db/migrate.ts';
+import { startOnlineMigrations, stopOnlineMigrations } from '../install/db/migrate.ts';
 import { initRagHooks } from './ai/rag/bootstrap.ts';
 import { refuseBootWhenNotInstalled } from './boot_refusal.ts';
 import { recordOntologyDataIoDefault } from './config/catalog/maintenance.ts';
@@ -53,7 +49,6 @@ import { handleMapTile } from './core/api/map_tile.ts';
 import { getProcessPoison } from './core/api/process_health.ts';
 import { handleRawView } from './core/api/raw_view.ts';
 import { MIN_GZIP_BYTES, SECURITY_HEADERS, staticAssetResponse } from './core/api/static_asset.ts';
-import { readInstalledDataVersionStrict } from './core/area_maintenance/backup.ts';
 import { CLIENT_LIB_URL_PREFIX, serveClientLibRequest } from './core/client_libs/serving.ts';
 import { handleTagRequest } from './core/components/component_text_area/tag_endpoint.ts';
 import { mediaTypeOf } from './core/concepts/media.ts';
@@ -125,10 +120,6 @@ import {
 	currentLegacyPasswordAccounts,
 	dataVersionState,
 	legacyPasswordAccounts,
-	readDataVersionState,
-	recordBootSchemaVerdict,
-	recordUpdateRunFacts,
-	refreshDataVersionState,
 	refreshLegacyPasswordNotice,
 	updateRunFacts,
 } from './core/update/boot_state.ts';
@@ -136,12 +127,8 @@ import { DEDALO_ENGINE_VERSION, RELEASE_IDENTITY } from './core/update/build_sta
 import { ensureCodeFilesDirAtBoot } from './core/update/code_files_dir.ts';
 import { CODE_RELEASE_URL_PREFIX, serveCodeReleaseRequest } from './core/update/code_serving.ts';
 import { INSTALLED_DIGEST } from './core/update/install_stamp.ts';
-import {
-	confirmBootWhenReachable,
-	readBootRun,
-	runBootSchemaPreamble,
-} from './core/update/run/boot.ts';
-import { runFactsOf } from './core/update/run/production.ts';
+import { confirmBootWhenReachable, runBootSchemaPreamble } from './core/update/run/boot.ts';
+import { productionBootSchemaSeams } from './core/update/run/boot_schema_seams.ts';
 
 /**
  * CLIENT_ROOT canonicalised once. The symlink-escape check in serveClientAsset
@@ -1944,62 +1931,13 @@ export async function startServer() {
 	// gated with spies): the data version is classified BEFORE any migration — a
 	// database of an older major (`unreachable`) gets none, nor the search-store
 	// backfill; then the pure decision (bootRunDecision) drives every branch.
-	const { bootRun, decision: bootDecision } = await runBootSchemaPreamble(smokeBoot, {
-		readRun: () => readBootRun(),
-		recordRun: (run) => recordUpdateRunFacts(runFactsOf(run.journal)),
-		readDataVersion: () => readDataVersionState(readInstalledDataVersionStrict),
-		refreshDataVersion: async () => {
-			await refreshDataVersionState(readInstalledDataVersionStrict);
-		},
-		runMigrations: async () => {
-			// runBootSchema logs a failed run and continues, then heals the
-			// tm_role column outside any transaction (migrate.ts) — never throws.
-			// Its VERDICT is recorded (U-01): /health turns red on a failed run and
-			// the code-update confirmation below refuses a tree whose schema did
-			// not land. The data version is classified next to it (U-04).
-			const schemaVerdict = await runBootSchema();
-			recordBootSchemaVerdict(schemaVerdict);
-			// A FAILED run is written into a pending update's sentinel NOW, before
-			// the listener: the watchdog must never see a red /health beside a
-			// still-pending sentinel of a moved schema (it would roll back onto it).
-			// Dynamic like the post-listen confirm below: a cold path (a failed run).
-			if (schemaVerdict.state === 'failed') {
-				const { markFailedBootSchema } = await import('./core/update/boot_confirm.ts');
-				await markFailedBootSchema(schemaVerdict);
-			}
-		},
-		provisionSearchStores: async () => {
-			// Derived search-store self-provisioning (2026-07-21): a database from a
-			// previous beta (no matrix_string_search / matrix_relation_index, or
-			// present-but-empty) heals here — targeted DDL + one-time backfill —
-			// BEFORE serving, since relation searches REQUIRE the index
-			// (requireRelationIndex; the flat-function engine is removed). Healthy
-			// installs pay a few catalog probes. The backfill can take minutes on a
-			// large database — a one-time, loudly-logged boot cost. Failures log and
-			// the server serves anyway (S1-15): searches then fail with the
-			// maintenance remediation, never silently.
-			try {
-				const { ensureSearchStores } = await import('./core/db/db_assets.ts');
-				const ensured = await ensureSearchStores();
-				if (!ensured.healthy) {
-					const { clearSearchStoreCache } = await import('./core/search/search_store.ts');
-					clearSearchStoreCache();
-					const backfilledNote = Object.entries(ensured.backfilled)
-						.map(([store, rows]) => `${store}: ${rows} rows`)
-						.join(', ');
-					console.warn(
-						`[boot] search stores provisioned (ddl: ${ensured.ddlApplied}${backfilledNote !== '' ? `; backfilled ${backfilledNote}` : ''})${ensured.errors.length > 0 ? ` with ${ensured.errors.length} error(s):` : ''}`,
-						...(ensured.errors.length > 0 ? [ensured.errors] : []),
-					);
-				}
-			} catch (error) {
-				console.error(
-					'[boot] search-store self-provisioning failed (relation searches will refuse with the maintenance remediation):',
-					error,
-				);
-			}
-		},
-	});
+	// The production seams live in run/boot_schema_seams.ts (W8b review #1/#3): the
+	// migrations, the search-store backfill and the failed-schema mark run ONLY inside
+	// them — gated by boot_schema_wiring_native (one call here, none outside it).
+	const { bootRun, decision: bootDecision } = await runBootSchemaPreamble(
+		smokeBoot,
+		productionBootSchemaSeams(),
+	);
 
 	// PENDING OBLIGATIONS (RCD-24): the high-water mark of the dd1604 Pending
 	// tasks BEFORE the listener binds — every row at or below it is an orphan of

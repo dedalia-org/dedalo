@@ -171,10 +171,11 @@ export function bootRunDecision(
 }
 
 /**
- * The PRE-LISTEN schema seams (W8 review1 #4, RCX-069). server.ts supplies the
- * production closures (boot_state readers, runBootSchema + its verdict, the
- * search-store self-provisioning); the boot gate supplies spies — so the ORDER
- * of the composition below is measured, not only the pure decision.
+ * The PRE-LISTEN schema seams (W8 review1 #4, RCX-069). run/boot_schema_seams.ts
+ * builds the production closures server.ts passes (boot_state readers over the
+ * strict data-version reader, runBootSchema + its verdict, the search-store
+ * self-provisioning); the boot gate supplies spies — so the ORDER of the
+ * composition below is measured, not only the pure decision.
  */
 export interface BootSchemaSeams {
 	/** The run in flight (production: readBootRun). */
