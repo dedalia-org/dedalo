@@ -47,17 +47,19 @@ import type { Sqo } from '../../core/concepts/sqo.ts';
 import { isDataframeEntry } from '../../core/concepts/subdatum.ts';
 import type { MatrixRecord } from '../../core/db/matrix.ts';
 import { sql } from '../../core/db/postgres.ts';
+import {
+	findSectionComponentByModel,
+	isFlaggedPublishable,
+} from '../../core/diffusion_bridge/publication_flag.ts';
 import { DedaloError } from '../../core/errors/index.ts';
 import { refuseLabelNode } from '../../core/ontology/label_node_guard.ts';
 import {
-	findFirstDescendantTipoByModel,
 	getAncestorSectionTipo,
 	getColumnNameByModel,
 	getMatrixTableFromTipo,
 	getModelByTipo,
 	getNode,
 	getPropertiesByTipo,
-	getSectionRealTipo,
 	hasLangVersions,
 	tipoBelongsToSection,
 } from '../../core/ontology/resolver.ts';
@@ -551,36 +553,6 @@ function takeLedger(ctx: RunContext): RunLedgerEvent[] {
 // Ontology lookups (cached per run; per-run maps, not module state)
 // ---------------------------------------------------------------------------
 
-/**
- * First descendant component of `model` inside a section subtree — PHP
- * section::get_ar_children_tipo_by_model_name_in_section. The bounded subtree
- * walk is the canonical accessor (S2-19/T3: findFirstDescendantTipoByModel,
- * strict own-subtree mode); the virtual-section fallback stays LOCAL because
- * this module's semantics are stricter than the accessor default: chained
- * virtual sections resolve up to 3 hops and every hop validates that both the
- * virtual node and its getSectionRealTipo target are model 'section'.
- */
-async function findSectionComponentByModel(
-	sectionTipo: string,
-	model: string,
-	depth = 0,
-): Promise<string | null> {
-	const found = await findFirstDescendantTipoByModel(sectionTipo, model, {
-		virtualFallback: false,
-	});
-	if (found !== null) return found;
-	if (depth >= 3) return null;
-
-	// Virtual-section fallback through the ONE law (getSectionRealTipo: the
-	// first relation of model 'section'); this module additionally requires the
-	// virtual node itself to be a section.
-	const node = await getNode(sectionTipo);
-	if (node?.model !== 'section') return null;
-	const realTipo = await getSectionRealTipo(sectionTipo);
-	if (realTipo === sectionTipo) return null;
-	return findSectionComponentByModel(realTipo, model, depth + 1);
-}
-
 async function publicationTipoOf(ctx: RunContext, sectionTipo: string): Promise<string | null> {
 	const cached = ctx.publicationTipoCache.get(sectionTipo);
 	if (cached !== undefined) return cached;
@@ -667,30 +639,13 @@ async function loadRecords(
 // Publication gate (fail-closed)
 // ---------------------------------------------------------------------------
 
-/** PHP DEDALO_SECTION_SI_NO_TIPO / NUMERICAL_MATRIX_VALUE_YES (dd_tipos.php:83). */
-const YES_NO_SECTION_TIPO = 'dd64';
-const MATRIX_VALUE_YES = 1;
-
 /**
- * Live gate on a LOADED record (diffusion_utils::get_component_publication_
- * bool_value :105-126): publishable ⇔ first publication locator is dd64/yes.
- * Sections without a component_publication are always publishable (:80-84).
+ * Live gate on a LOADED record: the ONE flag rule (core/diffusion_bridge/
+ * publication_flag.ts — shared with the unpublish verdict, record_verdict.ts),
+ * with this run's memoized publication-component lookup.
  */
 async function isRecordPublishable(ctx: RunContext, record: MatrixRecord): Promise<boolean> {
-	const publicationTipo = await publicationTipoOf(ctx, record.section_tipo);
-	if (publicationTipo === null) return true;
-	// RAW stored locators: section_id stays union-typed (unswept string form /
-	// external remote id) — WC-2026-08-10-section-id-int-canonical.
-	const items =
-		(readComponentItems(record, publicationTipo, 'component_publication') as
-			| { section_tipo?: string; section_id?: number | string }[]
-			| null) ?? [];
-	const first = items[0];
-	return (
-		first !== undefined &&
-		first.section_tipo === YES_NO_SECTION_TIPO &&
-		Number(first.section_id) === MATRIX_VALUE_YES
-	);
+	return isFlaggedPublishable(record, await publicationTipoOf(ctx, record.section_tipo));
 }
 
 /**
