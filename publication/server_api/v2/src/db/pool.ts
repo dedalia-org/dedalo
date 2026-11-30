@@ -18,8 +18,15 @@
 import { SQL } from 'bun';
 import { config, dbNameSet } from '../config';
 import { NotFoundError, TimeoutError } from '../errors';
-import { chargeQuery, chargeResult } from '../security/request-budget';
+import {
+  chargeQuery,
+  chargeResult,
+  estimateResultBytes,
+  insideRequestBudget,
+  refuseResultBeyondBudget,
+} from '../security/request-budget';
 import { remainingRequestMs } from '../security/request-deadline';
+import { type ProbedResult, probedResultOf, resultProbeSql } from './result-probe';
 import type { DbRow } from './types';
 
 /**
@@ -136,6 +143,8 @@ export function mapStatementError(error: unknown): unknown {
 type DbExecuteFn = (db: string, sql: string, params: unknown[], limitMs: number | null) => Promise<DbRow[]>;
 
 let testExecute: DbExecuteFn | null = null;
+/** Whether the seam receives the result-size probes itself (else they are measured from its rows). */
+let testProbes = false;
 
 /**
  * TEST SEAM — the ONLY supported way to run the routes/services without MariaDB.
@@ -148,15 +157,34 @@ let testExecute: DbExecuteFn | null = null;
  * is scoped, explicit, and restored in an afterAll; a module mock is neither.
  *
  * Pass null to restore. Same shape as the site_builder daemon's `__setTestDriver`.
+ *
+ * Result-size probes (db/result-probe.ts): by default the seam plays the database and the
+ * probe of a row read is MEASURED from the rows the seam answers for the read itself — a
+ * stub answers what it always answered. `{ probes: true }` sends the probe statement to the
+ * seam instead, so a gate can answer it and see exactly which statements were sent.
  */
-export function __setTestDbExecute(fn: DbExecuteFn | null): void {
+export function __setTestDbExecute(fn: DbExecuteFn | null, options: { probes?: boolean } = {}): void {
   testExecute = fn;
+  testProbes = fn !== null && options.probes === true;
 }
+
+/**
+ * WHAT A STATEMENT READS BACK — declared at EVERY call (W7 review #5), so no row read can
+ * reach the database unmeasured:
+ *   - `{ columns }` — a ROW READ of a published table. Inside a served request it is first
+ *     PROBED (db/result-probe.ts) and refused with the result budget's 413 BEFORE it is sent
+ *     when what it would return does not fit; `columns` is the statement's own projection
+ *     (the table's columns for `SELECT *`, plus any computed column it adds).
+ *   - `'bounded'` — an answer bounded by the statement's own shape: an aggregate, `LIMIT 1`,
+ *     schema metadata, `SELECT 1`. Charged after the read like every result set.
+ */
+export type ReadDeclaration = { readonly columns: readonly string[] } | 'bounded';
 
 export async function dbExecute<T extends DbRow[] = DbRow[]>(
   db: string,
   sql: string,
-  params: unknown[] = [],
+  params: unknown[],
+  read: ReadDeclaration,
 ): Promise<T> {
   // The allowlist runs FIRST and is never stubbed: it is the security boundary, so a test
   // double must not be able to reach a database name the operator did not publish.
@@ -166,10 +194,12 @@ export async function dbExecute<T extends DbRow[] = DbRow[]>(
   // below, so a gate can count exactly what production would spend. See
   // security/request-budget.ts for why the budget is per REQUEST and not per service call.
   chargeQuery();
-  // Past the request's deadline the client already has its 504: an abandoned handler stops
-  // here, at its next statement, instead of spending the database on an unread answer.
-  const limitMs = statementBoundMs();
-  if (limitMs !== null && limitMs <= 0) throw new TimeoutError();
+  // A row read that would not fit the request's result budget is refused BEFORE it is sent
+  // (W7 review #5): the probe is the statement's own WHERE / ORDER BY / LIMIT, measured.
+  if (read !== 'bounded' && insideRequestBudget()) {
+    refuseResultBeyondBudget(await probeResult(db, sql, params, read.columns));
+  }
+  const limitMs = liveStatementBound();
   // Normalized like the real path, so a fake cannot hand tests a shape production never
   // produces (a Date where every real caller sees an ISO string).
   const rows = normalizeValues(
@@ -181,6 +211,40 @@ export async function dbExecute<T extends DbRow[] = DbRow[]>(
   // function every result set passes through, the test seam included (RCX-115/118).
   chargeResult(rows);
   return rows as T;
+}
+
+/**
+ * The statement time limit of the next statement. Past the request's deadline the client
+ * already has its 504: an abandoned handler stops here, at its next statement, instead of
+ * spending the database on an unread answer.
+ */
+function liveStatementBound(): number | null {
+  const limitMs = statementBoundMs();
+  if (limitMs !== null && limitMs <= 0) throw new TimeoutError();
+  return limitMs;
+}
+
+/** What `sql` would return, measured by the database (or, under the seam, from its rows). */
+async function probeResult(
+  db: string,
+  sql: string,
+  params: unknown[],
+  columns: readonly string[],
+): Promise<ProbedResult> {
+  // The probe is a statement the database runs (the read's own WHERE / ORDER BY / LIMIT):
+  // charged like one, so the query budget still bounds every statement sent.
+  chargeQuery();
+  const limitMs = liveStatementBound();
+  if (testExecute !== null && !testProbes) {
+    const rows = normalizeValues(await testExecute(db, sql, params, limitMs));
+    return { rows: rows.length, bytes: estimateResultBytes(rows) };
+  }
+  const probeSql = resultProbeSql(sql, columns);
+  return probedResultOf(
+    testExecute !== null
+      ? await testExecute(db, probeSql, params, limitMs)
+      : await runBounded(getPool(db), probeSql, params, limitMs),
+  );
 }
 
 async function runBounded(pool: SQL, sql: string, params: unknown[], limitMs: number | null): Promise<DbRow[]> {

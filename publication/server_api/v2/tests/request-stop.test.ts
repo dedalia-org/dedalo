@@ -48,6 +48,10 @@ function killStatementsOn(
 	__setTestDbExecute(async (_db, sql) => {
 		sent.push(sql);
 		if (sql.includes(`\`${victim}\``)) throw failure();
+		// A row read is measured before it is sent (db/pool.ts ReadDeclaration): the schema
+		// lookup that names its projection answers every gate table with one column.
+		if (sql.includes('INFORMATION_SCHEMA.COLUMNS'))
+			return [{ COLUMN_NAME: 'section_id', DATA_TYPE: 'int' }];
 		return rows(sql);
 	});
 	return sent;

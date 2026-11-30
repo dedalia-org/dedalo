@@ -61,15 +61,15 @@ async function attempt(fn) {
 }
 const start = performance.now();
 let outcome;
-if (leg === 'S') outcome = await attempt(() => dbExecute(db, slow));
+if (leg === 'S') outcome = await attempt(() => dbExecute(db, slow, [], 'bounded'));
 if (leg === 'R') outcome = await attempt(() => raceWithTimeout(new Request('http://localhost/x'), async () => {
-  await dbExecute(db, slow);
+  await dbExecute(db, slow, [], 'bounded');
   return new Response('late');
 }));
-if (leg === 'C') outcome = await attempt(() => dbExecute(db, 'SELECT ? AS a', [7]));
+if (leg === 'C') outcome = await attempt(() => dbExecute(db, 'SELECT ? AS a', [7], 'bounded'));
 const elapsedMs = performance.now() - start;
 const before = performance.now();
-const nextRows = await dbExecute(db, 'SELECT 1 AS one');
+const nextRows = await dbExecute(db, 'SELECT 1 AS one', [], 'bounded');
 const nextMs = performance.now() - before;
 console.log(JSON.stringify({ outcome, elapsedMs, nextMs, nextRows }));
 await closePools();

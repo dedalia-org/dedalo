@@ -45,7 +45,7 @@ import { validateTableName, validateColumnName } from '../db/query-builder';
 import { parseJsonStrings } from '../utils/parse-json';
 import { ValidationError, isNoSuchTableError, isRequestStop } from '../errors';
 import { COLUMNS, PUBLICATION_SCHEMA_TABLE, PUBLICATION_SCHEMA_ID, MAX_RESOLVE_DEPTH, MAX_RESOLVE_ROWS, MAX_RESOLVE_ROWS_PER_ID, MAX_RESOLVE_KEYS } from '../constants';
-import { columnIsRecordKey, tableExists } from './schema.service';
+import { columnIsRecordKey, tableColumnNames, tableExists } from './schema.service';
 import { TTLCache } from '../db/schema-cache';
 import type { DbRow } from '../db/types';
 
@@ -78,7 +78,7 @@ export async function getPublicationSchema(db: string): Promise<InverseRelationM
   const sql = `SELECT data FROM \`${PUBLICATION_SCHEMA_TABLE}\` WHERE id = ?`;
   let rows: DbRow[];
   try {
-    rows = await dbExecute<DbRow[]>(db, sql, [PUBLICATION_SCHEMA_ID]);
+    rows = await dbExecute<DbRow[]>(db, sql, [PUBLICATION_SCHEMA_ID], 'bounded'); // one row, by id
   } catch (error) {
     // errno 1146 (no such table): a publication written without a schema table (one
     // published before diffusion wrote it) is the same client-side 400 as an empty one.
@@ -501,7 +501,7 @@ async function fetchRowsByIds(
   // request's budget like every other (db/pool.ts → request-budget chargeResult).
   const rowLimit = params.length * MAX_RESOLVE_ROWS_PER_ID;
   const sql = `SELECT * FROM \`${table}\` WHERE \`${matchColumn}\` IN (${placeholders}) LIMIT ${rowLimit}`;
-  const rows = await dbExecute<DbRow[]>(db, sql, params);
+  const rows = await dbExecute<DbRow[]>(db, sql, params, { columns: await tableColumnNames(db, table) });
   return parseJsonStrings(rows as Record<string, unknown>[]);
 }
 

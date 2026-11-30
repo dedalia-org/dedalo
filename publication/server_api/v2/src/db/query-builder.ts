@@ -66,6 +66,12 @@ export interface QueryOptions {
   limit?: number;
   offset?: number;
   withTotal?: boolean;
+  /**
+   * The table's columns, in order (schema.service tableColumnNames): the projection of the
+   * `SELECT *` this builds when `fields` is absent, which the pool measures before the read
+   * is sent (db/pool.ts ReadDeclaration, W7 review #5).
+   */
+  tableColumns: readonly string[];
 }
 
 /**
@@ -84,7 +90,7 @@ export interface QueryOptions {
 export async function executeQuery<T extends TableRow = TableRow>(
   options: QueryOptions,
 ): Promise<{ rows: T[]; total?: number }> {
-  const { db, table, fields, conditions = [], order = [], limit, offset, withTotal = false } = options;
+  const { db, table, fields, conditions = [], order = [], limit, offset, withTotal = false, tableColumns } = options;
 
   validateTableName(table);
 
@@ -132,7 +138,7 @@ export async function executeQuery<T extends TableRow = TableRow>(
   // `pagination.total`.
   const rows = boundedLimitValue === 0
     ? []
-    : await dbExecute<DbRow[]>(db, sql, params);
+    : await dbExecute<DbRow[]>(db, sql, params, { columns: fields && fields.length > 0 ? fields : tableColumns });
 
   let total: number | undefined;
   if (withTotal) {
@@ -143,7 +149,7 @@ export async function executeQuery<T extends TableRow = TableRow>(
     if (whereSql) {
       countSql += ` WHERE ${whereSql}`;
     }
-    const countRows = await dbExecute<DbRow[]>(db, countSql, whereParams);
+    const countRows = await dbExecute<DbRow[]>(db, countSql, whereParams, 'bounded');
     total = (countRows as Array<{ total: number }>)[0]?.total ?? 0;
   }
 

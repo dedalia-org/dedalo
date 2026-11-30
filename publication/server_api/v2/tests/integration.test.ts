@@ -149,11 +149,17 @@ async function mockDbExecute(_db: string, sql: string, params: unknown[] = []): 
     if (!/SELECT term_id, term, indexation FROM/.test(s)) {
       throw new Error("Unknown column 't.indexation' in 'where clause'");
     }
-    // Each candidate carries its indexation, as the real UNION does. The last three are the
-    // RCX-264 traps a %…%-spanning LIKE accepted: section_id and tag_id true of DIFFERENT
-    // locators, the right tag on another component, the right tag in another section_tipo.
+    // The exact match runs IN MariaDB (JSON_TABLE, W7 review #7) — its semantics are gated on
+    // the real server (test/unit/publication_api_v2_result_bounds_native.test.ts, leg T). This
+    // mock answers what that statement answers for the bound key, so the ROUTE wiring is
+    // what is tested here: params [like, section_id, component_tipo, tag_id, section_tipo?].
+    if (!s.includes('JSON_TABLE')) throw new Error('the terms lookup must match in SQL (JSON_TABLE)');
     const at = (section_tipo: string, section_id: string, component_tipo: string, tag_id: string) =>
       ({ section_tipo, section_id, component_tipo, tag_id });
+    const [, sectionId, componentTipo, tagId, sectionTipo] = params as string[];
+    const matches = (l: ReturnType<typeof at>) =>
+      l.section_id === sectionId && l.component_tipo === componentTipo && l.tag_id === tagId
+      && (sectionTipo === undefined || l.section_tipo === sectionTipo);
     return [
       { term_id: 'ts_themes_1', term: 'guerra civil', indexation: JSON.stringify([at('oh1', '1', 'rsc36', '3')]) },
       {
@@ -164,7 +170,9 @@ async function mockDbExecute(_db: string, sql: string, params: unknown[] = []): 
       { term_id: 'ts_span_7', term: 'spanning', indexation: JSON.stringify([at('oh1', '1', 'rsc36', '1'), at('oh1', '9', 'rsc36', '3')]) },
       { term_id: 'ts_component_8', term: 'other component', indexation: JSON.stringify([at('oh1', '1', 'rsc99', '3')]) },
       { term_id: 'ts_tipo_9', term: 'other section', indexation: JSON.stringify([at('zz1', '1', 'rsc36', '3')]) },
-    ];
+    ]
+      .filter(row => (JSON.parse(row.indexation) as ReturnType<typeof at>[]).some(matches))
+      .map(({ term_id, term }) => ({ term_id, term }));
   }
   if (s.includes('publication_schema')) {
     if (schemaRefusal !== null) throw schemaRefusal;
@@ -935,6 +943,8 @@ describe('highlighting is decoration: a long token never fails a matching search
   });
 });
 
+// The match itself runs in MariaDB and is gated there (publication_api_v2_result_bounds_native,
+// leg T); these legs pin the route's wiring of the key (section_tipo included) to the statement.
 describe('av-indexation terms match ONE locator, on every key (RCX-264)', () => {
   const termIds = (body: any) => body.data.terms.map((t: { term_id: string }) => t.term_id).sort();
 

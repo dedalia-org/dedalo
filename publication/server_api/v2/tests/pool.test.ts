@@ -120,7 +120,7 @@ describe('pool lifecycle (no database required)', () => {
 
   test('dbExecute routes through the allowlist and normalizes whatever comes back', async () => {
     // Refused before any socket: the allowlist guards this door too, not just getPool.
-    await expect(dbExecute('mysql', 'SELECT 1')).rejects.toThrow(NotFoundError);
+    await expect(dbExecute('mysql', 'SELECT 1', [], 'bounded')).rejects.toThrow(NotFoundError);
 
     // For a CONFIGURED database the outcome depends on whether a server is listening,
     // and this suite must assert the same thing either way — that is the whole point of
@@ -128,7 +128,7 @@ describe('pool lifecycle (no database required)', () => {
     // settles (no hang), and on success every value is already JSON-shaped, never a Date.
     // Locally this rejects with "Access denied", on a bare CI runner with ECONNREFUSED,
     // and on a fully provisioned box it resolves — all three are a pass, none is a skip.
-    const outcome = await dbExecute(dbNames[0], 'SELECT 1 AS x').then(
+    const outcome = await dbExecute(dbNames[0], 'SELECT 1 AS x', [], 'bounded').then(
       rows => ({ ok: true as const, rows }),
       error => ({ ok: false as const, error }),
     );

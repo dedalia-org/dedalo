@@ -53,11 +53,15 @@ async function fetchAllTables(db: string): Promise<TableInfo[]> {
   const tables = await dbExecute<DbRow[]>(
     db,
     `SELECT TABLE_NAME, TABLE_ROWS FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = DATABASE() ORDER BY TABLE_NAME`,
+    [],
+    'bounded',
   );
 
   const allColumns = await dbExecute<DbRow[]>(
     db,
     `SELECT TABLE_NAME, COLUMN_NAME, DATA_TYPE FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() ORDER BY TABLE_NAME, ORDINAL_POSITION`,
+    [],
+    'bounded',
   );
 
   const columnsByTable = new Map<string, ColumnInfo[]>();
@@ -107,6 +111,7 @@ async function fetchTableColumns(db: string, table: string): Promise<ColumnInfo[
     db,
     `SELECT COLUMN_NAME, DATA_TYPE FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION`,
     [table],
+    'bounded',
   );
   return (columns as Array<{ COLUMN_NAME: string; DATA_TYPE: string }>).map(
     row => ({ name: row.COLUMN_NAME, type: row.DATA_TYPE }),
@@ -122,7 +127,7 @@ async function fetchTableColumns(db: string, table: string): Promise<ColumnInfo[
 export async function getTable(db: string, table: string): Promise<TableInfo> {
   const columns = await getTableColumns(db, table);
   return tableCache.getOrFill(`${db}:${table}`, async () => {
-    const countRows = await dbExecute<DbRow[]>(db, `SELECT COUNT(*) as total FROM \`${table}\``);
+    const countRows = await dbExecute<DbRow[]>(db, `SELECT COUNT(*) as total FROM \`${table}\``, [], 'bounded');
     const total = (countRows as Array<{ total: number }>)[0]?.total ?? 0;
     return { name: table, columns, row_count: total };
   });
@@ -135,6 +140,15 @@ export async function getTable(db: string, table: string): Promise<TableInfo> {
  */
 export async function assertTableExists(db: string, table: string): Promise<void> {
   await getTableColumns(db, table);
+}
+
+/**
+ * The table's column names, in order — the projection of a `SELECT *` row read, which
+ * db/pool.ts needs to measure that read before it is sent (W7 review #5). The same cached
+ * existence lookup (an unknown table is the NotFoundError).
+ */
+export async function tableColumnNames(db: string, table: string): Promise<string[]> {
+  return (await getTableColumns(db, table)).map(column => column.name);
 }
 
 /** Whether the table exists — the same cached lookup, answered instead of thrown. */
@@ -183,6 +197,7 @@ async function fetchRecordKeys(db: string, table: string): Promise<string[]> {
     db,
     `SELECT INDEX_NAME, COLUMN_NAME FROM INFORMATION_SCHEMA.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND NON_UNIQUE = 0`,
     [table],
+    'bounded',
   );
   const columnsByIndex = new Map<string, string[]>();
   for (const row of rows as Array<{ INDEX_NAME: string; COLUMN_NAME: string }>) {

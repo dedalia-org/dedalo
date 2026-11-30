@@ -108,6 +108,24 @@ export function chargeResult(rows: readonly Record<string, unknown>[]): void {
   if (resultBudgetSpent(budget)) throw resultTooLarge(budget);
 }
 
+/** Whether a request budget is open (a served request; nothing is charged outside one). */
+export function insideRequestBudget(): boolean {
+  return budgetStore.getStore() !== undefined;
+}
+
+/**
+ * Refuse a read BEFORE it is sent when what it would return — measured by the database
+ * (db/result-probe.ts) — would carry the request past its result budget (W7 review #5).
+ * The same 413 chargeResult raises, without reading a row. A no-op outside a scope.
+ */
+export function refuseResultBeyondBudget(probed: { rows: number; bytes: number }): void {
+  const budget = budgetStore.getStore();
+  if (!budget) return;
+  if (budget.rows + probed.rows > budget.limits.rows || budget.bytes + probed.bytes > budget.limits.bytes) {
+    throw resultTooLarge(budget);
+  }
+}
+
 function resultBudgetSpent(budget: RequestBudget): boolean {
   return budget.rows > budget.limits.rows || budget.bytes > budget.limits.bytes;
 }

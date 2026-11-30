@@ -21,6 +21,7 @@ import {
 	MAX_ROWS_PER_REQUEST,
 } from '../src/constants';
 import { __setTestDbExecute, dbExecute } from '../src/db/pool';
+import { PROBE_ALIAS } from '../src/db/result-probe';
 import type { DbRow } from '../src/db/types';
 import { isRequestStop, NotFoundError, ResponseTooLargeError } from '../src/errors';
 import {
@@ -56,6 +57,9 @@ const COLUMNS_OF: Record<string, string[]> = {
 	big: ['section_id', 'lang', 'flag', 'term_key', 'title'],
 	src: ['section_id', 'lang', 'rel', 'transcription'],
 };
+
+/** The read of `src` rows the chokepoint tests send (its projection: every column). */
+const SRC_READ = { columns: COLUMNS_OF.src as string[] };
 
 const statements: string[] = [];
 
@@ -165,7 +169,7 @@ describe('the result budget (RCX-118): rows and bytes, charged where they are re
 
 	test('every result set is charged through dbExecute — the one chokepoint', async () => {
 		await withRequestBudget(async () => {
-			await dbExecute(DB, 'SELECT * FROM `src` LIMIT ? OFFSET ?', [3, 0]);
+			await dbExecute(DB, 'SELECT * FROM `src` LIMIT ? OFFSET ?', [3, 0], SRC_READ);
 			expect(currentResultSpent()).toEqual({
 				rows: 3,
 				bytes: estimateResultBytes(srcRows.slice(0, 3)),
@@ -180,9 +184,9 @@ describe('the result budget (RCX-118): rows and bytes, charged where they are re
 					ResponseTooLargeError,
 				);
 				statements.length = 0;
-				await expect(dbExecute(DB, 'SELECT * FROM `src` LIMIT ? OFFSET ?', [3, 0])).rejects.toThrow(
-					ResponseTooLargeError,
-				);
+				await expect(
+					dbExecute(DB, 'SELECT * FROM `src` LIMIT ? OFFSET ?', [3, 0], SRC_READ),
+				).rejects.toThrow(ResponseTooLargeError);
 				expect(statements).toEqual([]);
 			},
 			500,
@@ -207,6 +211,44 @@ describe('an oversized page is refused through the real chain, not materialised 
 		expect(res.headers.get('content-type')).toContain('application/problem+json');
 		const body = (await res.json()) as { type: string };
 		expect(body.type).toEndWith('/response-too-large');
+	});
+
+	test('W7 #5: the oversized read is NEVER SENT — only its size probe reaches the database', async () => {
+		// The seam answers probes itself here ({ probes: true }), measuring the statement inside
+		// the probe the way MariaDB would, and records every statement that arrived.
+		const sent: string[] = [];
+		const probeOf = new RegExp(
+			`^SELECT COUNT\\(\\*\\) AS probe_rows, .* FROM \\((.*)\\) AS ${PROBE_ALIAS}$`,
+			's',
+		);
+		__setTestDbExecute(
+			async (db, sql, params) => {
+				sent.push(sql);
+				const inner = probeOf.exec(sql)?.[1];
+				if (inner === undefined) return seam(db, sql, params);
+				const rows = await seam(db, inner, params);
+				return [{ probe_rows: rows.length, probe_chars: estimateResultBytes(rows) }];
+			},
+			{ probes: true },
+		);
+		try {
+			const res = await get(`/${DB}/tables/src/records?limit=1000`);
+			expect(res.status).toBe(413);
+			const probes = sent.filter((sql) => sql.includes(PROBE_ALIAS));
+			const reads = sent.filter((sql) => /FROM `src`/.test(sql) && !sql.includes(PROBE_ALIAS));
+			expect(probes).toHaveLength(1);
+			expect(reads, 'the ~40 MB page was read before the 413').toEqual([]);
+
+			// Control: the same page projected to small columns is probed, fits, and is read.
+			sent.length = 0;
+			const small = await get(`/${DB}/tables/src/records?limit=1000&fields=section_id,lang`);
+			expect(small.status).toBe(200);
+			expect(
+				sent.filter((sql) => /FROM `src`/.test(sql) && !sql.includes(PROBE_ALIAS)),
+			).toHaveLength(1);
+		} finally {
+			__setTestDbExecute(seam);
+		}
 	});
 
 	test('the same page projected to small columns is served', async () => {

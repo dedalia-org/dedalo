@@ -26,7 +26,7 @@ import { NotFoundError, ValidationError, isMissingTableOrColumnError } from '../
 import { COLUMNS } from '../constants';
 import { extractFragments, extractPreviewFragments, pageAtPosition, timecodesAtPosition } from '../utils/fragments';
 import { resolveRelations, resolveInverseRelations, normalizeResolveRelations, normalizeResolveInverseRelations } from './resolve.service';
-import { assertTableExists, tableHasColumn } from './schema.service';
+import { assertTableExists, tableColumnNames, tableHasColumn } from './schema.service';
 import type { TextFragment, AvFragment, MediaInfo } from '../db/types';
 import type { DbRow } from '../db/types';
 import { clampLimit, clampOffset } from '../validators';
@@ -117,7 +117,9 @@ export async function fulltextSearch(
       ORDER BY relevance DESC
       LIMIT ? OFFSET ?
     `;
-    const result = await dbExecute<DbRow[]>(db, sql, [q, q, ...langParams, limit, offset])
+    const result = await dbExecute<DbRow[]>(db, sql, [q, q, ...langParams, limit, offset], {
+      columns: [...(await tableColumnNames(db, table)), 'relevance'],
+    })
       .catch(error => mapFulltextError(error, column));
 
     // Each hit is decorated with the passages that produced it. The excerpt window (320
@@ -152,7 +154,7 @@ export async function fulltextSearch(
       FROM \`${table}\`
       WHERE MATCH(${escapedCol}) AGAINST(? IN BOOLEAN MODE)${langClause}
     `;
-    const countRows = await dbExecute<DbRow[]>(db, countSql, [q, ...langParams])
+    const countRows = await dbExecute<DbRow[]>(db, countSql, [q, ...langParams], 'bounded')
       .catch(error => mapFulltextError(error, column));
     total = (countRows as Array<{ total: number }>)[0]?.total ?? 0;
   }
@@ -200,7 +202,7 @@ async function fetchRecordText(
   }
   sql += ' LIMIT 1';
 
-  const rows = await dbExecute<DbRow[]>(db, sql, params);
+  const rows = await dbExecute<DbRow[]>(db, sql, params, 'bounded'); // LIMIT 1
 
   if (rows.length === 0) {
     const langSuffix = lang ? ` (lang: ${lang})` : '';
@@ -287,7 +289,7 @@ export async function avFragments(
   }
   sql += ' LIMIT 1';
 
-  const rows = await dbExecute<DbRow[]>(db, sql, params).catch(error => {
+  const rows = await dbExecute<DbRow[]>(db, sql, params, 'bounded').catch(error => { // LIMIT 1
     if (isMissingTableOrColumnError(error)) {
       throw new ValidationError(
         `AV fragments are not available on this database: its "${avSchema.mediaTable}" table is missing or lacks the AV_* columns (${(error as Error).message})`,

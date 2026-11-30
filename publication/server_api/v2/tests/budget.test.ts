@@ -280,7 +280,7 @@ describe('the clamp backstop under the schemas (a caller with no schema at all)'
       seen.push(params);
       return stubRows(sql);
     });
-    await executeQuery({ db: dbNames[0], table: PROBE_TABLE, limit: 10_000_000, offset: -3 });
+    await executeQuery({ db: dbNames[0], table: PROBE_TABLE, tableColumns: ['section_id'], limit: 10_000_000, offset: -3 });
     expect(seen.length).toBe(1);
     expect(seen[0]).toEqual([MAX_LIMIT, 0]);
   });
@@ -338,8 +338,9 @@ describe('the per-request query budget (PUB-05: the product of the caps)', () =>
 
   test('every query charges through dbExecute — the one chokepoint', async () => {
     await withRequestBudget(async () => {
-      await executeQuery({ db: dbNames[0], table: PROBE_TABLE, limit: 10 });
-      expect(currentBudgetSpent()).toBe(1);
+      await executeQuery({ db: dbNames[0], table: PROBE_TABLE, tableColumns: ['section_id'], limit: 10 });
+      // The read and its result-size probe (db/result-probe.ts): two statements, both charged.
+      expect(currentBudgetSpent()).toBe(2);
     });
   });
 
@@ -347,7 +348,7 @@ describe('the per-request query budget (PUB-05: the product of the caps)', () =>
     const thrown = await withRequestBudget(async () => {
       try {
         for (let i = 0; i <= MAX_QUERIES_PER_REQUEST; i++) {
-          await executeQuery({ db: dbNames[0], table: PROBE_TABLE, limit: 1 });
+          await executeQuery({ db: dbNames[0], table: PROBE_TABLE, tableColumns: ['section_id'], limit: 1 });
         }
         return null;
       } catch (error) {

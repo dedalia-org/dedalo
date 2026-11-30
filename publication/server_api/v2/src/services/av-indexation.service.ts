@@ -31,6 +31,18 @@ import type { DbRow } from '../db/types';
 // published under other table/column names points them at its own. Every value is
 // boot-validated as a plain SQL identifier (src/config.ts), which is what makes it
 // safe to interpolate here — table names cannot be bound as parameters.
+/** The projection of the fragment read below, in its order (its aliases included). */
+const FRAGMENT_COLUMNS = [
+  COLUMNS.SECTION_ID,
+  COLUMNS.CODE,
+  COLUMNS.TITLE,
+  'transcription',
+  'video',
+  COLUMNS.IMAGE,
+  COLUMNS.NAME,
+  COLUMNS.SURNAME,
+];
+
 export async function getAvIndexationFragment(db: string, locator: Locator): Promise<AvIndexationFragment> {
   const { section_id, section_tipo, component_tipo, tag_id, tc_in = 0, tc_out = 0 } = locator;
 
@@ -50,7 +62,8 @@ export async function getAvIndexationFragment(db: string, locator: Locator): Pro
     WHERE i.${COLUMNS.SECTION_ID} = ?
   `;
 
-  const rows = await dbExecute<DbRow[]>(db, sql, [section_id]).catch(error => {
+  // A ROW READ (the transcription is the heavy column): measured before it is sent.
+  const rows = await dbExecute<DbRow[]>(db, sql, [section_id], { columns: FRAGMENT_COLUMNS }).catch(error => {
     if (isMissingTableOrColumnError(error)) {
       throw new ValidationError(
         `AV indexation is not available on this database: "${avSchema.table}", "${avSchema.mediaTable}" or "${avSchema.speakerTable}" is missing or lacks the AV_* columns (${(error as Error).message})`,
@@ -161,19 +174,75 @@ function stripMarkers(text: string): string {
 
 /** How many terms a fragment lists (the documented "up to 10"). */
 const MAX_TERMS = 10;
-/**
- * How many candidate rows the coarse LIKE pre-filter may hand to the exact match. A
- * candidate already names BOTH the section_id and the tag_id somewhere in its indexation,
- * so this is far above any real count; it bounds the rows one fragment request reads.
- */
-const MAX_TERM_CANDIDATES = 500;
 
 /** The locator keys a term's indexation must carry, in ONE locator object, to be listed. */
-interface TermLocatorKey {
+export interface TermLocatorKey {
   section_id: number;
   section_tipo?: string;
   component_tipo: string;
   tag_id: number;
+}
+
+/** A LIKE pattern that matches `text` literally (its `%`, `_` and `\` escaped). */
+function likeLiteral(text: string): string {
+  return text.replace(/[\\%_]/g, match => `\\${match}`);
+}
+
+/**
+ * The terms whose indexation carries the locator — the statement, built from the thesaurus
+ * tables and the key (W7 review #7, RCX-264).
+ *
+ * The match is EXACT and IN SQL: JSON_TABLE unpacks each indexation array into one row per
+ * locator, and a term is listed only when ONE locator carries the section_id, the
+ * component_tipo, the tag_id (and the section_tipo, when given) at once. Every key compares
+ * as TEXT (a VARCHAR path), since diffusion writes ids as JSON strings ("5") and an older
+ * publication may hold numbers. A cell that is not a JSON array (unparseable, an object,
+ * NULL) unpacks to nothing. Only term_id and term come back, at most MAX_TERMS of them — a
+ * popular term's multi-megabyte indexation never leaves the database, and no candidate cap
+ * can drop a term that really indexes the locator.
+ *
+ * The LIKE on the quoted component_tipo is a cheap PRE-filter only (form-agnostic: a tipo is
+ * always a JSON string); the JSON_TABLE match decides.
+ */
+export function termsForLocatorSql(
+  thesaurusTables: readonly string[],
+  key: TermLocatorKey,
+): { sql: string; params: string[] } | null {
+  if (thesaurusTables.length === 0) return null;
+  const union = thesaurusTables
+    .map(table => `SELECT term_id, term, indexation FROM ${table}`)
+    .join('\n        UNION ALL\n        ');
+  const params = [
+    `%${likeLiteral(JSON.stringify(key.component_tipo))}%`,
+    String(key.section_id),
+    key.component_tipo,
+    String(key.tag_id),
+  ];
+  let sectionTipoClause = '';
+  if (key.section_tipo !== undefined) {
+    sectionTipoClause = ' AND loc.section_tipo = ?';
+    params.push(key.section_tipo);
+  }
+  const sql = `
+      SELECT DISTINCT t.term_id, t.term
+      FROM (
+        ${union}
+      ) t,
+      JSON_TABLE(
+        IF(JSON_VALID(t.indexation) AND JSON_TYPE(t.indexation) = 'ARRAY', t.indexation, '[]'),
+        '$[*]' COLUMNS (
+          section_id VARCHAR(255) PATH '$.section_id',
+          section_tipo VARCHAR(255) PATH '$.section_tipo',
+          component_tipo VARCHAR(255) PATH '$.component_tipo',
+          tag_id VARCHAR(255) PATH '$.tag_id'
+        )
+      ) AS loc
+      WHERE t.indexation LIKE ?
+        AND loc.section_id = ? AND loc.component_tipo = ? AND loc.tag_id = ?${sectionTipoClause}
+      ORDER BY t.term_id
+      LIMIT ${MAX_TERMS}
+    `;
+  return { sql, params };
 }
 
 async function getTermsForLocator(
@@ -183,43 +252,26 @@ async function getTermsForLocator(
   const { section_id, section_tipo, component_tipo, tag_id } = locator;
   if (!component_tipo || !tag_id) return [];
 
-  // `indexation` must be selected by the UNION branches, not just filtered on:
-  // a derived table only has the columns it projects. (Before, the filter named
-  // t.indexation on a subquery that projected term_id/term only — every call
-  // raised "unknown column" and the catch below turned it into an empty list,
-  // so terms were ALWAYS empty.)
-  const union = avSchema.thesaurusTables
-    .map(table => `SELECT term_id, term, indexation FROM ${table}`)
-    .join('\n        UNION ALL\n        ');
-
-  if (union === '') return [];
-
-  // The two LIKEs are a coarse PRE-FILTER only (each a bound parameter, never SQL): they can
-  // be true of two DIFFERENT locators of one term, and know nothing of the component or the
-  // section_tipo (RCX-264 — a single %…%-spanning pattern listed terms indexing other
-  // fragments). The match itself is exact and app-side: indexesLocator below.
-  const sql = `
-      SELECT t.term_id, t.term, t.indexation
-      FROM (
-        ${union}
-      ) t
-      WHERE t.indexation LIKE ? AND t.indexation LIKE ?
-      LIMIT ${MAX_TERM_CANDIDATES}
-    `;
+  const statement = termsForLocatorSql(avSchema.thesaurusTables, {
+    section_id,
+    section_tipo,
+    component_tipo,
+    tag_id,
+  });
+  if (statement === null) return [];
 
   try {
-    const rows = await dbExecute<DbRow[]>(db, sql, [
-      `%"section_id":"${section_id}"%`,
-      `%"tag_id":"${tag_id}"%`,
-    ]);
-    return termsIndexing(rows as unknown as TermRow[], { section_id, section_tipo, component_tipo, tag_id });
+    // 'bounded': at most MAX_TERMS rows of two short columns (term_id, term).
+    const rows = await dbExecute<DbRow[]>(db, statement.sql, statement.params, 'bounded');
+    return oncePerTerm(rows as unknown as Array<{ term_id: string; term: string }>);
   } catch (error) {
     // A request stop (budget 429 / statement time limit 504) is not a missing thesaurus:
     // serving the fragment without terms would turn it into a silent 200.
     if (isRequestStop(error)) throw error;
     // Best-effort by contract: a publication need not have thesaurus tables at
     // all, and a fragment is still worth serving without its terms. Report it —
-    // a silent empty list is exactly how the bug above survived.
+    // a silent empty list is exactly how an earlier bug (every lookup failing on an
+    // unknown column, terms ALWAYS empty) survived.
     console.warn(
       `[av-indexation] terms lookup failed for section_id ${section_id} (serving fragment without terms):`,
       error instanceof Error ? error.message : error,
@@ -228,64 +280,11 @@ async function getTermsForLocator(
   }
 }
 
-interface TermRow {
-  term_id: string;
-  term: string;
-  indexation: unknown;
-}
-
-/** The candidates whose indexation carries the locator, once per term, at most MAX_TERMS. */
-function termsIndexing(rows: TermRow[], key: TermLocatorKey): Array<{ term_id: string; term: string }> {
+/** Once per term_id (a term id published in two thesaurus tables is one term). */
+function oncePerTerm(rows: Array<{ term_id: string; term: string }>): Array<{ term_id: string; term: string }> {
   const terms = new Map<string, { term_id: string; term: string }>();
   for (const row of rows) {
-    if (terms.size >= MAX_TERMS) break;
-    if (!terms.has(row.term_id) && indexesLocator(row.indexation, key)) {
-      terms.set(row.term_id, { term_id: row.term_id, term: row.term });
-    }
+    if (!terms.has(row.term_id)) terms.set(row.term_id, { term_id: row.term_id, term: row.term });
   }
   return [...terms.values()];
-}
-
-/**
- * Whether ONE locator of an indexation array carries every key at once. Published data is
- * not trusted to be well formed: an unparseable cell or a non-object entry simply matches
- * nothing. Values compare as text, since diffusion writes ids as JSON strings ("5") and an
- * older publication may hold numbers.
- */
-function indexesLocator(indexation: unknown, key: TermLocatorKey): boolean {
-  const locators = parseIndexation(indexation);
-  return locators.some(locator => locatorMatches(locator, key));
-}
-
-function parseIndexation(indexation: unknown): unknown[] {
-  if (Array.isArray(indexation)) return indexation;
-  if (typeof indexation !== 'string') return [];
-  try {
-    const parsed: unknown = JSON.parse(indexation);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
-
-function locatorMatches(locator: unknown, key: TermLocatorKey): boolean {
-  if (typeof locator !== 'object' || locator === null) return false;
-  const loc = locator as Record<string, unknown>;
-  return requiredKeys(key).every(([name, expected]) => sameText(loc[name], expected));
-}
-
-/** The keys a locator must carry: always id, component and tag; the section_tipo when given. */
-function requiredKeys(key: TermLocatorKey): Array<[string, string | number]> {
-  const keys: Array<[string, string | number]> = [
-    ['section_id', key.section_id],
-    ['component_tipo', key.component_tipo],
-    ['tag_id', key.tag_id],
-  ];
-  if (key.section_tipo !== undefined) keys.push(['section_tipo', key.section_tipo]);
-  return keys;
-}
-
-function sameText(value: unknown, expected: string | number): boolean {
-  if (typeof value !== 'string' && typeof value !== 'number') return false;
-  return String(value) === String(expected);
 }

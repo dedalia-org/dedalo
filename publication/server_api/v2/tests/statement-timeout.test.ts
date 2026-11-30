@@ -102,7 +102,7 @@ describe('dbExecute — the limit each statement is sent with', () => {
 	test('outside a request (a script, the MCP endpoint): DB_STATEMENT_TIMEOUT_MS', async () => {
 		config.DB_STATEMENT_TIMEOUT_MS = 4321;
 		const limits = recordLimits();
-		await dbExecute(DB, 'SELECT 1');
+		await dbExecute(DB, 'SELECT 1', [], 'bounded');
 		expect(limits).toEqual([4321]);
 	});
 
@@ -111,9 +111,9 @@ describe('dbExecute — the limit each statement is sent with', () => {
 		config.DB_STATEMENT_TIMEOUT_MS = 10000;
 		const limits = recordLimits();
 		await raceWithTimeout(new Request('http://localhost/x'), async () => {
-			await dbExecute(DB, 'SELECT 1');
+			await dbExecute(DB, 'SELECT 1', [], 'bounded');
 			await Bun.sleep(200);
-			await dbExecute(DB, 'SELECT 2');
+			await dbExecute(DB, 'SELECT 2', [], 'bounded');
 			return new Response('ok');
 		});
 		expect(limits).toHaveLength(2);
@@ -134,10 +134,10 @@ describe('dbExecute — the limit each statement is sent with', () => {
 			finished = resolve;
 		});
 		const response = raceWithTimeout(new Request('http://localhost/x'), async () => {
-			await dbExecute(DB, 'SELECT 1');
+			await dbExecute(DB, 'SELECT 1', [], 'bounded');
 			await Bun.sleep(120);
 			try {
-				await dbExecute(DB, 'SELECT 2');
+				await dbExecute(DB, 'SELECT 2', [], 'bounded');
 				late = 'sent';
 			} catch (error) {
 				late = error;
@@ -160,7 +160,7 @@ describe('dbExecute — the limit each statement is sent with', () => {
 		const req = new Request(`http://localhost:3100${config.BASE_PATH}${config.MCP_PATH}`);
 		await raceWithTimeout(req, async () => {
 			await Bun.sleep(40);
-			await dbExecute(DB, 'SELECT 1');
+			await dbExecute(DB, 'SELECT 1', [], 'bounded');
 			return new Response('stream');
 		});
 		expect(limits).toEqual([7000]);
@@ -171,7 +171,7 @@ describe('dbExecute — the limit each statement is sent with', () => {
 		config.DB_STATEMENT_TIMEOUT_MS = 0;
 		const limits = recordLimits();
 		await raceWithTimeout(new Request('http://localhost/x'), async () => {
-			await dbExecute(DB, 'SELECT 1');
+			await dbExecute(DB, 'SELECT 1', [], 'bounded');
 			return new Response('ok');
 		});
 		expect(limits).toEqual([null]);

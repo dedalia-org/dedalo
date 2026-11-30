@@ -28,7 +28,7 @@ export async function handleHealth(_req: Request): Promise<Response> {
   // operator needs to know WHICH database is down.
   await Promise.all(dbNames.map(async (db) => {
     try {
-      await dbExecute(db, 'SELECT 1', []);
+      await dbExecute(db, 'SELECT 1', [], 'bounded');
       databases[db] = 'connected';
     } catch {
       databases[db] = 'error';
