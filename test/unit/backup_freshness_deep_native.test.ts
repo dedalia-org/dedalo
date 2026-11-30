@@ -237,7 +237,11 @@ function byId(checks: StatusCheck[], id: string): StatusCheck {
 describe.if(REAL_BYTES_READY)('OPS-1: freshness asks the deep question', () => {
 	test('A — a real 60% cut is NOT a fresh backup, and the unwaived update refuses', async () => {
 		const dir = freshDir('A_truncated');
-		const cut = placeTruncated(dir, 'died-at-60.custom.backup', 60);
+		const cut = placeTruncated(
+			dir,
+			`20260101_000000.${config.db.database}.died-at-60.custom.backup`,
+			60,
+		);
 
 		const answer = await freshness(dir);
 		// THE FINDING: the cheap `--list` pass accepted this file as a restore point.
@@ -256,7 +260,11 @@ describe.if(REAL_BYTES_READY)('OPS-1: freshness asks the deep question', () => {
 		// Field installs carry sidecars the HEAD engine wrote; a TOC verdict is
 		// blind to truncation, so it must be re-verified, never trusted.
 		const dir = freshDir('B_legacy_sidecar');
-		const cut = placeTruncated(dir, 'died-at-60.custom.backup', 60);
+		const cut = placeTruncated(
+			dir,
+			`20260101_000000.${config.db.database}.died-at-60.custom.backup`,
+			60,
+		);
 		const stats = statSync(cut);
 		writeFileSync(
 			`${cut}.verified`,
@@ -280,7 +288,11 @@ describe.if(REAL_BYTES_READY)('OPS-1: freshness asks the deep question', () => {
 		// reaches the process holding the stderr pipe.
 		const sleeper = script('sleeping_restore.sh', 'exec sleep 5');
 		const dir = freshDir('C_timeout');
-		const path = placeComplete(dir, 'complete.custom.backup', 60);
+		const path = placeComplete(
+			dir,
+			`20260101_000000.${config.db.database}.complete.custom.backup`,
+			60,
+		);
 
 		const started = performance.now();
 		const verdict = await verify(path, { pgRestoreBin: sleeper, budgetMs: 200 });
@@ -310,7 +322,11 @@ describe.if(REAL_BYTES_READY)('OPS-1: freshness asks the deep question', () => {
 
 	test('D (control) — a complete archive is verified_deep once, then answered from the sidecar', async () => {
 		const dir = freshDir('D_control');
-		const path = placeComplete(dir, 'complete.custom.backup', 60);
+		const path = placeComplete(
+			dir,
+			`20260101_000000.${config.db.database}.complete.custom.backup`,
+			60,
+		);
 		const restore = countingRestore('D_restore.sh');
 
 		const first = await freshness(dir, { pgRestoreBin: restore.bin });
@@ -332,7 +348,7 @@ describe.if(REAL_BYTES_READY)('OPS-1: freshness asks the deep question', () => {
 
 	test('E — two concurrent cold askers share ONE full read', async () => {
 		const dir = freshDir('E_single_flight');
-		placeComplete(dir, 'complete.custom.backup', 60);
+		placeComplete(dir, `20260101_000000.${config.db.database}.complete.custom.backup`, 60);
 		// A little latency so the two askers genuinely overlap.
 		const log = join(scratch, 'E_restore.argv');
 		const bin = script(
@@ -353,7 +369,11 @@ describe.if(REAL_BYTES_READY)('OPS-1: freshness asks the deep question', () => {
 		// Part 1: the verifier itself is asynchronous. A synchronous spawn blocks
 		// the loop for the whole read, so no interval can tick during it.
 		const dir = freshDir('F_async');
-		const path = placeComplete(dir, 'complete.custom.backup', 60);
+		const path = placeComplete(
+			dir,
+			`20260101_000000.${config.db.database}.complete.custom.backup`,
+			60,
+		);
 		const slow = blockingRestore('F_restore_1.sh');
 		let ticks = 0;
 		const ticker = setInterval(() => {
@@ -372,7 +392,11 @@ describe.if(REAL_BYTES_READY)('OPS-1: freshness asks the deep question', () => {
 
 		// Part 2: the HTTP door waits a bounded time and says so.
 		const dir2 = freshDir('F_within');
-		const path2 = placeComplete(dir2, 'complete.custom.backup', 60);
+		const path2 = placeComplete(
+			dir2,
+			`20260101_000000.${config.db.database}.complete.custom.backup`,
+			60,
+		);
 		const slow2 = blockingRestore('F_restore_2.sh', 10);
 		let ticks2 = 0;
 		const ticker2 = setInterval(() => {
@@ -402,9 +426,13 @@ describe.if(REAL_BYTES_READY)('OPS-1: freshness asks the deep question', () => {
 	test('G — at most 3 candidates are read; a clean 5th never rescues the directory', async () => {
 		const dir = freshDir('G_cap');
 		for (const minutes of [10, 20, 30, 40]) {
-			placeTruncated(dir, `cut-${minutes}.custom.backup`, minutes);
+			placeTruncated(
+				dir,
+				`20260101_000000.${config.db.database}.cut-${minutes}.custom.backup`,
+				minutes,
+			);
 		}
-		placeComplete(dir, 'older-clean.custom.backup', 60);
+		placeComplete(dir, `20260101_000000.${config.db.database}.older-clean.custom.backup`, 60);
 		const restore = countingRestore('G_restore.sh');
 
 		const answer = await freshness(dir, { pgRestoreBin: restore.bin });
@@ -414,10 +442,38 @@ describe.if(REAL_BYTES_READY)('OPS-1: freshness asks the deep question', () => {
 		expect(fullReads(restore.log)).toBeLessThanOrEqual(3);
 	});
 
+	test("P — RCX-141: another database's fresh, PROVEN dump is not this database's restore point", async () => {
+		const dir = freshDir('P_other_database');
+		// A complete archive, ten minutes old — named for another catalogue, and one
+		// named for no database at all: neither restores THIS database.
+		placeComplete(dir, '20260101_000000.otherdb.postgresql_nightly.custom.backup', 10);
+		placeComplete(dir, 'hand-copied.custom.backup', 10);
+		const answer = await freshness(dir);
+		expect(answer.verdict).toBeNull();
+		expect(answer.rejected).toEqual([]);
+		const refused = await refusalOf(requireFresh(dir));
+		expect(refused.code).toBe('update.refused');
+		// CONTROL: the same bytes under this database's name are a restore point.
+		const own = placeComplete(
+			dir,
+			`20260101_000000.${config.db.database}.postgresql_nightly.custom.backup`,
+			10,
+		);
+		expect((await freshness(dir)).verdict?.filePath).toBe(own);
+	});
+
 	test('H — a truncated newest dump falls through to the older clean one', async () => {
 		const dir = freshDir('H_fallthrough');
-		const cut = placeTruncated(dir, 'newest-cut.custom.backup', 10);
-		const clean = placeComplete(dir, 'older-clean.custom.backup', 60);
+		const cut = placeTruncated(
+			dir,
+			`20260101_000000.${config.db.database}.newest-cut.custom.backup`,
+			10,
+		);
+		const clean = placeComplete(
+			dir,
+			`20260101_000000.${config.db.database}.older-clean.custom.backup`,
+			60,
+		);
 
 		const answer = await freshness(dir);
 		expect(answer.rejected[0]?.filePath).toBe(cut);
@@ -429,7 +485,11 @@ describe.if(REAL_BYTES_READY)('OPS-1: freshness asks the deep question', () => {
 
 	test('I — a file that grew during its full read is in_progress and never cached', async () => {
 		const dir = freshDir('I_moved');
-		const path = placeComplete(dir, 'growing.custom.backup', 10);
+		const path = placeComplete(
+			dir,
+			`20260101_000000.${config.db.database}.growing.custom.backup`,
+			10,
+		);
 		// Appends one byte to the archive only for the FULL read, then reads it.
 		const bin = script(
 			'I_restore.sh',
@@ -448,7 +508,11 @@ describe.if(REAL_BYTES_READY)('OPS-1: freshness asks the deep question', () => {
 		// so deleting the full-stage branch left every gate green — and a good,
 		// slow-to-read backup was then cached as `truncated` and retired.
 		const dir = freshDir('K_full_timeout');
-		const path = placeComplete(dir, 'complete.custom.backup', 60);
+		const path = placeComplete(
+			dir,
+			`20260101_000000.${config.db.database}.complete.custom.backup`,
+			60,
+		);
 		const log = join(scratch, 'K_restore.argv');
 		const bin = script(
 			'K_restore.sh',
@@ -474,7 +538,7 @@ describe.if(REAL_BYTES_READY)('OPS-1: freshness asks the deep question', () => {
 		// wait and passed on `pending` lets an unwaived update proceed over a cold,
 		// multi-GB truncated dump as soon as the wait is lost.
 		const dir = freshDir('L_settled');
-		placeTruncated(dir, 'died-at-60.custom.backup', 60);
+		placeTruncated(dir, `20260101_000000.${config.db.database}.died-at-60.custom.backup`, 60);
 		const slow = blockingRestore('L_restore.sh', 10);
 		const releaser = setTimeout(slow.release, 300);
 		const started = performance.now();
@@ -513,8 +577,8 @@ describe.if(REAL_BYTES_READY)('OPS-1: freshness asks the deep question', () => {
 		);
 		const one = freshDir('M_one');
 		const two = freshDir('M_two');
-		placeComplete(one, 'complete.custom.backup', 60);
-		placeComplete(two, 'complete.custom.backup', 60);
+		placeComplete(one, `20260101_000000.${config.db.database}.complete.custom.backup`, 60);
+		placeComplete(two, `20260101_000000.${config.db.database}.complete.custom.backup`, 60);
 
 		const [a, b] = await Promise.all([
 			freshness(one, { pgRestoreBin: bin }),
@@ -535,7 +599,7 @@ describe('OPS-2 review: our suffix is our grammar', () => {
 		// proceeded with no restorable dump. The format degradation is for names we
 		// never claimed; `.custom.backup` is always `pg_dump -F c`.
 		const dir = freshDir('N_zero_filled');
-		const path = join(dir, 'crash-zeros.custom.backup');
+		const path = join(dir, `20260101_000000.${config.db.database}.crash-zeros.custom.backup`);
 		writeFileSync(path, Buffer.alloc(64 * 1024));
 		ageMinutes(path, 20);
 
@@ -552,7 +616,7 @@ describe('OPS-2 review: our suffix is our grammar', () => {
 		// CONTROL: the same foreign bytes under a name we never claimed keep the
 		// degradation (counted, unproven).
 		const foreignDir = freshDir('N_foreign_name');
-		const foreign = join(foreignDir, 'plain-sql.backup');
+		const foreign = join(foreignDir, `20260101_000000.${config.db.database}.plain-sql.backup`);
 		writeFileSync(foreign, '-- PostgreSQL database dump\n');
 		ageMinutes(foreign, 20);
 		const degraded = await verify(foreign, {});
@@ -596,7 +660,7 @@ describe('OPS-1: the verify budget scales with size', () => {
 		// Outcome, not arithmetic: with an unclamped 3e9 ms timer the read was
 		// SIGKILLed after ~1 ms and every verify became `unverifiable_timeout`.
 		const dir = freshDir('J2_overflow');
-		const path = join(dir, 'foreign-plain.backup');
+		const path = join(dir, `20260101_000000.${config.db.database}.foreign-plain.backup`);
 		writeFileSync(path, 'PGDMP');
 		ageMinutes(path, 20);
 		const bin = script('J2_restore.sh', 'sleep 0.2\nexit 1');
@@ -611,7 +675,7 @@ describe('OPS-1: the verify budget scales with size', () => {
 		// carried the budget it ran under. A SPARSE multi-GiB archive (magic, then a
 		// hole) makes the size-scaled value differ from the 60 s floor.
 		const dir = freshDir('J3_default_budget');
-		const path = join(dir, 'large.custom.backup');
+		const path = join(dir, `20260101_000000.${config.db.database}.large.custom.backup`);
 		const fd = openSync(path, 'w');
 		try {
 			writeSync(fd, 'PGDMP');
@@ -661,7 +725,11 @@ describe.if(REAL_BYTES_READY)('OPS-1: the HTTP surfaces wait a bounded time', ()
 			'function',
 		);
 		const dir = freshDir('panel');
-		const cut = placeTruncated(dir, 'died-at-60.custom.backup', 60);
+		const cut = placeTruncated(
+			dir,
+			`20260101_000000.${config.db.database}.died-at-60.custom.backup`,
+			60,
+		);
 		const slow = blockingRestore('panel_restore.sh', 10);
 		const panel = (waitMs: number) =>
 			Promise.resolve(
@@ -690,7 +758,11 @@ describe.if(REAL_BYTES_READY)('OPS-1: the HTTP surfaces wait a bounded time', ()
 
 	test('Warn path — a fourth sentence while pending; the three settled sentences are byte-frozen', async () => {
 		const dir = freshDir('warn_pending');
-		const cut = placeTruncated(dir, 'died-at-60.custom.backup', 60);
+		const cut = placeTruncated(
+			dir,
+			`20260101_000000.${config.db.database}.died-at-60.custom.backup`,
+			60,
+		);
 		const slow = blockingRestore('warn_restore.sh', 10);
 
 		const pending = await warningsWithin(50, dir, { pgRestoreBin: slow.bin });
@@ -712,13 +784,17 @@ describe.if(REAL_BYTES_READY)('OPS-1: the HTTP surfaces wait a bounded time', ()
 
 		const staleDir = freshDir('warn_stale');
 		const range = config.ops.backupTimeRangeHours;
-		placeComplete(staleDir, 'old.custom.backup', (range + 2) * 60);
+		placeComplete(
+			staleDir,
+			`20260101_000000.${config.db.database}.old.custom.backup`,
+			(range + 2) * 60,
+		);
 		expect(await warningsWithin(60_000, staleDir)).toEqual([
 			`Warning. Newest database backup is about ${range + 2} hours old — make a fresh backup before updating`,
 		]);
 
 		const freshDirPath = freshDir('warn_fresh');
-		placeComplete(freshDirPath, 'new.custom.backup', 10);
+		placeComplete(freshDirPath, `20260101_000000.${config.db.database}.new.custom.backup`, 10);
 		expect(await warningsWithin(60_000, freshDirPath)).toEqual([]);
 	});
 });
@@ -733,7 +809,11 @@ describe.if(REAL_BYTES_READY)('OPS-1 review: sharing, generations, what a failur
 		// Leg E goes through the directory scan, whose own single flight masks this
 		// one; the restore door and the name-collision path ask the file directly.
 		const dir = freshDir('E2_file_single_flight');
-		const path = placeComplete(dir, 'complete.custom.backup', 60);
+		const path = placeComplete(
+			dir,
+			`20260101_000000.${config.db.database}.complete.custom.backup`,
+			60,
+		);
 		const log = join(scratch, 'E2_restore.argv');
 		const bin = script(
 			'E2_restore.sh',
@@ -754,12 +834,16 @@ describe.if(REAL_BYTES_READY)('OPS-1 review: sharing, generations, what a failur
 		// was still reading an older corpse was refused "no usable backup" beside a
 		// proven fresh one.
 		const dir = freshDir('O_generation');
-		placeTruncated(dir, 'older-cut.custom.backup', 30);
+		placeTruncated(dir, `20260101_000000.${config.db.database}.older-cut.custom.backup`, 30);
 		const slow = blockingRestore('O_restore.sh', 10);
 		try {
 			const first = backup.newestUsableBackup(dir, { pgRestoreBin: slow.bin });
 			await Bun.sleep(200);
-			const fresh = placeComplete(dir, 'newer-complete.custom.backup', 1);
+			const fresh = placeComplete(
+				dir,
+				`20260101_000000.${config.db.database}.newer-complete.custom.backup`,
+				1,
+			);
 			const second = backup.newestUsableBackup(dir, { pgRestoreBin: slow.bin });
 			slow.release();
 			const [before, after] = await Promise.all([first, second]);
@@ -774,7 +858,11 @@ describe.if(REAL_BYTES_READY)('OPS-1 review: sharing, generations, what a failur
 
 	test('P1 — an I/O error on the backup storage is not a disproof: not cached, read again next time', async () => {
 		const dir = freshDir('P1_io_error');
-		const path = placeComplete(dir, 'complete.custom.backup', 60);
+		const path = placeComplete(
+			dir,
+			`20260101_000000.${config.db.database}.complete.custom.backup`,
+			60,
+		);
 		const flag = join(scratch, 'P1_failed_once');
 		const bin = script(
 			'P1_restore.sh',
@@ -792,7 +880,11 @@ describe.if(REAL_BYTES_READY)('OPS-1 review: sharing, generations, what a failur
 
 	test('P2 — an UNRECOGNIZED failure is read again; one that does not repeat proves nothing against the file', async () => {
 		const dir = freshDir('P2_unrecognized_once');
-		const path = placeComplete(dir, 'complete.custom.backup', 60);
+		const path = placeComplete(
+			dir,
+			`20260101_000000.${config.db.database}.complete.custom.backup`,
+			60,
+		);
 		const flag = join(scratch, 'P2_failed_once');
 		const log = join(scratch, 'P2_restore.argv');
 		const bin = script(
@@ -808,7 +900,11 @@ describe.if(REAL_BYTES_READY)('OPS-1 review: sharing, generations, what a failur
 		// Measured: a real archive with a corrupt block reads "out of memory" (a
 		// garbage length field) on every read — damage no message list names.
 		const dir = freshDir('P3_unrecognized_twice');
-		const path = placeComplete(dir, 'complete.custom.backup', 60);
+		const path = placeComplete(
+			dir,
+			`20260101_000000.${config.db.database}.complete.custom.backup`,
+			60,
+		);
 		const bin = script(
 			'P3_restore.sh',
 			`if [ "$1" = "-f" ]; then echo "out of memory" >&2; exit 1; fi\nexec '${pgRestore}' "$@"`,
@@ -833,7 +929,11 @@ describe.if(REAL_BYTES_READY)('OPS-1 review: sharing, generations, what a failur
 			},
 		]) {
 			const dir = freshDir(`R_legacy_${legacy.reason}`);
-			const path = placeComplete(dir, 'complete.custom.backup', 60);
+			const path = placeComplete(
+				dir,
+				`20260101_000000.${config.db.database}.complete.custom.backup`,
+				60,
+			);
 			const stats = statSync(path);
 			writeFileSync(
 				`${path}.verified`,
@@ -853,7 +953,11 @@ describe.if(REAL_BYTES_READY)('OPS-1 review: sharing, generations, what a failur
 
 	test('P4 — a pg_restore OLDER than the archive is a host limit, never a disproof', async () => {
 		const dir = freshDir('P4_old_pg_restore');
-		const path = placeComplete(dir, 'complete.custom.backup', 60);
+		const path = placeComplete(
+			dir,
+			`20260101_000000.${config.db.database}.complete.custom.backup`,
+			60,
+		);
 		const bin = script(
 			'P4_restore.sh',
 			'echo "pg_restore: error: unsupported version (1.16) in file header" >&2\nexit 1',
@@ -941,7 +1045,7 @@ function placeFutureFormat(dir: string, name: string): string {
 function translatingLocale(): string | null {
 	if (!REAL_BYTES_READY) return null;
 	const dir = freshDir('locale_probe');
-	const probe = placeFutureFormat(dir, 'probe.custom.backup');
+	const probe = placeFutureFormat(dir, `20260101_000000.${config.db.database}.probe.custom.backup`);
 	for (const locale of ['es_ES.UTF-8', 'es_ES.utf8', 'de_DE.UTF-8', 'de_DE.utf8', 'fr_FR.UTF-8']) {
 		const run = Bun.spawnSync([pgRestore as string, '--list', probe], {
 			stdout: 'ignore',
@@ -972,7 +1076,7 @@ describe('OPS-6/PERF-11 review: the verdict never depends on the host locale', (
 		// Host-independent (no real pg_restore needed): the child's OWN environment
 		// is what gettext reads, so it is what this leg measures.
 		const dir = freshDir('S1_child_env');
-		const path = join(dir, 'probe.custom.backup');
+		const path = join(dir, `20260101_000000.${config.db.database}.probe.custom.backup`);
 		writeFileSync(path, `PGDMP${'x'.repeat(64)}`);
 		ageMinutes(path, 60);
 		const envLog = join(scratch, 'S1_restore.env');
@@ -999,7 +1103,11 @@ describe('OPS-6/PERF-11 review: the verdict never depends on the host locale', (
 			// it; those records are on field installs, keyed to size+mtime. They are
 			// re-derived once, and the fresh verdict is cached under the current generation.
 			const dir = freshDir('S5_generation_2');
-			const path = placeComplete(dir, 'complete.custom.backup', 60);
+			const path = placeComplete(
+				dir,
+				`20260101_000000.${config.db.database}.complete.custom.backup`,
+				60,
+			);
 			const stats = statSync(path);
 			writeFileSync(
 				`${path}.verified`,
@@ -1026,7 +1134,10 @@ describe('OPS-6/PERF-11 review: the verdict never depends on the host locale', (
 
 		test('S2 — a pg_restore OLDER than the archive stays a host limit under a translated locale', async () => {
 			const dir = freshDir('S2_future_format_translated');
-			const path = placeFutureFormat(dir, 'future.custom.backup');
+			const path = placeFutureFormat(
+				dir,
+				`20260101_000000.${config.db.database}.future.custom.backup`,
+			);
 			const verdict = await verifyUnderLocale(path, pgRestore as string, locale);
 			expect(verdict.reason).toBe('unverifiable_read_failed');
 			expect(existsSync(`${path}.verified`)).toBe(false);
@@ -1034,8 +1145,12 @@ describe('OPS-6/PERF-11 review: the verdict never depends on the host locale', (
 
 		test('S3 — a file pg_restore cannot open stays a host failure under a translated locale', async () => {
 			const dir = freshDir('S3_unopenable_translated');
-			const path = placeComplete(dir, 'complete.custom.backup', 60);
-			const missing = join(dir, 'gone.custom.backup');
+			const path = placeComplete(
+				dir,
+				`20260101_000000.${config.db.database}.complete.custom.backup`,
+				60,
+			);
+			const missing = join(dir, `20260101_000000.${config.db.database}.gone.custom.backup`);
 			// The engine's own stat/magic checks see the real file; pg_restore is
 			// then pointed at a path that does not exist — its real, localized words.
 			const bin = script(
@@ -1049,8 +1164,16 @@ describe('OPS-6/PERF-11 review: the verdict never depends on the host locale', (
 
 		test('S4 (control) — under the same locale real damage is still disproved and a good archive still proved', async () => {
 			const dir = freshDir('S4_control_translated');
-			const cut = placeTruncated(dir, 'died-at-60.custom.backup', 60);
-			const good = placeComplete(dir, 'complete.custom.backup', 60);
+			const cut = placeTruncated(
+				dir,
+				`20260101_000000.${config.db.database}.died-at-60.custom.backup`,
+				60,
+			);
+			const good = placeComplete(
+				dir,
+				`20260101_000000.${config.db.database}.complete.custom.backup`,
+				60,
+			);
 			expect((await verifyUnderLocale(cut, pgRestore as string, locale)).reason).toBe('truncated');
 			expect((await verifyUnderLocale(good, pgRestore as string, locale)).reason).toBe(
 				'verified_deep',

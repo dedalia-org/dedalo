@@ -8,6 +8,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { config } from '../../src/config/config.ts';
 import { mkdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readEnv } from '../../src/config/env.ts';
@@ -132,13 +133,13 @@ describe('backupWarningsWithin — the data-migration WARNING (never refuses)', 
 		// AGED PAST THE IN-PROGRESS WINDOW, deliberately: on a host that cannot
 		// verify a stub the engine falls back to "might a dump still be writing
 		// this?", and a file whose mtime is THIS INSTANT is exactly that question.
-		stub(dir, 'db.backup', 10 / 60);
+		stub(dir, `20260101_000000.${config.db.database}.db.backup`, 10 / 60);
 		expect(await backupWarningsWithin(60_000, dir)).toEqual([]);
 	});
 
 	test('stale *.backup (older than the throttle window) → hours-old warning', async () => {
 		const dir = join(scratch, 'stale');
-		stub(dir, 'db.backup', 10);
+		stub(dir, `20260101_000000.${config.db.database}.db.backup`, 10);
 		expect(await backupWarningsWithin(60_000, dir)).toEqual([
 			'Warning. Newest database backup is about 10 hours old — make a fresh backup before updating',
 		]);
@@ -150,7 +151,7 @@ describe('backupWarningsWithin — the data-migration WARNING (never refuses)', 
 		// The data migration must still run: its caller gets a warning, not a throw.
 		const dir = join(scratch, 'unreadable');
 		mkdirSync(dir, { recursive: true });
-		const file = join(dir, 'db.custom.backup');
+		const file = join(dir, `20260101_000000.${config.db.database}.db.custom.backup`);
 		writeFileSync(file, 'PGDMP\u0001\u000e\u0000 not a whole archive');
 		const at = (Date.now() - 3600000) / 1000;
 		utimesSync(file, at, at);
@@ -181,7 +182,7 @@ describe('requireFreshBackup — the code-update REFUSAL', () => {
 
 	test('stale backup (older than the throttle window) → update.refused', async () => {
 		const dir = join(scratch, 'stale');
-		stub(dir, 'db.backup', 10);
+		stub(dir, `20260101_000000.${config.db.database}.db.backup`, 10);
 		const error = await rejectedBy(() => requireFreshBackup(dir));
 		expect(error.code).toBe('update.refused');
 		expect(error.publicMessage).toContain('hours old');
@@ -191,7 +192,7 @@ describe('requireFreshBackup — the code-update REFUSAL', () => {
 		// THE REFUSAL MODE IS WHY THE AGEING MATTERS — here a wrong answer does not
 		// warn, it BLOCKS the update.
 		const dir = join(scratch, 'fresh');
-		stub(dir, 'db.backup', 10 / 60);
+		stub(dir, `20260101_000000.${config.db.database}.db.backup`, 10 / 60);
 		expect(await requireFreshBackup(dir)).toBeUndefined();
 	});
 

@@ -67,6 +67,7 @@
  */
 
 import { afterAll, describe, expect, test } from 'bun:test';
+import { config } from '../../src/config/config.ts';
 import {
 	chmodSync,
 	copyFileSync,
@@ -196,7 +197,7 @@ const STATES: ArtifactState[] = [
 		reason: 'missing',
 		usable: false,
 		verified: false,
-		build: (dir) => join(dir, 'never-written.custom.backup'),
+		build: (dir) => join(dir, `20260101_000000.${config.db.database}.never-written.custom.backup`),
 	},
 	{
 		state: 'empty',
@@ -205,7 +206,7 @@ const STATES: ArtifactState[] = [
 		verified: false,
 		build: (dir) => {
 			// What a pg_dump that dies at connect leaves behind.
-			const path = join(dir, 'zero-byte.custom.backup');
+			const path = join(dir, `20260101_000000.${config.db.database}.zero-byte.custom.backup`);
 			writeFileSync(path, '');
 			ageMinutes(path, 10);
 			return path;
@@ -237,7 +238,7 @@ const STATES: ArtifactState[] = [
 			// read — while `pg_restore -f /dev/null` exits 1, "could not read from
 			// input file: end of file". So the deep read answers it, and the age
 			// heuristic survives only on a host that cannot run pg_restore at all.
-			const path = join(dir, 'being-written.custom.backup');
+			const path = join(dir, `20260101_000000.${config.db.database}.being-written.custom.backup`);
 			const whole = readFileSync(realArchive.path as string);
 			writeFileSync(path, whole.subarray(0, Math.floor(whole.length * 0.6)));
 			return path;
@@ -251,7 +252,10 @@ const STATES: ArtifactState[] = [
 		build: (dir) => {
 			// THE FINDING. Big, non-empty, fresh, a valid header and a complete
 			// TOC — everything the deleted `existsSync && size > 0` looked at.
-			const path = join(dir, 'died-at-60-percent.custom.backup');
+			const path = join(
+				dir,
+				`20260101_000000.${config.db.database}.died-at-60-percent.custom.backup`,
+			);
 			truncatedCopy(path, 0.6);
 			ageMinutes(path, 10);
 			return path;
@@ -266,7 +270,10 @@ const STATES: ArtifactState[] = [
 			// A dump killed early enough to cut the TOC itself: the cheap pass
 			// already catches this one, and it must not be mistaken for the
 			// state above — different bytes, different layer, both refused.
-			const path = join(dir, 'died-at-the-header.custom.backup');
+			const path = join(
+				dir,
+				`20260101_000000.${config.db.database}.died-at-the-header.custom.backup`,
+			);
 			truncatedCopy(path, 0.002);
 			ageMinutes(path, 10);
 			return path;
@@ -283,7 +290,7 @@ const STATES: ArtifactState[] = [
 			// as proven. Refusing a format we never claimed to verify would be
 			// an outage caused by the guard. (A name OUTSIDE our `.custom.backup`
 			// suffix — that one is our grammar, see 'own_suffix_zero_filled'.)
-			const path = join(dir, 'plain-sql-dump.backup');
+			const path = join(dir, `20260101_000000.${config.db.database}.plain-sql-dump.backup`);
 			writeFileSync(path, '--\n-- PostgreSQL database dump\n--\nSET statement_timeout = 0;\n');
 			ageMinutes(path, 10);
 			return path;
@@ -298,7 +305,7 @@ const STATES: ArtifactState[] = [
 			// What a crash can leave under OUR name: the size of a dump, none of its
 			// bytes. It used to be `unverifiable_foreign_format` → usable, and the
 			// unwaived code update proceeded with no restorable dump.
-			const path = join(dir, 'zero-filled.custom.backup');
+			const path = join(dir, `20260101_000000.${config.db.database}.zero-filled.custom.backup`);
 			writeFileSync(path, Buffer.alloc(64 * 1024));
 			ageMinutes(path, 10);
 			return path;
@@ -312,7 +319,10 @@ const STATES: ArtifactState[] = [
 		// The --list stage passes; the FULL read outruns a 1.5 s budget.
 		verify: { pgRestoreBin: fullReadSleepsRestore(), budgetMs: 1500 },
 		build: (dir) => {
-			const path = join(dir, 'complete-slow-to-read.custom.backup');
+			const path = join(
+				dir,
+				`20260101_000000.${config.db.database}.complete-slow-to-read.custom.backup`,
+			);
 			copyFileSync(realArchive.path as string, path);
 			ageMinutes(path, 10);
 			return path;
@@ -329,7 +339,10 @@ const STATES: ArtifactState[] = [
 		// pg_restore that never finishes inside a 200 ms budget.
 		verify: { pgRestoreBin: sleepingRestore(), budgetMs: 200 },
 		build: (dir) => {
-			const path = join(dir, 'complete-but-unread.custom.backup');
+			const path = join(
+				dir,
+				`20260101_000000.${config.db.database}.complete-but-unread.custom.backup`,
+			);
 			copyFileSync(realArchive.path as string, path);
 			ageMinutes(path, 10);
 			return path;
@@ -346,7 +359,10 @@ const STATES: ArtifactState[] = [
 		// read proves nothing either way (OPS-1 review).
 		verify: { pgRestoreBin: killedFullReadRestore() },
 		build: (dir) => {
-			const path = join(dir, 'complete-read-killed.custom.backup');
+			const path = join(
+				dir,
+				`20260101_000000.${config.db.database}.complete-read-killed.custom.backup`,
+			);
 			copyFileSync(realArchive.path as string, path);
 			ageMinutes(path, 10);
 			return path;
@@ -359,7 +375,7 @@ const STATES: ArtifactState[] = [
 		verified: true,
 		build: (dir) => {
 			// THE NEGATIVE CONTROL: a real, complete archive.
-			const path = join(dir, 'complete.custom.backup');
+			const path = join(dir, `20260101_000000.${config.db.database}.complete.custom.backup`);
 			copyFileSync(realArchive.path as string, path);
 			ageMinutes(path, 10);
 			return path;
@@ -425,7 +441,10 @@ describe.if(REAL_BYTES_READY)('restore-point census over artifact states (P0-13)
 		// verdict, and the freshness path asked it — so the code-update refusal
 		// inherited exactly this blindness. Asked directly here, raw:
 		const dir = stateDir('toc_vs_deep');
-		const path = join(dir, 'died-at-60-percent.custom.backup');
+		const path = join(
+			dir,
+			`20260101_000000.${config.db.database}.died-at-60-percent.custom.backup`,
+		);
 		truncatedCopy(path, 0.6);
 		ageMinutes(path, 10);
 
@@ -459,7 +478,7 @@ describe.if(REAL_BYTES_READY)('restore-point census over artifact states (P0-13)
 		chmodSync(wrapper, 0o755);
 
 		const dir = stateDir('observed');
-		const path = join(dir, 'complete.custom.backup');
+		const path = join(dir, `20260101_000000.${config.db.database}.complete.custom.backup`);
 		copyFileSync(realArchive.path as string, path);
 		ageMinutes(path, 10);
 
@@ -477,7 +496,7 @@ describe.if(REAL_BYTES_READY)('restore-point census over artifact states (P0-13)
 		// cannot LOOK at the archive, the real, complete archive keeps counting
 		// exactly as it did before P0-13 — unproven, but counted.
 		const dir = stateDir('blind_host');
-		const path = join(dir, 'complete.custom.backup');
+		const path = join(dir, `20260101_000000.${config.db.database}.complete.custom.backup`);
 		copyFileSync(realArchive.path as string, path);
 		ageMinutes(path, 10);
 

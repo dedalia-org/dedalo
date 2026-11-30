@@ -18,6 +18,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, mock, test } from 'bun:test';
+import { config } from '../../src/config/config.ts';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
@@ -1991,7 +1992,10 @@ describe.if(OPS1_READY)('the UNWAIVED code update and the database backup (OPS-1
 	function backupDirWith(name: string, fraction: number): string {
 		const dir = join(OPS1_SCRATCH, name);
 		mkdirSync(dir, { recursive: true });
-		const path = join(dir, `2026-01-01_000000.zz.postgresql_-1_forced_dbv7.custom.backup`);
+		const path = join(
+			dir,
+			`2026-01-01_000000.${config.db.database}.postgresql_-1_forced_dbv7.custom.backup`,
+		);
 		if (fraction >= 1) copyFileSync(OPS1_ARCHIVE.path as string, path);
 		else truncatedCopy(OPS1_ARCHIVE.path as string, path, fraction);
 		ageMinutes(path, 5);
@@ -2157,7 +2161,10 @@ describe('a non-superuser code update starts NO archive read (identity before th
 		// the archive on their behalf. The spawn count is what tells the two apart.
 		const dir = mkdtempSync(join(tmpdir(), 'dedalo_code_update_mortal_'));
 		try {
-			const archive = join(dir, '2026-01-01_000000.zz.postgresql_-1_forced_dbv7.custom.backup');
+			const archive = join(
+				dir,
+				`2026-01-01_000000.${config.db.database}.postgresql_-1_forced_dbv7.custom.backup`,
+			);
 			writeFileSync(archive, 'PGDMP a header-shaped stub');
 			ageMinutes(archive, 5);
 			const log = join(dir, 'pg_restore.argv');
@@ -2205,7 +2212,10 @@ describe('a non-superuser code update starts NO archive read (identity before th
 		// never runs. The malformed version refuses right after the waiver fires.
 		const dir = mkdtempSync(join(tmpdir(), 'dedalo_code_update_waived_'));
 		try {
-			const archive = join(dir, '2026-01-01_000000.zz.postgresql_-1_forced_dbv7.custom.backup');
+			const archive = join(
+				dir,
+				`2026-01-01_000000.${config.db.database}.postgresql_-1_forced_dbv7.custom.backup`,
+			);
 			writeFileSync(archive, 'PGDMP a header-shaped stub');
 			ageMinutes(archive, 5);
 			const log = join(dir, 'pg_restore.argv');

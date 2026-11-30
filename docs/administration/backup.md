@@ -139,6 +139,14 @@ infix before the extension (custom `pg_dump -F c` format, e.g.
 The user-id segment is always `-1` (superuser), since the maintenance panel is
 a global-admin/root-only surface.
 
+The database segment is what makes a dump count. Before a destructive maintenance
+action or a code update, the engine looks for a fresh dump it can fully read, and
+it considers only files named `<date>.<this database>.<anything>.backup`. A dump of
+another database in a shared backup directory, or a file you copied in under
+another name, is not this database's restore point. Name a hand-made dump the same
+way (for example `2026-08-29_033000.my_dedalo_db.postgresql_manual.custom.backup`)
+if it should count.
+
 ### Making a manual backup in the server shell
 
 If you want create a backup using the server shell, you can easily backup full Dédalo data using the following command.

@@ -205,15 +205,44 @@ describe('initBackupSequence verification (S2-35)', () => {
 			writeFileSync(path, Buffer.alloc(bytes, 1));
 			utimesSync(path, mtimeSeconds, mtimeSeconds);
 		};
-		plant('2026-01-01_000000.zz.postgresql_-1_forced_dbv7.custom.backup', 1, 3_000_000);
-		plant('2026-03-01_000000.zz.postgresql_timer.custom.backup', 2048, 1_000_000);
-		plant('2026-02-01_000000.zz.postgresql_-1_forced_dbv7.custom.backup', 1_572_864, 2_000_000);
-		plant('2026-04-01_000000.zz.postgresql_timer.custom.backup.part', 10, 4_000_000);
-		plant('2026-05-01_000000.zz.postgresql_timer.custom.backup.failed', 10, 5_000_000);
+		plant(
+			`2026-01-01_000000.${config.db.database}.postgresql_-1_forced_dbv7.custom.backup`,
+			1,
+			3_000_000,
+		);
+		plant(
+			`2026-03-01_000000.${config.db.database}.postgresql_timer.custom.backup`,
+			2048,
+			1_000_000,
+		);
+		plant(
+			`2026-02-01_000000.${config.db.database}.postgresql_-1_forced_dbv7.custom.backup`,
+			1_572_864,
+			2_000_000,
+		);
+		plant(
+			`2026-04-01_000000.${config.db.database}.postgresql_timer.custom.backup.part`,
+			10,
+			4_000_000,
+		);
+		plant(
+			`2026-05-01_000000.${config.db.database}.postgresql_timer.custom.backup.failed`,
+			10,
+			5_000_000,
+		);
 		expect(getBackupFiles(dir)).toEqual([
-			{ name: '2026-03-01_000000.zz.postgresql_timer.custom.backup', size: '2.00 KB' },
-			{ name: '2026-02-01_000000.zz.postgresql_-1_forced_dbv7.custom.backup', size: '1.50 MB' },
-			{ name: '2026-01-01_000000.zz.postgresql_-1_forced_dbv7.custom.backup', size: '1 byte' },
+			{
+				name: `2026-03-01_000000.${config.db.database}.postgresql_timer.custom.backup`,
+				size: '2.00 KB',
+			},
+			{
+				name: `2026-02-01_000000.${config.db.database}.postgresql_-1_forced_dbv7.custom.backup`,
+				size: '1.50 MB',
+			},
+			{
+				name: `2026-01-01_000000.${config.db.database}.postgresql_-1_forced_dbv7.custom.backup`,
+				size: '1 byte',
+			},
 		]);
 	});
 
@@ -282,7 +311,7 @@ describe('restore-point verification (P0-13)', () => {
 	test.if(HAS_PG_RESTORE)(
 		'a file that only LOOKS like an archive is refused (pg_restore is asked)',
 		async () => {
-			const fake = join(scratch, 'looks-real.custom.backup');
+			const fake = join(scratch, `20260101_000000.${config.db.database}.looks-real.custom.backup`);
 			writeFileSync(fake, `PGDMP${'\u0000'.repeat(64)}`);
 			const verdict = await verifyBackupArtifact(fake, { nowMs: AFTER_THE_WRITE_WINDOW });
 			expect(verdict.usable).toBe(false);
@@ -315,7 +344,10 @@ describe('restore-point verification (P0-13)', () => {
 			// archive and is named as such; a genuinely truncated dump is named
 			// `truncated` (backup_restorability_native covers that one against a real
 			// pg_dump). `in_progress` remains only for the host that cannot verify.
-			const growing = join(scratch, 'still-writing.custom.backup');
+			const growing = join(
+				scratch,
+				`20260101_000000.${config.db.database}.still-writing.custom.backup`,
+			);
 			writeFileSync(growing, 'PGDMP…');
 			const verdict = await verifyBackupArtifact(growing, {});
 			expect(verdict.usable).toBe(false);
@@ -326,7 +358,7 @@ describe('restore-point verification (P0-13)', () => {
 	test('DEGRADATION NEVER REFUSES: no pg_restore, and foreign formats, still count', async () => {
 		// A host with no pg_restore cannot judge its dumps. Refusing every update
 		// there would be an outage caused by the guard, not by a missing backup.
-		const custom = join(scratch, 'unjudgeable.custom.backup');
+		const custom = join(scratch, `20260101_000000.${config.db.database}.unjudgeable.custom.backup`);
 		writeFileSync(custom, 'PGDMP-whatever');
 		const blind = await verifyBackupArtifact(custom, {
 			pgRestoreBin: null,
@@ -339,7 +371,7 @@ describe('restore-point verification (P0-13)', () => {
 		// this module never claimed to verify: it behaves exactly as before P0-13.
 		// (Under any name but OUR `.custom.backup` suffix — that one promises the
 		// custom format, and without its magic it is not_an_archive.)
-		const foreign = join(scratch, 'plain-sql.backup');
+		const foreign = join(scratch, `20260101_000000.${config.db.database}.plain-sql.backup`);
 		writeFileSync(foreign, '-- PostgreSQL database dump\nSET statement_timeout = 0;\n');
 		const verdict = await verifyBackupArtifact(foreign, { nowMs: AFTER_THE_WRITE_WINDOW });
 		expect(verdict.usable).toBe(true);
@@ -357,7 +389,7 @@ describe('restore-point verification (P0-13)', () => {
 			// Engines before OPS-1 cached a cheap TOC verdict, and `pg_restore --list`
 			// accepts an archive truncated to 60%. Field installs still carry those
 			// sidecars: trusting one would bring the blindness straight back.
-			const file = join(scratch, 'toc-only.custom.backup');
+			const file = join(scratch, `20260101_000000.${config.db.database}.toc-only.custom.backup`);
 			writeFileSync(file, `PGDMP${'\u0000'.repeat(32)}`);
 			const stats = statSync(file);
 			writeFileSync(

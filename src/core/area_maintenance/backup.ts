@@ -219,6 +219,20 @@ export function newestScheduledBackupName(
 	return scheduled.length === 0 ? null : scheduled.reduce((a, b) => (b > a ? b : a));
 }
 
+/**
+ * `<stamp>.<database>.<tail>` — a dump OF `database`: the name grammar both the
+ * panel (backupFileName) and deploy/dedalo-db-backup.sh write, and the one a
+ * hand-made dump must follow to count. The ONE ownership predicate the
+ * restore-point scan applies (RCX-141): a dump named for another database, or
+ * for none, is never this database's restore point.
+ */
+export function isDumpOf(name: string, database: string): boolean {
+	const dot = name.indexOf('.');
+	return (
+		dot > 0 && name.startsWith(`${database}.`, dot + 1) && name.length > dot + database.length + 2
+	);
+}
+
 /** `<stamp>.<database>.<labelled tail>` — and the tail is not the panel's. */
 function isScheduledDumpOf(name: string, database: string): boolean {
 	const dot = name.indexOf('.');
@@ -1265,6 +1279,12 @@ export interface VerifyOptions {
 	budgetMs?: number;
 	/** The clock the in-progress window reads (the no-pg_restore / foreign branches only). */
 	nowMs?: number;
+	/**
+	 * Whose dumps count as a restore point (scans only). Default: the configured
+	 * database (`config.db.database`). RCX-141: a fresh, proven dump of ANOTHER
+	 * database in a shared or renamed backup directory cannot restore this one.
+	 */
+	database?: string;
 }
 
 /** The cached verdict lives beside the artifact; the name must not end `.backup`. */
@@ -1884,8 +1904,13 @@ interface ScanFlight {
 const scanInFlight = new Map<string, ScanFlight>();
 
 /** The artifacts a walk judges, newest first — and the generation that names them. */
-function scanSnapshot(backupDir: string): { candidates: StatableBackup[]; generation: string } {
-	const candidates = statableBackups(backupDir).sort((a, b) => b.mtimeMs - a.mtimeMs);
+function scanSnapshot(
+	backupDir: string,
+	database: string,
+): { candidates: StatableBackup[]; generation: string } {
+	const candidates = statableBackups(backupDir)
+		.filter(({ name }) => isDumpOf(name, database))
+		.sort((a, b) => b.mtimeMs - a.mtimeMs);
 	const identity = candidates
 		.map((artifact) => `${artifact.name}\0${artifact.size}\0${artifact.mtimeMs}`)
 		.sort()
@@ -1909,9 +1934,11 @@ async function walkCandidates(
 }
 
 function sharedScan(backupDir: string, options: VerifyOptions): ScanFlight {
-	const { candidates, generation } = scanSnapshot(backupDir);
+	const database = options.database ?? config.db.database;
+	const { candidates, generation } = scanSnapshot(backupDir, database);
 	const key = [
 		resolvePath(backupDir),
+		database,
 		generation,
 		String(options.pgRestoreBin),
 		String(options.budgetMs),

@@ -16,6 +16,7 @@
  */
 
 import { afterAll, afterEach, describe, expect, mock, test } from 'bun:test';
+import { config } from '../../src/config/config.ts';
 import {
 	chmodSync,
 	existsSync,
@@ -894,7 +895,10 @@ describe('widget open mode (mocked gate; engine short-circuits on the empty cata
 		const gate = join(BACKUP_SCRATCH, 'cut.release');
 		mkdirSync(dir, { recursive: true });
 		mkdirSync(binDir, { recursive: true });
-		const archive = join(dir, '2026-01-01_000000.zz.postgresql_-1_forced_dbv7.custom.backup');
+		const archive = join(
+			dir,
+			`2026-01-01_000000.${config.db.database}.postgresql_-1_forced_dbv7.custom.backup`,
+		);
 		writeFileSync(archive, 'PGDMP a dump cut short');
 		const halfHourAgo = new Date(Date.now() - 30 * 60_000);
 		utimesSync(archive, halfHourAgo, halfHourAgo);
