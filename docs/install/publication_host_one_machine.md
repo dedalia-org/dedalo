@@ -8,6 +8,39 @@ system's panel, run it as root, answer a few questions, and open the public URLs
 below comes from the [example site](publication_host_concepts.md#who-owns-and-runs-what);
 the panel fills in your own.
 
+## Before you start {#before-you-start}
+
+The site must already answer on this server: its web server (Apache or nginx) with a virtual
+host for the domain, over TLS. init installs no package. It checks what is missing before its
+first question and stops there with the command, so a server that lacks one of the packages
+below costs one stopped run. Install them first and the first run goes through:
+
+| What | Debian, Ubuntu | RHEL, Rocky, Alma | Needed |
+| --- | --- | --- | --- |
+| polkit | `polkitd` | `polkit` | always: the agent reloads the web server through a polkit grant |
+| MariaDB server | `mariadb-server` | `mariadb-server` | when the public APIs read a MariaDB on this server (the usual case); it must be running |
+| access lists | `acl` | `acl` | when the work system's media directory is closed to other accounts (mode `0750`): init prints `setfacl` lines for you to run |
+| PHP-FPM and its CLI | `php-fpm php-cli` | `php-fpm php-cli` | only for a site that also serves API v1 |
+
+```bash
+# publication host (= the work host), as root — Debian, Ubuntu
+apt install polkitd mariadb-server acl
+```
+
+```bash
+# publication host (= the work host), as root — RHEL, Rocky, Alma
+dnf install polkit mariadb-server acl
+systemctl enable --now mariadb
+```
+
+A minimal Debian or Ubuntu server has none of the three; RHEL ships `polkit` and `acl` and
+lacks `mariadb-server`. `sudo`, `curl` and `unzip` are needed too, and a server that runs the
+work system usually has them; init names any that is missing.
+[RHEL, Rocky, Alma](publication_host_rhel.md#packages) lists the family's other packages
+(SELinux tools, the PHP versions). When the APIs read a MariaDB on another machine, install no
+`mariadb-server` here and say so to init:
+[`host.mariadb`](publication_host_troubleshooting.md#init-host-mariadb) gives the flag.
+
 ## 1. Copy the block from the panel
 
 As the Dédalo root user, open **Maintenance**, select the **Publication** node of the map and
