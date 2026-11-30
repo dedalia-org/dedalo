@@ -557,6 +557,15 @@ export async function restoreCode(
 		await preflightRestorePoint(point, stagingDir, seams, phases);
 
 		phases.start('swap');
+		// RCX-304: the point is re-proved right before the rename that puts it
+		// live — minutes of smoke boot lie between the listing and here, and a
+		// husk renamed over the live tree is an install that no longer boots.
+		if (!restorePointIsBootable(point.dir)) {
+			refuseUpdate(
+				'update.refused',
+				`Error. The restore point ${point.name} is no longer complete (no package.json or node_modules) — nothing was swapped.`,
+			);
+		}
 		warnOnIndistinguishableSentinel(point, runningVersion);
 		const stamp = new Date().toISOString().slice(0, 19).replaceAll(':', '-');
 		const backupDir = join(
@@ -584,8 +593,7 @@ export async function restoreCode(
 	} finally {
 		cleanStagingDir(stagingDir);
 		// Released AFTER the staging sweep. On the success path this process dies
-		// in the restart moments later; the lock it leaves names a pid that is
-		// gone, which the dead-owner rule reclaims on the next attempt.
+		// in the restart moments later, and the kernel drops its flock (RCX-305).
 		releaseRunLock();
 	}
 }
@@ -597,11 +605,51 @@ function scheduleServerRestartReal(reason: string): void {
 }
 
 /**
+ * RCX-304: the listing, the deletability verdict and the removal all happen
+ * UNDER the code-update run lock — the SAME lock a restore holds from its listing
+ * to its swap — so a point is never deleted (or half deleted) under a restore
+ * about to rename it live, and the verdict is never one a swap that finished
+ * meanwhile has made stale. Refused while held.
+ */
+async function deleteUnderRunLock(backupRoot: string, name: string): Promise<string> {
+	const release = acquireRunLockOrRefuse(backupRoot, `delete ${name}`);
+	try {
+		return await deleteListedPoint(backupRoot, name);
+	} finally {
+		release();
+	}
+}
+
+async function deleteListedPoint(backupRoot: string, name: string): Promise<string> {
+	// BY NAME, against the SAME listing the panel rendered (status.ts) — a
+	// client never names a path, and the two must be looking at one set.
+	const { readRestorePoints } = await import('./status.ts');
+	const points = await readRestorePoints(backupRoot);
+	const listed = points.find((point) => point.name === name);
+	if (listed === undefined) {
+		refuseUpdate(
+			'update.refused',
+			'Error. Unknown restore point — no restore point of that name exists on this installation.',
+		);
+	}
+	if (listed.deletable !== true) {
+		refuseUpdate(
+			'update.refused',
+			'Error. That restore point is the rollback for the code running now — it is the newest copy this server could boot back into. Delete an older one, or update first so a newer rollback exists.',
+		);
+	}
+	// …and only THEN the path, through the confinement guard: the listing proves
+	// the name is one of ours, `resolveRestorePointOrRefuse` proves the path is.
+	const dir = resolveRestorePointOrRefuse(backupRoot, name);
+	return removeRestorePointDir(dir, name);
+}
+
+/**
  * DELETE one restore point.
  *
  * A sibling of `restoreCode` and deliberately far smaller: nothing is swapped,
- * nothing restarts, no lock is taken. It is still a DESTRUCTIVE action on
- * disaster-recovery material, so it wears the same gates the restore does — the
+ * nothing restarts; it holds the run lock from its listing to its removal
+ * (RCX-304). It is still a DESTRUCTIVE action on disaster-recovery material, so it wears the same gates the restore does — the
  * ownership check and the superuser identity — and refuses through the same
  * predicate the panel disables its button with.
  *
@@ -628,27 +676,7 @@ export async function deleteRestorePoint(
 
 	const targetRoot = seams.targetRoot ?? projectRoot;
 	const backupRoot = resolveBackupRootOrRefuse(targetRoot, seams);
-	// BY NAME, against the SAME listing the panel rendered (status.ts) — a
-	// client never names a path, and the two must be looking at one set.
-	const { readRestorePoints } = await import('./status.ts');
-	const points = await readRestorePoints(backupRoot);
-	const listed = points.find((point) => point.name === request.name);
-	if (listed === undefined) {
-		refuseUpdate(
-			'update.refused',
-			'Error. Unknown restore point — no restore point of that name exists on this installation.',
-		);
-	}
-	if (listed.deletable !== true) {
-		refuseUpdate(
-			'update.refused',
-			'Error. That restore point is the rollback for the code running now — it is the newest copy this server could boot back into. Delete an older one, or update first so a newer rollback exists.',
-		);
-	}
-	// …and only THEN the path, through the confinement guard: the listing proves
-	// the name is one of ours, `resolveRestorePointOrRefuse` proves the path is.
-	const dir = resolveRestorePointOrRefuse(backupRoot, request.name);
-	const removed = removeRestorePointDir(dir, request.name);
+	const removed = await deleteUnderRunLock(backupRoot, request.name);
 	// LOUD, with the actor: this is irreversible and the operator log is the
 	// only place the fact survives once the directory is gone.
 	console.warn(

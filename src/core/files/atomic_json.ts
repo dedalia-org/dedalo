@@ -339,3 +339,40 @@ export async function withJsonFileLockAsync<T>(
 		libc.close();
 	}
 }
+
+/**
+ * A LONG-HELD exclusive lock on `path` itself (not `${path}.lock`): one
+ * non-blocking flock attempt, the SAME primitive as the JSON-store lock above.
+ * The holder gets the descriptor (to write who holds it — never a pid a reader
+ * would judge) and the release; null when another open file description holds
+ * it, in this process or another. The kernel drops it when the holder dies, so a
+ * crashed run leaves nothing to reclaim (RCX-305: a pid-liveness lock wedged a
+ * container whose engine is PID 1 again after every restart). The file is never
+ * deleted (a delete-and-recreate would let two holders lock two inodes).
+ */
+export function holdFileLock(path: string): { fd: number; release: () => void } | null {
+	const libc = loadLibc();
+	let fd: number;
+	try {
+		fd = openLockFile(path);
+	} catch (error) {
+		libc.close();
+		throw error;
+	}
+	if (libc.flock(fd, LOCK_EX | LOCK_NB) === 0 && isCurrent(fd, path)) {
+		let released = false;
+		return {
+			fd,
+			release: () => {
+				if (released) return;
+				released = true;
+				libc.flock(fd, LOCK_UN);
+				closeSync(fd);
+				libc.close();
+			},
+		};
+	}
+	closeSync(fd);
+	libc.close();
+	return null;
+}

@@ -88,6 +88,7 @@ import { createHash } from 'node:crypto';
 import {
 	closeSync,
 	existsSync,
+	ftruncateSync,
 	lstatSync,
 	mkdirSync,
 	openSync,
@@ -105,6 +106,7 @@ import { config } from '../../config/config.ts';
 import { liveProcessEnv, privateDir, projectRoot, readEnv } from '../../config/env.ts';
 import { DedaloError, ok } from '../errors/index.ts';
 import type { ApiEnvelope } from '../errors/schema.ts';
+import { holdFileLock } from '../files/atomic_json.ts';
 import { writeTextFileDurablyAsync } from '../files/durable_async.ts';
 import { dirIsWritable } from '../install/dir_probe.ts';
 import { runtimePathsInsideTree } from '../install/runtime_paths.ts';
@@ -1837,9 +1839,14 @@ export function errorText(error: unknown): string {
  *    overwrites the first and the rollback contract names the wrong backupDir.
  *
  * The lock is a SIBLING of the staging dir, so the sweep cannot remove it. It
- * is reclaimable only from a provably dead owner: a stale lock left by a
- * successful swap (the process dies BY DESIGN in the restart) must never wedge
- * the next update.
+ * is an flock(2) on that file (files/atomic_json.ts holdFileLock — RCX-305), not
+ * a pid in it: the kernel drops it when the holder dies, so the lock left by a
+ * successful swap (the process dies BY DESIGN in the restart), an OOM or a
+ * `docker restart` mid-run never needs reclaiming — and nothing judges a pid
+ * that a container engine, PID 1 again after every start, would always find
+ * alive. Exclusive within one process too (each take opens its own file
+ * description). The file says WHO holds it (version, startedAt) and is never
+ * deleted.
  */
 const RUN_LOCK_SUFFIX = '.lock';
 
@@ -1848,15 +1855,10 @@ export function codeRunLockPath(backupRoot: string): string {
 	return `${codeStagingDir(backupRoot)}${RUN_LOCK_SUFFIX}`;
 }
 
-/** Is a pid live? `kill(pid, 0)` — EPERM means alive but not ours. */
-function pidIsAlive(pid: number): boolean {
-	if (!Number.isInteger(pid) || pid <= 0) return false;
-	try {
-		process.kill(pid, 0);
-		return true;
-	} catch (error) {
-		return (error as NodeJS.ErrnoException).code === 'EPERM';
-	}
+/** Who holds the run lock, as its holder wrote it (never a pid — RCX-305). */
+export interface CodeRunLockOwner {
+	version?: string;
+	startedAt?: string;
 }
 
 /**
@@ -1866,64 +1868,46 @@ function pidIsAlive(pid: number): boolean {
 export function acquireRunLockOrRefuse(backupRoot: string, version: string): () => void {
 	const lockPath = codeRunLockPath(backupRoot);
 	mkdirSync(backupRoot, { recursive: true });
-	for (let attempt = 0; attempt < 2; attempt++) {
-		const release = takeRunLock(lockPath, version);
-		if (release !== null) return release;
-		// Held. Only a provably DEAD owner may be displaced.
-		reclaimStaleRunLockOrRefuse(lockPath);
-	}
-	refuseUpdate('update.refused', 'Error. Could not take the code-update run lock.');
-}
-
-/**
- * One exclusive `wx` attempt: the release function when this process took the
- * lock, null when another holder has it. Any OTHER filesystem error is not a
- * contention answer and propagates.
- */
-function takeRunLock(lockPath: string, version: string): (() => void) | null {
-	let fd: number;
-	try {
-		fd = openSync(lockPath, 'wx');
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === 'EEXIST') return null;
-		throw error;
-	}
-	writeFileSync(
-		fd,
-		`${JSON.stringify({ pid: process.pid, version, startedAt: new Date().toISOString() })}\n`,
-	);
-	closeSync(fd);
-	return () => {
-		try {
-			rmSync(lockPath, { force: true });
-		} catch {
-			/* a released lock that cannot be removed is reclaimed by the dead-pid rule */
-		}
-	};
-}
-
-/**
- * REFUSE while the recorded owner is alive; remove the lock when it is provably
- * gone. A stale lock left by a successful swap (the process dies BY DESIGN in
- * the restart) must never wedge the next update.
- */
-function reclaimStaleRunLockOrRefuse(lockPath: string): void {
-	let owner: { pid?: number; version?: string } = {};
-	try {
-		owner = JSON.parse(readFileSync(lockPath, 'utf8')) as typeof owner;
-	} catch {
-		owner = {};
-	}
-	if (typeof owner.pid === 'number' && pidIsAlive(owner.pid)) {
+	const held = holdFileLock(lockPath);
+	if (held === null) {
+		const owner = readCodeRunLockOwner(lockPath);
 		refuseUpdate(
 			'update.refused',
-			`Error. A code update to ${owner.version ?? 'an unknown version'} is already running on this installation (pid ${owner.pid}) — wait for it to finish before starting another.`,
+			`Error. A code update, restore or restore-point deletion (${owner?.version ?? 'unknown'}) is already running on this installation${owner?.startedAt === undefined ? '' : ` since ${owner.startedAt}`} — wait for it to finish before starting another.`,
 		);
 	}
-	console.error(
-		`[code update] reclaiming a stale run lock at ${lockPath} (owner pid ${String(owner.pid ?? 'unknown')} is gone)`,
-	);
-	rmSync(lockPath, { force: true });
+	writeRunLockOwner(held.fd, { version, startedAt: new Date().toISOString() });
+	return held.release;
+}
+
+/** The holder's own note, in the locked file (truncated first: a longer older note never shows through). */
+function writeRunLockOwner(fd: number, owner: CodeRunLockOwner): void {
+	ftruncateSync(fd, 0);
+	writeFileSync(fd, `${JSON.stringify(owner)}\n`);
+}
+
+/** What the lock file says, or null (absent, empty, torn). A diagnostic, never a verdict. */
+function readCodeRunLockOwner(lockPath: string): CodeRunLockOwner | null {
+	try {
+		const parsed = JSON.parse(readFileSync(lockPath, 'utf8')) as CodeRunLockOwner;
+		return typeof parsed === 'object' && parsed !== null ? parsed : null;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Is the run lock held NOW (a code update or restore in progress), and by whom?
+ * null when free. A probe: takes and drops the lock when free (the panel, the
+ * restore-point delete). A root that does not exist yet = free.
+ */
+export function codeRunLockHolder(backupRoot: string): CodeRunLockOwner | null {
+	const lockPath = codeRunLockPath(backupRoot);
+	if (!existsSync(lockPath)) return null;
+	const held = holdFileLock(lockPath);
+	if (held === null) return readCodeRunLockOwner(lockPath) ?? {};
+	held.release();
+	return null;
 }
 
 /** Refuse a staging dir holding a PARKED tree (a previous run's failed swap
@@ -2137,8 +2121,7 @@ export async function updateCode(
 		cleanStagingDir(stagingDir);
 		// Released AFTER the staging sweep, so no other run can enter while this
 		// one is still touching the dir. On the success path the process dies in
-		// the restart moments later; the lock left behind names a pid that is
-		// gone, which the dead-owner rule reclaims on the next attempt.
+		// the restart moments later; the kernel drops its flock with it (RCX-305).
 		releaseRunLock();
 	}
 }

@@ -51,6 +51,7 @@ import {
 	assertLinearUpgrade,
 	CODE_UPDATE_INSTALL_ARGS,
 	type CodeUpdateSeams,
+	codeRunLockHolder,
 	codeRunLockPath,
 	extractArchive,
 	preValidateArchive,
@@ -1474,41 +1475,75 @@ describe('code-update run lock (single-flight)', () => {
 		return dir;
 	}
 
-	test('a second run REFUSES while the first holds the lock', () => {
+	test('a second run REFUSES while the first holds the lock; the file stays, the next run proceeds', () => {
 		const backupRoot = scratchRoot('held');
 		const release = acquireRunLockOrRefuse(backupRoot, '7.0.1');
 		expect(existsSync(codeRunLockPath(backupRoot))).toBe(true);
+		expect(codeRunLockHolder(backupRoot)?.version).toBe('7.0.1');
 
-		// The live owner is THIS process, so the dead-owner rule cannot apply.
+		// flock binds the open file description: a second take in THIS process contends.
 		const refusal = refusalOfSync(() => acquireRunLockOrRefuse(backupRoot, '7.0.1'));
 		expect(refusal.code).toBe('update.refused');
 		expect(refusal.publicMessage).toContain('already running');
 		expect(refusal.publicMessage).toContain('7.0.1');
 
 		release();
-		expect(existsSync(codeRunLockPath(backupRoot))).toBe(false);
-		// Released — the next run may proceed.
+		release(); // idempotent
+		// never deleted (a delete-and-recreate would let two holders lock two inodes)
+		expect(existsSync(codeRunLockPath(backupRoot))).toBe(true);
+		expect(codeRunLockHolder(backupRoot)).toBeNull();
 		acquireRunLockOrRefuse(backupRoot, '7.0.2')();
 	});
 
-	test('a STALE lock from a dead owner is reclaimed, not a permanent wedge', () => {
-		const backupRoot = scratchRoot('stale');
-		// The success path ALWAYS leaves one of these: the process dies in the
-		// planned restart moments after releasing. A pid that cannot exist must
-		// never block the next update.
-		writeFileSync(
-			codeRunLockPath(backupRoot),
-			JSON.stringify({ pid: 2147483646, version: '7.0.1', startedAt: '2026-01-01T00:00:00Z' }),
-		);
-		const release = acquireRunLockOrRefuse(backupRoot, '7.0.2');
-		expect(JSON.parse(readFileSync(codeRunLockPath(backupRoot), 'utf8')).pid).toBe(process.pid);
-		release();
+	test('RCX-305: a lock FILE naming a live pid — PID 1, this very process — with no holder never wedges', () => {
+		// A container engine is PID 1 again after every start: a pid-liveness rule
+		// found its own pid alive and refused every update AND restore for good.
+		for (const pid of [1, process.pid]) {
+			const backupRoot = scratchRoot(`pid_${pid}`);
+			writeFileSync(
+				codeRunLockPath(backupRoot),
+				JSON.stringify({ pid, version: '7.0.1', startedAt: '2026-01-01T00:00:00Z' }),
+			);
+			expect(codeRunLockHolder(backupRoot)).toBeNull();
+			const release = acquireRunLockOrRefuse(backupRoot, '7.0.2');
+			const owner = JSON.parse(readFileSync(codeRunLockPath(backupRoot), 'utf8'));
+			// the holder writes WHO, never a pid a reader would judge
+			expect(owner).toEqual({ version: '7.0.2', startedAt: expect.any(String) });
+			release();
+		}
 	});
 
-	test('a lock whose owner is unreadable is treated as dead (never a wedge)', () => {
+	test('a torn lock file with no holder is free', () => {
 		const backupRoot = scratchRoot('garbage');
 		writeFileSync(codeRunLockPath(backupRoot), 'not json at all');
 		acquireRunLockOrRefuse(backupRoot, '7.0.1')();
+	});
+
+	test('held by ANOTHER process: refused while it lives, free the moment it dies (the kernel drops it)', async () => {
+		const backupRoot = scratchRoot('cross_process');
+		const lockPath = codeRunLockPath(backupRoot);
+		writeFileSync(lockPath, '');
+		const module = join(import.meta.dir, '..', '..', 'src', 'core', 'files', 'atomic_json.ts');
+		const child = Bun.spawn(
+			[
+				process.execPath,
+				'-e',
+				`const { holdFileLock } = await import(${JSON.stringify(module)}); const held = holdFileLock(${JSON.stringify(lockPath)}); console.log(held === null ? 'busy' : 'held'); await Bun.sleep(60000);`,
+			],
+			{ stdout: 'pipe', stderr: 'inherit' },
+		);
+		try {
+			const reader = child.stdout.getReader();
+			const { value } = await reader.read();
+			expect(new TextDecoder().decode(value).trim()).toBe('held');
+			expect(codeRunLockHolder(backupRoot)).not.toBeNull();
+			const refusal = refusalOfSync(() => acquireRunLockOrRefuse(backupRoot, '7.0.2'));
+			expect(refusal.code).toBe('update.refused');
+		} finally {
+			child.kill('SIGKILL');
+			await child.exited;
+		}
+		acquireRunLockOrRefuse(backupRoot, '7.0.2')();
 	});
 });
 
