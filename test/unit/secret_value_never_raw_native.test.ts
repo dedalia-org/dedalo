@@ -16,25 +16,44 @@
  * The secretValue model set is derived from the descriptor registry: a new
  * secret model fails the census until its door coverage is stated here.
  *
+ * THE DOOR SET IS DERIVED (W4 review #5): every READ_DOOR_POSTURE door that can
+ * emit component values (component / chokepoint / open / delegates) carries a
+ * class here — STORED (it hands out stored slices: a leg below must probe it and
+ * register it as it completes; the last test asserts the probed set EQUALS the
+ * stored set) or a written reason it never hands out a stored slice. Export legs
+ * iterate EXPORT_DATA_FORMATS, so a new format is probed before it ships. The
+ * census found one more stored door: the SQO dev console
+ * (convert_search_object_to_sql_query) served dd133 to every global admin.
+ *
  * Situation: the ACL identity fixture's non-admin account on the suite DB.
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { dispatchRqo } from '../../src/core/api/dispatch.ts';
+import type { ApiRequestContext } from '../../src/core/api/handler_context.ts';
 import { readRaw } from '../../src/core/api/handlers/read_raw.ts';
 import { allComponentModels } from '../../src/core/components/registry.ts';
+import type { Rqo } from '../../src/core/concepts/rqo.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { getModelByTipo } from '../../src/core/ontology/resolver.ts';
 import { SECRET_MASK } from '../../src/core/resolve/component_data.ts';
 import { ARGON2_OPTIONS } from '../../src/core/security/argon2_params.ts';
 import { type Principal, resolvePrincipal } from '../../src/core/security/permissions.ts';
+import { READ_DOOR_POSTURE } from '../../src/core/security/read_door.ts';
+import { createSession, getSession } from '../../src/core/security/session_store.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import type { ToolActionContext, ToolResponse } from '../../src/core/tools/module.ts';
+import { EXPORT_DATA_FORMATS } from '../../src/diffusion/export/grid.ts';
+import { handleRequest } from '../../src/server.ts';
 import { toolExportGetExportGrid } from '../../tools/tool_export/server/tool_export.ts';
 import {
 	ACL_NON_ADMIN_USER_ID,
 	installAclIdentityFixture,
 	removeAclIdentityFixture,
 } from '../helpers/acl_identity_fixture.ts';
+import { registerSessionCleanup } from '../helpers/session_cleanup.ts';
+
+registerSessionCleanup();
 
 const USERS = 'dd128';
 const PASSWORD = 'dd133';
@@ -58,6 +77,76 @@ function expectNoLeak(answer: unknown): void {
 	expect(text).not.toContain(digestOf(sentinel));
 	expect(text).not.toContain('$argon2');
 	expect(text).toContain(SECRET_MASK);
+}
+
+/** The postures under which a door can emit component values. */
+const VALUE_POSTURES = new Set(['component', 'chokepoint', 'open', 'delegates']);
+const RESOLVED =
+	'resolved read: resolve/component_data.ts resolveComponentValue masks every secretValue model';
+const NO_VALUE = 'emits no component value of a record';
+/**
+ * Every value-emitting door: 'stored' (probed below) or why it never hands out a
+ * stored slice. Derived totality: a new door is red until it is classified.
+ */
+const SECRET_DOOR_CLASS: Readonly<Record<string, 'stored' | string>> = {
+	'dd_core_api:read': RESOLVED,
+	'dd_core_api:read_raw': 'stored',
+	'http:GET /dedalo/core/api/v1/raw': 'stored',
+	'dd_utils_api:convert_search_object_to_sql_query': 'stored',
+	'dd_core_api:start': `${NO_VALUE}: environment + structure context`,
+	'dd_core_api:get_element_context': `${NO_VALUE}: one element's structure context`,
+	'dd_core_api:get_section_elements_context': `${NO_VALUE}: the search panel's element list`,
+	'dd_core_api:get_section_terms': `section_map display terms — ${RESOLVED}`,
+	'dd_core_api:get_indexation_grid': `quoted text_area rows — ${RESOLVED}`,
+	'dd_tools_api:tool_request':
+		'delegates to tool handlers; the stored-slice tool (tool_export) is probed per EXPORT_DATA_FORMATS below',
+	'dd_area_maintenance_api:widget_request':
+		'admin widgets read NAMED, non-secret keys only (register_tools, export_hierarchy, user_stats); no row/column output',
+	'dd_area_maintenance_api:get_widget_value': 'admin widgets: as widget_request',
+	'dd_component_text_area_api:get_tags_info': `a text_area's tag payload — ${RESOLVED}`,
+	'dd_component_av_api:get_media_streams': `${NO_VALUE}: ffprobe metadata of a media file`,
+	'dd_component_av_api:download_fragment': `${NO_VALUE}: a media file fragment`,
+	'dd_component_info:get_widget_data': `a computed widget over ${RESOLVED}`,
+	'dd_ts_api:get_node_data': `thesaurus terms through the resolver — ${RESOLVED}`,
+	'dd_ts_api:get_children_data': `thesaurus terms through the resolver — ${RESOLVED}`,
+	'dd_utils_api:get_record_info': `${NO_VALUE} beyond the audit stamps dd199/dd200/dd201/dd197`,
+	'dd_rag_api:semantic_search': `RAG chunks embed section_map rag groups — ${RESOLVED}`,
+	'dd_rag_api:retrieve': `RAG passages — ${RESOLVED}`,
+	'dd_rag_api:get_agent_context': `RAG passages — ${RESOLVED}`,
+	'dd_rag_api:similar_to': `RAG neighbours — ${RESOLVED}`,
+	'dd_rag_api:ask': `RAG passages — ${RESOLVED}`,
+	'dd_rag_api:similar_objects': `RAG image neighbours — ${RESOLVED}`,
+	'dd_rag_api:search_by_text_image': `RAG image hits — ${RESOLVED}`,
+	'dd_rag_api:characterize_object': `RAG neighbour characterization — ${RESOLVED}`,
+	'dd_identify_api:find_matches': `criteria through the path reader — ${RESOLVED}`,
+	'dd_identify_api:identify_by_image': `labels + Type links — ${RESOLVED}`,
+	'dd_identify_api:get_proposals': `neighbour values — ${RESOLVED}`,
+	'dd_identify_api:resolve_type_link': `labels through readValues — ${RESOLVED}`,
+	'dd_mcp_api:mcp_proxy': 'delegates to the mcp:<tool> rows classified here',
+	'dd_mcp_api:agent_chat': 'delegates to the mcp:<tool> rows classified here',
+	'dd_mcp_api:agent_chat_stream': 'delegates to the mcp:<tool> rows classified here',
+	'mcp:dedalo_search_section': `${NO_VALUE}: locators + the section_map label`,
+	'mcp:dedalo_search_records': `${NO_VALUE}: locators + the section_map label`,
+	'mcp:dedalo_count_records': `${NO_VALUE}: a count`,
+	'mcp:dedalo_read_record': `readSection — ${RESOLVED}`,
+	'mcp:dedalo_get_media_info': `${NO_VALUE}: media file info`,
+	'http:GET /dedalo/core/component_text_area/tag': `${NO_VALUE}: a 302 to a media path`,
+	'http:GET /dedalo/core/api/v1/map_tile': `${NO_VALUE}: tile bytes`,
+};
+/** The stored-slice doors whose leg ran to completion (registered at the END of each leg). */
+const probed = new Set<string>();
+
+function rootContext(): ApiRequestContext {
+	const token = createSession(-1, 'root', true);
+	const session = getSession(token);
+	return {
+		requestId: 'secret_value_never_raw',
+		clientIp: '127.0.0.1',
+		session,
+		sessionToken: token,
+		csrfCandidate: session?.csrfToken ?? null,
+		principal: root,
+	} as unknown as ApiRequestContext;
 }
 
 beforeAll(async () => {
@@ -97,6 +186,7 @@ describe('read_raw', () => {
 		expect(answer.result).toHaveLength(1);
 		expect(answer.result[0]).toEqual([{ id: 1, lang: 'lg-nolan', value: SECRET_MASK }]);
 		expectNoLeak(answer);
+		probed.add('dd_core_api:read_raw');
 	});
 
 	test('a caller-supplied model cannot dodge it (keyed on the ontology model)', async () => {
@@ -132,26 +222,106 @@ describe('read_raw', () => {
 	});
 });
 
-describe("tool_export 'dedalo_raw'", () => {
-	test('a hand-built dd133 column exports the mask, never the hash', async () => {
-		const context = {
-			principal: root,
-			userId: -1,
-			background: false,
-			options: {
-				section_tipo: USERS,
-				model: 'section',
-				data_format: 'dedalo_raw',
-				breakdown: 'default',
-				ar_ddo_to_export: [
-					{ path: [{ section_tipo: USERS, component_tipo: PASSWORD, name: PASSWORD }] },
-				],
-				sqo: sqo(),
-			},
-		} as ToolActionContext;
-		const response: ToolResponse = await toolExportGetExportGrid(context);
-		const data = response.data as { rows: unknown[] };
-		expect(Array.isArray(data?.rows)).toBe(true);
-		expectNoLeak(data);
+describe('tool_export — EVERY data_format (derived: EXPORT_DATA_FORMATS)', () => {
+	for (const dataFormat of EXPORT_DATA_FORMATS) {
+		test(`'${dataFormat}': a dd133 column exports the mask, never the hash`, async () => {
+			const context = {
+				principal: root,
+				userId: -1,
+				background: false,
+				options: {
+					section_tipo: USERS,
+					model: 'section',
+					data_format: dataFormat,
+					breakdown: 'default',
+					ar_ddo_to_export: [
+						{ path: [{ section_tipo: USERS, component_tipo: PASSWORD, name: PASSWORD }] },
+					],
+					sqo: sqo(),
+				},
+			} as ToolActionContext;
+			const response: ToolResponse = await toolExportGetExportGrid(context);
+			const data = response.data as { rows: unknown[]; columns: { model?: string }[] };
+			expect(data.rows).toHaveLength(1); // the record IS exported — the leg is not vacuous
+			// the dd133 path was REACHED: a column of its model, or named unresolved
+			const reached = [
+				...data.columns.map((column) => column.model),
+				...((data as { unresolved?: string[] }).unresolved ?? []),
+			];
+			expect(reached).toContain('component_password');
+			if (dataFormat === 'dedalo_raw') {
+				expectNoLeak(data); // the stored slice, redacted: the mask in its place
+			} else {
+				// a resolved format: the mask or no cell at all — never the bytes
+				const text = JSON.stringify(data);
+				expect(text).not.toContain(digestOf(sentinel));
+				expect(text).not.toContain('$argon2');
+			}
+		});
+	}
+});
+
+describe('GET /dedalo/core/api/v1/raw (the raw view)', () => {
+	test('the users row as root: never the hash', async () => {
+		const token = createSession(-1, 'root', true);
+		const response = await handleRequest(
+			new Request(
+				`http://localhost/dedalo/core/api/v1/raw?section_tipo=${USERS}&section_id=${ACL_NON_ADMIN_USER_ID}`,
+				{ headers: { Cookie: `dedalo_ts_session=${token}` } },
+			),
+			{ requestId: 'secret-raw-view', startedAt: 0 },
+		);
+		const text = await response.text();
+		expect(text).not.toContain(digestOf(sentinel));
+		expect(text).not.toContain('$argon2');
+		// served (the mask in place of the hash) or refused outright — never the bytes
+		if (response.status === 200) expect(text).toContain(SECRET_MASK);
+		else expect(response.status).toBeGreaterThanOrEqual(400);
+		probed.add('http:GET /dedalo/core/api/v1/raw');
+	});
+});
+
+describe('the SQO dev console (convert_search_object_to_sql_query)', () => {
+	test("a global admin's console rows carry the mask under dd133, never the hash", async () => {
+		const result = await dispatchRqo(
+			{
+				action: 'convert_search_object_to_sql_query',
+				dd_api: 'dd_utils_api',
+				prevent_lock: true,
+				source: {},
+				options: sqo(),
+			} as unknown as Rqo,
+			rootContext(),
+		);
+		const body = result.body as {
+			ok: boolean;
+			data: { db_data: { string?: Record<string, unknown> }[] };
+		};
+		expect(body.ok).toBe(true);
+		expect(body.data.db_data).toHaveLength(1); // the row is served — the leg is not vacuous
+		expect(body.data.db_data[0]?.string?.[PASSWORD]).toEqual([
+			{ id: 1, lang: 'lg-nolan', value: SECRET_MASK },
+		]);
+		expectNoLeak(body);
+		probed.add('dd_utils_api:convert_search_object_to_sql_query');
+	});
+});
+
+describe('the door census (derived from READ_DOOR_POSTURE)', () => {
+	test('every value-emitting door is classified; no stale entry', () => {
+		const valueDoors = [...READ_DOOR_POSTURE]
+			.filter(([, posture]) => VALUE_POSTURES.has(posture.posture))
+			.map(([key]) => key);
+		expect(valueDoors.length).toBeGreaterThan(30); // FLOOR: the map was read
+		expect(valueDoors.filter((key) => SECRET_DOOR_CLASS[key] === undefined)).toEqual([]);
+		expect(Object.keys(SECRET_DOOR_CLASS).filter((key) => !valueDoors.includes(key))).toEqual([]);
+	});
+
+	test('every STORED door was probed above, to completion (runs last)', () => {
+		const stored = Object.entries(SECRET_DOOR_CLASS)
+			.filter(([, verdict]) => verdict === 'stored')
+			.map(([key]) => key)
+			.sort();
+		expect([...probed].sort()).toEqual(stored);
 	});
 });

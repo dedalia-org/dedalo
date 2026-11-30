@@ -7,7 +7,8 @@
  * yields its stored bytes: the resolved read masks it (resolve/component_data.ts
  * resolveComponentValue), and every door that hands out a STORED SLICE — the
  * raw read (`read_raw` component/section, the raw GET view), the raw export
- * (tool_export `dedalo_raw`) — passes it through here first. The redaction is
+ * (tool_export `dedalo_raw`), the SQO dev console's `db_data` — passes it
+ * through here first. The redaction is
  * FIXED (the same SECRET_MASK the resolved read shows; empty stays empty) and
  * unconditional: no grant, no principal, no superuser unmasks it.
  *
@@ -17,7 +18,9 @@
  * and never on a section name (a denylist names the one section somebody
  * thought of).
  *
- * Gate: test/unit/secret_value_never_raw_native.test.ts — every raw door,
+ * Gate: test/unit/secret_value_never_raw_native.test.ts — the door set is
+ * DERIVED from READ_DOOR_POSTURE (every value-emitting door is a probed stored
+ * door or carries its reason) and the export formats from EXPORT_DATA_FORMATS;
  * every secretValue model from the descriptor registry.
  */
 

@@ -75,13 +75,13 @@ import {
 	resolveDeclaredTipo,
 } from '../../core/security/frontier_scope.ts';
 import { getPermissions, type Principal } from '../../core/security/permissions.ts';
-import { redactStoredSlice } from '../../core/security/secret_value.ts';
 import {
 	currentPrincipal,
 	currentRequestContext,
 	type RequestContext,
 	runWithRequestContext,
 } from '../../core/security/request_context.ts';
+import { redactStoredSlice } from '../../core/security/secret_value.ts';
 import {
 	type ToolActionContext,
 	type ToolResponse,
@@ -1272,6 +1272,13 @@ export async function openExportGrid(
 	return { ...opened, frontierRefusals };
 }
 
+/**
+ * Every export data_format this engine serves (anything else falls back to
+ * 'value'). The secret-value gate derives its export legs from this list, so a
+ * new format is probed for the dd133 mask before it can ship.
+ */
+export const EXPORT_DATA_FORMATS = ['value', 'grid_value', 'dedalo_raw'] as const;
+
 /** `openExportGrid`'s body — runs inside the export scope (`scoped`). */
 async function openExportGridInScope(
 	context: ExportGridContext,
@@ -1292,7 +1299,7 @@ async function openExportGridInScope(
 	}
 	// PHP validates both against fixed sets and FALLS BACK (never errors).
 	const rawFormat = String(options.data_format ?? 'value');
-	const dataFormat = ['value', 'grid_value', 'dedalo_raw'].includes(rawFormat)
+	const dataFormat = (EXPORT_DATA_FORMATS as readonly string[]).includes(rawFormat)
 		? rawFormat
 		: 'value';
 	const rawBreakdown = String(options.breakdown ?? 'default');

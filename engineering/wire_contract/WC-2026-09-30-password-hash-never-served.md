@@ -73,3 +73,10 @@ grant unmasks it.
 - **Gate:** `test/unit/secret_value_never_raw_native.test.ts` — as root, every
   raw door, the caller-model lie, and a census of the secretValue models derived
   from the descriptor registry. Red without the redaction at each door.
+- **Addendum 2026-11-30 (W4 review #5):** `dd_utils_api:convert_search_object_to_sql_query`
+  (the global-admin SQO console) returns the STORED search rows as `db_data`;
+  each row now passes `redactStoredColumns` (dd133 → `SECRET_MASK`). The gate's
+  door set is DERIVED: every `READ_DOOR_POSTURE` door that can emit values is
+  classified stored (probed, registered on completion, probed set must equal
+  the stored set) or carries its written reason; the export legs iterate
+  `EXPORT_DATA_FORMATS` (src/diffusion/export/grid.ts).

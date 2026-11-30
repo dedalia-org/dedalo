@@ -975,7 +975,12 @@ export const utilsApiActions: Record<string, ActionHandler> = {
 			// the one search executor (bounded when a referenced_by leaf rendered).
 			const shown = searchStatementText(built);
 			const resolved = resolveSqlForDisplay(shown.sql, shown.params);
-			const rows = await runSearch<Record<string, unknown>>(built);
+			// D3 (W4 review #5): the console hands out the STORED row columns, so a
+			// secret slice (dd133's Argon2 hash) is redacted like every raw door's.
+			const { redactStoredColumns } = await import('../../security/secret_value.ts');
+			const rows = await Promise.all(
+				(await runSearch<Record<string, unknown>>(built)).map((row) => redactStoredColumns(row)),
+			);
 			const arSectionId = [
 				...new Set(
 					rows.map((row) => row.section_id).filter((id) => id !== undefined && id !== null),
