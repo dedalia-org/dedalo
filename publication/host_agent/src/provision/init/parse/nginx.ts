@@ -59,60 +59,109 @@ function unescape(next: string): string {
   return `\\${next}`;
 }
 
-/** nginx's lexer: words (quoted or bare, `\` escapes as nginx copies them), `{`, `}`, `;`; a `#` at a token start runs to the line end. */
+/** Where the lexer stands in one file's text. */
+interface Cursor {
+  readonly text: string;
+  index: number;
+  line: number;
+}
+
+/** nginx's token separators: space, tab, CR, LF — nothing else (a form feed is part of a word). */
+function isSpace(char: string): boolean {
+  return char === ' ' || char === '\t' || char === '\r' || char === '\n';
+}
+
+/** The next character, consumed; a line feed counts wherever it stands (in a string, after a `\`). */
+function take(cursor: Cursor): string {
+  const char = cursor.text[cursor.index] ?? '';
+  cursor.index++;
+  if (char === '\n') cursor.line++;
+  return char;
+}
+
+/** A `\x` pair, consumed, as nginx copies it into the word. */
+function takePair(cursor: Cursor): string {
+  cursor.index++;
+  return unescape(take(cursor));
+}
+
+/** A quoted word, from its opening quote through its closing one. */
+function readQuoted(cursor: Cursor, quote: string): string {
+  const start = cursor.line;
+  let value = '';
+  cursor.index++;
+  for (;;) {
+    const at = cursor.text[cursor.index];
+    if (at === undefined) throw new Error(`parse(nginx): unterminated ${quote} string starting at line ${start}`);
+    if (at === quote) break;
+    value += at === '\\' ? takePair(cursor) : take(cursor);
+  }
+  cursor.index++;
+  return value;
+}
+
+/** nginx after a closing quote: a separator, `;`, `{` or `)` — anything else is its `unexpected "x"`. */
+function requireEndOfQuoted(cursor: Cursor, quote: string): void {
+  const after = cursor.text[cursor.index];
+  if (after === undefined || isSpace(after) || after === ';' || after === '{' || after === ')') return;
+  throw new Error(`parse(nginx): unexpected "${after}" after the closing ${quote} at line ${cursor.line}`);
+}
+
+/**
+ * A bare word. `variable` is nginx's flag of the same name: the previous character was `$`, or
+ * a `{` right after one — only then is `{` part of the word.
+ */
+function readBare(cursor: Cursor): string {
+  let value = '';
+  let variable = false;
+  for (;;) {
+    const at = cursor.text[cursor.index];
+    if (at === undefined || isSpace(at) || at === ';') return value;
+    if (at === '{' && !variable) return value;
+    variable = at === '$' || at === '{';
+    value += at === '\\' ? takePair(cursor) : take(cursor);
+  }
+}
+
+/**
+ * nginx's lexer, rule for rule (src/core/ngx_conf_file.c ngx_conf_read_token):
+ * - a token starts after a separator. THERE, and only there: `;` `{` `}` are themselves, `#` runs
+ *   to the line end, `"` or `'` opens a quoted word;
+ * - a BARE word ends at a separator, `;` or `{` — never at `}`, `#` or a quote, which are plain
+ *   characters inside it (`^/x}`, `a#b`, `it's`);
+ * - `$` followed by `{` keeps the brace in the word — `${name}` is a variable, bare or quoted
+ *   (`/pub/${dd_s}_${dd_i}`, which Dédalo's own media rules write). A `{` anywhere else ends a
+ *   bare word and opens a block: a regex with a quantifier (`^/x{2}`) has to be quoted, in nginx
+ *   and here;
+ * - `\` takes the next character into the word whatever it is (`\;`, `\{`, `\ `), and `\$` is
+ *   not a variable start;
+ * - after a closing quote only a separator, `;`, `{` or `)` may follow.
+ */
 export function tokenizeNginx(text: string): NginxToken[] {
   const tokens: NginxToken[] = [];
-  let line = 1;
-  let index = 0;
-  while (index < text.length) {
-    const char = text[index] as string;
-    if (char === '\n') {
-      line++;
-      index++;
-      continue;
-    }
-    if (/\s/.test(char)) {
-      index++;
+  const cursor: Cursor = { text, index: 0, line: 1 };
+  while (cursor.index < text.length) {
+    const char = text[cursor.index] as string;
+    if (isSpace(char)) {
+      take(cursor);
       continue;
     }
     if (char === '#') {
-      while (index < text.length && text[index] !== '\n') index++;
+      while (cursor.index < text.length && text[cursor.index] !== '\n') cursor.index++;
       continue;
     }
+    const line = cursor.line;
     if (char === '{' || char === '}' || char === ';') {
       tokens.push({ kind: char, value: char, line });
-      index++;
+      cursor.index++;
       continue;
     }
-    const start = line;
-    let value = '';
     if (char === '"' || char === "'") {
-      const quote = char;
-      index++;
-      while (index < text.length && text[index] !== quote) {
-        if (text[index] === '\\' && index + 1 < text.length) {
-          value += unescape(text[index + 1] as string);
-          index += 2;
-          continue;
-        }
-        if (text[index] === '\n') line++;
-        value += text[index];
-        index++;
-      }
-      if (index >= text.length) throw new Error(`parse(nginx): unterminated ${quote} string starting at line ${start}`);
-      index++;
-    } else {
-      while (index < text.length && !/[\s{};]/.test(text[index] as string)) {
-        if (text[index] === '\\' && index + 1 < text.length) {
-          value += unescape(text[index + 1] as string);
-          index += 2;
-          continue;
-        }
-        value += text[index];
-        index++;
-      }
+      tokens.push({ kind: 'word', value: readQuoted(cursor, char), line });
+      requireEndOfQuoted(cursor, char);
+      continue;
     }
-    tokens.push({ kind: 'word', value, line: start });
+    tokens.push({ kind: 'word', value: readBare(cursor), line });
   }
   return tokens;
 }

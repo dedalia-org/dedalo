@@ -56,6 +56,50 @@ describe('the dump and the lexer', () => {
     expect(() => tokenizeNginx('"open')).toThrow('unterminated');
   });
 
+  const values = (text: string) => tokenizeNginx(text).map(token => (token.kind === 'word' ? token.value : `<${token.kind}>`));
+
+  test('${name}: a brace right after `$` is the variable, never a block (C7 S3 — what Dédalo\'s own media rules write)', () => {
+    // The line init died on, twice: the work installer's media_protection.conf:50 and the agent's pushed rules:35.
+    const tree = parseNginx('location /m/ {\n\tif (-f /srv/media/.publication/pub/${dd_s}_${dd_i}) {\n\t\treturn 204;\n\t}\n}\n', '/x');
+    const condition = tree[0]?.block?.[0];
+    expect(condition).toMatchObject({ name: 'if', args: ['(-f', '/srv/media/.publication/pub/${dd_s}_${dd_i})'], line: 2, endLine: 4 });
+    expect(condition?.block?.[0]).toMatchObject({ name: 'return', args: ['204'] });
+    expect(values('set $a ${b}c${d}; x "${e}" \'${f}\';')).toEqual(['set', '$a', '${b}c${d}', '<;>', 'x', '${e}', '${f}', '<;>']);
+    // nginx's flag survives a run of braces after `$` and is cleared by any other character.
+    expect(values('a ${{b}} ;')).toEqual(['a', '${{b}}', '<;>']);
+    expect(values('a $b{ }')).toEqual(['a', '$b', '<{>', '<}>']);
+    // `\$` is not a variable start: the brace after it opens a block; `$\{` neither.
+    expect(values('a \\${ }')).toEqual(['a', '\\$', '<{>', '<}>']);
+    expect(values('a $\\{b ;')).toEqual(['a', '$\\{b', '<;>']);
+  });
+
+  test('a bare word ends at a separator, `;` or `{` only: `}`, `#` and quotes inside it are its characters', () => {
+    expect(values('a b}c d#e it\'s x"y" ;')).toEqual(['a', 'b}c', 'd#e', "it's", 'x"y"', '<;>']);
+    // A `}` or `#` that STARTS a token is the block end / a comment.
+    expect(values('a { b; } # c }\n}')).toEqual(['a', '<{>', 'b', '<;>', '<}>', '<}>']);
+    expect(values('a;#b\nc;')).toEqual(['a', '<;>', 'c', '<;>']);
+    // `;` and `{` end a bare word with no space; an escaped one is part of it.
+    expect(values('a b;c{d\\{e\\;f\\ g }')).toEqual(['a', 'b', '<;>', 'c', '<{>', 'd\\{e\\;f\\ g', '<}>']);
+  });
+
+  test('a regex with a quantifier: quoted it is one word; bare, nginx itself cuts it at the `{`', () => {
+    const tree = parseNginx('location ~ "^/x{2}/(?<h>[a-f0-9]{128})$" {\n\treturn 404;\n}\nlocation ~* \\.(png|jpe?g)$ { }\n', '/x');
+    expect(tree.map(directive => directive.args)).toEqual([['~', '^/x{2}/(?<h>[a-f0-9]{128})$'], ['~*', '\\.(png|jpe?g)$']]);
+    expect(values('location ~ ^/x{2} { }')).toEqual(['location', '~', '^/x', '<{>', '2}', '<{>', '<}>']);
+  });
+
+  test('separators are space, tab, CR and LF; lines are counted in strings and after a `\\`; what may follow a closing quote', () => {
+    expect(values('a\tb\r\nc\fd;')).toEqual(['a', 'b', 'c\fd', '<;>']);
+    const tokens = tokenizeNginx('a "x\ny"\nb \\\nc\nd;');
+    expect(tokens.map(token => [token.value, token.line])).toEqual([['a', 1], ['x\ny', 1], ['b', 3], ['\\\nc', 3], ['d', 5], [';', 5]]);
+    expect(values('if ($a = "b") { }')).toEqual(['if', '($a', '=', 'b', ')', '<{>', '<}>']);
+    expect(values('a "b";c "d"{ }')).toEqual(['a', 'b', '<;>', 'c', 'd', '<{>', '<}>']);
+    expect(() => tokenizeNginx('a "b"c;')).toThrow('unexpected "c" after the closing " at line 1');
+    expect(() => tokenizeNginx("a\n'b'}")).toThrow('unexpected "}" after the closing \' at line 2');
+    expect(() => tokenizeNginx("a 'open\\")).toThrow("unterminated ' string starting at line 1");
+    expect(values('a b\\')).toEqual(['a', 'b\\']);
+  });
+
   test('parseNginx: blocks with end lines; unbalanced or unterminated input throws', () => {
     const tree = parseNginx('http {\n  server {\n    listen 80;\n  }\n}\n', '/x');
     expect(tree[0]).toMatchObject({ name: 'http', line: 1, endLine: 5 });
