@@ -188,6 +188,15 @@ export function isHomeLayout(layout: AgentLayout): boolean {
   return under(layout.state.root) && under(layout.agentDir) && under(layout.bunBin);
 }
 
+/**
+ * Does provision apply create the site's own web log directory and render its rotation? The home
+ * layout, unless the declaration says the vhost's logs are rotated elsewhere (layout.ts
+ * DeclaredSite.web_logs). ONE answer for the plan's directories, the renderer and init's reads.
+ */
+export function siteLogsProvisioned(layout: AgentLayout): boolean {
+  return isHomeLayout(layout) && layout.site?.webLogs === 'site_dir';
+}
+
 /** The S9 label table for this layout, in table order. */
 export function selinuxRules(layout: AgentLayout, facts: SelinuxRuleFacts = DEFAULT_RULE_FACTS): FcontextRule[] {
   const S = layout.state.root;

@@ -508,13 +508,19 @@ stops, naming the `LoadModule` line commented out in `/etc/httpd/conf.modules.d/
 **nothing rotates**: one under the home, or under a name no rotation matches. init reads the
 web server package's own rotation (`/etc/logrotate.d/apache2`, `httpd` or `nginx`): a log it
 covers, such as `/var/log/apache2/museum.org_error.log`, is listed as already right and stays
-where it is. With a sandboxed web server unit (`ProtectHome=`) a log under the home blocks,
+where it is. On Debian and Ubuntu a virtual host usually writes that path as
+`${APACHE_LOG_DIR}/museum.org_error.log`: init reads the variable from `/etc/apache2/envvars`
+(or from a `Define`). A variable it cannot resolve is listed as *where this leads is not
+known*, and the question is asked because init cannot tell whether that file is rotated. With a sandboxed web server unit (`ProtectHome=`) a log under the home blocks,
 because the server could not start. **Fix:** point the logs at `.log` files in the site's log
 directory ([logs](publication_host_manual.md#lay-out-each-site-in-its-home-directory)), or
 choose *Leave the logs where they are*: init remembers that answer and does not ask again
 while the same files are in the same place (`--decide web.logs=manual` asks it to decide
-again). The site's log directory and its rotation file are created either way and stay empty
-until a log is moved there.
+again). The site's log directory and its rotation file are created only when a log of the
+site is there or is offered the move. When every log file the virtual host names is already
+rotated elsewhere, or it names none of its own, init writes `"web_logs": "elsewhere"` in the
+declaration's `site` block and `apply` creates neither; a rotation file an earlier install
+left is removed by the next `apply`, and its empty directory is left where it is.
 
 #### `web.manual_lines.<sha8>` {#init-web-manual-lines}
 

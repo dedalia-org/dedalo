@@ -70,6 +70,8 @@ export const declarationSchema = z.strictObject({
       domain: z.string().regex(DOMAIN_PATTERN, 'must be a lower-case DNS name'),
       home: absolutePath.optional(),
       os_family: z.enum(['debian', 'el']).optional(), // = OS_FAMILIES (tests/provision_schema.test.ts)
+      // Absent = the site's own log directory and its rotation are provisioned (layout.ts DeclaredSite.web_logs).
+      web_logs: z.literal('elsewhere').optional(),
       api_paths: z
         .strictObject({
           // v1 only with the v1 block (derive refuses it otherwise, by name).

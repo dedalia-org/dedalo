@@ -31,7 +31,7 @@
 import { posix } from 'node:path';
 import type { AgentLayout } from '../layout';
 import { ABSOLUTE_PATH_PATTERN, UNIX_NAME_PATTERN } from '../layout';
-import { isHomeLayout } from '../selinux';
+import { siteLogsProvisioned } from '../selinux';
 import type { Artifact, Renderer, RenderFacts } from './types';
 import { artifact } from './types';
 
@@ -154,7 +154,10 @@ export const v1LogrotateRenderer: Renderer = {
 
 export const logrotateRenderer: Renderer = {
   kind: 'logrotate',
-  appliesTo: layout => layout.site !== null && isHomeLayout(layout),
+  // Not when the declaration says the vhost's logs are rotated elsewhere (site.web_logs): a stanza that
+  // matches nothing, beside an empty directory, is what every stock host got. A file rendered before is
+  // then RETIRED by the plan (retire.ts: recorded − rendered now).
+  appliesTo: layout => layout.site !== null && siteLogsProvisioned(layout),
   render(layout: AgentLayout, _facts: RenderFacts): Artifact[] {
     return [
       artifact(layout, {

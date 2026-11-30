@@ -49,6 +49,8 @@ import {
   layoutPaths,
   dedicatedEngineGroup,
   ENGINE_GROUP_SUFFIX,
+  familyOfFlavor,
+  webLogBase,
 } from '../layout';
 import { labelScope } from '../selinux';
 import { databaseNamesProblem, VALUE_GRAMMARS } from './api_config';
@@ -58,6 +60,7 @@ import { groupHolders } from './parse/accounts';
 import { isNetworkFs, mountOf } from './parse/mounts';
 import { sandboxHides } from './parse/systemd';
 import type { DeclaredFacts, FpmInstall, HostFacts, ItemArea, ItemOption, Vhost, WorkUnit } from './types';
+import { judgeSiteLogs } from './web_logs';
 
 export { isNetworkFs, mountOf, sandboxHides, unitOptionId };
 
@@ -1076,6 +1079,21 @@ export function completeDraft(draft: DraftDeclaration, facts: HostFacts, options
       ? site?.os_family
       : fill('site.os_family', site.os_family, webFlavor, `the host's ${webFlavor} family`);
 
+  // site.web_logs (layout.ts DeclaredSite.web_logs): READ from the vhost, never asked — 'elsewhere'
+  // when nothing of the site needs the instance's own log directory (web_logs.ts judgeSiteLogs:
+  // the same judgement init's web.logs item shows). Without a vhost, a server or a family nothing is
+  // known, and nothing is stated (the directory and its rotation are provisioned, as before).
+  const logFamily = site?.os_family ?? (siteFpm !== undefined ? familyOfFlavor(siteFpm.flavor) : osFamily);
+  const webLogs: 'elsewhere' | undefined =
+    site === undefined || vhost === null || server === undefined || logFamily === undefined
+      ? undefined
+      : fill(
+          'site.web_logs',
+          undefined,
+          judgeSiteLogs(join(draft.paths?.web_log_base ?? webLogBase(server, logFamily), site.domain), [vhost, ...vhostTwins], facts.web.logRotation ?? null).elsewhere ? ('elsewhere' as const) : undefined,
+          `the log paths of ${vhost.realpath} and ${facts.web.logRotation?.file ?? "the web server's own rotation"}`,
+        );
+
   /* assemble */
   const layoutDecision = (finalKind: LayoutKind | null): void => {
     if (home === null) return;
@@ -1106,6 +1124,7 @@ export function completeDraft(draft: DraftDeclaration, facts: HostFacts, options
             domain: site.domain,
             ...(site.home === undefined ? {} : { home: site.home }),
             ...(osFamily === undefined ? {} : { os_family: osFamily }),
+            ...(webLogs === undefined ? {} : { web_logs: webLogs }),
             ...(site.api_paths === undefined ? {} : { api_paths: site.api_paths }),
             // v2-only: a draft's site.fpm is kept so derive() refuses it by name (never dropped).
             ...(siteFpm !== undefined ? { fpm: siteFpm } : site.fpm !== undefined ? { fpm: site.fpm } : {}),

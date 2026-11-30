@@ -66,7 +66,7 @@ describe('-S (vhosts, run user)', () => {
   });
 
   test('empty output: no entries, no user', () => {
-    expect(parseApacheS('')).toEqual({ entries: [], user: null, group: null });
+    expect(parseApacheS('')).toEqual({ entries: [], user: null, group: null, defines: new Map() });
   });
 });
 

@@ -86,7 +86,7 @@ import type { MediaAccess } from './media_access';
 import { aclCommands, aclUnprintable } from './media_access';
 import { pairItem, pairPlan, WORK_PAIR_SOURCE, workRuleFiles, workUnitLabel } from './pair';
 import { groupHolders } from './parse/accounts';
-import { rotatingPattern } from './parse/logrotate';
+import { isUnresolvedLog, judgeSiteLogs } from './web_logs';
 import { unsupportedReason } from './parse/os';
 import { POLKIT_DBUS_SERVICE, POLKIT_JS_FLOOR, POLKIT_UNIT } from './parse/polkit';
 import type {
@@ -2849,27 +2849,14 @@ function webItems(env: Env): ComparedItem[] {
   if (env.homeLayout && vhost !== null) {
     const logsDir = layout.site.webLogsDir;
     // Every block of the site logs somewhere: the twins' logs are judged with the chosen vhost's.
-    const logOf = new Map<string, Vhost>();
-    for (const row of [vhost, ...env.vhostTwins]) {
-      for (const file of [row.errorLog, ...row.accessLogs]) if (file !== null && !logOf.has(file)) logOf.set(file, row);
-    }
-    // A pipe (`|rotatelogs …`), syslog, nginx's stderr or memory buffer is no file in a directory:
-    // the operator's own handling, listed, never "moved".
-    const notFiles = [...logOf.keys()].filter(file => !isLogFile(file));
-    const logs = [...logOf.keys()].filter(isLogFile);
     // "Right" is ROTATED, not merely inside the directory: the stanza globs `<dir>/*.log` one level
     // (render/logrotate.ts rotatedWebLog), so Apache's own `error_log` there grows unrotated.
     // …or rotated by the web server package's OWN rotation, as that file says today (parse/logrotate.ts):
     // a stock vhost logs `/var/log/apache2/<domain>_error.log`, which `/var/log/apache2/*.log` covers.
-    // Asking to move those was a question on a false premise, on every run (C6, every OS).
+    // Asking to move those was a question on a false premise, on every run (C6, every OS; C7 on
+    // Debian and Ubuntu, whose stock vhost spells it `${APACHE_LOG_DIR}/…`: observe resolves it now).
     const distribution = facts.web.logRotation ?? null;
-    const byDistribution = new Map<string, string>();
-    for (const file of logs) {
-      const pattern = distribution === null ? null : rotatingPattern(distribution.patterns, file);
-      if (pattern !== null) byDistribution.set(file, pattern);
-    }
-    const inSiteDir = logs.filter(file => rotatedWebLog(logsDir, file));
-    const unrotated = logs.filter(file => !rotatedWebLog(logsDir, file) && !byDistribution.has(file));
+    const { logOf, notFiles, logs, inSiteDir, byDistribution, unrotated, elsewhere } = judgeSiteLogs(logsDir, [vhost, ...env.vhostTwins], distribution);
     const inHome = unrotated.filter(file => file === layout.site?.home || file.startsWith(`${layout.site?.home}/`));
     const sandboxed = facts.web.unitSandbox !== null && facts.web.unitSandbox.protectHome !== 'no' && facts.web.unitSandbox.protectHome !== '';
     // Only a sandboxed unit with a log under the home cannot run: that alone is required (MANUAL
@@ -2881,13 +2868,13 @@ function webItems(env: Env): ComparedItem[] {
     out.push(
       unrotated.length === 0
         ? right('web.logs', 'web', 'the site logs', [
-            ...(logs.length === 0 ? [`the vhost names no log file of its own; ${logsDir} is ready for it`] : []),
             ...(inSiteDir.length > 0 ? [`the vhost logs into ${logsDir}`] : []),
             ...[...byDistribution].map(([file, pattern]) => `${file}: rotated by the distribution's own ${distribution?.file} (${pattern}); it stays where it is`),
             ...notFiles.map(file => `${file}: not a file — the operator's own handling`),
-            inSiteDir.length > 0 || logs.length === 0
-              ? `${layout.logrotatePath} rotates ${logsDir}/*${WEB_LOG_SUFFIX} (the distribution's own rotation reads one level only)`
-              : `${logsDir} and its rotation (${layout.logrotatePath}) are kept for a log of this site you may move there later: nothing writes into it now, and the rotation skips a directory with no log`,
+            ...(logs.length === 0 ? ['the vhost names no log file of its own: the site logs with the web server, where its own rotation applies'] : []),
+            elsewhere
+              ? `no log directory or rotation of this site's own is provisioned: nothing of the site would be written there (site.web_logs is 'elsewhere' in the declaration)`
+              : `${layout.logrotatePath} rotates ${logsDir}/*${WEB_LOG_SUFFIX} (the distribution's own rotation reads one level only)`,
           ])
         : item('web.logs', 'web', 'decision', `move the vhost logs to ${logsDir}`, {
             facts: [
@@ -2925,13 +2912,9 @@ function webItems(env: Env): ComparedItem[] {
   return out;
 }
 
-/** A log destination that is a file path: not a pipe, syslog, nginx's stderr or memory buffer. */
-function isLogFile(destination: string): boolean {
-  return !/^(\||syslog(:|$)|stderr$|memory:)/.test(destination.trim());
-}
-
 /** Why a log inside the site directory is not rotated ('' for one outside it: the move says why). */
 function unrotatedReason(logsDir: string, file: string): string {
+  if (isUnresolvedLog(file)) return ' — where this leads is not known: it holds a variable init could not resolve (not in /etc/apache2/envvars, nor a Define), so init cannot tell whether it is rotated';
   const path = posix.normalize(file);
   if (!path.startsWith(`${posix.normalize(logsDir)}/`)) return '';
   if (posix.dirname(path) !== posix.normalize(logsDir)) return ' — not rotated: the rotation reads the directory itself, not one below it';

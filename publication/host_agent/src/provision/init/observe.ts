@@ -84,9 +84,11 @@ import {
   sssdHasDomains,
 } from './parse/accounts';
 import {
+  expandApacheVariables,
   hasPhpModule,
   ifModuleActive,
   matchVhost,
+  parseApacheEnvvars,
   parseApacheS,
   parseModules,
   parseModulesD,
@@ -95,6 +97,9 @@ import {
   readVhostBlock,
 } from './parse/apache';
 import { parseCpu } from './parse/cpu';
+
+/** Debian's Apache environment file, sourced by apache2ctl (parse/apache.ts parseApacheEnvvars). */
+export const APACHE_ENVVARS = '/etc/apache2/envvars';
 import { parseFapolicydConf } from './parse/fapolicyd';
 import type { FpmDumpPool } from './parse/fpm';
 import {
@@ -672,6 +677,9 @@ function observeWeb(
       }
     }
     const vhosts: Vhost[] = [];
+    // What a `${NAME}` in a log path expands to: a Define (`-S` lists them), else — Debian — the
+    // environment apache2ctl gives the server (parse/apache.ts parseApacheEnvvars).
+    const variables = new Map([...(flavor === 'debian' && isFile(fs, APACHE_ENVVARS) ? parseApacheEnvvars(decode(ports.io.readOperatorFile(APACHE_ENVVARS).bytes)) : []), ...vhostsS.defines]);
     if (domain !== null) {
       const referencePath = webIncludePath(configBase, draft.instance, 'apache');
       const read = new Map<string, { realpath: string; text: string; sha: string; trust: string[] }>();
@@ -700,8 +708,8 @@ function observeWeb(
             serverName: block.serverName ?? sEntry.serverName,
             matchedBy,
             documentRoot: block.documentRoot,
-            errorLog: block.errorLog,
-            accessLogs: block.accessLogs,
+            errorLog: block.errorLog === null ? null : expandApacheVariables(block.errorLog, variables),
+            accessLogs: Object.freeze(block.accessLogs.map(file => expandApacheVariables(file, variables))),
             fpmHandler: block.fpmHandler,
             ourReference: block.ourReference,
             manualLines: block.manualLines,

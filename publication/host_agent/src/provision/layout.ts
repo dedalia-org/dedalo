@@ -539,6 +539,17 @@ export interface DeclaredSite {
   readonly home?: string;
   /** Required for a v2-only site (no FPM flavour to derive it from); else it must agree with site.fpm.flavor. */
   readonly os_family?: OsFamily;
+  /**
+   * WHERE THE SITE'S WEB SERVER LOGS ARE ROTATED (home layout; C7 campaign 2026-11-30). Absent:
+   * provision apply creates the site's own log directory (`<web_log_base>/<domain>`) and renders
+   * its rotation — for a vhost that logs there, or that should (init's `web.logs` offers the
+   * move). `'elsewhere'`: every log file the vhost names is already rotated by another rotation
+   * (the web server package's own, `/var/log/apache2/*.log`), or the vhost names none of its
+   * own — so NEITHER is provisioned: an empty directory and a stanza that matches nothing were
+   * what every stock host got. A STATED fact, not read by apply: apply never parses the
+   * operator's vhost (init does, and writes what it read here: init/web_logs.ts).
+   */
+  readonly web_logs?: 'elsewhere';
   /** Default DEFAULT_API_PATHS. `v1` only with the v1 block. */
   readonly api_paths?: { readonly v1?: string; readonly v2: string };
   /** The FPM install the dedicated v1 pool runs in. Required with `v1`, refused without it. */
@@ -715,6 +726,11 @@ export interface SiteLayout {
    * created by provision apply in the home layout, rotated by render/logrotate.ts. Never under the home.
    */
   readonly webLogsDir: string;
+  /**
+   * `site_dir`: webLogsDir and its rotation are provisioned (home layout). `elsewhere`
+   * (site.web_logs): they are not — the vhost's logs are rotated by another rotation.
+   */
+  readonly webLogs: 'site_dir' | 'elsewhere';
   readonly v2ApiPath: string;
   /** null on a v2-only instance. */
   readonly v1: SiteV1Layout | null;
@@ -1087,6 +1103,7 @@ export const DECLARATION_KEY_ORDER: KeyOrder = Object.freeze({
     domain: null,
     home: null,
     os_family: null,
+    web_logs: null,
     api_paths: Object.freeze({ v1: null, v2: null }),
     fpm: Object.freeze({ flavor: null, version: null }),
   }),
@@ -1247,6 +1264,7 @@ function deriveSite(
     home,
     family,
     webLogsDir: join(logBase, domain),
+    webLogs: site.web_logs === 'elsewhere' ? 'elsewhere' : 'site_dir',
     v2ApiPath,
     v1,
   });

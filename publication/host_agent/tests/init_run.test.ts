@@ -42,6 +42,7 @@ import { SCRIPTED_ENTER, scriptedPrompter } from '../src/provision/init/tty';
 import type { Item, ItemOption, MountRow, Prompter } from '../src/provision/init/types';
 import type { AgentLayout, HostDeclaration } from '../src/provision/layout';
 import { canonicalDeclaration, derive } from '../src/provision/layout';
+import { APACHE_ENVVARS } from '../src/provision/init/observe';
 import { acquireInstanceLockSync, INIT_BASE, instanceLockPath } from '../src/provision/lock';
 import { openPairingPackage } from '../src/provision/pairing_package';
 import type { HostState, SelinuxObserved } from '../src/provision/plan';
@@ -155,7 +156,8 @@ function expectedDeclaration(profile: Profile, overrides: Partial<HostDeclaratio
     engine_group: 'dedalo',
     agent_dir: `${HOME}/host_agent`,
     web: profile.server === 'nginx' ? { server: 'nginx', unit: 'nginx', nginx_map: 'conf_d' } : { server: 'apache', unit: profile.webUnit },
-    site: { domain: 'example.org', fpm: { flavor: profile.fpm.flavor, version: profile.fpm.version } },
+    // The fake vhost names no log file of its own: nothing of the site needs a log directory (site.web_logs, read by init).
+    site: { domain: 'example.org', web_logs: 'elsewhere', fpm: { flavor: profile.fpm.flavor, version: profile.fpm.version } },
     v1: { user: 'test_v1' },
     state_root: `${HOME}/dedalo`,
     media: { mode: 'copy', root: '/srv/dedalo_media' },
@@ -628,7 +630,7 @@ describe('case 1: a fresh host converges; a second run is all right with zero mu
 /** The v2-only declaration the v2-only draft completes to: no v1, no php_bin, no site.fpm. */
 function expectedV2Only(profile: Profile): HostDeclaration {
   const { v1: _v1, php_bin: _php, ...rest } = expectedDeclaration(profile);
-  return { ...rest, site: { domain: 'example.org', os_family: profile.os === 'el' ? 'el' : 'debian' } };
+  return { ...rest, site: { domain: 'example.org', os_family: profile.os === 'el' ? 'el' : 'debian', web_logs: 'elsewhere' } };
 }
 
 describe('case 1b: a v2-only draft converges with no PHP anywhere; a second run is all right', () => {
@@ -3779,6 +3781,11 @@ describe('C6 campaign shape (Ubuntu 24.04 S1): a work system with NO publication
    * none yet). It was asked 11 questions; 6 "could have been known". SHRINK-ONLY, as the ratchets above.
    */
   const { databases: _databases, ...NO_DATABASES } = PANEL_ONE_MACHINE_DRAFT_V1_V2;
+  /** /etc/apache2/envvars as the apache2 package ships it (Debian 13, Ubuntu 24.04). */
+  const STOCK_ENVVARS =
+    '# envvars - default environment variables for apache2ctl\nunset HOME\nif [ "${APACHE_CONFDIR##/etc/apache2-}" != "${APACHE_CONFDIR}" ] ; then\n\tSUFFIX="-${APACHE_CONFDIR##/etc/apache2-}"\nelse\n\tSUFFIX=\nfi\n' +
+    'export APACHE_RUN_USER=www-data\nexport APACHE_RUN_GROUP=www-data\nexport APACHE_PID_FILE=/var/run/apache2$SUFFIX/apache2.pid\nexport APACHE_RUN_DIR=/var/run/apache2$SUFFIX\n' +
+    'export APACHE_LOCK_DIR=/var/lock/apache2$SUFFIX\nexport APACHE_LOG_DIR=/var/log/apache2$SUFFIX\nexport LANG=C\nexport LANG\n';
   const CAMPAIGN_QUESTIONS: readonly string[] = [
     'choice: the group that may reach the publication agent (ded_museo_pubagent)',
     // The site's home exists and is the site account's: its owner is changed only on a typed yes.
@@ -3803,8 +3810,12 @@ describe('C6 campaign shape (Ubuntu 24.04 S1): a work system with NO publication
     w.host.seedFile(
       w.profile.vhost,
       '<VirtualHost *:443>\n  ServerName example.org\n  DocumentRoot /home/example.org/public_html\n  SSLEngine on\n' +
-        '  ErrorLog ${APACHE_LOG_DIR}/example.org_error.log\n  CustomLog ${APACHE_LOG_DIR}/example.org_access.log combined\n</VirtualHost>\n'.replaceAll('${APACHE_LOG_DIR}', '/var/log/apache2'),
+        // AS THE HOST HAS IT (C7 S1/S2, 2026-11-30): the stock vhost spells the directory `${APACHE_LOG_DIR}`.
+        // This fixture used to replace it by /var/log/apache2, so the gate was green while every Debian and
+        // Ubuntu host was still asked web.logs.
+        '  ErrorLog ${APACHE_LOG_DIR}/example.org_error.log\n  CustomLog ${APACHE_LOG_DIR}/example.org_access.log combined\n</VirtualHost>\n',
     );
+    w.host.seedFile(APACHE_ENVVARS, STOCK_ENVVARS);
     w.host.seedFile('/etc/logrotate.d/apache2', '/var/log/apache2/*.log {\n\tdaily\n\trotate 14\n}\n');
     // MariaDB as the distributions install it: root gets in through the socket file, no password (owner decision 2026-11-30: init then creates the databases and the account itself).
     w.host.mariadbModel = { databases: new Set(), accounts: new Map() };
@@ -3824,6 +3835,21 @@ describe('C6 campaign shape (Ubuntu 24.04 S1): a work system with NO publication
     expect(listedOf(w)).toEqual([...CAMPAIGN_QUESTIONS]);
     expect(w.out.at(-1)).toBe('provision init: 6 in all: numbered choices 3 (of them confirmed by typing yes: 2), typed values 1, secrets 1, yes-or-no 1');
     expect(w.out.join('\n')).not.toContain(SECRET_PROMPTS.v2.user);
+  });
+
+  test('C7 S1/S2: the stock Debian vhost logs to ${APACHE_LOG_DIR}: read through /etc/apache2/envvars, it is rotated by the distribution — said as a fact, not asked', async () => {
+    const w = campaignHost();
+    expect(await init(w, [...firstRun(w, NO_DATABASES as DraftDeclaration), '--questions'])).toBe(EXIT.OK);
+    expect(listedOf(w).join('\n')).not.toContain('move the vhost logs');
+    const said = w.out.join('\n');
+    expect(said).not.toContain('${APACHE_LOG_DIR}');
+  });
+
+  test('MUTATION: without the envvars file ${APACHE_LOG_DIR} leads nowhere init can tell — the question comes back, and says it is not known (never "nothing rotates it")', async () => {
+    const w = campaignHost();
+    w.host.entries.delete(APACHE_ENVVARS);
+    expect(await init(w, [...firstRun(w, NO_DATABASES as DraftDeclaration), '--questions'])).toBe(EXIT.OK);
+    expect(listedOf(w)).toEqual([...CAMPAIGN_QUESTIONS.slice(0, 3), 'choice: move the vhost logs to /var/log/apache2/example.org', ...CAMPAIGN_QUESTIONS.slice(3)]);
   });
 
   test('MUTATION: the same host with a MariaDB that does not let root in is asked the account and its password again (the census follows the server, not a wish)', async () => {
@@ -3857,6 +3883,12 @@ describe('C6 campaign shape (Ubuntu 24.04 S1): a work system with NO publication
     expect(v1).toContain("$DEFAULT_DDBB = 'museo_web';");
     expect(v1).toContain("define('MYSQL_DEDALO_USERNAME_CONN', 'museo_ro');");
     expect(w.host.body(join(w.layout.state.apis.v2.shared, 'v2.env')) ?? '').toContain("DB_USER='museo_ro'");
+    // C7 P-A8: the vhost's logs are rotated by the distribution, so NO log directory of the site's own and
+    // NO rotation for it are provisioned (they were: an empty directory, a stanza that matched nothing).
+    expect(JSON.parse(w.host.body(w.layout.declarationPath) ?? '{}').site.web_logs).toBe('elsewhere');
+    expect(w.host.lstat('/var/log/apache2/example.org')).toBeNull();
+    expect(w.host.lstat('/etc/logrotate.d/dedalo_test_web')).toBeNull();
+    expect(w.host.lstat('/etc/logrotate.d/dedalo_test_v1')).not.toBeNull();
   });
   /* C7 S3 (Ubuntu 26.04, 2026-11-30): the same host BEFORE `apt install mariadb-server`. It was asked
      six MariaDB questions and never told that MariaDB was missing. */

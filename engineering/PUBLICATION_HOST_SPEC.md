@@ -451,7 +451,12 @@ already guarded by one fact, and deleting v1 deletes those branches.
   are refused by name without it; with it, `php_bin` is required (and `site.fpm` with a
   site). A v2-only site declares `site.os_family` (`debian` | `el`, which places the site's
   web logs and their log group); beside `site.fpm` it is optional and must agree with the
-  flavour (`remi` is `el`). `derive()` carries `layout.v1 = null`, `site.v1 = null` and
+  flavour (`remi` is `el`). `site.web_logs: "elsewhere"` (optional, the only value; init
+  reads the vhost and the web server package's rotation and writes it, `init/web_logs.ts`)
+  states that every log file of the vhost is rotated by another rotation, or that it names
+  none: the home layout then provisions neither `<web_log_base>/<domain>` nor its
+  `dedalo_<instance>_web` rotation (`siteLogsProvisioned`), and a rotation file recorded by an
+  earlier apply is retired. Apply never parses the vhost: it reads the stated fact. `derive()` carries `layout.v1 = null`, `site.v1 = null` and
   `servedApis = ['v2']`; every consumer (renderers, plan, apply, SELinux table, access law,
   siblings, init) branches on those nulls.
 - **The agent.** `PHP_BIN` is rendered only for a v1 instance; its absence IS "v2-only"

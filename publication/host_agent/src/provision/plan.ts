@@ -142,6 +142,7 @@ import {
   fcontextEntry,
   importLines,
   isHomeLayout,
+  siteLogsProvisioned,
   labelScope,
   parseSelinuxState,
   portEntry,
@@ -952,7 +953,8 @@ export function extraDirectories(layout: AgentLayout): ExtraDir[] {
       );
     }
     // The site's web server logs, outside the home (layout.ts webLogBase): its parent is the web server package's.
-    if (isHomeLayout(layout)) dirs.push({ path: layout.site.webLogsDir, modeKey: 'webLogs', hostWide: false });
+    // Not when the vhost's logs are rotated elsewhere (site.web_logs): nothing would ever be written into it.
+    if (siteLogsProvisioned(layout)) dirs.push({ path: layout.site.webLogsDir, modeKey: 'webLogs', hostWide: false });
   }
   return dirs;
 }

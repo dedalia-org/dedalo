@@ -52,6 +52,42 @@ export interface ApacheS {
   readonly entries: readonly ApacheSEntry[];
   readonly user: string | null;
   readonly group: string | null;
+  /** `Define: NAME=value` lines: the variables a `${NAME}` in the configuration expands to (a bare `Define: NAME` has no value). */
+  readonly defines: ReadonlyMap<string, string>;
+}
+
+/**
+ * THE VARIABLES A DEBIAN APACHE STARTS WITH — `/etc/apache2/envvars`, the file `apache2ctl`
+ * sources before it runs the server, so the configuration's `${APACHE_LOG_DIR}` is whatever it
+ * exports (a stock vhost logs to `${APACHE_LOG_DIR}/<domain>_error.log`: read literally, init
+ * could not tell that `/etc/logrotate.d/apache2` rotates it, and asked to move it — C7 campaign
+ * 2026-11-30, Ubuntu 24.04 and Debian 13).
+ *
+ * Read as DATA, never run: `export NAME=value` lines, the value bare or quoted. `$SUFFIX` /
+ * `${SUFFIX}` is the stock file's own instance suffix, empty for `/etc/apache2` (the instance
+ * `apache2ctl` runs; a `/etc/apache2-<name>` instance has its own control script and is not
+ * the one init reads). A value that still holds a `$`, a backtick or a `\` after that is
+ * something only a shell can tell: the variable is left OUT (unresolved, said as such), never
+ * guessed. The last export of a name wins, as in the shell.
+ */
+export function parseApacheEnvvars(text: string): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const raw of text.split('\n')) {
+    const match = /^\s*export\s+([A-Za-z_][A-Za-z0-9_]*)=(.*?)\s*$/.exec(raw);
+    if (match === null) continue;
+    const name = match[1] as string;
+    let value = (match[2] as string).replace(/\$\{SUFFIX\}|\$SUFFIX(?![A-Za-z0-9_])/g, '');
+    const quoted = /^(["'])(.*)\1$/.exec(value);
+    if (quoted !== null) value = quoted[2] as string;
+    if (/[$`\\"'\s;|&<>()#]/.test(value) || value === '') out.delete(name);
+    else out.set(name, value);
+  }
+  return out;
+}
+
+/** `${NAME}` replaced by its value where `variables` holds it (Apache: a Define, else the environment); any other is left as written. */
+export function expandApacheVariables(value: string, variables: ReadonlyMap<string, string>): string {
+  return value.replace(/\$\{([^}]+)\}/g, (whole, name: string) => variables.get(name) ?? whole);
 }
 
 /** `httpd -S` / `apache2ctl -S` (stdout and stderr together; AH… warnings are skipped). */
@@ -59,6 +95,7 @@ export function parseApacheS(text: string): ApacheS {
   const entries: { addresses: string[]; port: number; serverName: string; file: string; line: number; aliases: string[]; isDefault: boolean }[] = [];
   let user: string | null = null;
   let group: string | null = null;
+  const defines = new Map<string, string>();
   let address: { address: string; port: number } | null = null;
   let defaultAt: string | null = null;
   // One entry per block and port (file + line + port): a block listening on several addresses is
@@ -115,12 +152,15 @@ export function parseApacheS(text: string): ApacheS {
       else group = account[2] as string;
       continue;
     }
+    const define = /^Define: ([^=\s]+)=(.*)$/.exec(trimmed);
+    if (define) defines.set(define[1] as string, define[2] as string);
     last = null; // ServerRoot:, Mutex, Define:, AH… warnings, "VirtualHost configuration:"
   }
   return Object.freeze({
     entries: Object.freeze(entries.map(entry => Object.freeze({ ...entry, addresses: Object.freeze(entry.addresses), aliases: Object.freeze(entry.aliases) }))),
     user,
     group,
+    defines,
   });
 }
 

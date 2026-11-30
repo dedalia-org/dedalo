@@ -73,6 +73,8 @@ const ZERO_DEP = [
   'init/api_ask.ts',
   'init/draft_kept.ts',
   'init/media_access.ts',
+  // Where the site logs and what rotates it (C7): compare.ts and draft.ts read the one judgement.
+  'init/web_logs.ts',
   // The missing-MariaDB prerequisite's pure half (C7 S3 F5): compare.ts and run.ts read it.
   'init/mariadb_prerequisite.ts',
   // Init's last screen (clarity plan P4) and the `--questions` census (P5): the one list of public
