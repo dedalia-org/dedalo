@@ -51,8 +51,7 @@ import path from 'node:path';
 import { sql } from '../../../core/db/postgres.ts';
 import {
 	activityTable,
-	DIFFUSION_ACTION,
-	diffusionActionContains,
+	owedUnpublishClause,
 	RETRY_STAMP_KEY,
 } from '../../../core/diffusion_bridge/diffusion_delete.ts';
 import type { DiffusionSqlTarget } from '../../../core/diffusion_bridge/diffusion_map.ts';
@@ -231,11 +230,7 @@ async function debtCounts(
 	scope: ReadonlySet<string> | null,
 ): Promise<{ pending: number; terminal: number }> {
 	const params: unknown[] = [];
-	const probe = diffusionActionContains(
-		'relation',
-		DIFFUSION_ACTION.unpublishPending,
-		(payload) => `$${params.push(payload)}`,
-	);
+	const owed = owedUnpublishClause('relation', (payload) => `$${params.push(payload)}`);
 	let scopeClause = '';
 	if (scope !== null) {
 		// PG array literal; tipos are alphanumerics, quoted anyway (array_in grammar).
@@ -247,8 +242,7 @@ async function debtCounts(
 		rows = (await sql.unsafe(
 			`SELECT (misc->'${RETRY_STAMP_KEY}'->>'terminal') IS NOT NULL AS terminal, count(*)::int AS n
 			 FROM "${activityTable()}"
-			 WHERE section_tipo = 'dd1758' AND ${probe}${scopeClause}
-			   AND (misc->'${RETRY_STAMP_KEY}'->>'superseded') IS NULL
+			 WHERE section_tipo = 'dd1758' AND ${owed}${scopeClause}
 			 GROUP BY 1`,
 			params,
 		)) as { terminal: boolean; n: number }[];

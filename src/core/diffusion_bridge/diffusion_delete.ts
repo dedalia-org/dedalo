@@ -652,6 +652,35 @@ export function diffusionActionContains(
  */
 export const RETRY_STAMP_KEY = 'dd1758_retry';
 
+/**
+ * SQL: a dd1758 row whose unpublish is still OWED — action unpublish_pending and
+ * NOT superseded (RCX-055: a superseded row's record was restored and publishes
+ * again; it owes nothing and is history). Terminal rows still owe (reported
+ * debt, never retried). THE ONE predicate every debt reader asks — the retry
+ * queue, the prune, the public-tier debt count, the server-control count and
+ * the inspector's publication state — so a new stamp cannot reach some of them
+ * and not others. Unqualified columns (`misc`): the row's own table.
+ */
+export function owedUnpublishClause(columnRef: string, bind: (payload: string) => string): string {
+	const pending = diffusionActionContains(columnRef, DIFFUSION_ACTION.unpublishPending, bind);
+	return `(${pending} AND ${NOT_SUPERSEDED})`;
+}
+
+/** The superseded half of {@link owedUnpublishClause}: only a pending row is ever stamped. */
+export const NOT_SUPERSEDED = `(misc->'${RETRY_STAMP_KEY}'->>'superseded') IS NULL`;
+
+/** Every OWED unpublish row, terminal ones included — the server-control widget's count. */
+export async function countOwedUnpublishes(): Promise<number> {
+	await ensureDiffusionActivityTable();
+	const params: string[] = [];
+	const owed = owedUnpublishClause('relation', (payload) => `$${params.push(payload)}`);
+	const rows = (await sql.unsafe(
+		`SELECT count(*)::int AS n FROM "${activityTable()}" WHERE section_tipo = 'dd1758' AND ${owed}`,
+		params,
+	)) as { n: number }[];
+	return rows[0]?.n ?? 0;
+}
+
 export interface RetryStamp {
 	attempts: number;
 	/** ISO instant of the last unsuccessful attempt; null before the first. */
@@ -815,9 +844,8 @@ async function pruneSettledLedgerStep(
 		params.push(value);
 		return `$${params.length}`;
 	};
-	const pending = diffusionActionContains('relation', DIFFUSION_ACTION.unpublishPending, bind);
 	// A superseded pending row (record restored, RCX-055) owes nothing: history.
-	const owed = `(${pending} AND (misc->'${RETRY_STAMP_KEY}'->>'superseded') IS NULL)`;
+	const owed = owedUnpublishClause('relation', bind);
 	const keyset =
 		after === null
 			? ''
@@ -871,16 +899,11 @@ function pendingRowsWhere(): { where: string; params: string[] } {
 	// projected target/element ids read identically in both typed forms; only
 	// the ACTION probe needs the shape tolerance (D16 + dual-form).
 	const params: string[] = [];
-	const pendingProbe = diffusionActionContains(
-		'relation',
-		DIFFUSION_ACTION.unpublishPending,
-		(payload) => `$${params.push(payload)}`,
-	);
+	const owed = owedUnpublishClause('relation', (payload) => `$${params.push(payload)}`);
 	return {
 		where: `section_tipo = 'dd1758'
-		   AND ${pendingProbe}
-		   AND (misc->'${RETRY_STAMP_KEY}'->>'terminal') IS NULL
-		   AND (misc->'${RETRY_STAMP_KEY}'->>'superseded') IS NULL`,
+		   AND ${owed}
+		   AND (misc->'${RETRY_STAMP_KEY}'->>'terminal') IS NULL`,
 		params,
 	};
 }

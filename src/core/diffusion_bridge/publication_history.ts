@@ -27,6 +27,7 @@ import {
 	DIFFUSION_ACTION_KEY,
 	diffusionActionContains,
 	ensureDiffusionActivityTable,
+	NOT_SUPERSEDED,
 } from './diffusion_delete.ts';
 
 /** One ledger event, reduced to what a reader may show. */
@@ -104,7 +105,9 @@ export async function readPublicationHistory(
 		[
 			probe('first', ` AND ${published}`, 'ASC'),
 			probe('last', ` AND ${published}`, 'DESC'),
-			probe('latest', '', 'DESC'),
+			// A superseded pending row owes nothing (its record publishes again):
+			// the state is the latest row that still says something (RCX-055).
+			probe('latest', ` AND ${NOT_SUPERSEDED}`, 'DESC'),
 		].join(' UNION ALL '),
 		params,
 	)) as LedgerRow[];
