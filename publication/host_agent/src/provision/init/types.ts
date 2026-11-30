@@ -390,11 +390,21 @@ export interface SecretFileMeta {
   readonly mode: number;
 }
 
+/**
+ * One refusal of the ancestor judge: WHICH directory (`dir`, the structure a consumer keys on) and
+ * the sentence the operator reads (`text`). A consumer never parses `text` — its wording is the
+ * judge's to change.
+ */
+export interface AncestorProblem {
+  readonly dir: string;
+  readonly text: string;
+}
+
 export interface DeclaredFacts {
   /** lstat facts of every declared root write path. */
   readonly paths: ReadonlyMap<string, PathFacts>;
   /** judgeAncestors' refusals per declared path. */
-  readonly ancestorProblems: ReadonlyMap<string, readonly string[]>;
+  readonly ancestorProblems: ReadonlyMap<string, readonly AncestorProblem[]>;
   readonly agentTreeDigest: string | null;
   readonly bunVersion: string | null;
   readonly siblings: readonly Sibling[];

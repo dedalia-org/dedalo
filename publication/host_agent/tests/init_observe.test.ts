@@ -13,6 +13,7 @@ import { describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import type { InitExec, ProvisionExec } from '../src/provision/exec_contract';
 import { MARIADB_UNIT_NAMES } from '../src/provision/init/constants';
+import { compare } from '../src/provision/init/compare';
 import { completeDraft } from '../src/provision/init/draft';
 import { hasControl } from '../src/provision/init/item_rules';
 import type { DeclaredPorts, ObserveFs, ObservePorts } from '../src/provision/init/observe';
@@ -36,6 +37,7 @@ import { FINGERPRINT_PENDING } from '../src/provision/render/engine_fragment';
 import { parseDeclaration } from '../src/provision/schema';
 import { HOME_TRAVERSE_TYPE } from '../src/provision/selinux';
 import { fixture } from './fixtures/init/load';
+import { compareCtx } from './fixtures/init_drafts';
 
 type AnyExec = ProvisionExec & InitExec;
 type Handlers = Partial<Record<keyof AnyExec, (...args: never[]) => unknown>>;
@@ -1244,8 +1246,8 @@ describe('observeDeclared — the home layout on the EL 9 enforcing host', () =>
 
   test('paths and ancestry: the user-owned home is named above every path under it', () => {
     expect(result.paths.get(layout.state.root)?.type).toBe('dir');
-    expect(result.ancestorProblems.get(layout.bunBin)).toEqual(["'/home/museum.org' (above '/home/museum.org/.bun/bin/bun') is owned by uid 1002, not root"]);
-    expect(result.ancestorProblems.get(layout.state.root)).toEqual(["'/home/museum.org' (above '/home/museum.org/dedalo') is owned by uid 1002, not root"]);
+    expect(result.ancestorProblems.get(layout.bunBin)).toEqual([{ dir: '/home/museum.org', text: "'/home/museum.org' (above '/home/museum.org/.bun/bin/bun') is owned by uid 1002, not root" }]);
+    expect(result.ancestorProblems.get(layout.state.root)).toEqual([{ dir: '/home/museum.org', text: "'/home/museum.org' (above '/home/museum.org/dedalo') is owned by uid 1002, not root" }]);
     // The home itself is judged as a path, not as its own ancestor; /etc paths are clean.
     expect(result.ancestorProblems.has('/home/museum.org')).toBe(false);
     expect(result.ancestorProblems.has(layout.configBase)).toBe(false);
@@ -1256,6 +1258,34 @@ describe('observeDeclared — the home layout on the EL 9 enforcing host', () =>
   test('the pinned Bun does not run while its ancestry is untrusted', () => {
     expect(result.bunVersion).toBeNull();
     expect(host.calls.some(call => call.name === 'bunVersion')).toBe(false);
+  });
+
+  // COMPOSED (observe → compare), the producer's own output: a home the site account still owns is
+  // home.root's to fix, so bun.install is PLANNED. compare once keyed on this module's sentence
+  // (`'<dir>' (above `) while its rows forged that sentence by hand — a rewording here would have
+  // blocked every home-layout install with every row green. No string of this judge is restated below.
+  test('observe → compare: the user-owned home does not block bun.install; an account-owned level below it does', () => {
+    // This fixture's /home is mounted noexec, which makes the home one root cannot take at all
+    // (a different refusal, its own gate): compare is asked about the same host with exec allowed.
+    const bunOf = (seen: typeof result, observed: typeof facts) => {
+      const seenFacts = { ...observed, mounts: observed.mounts.map(mount => ({ ...mount, noexec: false })) };
+      const completion = completeDraft({ ...EL_DRAFT, layout: 'home', media: { mode: 'shared', root: '/mnt/dedalo_media' } }, seenFacts, { existing: null, answers: new Map(), declared: seen });
+      // Anti-vacuity: compare reads the problems of ITS layout's bun_bin — the one observed here.
+      expect(completion.layout?.bunBin).toBe(layout.bunBin);
+      return compare(seenFacts, completion, seen, compareCtx()).find(row => row.id === 'bun.install');
+    };
+    expect(result.ancestorProblems.get(layout.bunBin)?.map(problem => problem.dir)).toEqual(['/home/museum.org']);
+    const planned = bunOf(result, facts);
+    expect(planned?.list).toBe('change');
+    expect(planned?.action?.kind).toBe('bun_install');
+    // Control: the same host with `.bun/bin` the account's — that level is nobody else's to fix.
+    const other = declaredHost();
+    other.host.entries.set('/home/museum.org/.bun/bin', DIR(1002));
+    const otherFacts = observeHostWide(EL_DRAFT, ports(other.host));
+    const blocked = bunOf(observeDeclared(other.layout, otherFacts, other.declared), otherFacts);
+    expect(blocked?.blocking).toBe(true);
+    expect(blocked?.facts.some(fact => fact.includes('/home/museum.org/.bun/bin'))).toBe(true);
+    expect(blocked?.facts.some(fact => fact.startsWith("'/home/museum.org' "))).toBe(false);
   });
 
   test('the agent tree digest is treeDigest over the same reader', () => {

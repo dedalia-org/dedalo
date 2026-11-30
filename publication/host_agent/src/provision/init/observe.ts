@@ -153,6 +153,7 @@ import {
 import type { TreeReader } from './tree_copy';
 import { treeDigest } from './tree_copy';
 import type {
+  AncestorProblem,
   DeclaredFacts,
   ExecResult,
   FpmInstall,
@@ -605,7 +606,7 @@ function fileTrustProblems(fs: ObserveFs, path: string, rootUid: number): string
   if (facts.type !== 'file') problems.push(`'${path}' is a ${facts.type}, not a regular file`);
   const own = trustProblem(facts, rootUid);
   if (own) problems.push(`'${path}' is ${own}`);
-  problems.push(...judgeAncestorsLocal(path, '/', p => fs.lstat(p), rootUid, new Set()));
+  problems.push(...judgeAncestorsLocal(path, '/', p => fs.lstat(p), rootUid, new Set()).map(problem => problem.text));
   return problems;
 }
 
@@ -621,19 +622,19 @@ function judgeAncestorsLocal(
   rootUid: number,
   judged: Set<string>,
   label = `'${path}'`,
-): string[] {
-  const refusals: string[] = [];
+): AncestorProblem[] {
+  const refusals: AncestorProblem[] = [];
   for (const dir of ancestorsBelow(path, trustRoot)) {
     if (judged.has(dir)) continue;
     judged.add(dir);
     const facts = lstat(dir);
     if (!facts) continue;
     if (facts.type !== 'dir') {
-      refusals.push(`'${dir}' (above ${label}) is a ${facts.type}, not a real directory — declare the canonical path`);
+      refusals.push({ dir, text: `'${dir}' (above ${label}) is a ${facts.type}, not a real directory — declare the canonical path` });
       continue;
     }
     const problem = trustProblem(facts, rootUid);
-    if (problem) refusals.push(`'${dir}' (above ${label}) is ${problem}`);
+    if (problem) refusals.push({ dir, text: `'${dir}' (above ${label}) is ${problem}` });
   }
   return refusals;
 }
@@ -1353,7 +1354,7 @@ export function observeDeclared(layout: AgentLayout, facts: HostFacts, ports: De
   const rootUid = facts.accounts.users.find(user => user.name === 'root')?.uid ?? 0;
 
   const paths = new Map<string, PathFacts>();
-  const ancestorProblems = new Map<string, readonly string[]>();
+  const ancestorProblems = new Map<string, readonly AncestorProblem[]>();
   for (const path of declaredWritePaths(layout)) {
     const found = fs.lstat(path);
     if (found) paths.set(path, found);

@@ -2019,7 +2019,8 @@ function codeItems(env: Env, earlier: readonly ComparedItem[]): ComparedItem[] {
   // bun.install
   const pin = ctx.pin ?? ctx.source?.pin ?? null;
   const answeredElsewhere = homeLevelsAnsweredElsewhere(env, layout.bunBin);
-  const bunProblems = (declared?.ancestorProblems.get(layout.bunBin) ?? []).filter(problem => !answeredElsewhere.some(dir => problem.startsWith(`'${dir}' (above `)));
+  // Keyed on the DIRECTORY the judge named (types.ts AncestorProblem), never on its sentence.
+  const bunProblems = (declared?.ancestorProblems.get(layout.bunBin) ?? []).filter(problem => !answeredElsewhere.includes(problem.dir)).map(problem => problem.text);
   if (pin === null) out.push(right('bun.install', 'bun', 'Bun', ['no source given: Bun is left as it is']));
   else if (bunProblems.length > 0) {
     out.push(blocked('bun.install', 'bun', 'Bun', [...bunProblems, 'an existing ancestor is never chowned: declare a bun_bin under a root-owned chain']));
