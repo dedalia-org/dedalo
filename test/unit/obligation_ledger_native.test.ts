@@ -322,6 +322,8 @@ const NLINK = 'zzot38';
  */
 const MOVE_FROM_REF = 'zzot97';
 const MOVE_FROM_TERM = 'zzot96';
+/** Case 7f-copy: a scratch source of a record moved INTO the S7 legend section. */
+const MOVE_FROM_LEGEND = 'zzot95';
 
 /** A section's record counter (the move's id offset). */
 async function counterOf(tipo: string): Promise<number> {
@@ -1124,7 +1126,7 @@ afterAll(async () => {
 		await sql.unsafe('DELETE FROM dedalo_ts_record_generation WHERE section_tipo = $1', [runtime]);
 	}
 	// the move_locator scratch sources (7f, 7g): their records moved out; a failed run leaves them
-	for (const source of [MOVE_FROM_REF, MOVE_FROM_TERM]) {
+	for (const source of [MOVE_FROM_REF, MOVE_FROM_TERM, MOVE_FROM_LEGEND]) {
 		await sql.unsafe(`DELETE FROM "${TABLE}" WHERE section_tipo = $1`, [source]);
 		await sql.unsafe('DELETE FROM matrix_time_machine WHERE section_tipo = $1', [source]);
 	}
@@ -3024,6 +3026,77 @@ describe('16e: an observed_data (S7) slot is covered — its restore converges o
 		expect(
 			await slotIds(legend),
 			'the restored observed_data slot was left as written — a copy-law slot is not treated as covered by the restore’s recompute (the phantom coin stays listed)',
+		).toEqual([coinB, coinA]);
+	}, 120_000);
+
+	test('7f-copy (W9 review4 #3): a move_locator birth INTO a section hosting a copy-law slot recomputes it at the new address, stamps untouched', async () => {
+		expect(await isCoveredObserverTipo(TAG_SLOT)).toBe(true);
+		const coinA = await create(COIN_SECTION);
+		const coinB = await create(COIN_SECTION);
+		const phantom = await create(COIN_SECTION);
+		const source = await createSectionRecord(LEGEND_SECTION, USER_ID);
+		const lang = config.lang.dataLangDefault;
+		const saved = await saveComponentData({
+			componentTipo: LEGEND_TEXT,
+			sectionTipo: LEGEND_SECTION,
+			sectionId: source,
+			lang,
+			changedData: [
+				{
+					action: 'set_data',
+					value: [{ id: 1, lang, value: `<p>${svgTag(1, coinB)} and ${svgTag(2, coinA)}</p>` }],
+				},
+			] as never,
+			userId: USER_ID,
+		});
+		expect(saved.ok, saved.message).toBe(true);
+		// PLANT, raw (propagates nothing): the record under a scratch tipo nothing
+		// declares, its slot holding a stale copy that names a coin no tag names,
+		// its modified date years old (a restamp would show)
+		await sql.unsafe(
+			`UPDATE "${S7_TABLE}" SET section_tipo = $3,
+			        relation = jsonb_set(relation, ARRAY[$4::text], $5::text::jsonb),
+			        date = jsonb_set(date, ARRAY['dd201', '0', 'start', 'year'], '2001'::jsonb)
+			  WHERE section_tipo = $1 AND section_id = $2`,
+			[
+				LEGEND_SECTION,
+				source,
+				MOVE_FROM_LEGEND,
+				TAG_SLOT,
+				JSON.stringify([
+					{
+						id: 1,
+						type: 'dd151',
+						section_tipo: COIN_SECTION,
+						section_id: phantom,
+						from_component_tipo: TAG_SLOT,
+					},
+				]),
+			],
+		);
+		const moved = source + (await counterOf(LEGEND_SECTION));
+		born.push({ sectionTipo: LEGEND_SECTION, sectionId: moved });
+		const stamps = async (sectionTipo: string, sectionId: number) =>
+			(
+				(await sql.unsafe(
+					`SELECT jsonb_build_array(relation->'dd197', date->'dd201')::text AS data FROM "${S7_TABLE}" WHERE section_tipo = $1 AND section_id = $2`,
+					[sectionTipo, sectionId],
+				)) as { data: string | null }[]
+			)[0]?.data;
+		const stampsBefore = await stamps(MOVE_FROM_LEGEND, source);
+		const recorder = new TransformRecorder(false);
+		await executeChangesInLocators(
+			[{ old: MOVE_FROM_LEGEND, new: LEGEND_SECTION, type: 'section' }],
+			recorder,
+		);
+		expect(recorder.errors).toEqual([]);
+		expect(
+			await stamps(LEGEND_SECTION, moved),
+			'the move restamped the record (dd197/dd201) — its recompute is not verbatim',
+		).toBe(stampsBefore);
+		expect(
+			await slotIds(moved),
+			'the moved record kept the stale copy — the birth declared no recompute of the slot its new section hosts',
 		).toEqual([coinB, coinA]);
 	}, 120_000);
 });

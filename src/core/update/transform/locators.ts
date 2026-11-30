@@ -28,7 +28,7 @@ import {
 	PENDING_TASK_TABLE,
 	type PendingTaskAddressMove,
 } from '../../section_record/pending_task_store.ts';
-import { afterRecordWrite } from '../../section_record/record_write.ts';
+import { afterRecordWrite, wholeRowCoveredSlots } from '../../section_record/record_write.ts';
 import { fireRagRecordEvent } from '../../section_record/save_event.ts';
 import { transformActorUserId } from './actor.ts';
 import type { TipoMoveItem } from './definitions.ts';
@@ -381,13 +381,19 @@ async function dischargeAddressMove(
 		sectionTipo: oldAddress.sectionTipo,
 		sectionId: oldAddress.sectionId,
 	});
+	// The birth's covered slots (W9 review4 #3): every one the row carries ∪
+	// every one the NEW section declares — recomputed from truth after COMMIT,
+	// never dispatched as edges (a mirror moved in with the record is whoever
+	// referenced it under the OLD address). Verbatim: the move carries the
+	// record's stamps unchanged, so its recomputes stamp nothing either.
+	const selfRecompute = await wholeRowCoveredSlots(move.newTipo, row.relation);
 	await afterRecordWrite(
 		{ table, sectionTipo: move.newTipo, sectionId: newId },
 		{
 			door: 'move_locator',
 			touchedKeys: keys,
 			rag: 'index',
-			observed: { kind: 'birth', columns, actor },
+			observed: { kind: 'birth', columns, selfRecompute, verbatim: true, actor },
 		},
 	);
 }
