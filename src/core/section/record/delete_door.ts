@@ -23,7 +23,12 @@
  *     ontology35, `<tld>0`) must be listed (`perm.section_not_writable`, RCD-30).
  *  2. CHILDREN REFUSAL (PHP sections::delete :535-593) — a `delete_record` on a
  *     tree parent with children is SKIPPED (returned in `notDeleted`) unless
- *     the caller accepted orphaning (`deleteWithChildren`).
+ *     the caller accepted orphaning (`deleteWithChildren`). Asked INSIDE the
+ *     engine's transaction, behind its `FOR UPDATE` on the target (the engine's
+ *     locked `precondition`, RCX-307): a save linking a child takes `FOR KEY
+ *     SHARE` on the parent, so it either committed first (and is seen) or waits
+ *     for the delete. Asked before the lock, a child linked in the window was
+ *     stripped by the inverse-reference sweep and orphaned silently.
  *  3. the engine (`deleteSectionRecord` / `deleteSectionData`), an Activity
  *     DELETE row per deleted record, then security-cache invalidation and the
  *     account REVOCATION seam (P1-4, SEC-08) for whatever was deleted.
@@ -32,10 +37,19 @@
  * caller's record door (level 2 + scope, `authorizeSectionRecord`, or the
  * TM-note creator admission). This door adds only the registry rule above,
  * which no level grant can satisfy.
+ *
+ * A DOOR THAT DELETES UNDER A RUN (the bulk revert's D2 delete of a born record,
+ * RCX-143) passes `engine`: the run id (the role-4 twin) and its own locked
+ * precondition, evaluated after the children refusal behind the same lock; its
+ * refusal comes back in `refused`. Such a door never uninstalls a TLD: on a
+ * registry section every target is refused `registry_record` — the cascade is
+ * an operator's act, never a revert's side effect. Direct engine callers are
+ * censused: test/unit/delete_door_census_tripwire.test.ts.
  */
 
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import type { Principal } from '../../security/permissions.ts';
+import type { DeleteRecordOptions } from './delete_record.ts';
 
 export type RecordDeleteMode = 'delete_record' | 'delete_data';
 
@@ -51,6 +65,8 @@ export interface RecordDeleteRequest {
 	readonly clientIp: string | null | undefined;
 	/** The label the revocation seam logs a deleted account under. */
 	readonly revocationReason: string;
+	/** A door deleting under a run / its own locked precondition (see the header). */
+	readonly engine?: Readonly<Pick<DeleteRecordOptions, 'bulkProcessId' | 'precondition'>>;
 }
 
 export interface RecordDeleteOutcome {
@@ -58,27 +74,52 @@ export interface RecordDeleteOutcome {
 	readonly deleted: number[];
 	/** Tree parents kept because they still have children. */
 	readonly notDeleted: number[];
+	/** Targets the caller's `engine.precondition` (or the registry rule) refused, with the reason. */
+	readonly refused: ReadonlyMap<number, string>;
 }
+
+/** The children refusal's reason, as the locked precondition answers it. */
+const HAS_CHILDREN = 'has_children';
+/** A run-scoped door never uninstalls a TLD (see the header). */
+export const REGISTRY_RECORD_REFUSAL = 'registry_record';
 
 /** Delete the caller-authorized targets through the one orchestration (see the header). */
 export async function deleteRecordsThroughDoor(
 	request: RecordDeleteRequest,
 ): Promise<RecordDeleteOutcome> {
+	assertEngineOptionsApply(request);
 	if (await isRegistryCascade(request)) {
-		return { deleted: await cascadeRegistryRecords(request), notDeleted: [] };
+		if (request.engine !== undefined) {
+			const refused = new Map(request.targets.map((id) => [id, REGISTRY_RECORD_REFUSAL]));
+			return { deleted: [], notDeleted: [], refused };
+		}
+		return { deleted: await cascadeRegistryRecords(request), notDeleted: [], refused: new Map() };
 	}
 	const childrenTipo = await childrenGuardTipo(request);
 	const deleted: number[] = [];
 	const notDeleted: number[] = [];
+	const refused = new Map<number, string>();
 	for (const targetId of request.targets) {
-		if (await keptForChildren(request.sectionTipo, targetId, childrenTipo)) {
-			notDeleted.push(targetId);
-			continue;
-		}
-		deleted.push(...(await deleteOneAndAudit(request, targetId)));
+		const outcome = await deleteOneAndAudit(request, targetId, childrenTipo);
+		if (outcome.refused === HAS_CHILDREN) notDeleted.push(targetId);
+		else if (outcome.refused !== undefined) refused.set(targetId, outcome.refused);
+		deleted.push(...outcome.deleted);
 	}
 	await afterDeletes(request, deleted);
-	return { deleted, notDeleted };
+	return { deleted, notDeleted, refused };
+}
+
+/**
+ * `engine.precondition` is honoured by the record delete only — the data wipe
+ * takes no lock-bound precondition, and a check silently skipped is worse than
+ * none.
+ */
+function assertEngineOptionsApply(request: RecordDeleteRequest): void {
+	if (request.engine?.precondition === undefined || request.mode === 'delete_record') return;
+	throw new DedaloError('internal.invariant', {
+		message: `delete: a locked precondition applies to 'delete_record' only, not '${request.mode}'`,
+		coordinates: { section_tipo: request.sectionTipo },
+	});
 }
 
 /** Step 1's question: a registry-record removal (a TLD uninstall)? */
@@ -130,39 +171,53 @@ async function childrenGuardTipo(request: RecordDeleteRequest): Promise<string |
 }
 
 /**
- * Step 2: PHP reads component_relation_children->get_data() — the COMPUTED
- * inverse getChildren(), never a stored value (:574-593). A parent with
- * children is skipped: not deleted and not audited.
+ * Step 2 as the engine's LOCKED precondition (RCX-307): PHP reads
+ * component_relation_children->get_data() — the COMPUTED inverse getChildren(),
+ * never a stored value (:574-593) — here read inside the delete's transaction,
+ * behind its FOR UPDATE on the parent. A parent with children is skipped: not
+ * deleted and not audited. Then the caller's own precondition, same lock.
  */
-async function keptForChildren(
-	sectionTipo: string,
+function lockedPrecondition(
+	request: RecordDeleteRequest,
 	targetId: number,
 	childrenTipo: string | null,
-): Promise<boolean> {
-	if (childrenTipo === null) return false;
-	const { getChildren } = await import('../../relations/children.ts');
-	const children = await getChildren(targetId, sectionTipo, childrenTipo);
-	if (children.length === 0) return false;
-	const childIds = children.map((child) => child.section_id).join(',');
-	console.warn(
-		`[delete] skipped record deletion because it has children : ${targetId} [${childIds}]`,
-	);
-	return true;
+): DeleteRecordOptions['precondition'] {
+	const own = request.engine?.precondition;
+	if (childrenTipo === null) return own;
+	return async (snapshot) => {
+		const { getChildren } = await import('../../relations/children.ts');
+		const children = await getChildren(targetId, request.sectionTipo, childrenTipo);
+		if (children.length > 0) {
+			const childIds = children.map((child) => child.section_id).join(',');
+			console.warn(
+				`[delete] skipped record deletion because it has children : ${targetId} [${childIds}]`,
+			);
+			return HAS_CHILDREN;
+		}
+		return (await own?.(snapshot)) ?? null;
+	};
 }
 
 /** Step 3: the engine, then the Activity DELETE row (PHP code 4) when it removed something. */
 async function deleteOneAndAudit(
 	request: RecordDeleteRequest,
 	targetId: number,
-): Promise<number[]> {
+	childrenTipo: string | null,
+): Promise<{ deleted: number[]; refused?: string }> {
 	const { deleteSectionRecord, deleteSectionData } = await import('./delete_record.ts');
 	const { principal, sectionTipo, mode } = request;
+	const options: DeleteRecordOptions = {
+		bulkProcessId: request.engine?.bulkProcessId,
+		precondition: lockedPrecondition(request, targetId, childrenTipo),
+	};
 	const outcome =
 		mode === 'delete_record'
-			? await deleteSectionRecord(sectionTipo, targetId, principal.userId)
-			: await deleteSectionData(sectionTipo, targetId, principal.userId);
+			? await deleteSectionRecord(sectionTipo, targetId, principal.userId, undefined, options)
+			: await deleteSectionData(sectionTipo, targetId, principal.userId, undefined, {
+					bulkProcessId: options.bulkProcessId,
+				});
 	if (outcome.deleted.length > 0) await logDeleteActivity(request, targetId);
-	return outcome.deleted;
+	return { deleted: outcome.deleted, refused: outcome.refused };
 }
 
 /**

@@ -361,7 +361,11 @@ describe.if(DB_READY)(
 			const outcome = await deleteRecordsThroughDoor(
 				doorRequest([REGISTRY_IDS.A, REGISTRY_IDS.B, REGISTRY_IDS.A]),
 			);
-			expect(outcome).toEqual({ deleted: [REGISTRY_IDS.A, REGISTRY_IDS.B], notDeleted: [] });
+			expect(outcome).toEqual({
+				deleted: [REGISTRY_IDS.A, REGISTRY_IDS.B],
+				notDeleted: [],
+				refused: new Map(),
+			});
 			expect(await counts()).toEqual({
 				zzrcmta: { nodes: 0, records: 0, main: 0 },
 				zzrcmtb: { nodes: 0, records: 0, main: 0 },

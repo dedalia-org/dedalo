@@ -243,6 +243,11 @@ const CASES: Record<string, (door: Door) => Promise<void>> = {
 	},
 };
 
+/** The DATE component's stored items of a record read. */
+function datesOf(record: { columns: Record<string, unknown> } | null): unknown[] | undefined {
+	return (record?.columns.date as Record<string, unknown[]> | undefined)?.[DATE];
+}
+
 async function resolveDoor(key: string): Promise<Door> {
 	const [file, name] = key.split('#') as [string, string];
 	const module = (await import(`${REPO_ROOT}/${file}`)) as Record<string, unknown>;
@@ -300,8 +305,7 @@ describe('write doors never write into their caller’s values (RCX-026)', () =>
 		const candidate = { start: { year: 1990 } };
 		const pristine = structuredClone(candidate);
 		for (const id of [A, B]) {
-			const stored = ((await readMatrixRecord(TABLE, SECTION, id))?.columns.date?.[DATE] ??
-				[]) as unknown[];
+			const stored = (datesOf(await readMatrixRecord(TABLE, SECTION, id)) ?? []) as unknown[];
 			// propagate 'add': final = [...stored, candidate] — the SAME object each time.
 			const outcome = await saveComponentData({
 				componentTipo: DATE,
@@ -314,9 +318,7 @@ describe('write doors never write into their caller’s values (RCX-026)', () =>
 			expect(outcome.ok).toBe(true);
 		}
 		expect(candidate).toEqual(pristine);
-		const bDates = ((await readMatrixRecord(TABLE, SECTION, B))?.columns.date?.[DATE] ?? []) as {
-			id: number;
-		}[];
+		const bDates = (datesOf(await readMatrixRecord(TABLE, SECTION, B)) ?? []) as { id: number }[];
 		expect(bDates).toHaveLength(3);
 		const ids = bDates.map((item) => item.id);
 		expect(new Set(ids).size).toBe(3);

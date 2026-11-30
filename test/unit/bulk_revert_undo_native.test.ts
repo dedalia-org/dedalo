@@ -280,6 +280,19 @@ async function context(options: Record<string, unknown>): Promise<ToolActionCont
 	};
 }
 
+/** The Activity DELETE rows (dd42 code 4) naming one record of SECTION. */
+async function deleteActivityRows(id: number): Promise<number> {
+	const rows = (await sql.unsafe(
+		`SELECT count(*)::int AS n FROM matrix_activity
+		 WHERE section_tipo = 'dd542'
+		   AND relation->'dd545'->0->>'section_id' = '4'
+		   AND misc->'dd551'->0->'value'->>'section_tipo' = $1
+		   AND misc->'dd551'->0->'value'->>'section_id' = $2`,
+		[SECTION, String(id)],
+	)) as { n: number }[];
+	return rows[0]?.n ?? 0;
+}
+
 /** A REAL dd800 run record (the legacy born-in-run rule reads its created_date). */
 async function mint(): Promise<number> {
 	const id = await createSectionRecord('dd800', USER_ID);
@@ -762,9 +775,14 @@ describe('records the run created (D2)', () => {
 		const born = await rec(run);
 		await setText(born, 'lg-spa', 'imported', { bulk: run });
 		await insertLocator(born, TPORTAL, target, run);
+		// A DELTA: an earlier run may have left rows at a reused scratch id.
+		const activityBefore = await deleteActivityRows(born);
 		const data = await revert(run);
 		expect(await stored(born, 'string', TEXT)).toBe('NO-RECORD');
 		expect(data).toMatchObject({ exact: 'full', skipped: [] });
+		// THROUGH THE ONE DELETE DOOR (RCX-143, delete_door.ts): the D2 delete leaves
+		// its Activity DELETE row, like every other record delete.
+		expect(await deleteActivityRows(born)).toBe(activityBefore + 1);
 		const back = await revert(data.bulk_process_id);
 		expect(texts(await stored(born, 'string', TEXT))).toEqual(['lg-spa:imported']);
 		expect(targetsOf(await stored(born, 'relation', TPORTAL))).toEqual([target]);

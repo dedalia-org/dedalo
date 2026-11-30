@@ -31,3 +31,26 @@
   could not delete through the web client, nor leave the half-state the human door
   refuses to leave.
 - **Gate reconciliation:** no parity gate replays the MCP door; no fixture change.
+
+## Addendum 2026-11-30 — the third door closed, the children refusal under the lock (RCX-143, RCX-307)
+
+- **The bulk revert's D2 delete** of a record born in the run (tool_time_machine
+  `bulk_revert_records.ts deleteIfSafe`) called the bare engine. It now goes through
+  `deleteRecordsThroughDoor`, passing `engine: { bulkProcessId, precondition }` (the run id
+  for the role-4 twin, and its own "only the run's values, unreferenced" check). It gains the
+  Activity DELETE row, the security-cache drop and the revocation seam (it called only the
+  seam by hand). A born REGISTRY record (hierarchy1 / ontology35) is never uninstalled by a
+  revert: a door that passes `engine` gets every registry target back in `refused` as
+  `registry_record`, which the revert reports `created_record_kept`. The TLD cascade stays an
+  operator's act through the human/MCP door (global admin).
+- **The children refusal** is the engine's locked `precondition` (evaluated after its
+  `FOR UPDATE` on the parent), no longer a plain read before it. Same answers (`notDeleted` /
+  `record.delete_children_refused`); a child linked while the delete waits is now seen.
+- **`RecordDeleteOutcome.refused`** (new, internal): targets a caller's precondition (or the
+  registry rule) refused, with the reason. `engine.precondition` on `delete_data` is refused
+  `internal.invariant` (the wipe takes no locked precondition).
+- **Census:** `test/unit/delete_door_census_native.test.ts` — the direct callers of
+  `deleteSectionRecord` / `deleteSectionData`, derived from the writer closure; no tool server
+  calls an engine but the owned-hierarchy force rebuild.
+- **Gates:** `bulk_revert_undo_native` (D2 leaves one Activity DELETE row),
+  `delete_children_locked_native` (forced interleave).

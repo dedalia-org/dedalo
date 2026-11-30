@@ -1392,11 +1392,11 @@ else {
 		},
 		'tools/tool_time_machine/server/bulk_revert_records.ts :: deleteIfSafe': {
 			doors: {
-				deleteSectionRecord: {
+				deleteRecordsThroughDoor: {
 					verdict: 'refuses',
 					must_contain: 'holdsForeignValue(',
 					reason:
-						'the revert of an operator-selected run deletes a record THAT RUN CREATED — and refuses (keeps the record) when it holds any value the run did not write (holdsForeignValue) or is referenced from elsewhere, checked as a precondition on the locked snapshot inside deleteSectionRecord. A record someone else has since curated is never deleted by the revert.',
+						'the revert of an operator-selected run deletes a record THAT RUN CREATED — and refuses (keeps the record) when it holds any value the run did not write (holdsForeignValue) or is referenced from elsewhere, checked as a precondition on the locked snapshot inside the engine, reached through THE record-delete door (deleteRecordsThroughDoor: Activity DELETE row, security-cache drop, children refusal — RCX-143). A record someone else has since curated is never deleted by the revert.',
 				},
 			},
 		},
@@ -1760,7 +1760,7 @@ else {
 	 * its counterfactual) really runs.
 	 */
 	const SERVER_REFUSES_TETHERS: Record<string, string> = {
-		'tools/tool_time_machine/server/bulk_revert_records.ts :: deleteIfSafe × deleteSectionRecord':
+		'tools/tool_time_machine/server/bulk_revert_records.ts :: deleteIfSafe × deleteRecordsThroughDoor':
 			WRITEBACK_TETHERS.deleteIfSafe,
 		'tools/tool_transcription/server/index.ts :: backgroundTranscriberPoll × saveTranscriptionResult':
 			WRITEBACK_TETHERS.transcription,

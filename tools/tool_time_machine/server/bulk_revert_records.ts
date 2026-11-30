@@ -139,7 +139,7 @@ import {
 	MODIFIED_BY_USER,
 	MODIFIED_DATE,
 } from '../../../src/core/section/record/create_record.ts';
-import { deleteSectionRecord } from '../../../src/core/section/record/delete_record.ts';
+import { deleteRecordsThroughDoor } from '../../../src/core/section/record/delete_door.ts';
 import { getExternalLaw } from '../../../src/core/section/record/external_laws/classify.ts';
 import { isCoveredObserverTipo } from '../../../src/core/section/record/observers.ts';
 import { isLangSlicedModel } from '../../../src/core/section/record/save_component.ts';
@@ -150,7 +150,6 @@ import {
 } from '../../../src/core/section_record/index.ts';
 import { getSectionPermissions, type Principal } from '../../../src/core/security/permissions.ts';
 import { principalCanAccessRecord } from '../../../src/core/security/record_scope.ts';
-import { revokeDeletedAccountAccess } from '../../../src/core/security/revocation.ts';
 import { composedUnitProduces } from './bulk_revert_composed.ts';
 import type { RecordMarker, RevertKey, RevertUnit, RunRow } from './bulk_revert_plan.ts';
 import { recordAddress, runOwnsRecordStamps } from './bulk_revert_plan.ts';
@@ -1378,30 +1377,33 @@ async function deleteIfSafe(
 	marker: RecordMarker,
 	context: RecordContext,
 ): Promise<RecordOutcome | null> {
-	// Under the REVERT's bulk id: the door writes the role-4 twin in its own
+	// THE ONE DELETE DOOR (RCX-143, delete_door.ts): the Activity DELETE row, the
+	// security-cache drop and the revocation seam come with it, and a registry
+	// record is never uninstalled by a revert (refused `registry_record`). Under
+	// the REVERT's bulk id: the engine writes the role-4 twin in its own
 	// transaction, from its locked snapshot, and its nested cascades carry the id.
-	const outcome = await deleteSectionRecord(
-		marker.sectionTipo,
-		marker.sectionId,
-		context.userId,
-		undefined,
-		{
+	const outcome = await deleteRecordsThroughDoor({
+		principal: context.principal,
+		sectionTipo: marker.sectionTipo,
+		targets: [marker.sectionId],
+		mode: 'delete_record',
+		deleteWithChildren: false,
+		clientIp: null,
+		revocationReason: 'bulk revert of a created record',
+		engine: {
 			bulkProcessId: context.newBulkId,
 			precondition: async (snapshot) => {
 				if (await holdsForeignValue(marker, snapshot)) return 'foreign';
 				return (await isReferenced(marker)) ? 'referenced' : null;
 			},
 		},
-	);
-	if (outcome.refused === 'referenced') return null;
-	if (outcome.refused !== undefined) {
+	});
+	// A child still linked is a reference too: not yet.
+	if (outcome.notDeleted.length > 0) return null;
+	const refused = outcome.refused.get(marker.sectionId);
+	if (refused === 'referenced') return null;
+	if (refused !== undefined) {
 		return { kind: 'refused', reason: 'created_record_kept', located: true };
-	}
-	// THE REVOCATION SEAM (SEC-08): a run may have created a USER record (a CSV
-	// import into dd128); deleting it must end that account's sessions and
-	// media markers. A no-op for every other section.
-	for (const deletedId of outcome.deleted) {
-		revokeDeletedAccountAccess(marker.sectionTipo, deletedId, 'bulk revert of a created record');
 	}
 	return { kind: 'done' };
 }
