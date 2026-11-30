@@ -165,6 +165,14 @@ export const ACL_GRANTED_COMPONENT = 'test92';
  * `test91` is test3's `component_select`.
  */
 export const ACL_DENIED_COMPONENT = 'test91';
+/**
+ * A MEDIA component of {@link ACL_GRANTED_SECTION} only the ADMIN profile grants
+ * (read, level 1): a route that reads a record's media path (the text-area tag
+ * locator, RCX-133) needs a session that may read it, so "the session opens the
+ * route" is not vacuous. `test99` is test3's `component_image`. The reader does
+ * NOT hold it — the denial half of tag_endpoint_read_door_native.
+ */
+export const ACL_ADMIN_MEDIA_COMPONENT = 'test99';
 /** Grant level held by the admin's profile on {@link ACL_GRANTED_SECTION}. */
 export const ACL_ADMIN_LEVEL = 3;
 /** Grant level held by the non-admin's profile on {@link ACL_GRANTED_SECTION}. */
@@ -326,6 +334,13 @@ export async function installAclIdentityFixture(): Promise<void> {
 					tipo: ACL_GRANTED_COMPONENT,
 					section_tipo: ACL_GRANTED_SECTION,
 					value: ACL_ADMIN_LEVEL,
+				},
+				// Admin-only media read — see ACL_ADMIN_MEDIA_COMPONENT.
+				{
+					id: 4,
+					tipo: ACL_ADMIN_MEDIA_COMPONENT,
+					section_tipo: ACL_GRANTED_SECTION,
+					value: 1,
 				},
 			],
 		},

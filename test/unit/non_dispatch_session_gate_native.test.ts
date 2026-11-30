@@ -111,7 +111,9 @@ const ROUTES: Record<string, Route> = {
 	'text_area tag locator': (cookie) =>
 		get(
 			`/dedalo/core/component_text_area/tag/?id=${encodeURIComponent(
-				JSON.stringify({ section_tipo: 'test3', section_id: '935001', component_tipo: 'test177' }),
+				// test3/1's image, a component the admin profile may read (RCX-133: the
+				// locator is a record read door, so an ungranted pair is a 404 for everyone).
+				JSON.stringify({ section_tipo: 'test3', section_id: '1', component_tipo: 'test99' }),
 			)}`,
 			cookie,
 		),

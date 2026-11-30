@@ -37,6 +37,10 @@
  *   GET /dedalo/core/api/v1/raw        (the admin's profile projects the row)
  *   GET /dedalo/core/api/v1/map_tile   (the component key on the geolocation, with the tile
  *                                       already in the memory: the denied reader is refused)
+ *   GET /dedalo/core/component_text_area/tag
+ *                                      (a LOCATOR tag's media redirect: the image's pair
+ *                                       grant + the record scope; detailed:
+ *                                       tag_endpoint_read_door_native)
  *   dd_component_av_api:get_media_streams / :download_fragment
  *                                      (the AV component grant + the record scope)
  *   dd_component_text_area_api:get_tags_info
@@ -894,6 +898,43 @@ describe.if(DB_READY)('read door ACL — every component door, paired', () => {
 				} finally {
 					clearTileCacheForTests();
 				}
+			},
+		);
+	});
+
+	/* ─────────────── GET /dedalo/core/component_text_area/tag ─────────────── */
+
+	describe('GET /dedalo/core/component_text_area/tag (component_text_area/tag_endpoint.ts)', () => {
+		function tagRequest(token: string): Request {
+			const locator = {
+				section_tipo: DOOR_SECTION,
+				section_id: String(RECORD_ID),
+				component_tipo: DOOR_IMAGE,
+			};
+			return new Request(
+				`http://localhost/dedalo/core/component_text_area/tag/?id=${encodeURIComponent(JSON.stringify(locator))}`,
+				{ headers: { Cookie: `dedalo_ts_session=${token}` } },
+			);
+		}
+		const serverContext = { requestId: 'read-door-tag', startedAt: 0 };
+
+		leg(
+			'http:GET /dedalo/core/component_text_area/tag',
+			"the image's pair grant: the reader (test99 = 0) gets the generic 404 with NO Location, the control (test99 = 1) on the identical call is redirected to the record's media path",
+			async () => {
+				expect(await getPermissions(reader, DOOR_SECTION, DOOR_IMAGE)).toBe(0);
+				expect(await getPermissions(control, DOOR_SECTION, DOOR_IMAGE)).toBe(1);
+				const readerToken = createSession(DOOR_READER_USER_ID, 'zzdoor_reader', false);
+				const denied = await handleRequest(tagRequest(readerToken), serverContext);
+				expect(denied.status).toBe(404);
+				expect(denied.headers.get('location')).toBe(null);
+
+				const controlToken = createSession(DOOR_CONTROL_USER_ID, 'zzdoor_control', false);
+				const served = await handleRequest(tagRequest(controlToken), serverContext);
+				expect(served.status).toBe(302);
+				expect(served.headers.get('location') ?? '').toContain(
+					`${DOOR_IMAGE}_${DOOR_SECTION}_${RECORD_ID}`,
+				);
 			},
 		);
 	});

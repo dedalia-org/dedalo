@@ -39,6 +39,7 @@ export const READ_DOOR_PROBED: ReadonlySet<string> = new Set([
 	'dd_component_info:get_widget_data',
 	'dd_core_api:get_section_terms',
 	'dd_core_api:get_indexation_grid',
+	'http:GET /dedalo/core/component_text_area/tag',
 ]);
 
 const completed = new Set<string>();

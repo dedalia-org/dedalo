@@ -800,9 +800,9 @@ export const READ_DOOR_POSTURE: ReadonlyMap<string, ReadDoorPosture> = new Map<
 		'http:GET /dedalo/core/component_text_area/tag',
 		{
 			posture: 'component',
-			gate: 'test/unit/tag_endpoint_read_door_native.test.ts',
+			gate: READ_DOOR_GATE,
 			reason:
-				"component_text_area/tag_endpoint.ts — a LOCATOR tag 302s to the named record's media path, built from its image_id / additional_path values: authorizeRecordAccess in READ mode (section floor 1, the pair, the record scope) before the path is built; every refusal is the generic 404 (RCX-133). The badge tags read nothing from the database.",
+				"component_text_area/tag_endpoint.ts — a LOCATOR tag 302s to the named record's media path, built from its image_id / additional_path values: authorizeRecordAccess in READ mode (section floor 1, the pair, the record scope) before the path is built; every refusal is the generic 404 (RCX-133; detailed: tag_endpoint_read_door_native). The badge tags read nothing from the database.",
 		},
 	],
 	[
