@@ -585,26 +585,75 @@ export function assignCascadeMarkers(
 	standalone: RecordMarker[];
 	children: Map<RecordMarker, RecordMarker[]>;
 } {
-	const newestFirst = [...markers].sort((a, b) => b.row.id - a.row.id);
+	const newestFirst = [...markers].sort(newestRowFirst);
+	const index = indexMarkersByAddress(newestFirst);
 	const byUnit = new Map<RevertUnit, RecordMarker[]>();
 	const owned = new Set<RecordMarker>();
 	for (const unit of units) {
-		const images = unit.keys.flatMap((key) =>
-			key.rows
-				.filter((row) => !key.exact || row.tm_role === TM_ROLE.before)
-				.map((row) => referenceImage(unit, key, row)),
-		);
-		const mine = newestFirst.filter(
-			(marker) =>
-				isOwnRecord(unit, marker) ||
-				images.some((image) => referencesRecord(image, marker.sectionTipo, marker.sectionId)),
-		);
+		const addresses = new Set([recordAddressKey(unit.sectionTipo, unit.sectionId)]);
+		for (const key of unit.keys) {
+			for (const row of key.rows) {
+				if (key.exact && row.tm_role !== TM_ROLE.before) continue;
+				addReferencedAddresses(referenceImage(unit, key, row), addresses);
+			}
+		}
+		const mine = markersAt(index, addresses);
 		if (mine.length === 0) continue;
 		byUnit.set(unit, mine);
 		for (const marker of mine) owned.add(marker);
 	}
-	const { children, roots } = nestCascadeMarkers(newestFirst, owned);
+	const { children, roots } = nestCascadeMarkers(newestFirst, owned, index);
 	return { byUnit, standalone: roots, children };
+}
+
+/**
+ * RCX-147: markers are matched BY ADDRESS. A record address as the locator
+ * equality law reads it (compareLocators on section_tipo + section_id:
+ * section_tipo strictly, section_id loosely — '7' and 7 are one record).
+ */
+function recordAddressKey(sectionTipo: string, sectionId: unknown): string {
+	const text = String(sectionId).trim();
+	const numeric = Number(text);
+	const id = text !== '' && Number.isFinite(numeric) ? String(numeric) : `s:${String(sectionId)}`;
+	return `${sectionTipo}\u0000${id}`;
+}
+
+/** Add the record addresses the locators (or frames) of `value` carry. */
+function addReferencedAddresses(value: unknown, into: Set<string>): void {
+	if (!Array.isArray(value)) return;
+	for (const item of value) {
+		if (item === null || typeof item !== 'object' || Array.isArray(item)) continue;
+		const locator = item as { section_tipo?: unknown; section_id?: unknown };
+		if (!('section_tipo' in locator) || !('section_id' in locator)) continue;
+		if (typeof locator.section_tipo !== 'string') continue;
+		into.add(recordAddressKey(locator.section_tipo, locator.section_id));
+	}
+}
+
+function newestRowFirst(a: RecordMarker, b: RecordMarker): number {
+	return b.row.id - a.row.id;
+}
+
+/** Markers by record address, each list newest first. */
+function indexMarkersByAddress(newestFirst: readonly RecordMarker[]): Map<string, RecordMarker[]> {
+	const index = new Map<string, RecordMarker[]>();
+	for (const marker of newestFirst) {
+		const key = recordAddressKey(marker.sectionTipo, marker.sectionId);
+		const list = index.get(key);
+		if (list === undefined) index.set(key, [marker]);
+		else list.push(marker);
+	}
+	return index;
+}
+
+/** Every marker at one of `addresses`, newest first. */
+function markersAt(
+	index: ReadonlyMap<string, readonly RecordMarker[]>,
+	addresses: ReadonlySet<string>,
+): RecordMarker[] {
+	const found: RecordMarker[] = [];
+	for (const address of addresses) found.push(...(index.get(address) ?? []));
+	return found.sort(newestRowFirst);
 }
 
 /**
@@ -627,42 +676,139 @@ function referenceImage(unit: RevertUnit, key: RevertKey, row: RunRow): unknown 
 /**
  * Hang every marker no unit owns under the marker whose SNAPSHOT references
  * its record (see assignCascadeMarkers), starting from the unit-owned ones.
- * What no chain reaches becomes a root: first a marker no other free marker's
- * snapshot references, else (a reference cycle) the newest free one.
+ * What no chain reaches becomes a root: first (newest) a marker no other free
+ * marker's snapshot references, else (a reference cycle) the newest free one.
+ *
+ * RCX-147 — linear in the locators, never a marker × marker scan: each
+ * snapshot is read once for the markers it references (by address), each
+ * marker counts its FREE referencers, and placing a marker releases the ones it
+ * references; the roots come from a newest-first queue of markers at zero.
+ * Adoption is depth-first in newest-first order (an explicit stack: a chain of
+ * tens of thousands of records is no recursion depth).
  */
 function nestCascadeMarkers(
 	newestFirst: readonly RecordMarker[],
 	owned: ReadonlySet<RecordMarker>,
+	index: ReadonlyMap<string, readonly RecordMarker[]>,
 ): { children: Map<RecordMarker, RecordMarker[]>; roots: RecordMarker[] } {
-	const snapshots = new Map(newestFirst.map((marker) => [marker, snapshotValues(marker)]));
-	const references = (parent: RecordMarker, child: RecordMarker): boolean =>
-		!sameRecord(parent, child) &&
-		(snapshots.get(parent) ?? []).some((value) =>
-			referencesRecord(value, child.sectionTipo, child.sectionId),
-		);
+	const referenced = referencedMarkers(newestFirst, index);
 	const children = new Map<RecordMarker, RecordMarker[]>();
-	const placed = new Set<RecordMarker>(owned);
-	const adopt = (parent: RecordMarker): void => {
-		const kids = newestFirst.filter((marker) => !placed.has(marker) && references(parent, marker));
-		if (kids.length === 0) return;
-		for (const kid of kids) placed.add(kid);
-		children.set(parent, kids);
-		for (const kid of kids) adopt(kid);
+	const placed = new Set<RecordMarker>();
+	const freeReferencers = new Map<RecordMarker, number>(newestFirst.map((m) => [m, 0]));
+	for (const targets of referenced.values()) {
+		for (const target of targets)
+			freeReferencers.set(target, (freeReferencers.get(target) ?? 0) + 1);
+	}
+	const ready = new NewestFirstQueue();
+	const place = (marker: RecordMarker): void => {
+		placed.add(marker);
+		for (const target of referenced.get(marker) ?? []) {
+			const left = (freeReferencers.get(target) ?? 0) - 1;
+			freeReferencers.set(target, left);
+			if (left === 0 && !placed.has(target)) ready.push(target);
+		}
 	};
+	const adopt = (root: RecordMarker): void => {
+		const stack = [root];
+		while (stack.length > 0) {
+			const parent = stack.pop() as RecordMarker;
+			const kids = (referenced.get(parent) ?? []).filter((marker) => !placed.has(marker));
+			if (kids.length === 0) continue;
+			for (const kid of kids) place(kid);
+			children.set(parent, kids);
+			for (let i = kids.length - 1; i >= 0; i--) stack.push(kids[i] as RecordMarker);
+		}
+	};
+	for (const marker of newestFirst) if (owned.has(marker)) place(marker);
+	for (const marker of newestFirst) {
+		if (freeReferencers.get(marker) === 0 && !placed.has(marker)) {
+			ready.push(marker);
+		}
+	}
 	for (const marker of newestFirst) if (owned.has(marker)) adopt(marker);
 	const roots: RecordMarker[] = [];
+	let cursor = 0;
 	for (;;) {
-		const free = newestFirst.filter((marker) => !placed.has(marker));
-		if (free.length === 0) break;
-		const root =
-			free.find((marker) => !free.some((other) => other !== marker && references(other, marker))) ??
-			(free[0] as RecordMarker);
-		placed.add(root);
+		let root = ready.popUnplaced(placed);
+		if (root === undefined) {
+			while (cursor < newestFirst.length && placed.has(newestFirst[cursor] as RecordMarker))
+				cursor++;
+			if (cursor === newestFirst.length) break;
+			root = newestFirst[cursor] as RecordMarker;
+		}
+		place(root);
 		roots.push(root);
 		adopt(root);
 	}
-	roots.sort((a, b) => b.row.id - a.row.id);
+	roots.sort(newestRowFirst);
 	return { children, roots };
+}
+
+/**
+ * The markers each marker's snapshot references (another record's, never its
+ * own), newest first and each once — read from the snapshot ONCE.
+ */
+function referencedMarkers(
+	newestFirst: readonly RecordMarker[],
+	index: ReadonlyMap<string, readonly RecordMarker[]>,
+): Map<RecordMarker, RecordMarker[]> {
+	const referenced = new Map<RecordMarker, RecordMarker[]>();
+	for (const marker of newestFirst) {
+		const addresses = new Set<string>();
+		for (const value of snapshotValues(marker)) addReferencedAddresses(value, addresses);
+		addresses.delete(recordAddressKey(marker.sectionTipo, marker.sectionId));
+		referenced.set(marker, markersAt(index, addresses));
+	}
+	return referenced;
+}
+
+/** A max-heap of markers by TM row id (newest first). */
+class NewestFirstQueue {
+	private readonly heap: RecordMarker[] = [];
+
+	push(marker: RecordMarker): void {
+		const heap = this.heap;
+		heap.push(marker);
+		let at = heap.length - 1;
+		while (at > 0) {
+			const up = (at - 1) >> 1;
+			if ((heap[up] as RecordMarker).row.id >= marker.row.id) break;
+			heap[at] = heap[up] as RecordMarker;
+			at = up;
+		}
+		heap[at] = marker;
+	}
+
+	/** The newest queued marker not yet placed, or undefined. */
+	popUnplaced(placed: ReadonlySet<RecordMarker>): RecordMarker | undefined {
+		for (;;) {
+			const top = this.pop();
+			if (top === undefined || !placed.has(top)) return top;
+		}
+	}
+
+	private pop(): RecordMarker | undefined {
+		const heap = this.heap;
+		const top = heap[0];
+		const last = heap.pop();
+		if (top === undefined || last === undefined || heap.length === 0) return top;
+		let at = 0;
+		for (;;) {
+			const left = 2 * at + 1;
+			if (left >= heap.length) break;
+			const right = left + 1;
+			const child =
+				right < heap.length &&
+				(heap[right] as RecordMarker).row.id > (heap[left] as RecordMarker).row.id
+					? right
+					: left;
+			if ((heap[child] as RecordMarker).row.id <= last.row.id) break;
+			heap[at] = heap[child] as RecordMarker;
+			at = child;
+		}
+		heap[at] = last;
+		return top;
+	}
 }
 
 /** Every component value of a marker's whole-record snapshot (metadata columns aside). */
