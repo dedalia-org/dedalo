@@ -30,11 +30,11 @@ const inlineScripts = (html: string): string[] => [...html.matchAll(INLINE_SCRIP
 
 /**
  * Every absolute address in `text` — markup, CSS url()/@import, text AND executed script bodies:
- * `scheme://…`, or a protocol-relative `//host.name` after a quote, `(`, `=`, `,` or a space (so a
+ * `scheme://…`, or a protocol-relative `//host.name` after a quote or backtick, `(`, `[`, `=`, `,`, `+`, `^` or a space (so a
  * JavaScript `// comment` is not one unless its first word is a dotted host name).
  */
 const absoluteIn = (text: string): string[] =>
-	[...text.matchAll(/(?:\b[a-z][a-z0-9+.-]*:\/\/|(?<=["'(=,\s])\/\/(?=[a-z0-9-]+(?:\.[a-z0-9-]+)+))[^\s"'<>()`]*/gi)].map((match) => match[0]);
+	[...text.matchAll(/(?:\b[a-z][a-z0-9+.-]*:\/\/|(?<=["'`(=,\s[+^])\/\/(?=[a-z0-9-]+(?:\.[a-z0-9-]+)+))[^\s"'<>()`]*/gi)].map((match) => match[0]);
 
 describe('publication API v1 docs: Swagger UI reaches no server of the vendor', () => {
 	test('validatorUrl is null in the options the page really passes; the bundle reads that option', () => {
@@ -101,6 +101,9 @@ describe('publication API v1 docs: Swagger UI reaches no server of the vendor', 
 		const scripts = '<script type="module">import "https://m.example/x.js";</script><script>const u = "//w.example/y";</script>';
 		expect(inlineScripts(scripts)).toHaveLength(2);
 		expect(absoluteIn(scripts)).toEqual(['https://m.example/x.js', '//w.example/y']);
+		// a template literal, an array element, a concatenation (review 11 #2-#4)
+		expect(absoluteIn('<script>fetch(`//t.example/z`)</script>')).toEqual(['//t.example/z']);
+		expect(absoluteIn('<script>const a = [//no\n];const b = [//a.example/r ];const c = x+//p.example/q ;</script>')).toEqual(['//a.example/r', '//p.example/q']);
 		// a JavaScript comment is not an address
 		expect(absoluteIn('<script>// Begin region\n//No space\nx = 1; // done</script>')).toEqual([]);
 	});

@@ -2506,16 +2506,32 @@ describe('the kit install.sh was given: offered for removal once the install con
       }
     });
 
-    test('a census while another run holds the instance leaves the file: that run may be running by it', async () => {
+    // Review 11 S2 #1: the dry run's own withdrawal (no lock held → taken for that alone, without
+    // waiting, released after) — the census no longer goes through it.
+    test('a dry run (--dry-run) withdraws it as it ends, under the instance lock taken for that alone and released after', async () => {
+      const w = staged();
+      expect(await init(w, [...firstRun(w, DRAFT), '--dry-run'])).toBe(EXIT.DRIFT); // a fresh install: changes pending
+      expect(w.host.lstat(INIT_RULES)).toBeNull();
+      expect(w.host.fapolicydDaemon.loaded.has(INIT_RULES)).toBe(false);
+      expect(loadsAfterRemoval(w)).toBe(true);
+      expect(w.out.at(-1)).toBe(NOT_CONVERGED);
+      expect(w.host.lockIo.calls.length).toBeGreaterThan(0); // the withdrawal took the lock (not vacuous)
+      // released: another taker gets it at once
+      const after = acquireInstanceLockSync('test', 'ex', { base: w.world.initBase, io: w.world.lock, verb: 'init', uid: w.world.root.uid, gid: w.world.root.gid, waitMs: 0 });
+      after.release();
+    });
+
+    test('a dry run while another run holds the instance leaves the file byte-equal: that run may be running by it', async () => {
       const w = staged();
       const holder = acquireInstanceLockSync('test', 'ex', { base: w.world.initBase, io: w.world.lock, verb: 'init', uid: w.world.root.uid, gid: w.world.root.gid });
       try {
-        expect(await init(w, [...firstRun(w, DRAFT), '--questions'])).toBe(EXIT.OK);
+        expect(await init(w, [...firstRun(w, DRAFT), '--dry-run'])).toBe(EXIT.DRIFT); // a fresh install: changes pending
       } finally {
         holder.release();
       }
       expect(w.host.body(INIT_RULES)).toBe(INIT_RULES_TEXT);
       expect(w.host.calls).not.toContain(`removeOperatorFile ${INIT_RULES}`);
+      expect(w.out.join('\n')).not.toContain(NOT_CONVERGED);
     });
   });
 
