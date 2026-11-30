@@ -1692,7 +1692,7 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     if (guards.length > 0) throw refuse('refused.start', ...guards.map(line => `provision init: ${line} — ${HANDOVER_HINT}`));
 
     // 2. INIT_BASE's ancestry, then the instance lock (dry run: a peek).
-    const ancestry = judgeAncestors(`INIT_BASE '${world.initBase}'`, join(world.initBase, args.instance), world.trustRoot, p => world.fs.lstat(p), world.root.uid, new Set());
+    const ancestry = judgeAncestors(`the guided install's state directory '${world.initBase}'`, join(world.initBase, args.instance), world.trustRoot, p => world.fs.lstat(p), world.root.uid, new Set());
     if (ancestry.length > 0) throw refuse('refused.trust', ...ancestry.map(line => `provision init: ${line}`));
     worldOfRun = world;
     const initDir = join(world.initBase, args.instance);

@@ -2387,7 +2387,7 @@ describe('the kit install.sh was given: offered for removal once the install con
       trust.host.entries.set('/var/lib', { type: 'dir', uid: 1000, gid: 1000, mode: 0o755, body: '' });
       for (const [w, id] of [[trust, 'refused.trust'], [footgun, 'refused.start']] as const) {
         expect(await init(w, [...firstRun(w, DRAFT), '--questions']), id).toBe(EXIT.REFUSED);
-        expect(w.err.join('\n'), id).toContain(id === 'refused.start' ? 'BUN_OPTIONS' : "INIT_BASE '/var/lib/dedalo_publication_host_init'");
+        expect(w.err.join('\n'), id).toContain(id === 'refused.start' ? 'BUN_OPTIONS' : "above the guided install's state directory '/var/lib/dedalo_publication_host_init'");
         expect(w.host.body(INIT_RULES), id).toBe(INIT_RULES_TEXT);
         expect(w.host.calls.filter(call => /lock|removeOperatorFile|fagenrules/.test(call)), id).toEqual([]);
         expect(w.host.lockIo.calls, id).toEqual([]); // the lock door: no mkdir, no open, no owner record
