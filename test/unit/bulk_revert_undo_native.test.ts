@@ -122,6 +122,12 @@ import {
 	installAclIdentityFixture,
 	removeAclIdentityFixture,
 } from '../helpers/acl_identity_fixture.ts';
+import {
+	countRecordActivityRows,
+	countScratchSectionActivityRows,
+	sweepRecordActivityRows,
+	sweepScratchSectionActivityRows,
+} from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
 import { demoteToLegacyRun, insertLegacyBulkRow } from '../helpers/legacy_bulk_run.ts';
 import { refusalOf } from '../helpers/refusal.ts';
@@ -523,9 +529,15 @@ afterAll(async () => {
 			[id],
 		);
 	}
+	// every Activity row the gate's records left (NEW, SAVE, the D2 DELETE): the
+	// old sweep matched `data->>'section_tipo'`, a key no activity row carries,
+	// so it deleted nothing (W5 review #14)
 	for (const section of [SECTION, FSECTION]) {
-		await sql.unsafe(`DELETE FROM matrix_activity WHERE data->>'section_tipo' = $1`, [section]);
+		await sweepScratchSectionActivityRows(section);
+		expect(await countScratchSectionActivityRows(section)).toBe(0);
 	}
+	await sweepRecordActivityRows('dd800', minted);
+	expect(await countRecordActivityRows('dd800', minted)).toBe(0);
 	for (const live of plantedMedia) {
 		for (const path of plantedVersions(live)) rmSync(path, { force: true });
 		expect(plantedVersions(live)).toEqual([]);

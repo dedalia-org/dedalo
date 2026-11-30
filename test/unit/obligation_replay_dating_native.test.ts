@@ -21,7 +21,10 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { dbTimestamp } from '../../src/core/db/db_timestamp.ts';
 import { sql } from '../../src/core/db/postgres.ts';
-import { createSectionRecord, virtualDateNow } from '../../src/core/section/record/create_record.ts';
+import {
+	createSectionRecord,
+	virtualDateNow,
+} from '../../src/core/section/record/create_record.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
 import {
 	OBSERVER_OBLIGATION_KIND,
@@ -31,6 +34,10 @@ import {
 	deletePendingTask,
 	insertPendingTask,
 } from '../../src/core/section_record/pending_task_store.ts';
+import {
+	countScratchSectionActivityRows,
+	sweepScratchSectionActivityRows,
+} from '../helpers/activity_rows.ts';
 import {
 	dropObserverTerm,
 	ensureObserverTerm,
@@ -94,6 +101,9 @@ describe('a replayed obligation is stamped at the drain (RCX-104)', () => {
 	});
 	afterAll(async () => {
 		for (const id of planted) await deletePendingTask(id).catch(() => undefined);
+		// the referencers' NEW/SAVE activity rows (W5 review #14)
+		await sweepScratchSectionActivityRows(REF_SECTION);
+		expect(await countScratchSectionActivityRows(REF_SECTION)).toBe(0);
 		expect(await dropObserverTerm()).toBe(0);
 	});
 
@@ -109,7 +119,12 @@ describe('a replayed obligation is stamped at the drain (RCX-104)', () => {
 				{
 					action: 'set_data',
 					value: [
-						{ type: 'dd96', section_tipo: TERM_SECTION, section_id: TERM, from_component_tipo: INDEXER },
+						{
+							type: 'dd96',
+							section_tipo: TERM_SECTION,
+							section_id: TERM,
+							from_component_tipo: INDEXER,
+						},
 					],
 				},
 			],

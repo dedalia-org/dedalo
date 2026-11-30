@@ -92,3 +92,36 @@ export async function sweepRecordActivityRows(
 		ids.map(String).join(','),
 	]);
 }
+
+/**
+ * EVERY activity row of a SCRATCH (`zz*`) section the gate owns, whatever the
+ * action and whatever the record id: the NEW rows (WHERE = the section) and
+ * every row whose dd551 payload names the section (a SAVE's, a DELETE's). For a
+ * gate whose records come and go at ids it does not track one by one.
+ */
+const OF_SECTION = `section_tipo = 'dd542'
+	AND (string->'dd546'->0->>'value' = $1
+	     OR misc->'dd551'->0->'value'->>'section_tipo' = $1)`;
+
+function assertScratchSection(sectionTipo: string): void {
+	if (!sectionTipo.startsWith('zz')) {
+		throw new Error(`activity sweep by section is for zz scratch sections only ('${sectionTipo}')`);
+	}
+}
+
+/** How many activity rows name the scratch section `sectionTipo`, by WHERE or by payload. */
+export async function countScratchSectionActivityRows(sectionTipo: string): Promise<number> {
+	assertScratchSection(sectionTipo);
+	const rows = (await sql.unsafe(
+		`SELECT count(*)::int AS n FROM matrix_activity WHERE ${OF_SECTION}`,
+		[sectionTipo],
+	)) as { n: number }[];
+	return rows[0]?.n ?? 0;
+}
+
+/** Delete every activity row naming the scratch section `sectionTipo` on the SUITE database. */
+export async function sweepScratchSectionActivityRows(sectionTipo: string): Promise<void> {
+	assertScratchSection(sectionTipo);
+	await assertTestDatabase('sweepScratchSectionActivityRows');
+	await sql.unsafe(`DELETE FROM matrix_activity WHERE ${OF_SECTION}`, [sectionTipo]);
+}
