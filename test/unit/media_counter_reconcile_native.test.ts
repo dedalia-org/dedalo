@@ -18,12 +18,16 @@
  * names carry ids the database has no row and no history for.
  */
 
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import { widget as countersStatusWidget } from '../../src/core/area_maintenance/widgets/counters_status.ts';
-import { type MediaModel, mediaTypeOf } from '../../src/core/concepts/media.ts';
+import {
+	ALTERNATE_BUILDER_BY_MODEL,
+	type MediaModel,
+	mediaTypeOf,
+} from '../../src/core/concepts/media.ts';
 import { deleteTldNodes, upsertDdOntologyNode } from '../../src/core/db/dd_ontology.ts';
 import { insertMatrixRecordWithCounter } from '../../src/core/db/matrix_write.ts';
 import { sql } from '../../src/core/db/postgres.ts';
@@ -34,9 +38,17 @@ import {
 	scanMediaSectionIds,
 } from '../../src/core/media/counter_reconcile.ts';
 import { webImageRelDir } from '../../src/core/media/ingest/upload.ts';
-import { buildMediaIdentifier, buildMediaLocation } from '../../src/core/media/path.ts';
+import {
+	buildMediaIdentifier,
+	buildMediaLocation,
+	MEDIA_LANG_GRAMMAR,
+	subtitlesRelativePath,
+} from '../../src/core/media/path.ts';
+import * as resolverModule from '../../src/core/ontology/resolver.ts';
 import { runPostRestore } from '../../src/core/reconcile/post_restore.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
+import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
+import { MEDIA_INDEX_RECONCILE } from '../../src/diffusion/api/reconcile.ts';
 import { mustGet } from '../helpers/assert.ts';
 import { resetMediaRoot, scratchMediaRoot } from '../helpers/media_scratch_root.ts';
 import { cleanScratchTipo } from '../helpers/test_data.ts';
@@ -199,17 +211,21 @@ describe('post-restore counter reconcile against the media tree', () => {
 	 * extension, or a type folder from the walk, and a leg goes red.
 	 */
 	test('RCX-097: every name the builder writes is a witness (each model, lang-suffixed, upper-case ext)', async () => {
-		const models: MediaModel[] = [
-			'component_3d',
-			'component_av',
-			'component_image',
-			'component_pdf',
-			'component_svg',
-		];
+		// DERIVED, not listed: a new media model lands in the census by itself.
+		const models = (Object.keys(ALTERNATE_BUILDER_BY_MODEL) as MediaModel[]).filter(
+			(model) => mediaTypeOf(model) !== null,
+		);
+		expect(models.length).toBeGreaterThanOrEqual(5);
+		// A digit in the lang: accepted by MEDIA_LANG_GRAMMAR, refused by the old
+		// letters-only `lg-[a-z]+` — the case that grammar change exists for.
+		const digitLang = 'lg-x1';
+		expect(new RegExp(`^${MEDIA_LANG_GRAMMAR}$`).test(digitLang)).toBe(true);
+		expect(/^lg-[a-z]+$/.test(digitLang)).toBe(false);
 		const cases: { model: MediaModel; lang: string | null; ext?: string }[] = [];
 		for (const model of models) {
 			cases.push({ model, lang: null });
 			cases.push({ model, lang: 'lg-spa' });
+			cases.push({ model, lang: digitLang });
 		}
 		cases.push({ model: 'component_image', lang: null, ext: 'TIF' });
 		cases.push({ model: 'component_pdf', lang: 'lg-eng', ext: 'PDF' });
@@ -231,6 +247,18 @@ describe('post-restore counter reconcile against the media tree', () => {
 			expect(witnesses.get(TIPO)?.maxSectionId, label).toBe(id);
 			expect(witnesses.get(TIPO)?.sample, label).toBe(location.relativePath.replace(/^\/+/, ''));
 		}
+	});
+
+	test('RCX-097 review: the SUBTITLES path holds the same lang grammar — `_` refused, lg-spa resolves', async () => {
+		const identity = { componentTipo: COMPONENT, sectionTipo: TIPO, sectionId: 8, lang: null };
+		expect(subtitlesRelativePath(identity, 'lg-spa')).toContain(`${COMPONENT}_${TIPO}_8_lg-spa.`);
+		let code = '';
+		try {
+			subtitlesRelativePath(identity, 'lg-x_test26');
+		} catch (error) {
+			code = String((error as { code?: string }).code);
+		}
+		expect(code).toBe('media.invalid_identifier');
 	});
 
 	test('RCX-097 review: the builder refuses a lang carrying `_` — the field separator the parser cannot read back', () => {
@@ -305,19 +333,22 @@ describe('RCX-097 review: suspect ids reach every operator surface', () => {
 
 	test('the registry counts it as drift; an apply run reports drift > applied', async () => {
 		const run = await COUNTERS_MEDIA_RECONCILE.run({ apply: false });
-		const detail = run.detail as { raises: unknown[]; suspect: string[] };
+		const detail = run.detail as { raises: unknown[]; suspect: string[]; skipped: string[] };
+		// (failed raises stay in `raises`; a dry run has none)
 		expect(detail.suspect.some((l) => l.startsWith(`${TIPO}:`))).toBe(true);
-		expect(run.drift).toBe(detail.raises.length + detail.suspect.length);
+		expect(run.drift).toBe(detail.raises.length + detail.suspect.length + detail.skipped.length);
 		expect(run.drift).toBeGreaterThan(0);
 	});
 
-	test('the post-restore report HOLDS the apply step', async () => {
+	test('the post-restore report HOLDS the apply step, and no other counter moved', async () => {
+		const before = await counterSnapshot();
 		const report = await runPostRestore({
 			plan: [{ name: 'counters_media', apply: true, why: 'gate' }],
 		});
 		expect(report.failed).toEqual([]);
 		expect(report.held).toContain('counters_media');
 		expect(await counterValue()).toBeNull();
+		expect(foreignCounterChanges(before, await counterSnapshot())).toEqual([]);
 	});
 
 	test("the widget names it and never answers 'OK'", async () => {
@@ -330,5 +361,176 @@ describe('RCX-097 review: suspect ids reach every operator surface', () => {
 		expect(String(response.msg)).toContain(String(SUSPECT_ID));
 		const extend = response.extend as { suspect?: string[] };
 		expect(extend.suspect?.some((l) => l.startsWith(`${TIPO}:`))).toBe(true);
+	});
+});
+
+/** Every allocator counter row, `${table}:${tipo}` → value (a residue snapshot). */
+async function counterSnapshot(): Promise<Map<string, number>> {
+	const tables =
+		(await sql`SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename LIKE 'matrix_counter%'`) as {
+			tablename: string;
+		}[];
+	const out = new Map<string, number>();
+	for (const { tablename } of tables) {
+		const rows = (await sql.unsafe(`SELECT tipo, value FROM "${tablename}"`)) as {
+			tipo: string;
+			value: number;
+		}[];
+		for (const row of rows) out.set(`${tablename}:${row.tipo}`, Number(row.value));
+	}
+	return out;
+}
+
+/** The snapshot keys whose value differs (or appeared/vanished), other than the scratch tipo. */
+function foreignCounterChanges(before: Map<string, number>, after: Map<string, number>): string[] {
+	const keys = new Set([...before.keys(), ...after.keys()]);
+	return [...keys].filter((key) => !key.endsWith(`:${TIPO}`) && before.get(key) !== after.get(key));
+}
+
+/**
+ * RCX-097 review — `applied` counts only an upsert that RESOLVED. A raise whose
+ * upsert throws stays OWED: a `skipped` line, drift > applied, the post-restore
+ * report HOLDS the step. The failure is injected at the database (a trigger on the
+ * suite DB's matrix_counter refusing the scratch tipo, dropped after) — the real
+ * upsert, the real error path. The apply runs over the SUITE root, so the gate
+ * also proves it moved no counter but its own (snapshot diff).
+ */
+describe('RCX-097 review: a failed raise is never counted as applied', () => {
+	const GENUINE_ID = 5;
+	let dir = '';
+
+	beforeAll(async () => {
+		await assertTestDatabase('counters_media failed-upsert gate');
+		await deleteTldNodes(TLD);
+		await upsertDdOntologyNode({
+			tipo: TIPO,
+			model: 'section',
+			tld: TLD,
+			term: { 'lg-eng': 'Media reconcile scratch section' },
+			properties: {},
+			relations: [{ tipo: MATRIX_TEST_RELATION }],
+		});
+		await cleanScratchTipo(TIPO, TABLE);
+		const root = mustGet(config.media.rootPath, 'suite media root');
+		dir = join(root, config.media.image.folder.replace(/^\/+/, ''), 'zz_counter_failed_raise');
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(join(dir, `${COMPONENT}_${TIPO}_${GENUINE_ID}.jpg`), 'x');
+		await sql.unsafe(`CREATE OR REPLACE FUNCTION zz_refuse_counter_zzmed() RETURNS trigger AS $fn$
+			BEGIN
+				IF NEW.tipo = '${TIPO}' THEN RAISE EXCEPTION 'zz injected counter failure'; END IF;
+				RETURN NEW;
+			END $fn$ LANGUAGE plpgsql`);
+		await sql.unsafe(`CREATE TRIGGER zz_refuse_counter_zzmed BEFORE INSERT OR UPDATE ON matrix_counter
+			FOR EACH ROW EXECUTE FUNCTION zz_refuse_counter_zzmed()`);
+	});
+
+	afterAll(async () => {
+		await sql.unsafe('DROP TRIGGER IF EXISTS zz_refuse_counter_zzmed ON matrix_counter');
+		await sql.unsafe('DROP FUNCTION IF EXISTS zz_refuse_counter_zzmed()');
+		if (dir !== '') rmSync(dir, { recursive: true, force: true });
+		await cleanScratchTipo(TIPO, TABLE);
+		await deleteTldNodes(TLD);
+	});
+
+	test('the outcome: raise owed, applied 0 for it, the section named in failed', async () => {
+		const outcome = await reconcileCountersWithMedia({ apply: true });
+		expect(outcome.raises.find((r) => r.sectionTipo === TIPO)?.after).toBe(GENUINE_ID);
+		expect(outcome.failed.some((l) => l.startsWith(`${TIPO}:`))).toBe(true);
+		expect(outcome.applied).toBe(outcome.raises.length - 1);
+		expect(await counterValue()).toBeNull();
+	});
+
+	test('the post-restore report HOLDS the step, and no other counter moved', async () => {
+		const before = await counterSnapshot();
+		const report = await runPostRestore({
+			plan: [{ name: 'counters_media', apply: true, why: 'gate' }],
+		});
+		expect(report.failed).toEqual([]);
+		expect(report.held).toContain('counters_media');
+		const step = mustGet(report.steps[0]?.report, 'counters_media report');
+		expect(step.drift).toBeGreaterThan(step.applied);
+		expect(foreignCounterChanges(before, await counterSnapshot())).toEqual([]);
+	});
+});
+
+/**
+ * RCX-097 review (WC-2026-11-30-counters-media-suspect-held) — `held` is GENERIC:
+ * any APPLY step that leaves drift above what it applied (media_index's deferred
+ * fence, media_copy's unreachable host) is held, not only counters_media. Pinned on
+ * media_index through its own run (spied for one verdict), with the control: an
+ * apply that applied all its drift is not held.
+ */
+describe('RCX-097 review: post-restore held covers every apply step that left drift', () => {
+	test('media_index with drift 3, applied 1 → held; drift 2, applied 2 → not held', async () => {
+		const spy = spyOn(MEDIA_INDEX_RECONCILE, 'run');
+		try {
+			spy.mockImplementation(async () => ({ drift: 3, applied: 1, detail: {} }));
+			const held = await runPostRestore({
+				plan: [{ name: 'media_index', apply: true, why: 'gate' }],
+			});
+			expect(held.failed).toEqual([]);
+			expect(held.held).toEqual(['media_index']);
+			spy.mockImplementation(async () => ({ drift: 2, applied: 2, detail: {} }));
+			const clean = await runPostRestore({
+				plan: [{ name: 'media_index', apply: true, why: 'gate' }],
+			});
+			expect(clean.held).toEqual([]);
+		} finally {
+			spy.mockRestore();
+		}
+	});
+});
+
+/**
+ * RCX-097 review — a section the run could not JUDGE (its floor unreadable) is
+ * drift: the step is HELD, never 'clean'. The judge failure is injected through
+ * the resolver the judge asks (spied for the scratch tipo only, restored after).
+ */
+describe('RCX-097 review: an unjudgeable section is held drift', () => {
+	let dir = '';
+	beforeAll(async () => {
+		await deleteTldNodes(TLD);
+		await upsertDdOntologyNode({
+			tipo: TIPO,
+			model: 'section',
+			tld: TLD,
+			term: { 'lg-eng': 'Media reconcile scratch section' },
+			properties: {},
+			relations: [{ tipo: MATRIX_TEST_RELATION }],
+		});
+		const root = mustGet(config.media.rootPath, 'suite media root');
+		dir = join(root, config.media.image.folder.replace(/^\/+/, ''), 'zz_counter_unjudgeable');
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(join(dir, `${COMPONENT}_${TIPO}_7.jpg`), 'x');
+	});
+	afterAll(async () => {
+		if (dir !== '') rmSync(dir, { recursive: true, force: true });
+		await cleanScratchTipo(TIPO, TABLE);
+		await deleteTldNodes(TLD);
+	});
+
+	test('skipped counts as drift; the apply step is held; nothing written', async () => {
+		const real = resolverModule.getMatrixTableFromTipo;
+		const spy = spyOn(resolverModule, 'getMatrixTableFromTipo').mockImplementation(
+			async (tipo: string) => {
+				if (tipo === TIPO) throw new Error('zz injected judge failure');
+				return real(tipo);
+			},
+		);
+		try {
+			const before = await counterSnapshot();
+			const report = await runPostRestore({
+				plan: [{ name: 'counters_media', apply: true, why: 'gate' }],
+			});
+			const step = mustGet(report.steps[0]?.report, 'counters_media report');
+			const detail = step.detail as { skipped: string[]; raises: { sectionTipo: string }[] };
+			expect(detail.skipped.some((l) => l.startsWith(`${TIPO}:`))).toBe(true);
+			expect(detail.raises.some((r) => r.sectionTipo === TIPO)).toBe(false);
+			expect(report.held).toContain('counters_media');
+			expect(foreignCounterChanges(before, await counterSnapshot())).toEqual([]);
+			expect(await counterValue()).toBeNull();
+		} finally {
+			spy.mockRestore();
+		}
 	});
 });

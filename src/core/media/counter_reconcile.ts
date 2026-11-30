@@ -105,18 +105,42 @@ export interface MediaWitness {
 	/** One file that named it — so a surprising number can be traced by hand. */
 	sample: string;
 	/**
-	 * EVERY distinct id the files name → one file naming it. Plausibility is judged
-	 * PER ID against the floor (raiseNeededFor), so one implausible file can never
-	 * hide the genuine restore gap below it (RCX-097 review).
+	 * EVERY distinct id the files name — NUMBERS only (RCX-097 review: a path per id
+	 * held hundreds of MB on a large archive). Plausibility is judged PER ID against
+	 * the floor, so one implausible file never hides the genuine restore gap below
+	 * it; a sample path is recovered afterwards only for an id a verdict reports
+	 * (sampleFilesFor), the max's own being kept here.
 	 */
-	ids: Map<number, string>;
+	ids: Set<number>;
+}
+
+/**
+ * Every engine-named file under the managed trees (managedRoots), handed to `onFile`
+ * with its media-root-RELATIVE path and its parsed identity. The ONE walk both the
+ * scan and the sample lookup use.
+ */
+async function walkManagedFiles(
+	root: string,
+	onFile: (path: string, parsed: { sectionTipo: string; sectionId: number } | null) => void,
+): Promise<void> {
+	const { roots, skip } = managedRoots(root);
+	const walk = async (dir: string): Promise<void> => {
+		if (skip.has(dir)) return;
+		const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+		for (const entry of entries) {
+			const path = join(dir, entry.name);
+			if (!entry.isDirectory()) onFile(relative(root, path), parseMediaIdentifier(entry.name));
+			else if (entry.name !== 'deleted') await walk(path);
+		}
+	};
+	for (const dir of roots) await walk(dir);
 }
 
 /**
  * Walk the ENGINE-NAMED trees of the media root (managedRoots) and recover, per
- * section tipo, the highest section_id any file names. Directory names are not
- * evidence: only the identifier a file carries is, because that is what the
- * engine reads back.
+ * section tipo, every section_id the files name and the highest one with a file
+ * naming it. Directory names are not evidence: only the identifier a file carries
+ * is, because that is what the engine reads back.
  */
 export async function scanMediaSectionIds(
 	mediaRoot?: string,
@@ -124,41 +148,48 @@ export async function scanMediaSectionIds(
 	const root = requireMediaRoot(mediaRoot);
 	const witnesses = new Map<string, MediaWitness>();
 	let filesScanned = 0;
-
-	const record = (path: string, fileName: string): void => {
-		const parsed = parseMediaIdentifier(fileName);
-		if (parsed === null) return;
-		// RELATIVE path, not the bare name: an operator must see WHERE the
-		// witness lives to judge it.
-		const sample = relative(root, path);
-		let seen = witnesses.get(parsed.sectionTipo);
-		if (seen === undefined) {
-			seen = { sectionTipo: parsed.sectionTipo, maxSectionId: 0, sample, ids: new Map() };
-			witnesses.set(parsed.sectionTipo, seen);
-		}
-		if (!seen.ids.has(parsed.sectionId)) seen.ids.set(parsed.sectionId, sample);
-		if (parsed.sectionId > seen.maxSectionId) {
-			seen.maxSectionId = parsed.sectionId;
-			seen.sample = sample;
-		}
-	};
-
-	const { roots, skip } = managedRoots(root);
-	const walk = async (dir: string): Promise<void> => {
-		if (skip.has(dir)) return;
-		const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
-		for (const entry of entries) {
-			const path = join(dir, entry.name);
-			if (entry.isDirectory()) {
-				if (entry.name !== 'deleted') await walk(path);
-				continue;
-			}
-			filesScanned += 1;
-			record(path, entry.name);
-		}
-	};
-	for (const dir of roots) await walk(dir);
+	await walkManagedFiles(root, (sample, parsed) => {
+		filesScanned += 1;
+		if (parsed !== null) recordId(witnesses, parsed, sample);
+	});
 	return { witnesses, filesScanned };
+}
+
+/** Fold one parsed file into its section's witness (sample kept for the max only). */
+function recordId(
+	witnesses: Map<string, MediaWitness>,
+	parsed: { sectionTipo: string; sectionId: number },
+	sample: string,
+): void {
+	let seen = witnesses.get(parsed.sectionTipo);
+	if (seen === undefined) {
+		seen = { sectionTipo: parsed.sectionTipo, maxSectionId: 0, sample, ids: new Set() };
+		witnesses.set(parsed.sectionTipo, seen);
+	}
+	seen.ids.add(parsed.sectionId);
+	if (parsed.sectionId > seen.maxSectionId) {
+		seen.maxSectionId = parsed.sectionId;
+		seen.sample = sample;
+	}
+}
+
+/**
+ * One file naming each wanted (section, id) — a second walk, run only when a
+ * verdict reports an id that is not its section's max (the max's sample is kept by
+ * the scan). Key `${sectionTipo}:${id}`.
+ */
+async function sampleFilesFor(
+	root: string,
+	wanted: ReadonlySet<string>,
+): Promise<Map<string, string>> {
+	const found = new Map<string, string>();
+	if (wanted.size === 0) return found;
+	await walkManagedFiles(root, (sample, parsed) => {
+		if (parsed === null) return;
+		const key = `${parsed.sectionTipo}:${parsed.sectionId}`;
+		if (wanted.has(key) && !found.has(key)) found.set(key, sample);
+	});
+	return found;
 }
 
 /**
@@ -205,34 +236,19 @@ async function raiseNeededFor(witness: MediaWitness): Promise<WitnessVerdict | n
 	const floor = Number(floorRows[0]?.floor_value ?? 0);
 	if (floor >= witness.maxSectionId) return null;
 	const before = current[0] === undefined ? null : Number(current[0].value);
-	return verdictOf(witness, floor, before);
+	return { witness, floor, before, ...splitByPlausibility(witness.ids, floor) };
 }
 
-/** A witness's ids judged against `floor`: the plausible raise and the suspect line. */
-function verdictOf(witness: MediaWitness, floor: number, before: number | null): WitnessVerdict {
-	const { plausible, implausible } = splitByPlausibility(witness.ids, floor);
-	return {
-		raise:
-			plausible === null
-				? null
-				: {
-						sectionTipo: witness.sectionTipo,
-						before,
-						after: plausible.id,
-						witness: plausible.sample,
-					},
-		suspect:
-			implausible === null
-				? null
-				: `${witness.sectionTipo}: ${implausible.count} file id(s) more than ${MEDIA_WITNESS_MAX_JUMP} above the allocator floor ${floor} (highest ${implausible.id}, ${implausible.sample}) — not applied; verify and raise by hand if genuine`,
-	};
-}
-
-/** What one section's files say against its floor: the raise owed, and what was refused. */
+/** What one section's ids say against its floor, before any sample path is attached. */
 interface WitnessVerdict {
-	raise: CounterRaise | null;
-	/** One operator line naming the implausible ids (RCX-097), or null. */
-	suspect: string | null;
+	witness: MediaWitness;
+	floor: number;
+	/** The counter before — null when the section had no counter row at all. */
+	before: number | null;
+	/** The highest plausible id above the floor — the raise owed — or null. */
+	plausible: number | null;
+	/** The implausible ids above the floor (count + highest), never applied — or null. */
+	implausible: { id: number; count: number } | null;
 }
 
 /**
@@ -242,33 +258,24 @@ interface WitnessVerdict {
  * Judged per id, so a stray far-above file never hides the genuine gap.
  */
 function splitByPlausibility(
-	ids: ReadonlyMap<number, string>,
+	ids: ReadonlySet<number>,
 	floor: number,
-): {
-	plausible: IdWitness | null;
-	implausible: (IdWitness & { count: number }) | null;
-} {
-	let plausible: IdWitness | null = null;
-	let implausibleTop: IdWitness | null = null;
+): Pick<WitnessVerdict, 'plausible' | 'implausible'> {
+	let plausible: number | null = null;
+	let implausibleTop = 0;
 	let implausibleCount = 0;
-	for (const [id, sample] of ids) {
+	for (const id of ids) {
 		if (id <= floor) continue;
 		if (isPlausibleId(id, floor)) {
-			plausible = higherOf(plausible, { id, sample });
+			plausible = Math.max(plausible ?? id, id);
 			continue;
 		}
 		implausibleCount += 1;
-		implausibleTop = higherOf(implausibleTop, { id, sample });
+		implausibleTop = Math.max(implausibleTop, id);
 	}
 	const implausible =
-		implausibleTop === null ? null : { ...implausibleTop, count: implausibleCount };
+		implausibleCount === 0 ? null : { id: implausibleTop, count: implausibleCount };
 	return { plausible, implausible };
-}
-
-/** One id and a file naming it. */
-interface IdWitness {
-	id: number;
-	sample: string;
 }
 
 /** Below INT4 and at most MEDIA_WITNESS_MAX_JUMP above the floor. */
@@ -276,9 +283,34 @@ function isPlausibleId(id: number, floor: number): boolean {
 	return id < INT4_MAX && id - floor <= MEDIA_WITNESS_MAX_JUMP;
 }
 
-/** The higher-id of the two (the first may be absent). */
-function higherOf(current: IdWitness | null, candidate: IdWitness): IdWitness {
-	return current === null || candidate.id > current.id ? candidate : current;
+/** The `${tipo}:${id}` sample keys a verdict reports that the scan did not keep (not the max). */
+function wantedSampleKeys(verdicts: readonly WitnessVerdict[]): Set<string> {
+	const wanted = new Set<string>();
+	for (const { witness, plausible, implausible } of verdicts) {
+		for (const id of [plausible, implausible?.id]) {
+			if (id != null && id !== witness.maxSectionId) wanted.add(`${witness.sectionTipo}:${id}`);
+		}
+	}
+	return wanted;
+}
+
+/** One file naming `id` in the verdict's section: the scan's max sample, else the lookup's. */
+function sampleOf(
+	verdict: WitnessVerdict,
+	id: number,
+	samples: ReadonlyMap<string, string>,
+): string {
+	if (id === verdict.witness.maxSectionId) return verdict.witness.sample;
+	return samples.get(`${verdict.witness.sectionTipo}:${id}`) ?? `(id ${id}: file not found again)`;
+}
+
+/** The operator's suspect line for a verdict's implausible ids. */
+function suspectLine(
+	verdict: WitnessVerdict,
+	implausible: { id: number; count: number },
+	samples: ReadonlyMap<string, string>,
+): string {
+	return `${verdict.witness.sectionTipo}: ${implausible.count} file id(s) more than ${MEDIA_WITNESS_MAX_JUMP} above the allocator floor ${verdict.floor} (highest ${implausible.id}, ${sampleOf(verdict, implausible.id, samples)}) — not applied; verify and raise by hand if genuine`;
 }
 
 /** RAISE-ONLY: the media can only ever move a counter forward. */
@@ -303,31 +335,68 @@ export interface CounterRaise {
 	witness: string;
 }
 
-/** File one verdict: its suspect line, its raise (applied when `apply`). */
-async function recordVerdict(
-	verdict: WitnessVerdict,
-	apply: boolean,
-	into: { raises: CounterRaise[]; suspect: string[] },
-): Promise<void> {
-	if (verdict.suspect !== null) into.suspect.push(verdict.suspect);
-	if (verdict.raise === null) return;
-	into.raises.push(verdict.raise);
-	if (apply) await applyRaise(verdict.raise);
+/** The run's lists. `applied` counts only the raises whose upsert RESOLVED. */
+interface ReconcileLists {
+	raises: CounterRaise[];
+	skipped: string[];
+	suspect: string[];
+	/** Raises whose upsert THREW — still owed (they stay in `raises`), named here. */
+	failed: string[];
+	applied: number;
 }
 
-/** Judge one witness into the run's three lists (raise / suspect / skipped); never throws. */
-async function judgeWitness(
-	witness: MediaWitness,
+/** A failure turned into one `skipped` line naming the section — never the run's abort. */
+function skippedLine(sectionTipo: string, error: unknown): string {
+	return `${sectionTipo}: ${error instanceof Error ? error.message : String(error)}`;
+}
+
+/** Judge every witness against its floor; a throw is a `skipped` section, the rest go on. */
+async function judgeWitnesses(
+	witnesses: Iterable<MediaWitness>,
+	into: ReconcileLists,
+): Promise<WitnessVerdict[]> {
+	const verdicts: WitnessVerdict[] = [];
+	for (const witness of witnesses) {
+		// ONE WITNESS CANNOT ABORT THE RUN. A restore-day action must always hand
+		// back what it did before it stopped.
+		try {
+			const verdict = await raiseNeededFor(witness);
+			if (verdict !== null) verdicts.push(verdict);
+		} catch (error) {
+			into.skipped.push(skippedLine(witness.sectionTipo, error));
+		}
+	}
+	return verdicts;
+}
+
+/**
+ * File one verdict: its suspect line, its raise, and — when `apply` — the upsert.
+ * `applied` moves only AFTER the upsert resolves; a failed upsert is a `failed`
+ * line and the raise stays OWED (RCX-097 review: counted before the write, a
+ * failed raise read clean in the post-restore held verdict).
+ */
+async function fileVerdict(
+	verdict: WitnessVerdict,
+	samples: ReadonlyMap<string, string>,
 	apply: boolean,
-	into: { raises: CounterRaise[]; skipped: string[]; suspect: string[] },
+	into: ReconcileLists,
 ): Promise<void> {
+	if (verdict.implausible !== null)
+		into.suspect.push(suspectLine(verdict, verdict.implausible, samples));
+	if (verdict.plausible === null) return;
+	const raise: CounterRaise = {
+		sectionTipo: verdict.witness.sectionTipo,
+		before: verdict.before,
+		after: verdict.plausible,
+		witness: sampleOf(verdict, verdict.plausible, samples),
+	};
+	into.raises.push(raise);
+	if (!apply) return;
 	try {
-		const verdict = await raiseNeededFor(witness);
-		if (verdict !== null) await recordVerdict(verdict, apply, into);
+		await applyRaise(raise);
+		into.applied += 1;
 	} catch (error) {
-		into.skipped.push(
-			`${witness.sectionTipo}: ${error instanceof Error ? error.message : String(error)}`,
-		);
+		into.failed.push(skippedLine(raise.sectionTipo, error));
 	}
 }
 
@@ -341,35 +410,36 @@ async function judgeWitness(
 export async function reconcileCountersWithMedia(
 	options: { apply: boolean; mediaRoot?: string } = { apply: false },
 ): Promise<{
+	/** Raises OWED (proposed; on apply, applied unless the section is also in `failed`). */
 	raises: CounterRaise[];
-	/** Sections the run could not judge, named rather than silently dropped. */
+	/** Raises whose upsert resolved (always 0 on a dry run). */
+	applied: number;
+	/** Sections the run could not JUDGE, named rather than silently dropped. */
 	skipped: string[];
+	/** Raises whose upsert threw: owed, not applied (each still in `raises`). */
+	failed: string[];
 	/** Witnesses refused as implausible (past MEDIA_WITNESS_MAX_JUMP or INT4) — never applied. */
 	suspect: string[];
 	filesScanned: number;
 	sectionsWithMedia: number;
 }> {
-	const { witnesses, filesScanned } = await scanMediaSectionIds(options.mediaRoot);
-	const raises: CounterRaise[] = [];
-
-	const skipped: string[] = [];
-	const suspect: string[] = [];
-	for (const witness of witnesses.values()) {
-		// ONE WITNESS CANNOT ABORT THE RUN. A restore-day action must always hand
-		// back what it did before it stopped; failing the whole call leaves the
-		// operator unable to tell which counters already moved, and re-running is
-		// then the only way to find out.
-		await judgeWitness(witness, options.apply, { raises, skipped, suspect });
-	}
-
-	return { raises, skipped, suspect, filesScanned, sectionsWithMedia: witnesses.size };
+	const root = requireMediaRoot(options.mediaRoot);
+	const { witnesses, filesScanned } = await scanMediaSectionIds(root);
+	const lists: ReconcileLists = { raises: [], skipped: [], suspect: [], failed: [], applied: 0 };
+	const verdicts = await judgeWitnesses(witnesses.values(), lists);
+	const samples = await sampleFilesFor(root, wantedSampleKeys(verdicts));
+	for (const verdict of verdicts) await fileVerdict(verdict, samples, options.apply, lists);
+	return { ...lists, filesScanned, sectionsWithMedia: witnesses.size };
 }
 
 /**
  * The registry shape of this reconcile (core/reconcile/registry.ts, S-10):
  * drift = counters the media tree proves too low PLUS sections holding suspect
- * ids (never applied — so an apply run with suspects reports drift > applied and
- * the post-restore report HOLDS it for the operator instead of reading clean);
+ * ids (never applied) PLUS sections it could not judge (`skipped`; a raise whose
+ * upsert failed is already counted — it stays owed in `raises`);
+ * applied = the upserts that RESOLVED. So an apply run that leaves anything owed
+ * reports drift > applied and the post-restore report HOLDS it for the operator
+ * instead of reading clean;
  * apply = the raise-only upsert above. Unscopable — the evidence is the whole
  * media tree.
  */
@@ -385,8 +455,8 @@ export const COUNTERS_MEDIA_RECONCILE: ReconcileDefinition = {
 	async run({ apply }) {
 		const outcome = await reconcileCountersWithMedia({ apply });
 		return {
-			drift: outcome.raises.length + outcome.suspect.length,
-			applied: apply ? outcome.raises.length : 0,
+			drift: outcome.raises.length + outcome.suspect.length + outcome.skipped.length,
+			applied: outcome.applied,
 			detail: outcome,
 		};
 	},

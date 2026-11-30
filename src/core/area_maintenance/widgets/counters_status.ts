@@ -458,7 +458,7 @@ async function countersStatusReconcileMediaCounters(
 ): Promise<WidgetResponse> {
 	const apply = options.apply === true;
 	const { reconcileCountersWithMedia } = await import('../../media/counter_reconcile.ts');
-	const { raises, skipped, suspect, filesScanned, sectionsWithMedia } =
+	const { raises, applied, skipped, failed, suspect, filesScanned, sectionsWithMedia } =
 		await reconcileCountersWithMedia({ apply });
 
 	const detail = raises
@@ -474,7 +474,9 @@ async function countersStatusReconcileMediaCounters(
 		msg: reconcileMediaMessage({
 			apply,
 			raises,
+			applied,
 			skipped,
+			failed,
 			suspect,
 			filesScanned,
 			sectionsWithMedia,
@@ -484,8 +486,10 @@ async function countersStatusReconcileMediaCounters(
 			datalist: (audit.data as { datalist?: unknown[] } | null)?.datalist ?? [],
 			raises,
 			skipped,
+			failed,
 			suspect,
 			applied: apply,
+			applied_count: applied,
 			files_scanned: filesScanned,
 		},
 	};
@@ -499,7 +503,10 @@ async function countersStatusReconcileMediaCounters(
 function reconcileMediaMessage(run: {
 	apply: boolean;
 	raises: readonly unknown[];
+	/** Upserts that RESOLVED — what 'RAISED' may claim (a failed one is in skipped). */
+	applied: number;
 	skipped: readonly string[];
+	failed: readonly string[];
 	suspect: readonly string[];
 	filesScanned: number;
 	sectionsWithMedia: number;
@@ -507,13 +514,14 @@ function reconcileMediaMessage(run: {
 }): string {
 	const tail =
 		listedTail('HELD (suspect, not applied; verify by hand)', run.suspect) +
+		listedTail('FAILED (raise not written; still owed)', run.failed) +
 		listedTail('SKIPPED (could not judge)', run.skipped);
-	if (run.raises.length === 0 && run.suspect.length === 0) {
+	if (run.raises.length === 0 && run.suspect.length === 0 && run.skipped.length === 0) {
 		return `OK. ${run.filesScanned} media files across ${run.sectionsWithMedia} sections name no id above the counters — nothing to reconcile${tail}`;
 	}
-	const verb = run.apply ? 'RAISED' : 'WOULD RAISE';
-	const raised =
-		run.raises.length === 0 ? 'NOTHING RAISED' : `${verb} ${run.raises.length} counter(s)`;
+	const raised = run.apply
+		? `RAISED ${run.applied} of ${run.raises.length} counter(s)`
+		: `WOULD RAISE ${run.raises.length} counter(s)`;
 	const detail = run.detail === '' ? '' : `: ${run.detail}`;
 	return `${raised} from the media tree (${run.filesScanned} files scanned)${detail}${tail}`;
 }

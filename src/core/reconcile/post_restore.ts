@@ -161,9 +161,10 @@ export interface PostRestoreStepResult {
 export interface PostRestoreReport {
 	readonly steps: readonly PostRestoreStepResult[];
 	/**
-	 * Names with drift the operator must still decide on: a dry step's drift, AND an
-	 * apply step that left drift unapplied (counters_media's suspect ids are drift it
-	 * never applies — RCX-097 review: a held raise must not read clean).
+	 * Names with drift the operator must still decide on: a dry step's drift, AND ANY
+	 * apply step that left drift unapplied (drift > applied) — counters_media's
+	 * suspect / failed / unjudgeable sections, media_index's deferred fence,
+	 * media_copy's unreachable host. RCX-097 review: owed work must not read clean.
 	 */
 	readonly held: readonly string[];
 	/** Names whose step threw. */
