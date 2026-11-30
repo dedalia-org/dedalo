@@ -29,7 +29,8 @@
  *
  * THE DAEMON EXEMPTION (ratified decision 3(b), verified against the files on
  * disk 2026-08-25). The isolated publication daemon packages run `bun test` BARE,
- * on purpose, at six sites (DAEMON_EXEMPT below): publication/site_builder has
+ * on purpose, at five sites (DAEMON_EXEMPT below; six until 2026-11-29, when
+ * verify.ts's two daemon stages became one shared spawn in scripts/lib/daemon_stage.ts): publication/site_builder has
  * NO bunfig.toml AT ALL, and publication/server_api/v2's declares only
  * install/coverage/run keys — neither ever chose a 30000 timeout, so unlike the
  * root suite they are not losing a number they picked. Their green baselines
@@ -87,11 +88,12 @@ const DAEMON_EXEMPT: ReadonlyArray<{ file: string; signature: string; reason: st
 			'built-in 5000 ms cap — widening on no evidence silently loosens the gate.',
 	},
 	{
-		file: 'scripts/verify.ts',
-		signature: 'cd publication/site_builder && bunx tsc --noEmit && bun test',
+		file: 'scripts/lib/daemon_stage.ts',
+		signature: 'cd "$1" && bunx tsc --noEmit && bun test',
 		reason:
-			'site_builder stage: same package, same cut-under-5000ms baseline as the ' +
-			'hermetic.sh daemon_gate site; the two comments cross-reference each other.',
+			'runDaemonStage(): the ONE shared spawn behind verify.ts\'s site_builder AND host_agent ' +
+			'stages (the package dir rides as $1) — same packages, same cut-under-5000ms baseline as ' +
+			'the hermetic.sh daemon_gate site; a flag here would loosen both daemon suites on no evidence.',
 	},
 	{
 		file: 'package.json',
@@ -107,13 +109,6 @@ const DAEMON_EXEMPT: ReadonlyArray<{ file: string; signature: string; reason: st
 		reason:
 			'test:sitebuilder script — developer entry point to the site_builder daemon suite; ' +
 			'same rationale as test:publication.',
-	},
-	{
-		file: 'scripts/verify.ts',
-		signature: 'cd publication/host_agent && bunx tsc --noEmit && bun test',
-		reason:
-			'host_agent stage: the third daemon package, same cut-under-5000ms baseline as the ' +
-			'hermetic.sh daemon_gate site — its bunfig declares coverage + coverageThreshold, never a timeout.',
 	},
 	{
 		file: 'package.json',
@@ -309,12 +304,16 @@ describe('test_timeout_tripwire: one timeout value, carried everywhere it runs',
 	// package.json ×3 (test, test:publication, test:sitebuilder), hermetic.sh ×2
 	// (tripwire run + daemon_gate), db_tier.sh ×1, nightly.yml ×1,
 	// selfhosted.yml ×1, verify.ts ×2 (runTestFiles + site_builder stage),
-	// oracle_harvest.ts ×1 (argv), parity_census.ts ×1 (argv). A scan finding
-	// fewer than 10 has lost sight of real call sites and is itself the defect.
+	// oracle_harvest.ts ×1 (argv), parity_census.ts ×1 (argv). Since db3044c4e0
+	// (2026-11-29) verify.ts's site_builder + host_agent stages share ONE spawn,
+	// scripts/lib/daemon_stage.ts runDaemonStage() — re-measured 2026-11-30: 19
+	// invocations, of which 5 exempt (hermetic.sh daemon_gate, daemon_stage.ts,
+	// package.json test:publication / test:sitebuilder / hostagent:test). A scan
+	// finding fewer than 10 has lost sight of real call sites and is itself the defect.
 	test('the census floor holds — an emptied or blinded scan is red, not green', () => {
 		const census = censusAll();
 		expect(census.length).toBeGreaterThanOrEqual(10);
-		// The four daemon rows are exactly the exempt population.
+		// The five daemon rows are exactly the exempt population.
 		expect(census.filter((i) => i.exempt).length).toBe(DAEMON_EXEMPT.length);
 	});
 
