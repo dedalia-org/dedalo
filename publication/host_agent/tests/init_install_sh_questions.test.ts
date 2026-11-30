@@ -317,6 +317,23 @@ describe('install.sh --questions changes nothing on the host (C9 #5)', () => {
     expect(asked(installing)).toMatch(new RegExp(`^Code from ${h.source} \\(digest [0-9a-f]{64}\\) will run as root\\. Continue\\? \\[y/N\\] $`));
   }, 60000);
 
+  // review9 #1-#3: the kit's question too, by outcome (any file: the question comes before extraction).
+  test("on a terminal the kit is confirmed all the same; under --questions its question says it only lists, changing nothing", async () => {
+    const h = host({ fapolicyd: false });
+    const kit = join(h.root, 'museo-kit.tar.gz');
+    writeFileSync(kit, 'not looked into before the question\n');
+    const sha = sha256Hex(new Uint8Array(readFileSync(kit)));
+    const before = h.seen();
+    const asked = (screen: string) => /QUESTION<([^>]*)>/.exec(screen)?.[1];
+    const listing = await h.terminal(['museo', '--kit', kit, '--', '--questions'], null, /declined: nothing was extracted/);
+    expect(listing.code).toBe(3);
+    expect(asked(listing.screen)).toBe(`Kit ${kit} (sha256 ${sha}): compare it with the sha256 the work host printed. Its code will run as root to list the questions; it changes nothing on this host (what it stages is removed when it ends). Continue? [y/N] `);
+    expect(h.seen()).toEqual(before);
+    const installing = await h.terminal(['museo', '--kit', kit, '--', '--dry-run'], null, /declined: nothing was extracted/);
+    expect(installing.code).toBe(3);
+    expect(asked(installing.screen)).toBe(`Kit ${kit} (sha256 ${sha}): compare it with the sha256 the work host printed. Its code will run as root. Continue? [y/N] `);
+  }, 60000);
+
   // review8 #8: the digest confirmed AT A TERMINAL (the real confirm_terminal → discard_typed_ahead,
   // which sets and lifts its own traps): the undo is still armed after it.
   test('the digest confirmed at a terminal: init runs, then everything is undone', async () => {
