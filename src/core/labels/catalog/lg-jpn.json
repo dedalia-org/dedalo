@@ -311,6 +311,7 @@
 	"error_rag_embedding_unavailable": "セマンティック検索は利用できません：埋め込みサービスが応答しませんでした",
 	"error_rag_generation_failed": "根拠に基づく回答を生成できませんでした",
 	"error_rag_media_disabled": "このサーバーでは画像類似度（RAG メディア）が無効になっています",
+	"error_rag_store_unsupported": "セマンティック検索は利用できません：ベクトルデータベースには pgvector 0.8 以降が必要です",
 	"error_rate_limited": "リクエストが多すぎます。しばらくしてから再試行してください",
 	"error_record_dataframe_unduplicable": "このレコードは複製できません：そのデータフレームフィールド '${component_tipo}' が、コピーでは所有できないレコードを参照しています（${reason}）",
 	"error_record_delete_children_refused": "一部の子レコードを削除できなかったため、レコードは保持されました：${not_deleted}",

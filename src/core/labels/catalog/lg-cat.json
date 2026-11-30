@@ -311,6 +311,7 @@
 	"error_rag_embedding_unavailable": "La cerca semàntica no està disponible: el servei d'incrustacions no ha respost",
 	"error_rag_generation_failed": "No s'ha pogut generar la resposta fonamentada",
 	"error_rag_media_disabled": "La similitud d'imatges (RAG multimèdia) està desactivada en aquest servidor",
+	"error_rag_store_unsupported": "La cerca semàntica no està disponible: la base de dades vectorial necessita pgvector 0.8 o posterior",
 	"error_rate_limited": "Massa peticions; torneu-ho a provar més tard",
 	"error_record_dataframe_unduplicable": "Aquest registre no es pot duplicar: el seu camp dataframe '${component_tipo}' emmarca un registre que la còpia no pot posseir (${reason})",
 	"error_record_delete_children_refused": "No s'han pogut esborrar alguns registres fills, de manera que s'ha conservat el registre: ${not_deleted}",

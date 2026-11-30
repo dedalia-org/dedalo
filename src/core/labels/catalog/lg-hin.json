@@ -311,6 +311,7 @@
 	"error_rag_embedding_unavailable": "अर्थगत खोज उपलब्ध नहीं है: एम्बेडिंग सेवा ने उत्तर नहीं दिया",
 	"error_rag_generation_failed": "स्रोत-आधारित उत्तर उत्पन्न नहीं किया जा सका",
 	"error_rag_media_disabled": "इस सर्वर पर छवि समानता (RAG media) अक्षम है",
+	"error_rag_store_unsupported": "सिमेंटिक खोज उपलब्ध नहीं है: वेक्टर डेटाबेस को pgvector 0.8 या नया संस्करण चाहिए",
 	"error_rate_limited": "बहुत अधिक अनुरोध; बाद में फिर से प्रयास करें",
 	"error_record_dataframe_unduplicable": "इस रिकॉर्ड की प्रतिलिपि नहीं बनाई जा सकती: इसका डेटाफ़्रेम फ़ील्ड '${component_tipo}' एक ऐसे रिकॉर्ड को फ़्रेम करता है जिसकी प्रतिलिपि स्वामी नहीं हो सकती (${reason})",
 	"error_record_delete_children_refused": "कुछ उप-रिकॉर्ड हटाए नहीं जा सके, इसलिए रिकॉर्ड रखा गया: ${not_deleted}",

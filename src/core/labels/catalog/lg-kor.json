@@ -311,6 +311,7 @@
 	"error_rag_embedding_unavailable": "의미 검색을 사용할 수 없습니다: 임베딩 서비스가 응답하지 않았습니다",
 	"error_rag_generation_failed": "근거 기반 답변을 생성할 수 없습니다",
 	"error_rag_media_disabled": "이 서버에서는 이미지 유사도(RAG 미디어)가 비활성화되어 있습니다",
+	"error_rag_store_unsupported": "의미 검색을 사용할 수 없습니다: 벡터 데이터베이스에 pgvector 0.8 이상이 필요합니다",
 	"error_rate_limited": "요청이 너무 많습니다. 나중에 다시 시도하세요",
 	"error_record_dataframe_unduplicable": "이 레코드는 복제할 수 없습니다: 데이터프레임 필드 '${component_tipo}'이(가) 사본이 소유할 수 없는 레코드를 참조합니다 (${reason})",
 	"error_record_delete_children_refused": "일부 하위 레코드를 삭제할 수 없어 레코드가 유지되었습니다: ${not_deleted}",

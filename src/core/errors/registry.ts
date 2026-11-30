@@ -1249,6 +1249,18 @@ export const ERROR_REGISTRY = {
 		disclosure: 'operator',
 		retryable: false,
 	},
+	// Thrown by every dense query (src/ai/rag/vector_store.ts
+	// applyDenseScanSettings) when the vector database's pgvector predates
+	// hnsw.iterative_scan (0.8): scoped searches would come back short, silently.
+	'rag.store_unsupported': {
+		category: 'unavailable',
+		status: 503,
+		label_key: 'error_rag_store_unsupported',
+		message: 'The vector database needs pgvector 0.8 or newer',
+		severity: 'error',
+		disclosure: 'operator',
+		retryable: false,
+	},
 	'rag.media_disabled': {
 		category: 'unavailable',
 		status: 503,

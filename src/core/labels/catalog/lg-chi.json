@@ -311,6 +311,7 @@
 	"error_rag_embedding_unavailable": "语义搜索不可用：嵌入服务未响应",
 	"error_rag_generation_failed": "无法生成基于资料的回答",
 	"error_rag_media_disabled": "此服务器已禁用图像相似度（RAG 媒体）",
+	"error_rag_store_unsupported": "语义搜索不可用：向量数据库需要 pgvector 0.8 或更高版本",
 	"error_rate_limited": "请求过多；请稍后重试",
 	"error_record_dataframe_unduplicable": "无法复制此记录：其数据框字段 '${component_tipo}' 框定了一条副本无法拥有的记录（${reason}）",
 	"error_record_delete_children_refused": "部分子记录无法删除，因此保留了该记录：${not_deleted}",

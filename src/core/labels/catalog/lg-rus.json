@@ -311,6 +311,7 @@
 	"error_rag_embedding_unavailable": "Семантический поиск недоступен: служба эмбеддингов не ответила",
 	"error_rag_generation_failed": "Не удалось сформировать ответ на основе источников",
 	"error_rag_media_disabled": "Поиск похожих изображений (RAG media) отключён на этом сервере",
+	"error_rag_store_unsupported": "Семантический поиск недоступен: векторной базе данных нужен pgvector 0.8 или новее",
 	"error_rate_limited": "Слишком много запросов; повторите попытку позже",
 	"error_record_dataframe_unduplicable": "Эту запись нельзя дублировать: её поле dataframe '${component_tipo}' обрамляет запись, которой копия не может владеть (${reason})",
 	"error_record_delete_children_refused": "Некоторые дочерние записи не удалось удалить, поэтому запись сохранена: ${not_deleted}",

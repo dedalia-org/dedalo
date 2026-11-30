@@ -64,7 +64,9 @@ Two rules that never bend:
 
 - **Bun** (the server runtime) and a working Dédalo TS install (matrix DB reachable via `config.db`).
 - **PostgreSQL ≥ 18** with two extensions available: **`pgvector`** (`vector`) and **`unaccent`**.
-  - `pgvector` ≥ 0.7 recommended (HNSW + `halfvec` for >2000-dim models).
+  - `pgvector` ≥ 0.8 **required** (HNSW, `halfvec` for >2000-dim models, and the iterative index
+    scan that keeps a scoped search's recall). An older version is refused at the first semantic
+    query with `rag.store_unsupported`; upgrade with `ALTER EXTENSION vector UPDATE`.
 
 ### Step 1 — Create the vector database
 

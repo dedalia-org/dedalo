@@ -311,6 +311,7 @@
 	"error_rag_embedding_unavailable": "La recherche sémantique n'est pas disponible : le service de plongements n'a pas répondu",
 	"error_rag_generation_failed": "La réponse fondée sur les sources n'a pas pu être générée",
 	"error_rag_media_disabled": "La similarité d'images (RAG média) est désactivée sur ce serveur",
+	"error_rag_store_unsupported": "La recherche sémantique est indisponible : la base vectorielle requiert pgvector 0.8 ou plus récent",
 	"error_rate_limited": "Trop de requêtes ; réessayez plus tard",
 	"error_record_dataframe_unduplicable": "Cet enregistrement ne peut pas être dupliqué : son champ dataframe '${component_tipo}' encadre un enregistrement que la copie ne peut pas posséder (${reason})",
 	"error_record_delete_children_refused": "Certains enregistrements enfants n'ont pas pu être supprimés, l'enregistrement a donc été conservé : ${not_deleted}",

@@ -311,6 +311,7 @@
 	"error_rag_embedding_unavailable": "معنوی تلاش دستیاب نہیں: ایمبیڈنگ سروس نے جواب نہیں دیا",
 	"error_rag_generation_failed": "ماخذ پر مبنی جواب تیار نہیں ہو سکا",
 	"error_rag_media_disabled": "اس سرور پر تصویری مماثلت (RAG media) غیر فعال ہے",
+	"error_rag_store_unsupported": "معنوی تلاش دستیاب نہیں: ویکٹر ڈیٹا بیس کو pgvector 0.8 یا نیا ورژن درکار ہے",
 	"error_rate_limited": "بہت زیادہ درخواستیں؛ بعد میں دوبارہ کوشش کریں",
 	"error_record_dataframe_unduplicable": "اس ریکارڈ کی نقل نہیں بنائی جا سکتی: اس کی ڈیٹا فریم فیلڈ '${component_tipo}' ایک ایسے ریکارڈ کو فریم کرتی ہے جس کی نقل مالک نہیں ہو سکتی (${reason})",
 	"error_record_delete_children_refused": "کچھ ذیلی ریکارڈ حذف نہیں ہو سکے، اس لیے ریکارڈ برقرار رکھا گیا: ${not_deleted}",

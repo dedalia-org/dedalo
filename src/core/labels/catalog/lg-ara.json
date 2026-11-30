@@ -311,6 +311,7 @@
 	"error_rag_embedding_unavailable": "البحث الدلالي غير متاح: لم تُجب خدمة التضمين",
 	"error_rag_generation_failed": "تعذّر توليد الإجابة المستندة إلى المصادر",
 	"error_rag_media_disabled": "تشابه الصور (RAG media) معطّل على هذا الخادم",
+	"error_rag_store_unsupported": "البحث الدلالي غير متاح: تحتاج قاعدة بيانات المتجهات إلى pgvector 0.8 أو أحدث",
 	"error_rate_limited": "طلبات كثيرة جدًا؛ حاول مرة أخرى لاحقًا",
 	"error_record_dataframe_unduplicable": "لا يمكن تكرار هذا السجل: حقل إطار البيانات '${component_tipo}' الخاص به يؤطّر سجلًا لا يمكن للنسخة أن تمتلكه (${reason})",
 	"error_record_delete_children_refused": "تعذّر حذف بعض السجلات الفرعية، لذا احتُفظ بالسجل: ${not_deleted}",

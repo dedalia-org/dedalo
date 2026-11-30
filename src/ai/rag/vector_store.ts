@@ -261,16 +261,43 @@ export async function runDense<T>(query: BuiltQuery): Promise<T[]> {
 	});
 }
 
-/** The transaction-local HNSW scan settings runDense applies (exported for its gate). */
+/**
+ * pgvector's first release with `hnsw.iterative_scan` — the setting that keeps a
+ * scoped dense query's recall (a minority scope came back empty without it).
+ * Below it the vector store is UNSUPPORTED, refused loudly: an older pgvector
+ * would answer every scoped search short, silently. The predicate is SQL over
+ * the installed `extversion`, compared numerically (0.10 > 0.8); exported for
+ * its gate.
+ */
+export const PGVECTOR_MIN_VERSION = '0.8';
+export const PGVECTOR_ITERATIVE_SCAN_SQL = "string_to_array(extversion, '.')::int[] >= ARRAY[0, 8]";
+
+/**
+ * The transaction-local HNSW scan settings runDense applies (exported for its
+ * gate). ONE round trip: the version check rides the same statement, and the
+ * iterative scan is set only when the installed pgvector knows it; otherwise
+ * nothing is queried and the store is refused (rag.store_unsupported).
+ */
 export async function applyDenseScanSettings(
 	transaction: { unsafe(text: string, params?: unknown[]): Promise<unknown> },
 	limit: number,
 ): Promise<void> {
 	const efSearch = String(Math.max(HNSW_EF_SEARCH_FLOOR, Math.trunc(limit)));
-	await transaction.unsafe(
-		"SELECT set_config('hnsw.ef_search', $1, true), set_config('hnsw.iterative_scan', 'strict_order', true)",
+	const rows = (await transaction.unsafe(
+		`SELECT extversion,
+			set_config('hnsw.ef_search', $1, true) AS ef_search,
+			CASE WHEN ${PGVECTOR_ITERATIVE_SCAN_SQL}
+				THEN set_config('hnsw.iterative_scan', 'strict_order', true) END AS iterative_scan
+		FROM pg_extension WHERE extname = 'vector'`,
 		[efSearch],
-	);
+	)) as { extversion: string; iterative_scan: string | null }[];
+	const installed = rows[0];
+	if (installed?.iterative_scan !== 'strict_order') {
+		throw new DedaloError('rag.store_unsupported', {
+			message: `pgvector ${installed?.extversion ?? '(not installed)'} in the vector database is older than ${PGVECTOR_MIN_VERSION}: upgrade it (ALTER EXTENSION vector UPDATE)`,
+			coordinates: { extversion: installed?.extversion ?? 'not installed' },
+		});
+	}
 }
 
 /** DENSE search: cosine distance KNN for one model. Score = 1 - distance.

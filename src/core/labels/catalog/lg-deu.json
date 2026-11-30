@@ -311,6 +311,7 @@
 	"error_rag_embedding_unavailable": "Die semantische Suche ist nicht verfügbar: Der Embedding-Dienst hat nicht geantwortet",
 	"error_rag_generation_failed": "Die quellenbasierte Antwort konnte nicht erzeugt werden",
 	"error_rag_media_disabled": "Die Bildähnlichkeit (RAG-Medien) ist auf diesem Server deaktiviert",
+	"error_rag_store_unsupported": "Die semantische Suche ist nicht verfügbar: Die Vektordatenbank benötigt pgvector 0.8 oder neuer",
 	"error_rate_limited": "Zu viele Anfragen; versuchen Sie es später erneut",
 	"error_record_dataframe_unduplicable": "Dieser Eintrag kann nicht dupliziert werden: Sein Dataframe-Feld '${component_tipo}' rahmt einen Eintrag, den die Kopie nicht besitzen kann (${reason})",
 	"error_record_delete_children_refused": "Einige untergeordnete Einträge konnten nicht gelöscht werden, daher wurde der Eintrag beibehalten: ${not_deleted}",

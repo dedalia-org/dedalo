@@ -311,6 +311,7 @@
 	"error_rag_embedding_unavailable": "अर्थगत खोज उपलब्ध छैन: एम्बेडिङ सेवाले जवाफ दिएन",
 	"error_rag_generation_failed": "स्रोतमा आधारित जवाफ उत्पन्न गर्न सकिएन",
 	"error_rag_media_disabled": "यो सर्भरमा छवि समानता (RAG media) निष्क्रिय छ",
+	"error_rag_store_unsupported": "सिमान्टिक खोज उपलब्ध छैन: भेक्टर डाटाबेसलाई pgvector 0.8 वा नयाँ चाहिन्छ",
 	"error_rate_limited": "धेरै अनुरोधहरू; पछि फेरि प्रयास गर्नुहोस्",
 	"error_record_dataframe_unduplicable": "यो रेकर्डको प्रतिलिपि बनाउन सकिँदैन: यसको डेटाफ्रेम फिल्ड '${component_tipo}' ले यस्तो रेकर्डलाई फ्रेम गर्छ जसको प्रतिलिपि मालिक हुन सक्दैन (${reason})",
 	"error_record_delete_children_refused": "केही उप-रेकर्डहरू मेटाउन सकिएन, त्यसैले रेकर्ड राखियो: ${not_deleted}",

@@ -311,6 +311,7 @@
 	"error_rag_embedding_unavailable": "Bilaketa semantikoa ez dago erabilgarri: embedding-zerbitzuak ez du erantzun",
 	"error_rag_generation_failed": "Ezin izan da iturrietan oinarritutako erantzuna sortu",
 	"error_rag_media_disabled": "Irudien antzekotasuna (RAG multimedia) desgaituta dago zerbitzari honetan",
+	"error_rag_store_unsupported": "Bilaketa semantikoa ez dago erabilgarri: datu-base bektorialak pgvector 0.8 edo berriagoa behar du",
 	"error_rate_limited": "Eskaera gehiegi; saiatu berriro geroago",
 	"error_record_dataframe_unduplicable": "Erregistro hau ezin da bikoiztu: bere '${component_tipo}' dataframe eremuak kopiak bere egin ezin duen erregistro bat markoztatzen du (${reason})",
 	"error_record_delete_children_refused": "Erregistro ume batzuk ezin izan dira ezabatu, beraz erregistroa mantendu egin da: ${not_deleted}",

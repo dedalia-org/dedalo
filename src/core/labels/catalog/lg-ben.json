@@ -311,6 +311,7 @@
 	"error_rag_embedding_unavailable": "অর্থভিত্তিক অনুসন্ধান উপলব্ধ নয়: এমবেডিং পরিষেবা উত্তর দেয়নি",
 	"error_rag_generation_failed": "উৎসভিত্তিক উত্তর তৈরি করা যায়নি",
 	"error_rag_media_disabled": "এই সার্ভারে ছবির সাদৃশ্য (RAG media) নিষ্ক্রিয়",
+	"error_rag_store_unsupported": "শব্দার্থিক অনুসন্ধান উপলব্ধ নয়: ভেক্টর ডেটাবেসের pgvector 0.8 বা নতুনতর প্রয়োজন",
 	"error_rate_limited": "অনেক বেশি অনুরোধ; পরে আবার চেষ্টা করুন",
 	"error_record_dataframe_unduplicable": "এই রেকর্ডটির প্রতিলিপি করা যাবে না: এর ডেটাফ্রেম ক্ষেত্র '${component_tipo}' এমন একটি রেকর্ডকে ফ্রেম করে যার মালিক প্রতিলিপিটি হতে পারে না (${reason})",
 	"error_record_delete_children_refused": "কিছু উপ-রেকর্ড মোছা যায়নি, তাই রেকর্ডটি রাখা হয়েছে: ${not_deleted}",

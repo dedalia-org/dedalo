@@ -27,10 +27,12 @@ import {
 	buildDenseSearch,
 	buildQueryDense,
 	denseSearch,
+	PGVECTOR_ITERATIVE_SCAN_SQL,
 	queryDense,
 	ragSql,
 	upsertEmbeddingRows,
 } from '../../src/ai/rag/vector_store.ts';
+import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 
 const SECTION = 'zzhnsw1';
@@ -161,5 +163,54 @@ describe('dense queries are answered by the partition HNSW index', () => {
 		expect(rows.every((row) => Number(row.section_id) % 97 === 7)).toBe(true);
 		const scores = rows.map((row) => Number(row.score));
 		expect([...scores].sort((a, b) => b - a)).toEqual(scores);
+	});
+});
+
+describe('pgvector below 0.8 is refused, never silently short (rag.store_unsupported)', () => {
+	test('the version predicate compares numerically, in real SQL', async () => {
+		const rows = (await ragSql.unsafe(
+			`SELECT extversion, ${PGVECTOR_ITERATIVE_SCAN_SQL} AS ok
+			FROM (VALUES ('0.7.4'), ('0.8.0'), ('0.8.3'), ('0.10.1'), ('1.0.0')) AS v(extversion)
+			ORDER BY 1`,
+		)) as { extversion: string; ok: boolean }[];
+		expect(Object.fromEntries(rows.map((row) => [row.extversion, row.ok]))).toEqual({
+			'0.7.4': false,
+			'0.8.0': true,
+			'0.8.3': true,
+			'0.10.1': true,
+			'1.0.0': true,
+		});
+	});
+
+	test('an old (or missing) extension is refused with the typed code; the query never runs', async () => {
+		for (const answer of [[{ extversion: '0.7.4', iterative_scan: null }], []]) {
+			const sent: string[] = [];
+			const transaction = {
+				async unsafe(text: string) {
+					sent.push(text);
+					return answer;
+				},
+			};
+			let refusal: unknown = null;
+			try {
+				await applyDenseScanSettings(transaction, 10);
+			} catch (error) {
+				refusal = error;
+			}
+			expect(refusal).toBeInstanceOf(DedaloError);
+			expect((refusal as DedaloError).code).toBe('rag.store_unsupported');
+			expect(sent.length).toBe(1);
+		}
+	});
+
+	test('the installed pgvector (>= 0.8) gets the iterative scan in the same transaction', async () => {
+		const setting = await ragSql.begin(async (transaction) => {
+			await applyDenseScanSettings(transaction, 10);
+			const rows = (await transaction.unsafe(
+				"SELECT current_setting('hnsw.iterative_scan') AS iterative_scan",
+			)) as { iterative_scan: string }[];
+			return rows[0]?.iterative_scan;
+		});
+		expect(setting).toBe('strict_order');
 	});
 });
