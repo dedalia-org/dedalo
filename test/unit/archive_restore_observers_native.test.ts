@@ -288,6 +288,7 @@ const MM_INDEX = 'zzmmo6'; // a referencer's index of terms (observed by MM_MIRR
 const MM_BACK = 'zzmmo7'; // a referencer's view of the terms whose mirror lists it (observes MM_MIRROR); `_hi`: indexed
 const MM_PARENT = 'zzmmo3'; // the term's parent — gives MM_BACK's targets ancestors to index
 const MM_MAP = 'zzmmo4';
+const MM_NOTE = 'zzmmo8'; // a plain unobserved slot on the referencer: the overwrite must change it
 
 const externalObserve = (observed: string) => [
 	{
@@ -325,6 +326,7 @@ const MM = situation({
 			},
 		},
 		{ tipo: MM_REF, model: 'section', parent: 'dd14' },
+		{ tipo: MM_NOTE, model: 'component_input_text', parent: MM_REF },
 		{
 			tipo: MM_INDEX,
 			model: 'component_autocomplete_hi',
@@ -373,7 +375,7 @@ async function idsIn(
 async function slotText(
 	sectionTipo: string,
 	id: number,
-	column: 'relation' | 'relation_search',
+	column: 'relation' | 'relation_search' | 'string',
 	tipo: string,
 ): Promise<string | null> {
 	const rows = (await sql.unsafe(
@@ -381,6 +383,15 @@ async function slotText(
 		[sectionTipo, id, tipo],
 	)) as { value: string | null }[];
 	return rows[0]?.value ?? null;
+}
+
+/** Set the referencer's plain note (string column, no propagation). */
+async function setNote(ref: number, value: string): Promise<void> {
+	await sql.unsafe(
+		`UPDATE "${TABLE}" SET string = COALESCE(string, '{}'::jsonb) || $3::text::jsonb
+		  WHERE section_tipo = $1 AND section_id = $2`,
+		[MM_REF, ref, JSON.stringify({ [MM_NOTE]: [{ id: 1, lang: 'lg-nolan', value }] })],
+	);
 }
 
 async function indexTerms(ref: number, terms: number[]): Promise<void> {
@@ -483,12 +494,14 @@ describe('M. an overwrite keeps the live mirror, so its recompute tells the mirr
 		const liveIndex = await slotText(MM_REF, refA, 'relation_search', MM_BACK);
 		expect(await idsIn(MM_REF, refA, MM_BACK, MM_TERM)).toEqual([term]); // FLOOR: mirrored
 		expect(liveIndex).toContain(`"section_id": ${broader}`); // FLOOR: the broader term is indexed
-		// the archive holds refA with a STALE back-view (no mirror, no index)
+		// the archive holds refA with a STALE back-view (no mirror, no index) and
+		// its own note — the slot the overwrite must change
 		await sql.unsafe(
 			`UPDATE "${TABLE}" SET relation = relation - $3, relation_search = relation_search - $3
 			  WHERE section_tipo = $1 AND section_id = $2`,
 			[MM_REF, refA, MM_BACK],
 		);
+		await setNote(refA, 'archived');
 		const archive = join(mmScratch, 'hi_index');
 		await extractArchive({ sectionTipos: [MM_REF], outDir: archive, mediaRoot });
 		// live again: the mirror and its index (the truth the recompute will agree with)
@@ -498,13 +511,18 @@ describe('M. an overwrite keeps the live mirror, so its recompute tells the mirr
 			  WHERE section_tipo = $1 AND section_id = $2`,
 			[MM_REF, refA, MM_BACK, liveBack, liveIndex],
 		);
-		await restoreArchive({
+		await setNote(refA, 'live');
+		const outcome = await restoreArchive({
 			archiveDir: archive,
 			userId: USER_ID,
 			mediaRoot,
 			onExistingRecord: 'overwrite',
 		});
 		await awaitObligationDrains(Date.now() + 10_000);
+		// the overwrite RAN: both archived referencers (refA, refB) replaced, and the
+		// archive's note landed over the live one
+		expect(outcome.records.overwritten).toBe(2);
+		expect(await slotText(MM_REF, refA, 'string', MM_NOTE)).toContain('"archived"');
 		expect(await idsIn(MM_REF, refA, MM_BACK, MM_TERM)).toEqual([term]); // the live unit, pinned
 		// the index paired with it: a broader-term search still finds refA
 		expect(await slotText(MM_REF, refA, 'relation_search', MM_BACK)).toBe(liveIndex);
