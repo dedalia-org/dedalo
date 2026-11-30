@@ -33,6 +33,7 @@ import {
   encodeCursor,
   markKey,
   mediaManifest,
+  mediaMarkers,
   putMediaFile,
   requireCopyRoot,
   withKeyLock,
@@ -580,6 +581,32 @@ describe('media.manifest', () => {
       expect(entries).toEqual(regular);
       expect(irregular).toEqual([]);
       expect(unaddressable.sort()).toEqual([...bad].sort());
+    }
+  });
+
+  test('RCX-210: media.markers pages every marker by key; manifest withMarkers=false leaves them off the first page', async () => {
+    const keys = ['test3_1', 'test3_10', 'test3_2', 'test3_3', 'test3_4'];
+    for (const key of keys) await markKey(COPY, key, true, ACTOR);
+    plant('image/thumb/0/test99_test3_1.jpg', 'x');
+    for (const limit of [1, 2, 5, 100]) {
+      const seen: string[] = [];
+      let cursor: string | null = null;
+      let pages = 0;
+      do {
+        const page = await mediaMarkers(COPY, cursor, limit);
+        expect(page.markers.length).toBeLessThanOrEqual(limit);
+        seen.push(...page.markers);
+        cursor = page.next;
+        pages += 1;
+      } while (cursor !== null);
+      expect(seen).toEqual([...keys].sort());
+      expect(pages).toBe(Math.max(1, Math.ceil(keys.length / limit)));
+    }
+    expect((await mediaManifest(COPY, null, 10, false)).markers).toEqual([]);
+    expect((await mediaManifest(COPY, null, 10)).markers).toEqual([...keys].sort());
+    for (const [cursor, limit] of [['../x', 10], ['TEST3_1', 10], [null, 0], [null, MANIFEST_MAX_LIMIT + 1]] as const) {
+      const error = await caught(mediaMarkers(COPY, cursor, limit));
+      expect([error.status, reasonOf(error)]).toEqual([400, 'body_invalid']);
     }
   });
 

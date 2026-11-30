@@ -20,7 +20,7 @@ import { MethodNotAllowedError, NotFoundError } from './errors';
 import { handleHealth } from './routes/health';
 import { handleMediaProbe } from './routes/media_probe';
 import { releaseInstallRoute, releaseRollbackRoute } from './routes/releases';
-import { mediaDeleteRoute, mediaManifestRoute, mediaMarkRoute, mediaPutRoute } from './routes/media';
+import { mediaDeleteRoute, mediaManifestRoute, mediaMarkersRoute, mediaMarkRoute, mediaPutRoute } from './routes/media';
 import { handleRulesApply } from './routes/rules_apply';
 import { handleRulesMap } from './routes/rules_map';
 import { handleStatus } from './routes/status';
@@ -42,7 +42,8 @@ export type AgentCommand =
   | 'media.put'
   | 'media.delete'
   | 'media.mark'
-  | 'media.manifest';
+  | 'media.manifest'
+  | 'media.markers';
 
 export interface Route {
   readonly method: 'GET' | 'POST' | 'PUT';
@@ -78,6 +79,7 @@ export const ROUTES: readonly Route[] = Object.freeze([
   route('POST', '/v1/media/delete', 'media.delete', mediaDeleteRoute()),
   route('POST', '/v1/media/mark', 'media.mark', mediaMarkRoute()),
   route('GET', '/v1/media/manifest', 'media.manifest', mediaManifestRoute()),
+  route('GET', '/v1/media/markers', 'media.markers', mediaMarkersRoute()),
 ]);
 
 /** The path below BASE_PATH, or null when the request is not under it at all. */

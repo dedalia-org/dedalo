@@ -18,9 +18,11 @@ import {
   deleteMediaFiles,
   markKey,
   mediaManifest,
+  mediaMarkers,
   putMediaFile,
   requireCopyRoot,
 } from '../media/copy';
+import { ValidationError } from '../errors';
 import { requireActor } from '../security/auth';
 import { readJsonObject } from '../util/body';
 import { json } from '../util/response';
@@ -75,6 +77,18 @@ export function mediaManifestRoute(target: CopyTarget = configuredCopyTarget()) 
     requireCopyRoot(target);
     const rawLimit = url.searchParams.get('limit');
     const limit = rawLimit === null ? MANIFEST_DEFAULT_LIMIT : decimal(rawLimit);
-    return json(await mediaManifest(target, url.searchParams.get('cursor'), limit));
+    // markers=0: the markers come from media.markers, paged (RCX-210)
+    const markers = url.searchParams.get('markers');
+    if (markers !== null && markers !== '0') throw new ValidationError("markers takes only '0'", 'body_invalid');
+    return json(await mediaManifest(target, url.searchParams.get('cursor'), limit, markers === null));
+  };
+}
+
+export function mediaMarkersRoute(target: CopyTarget = configuredCopyTarget()) {
+  return async (_req: Request, url: URL): Promise<Response> => {
+    requireCopyRoot(target);
+    const rawLimit = url.searchParams.get('limit');
+    const limit = rawLimit === null ? MANIFEST_DEFAULT_LIMIT : decimal(rawLimit);
+    return json(await mediaMarkers(target, url.searchParams.get('cursor'), limit));
   };
 }

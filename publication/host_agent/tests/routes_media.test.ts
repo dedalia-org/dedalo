@@ -17,6 +17,7 @@ import {
   MAX_DELETE_BODY_BYTES,
   mediaDeleteRoute,
   mediaManifestRoute,
+  mediaMarkersRoute,
   mediaMarkRoute,
   mediaPutRoute,
 } from '../src/routes/media';
@@ -102,6 +103,7 @@ describe('the routes over a copy target', () => {
   const del = mediaDeleteRoute(COPY);
   const mark = mediaMarkRoute(COPY);
   const manifest = mediaManifestRoute(COPY);
+  const markersRoute = mediaMarkersRoute(COPY);
 
   test('mark → PUT (path in the query; sha, size, actor in headers) → manifest', async () => {
     const marked = await call(mark, jsonRequest('/v1/media/mark', { key: K1, published: true }));
@@ -165,6 +167,22 @@ describe('the routes over a copy target', () => {
     expect(second.entries.map(e => e.path)).toEqual(paths.slice(2));
     expect(second.markers).toEqual([]);
     expect(second.next).toBeNull();
+    const bare = (await (await call(manifest, request('GET', '/v1/media/manifest?limit=2&markers=0'))).json()) as Page;
+    expect(bare.markers).toEqual([]);
+    expect(bare.entries.map(e => e.path)).toEqual(paths.slice(0, 2));
+    const markers = (await (await call(markersRoute, request('GET', '/v1/media/markers?limit=1'))).json()) as {
+      markers: string[];
+      next: string | null;
+    };
+    expect(markers).toEqual({ markers: [K1], next: null });
+    for (const query of ['markers=1', 'markers=']) {
+      const res = await call(manifest, request('GET', `/v1/media/manifest?${query}`));
+      expect({ query, status: res.status }).toEqual({ query, status: 400 });
+    }
+    for (const query of ['limit=0', 'cursor=..%2Fx']) {
+      const res = await call(markersRoute, request('GET', `/v1/media/markers?${query}`));
+      expect({ query, status: res.status }).toEqual({ query, status: 400 });
+    }
     for (const query of ['limit=0', 'limit=abc', 'limit=5001', 'cursor=..%2Fx']) {
       const res = await call(manifest, request('GET', `/v1/media/manifest?${query}`));
       expect({ query, status: res.status }).toEqual({ query, status: 400 });

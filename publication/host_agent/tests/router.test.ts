@@ -26,6 +26,7 @@ describe('the closed route table', () => {
       'POST /v1/media/delete media.delete',
       'POST /v1/media/mark media.mark',
       'GET /v1/media/manifest media.manifest',
+      'GET /v1/media/markers media.markers',
     ]);
     expect(Object.isFrozen(ROUTES)).toBe(true);
   });

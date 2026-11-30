@@ -53,6 +53,12 @@
  * or body and a busy path are refused before any work and are not audited (the phase-2
  * release routes' rule).
  *
+ * MARKERS, PAGED (RCX-210): the manifest's first page carried EVERY marker, so past ~0.8–1M
+ * published keys the page outgrew the engine's 16 MB response cap and the host never converged
+ * again. `media.markers {cursor, limit}` pages them by key (cursor = the last key of the page);
+ * `media.manifest` with `markers=0` leaves them off its first page. A manifest asked without it
+ * keeps the old shape (an engine that has not moved yet).
+ *
  * Module state: `keyLocks` (per-key promise chains, shape copied from
  * src/diffusion/targets/mediastore/media_index.ts withKeyLock — entries deleted once their
  * chain drains) and `puttingPaths` (single-flight per path). Pure serialization; no request
@@ -539,7 +545,12 @@ interface Listed {
   irregular: boolean;
 }
 
-export async function mediaManifest(target: CopyTarget, cursor: string | null, limit: number): Promise<ManifestPage> {
+export async function mediaManifest(
+  target: CopyTarget,
+  cursor: string | null,
+  limit: number,
+  withMarkers = true,
+): Promise<ManifestPage> {
   const root = requireCopyRoot(target);
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > MANIFEST_MAX_LIMIT) {
     throw new ValidationError(`limit must be an integer from 1 to ${MANIFEST_MAX_LIMIT}`, 'body_invalid');
@@ -555,7 +566,7 @@ export async function mediaManifest(target: CopyTarget, cursor: string | null, l
   return {
     entries,
     irregular,
-    markers: after === null ? await listMarkers(root) : [],
+    markers: after === null && withMarkers ? await listMarkers(root) : [],
     // past the cursor, the next page walks them again: each is reported on exactly one page
     unaddressable: unaddressable.filter(path => next === null || path < next),
     next: next === null ? null : encodeCursor(next),
@@ -666,6 +677,27 @@ async function describeFile(root: string, path: string): Promise<ManifestEntry |
   const sha256 = await hashFile(full);
   recordSha(root, path, { size: st.size, mtimeMs: st.mtimeMs, sha256 });
   return { path, size: st.size, sha256 };
+}
+
+export interface MarkersPage {
+  /** `pub/` markers named like a key, sorted, after the cursor. */
+  markers: string[];
+  /** The last key of this page when more follow, else null. */
+  next: string | null;
+}
+
+/** media.markers (RCX-210): the markers, `limit` at a time, by key; the cursor is the last key seen. */
+export async function mediaMarkers(target: CopyTarget, cursor: string | null, limit: number): Promise<MarkersPage> {
+  const root = requireCopyRoot(target);
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > MANIFEST_MAX_LIMIT) {
+    throw new ValidationError(`limit must be an integer from 1 to ${MANIFEST_MAX_LIMIT}`, 'body_invalid');
+  }
+  if (cursor !== null && !MARKER_KEY.test(cursor)) {
+    throw new ValidationError('cursor is not a marker key', 'body_invalid');
+  }
+  const after = (await listMarkers(root)).filter(key => cursor === null || key > cursor);
+  const page = after.slice(0, limit);
+  return { markers: page, next: after.length > limit ? (page[page.length - 1] ?? null) : null };
 }
 
 /** Any non-directory entry named like a key: the gate follows a marker link, so the engine must see it. */
