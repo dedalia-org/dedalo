@@ -329,6 +329,11 @@ const CENSUS: Record<string, CensusRow> = {
 		verdict: 'system',
 		reason: 'a code-update data transform, run by the updater as userId -1.',
 	},
+	'src/core/update/transform/move_identification.ts': {
+		verdict: 'system',
+		reason:
+			"move_locator's provenance stamp (RCX-148): inside the move's destructive_shared maintenance unit (superuser + maintenance mode, D5) it creates the definition's ONE reference record and stamps the records the move itself just landed — targets fixed by the shipped definition file, not by a request; the stamp is part of an irreversible move the superuser already authorised at the door.",
+	},
 	'src/core/install/hierarchy_activate.ts': {
 		verdict: 'system',
 		reason: 'installer/activation path — no request, no principal.',

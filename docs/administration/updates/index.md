@@ -127,9 +127,23 @@ Starting and resuming a run belong to the server: the code phase restarts the se
 
 Every maintenance action declares a precondition class, and the maintenance dispatcher enforces it before the action runs. A *destructive* action needs the superuser, maintenance mode, a fresh proven database backup (or `waive_backup: true` in the request, logged with the user), no update run in flight, and the update lock while it runs. An *update run* action starts a run, whose own preflight, backup and lock apply these same rules, or files the request a Docker host's image updater runs.
 
-Which class each action has, and who may run it, is listed in the [per-operation table](../../core/areas/area_maintenance.md#who-may-run-each-operation). That table is generated from the rule the dispatcher enforces, so it is the one list to read.
+| Action | Class |
+| --- | --- |
+| `move_locator.move_locator` | destructive, unless it is a dry run |
+| `move_tld.move_tld` | destructive, unless it is a dry run |
+| `move_to_table.move_to_table` | destructive, unless it is a dry run |
+| `move_to_portal.move_to_portal` | destructive, unless it is a dry run |
+| `move_lang.move_lang` | destructive, unless it is a dry run |
+| `update_data_version.update_data_version` | destructive |
+| `add_hierarchy.reset_hierarchies` | destructive |
+| `update_code.restore_code` | destructive |
+| `build_database_version.restore_dd_ontology_recovery_from_file` | destructive |
+| `update_code.update_code` | update run: starts a code update run |
+| `update_ontology.update_ontology` | update run: starts an ontology-only run |
+| `update_code.request_image_update` | update run: files the request the host image updater runs (superuser and maintenance mode; the host takes its own backup) |
+| `update_code.cancel_image_update_request` | update run: withdraws that request (superuser) |
 
-A `move_*` action is a dry run unless its request says `dry_run: false`; a dry run is an ordinary administrator action. Building a release on a code server (`serve_code.build_version_from_git_master`) needs the superuser only. Every other maintenance action needs a maintenance administrator, unless that table says the superuser.
+A `move_*` action is a dry run unless its request says `dry_run: false`; a dry run is an ordinary administrator action. Building a release on a code server (`serve_code.build_version_from_git_master`) needs the superuser only. Every other maintenance action needs a maintenance administrator, unless the [per-operation table](../../core/areas/area_maintenance.md#who-may-run-each-operation) says the superuser.
 
 ## How do I know when new versions are released?
 

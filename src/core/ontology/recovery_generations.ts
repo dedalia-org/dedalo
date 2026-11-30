@@ -23,10 +23,9 @@
  */
 
 import { existsSync, linkSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
-import { readFile, writeFile } from 'node:fs/promises';
+import { open, readFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { sql } from '../db/postgres.ts';
-import { fsyncFile } from '../files/durable.ts';
 import { tempPathFor } from '../files/temp_path.ts';
 
 /** Previous recovery files kept beside the live slot. */
@@ -167,6 +166,17 @@ export function recoveryGenerations(slot: string): string[] {
 		.map((name) => join(dir, name));
 }
 
+/** Write `text` and fsync it before returning (async: the door is a served request). */
+async function writeDurably(path: string, text: string): Promise<void> {
+	const handle = await open(path, 'w');
+	try {
+		await handle.writeFile(text);
+		await handle.sync();
+	} finally {
+		await handle.close();
+	}
+}
+
 /** `<slot>.<mtime stamp>` naming no existing generation (a link never replaces one). */
 function freeGenerationName(slot: string): string {
 	const stamp = new Date(statSync(slot).mtimeMs).toISOString().replace(/[:.]/g, '-');
@@ -198,8 +208,7 @@ export async function publishRecoveryFile(
 	const manifestTmp = tempPathFor(manifestPath);
 	const manifest: RecoveryManifest = { built: new Date().toISOString(), counts };
 	try {
-		await writeFile(manifestTmp, `${JSON.stringify(manifest, null, '\t')}\n`);
-		fsyncFile(manifestTmp);
+		await writeDurably(manifestTmp, `${JSON.stringify(manifest, null, '\t')}\n`);
 		if (existsSync(slot)) {
 			const generation = freeGenerationName(slot);
 			linkSync(slot, `${generation}.prev`);

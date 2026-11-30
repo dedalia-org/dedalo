@@ -295,7 +295,7 @@ function referenceNeedles(hook: MoveIdentificationHook, target: ComponentTarget)
 	if (target.column === 'relation') {
 		return (hook.value as Record<string, unknown>[]).map((locator) => ({
 			section_tipo: locator.section_tipo,
-			section_id: String(locator.section_id),
+			section_id: locator.section_id,
 		}));
 	}
 	return literalEntries(hook).flatMap(([lang, list]) =>
