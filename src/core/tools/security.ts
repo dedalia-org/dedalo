@@ -49,6 +49,24 @@ export type PermissionCheck = { ok: true } | { ok: false; msg: string; errors: s
 const DEFAULT_MIN_LEVEL = 2; // PHP default: write
 
 /**
+ * The FLAG kinds: a principal flag, no section target, no level (loader.ts
+ * LEVEL_FREE_KINDS). Each handler asserts its flag again (defense in depth).
+ *  - 'developer': PHP assert_developer;
+ *  - 'global_admin': the global-administrator flag (owner ruling D5: reverting
+ *    a batch run).
+ */
+function flagKindCheck(kind: 'developer' | 'global_admin', principal: Principal): PermissionCheck {
+	if (kind === 'developer') {
+		return principal.isDeveloper
+			? { ok: true }
+			: fail('developer privileges required', ['unauthorized']);
+	}
+	return principal.isGlobalAdmin
+		? { ok: true }
+		: fail('global administrator privileges required', ['unauthorized']);
+}
+
+/**
  * Enforce one action's declarative permission spec against the request options
  * and the caller. Returns {ok:true} to proceed or a fail result to return to the
  * client. The permission kinds mirror PHP tool_security's assert_* helpers; a
@@ -83,11 +101,8 @@ export async function assertActionPermission(
 			return { ok: true };
 
 		case 'developer':
-			// PHP assert_developer: no section target; just the developer flag. The
-			// handler also asserts internally (defense in depth).
-			return principal.isDeveloper
-				? { ok: true }
-				: fail('developer privileges required', ['unauthorized']);
+		case 'global_admin':
+			return flagKindCheck(spec.permission, principal);
 
 		case 'section':
 			// THE WRITE DOOR (closure Step 3): the section level, consultation-capped

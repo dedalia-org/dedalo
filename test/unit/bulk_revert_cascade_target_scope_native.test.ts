@@ -60,7 +60,10 @@ import {
 	situation,
 } from '../../src/core/test_data/situations/situation.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
-import { toolTimeMachineBulkRevert } from '../../tools/tool_time_machine/server/bulk_revert.ts';
+import {
+	revertBatch,
+	toolTimeMachineBulkRevert,
+} from '../../tools/tool_time_machine/server/bulk_revert.ts';
 import { resolveDataframeSlotTipos } from '../../tools/tool_time_machine/server/dataframe_restore.ts';
 import {
 	ACL_NON_ADMIN_PROFILE_ID,
@@ -173,9 +176,16 @@ async function mint(): Promise<number> {
 	return id;
 }
 
+/**
+ * An administrator reverts through THE DOOR; a non-admin reader reaches the
+ * per-unit scope gates only below the administrator rule (owner ruling D5) —
+ * `revertBatch`, the engine the door wraps.
+ */
 async function revertAs(bulk: number, userId: number): Promise<RevertData> {
-	const response = await toolTimeMachineBulkRevert({
-		principal: await resolvePrincipal(userId),
+	const principal = await resolvePrincipal(userId);
+	const revert = principal.isGlobalAdmin ? toolTimeMachineBulkRevert : revertBatch;
+	const response = await revert({
+		principal,
 		userId,
 		options: { bulk_process_id: bulk },
 		background: false,

@@ -6,7 +6,8 @@
  *  - apiActions in MAP form with EVERY permission kind the contract defines
  *    ('section', 'section_list' + its required sectionTipos extractor,
  *    'targets' + its required targets extractor, 'tipo', 'record',
- *    'record_tipo', 'developer') plus a null-spec (handler-gated) action;
+ *    'record_tipo', 'developer', 'global_admin') plus a null-spec (handler-gated)
+ *    action;
  *  - `readOnly: true` (read_demo): the declaration of an action that writes
  *    nothing — it is not ledgered by the idempotency gate, runs inside the
  *    read-only request scope, and tool_read_only_action_tripwire proves it
@@ -126,6 +127,15 @@ async function developerDemo(context: ToolActionContext): Promise<ToolResponse> 
 }
 
 /**
+ * 'global_admin' gate demo: caller is a global administrator; no section target
+ * is asserted. For an action whose target is install-wide or a run rather than a
+ * section the client names (the bulk revert of tool_time_machine).
+ */
+async function globalAdminDemo(context: ToolActionContext): Promise<ToolResponse> {
+	return ok({ global_admin: true }, { requestId: toolRequestId(context) });
+}
+
+/**
  * background demo: allowed to run detached (see backgroundRunnable below), and
  * the reference for the two background-only context seams:
  *
@@ -185,6 +195,7 @@ export const tool: ToolServerModule = {
 		},
 		long_job: { permission: 'section', minLevel: 2, handler: longJob },
 		developer_demo: { permission: 'developer', handler: developerDemo },
+		global_admin_demo: { permission: 'global_admin', handler: globalAdminDemo },
 		batch_demo: {
 			permission: 'section_list',
 			minLevel: 2,

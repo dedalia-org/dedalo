@@ -58,8 +58,9 @@ describe('tool_time_machine module', () => {
 		const actions = loaded!.module.apiActions;
 		expect(Object.keys(actions).sort()).toEqual(['apply_value', 'bulk_revert_process']);
 		const bulkRevert = mustGet(actions.bulk_revert_process, 'bulk_revert_process');
-		expect(bulkRevert.permission).toBe('section');
-		expect(bulkRevert.minLevel).toBe(2);
+		// Owner ruling D5 (RCX-300): administrator-only, decided in the handler —
+		// the run is the target, no section the client names.
+		expect(bulkRevert.permission).toBe('global_admin');
 	});
 });
 

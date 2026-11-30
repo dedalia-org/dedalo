@@ -220,7 +220,7 @@ describe('tool_dev_template exemplar — the seams a scaffolded tool copies', ()
 	});
 
 	test('the demo handlers return envelope v2 (ok/data), never a legacy body', async () => {
-		for (const name of ['status', 'developer_demo'] as const) {
+		for (const name of ['status', 'developer_demo', 'global_admin_demo'] as const) {
 			const response = await tool.apiActions[name]!.handler(context({}));
 			expect(response.ok, name).toBe(true);
 			expect(response.data, name).toBeDefined();

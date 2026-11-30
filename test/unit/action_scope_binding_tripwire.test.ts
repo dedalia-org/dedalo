@@ -246,7 +246,9 @@ const EXEMPT: Record<string, string> = {
 		'table by bulk_process_id, not from a client map — `ddo_map` is reached through the dataframe ' +
 		'restore helpers it shares with apply_value — and every row is gated getPermissions(row pair) ' +
 		'>= 2 + principalCanAccessRecord(row) before its write (tm_scope_authz_native); the pinned ' +
-		'BULK_PROCESS_SECTION_TIPO (dd800) is the bookkeeping record that makes the revert revertible.',
+		'BULK_PROCESS_SECTION_TIPO (dd800) is the bookkeeping record that makes the revert revertible. ' +
+		"The door itself is the 'global_admin' kind (owner ruling D5, RCX-300): no client section is " +
+		'read at all (authz_door_matrix_native bulkRevertDoorProbe).',
 	'tool_propagate_component_data.propagate_component_data':
 		"A NAMED null exemption (R1): 'permission: null' with a gatedInHandler that " +
 		'human_write_scope_tripwire pins — the loop authorizes EVERY row it reaches ' +

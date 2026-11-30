@@ -98,6 +98,10 @@ import { getLoadedTool } from '../../src/core/tools/loader.ts';
 import type { ToolActionContext } from '../../src/core/tools/module.ts';
 import {
 	type BulkRevertSkipped,
+	// A NON-ADMIN reader reaches the unit gates only BELOW the administrator rule
+	// (owner ruling D5): those cells drive `revertBatch`, the engine the door
+	// wraps. The door itself is probed in authz_door_matrix_native (bulkRevertDoorProbe).
+	revertBatch,
 	toolTimeMachineBulkRevert,
 } from '../../tools/tool_time_machine/server/bulk_revert.ts';
 import { preBatchLangSlice } from '../../tools/tool_time_machine/server/bulk_revert_legacy.ts';
@@ -1072,7 +1076,7 @@ describe('the COMPOSED revert (amendment 2026-09-27: main + frames from one row)
 			// FLOOR: the record itself is in the reader's scope — only the slot grant is missing.
 			expect(reader.isGlobalAdmin).toBe(false);
 			expect(await principalCanAccessRecord(SECTION, host, reader)).toBe(true);
-			const response = await toolTimeMachineBulkRevert({
+			const response = await revertBatch({
 				principal: reader,
 				userId: ACL_NON_ADMIN_USER_ID,
 				options: { bulk_process_id: run },
@@ -1380,6 +1384,57 @@ describe('the dataframe cascade of a run (D3)', () => {
 		]);
 		await revert(run);
 		expect(texts(await stored(role, 'string', TEXT))).toEqual(['lg-spa:role record']);
+	});
+
+	test('SOFT, a reader without the WIPED key’s grant (RCX-145): the target restore is out_of_scope, its data stays wiped', async () => {
+		// The soft-cascade restore writes the target's wiped keys back. It used to
+		// ask only the target's RECORD scope, so a reader holding the main and the
+		// slot restored a component its profile holds at 0. Every wiped key now
+		// goes through the record write door first (mayWriteWipedKeys).
+		await installAclIdentityFixture();
+		try {
+			const grants = [
+				{ id: 60, tipo: SECTION, section_tipo: SECTION, value: 2 },
+				{ id: 61, tipo: SMAIN, section_tipo: SECTION, value: 2 },
+				{ id: 62, tipo: SSLOT, section_tipo: SECTION, value: 2 },
+				{ id: 63, tipo: TEXT, section_tipo: SECTION, value: 0 },
+			];
+			await sql.unsafe(
+				`UPDATE matrix_profiles SET misc = jsonb_set(misc, '{dd774}', (misc->'dd774') || $1::text::jsonb)
+				 WHERE section_tipo = 'dd234' AND section_id = $2`,
+				[JSON.stringify(grants), ACL_NON_ADMIN_PROFILE_ID],
+			);
+			clearAclIdentityCaches();
+			const reader = await resolvePrincipal(ACL_NON_ADMIN_USER_ID);
+			const host = await rec();
+			const [t1, role] = [await rec(), await rec()];
+			await setText(role, 'lg-spa', 'role record');
+			await seed(host, 'relation', SMAIN, [locator(1, t1, SMAIN)]);
+			await seed(host, 'relation', SSLOT, [{ id: 1, ...frame(1, role, SMAIN, SSLOT) }]);
+			const run = await mint();
+			await save(host, SSLOT, 'lg-nolan', [{ action: 'remove', id: 1, value: null }], {
+				bulk: run,
+			});
+			const wiped = await stored(role, 'string', TEXT);
+			// FLOOR: the cascade wiped the target, and every record is in the reader's scope.
+			expect(texts(wiped)).not.toEqual(['lg-spa:role record']);
+			expect(reader.isGlobalAdmin).toBe(false);
+			for (const id of [host, role]) {
+				expect(await principalCanAccessRecord(SECTION, id, reader)).toBe(true);
+			}
+			const response = await revertBatch({
+				principal: reader,
+				userId: ACL_NON_ADMIN_USER_ID,
+				options: { bulk_process_id: run },
+				background: false,
+			});
+			const data = response.data as RevertData;
+			minted.push(data.bulk_process_id);
+			expect(await stored(role, 'string', TEXT)).toEqual(wiped);
+			expect(data.skipped.map((entry) => entry.reason)).toContain('out_of_scope');
+		} finally {
+			await removeAclIdentityFixture();
+		}
 	});
 
 	test('SOFT, via a MAIN item removal: the cascade carries the run id, and the revert restores main, frame and the wiped target together', async () => {
@@ -2218,7 +2273,7 @@ describe('LEGACY composed snapshots (catalogue wt:1878)', () => {
 			// FLOOR: the record is in scope; the reader can edit the main, not the slot.
 			expect(reader.isGlobalAdmin).toBe(false);
 			expect(await principalCanAccessRecord(SECTION, host, reader)).toBe(true);
-			const response = await toolTimeMachineBulkRevert({
+			const response = await revertBatch({
 				principal: reader,
 				userId: ACL_NON_ADMIN_USER_ID,
 				options: { bulk_process_id: run },
@@ -2274,7 +2329,7 @@ describe('LEGACY composed snapshots (catalogue wt:1878)', () => {
 			await seed(host, 'relation', HMAIN, batchMain);
 			expect(reader.isGlobalAdmin).toBe(false);
 			expect(await principalCanAccessRecord(SECTION, host, reader)).toBe(true);
-			const response = await toolTimeMachineBulkRevert({
+			const response = await revertBatch({
 				principal: reader,
 				userId: ACL_NON_ADMIN_USER_ID,
 				options: { bulk_process_id: run },
@@ -2773,7 +2828,7 @@ describe('the undelete is COUPLED to the unit that re-links it (D3)', () => {
 			// FLOOR: the non-admin passes the unit's gate (else nothing is tested).
 			expect(reader.isGlobalAdmin).toBe(false);
 			expect(await principalCanAccessRecord(SECTION, host, reader)).toBe(true);
-			const response = await toolTimeMachineBulkRevert({
+			const response = await revertBatch({
 				principal: reader,
 				userId: ACL_NON_ADMIN_USER_ID,
 				options: { bulk_process_id: revertId },
@@ -2821,7 +2876,7 @@ describe('a MISSING cascade target refused before any record-scope check is neve
 			clearAclIdentityCaches();
 			const reader = await resolvePrincipal(ACL_NON_ADMIN_USER_ID);
 			expect(reader.isGlobalAdmin).toBe(false);
-			const response = await toolTimeMachineBulkRevert({
+			const response = await revertBatch({
 				principal: reader,
 				userId: ACL_NON_ADMIN_USER_ID,
 				options: { bulk_process_id: id },
@@ -3125,7 +3180,7 @@ describe('the revert of a revert that DELETED a born record (D2), by a NON-ADMIN
 			const first = await revert(run);
 			expect(await stored(born, 'string', TEXT)).toBe('NO-RECORD');
 			expect(first).toMatchObject({ exact: 'full', skipped: [] });
-			const response = await toolTimeMachineBulkRevert({
+			const response = await revertBatch({
 				principal: reader,
 				userId: ACL_NON_ADMIN_USER_ID,
 				options: { bulk_process_id: first.bulk_process_id },
@@ -3163,7 +3218,7 @@ describe('a record born in the run and GONE is at its pre-run state (review 2026
 			// FLOOR: the non-admin sees the record while it exists.
 			expect(await principalCanAccessRecord(SECTION, born, reader)).toBe(true);
 			const asReader = async (): Promise<RevertData> => {
-				const response = await toolTimeMachineBulkRevert({
+				const response = await revertBatch({
 					principal: reader,
 					userId: ACL_NON_ADMIN_USER_ID,
 					options: { bulk_process_id: run },
@@ -3254,7 +3309,7 @@ describe('a deleted record is undeleted WITH its own units, never apart', () => 
 			await setText(born, 'lg-spa', 'imported', { bulk: run });
 			const first = await revert(run);
 			expect(await stored(born, 'string', TEXT)).toBe('NO-RECORD');
-			const response = await toolTimeMachineBulkRevert({
+			const response = await revertBatch({
 				principal: reader,
 				userId: ACL_NON_ADMIN_USER_ID,
 				options: { bulk_process_id: first.bulk_process_id },

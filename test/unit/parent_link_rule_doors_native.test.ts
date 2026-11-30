@@ -77,7 +77,7 @@ import {
 	situation,
 } from '../../src/core/test_data/situations/situation.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
-import { toolTimeMachineBulkRevert } from '../../tools/tool_time_machine/server/bulk_revert.ts';
+import { revertBatch } from '../../tools/tool_time_machine/server/bulk_revert.ts';
 import { writeWipedKey } from '../../tools/tool_time_machine/server/bulk_revert_records.ts';
 import { writeComposedUnit } from '../../tools/tool_time_machine/server/bulk_revert_undo.ts';
 import {
@@ -525,8 +525,10 @@ describe('the Time Machine restore doors ask the parent-link rule (RCD-21 siblin
 		});
 		expect(saved.ok).toBe(true);
 		expect(await parentsOf(CHILD)).toEqual(UNLINKED);
+		// Neither identity is an administrator: the unit's parent-link gate is
+		// reached BELOW the administrator rule (owner ruling D5), in revertBatch.
 		const revert = async (who: Principal) => {
-			const response = await toolTimeMachineBulkRevert({
+			const response = await revertBatch({
 				principal: who,
 				userId: who.userId,
 				options: { bulk_process_id: run },

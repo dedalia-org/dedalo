@@ -324,7 +324,38 @@ async function createRevertBulkProcess(label: string, userId: number): Promise<n
 	}
 }
 
+/**
+ * THE ADMINISTRATOR RULE (owner ruling D5, RCX-300/RCX-298): reverting a batch is
+ * administrator-only — what the manual, the reference and the client have always
+ * said. The server used to admit any level-2 writer of the (unread) `section_tipo`
+ * option, which bound nothing the handler acts on: such a caller made the engine
+ * load and plan every TM row of ANY run and mint a dd800 revert record before a
+ * single unit was gated. The FIRST statement, before the claim, the load and the
+ * mint.
+ */
+function assertMayRevertBatch(ctx: ToolActionContext): void {
+	if (ctx.principal.isGlobalAdmin) return;
+	throw new DedaloError('perm.denied', {
+		message: 'bulk_revert_process: reverting a batch requires a global administrator',
+		coordinates: { tool: 'tool_time_machine', operation: 'bulk_revert_process' },
+	});
+}
+
+/** THE DOOR (`bulk_revert_process`): the administrator rule, then the revert. */
 export async function toolTimeMachineBulkRevert(ctx: ToolActionContext): Promise<ToolResponse> {
+	assertMayRevertBatch(ctx);
+	return revertBatch(ctx);
+}
+
+/**
+ * The revert BELOW the administrator rule. Every unit is still judged on its
+ * own — the record write door per component, the record scope per record, the
+ * undeleted target's scope — as defense in depth and as the engine a NAMED
+ * grant (D5's alternative) would open to a non-admin. Not an apiAction: the
+ * only production caller is {@link toolTimeMachineBulkRevert}; the unit-scope
+ * gates drive it directly with non-admin principals.
+ */
+export async function revertBatch(ctx: ToolActionContext): Promise<ToolResponse> {
 	const bulkProcessId = Number(ctx.options.bulk_process_id);
 	if (!Number.isInteger(bulkProcessId) || bulkProcessId <= 0) {
 		throw new DedaloError('request.invalid_options', {

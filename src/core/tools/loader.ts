@@ -160,12 +160,12 @@ function validateApiActions(module: ToolServerModule): void {
 }
 
 /**
- * The permission kinds that do NOT consult `minLevel`: 'developer' asserts a flag
- * and `null` is the in-handler exemption. Every other kind — and any kind added
+ * The permission kinds that do NOT consult `minLevel`: 'developer' and
+ * 'global_admin' assert a flag and `null` is the in-handler exemption. Every other kind — and any kind added
  * later — reads the level, so the closed list is the one that cannot go stale in
  * the unsafe direction.
  */
-const LEVEL_FREE_KINDS: readonly string[] = ['developer', 'null'];
+const LEVEL_FREE_KINDS: readonly string[] = ['developer', 'global_admin', 'null'];
 
 /**
  * `readOnly` (module.ts GatedToolActionSpec.readOnly) is a claim the dispatcher

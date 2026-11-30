@@ -31,7 +31,10 @@ export const tool: ToolServerModule = {
 	name: 'tool_time_machine',
 	apiActions: {
 		apply_value: { permission: 'tipo', minLevel: 2, handler: toolTimeMachineApplyValue },
-		bulk_revert_process: { permission: 'section', minLevel: 2, handler: toolTimeMachineBulkRevert },
+		// Owner ruling D5 (RCX-300): administrator-only, as the manual says. The
+		// run is the target — no section a client names; the handler asserts the
+		// flag again and judges every unit against the record write door.
+		bulk_revert_process: { permission: 'global_admin', handler: toolTimeMachineBulkRevert },
 	},
 	isAvailable: (context) => context.callerModel !== 'component_relation_children',
 };

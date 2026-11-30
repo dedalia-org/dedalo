@@ -46,7 +46,7 @@ interface ToolServerModule {
 }
 interface ToolActionSpec {
   // declarative gate — see "Choosing a permission kind" below for record/tipo/record_tipo
-  permission: 'section'|'section_list'|'targets'|'tipo'|'record'|'record_tipo'|'developer'|null;
+  permission: 'section'|'section_list'|'targets'|'tipo'|'record'|'record_tipo'|'developer'|'global_admin'|null;
   minLevel?: number;                            // dd774 level (1 read / 2 write / 3 admin), default 2
   sectionTipos?: (options) => unknown[];        // REQUIRED for 'section_list': the batch's targets
   targets?: (options) => WriteTarget[];         // REQUIRED for 'targets': the action's WRITE targets
@@ -107,7 +107,8 @@ property of `apiActions`, and the handler is a typed function, so PHP's
 `tools/tool_dev_template/server/index.ts` is the exemplar: EVERY permission kind
 the contract declares (`section`, `section_list` + its `sectionTipos` extractor,
 `targets` + its `targets` extractor — as `scoped_batch_demo` —
-`tipo`, `record`, `record_tipo` — as `component_write_demo` — and `developer`)
+`tipo`, `record`, `record_tipo` — as `component_write_demo` — `developer` and
+`global_admin`)
 plus a null-spec action, `backgroundRunnable`, the background-only
 `publishProgress` / `signal` seams, `isAvailable` and the lifecycle hooks. For
 which kind an action should declare, see *Choosing a permission kind* below —

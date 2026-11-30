@@ -37,7 +37,7 @@ Every entry in `apiActions` is a `ToolActionSpec`:
 
 ```ts
 interface ToolActionSpec {
-  permission: 'section' | 'section_list' | 'targets' | 'tipo' | 'record' | 'record_tipo' | 'developer' | null;
+  permission: 'section' | 'section_list' | 'targets' | 'tipo' | 'record' | 'record_tipo' | 'developer' | 'global_admin' | null;
   minLevel?: number;   // dd774 level: 1=read, 2=write (default), 3=admin
   sectionTipos?: (options) => unknown[];   // REQUIRED for 'section_list'
   targets?: (options) => WriteTarget[];    // REQUIRED for 'targets'

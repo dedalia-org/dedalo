@@ -125,6 +125,9 @@ export function toolRequestId(context: ToolActionContext): string {
  *                     either silently drops the other — which is how a user denied
  *                     level 2 on one media component could still delete its files;
  *  - 'developer'    → caller must be a developer (no section target asserted);
+ *  - 'global_admin' → caller must be a global administrator (no section target
+ *                     asserted): an action whose target is install-wide or a
+ *                     run, not a section a client names (bulk revert, D5);
  *  - null           → NOT gated here. A NAMED EXEMPTION: see ExemptToolActionSpec
  *                     below, which requires a `gatedInHandler` string saying what
  *                     the handler does instead (or that it does nothing).
@@ -141,7 +144,8 @@ export interface GatedToolActionSpec {
 		| 'tipo'
 		| 'record'
 		| 'record_tipo'
-		| 'developer';
+		| 'developer'
+		| 'global_admin';
 	/** dd774 level required on the target (1=read, 2=write, 3=admin). Default 2. */
 	minLevel?: number;
 	/**

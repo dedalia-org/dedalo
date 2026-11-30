@@ -150,6 +150,7 @@ import {
 } from '../../../src/core/section_record/index.ts';
 import { getSectionPermissions, type Principal } from '../../../src/core/security/permissions.ts';
 import { principalCanAccessRecord } from '../../../src/core/security/record_scope.ts';
+import { authorizeRecordAccess } from '../../../src/core/security/write_door.ts';
 import { composedUnitProduces } from './bulk_revert_composed.ts';
 import type { RecordMarker, RevertKey, RevertUnit, RunRow } from './bulk_revert_plan.ts';
 import { recordAddress, runOwnsRecordStamps } from './bulk_revert_plan.ts';
@@ -1077,6 +1078,50 @@ export async function writeWipedKey(
 
 const DATAFRAME_MODEL = 'component_dataframe';
 
+/**
+ * Whether the write door admits every wiped key a soft-cascade restore would
+ * write (RCX-145): grammar, section floor 1, the dd128-aware pair, the write
+ * scope — a dataframe slot judged against every main it pairs (T0-4). A
+ * permission refusal is `false`; anything else propagates as the failure it is.
+ */
+async function mayWriteWipedKeys(
+	marker: RecordMarker,
+	keys: readonly WipedKey[],
+	principal: Principal,
+): Promise<boolean> {
+	for (const key of keys) {
+		try {
+			await authorizeRecordAccess(
+				principal,
+				{
+					section_tipo: marker.sectionTipo,
+					component_tipo: key.tipo,
+					section_id: marker.sectionId,
+				},
+				{
+					mode: 'write',
+					level: 2,
+					sectionFloor: 1,
+					door: 'tool_time_machine.bulk_revert_process',
+					...(key.model === DATAFRAME_MODEL ? { frameOf: { everyMain: true } } : {}),
+				},
+			);
+		} catch (error) {
+			if (
+				isDedaloError(error) &&
+				(error.code.startsWith('perm.') || error.code === 'request.invalid')
+			) {
+				return false;
+			}
+			throw error;
+		}
+	}
+	return true;
+}
+
+/** The post-COMMIT file work of a restore, answering its warnings. */
+type AfterCommitWork = () => Promise<string[]>;
+
 /** One main whose history a soft-cascade restore records, with its state before the writes. */
 interface WipedMain {
 	tipo: string;
@@ -1189,7 +1234,7 @@ function wipedRecordAfterCommit(
 	marker: RecordMarker,
 	restored: readonly { key: WipedKey; written: unknown }[],
 	avHold: AvRecordHold | undefined,
-): () => Promise<string[]> {
+): AfterCommitWork {
 	const media: Record<string, unknown> = {};
 	for (const { key, written } of restored) {
 		if (key.column === 'media') media[key.tipo] = written;
@@ -1252,6 +1297,13 @@ async function restoreWipedRecord(
 		}
 		const { keys, written } = await wipedKeysOf(marker, context, snapshot, record.columns);
 		if (written) return { kind: 'kept' } as const;
+		// THE WRITE DOOR, per component the restore will write (RCX-145) — the
+		// question every other revert writer asks (bulk_revert_undo.ts
+		// authorizeKeyWrite), under the record's lock, before anything is queued
+		// or written: a refusal is the record's `out_of_scope`, nothing changed.
+		if (!(await mayWriteWipedKeys(marker, keys, context.principal))) {
+			return { kind: 'out_of_scope' } as const;
+		}
 		// The record is (or is now put) back at its snapshot: EVERY covered observer
 		// slot the section declares is recomputed from truth after COMMIT (the
 		// census the wipe shares) — the ones the snapshot carried are also written
