@@ -43,7 +43,8 @@ import {
 import { sourceDigest } from '../src/provision/init/source';
 import type { ScriptedAnswers } from '../src/provision/init/tty';
 import { Interrupted, SCRIPTED_ENTER, scriptedPrompter } from '../src/provision/init/tty';
-import { pendingIdentity } from '../src/provision/init/answers_pending';
+import { pendingIdentity, pendingRunTimes } from '../src/provision/init/answers_pending';
+import { abortForgotLine, abortNothingLine, INIT_SPEAKER } from './support/kept_answers_words';
 import type { Item, ItemOption, MountRow, Prompter } from '../src/provision/init/types';
 import type { AgentLayout, HostDeclaration } from '../src/provision/layout';
 import { canonicalDeclaration, derive } from '../src/provision/layout';
@@ -4864,24 +4865,38 @@ describe('C6 campaign shape (Ubuntu 24.04 S1): a work system with NO publication
       expect(failed.host.lstat(PENDING)).toBeNull();
     });
 
-    // Review4 #6/#8: what --abort says it forgot is what the file held — several runs, none, or a file init could not read.
-    test('review4 #6: --abort names every run whose answers it forgot (each once, oldest first), an empty file as empty, and a file it could not read as such — and removes each', async () => {
-      const said = async (body: (identity: string) => string): Promise<string | undefined> => {
+    // Review4 #6/#8 + review7 #4/#5: what --abort says it forgot is what the file held, in the ONE
+    // wording install.sh's forget_kept_answers is held to as well (support/kept_answers_words.ts):
+    // each state's line EQUALS abortForgotLine / abortNothingLine for init — no literal of its own.
+    test('review4 #6: --abort says, in the shared words, none / an empty file / one run / several runs (each once, oldest first) / a file it could not read — and removes each', async () => {
+      const said = async (body: ((identity: string) => string) | null): Promise<{ line: string | undefined; text: string | null }> => {
         const w = await vhostFailedOnce();
         const identity = (pendingOfHost(w) as { identity: string }).identity;
-        w.host.seedFile(PENDING, body(identity), 0o600);
+        const text = body === null ? null : body(identity);
+        if (text === null) w.host.entries.delete(PENDING);
+        else w.host.seedFile(PENDING, text, 0o600);
         w.prompter = scriptedPrompter({ interactive: false });
         expect(await init(w, ['test', '--abort'])).toBe(EXIT.OK);
         expect(w.host.lstat(PENDING)).toBeNull();
-        return w.out.at(-1);
+        return { line: w.out.at(-1), text };
       };
       const T1 = '2026-10-07T09:00:00.000Z';
       const T2 = '2026-10-08T12:00:00.000Z';
       const row = (id: string, at: string) => ({ id, sha: 'b'.repeat(64), at });
-      const tail = `(removed ${PENDING}): the next run asks every question again. --abort removed nothing else`;
-      expect(await said(identity => JSON.stringify({ v: 1, identity, decisions: [], values: [], confirmed: [row('a.b', T2), row('c.d', T1), row('e.f', T2)] }))).toBe(`provision init: --abort forgot the answers kept from the runs of ${T1}, ${T2} ${tail}`);
-      expect(await said(identity => JSON.stringify({ v: 1, identity, decisions: [], values: [], confirmed: [] }))).toBe(`provision init: --abort forgot the kept answers (the file held none) ${tail}`);
-      expect(await said(() => 'not as init writes it\n')).toBe(`provision init: --abort forgot a file of kept answers init could not read ${tail}`);
+      const file = (identity: string, ...ats: string[]) => JSON.stringify({ v: 1, identity, decisions: [], values: [], confirmed: ats.map((at, n) => row(`a.b${n}`, at)) });
+      const none = await said(null);
+      expect(none.line).toBe(abortNothingLine(INIT_SPEAKER));
+      const states: Array<[string, (identity: string) => string, readonly string[] | null]> = [
+        ['empty', identity => file(identity), []],
+        ['one run', identity => file(identity, T1, T1), [T1]],
+        ['plural', identity => file(identity, T2, T1, T2), [T1, T2]],
+        ['unreadable', () => 'not as init writes it\n', null],
+      ];
+      for (const [name, body, times] of states) {
+        const { line, text } = await said(body);
+        expect(pendingRunTimes(text as string)).toEqual(times);
+        expect({ name, line }).toEqual({ name, line: abortForgotLine(INIT_SPEAKER, pendingRunTimes(text as string), PENDING) });
+      }
     });
 
     test('answers kept for another site are not used, and that is said', async () => {
