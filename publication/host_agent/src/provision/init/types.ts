@@ -322,13 +322,21 @@ export interface HostFacts {
  * password anywhere — read-only questions (exec doors mariadbAdminDatabases / Grants / Accounts,
  * judged by grants.ts judgeAdmin):
  *   - `reachable`: it answered AND that account is its administrator (every privilege on every
- *     database, with the right to grant): the databases that exist, and the names of the accounts
- *     at 'localhost';
+ *     database, with the right to grant — or the privileges it needs, one by one): the databases
+ *     that exist, and EVERY account with its host part (MariadbAccountRow);
  *   - else why not — init then keeps the by-hand path and says this reason.
  */
 export type MariadbAdmin =
-  | { readonly reachable: true; readonly databases: readonly string[]; readonly accounts: readonly string[] }
+  | { readonly reachable: true; readonly databases: readonly string[]; readonly accounts: readonly MariadbAccountRow[] }
   | { readonly reachable: false; readonly reason: MariadbAdminRefusal };
+/**
+ * One account MariaDB holds. `host`: its host part, or null when it is one init cannot write in
+ * a statement (exec_contract.ts MARIADB_HOST_PART): the account exists all the same.
+ */
+export interface MariadbAccountRow {
+  readonly user: string;
+  readonly host: string | null;
+}
 /** `no_socket`: no local socket file. `refused`: root is not let in without a password. */
 export type MariadbAdminRefusal = 'no_socket' | 'no_client' | 'refused' | 'not_administrator' | 'no_answer';
 
@@ -464,6 +472,25 @@ export interface CompareCtx {
   /** Journal records of an unfinished run (`begin` without a terminal record). */
   readonly journalOpen: readonly JournalRecord[];
   readonly lock: LockState;
+  /** What run.ts learned about the APIs' MariaDB account before comparing (absent: nothing). */
+  readonly account?: AccountKnown;
+}
+
+/**
+ * WHAT IS KNOWN OF THE APIs' MARIADB ACCOUNT BESIDE THE HOST FACTS (run.ts accountKnown):
+ *   - `refused`: an earlier run sent MariaDB the statements and MariaDB refused them — the
+ *     sentence that run journaled (its error number, never its text), or null;
+ *   - `held`: for an API whose configuration file is already on this server while the other's is
+ *     missing, the account that file names and whether MariaDB lets it in with the password the
+ *     file holds. Never the password.
+ */
+export interface AccountKnown {
+  readonly refused: string | null;
+  readonly held: { readonly v2?: HeldAccount; readonly v1?: HeldAccount };
+}
+export interface HeldAccount {
+  readonly user: string;
+  readonly accepted: boolean;
 }
 
 /* ── items (spec §4.1) ───────────────────────────────────────────────────────────────── */
@@ -600,11 +627,12 @@ export type InitAction =
    * its administrator: each database the APIs read that is missing, the APIs' read-only account,
    * SELECT on those databases and nothing else. `account`: `create` (it does not exist: a password
    * init generates), `reset` (it exists: a new generated password — typed yes only), `keep` (it
-   * exists and keeps its password, which the operator types). The account's name, the database
-   * names and the password are the run's (ActContext.secrets.provision), never the action's: an
-   * action is journaled and printed.
+   * exists and keeps its password, which the operator types or another API's file holds). `user`
+   * and `hosts`: the account and the host parts the statements name ('localhost' alone for
+   * `create`; every host part the account already has otherwise). The database names and the
+   * password are the run's (ActContext.secrets.provision), never the action's.
    */
-  | { readonly kind: 'mariadb_account'; readonly socket: string; readonly account: 'create' | 'reset' | 'keep' }
+  | { readonly kind: 'mariadb_account'; readonly socket: string; readonly account: 'create' | 'reset' | 'keep'; readonly user: string; readonly hosts: readonly string[] }
   | { readonly kind: 'apache_modules'; readonly mods: readonly string[] }
   /** act computes `after` with web_edit.ts, re-read under the TOCTOU check (beforeSha). */
   /**
@@ -644,8 +672,9 @@ export type InitActionKind = InitAction['kind'];
 /**
  * WHERE THE MARIADB ACCOUNT WRITTEN INTO AN API CONFIGURATION FILE COMES FROM (compare.ts
  * accountSettling decides; run.ts apiAccountPlan turns it into the conversation's plan):
- *   - `init` — init creates it itself (the `mariadb_account` action of the same run);
- *   - `sibling` — the other API's configuration file, already on this server, holds it;
+ *   - `init` — init settles it itself (the `mariadb_account` action of the same run says how);
+ *   - `sibling` — the other API's configuration file, already on this server, holds it (and the
+ *     `mariadb_account` action of the same run, when there is one, gives it what it lacks);
  *   - `by_hand` — asked on the terminal, with the statements; `reason`: why init does not create it here.
  * Never a name, never a password.
  */

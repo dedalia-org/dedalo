@@ -47,8 +47,13 @@
  * PURE, ZERO-DEPENDENCY.
  */
 import type { ExecResult } from '../exec_contract';
-import { DATABASE_CREATE_OPTIONS, DATABASE_NAME, MARIADB_DOOR_GRAMMARS } from '../exec_contract';
-import type { MariadbAdmin } from './types';
+import {
+	DATABASE_CREATE_OPTIONS,
+	DATABASE_NAME,
+	MARIADB_DOOR_GRAMMARS,
+	MARIADB_HOST_PART,
+} from '../exec_contract';
+import type { MariadbAccountRow, MariadbAdmin } from './types';
 
 /** One `GRANT … ON … TO …` line, as far as it is read. */
 export interface GrantLine {
@@ -517,12 +522,29 @@ function adminRefusal(result: ExecResult): MariadbAdmin {
 	return { reachable: false, reason: 'no_answer' };
 }
 
-/** The account holds every privilege on every database AND may grant: MariaDB's administrator. */
+/** What init's own statements need on every database when they are listed one by one (an un-upgraded MariaDB does). */
+const ADMIN_NEEDS = Object.freeze(['SELECT', 'CREATE', 'CREATE USER'] as const);
+
+/** Every privilege on every database, or the ones init's statements need — with the right to grant. */
+function administers(grant: GrantLine): boolean {
+	if (grant.object !== '*.*' || !grant.grantOption) return false;
+	return givesAll(grant) || ADMIN_NEEDS.every((name) => grant.privileges.includes(name));
+}
+
+/** The account may create databases and accounts and grant SELECT: MariaDB's administrator, for what init does. */
 function isAdministrator(grants: ExecResult): boolean {
-	if (grants.code !== 0) return false;
-	return parseGrants(grants.stdout).grants.some(
-		(grant) => grant.object === '*.*' && givesAll(grant) && grant.grantOption,
-	);
+	return grants.code === 0 && parseGrants(grants.stdout).grants.some(administers);
+}
+
+/** `SELECT User, Host`'s rows (tab-separated, as the client's batch mode prints them): each account init can name. */
+function accountRows(stdout: string): MariadbAccountRow[] {
+	const rows: MariadbAccountRow[] = [];
+	for (const line of stdout.split('\n')) {
+		const [user, host] = line.split('\t').map((cell) => unescapeBatch(cell.trim()));
+		if (user === undefined || !MARIADB_DOOR_GRAMMARS.user.test(user)) continue;
+		rows.push({ user, host: host !== undefined && MARIADB_HOST_PART.test(host) ? host : null });
+	}
+	return rows;
 }
 
 /**
@@ -544,9 +566,6 @@ export function judgeAdmin(ask: {
 	return {
 		reachable: true,
 		databases: parseDatabases(databases.stdout),
-		accounts: accounts.stdout
-			.split('\n')
-			.map((row) => unescapeBatch(row.trim()))
-			.filter((name) => MARIADB_DOOR_GRAMMARS.user.test(name)),
+		accounts: accountRows(accounts.stdout),
 	};
 }

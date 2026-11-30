@@ -143,6 +143,7 @@ import { confirmedDigestProblem, readStagedSource, SourceRefused } from './sourc
 import { hostTreeReader, hostTreeWriter, type TreeReader, type TreeWriter } from './tree_copy';
 import { ttyPrompter } from './tty';
 import type {
+  AccountKnown,
   DeclaredFacts,
   HostFacts,
   InitAction,
@@ -567,6 +568,37 @@ async function offerKitRemoval(world: InitWorld, args: InitArgs, sinks: Sinks, j
   sinks.out(`removed the kit ${path}`);
 }
 
+/** What MariaDB answered when an earlier run sent it the account's statements: the journaled sentence's own middle, never more. */
+const REFUSAL_SAID = /(MariaDB answered ERROR \d{4}(?: at line \d{1,4})?|the MariaDB client ended with exit \d{1,3}|MariaDB did not answer in time|this server has no MariaDB command-line client)/;
+
+/**
+ * The LAST outcome of `api_config.database_account` in earlier runs, when it is a refusal by
+ * MariaDB itself (the door answered: the record carries its exit code): what it said. Null after
+ * a success, or when the step never ran or stopped for another reason (a mistyped password).
+ */
+function lastAccountRefusal(history: readonly JournalRecord[]): string | null {
+  const last = history.filter(record => record.item === DATABASE_ACCOUNT_ITEM && record.phase !== 'begin').at(-1);
+  if (last === undefined || last.phase !== 'failed' || typeof last.detail.exit !== 'number') return null;
+  const said = REFUSAL_SAID.exec(typeof last.detail.reason === 'string' ? last.detail.reason : '');
+  return said === null ? 'MariaDB refused what init sent it' : (said[1] as string);
+}
+
+/** The API whose configuration file is on this server while the other's is missing (v1 + v2 instances only), or null. */
+function configuredAlone(declared: DeclaredFacts | null): 'v2' | 'v1' | null {
+  const v2 = declared?.apiConfig.v2?.exists === true;
+  const v1 = declared?.apiConfig.v1?.exists === true;
+  if (v2 === v1) return null;
+  return v2 ? 'v2' : 'v1';
+}
+
+/** The account that one file names, and whether MariaDB lets it in through the socket file found here — never its password. */
+function heldAccounts(world: InitWorld, layout: AgentLayout | null, declared: DeclaredFacts | null, socket: string | null): AccountKnown['held'] {
+  const from = configuredAlone(declared);
+  if (layout === null || layout.v1 === null || from === null || socket === null) return {};
+  const held = heldBy(world, siblingPath(layout, from), from);
+  return held === null ? {} : { [from]: { user: held.user, accepted: acceptedAt(world, socket, held) } };
+}
+
 function compute(world: InitWorld, inputs: Inputs, facts: HostFacts, answers: ReadonlyMap<string, string>): Computed {
   const options = { existing: inputs.existing, answers };
   let completion = completeDraft(inputs.draft, facts, options);
@@ -593,6 +625,7 @@ function compute(world: InitWorld, inputs: Inputs, facts: HostFacts, answers: Re
     args: inputs.args,
     journalOpen: inputs.journalOpen,
     lock: inputs.lockState,
+    account: { refused: lastAccountRefusal(inputs.history), held: heldAccounts(world, completion.layout, declared, facts.mariadb.socket) },
   };
   const compared = adjustPairing(compare(facts, completion, declared, ctx), facts, completion, inputs, world);
   const items = keptTemplates(withKeptAnswers(compared, inputs), world, inputs, completion.layout);
@@ -778,7 +811,7 @@ function apiNeed(world: InitWorld, runnable: readonly Item[], computed: Computed
     databases: computed.completion.databases,
     v2: secretItems.some(row => row.secret === 'v2_env'),
     v1: v1?.kind === 'v1_config' ? { transport: v1.transport } : null,
-    account: apiAccountPlan(world, runnable, computed, entity),
+    account: apiAccountPlan(world, runnable, computed),
   };
 }
 
@@ -792,29 +825,40 @@ const isConfigAction = (action: InitAction | undefined): action is ConfigAction 
  * `api_config.database_account` item as resolved: its action says create, keep or reset). The
  * census of the questions and the real run both come through here, so they ask the same.
  */
-function apiAccountPlan(world: InitWorld, runnable: readonly Item[], computed: Computed, entity: string): AccountPlan {
+function apiAccountPlan(world: InitWorld, runnable: readonly Item[], computed: Computed): AccountPlan {
   const config = runnable.map(row => row.action).find(isConfigAction);
   if (config === undefined) return { mode: 'ask', reason: null };
   const source = config.account;
   if (source.how === 'by_hand') return { mode: 'ask', reason: source.reason };
-  return source.how === 'sibling' ? reusedPlan(world, computed, source.from, config) : createdPlan(runnable, entity);
+  return source.how === 'sibling' ? reusedPlan(world, runnable, computed, source.from, config) : createdPlan(runnable);
 }
 
-/** The account init creates itself: what the resolved `api_config.database_account` item says (create, keep, reset). */
-function createdPlan(runnable: readonly Item[], entity: string): AccountPlan {
-  const created = runnable.find(row => row.id === DATABASE_ACCOUNT_ITEM)?.action;
-  const user = proposedAccount(entity);
+/** The account init settles itself: what the resolved `api_config.database_account` item says (create, keep, reset; the account, its host parts). */
+function createdPlan(runnable: readonly Item[]): AccountPlan {
+  const settled = accountAction(runnable);
   // compare puts every configuration file AFTER the account's item, so one never runs without the
   // other; were it ever to, the account is asked rather than assumed.
-  if (created?.kind !== 'mariadb_account' || user === null) return { mode: 'ask', reason: 'the step that creates the account is not part of this run' };
-  return { mode: created.account, user };
+  if (settled === null) return { mode: 'ask', reason: 'the step that creates the account is not part of this run' };
+  return { mode: settled.account, user: settled.user, hosts: settled.hosts };
 }
 
-/** The other API's file holds an account MariaDB accepts: used as it is. Otherwise asked, and said why. */
-function reusedPlan(world: InitWorld, computed: Computed, from: 'v2' | 'v1', writing: ConfigAction): AccountPlan {
+/** The `api_config.database_account` action this run is to carry out, or null. */
+function accountAction(runnable: readonly Item[]): Extract<InitAction, { kind: 'mariadb_account' }> | null {
+  const action = runnable.find(row => row.id === DATABASE_ACCOUNT_ITEM)?.action;
+  return action?.kind === 'mariadb_account' ? action : null;
+}
+
+/**
+ * The other API's file holds an account MariaDB accepts: used as it is — and, where this run
+ * carries the step that gives THAT account what it lacks (init is the administrator), with its
+ * host parts for the grant. Otherwise asked, and said why.
+ */
+function reusedPlan(world: InitWorld, runnable: readonly Item[], computed: Computed, from: 'v2' | 'v1', writing: ConfigAction): AccountPlan {
   const held = siblingAccount(world, computed, from, writing);
-  if (held !== null) return { mode: 'reuse', user: held.user, password: held.password, from };
-  return { mode: 'ask', reason: `API ${from}'s configuration file on this server holds no account that MariaDB accepts through the socket file found here, and init never changes a configuration file that exists` };
+  if (held === null) return { mode: 'ask', reason: `API ${from}'s configuration file on this server holds no account that MariaDB accepts through the socket file found here, and init never changes a configuration file that exists` };
+  const grant = accountAction(runnable);
+  const grants = grant !== null && grant.account === 'keep' && grant.user === held.user;
+  return { mode: 'reuse', user: held.user, password: held.password, from, hosts: grants ? grant.hosts : null };
 }
 
 /** Where the other API's configuration file is (layout.ts), or null when this instance has none. */
@@ -963,7 +1007,18 @@ async function typeSecrets(world: InitWorld, sinks: Sinks, runnable: readonly It
       open.push(secretNotTyped(item, 'the typed value was refused'));
     }
   }
-  return { secrets, open };
+  return open.length === 0 ? { secrets, open } : withoutAccountStep(secrets, open, waiting);
+}
+
+/**
+ * A configuration file whose values were refused will not be written: the step that creates the
+ * account waits with it. An account made with a password no file stores is an account nobody can
+ * use — and the next run would meet it as "already exists".
+ */
+function withoutAccountStep(secrets: ActContext['secrets'], open: readonly Item[], waiting: readonly Item[]): TypedSecrets {
+  const { provision: _provision, ...kept } = secrets;
+  const account = waiting.filter(item => item.id === DATABASE_ACCOUNT_ITEM).map(item => secretNotTyped(item, 'it waits for the API configuration, whose typed value was refused'));
+  return { secrets: kept, open: [...account, ...open] };
 }
 
 /* ── act ─────────────────────────────────────────────────────────────────────────── */

@@ -23,8 +23,8 @@ import { adminProvisionStatements, initExec, PROVISION_PATH } from '../src/exec'
 import type { AdminProvisionRequest } from '../src/provision/exec_contract';
 import {
 	DATABASE_CREATE_OPTIONS,
+	MARIADB_ACCOUNTS_STATEMENT,
 	MARIADB_GRANTS_TIMEOUT_MS,
-	MARIADB_LOCAL_ACCOUNTS_STATEMENT,
 } from '../src/provision/exec_contract';
 
 const PASSWORD = 'Zx9Qw3Er7Ty1Ui5Op2As4Df6Gh8Jk0LzXcVbNm1Q';
@@ -33,6 +33,7 @@ const REQUEST: AdminProvisionRequest = {
 	socket: SOCKET,
 	databases: ['web_museum', 'web-shop.2'],
 	user: 'museo_ro',
+	hosts: ['localhost'],
 	account: 'create',
 	password: PASSWORD,
 };
@@ -81,6 +82,55 @@ describe('adminProvisionStatements: the whole text of what init changes in Maria
 		expect(() => adminProvisionStatements({ ...REQUEST, account: 'keep' })).toThrow(
 			/keeps its password is given none/,
 		);
+	});
+
+	test("the host parts (review d85c7665e6 F1): an account that exists is named WHERE IT IS — every row of it, never a new one beside it at 'localhost'", () => {
+		const kept = adminProvisionStatements({
+			...REQUEST,
+			databases: ['web_museum'],
+			hosts: ['%', '10.0.0.%'],
+			account: 'keep',
+			password: null,
+		});
+		expect(kept).toEqual([
+			'CREATE DATABASE IF NOT EXISTS `web_museum` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;',
+			"GRANT SELECT ON `web\\_museum`.* TO 'museo_ro'@'%';",
+			"GRANT SELECT ON `web\\_museum`.* TO 'museo_ro'@'10.0.0.%';",
+		]);
+		const reset = adminProvisionStatements({
+			...REQUEST,
+			databases: ['web'],
+			hosts: ['%'],
+			account: 'reset',
+		});
+		expect(reset.slice(1)).toEqual([
+			`CREATE USER IF NOT EXISTS 'museo_ro'@'%' IDENTIFIED BY '${PASSWORD}';`,
+			`ALTER USER 'museo_ro'@'%' IDENTIFIED BY '${PASSWORD}';`,
+			"GRANT SELECT ON `web`.* TO 'museo_ro'@'%';",
+		]);
+		expect(reset.join('\n')).not.toContain("'localhost'");
+		// init CREATES an account at 'localhost' and nowhere else; a host part is judged like every other value.
+		const refused: [readonly unknown[] | unknown, 'create' | 'keep', RegExp][] = [
+			[['%'], 'create', /created at 'localhost' and nowhere else/],
+			[['localhost', '%'], 'create', /created at 'localhost' and nowhere else/],
+			[[], 'keep', /needs the host part/],
+			['localhost', 'keep', /needs the host part/],
+			[["%' IDENTIFIED BY 'x"], 'keep', /host part is outside its grammar/],
+			[['10.0.0.0/255.0.0.0'], 'keep', /host part is outside its grammar/],
+			[['%', '%'], 'keep', /host part is named twice/],
+		];
+		for (const [hosts, account, message] of refused) {
+			expect(
+				() =>
+					adminProvisionStatements({
+						...REQUEST,
+						hosts: hosts as string[],
+						account,
+						password: account === 'keep' ? null : PASSWORD,
+					}),
+				JSON.stringify(hosts),
+			).toThrow(message);
+		}
 	});
 
 	test('SELECT and nothing else, on the named databases and nothing else, at localhost and nowhere else — whatever the request', () => {
@@ -265,6 +315,21 @@ describe('mariadbAdminProvision: the statements on stdin, the password nowhere e
 		}
 	});
 
+	test('MariaDB does not answer in time (the spawn ceiling, exit 124): the code alone comes back — nothing the killed client had printed', () => {
+		const w = doorWorld(() => ({
+			code: 124,
+			stdout: `half of ${PASSWORD}`,
+			// What a client killed mid-answer may have got out: half an error line. Not read: it was not allowed to finish.
+			stderr: `ERROR 2013 (HY000) at line 3: Lost connection; was running IDENTIFIED BY '${PASSWORD}'\n/usr/bin/mariadb: timed out after 15000 ms`,
+		}));
+		try {
+			expect(w.exec.mariadbAdminProvision(REQUEST)).toEqual({ code: 124, stdout: '', stderr: '' });
+			expect(readdirSync(w.base)).toEqual([]);
+		} finally {
+			w.done();
+		}
+	});
+
 	test('no MariaDB client on this server: exit 127, nothing written, nothing spawned', () => {
 		const w = doorWorld(() => OK, []);
 		try {
@@ -284,11 +349,10 @@ describe('mariadbAdminGrants / mariadbAdminAccounts: the two read-only questions
 			w.exec.mariadbAdminAccounts(SOCKET);
 			expect(w.calls.map((call) => call.argv.at(-1))).toEqual([
 				'--execute=SHOW GRANTS',
-				`--execute=${MARIADB_LOCAL_ACCOUNTS_STATEMENT}`,
+				`--execute=${MARIADB_ACCOUNTS_STATEMENT}`,
 			]);
-			expect(MARIADB_LOCAL_ACCOUNTS_STATEMENT).toBe(
-				"SELECT User FROM mysql.user WHERE Host = 'localhost'",
-			);
+			// EVERY account, with its host part (review d85c7665e6 F1): never a WHERE on the host, never a password column.
+			expect(MARIADB_ACCOUNTS_STATEMENT).toBe('SELECT User, Host FROM mysql.user');
 			for (const [index, call] of w.calls.entries()) {
 				expect(call.options.input).toBeUndefined();
 				expect(w.seen[index]?.text).toBe(`[client]\nsocket=${SOCKET}\nprotocol=socket\n`);

@@ -186,27 +186,50 @@ export function readOnlyAccountStatements(user: string, hostParts: readonly stri
 
 /* ── the account init creates itself (owner decision 2026-11-30) ─────────────────────── */
 
-/** The alphabet of a generated password: letters and digits, so no grammar that reads it (MariaDB's, the env file's, PHP's) can read it otherwise. */
-export const GENERATED_PASSWORD_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+/**
+ * THE CHARACTER CLASSES OF A GENERATED PASSWORD — at least one of each, so that a MariaDB with a
+ * password-rule plugin takes it (simple_password_check's defaults ask for an upper-case letter, a
+ * lower-case one, a digit and one other character; review d85c7665e6 F2: forty letters and digits
+ * were refused with ERROR 1819, and every later run sent the same shape again).
+ *
+ * The signs are the few that mean nothing to ANY reader of the password: MariaDB's `'…'` string
+ * and the client that carries it, the option file's `password='…'`, v2.env's `KEY='…'` as Bun,
+ * systemd and the agent's parser read it, and the v1 configuration's single-quoted literal. So
+ * no quote, backslash, `$`, `#`, `;`, `=`, space or shell sign: `-` `_` `.` `+` `:` only.
+ */
+export const GENERATED_PASSWORD_CLASSES = Object.freeze(['ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz', '0123456789', '-_.+:'] as const);
+/** Every character a generated password may hold. */
+export const GENERATED_PASSWORD_ALPHABET = GENERATED_PASSWORD_CLASSES.join('');
 export const GENERATED_PASSWORD_LENGTH = 40;
+/** How many times a draw may be thrown away (it lacked a class, or the source gave unusable bytes) before the source is called broken. */
+const GENERATED_PASSWORD_DRAWS = 64;
+
+/** GENERATED_PASSWORD_LENGTH characters drawn evenly from the alphabet (a byte that would favour its first characters is passed over); shorter when the source ran dry. */
+function drawPassword(random: (count: number) => Uint8Array): string {
+  const size = GENERATED_PASSWORD_ALPHABET.length;
+  const even = 256 - (256 % size);
+  const usable = [...random(4 * GENERATED_PASSWORD_LENGTH)].filter(byte => byte < even).slice(0, GENERATED_PASSWORD_LENGTH);
+  return usable.map(byte => GENERATED_PASSWORD_ALPHABET[byte % size]).join('');
+}
+
+/** Whole, and holding a character of every class. */
+function passwordFits(password: string): boolean {
+  if (password.length !== GENERATED_PASSWORD_LENGTH) return false;
+  return GENERATED_PASSWORD_CLASSES.every(cls => [...password].some(char => cls.includes(char)));
+}
 
 /**
  * The password of the account init creates: GENERATED_PASSWORD_LENGTH characters drawn evenly
- * from GENERATED_PASSWORD_ALPHABET (a byte that would favour the first letters is drawn again).
- * `random` is node:crypto's randomBytes in production. Never shown, never logged: it goes to
- * MariaDB on the client's stdin and into the API configuration files, nowhere else.
+ * from GENERATED_PASSWORD_ALPHABET, drawn again whole until it holds one of every class (every
+ * password that does is as likely as any other). `random` is node:crypto's randomBytes in
+ * production. Never shown, never logged.
  */
 export function generatedPassword(random: (count: number) => Uint8Array): string {
-  const size = GENERATED_PASSWORD_ALPHABET.length;
-  const even = 256 - (256 % size);
-  let password = '';
-  for (let round = 0; password.length < GENERATED_PASSWORD_LENGTH; round += 1) {
-    if (round >= 64) throw new ApiConfigRefused('the generated password', 'the random source gave no usable byte');
-    for (const byte of random(2 * GENERATED_PASSWORD_LENGTH)) {
-      if (byte < even && password.length < GENERATED_PASSWORD_LENGTH) password += GENERATED_PASSWORD_ALPHABET[byte % size];
-    }
+  for (let draw = 0; draw < GENERATED_PASSWORD_DRAWS; draw += 1) {
+    const password = drawPassword(random);
+    if (passwordFits(password)) return checkValue('the generated password', 'secret', password);
   }
-  return checkValue('the generated password', 'secret', password);
+  throw new ApiConfigRefused('the generated password', 'the random source gave no usable byte');
 }
 
 /** The account one API configuration file already holds, and where that file says MariaDB is. */

@@ -207,10 +207,18 @@ export const MARIADB_GRANTS_STATEMENT = 'SHOW GRANTS';
 /** The other statement the door sends: the databases the connected account can see. */
 export const MARIADB_DATABASES_STATEMENT = 'SHOW DATABASES';
 /**
- * The third fixed statement, asked only as the administrator: the accounts MariaDB holds at the
- * host part a socket connection comes from. Names only (no password hash is selected).
+ * The third fixed statement, asked only as the administrator: EVERY account MariaDB holds, with
+ * its host part (review d85c7665e6 F1: read at 'localhost' only, an existing `<entity>_ro`@'%' was
+ * "absent", and the account init then created at 'localhost' shadowed it — the old password was
+ * refused through the socket, measured). Names and host parts only: no password hash is selected.
  */
-export const MARIADB_LOCAL_ACCOUNTS_STATEMENT = "SELECT User FROM mysql.user WHERE Host = 'localhost'";
+export const MARIADB_ACCOUNTS_STATEMENT = 'SELECT User, Host FROM mysql.user';
+/**
+ * A host part init may write between single quotes in a statement: a name, an address, or a
+ * pattern of them (`%`, `_`). An account at any other host part (a netmask, a quote) exists, but
+ * init cannot name it: by hand.
+ */
+export const MARIADB_HOST_PART = /^[A-Za-z0-9._%:-]{1,253}$/;
 /** The host part of the account init creates: MariaDB sees a connection through its socket file as coming from localhost. */
 export const MARIADB_LOCAL_HOST = 'localhost';
 /**
@@ -283,14 +291,23 @@ export interface GrantsRequest {
  * administrator). The statements are built by the door from these values alone (src/exec.ts
  * adminProvisionStatements) — each database created if it is missing, the account as `account`
  * says, `GRANT SELECT` on each named database and nothing else — and reach the client on its
- * STDIN: the password is never in argv, the environment, a file or a log.
+ * STDIN: THIS door puts the password in no argv, no environment, no file and no log. (The proof
+ * that follows it — init/act.ts connects AS the account through mariadbShowGrants — holds the
+ * password as that door does: in its one-use 0600 option file under root's 0700 /run directory,
+ * removed before it returns.)
  */
 export interface AdminProvisionRequest {
   readonly socket: string;
   /** Each under DATABASE_NAME; at least one, none twice. */
   readonly databases: readonly string[];
-  /** The account, at MARIADB_LOCAL_HOST. */
   readonly user: string;
+  /**
+   * The host parts of the account the statements name (each under MARIADB_HOST_PART, at least
+   * one, none twice). `create`: exactly MARIADB_LOCAL_HOST — init creates an account nowhere
+   * else. `keep` / `reset`: every host part the account ALREADY has in MariaDB, so that no
+   * second row is made beside an existing one.
+   */
+  readonly hosts: readonly string[];
   /**
    * `create`: CREATE USER IF NOT EXISTS with `password`. `reset`: the same, then ALTER USER — an
    * account that exists gets `password` (the operator typed yes to exactly that). `keep`: no
@@ -366,7 +383,7 @@ export interface InitExec {
   mariadbAdminDatabases(socket: string): ExecResult;
   /** `SHOW GRANTS` the same way: what the account init reaches MariaDB as may do (is it the administrator?). */
   mariadbAdminGrants(socket: string): ExecResult;
-  /** MARIADB_LOCAL_ACCOUNTS_STATEMENT the same way: the names of the accounts at 'localhost'. */
+  /** MARIADB_ACCOUNTS_STATEMENT the same way: every account's name and host part. */
   mariadbAdminAccounts(socket: string): ExecResult;
   /**
    * THE ONE DOOR THAT CHANGES MARIADB (AdminProvisionRequest; init/act.ts is the only caller):

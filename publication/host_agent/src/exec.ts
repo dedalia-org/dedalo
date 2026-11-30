@@ -57,13 +57,14 @@ import {
   CANDIDATE_UNIT_PATTERNS,
   DATABASE_CREATE_OPTIONS,
   DATABASE_NAME,
+  MARIADB_ACCOUNTS_STATEMENT,
   MARIADB_CLIENT_CANDIDATES,
   MARIADB_CONNECT_SECONDS,
   MARIADB_DATABASES_STATEMENT,
   MARIADB_DOOR_GRAMMARS,
   MARIADB_GRANTS_STATEMENT,
   MARIADB_GRANTS_TIMEOUT_MS,
-  MARIADB_LOCAL_ACCOUNTS_STATEMENT,
+  MARIADB_HOST_PART,
   MARIADB_LOCAL_HOST,
   MARIADB_OPTION_FILE,
   MARIADB_OPTION_STALE_MS,
@@ -1006,8 +1007,9 @@ function adminOptionFile(socket: string): string {
  * THE STATEMENTS mariadbAdminProvision SENDS, from the request's values alone — the whole text of
  * what init changes in MariaDB:
  *   - `CREATE DATABASE IF NOT EXISTS` for each named database (one that exists is left as it is);
- *   - the account at 'localhost' as `account` says: created if it is missing (`create`), created
- *     and then given `password` (`reset`), or not named in any password statement (`keep`);
+ *   - the account, at each of `hosts`, as `account` says: created if it is missing (`create`: at
+ *     'localhost' only), created and then given `password` (`reset`), or not named in any
+ *     password statement (`keep`);
  *   - `GRANT SELECT` on each named database — SELECT and nothing else, on those and nothing else.
  *     A `_` in a name is written `\_`: in a database-level GRANT a bare `_` matches any character.
  * Every value passed its grammar first: a database name or an account holds no backtick, quote or
@@ -1016,12 +1018,31 @@ function adminOptionFile(socket: string): string {
 export function adminProvisionStatements(request: AdminProvisionRequest): string[] {
   const user = grantsValue('user', request.user);
   const databases = provisionDatabases(request.databases);
-  const account = `'${user}'@'${MARIADB_LOCAL_HOST}'`;
+  const accounts = provisionHosts(request).map(host => `'${user}'@'${host}'`);
   return [
     ...databases.map(name => `CREATE DATABASE IF NOT EXISTS \`${name}\` ${DATABASE_CREATE_OPTIONS};`),
-    ...accountStatements(request, account),
-    ...databases.map(name => `GRANT SELECT ON \`${name.replace(/_/g, '\\_')}\`.* TO ${account};`),
+    ...accounts.flatMap(account => accountStatements(request, account)),
+    ...accounts.flatMap(account => databases.map(name => `GRANT SELECT ON \`${name.replace(/_/g, '\\_')}\`.* TO ${account};`)),
   ];
+}
+
+/**
+ * The host parts the statements name, each under MARIADB_HOST_PART: at least one, none twice —
+ * and for `create` 'localhost' alone (init creates an account nowhere else).
+ */
+function provisionHosts(request: AdminProvisionRequest): readonly string[] {
+  const hosts = hostParts(request.hosts);
+  const onlyLocal = hosts.length === 1 && hosts[0] === MARIADB_LOCAL_HOST;
+  if (request.account === 'create' && !onlyLocal) throw new Error(`exec: an account is created at '${MARIADB_LOCAL_HOST}' and nowhere else`);
+  return hosts;
+}
+
+/** Host parts as a statement may name them: a list of at least one, each under MARIADB_HOST_PART, none twice. */
+function hostParts(hosts: unknown): readonly string[] {
+  if (!Array.isArray(hosts) || hosts.length === 0) throw new Error('exec: the MariaDB door needs the host part of the account');
+  if (hosts.some(host => typeof host !== 'string' || !MARIADB_HOST_PART.test(host))) throw new Error('exec: a MariaDB host part is outside its grammar');
+  if (new Set(hosts).size !== hosts.length) throw new Error('exec: a MariaDB host part is named twice');
+  return hosts as readonly string[];
 }
 
 /** The request's database names, each under DATABASE_NAME: at least one, none twice. */
@@ -1178,7 +1199,7 @@ export function initExec(spawner: SyncSpawner = provisionSpawner, probe: ExecPro
     mariadbShowDatabases: (request: GrantsRequest) => askMariadb(grantsOptionFile(request), MARIADB_DATABASES_STATEMENT),
     mariadbAdminDatabases: (socket: string) => askMariadb(adminOptionFile(socket), MARIADB_DATABASES_STATEMENT),
     mariadbAdminGrants: (socket: string) => askMariadb(adminOptionFile(socket), MARIADB_GRANTS_STATEMENT),
-    mariadbAdminAccounts: (socket: string) => askMariadb(adminOptionFile(socket), MARIADB_LOCAL_ACCOUNTS_STATEMENT),
+    mariadbAdminAccounts: (socket: string) => askMariadb(adminOptionFile(socket), MARIADB_ACCOUNTS_STATEMENT),
     mariadbAdminProvision: provisionMariadb,
     accessAs: (request: AccessRequest) => run(accessAsArgv(request)),
     sweepMariadbOptionDirs(): readonly string[] {

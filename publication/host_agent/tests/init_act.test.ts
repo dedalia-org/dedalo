@@ -787,6 +787,73 @@ describe('the declaration (§5.6), apply (§5.7), B4/B5', () => {
   });
 });
 
+describe('the MariaDB account step (api_config.database_account): only what the plan showed is ever sent', () => {
+  const SOCKET = '/run/mysqld/mysqld.sock';
+  const GENERATED = 'Aa0-generated-by-a-gate-0123456789ABCDEF';
+  const PLANNED = { kind: 'mariadb_account' as const, socket: SOCKET, account: 'create' as const, user: 'test_ro', hosts: ['localhost'] };
+  const SETTLED = { socket: SOCKET, databases: ['web_db'], user: 'test_ro', hosts: ['localhost'], account: 'create' as const, password: GENERATED };
+  const step = (action: InitAction = PLANNED): Item => item(action, 'change', 'api_config.database_account');
+  function world(provision: unknown): World & { settled: World['ctx'] } {
+    const w = makeWorld({ secrets: false });
+    w.host.mariadbModel = { databases: new Set(), accounts: new Map() };
+    const settled = provision === undefined ? w.ctx : { ...w.ctx, secrets: { provision: provision as typeof SETTLED } };
+    return Object.assign(w, { settled });
+  }
+
+  test('settled as planned: sent, proved, journaled by name', () => {
+    const w = world(SETTLED);
+    expect(executeItems([step()], w.settled).exit).toBe(0);
+    expect(w.host.adminProvisionCalls).toEqual([SETTLED]);
+    expect(w.host.mariadbModel?.accounts.get('test_ro')?.password).toBe(GENERATED);
+    expect(w.journalText()).not.toContain(GENERATED);
+  });
+
+  test('nothing settled (no conversation ran): refused, nothing sent', () => {
+    const w = world(undefined);
+    const report = executeItems([step()], w.settled);
+    expect([report.exit, report.outcomes[0]?.detail]).toEqual([3, 'the MariaDB account was not settled before the first change (this step needs the answers given on a terminal)']);
+    expect(w.host.adminProvisionCalls).toEqual([]);
+  });
+
+  test('MUTATION: what was settled differs from what the plan showed — another socket, act, account or host part: refused, NOTHING sent to MariaDB', () => {
+    const differing = [
+      { ...SETTLED, socket: '/var/lib/mysql/mysql.sock' },
+      // The plan showed "create"; a settled "reset" would change a password nobody confirmed.
+      { ...SETTLED, account: 'reset' as const },
+      { ...SETTLED, user: 'other_ro' },
+      { ...SETTLED, account: 'keep' as const, password: null, hosts: ['%'] },
+      { ...SETTLED, hosts: ['localhost', '%'] },
+    ];
+    for (const provision of differing) {
+      const w = world(provision);
+      w.host.mariadbModel?.accounts.set('other_ro', { password: 'somebodys-own-password', grants: new Set() });
+      const report = executeItems([step()], w.settled);
+      expect(report.exit, JSON.stringify(provision)).toBe(3);
+      expect(report.outcomes[0]?.detail).toBe('what was settled for the MariaDB account is not what the plan showed; nothing was sent to MariaDB');
+      expect(w.host.adminProvisionCalls).toEqual([]);
+      expect(w.host.mariadbModel?.databases.size).toBe(0);
+    }
+  });
+
+  test('why the door did not do it, by what it may say: no client, no answer in time, MariaDB\'s number — and the next run is told it can go on by hand', () => {
+    const cases: [number, string, string][] = [
+      [127, '', 'this server has no MariaDB command-line client'],
+      [124, '', 'MariaDB did not answer in time'],
+      [1, 'ERROR 1819 at line 2', 'MariaDB answered ERROR 1819 at line 2'],
+      [1, '', 'the MariaDB client ended with exit 1'],
+    ];
+    for (const [code, stderr, said] of cases) {
+      const w = world(SETTLED);
+      w.host.adminProvisionRefusal = { code, stdout: '', stderr };
+      const report = executeItems([step()], w.settled);
+      expect(report.exit).toBe(4);
+      expect(report.outcomes[0]?.detail).toBe(`init could not create the databases and the account test_ro in MariaDB: ${said}. The API configuration was not written. Run init again: it offers to go on by hand`);
+      const failed = decodeJournal(w.journalText()).records.at(-1);
+      expect([failed?.phase, failed?.detail.exit]).toEqual(['failed', code]);
+    }
+  });
+});
+
 describe('API config (§5.8)', () => {
   const v2Path = `${HOME}/dedalo/publication_api/v2/shared/v2.env`;
   const v1Path = `${HOME}/dedalo/publication_api/v1/shared/server_config_api.php`;

@@ -164,9 +164,16 @@ export function keptAccountFact(user: string): string {
 	return `  The MariaDB account ${user} already exists and keeps its password, as you chose: init only gives it the right to read (SELECT) the databases named above where it lacks it, and creates a named database that is missing`;
 }
 
-/** Said INSTEAD of asking: an API configuration file already on this server holds the account, and MariaDB accepts it. */
-export function reusedAccountFact(user: string, from: 'v2' | 'v1'): string {
-	return `  The MariaDB account is ${user}, with the password API ${from}'s configuration file on this server already holds (not asked): MariaDB accepts it`;
+/**
+ * Said INSTEAD of asking: an API configuration file already on this server holds the account, and
+ * MariaDB accepts it. `grants`: init is MariaDB's administrator and gives the account what the
+ * file about to be written needs.
+ */
+export function reusedAccountFact(user: string, from: 'v2' | 'v1', grants = false): string {
+	const fact = `  The MariaDB account is ${user}, with the password API ${from}'s configuration file on this server already holds (not asked): MariaDB accepts it`;
+	return grants
+		? `${fact}. init gives it the right to read (SELECT) the databases named above where it lacks it, and creates a named database that is missing`
+		: fact;
 }
 
 /** Why init does not create the account itself on this server — said before the by-hand questions. */

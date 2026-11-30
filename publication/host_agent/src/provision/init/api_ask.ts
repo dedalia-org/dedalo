@@ -85,20 +85,27 @@ export interface ApiNeed {
  *     yes): neither its name nor a password is asked;
  *   - `keep` — `user` exists and keeps its password: only that password is asked;
  *   - `reuse` — an API configuration file already on this server holds `user` and a password
- *     MariaDB accepts: nothing is asked;
+ *     MariaDB accepts: nothing is asked. `hosts` (not null): init is MariaDB's administrator, and
+ *     gives that account what the file about to be written needs (a database, its SELECT);
  *   - `ask` — the by-hand path (init cannot be MariaDB's administrator here, or MariaDB is
  *     reached over the network): the name and the password are asked, the statements shown;
  *     `reason` says why, when there is one to give.
+ * `hosts`: the host parts the statements name (exec_contract.ts AdminProvisionRequest).
  * Every mode but `ask` is only ever planned for a MariaDB reached through the local socket file.
  */
 export type AccountPlan =
 	| { readonly mode: 'ask'; readonly reason: string | null }
-	| { readonly mode: 'create' | 'reset' | 'keep'; readonly user: string }
+	| {
+			readonly mode: 'create' | 'reset' | 'keep';
+			readonly user: string;
+			readonly hosts: readonly string[];
+	  }
 	| {
 			readonly mode: 'reuse';
 			readonly user: string;
 			readonly password: string;
 			readonly from: 'v2' | 'v1';
+			readonly hosts: readonly string[] | null;
 	  };
 
 export interface ApiTyped {
@@ -204,13 +211,19 @@ async function v1Socket(ask: Asker, found: string | null): Promise<Connection> {
 	return { socket, host: 'localhost', port: DEFAULT_PORT };
 }
 
-/** The comma list as typed, each name checked (a refusal names its position, never the value). */
+/**
+ * The comma list as typed, each name checked (a refusal names its position, never the value) and
+ * none twice — the draft's own rule (api_config.ts databaseNamesProblem): a repeated name reached
+ * the door, which threw, and the run journaled a failure for a slip of the keyboard.
+ */
 function namesOf(typed: string): string[] {
 	const names = typed
 		.split(',')
 		.map((name) => name.trim())
 		.filter((name) => name !== '');
 	for (const [index, name] of names.entries()) checkValue(`DB_NAMES[${index}]`, 'db', name);
+	if (new Set(names).size !== names.length)
+		throw new ApiConfigRefused('DB_NAMES', 'names a database twice');
 	return names;
 }
 
@@ -383,7 +396,25 @@ function plannedSocket(reached: Reached): string {
 	return socket;
 }
 
-/** The password of a planned account, and what init is to send MariaDB for it (nothing for `reuse`). */
+/**
+ * The password typed for an account that keeps its own. It is about to be written into the API
+ * configuration files, so it must be one they can carry: said ONCE, here, with the way out —
+ * not twice, once per file, as "the typed value was refused".
+ */
+async function keptPassword(ask: Asker, user: string): Promise<string> {
+	const typed = await ask.secret(API_QUESTIONS.v2.existingPassword);
+	try {
+		return checkValue('the password', 'secret', typed);
+	} catch (error) {
+		if (!(error instanceof ApiConfigRefused)) throw error;
+		throw new ApiConfigRefused(
+			`the password of ${user}`,
+			`the API configuration files cannot carry it (${error.message.replace(/^api config: the password: /, '')}). Run init again and give the account a new password instead: init generates one the files can carry`,
+		);
+	}
+}
+
+/** The password of a planned account, and what init is to send MariaDB for it (nothing for a `reuse` that grants nothing). */
 async function plannedPassword(
 	ask: Asker,
 	need: ApiNeed,
@@ -391,17 +422,20 @@ async function plannedPassword(
 	request: Pick<AdminProvisionRequest, 'socket' | 'databases' | 'user'>,
 ): Promise<{ readonly password: string; readonly provision?: AdminProvisionRequest }> {
 	if (plan.mode === 'reuse') {
-		ask.say([reusedAccountFact(plan.user, plan.from)]);
-		return { password: plan.password };
+		ask.say([reusedAccountFact(plan.user, plan.from, plan.hosts !== null)]);
+		if (plan.hosts === null) return { password: plan.password };
+		const provision = { ...request, hosts: plan.hosts, account: 'keep' as const, password: null };
+		return { password: plan.password, provision };
 	}
+	const named = { ...request, hosts: plan.hosts };
 	if (plan.mode === 'keep') {
 		ask.say([keptAccountFact(plan.user)]);
-		const password = await ask.secret(API_QUESTIONS.v2.existingPassword);
-		return { password, provision: { ...request, account: 'keep', password: null } };
+		const password = await keptPassword(ask, plan.user);
+		return { password, provision: { ...named, account: 'keep', password: null } };
 	}
 	ask.say([createdAccountFact(plan.user, plan.mode)]);
 	const password = need.generate === undefined ? UNGENERATED_PASSWORD : need.generate();
-	return { password, provision: { ...request, account: plan.mode, password } };
+	return { password, provision: { ...named, account: plan.mode, password } };
 }
 
 /**

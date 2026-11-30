@@ -792,7 +792,11 @@ export class FakeInitHost extends FakeHost implements InitIo {
    * With a model, EVERY MariaDB door answers from it, and mariadbAdminProvision changes it by
    * reading the statements the real door would send (src/exec.ts adminProvisionStatements).
    */
-  mariadbModel: { readonly databases: Set<string>; readonly accounts: Map<string, { password: string; readonly grants: Set<string> }> } | null = null;
+  mariadbModel: { readonly databases: Set<string>; readonly accounts: Map<string, { password: string; readonly grants: Set<string>; readonly host?: string }> } | null = null;
+  /** With a model: root is its administrator through the socket file. false = the accounts answer as the model says, but root is not let in. */
+  rootLetIn = true;
+  /** A password rule this MariaDB enforces (simple_password_check): a password it refuses is ERROR 1819. */
+  passwordRule: RegExp | null = null;
   /** Every request the provisioning door was given, and every statement it would have sent on stdin. */
   readonly adminProvisionCalls: AdminProvisionRequest[] = [];
   readonly adminStatements: string[] = [];
@@ -991,7 +995,8 @@ export class FakeInitHost extends FakeHost implements InitIo {
         if (this.mariadbModel === null) return this.grantsResult;
         const account = this.modelAccount(request);
         if (account === null) return { code: 1, stdout: '', stderr: "ERROR 1045 (28000): Access denied for user 'x'@'localhost' (using password: YES)" };
-        const lines = [`GRANT USAGE ON *.* TO \`${request.user}\`@\`localhost\` IDENTIFIED BY PASSWORD '*0000'`, ...[...account.grants].map(name => `GRANT SELECT ON \`${name.replace(/_/g, '\\\\_')}\`.* TO \`${request.user}\`@\`localhost\``)];
+        const at = `\`${request.user}\`@\`${account.host ?? 'localhost'}\``;
+        const lines = [`GRANT USAGE ON *.* TO ${at} IDENTIFIED BY PASSWORD '*0000'`, ...[...account.grants].map(name => `GRANT SELECT ON \`${name.replace(/_/g, '\\\\_')}\`.* TO ${at}`)];
         return { code: 0, stdout: `${lines.join('\n')}\n`, stderr: '' };
       },
       mariadbShowDatabases: request => {
@@ -1004,13 +1009,15 @@ export class FakeInitHost extends FakeHost implements InitIo {
       },
       mariadbAdminGrants: socket => {
         this.calls.push(`admin grants ${socket}`);
-        if (this.mariadbModel === null) return this.adminDatabasesResult;
+        if (this.mariadbModel === null || !this.rootLetIn) return this.adminDatabasesResult;
         return { code: 0, stdout: "GRANT ALL PRIVILEGES ON *.* TO `root`@`localhost` IDENTIFIED VIA mysql_native_password USING 'invalid' OR unix_socket WITH GRANT OPTION\nGRANT PROXY ON ''@'%' TO 'root'@'localhost' WITH GRANT OPTION\n", stderr: '' };
       },
       mariadbAdminAccounts: socket => {
         this.calls.push(`admin accounts ${socket}`);
-        if (this.mariadbModel === null) return this.adminDatabasesResult;
-        return { code: 0, stdout: `${['mariadb.sys', 'root', ...this.mariadbModel.accounts.keys()].join('\n')}\n`, stderr: '' };
+        if (this.mariadbModel === null || !this.rootLetIn) return this.adminDatabasesResult;
+        // `SELECT User, Host`, as the client's batch mode prints it: one row a line, tab-separated — every host part.
+        const rows = [...this.mariadbModel.accounts].map(([user, account]) => `${user}\t${account.host ?? 'localhost'}`);
+        return { code: 0, stdout: `${['mariadb.sys\tlocalhost', 'root\tlocalhost', ...rows].join('\n')}\n`, stderr: '' };
       },
       mariadbAdminProvision: request => {
         // The real door's own judgement and its own statements (it throws on a value outside its grammar).
@@ -1020,8 +1027,12 @@ export class FakeInitHost extends FakeHost implements InitIo {
         this.adminProvisionCalls.push(request);
         this.adminStatements.push(...statements);
         if (this.adminProvisionRefusal !== null) return this.adminProvisionRefusal;
-        if (this.mariadbModel === null) return { code: 1, stdout: '', stderr: 'ERROR 1698' };
-        for (const statement of statements) this.applyStatement(statement);
+        if (this.mariadbModel === null || !this.rootLetIn) return { code: 1, stdout: '', stderr: 'ERROR 1698' };
+        // As the client does: it stops at the first statement MariaDB refuses, and says its number and line.
+        for (const [index, statement] of statements.entries()) {
+          const refused = this.applyStatement(statement);
+          if (refused !== null) return { code: 1, stdout: '', stderr: `ERROR ${refused} at line ${index + 1}` };
+        }
         return { code: 0, stdout: '', stderr: '' };
       },
       accessAs: request => {
@@ -1034,46 +1045,60 @@ export class FakeInitHost extends FakeHost implements InitIo {
       mariadbAdminDatabases: socket => {
         this.calls.push(`admin databases ${socket}`);
         this.adminDatabasesCalls.push(socket);
-        if (this.mariadbModel === null) return this.adminDatabasesResult;
+        if (this.mariadbModel === null || !this.rootLetIn) return this.adminDatabasesResult;
         return { code: 0, stdout: `${['information_schema', 'mysql', ...this.mariadbModel.databases].join('\n')}\n`, stderr: '' };
       },
     };
   }
 
   /** The model's account a request connects as, when its password is the account's; else null (MariaDB's 1045). */
-  private modelAccount(request: GrantsRequest): { password: string; readonly grants: Set<string> } | null {
+  private modelAccount(request: GrantsRequest): { password: string; readonly grants: Set<string>; readonly host?: string } | null {
     const account = this.mariadbModel?.accounts.get(request.user);
     return account === undefined || account.password !== request.password ? null : account;
   }
 
+  /** The model's row for `user`@`host`, or undefined (MariaDB keeps the same name at two host parts apart). */
+  private modelRow(user: string, host: string): { password: string; readonly grants: Set<string>; readonly host?: string } | undefined {
+    const account = this.mariadbModel?.accounts.get(user);
+    return account !== undefined && (account.host ?? 'localhost') === host ? account : undefined;
+  }
+
   /**
    * One statement of the provisioning door, applied to the model as MariaDB would: the four shapes
-   * the door sends and no other (a statement of another shape is a gate failure, thrown).
+   * the door sends and no other (a statement of another shape is a gate failure, thrown). Returns
+   * MariaDB's error number when it refuses the statement, else null.
    */
-  private applyStatement(statement: string): void {
+  private applyStatement(statement: string): number | null {
     const model = this.mariadbModel;
-    if (model === null) return;
+    if (model === null) return null;
     const create = /^CREATE DATABASE IF NOT EXISTS `([^`]+)` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;$/.exec(statement);
-    if (create !== null) return void model.databases.add(create[1] as string);
-    const user = /^CREATE USER IF NOT EXISTS '([^']+)'@'localhost' IDENTIFIED BY '([^']+)';$/.exec(statement);
+    if (create !== null) {
+      model.databases.add(create[1] as string);
+      return null;
+    }
+    const user = /^CREATE USER IF NOT EXISTS '([^']+)'@'([^']+)' IDENTIFIED BY '([^']+)';$/.exec(statement);
     if (user !== null) {
-      // IF NOT EXISTS: an account that exists keeps its password.
-      if (!model.accounts.has(user[1] as string)) model.accounts.set(user[1] as string, { password: user[2] as string, grants: new Set() });
-      return;
+      // IF NOT EXISTS: an account that exists keeps its password. A new row beside the same name at another host part is a gate failure.
+      if (this.modelRow(user[1] as string, user[2] as string) !== undefined) return null;
+      if (model.accounts.has(user[1] as string)) throw new Error('fake MariaDB: a second row for an account that exists at another host part (it would shadow it)');
+      if (this.passwordRule !== null && !this.passwordRule.test(user[3] as string)) return 1819;
+      model.accounts.set(user[1] as string, { password: user[3] as string, grants: new Set(), host: user[2] as string });
+      return null;
     }
-    const alter = /^ALTER USER '([^']+)'@'localhost' IDENTIFIED BY '([^']+)';$/.exec(statement);
+    const alter = /^ALTER USER '([^']+)'@'([^']+)' IDENTIFIED BY '([^']+)';$/.exec(statement);
     if (alter !== null) {
-      const account = model.accounts.get(alter[1] as string);
-      if (account === undefined) throw new Error('fake MariaDB: ALTER USER of an account that does not exist');
-      account.password = alter[2] as string;
-      return;
+      const account = this.modelRow(alter[1] as string, alter[2] as string);
+      if (account === undefined) return 1396;
+      if (this.passwordRule !== null && !this.passwordRule.test(alter[3] as string)) return 1819;
+      account.password = alter[3] as string;
+      return null;
     }
-    const grant = /^GRANT SELECT ON `([^`]+)`\.\* TO '([^']+)'@'localhost';$/.exec(statement);
+    const grant = /^GRANT SELECT ON `([^`]+)`\.\* TO '([^']+)'@'([^']+)';$/.exec(statement);
     if (grant !== null) {
-      const account = model.accounts.get(grant[2] as string);
-      if (account === undefined) throw new Error('fake MariaDB: GRANT to an account that does not exist');
+      const account = this.modelRow(grant[2] as string, grant[3] as string);
+      if (account === undefined) return 1133;
       account.grants.add((grant[1] as string).replace(/\\_/g, '_'));
-      return;
+      return null;
     }
     throw new Error(`fake MariaDB: a statement of a shape the door must never send (${statement.split(' ').slice(0, 2).join(' ')} …)`);
   }

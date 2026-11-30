@@ -472,22 +472,34 @@ already guarded by one fact, and deleting v1 deletes those branches.
   server's MariaDB through its socket file — `facts.mariadb.admin`, three read-only questions
   judged by `init/grants.ts judgeAdmin` — the item `api_config.database_account` creates each
   named database that is missing, the READ-ONLY account `<entity>_ro` at `'localhost'` with a
-  password init generates (`init/api_config.ts generatedPassword`: 40 letters and digits from
-  `node:crypto`), and `GRANT SELECT` on those databases and nothing else; it then connects AS
-  the account before any configuration file is written. Neither the account's name nor a
-  password is asked; the password goes to MariaDB on the client's stdin and into the two API
+  password init generates (`init/api_config.ts generatedPassword`: 40 characters from
+  `node:crypto` holding an upper-case letter, a lower-case one, a digit and one of `-_.+:`, so
+  that a password-rule plugin takes it; those signs mean nothing to any reader of the two
+  files), and `GRANT SELECT` on those databases and nothing else; it then connects AS the
+  account before any configuration file is written. Neither the account's name nor a password
+  is asked; the password goes to MariaDB on the client's stdin and into the two API
   configuration files (their usual owners and modes), never to the screen, a log or the
-  journal. An account of that name that ALREADY exists is a decision: keep its password (the
+  journal. An account of that name that ALREADY exists — at ANY host part, `'%'` included: a
+  second row at `'localhost'` would shadow it — is a decision: keep its password (the
   recommended answer: only that password is asked, checked against MariaDB first) or give it a
-  new one — the one answer confirmed by typing yes, the only one that sends `ALTER USER`. When
-  the OTHER API's configuration file is already on the server, the account and password it
-  holds are used if MariaDB still accepts them (`run.ts siblingAccount`); init never rewrites a
-  configuration file that exists. **By hand** — as before: a READ-ONLY account of the APIs'
+  new one — the one answer confirmed by typing yes, the only one that sends `ALTER USER`; both
+  name the rows that exist, never a new one. When the OTHER API's configuration file is
+  already on the server, the account it names is the one settled (`run.ts heldAccounts`, the
+  password never leaving run.ts): MariaDB accepts the file's password → nothing is asked and
+  init gives that account what the new file reads (a database, its `SELECT`); MariaDB refuses
+  it → the same keep-or-reset decision. init never rewrites a configuration file that exists.
+  When MariaDB REFUSES init's statements (a password rule, a read-only server), the step's
+  journaled failure carries the client's exit code and what it answered; the next run reads it
+  (`run.ts lastAccountRefusal`) and the item becomes a decision that recommends **by hand**
+  (init sends nothing and asks the account as below) beside "try again" — the same failing
+  act is never simply repeated. **By hand** — as before: a READ-ONLY account of the APIs'
   own is asked once for both APIs, with why and its `CREATE USER` / `GRANT SELECT` statements
   (`init/api_questions.ts`, `init/api_ask.ts`) — whenever init is not that administrator (no
-  socket file, no client, root asks for a password, an account that may not create accounts),
-  when v1 reaches MariaDB over the network, or when the derived name is not an account name;
-  the plan and the conversation say which. init never revokes: a wider grant is reported by
+  socket file, no client, root asks for a password, privileges init cannot confirm), when v1
+  reaches MariaDB over the network, when the account exists at a host part init cannot write,
+  or when the derived name is not an account name; the plan and the conversation say which.
+  With the other API already configured and init not the administrator, that file's account
+  is used when MariaDB accepts it, else asked. init never revokes: a wider grant is reported by
   the last screen's check. The draft-only blocks (`work`, `databases`)
   are kept in init's journal (`draft.kept`, `init/draft_kept.ts`) for a re-run without
   `--draft`. Gates: `test/unit/publication_host_databases_native.test.ts`,
@@ -1021,32 +1033,42 @@ Both only read, neither changes the run's exit code, and nothing they send leave
 - `mariadbAdminGrants`, `mariadbAdminAccounts` and `mariadbAdminProvision` (owner decision
   2026-11-30: init creates the databases and the APIs' account itself). The first two are
   read-only and use the administrator's option file of `mariadbAdminDatabases` (the socket and
-  `protocol=socket`, nothing else): `--execute='SHOW GRANTS'` and `--execute="SELECT User FROM
-  mysql.user WHERE Host = 'localhost'"` (names only, no hash). With `mariadbAdminDatabases`
-  they are what `observe.ts` asks of a MariaDB whose socket file it found; `judgeAdmin` calls
-  init the administrator only when all three answered and the account holds `ALL PRIVILEGES ON
-  *.*` WITH GRANT OPTION — known before the first statement, never learned from a failed one.
+  `protocol=socket`, nothing else): `--execute='SHOW GRANTS'` and `--execute='SELECT User,
+  Host FROM mysql.user'` — EVERY account with its host part, names only, no hash (read at
+  `'localhost'` alone, an existing `<entity>_ro`@`'%'` was "absent" and the account init then
+  created shadowed it: its old password was refused through the socket, measured). With
+  `mariadbAdminDatabases` they are what `observe.ts` asks of a MariaDB whose socket file it
+  found; `judgeAdmin` calls init the administrator only when all three answered and the
+  account holds, on `*.*` WITH GRANT OPTION, `ALL PRIVILEGES` or at least `SELECT`, `CREATE`
+  and `CREATE USER` (a MariaDB not upgraded since an old release lists them one by one) —
+  known before the first statement, never learned from a failed one.
   `mariadbAdminProvision(request)` is THE ONE DOOR THAT CHANGES MARIADB, and `init/act.ts` its
   only caller. The same client and option file, argv `<client> --defaults-file=<file> --batch
   --skip-column-names --connect-timeout=5` with NO `--execute`: the statements reach the client
-  on its STDIN, so the password is in no argv, no environment and no file. They are built by
-  the door from the request alone (`src/exec.ts adminProvisionStatements`), each value under
-  its grammar first (`DATABASE_NAME`, the account and secret grammars of
-  `MARIADB_DOOR_GRAMMARS`), names between backticks, the account and password between single
-  quotes: ``CREATE DATABASE IF NOT EXISTS `db` CHARACTER SET utf8mb4 COLLATE
-  utf8mb4_unicode_ci`` per database (the character set and collation the work system's
-  publication gives its tables; the by-hand statement init prints is the same one); `CREATE
-  USER IF NOT EXISTS '<user>'@'localhost' IDENTIFIED BY '<password>'` (`create`, `reset`);
-  `ALTER USER … IDENTIFIED BY …` (`reset` only: an existing account's password changes on
-  the typed answer and on no other path); no statement naming a password (`keep`); ``GRANT
-  SELECT ON `db`.* TO '<user>'@'localhost'`` per database, a `_` written `\_`. Nothing
-  wider exists in the door: no `*.*`, no other privilege, no other host part, no `REVOKE`. The
-  client stops at the first statement MariaDB refuses; ITS STDERR NEVER COMES BACK AS IT CAME —
-  on an error the client prints the statement it was running, password included — only `ERROR
-  <number> at line <n>`. Measured against MariaDB 12.2 with a `unix_socket` administrator
-  (2026-11-30): the statements, `IF NOT EXISTS` leaving an existing password alone, the
-  account refused a `CREATE TABLE` in a database it reads. Gate:
-  `publication/host_agent/tests/init_database_account.test.ts`.
+  on its STDIN, so THIS door puts the password in no argv, no environment and no file. (The
+  proof that follows it holds the password as `mariadbShowGrants` does, above: in that door's
+  one-use `0600` option file under root's `0700` `/run` directory, removed before it returns.)
+  They are built by the door from the request alone (`src/exec.ts adminProvisionStatements`),
+  each value under its grammar first (`DATABASE_NAME`, the account and secret grammars of
+  `MARIADB_DOOR_GRAMMARS`, `MARIADB_HOST_PART` for a host part), names between backticks, the
+  account, its host part and the password between single quotes: ``CREATE DATABASE IF NOT
+  EXISTS `db` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`` per database (the character
+  set and collation the work system's publication gives its tables; the by-hand statement init
+  prints is the same one); `CREATE USER IF NOT EXISTS '<user>'@'<host>' IDENTIFIED BY
+  '<password>'` (`create`, `reset`); `ALTER USER … IDENTIFIED BY …` (`reset` only: an existing
+  account's password changes on the typed answer and on no other path); no statement naming a
+  password (`keep`); ``GRANT SELECT ON `db`.* TO '<user>'@'<host>'`` per database and host
+  part, a `_` written `\_`. `<host>` is `'localhost'` and nothing else for `create` (the door
+  refuses any other); for `keep` and `reset` it is every host part the account ALREADY has, so
+  that no second row is made beside an existing one. Nothing wider exists in the door: no
+  `*.*`, no other privilege, no `REVOKE`. The client stops at the first statement MariaDB
+  refuses; ITS OUTPUT NEVER COMES BACK AS IT CAME — on an error the client prints the
+  statement it was running, password included — only `ERROR <number> at line <n>` (a timeout
+  or a missing client: the exit code alone). Measured against MariaDB 12.2 with a
+  `unix_socket` administrator (2026-11-30): the statements, `IF NOT EXISTS` leaving an existing
+  password alone, the account refused a `CREATE TABLE` in a database it reads, the generated
+  password taken under `simple_password_check`. Gates:
+  `publication/host_agent/tests/init_admin_door.test.ts`, `tests/init_database_account.test.ts`.
 
 ### 9.4 Artifacts and validators
 

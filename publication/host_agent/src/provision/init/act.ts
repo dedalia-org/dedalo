@@ -694,6 +694,12 @@ function accountAnswers(ctx: ActContext, plan: AdminProvisionRequest, password: 
   return ctx.exec.mariadbShowGrants({ socket: plan.socket, host: MARIADB_LOCAL_HOST, port: String(MARIADB_TCP_PORT), user: plan.user, password }).code === 0;
 }
 
+/** What was settled is what the plan showed and the operator confirmed: the socket, what is done to the account, its name and its host parts. */
+function asPlanned(plan: AdminProvisionRequest, action: Extract<InitAction, { kind: 'mariadb_account' }>): boolean {
+  const same = plan.socket === action.socket && plan.account === action.account && plan.user === action.user;
+  return same && plan.hosts.join(' ') === action.hosts.join(' ');
+}
+
 /** The password typed for an account that keeps its own: the one about to be written into the API files. */
 function typedPassword(ctx: ActContext): string | undefined {
   return ctx.secrets.v2?.password ?? ctx.secrets.v1?.password;
@@ -710,7 +716,7 @@ function settledAccount(ctx: ActContext, action: Extract<InitAction, { kind: 'ma
     throw new StepError('the MariaDB account was not settled before the first change (this step needs the answers given on a terminal)', { refused: true });
   }
   const detail = accountNames(plan);
-  if (plan.socket !== action.socket || plan.account !== action.account) {
+  if (!asPlanned(plan, action)) {
     throw new StepError('what was settled for the MariaDB account is not what the plan showed; nothing was sent to MariaDB', { refused: true, detail });
   }
   const password = plan.password ?? typedPassword(ctx);
@@ -743,7 +749,8 @@ function mariadbAccount(ctx: ActContext, action: Extract<InitAction, { kind: 'ma
   }
   const result = ctx.exec.mariadbAdminProvision(plan);
   if (result.code !== 0) {
-    throw new StepError(`init could not create the databases and the account ${plan.user} in MariaDB: ${provisionRefusal(result)}. The API configuration was not written`, { detail: { ...detail, exit: result.code } });
+    // The sentence is journaled: the next run reads what MariaDB answered from it (run.ts lastAccountRefusal) and offers the by-hand way first.
+    throw new StepError(`init could not create the databases and the account ${plan.user} in MariaDB: ${provisionRefusal(result)}. The API configuration was not written. Run init again: it offers to go on by hand`, { detail: { ...detail, exit: result.code } });
   }
   if (!accountAnswers(ctx, plan, password)) {
     throw new StepError(`MariaDB took the statements but does not let ${plan.user} in with the password init ${kept ? 'was given' : 'gave it'}; the API configuration was not written. Run init again`, { detail });
@@ -877,7 +884,7 @@ function beginDetail(ctx: ActContext, action: InitAction): Record<string, unknow
       return { group: action.group, user: action.user, ...(action.unit === null ? {} : { unit: action.unit }) };
     case 'mariadb_account':
       // The names only: the account and the databases (never the password, never a statement).
-      return { ...accountNames(ctx.secrets.provision), outcome: action.account };
+      return { user: action.user, databases: accountNames(ctx.secrets.provision).databases, outcome: action.account };
     case 'v2_env':
     case 'v1_config':
       return { path: action.path, exists: ctx.lstat(action.path) !== null, temps: [initTempPath(action.path)] };

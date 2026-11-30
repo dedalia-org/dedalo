@@ -18,6 +18,7 @@ import { adminProvisionStatements } from '../src/exec';
 import type { ExecResult } from '../src/provision/exec_contract';
 import {
 	GENERATED_PASSWORD_ALPHABET,
+	GENERATED_PASSWORD_CLASSES,
 	GENERATED_PASSWORD_LENGTH,
 	generatedPassword,
 	readV1Account,
@@ -36,6 +37,7 @@ test('the CREATE DATABASE init prints on the by-hand path is the one its own doo
 		socket: SOCKET,
 		databases: ['web_museum'],
 		user: 'museo_ro',
+		hosts: ['localhost'],
 		account: 'keep',
 		password: null,
 	});
@@ -55,18 +57,48 @@ describe("judgeAdmin: init creates nothing unless it is MariaDB's administrator 
 		throw new Error('asked although an earlier question was not answered');
 	};
 
-	test("root through the socket (MariaDB's own row, as 12.2 prints it): reachable, with the databases and the accounts at localhost", () => {
+	test("root through the socket (MariaDB's own row, as 12.2 prints it): reachable, with the databases and EVERY account at its host part", () => {
 		expect(
 			judgeAdmin({
 				databases: () => ok('information_schema\nmysql\nweb_museum\n'),
 				grants: () => ok(ROOT_GRANT),
-				accounts: () => ok('\nmariadb.sys\nmuseo_ro\nroot\nwith space\n'),
+				// `SELECT User, Host` in batch mode: tab-separated. The anonymous account, a role (no host), a host part with a netmask.
+				accounts: () =>
+					ok(
+						'\tlocalhost\nmariadb.sys\tlocalhost\nmuseo_ro\t%\nmuseo_ro\t10.0.0.%\nroot\tlocalhost\nwith space\tlocalhost\nreader_role\t\nnet_ro\t10.0.0.0/255.0.0.0\n',
+					),
 			}),
 		).toEqual({
 			reachable: true,
 			databases: ['information_schema', 'mysql', 'web_museum'],
-			accounts: ['mariadb.sys', 'museo_ro', 'root'],
+			accounts: [
+				{ user: 'mariadb.sys', host: 'localhost' },
+				// review d85c7665e6 F1: an account at '%' IS an account — read at 'localhost' only, it was "absent".
+				{ user: 'museo_ro', host: '%' },
+				{ user: 'museo_ro', host: '10.0.0.%' },
+				{ user: 'root', host: 'localhost' },
+				// It exists, at a host part init cannot write in a statement: known, never dropped.
+				{ user: 'reader_role', host: null },
+				{ user: 'net_ro', host: null },
+			],
 		});
+	});
+
+	test('an administrator whose privileges are listed one by one (a MariaDB not upgraded since an old release) is one all the same — when they hold what init needs, and the right to grant (review d85c7665e6 F7)', () => {
+		const explicit = (privileges: string, option = ' WITH GRANT OPTION') =>
+			judgeAdmin({
+				databases: () => ok('mysql\n'),
+				grants: () => ok(`GRANT ${privileges} ON *.* TO \`root\`@\`localhost\`${option}\n`),
+				accounts: () => ok('root\tlocalhost\n'),
+			}).reachable;
+		const OLD_ROOT =
+			'SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, RELOAD, SHUTDOWN, PROCESS, FILE, REFERENCES, INDEX, ALTER, SHOW DATABASES, SUPER, CREATE TEMPORARY TABLES, LOCK TABLES, EXECUTE, REPLICATION SLAVE, CREATE VIEW, SHOW VIEW, CREATE ROUTINE, ALTER ROUTINE, CREATE USER, EVENT, TRIGGER, CREATE TABLESPACE';
+		expect(explicit(OLD_ROOT)).toBe(true);
+		expect(explicit('SELECT, CREATE, CREATE USER')).toBe(true);
+		// Each of the three is needed, and so is the right to grant.
+		for (const lacking of ['CREATE, CREATE USER', 'SELECT, CREATE USER', 'SELECT, CREATE'])
+			expect(explicit(lacking), lacking).toBe(false);
+		expect(explicit(OLD_ROOT, '')).toBe(false);
 	});
 
 	test('why not, each cause its own word — and the later questions are not asked', () => {
@@ -146,36 +178,55 @@ describe('generatedPassword', () => {
 		return (count: number): Uint8Array =>
 			Uint8Array.from({ length: count }, () => bytes[at++] ?? 0);
 	};
+	const ones = (count: number) => Array.from({ length: count }, () => 1);
 
-	test('forty characters of letters and digits, inside the secret grammar every reader shares', () => {
+	test('forty characters with an upper-case letter, a lower-case one, a digit and a sign — what a password rule asks for (review d85c7665e6 F2) — inside the secret grammar every reader shares', () => {
 		const seen = new Set<string>();
-		for (let round = 0; round < 50; round += 1) {
+		for (let round = 0; round < 200; round += 1) {
 			const password = generatedPassword((count) => crypto.getRandomValues(new Uint8Array(count)));
-			expect(password).toMatch(/^[A-Za-z0-9]{40}$/);
+			expect(password).toMatch(/^[A-Za-z0-9_.+:-]{40}$/);
+			for (const cls of [/[A-Z]/, /[a-z]/, /[0-9]/, /[-_.+:]/]) expect(password).toMatch(cls);
 			expect(VALUE_GRAMMARS.secret.test(password)).toBe(true);
 			seen.add(password);
 		}
-		expect(seen.size).toBe(50);
+		expect(seen.size).toBe(200);
 		expect([
 			GENERATED_PASSWORD_LENGTH,
 			GENERATED_PASSWORD_ALPHABET.length,
 			new Set(GENERATED_PASSWORD_ALPHABET).size,
-		]).toEqual([40, 62, 62]);
+		]).toEqual([40, 67, 67]);
 	});
 
-	test('it IS the random bytes (never a constant), and a byte that would favour the first letters is drawn again', () => {
-		// 62 symbols: bytes 0-247 map evenly (four each); 248-255 are thrown away, not folded onto A-H.
-		const bytes = [248, 255, 0, 61, 62, 247, ...Array.from({ length: 80 }, () => 1)];
-		expect(generatedPassword(serving(bytes))).toBe(`A9A9${'B'.repeat(36)}`);
-		expect(generatedPassword(serving(Array.from({ length: 80 }, (_, index) => index)))).toBe(
-			GENERATED_PASSWORD_ALPHABET.slice(0, 40),
+	test('the signs mean nothing to any reader of the password: no quote, backslash, dollar, hash, semicolon, equals or space', () => {
+		expect(GENERATED_PASSWORD_CLASSES).toEqual([
+			'ABCDEFGHIJKLMNOPQRSTUVWXYZ',
+			'abcdefghijklmnopqrstuvwxyz',
+			'0123456789',
+			'-_.+:',
+		]);
+		expect(GENERATED_PASSWORD_ALPHABET).not.toMatch(/['"\\$#;=\s`%&|<>(){}[\]*?!~^,/@]/);
+	});
+
+	test('it IS the random bytes (never a constant), and a byte that would favour the first characters is passed over', () => {
+		// 67 characters: bytes 0-200 map evenly (three each); 201-255 are passed over, not folded onto the first 55.
+		const bytes = [201, 255, 0, 26, 52, 62, 67, 200, ...ones(34)];
+		expect(generatedPassword(serving(bytes))).toBe(`Aa0-A:${'B'.repeat(34)}`);
+	});
+
+	test('a draw that lacks a class is thrown away WHOLE and drawn again (never patched: every password that fits stays as likely as any other)', () => {
+		// The first draw (160 bytes) is forty B's — no lower-case letter, digit or sign; the second fits.
+		expect(generatedPassword(serving([...ones(160), 0, 26, 52, 62, ...ones(36)]))).toBe(
+			`Aa0-${'B'.repeat(36)}`,
 		);
 	});
 
-	test('a random source that never gives a usable byte ends in a refusal, not in a loop or a short password', () => {
-		expect(() => generatedPassword((count) => new Uint8Array(count).fill(255))).toThrow(
-			/the random source gave no usable byte/,
-		);
+	test('a random source that never gives a password that fits ends in a refusal, not in a loop, a short password or one without a class', () => {
+		for (const stuck of [255, 6]) {
+			expect(
+				() => generatedPassword((count) => new Uint8Array(count).fill(stuck)),
+				String(stuck),
+			).toThrow(/the random source gave no usable byte/);
+		}
 	});
 });
 

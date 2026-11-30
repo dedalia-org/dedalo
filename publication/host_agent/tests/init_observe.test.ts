@@ -777,12 +777,12 @@ describe('observeHostWide — a local MariaDB (B4: the v1 transport default)', (
     Object.assign(admin.handlers, {
       mariadbAdminDatabases: () => r('information_schema\nmysql\nweb_museum\n'),
       mariadbAdminGrants: () => r("GRANT ALL PRIVILEGES ON *.* TO `root`@`localhost` IDENTIFIED VIA mysql_native_password USING 'invalid' OR unix_socket WITH GRANT OPTION\n"),
-      mariadbAdminAccounts: () => r('mariadb.sys\nmuseum_ro\nroot\n'),
+      mariadbAdminAccounts: () => r('mariadb.sys\tlocalhost\nmuseum_ro\t%\nroot\tlocalhost\n'),
     } satisfies Handlers);
     expect(observeHostWide({ apis: 'v1_and_v2', instance: 'museum_org' }, ports(admin)).mariadb.admin).toEqual({
       reachable: true,
       databases: ['information_schema', 'mysql', 'web_museum'],
-      accounts: ['mariadb.sys', 'museum_ro', 'root'],
+      accounts: [{ user: 'mariadb.sys', host: 'localhost' }, { user: 'museum_ro', host: '%' }, { user: 'root', host: 'localhost' }],
     });
     expect(asked(admin)).toEqual([
       ['mariadbAdminDatabases', '/run/mysqld/mysqld.sock'],
