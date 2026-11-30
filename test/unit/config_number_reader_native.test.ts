@@ -20,7 +20,7 @@
 
 import { afterEach, describe, expect, test } from 'bun:test';
 import { CONFIG_CATALOG } from '../../src/config/catalog/index.ts';
-import { readEnv, seedProcessEnv, unsetProcessEnv } from '../../src/config/env.ts';
+import { seedProcessEnv, unsetProcessEnv } from '../../src/config/env.ts';
 import { readNumber, readString } from '../../src/config/readers.ts';
 
 const seeded: string[] = [];
@@ -70,14 +70,23 @@ describe('a number key reads as a finite number through every reader', () => {
 		const quiet = console.error;
 		console.error = () => {};
 		try {
+			// No skip for a key ../private/.env pins: the seeded process value wins over the file.
+			const exercised: string[] = [];
 			for (const key of numberKeys()) {
-				if (readEnv(key) !== undefined && process.env[key] === undefined) continue; // .env-pinned
+				exercised.push(key);
 				for (const garbage of ['7200   # 2h', '3600s', '12h', '1_000', 'abc']) {
 					seed(key, garbage);
 					const asNumber = readNumber(key);
 					expect([key, garbage, Number.isFinite(asNumber)]).toEqual([key, garbage, true]);
 					expect([key, garbage, Number(readString(key))]).toEqual([key, garbage, asNumber]);
 				}
+			}
+			for (const key of [
+				'SESSION_TTL_SECONDS',
+				'LOGIN_MAX_ATTEMPTS',
+				'PERMISSIONS_CACHE_TTL_SECONDS',
+			]) {
+				expect(exercised).toContain(key);
 			}
 		} finally {
 			console.error = quiet;

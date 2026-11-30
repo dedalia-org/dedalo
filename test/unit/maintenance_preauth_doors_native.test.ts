@@ -104,6 +104,25 @@ describe('RCX-292 — a non-root session keeps its own login and logout under ma
 		expect(getSession(token)).toBe(null);
 	});
 
+	test('the carve-out is PINNED: exactly these four, each reached by a non-root session under maintenance', async () => {
+		expect([...MAINTENANCE_OWN_SESSION_ACTIONS].sort()).toEqual([
+			'dd_utils_api:change_lang',
+			'dd_utils_api:get_login_context',
+			'dd_utils_api:login',
+			'dd_utils_api:quit',
+		]);
+		const options: Record<string, object> = {
+			'dd_utils_api:login': { username: 'zz-no-such-user-5522', auth: 'x' },
+			'dd_utils_api:change_lang': { dedalo_application_lang: 'lg-eng' },
+		};
+		setServerState({ maintenance_mode: true });
+		for (const key of MAINTENANCE_OWN_SESSION_ACTIONS) {
+			const token = createSession(CURATOR_ID, 'zz_curator', false);
+			const code = await codeOf(key, token, options[key] ?? {});
+			expect([key, code === 'auth.maintenance']).toEqual([key, false]);
+		}
+	});
+
 	test('every other action of that session is still refused (start, an authenticated read)', async () => {
 		const token = createSession(CURATOR_ID, 'zz_curator', false);
 		setServerState({ maintenance_mode: true });
