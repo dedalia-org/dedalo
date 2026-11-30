@@ -9,3 +9,7 @@ Bun may run, and removes it when it ends. When a second `install.sh` ran while t
 still installing, the second removed that file as it ended, and the first then failed part-way
 with *Operation not permitted*. Each run now marks that it is using the file, and only the last
 run to end removes it. The run that ends first says it left the file in place.
+The file names each run's own folders, so a second run from another checkout, cache or owner no
+longer replaces them while the first run still installs (the first run's Bun then lost its own
+release, *Operation not permitted*): that second run is now refused and says why. Run it again once
+the first has ended.

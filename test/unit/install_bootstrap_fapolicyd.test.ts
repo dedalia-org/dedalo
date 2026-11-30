@@ -97,12 +97,15 @@ let holds = 0;
  */
 function lib(body: string, path = '/usr/bin:/bin:/usr/sbin:/sbin') {
 	const hold = join(scratch, `hold_${holds++}.lock`);
-	const child = Bun.spawnSync(['sh', '-c', `set -- --lib; . "${INSTALL_SH}"; FAPOLICYD_HOLD_LOCK='${hold}'; ${body}`], {
-		cwd: scratch,
-		env: { PATH: FLOCK_DIR === null ? path : `${FLOCK_DIR}:${path}`, HOME: scratch },
-		stdout: 'pipe',
-		stderr: 'pipe',
-	});
+	const child = Bun.spawnSync(
+		['sh', '-c', `set -- --lib; . "${INSTALL_SH}"; FAPOLICYD_HOLD_LOCK='${hold}'; ${body}`],
+		{
+			cwd: scratch,
+			env: { PATH: FLOCK_DIR === null ? path : `${FLOCK_DIR}:${path}`, HOME: scratch },
+			stdout: 'pipe',
+			stderr: 'pipe',
+		},
+	);
 	return {
 		code: child.exitCode ?? -1,
 		stdout: child.stdout.toString(),
@@ -219,7 +222,10 @@ describe('fapolicyd_gate', () => {
 		const fake = fakeSystemctl(true);
 		const gate = `${ROOTS_ALONE}FAPOLICYD_RULES_DIR='${rules}'; fapolicyd_gate 0 '${cache}' '${tree}' Darwin`;
 		// The file as it stands WHILE the run holds it (it is withdrawn when the run ends).
-		const run = lib(`${gate}; cat '${join(rules, `${FAPOLICYD_RULES_PREFIX}installer.rules`)}'`, `${fake.bin}:/usr/bin:/bin`);
+		const run = lib(
+			`${gate}; cat '${join(rules, `${FAPOLICYD_RULES_PREFIX}installer.rules`)}'`,
+			`${fake.bin}:/usr/bin:/bin`,
+		);
 		expect(run.code, run.stderr).toBe(0);
 		expect(run.stderr).toContain('fapolicyd is running: wrote');
 		expect(run.stderr).toContain('removed when the last run of it ends');
@@ -243,7 +249,10 @@ describe('fapolicyd_gate', () => {
 		const fake = fakeSystemctl(true);
 		// Two gates in ONE run (the file is withdrawn when a run ends): the second finds it unchanged.
 		const gate = `${ROOTS_ALONE}FAPOLICYD_RULES_DIR='${rules}'; fapolicyd_gate 0 '${cache}' '${tree}' Darwin`;
-		const run = lib(`${gate}; cp '${fake.log}' '${fake.log}.one'; ${gate}; cp '${fake.log}' '${fake.log}.two'`, `${fake.bin}:/usr/bin:/bin`);
+		const run = lib(
+			`${gate}; cp '${fake.log}' '${fake.log}.one'; ${gate}; cp '${fake.log}' '${fake.log}.two'`,
+			`${fake.bin}:/usr/bin:/bin`,
+		);
 		expect(run.code).toBe(0);
 		expect(restartsIn(`${fake.log}.one`)).toBe(1);
 		expect(restartsIn(`${fake.log}.two`)).toBe(1);
@@ -357,7 +366,7 @@ describe("the bootstrap's rule file is withdrawn by the run that held it", () =>
 		return { rules, file, gate, restarts, path: `${fake.bin}:/usr/bin:/bin` };
 	};
 
-	test('the installer runs WITH the file in place, its status is the run\'s, then the file is gone, fapolicyd re-read, and it is said', () => {
+	test("the installer runs WITH the file in place, its status is the run's, then the file is gone, fapolicyd re-read, and it is said", () => {
 		const at = setup();
 		const run = lib(
 			`${at.gate}; start_installer sh -c 'test -e "$1" && echo held; cat; exit 7' installer '${at.file}' </dev/null`,
@@ -373,7 +382,10 @@ describe("the bootstrap's rule file is withdrawn by the run that held it", () =>
 
 	test('a refusal after the gate (exit 3) withdraws it too', () => {
 		const at = setup();
-		const run = lib(`${at.gate}; test -e '${at.file}' && echo held; die 'a later step refused'; echo went-on`, at.path);
+		const run = lib(
+			`${at.gate}; test -e '${at.file}' && echo held; die 'a later step refused'; echo went-on`,
+			at.path,
+		);
 		expect([run.code, run.stdout]).toEqual([3, 'held\n']);
 		expect(existsSync(at.file)).toBe(false);
 		expect(at.restarts()).toBe(2);
@@ -394,7 +406,7 @@ describe("the bootstrap's rule file is withdrawn by the run that held it", () =>
 		expect(existsSync(at.file)).toBe(false);
 	});
 
-	test('Ctrl-C while the installer runs is the installer\'s: the shell waits, exits with ITS status, then withdraws', () => {
+	test("Ctrl-C while the installer runs is the installer's: the shell waits, exits with ITS status, then withdraws", () => {
 		const at = setup();
 		// The signal goes to the bootstrap shell BY PID (never $PPID: were the shell replaced, that is the test runner).
 		const run = lib(
@@ -409,7 +421,10 @@ describe("the bootstrap's rule file is withdrawn by the run that held it", () =>
 		const rules = dir('w_rules_off');
 		const fake = fakeSystemctl(false);
 		const yours = join(rules, `${FAPOLICYD_RULES_PREFIX}installer.rules`);
-		writeFileSync(yours, '# dedalo-fapolicyd-rules: installer\nleft from a run this one does not own\n');
+		writeFileSync(
+			yours,
+			'# dedalo-fapolicyd-rules: installer\nleft from a run this one does not own\n',
+		);
 		const run = lib(
 			`FAPOLICYD_RULES_DIR='${rules}'; fapolicyd_gate 0 '${cache}' '${tree}' Darwin; echo $$; start_installer sh -c 'echo $$; exit 4'`,
 			`${fake.bin}:/usr/bin:/bin`,
@@ -431,43 +446,122 @@ describe("the bootstrap's rule file is withdrawn by the run that held it", () =>
 		expect(existsSync(at.file)).toBe(false);
 	});
 
-	test('a file of that name that stopped being Dédalo\'s during the run is left alone', () => {
+	test("a file of that name that stopped being Dédalo's during the run is left alone", () => {
 		const at = setup();
-		const run = lib(`${at.gate}; printf '%s\\n' '# mine' 'allow perm=any all : all' > '${at.file}'`, at.path);
+		const run = lib(
+			`${at.gate}; printf '%s\\n' '# mine' 'allow perm=any all : all' > '${at.file}'`,
+			at.path,
+		);
 		expect(run.code).toBe(0);
 		expect(readFileSync(at.file, 'utf8')).toBe('# mine\nallow perm=any all : all\n');
 		expect(at.restarts()).toBe(1);
 	});
 
+	/**
+	 * Run A of a two-run leg: the gate (<gate>), then an installer that runs until <go> exists, then
+	 * says whether the rule file is still there. Returned with an `end()` the leg's `finally` calls:
+	 * whatever assertion goes red mid-leg, A is told to end, killed if it does not, and awaited —
+	 * never a child left polling a scratch path afterAll deletes (pubhost review2 #6).
+	 */
+	async function holdingRun(at: ReturnType<typeof setup>, gate: string) {
+		const hold = join(scratch, `shared_${serial++}.lock`);
+		const go = join(scratch, `go_${serial++}`);
+		const env = { PATH: FLOCK_DIR === null ? at.path : `${FLOCK_DIR}:${at.path}`, HOME: scratch };
+		const first = Bun.spawn(
+			[
+				'sh',
+				'-c',
+				`set -- --lib; . "${INSTALL_SH}"; FAPOLICYD_HOLD_LOCK='${hold}'; ${gate}; start_installer sh -c 'echo started; n=0; while [ ! -e "$1" ] && [ $n -lt 1200 ]; do sleep 0.05; n=$((n+1)); done; test -e "$2" && echo still-held' installer '${go}' '${at.file}'`,
+			],
+			{ cwd: scratch, env, stdout: 'pipe', stderr: 'pipe' },
+		);
+		const reader = first.stdout.getReader();
+		const end = async () => {
+			if (!existsSync(go)) writeFileSync(go, '');
+			const timer = setTimeout(() => first.kill(), 5000);
+			try {
+				return await first.exited;
+			} finally {
+				clearTimeout(timer);
+			}
+		};
+		return { first, reader, hold, end };
+	}
+
 	// Review 5efca2cddb..1f2927897d #2: the file is SHARED by every bootstrap run on the host. A second
 	// run that found it in place withdrew it as that run ended, under a first run still installing.
 	test('two runs: the one that ends first while the other still holds it leaves the file — the last one to end removes it', async () => {
 		const at = setup();
-		const hold = join(scratch, `shared_${serial++}.lock`);
-		const go = join(scratch, `go_${serial++}`);
-		const env = { PATH: FLOCK_DIR === null ? at.path : `${FLOCK_DIR}:${at.path}`, HOME: scratch };
-		// Run A: the gate, then an installer that runs until it is told to end.
-		const first = Bun.spawn(
-			['sh', '-c', `set -- --lib; . "${INSTALL_SH}"; FAPOLICYD_HOLD_LOCK='${hold}'; ${at.gate}; start_installer sh -c 'echo started; while [ ! -e "$1" ]; do sleep 0.05; done; test -e "$2" && echo still-held' installer '${go}' '${at.file}'`],
-			{ cwd: scratch, env, stdout: 'pipe', stderr: 'pipe' },
+		const a = await holdingRun(at, at.gate);
+		try {
+			const firstLine = new TextDecoder().decode((await a.reader.read()).value);
+			expect(firstLine).toBe('started\n');
+			// Run B: same host, same lock; finds the file in place, ends while A still installs.
+			const second = lib(
+				`FAPOLICYD_HOLD_LOCK='${a.hold}'; ${at.gate}; start_installer sh -c 'exit 0'`,
+				at.path,
+			);
+			expect(second.code).toBe(0);
+			expect(existsSync(at.file)).toBe(true);
+			expect(second.stderr).toContain(
+				`fapolicyd: left ${at.file} in place — another run of this installer is still using it`,
+			);
+			expect(second.stderr).not.toContain('fapolicyd: removed');
+			// A ends: it is the last, it removes the file.
+			expect(await a.end()).toBe(0);
+			const rest = new TextDecoder().decode((await a.reader.read()).value ?? new Uint8Array());
+			expect(rest).toBe('still-held\n');
+			expect(existsSync(at.file)).toBe(false);
+			expect(await new Response(a.first.stderr).text()).toContain(`fapolicyd: removed ${at.file}`);
+			expect(readdirSync(at.rules)).toEqual([]); // no temporary of either run left behind
+		} finally {
+			await a.end();
+		}
+	});
+
+	// Pubhost review2 #4: the rule text is per RUN (its tree, its cache, its owner's package cache). A
+	// concurrent run from another checkout rewrote the shared file with ITS directories and restarted
+	// fapolicyd — the first run's Bun lost its own release half-way ('Operation not permitted').
+	test('two runs from different trees: the second refuses while the first holds its text — never overwrites it', async () => {
+		const at = setup();
+		const otherTree = dir('w_tree_other');
+		const a = await holdingRun(at, at.gate);
+		try {
+			expect(new TextDecoder().decode((await a.reader.read()).value)).toBe('started\n');
+			const held = readFileSync(at.file, 'utf8');
+			const restartsBefore = at.restarts();
+			const otherGate = at.gate.replace(`'${tree}'`, `'${otherTree}'`);
+			expect(otherGate).not.toBe(at.gate);
+			const second = lib(`FAPOLICYD_HOLD_LOCK='${a.hold}'; ${otherGate}; echo went-on`, at.path);
+			expect([second.code, second.stdout]).toEqual([3, '']);
+			expect(second.stderr).toContain('another run of this installer, still running, holds');
+			expect(readFileSync(at.file, 'utf8')).toBe(held); // A's directories, byte for byte
+			expect(at.restarts()).toBe(restartsBefore); // fapolicyd never re-read B's text
+			expect(second.stderr).not.toContain('fapolicyd: removed');
+			// A ends as it would have: its file was in place the whole run, and it removes it.
+			expect(await a.end()).toBe(0);
+			expect(new TextDecoder().decode((await a.reader.read()).value ?? new Uint8Array())).toBe(
+				'still-held\n',
+			);
+			expect(existsSync(at.file)).toBe(false);
+			expect(readdirSync(at.rules)).toEqual([]);
+		} finally {
+			await a.end();
+		}
+	});
+
+	test("a file another run left (no run holds it) with other directories is rewritten with this run's", () => {
+		const at = setup();
+		writeFileSync(
+			at.file,
+			'# dedalo-fapolicyd-rules: installer\nallow perm=open dir=/x/ : dir=/left/\n',
 		);
-		const reader = first.stdout.getReader();
-		const firstLine = new TextDecoder().decode((await reader.read()).value);
-		expect(firstLine).toBe('started\n');
-		// Run B: same host, same lock; finds the file in place, ends while A still installs.
-		const second = lib(`FAPOLICYD_HOLD_LOCK='${hold}'; ${at.gate}; start_installer sh -c 'exit 0'`, at.path);
-		expect(second.code).toBe(0);
-		expect(existsSync(at.file)).toBe(true);
-		expect(second.stderr).toContain(`fapolicyd: left ${at.file} in place — another run of this installer is still using it`);
-		expect(second.stderr).not.toContain('fapolicyd: removed');
-		// A ends: it is the last, it removes the file.
-		writeFileSync(go, '');
-		expect(await first.exited).toBe(0);
-		const rest = new TextDecoder().decode((await reader.read()).value ?? new Uint8Array());
-		expect(rest).toBe('still-held\n');
+		const run = lib(`${at.gate}; cat '${at.file}'`, at.path);
+		expect(run.code, run.stderr).toBe(0);
+		expect(run.stdout).not.toContain('dir=/left/');
+		expect(run.stdout.startsWith('# dedalo-fapolicyd-rules: installer\n')).toBe(true);
+		expect(at.restarts()).toBe(2); // read when written, read again when removed
 		expect(existsSync(at.file)).toBe(false);
-		expect(await new Response(first.stderr).text()).toContain(`fapolicyd: removed ${at.file}`);
-		expect(readdirSync(at.rules)).toEqual([]); // no temporary of either run left behind
 	});
 
 	test('a withdrawal that fails never changes the status, and gives the two commands', () => {
@@ -495,8 +589,13 @@ describe("the bootstrap's rule file is withdrawn by the run that held it", () =>
 		expect(code.filter((line) => /scripts\/install\.ts" "\$@"/.test(line))).toEqual([
 			'start_installer "$BUN" --no-env-file --no-install --config="$CONFIG" "$SRC/scripts/install.ts" "$@"',
 		]);
-		// The one exec that is not a program: the shared hold's descriptor (a redirection only).
-		expect(code.filter((line) => /^\s*exec \d+[<>]/.test(line))).toEqual(['\texec 7>>"$FAPOLICYD_HOLD_LOCK"']);
+		// The execs that are not a program (redirections only): the shared hold's descriptor, and the
+		// compare-and-write lock's, opened and closed around the write (never inherited by the installer).
+		expect(code.filter((line) => /^\s*exec \d+[<>]/.test(line))).toEqual([
+			'\texec 7>>"$FAPOLICYD_HOLD_LOCK"',
+			'\texec 8>>"$_wlock"',
+			'\texec 8>&-',
+		]);
 		expect(code.filter((line) => /^\s*(\[.*\|\| )?exec (?!\d+[<>])/.test(line)).length).toBe(1);
 	});
 });
@@ -516,7 +615,10 @@ describe('a failed dependency install is named by its cause', () => {
 	test('fapolicyd running, our rule file in place: the cause is a rule read before it — never "check it is there"', () => {
 		const fake = fakeSystemctl(true);
 		const rules = dir('hint_present');
-		writeFileSync(join(rules, `${FAPOLICYD_RULES_PREFIX}installer.rules`), '# dedalo-fapolicyd-rules: installer\n');
+		writeFileSync(
+			join(rules, `${FAPOLICYD_RULES_PREFIX}installer.rules`),
+			'# dedalo-fapolicyd-rules: installer\n',
+		);
 		const run = lib(`FAPOLICYD_RULES_DIR='${rules}'; deps_failed`, `${fake.bin}:/usr/bin:/bin`);
 		expect(run.code).toBe(3);
 		expect(run.stderr).toContain(`${rules}/${FAPOLICYD_RULES_PREFIX}installer.rules is in place`);

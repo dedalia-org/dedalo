@@ -99,11 +99,16 @@ FAPOLICYD_RULES_DIR=/etc/fapolicyd/rules.d
 FAPOLICYD_RULES_PREFIX=40-dedalo-
 # Set by fapolicyd_gate once this run holds the bootstrap's rule file (fapolicyd_withdraw removes it).
 FAPOLICYD_HELD=
-# The rule file is SHARED by every bootstrap run on the host (one name, the same bytes): each run
-# that relies on it holds a SHARED flock on this file (descriptor 7, inherited by the installer it
-# starts) for its whole life, and a run withdraws the rule file only when it can turn that into an
-# EXCLUSIVE lock without waiting — no other run holds it. Review 5efca2cddb..1f2927897d #2: a
-# second run that merely found the file removed it as it ended, under the first run's feet.
+# The rule file is SHARED by every bootstrap run on the host (one name) — but its TEXT is each run's
+# own (its tree, its cache, its checkout owner's package cache): each run that relies on it holds a
+# SHARED flock on this file (descriptor 7, inherited by the installer it starts) for its whole life,
+# and a run withdraws the rule file only when it can turn that into an EXCLUSIVE lock without
+# waiting — no other run holds it. Review 5efca2cddb..1f2927897d #2: a second run that merely found
+# the file removed it as it ended, under the first run's feet. Pubhost review2 #4: a second run with
+# OTHER directories rewrote it under the first run's Bun — so the file is compared and written by one
+# run at a time (descriptor 8 on "$FAPOLICYD_HOLD_LOCK.write", held only around that), and a text that
+# differs from this run's is replaced only when no other run holds it; otherwise this run is refused
+# (fapolicyd_gate says why refusing, not waiting).
 FAPOLICYD_HOLD_LOCK=/run/dedalo-installer-fapolicyd.lock
 # This run's own temporary file while it writes the rule file (never another run's).
 FAPOLICYD_TMP=
@@ -601,7 +606,29 @@ fapolicyd_gate() {
 	trap 'exit 130' INT
 	trap 'exit 143' TERM
 	trap 'exit 129' HUP
-	if fapolicyd_write_rules "$FAPOLICYD_RULES_DIR" installer "$_text"; then
+	# Compare-and-write, one run at a time (descriptor 8). A Dédalo file holding ANOTHER text is
+	# another run's: replaced only when no other run holds the file (a run killed before it could
+	# withdraw it), never under a live run — its Bun would lose its own release half-way. That run
+	# is REFUSED, not made to wait: an installer run is interactive and may sit at a prompt for any
+	# time, so a wait would hang this one silently on another; a union file would need per-run
+	# bookkeeping of whose lines may leave when. Refusing names the cause and the remedy.
+	_wlock=$FAPOLICYD_HOLD_LOCK.write
+	(: >>"$_wlock") 2>/dev/null || die "cannot open $_wlock"
+	exec 8>>"$_wlock"
+	flock -x 8 || die "cannot take a lock on $_wlock"
+	_file=$FAPOLICYD_RULES_DIR/${FAPOLICYD_RULES_PREFIX}installer.rules
+	_stale=
+	if [ -e "$_file" ] && [ "$(head -n 1 "$_file")" = '# dedalo-fapolicyd-rules: installer' ] && [ "$(cat "$_file")" != "$_text" ]; then
+		# Exclusive WITHOUT waiting = no other run holds it. (A refused upgrade may drop this run's
+		# shared hold; it is ending anyway, and its withdrawal leaves the file to the live run.)
+		flock -x -n 7 || die "fapolicyd: another run of this installer, still running, holds $_file with ITS directories (another checkout, cache or checkout owner than this run's: $_trees). Replacing them would deny that run's Bun its own release half-way. Let it end, then run this again"
+		_stale=1
+	fi
+	_wrote=
+	if fapolicyd_write_rules "$FAPOLICYD_RULES_DIR" installer "$_text"; then _wrote=1; fi
+	[ -z "$_stale" ] || flock -s 7 || die "cannot take a shared lock on $FAPOLICYD_HOLD_LOCK"
+	exec 8>&-
+	if [ -n "$_wrote" ]; then
 		say "fapolicyd is running: wrote $FAPOLICYD_RULES_DIR/${FAPOLICYD_RULES_PREFIX}installer.rules (Bun under $2 may run and open the release — by directory, no trust entry) and restarted fapolicyd to read it. It is for this installer only: it is removed when the last run of it ends"
 		systemctl try-restart fapolicyd || die "fapolicyd did not restart with $FAPOLICYD_RULES_DIR/${FAPOLICYD_RULES_PREFIX}installer.rules — read why: systemctl status fapolicyd; fagenrules --check"
 	fi
