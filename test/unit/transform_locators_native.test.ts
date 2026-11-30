@@ -573,34 +573,42 @@ test('non-array rawItems is a no-op, not a throw', async () => {
 // ---------------------------------------------------------------------------
 
 test(
-	'hooks: only set_move_identification_value fires, invalid section_tipo errors, target falls back',
+	'hooks: only set_move_identification_value fires; a malformed one is REPORTED on a dry run, nothing written',
 	async () => {
 		await cleanScratch();
 		expect(await scratchRowCount()).toBe(0);
 
-		const recorder = new TransformRecorder(false);
+		// RCX-148: the hook now WRITES (move_identification.ts, its own gate
+		// transform_move_identification_native). Here: the dispatch and the
+		// validation, on a dry run (an execute REFUSES a malformed hook).
+		const valid = {
+			action: 'new_only_once',
+			section_tipo: REF_TIPO,
+			component_tipo: KEY_TIPO,
+			from_component_tipo: KEY_TIPO,
+			type: 'dd151',
+			q: 'Moved from ZZT',
+			value: { 'lg-eng': ['Moved from ZZT'] },
+		};
+		const recorder = new TransformRecorder(true);
 		await executeChangesInLocators(
 			[
 				moveItem({
 					add_data_to_new_section: [
 						{
 							fn: 'transform_data::set_move_identification_value',
-							options: { section_tipo: 'NOT A TIPO', name: 'ignored' },
+							options: { ...valid, section_tipo: 'NOT A TIPO' },
 						},
 						{
 							fn: 'transform_data::set_move_identification_value',
-							options: { section_tipo: REF_TIPO, name: 'Moved from ZZT', q: 'unused' },
+							options: { ...valid, action: 'other' },
 						},
 						{
 							fn: 'transform_data::set_move_identification_value',
-							options: { section_tipo: REF_TIPO, q: 'query-fallback' },
-						},
-						{
-							fn: 'transform_data::set_move_identification_value',
-							options: { section_tipo: REF_TIPO },
+							options: { ...valid, q: '' },
 						},
 						// an unknown fn must be ignored silently, not dispatched
-						{ fn: 'transform_data::some_other_hook', options: { section_tipo: REF_TIPO } },
+						{ fn: 'transform_data::some_other_hook', options: valid },
 					],
 				}),
 			],
@@ -609,17 +617,10 @@ test(
 
 		expect(recorder.errors).toEqual([
 			'set_move_identification_value: invalid section_tipo NOT A TIPO',
+			'set_move_identification_value: unsupported action other',
+			'set_move_identification_value: missing q',
 		]);
-		expect(recorder.counts.link_portal).toBe(3);
-		const links = recorder.sample.filter((delta) => delta.op === 'link_portal');
-		expect(links.map((delta) => delta.target)).toEqual([
-			'Moved from ZZT',
-			'query-fallback',
-			'identification',
-		]);
-		expect(links.every((delta) => delta.table === REF_TIPO)).toBe(true);
-		expect(links[0]?.detail).toBe('Moved-from reference locator (idempotent new_only_once)');
-		// the hook is recorded intent only — it must not create a record
+		expect(recorder.counts.link_portal).toBeUndefined();
 		expect(await readSection(REF_TIPO)).toEqual([]);
 	},
 	RUN_TIMEOUT,

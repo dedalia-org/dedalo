@@ -22,7 +22,10 @@
   - `changes_in_locators` (move_locator): counter-offset id move (structural)
     + an app-layer jsonb walk rebasing every referencing locator's
     section_tipo + section_id (the offset is per-reference, so not a string
-    replace) + `set_move_identification_value`.
+    replace) + `set_move_identification_value`. **Corrected 2026-11-30 (RCX-148,
+    WC-2026-11-30-move-identification-written):** the hook only RECORDED a delta;
+    it now finds/creates the reference record and stamps every moved record
+    through createSectionRecord + saveComponentData.
   - `portalize_data` (move_to_portal — THE flat-data+link-back pattern):
     per source record, copy each mapped component's column value under the
     target tipo into a NEW target-section record (relation locators repointed

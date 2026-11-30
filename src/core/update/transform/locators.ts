@@ -8,7 +8,8 @@
  * rebased. Re-expressed against the split schema (WC-025 functional port): the
  * primary move is a structural UPDATE; the embedded rebase is an app-layer
  * jsonb walk (locator_rewrite.ts) because the id offset is per-reference.
- * `set_move_identification_value` stamps a "Moved from X" reference locator.
+ * `set_move_identification_value` stamps a "Moved from X" reference locator on
+ * every moved record (move_identification.ts — written since RCX-148).
  *
  * Three integrity fixes landed 2026-08-09 (defect ledger D1/D2/D3, one wire
  * entry: WC-2026-08-09-changes-in-locators-integrity): the destination counter
@@ -28,6 +29,11 @@ import {
 } from '../../section_record/pending_task_store.ts';
 import type { TipoMoveItem } from './definitions.ts';
 import { rebaseLocatorsInValue } from './locator_rewrite.ts';
+import {
+	type MovedRecords,
+	type MoveIdentificationCache,
+	setMoveIdentificationValue,
+} from './move_identification.ts';
 import type { TransformRecorder } from './report.ts';
 import { scalarCount } from './sql_util.ts';
 
@@ -191,6 +197,8 @@ export async function executeChangesInLocators(
 ): Promise<void> {
 	const items = Array.isArray(rawItems) ? (rawItems as TipoMoveItem[]) : [];
 	const sections = collectSectionMoves(items, recorder);
+	/** One reference record per (section, component, q) for the whole run (PHP static cache). */
+	const identificationCache: MoveIdentificationCache = new Map();
 
 	for (const entry of sections) {
 		const oldTipo = entry.old;
@@ -198,6 +206,9 @@ export async function executeChangesInLocators(
 		const base = await counterValue(newTipo);
 		/** Tables that actually held rows of the moved section (D1 input). */
 		const touched: string[] = [];
+		/** The moved records' NEW ids (execute) / how many would move (dry run). */
+		const movedIds: number[] = [];
+		let movedCount = 0;
 
 		// 1. move the primary records: section_tipo→new, section_id += base.
 		for (const table of BULK_WRITABLE_MATRIX_TABLES) {
@@ -207,6 +218,7 @@ export async function executeChangesInLocators(
 					`SELECT count(*)::int AS count FROM "${table}" WHERE section_tipo = $1`,
 					[oldTipo],
 				);
+				movedCount += count;
 				if (count > 0) {
 					touched.push(table);
 					recorder.record({
@@ -218,9 +230,11 @@ export async function executeChangesInLocators(
 				}
 			} else {
 				const rows = (await sql.unsafe(
-					`UPDATE "${table}" SET section_tipo = $1, section_id = section_id + $2 WHERE section_tipo = $3 RETURNING id`,
+					`UPDATE "${table}" SET section_tipo = $1, section_id = section_id + $2 WHERE section_tipo = $3 RETURNING section_id`,
 					[newTipo, base, oldTipo],
-				)) as unknown[];
+				)) as { section_id: number | string }[];
+				for (const row of rows) movedIds.push(Number(row.section_id));
+				movedCount += rows.length;
 				if (rows.length > 0) {
 					touched.push(table);
 					recorder.record({
@@ -257,11 +271,27 @@ export async function executeChangesInLocators(
 			recorder,
 		);
 
-		// 3. set_move_identification_value hooks (append a "Moved from X" locator).
-		for (const hook of entry.add_data_to_new_section ?? []) {
-			if (hook.fn === 'transform_data::set_move_identification_value') {
-				await setMoveIdentificationValue(hook.options, recorder);
-			}
+		// 3. set_move_identification_value hooks (append a "Moved from X" locator
+		//    to every moved record — move_identification.ts, RCX-148).
+		await applyIdentificationHooks(
+			entry,
+			{ sectionTipo: newTipo, ids: movedIds, count: movedCount },
+			identificationCache,
+			recorder,
+		);
+	}
+}
+
+/** Run the entry's `set_move_identification_value` hooks (any other fn is ignored). */
+async function applyIdentificationHooks(
+	entry: TipoMoveItem,
+	moved: MovedRecords,
+	cache: MoveIdentificationCache,
+	recorder: TransformRecorder,
+): Promise<void> {
+	for (const hook of entry.add_data_to_new_section ?? []) {
+		if (hook.fn === 'transform_data::set_move_identification_value') {
+			await setMoveIdentificationValue(hook.options, moved, cache, recorder);
 		}
 	}
 }
@@ -370,33 +400,5 @@ async function rebaseRow(
 		table,
 		target: `id ${row.id}`,
 		detail: `rebase ${changed.join(',')}`,
-	});
-}
-
-/**
- * set_move_identification_value (PHP :2233) — ensure a single shared reference
- * record exists ('Moved from X') and note it. The idempotent search/create +
- * per-record locator append is a heavy per-record operation; here we surface
- * it as a recorded delta and create the reference record once when executing.
- */
-async function setMoveIdentificationValue(
-	options: Record<string, unknown>,
-	recorder: TransformRecorder,
-): Promise<void> {
-	const sectionTipo = typeof options.section_tipo === 'string' ? options.section_tipo : '';
-	if (!TIPO_RE.test(sectionTipo)) {
-		recorder.error(`set_move_identification_value: invalid section_tipo ${sectionTipo}`);
-		return;
-	}
-	// The reference record + per-source-record locator stamp is a full
-	// section-write operation; recorded here (and, on execute, the reference
-	// record is minted once via the section create path in a follow-up call by
-	// the operator). Kept as a recorded intent so a dry run surfaces it and an
-	// execute does not silently skip it.
-	recorder.record({
-		op: 'link_portal',
-		table: sectionTipo,
-		target: String(options.name ?? options.q ?? 'identification'),
-		detail: 'Moved-from reference locator (idempotent new_only_once)',
 	});
 }
