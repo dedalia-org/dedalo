@@ -12,7 +12,7 @@ import { describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import type { ActContext, ActPorts, MapSeedRequest, OperatorEditRequest, TxnResult } from '../src/provision/init/act';
-import { cleanupAfterSuccess, executeItems, readSebool, relocationFileType, relocationLines, resumeOpen, seededPaths, specPath } from '../src/provision/init/act';
+import { cleanupAfterSuccess, executeItems, readSebool, removeInstallerFapolicydRules, relocationFileType, relocationLines, resumeOpen, seededPaths, specPath } from '../src/provision/init/act';
 import type { V1Values, V2Values } from '../src/provision/init/api_config';
 import { openJournal } from '../src/provision/init/journal';
 import { decodeJournal } from '../src/provision/init/journal_format';
@@ -1131,6 +1131,50 @@ describe('keep_ref (spec §4.3 item 20)', () => {
     expect(w.host.body(`${INIT_DIR}/rerun.env`)).toBe(`BUN=${HOME}/.bun/bin/bun\nAGENT=${HOME}/host_agent\n`);
     expect(w.host.lstat(`${INIT_DIR}/rerun.env`)?.mode).toBe(0o600);
     for (const line of (w.host.body(`${INIT_DIR}/rerun.env`) as string).trim().split('\n')) expect(line).toMatch(/^(BUN|AGENT)=\/[A-Za-z0-9._/-]+$/);
+  });
+});
+
+describe("removeInstallerFapolicydRules: the guided install's own rule file goes with the stage (C7 S4 F6)", () => {
+  const RULES = '/etc/fapolicyd/rules.d/40-dedalo-pubhost-init-test.rules';
+  const OURS = '# dedalo-fapolicyd-rules: pubhost-init-test\nallow perm=execute all : dir=/var/lib/x/stage/bun/\nallow perm=open dir=/var/lib/x/stage/bun/ : all\n';
+
+  test('ours: removed, then fapolicyd reads its rules again — said in one line', () => {
+    const w = makeWorld();
+    w.host.seedFile(RULES, OURS);
+    w.host.fapolicydExec.fapolicydRulesLoad();
+    expect(w.host.fapolicydDaemon.loaded.has(RULES)).toBe(true);
+    const said = removeInstallerFapolicydRules(w.ctx);
+    expect(said).toBe(`removed ${RULES} (the rule that let the staged Bun of this install run: the stage is gone) and fapolicyd read its rules again`);
+    expect(w.host.lstat(RULES)).toBeNull();
+    expect(w.host.fapolicydDaemon.loaded.has(RULES)).toBe(false);
+  });
+
+  test('no such file: nothing is done, nothing is said, fapolicyd is not touched', () => {
+    const w = makeWorld();
+    const before = w.host.calls.length;
+    expect(removeInstallerFapolicydRules(w.ctx)).toBeNull();
+    expect(w.host.calls.slice(before).join('\n')).not.toContain('fagenrules');
+  });
+
+  test("an operator's file of that name (no first line of ours), and another instance's file, are kept", () => {
+    const w = makeWorld();
+    w.host.seedFile(RULES, '# mine\nallow perm=any all : all\n');
+    w.host.seedFile('/etc/fapolicyd/rules.d/40-dedalo-pubhost-init-other_org.rules', OURS.replace('museum_org', 'other_org'));
+    const before = w.host.calls.length;
+    expect(removeInstallerFapolicydRules(w.ctx)).toBeNull();
+    expect(w.host.body(RULES)).toBe('# mine\nallow perm=any all : all\n');
+    expect(w.host.lstat('/etc/fapolicyd/rules.d/40-dedalo-pubhost-init-other_org.rules')).not.toBeNull();
+    expect(w.host.calls.slice(before).join('\n')).not.toMatch(/fagenrules|removeOperatorFile/);
+  });
+
+  test('removed but fapolicyd did not reload: the command to run is said', () => {
+    const w = makeWorld();
+    w.host.seedFile(RULES, OURS);
+    w.host.failOn = 'fagenrules --load';
+    const said = removeInstallerFapolicydRules(w.ctx);
+    expect(w.host.lstat(RULES)).toBeNull();
+    expect(said).toContain('but fapolicyd did not read its rules again');
+    expect(said).toContain('Run: fagenrules --load');
   });
 });
 

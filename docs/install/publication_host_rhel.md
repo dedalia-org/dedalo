@@ -140,16 +140,19 @@ mount `/home` and `/var` so) excludes the home layout; under `/opt` it stops ini
 mount. With `fapolicyd` active (its default rules, measured on RHEL 9.8), an untrusted Bun may
 not read the TypeScript it runs — fapolicyd types most `.ts` and `.js` files as a language — and
 an unprivileged account may not run it at all, whatever its label. The guided install handles
-it in two steps:
+it itself, in two steps, and **nothing is done by hand**:
 
-1. `install.sh` stops before it hands over if fapolicyd denies the one Bun it runs (the staged
-   one on a first install, the installed one on a re-run): root must read the installer's code
-   before any of the publication host's services exists. It prints the line that trusts that
-   Bun, in the instance's own file `/etc/fapolicyd/trust.d/dedalo_init_<instance>`; run it, then
-   `install.sh` again. Once init converged, the staged Bun is gone and the installed one runs by
-   the instance's rule file (step 2): remove `dedalo_init_<instance>` and run
-   `fapolicyd-cli --update` (`install.sh` prints that line too).
-2. From there **nothing is done by hand**, and nothing is trusted file by file. On a host where
+1. `install.sh` probes, before it hands over, whether fapolicyd lets the Bun it staged read the
+   installer's code. If not, it writes one rule file of the instance's own,
+   `/etc/fapolicyd/rules.d/40-dedalo-pubhost-init-<instance>.rules`, restarts fapolicyd to read
+   it, probes again and goes on. The file lets the Bun under the stage directory run and open
+   every file: the guided install is run by root and reads the host it configures. That
+   directory is root's, mode `0700`, all the way up from `/`, so no other account reaches that
+   Bun; `install.sh` checks it and writes nothing otherwise. No file is added to fapolicyd's
+   trust database. Once init converged it removes the stage and this rule file, and has
+   fapolicyd read its rules again (`fagenrules --load`); its last line says so. A re-run uses
+   the installed Bun, which runs by the instance's rule file (step 2), never by this one.
+2. Nothing is trusted file by file. On a host where
    fapolicyd is installed (running or not), `provision apply` writes one rule file per instance,
    `/etc/fapolicyd/rules.d/40-dedalo-pubhost-<instance>.rules`, and has fapolicyd read it
    (`fagenrules --load`) before any of the instance's services starts.

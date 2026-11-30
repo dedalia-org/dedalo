@@ -310,6 +310,13 @@ export function fapolicydRulesName(instance: string): string {
   return `pubhost-${instance}`;
 }
 /**
+ * The rule set of the guided install's own staged Bun (deploy/install.sh `fapolicyd_gate`): the file is
+ * `40-dedalo-pubhost-init-<instance>.rules`, written by install.sh, removed by init with the stage.
+ */
+export function initFapolicydRulesName(instance: string): string {
+  return `pubhost-init-${instance}`;
+}
+/**
  * Where that rule set lives. Spelled here, not imported: fapolicyd_rules.ts is the renderer's
  * module and this file is in root's host-map renderer closure (host_map_renderer.ts), which must
  * not grow by it. tests/provision_fapolicyd.test.ts holds this EQUAL to fapolicydRulesPath().

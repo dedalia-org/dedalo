@@ -85,7 +85,7 @@ import { DeclarationError, parseDeclaration } from '../schema';
 import { escapeSpec, REMOVABLE_SELINUX_TYPES } from '../selinux';
 import type { Sibling } from '../siblings';
 import type { ActContext, ActPorts, ActReport, PortResult } from './act';
-import { cleanupAfterSuccess, executeItems, rerunEnvText, resumeOpen } from './act';
+import { cleanupAfterSuccess, executeItems, removeInstallerFapolicydRules, rerunEnvText, resumeOpen } from './act';
 import { ANSWER_KEPT_ITEM, isKeptAnswer, keptAnswerDetail, keptAnswers, withKeptAnswer } from './answers_kept';
 import type { AccountPlan, ApiNeed, ApiTyped } from './api_ask';
 import { askApiValues, proposedAccount } from './api_ask';
@@ -1754,6 +1754,9 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     sinks.out(`provision init: instance '${args.instance}' ${runnable.length === 0 ? 'is right; nothing was changed' : 'converged'}`);
     // 9. The last screen: the end is proved from outside.
     printFinalScreen(world, sinks, computed, args, report, secrets, rerun());
+    // Last of all (this process is the staged Bun the rule lets run): the installer's own fapolicyd rule file.
+    const withdrawn = removeInstallerFapolicydRules({ instance: args.instance, io: world.io, lstat: path => world.fs.lstat(path) });
+    if (withdrawn !== null) sinks.out(`provision init: ${withdrawn}`);
     return EXIT.OK;
   } catch (error) {
     if (error instanceof Refusal) {

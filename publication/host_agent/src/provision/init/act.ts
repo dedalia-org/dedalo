@@ -34,13 +34,14 @@ import { parseEnvFile } from '../../env_file';
 import type { AdminProvisionRequest, InitExec, ProvisionExec, RestoreconTarget } from '../exec_contract';
 import { MARIADB_LOCAL_HOST, NOLOGIN_SHELLS, SELINUX_READ_ONLY_BOOLEANS } from '../exec_contract';
 import type { AgentLayout, HostDeclaration, WebServer } from '../layout';
-import { ABSOLUTE_PATH_PATTERN, canonicalDeclaration, dedicatedEngineGroup, HOME_ROOT_MODE, MODES } from '../layout';
+import { ABSOLUTE_PATH_PATTERN, canonicalDeclaration, dedicatedEngineGroup, HOME_ROOT_MODE, initFapolicydRulesName, MODES } from '../layout';
 import type { LockHandle } from '../lock';
 import type { PathFacts, PinExpectation } from '../plan';
 import type { V1Values, V2Values } from './api_config';
 import { ApiConfigRefused, renderV1Config, renderV2Env, verifyV2RoundTrip } from './api_config';
 import { restartByHandLine } from './item_text';
 import { KEPT_DIR_NAME, MARIADB_TCP_PORT, RERUN_ENV_NAME, STAGE_DIR_NAME } from './constants';
+import { fapolicydRulesPath, isOurFapolicydRules } from '../fapolicyd_rules';
 import { ensureDir, initTempPath, INIT_TEMP_SUFFIX } from './host_io';
 import { processGroupsOf } from './observe';
 import { PAIRING_PACKAGE_MODE } from './pair';
@@ -1201,6 +1202,25 @@ export function cleanupAfterSuccess(ctx: Pick<ActContext, 'initDir' | 'io' | 'ls
     removed.push(path);
   }
   return removed;
+}
+
+/**
+ * The guided install's own fapolicyd rule file (40-dedalo-pubhost-init-<instance>.rules: written
+ * by deploy/install.sh for the STAGED Bun, fapolicyd_rules.ts header) goes with the stage: the
+ * directory it names is removed, so it would name nothing. Only OUR file (its first line), removed
+ * by the hash just read; then fapolicyd reads its rules again. Called LAST: this process is that
+ * Bun. Returns what to tell the operator, or null when no such file is there.
+ */
+export function removeInstallerFapolicydRules(ctx: Pick<ActContext, 'instance' | 'io' | 'lstat'>): string | null {
+  const name = initFapolicydRulesName(ctx.instance);
+  const path = fapolicydRulesPath(name);
+  if (ctx.lstat(path)?.type !== 'file') return null;
+  const file = ctx.io.readOperatorFile(path);
+  if (!isOurFapolicydRules(new TextDecoder().decode(file.bytes), name)) return null;
+  ctx.io.removeOperatorFile(path, file.sha);
+  const load = ctx.io.fapolicydExec?.fapolicydRulesLoad() ?? null;
+  if (load?.code === 0) return `removed ${path} (the rule that let the staged Bun of this install run: the stage is gone) and fapolicyd read its rules again`;
+  return `removed ${path} (the rule that let the staged Bun of this install run), but fapolicyd did not read its rules again: the rule it still holds names a directory that no longer exists. Run: fagenrules --load`;
 }
 
 /* ── resume (§7) ──────────────────────────────────────────────────────────────────── */

@@ -50,7 +50,10 @@ the panel shows this step, which reinstalls `node_modules/`.
 
 `install.sh` shows the source's digest (with its git commit and the number of uncommitted
 files) and asks you to confirm it before any of its code runs as root:
-[whoever can write the source can become root](publication_host_init.md). init then reads
+[whoever can write the source can become root](publication_host_init.md). Type `y` once the
+question is on the screen: the answer is read from the terminal after the question is printed,
+so whatever the paste carried after the last command (an empty line, for example) is discarded
+and never answers it. init then reads
 the host, prints its [report](publication_host_init.md#the-three-lists) and asks its
 questions. It changes nothing before you answer `Apply these N changes? [y/N]`.
 

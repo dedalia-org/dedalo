@@ -42,10 +42,26 @@ import { dirname } from 'node:path';
 import type { FapolicydRules, RootOnlyRuntime, RuntimeLstat } from './fapolicyd_rules';
 import { FAPOLICYD_RULE_DIR, judgeRuntimeDir } from './fapolicyd_rules';
 import type { AgentLayout } from './layout';
+import { initFapolicydRulesName } from './layout';
 
 /** Who the rendered file names as its writer. */
 export function instanceRulesWriter(instance: string): string {
   return `the publication host provisioner (instance ${instance})`;
+}
+
+/**
+ * THE GUIDED INSTALL'S OWN RULE SET (fapolicyd_rules.ts header: the installer's own runtime): the
+ * staged Bun's directory may run, and open every file. `runtime` is judgeClosedRuntimeDir's.
+ * deploy/install.sh writes these bytes (its twin `init_rules_text`).
+ */
+export function installerFapolicydRules(instance: string, runtime: RootOnlyRuntime): FapolicydRules {
+  return {
+    name: initFapolicydRulesName(instance),
+    writer: `deploy/install.sh (the guided install of instance ${instance})`,
+    runtimes: [runtime],
+    trees: [],
+    everyFile: true,
+  };
 }
 
 /** The directories whose Bun the rules let run: the instance's, and on nginx `conf_d` root's host-map renderer's. */

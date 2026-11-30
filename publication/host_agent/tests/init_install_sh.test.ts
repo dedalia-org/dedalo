@@ -35,7 +35,9 @@ import {
   STAGE_DIR_NAME,
 } from '../src/provision/init/constants';
 import { OS_SUPPORT } from '../src/provision/init/parse/os';
-import { BUN_KERNEL_FLOOR, INSTANCE_PATTERN } from '../src/provision/layout';
+import { installerFapolicydRules } from '../src/provision/fapolicyd_instance';
+import { FAPOLICYD_RULES_DIR, FAPOLICYD_RULES_PREFIX, judgeClosedRuntimeDir, renderFapolicydRules } from '../src/provision/fapolicyd_rules';
+import { BUN_KERNEL_FLOOR, fapolicydRulesName, initFapolicydRulesName, INSTANCE_PATTERN } from '../src/provision/layout';
 import { INIT_BASE } from '../src/provision/lock';
 import { fakeBunZip, shaTable } from './fixtures/bun/zip_store';
 
@@ -441,53 +443,246 @@ describe('install.sh main', () => {
 /**
  * fapolicyd (measured, RHEL 9.8, fapolicyd 1.4.5 default rules): root may execute the untrusted Bun,
  * but that Bun may not read the TypeScript it runs ("EPERM reading …/cli.ts"). install.sh probes the
- * read before the hand-over and refuses with the line that trusts that Bun — never an EPERM trace.
+ * read before the hand-over; denied, it writes ONE rule file for the STAGED Bun's directory (by
+ * directory, no trust entry, nothing run by hand: C7 campaign 2026-11-30, S4 F6), has fapolicyd read
+ * it and probes again.
  */
 describe('install.sh fapolicyd_gate', () => {
   const dir = scratchDir('dd_install_sh_fapolicyd', { realpath: true });
   const shims = join(dir, 'bin');
-  const bun = join(dir, 'bun');
+  const stage = join(dir, 'stage');
+  const bun = join(stage, 'bun', 'bun');
+  const rules = join(dir, 'rules.d');
+  const file = join(rules, `${FAPOLICYD_RULES_PREFIX}${initFapolicydRulesName('museum_org')}.rules`);
   const marker = join(dir, 'ran');
+  const calls = join(dir, 'systemctl.log');
   beforeAll(() => {
     mkdirSync(shims, { recursive: true });
+    mkdirSync(join(stage, 'bun'), { recursive: true, mode: 0o700 });
   });
   afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
-  /** fapolicyd active or not (a `systemctl` shim), the Bun's read allowed or denied (a fake Bun). */
-  function gate(active: boolean, readable: boolean): { code: number; err: string; ran: boolean } {
-    writeFileSync(join(shims, 'systemctl'), `#!/bin/sh\n[ "$*" = 'is-active --quiet fapolicyd' ] && exit ${active ? 0 : 3}\nexit 1\n`);
-    chmodSync(join(shims, 'systemctl'), 0o755);
-    writeFileSync(bun, `#!/bin/sh\necho "$@" > ${marker}\nexit ${readable ? 0 : 1}\n`);
-    chmodSync(bun, 0o755);
-    rmSync(marker, { force: true });
-    const run = spawnSync('sh', ['-c', 'script=$0; set -- --lib "$@"; . "$script"; shift; fapolicyd_gate "$@"', INSTALL_SH, bun, '/opt/x/src/provision/cli.ts', '/opt/x/empty.bunfig.toml', 'museum_org'], {
-      encoding: 'utf8',
-      env: { PATH: `${shims}:/usr/bin:/bin:/usr/sbin:/sbin`, LC_ALL: 'C' },
-    });
-    return { code: run.status ?? -1, err: run.stderr, ran: existsSync(marker) };
-  }
+  /** The scratch directories are this account's, never root's: the two judgements are stubbed HERE only (their own tests are below). */
+  const JUDGED = 'closed_dir() { :; }; root_only_dir() { :; }; ';
 
-  test('fapolicyd inactive: nothing is probed', () => {
-    expect(gate(false, false)).toEqual({ code: 0, err: '', ran: false });
+  /**
+   * fapolicyd active or not (a `systemctl` shim that logs), and a fake Bun whose read is `reads`:
+   * 'yes', 'no', or 'after_rules' (denied until the rule file is there AND fapolicyd was restarted).
+   */
+  function gate(active: boolean, reads: 'yes' | 'no' | 'after_rules', options: { bun?: string; prelude?: string } = {}): { code: number; out: string; err: string; ran: boolean; restarts: number } {
+    rmSync(calls, { force: true });
+    writeFileSync(join(shims, 'systemctl'), `#!/bin/sh\necho "$*" >> ${calls}\n[ "$*" = 'is-active --quiet fapolicyd' ] && exit ${active ? 0 : 3}\n[ "$*" = 'try-restart fapolicyd' ] && exit 0\nexit 1\n`);
+    chmodSync(join(shims, 'systemctl'), 0o755);
+    const allowed = reads === 'yes' ? 'true' : reads === 'no' ? 'false' : `[ -f ${file} ] && grep -qx 'try-restart fapolicyd' ${calls}`;
+    const target = options.bun ?? bun;
+    writeFileSync(target, `#!/bin/sh\necho "$@" > ${marker}\n${allowed}\n`);
+    chmodSync(target, 0o755);
+    rmSync(marker, { force: true });
+    const run = spawnSync(
+      'sh',
+      ['-c', `script=$0; set -- --lib "$@"; . "$script"; shift; ${options.prelude ?? JUDGED}FAPOLICYD_RULES_DIR='${rules}'; fapolicyd_gate "$@"`, INSTALL_SH, target, '/opt/x/src/provision/cli.ts', '/opt/x/empty.bunfig.toml', 'museum_org', stage],
+      { encoding: 'utf8', env: { PATH: `${shims}:/usr/bin:/bin:/usr/sbin:/sbin`, LC_ALL: 'C' } },
+    );
+    const log = existsSync(calls) ? readFileSync(calls, 'utf8') : '';
+    return { code: run.status ?? -1, out: run.stdout, err: run.stderr, ran: existsSync(marker), restarts: log.split('\n').filter(line => line === 'try-restart fapolicyd').length };
+  }
+  const fresh = () => {
+    rmSync(rules, { recursive: true, force: true });
+    mkdirSync(rules);
+  };
+
+  test('the constants are the renderer\'s', () => {
+    expect(shConst('FAPOLICYD_RULES_DIR')).toBe(FAPOLICYD_RULES_DIR);
+    expect(shConst('FAPOLICYD_RULES_PREFIX')).toBe(FAPOLICYD_RULES_PREFIX);
   });
 
-  test('active and the read allowed: through, the probe ran with the hand-over flags and the empty bunfig', () => {
-    const got = gate(true, true);
+  test('init_rules_text is the one renderer\'s file, byte for byte', () => {
+    const judged = judgeClosedRuntimeDir('/var/lib/dedalo_publication_host_init/museum_org/stage/bun', path => ({ type: 'dir', uid: 0, mode: path.endsWith('/bun') ? 0o700 : 0o755 }));
+    if (!judged.ok) throw new Error(judged.reason);
+    const got = lib('init_rules_text', 'museum_org', '/var/lib/dedalo_publication_host_init/museum_org/stage/bun');
     expect(got.code).toBe(0);
+    expect(got.out).toBe(renderFapolicydRules(installerFapolicydRules('museum_org', judged.runtime)));
+    expect(got.out).toContain('allow perm=execute all : dir=/var/lib/dedalo_publication_host_init/museum_org/stage/bun/\nallow perm=open dir=/var/lib/dedalo_publication_host_init/museum_org/stage/bun/ : all\n');
+  });
+
+  test('fapolicyd inactive: nothing is probed, nothing written', () => {
+    fresh();
+    expect(gate(false, 'no')).toMatchObject({ code: 0, err: '', ran: false, restarts: 0 });
+    expect(readdirSync(rules)).toEqual([]);
+  });
+
+  test('active and the read allowed: through, nothing written; the probe ran with the hand-over flags and the empty bunfig', () => {
+    fresh();
+    const got = gate(true, 'yes');
+    expect(got).toMatchObject({ code: 0, restarts: 0 });
+    expect(readdirSync(rules)).toEqual([]);
     expect(readFileSync(marker, 'utf8')).toContain(`${BUN_HANDOVER_FLAGS.join(' ')} --config=/opt/x/empty.bunfig.toml -e require('node:fs').readFileSync('/opt/x/src/provision/cli.ts')`);
   });
 
-  test('active and the read denied: exit 3 with the line that trusts that Bun', () => {
-    const got = gate(true, false);
-    expect(got.code).toBe(3);
-    expect(got.err).toContain(`fapolicyd denies ${bun} the code it runs`);
-    // the instance's own init trust file (never a shared `dedalo` one), and when to remove it
-    expect(got.err).toContain(`fapolicyd-cli --file add ${bun} --trust-file dedalo_init_museum_org || fapolicyd-cli --file update ${bun} --trust-file dedalo_init_museum_org`);
-    expect(got.err).toContain('fapolicyd-cli --update');
-    expect(got.err).toContain('rm /etc/fapolicyd/trust.d/dedalo_init_museum_org && fapolicyd-cli --update');
+  test('active and the read denied: the rule file is written for the staged Bun\'s directory, fapolicyd restarted once, and the run goes on — no trust entry, nothing to run by hand', () => {
+    fresh();
+    const got = gate(true, 'after_rules');
+    expect(got.err).toBe('');
+    expect(got).toMatchObject({ code: 0, restarts: 1 });
+    expect(got.out).toContain(`fapolicyd is running: wrote ${file}`);
+    expect(readFileSync(file, 'utf8').split('\n').filter(line => !line.startsWith('# GENERATED'))).toEqual(
+      lib('init_rules_text', 'museum_org', join(stage, 'bun'))
+        .out.split('\n')
+        .filter(line => !line.startsWith('# GENERATED')),
+    );
+    expect(readFileSync(file, 'utf8')).toContain(`allow perm=execute all : dir=${join(stage, 'bun')}/\nallow perm=open dir=${join(stage, 'bun')}/ : all\n`);
+    expect(lstatSync(file).mode & 0o777).toBe(0o644);
+    expect(`${got.out}${got.err}`).not.toMatch(/fapolicyd-cli|trust-file|trust\.d/);
+    expect(readdirSync(rules)).toEqual([`${FAPOLICYD_RULES_PREFIX}pubhost-init-museum_org.rules`]);
   });
 
-  test('main calls it right before the hand-over', () => {
-    expect(TEXT).toMatch(/cd "\$STAGE" \|\| die "cannot enter \$STAGE"\n {2}fapolicyd_gate "\$BUNX" "\$ENTRY" "\$STAGE\/\$EMPTY_BUNFIG_NAME" "\$INSTANCE"\n/);
+  test('still denied with the file loaded: exit 3, the file named, and how to see which rule decided', () => {
+    fresh();
+    const got = gate(true, 'no');
+    expect(got.code).toBe(3);
+    expect(got.restarts).toBe(1);
+    expect(got.err).toContain(`fapolicyd still denies ${bun} the code it runs (/opt/x/src/provision/cli.ts) with ${file} loaded`);
+    expect(got.err).toContain('ausearch -m fanotify -ts recent');
+    expect(got.err).not.toMatch(/fapolicyd-cli --file|trust-file/);
+  });
+
+  test("an operator's file of that name is refused and kept", () => {
+    fresh();
+    writeFileSync(file, '# mine\nallow perm=any all : all\n');
+    const got = gate(true, 'after_rules');
+    expect(got.code).toBe(3);
+    expect(got.err).toContain(`${file} is not Dédalo's`);
+    expect(readFileSync(file, 'utf8')).toBe('# mine\nallow perm=any all : all\n');
+    expect(got.restarts).toBe(0);
+  });
+
+  test('the INSTALLED Bun (a re-run: not the stage\'s) is never given the every-file rule: refused with the instance\'s own rule file named', () => {
+    fresh();
+    const installed = join(dir, 'installed_bun');
+    const got = gate(true, 'no', { bun: installed });
+    expect(got.code).toBe(3);
+    expect(got.err).toContain(`${rules}/${FAPOLICYD_RULES_PREFIX}${fapolicydRulesName('museum_org')}.rules`);
+    expect(readdirSync(rules)).toEqual([]);
+    expect(got.restarts).toBe(0);
+  });
+
+  test('the gate judges the directory before it writes: this account\'s scratch stage is not root\'s, so nothing is written (the judgements unstubbed)', () => {
+    fresh();
+    const got = gate(true, 'after_rules', { prelude: '' });
+    expect(got.code).toBe(3);
+    expect(got.err).toContain('fapolicyd rules:');
+    expect(readdirSync(rules)).toEqual([]);
+    // each judgement alone stops it
+    const closedOnly = gate(true, 'after_rules', { prelude: 'root_only_dir() { :; }; ' });
+    expect([closedOnly.code, closedOnly.err]).toEqual([3, expect.stringContaining('is not closed to every account but its owner (uid 0, mode 0700)')]);
+    const chainOnly = gate(true, 'after_rules', { prelude: 'closed_dir() { :; }; ' });
+    expect([chainOnly.code, chainOnly.err]).toEqual([3, expect.stringContaining("is not root's alone")]);
+    expect(readdirSync(rules)).toEqual([]);
+  });
+
+  test('closed_dir: 0700 of the named owner passes; a group/other bit, another owner, a link and a file are refused', () => {
+    const uid = String(process.getuid?.() ?? 0);
+    const closed = join(dir, 'closed');
+    mkdirSync(closed, { mode: 0o700 });
+    chmodSync(closed, 0o700);
+    expect(lib('closed_dir', closed, uid).code).toBe(0);
+    for (const mode of [0o710, 0o701, 0o750, 0o755, 0o704]) {
+      chmodSync(closed, mode);
+      expect([mode.toString(8), lib('closed_dir', closed, uid).code]).toEqual([mode.toString(8), 3]);
+    }
+    chmodSync(closed, 0o700);
+    expect(lib('closed_dir', closed, String(Number(uid) + 1)).err).toContain('is not closed to every account but its owner');
+    symlinkSync(closed, join(dir, 'closed_link'));
+    expect(lib('closed_dir', join(dir, 'closed_link'), uid).err).toContain('is not a real directory');
+    expect(lib('closed_dir', marker, uid).code).toBe(3);
+  });
+
+  test("root_only_dir: root's own tree passes; this account's scratch and a symbolic link are refused", () => {
+    expect(lib('root_only_dir', '/usr/bin').code).toBe(0);
+    expect(lib('root_only_dir', join(stage, 'bun')).err).toContain("is not root's alone");
+    expect(lib('root_only_dir', join(dir, 'closed_link')).err).toContain('is a symbolic link');
+  });
+
+  test('main calls it right before the hand-over, with the stage', () => {
+    expect(TEXT).toMatch(/cd "\$STAGE" \|\| die "cannot enter \$STAGE"\n {2}fapolicyd_gate "\$BUNX" "\$ENTRY" "\$STAGE\/\$EMPTY_BUNFIG_NAME" "\$INSTANCE" "\$STAGE"\n/);
+    expect(TEXT).not.toMatch(/fapolicyd-cli --file|fapolicyd-cli --update|trust-file|trust\.d/);
+  });
+});
+
+/**
+ * THE PASTED BLOCK (C7 campaign 2026-11-30, S1 F1 / S2): the panel's block reaches the terminal
+ * whole, so whatever follows the install.sh line (an empty line is enough) is already waiting when
+ * "Continue? [y/N]" is printed. It was read as the answer, and the `y` typed next was lost:
+ * "declined: nothing was run". A real terminal (Bun's pty), the paste, then the typed answer.
+ */
+describe('install.sh confirm_terminal: a pasted block does not answer the question', () => {
+  /** Runs a pasted `block` in a shell on a terminal, waits for the question, then types `answer`. */
+  async function paste(block: string, answer: string): Promise<string> {
+    let screen = '';
+    const proc = Bun.spawn(['sh'], {
+      env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', LC_ALL: 'C', PS1: '' },
+      terminal: {
+        cols: 200,
+        rows: 50,
+        data(_terminal, bytes) {
+          screen += new TextDecoder().decode(bytes);
+        },
+      },
+    });
+    const terminal = proc.terminal;
+    if (terminal === undefined) throw new Error('no terminal');
+    terminal.write(block);
+    const deadline = Date.now() + 20_000;
+    while (!screen.includes('will run as root. Continue? [y/N] ')) {
+      if (Date.now() > deadline) throw new Error(`the question never came: ${JSON.stringify(screen)}`);
+      await Bun.sleep(20);
+    }
+    await Bun.sleep(300);
+    terminal.write(`${answer}\n`);
+    while (!/RESULT-(ACCEPTED|DECLINED)/.test(screen)) {
+      if (Date.now() > deadline) throw new Error(`no result: ${JSON.stringify(screen)}`);
+      await Bun.sleep(20);
+    }
+    proc.kill('SIGKILL');
+    await proc.exited;
+    terminal.close();
+    return screen;
+  }
+  /**
+   * The shell echoes what is pasted, so the question and the two results are spelled split (`Con""tinue`)
+   * in the block: on the screen the whole word appears only when the command itself prints it.
+   */
+  /** The block's shape: a heredoc, a step that takes a moment, the confirming command LAST, then `tail`. */
+  const block = (tail: string) =>
+    `cat > /dev/null <<'DEDALO_PUBLICATION_HOST_DRAFT'\n{ "x": 1 }\nDEDALO_PUBLICATION_HOST_DRAFT\n# 2. a step\nsleep 0.3\n# 3. the guided install\n` +
+    `sh -c 'script=$0; set -- --lib; . "$script"; sleep 0.3; if confirm_terminal "Code from /src (digest abc) will run as root. Con""tinue? [y/N] "; then echo RESULT-""ACCEPTED; else echo RESULT-""DECLINED; fi' ${INSTALL_SH}\n${tail}`;
+
+  test.each([
+    ['the block as the panel gives it', ''],
+    ['one empty line after it (the C7 paste)', '\n'],
+    ['several lines after it, one of them "n"', '\n\nn\n'],
+  ])('%s, then y: accepted', async (_name, tail) => {
+    const screen = await paste(block(tail), 'y');
+    expect(screen).toContain('RESULT-ACCEPTED');
+    expect(screen).not.toContain('RESULT-DECLINED');
+  });
+
+  test('a pasted "y" before the question is NOT a yes: the answer is typed after it', async () => {
+    const screen = await paste(block('y\n'), 'n');
+    expect(screen).toContain('RESULT-DECLINED');
+    expect(screen).not.toContain('RESULT-ACCEPTED');
+  });
+
+  test('Enter alone, and anything but y/yes, declines', async () => {
+    expect(await paste(block(''), '')).toContain('RESULT-DECLINED');
+    expect(await paste(block(''), 'yep')).toContain('RESULT-DECLINED');
+    expect(await paste(block(''), 'yes')).toContain('RESULT-ACCEPTED');
+  });
+
+  test('both questions of main go through it; no bare `read` answers a prompt', () => {
+    expect(TEXT.match(/confirm_terminal "/g)?.length).toBe(2);
+    expect(TEXT).toContain(`confirm_terminal "Code from $SOURCE (digest $DIGEST) will run as root. Continue? [y/N] " || die 'declined: nothing was run'`);
+    expect(TEXT).not.toMatch(/read -r _answer \|\|/);
+    expect(TEXT).toContain('read -r _answer </dev/tty');
   });
 });

@@ -52,6 +52,23 @@
  * `bun install` would need them again), and no second file. Other programs gain nothing: an
  * untrusted library of these trees stays denied to everything that is not that runtime.
  *
+ * THE INSTALLER'S OWN RUNTIME (C7 campaign 2026-11-30, S4 F6). deploy/install.sh runs the guided
+ * install with the Bun it staged and verified, as root. That run reads the host it configures:
+ * the staged code, the tree it installs (and re-hashes), the web server's configuration and
+ * polkit's rules, whatever libmagic types them — files nobody can list ahead. It was let through
+ * by one hand-run trust entry for that Bun (`dedalo_init_<instance>`: the last hand step of a
+ * RHEL install). It is a rule now, `everyFile`:
+ *
+ *   allow perm=execute all : dir=<stage>/bun/
+ *   allow perm=open dir=<stage>/bun/ : all
+ *
+ * "every file" is what the trust entry gave that Bun, so the directory must be more than root's
+ * alone: CLOSED — mode 0700, so no other account can even reach a program in it (the execute
+ * line is for `all`, but only root gets there). The renderer takes `everyFile` only with
+ * runtimes judgeClosedRuntimeDir issued. install.sh writes the file (its shell twin
+ * `init_rules_text`, held byte-equal by tests/init_install_sh.test.ts); init removes it with the
+ * stage once the install converged (init/act.ts cleanupAfterSuccess).
+ *
  * A FILE IS OURS when its first line is `# dedalo-fapolicyd-rules: <name>`: a writer never
  * replaces a file without it (the operator's own file under our name stays theirs).
  *
@@ -161,6 +178,26 @@ export function judgeRuntimeDir(
 	return { ok: true, runtime };
 }
 
+const CLOSED = new WeakSet<RootOnlyRuntime>();
+
+/**
+ * May an `everyFile` rule name `dir`? As judgeRuntimeDir, and `dir` itself is CLOSED: no
+ * permission bit for group or others (0700), so root is the only account that can reach a
+ * program in it (see the header: the installer's own runtime).
+ */
+export function judgeClosedRuntimeDir(dir: string, lstat: RuntimeLstat): RuntimeVerdict {
+	const verdict = judgeRuntimeDir(dir, lstat);
+	if (!verdict.ok) return verdict;
+	const mode = (lstat(dir) as RuntimePathFact).mode & 0o7777;
+	if ((mode & 0o077) !== 0)
+		return {
+			ok: false,
+			reason: `${dir} can be entered or read by group or others (0${mode.toString(8).padStart(3, '0')}): a rule that lets its programs open every file is only written for a directory closed to every account but root (0700)`,
+		};
+	CLOSED.add(verdict.runtime);
+	return verdict;
+}
+
 /** What an operator is told when a runtime's directory is refused: where Bun belongs instead. */
 export function runtimeRefusedAdvice(bun: string, reason: string): string {
 	return `no rule is printed for the Bun at ${bun}: ${reason}, and a fapolicyd execute rule lets every account run any program under the directory it names — so it is only ever written for a directory that is root's alone, all the way up. Install Bun under ${RECOMMENDED_RUNTIME_ROOT}/<version>/ (root-owned, mode 0755: the layout the Dédalo installer uses), point the work system's service at it, then run init again`;
@@ -186,6 +223,12 @@ export interface FapolicydRules {
 	 * daemon reads as a language file (the instance's polkit rule: polkitd, application/javascript).
 	 */
 	readonly openFiles?: readonly string[];
+	/**
+	 * The runtimes may open EVERY file (`allow perm=open dir=<runtime>/ : all`) — the installer's
+	 * own runtime only (see the header): every runtime must be CLOSED (judgeClosedRuntimeDir), and
+	 * no tree is named (`trees` is empty: "every file" holds them all).
+	 */
+	readonly everyFile?: boolean;
 }
 
 export function fapolicydRulesPath(name: string): string {
@@ -208,6 +251,24 @@ function checkedDir(what: string, dir: string): string {
 	return dir;
 }
 
+/** The installer's rule lines: each CLOSED runtime may run, and open every file. Nothing else fits beside them. */
+function everyFileLines(rules: FapolicydRules, runtimes: readonly string[]): string[] {
+	const open = rules.runtimes.find((runtime) => !CLOSED.has(runtime));
+	if (open !== undefined)
+		throw new Error(
+			`fapolicyd rules: the runtime directory '${open.dir}' was not judged closed to every account but root (judgeClosedRuntimeDir): no rule lets its programs open every file`,
+		);
+	const named = rules.trees.length + (rules.openTrees ?? []).length + (rules.openFiles ?? []).length;
+	if (runtimes.length === 0 || named > 0)
+		throw new Error(
+			'fapolicyd rules: an every-file rule set names at least one runtime directory, and no tree or file (every file holds them all)',
+		);
+	return [
+		...runtimes.map((runtime) => `allow perm=execute all : dir=${runtime}/`),
+		...runtimes.map((runtime) => `allow perm=open dir=${runtime}/ : all`),
+	];
+}
+
 /** The rule lines alone (what fapolicyd reads), in the file's order. */
 export function fapolicydRuleLines(rules: FapolicydRules): string[] {
 	const runtimes = rules.runtimes.map((runtime) => {
@@ -218,6 +279,7 @@ export function fapolicydRuleLines(rules: FapolicydRules): string[] {
 		return checkedDir('runtime directory', runtime.dir);
 	});
 	const trees = rules.trees.map((dir) => checkedDir('tree', dir));
+	if (rules.everyFile === true) return everyFileLines(rules, runtimes);
 	if (runtimes.length === 0 || trees.length === 0)
 		throw new Error(
 			'fapolicyd rules: a rule set names at least one runtime directory and one tree',
@@ -241,8 +303,16 @@ export function renderFapolicydRules(rules: FapolicydRules): string {
 		`${FAPOLICYD_RULES_MARKER} ${rules.name}`,
 		`# GENERATED by ${rules.writer} - do not edit: it is rewritten. To withdraw it: rm ${path} && fagenrules --load`,
 		'# fapolicyd denies an untrusted program every language file (.js, .ts) and an unprivileged account every',
-		'# untrusted program. These rules let the Bun runtimes under the named directories run, and open the named',
-		'# Dedalo trees; nothing else is allowed by this file, and no file is added to the trust database.',
+		...(rules.everyFile === true
+			? [
+					'# untrusted program. These rules let the Bun under the named directory run, and open every file: it is the',
+					'# guided install, run by root, which reads the host it configures. The directory is closed to every account',
+					'# but root (0700), so nobody else reaches that Bun. No file is added to the trust database.',
+				]
+			: [
+					'# untrusted program. These rules let the Bun runtimes under the named directories run, and open the named',
+					'# Dedalo trees; nothing else is allowed by this file, and no file is added to the trust database.',
+				]),
 		...((rules.openTrees ?? []).length + (rules.openFiles ?? []).length > 0
 			? ['# The lines with "all" let every program OPEN (never run) what they name: code no Bun runs reads it.']
 			: []),
