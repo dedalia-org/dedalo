@@ -24,10 +24,14 @@ CREATE EXTENSION IF NOT EXISTS btree_gin WITH SCHEMA public;
 
 
 --
--- Name: EXTENSION btree_gin; Type: COMMENT; Schema: -; Owner: -
+-- EXTENSION btree_gin: its comment CLEARED (RCX-236). CREATE EXTENSION sets the
+-- control file's comment and pg_dump would ship it as COMMENT ON EXTENSION,
+-- which only the extension's OWNER may run: a restore into a database whose
+-- btree_gin another role created (a DBA's pre-created extensions) then failed.
+-- The comment carries no engine meaning; a commentless extension dumps none.
 --
 
-COMMENT ON EXTENSION btree_gin IS 'support for indexing common datatypes in GIN';
+COMMENT ON EXTENSION btree_gin IS NULL;
 
 
 --
@@ -38,10 +42,14 @@ CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public;
 
 
 --
--- Name: EXTENSION pg_trgm; Type: COMMENT; Schema: -; Owner: -
+-- EXTENSION pg_trgm: its comment CLEARED (RCX-236). CREATE EXTENSION sets the
+-- control file's comment and pg_dump would ship it as COMMENT ON EXTENSION,
+-- which only the extension's OWNER may run: a restore into a database whose
+-- pg_trgm another role created (a DBA's pre-created extensions) then failed.
+-- The comment carries no engine meaning; a commentless extension dumps none.
 --
 
-COMMENT ON EXTENSION pg_trgm IS 'text similarity measurement and index searching based on trigrams';
+COMMENT ON EXTENSION pg_trgm IS NULL;
 
 
 --
@@ -52,10 +60,14 @@ CREATE EXTENSION IF NOT EXISTS unaccent WITH SCHEMA public;
 
 
 --
--- Name: EXTENSION unaccent; Type: COMMENT; Schema: -; Owner: -
+-- EXTENSION unaccent: its comment CLEARED (RCX-236). CREATE EXTENSION sets the
+-- control file's comment and pg_dump would ship it as COMMENT ON EXTENSION,
+-- which only the extension's OWNER may run: a restore into a database whose
+-- unaccent another role created (a DBA's pre-created extensions) then failed.
+-- The comment carries no engine meaning; a commentless extension dumps none.
 --
 
-COMMENT ON EXTENSION unaccent IS 'text search dictionary that removes accents';
+COMMENT ON EXTENSION unaccent IS NULL;
 
 
 --
