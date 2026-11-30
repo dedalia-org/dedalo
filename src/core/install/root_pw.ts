@@ -14,6 +14,7 @@
  */
 
 import { ARGON2_OPTIONS } from '../security/argon2_params.ts';
+import { verifyStoredPassword } from '../security/password_hash.ts';
 import { passwordPolicyFailure } from '../security/password_policy.ts';
 import { connFromConfig, type DbConnDescriptor, runPsqlScript } from './pg_exec.ts';
 import { refuseInstall } from './refuse.ts';
@@ -136,5 +137,6 @@ export async function rootPasswordMatches(
 	);
 	const hash = probe.stdout.trim();
 	if (probe.exitCode !== 0 || !hash.startsWith('$argon2')) return false;
-	return Bun.password.verify(password, hash);
+	// The ONE bounded verify (D4): a row's declared cost is never run past the ceiling.
+	return (await verifyStoredPassword(password, hash)).outcome === 'match';
 }

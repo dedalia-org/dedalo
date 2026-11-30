@@ -14,13 +14,16 @@
  * random salt is embedded IN the hash string, so no global salt exists (v6's
  * DEDALO_SALT_STRING never was one — it seeded a session token).
  *
- * PASS-THROUGH RULE: a value that is ALREADY a hash is stored verbatim. Re-hashing
+ * PASS-THROUGH RULE: a value that is ALREADY a hash AT THE SERVER'S PARAMETERS
+ * (argon2_params.ts isPolicyArgon2Hash, owner ruling D4) is stored verbatim; a
+ * hash at any other parameters is refused. Re-hashing
  * it would double-wrap and lock the user out, and it is what makes an export→import
  * round-trip (and the v6 password re-hash migration) work: those replay stored
  * hashes, not plaintext.
  */
 
-import { ARGON2_OPTIONS } from './argon2_params.ts';
+import { DedaloError } from '../errors/index.ts';
+import { ARGON2_OPTIONS, argon2VerifyCostBounded, isPolicyArgon2Hash } from './argon2_params.ts';
 import { assertPasswordPolicy } from './password_policy.ts';
 
 /** An Argon2 (any variant) PHC string, as produced by Bun.password / PHP password_hash. */
@@ -40,7 +43,16 @@ export function isArgon2Hash(value: unknown): value is string {
  *               the value, so a caller may log it.
  * Never throws: the login answers a malformed value as a wrong password
  * (auth.ts) instead of an internal error.
+ *
+ * BOUNDED BEFORE IT RUNS (owner ruling D4, RCX-025): `Bun.password.verify` pays
+ * whatever cost the stored string declares, so a value this module cannot read
+ * whole, or one above `ARGON2_VERIFY_CEILING`, is never handed to it —
+ * `malformed` with code `COST_OUT_OF_BOUND`, instantly (the login spends the
+ * decoy on that outcome).
  */
+/** The `malformed` code of a stored value no verify may run against (see verifyStoredPassword). */
+export const COST_OUT_OF_BOUND = 'COST_OUT_OF_BOUND';
+
 export type StoredPasswordCheck =
 	| { outcome: 'match' }
 	| { outcome: 'mismatch' }
@@ -50,6 +62,7 @@ export async function verifyStoredPassword(
 	password: string,
 	stored: string,
 ): Promise<StoredPasswordCheck> {
+	if (!argon2VerifyCostBounded(stored)) return { outcome: 'malformed', code: COST_OUT_OF_BOUND };
 	try {
 		return { outcome: (await Bun.password.verify(password, stored)) ? 'match' : 'mismatch' };
 	} catch (error) {
@@ -128,8 +141,9 @@ function canonicalBase64Bytes(text: string): Buffer | null {
 
 /**
  * Whether a STORED password value (an item array, or one item) can be replayed
- * as it is: every value empty, already an Argon2 hash — the PASS-THROUGH RULE's
- * own domain — or a legacy v6 ciphertext ({@link isLegacyEncryptedPassword}:
+ * as it is: every value empty, an Argon2 hash AT THE SERVER'S PARAMETERS — the
+ * PASS-THROUGH RULE's own domain (D4: a hash declaring any other cost is a work
+ * order for every later verify, never stored) — or a legacy v6 ciphertext ({@link isLegacyEncryptedPassword}:
  * the state the upgrade leaves and the migration recovers from, no working
  * credential). Anything else in stored bytes is a plaintext a pre-gate door
  * stored: never written back, never minted into a hash. The restore doors
@@ -143,7 +157,8 @@ export function isReplayablePasswordValue(value: unknown): boolean {
 /** One stored password: not a string, empty, a hash, or a v6 ciphertext. */
 function isReplayablePassword(stored: unknown): boolean {
 	if (typeof stored !== 'string' || stored === '') return true;
-	return isArgon2Hash(stored) || isLegacyEncryptedPassword(stored);
+	// D4: a replayed hash is stored only at the server's own parameters.
+	return isPolicyArgon2Hash(stored) || isLegacyEncryptedPassword(stored);
 }
 
 /** The password an item carries: its `value` (the `{id, value, lang}` shape), or the bare item. */
@@ -153,15 +168,28 @@ function storedPasswordOf(item: unknown): unknown {
 
 /**
  * Hash one incoming password value for storage.
- * - already an Argon2 hash → verbatim (see PASS-THROUGH RULE)
+ * - an Argon2 hash at the server's parameters → verbatim (see PASS-THROUGH RULE)
+ * - an Argon2 hash at ANY other parameters → REFUSED, `validation.password_policy`
+ *   rule `hash_parameters` (owner ruling D4, RCX-025): the parameters a stored
+ *   hash declares are the cost every later anonymous login verify of it pays,
+ *   so they are the server's to choose. Never hashed as a plaintext either —
+ *   a `$argon2…` string is not a password anyone typed.
  * - empty / null → verbatim (the caller means "no change"/"no password")
  * - anything else → treated as PLAINTEXT and Argon2id-hashed
  */
 export async function hashPasswordForStorage(value: unknown): Promise<unknown> {
 	if (typeof value !== 'string' || value === '') return value;
-	if (isArgon2Hash(value)) return value;
+	if (isArgon2Hash(value)) {
+		if (isPolicyArgon2Hash(value)) return value;
+		throw new DedaloError('validation.password_policy', {
+			details: { rule: HASH_PARAMETERS_RULE },
+		});
+	}
 	return await Bun.password.hash(value, ARGON2_OPTIONS);
 }
+
+/** The `details.rule` of a refused foreign-parameter hash (D4). */
+export const HASH_PARAMETERS_RULE = 'hash_parameters';
 
 /**
  * The item shape the write engine carries for a literal component:

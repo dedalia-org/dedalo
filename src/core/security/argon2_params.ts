@@ -25,9 +25,19 @@
  *
  * RAISING THEM LATER is a one-line change here: `needsPasswordRehash` compares a stored
  * hash against this constant, and the next successful login of each account rewrites it.
- * That is why the comparison is UPGRADE-ONLY — a stored hash that is already stronger
- * than the constant (a PHP-era `password_hash(PASSWORD_ARGON2ID)` used m=65536, t=4)
- * must never be rewritten downwards.
+ *
+ * SERVER-OWNED (owner ruling D4, 2026-11-30 — RC deep audit RCX-025). The parameters a
+ * stored hash declares are the cost every later verify of it pays: `Bun.password.verify`
+ * honours whatever `m=`/`t=`/`p=` the PHC string says. A hash is therefore not inert
+ * data a caller may hand in — it is a work order the anonymous login executes. So:
+ *   - WRITE: a stored hash must declare EXACTLY these parameters
+ *     ({@link isPolicyArgon2Hash}); anything else is refused at every write door
+ *     (password_hash.ts — a fresh save and a replay alike);
+ *   - VERIFY: no verify runs against a hash above {@link ARGON2_VERIFY_CEILING}
+ *     ({@link argon2VerifyCostBounded}) — refused as malformed, at the decoy's cost;
+ *   - LOGIN: a hash inside the ceiling but not at the policy (a PHP-era m=65536,t=4,
+ *     an older runtime's t=2) is rewritten at the next successful login, in EITHER
+ *     direction: the cost is the server's to choose, not the row's.
  */
 
 /** The parameters every `Bun.password.hash` call in this codebase must pass. */
@@ -39,32 +49,103 @@ export const ARGON2_OPTIONS = {
 	timeCost: 3,
 } as const;
 
-/** The parameters as a PHC fragment, for gates and for `needsPasswordRehash`. */
-const TARGET = { memoryCost: ARGON2_OPTIONS.memoryCost, timeCost: ARGON2_OPTIONS.timeCost };
+/**
+ * Lanes. `Bun.password.hash` takes no parallelism option and always writes p=1;
+ * stated here so the policy comparison names every axis a PHC string carries.
+ */
+const POLICY_PARALLELISM = 1;
 
-/** The `m=`/`t=` a PHC string declares, or null when it is not a parseable Argon2 hash. */
-function parseArgon2Cost(hash: string): { memoryCost: number; timeCost: number } | null {
-	// $argon2id$v=19$m=65536,t=3,p=1$<salt>$<digest>
-	const match = /^\$argon2(?:id|i|d)\$v=\d+\$m=(\d+),t=(\d+)/.exec(hash);
-	if (match?.[1] === undefined || match[2] === undefined) return null;
-	return { memoryCost: Number(match[1]), timeCost: Number(match[2]) };
+/** The Argon2 version every hash this system writes declares (0x13). */
+const POLICY_VERSION = 19;
+
+/**
+ * THE VERIFY CEILING: the dearest stored hash any verify will run. It must admit
+ * every hash an install may legitimately carry — this policy, the PHP-era
+ * `password_hash(PASSWORD_ARGON2ID)` default (m=65536, t=4, p=1), an older
+ * runtime's t=2 — and nothing an attacker could use to hold the shared work pool:
+ * 128 MiB and 8 passes is ~4× one policy verify, worst case. A raised policy that
+ * outgrows it fails the module load below, never silently.
+ */
+export const ARGON2_VERIFY_CEILING = {
+	memoryCost: 131_072,
+	timeCost: 8,
+	parallelism: 4,
+} as const;
+
+if (
+	ARGON2_OPTIONS.memoryCost > ARGON2_VERIFY_CEILING.memoryCost ||
+	ARGON2_OPTIONS.timeCost > ARGON2_VERIFY_CEILING.timeCost ||
+	POLICY_PARALLELISM > ARGON2_VERIFY_CEILING.parallelism
+) {
+	throw new Error(
+		'argon2_params: ARGON2_OPTIONS exceeds ARGON2_VERIFY_CEILING — raise the ceiling with the policy',
+	);
+}
+
+/** Every parameter a PHC Argon2 string declares. */
+export interface Argon2Params {
+	variant: 'argon2id' | 'argon2i' | 'argon2d';
+	version: number;
+	memoryCost: number;
+	timeCost: number;
+	parallelism: number;
 }
 
 /**
- * Should this stored hash be rewritten at the next successful verify?
- *
- * UPGRADE-ONLY, in both directions of that phrase: true only when the stored cost is
- * BELOW the current target on some axis, and never for a hash that is stronger. A
- * downgrade would be a silent security regression performed by a routine login, and the
- * hashes it would hit are precisely the PHP-era ones (m=65536, t=4) an install carries
- * from before the rewrite.
+ * The parameters a PHC string declares, or null when it is not one this parser
+ * reads WHOLE: `$argon2<variant>$v=<n>$m=<n>,t=<n>,p=<n>$<salt>$<digest>`. Digit
+ * runs are length-capped so a 400-digit `t=` is "unreadable", not `Infinity`.
+ * A string this cannot read is never verified (it is not bounded).
+ */
+export function parseArgon2Params(hash: unknown): Argon2Params | null {
+	if (typeof hash !== 'string') return null;
+	const match =
+		/^\$(argon2id|argon2i|argon2d)\$v=(\d{1,3})\$m=(\d{1,10}),t=(\d{1,10}),p=(\d{1,3})\$[A-Za-z0-9+/]+\$[A-Za-z0-9+/]+$/.exec(
+			hash,
+		);
+	if (match === null) return null;
+	return {
+		variant: match[1] as Argon2Params['variant'],
+		version: Number(match[2]),
+		memoryCost: Number(match[3]),
+		timeCost: Number(match[4]),
+		parallelism: Number(match[5]),
+	};
+}
+
+/** May a verify run against this stored value? Only a readable hash within the ceiling. */
+export function argon2VerifyCostBounded(hash: unknown): boolean {
+	const params = parseArgon2Params(hash);
+	return (
+		params !== null &&
+		params.memoryCost <= ARGON2_VERIFY_CEILING.memoryCost &&
+		params.timeCost <= ARGON2_VERIFY_CEILING.timeCost &&
+		params.parallelism <= ARGON2_VERIFY_CEILING.parallelism
+	);
+}
+
+/** Does this hash declare EXACTLY the server's parameters? The only hash a write stores. */
+export function isPolicyArgon2Hash(hash: unknown): boolean {
+	const params = parseArgon2Params(hash);
+	return (
+		params !== null &&
+		params.variant === ARGON2_OPTIONS.algorithm &&
+		params.version === POLICY_VERSION &&
+		params.memoryCost === ARGON2_OPTIONS.memoryCost &&
+		params.timeCost === ARGON2_OPTIONS.timeCost &&
+		params.parallelism === POLICY_PARALLELISM
+	);
+}
+
+/**
+ * Should this stored hash be rewritten at the next successful verify? When it is a
+ * readable hash within the verify ceiling (only such a hash can have verified) and
+ * its parameters are not the policy's — weaker OR stronger (D4: the cost is the
+ * server's; this replaced the 2026-08-24 upgrade-only rule).
  *
  * A hash this cannot parse is left alone: not knowing its cost is not a reason to
- * rewrite a credential.
+ * rewrite a credential (and it never verifies).
  */
 export function needsPasswordRehash(hash: unknown): boolean {
-	if (typeof hash !== 'string' || !hash.startsWith('$argon2')) return false;
-	const current = parseArgon2Cost(hash);
-	if (current === null) return false;
-	return current.memoryCost < TARGET.memoryCost || current.timeCost < TARGET.timeCost;
+	return argon2VerifyCostBounded(hash) && !isPolicyArgon2Hash(hash);
 }

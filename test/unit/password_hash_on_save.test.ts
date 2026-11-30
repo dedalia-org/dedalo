@@ -23,6 +23,7 @@ import {
 	gateReplayedValue,
 	judgeReplayedValue,
 } from '../../src/core/section/record/write_value_gates.ts';
+import { ARGON2_OPTIONS } from '../../src/core/security/argon2_params.ts';
 import {
 	DEFAULT_INFORMATION,
 	decryptLegacyPassword,
@@ -70,7 +71,7 @@ describe('password hashing (pure)', () => {
 	});
 
 	test('an existing hash passes through VERBATIM (never double-wrapped)', async () => {
-		const existing = await Bun.password.hash('x', { algorithm: 'argon2id' });
+		const existing = await Bun.password.hash('x', ARGON2_OPTIONS);
 		expect(await hashPasswordForStorage(existing)).toBe(existing);
 	});
 
@@ -151,14 +152,14 @@ describe('isLegacyEncryptedPassword — the v6 storage format, nothing looser', 
 	});
 
 	test('neither is a hash, an empty value or a non-string', async () => {
-		const hash = await Bun.password.hash('x', { algorithm: 'argon2id' });
+		const hash = await Bun.password.hash('x', ARGON2_OPTIONS);
 		for (const value of [hash, '$2y$10$abcdefghijklmnopqrstuv', '', null, undefined, 42, {}, []]) {
 			expect(isLegacyEncryptedPassword(value)).toBe(false);
 		}
 	});
 
 	test('a stored value is replayable when every item is empty, a hash or a v6 ciphertext — and only then', async () => {
-		const hash = await Bun.password.hash('x', { algorithm: 'argon2id' });
+		const hash = await Bun.password.hash('x', ARGON2_OPTIONS);
 		const cipher = encryptLegacyPasswordForTest('hunter2', material);
 		const item = (value: unknown) => ({ id: 1, lang: 'lg-nolan', value });
 		expect(isReplayablePasswordValue([item(hash), item(cipher), item(''), item(null)])).toBe(true);
@@ -175,7 +176,7 @@ describe('a replayed credential is never hashed and never a plaintext', () => {
 	const item = (value: unknown) => ({ id: 1, lang: 'lg-nolan', value });
 
 	test('a hash and a v6 ciphertext come back the SAME bytes', async () => {
-		const hash = await Bun.password.hash('x', { algorithm: 'argon2id' });
+		const hash = await Bun.password.hash('x', ARGON2_OPTIONS);
 		const cipher = encryptLegacyPasswordForTest('hunter2', material);
 		const image = [item(hash), item(cipher)];
 		expect(await gateReplayedValue('component_password', PASSWORD_TIPO, image)).toEqual(image);
@@ -287,7 +288,7 @@ describe('the WRITE ENGINE refuses a new plaintext that breaks the password poli
 	});
 
 	test('a replayed hash and an empty value are NOT new passwords: never judged', async () => {
-		const weakHash = await Bun.password.hash('x', { algorithm: 'argon2id' });
+		const weakHash = await Bun.password.hash('x', ARGON2_OPTIONS);
 		const [replayed, empty] = await hashPasswordChanges([
 			{ action: 'update', value: { id: 1, value: weakHash, lang: 'lg-nolan' } },
 			{ action: 'update', value: { id: 1, value: '', lang: 'lg-nolan' } },

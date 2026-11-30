@@ -17,8 +17,9 @@
 
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { sql } from '../../src/core/db/postgres.ts';
+import { ARGON2_OPTIONS } from '../../src/core/security/argon2_params.ts';
 import { LOGIN_FAILED_MESSAGE, login } from '../../src/core/security/auth.ts';
-import { verifyStoredPassword } from '../../src/core/security/password_hash.ts';
+import { COST_OUT_OF_BOUND, verifyStoredPassword } from '../../src/core/security/password_hash.ts';
 import {
 	buildAccountThrottleKey,
 	buildSourceThrottleKey,
@@ -145,7 +146,7 @@ afterAll(async () => {
 
 describe('verifyStoredPassword — the one verify of a stored value', () => {
 	test('match, mismatch, and malformed — it never throws', async () => {
-		const hash = await Bun.password.hash(PASSWORD, 'argon2id');
+		const hash = await Bun.password.hash(PASSWORD, ARGON2_OPTIONS);
 		expect(await verifyStoredPassword(PASSWORD, hash)).toEqual({ outcome: 'match' });
 		expect(await verifyStoredPassword('wrong', hash)).toEqual({ outcome: 'mismatch' });
 		const codes: string[] = [];
@@ -154,19 +155,17 @@ describe('verifyStoredPassword — the one verify of a stored value', () => {
 			expect([value, result.outcome]).toEqual([value, 'malformed']);
 			if (result.outcome === 'malformed') codes.push(result.code);
 		}
-		// Bun's own refusal code, one per shape — never its message, never the value.
-		expect(codes).toEqual([
-			'PASSWORD_INVALID_ENCODING',
-			'PASSWORD_UNSUPPORTED_ALGORITHM',
-			'PASSWORD_WEAK_PARAMETERS',
-		]);
+		// A shape the cost parser cannot read whole never reaches Bun (D4,
+		// RCX-025: unbounded by construction); one it reads keeps Bun's own
+		// refusal code — never its message, never the value.
+		expect(codes).toEqual([COST_OUT_OF_BOUND, COST_OUT_OF_BOUND, 'PASSWORD_WEAK_PARAMETERS']);
 	});
 });
 
 describe('a malformed $argon2 stored value at login (owner ruling LP-Q8)', () => {
 	test('refused exactly like a wrong password; the server log names the account id, never the value', async () => {
 		// the reference refusal: a wrong password against a real hash, same account
-		await setStoredPassword(await Bun.password.hash(PASSWORD, 'argon2id'));
+		await setStoredPassword(await Bun.password.hash(PASSWORD, ARGON2_OPTIONS));
 		const wrong = await login(USERNAME, TYPED, freshIp());
 		expect(wrong).toEqual({ ok: false, message: LOGIN_FAILED_MESSAGE });
 
@@ -200,7 +199,7 @@ describe('a malformed $argon2 stored value at login (owner ruling LP-Q8)', () =>
 		});
 		expect(isThrottled(accountKey, LOGIN_ACCOUNT_MAX_ATTEMPTS)).toBe(true);
 		// …so even the right password on a repaired value is refused until the lockout ends
-		await setStoredPassword(await Bun.password.hash(PASSWORD, 'argon2id'));
+		await setStoredPassword(await Bun.password.hash(PASSWORD, ARGON2_OPTIONS));
 		const probe = await login(USERNAME, PASSWORD, freshIp());
 		expect(probe).toEqual({ ok: false, message: LOGIN_FAILED_MESSAGE });
 	}, 120_000);
@@ -213,7 +212,7 @@ describe('a malformed $argon2 stored value at login (owner ruling LP-Q8)', () =>
 			await captured(() => login(USERNAME, TYPED, freshIp()));
 			return performance.now() - started;
 		};
-		await setStoredPassword(await Bun.password.hash(PASSWORD, 'argon2id'));
+		await setStoredPassword(await Bun.password.hash(PASSWORD, ARGON2_OPTIONS));
 		const reference = median([await timed(), await timed(), await timed()]);
 		await setStoredPassword(MALFORMED[0]);
 		const malformed = median([await timed(), await timed(), await timed()]);
@@ -243,7 +242,7 @@ describe('a malformed $argon2 stored value at login (owner ruling LP-Q8)', () =>
 			>;
 			return { status: response.status, body };
 		};
-		await setStoredPassword(await Bun.password.hash(PASSWORD, 'argon2id'));
+		await setStoredPassword(await Bun.password.hash(PASSWORD, ARGON2_OPTIONS));
 		let wrong = { status: 0, body: {} as Record<string, unknown> };
 		await captured(async () => {
 			wrong = await post();
@@ -261,7 +260,7 @@ describe('a malformed $argon2 stored value at login (owner ruling LP-Q8)', () =>
 	});
 
 	test('control: a well-formed hash with the right password still logs in', async () => {
-		await setStoredPassword(await Bun.password.hash(PASSWORD, 'argon2id'));
+		await setStoredPassword(await Bun.password.hash(PASSWORD, ARGON2_OPTIONS));
 		const result = await login(USERNAME, PASSWORD, freshIp());
 		expect(result.ok).toBe(true);
 		expect(result.userId).toBe(ACL_NON_ADMIN_USER_ID);

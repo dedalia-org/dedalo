@@ -39,6 +39,7 @@ import {
 import { sql } from '../../src/core/db/postgres.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { persistRecordColumns } from '../../src/core/section_record/record_write.ts';
+import { ARGON2_OPTIONS } from '../../src/core/security/argon2_params.ts';
 import {
 	clearPermissionsCache,
 	clearPrincipalCache,
@@ -181,14 +182,20 @@ beforeAll(async () => {
 			USERS,
 			ROOT_ID,
 			JSON.stringify([
-				{ id: 1, lang: 'lg-nolan', value: await Bun.password.hash(`root-${RUN_TAG}`) },
+				{
+					id: 1,
+					lang: 'lg-nolan',
+					value: await Bun.password.hash(`root-${RUN_TAG}`, ARGON2_OPTIONS),
+				},
 			]),
 		],
 	);
 	scratchUserId = await insertMatrixRecordWithCounter(USERS_TABLE, USERS, {
 		string: {
 			dd132: [{ id: 1, lang: 'lg-nolan', value: RUN_TAG }],
-			[PASSWORD]: [{ id: 1, lang: 'lg-nolan', value: await Bun.password.hash(`u-${RUN_TAG}`) }],
+			[PASSWORD]: [
+				{ id: 1, lang: 'lg-nolan', value: await Bun.password.hash(`u-${RUN_TAG}`, ARGON2_OPTIONS) },
+			],
 		},
 		data: { label: RUN_TAG, section_tipo: USERS, created_by_user_id: ROOT_ID },
 	});

@@ -337,9 +337,9 @@ const NUMBER = 'test211';
 /** component_password (a credential) → `string` column, lane lg-nolan. */
 const PASSWORD = 'test152';
 const ADMIN: Principal = { userId: -1, isGlobalAdmin: true, isDeveloper: true };
-/** A stored credential: the password gate passes an Argon2 PHC string through verbatim. */
+/** A stored credential: the password gate passes an Argon2 PHC string AT THE POLICY'S parameters through verbatim (D4). */
 const STORED_HASH =
-	'$argon2id$v=19$m=65536,t=2,p=1$c2FsdHNhbHRzYWx0$aGFzaGhhc2hoYXNoaGFzaGhhc2hoYXNo';
+	'$argon2id$v=19$m=65536,t=3,p=1$c2FsdHNhbHRzYWx0$aGFzaGhhc2hoYXNoaGFzaGhhc2hoYXNo';
 
 let tmClock = 0;
 

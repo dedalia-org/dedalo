@@ -29,7 +29,7 @@
     ],
     "data": "object",
     "sample_data": {
-        "lg-nolan": ["$argon2id$v=19$m=65536,t=4,p=1$..."]
+        "lg-nolan": ["$argon2id$v=19$m=65536,t=3,p=1$..."]
     },
     "value": "array of strings",
     "sample_value": ["****************"]
@@ -73,8 +73,25 @@ three behaviours layered on top of that plain string storage:
     funnels through `save_component.ts`. Masking on read (2) is the descriptor
     facet `secretValue` applied by `resolveComponentValue`
     (`src/core/resolve/component_data.ts`). Verification (3) is implemented in
-    the **auth flow** (`src/core/security/auth.ts`), which reads the stored
-    hash directly and verifies with `Bun.password.verify()` (native Argon2id).
+    the **auth flow** (`src/core/security/auth.ts`) through the one bounded
+    verify, `verifyStoredPassword` (`src/core/security/password_hash.ts`).
+
+!!! warning "The hash parameters are the server's"
+    A stored Argon2 hash declares its own cost (`m=`, `t=`, `p=`), and every
+    later verify of it pays that cost — including an anonymous login attempt.
+    So the engine owns the parameters (m=65536, t=3, p=1,
+    `src/core/security/argon2_params.ts`):
+
+    - a write that carries an Argon2 hash at any other parameters is refused
+      with `validation.password_policy` (`details.rule` = `hash_parameters`);
+      a Time Machine restore of such an image is refused with
+      `tool.snapshot_credential_unrestorable`;
+    - no verify runs against a stored hash above a fixed ceiling (128 MiB,
+      8 passes, 4 lanes) or one the engine cannot parse: the login answers it
+      as a wrong password and counts it against the throttle;
+    - a stored hash inside the ceiling but not at the engine's parameters (a
+      PHP-era `t=4` hash, an older runtime's `t=2`) is rewritten at the
+      account's next successful login.
 
 **Why it exists.** Dédalo needs to authenticate users without ever holding a
 recoverable copy of their password. This component is the credential field:
@@ -115,7 +132,7 @@ Stored shape (current Argon2id hash):
 
 ```json
 {
-    "lg-nolan" : ["$argon2id$v=19$m=65536,t=4,p=1$c29tZXNhbHQ$RdescudvJCsgt3ub+b+dWRWJTmaaJObG"]
+    "lg-nolan" : ["$argon2id$v=19$m=65536,t=3,p=1$c29tZXNhbHQ$RdescudvJCsgt3ub+b+dWRWJTmaaJObG"]
 }
 ```
 
@@ -208,7 +225,8 @@ configure.
     refuses a new plaintext that breaks a rule with `validation.password_policy`
     (`details.rule` = the first broken rule) before hashing; the password
     recovery flow and the installer's root step apply the same rules. A replayed
-    Argon2id hash (import round-trip) is not judged. It is not an ontology
+    Argon2id hash at the engine's own parameters (import round-trip) is not
+    judged; a hash at any other parameters is refused (see above). It is not an ontology
     property: there is no per-node policy.
 
 There are no deprecated component properties.
@@ -263,12 +281,13 @@ the save itself goes through `saveComponentData()`
 (`src/core/tools/import_execute.ts` -> `src/core/section/record/save_component.ts`)
 — the same hashing gate described above. A plaintext string cell is hashed with
 Argon2id before it lands in the matrix; a cell that is already an Argon2id hash
-(`$argon2…`) passes through verbatim, so an export→import round-trip of a
-current-format credential never double-hashes:
+at the engine's own parameters passes through verbatim, so a round-trip of a
+current-format credential never double-hashes (a hash at other parameters is
+refused, row by row):
 
 ```json
 {
-    "lg-nolan" : ["$argon2id$v=19$m=65536,t=4,p=1$c29tZXNhbHQ$RdescudvJCsgt3ub+b+dWRWJTmaaJObG"]
+    "lg-nolan" : ["$argon2id$v=19$m=65536,t=3,p=1$c29tZXNhbHQ$RdescudvJCsgt3ub+b+dWRWJTmaaJObG"]
 }
 ```
 

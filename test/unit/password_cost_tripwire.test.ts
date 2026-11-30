@@ -14,7 +14,7 @@
  *    made under weak parameters stayed weak forever — no login, no password change and
  *    no migration would ever revisit it.
  *
- * So: one constant, imported everywhere, and an UPGRADE-ONLY rehash at the one moment
+ * So: one constant, imported everywhere, and a rehash to it (D4 2026-11-30: either direction) at the one moment
  * the plaintext exists — a successful verify.
  *
  * HONEST LIMIT: this proves the parameters are stated in one place and that the
@@ -98,7 +98,7 @@ describe('argon2 cost: one definition', () => {
 	});
 });
 
-describe('argon2 cost: the rehash predicate is UPGRADE-ONLY', () => {
+describe('argon2 cost: the rehash predicate brings every bounded hash to the policy (D4)', () => {
 	test("the runtime's old default is upgraded", () => {
 		expect(needsPasswordRehash('$argon2id$v=19$m=65536,t=2,p=1$c2FsdA$aGFzaA')).toBe(true);
 	});
@@ -111,12 +111,16 @@ describe('argon2 cost: the rehash predicate is UPGRADE-ONLY', () => {
 		expect(needsPasswordRehash('$argon2id$v=19$m=65536,t=3,p=1$c2FsdA$aGFzaA')).toBe(false);
 	});
 
-	test('a STRONGER hash is never rewritten downwards', () => {
-		// PHP's password_hash(PASSWORD_ARGON2ID) used m=65536,t=4. Rewriting it would be
-		// a silent security regression performed by a routine login — and those are
-		// exactly the hashes an install carries from before the rewrite.
-		expect(needsPasswordRehash('$argon2id$v=19$m=65536,t=4,p=1$c2FsdA$aGFzaA')).toBe(false);
-		expect(needsPasswordRehash('$argon2id$v=19$m=131072,t=3,p=1$c2FsdA$aGFzaA')).toBe(false);
+	test('a STRONGER bounded hash is rewritten to the policy too (owner ruling D4, 2026-11-30)', () => {
+		// Replaced the 2026-08-24 upgrade-only rule: the parameters a stored hash
+		// declares are the cost every anonymous verify of it pays, so they are the
+		// server's (RCX-025). PHP's password_hash(PASSWORD_ARGON2ID) used m=65536,t=4.
+		expect(needsPasswordRehash('$argon2id$v=19$m=65536,t=4,p=1$c2FsdA$aGFzaA')).toBe(true);
+		expect(needsPasswordRehash('$argon2id$v=19$m=131072,t=3,p=1$c2FsdA$aGFzaA')).toBe(true);
+	});
+
+	test('a hash above the verify ceiling is never rehashed (it never verifies)', () => {
+		expect(needsPasswordRehash('$argon2id$v=19$m=65536,t=400,p=1$c2FsdA$aGFzaA')).toBe(false);
 	});
 
 	test('anything not a parseable argon2 hash is left alone', () => {
