@@ -175,6 +175,8 @@ const HOST_UNITS_DETAIL: {
 	hand_managed: handManagedDetail,
 	manifest_predates_plan: (state) =>
 		`the host's systemd unit templates are this release's render, but the writable-roots manifest ${state.path} predates the plan's places (no \`planned\`): a start refused on a moved MEDIA_PATH, DEDALO_BACKUP_DIR or SERVER_UNIX_SOCKET could not name the value to put back — re-render the units as root (it rewrites the manifest from the install's plan), then restart the instance: ${unitsRefreshClauseOf(state.refresh)}`,
+	media_rules_stale: (state) =>
+		`the media gate nginx serves is a root-owned COPY of the engine's rules, and it is older than the rules this release generated (${state.copies.join(', ')}): the update ran as the service user and never writes /etc/nginx — until root copies them again nginx keeps serving the old gate. Re-render as root (it copies the rules, validated, and reloads nginx): ${unitsRefreshClauseOf(state.refresh)}`,
 	current: () => "the host's systemd unit templates are this release's render",
 	differs: (state) =>
 		`the host's systemd unit templates are not this release's render (${state.templates.join(', ')}): the update ran as the service user and never writes /etc/systemd — re-render them as root, then restart the instance: ${unitsRefreshClauseOf(state.refresh)}${SIBLING_LAW_CLAUSE}`,
@@ -199,6 +201,7 @@ const OFFERED_HOST_UNITS: ReadonlySet<HostUnitsKind> = new Set([
 	'legacy',
 	'differs',
 	'manifest_predates_plan',
+	'media_rules_stale',
 ]);
 
 /** The host-units states that carry a notice (an offer or guidance for the operator). */

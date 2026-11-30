@@ -48,6 +48,7 @@ import {
 	type WritableRootsManifest,
 } from '../../../config/writable_roots.ts';
 import { INSTANCE_PATTERN } from '../../install/instance_name.ts';
+import { type ServedRulesState, servedRulesState } from '../../media/served_rule_copies.ts';
 
 /** Where the installer writes the templates (host/systemd/render.ts SYSTEMD_DIR — spelled here to stay off host/). */
 const SYSTEMD_DIR = '/etc/systemd/system';
@@ -103,6 +104,13 @@ export type HostUnitsState =
 	 * offered like a template difference (the templates alone never show it).
 	 */
 	| { kind: 'manifest_predates_plan'; path: string; refresh: string }
+	/**
+	 * Every template is this release's, but a media-rule COPY nginx includes
+	 * (/etc/nginx/dedalo/<i>/) is older than the rules the engine generated
+	 * (RCX-087): the update rewrote the engine's files, never root's copies. The
+	 * same root verb copies them again (and reloads nginx) — offered.
+	 */
+	| { kind: 'media_rules_stale'; refresh: string; copies: string[] }
 	/** Every template is this release's. */
 	| { kind: 'current'; refresh: string }
 	/** Templates that are not this release's (absent counts), and the root command that re-renders them. */
@@ -117,6 +125,8 @@ export interface HostUnitsReads {
 	listDir?: (path: string) => Promise<string[]>;
 	/** The tree whose deploy/systemd/ is this release's (default: the running one). */
 	source?: string;
+	/** The media-rule copies nginx serves for an instance (served_rule_copies.ts; a seam for the gates). */
+	servedRules?: (instance: string) => ServedRulesState;
 }
 
 async function readTextOrNull(path: string): Promise<string | null> {
@@ -367,7 +377,22 @@ export async function readHostUnitsState(reads: HostUnitsReads = {}): Promise<Ho
 	const refresh = unitsRefreshCommand(manifest.instance);
 	const templates = await differingTemplates(source, readText);
 	if (templates.length > 0) return { kind: 'differs', refresh, templates };
-	return manifestCarriesPlan(manifest)
-		? { kind: 'current', refresh }
-		: { kind: 'manifest_predates_plan', path: manifestPath, refresh };
+	if (!manifestCarriesPlan(manifest)) {
+		return { kind: 'manifest_predates_plan', path: manifestPath, refresh };
+	}
+	return servedRulesVerdict(manifest.instance, refresh, reads.servedRules ?? servedRulesState);
+}
+
+/** `current`, unless a media-rule copy nginx serves is stale (RCX-087): the verb copies it again. */
+function servedRulesVerdict(
+	instance: string,
+	refresh: string,
+	servedRules: (instance: string) => ServedRulesState,
+): HostUnitsState {
+	const served = servedRules(instance);
+	if (served.kind === 'none' || !served.stale) return { kind: 'current', refresh };
+	const copies = [served.server, served.map]
+		.filter((copy) => copy.up_to_date === false || !copy.exists)
+		.map((copy) => copy.path);
+	return { kind: 'media_rules_stale', refresh, copies };
 }

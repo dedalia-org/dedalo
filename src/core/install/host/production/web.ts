@@ -259,15 +259,20 @@ function ruleCopyArgv(ctx: HostPlanCtx): string[] {
 	];
 }
 
+/**
+ * The copy-and-reload of the rules nginx serves: the installer's copy argv plus
+ * `--reload <nginx> <service>`. null when nginx serves no copy (Apache, or the
+ * media gate off). The `--refresh-units` verb RUNS it (RCX-087).
+ */
+export function ruleRefreshArgv(ctx: HostPlanCtx): string[] | null {
+	if (ctx.facts.web.kind !== 'nginx' || !mediaGated(ctx.answers)) return null;
+	return [...ruleCopyArgv(ctx), '--reload', binaryOf(ctx.row, 'nginx'), webFlavor(ctx).service];
+}
+
 /** The operator's refresh after the engine regenerated its rules (told on Done). */
 export function ruleRefreshLine(ctx: HostPlanCtx): string {
-	const argv = [
-		...ruleCopyArgv(ctx),
-		'--reload',
-		binaryOf(ctx.row, 'nginx'),
-		webFlavor(ctx).service,
-	];
-	return `the media gate nginx serves is a root-owned COPY of the engine's rules: after changing the media access mode (or an update that changes them), refresh it as root — ${argv.join(' ')}`;
+	const argv = ruleRefreshArgv(ctx) ?? [];
+	return `the media gate nginx serves is a root-owned COPY of the engine's rules: after changing the media access mode, refresh it as root — ${argv.join(' ')} (after an update, the update run says when the copy is stale and offers --refresh-units, which runs this)`;
 }
 
 /** The standard ports where an operator's `default_server` stays the default (told). */

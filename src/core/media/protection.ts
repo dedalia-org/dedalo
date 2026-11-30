@@ -1163,6 +1163,19 @@ function writeRuleArtifacts(
 	}
 }
 
+/**
+ * The config-hash each nginx artifact must carry for the CURRENT config — the
+ * server-scope rules (null with the gate off: no expected content) and the map.
+ * The served-copy check (served_rule_copies.ts, RCX-087) judges the root-owned
+ * copies nginx includes by these, as getRulesStatus judges the engine's own files.
+ */
+export function expectedNginxRuleHashes(): { server: string | null; map: string } {
+	const mode = resolveMediaAccessMode();
+	if (mode === false) return { server: null, map: nginxMapConfigHash() };
+	const qualities = mode === 'publication' ? getPublicQualities() : [];
+	return { server: getConfigHash(mode, qualities, []), map: nginxMapConfigHash() };
+}
+
 /** Read-only inspection of the generated files against the current config, for the
  * media_control widget. Never writes. */
 export function getRulesStatus(): {

@@ -2116,19 +2116,26 @@ const DOOR_SITES: Readonly<Record<string, DoorSite['kind'] | { needle: string; r
 		'src/core/update/run/host_units.ts › readHostUnitsState › refresh#2': {
 			needle: '--instance zzupd --refresh-units',
 			reason:
-				"the `current` state's refresh (nothing is offered for it): the same door value (c) judges for the other states",
-		},
-		'src/core/update/run/host_units.ts › readHostUnitsState › refresh#3': {
-			needle: '--instance zzupd --refresh-units',
-			reason:
 				"the `manifest_predates_plan` state's refresh: (c) judges the offer verify.ts builds from it",
 		},
+		'src/core/update/run/host_units.ts › readHostUnitsState › refresh#3': 'wrapper',
 		'src/core/update/run/host_units.ts › readHostUnitsState › unitsRefreshCommand#1': 'binding',
 		'src/core/update/run/host_units.ts › unmanifestedState › legacyRefreshCommand#1': {
 			needle: '--instance zzupd --refresh-units',
 			reason: "the `legacy` state's refresh: (c) judges the offer verify.ts builds from it",
 		},
 		'src/core/update/run/verify.ts › HOST_UNITS_DETAIL › unitsRefreshClause#1': 'text',
+		'src/core/update/run/verify.ts › PRODUCTION_VERIFY_READS › readHostUnitsState#1': {
+			needle: '--instance zzupd --refresh-units',
+			reason:
+				"the production read of every host_units state (servedRulesVerdict made readHostUnitsState a wrapper, RCX-087): (c) judges each state's offer — `current` and `media_rules_stale` included",
+		},
+		'src/core/area_maintenance/widgets/media_control.ts › servedCopyPayload › unitsRefreshCommand#1':
+			{
+				needle: '--instance zzupd --refresh-units',
+				reason:
+					"the media control panel's stale served-copy line (RCX-087): the very door value host_units' `media_rules_stale` offers, which (c) judges for zzupd",
+			},
 	};
 
 /** install.sh's non-comment lines that spell the installer, trimmed. */
@@ -2227,6 +2234,30 @@ async function judgeHostUnits(): Promise<string[]> {
 	states.push(
 		await readHostUnitsState({ manifestPath, readText: templateOnHost(false), source: TREE }),
 	);
+	// RCX-087: templates current, the plan carried, a served media-rule copy stale
+	writeFileSync(manifestPath, manifest());
+	states.push(
+		await readHostUnitsState({
+			manifestPath,
+			readText: templateOnHost(false),
+			source: TREE,
+			servedRules: (instance) => ({
+				kind: 'checked',
+				instance,
+				server: {
+					path: `/etc/nginx/dedalo/${instance}/media_protection.conf`,
+					exists: true,
+					up_to_date: false,
+				},
+				map: {
+					path: `/etc/nginx/dedalo/${instance}/media_protection_map.conf`,
+					exists: true,
+					up_to_date: true,
+				},
+				stale: true,
+			}),
+		}),
+	);
 	states.push(
 		await readHostUnitsState({ manifestPath: '', readText: templateOnHost(true), source: TREE }),
 	);
@@ -2240,6 +2271,7 @@ async function judgeHostUnits(): Promise<string[]> {
 	expect(states.map((s) => s.kind)).toEqual([
 		'differs',
 		'manifest_predates_plan',
+		'media_rules_stale',
 		'legacy',
 		'manifest_unreadable',
 	]);
@@ -2648,7 +2680,7 @@ describe('RCD-04: no operator sudo command runs a file of the instance dir as ro
 	});
 
 	test("(c) the update run: every host_units state that offers the re-render offers THE VERB, never the manifest's old in-tree command", async () => {
-		expect(await judgeHostUnits()).toHaveLength(7);
+		expect(await judgeHostUnits()).toHaveLength(9);
 	});
 
 	test('(d) the boot refusal: every manifest failure that names the re-render names THE VERB', () => {

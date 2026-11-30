@@ -489,6 +489,16 @@ describe('post-verify', () => {
 		expect(current.ok).toBe(true);
 		expect(current.offer).toBeUndefined();
 		expect(current.notice).toBeUndefined();
+		// RCX-087: templates current but a media-rule copy nginx serves is stale — ok, the
+		// offer is the same root verb (it copies the rules and reloads nginx), the copies named
+		const staleRules = await of({
+			kind: 'media_rules_stale',
+			refresh,
+			copies: ['/etc/nginx/dedalo/zzhu/media_protection.conf'],
+		});
+		expect(staleRules).toMatchObject({ ok: true, offer: refresh, notice: true });
+		expect(staleRules.detail).toContain('/etc/nginx/dedalo/zzhu/media_protection.conf');
+		expect(staleRules.detail).toContain('keeps serving the old gate');
 		// legacy (pre-C32 instance, templates current or not): ok, the offer IS the derived command
 		const legacy = await of({
 			kind: 'legacy',
@@ -709,6 +719,46 @@ describe('post-verify', () => {
 			kind: 'current',
 			refresh,
 		});
+		// RCX-087: the same host, the media-rule copy nginx includes older than the engine's
+		// rules — the verb is offered, the stale copies named; a current copy (or none) is current
+		const served = (stale: boolean) => (instance: string) =>
+			({
+				kind: 'checked',
+				instance,
+				server: {
+					path: `/etc/nginx/dedalo/${instance}/media_protection.conf`,
+					exists: true,
+					up_to_date: !stale,
+				},
+				map: {
+					path: `/etc/nginx/dedalo/${instance}/media_protection_map.conf`,
+					exists: true,
+					up_to_date: true,
+				},
+				stale,
+			}) as const;
+		const manifestInstance = (JSON.parse(files.get(manifest) as string) as { instance: string })
+			.instance;
+		expect(
+			await readHostUnitsState({
+				manifestPath: manifest,
+				readText,
+				source,
+				servedRules: served(true),
+			}),
+		).toEqual({
+			kind: 'media_rules_stale',
+			refresh,
+			copies: [`/etc/nginx/dedalo/${manifestInstance}/media_protection.conf`],
+		});
+		expect(
+			await readHostUnitsState({
+				manifestPath: manifest,
+				readText,
+				source,
+				servedRules: served(false),
+			}),
+		).toEqual({ kind: 'current', refresh });
 		// RCD-33 review: the same host with a manifest rendered BEFORE `planned` (2026-11-14..27):
 		// the templates alone say current, but the re-render is owed — it writes the plan's
 		// places the boot refusal needs (RED before: `current`, never offered)

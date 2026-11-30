@@ -4,7 +4,7 @@
  * systemctl — and the report as lines. The logic: refresh_units_verb.ts.
  */
 
-import { existsSync } from 'node:fs';
+import { appendFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import {
 	bootstrapMention,
@@ -33,6 +33,9 @@ export function refreshUnitsLines(report: RefreshUnitsVerbReport): string[] {
 		...report.deferred.map((path) => `kept      ${path} (an earlier release's — see below)`),
 		...report.dropins.map((path) => `rendered  ${path}`),
 		...report.scripts.map((path) => `staged    ${path}`),
+		report.mediaRules === 'refreshed'
+			? 'copied    the media rules nginx serves (validated), nginx reloaded'
+			: 'media rules: nginx serves no copy here (Apache, or the media gate off)',
 		report.next,
 	];
 }
@@ -70,17 +73,56 @@ function systemctl(argv: readonly string[]): void {
 		hostRefuse('install.step_failed', `systemctl ${argv.join(' ')} exited ${run.exitCode}`);
 }
 
+/** One root command of the verb: the root-owned script it just staged from the verified release. */
+function runRoot(argv: readonly string[]): { exitCode: number; output: string } {
+	try {
+		const run = Bun.spawnSync([...argv], { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
+		return {
+			exitCode: run.exitCode ?? 1,
+			output: `${run.stdout.toString()}${run.stderr.toString()}`,
+		};
+	} catch (error) {
+		return { exitCode: 127, output: (error as Error).message };
+	}
+}
+
+/**
+ * Under the scratch seam the host's paths are the scratch root's: a root command is
+ * RECORDED in the marker dir (`root_calls.log`, one argv per line), never run.
+ */
+function recordedRunRoot(
+	markerDir: string,
+): (argv: readonly string[]) => { exitCode: number; output: string } {
+	return (argv) => {
+		appendFileSync(join(markerDir, 'root_calls.log'), `${argv.join(' ')}\n`);
+		return { exitCode: 0, output: '' };
+	};
+}
+
 /** The real seams: the host (or the gates' scratch seam), the CLI's record reader, systemctl. */
 export function realDeps(seam: ReturnType<typeof readHostRootSeam>): RefreshUnitsVerbDeps {
-	const uid = process.getuid?.() ?? 0;
-	return {
-		fs: seam === null ? hostFs('') : hostFs(seam.root, join(seam.markerDir, 'owners.json')),
-		readRecord: (name) => readHostRecord({ route: 'production', instance: name }),
+	const common = {
+		readRecord: (name: string) => readHostRecord({ route: 'production', instance: name }),
 		systemctl,
 		source: sourceTreeRoot(),
-		stageRoot: seam === null ? VERIFIED_STAGE_ROOT : join(seam.root, VERIFIED_STAGE_ROOT),
-		stageUid: seam === null ? 0 : uid,
-		lockRun: instanceRunLock(seam?.root ?? '', LOCK_NOTES),
+	};
+	if (seam === null) {
+		return {
+			...common,
+			fs: hostFs(''),
+			stageRoot: VERIFIED_STAGE_ROOT,
+			stageUid: 0,
+			lockRun: instanceRunLock('', LOCK_NOTES),
+			runRoot,
+		};
+	}
+	return {
+		...common,
+		fs: hostFs(seam.root, join(seam.markerDir, 'owners.json')),
+		stageRoot: join(seam.root, VERIFIED_STAGE_ROOT),
+		stageUid: process.getuid?.() ?? 0,
+		lockRun: instanceRunLock(seam.root, LOCK_NOTES),
+		runRoot: recordedRunRoot(seam.markerDir),
 	};
 }
 

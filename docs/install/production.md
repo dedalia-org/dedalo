@@ -466,6 +466,8 @@ sudo /opt/dedalo/instances/<i>/bin/dedalo-media-rules.sh --source /srv/dedalo/<i
 
 A copy that fails the nginx configuration test is put back. Apache reads the generated `.htaccess` on every request and needs nothing.
 
+An update can change the rules too, and it rewrites only the engine's files. When the copies nginx serves are then older than the rules, the update's `host_units` check offers the instance's [`--refresh-units` command](multi_instance.md#re-rendering-the-units), which copies them and reloads nginx, and the media control panel shows *nginx served rules: Outdated*.
+
 ### Adding a domain ontology later
 
 The installation carries the core ontologies and the domain ontologies you chose. To add one later (for example `tch`):

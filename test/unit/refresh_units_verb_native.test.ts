@@ -114,6 +114,10 @@ function depsOf(scene: Scene, over: Partial<RefreshUnitsVerbDeps> = {}): Refresh
 		stageRoot: join(scene.host.root, VERIFIED_STAGE_ROOT),
 		stageUid: UID,
 		lockRun: instanceRunLock(scene.host.root, scene.notes),
+		runRoot: (argv) => {
+			scene.calls.push(['<root>', ...argv]);
+			return { exitCode: 0, output: '' };
+		},
 		...over,
 	};
 }
@@ -247,7 +251,24 @@ describe('RCD-04: the --refresh-units verb runs only from a verified, root-owned
 			'earlier release',
 		);
 		expect(report.dropins.length).toBeGreaterThan(0);
-		expect(scene.calls).toEqual([['daemon-reload']]);
+		// RCX-087: the rules nginx serves are copied again from the script JUST staged
+		// (root-owned, from the release) and nginx reloaded — an update rewrote only
+		// the engine's own files.
+		expect(scene.calls).toEqual([
+			['daemon-reload'],
+			[
+				'<root>',
+				`${bin}/dedalo-media-rules.sh`,
+				'--source',
+				`/srv/dedalo/${INSTANCE}/dedalo/media`,
+				'--dest',
+				`/etc/nginx/dedalo/${INSTANCE}`,
+				'--reload',
+				'/usr/sbin/nginx',
+				'nginx',
+			],
+		]);
+		expect(report.mediaRules).toBe('refreshed');
 		// the run lock was taken and released: none left behind
 		expect(existsSync(lockFileOf(scene.host))).toBe(false);
 		// a second run changes no template; an unreadable lock (a run that died writing it) is warned
@@ -268,8 +289,9 @@ describe('RCD-04: the --refresh-units verb runs only from a verified, root-owned
 			for (const path of paths)
 				expect(lines.filter((line) => line === `${label}${path}`)).toHaveLength(1);
 		}
+		expect(lines).toContain('copied    the media rules nginx serves (validated), nginx reloaded');
 		expect(lines).toHaveLength(
-			2 +
+			3 +
 				[
 					report.written,
 					report.upgraded,
@@ -279,6 +301,22 @@ describe('RCD-04: the --refresh-units verb runs only from a verified, root-owned
 					report.scripts,
 				].flat().length,
 		);
+	});
+
+	test('RCX-087: a failed copy of the media rules is the verb failing, said after the units it rendered', async () => {
+		const scene = await installedScene();
+		const deps = depsOf(scene, {
+			runRoot: (argv) => {
+				scene.calls.push(['<root>', ...argv]);
+				return { exitCode: 1, output: 'dedalo-media-rules: the nginx configuration test FAILED\n' };
+			},
+		});
+		expect(() => refreshUnitsVerb(INSTANCE, deps)).toThrow(
+			/the units were re-rendered, but copying the media rules nginx serves FAILED .*configuration test FAILED/,
+		);
+		// the units first (one reload), then the copy that failed
+		expect(scene.calls.map((call) => call[0])).toEqual(['daemon-reload', '<root>']);
+		expect(existsSync(lockFileOf(scene.host))).toBe(false);
 	});
 
 	test("the CLI's own deps (realDeps): its run lock says a reclaim on the operator's stdout/stderr, as the installer does", async () => {

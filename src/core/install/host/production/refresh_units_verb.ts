@@ -49,6 +49,7 @@ import { pathUnderRoot } from '../systemd/render.ts';
 import { recordedPlanContext } from './instance_record.ts';
 import { scriptWrites } from './runtime.ts';
 import { siblingTreeVerdict } from './units.ts';
+import { ruleRefreshArgv } from './web.ts';
 import {
 	refreshInstanceUnits,
 	type UnitsRefreshDeps,
@@ -74,11 +75,22 @@ export interface RefreshUnitsVerbDeps extends UnitsRefreshDeps {
 	 * rewrites (or removes) its units, record or bin/ while the verb renders them.
 	 */
 	readonly lockRun: (instance: string) => () => void;
+	/**
+	 * Run one root command (argv[0] absolute: the freshly staged bin dir's script);
+	 * answers its exit code and output. The verb's ONE use: the media-rule copy.
+	 */
+	readonly runRoot: (argv: readonly string[]) => { exitCode: number; output: string };
 }
 
 export interface RefreshUnitsVerbReport extends UnitsRefreshReport {
 	/** The root-run scripts re-staged into the instance's bin dir. */
 	readonly scripts: string[];
+	/**
+	 * The media-rule copies nginx serves (RCX-087): copied again from the engine's
+	 * current rules and nginx reloaded (`refreshed`), or `not_served` (Apache, the
+	 * gate off). An update rewrites only the engine's files; this is root's half.
+	 */
+	readonly mediaRules: 'refreshed' | 'not_served';
 	/** The verified stage the run came from. */
 	readonly stage: string;
 }
@@ -192,6 +204,27 @@ function restageScripts(
 	return written;
 }
 
+/**
+ * Copy the media rules nginx serves again, from the script just staged, and
+ * reload nginx (RCX-087). The script validates every line, tests nginx and puts
+ * the previous copies back on a failed test — a failure is the verb's failure,
+ * said after the units it already rendered.
+ */
+function refreshMediaRules(
+	deps: RefreshUnitsVerbDeps,
+	argv: string[] | null,
+): 'refreshed' | 'not_served' {
+	if (argv === null) return 'not_served';
+	const run = deps.runRoot(argv);
+	if (run.exitCode !== 0) {
+		hostRefuse(
+			'install.step_failed',
+			`the units were re-rendered, but copying the media rules nginx serves FAILED (${argv.join(' ')} exited ${run.exitCode}: ${run.output.trim().split('\n').slice(-2).join(' ')}) — nginx keeps the previous copies; fix the cause and run --refresh-units again`,
+		);
+	}
+	return 'refreshed';
+}
+
 /** Run the verb (see the header). Every refusal comes before the first write. */
 export function refreshUnitsVerb(
 	instance: string,
@@ -211,7 +244,8 @@ export function refreshUnitsVerb(
 		const writes = scriptWrites(ctx);
 		const report = refreshInstanceUnits(instance, { ...deps, source: stage });
 		const scripts = restageScripts(deps, writes, ctx.paths.binDir);
-		return { ...report, scripts, stage };
+		const mediaRules = refreshMediaRules(deps, ruleRefreshArgv(ctx));
+		return { ...report, scripts, stage, mediaRules };
 	} finally {
 		release();
 	}

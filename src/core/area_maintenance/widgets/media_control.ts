@@ -18,7 +18,23 @@ import { DedaloError } from '../../errors/dedalo_error.ts';
 // request path and protection.ts pulls the rule generators in with it).
 import type { MediaAccessMode } from '../../media/protection.ts';
 import type { Principal } from '../../security/permissions.ts';
+import { unitsRefreshCommand } from '../../../config/units_refresh_command.ts';
+import type { ServedRulesState } from '../../media/served_rule_copies.ts';
 import { failAction, refuseAction, type WidgetModule, type WidgetResponse } from './support.ts';
+
+/**
+ * The served copy for the widget: `none` (no installer nginx copy), or its verdict
+ * and — when stale — the ONE root command that copies the rules again (RCX-087).
+ */
+function servedCopyPayload(served: ServedRulesState): Record<string, unknown> {
+	if (served.kind === 'none') return { kind: 'none' };
+	return {
+		kind: 'checked',
+		up_to_date: !served.stale,
+		paths: [served.server.path, served.map.path],
+		...(served.stale ? { refresh_command: unitsRefreshCommand(served.instance) } : {}),
+	};
+}
 
 /**
  * COVERAGE-EXEMPT (coverage plan §5.1; reason registered in
@@ -63,6 +79,9 @@ async function mediaControlGetValue(
 	// The generated rule files. `up_to_date` is a REAL answer now (a config-hash compare),
 	// where the shell always reported null.
 	const rules = protection.getRulesStatus();
+	// What nginx ACTUALLY serves on an installer instance: root's copies (RCX-087).
+	const { manifestInstance, servedRulesState } = await import('../../media/served_rule_copies.ts');
+	const served = servedRulesState(manifestInstance());
 
 	// NATIVE media-index status (the only source since the cutover retired the old-engine
 	// socket). An unregistered store reports unreachable with the same envelope shape.
@@ -126,6 +145,7 @@ async function mediaControlGetValue(
 					// nginx reads its include at RELOAD, unlike Apache's per-request .htaccess:
 					// stale-on-disk rules keep serving until the operator reloads.
 					reload_required: rules.nginx.exists && rules.nginx.up_to_date === false,
+					served_copy: servedCopyPayload(served),
 				},
 			},
 			markers,

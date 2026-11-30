@@ -1358,6 +1358,13 @@ sudo /opt/dedalo/instances/<i>/bin/dedalo-media-rules.sh --source /srv/dedalo/<i
   --dest /etc/nginx/dedalo/<i> --reload /usr/sbin/nginx nginx
 ```
 
+An update rewrites the engine's rule files, never the copies: when a release
+changes the rules, nginx keeps serving the old gate until root copies them again.
+The update's `host_units` check reads the copies and, when one is older than the
+rules the release generated, offers the instance's `--refresh-units` command,
+which copies them and reloads nginx ([Re-rendering the units](multi_instance.md#re-rendering-the-units));
+the Maintenance panel's media control shows the same as *nginx served rules*.
+
 A copy that fails the test of the nginx configuration is put back. The media map's
 variables are global to nginx, so ONE instance's map copy is included host-wide
 (`/etc/nginx/conf.d/dedalo-00-media-map.conf`); an instance whose map differs

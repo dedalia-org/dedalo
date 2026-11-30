@@ -34,6 +34,8 @@
 *     public_qualities : Array<string>      // quality tokens visible to anonymous users in publication mode
 *     media_path       : string             // absolute filesystem path to the media directory
 *     htaccess         : { exists: boolean, up_to_date: boolean }  // Apache gate status
+*     rules.nginx.served_copy : { kind: 'none' } | { kind: 'checked', up_to_date: boolean,
+*                          paths: Array<string>, refresh_command?: string }  // what nginx serves (RCX-087)
 *     markers          : { base_exists: boolean, pub_count: number|null, auth_count: number|null }
 *     engine           : { reachable: boolean, media_index_enabled: boolean|null,
 *                          pub_markers: number|null, databases: Array<string>, msg: string|null }
@@ -302,6 +304,17 @@ const build_status_block = function(value, parent) {
 				? 'Outdated (regenerated at next login)'
 				: 'OK')
 		add_row('Apache .htaccess', htaccess_status, htaccess.exists && htaccess.up_to_date!==false ? 'state_ok' : 'state_warning')
+
+	// nginx: the root-owned COPY of the rules nginx actually serves (installer instances).
+	// The engine's own file can be current while nginx serves an old gate (RCX-087).
+		const served_copy = value.rules?.nginx?.served_copy || {}
+		if (served_copy.kind==='checked') {
+			add_row('nginx served rules', served_copy.up_to_date
+				? 'OK (the copy nginx includes is current)'
+				: `Outdated — nginx still serves the old media gate. Refresh it as root: ${served_copy.refresh_command}`,
+				served_copy.up_to_date ? 'state_ok' : 'state_danger'
+			)
+		}
 
 	// public qualities (publication mode)
 		if (value.mode==='publication') {
