@@ -126,6 +126,9 @@ describe('RCX-056 — public-tier reconcile skips a shared source table', () => 
 		const scan = await scanPublicTier([SECTION_A, SECTION_B, SECTION_OWN]);
 		// C — the floor: the scan reached the control table and judged it.
 		expect(scan.unreachable).toEqual([]);
+		// The floor: the scan READ a table (the control's missing row), so an empty verdict
+		// below is about the shared table, never a scan that read nothing.
+		expect(scan.missing.length).toBeGreaterThan(0);
 		expect(scan.missing).toContainEqual({ target: OWN, section_tipo: SECTION_OWN, section_id: 1 });
 		// S
 		expect(scan.shared_tables).toEqual([`${SHARED}: claimed by ${SECTION_A}, ${SECTION_B}`]);

@@ -72,6 +72,8 @@ describe.if(DB_READY)('dd1758 debt: one owed predicate, every reader', () => {
 		rows.published = await log(2, DIFFUSION_ACTION.published);
 		rows.superseded = await log(2, DIFFUSION_ACTION.unpublishPending);
 		rows.terminal = await log(3, DIFFUSION_ACTION.unpublishPending);
+		// The floor: the four planted rows landed (every leg below reads them).
+		expect((await rowIds()).length).toBe(4);
 		await stamp(rows.superseded, 'superseded');
 		await stamp(rows.terminal, 'terminal');
 		await sql.unsafe(`UPDATE "${LEDGER}" SET "timestamp" = now() - interval '30 days'`);

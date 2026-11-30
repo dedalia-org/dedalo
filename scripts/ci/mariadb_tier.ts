@@ -205,7 +205,7 @@ export const ROW_CONTRACT: ReadonlyMap<string, RowContract> = new Map<string, Ro
 		},
 	],
 	// W7 review #5/#7 (2026-11-30, from the legs — not yet measured in ci:local): three scratch
-	// zz_rb_* tables created, filled (40 + 607 rows) and dropped; the API's real pool reads them.
+	// api_rb_* tables created, filled (40 + 607 rows) and dropped; the API's real pool reads them.
 	['test/unit/publication_api_v2_result_bounds_native.test.ts', { rises: ['rows_inserted'] }],
 	[
 		'test/unit/public_tier_shared_table_skip_native.test.ts',

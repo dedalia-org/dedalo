@@ -734,6 +734,17 @@ export interface RetryStamp {
 	superseded?: string;
 }
 
+/** The row's misc: its retry stamp and who decided it (each only when given). */
+function ledgerMiscOf(entry: {
+	retry?: RetryStamp;
+	decidedBy?: typeof DECIDED_BY_RUNNER;
+}): Record<string, unknown> {
+	const misc: Record<string, unknown> = {};
+	if (entry.retry !== undefined) misc[RETRY_STAMP_KEY] = entry.retry;
+	if (entry.decidedBy !== undefined) misc[DECIDED_BY_KEY] = entry.decidedBy;
+	return misc;
+}
+
 export async function logDiffusionActivity(entry: {
 	sectionTipo: string;
 	sectionId: number;
@@ -795,9 +806,7 @@ export async function logDiffusionActivity(entry: {
 	}
 	const { encodeForJsonb } = await import('../db/json_codec.ts');
 	await ensureDiffusionActivityTable();
-	const misc: Record<string, unknown> =
-		entry.retry === undefined ? {} : { [RETRY_STAMP_KEY]: entry.retry };
-	if (entry.decidedBy !== undefined) misc[DECIDED_BY_KEY] = entry.decidedBy;
+	const misc = ledgerMiscOf(entry);
 	const inserted = (await sql.unsafe(
 		`INSERT INTO "${activityTable()}" (section_tipo, relation, string, date, number, misc)
 		 VALUES ('dd1758', $1::text::jsonb, $2::text::jsonb, $3::text::jsonb, $4::text::jsonb, $5::text::jsonb)
@@ -1551,11 +1560,9 @@ export async function unlinkPublishedFiles(
 		);
 		if (resolved.kind === 'terminal') return resolved;
 		if (resolved.kind === 'unavailable') return { kind: 'pending', reason: resolved.reason };
-		const held = await withDeleteDoorLock(fileTargetLockKey(type, resolved.dirLabel), async () => {
-			if (stillOwed !== undefined && !(await stillOwed())) return false;
-			unlinkRecordFiles(resolved.path, type);
-			return true;
-		});
+		const held = await withDeleteDoorLock(fileTargetLockKey(type, resolved.dirLabel), () =>
+			unlinkIfStillOwed(resolved.path, type, stillOwed),
+		);
 		if (!held.acquired) {
 			return {
 				kind: 'pending',
@@ -1569,6 +1576,17 @@ export async function unlinkPublishedFiles(
 		console.error('published-file unlink failed:', error);
 		return { kind: 'pending', reason: 'published-file unlink failed (see log)' };
 	}
+}
+
+/** Under the directory's lock: re-ask the verdict, then unlink (false = not owed, nothing removed). */
+async function unlinkIfStillOwed(
+	filePath: string,
+	type: string,
+	stillOwed: StillOwed | undefined,
+): Promise<boolean> {
+	if (stillOwed !== undefined && !(await stillOwed())) return false;
+	unlinkRecordFiles(filePath, type);
+	return true;
 }
 
 /** The answer of a door whose locked re-check found the record not owed any more. */

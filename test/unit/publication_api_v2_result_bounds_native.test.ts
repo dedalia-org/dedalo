@@ -13,7 +13,7 @@
  *    matches ONE locator on every key in MariaDB and only term_id/term come back.
  *
  * Situation: the lane's suite MariaDB (requireSuiteMariadb), the zzd situation's first target
- * database, three scratch tables created here and dropped after (`zz_rb_*`); the API's REAL
+ * database, three scratch tables created here and dropped after (`api_rb_*`); the API's REAL
  * pool runs in a SUBPROCESS from its own tree (an isolated app, never an engine import) with
  * DB_POOL_MAX=1, so one session serves every statement and its Bytes_sent counter MEASURES
  * what the server shipped.
@@ -24,7 +24,7 @@
  *   B — inside a request budget of 1 MB, a 40 × 50 000-char page is refused with the 413 and
  *       the server shipped almost nothing (the page was never sent); CONTROL: 10 rows fit and
  *       are read (the server shipped them).
- *   T — the terms of (section_id 1, rsc36, tag 3): exactly the terms with ONE locator carrying
+ *   T — the terms of (section_id 1, test36, tag 3): exactly the terms with ONE locator carrying
  *       every key (numbers and strings alike), none of the RCX-264 traps, and the two real
  *       matches survive 600 large coarse candidates ordered before them.
  */
@@ -39,9 +39,9 @@ import { zzdTargetDatabases } from '../helpers/zzd_diffusion_fixture.ts';
 
 const TARGET_DATABASE = zzdTargetDatabases()[0] as string;
 const API_DIR = join(import.meta.dir, '..', '..', 'publication', 'server_api', 'v2');
-const SRC = 'zz_rb_src';
-const TERMS_A = 'zz_rb_terms_a';
-const TERMS_B = 'zz_rb_terms_b';
+const SRC = 'api_rb_src';
+const TERMS_A = 'api_rb_terms_a';
+const TERMS_B = 'api_rb_terms_b';
 const SRC_ROWS = 40;
 const TEXT_CHARS = 50_000;
 const DECOYS = 600;
@@ -88,9 +88,9 @@ if (leg === 'T') {
     return (await dbExecute(db, statement.sql, statement.params, 'bounded')).map(row => row.term_id).sort();
   };
   out = {
-    any: await ids({ section_id: 1, component_tipo: 'rsc36', tag_id: 3 }),
-    oh1: await ids({ section_id: 1, section_tipo: 'oh1', component_tipo: 'rsc36', tag_id: 3 }),
-    wild: await ids({ section_id: 1, component_tipo: 'rsc_6', tag_id: 3 }),
+    any: await ids({ section_id: 1, component_tipo: 'test36', tag_id: 3 }),
+    test3: await ids({ section_id: 1, section_tipo: 'test3', component_tipo: 'test36', tag_id: 3 }),
+    wild: await ids({ section_id: 1, component_tipo: 'test_6', tag_id: 3 }),
   };
 }
 console.log(JSON.stringify(out));
@@ -122,11 +122,18 @@ async function runLeg(leg: 'P' | 'B' | 'T'): Promise<Record<string, unknown>> {
 	]);
 	const line = stdout.trim().split('\n').pop() ?? '';
 	if (code !== 0 || !line.startsWith('{'))
-		throw new Error(`driver leg ${leg} exited ${code}: ${stderr.slice(-2000)} ${stdout.slice(-500)}`);
+		throw new Error(
+			`driver leg ${leg} exited ${code}: ${stderr.slice(-2000)} ${stdout.slice(-500)}`,
+		);
 	return JSON.parse(line) as Record<string, unknown>;
 }
 
-type Loc = { section_tipo: string; section_id: string | number; component_tipo: string; tag_id: string | number };
+type Loc = {
+	section_tipo: string;
+	section_id: string | number;
+	component_tipo: string;
+	tag_id: string | number;
+};
 const loc = (
 	section_tipo: string,
 	section_id: string | number,
@@ -136,20 +143,20 @@ const loc = (
 
 /** [table, term_id, indexation cell]. The decoys sort BEFORE the real matches (`a…` < `z…`). */
 function termRows(): [string, string, string][] {
-	const padding = Array.from({ length: 300 }, (_, i) => loc('oh1', 1000 + i, 'rsc36', 9));
+	const padding = Array.from({ length: 300 }, (_, i) => loc('test3', 1000 + i, 'test36', 9));
 	const rows: [string, string, string][] = [];
 	for (let i = 0; i < DECOYS; i++) {
 		// The old coarse pre-filter's catch: section_id 1 AND tag_id 3 somewhere, never together.
-		const cell = [loc('oh1', '1', 'rsc36', '1'), ...padding, loc('oh1', '9', 'rsc36', '3')];
+		const cell = [loc('test3', '1', 'test36', '1'), ...padding, loc('test3', '9', 'test36', '3')];
 		rows.push([TERMS_A, `a_decoy_${String(i).padStart(4, '0')}`, JSON.stringify(cell)]);
 	}
 	rows.push(
-		[TERMS_B, 'z_match_strings', JSON.stringify([...padding, loc('oh1', '1', 'rsc36', '3')])],
-		[TERMS_B, 'z_match_numbers', JSON.stringify([loc('oh1', 1, 'rsc36', 3)])],
-		[TERMS_B, 'z_other_section', JSON.stringify([loc('zz1', '1', 'rsc36', '3')])],
-		[TERMS_B, 'z_trap_component', JSON.stringify([loc('oh1', '1', 'rsc99', '3')])],
-		[TERMS_B, 'z_trap_object', JSON.stringify(loc('oh1', '1', 'rsc36', '3'))],
-		[TERMS_B, 'z_trap_invalid', `[${JSON.stringify(loc('oh1', '1', 'rsc36', '3'))}`],
+		[TERMS_B, 'z_match_strings', JSON.stringify([...padding, loc('test3', '1', 'test36', '3')])],
+		[TERMS_B, 'z_match_numbers', JSON.stringify([loc('test3', 1, 'test36', 3)])],
+		[TERMS_B, 'z_other_section', JSON.stringify([loc('test9', '1', 'test36', '3')])],
+		[TERMS_B, 'z_trap_component', JSON.stringify([loc('test3', '1', 'test99', '3')])],
+		[TERMS_B, 'z_trap_object', JSON.stringify(loc('test3', '1', 'test36', '3'))],
+		[TERMS_B, 'z_trap_invalid', `[${JSON.stringify(loc('test3', '1', 'test36', '3'))}`],
 		[TERMS_B, 'z_trap_null', 'null'],
 	);
 	return rows;
@@ -157,7 +164,8 @@ function termRows(): [string, string, string][] {
 
 async function dropTables(): Promise<void> {
 	const pool = getTargetPool(TARGET_DATABASE);
-	for (const table of [SRC, TERMS_A, TERMS_B]) await pool.unsafe(`DROP TABLE IF EXISTS \`${table}\``, []);
+	for (const table of [SRC, TERMS_A, TERMS_B])
+		await pool.unsafe(`DROP TABLE IF EXISTS \`${table}\``, []);
 }
 
 beforeAll(async () => {
@@ -180,7 +188,11 @@ beforeAll(async () => {
 			[],
 		);
 	for (const [table, termId, cell] of termRows())
-		await pool.unsafe(`INSERT INTO \`${table}\` VALUES (?, ?, ?)`, [termId, `term ${termId}`, cell]);
+		await pool.unsafe(`INSERT INTO \`${table}\` VALUES (?, ?, ?)`, [
+			termId,
+			`term ${termId}`,
+			cell,
+		]);
 }, 120_000);
 
 afterAll(async () => {
@@ -214,9 +226,9 @@ describe('Publication API v2: a read is bounded before it happens (W7 #5, #7)', 
 	}, 30_000);
 
 	test('T: terms match ONE locator on every key, in SQL, past any candidate count', async () => {
-		const result = (await runLeg('T')) as { any: string[]; oh1: string[]; wild: string[] };
+		const result = (await runLeg('T')) as { any: string[]; test3: string[]; wild: string[] };
 		expect(result.any).toEqual(['z_match_numbers', 'z_match_strings', 'z_other_section']);
-		expect(result.oh1).toEqual(['z_match_numbers', 'z_match_strings']);
+		expect(result.test3).toEqual(['z_match_numbers', 'z_match_strings']);
 		// A LIKE wildcard in the caller's component_tipo is matched literally, never as a pattern.
 		expect(result.wild).toEqual([]);
 	}, 60_000);

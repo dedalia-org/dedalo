@@ -69,11 +69,12 @@ export function isFlaggedPublishable(
 	publicationTipo: string | null,
 ): boolean {
 	if (publicationTipo === null) return true;
-	// RAW stored locators: section_id stays union-typed (unswept string form /
-	// external remote id) — WC-2026-08-10-section-id-int-canonical.
+	// RAW stored locators: section_id is read as stored (an unswept string form /
+	// an external remote id — WC-2026-08-10-section-id-int-canonical) and only ever
+	// compared through Number() below.
 	const items = (readComponentItems(record, publicationTipo, PUBLICATION_MODEL) ?? []) as {
 		section_tipo?: string;
-		section_id?: number | string;
+		section_id?: unknown;
 	}[];
 	const first = items[0];
 	return (
