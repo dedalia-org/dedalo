@@ -171,10 +171,16 @@ export function buildHealthPayload(options: {
 		...optional('data_version', options.dataVersion ?? undefined),
 		...optional('update_run', options.updateRun ?? undefined),
 		...optional('notices', notices),
-		...(restartCannotHeal(options.bootSchema, options.dataVersion)
-			? { needs_human: true as const }
-			: {}),
+		...needsHumanFlag(options.bootSchema, options.dataVersion),
 	};
+}
+
+/** RCX-069: `needs_human: true` when a restart cannot heal the boot; else the key is omitted. */
+function needsHumanFlag(
+	bootSchema: BootSchemaStateName | undefined,
+	dataVersion: DataVersionState | null | undefined,
+): { needs_human?: true } {
+	return restartCannotHeal(bootSchema, dataVersion) ? { needs_human: true } : {};
 }
 
 /** The notices to serve, or undefined when there is nothing to say (the key is then omitted). */
