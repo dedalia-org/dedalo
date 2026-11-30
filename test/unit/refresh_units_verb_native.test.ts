@@ -42,6 +42,8 @@ import {
 	instanceRunLock,
 	realDeps,
 	refreshUnitsLines,
+	runRefreshUnitsCli,
+	runRootCommand,
 } from '../../src/core/install/host/production/refresh_units_cli.ts';
 import {
 	type RefreshUnitsVerbDeps,
@@ -550,6 +552,66 @@ describe('RCX-246: root records the release it staged into bin/, and never stage
 		expect(run(false)).toContain('--allow-downgrade');
 		expect(run(true)).toBe('ran');
 		expect(realDeps(seam).allowDowngrade).toBe(false);
+	});
+
+	test('runRefreshUnitsCli carries --allow-downgrade to the verb: true runs the downgrade scene, false refuses naming the flag (W8b #4)', async () => {
+		const scene = await installedScene();
+		plantRecord(scene, renderProvenance({ release: later, build_sha: null }));
+		// the CLI's own seam read and deps builder; only the stage, the record reader and
+		// systemctl are the scene's (the checkout is not a verified stage)
+		const seen: (boolean | undefined)[] = [];
+		const build: typeof realDeps = (seam, allow) => {
+			seen.push(allow);
+			return {
+				...realDeps(seam, allow),
+				source: scene.stage,
+				readRecord: readRecordOver(scene.host),
+				systemctl: () => undefined,
+			};
+		};
+		const run = (allow: boolean) => {
+			const err: string[] = [];
+			const log = spyOn(console, 'log').mockImplementation(() => undefined);
+			const error = spyOn(console, 'error').mockImplementation(
+				(line: string) => void err.push(line),
+			);
+			const previous = process.env.DEDALO_INSTALL_HOST_ROOT;
+			process.env.DEDALO_INSTALL_HOST_ROOT = scene.host.root;
+			try {
+				return { code: runRefreshUnitsCli(INSTANCE, allow, build), err: err.join('\n') };
+			} finally {
+				if (previous === undefined) delete process.env.DEDALO_INSTALL_HOST_ROOT;
+				else process.env.DEDALO_INSTALL_HOST_ROOT = previous;
+				log.mockRestore();
+				error.mockRestore();
+			}
+		};
+		const before = snapshot(scene.host);
+		const refused = run(false);
+		expect(refused.code).toBe(1);
+		expect(refused.err).toContain('--allow-downgrade');
+		expect(refused.err).toContain('nothing was written');
+		expect(snapshot(scene.host)).toEqual(before);
+		const allowed = run(true);
+		expect(allowed.err).toBe('');
+		expect(allowed.code).toBe(0);
+		expect(recordOf(scene)).toBe(current);
+		expect(seen).toEqual([false, true]);
+	});
+
+	test('runRoot: a command that cannot start is the deliberate sentence, never the raw exception text (W8b #4)', () => {
+		const missing = join(base, 'zz_no_such_root_script');
+		const run = runRootCommand([missing, '--x']);
+		expect(run).toEqual({ exitCode: 127, output: `could not start ${missing} (ENOENT)` });
+		expect(run.output).not.toContain('posix_spawn');
+		expect(run.output).not.toContain('no such file');
+		expect(runRootCommand([])).toMatchObject({ exitCode: 127 });
+		expect(runRootCommand([]).output).toMatch(/^could not start \(empty argv\) \(\w+\)$/);
+		// a command that starts: its exit code and output, unchanged
+		expect(runRootCommand(['/bin/sh', '-c', 'echo hi; exit 3'])).toEqual({
+			exitCode: 3,
+			output: 'hi\n',
+		});
 	});
 
 	test('--allow-downgrade is parsed with --refresh-units only', () => {

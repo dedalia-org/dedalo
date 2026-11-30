@@ -73,8 +73,11 @@ function systemctl(argv: readonly string[]): void {
 		hostRefuse('install.step_failed', `systemctl ${argv.join(' ')} exited ${run.exitCode}`);
 }
 
-/** One root command of the verb: the root-owned script it just staged from the verified release. */
-function runRoot(argv: readonly string[]): { exitCode: number; output: string } {
+/**
+ * One root command of the verb: the root-owned script it just staged from the verified
+ * release. Exported for its gate (the spawn-failure sentence).
+ */
+export function runRootCommand(argv: readonly string[]): { exitCode: number; output: string } {
 	try {
 		const run = Bun.spawnSync([...argv], { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
 		return {
@@ -120,7 +123,7 @@ export function realDeps(
 			stageRoot: VERIFIED_STAGE_ROOT,
 			stageUid: 0,
 			lockRun: instanceRunLock('', LOCK_NOTES),
-			runRoot,
+			runRoot: runRootCommand,
 		};
 	}
 	return {
@@ -140,14 +143,19 @@ export const REFRESH_UNITS_NOT_ROOT_SENTENCE = `--refresh-units runs as root, wi
  * Run the verb for `instance`; answers the exit code (0 done, 1 refused or failed, 77 not root).
  * `allowDowngrade`: --allow-downgrade (RCX-246, release_provenance.ts).
  */
-export function runRefreshUnitsCli(instance: string, allowDowngrade = false): number {
+export function runRefreshUnitsCli(
+	instance: string,
+	allowDowngrade = false,
+	// the deps builder: realDeps; a gate wraps it to drive the CLI over its scratch stage
+	buildDeps: typeof realDeps = realDeps,
+): number {
 	const seam = readHostRootSeam();
 	if (seam === null && process.getuid?.() !== 0) {
 		console.error(`✖ ${REFRESH_UNITS_NOT_ROOT_SENTENCE}`);
 		return 77;
 	}
 	try {
-		const report = refreshUnitsVerb(instance, realDeps(seam, allowDowngrade));
+		const report = refreshUnitsVerb(instance, buildDeps(seam, allowDowngrade));
 		for (const line of refreshUnitsLines(report)) console.log(line);
 		return 0;
 	} catch (error) {
