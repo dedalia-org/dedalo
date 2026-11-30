@@ -223,6 +223,29 @@ describe('TR MARK SCAN (linear tag-mark matcher, regex-identical)', function () 
 		assert.isAtLeast(compared, 1500 * KEYS.length);
 	});
 
+	// RCX-177: one pass over the ORIGINAL text. For every ordered pair of
+	// families, an outer payload hiding the inner head with an `onload=…` label
+	// must render no attribute but a badge's own (parsed by the browser itself).
+	it('add_tag_img_on_the_fly never re-scans its own output (nested heads inject no attribute)', () => {
+		const allowed = new Set(['id', 'alt', 'src', 'width', 'height', 'loading', 'class', 'data-type', 'data-tag_id', 'data-state', 'data-label', 'data-data'])
+		const outer = ['index', '/index', 'reference', 'draw', 'geo', 'page', 'person', 'note', 'lang']
+		const inner = ['index', '/index', 'reference', 'svg', 'draw', 'geo', 'page', 'person', 'note', 'lang']
+		let elements = 0
+		for (const o of outer) {
+			for (const i of inner) {
+				const text = `[${o}-n-1-x-data:[${i}-a-2-a onload=alert(1) b-data::data] text [${i}-a-4-q-data:w:data]`
+				const doc = new DOMParser().parseFromString(`<div>${tr.add_tag_img_on_the_fly(text)}</div>`, 'text/html')
+				for (const element of doc.body.querySelectorAll('*')) {
+					elements++
+					for (const attribute of element.attributes) {
+						assert.isTrue(allowed.has(attribute.name), `${text} -> ${attribute.name}`)
+					}
+				}
+			}
+		}
+		assert.isAtLeast(elements, outer.length * inner.length * 2) // the marks DID render
+	});
+
 	it(`add_tag_img_on_the_fly renders byte-identical HTML to the regex render on ${TEXTS.length} seeded texts`, () => {
 		let rendered = 0;
 		for (const text of TEXTS) {

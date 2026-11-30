@@ -366,87 +366,111 @@ export const tr = {
 		// a11y (WCAG 1.1.1): every badge <img> carries alt = its tag token (the
 		// already-escaped id) — the text the badge draws, read out instead of a URL.
 
+		// ONE PASS OVER THE ORIGINAL TEXT (RCX-177, the client twin of RCX-041):
+		// every family's pattern is tried, in this precedence order, ANCHORED at
+		// each `[` of the source; the first match is replaced and the scan resumes
+		// after it. One replace pass per family over the previous pass's OUTPUT let
+		// a later family's head hidden in an earlier family's data capture match
+		// INSIDE the data-data attribute already built and close its quotes — an
+		// injected attribute (onload=…) the save sanitizer never sees.
+		const families = [
 		// INDEX IN. captures: 2=type, 3=state, 4=tag_id, 6=label, 7=data
-			const pattern_indexIn = tr.get_mark_pattern('indexIn');
-			text = text.replace(pattern_indexIn, (_m, _g1, g2, g3, g4, _g5, g6, g7) => {
+			[tr.get_mark_pattern('indexIn'), (_m, _g1, g2, g3, g4, _g5, g6, g7) => {
 				const id = `[${esc(g2)}-${esc(g3)}-${esc(g4)}-${esc(g6)}]`
 				return `<img id="${id}" alt="${id}" src="${badge_src(id)}" width="34" height="15" loading="lazy" class="index" data-type="indexIn" data-tag_id="${esc(g4)}" data-state="${esc(g3)}" data-label="${esc(g6)}" data-data="${esc(g7)}">`
-			});
+			}],
 
 		// INDEX OUT
-			const pattern_indexOut = tr.get_mark_pattern('indexOut');
-			text = text.replace(pattern_indexOut, (_m, _g1, g2, g3, g4, _g5, g6, g7) => {
+			[tr.get_mark_pattern('indexOut'), (_m, _g1, g2, g3, g4, _g5, g6, g7) => {
 				const id = `[/${esc(g2)}-${esc(g3)}-${esc(g4)}-${esc(g6)}]`
 				return `<img id="${id}" alt="${id}" src="${badge_src(id)}" width="34" height="15" loading="lazy" class="index" data-type="indexOut" data-tag_id="${esc(g4)}" data-state="${esc(g3)}" data-label="${esc(g6)}" data-data="${esc(g7)}">`
-			});
+			}],
 
 		// REFERENCE IN
-			const pattern_referenceIn = tr.get_mark_pattern('referenceIn');
-			text = text.replace(pattern_referenceIn, (_m, _g1, _g2, g3, g4, _g5, g6, g7) => {
+			[tr.get_mark_pattern('referenceIn'), (_m, _g1, _g2, g3, g4, _g5, g6, g7) => {
 				return `<reference id="reference_${esc(g4)}" class="reference" data-type="reference" data-tag_id="${esc(g4)}" data-state="${esc(g3)}" data-label="${esc(g6)}" data-data="${esc(g7)}">`
-			});
+			}],
 
 		// REFERENCE OUT
-			const pattern_referenceOut = tr.get_mark_pattern('referenceOut');
-			text = text.replace(pattern_referenceOut, "</reference>");
+			[tr.get_mark_pattern('referenceOut'), () => "</reference>"],
 
 		// TC. [TC_00:00:25.091_TC] — captures: 1=full_tag, 2=tc_value (digits/colons only)
-			const pattern_tc = tr.get_mark_pattern('tc');
-			text = text.replace(pattern_tc, (_m, g1, g2) => {
+			[tr.get_mark_pattern('tc'), (_m, g1, g2) => {
 				return `<img id="${esc(g1)}" alt="${esc(g1)}" src="${badge_src(esc(g1))}" width="82" height="15" loading="lazy" class="tc" data-type="tc" data-tag_id="${esc(g1)}" data-state="n" data-label="${esc(g2)}" data-data="${esc(g2)}">`
-			});
+			}],
 
 		// SVG. captures: 2=type, 3=state, 4=tag_id, 6=label, 7=data
-			const pattern_svg = tr.get_mark_pattern('svg');
-			text = text.replace(pattern_svg, (_m, _g1, g2, g3, g4, _g5, g6, g7) => {
+			[tr.get_mark_pattern('svg'), (_m, _g1, g2, g3, g4, _g5, g6, g7) => {
 				const id = `[${esc(g2)}-${esc(g3)}-${esc(g4)}-${esc(g6)}]`
 				return `<img id="${id}" alt="${id}" src="${tag_url}${esc(g7)}" height="15" loading="lazy" class="svg" data-type="svg" data-tag_id="${esc(g4)}" data-state="${esc(g3)}" data-label="${esc(g6)}" data-data="${esc(g7)}">`
-			});
+			}],
 
 		// DRAW
-			const pattern_draw = tr.get_mark_pattern('draw');
-			text = text.replace(pattern_draw, (_m, _g1, g2, g3, g4, _g5, g6, g7) => {
+			[tr.get_mark_pattern('draw'), (_m, _g1, g2, g3, g4, _g5, g6, g7) => {
 				const id = `[${esc(g2)}-${esc(g3)}-${esc(g4)}-${esc(g6)}]`
 				return `<img id="${id}" alt="${id}" src="${badge_src(id)}" height="15" loading="lazy" class="draw" data-type="draw" data-tag_id="${esc(g4)}" data-state="${esc(g3)}" data-label="${esc(g6)}" data-data="${esc(g7)}">`
-			});
+			}],
 
 		// GEO
-			const pattern_geo = tr.get_mark_pattern('geo');
-			text = text.replace(pattern_geo, (_m, _g1, g2, g3, g4, _g5, g6, g7) => {
+			[tr.get_mark_pattern('geo'), (_m, _g1, g2, g3, g4, _g5, g6, g7) => {
 				const id = `[${esc(g2)}-${esc(g3)}-${esc(g4)}-${esc(g6)}]`
 				return `<img id="${id}" alt="${id}" src="${badge_src(id)}" width="38" height="15" loading="lazy" class="geo" data-type="geo" data-tag_id="${esc(g4)}" data-state="${esc(g3)}" data-label="${esc(g6)}" data-data="${esc(g7)}">`
-			});
+			}],
 
 		// PAGE. captures: 2=type, 3=state, 4=tag_id, 5=outer optional, 6=label, 7=data
-			const pattern_page = tr.get_mark_pattern('page');
-			text = text.replace(pattern_page, (_m, _g1, g2, g3, g4, _g5, g6, g7) => {
+			[tr.get_mark_pattern('page'), (_m, _g1, g2, g3, g4, _g5, g6, g7) => {
 				const id = `[${esc(g2)}-${esc(g3)}-${esc(g4)}-${esc(g6)}]`
 				return `<img id="${id}" alt="${id}" src="${badge_src(id)}" width="38" height="15" loading="lazy" class="page" data-type="page" data-tag_id="${esc(g4)}" data-state="${esc(g3)}" data-label="${esc(g6)}" data-data="${esc(g7)}">`
-			});
+			}],
 
 		// PERSON. pattern: /(\[(person)-([a-z])-([0-9]{0,6})-([^-]{0,22})-data:(.*?):data\])/
 		// captures: 1=full, 2=type, 3=state, 4=tag_id, 5=label, 6=data
-			const pattern_person = tr.get_mark_pattern('person');
-			text = text.replace(pattern_person, (_m, _g1, g2, g3, g4, g5, g6) => {
+			[tr.get_mark_pattern('person'), (_m, _g1, g2, g3, g4, g5, g6) => {
 				const id = `[${esc(g2)}-${esc(g3)}-${esc(g4)}-${esc(g5)}]`
 				return `<img id="${id}" alt="${id}" src="${badge_src(id)}" width="72" height="15" loading="lazy" class="person" data-type="person" data-tag_id="${esc(g4)}" data-state="${esc(g3)}" data-label="${esc(g5)}" data-data="${esc(g6)}">`
-			});
+			}],
 
 		// NOTE
-			const pattern_note = tr.get_mark_pattern('note');
-			text = text.replace(pattern_note, (_m, _g1, g2, g3, g4, _g5, g6, g7) => {
+			[tr.get_mark_pattern('note'), (_m, _g1, g2, g3, g4, _g5, g6, g7) => {
 				const id = `[${esc(g2)}-${esc(g3)}-${esc(g4)}-${esc(g6)}]`
 				return `<img id="${id}" alt="${id}" src="${badge_src(id)}" width="22" height="15" loading="lazy" class="note" data-type="note" data-tag_id="${esc(g4)}" data-state="${esc(g3)}" data-label="${esc(g6)}" data-data="${esc(g7)}">`
-			});
+			}],
 
 		// LANG
-			const pattern_lang = tr.get_mark_pattern('lang');
-			text = text.replace(pattern_lang, (_m, _g1, g2, g3, g4, _g5, g6, g7) => {
+			[tr.get_mark_pattern('lang'), (_m, _g1, g2, g3, g4, _g5, g6, g7) => {
 				const id = `[${esc(g2)}-${esc(g3)}-${esc(g4)}-${esc(g6)}]`
 				return `<img id="${id}" alt="${id}" src="${badge_src(id)}" width="50" height="15" loading="lazy" class="lang" data-type="lang" data-tag_id="${esc(g4)}" data-state="${esc(g3)}" data-label="${esc(g6)}" data-data="${esc(g7)}">`
-			});
+			}],
 
-		return text
+		].map(([pattern, render]) => [
+			pattern instanceof mark_regexp
+				? new mark_regexp(pattern.source, 'y', pattern.mark_shape)
+				: new RegExp(pattern.source, 'y'),
+			render
+		])
+
+		let out = ''
+		let kept = 0
+		let at = text.indexOf('[')
+		while (at !== -1) {
+			let end = -1
+			for (const [pattern, render] of families) {
+				pattern.lastIndex = at
+				const match = pattern.exec(text)
+				if (match === null) continue
+				out += text.slice(kept, at) + render(...match)
+				end = at + match[0].length
+				break
+			}
+			if (end === -1) {
+				at = text.indexOf('[', at + 1)
+				continue
+			}
+			kept = end
+			at = text.indexOf('[', end)
+		}
+
+		return out + text.slice(kept)
 	}//end add_tag_img_on_the_fly
 
 

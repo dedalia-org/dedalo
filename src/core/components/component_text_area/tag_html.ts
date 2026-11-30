@@ -19,8 +19,11 @@ import {
 	tagLocatorIdentity,
 } from '../../media/tag_locator.ts';
 import {
+	createMarkIndex,
+	type MarkIndex,
 	type MarkMatch,
 	type MarkShape,
+	markAt,
 	replaceMarks,
 	scanMarks,
 } from '../../resolve/tr_mark_scan.ts';
@@ -317,57 +320,113 @@ const SPRITE_FAMILIES: readonly (readonly [MarkShape, string])[] = [
 	[LANG_SHAPE, 'lang'],
 ];
 
+/** One family's rendering of the mark at a position: its end and its HTML, or null (no match there). */
+type FamilyAt = (index: MarkIndex, at: number) => { end: number; html: string } | null;
+
+/** A scanner-shape family: the mark at `at`, rendered. */
+function shapeAt(shape: MarkShape, render: (match: MarkMatch) => string): FamilyAt {
+	return (index, at) => {
+		const match = markAt(index, at, shape);
+		return match === null ? null : { end: match.end, html: render(match) };
+	};
+}
+
+/** TC (0 the full tag, 1 the timecode value) — bounded, anchored at the position. */
+const TC_AT = /\[TC_([0-9]{1,2}:[0-9]{1,2}:[0-9]{1,2}(\.[0-9]{1,3})?)_TC\]/y;
+
+function tcAt(tagUrl: string): FamilyAt {
+	return (index, at) => {
+		TC_AT.lastIndex = at;
+		const tc = TC_AT.exec(index.text);
+		if (tc === null) return null;
+		const [e1, e2] = escapeAll(tc[0], tc[1]);
+		return {
+			end: at + tc[0].length,
+			html: `<img id="${e1}" src="${tagUrl}${e1}" class="tc" data-type="tc" data-tag_id="${e1}" data-state="n" data-label="${e2}" data-data="${e2}">`,
+		};
+	};
+}
+
+/** SVG — the data is a locator with single quotes; on parse failure PHP's callback returned null and the tag is removed. */
+function svgImg(match: MarkMatch, svgUrl: (locator: SvgTagLocator) => string | null): string {
+	const payload = match.payload ?? '';
+	const locator = parseSvgTagLocator(payload);
+	if (locator === null) return '';
+	const url = svgUrl(locator);
+	// PHP: $data = str_replace('"','\'',$_7) — safe single-quote form.
+	const data = payload.replace(/"/g, "'");
+	const [e2, e3, e4, e6] = escapeAll(match.type, match.state, match.id, match.label);
+	return `<img id="[${e2}-${e3}-${e4}-${e6}]" src="${escapeHtml(url ?? '')}" class="svg" data-type="svg" data-tag_id="${e4}" data-state="${e3}" data-label="${e6}" data-data="${escapeHtml(data)}">`;
+}
+
+/** A reference open (its close is a bare `</reference>`). */
+function referenceOpen(match: MarkMatch): string {
+	const [e3, e4, e6, e7] = escapeAll(match.state, match.id, match.label, match.payload);
+	return `<reference id="reference_${e4}" class="reference" data-type="reference" data-tag_id="${e4}" data-state="${e3}" data-label="${e6}" data-data="${e7}">`;
+}
+
+/** Every family in PHP's precedence order: indexIn, indexOut, referenceIn, referenceOut, tc, svg, then the sprites. */
+function tagFamilies(options: TagRenderOptions): FamilyAt[] {
+	const tagUrl = `${options.tagUrl ?? '../component_text_area/tag'}/?id=`;
+	const svgUrl = options.svgUrl ?? unresolvedSvgUrl;
+	return [
+		shapeAt(INDEX_IN_SHAPE, (match) => indexImg(match, tagUrl, 'indexIn', '')),
+		shapeAt(INDEX_OUT_SHAPE, (match) => indexImg(match, tagUrl, 'indexOut', '/')),
+		shapeAt(REFERENCE_IN_SHAPE, referenceOpen),
+		shapeAt(REFERENCE_OUT_SHAPE, () => '</reference>'),
+		tcAt(tagUrl),
+		shapeAt(SVG_SHAPE, (match) => svgImg(match, svgUrl)),
+		...SPRITE_FAMILIES.map(([shape, kind]) =>
+			shapeAt(shape, (match) => spriteImg(match, tagUrl, kind)),
+		),
+	];
+}
+
+/** The first family (in precedence order) whose mark starts at `at`. */
+function firstFamilyAt(
+	families: readonly FamilyAt[],
+	index: MarkIndex,
+	at: number,
+): { end: number; html: string } | null {
+	for (const family of families) {
+		const hit = family(index, at);
+		if (hit !== null) return hit;
+	}
+	return null;
+}
+
 /**
  * TR::add_tag_img_on_the_fly (shared/class.TR.php :254-437) — Dédalo text tags
  * to `<img>`/`<reference>` HTML, all attribute captures escaped (SEC-028).
- * The families are tr_marks.ts shapes of the linear scanner (RCD-02b) — the
- * same matches as TR::get_mark_pattern's regexes (tr_mark_scan_native).
- * Replacement order matches PHP exactly: indexIn, indexOut, referenceIn,
- * referenceOut, tc, svg, draw, geo, page, person, note, lang.
+ * The families are tr_marks.ts shapes of the linear scanner (RCD-02b), tried in
+ * PHP's precedence order: indexIn, indexOut, referenceIn, referenceOut, tc, svg,
+ * draw, geo, page, person, note, lang.
+ *
+ * ONE PASS OVER THE ORIGINAL TEXT (RCX-041): at each `[` every family is tried
+ * in that order, the first match is replaced, and the scan resumes after it.
+ * The PHP body ran one replace pass per family over the previous pass's OUTPUT,
+ * so a later family's head hidden in an earlier family's payload matched INSIDE
+ * the `data-data` attribute that pass had built and cut across its quotes — an
+ * attribute (`onload=…`) the save sanitizer never saw, since bracket marks are
+ * text. No family here ever reads markup another produced.
  */
 export function addTagImgOnTheFly(text: string, options: TagRenderOptions = {}): string {
-	const tagUrl = `${options.tagUrl ?? '../component_text_area/tag'}/?id=`;
-	const svgUrl = options.svgUrl ?? unresolvedSvgUrl;
-	let out = text;
-
-	// INDEX IN / INDEX OUT (PHP groups: 2 type, 3 state, 4 id, 6 label, 7 data)
-	out = replaceMarks(out, INDEX_IN_SHAPE, (match) => indexImg(match, tagUrl, 'indexIn', ''));
-	out = replaceMarks(out, INDEX_OUT_SHAPE, (match) => indexImg(match, tagUrl, 'indexOut', '/'));
-
-	// REFERENCE IN / OUT
-	out = replaceMarks(out, REFERENCE_IN_SHAPE, (match) => {
-		const [e3, e4, e6, e7] = escapeAll(match.state, match.id, match.label, match.payload);
-		return `<reference id="reference_${e4}" class="reference" data-type="reference" data-tag_id="${e4}" data-state="${e3}" data-label="${e6}" data-data="${e7}">`;
-	});
-	out = replaceMarks(out, REFERENCE_OUT_SHAPE, () => '</reference>');
-
-	// TC (groups: 1 full tag, 2 timecode value) — bounded, the regex stays
-	out = out.replace(
-		/(\[TC_([0-9]{1,2}:[0-9]{1,2}:[0-9]{1,2}(\.[0-9]{1,3})?)_TC\])/g,
-		(_m, g1: string, g2: string) => {
-			const [e1, e2] = [escapeHtml(g1), escapeHtml(g2)];
-			return `<img id="${e1}" src="${tagUrl}${e1}" class="tc" data-type="tc" data-tag_id="${e1}" data-state="n" data-label="${e2}" data-data="${e2}">`;
-		},
-	);
-
-	// SVG — the data is a locator with single quotes; on parse failure PHP's
-	// callback returns null and the tag is removed (preg_replace_callback null → '').
-	out = replaceMarks(out, SVG_SHAPE, (match) => {
-		const payload = match.payload ?? '';
-		const locator = parseSvgTagLocator(payload);
-		if (locator === null) return '';
-		const url = svgUrl(locator);
-		// PHP: $data = str_replace('"','\'',$_7) — safe single-quote form.
-		const data = payload.replace(/"/g, "'");
-		const [e2, e3, e4, e6] = escapeAll(match.type, match.state, match.id, match.label);
-		return `<img id="[${e2}-${e3}-${e4}-${e6}]" src="${escapeHtml(url ?? '')}" class="svg" data-type="svg" data-tag_id="${e4}" data-state="${e3}" data-label="${e6}" data-data="${escapeHtml(data)}">`;
-	});
-
-	// DRAW / GEO, PAGE, PERSON, NOTE, LANG — one sprite badge each, in PHP's order
-	// (PERSON's label is PHP group 5, the same field here).
-	for (const [shape, kind] of SPRITE_FAMILIES) {
-		out = replaceMarks(out, shape, (match) => spriteImg(match, tagUrl, kind));
+	let at = text.indexOf('[');
+	if (at === -1) return text;
+	const families = tagFamilies(options);
+	const index = createMarkIndex(text);
+	const parts: string[] = [];
+	let kept = 0;
+	while (at !== -1) {
+		const hit = firstFamilyAt(families, index, at);
+		if (hit === null) {
+			at = text.indexOf('[', at + 1);
+			continue;
+		}
+		parts.push(text.slice(kept, at), hit.html);
+		kept = hit.end;
+		at = text.indexOf('[', hit.end);
 	}
-
-	return out;
+	parts.push(text.slice(kept));
+	return parts.join('');
 }

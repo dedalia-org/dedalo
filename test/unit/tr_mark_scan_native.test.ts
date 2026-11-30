@@ -628,60 +628,12 @@ function oldFragmentFromTag(tagId: string, rawText: string): unknown {
 	};
 }
 
-/** The retired tag_html addTagImgOnTheFly, verbatim in its passes (svgUrl stubbed). */
-function oldAddTagImgOnTheFly(
-	text: string,
-	svgUrl: (locator: { section_id?: unknown }) => string,
-): string {
+/** The retired tag_html regexes, one per family in PHP's precedence order (svgUrl stubbed). */
+// biome-ignore lint/suspicious/noExplicitAny: the retired replace callbacks take positional groups
+type OldFamily = [RegExp, (...groups: any[]) => string];
+function oldTagFamilies(svgUrl: (locator: { section_id?: unknown }) => string): OldFamily[] {
 	const tagUrl = '../component_text_area/tag/?id=';
 	const e = (value: string | undefined) => escapeHtml(value);
-	let out = text;
-	out = out.replace(
-		/(\[(index)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\])/g,
-		(_m, _g1, g2: string, g3: string, g4: string, _g5, g6?: string, g7?: string) => {
-			const id = `[${e(g2)}-${e(g3)}-${e(g4)}-${e(g6)}]`;
-			return `<img id="${id}" src="${tagUrl}${id}" class="index" data-type="indexIn" data-tag_id="${e(g4)}" data-state="${e(g3)}" data-label="${e(g6)}" data-data="${e(g7)}">`;
-		},
-	);
-	out = out.replace(
-		/(\[\/(index)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\])/g,
-		(_m, _g1, g2: string, g3: string, g4: string, _g5, g6?: string, g7?: string) => {
-			const id = `[/${e(g2)}-${e(g3)}-${e(g4)}-${e(g6)}]`;
-			return `<img id="${id}" src="${tagUrl}${id}" class="index" data-type="indexOut" data-tag_id="${e(g4)}" data-state="${e(g3)}" data-label="${e(g6)}" data-data="${e(g7)}">`;
-		},
-	);
-	out = out.replace(
-		/(\[(reference)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\])/g,
-		(_m, _g1, _g2, g3: string, g4: string, _g5, g6?: string, g7?: string) =>
-			`<reference id="reference_${e(g4)}" class="reference" data-type="reference" data-tag_id="${e(g4)}" data-state="${e(g3)}" data-label="${e(g6)}" data-data="${e(g7)}">`,
-	);
-	out = out.replace(
-		/(\[\/(reference)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\])/g,
-		'</reference>',
-	);
-	out = out.replace(
-		/(\[TC_([0-9]{1,2}:[0-9]{1,2}:[0-9]{1,2}(\.[0-9]{1,3})?)_TC\])/g,
-		(_m, g1: string, g2: string) =>
-			`<img id="${e(g1)}" src="${tagUrl}${e(g1)}" class="tc" data-type="tc" data-tag_id="${e(g1)}" data-state="n" data-label="${e(g2)}" data-data="${e(g2)}">`,
-	);
-	out = out.replace(
-		/(\[(svg)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\])/g,
-		(_m, _g1, g2: string, g3: string, g4: string, _g5, g6: string | undefined, g7: string) => {
-			let locator: { section_id?: unknown } | null = null;
-			try {
-				const parsed: unknown = JSON.parse(g7.replace(/'/g, '"'));
-				locator =
-					parsed !== null && typeof parsed === 'object'
-						? (parsed as { section_id?: unknown })
-						: null;
-			} catch {
-				locator = null;
-			}
-			if (locator === null) return '';
-			const data = g7.replace(/"/g, "'");
-			return `<img id="[${e(g2)}-${e(g3)}-${e(g4)}-${e(g6)}]" src="${e(svgUrl(locator))}" class="svg" data-type="svg" data-tag_id="${e(g4)}" data-state="${e(g3)}" data-label="${e(g6)}" data-data="${e(data)}">`;
-		},
-	);
 	const sprite =
 		(kind: string) =>
 		(
@@ -697,34 +649,101 @@ function oldAddTagImgOnTheFly(
 			const id = `[${e(g2)}-${e(g3)}-${e(g4)}-${e(g6)}]`;
 			return `<img id="${id}" src="${tagUrl}${id}" class="${kind}" data-type="${kind}" data-tag_id="${e(g4)}" data-state="${e(g3)}" data-label="${e(g6)}" data-data="${e(g7)}">`;
 		};
-	out = out.replace(
-		/(\[(draw)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\])/g,
-		sprite('draw'),
-	);
-	out = out.replace(
-		/(\[(geo)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\])/g,
-		sprite('geo'),
-	);
-	out = out.replace(
-		/(\[(page)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\])/g,
-		sprite('page'),
-	);
-	out = out.replace(
-		/(\[(person)-([a-z])-([0-9]{0,6})-([^-]{0,22})-data:(.*?):data\])/g,
-		(_m, _g1, g2: string, g3: string, g4: string, g5: string, g6: string) => {
-			const id = `[${e(g2)}-${e(g3)}-${e(g4)}-${e(g5)}]`;
-			return `<img id="${id}" src="${tagUrl}${id}" class="person" data-type="person" data-tag_id="${e(g4)}" data-state="${e(g3)}" data-label="${e(g5)}" data-data="${e(g6)}">`;
-		},
-	);
-	out = out.replace(
-		/(\[(note)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\])/g,
-		sprite('note'),
-	);
-	out = out.replace(
-		/(\[(lang)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\])/g,
-		sprite('lang'),
-	);
-	return out;
+	return [
+		[
+			/(\[(index)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\])/y,
+			(_m, _g1, g2: string, g3: string, g4: string, _g5, g6?: string, g7?: string) => {
+				const id = `[${e(g2)}-${e(g3)}-${e(g4)}-${e(g6)}]`;
+				return `<img id="${id}" src="${tagUrl}${id}" class="index" data-type="indexIn" data-tag_id="${e(g4)}" data-state="${e(g3)}" data-label="${e(g6)}" data-data="${e(g7)}">`;
+			},
+		],
+		[
+			/(\[\/(index)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\])/y,
+			(_m, _g1, g2: string, g3: string, g4: string, _g5, g6?: string, g7?: string) => {
+				const id = `[/${e(g2)}-${e(g3)}-${e(g4)}-${e(g6)}]`;
+				return `<img id="${id}" src="${tagUrl}${id}" class="index" data-type="indexOut" data-tag_id="${e(g4)}" data-state="${e(g3)}" data-label="${e(g6)}" data-data="${e(g7)}">`;
+			},
+		],
+		[
+			/(\[(reference)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\])/y,
+			(_m, _g1, _g2, g3: string, g4: string, _g5, g6?: string, g7?: string) =>
+				`<reference id="reference_${e(g4)}" class="reference" data-type="reference" data-tag_id="${e(g4)}" data-state="${e(g3)}" data-label="${e(g6)}" data-data="${e(g7)}">`,
+		],
+		[
+			/(\[\/(reference)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\])/y,
+			() => '</reference>',
+		],
+		[
+			/(\[TC_([0-9]{1,2}:[0-9]{1,2}:[0-9]{1,2}(\.[0-9]{1,3})?)_TC\])/y,
+			(_m, g1: string, g2: string) =>
+				`<img id="${e(g1)}" src="${tagUrl}${e(g1)}" class="tc" data-type="tc" data-tag_id="${e(g1)}" data-state="n" data-label="${e(g2)}" data-data="${e(g2)}">`,
+		],
+		[
+			/(\[(svg)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\])/y,
+			(_m, _g1, g2: string, g3: string, g4: string, _g5, g6: string | undefined, g7: string) => {
+				let locator: { section_id?: unknown } | null = null;
+				try {
+					const parsed: unknown = JSON.parse(g7.replace(/'/g, '"'));
+					locator =
+						parsed !== null && typeof parsed === 'object'
+							? (parsed as { section_id?: unknown })
+							: null;
+				} catch {
+					locator = null;
+				}
+				if (locator === null) return '';
+				const data = g7.replace(/"/g, "'");
+				return `<img id="[${e(g2)}-${e(g3)}-${e(g4)}-${e(g6)}]" src="${e(svgUrl(locator))}" class="svg" data-type="svg" data-tag_id="${e(g4)}" data-state="${e(g3)}" data-label="${e(g6)}" data-data="${e(data)}">`;
+			},
+		],
+		[/(\[(draw)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\])/y, sprite('draw')],
+		[/(\[(geo)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\])/y, sprite('geo')],
+		[/(\[(page)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\])/y, sprite('page')],
+		[
+			/(\[(person)-([a-z])-([0-9]{0,6})-([^-]{0,22})-data:(.*?):data\])/y,
+			(_m, _g1, g2: string, g3: string, g4: string, g5: string, g6: string) => {
+				const id = `[${e(g2)}-${e(g3)}-${e(g4)}-${e(g5)}]`;
+				return `<img id="${id}" src="${tagUrl}${id}" class="person" data-type="person" data-tag_id="${e(g4)}" data-state="${e(g3)}" data-label="${e(g5)}" data-data="${e(g6)}">`;
+			},
+		],
+		[/(\[(note)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\])/y, sprite('note')],
+		[/(\[(lang)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\])/y, sprite('lang')],
+	];
+}
+
+/**
+ * The ONE-PASS oracle (RCX-041): at each `[` of the ORIGINAL text the retired
+ * regexes are tried in precedence order, anchored there; the first that matches
+ * is replaced and the scan resumes after it. No family ever reads markup an
+ * earlier one emitted — the multi-pass body did, which is how a mark hidden in
+ * one family's payload broke out of the attribute the earlier pass built.
+ */
+function oldAddTagImgOnTheFly(
+	text: string,
+	svgUrl: (locator: { section_id?: unknown }) => string,
+): string {
+	const families = oldTagFamilies(svgUrl);
+	let out = '';
+	let kept = 0;
+	let at = text.indexOf('[');
+	while (at !== -1) {
+		let end = -1;
+		for (const [pattern, render] of families) {
+			pattern.lastIndex = at;
+			const m = pattern.exec(text);
+			if (m === null) continue;
+			out += text.slice(kept, at) + render(...m);
+			end = at + m[0].length;
+			break;
+		}
+		if (end === -1) {
+			at = text.indexOf('[', at + 1);
+			continue;
+		}
+		kept = end;
+		at = text.indexOf('[', end);
+	}
+	return out + text.slice(kept);
 }
 
 const svgStub = (locator: { section_id?: unknown }) => `u/${String(locator.section_id)}.svg`;
