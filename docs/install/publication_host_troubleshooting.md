@@ -346,7 +346,8 @@ affected, and init goes on with the install.
 
 init names the first directory the agent cannot pass, its owner and its mode, and prints the
 lines that grant exactly what is missing, for the agent's account alone. They change no owner
-and no mode (`setfacl` is in the package `acl`):
+and no mode. On a server without `setfacl` (Debian 13, a minimal Ubuntu) the first line init
+prints installs it, `apt install acl` or `dnf install acl`:
 
 ```bash
 setfacl -m u:museum_org_agent:x /srv/dedalo/museum
@@ -367,6 +368,32 @@ It then says *check that the agent can read the media directory …*: it names t
 says that it could not judge it or the ones below, and prints the same lines. Run them, or
 answer *Leave it as it is* when an access list already grants it; **Probe media** in the panel
 tells which.
+
+#### `account.media_web_access` {#init-account-media-web-access}
+
+*let the web server reach the media directory /srv/dedalo/museum/dedalo/media* (shared media;
+under **needs your action**, never asked). The website serves the media files straight from
+the work system's media directory, and the generated media rules look in it for the mark of
+each published record. The web server runs as its own account (`www-data`, `apache` or
+`nginx`), which must pass every directory from `/` down to the media directory. Under a home
+of mode `0750` it cannot, and every media file then answers 404, published or not. The public
+APIs are not affected, and init goes on with the install.
+
+init names the first directory that account cannot pass, its owner and its mode, and prints
+the line that grants passage, and only passage, to that account. It changes no owner and no
+mode, and gives no right to list a directory or to write. Where `setfacl` is missing, the
+first line installs it:
+
+```bash
+setfacl -m u:www-data:x /srv/dedalo/museum
+```
+
+Run it, then run init again: init asks the system as the web server's account, so it sees the
+grant and lists the item as already right. An account that is already in the directory's
+group (the production installer of the work system adds the web server's account to the group
+of the account that runs Dédalo) passes through the group's permission bits, and nothing is
+printed. The media files themselves must be readable by that account too. init does not
+check each file: the panel's public gate probe proves it once a record is published.
 
 #### `home.root` {#init-home-root}
 

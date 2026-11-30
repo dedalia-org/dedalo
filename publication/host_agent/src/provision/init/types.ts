@@ -288,7 +288,12 @@ export interface HostFacts {
   };
   readonly cpu: { readonly arch: 'x64' | 'aarch64' | 'other'; readonly avx2: boolean; readonly musl: boolean };
   /** `unzip` (bun.install extracts with it); `chattr` (e2fsprogs: provision apply makes the audit trail append-only with it). */
-  readonly tools: { readonly unzip: boolean; readonly chattr: boolean };
+  readonly tools: {
+    readonly unzip: boolean;
+    readonly chattr: boolean;
+    /** `setfacl` (the package acl: absent on Debian 13 and on a minimal Ubuntu): the lines init prints for a media directory need it. */
+    readonly setfacl: boolean;
+  };
   readonly nss: { readonly passwdFilesOnly: boolean; readonly groupFilesOnly: boolean; readonly sssDomains: boolean };
   readonly accounts: { readonly users: readonly PasswdRow[]; readonly groups: readonly GroupRow[] };
   /** /etc/shells entries. */
@@ -410,6 +415,12 @@ export interface DeclaredFacts {
    * Absent/null: no shared root, or the root does not resolve (the mount itself is missing).
    */
   readonly mediaAccess?: MediaAccess | null;
+  /**
+   * Shared media only: can the WEB SERVER's account (facts.web.runUser) pass every directory down
+   * to the media root and its markers? `search` at every level (media_access.ts). Absent/null: no
+   * shared root that resolves, or the web server's account is not known.
+   */
+  readonly mediaWebAccess?: (MediaAccess & { readonly user: string }) | null;
   /** `restorecon -n -v` on our targets. */
   readonly selinuxPending: readonly { readonly path: string; readonly from: string; readonly to: string }[];
   readonly hostShared: {

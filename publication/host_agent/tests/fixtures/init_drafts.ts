@@ -192,7 +192,7 @@ export function debianHost(): HostFacts {
     polkit: { version: 122, state: 'running' },
     sudo: { present: true, includedir: true, flavor: 'sudo', policyFile: '/etc/sudoers', skipped: [] },
     cpu: { arch: 'x64', avx2: true, musl: false },
-    tools: { unzip: true, chattr: true },
+    tools: { unzip: true, chattr: true, setfacl: true },
     nss: { passwdFilesOnly: true, groupFilesOnly: true, sssDomains: false },
     accounts: {
       users: [

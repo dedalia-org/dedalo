@@ -180,6 +180,7 @@ export const ITEM_IDS = Object.freeze([
   'account.v1_user',
   'account.engine_group',
   'account.media_access',
+  'account.media_web_access',
   'home.root',
   'selinux.home_traverse',
   'selinux.proxy_connect',
@@ -541,6 +542,7 @@ export function compare(
     ...declarationItems(env),
     ...accountItems(env),
     ...mediaAgentAccessItem(env),
+    ...mediaWebAccessItem(env),
     ...homeItems(env),
     ...selinuxItems(env),
   ];
@@ -1458,7 +1460,7 @@ function mediaAgentAccessItem(env: Env): ComparedItem[] {
   const nameOf = (uid: number) => facts.accounts.users.find(row => row.uid === uid)?.name ?? `uid ${uid}`;
   const groupOf = (gid: number) => facts.accounts.groups.find(row => row.gid === gid)?.name ?? `gid ${gid}`;
   const unprintable = aclUnprintable(access).map(path => `${JSON.stringify(path)} holds a control character: no command can carry it safely — grant it by hand (setfacl, the same entry)`);
-  if (access.blocked === null && access.unjudged != null) return [mediaUnjudgedItem(access, access.unjudged, agent, nameOf, groupOf, unprintable)];
+  if (access.blocked === null && access.unjudged != null) return [mediaUnjudgedItem(env, access, access.unjudged, agent, nameOf, groupOf, unprintable)];
   if (access.blocked === null) {
     return [right('account.media_access', 'account', title, [`${agent} passes every directory above ${access.root} and can list it${access.judgedBy === 'kernel' ? ' (asked of the system as that account: an access list counts)' : ''}`])];
   }
@@ -1470,16 +1472,83 @@ function mediaAgentAccessItem(env: Env): ComparedItem[] {
       facts: [
         `${blocked.path} is ${nameOf(blocked.uid)}:${group} ${modeText(blocked.mode)}: the agent's account ${agent} is neither its owner nor in its group, so it cannot ${blocked.need === 'search' ? 'pass through it' : 'list it'}`,
         `until it can, the work system's panel shows this host's Media mount as BLOCKED (absent), and Probe media answers that the media root cannot be inspected (EACCES). The public APIs are not affected`,
-        `the lines below give ${agent}, and no other account, passage through the directories above the media directory and the right to list it and its publication markers (setfacl is in the package acl). They change no owner and no mode`,
+        ...setfaclMissingFact(env),
+        `the lines below give ${agent}, and no other account, passage through the directories above the media directory and the right to list it and its publication markers. They change no owner and no mode`,
         `the other way is to put ${agent} in the group ${group} (usermod -aG ${group} ${agent}, then systemctl restart ${layout.agentUnitName}): the agent then reads everything that group reads on this server${(groupBits & 0o2) !== 0 ? `, and may WRITE where the group may — a shared media directory must be read-only to the agent, so prefer the lines below` : ''}`,
         ...unprintable,
       ],
-      commands: aclCommands(access, agent),
+      commands: aclLines(env, access, agent),
       options: [
         byHand(
           `init changes nothing in your directories and shows you the lines. It goes on with the whole install; run them at any time, then run init again (or press Probe media in the work system's panel) to see it right`,
           "I'll grant it",
         ),
+      ],
+      defaultOption: 'manual',
+      optional: true,
+    }),
+  ];
+}
+
+/**
+ * THE PREREQUISITE OF EVERY setfacl LINE (C7 campaign 2026-11-30: Debian 13 and a minimal Ubuntu
+ * ship no `setfacl`; the lines were printed, typed, and answered "command not found", with the
+ * package named only inside a sentence). Where setfacl is absent the FIRST line installs it, and
+ * a fact says so before anything else; where it is there, nothing is said about it.
+ */
+function setfaclMissingFact(env: Env): string[] {
+  return env.facts.tools.setfacl ? [] : [`setfacl is not installed on this server (the package acl): the first line below installs it, and the others need it`];
+}
+function aclLines(env: Env, access: MediaAccess, account: string): string[] {
+  const lines = aclCommands(access, account);
+  return lines.length === 0 || env.facts.tools.setfacl ? lines : [`${env.pkg} install acl`, ...lines];
+}
+
+/**
+ * account.media_web_access (C7 campaign 2026-11-30, S1 F4; media_access.ts header): the generated
+ * media rules make the WEB SERVER stat the publication marker and serve the file from the work
+ * system's media directory. Its account must pass every directory down to it — under a home of
+ * mode 0750 it cannot, and every media file answers 404, published or not; nothing said so (the
+ * panel: "MEDIA REACHABLE BY THE WEB SERVER UNKNOWN"). Judged exactly as the agent's access is
+ * (the bits for that identity, then the kernel asked as it: an access list counts), with the same
+ * fix for that account. Never blocking: the APIs install and answer without it.
+ */
+function mediaWebAccessItem(env: Env): ComparedItem[] {
+  const { layout, declared, facts } = env;
+  const access = declared?.mediaWebAccess ?? null;
+  if (layout === null || access === null || access.levels.length === 0) return [];
+  const web = access.user;
+  const title = `the web server can reach the media directory ${access.root}`;
+  const nameOf = (uid: number) => facts.accounts.users.find(row => row.uid === uid)?.name ?? `uid ${uid}`;
+  const groupOf = (gid: number) => facts.accounts.groups.find(row => row.gid === gid)?.name ?? `gid ${gid}`;
+  const stands = access.blocked ?? access.unjudged ?? null;
+  if (stands === null) {
+    return [
+      right('account.media_web_access', 'account', title, [
+        `the web server's account ${web} passes every directory down to ${access.root} and its publication markers${access.judgedBy === 'kernel' ? ' (asked of the system as that account: an access list counts)' : ''}`,
+        'whether each media file is readable by it is not checked here: the public gate probe in the work system\'s panel proves it once a record is published',
+      ]),
+    ];
+  }
+  const unprintable = aclUnprintable(access).map(path => `${JSON.stringify(path)} holds a control character: no command can carry it safely — grant it by hand (setfacl, the same entry)`);
+  const group = groupOf(stands.gid);
+  const where = `${JSON.stringify(stands.path).slice(1, -1)} is ${nameOf(stands.uid)}:${group} ${modeText(stands.mode)}`;
+  return [
+    item('account.media_web_access', 'account', 'decision', `let the web server reach the media directory ${access.root}`, {
+      facts: [
+        access.blocked !== null
+          ? `${where}: the web server's account ${web} is neither its owner nor in its group, so it cannot pass through it`
+          : `init cannot tell whether the web server's account ${web} can pass through it: ${where}, its permission bits do not let it, and whether an access list does could not be asked — ${access.unjudged?.why ?? ''}`,
+        `the website serves the media files from this directory, and the generated media rules look for each record's publication marker in it. Until the web server can pass every directory down to it, every media file answers 404, published or not. The public APIs are not affected`,
+        ...setfaclMissingFact(env),
+        `the lines below give ${web}, and no other account, passage through those directories. They change no owner and no mode, and give no right to list a directory or to write`,
+        `the media files themselves must be readable by ${web} too. That is not checked here: the public gate probe in the work system's panel proves it once a record is published`,
+        `the other way is to put ${web} in the group ${group} (usermod -aG ${group} ${web}, then restart the web server): it then reads everything that group reads on this server`,
+        ...unprintable,
+      ],
+      commands: aclLines(env, access, web),
+      options: [
+        byHand(`init changes nothing in your directories and shows you the lines. It goes on with the whole install; run them at any time, then run init again to see it right`, "I'll grant it"),
       ],
       defaultOption: 'manual',
       optional: true,
@@ -1495,6 +1564,7 @@ function mediaAgentAccessItem(env: Env): ComparedItem[] {
  * where an access list already grants it, there is nothing to do and init stops asking.
  */
 function mediaUnjudgedItem(
+  env: Env,
   access: MediaAccess,
   unjudged: NonNullable<MediaAccess['unjudged']>,
   agent: string,
@@ -1506,10 +1576,11 @@ function mediaUnjudgedItem(
     facts: [
       `init cannot tell whether the agent's account ${agent} can ${unjudged.need === 'search' ? 'pass through' : 'list'} ${JSON.stringify(unjudged.path)} (${nameOf(unjudged.uid)}:${groupOf(unjudged.gid)} ${modeText(unjudged.mode)}): its permission bits do not let it, and whether an access list does could not be asked — ${unjudged.why}`,
       `the directories below it were not judged. When the agent cannot read the media directory, the work system's panel shows this host's Media mount as BLOCKED (absent). The public APIs are not affected`,
-      `the lines below give ${agent}, and no other account, that passage (setfacl is in the package acl); they change no owner and no mode, and are harmless where the entry is already there. To see what is granted now: getfacl on that directory`,
+      ...setfaclMissingFact(env),
+      `the lines below give ${agent}, and no other account, that passage; they change no owner and no mode, and are harmless where the entry is already there. To see what is granted now: getfacl on that directory`,
       ...unprintable,
     ],
-    commands: aclCommands(access, agent),
+    commands: aclLines(env, access, agent),
     options: [
       byHand(`init changes nothing in your directories and shows you the lines. It goes on with the whole install; run them at any time, then press Probe media in the work system's panel to see the media directory read`, "I'll grant it"),
       leaveIt(`nothing is granted: right when an access list already lets ${agent} in — the panel's Probe media tells. init does not ask again until something about it changes`),

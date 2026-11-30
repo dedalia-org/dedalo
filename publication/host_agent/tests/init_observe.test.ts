@@ -170,6 +170,7 @@ function elHost(release: 'rocky9' | 'rocky10' = 'rocky9'): FakeHost {
   put(host, '/etc/shells', c('shells'));
   put(host, '/usr/bin/unzip', null, FILE(0, 0o755));
   put(host, '/usr/bin/chattr', null, FILE(0, 0o755));
+  put(host, '/usr/bin/setfacl', null, FILE(0, 0o755));
   host.dirs.set('/lib', ['ld-linux-x86-64.so.2', 'modules']);
   // httpd
   put(host, '/usr/sbin/httpd', null, FILE(0, 0o755));
@@ -302,7 +303,7 @@ describe('observeHostWide — EL 9, SELinux enforcing, httpd, AppStream + Remi',
     expect(facts.polkit).toEqual({ version: 117, state: 'running' });
     expect(facts.sudo).toEqual({ present: true, includedir: true, flavor: 'sudo', policyFile: '/etc/sudoers', skipped: [] });
     expect(facts.cpu).toEqual({ arch: 'x64', avx2: true, musl: false });
-    expect(facts.tools).toEqual({ unzip: true, chattr: true });
+    expect(facts.tools).toEqual({ unzip: true, chattr: true, setfacl: true });
     expect(facts.ports).toEqual([22, 80, 443, 3100]);
     expect(facts.fapolicyd.active).toBe(true);
     expect(facts.mounts.find(row => row.mountPoint === '/home')?.noexec).toBe(true);

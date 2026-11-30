@@ -96,6 +96,31 @@ describe('media_access: what the agent needs of each directory', () => {
 		]);
 	});
 
+	test("the WEB SERVER's need (C7 S1 F4): passage at EVERY level — the root and the marker directories included, never the right to list", () => {
+		const paths = tree();
+		const asked: string[] = [];
+		const access = judgeMediaAccess(
+			ROOT,
+			{ uid: 33, gids: [33] },
+			{
+				lstat: (path) => paths.get(path) ?? null,
+				asAgent: (level) => {
+					asked.push(`${level.need} ${level.path}`);
+					return false;
+				},
+			},
+			'search',
+		);
+		expect([...new Set(access.levels.map((level) => level.need))]).toEqual(['search']);
+		expect(access.blocked).toMatchObject({ path: '/home/dedalo', need: 'search' });
+		expect(asked).toEqual(['search /home/dedalo']);
+		// One line, x only: no `rx` line is ever printed for the web server.
+		expect(aclCommands(access, 'www-data').every((line) => line.startsWith('setfacl -m u:www-data:x '))).toBe(true);
+		expect(aclCommands(access, 'www-data')).toHaveLength(1);
+		// The agent's own judgement is unchanged by the parameter's default.
+		expect(judgeMediaAccess(ROOT, AGENT, { lstat: (path) => paths.get(path) ?? null, asAgent: null }).levels.some((level) => level.need === 'list')).toBe(true);
+	});
+
 	test('an ACL the operator added is SEEN (the kernel is asked as the agent): init never keeps asking for what is granted', () => {
 		const paths = tree();
 		const asked: AccessLevel[] = [];

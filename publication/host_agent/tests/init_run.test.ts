@@ -263,6 +263,7 @@ function makeWorld(options: WorldOptions = {}): World {
   host.seedFile('/proc/cpuinfo', 'flags\t\t: fpu sse avx2\n');
   host.seedFile('/usr/bin/unzip', '', 0o755);
   host.seedFile('/usr/bin/chattr', '', 0o755);
+  host.seedFile('/usr/bin/setfacl', '', 0o755);
   host.seedDir('/lib');
   host.seedDir('/srv/dedalo_media');
   // The web server and PHP-FPM.
@@ -4049,6 +4050,8 @@ describe('C6: the shared media root under a home the agent cannot enter (0750) â
     return w;
   }
   const mediaDraft = { ...DRAFT, media: { mode: 'shared', root: MEDIA } } as DraftDeclaration;
+  /** The account the fake Apache runs as (its `-S` output). */
+  const WEB_ACCOUNT = 'www-data';
 
   test('named under "needs your action" with the setfacl line; nothing is asked for it; the install still converges', async () => {
     const w = mediaHost();
@@ -4063,7 +4066,15 @@ describe('C6: the shared media root under a home the agent cannot enter (0750) â
     expect(block.join('\n')).toContain('Media mount as BLOCKED (absent)');
     expect(block).toContain('      what this means and how to fix it: https://dedalo.dev/docs/v7/install/publication_host_troubleshooting/#init-account-media-access');
     // The account did not exist when the host was read: the permission bits are exact, the kernel is not asked.
-    expect(w.host.accessCalls).toEqual([]);
+    expect(w.host.accessCalls.filter(call => call.user === 'test_agent')).toEqual([]);
+    // C7 S1 F4: the WEB SERVER's account is judged too â€” it serves the media files and stats the markers.
+    expect(block).toContain(`  let the web server reach the media directory ${MEDIA}`);
+    expect(block).toContain(`      $ setfacl -m u:${WEB_ACCOUNT}:x /home/ded_museo`);
+    expect(block.join('\n')).toContain('every media file answers 404, published or not');
+    expect(block).toContain('      what this means and how to fix it: https://dedalo.dev/docs/v7/install/publication_host_troubleshooting/#init-account-media-web-access');
+    expect(prompter.asked).not.toContain('choose account.media_web_access');
+    // setfacl is installed on this host: no line installs it, nothing is said about the package.
+    expect(block.join('\n')).not.toMatch(/install acl|package acl/);
     // Nothing of the operator's was changed.
     expect(w.host.lstat('/home/ded_museo')).toMatchObject({ uid: 1500, gid: 1500, mode: 0o750 });
     expect(w.out.join('\n')).toContain("instance 'test' converged");
@@ -4080,7 +4091,10 @@ describe('C6: the shared media root under a home the agent cannot enter (0750) â
     expect(await init(w, ['test', ...sourceArgs(w)])).toBe(EXIT.OK);
     expect(listOf(w, 'account.media_access')).toBe(1);
     // Asked only about the one directory its permission bits close (the host is read more than once in a run).
-    expect([...new Set(w.host.accessCalls.map(call => `${call.user} ${call.group} ${call.need} ${call.path}`))]).toEqual(['test_agent dedalo search /home/ded_museo']);
+    expect([...new Set(w.host.accessCalls.filter(call => call.user === 'test_agent').map(call => `${call.user} ${call.group} ${call.need} ${call.path}`))]).toEqual(['test_agent dedalo search /home/ded_museo']);
+    // The web server was asked as ITSELF, and only passage (search): it never lists a directory.
+    expect([...new Set(w.host.accessCalls.filter(call => call.user === WEB_ACCOUNT).map(call => `${call.need} ${call.path}`))]).toEqual(['search /home/ded_museo']);
+    expect(w.out).toContain(`  let the web server reach the media directory ${MEDIA}`);
     expect(w.out).not.toContain(`  let the agent read the media directory ${MEDIA}`);
     // MUTATION GUARD: without the grant the same run still names it.
     const still = mediaHost();
@@ -4091,6 +4105,40 @@ describe('C6: the shared media root under a home the agent cannot enter (0750) â
     still.prompter = scriptedPrompter({});
     await init(still, ['test', ...sourceArgs(still)]);
     expect(still.out).toContain(`  let the agent read the media directory ${MEDIA}`);
+  });
+
+  test("C7: the web server's access once granted (an access list, or its account in the directory's group) is right â€” and the agent's own grant does not count for it", async () => {
+    const w = mediaHost();
+    useOperator(w);
+    expect(await init(w, firstRun(w, mediaDraft))).toBe(EXIT.OK);
+    const rerun = async (): Promise<string[]> => {
+      seedSource(w.host);
+      w.out.length = 0;
+      w.prompter = scriptedPrompter({});
+      expect(await init(w, ['test', ...sourceArgs(w)])).toBe(EXIT.OK);
+      return [...w.out];
+    };
+    w.host.aclGrants.add('test_agent:/home/ded_museo');
+    expect(await rerun()).toContain(`  let the web server reach the media directory ${MEDIA}`);
+    w.host.aclGrants.add(`${WEB_ACCOUNT}:/home/ded_museo`);
+    const granted = await rerun();
+    expect(granted).not.toContain(`  let the web server reach the media directory ${MEDIA}`);
+    expect(listOf(w, 'account.media_web_access')).toBe(1);
+    expect(granted.join('\n')).toContain(`the web server's account ${WEB_ACCOUNT} passes every directory down to ${MEDIA} and its publication markers (asked of the system as that account: an access list counts)`);
+  });
+
+  test('C7 S1 F6 / S2 F4: setfacl is not installed (Debian 13, a minimal Ubuntu) â€” the FIRST line of each item installs the package acl, said before the lines', async () => {
+    const w = mediaHost();
+    w.host.entries.delete('/usr/bin/setfacl');
+    useOperator(w);
+    expect(await init(w, firstRun(w, mediaDraft))).toBe(EXIT.OK);
+    const block = w.out.slice(w.out.findIndex(line => line.startsWith('needs your action (')));
+    for (const title of [`  let the agent read the media directory ${MEDIA}`, `  let the web server reach the media directory ${MEDIA}`]) {
+      const commands = block.slice(block.indexOf(title)).filter(line => line.startsWith('      $ ')).slice(0, 2);
+      expect([title, commands[0], commands[1]?.startsWith('      $ setfacl -m u:')]).toEqual([title, '      $ apt install acl', true]);
+    }
+    expect(block.join('\n')).toContain('setfacl is not installed on this server (the package acl): the first line below installs it, and the others need it');
+    expect(block.join('\n')).not.toContain('(setfacl is in the package acl)');
   });
 });
 

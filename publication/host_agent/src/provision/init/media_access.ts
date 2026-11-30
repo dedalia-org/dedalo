@@ -25,6 +25,14 @@
  * directories), and the alternative — putting the agent in the directory's group — with what
  * that opens. init changes neither: the directories are the operator's.
  *
+ * THE WEB SERVER TOO (C7 campaign 2026-11-30, S1 F4). The generated media rules make the web
+ * server stat `.publication/pub/<record>` and serve the file: its account (www-data, apache,
+ * nginx) must PASS every directory from `/` down to the marker directory — or every media file
+ * answers 404, published or not. The same judgement, for that identity, with `search` at every
+ * level (judgeMediaAccess `need`); the same fix, for that account. Whether each media FILE is
+ * readable by it is not judged here (nothing lists them): the panel's public gate probe proves
+ * it once a record is published.
+ *
  * PURE, ZERO-DEPENDENCY (the door is injected).
  */
 import { dirname, join } from 'node:path';
@@ -111,16 +119,24 @@ export interface AccessPorts {
 	readonly asAgent: ((level: AccessLevel) => AgentAnswer) | null;
 }
 
-/** The access of one identity to a media root that exists, level by level (the header's order). */
+/**
+ * The access of one identity to a media root that exists, level by level (the header's order).
+ * `need`: what THIS identity needs of every level, when it is not the agent's (the web server
+ * never lists a directory: it passes through each one to the file a request names — `search`
+ * all the way down, the root and the marker directories included).
+ */
 export function judgeMediaAccess(
 	root: string,
 	who: AccessIdentity,
 	ports: AccessPorts,
+	need: AccessNeed | null = null,
 ): MediaAccess {
 	const levels =
 		ports.lstat(root) === null
 			? []
-			: mediaLevels(root, (path) => ports.lstat(path)?.type === 'dir');
+			: mediaLevels(root, (path) => ports.lstat(path)?.type === 'dir').map((level) =>
+					need === null ? level : { ...level, need },
+				);
 	let judgedBy: MediaAccess['judgedBy'] = 'mode';
 	for (const level of levels) {
 		const facts = ports.lstat(level.path);

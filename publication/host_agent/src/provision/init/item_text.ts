@@ -151,6 +151,8 @@ const WHY: Readonly<Record<string, string>> = Object.freeze({
 		"with SELinux on, systemd has to be able to read the Publication API v2's files to start it. init installs a small policy module for that, and never replaces one it did not write",
 	'account.media_access':
 		"this host serves the work system's own media directory, and the agent checks it for the work system: that it is there, that it cannot be written from here, and which records are published. The agent runs as its own account, which has to be able to enter that directory. The directories are yours, so init names what to grant and changes nothing",
+	'account.media_web_access':
+		"the website serves the media files straight from the work system's media directory, and the generated media rules look in it for the mark of each published record. The web server runs as its own account, which has to be able to pass every directory down to it, or every media file answers 404. The directories are yours, so init names what to grant and changes nothing",
 	'home.root':
 		"in the home layout root runs Bun and the agent's code from inside the site's home. Whoever owns a directory can replace what is in it, so the home has to be root's or the site's account could change what root runs. init never changes the owner of a directory of yours without asking",
 	'bun.install':

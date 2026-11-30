@@ -308,6 +308,9 @@ function draftConfigBase(draft: ObserveDraft): string {
 /** Where e2fsprogs puts chattr (usrmerge: both resolve to /usr/bin; EL: /usr/bin). PROVISION_PATH searches every one. */
 const CHATTR_PATHS = Object.freeze(['/usr/bin/chattr', '/bin/chattr', '/usr/sbin/chattr', '/sbin/chattr']);
 
+/** Where the package acl puts setfacl (usrmerge: both resolve to /usr/bin). */
+const SETFACL_PATHS = Object.freeze(['/usr/bin/setfacl', '/bin/setfacl']);
+
 /* ── pass 1 ──────────────────────────────────────────────────────────────────────── */
 
 /** HostFacts for this host (spec §3.2). */
@@ -389,7 +392,7 @@ export function observeHostWide(draft: ObserveDraft, ports: ObservePorts): HostF
       io.readRootFile('/proc/cpuinfo') ?? '',
       (fs.readDir('/lib') ?? []).some(name => name.startsWith('ld-musl-')),
     ),
-    tools: Object.freeze({ unzip: isFile(fs, '/usr/bin/unzip'), chattr: CHATTR_PATHS.some(path => isFile(fs, path)) }),
+    tools: Object.freeze({ unzip: isFile(fs, '/usr/bin/unzip'), chattr: CHATTR_PATHS.some(path => isFile(fs, path)), setfacl: SETFACL_PATHS.some(path => isFile(fs, path)) }),
     nss: observeNss(ports),
     accounts,
     shells: Object.freeze((io.readRootFile('/etc/shells') ?? '').split('\n').map(line => line.trim()).filter(line => line.startsWith('/'))),
@@ -1257,6 +1260,45 @@ function observeMediaAccess(layout: AgentLayout, facts: HostFacts, ports: Declar
   );
 }
 
+/**
+ * The WEB SERVER's reach of a shared media root (media_access.ts header): its account as the web
+ * server itself names it (`-S` User:, nginx `user`), its primary group and every group the group
+ * database gives it; `search` at every level; the kernel asked as that identity where the bits
+ * say no (an access list counts). Null when the account is not known or not in the account
+ * database (nothing can be asked as it, and nothing is guessed).
+ */
+function observeMediaWebAccess(layout: AgentLayout, facts: HostFacts, ports: DeclaredPorts): DeclaredFacts['mediaWebAccess'] {
+  if (layout.media.mode !== 'shared' || layout.media.root === null) return null;
+  const root = ports.fs.realpath(layout.media.root);
+  const user = facts.web.runUser;
+  if (root === null || user === null) return null;
+  const { users, groups } = facts.accounts;
+  const account = users.find(row => row.name === user) ?? null;
+  if (account === null) return null;
+  const primary = groups.find(row => row.gid === account.gid)?.name ?? null;
+  const named = groups.filter(row => row.members.includes(user) && row.name !== primary).map(row => row.name);
+  const gids = [account.gid, ...groups.filter(row => named.includes(row.name)).map(row => row.gid)];
+  const access = judgeMediaAccess(
+    root,
+    { uid: account.uid, gids },
+    {
+      lstat: path => ports.fs.lstat(path),
+      asAgent:
+        primary === null
+          ? null
+          : level => {
+              try {
+                return ports.exec.accessAs({ user, group: primary, groups: named, path: level.path, need: level.need }).code === 0;
+              } catch (error) {
+                return { unaskable: stripControls(error instanceof Error ? error.message : String(error)).replace(/^exec: /, '') };
+              }
+            },
+    },
+    'search',
+  );
+  return Object.freeze({ ...access, user });
+}
+
 export function observeDeclared(layout: AgentLayout, facts: HostFacts, ports: DeclaredPorts, options: DeclaredOptions = {}): DeclaredFacts {
   const { fs, io, exec } = ports;
   const trustRoot = options.trustRoot ?? '/';
@@ -1322,6 +1364,7 @@ export function observeDeclared(layout: AgentLayout, facts: HostFacts, ports: De
     stateRoot: stateRootKind(fs, io, layout),
     home: observeHome(layout, facts, ports, options),
     mediaAccess: observeMediaAccess(layout, facts, ports),
+    mediaWebAccess: observeMediaWebAccess(layout, facts, ports),
     selinuxPending,
     hostShared: Object.freeze({
       group: facts.accounts.groups.some(group => group.name === PUBHOST_GROUP),
