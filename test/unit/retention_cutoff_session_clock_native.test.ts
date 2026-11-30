@@ -26,8 +26,8 @@ import { sql } from '../../src/core/db/postgres.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { childDriver, driverResult, repoModule } from '../helpers/child_driver.ts';
 
-const TAG = `zzrcx188_${process.pid}`;
-const LEDGER = `dedalo_ts_test_zzrcx188_${process.pid}`;
+const TAG = `zzretentionclock_${process.pid}`;
+const LEDGER = `dedalo_ts_test_zzretentionclock_${process.pid}`;
 const T0 = '1990-06-01T12:00:00Z';
 const HOUR_BEFORE = '1990-06-01T11:00:00Z';
 const HOUR_AFTER = '1990-06-01T13:00:00Z';
@@ -48,7 +48,7 @@ const wall = "($1::timestamptz AT TIME ZONE current_setting('TimeZone'))";
 await sql.unsafe('INSERT INTO matrix_activity (section_tipo, "timestamp", misc) VALUES (\\'dd542\\', ' + wall + ', $2::text::jsonb)',
 	[${JSON.stringify(T0)}, JSON.stringify({ [${JSON.stringify(TAG)}]: true })]);
 await ensureDiffusionActivityTable();
-const rowId = await logDiffusionActivity({ sectionTipo: 'zzrcx188', sectionId: 1, elementTipo: null, action: DIFFUSION_ACTION.published });
+const rowId = await logDiffusionActivity({ sectionTipo: 'zzretentionclock', sectionId: 1, elementTipo: null, action: DIFFUSION_ACTION.published });
 await sql.unsafe('UPDATE "' + LEDGER + '" SET "timestamp" = ' + wall + ' WHERE id = $2', [${JSON.stringify(T0)}, rowId]);
 const activity = async (cutoff) => (await pruneMatrixEventRowsByAge('matrix_activity', cutoff, { apply: false })).candidates;
 const ledger = async (cutoff) => (await pruneSettledLedgerRows({ windowDays: 1, apply: false, now: new Date(Date.parse(cutoff) + DAY) })).candidates;

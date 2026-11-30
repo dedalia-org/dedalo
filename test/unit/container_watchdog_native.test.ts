@@ -67,7 +67,7 @@ describe('the container watchdog acts on a red /health', () => {
 		const unreachable = JSON.stringify(
 			buildHealthPayload({
 				dbOk: true,
-				entity: 'zz',
+				entity: 'zzwatchdoghealth',
 				installDigest: null,
 				requestId: 'r',
 				bootSchema: 'skipped',
@@ -85,7 +85,12 @@ describe('the container watchdog acts on a red /health', () => {
 			}
 			// …while an ordinary red (database down) still escalates at the threshold
 			const down = JSON.stringify(
-				buildHealthPayload({ dbOk: false, entity: 'zz', installDigest: null, requestId: 'r' }),
+				buildHealthPayload({
+					dbOk: false,
+					entity: 'zzwatchdoghealth',
+					installDigest: null,
+					requestId: 'r',
+				}),
 			);
 			expect(down).not.toContain('needs_human');
 			let last = { code: 0, escalations: 0 };

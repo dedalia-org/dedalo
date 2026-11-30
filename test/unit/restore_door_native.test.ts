@@ -341,7 +341,6 @@ describe.if(READY)('restore door — the artifact, the writers, the failure, the
 	});
 
 	test("0. the orphan sweep drops a dead pid's 5-digit-stamp sidecar (the shape that leaked 25 GB)", () => {
-		if (!READY) return;
 		expect(plantedOrphan).toContain('_restoring_20260903_12345');
 		expect(plantedOrphanLeft).toBe(0);
 	});

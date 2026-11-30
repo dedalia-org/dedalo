@@ -917,7 +917,7 @@ describe('restart supervisor contract', () => {
 		return JSON.stringify(
 			buildHealthPayload({
 				dbOk: true,
-				entity: 'zz',
+				entity: 'zzsupervisorhealth',
 				installDigest: null,
 				requestId: 'r',
 				bootSchema: schema,

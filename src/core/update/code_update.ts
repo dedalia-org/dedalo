@@ -108,6 +108,7 @@ import { parseWritableRootsManifest } from '../../config/writable_roots.ts';
 import { DedaloError, ok } from '../errors/index.ts';
 import type { ApiEnvelope } from '../errors/schema.ts';
 import { holdFileLock } from '../files/atomic_json.ts';
+import { readBoundedSync } from '../files/bounded_read.ts';
 import { writeTextFileDurablyAsync } from '../files/durable_async.ts';
 import { dirIsWritable } from '../install/dir_probe.ts';
 import { runtimePathsInsideTree } from '../install/runtime_paths.ts';
@@ -1464,15 +1465,25 @@ export function supervisorBackupRootRefusal(
 	return `Error. The code-backup root ${resolve(backupRoot)} (DEDALO_BACKUP_PATH) is not the one this instance's rollback and watchdog units read (${pinned}): the previous tree and the pending sentinel would land where no supervisor looks, and a new tree that never comes up would stay down. Remove DEDALO_BACKUP_PATH from .env (or set it to ${pinned}) and restart; to use other storage, mount it at ${pinned}.`;
 }
 
+/** The manifest's text, bounded (a few hundred bytes; past 64 KiB it is malformed), or null. */
+function readManifestText(path: string): string | null {
+	let fd: number | null = null;
+	try {
+		fd = openSync(path, 'r');
+		return readBoundedSync(fd, 64 * 1024)?.toString('utf8') ?? null;
+	} catch {
+		return null;
+	} finally {
+		if (fd !== null) closeSync(fd);
+	}
+}
+
 /** The root the supervisor units are pinned to, or null when no manifest is named. */
 function supervisorPinnedBackupRoot(manifestPath: string | undefined): string | null {
 	if (manifestPath === undefined || manifestPath.trim() === '') return null;
-	let manifest: ReturnType<typeof parseWritableRootsManifest>;
-	try {
-		manifest = parseWritableRootsManifest(readFileSync(manifestPath, 'utf8'));
-	} catch {
-		return layoutCodeBackupRoot();
-	}
+	const text = readManifestText(manifestPath);
+	if (text === null) return layoutCodeBackupRoot();
+	const manifest = parseWritableRootsManifest(text);
 	if (typeof manifest === 'string') return layoutCodeBackupRoot();
 	return manifest.code_backup_root ?? layoutCodeBackupRoot();
 }

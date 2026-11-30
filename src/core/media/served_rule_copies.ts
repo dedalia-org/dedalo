@@ -26,9 +26,10 @@
  * spellings equal.
  */
 
-import { readFileSync } from 'node:fs';
+import { closeSync, constants, openSync } from 'node:fs';
 import { readEnv } from '../../config/env.ts';
 import { parseWritableRootsManifest } from '../../config/writable_roots.ts';
+import { readBoundedSync } from '../files/bounded_read.ts';
 import { INSTANCE_PATTERN } from '../install/instance_name.ts';
 import { expectedNginxRuleHashes } from './protection.ts';
 
@@ -60,11 +61,22 @@ export type ServedRulesState =
 			readonly stale: boolean;
 	  };
 
+/** A rule copy or a manifest is a few KiB; anything past this is not one (read on a panel request). */
+const MAX_RULE_FILE_BYTES = 1024 * 1024;
+
 function readTextOrNull(path: string): string | null {
+	let fd: number;
 	try {
-		return readFileSync(path, 'utf8');
+		fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
 	} catch {
 		return null;
+	}
+	try {
+		return readBoundedSync(fd, MAX_RULE_FILE_BYTES)?.toString('utf8') ?? null;
+	} catch {
+		return null;
+	} finally {
+		closeSync(fd);
 	}
 }
 

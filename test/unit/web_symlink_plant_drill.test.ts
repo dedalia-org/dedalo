@@ -33,7 +33,12 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { apacheBinary, apacheMainConf, freePort, sh } from '../../scripts/lib/web_server_harness.ts';
+import {
+	apacheBinary,
+	apacheMainConf,
+	freePort,
+	sh,
+} from '../../scripts/lib/web_server_harness.ts';
 import { instancePaths } from '../../src/core/install/host/layout.ts';
 import { dropinStamp } from '../../src/core/install/host/systemd/render.ts';
 import { renderApacheSite } from '../../src/core/install/host/web/apache.ts';
@@ -44,7 +49,8 @@ import type { InstallAnswers } from '../../src/core/install/install_plan.ts';
 const LINUX = process.platform === 'linux';
 const NGINX =
 	Bun.which('nginx') ?? Bun.which('nginx', { PATH: '/usr/sbin:/usr/local/sbin:/opt/homebrew/bin' });
-const APXS = Bun.which('apxs') ?? Bun.which('apxs', { PATH: '/usr/bin:/usr/sbin:/opt/homebrew/bin' });
+const APXS =
+	Bun.which('apxs') ?? Bun.which('apxs', { PATH: '/usr/bin:/usr/sbin:/opt/homebrew/bin' });
 const OPENSSL = Bun.which('openssl');
 
 const DIR = mkdtempSync(join(tmpdir(), 'zz-web-symlink-'));
@@ -107,7 +113,7 @@ function siteInput(root: string, httpsPort: number): SiteInput {
 		service_group: 'ded_zzsym',
 		media_path: media,
 		// never created: nothing is proxied; short, for Apache's unix-socket path limit
-		unix_socket: `/tmp/zzsym-${process.pid}.sock`,
+		unix_socket: `/run/dedalo-zzsym-${process.pid}/dedalo_ts.sock`,
 		backup_dir: join(root, 'backups'),
 		backup_site_builder: false,
 		server_name: HOST,
@@ -139,7 +145,11 @@ async function get(port: number, path: string): Promise<{ status: number; body: 
 	return { status: response.status, body: await response.text() };
 }
 
-async function waitTls(port: number, server: Bun.Subprocess<'ignore', 'pipe', 'pipe'>, log: string): Promise<void> {
+async function waitTls(
+	port: number,
+	server: Bun.Subprocess<'ignore', 'pipe', 'pipe'>,
+	log: string,
+): Promise<void> {
 	for (let attempt = 0; attempt < 60; attempt++) {
 		if (server.exitCode !== null) break;
 		try {
@@ -150,14 +160,19 @@ async function waitTls(port: number, server: Bun.Subprocess<'ignore', 'pipe', 'p
 		}
 	}
 	server.kill('SIGKILL');
-	const said = `${await new Response(server.stderr).text()}${await Bun.file(log).text().catch(() => '')}`;
+	const said = `${await new Response(server.stderr).text()}${await Bun.file(log)
+		.text()
+		.catch(() => '')}`;
 	throw new Error(`nothing answered TLS on 127.0.0.1:${port}: ${said.slice(-2000)}`);
 }
 
 /** The four legs, against a server already up on `port`. */
 async function legs(port: number, foreign: string): Promise<void> {
 	// (a) the engine's own files and its one-owner release link still serve
-	expect(await get(port, '/dedalo/media/image/real.jpg')).toEqual({ status: 200, body: 'REAL-MEDIA' });
+	expect(await get(port, '/dedalo/media/image/real.jpg')).toEqual({
+		status: 200,
+		body: 'REAL-MEDIA',
+	});
 	const page = await get(port, '/dedalo/core/page/index.html');
 	expect(page).toEqual({ status: 200, body: 'CLIENT-PAGE' });
 	// (b) a planted media link to a file another account owns is refused
@@ -199,7 +214,9 @@ describe.skipIf(nginxMissing && !LINUX)('nginx serves no planted foreign symlink
 				'events { worker_connections 64; }',
 				'http {',
 				'\taccess_log off;',
-				...['client_body', 'proxy', 'fastcgi', 'uwsgi', 'scgi'].map((t) => `\t${t}_temp_path ${tmp}/${t};`),
+				...['client_body', 'proxy', 'fastcgi', 'uwsgi', 'scgi'].map(
+					(t) => `\t${t}_temp_path ${tmp}/${t};`,
+				),
 				'\ttypes { image/jpeg jpg; text/html html; text/plain txt; }',
 				`\tinclude ${root}/site.conf;`,
 				'}',
@@ -222,33 +239,39 @@ describe.skipIf(nginxMissing && !LINUX)('nginx serves no planted foreign symlink
 });
 
 const apacheMissing = APXS === null || OPENSSL === null;
-describe.skipIf(apacheMissing && !LINUX)('Apache serves no planted foreign symlink (RCX-085)', () => {
-	test('apxs (Apache) + openssl are present (required on Linux)', () => {
-		expect(apacheMissing ? 'apxs/openssl missing on PATH' : 'present').toBe('present');
-	});
+describe.skipIf(apacheMissing && !LINUX)(
+	'Apache serves no planted foreign symlink (RCX-085)',
+	() => {
+		test('apxs (Apache) + openssl are present (required on Linux)', () => {
+			expect(apacheMissing ? 'apxs/openssl missing on PATH' : 'present').toBe('present');
+		});
 
-	test('the rendered site: own files + release link 200, foreign links refused', async () => {
-		const root = join(DIR, 'apache');
-		mkdirSync(join(root, 'www'), { recursive: true });
-		const port = freePort();
-		writeFileSync(join(root, 'site.conf'), renderApacheSite(siteInput(root, port)));
-		// The harness's main conf: Listen on the site's https port, a PERMISSIVE
-		// `<Directory />` (Apache's default Options keep FollowSymLinks on — the hostile case).
-		const main = apacheMainConf(root, port, join(root, 'site.conf'), true, {
-			modules: ['ssl', 'proxy', 'proxy_http', 'log_config'],
-		});
-		writeFileSync(join(root, 'httpd.conf'), main);
-		const server = Bun.spawn([apacheBinary(), '-d', root, '-f', join(root, 'httpd.conf'), '-DFOREGROUND'], {
-			stdin: 'ignore',
-			stdout: 'pipe',
-			stderr: 'pipe',
-		});
-		try {
-			await waitTls(port, server, join(root, 'httpd_error.log'));
-			await legs(port, foreignTarget());
-		} finally {
-			server.kill('SIGTERM');
-			await server.exited;
-		}
-	}, 30_000);
-});
+		test('the rendered site: own files + release link 200, foreign links refused', async () => {
+			const root = join(DIR, 'apache');
+			mkdirSync(join(root, 'www'), { recursive: true });
+			const port = freePort();
+			writeFileSync(join(root, 'site.conf'), renderApacheSite(siteInput(root, port)));
+			// The harness's main conf: Listen on the site's https port, a PERMISSIVE
+			// `<Directory />` (Apache's default Options keep FollowSymLinks on — the hostile case).
+			const main = apacheMainConf(root, port, join(root, 'site.conf'), true, {
+				modules: ['ssl', 'proxy', 'proxy_http', 'log_config'],
+			});
+			writeFileSync(join(root, 'httpd.conf'), main);
+			const server = Bun.spawn(
+				[apacheBinary(), '-d', root, '-f', join(root, 'httpd.conf'), '-DFOREGROUND'],
+				{
+					stdin: 'ignore',
+					stdout: 'pipe',
+					stderr: 'pipe',
+				},
+			);
+			try {
+				await waitTls(port, server, join(root, 'httpd_error.log'));
+				await legs(port, foreignTarget());
+			} finally {
+				server.kill('SIGTERM');
+				await server.exited;
+			}
+		}, 30_000);
+	},
+);

@@ -56,7 +56,7 @@ describe('the sidecar read-back verdict (identityMismatch)', () => {
 
 	test('the owner entries are implicit; the rest is expected verbatim', () => {
 		expect(expected).toEqual([entry('pg_monitor', 'CONNECT', true), entry('reader', 'CONNECT')]);
-		expect(expectedAcl(null, 'dedalo')).toEqual([]);
+		expect(expectedAcl(null, 'dedalo')).toHaveLength(0);
 	});
 
 	test('a twin passes, whatever the order', () => {

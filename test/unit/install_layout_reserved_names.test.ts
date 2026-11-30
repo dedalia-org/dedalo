@@ -19,7 +19,7 @@ import type { InstallAnswers } from '../../src/core/install/install_plan.ts';
 import { INSTANCE_PATTERN, RESERVED_INSTANCE_NAMES } from '../../src/core/install/instance_name.ts';
 
 const REPO = join(import.meta.dir, '..', '..');
-const PROBE = 'zzprobe';
+const PROBE = 'zzreservedprobe';
 
 function walk(dir: string, out: string[] = []): string[] {
 	for (const name of readdirSync(dir)) {
