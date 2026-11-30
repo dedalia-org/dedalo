@@ -651,7 +651,7 @@ describe('server state round-trip', () => {
 
 // Review febefad040 F3: what a SHARED publication host must be seeing is this store, read through
 // its mount — the panel tells "nothing published yet" from "the export is not mounted" by it.
-describe('markerStoreFacts — this work system\'s own marker store, as the publication hosts panel reads it', () => {
+describe("markerStoreFacts — this work system's own marker store, as the publication hosts panel reads it", () => {
 	const pub = () => join(mediaRoot, '.publication', 'pub');
 
 	test('no store yet: absent, zero markers; the store without pub/ (a login made it): present, still zero', async () => {
@@ -682,7 +682,10 @@ describe('markerStoreFacts — this work system\'s own marker store, as the publ
 	});
 
 	test('a READ-ONLY fact: it answers for a root the write door would refuse (not a declared test media root), and writes nothing', async () => {
-		overrideMediaProtectionPathsForTests({ mediaRoot: join(scratch, 'never_marked'), authStorePath: authStore });
+		overrideMediaProtectionPathsForTests({
+			mediaRoot: join(scratch, 'never_marked'),
+			authStorePath: authStore,
+		});
 		// Not a declared test media root: mediaRoot() would refuse it; a read-only fact answers.
 		expect(await protection.markerStoreFacts()).toEqual({ present: false, markers: 0 });
 		expect(existsSync(join(scratch, 'never_marked'))).toBe(false);

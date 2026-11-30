@@ -586,16 +586,32 @@ function mariadbItems(env: Env, install: (packages: string) => string): Compared
     return [right(MARIADB_ITEM, 'host', 'MariaDB', [MARIADB_ELSEWHERE_FACT])];
   }
   const elsewhere = `a MariaDB that is reachable elsewhere instead (another machine, a container, a socket file or a port of its own): run init again with --decide ${MARIADB_ITEM}=${MARIADB_ELSEWHERE}, and it asks where — its socket file, or its host and port. The answer is remembered`;
-  const unit = facts.mariadb.serverUnit ?? MARIADB_UNIT;
-  const found =
-    missing === 'absent'
-      ? `MariaDB is not installed on this server: no socket file, nothing listening on port 3306, and systemd knows no unit of a MariaDB or MySQL server (${MARIADB_UNIT_NAMES.map(name => `${name}.service`).join(', ')}, or an instance of one)`
-      : `MariaDB is installed on this server (${unit}.service) but is not running: no socket file, nothing listening on port 3306`;
-  return [
-    blocked(MARIADB_ITEM, 'host', missing === 'absent' ? 'MariaDB is not installed on this server' : 'MariaDB is not running on this server', [found, elsewhere], [missing === 'absent' ? install(MARIADB_SERVER_PACKAGE) : `systemctl enable --now ${unit}`], {
-      options: [BY_HAND_ONLY_STOP, MARIADB_ELSEWHERE_OPTION],
-    }),
-  ];
+  const { title, found, command } = missing === 'absent' ? mariadbAbsent(install) : mariadbStopped(facts.mariadb.serverUnit ?? MARIADB_UNIT);
+  return [blocked(MARIADB_ITEM, 'host', title, [found, elsewhere], [command], { options: [BY_HAND_ONLY_STOP, MARIADB_ELSEWHERE_OPTION] })];
+}
+
+interface MariadbStop {
+  readonly title: string;
+  readonly found: string;
+  readonly command: string;
+}
+
+/** No MariaDB server on this machine: what was looked at, and the package. */
+function mariadbAbsent(install: (packages: string) => string): MariadbStop {
+  return {
+    title: 'MariaDB is not installed on this server',
+    found: `MariaDB is not installed on this server: no socket file, nothing listening on port 3306, and systemd knows no unit of a MariaDB or MySQL server (${MARIADB_UNIT_NAMES.map(name => `${name}.service`).join(', ')}, or an instance of one)`,
+    command: install(MARIADB_SERVER_PACKAGE),
+  };
+}
+
+/** One is installed and stopped: the unit systemd has, named and started. */
+function mariadbStopped(unit: string): MariadbStop {
+  return {
+    title: 'MariaDB is not running on this server',
+    found: `MariaDB is installed on this server (${unit}.service) but is not running: no socket file, nothing listening on port 3306`,
+    command: `systemctl enable --now ${unit}`,
+  };
 }
 
 /** Offered to `--decide` only (both options are the operator's to do, so the item is never prompted: decision_class.ts). */

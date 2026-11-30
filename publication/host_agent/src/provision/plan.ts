@@ -1774,8 +1774,13 @@ function planRulesFile(out: FapolicydPlan, layout: AgentLayout, fapolicyd: Fapol
   else if (text !== body) write('rewrite');
   else {
     fapolicydMetadata(out.meta, path, facts, ctx.own, observed.gid);
-    if (host.contents.get(record.path) !== record.body) load();
+    loadUnlessRecorded(host, record, load);
   }
+}
+
+/** The file is right: the load is still owed unless the loaded record is of these bytes. */
+function loadUnlessRecorded(host: HostState, record: FapolicydRulesLoadAction['record'], load: () => void): void {
+  if (host.contents.get(record.path) !== record.body) load();
 }
 
 /**

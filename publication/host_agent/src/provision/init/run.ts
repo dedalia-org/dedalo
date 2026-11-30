@@ -65,10 +65,10 @@ import {
   siblingProblems,
 } from '../cli';
 import type { BunAsset, GrantsRequest } from '../exec_contract';
+import { fapolicydRulesPath } from '../fapolicyd_rules';
 import { flockIo } from '../flock';
 import type { AgentLayout, HostDeclaration } from '../layout';
 import { canonicalDeclaration, DEFAULT_PATHS, initFapolicydRulesName, PUBHOST_GROUP } from '../layout';
-import { fapolicydRulesPath } from '../fapolicyd_rules';
 import type { LockHandle, LockState } from '../lock';
 import {
   acquireHostLockSync,
@@ -1584,6 +1584,31 @@ function withdrawInstallerRulesOnTheWayOut(world: InitWorld, instance: string, s
   }
 }
 
+/**
+ * The end of a converged run (`last`: the kit question, the verdict, the last screen), with the
+ * installer's rule file withdrawn AFTER it on the happy path and on every other way out of it.
+ */
+async function endConverged(world: InitWorld, args: InitArgs, sinks: Sinks, last: () => Promise<void>): Promise<void> {
+  let ended = false;
+  try {
+    await last();
+    ended = true;
+  } finally {
+    if (!ended) withdrawInstallerRulesOnTheWayOut(world, args.instance, sinks);
+  }
+  withdrawInstallerRules(world, args.instance, sinks);
+}
+
+/**
+ * This run's answers: `--decide`, over the statements about the host an earlier run was given
+ * (answers_kept.ts STATED_ANSWERS). One given NOW is recorded at once (a real run: it has a
+ * journal): it must outlive whatever stops this run later.
+ */
+function answersOfRun(journal: Journal | null, inputs: Inputs, args: InitArgs): Map<string, string> {
+  if (journal !== null) for (const record of statedAnswerRecords(inputs.history, args.decide)) journal.append(ANSWER_STATED_ITEM, 'done', record);
+  return new Map([...statedAnswers(inputs.history), ...args.decide]);
+}
+
 export async function runInit(argv: readonly string[], deps: InitDeps = initHostDeps()): Promise<number> {
   const guardedOut = guarded(deps.out);
   const guardedErr = guarded(deps.err);
@@ -1660,8 +1685,7 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     // 4. Discovery and comparison. A statement about the host an earlier run was given
     // (answers_kept.ts STATED_ANSWERS) is an answer of this run too, unless --decide says otherwise;
     // one given NOW is recorded at once: it must outlive whatever stops this run later.
-    const answers = new Map([...statedAnswers(inputs.history), ...args.decide]);
-    if (journal !== null) for (const record of statedAnswerRecords(inputs.history, args.decide)) journal.append(ANSWER_STATED_ITEM, 'done', record);
+    const answers = answersOfRun(journal, inputs, args);
     const observe = () => observeHostWide(observedDraft(inputs.draft, answers), world);
     let computed = compute(world, inputs, observe(), answers);
     if (args.resume && journal !== null && journal.openUnfinished.length > 0) {
@@ -1849,17 +1873,12 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     // statement of the happy path — Ctrl-C at the kit question, which exits 130, or a throw from
     // the last screen left it loaded). Still last on the happy path: this process is that Bun.
     converged = true;
-    let ended = false;
-    try {
+    await endConverged(world, args, sinks, async () => {
       await offerKitRemoval(world, args, sinks, journal);
       sinks.out(`provision init: instance '${args.instance}' ${runnable.length === 0 ? 'is right; nothing was changed' : 'converged'}`);
       // 9. The last screen: the end is proved from outside.
       printFinalScreen(world, sinks, computed, args, report, secrets, rerun());
-      ended = true;
-    } finally {
-      if (!ended) withdrawInstallerRulesOnTheWayOut(world, args.instance, sinks);
-    }
-    withdrawInstallerRules(world, args.instance, sinks);
+    });
     return EXIT.OK;
   } catch (error) {
     return failureExit(error, deps, journalOfRun, converged);

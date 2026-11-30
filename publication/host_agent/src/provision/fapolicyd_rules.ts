@@ -278,6 +278,19 @@ function checkedDir(what: string, dir: string): string {
 	return dir;
 }
 
+/** A list of paths a rule set may carry, each checked as a path a rule line can name. */
+function checkedList(what: string, paths: readonly string[] | undefined): string[] {
+	return (paths ?? []).map((path) => checkedDir(what, path));
+}
+
+/** How many trees and files a rule set names, of every kind. */
+function namedCount(rules: FapolicydRules): number {
+	return [rules.trees, rules.runtimeFiles, rules.openTrees, rules.openFiles].reduce(
+		(count, list) => count + (list?.length ?? 0),
+		0,
+	);
+}
+
 /** The installer's rule lines: each CLOSED runtime may run, and open every file. Nothing else fits beside them. */
 function everyFileLines(rules: FapolicydRules, runtimes: readonly string[]): string[] {
 	const open = rules.runtimes.find((runtime) => !CLOSED.has(runtime));
@@ -285,12 +298,7 @@ function everyFileLines(rules: FapolicydRules, runtimes: readonly string[]): str
 		throw new Error(
 			`fapolicyd rules: the runtime directory '${open.dir}' was not judged closed to every account but root (judgeClosedRuntimeDir): no rule lets its programs open every file`,
 		);
-	const named =
-		rules.trees.length +
-		(rules.runtimeFiles ?? []).length +
-		(rules.openTrees ?? []).length +
-		(rules.openFiles ?? []).length;
-	if (runtimes.length === 0 || named > 0)
+	if (runtimes.length === 0 || namedCount(rules) > 0)
 		throw new Error(
 			'fapolicyd rules: an every-file rule set names at least one runtime directory, and no tree or file (every file holds them all)',
 		);
@@ -315,9 +323,9 @@ export function fapolicydRuleLines(rules: FapolicydRules): string[] {
 		throw new Error(
 			'fapolicyd rules: a rule set names at least one runtime directory and one tree',
 		);
-	const runtimeFiles = (rules.runtimeFiles ?? []).map((file) => checkedDir('file the runtimes may open', file));
-	const openTrees = (rules.openTrees ?? []).map((dir) => checkedDir('tree every program may open', dir));
-	const openFiles = (rules.openFiles ?? []).map((file) => checkedDir('file every program may open', file));
+	const runtimeFiles = checkedList('file the runtimes may open', rules.runtimeFiles);
+	const openTrees = checkedList('tree every program may open', rules.openTrees);
+	const openFiles = checkedList('file every program may open', rules.openFiles);
 	return [
 		...runtimes.map((runtime) => `allow perm=execute all : dir=${runtime}/`),
 		...runtimes.flatMap((runtime) =>

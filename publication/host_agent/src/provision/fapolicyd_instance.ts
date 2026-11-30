@@ -159,16 +159,22 @@ function strangersProblem(layout: AgentLayout, dir: string, list: RuntimeListing
   return `${dir} also holds ${shown.join(', ')}${rest}, which the same rule would let every account run. Bun belongs in a directory of its own: install it under ${RECOMMENDED_RUNTIME_ROOT}/<version>/ (root-owned, mode 0755), declare that path as bun_bin, then run the guided install again`;
 }
 
+/** One runtime directory judged: the value an execute rule may name, or why none is rendered for it. */
+function judgedRuntime(layout: AgentLayout, entry: { readonly dir: string; readonly created: boolean }, lstat: RuntimeLstat, list: RuntimeListing): RootOnlyRuntime | string {
+  const verdict = judgeRuntimeDir(entry.dir, lstat, entry.created ? { absent: 'root_creates' } : {});
+  if (!verdict.ok) return `${verdict.reason}. A rule lets every account run any program under the directory it names, so that directory and every one above it must be root's alone`;
+  // The renderer's directory is created and filled by the plan itself: nothing of anyone else's is in it.
+  if (entry.created) return verdict.runtime;
+  return strangersProblem(layout, entry.dir, list) ?? verdict.runtime;
+}
+
 /** Each runtime directory judged root's alone — and the Bun's, the Bun's alone; a refusal is said with what the rule would have given away. */
 function judgedRuntimes(layout: AgentLayout, lstat: RuntimeLstat, list: RuntimeListing, reasons: string[]): RootOnlyRuntime[] {
   const runtimes: RootOnlyRuntime[] = [];
-  for (const { dir, created } of instanceRuntimeDirs(layout)) {
-    const verdict = judgeRuntimeDir(dir, lstat, created ? { absent: 'root_creates' } : {});
-    // The renderer's directory is created and filled by the plan itself: nothing of anyone else's is in it.
-    const strangers = verdict.ok && !created ? strangersProblem(layout, dir, list) : null;
-    if (strangers !== null) reasons.push(`fapolicyd: no rule can let the Bun under ${dir} run — ${strangers}`);
-    else if (verdict.ok) runtimes.push(verdict.runtime);
-    else reasons.push(`fapolicyd: no rule can let the Bun under ${dir} run — ${verdict.reason}. A rule lets every account run any program under the directory it names, so that directory and every one above it must be root's alone`);
+  for (const entry of instanceRuntimeDirs(layout)) {
+    const judged = judgedRuntime(layout, entry, lstat, list);
+    if (typeof judged === 'string') reasons.push(`fapolicyd: no rule can let the Bun under ${entry.dir} run — ${judged}`);
+    else runtimes.push(judged);
   }
   return runtimes;
 }

@@ -12,10 +12,10 @@
 import { describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import type { InitExec, ProvisionExec } from '../src/provision/exec_contract';
+import { MARIADB_UNIT_NAMES } from '../src/provision/init/constants';
 import { completeDraft } from '../src/provision/init/draft';
 import { hasControl } from '../src/provision/init/item_rules';
 import type { DeclaredPorts, ObserveFs, ObservePorts } from '../src/provision/init/observe';
-import { MARIADB_UNIT_NAMES } from '../src/provision/init/constants';
 import {
   declaredWritePaths,
   ENGINE_FRAGMENT_NAME,

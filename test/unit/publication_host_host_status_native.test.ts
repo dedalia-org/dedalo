@@ -421,7 +421,7 @@ describe('media', () => {
 		expect(emptyHost({ publication_dir: true, own_filesystem: true }, work)?.state).toBe('blocked');
 	});
 
-	test('nothing published yet, but the work system\'s store IS there and the host\'s root has none: the export is not mounted — caught before the first publication', () => {
+	test("nothing published yet, but the work system's store IS there and the host's root has none: the export is not mounted — caught before the first publication", () => {
 		const work = { present: true, markers: 0 };
 		expect(emptyHost({ publication_dir: false, own_filesystem: false }, work)).toEqual({
 			state: 'blocked',
@@ -455,7 +455,7 @@ describe('media', () => {
 		);
 	});
 
-	test('the work store is a SHARED host\'s concern alone: a copy host owns its store, and markers the host does count are its answer', () => {
+	test("the work store is a SHARED host's concern alone: a copy host owns its store, and markers the host does count are its answer", () => {
 		const work = { present: true, markers: 12 };
 		const copy = { mode: 'copy' as const, read_only: false, pub_markers: 0 };
 		expect(

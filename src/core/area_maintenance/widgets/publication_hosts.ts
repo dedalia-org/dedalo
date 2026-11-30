@@ -109,9 +109,9 @@ import {
 	attachProbe,
 	type HostPanelRow,
 	type HostStatusInput,
-	type WorkMarkerStore,
 	registryInvalidCheck,
 	type StatusOutcome,
+	type WorkMarkerStore,
 	withNginxMapCheck,
 } from '../../publication_host/host_status.ts';
 import { withMediaCopyCheck } from '../../publication_host/media_copy_status.ts';

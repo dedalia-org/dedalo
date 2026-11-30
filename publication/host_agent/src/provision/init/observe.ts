@@ -459,14 +459,21 @@ function unitServerState(exec: ObservePorts['exec'], name: string): 'running' | 
 function mariadbServerState(exec: ObservePorts['exec'], units: readonly ListedUnit[]): MariadbServer | undefined {
   const instances = units.filter(unit => MARIADB_INSTANCE_UNIT.test(unit.unit) && unit.load === 'loaded');
   if (instances.some(unit => unit.active === 'active')) return undefined;
+  const named = stoppedNamedUnit(exec);
+  if (named === undefined) return undefined;
+  const stopped = named ?? instances[0]?.unit.replace(/\.service$/, '');
+  return stopped === undefined ? { server: 'absent' } : { server: 'stopped', serverUnit: stopped };
+}
+
+/** Of the plain unit names: the first that is there and stopped, null when none is there — undefined when one RUNS or systemd did not answer for one. */
+function stoppedNamedUnit(exec: ObservePorts['exec']): string | null | undefined {
   let stopped: string | null = null;
   for (const name of MARIADB_UNIT_NAMES) {
     const state = unitServerState(exec, name);
     if (state === null || state === 'running') return undefined;
     if (state === 'stopped') stopped ??= name;
   }
-  stopped ??= instances[0]?.unit.replace(/\.service$/, '') ?? null;
-  return stopped === null ? { server: 'absent' } : { server: 'stopped', serverUnit: stopped };
+  return stopped;
 }
 
 function observeAccounts(ports: ObservePorts): HostFacts['accounts'] {
