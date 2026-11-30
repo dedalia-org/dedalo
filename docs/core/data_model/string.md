@@ -116,17 +116,20 @@ full column set and the matrix model.
     `string` column (`hashPasswordChanges()` / `hashPasswordForStorage()`,
     `src/core/security/password_hash.ts`, wired into the write path at
     `src/core/section/record/save_component.ts`), so the column holds the
-    **hash**, never the plaintext. A value that already looks like an Argon2
-    hash is stored verbatim, so re-saving a record — or replaying an
-    already-hashed value through import — never double-hashes it. Stored
+    **hash**, never the plaintext. A value that is already an Argon2id hash
+    at the engine's own parameters (m=65536, t=3, p=1) is stored verbatim, so
+    re-saving a record — or replaying an already-hashed value through import —
+    never double-hashes it; a hash at any other parameters is refused
+    (`validation.password_policy`, rule `hash_parameters`). Stored
     shape is identical to any other string item, e.g.
     `{"id":1,"lang":"lg-nolan","value":"$argon2id$v=19$..."}`.
 
-!!! warning "Export/diffusion masking not yet implemented"
-    Exporting or diffusing a record does not yet mask a `component_password`
-    value: a raw export of the field currently carries the stored Argon2id
-    hash string as-is, rather than a placeholder. Treat any export or
-    diffusion feed that includes a `component_password` field as sensitive.
+!!! warning "Diffusion is not masked yet"
+    The record page, the raw read and the "Dédalo raw" export all serve a
+    fixed mask in place of a `component_password` value, for every user.
+    A diffusion (publication) mapping that names the field would still
+    publish the stored hash: never map a password field in a diffusion
+    ontology.
 
 !!! note "plain vs formatted"
     `component_input_text` is the **plain-text** field — no HTML is expected in
@@ -250,7 +253,7 @@ logical value (note the shared `id`):
 {
   "dd230": [
     { "id": 1, "lang": "lg-nolan",
-      "value": "$argon2id$v=19$m=65536,t=4,p=1$..." }
+      "value": "$argon2id$v=19$m=65536,t=3,p=1$..." }
   ]
 }
 ```

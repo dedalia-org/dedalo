@@ -75,6 +75,7 @@ import {
 	resolveDeclaredTipo,
 } from '../../core/security/frontier_scope.ts';
 import { getPermissions, type Principal } from '../../core/security/permissions.ts';
+import { redactStoredSlice } from '../../core/security/secret_value.ts';
 import {
 	currentPrincipal,
 	currentRequestContext,
@@ -1965,7 +1966,9 @@ async function buildRawCell(
 		componentTipo
 	];
 	if (raw === undefined || raw === null) return { raw: null, cellType: 'json' };
-	return { raw: JSON.stringify({ dedalo_data: raw }), cellType: 'json' };
+	// D3 (RCX-136): a secretValue slice leaves as the fixed redaction, never its bytes.
+	const served = await redactStoredSlice(componentTipo, raw);
+	return { raw: JSON.stringify({ dedalo_data: served }), cellType: 'json' };
 }
 
 /**

@@ -57,6 +57,7 @@ import {
 	projectAuthorizedColumns,
 	type ReadDoorScope,
 } from '../../security/read_door.ts';
+import { redactStoredSlice } from '../../security/secret_value.ts';
 
 export interface ReadRawResult {
 	result: unknown[];
@@ -191,7 +192,8 @@ async function componentValueOf(
 		| Record<string, unknown>
 		| null
 		| undefined;
-	return column?.[input.tipo] ?? null;
+	// D3 (RCX-134): keyed on the tipo's ONTOLOGY model, not input.model.
+	return await redactStoredSlice(input.tipo, column?.[input.tipo] ?? null);
 }
 
 /** One matched row, whole: every key of every column is a component read of the row's OWN section. */

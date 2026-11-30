@@ -80,6 +80,7 @@ import {
 	resolveDeclaredTipo,
 } from './frontier_scope.ts';
 import { ddoIsAuthorized, getPermissions, type Principal } from './permissions.ts';
+import { redactStoredColumns } from './secret_value.ts';
 
 /** The per-(section, component) LEVEL reader — `getPermissions` in production. */
 export type DoorComponentGrant = (
@@ -221,20 +222,25 @@ export async function authorizeComponentRead(
  * empty object, not null — "the column exists and you may read none of it" is
  * not the same claim as "the record has no such column", and the client's
  * shape test (`column !== null`) must not turn one into the other.
+ *
+ * A key the caller may read is still never its raw bytes when its model is a
+ * secretValue one (owner ruling D3): security/secret_value.ts redacts it.
  */
 export async function projectAuthorizedColumns(
 	scope: ReadDoorScope,
 	record: { sectionTipo: string; sectionId: number | string },
 	columns: Readonly<Record<string, unknown>>,
 ): Promise<Record<string, unknown>> {
-	if (scope.principal === undefined) return { ...columns };
+	// D3 (RCX-134): a secretValue slice is redacted whatever the grant — and
+	// whatever the principal, an internal read included: this is a door.
+	if (scope.principal === undefined) return await redactStoredColumns(columns);
 	const out: Record<string, unknown> = {};
 	for (const [column, value] of Object.entries(columns)) {
 		out[column] = isComponentMap(value)
 			? await projectComponentMap(scope, record, value)
 			: (value ?? null);
 	}
-	return out;
+	return await redactStoredColumns(out);
 }
 
 /** A jsonb column that IS a `{ [componentTipo]: value }` map — the only shape projected. */

@@ -50,3 +50,26 @@ before they land, for every principal. Restore reads `matrix_time_machine`
 itself, never the display record, so restoring a past password is unchanged.
 Gate: `test/unit/tm_inspector_access_native.test.ts` ("a credential
 (secretValue) history never serves the stored value") — red without the mask.
+
+## Addendum 2026-11-30 — the raw doors (owner ruling D3; RC deep RCX-134, RCX-136)
+
+The resolved read masked dd133; the doors that hand out a STORED SLICE did not.
+`read_raw` (type `component` and type `section`, with or without a principal)
+and the tool_export `dedalo_raw` grid served the stored Argon2id hash (or a v6
+AES blob) to any holder of a read grant on (dd128, dd133). Ruling D3: a secret
+value is never served raw by any read or export door — a fixed redaction, no
+grant unmasks it.
+
+- **Shape after:** every such door passes its stored slice through
+  `src/core/security/secret_value.ts` (`redactStoredSlice` /
+  `redactStoredColumns`; `read_door.projectAuthorizedColumns` always redacts).
+  A secretValue model's items keep `id`/`lang`, `value` becomes `SECRET_MASK`;
+  an empty slice stays empty. Keyed on the ONTOLOGY model of the tipo, never a
+  caller-supplied `model` (read_raw accepts one to pick the column).
+- **Unchanged:** import and Time Machine restore read the store, not a door.
+- **Not covered here:** a diffusion value resolved by
+  `src/diffusion/resolve/default_value.ts` (reachable only if a diffusion
+  ontology maps dd133) — ledgered as open, owned by the diffusion lane.
+- **Gate:** `test/unit/secret_value_never_raw_native.test.ts` — as root, every
+  raw door, the caller-model lie, and a census of the secretValue models derived
+  from the descriptor registry. Red without the redaction at each door.
