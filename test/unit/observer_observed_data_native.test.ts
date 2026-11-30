@@ -347,33 +347,33 @@ describe('9-11. a tag payload is TEXT: only its address reaches the mirror (RCX-
 // section, and a legend carrying one tag on target and one off it. The mirror
 // holds only the on-target locator, and the off-target counter moved by one.
 // Red with `targetedTagLocators` unwired from computeObservedData.
-//   zzodt1   section (the legend host)
-//     zzodt2   component_text_area  the legend, observed by zzodt3
-//     zzodt3   component_portal     the mirror — targets [zzodt10], set_observed_data svg
-//   zzodt10  section  ON target
-//   zzodt20  section  OFF target
+//   zzoxd1   section (the legend host)
+//     zzoxd2   component_text_area  the legend, observed by zzoxd3
+//     zzoxd3   component_portal     the mirror — targets [zzoxd10], set_observed_data svg
+//   zzoxd10  section  ON target
+//   zzoxd20  section  OFF target
 const odt = situation({
-	tld: 'zzodt',
+	tld: 'zzoxd',
 	name: 'observed_data declared targets',
 	nodes: [
 		{
-			tipo: 'zzodt1',
+			tipo: 'zzoxd1',
 			parent: 'test1',
 			model: 'section',
 			term: { 'lg-spa': 'Leyenda', 'lg-eng': 'Legend' },
 			relations: [{ tipo: 'test24' }],
 		},
 		{
-			tipo: 'zzodt2',
-			parent: 'zzodt1',
+			tipo: 'zzoxd2',
+			parent: 'zzoxd1',
 			model: 'component_text_area',
 			order_number: 1,
 			term: { 'lg-spa': 'Texto', 'lg-eng': 'Text' },
-			properties: { observers: [{ section_tipo: 'self', component_tipo: 'zzodt3' }] },
+			properties: { observers: [{ section_tipo: 'self', component_tipo: 'zzoxd3' }] },
 		},
 		{
-			tipo: 'zzodt3',
-			parent: 'zzodt1',
+			tipo: 'zzoxd3',
+			parent: 'zzoxd1',
 			model: 'component_portal',
 			order_number: 2,
 			term: { 'lg-spa': 'Símbolos', 'lg-eng': 'Symbols' },
@@ -383,20 +383,20 @@ const odt = situation({
 					request_config: [
 						{
 							type: 'main',
-							sqo: { section_tipo: [{ source: 'section', value: ['zzodt10'] }] },
-							show: { ddo_map: [{ tipo: 'zzodt11', parent: 'self', section_tipo: 'self' }] },
+							sqo: { section_tipo: [{ source: 'section', value: ['zzoxd10'] }] },
+							show: { ddo_map: [{ tipo: 'zzoxd11', parent: 'self', section_tipo: 'self' }] },
 						},
 					],
 					set_observed_data: [
 						{
-							tipo: 'zzodt2',
+							tipo: 'zzoxd2',
 							perform: { function: 'get_locators_of_tags', params: { ar_tags: ['svg'] } },
 						},
 					],
 				},
 				observe: [
 					{
-						component_tipo: 'zzodt2',
+						component_tipo: 'zzoxd2',
 						server: {
 							perform: {
 								function: 'set_dato_external',
@@ -408,21 +408,21 @@ const odt = situation({
 			},
 		},
 		{
-			tipo: 'zzodt10',
+			tipo: 'zzoxd10',
 			parent: 'test1',
 			model: 'section',
 			term: { 'lg-spa': 'Dentro', 'lg-eng': 'On target' },
 			relations: [{ tipo: 'test24' }],
 		},
 		{
-			tipo: 'zzodt11',
-			parent: 'zzodt10',
+			tipo: 'zzoxd11',
+			parent: 'zzoxd10',
 			model: 'component_input_text',
 			order_number: 1,
 			term: { 'lg-spa': 'Nombre', 'lg-eng': 'Name' },
 		},
 		{
-			tipo: 'zzodt20',
+			tipo: 'zzoxd20',
 			parent: 'test1',
 			model: 'section',
 			term: { 'lg-spa': 'Fuera', 'lg-eng': 'Off target' },
@@ -430,9 +430,9 @@ const odt = situation({
 		},
 	],
 	records: [
-		{ section_tipo: 'zzodt1', section_id: 1, columns: { data: {} } },
-		{ section_tipo: 'zzodt10', section_id: 1, columns: { data: {} } },
-		{ section_tipo: 'zzodt20', section_id: 1, columns: { data: {} } },
+		{ section_tipo: 'zzoxd1', section_id: 1, columns: { data: {} } },
+		{ section_tipo: 'zzoxd10', section_id: 1, columns: { data: {} } },
+		{ section_tipo: 'zzoxd20', section_id: 1, columns: { data: {} } },
 	],
 });
 
@@ -455,27 +455,27 @@ describe('12. the declared-target gate is WIRED into the observed_data compute',
 		const before = offTargetCount();
 		const lang = config.lang.dataLangDefault;
 		const saved = await saveComponentData({
-			componentTipo: 'zzodt2',
-			sectionTipo: 'zzodt1',
+			componentTipo: 'zzoxd2',
+			sectionTipo: 'zzoxd1',
 			sectionId: 1,
 			lang,
 			changedData: [
 				{
 					action: 'set_data',
-					value: [{ id: 1, lang, value: `<p>${tag(1, 'zzodt20')} ${tag(2, 'zzodt10')}</p>` }],
+					value: [{ id: 1, lang, value: `<p>${tag(1, 'zzoxd20')} ${tag(2, 'zzoxd10')}</p>` }],
 				},
 			] as never,
 			userId: USER_ID,
 		});
 		expect(saved.ok, saved.message).toBe(true);
 		const rows = (await sql.unsafe(
-			`SELECT relation->'zzodt3' AS value FROM "${TABLE}" WHERE section_tipo = 'zzodt1' AND section_id = 1`,
+			`SELECT relation->'zzoxd3' AS value FROM "${TABLE}" WHERE section_tipo = 'zzoxd1' AND section_id = 1`,
 		)) as { value: Item[] | null }[];
 		const mirrored = (rows[0]?.value ?? []).map(
 			(item) => `${item.section_tipo}/${item.section_id}`,
 		);
 		expect(mirrored, 'FLOOR + verdict: exactly the on-target tag is mirrored').toEqual([
-			'zzodt10/1',
+			'zzoxd10/1',
 		]);
 		expect(offTargetCount() - before).toBe(1);
 	}, 120_000);
