@@ -2964,6 +2964,9 @@ describe('init creates the databases and the read-only account itself, where it 
     const wrote = w.host.calls.findIndex(call => call.includes('v2.env'));
     expect(sent).toBeGreaterThan(-1);
     expect(wrote).toBeGreaterThan(sent);
+    // C8 S2 F4: the first apply writes the web include; the vhost reference comes after it — never "removed".
+    expect([...w.out, ...w.err].join('\n')).not.toContain('the vhost reference was removed');
+    expect([...w.out, ...w.err].some(line => line.includes('does not include') && line.includes('yet: this apply writes it'))).toBe(true);
     // C8 S1 F3 / S2 F6 / S3 F5: what the step did is said by NAME, not `done`.
     expect(w.out).toContain('[done] api_config.database_account: created the empty database web_museum; database web_shop already there, left as it is; created the MariaDB account test_ro@localhost — it can only read: SELECT on web_museum, web_shop');
     // The last screen's own check, as the account: it can only read, and every database is there.

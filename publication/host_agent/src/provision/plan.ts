@@ -2194,6 +2194,23 @@ function overrides(layout: AgentLayout): string[] {
   return set;
 }
 
+/**
+ * The vhost reference to the web include. "Removed" only when it can have been there: the include
+ * existed before this apply. A first apply writes the include, and provision init adds the
+ * reference after it (web.vhost) — that is not drift (C8 S2 F4: "the vhost reference was
+ * removed" on the very first apply).
+ */
+function webReferenceReport(layout: AgentLayout, host: HostState, facts: string[], drift: string[]): void {
+  const include = join(layout.instanceDir, `web.${layout.web.server}.conf`);
+  if (host.webReference === null || host.webReference === undefined) {
+    facts.push('the vhost reference to the web include was not checked (the web server dump was not available)');
+  } else if (host.webReference === false && host.paths.has(include)) {
+    drift.push(`the web server's configuration no longer includes ${include} — the vhost reference was removed (provision init restores it)`);
+  } else if (host.webReference === false) {
+    facts.push(`the web server's configuration does not include ${include} yet: this apply writes it, and provision init adds the vhost reference after it`);
+  }
+}
+
 export function planReport(layout: AgentLayout, host: HostState): PlanReport {
   const facts: string[] = [];
   const drift: string[] = [];
@@ -2223,13 +2240,7 @@ export function planReport(layout: AgentLayout, host: HostState): PlanReport {
   if (layout.fapolicyd !== null) {
     facts.push(`fapolicyd: ${layout.fapolicyd.rules} lets the Bun under ${dirname(layout.bunBin)} run and open the agent's code and the releases, by directory (nothing is added to the trust database)`);
   }
-  if (layout.site !== null) {
-    if (host.webReference === false) {
-      drift.push(`the web server's configuration no longer includes ${join(layout.instanceDir, `web.${layout.web.server}.conf`)} — the vhost reference was removed (provision init restores it)`);
-    } else if (host.webReference === null || host.webReference === undefined) {
-      facts.push('the vhost reference to the web include was not checked (the web server dump was not available)');
-    }
-  }
+  if (layout.site !== null) webReferenceReport(layout, host, facts, drift);
   const selinux = host.selinux;
   if (selinux !== undefined) {
     const scope = labelScope(selinux.mode, selinux.storePresent);

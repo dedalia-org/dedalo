@@ -963,9 +963,16 @@ describe('planReport (spec §5.9 check facts)', () => {
     );
   });
 
-  test('the web reference: missing = drift; unknown = a fact', () => {
+  test('the web reference: missing after the include existed = drift; unknown = a fact', () => {
     const { l, host } = siteHost(siteDecl());
-    expect(planReport(l, { ...host.state(), webReference: false }).drift.join('\n')).toContain('the vhost reference was removed');
+    const include = join(l.instanceDir, `web.${l.web.server}.conf`);
+    const state = host.state();
+    const withInclude = { ...state, paths: new Map([...state.paths, [include, { type: 'file' as const, uid: 0, gid: 0, mode: 0o644 }]]) };
+    expect(planReport(l, { ...withInclude, webReference: false }).drift.join('\n')).toContain('the vhost reference was removed');
+    // C8 S2 F4: the FIRST apply — no include yet, so no reference can have been removed: a fact, not drift.
+    const first = planReport(l, { ...state, paths: new Map([...state.paths].filter(([path]) => path !== include)), webReference: false });
+    expect(first.drift).toEqual([]);
+    expect(first.facts).toContain(`the web server's configuration does not include ${include} yet: this apply writes it, and provision init adds the vhost reference after it`);
     expect(planReport(l, host.state()).facts.join('\n')).toContain('the vhost reference to the web include was not checked');
     expect(planReport(l, { ...host.state(), webReference: true }).drift).toEqual([]);
   });
