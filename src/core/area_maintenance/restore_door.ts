@@ -611,6 +611,30 @@ function writeJournal(
 	return report;
 }
 
+/** The sentence a refusal after the quiesce phase carries (RCX-213): the stamp stays on. */
+export const MAINTENANCE_STAYS_ON =
+	'maintenance mode is ON (ts_state.json, switched on before the restore began) — switch it off from the maintenance area if you will not run the door again';
+
+/**
+ * Run the phases after the maintenance stamp; a DedaloError they throw names the
+ * stamp in its message (RCX-213: "the database is untouched" was the whole story
+ * the CLI told, and the instance stayed in maintenance with no word of it).
+ */
+async function saysStampOnFailure<T>(stamped: boolean, phases: () => Promise<T>): Promise<T> {
+	try {
+		return await phases();
+	} catch (error) {
+		if (!stamped || !(error instanceof DedaloError)) throw error;
+		throw new DedaloError(error.code, {
+			details: error.details,
+			publicMessage: error.publicMessage,
+			cause: error,
+			message: `${error.message}; ${MAINTENANCE_STAYS_ON}`,
+			coordinates: { ...error.coordinates, maintenance_mode: 'on' },
+		});
+	}
+}
+
 /**
  * The door. Throws a typed refusal from the phase that fired; returns the
  * report (also written as the journal) on success.
@@ -628,13 +652,18 @@ export async function runRestoreDoor(options: RestoreDoorOptions): Promise<Resto
 	const stampMaintenance = door.mode === 'restore';
 	if (stampMaintenance) setServerState({ maintenance_mode: true });
 
-	// ── 3. RESTORE INTO THE SIDECAR ──────────────────────────────────────────
-	const restored = await restoreIntoSidecar(door, pgRestoreBin, options.artifact);
-
-	// ── 4. SWAP: two renames, target untouched until the sidecar is complete ─
-	const previous = targetExists ? await parkTarget(door) : null;
-	await promoteSidecar(door, previous);
-	const previousDropped = await dropPreviousIfAsked(door, previous, door.dropPrevious);
+	// ── 3 + 4. RESTORE INTO THE SIDECAR, then SWAP (two renames, target untouched
+	// until the sidecar is complete). A refusal from here on says the stamp stays.
+	const { restored, previous, previousDropped } = await saysStampOnFailure(
+		stampMaintenance,
+		async () => {
+			const restored = await restoreIntoSidecar(door, pgRestoreBin, options.artifact);
+			const previous = targetExists ? await parkTarget(door) : null;
+			await promoteSidecar(door, previous);
+			const previousDropped = await dropPreviousIfAsked(door, previous, door.dropPrevious);
+			return { restored, previous, previousDropped };
+		},
+	);
 
 	// ── 5. RECONCILE through the plan (restore mode only), then the journal ──
 	// In a rehearsal the plan would run through the pool — bound to the

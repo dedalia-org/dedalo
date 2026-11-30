@@ -1118,8 +1118,10 @@ cannot even be attempted before step 1:
    verifies, restores and swaps (phases 1, 3, 4; the zero-backends check still
    guards the rename) and reports `mode: "rehearsal"`, `reconcile: null`; it
    never writes to the live database or its `ts_state.json`, so it is safe
-   while the engine serves. Start `dedalo-ts.service` again after
-   the whole order below has run — not between steps — and **lift maintenance
+   while the engine serves. Start `dedalo-ts.service dedalo-ts-watchdog.timer` again
+   after the whole order below has run — not between steps; a stopped timer stays off
+   until the next boot, and without it a failed code update is never rolled back
+   (RCX-222) — and **lift maintenance
    mode** from the maintenance area once the journal's `held` list is decided.
 3. **RAG pgvector DB** (store 2) if enabled; it is derived from the matrix DB
    and can also be re-embedded rather than restored.

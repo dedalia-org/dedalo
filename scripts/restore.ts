@@ -147,6 +147,11 @@ async function main(): Promise<number> {
 		if (report.reconcile !== null && report.reconcile.failed.length > 0)
 			console.log(`reconcile steps that threw: ${report.reconcile.failed.join(', ')}`);
 		console.log(`journal: ${report.journal_path}`);
+		// RCX-222: the documented order stops the watchdog TIMER too; a stopped timer stays
+		// off until the next boot, and without it a failed code update is never rolled back
+		console.log(
+			'start the engine AND its watchdog timer again: systemctl start dedalo-ts@<i>.service dedalo-ts-watchdog@<i>.timer (a hand-made single-unit host: dedalo-ts.service dedalo-ts-watchdog.timer)',
+		);
 		if (report.maintenance_mode_stamped)
 			console.log(
 				'maintenance mode is ON (ts_state.json) — lift it from the maintenance area once the report is read',

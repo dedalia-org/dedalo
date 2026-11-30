@@ -220,12 +220,23 @@ and its runtime `<root bin directory>/bun` ([The layout](../install/manual_insta
     Exit status `0` means restored with nothing left to decide; `2` means
     restored, and the report lists checks HELD for your decision (the
     `reconcile` panel in the maintenance area, or `bun scripts/reconcile.ts`);
-    `1` means it refused or failed — and your database is untouched.
+    `1` means it refused or failed, and your database is untouched. A failure
+    after the connection check (for example a role without `CREATEDB`) has
+    already switched maintenance mode on, and the message says so: switch it
+    off from the maintenance area if you will not run the door again.
 
 3. Restore the media files from a backup generation older than the problem
    (see below), rebuild the derivatives with the *update cache* tool, and start
-   the engine again. Switch maintenance mode off from the maintenance area once
-   you have read the report.
+   the engine **and its watchdog timer** again. Stopping a timer leaves it off
+   until the next boot, and without it a failed code update is never rolled
+   back:
+
+    ```shell
+    systemctl start dedalo-ts@<i>.service dedalo-ts-watchdog@<i>.timer
+    ```
+
+    Switch maintenance mode off from the maintenance area once you have read
+    the report.
 
 4. When the restored system is accepted, drop the previous copy — it is a full
    second database on the same disk:

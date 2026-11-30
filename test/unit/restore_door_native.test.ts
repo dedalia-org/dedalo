@@ -96,6 +96,7 @@ import {
 	verifyBackupArtifact,
 } from '../../src/core/area_maintenance/backup.ts';
 import {
+	MAINTENANCE_STAYS_ON,
 	type RestoreDoorReport,
 	restoreDatabaseNames,
 	runRestoreDoor,
@@ -463,6 +464,8 @@ describe.if(READY)('restore door — the artifact, the writers, the failure, the
 			expect(error.code).toBe('recovery.restore_failed');
 			expect(error.message).toContain('sidecar dropped');
 			expect(error.message).toContain('end of file');
+			// RCX-213: a refusal after the quiesce phase says the stamp stays on
+			expect(error.message).toContain(MAINTENANCE_STAYS_ON);
 			expect(await databasesLike(TARGET)).toEqual([TARGET]);
 			expect(await fingerprint(TARGET)).toBe(before);
 			expect(await scalar(TARGET, 'SELECT v FROM restore_door_sentinel')).toBe('old contents');
