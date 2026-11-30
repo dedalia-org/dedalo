@@ -298,17 +298,8 @@ describe('a flock-mode run and a --pid-lock run on one --dest exclude each other
 		const exited = new Promise<number>((resolve) =>
 			child.on('exit', (code) => resolve(code ?? -1)),
 		);
-		const deadline = Date.now() + 10_000;
-		while (!existsSync(started) && child.exitCode === null && Date.now() < deadline) {
-			await Bun.sleep(50);
-		}
-		expect(existsSync(started), 'the holder must be copying (it holds the lock)').toBe(true);
-		const finish = async () => {
-			writeFileSync(release, '');
-			return exited;
-		};
-		const kill = () => {
-			writeFileSync(release, '');
+		/** SIGKILL the holder's whole process group (sh + the rsync shim): no trap runs. */
+		const killGroup = () => {
 			if (child.exitCode === null && child.signalCode === null) {
 				try {
 					process.kill(-(child.pid as number), 'SIGKILL');
@@ -317,7 +308,34 @@ describe('a flock-mode run and a --pid-lock run on one --dest exclude each other
 				}
 			}
 		};
-		return { finish, kill };
+		const kill = () => {
+			writeFileSync(release, '');
+			killGroup();
+		};
+		// W8b review4 #4: a failed precondition still tears down what was started —
+		// the detached holder (own process group) would otherwise outlive the test,
+		// holding a lock under a scratch dir afterAll removes beneath it.
+		try {
+			const deadline = Date.now() + 10_000;
+			while (!existsSync(started) && child.exitCode === null && Date.now() < deadline) {
+				await Bun.sleep(50);
+			}
+			expect(existsSync(started), 'the holder must be copying (it holds the lock)').toBe(true);
+		} catch (error) {
+			kill();
+			await exited;
+			throw error;
+		}
+		const finish = async () => {
+			writeFileSync(release, '');
+			return exited;
+		};
+		/** Die mid-copy as an OOM kill would: no release, no EXIT trap, the lock dir stays. */
+		const crash = async () => {
+			killGroup();
+			return exited;
+		};
+		return { pid: child.pid as number, finish, kill, crash };
 	}
 
 	function runAuto(dest: string) {
@@ -337,6 +355,12 @@ describe('a flock-mode run and a --pid-lock run on one --dest exclude each other
 			const holderIsPid = order.startsWith('--pid-lock');
 			const holder = await startHolder(dest, holderIsPid);
 			try {
+				// W8b review4 #1: the SCRIPT marks its own lock (never the test): a
+				// flock-mode holder writes mode=flock, a --pid-lock holder no mode
+				const held = lockDir(dest);
+				expect(readFileSync(join(held, 'pid'), 'utf8').trim()).toBe(String(holder.pid));
+				if (holderIsPid) expect(existsSync(join(held, 'mode'))).toBe(false);
+				else expect(readFileSync(join(held, 'mode'), 'utf8').trim()).toBe('flock');
 				const taker = holderIsPid ? runAuto(dest) : runForced(dest);
 				expect(taker.status).not.toBe(0);
 				expect(taker.stderr).toContain('NOTHING was copied');
@@ -369,6 +393,29 @@ describe('a flock-mode run and a --pid-lock run on one --dest exclude each other
 		expect(generations(dest)).toHaveLength(1);
 		expect(readdirSync(dest).filter((name) => name.startsWith('.tree-backup.lock.'))).toEqual([]);
 	}, 30_000);
+	// W8b review4 #1 — the same, END TO END: nothing planted. A REAL flock-mode run
+	// is SIGKILLed mid-copy (no trap: its lock dir stays), its pid is then reused
+	// by a live process, and the next nightly run must take over — which holds
+	// only if the script itself marked its lock mode=flock.
+	test('a SIGKILLed flock-mode run whose pid is since reused: the next flock run takes over and copies', async () => {
+		expect(realRsync).not.toBe('');
+		const dest = freshDest();
+		const holder = await startHolder(dest, false);
+		try {
+			expect(await holder.crash()).toBe(-1);
+			expect(existsSync(lockDir(dest)), 'SIGKILL ran no trap: the lock dir is left').toBe(true);
+			writeFileSync(join(lockDir(dest), 'pid'), `${process.pid}\n`);
+			const next = runAuto(dest);
+			expect(next.status, next.stderr).toBe(0);
+			expect(next.stdout).toContain('took over the lock');
+			expect(generations(dest)).toHaveLength(1);
+			// the crashed run's .incomplete_ tree was swept, the lock released
+			expect(readdirSync(dest).filter((name) => name.startsWith('.incomplete_'))).toEqual([]);
+			expect(readdirSync(dest).filter((name) => name.startsWith('.tree-backup.lock.'))).toEqual([]);
+		} finally {
+			holder.kill();
+		}
+	}, 40_000);
 
 	// W8b review4 #3 — a run killed between its mkdir and its first write leaves
 	// an EMPTY lock dir (no pid, no mode). DECIDED: under the flock it is stale
