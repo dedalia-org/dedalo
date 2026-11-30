@@ -239,7 +239,6 @@ An unknown table returns `404` (`NotFoundError`); a syntactically invalid table 
 | `pagination.total` | list only | Present only when `count=true`. |
 | `meta.section_id` | single only | Echoes the requested id. |
 | `meta.languages` | single only | Available variants; present only when the table has a `lang` column. |
-| `meta.response_time_ms` | all JSON success | Total server processing time in ms (also in the `X-Response-Time` header); excluded from `ETag`. |
 
 ## Related
 

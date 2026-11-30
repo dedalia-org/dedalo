@@ -29,8 +29,8 @@
  * reads before choosing arguments.
  */
 
-import { z } from 'zod';
-import { dbNames } from '../config';
+import { ZodError, z } from 'zod';
+import { dbNames, isDevelopment } from '../config';
 import { assertKnownDb } from '../db/pool';
 import { listRecords, getRecord } from '../services/records.service';
 import { fulltextSearch, textFragments, avFragments } from '../services/search.service';
@@ -38,7 +38,7 @@ import { listTables, getTable } from '../services/schema.service';
 import { getAvIndexationFragment } from '../services/av-indexation.service';
 import { parseSort } from '../utils/query-params';
 import type { FilterCondition } from '../utils/query-params';
-import { ValidationError } from '../errors';
+import { ApiError, ValidationError } from '../errors';
 import { DEFAULT_TABLE, DEFAULT_COLUMN, DEFAULT_LIMIT, DEFAULT_MAX_CHARACTERS, DEFAULT_MAX_OCCURRENCES, VALID_OPERATORS_HINT } from '../constants';
 import { mcpBounded } from '../validators';
 
@@ -71,8 +71,34 @@ function textContent(data: unknown): { content: Array<{ type: 'text'; text: stri
 // that is told "Unknown column: titel" can fix its own call and retry, whereas a transport
 // exception just ends the conversation. This is why there is no RFC 9457 problem body on
 // this surface — a model does not need a machine-readable error type, it needs a sentence.
+//
+// The SAME disclosure rule as middleware/error-handler.ts (RCX-270): only a deliberate
+// answer — an ApiError, whose throw site chose a detail it is willing to show a stranger —
+// is echoed. Anything else is a bug or a driver/runtime failure whose message can carry SQL
+// text, schema names or connection details: the operator gets it in the log, the caller a
+// constant sentence (the message itself only in development, as on the REST door).
 function errorContent(error: unknown): { content: Array<{ type: 'text'; text: string }> } {
-  return { content: [{ type: 'text', text: `Error: ${error instanceof Error ? error.message : 'Unknown error'}` }] };
+  return { content: [{ type: 'text', text: `Error: ${disclosableMessage(error)}` }] };
+}
+
+function disclosableMessage(error: unknown): string {
+  if (error instanceof ApiError) return error.message;
+  if (error instanceof ZodError) return zodIssuesText(error);
+  return unexpectedText(error);
+}
+
+function zodIssuesText(error: ZodError): string {
+  return error.issues.map(issue => `${issue.path.join('.') || '(argument)'}: ${issue.message}`).join('; ');
+}
+
+/** Logged in full for the operator; the caller gets the message only in development. */
+function unexpectedText(error: unknown): string {
+  if (!(error instanceof Error)) {
+    console.error('[mcp] unhandled tool error:', error);
+    return 'An unexpected error occurred';
+  }
+  console.error('[mcp] unhandled tool error:', error.stack ?? error.message);
+  return isDevelopment ? error.message : 'An unexpected error occurred';
 }
 
 const dbParam = z.string().optional().describe(`Database name (default: ${dbNames[0]}). Use list_databases to discover available databases.`);
@@ -385,7 +411,7 @@ export const toolsByName = new Map(tools.map(t => [t.name, t]));
 export async function handleToolCall(name: string, args: Record<string, unknown>): Promise<{ content: Array<{ type: 'text'; text: string }> }> {
   const tool = toolsByName.get(name);
   if (!tool) {
-    return errorContent(new Error(`Unknown tool: ${name}`));
+    return errorContent(new ValidationError(`Unknown tool: ${name}`));
   }
 
   try {

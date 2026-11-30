@@ -69,10 +69,13 @@ info:
     Conditional requests with `If-None-Match` are answered with `304 Not Modified`.
 
     ## Response timing
-    Every JSON success response carries the total server processing time (in
-    milliseconds) under `meta.response_time_ms`, in addition to the
-    `X-Response-Time` header. The timing value is excluded from `ETag`
-    computation, so it never affects cache validation.
+    Every response carries the total server processing time (in milliseconds)
+    in the `X-Response-Time` header. The body is never rewritten to carry it.
+
+    ## Response size
+    One request (a `/batch` envelope included) may read at most 20,000 rows and
+    about 32 MB of data; past either it is answered `413` with the problem type
+    `response-too-large`, before the body is built.
 
     ## Errors
     All errors are RFC 9457 Problem Details (`application/problem+json`) with
@@ -731,11 +734,7 @@ components:
 
     Meta:
       type: object
-      description: Response metadata. Always carries `response_time_ms`; endpoint-specific keys (e.g. `section_id`, `languages`, `terms`) are added where relevant.
-      properties:
-        response_time_ms:
-          type: number
-          description: Total server processing time in milliseconds.
+      description: Response metadata — endpoint-specific keys (e.g. `section_id`, `languages`, `terms`), where relevant. The processing time is in the `X-Response-Time` header, not here.
       additionalProperties: true
 
     BatchRequest:

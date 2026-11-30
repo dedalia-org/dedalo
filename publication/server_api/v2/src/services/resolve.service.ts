@@ -44,7 +44,8 @@ import { dbExecute } from '../db/pool';
 import { validateTableName, validateColumnName } from '../db/query-builder';
 import { parseJsonStrings } from '../utils/parse-json';
 import { ValidationError, isNoSuchTableError, isRequestStop } from '../errors';
-import { COLUMNS, PUBLICATION_SCHEMA_TABLE, PUBLICATION_SCHEMA_ID, MAX_RESOLVE_DEPTH, MAX_RESOLVE_ROWS, MAX_RESOLVE_KEYS } from '../constants';
+import { COLUMNS, PUBLICATION_SCHEMA_TABLE, PUBLICATION_SCHEMA_ID, MAX_RESOLVE_DEPTH, MAX_RESOLVE_ROWS, MAX_RESOLVE_ROWS_PER_ID, MAX_RESOLVE_KEYS } from '../constants';
+import { columnIsRecordKey, tableExists } from './schema.service';
 import { TTLCache } from '../db/schema-cache';
 import type { DbRow } from '../db/types';
 
@@ -195,6 +196,7 @@ export async function resolveRelations(
   depth: number = 0,
 ): Promise<Record<string, unknown>[]> {
   const relationMap = parseRelationMap(relationMapRaw);
+  await assertResolveTargets(db, relationMap);
 
   // Split the flat request map into "what to expand on THIS row" and "what to expand on
   // the rows that come back", keyed by full path so resolveColumn can re-derive its own
@@ -256,6 +258,37 @@ export async function resolveRelations(
   }
 
   return result;
+}
+
+/**
+ * DoS bound #4 — a `table.column` target must name a RECORD KEY (RCX-115).
+ *
+ * The caller chooses the column ids are matched against. Checked only against the
+ * identifier regex, a low-cardinality column (a published boolean, a year) turned every
+ * id 0 or 1 into `SELECT * FROM big WHERE flag IN (…)` — the whole table, per statement,
+ * up to the statement budget. A key column matches one record per id, which is what a
+ * relation means; anything else is refused up front with a 400, like an over-wide map:
+ * it is the caller's own question, and answering a different one silently would be wrong.
+ *
+ * `section_id` (the default target) is always a key. Every target of the map is checked,
+ * the nested (`a.b`) keys' too, before the first statement is built.
+ */
+async function assertResolveTargets(db: string, map: RelationMap): Promise<void> {
+  for (const target of Object.values(map)) {
+    if (!target.includes('.')) continue;
+    const [table, column] = target.split('.', 2);
+    validateTableName(table);
+    validateColumnName(column);
+    if (column === COLUMNS.SECTION_ID) continue;
+    // A missing target table is skipped, as resolveColumn skips it (a heterogeneous set
+    // of tables): nothing is read from it, so there is no key to prove.
+    if (!(await tableExists(db, table))) continue;
+    if (!(await columnIsRecordKey(db, table, column))) {
+      throw new ValidationError(
+        `resolve_relations target "${target}": "${column}" is not a unique key of "${table}"; a relation can only be matched on section_id or a column with a unique index`,
+      );
+    }
+  }
 }
 
 /**
@@ -430,12 +463,18 @@ async function fetchRowsByIds(
   matchColumn: string,
   ids: (number | string)[],
 ): Promise<Record<string, unknown>[]> {
-  const placeholders = ids.map(() => '?').join(',');
-  const params = matchColumn === COLUMNS.SECTION_ID
+  const coerced: (number | string)[] = matchColumn === COLUMNS.SECTION_ID
     ? ids.map(id => Number(id))
     : ids.map(id => String(id));
+  const params = [...new Set(coerced)];
+  const placeholders = params.map(() => '?').join(',');
 
-  const sql = `SELECT * FROM \`${table}\` WHERE \`${matchColumn}\` IN (${placeholders})`;
+  // The row bound of the statement itself (RCX-115): the target is a record key (checked by
+  // assertResolveTargets), so an id matches at most one row per language variant. The
+  // database stops at the bound; the result is then charged, rows and bytes, against the
+  // request's budget like every other (db/pool.ts → request-budget chargeResult).
+  const rowLimit = params.length * MAX_RESOLVE_ROWS_PER_ID;
+  const sql = `SELECT * FROM \`${table}\` WHERE \`${matchColumn}\` IN (${placeholders}) LIMIT ${rowLimit}`;
   const rows = await dbExecute<DbRow[]>(db, sql, params);
   return parseJsonStrings(rows as Record<string, unknown>[]);
 }

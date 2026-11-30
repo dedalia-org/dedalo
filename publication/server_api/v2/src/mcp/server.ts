@@ -1,13 +1,52 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
-import { API_VERSION } from '../constants';
+import { config } from '../config';
+import { API_VERSION, MAX_BATCH_QUERIES } from '../constants';
+import { MethodNotAllowedError, ValidationError } from '../errors';
+import { chargeRateLimit } from '../security/rate-limiter';
+import { withRequestDeadline } from '../security/request-deadline';
 import { handleToolCall, tools } from './tools';
 
-export function createMcpServer(): McpServer {
+/**
+ * The instant every tool call of one MCP POST must finish its database work by — the same
+ * REQUEST_TIMEOUT_MS a REST request gets (RCX-116). null when the deadline is disabled (0).
+ */
+function mcpDeadline(): number | null {
+  return config.REQUEST_TIMEOUT_MS > 0 ? Date.now() + config.REQUEST_TIMEOUT_MS : null;
+}
+
+/**
+ * Run tool calls ONE AT A TIME, in arrival order. The SDK dispatches every message of a
+ * JSON-RPC batch without awaiting the previous one, so a 20-message POST was 20 concurrent
+ * reads holding up to 20 pooled connections (RCX-116). One HTTP request now holds at most
+ * one connection at a time, like a REST request. A failed call does not stall the queue.
+ */
+function serialQueue(): <T>(task: () => Promise<T>) => Promise<T> {
+  let tail: Promise<unknown> = Promise.resolve();
+  return <T>(task: () => Promise<T>): Promise<T> => {
+    const run = tail.then(task);
+    tail = run.catch(() => undefined);
+    return run;
+  };
+}
+
+function withDeadline<T>(deadline: number | null, task: () => Promise<T>): Promise<T> {
+  return deadline === null ? task() : withRequestDeadline(deadline, task);
+}
+
+/**
+ * One per-request server. Every tool call runs (a) after the previous one of the same
+ * request has finished and (b) inside the request's deadline scope, so db/pool.ts bounds
+ * each statement by what is left of it and refuses one past it — the MCP door no longer
+ * has only the per-statement limit (RCX-116). The default deadline is the configured one:
+ * a caller that forgets to pass it gets the bound, never its absence.
+ */
+export function createMcpServer(deadline: number | null = mcpDeadline()): McpServer {
   const server = new McpServer({
     name: 'dedalo-publication-api',
     version: API_VERSION,
   });
+  const serially = serialQueue();
 
   for (const tool of tools) {
     // Dispatch through handleToolCall — the same entry point the tests drive — so a
@@ -17,10 +56,51 @@ export function createMcpServer(): McpServer {
     server.registerTool(tool.name, {
       description: tool.description,
       inputSchema: tool.inputSchema,
-    }, async (args) => handleToolCall(tool.name, args as Record<string, unknown>));
+    }, async (args) => serially(() => withDeadline(deadline, () => handleToolCall(tool.name, args as Record<string, unknown>))));
   }
 
   return server;
+}
+
+/**
+ * Only POST reaches the transport (RCX-117). The service is STATELESS, so there is no
+ * session for a GET to listen on nor for a DELETE to end — and the SDK answered a GET with
+ * a standalone `text/event-stream` that never ends, plus a 15 s keep-alive interval rooting
+ * a fresh McpServer for the life of the process. Refused here, before any server is built.
+ */
+function assertPost(req: Request): void {
+  if (req.method !== 'POST') {
+    throw new MethodNotAllowedError(req.method, ['POST']);
+  }
+}
+
+/**
+ * The JSON-RPC body, parsed ONCE here so it can be counted, then handed to the transport
+ * (`parsedBody`) instead of being parsed again. Unparseable → undefined, and the transport
+ * reads the original body itself and answers its own JSON-RPC parse error.
+ */
+async function readJsonRpcBody(req: Request): Promise<unknown> {
+  try {
+    return JSON.parse(await req.clone().text());
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * An MCP POST may carry a JSON-RPC BATCH: one HTTP request, many tool calls. It is charged
+ * like /batch (RCX-116): at most MAX_BATCH_QUERIES messages (the SDK's own cap is 100), and
+ * one rate-limit token per message — routeRequest already spent the first, so the rest is
+ * charged here, up front, before any call runs. N messages cost what N requests cost.
+ */
+function chargeJsonRpcMessages(req: Request, body: unknown): void {
+  const messages = Array.isArray(body) ? body.length : 1;
+  if (messages > MAX_BATCH_QUERIES) {
+    throw new ValidationError(
+      `A JSON-RPC batch may carry at most ${MAX_BATCH_QUERIES} messages; this one carries ${messages}`,
+    );
+  }
+  chargeRateLimit(req, messages - 1);
 }
 
 /**
@@ -34,9 +114,15 @@ export function createMcpServer(): McpServer {
  * The server is closed when the RESPONSE STREAM ENDS, not when handleRequest returns:
  * the reply is served as `text/event-stream`, so handleRequest resolves once the
  * headers are out, while the JSON-RPC result is still being written. Closing at that
- * point truncates the body — the client gets a 200 with nothing in it.
+ * point truncates the body — the client gets a 200 with nothing in it. It is ALSO closed
+ * when the client goes away first (stream cancel, request abort): ending only on a flush
+ * that never comes is how a per-request server outlives its request (RCX-117).
  */
 export async function handleMcpRequest(req: Request): Promise<Response> {
+  assertPost(req);
+  const parsedBody = await readJsonRpcBody(req);
+  chargeJsonRpcMessages(req, parsedBody);
+
   const server = createMcpServer();
   const transport = new WebStandardStreamableHTTPServerTransport({
     sessionIdGenerator: undefined,
@@ -46,7 +132,7 @@ export async function handleMcpRequest(req: Request): Promise<Response> {
 
   let response: Response;
   try {
-    response = await transport.handleRequest(req);
+    response = await transport.handleRequest(req, parsedBody === undefined ? undefined : { parsedBody });
   } catch (error) {
     await closeQuietly(server);
     throw error;
@@ -57,16 +143,54 @@ export async function handleMcpRequest(req: Request): Promise<Response> {
     return response;
   }
 
-  const closeWhenStreamEnds = new TransformStream({
-    flush() {
-      void closeQuietly(server);
-    },
-  });
-
-  return new Response(response.body.pipeThrough(closeWhenStreamEnds), {
+  return new Response(closeWhenDone(response.body, server, req.signal), {
     status: response.status,
     statusText: response.statusText,
     headers: response.headers,
+  });
+}
+
+/** What closeWhenDone needs of a server: only that it can be closed. */
+export interface Closable {
+  close(): Promise<void>;
+}
+
+/**
+ * The response body, re-served so that the per-request server is closed EXACTLY ONCE on
+ * whichever comes first: the stream ending (or failing), the reader cancelling it, or the
+ * request being aborted by the client (RCX-117).
+ */
+export function closeWhenDone(body: ReadableStream<Uint8Array>, server: Closable, signal: AbortSignal): ReadableStream<Uint8Array> {
+  let closed = false;
+  const close = (): void => {
+    if (closed) return;
+    closed = true;
+    signal.removeEventListener('abort', close);
+    void closeQuietly(server);
+  };
+  if (signal.aborted) close();
+  else signal.addEventListener('abort', close, { once: true });
+
+  const reader = body.getReader();
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const { done, value } = await reader.read();
+        if (done) {
+          controller.close();
+          close();
+          return;
+        }
+        controller.enqueue(value);
+      } catch (error) {
+        controller.error(error);
+        close();
+      }
+    },
+    cancel(reason) {
+      close();
+      return reader.cancel(reason);
+    },
   });
 }
 
@@ -75,7 +199,7 @@ export async function handleMcpRequest(req: Request): Promise<Response> {
  * already has its answer, and a failure to close must not turn a served response
  * into an error. Reported, never swallowed silently.
  */
-async function closeQuietly(server: McpServer): Promise<void> {
+async function closeQuietly(server: Closable): Promise<void> {
   try {
     await server.close();
   } catch (error) {

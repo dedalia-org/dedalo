@@ -135,6 +135,24 @@ export class BudgetExceededError extends ApiError {
   }
 }
 
+/**
+ * The request asked for more DATA than one response may carry — the per-request row or
+ * byte budget (security/request-budget.ts) ran out (RCX-115/RCX-118). Charged where rows
+ * are READ (db/pool.ts dbExecute), so the refusal comes before the body is serialised,
+ * hashed and compressed, not after the process has held it several times over.
+ *
+ * 413 Content Too Large: RFC 9110 names the request content, but no status names an
+ * over-large ANSWER, and this is the one a client will read correctly — the problem is
+ * size, and the remedy (a smaller `limit`, `fields`, fewer resolve keys, more requests) is
+ * the client's. The `type` URI is what disambiguates it from a too-large request body.
+ */
+export class ResponseTooLargeError extends ApiError {
+  constructor(detail: string) {
+    super(413, `${PROBLEM_TYPE_BASE}response-too-large`, 'Response Too Large', detail);
+    this.name = 'ResponseTooLargeError';
+  }
+}
+
 // Our fault, not the caller's. The error handler routes every *unrecognised* throw here, and
 // only echoes the underlying message in development — in production the detail is a fixed
 // string, so a driver error or a stack trace can never become part of a public response body.
@@ -157,7 +175,8 @@ export class TimeoutError extends ApiError {
 }
 
 /**
- * An error that STOPS the request — the per-request query budget (429) or a time limit
+ * An error that STOPS the request — the per-request query budget (429), its row/byte
+ * budget (413, RCX-115/118) or a time limit
  * (504: a statement MariaDB killed at max_statement_time, or one refused past the request
  * deadline; db/pool.ts). Best-effort code ("resolution is decoration", the AV terms
  * lookup) may skip a cell it cannot resolve, but never one of these: swallowing them
@@ -165,5 +184,7 @@ export class TimeoutError extends ApiError {
  * (PUB-05 for the budget; RCD-26 review for the timeout).
  */
 export function isRequestStop(error: unknown): boolean {
-  return error instanceof BudgetExceededError || error instanceof TimeoutError;
+  return error instanceof BudgetExceededError
+    || error instanceof ResponseTooLargeError
+    || error instanceof TimeoutError;
 }

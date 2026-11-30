@@ -32,6 +32,9 @@ interface CacheEntry<T> {
 
 export class TTLCache<T> {
   private store = new Map<string, CacheEntry<T>>();
+  // The fills currently running, keyed like the store (RCX-269): a cold key asked for by N
+  // concurrent requests is read ONCE, not N times. Bounded by the same key space as `store`.
+  private inflight = new Map<string, Promise<T>>();
   private ttlMs: number;
 
   constructor(ttlSeconds: number) {
@@ -62,6 +65,35 @@ export class TTLCache<T> {
       data,
       expiresAt: Date.now() + this.ttlMs,
     });
+  }
+
+  /**
+   * The cached value, or the result of ONE `fill` shared by every caller that misses while
+   * it runs (single-flight). `cacheable` decides whether a filled value is stored (an
+   * empty schema answer is returned, never cached).
+   *
+   * A waiter whose shared fill REJECTS runs its own fill instead of inheriting the failure:
+   * the leader's statement ran under the leader's request bounds (its deadline, its budget),
+   * which are not the waiter's. A failed fill is never cached.
+   */
+  async getOrFill(key: string, fill: () => Promise<T>, cacheable: (value: T) => boolean = () => true): Promise<T> {
+    const cached = this.get(key);
+    if (cached !== undefined) return cached;
+    const pending = this.inflight.get(key);
+    if (pending) return pending.catch(() => fill());
+    return this.lead(key, fill, cacheable);
+  }
+
+  private async lead(key: string, fill: () => Promise<T>, cacheable: (value: T) => boolean): Promise<T> {
+    const running = fill();
+    this.inflight.set(key, running);
+    try {
+      const value = await running;
+      if (cacheable(value)) this.set(key, value);
+      return value;
+    } finally {
+      this.inflight.delete(key);
+    }
   }
 
   /** With no key, drops everything — the escape hatch for "the DB just changed under us". */

@@ -14,7 +14,7 @@ The API exposes four read-only extraction endpoints, all under the `Search` tag 
 All examples below assume the default `BASE_PATH` (`/publication/server_api/v2`) and a database named `dedalo_web`. Every value is bound as a query parameter; identifiers (table, column) are validated against `^[A-Za-z_][A-Za-z0-9_]*$` before use.
 
 !!! info "Bounded by design"
-    Fragment extraction is capped to defend against DoS: at most **10 terms** per request, **64 characters** per term, and the first **1 MB** of text is scanned (`MAX_FRAGMENT_TERMS`, `MAX_TERM_LENGTH`, `MAX_SCAN_LENGTH`). Extra terms beyond the tenth are ignored; an oversized term raises a `400`.
+    Fragment extraction is capped to defend against DoS: at most **10 terms** per request, **64 characters** per term, and the first **1 MB** of text is scanned (`MAX_FRAGMENT_TERMS`, `MAX_TERM_LENGTH`, `MAX_SCAN_LENGTH`). Extra terms beyond the tenth are ignored; an oversized term in a fragment request raises a `400`, while in a search's `q` it is only left unhighlighted.
 
 ---
 
@@ -61,8 +61,7 @@ curl "http://localhost:3100/publication/server_api/v2/dedalo_web/tables/intervie
       ]
     }
   ],
-  "pagination": { "limit": 20, "offset": 0, "total": 142 },
-  "meta": { "response_time_ms": 6.13 }
+  "pagination": { "limit": 20, "offset": 0, "total": 142 }
 }
 ```
 
@@ -218,7 +217,7 @@ Notes on the response:
 - `transcription` is the slice of the interview transcription between the `[tc-…]` markers spanning `tc_in`/`tc_out`, with all `[tc-…]` and `[page-n-…]` markers stripped and whitespace collapsed.
 - `media.image_url` uses the **`posterframe/`** path prefix (`MEDIA_BASE_URL/posterframe/{image}`) — distinct from the `av-fragments` endpoint, which serves the image directly.
 - `speakers` carries the joined informant as `{ name, role: "informant" }`; the array is empty when no informant name is present.
-- `terms` lists the thesaurus terms (`{ term_id, term }`, up to 10) attached to the locator. It is **only populated when both `component_tipo` and `tag_id` are supplied**; otherwise it is an empty array. Terms are looked up across `ts_themes`, `ts_onomastic` and `ts_chronological`, and any lookup error degrades gracefully to `[]`.
+- `terms` lists the thesaurus terms (`{ term_id, term }`, up to 10) attached to the locator. It is **only populated when both `component_tipo` and `tag_id` are supplied**; otherwise it is an empty array. A term is listed only when **one** locator of its indexation carries the requested `section_id`, `component_tipo` and `tag_id` together (and `section_tipo`, when that is supplied) — a term whose locators carry them separately, or for another component or section, is not. Terms are looked up across `ts_themes`, `ts_onomastic` and `ts_chronological`, and any lookup error degrades gracefully to `[]`.
 
 !!! warning "404 when the section is missing"
     A `section_id` with no matching `interview` row returns `404` `Record not found for section_id: …` as an `application/problem+json` body.
@@ -229,9 +228,9 @@ Notes on the response:
 
 These endpoints follow the same conventions as the rest of the API (see [HTTP semantics](http_semantics.md)):
 
-- **Validation** (`400`) — missing/oversized `q` or `terms`, unknown `column`, a column without a FULLTEXT index, malformed `lang`, out-of-range `max_characters` / `max_occurrences`, or AV fragments / AV indexation on a database whose AV tables are missing or lack the `AV_*` columns (a non-AV publication). The body is RFC 9457 Problem Details, with an `errors:[{ pointer, message }]` array.
+- **Validation** (`400`) — missing/oversized `q` or `terms` (a single word over 64 characters is refused in a fragment request's `terms`; in a search's `q` it is simply not highlighted — highlighting never fails a search), unknown `column`, a column without a FULLTEXT index, malformed `lang`, out-of-range `max_characters` / `max_occurrences`, or AV fragments / AV indexation on a database whose AV tables are missing or lack the `AV_*` columns (a non-AV publication). The body is RFC 9457 Problem Details, with an `errors:[{ pointer, message }]` array.
 - **Not found** (`404`) — unknown db/table, or a record/section that does not exist.
-- **Caching** — successful responses carry `Cache-Control: public, max-age=N` (`private, max-age=N`, or `private, no-cache` when `CACHE_MAX_AGE` is `0`, plus `Vary: X-API-Key`, when `API_KEYS` is set) and a weak `ETag`; `If-None-Match` yields `304`. `meta.response_time_ms` (mirrored as the `X-Response-Time` header) is excluded from the ETag.
+- **Caching** — successful responses carry `Cache-Control: public, max-age=N` (`private, max-age=N`, or `private, no-cache` when `CACHE_MAX_AGE` is `0`, plus `Vary: X-API-Key`, when `API_KEYS` is set) and a weak `ETag`; `If-None-Match` yields `304`. The processing time is in the `X-Response-Time` header.
 - **Pagination** — only the `search` endpoint paginates (`limit`/`offset`/`count` + `Link` header); the per-record fragment endpoints return all extracted fragments inline.
 
 ---

@@ -23,18 +23,33 @@
  *     REUSES an already-open scope instead of nesting a new one: the whole envelope shares
  *     the budget of the one HTTP request that carried it.
  *
+ * The same scope carries the RESULT budget (chargeResult): rows and bytes READ, charged at
+ * the same chokepoint after each statement returns (RCX-115/118) — statements bound the
+ * work, rows and bytes bound what that work hands back.
+ *
  * OUTSIDE a scope (a script, a test calling a service directly) nothing is charged. That is
  * deliberate: the budget is a property of a served request, and a would-be enforcement that
  * fired in contexts with no request would only teach people to disable it.
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { MAX_QUERIES_PER_REQUEST } from '../constants';
-import { BudgetExceededError } from '../errors';
+import { MAX_QUERIES_PER_REQUEST, MAX_RESULT_BYTES_PER_REQUEST, MAX_ROWS_PER_REQUEST } from '../constants';
+import { BudgetExceededError, ResponseTooLargeError } from '../errors';
+
+/** What one request may read back (RCX-115/118); the defaults are the published bounds. */
+export interface ResultLimits {
+  readonly rows: number;
+  readonly bytes: number;
+}
+
+const DEFAULT_RESULT_LIMITS: ResultLimits = { rows: MAX_ROWS_PER_REQUEST, bytes: MAX_RESULT_BYTES_PER_REQUEST };
 
 interface RequestBudget {
   spent: number;
   readonly max: number;
+  rows: number;
+  bytes: number;
+  readonly limits: ResultLimits;
 }
 
 const budgetStore = new AsyncLocalStorage<RequestBudget>();
@@ -43,10 +58,14 @@ const budgetStore = new AsyncLocalStorage<RequestBudget>();
  * Run `fn` inside a request budget. If one is already open (a /batch sub-query re-entering
  * the router) the SAME budget is kept — never reset, never stacked.
  */
-export function withRequestBudget<T>(fn: () => T, max: number = MAX_QUERIES_PER_REQUEST): T {
+export function withRequestBudget<T>(
+  fn: () => T,
+  max: number = MAX_QUERIES_PER_REQUEST,
+  limits: ResultLimits = DEFAULT_RESULT_LIMITS,
+): T {
   const existing = budgetStore.getStore();
   if (existing) return fn();
-  return budgetStore.run({ spent: 0, max }, fn);
+  return budgetStore.run({ spent: 0, max, rows: 0, bytes: 0, limits }, fn);
 }
 
 /**
@@ -60,6 +79,9 @@ export function chargeQuery(cost: number = 1): void {
   const budget = budgetStore.getStore();
   if (!budget) return;
 
+  // A result budget already spent stops the NEXT statement before it is sent (a /batch
+  // sibling, a resolve fan-out step): chargeResult can only refuse rows already read.
+  if (resultBudgetSpent(budget)) throw resultTooLarge(budget);
   budget.spent += cost;
   if (budget.spent > budget.max) {
     throw new BudgetExceededError(
@@ -68,7 +90,67 @@ export function chargeQuery(cost: number = 1): void {
   }
 }
 
+/**
+ * Charge what ONE statement returned — its rows and their estimated size — against the
+ * request's result budget (RCX-115/118). Called by db/pool.ts dbExecute on every result set,
+ * so no service can read data the budget does not see. Throws ResponseTooLargeError (413)
+ * once either total passes its limit: the request is stopped BEFORE its body is serialised,
+ * hashed, compressed — or, for a resolve fan-out, before the next statement is sent.
+ *
+ * A no-op outside a scope, like chargeQuery.
+ */
+export function chargeResult(rows: readonly Record<string, unknown>[]): void {
+  const budget = budgetStore.getStore();
+  if (!budget) return;
+
+  budget.rows += rows.length;
+  budget.bytes += estimateResultBytes(rows);
+  if (resultBudgetSpent(budget)) throw resultTooLarge(budget);
+}
+
+function resultBudgetSpent(budget: RequestBudget): boolean {
+  return budget.rows > budget.limits.rows || budget.bytes > budget.limits.bytes;
+}
+
+function resultTooLarge(budget: RequestBudget): ResponseTooLargeError {
+  return new ResponseTooLargeError(
+    `This request would return more than one response may carry (${budget.limits.rows} rows / ${budget.limits.bytes} bytes). Select fewer columns (fields), reduce the page size (limit) or the resolve_relations keys, or split the work across requests.`,
+  );
+}
+
 /** What the current request has spent, or null outside a scope. Reporting only. */
 export function currentBudgetSpent(): number | null {
   return budgetStore.getStore()?.spent ?? null;
+}
+
+/** What the current request has read so far, or null outside a scope. Reporting only. */
+export function currentResultSpent(): { rows: number; bytes: number } | null {
+  const budget = budgetStore.getStore();
+  return budget ? { rows: budget.rows, bytes: budget.bytes } : null;
+}
+
+// A fixed cost for a scalar that is not text: its JSON form is short, and the point of the
+// estimate is the size of the TEXT columns, which is where a response grows without bound.
+const SCALAR_BYTES = 8;
+
+/**
+ * The size a result set will at least occupy once serialised: every key and every string
+ * value by length, binary by byteLength, other scalars at a fixed cost. An ESTIMATE (UTF-16
+ * length, not UTF-8 bytes; no JSON punctuation), never an over-count of plain text — a
+ * bound that errs low can only admit a little more, never refuse an honest small answer.
+ */
+export function estimateResultBytes(rows: readonly Record<string, unknown>[]): number {
+  let total = 0;
+  for (const row of rows) {
+    for (const key in row) {
+      total += key.length + valueBytes(row[key]);
+    }
+  }
+  return total;
+}
+
+function valueBytes(value: unknown): number {
+  if (typeof value === 'string') return value.length;
+  if (value instanceof Uint8Array) return value.byteLength;
+  return SCALAR_BYTES;
 }

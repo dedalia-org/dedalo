@@ -73,8 +73,44 @@ export function extractFragments(
   maxChars: number,
   maxOccurrences: number,
 ): RawFragment[] {
+  return fragmentsForWords(text, splitTerms(terms), maxChars, maxOccurrences);
+}
+
+/**
+ * The words a RESULT PREVIEW highlights: the same split and the same caps as splitTerms,
+ * except that a word over MAX_TERM_LENGTH is SKIPPED instead of refused (RCX-266).
+ *
+ * The difference is whose question it is. On the fragment endpoints the terms ARE the
+ * request, so an absurd one is a 400. In a fulltext search the request is `q` — already
+ * validated (max 512) and already answered by MATCH — and highlighting is decoration on
+ * the rows it returned: a URL, a DOI or an inventory number longer than 64 characters
+ * used to turn a successful search into a 400, and only when rows matched. The bound
+ * still holds (the word is never scanned); it simply no longer fails the answer.
+ */
+export function previewTerms(terms: string): string[] {
+  return terms
+    .split(/\s+/)
+    .filter(word => word.length > 0 && word.length <= MAX_TERM_LENGTH)
+    .slice(0, MAX_FRAGMENT_TERMS);
+}
+
+/** extractFragments for a result preview: an over-long word is skipped, never a 400. */
+export function extractPreviewFragments(
+  text: string,
+  terms: string,
+  maxChars: number,
+  maxOccurrences: number,
+): RawFragment[] {
+  return fragmentsForWords(text, previewTerms(terms), maxChars, maxOccurrences);
+}
+
+function fragmentsForWords(
+  text: string,
+  words: string[],
+  maxChars: number,
+  maxOccurrences: number,
+): RawFragment[] {
   const scanText = text.length > MAX_SCAN_LENGTH ? text.slice(0, MAX_SCAN_LENGTH) : text;
-  const words = splitTerms(terms);
   const fragments: RawFragment[] = [];
 
   for (const word of words) {

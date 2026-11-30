@@ -102,6 +102,21 @@ async function assertColumnsExist(
 }
 
 /**
+ * Whether the table carries `lang`, refusing a `lang` argument when it does not (RCX-270).
+ * Asking a table without the column to filter by language is a client mistake, not an empty
+ * result — hence the 400 rather than a query that fails in the driver (a logged 500 on REST,
+ * the raw MariaDB text on MCP). ONE guard for every records door: the list, the count (the
+ * MCP `count_records` tool is a limit-0 list) and the single record.
+ */
+async function assertLangSupported(db: string, table: string, lang: string | undefined): Promise<boolean> {
+  const hasLang = await tableHasColumn(db, table, COLUMNS.LANG);
+  if (lang && !hasLang) {
+    throw new ValidationError(`Table "${table}" has no "${COLUMNS.LANG}" column; the lang parameter is not supported`);
+  }
+  return hasLang;
+}
+
+/**
  * The listing. `limit: 0` with `withTotal` is the count-only request — `executeQuery`
  * skips the data query entirely and only the COUNT runs (the MCP `count_records` tool
  * and `?limit=0&count=true` both rely on this).
@@ -113,6 +128,7 @@ export async function listRecords(
 ): Promise<{ rows: Record<string, unknown>[]; total?: number }> {
   await assertTableExists(db, table);
   await assertColumnsExist(db, table, options);
+  await assertLangSupported(db, table, options.lang);
 
   // `lang` is just another equality filter — it is a real column, not a dimension of the
   // query language. Copy the caller's conditions rather than pushing into them: the array
@@ -162,11 +178,7 @@ export async function getRecord(
   // Same guard as the listing: a typo in `fields` is a 400, not a 500 from the driver.
   await assertColumnsExist(db, table, { fields: options.fields });
 
-  const hasLang = await tableHasColumn(db, table, COLUMNS.LANG);
-
-  if (options.lang && !hasLang) {
-    throw new ValidationError(`Table "${table}" has no "${COLUMNS.LANG}" column; the lang parameter is not supported`);
-  }
+  const hasLang = await assertLangSupported(db, table, options.lang);
 
   // Keep lang in the selection so language variants stay identifiable.
   // Without this, `fields=title` on a multilingual record returns N indistinguishable

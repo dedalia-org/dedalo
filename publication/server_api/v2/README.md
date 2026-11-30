@@ -236,17 +236,7 @@ Link: </publication/server_api/v2/dedalo_web/tables/interview/records?offset=100
 
 ### Response timing
 
-Every JSON success response includes the total server processing time under `meta.response_time_ms` (also exposed as the `X-Response-Time` header):
-
-```json
-{
-  "data": [ ... ],
-  "pagination": { "limit": 100, "offset": 0 },
-  "meta": { "response_time_ms": 4.21 }
-}
-```
-
-The timing value is excluded from `ETag` computation, so it never disturbs `304` cache validation.
+Every response carries the total server processing time in the `X-Response-Time` header (e.g. `X-Response-Time: 4.21ms`). The body is never rewritten to carry it: since 2026-11-30 there is no `meta.response_time_ms` (it cost the whole body three extra copies per response — WC-2026-11-30-publication-api-v2-timing-header).
 
 ## MCP Integration
 

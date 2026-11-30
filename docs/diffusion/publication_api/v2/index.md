@@ -63,10 +63,11 @@ compression → timing → request-id → http-cache → CORS / timeout → rout
   HTTP `ETag` / `304` lets clients and proxies skip transfers entirely.
 - **Validation:** environment config and every request are validated with Zod schemas.
 
-!!! note "`meta.response_time_ms`"
-    Every JSON success response carries the total server processing time under
-    `meta.response_time_ms` (mirrored in the `X-Response-Time` header). It is injected by a
-    middleware layer and is **excluded from the `ETag`**, so it never disturbs `304` validation.
+!!! note "`X-Response-Time`"
+    Every response carries the total server processing time in the `X-Response-Time` header.
+    The body is never rewritten to carry it: there is no `meta.response_time_ms` (removed
+    2026-11-30 — it cost every JSON body three extra copies). See
+    [HTTP semantics](http_semantics.md#response-timing-x-response-time).
 
 ## Quick Start
 

@@ -99,6 +99,10 @@ async function mockDbExecute(_db: string, sql: string, params: unknown[] = []): 
   const s = sql.replace(/\s+/g, ' ').trim();
 
   if (!s.includes('INFORMATION_SCHEMA')) assertMockColumnsExist(s);
+  // ts_themes is the fixture's lang-less table: MariaDB rejects a `lang` predicate on it.
+  if (s.includes('FROM `ts_themes`') && s.includes('`lang`')) {
+    throw new Error("Unknown column 'lang' in 'where clause'");
+  }
 
   // MariaDB raises errno 1191 when MATCH targets a column with no FULLTEXT index — a client
   // problem the search service translates. The fixture table declares the index, so nothing
@@ -145,9 +149,21 @@ async function mockDbExecute(_db: string, sql: string, params: unknown[] = []): 
     if (!/SELECT term_id, term, indexation FROM/.test(s)) {
       throw new Error("Unknown column 't.indexation' in 'where clause'");
     }
+    // Each candidate carries its indexation, as the real UNION does. The last three are the
+    // RCX-264 traps a %…%-spanning LIKE accepted: section_id and tag_id true of DIFFERENT
+    // locators, the right tag on another component, the right tag in another section_tipo.
+    const at = (section_tipo: string, section_id: string, component_tipo: string, tag_id: string) =>
+      ({ section_tipo, section_id, component_tipo, tag_id });
     return [
-      { term_id: 'ts_themes_1', term: 'guerra civil' },
-      { term_id: 'ts_onomastic_5', term: 'María García' },
+      { term_id: 'ts_themes_1', term: 'guerra civil', indexation: JSON.stringify([at('oh1', '1', 'rsc36', '3')]) },
+      {
+        term_id: 'ts_onomastic_5',
+        term: 'María García',
+        indexation: JSON.stringify([at('oh1', '9', 'rsc36', '1'), at('oh1', '1', 'rsc36', '3')]),
+      },
+      { term_id: 'ts_span_7', term: 'spanning', indexation: JSON.stringify([at('oh1', '1', 'rsc36', '1'), at('oh1', '9', 'rsc36', '3')]) },
+      { term_id: 'ts_component_8', term: 'other component', indexation: JSON.stringify([at('oh1', '1', 'rsc99', '3')]) },
+      { term_id: 'ts_tipo_9', term: 'other section', indexation: JSON.stringify([at('zz1', '1', 'rsc36', '3')]) },
     ];
   }
   if (s.includes('publication_schema')) {
@@ -447,9 +463,11 @@ describe('API integration (mocked DB)', () => {
     );
 
     expect(res.status).toBe(200);
+    // Exactly {term_id, term}: the indexation the lookup reads to match is not echoed.
     expect(body.data.terms).toEqual([
       { term_id: 'ts_themes_1', term: 'guerra civil' },
       { term_id: 'ts_onomastic_5', term: 'María García' },
+      { term_id: 'ts_tipo_9', term: 'other section' },
     ]);
   });
 
@@ -857,5 +875,87 @@ describe('a missing FULLTEXT index is the client’s problem, not a 500', () => 
     await expect(
       fulltextSearch(MOCK_DB, 'interview', { q: 'guerra', column: 'title', limit: 5, offset: 0 }),
     ).rejects.toThrow('MariaDB server has gone away');
+  });
+});
+
+describe('a lang on a lang-less table is a 400 at every door (RCX-270)', () => {
+  afterEach(() => {
+    fulltextRefusal = null;
+  });
+
+  test('the REST list refuses ?lang= on a table without a lang column', async () => {
+    const { res, body } = await get(`/${MOCK_DB}/tables/ts_themes/records?lang=lg-eng`);
+    expect(res.status).toBe(400);
+    expect(body.detail).toContain('"lang"');
+  });
+
+  test.each(['search_records', 'count_records'])('MCP %s refuses lang there with the validation text', async (tool) => {
+    const result = await handleToolCall(tool, { db: MOCK_DB, table: 'ts_themes', lang: 'lg-eng' });
+    const message = result.content[0].text;
+    expect(message).toContain('has no "lang" column');
+    expect(message).not.toContain('where clause');
+  });
+
+  // The MCP door now follows handleError's disclosure rule: a driver message can carry SQL
+  // text, schema names or connection details, so a non-ApiError is a constant sentence.
+  test('MCP never echoes a driver message to the caller', async () => {
+    fulltextRefusal = new Error("You have an error in your SQL syntax near 'SELECT secret FROM users'");
+    const result = await handleToolCall('fulltext_search', { db: MOCK_DB, table: 'interview', q: 'guerra' });
+    const message = result.content[0].text;
+    expect(message).not.toContain('secret');
+    expect(message).not.toContain('SQL syntax');
+    expect(message).toStartWith('Error:');
+  });
+
+  test('MCP still echoes a deliberate ApiError (the agent can fix its own call)', async () => {
+    const result = await handleToolCall('get_schema', { db: MOCK_DB, table: 'no_such_table' });
+    expect(result.content[0].text).toContain('Unknown table: no_such_table');
+  });
+});
+
+describe('highlighting is decoration: a long token never fails a matching search (RCX-266)', () => {
+  const LONG = `https://doi.org/${'x'.repeat(80)}`;
+
+  test('REST search with a >64-char token that matches answers 200 and still highlights the rest', async () => {
+    const { res, body } = await get(`/${MOCK_DB}/tables/interview/search?q=${encodeURIComponent(`guerra ${LONG}`)}`);
+    expect(res.status).toBe(200);
+    expect(body.data.length).toBeGreaterThan(0);
+    expect(body.data[0].fragments.length).toBeGreaterThan(0);
+  });
+
+  test('MCP fulltext_search with the same q returns rows, not an error', async () => {
+    const result = await handleToolCall('fulltext_search', { db: MOCK_DB, table: 'interview', q: LONG });
+    expect(result.content[0].text).not.toContain('Error:');
+    expect(JSON.parse(result.content[0].text).data.length).toBeGreaterThan(0);
+  });
+
+  test('the fragment endpoints keep refusing it (there the terms ARE the request)', async () => {
+    const { res } = await get(`/${MOCK_DB}/tables/interview/records/1/fragments?terms=${LONG}`);
+    expect(res.status).toBe(400);
+  });
+});
+
+describe('av-indexation terms match ONE locator, on every key (RCX-264)', () => {
+  const termIds = (body: any) => body.data.terms.map((t: { term_id: string }) => t.term_id).sort();
+
+  test('a term is attached only when one locator carries section_id, component_tipo and tag_id together', async () => {
+    const { res, body } = await get(`/${MOCK_DB}/av-indexation-fragment?section_id=1&component_tipo=rsc36&tag_id=3`);
+    expect(res.status).toBe(200);
+    // Not ts_span_7 (the two keys sit in different locators), not ts_component_8 (another
+    // component). ts_tipo_9 is allowed here: the caller named no section_tipo.
+    expect(termIds(body)).toEqual(['ts_onomastic_5', 'ts_themes_1', 'ts_tipo_9']);
+  });
+
+  test('a section_tipo, when given, is matched too', async () => {
+    const { body } = await get(`/${MOCK_DB}/av-indexation-fragment?section_id=1&section_tipo=oh1&component_tipo=rsc36&tag_id=3`);
+    expect(termIds(body)).toEqual(['ts_onomastic_5', 'ts_themes_1']);
+  });
+
+  test('the statement binds its patterns, never interpolates them', async () => {
+    sqlLog.length = 0;
+    await get(`/${MOCK_DB}/av-indexation-fragment?section_id=1&component_tipo=rsc36&tag_id=3`);
+    const union = sqlLog.find(entry => entry.sql.includes('UNION ALL'));
+    expect(union?.sql).not.toContain('rsc36');
+    expect(union?.params.length).toBeGreaterThan(0);
   });
 });

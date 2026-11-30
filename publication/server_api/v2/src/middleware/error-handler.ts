@@ -2,7 +2,7 @@
  * The last line of defense: every throw anywhere below becomes an RFC 9457
  * `application/problem+json` response, and nothing else.
  *
- * Two callers funnel into it — the top-level try/catch in src/index.ts (the HTTP surface)
+ * Two callers funnel into it — the top-level try/catch in src/app.ts (the HTTP surface)
  * and `dispatch()` in src/router.ts (the internal one used by /batch) — so a sub-query of a
  * batch reports a failure in exactly the same shape a direct request would. The contract is
  * documented in docs/diffusion/publication_api/v2/http_semantics.md and asserted by

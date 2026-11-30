@@ -24,7 +24,7 @@ import { avSchema, config } from '../config';
 import { parseJsonStrings } from '../utils/parse-json';
 import { NotFoundError, ValidationError, isMissingTableOrColumnError } from '../errors';
 import { COLUMNS } from '../constants';
-import { extractFragments, pageAtPosition, timecodesAtPosition } from '../utils/fragments';
+import { extractFragments, extractPreviewFragments, pageAtPosition, timecodesAtPosition } from '../utils/fragments';
 import { resolveRelations, resolveInverseRelations, normalizeResolveRelations, normalizeResolveInverseRelations } from './resolve.service';
 import { assertTableExists, tableHasColumn } from './schema.service';
 import type { TextFragment, AvFragment, MediaInfo } from '../db/types';
@@ -125,9 +125,11 @@ export async function fulltextSearch(
     // previews, not the fragment endpoints, which do take caller-supplied bounds.
     // Note the boolean-mode operators in `q` are matched literally by the JS scan, so a
     // term written `+guerra` simply finds nothing to highlight — the row is still returned.
+    // The PREVIEW splitter skips a word over MAX_TERM_LENGTH rather than refusing it: q was
+    // validated and answered; decoration must never turn that answer into a 400 (RCX-266).
     rows = parseJsonStrings(result as Record<string, unknown>[]).map(row => {
       const text = (row[column] as string) || '';
-      const fragments = extractFragments(text, q, 320, 3);
+      const fragments = extractPreviewFragments(text, q, 320, 3);
       return { ...row, fragments };
     });
 

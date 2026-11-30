@@ -75,6 +75,11 @@ Several independent caps keep a single request (or a flood of them) from monopol
 | Related rows per cell | `50` ids (`MAX_RESOLVE_ROWS`, silently truncated) | — |
 | Resolve-map keys | `10` columns per request (`MAX_RESOLVE_KEYS`) | request `resolve_*` param |
 | Database statements per request | `500` (`MAX_QUERIES_PER_REQUEST`) → `429` | — |
+| Rows read per request | `20000` (`MAX_ROWS_PER_REQUEST`) → `413` | — |
+| Data read per request | ~32 MB (`MAX_RESULT_BYTES_PER_REQUEST`, estimated from the rows) → `413` | — |
+| Rows per resolve statement | related ids × `32` (`MAX_RESOLVE_ROWS_PER_ID`) | — |
+| Resolve target column | `section_id`, or a column with a unique index (`table.column` targets) → else `400` | request `resolve_relations` |
+| MCP JSON-RPC batch | `20` messages, one rate-limit token each, run one at a time | — |
 | Request timeout | `REQUEST_TIMEOUT_MS`, default `10000` | env var |
 | Statement timeout | `DB_STATEMENT_TIMEOUT_MS`, default `10000` (MariaDB `max_statement_time`) | env var |
 
@@ -86,7 +91,10 @@ their own unbounded `limit`, so an agent could request an entire table.
 Over a bound is a `400`, never a silent clamp (the one deliberate exception is the per-cell id list,
 which is data the caller did not write). Asking for more work than one request may buy — page size ×
 resolve keys × related rows × depth — is a `429` from the per-request query budget, which is counted
-where statements are actually issued:
+where statements are actually issued. The same budget also counts what the statements RETURN —
+rows and their estimated size, charged where every result set is read — and a request past either
+is a `413` (`response-too-large`) before its body is built. A `/batch` envelope and an MCP `POST`
+share one allowance across all their queries:
 
 ```json
 {

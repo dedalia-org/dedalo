@@ -203,12 +203,12 @@ curl "http://localhost:3100/publication/server_api/v2/dedalo_web/tables/intervie
 Three forms are supported:
 
 - **Direct** — `{"image":"image"}`: resolve the `image` column against the `image` table on `section_id`.
-- **Match a non-`section_id` column** — the *target* value may use `table.column` to match on a different column, e.g. `{"birthplace_id":"location.term_id"}`.
+- **Match a non-`section_id` column** — the *target* value may use `table.column` to match on a different column, e.g. `{"birthplace_id":"location.term_id"}`. The column must be a **record key**: `section_id`, or a column carrying a unique index (alone, or together with `lang`). Any other column is refused with `400` before anything is queried — matching ids against a low-cardinality column (a published boolean or year) returned most of the table per id. A published table's only unique key is `(section_id, lang)`, so a `term_id` target needs a unique index on `term_id` in the published database.
 - **Nested (dot in the key)** — `{"eventos.documentos":"image"}`: resolve `eventos`, then resolve the `documentos` column inside each resolved `eventos` row against `image`.
 - **Auto** — `{"link":"auto"}`: for "link" columns whose cell value is an object like `{"table":"interview","section_id":1}`, the target table is read from the value itself and resolved dynamically.
 
 !!! note "Resolution bounds"
-    Nested resolution is capped at depth `3` (`MAX_RESOLVE_DEPTH`) and each column resolves at most `50` referenced ids (`MAX_RESOLVE_ROWS`). A column that cannot be resolved is left untouched (its original value is returned) rather than failing the request. A malformed `resolve_relations` JSON value, or a value that is not a JSON object of string values, returns a `400`.
+    Nested resolution is capped at depth `3` (`MAX_RESOLVE_DEPTH`) and each column resolves at most `50` referenced ids (`MAX_RESOLVE_ROWS`); each resolve statement returns at most `32` rows per id (one per language variant, `MAX_RESOLVE_ROWS_PER_ID`), and every row it returns counts against the request's row and data budget. A column that cannot be resolved is left untouched (its original value is returned) rather than failing the request. A malformed `resolve_relations` JSON value, or a value that is not a JSON object of string values, returns a `400`.
 
 ## Inverse relation resolution
 
@@ -227,7 +227,7 @@ curl "http://localhost:3100/publication/server_api/v2/dedalo_web/tables/intervie
 
 After resolution the `dd_relations` column holds the resolved rows. Locators whose `section_tipo` is not in the mapping, or whose target row cannot be fetched, are skipped silently.
 
-Two failures are never skipped, in forward or inverse resolution: a request that runs out of its query budget answers `429`, and a database statement stopped at its time limit answers `504` (on MCP the tool call fails). The response never comes back as a success with those relations left unresolved. See [security.md](security.md).
+Three failures are never skipped, in forward or inverse resolution: a request that runs out of its query budget answers `429`, one that runs out of its row or data budget answers `413`, and a database statement stopped at its time limit answers `504` (on MCP the tool call fails). The response never comes back as a success with those relations left unresolved. See [security.md](security.md).
 
 ## Putting it together
 
@@ -248,8 +248,7 @@ count=true"
   "data": [
     { "section_id": 142, "code": "OH-142", "title": "Interview with María", "lang": "lg-eng" }
   ],
-  "pagination": { "limit": 10, "offset": 0, "total": 142 },
-  "meta": { "response_time_ms": 4.21 }
+  "pagination": { "limit": 10, "offset": 0, "total": 142 }
 }
 ```
 

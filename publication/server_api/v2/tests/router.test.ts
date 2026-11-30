@@ -1,6 +1,6 @@
 import { describe, test, expect } from 'bun:test';
-import { findRoute } from '../src/router';
-import { NotFoundError, MethodNotAllowedError } from '../src/errors';
+import { dispatch, findRoute } from '../src/router';
+import { NotFoundError, MethodNotAllowedError, ValidationError } from '../src/errors';
 
 describe('findRoute', () => {
   test('matches static routes', () => {
@@ -63,5 +63,20 @@ describe('findRoute', () => {
 
   test('throws 405 for POST on a GET route', () => {
     expect(() => findRoute('POST', '/databases')).toThrow(MethodNotAllowedError);
+  });
+
+  // RCX-268: decodeURIComponent throws URIError on a malformed escape; un-caught it reached
+  // handleError as a non-ApiError and became a logged 500 for a client typo.
+  test('a malformed percent-escape in a :param is a 400, never a 500', async () => {
+    expect(() => findRoute('GET', '/db/tables/%E0')).toThrow(ValidationError);
+    expect(() => findRoute('GET', '/%ZZ/tables')).toThrow(ValidationError);
+    const res = await dispatch('GET', '/db/tables/%E0/records');
+    expect(res.status).toBe(400);
+  });
+
+  // The decode runs only once the whole path has matched: a malformed escape on a path no
+  // route matches is still the 404 it always was, not a 400 from a route it never was.
+  test('a malformed escape on an unmatched path stays a 404', () => {
+    expect(() => findRoute('GET', '/db/nothing/%E0/here/x')).toThrow(NotFoundError);
   });
 });

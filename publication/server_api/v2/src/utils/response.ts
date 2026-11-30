@@ -17,10 +17,9 @@
  *
  * What is NOT here is as deliberate as what is: no ETag, no Cache-Control, no
  * timing. Handlers return bare bodies and the middleware chain decorates them —
- * ETag/Cache-Control in middleware/http-cache, `X-Response-Time` plus a
- * `meta.response_time_ms` merged into the body in middleware/timing, gzip in
- * middleware/compress. That ordering is why `meta` can appear on a response whose
- * handler never wrote one.
+ * ETag/Cache-Control in middleware/http-cache, the `X-Response-Time` header in
+ * middleware/timing, gzip in middleware/compress. None of them rewrites a JSON body: what
+ * is serialised here is what the client receives (RCX-118).
  */
 
 import type { ApiError } from '../errors';

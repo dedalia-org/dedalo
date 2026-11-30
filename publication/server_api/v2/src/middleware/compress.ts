@@ -1,22 +1,36 @@
 /**
  * gzip for the responses where it actually pays: JSON and text bodies of at least 1 KB.
  *
- * This is the OUTERMOST layer of the middleware chain (see src/index.ts), so it sees the
+ * This is the OUTERMOST layer of the middleware chain (see src/app.ts), so it sees the
  * final bytes of every response — after the inner http-cache layer has already hashed the
  * uncompressed body into an ETag. Compressing out here is precisely why that ETag must be
  * a WEAK validator: the gzip and identity variants of one resource are byte-different but
  * semantically identical, which is what `W/"…"` means. Shared caches are told to keep the
  * two variants apart with `Vary: Accept-Encoding`.
  *
- * Hazard: sizing the body requires materializing it (`arrayBuffer()`), so any response that
- * would otherwise stream is fully buffered here before a single byte goes out — including
- * the `text/event-stream` reply of the MCP endpoint, which matches the `text/` test.
+ * Sizing the body requires materializing it (`arrayBuffer()`), so a response this layer
+ * compresses is fully buffered before a single byte goes out. That is acceptable for a JSON
+ * body, whose size the request budget bounds where its rows are read (RCX-118) — and FATAL
+ * for a stream that does not end: `text/event-stream` matched the `text/` test, and an MCP
+ * GET's standalone SSE stream (open until the client leaves) left the handler awaiting
+ * `arrayBuffer()` forever, never returning a Response (RCX-117). An event stream is never
+ * compressed or buffered here: it is passed through as the stream it is.
  */
 
 import { appendVary } from './vary';
 
 // Under a kilobyte, gzip spends CPU and a header to save little or nothing.
 const MIN_SIZE = 1024;
+
+/**
+ * Only text-shaped payloads are worth compressing; anything else (images, the docs assets)
+ * is either already compressed or would not shrink. A `text/event-stream` is text-shaped
+ * and NEVER buffered: it may not end (see the header).
+ */
+function isBufferable(contentType: string): boolean {
+  if (contentType.includes('text/event-stream')) return false;
+  return contentType.includes('application/json') || contentType.includes('text/');
+}
 
 export function withCompression(handler: (req: Request) => Promise<Response>): (req: Request) => Promise<Response> {
   return async (req: Request) => {
@@ -30,9 +44,7 @@ export function withCompression(handler: (req: Request) => Promise<Response>): (
       return res;
     }
 
-    // Only text-shaped payloads are worth compressing; anything else (images, the docs
-    // assets) is either already compressed or would not shrink.
-    if (!contentType.includes('application/json') && !contentType.includes('text/')) {
+    if (!isBufferable(contentType)) {
       return res;
     }
 

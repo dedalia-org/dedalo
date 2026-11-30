@@ -17,24 +17,36 @@ describe('withTiming', () => {
     expect(res.headers.get('X-Response-Time')).toMatch(/ms$/);
   });
 
-  test('injects meta.response_time_ms into JSON success bodies', async () => {
-    const res = await withTiming(ok)(new Request('http://localhost/x'));
-    const body = await res.json() as { ok: boolean; meta: { response_time_ms: number } };
-    expect(body.ok).toBe(true);
-    expect(typeof body.meta.response_time_ms).toBe('number');
-    expect(body.meta.response_time_ms).toBeGreaterThanOrEqual(0);
+  // RCX-118: the timing used to be merged into the body as meta.response_time_ms — res.text(),
+  // JSON.parse, JSON.stringify of every JSON 200, three extra copies of a body that can run to
+  // hundreds of MB. It is a header now (WC-2026-11-30-publication-api-v2-timing-header).
+  test('never rewrites a JSON body: the handler’s bytes are the bytes served', async () => {
+    const original = JSON.stringify({ data: [], meta: { section_id: 7, languages: ['lg-eng'] } });
+    const handler = withTiming(async () => new Response(original, { headers: { 'Content-Type': 'application/json' } }));
+    const res = await handler(new Request('http://localhost/x'));
+    expect(await res.text()).toBe(original);
+    expect(res.headers.get('X-Response-Time')).toMatch(/ms$/);
   });
 
-  test('merges into an existing meta without clobbering', async () => {
-    const handler = withTiming(async () => new Response(
-      JSON.stringify({ data: [], meta: { section_id: 7, languages: ['lg-eng'] } }),
-      { headers: { 'Content-Type': 'application/json' } },
-    ));
-    const res = await handler(new Request('http://localhost/x'));
-    const body = await res.json() as { meta: Record<string, unknown> };
-    expect(body.meta.section_id).toBe(7);
-    expect(body.meta.languages).toEqual(['lg-eng']);
-    expect(typeof body.meta.response_time_ms).toBe('number');
+  test('passes the body through as a stream, without reading it', async () => {
+    let pulled = 0;
+    // Yields between chunks and ends after ~3 s, so a layer that reads it shows as a red, not a hang.
+    const endless = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        await Bun.sleep(1);
+        if (++pulled > 3000) return controller.close();
+        controller.enqueue(new TextEncoder().encode('{"data":['));
+      },
+    });
+    const handler = withTiming(async () => new Response(endless, { headers: { 'Content-Type': 'application/json' } }));
+    const res = await Promise.race([
+      handler(new Request('http://localhost/x')),
+      Bun.sleep(500).then(() => null),
+    ]);
+    expect(res).not.toBeNull();
+    // Nothing beyond the stream's own initial fill was read on its way through.
+    expect(pulled).toBeLessThanOrEqual(1);
+    await res?.body?.cancel();
   });
 
   test('leaves non-200 JSON bodies untouched', async () => {

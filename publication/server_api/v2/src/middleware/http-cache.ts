@@ -3,11 +3,10 @@
  * when the client sends the tag back in If-None-Match.
  *
  * LAYER ORDER IS THE WHOLE DESIGN. This is the innermost of the response-shaping middlewares
- * (src/index.ts), so it hashes the handler's own body — before timing injects the ever-changing
- * `meta.response_time_ms`, and before compression re-encodes the bytes. Both of those outer
- * layers legitimately change the bytes of a resource that has not changed at all, which is
- * exactly the situation `W/"…"` (a WEAK validator) exists for, and is why the tag stays stable
- * across identical requests instead of being different every single time.
+ * (src/app.ts), so it hashes the handler's own body — before compression re-encodes the bytes.
+ * That outer layer legitimately changes the bytes of a resource that has not changed at all,
+ * which is exactly the situation `W/"…"` (a WEAK validator) exists for. (Timing no longer
+ * touches the body at all — it is a header since RCX-118.)
  *
  * `Bun.hash` is a fast non-cryptographic hash. That is all an ETag needs: it is a
  * change-detector, never a security control.

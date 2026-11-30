@@ -74,8 +74,7 @@ v1 returned bare arrays/objects (or `{result, msg, total, debug}` for a `count` 
   "data": [
     { "section_id": 142, "lang": "lg-eng", "code": "OH-142", "title": "Interview with María" }
   ],
-  "pagination": { "limit": 100, "offset": 0, "total": 142 },
-  "meta": { "response_time_ms": 4.21 }
+  "pagination": { "limit": 100, "offset": 0, "total": 142 }
 }
 ```
 
@@ -83,7 +82,7 @@ What changes for the caller:
 
 - Records live under `data` (always an array for list/search/single — a single record returns one row per language variant).
 - `pagination.total` appears **only** when you request `count=true` (it costs an extra `COUNT` query); never assume `total` exists.
-- `meta.response_time_ms` is the server processing time (also in the `X-Response-Time` header).
+- The server processing time is in the `X-Response-Time` header.
 - **No more double-parsing** — values are real JSON types, not nested strings.
 
 Pagination moves from v1's flat `offset` / `count` query vars to v2's `limit` (default `100`, max `1000`) / `offset`, with an RFC 8288 `Link` header carrying `rel="next"` / `rel="prev"`. See [querying](querying.md#pagination).
@@ -102,7 +101,7 @@ v1 echoed ad-hoc JSON strings (e.g. `"Error. Invalid user code"`) and `die()`d, 
 }
 ```
 
-Statuses: `400` validation (with a per-field `errors` array), `401` missing/invalid API key, `404` unknown db/table/record/route, `405` wrong method (with an `Allow` header), `429` rate-limited, `500` internal, `504` timeout. Switch error handling from string-matching v1's messages to branching on `status`. Full error contract in [HTTP semantics](http_semantics.md#errors-rfc-9457-problem-details).
+Statuses: `400` validation (with a per-field `errors` array), `401` missing/invalid API key, `404` unknown db/table/record/route, `405` wrong method (with an `Allow` header), `413` response too large, `429` rate-limited, `500` internal, `504` timeout. Switch error handling from string-matching v1's messages to branching on `status`. Full error contract in [HTTP semantics](http_semantics.md#errors-rfc-9457-problem-details).
 
 ### Relation resolution: `resolve_portal` / `resolve_portals_custom` → `resolve_relations` / `resolve_inverse_relations`
 

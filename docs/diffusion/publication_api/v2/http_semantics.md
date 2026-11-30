@@ -66,6 +66,7 @@ Each problem `type` maps to a fixed status and title:
 | `405` | `method-not-allowed` | Method Not Allowed | Wrong HTTP method for an existing path. Includes an `Allow` header. |
 | `429` | `rate-limit-exceeded` | Too Many Requests | Per-IP rate limit exceeded. |
 | `429` | `request-budget-exceeded` | Request Budget Exceeded | One request asked for more database statements than its budget allows (page size × resolve keys × related rows × depth). See the DoS bounds in [security.md](security.md). |
+| `413` | `response-too-large` | Response Too Large | One request read more rows or data than one response may carry (20,000 rows / ~32 MB, a `/batch` envelope and an MCP `POST` sharing one allowance). Refused before the body is built; ask with `fields`, a smaller `limit` or fewer resolve keys. See [security.md](security.md). |
 | `500` | `internal-error` | Internal Server Error | Unexpected server-side failure. |
 | `504` | `timeout` | Gateway Timeout | Request exceeded `REQUEST_TIMEOUT_MS`, or a database statement exceeded its time limit (`DB_STATEMENT_TIMEOUT_MS`). |
 
@@ -195,9 +196,9 @@ Link presence rules:
 !!! tip "Pair with `count=true` for exact navigation"
     Without `count=true` the `next` link is best-effort: a final page that happens to contain exactly `limit` rows still advertises a `next` link that resolves to an empty page. Request `count=true` when you need `pagination.total` and precise end-of-list detection.
 
-## Response timing — `meta.response_time_ms` and `X-Response-Time`
+## Response timing — `X-Response-Time`
 
-Every JSON success response (`200` with `application/json`) reports the total server processing time, in milliseconds, in two places: the `X-Response-Time` header and a `response_time_ms` key merged into the body's `meta` object.
+Every response reports the total server processing time, in milliseconds rounded to two decimals, in the `X-Response-Time` header.
 
 ```bash
 curl -s -i "http://localhost:3100/publication/server_api/v2/dedalo_web/tables/interview/records?limit=2" \
@@ -208,18 +209,7 @@ curl -s -i "http://localhost:3100/publication/server_api/v2/dedalo_web/tables/in
 X-Response-Time: 4.21ms
 ```
 
-```json
-{
-  "data": [ { "section_id": 1, "lang": "lg-eng", "code": "OH-001" } ],
-  "pagination": { "limit": 2, "offset": 0 },
-  "meta": { "response_time_ms": 4.21 }
-}
-```
-
-The value is rounded to two decimals. If the body already has a `meta` object its keys are preserved and `response_time_ms` is added alongside them; if there is no `meta` object one is created.
-
-!!! note "Timing is excluded from the ETag"
-    The timing middleware runs **outside** the caching layer, so the (necessarily varying) `response_time_ms` value is injected after the `ETag` is computed. The weak ETag therefore stays stable across identical requests and conditional revalidation (`If-None-Match` → `304`) keeps working even though the timing differs every time.
+The body is never rewritten to carry it. Until 2026-11-30 the same value was also merged into JSON success bodies as `meta.response_time_ms`; that meant reading, parsing and re-serialising every JSON body once more only to add one number, which for a large page was hundreds of megabytes of extra copies. The header carries the same number, and what the handler serialised is now exactly what the client receives. A client that read `meta.response_time_ms` reads the header instead.
 
 ## Compression — gzip for bodies ≥ 1 KB
 

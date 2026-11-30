@@ -18,7 +18,7 @@
 import { SQL } from 'bun';
 import { config, dbNameSet } from '../config';
 import { NotFoundError, TimeoutError } from '../errors';
-import { chargeQuery } from '../security/request-budget';
+import { chargeQuery, chargeResult } from '../security/request-budget';
 import { remainingRequestMs } from '../security/request-deadline';
 import type { DbRow } from './types';
 
@@ -170,12 +170,17 @@ export async function dbExecute<T extends DbRow[] = DbRow[]>(
   // here, at its next statement, instead of spending the database on an unread answer.
   const limitMs = statementBoundMs();
   if (limitMs !== null && limitMs <= 0) throw new TimeoutError();
-  if (testExecute !== null) {
-    // Normalized like the real path, so a fake cannot hand tests a shape production never
-    // produces (a Date where every real caller sees an ISO string).
-    return normalizeValues(await testExecute(db, sql, params, limitMs)) as T;
-  }
-  return normalizeValues(await runBounded(getPool(db), sql, params, limitMs)) as T;
+  // Normalized like the real path, so a fake cannot hand tests a shape production never
+  // produces (a Date where every real caller sees an ISO string).
+  const rows = normalizeValues(
+    testExecute !== null
+      ? await testExecute(db, sql, params, limitMs)
+      : await runBounded(getPool(db), sql, params, limitMs),
+  );
+  // What came BACK is charged here too, for the same reason the statement is: this is the one
+  // function every result set passes through, the test seam included (RCX-115/118).
+  chargeResult(rows);
+  return rows as T;
 }
 
 async function runBounded(pool: SQL, sql: string, params: unknown[], limitMs: number | null): Promise<DbRow[]> {

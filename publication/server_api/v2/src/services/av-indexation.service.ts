@@ -80,7 +80,7 @@ export async function getAvIndexationFragment(db: string, locator: Locator): Pro
     ? [{ name: `${row.name || ''} ${row.surname || ''}`.trim(), role: 'informant' }]
     : [];
 
-  const terms = await getTermsForLocator(db, section_id, component_tipo, tag_id);
+  const terms = await getTermsForLocator(db, locator);
 
   return {
     locator: { section_id, section_tipo, component_tipo, tag_id, tc_in, tc_out },
@@ -159,13 +159,29 @@ function stripMarkers(text: string): string {
     .trim();
 }
 
+/** How many terms a fragment lists (the documented "up to 10"). */
+const MAX_TERMS = 10;
+/**
+ * How many candidate rows the coarse LIKE pre-filter may hand to the exact match. A
+ * candidate already names BOTH the section_id and the tag_id somewhere in its indexation,
+ * so this is far above any real count; it bounds the rows one fragment request reads.
+ */
+const MAX_TERM_CANDIDATES = 500;
+
+/** The locator keys a term's indexation must carry, in ONE locator object, to be listed. */
+interface TermLocatorKey {
+  section_id: number;
+  section_tipo?: string;
+  component_tipo: string;
+  tag_id: number;
+}
+
 async function getTermsForLocator(
   db: string,
-  sectionId: number,
-  componentTipo?: string,
-  tagId?: number,
+  locator: Locator,
 ): Promise<Array<{ term_id: string; term: string }>> {
-  if (!componentTipo || !tagId) return [];
+  const { section_id, section_tipo, component_tipo, tag_id } = locator;
+  if (!component_tipo || !tag_id) return [];
 
   // `indexation` must be selected by the UNION branches, not just filtered on:
   // a derived table only has the columns it projects. (Before, the filter named
@@ -178,24 +194,25 @@ async function getTermsForLocator(
 
   if (union === '') return [];
 
+  // The two LIKEs are a coarse PRE-FILTER only (each a bound parameter, never SQL): they can
+  // be true of two DIFFERENT locators of one term, and know nothing of the component or the
+  // section_tipo (RCX-264 — a single %…%-spanning pattern listed terms indexing other
+  // fragments). The match itself is exact and app-side: indexesLocator below.
   const sql = `
-      SELECT DISTINCT t.term_id, t.term
+      SELECT t.term_id, t.term, t.indexation
       FROM (
         ${union}
       ) t
-      WHERE t.indexation LIKE ?
-      LIMIT 10
+      WHERE t.indexation LIKE ? AND t.indexation LIKE ?
+      LIMIT ${MAX_TERM_CANDIDATES}
     `;
 
   try {
-    // The pattern is a bound LIKE parameter, not SQL interpolation
-    const pattern = `%"section_id":"${sectionId}"%"tag_id":"${tagId}"%`;
-    const rows = await dbExecute<DbRow[]>(db, sql, [pattern]);
-
-    return (rows as Array<{ term_id: string; term: string }>).map(row => ({
-      term_id: row.term_id,
-      term: row.term,
-    }));
+    const rows = await dbExecute<DbRow[]>(db, sql, [
+      `%"section_id":"${section_id}"%`,
+      `%"tag_id":"${tag_id}"%`,
+    ]);
+    return termsIndexing(rows as unknown as TermRow[], { section_id, section_tipo, component_tipo, tag_id });
   } catch (error) {
     // A request stop (budget 429 / statement time limit 504) is not a missing thesaurus:
     // serving the fragment without terms would turn it into a silent 200.
@@ -204,9 +221,71 @@ async function getTermsForLocator(
     // all, and a fragment is still worth serving without its terms. Report it —
     // a silent empty list is exactly how the bug above survived.
     console.warn(
-      `[av-indexation] terms lookup failed for section_id ${sectionId} (serving fragment without terms):`,
+      `[av-indexation] terms lookup failed for section_id ${section_id} (serving fragment without terms):`,
       error instanceof Error ? error.message : error,
     );
     return [];
   }
+}
+
+interface TermRow {
+  term_id: string;
+  term: string;
+  indexation: unknown;
+}
+
+/** The candidates whose indexation carries the locator, once per term, at most MAX_TERMS. */
+function termsIndexing(rows: TermRow[], key: TermLocatorKey): Array<{ term_id: string; term: string }> {
+  const terms = new Map<string, { term_id: string; term: string }>();
+  for (const row of rows) {
+    if (terms.size >= MAX_TERMS) break;
+    if (!terms.has(row.term_id) && indexesLocator(row.indexation, key)) {
+      terms.set(row.term_id, { term_id: row.term_id, term: row.term });
+    }
+  }
+  return [...terms.values()];
+}
+
+/**
+ * Whether ONE locator of an indexation array carries every key at once. Published data is
+ * not trusted to be well formed: an unparseable cell or a non-object entry simply matches
+ * nothing. Values compare as text, since diffusion writes ids as JSON strings ("5") and an
+ * older publication may hold numbers.
+ */
+function indexesLocator(indexation: unknown, key: TermLocatorKey): boolean {
+  const locators = parseIndexation(indexation);
+  return locators.some(locator => locatorMatches(locator, key));
+}
+
+function parseIndexation(indexation: unknown): unknown[] {
+  if (Array.isArray(indexation)) return indexation;
+  if (typeof indexation !== 'string') return [];
+  try {
+    const parsed: unknown = JSON.parse(indexation);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function locatorMatches(locator: unknown, key: TermLocatorKey): boolean {
+  if (typeof locator !== 'object' || locator === null) return false;
+  const loc = locator as Record<string, unknown>;
+  return requiredKeys(key).every(([name, expected]) => sameText(loc[name], expected));
+}
+
+/** The keys a locator must carry: always id, component and tag; the section_tipo when given. */
+function requiredKeys(key: TermLocatorKey): Array<[string, string | number]> {
+  const keys: Array<[string, string | number]> = [
+    ['section_id', key.section_id],
+    ['component_tipo', key.component_tipo],
+    ['tag_id', key.tag_id],
+  ];
+  if (key.section_tipo !== undefined) keys.push(['section_tipo', key.section_tipo]);
+  return keys;
+}
+
+function sameText(value: unknown, expected: string | number): boolean {
+  if (typeof value !== 'string' && typeof value !== 'number') return false;
+  return String(value) === String(expected);
 }

@@ -17,7 +17,7 @@
  */
 
 import { config } from './config';
-import { MethodNotAllowedError, NotFoundError } from './errors';
+import { MethodNotAllowedError, NotFoundError, ValidationError } from './errors';
 import { handleMcpRequest } from './mcp/server';
 import { handleError } from './middleware/error-handler';
 import { handleAvIndexationFragment } from './routes/av-indexation-fragment';
@@ -86,17 +86,36 @@ register('GET', '/:db/av-indexation-fragment', handleAvIndexationFragment);
 
 // Only captured params are percent-decoded; literal segments are compared raw. Decoding
 // the whole path before splitting would let an encoded %2F conjure an extra segment and
-// match a route the caller never spelled out.
+// match a route the caller never spelled out. The decode runs only AFTER the whole path
+// has matched, so a malformed escape on a path no route matches stays the 404 it is.
 function matchSegments(routeSegments: string[], pathSegments: string[]): Record<string, string> | null {
   if (routeSegments.length !== pathSegments.length) return null;
 
-  const params: Record<string, string> = {};
+  const raw: Record<string, string> = {};
   for (let i = 0; i < routeSegments.length; i++) {
     const routeSegment = routeSegments[i];
     if (routeSegment.startsWith(':')) {
-      params[routeSegment.slice(1)] = decodeURIComponent(pathSegments[i]);
+      raw[routeSegment.slice(1)] = pathSegments[i];
     } else if (routeSegment !== pathSegments[i]) {
       return null;
+    }
+  }
+  return decodeParams(raw);
+}
+
+/**
+ * decodeURIComponent throws URIError on a malformed escape (`%E0`, `%ZZ`). That is the
+ * CLIENT's malformed URL — a 400 — and un-caught it reached handleError as a non-ApiError:
+ * a logged 500 any anonymous caller could mint at will (RCX-268). Every captured param
+ * passes through here, so no route can be reached with the throw un-typed.
+ */
+function decodeParams(raw: Record<string, string>): Record<string, string> {
+  const params: Record<string, string> = {};
+  for (const [name, value] of Object.entries(raw)) {
+    try {
+      params[name] = decodeURIComponent(value);
+    } catch {
+      throw new ValidationError(`Path parameter "${name}" is not a valid percent-encoded string`);
     }
   }
   return params;

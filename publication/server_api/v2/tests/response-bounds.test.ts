@@ -1,0 +1,331 @@
+/**
+ * The SIZE bounds of one request, driven through the real middleware chain (src/app.ts):
+ *
+ *   RCX-115 — a `table.column` resolve target must be a record key (unique index), every
+ *             resolve statement carries a row LIMIT, and the rows it returns are charged.
+ *   RCX-118 — every result set is charged (rows + estimated bytes) at the one chokepoint
+ *             (db/pool.ts) against ONE per-request budget, shared by a /batch envelope; past
+ *             it the request is a 413 problem, before the body is serialised.
+ *
+ * The seam below plays a published table `big` of BIG_ROWS rows. It honours the statement's
+ * own `LIMIT n`, as MariaDB does — so an un-LIMITed statement returns the whole table and the
+ * gate sees exactly what production would have materialised.
+ */
+import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
+import { handler } from '../src/app';
+import { config, dbNames } from '../src/config';
+import {
+	MAX_RESOLVE_ROWS,
+	MAX_RESOLVE_ROWS_PER_ID,
+	MAX_RESULT_BYTES_PER_REQUEST,
+	MAX_ROWS_PER_REQUEST,
+} from '../src/constants';
+import { __setTestDbExecute, dbExecute } from '../src/db/pool';
+import type { DbRow } from '../src/db/types';
+import { isRequestStop, NotFoundError, ResponseTooLargeError } from '../src/errors';
+import {
+	chargeResult,
+	currentResultSpent,
+	estimateResultBytes,
+	withRequestBudget,
+} from '../src/security/request-budget';
+import { resolveRelations } from '../src/services/resolve.service';
+import { columnIsRecordKey, invalidateSchemaCache } from '../src/services/schema.service';
+
+const DB = dbNames[0];
+const BIG_ROWS = 5000;
+// One string, referenced by every row: the estimate counts it per cell, the heap holds it once.
+const TRANSCRIPTION = 'x'.repeat(40_000);
+
+const bigRows = Array.from({ length: BIG_ROWS }, (_, i) => ({
+	section_id: i + 1,
+	lang: 'lg-eng',
+	flag: i % 2, // a published boolean: TINYINT(1)
+	term_key: 100_000 + i + 1, // carries a UNIQUE index
+	title: `row ${i + 1}`,
+}));
+
+const srcRows = Array.from({ length: 1000 }, (_, i) => ({
+	section_id: i + 1,
+	lang: 'lg-eng',
+	rel: JSON.stringify([0, 1]),
+	transcription: TRANSCRIPTION,
+}));
+
+const COLUMNS_OF: Record<string, string[]> = {
+	big: ['section_id', 'lang', 'flag', 'term_key', 'title'],
+	src: ['section_id', 'lang', 'rel', 'transcription'],
+};
+
+const statements: string[] = [];
+
+function withLimit<T>(sql: string, rows: T[], params: unknown[]): T[] {
+	const literal = /LIMIT (\d+)\s*$/.exec(sql);
+	if (literal) return rows.slice(0, Number(literal[1]));
+	if (/LIMIT \? OFFSET \?/.test(sql)) {
+		const [limit, offset] = params.slice(-2).map(Number);
+		return rows.slice(offset, offset + limit);
+	}
+	return rows;
+}
+
+/** Honour a column list the way MariaDB does: only the projected columns come back. */
+function project(sql: string, rows: Record<string, unknown>[]): Record<string, unknown>[] {
+	const list = /^SELECT (.+?) FROM/.exec(sql.trim())?.[1] ?? '*';
+	if (list.trim() === '*') return rows;
+	const names = [...list.matchAll(/`(\w+)`/g)].map((match) => match[1]);
+	return rows.map((row) => Object.fromEntries(names.map((name) => [name, row[name]])));
+}
+
+async function seam(_db: string, sql: string, params: unknown[]): Promise<DbRow[]> {
+	statements.push(sql);
+	if (sql.includes('INFORMATION_SCHEMA.COLUMNS')) {
+		return (COLUMNS_OF[String(params[0])] ?? []).map((name) => ({
+			COLUMN_NAME: name,
+			DATA_TYPE: 'varchar',
+		}));
+	}
+	if (sql.includes('INFORMATION_SCHEMA.STATISTICS')) {
+		if (params[0] !== 'big') return [];
+		return [
+			{ INDEX_NAME: 'PRIMARY', COLUMN_NAME: 'section_id' },
+			{ INDEX_NAME: 'PRIMARY', COLUMN_NAME: 'lang' },
+			{ INDEX_NAME: 'uq_term', COLUMN_NAME: 'term_key' },
+		];
+	}
+	// A table the seam does not hold answers as MariaDB does: 1146, never an empty set.
+	if (/FROM `nosuch\w*`/.test(sql)) {
+		throw Object.assign(new Error("Table 'nosuch' doesn't exist"), { errno: 1146 });
+	}
+	const inMatch = /FROM `big` WHERE `(\w+)` IN/.exec(sql);
+	if (inMatch) {
+		const column = inMatch[1] as keyof (typeof bigRows)[number];
+		const wanted = new Set(params.map(String));
+		return withLimit(
+			sql,
+			bigRows.filter((row) => wanted.has(String(row[column]))),
+			params,
+		) as DbRow[];
+	}
+	if (sql.includes('COUNT(*)')) return [{ total: srcRows.length }];
+	if (sql.includes('FROM `src`')) return project(sql, withLimit(sql, srcRows, params)) as DbRow[];
+	return [];
+}
+
+beforeAll(() => __setTestDbExecute(seam));
+afterAll(() => __setTestDbExecute(null));
+afterEach(() => {
+	statements.length = 0;
+	invalidateSchemaCache();
+});
+
+let ipSeq = 0;
+function get(path: string): Promise<Response> {
+	return handler(
+		new Request(`http://localhost${path}`, {
+			headers: { 'x-forwarded-for': `198.18.0.${++ipSeq}` },
+		}),
+	);
+}
+
+describe('the result budget (RCX-118): rows and bytes, charged where they are read', () => {
+	test('rows past the limit stop the request as a 413', () => {
+		withRequestBudget(
+			() => {
+				chargeResult(Array.from({ length: 10 }, () => ({})));
+				expect(() => chargeResult([{}])).toThrow(ResponseTooLargeError);
+			},
+			500,
+			{ rows: 10, bytes: Number.MAX_SAFE_INTEGER },
+		);
+	});
+
+	test('bytes past the limit stop the request as a 413', () => {
+		withRequestBudget(
+			() => {
+				expect(() => chargeResult([{ t: 'x'.repeat(200) }])).toThrow(ResponseTooLargeError);
+			},
+			500,
+			{ rows: 1000, bytes: 100 },
+		);
+	});
+
+	test('a re-entrant scope (the /batch shape) shares ONE result budget', () => {
+		withRequestBudget(
+			() => {
+				chargeResult([{ t: 'x'.repeat(60) }]);
+				withRequestBudget(() => {
+					expect(() => chargeResult([{ t: 'x'.repeat(60) }])).toThrow(ResponseTooLargeError);
+				});
+			},
+			500,
+			{ rows: 1000, bytes: 100 },
+		);
+	});
+
+	test('every result set is charged through dbExecute — the one chokepoint', async () => {
+		await withRequestBudget(async () => {
+			await dbExecute(DB, 'SELECT * FROM `src` LIMIT ? OFFSET ?', [3, 0]);
+			expect(currentResultSpent()).toEqual({
+				rows: 3,
+				bytes: estimateResultBytes(srcRows.slice(0, 3)),
+			});
+		});
+	});
+
+	test('a spent result budget refuses the NEXT statement before it is sent', async () => {
+		await withRequestBudget(
+			async () => {
+				expect(() => chargeResult(Array.from({ length: 11 }, () => ({})))).toThrow(
+					ResponseTooLargeError,
+				);
+				statements.length = 0;
+				await expect(dbExecute(DB, 'SELECT * FROM `src` LIMIT ? OFFSET ?', [3, 0])).rejects.toThrow(
+					ResponseTooLargeError,
+				);
+				expect(statements).toEqual([]);
+			},
+			500,
+			{ rows: 10, bytes: Number.MAX_SAFE_INTEGER },
+		);
+	});
+
+	test('a 413 is a request stop: no best-effort catch may swallow it', () => {
+		expect(isRequestStop(new ResponseTooLargeError('x'))).toBe(true);
+	});
+
+	test('the published bounds are what a served request gets', () => {
+		expect(MAX_ROWS_PER_REQUEST).toBe(20_000);
+		expect(MAX_RESULT_BYTES_PER_REQUEST).toBe(32 * 1024 * 1024);
+	});
+});
+
+describe('an oversized page is refused through the real chain, not materialised (RCX-118)', () => {
+	test('limit=1000 of 40 KB transcriptions (~40 MB) → 413 problem+json', async () => {
+		const res = await get(`/${DB}/tables/src/records?limit=1000`);
+		expect(res.status).toBe(413);
+		expect(res.headers.get('content-type')).toContain('application/problem+json');
+		const body = (await res.json()) as { type: string };
+		expect(body.type).toEndWith('/response-too-large');
+	});
+
+	test('the same page projected to small columns is served', async () => {
+		const res = await get(`/${DB}/tables/src/records?limit=1000&fields=section_id,lang`);
+		expect(res.status).toBe(200);
+	});
+
+	test('a /batch envelope shares one budget: halves that fit alone do not fit together', async () => {
+		const half = { path: `/${DB}/tables/src/records`, params: { limit: 500 } };
+		const res = await handler(
+			new Request('http://localhost/batch', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json', 'x-forwarded-for': '198.18.1.1' },
+				body: JSON.stringify({
+					queries: [
+						{ id: 'a', ...half },
+						{ id: 'b', ...half },
+					],
+				}),
+			}),
+		);
+		expect(res.status).toBe(200);
+		const body = (await res.json()) as { results: Array<{ id: string; status: number }> };
+		const statuses = body.results.map((result) => result.status).sort();
+		expect(statuses).toContain(413);
+	});
+
+	test('timing no longer rewrites the body: the served JSON has no meta.response_time_ms', async () => {
+		const res = await get(`/${DB}/tables/src/records?limit=1&fields=section_id`);
+		expect(res.headers.get('x-response-time')).toMatch(/ms$/);
+		const body = (await res.json()) as { meta?: Record<string, unknown> };
+		expect(body.meta?.response_time_ms).toBeUndefined();
+	});
+});
+
+describe('a resolve target must be a record key, and its statement is bounded (RCX-115)', () => {
+	const page = [{ section_id: 1, rel: JSON.stringify([0, 1]) }];
+
+	test('a non-key target column (a published boolean) is a 400 through the REST door', async () => {
+		const map = encodeURIComponent(JSON.stringify({ rel: 'big.flag' }));
+		const res = await get(
+			`/${DB}/tables/src/records?limit=1&fields=section_id,rel&resolve_relations=${map}`,
+		);
+		expect(res.status).toBe(400);
+		expect(((await res.json()) as { detail: string }).detail).toContain('not a unique key');
+		// Refused before any statement against `big` was built.
+		expect(statements.some((sql) => sql.includes('FROM `big`'))).toBe(false);
+	});
+
+	test('a nested (dotted key) target is checked too', async () => {
+		const map = JSON.stringify({ rel: 'big', 'rel.title': 'big.flag' });
+		await expect(resolveRelations(DB, structuredClone(page), map)).rejects.toThrow(
+			'not a unique key',
+		);
+	});
+
+	test('a target table that does not exist is skipped, never cached, never a 400', async () => {
+		const rows = [{ section_id: 1, rel: JSON.stringify([1, 2]) }];
+		for (let i = 0; i < 3; i++) {
+			const [row] = await resolveRelations(
+				DB,
+				structuredClone(rows),
+				JSON.stringify({ rel: `nosuch${i}.term_key` }),
+			);
+			// Resolution is decoration: the cell comes back as it was.
+			expect(row.rel).toBe(rows[0].rel);
+		}
+		// No key lookup was ever made for a table that does not exist, so a caller naming
+		// random tables cannot grow the key cache.
+		expect(statements.some((sql) => sql.includes('INFORMATION_SCHEMA.STATISTICS'))).toBe(false);
+	});
+
+	test('the key lookup itself refuses a table that does not exist (its cache holds real tables only)', async () => {
+		await expect(columnIsRecordKey(DB, 'nosuch_direct', 'term_key')).rejects.toThrow(NotFoundError);
+		expect(statements.some((sql) => sql.includes('INFORMATION_SCHEMA.STATISTICS'))).toBe(false);
+	});
+
+	test('a column with a UNIQUE index is accepted and resolves one row per id', async () => {
+		const rows = [{ section_id: 1, rel: JSON.stringify([100_003, 100_004]) }];
+		const [row] = await resolveRelations(DB, rows, JSON.stringify({ rel: 'big.term_key' }));
+		expect((row.rel as unknown[]).length).toBe(2);
+	});
+
+	test('every resolve statement carries a row LIMIT of ids × MAX_RESOLVE_ROWS_PER_ID', async () => {
+		// A broken publication where section_id is NOT unique: every row answers id 1.
+		const ids = Array.from({ length: MAX_RESOLVE_ROWS }, () => 1);
+		const original = bigRows.map((row) => row.section_id);
+		for (const row of bigRows) row.section_id = 1;
+		try {
+			const [row] = await resolveRelations(
+				DB,
+				[{ section_id: 9, rel: JSON.stringify(ids) }],
+				JSON.stringify({ rel: 'big' }),
+			);
+			// Duplicate ids are sent once, so the bound is 1 × MAX_RESOLVE_ROWS_PER_ID — not the table.
+			expect((row.rel as unknown[]).length).toBeLessThanOrEqual(MAX_RESOLVE_ROWS_PER_ID);
+			expect(statements.find((sql) => sql.includes('FROM `big`'))).toMatch(/LIMIT \d+$/);
+		} finally {
+			for (const [i, row] of bigRows.entries()) row.section_id = original[i];
+		}
+	});
+
+	test('the rows a resolution returns are charged: a fan-out past the row budget is a 413', async () => {
+		const rows = Array.from({ length: 20 }, (_, i) => ({
+			section_id: i,
+			rel: JSON.stringify([1, 2, 3, 4, 5]),
+		}));
+		const thrown = await withRequestBudget(
+			async () =>
+				resolveRelations(DB, rows, JSON.stringify({ rel: 'big' })).then(
+					() => null,
+					(error) => error,
+				),
+			500,
+			{ rows: 50, bytes: Number.MAX_SAFE_INTEGER },
+		);
+		expect(thrown).toBeInstanceOf(ResponseTooLargeError);
+	});
+});
+
+// Keep config referenced so the import is not elided: the chain reads it at request time.
+void config;

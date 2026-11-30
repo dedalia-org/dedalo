@@ -3,7 +3,8 @@
  * is the mistake this header exists to prevent:
  *
  *   1. **Denial-of-service bounds** (MAX_LIMIT, MAX_BATCH_QUERIES, MAX_FRAGMENT_TERMS,
- *      MAX_TERM_LENGTH, MAX_SCAN_LENGTH, MAX_RESOLVE_*, MAX_QUERIES_PER_REQUEST). These
+ *      MAX_TERM_LENGTH, MAX_SCAN_LENGTH, MAX_RESOLVE_*, MAX_QUERIES_PER_REQUEST,
+ *      MAX_ROWS_PER_REQUEST, MAX_RESULT_BYTES_PER_REQUEST). These
  *      are SECURITY limits, not
  *      style preferences or round numbers someone liked. This is a public, unauthenticated-
  *      by-default read API over a database that may hold very large transcriptions; each of
@@ -128,6 +129,32 @@ export const MAX_RESOLVE_KEYS = 10;
  * REUSED when router.dispatch re-enters, so a 20-query envelope shares one budget.
  */
 export const MAX_QUERIES_PER_REQUEST = 500;
+
+/**
+ * The SIZE half of the per-request budget (RCX-115, RCX-118). The bounds above count
+ * statements and parameters; none counted what came BACK — `limit=1000` over `SELECT *` of
+ * MEDIUMTEXT transcriptions, or one resolve statement matching a whole table, was a
+ * response of hundreds of MB held several times over by the middleware chain. Every result
+ * set is charged where it is read (db/pool.ts), against the SAME request scope the
+ * statement budget uses, so a /batch envelope and an MCP POST share one allowance.
+ *
+ *   - MAX_ROWS_PER_REQUEST — rows read by one request, across all its statements.
+ *   - MAX_RESULT_BYTES_PER_REQUEST — the estimated size of those rows (string lengths plus
+ *     a fixed cost per scalar): what the response will at least weigh once serialised.
+ *
+ * Past either the request is answered 413 (ResponseTooLargeError). A page that needs more
+ * is asked for with `fields`, a smaller `limit`, or split across requests.
+ */
+export const MAX_ROWS_PER_REQUEST = 20_000;
+export const MAX_RESULT_BYTES_PER_REQUEST = 32 * 1024 * 1024;
+
+/**
+ * The row bound of ONE resolve statement (RCX-115): a resolve target is a record KEY, so an
+ * id matches at most one row per language variant. `LIMIT ids × MAX_RESOLVE_ROWS_PER_ID`
+ * is therefore never reached by a well-formed publication, and a statement that would
+ * return more is cut by the database, not after it.
+ */
+export const MAX_RESOLVE_ROWS_PER_ID = 32;
 
 /**
  * Dédalo's inline transcription markers, embedded in the transcription text itself.

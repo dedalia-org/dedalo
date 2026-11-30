@@ -1,0 +1,70 @@
+/**
+ * The request handler: the middleware composition, without the process around it.
+ *
+ * Its own module so a gate can drive EXACTLY the chain production serves — every layer, in
+ * this order — without index.ts binding a port at import (RCX-117: the MCP stream hang lived
+ * in the composition, and nothing tested GET on the MCP path through it).
+ *
+ * The composition ORDER below is load-bearing, not stylistic. Middlewares here are
+ * plain handler wrappers, so the request travels inward through them and the response
+ * travels back outward in reverse. Reading the chain from the outside in:
+ *
+ *   withCompression → withTiming → withRequestId → withHttpCache → (routing)
+ *
+ * Which means on the way OUT the response passes: http-cache → request-id → timing →
+ * compression. Two invariants fall out of that and would break if the layers were
+ * reordered:
+ *
+ *   1. Compression is OUTERMOST, so the ETag layer only ever sees the uncompressed
+ *      body. One resource therefore hashes to one ETag no matter which encoding the
+ *      client negotiated — put compression inside, and gzip and identity clients would
+ *      be handed different validators for identical data.
+ *   2. Timing is OUTSIDE the ETag layer. It only sets the `X-Response-Time` header now
+ *      (it no longer rewrites the body — RCX-118), so the order is no longer what keeps
+ *      the ETag stable; it still measures the whole chain inside it.
+ *
+ * A 304 is minted in the innermost layer with an empty body; the outer layers only add
+ * headers to it (compress explicitly passes 204/304 through), so it stays bodiless. Note
+ * the ETag saves bandwidth, not work: the body was fully generated before it was hashed —
+ * which is why the size of that body is bounded where its rows are read (RCX-118).
+ */
+
+import { withCompression } from './middleware/compress';
+import { handleError } from './middleware/error-handler';
+import { withHttpCache } from './middleware/http-cache';
+import { withRequestId } from './middleware/request-id';
+import { raceWithTimeout } from './middleware/timeout';
+import { withTiming } from './middleware/timing';
+import { routeRequest } from './router';
+import { applyCors, handleOptions } from './security/cors';
+
+// ETag is computed on the uncompressed body (inside withCompression);
+// a 304 short-circuits before compression.
+export const handler = withCompression(
+	withTiming(
+		withRequestId(
+			withHttpCache(async (req: Request): Promise<Response> => {
+				// A CORS preflight is answered here, short of routeRequest, so it is neither
+				// rate-limited nor asked for an API key: the browser sends it unprompted and
+				// cannot attach credentials to it, so charging or rejecting it would only break
+				// legitimate cross-origin clients.
+				if (req.method === 'OPTIONS') {
+					return handleOptions();
+				}
+
+				// The single catch-all: routeRequest and every handler under it signal failure by
+				// throwing (ApiError subclasses, or a ZodError from a validator), and handleError
+				// is what turns that into the RFC 9457 problem+json body. CORS headers are applied
+				// to the error response too — an error a browser cannot read is a mystery, not a
+				// diagnostic.
+				try {
+					const res = await raceWithTimeout(req, () => routeRequest(req));
+					return applyCors(res);
+				} catch (error) {
+					const errorRes = handleError(error, req);
+					return applyCors(errorRes);
+				}
+			}),
+		),
+	),
+);
