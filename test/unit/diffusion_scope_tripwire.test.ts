@@ -37,6 +37,8 @@ import {
 	sanitizePublishedFileName as producerSanitize,
 	publishedRecordFilePath,
 } from '../../src/core/diffusion_bridge/published_files.ts';
+import { runnerOptionsFor } from '../../src/diffusion/jobs/runner_options.ts';
+import { diffusionResolveLevels } from '../../src/diffusion/plan/compile.ts';
 import { TABLE_FORMATS } from '../../src/diffusion/plan/formats.ts';
 import type { PublicationPlan, SectionPlan } from '../../src/diffusion/plan/types.ts';
 import { diffusionFilesRoot } from '../../src/diffusion/writers/files.ts';
@@ -74,16 +76,24 @@ describe('DIFF-A — publish/delete identifier lockstep', () => {
 });
 
 describe('DIFF-B — publication scope is server-authoritative', () => {
-	const actions = read('src/diffusion/api/actions.ts');
-
+	// Outcomes of the ONE rule the diffuse door stores through (jobs/runner_options.ts,
+	// RCX-057) — the stored-spec twin with real principals is diffusion_diffuse_scope_native.
 	test('skip_publication_state_check is stripped for non-admins', () => {
-		expect(actions.includes('principal.isGlobalAdmin')).toBe(true);
-		expect(actions.includes('delete runnerOptions.skip_publication_state_check')).toBe(true);
+		const reader = runnerOptionsFor(
+			{ skip_publication_state_check: true },
+			{ isGlobalAdmin: false },
+		);
+		expect(Object.hasOwn(reader, 'skip_publication_state_check')).toBe(false);
+		const admin = runnerOptionsFor({ skip_publication_state_check: true }, { isGlobalAdmin: true });
+		expect(admin.skip_publication_state_check).toBe(true);
 	});
 
 	test('the recursion budget is clamped to the server ceiling', () => {
-		expect(actions.includes('diffusionResolveLevels()')).toBe(true);
-		expect(actions.includes('Math.min(requestedLevels, diffusionResolveLevels())')).toBe(true);
+		const ceiling = diffusionResolveLevels();
+		expect(runnerOptionsFor({ levels: ceiling + 10 }, { isGlobalAdmin: true }).levels).toBe(
+			ceiling,
+		);
+		expect(runnerOptionsFor({ levels: 1 }, { isGlobalAdmin: false }).levels).toBe(1);
 	});
 });
 
