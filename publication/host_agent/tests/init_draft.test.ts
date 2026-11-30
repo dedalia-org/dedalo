@@ -372,7 +372,7 @@ describe("the site's home, when the draft names none, is READ from its vhost", (
 describe("a re-run never moves an installed site: the existing declaration's home always wins", () => {
   const MUSEUM = '/home/www/vhosts/example.org';
   const elsewhere = () => ({ ...debianHost(), web: { ...debianHost().web, vhosts: [vhost({ documentRoot: `${MUSEUM}/httpdocs` })] } });
-  const paths = (completion: ReturnType<typeof completeDraft>) => [completion.layout?.site?.home, completion.layout?.stateRoot, completion.layout?.agentDir, completion.layout?.bunBin];
+  const paths = (completion: ReturnType<typeof completeDraft>) => [completion.layout?.site?.home, completion.declaration?.state_root, completion.layout?.agentDir, completion.layout?.bunBin];
 
   test('installed at the default, the vhost serves elsewhere: the declaration as draft (a plain re-run) keeps every path', () => {
     const installed = valid(completeDraft(draft(), debianHost())).declaration;
@@ -383,7 +383,7 @@ describe("a re-run never moves an installed site: the existing declaration's hom
     expect(rerun.homeFromVhost).toBe(false);
     expect(rerun.declaration?.site?.home).toBeUndefined();
     expect(paths(rerun)).toEqual(paths(first));
-    expect(paths(rerun)[0]).toBe('/home/example.org');
+    expect(paths(rerun)).toEqual(['/home/example.org', '/home/example.org/dedalo', '/home/example.org/host_agent', '/home/example.org/.bun/bin/bun']);
     expect(rerun.declaration).toEqual(first.declaration);
   });
 
