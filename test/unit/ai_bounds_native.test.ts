@@ -257,9 +257,13 @@ describe('the vector store is bounded (suite RAG store, private partition)', () 
 		// A partition over the row ceiling: 1 200 more rows across records 2..1201.
 		for (let id = 2; id <= 1_201; id++) rows.push(row(id, 'zzaibt1', dataLang, 0));
 		// An IMAGE seed (id 1300): 10 obverse vectors stored before 2 reverse ones.
+		// Each vector names its chunk in its first dimension (chunk + 1), so a
+		// scan's query vector says WHICH stored vector it was.
 		for (let chunk = 0; chunk < 12; chunk++) {
+			const base = row(IMAGE_SEED, 'zzaibt1', 'lg-nolan', chunk);
 			rows.push({
-				...row(IMAGE_SEED, 'zzaibt1', 'lg-nolan', chunk),
+				...base,
+				embedding: base.embedding.map((value, i) => (i === 0 ? chunk + 1 : value)),
 				modality: 'image',
 				sourceText: `zzaibnd image ${chunk}`,
 				chunkMeta: { view: chunk < 10 ? 'obverse' : 'reverse' },
@@ -308,7 +312,12 @@ describe('the vector store is bounded (suite RAG store, private partition)', () 
 			async (_principal, _locator, vectors) => vectors,
 		);
 		const scans = spyOn(vectorStore, 'queryDense').mockImplementation(async () => []);
+		// Pinned: 8 seeds (> the 2 reverse vectors) — a view-blind scan would take
+		// 8 OBVERSE vectors, whatever the installation's configured bound.
+		const savedLimit = process.env.DEDALO_RAG_SIMILAR_MAX_SEEDS;
+		process.env.DEDALO_RAG_SIMILAR_MAX_SEEDS = '8';
 		try {
+			expect(similarSeedLimit()).toBe(8);
 			const multimodal = { model: () => MODEL } as unknown as MultimodalEmbeddingProvider;
 			const hits = await new ObjectRetrieval(multimodal).findSimilarObjects(
 				USER,
@@ -316,8 +325,14 @@ describe('the vector store is bounded (suite RAG store, private partition)', () 
 				{ view: 'reverse', mode: 'visual' },
 			);
 			expect(hits).toEqual([]);
-			expect(scans.mock.calls.length).toBe(2); // the two reverse vectors, not none
+			// WHICH vectors were scanned: the two reverse ones (chunks 10, 11), no other.
+			const scanned = scans.mock.calls.map(
+				(call) => Math.round((call[1] as number[])[0] as number) - 1,
+			);
+			expect(scanned.sort((a, b) => a - b)).toEqual([10, 11]);
 		} finally {
+			if (savedLimit === undefined) delete process.env.DEDALO_RAG_SIMILAR_MAX_SEEDS;
+			else process.env.DEDALO_RAG_SIMILAR_MAX_SEEDS = savedLimit;
 			scans.mockRestore();
 			gate.mockRestore();
 		}
