@@ -12,7 +12,8 @@
  * run_files.ts — the engine side — re-exports this module and adds the
  * private-dir defaults and the server-state reads.
  *
- * Imports: node built-ins, the error class, the version, install_plan.ts (pure).
+ * Imports: node built-ins, the error class, the version, install_plan.ts (pure),
+ * the durability kernel (files/durable.ts: the checkpoint's directory fsync).
  * Gates: install_run_files_secret_tripwire, install_executor_native, the host
  * privilege gate (package C).
  */
@@ -34,8 +35,9 @@ import {
 	writeSync,
 } from 'node:fs';
 import { hostname } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { DedaloError } from '../errors/dedalo_error.ts';
+import { fsyncDirectory } from '../files/durable.ts';
 import { DEDALO_DATA_VERSION, formatVersion } from '../update/version.ts';
 import type { HostCreated, HostPreflight } from './host/state_types.ts';
 import type { InstallAnswers, InstallPlan, StepId } from './install_plan.ts';
@@ -432,9 +434,13 @@ export function ensureRunDir(dir: string): boolean {
 }
 
 /**
- * Write `text` to `path` atomically: tmp + fsync + rename. The tmp is created
- * EXCLUSIVELY (a stale one is removed first, never followed — not even a
- * symlink planted there) at 0600.
+ * Write `text` to `path` atomically AND durably: tmp + fsync + rename + the
+ * directory fsync. The tmp is created EXCLUSIVELY (a stale one is removed
+ * first, never followed — not even a symlink planted there) at 0600. The
+ * directory fsync is what makes the RENAME survive a power cut: without it a
+ * checkpoint the executor reported (persist_config done, the seed's intent) can
+ * come back as an older version, and `--abort` would decide from it (RCX-238;
+ * gate: install_run_checkpoint_durability_native).
  */
 export function writeFileAtomic(path: string, text: string): void {
 	const tmp = `${path}.tmp.${process.pid}`;
@@ -447,6 +453,7 @@ export function writeFileAtomic(path: string, text: string): void {
 		closeSync(fd);
 	}
 	renameSync(tmp, path);
+	fsyncDirectory(dirname(path));
 }
 
 export function writePlanFile(plan: PlanFile, dir: string): void {

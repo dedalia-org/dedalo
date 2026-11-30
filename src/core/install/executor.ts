@@ -832,6 +832,26 @@ function touchedDatabase(state: InstallState): boolean {
 }
 
 /**
+ * Has this install touched the database — by its record, OR by the database's
+ * own stamp? The record is a checkpoint a power cut can roll back (an older
+ * state.json, or none): the stamp is the authority the seed step itself uses.
+ * A database carrying THIS install's stamp is touched whatever the checkpoint
+ * says — the seed's intent is recorded so its undo (the reset) runs, behind
+ * --confirm-database (RCX-238; gate: install_run_checkpoint_durability_native).
+ */
+async function databaseTouched(ctx: RunContext, state: InstallState): Promise<boolean> {
+	if (touchedDatabase(state)) return true;
+	const target = await ctx.host.inspectDatabase();
+	if (!target.reachable || target.installStamp !== state.install_id) return false;
+	warnLine(
+		ctx,
+		"  ⚠ the run record says the seed never started, but the database carries this install's stamp — treating it as seeded",
+	);
+	state.created.seed_started = true;
+	return true;
+}
+
+/**
  * An abort that never reached the seed still takes the server-side lock when
  * the database answers (a live run of the same install on another host holds
  * it); an unreachable server cannot hold it, so the abort proceeds, warned.
@@ -891,7 +911,7 @@ async function assertAbortable(
 		await assertUnservedSeal(ctx, plan, state);
 	}
 	const db = String(plan.answers.db_database ?? '');
-	if (!touchedDatabase(state)) return lockUntouchedDatabase(ctx, db);
+	if (!(await databaseTouched(ctx, state))) return lockUntouchedDatabase(ctx, db);
 	refuseIf(
 		ctx.request.confirmDatabase !== db,
 		'install.invalid_input',
