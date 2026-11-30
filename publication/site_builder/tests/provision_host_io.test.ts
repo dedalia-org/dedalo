@@ -22,11 +22,12 @@
  */
 
 import { describe, test, expect, afterEach } from 'bun:test';
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, fstatSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { SCRATCH_ROOT } from './fixtures/instance';
 import * as applyModule from '../src/provision/apply';
-import { hostIo } from '../src/provision/apply';
+import { chmodNoFollow, hostIo, writeFileAtomic } from '../src/provision/apply';
+import { renamePinned } from '../src/provision/pinned_path';
 
 /** This gate's own corner, outside every root, so no reset walks over it. */
 const GATE_DIR = join(SCRATCH_ROOT, 'host_io_gate');
@@ -215,6 +216,290 @@ describe('the password hash is the one a museum web server will actually read', 
     expect(io.hashPassword('same')).not.toBe(io.hashPassword('same'));
     // two cost-12 hashes: same reasoning as above
   }, 30000);
+});
+
+/**
+ * RCX-113, THE RESIDUAL — ROOT REACHES THE DIRECTORY IT WRITES IN PINNED (src/provision/pinned_path.ts).
+ *
+ * Closing the final component left every component above it resolved by path: the owner of an
+ * INTERMEDIATE directory plants (or swaps in) a link, and root's mkdir -p / chown / rename /
+ * symlink / write / chmod / unlink lands wherever it points. Every row here plants the link at an
+ * intermediate component and asserts two things: the door REFUSES, and nothing outside the tree
+ * was touched. This suite is not root, so the scratch tree is "not root's alone" exactly as a
+ * daemon-owned root is on a host — the default law (only a link in a root-only directory is
+ * followed) refuses it without any test seam.
+ */
+describe('RCX-113 residual: an intermediate component is never walked by path', () => {
+  const SECRET = 'root:$6$a-credential-root-must-keep\n';
+  // Numeric, on purpose: `chown` takes ids, and a CI container's uid has no passwd entry to name.
+  const ME = String(process.getuid?.() ?? 0);
+  const MY_GROUP = String(process.getgid?.() ?? 0);
+  const REFUSAL = /symbolic link in a directory that is not root's alone/;
+
+  /**
+   * <gate>/tree/real/…      the daemon-owned tree root is asked to work in
+   * <gate>/outside/shadow   what must never be touched (0600), and <gate>/outside/b/ (a landing spot)
+   * <gate>/tree/mid         → <gate>/outside   THE PLANT, at an intermediate component
+   */
+  function scene(): { tree: string; outside: string; shadow: string; mid: string } {
+    const base = realpathSync(dir());
+    const tree = join(base, 'tree');
+    const outside = join(base, 'outside');
+    mkdirSync(join(tree, 'real', 'b'), { recursive: true });
+    mkdirSync(join(outside, 'b'), { recursive: true });
+    const shadow = join(outside, 'shadow');
+    writeFileSync(shadow, SECRET, { mode: 0o600 });
+    chmodSync(shadow, 0o600);
+    const mid = join(tree, 'mid');
+    symlinkSync(outside, mid);
+    return { tree, outside, shadow, mid };
+  }
+
+  /** Everything under `outside`, as names + bytes/modes: the "nothing was touched" witness. */
+  function snapshot(root: string): string {
+    const rows: string[] = [];
+    const visit = (path: string): void => {
+      const entry = lstatSync(path);
+      rows.push(`${path.slice(root.length)} ${entry.mode.toString(8)} ${entry.isFile() ? readFileSync(path, 'utf8') : ''}`);
+      if (entry.isDirectory()) for (const name of readdirSync(path).sort()) visit(join(path, name));
+    };
+    visit(root);
+    return rows.join('\n');
+  }
+
+  test('mkdir -p through a planted link is refused; nothing is created behind it', () => {
+    const { outside, mid } = scene();
+    const before = snapshot(outside);
+    expect(() => hostIo().mkdir(join(mid, 'new', 'deep'))).toThrow(REFUSAL);
+    expect(() => hostIo().mkdir(join(mid, 'b', 'deeper'))).toThrow(REFUSAL);
+    expect(snapshot(outside)).toBe(before);
+  });
+
+  test('write, chmod and unlink through a planted link are refused; the file behind it keeps bytes, mode and existence', () => {
+    const { outside, mid } = scene();
+    const before = snapshot(outside);
+    expect(() => hostIo().writeFile(join(mid, 'shadow'), 'owned\n', 0o644)).toThrow(REFUSAL);
+    expect(() => hostIo().writeFile(join(mid, 'b', 'new-file'), 'owned\n', 0o644)).toThrow(REFUSAL);
+    expect(() => hostIo().chmod(join(mid, 'shadow'), 0o666)).toThrow(REFUSAL);
+    expect(() => hostIo().unlink(join(mid, 'shadow'))).toThrow(REFUSAL);
+    expect(snapshot(outside)).toBe(before);
+  });
+
+  test('chown through a planted link is refused before any chown runs', () => {
+    // Not root: a chown to ourselves SUCCEEDS on the unfixed door (and changes nothing a test
+    // can see), so the refusal itself is the outcome — the walk stops before the child is spawned.
+    const { mid } = scene();
+    expect(() => hostIo().chown(join(mid, 'shadow'), ME, MY_GROUP)).toThrow(REFUSAL);
+    expect(() => hostIo().chown(join(mid, 'b'), ME, MY_GROUP)).toThrow(REFUSAL);
+  });
+
+  test('symlink through a planted link is refused; no link appears behind it', () => {
+    const { outside, mid } = scene();
+    const before = snapshot(outside);
+    expect(() => hostIo().symlink(join(mid, 'planted'), '/etc')).toThrow(REFUSAL);
+    expect(snapshot(outside)).toBe(before);
+  });
+
+  test('rename is refused when EITHER side runs through a planted link; nothing moves', () => {
+    const { tree, outside, mid } = scene();
+    const mine = join(tree, 'real', 'mine');
+    writeFileSync(mine, 'mine\n');
+    const before = snapshot(outside);
+    // into the outside tree
+    expect(() => hostIo().rename(mine, join(mid, 'moved'))).toThrow(REFUSAL);
+    expect(() => hostIo().rename(mine, join(mid, 'b', 'moved'))).toThrow(REFUSAL);
+    // out of it (root would hand the daemon a root file)
+    expect(() => hostIo().rename(join(mid, 'shadow'), join(tree, 'real', 'stolen'))).toThrow(REFUSAL);
+    expect(snapshot(outside)).toBe(before);
+    expect(readFileSync(mine, 'utf8')).toBe('mine\n');
+    expect(existsSync(join(tree, 'real', 'stolen'))).toBe(false);
+  });
+
+  test('THE SWAP AFTER THE PIN: a directory replaced by a link once root holds it changes nothing — the work lands in the directory pinned', () => {
+    // The race, driven: the moment the parent is pinned, its ancestor `a` is renamed away and a
+    // link to the outside tree takes its name. A path would now resolve to outside/b/…
+    // The first four doors CREATE `made`; the last four act on one that exists — and a twin of it
+    // stands behind the link (outside/b/made), which is what a path would reach.
+    const creating = ['writeFile', 'mkdir', 'symlink', 'rename'] as const;
+    const existing = ['renameWithin', 'chown', 'chmod', 'unlink'] as const;
+    for (const door of [...creating, ...existing]) {
+      const { tree, outside } = scene();
+      mkdirSync(join(tree, 'a', 'b'), { recursive: true });
+      writeFileSync(join(tree, 'real', 'source'), 'payload\n');
+      const path = join(tree, 'a', 'b', 'made');
+      const acts = (existing as readonly string[]).includes(door);
+      if (acts) {
+        writeFileSync(join(tree, 'a', 'b', door === 'renameWithin' ? 'source' : 'made'), 'payload\n', { mode: 0o600 });
+        if (door !== 'chown') writeFileSync(join(outside, 'b', door === 'renameWithin' ? 'source' : 'made'), 'twin\n', { mode: 0o600 });
+      }
+      const before = snapshot(outside);
+      let swaps = 0;
+      const io = hostIo({
+        onPinned: () => {
+          if (swaps++ > 0) return;
+          renameSync(join(tree, 'a'), join(tree, 'a.away'));
+          symlinkSync(outside, join(tree, 'a'));
+        },
+      });
+      if (door === 'writeFile') io.writeFile(path, 'payload\n', 0o600);
+      if (door === 'mkdir') io.mkdir(path);
+      if (door === 'symlink') io.symlink(path, '/somewhere');
+      if (door === 'rename') io.rename(join(tree, 'real', 'source'), path);
+      if (door === 'renameWithin') io.rename(join(tree, 'a', 'b', 'source'), path);
+      // By path this chown would name outside/b/made, which does not exist, and fail.
+      if (door === 'chown') io.chown(path, ME, MY_GROUP);
+      if (door === 'chmod') io.chmod(path, 0o640);
+      if (door === 'unlink') io.unlink(path);
+      expect(swaps, door).toBeGreaterThan(0);
+      expect(snapshot(outside), door).toBe(before);
+      const landed = join(tree, 'a.away', 'b', 'made');
+      if (door === 'unlink') expect(existsSync(landed), door).toBe(false);
+      else expect(lstatSync(landed), door).toBeDefined();
+      if (door === 'chmod') expect(lstatSync(landed).mode & 0o7777).toBe(0o640);
+      rmSync(GATE_DIR, { recursive: true, force: true });
+    }
+  });
+
+  test('THE SWAP WHILE ENTERING: a component replaced by a link between its open and the move into it is refused — nothing is done there', () => {
+    // `open(name, O_NOFOLLOW)` saw a real directory; the instant before `chdir(name)` it becomes a
+    // link. The process would now stand in outside/b: the dev+ino proof is what says it does not.
+    for (const door of ['writeFile', 'mkdir', 'symlink', 'chown', 'rename'] as const) {
+      const { tree, outside } = scene();
+      mkdirSync(join(tree, 'a', 'b'), { recursive: true });
+      writeFileSync(join(tree, 'real', 'source'), 'payload\n');
+      writeFileSync(join(outside, 'b', 'target'), 'twin\n', { mode: 0o600 });
+      const before = snapshot(outside);
+      let swaps = 0;
+      const io = hostIo({
+        onEntering: name => {
+          if (name !== 'b' || swaps++ > 0) return;
+          renameSync(join(tree, 'a', 'b'), join(tree, 'a', 'b.away'));
+          symlinkSync(join(outside, 'b'), join(tree, 'a', 'b'));
+        },
+      });
+      const cwd = process.cwd();
+      const path = join(tree, 'a', 'b', door === 'chown' ? 'target' : 'made');
+      const act = (): void => {
+        if (door === 'writeFile') io.writeFile(path, 'payload\n', 0o600);
+        if (door === 'mkdir') io.mkdir(join(path, 'deeper'));
+        if (door === 'symlink') io.symlink(path, '/somewhere');
+        if (door === 'chown') io.chown(path, ME, MY_GROUP);
+        if (door === 'rename') io.rename(join(tree, 'real', 'source'), path);
+      };
+      expect(act, door).toThrow(/was replaced while it was being entered/);
+      expect(swaps, door).toBe(1);
+      expect(snapshot(outside), door).toBe(before);
+      expect(process.cwd(), door).toBe(cwd);
+      rmSync(GATE_DIR, { recursive: true, force: true });
+    }
+  });
+
+  test("a link only ROOT could have placed is followed — and one in a group-writable directory is not", () => {
+    // The trusted owner is injected (this suite's uid stands for root): `/srv -> /mnt/data/srv`.
+    const { tree, outside, mid } = scene();
+    const me = process.getuid?.() ?? -1;
+    chmodSync(tree, 0o755);
+    hostIo({ trustedUid: me }).mkdir(join(mid, 'via-absolute-link'));
+    expect(lstatSync(join(outside, 'via-absolute-link')).isDirectory()).toBe(true);
+    symlinkSync('../outside/b', join(tree, 'relative'));
+    hostIo({ trustedUid: me }).writeFile(join(tree, 'relative', 'f'), 'x\n', 0o600);
+    expect(readFileSync(join(outside, 'b', 'f'), 'utf8')).toBe('x\n');
+    // Same link, same owner — but now the group may write the directory holding it.
+    chmodSync(tree, 0o775);
+    expect(() => hostIo({ trustedUid: me }).mkdir(join(mid, 'never'))).toThrow(REFUSAL);
+    expect(existsSync(join(outside, 'never'))).toBe(false);
+    // A loop of trusted links ends as a refusal, not a hang.
+    chmodSync(tree, 0o755);
+    symlinkSync(join(tree, 'loop-b'), join(tree, 'loop-a'));
+    symlinkSync(join(tree, 'loop-a'), join(tree, 'loop-b'));
+    expect(() => hostIo({ trustedUid: me }).mkdir(join(tree, 'loop-a', 'x'))).toThrow(/too many symbolic links/);
+  });
+
+  test('the doors still do their job in a real tree, and the working directory is put back — after a refusal too', () => {
+    const { tree, mid } = scene();
+    const cwd = process.cwd();
+    const io = hostIo();
+    io.mkdir(join(tree, 'real', 'x', 'y', 'z'));
+    io.mkdir(join(tree, 'real', 'x', 'y', 'z')); // mkdir -p: an existing directory is fine
+    expect(lstatSync(join(tree, 'real', 'x', 'y', 'z')).isDirectory()).toBe(true);
+    io.writeFile(join(tree, 'real', 'x', 'file'), 'body\n', 0o640);
+    io.chown(join(tree, 'real', 'x', 'file'), ME, MY_GROUP);
+    io.rename(join(tree, 'real', 'x', 'file'), join(tree, 'real', 'x', 'y', 'file')); // across directories
+    io.rename(join(tree, 'real', 'x', 'y', 'file'), join(tree, 'real', 'x', 'y', 'renamed')); // within one
+    expect(readFileSync(join(tree, 'real', 'x', 'y', 'renamed'), 'utf8')).toBe('body\n');
+    io.symlink(join(tree, 'real', 'x', 'link'), '/a/target');
+    io.chown(join(tree, 'real', 'x', 'link'), ME, MY_GROUP); // the LINK: -h, a dangling target is no error
+    io.unlink(join(tree, 'real', 'x', 'y', 'renamed'));
+    expect(existsSync(join(tree, 'real', 'x', 'y', 'renamed'))).toBe(false);
+    expect(() => io.mkdir(join(mid, 'x'))).toThrow(REFUSAL);
+    expect(() => io.writeFile(join(tree, 'real', 'absent', 'f'), 'x', 0o600)).toThrow(/does not exist/);
+    // A FILE at an intermediate component is a refusal too, and so is a relative path.
+    expect(() => io.mkdir(join(tree, 'real', 'x', 'link', 'under'))).toThrow(REFUSAL);
+    writeFileSync(join(tree, 'real', 'a-file'), 'x');
+    expect(() => io.mkdir(join(tree, 'real', 'a-file', 'under'))).toThrow(/not a directory/);
+    expect(() => io.mkdir('relative/path')).toThrow(/absolute/);
+    expect(process.cwd()).toBe(cwd);
+  });
+
+  // No /proc/self/fd here (macOS): a LINUX host in that state is refused, never downgraded to
+  // the by-path fallback. On Linux /proc is there and this cannot be staged.
+  test.if(!existsSync('/proc/self/fd'))('a rename across directories on Linux without /proc/self/fd is refused', () => {
+    const { tree } = scene();
+    writeFileSync(join(tree, 'real', 'source'), 'x');
+    expect(() => renamePinned(join(tree, 'real', 'source'), join(tree, 'real', 'b', 'dest'), {}, 'linux')).toThrow(/\/proc\/self\/fd is not available/);
+    expect(existsSync(join(tree, 'real', 'source'))).toBe(true);
+    renamePinned(join(tree, 'real', 'source'), join(tree, 'real', 'same-dir'), {}, 'linux'); // one directory: no handle needed
+    expect(existsSync(join(tree, 'real', 'same-dir'))).toBe(true);
+  });
+});
+
+describe('the writer is durable, and chmod says what really happened', () => {
+  test('the bytes are fsynced BEFORE the rename, the directory after it', () => {
+    const path = join(realpathSync(dir()), 'unit.service');
+    const seen: string[] = [];
+    writeFileAtomic(path, '[Unit]\n', 0o644, undefined, fd => {
+      const entry = fstatSync(fd);
+      if (entry.isFile()) seen.push(`file size=${entry.size} renamed=${existsSync(path)}`);
+      else if (entry.isDirectory()) seen.push(`dir ino-is-parent=${entry.ino === statSync(dir()).ino} renamed=${existsSync(path)}`);
+    });
+    expect(seen).toEqual(['file size=7 renamed=false', 'dir ino-is-parent=true renamed=true']);
+    // Through the door too (the pinned parent is `.`), and a failed data fsync fails the write
+    // and leaves neither the name nor a temporary.
+    hostIo().writeFile(path, 'again\n', 0o644);
+    expect(readFileSync(path, 'utf8')).toBe('again\n');
+    const other = join(realpathSync(dir()), 'never.service');
+    expect(() =>
+      writeFileAtomic(other, 'x', 0o644, undefined, () => {
+        throw new Error('EIO');
+      }),
+    ).toThrow('EIO');
+    expect(readdirSync(dir()).sort()).toEqual(['unit.service']);
+  });
+
+  test('a path that is GONE is reported as gone — only a link is called a link', () => {
+    const missing = join(dir(), 'gone');
+    let message = '';
+    try {
+      chmodNoFollow(missing, 0o644);
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message).toContain('ENOENT');
+    expect(message).not.toMatch(/symlink|link/i);
+    const link = join(dir(), 'a-link');
+    symlinkSync(missing, link);
+    expect(() => chmodNoFollow(link, 0o644)).toThrow(/symlink/);
+  });
+
+  const HAS_MKFIFO = Bun.which('mkfifo') !== null;
+  test.if(HAS_MKFIFO)('a FIFO is refused at once — never opened blocking, never chmodded', () => {
+    const fifo = join(dir(), 'a-fifo');
+    expect(Bun.spawnSync(['mkfifo', '-m', '600', fifo]).exitCode).toBe(0);
+    const started = Date.now();
+    expect(() => hostIo().chmod(fifo, 0o666)).toThrow(/neither a regular file nor a directory/);
+    expect(Date.now() - started).toBeLessThan(2000);
+    expect(lstatSync(fifo).mode & 0o7777).toBe(0o600);
+  });
 });
 
 describe('the rest of the seam', () => {

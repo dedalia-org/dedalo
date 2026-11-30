@@ -56,6 +56,7 @@ import {
   existsSync,
   fchmodSync,
   fstatSync,
+  fsyncSync,
   lstatSync,
   mkdirSync,
   openSync,
@@ -76,6 +77,7 @@ import { type AgentLedger, ledgerAllOrdinals, ledgerOrdinals, parseAgentLedger }
 import { INSTANCE_MARKER, type InstanceLayout, type InstanceManifest } from './layout';
 import { renderAll } from './render';
 import { SHIM_RELATIVE } from './render/agent_units';
+import { inPinnedParent, mkdirPinned, type PinOptions, renamePinned } from './pinned_path';
 import { retiredName } from './remove';
 import {
   changesTheHost,
@@ -1063,16 +1065,27 @@ export function temporaryNameFor(path: string): string {
  * followed) plus `chmod` on the PATH: a link planted at the predictable name made root truncate
  * and re-mode whatever it pointed at — /etc/shadow, a sudoers file. The mode is set on the
  * HANDLE (`fchmod`: creation honours the umask), the bytes go through the handle, and only then
- * is the name renamed over `path`. What the owner of the directory can still do after the
+ * is the name renamed over `path` — after an fsync of the handle, and followed by one of the
+ * directory, so neither an empty file nor a missing entry survives a power cut. What the owner of the directory can still do after the
  * exclusive create — unlink or swap OUR temporary — moves names inside a directory that is
  * theirs anyway; no byte and no mode of root's ever lands outside the inode root created.
  */
-export function writeFileAtomic(path: string, body: string, mode: number, temporary: string = temporaryNameFor(path)): void {
+export function writeFileAtomic(
+  path: string,
+  body: string,
+  mode: number,
+  temporary: string = temporaryNameFor(path),
+  sync: (fd: number) => void = fsyncSync,
+): void {
   const fd = openSync(temporary, FS.O_WRONLY | FS.O_CREAT | FS.O_EXCL | FS.O_NOFOLLOW, mode);
   try {
     try {
       fchmodSync(fd, mode);
       writeFileSync(fd, body, { encoding: 'utf8' });
+      // The bytes reach the disk BEFORE the name does: a rename journalled ahead of its data
+      // is, after a power cut, the final name over an empty file — a vhost or a unit that is
+      // a syntax error at the next boot. A failed fsync fails the write (the temp is removed).
+      sync(fd);
     } finally {
       closeSync(fd);
     }
@@ -1085,6 +1098,30 @@ export function writeFileAtomic(path: string, body: string, mode: number, tempor
     }
     throw error;
   }
+  syncDirectoryOf(path, sync);
+}
+
+/**
+ * fsync the DIRECTORY a rename just changed, so the new entry survives a power cut with the
+ * bytes the file's own fsync forced. Best-effort durability, never a correctness condition: the
+ * file is already in place, so a directory that cannot be opened (`O_NOFOLLOW`: never through a
+ * link) or a filesystem that refuses a directory fsync is skipped. Under `hostIo` the path is a
+ * bare name and `.` is the PINNED parent.
+ */
+function syncDirectoryOf(path: string, sync: (fd: number) => void): void {
+  let fd: number;
+  try {
+    fd = openSync(dirname(path), FS.O_RDONLY | FS.O_DIRECTORY | FS.O_NOFOLLOW);
+  } catch {
+    return;
+  }
+  try {
+    sync(fd);
+  } catch {
+    // some filesystems refuse fsync on a directory handle
+  } finally {
+    closeSync(fd);
+  }
 }
 
 /**
@@ -1095,21 +1132,26 @@ export function writeFileAtomic(path: string, body: string, mode: number, tempor
  * HANDLE, and the mode is set on that handle. `O_NONBLOCK`: a FIFO planted there opens at once
  * and is then refused, instead of hanging the root CLI.
  */
-export function chmodNoFollow(path: string, mode: number): void {
+export function chmodNoFollow(path: string, mode: number, shown: string = path): void {
   let fd: number;
   try {
     fd = openSync(path, FS.O_RDONLY | FS.O_NOFOLLOW | FS.O_NONBLOCK);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code ?? 'error';
-    throw new Error(
-      `apply: chmod '${path}' refused (${code}): it is a symlink, or cannot be opened without following one. ` +
-        'A mode is only ever set on the file or directory that is really there.',
-    );
+    // ELOOP is what O_NOFOLLOW answers for a link (EMLINK on some BSDs). Anything else — a path
+    // that is gone, a table of handles that is full, a permission — is said as what it is.
+    if (code === 'ELOOP' || code === 'EMLINK') {
+      throw new Error(
+        `apply: chmod '${shown}' refused (${code}): it is a symlink. ` +
+          'A mode is only ever set on the file or directory that is really there.',
+      );
+    }
+    throw new Error(`apply: chmod '${shown}' failed (${code}): it could not be opened.`);
   }
   try {
     const entry = fstatSync(fd);
     if (!entry.isFile() && !entry.isDirectory()) {
-      throw new Error(`apply: chmod '${path}' refused: it is neither a regular file nor a directory.`);
+      throw new Error(`apply: chmod '${shown}' refused: it is neither a regular file nor a directory.`);
     }
     fchmodSync(fd, mode);
   } finally {
@@ -1117,13 +1159,20 @@ export function chmodNoFollow(path: string, mode: number): void {
   }
 }
 
-/** Everything here is the boring implementation; the decisions are all in `apply`. */
-export function hostIo(): ProvisionIo {
+/**
+ * Everything here is the boring implementation; the decisions are all in `apply`.
+ *
+ * EVERY MUTATING DOOR REACHES ITS DIRECTORY PINNED (./pinned_path.ts, RCX-113): the parent is
+ * walked from `/` one real directory at a time and the operation uses the bare name inside it —
+ * a link the owner of an intermediate directory plants or swaps in is a refusal, never a detour.
+ * `pin` is for gates (PinOptions); production passes nothing.
+ */
+export function hostIo(pin: PinOptions = {}): ProvisionIo {
   return {
     stat: factsOf,
     readFile: readRegularFile,
     mkdir(path: string): void {
-      mkdirSync(path, { recursive: true });
+      mkdirPinned(path, pin);
     },
     /**
      * WRITE SOMEWHERE ELSE, THEN RENAME. A vhost is read by a running web server and a unit
@@ -1133,33 +1182,47 @@ export function hostIo(): ProvisionIo {
      * never readable through a wider mode than §3 allows, not even briefly.
      */
     writeFile(path: string, body: string, mode: number): void {
-      writeFileAtomic(path, body, mode);
+      inPinnedParent(path, name => writeFileAtomic(name, body, mode), pin);
     },
     symlink(path: string, target: string): void {
-      symlinkSync(target, path);
+      inPinnedParent(path, name => symlinkSync(target, name), pin);
     },
     chown(path: string, owner: string, group: string): void {
       // Through `chown -h`, with the NAMES: the action carries 'www-data', and resolving
       // that to a number here would be a second place in the subsystem deciding what a group
-      // name means. `-h` keeps a served link's ownership off the release it points at.
-      const result = spawnSync('chown', ['-h', `${owner}:${group}`, path], { encoding: 'utf8' });
-      if (result.status !== 0) {
-        throw new Error(
-          `apply: chown -h ${owner}:${group} '${path}' failed (${result.status ?? 'not run'}): ` +
-            `${firstLines(result.stderr ?? '')}`,
-        );
-      }
+      // name means. `-h` keeps a served link's ownership off the release it points at. The
+      // child inherits the PINNED working directory and is handed the bare name (`./`: a name
+      // is never read as an option).
+      inPinnedParent(
+        path,
+        name => {
+          const result = spawnSync('chown', ['-h', `${owner}:${group}`, `./${name}`], { encoding: 'utf8' });
+          if (result.status !== 0) {
+            throw new Error(
+              `apply: chown -h ${owner}:${group} '${path}' failed (${result.status ?? 'not run'}): ` +
+                `${firstLines(result.stderr ?? '')}`,
+            );
+          }
+        },
+        pin,
+      );
     },
     chmod(path: string, mode: number): void {
-      chmodNoFollow(path, mode);
+      inPinnedParent(path, name => chmodNoFollow(name, mode, path), pin);
     },
     rename(from: string, to: string): void {
-      renameSync(from, to);
+      renamePinned(from, to, pin);
     },
     unlink(path: string): void {
       // lstat first: never through a link (the plan names a file this provisioner wrote).
-      if (lstatSync(path).isSymbolicLink()) throw new Error(`apply: '${path}' is a symlink; refusing to unlink through it`);
-      unlinkSync(path);
+      inPinnedParent(
+        path,
+        name => {
+          if (lstatSync(name).isSymbolicLink()) throw new Error(`apply: '${path}' is a symlink; refusing to unlink through it`);
+          unlinkSync(name);
+        },
+        pin,
+      );
     },
     exec(argv: readonly string[]): ExecResult {
       const [command, ...args] = argv;
