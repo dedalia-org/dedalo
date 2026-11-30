@@ -64,6 +64,7 @@ import {
 	realpathSync,
 	rmSync,
 	symlinkSync,
+	truncateSync,
 	writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -221,6 +222,15 @@ const quarantined = (root: string): string[] => {
 const atPinnedSize = (bytes: string, size: number): string => {
 	expect(Buffer.byteLength(bytes)).toBeLessThanOrEqual(size);
 	return bytes.padEnd(size, ' ');
+};
+/**
+ * The same for a GIGABYTE pin: the poisoned prefix, then a SPARSE extension to
+ * the exact pinned length (no disk blocks; the hash still reads every byte).
+ */
+const plantAtPinnedSize = (target: string, prefix: string, size: number): void => {
+	mkdirSync(dirname(target), { recursive: true });
+	writeFileSync(target, prefix);
+	truncateSync(target, size);
 };
 const download = (pins: PinTable, storeDir = store) =>
 	downloadModel(MODEL, DIARIZATION.dtype, {
@@ -484,21 +494,49 @@ describe('(d) the serving door re-verifies what it is about to serve', () => {
 	// `<org>/<name>` + `onnx/file` (the pin). A pin pass restricted to the
 	// deepest split served poisoned catalog weights with every top-level leg
 	// green (refuted 2026-09-04, review of P1-25).
-	const nestedCatalogPin = (): { catalogId: string; file: string; sha256: string } => {
+	const nestedCatalogPin = (): {
+		catalogId: string;
+		file: string;
+		sha256: string;
+		size: number;
+	} => {
 		for (const [catalogId, pin] of Object.entries(readPinTable().models)) {
 			const file = Object.keys(pin.files).find((name) => name.includes('/'));
-			if (file !== undefined) return { catalogId, file, sha256: pin.files[file]!.sha256 };
+			if (file !== undefined) {
+				const { sha256: digest, size } = pin.files[file]!;
+				return { catalogId, file, sha256: digest, size };
+			}
 		}
 		throw new Error('the pin table pins no nested file — the census below cannot run');
 	};
 
-	test("poisoned bytes under a catalog id's NESTED pinned weight are refused by the pin", async () => {
-		const { catalogId, file, sha256: pinned } = nestedCatalogPin();
+	test("poisoned bytes AT the pinned size under a catalog id's NESTED weight → 404, quarantined", async () => {
+		const { catalogId, file, sha256: pinned, size } = nestedCatalogPin();
 		expect(file.split('/').length).toBeGreaterThan(1);
 		const target = join(store, catalogId, file);
-		mkdirSync(dirname(target), { recursive: true });
-		writeFileSync(target, 'POISONED-WEIGHTS');
+		plantAtPinnedSize(target, 'POISONED-WEIGHTS', size);
 		expect(existsSync(join(store, catalogId, MANIFEST_FILE))).toBe(false);
+		const known = knownDigestFor(join(catalogId, ...file.split('/')));
+		expect(known?.source).toBe('pin');
+		expect(known?.modelId).toBe(catalogId);
+		expect(known?.file).toBe(file);
+		expect(known?.sha256).toBe(pinned);
+		expect(known?.size).toBe(size);
+
+		const path = `${AI_MODEL_URL_PREFIX}${catalogId}/${file}`;
+		const response = await serveModelRequest(path, new Request(`http://localhost${path}`), true);
+		expect(response?.status).toBe(404);
+		// The digest judged it: moved aside as evidence, the name now absent.
+		expect(existsSync(target)).toBe(false);
+		expect(quarantined(store).some((name) => name.startsWith(join(catalogId, file)))).toBe(true);
+	});
+
+	test('RCX-159: a nested weight SHORTER than its pin is still arriving — 404, left in place', async () => {
+		const { catalogId, file, sha256: pinned } = nestedCatalogPin();
+		const target = join(store, catalogId, file);
+		const before = quarantined(store).length;
+		mkdirSync(dirname(target), { recursive: true });
+		writeFileSync(target, 'PARTIAL-WEIGHTS');
 		const known = knownDigestFor(join(catalogId, ...file.split('/')));
 		expect(known?.source).toBe('pin');
 		expect(known?.modelId).toBe(catalogId);
@@ -509,27 +547,25 @@ describe('(d) the serving door re-verifies what it is about to serve', () => {
 		const response = await serveModelRequest(path, new Request(`http://localhost${path}`), true);
 		expect(response?.status).toBe(404);
 		// Far shorter than the gigabyte the pin names: refused as STILL ARRIVING
-		// (an rsync, a download) — absent, left in place, not quarantined (RCX-159).
+		// (an rsync, a download) — absent, left in place, not quarantined.
 		expect(existsSync(target)).toBe(true);
-		expect(quarantined(store).some((name) => name.startsWith(join(catalogId, file)))).toBe(false);
+		expect(quarantined(store).length).toBe(before);
+		rmSync(target);
 	});
 
 	test('a manifest planted in the nested directory itself cannot shadow the pin of the weight', async () => {
-		const { catalogId, file, sha256: pinned } = nestedCatalogPin();
+		const { catalogId, file, sha256: pinned, size } = nestedCatalogPin();
 		const dir = dirname(file);
 		const leaf = file.slice(dir.length + 1);
-		const poisoned = 'POISONED-WEIGHTS-2';
 		const target = join(store, catalogId, file);
-		mkdirSync(dirname(target), { recursive: true });
-		writeFileSync(target, poisoned);
-		// The DEEPEST manifest — the one the manifest pass would honour first.
+		plantAtPinnedSize(target, 'POISONED-WEIGHTS-2', size);
+		// The DEEPEST manifest — the one the manifest pass would honour first —
+		// claiming the planted bytes' REAL digest.
 		const shadow = join(store, catalogId, dir, MANIFEST_FILE);
 		writeFileSync(
 			shadow,
 			JSON.stringify({
-				files: {
-					[leaf]: { size: Buffer.byteLength(poisoned), sha256: sha256(poisoned), revision: 'x' },
-				},
+				files: { [leaf]: { size, sha256: await verifiedDigest(target), revision: 'x' } },
 			}),
 		);
 		const known = knownDigestFor(join(catalogId, ...file.split('/')));
@@ -539,7 +575,7 @@ describe('(d) the serving door re-verifies what it is about to serve', () => {
 		const path = `${AI_MODEL_URL_PREFIX}${catalogId}/${file}`;
 		const response = await serveModelRequest(path, new Request(`http://localhost${path}`), true);
 		expect(response?.status).toBe(404);
-		expect(existsSync(target)).toBe(true); // short of the pin: still arriving (RCX-159)
+		expect(existsSync(target)).toBe(false); // judged by the PIN, quarantined
 		rmSync(shadow);
 	});
 
@@ -548,7 +584,7 @@ describe('(d) the serving door re-verifies what it is about to serve', () => {
 	// unverified (review of P1-25, 2026-09-04). The lookup is what is gated —
 	// the filesystem's case behaviour is not the suite's to choose.
 	test('a differently-CASED request for a pinned name is judged by that pin', async () => {
-		const { catalogId, file, sha256: pinned } = nestedCatalogPin();
+		const { catalogId, file, sha256: pinned, size } = nestedCatalogPin();
 		const variant = join(catalogId.toUpperCase(), ...file.split('/')).replace(/\.([a-z]+)$/, (m) =>
 			m.toUpperCase(),
 		);
@@ -560,12 +596,11 @@ describe('(d) the serving door re-verifies what it is about to serve', () => {
 		expect(known?.sha256).toBe(pinned);
 		// Poisoned bytes reached through the variant are refused, whatever the FS.
 		const target = join(store, variant);
-		mkdirSync(dirname(target), { recursive: true });
-		writeFileSync(target, 'POISONED-BY-CASE');
+		plantAtPinnedSize(target, 'POISONED-BY-CASE', size);
 		const path = `${AI_MODEL_URL_PREFIX}${variant}`;
 		const response = await serveModelRequest(path, new Request(`http://localhost${path}`), true);
 		expect(response?.status).toBe(404);
-		expect(existsSync(target)).toBe(true); // short of the pin: still arriving (RCX-159)
+		expect(existsSync(target)).toBe(false); // judged by the pin, quarantined
 	});
 
 	// Positive control for the manifest pass: an UNPINNED model's OWN manifest
