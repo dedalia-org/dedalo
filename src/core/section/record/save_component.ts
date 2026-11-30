@@ -1001,6 +1001,29 @@ function withoutItemId(items: unknown[], targetId: number | string): unknown[] {
 	});
 }
 
+/**
+ * THE ID-LESS UPDATE THAT NAMES A STORED ITEM (item-id law, RCX-155 follow-up):
+ * an `update` with no target id whose VALUE carries the id of an item already
+ * stored in `candidates` addresses that item — it is never appended beside it
+ * as a second item holding one id (law B would refuse that write). The MCP
+ * save door documents exactly this shape (`value: {id, value, lang}`, item_id
+ * only for remove). Null when the value names no stored item: the update
+ * appends, as it always did.
+ */
+function storedIdNamedByValue(change: ChangedDataItem, candidates: readonly unknown[]): unknown {
+	const value = change.value;
+	if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
+	const named = normalizeItemId((value as { id?: unknown }).id ?? null);
+	if (named === null || named === '') return null;
+	const stored = candidates.some(
+		(item) =>
+			item !== null &&
+			typeof item === 'object' &&
+			normalizeItemId((item as { id?: unknown }).id) === named,
+	);
+	return stored ? named : null;
+}
+
 export function applyUpdate(
 	items: unknown[],
 	change: ChangedDataItem,
@@ -1031,6 +1054,7 @@ export function applyUpdate(
 	if (sliceLang === null) {
 		// Non-sliced (relations & non-translatable classes): positional replace
 		// on the full array, first-match stop.
+		if (targetId === null) targetId = storedIdNamedByValue(change, items);
 		if (targetId === null) {
 			// MONOVALUE law (DELIBERATE PHP DIVERGENCE, WC-2026-08-08; the law is
 			// the `monovalue` descriptor facet, isMonovalueModel):
@@ -1086,6 +1110,7 @@ export function applyUpdate(
 		}
 	}
 
+	if (targetId === null) targetId = storedIdNamedByValue(change, slice);
 	let newSlice: unknown[];
 	if (targetId === null) {
 		newSlice = [...slice, change.value];
@@ -1257,10 +1282,7 @@ export async function saveComponentData(givenRequest: SaveRequest): Promise<Save
 	// THE ITEM-ID LAW, leg A (item_id_law.ts; RCX-155): an id the caller names in a
 	// value is a positive integer within ITEM_ID_MAX, or absent — the engine mints
 	// it. Same pre-transaction reasoning: a property of the incoming changes alone.
-	const idRefusal = clientItemIdRefusal(effectiveRequest.changedData);
-	if (idRefusal !== null) {
-		throw itemIdLawError(effectiveRequest, dataModel, idRefusal);
-	}
+	assertClientItemIds(effectiveRequest, dataModel);
 
 	// THE NO-FIELD REFUSAL (fieldlessValueRefusal above; B3 review M2). Same
 	// pre-transaction reasoning, AFTER the shape law (items are objects by then):
@@ -1403,6 +1425,12 @@ function ownedSaveRequest(request: SaveRequest): SaveRequest {
 // ---------------------------------------------------------------------------
 
 /** The item-id law's refusal (item_id_law.ts), the component named. */
+/** Leg A of the item-id law, thrown typed (clientItemIdRefusal). */
+function assertClientItemIds(request: SaveRequest, model: string | null): void {
+	const why = clientItemIdRefusal(request.changedData);
+	if (why !== null) throw itemIdLawError(request, model, why);
+}
+
 function itemIdLawError(request: SaveRequest, model: string | null, why: string): DedaloError {
 	const message = `${model ?? 'unknown model'} '${request.componentTipo}': ${why}`;
 	return new DedaloError('request.invalid_data', {
@@ -1426,8 +1454,9 @@ function assertNoIntroducedDuplicateIds(
 	request: SaveRequest,
 	model: string,
 	stored: readonly unknown[],
-	written: readonly unknown[],
+	written: readonly unknown[] | null,
 ): void {
+	if (written === null) return;
 	const introduced = introducedDuplicateIds(stored, written);
 	if (introduced.length === 0) return;
 	throw itemIdLawError(
@@ -2525,7 +2554,7 @@ async function applySaveComponentData(
 			callerDataframe,
 			componentTipo,
 		);
-		assertNoIntroducedDuplicateIds(request, model, storedValue, merged ?? []);
+		assertNoIntroducedDuplicateIds(request, model, storedValue, merged);
 		await persistRecordKeys(
 			writeTarget,
 			[{ column, key: componentTipo, value: merged }],

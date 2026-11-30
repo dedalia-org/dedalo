@@ -107,6 +107,8 @@ const NON_PRIMITIVE_EXPORTS: Record<string, string> = {
 		'the membership REFUSAL over isInstalledDataLang (review MED-3, 2026-11-22): throws request.invalid_options for a data language the installation does not declare, answers the lang otherwise. Reads config, writes nothing — the save door and change_lang call it BEFORE any write.',
 	ontologyTldRefusal: 'builds a refusal message from an ontology node; writes nothing.',
 	normalizeItemId: 'a value normalizer over an in-memory item; writes nothing.',
+	cloneItemCounters:
+		'the duplicate’s per-component item counters (RCX-309), computed IN MEMORY from the source meta and the copied items/frames; the duplicate primitive persists what it returns. Writes nothing.',
 	getIdFromKey: 'parses an id out of a key string; writes nothing.',
 	applyUpdate: 'the in-memory merge that PRODUCES the value a primitive then persists.',
 	buildModifiedAuditWrites: 'builds the audit column payload; the caller persists it.',

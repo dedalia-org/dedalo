@@ -22,6 +22,10 @@
   - **B.** the value a save writes holds no (`lang`, `id`) pair more often than the stored value
     did → otherwise `request.invalid_data`, rolled back. Translations share ids by design (the
     pair is keyed on `lang`); a duplicate already stored may be re-sent.
+  - an `update` with no target id whose VALUE names an item already stored (same lang slice)
+    addresses that item — replaced, never appended beside it (the MCP `dedalo_save_component`
+    door documents `value: {id, value, lang}` with `item_id` for remove only). A value naming
+    no stored item still appends, as before.
   - `add_new_element`'s link takes its id from the component counter (the save's id safety
     net). The temporal-scratch door, which has no record and no counter, keeps the
     position-local id it always produced.

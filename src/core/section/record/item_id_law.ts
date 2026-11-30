@@ -45,17 +45,23 @@ function isUnnamed(id: unknown): boolean {
 	return id === undefined || id === null || id === '';
 }
 
+/** A PHP-era numeric string read as its number; anything else as given. */
+function numericId(id: unknown): unknown {
+	return typeof id === 'string' && /^\d+$/.test(id) ? Number(id) : id;
+}
+
+function isIntegerInRange(value: number): boolean {
+	return value >= 1 && value <= ITEM_ID_MAX;
+}
+
 /** Why `id` is no item id a caller may name, or null when it is one. */
 export function itemIdRefusalOf(id: unknown): string | null {
 	if (isUnnamed(id)) return null;
-	const numeric = typeof id === 'string' && /^\d+$/.test(id) ? Number(id) : id;
+	const numeric = numericId(id);
 	if (typeof numeric !== 'number' || !Number.isInteger(numeric)) {
 		return `item id ${JSON.stringify(id)} is not an integer`;
 	}
-	if (numeric < 1 || numeric > ITEM_ID_MAX) {
-		return `item id ${numeric} is outside 1..${ITEM_ID_MAX}`;
-	}
-	return null;
+	return isIntegerInRange(numeric) ? null : `item id ${numeric} is outside 1..${ITEM_ID_MAX}`;
 }
 
 function idOfItem(item: unknown): unknown {
@@ -92,7 +98,7 @@ export function clientItemIdRefusal(changedData: readonly ChangedDataItem[]): st
 function pairKey(item: unknown): string | null {
 	const id = idOfItem(item);
 	if (isUnnamed(id)) return null;
-	const numeric = typeof id === 'string' && /^\d+$/.test(id) ? Number(id) : id;
+	const numeric = numericId(id);
 	const lang = (item as { lang?: unknown }).lang;
 	return `${typeof lang === 'string' ? lang : ''}\u0000${String(numeric)}`;
 }

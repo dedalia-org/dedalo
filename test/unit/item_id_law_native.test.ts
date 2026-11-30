@@ -15,6 +15,9 @@
  *      a copied frame pairs to (cloneItemCounters).
  *   E. allocateComponentItemId refuses a counter at the int4 ceiling TYPED,
  *      never Postgres 22003.
+ *   F. An id-less update whose VALUE names a stored item addresses that item
+ *      (the MCP door's documented shape) — replaced, never appended as a
+ *      second item holding one id.
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
@@ -99,7 +102,8 @@ describe('the item-id law', () => {
 		}
 	});
 	afterAll(async () => {
-		for (const id of [...created, HOST, TARGET, OTHER_TARGET]) await cleanScratchRecord(SECTION, id);
+		for (const id of [...created, HOST, TARGET, OTHER_TARGET])
+			await cleanScratchRecord(SECTION, id);
 	});
 
 	test('A. a client id outside 1..ITEM_ID_MAX is refused and the counter does not move', async () => {
@@ -159,7 +163,9 @@ describe('the item-id law', () => {
 		).toBe('request.invalid_data');
 		// relation insert naming the stored link's id
 		expect(
-			await refusal(save(PORTAL, 'lg-nolan', [{ action: 'insert', value: linkTo(1, OTHER_TARGET) }])),
+			await refusal(
+				save(PORTAL, 'lg-nolan', [{ action: 'insert', value: linkTo(1, OTHER_TARGET) }]),
+			),
 		).toBe('request.invalid_data');
 		const after = await stored(TEXT, 'string');
 		expect(after.items.map((item) => item.id)).toEqual([1, 2]);
@@ -236,5 +242,27 @@ describe('the item-id law', () => {
 		expect(await refusal(allocateComponentItemId(TABLE, SECTION, HOST, TEXT))).toBe(
 			'internal.invariant',
 		);
+	});
+
+	test('F. an id-less update whose value names a stored id replaces that item', async () => {
+		await seedHost();
+		const outcome = await save(TEXT, 'lg-spa', [
+			{ action: 'update', id: null, value: { id: 2, lang: 'lg-spa', value: 'DOS' } },
+		]);
+		expect(outcome.ok).toBe(true);
+		const after = await stored(TEXT, 'string');
+		expect(after.items.map((item) => [item.id, (item as { value?: string }).value])).toEqual([
+			[1, 'uno'],
+			[2, 'DOS'],
+		]);
+		// A value naming NO stored item still appends, keeping its id.
+		expect(
+			(
+				await save(TEXT, 'lg-spa', [
+					{ action: 'update', id: null, value: { id: 9, value: 'nueve' } },
+				])
+			).ok,
+		).toBe(true);
+		expect((await stored(TEXT, 'string')).items.map((item) => item.id)).toEqual([1, 2, 9]);
 	});
 });
