@@ -35,6 +35,14 @@ import type { RdfRecordDocument } from '../resolve/rdf_graph_ir.ts';
 export interface WriteBatchResult {
 	written: number;
 	deleted: number;
+	/**
+	 * removeRecords only: ids whose unpublish this call could NOT prove complete
+	 * (their rows are gone but a part of the unpublish — the media markers —
+	 * was not withdrawn). The runner turns them into a run error AND durable
+	 * dd1758 unpublish_pending debt the retry drain re-runs (ruling D7,
+	 * RCX-065): never only a log line.
+	 */
+	unconfirmed?: { sectionIds: (number | string)[]; reason: string };
 }
 
 /**

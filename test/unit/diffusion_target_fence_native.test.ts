@@ -1186,6 +1186,28 @@ describe('DIFF-2 D2 — the retry drains wait for a held target through their RE
 	 */
 	async function drainWaits(sectionId: number, door: () => Promise<unknown>): Promise<void> {
 		await assertTestDatabase('diffusion_target_fence_native D2');
+		// The debt must be REAL (RCX-055 / D7): the drain unpublishes only a record
+		// that no longer belongs in the public tier, so the curator flags it No
+		// first (restored to Yes after — later legs publish it again).
+		await setPublicationFlag(sectionId, 2);
+		try {
+			await owedDrainWaits(sectionId, door);
+		} finally {
+			await setPublicationFlag(sectionId, 1);
+		}
+	}
+
+	/** zzdif6 (the record's publication component) := dd64/<value> (1 yes, 2 no). */
+	async function setPublicationFlag(sectionId: number, value: 1 | 2): Promise<void> {
+		await sql.unsafe(
+			`UPDATE matrix_test
+			 SET relation = jsonb_set(COALESCE(relation, '{}'::jsonb), '{zzdif6}', $3::text::jsonb)
+			 WHERE section_tipo = $1 AND section_id = $2`,
+			[ZZDIF_SECTION, sectionId, JSON.stringify([{ section_tipo: 'dd64', section_id: value }])],
+		);
+	}
+
+	async function owedDrainWaits(sectionId: number, door: () => Promise<unknown>): Promise<void> {
 		const rowId = await logDiffusionActivity({
 			sectionTipo: ZZDIF_SECTION,
 			sectionId,

@@ -1,0 +1,411 @@
+/**
+ * UNPUBLISH FAILS CLOSED — the fault-injection matrix (ruling D7, RC deep audit
+ * 2026-11-29: RCX-055, RCX-062, RCX-065, RCX-200).
+ *
+ * D7: an unpublish that cannot PROVE removal stays PENDING and is retried; it
+ * never reports success. A dd1758 row flips to 'unpublished' only through
+ * settlePendingRow, and only after every proof held:
+ *
+ *   P1  the matrix verdict says the record no longer belongs in the public tier
+ *       (absent / unpublishable) — a record restored or re-flagged publishable is
+ *       SUPERSEDED, never unpublished (RCX-055); a verdict that cannot be read
+ *       touches nothing;
+ *   P2  the row's element still addresses the section — an empty target set is
+ *       TERMINAL (reported), never rotated forever (RCX-200);
+ *   P3  every addressed target confirmed — a DENIED database (errno 1044) proves
+ *       nothing about what is published there and stays pending (RCX-062);
+ *   P4  the verdict still holds AFTER the removal (restored mid-run → superseded).
+ *
+ * And the RUNNER's unpublish (removeRecords) that could not withdraw the media
+ * markers is a run error AND durable dd1758 debt (RCX-065), never a log line.
+ *
+ * Every leg injects ONE failure and asserts the row is not flipped. Situations:
+ * the `zzd` diffusion fixture on the SUITE database, a private dd1758 seam
+ * table, the lane's suite MariaDB, a temp marker store. Writes swept.
+ */
+
+import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import * as nodeFs from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { readEnv } from '../../src/config/env.ts';
+import { insertMatrixRecordWithCounter } from '../../src/core/db/matrix_write.ts';
+import { sql } from '../../src/core/db/postgres.ts';
+import { compileElementPlan } from '../../src/diffusion/plan/compile.ts';
+import { buildVirtualDiffusionTree } from '../../src/diffusion/plan/virtual_tree.ts';
+import { removeOrLedgerDebt } from '../../src/diffusion/runner.ts';
+import {
+	closeAllTargetPools,
+	getTargetPool,
+	type MariadbErrorLike,
+} from '../../src/diffusion/targets/mariadb/db.ts';
+import { executeSqlDeleteTargets } from '../../src/diffusion/targets/mariadb/delete_record.ts';
+import { overrideMediaIndexBaseForTests } from '../../src/diffusion/targets/mediastore/media_index.ts';
+import { mariadbSqlWriter } from '../../src/diffusion/writers/mariadb_sql.ts';
+import { DB_READY } from '../helpers/db_ready.ts';
+import { ensureDiffusionScratchTables } from '../helpers/diffusion_scratch_tables.ts';
+import { requireSuiteMariadb } from '../helpers/suite_mariadb.ts';
+import {
+	countZzdOntology,
+	dropZzdOntology,
+	SQL_ELEMENT_ONE,
+	SQL_SECTION,
+	seedZzdOntology,
+	zzdTargetDatabases,
+} from '../helpers/zzd_diffusion_fixture.ts';
+
+const SCRATCH_ACTIVITY_TABLE = 'dedalo_ts_test_w7_fault';
+const PRELOAD_ACTIVITY_TABLE = process.env.DIFFUSION_ACTIVITY_TABLE;
+process.env.DIFFUSION_ACTIVITY_TABLE = SCRATCH_ACTIVITY_TABLE;
+
+import {
+	countPendingDiffusion,
+	DIFFUSION_ACTION,
+	logDiffusionActivity,
+	RETRY_STAMP_KEY,
+	registerNativeDiffusionSqlDelete,
+	resetNativeDiffusionSqlDeleteForTests,
+	retryPendingDiffusion,
+	type SettleProbes,
+	settlePendingRowForTests,
+} from '../../src/core/diffusion_bridge/diffusion_delete.ts';
+import { getSectionDiffusionTargets } from '../../src/core/diffusion_bridge/diffusion_map.ts';
+import type { MatrixVerdict } from '../../src/core/diffusion_bridge/record_verdict.ts';
+
+const TABLE = 'matrix_test';
+/** The publication component of test3 (its YES locator makes a record publishable). */
+const PUBLICATION_TIPO = 'test92';
+/** An id band no matrix row holds (the record is "deleted"). */
+const ABSENT_ID = 932700;
+/** A database name the suite user holds NO grant on: the server answers errno 1044. */
+const UNGRANTED_DB = 'zzd_w7_never_granted';
+
+const scratchRecords: number[] = [];
+
+interface LedgerRow {
+	section_id: number;
+	action: number | null;
+	misc: Record<string, unknown> | string | null;
+}
+
+async function ledgerRow(
+	rowId: number,
+): Promise<{ action: number | null; stamp: Record<string, unknown> }> {
+	const rows = (await sql.unsafe(
+		`SELECT section_id, (relation->'dd1767'->0->>'diffusion_action')::int AS action, misc
+		 FROM "${SCRATCH_ACTIVITY_TABLE}" WHERE section_tipo = 'dd1758' AND section_id = $1`,
+		[rowId],
+	)) as LedgerRow[];
+	const row = rows[0];
+	if (row === undefined) throw new Error(`ledger row ${rowId} vanished`);
+	const misc = (typeof row.misc === 'string' ? JSON.parse(row.misc) : row.misc) ?? {};
+	return { action: row.action, stamp: (misc[RETRY_STAMP_KEY] as Record<string, unknown>) ?? {} };
+}
+
+/** One pending row for (SQL_SECTION, id) addressed to element zzd1. */
+async function pendingRow(sectionId: number): Promise<{
+	section_id: number;
+	target_section: string;
+	target_id: string;
+	element_section: string;
+	element_id: string;
+}> {
+	const rowId = await logDiffusionActivity({
+		sectionTipo: SQL_SECTION,
+		sectionId,
+		elementTipo: SQL_ELEMENT_ONE,
+		action: DIFFUSION_ACTION.unpublishPending,
+	});
+	return {
+		section_id: rowId,
+		target_section: SQL_SECTION,
+		target_id: String(sectionId),
+		// The dd1766 locator halves of SQL_ELEMENT_ONE (`<tld>1` → `<tld>0` / `1`).
+		element_section: SQL_ELEMENT_ONE.replace(/[0-9]+$/, '0'),
+		element_id: SQL_ELEMENT_ONE.replace(/^[a-z]+/, ''),
+	};
+}
+
+/** An executor that records its calls and answers with `answer`. */
+function executor(answer: 'confirm' | 'deny') {
+	const calls: unknown[] = [];
+	registerNativeDiffusionSqlDelete(async (targets) => {
+		calls.push(targets);
+		return answer === 'confirm'
+			? {
+					deleted: targets.map((target) => `${target.database_name}|${target.table_name}`),
+					errors: [],
+				}
+			: { deleted: [], errors: targets.map((t) => `${t.database_name}|${t.table_name}: 1044`) };
+	});
+	return calls;
+}
+
+function verdictProbe(...answers: (MatrixVerdict | Error)[]): SettleProbes['verdicts'] {
+	let call = 0;
+	return async (_sectionTipo, ids) => {
+		const answer = answers[Math.min(call++, answers.length - 1)] as MatrixVerdict | Error;
+		if (answer instanceof Error) throw answer;
+		return new Map(ids.map((id) => [id, answer]));
+	};
+}
+
+const REAL_TARGETS: SettleProbes['targets'] = getSectionDiffusionTargets;
+
+describe.if(DB_READY)('unpublish fails closed — the fault-injection matrix (D7)', () => {
+	let quiet: ReturnType<typeof spyOn>[] = [];
+
+	beforeAll(async () => {
+		await requireSuiteMariadb(import.meta.path, zzdTargetDatabases());
+		await ensureDiffusionScratchTables();
+		const { preCount } = await seedZzdOntology();
+		expect(preCount).toBe(0);
+	}, 120_000);
+
+	afterEach(() => {
+		resetNativeDiffusionSqlDeleteForTests();
+		for (const spy of quiet.splice(0)) spy.mockRestore();
+	});
+
+	afterAll(async () => {
+		resetNativeDiffusionSqlDeleteForTests();
+		await sql.unsafe(`DELETE FROM "${SCRATCH_ACTIVITY_TABLE}" WHERE section_tipo = 'dd1758'`);
+		for (const id of scratchRecords.splice(0)) {
+			await sql.unsafe(`DELETE FROM "${TABLE}" WHERE section_tipo = $1 AND section_id = $2`, [
+				SQL_SECTION,
+				id,
+			]);
+		}
+		await closeAllTargetPools();
+		await dropZzdOntology();
+		expect(await countZzdOntology()).toBe(0);
+		if (PRELOAD_ACTIVITY_TABLE === undefined) delete process.env.DIFFUSION_ACTIVITY_TABLE;
+		else process.env.DIFFUSION_ACTIVITY_TABLE = PRELOAD_ACTIVITY_TABLE;
+	}, 120_000);
+
+	function silence(): void {
+		quiet = [
+			spyOn(console, 'error').mockImplementation(() => {}),
+			spyOn(console, 'warn').mockImplementation(() => {}),
+		];
+	}
+
+	// --------------------------------------------------------------- P1
+
+	test('P1 REAL DOOR: a deleted record brought back publishable is SUPERSEDED — nothing removed, never "unpublished", off the queue', async () => {
+		const sectionId = await insertMatrixRecordWithCounter(TABLE, SQL_SECTION, {
+			relation: {
+				[PUBLICATION_TIPO]: [
+					{
+						type: 'dd151',
+						section_id: '1',
+						section_tipo: 'dd64',
+						from_component_tipo: PUBLICATION_TIPO,
+					},
+				],
+			},
+		});
+		scratchRecords.push(sectionId);
+		const row = await pendingRow(sectionId);
+		const calls = executor('confirm');
+		const before = await countPendingDiffusion();
+		const drained = await retryPendingDiffusion(1000);
+		expect(drained.retried).toBeGreaterThanOrEqual(1);
+		expect(calls, 'the drain DELETEd the public row of a live, publishable record').toEqual([]);
+		const after = await ledgerRow(row.section_id);
+		expect(after.action).toBe(DIFFUSION_ACTION.unpublishPending); // never 'unpublished'
+		expect(String(after.stamp.superseded)).toContain('publishable again');
+		expect(await countPendingDiffusion()).toBe(before - 1);
+	});
+
+	test('P1 REAL DOOR: the same record restored but NOT publishable still owes its unpublish', async () => {
+		const sectionId = await insertMatrixRecordWithCounter(TABLE, SQL_SECTION, {
+			data: { label: 'w7 fault matrix: unflagged' },
+		});
+		scratchRecords.push(sectionId);
+		const row = await pendingRow(sectionId);
+		const calls = executor('confirm');
+		await retryPendingDiffusion(1000);
+		expect(calls.length).toBe(1);
+		expect((await ledgerRow(row.section_id)).action).toBe(DIFFUSION_ACTION.unpublished);
+	});
+
+	test('P1: a verdict that cannot be read touches nothing — pending, one more attempt', async () => {
+		silence();
+		const row = await pendingRow(ABSENT_ID);
+		const calls = executor('confirm');
+		const settled = await settlePendingRowForTests(row, {
+			verdicts: verdictProbe(new Error('injected: statement timeout')),
+			targets: REAL_TARGETS,
+		});
+		expect(settled).toBe(false);
+		expect(calls).toEqual([]);
+		const after = await ledgerRow(row.section_id);
+		expect(after.action).toBe(DIFFUSION_ACTION.unpublishPending);
+		expect(after.stamp.attempts).toBe(1);
+		expect(after.stamp.terminal).toBeUndefined();
+	});
+
+	// --------------------------------------------------------------- P2
+
+	test('P2: an element that no longer addresses the section is TERMINAL (reported), never rotated', async () => {
+		const row = await pendingRow(ABSENT_ID);
+		const calls = executor('confirm');
+		const settled = await settlePendingRowForTests(row, {
+			verdicts: verdictProbe('absent'),
+			targets: async () => [],
+		});
+		expect(settled).toBe(false);
+		expect(calls).toEqual([]);
+		const after = await ledgerRow(row.section_id);
+		expect(after.action).toBe(DIFFUSION_ACTION.unpublishPending);
+		expect(String(after.stamp.terminal)).toContain(`no longer publishes section '${SQL_SECTION}'`);
+	});
+
+	test('P2: target resolution that throws keeps the row retryable (not terminal)', async () => {
+		silence();
+		const row = await pendingRow(ABSENT_ID);
+		const calls = executor('confirm');
+		await settlePendingRowForTests(row, {
+			verdicts: verdictProbe('absent'),
+			targets: async () => {
+				throw new Error('injected: ontology read failed');
+			},
+		});
+		expect(calls).toEqual([]);
+		const after = await ledgerRow(row.section_id);
+		expect(after.action).toBe(DIFFUSION_ACTION.unpublishPending);
+		expect(after.stamp.terminal).toBeUndefined();
+		expect(after.stamp.attempts).toBe(1);
+	});
+
+	// --------------------------------------------------------------- P3
+
+	test('P3 LIVE: errno 1044 (database access DENIED) is not proof of absence — the target stays pending', async () => {
+		silence();
+		// The leg proves its premise: this name answers 1044 on the lane's server.
+		let errno: number | undefined;
+		try {
+			await getTargetPool(UNGRANTED_DB).unsafe('SELECT 1', []);
+		} catch (error) {
+			errno = (error as MariadbErrorLike).errno;
+		}
+		expect(errno).toBe(1044);
+		const result = await executeSqlDeleteTargets([
+			{ database_name: UNGRANTED_DB, table_name: 'zzd_any', section_ids: [ABSENT_ID] },
+		]);
+		expect(result.deleted, 'a denied database was confirmed "unpublished"').toEqual([]);
+		expect(result.errors).toHaveLength(1);
+	});
+
+	test('P3: an executor that confirms nothing leaves the row pending', async () => {
+		silence();
+		const row = await pendingRow(ABSENT_ID);
+		executor('deny');
+		const settled = await settlePendingRowForTests(row, {
+			verdicts: verdictProbe('absent'),
+			targets: REAL_TARGETS,
+		});
+		expect(settled).toBe(false);
+		expect((await ledgerRow(row.section_id)).action).toBe(DIFFUSION_ACTION.unpublishPending);
+	});
+
+	// --------------------------------------------------------------- P4
+
+	test('P4: restored WHILE the removal ran → superseded, never "unpublished"', async () => {
+		const row = await pendingRow(ABSENT_ID);
+		const calls = executor('confirm');
+		const settled = await settlePendingRowForTests(row, {
+			verdicts: verdictProbe('absent', 'publishable'),
+			targets: REAL_TARGETS,
+		});
+		expect(settled).toBe(true); // done with — but not as an unpublish
+		expect(calls.length).toBe(1);
+		const after = await ledgerRow(row.section_id);
+		expect(after.action).toBe(DIFFUSION_ACTION.unpublishPending);
+		expect(String(after.stamp.superseded)).toContain('while its unpublish ran');
+	});
+
+	test('control: every proof held → flipped to unpublished', async () => {
+		const row = await pendingRow(ABSENT_ID);
+		executor('confirm');
+		const settled = await settlePendingRowForTests(row, {
+			verdicts: verdictProbe('absent'),
+			targets: REAL_TARGETS,
+		});
+		expect(settled).toBe(true);
+		expect((await ledgerRow(row.section_id)).action).toBe(DIFFUSION_ACTION.unpublished);
+	});
+
+	// ------------------------------------------------------- the runner side
+
+	test('RUNNER: removeRecords that cannot withdraw the markers → unconfirmed, a run error AND durable pending debt', async () => {
+		silence();
+		const base = mkdtempSync(join(tmpdir(), 'dedalo_w7_fault_markers_'));
+		overrideMediaIndexBaseForTests(base);
+		const tree = await buildVirtualDiffusionTree(readEnv('DEDALO_DIFFUSION_DOMAIN'));
+		if (tree === null) throw new Error('the zzd domain did not resolve after seed');
+		const plan = await compileElementPlan(SQL_ELEMENT_ONE, { tree });
+		if (plan.target.kind !== 'table') throw new Error(`${SQL_ELEMENT_ONE} is not a table plan`);
+		const section = plan.sections.find((entry) => entry.sectionTipo === SQL_SECTION);
+		if (section === undefined) throw new Error(`no ${SQL_SECTION} section in the plan`);
+		const pool = getTargetPool(plan.target.database);
+		const sectionId = ABSENT_ID + 1;
+		let unlinkSpy: ReturnType<typeof spyOn> | null = null;
+		try {
+			await pool.unsafe(`DROP TABLE IF EXISTS \`${section.tableName}\``, []);
+			const session = await mariadbSqlWriter.open(plan);
+			await session.ensureSchema();
+			await session.writeRows(section, [{ sectionId, lang: 'lg-eng', columns: {} }]);
+			// The fault: the marker store refuses the withdrawal (EACCES).
+			unlinkSpy = spyOn(nodeFs.promises, 'unlink').mockImplementation((async () => {
+				throw Object.assign(new Error('injected EACCES'), { code: 'EACCES' });
+			}) as typeof nodeFs.promises.unlink);
+			const direct = await session.removeRecords(section, [sectionId]);
+			expect(direct.unconfirmed?.sectionIds).toEqual([sectionId]);
+
+			// Through the runner's door: an error line and one pending row.
+			await session.writeRows(section, [{ sectionId, lang: 'lg-eng', columns: {} }]);
+			const errorLines: string[] = [];
+			await removeOrLedgerDebt(session, section, [sectionId], {
+				elementTipo: SQL_ELEMENT_ONE,
+				userId: 77,
+				errorLines,
+			});
+			expect(errorLines).toHaveLength(1);
+			expect(errorLines[0]).toContain('ledgered pending');
+			const owed = (await sql.unsafe(
+				`SELECT count(*)::int AS n FROM "${SCRATCH_ACTIVITY_TABLE}"
+				 WHERE section_tipo = 'dd1758'
+				   AND relation->'dd1763'->0->>'section_id' = $1
+				   AND (relation->'dd1767'->0->>'diffusion_action')::int = $2`,
+				[String(sectionId), DIFFUSION_ACTION.unpublishPending],
+			)) as { n: number }[];
+			expect(owed[0]?.n).toBe(1);
+			await session.close();
+		} finally {
+			unlinkSpy?.mockRestore();
+			overrideMediaIndexBaseForTests(null);
+			rmSync(base, { recursive: true, force: true });
+			await pool.unsafe(`DROP TABLE IF EXISTS \`${section.tableName}\``, []).catch(() => {});
+		}
+	}, 60_000);
+
+	test('RUNNER control: a removal the writer proves complete ledgers nothing', async () => {
+		const errorLines: string[] = [];
+		await removeOrLedgerDebt(
+			{ removeRecords: async () => ({ written: 0, deleted: 1 }) },
+			{ sectionTipo: SQL_SECTION } as Parameters<typeof removeOrLedgerDebt>[1],
+			[ABSENT_ID + 2],
+			{ elementTipo: SQL_ELEMENT_ONE, userId: 77, errorLines },
+		);
+		expect(errorLines).toEqual([]);
+		const owed = (await sql.unsafe(
+			`SELECT count(*)::int AS n FROM "${SCRATCH_ACTIVITY_TABLE}"
+			 WHERE section_tipo = 'dd1758' AND relation->'dd1763'->0->>'section_id' = $1`,
+			[String(ABSENT_ID + 2)],
+		)) as { n: number }[];
+		expect(owed[0]?.n).toBe(0);
+	});
+});

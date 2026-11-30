@@ -4,9 +4,12 @@
  *
  * Replaces the socket hop to the external engine's delete_record action:
  * per-target transactional DELETE (chunked, one transaction — RCD-14) with the oracle's tolerances — a missing
- * table (errno 1146) or missing/denied database (1049/1044) is an idempotent
- * no-op success (the record was never published there), and one target's
- * failure never aborts the rest (per-target isolation).
+ * table (errno 1146) or an unknown database (1049) is an idempotent no-op
+ * success (the record was never published there), and one target's failure
+ * never aborts the rest (per-target isolation). A DENIED database (1044) is
+ * NOT: under per-database grants it also answers an existing database whose
+ * grant was revoked, so it proves nothing — the target stays pending
+ * (RCX-062, ruling D7: an unpublish that cannot prove removal never settles).
  *
  * Registered into core's diffusion_delete hook at boot (see
  * registerNativeDiffusionSqlDelete) — core never imports this module
@@ -129,7 +132,8 @@ async function deleteOneTarget(target: SqlDeleteTarget, result: SqlDeleteResult)
 		confirmed = true;
 	} catch (error) {
 		if (isMissingTableError(error) || isMissingDatabaseError(error)) {
-			// Idempotent success (oracle errno 1146/1049): nothing published there.
+			// Idempotent success (errno 1146/1049 — PROVEN absent; a 1044 is not
+			// in this class and falls to the pending branch, RCX-062).
 			// Since DIFF-A put the delete target names through the SAME identifier
 			// chokepoint as publish, a missing table can no longer be a
 			// case/sanitize MISMATCH masquerading as "unpublished" (the bug that

@@ -156,7 +156,14 @@ Two planes, one codebase:
    isolation, missing table/database = idempotent success), files unlinked,
    failures ledgered as dd1758 `unpublish_pending` and retried on boot,
    opportunistically, or from the tool button. A diffusion failure never blocks
-   the work-system delete.
+   the work-system delete. An unpublish **fails closed**: a row turns
+   `unpublished` only when the removal is proven. A database the publication
+   user is denied (errno 1044) proves nothing and stays pending; a record that
+   is publishable again when the retry runs (restored from the Time Machine,
+   flagged Yes again) is never removed, and its row is set aside as superseded;
+   an element that no longer publishes the section is reported as terminal
+   debt. A publication run that unpublishes a record but cannot withdraw its
+   media markers reports the error and leaves the same pending debt.
 
 ## The ontology contract
 

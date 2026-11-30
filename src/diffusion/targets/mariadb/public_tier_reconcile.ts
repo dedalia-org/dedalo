@@ -48,7 +48,6 @@
 
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import { isLocatorInArray, type Locator } from '../../../core/concepts/locator.ts';
 import { sql } from '../../../core/db/postgres.ts';
 import {
 	activityTable,
@@ -69,17 +68,17 @@ import {
 	parsePublishedRecordFileName,
 } from '../../../core/diffusion_bridge/published_files.ts';
 import {
+	type MatrixVerdict,
+	recordPublicationVerdicts,
+} from '../../../core/diffusion_bridge/record_verdict.ts';
+import {
 	fileTargetLockKey,
 	OPERATOR_FENCE_BOUND_MS,
 	remainingFenceBudget,
 	sqlTargetLockKey,
 	withTargetLock,
 } from '../../../core/diffusion_bridge/target_lock.ts';
-import {
-	findFirstDescendantTipoByModel,
-	getMatrixTableFromTipo,
-	getNode,
-} from '../../../core/ontology/resolver.ts';
+import { getMatrixTableFromTipo, getNode } from '../../../core/ontology/resolver.ts';
 import type { ReconcileReport } from '../../../core/reconcile/registry.ts';
 import { getCompiledPlan } from '../../plan/cache.ts';
 import { escapeSqlIdentifier } from '../../plan/identifier.ts';
@@ -87,9 +86,6 @@ import type { PublicationPlan } from '../../plan/types.ts';
 import { applyTableState, markerStoreBase } from '../mediastore/media_index.ts';
 import { getTargetPool, isMissingDatabaseError, isMissingTableError } from './db.ts';
 import { executeSqlDeleteTargets } from './delete_record.ts';
-
-/** PHP DEDALO_SECTION_SI_NO_TIPO / NUMERICAL_MATRIX_VALUE_YES (dd_tipos.php:83): the "yes" locator. */
-const YES_LOCATOR: Locator = { section_tipo: 'dd64', section_id: 1 };
 
 /** Marker keys are `<tipo>_<id>` — the store's own grammar (media_index.ts). */
 const MARKER_KEY = /^([a-z0-9]+)_([0-9]+)$/i;
@@ -132,56 +128,6 @@ export interface PublicTierScan {
 	examined: { targets: number; markers: number; mariadb_rows: number; files: number };
 }
 
-/** The matrix's verdict on one record: exists? flagged publishable? */
-type MatrixVerdict = 'publishable' | 'unpublishable' | 'absent' | 'unknown_section';
-
-/**
- * Batched matrix lookup for one section: which of `ids` exist, and which of
- * those are flagged publishable (the resolver's isRecordPublishable, verbatim:
- * the FIRST publication locator must be dd64/1; no component ⇒ always yes).
- */
-async function matrixVerdicts(
-	sectionTipo: string,
-	ids: readonly number[],
-): Promise<Map<number, MatrixVerdict>> {
-	const verdicts = new Map<number, MatrixVerdict>();
-	if (ids.length === 0) return verdicts;
-	const table = await getMatrixTableFromTipo(sectionTipo);
-	if (table === null) {
-		for (const id of ids) verdicts.set(id, 'unknown_section');
-		return verdicts;
-	}
-	const publicationTipo = await findFirstDescendantTipoByModel(
-		sectionTipo,
-		'component_publication',
-	);
-	const rows = (await sql.unsafe(
-		`SELECT section_id, relation FROM "${table}"
-		 WHERE section_tipo = $1 AND section_id = ANY($2::int[])`,
-		// Bun.sql binds an array as a PG array LITERAL (node_repository.ts idiom).
-		[sectionTipo, `{${ids.join(',')}}`],
-	)) as { section_id: number; relation: Record<string, unknown> | string | null }[];
-	for (const id of ids) verdicts.set(id, 'absent');
-	for (const row of rows) {
-		let verdict: MatrixVerdict = 'publishable';
-		if (publicationTipo !== null) {
-			const relation =
-				typeof row.relation === 'string'
-					? (JSON.parse(row.relation) as Record<string, unknown>)
-					: (row.relation ?? {});
-			const items = relation[publicationTipo];
-			const first = Array.isArray(items) ? (items[0] as Locator | undefined) : undefined;
-			// The locator law (concepts/locator.ts): loose section_id, exact tipo.
-			const flagged =
-				first !== undefined &&
-				isLocatorInArray(first, [YES_LOCATOR], ['section_tipo', 'section_id']);
-			verdict = flagged ? 'publishable' : 'unpublishable';
-		}
-		verdicts.set(Number(row.section_id), verdict);
-	}
-	return verdicts;
-}
-
 /** Every publishable record id of one section (the MISSING side's ground truth). */
 async function publishableIds(sectionTipo: string): Promise<number[]> {
 	const table = await getMatrixTableFromTipo(sectionTipo);
@@ -191,7 +137,7 @@ async function publishableIds(sectionTipo: string): Promise<number[]> {
 		[sectionTipo],
 	)) as { section_id: number }[];
 	const ids = rows.map((row) => Number(row.section_id));
-	const verdicts = await matrixVerdicts(sectionTipo, ids);
+	const verdicts = await recordPublicationVerdicts(sectionTipo, ids);
 	return ids.filter((id) => verdicts.get(id) === 'publishable');
 }
 
@@ -296,6 +242,7 @@ async function debtCounts(
 			`SELECT (misc->'${RETRY_STAMP_KEY}'->>'terminal') IS NOT NULL AS terminal, count(*)::int AS n
 			 FROM "${activityTable()}"
 			 WHERE section_tipo = 'dd1758' AND ${probe}${scopeClause}
+			   AND (misc->'${RETRY_STAMP_KEY}'->>'superseded') IS NULL
 			 GROUP BY 1`,
 			params,
 		)) as { terminal: boolean; n: number }[];
@@ -336,7 +283,7 @@ export async function scanPublicTier(scope?: readonly string[]): Promise<PublicT
 		const cached = verdictCache.get(sectionTipo) ?? new Map<number, MatrixVerdict>();
 		const unknown = ids.filter((id) => !cached.has(id));
 		if (unknown.length > 0) {
-			for (const [id, verdict] of await matrixVerdicts(sectionTipo, unknown))
+			for (const [id, verdict] of await recordPublicationVerdicts(sectionTipo, unknown))
 				cached.set(id, verdict);
 		}
 		verdictCache.set(sectionTipo, cached);

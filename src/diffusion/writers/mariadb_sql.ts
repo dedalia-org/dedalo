@@ -368,15 +368,28 @@ class MariadbWriterSession implements WriterSession {
 			this.countersFor(global.schema.tableName).records_affected += deleted;
 		}
 
-		// S2-31: drop the markers for the unpublished ids (same posture as the
-		// publish-side apply above — logged, never failing the run).
+		// S2-31: drop the markers for the unpublished ids. The withdrawal is PART
+		// of the unpublish (WC-2026-10-21-unpublish-markers-durable — the delete
+		// door's rule, now the runner's too, RCX-065): a marker left behind keeps
+		// the record's media anonymously served, and no automatic reconcile heals
+		// it (pub/ is derived FROM dbs/). The ids come back unconfirmed: the
+		// runner reports them and ledgers them pending for the retry drain.
 		try {
 			await applyTableState(this.database, section.tableName, section.sectionTipo, [], sectionIds);
 		} catch (error) {
 			console.error(
-				`[media_index] marker removal failed for ${this.database}.${section.tableName} (rows removed; markers heal on next reconcile/rebuild):`,
+				`[media_index] marker removal failed for ${this.database}.${section.tableName} (rows removed; the unpublish stays pending for the retry queue):`,
 				error,
 			);
+			return {
+				written: 0,
+				deleted: deletedRows,
+				unconfirmed: {
+					sectionIds: [...sectionIds],
+					// A fixed sentence: the raw cause is LOG-ONLY (logged just above).
+					reason: 'media markers not withdrawn (cause in the server log)',
+				},
+			};
 		}
 		return { written: 0, deleted: deletedRows };
 	}

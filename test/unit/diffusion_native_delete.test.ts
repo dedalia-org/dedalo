@@ -25,17 +25,12 @@
  * errno its database actually gives through the same engine pool, so a leg can never
  * silently test another branch.
  *
- * 1044 IS DELIBERATELY NOT PINNED (review 2026-09-30). The executor today counts 1044
- * ("access denied to database") as a missing database (`isMissingDatabaseError`,
- * src/diffusion/targets/mariadb/db.ts) and so CONFIRMS the delete. Under per-database
+ * 1044 IS PENDING, NOT ABSENT (owner ruling D7, RCX-062, 2026-11-30). Under per-database
  * grants 1044 answers two different situations: the database is absent, OR it exists
- * and the diffusion user's grant was revoked or never given — in which case the rows
- * stay on the public site while dd1758 records the record as unpublished and no retry
- * ever sees it. That is an open ENGINE question (raised to the integrator), not a
- * contract: a leg asserting "1044 is an idempotent success" would freeze the fail-open
- * reading and make its fix look like a regression. When the owner decides, the leg that
- * lands pins the decided posture (pending / config error) — with a wire_contract entry
- * if 1044 stays idempotent.
+ * and the diffusion user's grant was revoked or never given — in which case confirming
+ * left the rows on the public site while dd1758 recorded the record as unpublished. The
+ * executor now leaves a 1044 target pending; the live leg that pins it is
+ * test/unit/diffusion_unpublish_fault_matrix_native.test.ts (P3 LIVE).
  */
 // Migrated to the generic `test` TLD 2026-08-19: the sql diffusion section is
 // PROVISIONED by the `zzd` situation, so the seam test no longer probes an

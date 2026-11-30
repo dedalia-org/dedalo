@@ -50,7 +50,12 @@ export interface MariadbErrorLike {
 export const ERRNO_MISSING_TABLE = 1146;
 /** errno 1049 — unknown database. */
 export const ERRNO_UNKNOWN_DATABASE = 1049;
-/** errno 1044 — database exists check denied by grants (same posture as 1049). */
+/**
+ * errno 1044 — access to the database denied by grants. Under per-database
+ * grants MariaDB answers 1044 for an absent name AND for an EXISTING database
+ * whose grant was revoked or never given, so it PROVES NOTHING about what is
+ * published there (RCX-062): never "absent", always "unreachable".
+ */
 export const ERRNO_DATABASE_ACCESS_DENIED = 1044;
 
 /**
@@ -72,8 +77,23 @@ export function valueRejection(
 	return { errno, column: (match[1] ?? match[2]) as string, row: Number(match[3]) };
 }
 
-/** True when `error` is the MariaDB "database missing/ungranted" class. */
+/**
+ * True when `error` PROVES the database does not exist (errno 1049 — the
+ * server answers it only to a user granted the name). Every "nothing is
+ * published there" reading (delete, rebuild, reconcile, sweep) keys on this
+ * and on {@link isMissingTableError} ONLY: a 1044 is not proof of absence
+ * (RCX-062 — a revoked grant read as 'unpublished' left the rows public).
+ */
 export function isMissingDatabaseError(error: unknown): boolean {
+	return (error as MariadbErrorLike)?.errno === ERRNO_UNKNOWN_DATABASE;
+}
+
+/**
+ * True when the database cannot be reached by this user — absent (1049) or
+ * denied (1044). A REACHABILITY verdict (the writer's open() probe, the
+ * sweep's reachable flag), never a proof that nothing is published there.
+ */
+export function isUnreachableDatabaseError(error: unknown): boolean {
 	const errno = (error as MariadbErrorLike)?.errno;
 	return errno === ERRNO_UNKNOWN_DATABASE || errno === ERRNO_DATABASE_ACCESS_DENIED;
 }
@@ -181,7 +201,7 @@ export async function probeTargetDatabase(database: string): Promise<SQL> {
 	} catch (error) {
 		poolCache.delete(database);
 		await pool.close().catch(() => {});
-		if (isMissingDatabaseError(error)) {
+		if (isUnreachableDatabaseError(error)) {
 			throw new MissingTargetDatabaseError(database, error);
 		}
 		throw error;

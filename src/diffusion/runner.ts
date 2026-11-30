@@ -59,6 +59,7 @@ import '../core/components/registry.ts';
 import { readOptionalString, readString } from '../config/readers.ts';
 import { closeDatabasePool, withTransaction } from '../core/db/postgres.ts';
 import {
+	DIFFUSION_ACTION,
 	ensureDiffusionActivityTable,
 	logDiffusionActivity,
 } from '../core/diffusion_bridge/diffusion_delete.ts';
@@ -92,8 +93,9 @@ import {
 	publicationTargetLockKey,
 	withFencedBatch,
 } from './jobs/target_fence.ts';
+import type { SectionPlan } from './plan/types.ts';
 import type { ResolvedBatch } from './resolve/resolver.ts';
-import type { WriterCloseContext, WriterRunSummary } from './writers/types.ts';
+import type { WriterCloseContext, WriterRunSummary, WriterSession } from './writers/types.ts';
 
 /** Parse `--<name> <value>` (also tolerates `--<name>=<value>`). */
 function parseArgument(argv: string[], name: string): string | null {
@@ -253,6 +255,37 @@ export function publishedRecordsOf(
 	const held = new Set(batch.skipped.map((entry) => String(entry.sectionId)));
 	return batch.records.filter(
 		(record) => record.status === 'publish' && !held.has(String(record.sectionId)),
+	);
+}
+
+/**
+ * Run a batch's unpublish (session.removeRecords) and, when the writer could
+ * not PROVE it complete (RCX-065 — e.g. the media markers were not withdrawn),
+ * turn that into a run error AND durable debt: one dd1758 unpublish_pending
+ * row per id for this element, inside the fenced unit, which the retry drain
+ * re-runs (idempotent DELETE + withdrawal) after asking the matrix verdict
+ * (ruling D7: an unpublish that cannot prove removal stays PENDING, never
+ * reported done). Exported for the gate (diffusion_unpublish_fault_matrix_native).
+ */
+export async function removeOrLedgerDebt(
+	session: Pick<WriterSession, 'removeRecords'>,
+	section: SectionPlan,
+	sectionIds: (number | string)[],
+	context: { elementTipo: string; userId: number; errorLines: string[] },
+): Promise<void> {
+	const removal = await session.removeRecords(section, sectionIds);
+	if (removal.unconfirmed === undefined) return;
+	for (const sectionId of removal.unconfirmed.sectionIds) {
+		await logDiffusionActivity({
+			sectionTipo: section.sectionTipo,
+			sectionId: Number(sectionId),
+			elementTipo: context.elementTipo,
+			action: DIFFUSION_ACTION.unpublishPending,
+			userId: context.userId,
+		});
+	}
+	context.errorLines.push(
+		`${section.sectionTipo} ${removal.unconfirmed.sectionIds.length} record(s) not fully unpublished: ${removal.unconfirmed.reason} — ledgered pending for the retry queue`,
 	);
 }
 
@@ -472,7 +505,13 @@ async function runPublicationJob(job: DiffusionJobRow, lease: JobLease): Promise
 					}
 					await session.writeGraphs(batch.section, documents);
 				}
-				if (unpublishIds.length > 0) await session.removeRecords(batch.section, unpublishIds);
+				if (unpublishIds.length > 0) {
+					await removeOrLedgerDebt(session, batch.section, unpublishIds, {
+						elementTipo: job.spec.diffusion_element_tipo,
+						userId: job.owner_user_id,
+						errorLines: batchErrorLines,
+					});
+				}
 				// Owner C49: a record held back on an external OUTAGE keeps its previous
 				// publication — for a file writer that publication is a per-record file
 				// the close consolidates FROM THE MANIFEST, so the held records are carried

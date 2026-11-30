@@ -73,6 +73,7 @@ import {
 	getTargetPool,
 	isMissingDatabaseError,
 	isMissingTableError,
+	isUnreachableDatabaseError,
 	type MariadbExecResult,
 } from './db.ts';
 
@@ -510,7 +511,7 @@ export async function auditPublishedLangs(
 		try {
 			discovery = await discoverPublishedTables(database, budget, dependencies);
 		} catch (error) {
-			entry.reachable = !isMissingDatabaseError(error);
+			entry.reachable = !isUnreachableDatabaseError(error);
 			entry.errors.push(errorText(error));
 			continue;
 		}
