@@ -19,7 +19,7 @@
  */
 
 import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import { widget as countersStatusWidget } from '../../src/core/area_maintenance/widgets/counters_status.ts';
@@ -31,6 +31,7 @@ import {
 import { deleteTldNodes, upsertDdOntologyNode } from '../../src/core/db/dd_ontology.ts';
 import { insertMatrixRecordWithCounter } from '../../src/core/db/matrix_write.ts';
 import { sql } from '../../src/core/db/postgres.ts';
+import * as counterReconcileModule from '../../src/core/media/counter_reconcile.ts';
 import {
 	COUNTERS_MEDIA_RECONCILE,
 	MEDIA_WITNESS_MAX_JUMP,
@@ -341,6 +342,7 @@ describe('RCX-097 review: suspect ids reach every operator surface', () => {
 	});
 
 	test('the post-restore report HOLDS the apply step, and no other counter moved', async () => {
+		expect(await foreignSuiteDrift()).toEqual([]);
 		const before = await counterSnapshot();
 		const report = await runPostRestore({
 			plan: [{ name: 'counters_media', apply: true, why: 'gate' }],
@@ -388,6 +390,36 @@ function foreignCounterChanges(before: Map<string, number>, after: Map<string, n
 }
 
 /**
+ * THE APPLY PRECONDITION (RCX-097 review 3): the post-restore and widget doors read
+ * the SUITE media root, with no scope. Before any APPLY there, the gate proves the
+ * suite root's drift is its OWN (every raise, suspect, failed or skipped line names
+ * the scratch tipo) — any ambient finding fails the leg BEFORE a counter it did not
+ * create could move. Returns the foreign lines (expected []).
+ */
+async function foreignSuiteDrift(): Promise<string[]> {
+	const dry = await reconcileCountersWithMedia({ apply: false });
+	const mine = (line: string) => line.startsWith(`${TIPO}:`);
+	return [
+		...dry.raises.filter((r) => r.sectionTipo !== TIPO).map((r) => `raise ${r.sectionTipo}`),
+		...dry.suspect.filter((l) => !mine(l)),
+		...dry.failed.filter((l) => !mine(l)),
+		...dry.skipped.filter((l) => !mine(l)),
+	];
+}
+
+/** The reconcile_media_counters widget, as the superuser. */
+async function runWidget(
+	apply: boolean,
+): Promise<{ msg: string; extend: Record<string, unknown> }> {
+	const action = mustGet(
+		countersStatusWidget.apiActions?.reconcile_media_counters,
+		'reconcile_media_counters',
+	);
+	const response = await action({ apply }, await resolvePrincipal(-1));
+	return { msg: String(response.msg), extend: response.extend as Record<string, unknown> };
+}
+
+/**
  * RCX-097 review — `applied` counts only an upsert that RESOLVED. A raise whose
  * upsert throws stays OWED: a `skipped` line, drift > applied, the post-restore
  * report HOLDS the step. The failure is injected at the database (a trigger on the
@@ -432,15 +464,29 @@ describe('RCX-097 review: a failed raise is never counted as applied', () => {
 		await deleteTldNodes(TLD);
 	});
 
-	test('the outcome: raise owed, applied 0 for it, the section named in failed', async () => {
-		const outcome = await reconcileCountersWithMedia({ apply: true });
-		expect(outcome.raises.find((r) => r.sectionTipo === TIPO)?.after).toBe(GENUINE_ID);
-		expect(outcome.failed.some((l) => l.startsWith(`${TIPO}:`))).toBe(true);
-		expect(outcome.applied).toBe(outcome.raises.length - 1);
-		expect(await counterValue()).toBeNull();
+	test('the outcome over its OWN scratch root: raise owed, applied 0, named in failed', async () => {
+		// Scoped: a scratch media root holding only this gate's file.
+		const scratch = resetMediaRoot(scratchMediaRoot('dedalo_counter_reconcile_'));
+		try {
+			const own = join(scratch, config.media.image.folder.replace(/^\/+/, ''), 'original');
+			mkdirSync(own, { recursive: true });
+			writeFileSync(join(own, `${COMPONENT}_${TIPO}_${GENUINE_ID}.jpg`), 'x');
+			const before = await counterSnapshot();
+			const outcome = await reconcileCountersWithMedia({ apply: true, mediaRoot: scratch });
+			expect(outcome.raises.map((r) => [r.sectionTipo, r.after])).toEqual([[TIPO, GENUINE_ID]]);
+			expect(outcome.failed.length).toBe(1);
+			expect(outcome.failed[0]?.startsWith(`${TIPO}:`)).toBe(true);
+			expect(outcome.raised).toEqual([]);
+			expect(outcome.applied).toBe(0);
+			expect(await counterValue()).toBeNull();
+			expect(foreignCounterChanges(before, await counterSnapshot())).toEqual([]);
+		} finally {
+			rmSync(scratch, { recursive: true, force: true });
+		}
 	});
 
-	test('the post-restore report HOLDS the step, and no other counter moved', async () => {
+	test('the post-restore report HOLDS the step — drift 1, applied 0 — and no other counter moved', async () => {
+		expect(await foreignSuiteDrift()).toEqual([]);
 		const before = await counterSnapshot();
 		const report = await runPostRestore({
 			plan: [{ name: 'counters_media', apply: true, why: 'gate' }],
@@ -448,7 +494,22 @@ describe('RCX-097 review: a failed raise is never counted as applied', () => {
 		expect(report.failed).toEqual([]);
 		expect(report.held).toContain('counters_media');
 		const step = mustGet(report.steps[0]?.report, 'counters_media report');
-		expect(step.drift).toBeGreaterThan(step.applied);
+		// Attributed: the precondition proved the suite drift is this gate's one raise.
+		expect([step.drift, step.applied]).toEqual([1, 0]);
+		expect(foreignCounterChanges(before, await counterSnapshot())).toEqual([]);
+	});
+
+	test("the widget (apply): 'RAISED 0 of 1', the raise only under FAILED, failed + applied_count in extend", async () => {
+		expect(await foreignSuiteDrift()).toEqual([]);
+		const before = await counterSnapshot();
+		const { msg, extend } = await runWidget(true);
+		expect(msg).toStartWith('RAISED 0 of 1 counter(s)');
+		const [raisedPart, failedPart = ''] = msg.split(' — FAILED');
+		expect(raisedPart).not.toContain(`${TIPO}:`);
+		expect(failedPart).toContain(`${TIPO}:`);
+		expect((extend.failed as string[]).some((l) => l.startsWith(`${TIPO}:`))).toBe(true);
+		expect(extend.applied_count).toBe(0);
+		expect(await counterValue()).toBeNull();
 		expect(foreignCounterChanges(before, await counterSnapshot())).toEqual([]);
 	});
 });
@@ -509,28 +570,130 @@ describe('RCX-097 review: an unjudgeable section is held drift', () => {
 		await deleteTldNodes(TLD);
 	});
 
-	test('skipped counts as drift; the apply step is held; nothing written', async () => {
-		const real = resolverModule.getMatrixTableFromTipo;
-		const spy = spyOn(resolverModule, 'getMatrixTableFromTipo').mockImplementation(
+	/**
+	 * Run `body` with the reconcile's judge failing for the scratch tipo only — armed
+	 * ONLY while reconcileCountersWithMedia runs, so the widget's own counter audit
+	 * (which asks the same resolver) is untouched.
+	 */
+	async function withUnjudgeableScratch(body: () => Promise<void>): Promise<void> {
+		const realResolve = resolverModule.getMatrixTableFromTipo;
+		const realReconcile = counterReconcileModule.reconcileCountersWithMedia;
+		let armed = false;
+		const resolveSpy = spyOn(resolverModule, 'getMatrixTableFromTipo').mockImplementation(
 			async (tipo: string) => {
-				if (tipo === TIPO) throw new Error('zz injected judge failure');
-				return real(tipo);
+				if (armed && tipo === TIPO) throw new Error('zz injected judge failure');
+				return realResolve(tipo);
 			},
 		);
+		const reconcileSpy = spyOn(
+			counterReconcileModule,
+			'reconcileCountersWithMedia',
+		).mockImplementation(async (options) => {
+			armed = true;
+			try {
+				return await realReconcile(options);
+			} finally {
+				armed = false;
+			}
+		});
 		try {
+			await body();
+		} finally {
+			reconcileSpy.mockRestore();
+			resolveSpy.mockRestore();
+		}
+	}
+
+	test('skipped counts as drift (attributed: drift 1, applied 0); the apply step is held; nothing written', async () => {
+		expect(await foreignSuiteDrift()).toEqual([]);
+		await withUnjudgeableScratch(async () => {
 			const before = await counterSnapshot();
 			const report = await runPostRestore({
 				plan: [{ name: 'counters_media', apply: true, why: 'gate' }],
 			});
 			const step = mustGet(report.steps[0]?.report, 'counters_media report');
-			const detail = step.detail as { skipped: string[]; raises: { sectionTipo: string }[] };
-			expect(detail.skipped.some((l) => l.startsWith(`${TIPO}:`))).toBe(true);
-			expect(detail.raises.some((r) => r.sectionTipo === TIPO)).toBe(false);
+			const detail = step.detail as {
+				skipped: string[];
+				raises: unknown[];
+				suspect: unknown[];
+				failed: unknown[];
+			};
+			// The ONLY drift is the skipped scratch section — nothing else could carry it.
+			expect(detail.skipped.length).toBe(1);
+			expect(detail.skipped[0]?.startsWith(`${TIPO}:`)).toBe(true);
+			expect([detail.raises.length, detail.suspect.length, detail.failed.length]).toEqual([
+				0, 0, 0,
+			]);
+			expect([step.drift, step.applied]).toEqual([1, 0]);
 			expect(report.held).toContain('counters_media');
 			expect(foreignCounterChanges(before, await counterSnapshot())).toEqual([]);
 			expect(await counterValue()).toBeNull();
+		});
+	});
+
+	test("the widget (dry, no suspect): a skipped section is never 'OK'", async () => {
+		expect(await foreignSuiteDrift()).toEqual([]);
+		await withUnjudgeableScratch(async () => {
+			const { msg } = await runWidget(false);
+			expect(msg).not.toMatch(/^OK\./);
+			expect(msg).toContain('SKIPPED (could not judge)');
+			expect(msg).toContain(`${TIPO}:`);
+		});
+	});
+
+	test('a section no longer countable at APPLY writes nothing and is never counted applied (own scratch root)', async () => {
+		const scratch = resetMediaRoot(scratchMediaRoot('dedalo_counter_reconcile_'));
+		const realResolve = resolverModule.getMatrixTableFromTipo;
+		let calls = 0;
+		// Call 1 (judge) resolves the real table; call 2 (apply) finds none.
+		const spy = spyOn(resolverModule, 'getMatrixTableFromTipo').mockImplementation(
+			async (tipo: string) => {
+				if (tipo === TIPO && ++calls >= 2) return null;
+				return realResolve(tipo);
+			},
+		);
+		try {
+			const own = join(scratch, config.media.image.folder.replace(/^\/+/, ''), 'original');
+			mkdirSync(own, { recursive: true });
+			writeFileSync(join(own, `${COMPONENT}_${TIPO}_11.jpg`), 'x');
+			const outcome = await reconcileCountersWithMedia({ apply: true, mediaRoot: scratch });
+			expect(calls).toBe(2);
+			expect(outcome.raises.map((r) => r.sectionTipo)).toEqual([TIPO]);
+			expect(outcome.raised).toEqual([]);
+			expect(outcome.applied).toBe(0);
+			expect(outcome.failed).toEqual([`${TIPO}: no longer a countable section — nothing written`]);
+			expect(await counterValue()).toBeNull();
 		} finally {
 			spy.mockRestore();
+			rmSync(scratch, { recursive: true, force: true });
+		}
+	});
+
+	test('an UNREADABLE directory is skipped drift, named — never an empty tree (own scratch root)', async () => {
+		const scratch = resetMediaRoot(scratchMediaRoot('dedalo_counter_reconcile_'));
+		const locked = join(
+			scratch,
+			config.media.image.folder.replace(/^\/+/, ''),
+			'original',
+			'zz_locked',
+		);
+		try {
+			mkdirSync(locked, { recursive: true });
+			writeFileSync(join(locked, `${COMPONENT}_${TIPO}_9.jpg`), 'x');
+			// Control: readable, the file is a witness and nothing is skipped (an absent
+			// type folder — av/, pdf/… here — is not unreadable).
+			const open = await reconcileCountersWithMedia({ apply: false, mediaRoot: scratch });
+			expect(open.skipped).toEqual([]);
+			expect(open.raises.some((r) => r.sectionTipo === TIPO)).toBe(true);
+			chmodSync(locked, 0o000);
+			const shut = await reconcileCountersWithMedia({ apply: false, mediaRoot: scratch });
+			expect(shut.skipped.length).toBe(1);
+			expect(shut.skipped[0]).toContain('zz_locked');
+			expect(shut.skipped[0]).toContain('EACCES');
+			expect(shut.raises.some((r) => r.sectionTipo === TIPO)).toBe(false);
+		} finally {
+			chmodSync(locked, 0o755);
+			rmSync(scratch, { recursive: true, force: true });
 		}
 	});
 });

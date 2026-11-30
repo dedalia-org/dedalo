@@ -458,10 +458,12 @@ async function countersStatusReconcileMediaCounters(
 ): Promise<WidgetResponse> {
 	const apply = options.apply === true;
 	const { reconcileCountersWithMedia } = await import('../../media/counter_reconcile.ts');
-	const { raises, applied, skipped, failed, suspect, filesScanned, sectionsWithMedia } =
+	const { raises, raised, applied, skipped, failed, suspect, filesScanned, sectionsWithMedia } =
 		await reconcileCountersWithMedia({ apply });
 
-	const detail = raises
+	// What the msg says it raised: on apply, ONLY the upserts that wrote (a failed
+	// one is named in the FAILED tail, never under RAISED); dry, every owed raise.
+	const detail = (apply ? raised : raises)
 		.map(
 			(raise) =>
 				`${raise.sectionTipo}: ${raise.before ?? 'no counter'} → ${raise.after} (witness ${raise.witness})`,

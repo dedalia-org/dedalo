@@ -118,22 +118,34 @@ export interface MediaWitness {
  * Every engine-named file under the managed trees (managedRoots), handed to `onFile`
  * with its media-root-RELATIVE path and its parsed identity. The ONE walk both the
  * scan and the sample lookup use.
+ *
+ * FAIL CLOSED (RCX-097 review 3): a directory it cannot read is RETURNED, named
+ * (relative path + error code), never swallowed as empty — an unreadable tree may
+ * hold the very ids a restore lost, so the run must not read clean over it. The
+ * one exemption is a type folder that does not exist at all (an install that
+ * never stored that media type): absence is not unreadability.
  */
 async function walkManagedFiles(
 	root: string,
 	onFile: (path: string, parsed: { sectionTipo: string; sectionId: number } | null) => void,
-): Promise<void> {
+): Promise<string[]> {
 	const { roots, skip } = managedRoots(root);
-	const walk = async (dir: string): Promise<void> => {
+	const unreadable: string[] = [];
+	const walk = async (dir: string, isTypeRoot: boolean): Promise<void> => {
 		if (skip.has(dir)) return;
-		const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+		const entries = await readdir(dir, { withFileTypes: true }).catch((error: unknown) => {
+			const code = (error as { code?: string }).code ?? 'unknown';
+			if (!(isTypeRoot && code === 'ENOENT')) unreadable.push(`${relative(root, dir)} (${code})`);
+			return [];
+		});
 		for (const entry of entries) {
 			const path = join(dir, entry.name);
 			if (!entry.isDirectory()) onFile(relative(root, path), parseMediaIdentifier(entry.name));
-			else if (entry.name !== 'deleted') await walk(path);
+			else if (entry.name !== 'deleted') await walk(path, false);
 		}
 	};
-	for (const dir of roots) await walk(dir);
+	for (const dir of roots) await walk(dir, true);
+	return unreadable;
 }
 
 /**
@@ -142,17 +154,20 @@ async function walkManagedFiles(
  * naming it. Directory names are not evidence: only the identifier a file carries
  * is, because that is what the engine reads back.
  */
-export async function scanMediaSectionIds(
-	mediaRoot?: string,
-): Promise<{ witnesses: Map<string, MediaWitness>; filesScanned: number }> {
+export async function scanMediaSectionIds(mediaRoot?: string): Promise<{
+	witnesses: Map<string, MediaWitness>;
+	filesScanned: number;
+	/** Directories the walk could not read (relative path + code) — never silently empty. */
+	unreadable: string[];
+}> {
 	const root = requireMediaRoot(mediaRoot);
 	const witnesses = new Map<string, MediaWitness>();
 	let filesScanned = 0;
-	await walkManagedFiles(root, (sample, parsed) => {
+	const unreadable = await walkManagedFiles(root, (sample, parsed) => {
 		filesScanned += 1;
 		if (parsed !== null) recordId(witnesses, parsed, sample);
 	});
-	return { witnesses, filesScanned };
+	return { witnesses, filesScanned, unreadable };
 }
 
 /** Fold one parsed file into its section's witness (sample kept for the max only). */
@@ -313,10 +328,14 @@ function suspectLine(
 	return `${verdict.witness.sectionTipo}: ${implausible.count} file id(s) more than ${MEDIA_WITNESS_MAX_JUMP} above the allocator floor ${verdict.floor} (highest ${implausible.id}, ${sampleOf(verdict, implausible.id, samples)}) — not applied; verify and raise by hand if genuine`;
 }
 
-/** RAISE-ONLY: the media can only ever move a counter forward. */
-async function applyRaise(raise: CounterRaise): Promise<void> {
+/**
+ * RAISE-ONLY: the media can only ever move a counter forward. Returns whether it
+ * WROTE: a section that stopped being countable between judge and apply writes
+ * nothing, and that is not an applied raise (RCX-097 review 3).
+ */
+async function applyRaise(raise: CounterRaise): Promise<boolean> {
 	const table = await countableTableFor(raise.sectionTipo);
-	if (table === null) return;
+	if (table === null) return false;
 	const counterTable = counterTableFor(table);
 	await sql.unsafe(
 		`INSERT INTO "${counterTable}" (tipo, value) VALUES ($1, $2)
@@ -324,6 +343,7 @@ async function applyRaise(raise: CounterRaise): Promise<void> {
 		    SET value = GREATEST("${counterTable}".value, EXCLUDED.value)`,
 		[raise.sectionTipo, raise.after],
 	);
+	return true;
 }
 
 export interface CounterRaise {
@@ -340,9 +360,10 @@ interface ReconcileLists {
 	raises: CounterRaise[];
 	skipped: string[];
 	suspect: string[];
-	/** Raises whose upsert THREW — still owed (they stay in `raises`), named here. */
+	/** Raises whose upsert THREW or wrote nothing — still owed (they stay in `raises`). */
 	failed: string[];
-	applied: number;
+	/** The raises whose upsert RESOLVED and wrote — what an apply may claim. */
+	raised: CounterRaise[];
 }
 
 /** A failure turned into one `skipped` line naming the section — never the run's abort. */
@@ -393,8 +414,8 @@ async function fileVerdict(
 	into.raises.push(raise);
 	if (!apply) return;
 	try {
-		await applyRaise(raise);
-		into.applied += 1;
+		if (await applyRaise(raise)) into.raised.push(raise);
+		else into.failed.push(`${raise.sectionTipo}: no longer a countable section — nothing written`);
 	} catch (error) {
 		into.failed.push(skippedLine(raise.sectionTipo, error));
 	}
@@ -412,11 +433,13 @@ export async function reconcileCountersWithMedia(
 ): Promise<{
 	/** Raises OWED (proposed; on apply, applied unless the section is also in `failed`). */
 	raises: CounterRaise[];
-	/** Raises whose upsert resolved (always 0 on a dry run). */
+	/** Raises whose upsert resolved and wrote (always empty on a dry run). */
+	raised: CounterRaise[];
+	/** `raised.length`. */
 	applied: number;
 	/** Sections the run could not JUDGE, named rather than silently dropped. */
 	skipped: string[];
-	/** Raises whose upsert threw: owed, not applied (each still in `raises`). */
+	/** Raises whose upsert threw or wrote nothing: owed, not applied (each still in `raises`). */
 	failed: string[];
 	/** Witnesses refused as implausible (past MEDIA_WITNESS_MAX_JUMP or INT4) — never applied. */
 	suspect: string[];
@@ -424,18 +447,28 @@ export async function reconcileCountersWithMedia(
 	sectionsWithMedia: number;
 }> {
 	const root = requireMediaRoot(options.mediaRoot);
-	const { witnesses, filesScanned } = await scanMediaSectionIds(root);
-	const lists: ReconcileLists = { raises: [], skipped: [], suspect: [], failed: [], applied: 0 };
+	const { witnesses, filesScanned, unreadable } = await scanMediaSectionIds(root);
+	const lists: ReconcileLists = { raises: [], skipped: [], suspect: [], failed: [], raised: [] };
 	const verdicts = await judgeWitnesses(witnesses.values(), lists);
 	const samples = await sampleFilesFor(root, wantedSampleKeys(verdicts));
 	for (const verdict of verdicts) await fileVerdict(verdict, samples, options.apply, lists);
-	return { ...lists, filesScanned, sectionsWithMedia: witnesses.size };
+	// An unreadable directory is a SKIPPED judgement: drift, held, named.
+	for (const dir of unreadable) {
+		lists.skipped.push(`media tree ${dir}: unreadable — its files could not be read as evidence`);
+	}
+	return {
+		...lists,
+		applied: lists.raised.length,
+		filesScanned,
+		sectionsWithMedia: witnesses.size,
+	};
 }
 
 /**
  * The registry shape of this reconcile (core/reconcile/registry.ts, S-10):
  * drift = counters the media tree proves too low PLUS sections holding suspect
- * ids (never applied) PLUS sections it could not judge (`skipped`; a raise whose
+ * ids (never applied) PLUS sections or unreadable directories it could not judge
+ * (`skipped`; a raise whose
  * upsert failed is already counted — it stays owed in `raises`);
  * applied = the upserts that RESOLVED. So an apply run that leaves anything owed
  * reports drift > applied and the post-restore report HOLDS it for the operator

@@ -21,8 +21,12 @@
   - the scan holds NUMBERS per section (a `Set<number>`), not a path per id; a sample path is
     kept for each section's max and recovered by one more walk only for another id a verdict
     reports;
-  - `applied` counts only the raises whose upsert RESOLVED. A raise whose upsert throws stays
-    OWED (still in `raises`) and is named in a new `failed` list;
+  - `applied` counts only the raises whose upsert RESOLVED AND WROTE (a new `raised` list; a
+    section no longer countable at apply time writes nothing). A raise whose upsert throws or
+    writes nothing stays OWED (still in `raises`) and is named in a new `failed` list;
+  - the walk FAILS CLOSED: a directory under a type folder it cannot read is a `skipped` line
+    (`media tree <dir> (<code>): unreadable …`), counted as drift, never an empty tree. A type
+    folder that does not exist at all is not unreadable;
   - registry drift = `raises.length + suspect.length + skipped.length` (`skipped` = sections
     the run could not judge). An apply run that leaves anything owed reports `drift > applied`;
   - `PostRestoreReport.held` is GENERIC: every step with drift left for the operator — a dry
@@ -32,7 +36,7 @@
   - the widget's `extend` gains `suspect: string[]`, `failed: string[]` and `applied_count`
     (the existing `applied` stays the apply flag). Its `msg` is `OK. …` only when there is no
     raise, suspect or unjudgeable section. Otherwise an apply run begins `RAISED <applied> of
-    <owed> counter(s)`, and the msg names suspects after `HELD (suspect, not applied; verify by
+    <owed> counter(s)` and lists under it ONLY the raises that wrote, and the msg names suspects after `HELD (suspect, not applied; verify by
     hand):`, failed raises after `FAILED (raise not written; still owed):` and unjudgeable
     sections after `SKIPPED (could not judge):`;
   - the media file-name grammar's variable parts have ONE definition (`path.ts`
@@ -52,6 +56,11 @@
   the suite matrix_counter) leaves the raise owed and the step held; an injected judge failure
   (a resolver spy) is `skipped`, counted as drift and held; a non-counter apply step (`media_index`,
   run spied) with drift 3 / applied 1 is held and with 2 / 2 is not; every apply leg asserts no
-  other counter moved (snapshot diff). Builder-derived names cover every media model (derived,
+  other counter moved (snapshot diff), and every apply over the SUITE root is preceded by a dry
+  run proving the root's drift is the gate's own (else it fails before applying). Also: the
+  widget, apply with a failed raise (`RAISED 0 of 1`, the raise only under FAILED,
+  `applied_count` 0) and dry with a skipped section (never `OK`); drift attributed exactly
+  (drift 1 / applied 0); an unreadable directory (chmod 000) skipped and named, with its
+  readable control; a section uncountable at apply never counted applied. Builder-derived names cover every media model (derived,
   floored at 5) × {none, lg-spa, lg-x1}; the subtitles path refuses a lang with `_`. TS-native;
   no oracle fixture involved.

@@ -15,6 +15,6 @@ Now the repair reads only the media type folders the engine writes, skipping the
 folder and every `deleted/` folder. It accepts only exact engine file names. Each file is judged on its own: a file that names a
 record more than one million above the database's own highest number is listed as **suspect** and
 never applied, while the genuine numbers below it are still raised. A suspect, a raise that could not be
-written and a section that could not be checked are all reported as work left to do. The restore report holds the step for you, and the Maintenance counters panel names
+written, and a section or folder that could not be checked are all reported as work left to do. The restore report holds the step for you, and the Maintenance counters panel names
 the files instead of saying there is nothing to reconcile. Each finding names the file by its path
 inside the media folder.
