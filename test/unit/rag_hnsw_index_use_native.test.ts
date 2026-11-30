@@ -232,7 +232,52 @@ describe('pgvector below 0.8 is refused, never silently short (rag.store_unsuppo
 			expect(refusal).toBeInstanceOf(DedaloError);
 			expect((refusal as DedaloError).code).toBe('rag.store_unsupported');
 			expect(sent.length).toBe(1);
+			// …and the guard is IN the statement: the iterative scan is set only under it.
+			expect(sent[0]).toContain(
+				`CASE WHEN ${PGVECTOR_ITERATIVE_SCAN_SQL}\n\t\t\t\tTHEN set_config('hnsw.iterative_scan'`,
+			);
 		}
+	});
+
+	test('the REAL statement against a pre-0.8 pg_extension: refused, iterative scan never set', async () => {
+		// The statement reads `pg_extension` unqualified; a temp table of that name
+		// ahead of pg_catalog plays the installed versions, on the real server.
+		const outcome = await ragSql.begin(async (transaction) => {
+			await transaction.unsafe('SET LOCAL search_path = pg_temp, pg_catalog, public');
+			await transaction.unsafe(
+				// same column types as the catalog's: a statement prepared earlier on
+				// this connection must not change its result type
+				'CREATE TEMP TABLE pg_extension ON COMMIT DROP AS SELECT * FROM pg_catalog.pg_extension WITH NO DATA',
+			);
+			const run = async (version: string | null) => {
+				await transaction.unsafe('DELETE FROM pg_temp.pg_extension');
+				if (version !== null) {
+					await transaction.unsafe("INSERT INTO pg_temp.pg_extension (extname, extversion) VALUES ('vector', $1)", [
+						version,
+					]);
+				}
+				await transaction.unsafe("SELECT set_config('hnsw.iterative_scan', 'off', true)");
+				let code: string | null = null;
+				try {
+					await applyDenseScanSettings(transaction, 10);
+				} catch (error) {
+					code = error instanceof DedaloError ? error.code : String(error);
+				}
+				const rows = (await transaction.unsafe(
+					"SELECT current_setting('hnsw.iterative_scan') AS iterative_scan",
+				)) as { iterative_scan: string }[];
+				return { code, iterativeScan: rows[0]?.iterative_scan };
+			};
+			return {
+				old: await run('0.7.4'),
+				missing: await run(null),
+				// Anti-vacuity: the same substitution at 0.8.1 is accepted and sets it.
+				current: await run('0.8.1'),
+			};
+		});
+		expect(outcome.old).toEqual({ code: 'rag.store_unsupported', iterativeScan: 'off' });
+		expect(outcome.missing).toEqual({ code: 'rag.store_unsupported', iterativeScan: 'off' });
+		expect(outcome.current).toEqual({ code: null, iterativeScan: 'strict_order' });
 	});
 
 	test('the installed pgvector (>= 0.8) gets the iterative scan in the same transaction', async () => {

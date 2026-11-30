@@ -4,6 +4,7 @@ type: fixed
 audience: admin
 date: 2026-11-30
 breaking: true
+wc: WC-2026-11-30-rag-store-unsupported
 ---
 The vector index of the semantic search was never used: the searches compared the question with
 every stored fragment of the model, which grows slower with every indexed record. Now they use the

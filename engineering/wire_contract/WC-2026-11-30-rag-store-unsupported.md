@@ -1,0 +1,27 @@
+# WC-2026-11-30-rag-store-unsupported — dense search refuses a pgvector older than 0.8
+
+- **Date:** 2026-11-30 (RC deep audit W10 review 2 #2; the change landed in 8494fb3d5d, W10 review #16).
+- **Decision:** DEC-12 (native gate). No owner decision needed: a scoped dense search below pgvector
+  0.8 answers SHORT silently (HNSW returns at most `ef_search` candidates, filters after), and a
+  silent short answer is a wrong answer — the store is refused loudly instead.
+
+## Shape before
+
+Every dense search (`vector_store.ts runDense`: `denseSearch` / `queryDense`, so `dd_rag_api`
+`ask` / `search` / `similar_to` / `similar_objects` / `characterize_object`, `dd_identify_api`
+proposals, the MCP RAG tools and the in-app assistant's RAG tools) answered `ok:true` on any
+pgvector version — on an older one with possibly-short results for a scoped query.
+
+## Shape after
+
+`applyDenseScanSettings` reads the installed `extversion` in the same statement that sets
+`hnsw.iterative_scan = strict_order`; when the extension is below 0.8 (or absent) the request
+answers `ok:false`, HTTP 503, `error.code: 'rag.store_unsupported'` (category `unavailable`,
+operator disclosure: the message names the installed version and `ALTER EXTENSION vector
+UPDATE`; not retryable). On pgvector ≥ 0.8: unchanged shape (results now come through the index).
+
+## Gate
+
+`test/unit/rag_hnsw_index_use_native.test.ts` — the version predicate on real SQL rows
+(0.7.4 / 0.8.0 / 0.10.1), the refusal on the real statement text against a substituted
+`pg_extension` at 0.7.4 (typed code, nothing set), and the real suite store's `strict_order`.
