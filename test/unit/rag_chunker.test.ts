@@ -225,9 +225,11 @@ describe('chunk — end-to-end', () => {
 			.update(`${CHUNKER_VERSION}|${chunks[0]!.embedText}`)
 			.digest('hex');
 		expect(chunks[0]!.sourceHash).toBe(expected);
-		// a different VERSION would change every hash (simulate by hashing v2)
-		const v2 = new Bun.CryptoHasher('sha256').update(`v2|${chunks[0]!.embedText}`).digest('hex');
-		expect(v2).not.toBe(chunks[0]!.sourceHash);
+		// a different VERSION would change every hash (simulate by hashing another one)
+		const other = new Bun.CryptoHasher('sha256')
+			.update(`${CHUNKER_VERSION}-next|${chunks[0]!.embedText}`)
+			.digest('hex');
+		expect(other).not.toBe(chunks[0]!.sourceHash);
 	});
 
 	test('chunk_index is contiguous across all produced chunks', () => {

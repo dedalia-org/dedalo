@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { readNumber, readString } from '../../config/readers.ts';
+import { CHUNK_TOKENS_CEILING } from '../bounds.ts';
 
 /**
  * Structure-aware SEMANTIC chunking — faithful port of PHP rag_chunker
@@ -77,7 +78,7 @@ interface StructuralUnit {
  * Chunker algorithm version, mixed into source_hash. Bump when the
  * segmentation/enrichment logic changes so a re-index re-embeds every chunk.
  */
-export const CHUNKER_VERSION = 'v1';
+export const CHUNKER_VERSION = 'v2'; // v2: bounded chunks (RCX-031)
 
 // Install-level chunking knobs (PHP rag catalog keys; per-component ontology
 // properties.rag config still overrides via ChunkOpts).
@@ -94,7 +95,9 @@ export function chunk(text: string, opts: ChunkOpts = {}): Chunk[] {
 	if (trimmed === '') return [];
 
 	const strategy = opts.strategy ?? DEFAULT_STRATEGY;
-	const maxTokens = opts.maxTokens ?? DEFAULT_MAX_TOKENS;
+	// A typed bound whatever the source (catalog key or ontology properties.rag):
+	// every emitted chunk is at most this many tokens (RCX-031).
+	const maxTokens = boundedChunkTokens(opts.maxTokens ?? DEFAULT_MAX_TOKENS);
 	const minTokens = opts.minTokens ?? DEFAULT_MIN_TOKENS;
 	const documentTitle = opts.documentTitle ?? '';
 	const embedder = opts.embedder;
@@ -346,9 +349,14 @@ export function packSegments(segments: string[], maxTokens: number, minTokens: n
 	}
 	if (current !== '') chunks.push(current);
 
-	// orphan absorption: a final chunk below the floor merges into its prev
+	// orphan absorption: a final chunk below the floor merges into its prev —
+	// only when the merge stays within max_tokens (the bound wins over the floor)
 	const n = chunks.length;
-	if (n >= 2 && estimateTokens(chunks[n - 1] as string) < minTokens) {
+	if (
+		n >= 2 &&
+		estimateTokens(chunks[n - 1] as string) < minTokens &&
+		estimateTokens(`${chunks[n - 2] as string}\n${chunks[n - 1] as string}`) <= maxTokens
+	) {
 		chunks[n - 2] = `${chunks[n - 2] as string}\n${chunks[n - 1] as string}`;
 		chunks.pop();
 	}
@@ -356,25 +364,80 @@ export function packSegments(segments: string[], maxTokens: number, minTokens: n
 	return chunks;
 }
 
-/** Last-resort sentence-boundary split of an oversize segment. */
+/**
+ * Last-resort split of an oversize segment: on sentence boundaries, and a
+ * sentence that alone exceeds max_tokens (CJK prose, unpunctuated OCR/ASR) is
+ * cut by `windowCut` — no piece is ever over max_tokens (RCX-031).
+ */
 function hardSplit(text: string, maxTokens: number): string[] {
-	const sentences = splitSentences(text);
 	const out: string[] = [];
 	let cur = '';
-	let curTok = 0;
-	for (const s of sentences) {
-		const t = estimateTokens(s);
-		if (curTok + t > maxTokens && cur !== '') {
-			out.push(cur);
-			cur = s;
-			curTok = t;
-		} else {
-			cur = cur === '' ? s : `${cur} ${s}`;
-			curTok += t;
+	for (const sentence of splitSentences(text)) {
+		const pieces =
+			estimateTokens(sentence) > maxTokens ? windowCut(sentence, maxTokens) : [sentence];
+		for (const piece of pieces) {
+			const next = cur === '' ? piece : `${cur} ${piece}`;
+			if (cur !== '' && estimateTokens(next) > maxTokens) {
+				out.push(cur);
+				cur = piece;
+			} else {
+				cur = next;
+			}
 		}
 	}
 	if (cur !== '') out.push(cur);
 	return out;
+}
+
+/** `text` in runs of at most `size` code points. */
+function codePointWindows(text: string, size: number): string[] {
+	const points = [...text];
+	const out: string[] = [];
+	for (let start = 0; start < points.length; start += size) {
+		out.push(points.slice(start, start + size).join(''));
+	}
+	return out;
+}
+
+/**
+ * Cut `text` into pieces of at most `maxTokens` (estimateTokens): on whitespace
+ * where there is any, and a run with none (a CJK paragraph, a pasted hash) every
+ * `maxTokens × 2` code points — two code points per token keeps a single run
+ * under both of estimateTokens' measures (chars/4, words × 1.3).
+ */
+export function windowCut(text: string, maxTokens: number): string[] {
+	const bound = Math.max(MIN_CHUNK_TOKENS, Math.trunc(maxTokens));
+	const out: string[] = [];
+	let cur = '';
+	for (const word of text.split(/\s+/u)) {
+		if (word === '') continue;
+		for (const piece of codePointWindows(word, bound * 2)) {
+			const next = cur === '' ? piece : `${cur} ${piece}`;
+			if (cur !== '' && estimateTokens(next) > bound) {
+				out.push(cur);
+				cur = piece;
+			} else {
+				cur = next;
+			}
+		}
+	}
+	if (cur !== '') out.push(cur);
+	return out;
+}
+
+/** The first `maxTokens` of `text` (windowCut's first piece) — a budget fit. */
+export function truncateToTokens(text: string, maxTokens: number): string {
+	if (estimateTokens(text) <= maxTokens) return text;
+	return windowCut(text, maxTokens)[0] ?? '';
+}
+
+/** The smallest chunk bound (below it a code-point window cannot satisfy estimateTokens). */
+const MIN_CHUNK_TOKENS = 16;
+
+/** Clamp a configured chunk size to [MIN_CHUNK_TOKENS, CHUNK_TOKENS_CEILING]. */
+export function boundedChunkTokens(requested: number): number {
+	const finite = Number.isFinite(requested) ? Math.trunc(requested) : MIN_CHUNK_TOKENS;
+	return Math.min(Math.max(finite, MIN_CHUNK_TOKENS), CHUNK_TOKENS_CEILING);
 }
 
 /** Contextual-retrieval header + raw chunk: "{title › heading}\n{raw}". */
@@ -392,7 +455,9 @@ export function buildEmbedText(documentTitle: string, headingPath: string, raw: 
 export function splitSentences(text: string): string[] {
 	const normalised = text.replace(/\s+/gu, ' ').trim();
 	if (normalised === '') return [];
-	const parts = normalised.split(/(?<=[.!?。！？])\s+/u);
+	// Latin terminators need the following whitespace (decimals, abbreviations);
+	// CJK ones end a sentence where they stand — CJK prose puts no space after them.
+	const parts = normalised.split(/(?<=[.!?])\s+|(?<=[。！？])\s*/u);
 	const out = parts.map((p) => p.trim()).filter((p) => p !== '');
 	return out.length === 0 ? [normalised] : out;
 }

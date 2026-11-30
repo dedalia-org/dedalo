@@ -26,7 +26,7 @@
  */
 
 import type { Principal } from '../../core/security/permissions.ts';
-import { estimateTokens } from './chunker.ts';
+import { estimateTokens, truncateToTokens } from './chunker.ts';
 import type { LlmCitation, LlmPassage, LlmProvider, LlmUsage } from './llm_provider.ts';
 import { passageLocator } from './llm_provider.ts';
 import type { Reranker } from './reranker.ts';
@@ -155,9 +155,19 @@ export function fitTokenBudget(
 	let used = overhead;
 	for (const passage of passages) {
 		const tokens = estimateTokens(passage.snippet ?? '');
-		if (kept.length > 0 && used + tokens > budget) break;
-		kept.push(passage);
-		used += tokens;
+		if (used + tokens <= budget) {
+			kept.push(passage);
+			used += tokens;
+			continue;
+		}
+		// The top passage is always kept — CUT to what is left of the budget
+		// (at least a sliver), never sent whole over it (RCX-031: a chunk stored
+		// before the chunker was bounded can be any size).
+		if (kept.length === 0) {
+			const room = Math.max(budget - used, 64);
+			kept.push({ ...passage, snippet: truncateToTokens(passage.snippet ?? '', room) });
+		}
+		break;
 	}
 	return kept;
 }
