@@ -340,6 +340,12 @@ Enter takes, a secret is not asked for. Another answer than Enter's can bring an
 (*TCP* for v1 brings back the question of where v2 reaches MariaDB). What init finds on the
 host is said, never asked: the local MariaDB socket file is one such fact.
 
+Through `install.sh`, `--questions` changes nothing on the server: the source and the Bun it
+stages for the listing go in a directory of their own and are removed when the listing ends
+(an earlier run's stage is left as it was), and so is the directory of the instance when the
+listing made it. Where fapolicyd runs and has to be told about that Bun, the rule file is put
+back as it was and fapolicyd is restarted again to read it — both said as they happen.
+
 Something only you can do (a missing package such as `polkitd`, a missing virtual host) stops
 the run **before its first question**: init checks those first, so no answer is asked for and
 then asked again by the next run. `--questions` names such a stop first, with its command, and

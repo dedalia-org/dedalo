@@ -44,6 +44,7 @@ import { FAPOLICYD_RULES_DIR, FAPOLICYD_RULES_PREFIX, judgeClosedRuntimeDir, ren
 import { BUN_KERNEL_FLOOR, fapolicydRulesName, initFapolicydRulesName, INSTANCE_PATTERN } from '../src/provision/layout';
 import { INIT_BASE } from '../src/provision/lock';
 import { fakeBunZip, shaTable } from './fixtures/bun/zip_store';
+import { runMain } from './support/install_sh_main';
 import { abortForgotLine, abortNothingLine, INSTALL_SH_SPEAKER } from './support/kept_answers_words';
 
 const INSTALL_SH = join(import.meta.dir, '..', 'deploy', 'install.sh');
@@ -575,32 +576,16 @@ describe('install.sh --abort: forgets the kept answers with no source and no Bun
     const main = TEXT.slice(TEXT.indexOf('\nmain() {'));
     const branch = main.indexOf('abort_kept_answers "$INIT_BASE/$INSTANCE"');
     expect(branch).toBeGreaterThan(-1);
-    for (const later of ['$RERUN_ENV_NAME', 'first run: give the draft', 'FAMILY=$(family_of', '_tools=', 'resolve_sha256', 'rm -rf "$STAGE"', 'exec env -i'])
+    // C9 #7: nor the kit's or the source's confirmation question (confirm_terminal)
+    for (const later of ['$RERUN_ENV_NAME', 'first run: give the draft', 'FAMILY=$(family_of', '_tools=', 'resolve_sha256', 'confirm_terminal "', 'rm -rf "$STAGE"', 'exec env -i'])
       expect(main.indexOf(later), later).toBeGreaterThan(branch);
     expect(main.slice(branch, branch + 60)).toContain('\n    exit 0');
   });
 
-  /**
-   * Review7 #1/#3/#7: main ITSELF, in library mode, as root on Linux would run it — refuse_host stubbed
-   * (the one judgement this account cannot pass), INIT_BASE a scratch directory, `stat -c` answering
-   * this account's files as root's (root_dir's other judgements — a symbolic link, a group/other
-   * write bit — run as shipped), and where the host has no util-linux flock, flock(2) on the
-   * inherited descriptor (perl) — an exclusive lock another process holds is refused as by the real one.
-   */
+  // Review7 #1/#3/#7: main ITSELF, in library mode (support/install_sh_main.ts: its seams).
   const mainBase = scratchDir('dd_install_sh_abort_main', { realpath: true });
   afterAll(() => rmSync(mainBase, { recursive: true, force: true }));
-  const SHIMS = [
-    'refuse_host() { :; }',
-    `stat() { if [ "$1" = -c ]; then _m=$(command stat -c %a "$3" 2>/dev/null || command stat -f %Lp "$3") || return 1; _o=$(command stat -c %u "$3" 2>/dev/null || command stat -f %u "$3"); if [ "$_o" = "$(id -u)" ]; then printf '0 0 %s\\n' "$_m"; else printf '%s %s %s\\n' "$_o" "$_o" "$_m"; fi; else command stat "$@"; fi; }`,
-    `command -v flock >/dev/null 2>&1 || flock() { perl -MFcntl=:flock -e 'open(my $h, ">>&=", $ARGV[1]) or exit 1; flock($h, LOCK_EX|LOCK_NB) ? exit 0 : exit 1' -- "$@"; }`,
-  ].join('\n');
-  const main = (...args: string[]) => {
-    const run = spawnSync('sh', ['-c', `script=$1; shift; set -- --lib "$@"; . "$script"; shift; ${SHIMS}\nINIT_BASE=$T_BASE; main "$@"`, 'sh', INSTALL_SH, ...args], {
-      encoding: 'utf8',
-      env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', LC_ALL: 'C', T_BASE: mainBase },
-    });
-    return { code: run.status ?? -1, out: run.stdout, err: run.stderr };
-  };
+  const main = (...args: string[]) => runMain(mainBase, args);
   let instances = 0;
   /** An instance whose state dir holds the install lock (every run made it) and <body> as the kept answers. */
   const instance = (body: string | null = pending(T1)) => {

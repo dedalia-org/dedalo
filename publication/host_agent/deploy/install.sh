@@ -104,6 +104,14 @@ TABLE_SIGNED_BY_RE='^# signed-by: [0-9A-F]{40}$'
 SAFE_PATH_RE='^/[A-Za-z0-9._/-]+$'
 ENTRY_REL=publication/host_agent/src/provision/cli.ts
 HANDOVER_PATH=/usr/sbin:/usr/bin:/sbin:/bin
+# The HOME the staged Bun runs with: root's, except for `--questions`, whose Bun writes its caches
+# into the run's own stage (and so goes with it: C9 #5, /root/.bun was left behind).
+BUN_HOME=/root
+# `--questions` changes nothing on this host (C9 #5): what the run makes is recorded as it goes and
+# undone however it ends (questions_undo). Its stage is its own (<state>/QUESTIONS_STAGE_PREFIX<pid>):
+# the stage a run that installs left is never cleared for it.
+QUESTIONS_STAGE_PREFIX=questions.
+Q_ARMED=
 
 die() {
   printf 'install.sh: %s\n' "$*" >&2
@@ -391,7 +399,7 @@ fapolicyd_active() {
 # open (measured, RHEL 9.8, fapolicyd 1.4.5: "EPERM reading …/cli.ts"). Probed by reading the entry.
 fapolicyd_reads() {
   # shellcheck disable=SC2086 # BUN_HANDOVER_FLAGS is a constant list of flags
-  env -i PATH=$HANDOVER_PATH HOME=/root LC_ALL=C "$1" $BUN_HANDOVER_FLAGS --config="$3" \
+  env -i PATH=$HANDOVER_PATH HOME="$BUN_HOME" LC_ALL=C "$1" $BUN_HANDOVER_FLAGS --config="$3" \
     -e "require('node:fs').readFileSync('$2')" >/dev/null 2>&1
 }
 
@@ -461,6 +469,8 @@ installed_bun_gate() {
   if [ -L "$_own" ] || [ ! -f "$_own" ] || [ "$(head -n 1 "$_own")" != "# dedalo-fapolicyd-rules: pubhost-$4" ]; then
     die "fapolicyd denies $1 the code it runs ($2). That is the installed Bun, which runs by the instance's own rule file, and $_own is not there (or is not Dédalo's): a re-run cannot write it. Run install.sh again with the kit (--kit, or --source): its staged Bun is admitted by a rule of its own, and it writes and loads $_own"
   fi
+  [ -z "$Q_ARMED" ] ||
+    die "fapolicyd has not loaded $_own (the rule file of this instance), so the installed Bun cannot run; loading it changes this host, which --questions never does: run install.sh without --questions once (it loads the file), then ask again"
   systemctl try-restart fapolicyd || die "fapolicyd did not restart to load $_own — read why: systemctl status fapolicyd; fagenrules --check"
   fapolicyd_reads "$1" "$2" "$3" ||
     die "fapolicyd still denies $1 the code it runs ($2) with $_own loaded: a rule read before it decides (the first rule that matches wins), or the file is of an older version — run install.sh again with the kit (--kit, or --source). See which rule decided: ausearch -m fanotify -ts recent; fapolicyd-cli --list"
@@ -492,12 +502,21 @@ fapolicyd_gate() {
   closed_dir "$_runtime" 0
   root_only_dir "$_runtime"
   _text=$(init_rules_text "$4" "$_runtime")
-  write_init_rules "$FAPOLICYD_RULES_DIR" "$4" "$_text"
   _file=$FAPOLICYD_RULES_DIR/${FAPOLICYD_RULES_PREFIX}pubhost-init-$4.rules
+  if [ -n "$Q_ARMED" ]; then
+    # --questions: the file as it was (a run that died may have left one), put back by questions_undo
+    if [ -e "$_file" ] || [ -L "$_file" ]; then cp -P "$_file" "$5/rules.before" || die "cannot keep a copy of $_file"; fi
+    Q_RULES=$_file
+  fi
+  write_init_rules "$FAPOLICYD_RULES_DIR" "$4" "$_text"
   systemctl try-restart fapolicyd || die "fapolicyd did not restart with $_file — read why: systemctl status fapolicyd; fagenrules --check"
   fapolicyd_reads "$1" "$2" "$3" ||
     die "fapolicyd still denies $1 the code it runs ($2) with $_file loaded: a rule read before it decides (the first rule that matches wins). See which: ausearch -m fanotify -ts recent; fapolicyd-cli --list"
-  printf 'fapolicyd is running: wrote %s (the staged Bun may run and read, by directory: no trust entry) and restarted fapolicyd to read it; init removes the file when its run ends, however it ends\n' "$_file"
+  if [ -n "$Q_ARMED" ]; then
+    printf 'fapolicyd is running: wrote %s (the staged Bun may run and read, by directory: no trust entry) and restarted fapolicyd to read it; --questions puts the rules back as they were, and has fapolicyd read them again, when it ends\n' "$_file"
+  else
+    printf 'fapolicyd is running: wrote %s (the staged Bun may run and read, by directory: no trust entry) and restarted fapolicyd to read it; init removes the file when its run ends, however it ends\n' "$_file"
+  fi
 }
 
 # root_dir <path>: when present, a root:root real directory not writable by group/other; else made 0700.
@@ -549,15 +568,83 @@ discard_typed_ahead() {
     _tty_saved=''
     return 0
   }
-  trap restore_tty EXIT
-  trap 'restore_tty; trap - EXIT; exit 130' INT
-  trap 'restore_tty; trap - EXIT; exit 143' TERM
+  trap on_exit EXIT
+  trap 'on_exit; trap - EXIT; exit 130' INT
+  trap 'on_exit; trap - EXIT; exit 143' TERM
   if stty -icanon min 0 time 0 2>/dev/null </dev/tty; then
     while [ "$(dd bs=1024 count=1 2>/dev/null </dev/tty | wc -c | tr -d ' ')" -gt 0 ]; do :; done
   fi
   restore_tty
-  trap - EXIT INT TERM
+  arm_exit
   return 0
+}
+
+# on_exit: every way out — the terminal put back, and what a --questions run made undone.
+on_exit() {
+  restore_tty
+  questions_undo
+}
+
+# arm_exit: the traps a run holds outside discard_typed_ahead — none, or, for --questions, the undo on
+# every way out (INT, TERM and HUP exit through EXIT).
+arm_exit() {
+  if [ -n "$Q_ARMED" ]; then
+    trap on_exit EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    trap 'exit 129' HUP
+  else
+    trap - EXIT INT TERM
+  fi
+}
+
+# questions_record <state dir>: before a --questions run makes anything — whether INIT_BASE and the
+# state dir exist, and what the state dir holds. Arms the undo.
+questions_record() {
+  Q_HAD_BASE=
+  Q_HAD_STATE=
+  Q_STATE_LIST=
+  Q_RULES=
+  Q_STAGE=
+  [ ! -e "$INIT_BASE" ] && [ ! -L "$INIT_BASE" ] || Q_HAD_BASE=1
+  if [ -e "$1" ] || [ -L "$1" ]; then
+    Q_HAD_STATE=1
+    Q_STATE_LIST=$(ls -A "$1") || die "cannot list $1"
+  fi
+  Q_STATE=$1
+  Q_ARMED=1
+  arm_exit
+}
+
+# questions_undo: a --questions run ends, however it ends — the fapolicyd rule file as it was before
+# (and fapolicyd made to read it again, as the run made it read ours), then every file and directory
+# the run created under INIT_BASE removed: the base or the state dir whole when the run made it,
+# else each entry the state dir did not hold. Said; never changes the exit status.
+questions_undo() {
+  [ -n "$Q_ARMED" ] || return 0
+  Q_ARMED=
+  cd / || :
+  if [ -n "$Q_RULES" ]; then
+    if [ -n "$Q_STAGE" ] && { [ -e "$Q_STAGE/rules.before" ] || [ -L "$Q_STAGE/rules.before" ]; }; then
+      cmp -s "$Q_STAGE/rules.before" "$Q_RULES" 2>/dev/null || cp -P "$Q_STAGE/rules.before" "$Q_RULES" || printf 'install.sh: --questions could not put %s back as it was (a copy: %s)\n' "$Q_RULES" "$Q_STAGE/rules.before" >&2
+    else
+      rm -f "$Q_RULES" 2>/dev/null
+    fi
+    if systemctl try-restart fapolicyd 2>/dev/null; then
+      printf 'install.sh: --questions: %s is as it was, and fapolicyd has read its rules again\n' "$Q_RULES" >&2
+    else
+      printf 'install.sh: --questions: %s is as it was, but fapolicyd did not restart to read its rules again. As root: systemctl try-restart fapolicyd\n' "$Q_RULES" >&2
+    fi
+  fi
+  if [ -z "$Q_HAD_BASE" ]; then
+    rm -rf "$INIT_BASE"
+  elif [ -z "$Q_HAD_STATE" ]; then
+    rm -rf "$Q_STATE"
+  else
+    for _entry in $(ls -A "$Q_STATE" 2>/dev/null); do
+      printf '%s\n' "$Q_STATE_LIST" | grep -Fqx -- "$_entry" || rm -rf "${Q_STATE:?}/$_entry"
+    done
+  fi
 }
 
 # confirm_terminal <question>: 0 only when the operator answers y/yes AT THE TERMINAL, AFTER the
@@ -733,6 +820,10 @@ main() {
     abort_kept_answers "$INIT_BASE/$INSTANCE"
     exit 0
   done
+  QUESTIONS=
+  for _arg in "$@"; do
+    [ "$_arg" != --questions ] || QUESTIONS=1
+  done
   if [ -n "$KIT" ]; then
     [ -z "$SOURCE" ] || die '--kit and --source are exclusive (the kit IS the source)'
     [ -z "$DRAFT" ] || die '--kit carries its draft: drop --draft (or build a new kit from the draft you want)'
@@ -781,12 +872,22 @@ main() {
     die "first run: give the draft with --draft <file>"
   fi
 
+  [ -z "$QUESTIONS" ] || questions_record "$STATE"
   root_dir "$INIT_BASE"
   root_dir "$STATE"
   hold_install_lock "$STATE"
-  root_dir "$STAGE"
-  rm -rf "$STAGE" || die "cannot clear $STAGE"
-  mkdir -m 0700 "$STAGE" || die "cannot create $STAGE"
+  if [ -n "$QUESTIONS" ]; then
+    STAGE=$STATE/$QUESTIONS_STAGE_PREFIX$$
+    if [ -e "$STAGE" ] || [ -L "$STAGE" ]; then die "$STAGE is in the way (no run of this instance is running): remove it, then ask again"; fi
+    mkdir -m 0700 "$STAGE" || die "cannot create $STAGE"
+    Q_STAGE=$STAGE
+    BUN_HOME=$STAGE/home
+    mkdir -m 0700 "$BUN_HOME" || die "cannot create $BUN_HOME"
+  else
+    root_dir "$STAGE"
+    rm -rf "$STAGE" || die "cannot clear $STAGE"
+    mkdir -m 0700 "$STAGE" || die "cannot create $STAGE"
+  fi
   if ! : >"$STAGE/$EMPTY_BUNFIG_NAME" || ! chmod 0600 "$STAGE/$EMPTY_BUNFIG_NAME"; then die 'cannot write the empty bunfig'; fi
   if ! printf '%s\n' "$INVOCATION" >"$STAGE/$INVOCATION_NAME" || ! chmod 0600 "$STAGE/$INVOCATION_NAME"; then die 'cannot write the invocation'; fi
 
@@ -922,6 +1023,14 @@ main() {
   # --config=<file> ONLY: measured on bun 1.4.2, `-c <file>` takes <file> as the ENTRY (nothing
   # of ours runs) and `-c=<file>` still loads $cwd/bunfig.toml (a preload there runs) — only the
   # long form replaces the cwd bunfig. tests/init_install_sh.test.ts pins this spelling.
+  if [ -n "$QUESTIONS" ]; then
+    # --questions: init lists the questions as a CHILD, so this shell outlives it to undo what the
+    # run made (questions_undo, on EXIT); the status is init's.
+    # shellcheck disable=SC2086 # BUN_HANDOVER_FLAGS is a constant list of flags
+    env -i PATH=$HANDOVER_PATH HOME="$BUN_HOME" LC_ALL=C \
+      "$BUNX" $BUN_HANDOVER_FLAGS --config="$STAGE/$EMPTY_BUNFIG_NAME" "$ENTRY" init "$INSTANCE" "$@"
+    exit $?
+  fi
   # shellcheck disable=SC2086 # BUN_HANDOVER_FLAGS is a constant list of flags
   exec env -i PATH=$HANDOVER_PATH HOME=/root LC_ALL=C \
     "$BUNX" $BUN_HANDOVER_FLAGS --config="$STAGE/$EMPTY_BUNFIG_NAME" "$ENTRY" init "$INSTANCE" "$@"

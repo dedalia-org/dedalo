@@ -548,6 +548,14 @@ already guarded by one fact, and deleting v1 deletes those branches.
   ratchet of a panel-built one-machine draft on the reference host (six questions today: the
   socket group, the vhost edit, the confirmation, the MariaDB socket file, the read-only
   account and its password).
+  Through the trampoline it CHANGES NOTHING (C9 #5): `install.sh … -- --questions` records
+  before it makes anything (questions_record: INIT_BASE / state dir present, the state dir's
+  entries), stages into its own `<state>/questions.<pid>` (never clears the install stage), runs
+  Bun with HOME inside that stage, keeps the pubhost-init rule file as it was, runs init as a
+  CHILD and on every way out (EXIT; INT/TERM/HUP exit through it) puts the rule file back +
+  restarts fapolicyd, and removes what it created (questions_undo). An unloaded instance rule
+  file is refused, not loaded. Gate: `tests/init_install_sh_questions.test.ts` (tree, rules and
+  loaded-rules snapshots equal before/after).
 - **A run that did not converge keeps its answers (owner decision 2026-11-30, "Yes, keep
   them").** `init/answers_pending.ts`: once a terminal run confirmed its plan, its ACTING,
   NON-SECRET answers — decisions answered at the terminal with an option that is not `manual`
