@@ -28,6 +28,18 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { stampOf } from '../../src/core/install/host/production/common.ts';
+import {
+	instanceDropins,
+	renderTemplate,
+	UNIT_TEMPLATES,
+} from '../../src/core/install/host/systemd/render.ts';
+import {
+	HOST_VARIANTS,
+	productionPlanCtx,
+	REPO_ROOT,
+	systemdWords,
+} from '../helpers/install_host_scratch.ts';
 
 const SCRIPT = join(import.meta.dir, '..', '..', 'deploy', 'dedalo-tree-backup.sh');
 const scratch = mkdtempSync(join(tmpdir(), 'dedalo_treelock_'));
@@ -158,6 +170,8 @@ describe('the tree backup fallback lock (forced with --pid-lock)', () => {
 		const shimDir = join(scratch, 'race_shim');
 		const release = join(scratch, 'release_concurrent');
 		mkdirSync(shimDir);
+		// the work tree exists while the holder copies (as with the real rsync), so a
+		// taker that walked past the lock would sweep it
 		writeFileSync(
 			join(shimDir, 'rsync'),
 			`#!/bin/sh\nn=0\nwhile [ ! -e '${release}' ]; do n=$((n+1)); [ "$n" -gt 200 ] && exit 1; sleep 0.1; done\n` +
@@ -239,4 +253,188 @@ describe('the tree backup fallback lock (forced with --pid-lock)', () => {
 			}
 		}
 	}, 60_000);
+});
+
+/**
+ * W8b review3 #5/#12 — ONE EXCLUSION FOR EVERY MODE. The flock branch used to
+ * lock `.tree-backup.lock` and --pid-lock `.tree-backup.lock.d`: two disjoint
+ * locks on one --dest, so a by-hand --pid-lock run walked past a nightly unit
+ * holding the flock, and its stale-tree sweep deleted the unit's live work tree.
+ * Every mode now takes the lock DIRECTORY; flock is an extra in front of it.
+ *
+ * The flock-mode run here takes the flock branch through an always-granting
+ * shim (macOS has no flock(1); what is under test is flock-mode vs pid-mode,
+ * not the kernel's flock-vs-flock). A holder is held mid-copy by an `rsync`
+ * shim that announces itself and waits for a release file.
+ */
+describe('a flock-mode run and a --pid-lock run on one --dest exclude each other', () => {
+	const realRsync = spawnSync('sh', ['-c', 'command -v rsync'], { encoding: 'utf8' }).stdout.trim();
+	let holdCount = 0;
+
+	/** Start a run that holds its lock inside rsync until released; resolves once it is copying. */
+	async function startHolder(dest: string, pidLock: boolean) {
+		holdCount += 1;
+		const shimDir = join(scratch, `hold_shim_${holdCount}`);
+		const started = join(scratch, `hold_started_${holdCount}`);
+		const release = join(scratch, `hold_release_${holdCount}`);
+		mkdirSync(shimDir);
+		// the work tree exists while the holder copies (as with the real rsync), so a
+		// taker that walked past the lock would sweep it
+		writeFileSync(
+			join(shimDir, 'rsync'),
+			`#!/bin/sh\nfor last; do :; done\nmkdir -p "$last"\n: > '${started}'\nn=0\nwhile [ ! -e '${release}' ]; do n=$((n+1)); [ "$n" -gt 300 ] && exit 1; sleep 0.1; done\nexec '${realRsync}' "$@"\n`,
+		);
+		chmodSync(join(shimDir, 'rsync'), 0o755);
+		const child = spawn(
+			'sh',
+			[SCRIPT, ...(pidLock ? ['--pid-lock'] : []), '--source', source, '--dest', dest],
+			{
+				env: { ...process.env, PATH: `${shimDir}:${WITH_FLOCK}` },
+				stdio: 'ignore',
+				detached: true,
+			},
+		);
+		const exited = new Promise<number>((resolve) =>
+			child.on('exit', (code) => resolve(code ?? -1)),
+		);
+		const deadline = Date.now() + 10_000;
+		while (!existsSync(started) && child.exitCode === null && Date.now() < deadline) {
+			await Bun.sleep(50);
+		}
+		expect(existsSync(started), 'the holder must be copying (it holds the lock)').toBe(true);
+		const finish = async () => {
+			writeFileSync(release, '');
+			return exited;
+		};
+		const kill = () => {
+			writeFileSync(release, '');
+			if (child.exitCode === null && child.signalCode === null) {
+				try {
+					process.kill(-(child.pid as number), 'SIGKILL');
+				} catch {
+					child.kill('SIGKILL');
+				}
+			}
+		};
+		return { finish, kill };
+	}
+
+	function runAuto(dest: string) {
+		return spawnSync('sh', [SCRIPT, '--source', source, '--dest', dest], {
+			encoding: 'utf8',
+			env: { ...process.env, PATH: WITH_FLOCK },
+		});
+	}
+
+	for (const order of [
+		'flock holder, --pid-lock taker',
+		'--pid-lock holder, flock taker',
+	] as const) {
+		test(`${order}: the taker is refused, copies nothing; the holder completes`, async () => {
+			expect(realRsync).not.toBe('');
+			const dest = freshDest();
+			const holderIsPid = order.startsWith('--pid-lock');
+			const holder = await startHolder(dest, holderIsPid);
+			try {
+				const taker = holderIsPid ? runAuto(dest) : runForced(dest);
+				expect(taker.status).not.toBe(0);
+				expect(taker.stderr).toContain('NOTHING was copied');
+				expect(generations(dest)).toEqual([]);
+				// the holder's live work tree survived the taker (no sweep ran)
+				expect(readdirSync(dest).filter((name) => name.startsWith('.incomplete_'))).toHaveLength(1);
+				expect(await holder.finish()).toBe(0);
+				expect(generations(dest)).toHaveLength(1);
+				expect(existsSync(lockDir(dest))).toBe(false);
+			} finally {
+				holder.kill();
+			}
+		}, 40_000);
+	}
+
+	// Under the flock a lock directory LEFT BY A FLOCK-MODE RUN is stale by
+	// construction (a live flock-mode run would still hold the flock), whatever
+	// its pid now names — so the kernel's auto-release still holds for flock
+	// hosts, pid reuse included. The same directory blocks a --pid-lock run,
+	// which cannot know the flock is free.
+	test('a lock directory left by a flock-mode run (pid since reused) is taken over under the flock, refused by --pid-lock', () => {
+		const dest = freshDest();
+		plantLock(dest, String(process.pid));
+		writeFileSync(join(lockDir(dest), 'mode'), 'flock\n');
+		const forced = runForced(dest);
+		expect(forced.status).not.toBe(0);
+		expect(generations(dest)).toEqual([]);
+		const auto = runAuto(dest);
+		expect(auto.status, auto.stderr).toBe(0);
+		expect(generations(dest)).toHaveLength(1);
+		expect(readdirSync(dest).filter((name) => name.startsWith('.tree-backup.lock.'))).toEqual([]);
+	}, 30_000);
+});
+
+/**
+ * W8b review3 #5 — "units never pass --pid-lock", gated. Every invocation of
+ * the tree backup the installer RENDERS (each unit template plus the instance's
+ * drop-ins, every supported host variant, site-builder store on) and every one
+ * the compose stacks ship, word-split as the shell/systemd would: none carries
+ * the seam. Floored, so an empty census cannot pass.
+ */
+describe('no shipped or installer-rendered unit passes --pid-lock', () => {
+	const TREE = /\/dedalo-tree-backup\.sh$/;
+
+	/** Logical code lines (continuations joined, comment lines dropped). */
+	function codeLines(text: string): string[] {
+		const out: string[] = [];
+		let carry = '';
+		for (const raw of text.split('\n')) {
+			const line = raw.trim();
+			if (carry === '' && line.startsWith('#')) continue;
+			if (line.endsWith('\\')) {
+				carry += `${line.slice(0, -1)} `;
+				continue;
+			}
+			out.push(carry + line);
+			carry = '';
+		}
+		return out;
+	}
+
+	/** The argv after the script of every tree-backup invocation in `text`. */
+	function invocations(text: string): string[][] {
+		const found: string[][] = [];
+		for (const line of codeLines(text)) {
+			const words = systemdWords(line.replace(/^ExecStart=[-+@!:]*/, ''));
+			const at = words.findIndex((word) => TREE.test(word));
+			if (at !== -1) found.push(words.slice(at + 1));
+		}
+		return found;
+	}
+
+	test('every rendered unit and every compose stack: no tree-backup argv carries --pid-lock', () => {
+		const census: { where: string; argv: string[] }[] = [];
+		for (const variant of HOST_VARIANTS) {
+			const ctx = productionPlanCtx(variant, REPO_ROOT, { backup_site_builder: true });
+			const texts = [
+				...UNIT_TEMPLATES.map((name) => renderTemplate(name, ctx.row, ctx.source)),
+				...instanceDropins(ctx.paths, ctx.row, ctx.answers, stampOf(ctx)).map((d) => d.content),
+			];
+			for (const text of texts) {
+				for (const argv of invocations(text)) {
+					census.push({ where: `${variant.os}/${variant.web}/${variant.tls}`, argv });
+				}
+			}
+		}
+		const rendered = census.length;
+		const composeFiles = readdirSync(REPO_ROOT).filter((name) =>
+			/^docker-compose.*\.ya?ml$/.test(name),
+		);
+		expect(composeFiles.length).toBeGreaterThanOrEqual(2);
+		for (const file of composeFiles) {
+			for (const argv of invocations(readFileSync(join(REPO_ROOT, file), 'utf8'))) {
+				census.push({ where: file, argv });
+			}
+		}
+		// the media + private stores of every variant, and both of each compose stack
+		expect(rendered).toBeGreaterThanOrEqual(HOST_VARIANTS.length * 2);
+		expect(census.length - rendered).toBeGreaterThanOrEqual(4);
+		expect(census.filter((entry) => entry.argv.includes('--pid-lock'))).toEqual([]);
+	});
 });
