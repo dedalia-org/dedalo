@@ -35,7 +35,12 @@ import {
 	runAncillaryPhase,
 	runMovedMirrors,
 } from '../../src/core/update/run/ancillary.ts';
-import { createRunJournal, type RunJournal } from '../../src/core/update/run/journal.ts';
+import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
+import {
+	createRunJournal,
+	failureSentence,
+	type RunJournal,
+} from '../../src/core/update/run/journal.ts';
 
 function item(over: Partial<ImportReportItem>): ImportReportItem {
 	return {
@@ -394,6 +399,24 @@ describe('a mirror sweep whose recompute THREW (RCX-106 consumer)', () => {
 	test('control: recomputeFailed 0 — the mirrors phase passes', async () => {
 		const { result } = await run(0);
 		expect(result.outcome).not.toBe('failed');
+	});
+
+	// W5 review 3 #4: the journal sentence follows the disclosure ladder — an
+	// operator code's publicMessage never reaches the panel (the phase above
+	// passes only because its refusal is the PUBLIC update.failed)
+	test('failureSentence: an operator code’s publicMessage is replaced by its registry sentence', async () => {
+		const operator = new DedaloError('internal.unexpected', {
+			message: 'raw',
+			publicMessage: 'operator detail',
+		});
+		const publicCode = new DedaloError('update.failed', { message: 'raw', publicMessage: 'vetted' });
+		const [operatorSentence, publicSentence] = await quietly(async () => [
+			failureSentence('where', operator),
+			failureSentence('where', publicCode),
+		]);
+		expect(operatorSentence).not.toBe('operator detail');
+		expect(operatorSentence).toBe(operator.spec.message);
+		expect(publicSentence).toBe('vetted');
 	});
 });
 

@@ -22,6 +22,7 @@
 import { mkdir, open, readdir, readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { privateDir } from '../../../config/env.ts';
+import { wireMessage } from '../../errors/convert.ts';
 import { DedaloError, isDedaloError } from '../../errors/dedalo_error.ts';
 import { writeTextFileDurablyAsync } from '../../files/durable_async.ts';
 import type { ReleasePlan, ReleaseStep } from '../catalog_file.ts';
@@ -169,13 +170,16 @@ export function createRunJournal(input: {
 }
 
 /**
- * The journal's sentence for a failure: the vetted public sentence of a
+ * The journal's sentence for a failure: the disclosure-laddered sentence of a
  * DedaloError, else a pointer to the log — the raw exception text goes to the
  * server log under `where`, never into the journal the panel shows (SEC-18).
  */
 export function failureSentence(where: string, error: unknown): string {
 	console.error(`[update run] ${where}:`, error);
-	if (isDedaloError(error) && error.publicMessage !== undefined) return error.publicMessage;
+	// THE disclosure ladder (convert.ts wireMessage): a public code's vetted
+	// sentence; an operator/internal code's REGISTRY sentence — its publicMessage
+	// never reaches the panel journal (W5 review 3 #4)
+	if (isDedaloError(error) && error.publicMessage !== undefined) return wireMessage(error);
 	return `${where} (see the server log)`;
 }
 

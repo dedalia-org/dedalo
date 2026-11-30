@@ -49,3 +49,18 @@
 
   Mutants red: drift without the failed term, the ancillary `if`, the engine clause, the CLI
   always exiting 0.
+
+## Addendum 2026-11-30 (W5 review 3 #4) — the ancillary failure is the PUBLIC `update.failed`
+
+- **Correction.** "The ancillary phase failure carries a vetted publicMessage" was carried on
+  `internal.unexpected` (operator disclosure), and the journal's `failureSentence` echoed any
+  `publicMessage` regardless of disclosure — the same throw read differently on the panel
+  journal and through the converter.
+- **Shape after:** the phase throws through the module's own refusal, `refuse(sentence)` →
+  `update.failed` (public); the sentence is unchanged: `<n> record(s) whose observer mirror
+  could not be recomputed — not reconciled (named in the server log)`. And
+  `journal.ts failureSentence` now applies THE disclosure ladder (`convert.ts wireMessage`):
+  an operator/internal code's `publicMessage` is replaced by its registry sentence on every
+  journal phase, not only this one.
+- **Gate:** `update_run_ancillary_native` — the observer_mirrors leg (red with the
+  operator code) + `failureSentence` ladder leg (red with the publicMessage passthrough).
