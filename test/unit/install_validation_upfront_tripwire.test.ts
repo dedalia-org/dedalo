@@ -298,12 +298,12 @@ const BAD_ROWS: readonly BadRow[] = [
 		name: 'a malformed instance',
 		answers: { route: 'production', instance: 'Prado-1' },
 		error:
-			"instance 'Prado-1' must start with a lowercase letter and contain only a-z, 0-9 and _ (28 characters at most)",
+			"instance 'Prado-1' must start with a lowercase letter and contain only a-z, 0-9 and _ (28 characters at most), and not be one of the installer's own directory names (acme, backup, bun, instances, release, selinux)",
 	},
 	{
 		name: 'an instance too long for the unix user ded_<instance>',
 		answers: { route: 'production', instance: `p${'x'.repeat(28)}` },
-		error: `instance 'p${'x'.repeat(28)}' must start with a lowercase letter and contain only a-z, 0-9 and _ (28 characters at most)`,
+		error: `instance 'p${'x'.repeat(28)}' must start with a lowercase letter and contain only a-z, 0-9 and _ (28 characters at most), and not be one of the installer's own directory names (acme, backup, bun, instances, release, selinux)`,
 	},
 	// THE HOST-STEP ANSWERS (terminal installer phase 4, 2026-10-12): every refusal a
 	// production or docker host step could raise for an answer is the PLAN's.
