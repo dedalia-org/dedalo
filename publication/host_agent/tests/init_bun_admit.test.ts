@@ -146,6 +146,25 @@ describe('admitBunInstall', () => {
 		expect(w.calls).toEqual([]);
 	});
 
+	test("a link or a directory at the rule file's path: refused as not Dédalo's, before anything reads it", () => {
+		for (const type of ['symlink', 'dir']) {
+			const w = world();
+			w.facts.set(RULES, { type, uid: 0, mode: 0o777 });
+			const port = ports(w);
+			const reads: string[] = [];
+			const io = {
+				...port.io,
+				readOperatorFile: (path: string) => {
+					reads.push(path);
+					throw new Error(`refusing '${path}': not a regular file`);
+				},
+			};
+			expect(() => admitBunInstall(EXTRACT, TARGET, { ...port, io })).toThrow(BunInstallRefused);
+			expect(reads).toEqual([]);
+			expect(w.calls).toEqual([]);
+		}
+	});
+
 	test('an extract directory others can enter is refused (a rule that opens every file is only for a closed directory)', () => {
 		const w = world();
 		w.facts.set(EXTRACT, { type: 'dir', uid: 0, mode: 0o755 });

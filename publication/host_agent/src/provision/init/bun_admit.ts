@@ -116,15 +116,25 @@ export function admitBunInstall(extract: string, target: string, ports: BunAdmit
 function writeOurs(rules: FapolicydRules, ports: BunAdmitPorts): string {
 	const path = fapolicydRulesPath(rules.name);
 	const text = renderFapolicydRules(rules);
-	const present = ports.lstat(path);
-	const before =
-		present === null ? null : new TextDecoder().decode(ports.io.readOperatorFile(path).bytes);
-	if (before !== null && (present?.type !== 'file' || !isOurFapolicydRules(before, rules.name))) {
-		throw new BunInstallRefused(
-			`bun: ${path} is not Dédalo's (its first line is not '# dedalo-fapolicyd-rules: ${rules.name}'): left as it is, and the Bun cannot be let run — rename yours, then run init again; bun_bin unchanged`,
-		);
-	}
-	if (before !== text)
+	if (ourPresentText(path, rules.name, ports) !== text)
 		ports.io.writeBytesAtomic(path, new TextEncoder().encode(text), RULES_MODE, 0, 0);
 	return path;
+}
+
+/**
+ * The text of Dédalo's rule file at `path`, null when absent; BunInstallRefused for anything else
+ * there. The type first: a link or a directory is never read (the read door would throw a bare
+ * error, not this refusal).
+ */
+function ourPresentText(path: string, name: string, ports: BunAdmitPorts): string | null {
+	const present = ports.lstat(path);
+	if (present === null) return null;
+	const before =
+		present.type === 'file'
+			? new TextDecoder().decode(ports.io.readOperatorFile(path).bytes)
+			: null;
+	if (before !== null && isOurFapolicydRules(before, name)) return before;
+	throw new BunInstallRefused(
+		`bun: ${path} is not Dédalo's (${before === null ? `it is not a regular file: ${present.type}` : `its first line is not '# dedalo-fapolicyd-rules: ${name}'`}): left as it is, and the Bun cannot be let run — rename yours, then run init again; bun_bin unchanged`,
+	);
 }
