@@ -89,7 +89,7 @@ import { DeclarationError, parseDeclaration } from '../schema';
 import { escapeSpec, REMOVABLE_SELINUX_TYPES } from '../selinux';
 import type { Sibling } from '../siblings';
 import type { ActContext, ActPorts, ActReport, PortResult } from './act';
-import { cleanupAfterSuccess, executeItems, removeInstallerFapolicydRules, rerunEnvText, resumeOpen } from './act';
+import { cleanupAfterSuccess, executeItems, removeInstallerFapolicydRules, rerunEnvText, resumeOpen, sharedPin } from './act';
 import { ANSWER_KEPT_ITEM, ANSWER_STATED_ITEM, isKeptAnswer, keptAnswerDetail, keptAnswers, statedAnswerRecords, statedAnswers, withKeptAnswer } from './answers_kept';
 import type { PendingAnswers, PendingCollector, PendingIo, PendingRead } from './answers_pending';
 import { allConfirmed, confirmedAt, confirmedNow, forgetPending, keptLine, keptPrompter, newCollector, pendingIdentity, pendingOf, pendingPath, pendingRunTimes, readPending, writePending } from './answers_pending';
@@ -610,7 +610,7 @@ function configuredAlone(declared: DeclaredFacts | null): 'v2' | 'v1' | null {
 function heldAccounts(world: InitWorld, layout: AgentLayout | null, declared: DeclaredFacts | null, socket: string | null): AccountKnown['held'] {
   const from = configuredAlone(declared);
   if (layout === null || layout.v1 === null || from === null || socket === null) return {};
-  const held = heldBy(world, siblingPath(layout, from), from);
+  const held = heldBy(world, layout, from);
   return held === null ? {} : { [from]: { user: held.user, accepted: acceptedAt(world, socket, held) } };
 }
 
@@ -882,9 +882,21 @@ function siblingPath(layout: AgentLayout, from: 'v2' | 'v1'): string | null {
   return layout.v1 === null ? null : join(layout.v1.dirs.shared, 'server_config_api.php');
 }
 
+/**
+ * One API's configuration file, read by root THROUGH ITS PINNED PARENT (host_io.ts readRootFile):
+ * its grandparent is the agent's, so a plain read was refused — on every real host the re-run's
+ * read-only line and the sibling account were silently lost (C9 campaign, S1-S4). The pin is the
+ * one the file was written under (act.ts sharedPin). Null when there is none.
+ */
+function apiConfigText(world: InitWorld, layout: AgentLayout, from: 'v2' | 'v1'): string | null {
+  const path = siblingPath(layout, from);
+  if (path === null) return null;
+  return world.io.readRootFile(path, sharedPin({ layout, exec: world.exec, root: world.root }, path));
+}
+
 /** The account that file holds, read by root: every value under the grammar it was written with, nothing of it printed. */
-function heldBy(world: InitWorld, path: string | null, from: 'v2' | 'v1'): WrittenAccount | null {
-  const text = path === null ? null : world.io.readRootFile(path);
+function heldBy(world: InitWorld, layout: AgentLayout, from: 'v2' | 'v1'): WrittenAccount | null {
+  const text = apiConfigText(world, layout, from);
   if (text === null) return null;
   return from === 'v2' ? readV2Account(text, parseEnvFile) : readV1Account(text);
 }
@@ -908,7 +920,7 @@ function siblingAccount(world: InitWorld, computed: Computed, from: 'v2' | 'v1',
   const layout = computed.completion.layout;
   const socket = computed.facts.mariadb.socket;
   if (layout === null || socket === null || overNetwork(writing)) return null;
-  const held = heldBy(world, siblingPath(layout, from), from);
+  const held = heldBy(world, layout, from);
   return acceptedAt(world, socket, held) ? held : null;
 }
 
@@ -1539,15 +1551,15 @@ function screenAccounts(world: InitWorld, layout: AgentLayout, secrets: ActConte
   const accounts = writtenAccounts(secrets) as ScreenAccount[];
   for (const from of ['v2', 'v1'] as const) {
     if (secrets[from] !== undefined) continue;
-    const held = heldConnection(world, siblingPath(layout, from), from);
+    const held = heldConnection(world, layout, from);
     if (held !== null) addAccount(accounts, { socket: held.socket, host: held.host, port: held.port, user: held.user, password: held.password }, held.databases);
   }
   return accounts;
 }
 
 /** The connection one API's configuration file holds, read by root; null when there is none or it does not read as init wrote it. */
-function heldConnection(world: InitWorld, path: string | null, from: 'v2' | 'v1'): HeldConnection | null {
-  const text = path === null ? null : world.io.readRootFile(path);
+function heldConnection(world: InitWorld, layout: AgentLayout, from: 'v2' | 'v1'): HeldConnection | null {
+  const text = apiConfigText(world, layout, from);
   if (text === null) return null;
   return from === 'v2' ? readV2Connection(text, parseEnvFile, String(MARIADB_TCP_PORT)) : readV1Connection(text, String(MARIADB_TCP_PORT));
 }

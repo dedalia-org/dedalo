@@ -388,8 +388,21 @@ export function initHostIo(exec: ProvisionExec, options: InitHostIoOptions = {})
         return Object.freeze({ bytes, uid: stats.uid, gid: stats.gid, mode: stats.mode & 0o7777, sha: sha256(bytes) });
       });
     },
-    readRootFile(path: string): string | null {
+    readRootFile(path: string, pin?: PinExpectation): string | null {
       try {
+        // C9 campaign S1 F3 / S2 F3 / S3 F3 / S4 F4: the API files have an untrusted grandparent,
+        // so rule 1 refused this read and every re-run's last screen lost its read-only line. Read
+        // by name inside the pinned parent, exactly as writeBytesAtomic writes there.
+        const pinned = pinnedParent(path);
+        if (pinned !== null) {
+          if (pin === undefined || pin.parent !== pinned) return null;
+          return withPinnedDir(pin, rootUid, () =>
+            openNoFollow(basename(path), FS.O_RDONLY, (fd, stats) => {
+              regularFile(path, stats);
+              return Buffer.from(readAll(fd, stats.size, path)).toString('utf8');
+            }),
+          'init io');
+        }
         safeParent(path);
         return openNoFollow(path, FS.O_RDONLY, (fd, stats) => {
           regularFile(path, stats);

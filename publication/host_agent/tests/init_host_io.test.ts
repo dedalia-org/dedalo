@@ -141,6 +141,24 @@ describe('the ancestry is judged at the moment of every write', () => {
     expect(process.cwd()).toBe(cwd);
   });
 
+  // C9 campaign (S1-S4 F3): the READ of that file was refused by rule 1 — every re-run's last screen
+  // lost the read-only account line, silently (null). It is read through the same pin.
+  test('an untrusted GRANDPARENT: the file is READ through the pinned parent — never without the pin, never through another', () => {
+    const shared = nested('publication_api', 'v2', 'shared');
+    chmodSync(join(root, 'publication_api', 'v2'), 0o777);
+    chmodSync(shared, 0o750);
+    const file = join(shared, 'v2.env');
+    writeFileSync(file, 'DB_USER=museo_ro\n');
+    const cwd = process.cwd();
+    expect(io.readRootFile(file, sharedRow(shared))).toBe('DB_USER=museo_ro\n');
+    expect(process.cwd()).toBe(cwd);
+    expect(io.readRootFile(file)).toBeNull();
+    expect(io.readRootFile(file, sharedRow(join(root, 'publication_api', 'v2')))).toBeNull();
+    expect(io.readRootFile(file, { ...sharedRow(shared), mode: 0o755 })).toBeNull();
+    symlinkSync(file, join(shared, 'link'));
+    expect(io.readRootFile(join(shared, 'link'), sharedRow(shared))).toBeNull();
+  });
+
   test('an untrusted grandparent: a parent swapped for a link, or one others may write, is refused and nothing is written', () => {
     const v2 = nested('publication_api', 'v2');
     chmodSync(v2, 0o777);

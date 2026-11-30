@@ -1234,10 +1234,30 @@ export class FakeInitHost extends FakeHost implements InitIo {
     return { bytes: new Uint8Array(bytes), uid: entry.uid, gid: entry.gid, mode: entry.mode, sha: sha256(bytes) };
   }
 
-  readRootFile(path: string): string | null {
+  /**
+   * As the real door (host_io.ts): every ancestor but the parent root's and closed to others; ONE
+   * exception, an untrusted grandparent, read only through the pin the caller states for the parent.
+   */
+  readRootFile(path: string, pin?: PinExpectation): string | null {
     this.opened.add(path);
+    if (this.untrustedRead(path, pin)) return null;
     const entry = this.entries.get(path);
     return entry?.type === 'file' ? entry.body : null;
+  }
+
+  /** The read the real door refuses (null): an ancestor above the parent untrusted, past the pinned exception. */
+  private untrustedRead(path: string, pin: PinExpectation | undefined): boolean {
+    const untrusted = (dir: string) => {
+      const entry = this.entries.get(dir);
+      return entry !== undefined && (entry.type !== 'dir' || entry.uid !== 0 || (entry.mode & 0o022) !== 0);
+    };
+    const parent = dirname(path);
+    const above: string[] = [];
+    for (let at = dirname(parent); at !== '/' && at !== '.'; at = dirname(at)) above.push(at);
+    const [grandparent, ...higher] = above;
+    if (higher.some(untrusted)) return true;
+    if (grandparent === undefined || !untrusted(grandparent)) return false;
+    return pin?.parent !== parent;
   }
 
   removeOperatorFile(path: string, expected: string): void {

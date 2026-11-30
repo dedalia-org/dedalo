@@ -802,8 +802,13 @@ export interface InitIo extends ProvisionIo {
   appendSync(path: string, text: string): void;
   /** Bytes + owner + mode + sha, one descriptor; capped at READ_CAP_BYTES unless `capBytes` raises it (≤ BINARY_READ_CAP_BYTES: the Bun archive and binary). */
   readOperatorFile(path: string, capBytes?: number): OperatorFile;
-  /** A root-only file's text, or null (absent or unreadable). */
-  readRootFile(path: string): string | null;
+  /**
+   * A root-only file's text, or null (absent or unreadable). A file whose GRANDPARENT is untrusted
+   * (the API files in the agent's `publication_api/<api>/shared/`) is read only through its pinned
+   * parent, as writeBytesAtomic writes it: `pin` states what that parent must be (act.ts sharedPin);
+   * without one, or naming another directory, it is null.
+   */
+  readRootFile(path: string, pin?: PinExpectation): string | null;
   /**
    * Removes the operator's file at `path` only when it is still the one confirmed: a regular file
    * (never a link) whose bytes hash to `sha256`, unlinked by name after the descriptor read proved
