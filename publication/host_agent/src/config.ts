@@ -55,7 +55,7 @@ import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { z } from 'zod';
 import { parseEnvFile } from './env_file';
 import { INSTANCE_MARKER } from './instance/roots';
-import { TRUST_UNIT_PREFIX, WEB_CONFIGTEST_CANDIDATES, isConfigtestBinary } from './provision/layout';
+import { WEB_CONFIGTEST_CANDIDATES, isConfigtestBinary } from './provision/layout';
 
 const PACKAGE_DIR = resolve(import.meta.dir, '..');
 
@@ -127,13 +127,12 @@ export interface AgentConfig {
    */
   HOST_BASE?: string;
   /**
-   * fapolicyd hosts only (render/env.ts, from the layout's `trust`): the root oneshot
-   * `dedalo-pubhost-trust-<INSTANCE>` the agent starts after a release install or rollback, and
-   * the record it leaves (`<config_base>/<instance>/fapolicyd_trust.json`). Both or neither;
-   * absent = no fapolicyd on this host, nothing is started.
+   * fapolicyd hosts only (render/env.ts, from the layout's `fapolicyd`): the instance's rule file
+   * (`/etc/fapolicyd/rules.d/40-dedalo-pubhost-<INSTANCE>.rules`), which lets the pinned Bun open
+   * the releases by directory. The agent never writes or reads it: it NAMES it when fapolicyd
+   * denies it a committed release (releases/fapolicyd.ts). Absent = no fapolicyd on this host.
    */
-  TRUST_UNIT?: string;
-  TRUST_RESULT_FILE?: string;
+  FAPOLICYD_RULES_FILE?: string;
 }
 
 export interface ConfigSources {
@@ -294,8 +293,7 @@ function envObject(baseDir: string) {
     MAX_BUNDLE_ENTRIES: z.coerce.number().int().min(1).default(200000),
     NGINX_MAP_MODE: z.enum(['conf_d', 'none'], { error: 'NGINX_MAP_MODE must be conf_d or none' }).default('none'),
     HOST_BASE: z.string().refine(isAbsolute, 'HOST_BASE must be an absolute path').optional(),
-    TRUST_UNIT: unit('TRUST_UNIT').optional(),
-    TRUST_RESULT_FILE: z.string().refine(isAbsolute, 'TRUST_RESULT_FILE must be an absolute path').optional(),
+    FAPOLICYD_RULES_FILE: z.string().refine(isAbsolute, 'FAPOLICYD_RULES_FILE must be an absolute path').optional(),
   });
 }
 
@@ -303,6 +301,15 @@ type EnvValues = z.infer<ReturnType<typeof envObject>>;
 
 /** Every key the env file / ambient / credential layers may carry = the AgentConfig field names. */
 export const KNOWN_KEYS: readonly string[] = Object.freeze(Object.keys(envObject(PACKAGE_DIR).shape).sort());
+/**
+ * Keys an EARLIER provisioner rendered and this agent no longer reads (C7 campaign 2026-11-30: the
+ * fapolicyd trust oneshot's unit and record). The env file is root's and is rewritten by
+ * `provision apply`, which runs AFTER the new code is installed — and may be refused for a reason
+ * of its own. Between the two, this agent must still start on the file it finds: the keys are
+ * accepted and ignored, never an "unknown key" that keeps a publication host down mid-upgrade.
+ * Nothing else is tolerated: any other key outside KNOWN_KEYS is refused by name.
+ */
+export const RETIRED_KEYS: readonly string[] = Object.freeze(['TRUST_RESULT_FILE', 'TRUST_UNIT']);
 
 function envSchema(baseDir: string) {
   return envObject(baseDir).superRefine((v, ctx) => {
@@ -331,12 +338,6 @@ function envSchema(baseDir: string) {
       issue('NGINX_MAP_MODE', 'NGINX_MAP_MODE=conf_d is the nginx http{} map; it requires WEB_SERVER=nginx');
     }
     if (v.HOST_BASE === '/') issue('HOST_BASE', 'HOST_BASE must not be /');
-    if ((v.TRUST_UNIT === undefined) !== (v.TRUST_RESULT_FILE === undefined)) {
-      issue(v.TRUST_UNIT === undefined ? 'TRUST_UNIT' : 'TRUST_RESULT_FILE', 'TRUST_UNIT and TRUST_RESULT_FILE are set together (a fapolicyd host) or not at all');
-    }
-    if (v.TRUST_UNIT !== undefined && v.TRUST_UNIT !== `${TRUST_UNIT_PREFIX}${v.INSTANCE}`) {
-      issue('TRUST_UNIT', `TRUST_UNIT must be ${TRUST_UNIT_PREFIX}<INSTANCE>, the instance's own trust unit`);
-    }
     if (v.MEDIA_MODE === 'none') {
       if (v.MEDIA_ROOT !== undefined) issue('MEDIA_ROOT', 'MEDIA_ROOT is set but MEDIA_MODE=none');
     } else if (v.MEDIA_ROOT === undefined) {
@@ -488,7 +489,8 @@ export function resolveConfig(sources: ConfigSources): AgentConfig {
     origin[key] = 'credential';
   }
 
-  /* 4. An unknown key is named, not ignored. */
+  /* 4. A RETIRED key is dropped (see RETIRED_KEYS); an unknown key is named, not ignored. */
+  for (const key of RETIRED_KEYS) delete values[key];
   const unknown = Object.keys(values).filter(key => !KNOWN_KEYS.includes(key)).sort();
   if (unknown.length > 0) {
     refuse(`Unknown configuration key(s): ${unknown.map(key => `${key} (${origin[key]})`).join(', ')}.`);

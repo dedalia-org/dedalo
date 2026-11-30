@@ -66,7 +66,7 @@ import type { AccountGroups, Credentials } from './access';
 import { EXECUTE, READ, accountCredentials, chmodFix, missingAccess, unitCredentials } from './access';
 import type { RestoreconTarget } from './exec_contract';
 import { HOST_STAMP_INSTANCE, hasDrifted, parseStamp } from './hash';
-import type { AgentLayout, HostLockName, ModeKey, WebServer } from './layout';
+import type { AgentLayout, FapolicydLayout, HostLockName, ModeKey, WebServer } from './layout';
 import {
   DEFAULT_PATHS,
   ENGINE_ACCOUNT_PLACEHOLDER,
@@ -84,8 +84,9 @@ import {
   webLogBase,
   SYSTEM_LAYOUT,
 } from './layout';
-import type { TrustDerivation } from './fapolicyd_trust';
-import { TRUST_FILE_MODE, pendingEntry, renderTrustFile, trustFileProblem } from './fapolicyd_trust';
+import { instanceFapolicydRules } from './fapolicyd_instance';
+import type { RuntimeLstat } from './fapolicyd_rules';
+import { isOurFapolicydRules, renderFapolicydRules } from './fapolicyd_rules';
 import { engineFragmentRenderer } from './render/engine_fragment';
 import { envRenderer } from './render/env';
 import { fpmPoolRenderer } from './render/fpm_pool';
@@ -94,7 +95,6 @@ import { hostMapUnitRenderer } from './render/host_map_unit';
 import { nginxMapIncludeRenderer } from './render/nginx_map_include';
 import { polkitRenderer } from './render/polkit';
 import { sudoersRenderer } from './render/sudoers';
-import { trustUnitRenderer } from './render/trust_unit';
 import { agentUnitGroups, agentUnitRenderer } from './render/unit_agent';
 import { v2ScratchUnitRenderer, v2UnitGroups, v2UnitRenderer } from './render/unit_v2';
 import { webIncludeRenderer } from './render/web_include';
@@ -124,6 +124,8 @@ import type { RecordedArtifact, RecordedTree } from './retire';
 import {
   RETIRABLE_KINDS,
   RETIRED_SUFFIX,
+  TRUST_KIND,
+  TRUST_UNIT_KIND,
   currentRecord,
   encodeRecord,
   parseRecord,
@@ -177,7 +179,6 @@ export const RENDERERS: readonly Renderer[] = Object.freeze([
   hostMapUnitRenderer,
   logrotateRenderer,
   v1LogrotateRenderer,
-  trustUnitRenderer,
 ]);
 
 /** THE CENSUS, both ways: no kind twice, no kind without a renderer. Throws. */
@@ -289,11 +290,11 @@ export interface HostState {
   /** nginx `conf_d`: the live host map exists, and the root renderer's last `result.json` text (null = none). */
   readonly hostMap?: { readonly live: boolean; readonly result: string | null };
   /**
-   * fapolicyd hosts (layout.trust): the trust set derived NOW (fapolicyd_trust.ts deriveTrust, read
-   * only) and whether the daemon runs. The trust file's own lstat facts and text are in `paths` /
+   * fapolicyd hosts (layout.fapolicyd): whether the daemon runs, and the gid of fapolicyd's own
+   * group (null = no such group). The rule file's lstat facts and text are in `paths` /
    * `contents`. Absent on a fapolicyd layout = not observed: the plan refuses (it cannot judge).
    */
-  readonly trust?: { readonly derivation: TrustDerivation; readonly daemonActive: boolean };
+  readonly fapolicyd?: { readonly daemonActive: boolean; readonly gid: number | null };
 }
 
 /** What observeHost learns of SELinux (spec S9, §5.9). */
@@ -611,7 +612,7 @@ export function engineGroupRefusal(layout: AgentLayout, host: HostState): string
 
 /* ── actions ──────────────────────────────────────────────────────────────────────── */
 
-export type WriteLabel = ArtifactKind | 'marker' | 'credential' | 'audit_log' | 'host_identities' | 'host_lock' | 'fapolicyd_trust' | 'selinux_module';
+export type WriteLabel = ArtifactKind | 'marker' | 'credential' | 'audit_log' | 'host_identities' | 'host_lock' | 'fapolicyd_rules' | 'selinux_module';
 
 export type WriteContent =
   | { readonly source: 'literal'; readonly body: string }
@@ -817,15 +818,22 @@ export interface SelinuxImportAction {
   readonly gid: number;
 }
 /**
- * fapolicyd's database after this run wrote the instance's trust file (fapolicyd_trust.ts
- * commitTrust): `fapolicyd-cli --update`, then wait until `--dump-db` lists `pending` (the last line
- * the new file added; null = it only removed lines). In the tail BEFORE every start and restart: the
- * agent and v2 run code only the new file trusts.
+ * `fagenrules --load` after this run wrote the instance's rule file (fapolicyd_instance.ts):
+ * rules.d compiled, a running daemon told to read it. In the tail BEFORE every start and restart:
+ * the agent and v2 run code only the new file lets them open.
+ */
+export interface FapolicydRulesLoadAction {
+  readonly op: 'fapolicyd-rules-load';
+  readonly path: string;
+}
+/**
+ * `fapolicyd-cli --update` after this run REMOVED the instance's retired trust file (retire.ts
+ * TRUST_KIND): the daemon rereads its trust sources and forgets the lines. AFTER the rules load —
+ * the rule file lets the code run before the entries that used to are gone.
  */
 export interface FapolicydUpdateAction {
   readonly op: 'fapolicyd-update';
   readonly path: string;
-  readonly pending: string | null;
 }
 /**
  * `semodule -X 400 -i <file>` (selinux_module.ts): BEFORE the import that names its type; then the
@@ -864,6 +872,7 @@ export type Action =
   | SelinuxImportAction
   | SelinuxModuleRemoveAction
   | SelinuxRestoreconAction
+  | FapolicydRulesLoadAction
   | FapolicydUpdateAction
   | FpmConfigtestAction
   | FpmReloadAction
@@ -880,6 +889,7 @@ const TAIL_ORDER: readonly Action['op'][] = [
   'selinux-import',
   'selinux-module-remove',
   'selinux-restorecon',
+  'fapolicyd-rules-load',
   'fapolicyd-update',
   'fpm-configtest',
   'fpm-reload',
@@ -1182,7 +1192,7 @@ export function plan(
     layout.serviceTokenPath,
     layout.state.auditFile,
     ...artifacts.map(art => art.path),
-    ...(layout.trust === null ? [] : [layout.trust.file]),
+    ...(layout.fapolicyd === null ? [] : [layout.fapolicyd.rules]),
   ]) {
     for (const dir of ancestorsBelow(target, host.trustRoot)) {
       if (managedDirs.has(dir) || judged.has(dir)) continue;
@@ -1530,46 +1540,20 @@ export function plan(
     }
   }
 
-  // 7f. fapolicyd (owner decision 2026-10-09): the instance's trust file, written on drift with the
-  //     bytes the trust oneshot renders (fapolicyd_trust.ts), never over a file that is not ours.
-  let trustUpdate: FapolicydUpdateAction | null = null;
-  // Whether this run's trust update lists the polkit rule (see 9).
-  let polkitTrusted = false;
-  if (layout.trust !== null) {
-    const path = layout.trust.file;
-    const observed = host.trust;
-    if (observed === undefined) {
-      refusals.push(`fapolicyd is installed but the trust set of '${layout.instance}' was not observed — nothing can be judged`);
-    } else if (observed.derivation.kind === 'refused') {
-      refusals.push(...observed.derivation.reasons.map(reason => `fapolicyd trust: ${reason} — nothing is trusted until it is fixed`));
-    } else {
-      const body = renderTrustFile(layout.instance, observed.derivation);
-      const own = ownership('root', 'root');
-      const facts = host.paths.get(path);
-      const text = host.contents.get(path) ?? null;
-      const write = (disposition: 'create' | 'rewrite'): void => {
-        polkitTrusted = observed.derivation.kind === 'ok' && observed.derivation.entries.some(entry => entry.path === layout.polkitPath);
-        fsActions.push({ op: 'write', path, label: 'fapolicyd_trust', content: { source: 'literal', body }, disposition, mode: TRUST_FILE_MODE, validate: null, ...own });
-        if (observed.daemonActive) trustUpdate = { op: 'fapolicyd-update', path, pending: pendingEntry(disposition === 'create' ? null : text, body) };
-      };
-      if (!facts) {
-        if (parentReady(path)) write('create');
-        else refusals.push(`fapolicyd's trust directory '${dirname(path)}' does not exist — is fapolicyd installed whole?`);
-      } else if (facts.type !== 'file') {
-        refusals.push(`'${path}' (the fapolicyd trust of '${layout.instance}') is a ${facts.type}, not a file`);
-      } else {
-        const problem = trustFileProblem(layout.instance, path, text);
-        if (problem !== null) refusals.push(problem);
-        else if (text !== body) write('rewrite');
-        else metadata(metaActions, path, facts, own, TRUST_FILE_MODE);
-      }
-    }
-  }
+  // 7f. fapolicyd (C7 campaign 2026-11-30): the instance's RULE FILE (fapolicyd_instance.ts — by
+  //     directory, nothing in the trust database), written on drift, never over a file that is
+  //     not ours (its first line). Loaded in the tail, before anything starts.
+  const fapolicyd = planFapolicyd(layout, host, { rootUid, own: ownership('root', 'root'), parentReady });
+  refusals.push(...fapolicyd.refusals);
+  fsActions.push(...fapolicyd.fs);
+  metaActions.push(...fapolicyd.meta);
+  const rulesLoad = fapolicyd.load;
 
   // 7e. What an earlier apply provisioned and the declaration no longer needs (retire.ts).
   const retirement = planRetirement(layout, host, artifacts, { rootUid, rootGid: host.groups.get('root') ?? 0, webLock });
   refusals.push(...retirement.refusals);
   fsActions.push(...retirement.fs);
+  if (retirement.unitRemoved) effects.add('daemon_reload');
   const ownFpmUnit = layout.site?.v1?.fpm.unit ?? null;
   for (const pending of retirement.fpm) {
     if (pending.unit !== ownFpmUnit) continue;
@@ -1608,15 +1592,18 @@ export function plan(
   if (refusals.length > 0) throw new PlanRefused(layout.instance, refusals);
 
   // 9. The tail.
-  const tail: Action[] = [...selinuxTail, ...(trustUpdate === null ? [] : [trustUpdate])];
-  // fapolicyd: polkitd (re)loads a rules file the moment it is written — here BEFORE the trust update
-  // lists it, so with allow_filesystem_mark = 1 its load was denied and the agent's grant missing
-  // until polkit happened to reload again (measured, RHEL 10.2 two-machine drill, 2026-10-09: every
-  // reload the agent asked for answered "Interactive authentication required"). polkit.service has no
-  // reload: it is restarted after every trust update that lists the rule (it keeps no state but its
-  // rules), so a load that failed earlier — the rule written before its trust, or by a provisioner that
-  // did not trust it — heals on the next apply that touches the trust (a code or Bun upgrade, a new rule).
-  if (trustUpdate !== null && polkitTrusted) {
+  const tail: Action[] = [...selinuxTail, ...(rulesLoad === null ? [] : [rulesLoad])];
+  // The retired trust file went (7e): a running daemon forgets its lines at the next update.
+  if (retirement.trustFile !== null && host.fapolicyd?.daemonActive === true) {
+    tail.push({ op: 'fapolicyd-update', path: retirement.trustFile });
+  }
+  // fapolicyd: polkitd (re)loads a rules file the moment it is written — here BEFORE fapolicyd read
+  // the rule that lets polkitd open it, so with allow_filesystem_mark = 1 its load was denied and the
+  // agent's grant missing until polkit happened to reload again (measured, RHEL 10.2 two-machine
+  // drill, 2026-10-09: every reload the agent asked for answered "Interactive authentication
+  // required"). polkit.service has no reload: it is restarted after every load of our rule file (it
+  // keeps no state but its rules), so a load that failed earlier heals on the apply that writes it.
+  if (rulesLoad !== null) {
     tail.push({ op: 'restart', unit: POLKIT_UNIT });
   }
   if (effects.has('daemon_reload')) tail.push({ op: 'daemon-reload' });
@@ -1675,6 +1662,115 @@ export function plan(
   return actions;
 }
 
+/* ── fapolicyd ────────────────────────────────────────────────────────────────────── */
+
+/** root 0644, as fapolicyd's package ships its own files in rules.d. */
+export const FAPOLICYD_RULES_MODE = 0o644;
+
+/** `path` is the scratch trust root or a directory above it (never in production, where the root is '/'). */
+function atOrAboveScratchRoot(trustRoot: string, path: string): boolean {
+  if (trustRoot === '/') return false;
+  return path === trustRoot || trustRoot.startsWith(path === '/' ? '/' : `${path}/`);
+}
+
+/** A uid as the judge reads it: the plan's root is 0; real root under a scratch root is NOT the plan's root. */
+function asJudgedUid(uid: number, rootUid: number): number {
+  if (uid === rootUid) return 0;
+  return uid === 0 ? -1 : uid;
+}
+
+/**
+ * The host as fapolicyd_rules.ts judgeRuntimeDir reads it, from the plan's observed facts. A
+ * directory at or above a scratch trust root is not judged (the plan's own seam: `trustRoot` is '/'
+ * in production, where '/' itself IS judged); root is `rootUid` (0 in production).
+ */
+export function runtimeLstat(host: Pick<HostState, 'paths' | 'trustRoot'>, rootUid: number): RuntimeLstat {
+  return path => {
+    if (atOrAboveScratchRoot(host.trustRoot, path)) return { type: 'dir', uid: 0, mode: 0o755 };
+    const facts = host.paths.get(path);
+    return facts === undefined ? null : { type: facts.type, uid: asJudgedUid(facts.uid, rootUid), mode: facts.mode };
+  };
+}
+
+/**
+ * The rule file's owner and mode, judged (C7 campaign, S4: init chowned a file under /etc/fapolicyd
+ * back from `root:fapolicyd` at every run after the service that owns that directory regrouped it,
+ * and asked "Apply these 2 changes?" on a host where nothing had drifted). RIGHT is: owned by root,
+ * group root OR fapolicyd's own group (the group its package gives every file there; either lets
+ * the daemon read a 0644 file), mode 0644. Anything else is fixed.
+ */
+export function fapolicydMetadata(into: Action[], path: string, facts: PathFacts, own: Ownership, fapolicydGid: number | null): void {
+  const groupRight = facts.gid === own.gid || (fapolicydGid !== null && facts.gid === fapolicydGid);
+  if (facts.uid !== own.uid || !groupRight) into.push({ op: 'chown', path, ...own });
+  if ((facts.mode & 0o7777) !== FAPOLICYD_RULES_MODE) into.push({ op: 'chmod', path, mode: FAPOLICYD_RULES_MODE });
+}
+
+interface FapolicydPlan {
+  readonly refusals: string[];
+  readonly fs: Action[];
+  readonly meta: Action[];
+  load: FapolicydRulesLoadAction | null;
+}
+interface FapolicydPlanContext {
+  readonly rootUid: number;
+  readonly own: Ownership;
+  readonly parentReady: (path: string) => boolean;
+}
+
+/** Why the file at the rule file's path may not be rewritten by us, or null (a regular file that starts with our marker). */
+function rulesFileProblem(layout: AgentLayout, fapolicyd: FapolicydLayout, facts: PathFacts, text: string | null): string | null {
+  if (facts.type !== 'file') return `'${fapolicyd.rules}' (the fapolicyd rules of '${layout.instance}') is a ${facts.type}, not a file`;
+  if (text === null || !isOurFapolicydRules(text, fapolicyd.rulesName)) {
+    return `'${fapolicyd.rules}' does not start with Dédalo's marker for '${fapolicyd.rulesName}' — it is not ours to rewrite: rename yours, then re-run`;
+  }
+  return null;
+}
+
+/** The rule file itself: created, rewritten on drift (then loaded, daemon running), or only its owner and mode judged. */
+function planRulesFile(out: FapolicydPlan, layout: AgentLayout, fapolicyd: FapolicydLayout, host: HostState, body: string, ctx: FapolicydPlanContext): void {
+  const observed = host.fapolicyd as NonNullable<HostState['fapolicyd']>;
+  const path = fapolicyd.rules;
+  const facts = host.paths.get(path);
+  const write = (disposition: 'create' | 'rewrite'): void => {
+    out.fs.push({ op: 'write', path, label: 'fapolicyd_rules', content: { source: 'literal', body }, disposition, mode: FAPOLICYD_RULES_MODE, validate: null, ...ctx.own });
+    if (observed.daemonActive) out.load = { op: 'fapolicyd-rules-load', path };
+  };
+  if (!facts) {
+    if (ctx.parentReady(path)) write('create');
+    else out.refusals.push(`fapolicyd's rules directory '${dirname(path)}' does not exist — is fapolicyd installed whole?`);
+    return;
+  }
+  const text = host.contents.get(path) ?? null;
+  const problem = rulesFileProblem(layout, fapolicyd, facts, text);
+  if (problem !== null) out.refusals.push(problem);
+  else if (text !== body) write('rewrite');
+  else fapolicydMetadata(out.meta, path, facts, ctx.own, observed.gid);
+}
+
+/**
+ * 7f. fapolicyd (C7 campaign 2026-11-30): the instance's RULE FILE (fapolicyd_instance.ts — by
+ * directory, nothing in the trust database), written on drift, never over a file that is not ours
+ * (its first line); loaded in the tail, before anything starts. And the retired trust oneshot's
+ * record (layout.ts LEGACY_TRUST_RESULT_NAME), removed when found: ours, in our own directory.
+ */
+function planFapolicyd(layout: AgentLayout, host: HostState, ctx: FapolicydPlanContext): FapolicydPlan {
+  const out: FapolicydPlan = { refusals: [], fs: [], meta: [], load: null };
+  const fapolicyd = layout.fapolicyd;
+  if (fapolicyd === null) return out;
+  const derived = instanceFapolicydRules(layout, runtimeLstat(host, ctx.rootUid));
+  if (host.fapolicyd === undefined) {
+    out.refusals.push(`fapolicyd is installed but its state on this host was not observed — the rule file of '${layout.instance}' cannot be judged`);
+  } else if (!derived.ok) {
+    out.refusals.push(...derived.reasons);
+  } else {
+    planRulesFile(out, layout, fapolicyd, host, renderFapolicydRules(derived.rules), ctx);
+  }
+  if (host.paths.get(fapolicyd.legacyResult)?.type === 'file') {
+    out.fs.push({ op: 'remove', path: fapolicyd.legacyResult, why: 'retired: the record of the fapolicyd trust service, which the rule file replaced' });
+  }
+  return out;
+}
+
 /* ── retired artifacts (retire.ts) ───────────────────────────────────────────────── */
 
 interface RetirementContext {
@@ -1693,6 +1789,10 @@ interface Retirement {
   readonly fs: Action[];
   readonly fpm: RetiredFpm[];
   readonly tail: Action[];
+  /** A retired unit file is removed by this plan: systemd must forget it (daemon-reload). */
+  unitRemoved: boolean;
+  /** The retired fapolicyd trust file this plan removes (TRUST_KIND), or null. */
+  trustFile: string | null;
 }
 
 /** The record as observeHost read it: undefined = absent, null = present but unreadable. */
@@ -1707,7 +1807,7 @@ function recordText(host: HostState, path: string): string | null | undefined {
  * instance that provisions nothing retirable never gets the file.
  */
 export function planRetirement(layout: AgentLayout, host: HostState, artifacts: readonly Artifact[], ctx: RetirementContext): Retirement {
-  const out: Retirement = { refusals: [], fs: [], fpm: [], tail: [] };
+  const out: Retirement = { refusals: [], fs: [], fpm: [], tail: [], unitRemoved: false, trustFile: null };
   const path = recordPath(layout);
   const text = recordText(host, path);
   const previous = parseRecord(text);
@@ -1744,6 +1844,12 @@ function retiredFpmBinProblem(host: HostState, bin: string, rootUid: number): st
   return above.length > 0 ? above.join('; ') : null;
 }
 
+/** What the tail owes a retired piece of the fapolicyd trust design: systemd forgets the unit, fapolicyd the file's lines. */
+function noteRetiredTrust(out: Retirement, entry: RecordedArtifact): void {
+  if (entry.kind === TRUST_UNIT_KIND) out.unitRemoved = true;
+  if (entry.kind === TRUST_KIND) out.trustFile = entry.path;
+}
+
 function retireFile(layout: AgentLayout, host: HostState, entry: RecordedArtifact, ctx: RetirementContext, out: Retirement): void {
   const fpm = RETIRABLE_KINDS[entry.kind] === 'fpm' ? entry.fpm : undefined;
   const backup = `${entry.path}${VALIDATED_BACKUP_SUFFIX}`;
@@ -1761,6 +1867,7 @@ function retireFile(layout: AgentLayout, host: HostState, entry: RecordedArtifac
   const why = `retired: the declaration no longer provisions this ${entry.kind}`;
   if (fpm === undefined) {
     out.fs.push({ op: 'remove', path: entry.path, why });
+    noteRetiredTrust(out, entry);
     return;
   }
   const binProblem = backupFacts !== undefined ? `'${backup}' is left over beside the retired pool — remove it by hand and re-run` : retiredFpmBinProblem(host, fpm.bin, ctx.rootUid);
@@ -2071,11 +2178,9 @@ export function planReport(layout: AgentLayout, host: HostState): PlanReport {
   if (mapManaged(layout) && host.siblings === undefined) {
     facts.push('identities.json and the contribution sweep were not planned: the sibling declarations were not observed');
   }
-  // fapolicyd: a release the trust set left out is not trusted — every one is named (it never runs).
-  if (layout.trust !== null && host.trust?.derivation.kind === 'ok') {
-    const derived = host.trust.derivation;
-    facts.push(`fapolicyd: ${derived.entries.length} file(s) trusted in ${layout.trust.file} (${derived.releases.join(', ') || 'no release yet'})`);
-    for (const reason of derived.refused) drift.push(`fapolicyd trust: ${reason}`);
+  // fapolicyd: what lets the instance's code run, named (a rule file by directory: no trust entry).
+  if (layout.fapolicyd !== null) {
+    facts.push(`fapolicyd: ${layout.fapolicyd.rules} lets the Bun under ${dirname(layout.bunBin)} run and open the agent's code and the releases, by directory (nothing is added to the trust database)`);
   }
   if (layout.site !== null) {
     if (host.webReference === false) {
@@ -2278,8 +2383,10 @@ export function describe(action: Action): string {
       return `semodule -X 400 -r ${SELINUX_MODULE_NAME} (no declaration on this host needs it)${action.file === null ? '' : `, then remove ${action.file}`}`;
     case 'selinux-restorecon':
       return `restorecon -v ${action.targets.map(t => `${t.recursive ? '-R ' : ''}${t.path}`).join(' ')}`;
+    case 'fapolicyd-rules-load':
+      return `fagenrules --load (fapolicyd reads ${action.path})`;
     case 'fapolicyd-update':
-      return `fapolicyd-cli --update (${action.path}), then wait until the daemon lists ${action.pending === null ? 'it' : `'${action.pending.split(' ')[0]}'`}`;
+      return `fapolicyd-cli --update (fapolicyd forgets the retired ${action.path})`;
     case 'fpm-configtest':
       return `${action.bin} -t (php-fpm configtest)`;
     case 'fpm-reload':

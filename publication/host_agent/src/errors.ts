@@ -84,10 +84,12 @@ export const REASON_CODES = Object.freeze([
   // release.install / release.rollback of an API this host does not serve (a v2-only host: no
   // PHP_BIN, src/config.ts servedApis): 422 ReleaseRefusedError, the body never read.
   'api_not_served',
-  // A fapolicyd host: the root trust oneshot (src/provision/fapolicyd_trust_main.ts) did not
-  // trust the release before it would run (install: before the scratch boot; rollback: before
-  // the swap). 422 ReleaseRefusedError; the previous release still serves.
-  'trust_failed',
+  // A fapolicyd host: fapolicyd denied the agent's Bun a language file of the COMMITTED release
+  // (EPERM), proved by opening one before anything runs it (src/releases/fapolicyd.ts — install:
+  // before the lint and the scratch boot; rollback: before the swap). The instance's rule file is
+  // missing, not loaded, or preceded by a rule that denies. 422 ReleaseRefusedError with
+  // `fapolicyd` ({rules_file, denied}); the previous release still serves.
+  'fapolicyd_denied',
   // The v2 release booted on its scratch port and ANSWERED its health route, naming at least one
   // of its MariaDB databases unreadable (the database does not exist yet, or the API's read-only
   // account has no SELECT on it): a fault of the host's MariaDB, not of the release. 422
@@ -226,8 +228,8 @@ export const RELEASE_REFUSAL_REASONS = Object.freeze([
   'store_refused',
   /** The API is not served here: a v1 release (or rollback) on a v2-only host (no PHP_BIN). */
   'api_not_served',
-  /** fapolicyd: the trust oneshot did not trust the release before it ran; `trust` carries its record. */
-  'trust_failed',
+  /** fapolicyd denied the agent's Bun a file of the committed release; `fapolicyd` names the rule file and the file denied. */
+  'fapolicyd_denied',
   /** The scratch boot answered its health route naming databases it cannot read; `databases` carries their names. */
   'scratch_database_unreachable',
 ] as const satisfies readonly ReasonCode[]);

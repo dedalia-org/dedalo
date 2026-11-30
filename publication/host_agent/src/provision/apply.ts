@@ -64,18 +64,17 @@ import {
 } from 'node:fs';
 import type { Stats } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
-import type { ExecResult, ProvisionExec, TrustExec } from '../exec';
-import { provisionExec, trustExec } from '../exec';
+import type { ExecResult, FapolicydExec, ProvisionExec } from '../exec';
+import { fapolicydExec, provisionExec } from '../exec';
 import { probeAppendOnly } from '../instance/roots';
-import type { TrustIo } from './fapolicyd_trust';
-import { commitTrust, deriveTrust, realTrustIo, trustRootsOf } from './fapolicyd_trust';
+import { instanceRuntimeDirs } from './fapolicyd_instance';
 import { flockIo } from './flock';
 import { MAP_RENDERER_BUN, MAP_RENDERER_BUNFIG, MAP_RENDERER_FILES, MAP_RENDERER_VERSION_FILE, rendererDigest } from './host_map_renderer';
 import { parseGetenforce, parseGetsebool, parseRestoreconDryRun, parseSelinuxConfig, parseSemanageFcontextLocal, parseSemanagePorts, parseSemoduleList, singlePorts, tcpPortTypes } from './init/parse/selinux';
 import { isNetworkFs, mountOf, parseMountinfo } from './init/parse/mounts';
 import { parseSystemdVersion } from './init/parse/systemd';
 import type { AgentLayout } from './layout';
-import { APACHE_DUMP_CANDIDATES, MODES, PUBHOST_GROUP } from './layout';
+import { APACHE_DUMP_CANDIDATES, FAPOLICYD_GROUP, MODES, PUBHOST_GROUP } from './layout';
 import type { LockHandle, LockIo } from './lock';
 import { acquireHostLockSync } from './lock';
 import type { AccountGroups } from './access';
@@ -178,10 +177,10 @@ export interface ProvisionIo {
    */
   installFile?(src: string, dst: string, mode: number, uid: number, gid: number): void;
   /**
-   * fapolicyd's closed set (src/exec.ts trustExec): the `fapolicyd-update` op's update and its wait.
-   * Absent = that op FAILS naming it (the trust file was written; the daemon was not told).
+   * fapolicyd's closed set (src/exec.ts fapolicydExec): the `fapolicyd-rules-load` and
+   * `fapolicyd-update` ops. Absent = those ops FAIL naming it (the file changed; the daemon was not told).
    */
-  readonly trustExec?: TrustExec;
+  readonly fapolicydExec?: FapolicydExec;
 }
 
 export interface ActionOutcome {
@@ -254,6 +253,38 @@ function installValidatedSudoers(action: WriteAction, temp: string, io: Provisio
   }
   const said = firstLine(policy.stderr, OUTPUT_LINE_CAP) || firstLine(policy.stdout, OUTPUT_LINE_CAP) || 'no output';
   throw new Error(`visudo -c exited ${policy.code} with the new rule in place (${said}); the previous state was restored`);
+}
+
+/**
+ * A fapolicyd command that failed, said with ITS words (C7 campaign, S4: a full trust database
+ * was reported as "did not load within 20000 ms" — the daemon's own line named the cause).
+ */
+export function fapolicydFailure(command: string, result: ExecResult, consequence: string): string {
+  const said = firstLine(result.stderr.trim() || result.stdout.trim(), 300);
+  return `fapolicyd: ${command} exited ${result.code}${said === '' ? ' and said nothing' : `: ${said}`}; ${consequence}`;
+}
+
+/** The two fapolicyd ops (plan.ts): the rule load after our file was written, the trust update after the retired one went. */
+const FAPOLICYD_OPS = {
+  'fapolicyd-rules-load': {
+    command: 'fagenrules --load',
+    did: 'written',
+    run: (exec: FapolicydExec) => exec.fapolicydRulesLoad(),
+    left: (path: string) => `'${path}' is written but fapolicyd did not load it, so it still denies what the file allows — read why: fagenrules --check; journalctl -u fapolicyd; then re-run`,
+  },
+  'fapolicyd-update': {
+    command: 'fapolicyd-cli --update',
+    did: 'removed',
+    run: (exec: FapolicydExec) => exec.fapolicydUpdate(),
+    left: (path: string) => `'${path}' is removed; fapolicyd keeps its lines until it rereads its trust sources — re-run, or fapolicyd-cli --update by hand`,
+  },
+} as const;
+
+function fapolicydOp(io: ProvisionIo, action: { readonly op: keyof typeof FAPOLICYD_OPS; readonly path: string }): void {
+  const op = FAPOLICYD_OPS[action.op];
+  if (io.fapolicydExec === undefined) throw new Error(`apply: this io has no fapolicyd door — '${action.path}' was ${op.did} but fapolicyd was not told`);
+  const result = op.run(io.fapolicydExec);
+  if (result.code !== 0) throw new Error(fapolicydFailure(op.command, result, op.left(action.path)));
 }
 
 function checked(label: string, result: ExecResult): void {
@@ -556,12 +587,10 @@ function run(action: Action, io: ProvisionIo, written: string[]): void {
     case 'selinux-restorecon':
       relabel(io, action.targets);
       return;
-    case 'fapolicyd-update': {
-      if (io.trustExec === undefined) throw new Error(`apply: this io has no fapolicyd door — '${action.path}' was written but fapolicyd was not told`);
-      const outcome = commitTrust(io.trustExec, action.pending);
-      if (outcome.kind === 'failed') throw new Error(`${outcome.why}; '${action.path}' is written — re-run, or fapolicyd-cli --update by hand`);
+    case 'fapolicyd-rules-load':
+    case 'fapolicyd-update':
+      fapolicydOp(io, action);
       return;
-    }
     case 'fpm-configtest':
       checked(`${action.bin} -t`, io.exec.fpmConfigtest(action.bin));
       return;
@@ -703,10 +732,8 @@ export interface HostDoorOptions {
   readonly lockIo?: LockIo;
   /** GATES ONLY: runs inside withPinnedDir between the pin and the operation (the substitute-after-pin race). */
   readonly onPinned?: (dir: string) => void;
-  /** observeHost's reads of the fapolicyd trust set (default: fapolicyd_trust.ts realTrustIo()). */
-  readonly trustIo?: TrustIo;
-  /** hostIo's fapolicyd door (default: src/exec.ts trustExec()). */
-  readonly trustExec?: TrustExec;
+  /** hostIo's fapolicyd door (default: src/exec.ts fapolicydExec()). */
+  readonly fapolicydExec?: FapolicydExec;
 }
 
 function errno(error: unknown): string {
@@ -984,7 +1011,7 @@ export function hostIo(exec: ProvisionExec = provisionExec(), options: HostDoorO
     },
     exec,
     lockIo: options.lockIo ?? flockIo(),
-    trustExec: options.trustExec ?? trustExec(),
+    fapolicydExec: options.fapolicydExec ?? fapolicydExec(),
     sleepSync(ms: number): void {
       Bun.sleepSync(ms);
     },
@@ -1253,8 +1280,9 @@ export function observeHost(
     ...agentDevDependencyPaths(layout),
   ];
   if (layout.site?.v1 != null) watched.push(layout.site.v1.fpm.bin);
-  // fapolicyd (layout.trust): the instance's trust file, judged and read like an artifact.
-  if (layout.trust !== null) watched.push(layout.trust.file);
+  // fapolicyd (layout.fapolicyd): the instance's rule file, judged and read like an artifact; the
+  // retired trust oneshot's record; and every directory a rule names a Bun under (judged root's alone).
+  if (layout.fapolicyd !== null) watched.push(layout.fapolicyd.rules, layout.fapolicyd.legacyResult, ...instanceRuntimeDirs(layout).map(runtime => runtime.dir));
   // The SELinux policy module's source (selinux_module.ts): judged and read like an artifact.
   const moduleSource = selinuxModulePath(layout);
   watched.push(moduleSource);
@@ -1284,7 +1312,7 @@ export function observeHost(
     record,
     ...recorded.files,
     ...(mapManaged ? [identitiesPath, versionPath] : []),
-    ...(layout.trust === null ? [] : [layout.trust.file]),
+    ...(layout.fapolicyd === null ? [] : [layout.fapolicyd.rules]),
     moduleSource,
   ];
   for (const path of readable) {
@@ -1351,11 +1379,9 @@ export function observeHost(
   }
   const isFile = (path: string): boolean => facts(path, true)?.type === 'file';
   const webReference = layout.site === null ? null : observeWebReference(layout, exec, isFile);
-  // fapolicyd: the trust set as the trust oneshot would derive it now (read only), and the daemon's state.
-  const trust: HostState['trust'] =
-    layout.trust === null
-      ? undefined
-      : { derivation: deriveTrust(trustRootsOf(layout), options.trustIo ?? realTrustIo()), daemonActive: exec.unitState('fapolicyd').active };
+  // fapolicyd: the daemon's state, and its own group (a rule file it regrouped is not drift).
+  const fapolicyd: HostState['fapolicyd'] =
+    layout.fapolicyd === null ? undefined : { daemonActive: exec.unitState('fapolicyd').active, gid: exec.groupId(FAPOLICYD_GROUP) };
   return {
     trustRoot,
     appendOnly,
@@ -1372,7 +1398,7 @@ export function observeHost(
     ...(contributions === undefined ? {} : { contributions }),
     ...(renderer === undefined ? {} : { renderer }),
     ...(hostMap === undefined ? {} : { hostMap }),
-    ...(trust === undefined ? {} : { trust }),
+    ...(fapolicyd === undefined ? {} : { fapolicyd }),
     webReference,
   };
 }

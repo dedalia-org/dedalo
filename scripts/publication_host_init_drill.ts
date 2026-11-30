@@ -2550,7 +2550,7 @@ export const LEGS: readonly Leg[] = Object.freeze([
 		name: 'fapolicyd',
 		family: 'el',
 		required: true,
-		what: "fapolicyd started (integrity = sha256, allow_filesystem_mark = 1) on the converged host (`dnf install fapolicyd` beforehand; the leg starts it, and stops it after): the provisioner already trusted the instance while fapolicyd was installed but stopped (its stamped trust.d file names bun_bin and the agent's tree; its trust oneshot and polkit grant are rendered); a copy of that Bun at an untrusted path is DENIED to the agent (the control) while bun_bin runs for the agent and v2 accounts; with the trust file moved aside the restarted agent stays down and install.sh's pre-hand-over gate refuses the Bun; init's re-run reports host.fapolicyd, host.fapolicyd_integrity and host.fapolicyd_mounts right and converges; then two minimal v2 releases (their entry a %languages type, text/x-java) are PUSHED through the agent (its trust oneshot trusts each before the scratch boot), v2 answers its /health on each, a rollback answers too; an untrusted copy of the entry is denied to the v2 account, and the trusted entry with one byte changed in place is denied to it (in a namespaced unit and directly) until the byte is put back, when v2 answers again",
+		what: "fapolicyd started (allow_filesystem_mark = 1) on the converged host (`dnf install fapolicyd` beforehand; the leg starts it, and stops it after): the provisioner already wrote the instance's ONE rule file while fapolicyd was installed but stopped (40-dedalo-pubhost-<instance>.rules, our marker, the Bun directory may run and open agent_dir and the v2 releases — by directory); nothing of the retired design is there (no trust.d file, no trust oneshot, no polkit start grant) and nothing of the instance is in fapolicyd's trust database; a copy of that Bun at another path is DENIED to the agent (the control) while bun_bin runs for the agent and v2 accounts; with the rule file moved aside and the rules reloaded the restarted agent stays down and install.sh's pre-hand-over gate refuses the Bun; init's re-run reports host.fapolicyd right and converges; then two minimal v2 releases (their entry a %languages type, text/x-java) are PUSHED through the agent with NO root step and NO change to the rule file, v2 answers its /health on each, a rollback answers too; a copy of the entry outside the releases directory is denied to the v2 account",
 		async run(ctx) {
 			check(
 				(await ctx.runner.sh('rpm -q fapolicyd')).code === 0,
@@ -2558,10 +2558,13 @@ export const LEGS: readonly Leg[] = Object.freeze([
 			);
 			const unit = await instanceUnits(ctx, INSTANCE);
 			const home = `/home/${DOMAIN}`;
-			const trustFile = `/etc/fapolicyd/trust.d/dedalo_${INSTANCE}`;
-			const trustUnit = `dedalo-pubhost-trust-${INSTANCE}.service`;
+			const rulesFile = `/etc/fapolicyd/rules.d/40-dedalo-pubhost-${INSTANCE}.rules`;
+			const retiredTrust = `/etc/fapolicyd/trust.d/dedalo_${INSTANCE}`;
+			const retiredUnit = `dedalo-pubhost-trust-${INSTANCE}.service`;
 			const socket = `/run/dedalo_publication_host/${INSTANCE}/agent.sock`;
 			const conf = '/etc/fapolicyd/fapolicyd.conf';
+			const bunDir = unit.bunBin.slice(0, unit.bunBin.lastIndexOf('/'));
+			const releases = `${unit.stateRoot}/publication_api/v2/releases`;
 			const runsAs = async (user: string, bin: string): Promise<boolean> =>
 				(await ctx.runner.sh(`runuser -u ${user} -- ${q(bin)} --version`)).code === 0;
 			const untilRuns = (user: string, bin: string, ok: boolean, what: string) =>
@@ -2571,42 +2574,48 @@ export const LEGS: readonly Leg[] = Object.freeze([
 					what,
 					90_000,
 				);
-			// 1. Converged while fapolicyd was installed but stopped: the trust is already provisioned.
-			const trusted = await must(
-				ctx,
-				`cat ${trustFile}`,
-				`the provisioned trust file ${trustFile}`,
+			// 1. Converged while fapolicyd was installed but stopped: the rule file is already provisioned —
+			//    and nothing of the retired design (a trust entry per file) is.
+			const rules = await must(ctx, `cat ${rulesFile}`, `the provisioned rule file ${rulesFile}`);
+			check(
+				rules.startsWith(`# dedalo-fapolicyd-rules: pubhost-${INSTANCE}\n`),
+				`${rulesFile} does not start with our marker:\n${rules.slice(0, 300)}`,
+			);
+			for (const line of [
+				`allow perm=execute all : dir=${bunDir}/`,
+				`allow perm=open dir=${bunDir}/ : dir=${unit.agentDir}/`,
+				`allow perm=open dir=${bunDir}/ : dir=${releases}/`,
+			])
+				check(rules.split('\n').includes(line), `${rulesFile} lacks '${line}':\n${rules}`);
+			check(
+				(await ctx.runner.sh(`test -e ${retiredTrust} || systemctl cat ${retiredUnit} >/dev/null 2>&1`))
+					.code !== 0,
+				`the retired trust file ${retiredTrust} or its oneshot ${retiredUnit} is on this host`,
 			);
 			check(
-				trusted.startsWith(`# dedalo-provision: ${INSTANCE} fapolicyd_trust `),
-				`${trustFile} does not carry our stamp:\n${trusted.slice(0, 300)}`,
+				(
+					await ctx.runner.sh(
+						`grep -q 'dedalo-pubhost-trust' /etc/polkit-1/rules.d/60-dedalo-publication-host-${INSTANCE}.rules`,
+					)
+				).code !== 0,
+				'the polkit rule still grants the start of the retired trust oneshot',
 			);
-			const lines = trusted.split('\n').filter((line) => line.startsWith('/'));
-			check(
-				lines.some((line) => line.startsWith(`${unit.bunBin} `)) &&
-					lines.some((line) => line.startsWith(`${unit.agentDir}/src/index.ts `)),
-				`${trustFile} does not trust bun_bin and the agent's tree (${lines.length} lines)`,
-			);
-			await must(ctx, `systemctl cat ${trustUnit} >/dev/null`, `the rendered ${trustUnit}`);
-			await must(
-				ctx,
-				`grep -q '"${trustUnit}" && verb === "start"' /etc/polkit-1/rules.d/60-dedalo-publication-host-${INSTANCE}.rules`,
-				'the polkit start grant of the trust unit',
-			);
+			const rulesDigest = (await must(ctx, `sha256sum ${rulesFile}`, 'hash the rule file')).split(' ')[0];
 			const original = await must(ctx, `cat ${conf}`, 'read fapolicyd.conf');
-			// Written BEFORE fapolicyd starts: the drill's own Bun is not trusted, so a child of it could not read its TypeScript after.
+			// Written BEFORE fapolicyd starts: the drill's own Bun is under no rule, so a child of it could not read its TypeScript after.
 			const r1 = await miniV2Release(ctx, 'r1');
 			const r2 = await miniV2Release(ctx, 'r2');
 			const probe = '/usr/local/libexec/dd_fapolicyd_probe';
 			const copy = '/usr/local/libexec/dd_untrusted_bun';
+			const aside = '/root/dd_rules.aside';
 			try {
-				// 2. integrity = sha256 and allow_filesystem_mark = 1 (init's two recommendations: without the
-				//    mark fapolicyd never sees what a sandboxed unit opens — measured), then start fapolicyd and
-				//    wait until it enforces (`active` comes before the daemon has loaded its trust database).
+				// 2. allow_filesystem_mark = 1 (without the mark fapolicyd never sees what a sandboxed unit
+				//    opens — measured — and the leg would prove nothing), then start fapolicyd and wait until
+				//    it enforces (`active` comes before the daemon has loaded its rules).
 				await must(
 					ctx,
-					`sed -i -E 's/^[[:space:]]*integrity[[:space:]]*=.*/integrity = sha256/; s/^[[:space:]]*allow_filesystem_mark[[:space:]]*=.*/allow_filesystem_mark = 1/' ${conf} && grep -q '^integrity = sha256' ${conf} && grep -q '^allow_filesystem_mark = 1' ${conf}`,
-					'set integrity = sha256 and allow_filesystem_mark = 1',
+					`sed -i -E 's/^[[:space:]]*allow_filesystem_mark[[:space:]]*=.*/allow_filesystem_mark = 1/' ${conf} && grep -q '^allow_filesystem_mark = 1' ${conf}`,
+					'set allow_filesystem_mark = 1',
 				);
 				await must(
 					ctx,
@@ -2614,41 +2623,35 @@ export const LEGS: readonly Leg[] = Object.freeze([
 					'start fapolicyd (enforcing)',
 					180_000,
 				);
-				// 3. The control: the same Bun at a path nobody trusted is denied to the agent; bun_bin is not.
-				await must(
-					ctx,
-					`install -m 0755 ${q(unit.bunBin)} ${copy}`,
-					'an untrusted copy of the Bun',
-				);
+				// 3. The control: the same Bun at a path no rule names is denied to the agent; bun_bin is not.
+				await must(ctx, `install -m 0755 ${q(unit.bunBin)} ${copy}`, 'a copy of the Bun outside the rule');
 				check(
 					!(await runsAs(`${INSTANCE}_agent`, copy)),
-					`an untrusted copy of ${unit.bunBin} runs as ${INSTANCE}_agent: fapolicyd does not enforce, the leg proves nothing`,
+					`a copy of ${unit.bunBin} outside the rule runs as ${INSTANCE}_agent: fapolicyd does not enforce, the leg proves nothing`,
 				);
 				await untilRuns(
 					`${INSTANCE}_agent`,
 					unit.bunBin,
 					true,
-					`the provisioned trust makes ${unit.bunBin} runnable by ${INSTANCE}_agent`,
+					`the rule file makes ${unit.bunBin} runnable by ${INSTANCE}_agent`,
 				);
 				check(
 					await runsAs(`${INSTANCE}_v2`, unit.bunBin),
-					`the provisioned trust does not make ${unit.bunBin} runnable by ${INSTANCE}_v2`,
+					`the rule file does not make ${unit.bunBin} runnable by ${INSTANCE}_v2`,
 				);
-				// 4. Without its trust file the instance's units do not run: the agent restarted then stays down
-				//    (the trust file, not luck, is what lets the sandboxed agent run) — and install.sh's
-				//    pre-hand-over gate (before any unit exists root must read the code) refuses the installed
-				//    Bun with the line that trusts it.
-				await must(
+				// Nothing of the instance is in the trust database: the rule file alone lets it run.
+				const trusted = await must(
 					ctx,
-					`mv ${trustFile} /root/dd_trust.aside && fapolicyd-cli --update`,
-					'move the trust aside',
+					`fapolicyd-cli --dump-db | grep -c -F -e ${q(`${unit.agentDir}/`)} -e ${q(`${unit.stateRoot}/`)} -e ${q(unit.bunBin)} || true`,
+					"count the instance's paths in the trust database",
+					120_000,
 				);
-				await untilRuns(
-					`${INSTANCE}_agent`,
-					unit.bunBin,
-					false,
-					`${unit.bunBin} is denied without its trust`,
-				);
+				check(trusted.trim() === '0', `${trusted.trim()} path(s) of the instance are in fapolicyd's trust database`);
+				// 4. Without its rule file the instance's units do not run: the agent restarted then stays down
+				//    (the rule file, not luck, is what lets the sandboxed agent run) — and install.sh's
+				//    pre-hand-over gate (before any unit exists root must read the code) refuses the installed Bun.
+				await must(ctx, `mv ${rulesFile} ${aside} && fagenrules --load`, 'move the rule file aside');
+				await untilRuns(`${INSTANCE}_agent`, unit.bunBin, false, `${unit.bunBin} is denied without the rule file`);
 				await ctx.runner.sh(`systemctl restart ${unit.agent}`, { timeoutMs: 60_000 });
 				const down = await ctx.runner.sh(
 					`for i in $(seq 1 10); do curl -fsS --max-time 2 --unix-socket ${socket} http://localhost/publication/host_agent/health >/dev/null 2>&1 && exit 1; sleep 0.5; done; exit 0`,
@@ -2656,7 +2659,7 @@ export const LEGS: readonly Leg[] = Object.freeze([
 				);
 				check(
 					down.code === 0,
-					`the agent answers /health without its trust file: fapolicyd does not check the sandboxed unit (allow_filesystem_mark?)`,
+					`the agent answers /health without its rule file: fapolicyd does not check the sandboxed unit (allow_filesystem_mark?)`,
 				);
 				const gated = await ctx.runner.sh(
 					`${rerunSh(INSTANCE, home, '-- --dry-run --no-pair')} </dev/null`,
@@ -2664,20 +2667,11 @@ export const LEGS: readonly Leg[] = Object.freeze([
 				check(
 					gated.code === 3 &&
 						gated.err.includes(`fapolicyd denies ${unit.bunBin} the code it runs`),
-					`install.sh did not refuse the untrusted Bun: exit ${gated.code}\n${gated.out.slice(-1500)}${gated.err.slice(-1500)}`,
+					`install.sh did not refuse the Bun no rule lets run: exit ${gated.code}\n${gated.out.slice(-1500)}${gated.err.slice(-1500)}`,
 				);
-				await must(
-					ctx,
-					`mv /root/dd_trust.aside ${trustFile} && fapolicyd-cli --update`,
-					'restore the trust',
-				);
-				await untilRuns(
-					`${INSTANCE}_agent`,
-					unit.bunBin,
-					true,
-					`${unit.bunBin} runs again with its trust`,
-				);
-				// 5. The agent under fapolicyd, and init's re-run: both items right, nothing to run by hand.
+				await must(ctx, `mv ${aside} ${rulesFile} && fagenrules --load`, 'restore the rule file');
+				await untilRuns(`${INSTANCE}_agent`, unit.bunBin, true, `${unit.bunBin} runs again with its rule file`);
+				// 5. The agent under fapolicyd, and init's re-run: host.fapolicyd right, nothing to run by hand.
 				await must(
 					ctx,
 					`systemctl reset-failed ${unit.agent}; systemctl restart ${unit.agent}`,
@@ -2700,22 +2694,10 @@ export const LEGS: readonly Leg[] = Object.freeze([
 				);
 				const report = rerun.out;
 				check(
-					report.includes('trust is automatic: provision apply writes'),
-					`init's host.fapolicyd does not say the trust is automatic:\n${report.slice(-3000)}`,
+					report.includes(`nothing to run by hand: provision apply writes ${rulesFile}`),
+					`init's host.fapolicyd does not say the rule file is automatic:\n${report.slice(-3000)}`,
 				);
-				check(
-					report.includes(
-						'integrity = sha256: a trusted file changed after it was trusted is denied',
-					),
-					`host.fapolicyd_integrity is not right under integrity = sha256:\n${report.slice(-3000)}`,
-				);
-				check(
-					report.includes(
-						'allow_filesystem_mark = 1: fapolicyd checks what the sandboxed services open too',
-					),
-					`host.fapolicyd_mounts is not right under allow_filesystem_mark = 1:\n${report.slice(-3000)}`,
-				);
-				// 6. Two v2 releases PUSHED through the agent, then a rollback: each trusted before it ran.
+				// 6. Two v2 releases PUSHED through the agent, then a rollback: no root step, the rule file untouched.
 				const healthUrl = (
 					await must(
 						ctx,
@@ -2743,24 +2725,6 @@ export const LEGS: readonly Leg[] = Object.freeze([
 					`release.install ${r1.id} answered ${posted1.status}: ${posted1.body}`,
 				);
 				await v2Answers('r1');
-				const record = JSON.parse(
-					await must(
-						ctx,
-						`cat /etc/dedalo_publication_host/${INSTANCE}/fapolicyd_trust.json`,
-						'the trust record',
-					),
-				) as { outcome: string; releases: string[] };
-				check(
-					['applied', 'unchanged'].includes(record.outcome) &&
-						record.releases.includes(`v2:${r1.id}`),
-					`the trust record after ${r1.id}: ${JSON.stringify(record)}`,
-				);
-				check(
-					(await must(ctx, `cat ${trustFile}`, 'the trust file')).includes(
-						`/publication_api/v2/releases/${r1.id}/src/index.ts `,
-					),
-					`${trustFile} does not trust ${r1.id}`,
-				);
 				const posted2 = await agentPost(
 					ctx,
 					socket,
@@ -2785,9 +2749,18 @@ export const LEGS: readonly Leg[] = Object.freeze([
 					`release.rollback answered ${rolled.status}: ${rolled.body}`,
 				);
 				await v2Answers('r1');
-				// 7. What fapolicyd gates: the release entry is a %languages type, and the same type outside the
-				//    trust set is DENIED to the v2 account — so v2 ran above only because the oneshot trusted it.
-				const entry = `${unit.stateRoot}/publication_api/v2/releases/${r1.id}/src/index.ts`;
+				check(
+					(await must(ctx, `sha256sum ${rulesFile}`, 'hash the rule file again')).split(' ')[0] ===
+						rulesDigest,
+					`${rulesFile} changed across two installs and a rollback: a push must not touch it`,
+				);
+				check(
+					(await ctx.runner.sh(`test -e ${retiredTrust}`)).code !== 0,
+					`a push wrote ${retiredTrust}: trust entries are retired`,
+				);
+				// 7. What fapolicyd gates: the release entry is a %languages type, and the same bytes OUTSIDE the
+				//    releases directory are DENIED to the v2 account — so v2 ran above only because the rule names that directory.
+				const entry = `${releases}/${r1.id}/src/index.ts`;
 				const ftype = (
 					await must(ctx, `fapolicyd-cli --ftype ${q(entry)}`, "the release entry's file type")
 				).trim();
@@ -2797,55 +2770,13 @@ export const LEGS: readonly Leg[] = Object.freeze([
 				);
 				const control = '/var/tmp/dd_fapolicyd_control';
 				const ran = await ctx.runner.sh(
-					`rm -rf ${control} && install -d -m 0755 ${control} && install -m 0644 ${q(entry)} ${control}/index.ts && cd /var/tmp && timeout 5 runuser -u ${INSTANCE}_v2 -- env PORT=0 ${q(unit.bunBin)} ${control}/index.ts; r=$?; rm -rf ${control}; exit $r`,
+					`rm -rf ${control} && install -d -m 0755 ${control} && install -m 0644 ${q(entry)} ${control}/index.ts && cd /var/tmp && timeout 5 runuser -u ${INSTANCE}_v2 -- env PORT=0 ${q(unit.bunBin)} ${control}/index.ts; r=$?; rm -rf ${control} /tmp/bun-node-*; exit $r`,
 					{ timeoutMs: 30_000 },
 				);
 				check(
 					ran.code !== 0 && ran.code !== 124,
-					`an untrusted copy of the release entry ran as ${INSTANCE}_v2 (exit ${ran.code}): fapolicyd does not gate the v2 account`,
+					`a copy of the release entry outside the releases directory ran as ${INSTANCE}_v2 (exit ${ran.code}): fapolicyd does not gate the v2 account`,
 				);
-				// 8. integrity = sha256: one byte of the trusted entry changed IN PLACE (same size, same inode,
-				//    still valid TypeScript) is denied to the v2 account — in a namespaced transient unit, as
-				//    v2's own units run, and directly — until the byte is put back. v2 itself is stopped
-				//    first: a start fapolicyd denies makes Bun fall back to `bun run`, whose node shim links in
-				//    the unit's PrivateTmp systemd may not unlink (an AVC per denied start, measured).
-				const flip = (from: string, to: string) =>
-					`off=$(grep -bo "pad = '${from}" ${q(entry)} | head -n1 | cut -d: -f1) && [ -n "$off" ] && printf '${to}' | dd of=${q(entry)} bs=1 seek=$((off + 7)) conv=notrunc 2>/dev/null && grep -q "pad = '${to}${from.slice(1)}'" ${q(entry)}`;
-				await must(ctx, `systemctl stop ${unit.v2Unit}`, 'stop v2 before the change');
-				await must(
-					ctx,
-					flip('aaaaaaaa', 'b'),
-					'change one byte of the trusted release entry in place',
-				);
-				const asV2 = (how: string) =>
-					how === 'unit'
-						? `rm -rf /tmp/bun-node-*; systemd-run --wait -q -p User=${INSTANCE}_v2 -p ProtectHome=read-only -p ProtectSystem=strict -p WorkingDirectory=/var/tmp -p RuntimeMaxSec=5 /usr/bin/env PORT=0 ${q(unit.bunBin)} ${q(entry)}; r=$?; rm -rf /tmp/bun-node-*; exit $r`
-						: `cd /var/tmp && timeout 5 runuser -u ${INSTANCE}_v2 -- env PORT=0 ${q(unit.bunBin)} ${q(entry)}; r=$?; rm -rf /tmp/bun-node-*; exit $r`;
-				const inUnit = await ctx.runner.sh(asV2('unit'), { timeoutMs: 60_000 });
-				const direct = await ctx.runner.sh(asV2('direct'), { timeoutMs: 30_000 });
-				ctx.facts.fapolicyd_changed_entry = { unit: inUnit.code, direct: direct.code };
-				// A server that is ALLOWED keeps running: the transient unit then ends at RuntimeMaxSec (non-zero too),
-				// so the unit's verdict is its journal's EPERM; runuser's is a fast non-zero exit (124 = it ran).
-				check(
-					direct.code !== 0 && direct.code !== 124,
-					`the changed entry ran as ${INSTANCE}_v2 (exit ${direct.code}): integrity = sha256 did not deny it`,
-				);
-				check(
-					(
-						await ctx.runner.sh(
-							`journalctl --since '-30 s' --no-pager | grep -F 'EPERM reading "${entry}"' | grep -q .`,
-						)
-					).code === 0,
-					`no EPERM for the changed entry in the namespaced unit's journal (exit ${inUnit.code}): fapolicyd did not deny it there`,
-				);
-				await must(ctx, flip('baaaaaaa', 'a'), 'put the byte back in place');
-				await must(
-					ctx,
-					`systemctl reset-failed ${unit.v2Unit}; systemctl start ${unit.v2Unit}`,
-					'start v2 on the restored entry',
-					60_000,
-				);
-				await v2Answers('r1');
 				ctx.facts.fapolicyd = true;
 			} finally {
 				// The legs after this one judge SELinux, not fapolicyd: leave the host as it was found —
@@ -2853,7 +2784,7 @@ export const LEGS: readonly Leg[] = Object.freeze([
 				// backend connection and hides booleans-measured's proxy denial).
 				await ctx.runner.sh(`systemctl stop ${unit.v2Unit}`, { timeoutMs: 60_000 });
 				await ctx.runner.sh(
-					`[ -e /root/dd_trust.aside ] && mv /root/dd_trust.aside ${trustFile}; rm -f ${probe} ${copy}; cat > ${conf} <<'DD_CONF_EOF'\n${original.replace(/\n$/, '')}\nDD_CONF_EOF\nsystemctl disable --now fapolicyd; systemctl reset-failed ${unit.agent} ${unit.v2Unit}; systemctl restart ${unit.agent}`,
+					`[ -e ${aside} ] && mv ${aside} ${rulesFile}; rm -f ${probe} ${copy}; cat > ${conf} <<'DD_CONF_EOF'\n${original.replace(/\n$/, '')}\nDD_CONF_EOF\nsystemctl disable --now fapolicyd; systemctl reset-failed ${unit.agent} ${unit.v2Unit}; systemctl restart ${unit.agent}`,
 					{ timeoutMs: 120_000 },
 				);
 			}

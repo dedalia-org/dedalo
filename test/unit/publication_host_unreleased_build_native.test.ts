@@ -40,7 +40,6 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { TRUST_RELEASE_ID } from '../../publication/host_agent/src/provision/fapolicyd_trust.ts';
 import { extractBundle } from '../../publication/host_agent/src/releases/ustar.ts';
 import { projectRoot } from '../../src/config/env.ts';
 import { pushMessage } from '../../src/core/area_maintenance/widgets/publication_hosts.ts';
@@ -223,8 +222,13 @@ describe('the release id grammar — an unreleased build and a verified release 
 		expect(releaseKindOfId(null)).toBeNull();
 	});
 
-	test("the agent's grammar (zero-dep, its own spelling) is the engine's union; the engine's agent client uses it", () => {
-		expect(TRUST_RELEASE_ID.source).toBe(ANY_RELEASE_ID.source);
+	test("the agent's grammar (its own spelling, read from its source: the module loads the agent's config) is the engine's union; the engine's agent client uses it", () => {
+		const store = readFileSync(
+			join(projectRoot, 'publication/host_agent/src/releases/store.ts'),
+			'utf8',
+		);
+		const spelled = /^export const RELEASE_ID = \/(.+)\/;$/m.exec(store);
+		expect(spelled?.[1]).toBe(ANY_RELEASE_ID.source);
 		expect(AGENT_RELEASE_ID.source).toBe(ANY_RELEASE_ID.source);
 	});
 });

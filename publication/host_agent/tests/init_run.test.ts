@@ -399,7 +399,7 @@ function makeWorld(options: WorldOptions = {}): World {
       : null;
   const listDeclarations = (dir: string) => (readDir(dir) ?? []).filter(name => name.endsWith('.json')).map(name => join(dir, name));
   const observeHost = (l: AgentLayout): HostState => ({
-    // stateFor: plus the fapolicyd trust observation on a fapolicyd layout (the real derivation, on the fake tree).
+    // stateFor: plus the fapolicyd observation on a fapolicyd layout (the daemon's state and its group).
     ...host.stateFor(l),
     systemdVersion: host.systemd,
     selinux: selinuxObserved(host, l),
@@ -1399,46 +1399,47 @@ describe('case 18: hardened hosts', () => {
     expect(hostMutations(w)).toEqual([]);
   });
 
-  /** fapolicyd installed (its CLI a real file), running, reading trust.d, with `integrity`. */
-  function withFapolicyd(w: World, integrity: string): void {
+  /** fapolicyd installed (its CLI a real file), running, with its rules.d; `conf`: the rest of fapolicyd.conf. */
+  function withFapolicyd(w: World, conf = 'trust = rpmdb,file\nintegrity = sha256\n'): void {
     w.host.fapolicydActive = true;
     w.host.fapolicydDaemon.active = true;
     w.host.seedFile('/usr/sbin/fapolicyd-cli', '', 0o755);
-    w.host.seedFile('/etc/fapolicyd/fapolicyd.conf', `permissive = 0\ntrust = rpmdb,file\nintegrity = ${integrity}\nallow_filesystem_mark = 0\n`);
-    w.host.seedDir('/etc/fapolicyd/trust.d');
+    w.host.seedFile('/etc/fapolicyd/fapolicyd.conf', `permissive = 0\n${conf}allow_filesystem_mark = 0\n`);
+    w.host.seedDir('/etc/fapolicyd/rules.d');
   }
+  const RULES_FILE = '/etc/fapolicyd/rules.d/40-dedalo-pubhost-test.rules';
 
-  test('fapolicyd installed and running: host.fapolicyd is RIGHT (nothing by hand) — the converge trusts bun_bin and the agent tree, renders the trust unit and its one grant, and updates fapolicyd BEFORE the agent starts', async () => {
+  test('fapolicyd installed and running: host.fapolicyd is RIGHT (nothing by hand) — the converge writes the ONE rule file (the Bun directory, the agent code, the releases: by directory) and has fapolicyd read it BEFORE the agent starts; nothing enters the trust database (C7 S4)', async () => {
     const w = makeWorld();
-    withFapolicyd(w, 'sha256');
+    withFapolicyd(w);
     useOperator(w);
     expect(await init(w, firstRun(w))).toBe(EXIT.OK);
     expect(listOf(w, 'host.fapolicyd')).toBe(1);
-    expect(listOf(w, 'host.fapolicyd_integrity')).toBe(1);
     expect(listOf(w, 'host.fapolicyd_mounts')).toBe(1);
-    expect(reportOf(w, 'host.fapolicyd').join('\n')).toContain('trust is automatic');
+    expect(reportOf(w, 'host.fapolicyd').join('\n')).toContain(`nothing to run by hand: provision apply writes ${RULES_FILE}`);
     const layout = derive(expectedDeclaration(w.profile), { fapolicyd: true });
-    const trust = w.host.body('/etc/fapolicyd/trust.d/dedalo_test') ?? '';
-    const trusted = trust.split('\n').filter(line => line.startsWith('/')).map(line => line.split(' ')[0]);
-    expect(trusted).toContain(layout.bunBin);
-    expect(trusted).toContain(layout.agentEntry);
-    expect(trusted).toContain(layout.polkitPath);
-    expect(trusted.every(path => path === layout.bunBin || path === layout.polkitPath || path.startsWith(`${layout.agentDir}/`))).toBe(true);
-    expect(w.host.body('/etc/systemd/system/dedalo-pubhost-trust-test.service')).toContain('Type=oneshot');
-    expect(w.host.body(layout.polkitPath)).toContain('unit === "dedalo-pubhost-trust-test.service" && verb === "start"');
-    const update = w.host.calls.indexOf('fapolicyd-cli --update');
-    expect(update).toBeGreaterThan(-1);
+    const rules = (w.host.body(RULES_FILE) ?? '').split('\n').filter(line => line.startsWith('allow '));
+    expect(rules).toContain(`allow perm=execute all : dir=${dirname(layout.bunBin)}/`);
+    expect(rules).toContain(`allow perm=open dir=${dirname(layout.bunBin)}/ : dir=${layout.agentDir}/`);
+    expect(rules).toContain(`allow perm=open dir=${dirname(layout.bunBin)}/ : dir=${layout.state.apis.v2.releases}/`);
+    expect(rules).toContain(`allow perm=open all : path=${layout.polkitPath}`);
+    // The retired design leaves no trace on a fresh host: no trust file, no oneshot, no grant, no update.
+    expect([...w.host.entries.keys()].filter(path => path.startsWith('/etc/fapolicyd/trust.d'))).toEqual([]);
+    expect(w.host.body('/etc/systemd/system/dedalo-pubhost-trust-test.service')).toBeUndefined();
+    expect(w.host.body(layout.polkitPath)).not.toContain('dedalo-pubhost-trust');
+    expect(w.host.calls).not.toContain('fapolicyd-cli --update');
+    const load = w.host.calls.indexOf('fagenrules --load');
+    expect(load).toBeGreaterThan(-1);
     const start = w.host.calls.findIndex(call => call.startsWith(`start ${layout.agentUnitName}`) || call.startsWith(`restart ${layout.agentUnitName}`));
-    expect(start).toBeGreaterThan(update);
-    expect(w.host.calls).toContain('fapolicyd-cli --dump-db');
+    expect(start).toBeGreaterThan(load);
   });
 
-  test('new agent code on a fapolicyd host: provision apply rewrites the trust with the NEW code before the agent restarts (measured, RHEL 10.2: "EPERM reading …/src/index.ts", the agent never came back)', async () => {
+  test('new agent code on a fapolicyd host: the rule names the DIRECTORY, so the new code runs with nothing rewritten and nothing loaded (it took a rewrite of every hash before: "EPERM reading …/src/index.ts", measured RHEL 10.2)', async () => {
     const w = makeWorld();
-    withFapolicyd(w, 'sha256');
+    withFapolicyd(w);
     useOperator(w);
     expect(await init(w, firstRun(w))).toBe(EXIT.OK);
-    const layout = derive(expectedDeclaration(w.profile), { fapolicyd: true });
+    const before = w.host.body(RULES_FILE);
     // install.sh --kit with the next release: the same draft, one agent file changed, nothing else drifts.
     w.out.length = 0;
     w.err.length = 0;
@@ -1448,24 +1449,18 @@ describe('case 18: hardened hosts', () => {
     useOperator(w);
     expect(await init(w, firstRun(w))).toBe(EXIT.OK);
     expect(listOf(w, 'code.install')).toBe(2);
-    expect(listOf(w, 'provision.apply')).toBe(2);
-    const entry = `${layout.agentDir}/src/index.ts`;
-    const line = (w.host.body('/etc/fapolicyd/trust.d/dedalo_test') ?? '').split('\n').find(row => row.startsWith(`${entry} `)) ?? '';
-    expect(line).toBe(`${entry} ${'export const next = 2;\n'.length} ${sha('export const next = 2;\n')}`);
-    const update = w.host.calls.indexOf('fapolicyd-cli --update');
-    const restart = w.host.calls.findIndex(call => call.startsWith(`restart ${layout.agentUnitName}`));
-    expect(update).toBeGreaterThan(-1);
-    expect(restart).toBeGreaterThan(update);
+    expect(w.host.body(RULES_FILE)).toBe(before as string);
+    expect(w.host.calls.filter(call => call.startsWith('fagenrules') || call.startsWith('fapolicyd-cli'))).toEqual([]);
   });
 
-  test("fapolicyd's integrity = none: an optional host-wide warning recommending sha256 — the converge still completes", async () => {
+  test("fapolicyd's trust backends and integrity mode are not Dédalo's business any more: whatever they are, nothing is asked and the converge completes", async () => {
     const w = makeWorld();
-    withFapolicyd(w, 'none');
+    withFapolicyd(w, 'trust = rpmdb\nintegrity = none\n');
     useOperator(w);
     expect(await init(w, firstRun(w))).toBe(EXIT.OK);
-    expect(listOf(w, 'host.fapolicyd_integrity')).toBe(3);
-    expect(reportOf(w, 'host.fapolicyd_integrity').join('\n')).toContain('integrity = sha256');
-    expect(w.host.body('/etc/fapolicyd/trust.d/dedalo_test')).toBeDefined();
+    expect(listOf(w, 'host.fapolicyd')).toBe(1);
+    expect([...w.out, ...w.err].join('\n')).not.toMatch(/fapolicyd integrity|integrity = sha256|'file' backend/);
+    expect(w.host.body(RULES_FILE)).toBeDefined();
   });
 
   test('a web unit with ProtectHome=yes: only the system layout', async () => {
@@ -3961,9 +3956,9 @@ describe('C6 campaign shape on RHEL 10 (S4): SELinux enforcing, fapolicyd, httpd
   /** It was asked 14 questions. SHRINK-ONLY, as the ratchets above. */
   const { databases: _databases, ...NO_DATABASES } = PANEL_ONE_MACHINE_DRAFT_V1_V2;
   const RHEL_QUESTIONS: string[] = [
-    // fapolicyd is the operator's own host hardening: its two questions are RHEL's alone.
+    // fapolicyd is the operator's own host hardening: its one question is RHEL's alone. (C7 S4:
+    // 'fapolicyd integrity' left — Dédalo adds nothing to the trust database, so the mode decides nothing for it.)
     'fapolicyd and the work system',
-    'fapolicyd integrity',
     'the group that may reach the publication agent (ded_museo_pubagent)',
     // The site's home exists and is the site account's: its owner changes only on a typed yes.
     'give /home/example.org to root',
@@ -3982,7 +3977,7 @@ describe('C6 campaign shape on RHEL 10 (S4): SELinux enforcing, fapolicyd, httpd
     w.host.fapolicydDaemon.active = true;
     w.host.seedFile('/usr/sbin/fapolicyd-cli', '', 0o755);
     w.host.seedFile('/etc/fapolicyd/fapolicyd.conf', 'permissive = 0\ntrust = rpmdb,file\nintegrity = none\nallow_filesystem_mark = 0\n');
-    w.host.seedDir('/etc/fapolicyd/trust.d');
+    w.host.seedDir('/etc/fapolicyd/rules.d');
     w.host.users.set('ded_museo', 1500);
     w.host.groups.set('ded_museo', 1500);
     w.host.accountGroups.set('ded_museo', { primary: 1500, all: [1500] });
@@ -4010,8 +4005,8 @@ describe('C6 campaign shape on RHEL 10 (S4): SELinux enforcing, fapolicyd, httpd
       return match === null ? [] : [(match[1] as string).replace(/^Apply these \d+ changes\?$/, 'Apply these <n> changes?')];
     });
     expect(titles).toEqual(RHEL_QUESTIONS);
-    expect(titles.join('\n')).not.toMatch(/move the vhost logs|how v1 reaches MariaDB|Database API v1 reads|account for API v1|MariaDB account|Password of/);
-    expect(titles).toHaveLength(9);
+    expect(titles.join('\n')).not.toMatch(/move the vhost logs|how v1 reaches MariaDB|Database API v1 reads|account for API v1|MariaDB account|Password of|fapolicyd integrity/);
+    expect(titles).toHaveLength(8);
   });
 });
 

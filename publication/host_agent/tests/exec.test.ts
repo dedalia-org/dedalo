@@ -16,10 +16,11 @@ import {
   WEB_CONFIGTEST_CANDIDATES,
   createExec,
   rendererExec,
-  trustExec,
+  fapolicydExec,
+  FAGENRULES,
   FAPOLICYD_CLI,
   PROVISION_PATH,
-  TRUST_COMMAND_TIMEOUT_MS,
+  FAPOLICYD_COMMAND_TIMEOUT_MS,
   exec,
   execOverrideAllowed,
   setExecForTests,
@@ -321,11 +322,10 @@ describe('the named commands', () => {
 });
 
 describe('the host-map commands (spec §13.5)', () => {
-  test('the agent set is closed: exactly these seven commands', () => {
+  test('the agent set is closed: exactly these six commands', () => {
     expect(Object.keys(createExec(config, recordingSpawner().spawner)).sort()).toEqual([
       'phpLint',
       'startHostMap',
-      'startTrust',
       'v2Restart',
       'v2ScratchBoot',
       'webConfigtest',
@@ -364,48 +364,39 @@ describe('the host-map commands (spec §13.5)', () => {
   });
 });
 
-describe('the fapolicyd trust commands (owner decision 2026-10-09)', () => {
-  test('startTrust takes no argument and starts exactly THIS instance\'s trust oneshot', async () => {
-    const { spawner, calls } = recordingSpawner();
-    const x = createExec({ ...config, TRUST_UNIT: `dedalo-pubhost-trust-${config.INSTANCE}` }, spawner);
-    expect(x.startTrust.length).toBe(0);
-    await x.startTrust();
-    expect(calls.map(c => c.argv)).toEqual([[SYSTEMCTL, 'start', `dedalo-pubhost-trust-${config.INSTANCE}.service`]]);
-    expect(calls[0]?.options.env).toEqual({ PATH: CHILD_PATH, LANG: 'C' });
+describe("fapolicyd's commands (provision apply, root only — C7 campaign 2026-11-30)", () => {
+  test('the agent starts NO fapolicyd unit: the trust oneshot it once started is retired, and its door with it', () => {
+    expect(Object.keys(createExec(config, recordingSpawner().spawner))).not.toContain('startTrust');
   });
 
-  test('startTrust refuses a host without a trust unit, and any other unit name, spawning nothing', () => {
-    const { spawner, calls } = recordingSpawner();
-    expect(() => createExec({ ...config, TRUST_UNIT: undefined }, spawner).startTrust()).toThrow('has no trust unit');
-    expect(() => createExec({ ...config, TRUST_UNIT: 'nginx' }, spawner).startTrust()).toThrow('is not its name');
-    expect(() => createExec({ ...config, TRUST_UNIT: 'dedalo-pubhost-trust-other' }, spawner).startTrust()).toThrow('is not its name');
-    expect(calls).toEqual([]);
-  });
-
-  test("the root oneshot's set: is-active, --update, --dump-db — fixed argv, fixed root PATH, bounded", () => {
+  test("root's set: is-active, fagenrules --load, --update — fixed argv, fixed root PATH, bounded, no argument from anyone", () => {
     const calls: { argv: readonly string[]; env: Readonly<Record<string, string>>; timeoutMs?: number }[] = [];
-    const t = trustExec({
+    const t = fapolicydExec({
       run(argv, options) {
         calls.push({ argv, env: options.env, ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }) });
         return { code: 0, stdout: '', stderr: '' };
       },
     });
-    expect(Object.keys(t).sort()).toEqual(['fapolicydActive', 'fapolicydDump', 'fapolicydUpdate', 'sleep']);
+    expect(Object.keys(t).sort()).toEqual(['fapolicydActive', 'fapolicydRulesLoad', 'fapolicydUpdate']);
     expect(t.fapolicydActive()).toBe(true);
+    t.fapolicydRulesLoad();
     t.fapolicydUpdate();
-    t.fapolicydDump();
-    t.sleep(1);
     expect(FAPOLICYD_CLI).toBe('/usr/sbin/fapolicyd-cli');
+    expect(FAGENRULES).toBe('/usr/sbin/fagenrules');
     expect(calls.map(c => c.argv)).toEqual([
       [SYSTEMCTL, 'is-active', '--quiet', 'fapolicyd.service'],
+      [FAGENRULES, '--load'],
       [FAPOLICYD_CLI, '--update'],
-      [FAPOLICYD_CLI, '--dump-db'],
     ]);
     for (const c of calls) {
       expect(c.env).toEqual({ PATH: PROVISION_PATH, LC_ALL: 'C' });
-      expect(c.timeoutMs).toBe(TRUST_COMMAND_TIMEOUT_MS);
+      expect(c.timeoutMs).toBe(FAPOLICYD_COMMAND_TIMEOUT_MS);
     }
-    expect([t.fapolicydActive, t.fapolicydUpdate, t.fapolicydDump].map(fn => fn.length)).toEqual([0, 0, 0]);
+    expect([t.fapolicydActive, t.fapolicydRulesLoad, t.fapolicydUpdate].map(fn => fn.length)).toEqual([0, 0, 0]);
+  });
+
+  test('a daemon that is not active answers false (the exit is the answer)', () => {
+    expect(fapolicydExec({ run: () => ({ code: 3, stdout: '', stderr: '' }) }).fapolicydActive()).toBe(false);
   });
 });
 
@@ -440,7 +431,6 @@ describe('the test override', () => {
       phpLint: async () => ({ code: 0, stdout: '', stderr: '' }),
       v2ScratchBoot: async () => ({ unit: 'stand-in', stop: async () => {} }),
       startHostMap: async () => ({ code: 0, stdout: '', stderr: '' }),
-      startTrust: async () => ({ code: 0, stdout: '', stderr: '' }),
     };
     const restore = setExecForTests(standIn);
     expect(exec()).toBe(standIn);

@@ -4220,7 +4220,7 @@ else {
 				expect(closure.files, entry).toEqual([entry]);
 			}
 			// a module NEXT to them is not admitted by proximity (the list is exact)
-			expect(admittedBy('publication/host_agent/src/provision/fapolicyd_trust.ts')).toEqual([]);
+			expect(admittedBy('publication/host_agent/src/provision/fapolicyd_instance.ts')).toEqual([]);
 			expect(admittedBy('publication/host_agent/src/provision/init/draft_schema.ts')).toEqual([]);
 			for (const entry of [
 				'publication/host_agent/src/provision/exec_contract.ts',

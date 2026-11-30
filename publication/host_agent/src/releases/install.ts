@@ -11,8 +11,9 @@
  *   → else, through the store: createStaging → extractBundle(bundleLimits(),
  *         reservedBundlePaths(api)) → sha compare → v1: link shared/ config (D8) | v2:
  *         node_modules present (D6) → commitStaging into releases/<id>
- *         → fapolicyd hosts: the root trust oneshot trusts it (releases/trust.ts requireTrust)
- *         → v1: php -l every .php OF releases/<id> (trusted: fapolicyd lets php open it)
+ *         → fapolicyd hosts: prove fapolicyd lets this Bun open it (releases/fapolicyd.ts
+ *           requireFapolicydAdmits: the instance's rule file names `releases/`, by directory)
+ *         → v1: php -l every .php OF releases/<id> (the directory the rule file names)
  *         → v2: scratch boot FROM releases/<id> (the only dir exec.ts accepts, and the only
  *           tree the v2 user can read) on a free loopback port, health within a bound
  *         → write .bundle_sha256 LAST (a release with its record passed every check);
@@ -36,7 +37,7 @@ import { config, hostServedApis } from '../config';
 import { ApiError, ConflictError, ReleaseRefusedError, ValidationError } from '../errors';
 import { exec } from '../exec';
 import { DATABASE_NAME } from '../provision/exec_contract';
-import { requireTrust, triggerTrust, trustDetail, trustUnit } from './trust';
+import { requireFapolicydAdmits } from './fapolicyd';
 import {
   apiLayout,
   BUNDLE_SHA_FILE,
@@ -45,7 +46,6 @@ import {
   createStaging,
   currentRelease,
   listReleases,
-  markNewest,
   previousRelease,
   promote,
   pruneReleases,
@@ -217,11 +217,8 @@ async function installLocked(req: InstallRequest): Promise<InstallResult> {
       });
       return { api, from: releaseId, to: releaseId, reused: true, health: 'ok' };
     }
-    // fapolicyd: a retained release is trusted only as the store's `previous` — make it that, then prove it.
-    if (trustUnit() !== null) {
-      await markNewest(api, releaseId);
-      await requireTrust(api, releaseId, `the re-promotion of ${api} release ${releaseId}`);
-    }
+    // fapolicyd: proved again before the swap (the rule file may have gone since this release was installed).
+    requireFapolicydAdmits(api, releaseId, join(apiLayout(api).releases, releaseId), `the re-promotion of ${api} release ${releaseId}`);
   } else {
     await stageRelease(req);
     fresh = true;
@@ -231,13 +228,11 @@ async function installLocked(req: InstallRequest): Promise<InstallResult> {
   if (api === 'v2') await restartOrRestore(swap.from, swap.to, fresh, req.actor);
 
   const pruned = await pruneQuietly(api);
-  // The final state, recorded (never fatal: the release was trusted before it ran).
-  const trust = trustDetail(await triggerTrust());
   await audit({
     actor: req.actor,
     action: 'release.install',
     outcome: 'ok',
-    detail: { api, from: swap.from, to: swap.to, kind: releaseKind(swap.to), reused: !fresh, sha256: req.sha256, pruned, swept, ...(trust === null ? {} : { trust }) },
+    detail: { api, from: swap.from, to: swap.to, kind: releaseKind(swap.to), reused: !fresh, sha256: req.sha256, pruned, swept },
   });
   return { api, from: swap.from, to: swap.to, reused: !fresh, health: 'ok' };
 }
@@ -363,11 +358,12 @@ async function stageRelease(req: InstallRequest): Promise<void> {
 
   const releaseDir = join(apiLayout(api).releases, releaseId);
   try {
-    // fapolicyd: committed, the release is the store's `previous` — trusted BEFORE it ever runs.
-    await requireTrust(api, releaseId, `${api} release ${releaseId}`);
-    // v1: php -l reads the COMMITTED, trusted tree. On the staging copy fapolicyd denied php the
-    // untrusted .php files (a language type) once allow_filesystem_mark = 1 checks the agent's
-    // sandbox (measured, RHEL 10.2 two-machine drill, 2026-10-09: "Could not open input file").
+    // fapolicyd: committed, the release is under `releases/`, the directory the instance's rule file
+    // names — proved BEFORE it ever runs (a denial is named as fapolicyd, not as a failed lint or boot).
+    requireFapolicydAdmits(api, releaseId, releaseDir, `${api} release ${releaseId}`);
+    // v1: php -l reads the COMMITTED tree. On the staging copy fapolicyd denied php the .php files
+    // (a language type, outside the directory the rule names) once allow_filesystem_mark = 1 checks
+    // the agent's sandbox (measured, RHEL 10.2 two-machine drill, 2026-10-09: "Could not open input file").
     if (api === 'v1') await lintAll(releaseDir, await phpFiles(releaseDir));
     if (api === 'v2') await scratchHealth(releaseDir, releaseId);
     await writeFile(join(releaseDir, BUNDLE_SHA_FILE), `${req.sha256}\n`, { mode: 0o444 });
@@ -656,12 +652,11 @@ export async function rollbackRelease(api: ApiName, actor: string): Promise<{ fr
         `${api} release ${to} carries no ${BUNDLE_SHA_FILE} record, so it never passed the install checks; it is not a rollback target`,
       );
     }
-    // fapolicyd: the target is the store's `previous`, so the set it is trusted in is proved BEFORE the swap.
-    await requireTrust(api, to, `the rollback of ${api} to ${to}`);
+    // fapolicyd: that this Bun may open the target is proved BEFORE the swap.
+    requireFapolicydAdmits(api, to, join(apiLayout(api).releases, to), `the rollback of ${api} to ${to}`);
     await promote(api, to);
     if (api === 'v2') await restartOrRestore(from, to, false, actor);
-    const trust = trustDetail(await triggerTrust());
-    await audit({ actor, action: 'release.rollback', outcome: 'ok', detail: { api, from, to, ...(trust === null ? {} : { trust }) } });
+    await audit({ actor, action: 'release.rollback', outcome: 'ok', detail: { api, from, to } });
     return { from, to };
   } catch (raw) {
     const error = fromStore(raw);

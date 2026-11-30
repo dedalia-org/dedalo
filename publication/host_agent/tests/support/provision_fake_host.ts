@@ -20,9 +20,7 @@
 import { createHash } from 'node:crypto';
 import { accessAsArgv, adminProvisionStatements } from '../../src/exec';
 import { dirname, join } from 'node:path';
-import type { AccessRequest, AdminProvisionRequest, ExecResult, GrantsRequest, InitExec, PairInvocation, ProvisionExec, PublicProbeRequest, RestoreconTarget, SemanageKind, TrustExec } from '../../src/provision/exec_contract';
-import type { TrustIo } from '../../src/provision/fapolicyd_trust';
-import { deriveTrust, trustLinesOf, trustRootsOf } from '../../src/provision/fapolicyd_trust';
+import type { AccessRequest, AdminProvisionRequest, ExecResult, GrantsRequest, InitExec, PairInvocation, ProvisionExec, PublicProbeRequest, RestoreconTarget, SemanageKind, FapolicydExec } from '../../src/provision/exec_contract';
 import { SELINUX_BOOLEANS } from '../../src/provision/exec_contract';
 import type { SelinuxModuleObserved } from '../../src/provision/selinux_module';
 import { SELINUX_MODULE_NAME, V2_TREE_TYPE } from '../../src/provision/selinux_module';
@@ -473,55 +471,33 @@ export class FakeHost implements ProvisionIo {
     return FAKE_TOKEN;
   }
 
-  /* ── fapolicyd (owner decision 2026-10-09) ── */
+  /* ── fapolicyd (C7 campaign 2026-11-30: one rule file, by directory) ── */
 
-  /** The daemon trustExec talks to: running or not, and the trust lines it loaded at its last update. */
-  readonly fapolicydDaemon = { active: true, loaded: new Set<string>() };
+  /** The daemon fapolicydExec talks to: running or not, the rule files it read at its last load, and its group's gid (null = no such group). */
+  readonly fapolicydDaemon: { active: boolean; loaded: Map<string, string>; gid: number | null } = { active: true, loaded: new Map(), gid: 973 };
 
-  /** ProvisionIo.trustExec: `--update` loads every trust.d file of this tree at once (the real one lags; the wait covers it). */
-  get trustExec(): TrustExec {
+  /** ProvisionIo.fapolicydExec: `fagenrules --load` reads every rules.d file of this tree. */
+  get fapolicydExec(): FapolicydExec {
     return {
       fapolicydActive: () => this.fapolicydDaemon.active,
-      fapolicydUpdate: () => {
-        const result = this.command('fapolicyd-cli --update');
+      fapolicydRulesLoad: () => {
+        const result = this.command('fagenrules --load');
         if (result.code === 0) {
-          this.fapolicydDaemon.loaded = new Set(
-            [...this.entries].filter(([path, entry]) => entry.type === 'file' && dirname(path) === '/etc/fapolicyd/trust.d').flatMap(([, entry]) => trustLinesOf(entry.body)),
+          this.fapolicydDaemon.loaded = new Map(
+            [...this.entries].filter(([path, entry]) => entry.type === 'file' && dirname(path) === '/etc/fapolicyd/rules.d').map(([path, entry]) => [path, entry.body]),
           );
         }
         return result;
       },
-      fapolicydDump: () => this.command('fapolicyd-cli --dump-db', [...this.fapolicydDaemon.loaded].map(line => `filedb ${line}\n`).join('')),
-      sleep: ms => this.lockIo.sleepSync(ms),
+      fapolicydUpdate: () => this.command('fapolicyd-cli --update'),
     };
   }
 
-  /** deriveTrust's reads over this virtual tree (the bodies are the bytes; mtimes are insertion order). */
-  trustIo(): TrustIo {
-    const order = [...this.entries.keys()];
-    return {
-      lstat: path => {
-        const entry = this.entries.get(path);
-        if (entry === undefined) return null;
-        return { type: entry.type, size: Buffer.byteLength(entry.body), nlink: 1, uid: entry.uid, mode: entry.mode, mtimeMs: order.indexOf(path) };
-      },
-      readDir: path =>
-        this.entries.get(path)?.type === 'dir'
-          ? [...this.entries.keys()].filter(p => p !== path && dirname(p) === path).map(p => p.slice(path === '/' ? 1 : path.length + 1))
-          : null,
-      readLink: path => this.entries.get(path)?.link ?? null,
-      hashFile: path => {
-        const entry = this.entries.get(path);
-        return entry?.type === 'file' ? { size: Buffer.byteLength(entry.body), sha256: sha256(entry.body) } : null;
-      },
-    };
-  }
-
-  /** state() as observeHost reports it for `layout` — with the fapolicyd trust observation on a fapolicyd layout. */
+  /** state() as observeHost reports it for `layout` — with the fapolicyd observation on a fapolicyd layout. */
   stateFor(layout: AgentLayout): HostState {
     const base = this.state();
-    if (layout.trust === null) return base;
-    return { ...base, trust: { derivation: deriveTrust(trustRootsOf(layout), this.trustIo()), daemonActive: this.fapolicydDaemon.active } };
+    if (layout.fapolicyd === null) return base;
+    return { ...base, fapolicyd: { daemonActive: this.fapolicydDaemon.active, gid: this.fapolicydDaemon.gid } };
   }
 
   /** The HostState observeHost would report for this virtual host (trust walk from '/'). */

@@ -215,7 +215,7 @@ const ROOT_RUNTIME = ((): RootOnlyRuntime => {
   if (!verdict.ok) throw new Error(verdict.reason);
   return verdict.runtime;
 })();
-/** fapolicyd installed and running, reading trust.d, integrity = sha256. */
+/** fapolicyd installed and running, allow_filesystem_mark = 1 (the one key init judges). */
 const FAPOLICYD: HostFacts['fapolicyd'] = { active: true, installed: true, conf: { trust: ['rpmdb', 'file'], integrity: 'sha256', filesystemMark: true } };
 
 /** EL 10: the EL 9 facts on the EL 10 row (no dnf modules; AppStream PHP 8.3). */
@@ -319,17 +319,16 @@ const ROWS: readonly (readonly [string, () => Scn, string, Expect])[] = [
   ],
   ['noexec home under home layout: a layout reason, not this item', () => ({ draft: draft({ layout: 'home' }), facts: { ...debianHost(), mounts: [...debianHost().mounts, { mountPoint: '/home', fsType: 'ext4', readOnly: false, noexec: true, seclabel: false, context: null }] } }), 'host.noexec', { list: 'right' }],
   ['noexec home → layout system/manual', () => ({ facts: { ...debianHost(), mounts: [...debianHost().mounts, { mountPoint: '/home', fsType: 'ext4', readOnly: false, noexec: true, seclabel: false, context: null }] } }), 'declaration.layout', { list: 'decision', blocking: true, options: ['system', 'manual'] }],
-  // host.fapolicyd, host.fapolicyd_integrity (owner decision 2026-10-09): the trust is AUTOMATIC
-  // (provision apply writes the instance's trust file; the agent starts its trust oneshot) — init
-  // only judges whether fapolicyd reads trust.d and how it re-checks a trusted file.
+  // host.fapolicyd (C7 campaign 2026-11-30): AUTOMATIC — provision apply writes the instance's rule
+  // file (by directory, no trust entry) and loads it; init asks nothing about it.
   ['fapolicyd not installed', () => ({}), 'host.fapolicyd', { list: 'right', fact: /fapolicyd is not installed/ }],
-  ['fapolicyd not installed: no integrity item', () => ({}), 'host.fapolicyd_integrity', { absent: true }],
-  ['fapolicyd installed: automatic, no command', () => ({ facts: { ...elHost(), fapolicyd: FAPOLICYD } }), 'host.fapolicyd', { list: 'right', fact: /trust is automatic: provision apply writes \/etc\/fapolicyd\/trust\.d\/dedalo_demo .*dedalo-pubhost-trust-demo\.service/ }],
+  ['fapolicyd installed: nothing by hand — the instance rule file, by directory, nothing in the trust database', () => ({ facts: { ...elHost(), fapolicyd: FAPOLICYD } }), 'host.fapolicyd', { list: 'right', fact: /nothing to run by hand: provision apply writes \/etc\/fapolicyd\/rules\.d\/40-dedalo-pubhost-demo\.rules .* by directory .* no file is added to fapolicyd's trust database/ }],
+  // The trust backends and the integrity mode decide nothing for Dédalo any more (C7 S4): neither is asked, whatever they are.
+  ['fapolicyd without the file backend, integrity none: still right, nothing asked', () => ({ facts: { ...elHost(), fapolicyd: { ...FAPOLICYD, conf: { trust: ['rpmdb'], integrity: 'none', filesystemMark: false } } } }), 'host.fapolicyd', { list: 'right', fact: /nothing to run by hand/ }],
+  ['the retired integrity question is never emitted', () => ({ facts: { ...elHost(), fapolicyd: { ...FAPOLICYD, conf: { trust: ['rpmdb', 'file'], integrity: 'none', filesystemMark: false } } } }), 'host.fapolicyd_integrity' as never, { absent: true }],
   ['fapolicyd installed but stopped: still automatic', () => ({ facts: { ...elHost(), fapolicyd: { ...FAPOLICYD, active: false } } }), 'host.fapolicyd', { list: 'right', fact: /not running/ }],
-  ['fapolicyd without the file backend: blocking, host-wide', () => ({ facts: { ...elHost(), fapolicyd: { ...FAPOLICYD, conf: { trust: ['rpmdb'], integrity: 'sha256', filesystemMark: true } } } }), 'host.fapolicyd', { list: 'decision', blocking: true, hostWide: true, options: ['manual'], fact: /no 'file' backend/, command: /,file\/' \/etc\/fapolicyd\/fapolicyd\.conf$/ }],
-  ['fapolicyd.conf unreadable: blocking', () => ({ facts: { ...elHost(), fapolicyd: { ...FAPOLICYD, conf: null } } }), 'host.fapolicyd', { list: 'decision', blocking: true, fact: /could not be read/ }],
-  ['integrity sha256: right', () => ({ facts: { ...elHost(), fapolicyd: FAPOLICYD } }), 'host.fapolicyd_integrity', { list: 'right', fact: /integrity = sha256/ }],
-  ['integrity none: an optional host-wide warning recommending sha256', () => ({ facts: { ...elHost(), fapolicyd: { ...FAPOLICYD, conf: { trust: ['rpmdb', 'file'], integrity: 'none', filesystemMark: true } } } }), 'host.fapolicyd_integrity', { list: 'decision', blocking: false, optional: true, hostWide: true, options: ['manual', 'skip'], defaultOption: 'manual', fact: /its path only — a release or agent file changed AFTER it was trusted would still run/, command: /integrity = sha256/ }],
+  ['fapolicyd.conf unreadable: said as a fact, not a stop (only allow_filesystem_mark was read from it)', () => ({ facts: { ...elHost(), fapolicyd: { ...FAPOLICYD, conf: null } } }), 'host.fapolicyd', { list: 'right', fact: /could not be read: allow_filesystem_mark is not judged/ }],
+  ['fapolicyd.conf unreadable: no mounts item', () => ({ facts: { ...elHost(), fapolicyd: { ...FAPOLICYD, conf: null } } }), 'host.fapolicyd_mounts', { absent: true }],
   // host.fapolicyd_mounts (C6 campaign 2026-11-30, S4): 0 is RIGHT; 1 makes fapolicyd check the
   // sandboxed web server, which is then denied the untrusted .js it serves (403) — set it back.
   ['allow_filesystem_mark = 0 (the default): right — 1 is not recommended', () => ({ facts: { ...elHost(), fapolicyd: { ...FAPOLICYD, conf: { trust: ['rpmdb', 'file'], integrity: 'sha256', filesystemMark: false } } } }), 'host.fapolicyd_mounts', { list: 'right', fact: /answered 403 .* keep 0/ }],
@@ -341,7 +340,6 @@ const ROWS: readonly (readonly [string, () => Scn, string, Expect])[] = [
   ['no work system here: no work item', () => ({ facts: { ...elHost(), fapolicyd: FAPOLICYD, work: [] } }), 'host.fapolicyd_work', { absent: true }],
   ['fapolicyd not installed: no work item', () => ({}), 'host.fapolicyd_work', { absent: true }],
   ['fapolicyd not installed: no mounts item', () => ({}), 'host.fapolicyd_mounts', { absent: true }],
-  ['integrity size: the same warning', () => ({ facts: { ...elHost(), fapolicyd: { ...FAPOLICYD, conf: { trust: ['rpmdb', 'file'], integrity: 'size', filesystemMark: true } } } }), 'host.fapolicyd_integrity', { list: 'decision', fact: /its size only/ }],
   // host.unit_sandbox
   ['web unit hides the system state root', () => ({ draft: draft({ layout: 'system' }), facts: { ...debianHost(), web: { ...debianHost().web, unitSandbox: { ...SANDBOX, inaccessible: ['/srv'] } } } }), 'host.unit_sandbox', { blocking: true, fact: /apache2: InaccessiblePaths=\/srv/, command: /systemctl edit apache2/ }],
   ['fpm unit read-only on v1Var', () => ({ facts: { ...debianHost(), fpm: [debianFpm('8.2', { unitSandbox: { ...SANDBOX, readOnly: ['/var/lib'] } })] } }), 'host.unit_sandbox', { blocking: true, fact: /php8\.2-fpm: ReadOnlyPaths=\/var\/lib/ }],
@@ -918,7 +916,7 @@ describe('compare: no trap answer, across items (review of 1f882bd3bb)', () => {
           item.optional && (item.options ?? []).some((option) => option.resolves === 'skip'),
       ).map((item) => item.id),
     );
-    for (const id of ['web.logs', 'host.fapolicyd_integrity', 'web.nginx_map'])
+    for (const id of ['web.logs', 'host.fapolicyd_mounts', 'web.nginx_map'])
       expect(skippable).toContain(id);
   });
 });

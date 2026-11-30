@@ -100,20 +100,16 @@ export const PAIR_NAME_PATTERN = /^(?!pairing_)[a-z][a-z0-9_]{1,31}$/;
 export const RETIRED_SUFFIX = '.dedalo-provision.retired';
 
 /**
- * THE TRUST PROGRAM'S CLOSED SET (src/provision/fapolicyd_trust.ts commitTrust): fapolicyd's
- * state, its database update and its dump — three fixed argv (src/exec.ts trustExec), no
- * argument from anyone. Used by root only: the oneshot `dedalo-pubhost-trust-<instance>.service`
- * and `provision apply`'s `fapolicyd-update` op.
+ * FAPOLICYD'S CLOSED SET (`provision apply`, root only): its state, its rule compiler and its
+ * trust-source update — three fixed argv (src/exec.ts fapolicydExec), no argument from anyone.
  */
-export interface TrustExec {
+export interface FapolicydExec {
   /** `systemctl is-active --quiet fapolicyd.service` = 0. */
   fapolicydActive(): boolean;
-  /** `fapolicyd-cli --update`. */
+  /** `fagenrules --load`: rules.d compiled, a running daemon told to read it (the `fapolicyd-rules-load` op). */
+  fapolicydRulesLoad(): ExecResult;
+  /** `fapolicyd-cli --update`: the daemon rereads its trust sources (the `fapolicyd-update` op, after a retired trust file went). */
   fapolicydUpdate(): ExecResult;
-  /** `fapolicyd-cli --dump-db` (the whole database, uncapped: it is scanned, never shown). */
-  fapolicydDump(): ExecResult;
-  /** The wait between two dumps (no spawn). */
-  sleep(ms: number): void;
 }
 
 /**

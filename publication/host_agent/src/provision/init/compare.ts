@@ -34,15 +34,13 @@ import {
   dedicatedEngineGroup,
   ENGINE_ACCOUNT_PLACEHOLDER,
   FAPOLICYD_CONF,
-  FAPOLICYD_TRUST_DIR,
+  instanceFapolicydRulesPath,
   HOME_RELOCATED_NAMES,
   HOME_ROOT_MODE,
   MODES,
   NGINX_FLOOR,
   PUBHOST_GROUP,
   SYSTEMD_FLOOR,
-  TRUST_UNIT_PREFIX,
-  trustFileName,
   V1_PHP_FLOOR,
 } from '../layout';
 import { INIT_BASE } from '../lock';
@@ -87,7 +85,6 @@ import type { MediaAccess } from './media_access';
 import { aclCommands, aclUnprintable } from './media_access';
 import { pairItem, pairPlan, WORK_PAIR_SOURCE, workRuleFiles, workUnitLabel } from './pair';
 import { groupHolders } from './parse/accounts';
-import { STRICT_INTEGRITY } from './parse/fapolicyd';
 import { rotatingPattern } from './parse/logrotate';
 import { unsupportedReason } from './parse/os';
 import { POLKIT_DBUS_SERVICE, POLKIT_JS_FLOOR, POLKIT_UNIT } from './parse/polkit';
@@ -117,10 +114,11 @@ import { REFERENCE_MARKER } from './web_edit';
  * polkit.service is sandboxed, so fapolicyd starts checking polkitd, which reads its rules files as
  * language files (application/javascript). fapolicyd-filter.conf leaves /usr/share out of the rpm
  * trust, so at polkit's next reload the distribution's own rules stop loading — host-wide. The
- * agent's own rule is in the instance's trust file (fapolicyd_trust.ts), so the agent keeps its grant.
+ * agent's own rule is named in the instance's fapolicyd rule file (fapolicyd_instance.ts: `allow
+ * perm=open all : path=<it>`), so the agent keeps its grant.
  */
 const FAPOLICYD_POLKIT_FACT =
-  "with allow_filesystem_mark = 1 fapolicyd also checks the sandboxed polkit.service: polkitd reads its rules as language files, and the distribution's own rules (/usr/share/polkit-1/rules.d, left out of the rpm trust by fapolicyd-filter.conf) stop loading at polkit's next reload, host-wide (measured, RHEL 10.2: journalctl -u polkit shows 'Error loading script'); this instance's own polkit rule is in its trust file, so the agent keeps its grant";
+  "with allow_filesystem_mark = 1 fapolicyd also checks the sandboxed polkit.service: polkitd reads its rules as language files, and the distribution's own rules (/usr/share/polkit-1/rules.d, left out of the rpm trust by fapolicyd-filter.conf) stop loading at polkit's next reload, host-wide (measured, RHEL 10.2: journalctl -u polkit shows 'Error loading script'); this instance's own polkit rule is named in its fapolicyd rule file, so the agent keeps its grant";
 
 /* ── the item catalog ─────────────────────────────────────────────────────────────── */
 
@@ -148,7 +146,6 @@ export const ITEM_IDS = Object.freeze([
   'host.kernel',
   'host.noexec',
   'host.fapolicyd',
-  'host.fapolicyd_integrity',
   'host.fapolicyd_mounts',
   'host.fapolicyd_work',
   'host.unit_sandbox',
@@ -354,8 +351,6 @@ function fapolicydSet(key: string, value: string): string {
   return `grep -qE '^[[:space:]]*${key}[[:space:]]*=' ${FAPOLICYD_CONF} && sed -i -E 's/^[[:space:]]*${key}[[:space:]]*=.*/${key} = ${value}/' ${FAPOLICYD_CONF} || echo '${key} = ${value}' >> ${FAPOLICYD_CONF}`;
 }
 
-/** `integrity = sha256`, then the restart that reads it. */
-export const FAPOLICYD_INTEGRITY_COMMANDS: readonly string[] = Object.freeze([fapolicydSet('integrity', 'sha256'), 'systemctl try-restart fapolicyd']);
 /**
  * `allow_filesystem_mark = 0` (fapolicyd's default), then the restart that reads it. NOT 1 (C6 campaign
  * 2026-11-30, S4, RHEL 10.2): with 1 fapolicyd also checks the sandboxed web server, which is then
@@ -366,12 +361,12 @@ export const FAPOLICYD_MOUNTS_COMMANDS: readonly string[] = Object.freeze([fapol
 
 /**
  * host.fapolicyd_mounts. 0 (the default) is RIGHT: the sandboxed services (the agent, v2, the
- * trust service, the web server) are not checked — the agent's releases are trusted anyway. 1 is the
+ * web server) are not checked — the instance's rule file lets the agent's code run anyway. 1 is the
  * one worth changing back: the web server is checked too and denied the untrusted `.js` it serves.
  */
 function fapolicydMountsItem(filesystemMark: boolean): ComparedItem {
   const unchecked =
-    "allow_filesystem_mark = 0 (fapolicyd's default): it marks mounts, so it never sees what a service with its own mount namespace opens — the agent, v2, the trust service and the web server (ProtectSystem=, ProtectHome=, PrivateTmp=) run unchecked, trusted or not (measured, RHEL 9.8)";
+    "allow_filesystem_mark = 0 (fapolicyd's default): it marks mounts, so it never sees what a service with its own mount namespace opens — the agent, v2 and the web server (ProtectSystem=, ProtectHome=, PrivateTmp=) run unchecked, whatever its rules say (measured, RHEL 9.8)";
   if (!filesystemMark) {
     return right('host.fapolicyd_mounts', 'host', 'fapolicyd and the services', [
       unchecked,
@@ -440,68 +435,31 @@ function fapolicydWorkItem(facts: HostFacts): ComparedItem | null {
   });
 }
 
+/**
+ * host.fapolicyd (C7 campaign 2026-11-30, S4). Nothing to decide: provision apply writes ONE rule
+ * file for the instance (fapolicyd_instance.ts) — its Bun directory may run and open the agent's
+ * code and the releases, BY DIRECTORY — and loads it. No trust entry: the trust file it replaced
+ * (one line per file of every release) overflowed fapolicyd's database at the first push, and so
+ * neither fapolicyd's `trust` backends nor its `integrity` mode decide anything for Dédalo any
+ * more (the two items that judged them are gone: a question whose answer changes nothing).
+ */
 function fapolicydItems(facts: HostFacts, layout: AgentLayout | null, decl: HostDeclaration | null): ComparedItem[] {
   const fapolicyd = facts.fapolicyd;
   if (!fapolicyd.installed) return [right('host.fapolicyd', 'host', 'fapolicyd', ['fapolicyd is not installed'])];
   const instance = layout?.instance ?? decl?.instance ?? '<instance>';
-  const unit = `${TRUST_UNIT_PREFIX}${instance}.service`;
-  const file = join(FAPOLICYD_TRUST_DIR, trustFileName(instance));
+  // `<instance>` before a declaration exists: the same spelling, as a placeholder the operator reads.
+  const file = instanceFapolicydRulesPath(instance);
   const conf = fapolicyd.conf;
-  if (conf === null) {
-    return [
-      blocked('host.fapolicyd', 'host', 'fapolicyd', [`fapolicyd is installed but ${FAPOLICYD_CONF} could not be read: whether it reads ${FAPOLICYD_TRUST_DIR} cannot be judged`], [`fapolicyd-cli --check-config`], { hostWide: true }),
-    ];
-  }
-  const out: ComparedItem[] = [];
-  if (!conf.trust.includes('file')) {
-    out.push(
-      blocked(
-        'host.fapolicyd',
-        'host',
-        'fapolicyd',
-        [
-          `fapolicyd's trust = ${conf.trust.join(',') || '(empty)'} has no 'file' backend: it never reads ${FAPOLICYD_TRUST_DIR}, so the agent and its releases would stay untrusted. Add it, then run init again`,
-        ],
-        [`sed -i -E 's/^([[:space:]]*trust[[:space:]]*=[[:space:]]*)(.*)$/\\1\\2,file/' ${FAPOLICYD_CONF}`, 'systemctl try-restart fapolicyd'],
-        { hostWide: true },
-      ),
-    );
-  } else {
-    out.push(
-      right('host.fapolicyd', 'host', 'fapolicyd', [
-        `fapolicyd is installed (${fapolicyd.active ? 'running' : 'not running'}; trust = ${conf.trust.join(',')})`,
-        `trust is automatic: provision apply writes ${file} (bun_bin, agent_dir and each served API's current and previous release) and renders ${unit}, the one unit the agent may start — after every release install or rollback; nothing to run by hand`,
-      ]),
-    );
-  }
-  out.push(fapolicydMountsItem(conf.filesystemMark));
+  const out: ComparedItem[] = [
+    right('host.fapolicyd', 'host', 'fapolicyd', [
+      `fapolicyd is installed (${fapolicyd.active ? 'running' : 'not running'})`,
+      `nothing to run by hand: provision apply writes ${file} — the agent's Bun directory may run, and open the agent's code and the releases, by directory — and has fapolicyd read it. A release pushed later needs nothing more, and no file is added to fapolicyd's trust database`,
+      ...(conf === null ? [`${FAPOLICYD_CONF} could not be read: allow_filesystem_mark is not judged (fapolicyd-cli --check-config)`] : []),
+    ]),
+  ];
+  if (conf !== null) out.push(fapolicydMountsItem(conf.filesystemMark));
   const work = fapolicydWorkItem(facts);
   if (work !== null) out.push(work);
-  if (STRICT_INTEGRITY.includes(conf.integrity)) {
-    out.push(right('host.fapolicyd_integrity', 'host', 'fapolicyd integrity', [`integrity = ${conf.integrity}: a trusted file changed after it was trusted is denied`]));
-  } else {
-    out.push(
-      item('host.fapolicyd_integrity', 'host', 'decision', 'fapolicyd integrity', {
-        facts: [
-          `integrity = ${conf.integrity}: fapolicyd re-checks a trusted file by ${conf.integrity === 'size' ? 'its size only' : 'its path only'} — a release or agent file changed AFTER it was trusted would still run`,
-          'integrity = sha256 makes fapolicyd hash a trusted file when it is opened and deny it on any change (recommended; a host-wide setting — every trusted program pays the first hash)',
-        ],
-        commands: [...FAPOLICYD_INTEGRITY_COMMANDS],
-        options: [
-          byHand(
-            'you set integrity = sha256 yourself with the two commands shown (it changes fapolicyd for the whole server). init goes on with the install meanwhile',
-            "I'll change it by hand",
-          ),
-          leaveIt(
-            `fapolicyd keeps re-checking trusted files by ${conf.integrity === 'size' ? 'size' : 'path'} only. Everything else is installed normally`,
-          ),
-        ],
-        defaultOption: 'manual',
-        optional: true,
-        hostWide: true,
-      }),
-    );
-  }
   return out;
 }
 
@@ -799,9 +757,8 @@ function hostItems(env: Env): ComparedItem[] {
   // host.noexec
   out.push(noexecItem(env));
 
-  // host.fapolicyd, host.fapolicyd_integrity (owner decision 2026-10-09): the trust is AUTOMATIC —
-  // provision apply writes the instance's trust file and renders the root oneshot its agent starts
-  // after every release change; init only judges whether fapolicyd will read the file.
+  // host.fapolicyd (C7 campaign 2026-11-30): AUTOMATIC — provision apply writes the instance's
+  // fapolicyd rule file (by directory, no trust entry) and loads it; nothing is asked.
   out.push(...fapolicydItems(facts, layout, decl));
 
   // host.unit_sandbox
@@ -2098,24 +2055,17 @@ function applyItems(env: Env, earlier: readonly ComparedItem[]): ComparedItem[] 
     }
   } else {
     actions = plan;
-    // fapolicyd: the trust file lists every file of the agent's code and its Bun by sha256, so new
-    // code or a new Bun is drift the plan computed NOW cannot see — apply must run after them, or the
-    // restart runs code fapolicyd does not trust (measured, RHEL 10.2 two-machine drill, 2026-10-09:
-    // an upgrade from a kit with nothing else to change restarted into "EPERM reading …/src/index.ts").
-    const retrust =
-      layout.trust !== null && earlier.some(row => (row.id === 'code.install' || row.id === 'bun.install') && row.list === 'change');
     out.push(
-      actions.length === 0 && pendingFacts.length === 0 && !retrust
+      actions.length === 0 && pendingFacts.length === 0
         ? right('provision.apply', 'provision', 'provisioned files', ['provision apply has nothing to do'])
         : item('provision.apply', 'provision', 'change', actions.length === 0 ? 'provision apply (after the steps above)' : `provision apply: ${plural(actions.length, 'step')}`, {
             facts: [
               ...actions.map(describeAction),
               ...pendingFacts,
-              ...(retrust ? [`fapolicyd: ${layout.trust?.file} is rewritten for the code and Bun this run installs, before the agent restarts`] : []),
             ],
             commands: [command],
             action: { kind: 'provision_apply', instance },
-            after: retrust ? [...after, 'code.install', 'bun.install'] : after,
+            after,
           }),
     );
   }

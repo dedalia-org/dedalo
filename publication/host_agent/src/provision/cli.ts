@@ -553,7 +553,7 @@ export function run(argv: readonly string[], options: RunOptions = {}): number {
       err(`provision: '${source}' is not JSON`);
       return EXIT.REFUSED;
     }
-    // fapolicyd's presence is a host fact of the layout (the trust unit, its trust file, the grant).
+    // fapolicyd's presence is a host fact of the layout (the instance's fapolicyd rule file).
     const fapolicyd = deps.isRealFile(FAPOLICYD_CLI);
     const { layout: layoutOf } = parseDeclaration(raw, source, { isRealFile: path => deps.isRealFile(path), fapolicyd });
     if (layoutOf.instance !== args.instance) {

@@ -142,3 +142,11 @@ supersedes the "Not changed: the kit" clause above.
   set). Updated: `publication_host_host_status_native` (warn), `publication_host_setup_native`
   (digest-less process over a stamped tree = `digest_mismatch`), client
   `test_publication_host_setup.js`.
+
+## Addendum 2026-11-30 — the zero-dependency respelling of the grammar is gone
+
+`provision/fapolicyd_trust.ts TRUST_RELEASE_ID` no longer exists (the fapolicyd trust set was
+retired: `WC-2026-11-30-publication-host-fapolicyd-rules`). The agent's grammar has ONE spelling,
+`releases/store.ts RELEASE_ID`; `test/unit/publication_host_unreleased_build_native.test.ts`
+reads it from that file's source and holds it equal to the engine's union. "The trust derivation"
+in the entry above no longer applies to either kind: nothing is trusted per release.

@@ -15,6 +15,7 @@ import {
   CREDENTIALS_DIR_VAR,
   ENV_FILE_VAR,
   KNOWN_KEYS,
+  RETIRED_KEYS,
   defaultEnvFilePath,
   isUnspecifiedHost,
   resolveConfig,
@@ -31,10 +32,10 @@ const TOKEN = 'x'.repeat(40);
 
 /** The AgentConfig field names (the plan's fixed interface + LOG_LEVEL) = the env-file keys. */
 const AGENT_CONFIG_FIELDS = [
-  'HOST_BASE', 'INSTANCE', 'LISTEN_KIND', 'LOG_LEVEL', 'MAX_BUNDLE_BYTES', 'MAX_BUNDLE_ENTRIES',
+  'FAPOLICYD_RULES_FILE', 'HOST_BASE', 'INSTANCE', 'LISTEN_KIND', 'LOG_LEVEL', 'MAX_BUNDLE_BYTES', 'MAX_BUNDLE_ENTRIES',
   'MEDIA_MODE', 'MEDIA_ROOT', 'NGINX_MAP_MODE', 'NODE_ENV', 'PHP_BIN', 'RELEASES_RETAINED', 'SERVICE_TOKEN',
   'SOCKET_PATH', 'STATE_ROOT', 'TLS_CERT_FILE', 'TLS_CLIENT_CA_FILE', 'TLS_HOST', 'TLS_KEY_FILE',
-  'TLS_PORT', 'TRUST_RESULT_FILE', 'TRUST_UNIT', 'V2_HEALTH_URL', 'V2_UNIT', 'WEB_CONFIGTEST_BIN', 'WEB_SERVER', 'WEB_UNIT',
+  'TLS_PORT', 'V2_HEALTH_URL', 'V2_UNIT', 'WEB_CONFIGTEST_BIN', 'WEB_SERVER', 'WEB_UNIT',
 ];
 
 afterEach(() => rmSync(GATE_DIR, { recursive: true, force: true }));
@@ -351,6 +352,19 @@ describe('the grammar', () => {
   test('an unknown key is refused by name, with its origin', () => {
     writeEnvFile(unixEnv({ LISTEN_PORT: '7443' }));
     expect(refusal()).toContain('Unknown configuration key(s): LISTEN_PORT (env-file)');
+  });
+
+  // C7 S4: `provision apply` rewrites the env file AFTER the new code is installed; until it has, the
+  // file still carries the retired fapolicyd trust keys — the agent must start on it.
+  test('the two RETIRED keys of an earlier provisioner are accepted and ignored; any other foreign key is still refused by name', () => {
+    expect(RETIRED_KEYS).toEqual(['TRUST_RESULT_FILE', 'TRUST_UNIT']);
+    writeEnvFile(unixEnv({ TRUST_UNIT: 'dedalo-pubhost-trust-gate', TRUST_RESULT_FILE: '/etc/dedalo_publication_host/gate/fapolicyd_trust.json' }));
+    const resolved = resolveConfig(sources()) as unknown as Record<string, unknown>;
+    expect(resolved.INSTANCE).toBe('gate');
+    expect(Object.keys(resolved).filter(key => key.startsWith('TRUST_'))).toEqual([]);
+    for (const key of RETIRED_KEYS) expect(KNOWN_KEYS).not.toContain(key);
+    writeEnvFile(unixEnv({ TRUST_UNIT: 'x', TRUST_FILE: '/x' }));
+    expect(refusal()).toContain('Unknown configuration key(s): TRUST_FILE (env-file)');
   });
 
   test('neither the env-file selector nor the credential directory is a key the file may carry', () => {

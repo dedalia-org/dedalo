@@ -137,10 +137,9 @@ daemon on the publication host (`publication/host_agent/`, its own package, its 
    observed web unit, `restart` of the v2 unit, and `start`/`stop` of the v2 scratch
    template unit `<v2 unit>-scratch@<port>` (port 1024–65535; the `publication/site_builder`
    precedent) — and, on an nginx host whose http{} map is provisioned (§9.7), `start` of
-   `dedalo-pubhost-map.service`, a root oneshot that takes no argument — and, on a host where
-   fapolicyd is installed (§9.11), `start` of `dedalo-pubhost-trust-<instance>.service`, the
-   instance's root trust oneshot, which takes no argument from the agent and derives what it
-   trusts from the declaration. There is no shell and no free argv. The media include the agent installs
+   `dedalo-pubhost-map.service`, a root oneshot that takes no argument. fapolicyd adds NO pair
+   (§9.11: the releases run by a rule file root wrote at provision time, so the agent asks root
+   for nothing at a push). There is no shell and no free argv. The media include the agent installs
    is checked against a closed directive allowlist
    (`publication/host_agent/src/rules/directives.ts`) before root parses it: no module
    load, no include, no log or piped directive, no path outside MEDIA_ROOT. What remains
@@ -389,8 +388,9 @@ release, state outside the code:
   `v1/shared/` is `root:root 0711`: the agent only stats and links there, joins no v1 group,
   never reads the file. Agent, v1 and v2 are three distinct non-root users (derive).
 - **Install** = stream into staging with the stamp verified → commit into `releases/<id>` →
-  (fapolicyd) the trust oneshot → (v1) `php -l` lint of the COMMITTED tree (on staging, fapolicyd
-  with `allow_filesystem_mark = 1` denied php the untrusted files: measured, RHEL 10.2, 2026-10-09) →
+  (fapolicyd) the agent opens one language file of the committed release, refusing
+  `fapolicyd_denied` on EPERM (§9.11) → (v1) `php -l` lint of the COMMITTED tree (on staging, fapolicyd
+  with `allow_filesystem_mark = 1` denied php the files — outside the directory the rule file names: measured, RHEL 10.2, 2026-10-09) →
   (v2) boot the release on a scratch port and probe its health → atomic `current` swap
   (temporary symlink + `rename`) → (v2) restart the unit, then health. A failure before
   the swap leaves the old release serving. A failed post-restart health swaps `current`
@@ -955,10 +955,9 @@ account itself (two that read, one that changes MariaDB), below those, the sweep
 shared media root, asked of the kernel so that an ACL counts (`init/media_access.ts`,
 `account.media_access`)). The two sets are disjoint (`publication/host_agent/tests/init_exec.test.ts`); the
 counts here are held to the code (`publication/host_agent/tests/spec_privileges.test.ts`). The
-fapolicyd trust oneshot (§9.11) has its own closed set, `trustExec()`: `systemctl is-active --quiet
-fapolicyd.service`, `fapolicyd-cli --update` and `fapolicyd-cli --dump-db`, fixed argv, root PATH,
-`TRUST_COMMAND_TIMEOUT_MS` (`publication/host_agent/tests/exec.test.ts`); `provision apply`'s
-`fapolicyd-update` op uses the same set.
+`provision apply`'s fapolicyd ops (§9.11) have their own closed set, `fapolicydExec()`: `systemctl
+is-active --quiet fapolicyd.service`, `fagenrules --load` and `fapolicyd-cli --update`, fixed argv,
+root PATH, `FAPOLICYD_COMMAND_TIMEOUT_MS` (`publication/host_agent/tests/exec.test.ts`).
 
 **The two doors of init's last screen** (clarity plan P4, 2026-11-29; `init/final_screen.ts`).
 Both only read, neither changes the run's exit code, and nothing they send leaves the host.
@@ -1072,7 +1071,7 @@ Both only read, neither changes the run's exit code, and nothing they send leave
 
 ### 9.4 Artifacts and validators
 
-Seven artifact kinds join the provisioner's census
+Six artifact kinds join the provisioner's census
 (`publication/host_agent/src/provision/render/types.ts` `ARTIFACT_KINDS`):
 
 | kind | path | validator, effect |
@@ -1082,7 +1081,6 @@ Seven artifact kinds join the provisioner's census
 | `nginx_map_include` | `/etc/nginx/conf.d/dedalo_media_map.conf`, host-wide, stamped `_host` | `web`, `reload_web` |
 | `host_map_unit` | `dedalo-pubhost-map.service`, host-wide, stamped `_host` | — |
 | `logrotate` | `/etc/logrotate.d/dedalo_<instance>_web`, home layout only: rotates the site's web log directory `/var/log/<apache2\|httpd\|nginx>/<domain>/` (`plan.ts` creates it `root:root 0755`), which the distributions' own logrotate globs (one level) never reach | — |
-| `trust_unit` | `<unit_dir>/dedalo-pubhost-trust-<instance>.service`, only where fapolicyd is installed (`layout.trust`): the root oneshot of §9.11 | `daemon_reload` |
 | `logrotate_v1` | `/etc/logrotate.d/dedalo_<instance>_v1`, every site in either layout: rotates the v1 pool's own error log `<v1_var_base>/<instance>/v1/log/*.log` as the v1 user (`su <v1> root`: the directory is that account's, `v1VarWork`), the new file `0600 <v1>:root`; no reopen (PHP opens its `error_log` for every message) | — |
 
 `web_include` and `fpm_pool` apply only with the optional declaration block `site`; the two
@@ -1370,76 +1368,74 @@ inside the CI image's container, with no privileged sibling and no SELinux kerne
   Bun may not read the TypeScript it runs (libmagic types it `text/x-java`, a language type), and
   an unprivileged account may not run it at all. `install.sh` probes the read before the
   hand-over (`fapolicyd_gate`) and refuses with the line that trusts its Bun — root must read the
-  installer's code before any unit exists. From there the trust is AUTOMATIC (owner decision
-  2026-10-09). Where fapolicyd is INSTALLED (`FAPOLICYD_CLI` a real file — `derive()`'s
+  installer's code before any unit exists. From there NOTHING is trusted file by file (C7
+  campaign 2026-11-30, S4). Where fapolicyd is INSTALLED (`FAPOLICYD_CLI` a real file — `derive()`'s
   `DeriveHost.fapolicyd`, passed by `cli.ts` and init's draft; running or not) the layout carries
-  `trust`: the root oneshot `dedalo-pubhost-trust-<instance>.service` (`render/trust_unit.ts`:
-  `Type=oneshot`, `User=root`, empty environment, ExecStart naming the instance and its
-  declaration, `ProtectSystem=full` with the trust directory and the instance's config directory
-  writable), the one polkit pair that lets the agent start it, the env keys `TRUST_UNIT` and
-  `TRUST_RESULT_FILE`, and ONE trust file `/etc/fapolicyd/trust.d/dedalo_<instance>`.
-  **The set is derived, never named** (`src/provision/fapolicyd_trust.ts` `deriveTrust`): every
-  regular file of `bun_bin`, `agent_dir`, the nginx `conf_d` renderer's Bun, the instance's polkit
-  rule BY ITS RENDERED BYTES (polkitd reads it as JavaScript; with `allow_filesystem_mark = 1`
-  fapolicyd checks the sandboxed `polkit.service`, and an untrusted rule failed to load: every
-  reload the agent asked for answered "Interactive authentication required" — measured, RHEL 10.2,
-  2026-10-09), and, for each SERVED
-  API, the release `current` names and the store's `previous` (the newest other release by mtime,
-  `releases/store.ts`) — right after a commit that is the release under test. Walked by name,
-  lstat only: a link is never followed and never trusted (v1's D8 links are counted, skipped).
-  What cannot be verified is never trusted, at two scopes: the CODE (`bun_bin`, `agent_dir`, the
-  renderer's Bun, the state root — a link in place of a root, an unreadable or unlistable entry, a
-  path a trust line cannot carry, a FIFO, more than `TRUST_ENTRY_CAP` files) refuses the WHOLE set
-  (fail closed, the previous file kept); ONE RELEASE (a `current` that is not `releases/<id>`, a
-  release that is not a real directory, a hard-linked file, any of the above inside it) is left
-  OUT and named (`refused`; `provision check` reports it as drift, the record carries it) — the
-  code and the other releases stay trusted (measured: the drill's v1 handler probe plants a
-  `current` naming a non-release, and a whole-set refusal there stopped `provision apply` for
-  the whole instance). The file is our stamp (kind
-  `fapolicyd_trust`), comments, and fapolicyd's `<path> <size> <sha256>` lines in path order; a
-  file without our valid stamp for THIS instance is never rewritten or removed. **Two writers,
-  one rendering** (`renderTrustFile`): `provision apply` — `observeHost` derives, the plan writes
-  on drift (`write`, label `fapolicyd_trust`, root 0644) and, with the daemon running, the tail op
-  `fapolicyd-update` BEFORE every start and restart, then `restart polkit` (it has no reload, and it
-  loaded the rules file the moment the fs phase wrote it, before the update listed it: a failed load
-  heals on every trust update that lists the rule); init runs `provision apply` after every
-  `code.install` or `bun.install` on such a host even when the plan computed before them is empty
-  (the new code is drift only after it lands: measured, an upgrade restarted into "EPERM reading
-  …/src/index.ts"); and the oneshot
-  (`src/provision/fapolicyd_trust_main.ts`) under the host provision lock, which writes
-  atomically and records its run in `<config_base>/<instance>/fapolicyd_trust.json`.
-  `fapolicyd-cli --update` returns before the daemon reloaded (measured: ~0.3 s), so both wait
-  until `--dump-db` lists the last line the new file added (`commitTrust`). **The agent passes
-  nothing** (`src/releases/trust.ts`): it starts the oneshot after a release's commit and BEFORE
-  its scratch boot (the release is then `previous`), before re-promoting a reused release (stamped
-  newest first, `store.ts markNewest`), before a rollback's swap (the target is `previous`), and
-  once more after each swap (recorded in the audit, never fatal); a failed start, a record that
-  is not `applied`/`unchanged`/`inactive`, or one that does not list THAT release among the trusted
-  refuses `trust_failed` with the previous release serving.
-  `GET /v1/status` carries `trust: {unit, record}` (null without fapolicyd). fapolicyd uninstalled,
-  the unit and the trust file are RETIRED (`retire.ts`, both kinds in `RETIRABLE_KINDS`, the trust
-  file recorded beside its unit); a declaration removed by hand makes the oneshot remove its own
-  file (`retired`). init's `host.fapolicyd` is right with the automatic trust, a blocking
-  host-wide decision when fapolicyd's `trust` lacks `file` (trust.d unread) or its config is
-  unreadable; `host.fapolicyd_integrity` is an optional host-wide decision when `integrity` is
-  `none` or `size` (a file changed after it was trusted would still run), printing the commands
-  that set `integrity = sha256`; `host.fapolicyd_mounts` the same when `allow_filesystem_mark` is
+  `fapolicyd`: ONE RULE FILE, `/etc/fapolicyd/rules.d/40-dedalo-pubhost-<instance>.rules`, and the
+  env key `FAPOLICYD_RULES_FILE`. **The set is derived, never named**
+  (`src/provision/fapolicyd_instance.ts`, rendered by the one renderer `fapolicyd_rules.ts`):
+  `allow perm=execute all : dir=<dirname(bun_bin)>/`; `allow perm=open dir=<that>/ : dir=<agent_dir>/`
+  and `: dir=<state_root>/publication_api/v2/releases/`; on nginx `conf_d` the same two kinds of
+  line for root's host-map renderer directory; with v1 served, `allow perm=open all :
+  dir=<…>/v1/releases/` (PHP: php-fpm, `php -l`, the web server — every program may OPEN it, none
+  may run from it); and `allow perm=open all : path=<the instance's polkit rule>` (polkitd reads it
+  as JavaScript; with `allow_filesystem_mark = 1` fapolicyd checks the sandboxed `polkit.service`,
+  and a rule it may not open failed to load: every reload the agent asked for answered "Interactive
+  authentication required" — measured, RHEL 10.2, 2026-10-09). BY DIRECTORY: a release installed
+  tomorrow is covered by the file written today, so a push adds nothing and asks root for nothing.
+  **Why not trust entries** (the design this replaced: `trust.d/dedalo_<instance>`, one `<path>
+  <size> <sha256>` line per file of bun_bin, agent_dir and each API's current and previous
+  release, rewritten by a root oneshot the agent started at every install and rollback): ONE v2
+  release is 40 713 files with its `node_modules`; fapolicyd's trust database (LMDB, `db_max_size`
+  auto = 15 MiB) answered `MDB_MAP_FULL … Cannot update trust database! … Previous trust database
+  preserved`, so the first push of a fresh RHEL 10.2 host was refused `trust_failed` — and the
+  record blamed a 20 s timeout (measured, C7 S4). The trade, stated: a trust entry carries a hash
+  (`integrity = sha256` denies a file changed after it was trusted), a directory rule does not;
+  the releases are written by the agent's account alone, the account that asked root to trust
+  them, so the hash never held against it. **The name is the precedence**: fagenrules concatenates
+  rules.d in version order and the first match decides; `40-dedalo-…` is read after `40-bad-elf`
+  and before `41-shared-obj` (untrusted shared library: denied for every subject — a native
+  module of a release or of the installer needs our allow first; measured, C7 S4, the work
+  system's bootstrap), `42/43` (ELF), `70-trusted-lang` and `90-deny-execute`. **The runtime
+  directory is judged, never assumed** (`judgeRuntimeDir`): the execute line lets every account
+  run any program under it, so it and every directory above it is a real directory, root's,
+  closed to group and others — read from the plan's own observed facts (`plan.ts runtimeLstat`).
+  **One writer**: `provision apply` — the plan writes on drift (`write`, label `fapolicyd_rules`,
+  root 0644; a file of that name whose first line is not `# dedalo-fapolicyd-rules:
+  pubhost-<instance>` is the operator's: refused, never rewritten) and, with the daemon running,
+  the tail op `fapolicyd-rules-load` (`fagenrules --load`) BEFORE every start and restart, then
+  `restart polkit` (it has no reload, and it loaded its rules file the moment the fs phase wrote
+  it, before fapolicyd read ours). A failed load fails the apply with fagenrules' own first line
+  (`apply.ts fapolicydFailure`). **Owner**: root, group root OR fapolicyd's own group (the group
+  its package gives the files under `/etc/fapolicyd`), mode 0644, is right — a file regrouped
+  `root:fapolicyd` is not drift (measured, C7 S4: the first re-run after a push asked "Apply these
+  2 changes?" to chown it back). **The agent passes nothing and starts nothing**
+  (`src/releases/fapolicyd.ts`): on a fapolicyd host it PROVES the rule before a release runs — it
+  opens one language file of the committed release (install: before the lint and the scratch
+  boot; a reused release and a rollback: before the swap). EPERM on a file it owns is the
+  allowlist, so the refusal is `fapolicyd_denied` (422, `fapolicyd: {rules_file, denied, errno}`),
+  naming fapolicyd, the file, the errno and the rule file, with the previous release serving.
+  `GET /v1/status` carries `fapolicyd: {rules_file}` (null without fapolicyd). **Retired, removed
+  on upgrade**: a provision record that names the trust oneshot's unit (`trust_unit`) and the
+  trust file (`fapolicyd_trust`) retires both (`retire.ts RETIRABLE_KINDS`: only a file stamped by
+  this provisioner for THIS instance and that kind, unedited — anything else is refused and
+  stays), systemd is told (`daemon-reload`), the oneshot's record
+  `<config_base>/<instance>/fapolicyd_trust.json` goes, and a running daemon forgets the lines
+  (`fapolicyd-update`, AFTER the rule load). fapolicyd uninstalled, the rule file is retired
+  (kind `fapolicyd_rules`, ours by its first line). init's `host.fapolicyd` is right with nothing
+  to run by hand; neither fapolicyd's `trust` backends nor its `integrity` mode decide anything
+  for Dédalo any more, so the two items that judged them are gone (a question whose answer
+  changes nothing); `host.fapolicyd_mounts` is right when `allow_filesystem_mark` is
   `0` (fapolicyd's default: it marks MOUNTS, so it never sees what a process in its own mount
-  namespace opens — every unit here has one (ProtectSystem=, ProtectHome=, PrivateTmp=), and
-  measured on RHEL 9.8 an untrusted agent and a changed release both started; `1` marks the
-  filesystems). The EL drill's fapolicyd leg proves it with fapolicyd enforcing,
-  `integrity = sha256` and `allow_filesystem_mark = 1` — with the trust file moved aside the
-  restarted agent stays down — two minimal v2 releases pushed through the agent start and answer
-  `/health`, a rollback answers, and a release file changed in place after it was trusted is
-  denied (measured on RHEL 9.8: the same inode, one byte changed — fapolicyd refuses it, and
-  accepts it again once the byte is back). fapolicyd gates programs and `%languages` files only:
-  a file libmagic types `text/plain` is never gated, trusted or not (measured), so the drill's
-  release entry is written to type `text/x-java` and the leg asserts it. A start fapolicyd denies
-  makes Bun fall back to `bun run`, whose `/tmp/bun-node-<build>` links systemd may not unlink
-  from the unit's PrivateTmp (one AVC per denied start, measured); the v2 units run
-  `bun src/index.ts` (a plain `bun run <file>` made those links at EVERY start, so every v2 stop
-  cost an AVC), and the leg proves the changed entry's denial with v2 stopped, in a namespaced
-  transient unit (its journal's `EPERM`) and directly.
+  namespace opens — every unit here has one (ProtectSystem=, ProtectHome=, PrivateTmp=)) and an
+  optional host-wide decision when it is `1` (the sandboxed web server is then checked, and
+  denied the untrusted `.js` it serves). fapolicyd gates programs, shared libraries and
+  `%languages` files only: a file libmagic types `text/plain` is never gated (measured). A start
+  fapolicyd denies makes Bun fall back to `bun run`, whose `/tmp/bun-node-<build>` links systemd
+  may not unlink from the unit's PrivateTmp (one AVC per denied start, measured); the v2 units
+  run `bun src/index.ts` (a plain `bun run <file>` made those links at EVERY start, so every v2
+  stop cost an AVC). The EL drill's fapolicyd leg must be re-recorded for this design (the EL
+  record ratchet is red until it is: `EL_DRILL_INPUTS`).
 
 ### 9.12 The sealed pairing package (two machines)
 

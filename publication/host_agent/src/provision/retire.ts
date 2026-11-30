@@ -34,9 +34,9 @@ import { basename, dirname, isAbsolute, join, normalize } from 'node:path';
 import { RETIRED_SUFFIX } from './exec_contract';
 import { hasDrifted, parseStamp } from './hash';
 import type { AgentLayout } from './layout';
-import { MODES } from './layout';
+import { MODES, fapolicydRulesName } from './layout';
 import { PUBLICATION_API_DIR } from '../instance/roots';
-import { TRUST_KIND } from './fapolicyd_trust';
+import { isOurFapolicydRules } from './fapolicyd_rules';
 import type { Artifact, ArtifactKind } from './render/types';
 
 export const RECORD_NAME = 'provisioned.json';
@@ -46,21 +46,36 @@ export { RETIRED_SUFFIX };
 const BACKUP_SUFFIX = '.dedalo-provision.bak';
 
 /**
- * What a record may name: a rendered kind, or the fapolicyd trust file — written by the trust
- * program, not rendered, but stamped by it with TRUST_KIND, so the same guard judges it.
+ * THE RETIRED FAPOLICYD TRUST FILE (`/etc/fapolicyd/trust.d/dedalo_<instance>`, C7 campaign
+ * 2026-11-30): no layout provisions it any more (layout.ts FAPOLICYD header: one rule file by
+ * directory replaced it), so a record that names it — every fapolicyd host provisioned before —
+ * retires it, with its oneshot unit (`trust_unit`). It was stamped with this kind by the program
+ * that wrote it, so the stamp guard judges it: only OUR file, for THIS instance, unedited, goes.
  */
-export type RetirableKind = ArtifactKind | typeof TRUST_KIND;
+export const TRUST_KIND = 'fapolicyd_trust';
+/** Its root oneshot's unit file (`dedalo-pubhost-trust-<instance>.service`): once a rendered kind, stamped as one. */
+export const TRUST_UNIT_KIND = 'trust_unit';
+/**
+ * The instance's fapolicyd rule file (layout.fapolicyd.rules): not a stamped artifact — its first
+ * line is fapolicyd_rules.ts's marker — recorded so that it goes when fapolicyd is uninstalled.
+ */
+export const RULES_KIND = 'fapolicyd_rules';
+
+/** What a record may name: a rendered kind, the retired trust file, or the fapolicyd rule file. */
+export type RetirableKind = ArtifactKind | typeof TRUST_KIND | typeof TRUST_UNIT_KIND | typeof RULES_KIND;
 
 /**
- * The kinds a plan may retire, and the validator their removal goes through. Closed. The trust
- * unit and its trust file go when fapolicyd is uninstalled (layout.trust becomes null).
+ * The kinds a plan may retire, and the validator their removal goes through. Closed. TRUST_UNIT_KIND
+ * and TRUST_KIND are provisioned by no layout: they are here to be REMOVED from a host that has
+ * them. RULES_KIND goes when fapolicyd is uninstalled (layout.fapolicyd becomes null).
  */
 export const RETIRABLE_KINDS: Readonly<Partial<Record<RetirableKind, 'fpm' | null>>> = Object.freeze({
   fpm_pool: 'fpm',
   logrotate: null,
   logrotate_v1: null,
-  trust_unit: null,
+  [TRUST_UNIT_KIND]: null,
   [TRUST_KIND]: null,
+  [RULES_KIND]: null,
 });
 
 /** The trees a plan may retire. Closed. */
@@ -106,8 +121,8 @@ export function currentRecord(layout: AgentLayout, artifacts: readonly Artifact[
   const recorded: RecordedArtifact[] = artifacts
     .filter(art => art.kind in RETIRABLE_KINDS)
     .map(art => (art.kind === 'fpm_pool' && fpm !== null ? { kind: art.kind, path: art.path, fpm: { unit: fpm.unit, bin: fpm.bin } } : { kind: art.kind, path: art.path }));
-  // The trust file is the trust program's (not rendered): recorded beside its unit.
-  if (layout.trust !== null) recorded.push({ kind: TRUST_KIND, path: layout.trust.file });
+  // The fapolicyd rule file is not a rendered artifact (plan.ts writes it): recorded here.
+  if (layout.fapolicyd !== null) recorded.push({ kind: RULES_KIND, path: layout.fapolicyd.rules });
   const trees: RecordedTree[] = [];
   for (const kind of TREE_KINDS) {
     const path = treePath(layout, kind);
@@ -207,10 +222,20 @@ export function retiredFileProblem(instance: string, entry: RecordedArtifact, fa
   const what = `'${entry.path}' (the retired ${entry.kind})`;
   if (facts.type !== 'file') return `${what} is a ${facts.type}, not the file provision apply wrote — inspect it and remove it by hand`;
   if (typeof text !== 'string') return `${what} could not be read`;
+  return entry.kind === RULES_KIND ? markedProblem(instance, what, text) : stampedProblem(instance, entry.kind, what, text);
+}
+
+/** The fapolicyd rule file: ours by its first line (fapolicyd_rules.ts); a file of that name without it is the operator's. */
+function markedProblem(instance: string, what: string, text: string): string | null {
+  return isOurFapolicydRules(text, fapolicydRulesName(instance)) ? null : `${what} does not start with Dédalo's marker for '${instance}' — it is not removed: it is yours`;
+}
+
+/** A stamped file: this provisioner's, for THIS instance and THIS kind, its body unedited. */
+function stampedProblem(instance: string, kind: RetirableKind, what: string, text: string): string | null {
   const parsed = parseStamp(text);
   if (parsed === null) return `${what} was not written by this provisioner (no stamp) — it is not removed: move it aside or remove it by hand`;
-  if (parsed.instance !== instance || parsed.kind !== entry.kind) {
-    return `${what} is stamped for '${parsed.instance} ${parsed.kind}', not '${instance} ${entry.kind}' — it is not removed: it belongs to someone else`;
+  if (parsed.instance !== instance || parsed.kind !== kind) {
+    return `${what} is stamped for '${parsed.instance} ${parsed.kind}', not '${instance} ${kind}' — it is not removed: it belongs to someone else`;
   }
   if (hasDrifted(text)) return `${what} was edited by hand since provision apply wrote it — it is not removed: move it aside or remove it by hand`;
   return null;

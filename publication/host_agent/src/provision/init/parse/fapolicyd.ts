@@ -1,17 +1,15 @@
 /**
- * DISCOVERY: fapolicyd's configuration (`/etc/fapolicyd/fapolicyd.conf`, fapolicyd.conf(5)) —
- * the three keys the guided install judges (§4.3 `host.fapolicyd`, `host.fapolicyd_integrity`,
- * `host.fapolicyd_mounts`):
+ * DISCOVERY: fapolicyd's configuration (`/etc/fapolicyd/fapolicyd.conf`, fapolicyd.conf(5)). The
+ * guided install JUDGES one key (§4.3 `host.fapolicyd_mounts`):
  *
- *   - `trust` — the trust backends, comma-separated (`rpmdb,file` by default): without `file`
- *     the daemon never reads /etc/fapolicyd/trust.d, so the instance's trust file is inert;
- *   - `integrity` — how a trusted file is re-checked when it is opened: `none` (the default:
- *     the path alone), `size`, `ima` or `sha256`. Under `none` or `size` a file changed AFTER it
- *     was trusted (same path, same size) still runs;
  *   - `allow_filesystem_mark` — `0` (the default) marks MOUNTS, so fapolicyd never sees what a
  *     process in its own mount namespace opens: every publication-host unit (ProtectSystem=,
- *     ProtectHome=, PrivateTmp=) runs unchecked, trusted or not (measured, RHEL 9.8: an untrusted
- *     agent and a changed release both started); `1` marks the filesystems and checks them.
+ *     ProtectHome=, PrivateTmp=) runs unchecked, whatever its rules say (measured, RHEL 9.8);
+ *     `1` marks the filesystems and checks them.
+ *
+ * `trust` (the trust backends) and `integrity` (how a TRUSTED file is re-checked) are parsed and
+ * reported as facts only: Dédalo adds nothing to the trust database (C7 campaign 2026-11-30 — a
+ * rule file by directory, fapolicyd_rules.ts), so neither decides anything for it.
  *
  * `key = value` lines, `#` comments; the last assignment wins; an absent key is fapolicyd's own
  * default. PURE, ZERO-DEPENDENCY.
@@ -28,9 +26,6 @@ export interface FapolicydConf {
 
 /** fapolicyd's own defaults (fapolicyd.conf(5)). */
 export const FAPOLICYD_DEFAULTS: FapolicydConf = Object.freeze({ trust: Object.freeze(['rpmdb', 'file']), integrity: 'none', filesystemMark: false });
-
-/** The integrity modes under which a file changed after it was trusted is refused. */
-export const STRICT_INTEGRITY: readonly string[] = Object.freeze(['sha256', 'ima']);
 
 export function parseFapolicydConf(text: string): FapolicydConf {
   let trust: readonly string[] = FAPOLICYD_DEFAULTS.trust;

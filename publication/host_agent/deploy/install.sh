@@ -373,7 +373,8 @@ fapolicyd_active() {
 # file is the instance's own init file, `dedalo_init_<instance>`: the stage is removed once init
 # converged, so the line says to remove that file then (a shared `dedalo` file kept stale entries
 # of every instance's stage, and the guide tells to remove a `dedalo` file — measured, RHEL 10.2
-# two-machine drill, 2026-10-09). provision apply trusts the installed Bun in dedalo_<instance>.
+# two-machine drill, 2026-10-09). The INSTALLED Bun needs no trust entry: provision apply writes the
+# instance's rule file (40-dedalo-pubhost-<instance>.rules: its directory may run, by directory).
 fapolicyd_gate() {
   fapolicyd_active || return 0
   # shellcheck disable=SC2086 # BUN_HANDOVER_FLAGS is a constant list of flags
@@ -382,7 +383,7 @@ fapolicyd_gate() {
   die "fapolicyd denies $1 the code it runs ($2): trust that Bun, then run install.sh again:
   fapolicyd-cli --file add $1 --trust-file dedalo_init_$4 || fapolicyd-cli --file update $1 --trust-file dedalo_init_$4
   fapolicyd-cli --update
-once init converged (the stage is removed, the installed Bun is trusted by dedalo_$4):
+once init converged (the stage is removed; the installed Bun runs by the instance's own rule file, /etc/fapolicyd/rules.d/40-dedalo-pubhost-$4.rules):
   rm /etc/fapolicyd/trust.d/dedalo_init_$4 && fapolicyd-cli --update"
 }
 

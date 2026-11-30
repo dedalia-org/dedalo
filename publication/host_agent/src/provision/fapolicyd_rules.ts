@@ -175,6 +175,17 @@ export interface FapolicydRules {
 	readonly runtimes: readonly RootOnlyRuntime[];
 	/** The trees those runtimes may open. */
 	readonly trees: readonly string[];
+	/**
+	 * Trees EVERY program may open (`allow perm=open all : dir=<tree>/`) — for code no Bun runs: a
+	 * PHP release, read by php-fpm, by `php -l` and by the web server. Opening is all it gives: no
+	 * program gains the right to RUN from the tree (no execute line is rendered for it).
+	 */
+	readonly openTrees?: readonly string[];
+	/**
+	 * Single files every program may open (`allow perm=open all : path=<file>`) — a file another
+	 * daemon reads as a language file (the instance's polkit rule: polkitd, application/javascript).
+	 */
+	readonly openFiles?: readonly string[];
 }
 
 export function fapolicydRulesPath(name: string): string {
@@ -211,11 +222,15 @@ export function fapolicydRuleLines(rules: FapolicydRules): string[] {
 		throw new Error(
 			'fapolicyd rules: a rule set names at least one runtime directory and one tree',
 		);
+	const openTrees = (rules.openTrees ?? []).map((dir) => checkedDir('tree every program may open', dir));
+	const openFiles = (rules.openFiles ?? []).map((file) => checkedDir('file every program may open', file));
 	return [
 		...runtimes.map((runtime) => `allow perm=execute all : dir=${runtime}/`),
 		...runtimes.flatMap((runtime) =>
 			trees.map((tree) => `allow perm=open dir=${runtime}/ : dir=${tree}/`),
 		),
+		...openTrees.map((tree) => `allow perm=open all : dir=${tree}/`),
+		...openFiles.map((file) => `allow perm=open all : path=${file}`),
 	];
 }
 
@@ -228,6 +243,9 @@ export function renderFapolicydRules(rules: FapolicydRules): string {
 		'# fapolicyd denies an untrusted program every language file (.js, .ts) and an unprivileged account every',
 		'# untrusted program. These rules let the Bun runtimes under the named directories run, and open the named',
 		'# Dedalo trees; nothing else is allowed by this file, and no file is added to the trust database.',
+		...((rules.openTrees ?? []).length + (rules.openFiles ?? []).length > 0
+			? ['# The lines with "all" let every program OPEN (never run) what they name: code no Bun runs reads it.']
+			: []),
 		...fapolicydRuleLines(rules),
 		'',
 	].join('\n');

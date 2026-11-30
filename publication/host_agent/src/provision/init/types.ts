@@ -240,7 +240,7 @@ export interface HostFacts {
   readonly kernel: { readonly release: string; readonly meetsFloor: boolean };
   /**
    * fapolicyd: `installed` = its CLI is a real file (layout.ts FAPOLICYD_CLI — the provisioner's
-   * fact, so the trust unit renders exactly where init judged); `conf` = fapolicyd.conf's `trust`
+   * fact, so the rule file is written exactly where init judged); `conf` = fapolicyd.conf's `trust`
    * backends and `integrity` mode (parse/fapolicyd.ts), null when it could not be read.
    */
   readonly fapolicyd: {

@@ -284,23 +284,38 @@ export const HOST_MAP_RENDERER_DIR = `${HOST_BASE}/map_renderer`;
 /** The root oneshot that renders the host-wide nginx map (spec §13.5), a bare unit name. */
 export const HOST_MAP_UNIT = 'dedalo-pubhost-map';
 /**
- * FAPOLICYD (owner decision 2026-10-09, spec §9.11). On a host where fapolicyd is INSTALLED (its
+ * FAPOLICYD (spec §9.11; C7 campaign 2026-11-30, S4). On a host where fapolicyd is INSTALLED (its
  * CLI is a real file: derive()'s DeriveHost.fapolicyd, the one host probe) each instance gets ONE
- * trust file, `<FAPOLICYD_TRUST_DIR>/dedalo_<instance>`, root-written by the trust program
- * (fapolicyd_trust.ts: derived from the declaration, never from an argument), and the root oneshot
- * `dedalo-pubhost-trust-<instance>.service` that rewrites it (render/trust_unit.ts) — the one unit
- * the agent may `start` after a release install or rollback (render/polkit.ts). Its result record
- * is `<config_base>/<instance>/fapolicyd_trust.json` (root 0644: the agent reads it for status).
+ * RULE FILE, `/etc/fapolicyd/rules.d/40-dedalo-pubhost-<instance>.rules`, root-written by
+ * `provision apply` (fapolicyd_instance.ts renders it through the one renderer, fapolicyd_rules.ts):
+ * the agent's pinned Bun directory may run, and open the agent's code and the releases — BY
+ * DIRECTORY. Nothing is added to fapolicyd's trust database: the trust file this instance used to
+ * get (`trust.d/dedalo_<instance>`, one line per file of every release) reached 40 713 lines for
+ * ONE v2 release and overflowed the database (`MDB_MAP_FULL`, default 15 MiB) — the release was
+ * refused `trust_failed` at the first push. That file, the root oneshot that rewrote it
+ * (`dedalo-pubhost-trust-<instance>.service`) and its result record are RETIRED: the provision
+ * record names the first two (retire.ts), the plan removes the third (LEGACY_TRUST_RESULT_NAME).
  */
 export const FAPOLICYD_CLI = '/usr/sbin/fapolicyd-cli';
+/** fapolicyd's rule compiler: `--load` compiles rules.d and has a running daemon read the result. */
+export const FAGENRULES = '/usr/sbin/fagenrules';
 export const FAPOLICYD_CONF = '/etc/fapolicyd/fapolicyd.conf';
-export const FAPOLICYD_TRUST_DIR = '/etc/fapolicyd/trust.d';
 export const FAPOLICYD_UNIT = 'fapolicyd.service';
-export const TRUST_UNIT_PREFIX = 'dedalo-pubhost-trust-';
-export const TRUST_RESULT_NAME = 'fapolicyd_trust.json';
-/** The trust file's name in FAPOLICYD_TRUST_DIR (never `dedalo`: the name of the old hand-run lines' file). */
-export function trustFileName(instance: string): string {
-  return `dedalo_${instance}`;
+/** fapolicyd's own group: the group its package gives the files under /etc/fapolicyd (root:fapolicyd). */
+export const FAPOLICYD_GROUP = 'fapolicyd';
+/** The retired trust oneshot's record in `<config_base>/<instance>/`: removed by the plan when found. */
+export const LEGACY_TRUST_RESULT_NAME = 'fapolicyd_trust.json';
+/** The rule set's name (fapolicyd_rules.ts FAPOLICYD_RULES_NAME): the file is `40-dedalo-pubhost-<instance>.rules`. */
+export function fapolicydRulesName(instance: string): string {
+  return `pubhost-${instance}`;
+}
+/**
+ * Where that rule set lives. Spelled here, not imported: fapolicyd_rules.ts is the renderer's
+ * module and this file is in root's host-map renderer closure (host_map_renderer.ts), which must
+ * not grow by it. tests/provision_fapolicyd.test.ts holds this EQUAL to fapolicydRulesPath().
+ */
+export function instanceFapolicydRulesPath(instance: string): string {
+  return `/etc/fapolicyd/rules.d/40-dedalo-${fapolicydRulesName(instance)}.rules`;
 }
 /** The group every agent unit gets through SupplementaryGroups= (spec S11). Created only by init (D2). */
 export const PUBHOST_GROUP = 'dedalo_pubhost';
@@ -723,14 +738,13 @@ export interface HostPaths {
 }
 
 /** What an instance on a fapolicyd host owns of it (layout.ts FAPOLICYD_*). */
-export interface TrustLayout {
-  /** `dedalo-pubhost-trust-<instance>` (bare). */
-  readonly unit: string;
-  readonly unitPath: string;
-  /** `<FAPOLICYD_TRUST_DIR>/dedalo_<instance>`. */
-  readonly file: string;
-  /** `<config_base>/<instance>/fapolicyd_trust.json`. */
-  readonly result: string;
+export interface FapolicydLayout {
+  /** `pubhost-<instance>` (fapolicydRulesName). */
+  readonly rulesName: string;
+  /** `/etc/fapolicyd/rules.d/40-dedalo-pubhost-<instance>.rules`. */
+  readonly rules: string;
+  /** `<config_base>/<instance>/fapolicyd_trust.json`: the retired trust oneshot's record, removed when found. */
+  readonly legacyResult: string;
 }
 
 export interface AgentLayout {
@@ -811,10 +825,10 @@ export interface AgentLayout {
     readonly auditFile: string;
   };
   /**
-   * fapolicyd is installed on this host (DeriveHost.fapolicyd): the trust unit, its trust file and
-   * its result record. null = no fapolicyd: nothing of it is rendered (and a recorded one is retired).
+   * fapolicyd is installed on this host (DeriveHost.fapolicyd): the instance's rule file.
+   * null = no fapolicyd: nothing of it is rendered (and a rule file an earlier apply wrote is retired).
    */
-  readonly trust: TrustLayout | null;
+  readonly fapolicyd: FapolicydLayout | null;
   /** Every directory the plan ensures, sorted so a parent precedes its children. */
   readonly directories: readonly DirSpec[];
   /** The agent's env file (src/config.ts's env-file keys only), rendered by render/env.ts. */
@@ -1126,7 +1140,7 @@ export interface DeriveHost {
   readonly anyHomeBound?: boolean;
   /**
    * fapolicyd is INSTALLED (FAPOLICYD_CLI is a real file; active or not): the instance gets its
-   * trust unit and trust file (AgentLayout.trust). The CLI and init pass it; absent = no fapolicyd.
+   * rule file (AgentLayout.fapolicyd). The CLI and init pass it; absent = no fapolicyd.
    */
   readonly fapolicyd?: boolean;
 }
@@ -1572,13 +1586,12 @@ export function derive(decl: HostDeclaration, host: DeriveHost = {}): AgentLayou
     }),
     directories: Object.freeze(directories.map(d => Object.freeze(d))),
     envVars: Object.freeze(envVars),
-    trust:
+    fapolicyd:
       host.fapolicyd === true
         ? Object.freeze({
-            unit: `${TRUST_UNIT_PREFIX}${instance}`,
-            unitPath: join(unitDir, `${TRUST_UNIT_PREFIX}${instance}.service`),
-            file: join(FAPOLICYD_TRUST_DIR, trustFileName(instance)),
-            result: join(instanceDir, TRUST_RESULT_NAME),
+            rulesName: fapolicydRulesName(instance),
+            rules: instanceFapolicydRulesPath(instance),
+            legacyResult: join(instanceDir, LEGACY_TRUST_RESULT_NAME),
           })
         : null,
   });

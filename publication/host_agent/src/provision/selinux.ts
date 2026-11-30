@@ -376,15 +376,15 @@ export function labelScope(
  * THE EL DRILL'S INPUTS (spec §9.11): the agent-package files (package-relative) whose behaviour only
  * an SELinux-enforcing EL VM can prove — the S9 label table, the renderers EL runs (pool, include,
  * units, their dated directives, the nginx map pieces), the parsers of EL discovery, install.sh, and
- * the fapolicyd trust set, its oneshot and its parser (owner decision 2026-10-09). The
+ * the instance's fapolicyd rule set, its renderer and fapolicyd.conf's parser. The
  * drill's `--record` digests them into engineering/el_drill_record.json; the root ratchet
  * (test/unit/publication_host_el_drill_record.test.ts) recomputes the digest and is red when any of
  * them changed after the last recorded drill. Sorted; every entry exists (tests/provision_selinux).
  */
 export const EL_DRILL_INPUTS: readonly string[] = Object.freeze([
   'deploy/install.sh',
-  'src/provision/fapolicyd_trust.ts',
-  'src/provision/fapolicyd_trust_main.ts',
+  'src/provision/fapolicyd_instance.ts',
+  'src/provision/fapolicyd_rules.ts',
   'src/provision/init/parse/apache.ts',
   'src/provision/init/parse/fapolicyd.ts',
   'src/provision/init/parse/fpm.ts',
@@ -397,7 +397,6 @@ export const EL_DRILL_INPUTS: readonly string[] = Object.freeze([
   'src/provision/render/host_map_unit.ts',
   'src/provision/render/nginx_map_include.ts',
   'src/provision/render/systemd_floors.ts',
-  'src/provision/render/trust_unit.ts',
   'src/provision/render/unit_agent.ts',
   'src/provision/render/unit_v2.ts',
   'src/provision/render/web_include.ts',
