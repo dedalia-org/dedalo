@@ -36,13 +36,15 @@ import {
   SOURCE_MANIFEST,
   STAGE_DIR_NAME,
 } from '../src/provision/init/constants';
-import { PENDING_ANSWERS_NAME } from '../src/provision/init/answers_pending';
+import type { PendingAnswers } from '../src/provision/init/answers_pending';
+import { PENDING_ANSWERS_NAME, parsePending, pendingRunTimes, VALUE_LABELS, writePending } from '../src/provision/init/answers_pending';
 import { OS_SUPPORT } from '../src/provision/init/parse/os';
 import { installerFapolicydRules } from '../src/provision/fapolicyd_instance';
 import { FAPOLICYD_RULES_DIR, FAPOLICYD_RULES_PREFIX, judgeClosedRuntimeDir, renderFapolicydRules } from '../src/provision/fapolicyd_rules';
 import { BUN_KERNEL_FLOOR, fapolicydRulesName, initFapolicydRulesName, INSTANCE_PATTERN } from '../src/provision/layout';
 import { INIT_BASE } from '../src/provision/lock';
 import { fakeBunZip, shaTable } from './fixtures/bun/zip_store';
+import { abortForgotLine, abortNothingLine, INSTALL_SH_SPEAKER } from './support/kept_answers_words';
 
 const INSTALL_SH = join(import.meta.dir, '..', 'deploy', 'install.sh');
 const OS_RELEASE = join(import.meta.dir, 'fixtures', 'bun', 'os-release');
@@ -132,7 +134,16 @@ describe('install.sh constants equal the TS ones', () => {
     const fetch = at('fetch_https "$BASE'); // main's first download (the door: init_install_sh_fetch.test.ts)
     expect(at('FAMILY=$(family_of /etc/os-release) || exit 3')).toBeLessThan(fetch);
     expect(at('refuse_kernel "$(uname -r)"')).toBeLessThan(fetch);
-    expect(at('hold_install_lock "$STATE"')).toBeLessThan(at('rm -rf "$STAGE"'));
+    // review7 #2: the lock of the run that stages — main's own, after the --abort branch has exited
+    // (an earlier spelling of the call must not stand in for it)
+    const main = TEXT.slice(TEXT.indexOf('\nmain() {'));
+    const staging = main.slice(main.indexOf('\n    exit 0', main.indexOf('abort_kept_answers')));
+    const lock = staging.indexOf('hold_install_lock "$STATE"');
+    const clear = staging.indexOf('rm -rf "$STAGE"');
+    expect(lock).toBeGreaterThan(-1);
+    expect(clear).toBeGreaterThan(-1);
+    expect(lock).toBeLessThan(clear);
+    expect(staging.slice(0, clear).match(/^\s*hold_install_lock "\$STATE"$/gm)).toHaveLength(1);
     // no `set -e`: a function that dies inside $(…) exits only the subshell — main must stop too
     const captured = [...TEXT.matchAll(/^\s*[A-Z_]+=\$\((family_of|pick_asset|tree_digest|refuse_kernel)\b[^\n]*$/gm)];
     expect(captured.length).toBe(3);
@@ -504,13 +515,19 @@ describe('install.sh --abort: forgets the kept answers with no source and no Bun
     expect(readdirSync(dir)).toEqual([]); // nothing else touched, nothing created
   });
 
-  test('one run; a file with no run time in it; each removed', () => {
+  test('one run; a file that holds none; a file init could not read — each removed, each said for what it is', () => {
     const one = state(pending(T1, T1));
     expect(lib('forget_kept_answers', one).out).toBe(`install.sh: --abort forgot the answers kept from the run of ${T1} ${tail(one)}`);
     expect(existsSync(join(one, PENDING_ANSWERS_NAME))).toBe(false);
-    const none = state('not as init writes it\n');
-    expect(lib('forget_kept_answers', none).out).toBe(`install.sh: --abort forgot the kept answers (no run time in the file) ${tail(none)}`);
+    const none = state(pending());
+    expect(lib('forget_kept_answers', none).out).toBe(`install.sh: --abort forgot the kept answers (the file held none) ${tail(none)}`);
     expect(existsSync(join(none, PENDING_ANSWERS_NAME))).toBe(false);
+    // review7 #9: a time in a file init would refuse is not quoted as a run's
+    const corrupt = state(`${pending(T1)}garbage`);
+    expect(lib('forget_kept_answers', corrupt).out).toBe(`install.sh: --abort forgot a file of kept answers install.sh could not read ${tail(corrupt)}`);
+    expect(existsSync(join(corrupt, PENDING_ANSWERS_NAME))).toBe(false);
+    const unreadable = state('not as init writes it\n');
+    expect(lib('forget_kept_answers', unreadable).out).toBe(`install.sh: --abort forgot a file of kept answers install.sh could not read ${tail(unreadable)}`);
   });
 
   test('nothing kept — no file, or init never ran here (no state dir): said, nothing created', () => {
@@ -552,15 +569,218 @@ describe('install.sh --abort: forgets the kept answers with no source and no Bun
     expect(given.err).toContain('sh install.sh <instance> -- --abort');
   });
 
-  // main runs only as root on Linux (refuse_host): where the branch stands in main is held here, the
-  // branch's behaviour by the legs above. Before ANY source, kit, rerun.env or draft check.
+  // Where the branch stands in main (before any source/kit/rerun.env/draft/tools/Bun) is held here;
+  // what it DOES, by main itself in library mode below.
   test("main takes --abort before anything about a source, rerun.env, a draft, the tools or Bun", () => {
     const main = TEXT.slice(TEXT.indexOf('\nmain() {'));
-    const branch = main.indexOf('forget_kept_answers "$STATE"');
+    const branch = main.indexOf('abort_kept_answers "$INIT_BASE/$INSTANCE"');
     expect(branch).toBeGreaterThan(-1);
     for (const later of ['$RERUN_ENV_NAME', 'first run: give the draft', 'FAMILY=$(family_of', '_tools=', 'resolve_sha256', 'rm -rf "$STAGE"', 'exec env -i'])
       expect(main.indexOf(later), later).toBeGreaterThan(branch);
     expect(main.slice(branch, branch + 60)).toContain('\n    exit 0');
+  });
+
+  /**
+   * Review7 #1/#3/#7: main ITSELF, in library mode, as root on Linux would run it — refuse_host stubbed
+   * (the one judgement this account cannot pass), INIT_BASE a scratch directory, `stat -c` answering
+   * this account's files as root's (root_dir's other judgements — a symbolic link, a group/other
+   * write bit — run as shipped), and where the host has no util-linux flock, flock(2) on the
+   * inherited descriptor (perl) — an exclusive lock another process holds is refused as by the real one.
+   */
+  const mainBase = scratchDir('dd_install_sh_abort_main', { realpath: true });
+  afterAll(() => rmSync(mainBase, { recursive: true, force: true }));
+  const SHIMS = [
+    'refuse_host() { :; }',
+    `stat() { if [ "$1" = -c ]; then _m=$(command stat -c %a "$3" 2>/dev/null || command stat -f %Lp "$3") || return 1; _o=$(command stat -c %u "$3" 2>/dev/null || command stat -f %u "$3"); if [ "$_o" = "$(id -u)" ]; then printf '0 0 %s\\n' "$_m"; else printf '%s %s %s\\n' "$_o" "$_o" "$_m"; fi; else command stat "$@"; fi; }`,
+    `command -v flock >/dev/null 2>&1 || flock() { perl -MFcntl=:flock -e 'open(my $h, ">>&=", $ARGV[1]) or exit 1; flock($h, LOCK_EX|LOCK_NB) ? exit 0 : exit 1' -- "$@"; }`,
+  ].join('\n');
+  const main = (...args: string[]) => {
+    const run = spawnSync('sh', ['-c', `script=$1; shift; set -- --lib "$@"; . "$script"; shift; ${SHIMS}\nINIT_BASE=$T_BASE; main "$@"`, 'sh', INSTALL_SH, ...args], {
+      encoding: 'utf8',
+      env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', LC_ALL: 'C', T_BASE: mainBase },
+    });
+    return { code: run.status ?? -1, out: run.stdout, err: run.stderr };
+  };
+  let instances = 0;
+  /** An instance whose state dir holds the install lock (every run made it) and <body> as the kept answers. */
+  const instance = (body: string | null = pending(T1)) => {
+    const name = `abort${instances++}`;
+    const dir = join(mainBase, name);
+    mkdirSync(dir, { mode: 0o700 });
+    chmodSync(dir, 0o700);
+    writeFileSync(join(dir, INSTALL_LOCK_NAME), '', { mode: 0o600 });
+    if (body !== null) writeFileSync(join(dir, PENDING_ANSWERS_NAME), body, { mode: 0o600 });
+    return { name, dir, file: join(dir, PENDING_ANSWERS_NAME) };
+  };
+
+  test('main --abort: the kept answers forgotten, said, nothing else touched or created', () => {
+    const at = instance();
+    const run = main(at.name, '--', '--abort');
+    expect([run.code, run.err]).toEqual([0, '']);
+    expect(run.out).toBe(`install.sh: --abort forgot the answers kept from the run of ${T1} ${tail(at.dir)}`);
+    expect(readdirSync(at.dir)).toEqual([INSTALL_LOCK_NAME]);
+  });
+
+  test('main --abort while another process holds the install lock (a running init): exit 3, the file kept', async () => {
+    const at = instance();
+    const holder = Bun.spawn(
+      ['perl', '-MFcntl=:flock', '-e', 'open(my $h, ">>", $ARGV[0]) or die; flock($h, LOCK_EX) or die; $| = 1; print "locked\n"; sleep 30', join(at.dir, INSTALL_LOCK_NAME)],
+      { stdout: 'pipe', stderr: 'pipe' },
+    );
+    try {
+      const said = new TextDecoder().decode((await holder.stdout.getReader().read()).value);
+      expect(said).toBe('locked\n');
+      const run = main(at.name, '--', '--abort');
+      expect([run.code, run.out]).toEqual([3, '']);
+      expect(run.err).toContain('another install.sh (or its init) is running for this instance');
+      expect(existsSync(at.file)).toBe(true);
+    } finally {
+      holder.kill('SIGKILL');
+      await holder.exited;
+    }
+    expect(main(at.name, '--', '--abort').code).toBe(0); // let go: forgotten
+    expect(existsSync(at.file)).toBe(false);
+  });
+
+  test('main --abort with a source, kit, digest, draft, offline or mirror flag: exit 3, the file kept', () => {
+    const at = instance();
+    const hex = 'a'.repeat(64);
+    for (const given of [['--source', '/srv/src'], ['--kit', '/tmp/k.tar.gz'], ['--kit-sha256', hex], ['--source-digest', hex], ['--draft', '/tmp/d.json'], ['--offline', '/tmp/bun.zip'], ['--mirror', 'https://m.example']]) {
+      const run = main(at.name, ...given, '--', '--abort');
+      expect(run.code, given[0]).toBe(3);
+      expect(run.err, given[0]).toContain('it needs no --source, --kit, --draft');
+      expect(existsSync(at.file), given[0]).toBe(true);
+    }
+    expect(main(at.name, '--', '--abort', '--yes').code).toBe(3);
+    expect(existsSync(at.file)).toBe(true);
+  });
+
+  test('main --abort for an instance init never ran here: nothing to forget, nothing created', () => {
+    const before = readdirSync(mainBase).sort();
+    const run = main('never_here', '--', '--abort');
+    expect(run).toEqual({ code: 0, out: 'install.sh: --abort: no answers were kept from an earlier run — nothing to forget, nothing removed\n', err: '' });
+    expect(readdirSync(mainBase).sort()).toEqual(before);
+  });
+
+  test('main --abort judges the state dir as every run does: a symbolic link or a group-writable one is refused, nothing removed', () => {
+    const real = instance();
+    const linked = `abortlink${instances++}`;
+    symlinkSync(real.dir, join(mainBase, linked));
+    const viaLink = main(linked, '--', '--abort');
+    expect(viaLink.code).toBe(3);
+    expect(viaLink.err).toContain('must be a real directory (not a symlink)');
+    expect(existsSync(real.file)).toBe(true);
+    const open = instance();
+    chmodSync(open.dir, 0o770);
+    const writable = main(open.name, '--', '--abort');
+    expect(writable.code).toBe(3);
+    expect(writable.err).toContain('is group- or other-writable');
+    expect(existsSync(open.file)).toBe(true);
+  });
+
+  /* ── review7 #4/#5/#9: install.sh reads the file as init does ─────────────────────────────── */
+
+  const [L1, L2] = [...VALUE_LABELS] as [string, string];
+  const T0 = '2026-11-28T23:59:59.999Z';
+  /** The bytes writePending (init's ONE writer) makes of <answers>. */
+  const written = (answers: PendingAnswers): string => {
+    let out = '';
+    writePending({ writeBytesAtomic: (_path, bytes) => { out = new TextDecoder().decode(bytes); } }, '/init/x', answers, { uid: 0, gid: 0, mode: 0o600 });
+    return out;
+  };
+  const SHA = 'c'.repeat(64);
+  const WRITTEN: Readonly<Record<string, PendingAnswers>> = {
+    empty: { v: 1, identity: SHA, decisions: [], values: [], confirmed: [] },
+    one: { v: 1, identity: SHA, decisions: [{ id: 'web.vhost.ab12', option: 'act', sha: SHA, at: T1 }], values: [], confirmed: [] },
+    every_list: {
+      v: 1,
+      identity: SHA,
+      decisions: [{ id: 'web.vhost.ab12', option: 'act', sha: SHA, at: T2 }, { id: 'api_config.database_account', option: 'reset', sha: SHA, at: T0 }],
+      // a value that SPELLS a time key, quotes, a backslash and text beyond ASCII: never a row's time
+      values: [
+        { label: L1, enter: null, value: `he typed "at":"2020-01-01T00:00:00.000Z" \\ ünïcödé ✓`, at: T1 },
+        { label: L2, enter: 'none', value: 'db.example.org', at: T2 },
+      ],
+      confirmed: [{ id: 'host.fapolicyd', sha: SHA, at: T1 }, { id: 'web.vhost.ab12', sha: SHA, at: T0 }],
+    },
+  };
+  /** Files init cannot read (parsePending null) — each a single line, as a corrupted write would leave it. */
+  const CORRUPT: Readonly<Record<string, string>> = {
+    not_json: 'not as init writes it\n',
+    empty_bytes: '',
+    trailing_garbage: `${written(WRITTEN.one as PendingAnswers).trimEnd()}x\n`,
+    time_without_ms: written(WRITTEN.one as PendingAnswers).replace(T1, '2026-11-29T09:00:00Z'),
+    time_two_digit_ms: written(WRITTEN.one as PendingAnswers).replace(T1, '2026-11-29T09:00:00.00Z'),
+    extra_key: written(WRITTEN.one as PendingAnswers).replace('"option":"act"', '"option":"act","x":1'),
+    missing_key: written(WRITTEN.one as PendingAnswers).replace(',"option":"act"', ''),
+    short_identity: written(WRITTEN.one as PendingAnswers).replace(`"identity":"${SHA}"`, `"identity":"${SHA.slice(1)}"`),
+    version_two: written(WRITTEN.one as PendingAnswers).replace('"v":1', '"v":2'),
+    word_upper: written(WRITTEN.one as PendingAnswers).replace('"option":"act"', '"option":"Act"'),
+    not_a_list: written(WRITTEN.empty as PendingAnswers).replace('"values":[]', '"values":{}'),
+    truncated: written(WRITTEN.every_list as PendingAnswers).slice(0, 200),
+  };
+  /** What install.sh's --abort says of <text>, held equal to the one wording (support/kept_answers_words.ts) for <times>. */
+  const shellSays = (text: string, times: readonly string[] | null, name: string): void => {
+    const dir = state(text);
+    const run = lib('forget_kept_answers', dir);
+    expect(run.code, run.err).toBe(0);
+    expect(run.out, name).toBe(`${abortForgotLine(INSTALL_SH_SPEAKER, times, join(dir, PENDING_ANSWERS_NAME))}\n`);
+    expect(existsSync(join(dir, PENDING_ANSWERS_NAME))).toBe(false);
+  };
+
+  test("every file init's writer makes is read: the times are pendingRunTimes', each once, oldest first by instant", () => {
+    for (const [name, answers] of Object.entries(WRITTEN)) {
+      const text = written(answers);
+      const times = pendingRunTimes(text);
+      expect(times, name).not.toBeNull();
+      shellSays(text, times, name);
+    }
+    expect(pendingRunTimes(written(WRITTEN.every_list as PendingAnswers))).toEqual([T0, T1, T2]); // the fixture holds what it says
+    // no trailing newline: init reads it all the same, and so does install.sh
+    const bare = written(WRITTEN.one as PendingAnswers).trimEnd();
+    shellSays(bare, pendingRunTimes(bare), 'no trailing newline');
+    // nothing kept: the same words too
+    expect(lib('forget_kept_answers', state(null)).out).toBe(`${abortNothingLine(INSTALL_SH_SPEAKER)}\n`);
+  });
+
+  test('every file init cannot read is not read: said as such, no time quoted', () => {
+    for (const [name, text] of Object.entries(CORRUPT)) {
+      expect(parsePending(text), name).toBeNull();
+      shellSays(text, null, name);
+    }
+  });
+
+  // What install.sh's shape check does not hold (it has no JSON decoder and no question list): a
+  // file init's writer never makes. Pinned, so a change on either side is seen.
+  test('the files only init refuses — none of them its writer makes — are pinned', () => {
+    const one = written(WRITTEN.one as PendingAnswers);
+    const withValue = (value: string, label = L1) => written({ ...(WRITTEN.empty as PendingAnswers), values: [{ label, enter: null, value, at: T1 }] });
+    const only = {
+      unknown_label: withValue('x', 'Not a question init asks'),
+      escaped_control: withValue('x').replace('"value":"x"', '"value":"\\u0001"'),
+      over_1024: withValue('x'.repeat(1025)),
+    };
+    for (const [name, text] of Object.entries(only)) {
+      expect(parsePending(text), name).toBeNull();
+      shellSays(text, [T1], name);
+    }
+    // and one init reads that install.sh does not: rows or keys in another order, another layout
+    const reordered = one.replace(`{"id":"web.vhost.ab12","option":"act","sha":"${SHA}","at":"${T1}"}`, `{"at":"${T1}","id":"web.vhost.ab12","option":"act","sha":"${SHA}"}`);
+    expect(pendingRunTimes(reordered)).toEqual([T1]);
+    shellSays(reordered, null, 'reordered');
+    const pretty = `${JSON.stringify(WRITTEN.one, null, 2)}\n`;
+    expect(pendingRunTimes(pretty)).toEqual([T1]);
+    shellSays(pretty, null, 'pretty');
+  });
+
+  test("PENDING_AT_RE admits exactly the times init's grammar admits", () => {
+    const re = shConst('PENDING_AT_RE');
+    const probes = [T1, T0, '2026-11-29T09:00:00Z', '2026-11-29T09:00:00.0Z', '2026-11-29T09:00:00.00Z', '2026-11-29T09:00:00.0000Z', '2026-11-29T09:00:00.000z', '2026-11-29T09:00:00.000+00:00', '2026-11-29 09:00:00.000Z', '12026-11-29T09:00:00.000Z', '2026-1-29T09:00:00.000Z', '2026-11-29T09:00:00.000ZZ', '٢٠٢٦-11-29T09:00:00.000Z', '9999-99-99T99:99:99.999Z'];
+    for (const at of probes) {
+      const init = parsePending(written({ ...(WRITTEN.empty as PendingAnswers), confirmed: [{ id: 'a.b', sha: SHA, at }] })) !== null;
+      const sh = spawnSync('grep', ['-Eqx', re], { input: `${at}\n`, env: { LC_ALL: 'C', PATH: '/usr/bin:/bin' } }).status === 0;
+      expect(sh, at).toBe(init);
+    }
   });
 });
 

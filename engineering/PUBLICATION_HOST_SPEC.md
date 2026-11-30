@@ -565,7 +565,8 @@ already guarded by one fact, and deleting v1 deletes those branches.
   nothing created; it says which runs' answers it removed, and nothing else is done). Through
   `install.sh <i> -- --abort` the trampoline forgets them itself, before any source, kit,
   rerun.env or Bun (C9 S3 F4: a failed first run has no rerun.env), under the instance's
-  install lock, with the same three answers (`forget_kept_answers`; gate:
+  install lock, with the same three answers — a file is read only in the writer's exact shape
+  (`kept_answers_read`), else said unreadable as init says it (`forget_kept_answers`; gate:
   `tests/init_install_sh.test.ts` *install.sh --abort*); ignored, and said, when the identity (instance + site
   domain) differs. This supersedes `answers_kept.ts`'s "never an answer that makes init act"
   for the non-converged window only. Gates: `tests/init_answers_pending.test.ts`, the

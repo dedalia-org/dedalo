@@ -89,6 +89,13 @@ PENDING_ANSWERS_NAME=answers_pending.json
 # A kept answer's time exactly as init writes it (toISOString; answers_pending.ts AT): one spelling,
 # so text order is time order.
 PENDING_AT_RE='[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z'
+# The file as init writes it (answers_pending.ts writePending: JSON.stringify of the grammar
+# parsePending reads, one line): the header, then each row's keys in the writer's order. A string is
+# JSON's (stringify escapes " \ and control characters). Gate-held: every file the writer makes is
+# read, the corrupt ones init refuses are not (init_install_sh.test.ts).
+PENDING_WORD_RE='"[a-z0-9_.-]{1,128}"'
+PENDING_HEX_RE='"[0-9a-f]{64}"'
+PENDING_TEXT_RE='"([^"\\[:cntrl:]]|\\["\\/bfnrt]|\\u[0-9a-fA-F]{4})*"'
 INVOCATION_NAME=invocation
 INSTANCE_RE='^[a-z][a-z0-9_]{1,31}$'
 PIN_RE='^[0-9]+\.[0-9]+\.[0-9]+$'
@@ -621,10 +628,21 @@ abort_alone() {
     die '--abort only forgets the kept answers: it needs no --source, --kit, --draft, --offline, --mirror or digest — sh install.sh <instance> -- --abort'
 }
 
+# kept_answers_read <file>: true when <file> is as init writes it (PENDING_*_RE): one line, the
+# header and three lists of rows, each row exactly its keys. What init could not read is not quoted.
+kept_answers_read() {
+  _at="\"$PENDING_AT_RE\""
+  _decision="\\{\"id\":$PENDING_WORD_RE,\"option\":$PENDING_WORD_RE,\"sha\":$PENDING_HEX_RE,\"at\":$_at\\}"
+  _value="\\{\"label\":$PENDING_TEXT_RE,\"enter\":(null|$PENDING_TEXT_RE),\"value\":$PENDING_TEXT_RE,\"at\":$_at\\}"
+  _confirmed="\\{\"id\":$PENDING_WORD_RE,\"sha\":$PENDING_HEX_RE,\"at\":$_at\\}"
+  _shape="\\{\"v\":1,\"identity\":$PENDING_HEX_RE,\"decisions\":\\[($_decision(,$_decision)*)?\\],\"values\":\\[($_value(,$_value)*)?\\],\"confirmed\":\\[($_confirmed(,$_confirmed)*)?\\]\\}"
+  [ "$(LC_ALL=C awk 'END { print NR }' "$1")" = 1 ] && LC_ALL=C grep -Eqx "$_shape" "$1"
+}
+
 # forget_kept_answers <state dir>: `--abort` — removes <state dir>/PENDING_ANSWERS_NAME and says
-# exactly what it forgot (the runs whose answers they were, the file); nothing else is touched,
-# nothing created. A <state dir> that does not exist (init never ran here) is the same as no file.
-# main calls it as root, under the instance's install lock (every running init holds it).
+# exactly what it forgot (the runs whose answers they were, the file), in init's words (run.ts
+# abortRun, gate-held equal but for who speaks); nothing else is touched, nothing created. A
+# <state dir> that does not exist (init never ran here) is the same as no file.
 forget_kept_answers() {
   _pending=$1/$PENDING_ANSWERS_NAME
   if [ ! -e "$_pending" ] && [ ! -L "$_pending" ]; then
@@ -634,14 +652,34 @@ forget_kept_answers() {
   if [ -L "$_pending" ] || [ ! -f "$_pending" ]; then
     die "$_pending is not a regular file (init writes one): nothing was removed — look at it, then remove it by hand"
   fi
-  _times=$(grep -Eo "\"at\":\"$PENDING_AT_RE\"" "$_pending" | sed 's/^"at":"//; s/"$//' | sort -u | paste -s -d, - | sed 's/,/, /g')
+  _read=
+  _times=
+  if kept_answers_read "$_pending"; then
+    _read=1
+    # a key's quotes are never inside a string (stringify escapes them): each match is a row's time
+    _times=$(grep -Eo "\"at\":\"$PENDING_AT_RE\"" "$_pending" | sed 's/^"at":"//; s/"$//' | sort -u | paste -s -d, - | sed 's/,/, /g')
+  fi
   rm -f "$_pending" || die "cannot remove $_pending"
-  case $_times in
-    '') _whose='the kept answers (no run time in the file)' ;;
+  case $_read$_times in
+    '') _whose='a file of kept answers install.sh could not read' ;;
+    1) _whose='the kept answers (the file held none)' ;;
     *', '*) _whose="the answers kept from the runs of $_times" ;;
     *) _whose="the answers kept from the run of $_times" ;;
   esac
   printf 'install.sh: --abort forgot %s (removed %s): the next run asks every question again. --abort removed nothing else\n' "$_whose" "$_pending"
+}
+
+# abort_kept_answers <state dir>: `--abort` in full — init never ran here (no <state dir>): nothing
+# to forget, nothing created. Otherwise <state dir> is judged as every run judges it (root_dir) and
+# the answers are forgotten under the instance's install lock (every running init holds it: a run's
+# answers are never taken from under it).
+abort_kept_answers() {
+  if [ -e "$1" ] || [ -L "$1" ]; then
+    command -v flock >/dev/null 2>&1 || die "missing 'flock': $(pkg_hint "$(family_of /etc/os-release)")"
+    root_dir "$1"
+    hold_install_lock "$1"
+  fi
+  forget_kept_answers "$1"
 }
 
 usage() {
@@ -692,13 +730,7 @@ main() {
   for _arg in "$@"; do
     [ "$_arg" = --abort ] || continue
     abort_alone "$SOURCE$KIT$KIT_SHA_GIVEN$DRAFT$OFFLINE$OFFLINE_SUMS$MIRROR$DIGEST_GIVEN" "$@"
-    STATE=$INIT_BASE/$INSTANCE
-    if [ -e "$STATE" ] || [ -L "$STATE" ]; then
-      command -v flock >/dev/null 2>&1 || die "missing 'flock': $(pkg_hint "$(family_of /etc/os-release)")"
-      root_dir "$STATE"
-      hold_install_lock "$STATE"
-    fi
-    forget_kept_answers "$STATE"
+    abort_kept_answers "$INIT_BASE/$INSTANCE"
     exit 0
   done
   if [ -n "$KIT" ]; then
