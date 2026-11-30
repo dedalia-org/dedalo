@@ -151,12 +151,16 @@ export class RagQueue {
 
 			try {
 				const rows = await db.query<RawQueueRow>(
+					// Fresh work FIRST: a parked marker (past the cap, retried at the backoff
+					// cap) is claimed only when the batch has room left — otherwise a
+					// collection's permanently failing records would hold the head of
+					// the queue and starve every new edit behind them.
 					`SELECT section_tipo, section_id, op, attempts, enqueued_at::text AS enqueued_at
 						FROM rag_index_queue
 						WHERE next_attempt_at <= now()
-						ORDER BY enqueued_at ASC
+						ORDER BY (attempts >= $2) ASC, enqueued_at ASC
 						LIMIT $1`,
-					[batch],
+					[batch, maxAttempts],
 				);
 
 				for (const r of rows) {
@@ -206,7 +210,7 @@ export class RagQueue {
 	 * Operational snapshot for monitoring — queue depth, ready/blocked counts, failed
 	 * (attempts>0), oldest pending age. Cheap; safe to expose via an API.
 	 */
-	async stats(): Promise<QueueStats> {
+	async stats(maxAttempts: number = DEFAULT_MAX_ATTEMPTS): Promise<QueueStats> {
 		const rows = await this.db.query<RawStatsRow>(
 			`SELECT
 					count(*) AS pending,
@@ -216,7 +220,7 @@ export class RagQueue {
 					count(*) FILTER (WHERE attempts >= $1) AS parked,
 					EXTRACT(EPOCH FROM (now() - min(enqueued_at)))::int AS oldest_age_sec
 				FROM rag_index_queue`,
-			[DEFAULT_MAX_ATTEMPTS],
+			[Math.max(1, maxAttempts)],
 		);
 		const row = rows[0];
 		return {
@@ -273,9 +277,11 @@ async function parkOrBackOff(
 ): Promise<boolean> {
 	const { locator, op, attempts, observedTs } = marker;
 	const parked = attempts + 1 >= maxAttempts;
-	if (parked) {
+	// Logged ONCE, on the transition into parked; after that stats().parked
+	// carries it (a per-retry line every 30 min per marker is noise, not signal).
+	if (attempts + 1 === maxAttempts) {
 		console.error(
-			`[rag] queue: ${op} ${locator.sectionTipo}/${locator.sectionId} failed ${attempts + 1} times — parked (retried every ${BACKOFF_CAP_MIN} min, never dropped)`,
+			`[rag] queue: ${op} ${locator.sectionTipo}/${locator.sectionId} failed ${attempts + 1} times — parked (retried every ${BACKOFF_CAP_MIN} min after fresh work, never dropped)`,
 		);
 	}
 	const backoffMin = parked ? BACKOFF_CAP_MIN : Math.min(BACKOFF_CAP_MIN, 2 ** (attempts + 1));

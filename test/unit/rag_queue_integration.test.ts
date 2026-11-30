@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import type { RagIndexerLike } from '../../src/ai/rag/queue.ts';
 import { defaultMatrixQueryer, ensureRagQueueTable, RagQueue } from '../../src/ai/rag/queue.ts';
 import type { RecordLocator } from '../../src/ai/rag/types.ts';
@@ -103,5 +103,57 @@ describe('rag queue (suite rag_index_queue)', () => {
 		const rows = await rowsFor();
 		expect(rows.map((r) => r.section_id)).toEqual([21, 22]);
 		expect(rows.find((r) => r.section_id === 22)!.op).toBe('delete');
+	});
+
+	/** Plant markers straight into the table (attempts, age), ready now. */
+	async function plant(ids: number[], attempts: number, ageMinutes: number): Promise<void> {
+		await assertTestDatabase('rag_queue_integration.plant');
+		for (const id of ids) {
+			await sql.unsafe(
+				`INSERT INTO rag_index_queue (section_tipo, section_id, op, attempts, enqueued_at, next_attempt_at)
+				VALUES ($1, $2, 'index', $3, now() - ($4 || ' minutes')::interval, now() - interval '1 minute')`,
+				[TEST_SECTION, id, attempts, String(ageMinutes)],
+			);
+		}
+	}
+
+	test('RCX-157: a batch full of OLDER parked markers still claims the fresh one', async () => {
+		await clean();
+		const cap = 3;
+		await plant([31, 32, 33, 34], cap, 60); // parked, enqueued an hour ago
+		await plant([35], 0, 1); // fresh, newest
+		const seen: RecordLocator[] = [];
+		const queue = new RagQueue(defaultMatrixQueryer()).setIndexer(spyIndexer(true, seen));
+		const result = await queue.drain({ batch: 4, maxAttempts: cap });
+		expect(result.processed).toBe(4);
+		expect(seen.map((l) => l.sectionId)).toContain(35);
+		expect(seen[0]?.sectionId).toBe(35); // fresh work goes first
+	});
+
+	test('RCX-157: stats().parked is real SQL at the drain cap (cap and cap-1)', async () => {
+		await clean();
+		await plant([41], 3, 5);
+		await plant([42], 2, 5);
+		const queue = new RagQueue(defaultMatrixQueryer());
+		expect((await queue.stats(3)).parked).toBe(1);
+		expect((await queue.stats(2)).parked).toBe(2);
+		expect((await queue.stats(4)).parked).toBe(0);
+	});
+
+	test('RCX-157: the park line is logged once, on the transition — not on every retry', async () => {
+		await clean();
+		await plant([51], 2, 5); // one failure from the cap of 3
+		await plant([52], 5, 5); // long parked
+		const log = spyOn(console, 'error').mockImplementation(() => {});
+		try {
+			const queue = new RagQueue(defaultMatrixQueryer()).setIndexer(spyIndexer(false, []));
+			const result = await queue.drain({ batch: 10, maxAttempts: 3 });
+			expect(result.parked).toBe(2);
+			const parkLines = log.mock.calls.map((c) => String(c[0])).filter((l) => l.includes('parked'));
+			expect(parkLines.length).toBe(1);
+			expect(parkLines[0]).toContain(`${TEST_SECTION}/51`);
+		} finally {
+			log.mockRestore();
+		}
 	});
 });
