@@ -448,6 +448,32 @@ describe('E. DEDALO_AV_POSTERFRAME_EXTENSION — off-list stops the boot, never 
 		}, 60_000);
 	}
 
+	test('the refusal is the TYPED ConfigValueRefusal, carrying the key and the closed set', () => {
+		const child = Bun.spawnSync(
+			[
+				process.execPath,
+				'-e',
+				"try { await import('./src/config/config.ts'); console.log('BOOTED'); } catch (e) { const { ConfigValueRefusal } = await import('./src/config/readers.ts'); console.log('REFUSAL=' + JSON.stringify({ typed: e instanceof ConfigValueRefusal, name: e.name, key: e.key, choices: e.choices })); }",
+			],
+			{
+				cwd: REPO,
+				env: { ...process.env, DEDALO_AV_POSTERFRAME_EXTENSION: 'svgz' } as Record<string, string>,
+				stdout: 'pipe',
+				stderr: 'pipe',
+			},
+		);
+		const line = child.stdout
+			.toString()
+			.split('\n')
+			.find((l) => l.startsWith('REFUSAL='));
+		expect(JSON.parse(mustGet(line, 'refusal line').slice('REFUSAL='.length))).toEqual({
+			typed: true,
+			name: 'ConfigValueRefusal',
+			key: 'DEDALO_AV_POSTERFRAME_EXTENSION',
+			choices: [...POSTERFRAME_EXTENSIONS],
+		});
+	}, 60_000);
+
 	test("an allowed value boots, normalized ('  PNG ' → png)", () => {
 		const child = boot('  PNG ');
 		expect(child.exitCode).toBe(0);
