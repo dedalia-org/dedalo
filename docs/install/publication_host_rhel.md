@@ -200,7 +200,11 @@ allow perm=open all : path=/etc/polkit-1/rules.d/60-dedalo-publication-host-<ins
 
 The directory of the site's Bun, and every directory above it, must be owned by root and closed
 to group and others; `provision apply` refuses otherwise, because the first line lets every
-account run any program under it.
+account run any program under it. For the same reason that directory must hold Bun alone
+(`bun`, and `bunx` when Bun's own installer put it there). A `bun_bin` declared in a directory
+shared with other programs, such as `/usr/local/bin/bun`, is refused, and the message names
+what else is there. Install Bun in a directory of its own, for instance
+`/opt/dedalo/bun/<version>/`, and declare that path.
 
 The file starts with the line `# dedalo-fapolicyd-rules: pubhost-<instance>`. A file of that name
 without it is yours: `provision apply` stops and never replaces it. Owned by `root:root` or by

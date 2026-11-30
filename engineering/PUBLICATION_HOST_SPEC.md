@@ -1421,6 +1421,12 @@ inside the CI image's container, with no privileged sibling and no SELinux kerne
   directory is judged, never assumed** (`judgeRuntimeDir`): the execute line lets every account
   run any program under it, so it and every directory above it is a real directory, root's,
   closed to group and others — read from the plan's own observed facts (`plan.ts runtimeLstat`).
+  **And it holds the Bun alone** (review febefad040 F5, `runtimeStrangers`): the line names the
+  directory whole, so a `bun_bin` declared in a shared program directory (`/usr/local/bin/bun`:
+  root's alone, and full of other programs) gets NO rule — the plan refuses naming the strangers
+  and where Bun belongs (`/opt/dedalo/bun/<version>/`). `bunx` and init's own temp of the binary
+  are Bun's; root's host-map renderer directory is the plan's own and is not judged so
+  (`HostState.fapolicyd.bunDirEntries`, listed by `observeHost`).
   **One writer**: `provision apply` — the plan writes on drift (`write`, label `fapolicyd_rules`,
   root 0644; a file of that name whose first line is not `# dedalo-fapolicyd-rules:
   pubhost-<instance>` is the operator's: refused, never rewritten) and, with the daemon running,

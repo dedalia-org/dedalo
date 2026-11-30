@@ -294,9 +294,11 @@ export interface HostState {
   /**
    * fapolicyd hosts (layout.fapolicyd): whether the daemon runs, and the gid of fapolicyd's own
    * group (null = no such group). The rule file's lstat facts and text are in `paths` /
-   * `contents`. Absent on a fapolicyd layout = not observed: the plan refuses (it cannot judge).
+   * `contents`. `bunDirEntries`: the names in bun_bin's directory (null = it could not be listed) —
+   * the execute rule names that directory whole (fapolicyd_instance.ts runtimeStrangers).
+   * Absent on a fapolicyd layout = not observed: the plan refuses (it cannot judge).
    */
-  readonly fapolicyd?: { readonly daemonActive: boolean; readonly gid: number | null };
+  readonly fapolicyd?: { readonly daemonActive: boolean; readonly gid: number | null; readonly bunDirEntries: readonly string[] | null };
 }
 
 /** What observeHost learns of SELinux (spec S9, §5.9). */
@@ -1791,7 +1793,7 @@ function planFapolicyd(layout: AgentLayout, host: HostState, ctx: FapolicydPlanC
     if (host.paths.get(loaded)?.type === 'file') out.fs.push({ op: 'remove', path: loaded, why: 'retired: the record of what fapolicyd loaded — fapolicyd is not installed' });
     return out;
   }
-  const derived = instanceFapolicydRules(layout, runtimeLstat(host, ctx.rootUid));
+  const derived = instanceFapolicydRules(layout, runtimeLstat(host, ctx.rootUid), () => host.fapolicyd?.bunDirEntries ?? null);
   if (host.fapolicyd === undefined) {
     out.refusals.push(`fapolicyd is installed but its state on this host was not observed — the rule file of '${layout.instance}' cannot be judged`);
   } else if (!derived.ok) {

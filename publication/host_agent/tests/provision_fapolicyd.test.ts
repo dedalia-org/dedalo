@@ -18,7 +18,7 @@
 import { describe, expect, test } from 'bun:test';
 import { dirname, join } from 'node:path';
 import { apply, fapolicydFailure } from '../src/provision/apply';
-import { instanceFapolicydRules, instanceTrees } from '../src/provision/fapolicyd_instance';
+import { instanceFapolicydRules, instanceTrees, runtimeStrangers } from '../src/provision/fapolicyd_instance';
 import { fapolicydRuleLines, fapolicydRulesCover, fapolicydRulesPath, isOurFapolicydRules, renderFapolicydRules } from '../src/provision/fapolicyd_rules';
 import { stamp } from '../src/provision/hash';
 import type { AgentLayout, HostDeclaration } from '../src/provision/layout';
@@ -38,6 +38,8 @@ const TRUST_UNIT = '/etc/systemd/system/dedalo-pubhost-trust-test.service';
 const TRUST_RESULT = '/etc/dedalo_publication_host/test/fapolicyd_trust.json';
 const LOADED_RECORD = '/etc/dedalo_publication_host/test/fapolicyd_rules.loaded';
 
+/** A Bun directory that holds the Bun alone. */
+const ALONE = () => ['bun'];
 const withFapolicyd = (decl: HostDeclaration = v2OnlySiteDeclaration()): AgentLayout => derive(decl, { fapolicyd: true });
 const without = (): AgentLayout => derive(v2OnlySiteDeclaration());
 
@@ -72,14 +74,14 @@ const opsOf = (actions: readonly Action[]): string[] => actions.map(action => (a
 
 /** The whole rule file the plan would write for `layout` (every runtime directory root's alone). */
 function renderOf(layout: AgentLayout): string {
-  const derived = instanceFapolicydRules(layout, () => ({ type: 'dir', uid: 0, mode: 0o755 }));
+  const derived = instanceFapolicydRules(layout, () => ({ type: 'dir', uid: 0, mode: 0o755 }), ALONE);
   if (!derived.ok) throw new Error(derived.reasons.join('; '));
   return renderFapolicydRules(derived.rules);
 }
 
 /** The rule lines the plan would write for `layout` on a host where every runtime directory is root's alone. */
 function linesOf(layout: AgentLayout): string[] {
-  const derived = instanceFapolicydRules(layout, () => ({ type: 'dir', uid: 0, mode: 0o755 }));
+  const derived = instanceFapolicydRules(layout, () => ({ type: 'dir', uid: 0, mode: 0o755 }), ALONE);
   if (!derived.ok) throw new Error(derived.reasons.join('; '));
   return fapolicydRuleLines(derived.rules);
 }
@@ -175,14 +177,14 @@ describe('the rule set: by directory, derived from the layout', () => {
   test('a Bun directory that is not root\'s alone gets NO rule: the derivation refuses naming fapolicyd and the level, and the plan writes nothing', () => {
     const layout = withFapolicyd();
     const bunDir = dirname(layout.bunBin);
-    const loose = instanceFapolicydRules(layout, path => ({ type: 'dir', uid: 0, mode: path === bunDir ? 0o775 : 0o755 }));
+    const loose = instanceFapolicydRules(layout, path => ({ type: 'dir', uid: 0, mode: path === bunDir ? 0o775 : 0o755 }), ALONE);
     expect(loose.ok).toBe(false);
     expect(loose.ok ? [] : loose.reasons).toEqual([
       `fapolicyd: no rule can let the Bun under ${bunDir} run — ${bunDir} is writable by group or others (0775). A rule lets every account run any program under the directory it names, so that directory and every one above it must be root's alone`,
     ]);
-    const linked = instanceFapolicydRules(layout, path => ({ type: path === '/home' ? 'symlink' : 'dir', uid: 0, mode: 0o755 }));
+    const linked = instanceFapolicydRules(layout, path => ({ type: path === '/home' ? 'symlink' : 'dir', uid: 0, mode: 0o755 }), ALONE);
     expect(linked.ok ? '' : linked.reasons.join('\n')).toContain('/home is a symbolic link');
-    const foreign = instanceFapolicydRules(layout, path => ({ type: 'dir', uid: path === '/home/example.org' ? 1000 : 0, mode: 0o755 }));
+    const foreign = instanceFapolicydRules(layout, path => ({ type: 'dir', uid: path === '/home/example.org' ? 1000 : 0, mode: 0o755 }), ALONE);
     expect(foreign.ok ? '' : foreign.reasons.join('\n')).toContain("/home/example.org is not root's (uid 1000)");
     // The plan holds bun_bin to the same law before it reaches fapolicyd: refused, and no rule file is planned.
     const h = host(layout);
@@ -196,9 +198,58 @@ describe('the rule set: by directory, derived from the layout', () => {
   test('a path a rule cannot carry is refused by name, never rendered', () => {
     const layout = withFapolicyd();
     const spaced = { ...layout, agentDir: '/home/example.org/host agent' } as AgentLayout;
-    const refused = instanceFapolicydRules(spaced, () => ({ type: 'dir', uid: 0, mode: 0o755 }));
+    const refused = instanceFapolicydRules(spaced, () => ({ type: 'dir', uid: 0, mode: 0o755 }), ALONE);
     expect(refused.ok ? '' : refused.reasons.join('\n')).toContain("fapolicyd: '/home/example.org/host agent' cannot be named in a rule");
-    expect(() => instanceFapolicydRules(without(), () => null)).toThrow('fapolicyd is not installed');
+    expect(() => instanceFapolicydRules(without(), () => null, ALONE)).toThrow('fapolicyd is not installed');
+  });
+
+  // Review febefad040 F5: the execute line names bun_bin's DIRECTORY whole. Root's alone was the
+  // only judgement, and /usr/local/bin is root's alone: a declared /usr/local/bin/bun rendered
+  // "every account may run every program under /usr/local/bin/", past fapolicyd.
+  describe("the Bun's directory holds the Bun alone, or no rule is written", () => {
+    const ROOTS = () => ({ type: 'dir', uid: 0, mode: 0o755 });
+    const shared = (): AgentLayout => ({ ...withFapolicyd(), bunBin: '/usr/local/bin/bun' }) as AgentLayout;
+    const reasonsOf = (layout: AgentLayout, names: readonly string[] | null): readonly string[] => {
+      const derived = instanceFapolicydRules(layout, ROOTS, () => names);
+      return derived.ok ? [] : derived.reasons;
+    };
+
+    test('a bun_bin declared in a shared program directory: refused, the strangers named, and where Bun belongs said', () => {
+      expect(reasonsOf(shared(), ['bun', 'composer', 'wp'])).toEqual([
+        "fapolicyd: no rule can let the Bun under /usr/local/bin run — /usr/local/bin also holds composer, wp, which the same rule would let every account run. Bun belongs in a directory of its own: install it under /opt/dedalo/bun/<version>/ (root-owned, mode 0755), declare that path as bun_bin, then run the guided install again",
+      ]);
+      const many = reasonsOf(shared(), ['bun', 'g', 'f', 'e', 'd', 'c', 'b', 'a']).join('\n');
+      expect(many).toContain('also holds a, b, c, d, e and 2 more, which');
+      // A name is printed as text, never as terminal control.
+      expect(reasonsOf(shared(), ['bun', 'x\u001b[2Jy']).join('\n')).toContain('also holds x\\u001b[2Jy,');
+    });
+
+    test("what is Bun's own stays: bunx, and the temp init writes the binary through — under the name bun_bin has", () => {
+      expect(reasonsOf(shared(), ['bun', 'bunx', '.bun.dedalo-init.tmp'])).toEqual([]);
+      expect(runtimeStrangers('/opt/x/bun-1.4', ['bun-1.4', '.bun-1.4.dedalo-init.tmp', 'bun', '.bun.dedalo-init.tmp'])).toEqual(['.bun.dedalo-init.tmp', 'bun']);
+    });
+
+    test('a directory that could not be listed is refused: what it holds is unknown', () => {
+      expect(reasonsOf(shared(), null).join('\n')).toContain('/usr/local/bin could not be listed (what else it holds is unknown)');
+    });
+
+    test('the plan: a stranger beside the Bun refuses it and writes nothing; removed, the same host converges', () => {
+      const layout = withFapolicyd();
+      const h = host(layout);
+      const stranger = join(dirname(layout.bunBin), 'node');
+      h.seedFile(stranger, 'ELF', 0o755);
+      expect(refusals(layout, h.stateFor(layout)).join('\n')).toContain(`${dirname(layout.bunBin)} also holds node, which the same rule would let every account run`);
+      expect(h.body(RULES_FILE)).toBeUndefined();
+      h.entries.delete(stranger);
+      converge(layout, h);
+      expect(h.body(RULES_FILE)).toContain(`allow perm=execute all : dir=${dirname(layout.bunBin)}/`);
+    });
+
+    test("root's host-map renderer directory is the plan's own (it creates and fills it): its code beside its Bun is no stranger", () => {
+      const layout = withFapolicyd(v2OnlySiteDeclaration({ web: { server: 'nginx', unit: 'nginx', nginx_map: 'conf_d' } }));
+      const derived = instanceFapolicydRules(layout, ROOTS, dir => (dir === layout.host.mapRendererDir ? ['bun', 'src', 'VERSION'] : ['bun']));
+      expect(derived.ok).toBe(true);
+    });
   });
 
   test('runtimeLstat: the plan\'s own facts — root is the plan\'s root, a scratch trust root is not judged, an unobserved level is absent', () => {
@@ -225,7 +276,7 @@ describe('provision apply writes the rule file, then has fapolicyd read it befor
     const h = host(layout);
     const actions = converge(layout, h);
     const body = h.body(RULES_FILE) ?? '';
-    const derived = instanceFapolicydRules(layout, runtimeLstat(h.stateFor(layout), 0));
+    const derived = instanceFapolicydRules(layout, runtimeLstat(h.stateFor(layout), 0), ALONE);
     expect(derived.ok && body === renderFapolicydRules(derived.rules)).toBe(true);
     expect(isOurFapolicydRules(body, 'pubhost-test')).toBe(true);
     expect(h.entries.get(RULES_FILE)).toMatchObject({ uid: 0, gid: 0, mode: 0o644 });

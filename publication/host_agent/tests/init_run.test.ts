@@ -539,6 +539,8 @@ const PRINTED = new Set<string>();
  * Anything else lands in UNADMITTED with the case's argv, and the census at the end of the file
  * is red. Collected in the one door every case runs init through: a new case is judged unasked.
  */
+/** A Bun directory that holds the Bun alone. */
+const ALONE = () => ['bun'];
 const ADMITTED = new Map<string, RuntimeOpenClass>();
 const UNADMITTED = new Set<string>();
 
@@ -555,7 +557,7 @@ function declaredFapolicydLayout(w: World): AgentLayout | null {
 function judgeOpened(w: World, opened: ReadonlySet<string>): void {
   const layout = declaredFapolicydLayout(w);
   if (layout === null) return;
-  const derived = instanceFapolicydRules(layout, () => ({ type: 'dir', uid: 0, mode: 0o755 }));
+  const derived = instanceFapolicydRules(layout, () => ({ type: 'dir', uid: 0, mode: 0o755 }), ALONE);
   if (!derived.ok) throw new Error(`census: no rule file for this case's layout: ${derived.reasons.join('; ')}`);
   const rules = renderFapolicydRules(derived.rules);
   const recorded = recordWatch(parseRecord(w.host.body(recordPath(layout))) ?? { v: 1, artifacts: [], trees: [] }).files;
@@ -4418,7 +4420,7 @@ describe('the runtime-opens census: everything init opens under the INSTALLED Bu
 
   test('the judge: a file of Dédalo\'s that no line names is admitted by NOTHING; another instance\'s declaration is, its directory is not', () => {
     const layout = derive(expectedDeclaration(PROFILES.el), { fapolicyd: true });
-    const derived = instanceFapolicydRules(layout, () => ({ type: 'dir', uid: 0, mode: 0o755 }));
+    const derived = instanceFapolicydRules(layout, () => ({ type: 'dir', uid: 0, mode: 0o755 }), ALONE);
     const rules = derived.ok ? renderFapolicydRules(derived.rules) : '';
     expect(runtimeOpenClass(layout, rules, `${INIT}/test/kept/sample.server_config_api.php`)).toBe('rule');
     // The rule file as it was before this fix: the agent's code and the v2 releases only.

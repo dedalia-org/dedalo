@@ -54,13 +54,14 @@
  * THE RUNTIME DIRECTORY IS JUDGED, NEVER ASSUMED (fapolicyd_rules.ts RootOnlyRuntime): the execute
  * line lets every account run any program under it, so it and every directory above it is a real
  * directory, root's, closed to group and others — the law the plan already holds bun_bin to
- * (plan.ts judgeAncestors), read here from the same observed facts.
+ * (plan.ts judgeAncestors), read here from the same observed facts. And it holds the Bun ALONE
+ * (runtimeStrangers): a bun_bin declared in a shared program directory gets no rule.
  *
  * PURE, ZERO-DEPENDENCY.
  */
-import { dirname } from 'node:path';
+import { basename, dirname } from 'node:path';
 import type { FapolicydRules, RootOnlyRuntime, RuntimeLstat } from './fapolicyd_rules';
-import { FAPOLICYD_RULE_DIR, fapolicydRulesCover, judgeRuntimeDir } from './fapolicyd_rules';
+import { FAPOLICYD_RULE_DIR, fapolicydRulesCover, judgeRuntimeDir, RECOMMENDED_RUNTIME_ROOT } from './fapolicyd_rules';
 import type { AgentLayout } from './layout';
 import { initFapolicydRulesName } from './layout';
 import { INIT_BASE } from './lock';
@@ -126,12 +127,47 @@ export function instanceOpenTrees(layout: AgentLayout): string[] {
 
 export type InstanceRules = { readonly ok: true; readonly rules: FapolicydRules } | { readonly ok: false; readonly reasons: readonly string[] };
 
-/** Each runtime directory judged root's alone; a refusal is said with what the rule would have given away. */
-function judgedRuntimes(layout: AgentLayout, lstat: RuntimeLstat, reasons: string[]): RootOnlyRuntime[] {
+/** The names in one directory, or null when it could not be listed. */
+export type RuntimeListing = (dir: string) => readonly string[] | null;
+
+/** How many strangers a refusal names before it counts the rest. */
+const STRANGERS_NAMED = 5;
+
+/**
+ * WHAT A BUN DIRECTORY HOLDS BESIDE THE BUN (review febefad040 F5). The execute line names the
+ * DIRECTORY of bun_bin, whole: every program in it may be run by every account. Root's alone is
+ * not enough — a declared `/usr/local/bin/bun` is in a directory that is root's alone, and the
+ * line would let every account run everything else an administrator ever put in /usr/local/bin,
+ * past fapolicyd. So the directory holds the Bun and what is Bun's own, or no rule is written:
+ * `bunx` (the second name Bun's installer gives the same binary) and the temp init writes the
+ * binary through (host_io.ts initTempPath: a crash's leftover, removed by the next install).
+ */
+export function runtimeStrangers(bunBin: string, names: readonly string[]): string[] {
+  const bun = basename(bunBin);
+  const own = new Set([bun, 'bunx', `.${bun}.dedalo-init.tmp`]);
+  return names.filter(name => !own.has(name)).sort();
+}
+
+/** Why the Bun's directory may not be named for what else it holds, or null. */
+function strangersProblem(layout: AgentLayout, dir: string, list: RuntimeListing): string | null {
+  const names = list(dir);
+  if (names === null) return `${dir} could not be listed (what else it holds is unknown)`;
+  const strangers = runtimeStrangers(layout.bunBin, names);
+  if (strangers.length === 0) return null;
+  const shown = strangers.slice(0, STRANGERS_NAMED).map(name => JSON.stringify(name).slice(1, -1));
+  const rest = strangers.length > shown.length ? ` and ${strangers.length - shown.length} more` : '';
+  return `${dir} also holds ${shown.join(', ')}${rest}, which the same rule would let every account run. Bun belongs in a directory of its own: install it under ${RECOMMENDED_RUNTIME_ROOT}/<version>/ (root-owned, mode 0755), declare that path as bun_bin, then run the guided install again`;
+}
+
+/** Each runtime directory judged root's alone — and the Bun's, the Bun's alone; a refusal is said with what the rule would have given away. */
+function judgedRuntimes(layout: AgentLayout, lstat: RuntimeLstat, list: RuntimeListing, reasons: string[]): RootOnlyRuntime[] {
   const runtimes: RootOnlyRuntime[] = [];
   for (const { dir, created } of instanceRuntimeDirs(layout)) {
     const verdict = judgeRuntimeDir(dir, lstat, created ? { absent: 'root_creates' } : {});
-    if (verdict.ok) runtimes.push(verdict.runtime);
+    // The renderer's directory is created and filled by the plan itself: nothing of anyone else's is in it.
+    const strangers = verdict.ok && !created ? strangersProblem(layout, dir, list) : null;
+    if (strangers !== null) reasons.push(`fapolicyd: no rule can let the Bun under ${dir} run — ${strangers}`);
+    else if (verdict.ok) runtimes.push(verdict.runtime);
     else reasons.push(`fapolicyd: no rule can let the Bun under ${dir} run — ${verdict.reason}. A rule lets every account run any program under the directory it names, so that directory and every one above it must be root's alone`);
   }
   return runtimes;
@@ -144,12 +180,12 @@ function unnameable(paths: readonly string[]): string[] {
     .map(path => `fapolicyd: '${JSON.stringify(path).slice(1, -1)}' cannot be named in a rule (a space or a sign fapolicyd reads apart) — move it to a plain path`);
 }
 
-/** THE DERIVATION (see the header). `lstat`: the host as observed, never followed. */
-export function instanceFapolicydRules(layout: AgentLayout, lstat: RuntimeLstat): InstanceRules {
+/** THE DERIVATION (see the header). `lstat`: the host as observed, never followed; `list`: what the Bun's directory holds. */
+export function instanceFapolicydRules(layout: AgentLayout, lstat: RuntimeLstat, list: RuntimeListing): InstanceRules {
   const fapolicyd = layout.fapolicyd;
   if (fapolicyd === null) throw new Error(`fapolicyd rules: '${layout.instance}' has none (fapolicyd is not installed)`);
   const reasons: string[] = [];
-  const runtimes = judgedRuntimes(layout, lstat, reasons);
+  const runtimes = judgedRuntimes(layout, lstat, list, reasons);
   const trees = instanceTrees(layout);
   const openTrees = instanceOpenTrees(layout);
   const runtimeFiles = instanceRuntimeFiles(layout);

@@ -497,7 +497,10 @@ export class FakeHost implements ProvisionIo {
   stateFor(layout: AgentLayout): HostState {
     const base = this.state();
     if (layout.fapolicyd === null) return base;
-    return { ...base, fapolicyd: { daemonActive: this.fapolicydDaemon.active, gid: this.fapolicydDaemon.gid } };
+    const bunDir = dirname(layout.bunBin);
+    const bunDirEntries =
+      this.entries.get(bunDir)?.type === 'dir' ? [...this.entries.keys()].filter(path => path !== bunDir && dirname(path) === bunDir).map(path => path.slice(bunDir.length + 1)) : null;
+    return { ...base, fapolicyd: { daemonActive: this.fapolicydDaemon.active, gid: this.fapolicydDaemon.gid, bunDirEntries } };
   }
 
   /** The HostState observeHost would report for this virtual host (trust walk from '/'). */

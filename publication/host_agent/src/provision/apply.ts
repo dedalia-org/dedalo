@@ -1105,6 +1105,15 @@ function walkAgentTree(root: string, cap: number, paths: Map<string, PathFacts>)
   return { paths: listed, incomplete: null };
 }
 
+/** The names in a directory, or null (absent, not a directory, unlistable). */
+function listOrNull(dir: string): string[] | null {
+  try {
+    return readdirSync(dir);
+  } catch {
+    return null;
+  }
+}
+
 function readOrNull(path: string): string | null {
   try {
     return readFileSync(path, 'utf8');
@@ -1401,7 +1410,9 @@ export function observeHost(
   const webReference = layout.site === null ? null : observeWebReference(layout, exec, isFile);
   // fapolicyd: the daemon's state, and its own group (a rule file it regrouped is not drift).
   const fapolicyd: HostState['fapolicyd'] =
-    layout.fapolicyd === null ? undefined : { daemonActive: exec.unitState('fapolicyd').active, gid: exec.groupId(FAPOLICYD_GROUP) };
+    layout.fapolicyd === null
+      ? undefined
+      : { daemonActive: exec.unitState('fapolicyd').active, gid: exec.groupId(FAPOLICYD_GROUP), bunDirEntries: listOrNull(dirname(layout.bunBin)) };
   return {
     trustRoot,
     appendOnly,

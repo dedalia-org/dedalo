@@ -447,6 +447,16 @@ Merged since the last release; these ship with the next one.
 
 #### Security
 
+- **A publication host's fapolicyd rule is never written for a Bun in a shared program directory**
+
+    The instance's fapolicyd rule file lets every account run the programs in the directory of the
+    site's Bun. That directory had to be root's, and nothing more: a `bun_bin` declared as
+    `/usr/local/bin/bun` produced a rule that let every account run everything in
+    `/usr/local/bin`, whatever fapolicyd thought of it. The guided install now refuses a directory
+    that holds anything beside Bun, names what it found there, and says where Bun belongs
+    (`/opt/dedalo/bun/<version>/`). The layouts the install proposes are not affected
+    ([fapolicyd](./install/publication_host_rhel.md#hardened-hosts-noexec-and-fapolicyd)).
+
 - **Restoring an archive can no longer give a Users record another account's login name, nor change root's password**
 
     `bun run scripts/archive.ts restore` writes every archived record exactly as it was archived, and so it skipped two rules every save keeps. A restored Users record could carry a login name another account already held — and a name two accounts hold cannot log in — and `--on-existing-record overwrite` could put another password on the root account. The restore now refuses both, with the same messages a save gives ("The username '…' is already used by another account: choose another one"; root's password is changed only with `bun run root:password`), and no record of the archive is written. The names are checked as they stand once the whole archive is in place, so an archive whose accounts swap or pass on login names among themselves restores, while two archived accounts carrying the same name are refused. Rename the colliding account, or leave root's record out of the archive, and run the restore again.
