@@ -87,7 +87,7 @@ import { escapeSpec, REMOVABLE_SELINUX_TYPES } from '../selinux';
 import type { Sibling } from '../siblings';
 import type { ActContext, ActPorts, ActReport, PortResult } from './act';
 import { cleanupAfterSuccess, executeItems, removeInstallerFapolicydRules, rerunEnvText, resumeOpen } from './act';
-import { ANSWER_KEPT_ITEM, isKeptAnswer, keptAnswerDetail, keptAnswers, withKeptAnswer } from './answers_kept';
+import { ANSWER_KEPT_ITEM, ANSWER_STATED_ITEM, isKeptAnswer, keptAnswerDetail, keptAnswers, statedAnswerRecords, statedAnswers, withKeptAnswer } from './answers_kept';
 import type { AccountPlan, ApiNeed, ApiTyped } from './api_ask';
 import { askApiValues, proposedAccount } from './api_ask';
 import type { V1Values, V2Values, WrittenAccount } from './api_config';
@@ -1657,8 +1657,11 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
       else throw refuse('refused.unfinished', `provision init: an earlier run did not finish: ${names} — re-run with --resume`);
     }
 
-    // 4. Discovery and comparison.
-    const answers = new Map(args.decide);
+    // 4. Discovery and comparison. A statement about the host an earlier run was given
+    // (answers_kept.ts STATED_ANSWERS) is an answer of this run too, unless --decide says otherwise;
+    // one given NOW is recorded at once: it must outlive whatever stops this run later.
+    const answers = new Map([...statedAnswers(inputs.history), ...args.decide]);
+    if (journal !== null) for (const record of statedAnswerRecords(inputs.history, args.decide)) journal.append(ANSWER_STATED_ITEM, 'done', record);
     const observe = () => observeHostWide(observedDraft(inputs.draft, answers), world);
     let computed = compute(world, inputs, observe(), answers);
     if (args.resume && journal !== null && journal.openUnfinished.length > 0) {

@@ -236,7 +236,7 @@ the questions then say which of these it met:
 
 | What init says | What it means |
 |---|---|
-| *no MariaDB socket file was found on this server* | MariaDB runs on another machine (you ran init with `--decide host.mariadb=elsewhere`), or on this one with its socket file somewhere init does not look. A server with no MariaDB at all is stopped at earlier, with the command that installs it ([`host.mariadb`](publication_host_troubleshooting.md#init-host-mariadb)) |
+| *no MariaDB socket file was found on this server* | MariaDB is reachable somewhere init does not look, as you said with `--decide host.mariadb=elsewhere` (another machine, a container, a socket file or a port of its own), or a MariaDB unit of this server runs with its socket file somewhere else. A server with no MariaDB at all is stopped at earlier, with the command that installs it ([`host.mariadb`](publication_host_troubleshooting.md#init-host-mariadb)) |
 | *this server has no MariaDB command-line client* | install the client package (`mariadb-client` on Debian and Ubuntu, `mariadb` on RHEL, Rocky and Alma) and run init again, or go on by hand |
 | *MariaDB did not let root in through its socket file without a password* | `root` has a password in this MariaDB |
 | *init could not confirm that root, through the socket file, may create databases and accounts and grant SELECT* | the account `root` connects as does not show `ALL PRIVILEGES`, or `SELECT`, `CREATE` and `CREATE USER`, on every database with the right to grant. After a MariaDB upgrade, `mariadb-upgrade` brings its privileges up to date |

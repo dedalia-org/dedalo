@@ -61,7 +61,7 @@ import {
   V2_TREE_TYPE,
 } from '../selinux_module';
 import { proposedAccount } from './api_ask';
-import { MARIADB_SERVER_PACKAGE, MARIADB_SOCKET_CANDIDATES, MARIADB_TCP_HOST, MARIADB_TCP_PORT, MARIADB_UNIT } from './constants';
+import { MARIADB_SERVER_PACKAGE, MARIADB_SOCKET_CANDIDATES, MARIADB_TCP_HOST, MARIADB_TCP_PORT, MARIADB_UNIT, MARIADB_UNIT_NAMES } from './constants';
 import { MARIADB_ELSEWHERE, MARIADB_ITEM, mariadbMissing } from './mariadb_prerequisite';
 import { lineEditDiff, unifiedDiff } from './diff';
 import type { DraftCompletion, DraftDecision } from './draft';
@@ -570,7 +570,9 @@ export function compare(
  * host.mariadb (C7 S3 F5, mariadb_prerequisite.ts): a configuration file this run writes reaches a
  * MariaDB of this server, and there is none (or it is stopped) — a prerequisite, said before the
  * first question with its command. Nothing when a MariaDB was found. `--decide
- * host.mariadb=elsewhere` says it runs on another machine: init then asks where, as before.
+ * host.mariadb=elsewhere` says it is reachable somewhere discovery does not look — another
+ * machine, a container, a socket file or a port of its own: init then asks where, as before, and
+ * remembers the answer (answers_kept.ts STATED_ANSWERS: a re-run needs no flag).
  */
 function mariadbItems(env: Env, install: (packages: string) => string): ComparedItem[] {
   const { facts, declared, layout } = env;
@@ -581,15 +583,16 @@ function mariadbItems(env: Env, install: (packages: string) => string): Compared
   });
   if (missing === null) return [];
   if (env.answers.get(MARIADB_ITEM) === MARIADB_ELSEWHERE) {
-    return [right(MARIADB_ITEM, 'host', 'MariaDB', ['MariaDB runs on another machine, as you said: init asks its host and port, and the account of the public APIs'])];
+    return [right(MARIADB_ITEM, 'host', 'MariaDB', [MARIADB_ELSEWHERE_FACT])];
   }
-  const elsewhere = `a MariaDB on another machine instead: run init again with --decide ${MARIADB_ITEM}=${MARIADB_ELSEWHERE}, and it asks its host and port`;
+  const elsewhere = `a MariaDB that is reachable elsewhere instead (another machine, a container, a socket file or a port of its own): run init again with --decide ${MARIADB_ITEM}=${MARIADB_ELSEWHERE}, and it asks where — its socket file, or its host and port. The answer is remembered`;
+  const unit = facts.mariadb.serverUnit ?? MARIADB_UNIT;
   const found =
     missing === 'absent'
-      ? 'MariaDB is not installed on this server: no socket file, nothing listening on port 3306, and systemd knows no mariadb.service'
-      : 'MariaDB is installed on this server but is not running: no socket file, nothing listening on port 3306';
+      ? `MariaDB is not installed on this server: no socket file, nothing listening on port 3306, and systemd knows no unit of a MariaDB or MySQL server (${MARIADB_UNIT_NAMES.map(name => `${name}.service`).join(', ')}, or an instance of one)`
+      : `MariaDB is installed on this server (${unit}.service) but is not running: no socket file, nothing listening on port 3306`;
   return [
-    blocked(MARIADB_ITEM, 'host', missing === 'absent' ? 'MariaDB is not installed on this server' : 'MariaDB is not running on this server', [found, elsewhere], [missing === 'absent' ? install(MARIADB_SERVER_PACKAGE) : `systemctl enable --now ${MARIADB_UNIT}`], {
+    blocked(MARIADB_ITEM, 'host', missing === 'absent' ? 'MariaDB is not installed on this server' : 'MariaDB is not running on this server', [found, elsewhere], [missing === 'absent' ? install(MARIADB_SERVER_PACKAGE) : `systemctl enable --now ${unit}`], {
       options: [BY_HAND_ONLY_STOP, MARIADB_ELSEWHERE_OPTION],
     }),
   ];
@@ -598,10 +601,12 @@ function mariadbItems(env: Env, install: (packages: string) => string): Compared
 /** Offered to `--decide` only (both options are the operator's to do, so the item is never prompted: decision_class.ts). */
 const MARIADB_ELSEWHERE_OPTION: ItemOption = Object.freeze({
   id: MARIADB_ELSEWHERE,
-  label: 'MariaDB runs on another machine',
+  label: 'MariaDB is reachable elsewhere (another machine, a container, a non-default socket or port)',
   resolves: 'manual',
-  effect: 'init looks for no MariaDB on this server: it asks the host and port of the one you run elsewhere, and the read-only account you create there',
+  effect: 'init looks for no MariaDB server of this machine: it asks where the one you run is (its socket file, or its host and port), and the read-only account you create there. The answer is remembered for later runs',
 });
+/** The item once that answer was given (this run's `--decide`, or an earlier run's, remembered). */
+export const MARIADB_ELSEWHERE_FACT = `MariaDB is reachable elsewhere, as you said (another machine, a container, or a socket file or port of its own): init asks where it is and the account of the public APIs. To take it back: --decide ${MARIADB_ITEM}=manual`;
 
 function hostItems(env: Env): ComparedItem[] {
   const { facts, layout, decl, el, pkg } = env;

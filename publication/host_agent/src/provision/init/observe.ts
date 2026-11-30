@@ -67,7 +67,7 @@ import type { Sibling } from '../siblings';
 import { anySiblingHomeBound } from '../siblings';
 import { webIncludePath, webReferenceInclude } from '../web_reference';
 import type { ForeignMapFacts } from './compare';
-import { MARIADB_SOCKET_CANDIDATES, MARIADB_TCP_PORT, MARIADB_UNIT } from './constants';
+import { MARIADB_INSTANCE_UNIT, MARIADB_SOCKET_CANDIDATES, MARIADB_TCP_PORT, MARIADB_UNIT_NAMES } from './constants';
 import type { DraftApis } from './draft';
 import { draftServesV1 } from './draft';
 import { judgeAdmin } from './grants';
@@ -399,7 +399,7 @@ export function observeHostWide(draft: ObserveDraft, ports: ObservePorts): HostF
     web,
     fpm: Object.freeze(fpmLabelled),
     ports: Object.freeze(listening),
-    mariadb: observeMariadb(ports, listening),
+    mariadb: observeMariadb(ports, listening, units),
     work: Object.freeze(observeWork(draft, ports, units, accounts.users, accounts.groups)),
   });
 }
@@ -409,7 +409,7 @@ export function observeHostWide(draft: ObserveDraft, ports: ObservePorts): HostF
  * that socket, no password — is its administrator (three read-only questions; none is asked
  * without a socket file). A door that throws is "no answer", never a failed observation.
  */
-function observeMariadb(ports: ObservePorts, listening: readonly number[]): HostFacts['mariadb'] {
+function observeMariadb(ports: ObservePorts, listening: readonly number[], units: readonly ListedUnit[]): HostFacts['mariadb'] {
   const { exec, fs } = ports;
   // A socket is what lstat reports as none of file, directory or link (PathFacts 'other').
   const socket = MARIADB_SOCKET_CANDIDATES.find(path => fs.lstat(path)?.type === 'other') ?? null;
@@ -427,25 +427,46 @@ function observeMariadb(ports: ObservePorts, listening: readonly number[]): Host
   }
   const tcp3306 = listening.includes(MARIADB_TCP_PORT);
   // No trace of a running MariaDB: is one installed at all? (compare host.mariadb: a prerequisite.)
-  const server = socket === null && !tcp3306 ? mariadbServerState(exec) : undefined;
-  return Object.freeze({ socket, tcp3306, admin: Object.freeze(admin), ...(server === undefined ? {} : { server }) });
+  const server = socket === null && !tcp3306 ? mariadbServerState(exec, units) : undefined;
+  return Object.freeze({ socket, tcp3306, admin: Object.freeze(admin), ...(server ?? {}) });
+}
+
+type MariadbServer = Pick<HostFacts['mariadb'], 'server' | 'serverUnit'>;
+
+/** What systemd says of one unit name: it runs, it is there and does not, it is not there — or null: no answer. */
+function unitServerState(exec: ObservePorts['exec'], name: string): 'running' | 'stopped' | 'none' | null {
+  let show: ReadonlyMap<string, string>;
+  try {
+    show = parseUnitShow(exec.unitShow(name).stdout);
+  } catch {
+    return null;
+  }
+  const load = show.get('LoadState');
+  if (load === undefined) return null;
+  if (load === 'not-found') return 'none';
+  return show.get('ActiveState') === 'active' ? 'running' : 'stopped';
 }
 
 /**
- * What systemd knows of the MariaDB server's unit: `absent` (no such unit: the package is not
- * installed), `stopped` (a unit that is not active), or undefined — it runs (on a socket file or a
- * port discovery does not look at), or systemd did not answer. A door that throws is "no answer".
+ * What systemd knows of a MariaDB server on this machine, under EVERY name its unit goes by
+ * (constants.ts MARIADB_UNIT_NAMES, and the instances of a multi-instance one from the unit list —
+ * review febefad040 F8): `absent` (none of them: no package is installed), `stopped` (one that is
+ * not active, named), or undefined — one of them RUNS (on a socket file or a port discovery does
+ * not look at: the run then asks where, it is not stopped), or systemd did not answer. A door that
+ * throws is "no answer". NOT seen here, and so `absent`: a MariaDB in a container, which has no
+ * unit of these names — the operator says so (`--decide host.mariadb=elsewhere`, remembered).
  */
-function mariadbServerState(exec: ObservePorts['exec']): 'absent' | 'stopped' | undefined {
-  let show: ReadonlyMap<string, string>;
-  try {
-    show = parseUnitShow(exec.unitShow(MARIADB_UNIT).stdout);
-  } catch {
-    return undefined;
+function mariadbServerState(exec: ObservePorts['exec'], units: readonly ListedUnit[]): MariadbServer | undefined {
+  const instances = units.filter(unit => MARIADB_INSTANCE_UNIT.test(unit.unit) && unit.load === 'loaded');
+  if (instances.some(unit => unit.active === 'active')) return undefined;
+  let stopped: string | null = null;
+  for (const name of MARIADB_UNIT_NAMES) {
+    const state = unitServerState(exec, name);
+    if (state === null || state === 'running') return undefined;
+    if (state === 'stopped') stopped ??= name;
   }
-  const load = show.get('LoadState');
-  if (load === 'not-found') return 'absent';
-  return load === undefined || show.get('ActiveState') === 'active' ? undefined : 'stopped';
+  stopped ??= instances[0]?.unit.replace(/\.service$/, '') ?? null;
+  return stopped === null ? { server: 'absent' } : { server: 'stopped', serverUnit: stopped };
 }
 
 function observeAccounts(ports: ObservePorts): HostFacts['accounts'] {

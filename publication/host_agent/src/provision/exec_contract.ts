@@ -427,7 +427,7 @@ export const UNIT_SHOW_PROPERTIES = Object.freeze([
   'TemporaryFileSystem',
 ] as const);
 
-/** The unit patterns `listCandidateUnits` lists (spec §2.4 row 7): the work engine, web servers, FPM, polkit. */
+/** The unit patterns `listCandidateUnits` lists (spec §2.4 row 7): the work engine, web servers, FPM, polkit, and the instances of a multi-instance MariaDB or MySQL (init/constants.ts MARIADB_INSTANCE_UNIT). */
 export const CANDIDATE_UNIT_PATTERNS = Object.freeze([
   'dedalo-ts.service',
   'dedalo-ts@*.service',
@@ -438,6 +438,9 @@ export const CANDIDATE_UNIT_PATTERNS = Object.freeze([
   'php-fpm.service',
   'php*-php-fpm.service',
   'polkit.service',
+  'mariadb@*.service',
+  'mysql@*.service',
+  'mysqld@*.service',
 ] as const);
 
 /** The pairing child's ceiling (spec §2.4 row 20). */

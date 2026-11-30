@@ -58,11 +58,20 @@ own file, so `sudo` must be installed and its policy must read `/etc/sudoers.d`.
 *MariaDB is not installed on this server* (or *is not running*). The public APIs read the
 published data from MariaDB, and init configures them against one this server reaches; it
 installs no database server. It looked for MariaDB's socket file, for something listening on
-port 3306, and asked systemd for `mariadb.service`. **Fix:** `apt install mariadb-server` /
-`dnf install mariadb-server` (a MariaDB that is installed but stopped: `systemctl enable --now
-mariadb`), then run init again: it creates the databases and the read-only account itself.
-When MariaDB runs on another machine, run init with `--decide host.mariadb=elsewhere`: it then
-asks that MariaDB's host and port, and the account you create there.
+port 3306, and asked systemd for the unit of a MariaDB or MySQL server under each name it goes
+by (`mariadb.service`, `mysql.service`, `mysqld.service`, or an instance such as
+`mariadb@museum.service`). **Fix:** `apt install mariadb-server` / `dnf install mariadb-server`
+(a server that is installed but stopped: init names its unit and prints the
+`systemctl enable --now` line for it), then run init again: it creates the databases and the
+read-only account itself.
+
+When MariaDB is reachable somewhere init does not look, run init with
+`--decide host.mariadb=elsewhere`. That covers a MariaDB on another machine, one in a
+container (it has no unit of those names), and one on a socket file or a port of its own. init
+then asks where it is, its socket file or its host and port, and the account you create there.
+The answer is remembered from the run you give it to, also when that run stops later for
+another reason: the next run needs no flag. To take it back, run init once with
+`--decide host.mariadb=manual`.
 
 #### `host.web` {#init-host-web}
 

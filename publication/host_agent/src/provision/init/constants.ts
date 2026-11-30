@@ -121,6 +121,16 @@ export const MARIADB_SOCKET_CANDIDATES: readonly string[] = Object.freeze(['/run
 /** The TCP default when no local socket exists: the loopback address, never `localhost` (PHP's mysqli reads `localhost` as "use the socket"). */
 /** The MariaDB server's unit and package, the same name on Debian, Ubuntu, RHEL, Rocky and Alma. */
 export const MARIADB_UNIT = 'mariadb';
+/**
+ * The names a MariaDB (or MySQL) server's unit goes by, the packaged one first (review febefad040
+ * F8: init asked systemd for `mariadb.service` alone, and a server under another name read as "not
+ * installed"): Debian and the RHEL family ship `mariadb.service` with `mysql.service` and
+ * `mysqld.service` as aliases; Oracle's MySQL packages ship `mysqld.service` (RHEL family) or
+ * `mysql.service` (Debian, Ubuntu). A multi-instance server runs as `<name>@<instance>.service`
+ * (MARIADB_INSTANCE_UNIT), which only the unit list shows.
+ */
+export const MARIADB_UNIT_NAMES: readonly string[] = Object.freeze(['mariadb', 'mysql', 'mysqld']);
+export const MARIADB_INSTANCE_UNIT = /^(?:mariadb|mysql|mysqld)@.+\.service$/;
 export const MARIADB_SERVER_PACKAGE = 'mariadb-server';
 export const MARIADB_TCP_HOST = '127.0.0.1';
 export const MARIADB_TCP_PORT = 3306;

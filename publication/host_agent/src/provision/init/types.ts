@@ -344,10 +344,14 @@ export interface HostFacts {
     readonly admin: MariadbAdmin;
     /**
      * Looked at ONLY with no socket file and nothing on TCP 3306: `absent` — this server has no
-     * MariaDB server (systemd knows no mariadb.service); `stopped` — it has one that is not running.
-     * Not set when a MariaDB was found, or when systemd does not tell (never guessed).
+     * MariaDB server (systemd knows none of its unit names: constants.ts MARIADB_UNIT_NAMES, nor an
+     * instance of one); `stopped` — it has one that is not running, `serverUnit` names it.
+     * Not set when a MariaDB was found — a unit of any of those names that RUNS is one, on a socket
+     * file or a port discovery does not look at — or when systemd does not tell (never guessed).
      */
     readonly server?: 'absent' | 'stopped';
+    /** With `server: 'stopped'`: the unit systemd has and does not run (no `.service`), to start. */
+    readonly serverUnit?: string;
   };
   readonly work: readonly WorkUnit[];
 }

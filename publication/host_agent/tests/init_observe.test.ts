@@ -15,6 +15,7 @@ import type { InitExec, ProvisionExec } from '../src/provision/exec_contract';
 import { completeDraft } from '../src/provision/init/draft';
 import { hasControl } from '../src/provision/init/item_rules';
 import type { DeclaredPorts, ObserveFs, ObservePorts } from '../src/provision/init/observe';
+import { MARIADB_UNIT_NAMES } from '../src/provision/init/constants';
 import {
   declaredWritePaths,
   ENGINE_FRAGMENT_NAME,
@@ -768,39 +769,66 @@ describe('observeHostWide — a local MariaDB (B4: the v1 transport default)', (
     expect(facts.mariadb.tcp3306).toBe(facts.ports.includes(3306));
   });
 
-  test('no socket file and nothing on 3306: is a MariaDB server installed at all? — what systemd says of mariadb.service, asked only then (C7 S3 F5)', () => {
-    const asked = (host: ReturnType<typeof debianApacheHost>) => host.calls.filter(call => call.name === 'unitShow' && call.args[0] === 'mariadb').length;
-    const withUnit = (text: string | Error) => {
+  test('no socket file and nothing on 3306: is a MariaDB server installed at all? — what systemd says of its unit, under every name it goes by, asked only then (C7 S3 F5; review febefad040 F8)', () => {
+    const NOT_FOUND = 'LoadState=not-found\nActiveState=inactive\n';
+    const STOPPED = 'LoadState=loaded\nActiveState=inactive\n';
+    const RUNNING = 'LoadState=loaded\nActiveState=active\n';
+    const asked = (host: ReturnType<typeof debianApacheHost>) => host.calls.filter(call => call.name === 'unitShow' && MARIADB_UNIT_NAMES.includes(call.args[0] as string)).map(call => call.args[0]);
+    /** systemd's answer per unit name (a name not given: no such unit); `listed`: what the unit list adds. */
+    const withUnits = (answers: Record<string, string | Error>, listed = '') => {
       const host = debianApacheHost();
       const base = host.handlers.unitShow as (unit: string) => ReturnType<typeof r>;
       host.handlers.unitShow = (unit: string) => {
-        if (unit !== 'mariadb') return base(unit);
+        if (!MARIADB_UNIT_NAMES.includes(unit)) return base(unit);
+        const text = answers[unit] ?? NOT_FOUND;
         if (text instanceof Error) throw text;
         return r(text);
       };
+      if (listed !== '') {
+        const list = host.handlers.listCandidateUnits as () => ReturnType<typeof r>;
+        host.handlers.listCandidateUnits = () => r(`${list().stdout}${listed}`);
+      }
       return host;
     };
     const mariadbOf = (host: ReturnType<typeof debianApacheHost>) => observeHostWide({ apis: 'v1_and_v2', instance: 'museum_org' }, ports(host)).mariadb;
-    const absent = withUnit('LoadState=not-found\nActiveState=inactive\n');
-    expect(mariadbOf(absent)).toEqual({ socket: null, tcp3306: false, admin: { reachable: false, reason: 'no_socket' }, server: 'absent' });
-    expect(asked(absent)).toBe(1);
-    expect(mariadbOf(withUnit('LoadState=loaded\nActiveState=inactive\n')).server).toBe('stopped');
-    expect(mariadbOf(withUnit('LoadState=masked\nActiveState=failed\n')).server).toBe('stopped');
-    // It runs (on a socket file or a port discovery does not look at), or systemd says nothing: never guessed.
-    for (const text of ['LoadState=loaded\nActiveState=active\n', '', 'ActiveState=inactive\n', new Error('exec: systemctl')]) {
-      expect('server' in mariadbOf(withUnit(text))).toBe(false);
+    const NONE = { socket: null, tcp3306: false, admin: { reachable: false, reason: 'no_socket' } } as const;
+    const absent = withUnits({});
+    expect(mariadbOf(absent)).toEqual({ ...NONE, server: 'absent' });
+    // Every name is asked before "not installed" is said: mariadb, mysql, mysqld.
+    expect(asked(absent)).toEqual(['mariadb', 'mysql', 'mysqld']);
+    expect(mariadbOf(withUnits({ mariadb: STOPPED }))).toEqual({ ...NONE, server: 'stopped', serverUnit: 'mariadb' });
+    expect(mariadbOf(withUnits({ mariadb: 'LoadState=masked\nActiveState=failed\n' })).server).toBe('stopped');
+
+    // THE FINDING: a server whose unit is not `mariadb.service` read as "not installed".
+    expect(mariadbOf(withUnits({ mysqld: STOPPED }))).toEqual({ ...NONE, server: 'stopped', serverUnit: 'mysqld' });
+    expect(mariadbOf(withUnits({ mysql: STOPPED }))).toEqual({ ...NONE, server: 'stopped', serverUnit: 'mysql' });
+    // Debian's aliases answer for all three names: the packaged one is the one named.
+    expect(mariadbOf(withUnits({ mariadb: STOPPED, mysql: STOPPED, mysqld: STOPPED })).serverUnit).toBe('mariadb');
+    // One of them RUNS (on a socket file or a port discovery does not look at): asked where, never stopped.
+    for (const name of ['mariadb', 'mysql', 'mysqld']) expect('server' in mariadbOf(withUnits({ [name]: RUNNING }))).toBe(false);
+    expect('server' in mariadbOf(withUnits({ mariadb: STOPPED, mysqld: RUNNING }))).toBe(false);
+    // A multi-instance server (mariadb@<instance>.service) is only in the unit list.
+    expect('server' in mariadbOf(withUnits({}, 'mariadb@museum.service loaded active running MariaDB\n'))).toBe(false);
+    expect(mariadbOf(withUnits({}, 'mysqld@a.service loaded inactive dead MySQL\n'))).toEqual({ ...NONE, server: 'stopped', serverUnit: 'mysqld@a' });
+    expect(mariadbOf(withUnits({}, 'mariadb@gone.service not-found inactive dead mariadb@gone.service\n')).server).toBe('absent');
+    expect(mariadbOf(withUnits({}, 'mariadb-backup.service loaded active running not a server\n')).server).toBe('absent');
+
+    // systemd says nothing of one of them: never guessed.
+    for (const text of ['', 'ActiveState=inactive\n', new Error('exec: systemctl')]) {
+      expect('server' in mariadbOf(withUnits({ mariadb: text }))).toBe(false);
+      expect('server' in mariadbOf(withUnits({ mysqld: text }))).toBe(false);
     }
     // A MariaDB that was found is not asked about: its socket file, or something listening on 3306.
-    const found = withUnit('LoadState=not-found\n');
+    const found = withUnits({});
     put(found, '/run/mysqld/mysqld.sock', null, SOCKET);
     expect('server' in mariadbOf(found)).toBe(false);
-    expect(asked(found)).toBe(0);
-    const listening = withUnit('LoadState=not-found\n');
+    expect(asked(found)).toEqual([]);
+    const listening = withUnits({});
     listening.proc.set('/proc/net/tcp', `${listening.proc.get('/proc/net/tcp') ?? ''}   9: 0100007F:0CEA 00000000:0000 0A 00000000:00000000 00:00000000 00000000   110        0 22222 1 0000000000000000 100 0 0 10 0\n`);
     const facts = mariadbOf(listening);
     expect(facts.tcp3306).toBe(true);
     expect('server' in facts).toBe(false);
-    expect(asked(listening)).toBe(0);
+    expect(asked(listening)).toEqual([]);
   });
 
   test('is init its administrator? (owner decision 2026-11-30) — asked through the socket file found, three read-only questions; never asked without one', () => {

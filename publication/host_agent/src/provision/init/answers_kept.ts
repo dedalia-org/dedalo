@@ -21,6 +21,15 @@
  * commands and options. Anything the host shows differently (another log file, another reason)
  * is another decision: it is asked again. `--decide <id>=…` always asks init to decide again.
  *
+ * A STATEMENT ABOUT THE HOST IS REMEMBERED TOO (review febefad040 F8) — a different kind of
+ * answer, with its own record (ANSWER_STATED_ITEM): `--decide host.mariadb=elsewhere` says where
+ * MariaDB is NOT (on this server, where discovery looks), which init cannot find out and must not
+ * ask again. It was read from the command line of ONE run: a first run that stopped later (a
+ * refusal, a failed step) was followed by a re-run without the flag, which stopped at "MariaDB is
+ * not installed on this server" again. STATED_ANSWERS is the closed list of such answers; the
+ * record is written when the answer is GIVEN (before anything else can fail), holds until another
+ * `--decide` for that item replaces it, and is applied as if the flag were given.
+ *
  * PURE, ZERO-DEPENDENCY (node:crypto).
  */
 import { createHash } from 'node:crypto';
@@ -104,4 +113,40 @@ export function withKeptAnswer<T extends Item>(
 		defaultOption: undefined,
 		blocking: false,
 	}) as T;
+}
+
+/** The journal item of a remembered statement about the host. */
+export const ANSWER_STATED_ITEM = 'answer.stated';
+
+/** THE CLOSED LIST: item id → the one option of it that is a statement about the host (see the header). */
+export const STATED_ANSWERS: ReadonlyMap<string, string> = new Map([['host.mariadb', 'elsewhere']]);
+
+/** The statements that stand: per item, the LAST record — when it is the statement (another answer took it back). */
+export function statedAnswers(history: readonly JournalRecord[]): Map<string, string> {
+	const last = new Map<string, string>();
+	for (const record of history) {
+		if (record.item !== ANSWER_STATED_ITEM || record.phase !== 'done') continue;
+		const { name, outcome } = record.detail as Record<string, unknown>;
+		if (typeof name === 'string' && typeof outcome === 'string') last.set(name, outcome);
+	}
+	return new Map([...last].filter(([name, outcome]) => STATED_ANSWERS.get(name) === outcome));
+}
+
+/**
+ * What this run's `--decide` answers change in what is remembered: the statement given and not
+ * yet standing, or another answer for an item whose statement stands (it is taken back).
+ */
+export function statedAnswerRecords(
+	history: readonly JournalRecord[],
+	decide: ReadonlyMap<string, string>,
+): { name: string; outcome: string }[] {
+	const standing = statedAnswers(history);
+	const records: { name: string; outcome: string }[] = [];
+	for (const [name, statement] of STATED_ANSWERS) {
+		const given = decide.get(name);
+		if (given === undefined) continue;
+		const stands = standing.get(name) === statement;
+		if ((given === statement) !== stands) records.push({ name, outcome: given });
+	}
+	return records;
 }

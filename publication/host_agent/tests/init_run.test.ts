@@ -4197,6 +4197,73 @@ describe('C6 campaign shape (Ubuntu 24.04 S1): a work system with NO publication
     expect(listed).toContain(`secret: ${SECRET_PROMPTS.v2.password}`);
   });
 
+  // Review febefad040 F8: the answer lived on ONE command line. A first run that stopped later (a
+  // refusal, a failed step) was followed by a re-run without the flag — which stopped at "MariaDB is
+  // not installed on this server" again, on a host whose MariaDB is in a container.
+  describe('`--decide host.mariadb=elsewhere` is a statement about the host: remembered from the run it is given to', () => {
+    const ELSEWHERE = ['--decide', 'host.mariadb=elsewhere'];
+    const stated = (w: World) => decodeJournal(w.host.body(JOURNAL) ?? '').records.filter(record => record.item === 'answer.stated').map(record => record.detail);
+    /** A real first run given the statement, which then stops for another reason (no terminal: its decisions stay open). */
+    async function firstRunStopped(): Promise<World> {
+      const w = withoutMariadb();
+      w.prompter = scriptedPrompter({ interactive: false });
+      expect(await init(w, [...firstRun(w, NO_DATABASES as DraftDeclaration), '--yes', ...ELSEWHERE])).toBe(EXIT.REFUSED);
+      expect(w.err.join('\n')).not.toContain('MariaDB is not installed');
+      w.out.length = 0;
+      w.err.length = 0;
+      return w;
+    }
+
+    test('the run that is given it records it AT ONCE — it outlives the refusal that ends that run; the next run, without the flag, is not stopped and says whose answer it is', async () => {
+      const w = await firstRunStopped();
+      expect(stated(w)).toEqual([{ name: 'host.mariadb', outcome: 'elsewhere' }]);
+      expect(await init(w, [...firstRun(w, NO_DATABASES as DraftDeclaration), '--questions'])).toBe(EXIT.OK);
+      expect(w.out).not.toContain(FIRST);
+      expect(listedOf(w)).toContain(`value: ${SECRET_PROMPTS.v2.socket}`);
+      w.out.length = 0;
+      w.prompter = scriptedPrompter({ interactive: false });
+      expect(await init(w, [...firstRun(w, NO_DATABASES as DraftDeclaration), '--yes'])).toBe(EXIT.REFUSED);
+      expect(w.err.join('\n')).not.toContain('MariaDB is not installed');
+      expect(reportOf(w, 'host.mariadb').join('\n')).toContain('MariaDB is reachable elsewhere, as you said (another machine, a container, or a socket file or port of its own)');
+      // Said again by the same flag: nothing more is recorded.
+      expect(await init(w, [...firstRun(w, NO_DATABASES as DraftDeclaration), '--yes', ...ELSEWHERE])).toBe(EXIT.REFUSED);
+      expect(stated(w)).toHaveLength(1);
+    });
+
+    test('taken back with --decide host.mariadb=manual: recorded too, and the runs after it stop at the prerequisite again', async () => {
+      const w = await firstRunStopped();
+      expect(await init(w, [...firstRun(w, NO_DATABASES as DraftDeclaration), '--yes', '--decide', 'host.mariadb=manual'])).toBe(EXIT.REFUSED);
+      expect(stated(w)).toEqual([
+        { name: 'host.mariadb', outcome: 'elsewhere' },
+        { name: 'host.mariadb', outcome: 'manual' },
+      ]);
+      expect([...w.out, ...w.err].join('\n')).toContain('MariaDB is not installed on this server');
+      // …and it stays taken back: the runs after it, with no flag, stop at the prerequisite.
+      w.out.length = 0;
+      expect(await init(w, [...firstRun(w, NO_DATABASES as DraftDeclaration), '--questions'])).toBe(EXIT.OK);
+      expect(w.out[0]).toBe(FIRST);
+    });
+
+    test('a census (--questions) and a dry run change nothing on the host: the statement is used for that run and not remembered', async () => {
+      const w = withoutMariadb();
+      expect(await init(w, [...firstRun(w, NO_DATABASES as DraftDeclaration), ...ELSEWHERE, '--questions'])).toBe(EXIT.OK);
+      expect(w.out).not.toContain(FIRST);
+      expect(w.host.body(JOURNAL)).toBeUndefined();
+      w.out.length = 0;
+      expect(await init(w, [...firstRun(w, NO_DATABASES as DraftDeclaration), '--questions'])).toBe(EXIT.OK);
+      expect(w.out[0]).toBe(FIRST);
+    });
+
+    test('the option says what it covers: another machine, a container, a non-default socket or port', async () => {
+      const w = withoutMariadb();
+      w.prompter = scriptedPrompter(operator(w));
+      expect(await init(w, firstRun(w, NO_DATABASES as DraftDeclaration))).toBe(EXIT.REFUSED);
+      const said = w.out.join('\n');
+      expect(said).toContain('a MariaDB that is reachable elsewhere instead (another machine, a container, a socket file or a port of its own): run init again with --decide host.mariadb=elsewhere');
+      expect(said).toContain('systemd knows no unit of a MariaDB or MySQL server (mariadb.service, mysql.service, mysqld.service, or an instance of one)');
+    });
+  });
+
   test('MUTATION: an option the item does not offer is a usage error; a host whose systemd runs a MariaDB on a socket file init does not look at is asked, never stopped', async () => {
     const w = withoutMariadb();
     expect(await init(w, [...firstRun(w, NO_DATABASES as DraftDeclaration), '--decide', 'host.mariadb=act', '--questions'])).toBe(EXIT.USAGE);
