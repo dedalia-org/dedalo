@@ -40,11 +40,12 @@
  */
 
 import { INSTANCE_PATTERN, instanceNameSentence } from '../../instance_name.ts';
-import type { HostPlanCtx } from '../contract.ts';
+import type { HostPlanCtx, WriteCommand } from '../contract.ts';
 import type { HostFs } from '../fs.ts';
 import { hostRefuse } from '../refuse.ts';
 import { UNIT_TEMPLATES } from '../systemd/render.ts';
 import { type RecordReader, recordedPlanContext } from './instance_record.ts';
+import { tlsRenewWrite } from './tls.ts';
 import {
 	deferredTemplateSentence,
 	dropinWrites,
@@ -114,10 +115,26 @@ function applyTemplates(
 	return { ...report, decision };
 }
 
+/**
+ * EVERY instance file the verb re-renders (RCX-242): host_units' drop-ins + the
+ * writable-roots manifest AND, on local_ca, host_tls's renewal drop-in (root-run:
+ * its argv pairs with the dedalo-tls-rotate.sh the verb re-stages — an old line
+ * against a new generator fails every day, the leaf expires silently). One
+ * derivation each (units.ts dropinWrites, tls.ts tlsRenewWrite). Census: every
+ * drop-in an install writes is in this set
+ * (test/unit/refresh_units_dropin_census_native.test.ts).
+ */
+export function refreshWrites(ctx: HostPlanCtx): WriteCommand[] {
+	return [
+		...dropinWrites(ctx),
+		...(ctx.answers.tls_mode === 'local_ca' ? [tlsRenewWrite(ctx)] : []),
+	];
+}
+
 /** Rewrite the instance's own files (the drop-ins and the writable-roots manifest) from the plan. */
 function rewriteInstanceFiles(ctx: HostPlanCtx, deps: UnitsRefreshDeps): string[] {
 	const dropins: string[] = [];
-	for (const write of dropinWrites(ctx)) {
+	for (const write of refreshWrites(ctx)) {
 		deps.fs.mkdir(write.path.slice(0, write.path.lastIndexOf('/')), 0o755, 'root', 'root');
 		deps.fs.write(write.path, write.content, write.mode, write.owner, write.group);
 		dropins.push(write.path);
