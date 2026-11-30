@@ -381,6 +381,7 @@ describe('observer mirror reconcile law (recomputeExternalRelation)', () => {
 			degradedSeedRecords: 0,
 			reindexed: 0,
 			notHostSlots: 0,
+			recomputeFailed: 0,
 		};
 		expect(exceedsShrinkBudget(base, { maxDroppedLocators: 2000, maxDroppedRecords: 40 })).toEqual(
 			[],
@@ -523,6 +524,7 @@ describe('observer mirror reconcile law (recomputeExternalRelation)', () => {
 			degradedSeedRecords: 0,
 			reindexed: 0,
 			notHostSlots: 0,
+			recomputeFailed: 0,
 		};
 		// THE CEILING MUST BE A CEILING (P2-18 / GATE-21).
 		//

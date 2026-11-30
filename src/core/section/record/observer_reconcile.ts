@@ -147,6 +147,13 @@ export interface ReconcileSummary {
 	 * `candidates` nor `drifted`.
 	 */
 	notHostSlots: number;
+	/**
+	 * Candidates whose recompute THREW (RCX-106): logged by name, counted, and
+	 * the sweep goes on — one poisoned record no longer leaves every later tuple
+	 * of the install unswept. A caller that claims reconciled surfaces (the update
+	 * run's ancillary phase, the CLI's exit code) fails on a non-zero count.
+	 */
+	recomputeFailed: number;
 }
 
 /**
@@ -701,6 +708,75 @@ export async function reconcileObserverMirrors(
 	return withUnboundedStatements(() => reconcileObserverMirrorsUnbounded(options, io));
 }
 
+/**
+ * ONE candidate of a tuple, folded into the summary: `null` when it did not
+ * drift (clean, index-only, or its recompute threw — RCX-106), else the shrinks
+ * it held.
+ */
+async function sweepCandidate(
+	io: ReconcileIO,
+	tuple: ReconcileTuple,
+	id: number,
+	apply: boolean,
+	summary: ReconcileSummary,
+	log: (line: string) => void,
+	onRecord: (record: ReconcileRecord) => void,
+): Promise<{ shrinksSkipped: number } | null> {
+	// ONE call per candidate: in apply mode the adjudication happens INSIDE the
+	// row lock — no diff-then-apply TOCTOU window. The kernel applies the FULL
+	// law (2026-08-06); the only drop it withholds is one whose seed it knows
+	// was degraded.
+	const outcome = await recomputeCandidate(io, tuple, id, apply, log);
+	if (outcome === null) {
+		summary.recomputeFailed++;
+		return null;
+	}
+	const verdict = classifyReconcileOutcome(outcome, tuple, id, apply);
+	summary.reindexed += verdict.counted.reindexed;
+	if (!verdict.drifted) {
+		if (verdict.log !== null) log(verdict.log);
+		return null;
+	}
+	summary.droppedRecords += verdict.counted.droppedRecords;
+	summary.droppedLocators += verdict.counted.droppedLocators;
+	summary.degradedSeedRecords += verdict.counted.degradedSeedRecords;
+	summary.bigResultRefused += verdict.counted.bigResultRefused;
+	summary.repaired += verdict.counted.repaired;
+	if (verdict.record !== null) onRecord(verdict.record);
+	if (verdict.log !== null) log(verdict.log);
+	return { shrinksSkipped: verdict.counted.shrinksSkipped };
+}
+
+/**
+ * ONE candidate's recompute, isolated (RCX-106): a throw is logged with the
+ * record's address and answered `null` — the sweep counts it and goes on.
+ */
+async function recomputeCandidate(
+	io: ReconcileIO,
+	tuple: ReconcileTuple,
+	id: number,
+	apply: boolean,
+	log: (line: string) => void,
+): Promise<Awaited<ReturnType<ReconcileIO['recompute']>> | null> {
+	try {
+		return await io.recompute(
+			tuple.observerTipo,
+			tuple.hostSection,
+			id,
+			SYSTEM_USER_ID,
+			new Date(),
+			// The legacy `_hi` index sweep is the reconcile's (see the kernel's
+			// repairIndex): the interactive cascade never pays the chain walk.
+			{ write: apply, repairIndex: true },
+		);
+	} catch (error) {
+		log(
+			`- ${tuple.observerTipo} @ ${tuple.hostSection}/${id}: FAILED — the recompute threw (${error instanceof Error ? error.message : String(error)}); the sweep continues`,
+		);
+		return null;
+	}
+}
+
 async function reconcileObserverMirrorsUnbounded(
 	options: ReconcileOptions,
 	io: ReconcileIO,
@@ -721,6 +797,7 @@ async function reconcileObserverMirrorsUnbounded(
 		degradedSeedRecords: 0,
 		reindexed: 0,
 		notHostSlots: 0,
+		recomputeFailed: 0,
 	};
 	const tuples = await discoverTuples(
 		options.onlyObserver ?? null,
@@ -763,35 +840,10 @@ async function reconcileObserverMirrorsUnbounded(
 		let drifted = 0;
 		let shrinksSkipped = 0;
 		for (const id of ids) {
-			// ONE call per candidate: in apply mode the adjudication happens
-			// INSIDE the row lock — no diff-then-apply TOCTOU window. The kernel
-			// applies the FULL law (2026-08-06); the only drop it withholds is one
-			// whose seed it knows was degraded.
-			const outcome = await io.recompute(
-				tuple.observerTipo,
-				tuple.hostSection,
-				id,
-				SYSTEM_USER_ID,
-				new Date(),
-				// The legacy `_hi` index sweep is the reconcile's (see the kernel's
-				// repairIndex): the interactive cascade never pays the chain walk.
-				{ write: apply, repairIndex: true },
-			);
-			const verdict = classifyReconcileOutcome(outcome, tuple, id, apply);
-			summary.reindexed += verdict.counted.reindexed;
-			if (!verdict.drifted) {
-				if (verdict.log !== null) log(verdict.log);
-				continue;
-			}
+			const swept = await sweepCandidate(io, tuple, id, apply, summary, log, onRecord);
+			if (swept === null) continue;
 			drifted++;
-			summary.droppedRecords += verdict.counted.droppedRecords;
-			summary.droppedLocators += verdict.counted.droppedLocators;
-			summary.degradedSeedRecords += verdict.counted.degradedSeedRecords;
-			summary.bigResultRefused += verdict.counted.bigResultRefused;
-			summary.repaired += verdict.counted.repaired;
-			shrinksSkipped += verdict.counted.shrinksSkipped;
-			if (verdict.record !== null) onRecord(verdict.record);
-			if (verdict.log !== null) log(verdict.log);
+			shrinksSkipped += swept.shrinksSkipped;
 		}
 		summary.drifted += drifted;
 		summary.shrinksSkipped += shrinksSkipped;
@@ -849,6 +901,7 @@ export const OBSERVER_MIRRORS_RECONCILE: ReconcileDefinition = {
 			degradedSeedRecords: 0,
 			reindexed: 0,
 			notHostSlots: 0,
+			recomputeFailed: 0,
 		};
 		const records: ReconcileRecord[] = [];
 		// One sweep per scoped section (the kernel narrows by ONE section), or one

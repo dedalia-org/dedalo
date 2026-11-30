@@ -270,3 +270,65 @@ describe('8. the gone-record rule — a deleted tag target never comes back', ()
 		);
 	}, 120_000);
 });
+
+describe('9-11. a tag payload is TEXT: only its address reaches the mirror (RCX-259, RCX-106)', () => {
+	const forged = (sectionId: number) =>
+		`[svg-n-7--data:{'section_tipo':'${COIN_SECTION}','section_id':'${sectionId}','component_tipo':'${PAYLOAD_COMPONENT}','type':'dd96','tag_id':'9','section_top_tipo':'${LEGEND_SECTION}','section_top_id':'1'}:data]`;
+
+	test('9. a forged type / tag keys are dropped: the item takes the observer’s own type', async () => {
+		const legend = await born(LEGEND_SECTION);
+		await saveLegend(legend, `<p>${forged(coinA)}</p>`);
+		const [item, ...rest] = await slot(legend);
+		expect(rest).toEqual([]);
+		expect(item?.section_id).toBe(coinA); // FLOOR: the tag was mirrored
+		expect(item?.type, 'a payload `type` forged the mirror edge').not.toBe('dd96');
+		expect(item?.tag_id).toBeUndefined();
+		expect(item?.section_top_tipo).toBeUndefined();
+		expect(item?.section_top_id).toBeUndefined();
+		expect(item?.component_tipo).toBe(PAYLOAD_COMPONENT); // the address keeps its component
+		const index = (await sql.unsafe(
+			`SELECT count(*)::int AS n FROM matrix_relation_index
+			  WHERE section_tipo = $1 AND section_id = $2 AND type = 'dd96'`,
+			[LEGEND_SECTION, legend],
+		)) as { n: number }[];
+		expect(index[0]?.n, 'a dd96 edge was indexed from a mirror').toBe(0);
+	}, 120_000);
+
+	test('10. a tag into a section the mirror does not target is not mirrored (the save door’s gate 1)', async () => {
+		// test6380's targets come from hierarchy_types, which resolve to none on the suite
+		// DB (the gate's declared exemption) — so the predicate is driven on a component
+		// that DOES declare its targets: test80, the test3 portal.
+		const { resolveCallerTargets } = await import('../../src/core/relations/picker_constraint.ts');
+		const { keepDeclaredTargets } = await import(
+			'../../src/core/section/record/external_laws/observed_data.ts'
+		);
+		const targets = await resolveCallerTargets('test80', 'test3');
+		expect(targets.length, 'FLOOR: test80 declares its targets').toBeGreaterThan(0);
+		expect(targets).not.toContain(LEGEND_SECTION);
+		const onTarget = { section_tipo: targets[0] as string, section_id: 1 };
+		const offTarget = { section_tipo: LEGEND_SECTION, section_id: 1 };
+		const { kept, offTarget: named } = await keepDeclaredTargets(
+			{ observerTipo: 'test80' } as never,
+			'test3',
+			[offTarget, onTarget],
+		);
+		expect(kept).toEqual([onTarget]);
+		expect(named).toEqual([LEGEND_SECTION]);
+	}, 120_000);
+
+	test('11. a tag id past int4 names no record: the save and every recompute go on', async () => {
+		const legend = await born(LEGEND_SECTION);
+		const huge = `[svg-n-9--data:{'section_tipo':'${COIN_SECTION}','section_id':'3000000000'}:data]`;
+		await saveLegend(legend, `<p>${huge} ${svgTag(1, coinA)}</p>`);
+		expect(ids(await slot(legend))).toEqual([coinA]);
+		const outcome = await refreshExternalMirror(
+			TAG_SLOT,
+			LEGEND_SECTION,
+			legend,
+			USER_ID,
+			new Date(),
+		);
+		expect(outcome.refusedLaw).toBeUndefined();
+		expect(ids(await slot(legend))).toEqual([coinA]);
+	}, 120_000);
+});

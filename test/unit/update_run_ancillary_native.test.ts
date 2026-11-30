@@ -80,6 +80,7 @@ function recordingDeps(over: Partial<AncillaryDeps> = {}): {
 				degradedSeedRecords: 0,
 				reindexed: 0,
 				notHostSlots: 0,
+				recomputeFailed: 0,
 			};
 		},
 		ensureSearchStores: async () => {

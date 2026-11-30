@@ -1083,6 +1083,30 @@ describe('reconcileObserverMirrors — the COPY LAWS and the NON-HOST branch, re
 		expect(await copyTmRows(LEGEND_SECTION, legend, TAG_SLOT)).toBe(tmBefore + 1);
 	}, 120_000);
 
+	test('a candidate whose recompute THROWS is counted and named; the sweep goes on (RCX-106)', async () => {
+		const POISONED = 2_000_000_001;
+		const visited: number[] = [];
+		const lines: string[] = [];
+		const io: ReconcileIO = {
+			...defaultReconcileIO,
+			async candidateIds(tuple, hostTable, onlyId) {
+				return [POISONED, ...(await defaultReconcileIO.candidateIds(tuple, hostTable, onlyId))];
+			},
+			recompute(observerTipo, hostSection, id, userId, at, opts) {
+				visited.push(id);
+				if (id === POISONED) throw new Error('22003 integer out of range (injected)');
+				return defaultReconcileIO.recompute(observerTipo, hostSection, id, userId, at, opts);
+			},
+		};
+		const summary = await reconcileObserverMirrors(
+			{ onlyObserver: TAG_SLOT, onlySection: LEGEND_SECTION, log: (line) => lines.push(line) },
+			io,
+		);
+		expect(summary.recomputeFailed).toBe(1);
+		expect(visited, 'the sweep stopped at the poisoned candidate').toContain(legend);
+		expect(lines.some((line) => line.includes(`/${POISONED}: FAILED`))).toBe(true);
+	}, 120_000);
+
 	test('a NON-HOST tuple (zzot4 @ zzot7) is NEVER swept: its stored slots are COUNTED, left untouched even on apply, and tagged so', async () => {
 		const holders = (await sql.unsafe(
 			`SELECT section_id AS id FROM "${await copyTableOf(TERM_SECTION_B)}" WHERE section_tipo = $1 AND relation ? $2 ORDER BY section_id`,

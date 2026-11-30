@@ -108,6 +108,10 @@ const report = `\nTOTAL: ${summary.tuples} tuple(s), ${summary.candidates} candi
 	summary.bigResultRefused > 0
 		? `; ${summary.bigResultRefused} record(s) at the >2000-reference FREEZE (computed, not written)`
 		: ''
+}${
+	summary.recomputeFailed > 0
+		? `; ${summary.recomputeFailed} record(s) whose recompute THREW (named above — not reconciled)`
+		: ''
 }`;
 // --json owns stdout; the human summary goes to stderr so a piped census stays
 // parseable while an operator still sees the totals.
@@ -130,4 +134,4 @@ if (checkBudget) {
 		`\nShrink budget OK: ${summary.droppedLocators}/${budget.maxDroppedLocators} locator(s), ${summary.droppedRecords}/${budget.maxDroppedRecords} record(s).`,
 	);
 }
-process.exit(0);
+process.exit(summary.recomputeFailed > 0 ? 1 : 0);

@@ -144,6 +144,12 @@ async function reconcileMirrors({
 	const summary = await withUnboundedStatements(() =>
 		deps.reconcileObserverMirrors({ apply: true }),
 	);
+	if (summary.recomputeFailed > 0) {
+		// the sweep ran to the end (RCX-106); a mirror it could not recompute is still a failure here
+		throw new DedaloError('internal.unexpected', {
+			message: `observer mirror reconcile: ${summary.recomputeFailed} record(s) whose recompute threw (named in the reconcile log)`,
+		});
+	}
 	return {
 		tuples: summary.tuples,
 		drifted: summary.drifted,
