@@ -41,12 +41,15 @@ import { gzipSync } from 'node:zlib';
 import { encodeCopyField } from '../../src/core/db/copy_text.ts';
 import { MATRIX_COPY_COLUMNS } from '../../src/core/db/matrix_write.ts';
 import { sql } from '../../src/core/db/postgres.ts';
+import { ensureRecordGenerationTable, recordEpoch } from '../../src/core/db/record_generation.ts';
+import { readTimeMachineHistory } from '../../src/core/db/time_machine.ts';
 import { importHierarchyRows, runImportUnit } from '../../src/core/install/hierarchy_import.ts';
 import { connFromConfig } from '../../src/core/install/pg_exec.ts';
 import {
 	type HierarchyDataFile,
 	sha256Hex,
 } from '../../src/core/ontology/hierarchy_manifest_format.ts';
+import { countTimeMachineData, readTimeMachineData } from '../../src/core/resolve/read_tm.ts';
 import {
 	registerSectionDataListener,
 	unregisterSectionDataListener,
@@ -67,6 +70,10 @@ async function sweep(): Promise<void> {
 	await sql.unsafe(`DELETE FROM matrix_hierarchy WHERE section_tipo ~ '^${TLD}[0-9]+$'`, []);
 	await sql.unsafe(`DELETE FROM matrix_counter WHERE tipo ~ '^${TLD}[0-9]+$'`, []);
 	await sql.unsafe(`DELETE FROM matrix_time_machine WHERE section_tipo ~ '^${TLD}[0-9]+$'`, []);
+	await sql.unsafe(
+		`DELETE FROM dedalo_ts_record_generation WHERE section_tipo ~ '^${TLD}[0-9]+$'`,
+		[],
+	);
 }
 
 interface TmRow {
@@ -126,6 +133,7 @@ beforeAll(async () => {
 	await assertTestDatabase('hierarchy_import_obligations_native');
 	const [db] = (await sql.unsafe('SELECT current_database() AS name', [])) as { name: string }[];
 	expect(conn.database).toBe(db?.name ?? '');
+	await ensureRecordGenerationTable();
 	importDir = mkdtempSync(join(tmpdir(), 'dedalo-hierarchy-obligations-'));
 	registerSectionDataListener(listener);
 });
@@ -315,5 +323,78 @@ describe('a RESET is audited in the Time Machine (RCX-240)', () => {
 		)) as { section_id: number }[];
 		expect(left.map((row) => Number(row.section_id))).toEqual([70001]);
 		expect(await tmRows()).toEqual([]);
+	});
+
+	/** The deleted-records list of `section` (dd15 record list: tipo filter), matrix ids + count. */
+	async function deletedList(section: string): Promise<{ ids: number[]; count: number }> {
+		const sqo = { filter: { $and: [{ q: section, column_name: 'tipo' }] } };
+		const { data } = await readTimeMachineData({
+			sqo: { limit: 50, offset: 0, ...sqo },
+			source: { lang: 'lg-nolan' },
+		} as never);
+		const entries = (data[0] as { entries?: { matrix_id: number }[] }).entries ?? [];
+		return {
+			ids: entries.map((entry) => Number(entry.matrix_id)),
+			count: await countTimeMachineData({ sqo } as never),
+		};
+	}
+
+	test('(h) a term the reset RE-CREATES is a new generation (W8b #1/#2): its epoch opens past the reset’s delete row, so neither the deleted list nor its restore history shows the live term as deleted; a discarded term keeps its deletion event', async () => {
+		await sql.unsafe(
+			`INSERT INTO matrix_hierarchy (section_id, section_tipo, data, relation)
+			 VALUES (1, '${TLD}1', '{"label": "edited by a curator"}', '{}'),
+			        (70001, '${TLD}1', '{"label": "added by a curator"}', '{"dd197": []}')`,
+			[],
+		);
+		const dataFiles = [writeListed(`${TLD}1`, TERMS)];
+		const result = await importHierarchyRows(conn, TLD, {
+			replace: true,
+			actorId: ACTOR,
+			importDir,
+			dataFiles,
+		});
+		expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+		const audit = (await sql.unsafe(
+			`SELECT id, section_id FROM matrix_time_machine
+			  WHERE section_tipo = '${TLD}1' ORDER BY section_id`,
+			[],
+		)) as { id: number; section_id: number }[];
+		// FLOOR: the reset wrote its delete row for both (else every leg below is vacuous).
+		expect(audit.map((row) => Number(row.section_id))).toEqual([1, 70001]);
+		const [reborn, discarded] = audit.map((row) => Number(row.id)) as [number, number];
+
+		// GENERATION: the re-created vendored term's history starts past the reset's
+		// delete row (openEpochIfReborn's MAX(id)+1); a term the files do not re-create,
+		// and a re-created one with no history, stay 'all history'.
+		expect(await recordEpoch(`${TLD}1`, 1)).toBe(reborn + 1);
+		expect(await recordEpoch(`${TLD}1`, 70001)).toBe(0);
+		expect(await recordEpoch(`${TLD}1`, 2)).toBe(0);
+
+		// RESTORE view: the whole-record lane of the live term holds no dead snapshot
+		// (no pre-reset image to restore or preview as its base); the discarded term's does.
+		expect((await readTimeMachineHistory(`${TLD}1`, 1, `${TLD}1`)).map((r) => r.id)).toEqual([]);
+		expect((await readTimeMachineHistory(`${TLD}1`, 70001, `${TLD}1`)).map((r) => r.id)).toEqual([
+			discarded,
+		]);
+
+		// DELETED list: only the discarded term, never the live re-created one.
+		expect(await deletedList(`${TLD}1`)).toEqual({ ids: [discarded], count: 1 });
+
+		// A SECOND reset moves the boundary forward, never back (GREATEST).
+		const again = await importHierarchyRows(conn, TLD, {
+			replace: true,
+			actorId: ACTOR,
+			importDir,
+			dataFiles,
+		});
+		expect(again, JSON.stringify(again)).toMatchObject({ ok: true });
+		const [latest] = (await sql.unsafe(
+			`SELECT max(id) AS id FROM matrix_time_machine WHERE section_tipo = '${TLD}1' AND section_id = 1`,
+			[],
+		)) as { id: number }[];
+		expect(Number(latest?.id)).toBeGreaterThan(reborn);
+		expect(await recordEpoch(`${TLD}1`, 1)).toBe(Number(latest?.id) + 1);
+		expect((await readTimeMachineHistory(`${TLD}1`, 1, `${TLD}1`)).map((r) => r.id)).toEqual([]);
+		expect((await deletedList(`${TLD}1`)).ids).toEqual([discarded]);
 	});
 });

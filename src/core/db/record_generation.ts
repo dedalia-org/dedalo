@@ -71,18 +71,23 @@ export async function ensureRecordGenerationTable(): Promise<void> {
 	// DDL is committed by its own statement; inside a transaction the CREATE is
 	// re-issued next time, which `IF NOT EXISTS` makes free.
 	const inTransaction = isInTransaction();
-	await sql.unsafe(
-		`CREATE TABLE IF NOT EXISTS ${GENERATION_TABLE} (
+	await sql.unsafe(RECORD_GENERATION_TABLE_DDL, []);
+	if (!inTransaction) tableReady = true;
+}
+
+/**
+ * The epoch store's DDL — ONE text for ensureRecordGenerationTable and for a
+ * psql unit that opens epochs in its own session (hierarchy_import.ts reset),
+ * which cannot call the pool-bound ensure. Idempotent (IF NOT EXISTS);
+ * transactional, so a unit that rolls back takes it with it.
+ */
+export const RECORD_GENERATION_TABLE_DDL = `CREATE TABLE IF NOT EXISTS ${GENERATION_TABLE} (
 			section_tipo varchar NOT NULL,
 			section_id   integer NOT NULL,
 			epoch_tm_id  integer NOT NULL,
 			opened_at    timestamp NOT NULL DEFAULT now(),
 			PRIMARY KEY (section_tipo, section_id)
-		)`,
-		[],
-	);
-	if (!inTransaction) tableReady = true;
-}
+		)`;
 
 /**
  * THE PRECONDITION OF EVERY `tm_role` READER: the epoch store
@@ -365,18 +370,47 @@ export function withTmHistory(whereSql: string, alias = 'matrix_time_machine'): 
 }
 
 /**
+ * THE EPOCH-OPENING STATEMENT — one text for every rebirth door, single or set
+ * (openEpochIfReborn; the thesaurus reset's psql unit, hierarchy_import.ts), so
+ * the two can never drift.
+ *
+ * For each address `addressesSql` yields — a row source of
+ * (section_tipo, section_id), e.g. `VALUES ($1::varchar, $2::integer)` or a
+ * SELECT over a table, each address at most ONCE (an ON CONFLICT row may not be
+ * touched twice in one statement) — that already carries time-machine history
+ * (a dead record lived there), open the epoch at `MAX(id) + 1` over its rows.
+ * An address with no history, or `section_id <= 0`, gets no row ("absent means
+ * all"). The per-address MAX is a LATERAL lookup on the
+ * (section_tipo, section_id DESC, id DESC) index — never a scan of the largest
+ * table on the install, whatever the address count.
+ *
+ * `ON CONFLICT ... DO UPDATE` with GREATEST: a second birth at the same address
+ * can only move the boundary FORWARD — an epoch that moved backwards would
+ * re-admit a dead generation. Needs the store (RECORD_GENERATION_TABLE_DDL /
+ * ensureRecordGenerationTable) to exist. No RETURNING: a caller appends one.
+ */
+export function openEpochsIfRebornSql(addressesSql: string): string {
+	return `INSERT INTO ${GENERATION_TABLE} (section_tipo, section_id, epoch_tm_id)
+		SELECT a.section_tipo, a.section_id, last.max_id + 1
+		  FROM (${addressesSql}) AS a(section_tipo, section_id)
+		  CROSS JOIN LATERAL (
+		        SELECT MAX(tm.id) AS max_id FROM matrix_time_machine tm
+		         WHERE tm.section_tipo = a.section_tipo AND tm.section_id = a.section_id
+		  ) AS last
+		 WHERE a.section_id > 0 AND last.max_id IS NOT NULL
+		ON CONFLICT (section_tipo, section_id) DO UPDATE
+		   SET epoch_tm_id = GREATEST(${GENERATION_TABLE}.epoch_tm_id, EXCLUDED.epoch_tm_id),
+		       opened_at   = now()`;
+}
+
+/**
  * Open a new epoch at an address IF it already carries time-machine history —
  * i.e. a record is being born where a dead one lived.
  *
  * Called from the record-minting doors. A no-op for the overwhelmingly common
  * case (a fresh address), so the cost on the create path is one indexed
- * `EXISTS` against the (section_tipo, section_id DESC, id DESC) index.
- *
- * The epoch is `MAX(id) + 1` over the address's existing rows: every row
- * written from now on is at or above it, and every row the dead record left is
- * below it. `ON CONFLICT ... DO UPDATE` with GREATEST so a second birth at the
- * same address can only move the boundary FORWARD — an epoch that moved
- * backwards would re-admit a dead generation.
+ * MAX lookup against the (section_tipo, section_id DESC, id DESC) index.
+ * The statement is openEpochsIfRebornSql's (its semantics are documented there).
  *
  * Returns the epoch opened, or null when the address had no history.
  */
@@ -386,16 +420,10 @@ export async function openEpochIfReborn(
 ): Promise<number | null> {
 	if (sectionId <= 0) return null;
 	await ensureRecordGenerationTable();
-	const rows = (await sql`
-		INSERT INTO dedalo_ts_record_generation (section_tipo, section_id, epoch_tm_id)
-		SELECT ${sectionTipo}, ${sectionId}, MAX(id) + 1
-		  FROM matrix_time_machine
-		 WHERE section_tipo = ${sectionTipo} AND section_id = ${sectionId}
-		HAVING MAX(id) IS NOT NULL
-		ON CONFLICT (section_tipo, section_id) DO UPDATE
-		   SET epoch_tm_id = GREATEST(dedalo_ts_record_generation.epoch_tm_id, EXCLUDED.epoch_tm_id),
-		       opened_at   = now()
-		RETURNING epoch_tm_id
-	`) as { epoch_tm_id: number }[];
+	const rows = (await sql.unsafe(
+		`${openEpochsIfRebornSql('VALUES ($1::varchar, $2::integer)')}
+		RETURNING epoch_tm_id`,
+		[sectionTipo, sectionId],
+	)) as { epoch_tm_id: number }[];
 	return rows[0] === undefined ? null : Number(rows[0].epoch_tm_id);
 }

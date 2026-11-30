@@ -106,6 +106,7 @@ import { TM_EXCLUDED_SECTIONS } from '../concepts/section.ts';
 import { dbTimestamp } from '../db/db_timestamp.ts';
 import { MATRIX_JSONB_COLUMNS } from '../db/matrix.ts';
 import { MATRIX_COPY_COLUMNS } from '../db/matrix_write.ts';
+import { openEpochsIfRebornSql, RECORD_GENERATION_TABLE_DDL } from '../db/record_generation.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { safeTld } from '../ontology/data_io.ts';
 import type { HierarchyDataFile } from '../ontology/hierarchy_manifest_format.ts';
@@ -475,7 +476,7 @@ function anonymousResetRefusal(actorId: number | undefined): ImportOutcome | nul
 export const HIERARCHY_IMPORT_SKIPPED_OBLIGATIONS: Readonly<Record<string, string>> = Object.freeze(
 	{
 		time_machine:
-			'the COPY of a vendored file is a data load, not an edit: its rows get no per-row Time Machine history, as for the install seed itself. A RESET is audited: every record its DELETE removes (operator additions and edits included) gets the delete door’s Time Machine row — tipo = section_tipo, lg-nolan, the whole-record image, the acting user — in the same transaction (resetDeleteSql, RCX-240)',
+			'the COPY of a vendored file is a data load, not an edit: its rows get no per-row Time Machine history, as for the install seed itself. A RESET is audited: every record its DELETE removes (operator additions and edits included) gets the delete door’s Time Machine row — tipo = section_tipo, lg-nolan, the whole-record image, the acting user — in the same transaction (resetDeleteSql, RCX-240); a term the COPY re-creates at such an address is a NEW generation (rebornEpochSql opens its epoch in the same transaction), so the deletion event stays in the discarded generation’s history, never the live term’s',
 		rag: 'one COPY lands up to ~10^6 rows; enqueuing them one by one is the RAG reconcile’s job — for a RAG-embedded thesaurus run `bun run src/ai/rag/cli/rag_drain.ts --reconcile <tld>1` (and <tld>2) after an import or reset',
 		observers:
 			'a reset deletes terms outside the delete door, so the observers of a deleted operator-added term are not told — run the observer_mirrors reconcile after a reset (Maintenance › Reconcile, or scripts/observer_reconcile.ts)',
@@ -604,13 +605,20 @@ function unitSessionSql(): string {
  * (unitSessionSql), (reset) the scoped DELETE answering the sections it emptied, each
  * listed file as an inline `\copy … FROM STDIN` (its rows int-clean, its bytes
  * re-hashed — a changed file throws BEFORE its `\.`, so the script can never reach its
- * COMMIT), the counter, `COMMIT`. The COMMIT is the script's LAST line, never psql's
+ * COMMIT), (reset) the re-created terms' generation epochs (rebornEpochSql), the
+ * counter, `COMMIT`. The COMMIT is the script's LAST line, never psql's
  * implicit end-of-input one (`--single-transaction` commits at EOF): a stream that ends
  * early — a failure, a kill — leaves the transaction open, and the server rolls it back
  * when the session goes.
  */
 async function* importScript(
-	statements: { session: string; reset: string | null; copy: string; counter: string },
+	statements: {
+		session: string;
+		reset: string | null;
+		copy: string;
+		epoch: string | null;
+		counter: string;
+	},
 	files: readonly VerifiedSeedFile[],
 ): AsyncGenerator<Uint8Array> {
 	const encoder = new TextEncoder();
@@ -636,6 +644,7 @@ async function* importScript(
 		if (hash.digest('hex') !== file.sha256) throw new SeedFileChanged(file.file);
 		yield encoder.encode('\\.\n');
 	}
+	if (statements.epoch !== null) yield encoder.encode(`${statements.epoch}\n`);
 	yield encoder.encode(`${statements.counter}\nCOMMIT;\n`);
 }
 
@@ -693,6 +702,7 @@ export async function runImportUnit(
 		session: unitSessionSql(),
 		reset: replace ? resetDeleteSql(tld, options.actorId) : null,
 		copy: `\\copy ${HIERARCHY_TABLE} (${MATRIX_COPY_COLUMNS.join(', ')}) FROM STDIN`,
+		epoch: replace ? rebornEpochSql(tld) : null,
 		counter: consolidateCounterSql(tld),
 	};
 	let failure: unknown = null;
@@ -749,6 +759,27 @@ export function resetDeleteSql(tld: string, actorId: number | undefined): string
 		` FROM removed WHERE section_id > 0 AND section_tipo NOT IN (${excluded}) ORDER BY section_tipo, section_id)`,
 		` SELECT DISTINCT '${REMOVED_SECTION_TAG}' || section_tipo FROM removed;`,
 	].join('');
+}
+
+/**
+ * A RESET's REBIRTHS (W8b #1/#2, RCX-240): the reset's DELETE leaves history (its
+ * audit row, and any older history) at every address it empties, and the COPY then
+ * re-creates the vendored terms at those SAME addresses — an explicit-id birth where
+ * a dead record lived. Like every such door (create_record.ts, archive/restore.ts →
+ * openEpochIfReborn) it opens the address's record-generation epoch, in the SAME
+ * transaction, after the COPY: otherwise the live term inherits the dead
+ * generation's history — the delete row lists it as deleted and serves the
+ * discarded pre-reset image as its restore / preview base (frame_as_of.ts
+ * wholeRowIsDelete). ONE set statement over every `<tld>N` row the unit now holds,
+ * with openEpochsIfRebornSql's text (no second spelling); an address with no history
+ * gets no row. The store's DDL first: this psql session cannot call the pool's
+ * ensureRecordGenerationTable. (section_id, section_tipo) is UNIQUE on the table,
+ * so each address comes once.
+ */
+function rebornEpochSql(tld: string): string {
+	return `${RECORD_GENERATION_TABLE_DDL};\n${openEpochsIfRebornSql(
+		`SELECT section_tipo, section_id FROM ${HIERARCHY_TABLE} WHERE section_tipo ~ '^${tld}[0-9]+$'`,
+	)};`;
 }
 
 /** The sections a reset's DELETE reported emptying (REMOVED_SECTION_TAG lines). */
