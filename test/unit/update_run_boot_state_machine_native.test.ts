@@ -499,18 +499,16 @@ describe('RCX-153: the post-listen confirmation is retried until the database an
 	}
 
 	test("server.ts's plan: a confirmed boot runs the publication push, loaded only AFTER the flip, the smoke fact carried", async () => {
-		const loads: string[] = [];
+		const order: string[] = [];
 		const triggered: { smokeBoot: boolean }[] = [];
 		const plan = serverPlan({
 			shutting: { value: false },
 			smokeBoot: false,
 			load: async () => {
-				loads.push('loaded');
+				order.push('loaded');
 				return { triggerPublicationApiPush: (options) => triggered.push(options) };
 			},
 		});
-		expect(loads).toEqual([]); // building the plan loads nothing
-		const order: string[] = [];
 		const outcome = await confirmBootWhenReachable(plan, {
 			probe: async () => true,
 			// the production confirm runs the hook after the sentinel reads confirmed
@@ -521,8 +519,8 @@ describe('RCX-153: the post-listen confirmation is retried until the database an
 		});
 		await Bun.sleep(0);
 		expect(outcome).toBe('settled');
-		expect(order).toEqual(['flipped']);
-		expect(loads).toEqual(['loaded']);
+		// building the plan loaded nothing: the ONE load comes after the flip
+		expect(order).toEqual(['flipped', 'loaded']);
 		expect(triggered).toEqual([{ smokeBoot: false }]);
 	});
 

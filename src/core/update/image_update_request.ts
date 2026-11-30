@@ -252,16 +252,18 @@ async function dataVersionRefusal(seams: ImageRequestSeams): Promise<ImageReques
 		return null;
 	} catch (error) {
 		if (!isDedaloError(error) || error.code !== 'update.refused') throw error;
-		const rule = String((error.coordinates as { rule?: unknown } | undefined)?.rule ?? '');
 		return {
 			ok: false,
-			// the door's rule IS the id (data_version_<state>); an unknown rule is the unknown state
-			reason: DATA_VERSION_REFUSALS.has(rule)
-				? (rule as DataVersionRefusal)
-				: 'data_version_unknown',
+			reason: dataVersionRefusalId(error.coordinates),
 			message: String(error.publicMessage ?? '').replace(/^Error\. /, ''),
 		};
 	}
+}
+
+/** The door's rule IS the id (data_version_<state>); an unknown rule is the unknown state. */
+function dataVersionRefusalId(coordinates: unknown): DataVersionRefusal {
+	const rule = String((coordinates as { rule?: unknown } | undefined)?.rule ?? '');
+	return DATA_VERSION_REFUSALS.has(rule) ? (rule as DataVersionRefusal) : 'data_version_unknown';
 }
 
 /**
