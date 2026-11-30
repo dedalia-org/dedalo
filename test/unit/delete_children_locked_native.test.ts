@@ -86,6 +86,8 @@ describe('the children refusal is decided under the delete’s lock', () => {
 		const outcome = await deleteParent(parentId);
 		expect(outcome.deleted).toEqual([parentId]);
 		expect(outcome.notDeleted).toEqual([]);
+		// the outcome partitions what was asked: one id in, one verdict out
+		expect(outcome.deleted.length + outcome.notDeleted.length).toBe(1);
 	});
 
 	test('a child linked while the delete waits is SEEN: the parent is kept, the link survives', async () => {
@@ -107,6 +109,7 @@ describe('the children refusal is decided under the delete’s lock', () => {
 			const outcome = await pending;
 			expect(outcome.deleted).toEqual([]);
 			expect(outcome.notDeleted).toEqual([parentId]);
+			expect(outcome.deleted.length + outcome.notDeleted.length).toBe(1);
 		} finally {
 			linker.release();
 		}
