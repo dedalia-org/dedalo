@@ -1004,6 +1004,15 @@ Merged since the last release; these ship with the next one.
     finds it
     ([the work system under fapolicyd](./install/publication_host_rhel.md#the-work-system-under-fapolicyd)).
 
+- **Publication host init's last line names the next true step, not First use again**
+
+    Running init again after the panel's **First use**, with every public address answering,
+    still ended *Next step: … press First use*. The last line is now read from the host: First use
+    while no API release was pushed, **Push API releases** when one API is missing, the lines to
+    fix and the command to run again when an address does not answer, and *none on this host*
+    once everything is installed and answers
+    ([the last screen](./install/publication_host_init.md#the-last-screen)).
+
 - **Publication host init checks what only you can install before it asks anything**
 
     On a host without `polkitd`, the guided install of a publication host asked three questions,

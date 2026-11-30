@@ -9,6 +9,7 @@ import { describe, expect, test } from 'bun:test';
 import type { ExecResult, GrantsRequest, PublicProbeRequest } from '../src/provision/exec_contract';
 import type { FinalScreenPorts } from '../src/provision/init/final_screen';
 import {
+	apisState,
 	buildFinalScreen,
 	finalScreenLines,
 	finalScreenParts,
@@ -430,7 +431,9 @@ describe('the last screen', () => {
 		rerun: 'sh /x/install.sh demo',
 	};
 
-	test('everything answers: each address ok, the account read-only, paired, the next step is First use', () => {
+	// C6 (every OS): a run AFTER First use — releases installed, every address [ok] — still ended
+	// "press First use". The next step is read from the host.
+	test('everything answers: each address ok, the account read-only, paired — NOTHING is left on this host (never "press First use" again)', () => {
 		const lines = finalScreenLines(buildFinalScreen(input, ports()));
 		expect(lines[0]).toBe(
 			`The public addresses of ${SITE.domain}, fetched through the web server of this host as a visitor's browser would (the site's name answered by 127.0.0.1, port 443; nothing left this machine):`,
@@ -444,9 +447,29 @@ describe('the last screen', () => {
 		expect(lines).toContain('the MariaDB account web_ro can only read (SELECT): as it should be');
 		expect(lines.at(-2)).toBe("Pairing: this host is paired with the work system as 'demo'.");
 		expect(lines.at(-1)).toBe(
-			"Next step: in the work system, open Maintenance, Publication hosts, find 'demo' and press First use. It pushes the API releases and the media rules to this host and checks it.",
+			"Next step: none on this host. The work system has pushed the API releases (First use is done) and every address above answers. Publish from the work system; its panel (Maintenance, Publication hosts, 'demo') shows the state of this host from now on.",
 		);
 		expect(lines.some((row) => row.includes('[NOT OK]'))).toBe(false);
+		// The parts (what run.ts prints) say the same.
+		expect(finalScreenParts(input, ports()).at(-1)?.at(-1)).toStartWith('Next step: none on this host.');
+	});
+
+	test('the next step follows what is on the host: nothing pushed, one API missing, an address that does not answer', () => {
+		const next = (over: Parameters<typeof ports>[0]) =>
+			finalScreenLines(buildFinalScreen(input, ports(over))).at(-1) as string;
+		// No release pushed yet (a first install's end): First use.
+		expect(next({ installed: [] })).toBe(
+			"Next step: in the work system, open Maintenance, Publication hosts, find 'demo' and press First use. It pushes the API releases and the media rules to this host and checks it.",
+		);
+		// v2 pushed, v1 not: the push, naming what is missing.
+		expect(next({ installed: [LAYOUT.state.apis.v2.current] })).toBe(
+			"Next step: in the work system, open Maintenance, Publication hosts, find 'demo' and press Push API releases: API v1 has no release on this host yet.",
+		);
+		// Installed, one address wrong: fix it, then the literal re-run command.
+		expect(next({ probe: () => ({ code: 0, stdout: '404\ttext/html\t', stderr: '' }) })).toBe(
+			'Next step: fix what is marked NOT OK above (each line says what to do), then run init again to see it fetched: sh /x/install.sh demo',
+		);
+		expect(apisState({ target: null, installed: { v2: true, v1: null }, probed: { rows: [], certificateUntrusted: false } }).state).toBe('unknown');
 	});
 
 	test('the APIs are not installed yet (no release pushed): said exactly so, First use pushes them — NOT fetched, nothing "not ok"', () => {

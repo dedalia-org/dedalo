@@ -354,8 +354,13 @@ The public addresses of museum.org, fetched through the web server of this host 
   1 of 10 fetched addresses do not answer as they should: each says above what to do.
 the MariaDB account web_ro can only read (SELECT): as it should be
 Pairing: this host is paired with the work system as 'museum_org'.
-Next step: in the work system, open Maintenance, Publication hosts, find 'museum_org' and press First use. It pushes the API releases and the media rules to this host and checks it.
+Next step: fix what is marked NOT OK above (each line says what to do), then run init again to see it fetched: sh /home/museum.org/host_agent/deploy/install.sh museum_org
 ```
+
+The last line is the next true step, read from the host at that moment. While no API release
+was pushed it names the panel's **First use**. When one API has a release and another has
+not, it names **Push API releases** and the API that is missing. When every API is installed
+and every address answers, it says `Next step: none on this host`: First use is done.
 
 What is fetched: API v2's health answer, its documentation page, the OpenAPI description, the
 Swagger UI and Scalar pages **and every style sheet and script those two pages load**, and,

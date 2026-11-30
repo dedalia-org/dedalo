@@ -13,7 +13,8 @@
  *      said to be exactly that — its addresses are listed, not fetched, and no line is "wrong";
  *   3. whether the APIs' MariaDB account is really read-only, and whether every database it
  *      must read exists (grants.ts);
- *   4. the pairing state, and the next step: the panel's First use.
+ *   4. the pairing state, and the next TRUE step, read from the host: the panel's First use while
+ *      no release was pushed; nothing on this host once every API is installed and answers.
  *
  * The screen never changes the run's exit code: the install converged; what it says is what the
  * operator does next.
@@ -171,11 +172,60 @@ const CERTIFICATE_LINES: readonly string[] = Object.freeze([
 	'        Install a certificate for the site (for example with certbot) in the vhost. The addresses below were fetched without that check, so their answers still stand.',
 ]);
 
-function pairingLines(state: PairingState, pairName: string): string[] {
+/**
+ * Where the site's APIs stand on this host, READ at the end of the run (their `current` links,
+ * the fetches): what the next step depends on. `unknown`: no site, or the screen could not be built.
+ *   - `not_pushed`: no API this site serves has a release here (a first install's end);
+ *   - `partly_pushed`: one has, another has not;
+ *   - `answering`: every one is installed and every fetched address answers as it should;
+ *   - `not_answering`: every one is installed, an address does not answer.
+ */
+export type ApisState = 'unknown' | 'not_pushed' | 'partly_pushed' | 'answering' | 'not_answering';
+
+export function apisState(
+	screen: Pick<FinalScreen, 'target' | 'installed' | 'probed'>,
+): { readonly state: ApisState; readonly missing: readonly ('v2' | 'v1')[] } {
+	if (screen.target === null) return { state: 'unknown', missing: [] };
+	const served = (['v2', 'v1'] as const).filter((api) => screen.installed[api] !== null);
+	const missing = served.filter((api) => screen.installed[api] !== true);
+	if (missing.length === served.length) return { state: 'not_pushed', missing };
+	if (missing.length > 0) return { state: 'partly_pushed', missing };
+	return {
+		state: screen.probed.rows.every((row) => row.verdict.ok) ? 'answering' : 'not_answering',
+		missing,
+	};
+}
+
+const NO_APIS: ReturnType<typeof apisState> = Object.freeze({ state: 'unknown', missing: [] });
+
+/**
+ * The next TRUE step of a paired host (C6, every OS: a run after First use, all addresses [ok],
+ * still ended "press First use"): read from what is on the host, never assumed.
+ */
+function pairedNextStep(pairName: string, apis: ReturnType<typeof apisState>, rerun: string): string {
+	const panel = `in the work system, open ${PANEL_PLACE}, find '${pairName}'`;
+	switch (apis.state) {
+		case 'answering':
+			return `Next step: none on this host. The work system has pushed the API releases (${FIRST_USE} is done) and every address above answers. Publish from the work system; its panel (${PANEL_PLACE}, '${pairName}') shows the state of this host from now on.`;
+		case 'not_answering':
+			return `Next step: fix what is marked NOT OK above (each line says what to do), then run init again to see it fetched: ${rerun}`;
+		case 'partly_pushed':
+			return `Next step: ${panel} and press Push API releases: ${apis.missing.map((api) => `API ${api}`).join(' and ')} has no release on this host yet.`;
+		default:
+			return `Next step: ${panel} and press ${FIRST_USE}. It pushes the API releases and the media rules to this host and checks it.`;
+	}
+}
+
+function pairingLines(
+	state: PairingState,
+	pairName: string,
+	apis: ReturnType<typeof apisState> = NO_APIS,
+	rerun = '',
+): string[] {
 	if (state === 'paired') {
 		return [
 			`Pairing: this host is paired with the work system as '${pairName}'.`,
-			`Next step: in the work system, open ${PANEL_PLACE}, find '${pairName}' and press ${FIRST_USE}. It pushes the API releases and the media rules to this host and checks it.`,
+			pairedNextStep(pairName, apis, rerun),
 		];
 	}
 	const how =
@@ -216,6 +266,8 @@ export interface FinalScreen {
 	readonly grants: readonly AccountVerdicts[];
 	readonly pairing: PairingState;
 	readonly pairName: string;
+	/** The command that runs init again (named when an address does not answer). */
+	readonly rerun: string;
 }
 
 function apiLines(api: 'v2' | 'v1', screen: FinalScreen): string[] {
@@ -249,7 +301,7 @@ export function finalScreenLines(screen: FinalScreen): string[] {
 	return [
 		...addressLines(screen),
 		...screen.grants.flatMap(accountLines),
-		...pairingLines(screen.pairing, screen.pairName),
+		...pairingLines(screen.pairing, screen.pairName, apisState(screen), screen.rerun),
 	];
 }
 
@@ -313,6 +365,7 @@ export function buildFinalScreen(input: FinalScreenInput, ports: FinalScreenPort
 			grants,
 			pairing,
 			pairName,
+			rerun: input.rerun,
 		};
 	}
 	const target = probeTarget(site.domain, input.vhost);
@@ -337,6 +390,7 @@ export function buildFinalScreen(input: FinalScreenInput, ports: FinalScreenPort
 		grants,
 		pairing,
 		pairName,
+		rerun: input.rerun,
 	};
 }
 
@@ -360,8 +414,14 @@ function part(build: () => string[], missing: (message: string) => string[]): st
  * run.ts prints each part on its own too.
  */
 export function finalScreenParts(input: FinalScreenInput, ports: FinalScreenPorts): string[][] {
+	// What the next step depends on is read with the addresses; when they cannot be built it is unknown.
+	let apis = NO_APIS;
 	const addresses = part(
-		() => addressLines(buildFinalScreen({ ...input, accounts: [] }, ports)),
+		() => {
+			const screen = buildFinalScreen({ ...input, accounts: [] }, ports);
+			apis = apisState(screen);
+			return addressLines(screen);
+		},
 		(message) => [`the public addresses were not fetched: ${message}`],
 	);
 	const grants = input.accounts.map((account) =>
@@ -374,5 +434,5 @@ export function finalScreenParts(input: FinalScreenInput, ports: FinalScreenPort
 				}),
 		),
 	);
-	return [addresses, ...grants, pairingLines(input.pairing, input.pairName)];
+	return [addresses, ...grants, pairingLines(input.pairing, input.pairName, apis, input.rerun)];
 }
