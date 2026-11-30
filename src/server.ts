@@ -136,7 +136,11 @@ import { DEDALO_ENGINE_VERSION, RELEASE_IDENTITY } from './core/update/build_sta
 import { ensureCodeFilesDirAtBoot } from './core/update/code_files_dir.ts';
 import { CODE_RELEASE_URL_PREFIX, serveCodeReleaseRequest } from './core/update/code_serving.ts';
 import { INSTALLED_DIGEST } from './core/update/install_stamp.ts';
-import { bootRunDecision, confirmBootWhenReachable, readBootRun } from './core/update/run/boot.ts';
+import {
+	confirmBootWhenReachable,
+	readBootRun,
+	runBootSchemaPreamble,
+} from './core/update/run/boot.ts';
 import { runFactsOf } from './core/update/run/production.ts';
 
 /**
@@ -1936,75 +1940,66 @@ export async function startServer() {
 	// code phase started CLAIMS this boot — its own schema phase applies the
 	// migrations in release order (ontology first, D-1), and it confirms only on
 	// VERIFIED. Read before the runner it may replace; a smoke boot never reads it.
-	const bootRun = smokeBoot ? null : await readBootRun();
-	if (bootRun !== null) recordUpdateRunFacts(runFactsOf(bootRun.journal));
-	// RCX-069: the data version is classified BEFORE any migration — a database of
-	// an older major (`unreachable`) gets none, nor the search-store backfill.
-	const bootDataVersion = smokeBoot
-		? null
-		: await readDataVersionState(readInstalledDataVersionStrict);
-	// One pure decision (run/boot.ts bootRunDecision, gated) for every branch below.
-	const bootDecision = bootRunDecision(smokeBoot, bootRun, bootDataVersion);
-	if (bootDataVersion?.state === 'unreachable') {
-		await refreshDataVersionState(readInstalledDataVersionStrict);
-		console.error(
-			'[boot] no migration ran and nothing was backfilled: this database was not migrated from its older major (see the line above)',
-		);
-	} else if (bootRun !== null && !bootDecision.bootMigrations) {
-		console.log(
-			bootRun.rollbackOrdered
-				? `[boot] update run ${bootRun.journal.run_id} ordered this tree out (ROLLED_BACK_CODE): no migration runs, nothing is confirmed`
-				: `[boot] update run ${bootRun.journal.run_id} owns this boot: migrations are its schema phase (resumed after listen)`,
-		);
-		await refreshDataVersionState(readInstalledDataVersionStrict);
-	} else if (bootDecision.bootMigrations) {
-		// runBootSchema logs a failed run and continues, then heals the
-		// tm_role column outside any transaction (migrate.ts) — never throws.
-		// Its VERDICT is recorded (U-01): /health turns red on a failed run and
-		// the code-update confirmation below refuses a tree whose schema did
-		// not land. The data version is classified next to it (U-04).
-		const schemaVerdict = await runBootSchema();
-		recordBootSchemaVerdict(schemaVerdict);
-		// A FAILED run is written into a pending update's sentinel NOW, before
-		// the listener: the watchdog must never see a red /health beside a
-		// still-pending sentinel of a moved schema (it would roll back onto it).
-		// Dynamic like the post-listen confirm below: a cold path (a failed run).
-		if (schemaVerdict.state === 'failed') {
-			const { markFailedBootSchema } = await import('./core/update/boot_confirm.ts');
-			await markFailedBootSchema(schemaVerdict);
-		}
-		await refreshDataVersionState(readInstalledDataVersionStrict);
-
-		// Derived search-store self-provisioning (2026-07-21): a database from a
-		// previous beta (no matrix_string_search / matrix_relation_index, or
-		// present-but-empty) heals here — targeted DDL + one-time backfill —
-		// BEFORE serving, since relation searches REQUIRE the index
-		// (requireRelationIndex; the flat-function engine is removed). Healthy
-		// installs pay a few catalog probes. The backfill can take minutes on a
-		// large database — a one-time, loudly-logged boot cost. Failures log and
-		// the server serves anyway (S1-15): searches then fail with the
-		// maintenance remediation, never silently.
-		try {
-			const { ensureSearchStores } = await import('./core/db/db_assets.ts');
-			const ensured = await ensureSearchStores();
-			if (!ensured.healthy) {
-				const { clearSearchStoreCache } = await import('./core/search/search_store.ts');
-				clearSearchStoreCache();
-				const backfilledNote = Object.entries(ensured.backfilled)
-					.map(([store, rows]) => `${store}: ${rows} rows`)
-					.join(', ');
-				console.warn(
-					`[boot] search stores provisioned (ddl: ${ensured.ddlApplied}${backfilledNote !== '' ? `; backfilled ${backfilledNote}` : ''})${ensured.errors.length > 0 ? ` with ${ensured.errors.length} error(s):` : ''}`,
-					...(ensured.errors.length > 0 ? [ensured.errors] : []),
+	// RCX-069 (+ W8 review1 #4): ONE composition (run/boot.ts runBootSchemaPreamble,
+	// gated with spies): the data version is classified BEFORE any migration — a
+	// database of an older major (`unreachable`) gets none, nor the search-store
+	// backfill; then the pure decision (bootRunDecision) drives every branch.
+	const { bootRun, decision: bootDecision } = await runBootSchemaPreamble(smokeBoot, {
+		readRun: () => readBootRun(),
+		recordRun: (run) => recordUpdateRunFacts(runFactsOf(run.journal)),
+		readDataVersion: () => readDataVersionState(readInstalledDataVersionStrict),
+		refreshDataVersion: async () => {
+			await refreshDataVersionState(readInstalledDataVersionStrict);
+		},
+		runMigrations: async () => {
+			// runBootSchema logs a failed run and continues, then heals the
+			// tm_role column outside any transaction (migrate.ts) — never throws.
+			// Its VERDICT is recorded (U-01): /health turns red on a failed run and
+			// the code-update confirmation below refuses a tree whose schema did
+			// not land. The data version is classified next to it (U-04).
+			const schemaVerdict = await runBootSchema();
+			recordBootSchemaVerdict(schemaVerdict);
+			// A FAILED run is written into a pending update's sentinel NOW, before
+			// the listener: the watchdog must never see a red /health beside a
+			// still-pending sentinel of a moved schema (it would roll back onto it).
+			// Dynamic like the post-listen confirm below: a cold path (a failed run).
+			if (schemaVerdict.state === 'failed') {
+				const { markFailedBootSchema } = await import('./core/update/boot_confirm.ts');
+				await markFailedBootSchema(schemaVerdict);
+			}
+		},
+		provisionSearchStores: async () => {
+			// Derived search-store self-provisioning (2026-07-21): a database from a
+			// previous beta (no matrix_string_search / matrix_relation_index, or
+			// present-but-empty) heals here — targeted DDL + one-time backfill —
+			// BEFORE serving, since relation searches REQUIRE the index
+			// (requireRelationIndex; the flat-function engine is removed). Healthy
+			// installs pay a few catalog probes. The backfill can take minutes on a
+			// large database — a one-time, loudly-logged boot cost. Failures log and
+			// the server serves anyway (S1-15): searches then fail with the
+			// maintenance remediation, never silently.
+			try {
+				const { ensureSearchStores } = await import('./core/db/db_assets.ts');
+				const ensured = await ensureSearchStores();
+				if (!ensured.healthy) {
+					const { clearSearchStoreCache } = await import('./core/search/search_store.ts');
+					clearSearchStoreCache();
+					const backfilledNote = Object.entries(ensured.backfilled)
+						.map(([store, rows]) => `${store}: ${rows} rows`)
+						.join(', ');
+					console.warn(
+						`[boot] search stores provisioned (ddl: ${ensured.ddlApplied}${backfilledNote !== '' ? `; backfilled ${backfilledNote}` : ''})${ensured.errors.length > 0 ? ` with ${ensured.errors.length} error(s):` : ''}`,
+						...(ensured.errors.length > 0 ? [ensured.errors] : []),
+					);
+				}
+			} catch (error) {
+				console.error(
+					'[boot] search-store self-provisioning failed (relation searches will refuse with the maintenance remediation):',
+					error,
 				);
 			}
-		} catch (error) {
-			console.error(
-				'[boot] search-store self-provisioning failed (relation searches will refuse with the maintenance remediation):',
-				error,
-			);
-		}
-	}
+		},
+	});
 
 	// PENDING OBLIGATIONS (RCD-24): the high-water mark of the dd1604 Pending
 	// tasks BEFORE the listener binds — every row at or below it is an orphan of

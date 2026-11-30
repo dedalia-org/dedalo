@@ -31,8 +31,10 @@ import { DEDALO_ENGINE_VERSION } from '../../src/core/update/build_stamp.ts';
 import { INSTALLED_DIGEST } from '../../src/core/update/install_stamp.ts';
 import {
 	type BootRun,
+	type BootSchemaSeams,
 	bootRunDecision,
 	readBootRun,
+	runBootSchemaPreamble,
 	settleBootConfirmation,
 } from '../../src/core/update/run/boot.ts';
 import {
@@ -382,3 +384,88 @@ async function bootOnce_facts() {
 	if (run === null) throw new Error('the unclosed restore run must claim the boot');
 	return { run: runFactsOf(run.journal) };
 }
+
+/**
+ * W8 review1 #4 (RCX-069) — THE WIRING, not only the pure decision: the pre-listen
+ * composition server.ts runs (runBootSchemaPreamble) is driven with spy seams. An
+ * older-major database (`unreachable`) must reach NO migration seam and NO backfill
+ * seam, and the data version must be read BEFORE either runs on a reachable one.
+ * Reading the version after the migrations (the review's scenario) is red here.
+ */
+describe('runBootSchemaPreamble: the data version is classified before anything moves (RCX-069)', () => {
+	const V6: DataVersionState = { state: 'unreachable', installed: '6.9.1', code: '7.0.0' };
+
+	function spies(run: BootRun | null, version: DataVersionState) {
+		const calls: string[] = [];
+		const seams: BootSchemaSeams = {
+			readRun: async () => {
+				calls.push('readRun');
+				return run;
+			},
+			recordRun: () => {
+				calls.push('recordRun');
+			},
+			readDataVersion: async () => {
+				calls.push('readDataVersion');
+				return version;
+			},
+			refreshDataVersion: async () => {
+				calls.push('refreshDataVersion');
+			},
+			runMigrations: async () => {
+				calls.push('runMigrations');
+			},
+			provisionSearchStores: async () => {
+				calls.push('provisionSearchStores');
+			},
+		};
+		return { calls, seams };
+	}
+
+	test('a v6 (unreachable) database, no run: no migration, no backfill — the version is only refreshed', async () => {
+		const { calls, seams } = spies(null, V6);
+		const errors = spyOn(console, 'error').mockImplementation(() => {});
+		try {
+			const out = await runBootSchemaPreamble(false, seams);
+			expect(out.decision.bootMigrations).toBe(false);
+			expect(out.dataVersion).toEqual(V6);
+		} finally {
+			errors.mockRestore();
+		}
+		expect(calls).toEqual(['readRun', 'readDataVersion', 'refreshDataVersion']);
+	});
+
+	test('a v6 (unreachable) database under a run in flight that does not own the boot: still nothing moves', async () => {
+		const { run } = await bootRunOf(runAt(1));
+		expect(run?.ownsBoot).toBe(false);
+		// control: the same run on a reachable database DOES migrate
+		expect(bootRunDecision(false, run, OK_VERSION).bootMigrations).toBe(true);
+		const { calls, seams } = spies(run, V6);
+		const errors = spyOn(console, 'error').mockImplementation(() => {});
+		try {
+			await runBootSchemaPreamble(false, seams);
+		} finally {
+			errors.mockRestore();
+		}
+		expect(calls).not.toContain('runMigrations');
+		expect(calls).not.toContain('provisionSearchStores');
+	});
+
+	test('control: a reachable database is classified FIRST, then migrated, refreshed, backfilled', async () => {
+		const { calls, seams } = spies(null, OK_VERSION);
+		await runBootSchemaPreamble(false, seams);
+		expect(calls).toEqual([
+			'readRun',
+			'readDataVersion',
+			'runMigrations',
+			'refreshDataVersion',
+			'provisionSearchStores',
+		]);
+	});
+
+	test('a smoke boot reads nothing and moves nothing', async () => {
+		const { calls, seams } = spies(null, OK_VERSION);
+		await runBootSchemaPreamble(true, seams);
+		expect(calls).toEqual([]);
+	});
+});

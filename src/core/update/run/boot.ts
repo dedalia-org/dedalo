@@ -15,8 +15,8 @@
 
 import type { BootSchemaVerdict } from '../../../../install/db/migrate.ts';
 import { sql } from '../../db/postgres.ts';
-import type { DataVersionState } from '../boot_state.ts';
 import { confirmBootedCodeUpdate } from '../boot_confirm.ts';
+import type { DataVersionState } from '../boot_state.ts';
 import { DEDALO_ENGINE_VERSION } from '../build_stamp.ts';
 import { INSTALLED_DIGEST } from '../install_stamp.ts';
 import { resumeUpdateRun, runsTargetTree } from './executor.ts';
@@ -168,6 +168,69 @@ export function bootRunDecision(
 		confirmSentinel: !inFlight,
 		confirmNeedsRestore: bootRun === null,
 	};
+}
+
+/**
+ * The PRE-LISTEN schema seams (W8 review1 #4, RCX-069). server.ts supplies the
+ * production closures (boot_state readers, runBootSchema + its verdict, the
+ * search-store self-provisioning); the boot gate supplies spies — so the ORDER
+ * of the composition below is measured, not only the pure decision.
+ */
+export interface BootSchemaSeams {
+	/** The run in flight (production: readBootRun). */
+	readRun: () => Promise<BootRun | null>;
+	/** Called with the run read, when there is one (production: recordUpdateRunFacts). */
+	recordRun: (run: BootRun) => void;
+	/** Classify the installed data version — read BEFORE any migration (RCX-069). */
+	readDataVersion: () => Promise<DataVersionState>;
+	/** Re-read the data version into the state /health reports. */
+	refreshDataVersion: () => Promise<void>;
+	/** The boot schema migrations (production: runBootSchema + its recorded verdict). */
+	runMigrations: () => Promise<void>;
+	/** The derived search-store self-provisioning (DDL + one-time backfill). */
+	provisionSearchStores: () => Promise<void>;
+}
+
+/** What the pre-listen preamble decided, carried to the rest of the boot. */
+export interface BootSchemaPreamble {
+	bootRun: BootRun | null;
+	dataVersion: DataVersionState | null;
+	decision: BootRunDecision;
+}
+
+/**
+ * THE PRE-LISTEN PREAMBLE, one composition: read the run in flight, classify the
+ * data version BEFORE anything moves the schema (RCX-069), decide (pure
+ * bootRunDecision), then migrate + backfill only when decided. A database of an
+ * older major (`unreachable`) gets no migration and no backfill; a run that owns
+ * the boot gets neither either (its own schema phase applies them post-listen).
+ */
+export async function runBootSchemaPreamble(
+	smokeBoot: boolean,
+	seams: BootSchemaSeams,
+): Promise<BootSchemaPreamble> {
+	const bootRun = smokeBoot ? null : await seams.readRun();
+	if (bootRun !== null) seams.recordRun(bootRun);
+	const dataVersion = smokeBoot ? null : await seams.readDataVersion();
+	const decision = bootRunDecision(smokeBoot, bootRun, dataVersion);
+	if (dataVersion?.state === 'unreachable') {
+		await seams.refreshDataVersion();
+		console.error(
+			'[boot] no migration ran and nothing was backfilled: this database was not migrated from its older major (see the line above)',
+		);
+	} else if (bootRun !== null && !decision.bootMigrations) {
+		console.log(
+			bootRun.rollbackOrdered
+				? `[boot] update run ${bootRun.journal.run_id} ordered this tree out (ROLLED_BACK_CODE): no migration runs, nothing is confirmed`
+				: `[boot] update run ${bootRun.journal.run_id} owns this boot: migrations are its schema phase (resumed after listen)`,
+		);
+		await seams.refreshDataVersion();
+	} else if (decision.bootMigrations) {
+		await seams.runMigrations();
+		await seams.refreshDataVersion();
+		await seams.provisionSearchStores();
+	}
+	return { bootRun, dataVersion, decision };
 }
 
 /**
