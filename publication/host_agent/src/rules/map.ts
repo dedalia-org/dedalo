@@ -4,9 +4,11 @@
  * The engine pushes its buildNginxMap() text. This agent never writes the file nginx loads:
  *   1. refuses before any write (server, NGINX_MAP_MODE, hash, size, NUL, stamp, the map
  *      grammar of ./directives.ts parseNginxMap, and EXACTLY one envelope);
- *   2. writes its own `contrib/<instance>.json` atomically (`.<instance>.json.tmp` in the sticky
- *      contrib directory, then rename; a file of that name owned by another uid is
- *      `map_contribution_foreign`);
+ *   2. writes its own `contrib/<instance>.json` atomically (a temp of an unpredictable name,
+ *      `.<instance>.json.<random>.tmp`, in the sticky contrib directory, O_EXCL, then rename;
+ *      a contribution file of that name owned by another uid is `map_contribution_foreign`).
+ *      RCX-265: the temp name was fixed, so a sibling agent that created it first made every
+ *      later write of this instance fail forever (the sticky bit forbids removing it);
  *   3. `systemctl start dedalo-pubhost-map.service` (its one polkit pair, no argument): root's
  *      oneshot (./host_map_main.ts) re-validates every contribution, renders and installs the
  *      host file under the host web lock, and records `result.json`;
@@ -21,6 +23,7 @@
  * Machine fields only on the wire (reasons, hashes, counts); renderer output stays in root's journal.
  */
 
+import { randomBytes } from 'node:crypto';
 import { closeSync, constants, fsyncSync, openSync, readFileSync, renameSync, rmSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { type AuditOutcome, audit } from '../audit';
@@ -118,7 +121,6 @@ export function mapPaths(deps: RulesDeps = rulesDeps(), instance: string = deps.
     dir: deps.nginxMapDir,
     contribDir,
     own: join(contribDir, `${instance}.json`),
-    temp: join(contribDir, `.${instance}.json.tmp`),
     live: join(deps.nginxMapDir, HOST_MAP_FILE),
     pending: join(deps.nginxMapDir, `${HOST_MAP_FILE}.reload-pending`),
     result: join(deps.nginxMapDir, HOST_MAP_RESULT_FILE),
@@ -136,22 +138,24 @@ function writeContribution(deps: RulesDeps, contribution: MapContribution): Refu
         "root's next 'provision apply' sweeps it",
     );
   }
-  const temp = deps.lstat(paths.temp);
-  if (temp !== null && temp.uid !== deps.uid) {
-    return conflict('map_contribution_foreign', `the contribution temp file for '${deps.instance}' is not this agent's`);
-  }
   const body = Buffer.from(`${JSON.stringify(contribution)}\n`, 'utf8');
   if (body.length > MAX_CONTRIBUTION_BYTES) return refused('map_refused', 'the contribution exceeds its size bound');
-  rmSync(paths.temp, { force: true });
-  const fd = openSync(paths.temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o640);
+  // unpredictable, O_EXCL: no sibling can hold this name in advance (RCX-265); root skips dot names
+  const temp = join(paths.contribDir, `.${deps.instance}.json.${randomBytes(8).toString('hex')}.tmp`);
+  const fd = openSync(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o640);
   try {
-    let offset = 0;
-    while (offset < body.length) offset += writeSync(fd, body, offset, body.length - offset);
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
+    try {
+      let offset = 0;
+      while (offset < body.length) offset += writeSync(fd, body, offset, body.length - offset);
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    renameSync(temp, paths.own);
+  } catch (error) {
+    rmSync(temp, { force: true });
+    throw error;
   }
-  renameSync(paths.temp, paths.own);
   return null;
 }
 

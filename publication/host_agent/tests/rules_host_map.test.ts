@@ -320,6 +320,30 @@ describe('refusals', () => {
     expect(plan.kind === 'render' && plan.kept).toEqual([]);
   });
 
+  test("RCX-265: a sibling's dotfiles and foreign names never use up the cap — a real contribution behind 600 of them is kept", () => {
+    const junk = [
+      ...Array.from({ length: 300 }, (_, i) => ({
+        name: `.a${String(i).padStart(4, '0')}`,
+        facts: { type: 'file' as const, uid: UID.alpha, size: 1 },
+      })),
+      ...Array.from({ length: 300 }, (_, i) => ({
+        name: `a${String(i).padStart(4, '0')}.json`,
+        facts: { type: 'file' as const, uid: UID.alpha, size: 1 },
+      })),
+    ];
+    const beta = { name: 'beta.json', facts: { type: 'file' as const, uid: UID.beta, size: 10 }, json: contribution('beta') };
+    const plan = planHostMap({
+      entries: [...junk, beta],
+      identities: { alpha: UID.alpha, beta: UID.beta },
+      bindings: {},
+      previous: null,
+    });
+    expect(plan.kind).toBe('render');
+    expect(plan.kind === 'render' && plan.kept.map(entry => entry.instance)).toEqual(['beta']);
+    // the 300 undeclared names are refused (counted), the dotfiles skipped
+    expect(plan.kind === 'render' && plan.invalid).toBe(300);
+  });
+
   test('a rebind is refused and the BOUND envelope keeps being served', async () => {
     plant('alpha', contribution('alpha', ENV_A, H1), UID.alpha);
     await runHostMap(deps());

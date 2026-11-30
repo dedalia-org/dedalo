@@ -49,7 +49,7 @@ export const HOST_MAP_CONTRIB_DIR = 'contrib';
 export const IDENTITIES_FILE = 'identities.json';
 /** The largest contribution file root reads (and an agent writes). */
 export const MAX_CONTRIBUTION_BYTES = 64 * 1024;
-/** Directory entries examined per render; the rest are counted invalid unread. */
+/** Owner-valid contributions read per render (RCX-265: skipped/foreign entries never count); the rest are counted invalid unread. */
 export const CONTRIB_SCAN_CAP = 256;
 const HOST_HASH_DOMAIN = 'dedalo-host-map\n';
 
@@ -355,17 +355,23 @@ export function planHostMap(input: {
   const accepted: MapContribution[] = [];
   let seed: MapContribution | null = null;
   const sorted = [...input.entries].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-  for (const [index, entry] of sorted.entries()) {
-    if (index >= CONTRIB_SCAN_CAP) {
-      invalid++;
-      continue;
-    }
+  // RCX-265: the cap bounds the contributions READ, so it counts only entries that passed the
+  // name/owner judgement (at most one per declared instance, plus the seed). Counting every
+  // entry let one agent plant 256 dotfiles or foreign names that sorted first and pushed every
+  // sibling's real contribution past the cap.
+  let read = 0;
+  for (const entry of sorted) {
     const owner = ownerProblem(entry, input.identities);
     if (owner === 'skip') continue;
     if (owner !== null) {
       reject(entry.name, owner);
       continue;
     }
+    if (read >= CONTRIB_SCAN_CAP) {
+      invalid++;
+      continue;
+    }
+    read++;
     const stem = entry.name.slice(0, -'.json'.length);
     const verdict = judgeContribution(entry.json, stem);
     if (!verdict.ok && verdict.newer) {

@@ -366,20 +366,25 @@ describe('applyMap — refusals before any write', () => {
     expect(existsSync(OWN)).toBe(false);
   });
 
-  test('a contribution file of our name owned by another uid (or a temp) is map_contribution_foreign, never touched', async () => {
+  test('a contribution file of our name owned by another uid is map_contribution_foreign, never touched', async () => {
     writeFileSync(OWN, 'squatted');
     uids.set(OWN, ME + 7);
     const error = await caught(map());
     expect(error.status).toBe(409);
     expect(error.extensions).toEqual({ reason: 'map_contribution_foreign' });
     expect(readFileSync(OWN, 'utf8')).toBe('squatted');
-    rmSync(OWN);
-    const temp = join(CONTRIB, `.${config.INSTANCE}.json.tmp`);
-    writeFileSync(temp, 'x');
-    uids.set(temp, ME + 7);
-    expect((await caught(map())).extensions).toEqual({ reason: 'map_contribution_foreign' });
     expect(starts).toBe(0);
-    expect(await audits()).toEqual(['refused:map_contribution_foreign', 'refused:map_contribution_foreign']);
+    expect(await audits()).toEqual(['refused:map_contribution_foreign']);
+  });
+
+  test("RCX-265: a sibling's squat of our old fixed temp name no longer blocks the write; it is never touched and no temp is left", async () => {
+    const squat = join(CONTRIB, `.${config.INSTANCE}.json.tmp`);
+    writeFileSync(squat, 'x');
+    uids.set(squat, ME + 7);
+    await map();
+    expect(existsSync(OWN)).toBe(true);
+    expect(readFileSync(squat, 'utf8')).toBe('x');
+    expect(readdirSync(CONTRIB).filter(name => name.startsWith('.')).sort()).toEqual([`.${config.INSTANCE}.json.tmp`]);
   });
 });
 
