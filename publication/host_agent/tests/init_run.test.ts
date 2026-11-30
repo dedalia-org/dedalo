@@ -1562,6 +1562,60 @@ describe('case 18: hardened hosts', () => {
     expect(start).toBeGreaterThan(load);
   });
 
+  // Review 5efca2cddb..1f2927897d #1/#5: the run-level wiring of the C8 S4 F1 fix (bun.install's
+  // fapolicyd port, bunAdmitDoor) had no gate — only its leaves were driven, with a faked door.
+  // Here the fake daemon DENIES any Bun no rule it has read admits, as RHEL 10.2's defaults do.
+  describe('bun.install under a running fapolicyd that denies an unadmitted Bun (C8 S4 F1)', () => {
+    const INIT_RULES = '/etc/fapolicyd/rules.d/40-dedalo-pubhost-init-test.rules';
+    function denying(active: boolean): World {
+      const w = makeWorld();
+      withFapolicyd(w);
+      w.host.fapolicydDeniesUnadmitted = true;
+      w.host.entries.delete(w.layout.bunBin); // no Bun installed yet: bun.install runs
+      useOperator(w);
+      w.host.fapolicydDaemon.active = active;
+      return w;
+    }
+
+    test('converges: the init rule file is written and READ (try-restart) before the extracted Bun first runs, and names dirname(bun_bin) execute-only', async () => {
+      const w = denying(true);
+      // What the daemon had READ of the init rule file when the extracted Bun first ran.
+      let atRestart: string | undefined;
+      const exec = w.world.exec;
+      (w.world as { exec: InitWorld['exec'] }).exec = new Proxy(exec, {
+        get(target, name: string) {
+          const value = Reflect.get(target, name);
+          if (name !== 'bunVersion') return typeof value === 'function' ? value.bind(target) : value;
+          return (bin: string) => {
+            if (bin.endsWith('/bun_extract/bun')) atRestart ??= w.host.fapolicydDaemon.loaded.get(INIT_RULES);
+            return (value as (bin: string) => ExecResult).call(target, bin);
+          };
+        },
+      });
+      expect(await init(w, firstRun(w))).toBe(EXIT.OK);
+      const calls = w.host.calls;
+      const unzip = calls.findIndex(call => call.startsWith('unzip '));
+      const restart = calls.indexOf('systemctl try-restart fapolicyd');
+      const extractRun = calls.findIndex(call => call.startsWith('bun --version ') && call.endsWith('/bun_extract/bun'));
+      expect(unzip).toBeGreaterThan(-1);
+      expect(restart).toBeGreaterThan(unzip);
+      expect(extractRun).toBeGreaterThan(restart);
+      const allows = (atRestart ?? '').split('\n').filter(line => line.startsWith('allow '));
+      const binDir = `${dirname(w.layout.bunBin)}/`;
+      expect(allows).toContain(`allow perm=execute all : dir=${binDir}`);
+      expect(allows.some(line => line.startsWith(`allow perm=open dir=${binDir}`))).toBe(false);
+      expect(calls).toContain(`bun --version ${w.layout.bunBin}`);
+    });
+
+    test('control: fapolicyd installed but not running at the step — no init rule written by the step, no restart', async () => {
+      const w = denying(false);
+      expect(await init(w, firstRun(w))).toBe(EXIT.OK);
+      expect(w.host.calls.some(call => call.startsWith('bun --version ') && call.endsWith('/bun_extract/bun'))).toBe(true); // bun.install ran
+      expect(w.host.calls).not.toContain('systemctl try-restart fapolicyd');
+      expect(w.host.calls.filter(call => call.includes(INIT_RULES) && !call.startsWith('remove'))).toEqual([]);
+    });
+  });
+
   test('new agent code on a fapolicyd host: the rule names the DIRECTORY, so the new code runs with nothing rewritten and nothing loaded (it took a rewrite of every hash before: "EPERM reading …/src/index.ts", measured RHEL 10.2)', async () => {
     const w = makeWorld();
     withFapolicyd(w);

@@ -476,6 +476,23 @@ export class FakeHost implements ProvisionIo {
   /** The daemon fapolicydExec talks to: running or not, the rule files it read at its last load, and its group's gid (null = no such group). */
   readonly fapolicydDaemon: { active: boolean; loaded: Map<string, string>; gid: number | null } = { active: true, loaded: new Map(), gid: 973 };
 
+  /**
+   * fapolicyd's 90-deny-execute, modelled for the Bun (C8 S4 F1, RHEL 10.2 defaults): when set and
+   * the daemon runs, `bun --version <bin>` is denied (exit 127, the loader's own words) unless a
+   * rule file the daemon has READ (a load or a restart, never a file merely written) has an
+   * `allow perm=execute all : dir=<d>/` line over <bin>. Opt-in: the other cases model no denial.
+   */
+  fapolicydDeniesUnadmitted = false;
+
+  private fapolicydAdmits(bin: string): boolean {
+    return [...this.fapolicydDaemon.loaded.values()].some(body =>
+      body.split('\n').some(line => {
+        const dir = /^allow perm=execute all : dir=(\/.*\/)$/.exec(line)?.[1];
+        return dir !== undefined && bin.startsWith(dir);
+      }),
+    );
+  }
+
   /** The daemon reads every rules.d file of this tree (a load, or a restart of a running daemon). */
   private fapolicydRead(call: string): ExecResult {
     const result = this.command(call);
@@ -929,6 +946,9 @@ export class FakeInitHost extends FakeHost implements InitIo {
       unzipBun: (zip, asset, dest) => this.command(`unzip ${zip} ${asset} ${dest}`),
       bunVersion: bin => {
         this.calls.push(`bun --version ${bin}`);
+        if (this.fapolicydDeniesUnadmitted && this.fapolicydDaemon.active && !this.fapolicydAdmits(bin)) {
+          return { code: 127, stdout: '', stderr: `${bin}: error while loading shared libraries: libc.so.6: cannot open shared object file: Operation not permitted` };
+        }
         const version = this.entries.get(bin)?.type === 'file' ? this.bunVersions.get(bin) : undefined;
         return version === undefined ? { code: 1, stdout: '', stderr: 'no bun' } : { code: 0, stdout: `${version}\n`, stderr: '' };
       },
