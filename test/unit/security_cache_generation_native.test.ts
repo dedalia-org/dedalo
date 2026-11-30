@@ -24,17 +24,30 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { parse } from '@babel/parser';
 import { Glob } from 'bun';
 import { seedProcessEnv, unsetProcessEnv } from '../../src/config/env.ts';
 import { isInTransaction, withTransaction } from '../../src/core/db/postgres.ts';
-import { createDataCache as plantAliasedCache } from '../../src/core/ontology/cache_factory.ts';
-import { type CacheOrigin, listCacheOrigins } from '../../src/core/ontology/cache_origins.ts';
-import { fireSaveEvent } from '../../src/core/section_record/save_event.ts';
+import {
+	type CacheOrigin,
+	forgetCacheOrigin,
+	listCacheOrigins,
+	MAX_CACHE_ORIGINS,
+	recordCacheOrigin,
+	stackFrames,
+	stackSourceModules,
+} from '../../src/core/ontology/cache_origins.ts';
+import {
+	fireSaveEvent,
+	registerSectionDataListener as plantListener,
+	unregisterSectionDataListener as unplantListener,
+} from '../../src/core/section_record/save_event.ts';
 import '../../src/core/security/filter_records.ts';
 import '../../src/core/security/permissions.ts';
 import { listSecurityCaches, type SecurityCache } from '../../src/core/security/security_cache.ts';
 import '../../src/core/tools/registry.ts';
-import { plantWrappedCache } from '../helpers/cache_wrapper_plant.ts';
+import { type AstNode, nameOf, walkAst } from '../helpers/ast_walk.ts';
+import { plantWrappedListener } from '../helpers/cache_census_plants.ts';
 
 /** A key no production read uses: a user id no record holds, or the registry key. */
 function scratchKeyOf(cache: SecurityCache<unknown, unknown>): unknown {
@@ -157,17 +170,38 @@ describe('a load run inside an open transaction is never memoized (S1-14 rule)',
 });
 
 /**
- * THE CENSUS (W4 review #4; review 2 #4): every cache built in the authorization
- * modules is a SecurityCache, or a NAMED exemption with its reason — derived at
- * RUNTIME. Each invalidation-channel registration records the source modules on
- * its stack (core/ontology/cache_origins.ts), so an aliased import, a wrapper in
- * another module or a direct channel registration is attributed to the module
- * that built it. Every in-scope module is LOADED here first. The source regex
- * survives only as a floor (the migrated SecurityCache sites exist at all).
+ * THE CENSUS (W4 review #4; review 2 #4; review 3 #1-#7): every cache built in
+ * the authorization modules is a SecurityCache, or a NAMED exemption with its
+ * reason. Two halves, each covering what the other cannot see:
+ *
+ * - RUNTIME (core/ontology/cache_origins.ts): each invalidation-channel
+ *   registration records its repo source frames and its CALL SITE, so an
+ *   aliased import, a wrapper in another module or a direct channel
+ *   registration is attributed to the module that built it. Every in-scope
+ *   module is LOADED here first. A SecurityCache is an origin whose call site
+ *   is THE one factory site in security_cache.ts — never "any stack through
+ *   that module" — and their number EQUALS listSecurityCaches().length.
+ * - SOURCE (babel AST, aliases and namespace imports resolved): every call of
+ *   a raw factory or channel in a scope module must have RUN — a recorded
+ *   origin whose call site is that call — or be a named exemption. A cache
+ *   built lazily (on first call) never ran under an import, so it is NAMED here.
+ *
+ * Honest limit: a raw cache built lazily through a wrapper defined OUTSIDE the
+ * scope (the scope module calls `makeCache()`, not a factory) is in neither
+ * half; module_state_tripwire owns module-level state.
  */
 const REPO_ROOT = join(import.meta.dir, '..', '..');
+const SELF = 'test/unit/security_cache_generation_native.test.ts';
+const PLANTS = 'test/helpers/cache_census_plants.ts';
 const CENSUS_SCOPE = ['src/core/security/**/*.ts', 'src/core/tools/registry.ts'];
 const SECURITY_CACHE_MODULE = 'src/core/security/security_cache.ts';
+/** The raw factories and the two invalidation channels — what builds an invalidated cache. */
+const RAW_FACTORIES: ReadonlySet<string> = new Set([
+	'createDataCache',
+	'createOntologyCache',
+	'registerSectionDataListener',
+	'registerOntologyCacheClearer',
+]);
 /** In-scope module → how many raw (non-SecurityCache) caches it may build, and why. */
 const RAW_CACHE_EXEMPTIONS: Readonly<Record<string, { count: number; reason: string }>> = {
 	'src/core/security/permissions.ts': {
@@ -176,6 +210,14 @@ const RAW_CACHE_EXEMPTIONS: Readonly<Record<string, { count: number; reason: str
 			"tmNoteFactsCache — a PROMISE cache: the entry is stored before the load's first await, so a save-event clear mid-read evicts it (no refill after the clear); a read inside an open transaction is served and not stored (tmNoteFacts). Bounded by TM_NOTE_FACTS_MAX_ENTRIES (tm_note_facts_cache_bound_native).",
 	},
 };
+/** `module:firstLine` of a raw factory call that may legitimately not run at load, and why. Empty. */
+const NOT_RUN_AT_LOAD_EXEMPTIONS: Readonly<Record<string, string>> = {};
+
+interface SourceSite {
+	module: string;
+	firstLine: number;
+	lastLine: number;
+}
 
 function scopeFiles(): string[] {
 	const files: string[] = [];
@@ -185,20 +227,83 @@ function scopeFiles(): string[] {
 	return files.sort();
 }
 
+/** Local names bound to a raw factory (aliases resolved) and namespace import names. */
+function factoryBindings(program: AstNode): { names: Set<string>; namespaces: Set<string> } {
+	const names = new Set<string>();
+	const namespaces = new Set<string>();
+	for (const statement of program.body as AstNode[]) {
+		if (statement.type !== 'ImportDeclaration') continue;
+		for (const specifier of statement.specifiers as AstNode[]) {
+			const local = nameOf(specifier.local);
+			if (specifier.type === 'ImportNamespaceSpecifier') namespaces.add(local);
+			else if (
+				specifier.type === 'ImportSpecifier' &&
+				RAW_FACTORIES.has(nameOf(specifier.imported))
+			)
+				names.add(local);
+		}
+	}
+	return { names, namespaces };
+}
+
+function isFactoryCallee(callee: AstNode, bindings: ReturnType<typeof factoryBindings>): boolean {
+	if (callee.type === 'Identifier') return bindings.names.has(nameOf(callee));
+	return (
+		callee.type === 'MemberExpression' &&
+		(callee.object as AstNode).type === 'Identifier' &&
+		bindings.namespaces.has(nameOf(callee.object)) &&
+		RAW_FACTORIES.has(nameOf(callee.property))
+	);
+}
+
+/** Every raw factory / channel CALL in a module (source, comments excluded by the parser). */
+function rawFactorySites(module: string): SourceSite[] {
+	const program = parse(readFileSync(join(REPO_ROOT, module), 'utf8'), {
+		sourceType: 'module',
+		plugins: ['typescript', 'decorators-legacy'],
+	}).program as unknown as AstNode;
+	const bindings = factoryBindings(program);
+	const sites: SourceSite[] = [];
+	walkAst(program, [], (node) => {
+		if (node.type !== 'CallExpression' || !isFactoryCallee(node.callee as AstNode, bindings))
+			return;
+		const loc = node.loc as { start: { line: number }; end: { line: number } };
+		sites.push({ module, firstLine: loc.start.line, lastLine: loc.end.line });
+	});
+	return sites;
+}
+
+const ranAt = (origin: CacheOrigin, site: SourceSite) =>
+	origin.caller !== null &&
+	origin.caller.module === site.module &&
+	origin.caller.line >= site.firstLine &&
+	origin.caller.line <= site.lastLine;
+
+/** Source sites no recorded registration came from: they never ran. */
+function sitesNeverRun(sites: readonly SourceSite[], origins: readonly CacheOrigin[]): string[] {
+	return sites
+		.filter((site) => !origins.some((origin) => ranAt(origin, site)))
+		.map((site) => `${site.module}:${site.firstLine}`);
+}
+
+/** THE one factory site of the SecurityCache primitive (asserted single below). */
+const securityCacheSite = () => rawFactorySites(SECURITY_CACHE_MODULE)[0] as SourceSite;
+
 /**
  * The raw caches per building module: an origin whose stack reaches an in-scope
- * module and was NOT built by the SecurityCache primitive, attributed to the
- * OUTERMOST in-scope module on its stack (the one whose load built it).
+ * module and whose call site is NOT the SecurityCache primitive's factory call,
+ * attributed to the OUTERMOST in-scope module on its stack (the one whose load
+ * built it).
  */
 function rawCachesByModule(
 	origins: readonly CacheOrigin[],
 	inScope: (module: string) => boolean,
 ): Record<string, number> {
+	const primitive = securityCacheSite();
 	const counts: Record<string, number> = {};
 	for (const origin of origins) {
-		if (origin.modules.includes(SECURITY_CACHE_MODULE)) continue;
-		const builders = origin.modules.filter(inScope);
-		const builder = builders.at(-1);
+		if (ranAt(origin, primitive)) continue;
+		const builder = origin.modules.filter(inScope).at(-1);
 		if (builder === undefined) continue;
 		counts[builder] = (counts[builder] ?? 0) + 1;
 	}
@@ -211,18 +316,17 @@ function offenders(counts: Record<string, number>): string[] {
 		.map(([module, count]) => `${module}: ${count} raw cache(s)`);
 }
 
-describe('the security-cache census (runtime, by building module)', () => {
-	test('every in-scope module loaded; every raw cache is a named exemption, exactly', async () => {
-		const files = scopeFiles();
-		expect(files.length).toBeGreaterThan(20); // FLOOR: the scope was walked
-		for (const file of files) await import(join(REPO_ROOT, file));
-		const inScope = (module: string) => files.includes(module);
-		const origins = listCacheOrigins();
-		// FLOOR: the registry saw the migrated SecurityCaches being built.
-		expect(
-			origins.filter((origin) => origin.modules.includes(SECURITY_CACHE_MODULE)).length,
-		).toBeGreaterThanOrEqual(7);
-		const counts = rawCachesByModule(origins, inScope);
+async function loadScope(): Promise<string[]> {
+	const files = scopeFiles();
+	expect(files.length).toBeGreaterThan(20); // FLOOR: the scope was walked
+	for (const file of files) await import(join(REPO_ROOT, file));
+	return files;
+}
+
+describe('the security-cache census (runtime origins + source sites)', () => {
+	test('runtime: every raw cache built in scope is a named exemption, exactly', async () => {
+		const files = await loadScope();
+		const counts = rawCachesByModule(listCacheOrigins(), (module) => files.includes(module));
 		expect(offenders(counts)).toEqual([]);
 		// no stale exemption: each exempted module still builds its raw cache(s)
 		expect(
@@ -230,27 +334,116 @@ describe('the security-cache census (runtime, by building module)', () => {
 		).toEqual([]);
 	});
 
-	test('source floor: the SecurityCache call sites exist (≥7)', () => {
-		let sites = 0;
-		for (const file of scopeFiles()) {
-			const code = readFileSync(join(REPO_ROOT, file), 'utf8');
-			sites += [...code.matchAll(/\bcreateSecurityCache\s*</g)].length;
-		}
-		expect(sites).toBeGreaterThanOrEqual(7);
+	test('the SecurityCache primitive: ONE factory site, its origins EQUAL the registry (≥7)', async () => {
+		await loadScope();
+		expect(rawFactorySites(SECURITY_CACHE_MODULE)).toHaveLength(1);
+		const primitive = securityCacheSite();
+		const built = listCacheOrigins().filter((origin) => ranAt(origin, primitive)).length;
+		expect(built).toBe(listSecurityCaches().length);
+		expect(built).toBeGreaterThanOrEqual(7);
 	});
 
-	test('controls: an ALIASED factory and a WRAPPER in another module are both attributed here', () => {
+	test('source: every raw factory call in scope RAN at load, or is a named exemption', async () => {
+		const files = await loadScope();
+		const sites = files.flatMap(rawFactorySites);
+		// FLOOR: the primitive's site and the exempted permissions.ts cache at least
+		expect(sites.length).toBeGreaterThanOrEqual(2);
+		const neverRun = sitesNeverRun(sites, listCacheOrigins());
+		expect(neverRun.filter((site) => NOT_RUN_AT_LOAD_EXEMPTIONS[site] === undefined)).toEqual([]);
+		expect(
+			Object.keys(NOT_RUN_AT_LOAD_EXEMPTIONS).filter((site) => !neverRun.includes(site)),
+		).toEqual([]);
+	});
+
+	test('the registry is not full (a full one may be incomplete)', async () => {
+		await loadScope();
+		expect(listCacheOrigins().length).toBeLessThan(MAX_CACHE_ORIGINS / 2);
+	});
+});
+
+describe('census controls (planted, then removed)', () => {
+	test('a LAZY raw cache (aliased factory, built on first call) is NAMED by the source half', async () => {
+		await import(join(REPO_ROOT, PLANTS));
+		const lazySite = rawFactorySites(PLANTS).find((site) =>
+			readFileSync(join(REPO_ROOT, PLANTS), 'utf8')
+				.split('\n')
+				[site.firstLine - 1]?.includes('buildEvictingMap'),
+		) as SourceSite;
+		expect(lazySite).toBeDefined();
+		// the runtime half alone is blind to it…
+		expect(listCacheOrigins().some((origin) => ranAt(origin, lazySite))).toBe(false);
+		// …the source half names it
+		expect(sitesNeverRun([lazySite], listCacheOrigins())).toEqual([
+			`${PLANTS}:${lazySite.firstLine}`,
+		]);
+	});
+
+	test('an ALIASED channel registration and a WRAPPER in another module are attributed to their caller; disposed, both are gone', async () => {
 		const before = listCacheOrigins().length;
-		plantAliasedCache<number, number>(() => {}); // `createDataCache as plantAliasedCache`
-		plantWrappedCache(); // test/helpers/cache_wrapper_plant.ts → the factory
-		const planted = listCacheOrigins().slice(before);
-		expect(planted).toHaveLength(2);
-		const self = 'test/unit/security_cache_generation_native.test.ts';
-		const counts = rawCachesByModule(planted, (module) => module === self);
-		expect(counts).toEqual({ [self]: 2 });
-		expect(offenders(counts)).toEqual([`${self}: 2 raw cache(s)`]);
-		// the wrapper's own module is on the stack too, yet the builder is its CALLER
-		expect(planted[1]?.modules).toContain('test/helpers/cache_wrapper_plant.ts');
+		let calls = 0;
+		const direct = () => {
+			calls++;
+		};
+		const wrapped = () => {
+			calls++;
+		};
+		plantListener(direct); // `registerSectionDataListener as plantListener`
+		const dispose = plantWrappedListener(wrapped); // the wrapper → the channel
+		try {
+			const planted = listCacheOrigins().slice(before);
+			expect(planted).toHaveLength(2);
+			const counts = rawCachesByModule(planted, (module) => module === SELF);
+			expect(counts).toEqual({ [SELF]: 2 });
+			expect(offenders(counts)).toEqual([`${SELF}: 2 raw cache(s)`]);
+			// the wrapper's own module is on the stack, and it is the CALL SITE…
+			expect(planted[1]?.caller?.module).toBe(PLANTS);
+			// …the source half finds that call site RAN
+			const wrapperSite = rawFactorySites(PLANTS).filter((site) =>
+				ranAt(planted[1] as CacheOrigin, site),
+			);
+			expect(wrapperSite).toHaveLength(1);
+		} finally {
+			unplantListener(direct);
+			dispose();
+		}
+		// nothing left behind: no origin, no listener
+		expect(listCacheOrigins().length).toBe(before);
+		await fireSaveEvent('test3');
+		expect(calls).toBe(0);
+	});
+
+	test('frames are repo-relative: an ancestor directory named src/ is never the module', () => {
+		const root = '/home/dev/src/master_dedalo';
+		const stack = [
+			'Error: cache origin',
+			`    at createDataCache (${root}/src/core/ontology/cache_factory.ts:80:2)`,
+			`    at module code (${root}/src/core/security/session_gate.ts:12:7)`,
+			'    at other (/home/dev/src/elsewhere/src/core/x.ts:3:1)',
+		].join('\n');
+		expect(stackFrames(stack, root)).toEqual([
+			{ module: 'src/core/ontology/cache_factory.ts', line: 80 },
+			{ module: 'src/core/security/session_gate.ts', line: 12 },
+		]);
+		expect(stackSourceModules(stack, root)).toEqual([
+			'src/core/ontology/cache_factory.ts',
+			'src/core/security/session_gate.ts',
+		]);
+	});
+
+	test('the registry is BOUNDED: past MAX_CACHE_ORIGINS nothing more is recorded', () => {
+		const keys: object[] = [];
+		try {
+			const room = MAX_CACHE_ORIGINS - listCacheOrigins().length;
+			for (let i = 0; i <= room; i++) {
+				const key = {};
+				keys.push(key);
+				recordCacheOrigin('section_data', key);
+			}
+			expect(listCacheOrigins().length).toBe(MAX_CACHE_ORIGINS);
+		} finally {
+			for (const key of keys) forgetCacheOrigin(key);
+		}
+		expect(listCacheOrigins().length).toBeLessThan(MAX_CACHE_ORIGINS);
 	});
 });
 

@@ -435,6 +435,12 @@ const ALLOWLISTED_MODULE_LET = new Set<string>([
  * list.
  */
 const ALLOWLISTED_MODULE_MAPSET = new Set<string>([
+	// WHERE EVERY INVALIDATED CACHE WAS BUILT (W4 reviews 2 #4, 3 #7): keyed by
+	// the registered listener/clearer, one origin per LIVE invalidation-channel
+	// registration (unregister forgets it), BOUNDED by MAX_CACHE_ORIGINS — both
+	// measured in security_cache_generation_native. The census's runtime source.
+	// Holds repo paths + line numbers, no identity.
+	'core/ontology/cache_origins.ts:origins',
 	// The component-lock tokens held by ANY job manager in this process (A1-01
 	// review L3): process state, never request identity — added when a manager
 	// acquires a lock, deleted in the finally of its release / abandon. It answers
@@ -1054,10 +1060,6 @@ const ALLOWLISTED_MODULE_CONST = new Set<string>([
 	// createSecurityCache, pushed once at module load, never per request — the
 	// interleave gate's derived list. Holds cache handles, no identity.
 	'core/security/security_cache.ts:registry',
-	// WHERE EVERY INVALIDATED CACHE WAS BUILT (W4 review 2 #4): one origin per
-	// invalidation-channel registration, pushed at module load, never per request —
-	// the security-cache census's runtime source. Holds module paths, no identity.
-	'core/ontology/cache_origins.ts:origins',
 ]);
 
 /** Mutation shapes for a named binding: assignment, ++/--, mutating methods. */

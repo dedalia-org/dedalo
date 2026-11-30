@@ -41,7 +41,7 @@
  */
 
 import { deferPostTransaction, withSavepointIfInTransaction } from '../db/postgres.ts';
-import { recordCacheOrigin } from '../ontology/cache_origins.ts';
+import { forgetCacheOrigin, recordCacheOrigin } from '../ontology/cache_origins.ts';
 import {
 	PROFILE_SECTION_TIPO,
 	TOOLS_CONFIG_SECTION_TIPO,
@@ -95,13 +95,14 @@ const sectionDataListeners = new Set<SectionDataListener>();
  * Idempotent (Set-backed); call once at module load.
  */
 export function registerSectionDataListener(listener: SectionDataListener): void {
-	if (!sectionDataListeners.has(listener)) recordCacheOrigin('section_data');
+	recordCacheOrigin('section_data', listener);
 	sectionDataListeners.add(listener);
 }
 
 /** Remove a listener — for a gate that registers one for its own run only. */
 export function unregisterSectionDataListener(listener: SectionDataListener): void {
 	sectionDataListeners.delete(listener);
+	forgetCacheOrigin(listener);
 }
 
 function notifySectionDataListeners(sectionTipo: string): void {

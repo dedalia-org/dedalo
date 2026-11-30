@@ -66,7 +66,7 @@
  */
 
 import { deferPostTransaction, isInTransaction } from '../db/postgres.ts';
-import { recordCacheOrigin } from './cache_origins.ts';
+import { forgetCacheOrigin, recordCacheOrigin } from './cache_origins.ts';
 
 type CacheClearer = () => void;
 
@@ -77,13 +77,14 @@ const registeredClearers = new Set<CacheClearer>();
  * once at module load. The clearer must be synchronous and cheap.
  */
 export function registerOntologyCacheClearer(clearer: CacheClearer): void {
-	if (!registeredClearers.has(clearer)) recordCacheOrigin('ontology');
+	recordCacheOrigin('ontology', clearer);
 	registeredClearers.add(clearer);
 }
 
 /** Remove a registered clearer (test probes only — production never unregisters). */
 export function unregisterOntologyCacheClearer(clearer: CacheClearer): void {
 	registeredClearers.delete(clearer);
+	forgetCacheOrigin(clearer);
 }
 
 /**
