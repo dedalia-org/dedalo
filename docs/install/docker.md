@@ -511,7 +511,7 @@ ddc down -v                   # remove the volumes too — DESTROYS the instance
 
 A change in `docker-compose.yml` needs `ddc up -d` (recreate), not `restart` — `restart` reuses the existing container and its old environment.
 
-**The engine's healthcheck also acts.** It is `scripts/ops/container_watchdog.sh`: it probes `/health` over the socket, reports *unhealthy* to `ddc ps`, and after **three consecutive red probes 30 seconds apart** sends `SIGTERM` to the engine so it drains and `restart: unless-stopped` recycles the container. Docker Engine itself never restarts an unhealthy container. It escalates only after the container has answered green at least once.
+**The engine's healthcheck also acts.** It is `scripts/ops/container_watchdog.sh`: it probes `/health` over the socket, reports *unhealthy* to `ddc ps`, and after **three consecutive red probes 30 seconds apart** sends `SIGTERM` to the engine so it drains and `restart: unless-stopped` recycles the container. Docker Engine itself never restarts an unhealthy container. It escalates only after the engine running now has answered green at least once: a restart (`ddc restart`, a reboot, its own recycle) starts it unarmed again. It never escalates while the engine is still booting (its boot marker names a live process, for at most an hour), nor when `/health` says the boot needs a human (a failed migration, a data version ahead of the code): restarting would not change those, so the container stays *unhealthy* and the log says why.
 
 ## Backups from a container
 

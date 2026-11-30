@@ -234,8 +234,13 @@ services:
       # itself, which drains and exits, and `restart: unless-stopped` recycles
       # the container. No docker.sock handed to a container, no extra image.
       #
-      # It escalates only AFTER a first green probe, so it is inert during a slow
-      # boot and on an engine that refused to start (exit 78: not installed).
+      # It escalates only AFTER a first green probe OF THE SAME ENGINE (the arming
+      # is keyed on PID 1's identity, so a restart, a reboot or its own recycle
+      # starts unarmed — RCX-224), never while the engine's boot marker
+      # (/run/dedalo/booting) names a live pid (bounded: PID 1 under an hour old),
+      # and never on a red /health marked needs_human (failed boot migration, data
+      # version ahead): those need a human, not a recycle. So it is inert during a
+      # slow boot and on an engine that refused to start (exit 78: not installed).
       #
       # CADENCE: 3 x 30s ≈ 90 s to a recycle here — NOT systemd's 30 s.
       test: ["CMD", "/opt/dedalo/master_dedalo/scripts/ops/container_watchdog.sh", "--socket", "/run/dedalo/dedalo_ts.sock"]

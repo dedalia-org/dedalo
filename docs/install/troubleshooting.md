@@ -526,7 +526,7 @@ report it.
 
 ### Every request is a `502`
 
-**First, wait for the boot.** Right after a start or a restart (`systemctl restart dedalo-ts@<i>`, a reboot), the engine is still booting: it runs its migrations and warms its caches before it opens the socket, and until then every request is a `502`. That takes seconds on a server, and a minute or two on a small or emulated machine. The unit reads *active (running)* from the start (the engine does not report its readiness to systemd), so watch `journalctl -u dedalo-ts@<i> -f` instead, or `sudo curl --fail --unix-socket /run/dedalo-<i>/dedalo_ts.sock http://localhost/health`, which answers once the boot has ended; the `502` goes away by itself then. A `502` that stays is one of the causes below.
+**First, wait for the boot.** Right after a start or a restart (`systemctl restart dedalo-ts@<i>`, a reboot), the engine is still booting: it runs its migrations and warms its caches before it opens the socket, and until then every request is a `502`. That takes seconds on a server, and a minute or two on a small or emulated machine — longer when a large database needs its search stores rebuilt. On a docker stack the healthcheck leaves a boot alone, however long it takes (see below). The unit reads *active (running)* from the start (the engine does not report its readiness to systemd), so watch `journalctl -u dedalo-ts@<i> -f` instead, or `sudo curl --fail --unix-socket /run/dedalo-<i>/dedalo_ts.sock http://localhost/health`, which answers once the boot has ended; the `502` goes away by itself then. A `502` that stays is one of the causes below.
 
 **Cause.** The web server cannot connect to the unix socket. Connecting to a
 unix socket needs **write** permission on the socket file. The server makes the
@@ -758,9 +758,11 @@ watchdog recycles the process rather than serving identical failures forever.
 Under systemd the health timer polls every 30 seconds and restarts the unit.
 On a docker stack the healthcheck is `scripts/ops/container_watchdog.sh`, which
 recycles the container after **three consecutive red probes at 30-second
-intervals — roughly 90 seconds**, and only once the container has answered green
-at least once (so it never recycles a box that never came up — one that is not
-installed exits 78 instead).
+intervals — roughly 90 seconds**, and only once the engine running now has
+answered green at least once. A restart or a reboot starts it unarmed again, so
+it never recycles a boot in progress (nor a box that never came up — one that
+is not installed exits 78 instead), and a red that needs a human (a failed boot
+migration, a data version ahead of the code) is never recycled.
 Either way it is a code defect — capture the log and report it.
 
 ### The maintenance widget reports the engine down while the socket probe is green

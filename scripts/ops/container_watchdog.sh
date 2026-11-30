@@ -36,14 +36,32 @@
 # (asserted by test/unit/stack_ops_policy_tripwire.test.ts): 3 consecutive reds
 # at `interval: 30s` = a recycle in roughly 90 s, not systemd's 30.
 #
-# After escalating, the counter resets but the arming stays: a wedged engine that
-# comes back wedged is recycled again a cycle later, rather than being escalated
-# once and then left serving errors forever.
+# After escalating, the counter resets but the arming stays FOR THAT ENGINE: a
+# wedged engine that answers again and wedges again is recycled a cycle later.
+#
+# THE ARMING BELONGS TO ONE PID 1 (RCX-224). The state file lives in the
+# container's writable layer, which survives `restart: unless-stopped`,
+# `ddc restart`, a host reboot and this script's own recycle. An arming that
+# outlived its engine killed the NEXT boot at ~90 s — before its SIGTERM handler
+# exists, mid-migration — forever. So the state carries PID 1's identity (the
+# kernel boot id + PID 1's start time, from /proc): another PID 1 starts unarmed,
+# and an identity that cannot be read never arms (it cannot tell a restart).
+#
+# THE BOOT MARKER (RCX-224; deploy/dedalo-ts-watchdog.sh's twin). The engine
+# writes `<socket dir>/booting` holding its pid through module warm-up, the boot
+# migrations and the search-store backfill (src/core/update/boot_marker.ts —
+# supervised: DEDALO_SUPERVISED). While it names a live pid, a red is a BOOT,
+# never a recycle — bounded by PID 1's age (BOOT_MARKER_MAX_SECONDS, the systemd
+# watchdog's 4 x 900 s), since in a container the pid it names is PID 1 itself.
+#
+# A red on a BOOT FACT (failed boot migration, a data version ahead or
+# unreachable) is never escalated: /health says `needs_human` (RCX-069).
 #
 # Usage (the arguments exist so the gate can drive it with no engine and no
 # docker; the defaults are what the stacks run):
 #   container_watchdog.sh [--socket /run/dedalo/dedalo_ts.sock]
 #     [--state-file <path>] [--probe-cmd <cmd>] [--escalate-cmd <cmd>]
+#     [--proc-root /proc]
 
 set -uo pipefail
 
@@ -55,12 +73,17 @@ SOCKET="/run/dedalo/dedalo_ts.sock"
 STATE_FILE="/tmp/dedalo_container_watchdog.state"
 PROBE_CMD=""
 ESCALATE_CMD=""
+PROC_ROOT="/proc"
+# The boot marker is honoured while PID 1 is younger than this (the systemd
+# watchdog's bound: --grace 900, times four).
+BOOT_MARKER_MAX_SECONDS=3600
 while [ $# -gt 0 ]; do
 	case "$1" in
 		--socket) SOCKET="$2"; shift 2 ;;
 		--state-file) STATE_FILE="$2"; shift 2 ;;
 		--probe-cmd) PROBE_CMD="$2"; shift 2 ;;
 		--escalate-cmd) ESCALATE_CMD="$2"; shift 2 ;;
+		--proc-root) PROC_ROOT="$2"; shift 2 ;;
 		*) echo "ERROR: unknown arg $1" >&2; exit 2 ;;
 	esac
 done
@@ -76,19 +99,60 @@ if [ -z "$ESCALATE_CMD" ]; then
 	ESCALATE_CMD="kill -TERM 1"
 fi
 
-# State: "<armed> <consecutive_reds>". A missing/unreadable/garbled file means
-# "never seen green yet", which is the safe reading — it cannot escalate.
+# PID 1's identity: "<kernel boot id>:<PID 1 start time in ticks>" — empty when
+# unreadable. The start time is field 22 of /proc/1/stat, counted after the
+# parenthesised comm (which may hold spaces).
+pid1_start_ticks() {
+	local stat
+	stat="$(cat "$PROC_ROOT/1/stat" 2>/dev/null)" || return 0
+	stat="${stat##*) }"
+	printf '%s' "$stat" | awk '{print $20}'
+}
+PID1_START="$(pid1_start_ticks)"
+case "$PID1_START" in ''|*[!0-9]*) PID1_START="" ;; esac
+BOOT_ID="$(head -n1 "$PROC_ROOT/sys/kernel/random/boot_id" 2>/dev/null | tr -cd '0-9a-zA-Z-')"
+IDENTITY=""
+if [ -n "$PID1_START" ] && [ -n "$BOOT_ID" ]; then
+	IDENTITY="$BOOT_ID:$PID1_START"
+fi
+
+# State: "<armed> <consecutive_reds> <PID 1 identity>". A missing/unreadable/
+# garbled file, another PID 1's state, or an identity this probe cannot read
+# means "this engine never seen green yet", the safe reading — it cannot escalate.
 armed=0
 reds=0
-if [ -r "$STATE_FILE" ]; then
-	read -r file_armed file_reds < "$STATE_FILE" || true
-	case "${file_armed:-}" in 1) armed=1 ;; esac
-	case "${file_reds:-}" in ''|*[!0-9]*) reds=0 ;; *) reds="$file_reds" ;; esac
+if [ -r "$STATE_FILE" ] && [ -n "$IDENTITY" ]; then
+	read -r file_armed file_reds file_identity < "$STATE_FILE" || true
+	if [ "${file_identity:-}" = "$IDENTITY" ]; then
+		case "${file_armed:-}" in 1) armed=1 ;; esac
+		case "${file_reds:-}" in ''|*[!0-9]*) reds=0 ;; *) reds="$file_reds" ;; esac
+	fi
 fi
 
 write_state() {
+	# Never armed without an identity to bind the arming to.
+	local arm="$1"
+	[ -n "$IDENTITY" ] || arm=0
 	# Best effort: a read-only /tmp must not turn the healthcheck itself red.
-	printf '%s %s\n' "$1" "$2" > "$STATE_FILE" 2>/dev/null || true
+	printf '%s %s %s\n' "$arm" "$2" "${IDENTITY:-unknown}" > "$STATE_FILE" 2>/dev/null || true
+}
+
+# Is the engine still BOOTING? `<socket dir>/booting` names a live pid, and PID 1
+# is younger than the bound (an unreadable clock is never "young").
+still_booting() {
+	local marker pid uptime ticks age
+	marker="$(dirname "$SOCKET")/booting"
+	[ -f "$marker" ] || return 1
+	pid="$(head -n1 "$marker" 2>/dev/null || true)"
+	case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+	kill -0 "$pid" 2>/dev/null || return 1
+	[ -n "$PID1_START" ] || return 1
+	uptime="$(awk '{printf "%d", $1}' "$PROC_ROOT/uptime" 2>/dev/null || true)"
+	ticks="$(getconf CLK_TCK 2>/dev/null || echo 100)"
+	case "$uptime" in ''|*[!0-9]*) return 1 ;; esac
+	case "$ticks" in ''|0|*[!0-9]*) return 1 ;; esac
+	age=$(( uptime - PID1_START / ticks ))
+	[ "$age" -ge 0 ] && [ "$age" -lt "$BOOT_MARKER_MAX_SECONDS" ]
 }
 
 # --fail-with-body: a red /health still prints its body — the boot facts below.
@@ -104,6 +168,12 @@ fi
 # never escalate, keep the arming as it is.
 if printf '%s' "$HEALTH_BODY" | grep -q '"needs_human"[[:space:]]*:[[:space:]]*true'; then
 	echo "== container watchdog: /health red on a boot fact — the engine NEEDS A HUMAN, not a recycle (see its log)" >&2
+	write_state "$armed" 0
+	exit 1
+fi
+
+if still_booting; then
+	echo "== container watchdog: /health red, but the engine is still booting (boot marker names a live pid) — not a recycle case" >&2
 	write_state "$armed" 0
 	exit 1
 fi

@@ -245,8 +245,15 @@ container (≈90 s, not systemd's 30 s). Without it nothing consumed the 503
 there: a Compose healthcheck only feeds start ordering and `docker ps`, Docker
 Engine never restarts an unhealthy container, and the restart policy fires on
 process EXIT — which a poisoned or wedged process never does. It escalates only
-after a first GREEN probe, which leaves a container that never came up green
-untouched (a container that is not installed never even listens: it exits 78, §7.1). Behaviour gate:
+after a first GREEN probe OF THE CURRENT PID 1 (RCX-224): the state file lives in
+the container's writable layer, which survives `restart`, a host reboot and the
+script's own recycle, so the arming is keyed on PID 1's identity (kernel boot id +
+`/proc/1/stat` start time) — another PID 1 starts unarmed, an unreadable identity
+never arms. That leaves a container that never came up green untouched (a
+container that is not installed never even listens: it exits 78, §7.1). Like the
+systemd watchdog it also never escalates while `<socket dir>/booting` names a
+live pid (bounded by PID 1's age, 3600 s = the systemd 4 × 900 s) nor on a red
+carrying `needs_human` (RCX-069). Behaviour gate:
 `test/unit/container_watchdog_native.test.ts`.
 
 **Graceful shutdown (S2-17).** On SIGTERM/SIGINT the server: stops the
