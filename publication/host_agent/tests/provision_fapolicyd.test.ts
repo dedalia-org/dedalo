@@ -18,8 +18,8 @@
 import { describe, expect, test } from 'bun:test';
 import { dirname, join } from 'node:path';
 import { apply, fapolicydFailure } from '../src/provision/apply';
-import { instanceFapolicydRules } from '../src/provision/fapolicyd_instance';
-import { fapolicydRuleLines, fapolicydRulesPath, isOurFapolicydRules, renderFapolicydRules } from '../src/provision/fapolicyd_rules';
+import { instanceFapolicydRules, instanceTrees } from '../src/provision/fapolicyd_instance';
+import { fapolicydRuleLines, fapolicydRulesCover, fapolicydRulesPath, isOurFapolicydRules, renderFapolicydRules } from '../src/provision/fapolicyd_rules';
 import { stamp } from '../src/provision/hash';
 import type { AgentLayout, HostDeclaration } from '../src/provision/layout';
 import { derive, fapolicydRulesName, instanceFapolicydRulesPath } from '../src/provision/layout';
@@ -70,6 +70,13 @@ function converge(layout: AgentLayout, h: Host): Action[] {
 
 const opsOf = (actions: readonly Action[]): string[] => actions.map(action => (action.op === 'restart' ? `restart ${action.unit}` : action.op));
 
+/** The whole rule file the plan would write for `layout` (every runtime directory root's alone). */
+function renderOf(layout: AgentLayout): string {
+  const derived = instanceFapolicydRules(layout, () => ({ type: 'dir', uid: 0, mode: 0o755 }));
+  if (!derived.ok) throw new Error(derived.reasons.join('; '));
+  return renderFapolicydRules(derived.rules);
+}
+
 /** The rule lines the plan would write for `layout` on a host where every runtime directory is root's alone. */
 function linesOf(layout: AgentLayout): string[] {
   const derived = instanceFapolicydRules(layout, () => ({ type: 'dir', uid: 0, mode: 0o755 }));
@@ -105,15 +112,34 @@ describe('rendered only where fapolicyd is installed', () => {
 });
 
 describe('the rule set: by directory, derived from the layout', () => {
-  test('a v2-only site: the Bun directory may run; it may open the agent code and the v2 releases; polkitd may read the instance rule', () => {
+  test("a v2-only site: the Bun directory may run; it may open everything of Dédalo's it reads — the agent code, the instance's state (the v2 releases in it), its configuration, the guided install's state, the host-wide state — and its declaration; polkitd may read the instance rule", () => {
     const layout = withFapolicyd();
     const bunDir = dirname(layout.bunBin);
     expect(linesOf(layout)).toEqual([
       `allow perm=execute all : dir=${bunDir}/`,
       `allow perm=open dir=${bunDir}/ : dir=${layout.agentDir}/`,
-      `allow perm=open dir=${bunDir}/ : dir=${layout.state.apis.v2.releases}/`,
+      `allow perm=open dir=${bunDir}/ : dir=${layout.state.root}/`,
+      `allow perm=open dir=${bunDir}/ : dir=${layout.instanceDir}/`,
+      `allow perm=open dir=${bunDir}/ : dir=/var/lib/dedalo_publication_host_init/test/`,
+      `allow perm=open dir=${bunDir}/ : dir=${layout.host.base}/`,
+      `allow perm=open dir=${bunDir}/ : path=${layout.declarationPath}`,
       `allow perm=open all : path=${layout.polkitPath}`,
     ]);
+    // The releases are named by the state root that holds them: a release installed tomorrow is covered.
+    const text = renderOf(layout);
+    expect(fapolicydRulesCover([text], layout.bunBin, join(layout.state.apis.v2.releases, '7.0.1_aaaaaaa', 'node_modules', 'zod', 'index.js'))).toBe(true);
+    expect(fapolicydRulesCover([text], layout.bunBin, join(layout.state.apis.v2.shared, '.env'))).toBe(true);
+    // One file of the configuration base, never the base: another instance's directory is not opened.
+    expect(fapolicydRulesCover([text], layout.bunBin, join(layout.configBase, 'other', 'credentials', 'SERVICE_TOKEN'))).toBe(false);
+    expect(fapolicydRulesCover([text], layout.bunBin, join(layout.configBase, 'other.json'))).toBe(false);
+    expect(fapolicydRulesCover([text], layout.bunBin, '/var/lib/dedalo_publication_host_init/other/kept/sample.server_config_api.php')).toBe(false);
+  });
+
+  test('a tree inside another named tree is not named twice (a state root that holds the agent code)', () => {
+    const layout = withFapolicyd();
+    const nested = { ...layout, agentDir: join(layout.state.root, 'host_agent') } as AgentLayout;
+    expect(instanceTrees(nested)).toEqual([layout.state.root, layout.instanceDir, '/var/lib/dedalo_publication_host_init/test', layout.host.base]);
+    expect(instanceTrees({ ...layout, agentDir: layout.state.root } as AgentLayout)).toEqual(instanceTrees(nested));
   });
 
   test('v1 served: its releases are PHP — every program may OPEN them (php-fpm, php -l, the web server); nothing may run from them', () => {
@@ -121,6 +147,10 @@ describe('the rule set: by directory, derived from the layout', () => {
     const lines = linesOf(layout);
     const v1 = layout.v1?.dirs.releases as string;
     expect(lines).toContain(`allow perm=open all : dir=${v1}/`);
+    // Review febefad040 F9: a release requires the instance's config from shared/, PHP as well — the same programs open it.
+    expect(lines).toContain(`allow perm=open all : dir=${layout.v1?.dirs.shared}/`);
+    // …for every program: the instance's own Bun is one of them (cover reads the "all" lines too).
+    expect(fapolicydRulesCover([renderOf(layout)], layout.bunBin, join(layout.v1?.dirs.shared as string, 'server_config_api.php'))).toBe(true);
     expect(lines.filter(line => line.startsWith('allow perm=execute'))).toEqual([`allow perm=execute all : dir=${dirname(layout.bunBin)}/`]);
     expect(lines.some(line => line.includes('perm=any'))).toBe(false);
   });
@@ -130,7 +160,9 @@ describe('the rule set: by directory, derived from the layout', () => {
     const renderer = layout.host.mapRendererDir;
     const lines = linesOf(layout);
     expect(lines).toContain(`allow perm=execute all : dir=${renderer}/`);
-    expect(lines).toContain(`allow perm=open dir=${renderer}/ : dir=${renderer}/`);
+    // Its own copy lies under the host-wide state root, which is named whole.
+    expect(lines).toContain(`allow perm=open dir=${renderer}/ : dir=${layout.host.base}/`);
+    expect(fapolicydRulesCover([renderOf(layout)], join(renderer, 'bun'), join(renderer, 'src', 'provision', 'host_map_renderer.ts'))).toBe(true);
   });
 
   test('no line names a file of a release, a hash or a trust flag: nothing here grows with a release', () => {

@@ -43,11 +43,17 @@ import { Interrupted, SCRIPTED_ENTER, scriptedPrompter } from '../src/provision/
 import type { Item, ItemOption, MountRow, Prompter } from '../src/provision/init/types';
 import type { AgentLayout, HostDeclaration } from '../src/provision/layout';
 import { canonicalDeclaration, derive } from '../src/provision/layout';
+import { observedContentPaths } from '../src/provision/apply';
+import type { RuntimeOpenClass } from '../src/provision/fapolicyd_instance';
+import { instanceFapolicydRules, runtimeOpenClass } from '../src/provision/fapolicyd_instance';
+import { renderFapolicydRules } from '../src/provision/fapolicyd_rules';
+import { PENDING_FACTS } from '../src/provision/render/types';
+import { parseRecord, recordPath, recordWatch } from '../src/provision/retire';
 import { APACHE_ENVVARS } from '../src/provision/init/observe';
 import { acquireInstanceLockSync, INIT_BASE, instanceLockPath } from '../src/provision/lock';
 import { openPairingPackage } from '../src/provision/pairing_package';
 import type { HostState, SelinuxObserved } from '../src/provision/plan';
-import { ruleFacts } from '../src/provision/plan';
+import { RENDERERS, renderAll, ruleFacts } from '../src/provision/plan';
 import { restoreconTargets, selinuxRules } from '../src/provision/selinux';
 import { envelopePcre, NGINX_MAP_PINS } from '../src/rules/directives';
 import { renderHostMap } from '../src/rules/host_map';
@@ -523,13 +529,55 @@ function hostMutations(w: World): string[] {
  */
 const PRINTED = new Set<string>();
 
+/**
+ * THE RUNTIME-OPENS CENSUS (review febefad040 F2). With fapolicyd's per-file trust retired, the
+ * instance's rule file is ALL that admits the INSTALLED Bun — and `provision init` runs under it
+ * on every re-run. So every path whose CONTENT init opens while the installed Bun runs it (the
+ * read doors of the fake host, plus the list provision's own observeHost reads), in EVERY case of
+ * this file, is judged here by fapolicyd_instance.ts runtimeOpenClass against the rule file that
+ * declaration renders: named by the rule, another instance's declaration, or the host's own.
+ * Anything else lands in UNADMITTED with the case's argv, and the census at the end of the file
+ * is red. Collected in the one door every case runs init through: a new case is judged unasked.
+ */
+const ADMITTED = new Map<string, RuntimeOpenClass>();
+const UNADMITTED = new Set<string>();
+
+/** The layout the declaration on the host derives on a fapolicyd host, or null (none written yet, or not parseable). */
+function declaredFapolicydLayout(w: World): AgentLayout | null {
+  try {
+    const text = w.host.body(w.layout.declarationPath);
+    return text === undefined ? null : derive(JSON.parse(text) as HostDeclaration, { fapolicyd: true, isRealFile: path => path === w.profile.configtestBin });
+  } catch {
+    return null;
+  }
+}
+
+function judgeOpened(w: World, opened: ReadonlySet<string>): void {
+  const layout = declaredFapolicydLayout(w);
+  if (layout === null) return;
+  const derived = instanceFapolicydRules(layout, () => ({ type: 'dir', uid: 0, mode: 0o755 }));
+  if (!derived.ok) throw new Error(`census: no rule file for this case's layout: ${derived.reasons.join('; ')}`);
+  const rules = renderFapolicydRules(derived.rules);
+  const recorded = recordWatch(parseRecord(w.host.body(recordPath(layout))) ?? { v: 1, artifacts: [], trees: [] }).files;
+  const provision = observedContentPaths(layout, renderAll(layout, PENDING_FACTS, RENDERERS).map(art => art.path), recorded);
+  for (const path of [...opened, ...provision]) {
+    const admitted = runtimeOpenClass(layout, rules, path);
+    if (admitted === null) UNADMITTED.add(path);
+    else ADMITTED.set(path, admitted);
+  }
+}
+
 async function init(w: World, argv: readonly string[]): Promise<number> {
+  // The installed Bun runs this case (rerunMode): what it opens is the census's.
+  const installed = w.world.execPath === w.layout.bunBin;
+  w.host.opened.clear();
   const code = await runInit(argv, {
     out: (line) => w.out.push(line),
     err: (line) => w.err.push(line),
     world: () => w.world,
   });
   for (const line of [...w.out, ...w.err]) PRINTED.add(line);
+  if (installed) judgeOpened(w, new Set(w.host.opened));
   return code;
 }
 
@@ -1498,7 +1546,7 @@ describe('case 18: hardened hosts', () => {
     const rules = (w.host.body(RULES_FILE) ?? '').split('\n').filter(line => line.startsWith('allow '));
     expect(rules).toContain(`allow perm=execute all : dir=${dirname(layout.bunBin)}/`);
     expect(rules).toContain(`allow perm=open dir=${dirname(layout.bunBin)}/ : dir=${layout.agentDir}/`);
-    expect(rules).toContain(`allow perm=open dir=${dirname(layout.bunBin)}/ : dir=${layout.state.apis.v2.releases}/`);
+    expect(rules).toContain(`allow perm=open dir=${dirname(layout.bunBin)}/ : dir=${layout.state.root}/`);
     expect(rules).toContain(`allow perm=open all : path=${layout.polkitPath}`);
     // The retired design leaves no trace on a fresh host: no trust file, no oneshot, no grant, no update.
     expect([...w.host.entries.keys()].filter(path => path.startsWith('/etc/fapolicyd/trust.d'))).toEqual([]);
@@ -4343,3 +4391,49 @@ describe('clarity plan §3.4: what a whole run prints', () => {
     );
   });
 });
+
+describe('the runtime-opens census: everything init opens under the INSTALLED Bun is admitted on a fapolicyd host (review febefad040 F2)', () => {
+  test('no case of this file opened a file that neither the instance rule names nor the host owns', () => {
+    // Not vacuous: the re-run cases above ran through init(), and each kind was met.
+    expect(ADMITTED.size).toBeGreaterThan(30);
+    expect(new Set(ADMITTED.values())).toEqual(new Set(['rule', 'host']));
+    expect([...UNADMITTED].sort()).toEqual([]);
+  });
+
+  test('THE REGRESSION: the kept templates (one is PHP) and the rest of what a re-run reads of its own are named by the rule, not left to the host', () => {
+    for (const path of [
+      `${INIT}/test/kept/sample.server_config_api.php`,
+      `${INIT}/test/kept/.env.example`,
+      JOURNAL,
+      '/etc/dedalo_publication_host/test.json',
+      '/etc/dedalo_publication_host/test/engine.env.fragment',
+      '/etc/dedalo_publication_host/test/credentials/SERVICE_TOKEN',
+      `${HOME}/dedalo/.dedalo_host_agent_instance`,
+      `${HOME}/host_agent/package.json`,
+    ]) {
+      expect([path, ADMITTED.get(path)]).toEqual([path, 'rule']);
+    }
+    expect(ADMITTED.get('/etc/os-release')).toBe('host');
+  });
+
+  test('the judge: a file of Dédalo\'s that no line names is admitted by NOTHING; another instance\'s declaration is, its directory is not', () => {
+    const layout = derive(expectedDeclaration(PROFILES.el), { fapolicyd: true });
+    const derived = instanceFapolicydRules(layout, () => ({ type: 'dir', uid: 0, mode: 0o755 }));
+    const rules = derived.ok ? renderFapolicydRules(derived.rules) : '';
+    expect(runtimeOpenClass(layout, rules, `${INIT}/test/kept/sample.server_config_api.php`)).toBe('rule');
+    // The rule file as it was before this fix: the agent's code and the v2 releases only.
+    const before = rules
+      .split('\n')
+      .filter(line => !line.startsWith('allow perm=open dir=') || line.endsWith(` : dir=${layout.agentDir}/`))
+      .join('\n');
+    expect(runtimeOpenClass(layout, before, `${INIT}/test/kept/sample.server_config_api.php`)).toBeNull();
+    expect(runtimeOpenClass(layout, before, `${HOME}/dedalo/.dedalo_host_agent_instance`)).toBeNull();
+    expect(runtimeOpenClass(layout, before, layout.declarationPath)).toBe('declaration');
+    expect(runtimeOpenClass(layout, rules, '/etc/dedalo_publication_host/other.json')).toBe('declaration');
+    expect(runtimeOpenClass(layout, rules, '/etc/dedalo_publication_host/other/agent.env')).toBeNull();
+    expect(runtimeOpenClass(layout, rules, '/etc/httpd/conf.d/example.org.conf')).toBe('host');
+    expect(runtimeOpenClass(layout, rules, '/srv/elsewhere/x.php')).toBeNull();
+    expect(runtimeOpenClass(layout, rules, '/var/lib/dedalo_publication_host_init/other/journal.jsonl')).toBeNull();
+  });
+});
+

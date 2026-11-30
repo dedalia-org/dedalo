@@ -1239,6 +1239,30 @@ function ownRendererDigest(layout: AgentLayout): string | null {
 }
 
 /**
+ * EVERY FILE WHOSE CONTENT observeHost READS (never the credential, never the audit log): the
+ * marker, our artifacts, the provision record and what it names, the host-map renderer's two
+ * files, the fapolicyd rule file and its loaded record, the policy module's source — and what
+ * observeSelinux reads. ONE list, exported, because on a fapolicyd host each of these is opened
+ * by the instance's Bun and must be admitted (fapolicyd_instance.ts runtimeOpenClass: the census
+ * of tests/init_run.test.ts judges this list beside init's own reads).
+ */
+export function observedContentPaths(layout: AgentLayout, artifactPaths: readonly string[], recordedFiles: readonly string[]): string[] {
+  const mapManaged = layout.web.server === 'nginx' && layout.web.nginxMap === 'conf_d';
+  return [
+    layout.state.marker,
+    ...artifactPaths,
+    recordPath(layout),
+    ...recordedFiles,
+    ...(mapManaged ? [join(layout.host.mapRendererDir, IDENTITIES_FILE), join(layout.host.mapRendererDir, MAP_RENDERER_VERSION_FILE)] : []),
+    ...(layout.fapolicyd === null ? [] : [layout.fapolicyd.rules, layout.fapolicyd.loaded]),
+    selinuxModulePath(layout),
+    join(SELINUX_CONFIG_DIR, 'config'),
+    '/proc/self/mountinfo',
+    selinuxPaths(layout).stateFile,
+  ];
+}
+
+/**
  * Every fact plan() judges: lstat facts of the watched paths and their ancestors, agent_dir's
  * whole tree (walkAgentTree — capped, links not entered), the accounts' uids and database
  * groups (`id -g` / `id -G`: the access rule's credentials), the groups, the units, and (spec
@@ -1311,17 +1335,7 @@ export function observeHost(
     if (found) paths.set(path, found);
   }
   const agentTree = walkAgentTree(layout.agentDir, options.agentTreeCap ?? AGENT_TREE_WALK_CAP, paths);
-  // The marker and our artifacts only: never the credential, never the audit log.
-  const readable = [
-    layout.state.marker,
-    ...artifactPaths,
-    record,
-    ...recorded.files,
-    ...(mapManaged ? [identitiesPath, versionPath] : []),
-    ...(layout.fapolicyd === null ? [] : [layout.fapolicyd.rules, layout.fapolicyd.loaded]),
-    moduleSource,
-  ];
-  for (const path of readable) {
+  for (const path of observedContentPaths(layout, artifactPaths, recorded.files)) {
     if (paths.get(path)?.type === 'file') contents.set(path, readOrNull(path));
   }
   const users = new Map<string, number>();

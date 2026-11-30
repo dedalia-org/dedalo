@@ -20,7 +20,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { scratchDir } from '../../../test/helpers/scratch_dir';
 import { BUN_ASSETS } from '../src/provision/exec_contract';
 import { INIT_FLAGS } from '../src/provision/init/args';
@@ -556,14 +556,84 @@ describe('install.sh fapolicyd_gate', () => {
     expect(got.restarts).toBe(0);
   });
 
-  test('the INSTALLED Bun (a re-run: not the stage\'s) is never given the every-file rule: refused with the instance\'s own rule file named', () => {
-    fresh();
-    const installed = join(dir, 'installed_bun');
-    const got = gate(true, 'no', { bun: installed });
-    expect(got.code).toBe(3);
-    expect(got.err).toContain(`${rules}/${FAPOLICYD_RULES_PREFIX}${fapolicydRulesName('museum_org')}.rules`);
-    expect(readdirSync(rules)).toEqual([]);
-    expect(got.restarts).toBe(0);
+  // Review febefad040 F2: this case asserted the REFUSAL TEXT of a denied installed Bun and nothing
+  // of how a re-run gets through. A model of fapolicyd instead: `try-restart fapolicyd` loads every
+  // rules.d file (as its ExecStartPre does), and the fake Bun reads only when a LOADED line lets a
+  // program of its own directory run — so each case below is decided by what is written and loaded.
+  describe('the INSTALLED Bun (a re-run): admitted by the instance\'s own rule file, loaded — never by the every-file rule', () => {
+    const installedDir = join(dir, 'installed');
+    const installed = join(installedDir, 'bun');
+    const loaded = join(dir, 'fapolicyd.loaded');
+    const instanceFile = join(rules, `${FAPOLICYD_RULES_PREFIX}${fapolicydRulesName('museum_org')}.rules`);
+    const instanceRules = `# dedalo-fapolicyd-rules: ${fapolicydRulesName('museum_org')}\nallow perm=execute all : dir=${installedDir}/\nallow perm=open dir=${installedDir}/ : dir=/opt/x/\n`;
+
+    function rerun(restartFails = false): { code: number; out: string; err: string; restarts: number } {
+      mkdirSync(installedDir, { recursive: true });
+      rmSync(calls, { force: true });
+      writeFileSync(
+        join(shims, 'systemctl'),
+        `#!/bin/sh\necho "$*" >> ${calls}\n[ "$*" = 'is-active --quiet fapolicyd' ] && exit 0\nif [ "$*" = 'try-restart fapolicyd' ]; then ${restartFails ? 'exit 1' : `cat ${rules}/*.rules > ${loaded} 2>/dev/null; exit 0`}; fi\nexit 1\n`,
+      );
+      chmodSync(join(shims, 'systemctl'), 0o755);
+      writeFileSync(installed, `#!/bin/sh\ngrep -qxF "allow perm=execute all : dir=$(dirname "$0")/" ${loaded} 2>/dev/null\n`);
+      chmodSync(installed, 0o755);
+      const run = spawnSync(
+        'sh',
+        ['-c', `script=$0; set -- --lib "$@"; . "$script"; shift; ${JUDGED}FAPOLICYD_RULES_DIR='${rules}'; fapolicyd_gate "$@"`, INSTALL_SH, installed, '/opt/x/src/provision/cli.ts', '/opt/x/empty.bunfig.toml', 'museum_org', stage],
+        { encoding: 'utf8', env: { PATH: `${shims}:/usr/bin:/bin:/usr/sbin:/sbin`, LC_ALL: 'C' } },
+      );
+      const log = existsSync(calls) ? readFileSync(calls, 'utf8') : '';
+      return { code: run.status ?? -1, out: run.stdout, err: run.stderr, restarts: log.split('\n').filter(line => line === 'try-restart fapolicyd').length };
+    }
+    const noInitRule = () => expect(readdirSync(rules).filter(name => name.includes('pubhost-init-'))).toEqual([]);
+
+    test('its rule file written AND loaded: through, fapolicyd untouched, nothing written', () => {
+      fresh();
+      writeFileSync(instanceFile, instanceRules);
+      writeFileSync(loaded, instanceRules);
+      expect(rerun()).toMatchObject({ code: 0, out: '', err: '', restarts: 0 });
+      expect(readdirSync(rules)).toEqual([basename(instanceFile)]);
+    });
+
+    test('written but NEVER LOADED (the run that wrote it stopped before its load): install.sh loads it before the hand-over, and the re-run goes on — init could not have started to ask for that load', () => {
+      fresh();
+      writeFileSync(instanceFile, instanceRules);
+      rmSync(loaded, { force: true });
+      const got = rerun();
+      expect(got.err).toBe('');
+      expect(got).toMatchObject({ code: 0, restarts: 1 });
+      expect(got.out).toContain(`had not loaded ${instanceFile}`);
+      expect(readFileSync(instanceFile, 'utf8')).toBe(instanceRules);
+      noInitRule();
+    });
+
+    test('no rule file of the instance: stopped before anything runs, fapolicyd untouched, and the way through is named — the kit, whose staged Bun brings its own rule', () => {
+      fresh();
+      rmSync(loaded, { force: true });
+      const got = rerun();
+      expect(got).toMatchObject({ code: 3, restarts: 0 });
+      expect(got.err).toContain(instanceFile);
+      expect(got.err).toContain('with the kit (--kit, or --source)');
+      expect(readdirSync(rules)).toEqual([]);
+    });
+
+    test("a file of that name that is not Dédalo's is not loaded on our word; loaded and still denied, or a restart that fails: stopped, never the every-file rule", () => {
+      fresh();
+      rmSync(loaded, { force: true });
+      writeFileSync(instanceFile, `# mine\nallow perm=execute all : dir=${installedDir}/\n`);
+      expect(rerun()).toMatchObject({ code: 3, restarts: 0 });
+      // Ours, loaded, and it does not name this Bun's directory (a file of an older layout).
+      writeFileSync(instanceFile, instanceRules.replaceAll(`${installedDir}/`, '/opt/elsewhere/'));
+      const stale = rerun();
+      expect(stale).toMatchObject({ code: 3, restarts: 1 });
+      expect(stale.err).toContain(`with ${instanceFile} loaded`);
+      writeFileSync(instanceFile, instanceRules);
+      rmSync(loaded, { force: true });
+      const failed = rerun(true);
+      expect(failed).toMatchObject({ code: 3, restarts: 1 });
+      expect(failed.err).toContain('fapolicyd did not restart to load');
+      noInitRule();
+    });
   });
 
   test('the gate judges the directory before it writes: this account\'s scratch stage is not root\'s, so nothing is written (the judgements unstubbed)', () => {

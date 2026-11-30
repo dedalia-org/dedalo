@@ -151,7 +151,11 @@ it itself, in two steps, and **nothing is done by hand**:
    Bun; `install.sh` checks it and writes nothing otherwise. No file is added to fapolicyd's
    trust database. Once init converged it removes the stage and this rule file, and has
    fapolicyd read its rules again (`fagenrules --load`); its last line says so. A re-run uses
-   the installed Bun, which runs by the instance's rule file (step 2), never by this one.
+   the installed Bun, which runs by the instance's rule file (step 2), never by this one. If
+   fapolicyd denies that Bun on a re-run, `install.sh` looks at the instance's rule file. When
+   the file is there, fapolicyd had not loaded it: `install.sh` restarts fapolicyd, checks
+   again and goes on. When it is not there, `install.sh` stops and tells you to run it with the
+   kit, because only the run that brings its own Bun can write that file.
 2. Nothing is trusted file by file. On a host where
    fapolicyd is installed (running or not), `provision apply` writes one rule file per instance,
    `/etc/fapolicyd/rules.d/40-dedalo-pubhost-<instance>.rules`, and has fapolicyd read it
@@ -164,21 +168,35 @@ The rule file names directories, never files, and adds nothing to fapolicyd's tr
 ```text
 allow perm=execute all : dir=<the directory of the site's Bun>/
 allow perm=open dir=<that directory>/ : dir=<the agent's code>/
-allow perm=open dir=<that directory>/ : dir=<state root>/publication_api/v2/releases/
+allow perm=open dir=<that directory>/ : dir=<state root>/
+allow perm=open dir=<that directory>/ : dir=/etc/dedalo_publication_host/<instance>/
+allow perm=open dir=<that directory>/ : dir=/var/lib/dedalo_publication_host_init/<instance>/
+allow perm=open dir=<that directory>/ : dir=/var/lib/dedalo_publication_host/_host/
+allow perm=open dir=<that directory>/ : path=/etc/dedalo_publication_host/<instance>.json
 allow perm=open all : dir=<state root>/publication_api/v1/releases/
+allow perm=open all : dir=<state root>/publication_api/v1/shared/
 allow perm=open all : path=/etc/polkit-1/rules.d/60-dedalo-publication-host-<instance>.rules
 ```
 
-- The first three lines let the site's Bun run, and open the agent's code and every release of
-  the Publication API v2. They name the *directory* of the releases, so a release you push
-  tomorrow is already covered: a push changes nothing under `/etc/fapolicyd` and asks root for
-  nothing.
-- The fourth line is there only when the instance serves the Publication API v1. A v1 release
-  is PHP, read by PHP-FPM, by the syntax check and by the web server, not by Bun: every program
-  may open it, and none may run from it.
+- The first line lets the site's Bun run. The lines that start with
+  `allow perm=open dir=<that directory>/` let that Bun, and no other program, open what is
+  Dédalo's on this host: the agent's code, the instance's state (every release of the
+  Publication API v2 is in it), the instance's configuration and its declaration, the guided
+  install's own state, and the state the instances of this host share. They name
+  *directories*, so a release you push tomorrow is already covered: a push changes nothing
+  under `/etc/fapolicyd` and asks root for nothing.
+- That same Bun runs the agent, the Publication API v2, and the guided install when you run it
+  again. This file is all that lets it open a file fapolicyd types as a language, wherever the
+  file is, so every directory of Dédalo's that it reads is named. The guided install keeps a
+  PHP sample under `/var/lib/dedalo_publication_host_init/<instance>/kept/`, for instance.
+- The two lines that name `publication_api/v1` are there only when the instance serves the
+  Publication API v1. A v1 release is PHP, and it loads the instance's configuration from
+  `shared/`. Both are read by PHP-FPM, by the syntax check and by the web server, not by Bun,
+  so every program may open them. An interpreter that opens a script there runs it, which is
+  how PHP is served. No line lets a program file of these directories be executed.
 - The last line lets polkit read the instance's own rule (see below).
-- On an nginx host with the shared media map, the map renderer's directory gets the same two
-  kinds of line.
+- On an nginx host with the shared media map, the map renderer's directory gets an execute
+  line of its own and the same lines after it.
 
 The directory of the site's Bun, and every directory above it, must be owned by root and closed
 to group and others; `provision apply` refuses otherwise, because the first line lets every

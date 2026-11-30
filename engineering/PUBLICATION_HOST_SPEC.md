@@ -1372,18 +1372,34 @@ inside the CI image's container, with no privileged sibling and no SELinux kerne
   **fapolicyd** (default rules, measured RHEL 9.8): root may execute an untrusted Bun, but that
   Bun may not read the TypeScript it runs (libmagic types it `text/x-java`, a language type), and
   an unprivileged account may not run it at all. `install.sh` probes the read before the
-  hand-over (`fapolicyd_gate`) and refuses with the line that trusts its Bun — root must read the
+  hand-over (`fapolicyd_gate`) and writes the staged Bun's own every-file rule — root must read the
   installer's code before any unit exists. From there NOTHING is trusted file by file (C7
   campaign 2026-11-30, S4). Where fapolicyd is INSTALLED (`FAPOLICYD_CLI` a real file — `derive()`'s
   `DeriveHost.fapolicyd`, passed by `cli.ts` and init's draft; running or not) the layout carries
   `fapolicyd`: ONE RULE FILE, `/etc/fapolicyd/rules.d/40-dedalo-pubhost-<instance>.rules`, and the
   env key `FAPOLICYD_RULES_FILE`. **The set is derived, never named**
   (`src/provision/fapolicyd_instance.ts`, rendered by the one renderer `fapolicyd_rules.ts`):
-  `allow perm=execute all : dir=<dirname(bun_bin)>/`; `allow perm=open dir=<that>/ : dir=<agent_dir>/`
-  and `: dir=<state_root>/publication_api/v2/releases/`; on nginx `conf_d` the same two kinds of
-  line for root's host-map renderer directory; with v1 served, `allow perm=open all :
-  dir=<…>/v1/releases/` (PHP: php-fpm, `php -l`, the web server — every program may OPEN it, none
-  may run from it); and `allow perm=open all : path=<the instance's polkit rule>` (polkitd reads it
+  `allow perm=execute all : dir=<dirname(bun_bin)>/`; `allow perm=open dir=<that>/ : dir=<tree>/`
+  for EVERY tree of Dédalo's that Bun reads (`instanceTrees`: `<agent_dir>`, `<state_root>` — the
+  v2 releases are in it —, `<config_base>/<instance>`, `<INIT_BASE>/<instance>`, `<host_base>`)
+  and `: path=<config_base>/<instance>.json` (the declaration alone: its directory holds every
+  instance's); on nginx `conf_d` an execute line for root's host-map renderer directory and the
+  same open lines; with v1 served, `allow perm=open all : dir=<…>/v1/releases/` and
+  `: dir=<…>/v1/shared/` (PHP, and the config a release requires: php-fpm, `php -l`, the web
+  server — every program may OPEN them; what that gives and why it is not narrowed by `exe=` is
+  stated at `fapolicyd_rules.ts openTrees`: an interpreter that opens a script there runs it, no
+  line gives `perm=execute`). **The trees are a census, not a list kept by hand** (review
+  febefad040 F2): with the per-file trust retired this file is all that admits the installed
+  Bun, which also runs `provision init` on a re-run, and 70-trusted-lang denies every program an
+  untrusted language file wherever it lies — a re-run died hashing the PHP sample init keeps
+  (`<INIT_BASE>/<instance>/kept/`). `tests/init_run.test.ts` records every path whose content
+  init opens under the installed Bun in every case of the file, plus `apply.ts
+  observedContentPaths`, and `runtimeOpenClass` holds each to: named by the rule, another
+  instance's declaration, or the host's own (`HOST_OWN_READS`). `deploy/install.sh
+  installed_bun_gate`: a re-run whose installed Bun is denied loads the instance's file when it
+  is there (written, never loaded: init, which records the load, could not start) and otherwise
+  sends the operator to the kit — never the every-file rule. And `allow perm=open all :
+  path=<the instance's polkit rule>` (polkitd reads it
   as JavaScript; with `allow_filesystem_mark = 1` fapolicyd checks the sandboxed `polkit.service`,
   and a rule it may not open failed to load: every reload the agent asked for answered "Interactive
   authentication required" — measured, RHEL 10.2, 2026-10-09). BY DIRECTORY: a release installed

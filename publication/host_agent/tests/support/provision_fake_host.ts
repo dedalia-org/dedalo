@@ -1178,7 +1178,15 @@ export class FakeInitHost extends FakeHost implements InitIo {
     else entry.body += text;
   }
 
+  /**
+   * Every path whose CONTENT a read door was asked for (readOperatorFile, readRootFile, the tree
+   * reader's readFile), found or not — what init's own runtime opens: the census of
+   * tests/init_runtime_opens.test.ts (review febefad040 F2).
+   */
+  readonly opened = new Set<string>();
+
   readOperatorFile(path: string): OperatorFile {
+    this.opened.add(path);
     const entry = this.entries.get(path);
     if (entry?.type !== 'file') throw new Error(`init io: refusing '${path}': not a regular file`);
     const bytes = entry.bytes ?? new TextEncoder().encode(entry.body);
@@ -1186,6 +1194,7 @@ export class FakeInitHost extends FakeHost implements InitIo {
   }
 
   readRootFile(path: string): string | null {
+    this.opened.add(path);
     const entry = this.entries.get(path);
     return entry?.type === 'file' ? entry.body : null;
   }
@@ -1221,6 +1230,7 @@ export class FakeInitHost extends FakeHost implements InitIo {
     },
     realpath: (path: string) => this.realpath(path),
     readFile: (path: string) => {
+      this.opened.add(path);
       const entry = this.entries.get(path);
       if (entry?.type !== 'file') throw new Error(`not a regular file: ${path}`);
       return new Uint8Array(entry.bytes ?? new TextEncoder().encode(entry.body));

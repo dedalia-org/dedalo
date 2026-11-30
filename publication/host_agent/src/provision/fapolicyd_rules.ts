@@ -23,7 +23,9 @@
  *       a program under the runtime directory may open every file of the tree (the Dédalo code,
  *       its node_modules, its package cache, the published client).
  *
- * Nothing else: no subject other than those runtimes gains anything, no file outside the named
+ * Nothing else in a rule set of runtimes and trees (a set may add the three kinds of line
+ * FapolicydRules documents — one file for the runtimes, a tree or a file for every program — and
+ * says there what each gives): no subject other than those runtimes gains anything, no file outside the named
  * trees is opened by them through this file (anything else they open is judged by the host's
  * own rules, exactly as before). The subject is matched by its DIRECTORY, so the rule outlives a
  * Bun pin change (`/opt/dedalo/bun/<pin>/bun`). The trade, stated: a language file written into
@@ -213,9 +215,34 @@ export interface FapolicydRules {
 	/** The trees those runtimes may open. */
 	readonly trees: readonly string[];
 	/**
+	 * Single files those runtimes may open (`allow perm=open dir=<runtime>/ : path=<file>`) — a
+	 * file of the instance's own that lies in a directory the rule must not name whole (its
+	 * declaration, beside every other instance's).
+	 */
+	readonly runtimeFiles?: readonly string[];
+	/**
 	 * Trees EVERY program may open (`allow perm=open all : dir=<tree>/`) — for code no Bun runs: a
-	 * PHP release, read by php-fpm, by `php -l` and by the web server. Opening is all it gives: no
-	 * program gains the right to RUN from the tree (no execute line is rendered for it).
+	 * PHP release, read by php-fpm, by `php -l` and by the web server. WHAT THAT GIVES, exactly
+	 * (review febefad040 F6 — this said "no program gains the right to RUN from the tree", which
+	 * is false): the file is read at `40-`, before 41-shared-obj and 70-trusted-lang, so the line
+	 * decides for every program before either denial is reached. An interpreter that opens a
+	 * script of the tree runs it (PHP is served exactly so; `python <tree>/x.py` would run too),
+	 * and a loader may map a shared object found there. What no line gives is `perm=execute`: a
+	 * program FILE of the tree is still refused to `execve` by the host's own rules
+	 * (90-deny-execute). The trade, stated: on this host fapolicyd no longer stands between any
+	 * interpreter and a file of that tree. The tree is written by the agent's account alone (a
+	 * release it verified) and by root.
+	 *
+	 * WHY NOT NARROWED TO THE PROGRAMS THAT NEED IT. fapolicyd can name a subject by its executable
+	 * (`exe=<path>`), and three programs open a v1 release: PHP-FPM, the `php` the agent lints
+	 * with, and the web server (a release carries static `.js`). `exe=` is compared with the
+	 * RESOLVED path of the running program. The layout holds php-fpm's and php's paths as the
+	 * declaration spells them (either may be a link: Debian's alternatives) and does not hold the
+	 * web server's daemon at all (`apache2`, `httpd`, `nginx`: its configtest program is a
+	 * wrapper script on Debian and EL). A line with a path that is not the resolved one denies
+	 * silently: the API answers 500 with nothing in our logs. No fapolicyd host was at hand to
+	 * measure the three subjects on, so the line stays `all`; narrowing it is an owner decision
+	 * to take with a measurement (three `exe=` lines per tree, the paths realpath'ed by the plan).
 	 */
 	readonly openTrees?: readonly string[];
 	/**
@@ -258,7 +285,11 @@ function everyFileLines(rules: FapolicydRules, runtimes: readonly string[]): str
 		throw new Error(
 			`fapolicyd rules: the runtime directory '${open.dir}' was not judged closed to every account but root (judgeClosedRuntimeDir): no rule lets its programs open every file`,
 		);
-	const named = rules.trees.length + (rules.openTrees ?? []).length + (rules.openFiles ?? []).length;
+	const named =
+		rules.trees.length +
+		(rules.runtimeFiles ?? []).length +
+		(rules.openTrees ?? []).length +
+		(rules.openFiles ?? []).length;
 	if (runtimes.length === 0 || named > 0)
 		throw new Error(
 			'fapolicyd rules: an every-file rule set names at least one runtime directory, and no tree or file (every file holds them all)',
@@ -284,12 +315,16 @@ export function fapolicydRuleLines(rules: FapolicydRules): string[] {
 		throw new Error(
 			'fapolicyd rules: a rule set names at least one runtime directory and one tree',
 		);
+	const runtimeFiles = (rules.runtimeFiles ?? []).map((file) => checkedDir('file the runtimes may open', file));
 	const openTrees = (rules.openTrees ?? []).map((dir) => checkedDir('tree every program may open', dir));
 	const openFiles = (rules.openFiles ?? []).map((file) => checkedDir('file every program may open', file));
 	return [
 		...runtimes.map((runtime) => `allow perm=execute all : dir=${runtime}/`),
 		...runtimes.flatMap((runtime) =>
 			trees.map((tree) => `allow perm=open dir=${runtime}/ : dir=${tree}/`),
+		),
+		...runtimes.flatMap((runtime) =>
+			runtimeFiles.map((file) => `allow perm=open dir=${runtime}/ : path=${file}`),
 		),
 		...openTrees.map((tree) => `allow perm=open all : dir=${tree}/`),
 		...openFiles.map((file) => `allow perm=open all : path=${file}`),
@@ -314,7 +349,10 @@ export function renderFapolicydRules(rules: FapolicydRules): string {
 					'# Dedalo trees; nothing else is allowed by this file, and no file is added to the trust database.',
 				]),
 		...((rules.openTrees ?? []).length + (rules.openFiles ?? []).length > 0
-			? ['# The lines with "all" let every program OPEN (never run) what they name: code no Bun runs reads it.']
+			? [
+					'# The lines with "all" let every program OPEN what they name (code no Bun runs reads it): an interpreter',
+					'# that opens a script there runs it; no line lets a program file there be executed.',
+				]
 			: []),
 		...fapolicydRuleLines(rules),
 		'',
@@ -327,12 +365,21 @@ export function isOurFapolicydRules(text: string, name: string): boolean {
 }
 
 const EXECUTE_LINE = /^allow perm=execute all : dir=(\/\S*\/)$/;
-const OPEN_LINE = /^allow perm=open dir=(\/\S*\/) : dir=(\/\S*\/)$/;
+/** An open line: the subject (`all`, or a runtime directory), then the object (`all`, a tree, or one file). */
+const OPEN_LINE = /^allow perm=open (all|dir=(\/\S*\/)) : (all|dir=(\/\S*\/)|path=(\/\S+))$/;
+
+/** Does an open line's object hold `path`? */
+function objectHolds(open: RegExpExecArray, path: string): boolean {
+	if (open[3] === 'all') return true;
+	if (open[4] !== undefined) return `${path}/`.startsWith(open[4]);
+	return open[5] === path;
+}
 
 /**
  * Do our rule files (their texts; files without our marker are ignored) let `bun` run and open
  * `path`? Both through ONE runtime directory holding `bun`: an execute line for it, and an open
- * line from it to a tree holding `path`.
+ * line that holds `path` — from that directory (to a tree, to that one file, or to every file),
+ * or for every program.
  */
 export function fapolicydRulesCover(texts: readonly string[], bun: string, path: string): boolean {
 	const lines = texts
@@ -341,13 +388,11 @@ export function fapolicydRulesCover(texts: readonly string[], bun: string, path:
 	const runtimes = lines
 		.flatMap((line) => EXECUTE_LINE.exec(line)?.[1] ?? [])
 		.filter((dir) => bun.startsWith(dir));
+	if (runtimes.length === 0) return false;
 	return lines.some((line) => {
 		const open = OPEN_LINE.exec(line);
-		return (
-			open !== null &&
-			runtimes.includes(open[1] as string) &&
-			`${path}/`.startsWith(open[2] as string)
-		);
+		if (open === null || !objectHolds(open, path)) return false;
+		return open[1] === 'all' || runtimes.includes(open[2] as string);
 	});
 }
 

@@ -429,6 +429,28 @@ write_init_rules() {
   (umask 022 && printf '%s\n' "$3" >"$_file.new" && mv -f "$_file.new" "$_file") || die "cannot write $_file"
 }
 
+# installed_bun_gate <bun> <entry> <bunfig> <instance>: a re-run, and fapolicyd denies the INSTALLED
+# Bun its own code. That Bun runs by the instance's rule file alone (provision apply writes it and
+# then has fapolicyd load it). Two states, told apart by the file (review febefad040 F2):
+#   - the file is there and Dédalo's: it was written and never loaded (the run that wrote it
+#     stopped before its load, or the load failed). init is what asks for that load — and init
+#     cannot start. So the load is done HERE, before the hand-over: fapolicyd is restarted (as for
+#     the staged Bun's file) and the read probed again; init then records the load itself.
+#   - no such file: nothing on this host admits that Bun, and no re-run can write the file. The
+#     way through is the run that brings its own admission: install.sh with the kit (or --source),
+#     whose staged Bun gets a rule of its own, and whose init writes and loads the instance's.
+# Never the every-file rule: the installed Bun's directory is not closed.
+installed_bun_gate() {
+  _own=$FAPOLICYD_RULES_DIR/${FAPOLICYD_RULES_PREFIX}pubhost-$4.rules
+  if [ -L "$_own" ] || [ ! -f "$_own" ] || [ "$(head -n 1 "$_own")" != "# dedalo-fapolicyd-rules: pubhost-$4" ]; then
+    die "fapolicyd denies $1 the code it runs ($2). That is the installed Bun, which runs by the instance's own rule file, and $_own is not there (or is not Dédalo's): a re-run cannot write it. Run install.sh again with the kit (--kit, or --source): its staged Bun is admitted by a rule of its own, and it writes and loads $_own"
+  fi
+  systemctl try-restart fapolicyd || die "fapolicyd did not restart to load $_own — read why: systemctl status fapolicyd; fagenrules --check"
+  fapolicyd_reads "$1" "$2" "$3" ||
+    die "fapolicyd still denies $1 the code it runs ($2) with $_own loaded: a rule read before it decides (the first rule that matches wins), or the file is of an older version — run install.sh again with the kit (--kit, or --source). See which rule decided: ausearch -m fanotify -ts recent; fapolicyd-cli --list"
+  printf 'fapolicyd is running and had not loaded %s (the rule file of this instance): restarted fapolicyd to load it\n' "$_own"
+}
+
 # fapolicyd_gate <bun> <entry> <bunfig> <instance> <stage>: with fapolicyd running and the read
 # denied (fapolicyd_reads), the STAGED Bun (<stage>/bun/bun: verified, root's, in a directory only
 # root reaches) is let run and read by ONE rule file of the instance's own,
@@ -438,13 +460,15 @@ write_init_rules() {
 # fagenrules; Type=notify: back once the rules are loaded) and the read is probed again: still
 # denied is said with what shows which rule decided. init removes the file with the stage once
 # the install converged. The INSTALLED Bun (a re-run) is never given this rule: its directory is
-# not closed, and provision apply's own rule file (40-dedalo-pubhost-<instance>.rules) names it.
+# not closed, and provision apply's own rule file (40-dedalo-pubhost-<instance>.rules) names it —
+# installed_bun_gate.
 fapolicyd_gate() {
   fapolicyd_active || return 0
   fapolicyd_reads "$1" "$2" "$3" && return 0
   _runtime=$(dirname "$1")
   if [ "$_runtime" != "$5/bun" ]; then
-    die "fapolicyd denies $1 the code it runs ($2). That is the installed Bun, which runs by the instance's own rule file, $FAPOLICYD_RULES_DIR/${FAPOLICYD_RULES_PREFIX}pubhost-$4.rules (provision apply writes it): check it is there and loaded (fagenrules --check), and see which rule decided: ausearch -m fanotify -ts recent; fapolicyd-cli --list"
+    installed_bun_gate "$1" "$2" "$3" "$4"
+    return 0
   fi
   case "$_runtime" in
     *[!A-Za-z0-9._@+,=:~/-]* | *//* | */./* | */../* | */. | */..) die "fapolicyd rules: the directory '$_runtime' cannot be named in a rule (a space or a sign fapolicyd reads apart)" ;;
