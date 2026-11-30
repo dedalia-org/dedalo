@@ -35,6 +35,7 @@ import {
   ENGINE_ACCOUNT_PLACEHOLDER,
   FAPOLICYD_CONF,
   instanceFapolicydRulesPath,
+  HOME_LAYOUT_NAMES,
   HOME_RELOCATED_NAMES,
   HOME_ROOT_MODE,
   MODES,
@@ -1994,6 +1995,21 @@ function mediaAccessItem(env: Env, root: string, mount: ReturnType<typeof mountO
 
 /* ── 6-8. bun.install, code.install, declaration.write ────────────────────────────── */
 
+/**
+ * The home layout's levels above `bun_bin` that ANOTHER item answers for (RCX-112): the home itself
+ * (home.root gives it to root before bun.install runs) and a `.bun/` another account owns
+ * (declaration.layout_dirs blocks on it and offers the other name). Every other level is judged
+ * like any chain: an account-owned `<home>/.dedalo_bun` — the relocated name, which layout_dirs
+ * does not look at — or a writable directory under `.bun/` is never where root installs and runs Bun.
+ */
+function homeLevelsAnsweredElsewhere(env: Env, bunBin: string): string[] {
+  if (!env.homeLayout || env.home === null) return [];
+  const standard = join(env.home, HOME_LAYOUT_NAMES.bunDir);
+  const row = env.declared?.home.layoutDirs['.bun'] ?? null;
+  const foreignStandard = row !== null && row.uid !== 0 && bunBin.startsWith(`${standard}/`);
+  return foreignStandard ? [env.home, standard] : [env.home];
+}
+
 function codeItems(env: Env, earlier: readonly ComparedItem[]): ComparedItem[] {
   const { ctx, layout, decl, declared } = env;
   const out: ComparedItem[] = [];
@@ -2002,7 +2018,8 @@ function codeItems(env: Env, earlier: readonly ComparedItem[]): ComparedItem[] {
 
   // bun.install
   const pin = ctx.pin ?? ctx.source?.pin ?? null;
-  const bunProblems = env.homeLayout ? [] : (declared?.ancestorProblems.get(layout.bunBin) ?? []);
+  const answeredElsewhere = homeLevelsAnsweredElsewhere(env, layout.bunBin);
+  const bunProblems = (declared?.ancestorProblems.get(layout.bunBin) ?? []).filter(problem => !answeredElsewhere.some(dir => problem.startsWith(`'${dir}' (above `)));
   if (pin === null) out.push(right('bun.install', 'bun', 'Bun', ['no source given: Bun is left as it is']));
   else if (bunProblems.length > 0) {
     out.push(blocked('bun.install', 'bun', 'Bun', [...bunProblems, 'an existing ancestor is never chowned: declare a bun_bin under a root-owned chain']));

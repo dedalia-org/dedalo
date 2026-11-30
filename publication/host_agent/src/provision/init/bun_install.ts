@@ -7,14 +7,17 @@
  *      (and SHASUMS when given) — bun_asset.ts verifyArchive; mismatch → BunInstallRefused;
  *   2. unzipBun into a fresh `<stateDir>/bun_extract/` (root 0700, wiped first);
  *   3. the extracted binary's `--version` = pin (it is the first Bun code to run, and only
- *      after step 1); exit 126 names noexec/fapolicyd, any other failure names glibc;
+ *      after step 1, and only as a file that is root's alone — root_program.ts, RCX-112);
+ *      exit 126 names noexec/fapolicyd, any other failure names glibc;
  *   4. the missing directories of dirname(target) are created root:root 0755 — an EXISTING
  *      ancestor is never chowned or chmodded; one that is not a root-owned, non-writable real
  *      directory refuses (compare offered `relocate` for that, spec S6);
  *   5. writeBytesAtomic(target, bytes, 0755, root, root) — the temp + rename door of host_io;
- *   6. the installed target's `--version` = pin; on failure the previous bytes are written
- *      back through the same door (with no previous file the new one stays, and the next
- *      run's compare judges it again — InitIo has no single-file removal door);
+ *   6. the installed target's `--version` = pin (asked only of a file that is root's alone);
+ *      on failure the previous bytes are written back through the same door — ONLY when the
+ *      previous file was root's own: bytes an account wrote are never written back root-owned,
+ *      where the next run would trust and run them (with no such file the new one stays, and
+ *      the next run's compare judges it again — InitIo has no single-file removal door);
  *   7. the extract directory is removed, always.
  * The `bin_t` label is NOT applied here: `provision apply` labels bun_bin before any unit
  * starts it (spec S9).
@@ -25,6 +28,7 @@
 import { dirname } from 'node:path';
 import type { BunAsset, InitExec } from '../exec_contract';
 import type { DirFacts } from '../lock';
+import { rootProgramProblem } from '../root_program';
 import { type CpuFacts, isBunAsset, pickAsset, verifyArchive } from './bun_asset';
 import type { InitIo, OperatorFile } from './types';
 import { BINARY_READ_CAP_BYTES } from './types';
@@ -96,6 +100,17 @@ function versionProblem(result: { code: number; stdout: string }, pin: string, b
   return null;
 }
 
+/**
+ * Why the Bun at `bin` does not answer the pin, or null. It is RUN only when it is root's alone
+ * (a regular root-owned file under a root-owned chain, no link): this is root, and `--version`
+ * runs the file.
+ */
+function versionOf(bin: string, pin: string, ports: Pick<BunInstallPorts, 'exec' | 'lstat' | 'stateDir'>): string | null {
+  const unsafe = rootProgramProblem(bin, ports.lstat);
+  if (unsafe !== null) return `bun: '${bin}' was not run (root runs only a program that is root's alone): ${unsafe}`;
+  return versionProblem(ports.exec.bunVersion(bin), pin, bin, ports.stateDir);
+}
+
 /** The directories of `dir` that do not exist yet, outermost first; every existing one is judged. */
 function missingChain(dir: string, lstat: BunInstallPorts['lstat']): string[] {
   const parts = dir.split('/').filter(part => part !== '');
@@ -154,7 +169,9 @@ export function installBun(
     throw new BunInstallRefused(`bun: bun_bin '${target}' exists and is a ${previousFacts.type}; nothing was changed`);
   }
   const missing = missingChain(dirname(target), lstat);
-  const previous = previousFacts === null ? null : io.readOperatorFile(target, BINARY_READ_CAP_BYTES).bytes;
+  // Kept for step 6's restore only when it was root's own file (an account's bytes are never written back as root's).
+  const previousOurs = previousFacts !== null && previousFacts.uid === 0 && (previousFacts.mode & WRITABLE_BY_OTHERS) === 0;
+  const previous = previousOurs ? io.readOperatorFile(target, BINARY_READ_CAP_BYTES).bytes : null;
 
   const extract = `${stateDir}/${BUN_EXTRACT_DIR_NAME}`;
   try {
@@ -168,7 +185,7 @@ export function installBun(
     const extracted = `${extract}/bun`;
 
     // 3. the extracted binary answers the pin
-    const early = versionProblem(exec.bunVersion(extracted), pin, extracted, stateDir);
+    const early = versionOf(extracted, pin, ports);
     if (early !== null) throw new BunInstallFailed(`${early}; bun_bin unchanged`);
     const binary = readRootOwned(io, 'extracted binary', extracted).bytes;
 
@@ -183,12 +200,12 @@ export function installBun(
     io.writeBytesAtomic(target, binary, BIN_MODE, 0, 0);
 
     // 6. the installed file answers the pin, or the previous bytes come back
-    const late = versionProblem(exec.bunVersion(target), pin, target, stateDir);
+    const late = versionOf(target, pin, ports);
     if (late !== null) {
       if (previous !== null) io.writeBytesAtomic(target, previous, BIN_MODE, 0, 0);
-      throw new BunInstallFailed(`${late}; ${previous !== null ? 'the previous bun_bin was restored' : 'there was no previous bun_bin (the new file stays and the next run judges it again)'}`);
+      throw new BunInstallFailed(`${late}; ${previous !== null ? 'the previous bun_bin was restored' : "there was no previous bun_bin of root's own to restore (the new file stays and the next run judges it again)"}`);
     }
-    return Object.freeze({ asset, sha: verdict.sha, target, replaced: previous !== null });
+    return Object.freeze({ asset, sha: verdict.sha, target, replaced: previousFacts !== null });
   } finally {
     // 7. always
     if (lstat(extract) !== null) io.removeTree(extract, stateDir);

@@ -503,7 +503,13 @@ v1's access code.
 *install Bun <pin> at /home/museum.org/.bun/bin/bun*, from the verified archive. It stops when
 the installed Bun is another version and no verified archive was given (re-run `install.sh`
 with `--source`), when the archive names no known Bun asset, or when a directory above
-`bun_bin` is not root's (declare a `bun_bin` under a root-owned chain).
+`bun_bin` is not root's (declare a `bun_bin` under a root-owned chain). In the home layout only
+the home itself is excepted, because init gives it to root first: a directory below it that
+another account owns, `.dedalo_bun/` included, stops the install. init runs as root and never
+runs a Bun that is not root's alone, not even to ask its version: the file and every directory
+above it must be root-owned, not writable by group or others, and no symbolic link. **Fix:**
+remove that directory or give it to root (`chown -R root:root`), or declare a `bun_bin` under
+`/opt/dedalo/bun/<version>/`.
 
 #### `code.install` {#init-code-install}
 

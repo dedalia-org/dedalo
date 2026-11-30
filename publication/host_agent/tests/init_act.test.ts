@@ -656,6 +656,57 @@ describe('Bun (§5.4) and agent code (§5.5)', () => {
     expect(executeItems([bun()], wrong.ctx).outcomes[0]?.detail).toContain('not the pin 1.4.3');
   });
 
+  /**
+   * RCX-112. This step is root, and asking a Bun its version RUNS it. The site account that owned
+   * the home before init left `<home>/.dedalo_bun/bin/bun` (the relocated name init itself proposes):
+   * act asked it `--version` before any chain check, as root. Now a program that is not root's alone
+   * is never asked — not before the install (so it is never "already at the pin"), not after it.
+   */
+  const RELOCATED = `${HOME}/.dedalo_bun/bin/bun`;
+  const relocated = (): Item => item({ kind: 'bun_install', archive: `${INIT_DIR}/stage/bun/bun-linux-x64.zip`, sums: null, asset: 'bun-linux-x64', pin: '1.4.3', table: '# bun-v1.4.3', target: RELOCATED }, 'change', 'bun.install');
+  const ran = (w: World): string[] => w.host.calls.filter(call => call.startsWith('bun --version'));
+
+  test.each([
+    ['the file is the account\'s', (w: World) => w.host.seedFile(RELOCATED, '#!/bin/sh\necho 1.4.3\n', 0o755, 1002, 1002)],
+    ['its directory is the account\'s', (w: World) => { w.host.seedFile(RELOCATED, 'x', 0o755); (w.host.entries.get(`${HOME}/.dedalo_bun`) as { uid: number }).uid = 1002; }],
+    ['a directory above is group-writable', (w: World) => { w.host.seedFile(RELOCATED, 'x', 0o755); (w.host.entries.get(`${HOME}/.dedalo_bun/bin`) as { mode: number }).mode = 0o775; }],
+    ['the file is a symbolic link', (w: World) => { w.host.seedFile(RELOCATED, 'x', 0o755); (w.host.entries.get(RELOCATED) as { type: string }).type = 'symlink'; }],
+  ])('a bun_bin that is not root\'s alone is never run, even answering the pin: %s', (_name, plant) => {
+    const w = makeWorld();
+    plant(w);
+    w.host.bunVersions.set(RELOCATED, '1.4.3'); // what the planted program would print
+    // The install port refuses the chain (bun_install.ts): nothing was run to get there.
+    w.behave.bun = 'refused';
+    const result = executeItems([relocated()], w.ctx);
+    expect(result.exit).toBe(3);
+    expect(w.calls).toEqual([`installBun ${RELOCATED}`]);
+    expect(ran(w)).toEqual([]);
+  });
+
+  test('an account\'s bun_bin under a root chain is replaced by the install, then the one root wrote is checked', () => {
+    const w = makeWorld();
+    w.host.seedFile(RELOCATED, '#!/bin/sh\necho 1.4.3\n', 0o755, 1002, 1002);
+    w.host.bunVersions.set(RELOCATED, '1.4.3');
+    const result = executeItems([relocated()], w.ctx);
+    expect(result.outcomes[0]?.status).toBe('done');
+    expect(w.calls).toEqual([`installBun ${RELOCATED}`]);
+    expect(ran(w)).toEqual([`bun --version ${RELOCATED}`]);
+    expect(w.host.lstat(RELOCATED)).toMatchObject({ type: 'file', uid: 0 });
+  });
+
+  test('a target still not root\'s alone after the install is refused with the fix, not run', () => {
+    const w = makeWorld();
+    (w.ctx.ports as { installBun: ActPorts['installBun'] }).installBun = req => {
+      w.host.seedFile(req.target, 'x', 0o755, 1002, 1002);
+      w.host.bunVersions.set(req.target, '1.4.3');
+      return { outcome: 'done' };
+    };
+    const result = executeItems([relocated()], w.ctx);
+    expect(result.exit).toBe(3);
+    expect(result.outcomes[0]?.detail).toMatch(/was not run to check its version: .*bun is not root's \(uid 1002\).*declare a bun_bin under one \(for example \/opt\/dedalo\/bun\/1\.4\.3\/bun\)/);
+    expect(ran(w)).toEqual([]);
+  });
+
   const SRC = `${INIT_DIR}/stage/source/publication/host_agent`;
   const DST = `${HOME}/host_agent`;
   function codeWorld(options: { selinux?: 'enforcing'; agentRule?: boolean } = {}): World {

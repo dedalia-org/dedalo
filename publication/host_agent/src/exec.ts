@@ -38,6 +38,7 @@ import { basename, dirname, join, sep } from 'node:path';
 import type { AgentConfig } from './config';
 import { ConflictError, HostActionFailedError, ValidationError } from './errors';
 import { PUBLICATION_API_DIR } from './instance/roots';
+import { rootProgramProblem } from './provision/root_program';
 import type {
   AccessRequest,
   AdminProvisionRequest,
@@ -458,6 +459,20 @@ function provisionName(name: string): string {
 
 function realFile(probe: ExecProbe, label: string, path: string): string {
   if (probe.lstat(path)?.type !== 'file') throw new Error(`exec: ${label} '${path}' is not a real file (lstat, never followed)`);
+  return path;
+}
+
+/**
+ * THE ONE PROGRAM THIS SET RUNS FROM A DECLARED PATH (RCX-112): spawned only when it is root's
+ * alone — a regular file, root-owned, closed to group/other writes, under directories that are
+ * the same all the way up, no link anywhere (provision/root_program.ts). Every other argv[0] in
+ * the provisioner's sets is a bare name resolved on PROVISION_PATH or a path matched against the
+ * distribution's own directories; a caller cannot widen this one by passing another path.
+ */
+function rootOnlyProgram(probe: ExecProbe, label: string, path: string): string {
+  provisionAbsolute(label, path);
+  const problem = rootProgramProblem(path, at => probe.lstat(at));
+  if (problem !== null) throw new Error(`exec: ${label} '${path}' is not run as root: ${problem}`);
   return path;
 }
 
@@ -1154,7 +1169,7 @@ export function initExec(spawner: SyncSpawner = provisionSpawner, probe: ExecPro
       }
       return run(['unzip', '-q', '-o', '-j', zip, `${asset}/bun`, '-d', dest]);
     },
-    bunVersion: (bin: string) => run([provisionAbsolute('bun binary', bin), '--version']),
+    bunVersion: (bin: string) => run([rootOnlyProgram(probe, 'bun binary', bin), '--version']),
     pairAsEngine(invocation: PairInvocation): ExecResult {
       const { argv, env, cwd } = pairArgv(invocation);
       return runWithInput(argv, new TextEncoder().encode(invocation.token), cwd, env, PAIR_TIMEOUT_MS);

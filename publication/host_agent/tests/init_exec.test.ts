@@ -30,8 +30,11 @@ function probeOf(table: Record<string, Facts>, real: Record<string, string> = {}
   return { lstat: path => table[path] ?? null, realpath: path => real[path] ?? null };
 }
 
+const DIR: Facts = { type: 'dir', uid: 0, mode: 0o755 };
+/** A Bun that is root's alone: the file and every directory above it (the door runs nothing else, RCX-112). */
+const ROOT_BUN = { '/': DIR, '/home': DIR, '/home/example.org': DIR, '/home/example.org/.bun': DIR, '/home/example.org/.bun/bin': DIR, '/home/example.org/.bun/bin/bun': FILE };
 const DEBIAN = probeOf(
-  { '/etc/debian_version': FILE, '/usr/sbin/php-fpm8.4': FILE, '/opt/remi/php82/root/usr/sbin/php-fpm': FILE },
+  { ...ROOT_BUN, '/etc/debian_version': FILE, '/usr/sbin/php-fpm8.4': FILE, '/opt/remi/php82/root/usr/sbin/php-fpm': FILE },
   { '/usr/bin/php': '/usr/bin/php8.4', '/opt/remi/php82/root/usr/bin/php': '/opt/remi/php82/root/usr/bin/php' },
 );
 const EL = probeOf({ '/usr/sbin/php-fpm': FILE });
@@ -52,6 +55,86 @@ function invocation(overrides: Partial<PairInvocation> = {}): PairInvocation {
     ...overrides,
   };
 }
+
+/**
+ * RCX-112: THE DOOR RUNS A DECLARED PROGRAM ONLY WHEN IT IS ROOT'S ALONE. `bunVersion` is the one
+ * command of the provisioner's sets whose argv[0] is a declared path; whatever the caller checked,
+ * the door spawns it only as a regular root-owned file, closed to group/other writes, under
+ * directories that are the same up to `/` — an account's `<home>/.dedalo_bun/bin/bun` was run by
+ * root to ask its version.
+ */
+describe('bunVersion spawns only a program that is root\'s alone (RCX-112)', () => {
+  const BUN = '/home/example.org/.dedalo_bun/bin/bun';
+  const chain = (over: Record<string, Facts | null>): ExecProbe => {
+    const table: Record<string, Facts> = { '/': DIR, '/home': DIR, '/home/example.org': DIR, '/home/example.org/.dedalo_bun': DIR, '/home/example.org/.dedalo_bun/bin': DIR, [BUN]: FILE };
+    for (const [path, facts] of Object.entries(over)) {
+      if (facts === null) delete table[path];
+      else table[path] = facts;
+    }
+    return probeOf(table);
+  };
+  const REFUSED: readonly (readonly [string, Record<string, Facts | null>, RegExp])[] = [
+    ['the file is an account\'s', { [BUN]: { type: 'file', uid: 1001, mode: 0o755 } }, /bun is not root's \(uid 1001\)/],
+    ['the file is group-writable', { [BUN]: { type: 'file', uid: 0, mode: 0o775 } }, /writable by group or others \(0775\)/],
+    ['the file is a symbolic link', { [BUN]: { type: 'symlink', uid: 0, mode: 0o777 } }, /is a symlink, not a regular file/],
+    ['the file is missing', { [BUN]: null }, /does not exist/],
+    ['its directory is an account\'s', { '/home/example.org/.dedalo_bun/bin': { type: 'dir', uid: 1001, mode: 0o755 } }, /\.dedalo_bun\/bin is not root's \(uid 1001\)/],
+    ['the relocated directory is an account\'s', { '/home/example.org/.dedalo_bun': { type: 'dir', uid: 1001, mode: 0o755 } }, /\.dedalo_bun is not root's/],
+    ['the home is an account\'s', { '/home/example.org': { type: 'dir', uid: 1001, mode: 0o755 } }, /\/home\/example\.org is not root's/],
+    ['a directory above is world-writable', { '/home': { type: 'dir', uid: 0, mode: 0o1777 } }, /\/home is writable by group or others/],
+    ['a directory above is a symbolic link', { '/home': { type: 'symlink', uid: 0, mode: 0o777 } }, /\/home is a symbolic link/],
+    ['a directory above cannot be read', { '/home/example.org/.dedalo_bun': null }, /could not be read/],
+  ];
+  for (const [name, over, why] of REFUSED) {
+    test(name, () => {
+      const { spawner, calls } = recording();
+      expect(() => initExec(spawner, chain(over)).bunVersion(BUN)).toThrow(why);
+      expect(() => initExec(spawner, chain(over)).bunVersion(BUN)).toThrow(/is not run as root/);
+      expect(calls).toEqual([]);
+    });
+  }
+
+  test('root\'s own chain is spawned, exactly', () => {
+    const { spawner, calls } = recording();
+    initExec(spawner, chain({})).bunVersion(BUN);
+    expect(calls.map(c => c.argv)).toEqual([[BUN, '--version']]);
+  });
+
+  /**
+   * THE CLASS, MEASURED: every command of both sets is driven with a caller-chosen path in every
+   * string argument position while the probe knows NO path (nothing is root's alone, nothing
+   * exists). Whatever then reaches the spawner must start with a bare name resolved on
+   * PROVISION_PATH or a path under the distribution's own directories — never the caller's path.
+   */
+  test('no command of either set spawns a caller-named program the probe has not proved', () => {
+    const PLANT = '/home/example.org/.dedalo_bun/bin/bun';
+    const { spawner, calls } = recording();
+    const empty = probeOf({});
+    // Their scratch bases name nothing that exists: no command here touches the test host's files.
+    const sets: Record<string, unknown>[] = [
+      initExec(spawner, empty, '/nonexistent/dd_option_base') as never,
+      provisionExec(spawner, empty, '/nonexistent/dd_extract_base') as never,
+    ];
+    let driven = 0;
+    for (const set of sets) {
+      for (const command of Object.values(set)) {
+        if (typeof command !== 'function') continue;
+        for (let arity = 1; arity <= 3; arity++) {
+          try {
+            (command as (...args: unknown[]) => unknown)(...Array.from({ length: arity }, () => PLANT));
+          } catch {
+            // refused before any spawn: what the door is for
+          }
+          driven++;
+        }
+      }
+    }
+    expect(driven).toBeGreaterThan(150);
+    const first = calls.map(c => c.argv[0] as string);
+    expect(first.filter(program => program === PLANT || program.startsWith('/home/'))).toEqual([]);
+    expect(first.filter(program => program.includes('/') && !/^\/(usr|opt\/remi)\//.test(program))).toEqual([]);
+  });
+});
 
 test('a stated command count is the set\'s own: exec_contract.ts says each, exec.ts restates none (review 2c8d3d9bb9 F10)', () => {
   const contract = readFileSync(new URL('../src/provision/exec_contract.ts', import.meta.url), 'utf8');

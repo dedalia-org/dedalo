@@ -41,7 +41,8 @@ import type { V1Values, V2Values } from './api_config';
 import { ApiConfigRefused, renderV1Config, renderV2Env, verifyV2RoundTrip } from './api_config';
 import { restartByHandLine } from './item_text';
 import { KEPT_DIR_NAME, MARIADB_TCP_PORT, RERUN_ENV_NAME, STAGE_DIR_NAME } from './constants';
-import { fapolicydRulesPath, isOurFapolicydRules } from '../fapolicyd_rules';
+import { fapolicydRulesPath, isOurFapolicydRules, RECOMMENDED_RUNTIME_ROOT } from '../fapolicyd_rules';
+import { rootProgramProblem } from '../root_program';
 import { ensureDir, initTempPath, INIT_TEMP_SUFFIX } from './host_io';
 import { processGroupsOf } from './observe';
 import { PAIRING_PACKAGE_MODE } from './pair';
@@ -563,20 +564,32 @@ function fcontextRelocate(ctx: ActContext, action: Extract<InitAction, { kind: '
 
 /* ── Bun and code (§5.4, §5.5) ────────────────────────────────────────────────────── */
 
-function bunVersionOf(ctx: ActContext, bin: string): string | null {
-  if (ctx.lstat(bin)?.type !== 'file') return null;
+/**
+ * The version the Bun at `bin` answers, asked ONLY of a program that is root's alone
+ * (root_program.ts, RCX-112): this step is root, and `--version` runs the file. A `bin` an
+ * account owns, or under a directory an account can write or swap, is never run — `problem`
+ * says why, and the version stays unknown.
+ */
+function bunVersionOf(ctx: ActContext, bin: string): { readonly version: string | null; readonly problem: string | null } {
+  if (ctx.lstat(bin) === null) return { version: null, problem: null };
+  const problem = rootProgramProblem(bin, ctx.lstat);
+  if (problem !== null) return { version: null, problem };
   const result = ctx.exec.bunVersion(bin);
-  return result.code === 0 ? result.stdout.trim().replace(/^v/, '') : null;
+  return { version: result.code === 0 ? result.stdout.trim().replace(/^v/, '') : null, problem: null };
 }
 
 function bunInstall(ctx: ActContext, action: Extract<InitAction, { kind: 'bun_install' }>): StepDone {
   const detail = { archive: action.archive, asset: action.asset, pin: action.pin, path: action.target };
-  if (bunVersionOf(ctx, action.target) === action.pin) return { outcome: 'noop', detail };
+  // Not root's alone = not run, so not "already at the pin": the install judges the chain and replaces the file.
+  if (bunVersionOf(ctx, action.target).version === action.pin) return { outcome: 'noop', detail };
   const result = ctx.ports.installBun(action);
   if (result.outcome === 'refused') throw new StepError(result.reason ?? 'the Bun archive was refused', { refused: true, detail });
   if (result.outcome === 'failed') throw new StepError(result.reason ?? 'the Bun install failed', { detail });
-  const version = bunVersionOf(ctx, action.target);
-  if (version !== action.pin) throw new StepError(`'${action.target}' --version is ${version ?? 'unreadable'}, not the pin ${action.pin}`, { detail });
+  const after = bunVersionOf(ctx, action.target);
+  if (after.problem !== null) {
+    throw new StepError(`'${action.target}' was not run to check its version: ${after.problem}. Root runs bun_bin only from a root-owned chain: declare a bun_bin under one (for example ${RECOMMENDED_RUNTIME_ROOT}/${action.pin}/bun) and run init again`, { refused: true, detail });
+  }
+  if (after.version !== action.pin) throw new StepError(`'${action.target}' --version is ${after.version ?? 'unreadable'}, not the pin ${action.pin}`, { detail });
   return { outcome: 'done', detail };
 }
 
