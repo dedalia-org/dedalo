@@ -1389,10 +1389,30 @@ async function matchLotType(
 }
 
 /**
- * The lot already imported, PROVED WITHOUT WRITING (W5 review #13): by its lot key under an
- * Auction this batch already resolved (the cache — resolving it here could create one), or by its
- * canonical URL. Unlocked and read-only: a miss is not a verdict (the locked re-check inside the
- * birth transaction is), only a hit lets the lot skip before the batch mints its run.
+ * The Auction a lot names, FOUND WITHOUT WRITING (W5 review 3 #7): the company by its picked id or
+ * its exact name (resolveCompanyEntityId would CREATE a missing one), then the Auction by its
+ * (company, number) key. Null when either is absent, or the lot names no auction.
+ */
+async function peekExistingAuction(
+	context: CommitContext,
+	selection: CompanySelection,
+	auctionNumber: string,
+): Promise<number | null> {
+	if (auctionNumber === '') return null;
+	const entityId =
+		'sectionId' in selection
+			? selection.sectionId
+			: await findEntityByExactName(selection.name, context);
+	return entityId === null ? null : await findExistingAuction(entityId, auctionNumber, context);
+}
+
+/**
+ * The lot already imported, PROVED WITHOUT WRITING (W5 review #13): by its lot key under its
+ * Auction — the one this batch already resolved (the cache), else the one found read-only
+ * (`peekAuction`: resolving it here could create one; W5 review 3 #7 — the FIRST lot of a batch
+ * meets an empty cache, so a re-commit of lots with no URL key minted its run on lot 1) — or by
+ * its canonical URL. Unlocked and read-only: a miss is not a verdict (the locked re-check inside
+ * the birth transaction is), only a hit lets the lot skip before the batch mints its run.
  */
 async function importedBeforeAnyWrite(
 	context: CommitContext,
@@ -1400,8 +1420,9 @@ async function importedBeforeAnyWrite(
 	auctionKey: string,
 	lotNumber: string,
 	lotUrlKey: string | null,
+	peekAuction: () => Promise<number | null>,
 ): Promise<{ sectionId: number; auctionSectionId: number | null } | null> {
-	const auctionSectionId = auctionCache.get(auctionKey)?.sectionId ?? null;
+	const auctionSectionId = auctionCache.get(auctionKey)?.sectionId ?? (await peekAuction());
 	const byLotKey =
 		auctionSectionId !== null && lotNumber !== ''
 			? await findExistingLot(auctionSectionId, lotNumber, context)
@@ -1516,6 +1537,16 @@ async function commitOneLot(
 		`${effectiveAuctionHouse} ${effectiveAuctionNumber}`,
 		lotNumber,
 		lotUrlKey,
+		async () =>
+			effectiveAuctionHouse === ''
+				? null
+				: await peekExistingAuction(
+						context,
+						effectiveAuctionHouse === auctionHouse
+							? batchCompanySelection
+							: { create: true, name: effectiveAuctionHouse },
+						effectiveAuctionNumber,
+					),
 	);
 	if (imported !== null) {
 		return skippedLotResult(l, imported.sectionId, imported.auctionSectionId, false, null);

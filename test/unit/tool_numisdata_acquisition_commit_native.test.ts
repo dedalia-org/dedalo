@@ -442,6 +442,15 @@ describe('commit_lots writes through the engine, once per lot', () => {
 		expect(byUrl?.section_id).toBe(before.objects[0] as number);
 		// W5 review #13: a batch that wrote nothing minted no run (no empty dd800 behind it)
 		expect(lastBulkProcessId).toBeNull();
+		// W5 review 3 #7: the FIRST lot of a batch with NO URL key (no identifier — the cache
+		// is empty, so only a read-only Auction lookup proves it): still skipped, still no run
+		const [noUrl] = await commit({
+			...options,
+			lots: [{ ...lot('215'), lotIdentifier: undefined }],
+		});
+		expect(noUrl?.skipped).toBe(true);
+		expect(noUrl?.section_id).toBe(before.objects[0] as number);
+		expect(lastBulkProcessId).toBeNull();
 		expect(await bulkRunCount()).toBe(before.runs);
 		expect(await idsOf(TARGETS.object)).toEqual(before.objects);
 		expect(await idsOf(TARGETS.auctionSection)).toEqual(before.auctions);

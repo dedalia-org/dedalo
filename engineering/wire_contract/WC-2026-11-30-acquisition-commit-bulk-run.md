@@ -51,3 +51,14 @@
   The clients do not read it. Gates: numisdata (b) and bibliography re-commit (null, dd800 count
   unchanged; eager-mint mutant red); the helper's contract (one mint, live, in-tx refusal; guard
   mutant red).
+
+## Addendum 2026-11-30 (W5 review 3 #7) — the first lot's Auction is found read-only
+
+- **Shape after:** `bulk_process_id: null` now also holds for a re-commit whose lots carry no URL
+  key (no source adapter, an ambiguous key, no identifier). The pre-write proof
+  (`importedBeforeAnyWrite`) looked the lot up only under an Auction already in the batch cache —
+  empty for lot 1 — so lot 1 minted the run before the locked re-check skipped it. On a cache
+  miss it now finds the Auction READ-ONLY (`peekExistingAuction`: the company by its picked id or
+  exact name, then the Auction by (company, number)); nothing is created before the run.
+- **Gate:** `tool_numisdata_acquisition_commit_native` (b) — a re-commit of a lot with no
+  identifier is skipped with `bulk_process_id` null (red with the peek removed: a dd800 minted).
