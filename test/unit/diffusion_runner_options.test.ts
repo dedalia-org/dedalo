@@ -2,8 +2,10 @@
  * RCX-057 — the runner options a `diffuse` request may store are an ALLOWLIST
  * (src/diffusion/jobs/runner_options.ts), and `stub_run` — the harness that
  * publishes nothing yet reports a run done — is a TEST-PROCESS seam at BOTH
- * doors: the diffuse door drops it outside a test process, and the runner
- * refuses a stored one outside a test process.
+ * doors: the diffuse door REFUSES it outside a test process (a typed 400,
+ * request.invalid_options — never silently dropped), and the runner refuses a
+ * stored one outside a test process. The DIFF-B row of engineering/TRIPWIRES.md
+ * credits THIS file with these legs and the unknown-key drop.
  *
  * The test-process bit is an explicit parameter (default isTestProcess()), so
  * the production branch is driven here without changing this process's env.
