@@ -35,6 +35,46 @@ import { config } from '../config';
 import { stripBasePath } from '../utils/base-path';
 import { binary, html, json, yaml } from '../utils/response';
 
+/**
+ * NO THIRD PARTY, ENFORCED BY THE BROWSER. "Offline" above is about what the pages LINK; the
+ * renderers are vendored bundles with network defaults of their own (measured 2026-11-30:
+ * Swagger UI asked validator.swagger.io for a badge, handing it the site's spec URL; Scalar
+ * loaded its fonts from fonts.scalar.com). Each known default is switched off in the page's
+ * own config below, and this policy is the part that does not depend on knowing them: every
+ * docs page is served with it, so a request, image, font, style, script or worker from any
+ * origin but this one is refused by the browser — also the next default a package upgrade
+ * brings. Inline script/style are the shell pages' own; 'unsafe-eval' is not granted.
+ * Gate: tests/docs-no-third-party.test.ts.
+ */
+export const DOCS_CONTENT_SECURITY_POLICY = [
+  "default-src 'self'",
+  "script-src 'self' 'unsafe-inline'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "font-src 'self' data:",
+  "connect-src 'self'",
+  "worker-src 'self' blob:",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+].join('; ');
+
+/**
+ * Every answer of the docs surface leaves through here: the three shell pages AND the vendored
+ * packages' files, which include HTML of their own (swagger-ui-dist/index.html loads a spec
+ * from petstore.swagger.io when opened).
+ */
+function underDocsPolicy(res: Response): Response {
+  res.headers.set('Content-Security-Policy', DOCS_CONTENT_SECURITY_POLICY);
+  res.headers.set('Referrer-Policy', 'no-referrer');
+  return res;
+}
+
+/** A docs shell page: HTML under the no-third-party policy. */
+function docsPage(content: string): Response {
+  return underDocsPolicy(html(content));
+}
+
 /** Extension → Content-Type for the renderer bundles. Unknown types fall back to
  *  octet-stream: a served asset never guesses a type it cannot vouch for. */
 function getMimeType(filename: string): string {
@@ -163,7 +203,7 @@ export async function handleDocs(_req: Request): Promise<Response> {
     ? `<img src="data:image/png;base64,${logoBase64}" alt="Dédalo Coding" style="width: 100%; height: 100%; object-fit: contain; filter: drop-shadow(0 0 15px rgba(247, 138, 28, 0.3));" />`
     : '';
 
-  return html(`<!DOCTYPE html>
+  return docsPage(`<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8"/>
@@ -430,7 +470,7 @@ export async function handleSwaggerUI(_req: Request): Promise<Response> {
   // and the page loaded with every asset and the spec at the site root (404, a blank page).
   const basePath = config.BASE_PATH || '';
 
-  return html(`<!DOCTYPE html>
+  return docsPage(`<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
@@ -456,6 +496,8 @@ export async function handleSwaggerUI(_req: Request): Promise<Response> {
         plugins: [SwaggerUIBundle.plugins.DownloadUrl],
         layout: "StandaloneLayout",
         deepLinking: true,
+        // null = no validator badge: the default asks validator.swagger.io, with this site's spec URL
+        validatorUrl: null,
         showExtensions: true,
         showCommonExtensions: true
       });
@@ -477,7 +519,7 @@ export async function handleSwaggerUI(_req: Request): Promise<Response> {
 export async function handleScalarUI(_req: Request): Promise<Response> {
   const basePath = config.BASE_PATH || '';
 
-  return html(`<!DOCTYPE html>
+  return docsPage(`<!DOCTYPE html>
 <html>
 <head>
   <title>Dédalo API v2 - Scalar</title>
@@ -496,7 +538,18 @@ export async function handleScalarUI(_req: Request): Promise<Response> {
   <script>
     try {
       if (typeof Scalar !== 'undefined' && Scalar.createApiReference) {
-        Scalar.createApiReference('#scalar-app', { spec: { url: '${basePath}/openapi.yaml' } });
+        // Every default of the bundle that reaches (or links the reader to) a server of Scalar's is off:
+        // its hosted fonts, telemetry, the AI agent and MCP panels, the share/deploy developer tools and
+        // the "open in client.scalar.com" button, which carries this site's spec URL.
+        Scalar.createApiReference('#scalar-app', {
+          url: '${basePath}/openapi.yaml',
+          withDefaultFonts: false,
+          telemetry: false,
+          agent: { disabled: true },
+          mcp: { disabled: true },
+          showDeveloperTools: 'never',
+          hideClientButton: true
+        });
       } else {
         throw new Error('Scalar library not loaded');
       }
@@ -520,7 +573,7 @@ export async function handleSwaggerAssets(req: Request): Promise<Response> {
   const url = new URL(req.url);
   try {
     const filename = extractAssetFilename(url.pathname, '/docs/swagger/');
-    return serveStaticFile('swagger-ui-dist', filename);
+    return underDocsPolicy(serveStaticFile('swagger-ui-dist', filename));
   } catch {
     return json({ error: 'Invalid asset path', status: 400 }, 400);
   }
@@ -544,13 +597,13 @@ export async function handleScalarAssets(req: Request): Promise<Response> {
     const filename = extractAssetFilename(url.pathname, '/docs/scalar/');
 
     if (filename === 'style.css') {
-      return serveStaticFile('@scalar/api-reference', 'dist/style.css');
+      return underDocsPolicy(serveStaticFile('@scalar/api-reference', 'dist/style.css'));
     }
     if (filename === 'standalone.js') {
-      return serveStaticFile('@scalar/api-reference', 'dist/browser/standalone.js');
+      return underDocsPolicy(serveStaticFile('@scalar/api-reference', 'dist/browser/standalone.js'));
     }
 
-    return serveStaticFile('@scalar/api-reference', `dist/browser/${filename}`);
+    return underDocsPolicy(serveStaticFile('@scalar/api-reference', `dist/browser/${filename}`));
   } catch {
     return json({ error: 'Invalid asset path', status: 400 }, 400);
   }

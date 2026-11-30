@@ -94,7 +94,7 @@ GET  /openapi.yaml                              OpenAPI 3.1 spec
 POST /mcp                                       Model Context Protocol endpoint
 ```
 
-The full contract (parameters, schemas, examples) lives in the OpenAPI spec: visit `{BASE_PATH}/docs` for Swagger UI / Scalar, both served locally without CDN dependencies.
+The full contract (parameters, schemas, examples) lives in the OpenAPI spec: visit `{BASE_PATH}/docs` for Swagger UI / Scalar, both served locally without CDN dependencies. The docs pages call no third party: the renderers' own network defaults (Swagger's validator badge, Scalar's hosted fonts, telemetry, agent and hosted client) are switched off, and every answer under `/docs` carries a `Content-Security-Policy` that admits this origin only (`tests/docs-no-third-party.test.ts`).
 
 ## Usage Examples
 
