@@ -33,6 +33,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { config } from '../../src/config/config.ts';
 import { projectRoot } from '../../src/config/env.ts';
 import { SUPERUSER_ID } from '../../src/core/security/permissions.ts';
 import { RELEASE_IDENTITY } from '../../src/core/update/build_stamp.ts';
@@ -284,7 +285,10 @@ describe('consumer status', () => {
 		// read on their behalf; the SUPERUSER's panel is the positive control.
 		const dir = mkdtempSync(join(tmpdir(), 'dedalo_status_mortal_'));
 		try {
-			const archive = join(dir, '2026-01-01_000000.zz.postgresql_-1_forced_dbv7.custom.backup');
+			const archive = join(
+				dir,
+				`2026-01-01_000000.${config.db.database}.postgresql_-1_forced_dbv7.custom.backup`,
+			);
 			writeFileSync(archive, 'PGDMP a header-shaped stub');
 			const at = (Date.now() - 30 * 60_000) / 1000;
 			utimesSync(archive, at, at);

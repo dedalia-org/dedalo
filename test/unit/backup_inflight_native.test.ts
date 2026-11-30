@@ -630,7 +630,10 @@ describe.if(REAL_BYTES_READY)(
 			const ageMs = 3_600_000;
 			const truncDir = join(scratch, 'throttle_truncated');
 			mkdirSync(truncDir, { recursive: true });
-			const cut = join(truncDir, '2026-01-01_000000.zz.postgresql_-1_dbv7.custom.backup');
+			const cut = join(
+				truncDir,
+				`2026-01-01_000000.${realConfigModule.config.db.database}.postgresql_-1_dbv7.custom.backup`,
+			);
 			const whole = readFileSync(realArchive.path as string);
 			writeFileSync(cut, whole.subarray(0, Math.floor(whole.length * 0.6)));
 			utimesSync(cut, new Date(Date.now() - ageMs), new Date(Date.now() - ageMs));
@@ -644,7 +647,10 @@ describe.if(REAL_BYTES_READY)(
 			// CONTROL: the same age over a COMPLETE archive skips.
 			const cleanDir = join(scratch, 'throttle_clean');
 			mkdirSync(cleanDir, { recursive: true });
-			const clean = join(cleanDir, '2026-01-01_000000.zz.postgresql_-1_dbv7.custom.backup');
+			const clean = join(
+				cleanDir,
+				`2026-01-01_000000.${realConfigModule.config.db.database}.postgresql_-1_dbv7.custom.backup`,
+			);
 			writeFileSync(clean, whole);
 			utimesSync(clean, new Date(Date.now() - ageMs), new Date(Date.now() - ageMs));
 			const dumpsBefore = lines(DUMP_LOG).length;
@@ -657,7 +663,10 @@ describe.if(REAL_BYTES_READY)(
 		test('l — a throttle scan still verifying when the wait runs out means DUMP ANYWAY', async () => {
 			const dir = join(scratch, 'throttle_pending');
 			mkdirSync(dir, { recursive: true });
-			const clean = join(dir, '2026-01-01_000000.zz.postgresql_-1_dbv7.custom.backup');
+			const clean = join(
+				dir,
+				`2026-01-01_000000.${realConfigModule.config.db.database}.postgresql_-1_dbv7.custom.backup`,
+			);
 			writeFileSync(clean, readFileSync(realArchive.path as string));
 			const hourAgo = new Date(Date.now() - 3_600_000);
 			utimesSync(clean, hourAgo, hourAgo);
