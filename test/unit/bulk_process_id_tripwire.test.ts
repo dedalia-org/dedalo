@@ -41,6 +41,7 @@ import * as create_record from '../../src/core/section/record/create_record.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import * as save_component from '../../src/core/section/record/save_component.ts';
 import { importMappedRecords } from '../../src/core/tools/import_execute.ts';
+import { buildWriterClosure, toolServerHome } from '../helpers/matrix_writer_closure.ts';
 
 /**
  * The REAL module, snapshotted at import time. `mock.module` is process-GLOBAL
@@ -280,10 +281,50 @@ const PENDING_BACKGROUND_WRITERS: ReadonlyMap<string, string> = new Map([
 	],
 ]);
 
-const RECORD_WRITER =
-	/\b(?:createSectionRecord|saveComponentData|deleteRecordsThroughDoor|importMappedRecords)\(/;
+/**
+ * A tool that runs a background action and writes ONE record per job — not a
+ * batch: the write is a component save, revertable from that record's own Time
+ * Machine history, and a dd800 run of one record would add a Processes-list
+ * entry for every job. Shrink-only; each entry is still a derived background
+ * writer (or it is stale).
+ */
+const SINGLE_RECORD_BACKGROUND_WRITERS: ReadonlyMap<string, string> = new Map([
+	[
+		'tools/tool_media_versions',
+		'build_version (the one background action) rebuilds one media component’s derivative and writes that record’s files_info back — a single-record media write per job, never a batch.',
+	],
+	[
+		'tools/tool_transcription',
+		'its background poll/download/repair actions land ONE record’s transcript (the text_area of the record automatic_transcription was enqueued for) — a single-record save per job, never a batch.',
+	],
+]);
+
+/**
+ * The census SIZE FLOOR (shrink-only by intent, raised by hand when a writer is
+ * added): the derivation below must keep seeing at least this many
+ * background-runnable writers, or it has gone blind.
+ */
+const BACKGROUND_WRITER_FLOOR = 10;
+
+/**
+ * A tool's server tree WRITES RECORDS when any of its units is a member of the
+ * matrix writer closure (test/helpers/matrix_writer_closure.ts — every unit that
+ * reaches a matrix write primitive, however many wrappers deep). DERIVED: the
+ * old name regex (createSectionRecord|saveComponentData|…) missed a writer that
+ * reached the matrix through any other door (W5 review #9/#11).
+ */
+function closureWritingTools(): Set<string> {
+	const tools = new Set<string>();
+	for (const key of buildWriterClosure().members.keys()) {
+		const home = toolServerHome(key.slice(0, key.indexOf('#')));
+		if (home !== null) tools.add(home.replace(/\/$/, ''));
+	}
+	return tools;
+}
+
+/** A run mint in a tool's server tree (the shared executor mints its own). */
 const RUN_MINT =
-	/\b(?:createBulkProcessRecord|importMappedRecords|createBulkProcess|createRevertBulkProcess)\(|createSectionRecord\(\s*BULK_PROCESS_(?:TIPOS\.section|SECTION_TIPO)/;
+	/\b(?:createBulkProcessRecord|importMappedRecords|createBulkProcess|createRevertBulkProcess|withRunMintedOnFirstWrite)\(|createSectionRecord\(\s*BULK_PROCESS_(?:TIPOS\.section|SECTION_TIPO)/;
 
 function serverTreeSources(toolDir: string): string[] {
 	const glob = new Glob('**/*.ts');
@@ -294,13 +335,14 @@ function serverTreeSources(toolDir: string): string[] {
 }
 
 function censusBackgroundWriters(): { tool: string; mints: boolean }[] {
+	const writing = closureWritingTools();
 	const out: { tool: string; mints: boolean }[] = [];
 	for (const rel of new Glob('*/server/index.ts').scanSync(join(REPO_ROOT, 'tools'))) {
 		const index = readFileSync(join(REPO_ROOT, 'tools', rel), 'utf8');
 		if (!/\bbackgroundRunnable\s*:/.test(index)) continue;
 		const tool = `tools/${rel.split('/')[0]}`;
 		const sources = serverTreeSources(tool);
-		if (!sources.some((source) => RECORD_WRITER.test(source))) continue;
+		if (!writing.has(tool)) continue;
 		out.push({ tool, mints: sources.some((source) => RUN_MINT.test(source)) });
 	}
 	return out.sort((a, b) => a.tool.localeCompare(b.tool));
@@ -309,16 +351,22 @@ function censusBackgroundWriters(): { tool: string; mints: boolean }[] {
 describe('census — a background-runnable writer mints its run (RCX-146)', () => {
 	const writers = censusBackgroundWriters();
 
-	test('FLOOR: the census sees the known writers', () => {
+	test('FLOOR: the census sees the known writers, and at least its banked size', () => {
 		const tools = writers.map((w) => w.tool);
 		expect(tools).toContain('tools/tool_numisdata_acquisition');
 		expect(tools).toContain('tools/tool_bibliography_acquisition');
 		expect(tools).toContain('tools/tool_import_dedalo_csv');
+		expect(tools.length).toBeGreaterThanOrEqual(BACKGROUND_WRITER_FLOOR);
 	});
 
-	test('every background writer mints a dd800 run (or is a reasoned PENDING)', () => {
+	test('every background writer mints a dd800 run (or is a reasoned PENDING / single-record)', () => {
 		const unminted = writers
-			.filter((w) => !w.mints && !PENDING_BACKGROUND_WRITERS.has(w.tool))
+			.filter(
+				(w) =>
+					!w.mints &&
+					!PENDING_BACKGROUND_WRITERS.has(w.tool) &&
+					!SINGLE_RECORD_BACKGROUND_WRITERS.has(w.tool),
+			)
 			.map((w) => w.tool);
 		if (unminted.length > 0) {
 			throw new Error(
@@ -331,6 +379,13 @@ describe('census — a background-runnable writer mints its run (RCX-146)', () =
 	test('PENDING is shrink-only: an entry that now mints (or no longer writes) is removed', () => {
 		const stillPending = new Set(writers.filter((w) => !w.mints).map((w) => w.tool));
 		expect([...PENDING_BACKGROUND_WRITERS.keys()].filter((t) => !stillPending.has(t))).toEqual([]);
+	});
+
+	test('SINGLE-RECORD entries are live: each is still an unminted background writer', () => {
+		const unminted = new Set(writers.filter((w) => !w.mints).map((w) => w.tool));
+		expect([...SINGLE_RECORD_BACKGROUND_WRITERS.keys()].filter((t) => !unminted.has(t))).toEqual(
+			[],
+		);
 	});
 });
 
