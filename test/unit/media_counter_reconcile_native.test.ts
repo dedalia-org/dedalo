@@ -32,6 +32,7 @@ import {
 import { deleteTldNodes, upsertDdOntologyNode } from '../../src/core/db/dd_ontology.ts';
 import { insertMatrixRecordWithCounter } from '../../src/core/db/matrix_write.ts';
 import { sql } from '../../src/core/db/postgres.ts';
+import { provisionMediaTreeAtBoot } from '../../src/core/install/media_tree.ts';
 import * as counterReconcileModule from '../../src/core/media/counter_reconcile.ts';
 import {
 	COUNTERS_MEDIA_RECONCILE,
@@ -779,6 +780,25 @@ describe('RCX-097 review: an unjudgeable section is held drift', () => {
 			const oneType = await reconcileCountersWithMedia({ apply: false, mediaRoot: scratch });
 			expect(oneType.skipped).toEqual([]);
 		} finally {
+			rmSync(scratch, { recursive: true, force: true });
+		}
+	});
+
+	/**
+	 * The two doors AGREE: a server that boots on the bare mount point must leave it
+	 * bare, or the restore that follows reads the tree boot just invented as clean
+	 * evidence (review 6). Boot first, then the reconcile — still EMPTY.
+	 */
+	test('after a BOOT on a bare root, the reconcile still holds it EMPTY (boot created nothing)', async () => {
+		const scratch = resetMediaRoot(scratchMediaRoot('dedalo_counter_reconcile_'));
+		const quiet = spyOn(console, 'error').mockImplementation(() => {});
+		try {
+			provisionMediaTreeAtBoot({ root: scratch });
+			const outcome = await reconcileCountersWithMedia({ apply: false, mediaRoot: scratch });
+			expect(outcome.skipped.length).toBe(1);
+			expect(outcome.skipped[0]).toContain('EMPTY');
+		} finally {
+			quiet.mockRestore();
 			rmSync(scratch, { recursive: true, force: true });
 		}
 	});

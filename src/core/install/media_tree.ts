@@ -57,7 +57,10 @@
  * REQUEST, so a box that was installed before this module existed — i.e. every
  * existing install — would otherwise never get `av/subtitles` at all. It is
  * idempotent, costs one `stat` per declared directory, and NEVER throws: a broken
- * media root must be loud, not a refusal to boot (S1-15).
+ * media root must be loud, not a refusal to boot (S1-15). It REPAIRS a tree, it
+ * never creates one from nothing: a root holding none of the media type folders
+ * (media/type_folders.ts — an unmounted volume's bare mount point) is reported and
+ * left untouched (WC-2026-11-30-media-tree-boot-never-from-nothing).
  *
  * PARITY NOTE — the tree deliberately declares MORE than PHP's, never less:
  * every type gets a `thumb` tier (THUMB_IS_UNIVERSAL — PHP appended one to pdf
@@ -112,6 +115,7 @@ import {
 	mediaRootIsMarked,
 	testMediaGuardArmed,
 } from '../media/test_media_root.ts';
+import { bareMediaRootReason } from '../media/type_folders.ts';
 import { dirIsWritable } from './dir_probe.ts';
 
 /**
@@ -185,7 +189,9 @@ export type MediaTreeProblemKind =
 	/** The pass ran out of its wall-clock budget; the rest of the tree is UNCHECKED. */
 	| 'timed_out'
 	/** Under the test-media seam: an EXTERNAL entry outside every marked root is never created. */
-	| 'refused';
+	| 'refused'
+	/** BOOT only: the root holds no media type folder (an unmounted volume?) — nothing created. */
+	| 'bare_root';
 
 export interface MediaTreeProblem {
 	/** The entry's media-root-relative path (matches MediaTreeEntry.path). */
@@ -741,6 +747,21 @@ function createEntryDir(entry: MediaTreeEntry, absolute: string): MediaTreeProbl
 	}
 }
 
+/** The boot pass's report for a bare root: one error, nothing created. */
+function bareRootReport(configured: string, reason: string): MediaTreeReport {
+	const root = resolve(configured);
+	const problems: readonly MediaTreeProblem[] = Object.freeze([
+		{ path: '', absolute: root, kind: 'bare_root', severity: 'error', detail: reason },
+	]);
+	// `result` DERIVED from the problems, as provisionMediaTree derives it — never a literal.
+	return Object.freeze({
+		root,
+		created: Object.freeze([]),
+		problems,
+		result: !problems.some((problem) => problem.severity === 'error'),
+	});
+}
+
 /** Under the armed test-media seam: a path under no marked root is never written. */
 function refusedUnderTestSeam(path: string): boolean {
 	return testMediaGuardArmed() && !underMarkedRoot(path);
@@ -830,6 +851,20 @@ export function provisionMediaTreeAtBoot(
 				'Media writes (uploads, transcoding, subtitles) will refuse until it is set.',
 		);
 		return null;
+	}
+	// NEVER FROM NOTHING (RCX-097 review 6). Boot REPAIRS an installed tree; it never
+	// creates one. A root holding none of the type folders is what an unmounted
+	// volume leaves (its bare mount point, or Docker's auto-created bind source):
+	// populating it would erase the only sign of that, and a restore's media-counter
+	// reconcile would then read the empty tree as clean evidence and re-mint ids into
+	// the dead records' files. Loud, nothing created; installing a tree is the
+	// installer's job (install/directories.ts).
+	const bare = bareMediaRootReason(configured);
+	if (bare !== null) {
+		console.error(
+			`[media tree] boot created NOTHING: ${bare}. Mount the media volume and restart; on a new install, run the installer (it provisions the tree).`,
+		);
+		return bareRootReport(configured, bare);
 	}
 	const budgetMs = options.budgetMs ?? readNumber('MEDIA_TREE_BOOT_BUDGET_MS');
 	let report: MediaTreeReport;

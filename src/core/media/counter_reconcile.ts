@@ -34,7 +34,6 @@
 
 import { readdir, stat } from 'node:fs/promises';
 import { join, relative } from 'node:path';
-import { type MediaModel, mediaTypeOf } from '../concepts/media.ts';
 import { isMatrixTable } from '../db/matrix.ts';
 import { counterFloorExpression, counterTableFor } from '../db/matrix_write.ts';
 import { sql } from '../db/postgres.ts';
@@ -42,6 +41,7 @@ import { getMatrixTableFromTipo, getModelByTipo } from '../ontology/resolver.ts'
 import type { ReconcileDefinition } from '../reconcile/registry.ts';
 import { webImageRelDir } from './ingest/upload.ts';
 import { MEDIA_EXTENSION_GRAMMAR, MEDIA_LANG_GRAMMAR, requireMediaRoot } from './path.ts';
+import { mediaTypeFolders } from './type_folders.ts';
 
 /**
  * A media file name, back to the identity that built it — END-ANCHORED, the exact
@@ -83,19 +83,7 @@ function parseMediaIdentifier(fileName: string): { sectionTipo: string; sectionI
  * they are not under a type folder (RCX-097).
  */
 function managedRoots(root: string): { roots: string[]; skip: Set<string> } {
-	const models: MediaModel[] = [
-		'component_3d',
-		'component_av',
-		'component_image',
-		'component_pdf',
-		'component_svg',
-	];
-	const roots = new Set<string>();
-	for (const model of models) {
-		const spec = mediaTypeOf(model);
-		if (spec !== null) roots.add(join(root, spec.folder.replace(/^\/+/, '')));
-	}
-	return { roots: [...roots], skip: new Set([join(root, webImageRelDir())]) };
+	return { roots: mediaTypeFolders(root), skip: new Set([join(root, webImageRelDir())]) };
 }
 
 export interface MediaWitness {
