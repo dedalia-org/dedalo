@@ -52,9 +52,15 @@ interface DdDateLike {
 	day?: number;
 }
 
-/** dd_date->get_dd_timestamp('Y-m-d') twin: defaults month/day to 1. */
+/**
+ * dd_date->get_dd_timestamp('Y-m-d') twin: defaults month/day to 1. Years 0-99
+ * are REAL years (`setUTCFullYear`, RCX-179): `Date.UTC` maps a two-digit year
+ * into the 20th century (year 50 -> 1950), the trap dd_date_time.ts documents.
+ */
 function toUtcDate(date: DdDateLike): Date {
-	return new Date(Date.UTC(date.year ?? 0, (date.month ?? 1) - 1, date.day ?? 1));
+	const moment = new Date(0);
+	moment.setUTCFullYear(date.year ?? 0, (date.month ?? 1) - 1, date.day ?? 1);
+	return moment;
 }
 
 /**

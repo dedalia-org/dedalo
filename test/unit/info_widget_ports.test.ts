@@ -82,7 +82,7 @@ const locatorOf = (sectionTipo: string, sectionId: number, from: string, id = 1)
 	from_component_tipo: from,
 });
 
-const fixtures = { host: 0, coinA: 0, coinB: 0, coinC: 0, emptyHost: 0 };
+const fixtures = { host: 0, coinA: 0, coinB: 0, coinC: 0, emptyHost: 0, ancientHost: 0, coinD: 0 };
 
 function contextFor(sectionId: number): WidgetContext {
 	return { sectionTipo: 'test6099', sectionId, mode: 'list', lang: 'lg-spa' };
@@ -141,6 +141,20 @@ beforeAll(async () => {
 	]);
 	// coinC: no states (explicitly cleared above), no dates — excluded from both
 	// dimension counts while still counting toward the percentage denominator.
+
+	// RCX-179: a host of its own whose one coin spans the years 99 → 101 (two-digit
+	// years are REAL years; Date.UTC read 99 as 1999 and inverted the interval).
+	fixtures.ancientHost = track('test6099', await createSectionRecord('test6099', -1));
+	fixtures.coinD = track('test6100', await createSectionRecord('test6100', -1));
+	await setColumn('test6099', fixtures.ancientHost, 'relation', 'test6157', [
+		locatorOf('test6100', fixtures.coinD, 'test6157', 1),
+	]);
+	await setColumn('test6100', fixtures.coinD, 'date', 'test6374', [
+		{ id: 1, start: { year: 99, month: 1, day: 1 } },
+	]);
+	await setColumn('test6100', fixtures.coinD, 'date', 'test6667', [
+		{ id: 1, start: { year: 101, month: 1, day: 1 } },
+	]);
 });
 
 afterAll(async () => {
@@ -258,6 +272,13 @@ describe('sum_dates port (PHP class contract shapes)', () => {
 		expect(byId.get('sum_estitmated_time_add')?.value).toMatchObject({ y: 0, m: 0, d: 1 });
 		// coinB's missing date_out is the LAST real date → estimate, not bridge
 		expect(byId.get('estitmated_time_undefined')?.value).toBe(false);
+	});
+
+	test('sum_dates: two-digit years are real years — 99 → 101 is two years (RCX-179)', async () => {
+		if (!('computeData' in sum_dates)) throw new Error('descriptor is a stub');
+		const items = await sum_dates.computeData(SUM_DATES_IPO, contextFor(fixtures.ancientHost));
+		const byId = new Map(items.map((item) => [item.widget_id, item]));
+		expect(byId.get('sum_intervals')?.value).toMatchObject({ y: 2, m: 0, d: 0, invert: 0 });
 	});
 
 	test('sum_dates: computeDataParsed humanizes the intervals (grid/export face)', async () => {
