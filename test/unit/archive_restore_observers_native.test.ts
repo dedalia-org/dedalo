@@ -41,6 +41,12 @@ import { sql } from '../../src/core/db/postgres.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
 import { awaitObligationDrains } from '../../src/core/section_record/obligation_ledger.ts';
+import {
+	countActivityRows,
+	countRecordActivityRows,
+	sweepActivityRows,
+	sweepRecordActivityRows,
+} from '../helpers/activity_rows.ts';
 import { resetMediaRoot } from '../helpers/media_scratch_root.ts';
 import {
 	dropObserverTerm,
@@ -50,12 +56,6 @@ import {
 	REF_SECTION,
 	TERM_SECTION,
 } from '../helpers/observer_term_seed.ts';
-import {
-	countActivityRows,
-	countRecordActivityRows,
-	sweepActivityRows,
-	sweepRecordActivityRows,
-} from '../helpers/activity_rows.ts';
 import { scratchDir } from '../helpers/scratch_dir.ts';
 
 const TABLE = 'matrix_test';
@@ -250,7 +250,12 @@ async function storedSlot(sectionTipo: string, sectionId: number, tipo: string):
 /** Append a referencer that indexes nothing to the term's stored mirror (the phantom). */
 async function plantInMirror(id: number): Promise<void> {
 	const item = JSON.stringify([
-		{ type: 'dd96', section_tipo: REF_SECTION, section_id: String(id), from_component_tipo: MIRROR },
+		{
+			type: 'dd96',
+			section_tipo: REF_SECTION,
+			section_id: String(id),
+			from_component_tipo: MIRROR,
+		},
 	]);
 	await sql.unsafe(
 		`UPDATE "${TABLE}" SET relation = jsonb_set(relation, ARRAY[$3::text],
