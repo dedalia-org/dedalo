@@ -504,7 +504,7 @@ describe('get_value (panel)', () => {
 			throw new DedaloError('publication_host.unreachable');
 		};
 		const lacking = {
-			dirOwner: async () => ({ uid: 901, gid: 984 }),
+			dirFacts: async () => ({ uid: 901, gid: 984, mode: 0o750 }),
 			readText: async (path: string) =>
 				path === '/proc/self/status'
 					? 'Gid:\t1000\t1000\t1000\t1000\nGroups:\t27 1000 \n'

@@ -12,6 +12,7 @@ import {
 	type EngineGroupPorts,
 	engineGroupGap,
 	engineGroupSentence,
+	groupIsTheWayIn,
 	groupNameOf,
 	processGids,
 } from '../../src/core/publication_host/engine_group.ts';
@@ -30,7 +31,7 @@ const GROUP_FILE = 'root:x:0:\nsudo:x:27:dedalo\ndedalo:x:1000:\ndedalo_pubagent
 function ports(
 	over: Partial<{
 		status: string | null;
-		dir: { uid: number; gid: number } | null;
+		dir: { uid: number; gid: number; mode: number } | null;
 		euid: number | null;
 		group: string | null;
 	}> = {},
@@ -38,14 +39,14 @@ function ports(
 	const read: string[] = [];
 	const state = {
 		status: STATUS_OLD,
-		dir: { uid: 901, gid: 984 },
+		dir: { uid: 901, gid: 984, mode: 0o750 },
 		euid: 1000,
 		group: GROUP_FILE,
 		...over,
 	};
 	return {
 		read,
-		dirOwner: async (path) => (read.push(`dir ${path}`), state.dir),
+		dirFacts: async (path) => (read.push(`dir ${path}`), state.dir),
 		readText: async (path) => (
 			read.push(path),
 			path === '/proc/self/status' ? state.status : path === '/etc/group' ? state.group : null
@@ -80,13 +81,60 @@ describe('engine_group: the groups THIS process holds against the group of the s
 
 	test('no gap is claimed when it is not the cause: the process holds the group, owns the directory, is root, or nothing can be read', async () => {
 		expect(await engineGroupGap(SOCKET, ports({ status: STATUS_NEW }))).toBeNull();
-		expect(await engineGroupGap(SOCKET, ports({ dir: { uid: 1000, gid: 984 } }))).toBeNull();
+		expect(
+			await engineGroupGap(SOCKET, ports({ dir: { uid: 1000, gid: 984, mode: 0o750 } })),
+		).toBeNull();
 		expect(await engineGroupGap(SOCKET, ports({ euid: 0 }))).toBeNull();
 		expect(await engineGroupGap(SOCKET, ports({ dir: null }))).toBeNull(); // no agent installed: another cause
 		expect(await engineGroupGap(SOCKET, ports({ status: null }))).toBeNull(); // no /proc (not Linux)
 		expect(await engineGroupGap(SOCKET, ports({ euid: null }))).toBeNull();
 		// The group is not in /etc/group (LDAP): still found, named by its gid.
 		expect(await engineGroupGap(SOCKET, ports({ group: null }))).toEqual({ gid: 984, name: null });
+	});
+});
+
+// Review 2c8d3d9bb9 F7: the group was blamed without reading the directory's mode. A stopped
+// agent's socket directory left 0755 root:root gave "this running Dédalo is not in the group root
+// (gid 0)… Restart Dédalo" — a false cause, and a restart that fixes nothing.
+describe("the group is the cause only where the directory's mode makes it the way in", () => {
+	const gapAt = (dir: { uid: number; gid: number; mode: number }) =>
+		engineGroupGap(SOCKET, ports({ dir }));
+
+	test('the measured false cause: a 0755 directory, the agent stopped — nothing is said of a group', async () => {
+		expect(await gapAt({ uid: 0, gid: 0, mode: 0o755 })).toBeNull();
+		expect(await gapAt({ uid: 901, gid: 984, mode: 0o755 })).toBeNull();
+	});
+
+	test("every mode: stated only when the group may enter, others may not, and the group is not root's", async () => {
+		const cases: [number, number, boolean][] = [
+			// mode, gid, a group gap is the cause
+			[0o750, 984, true], // init's own layout (RuntimeDirectoryMode=0750)
+			[0o710, 984, true], // search without list: still the group's door
+			[0o770, 984, true],
+			[0o2750, 984, true], // setgid changes nothing here
+			[0o755, 984, false], // others enter: the group is not needed
+			[0o751, 984, false], // others may search: enough to open the socket
+			[0o711, 984, false],
+			[0o700, 984, false], // nobody but the owner: no group would help
+			[0o740, 984, false], // the group may list but not enter: membership would not help
+			[0o705, 984, false],
+			[0o750, 0, false], // root's group: no Dédalo is meant to join it
+			[0o770, 0, false],
+		];
+		for (const [mode, gid, stated] of cases) {
+			const label = `0${mode.toString(8)} gid ${gid}`;
+			expect(groupIsTheWayIn({ mode, gid }), label).toBe(stated);
+			expect((await gapAt({ uid: 901, gid, mode })) !== null, label).toBe(stated);
+		}
+	});
+
+	test('where the group IS the way in, holding it still means no gap (the mode never invents one)', async () => {
+		expect(
+			await engineGroupGap(
+				SOCKET,
+				ports({ status: STATUS_NEW, dir: { uid: 901, gid: 984, mode: 0o750 } }),
+			),
+		).toBeNull();
 	});
 });
 

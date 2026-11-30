@@ -10,6 +10,12 @@
  * very process holds (/proc/self/status `Gid:` and `Groups:`). Missing = the cause is known, and
  * so is the fix: start Dédalo again from its service or from a NEW login.
  *
+ * THE CAUSE IS SAID ONLY WHEN THE DIRECTORY'S MODE MAKES IT ONE (review 2c8d3d9bb9 F7). A group
+ * missing from the process matters only where the group is what lets an account in: the
+ * directory's group may enter it (g+x) AND others may not (no o+x), and the group is not root's.
+ * A 0755 directory left by a stopped agent is open to everyone: the agent not answering is then
+ * another cause, and "not in the group root (gid 0)… restart Dédalo" was a false one.
+ *
  * Read-only, three small bounded async reads, Linux only (no /proc: nothing is said). PURE but for the
  * injected reads; never throws.
  */
@@ -22,9 +28,16 @@ export interface EngineGroupGap {
 	readonly name: string | null;
 }
 
+export interface DirFacts {
+	readonly uid: number;
+	readonly gid: number;
+	/** Permission bits (`& 0o7777`). */
+	readonly mode: number;
+}
+
 export interface EngineGroupPorts {
-	/** lstat of a directory: its owner and group, or null when it cannot be read. */
-	dirOwner(path: string): Promise<{ readonly uid: number; readonly gid: number } | null>;
+	/** lstat of a directory: its owner, group and permission bits, or null when it cannot be read. */
+	dirFacts(path: string): Promise<DirFacts | null>;
 	/** A small text file (read up to READ_CAP_BYTES, never whole), or null. */
 	readText(path: string): Promise<string | null>;
 	euid(): number | null;
@@ -61,11 +74,22 @@ export async function engineGroupGap(
 	socket: string,
 	ports: EngineGroupPorts,
 ): Promise<EngineGroupGap | null> {
-	const owner = await ports.dirOwner(dirname(socket));
-	if (owner === null || entersAsOwner(owner.uid, ports.euid())) return null;
+	const dir = await ports.dirFacts(dirname(socket));
+	if (dir === null || entersAsOwner(dir.uid, ports.euid()) || !groupIsTheWayIn(dir)) return null;
 	const held = processGids((await ports.readText('/proc/self/status')) ?? '');
-	if (held === null || held.includes(owner.gid)) return null;
-	return { gid: owner.gid, name: groupNameOf(await ports.readText('/etc/group'), owner.gid) };
+	if (held === null || held.includes(dir.gid)) return null;
+	return { gid: dir.gid, name: groupNameOf(await ports.readText('/etc/group'), dir.gid) };
+}
+
+/**
+ * Is membership of the directory's group what lets an account (not its owner) enter it? The
+ * group may search it, others may not — and it is not root's group, which no Dédalo is meant
+ * to join (a root:root directory is not the agent's socket directory as init lays it).
+ */
+export function groupIsTheWayIn(dir: Pick<DirFacts, 'gid' | 'mode'>): boolean {
+	const groupEnters = (dir.mode & 0o010) !== 0;
+	const othersEnter = (dir.mode & 0o001) !== 0;
+	return groupEnters && !othersEnter && dir.gid !== 0;
 }
 
 /** No group is needed (root, or the directory's own account) — or who this process is cannot be told. */
@@ -84,10 +108,12 @@ const READ_CAP_BYTES = 256 * 1024;
 
 /** The production reads: async, each bounded (nothing here stalls the event loop). */
 export const hostEngineGroupPorts: EngineGroupPorts = {
-	async dirOwner(path) {
+	async dirFacts(path) {
 		try {
 			const facts = await lstat(path);
-			return facts.isDirectory() ? { uid: facts.uid, gid: facts.gid } : null;
+			return facts.isDirectory()
+				? { uid: facts.uid, gid: facts.gid, mode: facts.mode & 0o7777 }
+				: null;
 		} catch {
 			return null;
 		}
