@@ -102,7 +102,11 @@ import { join } from 'node:path';
 import type { Readable } from 'node:stream';
 import { createGunzip } from 'node:zlib';
 import { config } from '../../config/config.ts';
+import { TM_EXCLUDED_SECTIONS } from '../concepts/section.ts';
+import { dbTimestamp } from '../db/db_timestamp.ts';
+import { MATRIX_JSONB_COLUMNS } from '../db/matrix.ts';
 import { MATRIX_COPY_COLUMNS } from '../db/matrix_write.ts';
+import { DedaloError } from '../errors/dedalo_error.ts';
 import { safeTld } from '../ontology/data_io.ts';
 import type { HierarchyDataFile } from '../ontology/hierarchy_manifest_format.ts';
 import { fireSaveEvent } from '../section_record/save_event.ts';
@@ -439,6 +443,11 @@ export async function importHierarchyRows(
 	} & UnitRunOptions,
 ): Promise<ImportOutcome> {
 	const replace = options.replace === true;
+	if (replace && !Number.isInteger(options.actorId)) {
+		return importRefused(
+			'a reset deletes records and must name its acting user (actorId) for their Time Machine rows — refused, nothing written',
+		);
+	}
 	const seeds = await verifySeedFiles(options.importDir ?? HIERARCHY_IMPORT_DIR, options.dataFiles);
 	if ('problem' in seeds) return importRefused(seeds.problem);
 	const present = replace ? null : await presentRowsOutcome(conn, seeds);
@@ -460,7 +469,7 @@ export async function importHierarchyRows(
 export const HIERARCHY_IMPORT_SKIPPED_OBLIGATIONS: Readonly<Record<string, string>> = Object.freeze(
 	{
 		time_machine:
-			'a vendored data load is not an edit: no per-row Time Machine history, as for the install seed itself (PHP backup::import_from_copy_file parity)',
+			'the COPY of a vendored file is a data load, not an edit: its rows get no per-row Time Machine history, as for the install seed itself. A RESET is audited: every record its DELETE removes (operator additions and edits included) gets the delete door’s Time Machine row — tipo = section_tipo, lg-nolan, the whole-record image, the acting user — in the same transaction (resetDeleteSql, RCX-240)',
 		rag: 'one COPY lands up to ~10^6 rows; enqueuing them one by one is the RAG reconcile’s job — for a RAG-embedded thesaurus run `bun run src/ai/rag/cli/rag_drain.ts --reconcile <tld>1` (and <tld>2) after an import or reset',
 		observers:
 			'a reset deletes terms outside the delete door, so the observers of a deleted operator-added term are not told — run the observer_mirrors reconcile after a reset (Maintenance › Reconcile, or scripts/observer_reconcile.ts)',
@@ -555,6 +564,11 @@ export interface ImportUnitResult extends PsqlRunResult {
 export interface UnitRunOptions {
 	/** A stop / shutdown: kills the unit's psql at once; its transaction rolls back. */
 	signal?: AbortSignal;
+	/**
+	 * The acting user of a RESET (required with `replace`): the Time Machine row of
+	 * every record the reset deletes names them (resetDeleteSql).
+	 */
+	actorId?: number;
 	/** The whole-unit retries after a lock wait ran out (default UNIT_LOCK_RETRY_DELAYS_MS). */
 	lockRetryDelaysMs?: readonly number[];
 	/** Told before each retry (attempt number, from 1). */
@@ -667,13 +681,11 @@ export async function runImportUnit(
 	tld: string,
 	replace: boolean,
 	seeds: SeedFiles,
-	options: { signal?: AbortSignal } = {},
+	options: { signal?: AbortSignal; actorId?: number } = {},
 ): Promise<ImportUnitResult> {
 	const statements = {
 		session: unitSessionSql(),
-		reset: replace
-			? `WITH removed AS (DELETE FROM ${HIERARCHY_TABLE} WHERE section_tipo ~ '^${tld}[0-9]+$' RETURNING section_tipo) SELECT DISTINCT '${REMOVED_SECTION_TAG}' || section_tipo FROM removed;`
-			: null,
+		reset: replace ? resetDeleteSql(tld, options.actorId) : null,
 		copy: `\\copy ${HIERARCHY_TABLE} (${MATRIX_COPY_COLUMNS.join(', ')}) FROM STDIN`,
 		counter: consolidateCounterSql(tld),
 	};
@@ -695,6 +707,42 @@ export async function runImportUnit(
 	);
 	if (stop?.aborted === true && res.exitCode !== 0) return killedUnitResult(conn, res, stop);
 	return unitResult(res, failure);
+}
+
+/**
+ * A RESET's scoped DELETE, AUDITED (RCX-240): one data-modifying statement that
+ * removes every `<tld>N` record and, in the same transaction, writes the delete
+ * door's Time Machine row for each one (delete_record.ts: tipo = section_tipo,
+ * lg-nolan, data = the whole-record image over MATRIX_JSONB_COLUMNS, SQL NULL as
+ * json null, user = the actor, one dbTimestamp for the whole reset) — so an
+ * operator-added or operator-edited term the reset discards shows in the deleted
+ * list WITH its deletion event, actor and time. The plain door's skips apply
+ * (isTmAuditedAddress: section_id > 0, TM_EXCLUDED_SECTIONS). It answers the
+ * sections it emptied (REMOVED_SECTION_TAG lines). Every value inlined is
+ * validated here: the tld is safeTld-shaped by the caller, the actor an integer,
+ * the stamp dbTimestamp's fixed shape.
+ */
+export function resetDeleteSql(tld: string, actorId: number | undefined): string {
+	if (actorId === undefined || !Number.isInteger(actorId)) {
+		throw new DedaloError('internal.invariant', {
+			message: `resetDeleteSql: a reset needs an integer actor id, got ${String(actorId)}`,
+		});
+	}
+	const stamp = dbTimestamp();
+	if (!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(stamp)) {
+		throw new DedaloError('internal.invariant', {
+			message: `resetDeleteSql: unexpected timestamp shape '${stamp}'`,
+		});
+	}
+	const image = MATRIX_JSONB_COLUMNS.map((column) => `'${column}', "${column}"`).join(', ');
+	const excluded = [...TM_EXCLUDED_SECTIONS].map((tipo) => `'${tipo}'`).join(', ');
+	return [
+		`WITH removed AS (DELETE FROM ${HIERARCHY_TABLE} WHERE section_tipo ~ '^${tld}[0-9]+$' RETURNING *),`,
+		` audited AS (INSERT INTO matrix_time_machine (section_id, section_tipo, tipo, lang, timestamp, user_id, data)`,
+		` SELECT section_id, section_tipo, section_tipo, 'lg-nolan', '${stamp}'::timestamp, '${String(actorId)}', jsonb_build_object(${image})`,
+		` FROM removed WHERE section_id > 0 AND section_tipo NOT IN (${excluded}) ORDER BY section_tipo, section_id)`,
+		` SELECT DISTINCT '${REMOVED_SECTION_TAG}' || section_tipo FROM removed;`,
+	].join('');
 }
 
 /** The sections a reset's DELETE reported emptying (REMOVED_SECTION_TAG lines). */
@@ -823,7 +871,10 @@ async function runUnitRetryingLockWaits(
 ): Promise<{ res: ImportUnitResult; attempts: number }> {
 	const delays = options.lockRetryDelaysMs ?? UNIT_LOCK_RETRY_DELAYS_MS;
 	for (let attempts = 1; ; attempts += 1) {
-		const res = await runImportUnit(conn, tld, replace, seeds, { signal: options.signal });
+		const res = await runImportUnit(conn, tld, replace, seeds, {
+			signal: options.signal,
+			actorId: options.actorId,
+		});
 		const delayMs = delays[attempts - 1];
 		if (!res.lockTimedOut || delayMs === undefined) return { res, attempts };
 		console.warn(
@@ -1056,6 +1107,7 @@ async function importedHierarchyOutcome(
 		importDir: options.importDir,
 		dataFiles: meta.data_files,
 		signal: options.signal,
+		actorId: userId,
 	});
 	if (!imported.ok) return failedTld(tld, imported.msg);
 	const skipped = imported.skipped === true;

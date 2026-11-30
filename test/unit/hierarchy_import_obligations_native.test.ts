@@ -66,6 +66,27 @@ const listener = (sectionTipo: string): void => {
 async function sweep(): Promise<void> {
 	await sql.unsafe(`DELETE FROM matrix_hierarchy WHERE section_tipo ~ '^${TLD}[0-9]+$'`, []);
 	await sql.unsafe(`DELETE FROM matrix_counter WHERE tipo ~ '^${TLD}[0-9]+$'`, []);
+	await sql.unsafe(`DELETE FROM matrix_time_machine WHERE section_tipo ~ '^${TLD}[0-9]+$'`, []);
+}
+
+interface TmRow {
+	section_id: number;
+	section_tipo: string;
+	tipo: string;
+	lang: string;
+	user_id: string;
+	has_stamp: boolean;
+	data: Record<string, unknown>;
+	tm_role: number | null;
+}
+
+/** Every Time Machine row of the scratch tld, oldest first. */
+async function tmRows(): Promise<TmRow[]> {
+	return (await sql.unsafe(
+		`SELECT section_id, section_tipo, tipo, lang, user_id, timestamp IS NOT NULL AS has_stamp, data, tm_role
+		   FROM matrix_time_machine WHERE section_tipo ~ '^${TLD}[0-9]+$' ORDER BY section_tipo, section_id`,
+		[],
+	)) as TmRow[];
 }
 
 /** One COPY row (MATRIX_COPY_COLUMNS order). */
@@ -136,7 +157,12 @@ describe('importHierarchyRows fires the record-data channel for what it changed'
 			[],
 		);
 		const dataFiles = [writeListed(`${TLD}1`, TERMS)];
-		const result = await importHierarchyRows(conn, TLD, { replace: true, importDir, dataFiles });
+		const result = await importHierarchyRows(conn, TLD, {
+			replace: true,
+			actorId: -1,
+			importDir,
+			dataFiles,
+		});
 		expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
 		expect([...new Set(notified)].sort()).toEqual([`${TLD}1`, `${TLD}3`]);
 		const left = (await sql.unsafe(
@@ -148,7 +174,12 @@ describe('importHierarchyRows fires the record-data channel for what it changed'
 
 	test('(c) an import that rolled back notifies nothing', async () => {
 		const dataFiles = [writeListed(`${TLD}1`, [...TERMS, 'not-an-integer\tzzhio1'])];
-		const result = await importHierarchyRows(conn, TLD, { replace: true, importDir, dataFiles });
+		const result = await importHierarchyRows(conn, TLD, {
+			replace: true,
+			actorId: -1,
+			importDir,
+			dataFiles,
+		});
 		expect(result.ok).toBe(false);
 		expect(notified).toEqual([]);
 	});
@@ -194,10 +225,16 @@ describe('runImportUnit refuses a file that changed after it was verified', () =
 			section: `${TLD}1`,
 			rows: 2,
 		};
-		const result = await runImportUnit(conn, TLD, true, {
-			files: [verified],
-			dataRows: new Map([[`${TLD}1`, 2]]),
-		});
+		const result = await runImportUnit(
+			conn,
+			TLD,
+			true,
+			{
+				files: [verified],
+				dataRows: new Map([[`${TLD}1`, 2]]),
+			},
+			{ actorId: -1 },
+		);
 		expect(result.exitCode).not.toBe(0);
 		expect(result.stderr).toContain(`${TLD}1.copy.gz changed while it was imported`);
 		const rows = (await sql.unsafe(
@@ -206,5 +243,77 @@ describe('runImportUnit refuses a file that changed after it was verified', () =
 		)) as { section_id: number; data: string }[];
 		expect(rows.map((row) => `${row.section_id}:${row.data}`)).toEqual(['1:{"operator": true}']);
 		expect(notified).toEqual([]);
+	});
+});
+
+describe('a RESET is audited in the Time Machine (RCX-240)', () => {
+	/** An actor no seed row names, so the row can only have come from this reset. */
+	const ACTOR = 4242;
+
+	test('(f) every record the reset deletes — an operator-ADDED term and an operator-EDITED seed term — gets the delete door’s TM row, actor and time', async () => {
+		await sql.unsafe(
+			`INSERT INTO matrix_hierarchy (section_id, section_tipo, data, relation)
+			 VALUES (1, '${TLD}1', '{"label": "edited by a curator"}', '{}'),
+			        (70001, '${TLD}1', '{"label": "added by a curator"}', '{"dd197": []}')`,
+			[],
+		);
+		expect(await tmRows()).toEqual([]);
+		const dataFiles = [writeListed(`${TLD}1`, TERMS)];
+		const result = await importHierarchyRows(conn, TLD, {
+			replace: true,
+			actorId: ACTOR,
+			importDir,
+			dataFiles,
+		});
+		expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+		const rows = await tmRows();
+		expect(rows.map((row) => `${row.section_tipo}/${row.section_id}`)).toEqual([
+			`${TLD}1/1`,
+			`${TLD}1/70001`,
+		]);
+		for (const row of rows) {
+			// The delete door's shape (delete_record.ts): tipo = section_tipo, lg-nolan, visible.
+			expect(row).toMatchObject({
+				tipo: `${TLD}1`,
+				lang: 'lg-nolan',
+				user_id: String(ACTOR),
+				has_stamp: true,
+				tm_role: null,
+			});
+		}
+		// The WHOLE-record image of what was deleted (SQL NULL columns as json null).
+		expect(rows[1]?.data).toMatchObject({
+			data: { label: 'added by a curator' },
+			relation: { dd197: [] },
+			string: null,
+		});
+		expect(rows[0]?.data).toMatchObject({ data: { label: 'edited by a curator' } });
+	});
+
+	test('(g) a reset that rolls back leaves no TM row; a reset naming no actor is refused, nothing deleted', async () => {
+		await sql.unsafe(
+			`INSERT INTO matrix_hierarchy (section_id, section_tipo, data) VALUES (70001, '${TLD}1', '{"operator": true}')`,
+			[],
+		);
+		const broken = [writeListed(`${TLD}1`, [...TERMS, 'not-an-integer\tzzhio1'])];
+		const failed = await importHierarchyRows(conn, TLD, {
+			replace: true,
+			actorId: ACTOR,
+			importDir,
+			dataFiles: broken,
+		});
+		expect(failed.ok).toBe(false);
+		expect(await tmRows()).toEqual([]);
+
+		const dataFiles = [writeListed(`${TLD}1`, TERMS)];
+		const anonymous = await importHierarchyRows(conn, TLD, { replace: true, importDir, dataFiles });
+		expect(anonymous.ok).toBe(false);
+		expect(anonymous.msg).toContain('acting user');
+		const left = (await sql.unsafe(
+			`SELECT section_id FROM matrix_hierarchy WHERE section_tipo ~ '^${TLD}[0-9]+$'`,
+			[],
+		)) as { section_id: number }[];
+		expect(left.map((row) => Number(row.section_id))).toEqual([70001]);
+		expect(await tmRows()).toEqual([]);
 	});
 });

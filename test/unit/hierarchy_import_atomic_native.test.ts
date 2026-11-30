@@ -66,6 +66,8 @@ let seedModels = '';
 async function sweep(): Promise<void> {
 	await sql.unsafe(`DELETE FROM matrix_hierarchy WHERE section_tipo ~ '^${TLD}[0-9]+$'`, []);
 	await sql.unsafe(`DELETE FROM matrix_counter WHERE tipo ~ '^${TLD}[0-9]+$'`, []);
+	// A reset audits what it deletes (RCX-240): its Time Machine rows are scratch too.
+	await sql.unsafe(`DELETE FROM matrix_time_machine WHERE section_tipo ~ '^${TLD}[0-9]+$'`, []);
 }
 
 async function insertRow(sectionTipo: string, sectionId: number, marker: string): Promise<void> {
@@ -145,29 +147,47 @@ const CORRUPT_LINE = 'not-an-integer\tzzhia1\n';
 describe('importHierarchyRows: one tld = one atomic unit', () => {
 	test("(a) replace with a corrupt TERMS file is refused and leaves the operator's rows intact", async () => {
 		const dataFiles = writeSeed(seedTerms + CORRUPT_LINE, seedModels);
-		const result = await importHierarchyRows(conn, TLD, { replace: true, importDir, dataFiles });
+		const result = await importHierarchyRows(conn, TLD, {
+			replace: true,
+			actorId: -1,
+			importDir,
+			dataFiles,
+		});
 		expect(result.ok).toBe(false);
 		expect(await rows()).toEqual(OPERATOR_STATE);
 	});
 
 	test('(b) replace with a corrupt MODELS file is refused (never a success) and lands nothing', async () => {
 		const dataFiles = writeSeed(seedTerms, seedModels + CORRUPT_LINE);
-		const result = await importHierarchyRows(conn, TLD, { replace: true, importDir, dataFiles });
+		const result = await importHierarchyRows(conn, TLD, {
+			replace: true,
+			actorId: -1,
+			importDir,
+			dataFiles,
+		});
 		expect(result.ok).toBe(false);
 		expect(await rows()).toEqual(OPERATOR_STATE);
 	});
 
 	test('(c) replace with valid files: the seed replaces the rows, models included, and the counter is raised in the same unit', async () => {
 		const dataFiles = writeSeed(seedTerms, seedModels);
-		const result = await importHierarchyRows(conn, TLD, { replace: true, importDir, dataFiles });
+		const result = await importHierarchyRows(conn, TLD, {
+			replace: true,
+			actorId: -1,
+			importDir,
+			dataFiles,
+		});
 		expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
 		expect(await rows()).toEqual([`${TLD}1/1:seed`, `${TLD}1/2:seed`, `${TLD}2/1:seed-model`]);
 		const counters = (await sql.unsafe(
 			`SELECT tipo, value FROM matrix_counter WHERE tipo ~ '^${TLD}[0-9]+$' ORDER BY tipo`,
 			[],
 		)) as { tipo: string; value: number }[];
+		// zzhia1 = 7, not 2: the reset's Time Machine row of the deleted operator term
+		// 1/7 (RCX-240) keeps its id in the high-water mark — a deleted record's id is
+		// never re-minted (P0-14, consolidateCounterSql reads matrix_time_machine).
 		expect(counters.map((row) => `${row.tipo}=${Number(row.value)}`)).toEqual([
-			`${TLD}1=2`,
+			`${TLD}1=7`,
 			`${TLD}2=1`,
 		]);
 	});
@@ -189,7 +209,12 @@ describe('importHierarchyRows: one tld = one atomic unit', () => {
 		const dataFiles = [{ file: `${TLD}1.copy.gz`, sha256: sha256Hex(notGzip) }];
 		const errorLog = spyOn(console, 'error').mockImplementation(() => {});
 		try {
-			const result = await importHierarchyRows(conn, TLD, { replace: true, importDir, dataFiles });
+			const result = await importHierarchyRows(conn, TLD, {
+				replace: true,
+				actorId: -1,
+				importDir,
+				dataFiles,
+			});
 			expect(result.ok).toBe(false);
 			expect(result.msg).toBe(
 				`decompress failed (${TLD}1.copy.gz): the file could not be read as a gzip archive — see the server log`,
@@ -214,6 +239,7 @@ describe('importHierarchyRows: one tld = one atomic unit', () => {
 		);
 		const result = await importHierarchyRows(conn, TLD, {
 			replace: true,
+			actorId: -1,
 			importDir,
 			dataFiles: tampered,
 		});
@@ -227,7 +253,12 @@ describe('importHierarchyRows: one tld = one atomic unit', () => {
 	test('(g) a LISTED file that is missing is refused before any write', async () => {
 		const dataFiles = writeSeed(seedTerms, seedModels);
 		rmSync(join(importDir, `${TLD}2.copy.gz`), { force: true });
-		const result = await importHierarchyRows(conn, TLD, { replace: true, importDir, dataFiles });
+		const result = await importHierarchyRows(conn, TLD, {
+			replace: true,
+			actorId: -1,
+			importDir,
+			dataFiles,
+		});
 		expect(result.ok).toBe(false);
 		expect(result.msg).toBe(
 			`missing data file ${TLD}2.copy.gz (listed in hierarchy.json) — nothing imported`,
@@ -239,6 +270,7 @@ describe('importHierarchyRows: one tld = one atomic unit', () => {
 		writeSeed(seedTerms, seedModels);
 		const result = await importHierarchyRows(conn, TLD, {
 			replace: true,
+			actorId: -1,
 			importDir,
 			dataFiles: [],
 		});
@@ -250,6 +282,7 @@ describe('importHierarchyRows: one tld = one atomic unit', () => {
 		const [termsOnly] = writeSeed(seedTerms, seedModels);
 		const result = await importHierarchyRows(conn, TLD, {
 			replace: true,
+			actorId: -1,
 			importDir,
 			dataFiles: [termsOnly as HierarchyDataFile],
 		});
@@ -285,7 +318,12 @@ describe('importHierarchyRows: "already imported" is judged on the LISTED sectio
 		expect(result.msg).toContain('Reset to seed');
 		expect(await rows()).toEqual([`${TLD}1/1:minted-root`]);
 		// The destructive, confirmed door still imports it.
-		const reset = await importHierarchyRows(conn, TLD, { replace: true, importDir, dataFiles });
+		const reset = await importHierarchyRows(conn, TLD, {
+			replace: true,
+			actorId: -1,
+			importDir,
+			dataFiles,
+		});
 		expect(reset).toEqual({ ok: true, msg: 'copied' });
 		expect(await rows()).toEqual([`${TLD}1/1:seed`, `${TLD}1/2:seed`]);
 	});
@@ -306,7 +344,12 @@ describe('importHierarchyRows: one populated section never vouches for an empty 
 		expect(result.msg).toContain('Reset to seed');
 		expect(await rows()).toEqual(OPERATOR_STATE);
 		// The destructive, confirmed door imports the whole thesaurus.
-		const reset = await importHierarchyRows(conn, TLD, { replace: true, importDir, dataFiles });
+		const reset = await importHierarchyRows(conn, TLD, {
+			replace: true,
+			actorId: -1,
+			importDir,
+			dataFiles,
+		});
 		expect(reset).toEqual({ ok: true, msg: 'copied' });
 		expect(await rows()).toEqual([`${TLD}1/1:seed`, `${TLD}1/2:seed`, `${TLD}2/1:seed-model`]);
 	});

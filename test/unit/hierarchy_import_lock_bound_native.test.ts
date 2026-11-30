@@ -63,6 +63,8 @@ const holders: Holder[] = [];
 async function sweep(): Promise<void> {
 	await sql.unsafe(`DELETE FROM matrix_hierarchy WHERE section_tipo ~ '^${TLD}[0-9]+$'`, []);
 	await sql.unsafe(`DELETE FROM matrix_counter WHERE tipo ~ '^${TLD}[0-9]+$'`, []);
+	// A reset audits what it deletes (RCX-240): its Time Machine rows are scratch too.
+	await sql.unsafe(`DELETE FROM matrix_time_machine WHERE section_tipo ~ '^${TLD}[0-9]+$'`, []);
 }
 
 async function holdRowLock(sectionTipo: string, sectionId: number): Promise<Holder> {
@@ -174,6 +176,7 @@ describe('hierarchy import unit: bounded lock wait, whole-unit retry, abortable'
 		const startedAt = performance.now();
 		const result = await importHierarchyRows(conn, TLD, {
 			replace: true,
+			actorId: -1,
 			importDir,
 			dataFiles,
 			lockRetryDelaysMs: [],
@@ -195,6 +198,7 @@ describe('hierarchy import unit: bounded lock wait, whole-unit retry, abortable'
 		const retries: number[] = [];
 		const result = await importHierarchyRows(conn, TLD, {
 			replace: true,
+			actorId: -1,
 			importDir,
 			dataFiles,
 			lockRetryDelaysMs: [100],
@@ -215,6 +219,7 @@ describe('hierarchy import unit: bounded lock wait, whole-unit retry, abortable'
 		const startedAt = performance.now();
 		const pending = importHierarchyRows(conn, TLD, {
 			replace: true,
+			actorId: -1,
 			importDir,
 			dataFiles,
 			lockRetryDelaysMs: [],

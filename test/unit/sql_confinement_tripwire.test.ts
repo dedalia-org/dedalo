@@ -509,9 +509,9 @@ const T2_PSQL_WRITE_CHANNEL: Readonly<Record<string, { writes: number; reason: s
 			'install-time root password on matrix_users, over the just-persisted connection descriptor (the pool is not bound to it yet); the jsonb is built SERVER-SIDE (jsonb_build_array/object) from a regex-validated argon2 literal shipped on stdin — no encoding hop.',
 	},
 	'src/core/install/hierarchy_import.ts': {
-		writes: 2,
+		writes: 3,
 		reason:
-			"`\\copy matrix_hierarchy FROM STDIN` of a shipped .copy.gz (COPY text is the table's own dump format), the scoped REPLACE pre-DELETE, and the GREATEST counter upsert (counter gate law).",
+			"`\\copy matrix_hierarchy FROM STDIN` of a shipped .copy.gz (COPY text is the table's own dump format), the scoped REPLACE pre-DELETE, the reset's AUDIT — one matrix_time_machine delete row per record that DELETE removed, in the same statement and transaction (resetDeleteSql, RCX-240; the image built server-side with jsonb_build_object, no encoding hop) — and the GREATEST counter upsert (counter gate law).",
 	},
 	'src/core/ontology/data_io_import.ts': {
 		writes: 8,
