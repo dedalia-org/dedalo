@@ -256,6 +256,19 @@ export function writePending(
 	);
 }
 
+/**
+ * When the kept answers were given: each run's time once, oldest first (a row carried over from an
+ * earlier run keeps that run's time). Null when the file is not as init writes it.
+ */
+export function pendingRunTimes(text: string): readonly string[] | null {
+	const answers = parsePending(text);
+	if (answers === null) return null;
+	const times = [...answers.decisions, ...answers.values, ...answers.confirmed].map(
+		(row) => row.at,
+	);
+	return [...new Set(times)].sort();
+}
+
 /** Removes the file; true when there was one. */
 export function forgetPending(
 	io: Pick<PendingIo, 'readSha' | 'removeOperatorFile'>,

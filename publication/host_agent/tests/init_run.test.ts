@@ -3266,6 +3266,51 @@ describe('init creates the databases and the read-only account itself, where it 
       expect(w.host.mariadbModel?.accounts.get('test_ro')).toMatchObject({ password: GENERATED, host: '%' });
       expect(w.host.mariadbModel?.accounts.size).toBe(1);
     });
+
+    /*
+     * review3 S2 #2: a 'reset' kept by a run that did not converge is the reset of THOSE host parts.
+     * The hosts are in the decision's facts (left out of the fingerprint by design) and in what
+     * keep/reset do (optionActions): once the account's host parts change, the kept answer is
+     * asked again — never replayed over grant hosts the operator never confirmed.
+     */
+    describe('a kept reset is the reset of the host parts it was given for', () => {
+      const PENDING_FILE = `${INIT}/test/answers_pending.json`;
+      const chosen = (prompter: { readonly asked: string[] }) => prompter.asked.filter(line => line === 'choose api_config.database_account');
+      /** The first run answers 'reset', then FAILS at its first change (before MariaDB is sent anything): the answer is kept. */
+      async function resetKept(): Promise<World> {
+        const w = elsewhere();
+        w.host.failOn = 'groupadd dedalo_pubhost';
+        const first = operate(w, { 'api_config.database_account': 'reset' });
+        expect(await init(w, firstRun(w, DRAFTED))).toBe(EXIT.FAILED);
+        expect(chosen(first)).toHaveLength(1);
+        expect(w.host.adminProvisionCalls).toEqual([]);
+        expect(w.host.body(PENDING_FILE) ?? '').toContain('"api_config.database_account"');
+        w.host.failOn = null;
+        w.out.length = 0;
+        return w;
+      }
+
+      test('the same host parts: the kept reset is used, not asked, and said', async () => {
+        const w = await resetKept();
+        const again = operate(w, {});
+        expect(await init(w, firstRun(w, DRAFTED))).toBe(EXIT.OK);
+        expect(chosen(again)).toEqual([]);
+        expect(w.out.some(line => line.startsWith('kept from the run of ') && line.includes('Give it a new password'))).toBe(true);
+        expect(w.host.adminStatements.filter(line => line.startsWith("ALTER USER 'test_ro'@'%' IDENTIFIED BY "))).toHaveLength(1);
+      });
+
+      test("MUTATION: the account's host part changed between the runs ('%' → '10.0.0.%'): the reset is asked again", async () => {
+        const w = await resetKept();
+        w.host.mariadbModel?.accounts.set('test_ro', { password: THEIRS, grants: new Set(), host: '10.0.0.%' });
+        const again = operate(w, { 'api_config.database_account': 'keep' }, { [P.v2.existingPassword]: THEIRS });
+        expect(await init(w, firstRun(w, DRAFTED))).toBe(EXIT.OK);
+        expect(chosen(again)).toEqual(['choose api_config.database_account']);
+        expect(w.out.filter(line => line.startsWith('kept from the run of ') && line.includes('Give it a new password'))).toEqual([]);
+        // Kept, the old answer would have reset the password at the new host part: it was asked, and kept.
+        expect(w.host.adminStatements.join('\n')).not.toContain('ALTER USER');
+        expect(w.host.mariadbModel?.accounts.get('test_ro')).toMatchObject({ password: THEIRS, host: '10.0.0.%' });
+      });
+    });
   });
 
   describe('MariaDB refuses what init sends (review d85c7665e6 F2): the next run offers the by-hand way first — the same act is never simply repeated', () => {
@@ -4560,16 +4605,34 @@ describe('C6 campaign shape (Ubuntu 24.04 S1): a work system with NO publication
       }
       expect(w.host.lstat(PENDING)).not.toBeNull();
       expect(await init(w, ['test', '--abort'])).toBe(EXIT.OK);
-      expect(w.out).toContain('provision init: forgot the answers kept from the run that did not finish: the next run asks every question again. Nothing on this server was changed');
+      // review3 #6: it says exactly what it did — which run's answers, which file — and nothing more.
+      expect(w.out).toContain(`provision init: --abort forgot the answers kept from the run of 2026-10-08T12:00:00.000Z (removed ${PENDING}): the next run asks every question again. --abort removed nothing else`);
+      expect(w.out.join('\n')).not.toContain('Nothing on this server was changed');
       expect(w.host.lstat(PENDING)).toBeNull();
       expect(others()).toHaveLength(before);
       expect(await init(w, ['test', '--abort'])).toBe(EXIT.OK);
-      expect(w.out.at(-1)).toBe('provision init: no answers were kept from an earlier run: nothing to forget. Nothing on this server was changed');
+      expect(w.out.at(-1)).toBe('provision init: --abort: no answers were kept from an earlier run — nothing to forget, nothing removed');
       const again = scriptedPrompter(CAMPAIGN_OPERATOR(w));
       w.prompter = again;
       expect(await init(w, firstRun(w, NO_DATABASES as DraftDeclaration))).toBe(EXIT.OK);
       expect(questionsOf(again)).toEqual([`choose ${vhostId(w)}`, 'confirm Apply these 3 changes?']);
       expect(await init(w, ['test', '--abort', '--yes'])).toBe(EXIT.USAGE);
+    });
+
+    test('review3 #6: --abort for an instance init never ran here creates nothing (no directory, no lock file); a journal init cannot read does not stop it', async () => {
+      const w = campaignHost();
+      const before = hostMutations(w).length;
+      w.prompter = scriptedPrompter({ interactive: false });
+      expect(await init(w, ['tset', '--abort'])).toBe(EXIT.OK);
+      expect(w.out.at(-1)).toBe('provision init: --abort: no answers were kept from an earlier run — nothing to forget, nothing removed');
+      expect(w.host.lstat(`${INIT}/tset`)).toBeNull();
+      expect([...w.host.lockIo.files.keys()].filter(path => path.startsWith(`${INIT}/tset`))).toEqual([]);
+      expect(hostMutations(w)).toHaveLength(before);
+      const failed = await vhostFailedOnce();
+      failed.host.seedFile(`${INIT}/test/journal.jsonl`, 'not a journal\n', 0o600);
+      failed.prompter = scriptedPrompter({ interactive: false });
+      expect(await init(failed, ['test', '--abort'])).toBe(EXIT.OK);
+      expect(failed.host.lstat(PENDING)).toBeNull();
     });
 
     test('answers kept for another site are not used, and that is said', async () => {

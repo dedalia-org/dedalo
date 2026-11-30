@@ -25,7 +25,7 @@ import {
 } from '../src/provision/init/answers_pending';
 import { API_QUESTIONS } from '../src/provision/init/api_questions';
 import { scriptedPrompter } from '../src/provision/init/tty';
-import type { Item, ItemOption } from '../src/provision/init/types';
+import type { InitAction, Item, ItemOption } from '../src/provision/init/types';
 
 const AT = '2026-11-30T10:00:00.000Z';
 const LATER = '2026-11-30T11:00:00.000Z';
@@ -91,6 +91,30 @@ describe('the fingerprint: the planned change, not the words about the host', ()
 				}),
 			),
 		).not.toBe(base);
+	});
+
+	// review3 S2 #2: what an OPTION does is the planned change too. An existing MariaDB account's
+	// keep/reset carries its grant hosts only here (in the facts too, which are left out by design):
+	// another host part, the same title, options and commands, must be another fingerprint.
+	test("only what an option does changes (its action's hosts, its commands): another fingerprint", () => {
+		const account = (hosts: readonly string[]) => ({
+			kind: 'mariadb_account' as const,
+			socket: '/run/mysqld/mysqld.sock',
+			account: 'reset' as const,
+			user: 'museo_api',
+			hosts,
+		});
+		const withOptions = (
+			optionActions: Record<string, InitAction> | undefined,
+			optionCommands: Record<string, readonly string[]> | undefined,
+		) => planFingerprint({ ...decision(), optionActions, optionCommands });
+		const commands = { act: ['IncludeOptional /etc/x.conf'] };
+		const base = withOptions({ act: account(['%']) }, commands);
+		expect(withOptions({ act: account(['%']) }, commands)).toBe(base);
+		expect(withOptions({ act: account(['%', '10.0.0.%']) }, commands)).not.toBe(base);
+		expect(withOptions({ act: account(['%']) }, { act: ['IncludeOptional /etc/y.conf'] })).not.toBe(
+			base,
+		);
 	});
 
 	test('the identity is the instance and the domain', () => {

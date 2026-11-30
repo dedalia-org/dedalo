@@ -92,7 +92,7 @@ import type { ActContext, ActPorts, ActReport, PortResult } from './act';
 import { cleanupAfterSuccess, executeItems, removeInstallerFapolicydRules, rerunEnvText, resumeOpen } from './act';
 import { ANSWER_KEPT_ITEM, ANSWER_STATED_ITEM, isKeptAnswer, keptAnswerDetail, keptAnswers, statedAnswerRecords, statedAnswers, withKeptAnswer } from './answers_kept';
 import type { PendingAnswers, PendingCollector, PendingIo, PendingRead } from './answers_pending';
-import { allConfirmed, confirmedAt, confirmedNow, forgetPending, keptLine, keptPrompter, newCollector, pendingIdentity, pendingOf, readPending, writePending } from './answers_pending';
+import { allConfirmed, confirmedAt, confirmedNow, forgetPending, keptLine, keptPrompter, newCollector, pendingIdentity, pendingOf, pendingPath, pendingRunTimes, readPending, writePending } from './answers_pending';
 import type { AccountPlan, ApiNeed, ApiTyped } from './api_ask';
 import { askApiValues, proposedAccount } from './api_ask';
 import type { HeldConnection, V1Values, V2Values, WrittenAccount } from './api_config';
@@ -1746,6 +1746,9 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     if (ancestry.length > 0) throw refuse('refused.trust', ...ancestry.map(line => `provision init: ${line}`));
     worldOfRun = world;
     const initDir = join(world.initBase, args.instance);
+    // `--abort` for an instance init never ran here: nothing to forget — and no lock file, no
+    // directory is created to say so (review3 #6).
+    if (args.abort && world.fs.lstat(initDir) === null) return abortRun(world, sinks, initDir);
     // No TTY without --yes IS a dry run (spec §1.2): no lock taken, no journal, nothing written.
     const dry = isDryRun(args, world.prompter.interactive);
     let lockState: LockState = { held: false };
@@ -1763,6 +1766,9 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
         throw lockFailure(error, args.instance) ?? error;
       }
     }
+    // `--abort` under the instance lock alone: the journal is not read (one init cannot read does
+    // not stop the answers from being forgotten), nothing else is touched.
+    if (args.abort) return abortRun(world, sinks, initDir);
     let journal: Journal | null = null;
     if (!dry) {
       try {
@@ -1774,7 +1780,6 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
       }
     }
 
-    if (args.abort) return abortRun(world, sinks, initDir);
     if (!dry) sweepLeftovers(world, sinks);
 
     // 3. Inputs.
@@ -2025,14 +2030,27 @@ function pendingOfRun(world: InitWorld, sinks: Sinks, inputs: Inputs, interactiv
   return { identity, pending };
 }
 
-/** `--abort`: forgets the answers a run that did not converge kept (answers_pending.ts). Nothing on the host is changed. */
+/**
+ * `--abort`: forgets the answers a run that did not converge kept (answers_pending.ts) and says
+ * exactly that — the file it removed and the runs whose answers they were. It removes nothing else;
+ * what the bootstrap that started it withdraws as the run ends (its own fapolicyd rule file) is
+ * said by that step itself (review3 #6: "nothing on this server was changed" was not true).
+ */
 function abortRun(world: InitWorld, sinks: Sinks, initDir: string): number {
-  const forgotten = forgetPending(pendingIo(world), initDir);
-  sinks.out(
-    forgotten
-      ? 'provision init: forgot the answers kept from the run that did not finish: the next run asks every question again. Nothing on this server was changed'
-      : 'provision init: no answers were kept from an earlier run: nothing to forget. Nothing on this server was changed',
-  );
+  const path = pendingPath(initDir);
+  const text = world.fs.lstat(path)?.type === 'file' ? world.io.readRootFile(path) : null;
+  const times = text === null ? null : pendingRunTimes(text);
+  if (!forgetPending(pendingIo(world), initDir)) {
+    sinks.out('provision init: --abort: no answers were kept from an earlier run — nothing to forget, nothing removed');
+    return EXIT.OK;
+  }
+  const whose =
+    times === null
+      ? 'a file of kept answers init could not read'
+      : times.length === 0
+        ? 'the kept answers (the file held none)'
+        : `the answers kept from the run${times.length > 1 ? 's' : ''} of ${times.join(', ')}`;
+  sinks.out(`provision init: --abort forgot ${whose} (removed ${path}): the next run asks every question again. --abort removed nothing else`);
   return EXIT.OK;
 }
 
