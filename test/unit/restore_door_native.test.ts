@@ -100,6 +100,10 @@ import {
 	restoreDatabaseNames,
 	runRestoreDoor,
 } from '../../src/core/area_maintenance/restore_door.ts';
+import {
+	type DatabaseIdentity,
+	readDatabaseIdentity,
+} from '../../src/core/area_maintenance/restore_sidecar_identity.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import {
 	connArgs,
@@ -129,7 +133,10 @@ function registryRecords(): string {
 	return JSON.stringify(REGISTERED_NAMES.map((name) => lastReconcileRun(name)));
 }
 /** What may follow the pid: the door's two derived names. */
-const DERIVED = /^_(?:restoring|pre_restore)_[0-9]{8}_[0-9]{6}$/;
+// The door's stamp is HHMMSS (6 digits); this gate's own nextStamp() minted 5 until
+// 2026-11-30, and the sweep never matched those — two 25 GB orphan sidecars sat on the
+// disk for two months. Both tails are swept; nextStamp() now mints the door's shape.
+const DERIVED = /^_(?:restoring|pre_restore)_[0-9]{8}_[0-9]{5,6}$/;
 
 const admin: DbConnDescriptor = {
 	database: 'postgres',
@@ -236,7 +243,7 @@ let stampCounter = 0;
 /** Distinct, identifier-safe stamps per run (a real run uses the clock). */
 function nextStamp(): string {
 	stampCounter += 1;
-	return `20260903_${String(100000 + stampCounter).slice(1)}`;
+	return `20260903_${String(1000000 + stampCounter).slice(1)}`;
 }
 
 // The whole plan runs publication_apis (phase 4, dry) and media_copy (phase 5, APPLY),
@@ -245,6 +252,17 @@ function nextStamp(): string {
 // read declared scratch stores, never `<private>`'s (the agent door also refuses an
 // unarmed test process — door tripwire rule 7).
 let pubhostBase: ReturnType<typeof useScratchMediaCopyStores> | null = null;
+
+/** The target's database-level identity before any restore (RCX-067/068). */
+let targetIdentity: DatabaseIdentity | null = null;
+const identityCtx = { conn: admin, maintenanceDatabase: 'postgres' };
+
+/** The identity minus what legitimately differs between two databases (owner entries). */
+function comparable(identity: DatabaseIdentity | null) {
+	if (identity === null) return null;
+	const { owner: _owner, acl, ...rest } = identity;
+	return { ...rest, acl: acl.filter((entry) => !entry.is_owner) };
+}
 
 beforeAll(async () => {
 	pubhostBase = useScratchMediaCopyStores();
@@ -259,8 +277,21 @@ beforeAll(async () => {
 	}
 	// The OLD contents: a database that is NOT the archive, so "untouched" and
 	// "the previous copy survives" are both distinguishable from the restore.
-	const created = await runPsql(admin, ['-c', `CREATE DATABASE "${TARGET}"`]);
-	expect(created.stderr).toBe('');
+	// RCX-067/068: a target the cluster's defaults would NOT reproduce — the C locale
+	// (template0 here is en_US.UTF-8), PUBLIC revoked as the installer does, one extra
+	// grant with its grant option — so a sidecar built from defaults is a visible diff.
+	const created = await runPsql(admin, [
+		'-v',
+		'ON_ERROR_STOP=1',
+		'-c',
+		`CREATE DATABASE "${TARGET}" TEMPLATE template0 ENCODING 'UTF8' LC_COLLATE 'C' LC_CTYPE 'C'`,
+		'-c',
+		`REVOKE CONNECT, TEMPORARY ON DATABASE "${TARGET}" FROM PUBLIC`,
+		'-c',
+		`GRANT CONNECT ON DATABASE "${TARGET}" TO pg_monitor WITH GRANT OPTION`,
+	]);
+	expect(created.exitCode).toBe(0);
+	targetIdentity = await readDatabaseIdentity(identityCtx, TARGET);
 	const seeded = await runPsql(target, [
 		'-c',
 		"CREATE TABLE restore_door_sentinel (v text); INSERT INTO restore_door_sentinel VALUES ('old contents')",
@@ -468,6 +499,15 @@ describe.if(READY)('restore door — the artifact, the writers, the failure, the
 			});
 			// The target IS the archive now.
 			expect(await scalar(TARGET, 'SELECT count(*) FROM dd_ontology')).toBe(suiteOntologyRows);
+			// …and still the SAME DATABASE to the cluster (RCX-067/068): UTF8, the target's
+			// locale, its ACL — PUBLIC still cannot connect, pg_monitor's grant survives.
+			expect(targetIdentity?.collate).toBe('C');
+			expect(comparable(await readDatabaseIdentity(identityCtx, TARGET))).toEqual(
+				comparable(targetIdentity),
+			);
+			expect(
+				await scalar('postgres', `SELECT has_database_privilege('public', '${TARGET}', 'CONNECT')`),
+			).toBe('f');
 			expect(await scalar(TARGET, "SELECT to_regclass('public.restore_door_sentinel')::text")).toBe(
 				'',
 			);
@@ -651,6 +691,37 @@ describe.if(READY)('restore door — the artifact, the writers, the failure, the
 			const journal = JSON.parse(readFileSync(join(JOURNAL_DIR, `${stamp}.json`), 'utf8'));
 			expect(journal.mode).toBe('rehearsal');
 			expect(journal.reconcile).toBeNull();
+		},
+		RESTORE_TIMEOUT_MS,
+	);
+
+	test(
+		'12. no target yet: the restored database gets the installer isolation (PUBLIC cannot connect) and UTF8',
+		async () => {
+			for (const name of await databasesLike(TARGET)) {
+				await runPsql(admin, ['-c', `DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`]);
+			}
+			const report = await runRestoreDoor({
+				artifact: CLEAN,
+				connection: target,
+				pgRestoreBin: pgRestoreBin as string,
+				reconcile: recorder().run,
+				journalDir: JOURNAL_DIR,
+				stamp: nextStamp(),
+			});
+			expect(report.previous).toBeNull();
+			const fresh = await readDatabaseIdentity(identityCtx, TARGET);
+			expect(fresh?.encoding).toBe('UTF8');
+			expect(fresh?.acl.filter((entry) => !entry.is_owner)).toEqual([]);
+			expect(
+				await scalar('postgres', `SELECT has_database_privilege('public', '${TARGET}', 'CONNECT')`),
+			).toBe('f');
+			expect(
+				await scalar(
+					'postgres',
+					`SELECT has_database_privilege('public', '${TARGET}', 'TEMPORARY')`,
+				),
+			).toBe('f');
 		},
 		RESTORE_TIMEOUT_MS,
 	);
