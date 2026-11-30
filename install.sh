@@ -593,12 +593,14 @@ fapolicyd_gate() {
 		fi
 	fi
 	_text=$(fapolicyd_rules_text installer "install.sh (the installer's bootstrap)" "$_runtimes" "$_trees") || exit 3
-	# This run relies on the file from here: a SHARED hold on FAPOLICYD_HOLD_LOCK, taken BEFORE the
-	# file is looked at (a run withdrawing it holds the lock exclusively until the file is gone; this
-	# one then writes it anew). flock is util-linux's (fapolicyd runs on EL only).
+	# This run relies on the file from here: a SHARED hold on FAPOLICYD_HOLD_LOCK (descriptor 7).
+	# Holding it MEANS "my text is in the file": it is taken only once the file holds this run's text,
+	# still under the compare-and-write lock (descriptor 8) — a run merely queued for that lock holds
+	# nothing yet, so it never counts as a live user of a text it has not written (review3 #4). A run
+	# withdrawing the file takes descriptor 8 too, so no run looks at the file while it is removed.
+	# flock is util-linux's (fapolicyd runs on EL only).
 	(: >>"$FAPOLICYD_HOLD_LOCK") 2>/dev/null || die "cannot open $FAPOLICYD_HOLD_LOCK"
 	exec 7>>"$FAPOLICYD_HOLD_LOCK"
-	flock -s 7 || die "cannot take a shared lock on $FAPOLICYD_HOLD_LOCK"
 	# From here the file is this run's to withdraw, however the run ends (fapolicyd_withdraw): the
 	# trap is armed BEFORE the write, so a write that dies half-way is still cleaned up.
 	FAPOLICYD_HELD=1
@@ -607,7 +609,7 @@ fapolicyd_gate() {
 	trap 'exit 143' TERM
 	trap 'exit 129' HUP
 	# Compare-and-write, one run at a time (descriptor 8). A Dédalo file holding ANOTHER text is
-	# another run's: replaced only when no other run holds the file (a run killed before it could
+	# another run's: replaced only when no run holds descriptor 7 (a run killed before it could
 	# withdraw it), never under a live run — its Bun would lose its own release half-way. That run
 	# is REFUSED, not made to wait: an installer run is interactive and may sit at a prompt for any
 	# time, so a wait would hang this one silently on another; a union file would need per-run
@@ -617,16 +619,16 @@ fapolicyd_gate() {
 	exec 8>>"$_wlock"
 	flock -x 8 || die "cannot take a lock on $_wlock"
 	_file=$FAPOLICYD_RULES_DIR/${FAPOLICYD_RULES_PREFIX}installer.rules
-	_stale=
 	if [ -e "$_file" ] && [ "$(head -n 1 "$_file")" = '# dedalo-fapolicyd-rules: installer' ] && [ "$(cat "$_file")" != "$_text" ]; then
-		# Exclusive WITHOUT waiting = no other run holds it. (A refused upgrade may drop this run's
-		# shared hold; it is ending anyway, and its withdrawal leaves the file to the live run.)
+		# Exclusive WITHOUT waiting = no run holds the text that is in the file. (Every holder of
+		# descriptor 7 wrote that text: under descriptor 8 nobody else is between its write and its hold.)
 		flock -x -n 7 || die "fapolicyd: another run of this installer, still running, holds $_file with ITS directories (another checkout, cache or checkout owner than this run's: $_trees). Replacing them would deny that run's Bun its own release half-way. Let it end, then run this again"
-		_stale=1
 	fi
 	_wrote=
 	if fapolicyd_write_rules "$FAPOLICYD_RULES_DIR" installer "$_text"; then _wrote=1; fi
-	[ -z "$_stale" ] || flock -s 7 || die "cannot take a shared lock on $FAPOLICYD_HOLD_LOCK"
+	# The file holds this run's text: the shared hold (an exclusive one taken above turns shared). It
+	# never waits — under descriptor 8 no run holds descriptor 7 exclusively.
+	flock -s -n 7 || die "cannot take a shared lock on $FAPOLICYD_HOLD_LOCK"
 	exec 8>&-
 	if [ -n "$_wrote" ]; then
 		say "fapolicyd is running: wrote $FAPOLICYD_RULES_DIR/${FAPOLICYD_RULES_PREFIX}installer.rules (Bun under $2 may run and open the release — by directory, no trust entry) and restarted fapolicyd to read it. It is for this installer only: it is removed when the last run of it ends"
@@ -649,13 +651,29 @@ fapolicyd_withdraw() {
 	_held=$FAPOLICYD_RULES_DIR/${FAPOLICYD_RULES_PREFIX}installer.rules
 	[ -z "$FAPOLICYD_TMP" ] || rm -f "$FAPOLICYD_TMP" 2>/dev/null || true
 	[ -e "$_held" ] || return 0
+	# Under the compare-and-write lock (descriptor 8, fapolicyd_gate): no run looks at the file, or
+	# takes its hold on it, while this one decides and removes.
+	_wlock=$FAPOLICYD_HOLD_LOCK.write
+	if ! (: >>"$_wlock") 2>/dev/null; then
+		say "fapolicyd: left $_held in place — $_wlock cannot be opened. It is no longer needed once no run of this installer is running — as root: rm -f $_held && systemctl try-restart fapolicyd"
+		return 0
+	fi
+	exec 8>>"$_wlock"
+	flock -x 8 2>/dev/null || true
 	# Another run still relies on it (its shared hold): it is that run's to withdraw.
 	if ! flock -x -n 7 2>/dev/null; then
+		exec 8>&-
 		say "fapolicyd: left $_held in place — another run of this installer is still using it (the last one to end removes it)"
 		return 0
 	fi
-	[ "$(head -n 1 "$_held" 2>/dev/null)" = '# dedalo-fapolicyd-rules: installer' ] || return 0
-	if rm -f "$_held" 2>/dev/null && systemctl try-restart fapolicyd 2>/dev/null; then
+	if [ "$(head -n 1 "$_held" 2>/dev/null)" != '# dedalo-fapolicyd-rules: installer' ]; then
+		exec 8>&-
+		return 0
+	fi
+	_removed=
+	rm -f "$_held" 2>/dev/null && _removed=1
+	exec 8>&-
+	if [ -n "$_removed" ] && systemctl try-restart fapolicyd 2>/dev/null; then
 		say "fapolicyd: removed $_held and restarted fapolicyd — that file only let this installer's own Bun run; an installed instance keeps its own rule file (${FAPOLICYD_RULES_PREFIX}instance-<instance>.rules)"
 	else
 		say "fapolicyd: $_held could not be removed, or fapolicyd did not restart. It is no longer needed (it only let this installer's own Bun run) — as root: rm -f $_held && systemctl try-restart fapolicyd"

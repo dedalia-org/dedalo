@@ -95,12 +95,13 @@ let holds = 0;
  * Runs <body> with install.sh sourced in library mode. FAPOLICYD_HOLD_LOCK is a fresh file of the
  * scratch tree per call (never /run), unless <body> sets its own after it.
  */
-function lib(body: string, path = '/usr/bin:/bin:/usr/sbin:/sbin') {
+function lib(body: string, path = '/usr/bin:/bin:/usr/sbin:/sbin', timeoutMs?: number) {
 	const hold = join(scratch, `hold_${holds++}.lock`);
 	const child = Bun.spawnSync(
 		['sh', '-c', `set -- --lib; . "${INSTALL_SH}"; FAPOLICYD_HOLD_LOCK='${hold}'; ${body}`],
 		{
 			cwd: scratch,
+			...(timeoutMs === undefined ? {} : { timeout: timeoutMs }),
 			env: { PATH: FLOCK_DIR === null ? path : `${FLOCK_DIR}:${path}`, HOME: scratch },
 			stdout: 'pipe',
 			stderr: 'pipe',
@@ -463,8 +464,11 @@ describe("the bootstrap's rule file is withdrawn by the run that held it", () =>
 	 * whatever assertion goes red mid-leg, A is told to end, killed if it does not, and awaited —
 	 * never a child left polling a scratch path afterAll deletes (pubhost review2 #6).
 	 */
-	async function holdingRun(at: ReturnType<typeof setup>, gate: string) {
-		const hold = join(scratch, `shared_${serial++}.lock`);
+	async function holdingRun(
+		at: ReturnType<typeof setup>,
+		gate: string,
+		hold = join(scratch, `shared_${serial++}.lock`),
+	) {
 		const go = join(scratch, `go_${serial++}`);
 		const env = { PATH: FLOCK_DIR === null ? at.path : `${FLOCK_DIR}:${at.path}`, HOME: scratch };
 		const first = Bun.spawn(
@@ -564,6 +568,112 @@ describe("the bootstrap's rule file is withdrawn by the run that held it", () =>
 		expect(existsSync(at.file)).toBe(false);
 	});
 
+	/** The first line a run prints, or null when it ends (or <ms> pass) without one. */
+	async function firstLine(
+		reader: ReadableStreamDefaultReader<Uint8Array>,
+		ms = 15000,
+	): Promise<string | null> {
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const late = new Promise<null>((done) => {
+			timer = setTimeout(() => done(null), ms);
+		});
+		try {
+			const read = await Promise.race([reader.read(), late]);
+			return read === null || read.value === undefined
+				? null
+				: new TextDecoder().decode(read.value);
+		} finally {
+			clearTimeout(timer);
+		}
+	}
+
+	const STALE = '# dedalo-fapolicyd-rules: installer\nallow perm=open dir=/x/ : dir=/left/\n';
+
+	// Review3 #3/#5: after a stale rewrite the run took descriptor 7 EXCLUSIVELY; nothing proved it
+	// turns shared again. Kept exclusive, every later run from the same tree would stop at its own
+	// hold for as long as this one sits at a prompt. A second run must get past the gate at once.
+	test("a stale file rewritten: the run's hold turns shared again — a second run from the same tree goes on at once", async () => {
+		const at = setup();
+		writeFileSync(at.file, STALE);
+		const a = await holdingRun(at, at.gate);
+		try {
+			expect(await firstLine(a.reader)).toBe('started\n');
+			expect(readFileSync(at.file, 'utf8')).not.toContain('dir=/left/'); // A took the stale branch
+			const second = lib(
+				`FAPOLICYD_HOLD_LOCK='${a.hold}'; ${at.gate}; start_installer sh -c 'exit 0'`,
+				at.path,
+				10000,
+			);
+			expect([second.code, second.stderr.includes('cannot take a shared lock')]).toEqual([
+				0,
+				false,
+			]);
+			expect(second.stderr).toContain(
+				`fapolicyd: left ${at.file} in place — another run of this installer is still using it`,
+			);
+			expect(await a.end()).toBe(0);
+			expect(existsSync(at.file)).toBe(false);
+			expect(readdirSync(at.rules)).toEqual([]);
+		} finally {
+			await a.end();
+		}
+	});
+
+	// Review3 #4: a dead run's stale file; two runs start together and one is still QUEUED for the
+	// compare-and-write lock. A queued run has written nothing, so it must not count as a live
+	// holder of the file's text: the other upgrades the stale file, and both go on (same tree).
+	test('a stale file and two runs queued for the write lock: neither is refused — a queued run holds nothing yet', async () => {
+		const at = setup();
+		writeFileSync(at.file, STALE);
+		const hold = join(scratch, `shared_${serial++}.lock`);
+		const release = join(scratch, `release_${serial++}`);
+		const env = { PATH: FLOCK_DIR === null ? at.path : `${FLOCK_DIR}:${at.path}`, HOME: scratch };
+		// X: holds the compare-and-write lock until <release> exists (bounded), so B and C queue on it.
+		const x = Bun.spawn(
+			[
+				'sh',
+				'-c',
+				`exec 8>>"$1"; flock -x 8 && echo locked; n=0; while [ ! -e "$2" ] && [ $n -lt 600 ]; do sleep 0.05; n=$((n+1)); done`,
+				'x',
+				`${hold}.write`,
+				release,
+			],
+			{ cwd: scratch, env, stdout: 'pipe', stderr: 'pipe' },
+		);
+		const runs: Awaited<ReturnType<typeof holdingRun>>[] = [];
+		try {
+			expect(await firstLine(x.stdout.getReader())).toBe('locked\n');
+			runs.push(await holdingRun(at, at.gate, hold));
+			runs.push(await holdingRun(at, at.gate, hold));
+			// Both queued behind X (the old order had each take its shared hold BEFORE queueing).
+			await Bun.sleep(600);
+			expect(readFileSync(at.file, 'utf8')).toBe(STALE);
+			writeFileSync(release, '');
+			expect(await x.exited).toBe(0);
+			const [b, c] = runs as [(typeof runs)[0], (typeof runs)[0]];
+			expect([await firstLine(b.reader), await firstLine(c.reader)]).toEqual([
+				'started\n',
+				'started\n',
+			]);
+			expect(readFileSync(at.file, 'utf8')).not.toContain('dir=/left/');
+			const ends = [await b.end(), await c.end()];
+			expect(ends).toEqual([0, 0]);
+			const said = [
+				await new Response(b.first.stderr).text(),
+				await new Response(c.first.stderr).text(),
+			].join('\n');
+			expect(said).not.toContain('another run of this installer, still running, holds');
+			expect(existsSync(at.file)).toBe(false);
+			expect(readdirSync(at.rules)).toEqual([]);
+		} finally {
+			if (!existsSync(release)) writeFileSync(release, '');
+			const timer = setTimeout(() => x.kill(), 5000);
+			await x.exited;
+			clearTimeout(timer);
+			for (const run of runs) await run.end();
+		}
+	});
+
 	test('a withdrawal that fails never changes the status, and gives the two commands', () => {
 		const rules = dir('w_rules_fail');
 		const bin = dir('bin_fail');
@@ -594,6 +704,11 @@ describe("the bootstrap's rule file is withdrawn by the run that held it", () =>
 		expect(code.filter((line) => /^\s*exec \d+[<>]/.test(line))).toEqual([
 			'\texec 7>>"$FAPOLICYD_HOLD_LOCK"',
 			'\texec 8>>"$_wlock"',
+			'\texec 8>&-',
+			// fapolicyd_withdraw decides and removes under the same compare-and-write lock (review3 #4).
+			'\texec 8>>"$_wlock"',
+			'\t\texec 8>&-',
+			'\t\texec 8>&-',
 			'\texec 8>&-',
 		]);
 		expect(code.filter((line) => /^\s*(\[.*\|\| )?exec (?!\d+[<>])/.test(line)).length).toBe(1);

@@ -13,3 +13,5 @@ The file names each run's own folders, so a second run from another checkout, ca
 longer replaces them while the first run still installs (the first run's Bun then lost its own
 release, *Operation not permitted*): that second run is now refused and says why. Run it again once
 the first has ended.
+Two runs started at the same moment, on a file left by a run that was killed, are no longer refused:
+a run counts as using the file only once the file holds its folders.
