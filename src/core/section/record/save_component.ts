@@ -101,6 +101,7 @@ import {
 	removedLocators,
 	type WriteReceipt,
 } from '../../section_record/index.ts';
+import { ownedCopy } from '../../section_record/owned_value.ts';
 import type { Principal } from '../../security/permissions.ts';
 import { currentPrincipal } from '../../security/request_context.ts';
 import type { AppendMergeResult, RelationAppendValidator } from './append_merge.ts';
@@ -1132,7 +1133,12 @@ export function applyUpdate(
  * owns that choice). A THROWN error rolls back as always. The wire answer is
  * unchanged.
  */
-export async function saveComponentData(request: SaveRequest): Promise<SaveResult> {
+export async function saveComponentData(givenRequest: SaveRequest): Promise<SaveResult> {
+	// THE COPY-ON-WRITE LAW (RCX-026, section_record/owned_value.ts): the engine
+	// below stamps item ids, langs and date `time`s IN PLACE, and a bulk door hands
+	// the SAME value object to every record's save. Everything below works on the
+	// door's own deep copy; the caller's values are never written.
+	const request = ownedSaveRequest(givenRequest);
 	// Consultation-only sections (Activity dd542, Time Machine dd15, …) are
 	// read-only for EVERY save door — the client API save handler already denies
 	// with a 403 (PHP dd_core_api:1330 "Illegal save to activity"); this is the
@@ -1340,6 +1346,29 @@ export async function saveComponentData(request: SaveRequest): Promise<SaveResul
 		}
 	}
 	return result;
+}
+
+/**
+ * The SaveRequest fields that carry caller VALUES (objects the engine reads and
+ * stamps). Every other field is a scalar or an identity (the principal, the
+ * tool access) that is never written.
+ */
+const SAVE_REQUEST_VALUE_FIELDS = [
+	'changedData',
+	'callerDataframe',
+	'appendImport',
+] as const satisfies readonly (keyof SaveRequest)[];
+
+/**
+ * The request with every VALUE field replaced by the door's own deep copy
+ * (RCX-026); the rest passed through as it is.
+ */
+function ownedSaveRequest(request: SaveRequest): SaveRequest {
+	const owned: Record<string, unknown> = { ...request };
+	for (const field of SAVE_REQUEST_VALUE_FIELDS) {
+		if (field in request) owned[field] = ownedCopy(request[field]);
+	}
+	return owned as unknown as SaveRequest;
 }
 
 // ---------------------------------------------------------------------------

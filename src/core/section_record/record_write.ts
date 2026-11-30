@@ -192,6 +192,7 @@ import {
 	type WriteReceipt,
 } from './obligation_ledger.ts';
 import { projectOntologyRecordLifecycle } from './ontology_projection.ts';
+import { ownedCopy } from './owned_value.ts';
 import { fireRagRecordEvent, fireSaveEvent } from './save_event.ts';
 import { assertUsernamesFree, isUsernameKey, usernameItemsOfColumns } from './username_rule.ts';
 
@@ -970,11 +971,14 @@ async function applySaveRulesToBag(
  */
 async function writeKeyEntry(
 	target: RecordWriteTarget,
-	givenPath: readonly SavePathItem[],
+	callerPath: readonly SavePathItem[],
 	audit: AuditStamp,
 	derived: WriteDerivation,
 	mode: KeyWriteMode,
 ): Promise<void> {
+	// THE COPY-ON-WRITE LAW (RCX-026, owned_value.ts): the rules below work on the
+	// door's own copy — the caller's values are never written.
+	const givenPath = ownedCopy(callerPath);
 	assertSavePathNotEmpty(target, givenPath, mode.door);
 	// 3j. ROOT'S PASSWORD — before anything is read, locked or hashed further.
 	await refuseRootPasswordChange(
@@ -1262,10 +1266,12 @@ export async function persistAppendedKeyItems(
 	target: RecordWriteTarget,
 	column: MatrixJsonbColumn,
 	key: string,
-	inserts: readonly unknown[],
+	callerInserts: readonly unknown[],
 	audit: AuditStamp,
 	derived: WriteDerivation,
 ): Promise<void> {
+	// THE COPY-ON-WRITE LAW (RCX-026, owned_value.ts).
+	const inserts = ownedCopy(callerInserts);
 	await refuseRootPasswordChange(target, [key], 'persistAppendedKeyItems');
 	// §3k — an append ADDS: a covered observer slot is never appended to by hand.
 	await assertNotCoveredSlot(target, column, key, 'persistAppendedKeyItems');
@@ -1975,11 +1981,13 @@ async function askChangedKeysDoor(
  */
 export async function persistRecordColumns(
 	target: RecordWriteTarget,
-	columns: MatrixWriteValues,
+	callerColumns: MatrixWriteValues,
 	audit: AuditStamp,
 	derived: WriteDerivation,
 	door?: ChangedKeysDoor,
 ): Promise<'updated' | 'inserted'> {
+	// THE COPY-ON-WRITE LAW (RCX-026, owned_value.ts).
+	const columns = ownedCopy(callerColumns);
 	if (
 		Object.keys(columns).length === 0 &&
 		buildModifiedAuditWrites(target.sectionTipo, audit).length === 0
@@ -2220,7 +2228,9 @@ async function writeBirth(
 	derived: WriteDerivation,
 	door: string,
 ): Promise<MatrixWriteValues | null> {
-	const values: MatrixWriteValues = { ...columns };
+	// THE COPY-ON-WRITE LAW (RCX-026, owned_value.ts): a deep copy — the born-sorted
+	// rule below reorders arrays in place.
+	const values: MatrixWriteValues = ownedCopy(columns);
 	// 3j. ROOT'S PASSWORD — a birth at root's address may not carry one (nothing
 	//    is stored to compare with: every key the columns hold is a change).
 	await refuseRootPasswordColumns(target, values, {}, door);
