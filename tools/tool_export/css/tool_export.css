@@ -733,6 +733,12 @@
   min-width: 2.2rem;
   padding: 0.2rem 0.6rem;
 }
+@media screen and (max-width: 600px) {
+  .wrapper_tool.tool_export > .content_data > .export_pager .pager_button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
 .wrapper_tool.tool_export > .content_data > .export_pager .pager_button:disabled {
   opacity: 0.35;
   cursor: not-allowed;

@@ -939,6 +939,12 @@
 				min-width: 2.2rem;
 				padding: 0.2rem 0.6rem;
 
+				// phone: a tap target (@phone_hit_target, tool_responsive.less): « ‹ › » were 33px wide
+				@media screen and (max-width: @width_break_point_phone) {
+					min-width: 44px;
+					min-height: 44px;
+				}
+
 				&:disabled {
 					opacity: 0.35;
 					cursor: not-allowed;
