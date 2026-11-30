@@ -784,6 +784,15 @@ export interface OperatorFile {
 }
 
 /** The provisioner's doors plus init's own, on the same O_NOFOLLOW + assertSafeParent rules. */
+/** How far back init reads the agent's audit trail for a work host's contact: the newest this many bytes (pair.ts trailContact). */
+export const AUDIT_SCAN_BUDGET_BYTES = 8 * 1024 * 1024;
+
+/** "the newest 8 MiB" — that bound in words. */
+export const scanBoundWords = (budgetBytes: number): string => `the newest ${Math.round(budgetBytes / (1024 * 1024))} MiB`;
+
+/** How a backward read ended (InitIo.readRootFileBackward). */
+export type BackwardRead = 'stopped' | 'start' | 'budget';
+
 export interface InitIo extends ProvisionIo {
   /**
    * Temp `<dir>/.<base>.dedalo-init.tmp` (O_EXCL|O_NOFOLLOW), fsync, chown/chmod, rename. `pin`: what
@@ -809,6 +818,15 @@ export interface InitIo extends ProvisionIo {
    * without one, or naming another directory, it is null.
    */
   readRootFile(path: string, pin?: PinExpectation): string | null;
+  /**
+   * A root-only file read FROM ITS END, newest line first, through the same door as readRootFile
+   * (trusted ancestry or the pinned parent, O_NOFOLLOW, a regular file): each complete line is
+   * handed to `visit` until it answers true (stop), the start of the file is reached, or
+   * `budgetBytes` have been read. Never the whole file in memory — for the agent's audit trail,
+   * append-only and never rotated (it passes any whole-file cap on a long-lived host).
+   * null: absent or unreadable — the only case a reader may call "could not read".
+   */
+  readRootFileBackward(path: string, visit: (line: string) => boolean, budgetBytes: number, pin?: PinExpectation): BackwardRead | null;
   /**
    * Removes the operator's file at `path` only when it is still the one confirmed: a regular file
    * (never a link) whose bytes hash to `sha256`, unlinked by name after the descriptor read proved

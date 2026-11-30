@@ -131,7 +131,8 @@ import { asIfMariadbInstalled, MARIADB_ITEM } from './mariadb_prerequisite';
 import type { DeclaredPorts, ObserveFs } from './observe';
 import { hostObserveFs, observeDeclared, observeHostWide } from './observe';
 import {
-  engineContactSince,
+  trailContact,
+  type TrailContact,
   PACKAGE_REMOVE,
   pairItem,
   pairOneMachine,
@@ -537,10 +538,14 @@ function adjustPackage(items: ComparedItem[], facts: HostFacts, completion: Draf
   const decided = inputs.args.decide.get('pair.package');
   if (written !== undefined && decided !== PACKAGE_AGAIN) {
     const present = world.fs.lstat(plan.path)?.type === 'file';
-    const trail = present ? auditTrail(world, layout) : { text: null, unread: false };
-    const contact = engineContactSince(trail.text, written.at);
-    const unreadAudit = trail.unread ? { unreadAudit: layout.state.auditFile } : {};
-    items[index] = writtenPackageItem(planned, plan.path, { present, contact, removeAsked: decided === PACKAGE_REMOVE, ...unreadAudit }) as ComparedItem;
+    const trail: TrailContact = present ? auditContact(world, layout, written.at) : { kind: 'none' };
+    const contact = trail.kind === 'contact' ? { action: trail.action, ts: trail.ts } : null;
+    const path = layout.state.auditFile;
+    const unknown =
+      trail.kind === 'unread' ? { unknown: { path, why: 'unread' as const } }
+      : trail.kind === 'beyond' ? { unknown: { path, why: 'beyond' as const, budgetBytes: trail.budgetBytes } }
+      : {};
+    items[index] = writtenPackageItem(planned, plan.path, { present, contact, removeAsked: decided === PACKAGE_REMOVE, ...unknown }) as ComparedItem;
     return;
   }
   items[index] = Object.freeze({ ...planned }) as ComparedItem;
@@ -1573,22 +1578,28 @@ function pairingState(world: InitWorld, layout: AgentLayout, items: readonly Ite
     items.some(item => item.id === 'pair.engine' && item.list === 'right');
   if (paired) return 'paired';
   if (!items.some(item => item.id === 'pair.package')) return 'not_paired';
-  const trail = auditTrail(world, layout);
-  if (trail.unread) return { unreadAudit: layout.state.auditFile };
-  return engineContactSince(trail.text, '') === null ? 'package' : 'paired';
+  const trail = auditContact(world, layout, '');
+  switch (trail.kind) {
+    case 'contact':
+      return 'paired';
+    case 'unread':
+      return { unreadAudit: layout.state.auditFile };
+    case 'beyond':
+      return { beyondAudit: layout.state.auditFile, budgetBytes: trail.budgetBytes };
+    default:
+      return 'package';
+  }
 }
 
 /**
- * The agent's audit trail, for the pairing judgement. No file = nothing recorded (text null). A file
- * that exists but cannot be read (readRootFile's refusal: an untrusted ancestor, not a regular file,
- * too large…) is `unread` and NAMED by its reader — never "nothing recorded" (C9 follow-up of S1 F3:
- * a refused read had silently read as "not paired yet"). The path's ancestry is trusted by layout
- * (audit/ and the state root are root's: STATE_TREE_OWNERSHIP), so a plain read is the right door.
+ * A work host's contact since `since`, from the agent's audit trail READ FROM ITS END (pair.ts
+ * trailContact; the door is readRootFileBackward — the root-file door, bounded). The trail is
+ * append-only and never rotated, so a whole-file read refused it on every long-lived host and init
+ * said "not known" forever (C9 follow-up). Its ancestry is root's (STATE_TREE_OWNERSHIP): no pin.
  */
-function auditTrail(world: InitWorld, layout: AgentLayout): { readonly text: string | null; readonly unread: boolean } {
-  if (world.fs.lstat(layout.state.auditFile) === null) return { text: null, unread: false };
-  const text = world.io.readRootFile(layout.state.auditFile);
-  return { text, unread: text === null };
+function auditContact(world: InitWorld, layout: AgentLayout, since: string): TrailContact {
+  const path = layout.state.auditFile;
+  return trailContact((visit, budget) => world.io.readRootFileBackward(path, visit, budget), world.fs.lstat(path) !== null, since);
 }
 
 /**

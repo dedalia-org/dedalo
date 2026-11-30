@@ -27,6 +27,7 @@ import type { AgentLayout } from '../layout';
 import type { PublicUrl } from '../public_urls';
 import { publicApiUrls } from '../public_urls';
 import { accountHostPart } from './api_config';
+import { scanBoundWords } from './types';
 import type { DatabasesVerdict, GrantsVerdict } from './grants';
 import { databasesLines, grantsLines, judgeDatabases, judgeGrants } from './grants';
 import type { ProbeAnswer, ProbeContext, ProbeVerdict } from './public_probe';
@@ -145,7 +146,12 @@ export function probeAll(
  * sealed package and the agent's audit trail (the only record of a work host using it) exists but
  * could not be read — never said as "not paired yet", which a refused read cannot know.
  */
-export type PairingState = 'paired' | 'package' | 'not_paired' | { readonly unreadAudit: string };
+export type PairingState =
+	| 'paired'
+	| 'package'
+	| 'not_paired'
+	| { readonly unreadAudit: string }
+	| { readonly beyondAudit: string; readonly budgetBytes: number };
 
 /** The panel's name for its one-button first deployment (src/core/labels/master.json publication_hosts_first_use). */
 export const FIRST_USE = 'First use';
@@ -231,6 +237,12 @@ function pairingLines(
 	apis: ReturnType<typeof apisState> = NO_APIS,
 	rerun = '',
 ): string[] {
+	if (typeof state === 'object' && 'beyondAudit' in state) {
+		return [
+			`Pairing: not known — ${scanBoundWords(state.budgetBytes)} of the agent's audit trail (${state.beyondAudit}) record no work-host command; init does not read further back.`,
+			`Next step: if a work host was paired with the sealed package, in the work system open ${PANEL_PLACE}, find '${pairName}' and press ${FIRST_USE}; otherwise pair it with the package (its steps are above).`,
+		];
+	}
 	if (typeof state === 'object') {
 		return [
 			`Pairing: not known — init could not read the agent's audit trail (${state.unreadAudit}), the record of a work host using the sealed package this run wrote.`,

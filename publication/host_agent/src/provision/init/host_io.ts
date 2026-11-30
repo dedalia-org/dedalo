@@ -50,7 +50,7 @@ import type { ProvisionExec } from '../exec_contract';
 import { fsyncDir, hostIo, pinnedParentOf, withPinnedDir, writeAllSync } from '../apply';
 import type { PathFacts, PinExpectation } from '../plan';
 import { ancestorsBelow, trustProblem } from '../plan';
-import type { InitIo, OperatorFile } from './types';
+import type { BackwardRead, InitIo, OperatorFile } from './types';
 import { BINARY_READ_CAP_BYTES } from './types';
 
 /** Suffix of every temp init writes. `removeInitTemp` refuses anything else. */
@@ -138,6 +138,84 @@ function readAll(fd: number, size: number, what: string, cap: number = READ_CAP_
     chunks.push(chunk.subarray(0, read));
   }
   return new Uint8Array(Buffer.concat(chunks));
+}
+
+/** The chunk a backward read takes at a time. */
+export const BACKWARD_CHUNK_BYTES = 64 * 1024;
+
+/**
+ * Lines of the open file `fd` (`size` bytes at open), newest first, LINE-SAFE: a line split by a
+ * chunk boundary is carried to the next (older) chunk and handed over whole; the file's last line
+ * is handed over even without a final newline (a torn write: the visitor's parse refuses it). A
+ * line longer than the budget is never seen. Exported for the gate (pure over a descriptor).
+ */
+export function readLinesBackward(
+  fd: number,
+  size: number,
+  visit: (line: string) => boolean,
+  budgetBytes: number,
+  chunkBytes: number = BACKWARD_CHUNK_BYTES,
+): BackwardRead {
+  return linesBackward(size, (start, length) => {
+    const chunk = Buffer.alloc(length);
+    let got = 0;
+    while (got < length) {
+      const read = readSync(fd, chunk, got, length - got, start + got);
+      if (read === 0) throw new Error('init io: the file shrank while it was read');
+      got += read;
+    }
+    return chunk;
+  }, visit, budgetBytes, chunkBytes);
+}
+
+/** The same walk over bytes in memory (the fake host's door; `spentOut` reports the bytes taken). */
+export function readLinesBackwardOver(
+  bytes: Uint8Array,
+  visit: (line: string) => boolean,
+  budgetBytes: number,
+  spentOut: (bytes: number) => void = () => {},
+  chunkBytes: number = BACKWARD_CHUNK_BYTES,
+): BackwardRead {
+  let spent = 0;
+  const ended = linesBackward(bytes.length, (start, length) => {
+    spent += length;
+    return Buffer.from(bytes.subarray(start, start + length));
+  }, visit, budgetBytes, chunkBytes);
+  spentOut(spent);
+  return ended;
+}
+
+function linesBackward(
+  size: number,
+  readAt: (start: number, length: number) => Buffer,
+  visit: (line: string) => boolean,
+  budgetBytes: number,
+  chunkBytes: number,
+): BackwardRead {
+  let end = size;
+  let carry = Buffer.alloc(0);
+  let spent = 0;
+  while (end > 0) {
+    if (spent >= budgetBytes) return 'budget';
+    const length = Math.min(chunkBytes, end, budgetBytes - spent);
+    const start = end - length;
+    const text = Buffer.concat([readAt(start, length), carry]);
+    spent += length;
+    end = start;
+    // Every complete line in this window, newest first; what precedes the first newline is the
+    // tail of an older line (or, at the start of the file, the first line).
+    let tail = text.length;
+    let cut = text.lastIndexOf(0x0a);
+    while (cut >= 0) {
+      const line = text.subarray(cut + 1, tail).toString('utf8');
+      if (line.length > 0 && visit(line)) return 'stopped';
+      tail = cut;
+      cut = cut === 0 ? -1 : text.lastIndexOf(0x0a, cut - 1);
+    }
+    carry = Buffer.from(text.subarray(0, tail));
+  }
+  if (carry.length > 0 && visit(carry.toString('utf8'))) return 'stopped';
+  return 'start';
 }
 
 /**
@@ -407,6 +485,27 @@ export function initHostIo(exec: ProvisionExec, options: InitHostIoOptions = {})
         return openNoFollow(path, FS.O_RDONLY, (fd, stats) => {
           regularFile(path, stats);
           return Buffer.from(readAll(fd, stats.size, path)).toString('utf8');
+        });
+      } catch {
+        return null;
+      }
+    },
+    readRootFileBackward(path: string, visit: (line: string) => boolean, budgetBytes: number, pin?: PinExpectation): BackwardRead | null {
+      try {
+        const pinned = pinnedParent(path);
+        if (pinned !== null) {
+          if (pin === undefined || pin.parent !== pinned) return null;
+          return withPinnedDir(pin, rootUid, () =>
+            openNoFollow(basename(path), FS.O_RDONLY, (fd, stats) => {
+              regularFile(path, stats);
+              return readLinesBackward(fd, stats.size, visit, budgetBytes);
+            }),
+          'init io');
+        }
+        safeParent(path);
+        return openNoFollow(path, FS.O_RDONLY, (fd, stats) => {
+          regularFile(path, stats);
+          return readLinesBackward(fd, stats.size, visit, budgetBytes);
         });
       } catch {
         return null;

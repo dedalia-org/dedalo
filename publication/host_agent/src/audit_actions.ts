@@ -19,7 +19,7 @@ export type AuditAction =
 
 /**
  * WHO ASKED FOR EACH ACTION: `engine` = an authenticated work-host command (proof the work host
- * holds the pairing credentials, provision/init/pair.ts engineContactSince); `agent` = an
+ * holds the pairing credentials, provision/init/pair.ts trailContact); `agent` = an
  * automatic record the agent writes on its own. Exhaustive by type: a new action does not
  * compile until it is classified.
  */

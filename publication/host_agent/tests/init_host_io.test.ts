@@ -15,12 +15,12 @@
  *   - readProcFile serves only the /proc allowlist.
  */
 import { afterAll, beforeEach, describe, expect, test } from 'bun:test';
-import { chmodSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, linkSync, openSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import type { ProvisionExec } from '../src/provision/exec_contract';
 import { flockIo } from '../src/provision/flock';
-import { INIT_TEMP_SUFFIX, READ_CAP_BYTES, initHostIo, initTempPath, lstatFacts, PROC_ALLOWLIST, procPathAllowed, ensureDir } from '../src/provision/init/host_io';
+import { INIT_TEMP_SUFFIX, READ_CAP_BYTES, initHostIo, readLinesBackward, readLinesBackwardOver, initTempPath, lstatFacts, PROC_ALLOWLIST, procPathAllowed, ensureDir } from '../src/provision/init/host_io';
 import type { InitIo } from '../src/provision/init/types';
 import type { PinExpectation } from '../src/provision/plan';
 import { BINARY_READ_CAP_BYTES } from '../src/provision/init/types';
@@ -175,6 +175,46 @@ describe('the ancestry is judged at the moment of every write', () => {
     expect(io.readRootFile(file)).toBe('{"ts":"2999-01-01T00:00:00.000Z","action":"rules.apply"}\n');
     writeFileSync(file, 'x'.repeat(READ_CAP_BYTES + 1), { mode: 0o600 });
     expect(io.readRootFile(file)).toBeNull();
+  });
+
+  // C9 follow-up: the trail over the cap is READ FROM ITS END through the same door — bounded,
+  // line-safe, a regular file only — instead of refused whole.
+  test('readRootFileBackward: a trail over the whole-file cap is read from its end, within the budget; a link or a directory is refused (null)', () => {
+    const audit = nested('state2', 'audit');
+    const file = join(audit, 'audit.jsonl');
+    const last = '{"ts":"2999-01-01T00:00:00.000Z","action":"rules.apply"}';
+    writeFileSync(file, `${'x'.repeat(READ_CAP_BYTES + 10)}\n${last}\n`, { mode: 0o600 });
+    expect(io.readRootFile(file)).toBeNull();
+    const seen: string[] = [];
+    expect(io.readRootFileBackward(file, l => { seen.push(l); return true; }, 64 * 1024)).toBe('stopped');
+    expect(seen).toEqual([last]);
+    const all: string[] = [];
+    expect(io.readRootFileBackward(file, l => { all.push(l); return false; }, 64 * 1024)).toBe('budget');
+    expect(all).toEqual([last]); // the oversized older line is never handed over in part
+    symlinkSync(file, join(audit, 'link'));
+    expect(io.readRootFileBackward(join(audit, 'link'), () => true, 1024)).toBeNull();
+    expect(io.readRootFileBackward(audit, () => true, 1024)).toBeNull();
+    expect(io.readRootFileBackward(join(audit, 'absent'), () => true, 1024)).toBeNull();
+  });
+
+  test('readLinesBackward is LINE-SAFE across chunk boundaries (every chunk size), newest first, the first line and a torn last line included', () => {
+    const lines = ['alpha', 'b', 'gamma-gamma', '', 'delta', 'torn-without-newline'];
+    const text = lines.join('\n');
+    const file = join(nested('chunks'), 'f');
+    writeFileSync(file, text);
+    for (let chunk = 1; chunk <= text.length + 1; chunk++) {
+      const got: string[] = [];
+      const fd = openSync(file, 'r');
+      try {
+        expect(readLinesBackward(fd, text.length, l => { got.push(l); return false; }, 1 << 20, chunk)).toBe('start');
+      } finally {
+        closeSync(fd);
+      }
+      expect({ chunk, got }).toEqual({ chunk, got: ['torn-without-newline', 'delta', 'gamma-gamma', 'b', 'alpha'] });
+      const over: string[] = [];
+      readLinesBackwardOver(Buffer.from(text), l => { over.push(l); return false; }, 1 << 20, undefined, chunk);
+      expect(over).toEqual(got);
+    }
   });
 
   test('an untrusted grandparent: a parent swapped for a link, or one others may write, is refused and nothing is written', () => {

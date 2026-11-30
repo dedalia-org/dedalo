@@ -10,3 +10,5 @@ example, larger than the install reads), the install said no work system had use
 and that the host was not paired yet. It now names the file it could not read, and its last
 screen says the pairing is not known
 ([troubleshooting](./install/publication_host_troubleshooting.md#init-pair-package)).
+The install reads the trail from its end, so a large trail no longer stops it from seeing
+recent use; when the newest part it reads cannot answer, it says so.

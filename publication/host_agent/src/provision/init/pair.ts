@@ -46,8 +46,8 @@ import { newPassphrase, PairingPackageRefused, sealPairingPackage } from '../pai
 import { FINGERPRINT_PENDING } from '../render/engine_fragment';
 import { checkedItem } from './item_rules';
 import { BY_HAND_ONLY, whyOf } from './item_text';
-import type { GroupRow, HostFacts, InitArgs, InitIo, Item, ItemOption, PairInvocation, PasswdRow, WorkUnit } from './types';
-import { DRAFT_WORK_UNIT } from './types';
+import type { BackwardRead, GroupRow, HostFacts, InitArgs, InitIo, Item, ItemOption, PairInvocation, PasswdRow, WorkUnit } from './types';
+import { AUDIT_SCAN_BUDGET_BYTES, DRAFT_WORK_UNIT, scanBoundWords } from './types';
 
 /** The work engine's units (spec §6 B5 step 1). */
 export const WORK_UNIT_PATTERN = /^dedalo-ts(@[A-Za-z0-9_.-]{1,64})?$/;
@@ -320,20 +320,56 @@ const NOT_ENGINE_ACTIONS: ReadonlySet<string> = new Set(
  * the package seals — so such a record means the work host holds them: the package is stale. The
  * pairing's own live proof is read-only and never audited; the first command after it (the panel's
  * or the CLI's apply_rules) is. ISO-8601 UTC timestamps on both sides compare as text.
+ *
+ * One trail line, judged: a work-host command after `since`, 'older' (at or before `since`), or
+ * null (torn, foreign, automatic). trailContact (below) walks the trail with it.
  */
-export function engineContactSince(auditText: string | null, since: string): { readonly action: string; readonly ts: string } | null {
-  if (auditText === null) return null;
-  for (const line of auditText.split('\n')) {
-    let entry: { ts?: unknown; action?: unknown } | null = null;
-    try {
-      entry = JSON.parse(line) as { ts?: unknown; action?: unknown };
-    } catch {
-      continue; // a torn or foreign line proves nothing
-    }
-    if (typeof entry?.ts !== 'string' || typeof entry.action !== 'string' || NOT_ENGINE_ACTIONS.has(entry.action)) continue;
-    if (entry.ts > since) return { action: entry.action, ts: entry.ts };
+function auditEntryOf(line: string, since: string): { readonly action: string; readonly ts: string } | 'older' | null {
+  let entry: { ts?: unknown; action?: unknown } | null = null;
+  try {
+    entry = JSON.parse(line) as { ts?: unknown; action?: unknown };
+  } catch {
+    return null; // a torn or foreign line proves nothing
   }
-  return null;
+  if (typeof entry?.ts !== 'string' || typeof entry.action !== 'string') return null;
+  if (entry.ts <= since) return 'older';
+  return NOT_ENGINE_ACTIONS.has(entry.action) ? null : { action: entry.action, ts: entry.ts };
+}
+
+/**
+ * What the audit trail says about a work host's contact since `since`, read FROM ITS END (the
+ * trail is append-only and never rotated: a long-lived host's passes any whole-file cap, and a
+ * whole-file read made init say "not known" forever — C9 follow-up). The newest command after
+ * `since` is the answer; the walk stops there, or at the first entry at or before `since` (the
+ * trail is in time order: nothing older can be after `since`), or after `budgetBytes`.
+ *   contact — a work-host command after `since`;
+ *   none    — no file, or read back to `since` or to the start: no command after `since`;
+ *   beyond  — the newest `budgetBytes` hold none and do not reach `since`: older entries unread;
+ *   unread  — the file exists but the door refused it (the only "could not read").
+ */
+export type TrailContact =
+  | { readonly kind: 'contact'; readonly action: string; readonly ts: string }
+  | { readonly kind: 'none' }
+  | { readonly kind: 'beyond'; readonly budgetBytes: number }
+  | { readonly kind: 'unread' };
+
+export function trailContact(
+  read: (visit: (line: string) => boolean, budgetBytes: number) => BackwardRead | null,
+  exists: boolean,
+  since: string,
+  budgetBytes: number = AUDIT_SCAN_BUDGET_BYTES,
+): TrailContact {
+  if (!exists) return { kind: 'none' };
+  let found: { readonly action: string; readonly ts: string } | null = null;
+  const ended = read((line) => {
+    const entry = auditEntryOf(line, since);
+    if (entry === 'older') return true;
+    if (entry !== null) found = entry;
+    return entry !== null;
+  }, budgetBytes);
+  if (ended === null) return { kind: 'unread' };
+  if (found !== null) return { kind: 'contact', ...(found as { action: string; ts: string }) };
+  return ended === 'budget' ? { kind: 'beyond', budgetBytes } : { kind: 'none' };
 }
 
 /**
@@ -348,8 +384,8 @@ export function writtenPackageItem(
     readonly present: boolean;
     readonly contact: { readonly action: string; readonly ts: string } | null;
     readonly removeAsked: boolean;
-    /** The agent's audit trail exists but could not be read (its path): the contact is NOT KNOWN, never "none". */
-    readonly unreadAudit?: string;
+    /** The trail did not answer (its path, and why): the contact is NOT KNOWN, never "none". */
+    readonly unknown?: { readonly path: string; readonly why: 'unread' | 'beyond'; readonly budgetBytes?: number };
   },
 ): Item {
   const again = `a new one (new passphrase), if a work host must pair again: --decide pair.package=again`;
@@ -362,9 +398,11 @@ export function writtenPackageItem(
       list: 'right',
       title: `the sealed pairing package was written (${path})`,
       facts: [
-        state.unreadAudit === undefined
+        state.unknown === undefined
           ? 'an earlier run wrote it (journal); the agent has recorded no work-host command since, so the pairing is not proved yet'
-          : `an earlier run wrote it (journal); init could not read the agent's audit trail (${state.unreadAudit}), so whether a work host has used it is not known: look at that file as root (ls -l ${state.unreadAudit})`,
+          : state.unknown.why === 'unread'
+            ? `an earlier run wrote it (journal); init could not read the agent's audit trail (${state.unknown.path}), so whether a work host has used it is not known: look at that file as root (ls -l ${state.unknown.path})`
+            : `an earlier run wrote it (journal); ${scanBoundWords(state.unknown.budgetBytes ?? AUDIT_SCAN_BUDGET_BYTES)} of the agent's audit trail (${state.unknown.path}) record no work-host command and do not reach back to when it was written, so whether a work host has used it is not known from what init reads`,
         `remove it once the work host is paired: --decide pair.package=${PACKAGE_REMOVE}`,
         again,
       ],

@@ -32,7 +32,8 @@ import type { AccountGroups } from '../../src/provision/access';
 import type { DirFacts, LockFileSpec, LockIo, LockMode } from '../../src/provision/lock';
 import type { HostState, PathFacts, PinExpectation, UnitFacts } from '../../src/provision/plan';
 import { AGENT_TREE_WALK_CAP } from '../../src/provision/plan';
-import { INIT_TEMP_SUFFIX, procPathAllowed, READ_CAP_BYTES } from '../../src/provision/init/host_io';
+import { INIT_TEMP_SUFFIX, procPathAllowed, READ_CAP_BYTES, readLinesBackwardOver } from '../../src/provision/init/host_io';
+import type { BackwardRead } from '../../src/provision/init/types';
 import type { InitIo, MountRow, OperatorFile, SelinuxMode } from '../../src/provision/init/types';
 
 interface Entry {
@@ -1240,11 +1241,31 @@ export class FakeInitHost extends FakeHost implements InitIo {
    */
   readRootFile(path: string, pin?: PinExpectation): string | null {
     this.opened.add(path);
-    if (this.untrustedRead(path, pin)) return null;
+    if (this.untrustedRead(path, pin) || this.readFails.has(path)) return null;
     const entry = this.entries.get(path);
     // As the real door: a file over READ_CAP_BYTES is refused (host_io.ts readAll).
     if (entry?.type === 'file' && Buffer.byteLength(entry.body) > READ_CAP_BYTES) return null;
     return entry?.type === 'file' ? entry.body : null;
+  }
+
+  /** Paths whose read fails with an I/O error (EIO): the real read doors catch it and answer null. */
+  readonly readFails = new Set<string>();
+
+  /** Backward reads asked, with what each spent (bytes): a gate proves the budget held. */
+  readonly backwardReads: Array<{ path: string; spent: number; ended: BackwardRead }> = [];
+
+  /** As the real door (host_io.ts readLinesBackward, its own gate): newest line first, the budget in bytes, no whole-file cap. */
+  readRootFileBackward(path: string, visit: (line: string) => boolean, budgetBytes: number, pin?: PinExpectation): BackwardRead | null {
+    this.opened.add(path);
+    if (this.untrustedRead(path, pin) || this.readFails.has(path)) return null;
+    const entry = this.entries.get(path);
+    if (entry?.type !== 'file') return null;
+    const bytes = Buffer.from(entry.body);
+    const fd = { bytes };
+    let spent = 0;
+    const ended = readLinesBackwardOver(fd.bytes, visit, budgetBytes, n => { spent = n; });
+    this.backwardReads.push({ path, spent, ended });
+    return ended;
   }
 
   /** The read the real door refuses (null): an ancestor above the parent untrusted, past the pinned exception. */

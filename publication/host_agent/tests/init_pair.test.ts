@@ -5,6 +5,7 @@
  * law (sanitized, the token never returned). The real child runs in
  * test/unit/publication_host_init_pair_native.test.ts.
  */
+import { readLinesBackwardOver } from '../src/provision/init/host_io';
 import { describe, expect, test } from 'bun:test';
 import { AUDIT_ACTION_ORIGIN, type AuditAction } from '../src/audit';
 import type { SyncSpawner, SyncSpawnOptions } from '../src/exec';
@@ -14,7 +15,7 @@ import { classifyDecision, typedMarkProblems } from '../src/provision/init/decis
 import {
   ALREADY_REGISTERED,
   detectWorkSystem,
-  engineContactSince,
+  trailContact,
   PACKAGE_KEEP,
   PACKAGE_REMOVE,
   PAIR_CHILD_PATH,
@@ -530,8 +531,13 @@ describe('writePairingPackage', () => {
   });
 });
 
-describe('the package after the pairing: engineContactSince + writtenPackageItem', () => {
+describe('the package after the pairing: trailContact + writtenPackageItem', () => {
   const since = '2026-10-09T10:00:00.000Z';
+  /** The contact a trail of `text` gives (null: none), read backward as init reads it. */
+  const engineContactSince = (text: string | null, from: string) => {
+    const got = trailContact((visit, budget) => readLinesBackwardOver(Buffer.from(text ?? ''), visit, budget), text !== null, from);
+    return got.kind === 'contact' ? { action: got.action, ts: got.ts } : null;
+  };
   const line = (ts: string, action: string) => JSON.stringify({ ts, actor: 'engine', action, outcome: 'ok' });
 
   test('a work-host command after the package was written is the proof; older lines, automatic rollbacks and torn lines are not', () => {
@@ -546,6 +552,41 @@ describe('the package after the pairing: engineContactSince + writtenPackageItem
       ts: '2026-10-09T10:00:00.001Z',
     });
     expect(engineContactSince(line(since, 'rules.apply'), since)).toBeNull(); // the same instant is not after
+  });
+
+  // C9 follow-up: the trail is append-only, never rotated — read FROM ITS END, bounded.
+  describe('trailContact: the newest contact, read backward, bounded', () => {
+    const over = (text: string) => (visit: (line: string) => boolean, budget: number) => readLinesBackwardOver(Buffer.from(text), visit, budget);
+    const budget = 4096;
+    const filler = (from: number, n: number) =>
+      Array.from({ length: n }, (_x, i) => line(`2026-10-10T${String(Math.floor((from + i) / 3600) % 24).padStart(2, '0')}:${String(Math.floor((from + i) / 60) % 60).padStart(2, '0')}:${String((from + i) % 60).padStart(2, '0')}.000Z`, 'media.repair'));
+
+    test('a contact near the END of a trail far larger than the budget is seen (the whole-file cap no longer decides)', () => {
+      const text = [...filler(0, 2000), line('2026-10-11T00:00:00.000Z', 'rules.apply'), ...filler(5000, 3)].join('\n') + '\n';
+      expect(text.length).toBeGreaterThan(budget * 20);
+      expect(trailContact(over(text), true, since, budget)).toEqual({ kind: 'contact', action: 'rules.apply', ts: '2026-10-11T00:00:00.000Z' });
+    });
+
+    test('a contact only BEFORE the bound: "beyond", with the bound — never "none", never "unread"', () => {
+      const text = [line('2026-10-09T10:00:00.001Z', 'rules.apply'), ...filler(0, 2000)].join('\n') + '\n';
+      expect(trailContact(over(text), true, since, budget)).toEqual({ kind: 'beyond', budgetBytes: budget });
+      // the same trail under a budget that covers it: the contact is seen
+      expect(trailContact(over(text), true, since, text.length)).toMatchObject({ kind: 'contact', action: 'rules.apply' });
+    });
+
+    test('reaching `since` stops the walk: "none" (nothing older can be after it), however large the rest', () => {
+      const old = Array.from({ length: 2000 }, () => line('2026-10-01T00:00:00.000Z', 'rules.apply'));
+      const text = [...old, ...filler(0, 3)].join('\n') + '\n';
+      let visited = 0;
+      const got = trailContact((visit, b) => readLinesBackwardOver(Buffer.from(text), l => { visited++; return visit(l); }, b), true, since, budget);
+      expect(got).toEqual({ kind: 'none' });
+      expect(visited).toBe(4); // 3 automatic lines, then the first older one
+    });
+
+    test('no file: none; a refused door: unread (the only "could not read")', () => {
+      expect(trailContact(() => { throw new Error('never read'); }, false, since)).toEqual({ kind: 'none' });
+      expect(trailContact(() => null, true, since)).toEqual({ kind: 'unread' });
+    });
   });
 
   test('EVERY agent-origin audit action (AUDIT_ACTION_ORIGIN) proves nothing; every engine-origin one is the proof', () => {
