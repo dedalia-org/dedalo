@@ -99,9 +99,9 @@ function longProcessFrame(finished: boolean, msg: string): Record<string, unknow
 
 /**
  * The dev knobs of the long-process stream, CLAMPED: 1..10000 ticks, 50 ms..60 s
- * apart. The upper clamps are the point — without them an admin can post
- * `iterations:1e9 @ 60s` and pin a `mediaJobs` slot effectively forever (a
- * self-inflicted availability bug on the one action built to be fired casually).
+ * apart. The clamps bound ONE job (≤ ~166 h, cut by the lane's 6 h deadline);
+ * they do not stop repeated submissions filling the maintenance lane — the
+ * dev-mode refusal in unitTestLongProcessStream does (RCX-297).
  * Note the quirk, deliberately preserved: `|| 10` / `|| 1000` swallow 0 and NaN
  * BEFORE the clamps, so `{iterations:0}` is 10, not 1.
  * Extracted from unitTestLongProcessStream so the arithmetic is gateable without
@@ -129,6 +129,15 @@ async function unitTestLongProcessStream(
 	options: Record<string, unknown>,
 	principal: Principal,
 ): Promise<WidgetResponse> {
+	// RCX-297: a dev probe, refused outside a development server like
+	// create_test_record — on an installation any maintenance admin could fill
+	// the 2-slot maintenance lane with it and hold root's update, ontology update
+	// and backups behind it for hours.
+	if (!isDevMode()) {
+		throw new DedaloError('maintenance.dev_mode_required', {
+			coordinates: { widget_action: 'unit_test.long_process_stream' },
+		});
+	}
 	const { iterations, updateRate } = longProcessBounds(options);
 
 	const { mediaJobs } = await import('../../media/jobs.ts');

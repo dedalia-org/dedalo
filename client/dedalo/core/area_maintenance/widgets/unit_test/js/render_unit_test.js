@@ -138,25 +138,28 @@ const get_content_data_edit = async function(self) {
 			class_name	 : 'content_data'
 		})
 
-	// render_long_process
-		const long_process_node = render_long_process()
-		content_data.appendChild(long_process_node)
-
 	// dev-only options
 	// `value` is the server posture (unit_test.ts unitTestPosture): the JS runner
 	// needs dev mode AND the dev-only libs (mocha/chai) installed — a production
-	// install drops them even with dev mode on; the matrix_test reset needs dev
-	// mode (the server refuses it otherwise). A missing value (eager value failed)
-	// fails CLOSED: nothing dev-only is offered.
+	// install drops them even with dev mode on; the matrix_test reset and the
+	// long-process probe need dev mode (the server refuses both otherwise,
+	// RCX-297). A missing value (eager value failed) fails CLOSED: nothing
+	// dev-only is offered.
 		const dev_mode			= value.dev_mode===true
 		const harness_available	= value.harness_available===true
 		const harness_missing	= Array.isArray(value.harness_missing) ? value.harness_missing : []
+
+	// render_long_process (dev mode only)
+		if (dev_mode) {
+			const long_process_node = render_long_process()
+			content_data.appendChild(long_process_node)
+		}
 
 		if (!dev_mode) {
 			ui.create_dom_element({
 				element_type	: 'div',
 				class_name		: 'info_text',
-				text_content	: 'JS unit test and test table reset are only available on a development server (DEDALO_DEV_MODE).',
+				text_content	: 'The long-process test, JS unit test and test table reset are only available on a development server (DEDALO_DEV_MODE).',
 				parent			: content_data
 			})
 		}else if (!harness_available) {

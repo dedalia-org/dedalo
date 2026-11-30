@@ -231,7 +231,7 @@ read-only panel: it reports state through `getValue` or an eager catalog value.
 | `diffusion_server_control` | diffusion | `cancel_process`, `requeue_job`, `purge_jobs`, `set_scheduler`, `retry_pending_deletions` |
 | `publication_hosts` | publication | `apply_rules`, `probe`, `rollback_api`, `set_host_fields`, `remove_host` — all root-only; `getValue` reports whether each host's secrets are present, never their values; hosts are added only by the pairing command on the work host ([operator page](../../install/publication_host_manual.md#pair-it-with-the-work-system)) |
 | `dedalo_api_test_environment`, `sqo_test_environment` | dev | *(interactive consoles)* |
-| `unit_test` | dev | `create_test_record` (development servers only: refused unless `DEDALO_DEV_MODE` is on), `long_process_stream` |
+| `unit_test` | dev | `create_test_record`, `long_process_stream` (development servers only: both refused unless `DEDALO_DEV_MODE` is on) |
 
 The `system` category also carries a **runtime panel** reporting the running
 engine's version, pid, memory and uptime, and offering real cache and session
