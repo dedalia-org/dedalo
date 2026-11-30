@@ -170,6 +170,9 @@ GRANT SELECT ON `web\_shop`.* TO 'museum_ro'@'localhost';
   `'museum_ro'@'127.0.0.1'`. A MariaDB on another machine sees this server under its own
   address: init prints `'%'` (any host), to be replaced by that address when you know it. When
   v1 and v2 reach MariaDB in different ways, init prints the statements for both host parts.
+- **A database name** is letters, digits, `_`, `.`, `@` and `-`, at most 64 characters
+  (MariaDB's own limit). Init, the API configurations and the agent's release check all read
+  it under that one rule.
 - **A `_` in a database name is written `\_`.** In a `GRANT … ON` a bare `_` means "any one
   character", so `web_museum` would also grant `webXmuseum`.
 - **One `GRANT` per database.** The account reads the databases named and no other.

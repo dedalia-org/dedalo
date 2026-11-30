@@ -215,6 +215,28 @@ export const MARIADB_OPTION_FILE = 'client.cnf';
  */
 export const MARIADB_OPTION_STALE_MS = 4 * MARIADB_GRANTS_TIMEOUT_MS;
 /**
+ * A MARIADB DATABASE NAME — THE ONE GRAMMAR (review 2c8d3d9bb9 F8). Three doors read a database
+ * name and each had its own: the draft and the API configurations took `[A-Za-z0-9_.@-]{1,80}`
+ * (init/api_config.ts), init's `SHOW DATABASES` reading the same (init/grants.ts), and the agent's
+ * release install repeated a name from a v2 health answer only under `[A-Za-z0-9_$]{1,64}`
+ * (releases/install.ts) — so a database init had accepted (`web-museo`) was never named when the
+ * release could not read it, and a name of 65 to 80 characters was accepted that MariaDB refuses.
+ *
+ * What it is, measured on MariaDB 12.2 (CREATE DATABASE, GRANT … ON \`name\`.*, SHOW GRANTS):
+ *   - letters, digits, `_`, and `.` `@` `-`: all valid inside the backticks every statement init
+ *     prints puts around a name, and none of them means anything to a backtick-quoted identifier,
+ *     to a GRANT pattern (only `_` and `%` do, and grants.ts escapes `_`), to the single quotes
+ *     of the v1 and v2 configuration files, or to a JSON key of the v2 health answer;
+ *   - no `$` (MariaDB allows it; the v2 env file is read by Bun, where `$NAME` is special even
+ *     inside single quotes — api_config.ts), no backtick, quote, backslash or space;
+ *   - at most 64 characters: MariaDB's own limit (`ERROR 1102 Incorrect database name` at 65).
+ *
+ * It lives here because every reader may import this module (src/exec.ts and the agent's runtime
+ * may not import init/api_config.ts). Gate: tests/database_name.test.ts.
+ */
+export const DATABASE_NAME = /^[A-Za-z0-9_.@-]{1,64}$/;
+
+/**
  * The grammars of the door's values — init/api_config.ts VALUE_GRAMMARS's, restated here because
  * src/exec.ts may not import that module (the root map renderer's closure holds exec.ts);
  * tests/init_exec.test.ts holds the two equal.

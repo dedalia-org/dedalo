@@ -35,6 +35,7 @@ import { type AuditOutcome, audit } from '../audit';
 import { config, hostServedApis } from '../config';
 import { ApiError, ConflictError, ReleaseRefusedError, ValidationError } from '../errors';
 import { exec } from '../exec';
+import { DATABASE_NAME } from '../provision/exec_contract';
 import { requireTrust, triggerTrust, trustDetail, trustUnit } from './trust';
 import {
   apiLayout,
@@ -494,14 +495,14 @@ interface Unhealthy {
 const RATE_LIMITED = 429;
 /** A health answer is a few hundred bytes; more is not read. */
 const HEALTH_BODY_CAP = 16 * 1024;
-/** MariaDB's unquoted identifier alphabet: the only names a refusal repeats. */
-const DATABASE_NAME = /^[A-Za-z0-9_$]{1,64}$/;
+// The only names a refusal repeats: DATABASE_NAME (provision/exec_contract.ts), the one grammar
+// init and the API configurations accept a database name under.
 const MAX_NAMED_DATABASES = 16;
 
 /**
  * The databases a v2 health body reports as unreadable. The body is the RELEASE's text: it is
- * read up to a cap, as JSON, and only names in MariaDB's plain alphabet are taken. Anything
- * else is "it named none".
+ * read up to a cap, as JSON, and only names in the one database-name grammar are taken (every
+ * name init could have configured, and nothing else). Anything else is "it named none".
  */
 export function unreadableDatabases(body: string): string[] {
   try {

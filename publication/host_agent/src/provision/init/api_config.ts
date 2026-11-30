@@ -22,6 +22,7 @@
  *
  * PURE, ZERO-DEPENDENCY: node: builtins and ../layout only.
  */
+import { DATABASE_NAME } from '../exec_contract';
 import type { WebServer } from '../layout';
 
 /** The v2.env keys init sets (every other template line is kept). */
@@ -63,7 +64,8 @@ export const VALUE_GRAMMARS = Object.freeze({
   socket: /^\/[A-Za-z0-9._/-]{1,200}$/,
   port: /^[0-9]{1,5}$/,
   user: /^[A-Za-z0-9_.@-]{1,80}$/,
-  db: /^[A-Za-z0-9_.@-]{1,80}$/,
+  // THE one database-name grammar (exec_contract.ts DATABASE_NAME): the same object, never a copy.
+  db: DATABASE_NAME,
   entity: /^[A-Za-z0-9_.-]{1,80}$/,
   // Any VISIBLE character, letters of every script included (ñ, ç, ü…): written as UTF-8, read
   // back as the same bytes by PHP, Bun and systemd. Refused: whitespace, control/format/private/

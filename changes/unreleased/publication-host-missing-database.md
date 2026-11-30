@@ -26,6 +26,9 @@ ended in a first push of API v2 that failed with `publication_host.rejected` and
   and a sentence saying what to do. A release that started but could not read one of its
   databases is reported as that (`scratch_database_unreachable`), and the agent's journal names
   the database; the agent no longer reports the release's own rate limit (`HTTP 429`) in place
-  of the answer that explains the failure.
+  of the answer that explains the failure. The database is named whatever its name: init and
+  the agent now read a database name under one rule (letters, digits, `_`, `.`, `@`, `-`, at
+  most 64 characters, MariaDB's limit), where the agent used to name only those without `.`,
+  `@` or `-`.
 
 See [API releases and push](install/publication_host_troubleshooting.md#api-releases-and-push).

@@ -47,6 +47,7 @@
  * PURE, ZERO-DEPENDENCY.
  */
 import type { ExecResult } from '../exec_contract';
+import { DATABASE_NAME } from '../exec_contract';
 
 /** One `GRANT … ON … TO …` line, as far as it is read. */
 export interface GrantLine {
@@ -433,10 +434,7 @@ export function createDatabaseStatement(name: string): string {
 	return `CREATE DATABASE IF NOT EXISTS \`${name}\` CHARACTER SET utf8mb4;`;
 }
 
-/** A name a statement may carry between backticks (api_config.ts's `db` grammar). */
-const DATABASE_NAME = /^[A-Za-z0-9_.@-]{1,80}$/;
-
-/** `SHOW DATABASES`'s rows, as the client's batch mode printed them: the names, nothing else. */
+/** `SHOW DATABASES`'s rows, as the client's batch mode printed them: the names (exec_contract.ts DATABASE_NAME), nothing else. */
 export function parseDatabases(stdout: string): string[] {
 	return stdout
 		.split('\n')
