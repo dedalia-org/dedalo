@@ -364,7 +364,7 @@ If the result is wrong, nothing is destroyed: the previous file is at `.env.bak.
     The full v6 → v7 settings map, key by key, is [what changed in v7](../whats_changed_v7.md).
 
 !!! warning "Retired keys refuse the boot"
-    A v6 `.env` carried over may still name a key v7 has retired. The server names the key and the file and refuses to start until you rename the line — the full list is in [upgrading](upgrading.md#retired-configuration-keys).
+    A v6 `.env` carried over may still name a key v7 has retired. The server renames it itself, by appending the new key with the same value; it refuses to start only when the key is set in the process environment or the file is not writable — the full list is in [upgrading](upgrading.md#retired-configuration-keys).
 
 ## 6. Phase D — first v7 boot
 
@@ -433,8 +433,8 @@ Once this has run and [§7](#7-verify) passes, the v6 config copy on the v7 host
 !!! warning "The first boot can take minutes before it serves"
     The search-store backfill is exactly the post-migration case: the stores are empty while the data is not. It is loudly logged. Until it finishes, relation searches refuse with a maintenance message rather than returning wrong results.
 
-!!! note "A green health check does not prove the migrations applied"
-    A failed migration run logs and the server keeps serving on lazy fallbacks. Read the boot log, not just `/health`.
+!!! note "A red health check after the first boot"
+    A failed boot migration run turns `/health` red (503, `"boot_schema": "failed"`), and so does a database whose data version is ahead of the code or was never migrated from v6. The server keeps answering, and the boot log names the cause.
 
 ### 6.4 Operator actions the boot does not do for you
 

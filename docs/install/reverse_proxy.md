@@ -109,7 +109,7 @@ IPv6 addresses are refused, because the authority can be constrained to IPv4 add
 
 ## How the media gate decides
 
-**Rule A — the back-office cookie.** When a user logs in, the engine sets a fixed-name cookie, `dedalo_media_auth`, whose value rotates daily and is also written as a zero-byte marker under `<media>/.publication/auth/`. The web server authorises a request by checking that the file named by the cookie exists. Today's and yesterday's values are both valid, so nobody is logged out of media at midnight.
+**Rule A — the back-office cookie.** When a user logs in, the engine sets a fixed-name cookie, `dedalo_media_auth`, with a value of its own for that session, also written as a zero-byte marker under `<media>/.publication/auth/`. The web server authorises a request by checking that the file named by the cookie exists. The marker is removed when the session ends (logout, expiry, or the account's sessions being revoked), and the cookie stops working with it. See [media protection](../administration/configuration/media_protection.md) for the details.
 
 **Rule B — the publication markers** (`publication` mode only). An anonymous visitor may read a file only when it sits in a **public quality folder** and its record is **published**. The record identity is parsed from the *file name* (`…{component_tipo}_{section_tipo}_{section_id}[_lg-xxx].{ext}`), and the web server checks for a marker at `<media>/.publication/pub/{section_tipo}_{section_id}`, maintained by the diffusion engine.
 
@@ -132,7 +132,7 @@ The **engine generates** the web-server rules; the **web server enforces** them.
 
 !!! note "Reloads: what needs one and what does not"
     - **A mode change needs an nginx reload** of fresh copies (above). Apache re-reads `.htaccess` on every request and needs nothing.
-    - **The daily cookie rotation needs no reload, ever.** That is why the cookie *name* is fixed and only its *value* rotates: the rules never name a value, they only test whether the file named by the cookie exists.
+    - **Logins and logouts need no reload, ever.** The cookie *name* is fixed and only its *value* changes from session to session: the rules never name a value, they only test whether the file named by the cookie exists.
 
 ### Media without access control
 

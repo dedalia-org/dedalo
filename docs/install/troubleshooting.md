@@ -335,17 +335,17 @@ The systemd units do **not** restart a server that exits 78
 and `systemctl start` it. A container under `restart: unless-stopped` is
 restarted by Docker (about once a minute) and prints the same line each time.
 
-### `Config key 'DEDALO_PREFIX_TIPOS' is RETIRED`
+### `Config keys RETIRED and not renamed: …`
 
-**Cause.** A **retired** key is not an alias: it configures nothing. Left in
-place it would silently fall back to the replacement key's default, so the server
-refuses to boot instead.
+**Cause.** A **retired** key configures nothing. The engine renames one in
+`../private/.env` itself, by appending the new key with the same value (see
+[Upgrading › Retired configuration keys](upgrading.md#retired-configuration-keys)).
+It refuses the boot only where it cannot do that: the key is set in the process
+environment (a systemd unit's `Environment=`, a container's `environment:`), or
+`.env` is not writable by the service user. The message names each key and the case.
 
-**Fix.** Rename the line in `../private/.env`:
-
-```dotenv
-ACTIVE_ONTOLOGY_TLDS=dd,rsc,ontology,ontologytype,hierarchy,lg,oh,ich
-```
+**Fix.** Rename the key where the message says it is set, or make `.env` writable by
+the service user, then start again.
 
 ### `Config key 'DB_SOCKET': the PostgreSQL socket '…' is not an absolute path`
 

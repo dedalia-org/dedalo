@@ -224,15 +224,19 @@ The full enforcement diagram and method list are in
 Authentication is enforced at the [API gate](../core/system/api.md) for every
 action **except** a small allowlist of bootstrap and machine-to-machine
 actions that must run before a session exists. That list is
-`NO_LOGIN_ACTIONS` in `src/core/api/dispatch.ts`: `login`, `get_environment`,
-`start`, `get_login_context`, and the ontology-/code-master reachability and manifest
-actions (`get_server_ready_status`, `get_ontology_update_info`,
-`get_code_update_info`) — the last three fail closed unless this install is
-configured as an ontology or code server (see [Updates](updates/index.md)).
+`NO_LOGIN_ACTIONS` in `src/core/api/dispatch.ts`:
 
-`change_lang` is deliberately **not** in the allowlist, so it requires a
-logged-in session; see [Request-scoped langs](../core/system/login.md) for
-why. Everything else requires a valid session
+- the login screen: `login`, `get_environment`, `start`, `get_login_context`,
+  and `change_lang` (its language selector, before any session exists; see
+  [Request-scoped langs](../core/system/login.md));
+- password recovery: `request_password_reset`, `confirm_password_reset`
+  ([Password recovery](password_recovery.md));
+- the ontology-/code-master reachability and manifest actions:
+  `get_server_ready_status`, `get_ontology_update_info`, `get_code_update_info`.
+  These fail closed unless this install is configured as an ontology or code
+  server (see [Updates](updates/index.md)).
+
+Everything else requires a valid session
 (`context.session !== null`); the action name is compared as a strict string
 against the allowlist, looked up by exact key in a `Record`.
 

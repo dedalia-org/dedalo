@@ -113,23 +113,29 @@ reinstall over your data.
 
 ## Retired configuration keys
 
-A **retired** key is not an alias. It configures nothing, and leaving it in place
-would silently fall back to the new key's default — the exact silent narrowing
-Dédalo refuses to do. So the server **refuses to boot**:
-
-```text
-Config key 'DEDALO_PREFIX_TIPOS' is RETIRED: rename that line to
-'ACTIVE_ONTOLOGY_TLDS' in ../private/.env. See private/sample.env.
-```
+A **retired** key is not an alias: it configures nothing, and a line left under
+the old name would silently fall back to the new key's default. So the engine
+**renames it for you**: when `../private/.env` holds a retired key and not its
+replacement, the code update (before it swaps the tree) and the boot append
+`<replacement>=<the same value>` to the file. The old line stays, because the file
+is append-only, and it keeps a restore to an older release working. You have nothing
+to do.
 
 | Retired key | Replacement |
 | --- | --- |
 | `DEDALO_PREFIX_TIPOS` | `ACTIVE_ONTOLOGY_TLDS` |
 | `DEDALO_MEDIA_BASE_URL` | `DEDALO_MEDIA_EXPORT_BASE` |
+| `DATA_LANG_SYNC` | `DEDALO_DATA_LANG_SYNC` |
+| `APPLICATION_LANG` | `DEDALO_APPLICATION_LANG` |
+| `DATA_LANG` | `DEDALO_DATA_LANG` |
+| `DATA_NOLAN` | `DEDALO_DATA_NOLAN` |
+| `PROJECTS_DEFAULT_LANGS` | `DEDALO_PROJECTS_DEFAULT_LANGS` |
 
-Rename the line. The error names the file and the key, and it is fatal on
-purpose: a boot that refuses is a five-minute fix, and a boot that quietly
-narrows your active ontologies is a bug report six months later.
+Two cases still **refuse the boot**, naming every key at once: a retired key set in
+the *process* environment (a systemd unit's `Environment=`, a container's
+`environment:`), which the engine cannot rewrite, and a `.env` the service user
+cannot write. Rename the key where it is set, or make the file writable, and start
+again.
 
 !!! note "`../private/.env` is append-only"
     Add a line for a new key, change a value on its existing line, rename a

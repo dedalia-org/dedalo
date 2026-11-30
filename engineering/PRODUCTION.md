@@ -2600,10 +2600,13 @@ for the doors it can reach. Know which is which before you assume an account is 
 
 **What a write to the record does automatically** (`src/core/security/revocation.ts`,
 fired from the record-write chokepoint): deactivating (dd131 = No), renaming (dd132),
-changing the password (dd133), removing the profile (dd1725), flipping global-admin
-(dd244) or deleting the record ENDS that user's sessions, unlinks their per-session
-media markers, and drops pending password-recovery codes. There is nothing to run by
-hand and no cache to clear. Media is the half people forget: the web server authorizes
+changing the password (dd133), flipping global-admin (dd244) or deleting the record
+ENDS that user's sessions, unlinks their per-session media markers, and drops pending
+password-recovery codes. There is nothing to run by hand and no cache to clear.
+A profile (dd1725), project (dd170) or developer-flag (dd515) change does NOT end
+sessions (that would be a mass logout on every permission edit): it takes effect on
+the next request, while the session's media cookie keeps reading until the session
+ends (RCX-220). To cut media at once, change the password or deactivate the account. Media is the half people forget: the web server authorizes
 by `stat()`ing a marker file, so a session that ends without its marker going with it
 leaves a cookie that still reads the whole archive — that is why the two are one
 operation and not two.

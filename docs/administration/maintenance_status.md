@@ -16,8 +16,8 @@ matter:
   non-superuser with "Server under maintenance. Please try again later."
 - **Existing sessions** — the dispatcher re-checks maintenance on **every
   request** (gate 2b, AUTH-05) and refuses any session that is not root, with
-  the same unauthenticated shape as an expired session (HTTP 401,
-  `errors: ['not_logged']`). Without this, a session minted *before* maintenance
+  the same unauthenticated failure as an expired session (HTTP 401, error code
+  `auth.not_logged`). Without this, a session minted *before* maintenance
   was switched on would keep writing to the matrix tables during a data-version
   migration — the exact corruption window the gate closes.
 

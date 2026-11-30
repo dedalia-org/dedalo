@@ -137,18 +137,13 @@ and the `.env` is written `0600`.
 
 ## 7. Retired keys
 
-A key that has been **renamed** is retired, not aliased: the engine **refuses to
-boot** if it finds the old spelling and not the new one.
-
-```
-Config key 'DEDALO_PREFIX_TIPOS' is RETIRED: rename that line to
-'ACTIVE_ONTOLOGY_TLDS' in ../private/.env.
-```
-
-That is deliberate. Ignoring the old key would silently fall back to a default,
-which for this key means the core ontologies alone — every domain ontology of the
-installation quietly dropped from the ontology updates: an install that looks
-fine and quietly does the wrong thing. The fix is always the one line the error names.
+A key that has been **renamed** is retired, not aliased: ignoring the old spelling
+would silently fall back to a default, which for `DEDALO_PREFIX_TIPOS` means the core
+ontologies alone. So the code update and the boot **rename** it themselves: they
+append the new key with the old line's value to `../private/.env` and keep the old
+line. The boot refuses only where it cannot write that line: the key is set in the
+process environment, or `.env` is not writable. The list of retired keys and their
+replacements is in [Upgrading › Retired configuration keys](../../install/upgrading.md#retired-configuration-keys).
 
 ---
 

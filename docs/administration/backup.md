@@ -302,31 +302,9 @@ You can add more scripts to create a weekly or monthly backups in the same way.
 
 The publishing system uses the MariaDB/MySQL database. By backing up this database, you will create a copy of the data that was published, a copy of the public data.
 
-!!! warning "Gap: no publishing-system backup button"
-    MariaDB is the diffusion **engine's** database, not the work server's —
-    the maintenance panel's `get_dedalo_backup_files` action always reports an
-    empty `mysql_backup_files` list, and there is no "Make a publishing backup"
-    action registered (`make_backup` in
-    `src/core/area_maintenance/widgets/make_backup.ts` only implements
-    `make_psql_backup`/`get_dedalo_backup_files`). Use the manual `mysqldump`
-    steps below.
-
-### Manual backup
-
-To create a full copy of Dédalo publishing system manually, follow this:
-
-1. Login as global administrator or root account
-2. Enter into Maintenance panel:
-
-    > System administration -> Maintenance
-
-3. Locate the "Make Backup" panel
-4. Press the "Make a publishing backup" button.
-5. Wait to be finished.
-
-The panel will indicate the directory of the copy, it will be storage into bk directory in the server and it will be named with the date, name of the database, as:
-
-> 2023-09-09_205044.mysql_dump_my_publishing_database.sql
+The maintenance panel makes no backup of the publishing database: MariaDB is the
+diffusion engine's database, not the work server's. Back it up from the server
+shell:
 
 ### Making a manual backup in the server shell
 
@@ -378,12 +356,6 @@ The most important situations will happen in  case you lose the configuration fi
 Both situations are reversible but are not simple processes.
 
 Configuration files do not change every day and usually only change when new features are required or some changes are set into the work system, so it's not mandatory to create a daily backup, but it's high recommendable create a script to automate the backup process. We recommended a monthly backup of the config files.
-
-For transfer the files to the backup server consider compress the files in this way:
-
-```shell
-tar cvfz dedalo_configuration.tar.gz ../dedalo/config
-```
 
 Dédalo keeps its per-install configuration and secrets outside the code tree
 entirely, in `../private/` (a sibling of the install tree — see the
