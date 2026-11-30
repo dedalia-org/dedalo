@@ -33,7 +33,10 @@
   - `move_data_between_matrix_tables` (move_to_table): INSERT…SELECT (over
     MATRIX_COPY_COLUMNS, not `datos`) + DELETE per tipo, one transaction each.
   - `change_data_lang`/`lang_to_nolan` (move_lang): re-key the lang inside the
-    per-tipo column object + the TM `lang` column.
+    per-tipo column object + the TM `lang` column. **Corrected 2026-11-30
+    (RCX-149, WC-2026-11-30-move-lang-v7-items):** v7 stores an item ARRAY,
+    each item carrying its own `lang`; the executor relabels those items, and
+    the TM history only at the addresses whose data moved.
 - **DRY RUN IS REQUIRED (TS improvement over PHP's execute-only transforms):**
   `dry_run` must be exactly `false` to mutate; absent/true reports the would-be
   deltas without writing. The response's `counts`/`sample` are the operator's

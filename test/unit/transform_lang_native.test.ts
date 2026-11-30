@@ -20,6 +20,11 @@
  * `recorder.error` plus an `op: 'refuse_collision'` delta, identically in dry
  * run and execute. The collision test below pins the refusal.
  *
+ * RCX-149 (2026-11-30): seeds are the v7 ITEM ARRAY (`items()` below) — the
+ * gate used to seed a v6 lang-keyed object the engine never writes. The TM
+ * tail is pinned to the moved addresses, and one case runs on a record the
+ * engine's own save path wrote (zzmlang situation).
+ *
  * Scratch hygiene: every write is under `section_tipo = 'zzt02s1'` (matrix_test)
  * or `tipo LIKE 'zzt02%'` (matrix_time_machine); `afterAll` deletes both ends and
  * FAILS LOUD if a full allowlist-wide sweep does not come back to zero. No
@@ -30,6 +35,13 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { config } from '../../src/config/config.ts';
 import { MATRIX_JSONB_COLUMNS, MATRIX_TABLE_ALLOWLIST } from '../../src/core/db/matrix.ts';
 import { sql } from '../../src/core/db/postgres.ts';
+import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
+import { saveComponentData } from '../../src/core/section/record/save_component.ts';
+import {
+	dropSituation,
+	ensureSituation,
+	situation,
+} from '../../src/core/test_data/situations/situation.ts';
 import { executeMoveLang } from '../../src/core/update/transform/lang.ts';
 import { TransformRecorder } from '../../src/core/update/transform/report.ts';
 
@@ -59,12 +71,30 @@ async function seedRow(sectionId: number, data: Record<string, unknown>): Promis
 	);
 }
 
-/** Seed one matrix_time_machine row carrying (tipo, lang). Returns its id. */
-async function seedTmRow(sectionId: number, tipo: string, lang: string): Promise<number> {
+/**
+ * The v7 item array (`[{id, lang, value}]`, docs/core/data_model) for a
+ * lang → values map: the n-th value of every lang shares id n (translations
+ * share their id by design), positions follow the map's key order. THE shape
+ * the engine writes (RCX-149: this gate used to seed a v6 lang-keyed object
+ * the engine never writes, and so proved the SQL against a fiction).
+ */
+function items(byLang: Record<string, unknown[]>): { id: number; lang: string; value: unknown }[] {
+	return Object.entries(byLang).flatMap(([lang, values]) =>
+		values.map((value, index) => ({ id: index + 1, lang, value })),
+	);
+}
+
+/** Seed one matrix_time_machine row carrying (tipo, lang) and its items. Returns its id. */
+async function seedTmRow(
+	sectionId: number,
+	tipo: string,
+	lang: string,
+	data: unknown = items({ [lang]: ['history'] }),
+): Promise<number> {
 	const rows = (await sql.unsafe(
-		`INSERT INTO matrix_time_machine (section_id, section_tipo, tipo, lang, timestamp, user_id)
-		 VALUES ($1, $2, $3, $4, '2026-08-08 10:00:00', -1) RETURNING id`,
-		[sectionId, SECTION, tipo, lang],
+		`INSERT INTO matrix_time_machine (section_id, section_tipo, tipo, lang, timestamp, user_id, data)
+		 VALUES ($1, $2, $3, $4, '2026-08-08 10:00:00', -1, $5::text::jsonb) RETURNING id`,
+		[sectionId, SECTION, tipo, lang, JSON.stringify(data)],
 	)) as { id: number }[];
 	const id = rows[0]?.id;
 	if (id === undefined) throw new Error('TM seed failed — no id returned');
@@ -86,6 +116,13 @@ async function readDataText(sectionId: number): Promise<string> {
 
 async function readData(sectionId: number): Promise<Record<string, unknown>> {
 	return JSON.parse(await readDataText(sectionId)) as Record<string, unknown>;
+}
+
+async function readTmData(tmId: number): Promise<unknown> {
+	const rows = (await sql.unsafe('SELECT data FROM matrix_time_machine WHERE id = $1', [tmId])) as {
+		data: unknown;
+	}[];
+	return rows[0]?.data;
 }
 
 async function readTmLang(tmId: number): Promise<string> {
@@ -157,11 +194,11 @@ describe('executeMoveLang — execute', () => {
 		async () => {
 			await wipeScratch();
 			await seedRow(902001, {
-				zzt021: { 'lg-spa': ['hola'], 'lg-fra': ['bonjour'] },
-				zzt022: { 'lg-spa': ['otro'] },
+				zzt021: items({ 'lg-spa': ['hola'], 'lg-fra': ['bonjour'] }),
+				zzt022: items({ 'lg-spa': ['otro'] }),
 			});
 			const before = await readData(902001);
-			expect(before.zzt021).toEqual({ 'lg-spa': ['hola'], 'lg-fra': ['bonjour'] });
+			expect(before.zzt021).toEqual(items({ 'lg-spa': ['hola'], 'lg-fra': ['bonjour'] }));
 
 			const recorder = new TransformRecorder(false);
 			await executeMoveLang(
@@ -172,9 +209,9 @@ describe('executeMoveLang — execute', () => {
 			expect(recorder.errors).toEqual([]);
 			const after = await readData(902001);
 			// moved: the value travels to the new key, the old key is gone
-			expect(after.zzt021).toEqual({ 'lg-fra': ['bonjour'], 'lg-eng': ['hola'] });
+			expect(after.zzt021).toEqual(items({ 'lg-eng': ['hola'], 'lg-fra': ['bonjour'] }));
 			// untouched sibling component in the SAME column of the SAME row
-			expect(after.zzt022).toEqual({ 'lg-spa': ['otro'] });
+			expect(after.zzt022).toEqual(items({ 'lg-spa': ['otro'] }));
 			expect(recorder.counts.update).toBeGreaterThanOrEqual(1);
 			expect(recorder.sample).toContainEqual({
 				op: 'update',
@@ -191,7 +228,7 @@ describe('executeMoveLang — execute', () => {
 		async () => {
 			await wipeScratch();
 			await seedRow(902002, {
-				zzt022: { [DEFAULT_LANG]: ['default value'], 'lg-fra': ['bonjour'] },
+				zzt022: items({ [DEFAULT_LANG]: ['default value'], 'lg-fra': ['bonjour'] }),
 			});
 
 			const recorder = new TransformRecorder(false);
@@ -210,10 +247,12 @@ describe('executeMoveLang — execute', () => {
 
 			expect(recorder.errors).toEqual([]);
 			const after = await readData(902002);
-			expect(after.zzt022).toEqual({
-				'lg-nolan': ['default value'],
-				'lg-fra': ['bonjour'], // the from_lang decoy is untouched
-			});
+			expect(after.zzt022).toEqual(
+				items({
+					'lg-nolan': ['default value'],
+					'lg-fra': ['bonjour'], // the from_lang decoy is untouched
+				}),
+			);
 			expect(recorder.sample).toContainEqual({
 				op: 'update',
 				table: 'matrix_test',
@@ -229,7 +268,7 @@ describe('executeMoveLang — execute', () => {
 		async () => {
 			await wipeScratch();
 			await seedRow(902003, {
-				zzt023: { 'lg-spa': ['source'], 'lg-eng': ['PRE-EXISTING'] },
+				zzt023: items({ 'lg-spa': ['source'], 'lg-eng': ['PRE-EXISTING'] }),
 			});
 
 			const recorder = new TransformRecorder(false);
@@ -243,7 +282,7 @@ describe('executeMoveLang — execute', () => {
 			// was gone (jsonb_set overwrote the target key unconditionally) and the
 			// loss was silent: no error, and a delta reporting a plain successful
 			// update. Both values now stay put, byte-identical…
-			expect(after.zzt023).toEqual({ 'lg-spa': ['source'], 'lg-eng': ['PRE-EXISTING'] });
+			expect(after.zzt023).toEqual(items({ 'lg-spa': ['source'], 'lg-eng': ['PRE-EXISTING'] }));
 			// …the refusal is NAMED, with the row count…
 			expect(recorder.errors).toEqual([
 				'move_lang: 1 row(s) in matrix_test.data already carry zzt023 lg-eng — ' +
@@ -272,7 +311,7 @@ describe('executeMoveLang — execute', () => {
 		async () => {
 			await wipeScratch();
 			await seedRow(902014, {
-				zzt023: { 'lg-spa': ['source'], 'lg-eng': ['PRE-EXISTING'] },
+				zzt023: items({ 'lg-spa': ['source'], 'lg-eng': ['PRE-EXISTING'] }),
 			});
 			const before = await readDataText(902014);
 
@@ -294,8 +333,8 @@ describe('executeMoveLang — execute', () => {
 		'D5: a colliding row does not block a clean sibling row in the same run',
 		async () => {
 			await wipeScratch();
-			await seedRow(902015, { zzt023: { 'lg-spa': ['clean'] } });
-			await seedRow(902016, { zzt023: { 'lg-spa': ['source'], 'lg-eng': ['KEEP'] } });
+			await seedRow(902015, { zzt023: items({ 'lg-spa': ['clean'] }) });
+			await seedRow(902016, { zzt023: items({ 'lg-spa': ['source'], 'lg-eng': ['KEEP'] }) });
 
 			const recorder = new TransformRecorder(false);
 			await executeMoveLang(
@@ -303,9 +342,9 @@ describe('executeMoveLang — execute', () => {
 				recorder,
 			);
 
-			expect(await readData(902015)).toEqual({ zzt023: { 'lg-eng': ['clean'] } });
+			expect(await readData(902015)).toEqual({ zzt023: items({ 'lg-eng': ['clean'] }) });
 			expect(await readData(902016)).toEqual({
-				zzt023: { 'lg-spa': ['source'], 'lg-eng': ['KEEP'] },
+				zzt023: items({ 'lg-spa': ['source'], 'lg-eng': ['KEEP'] }),
 			});
 			expect(recorder.errors.length).toBe(1);
 			expect(recorder.sample).toContainEqual({
@@ -322,8 +361,8 @@ describe('executeMoveLang — execute', () => {
 		'D5: the DRY RUN predicts the refusal — the preview matches what the execute does',
 		async () => {
 			await wipeScratch();
-			await seedRow(902017, { zzt023: { 'lg-spa': ['clean'] } });
-			await seedRow(902018, { zzt023: { 'lg-spa': ['source'], 'lg-eng': ['KEEP'] } });
+			await seedRow(902017, { zzt023: items({ 'lg-spa': ['clean'] }) });
+			await seedRow(902018, { zzt023: items({ 'lg-spa': ['source'], 'lg-eng': ['KEEP'] }) });
 			const collidingBefore = await readDataText(902018);
 
 			const recorder = new TransformRecorder(true);
@@ -355,14 +394,14 @@ describe('executeMoveLang — execute', () => {
 		async () => {
 			await wipeScratch();
 			await seedRow(902019, {
-				zzt023: { [DEFAULT_LANG]: ['source'], 'lg-nolan': ['PRE-EXISTING'] },
+				zzt023: items({ [DEFAULT_LANG]: ['source'], 'lg-nolan': ['PRE-EXISTING'] }),
 			});
 
 			const recorder = new TransformRecorder(false);
 			await executeMoveLang([{ component_tipo: 'zzt023', to_nolan: true }], recorder);
 
 			expect(await readData(902019)).toEqual({
-				zzt023: { [DEFAULT_LANG]: ['source'], 'lg-nolan': ['PRE-EXISTING'] },
+				zzt023: items({ [DEFAULT_LANG]: ['source'], 'lg-nolan': ['PRE-EXISTING'] }),
 			});
 			expect(recorder.errors.length).toBe(1);
 			expect(recorder.errors[0]).toContain('already carry zzt023 lg-nolan');
@@ -371,14 +410,22 @@ describe('executeMoveLang — execute', () => {
 	);
 
 	test(
-		'flips the matrix_time_machine lang tail for the moved tipo',
+		'RCX-149: the TM history moves WITH the data — only at moved addresses, row lang AND items',
 		async () => {
 			await wipeScratch();
+			// 902010: data moves → its history moves (row lang + the items inside).
+			await seedRow(902010, { zzt024: items({ 'lg-spa': ['hola'], 'lg-fra': ['salut'] }) });
 			const movedId = await seedTmRow(902010, 'zzt024', 'lg-spa');
-			// Same tipo, DIFFERENT lang → must not move.
-			const otherLangId = await seedTmRow(902011, 'zzt024', 'lg-fra');
-			// Same lang, DIFFERENT tipo → must not move.
-			const otherTipoId = await seedTmRow(902012, 'zzt023', 'lg-spa');
+			// Same address, DIFFERENT lang row → its lang stays.
+			const otherLangId = await seedTmRow(902010, 'zzt024', 'lg-fra');
+			// Same tipo + lang, an address with NO data row: the old tail relabelled
+			// it (every TM row of the component) — the RCX-149 corruption.
+			const noDataId = await seedTmRow(902011, 'zzt024', 'lg-spa');
+			// A COLLIDING row: refused, so its history is not touched either.
+			await seedRow(902012, { zzt024: items({ 'lg-spa': ['src'], 'lg-eng': ['KEEP'] }) });
+			const collidingId = await seedTmRow(902012, 'zzt024', 'lg-spa');
+			// Same address + lang, DIFFERENT tipo → must not move.
+			const otherTipoId = await seedTmRow(902010, 'zzt023', 'lg-spa');
 
 			const recorder = new TransformRecorder(false);
 			await executeMoveLang(
@@ -386,20 +433,42 @@ describe('executeMoveLang — execute', () => {
 				recorder,
 			);
 
-			expect(recorder.errors).toEqual([]);
+			expect(recorder.errors.length).toBe(1); // the 902012 collision
+			expect((await readData(902010)).zzt024).toEqual(
+				items({ 'lg-eng': ['hola'], 'lg-fra': ['salut'] }),
+			);
 			expect(await readTmLang(movedId)).toBe('lg-eng');
+			expect(await readTmData(movedId)).toEqual(items({ 'lg-eng': ['history'] }));
 			expect(await readTmLang(otherLangId)).toBe('lg-fra');
+			expect(await readTmData(otherLangId)).toEqual(items({ 'lg-fra': ['history'] }));
+			expect(await readTmLang(noDataId)).toBe('lg-spa');
+			expect(await readTmData(noDataId)).toEqual(items({ 'lg-spa': ['history'] }));
+			expect(await readTmLang(collidingId)).toBe('lg-spa');
 			expect(await readTmLang(otherTipoId)).toBe('lg-spa');
-			// No matrix data rows carry zzt024, so the TM tail is the ONLY delta.
-			expect(recorder.counts).toEqual({ update: 1 });
-			expect(recorder.sample).toEqual([
-				{
-					op: 'update',
-					table: 'matrix_time_machine',
-					target: 'zzt024',
-					detail: 'lang lg-spa→lg-eng (1)',
-				},
-			]);
+			expect(recorder.sample).toContainEqual({
+				op: 'update',
+				table: 'matrix_time_machine',
+				target: 'zzt024',
+				detail: 'lang lg-spa→lg-eng (1)',
+			});
+		},
+		SLOW,
+	);
+
+	test(
+		'RCX-149: no data row carries the lang → NOTHING moves, the history included',
+		async () => {
+			await wipeScratch();
+			const tmId = await seedTmRow(902021, 'zzt024', 'lg-spa');
+			for (const dryRun of [true, false]) {
+				const recorder = new TransformRecorder(dryRun);
+				await executeMoveLang(
+					[{ component_tipo: 'zzt024', from_lang: 'lg-spa', to_lang: 'lg-eng' }],
+					recorder,
+				);
+				expect(recorder.counts).toEqual({});
+			}
+			expect(await readTmLang(tmId)).toBe('lg-spa');
 		},
 		SLOW,
 	);
@@ -409,8 +478,8 @@ describe('executeMoveLang — execute', () => {
 		async () => {
 			await wipeScratch();
 			await seedRow(902004, {
-				zzt021: { 'lg-spa': ['uno'] },
-				zzt022: { 'lg-spa': ['dos'] },
+				zzt021: items({ 'lg-spa': ['uno'] }),
+				zzt022: items({ 'lg-spa': ['dos'] }),
 			});
 
 			const recorder = new TransformRecorder(false);
@@ -425,8 +494,8 @@ describe('executeMoveLang — execute', () => {
 
 			expect(recorder.errors).toEqual(['move_lang: invalid component tipo NOT A TIPO']);
 			const after = await readData(902004);
-			expect(after.zzt021).toEqual({ 'lg-eng': ['uno'] });
-			expect(after.zzt022).toEqual({ 'lg-eng': ['dos'] });
+			expect(after.zzt021).toEqual(items({ 'lg-eng': ['uno'] }));
+			expect(after.zzt022).toEqual(items({ 'lg-eng': ['dos'] }));
 			expect(recorder.counts.update).toBeGreaterThanOrEqual(2);
 		},
 		SLOW,
@@ -441,9 +510,9 @@ describe('executeMoveLang — dry run', () => {
 		async () => {
 			await wipeScratch();
 			await seedRow(902005, {
-				zzt021: { 'lg-spa': ['hola'], 'lg-fra': ['bonjour'] },
+				zzt021: items({ 'lg-spa': ['hola'], 'lg-fra': ['bonjour'] }),
 			});
-			const tmId = await seedTmRow(902013, 'zzt021', 'lg-spa');
+			const tmId = await seedTmRow(902005, 'zzt021', 'lg-spa');
 			const dataBefore = await readDataText(902005);
 
 			const recorder = new TransformRecorder(true);
@@ -478,7 +547,7 @@ describe('executeMoveLang — dry run', () => {
 		'records nothing at all when no row carries the tipo/lang',
 		async () => {
 			await wipeScratch();
-			await seedRow(902006, { zzt021: { 'lg-fra': ['bonjour'] } });
+			await seedRow(902006, { zzt021: items({ 'lg-fra': ['bonjour'] }) });
 
 			const recorder = new TransformRecorder(true);
 			await executeMoveLang(
@@ -501,7 +570,7 @@ describe('executeMoveLang — guards', () => {
 		'refuses a malformed component tipo and writes nothing',
 		async () => {
 			await wipeScratch();
-			await seedRow(902007, { zzt021: { 'lg-spa': ['hola'] } });
+			await seedRow(902007, { zzt021: items({ 'lg-spa': ['hola'] }) });
 			const before = await readDataText(902007);
 
 			const recorder = new TransformRecorder(false);
@@ -531,7 +600,7 @@ describe('executeMoveLang — guards', () => {
 		'refuses malformed langs on BOTH ends and writes nothing',
 		async () => {
 			await wipeScratch();
-			await seedRow(902008, { zzt021: { 'lg-spa': ['hola'], spa: ['raw'] } });
+			await seedRow(902008, { zzt021: items({ 'lg-spa': ['hola'], spa: ['raw'] }) });
 			const before = await readDataText(902008);
 
 			const recorder = new TransformRecorder(false);
@@ -559,14 +628,14 @@ describe('executeMoveLang — guards', () => {
 		'omitted langs default to <dataLangDefault> → lg-nolan (and lg-nolan is an accepted target)',
 		async () => {
 			await wipeScratch();
-			await seedRow(902009, { zzt021: { [DEFAULT_LANG]: ['implicit'] } });
+			await seedRow(902009, { zzt021: items({ [DEFAULT_LANG]: ['implicit'] }) });
 
 			const recorder = new TransformRecorder(false);
 			// Neither from_lang nor to_lang nor to_nolan: the defaults must apply.
 			await executeMoveLang([{ component_tipo: 'zzt021' }], recorder);
 
 			expect(recorder.errors).toEqual([]);
-			expect(await readData(902009)).toEqual({ zzt021: { 'lg-nolan': ['implicit'] } });
+			expect(await readData(902009)).toEqual({ zzt021: items({ 'lg-nolan': ['implicit'] }) });
 		},
 		SLOW,
 	);
@@ -575,7 +644,7 @@ describe('executeMoveLang — guards', () => {
 		'non-array rawItems are a no-op, never a throw',
 		async () => {
 			await wipeScratch();
-			await seedRow(902020, { zzt021: { 'lg-spa': ['hola'] } });
+			await seedRow(902020, { zzt021: items({ 'lg-spa': ['hola'] }) });
 			const before = await readDataText(902020);
 
 			for (const raw of [null, undefined, {}, 'zzt021', 42]) {
@@ -604,9 +673,9 @@ describe('executeMoveLang — column reach', () => {
 				[
 					902030,
 					SECTION,
-					JSON.stringify({ zzt021: { 'lg-spa': ['in data'] } }),
-					JSON.stringify({ zzt021: { 'lg-spa': ['in string'] } }),
-					JSON.stringify({ zzt021: { 'lg-spa': [7] } }),
+					JSON.stringify({ zzt021: items({ 'lg-spa': ['in data'] }) }),
+					JSON.stringify({ zzt021: items({ 'lg-spa': ['in string'] }) }),
+					JSON.stringify({ zzt021: items({ 'lg-spa': [7] }) }),
 				],
 			);
 
@@ -622,9 +691,9 @@ describe('executeMoveLang — column reach', () => {
 			)) as { data: unknown; string: unknown; number: unknown }[];
 			const row = rows[0];
 			if (row === undefined) throw new Error('scratch row 902030 is missing');
-			expect(row.data).toEqual({ zzt021: { 'lg-eng': ['in data'] } });
-			expect(row.string).toEqual({ zzt021: { 'lg-eng': ['in string'] } });
-			expect(row.number).toEqual({ zzt021: { 'lg-eng': [7] } });
+			expect(row.data).toEqual({ zzt021: items({ 'lg-eng': ['in data'] }) });
+			expect(row.string).toEqual({ zzt021: items({ 'lg-eng': ['in string'] }) });
+			expect(row.number).toEqual({ zzt021: items({ 'lg-eng': [7] }) });
 			for (const column of ['data', 'string', 'number'])
 				expect(recorder.sample).toContainEqual({
 					op: 'update',
@@ -632,6 +701,85 @@ describe('executeMoveLang — column reach', () => {
 					target: `${column}.zzt021`,
 					detail: 'lang lg-spa→lg-eng (1)',
 				});
+		},
+		SLOW,
+	);
+});
+
+// --- engine-written records (RCX-149) ---------------------------------------
+
+describe('executeMoveLang — a record the ENGINE wrote (save path), not a hand seed', () => {
+	// A scratch section + a translatable text component, materialized through the
+	// engine's own write doors: the shape under test is the one the save path
+	// writes, and the TM rows are the ones it writes — no fixture can drift from it.
+	const ENGINE_SECTION = 'zzmlang1';
+	const ENGINE_TEXT = 'zzmlang2';
+	const S = situation({
+		name: 'move_lang engine-written records',
+		tld: 'zzmlang',
+		nodes: [
+			{ tipo: ENGINE_SECTION, parent: 'test1', model: 'section', term: { 'lg-eng': 'move_lang' } },
+			{
+				tipo: ENGINE_TEXT,
+				parent: ENGINE_SECTION,
+				model: 'component_input_text',
+				is_translatable: true,
+				term: { 'lg-eng': 'Text' },
+			},
+		],
+	});
+
+	afterAll(async () => {
+		await dropSituation(S);
+	}, SLOW);
+
+	test(
+		'data and its Time Machine history move together, items and row lang alike',
+		async () => {
+			await dropSituation(S);
+			await ensureSituation(S);
+			const sectionId = await createSectionRecord(ENGINE_SECTION, -1);
+			const saved = await saveComponentData({
+				componentTipo: ENGINE_TEXT,
+				sectionTipo: ENGINE_SECTION,
+				sectionId,
+				lang: DEFAULT_LANG,
+				changedData: [{ action: 'set_data', value: [{ value: 'engine value' }] }] as never,
+				userId: -1,
+			});
+			expect(saved.ok).toBe(true);
+			const tmBefore = (await sql.unsafe(
+				`SELECT count(*)::int AS c FROM matrix_time_machine
+				  WHERE section_tipo = $1 AND section_id = $2 AND tipo = $3 AND lang = $4`,
+				[ENGINE_SECTION, sectionId, ENGINE_TEXT, DEFAULT_LANG],
+			)) as { c: number }[];
+			// anti-vacuity: the save path DID write history in the moved lang
+			expect(tmBefore[0]?.c ?? 0).toBeGreaterThan(0);
+
+			const recorder = new TransformRecorder(false);
+			await executeMoveLang([{ component_tipo: ENGINE_TEXT, to_nolan: true }], recorder);
+			expect(recorder.errors).toEqual([]);
+
+			const stored = (await sql.unsafe(
+				`SELECT "string"->$1 AS items FROM matrix_test WHERE section_tipo = $2 AND section_id = $3`,
+				[ENGINE_TEXT, ENGINE_SECTION, sectionId],
+			)) as { items: { lang: string; value: unknown }[] }[];
+			expect(stored[0]?.items.map((item) => [item.lang, item.value])).toEqual([
+				['lg-nolan', 'engine value'],
+			]);
+			const tm = (await sql.unsafe(
+				`SELECT lang, data FROM matrix_time_machine
+				  WHERE section_tipo = $1 AND section_id = $2 AND tipo = $3`,
+				[ENGINE_SECTION, sectionId, ENGINE_TEXT],
+			)) as { lang: string; data: unknown }[];
+			expect(tm.length).toBe(tmBefore[0]?.c ?? 0);
+			for (const row of tm) {
+				expect(row.lang).toBe('lg-nolan');
+				const langs = Array.isArray(row.data)
+					? (row.data as { lang?: string }[]).map((item) => item.lang)
+					: [];
+				expect(langs.every((lang) => lang === 'lg-nolan')).toBe(true);
+			}
 		},
 		SLOW,
 	);
