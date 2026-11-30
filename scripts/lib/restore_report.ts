@@ -1,0 +1,61 @@
+/**
+ * The human report `scripts/restore.ts` prints after a successful restore —
+ * a pure function so a gate can read it (scripts/restore.ts runs on import).
+ * W8 review2 #10: the restart line (RCX-222) names the engine AND its watchdog
+ * timer; test/unit/restore_cli_report.test.ts holds it to the units the restore
+ * order in docs/administration/backup.md stops.
+ */
+import type { RestoreDoorReport } from '../../src/core/area_maintenance/restore_door.ts';
+
+/** The units the restore order stops, and the success report tells the operator to start again. */
+export const RESTART_UNITS = ['dedalo-ts@<i>.service', 'dedalo-ts-watchdog@<i>.timer'] as const;
+
+export function restoreSuccessLines(report: RestoreDoorReport): string[] {
+	const lines: string[] = [];
+	lines.push(
+		`restored '${report.target}' from ${report.artifact.filePath} (${report.artifact.size} bytes, ${report.artifact.reason})${
+			report.mode === 'rehearsal'
+				? ` — REHEARSAL (the configured database is '${report.configured_database}')`
+				: ''
+		}`,
+	);
+	lines.push(`pg_restore: ${report.pg_restore.duration_ms} ms, one transaction, exit 0`);
+	lines.push(
+		report.previous === null
+			? report.previous_dropped
+				? 'previous database: dropped (--drop-previous)'
+				: 'previous database: none (the target did not exist)'
+			: `previous database kept as '${report.previous}' — a full second copy; drop it when the restore is accepted`,
+	);
+	if (report.reconcile === null) {
+		lines.push(
+			'reconcile plan: NOT RUN and maintenance mode NOT stamped — a rehearsal of another database; both belong to the configured one (read the row counts in the target)',
+		);
+	}
+	for (const step of report.reconcile?.steps ?? []) {
+		const verdict =
+			step.error !== null
+				? `FAILED ${step.error}`
+				: `drift ${step.report?.drift ?? 0}, applied ${step.report?.applied ?? 0}`;
+		lines.push(
+			`reconcile ${step.name.padEnd(18)} ${step.apply ? 'APPLY  ' : 'DRY-RUN'} ${verdict}`,
+		);
+	}
+	if (report.reconcile !== null && report.reconcile.held.length > 0)
+		lines.push(
+			`HELD for your decision: ${report.reconcile.held.join(', ')} (bun scripts/reconcile.ts run <name> --apply)`,
+		);
+	if (report.reconcile !== null && report.reconcile.failed.length > 0)
+		lines.push(`reconcile steps that threw: ${report.reconcile.failed.join(', ')}`);
+	lines.push(`journal: ${report.journal_path}`);
+	// RCX-222: the documented order stops the watchdog TIMER too; a stopped timer stays
+	// off until the next boot, and without it a failed code update is never rolled back
+	lines.push(
+		`start the engine AND its watchdog timer again: systemctl start ${RESTART_UNITS.join(' ')} (a hand-made single-unit host: ${RESTART_UNITS.map((u) => u.replace('@<i>', '')).join(' ')})`,
+	);
+	if (report.maintenance_mode_stamped)
+		lines.push(
+			'maintenance mode is ON (ts_state.json) — lift it from the maintenance area once the report is read',
+		);
+	return lines;
+}
