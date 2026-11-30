@@ -562,7 +562,11 @@ already guarded by one fact, and deleting v1 deletes those branches.
   stale one; *Apply?* is skipped only when every runnable item was confirmed unchanged. `--yes`
   without a terminal never uses one. Cleared on convergence and by `--abort` (under the
   instance lock, before the journal is read; for an instance init never ran here, no lock and
-  nothing created; it says which runs' answers it removed, and nothing else is done); ignored, and said, when the identity (instance + site
+  nothing created; it says which runs' answers it removed, and nothing else is done). Through
+  `install.sh <i> -- --abort` the trampoline forgets them itself, before any source, kit,
+  rerun.env or Bun (C9 S3 F4: a failed first run has no rerun.env), under the instance's
+  install lock, with the same three answers (`forget_kept_answers`; gate:
+  `tests/init_install_sh.test.ts` *install.sh --abort*); ignored, and said, when the identity (instance + site
   domain) differs. This supersedes `answers_kept.ts`'s "never an answer that makes init act"
   for the non-converged window only. Gates: `tests/init_answers_pending.test.ts`, the
   `init_run` legs *a run that did not converge keeps …*.

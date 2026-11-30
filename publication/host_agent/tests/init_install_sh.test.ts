@@ -36,6 +36,7 @@ import {
   SOURCE_MANIFEST,
   STAGE_DIR_NAME,
 } from '../src/provision/init/constants';
+import { PENDING_ANSWERS_NAME } from '../src/provision/init/answers_pending';
 import { OS_SUPPORT } from '../src/provision/init/parse/os';
 import { installerFapolicydRules } from '../src/provision/fapolicyd_instance';
 import { FAPOLICYD_RULES_DIR, FAPOLICYD_RULES_PREFIX, judgeClosedRuntimeDir, renderFapolicydRules } from '../src/provision/fapolicyd_rules';
@@ -109,6 +110,7 @@ describe('install.sh constants equal the TS ones', () => {
     expect(shConst('EMPTY_BUNFIG_NAME')).toBe(EMPTY_BUNFIG_NAME);
     expect(shConst('STAGE_DIR_NAME')).toBe(STAGE_DIR_NAME);
     expect(shConst('RERUN_ENV_NAME')).toBe(RERUN_ENV_NAME);
+    expect(shConst('PENDING_ANSWERS_NAME')).toBe(PENDING_ANSWERS_NAME);
     expect(shConst('INVOCATION_NAME')).toBe(INVOCATION_NAME);
     expect(shConst('INSTALL_LOCK_NAME')).toBe(INSTALL_LOCK_NAME);
     expect(shConst('ENTRY_REL')).toBe('publication/host_agent/src/provision/cli.ts');
@@ -469,6 +471,96 @@ describe('install.sh invocation_text: the operator\'s command, one line a shell 
     const written = at('"$INVOCATION" >"$STAGE/$INVOCATION_NAME"');
     expect(written).toBeGreaterThan(at('mkdir -m 0700 "$STAGE"'));
     expect(written).toBeLessThan(at('exec env -i'));
+  });
+});
+
+/**
+ * C9 S3 F4: after a failed FIRST run (no rerun.env: init.keep_ref never ran) the documented
+ * `install.sh <instance> -- --abort` was refused ("no --source and no rerun.env"). Forgetting the
+ * kept answers never needs the source: install.sh does it itself, with no Bun, whatever the state.
+ */
+describe('install.sh --abort: forgets the kept answers with no source and no Bun', () => {
+  const base = scratchDir('dd_install_sh_abort', { realpath: true });
+  afterAll(() => rmSync(base, { recursive: true, force: true }));
+  let n = 0;
+  const T1 = '2026-11-29T09:00:00.000Z';
+  const T2 = '2026-11-30T12:00:00.000Z';
+  /** A state dir holding <body> as the kept answers (null: no file). */
+  const state = (body: string | null) => {
+    const dir = join(base, `s${n++}`);
+    mkdirSync(dir, { recursive: true });
+    if (body !== null) writeFileSync(join(dir, PENDING_ANSWERS_NAME), body, { mode: 0o600 });
+    return dir;
+  };
+  const tail = (dir: string) => `(removed ${join(dir, PENDING_ANSWERS_NAME)}): the next run asks every question again. --abort removed nothing else\n`;
+  const pending = (...ats: string[]) => JSON.stringify({ v: 1, identity: 'a'.repeat(64), decisions: [], values: [], confirmed: ats.map((at, i) => ({ id: `x.y${i}`, sha: 'b'.repeat(64), at })) });
+
+  test('the runs whose answers they were — each once, oldest first — then the file is gone', () => {
+    const dir = state(pending(T2, T1, T2));
+    const run = lib('forget_kept_answers', dir);
+    expect([run.code, run.err]).toEqual([0, '']);
+    expect(run.out).toBe(`install.sh: --abort forgot the answers kept from the runs of ${T1}, ${T2} ${tail(dir)}`);
+    expect(existsSync(join(dir, PENDING_ANSWERS_NAME))).toBe(false);
+    expect(readdirSync(dir)).toEqual([]); // nothing else touched, nothing created
+  });
+
+  test('one run; a file with no run time in it; each removed', () => {
+    const one = state(pending(T1, T1));
+    expect(lib('forget_kept_answers', one).out).toBe(`install.sh: --abort forgot the answers kept from the run of ${T1} ${tail(one)}`);
+    expect(existsSync(join(one, PENDING_ANSWERS_NAME))).toBe(false);
+    const none = state('not as init writes it\n');
+    expect(lib('forget_kept_answers', none).out).toBe(`install.sh: --abort forgot the kept answers (no run time in the file) ${tail(none)}`);
+    expect(existsSync(join(none, PENDING_ANSWERS_NAME))).toBe(false);
+  });
+
+  test('nothing kept — no file, or init never ran here (no state dir): said, nothing created', () => {
+    const said = 'install.sh: --abort: no answers were kept from an earlier run — nothing to forget, nothing removed\n';
+    const empty = state(null);
+    expect(lib('forget_kept_answers', empty)).toEqual({ code: 0, out: said, err: '' });
+    expect(readdirSync(empty)).toEqual([]);
+    const never = join(base, `never_${n++}`);
+    expect(lib('forget_kept_answers', never)).toEqual({ code: 0, out: said, err: '' });
+    expect(existsSync(never)).toBe(false);
+  });
+
+  test('not a regular file (a symlink, a directory): refused, nothing removed', () => {
+    const linked = state(null);
+    const target = join(base, `target_${n++}`);
+    writeFileSync(target, pending(T1));
+    symlinkSync(target, join(linked, PENDING_ANSWERS_NAME));
+    const refused = lib('forget_kept_answers', linked);
+    expect([refused.code, refused.out]).toEqual([3, '']);
+    expect(refused.err).toContain('is not a regular file');
+    expect(lstatSync(join(linked, PENDING_ANSWERS_NAME)).isSymbolicLink()).toBe(true);
+    expect(existsSync(target)).toBe(true);
+    const dirred = state(null);
+    mkdirSync(join(dirred, PENDING_ANSWERS_NAME));
+    expect(lib('forget_kept_answers', dirred).code).toBe(3);
+    expect(existsSync(join(dirred, PENDING_ANSWERS_NAME))).toBe(true);
+  });
+
+  test('--abort alone: no source/kit/draft flag, no other init flag', () => {
+    expect(lib('abort_alone', '', '--abort')).toEqual({ code: 0, out: '', err: '' });
+    for (const other of [['--abort', '--yes'], ['--resume', '--abort'], ['--abort', '--decide', 'a=b'], ['--abort', '--questions'], ['--abort', '--dry-run']]) {
+      const run = lib('abort_alone', '', ...other);
+      expect(run.code, other.join(' ')).toBe(3);
+      expect(run.err).toContain('it takes no other init flag');
+    }
+    const given = lib('abort_alone', '/home/op/dedalo', '--abort');
+    expect(given.code).toBe(3);
+    expect(given.err).toContain('it needs no --source, --kit, --draft');
+    expect(given.err).toContain('sh install.sh <instance> -- --abort');
+  });
+
+  // main runs only as root on Linux (refuse_host): where the branch stands in main is held here, the
+  // branch's behaviour by the legs above. Before ANY source, kit, rerun.env or draft check.
+  test("main takes --abort before anything about a source, rerun.env, a draft, the tools or Bun", () => {
+    const main = TEXT.slice(TEXT.indexOf('\nmain() {'));
+    const branch = main.indexOf('forget_kept_answers "$STATE"');
+    expect(branch).toBeGreaterThan(-1);
+    for (const later of ['$RERUN_ENV_NAME', 'first run: give the draft', 'FAMILY=$(family_of', '_tools=', 'resolve_sha256', 'rm -rf "$STAGE"', 'exec env -i'])
+      expect(main.indexOf(later), later).toBeGreaterThan(branch);
+    expect(main.slice(branch, branch + 60)).toContain('\n    exit 0');
   });
 });
 

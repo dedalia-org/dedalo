@@ -88,7 +88,9 @@ terminal (`--yes`) no kept answer is used: `--yes` still never answers a decisio
 
 The answers live in `/var/lib/dedalo_publication_host_init/museum_org/answers_pending.json`
 (root, `0600`). They are forgotten when the instance converges, and when you run
-`… install.sh museum_org -- --abort` to be asked everything again. Answers kept for another
+`sh install.sh museum_org -- --abort` to be asked everything again. `--abort` needs nothing
+else — no `--source`, `--kit` or `--draft`, even after a first run that failed — and says which
+runs' answers it removed. Answers kept for another
 instance or another domain are not used, and init says so.
 
 `install.sh` is the only way to start init. Before any of the agent's code runs it:
@@ -314,7 +316,7 @@ by id, in [troubleshooting](publication_host_troubleshooting.md#init-items).
 | `--questions` | list every question this host would be asked, in order, each with why it is asked and what each answer does; write nothing. It takes neither `--yes` nor `--resume` |
 | `--pair-name <name>` | the work system's name for this host (default: the instance) |
 | `--no-pair` | print the pairing commands instead of pairing |
-| `--abort` | forget the answers a run that did not finish kept ([below](#a-run-that-did-not-finish-keeps-your-answers)): the next run asks every question again. It changes nothing else, and takes none of `--yes`, `--resume`, `--decide`, `--dry-run`, `--questions` |
+| `--abort` | forget the answers a run that did not finish kept ([below](#a-run-that-did-not-finish-keeps-your-answers)): the next run asks every question again. It changes nothing else, needs no `--source`, `--kit` or `--draft`, and takes none of `--yes`, `--resume`, `--decide`, `--dry-run`, `--questions` |
 
 Pass them after `--`: `sh …/install.sh museum_org -- --dry-run`. `--declaration` is refused:
 init writes the declaration, you give it the draft.

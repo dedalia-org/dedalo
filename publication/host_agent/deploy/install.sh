@@ -81,6 +81,14 @@ INSTALL_LOCK_NAME=install.lock
 EL_MAJOR_FLOOR=9
 BUN_KERNEL_FLOOR=5.1
 RERUN_ENV_NAME=rerun.env
+# The answers a run that did not finish kept (init/answers_pending.ts PENDING_ANSWERS_NAME, gate-held
+# equal). `--abort` forgets them HERE, with no source and no Bun: forgetting kept answers never
+# needs the source (C9 S3 F4: after a failed FIRST run there is no rerun.env, and the documented
+# `install.sh <instance> -- --abort` was refused).
+PENDING_ANSWERS_NAME=answers_pending.json
+# A kept answer's time exactly as init writes it (toISOString; answers_pending.ts AT): one spelling,
+# so text order is time order.
+PENDING_AT_RE='[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z'
 INVOCATION_NAME=invocation
 INSTANCE_RE='^[a-z][a-z0-9_]{1,31}$'
 PIN_RE='^[0-9]+\.[0-9]+\.[0-9]+$'
@@ -600,6 +608,42 @@ invocation_text() {
   printf '\n'
 }
 
+# abort_alone <install flags given (concatenated)> <init flags…>: `--abort` does one thing — it
+# takes no source, kit, draft or Bun flag, and no other init flag (init's own rule: none of --yes,
+# --resume, --decide, --dry-run, --questions). Dies otherwise.
+abort_alone() {
+  _given=$1
+  shift
+  if [ "$#" != 1 ] || [ "$1" != --abort ]; then
+    die '--abort only forgets the kept answers; it takes no other init flag (none of --yes, --resume, --decide, --dry-run, --questions): sh install.sh <instance> -- --abort'
+  fi
+  [ -z "$_given" ] ||
+    die '--abort only forgets the kept answers: it needs no --source, --kit, --draft, --offline, --mirror or digest — sh install.sh <instance> -- --abort'
+}
+
+# forget_kept_answers <state dir>: `--abort` — removes <state dir>/PENDING_ANSWERS_NAME and says
+# exactly what it forgot (the runs whose answers they were, the file); nothing else is touched,
+# nothing created. A <state dir> that does not exist (init never ran here) is the same as no file.
+# main calls it as root, under the instance's install lock (every running init holds it).
+forget_kept_answers() {
+  _pending=$1/$PENDING_ANSWERS_NAME
+  if [ ! -e "$_pending" ] && [ ! -L "$_pending" ]; then
+    printf '%s\n' 'install.sh: --abort: no answers were kept from an earlier run — nothing to forget, nothing removed'
+    return 0
+  fi
+  if [ -L "$_pending" ] || [ ! -f "$_pending" ]; then
+    die "$_pending is not a regular file (init writes one): nothing was removed — look at it, then remove it by hand"
+  fi
+  _times=$(grep -Eo "\"at\":\"$PENDING_AT_RE\"" "$_pending" | sed 's/^"at":"//; s/"$//' | sort -u | paste -s -d, - | sed 's/,/, /g')
+  rm -f "$_pending" || die "cannot remove $_pending"
+  case $_times in
+    '') _whose='the kept answers (no run time in the file)' ;;
+    *', '*) _whose="the answers kept from the runs of $_times" ;;
+    *) _whose="the answers kept from the run of $_times" ;;
+  esac
+  printf 'install.sh: --abort forgot %s (removed %s): the next run asks every question again. --abort removed nothing else\n' "$_whose" "$_pending"
+}
+
 usage() {
   die 'usage: sh deploy/install.sh <instance> [--source <dir> | --kit <kit.tar.gz> [--kit-sha256 <sha256>]] [--draft <file>] [--offline <bun zip> [<SHASUMS256.txt>]] [--mirror <https base url>] [--source-digest <sha256>] [-- <init flags>]'
 }
@@ -641,6 +685,21 @@ main() {
   # what remains in "$@" are the operator's init flags; the hand-over flags are ours alone
   for _arg in "$@"; do
     case " $HANDOVER_FLAGS " in *" $_arg "*) die "$_arg is set by install.sh itself, not after --" ;; esac
+  done
+  # `--abort` before anything about a source or Bun: it forgets the kept answers in this shell,
+  # whatever the run state (a first run that failed has no rerun.env). Init never ran here: nothing
+  # is created. Otherwise under the instance's install lock, so never under a running init.
+  for _arg in "$@"; do
+    [ "$_arg" = --abort ] || continue
+    abort_alone "$SOURCE$KIT$KIT_SHA_GIVEN$DRAFT$OFFLINE$OFFLINE_SUMS$MIRROR$DIGEST_GIVEN" "$@"
+    STATE=$INIT_BASE/$INSTANCE
+    if [ -e "$STATE" ] || [ -L "$STATE" ]; then
+      command -v flock >/dev/null 2>&1 || die "missing 'flock': $(pkg_hint "$(family_of /etc/os-release)")"
+      root_dir "$STATE"
+      hold_install_lock "$STATE"
+    fi
+    forget_kept_answers "$STATE"
+    exit 0
   done
   if [ -n "$KIT" ]; then
     [ -z "$SOURCE" ] || die '--kit and --source are exclusive (the kit IS the source)'
