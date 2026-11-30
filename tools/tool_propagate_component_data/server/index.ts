@@ -234,8 +234,10 @@ const PROPAGATE_DOOR = 'tool_propagate_component_data.propagate';
  * The write door for ONE matched row (T2-S06): its grant, or the sentence the
  * run reports when the door REFUSES it (perm.* / a target that is not a record
  * address). Any other failure is no verdict on the row and propagates.
+ * Exported for its gate (test/unit/propagate_foreign_row_native.test.ts: a
+ * grammar refusal no search row can produce).
  */
-async function authorizeRow(
+export async function authorizeRow(
 	principal: Principal,
 	row: { section_tipo: string; section_id: number },
 	componentTipo: string,

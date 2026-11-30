@@ -42,3 +42,19 @@
   row reported, nothing written to it; exact-code mutant red).
 - **Gate reconciliation:** no fixture holds this write; no fixture change.
   `media_bind_extension_native` D move_file_to_dir expectation moved to `request.invalid_data`.
+
+## Addendum 2026-11-30 (W5 review 3 #2/#5/#9/#10) — the classifier and the propagate lines, gated
+
+- **No shape change.** The batch-door adoption above was gated for update_cache only.
+- **Gates now:** `record_door_classifier_census_native` — AST census over every
+  `authorizeRecordAccess` caller: an inline `perm.` / `request.invalid` code test outside an
+  `isRecordDoorRefusal` / `isMembershipRefusal` scope is red, beyond three named exemptions with
+  reasons (import_execute recordDoorRefusal — record-level; hierarchy_state
+  principalRootNameWriter + ensureRootTerm — single ontology-named target / create rule);
+  adopter floor; each of the 7 adopters' exact-code revert red. `propagate_foreign_row_native` —
+  tool_propagate_component_data errors[] lines pinned exactly: membership
+  `section_id <id>: '<tipo>' is not a component of section '<section>' (request.invalid_data)`,
+  scope `section_id <id>: out of the user scope`, grammar `invalid record address (<code>)`
+  (authorizeRow, exported for the gate); the run continues past each. Honest limit: the
+  membership sentence equals the door's publicMessage words today, so an echo mutant is
+  equivalent there.
