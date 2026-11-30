@@ -1,6 +1,6 @@
 /**
  * THE RECORD DOOR'S REFUSAL CLASSIFIER IS ONE — census (W5 review 3 #2/#9/#10,
- * review 4 #3/#4, review 5 #1/#3/#4).
+ * review 4 #3/#4, review 5 #1/#3/#4, review 6 #1/#2).
  *
  * write_door.ts `isRecordDoorRefusal` / `isMembershipRefusal` are THE classifiers
  * of a write-door refusal: a batch door (a sweep, an import, a revert, an
@@ -23,7 +23,8 @@
  * An inline door-code test is any of (a "code read" is `<x>.code`, or a local
  * bound from one — `const { code } = error`, `const code = error.code` — seen
  * through TS wrappers `as` / `!` / `satisfies` / `<T>` and on the left of
- * `??` / `||`):
+ * `??` / `||`; the code LITERAL — comparison operand, `case` test, `startsWith`
+ * argument — is seen through the same wrappers, `'perm.denied' as Code`):
  *   - `<code read> ===|!==|==|!= 'perm…' | 'request.invalid…'` (either side);
  *   - `<code read>.startsWith('perm…' | 'request…')`;
  *   - `switch (<code read>)` with a `case 'perm…' | 'request.invalid…'`;
@@ -224,6 +225,9 @@ function unwrap(node: unknown): unknown {
 	}
 }
 
+/** A string literal operand, seen through the same wrappers (`'perm.denied' as Code`). */
+const literalOf = (node: unknown): string | null => literalSpecifier(unwrap(node));
+
 function isMemberCodeRead(node: unknown): boolean {
 	const member = unwrap(node) as AstNode | undefined | null;
 	if (member?.type !== 'MemberExpression' && member?.type !== 'OptionalMemberExpression') {
@@ -267,20 +271,20 @@ function isInlineDoorCodeTest(node: AstNode, bindings: Bindings): boolean {
 		['===', '!==', '==', '!='].includes(node.operator as string)
 	) {
 		return (
-			(isCodeRead(node.left, bindings) && DOOR_FAMILY(literalSpecifier(node.right))) ||
-			(isCodeRead(node.right, bindings) && DOOR_FAMILY(literalSpecifier(node.left)))
+			(isCodeRead(node.left, bindings) && DOOR_FAMILY(literalOf(node.right))) ||
+			(isCodeRead(node.right, bindings) && DOOR_FAMILY(literalOf(node.left)))
 		);
 	}
 	if (node.type === 'SwitchStatement') {
 		return (
 			isCodeRead(node.discriminant, bindings) &&
-			(node.cases as AstNode[]).some((switchCase) => DOOR_FAMILY(literalSpecifier(switchCase.test)))
+			(node.cases as AstNode[]).some((switchCase) => DOOR_FAMILY(literalOf(switchCase.test)))
 		);
 	}
 	const { method, object } = methodOf(node);
 	const args = (node.arguments as unknown[] | undefined) ?? [];
 	if (method === 'startsWith') {
-		return isCodeRead(object, bindings) && DOOR_PREFIX(literalSpecifier(args[0]));
+		return isCodeRead(object, bindings) && DOOR_PREFIX(literalOf(args[0]));
 	}
 	if (method === 'includes' || method === 'has') return isCodeRead(args[0], bindings);
 	if (method === 'test' && object?.type === 'RegExpLiteral') {
@@ -458,6 +462,26 @@ async function aliasedDoor() {
 		`if (((error as any).code ?? '') === 'request.invalid') return 1;`,
 	),
 	orLeft: plant('orLeft', `switch ((error as any).code || '') { case 'perm.denied': return 1; }`),
+	satisfiesWrapped: plant(
+		'satisfiesWrapped',
+		`if (((error as any).code satisfies string) === 'perm.denied') return 1;`,
+	),
+	angleWrapped: plant(
+		'angleWrapped',
+		`if ((<string>(error as any).code) === 'request.invalid') return 1;`,
+	),
+	literalAs: plant(
+		'literalAs',
+		`if ((error as any).code === ('request.invalid' as string)) return 1;`,
+	),
+	caseAs: plant(
+		'caseAs',
+		`switch ((error as any).code) { case 'perm.denied' as string: return 1; default: throw error; }`,
+	),
+	startsWithAs: plant(
+		'startsWithAs',
+		`if ((error as any).code.startsWith('perm' as string)) return 1;`,
+	),
 	namespaceDoor: `import * as wd from '../security/write_door.ts';
 async function namespaceDoor() {
 	try { await wd.authorizeRecordAccess(); } catch (error) { if ((error as any).code === 'request.invalid') return 1; }
