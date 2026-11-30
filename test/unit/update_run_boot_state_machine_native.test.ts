@@ -29,6 +29,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BootSchemaVerdict } from '../../install/db/migrate.ts';
 import { anonymousHealthView, buildHealthPayload } from '../../src/core/api/health_payload.ts';
+import { runWithQueryTap } from '../../src/core/db/query_tap.ts';
 import {
 	type CodeUpdateSentinel,
 	confirmBootedCodeUpdate,
@@ -44,6 +45,7 @@ import {
 	confirmBootWhenReachable,
 	probeDatabaseForConfirmation,
 	readBootRun,
+	serverBootConfirmationPlan,
 	settleBootConfirmationWhenReachable,
 } from '../../src/core/update/run/boot.ts';
 import {
@@ -444,27 +446,128 @@ describe('RCX-153: the post-listen confirmation is retried until the database an
 		expect(run.confirms).toBe(0);
 	});
 
-	test('production default: the composition probes the suite database itself', async () => {
+	// W9 review3 #9: the DEFAULT probe is proven to ask the database — the
+	// composition runs inside a query tap (query_tap.ts, the suite posture arms it)
+	// and its ONE statement must come from probeDatabaseForConfirmation (the
+	// confirm seam touches no database). The expected counts are literals.
+	test('production default: the composition probes the suite database itself — one statement, from the probe', async () => {
 		let confirms = 0;
-		const outcome = await confirmBootWhenReachable(
+		const { result: outcome, report } = await runWithQueryTap('boot confirm default probe', () =>
+			confirmBootWhenReachable(
+				{
+					decision: bootRunDecision(false, null, OK_VERSION),
+					bootRun: null,
+					verdict: () => OK_VERDICT,
+					afterConfirmed: null,
+					stopping: () => false,
+				},
+				{
+					wait: async () => {
+						throw new Error('the suite database answers: no wait');
+					},
+					confirm: async () => {
+						confirms++;
+					},
+				},
+			),
+		);
+		expect(outcome).toBe('settled');
+		expect(confirms).toBe(1);
+		expect(report.count).toBe(1);
+		expect(report.callers[0]?.frames).toContain('probeDatabaseForConfirmation');
+	});
+
+	// W9 review3 #10: server.ts hands confirmBootWhenReachable the plan THIS
+	// builder makes — driven here with the server's own facts shape.
+	function serverPlan(facts: {
+		shutting: { value: boolean };
+		smokeBoot: boolean;
+		load: () =>
+			| Promise<never>
+			| Promise<{ triggerPublicationApiPush: (o: { smokeBoot: boolean }) => void }>;
+	}) {
+		return serverBootConfirmationPlan(
 			{
 				decision: bootRunDecision(false, null, OK_VERSION),
 				bootRun: null,
 				verdict: () => OK_VERDICT,
-				afterConfirmed: null,
-				stopping: () => false,
+				smokeBoot: facts.smokeBoot,
+				isShuttingDown: () => facts.shutting.value,
 			},
-			{
+			facts.load,
+		);
+	}
+
+	test("server.ts's plan: a confirmed boot runs the publication push, loaded only AFTER the flip, the smoke fact carried", async () => {
+		const loads: string[] = [];
+		const triggered: { smokeBoot: boolean }[] = [];
+		const plan = serverPlan({
+			shutting: { value: false },
+			smokeBoot: false,
+			load: async () => {
+				loads.push('loaded');
+				return { triggerPublicationApiPush: (options) => triggered.push(options) };
+			},
+		});
+		expect(loads).toEqual([]); // building the plan loads nothing
+		const order: string[] = [];
+		const outcome = await confirmBootWhenReachable(plan, {
+			probe: async () => true,
+			// the production confirm runs the hook after the sentinel reads confirmed
+			confirm: async (hook) => {
+				order.push('flipped');
+				hook?.();
+			},
+		});
+		await Bun.sleep(0);
+		expect(outcome).toBe('settled');
+		expect(order).toEqual(['flipped']);
+		expect(loads).toEqual(['loaded']);
+		expect(triggered).toEqual([{ smokeBoot: false }]);
+	});
+
+	test("server.ts's plan: a push module that fails to load is logged, never thrown", async () => {
+		const error = spyOn(console, 'error').mockImplementation(() => {});
+		try {
+			const plan = serverPlan({
+				shutting: { value: false },
+				smokeBoot: false,
+				load: () => Promise.reject(new Error('module failed to load')),
+			});
+			expect(plan.afterConfirmed).not.toBeNull();
+			plan.afterConfirmed?.();
+			await Bun.sleep(0);
+			expect(String(error.mock.calls[0]?.[0])).toContain('post-confirm trigger failed to load');
+		} finally {
+			error.mockRestore();
+		}
+	});
+
+	test("server.ts's plan: the shutdown flag ends the retrying — read live, never captured", async () => {
+		const shutting = { value: false };
+		const plan = serverPlan({
+			shutting,
+			smokeBoot: false,
+			load: () => Promise.reject(new Error('never loaded: nothing confirms')),
+		});
+		let confirms = 0;
+		const warn = spyOn(console, 'warn').mockImplementation(() => {});
+		try {
+			const outcome = await confirmBootWhenReachable(plan, {
+				probe: async () => false,
 				wait: async () => {
-					throw new Error('the suite database answers: no wait');
+					if (shutting.value) throw new Error('retried past the shutdown');
+					shutting.value = true;
 				},
 				confirm: async () => {
 					confirms++;
 				},
-			},
-		);
-		expect(outcome).toBe('settled');
-		expect(confirms).toBe(bootRunDecision(false, null, OK_VERSION).confirmSentinel ? 1 : 0);
+			});
+			expect(outcome).toBe('stopped');
+			expect(confirms).toBe(0);
+		} finally {
+			warn.mockRestore();
+		}
 	});
 });
 

@@ -127,7 +127,11 @@ import { DEDALO_ENGINE_VERSION, RELEASE_IDENTITY } from './core/update/build_sta
 import { ensureCodeFilesDirAtBoot } from './core/update/code_files_dir.ts';
 import { CODE_RELEASE_URL_PREFIX, serveCodeReleaseRequest } from './core/update/code_serving.ts';
 import { INSTALLED_DIGEST } from './core/update/install_stamp.ts';
-import { confirmBootWhenReachable, runBootSchemaPreamble } from './core/update/run/boot.ts';
+import {
+	confirmBootWhenReachable,
+	runBootSchemaPreamble,
+	serverBootConfirmationPlan,
+} from './core/update/run/boot.ts';
 import { productionBootSchemaSeams } from './core/update/run/boot_schema_seams.ts';
 
 /**
@@ -2545,23 +2549,9 @@ export async function startServer() {
 	// sentinel to 'confirmed' so the supervisor-side rollback stands down.
 	// Skipped in a smoke boot (the quarantine must never confirm an update it is merely rehearsing).
 	if (!smokeBoot) {
-		// PUBLICATION API LOCKSTEP (PUBLICATION_HOST_SPEC §3, phase 4): once THIS tree
-		// is confirmed, push its verified API releases to every paired publication
-		// host — detached, never throwing. Dynamic (CONVENTIONS §2 rationale 3: a
-		// cold path, once per confirmed boot). The module is loaded INSIDE the hook,
-		// AFTER the flip: a publication-host module that fails to load is logged and
-		// can never veto the confirmation (an unconfirmed sentinel makes the
-		// supervisor roll back a healthy update). The trigger re-checks the smoke
-		// flag itself: this block's guard is the first line of defence, not the only one.
-		const afterConfirmed = () => {
-			void import('./core/publication_host/api_reconcile.ts')
-				.then(({ triggerPublicationApiPush }) => {
-					triggerPublicationApiPush({ smokeBoot });
-				})
-				.catch((error) =>
-					console.error('[publication_apis] post-confirm trigger failed to load:', error),
-				);
-		};
+		// The plan (run/boot.ts serverBootConfirmationPlan) carries the confirmed
+		// boot's hook — the PUBLICATION API LOCKSTEP push, loaded after the flip —
+		// and this process's shutdown flag; the gate drives the same builder.
 		// run/boot.ts confirmBootWhenReachable follows the decision: a run in
 		// flight drives the rest itself (phases → verify → confirm, same hook);
 		// no run → the direct sentinel confirm with the migration verdict (a
@@ -2569,13 +2559,15 @@ export async function startServer() {
 		// run → loudly, a pending sentinel only (a code restore's), never a
 		// needs_restore one until a human closes it (RCD-11). RETRIED until the
 		// database answers (RCX-153), never a single ping.
-		void confirmBootWhenReachable({
-			decision: bootDecision,
-			bootRun,
-			verdict: bootSchemaVerdict,
-			afterConfirmed,
-			stopping: () => shuttingDown,
-		});
+		void confirmBootWhenReachable(
+			serverBootConfirmationPlan({
+				decision: bootDecision,
+				bootRun,
+				verdict: bootSchemaVerdict,
+				smokeBoot,
+				isShuttingDown: () => shuttingDown,
+			}),
+		);
 	}
 
 	// Optional TCP dev listener (browsers cannot reach a unix socket directly;

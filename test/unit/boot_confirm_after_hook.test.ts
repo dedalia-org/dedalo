@@ -101,44 +101,29 @@ describe('confirmBootedCodeUpdate afterConfirmed hook', () => {
 });
 
 describe('server.ts wiring', () => {
-	test('the confirm block passes the trigger with the boot facts, inside the smoke-boot guard', () => {
+	// The hook and the stopping flag are BUILT in run/boot.ts
+	// serverBootConfirmationPlan and DRIVEN by update_run_boot_state_machine_native
+	// (W9 review3 #10). What only server.ts can bind — its own shutdown flag and
+	// smoke fact, handed to that builder inside the smoke-boot guard — is parsed
+	// here: the arguments, not a statement's spelling elsewhere.
+	test('the confirm block hands the builder its shutdown flag and smoke fact, inside the smoke-boot guard', () => {
 		const source = stripComments(
 			readFileSync(join(import.meta.dir, '..', '..', 'src', 'server.ts'), 'utf8'),
 		);
-		const call = source.indexOf('triggerPublicationApiPush({ smokeBoot })');
+		const call = source.indexOf('confirmBootWhenReachable(');
 		expect(call).toBeGreaterThan(-1);
-		// whitespace-insensitive: the formatter wraps this long dynamic import
-		expect(source).toMatch(/import\(\s*'\.\/core\/publication_host\/api_reconcile\.ts'\s*\)/);
-		// No install-mode guard any more: a box that is not installed never reaches
-		// this block — it refuses to start (boot_refusal.ts; held by
-		// no_install_surface_tripwire), so smoke boot is the only skip.
+		expect(source.indexOf('confirmBootWhenReachable(', call + 1)).toBe(-1);
+		// No install-mode guard: a box that is not installed refuses to start
+		// (boot_refusal.ts; no_install_surface_tripwire), so smoke boot is the only skip.
 		const guard = source.lastIndexOf('if (!smokeBoot) {', call);
-		// RCD-11: one call settles the boot's confirmation (run/boot.ts
-		// confirmBootWhenReachable — its composition is DRIVEN by
-		// update_run_boot_state_machine_native, W9 review S3-9) — handed the ONE
-		// hook, after the hook is built.
-		const settle = source.indexOf('confirmBootWhenReachable(', call);
 		expect(guard).toBeGreaterThan(-1);
-		expect(settle).toBeGreaterThan(call);
-		// the direct confirm and the resume live in boot.ts only (no second path here)
+		const args = source.slice(call, source.indexOf('});', call));
+		expect(args).toMatch(/^confirmBootWhenReachable\(\s*serverBootConfirmationPlan\(\{/);
+		expect(args).toMatch(/\bisShuttingDown:\s*\(\)\s*=>\s*shuttingDown\s*,/);
+		expect(args).toMatch(/\bsmokeBoot\s*,/);
+		expect(args).toMatch(/\bverdict:\s*bootSchemaVerdict\s*,/);
+		// the direct confirm, the resume and the publication push live in boot.ts only
 		expect(source).not.toMatch(/confirmBootedCodeUpdate\(|resumeBootRun\(/);
-	});
-
-	test('the publication-host module loads INSIDE the hook, its failure caught — one import only', () => {
-		const source = stripComments(
-			readFileSync(join(import.meta.dir, '..', '..', 'src', 'server.ts'), 'utf8'),
-		);
-		const hook = source.indexOf('const afterConfirmed = () => {');
-		const lockstepImport = source.search(
-			/import\(\s*'\.\/core\/publication_host\/api_reconcile\.ts'\s*\)/,
-		);
-		const call = source.indexOf('triggerPublicationApiPush({ smokeBoot })');
-		expect(hook).toBeGreaterThan(-1);
-		// a load at module scope would run before the flip; inside the hook it runs after it
-		expect(lockstepImport).toBeGreaterThan(hook);
-		expect(call).toBeGreaterThan(lockstepImport);
-		expect(source.match(/publication_host\/api_reconcile\.ts/g)?.length).toBe(1);
-		const tail = source.slice(call, call + 400);
-		expect(tail).toMatch(/\.catch\(/);
+		expect(source).not.toContain('publication_host/api_reconcile.ts');
 	});
 });

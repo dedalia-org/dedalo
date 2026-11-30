@@ -361,6 +361,60 @@ export interface BootConfirmationPlan {
 	stopping: () => boolean;
 }
 
+/** What server.ts knows at listen time — the facts its post-listen plan is built from. */
+export interface ServerBootFacts {
+	decision: BootRunDecision;
+	bootRun: BootRun | null;
+	verdict: () => BootSchemaVerdict | null;
+	/** A smoke boot never reaches here (server.ts guard); the push re-checks it anyway. */
+	smokeBoot: boolean;
+	/** server.ts's shutdown flag, read live. */
+	isShuttingDown: () => boolean;
+}
+
+/** The publication-host push module, loaded on demand (seam: a gate observes the load). */
+export type PublicationPushLoader = () => Promise<{
+	triggerPublicationApiPush: (options: { smokeBoot: boolean }) => void;
+}>;
+
+const loadPublicationPush: PublicationPushLoader = () =>
+	import('../../publication_host/api_reconcile.ts');
+
+/**
+ * THE PLAN server.ts hands confirmBootWhenReachable (W9 review3 #10: built here,
+ * so the state-machine gate drives the SAME hook and stopping flag the server
+ * passes, never a closure the gate invents).
+ *
+ * PUBLICATION API LOCKSTEP (PUBLICATION_HOST_SPEC §3, phase 4): once THIS tree is
+ * confirmed, its verified API releases are pushed to every paired publication
+ * host — detached, never throwing. The module is loaded INSIDE the hook, AFTER
+ * the flip (CONVENTIONS §2 rationale 3: a cold path, once per confirmed boot): a
+ * publication-host module that fails to load is logged and can never veto the
+ * confirmation (an unconfirmed sentinel makes the supervisor roll back a
+ * healthy update). The trigger re-checks the smoke flag itself.
+ */
+export function serverBootConfirmationPlan(
+	facts: ServerBootFacts,
+	load: PublicationPushLoader = loadPublicationPush,
+): BootConfirmationPlan {
+	const afterConfirmed = () => {
+		void load()
+			.then(({ triggerPublicationApiPush }) => {
+				triggerPublicationApiPush({ smokeBoot: facts.smokeBoot });
+			})
+			.catch((error) =>
+				console.error('[publication_apis] post-confirm trigger failed to load:', error),
+			);
+	};
+	return {
+		decision: facts.decision,
+		bootRun: facts.bootRun,
+		verdict: facts.verdict,
+		afterConfirmed,
+		stopping: facts.isShuttingDown,
+	};
+}
+
 /** Test seams of the post-listen composition; production leaves them all unset. */
 export interface BootConfirmationSeams {
 	probe?: () => Promise<boolean>;
