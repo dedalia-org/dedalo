@@ -17,7 +17,7 @@
  */
 import { join } from 'node:path';
 import type { AgentLayout } from '../layout';
-import type { Artifact, RenderFacts, Renderer } from './types';
+import type { Artifact, Renderer, RenderFacts } from './types';
 import { artifact } from './types';
 
 /** The live host map below HOST_NGINX_MAP_DIR (src/rules/host_map.ts HOST_MAP_FILE). */

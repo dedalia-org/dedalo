@@ -17,8 +17,8 @@
 
 import { basename } from 'node:path';
 import type { AgentLayout } from '../layout';
-import { WEB_CONFIGTEST_CANDIDATES, isConfigtestBinary } from '../layout';
-import type { Artifact, RenderFacts, Renderer } from './types';
+import { isConfigtestBinary, WEB_CONFIGTEST_CANDIDATES } from '../layout';
+import type { Artifact, Renderer, RenderFacts } from './types';
 import { artifact } from './types';
 
 export function sudoersAlias(instance: string): string {

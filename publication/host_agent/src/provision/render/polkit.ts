@@ -19,7 +19,7 @@
 import { basename } from 'node:path';
 import type { AgentLayout } from '../layout';
 import { HOST_MAP_UNIT, V2_SCRATCH_TEMPLATE_SUFFIX } from '../layout';
-import type { Artifact, RenderFacts, Renderer } from './types';
+import type { Artifact, Renderer, RenderFacts } from './types';
 import { artifact } from './types';
 
 export const POLKIT_COMMENT_PREFIX = '//';

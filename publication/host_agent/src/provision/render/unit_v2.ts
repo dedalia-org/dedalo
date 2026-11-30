@@ -41,9 +41,9 @@ import { join } from 'node:path';
 import type { AgentLayout } from '../layout';
 import { HOME_TREES } from '../layout';
 import { checkDirectives } from './systemd_floors';
-import { v2MountPath } from './web_include';
-import type { Artifact, RenderFacts, Renderer, UnitGroups } from './types';
+import type { Artifact, Renderer, RenderFacts, UnitGroups } from './types';
 import { artifact } from './types';
+import { v2MountPath } from './web_include';
 
 /** v2's entry point, relative to the release root (publication/server_api/v2/package.json). */
 export const V2_ENTRY = 'src/index.ts';

@@ -10,7 +10,7 @@
 import { isAbsolute } from 'node:path';
 import { HOST_STAMP_INSTANCE, HOST_WIDE_KINDS, stamp } from '../hash';
 import type { AgentLayout, ModeKey, WebServer } from '../layout';
-import { MODES, groupName, ownerName } from '../layout';
+import { groupName, MODES, ownerName } from '../layout';
 
 /** Every kind a renderer produces, one renderer per kind (census both ways in plan.ts RENDERERS). */
 export const ARTIFACT_KINDS = [

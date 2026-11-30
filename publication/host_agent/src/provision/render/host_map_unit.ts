@@ -18,12 +18,12 @@
  * On an nginx `conf_d` host only. PURE, ZERO-DEPENDENCY.
  */
 import { dirname, join } from 'node:path';
+import { MAP_RENDERER_BUN, MAP_RENDERER_BUNFIG, MAP_RENDERER_ENTRY } from '../host_map_renderer';
 import { BUN_CONFIG_FLAG_PREFIX } from '../init/constants';
 import type { AgentLayout } from '../layout';
 import { HOST_MAP_UNIT } from '../layout';
-import { MAP_RENDERER_BUN, MAP_RENDERER_BUNFIG, MAP_RENDERER_ENTRY } from '../host_map_renderer';
 import { checkDirectives } from './systemd_floors';
-import type { Artifact, RenderFacts, Renderer } from './types';
+import type { Artifact, Renderer, RenderFacts } from './types';
 import { artifact } from './types';
 
 /** The unit file's path: beside the instance's own units (paths.unit_dir). */

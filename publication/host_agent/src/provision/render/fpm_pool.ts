@@ -20,7 +20,7 @@
  */
 import type { AgentLayout } from '../layout';
 import { ABSOLUTE_PATH_PATTERN, UNIX_NAME_PATTERN } from '../layout';
-import type { Artifact, RenderFacts, Renderer } from './types';
+import type { Artifact, Renderer, RenderFacts } from './types';
 import { artifact } from './types';
 
 /** FPM's own name grammar for the section header we render (`dedalo_<instance>_v1`). */

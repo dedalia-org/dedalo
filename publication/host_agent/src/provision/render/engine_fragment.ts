@@ -20,7 +20,7 @@
 
 import { instanceFingerprint, PAIRING_FINGERPRINT_PREFIX } from '../../security/pairing';
 import type { AgentLayout } from '../layout';
-import type { Artifact, RenderFacts, Renderer } from './types';
+import type { Artifact, Renderer, RenderFacts } from './types';
 import { artifact } from './types';
 
 export const ENGINE_KEYS = Object.freeze({

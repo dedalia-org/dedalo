@@ -25,7 +25,7 @@ import { join } from 'node:path';
 import type { AgentLayout } from '../layout';
 import { FAPOLICYD_TRUST_DIR, FAPOLICYD_UNIT } from '../layout';
 import { checkDirectives } from './systemd_floors';
-import type { Artifact, RenderFacts, Renderer } from './types';
+import type { Artifact, Renderer, RenderFacts } from './types';
 import { artifact } from './types';
 
 /** The trust program, below agent_dir. */

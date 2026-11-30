@@ -115,7 +115,7 @@ const DOMAIN = 'example.org';
 
 /** What a working v2 answers for each address (status, content type), by path. */
 function working(request: PublicProbeRequest): string {
-	const type = request.path.endsWith('/health')
+	const type = /\/(health|json\/tables_info)$/.test(request.path)
 		? 'application/json'
 		: request.path.endsWith('.css')
 			? 'text/css'

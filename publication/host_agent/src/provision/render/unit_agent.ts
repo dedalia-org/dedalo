@@ -56,7 +56,7 @@ import { dirname, join } from 'node:path';
 import type { AgentLayout } from '../layout';
 import { PUBHOST_GROUP, SERVICE_TOKEN_CREDENTIAL } from '../layout';
 import { checkDirectives } from './systemd_floors';
-import type { Artifact, RenderFacts, Renderer, UnitGroups } from './types';
+import type { Artifact, Renderer, RenderFacts, UnitGroups } from './types';
 import { artifact } from './types';
 
 /** systemd.exec(5): each of these turns NoNewPrivileges= on for a non-root User=. */

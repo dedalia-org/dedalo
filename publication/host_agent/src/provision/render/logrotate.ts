@@ -32,7 +32,7 @@ import { posix } from 'node:path';
 import type { AgentLayout } from '../layout';
 import { ABSOLUTE_PATH_PATTERN, UNIX_NAME_PATTERN } from '../layout';
 import { isHomeLayout } from '../selinux';
-import type { Artifact, RenderFacts, Renderer } from './types';
+import type { Artifact, Renderer, RenderFacts } from './types';
 import { artifact } from './types';
 
 /** A systemd unit name as the declaration admits it (web.unit), with no `.service`. */
