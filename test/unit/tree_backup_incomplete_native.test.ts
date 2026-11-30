@@ -91,34 +91,52 @@ describe('the tree backup keeps one failed tree at most (RCX-247)', () => {
 		writeFileSync(
 			join(blockShim, 'rsync'),
 			`#!/bin/sh\nlast=$(eval echo \\\${$#})\nmkdir -p "$last" && echo live >"$last/in_progress.txt"\n` +
-				`while [ ! -e '${release}' ]; do sleep 0.1; done\nexec '${REAL_RSYNC}' "$@"\n`,
+				// own deadline (~20 s): an orphan can never outlive the suite
+				`n=0\nwhile [ ! -e '${release}' ]; do n=$((n+1)); [ "$n" -gt 200 ] && exit 1; sleep 0.1; done\n` +
+				`exec '${REAL_RSYNC}' "$@"\n`,
 		);
 		chmodSync(join(blockShim, 'rsync'), 0o755);
 		Bun.sleepSync(1100);
 		const first = spawn('sh', [SCRIPT, '--source', source, '--dest', dest], {
 			env: { ...process.env, PATH: `${blockShim}:${process.env.PATH ?? ''}` },
 			stdio: 'ignore',
+			// own process group: the finally kills the shim with its parent
+			detached: true,
 		});
 		const firstExit = new Promise<number>((resolve) =>
 			first.on('exit', (code) => resolve(code ?? -1)),
 		);
-		const deadline = Date.now() + 10_000;
-		let live: string | undefined;
-		while (live === undefined && Date.now() < deadline) {
-			live = incomplete().find((name) => existsSync(join(dest, name, 'in_progress.txt')));
-			if (live === undefined) await Bun.sleep(50);
+		try {
+			const deadline = Date.now() + 10_000;
+			let live: string | undefined;
+			while (live === undefined && Date.now() < deadline) {
+				live = incomplete().find((name) => existsSync(join(dest, name, 'in_progress.txt')));
+				if (live === undefined) await Bun.sleep(50);
+			}
+			expect(live).toBeDefined();
+			const before = generations();
+			// the second run (rsync would succeed for it) must refuse and touch nothing
+			expect(run(false)).not.toBe(0);
+			expect(existsSync(join(dest, live as string, 'in_progress.txt'))).toBe(true);
+			expect(generations()).toEqual(before);
+			writeFileSync(release, '');
+			expect(await firstExit).toBe(0);
+			const promoted = generations().filter((name) => !before.includes(name));
+			expect(promoted).toHaveLength(1);
+			expect(readFileSync(join(dest, promoted[0] as string, 'a.txt'), 'utf8')).toBe('a');
+			expect(incomplete()).toEqual([]);
+		} finally {
+			// #7: the release and the kill run on the red path too — a blocked
+			// first run must never outlive this test (it holds the dest lock)
+			writeFileSync(release, '');
+			if (first.exitCode === null && first.signalCode === null) {
+				try {
+					process.kill(-(first.pid as number), 'SIGKILL');
+				} catch {
+					first.kill('SIGKILL');
+				}
+			}
+			await firstExit;
 		}
-		expect(live).toBeDefined();
-		const before = generations();
-		// the second run (rsync would succeed for it) must refuse and touch nothing
-		expect(run(false)).not.toBe(0);
-		expect(existsSync(join(dest, live as string, 'in_progress.txt'))).toBe(true);
-		expect(generations()).toEqual(before);
-		writeFileSync(release, '');
-		expect(await firstExit).toBe(0);
-		const promoted = generations().filter((name) => !before.includes(name));
-		expect(promoted).toHaveLength(1);
-		expect(readFileSync(join(dest, promoted[0] as string, 'a.txt'), 'utf8')).toBe('a');
-		expect(incomplete()).toEqual([]);
 	}, 30_000);
 });
