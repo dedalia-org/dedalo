@@ -114,15 +114,12 @@ describe('server.ts wiring', () => {
 		// no_install_surface_tripwire), so smoke boot is the only skip.
 		const guard = source.lastIndexOf('if (!smokeBoot) {', call);
 		// RCD-11: one call settles the boot's confirmation (run/boot.ts
-		// settleBootConfirmation: resume / direct confirm / neither while a
-		// NEEDS_DB_RESTORE run is unclosed) — handed the ONE hook, the decision,
-		// the boot's run and the migration verdict, after the hook is built.
-		const settle = source.indexOf('settleBootConfirmation(', call);
+		// confirmBootWhenReachable — its composition is DRIVEN by
+		// update_run_boot_state_machine_native, W9 review S3-9) — handed the ONE
+		// hook, after the hook is built.
+		const settle = source.indexOf('confirmBootWhenReachable(', call);
 		expect(guard).toBeGreaterThan(-1);
 		expect(settle).toBeGreaterThan(call);
-		expect(source).toMatch(
-			/settleBootConfirmation\(\s*bootDecision,\s*bootRun,\s*bootSchemaVerdict\(\),\s*afterConfirmed,/,
-		);
 		// the direct confirm and the resume live in boot.ts only (no second path here)
 		expect(source).not.toMatch(/confirmBootedCodeUpdate\(|resumeBootRun\(/);
 	});

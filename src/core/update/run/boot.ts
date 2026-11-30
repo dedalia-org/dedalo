@@ -270,6 +270,56 @@ export async function settleBootConfirmationWhenReachable(options: {
 	return 'stopped';
 }
 
+/** What the boot decided before listen (readBootRun → bootRunDecision), carried to post-listen. */
+export interface BootConfirmationPlan {
+	decision: BootRunDecision;
+	bootRun: BootRun | null;
+	/** Read at settle time: the boot schema verdict recorded before listen. */
+	verdict: () => BootSchemaVerdict | null;
+	/** What a confirmed boot runs (server.ts: the Publication API push). */
+	afterConfirmed: (() => void) | null;
+	/** server.ts: true once shutdownGracefully started — ends the retrying AND the resumed run's phases. */
+	stopping: () => boolean;
+}
+
+/** Test seams of the post-listen composition; production leaves them all unset. */
+export interface BootConfirmationSeams {
+	probe?: () => Promise<boolean>;
+	wait?: (ms: number) => Promise<void>;
+	confirm?: Parameters<typeof settleBootConfirmation>[5];
+	resume?: (afterConfirmed: (() => void) | null, stopping: () => boolean) => Promise<void>;
+}
+
+/**
+ * POST-LISTEN, THE WHOLE COMPOSITION (W9 review S3-9): server.ts hands only its
+ * closures; the boot state-machine gate drives this same function. The database
+ * is probed (its own uncached `SELECT 1`) until it answers or `stopping` flips;
+ * then the decision is settled — a run in flight resumed with the same
+ * `stopping`, else the sentinel confirmed with the verdict read NOW.
+ */
+export function confirmBootWhenReachable(
+	plan: BootConfirmationPlan,
+	seams: BootConfirmationSeams = {},
+): Promise<'settled' | 'stopped'> {
+	const resume = seams.resume ?? resumeBootRun;
+	return settleBootConfirmationWhenReachable({
+		probe: seams.probe ?? (() => probeDatabaseForConfirmation()),
+		settle: () =>
+			plan.decision.resumeRun
+				? resume(plan.afterConfirmed, plan.stopping)
+				: settleBootConfirmation(
+						plan.decision,
+						plan.bootRun,
+						plan.verdict(),
+						plan.afterConfirmed,
+						plan.stopping,
+						seams.confirm,
+					),
+		stopping: plan.stopping,
+		wait: seams.wait,
+	});
+}
+
 /** RCD-11: the boot never confirms a needs_restore sentinel — a human closes the restore first. */
 function reportRestorePending(journal: RunJournal): void {
 	console.error(

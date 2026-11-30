@@ -136,13 +136,7 @@ import { DEDALO_ENGINE_VERSION, RELEASE_IDENTITY } from './core/update/build_sta
 import { ensureCodeFilesDirAtBoot } from './core/update/code_files_dir.ts';
 import { CODE_RELEASE_URL_PREFIX, serveCodeReleaseRequest } from './core/update/code_serving.ts';
 import { INSTALLED_DIGEST } from './core/update/install_stamp.ts';
-import {
-	bootRunDecision,
-	probeDatabaseForConfirmation,
-	readBootRun,
-	settleBootConfirmation,
-	settleBootConfirmationWhenReachable,
-} from './core/update/run/boot.ts';
+import { bootRunDecision, confirmBootWhenReachable, readBootRun } from './core/update/run/boot.ts';
 import { runFactsOf } from './core/update/run/production.ts';
 
 /**
@@ -2634,23 +2628,18 @@ export async function startServer() {
 					console.error('[publication_apis] post-confirm trigger failed to load:', error),
 				);
 		};
-		// run/boot.ts settleBootConfirmation follows the decision: a run in
+		// run/boot.ts confirmBootWhenReachable follows the decision: a run in
 		// flight drives the rest itself (phases → verify → confirm, same hook);
 		// no run → the direct sentinel confirm with the migration verdict (a
 		// failed run is never confirmed, U-01); an unclosed NEEDS_DB_RESTORE
 		// run → loudly, a pending sentinel only (a code restore's), never a
 		// needs_restore one until a human closes it (RCD-11). RETRIED until the
 		// database answers (RCX-153), never a single ping.
-		void settleBootConfirmationWhenReachable({
-			probe: () => probeDatabaseForConfirmation(),
-			settle: () =>
-				settleBootConfirmation(
-					bootDecision,
-					bootRun,
-					bootSchemaVerdict(),
-					afterConfirmed,
-					() => shuttingDown,
-				),
+		void confirmBootWhenReachable({
+			decision: bootDecision,
+			bootRun,
+			verdict: bootSchemaVerdict,
+			afterConfirmed,
 			stopping: () => shuttingDown,
 		});
 	}

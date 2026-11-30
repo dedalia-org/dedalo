@@ -2,8 +2,9 @@
  * THE BOOT × RUN-JOURNAL STATE MACHINE (W9: RCX-152) — every RunState of the
  * newest journal × which tree boots (the run's target, or another) × whether a
  * human closed the run, driven through the SAME composition server.ts runs:
- * readBootRun → bootRunDecision → settleBootConfirmation (real
- * confirmBootedCodeUpdate over a scratch sentinel) → runFactsOf → /health.
+ * readBootRun → bootRunDecision → confirmBootWhenReachable (the post-listen
+ * composition server.ts calls with its closures; real confirmBootedCodeUpdate
+ * over a scratch sentinel) → runFactsOf → /health.
  *
  * Properties (each asserted over the whole product, not a sample):
  *  P1 a boot NEVER confirms the sentinel while the newest run ended
@@ -40,9 +41,9 @@ import {
 	type BootedTree,
 	bootConfirmRetryDelay,
 	bootRunDecision,
+	confirmBootWhenReachable,
 	probeDatabaseForConfirmation,
 	readBootRun,
-	settleBootConfirmation,
 	settleBootConfirmationWhenReachable,
 } from '../../src/core/update/run/boot.ts';
 import {
@@ -152,6 +153,7 @@ interface BootOutcome {
 	decision: ReturnType<typeof bootRunDecision>;
 	sentinel: string;
 	hookCalls: number;
+	resumes: number;
 	healthRed: boolean;
 }
 
@@ -166,18 +168,23 @@ async function boot(journals: RunJournal[], booted: BootedTree): Promise<BootOut
 		const run = await readBootRun(root, booted);
 		const decision = bootRunDecision(false, run, OK_VERSION);
 		let hookCalls = 0;
-		// A run in flight would be RESUMED (resumeBootRun drives the real executor):
-		// the decision is the property there, not a production resume over scratch.
-		if (!decision.resumeRun) {
-			await settleBootConfirmation(
+		let resumes = 0;
+		// THE production post-listen composition (server.ts hands it only its
+		// closures). A run in flight is RESUMED through the seam: the decision and
+		// the hand-off are the property there, not a production resume over scratch.
+		const outcome = await confirmBootWhenReachable(
+			{
 				decision,
-				run,
-				OK_VERDICT,
-				() => {
+				bootRun: run,
+				verdict: () => OK_VERDICT,
+				afterConfirmed: () => {
 					hookCalls++;
 				},
-				() => false,
-				(hook, verdict, needsRestore) =>
+				stopping: () => false,
+			},
+			{
+				probe: async () => true,
+				confirm: (hook, verdict, needsRestore) =>
 					confirmBootedCodeUpdate(
 						sentinelPath,
 						booted.release,
@@ -186,8 +193,12 @@ async function boot(journals: RunJournal[], booted: BootedTree): Promise<BootOut
 						verdict,
 						needsRestore,
 					),
-			);
-		}
+				resume: async () => {
+					resumes++;
+				},
+			},
+		);
+		expect(outcome).toBe('settled');
 		const facts = run === null ? null : runFactsOf(run.journal);
 		const health = buildHealthPayload({
 			dbOk: true,
@@ -208,6 +219,7 @@ async function boot(journals: RunJournal[], booted: BootedTree): Promise<BootOut
 			decision,
 			sentinel: (JSON.parse(readFileSync(sentinelPath, 'utf8')) as CodeUpdateSentinel).status,
 			hookCalls,
+			resumes,
 			healthRed: health.result === 'error',
 		};
 	} finally {
@@ -240,11 +252,13 @@ describe('boot × run-journal state machine', () => {
 				const outcome = await boot([runAt(state)], booted);
 				const label = `${state} on ${booted === TARGET ? 'target' : 'previous'}`;
 				if (!isTerminal(state)) {
-					expect({ label, claimed: outcome.claimed, resume: outcome.decision.resumeRun }).toEqual({
+					expect({
 						label,
-						claimed: true,
-						resume: true,
-					});
+						claimed: outcome.claimed,
+						resume: outcome.decision.resumeRun,
+						resumed: outcome.resumes,
+						sentinel: outcome.sentinel,
+					}).toEqual({ label, claimed: true, resume: true, resumed: 1, sentinel: 'pending' });
 					continue;
 				}
 				const ordered = state === 'ROLLED_BACK_CODE' && booted === TARGET;
@@ -258,6 +272,7 @@ describe('boot × run-journal state machine', () => {
 				});
 				expect({ label, hook: outcome.hookCalls }).toEqual({ label, hook: confirms ? 1 : 0 });
 				expect({ label, red: outcome.healthRed }).toEqual({ label, red: ordered });
+				expect({ label, resumed: outcome.resumes }).toEqual({ label, resumed: 0 });
 				const claims = ordered || state === 'NEEDS_DB_RESTORE';
 				expect({ label, claimed: outcome.claimed }).toEqual({ label, claimed: claims });
 			}
@@ -358,15 +373,98 @@ describe('RCX-153: the post-listen confirmation is retried until the database an
 		expect(await probeDatabaseForConfirmation()).toBe(true);
 	});
 
-	test('server.ts hands the confirmation to the retrying driver, never to a single ping', () => {
-		const source = readFileSync(join(import.meta.dir, '..', '..', 'src', 'server.ts'), 'utf8');
-		const driver = source.indexOf('settleBootConfirmationWhenReachable({');
-		const settle = source.indexOf('settleBootConfirmation(', driver);
-		expect(driver).toBeGreaterThan(-1);
-		expect(settle).toBeGreaterThan(driver);
-		expect(source.slice(driver, settle)).toContain('probe: () => probeDatabaseForConfirmation()');
-		// exactly one confirmation call site, inside the driver
-		expect(source.split('settleBootConfirmation(').length - 1).toBe(1);
+	// W9 review S3-9: the composition server.ts calls, driven here — no source census.
+	async function compose(options: {
+		answersAfter: number;
+		stopAfterWaits?: number;
+		resumeRun?: boolean;
+	}) {
+		let probes = 0;
+		let confirms = 0;
+		const waits: number[] = [];
+		const resumedWith: boolean[] = [];
+		const stopping = () => waits.length >= (options.stopAfterWaits ?? Number.POSITIVE_INFINITY);
+		const resumeRun = options.resumeRun === true;
+		const warn = spyOn(console, 'warn').mockImplementation(() => {});
+		try {
+			const outcome = await confirmBootWhenReachable(
+				{
+					decision: {
+						bootMigrations: false,
+						onlineMigrations: false,
+						resumeRun,
+						confirmSentinel: !resumeRun,
+						confirmNeedsRestore: false,
+					},
+					bootRun: null,
+					verdict: () => OK_VERDICT,
+					afterConfirmed: null,
+					stopping,
+				},
+				{
+					probe: async () => ++probes > options.answersAfter,
+					// bounded: a composition that ignores `stopping` fails here, never hangs
+					wait: async (ms) => {
+						if (waits.length >= 50) throw new Error('retried past the stop: `stopping` ignored');
+						waits.push(ms);
+					},
+					confirm: async () => {
+						confirms++;
+					},
+					resume: async (_hook, resumeStopping) => {
+						resumedWith.push(resumeStopping === stopping);
+					},
+				},
+			);
+			return { outcome, probes, confirms, waits, resumedWith };
+		} finally {
+			warn.mockRestore();
+		}
+	}
+
+	test('the boot composition retries until the probe answers, then settles once', async () => {
+		const run = await compose({ answersAfter: 3 });
+		expect(run.outcome).toBe('settled');
+		expect(run.probes).toBe(4);
+		expect(run.confirms).toBe(1);
+		expect(run.waits).toEqual([0, 1, 2].map(bootConfirmRetryDelay));
+	});
+
+	test('the boot composition stops when stopping flips — nothing confirmed', async () => {
+		const run = await compose({ answersAfter: Number.POSITIVE_INFINITY, stopAfterWaits: 2 });
+		expect(run.outcome).toBe('stopped');
+		expect(run.confirms).toBe(0);
+		expect(run.probes).toBe(2);
+	});
+
+	test('a run in flight is resumed with the SAME stopping flag, never directly confirmed', async () => {
+		const run = await compose({ answersAfter: 0, resumeRun: true });
+		expect(run.outcome).toBe('settled');
+		expect(run.resumedWith).toEqual([true]);
+		expect(run.confirms).toBe(0);
+	});
+
+	test('production default: the composition probes the suite database itself', async () => {
+		let confirms = 0;
+		const outcome = await confirmBootWhenReachable(
+			{
+				decision: bootRunDecision(false, null, OK_VERSION),
+				bootRun: null,
+				verdict: () => OK_VERDICT,
+				afterConfirmed: null,
+				stopping: () => false,
+			},
+			{
+				wait: async () => {
+					throw new Error('the suite database answers: no wait');
+				},
+				confirm: async () => {
+					confirms++;
+				},
+			},
+		);
+		expect(outcome).toBe('settled');
+		expect(confirms).toBe(bootRunDecision(false, null, OK_VERSION).confirmSentinel ? 1 : 0);
 	});
 });
 
