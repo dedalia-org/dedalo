@@ -126,7 +126,7 @@ describe('install.sh constants equal the TS ones', () => {
     expect(Number(shConst('EL_MAJOR_FLOOR'))).toBe(Math.min(...elMajors));
   });
 
-  test('main: the release/kernel refusals come before any Bun is fetched; the lock before the stage is cleared', () => {
+  test('main: the release/kernel refusals come before any Bun is fetched', () => {
     const at = (needle: string): number => {
       const index = TEXT.indexOf(needle);
       expect(index, needle).toBeGreaterThan(-1);
@@ -135,16 +135,8 @@ describe('install.sh constants equal the TS ones', () => {
     const fetch = at('fetch_https "$BASE'); // main's first download (the door: init_install_sh_fetch.test.ts)
     expect(at('FAMILY=$(family_of /etc/os-release) || exit 3')).toBeLessThan(fetch);
     expect(at('refuse_kernel "$(uname -r)"')).toBeLessThan(fetch);
-    // review7 #2: the lock of the run that stages — main's own, after the --abort branch has exited
-    // (an earlier spelling of the call must not stand in for it)
-    const main = TEXT.slice(TEXT.indexOf('\nmain() {'));
-    const staging = main.slice(main.indexOf('\n    exit 0', main.indexOf('abort_kept_answers')));
-    const lock = staging.indexOf('hold_install_lock "$STATE"');
-    const clear = staging.indexOf('rm -rf "$STAGE"');
-    expect(lock).toBeGreaterThan(-1);
-    expect(clear).toBeGreaterThan(-1);
-    expect(lock).toBeLessThan(clear);
-    expect(staging.slice(0, clear).match(/^\s*hold_install_lock "\$STATE"$/gm)).toHaveLength(1);
+    // the lock before the stage is cleared: by outcome (review8 #12), init_install_sh_questions.test.ts
+    // 'a run that installs, refused at the install lock'.
     // no `set -e`: a function that dies inside $(…) exits only the subshell — main must stop too
     const captured = [...TEXT.matchAll(/^\s*[A-Z_]+=\$\((family_of|pick_asset|tree_digest|refuse_kernel)\b[^\n]*$/gm)];
     expect(captured.length).toBe(3);

@@ -548,14 +548,20 @@ already guarded by one fact, and deleting v1 deletes those branches.
   ratchet of a panel-built one-machine draft on the reference host (six questions today: the
   socket group, the vhost edit, the confirmation, the MariaDB socket file, the read-only
   account and its password).
-  Through the trampoline it CHANGES NOTHING (C9 #5): `install.sh … -- --questions` records
-  before it makes anything (questions_record: INIT_BASE / state dir present, the state dir's
-  entries), stages into its own `<state>/questions.<pid>` (never clears the install stage), runs
-  Bun with HOME inside that stage, keeps the pubhost-init rule file as it was, runs init as a
-  CHILD and on every way out (EXIT; INT/TERM/HUP exit through it) puts the rule file back +
-  restarts fapolicyd, and removes what it created (questions_undo). An unloaded instance rule
-  file is refused, not loaded. Gate: `tests/init_install_sh_questions.test.ts` (tree, rules and
-  loaded-rules snapshots equal before/after).
+  Through the trampoline it CHANGES NOTHING (C9 #5): `install.sh … -- --questions` arms its undo
+  only once it HOLDS the instance's install lock (a run refused there undoes nothing: the state is
+  the holder's), recording what THIS run provably made — INIT_BASE / the state dir when root_dir's
+  own mkdir made them, the install lock file when its open made it (review8 #4/#5/#6). It stages
+  into its own `<state>/questions.<pid>` (never clears the install stage), runs Bun with HOME inside
+  that stage, keeps a copy (`cp -p`) of the pubhost-init rule file, runs init as a CHILD, and on
+  every way out (EXIT; INT/TERM/HUP exit through it; discard_typed_ahead re-arms) puts the rule file
+  back (beside it + rename) and restarts fapolicyd, removes its stage, then its lock file, and the
+  state dir and INIT_BASE it made by `rmdir` only — what another process (another instance's run)
+  put there stays, and is said. An unloaded instance rule file is refused, not loaded (installed
+  Bun, `installed_bun_gate`). Gate: `tests/init_install_sh_questions.test.ts` — INIT_BASE tree,
+  rules dir and loaded-rules snapshots equal before/after, including the refusal of an unloaded
+  instance rule file, a held lock, another instance appearing mid-run, INT/TERM/HUP (dash), a
+  terminal-confirmed digest, the child's env/argv as received.
 - **A run that did not converge keeps its answers (owner decision 2026-11-30, "Yes, keep
   them").** `init/answers_pending.ts`: once a terminal run confirmed its plan, its ACTING,
   NON-SECRET answers — decisions answered at the terminal with an option that is not `manual`

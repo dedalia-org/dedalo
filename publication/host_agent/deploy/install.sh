@@ -108,7 +108,7 @@ HANDOVER_PATH=/usr/sbin:/usr/bin:/sbin:/bin
 # into the run's own stage (and so goes with it: C9 #5, /root/.bun was left behind).
 BUN_HOME=/root
 # `--questions` changes nothing on this host (C9 #5): what the run makes is recorded as it goes and
-# undone however it ends (questions_undo). Its stage is its own (<state>/QUESTIONS_STAGE_PREFIX<pid>):
+# undone however it ends (questions_undo), from the moment it holds the instance's install lock. Its stage is its own (<state>/QUESTIONS_STAGE_PREFIX<pid>):
 # the stage a run that installs left is never cleared for it.
 QUESTIONS_STAGE_PREFIX=questions.
 Q_ARMED=
@@ -184,6 +184,10 @@ refuse_kernel() {
 hold_install_lock() {
   _lock=$1/$INSTALL_LOCK_NAME
   [ -L "$_lock" ] && die "$_lock is a symlink"
+  # HOLD_LOCK_MADE=1: the file was not there as this call opened it (a run that raced it into being
+  # and lost the lock has died: no holder is left on it)
+  HOLD_LOCK_MADE=
+  [ -e "$_lock" ] || HOLD_LOCK_MADE=1
   exec 9>>"$_lock" || die "cannot open $_lock"
   flock -n 9 ||
     die "another install.sh (or its init) is running for this instance (it holds $_lock): wait for it to finish, then re-run"
@@ -505,7 +509,7 @@ fapolicyd_gate() {
   _file=$FAPOLICYD_RULES_DIR/${FAPOLICYD_RULES_PREFIX}pubhost-init-$4.rules
   if [ -n "$Q_ARMED" ]; then
     # --questions: the file as it was (a run that died may have left one), put back by questions_undo
-    if [ -e "$_file" ] || [ -L "$_file" ]; then cp -P "$_file" "$5/rules.before" || die "cannot keep a copy of $_file"; fi
+    if [ -e "$_file" ] || [ -L "$_file" ]; then cp -pP "$_file" "$5/rules.before" || die "cannot keep a copy of $_file"; fi
     Q_RULES=$_file
   fi
   write_init_rules "$FAPOLICYD_RULES_DIR" "$4" "$_text"
@@ -519,8 +523,10 @@ fapolicyd_gate() {
   fi
 }
 
-# root_dir <path>: when present, a root:root real directory not writable by group/other; else made 0700.
+# root_dir <path>: when present, a root:root real directory not writable by group/other; else made 0700
+# — then ROOT_DIR_MADE=1: THIS call's mkdir made it (a mkdir that finds it there fails: dies).
 root_dir() {
+  ROOT_DIR_MADE=
   if [ -e "$1" ] || [ -L "$1" ]; then
     if [ -L "$1" ] || [ ! -d "$1" ]; then die "$1 must be a real directory (not a symlink)"; fi
     _meta=$(stat -c '%u %g %a' "$1")
@@ -536,6 +542,7 @@ root_dir() {
     esac
   else
     mkdir -m 0700 "$1" || die "cannot create $1"
+    ROOT_DIR_MADE=1
   fi
 }
 
@@ -598,35 +605,43 @@ arm_exit() {
   fi
 }
 
-# questions_record <state dir>: before a --questions run makes anything — whether INIT_BASE and the
-# state dir exist, and what the state dir holds. Arms the undo.
-questions_record() {
-  Q_HAD_BASE=
-  Q_HAD_STATE=
-  Q_STATE_LIST=
+# questions_arm <state dir> <made base> <made state> <made lock>: a --questions run holds the
+# instance's install lock; from now on what it makes is undone however it ends. Only what THIS run
+# provably made is ever removed (review8 #4/#5/#6): INIT_BASE and the state dir only when its own
+# mkdir made them (root_dir's ROOT_DIR_MADE), and then only by rmdir — another instance's run (its
+# own lock) may have put its state under INIT_BASE meanwhile; the install lock file only when it
+# opened it into being. Never armed before the lock is held: a run refused at the lock undoes
+# nothing (the state is the holder's).
+questions_arm() {
+  Q_STATE=$1
+  Q_MADE_BASE=$2
+  Q_MADE_STATE=$3
+  Q_MADE_LOCK=$4
   Q_RULES=
   Q_STAGE=
-  [ ! -e "$INIT_BASE" ] && [ ! -L "$INIT_BASE" ] || Q_HAD_BASE=1
-  if [ -e "$1" ] || [ -L "$1" ]; then
-    Q_HAD_STATE=1
-    Q_STATE_LIST=$(ls -A "$1") || die "cannot list $1"
-  fi
-  Q_STATE=$1
   Q_ARMED=1
   arm_exit
 }
 
-# questions_undo: a --questions run ends, however it ends — the fapolicyd rule file as it was before
-# (and fapolicyd made to read it again, as the run made it read ours), then every file and directory
-# the run created under INIT_BASE removed: the base or the state dir whole when the run made it,
-# else each entry the state dir did not hold. Said; never changes the exit status.
+# questions_undo: a --questions run ends, however it ends, still holding the install lock — the
+# fapolicyd rule file as it was before (written beside it and renamed over, as write_init_rules
+# writes it; fapolicyd made to read it again, as the run made it read ours), the run's own stage
+# removed (its mkdir made it), then the install lock file, the state dir and INIT_BASE if this run
+# made them — the dirs by rmdir, so what another process put in them stays, and is said. Never
+# changes the exit status.
 questions_undo() {
   [ -n "$Q_ARMED" ] || return 0
   Q_ARMED=
   cd / || :
   if [ -n "$Q_RULES" ]; then
     if [ -n "$Q_STAGE" ] && { [ -e "$Q_STAGE/rules.before" ] || [ -L "$Q_STAGE/rules.before" ]; }; then
-      cmp -s "$Q_STAGE/rules.before" "$Q_RULES" 2>/dev/null || cp -P "$Q_STAGE/rules.before" "$Q_RULES" || printf 'install.sh: --questions could not put %s back as it was (a copy: %s)\n' "$Q_RULES" "$Q_STAGE/rules.before" >&2
+      if ! cmp -s "$Q_STAGE/rules.before" "$Q_RULES" 2>/dev/null; then
+        if ! { cp -pP "$Q_STAGE/rules.before" "$Q_RULES.new" && mv -f "$Q_RULES.new" "$Q_RULES"; }; then
+          rm -f "$Q_RULES.new" 2>/dev/null
+          printf 'install.sh: --questions could not put %s back as it was (a copy: %s)\n' "$Q_RULES" "$Q_STAGE/rules.before" >&2
+          Q_STAGE=
+        fi
+      fi
     else
       rm -f "$Q_RULES" 2>/dev/null
     fi
@@ -636,14 +651,14 @@ questions_undo() {
       printf 'install.sh: --questions: %s is as it was, but fapolicyd did not restart to read its rules again. As root: systemctl try-restart fapolicyd\n' "$Q_RULES" >&2
     fi
   fi
-  if [ -z "$Q_HAD_BASE" ]; then
-    rm -rf "$INIT_BASE"
-  elif [ -z "$Q_HAD_STATE" ]; then
-    rm -rf "$Q_STATE"
-  else
-    for _entry in $(ls -A "$Q_STATE" 2>/dev/null); do
-      printf '%s\n' "$Q_STATE_LIST" | grep -Fqx -- "$_entry" || rm -rf "${Q_STATE:?}/$_entry"
-    done
+  [ -z "$Q_STAGE" ] || rm -rf "$Q_STAGE"
+  # the lock file last of what is in the state dir: until here this run holds it
+  [ -z "$Q_MADE_LOCK" ] || rm -f "$Q_STATE/$INSTALL_LOCK_NAME"
+  if [ -n "$Q_MADE_STATE" ] && ! rmdir "$Q_STATE" 2>/dev/null; then
+    printf 'install.sh: --questions left %s: it holds what another process put there (%s)\n' "$Q_STATE" "$(ls -A "$Q_STATE" 2>/dev/null | tr '\n' ' ' | sed 's/ $//')" >&2
+  fi
+  if [ -n "$Q_MADE_BASE" ] && [ -d "$INIT_BASE" ] && ! rmdir "$INIT_BASE" 2>/dev/null; then
+    printf 'install.sh: --questions left %s: another instance has its state there now\n' "$INIT_BASE" >&2
   fi
 }
 
@@ -877,10 +892,12 @@ main() {
     die "first run: give the draft with --draft <file>"
   fi
 
-  [ -z "$QUESTIONS" ] || questions_record "$STATE"
   root_dir "$INIT_BASE"
+  _made_base=$ROOT_DIR_MADE
   root_dir "$STATE"
+  _made_state=$ROOT_DIR_MADE
   hold_install_lock "$STATE"
+  [ -z "$QUESTIONS" ] || questions_arm "$STATE" "$_made_base" "$_made_state" "$HOLD_LOCK_MADE"
   if [ -n "$QUESTIONS" ]; then
     STAGE=$STATE/$QUESTIONS_STAGE_PREFIX$$
     if [ -e "$STAGE" ] || [ -L "$STAGE" ]; then die "$STAGE is in the way (no run of this instance is running): remove it, then ask again"; fi
@@ -1027,7 +1044,8 @@ main() {
   fapolicyd_gate "$BUNX" "$ENTRY" "$STAGE/$EMPTY_BUNFIG_NAME" "$INSTANCE" "$STAGE"
   # --config=<file> ONLY: measured on bun 1.4.2, `-c <file>` takes <file> as the ENTRY (nothing
   # of ours runs) and `-c=<file>` still loads $cwd/bunfig.toml (a preload there runs) — only the
-  # long form replaces the cwd bunfig. tests/init_install_sh.test.ts pins this spelling.
+  # long form replaces the cwd bunfig. tests/init_install_sh.test.ts pins this spelling; the --questions
+  # child's env, flags and bunfig are measured as init receives them (init_install_sh_questions.test.ts).
   if [ -n "$QUESTIONS" ]; then
     # --questions: init lists the questions as a CHILD, so this shell outlives it to undo what the
     # run made (questions_undo, on EXIT); the status is init's.
