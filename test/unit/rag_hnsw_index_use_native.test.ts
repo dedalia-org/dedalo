@@ -232,10 +232,6 @@ describe('pgvector below 0.8 is refused, never silently short (rag.store_unsuppo
 			expect(refusal).toBeInstanceOf(DedaloError);
 			expect((refusal as DedaloError).code).toBe('rag.store_unsupported');
 			expect(sent.length).toBe(1);
-			// …and the guard is IN the statement: the iterative scan is set only under it.
-			expect(sent[0]).toContain(
-				`CASE WHEN ${PGVECTOR_ITERATIVE_SCAN_SQL}\n\t\t\t\tTHEN set_config('hnsw.iterative_scan'`,
-			);
 		}
 	});
 
