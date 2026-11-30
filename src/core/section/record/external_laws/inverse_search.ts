@@ -469,9 +469,9 @@ async function computeInverseSearch(
  * The inverse search of law (c). UNDER THE LOCK it is bounded at FREEZE+1
  * (RCX-255): above the freeze no write happens, so the full referencer set is
  * never materialized under the row lock; at or below it the bounded answer IS
- * the whole answer (no omission — WC-2026-08-02-observer-references-limit-not-
- * honoured holds). Unlocked (the dry-run diagnostic) it stays uncapped: the
- * honest full diff. Order = the PHP related-search default (see the caller).
+ * the whole answer (no omission —
+ * WC-2026-08-02-observer-references-limit-not-honoured holds). Unlocked (the
+ * dry-run diagnostic) it stays uncapped: the honest full diff. Order = the PHP related-search default (see the caller).
  */
 async function searchReferencers(
 	law: InverseSearchLaw,

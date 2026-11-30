@@ -1,0 +1,212 @@
+/**
+ * THE WRITE DOOR ASKS THE SECTION-MEMBERSHIP LAW (step 4b) — every door, not
+ * only the save chokepoint.
+ *
+ * WHAT WAS WRONG: `authorizeRecordAccess` (src/core/security/write_door.ts)
+ * checked grammar, section floor, pair and scope, but never that the named
+ * component BELONGS to the record's section. A door whose effect does not reach
+ * the save chokepoint's own membership check (media actions, tool kinds, MCP
+ * writes) authorized a write of a component of ANOTHER section, or of a tipo
+ * that is no component at all, on any record the caller could write.
+ *
+ * THE LAW is the save door's (section/record/stored_members.ts
+ * isSectionStoredTipo, WC-2026-11-28-save-section-membership): virtual-aware,
+ * an alias passes by its data tipo, and NO exclude_elements subtraction — a
+ * virtual section's records share the real section's keys, so an EXCLUDED
+ * component of a virtual section is SERVED (asserted below as the documented
+ * control, not an oversight).
+ *
+ * ORDER: asked AFTER the pair and the scope, so a caller without the grant gets
+ * the permission verdict, never an ontology answer (the media door's ORDER leg
+ * in media_action_context_native pins that side).
+ *
+ * Situation (scratch TLD zzwdm, built through the engine's write path, torn
+ * down after):
+ *   zzwdm1   section (REAL)
+ *     zzwdm2   input_text  MEMBER
+ *     zzwdm3   input_text  EXCLUDED by the virtual
+ *     zzwdm4   component_alias → zzwdm2
+ *   zzwdm10  section (OTHER)
+ *     zzwdm11  input_text  a component of ANOTHER section
+ *   zzwdm20  VIRTUAL of zzwdm1
+ *     zzwdm21  exclude_elements → [zzwdm3]
+ *
+ * Gate: RED with step 4b removed (every refusal below is served).
+ */
+
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
+import { type Principal, resolvePrincipal } from '../../src/core/security/permissions.ts';
+import { authorizeRecordAccess } from '../../src/core/security/write_door.ts';
+import {
+	dropSituation,
+	ensureSituation,
+	residueOf,
+	situation,
+} from '../../src/core/test_data/situations/situation.ts';
+import { DB_READY } from '../helpers/db_ready.ts';
+
+const REAL = 'zzwdm1';
+const MEMBER = 'zzwdm2';
+const EXCLUDED = 'zzwdm3';
+const ALIAS = 'zzwdm4';
+const OTHER = 'zzwdm10';
+const FOREIGN = 'zzwdm11';
+const VIRTUAL = 'zzwdm20';
+const RECORD_ID = 1;
+const DOOR = 'write_door_membership_native';
+
+const term = (text: string) => ({ 'lg-spa': text, 'lg-eng': text });
+
+const s = situation({
+	tld: 'zzwdm',
+	name: 'write door membership',
+	nodes: [
+		{
+			tipo: REAL,
+			parent: 'test1',
+			model: 'section',
+			term: term('Real'),
+			relations: [{ tipo: 'test24' }],
+		},
+		{
+			tipo: MEMBER,
+			parent: REAL,
+			model: 'component_input_text',
+			order_number: 1,
+			term: term('Member'),
+		},
+		{
+			tipo: EXCLUDED,
+			parent: REAL,
+			model: 'component_input_text',
+			order_number: 2,
+			term: term('Excluded'),
+		},
+		{
+			tipo: ALIAS,
+			parent: REAL,
+			model: 'component_alias',
+			order_number: 3,
+			term: term('Alias'),
+			properties: { alias_of: MEMBER },
+		},
+		{
+			tipo: OTHER,
+			parent: 'test1',
+			model: 'section',
+			term: term('Other'),
+			relations: [{ tipo: 'test24' }],
+		},
+		{
+			tipo: FOREIGN,
+			parent: OTHER,
+			model: 'component_input_text',
+			order_number: 1,
+			term: term('Foreign'),
+		},
+		{
+			tipo: VIRTUAL,
+			parent: 'test1',
+			model: 'section',
+			term: term('Virtual'),
+			relations: [{ tipo: REAL }],
+		},
+		{
+			tipo: 'zzwdm21',
+			parent: VIRTUAL,
+			model: 'exclude_elements',
+			order_number: 1,
+			term: term('excluir'),
+			relations: [{ tipo: EXCLUDED }],
+		},
+	],
+	records: [
+		{ section_tipo: REAL, section_id: RECORD_ID, columns: { data: {} } },
+		{ section_tipo: OTHER, section_id: RECORD_ID, columns: { data: {} } },
+		{ section_tipo: VIRTUAL, section_id: RECORD_ID, columns: { data: {} } },
+	],
+});
+
+let superuser: Principal;
+
+const write = (sectionTipo: string, componentTipo: string) =>
+	authorizeRecordAccess(
+		superuser,
+		{ section_tipo: sectionTipo, component_tipo: componentTipo, section_id: RECORD_ID },
+		{ mode: 'write', level: 2, sectionFloor: 1, door: DOOR },
+	);
+
+async function refusalOf(work: Promise<unknown>): Promise<DedaloError> {
+	try {
+		await work;
+	} catch (error) {
+		if (error instanceof DedaloError) return error;
+		throw error;
+	}
+	throw new Error('expected the write door to refuse, it served');
+}
+
+describe.if(DB_READY)('the write door asks the section-membership law (step 4b)', () => {
+	beforeAll(async () => {
+		await dropSituation(s);
+		await ensureSituation(s);
+		superuser = await resolvePrincipal(-1);
+	}, 60000);
+
+	afterAll(async () => {
+		expect(await dropSituation(s)).toBe(0);
+		expect(await residueOf(s)).toBe(0);
+	});
+
+	// ── refused: the grant is total (superuser), membership is the only verdict ──
+	const REFUSED: [string, string, string][] = [
+		['a component of ANOTHER section', REAL, FOREIGN],
+		['the other section’s component on the virtual', VIRTUAL, FOREIGN],
+		['a SECTION tipo named as the component', REAL, OTHER],
+		['a tipo with no node at all', REAL, 'zzwdm99'],
+		['the real section’s component on the OTHER section', OTHER, MEMBER],
+	];
+	for (const [label, sectionTipo, componentTipo] of REFUSED) {
+		test(`refused: ${label} (${sectionTipo}/${componentTipo})`, async () => {
+			const refusal = await refusalOf(write(sectionTipo, componentTipo));
+			expect(refusal.code).toBe('request.invalid_data');
+			expect(refusal.publicMessage).toBe(
+				`'${componentTipo}' is not a component of section '${sectionTipo}'`,
+			);
+			expect(refusal.coordinates).toMatchObject({
+				door: DOOR,
+				section_tipo: sectionTipo,
+				tipo: componentTipo,
+			});
+		});
+	}
+
+	// ── served twins (anti-vacuity: a door refusing everything reddens here) ──
+	const SERVED: [string, string, string][] = [
+		['a member of the real section', REAL, MEMBER],
+		['a member through the VIRTUAL section', VIRTUAL, MEMBER],
+		['an alias door (its data tipo is the member)', REAL, ALIAS],
+		['the section itself (no component named)', REAL, REAL],
+		// documented control — WC-2026-11-28-save-section-membership: NO
+		// exclude_elements subtraction; the virtual's records share the real keys
+		['an EXCLUDED element of the virtual (stored key, by ruling)', VIRTUAL, EXCLUDED],
+	];
+	for (const [label, sectionTipo, componentTipo] of SERVED) {
+		test(`served: ${label} (${sectionTipo}/${componentTipo})`, async () => {
+			const grant = await write(sectionTipo, componentTipo);
+			expect(grant.sectionTipo).toBe(sectionTipo);
+			expect(grant.componentTipo).toBe(componentTipo);
+			expect(grant.mode).toBe('write');
+		});
+	}
+
+	test('read mode is not asked (the read door owns its own law)', async () => {
+		const grant = await authorizeRecordAccess(
+			superuser,
+			{ section_tipo: REAL, component_tipo: FOREIGN, section_id: RECORD_ID },
+			{ mode: 'read', level: 1, sectionFloor: 1, door: DOOR },
+		);
+		expect(grant.mode).toBe('read');
+	});
+});

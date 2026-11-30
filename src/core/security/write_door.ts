@@ -35,6 +35,10 @@
  *   4. SCOPE    write: `assertRecordWriteTarget`; read:
  *               `principalCanAccessRecord`. In BOTH the non-positive-id
  *               refusal runs BEFORE the global-admin bypass.
+ *   4b. MEMBER  write only: the component is one the section STORES (the
+ *               save door's membership law, stored_members.ts) — a foreign
+ *               tipo is `request.invalid_data`; asked after 2-4 so a caller
+ *               without the grant never learns the ontology's shape.
  *   5. GRANT    a frozen, branded {@link RecordGrant} — the effect is built
  *               from the grant, never from the request it was authorized from;
  *               it NAMES THE ACTOR it authorized (`userId`), so an effect typed
@@ -83,6 +87,7 @@
  *    legacy tool-envelope sentences; every other door relays them) ──────────
  *
  *   request.invalid     a target that is not a target (grammar)
+ *   request.invalid_data a write naming a component its section does not store
  *   perm.denied         the section floor or the pair level is short
  *   perm.out_of_scope   the record is outside the caller's scope, or its id is
  *                       not a record address (non-positive), admins included
@@ -515,6 +520,34 @@ async function assertScope(
 }
 
 /**
+ * Step 4b (write only): the named component is one a record of the section
+ * STORES — THE SECTION-MEMBERSHIP LAW the save chokepoint already asks
+ * (section/record/stored_members.ts isSectionStoredTipo: the real section's
+ * definitions walk, virtual-aware; section-info components; member dataframe
+ * slots incl. the fixed dd560; an alias door by its data tipo). Asked HERE so no
+ * door can authorize a write of a foreign tipo — a component of another section
+ * or no component at all — whatever effect it then builds from the grant (the
+ * media doors, the tool kinds, the MCP writes did not all reach the save
+ * chokepoint). A target naming no component (the section itself) is not asked.
+ * Asked AFTER the pair and the scope: a caller without the grant gets the
+ * permission verdict, never an ontology answer (no structure oracle).
+ * Refusal: `request.invalid_data` (the save door's), nothing written.
+ */
+async function assertComponentOfSection(target: Target, door: string): Promise<void> {
+	if (target.componentTipo === target.sectionTipo) return;
+	const { isSectionStoredTipo } = await import('../section/record/stored_members.ts');
+	const { resolveDataTipo } = await import('../ontology/alias.ts');
+	for (const tipo of new Set([target.componentTipo, await resolveDataTipo(target.componentTipo)])) {
+		if (await isSectionStoredTipo(target.sectionTipo, tipo)) return;
+	}
+	throw new DedaloError('request.invalid_data', {
+		message: `${door}: '${target.componentTipo}' is not a component of section '${target.sectionTipo}' — nothing was written`,
+		publicMessage: `'${target.componentTipo}' is not a component of section '${target.sectionTipo}'`,
+		coordinates: { door, section_tipo: target.sectionTipo, tipo: target.componentTipo },
+	});
+}
+
+/**
  * Authorize ONE component of ONE existing record, in the fixed order of the
  * module header, and return the grant. THROWS on any refusal.
  */
@@ -530,6 +563,7 @@ export async function authorizeRecordAccess(
 	await assertSectionFloor(principal, target, options.sectionFloor, selfService, door); // 2.
 	await assertPair(principal, target, options); // 3.
 	await assertScope(principal, target, mode, selfService, door); // 4.
+	if (mode === 'write') await assertComponentOfSection(target, door); // 4b. membership
 	// 5. Every grant field is TYPE-CHECKED before the brand is cast on: the cast
 	// alone would accept a grant missing a field (e.g. its actor).
 	const fields: Omit<RecordGrant, typeof grantBrand> = {

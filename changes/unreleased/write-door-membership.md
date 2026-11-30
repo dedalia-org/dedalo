@@ -1,0 +1,13 @@
+---
+title: Every write now checks that the field belongs to the record's section.
+type: security
+audience: admin
+date: 2026-11-30
+---
+Saving a field already refused one that does not belong to the record's section. Other ways of
+writing, such as media actions, tools and assistant writes, only checked the user's permissions.
+A request naming a field of another section, or something that is not a field at all, could
+therefore be accepted on any record the user could edit. The shared permission check that every
+write passes now asks the same question and refuses such a request with nothing written. A user
+without permission still gets the permission refusal first, so the answer never reveals how the
+ontology is built. In the propagate tool, a refused row now says why it was refused.

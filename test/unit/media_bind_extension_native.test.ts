@@ -314,7 +314,11 @@ describe.if(DB_READY)(
 			expect(refusal.code).toBe('request.invalid_tipo');
 		});
 
-		test('move_file_to_dir on the caller’s own dd655 preset with a foreign component_3d → request.invalid_tipo', async () => {
+		// The record write door (write_door.ts step 4b, the section-membership law)
+		// now answers this one FIRST: a foreign tipo is refused at the one door
+		// every write passes, before the media door's own containment
+		// (media_action_context) is reached — that check stays as depth.
+		test('move_file_to_dir on the caller’s own dd655 preset with a foreign component_3d → request.invalid_data (write door membership)', async () => {
 			const principal: Principal = ids.sectionOnly;
 			const context: ApiRequestContext = {
 				requestId: 'media-bind',
@@ -340,7 +344,10 @@ describe.if(DB_READY)(
 				},
 			} as unknown as Rqo;
 			const refusal = await refusalOf(move(rqo, context));
-			expect(refusal.code).toBe('request.invalid_tipo');
+			expect(refusal.code).toBe('request.invalid_data');
+			expect(refusal.publicMessage).toBe(
+				`'${AUTHZ_3D}' is not a component of section '${PRESET_SECTION}'`,
+			);
 		});
 	},
 );
