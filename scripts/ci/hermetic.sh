@@ -623,6 +623,9 @@ HERMETIC_TRIPWIRES=(
 	#     of src/ and tools/ plus planted sources (verified with DB_HOST=127.0.0.1
 	#     DB_PORT=59999: 2 pass / 0 fail).
 	test/unit/mcp_stdio_surface_tripwire.test.ts
+	# W8 review2 #1 (2026-11-30): docs==code set tripwires, DB-free (DB_PORT=59999: 2 pass).
+	test/unit/no_login_actions_doc_tripwire.test.ts
+	test/unit/retired_keys_doc_tripwire.test.ts
 )
 
 # THE SERIAL LANE — tripwires that cannot share the machine with another test file, run
