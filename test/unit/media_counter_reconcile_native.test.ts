@@ -20,6 +20,7 @@
 
 import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { chmodSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import * as fsPromises from 'node:fs/promises';
 import { join } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import { widget as countersStatusWidget } from '../../src/core/area_maintenance/widgets/counters_status.ts';
@@ -39,6 +40,7 @@ import {
 	scanMediaSectionIds,
 } from '../../src/core/media/counter_reconcile.ts';
 import { webImageRelDir } from '../../src/core/media/ingest/upload.ts';
+import * as pathModule from '../../src/core/media/path.ts';
 import {
 	buildMediaIdentifier,
 	buildMediaLocation,
@@ -669,30 +671,126 @@ describe('RCX-097 review: an unjudgeable section is held drift', () => {
 		}
 	});
 
-	test('an UNREADABLE directory is skipped drift, named — never an empty tree (own scratch root)', async () => {
+	// Mode bits mean nothing to uid 0 (root reads a chmod-000 directory), so the
+	// unreadable legs cannot be built there — skipped WITH this reason, never faked.
+	// The suite runs unprivileged (CI image uid 1001; developer machines).
+	const RUNS_AS_ROOT = process.getuid?.() === 0;
+
+	test.skipIf(RUNS_AS_ROOT)(
+		'an UNREADABLE directory is skipped drift, named — never an empty tree (own scratch root)',
+		async () => {
+			const scratch = resetMediaRoot(scratchMediaRoot('dedalo_counter_reconcile_'));
+			const locked = join(
+				scratch,
+				config.media.image.folder.replace(/^\/+/, ''),
+				'original',
+				'zz_locked',
+			);
+			try {
+				mkdirSync(locked, { recursive: true });
+				writeFileSync(join(locked, `${COMPONENT}_${TIPO}_9.jpg`), 'x');
+				// Control: readable, the file is a witness and nothing is skipped (an absent
+				// type folder — av/, pdf/… here — is not unreadable).
+				const open = await reconcileCountersWithMedia({ apply: false, mediaRoot: scratch });
+				expect(open.skipped).toEqual([]);
+				expect(open.raises.some((r) => r.sectionTipo === TIPO)).toBe(true);
+				chmodSync(locked, 0o000);
+				const shut = await reconcileCountersWithMedia({ apply: false, mediaRoot: scratch });
+				expect(shut.skipped.length).toBe(1);
+				expect(shut.skipped[0]).toContain('zz_locked');
+				expect(shut.skipped[0]).toContain('EACCES');
+				expect(shut.raises.some((r) => r.sectionTipo === TIPO)).toBe(false);
+			} finally {
+				chmodSync(locked, 0o755);
+				rmSync(scratch, { recursive: true, force: true });
+			}
+		},
+	);
+
+	test.skipIf(RUNS_AS_ROOT)(
+		'an unreadable TYPE folder (EACCES on <root>/image) is skipped drift, not an absent one',
+		async () => {
+			const scratch = resetMediaRoot(scratchMediaRoot('dedalo_counter_reconcile_'));
+			const typeFolder = join(scratch, config.media.image.folder.replace(/^\/+/, ''));
+			try {
+				mkdirSync(join(typeFolder, 'original'), { recursive: true });
+				writeFileSync(join(typeFolder, 'original', `${COMPONENT}_${TIPO}_9.jpg`), 'x');
+				chmodSync(typeFolder, 0o000);
+				const shut = await reconcileCountersWithMedia({ apply: false, mediaRoot: scratch });
+				expect(shut.skipped.length).toBe(1);
+				expect(shut.skipped[0]).toContain(config.media.image.folder.replace(/^\/+/, ''));
+				expect(shut.skipped[0]).toContain('EACCES');
+			} finally {
+				chmodSync(typeFolder, 0o755);
+				rmSync(scratch, { recursive: true, force: true });
+			}
+		},
+	);
+
+	/**
+	 * The media ROOT missing (an unmounted volume) or not a directory. Under the test
+	 * seam requireMediaRoot refuses an unmarked root before any walk; unarmed (every
+	 * real install) it returns the configured path WITHOUT checking it exists — the
+	 * case this leg builds, by handing the walk that path through a spy on the
+	 * resolver (restored after).
+	 */
+	test('a MISSING or non-directory media root is skipped drift, named — never five absent folders', async () => {
 		const scratch = resetMediaRoot(scratchMediaRoot('dedalo_counter_reconcile_'));
-		const locked = join(
+		const missing = join(scratch, 'zz_unmounted_volume');
+		const notADir = join(scratch, 'zz_a_file');
+		writeFileSync(notADir, 'x');
+		try {
+			for (const [root, code] of [
+				[missing, 'ENOENT'],
+				[notADir, 'ENOTDIR'],
+			] as const) {
+				const spy = spyOn(pathModule, 'requireMediaRoot').mockImplementation(() => root);
+				try {
+					const outcome = await reconcileCountersWithMedia({ apply: false });
+					expect(outcome.skipped.length, root).toBe(1);
+					expect(outcome.skipped[0], root).toContain(code);
+					expect(outcome.skipped[0], root).toContain('media root');
+					expect(outcome.filesScanned).toBe(0);
+				} finally {
+					spy.mockRestore();
+				}
+			}
+			// Control: the same scratch root, present and empty — nothing skipped.
+			const present = await reconcileCountersWithMedia({ apply: false, mediaRoot: scratch });
+			expect(present.skipped).toEqual([]);
+		} finally {
+			rmSync(scratch, { recursive: true, force: true });
+		}
+	});
+
+	test('a SUBfolder that vanishes mid-walk (ENOENT below a type folder) is skipped drift — only a type folder may be absent', async () => {
+		const scratch = resetMediaRoot(scratchMediaRoot('dedalo_counter_reconcile_'));
+		const vanished = join(
 			scratch,
 			config.media.image.folder.replace(/^\/+/, ''),
 			'original',
-			'zz_locked',
+			'zz_vanished',
 		);
+		mkdirSync(vanished, { recursive: true });
+		// Listed by its parent, gone by the time the walk reads it: injected at the
+		// one readdir call for that path, every other call real.
+		const realReaddir = fsPromises.readdir;
+		const spy = spyOn(fsPromises, 'readdir').mockImplementation(((
+			path: string,
+			options: unknown,
+		) => {
+			if (String(path) === vanished) {
+				return Promise.reject(Object.assign(new Error('gone'), { code: 'ENOENT' }));
+			}
+			return (realReaddir as (p: string, o: unknown) => Promise<unknown>)(path, options);
+		}) as typeof fsPromises.readdir);
 		try {
-			mkdirSync(locked, { recursive: true });
-			writeFileSync(join(locked, `${COMPONENT}_${TIPO}_9.jpg`), 'x');
-			// Control: readable, the file is a witness and nothing is skipped (an absent
-			// type folder — av/, pdf/… here — is not unreadable).
-			const open = await reconcileCountersWithMedia({ apply: false, mediaRoot: scratch });
-			expect(open.skipped).toEqual([]);
-			expect(open.raises.some((r) => r.sectionTipo === TIPO)).toBe(true);
-			chmodSync(locked, 0o000);
-			const shut = await reconcileCountersWithMedia({ apply: false, mediaRoot: scratch });
-			expect(shut.skipped.length).toBe(1);
-			expect(shut.skipped[0]).toContain('zz_locked');
-			expect(shut.skipped[0]).toContain('EACCES');
-			expect(shut.raises.some((r) => r.sectionTipo === TIPO)).toBe(false);
+			const outcome = await reconcileCountersWithMedia({ apply: false, mediaRoot: scratch });
+			expect(outcome.skipped.length).toBe(1);
+			expect(outcome.skipped[0]).toContain('zz_vanished');
+			expect(outcome.skipped[0]).toContain('ENOENT');
 		} finally {
-			chmodSync(locked, 0o755);
+			spy.mockRestore();
 			rmSync(scratch, { recursive: true, force: true });
 		}
 	});

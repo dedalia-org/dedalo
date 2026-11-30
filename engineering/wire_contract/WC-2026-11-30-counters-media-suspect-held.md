@@ -26,7 +26,9 @@
     writes nothing stays OWED (still in `raises`) and is named in a new `failed` list;
   - the walk FAILS CLOSED: a directory under a type folder it cannot read is a `skipped` line
     (`media tree <dir> (<code>): unreadable …`), counted as drift, never an empty tree. A type
-    folder that does not exist at all is not unreadable;
+    folder that does not exist at all is not unreadable, but only under a media ROOT that is
+    there: a missing or non-directory root (an unmounted volume) is one skipped line
+    (`media tree . (ENOENT|ENOTDIR: the media root …)`) and nothing is walked;
   - registry drift = `raises.length + suspect.length + skipped.length` (`skipped` = sections
     the run could not judge). An apply run that leaves anything owed reports `drift > applied`;
   - `PostRestoreReport.held` is GENERIC: every step with drift left for the operator — a dry
@@ -61,6 +63,9 @@
   widget, apply with a failed raise (`RAISED 0 of 1`, the raise only under FAILED,
   `applied_count` 0) and dry with a skipped section (never `OK`); drift attributed exactly
   (drift 1 / applied 0); an unreadable directory (chmod 000) skipped and named, with its
-  readable control; a section uncountable at apply never counted applied. Builder-derived names cover every media model (derived,
+  readable control; a section uncountable at apply never counted applied; an unreadable TYPE
+  folder (EACCES) and a subfolder vanishing mid-walk (ENOENT) skipped; a missing and a
+  non-directory media root skipped (resolver spied, as an unarmed install returns the path
+  unchecked). The chmod legs skip under uid 0, which ignores mode bits. Builder-derived names cover every media model (derived,
   floored at 5) × {none, lg-spa, lg-x1}; the subtitles path refuses a lang with `_`. TS-native;
   no oracle fixture involved.

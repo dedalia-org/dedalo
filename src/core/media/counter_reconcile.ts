@@ -32,7 +32,7 @@
  * reported, not something a boot does silently while an operator waits.
  */
 
-import { readdir } from 'node:fs/promises';
+import { readdir, stat } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import { type MediaModel, mediaTypeOf } from '../concepts/media.ts';
 import { isMatrixTable } from '../db/matrix.ts';
@@ -123,12 +123,17 @@ export interface MediaWitness {
  * (relative path + error code), never swallowed as empty — an unreadable tree may
  * hold the very ids a restore lost, so the run must not read clean over it. The
  * one exemption is a type folder that does not exist at all (an install that
- * never stored that media type): absence is not unreadability.
+ * never stored that media type): absence is not unreadability — but only UNDER a
+ * root that is there. The ROOT itself is checked first: missing or not a
+ * directory (an unmounted volume, a moved tree) is named and nothing is walked,
+ * or all five type folders would read as absent and the run as clean (review 4).
  */
 async function walkManagedFiles(
 	root: string,
 	onFile: (path: string, parsed: { sectionTipo: string; sectionId: number } | null) => void,
 ): Promise<string[]> {
+	const rootProblem = await mediaRootProblem(root);
+	if (rootProblem !== null) return [rootProblem];
 	const { roots, skip } = managedRoots(root);
 	const unreadable: string[] = [];
 	const walk = async (dir: string, isTypeRoot: boolean): Promise<void> => {
@@ -146,6 +151,16 @@ async function walkManagedFiles(
 	};
 	for (const dir of roots) await walk(dir, true);
 	return unreadable;
+}
+
+/** Why the media root itself cannot be walked (missing / not a directory), or null. */
+async function mediaRootProblem(root: string): Promise<string | null> {
+	try {
+		const info = await stat(root);
+		return info.isDirectory() ? null : `. (ENOTDIR: the media root is not a directory)`;
+	} catch (error) {
+		return `. (${(error as { code?: string }).code ?? 'unknown'}: the media root cannot be read)`;
+	}
 }
 
 /**
