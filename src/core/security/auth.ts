@@ -157,7 +157,7 @@ async function rehashStoredPassword(
 }
 
 /**
- * The rehash write, CONDITIONAL (RCX-286): the row is locked (FOR UPDATE) and
+ * The rehash write, CONDITIONAL (RCX-286): the row is locked (FOR NO KEY UPDATE) and
  * rewritten only while dd133 still holds the very hash this login verified. A
  * password change that committed during the verify — an admin's, the user's
  * own, `bun run root:password` — is never reverted to the old password (with
@@ -170,7 +170,7 @@ async function rewriteIfUnchanged(
 ): Promise<void> {
 	const rows = (await sql.unsafe(
 		`SELECT string->$2->0->>'value' AS hash FROM matrix_users
-		  WHERE section_tipo = $1 AND section_id = $3 FOR UPDATE`,
+		  WHERE section_tipo = $1 AND section_id = $3 FOR NO KEY UPDATE`,
 		[USERS_SECTION_TIPO, PASSWORD_COMPONENT, userId],
 	)) as { hash: string | null }[];
 	if (rows[0]?.hash !== verifiedHash) return;

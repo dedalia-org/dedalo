@@ -40,6 +40,8 @@
  *     direction: the cost is the server's to choose, not the row's.
  */
 
+import { DedaloError } from '../errors/dedalo_error.ts';
+
 /** The parameters every `Bun.password.hash` call in this codebase must pass. */
 export const ARGON2_OPTIONS = {
 	algorithm: 'argon2id',
@@ -77,9 +79,10 @@ if (
 	ARGON2_OPTIONS.timeCost > ARGON2_VERIFY_CEILING.timeCost ||
 	POLICY_PARALLELISM > ARGON2_VERIFY_CEILING.parallelism
 ) {
-	throw new Error(
-		'argon2_params: ARGON2_OPTIONS exceeds ARGON2_VERIFY_CEILING — raise the ceiling with the policy',
-	);
+	throw new DedaloError('internal.invariant', {
+		message:
+			'argon2_params: ARGON2_OPTIONS exceeds ARGON2_VERIFY_CEILING — raise the ceiling with the policy',
+	});
 }
 
 /** Every parameter a PHC Argon2 string declares. */
