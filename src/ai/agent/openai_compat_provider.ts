@@ -18,6 +18,7 @@
  */
 
 import { DedaloError } from '../../core/errors/index.ts';
+import { assertJudgedTurn } from './egress_door.ts';
 import type {
 	AgentAssistantTurn,
 	AgentImage,
@@ -27,6 +28,7 @@ import type {
 	AgentTranscriptEntry,
 	AgentTurnDelta,
 	AgentTurnUsage,
+	JudgedTurnRequest,
 } from './llm_provider.ts';
 
 export interface OpenAiCompatConfig {
@@ -49,13 +51,11 @@ export class OpenAiCompatProvider implements AgentLlmProvider {
 	}
 
 	async createTurn(
-		request: {
-			system: string;
-			tools: AgentToolDefinition[];
-			transcript: AgentTranscriptEntry[];
-		},
+		request: JudgedTurnRequest,
 		onDelta?: (delta: AgentTurnDelta) => void,
 	): Promise<AgentAssistantTurn> {
+		// The provider door (RCX-027): only what the egress judge produced leaves.
+		assertJudgedTurn(request);
 		const body = buildChatCompletionsRequest({
 			model: this.cfg.model,
 			maxTokens: this.cfg.maxTokens ?? 4096,

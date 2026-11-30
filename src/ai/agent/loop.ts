@@ -24,6 +24,10 @@
  * semantic-search hits are filtered per record — restricted repository
  * content never enters an external model context. Local models are never
  * gated; the stdio server and mcp_proxy are unaffected (no model involved).
+ * Every provider call passes the PROVIDER DOOR (egress_door.ts): each
+ * transcript entry is minted with its clearance and the whole request is
+ * judged before it leaves — the UI context summary and an unsealed resent
+ * answer never reach an external model (RCX-027).
  *
  * MULTI-TURN is stateless: the caller resends prior user/assistant TEXT
  * (AgentHistoryEntry[]) each turn — tool traffic is never replayed (an
@@ -55,6 +59,16 @@ import {
 	gateAgentToolCall,
 	gateAgentToolResult,
 } from './egress.ts';
+import {
+	type AgentHistoryEntry,
+	assistantEntry,
+	historyEntries,
+	judgeTurnRequest,
+	questionEntry,
+	sealAnswer,
+	toolResult,
+	toolResultsEntry,
+} from './egress_door.ts';
 import type {
 	AgentImage,
 	AgentLlmProvider,
@@ -64,7 +78,9 @@ import type {
 	AgentTurnDelta,
 	AgentTurnUsage,
 } from './llm_provider.ts';
-import { type AgentUiContext, buildContextBlock, buildSystemPrompt } from './system_prompt.ts';
+import { type AgentUiContext, buildSystemPrompt } from './system_prompt.ts';
+
+export type { AgentHistoryEntry } from './egress_door.ts';
 
 /** Hard cap on model turns — a runaway-loop backstop, not a tuning knob. */
 const MAX_ITERATIONS = 12;
@@ -363,12 +379,6 @@ async function executeTool(
 /** The user question: plain text, or text with attached images (vision). */
 export type AgentQuestion = string | { text: string; images?: AgentImage[] };
 
-/** One prior conversation turn, resent by the (stateless) caller. TEXT only. */
-export interface AgentHistoryEntry {
-	role: 'user' | 'assistant';
-	text: string;
-}
-
 /** Loop progress events, forwarded to the streaming surface. */
 export type AgentLoopEvent =
 	| AgentTurnDelta
@@ -427,29 +437,17 @@ export async function runAgent(
 	const questionText = typeof question === 'string' ? question : question.text;
 	const images = typeof question === 'string' ? undefined : question.images;
 
-	// The volatile context block rides on THIS turn's text only — never the
-	// system prompt (cache prefix), never the resendable history.
-	const contextBlock = buildContextBlock(options.uiContext);
-	const firstEntry: AgentTranscriptEntry = {
-		role: 'user',
-		text: `${contextBlock}${questionText}`,
-		...(images !== undefined ? { images } : {}),
-	};
-
-	// Prior turns (text-only) map onto plain transcript entries — no provider
-	// change needed, and byte-identical resends keep the cache prefix warm.
-	const transcript: AgentTranscriptEntry[] = [];
-	for (const entry of options.history ?? []) {
-		transcript.push(
-			entry.role === 'user'
-				? { role: 'user', text: entry.text }
-				: {
-						role: 'assistant',
-						turn: { text: entry.text, tool_uses: [], stop_reason: 'end_turn' },
-					},
-		);
-	}
-	transcript.push(firstEntry);
+	// EVERY entry is minted by the provider door (egress_door.ts): the judge
+	// refuses anything else at the boundary. The volatile context block rides
+	// on THIS turn's text only — never the system prompt (cache prefix), never
+	// the resendable history; under external egress its summary is dropped.
+	// Prior turns (text-only) map onto plain transcript entries; an unsealed
+	// assistant answer reaches an external model only as a placeholder.
+	const egress = options.egress;
+	const transcript: AgentTranscriptEntry[] = [
+		...historyEntries(egress, options.history ?? [], principal.userId),
+		questionEntry(egress, questionText, images, options.uiContext),
+	];
 
 	const tools = writeMode ? [...AGENT_TOOLS, PROPOSE_TOOL] : AGENT_TOOLS;
 	const system =
@@ -467,10 +465,14 @@ export async function runAgent(
 			if (typeof value === 'number') usage[key] = (usage[key] ?? 0) + value;
 		}
 	};
+	// An EXTERNAL run's answer is sealed for this user: its inputs were all
+	// judged, so the next external turn may resend it (egress_door.ts).
 	const historyOut = (answer: string): AgentHistoryEntry[] => [
 		...(options.history ?? []),
 		{ role: 'user', text: questionText },
-		{ role: 'assistant', text: answer },
+		egress?.external === true
+			? { role: 'assistant', text: answer, seal: sealAnswer(principal.userId, answer) }
+			: { role: 'assistant', text: answer },
 	];
 
 	const runOne = async (use: {
@@ -484,7 +486,10 @@ export async function runAgent(
 			name: use.name,
 			summary: summarizeToolArgs(use.input),
 		});
-		const result = await executeTool(principal, use.name, use.input, use.id, options.egress);
+		const result = toolResult(
+			egress,
+			await executeTool(principal, use.name, use.input, use.id, egress),
+		);
 		options.onEvent?.({
 			type: 'tool_result',
 			id: use.id,
@@ -497,9 +502,10 @@ export async function runAgent(
 
 	for (let iteration = 0; iteration < MAX_ITERATIONS; iteration++) {
 		options.onEvent?.({ type: 'iteration', n: iteration + 1, max: MAX_ITERATIONS });
-		const turn = await provider.createTurn({ system, tools, transcript }, options.onEvent);
+		const request = judgeTurnRequest(egress, { system, tools, transcript });
+		const turn = await provider.createTurn(request, options.onEvent);
 		addUsage(turn.usage);
-		transcript.push({ role: 'assistant', turn });
+		transcript.push(assistantEntry(egress, turn));
 
 		if (turn.stop_reason !== 'tool_use' || turn.tool_uses.length === 0) {
 			return {
@@ -535,15 +541,17 @@ export async function runAgent(
 				const results = await Promise.all(
 					turn.tool_uses.map((use) =>
 						use.id === proposal.id
-							? Promise.resolve({
-									tool_use_id: use.id,
-									content: JSON.stringify(toStructuredErr(error)),
-									is_error: true,
-								})
+							? Promise.resolve(
+									toolResult(egress, {
+										tool_use_id: use.id,
+										content: JSON.stringify(toStructuredErr(error)),
+										is_error: true,
+									}),
+								)
 							: runOne(use),
 					),
 				);
-				transcript.push({ role: 'tool_results', results });
+				transcript.push(toolResultsEntry(egress, results));
 				continue;
 			}
 		}
@@ -551,7 +559,7 @@ export async function runAgent(
 		// Execute ALL requested tools (parallel-safe: every handler is read-only
 		// and principal-scoped) and feed the results back as one entry.
 		const results = await Promise.all(turn.tool_uses.map((use) => runOne(use)));
-		transcript.push({ role: 'tool_results', results });
+		transcript.push(toolResultsEntry(egress, results));
 	}
 
 	const cappedAnswer = 'Stopped: the agent reached its iteration cap before finishing.';

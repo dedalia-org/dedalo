@@ -63,6 +63,15 @@ Both directions **fail closed**: a call that names no classifiable section, or w
 
 The person's question and any images they attach *do* go to the chosen model — that is the user consciously choosing an external model for this conversation. The gate protects **repository content**, not the user's own input. A user who types a protected name into a cloud-model chat has sent it themselves; the gate stops the *archive* from doing so behind their back.
 
+### Everything else in the request is judged too {#the-provider-door}
+
+Tool traffic is not the only thing a model request carries. The assistant also sends a short summary of what you are looking at (the open record's fields) and, on every turn, the conversation so far. Both are judged at the **provider door**, the one point every request to a model passes before it leaves the server:
+
+- **The screen summary** is dropped on an external model. The model is still told *which* record you have open (its section and id), and can read it with a tool, where the gate above decides. The summary itself is built in the browser from field values, including the labels of linked records, so the server cannot classify it and does not send it.
+- **Earlier answers** reach an external model only if an external-model turn produced them for you. The server signs those answers. An answer a **local** model gave you (which may quote protected records) is replaced, for the external model, by a note saying an earlier answer was withheld. So a conversation that starts on the local model and switches to a cloud model does not carry the local model's answers along. Your own earlier questions are your own words and go through. After a server restart earlier signatures are no longer valid, so an external conversation then sees its own earlier answers as withheld. Start a new conversation if that matters.
+
+A request that carries anything not judged this way is refused before it is sent.
+
 ---
 
 ## 3. Write mode: propose → confirm → apply {#write-mode-propose--confirm--apply}

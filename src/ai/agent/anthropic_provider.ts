@@ -32,6 +32,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import { readEnv } from '../../config/env.ts';
 import { readString } from '../../config/readers.ts';
 import { DedaloError } from '../../core/errors/index.ts';
+import { assertJudgedTurn } from './egress_door.ts';
 import type {
 	AgentAssistantTurn,
 	AgentLlmProvider,
@@ -39,6 +40,7 @@ import type {
 	AgentToolUse,
 	AgentTranscriptEntry,
 	AgentTurnDelta,
+	JudgedTurnRequest,
 } from './llm_provider.ts';
 
 /** Default model for the Dédalo agent (override via AGENT_MODEL env). */
@@ -76,13 +78,11 @@ export class AnthropicProvider implements AgentLlmProvider {
 	}
 
 	async createTurn(
-		request: {
-			system: string;
-			tools: AgentToolDefinition[];
-			transcript: AgentTranscriptEntry[];
-		},
+		request: JudgedTurnRequest,
 		onDelta?: (delta: AgentTurnDelta) => void,
 	): Promise<AgentAssistantTurn> {
+		// The provider door (RCX-027): only what the egress judge produced leaves.
+		assertJudgedTurn(request);
 		const params = buildMessagesRequest({
 			model: this.model,
 			maxTokens: this.maxTokens,

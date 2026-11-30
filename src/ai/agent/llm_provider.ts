@@ -64,16 +64,27 @@ export interface AgentToolResult {
 	is_error: boolean;
 }
 
+/** The shape every provider call carries. */
+export interface AgentTurnRequest {
+	system: string;
+	tools: AgentToolDefinition[];
+	/** The user question followed by alternating tool exchanges. */
+	transcript: AgentTranscriptEntry[];
+}
+
+declare const judgedBrand: unique symbol;
+/**
+ * A request the egress judge produced (egress_door.ts `judgeTurnRequest`) —
+ * the ONLY thing a provider accepts (RCX-027). The real providers re-check
+ * the brand at runtime (`assertJudgedTurn`).
+ */
+export type JudgedTurnRequest = Readonly<AgentTurnRequest> & { readonly [judgedBrand]: true };
+
 /** The provider contract: given the running transcript, produce a turn. */
 export interface AgentLlmProvider {
 	readonly name: string;
 	createTurn(
-		request: {
-			system: string;
-			tools: AgentToolDefinition[];
-			/** The user question followed by alternating tool exchanges. */
-			transcript: AgentTranscriptEntry[];
-		},
+		request: JudgedTurnRequest,
 		/** Optional streaming sink — a provider that can stream calls it per delta. */
 		onDelta?: (delta: AgentTurnDelta) => void,
 	): Promise<AgentAssistantTurn>;

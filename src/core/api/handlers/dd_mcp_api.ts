@@ -250,6 +250,50 @@ interface ParsedChatOptions {
 	uiContext?: AgentUiContext;
 }
 
+/** The role of a resent history entry, or null when it is neither. */
+function historyRole(entry: unknown): AgentHistoryEntry['role'] | null {
+	const role = (entry as { role?: unknown }).role;
+	return role === 'user' || role === 'assistant' ? role : null;
+}
+
+/** One resent history entry, or null when it is not `{role:user|assistant, text}`. */
+function historyEntryOf(entry: unknown): AgentHistoryEntry | null {
+	const role = historyRole(entry);
+	const text = (entry as { text?: unknown }).text;
+	if (role === null || typeof text !== 'string') return null;
+	// The seal is carried, never trusted here: the provider door verifies it
+	// (egress_door.ts) — a forged or stale one only withholds the answer.
+	const seal = (entry as { seal?: unknown }).seal;
+	const sealed = role === 'assistant' && typeof seal === 'string' && seal.length === 64;
+	return sealed ? { role, text, seal } : { role, text };
+}
+
+/** The entries of a resent history, or the first violation's message. */
+function historyEntriesOf(raw: unknown[]): AgentHistoryEntry[] | string {
+	const history: AgentHistoryEntry[] = [];
+	let bytes = 0;
+	for (const entry of raw) {
+		const parsed = historyEntryOf(entry);
+		if (parsed === null) return 'history entries must be {role:user|assistant, text}';
+		bytes += parsed.text.length;
+		history.push(parsed);
+	}
+	return bytes > HISTORY_MAX_BYTES ? `history exceeds ${HISTORY_MAX_BYTES} bytes` : history;
+}
+
+/** Parse + cap the client-resent history (entries and total text bytes). */
+function parseHistory(
+	raw: unknown,
+): { ok: true; value: AgentHistoryEntry[] } | { ok: false; message: string } {
+	if (raw === undefined) return { ok: true, value: [] };
+	if (!Array.isArray(raw)) return { ok: false, message: 'history must be an array' };
+	if (raw.length > HISTORY_MAX_ENTRIES) {
+		return { ok: false, message: `history exceeds ${HISTORY_MAX_ENTRIES} entries` };
+	}
+	const parsed = historyEntriesOf(raw);
+	return typeof parsed === 'string' ? { ok: false, message: parsed } : { ok: true, value: parsed };
+}
+
 /** Parse + cap the chat options; returns an error MESSAGE on any violation. */
 function parseAgentChatOptions(
 	options: Record<string, unknown>,
@@ -260,26 +304,8 @@ function parseAgentChatOptions(
 		return { ok: false, message: `question exceeds ${QUESTION_MAX_CHARS} chars` };
 	}
 
-	const history: AgentHistoryEntry[] = [];
-	if (options.history !== undefined) {
-		if (!Array.isArray(options.history)) return { ok: false, message: 'history must be an array' };
-		if (options.history.length > HISTORY_MAX_ENTRIES) {
-			return { ok: false, message: `history exceeds ${HISTORY_MAX_ENTRIES} entries` };
-		}
-		let bytes = 0;
-		for (const entry of options.history) {
-			const role = (entry as { role?: unknown }).role;
-			const text = (entry as { text?: unknown }).text;
-			if ((role !== 'user' && role !== 'assistant') || typeof text !== 'string') {
-				return { ok: false, message: 'history entries must be {role:user|assistant, text}' };
-			}
-			bytes += text.length;
-			history.push({ role, text });
-		}
-		if (bytes > HISTORY_MAX_BYTES) {
-			return { ok: false, message: `history exceeds ${HISTORY_MAX_BYTES} bytes` };
-		}
-	}
+	const history = parseHistory(options.history);
+	if (!history.ok) return history;
 
 	let images: AgentImage[] | undefined;
 	if (options.images !== undefined) {
@@ -357,7 +383,7 @@ function parseAgentChatOptions(
 			...(images !== undefined ? { images } : {}),
 			modeRequested: options.mode === 'write' ? 'write' : 'read',
 			...(modelId !== undefined ? { modelId } : {}),
-			history,
+			history: history.value,
 			...(uiContext !== undefined ? { uiContext } : {}),
 		},
 	};

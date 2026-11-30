@@ -308,7 +308,7 @@
 		"src/core/api/handlers/dd_core_api.ts": 56,
 		"src/core/api/handlers/dd_external_api.ts": 26,
 		"src/core/api/handlers/dd_identify_api.ts": 48,
-		"src/core/api/handlers/dd_mcp_api.ts": 41,
+		"src/core/api/handlers/dd_mcp_api.ts": 34,
 		"src/core/api/handlers/dd_utils_api.ts": 16,
 		"src/core/api/handlers/media_action_context.ts": 12,
 		"src/core/api/handlers/menu.ts": 10,

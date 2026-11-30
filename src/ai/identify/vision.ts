@@ -133,7 +133,8 @@ import {
 import { getDatalist, probeDatalistSize } from '../../core/relations/datalist.ts';
 import { getPermissions, type Principal } from '../../core/security/permissions.ts';
 import { scopeRecordHits } from '../../core/security/record_scope.ts';
-import type { AgentImage, AgentLlmProvider } from '../agent/llm_provider.ts';
+import { judgeTurnRequest, preJudgedUserEntry } from '../agent/egress_door.ts';
+import type { AgentImage, AgentLlmProvider, AgentTurnRequest } from '../agent/llm_provider.ts';
 import { type CatalogModel, ModelCatalogError, resolveProvider } from '../agent/model_catalog.ts';
 import type { Evidence } from '../rag/characterizer.ts';
 import { type ExtractedImage, extractImageForEmbedding } from '../rag/image_source.ts';
@@ -662,7 +663,9 @@ export async function proposeFromVision(input: VisionProposeInput): Promise<Visi
 	const request = buildVisionRequest(prompted, vocabularies, wireImage);
 	let answerText: string;
 	try {
-		const turn = await provider.createTurn(request);
+		const turn = await provider.createTurn(
+			judgeTurnRequest({ external: model.egress === 'external' }, request),
+		);
 		answerText = turn.text;
 	} catch (error) {
 		// The exception text is a provider/transport message (a fetch failure
@@ -908,11 +911,7 @@ function buildVisionRequest(
 	criteria: readonly Criterion[],
 	vocabularies: ReadonlyMap<string, ReadonlyMap<string, VocabularyEntry>>,
 	image: AgentImage,
-): {
-	system: string;
-	tools: [];
-	transcript: [{ role: 'user'; text: string; images: AgentImage[] }];
-} {
+): AgentTurnRequest {
 	const lines: string[] = [
 		'Identify the object in the attached photograph against these criteria.',
 		'',
@@ -937,7 +936,9 @@ function buildVisionRequest(
 	return {
 		system: SYSTEM_PROMPT,
 		tools: [],
-		transcript: [{ role: 'user', text: lines.join('\n'), images: [image] }],
+		// The photograph was cleared by THIS module's image-egress gate (step 1,
+		// `imageEgressRefusal`); the prompt is the profile's vocabulary.
+		transcript: [preJudgedUserEntry(lines.join('\n'), [image])],
 	};
 }
 

@@ -7,6 +7,7 @@
  */
 
 import { describe, expect, test } from 'bun:test';
+import { judgeTurnRequest, questionEntry } from '../../src/ai/agent/egress_door.ts';
 import type {
 	AgentToolDefinition,
 	AgentTranscriptEntry,
@@ -19,6 +20,15 @@ import {
 } from '../../src/ai/agent/openai_compat_provider.ts';
 import { DedaloError } from '../../src/core/errors/index.ts';
 import { refusalOf } from '../helpers/refusal.ts';
+
+/** A one-question request, minted and judged like the loop does (provider door, RCX-027). */
+function judgedQ(tools: AgentToolDefinition[]) {
+	return judgeTurnRequest(undefined, {
+		system: 's',
+		tools,
+		transcript: [questionEntry(undefined, 'q', undefined, undefined)],
+	});
+}
 
 const TOOLS: AgentToolDefinition[] = [
 	{
@@ -135,11 +145,7 @@ describe('openai-compat provider — non-streaming parse', () => {
 				}),
 			),
 		});
-		const turn = await provider.createTurn({
-			system: 's',
-			tools: TOOLS,
-			transcript: [{ role: 'user', text: 'q' }],
-		});
+		const turn = await provider.createTurn(judgedQ(TOOLS));
 		expect(turn.text).toBe('ANSWER');
 		expect(turn.stop_reason).toBe('end_turn');
 		expect(turn.usage).toEqual({ input_tokens: 10, output_tokens: 5 });
@@ -232,10 +238,7 @@ describe('openai-compat provider — SSE streaming parse', () => {
 			),
 		});
 		const deltas: AgentTurnDelta[] = [];
-		const turn = await provider.createTurn(
-			{ system: 's', tools: [], transcript: [{ role: 'user', text: 'q' }] },
-			(delta) => deltas.push(delta),
-		);
+		const turn = await provider.createTurn(judgedQ([]), (delta) => deltas.push(delta));
 		expect(turn.text).toBe('Hello');
 		expect(turn.stop_reason).toBe('end_turn');
 		expect(turn.usage).toEqual({ input_tokens: 3, output_tokens: 2 });
@@ -257,10 +260,7 @@ describe('openai-compat provider — SSE streaming parse', () => {
 			),
 		});
 		const deltas: AgentTurnDelta[] = [];
-		const turn = await provider.createTurn(
-			{ system: 's', tools: [], transcript: [{ role: 'user', text: 'q' }] },
-			(delta) => deltas.push(delta),
-		);
+		const turn = await provider.createTurn(judgedQ([]), (delta) => deltas.push(delta));
 		expect(turn.stop_reason).toBe('tool_use');
 		expect(turn.tool_uses[0]).toEqual({
 			id: 'c9',
@@ -281,10 +281,7 @@ describe('openai-compat provider — SSE streaming parse', () => {
 				'text/event-stream',
 			),
 		});
-		const turn = await provider.createTurn(
-			{ system: 's', tools: [], transcript: [{ role: 'user', text: 'q' }] },
-			() => {},
-		);
+		const turn = await provider.createTurn(judgedQ([]), () => {});
 		expect(turn.tool_uses).toEqual([{ id: 'one', name: 't', input: { k: 1 } }]);
 	});
 
@@ -297,10 +294,7 @@ describe('openai-compat provider — SSE streaming parse', () => {
 				'text/event-stream',
 			),
 		});
-		const turn = await provider.createTurn(
-			{ system: 's', tools: [], transcript: [{ role: 'user', text: 'q' }] },
-			() => {},
-		);
+		const turn = await provider.createTurn(judgedQ([]), () => {});
 		expect(turn.text).toBe('ok');
 	});
 
@@ -311,9 +305,7 @@ describe('openai-compat provider — SSE streaming parse', () => {
 			fetchImpl: (async (_url: unknown, _init?: unknown) =>
 				new Response('boom', { status: 502 })) as typeof fetch,
 		});
-		const refusal = await refusalOf(
-			provider.createTurn({ system: 's', tools: [], transcript: [{ role: 'user', text: 'q' }] }),
-		);
+		const refusal = await refusalOf(provider.createTurn(judgedQ([])));
 		expect(refusal.code).toBe('ai.provider_failed');
 		expect(refusal.message).toMatch(/agent_llm_http_502/);
 	});

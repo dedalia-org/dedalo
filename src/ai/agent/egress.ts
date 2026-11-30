@@ -24,7 +24,11 @@
  *
  * The user's own question/images are NOT gated: user-provided input egresses
  * by the user's own act of picking an external model for the conversation.
- * The gate protects REPOSITORY content, not the user's words.
+ * The gate protects REPOSITORY content, not the user's words. Everything
+ * ELSE that rides into a provider request — the client-built UI context
+ * summary, the resent history — is judged at the provider door
+ * (egress_door.ts, RCX-027): this module judges tool traffic, the door judges
+ * the whole request.
  *
  * Both ends of a gated read tool are classified, because a section can be
  * named without being the addressed one:
