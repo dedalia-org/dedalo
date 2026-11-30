@@ -1224,9 +1224,10 @@ describe('the web steps never leave the host half-configured (review)', () => {
 		const apache = productionPlanCtx(DEBIAN_APACHE_LE);
 		const vhost = siteText(apache, certificatePaths(apache));
 		expect(vhost).not.toMatch(/AllowOverride\s+All/);
-		// Merged after every .htaccess: the instance's file can never switch CGI on.
+		// Merged after every .htaccess: the instance's file can never switch CGI on, nor
+		// follow a link to another account's file (RCX-085).
 		expect(vhost).toMatch(
-			/<Location "\/dedalo\/media\/">\s*Options -Indexes -ExecCGI\s*<\/Location>/,
+			/<Location "\/dedalo\/media\/">\s*Options -Indexes -ExecCGI -FollowSymLinks \+SymLinksIfOwnerMatch\s*<\/Location>/,
 		);
 	});
 });
