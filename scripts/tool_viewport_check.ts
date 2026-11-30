@@ -29,13 +29,14 @@
  * Needs `bun run test:db:setup` once (the suite database).
  */
 
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import puppeteer, { type ElementHandle, type Page } from 'puppeteer';
 import { readEnv } from '../src/config/env.ts';
 import { compareLocators, type Locator } from '../src/core/concepts/locator.ts';
 import { acquireSuiteRunLock } from '../test/helpers/suite_run_lock.ts';
 import {
+	type AfterOpen,
 	attachMarkerSelector,
 	attachToggleInPage,
 	HIDDEN_BY_CAPABILITY,
@@ -56,6 +57,7 @@ import {
 	resolveSuiteDatabase,
 	startClientTestServer,
 } from './client_test_server.ts';
+import { testExportArtifactsRootPath } from '../test/helpers/test_media_root.ts';
 import { guardDialogs, onConsoleError, onPageError } from './lib/browser_probe.ts';
 
 const args = Bun.argv.slice(2);
@@ -349,6 +351,8 @@ try {
 		watch(opener, 'record page');
 		await opener.emulate(PHONE_DEVICE);
 		let toolPage: Page = opener;
+		let afterOpen: AfterOpen | undefined;
+		let exportFilesBefore = new Set<string>();
 		let built: { sweep: () => Promise<unknown> } | null = null;
 		try {
 			const opened = await openProbe(opener, tool, probe, (b) => {
@@ -403,19 +407,27 @@ try {
 				}
 			}
 			// a pane hidden until the user acts: make those clicks, wait for it to show
-			const afterOpen = (probe as { after_open?: { clicks: string[]; wait: string } }).after_open;
+			afterOpen = (probe as { after_open?: AfterOpen }).after_open;
 			if (afterOpen) {
-				for (const selector of afterOpen.clicks) {
+				if (afterOpen.export_job) exportFilesBefore = exportArtifactFiles();
+				for (const [index, selector] of afterOpen.clicks.entries()) {
 					await toolPage
 						.click(`.wrapper_tool.${tool} ${selector}`)
 						.catch(() => problems.push(`after_open: no ${selector} to click`));
+					if (afterOpen.settle && index < afterOpen.clicks.length - 1) {
+						const settled = await settleCount(
+							toolPage,
+							`.wrapper_tool.${tool} ${afterOpen.settle}`,
+						);
+						if (settled !== 'ok') problems.push(`after_open: ${afterOpen.settle} ${settled}`);
+					}
 				}
 				await toolPage
 					.waitForSelector(`.wrapper_tool.${tool} ${afterOpen.wait}`, {
 						visible: true,
 						timeout: 60_000,
 					})
-					.catch(() => problems.push(`after_open: ${afterOpen.wait} never shown`));
+					.catch(() => problems.push(`after_open: ${afterOpen?.wait} never shown`));
 				await toolPage.waitForNetworkIdle({ idleTime: 500, timeout: 20_000 }).catch(() => {});
 			}
 			problems.push(...(await judge(toolPage, tool, toolPage === opener, opened.root)));
@@ -436,6 +448,19 @@ try {
 		} catch (err) {
 			problems.push(`did not render: ${(err as Error).message.split('\n')[0]}`);
 		} finally {
+			// the export the clicks started is deleted with the SAME session, and no
+			// artifact file it wrote may outlive the probe
+			if (afterOpen?.export_job) {
+				const deleted = await discardExport(toolPage).catch(
+					(err: Error) => `discard threw: ${err.message.split('\n')[0]}`,
+				);
+				if (deleted !== 'ok') problems.push(`export_job: ${deleted}`);
+				const left = [...exportArtifactFiles()].filter((f) => !exportFilesBefore.has(f));
+				if (left.length > 0)
+					problems.push(
+						`export_job: residue under the export artifacts root: ${left.slice(0, 5).join(', ')}`,
+					);
+			}
 			if (toolPage !== opener) await toolPage.close().catch(() => {});
 			await opener.close();
 			await context.close();
@@ -873,6 +898,88 @@ async function openAttached(
 		throw new Error(problems.join('; '));
 	}
 	return { page, root: attachMarkerSelector(tool), attached: node };
+}
+
+/**
+ * Every file under the suite's export artifacts root (`<suite media root>.export_artifacts`),
+ * relative — the before/after census of an `export_job` probe. The marker file is in both.
+ */
+function exportArtifactFiles(): Set<string> {
+	const mediaRoot = readEnv('DEDALO_TEST_MEDIA_ROOT');
+	if (!mediaRoot)
+		throw new Error('export_job: DEDALO_TEST_MEDIA_ROOT is unset (the suite repoint did not run)');
+	try {
+		return new Set(
+			readdirSync(testExportArtifactsRootPath(mediaRoot), { recursive: true, withFileTypes: true })
+				.filter((entry) => !entry.isDirectory())
+				.map((entry) => join(entry.parentPath, entry.name)),
+		);
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException).code === 'ENOENT') return new Set();
+		throw err;
+	}
+}
+
+/**
+ * Wait until the count of `selector` is above zero and holds still for 1s (network idle
+ * first): an async click has finished changing the form. Answers 'ok' or why not.
+ */
+async function settleCount(page: Page, selector: string): Promise<string> {
+	await page.waitForNetworkIdle({ idleTime: 500, timeout: 20_000 }).catch(() => {});
+	const deadline = Date.now() + 30_000;
+	let last = -1;
+	let since = Date.now();
+	while (Date.now() < deadline) {
+		const count = await page.$$eval(selector, (nodes) => nodes.length);
+		if (count !== last) {
+			last = count;
+			since = Date.now();
+		} else if (count > 0 && Date.now() - since >= 1_000) {
+			return 'ok';
+		}
+		await new Promise((r) => setTimeout(r, 100));
+	}
+	return last > 0 ? `count never settled (last ${last})` : 'never appeared';
+}
+
+/**
+ * Delete the export the probe's clicks started, through the open tool_export instance
+ * (the same session cookie): wait for the job to leave 'running' (Stop it if it will
+ * not), then delete_export_job. Answers 'ok' or why the export may still be there.
+ */
+async function discardExport(page: Page): Promise<string> {
+	return page.evaluate(async () => {
+		type ExportTool = {
+			model: string;
+			export_state: { job_id: string | null; status: string; pfile: string | null } | null;
+			delete_export_job: (jobId: string) => Promise<{ ok?: boolean; error?: { code?: string } }>;
+			stop_export_process: (pfile: string) => Promise<unknown>;
+		};
+		const spec = '/dedalo/core/common/js/instances.js';
+		const mod = (await import(spec)) as { get_all_instances: () => unknown[] };
+		const tool = mod
+			.get_all_instances()
+			.find((inst) => (inst as ExportTool).model === 'tool_export') as ExportTool | undefined;
+		if (!tool) return 'no tool_export instance to delete the export with';
+		const state = tool.export_state;
+		if (!state?.job_id) return 'no export job_id on the tool (was an export started?)';
+		const jobId = state.job_id;
+		const busy = () => ['starting', 'running'].includes(tool.export_state?.status ?? '');
+		const waitIdle = async (ms: number) => {
+			const until = Date.now() + ms;
+			while (busy() && Date.now() < until) await new Promise((r) => setTimeout(r, 200));
+		};
+		await waitIdle(60_000);
+		if (busy() && tool.export_state?.pfile) {
+			await tool.stop_export_process(tool.export_state.pfile);
+			await waitIdle(30_000);
+		}
+		if (busy()) return `export ${jobId} still ${tool.export_state?.status} after Stop`;
+		const answer = await tool.delete_export_job(jobId);
+		return answer?.ok === false
+			? `delete_export_job refused: ${answer.error?.code ?? 'unknown'}`
+			: 'ok';
+	});
 }
 
 /**

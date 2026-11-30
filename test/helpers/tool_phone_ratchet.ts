@@ -54,6 +54,14 @@ export const PHONE_HIT_TARGET_PX = 44;
  * section_tool means the section_tool's own target_section_tipo, read from the
  * ontology at run time.
  */
+/** @see the `context` variant's `after_open`. */
+export type AfterOpen = {
+	clicks: string[];
+	wait: string;
+	settle?: string;
+	export_job?: boolean;
+};
+
 export type ToolPhoneProbe =
 	| {
 			kind?: 'context';
@@ -78,9 +86,13 @@ export type ToolPhoneProbe =
 			 * The clicks a user makes on the OPENED tool before it is judged, then the
 			 * selector that must become visible: a pane that is hidden until the user
 			 * acts (tool_export's pager shows only once a preview page is loaded) is
-			 * otherwise never measured.
+			 * otherwise never measured. `settle`: after each click but the last, the
+			 * count of this selector must hold still (an async click — tool_export's
+			 * 'Activate all columns' — finishes before the next one reads its state).
+			 * `export_job`: the clicks start a REAL tool_export export; the probe
+			 * deletes it with the same session and proves no artifact file is left.
 			 */
-			after_open?: { clicks: string[]; wait: string };
+			after_open?: AfterOpen;
 	  }
 	| {
 			kind: 'button';
@@ -186,7 +198,9 @@ export const PHONE_CASES: Record<string, ToolPhoneProbe> = {
 		...test3Section(),
 		after_open: {
 			clicks: ['.activate_all_columns', '.button_export'],
+			settle: '.user_selection_list > .export_component',
 			wait: '.export_pager:not(.hide) .pager_button',
+			export_job: true,
 		},
 	},
 	tool_hierarchy: {
