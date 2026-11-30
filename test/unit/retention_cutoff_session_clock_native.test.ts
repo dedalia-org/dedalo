@@ -8,7 +8,7 @@
  *
  * The situation is BUILT, independent of the machine's zone: for the lifetime
  * of ONE child process the suite role's default zone in the suite database is
- * America/Mexico_City (UTC−6; `ALTER ROLE … IN DATABASE … SET TimeZone`, the
+ * `LEAK_ZONE`, America/Mexico_City (UTC−6; `ALTER ROLE … IN DATABASE … SET TimeZone`, the
  * previous setting restored the moment the child exits — the engine refuses a
  * session-level SET on a pooled connection). The child plants one row per store stamped at the instant
  * T0 (in that session's wall clock — what now() would write at T0), and asks
@@ -19,6 +19,14 @@
  * this run's rows only. The ledger is a `dedalo_ts_test_*` scratch twin
  * (DIFFUSION_ACTIVITY_TABLE seam); the matrix_activity row carries a per-run
  * marker and is deleted after. Marked suite DB only.
+ *
+ * LEAK RECOVERY (W8 review2 #8). The role default is catalog state: a run
+ * killed while the child runs (Ctrl-C, the hook timeout) never reaches the
+ * restore, and the next run would read the leaked zone as "previous" and put it
+ * back forever. So the planted zone is this gate's OWN value (`LEAK_ZONE`, a
+ * zone no suite or install sets): found at the start, it is a leak from an
+ * earlier run and is RESET before anything else; afterAll proves the setting is
+ * back to what this run found (a leg plants a leak and heals it).
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
@@ -72,23 +80,52 @@ async function sweep(): Promise<void> {
 	await sql.unsafe(`DROP SEQUENCE IF EXISTS "${LEDGER}_section_id_seq"`, []);
 }
 
+/** This gate's planted zone — only this gate ever sets it, so finding it is a leak. */
+const LEAK_ZONE = 'America/Mexico_City';
+
+interface RoleTarget {
+	role: string;
+	db: string;
+	clause: string;
+}
+
+async function roleTarget(): Promise<RoleTarget> {
+	const who = (
+		await sql.unsafe('SELECT current_user AS role, current_database() AS db', [])
+	)[0] as { role: string; db: string };
+	return { ...who, clause: `ROLE "${who.role}" IN DATABASE "${who.db}"` };
+}
+
+/** The role-in-database TimeZone default (`TimeZone=<zone>`), undefined when none. */
+async function roleTimeZone(target: RoleTarget): Promise<string | undefined> {
+	const rows = (await sql.unsafe(
+		`SELECT s.setconfig FROM pg_db_role_setting s JOIN pg_roles r ON r.oid = s.setrole
+		   JOIN pg_database d ON d.oid = s.setdatabase WHERE r.rolname = $1 AND d.datname = $2`,
+		[target.role, target.db],
+	)) as { setconfig: string[] }[];
+	return (rows[0]?.setconfig ?? []).find((entry) => entry.startsWith('TimeZone='));
+}
+
+/** A setting equal to this gate's own zone is an earlier run's leak: reset it. Answers whether it healed one. */
+async function healLeakedZone(target: RoleTarget): Promise<boolean> {
+	if ((await roleTimeZone(target)) !== `TimeZone=${LEAK_ZONE}`) return false;
+	await sql.unsafe(`ALTER ${target.clause} RESET TimeZone`, []);
+	return true;
+}
+
+let target: RoleTarget;
+let previous: string | undefined;
+
 beforeAll(async () => {
 	await assertTestDatabase('retention_cutoff_session_clock_native');
 	await sweep();
-	const who = (
-		await sql.unsafe('SELECT current_user AS role, current_database() AS db', [])
-	)[0] as {
-		role: string;
-		db: string;
-	};
-	const target = `ROLE "${who.role}" IN DATABASE "${who.db}"`;
-	const before = (await sql.unsafe(
-		`SELECT s.setconfig FROM pg_db_role_setting s JOIN pg_roles r ON r.oid = s.setrole
-		   JOIN pg_database d ON d.oid = s.setdatabase WHERE r.rolname = $1 AND d.datname = $2`,
-		[who.role, who.db],
-	)) as { setconfig: string[] }[];
-	const previous = (before[0]?.setconfig ?? []).find((entry) => entry.startsWith('TimeZone='));
-	await sql.unsafe(`ALTER ${target} SET TimeZone = 'America/Mexico_City'`, []);
+	target = await roleTarget();
+	if (await healLeakedZone(target))
+		console.warn(
+			`[retention_cutoff] reset a TimeZone=${LEAK_ZONE} role default an earlier, killed run left`,
+		);
+	previous = await roleTimeZone(target);
+	await sql.unsafe(`ALTER ${target.clause} SET TimeZone = '${LEAK_ZONE}'`, []);
 	try {
 		const { stdout, stderr } = await driver.run('clock_driver.ts', DRIVER, {
 			DIFFUSION_ACTIVITY_TABLE: LEDGER,
@@ -97,8 +134,8 @@ beforeAll(async () => {
 	} finally {
 		await sql.unsafe(
 			previous === undefined
-				? `ALTER ${target} RESET TimeZone`
-				: `ALTER ${target} SET TimeZone = '${previous.slice('TimeZone='.length).replaceAll("'", "''")}'`,
+				? `ALTER ${target.clause} RESET TimeZone`
+				: `ALTER ${target.clause} SET TimeZone = '${previous.slice('TimeZone='.length).replaceAll("'", "''")}'`,
 			[],
 		);
 	}
@@ -106,6 +143,8 @@ beforeAll(async () => {
 
 afterAll(async () => {
 	await sweep();
+	// zero residue: the role default is what this run found
+	expect(await roleTimeZone(target)).toBe(previous);
 	driver.dispose();
 }, 60_000);
 
@@ -122,5 +161,25 @@ describe('the age cutoff is compared in the session wall clock (RCX-188)', () =>
 	test('the dd1758 ledger: the same, through its own prune', () => {
 		expect(result.ledgerBefore).toBe(0);
 		expect(result.ledgerAfter).toBe(1);
+	});
+});
+
+describe('a leaked zone from a killed run is healed, never preserved (W8 review2 #8)', () => {
+	test('planted leak: reset to none; a foreign setting is left alone', async () => {
+		await sql.unsafe(`ALTER ${target.clause} SET TimeZone = '${LEAK_ZONE}'`, []);
+		try {
+			expect(await healLeakedZone(target)).toBe(true);
+			expect(await roleTimeZone(target)).toBeUndefined();
+			await sql.unsafe(`ALTER ${target.clause} SET TimeZone = 'UTC'`, []);
+			expect(await healLeakedZone(target)).toBe(false);
+			expect(await roleTimeZone(target)).toBe('TimeZone=UTC');
+		} finally {
+			await sql.unsafe(
+				previous === undefined
+					? `ALTER ${target.clause} RESET TimeZone`
+					: `ALTER ${target.clause} SET TimeZone = '${previous.slice('TimeZone='.length).replaceAll("'", "''")}'`,
+				[],
+			);
+		}
 	});
 });
