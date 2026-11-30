@@ -725,20 +725,32 @@ describe('server.ts runs the preamble with the production seams, and moves nothi
 		'ClassMethod',
 		'ClassPrivateMethod',
 	]);
+	/** Expression nodes that evaluate a child only SOMETIMES (W8b r6). */
+	const CONDITIONAL_NODES = new Set([
+		'ConditionalExpression',
+		'LogicalExpression',
+		'OptionalCallExpression',
+		'OptionalMemberExpression',
+		'AssignmentPattern',
+	]);
+	/** The statement forms that hold a call and run it exactly once. */
+	const ONCE_STATEMENTS = new Set(['VariableDeclaration', 'ExpressionStatement']);
 	/**
-	 * W8b r5 #2 — "exactly one call" counts call SITES, not runs: a site inside a
-	 * loop, a wrapper function or a branch runs any number of times. So each call
-	 * to a name in `names` must be a STATEMENT OF startServer's OWN BODY (its
-	 * statement's parent is that function's block): no other function, no loop, no
-	 * if/try/switch between them. Returns one line per call that is placed anywhere
-	 * else (empty = every call sits there).
+	 * W8b r5 #2 / r6 — "exactly one call" counts call SITES, not runs: a site inside
+	 * a loop, a wrapper function or a branch runs any number of times. So each call
+	 * to a name in `names` must sit in a STATEMENT OF startServer's OWN BODY (the
+	 * statement's parent is that function's block) that is a declaration or an
+	 * expression statement (never a loop/if/try/switch/block, which hold a nested
+	 * block), with nothing that evaluates it only sometimes between the statement
+	 * and the call (`&&`, `?:`, `?.`, a destructuring default) — and the call is no
+	 * optional call itself. Returns one line per call placed anywhere else.
 	 */
 	const misplacedCalls = (source: string, names: Set<string>): string[] => {
 		const found: string[] = [];
 		walkAst(parseModule(source), (node, parents) => {
 			const callee = node.callee as AstNode | undefined;
-			if (node.type !== 'CallExpression' || callee?.type !== 'Identifier') return;
-			if (!names.has(nameOf(callee))) return;
+			if (node.type !== 'CallExpression' && node.type !== 'OptionalCallExpression') return;
+			if (callee?.type !== 'Identifier' || !names.has(nameOf(callee))) return;
 			const functions = parents.filter((parent) => FUNCTION_NODES.has(parent.type));
 			const owner = functions[functions.length - 1];
 			const ownerName =
@@ -752,11 +764,26 @@ describe('server.ts runs the preamble with the production seams, and moves nothi
 				ownerName === 'startServer' &&
 				block?.type === 'BlockStatement' &&
 				(block.body as AstNode[]).includes(statement as AstNode) &&
-				// …and is no loop/if/try/switch/block: those ARE body statements, holding
-				// the call in a nested block (a declaration or expression statement is not)
-				!/Statement$/.test(String(statement?.type));
+				ONCE_STATEMENTS.has(String(statement?.type)) &&
+				node.type === 'CallExpression' &&
+				!parents.slice(at + 3).some((parent) => CONDITIONAL_NODES.has(parent.type));
 			if (!direct)
 				found.push(`line ${lineOf(node)}: in ${ownerName}, ${functions.length} function(s) deep`);
+		});
+		return found;
+	};
+
+	/**
+	 * W8b r6 — one site in startServer runs once per startServer() CALL: the
+	 * references to startServer in server.ts, its own declaration's name excluded.
+	 */
+	const startServerReferences = (source: string): number => {
+		let found = 0;
+		walkAst(parseModule(source), (node, parents) => {
+			if (node.type !== 'Identifier' || nameOf(node) !== 'startServer') return;
+			const parent = parents[parents.length - 1];
+			if (parent?.type === 'FunctionDeclaration' && parent.id === node) return;
+			found += 1;
 		});
 		return found;
 	};
@@ -799,9 +826,12 @@ describe('server.ts runs the preamble with the production seams, and moves nothi
 		expect(calls.filter(({ callee }) => seams.has(callee)).length).toBe(1);
 		// W8b r5 #2: the one site runs once — a statement of startServer's own body
 		expect(misplacedCalls(serverRaw, preamble)).toEqual([]);
+		// W8b r6: …and startServer runs once — server.ts calls it from one place
+		// (`if (import.meta.main) void startServer()`), nothing else names it there
+		expect(startServerReferences(serverRaw)).toBe(1);
 	});
 
-	test('planted controls (W8b r5 #2): the one call site inside a loop, or inside a wrapper function, is refused', async () => {
+	test('planted controls (W8b r5 #2 / r6): the one call site in a loop, wrapper, branch, &&, ?: or ?. is refused; the bare statement passes; a second startServer() is counted', async () => {
 		const preamble = new Set<string>();
 		for (const binding of importBindings(serverRaw)) {
 			if ((await boundValues(binding, SERVER_DIR)).includes(runBootSchemaPreamble))
@@ -817,12 +847,24 @@ describe('server.ts runs the preamble with the production seams, and moves nothi
 		const looped = plant(`for (let pass = 0; pass < 2; pass++) { ${statement} }`);
 		const wrapper = plant(`const again = async () => { ${statement} };`);
 		const branched = plant(`if (smokeBoot) { ${statement} }`);
-		for (const planted of [looped, wrapper, branched]) {
+		// W8b r6: expression-level branches, and an optional call
+		const awaited = statement.slice(statement.indexOf('await '));
+		const anded = plant(`const maybe = !smokeBoot && (${awaited.replace(/;$/, '')});`);
+		const ternary = plant(`const maybe = smokeBoot ? null : ${awaited}`);
+		const optional = plant(statement.replace(`${local}(`, `${local}?.(`));
+		for (const planted of [looped, wrapper, branched, anded, ternary, optional]) {
 			// the census this replaces is blind to each: still one site, one reference
 			expect(nonImportReferences(planted, preamble)).toBe(1);
 			expect(misplacedCalls(planted, preamble)).toHaveLength(1);
 		}
+		// the BARE statement form (`await preamble(…);`) runs once: allowed
+		const bare = plant(awaited);
+		expect(parseModule(bare)).toBeDefined();
+		expect(misplacedCalls(bare, preamble)).toEqual([]);
 		expect(misplacedCalls(serverRaw, preamble)).toEqual([]);
+		// a second startServer() call runs the one site twice: counted
+		expect(startServerReferences(`${serverRaw}\nvoid startServer();\n`)).toBe(2);
+		expect(startServerReferences(serverRaw)).toBe(1);
 	});
 
 	test('planted control (W8b r4 #2): a second preamble call through a local alias is refused', async () => {
