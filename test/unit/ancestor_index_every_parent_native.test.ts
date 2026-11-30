@@ -1,0 +1,139 @@
+/**
+ * GATE — THE ANCESTOR INDEX HOLDS EVERY ANCESTOR (RCX-043; resolve/dd_info.ts
+ * getParentChainLocators → relations/save.ts deriveRelationSearch,
+ * WC-2026-11-30-ancestor-index-every-parent).
+ *
+ * `relation_search[tipo]` makes a broader-term search match the records filed
+ * under a narrower one. It was derived from a walk that followed only the FIRST
+ * parent and stopped after 20 hops, silently. Here the index is compared with
+ * the engine's own full walk (relations/parent.ts getParentsRecursive):
+ *
+ *   P. POLYHIERARCHY — term T under P1 and P2 (P1 under G1, P2 under G2): the
+ *      index of a record filed under T is {P1, P2, G1, G2}.
+ *   D. DEPTH — a chain of 25 broader terms: every one of the 25 is indexed.
+ *   C. CYCLE — A under B under A: the walk ends; the index holds B (and A, the
+ *      target, is not its own ancestor).
+ *
+ * Situation: the scratch `zzanc` TLD (a thesaurus-shaped section, its parent
+ * component and section_map, an autocomplete_hi holder) with its term records;
+ * dropped after.
+ */
+
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { sql } from '../../src/core/db/postgres.ts';
+import { getParentsRecursive } from '../../src/core/relations/parent.ts';
+import { saveComponentData } from '../../src/core/section/record/save_component.ts';
+import {
+	dropSituation,
+	ensureSituation,
+	type SituationRecord,
+	situation,
+} from '../../src/core/test_data/situations/situation.ts';
+
+const SECTION = 'zzanc1';
+const PARENT = 'zzanc2';
+const MAP = 'zzanc3';
+const HI = 'zzanc4';
+const TABLE = 'matrix_test';
+const HOLDER = 900;
+
+const parentOf = (...ids: number[]) =>
+	ids.map((id, index) => ({
+		id: index + 1,
+		type: 'dd47',
+		section_tipo: SECTION,
+		section_id: id,
+		from_component_tipo: PARENT,
+	}));
+const term = (id: number, ...parents: number[]): SituationRecord => ({
+	section_tipo: SECTION,
+	section_id: id,
+	columns: parents.length === 0 ? {} : { relation: { [PARENT]: parentOf(...parents) } },
+});
+
+// P: T=10 under P1=11 and P2=12; P1 under G1=13, P2 under G2=14
+// D: 100 under 101 under … under 125 (25 ancestors)
+// C: 200 under 201 under 200
+const DEEP = Array.from({ length: 26 }, (_, i) => term(100 + i, ...(i < 25 ? [101 + i] : [])));
+const S = situation({
+	tld: 'zzanc',
+	name: 'ancestor index every parent',
+	nodes: [
+		// test24 = the matrix_test table
+		{ tipo: SECTION, parent: 'test1', model: 'section', relations: [{ tipo: 'test24' }] },
+		{ tipo: PARENT, parent: SECTION, model: 'component_relation_parent' },
+		{
+			tipo: MAP,
+			parent: SECTION,
+			model: 'section_map',
+			properties: { thesaurus: { parent: PARENT, term: PARENT } },
+		},
+		{ tipo: HI, parent: SECTION, model: 'component_autocomplete_hi' },
+	],
+	records: [
+		term(10, 11, 12),
+		term(11, 13),
+		term(12, 14),
+		term(13),
+		term(14),
+		...DEEP,
+		term(200, 201),
+		term(201, 200),
+		term(HOLDER),
+	],
+});
+
+/** File the holder under `target` through the save door; return the index's ids. */
+async function indexFor(target: number): Promise<number[]> {
+	const result = await saveComponentData({
+		componentTipo: HI,
+		sectionTipo: SECTION,
+		sectionId: HOLDER,
+		lang: 'lg-nolan',
+		userId: -1,
+		changedData: [
+			{
+				action: 'set_data',
+				value: [
+					{ type: 'dd151', section_tipo: SECTION, section_id: target, from_component_tipo: HI },
+				],
+			},
+		],
+	} as never);
+	expect(result.ok, result.message).toBe(true);
+	const rows = (await sql.unsafe(
+		`SELECT relation_search->$3 AS v FROM "${TABLE}" WHERE section_tipo = $1 AND section_id = $2`,
+		[SECTION, HOLDER, HI],
+	)) as { v: { section_id: unknown }[] | null }[];
+	return (rows[0]?.v ?? []).map((item) => Number(item.section_id)).sort((a, b) => a - b);
+}
+
+async function fullWalk(target: number): Promise<number[]> {
+	const { ancestors } = await getParentsRecursive(target, SECTION, PARENT);
+	return ancestors.map((a) => Number(a.section_id)).sort((a, b) => a - b);
+}
+
+describe('the ancestor index holds every ancestor (RCX-043)', () => {
+	beforeAll(async () => {
+		await dropSituation(S);
+		await ensureSituation(S);
+	});
+	afterAll(async () => {
+		expect(await dropSituation(S)).toBe(0);
+	});
+
+	test('P. a polyhierarchy term indexes both broader lines', async () => {
+		expect(await fullWalk(10)).toEqual([11, 12, 13, 14]); // CONTROL: the fixture is a polyhierarchy
+		expect(await indexFor(10)).toEqual([11, 12, 13, 14]);
+	}, 30_000);
+
+	test('D. a chain of 25 broader terms indexes all 25', async () => {
+		const expected = Array.from({ length: 25 }, (_, i) => 101 + i);
+		expect(await fullWalk(100)).toEqual(expected);
+		expect(await indexFor(100)).toEqual(expected);
+	}, 30_000);
+
+	test('C. a cycle ends the walk; the target is not its own ancestor', async () => {
+		expect(await indexFor(200)).toEqual([201]);
+	}, 30_000);
+});
