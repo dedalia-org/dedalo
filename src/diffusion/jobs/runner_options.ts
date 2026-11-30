@@ -14,10 +14,14 @@
  *   skip_publication_state_check  turns OFF the per-record publication gate:
  *                                 a GLOBAL ADMIN's literal `true` only;
  *   stub_run                      the test harness: a literal `true`, in a
- *                                 TEST PROCESS only (isTestProcess) — the
- *                                 runner refuses it again outside one
- *                                 (assertRunnableStub), so a spec stored by
- *                                 any other door cannot fake a run either.
+ *                                 TEST PROCESS only (isTestProcess). Outside
+ *                                 one the REQUEST is refused (400
+ *                                 request.invalid_options, W7 review #9 —
+ *                                 silently dropping it turned a no-op harness
+ *                                 run into a REAL publication), and the runner
+ *                                 refuses it again (assertRunnableStub), so a
+ *                                 spec stored by any other door cannot fake a
+ *                                 run either.
  *
  * Absence is the contract for an unset option (a present-but-undefined key
  * reads as "explicitly set" downstream).
@@ -46,8 +50,18 @@ export function runnerOptionsFor(
 	if (principal.isGlobalAdmin && client.skip_publication_state_check === true) {
 		options.skip_publication_state_check = true;
 	}
-	if (testProcess && client.stub_run === true) options.stub_run = true;
+	if (client.stub_run === true) {
+		refuseStubOutsideTests(testProcess);
+		options.stub_run = true;
+	}
 	return options;
+}
+
+/** The request door's refusal of the harness outside a test process. */
+function refuseStubOutsideTests(testProcess: boolean): void {
+	if (testProcess) return;
+	const sentence = 'stub_run is a test-suite harness: it is refused outside a test process';
+	throw new DedaloError('request.invalid_options', { message: sentence, publicMessage: sentence });
 }
 
 /** A positive integer budget, ceiling-clamped; undefined = the runner default. */

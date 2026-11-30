@@ -31,9 +31,20 @@ describe('RCX-057 — runner options are an allowlist', () => {
 		expect(stored).toEqual({ levels: 1 });
 	});
 
-	test('stub_run outside a test process is DROPPED, even for a global admin', () => {
-		const stored = runnerOptionsFor({ stub_run: true }, ADMIN, false);
-		expect(Object.hasOwn(stored, 'stub_run')).toBe(false);
+	test('stub_run outside a test process is REFUSED at the request (400), even for a global admin', () => {
+		for (const principal of [ADMIN, READER]) {
+			let caught: unknown = null;
+			try {
+				runnerOptionsFor({ stub_run: true }, principal, false);
+			} catch (error) {
+				caught = error;
+			}
+			expect((caught as { code?: string } | null)?.code).toBe('request.invalid_options');
+		}
+		// Not a literal true: not the harness, just an unknown value — dropped.
+		expect(Object.hasOwn(runnerOptionsFor({ stub_run: 'true' }, ADMIN, false), 'stub_run')).toBe(
+			false,
+		);
 	});
 
 	test('CONTROL — stub_run inside a test process survives (literal true only)', () => {
