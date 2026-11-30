@@ -705,18 +705,23 @@ another option for the decision the line names, or do that item by hand first.
 
 #### `refused.decision` {#init-refused-decision}
 
-*these need your decision before anything is done* or *these need your action before
-anything is done*: nothing was changed. A decision: answer each with the `--decide` line
-printed under it, or run init on a terminal. An action: something only you can do (an
-unsupported system, a missing virtual host): do what its commands say, then run the command
-init prints after `then run:`. Each named item has its own entry above.
+*these need your decision before anything is done*: nothing was changed. Answer each with the
+`--decide` line printed under it, or run init on a terminal. Each named item has its own entry
+above.
 
-When the run stops for an action before it asked anything, it lists only those actions, then
-*once these are done, init asks about: …*: those questions come in the run that follows, with
-no `--decide` needed. The command after `then run:` is your own `install.sh` command, quoted
-as you typed it, with the directory you ran it from (`cd /root && sh install.sh museum_org
---kit …`). Copy it whole. Once the agent code is installed, it is the installed `install.sh`,
-which needs no kit.
+#### `refused.action` {#init-refused-action}
+
+*these need your action before anything is done*: nothing was changed. Something only you can
+do comes first (an unsupported system, a missing virtual host, a MariaDB that is not installed
+or not running): do what its commands say, then run the command init prints after `then run:`.
+Each named item has its own entry above.
+
+The run stops before it asks anything and lists only those actions, then *once these are done,
+init asks about: …*, naming every question the next run asks: those questions come in the run
+that follows, with no `--decide` needed. The command after `then run:` is your own
+`install.sh` command, quoted as you typed it, with the directory you ran it from (`cd /root &&
+sh install.sh museum_org --kit …`). Copy it whole. Once the agent code is installed, it is the
+installed `install.sh`, which needs no kit.
 
 #### `refused.declined` {#init-refused-declined}
 

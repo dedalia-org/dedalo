@@ -92,7 +92,7 @@ import type { ActContext, ActPorts, ActReport, PortResult } from './act';
 import { cleanupAfterSuccess, executeItems, removeInstallerFapolicydRules, rerunEnvText, resumeOpen, sharedPin } from './act';
 import { ANSWER_KEPT_ITEM, ANSWER_STATED_ITEM, isKeptAnswer, keptAnswerDetail, keptAnswers, statedAnswerRecords, statedAnswers, withKeptAnswer } from './answers_kept';
 import type { PendingAnswers, PendingCollector, PendingIo, PendingRead } from './answers_pending';
-import { allConfirmed, confirmedAt, confirmedNow, forgetPending, keptLine, keptPrompter, newCollector, pendingIdentity, pendingOf, pendingPath, pendingRunTimes, readPending, writePending } from './answers_pending';
+import { allConfirmed, confirmedAt, confirmedNow, forgetPending, keptDecision, keptLine, keptPrompter, newCollector, pendingIdentity, pendingOf, pendingPath, pendingRunTimes, readPending, writePending } from './answers_pending';
 import type { AccountPlan, ApiNeed, ApiTyped } from './api_ask';
 import { askApiValues, proposedAccount } from './api_ask';
 import type { HeldConnection, V1Values, V2Values, WrittenAccount } from './api_config';
@@ -1307,7 +1307,7 @@ async function act(a: ActWorld, items: readonly Item[]): Promise<ActReport> {
  */
 function printReport(sinks: Sinks, items: readonly Item[], answers: ReadonlyMap<string, string>, terminal: boolean): void {
   for (const line of renderLists(items, { answers, interactive: terminal })) sinks.out(line);
-  sinks.out(`provision init: ${leftLine(items, terminal)}`);
+  sinks.out(`provision init: ${leftLine(items, terminal, answers)}`);
 }
 
 /**
@@ -1445,7 +1445,7 @@ function isMissingMariadb(item: Item): boolean {
 /** The question offerKitRemoval asks (the census names it too). */
 const kitQuestion = (path: string) => `The install converged. Remove the kit ${path} you gave install.sh (a re-run needs no kit)?`;
 /** The confirmation before the first change. */
-const applyQuestion = (count: number) => `Apply these ${count} changes?`;
+const applyQuestion = (count: number) => (count === 1 ? 'Apply this 1 change?' : `Apply these ${count} changes?`);
 
 /** An earlier run's confirmations (answers_pending.ts), and where to say that one was used. */
 interface KeptConfirmations {
@@ -1856,7 +1856,7 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
         const label = row?.options?.find((candidate) => candidate.id === option)?.label ?? option;
         sinks.out(`${row?.title ?? id}: auto: the only option — ${label}`);
       }
-      reprintWithAnswers(sinks, computed.items, answers, before, unasked);
+      reprintWithAnswers(sinks, computed.items, answers, before, unasked, pending.answers);
     }
     const resolution = resolve(computed.items, answers);
     const somethingToDo = resolution.acts.length > 0 || resolution.open.some(item => !item.optional);
@@ -1880,7 +1880,8 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     const needsAction = resolution.manual.filter(item => unasked.needsAction.has(item.id));
     const blockingAction = needsAction.filter(item => item.blocking && !item.optional);
     const rerun = () => rerunCommand(args.instance, computed.completion.layout?.agentDir ?? null, world.fs.lstat(join(initDir, RERUN_ENV_NAME)) !== null, world.io.readRootFile(join(initDir, STAGE_DIR_NAME, INVOCATION_NAME)));
-    if (blockingOpen.length > 0 || blockingAction.length > 0) stopBeforeAnything(sinks, { blockingOpen, blockingAction, needsAction, asked: interactive }, rerun());
+    const unaskedOpen = resolution.open.filter(item => !unasked.needsAction.has(item.id));
+    if (blockingOpen.length > 0 || blockingAction.length > 0) stopBeforeAnything(sinks, { blockingOpen, blockingAction, needsAction, unaskedOpen, asked: interactive }, rerun());
     // A blocking item answered `manual` holds back what runs after it, exactly as an open decision does.
     const heldBack = heldBackByManual(resolution.acts, resolution.manual, computed.items);
     let runnable = independent(resolution.acts, resolution.open, computed.items).filter(item => !heldBack.includes(item));
@@ -2080,8 +2081,14 @@ function abortRun(world: InitWorld, sinks: Sinks, initDir: string): number {
  * needs-action items init settles by itself without asking are not answers (C8 S2 F2: a stop
  * before any question printed the whole report twice).
  */
-function reprintWithAnswers(sinks: Sinks, items: readonly Item[], answers: ReadonlyMap<string, string>, before: ReadonlyMap<string, string>, unasked: Unasked): void {
-  const given = [...answers.keys()].filter(id => !before.has(id) && !unasked.needsAction.has(id));
+function reprintWithAnswers(sinks: Sinks, items: readonly Item[], answers: ReadonlyMap<string, string>, before: ReadonlyMap<string, string>, unasked: Unasked, keptAnswers: PendingAnswers | null): void {
+  // An answer KEPT from an earlier run was not given now (C9 S4 F7: the report printed twice when
+  // every answer was kept): it was said on its own "kept from the run of" line already.
+  const keptNow = (id: string) => {
+    const item = items.find(row => row.id === id);
+    return item !== undefined && keptDecision(keptAnswers, item)?.option === answers.get(id);
+  };
+  const given = [...answers.keys()].filter(id => !before.has(id) && !unasked.needsAction.has(id) && !keptNow(id));
   if (given.length === 0) return;
   sinks.out('provision init: the report with your answers:');
   printReport(sinks, items, answers, true);
@@ -2091,6 +2098,8 @@ interface StopFacts {
   readonly blockingOpen: readonly Item[];
   readonly blockingAction: readonly Item[];
   readonly needsAction: readonly Item[];
+  /** Every decision still open that a terminal run asks (blocking or not): what "once these are done, init asks about" names (C9 S4 F7: the vhost question was left out). */
+  readonly unaskedOpen: readonly Item[];
   /** A terminal run: the open decisions were left unasked by the stop, never declined. */
   readonly asked: boolean;
 }
@@ -2108,12 +2117,13 @@ function stopBeforeAnything(sinks: Sinks, stop: StopFacts, rerun: string): never
   const prerequisite = stop.blockingAction.length > 0;
   const shown = prerequisite ? stop.blockingAction : stop.needsAction;
   for (const line of renderNeedsAction(shown, rerun)) sinks.out(line);
-  throw refuse('refused.decision', ...(prerequisite ? prerequisiteStopLines(stop, rerun) : openDecisionLines(stop.blockingOpen, rerun)));
+  // A prerequisite stop is about an ACTION: its help entry is refused.action, never the decision's (C9 S4 F7).
+  throw prerequisite ? refuse('refused.action', ...prerequisiteStopLines(stop, rerun)) : refuse('refused.decision', ...openDecisionLines(stop.blockingOpen, rerun));
 }
 
 /** The refusal of a prerequisite stop: on a terminal the open decisions come NEXT (unasked), without one they are still open. */
 function prerequisiteStopLines(stop: StopFacts, rerun: string): string[] {
-  const next = stop.asked ? stop.blockingOpen : [];
+  const next = stop.asked ? stop.unaskedOpen : [];
   return [
     ...openDecisionLines(stop.asked ? [] : stop.blockingOpen, rerun),
     ...(next.length > 0 ? [`provision init: once these are done, init asks about: ${titles(next)}`] : []),

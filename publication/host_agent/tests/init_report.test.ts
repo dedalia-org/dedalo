@@ -182,6 +182,15 @@ describe('renderLists: three lists, whole, in order', () => {
       'init will do: step a; step b; step c; step d; step e; and 3 more (listed above)',
     );
   });
+
+  test('C9 S4 F7: an ANSWERED decision is no longer "you decide" — act joins what init will do, manual what only you can do', () => {
+    expect(leftLine(items, true, new Map([['web.vhost_reference', 'act'], ['selinux.home_traverse', 'boolean']]))).toBe(
+      'init will do: create the agent user; reference the include from the vhost; let httpd into the home',
+    );
+    expect(leftLine(items, true, new Map([['web.vhost_reference', 'manual']]))).toBe(
+      'init will do: create the agent user. you decide: let httpd into the home. only you can do: reference the include from the vhost',
+    );
+  });
 });
 
 describe('P2: list 4 "needs your action", the typed hint, the end-of-run summary', () => {

@@ -3296,6 +3296,8 @@ describe('init creates the databases and the read-only account itself, where it 
         expect(await init(w, firstRun(w, DRAFTED))).toBe(EXIT.OK);
         expect(chosen(again)).toEqual([]);
         expect(w.out.some(line => line.startsWith('kept from the run of ') && line.includes('Give it a new password'))).toBe(true);
+        // C9 S4 F7: a kept answer was not given now — the report is not printed a second time.
+        expect(w.out.filter(line => line === 'provision init: the report with your answers:')).toEqual([]);
         expect(w.host.adminStatements.filter(line => line.startsWith("ALTER USER 'test_ro'@'%' IDENTIFIED BY "))).toHaveLength(1);
       });
 
@@ -4377,6 +4379,13 @@ describe('C6 campaign shape (Ubuntu 24.04 S1): a work system with NO publication
     expect(all).not.toContain('the report with your answers');
     expect(w.err.some(line => line.startsWith('provision init: once these are done, init asks about: '))).toBe(true);
     expect(block.filter(line => /^ {2}\S/.test(line))).toEqual(['  MariaDB is not installed on this server']);
+    // C9 S4 F7: the line names EVERY question the next run asks — the vhost's (not blocking) included —
+    // and the help is the action's, never the decision's.
+    const next = w.err.find(line => line.startsWith('provision init: once these are done, init asks about: ')) as string;
+    expect(next).toContain("add the instance's include to /etc/apache2/sites-enabled/example.org.conf");
+    expect(next).toContain('the group that may reach the publication agent');
+    expect(w.err.at(-1)).toEndWith('#init-refused-action');
+    expect(all).not.toContain('#init-refused-decision');
   });
 
   test('C8 S2 F2: the stop quotes the operator\'s own install.sh line (stage/invocation) as the command to run again', async () => {
@@ -4596,6 +4605,20 @@ describe('C6 campaign shape (Ubuntu 24.04 S1): a work system with NO publication
      * It was reported as "MariaDB refused it", and the next run asked "MariaDB refused it in an
      * earlier run" with "by hand" recommended (typed SQL and a password). Not reached is not refused.
      */
+    test('C9 S4 F7: ONE change is asked as "Apply this 1 change?", never "Apply these 1 changes?"', async () => {
+      const w = campaignHost();
+      const stock = w.host.body(w.profile.vhost) as string;
+      w.prompter = scriptedPrompter(CAMPAIGN_OPERATOR(w));
+      expect(await init(w, firstRun(w, NO_DATABASES as DraftDeclaration))).toBe(EXIT.OK);
+      // The operator's own edit took init's lines out again: the one change is putting them back.
+      w.host.seedFile(w.profile.vhost, stock);
+      seedSource(w.host);
+      const again = scriptedPrompter({ confirm: true, choices: { [vhostId(w)]: 'act' } });
+      w.prompter = again;
+      expect(await init(w, firstRun(w, NO_DATABASES as DraftDeclaration))).toBe(EXIT.OK);
+      expect(questionsOf(again)).toEqual([`choose ${vhostId(w)}`, 'confirm Apply this 1 change?']);
+    });
+
     test("C9 S4 F6: a vhost edit the configtest refuses is rolled back, and the screen shows what the web server's configtest said", async () => {
       const w = campaignHost();
       w.host.configtestBreakers.push(MARKER);

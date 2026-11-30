@@ -241,10 +241,16 @@ function named(items: readonly Item[]): string {
  * their titles, never by an id, and never as bare counts ("3 to change, 2 to decide" told the
  * operator nothing about what the run would do). `interactive` as RenderOptions.
  */
-export function leftLine(items: readonly Item[], interactive: boolean): string {
-  const change = items.filter(item => item.list === 'change');
-  const decide = items.filter(item => item.list === 'decision' && !needsAction(item, interactive));
-  const action = items.filter(item => needsAction(item, interactive));
+export function leftLine(items: readonly Item[], interactive: boolean, answers: ReadonlyMap<string, string> = new Map()): string {
+  // A decision already answered is no longer "you decide" (C9 S3 F6 / S4 F7: the summary printed
+  // again before Apply named every answered decision as still open): an answer that makes init act
+  // joins what init will do, one left to the operator what only they can do, a skip nothing.
+  const answered = (item: Item) => item.options?.find(option => option.id === answers.get(item.id))?.resolves;
+  const open = (item: Item) => item.list === 'decision' && answered(item) === undefined;
+  const acting = (item: Item) => { const how = answered(item); return how !== undefined && how !== 'manual' && how !== 'skip'; };
+  const change = items.filter(item => item.list === 'change' || (item.list === 'decision' && acting(item)));
+  const decide = items.filter(item => open(item) && !needsAction(item, interactive));
+  const action = items.filter(item => (open(item) && needsAction(item, interactive)) || (item.list === 'decision' && answered(item) === 'manual'));
   if (change.length === 0 && decide.length === 0 && action.length === 0) return 'everything is already right: nothing is left to do';
   return [
     change.length > 0 ? `init will do: ${named(change)}` : null,

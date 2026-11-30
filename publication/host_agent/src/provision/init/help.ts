@@ -42,8 +42,10 @@ export const REFUSAL_IDS = Object.freeze([
 	'refused.answer',
 	// an answer leaves a required item undone.
 	'refused.skipped',
-	// something needs the operator's decision or action before anything is done.
+	// a decision is still open before anything is done.
 	'refused.decision',
+	// something only the operator can do (a prerequisite) is needed before anything is done.
+	'refused.action',
 	// the operator said no at the confirmation.
 	'refused.declined',
 	// there is something to do but the draft gives no complete declaration.
