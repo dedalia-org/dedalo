@@ -91,7 +91,7 @@ const DAEMON_EXEMPT: ReadonlyArray<{ file: string; signature: string; reason: st
 		file: 'scripts/lib/daemon_stage.ts',
 		signature: 'cd "$1" && bunx tsc --noEmit && bun test',
 		reason:
-			'runDaemonStage(): the ONE shared spawn behind verify.ts\'s site_builder AND host_agent ' +
+			"runDaemonStage(): the ONE shared spawn behind verify.ts's site_builder AND host_agent " +
 			'stages (the package dir rides as $1) — same packages, same cut-under-5000ms baseline as ' +
 			'the hermetic.sh daemon_gate site; a flag here would loosen both daemon suites on no evidence.',
 	},
