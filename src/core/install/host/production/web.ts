@@ -76,6 +76,7 @@ import {
 	nginxRulesDir,
 	productionMediaRules,
 	renderNginxSite,
+	sameMapRules,
 } from '../web/nginx.ts';
 import { mediaGated, type SiteInput } from '../web/site.ts';
 import {
@@ -508,8 +509,10 @@ async function withoutDoneGroup(ctx: HostCtx, commands: HostCommand[]): Promise<
 
 /**
  * The nginx media map (F1/B6): ONE include host-wide. The first gated
- * instance owns it; a later one is refused when its map's config-hash differs
- * (a different release's map would silently serve the other's rules).
+ * instance owns it; a later one is refused when its map's RULES differ from the
+ * included copy (a different release's map would silently serve the other's
+ * rules) — compared as text, never by the config-hash comment alone (RCX-248;
+ * the copy itself is the release's own map, deploy/dedalo-media-rules.sh).
  */
 async function mapOwnership(ctx: HostCtx): Promise<boolean> {
 	if (ctx.facts.web.kind !== 'nginx' || !mediaGated(ctx.answers)) return false;
@@ -519,16 +522,18 @@ async function mapOwnership(ctx: HostCtx): Promise<boolean> {
 	return false;
 }
 
-/** The GENERATED map file in an instance's media (read for its config-hash only). */
+/** The GENERATED map file in an instance's media (compared with the included copy). */
 function mapFile(media: string): string {
 	return `${media}/dedalo_media_protection_map.nginx.conf`;
 }
 
 /** Refuse when another instance's map (the one included) differs from this one's. */
 function assertSameMap(ctx: HostCtx, owner: { instance: string; media: string }): void {
-	const theirs = mapConfigHash(ctx.fs.readText(nginxRuleCopies(owner.instance).map)) ?? 'unknown';
-	const ours = mapConfigHash(ctx.fs.readText(mapFile(ctx.paths.media))) ?? 'not generated yet';
-	if (theirs === ours) return;
+	const theirText = ctx.fs.readText(nginxRuleCopies(owner.instance).map);
+	const ourText = ctx.fs.readText(mapFile(ctx.paths.media));
+	if (sameMapRules(theirText, ourText)) return;
+	const theirs = mapConfigHash(theirText) ?? 'unknown';
+	const ours = mapConfigHash(ourText) ?? 'not generated yet';
 	hostRefuse(
 		'install.state_conflict',
 		`the nginx media map of instance ${owner.instance} (config-hash ${theirs}) differs from this one's (${ours}) — same-host instances must run the same release (the map's variables are global to nginx)`,

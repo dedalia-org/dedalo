@@ -1367,8 +1367,11 @@ the Maintenance panel's media control shows the same as *nginx served rules*.
 
 A copy that fails the test of the nginx configuration is put back. The media map's
 variables are global to nginx, so ONE instance's map copy is included host-wide
-(`/etc/nginx/conf.d/dedalo-00-media-map.conf`); an instance whose map differs
-(another release) is refused — keep same-host instances at the same release. On
+(`/etc/nginx/conf.d/dedalo-00-media-map.conf`). The map copy must therefore be
+byte for byte the map this release generates, apart from its `# config-hash:` line
+and the media URL prefix; any other map is refused, nothing copied. An instance
+whose map differs from the included one (another release) is refused — keep
+same-host instances at the same release. On
 Apache the media `.htaccess` is the gate: the vhost allows only the overrides it
 uses (`AuthConfig FileInfo Options=Indexes,ExecCGI`, never `All`) and turns
 listing and CGI off again after it.

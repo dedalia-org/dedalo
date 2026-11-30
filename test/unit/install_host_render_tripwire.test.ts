@@ -112,6 +112,7 @@ import {
 } from '../../src/core/install/host/systemd/shipped_digests.ts';
 import { CATCH_ALL_STAMP, catchAllPath } from '../../src/core/install/host/web/catch_all.ts';
 import { nginxSites } from '../../src/core/install/host/web/clash.ts';
+import { sameMapRules } from '../../src/core/install/host/web/nginx.ts';
 import { SECURITY_HEADERS } from '../../src/core/install/host/web/site.ts';
 import { backupDbDir, buildInstallPlan } from '../../src/core/install/install_plan.ts';
 import { buildNginxConf, buildNginxMap } from '../../src/core/media/protection.ts';
@@ -1108,6 +1109,71 @@ describe("the engine's media rules reach root's nginx only as validated copies (
 			expect(existsSync(join(result.dest, 'media_protection_map.conf'))).toBe(false);
 		});
 	}
+
+	// RCX-248: the map is HOST-WIDE (every instance's server rules consume its variables)
+	// and the copy comes from ONE instance's service-user-written file. A shape check let
+	// ded_A rewrite B's SVG headers or auth-key mapping inside the grammar; the copy is now
+	// the release's own text, holes only for the config-hash and the media URL prefix.
+	const map = buildNginxMap();
+	const insertAfter = (text: string, anchor: string, line: string) =>
+		text.replace(anchor, `${anchor}\n\t${line}`);
+	const TAMPERED_MAPS: [string, string][] = [
+		[
+			'a first-match CSP entry that empties every SVG CSP',
+			insertAfter(map, 'map $uri $dedalo_svg_csp {', '"~." "";'),
+		],
+		[
+			'a first-match disposition entry that serves every SVG inline',
+			insertAfter(map, 'map $uri $dedalo_svg_disposition {', '"~." "";'),
+		],
+		[
+			'an auth-key entry ahead of the sanitizer (every session a missing key)',
+			insertAfter(
+				map,
+				'map $cookie_dedalo_media_auth $dedalo_auth_key {',
+				'"~^[a-f0-9]{128}$" "x";',
+			),
+		],
+		['a weakened CSP value', map.replace("script-src 'none'", "script-src 'self'")],
+		['a dropped quarantine line', map.replace(/\n\t"~\\\.\(\?:svg[^\n]*"attachment";/, '')],
+		['a pathological regex', map.replace('"~\\.(?:svg|xml|xsl|xslt)$"', '"~(a+)+$"')],
+		['two config-hash lines', map.replace(/(# config-hash: \S+)/, '$1\n$1')],
+	];
+	for (const [name, text] of TAMPERED_MAPS) {
+		test(`a map that is not the release's text is refused, nothing installed: ${name}`, () => {
+			expect(text).not.toBe(map);
+			const result = copy('# x\n', text);
+			expect(result.code, result.err).toBe(1);
+			expect(result.err).toContain('REFUSED');
+			expect(existsSync(join(result.dest, 'media_protection_map.conf'))).toBe(false);
+		});
+	}
+
+	test("the release's map with another media URL prefix and hash: accepted byte-equal", () => {
+		const other = map
+			.split('/dedalo/media/image/')
+			.join('/dedalo/media/img_2/')
+			.replace(/# config-hash: \S+/, `# config-hash: ${'c'.repeat(64)}`);
+		const result = copy('# x\n', other);
+		expect(result.code, result.err).toBe(0);
+		expect(readFileSync(join(result.dest, 'media_protection_map.conf'), 'utf8')).toBe(other);
+	});
+
+	test('a media URL prefix outside the literal charset (a regex in the hole): refused', () => {
+		const result = copy('# x\n', map.split('/dedalo/media/image/').join('/dedalo/.*/'));
+		expect(result.code).toBe(1);
+	});
+
+	test('the cross-instance map check compares the rules, never the hash comment alone', () => {
+		const forgedHash = TAMPERED_MAPS[0]?.[1] as string;
+		// different rules under the SAME config-hash: not the same map
+		expect(sameMapRules(map, forgedHash)).toBe(false);
+		// the same rules under another hash (a TEMPLATE_VERSION bump alone): the same map
+		expect(
+			sameMapRules(map, map.replace(/# config-hash: \S+/, `# config-hash: ${'d'.repeat(64)}`)),
+		).toBe(true);
+		expect(sameMapRules(map, null)).toBe(false);
+	});
 
 	test('a generated file that is a symbolic link: refused', () => {
 		const result = copy('# x\n', buildNginxMap(), true);

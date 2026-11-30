@@ -244,6 +244,18 @@ export function mapInclude(instance: string): string {
 	].join('\n');
 }
 
+/**
+ * Two generated maps serve the same rules: equal text once the `# config-hash:`
+ * line is set aside (RCX-248). The hash is a comment the instance writes — a
+ * hash compare let two different maps pass as one, and refused two identical
+ * ones whose TEMPLATE_VERSION alone differed. A missing map (null) is never the same.
+ */
+export function sameMapRules(theirs: string | null, ours: string | null): boolean {
+	if (theirs === null || ours === null) return false;
+	const rules = (text: string) => text.replace(/^# config-hash: .*$/m, '');
+	return rules(theirs) === rules(ours);
+}
+
 /** The `# config-hash:` of a generated map text, or null. */
 export function mapConfigHash(text: string | null): string | null {
 	return /^# config-hash: (\S+)$/m.exec(text ?? '')?.[1] ?? null;
