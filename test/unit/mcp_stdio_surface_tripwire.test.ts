@@ -23,19 +23,23 @@
  *    a setter could later spread, a template, a JSON string.
  * 2. THE ASSIGNMENT SITE, whatever its value. A setter need not spell the
  *    literal (`surface: body.surface`, `surface: parent.surface`, a shorthand
- *    `{ surface }`): EVERY object property keyed `surface` whose value is not a
- *    string literal is a COMPUTED surface site, and the census of them must
- *    EQUAL the reviewed list below (file + value text, each with its reason —
- *    today all are the read frontier's own `surface`, a different type). A new
- *    one is red until a reviewer decides it is not a request-context setter; a
- *    vanished one is red too (the list is exact). Every assignment to a
- *    `.surface` member is red (RequestContext.surface is readonly).
+ *    `{ surface }`, a getter `get surface()`, a class field `surface = x`):
+ *    EVERY object property, object/class method or accessor, and class field
+ *    keyed `surface` whose value is not a string literal is a COMPUTED surface
+ *    site. The census of them must EQUAL the reviewed list below AS A MULTISET:
+ *    each entry is file + value text + the COUNT of such sites + its reason
+ *    (today: the read frontier's scope surface, the Time Machine list surface,
+ *    and script-local row/edge labels — all other types). A new site is red
+ *    until a reviewer decides it is not a request-context setter, EVEN when it
+ *    repeats a reviewed file + text (the count grows); a vanished one is red
+ *    too. Every assignment to a `.surface` member is red (RequestContext.surface
+ *    is readonly).
  * A file that does not parse is RED. Positive controls plant each violation
  * through the same classifiers.
  *
  * HONEST LIMIT: a computed key (`{ [k]: v }`), a spread of an object built
- * elsewhere (`{ ...fromJson }`), and `Object.assign` are undecidable from one
- * site's source.
+ * elsewhere (`{ ...fromJson }`), `Object.assign` / `Object.defineProperty`, and
+ * a `.js` source (the corpus is `.ts`) are undecidable from one site's source.
  */
 
 import { describe, expect, test } from 'bun:test';
@@ -65,21 +69,43 @@ interface Site {
 }
 
 /**
- * The REVIEWED computed `surface:` sites — `<file> | <value text>` → why it is
- * not a RequestContext setter. None reaches runWithRequestContext.
+ * The REVIEWED computed `surface` sites — `<file> | <value text>` → how many
+ * such sites that file holds, and why none is a RequestContext setter (none
+ * reaches runWithRequestContext). Compared as a MULTISET: one more site with a
+ * reviewed key is as red as an unreviewed key.
  */
-const COMPUTED_SURFACE_REVIEWED: Record<string, string> = {
-	'src/core/identify/path_read.ts | scope.surface': 'read-frontier scope (FrontierSurface)',
-	'src/core/search/conform.ts | scope.surface': 'read-frontier scope (FrontierSurface)',
-	'src/core/search/hop_scope.ts | scope.surface': 'frontier refusal note (FrontierRefusal)',
-	'src/diffusion/resolve/resolver.ts | scope.surface': 'frontier refusal note (FrontierRefusal)',
-	'src/core/section/read.ts | (source as { tm_surface?: unknown }).tm_surface':
-		'Time Machine list surface (TimeMachineScopeKind), validated',
-	'src/core/resolve/read_tm.ts | source.tm_surface': 'Time Machine list surface, validated',
-	'scripts/client_test_runner.ts | name': 'accessibility finding row (the page it was found on)',
-	'scripts/lib/test_components.ts | tld': 'test-isolation graph edge label',
-	'scripts/lib/test_components.ts | scope': 'test-isolation graph edge label',
-	'scripts/lib/test_components.ts | file': 'test-isolation graph edge label',
+const COMPUTED_SURFACE_REVIEWED: Record<string, { count: number; reason: string }> = {
+	'src/core/identify/path_read.ts | scope.surface': {
+		count: 2,
+		reason: 'read-frontier scope (FrontierSurface)',
+	},
+	'src/core/search/conform.ts | scope.surface': {
+		count: 6,
+		reason: 'read-frontier scope, its refusal notes and error coordinates (FrontierSurface)',
+	},
+	'src/core/search/hop_scope.ts | scope.surface': {
+		count: 1,
+		reason: 'frontier refusal note (FrontierRefusal)',
+	},
+	'src/diffusion/resolve/resolver.ts | scope.surface': {
+		count: 2,
+		reason: 'frontier refusal note (FrontierRefusal)',
+	},
+	'src/core/section/read.ts | (source as { tm_surface?: unknown }).tm_surface': {
+		count: 1,
+		reason: 'Time Machine list surface (TimeMachineScopeKind), validated',
+	},
+	'src/core/resolve/read_tm.ts | source.tm_surface': {
+		count: 1,
+		reason: 'Time Machine list surface, validated',
+	},
+	'scripts/client_test_runner.ts | name': {
+		count: 1,
+		reason: 'accessibility finding row (the page it was found on)',
+	},
+	'scripts/lib/test_components.ts | tld': { count: 1, reason: 'test-isolation graph edge label' },
+	'scripts/lib/test_components.ts | scope': { count: 1, reason: 'test-isolation graph edge label' },
+	'scripts/lib/test_components.ts | file': { count: 1, reason: 'test-isolation graph edge label' },
 };
 
 interface Node {
@@ -144,11 +170,20 @@ function classify(ancestors: Node[]): Kind {
 	return 'other';
 }
 
-/** A `surface` object property whose value is not a string literal. */
+const SURFACE_PROPERTIES = ['ObjectProperty', 'ClassProperty', 'ClassAccessorProperty'];
+const SURFACE_METHODS = ['ObjectMethod', 'ClassMethod'];
+
+/**
+ * A `surface` member whose value is not a string literal: an object property,
+ * a class field (declared without a value too), or a getter / setter / method
+ * (its whole source is the value text).
+ */
 function computedSurface(node: Node, source: string): string | null {
-	if (node.type !== 'ObjectProperty' || node.computed === true || keyName(node) !== 'surface') {
-		return null;
-	}
+	const isProperty = SURFACE_PROPERTIES.includes(node.type);
+	if (!isProperty && !SURFACE_METHODS.includes(node.type)) return null;
+	if (node.computed === true || keyName(node) !== 'surface') return null;
+	if (!isProperty) return source.slice(node.start ?? 0, node.end ?? 0);
+	if (node.value === null || node.value === undefined) return '(declared, no value)';
 	let value = node.value as Node;
 	while (
 		['TSAsExpression', 'TSSatisfiesExpression', 'ParenthesizedExpression'].includes(value.type)
@@ -200,6 +235,15 @@ function reviewKey(site: Site): string {
 	return `${site.file} | ${site.value ?? ''}`;
 }
 
+/** How many computed sites carry each review key (a multiset, never deduplicated). */
+function computedTally(sites: Site[]): Record<string, number> {
+	const tally: Record<string, number> = {};
+	for (const site of sites) {
+		if (site.kind === 'computed') tally[reviewKey(site)] = (tally[reviewKey(site)] ?? 0) + 1;
+	}
+	return tally;
+}
+
 /** The violations among sites, given where the type and the setter may live. */
 function violations(sites: Site[]): string[] {
 	const out: string[] = [];
@@ -215,6 +259,12 @@ function violations(sites: Site[]): string[] {
 		if (site.kind === 'assign') out.push(`${where}: an assignment to a .surface member`);
 		if (site.kind === 'computed' && !(reviewKey(site) in COMPUTED_SURFACE_REVIEWED)) {
 			out.push(`${where}: an unreviewed computed surface: ${site.value}`);
+		}
+	}
+	for (const [key, count] of Object.entries(computedTally(sites))) {
+		const reviewed = COMPUTED_SURFACE_REVIEWED[key]?.count;
+		if (reviewed !== undefined && count > reviewed) {
+			out.push(`${key}: ${count} computed surface sites, ${reviewed} reviewed — a NEW one`);
 		}
 	}
 	if (setters.length !== 1) out.push(`expected exactly one setter, found ${setters.length}`);
@@ -244,9 +294,12 @@ describe('mcp_stdio: the stand-alone MCP server is the ONE setter', () => {
 			SETTER_FILE,
 		]);
 		expect(sites.some((site) => site.kind === 'reader')).toBe(true);
-		// The reviewed list is EXACT: a vanished site is a stale review, red too.
-		const seen = [...new Set(sites.filter((site) => site.kind === 'computed').map(reviewKey))];
-		expect(seen.sort()).toEqual(Object.keys(COMPUTED_SURFACE_REVIEWED).sort());
+		// The reviewed list is EXACT, per site: a vanished one is a stale review, red too.
+		expect(computedTally(sites)).toEqual(
+			Object.fromEntries(
+				Object.entries(COMPUTED_SURFACE_REVIEWED).map(([key, entry]) => [key, entry.count]),
+			),
+		);
 	});
 
 	test('positive controls: each planted route is red, the legal shapes are not', () => {
@@ -270,12 +323,37 @@ describe('mcp_stdio: the stand-alone MCP server is the ONE setter', () => {
 			'a concatenated value': "const context = { surface: ('mcp_' + 'stdio') as 'mcp_stdio' };",
 			'an assignment': '(context as { surface?: string }).surface = name;',
 			'a quoted assignment': "context['surface'] = name;",
+			'a getter':
+				'runWithRequestContext({ principal, get surface() { return body.surface; } }, f);',
+			'a class field': 'class Ctx { surface = body.surface; }',
+			'a declared class field': 'class Ctx { declare surface: string; }',
+			'a class getter': 'class Ctx { get surface() { return pick(); } }',
 		};
 		for (const [name, source] of Object.entries(planted)) {
 			const sites = sitesIn('src/core/zz_planted.ts', source);
 			expect(sites.length, name).toBeGreaterThan(0);
 			expect(violations([...real, ...sites]).length, name).toBeGreaterThan(0);
 		}
+		// The reviewed sites as they stand are legal; ONE MORE with a reviewed key
+		// (same file, same value text) is red — the list is a multiset.
+		const reviewed: Site[] = Object.entries(COMPUTED_SURFACE_REVIEWED).flatMap(([key, entry]) => {
+			const [file, value] = key.split(' | ') as [string, string];
+			return Array.from({ length: entry.count }, () => ({
+				file,
+				line: 1,
+				kind: 'computed' as const,
+				value,
+			}));
+		});
+		expect(violations([...real, ...reviewed])).toEqual([]);
+		const duplicate = sitesIn(
+			'src/core/search/conform.ts',
+			'runWithRequestContext({ ...ctx, surface: scope.surface }, f);',
+		);
+		expect(duplicate.map(reviewKey)).toEqual(['src/core/search/conform.ts | scope.surface']);
+		expect(violations([...real, ...reviewed, ...duplicate])).toEqual([
+			'src/core/search/conform.ts | scope.surface: 7 computed surface sites, 6 reviewed — a NEW one',
+		]);
 		const legal = sitesIn(
 			'src/core/zz_reader.ts',
 			"if (ctx?.surface === 'mcp_stdio') x(); if ('mcp_stdio' !== y) z();",
