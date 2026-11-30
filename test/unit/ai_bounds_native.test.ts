@@ -22,7 +22,7 @@
  * and an opaque section string no ontology names — store rows only, no record.
  */
 
-import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import type {
 	AgentAssistantTurn,
 	AgentLlmProvider,
@@ -42,7 +42,11 @@ import {
 	VECTOR_QUERY_ROW_CEILING,
 } from '../../src/ai/bounds.ts';
 import { type CandidateRecord, clusterRecords } from '../../src/ai/identify/cluster.ts';
+import type { MultimodalEmbeddingProvider } from '../../src/ai/rag/multimodal_embedding_provider.ts';
+import { ObjectRetrieval } from '../../src/ai/rag/object_retrieval.ts';
+import * as retrieval from '../../src/ai/rag/retrieval.ts';
 import type { EmbeddingRow } from '../../src/ai/rag/types.ts';
+import * as vectorStore from '../../src/ai/rag/vector_store.ts';
 import {
 	denseSearch,
 	getRecordVectors,
@@ -194,6 +198,7 @@ const MODEL = 'zzaibnd-model';
 const SECTION = 'zzaibnd1';
 const DIM = 8;
 const WORD = 'zzaibndword';
+const IMAGE_SEED = 1_300;
 
 function row(
 	sectionId: number,
@@ -213,7 +218,7 @@ function row(
 		dimension: DIM,
 		embedding,
 		sourceHash: `zzaibnd-${sectionId}-${componentTipo}-${lang}-${chunkIndex}`,
-		sourceText: `${WORD} ${chunkIndex}`,
+		sourceText: `${WORD} ${lang} ${chunkIndex}`,
 		tokenCount: 2,
 		parentKey: null,
 		chunkMeta: null,
@@ -235,6 +240,15 @@ describe('the vector store is bounded (suite RAG store, private partition)', () 
 		}
 		// A partition over the row ceiling: 1 200 more rows across records 2..1201.
 		for (let id = 2; id <= 1_201; id++) rows.push(row(id, 'zzaibt1', dataLang, 0));
+		// An IMAGE seed (id 1300): 10 obverse vectors stored before 2 reverse ones.
+		for (let chunk = 0; chunk < 12; chunk++) {
+			rows.push({
+				...row(IMAGE_SEED, 'zzaibt1', 'lg-nolan', chunk),
+				modality: 'image',
+				sourceText: `zzaibnd image ${chunk}`,
+				chunkMeta: { view: chunk < 10 ? 'obverse' : 'reverse' },
+			});
+		}
 		await upsertEmbeddingRows(rows);
 	});
 
@@ -245,11 +259,54 @@ describe('the vector store is bounded (suite RAG store, private partition)', () 
 	});
 
 	test('RCX-033: a 300-chunk seed yields the bounded seeds — data lang, first chunks first', async () => {
-		const seeds = await getRecordVectors({ sectionTipo: SECTION, sectionId: 1 }, MODEL);
+		const seeds = await getRecordVectors({ sectionTipo: SECTION, sectionId: 1 }, MODEL, {
+			limit: similarSeedLimit(),
+		});
 		expect(seeds.length).toBe(similarSeedLimit());
+		// The two langs are distinguishable (source text names the lang): every
+		// seed is the request's data lang — 150 of them exist, more than the bound.
+		expect(seeds.every((seed) => seed.sourceText.includes(` ${dataLang} `))).toBe(true);
 		const firsts = seeds.filter((seed) => seed.chunkIndex === 0).map((seed) => seed.componentTipo);
 		expect(firsts.sort()).toEqual(['zzaibt1', 'zzaibt2', 'zzaibt3']);
 		expect(Math.max(...seeds.map((seed) => seed.chunkIndex))).toBeLessThan(similarSeedLimit());
+	});
+
+	test('RCX-033: the view is filtered BEFORE the seed bound (a later-stored view is found)', async () => {
+		const locator = { sectionTipo: SECTION, sectionId: IMAGE_SEED };
+		const limit = similarSeedLimit();
+		expect(limit).toBeLessThan(11); // the reverse vectors sit past the bound
+		const all = await getRecordVectors(locator, MODEL, { modality: 'image', limit });
+		expect(all.length).toBe(limit);
+		expect(all.every((seed) => seed.view === 'obverse')).toBe(true);
+		const reverse = await getRecordVectors(locator, MODEL, {
+			modality: 'image',
+			view: 'reverse',
+			limit,
+		});
+		expect(reverse.map((seed) => seed.chunkIndex)).toEqual([10, 11]);
+		expect(reverse.every((seed) => seed.view === 'reverse')).toBe(true);
+	});
+
+	test('RCX-033: findSimilarObjects scans the requested view, wherever it is stored', async () => {
+		// The seed gate is the ACL's concern (gated elsewhere); here it passes the
+		// vectors through so the door under test is the view selection.
+		const gate = spyOn(retrieval, 'gateSeedVectors').mockImplementation(
+			async (_principal, _locator, vectors) => vectors,
+		);
+		const scans = spyOn(vectorStore, 'queryDense').mockImplementation(async () => []);
+		try {
+			const multimodal = { model: () => MODEL } as unknown as MultimodalEmbeddingProvider;
+			const hits = await new ObjectRetrieval(multimodal).findSimilarObjects(
+				USER,
+				{ sectionTipo: SECTION, sectionId: IMAGE_SEED },
+				{ view: 'reverse', mode: 'visual' },
+			);
+			expect(hits).toEqual([]);
+			expect(scans.mock.calls.length).toBe(2); // the two reverse vectors, not none
+		} finally {
+			scans.mockRestore();
+			gate.mockRestore();
+		}
 	});
 
 	test('a configured seed limit past the ceiling is clamped', () => {

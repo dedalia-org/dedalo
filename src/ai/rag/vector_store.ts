@@ -50,7 +50,7 @@ import { readString } from '../../config/readers.ts';
 import { suitePoolRefusal } from '../../config/suite_database.ts';
 import { DedaloError } from '../../core/errors/index.ts';
 import { currentDataLang } from '../../core/resolve/request_lang.ts';
-import { boundedRowLimit, similarSeedLimit } from '../bounds.ts';
+import { boundedRowLimit } from '../bounds.ts';
 import { assertTestRagDatabase, testRagDatabaseName } from './test_rag_db.ts';
 import type { Candidate, EmbeddingRow, RecordLocator } from './types.ts';
 
@@ -567,30 +567,47 @@ export interface StoredRecordVector {
  * A record's stored raw vectors for a model + modality — used by similar_to and
  * object retrieval to find neighbours WITHOUT re-embedding the seed. Carries the
  * chunk_meta.view + source_text (image context summary). `componentTipo`
- * narrows the SEED to one facet (`rag:<group>`).
+ * narrows the SEED to one facet (`rag:<group>`); `view` keeps only the image
+ * vectors of that view, filtered BEFORE the limit (a filter after it would
+ * judge only the first `limit` vectors and miss a view stored later).
  *
  * BOUNDED (RCX-033): every seed is one dense scan downstream, and a long
- * transcription indexed in several langs holds hundreds of chunks. At most
- * `similarSeedLimit()` rows come back: the request's data lang first, then the
+ * transcription indexed in several langs holds hundreds of chunks. The CALLER
+ * names its bound (`limit`, clamped to the row ceiling) — similar_to passes
+ * `similarSeedLimit()`. The rows come back: the request's data lang first, then the
  * FIRST chunk of every stored text before any second chunk (round-robin over
  * component x lang by chunk_index), so the seeds cover the record rather than
  * the head of its longest field.
  */
+export interface RecordVectorQuery {
+	/** Default 'text'. */
+	modality?: string;
+	componentTipo?: string;
+	/** Image view (`chunk_meta.view`), applied before the limit. */
+	view?: string;
+	/** The caller's seed bound; clamped to VECTOR_QUERY_ROW_CEILING. */
+	limit: number;
+}
+
 export async function getRecordVectors(
 	locator: RecordLocator,
 	model: string,
-	modality = 'text',
-	componentTipo?: string,
+	query: RecordVectorQuery,
 ): Promise<StoredRecordVector[]> {
+	const modality = query.modality ?? 'text';
 	const params: (string | number)[] = [locator.sectionTipo, locator.sectionId, model, modality];
 	let where = 'section_tipo = $1 AND section_id = $2 AND model = $3 AND modality = $4';
-	if (componentTipo !== undefined) {
-		params.push(componentTipo);
+	if (query.componentTipo !== undefined) {
+		params.push(query.componentTipo);
 		where += ` AND component_tipo = $${params.length}`;
+	}
+	if (query.view !== undefined) {
+		params.push(query.view);
+		where += ` AND chunk_meta->>'view' = $${params.length}`;
 	}
 	params.push(currentDataLang());
 	const langParam = params.length;
-	params.push(similarSeedLimit());
+	params.push(boundedRowLimit(query.limit));
 	const rows = (await ragSql.unsafe(
 		`SELECT chunk_index, component_tipo, chunk_meta, source_text, emb FROM (
 			SELECT chunk_index, component_tipo, chunk_meta, source_text, embedding::text AS emb,

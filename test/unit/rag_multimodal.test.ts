@@ -451,7 +451,7 @@ describe.if(REAL_INGEST)('the stored image row IS the ingest pipeline output', (
 		const stored = await getRecordVectors(
 			{ sectionTipo: SECTION_TIPO, sectionId } as RecordLocator,
 			MODEL,
-			'image',
+			{ modality: 'image', limit: 8 },
 		);
 		expect(stored).toHaveLength(1);
 		const row = stored[0]!;

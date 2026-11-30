@@ -22,7 +22,7 @@ import { DedaloError } from '../../core/errors/dedalo_error.ts';
 import { runSearch } from '../../core/search/search_statement.ts';
 import { buildSearchSql } from '../../core/search/sql_assembler.ts';
 import { getPermissions, type Principal } from '../../core/security/permissions.ts';
-import { mapBounded, SIMILAR_SCAN_CONCURRENCY } from '../bounds.ts';
+import { mapBounded, SIMILAR_SCAN_CONCURRENCY, similarSeedLimit } from '../bounds.ts';
 import { RAG_GROUP_PREFIX } from './config.ts';
 import { getEmbeddingProvider } from './embedding_provider.ts';
 import { collapseToRecords, fuse } from './fusion.ts';
@@ -455,7 +455,10 @@ export async function similarTo(
 	const seedVectors = await gateSeedVectors(
 		principal,
 		seed,
-		await getRecordVectors(seed, provider.model, 'text', facetTipo),
+		await getRecordVectors(seed, provider.model, {
+			componentTipo: facetTipo,
+			limit: similarSeedLimit(),
+		}),
 	);
 	// This path does NOT embed — it reuses the seed's STORED vectors, so the
 	// AIX-01 hazard (an absent query vector binding SQL NULL) cannot arise here.
@@ -476,7 +479,7 @@ export async function similarTo(
 	const overFetch = Math.max(limit * 4, 20);
 	// scope pushdown (devil #5): without it the neighbours are the GLOBAL
 	// nearest and a dominant section starves the scoped ones out of the top-K.
-	// BOUNDED (RCX-033): the seeds are capped at the door (getRecordVectors,
+	// BOUNDED (RCX-033): the seeds are capped at the door (getRecordVectors(limit),
 	// similarSeedLimit) and scanned SIMILAR_SCAN_CONCURRENCY at a time — never a
 	// seed-sized Promise.all on the small RAG pool.
 	const perVector = await mapBounded(usableSeeds, SIMILAR_SCAN_CONCURRENCY, (vector) =>

@@ -16,6 +16,7 @@
  */
 
 import type { Principal } from '../../core/security/permissions.ts';
+import { similarSeedLimit } from '../bounds.ts';
 import { collapseToRecords, DEFAULT_ID_KEYS, fuse, tagScore } from './fusion.ts';
 import type { MultimodalEmbeddingProvider } from './multimodal_embedding_provider.ts';
 import { aclFilterCandidates, gateSeedVectors } from './retrieval.ts';
@@ -57,15 +58,20 @@ export class ObjectRetrieval {
 		// The seed is gated BEFORE its vectors (or its context text, the hybrid
 		// lexical query) are used — RCD-07, retrieval.ts gateSeedVectors. A seed
 		// the caller may not read answers like an unindexed one: [].
+		// The view is filtered IN the query, before its bound — a filter after
+		// LIMIT would judge only the first vectors and miss a later-stored view.
 		const selfVectors = await gateSeedVectors(
 			principal,
 			locator,
-			await getRecordVectors(locator, model, 'image'),
+			await getRecordVectors(locator, model, {
+				modality: 'image',
+				...(scope.view ? { view: scope.view } : {}),
+				limit: similarSeedLimit(),
+			}),
 		);
 		if (selfVectors.length === 0) return [];
 
 		const mode = scope.mode ?? 'hybrid';
-		const viewFilter = scope.view ?? null;
 		const sectionTipos = scope.sectionTipos ?? [];
 		const topK = scope.topK ?? DEFAULT_TOP_K;
 		const candidates = scope.candidates ?? Math.max(40, topK * 4);
@@ -78,7 +84,6 @@ export class ObjectRetrieval {
 		let contextSummary = '';
 		for (const selfVector of selfVectors) {
 			if (contextSummary === '' && selfVector.sourceText) contextSummary = selfVector.sourceText;
-			if (viewFilter !== null && selfVector.view !== viewFilter) continue;
 			if (selfVector.embedding.length === 0) continue;
 			const hits = await queryDense(model, selfVector.embedding, candidates, filters);
 			const excludingSelf = hits.filter(
