@@ -744,23 +744,50 @@ function withinServableStore(canonicalRoot: string, path: string): boolean {
  * it — the manifest was always this install's own claim, which is why the pin
  * exists. Exported for the gate.
  */
-export function knownDigestFor(
-	relPath: string,
-): { modelId: string; file: string; sha256: string; source: 'pin' | 'manifest' } | null {
+export function knownDigestFor(relPath: string): KnownDigest | null {
 	const root = modelStoreRoot();
 	const segments = relPath.split(sep);
 	const pinned = pinForPath(segments.join('/'));
 	if (pinned !== null) {
-		return { modelId: pinned.modelId, file: pinned.file, sha256: pinned.pin.sha256, source: 'pin' };
+		return {
+			modelId: pinned.modelId,
+			file: pinned.file,
+			sha256: pinned.pin.sha256,
+			size: pinned.pin.size,
+			source: 'pin',
+		};
 	}
 	// Deepest model directory first.
 	for (let split = segments.length - 1; split >= 1; split--) {
 		const modelId = segments.slice(0, split).join('/');
 		const file = segments.slice(split).join('/');
 		const recorded = expectedDigest(root, modelId, file);
-		if (recorded !== null) return { modelId, file, sha256: recorded, source: 'manifest' };
+		if (recorded !== null) {
+			const size = expectedSize(root, modelId, file);
+			return { modelId, file, sha256: recorded, size, source: 'manifest' };
+		}
 	}
 	return null;
+}
+
+/** A digest the store knows for a requested name, and who vouches for it. */
+export interface KnownDigest {
+	modelId: string;
+	file: string;
+	sha256: string;
+	/** The size the digest belongs to (null: the manifest recorded none). */
+	size: number | null;
+	source: 'pin' | 'manifest';
+}
+
+/** True when the file on disk is shorter than the size its digest belongs to. */
+function stillArriving(path: string, size: number | null): boolean {
+	if (size === null) return false;
+	try {
+		return statSync(path).size < size;
+	} catch {
+		return true;
+	}
 }
 
 /**
@@ -777,6 +804,9 @@ export function knownDigestFor(
 async function servable(resolved: ResolvedStorePath): Promise<boolean> {
 	const known = knownDigestFor(resolved.requested);
 	if (known === null) return true;
+	// Shorter than its known size: bytes still ARRIVING (an rsync, a pre-RCX-159
+	// partial) — absent, not evidence. Never hashed, never quarantined (RCX-159).
+	if (stillArriving(resolved.realFull, known.size)) return false;
 	const actual = await verifiedDigest(resolved.realFull);
 	if (actual === known.sha256) return true;
 	console.error(

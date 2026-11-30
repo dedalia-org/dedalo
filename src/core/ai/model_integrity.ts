@@ -73,8 +73,9 @@ interface StatIdentity {
 	ino: number;
 }
 
+/** A digest for one stat identity — IN FLIGHT or settled (null = unreadable). */
 interface Verdict extends StatIdentity {
-	sha256: string;
+	sha256: Promise<string | null>;
 }
 
 /** The file's current stat identity, or null when it cannot be stat'ed. */
@@ -105,24 +106,27 @@ const verdicts = new Map<string, Verdict>();
 /**
  * The file's sha256, from the cache when the stat identity still matches, else
  * computed once and cached. Null when the file cannot be read.
+ *
+ * The PROMISE is what is cached, from the moment the hash starts (RCX-160): N
+ * concurrent requests for a cold gigabyte weight share ONE streaming hash —
+ * before, each one started its own, N full reads of the file at once.
  */
-export async function verifiedDigest(path: string): Promise<string | null> {
+export function verifiedDigest(path: string): Promise<string | null> {
 	const key = resolve(path);
 	const identity = statIdentity(key);
 	if (identity === null) {
 		verdicts.delete(key);
-		return null;
+		return Promise.resolve(null);
 	}
 	const cached = verdicts.get(key);
 	if (cached !== undefined && sameIdentity(cached, identity)) return cached.sha256;
-	let sha256: string;
-	try {
-		sha256 = await sha256File(key);
-	} catch {
-		verdicts.delete(key);
-		return null;
-	}
-	verdicts.set(key, { ...identity, sha256 });
+	const sha256 = sha256File(key).catch(() => null);
+	const verdict: Verdict = { ...identity, sha256 };
+	verdicts.set(key, verdict);
+	// An unreadable file is not a verdict worth keeping (only this attempt's entry).
+	void sha256.then((digest) => {
+		if (digest === null && verdicts.get(key) === verdict) verdicts.delete(key);
+	});
 	return sha256;
 }
 
@@ -167,6 +171,17 @@ export function quarantineFile(
 		`[integrity] '${relPath}' failed its digest check and was quarantined at '${destination}'`,
 	);
 	return destination;
+}
+
+/**
+ * The in-progress name a download of `target` is written to until its bytes
+ * are verified (RCX-159): the final name appears only by an atomic rename of
+ * verified bytes, so the serving door never sees a file still arriving. `.part`
+ * is outside the store's servable-extension allowlist (model_store.ts), so the
+ * in-progress name is never served either.
+ */
+export function partialDownloadPath(target: string): string {
+	return `${target}.part`;
 }
 
 /** True when a store-relative path names anything under the quarantine directory. */

@@ -42,7 +42,7 @@
  * `downloadModel` is also drivable through the injectable `options.fetchFile`.
  */
 
-import { existsSync, mkdirSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, renameSync, rmSync, statSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
 import type { FileSink } from 'bun';
 
@@ -52,7 +52,12 @@ function isSafeModelSegment(value: string): boolean {
 	return value !== '' && SAFE_MODEL_SEGMENT.test(value) && !value.split('/').includes('..');
 }
 
-import { forgetVerdict, quarantineFile, verifiedDigest } from './model_integrity.ts';
+import {
+	forgetVerdict,
+	partialDownloadPath,
+	quarantineFile,
+	verifiedDigest,
+} from './model_integrity.ts';
 import { expectedDigest, forgetFile, recordFileComplete } from './model_manifest.ts';
 import {
 	type FilePin,
@@ -589,11 +594,43 @@ async function fetchOneFile(
 	if ((await acceptCached(ref, expect)) === true) return true;
 
 	mkdirSync(dirname(target), { recursive: true });
-	// The transport may have resumed into a stale partial: forget any verdict
-	// cached for the old bytes before the post-transport hash.
-	forgetVerdict(target);
-	if (!(await transport(target, url, quiet))) return false;
-	return verifyAndRecord(ref, expect);
+	// The bytes arrive under `<target>.part` and take the final name only once
+	// verified (RCX-159): the serving door never sees a file still arriving. The
+	// transport may resume a stale partial: forget any verdict for the old bytes.
+	const partial = partialDownloadPath(target);
+	forgetVerdict(partial);
+	if (!(await transport(partial, url, quiet))) return false;
+	return promotePartial(ref, partial, expect);
+}
+
+/**
+ * The post-transport verdict on `<target>.part`: shorter than the pin is still a
+ * partial (kept, the transport resumes it); the pinned size with the pinned
+ * digest is RENAMED onto the target (atomic, same directory) and recorded;
+ * anything else is quarantined.
+ */
+async function promotePartial(
+	ref: FileRef,
+	partial: string,
+	expect: FileExpectation,
+): Promise<FetchOutcome> {
+	if (!existsSync(partial)) return false;
+	const size = statSync(partial).size;
+	if (size < expect.pin.size) return false;
+	const actual = size === expect.pin.size ? await verifiedDigest(partial) : null;
+	forgetVerdict(partial);
+	if (actual !== expect.pin.sha256) {
+		quarantineFile(ref.store, `${ref.modelId}/${ref.file}${partial.slice(ref.target.length)}`);
+		forgetFile(ref.store, ref.modelId, ref.file);
+		return 'refused';
+	}
+	forgetVerdict(ref.target);
+	renameSync(partial, ref.target);
+	recordFileComplete(ref.store, ref.modelId, ref.file, expect.pin.size, {
+		sha256: expect.pin.sha256,
+		revision: expect.revision,
+	});
+	return true;
 }
 
 /** Every default `DownloadOptions` leaves open, resolved once. */

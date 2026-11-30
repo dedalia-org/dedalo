@@ -213,6 +213,15 @@ const quarantined = (root: string): string[] => {
 	if (!existsSync(dir)) return [];
 	return readdirSync(dir, { recursive: true }).map(String);
 };
+/**
+ * Poisoned bytes AT the pinned size (RCX-159): a file shorter than its pin is
+ * still ARRIVING — refused without hashing, never quarantined — so a leg about
+ * the DIGEST verdict must plant a file of the pinned length.
+ */
+const atPinnedSize = (bytes: string, size: number): string => {
+	expect(Buffer.byteLength(bytes)).toBeLessThanOrEqual(size);
+	return bytes.padEnd(size, ' ');
+};
 const download = (pins: PinTable, storeDir = store) =>
 	downloadModel(MODEL, DIARIZATION.dtype, {
 		store: storeDir,
@@ -339,7 +348,10 @@ describe('(d) the serving door re-verifies what it is about to serve', () => {
 		expect(pin.files[file]).toBeDefined();
 		const target = join(store, catalogId, file);
 		mkdirSync(dirname(target), { recursive: true });
-		writeFileSync(target, '{"model_type":"not-the-pinned-bytes"}');
+		writeFileSync(
+			target,
+			atPinnedSize('{"model_type":"not-the-pinned-bytes"}', pin.files[file]!.size),
+		);
 		expect(existsSync(join(store, catalogId, MANIFEST_FILE))).toBe(false);
 		expect(knownDigestFor(join(catalogId, file))?.source).toBe('pin');
 
@@ -381,7 +393,7 @@ describe('(d) the serving door re-verifies what it is about to serve', () => {
 
 		// The evasion: the same pinned name, a link to POISONED unpinned bytes.
 		const poisoned = join(store, 'fixture-org/operator-own-model', 'poisoned.json');
-		writeFileSync(poisoned, '{"poisoned":true}');
+		writeFileSync(poisoned, atPinnedSize('{"poisoned":true}', Buffer.byteLength(FILES[file]!)));
 		symlinkSync(poisoned, linkPath);
 		expect(lstatSync(linkPath).isSymbolicLink()).toBe(true);
 		const before = quarantined(store).length;
@@ -391,7 +403,7 @@ describe('(d) the serving door re-verifies what it is about to serve', () => {
 		expect(existsSync(linkPath)).toBe(false);
 		expect(quarantined(store).length).toBe(before + 1);
 		expect(quarantined(store).some((name) => name.includes(file))).toBe(true);
-		expect(readFileSync(poisoned, 'utf8')).toBe('{"poisoned":true}');
+		expect(readFileSync(poisoned, 'utf8').trimEnd()).toBe('{"poisoned":true}');
 		// …and the manifest no longer claims the name.
 		expect(readManifest(store, MODEL).files[file]).toBeUndefined();
 	});
@@ -404,7 +416,8 @@ describe('(d) the serving door re-verifies what it is about to serve', () => {
 		expect(existsSync(join(store, catalogId))).toBe(false);
 		const evil = join(store, 'fixture-org/evil-tree');
 		mkdirSync(join(evil, dirname(file)), { recursive: true });
-		writeFileSync(join(evil, file), '{"model_type":"four-byte-substitute"}');
+		const substitute = atPinnedSize('{"model_type":"four-byte-substitute"}', pin.files[file]!.size);
+		writeFileSync(join(evil, file), substitute);
 		mkdirSync(dirname(join(store, catalogId)), { recursive: true });
 		symlinkSync(evil, join(store, catalogId));
 		expect(lstatSync(join(store, catalogId)).isSymbolicLink()).toBe(true);
@@ -415,7 +428,7 @@ describe('(d) the serving door re-verifies what it is about to serve', () => {
 		expect(quarantined(store).some((name) => name.startsWith(catalogId))).toBe(true);
 		// Positive control: the same bytes are served under the evil tree's OWN
 		// (unpinned) name — the refusal was the pinned name's, not the bytes'.
-		writeFileSync(join(evil, file), '{"model_type":"four-byte-substitute"}');
+		writeFileSync(join(evil, file), substitute);
 		const ownPath = `${AI_MODEL_URL_PREFIX}fixture-org/evil-tree/${file}`;
 		const own = await serveModelRequest(ownPath, new Request(`http://localhost${ownPath}`), true);
 		expect(own?.status).toBe(200);
@@ -434,7 +447,7 @@ describe('(d) the serving door re-verifies what it is about to serve', () => {
 		const [org, ...nameParts] = catalogId.split('/');
 		const name = nameParts.join('/');
 		expect(name).not.toBe('');
-		const poisoned = '{"model_type":"POISONED"}';
+		const poisoned = atPinnedSize('{"model_type":"POISONED"}', pin.files[file]!.size);
 		const target = join(store, catalogId, file);
 		mkdirSync(dirname(target), { recursive: true });
 		writeFileSync(target, poisoned);
@@ -495,8 +508,10 @@ describe('(d) the serving door re-verifies what it is about to serve', () => {
 		const path = `${AI_MODEL_URL_PREFIX}${catalogId}/${file}`;
 		const response = await serveModelRequest(path, new Request(`http://localhost${path}`), true);
 		expect(response?.status).toBe(404);
-		expect(existsSync(target)).toBe(false);
-		expect(quarantined(store).some((name) => name.startsWith(join(catalogId, file)))).toBe(true);
+		// Far shorter than the gigabyte the pin names: refused as STILL ARRIVING
+		// (an rsync, a download) — absent, left in place, not quarantined (RCX-159).
+		expect(existsSync(target)).toBe(true);
+		expect(quarantined(store).some((name) => name.startsWith(join(catalogId, file)))).toBe(false);
 	});
 
 	test('a manifest planted in the nested directory itself cannot shadow the pin of the weight', async () => {
@@ -524,7 +539,7 @@ describe('(d) the serving door re-verifies what it is about to serve', () => {
 		const path = `${AI_MODEL_URL_PREFIX}${catalogId}/${file}`;
 		const response = await serveModelRequest(path, new Request(`http://localhost${path}`), true);
 		expect(response?.status).toBe(404);
-		expect(existsSync(target)).toBe(false);
+		expect(existsSync(target)).toBe(true); // short of the pin: still arriving (RCX-159)
 		rmSync(shadow);
 	});
 
@@ -550,7 +565,7 @@ describe('(d) the serving door re-verifies what it is about to serve', () => {
 		const path = `${AI_MODEL_URL_PREFIX}${variant}`;
 		const response = await serveModelRequest(path, new Request(`http://localhost${path}`), true);
 		expect(response?.status).toBe(404);
-		expect(existsSync(target)).toBe(false);
+		expect(existsSync(target)).toBe(true); // short of the pin: still arriving (RCX-159)
 	});
 
 	// Positive control for the manifest pass: an UNPINNED model's OWN manifest
@@ -568,7 +583,13 @@ describe('(d) the serving door re-verifies what it is about to serve', () => {
 			revision: 'local',
 		});
 		const known = knownDigestFor(join(own, file));
-		expect(known).toEqual({ modelId: own, file, sha256: sha256(bytes), source: 'manifest' });
+		expect(known).toEqual({
+			modelId: own,
+			file,
+			sha256: sha256(bytes),
+			size: Buffer.byteLength(bytes),
+			source: 'manifest',
+		});
 		const path = `${AI_MODEL_URL_PREFIX}${own}/${file}`;
 		expect(
 			(await serveModelRequest(path, new Request(`http://localhost${path}`), true))?.status,
