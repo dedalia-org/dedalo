@@ -700,6 +700,20 @@ describe('server.ts runs the preamble with the production seams, and moves nothi
 		}
 	});
 
+	/**
+	 * How many Identifier nodes named in `names` appear OUTSIDE import declarations
+	 * (W8b r4 #2). Over-counts a same-named property key — the safe direction.
+	 */
+	const nonImportReferences = (source: string, names: Set<string>): number => {
+		let found = 0;
+		walkAst(parseModule(source), (node, parents) => {
+			if (node.type !== 'Identifier' || !names.has(nameOf(node))) return;
+			if (parents.some((parent) => parent.type === 'ImportDeclaration')) return;
+			found += 1;
+		});
+		return found;
+	};
+
 	const SERVER_DIR = join(REPO, 'src');
 	const serverRaw = readFileSync(join(SERVER_DIR, 'server.ts'), 'utf8');
 
@@ -726,6 +740,12 @@ describe('server.ts runs the preamble with the production seams, and moves nothi
 			if (node.type === 'CallExpression' && callee?.type === 'Identifier')
 				calls.push({ callee: nameOf(callee), node });
 		});
+		// W8b r4 #2: a call through a LOCAL ALIAS (`const run = runBootSchemaPreamble`,
+		// passing it on, a wrapper) is no call by its imported name. So each bound name
+		// may appear in exactly ONE expression position outside its import — the callee
+		// counted below. Any other reference is refused, whatever it does with the value.
+		expect(nonImportReferences(serverRaw, preamble)).toBe(1);
+		expect(nonImportReferences(serverRaw, seams)).toBe(1);
 		const preambleCalls = calls.filter(({ callee }) => preamble.has(callee));
 		expect(preambleCalls.length).toBe(1);
 		const [, seamsArgument] = (preambleCalls[0]?.node.arguments ?? []) as AstNode[];
@@ -733,6 +753,31 @@ describe('server.ts runs the preamble with the production seams, and moves nothi
 		expect(seams.has(nameOf(seamsArgument?.callee as AstNode))).toBe(true);
 		expect((seamsArgument?.arguments as unknown[]).length).toBe(0);
 		expect(calls.filter(({ callee }) => seams.has(callee)).length).toBe(1);
+	});
+
+	test('planted control (W8b r4 #2): a second preamble call through a local alias is refused', async () => {
+		const preamble = new Set<string>();
+		for (const binding of importBindings(serverRaw)) {
+			if ((await boundValues(binding, SERVER_DIR)).includes(runBootSchemaPreamble))
+				preamble.add(binding.local);
+		}
+		const [local] = [...preamble];
+		expect(local).toBeDefined();
+		const aliased = `${serverRaw}\nconst again = ${local};\nawait again(false, {} as never);\n`;
+		// the name-only call count stays 1 — the alias is invisible to it
+		let byName = 0;
+		walkAst(parseModule(aliased), (node) => {
+			const callee = node.callee as AstNode | undefined;
+			if (
+				node.type === 'CallExpression' &&
+				callee?.type === 'Identifier' &&
+				preamble.has(nameOf(callee))
+			)
+				byName += 1;
+		});
+		expect(byName).toBe(1);
+		expect(nonImportReferences(aliased, preamble)).toBe(2);
+		expect(nonImportReferences(serverRaw, preamble)).toBe(1);
 	});
 
 	test('server.ts binds no migration, backfill, failed-schema mark or version read — under any name', async () => {
