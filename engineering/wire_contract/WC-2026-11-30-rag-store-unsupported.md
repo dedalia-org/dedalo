@@ -25,3 +25,21 @@ UPDATE`; not retryable). On pgvector ≥ 0.8: unchanged shape (results now come 
 `test/unit/rag_hnsw_index_use_native.test.ts` — the version predicate on real SQL rows
 (0.7.4 / 0.8.0 / 0.10.1), the refusal on the real statement text against a substituted
 `pg_extension` at 0.7.4 (typed code, nothing set), and the real suite store's `strict_order`.
+
+## Addendum 2026-11-30 — the wire message, Reason, Gate reconciliation, fixture interaction
+
+(W10 review 3 #1.) **Shape after, corrected:** the sentence above that "the message names the
+installed version and `ALTER EXTENSION vector UPDATE`" is WRONG for the wire. The disclosure is
+`operator` with no `details_keys`, so the wire body carries only `ok:false`, HTTP 503,
+`error.code: 'rag.store_unsupported'`, the REGISTRY message `The vector database needs pgvector
+0.8 or newer` and `label_key: 'error_rag_store_unsupported'` (catalog text for the operator).
+The installed version (`coordinates.extversion`) and the upgrade advice (the thrown
+`DedaloError`'s own message) reach the server LOG only.
+
+- **Reason:** the client and the assistant need a typed, labelled refusal they can render ("semantic
+  search is unavailable") instead of a 200 with silently short results; the operator gets the
+  version and the fix from the log.
+- **Gate reconciliation:** no parity gate covers dense RAG search (RAG is TS-native, post-cutover);
+  the contract is held by `test/unit/rag_hnsw_index_use_native.test.ts` alone.
+- **Fixture interaction (DEC-14b):** no `test/parity/fixtures/oracle_harvest/` interaction records a
+  dense RAG search, so no fixture changes and no re-harvest question arises.
