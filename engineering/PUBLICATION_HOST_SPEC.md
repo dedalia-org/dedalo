@@ -981,9 +981,10 @@ stdin only — the two read-only doors of init's last screen, below, the two `SH
 doors, below them, the three doors through which init creates the databases and the APIs'
 account itself (two that read, one that changes MariaDB), below those, the sweep of the option directories a killed run left, and the read-only
 `accessAs` door — `/usr/sbin/runuser -u <agent account> -g <group> [-G <group>]… -- /usr/bin/test
--e <dir>/.` (pass) or `… -- /usr/bin/ls -A -- <dir>/.` (list): whether that identity can pass or
+-e <dir>/.` (pass) or `… -- /usr/bin/find <dir>/. -mindepth 1 -maxdepth 1 -print -quit` (list): whether that identity can pass or
 list one directory of a shared media root. The program DOES the lookup and the read, so the
-kernel answers and an ACL counts — never `test -x`/`-r`, which uutils' test (Ubuntu 26.04's
+kernel answers and an ACL counts; the read stops at the first entry (a marker store holds one file per
+published record, so a full listing per identity per observe is unbounded work) — never `test -x`/`-r`, which uutils' test (Ubuntu 26.04's
 coreutils) answers from the permission bits alone (C8 campaign S3 F1: a granted agent stayed
 "needs your action" on every re-run) (`init/media_access.ts`, `account.media_access`,
 `account.media_web_access`)). The two sets are disjoint (`publication/host_agent/tests/init_exec.test.ts`); the

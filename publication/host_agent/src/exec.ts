@@ -860,10 +860,16 @@ function engineJoinArgv(group: string, user: string, installAccounts: readonly s
  * stayed "needs your action" on every re-run.
  *   search: `test -e <dir>/.` — the lookup of `.` INSIDE <dir> is path resolution through it,
  *           which the kernel allows only with search permission on <dir> (ACL included);
- *   list:   `ls -A -- <dir>/.` — the same lookup, then <dir> opened and read.
+ *   list:   `find <dir>/. -mindepth 1 -maxdepth 1 -print -quit` — the same lookup, then <dir> opened
+ *           and read (the kernel's read permission, ACL included), stopping at the FIRST entry: a
+ *           readable empty directory answers 0, an unreadable one non-zero. BOUNDED on purpose
+ *           (pubhost review2 #3): `.publication/pub` holds one marker per published record, and
+ *           `ls -A` read, sorted and piped every one of them, per identity, per observe, to learn
+ *           one bit. `-mindepth 1` is load-bearing: without it find prints the start point and
+ *           quits before ever reading the directory.
  */
 export const ACCESS_TEST = '/usr/bin/test';
-export const ACCESS_LIST = '/usr/bin/ls';
+export const ACCESS_LIST = '/usr/bin/find';
 
 /**
  * accessAs's argv (exec_contract.ts AccessRequest): every name and the path judged first. The
@@ -882,7 +888,7 @@ export function accessAsArgv(request: AccessRequest): string[] {
     provisionName(group),
     ...groups.flatMap(name => ['-G', provisionName(name)]),
     '--',
-    ...(need === 'list' ? [ACCESS_LIST, '-A', '--', `${target}/.`] : [ACCESS_TEST, '-e', `${target}/.`]),
+    ...(need === 'list' ? [ACCESS_LIST, `${target}/.`, '-mindepth', '1', '-maxdepth', '1', '-print', '-quit'] : [ACCESS_TEST, '-e', `${target}/.`]),
   ];
 }
 

@@ -182,10 +182,14 @@ describe('the accessAs door: read-only, every value judged first', () => {
 			'-G',
 			'site_v2',
 			'--',
-			'/usr/bin/ls',
-			'-A',
-			'--',
+			'/usr/bin/find',
 			`${ROOT}/.`,
+			'-mindepth',
+			'1',
+			'-maxdepth',
+			'1',
+			'-print',
+			'-quit',
 		]);
 		expect(accessAsArgv({ ...request, groups: [], need: 'search' }).slice(-4)).toEqual([
 			'--',
@@ -201,8 +205,11 @@ describe('the accessAs door: read-only, every value judged first', () => {
 	 * door's tail is RUN here, as this account, on real directories: its answer must be the kernel's
 	 * (the lookup through the directory, the read of it), whatever the bits a reader would see.
 	 */
-	test("the door's programs answer what the KERNEL allows this account (run here, without runuser)", () => {
-		if (process.getuid?.() === 0) return; // root passes every bit: nothing to tell apart
+	// Skipped (never early-returned) as root: root passes every mode bit, nothing to tell apart —
+	// the runner reports the leg as not run instead of a silent pass (pubhost review2 #2/#5).
+	test.skipIf(process.getuid?.() === 0)(
+		"the door's programs answer what the KERNEL allows this account (run here, without runuser) — skipped as root: root passes every mode bit, nothing to tell apart",
+		() => {
 		const base = mkdtempSync(join(tmpdir(), 'dd_access_'));
 		const open = join(base, 'open');
 		const searchOnly = join(base, 'search_only');
@@ -224,6 +231,36 @@ describe('the accessAs door: read-only, every value judged first', () => {
 			expect([answers(closed, 'search'), answers(closed, 'list')]).toEqual([false, false]);
 		} finally {
 			for (const path of [open, searchOnly, closed]) chmodSync(path, 0o700);
+			rmSync(base, { recursive: true, force: true });
+		}
+	},
+	);
+
+	/*
+	 * Pubhost review2 #3: the list probe is BOUNDED. It runs per identity, per level, on every
+	 * observe — and `.publication/pub` holds one marker per published record (hundreds of thousands
+	 * on a large install). `ls -A` read, sorted and piped EVERY entry to learn one bit. The door's
+	 * tail is run here on a directory of many entries: it must answer yes and print at most one line.
+	 */
+	test("the list probe's work and output are bounded, whatever the directory holds (run here)", () => {
+		const base = mkdtempSync(join(tmpdir(), 'dd_access_many_'));
+		try {
+			for (let i = 0; i < 2000; i++) writeFileSync(join(base, `m${i}`), '');
+			const argv = accessAsArgv({ user: 'u', group: 'g', groups: [], path: base, need: 'list' });
+			const [program = '', ...rest] = argv.slice(argv.indexOf('--') + 1);
+			const here = existsSync(program) ? program : join('/bin', basename(program));
+			const run = Bun.spawnSync([here, ...rest], { stdout: 'pipe', stderr: 'ignore' });
+			expect(run.exitCode).toBe(0);
+			const lines = run.stdout.toString().split('\n').filter(Boolean);
+			expect(lines.length).toBeLessThanOrEqual(1);
+			// The empty directory a fresh marker store is: readable, so yes — nothing to print.
+			const empty = join(base, 'empty');
+			mkdirSync(empty);
+			const argvEmpty = accessAsArgv({ user: 'u', group: 'g', groups: [], path: empty, need: 'list' });
+			const tail = argvEmpty.slice(argvEmpty.indexOf('--') + 1);
+			const prog = existsSync(tail[0] ?? '') ? (tail[0] ?? '') : join('/bin', basename(tail[0] ?? ''));
+			expect(Bun.spawnSync([prog, ...tail.slice(1)], { stdout: 'ignore', stderr: 'ignore' }).exitCode).toBe(0);
+		} finally {
 			rmSync(base, { recursive: true, force: true });
 		}
 	});
