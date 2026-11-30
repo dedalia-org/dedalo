@@ -46,6 +46,7 @@
 
 import { getComponentModel } from '../components/registry.ts';
 import { TM_NOTES_CODE_TIPO, TM_NOTES_SECTION_TIPO, TM_NOTES_TEXT } from '../concepts/section.ts';
+import { canonicalizeStoredSectionId } from '../concepts/section_id.ts';
 import type { MatrixJsonbColumn, MatrixRecord } from '../db/matrix.ts';
 import { assertMatrixTable, MATRIX_JSONB_COLUMNS, readMatrixRecord } from '../db/matrix.ts';
 import { sql } from '../db/postgres.ts';
@@ -489,9 +490,10 @@ export async function buildTmSectionRecordWithRefusal(
 	const userLocator = {
 		id: 1,
 		type: RELATION_TYPE_LINK,
-		// `row.user_id` is an int column — the locator carries the address itself
-		// (WC-2026-08-10-section-id-int-canonical repeals the String() minting).
-		section_id: row.user_id,
+		// `matrix_time_machine.user_id` is varchar(8): every reader delivers a
+		// STRING, so the address is canonicalized HERE, the one door both readers
+		// pass (RCX-189; WC-2026-08-10-section-id-int-canonical).
+		section_id: canonicalizeStoredSectionId(row.user_id),
 		section_tipo: USERS_SECTION_TIPO,
 		from_component_tipo: TM_COLUMN_USER_ID,
 	};

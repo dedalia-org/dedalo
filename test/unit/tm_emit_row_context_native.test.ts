@@ -543,17 +543,11 @@ describe('emitTmRow — the record-snapshot list surface', () => {
 		expect(typeof base.section_id).toBe('number');
 		expect(typeof base.parent_section_id).toBe('number');
 
-		// PINNED DEFECT (found by this gate, 2026-08-10, NOT fixed here — a fix is
-		// a wire change and needs its own decision): the dd578 user locator and the
-		// username subdatum emit section_id as a STRING. read_tm.ts:~627 and
-		// tm_record.ts:~262 both repealed the String() on the stated ground that
-		// "row.user_id is already an int column of matrix_time_machine" — but
-		// matrix_time_machine.user_id is `character varying`, so the raw column
-		// value is the string "-1". This VIOLATES the int-canonical contract those
-		// same comments cite. Pinned so the day it is fixed this line goes red and
-		// the ledger entry gets written; NOT dressed up as correct behaviour.
+		// The dd578 user locator — pinned here as a STRING defect since 2026-08-10
+		// (matrix_time_machine.user_id is varchar) — is int-canonical since RCX-189
+		// (tm_record.ts canonicalizes the address; WC-2026-11-30-tm-user-locator-int).
 		const user = itemOf(data, snapshotRowId, 'dd578');
-		expect(typeof (user.entries as Item[])[0]?.section_id).toBe('string');
+		expect(typeof (user.entries as Item[])[0]?.section_id).toBe('number');
 	});
 });
 

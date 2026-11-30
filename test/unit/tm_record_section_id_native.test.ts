@@ -76,3 +76,27 @@ describe('tm_record component_section_id tolerance', () => {
 		expect('section_id' in record.columns).toBe(false);
 	});
 });
+
+/**
+ * RCX-189 — the Who / Created-by locators carry an INT section_id. The column
+ * `matrix_time_machine.user_id` is varchar(8), so every reader hands the
+ * builder a STRING ('7'); the locator copied it verbatim and dd578/dd200 went
+ * out as `section_id: "7"` against the int-canonical law
+ * (WC-2026-08-10-section-id-int-canonical).
+ */
+describe('tm_record user locators are int-canonical (RCX-189)', () => {
+	test('a varchar user_id becomes a numeric section_id on dd578 and dd200', async () => {
+		const { sql } = await import('../../src/core/db/postgres.ts');
+		const [column] = (await sql.unsafe(
+			`SELECT data_type FROM information_schema.columns
+			  WHERE table_name = 'matrix_time_machine' AND column_name = 'user_id'`,
+		)) as { data_type: string }[];
+		// the situation: the column is text, so a reader delivers a string
+		expect(column?.data_type).toBe('character varying');
+		const row = { ...tmRow('dd1001', [{ id: 1, value: 42 }]), user_id: '7' as unknown as number };
+		const record = await buildTmSectionRecord(row, 'lg-spa');
+		const relation = record.columns.relation as Record<string, { section_id: unknown }[]>;
+		expect(relation.dd578?.[0]?.section_id).toBe(7);
+		expect(relation.dd200?.[0]?.section_id).toBe(7);
+	});
+});
