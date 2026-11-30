@@ -38,6 +38,10 @@ import { sql } from '../../src/core/db/postgres.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
 import {
+	registerRagRecordHook,
+	registerSectionDataListener,
+} from '../../src/core/section_record/save_event.ts';
+import {
 	dropSituation,
 	ensureSituation,
 	situation,
@@ -189,6 +193,58 @@ afterAll(async () => {
 // --- execute path ----------------------------------------------------------
 
 describe('executeMoveLang — execute', () => {
+	test(
+		'the relabel is KEYSET-PAGED: every movable row moves, a page at a time',
+		async () => {
+			await wipeScratch();
+			for (let id = 902201; id <= 902205; id += 1) {
+				await seedRow(id, { zzt021: items({ 'lg-spa': [`v${id}`] }) });
+			}
+			const pages: number[] = [];
+			const recorder = new TransformRecorder(false);
+			await executeMoveLang(
+				[{ component_tipo: 'zzt021', from_lang: 'lg-spa', to_lang: 'lg-cat' }],
+				recorder,
+				{ pageSize: 2, onPage: (rows) => pages.push(rows) },
+			);
+			expect(recorder.errors).toEqual([]);
+			expect(pages.filter((rows) => rows > 0)).toEqual([2, 2, 1]);
+			for (let id = 902201; id <= 902205; id += 1) {
+				expect((await readData(id)).zzt021).toEqual(items({ 'lg-cat': [`v${id}`] }));
+			}
+			expect(recorder.sample).toContainEqual({
+				op: 'update',
+				table: 'matrix_test',
+				target: 'data.zzt021',
+				detail: 'lang lg-spa→lg-cat (5)',
+			});
+		},
+		SLOW,
+	);
+
+	test(
+		'a row whose target-lang Time Machine LANE is occupied is refused: data and history left in place',
+		async () => {
+			await wipeScratch();
+			await seedRow(902301, { zzt021: items({ 'lg-spa': ['aquí'] }) });
+			const spaTm = await seedTmRow(902301, 'zzt021', 'lg-spa');
+			const catTm = await seedTmRow(902301, 'zzt021', 'lg-cat');
+			const before = await readDataText(902301);
+			const recorder = new TransformRecorder(false);
+			await executeMoveLang(
+				[{ component_tipo: 'zzt021', from_lang: 'lg-spa', to_lang: 'lg-cat' }],
+				recorder,
+			);
+			expect(recorder.errors).toEqual([
+				'move_lang: 1 row(s) in matrix_test.data already have a lg-cat Time Machine history of zzt021 — lg-spa→lg-cat refused there (the histories would interleave), data and history left in place',
+			]);
+			expect(await readDataText(902301)).toBe(before);
+			expect(await readTmLang(spaTm)).toBe('lg-spa');
+			expect(await readTmLang(catTm)).toBe('lg-cat');
+		},
+		SLOW,
+	);
+
 	test(
 		're-keys ONLY the named tipo/lang; sibling langs and sibling tipos are byte-identical',
 		async () => {
@@ -775,11 +831,51 @@ describe('executeMoveLang — a record the ENGINE wrote (save path), not a hand 
 			expect(tm.length).toBe(tmBefore[0]?.c ?? 0);
 			for (const row of tm) {
 				expect(row.lang).toBe('lg-nolan');
-				const langs = Array.isArray(row.data)
-					? (row.data as { lang?: string }[]).map((item) => item.lang)
-					: [];
+				// floored: the history row IS an item array and holds items (a
+				// non-array or an empty one would pass `every` having read nothing)
+				expect(Array.isArray(row.data)).toBe(true);
+				const langs = (row.data as { lang?: string }[]).map((item) => item.lang);
+				expect(langs.length).toBeGreaterThan(0);
 				expect(langs.every((lang) => lang === 'lg-nolan')).toBe(true);
 			}
+		},
+		SLOW,
+	);
+
+	test(
+		'each moved row is a record write: the section-data fan-out and the RAG index event fire for it',
+		async () => {
+			await dropSituation(S);
+			await ensureSituation(S);
+			const sectionId = await createSectionRecord(ENGINE_SECTION, -1);
+			const saved = await saveComponentData({
+				componentTipo: ENGINE_TEXT,
+				sectionTipo: ENGINE_SECTION,
+				sectionId,
+				lang: DEFAULT_LANG,
+				changedData: [{ action: 'set_data', value: [{ value: 'cached value' }] }] as never,
+				userId: -1,
+			});
+			expect(saved.ok).toBe(true);
+			const notified: string[] = [];
+			const indexed: { kind: string; sectionTipo: string; sectionId: number }[] = [];
+			registerSectionDataListener((tipo) => notified.push(tipo));
+			registerRagRecordHook(async (event) => {
+				indexed.push({
+					kind: event.kind,
+					sectionTipo: event.sectionTipo,
+					sectionId: Number(event.sectionId),
+				});
+			});
+			try {
+				const recorder = new TransformRecorder(false);
+				await executeMoveLang([{ component_tipo: ENGINE_TEXT, to_nolan: true }], recorder);
+				expect(recorder.errors).toEqual([]);
+			} finally {
+				registerRagRecordHook(null);
+			}
+			expect(notified).toContain(ENGINE_SECTION);
+			expect(indexed).toContainEqual({ kind: 'index', sectionTipo: ENGINE_SECTION, sectionId });
 		},
 		SLOW,
 	);

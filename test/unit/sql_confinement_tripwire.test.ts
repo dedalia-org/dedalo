@@ -382,12 +382,12 @@ const T2_DML_OUTSIDE_WRITER: Readonly<Record<string, { writes: number; reason: s
 	'src/core/update/transform/lang.ts': {
 		writes: 2,
 		reason:
-			'v6→v7 lang rewrite over EVERY row of a table (matrix_time_machine + `${table}`): a whole-column transform run offline by the update engine, not a record write.',
+			'move_lang: an in-SQL jsonb relabel of ONE component’s v7 items (`${table}`), keyset-paged and locked FOR UPDATE in the statement itself, and the matrix_time_machine relabel bound to the addresses that page returned (RCX-149, W9 review); each moved row then runs the record chokepoint’s afterRecordWrite (cache, RAG, observer obligations). No JS read-modify-write.',
 	},
 	'src/core/update/transform/locators.ts': {
 		writes: 3,
 		reason:
-			"v6→v7 locator rewrite: whole-table UPDATEs (matrix_time_machine + `${table}`) inside one transaction, offline; the counter INSERT is the counter gate's.",
+			"locator move: the section's own rows moved by one in-SQL UPDATE, then the referencing locators rebased over keyset pages read FOR UPDATE (W9 review S2-1: it runs on the serving engine) and written back per row, in the file's transaction; the counter INSERT is the counter gate's.",
 	},
 	'src/core/update/transform/portalize.ts': {
 		writes: 1,
@@ -616,8 +616,6 @@ const T2_BOUND_JSONB_UPDATE = new RegExp(
 const T2_UNLOCKED_RMW_EXEMPT: Readonly<Record<string, string>> = {
 	'src/core/area_maintenance/user_stats.ts':
 		'T4 owner of matrix_stats: the unlocked SELECTs are the report pages; the UPDATE merges values built from the REQUEST (`|| jsonb_build_object`), never from a read-back row.',
-	'src/core/update/transform/locators.ts':
-		'offline v6→v7 transform, single writer while it runs: reads a page of rows, rewrites their locators, writes the page back.',
 	'scripts/migrate_section_id_locators.ts':
 		'the rewrite pair is LOCKED (SELECT … FOR UPDATE at the row, inside withTransaction); the unlocked SELECTs are the candidate census and the post-verify count.',
 };

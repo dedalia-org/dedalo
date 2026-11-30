@@ -156,6 +156,8 @@ import {
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { ensureSituation, situation } from '../../src/core/test_data/situations/situation.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
+import { executeMoveLang } from '../../src/core/update/transform/lang.ts';
+import { TransformRecorder } from '../../src/core/update/transform/report.ts';
 import { toolTimeMachineBulkRevert } from '../../tools/tool_time_machine/server/bulk_revert.ts';
 import {
 	keyAddress,
@@ -1361,6 +1363,33 @@ describe('the INSERT and DELETE doors declare their change (birth, death)', () =
 			await mirrorOf(T58),
 			'the clone references 58, but 58’s mirror does not list it — the duplicate declared no BIRTH to the ledger',
 		).toContain(clone);
+	}, 60_000);
+
+	test('7e: a move_lang RELABEL of an observed key — its observers fire for the moved row (the transform declares a keys change)', async () => {
+		const r = await newRef();
+		await saveIndexer(r, [T58]);
+		// PLANT the moved shape: the observed key's item carries a lang (raw, so
+		// the plant itself propagates nothing).
+		await sql.unsafe(
+			`UPDATE ${TABLE} SET relation = jsonb_set(relation, ARRAY[$1::text, '0', 'lang'], '"lg-spa"'::jsonb)
+			  WHERE section_tipo = $2 AND section_id = $3`,
+			[INDEXER, REF_SECTION, r],
+		);
+		const before = await historyRows(TERM_SECTION, T58, RELAY_INFO);
+		const recorder = new TransformRecorder(false);
+		await executeMoveLang(
+			[{ component_tipo: INDEXER, from_lang: 'lg-spa', to_lang: 'lg-cat' }],
+			recorder,
+		);
+		expect(recorder.errors).toEqual([]);
+		// FLOOR: the move landed on r (else nothing was written to observe).
+		expect(await keyOf(REF_SECTION, r, 'relation', INDEXER)).toEqual([
+			expect.objectContaining({ section_id: T58, lang: 'lg-cat' }),
+		]);
+		expect(
+			await historyRows(TERM_SECTION, T58, RELAY_INFO),
+			'move_lang rewrote r’s observed key but the relay observer at 58 never fired — the transform declared no change to the ledger',
+		).toBeGreaterThan(before);
 	}, 60_000);
 
 	test('7d: a CREATE stores the birth-column law — an `_hi` default indexed by its literal chain, a covered slot’s default NEVER stored', async () => {

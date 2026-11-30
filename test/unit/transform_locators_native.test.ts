@@ -37,7 +37,7 @@
 
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { MATRIX_TABLE_ALLOWLIST } from '../../src/core/db/matrix.ts';
-import { sql } from '../../src/core/db/postgres.ts';
+import { runDetachedFromTransaction, sql, withTransaction } from '../../src/core/db/postgres.ts';
 import {
 	executeChangesInLocators,
 	rebaseReferencingLocators,
@@ -650,7 +650,9 @@ test('RCX-303: the rebase walk fetches at most pageSize rows at a time and still
 	const recorder = new TransformRecorder(false);
 	await rebaseReferencingLocators('matrix_test', OLD_TIPO, NEW_TIPO, 100, recorder, {
 		pageSize: 2,
-		onPage: (rows) => pages.push(rows),
+		onPage: (rows) => {
+			pages.push(rows);
+		},
 	});
 	// The bound: no page above 2 rows; the 5 rows took 3 pages (2+2+1).
 	expect(pages).toEqual([2, 2, 1]);
@@ -692,5 +694,51 @@ test('RCX-303: a DRY-RUN walk (rows never change) still advances page by page an
 	});
 	expect(pages).toEqual([2, 2, 1]);
 	expect(recorder.counts.rewrite_locator).toBe(5);
+	await cleanScratch();
+}, 30_000);
+
+// ---------------------------------------------------------------------------
+// W9 review S2-1 — a save that commits between the page read and the write-back survives
+// ---------------------------------------------------------------------------
+
+test('S2-1: an executing walk locks its page — a concurrent save to the same column is never overwritten', async () => {
+	await cleanScratch();
+	const id = await seedRow({
+		section_id: 901090,
+		section_tipo: REF_TIPO,
+		relation: {
+			[KEY_TIPO]: [{ type: 'dd150', section_tipo: OLD_TIPO, section_id: '901091' }],
+		},
+	});
+	// The concurrent "save": another connection (outside the walk's transaction)
+	// writes a sibling key of the SAME column, atomically, as a live save would.
+	let save: Promise<unknown> | null = null;
+	const recorder = new TransformRecorder(false);
+	await withTransaction(async () => {
+		await rebaseReferencingLocators('matrix_test', OLD_TIPO, NEW_TIPO, 100, recorder, {
+			onPage: async (rows) => {
+				if (rows === 0 || save !== null) return;
+				save = runDetachedFromTransaction(() =>
+					sql.unsafe(
+						`UPDATE matrix_test SET relation = jsonb_set(relation, '{zztlocsaved}', '["user"]'::jsonb) WHERE id = $1`,
+						[id],
+					),
+				);
+				// unlocked, the save commits inside this window — and the write-back
+				// below then overwrites it; locked, it waits for the walk's COMMIT
+				await Promise.race([save, new Promise((resolve) => setTimeout(resolve, 400))]);
+			},
+		});
+	});
+	expect(save).not.toBeNull();
+	await save;
+	const relation = JSON.parse((await readRow(id)).relation ?? '{}') as Record<
+		string,
+		{ section_tipo: string; section_id: unknown }[] | string[]
+	>;
+	expect(relation.zztlocsaved).toEqual(['user']);
+	const locator = relation[KEY_TIPO]?.[0] as { section_tipo: string; section_id: unknown };
+	expect(locator.section_tipo).toBe(NEW_TIPO);
+	expect(Number(locator.section_id)).toBe(901091 + 100);
 	await cleanScratch();
 }, 30_000);

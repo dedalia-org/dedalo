@@ -330,7 +330,8 @@ export interface RebaseWalkOptions {
 	columns?: readonly string[];
 	pageSize?: number;
 	/** Told the size of every fetched page (the gate's measure of the bound). */
-	onPage?: (rows: number) => void;
+	/** Observes each fetched page (awaited: a gate may act between the read and the write-back). */
+	onPage?: (rows: number) => void | Promise<void>;
 }
 
 /** One fetched row: `id` as text (a bigint key; only ever compared and bound back). */
@@ -347,6 +348,13 @@ type RebaseRow = Record<string, string | null> & { id: string };
  * inside the same transaction — the walk used to materialise every matching row
  * (11 columns as text) of a whole table in one array in the shared server
  * process, enough on a large install to kill it mid-move.
+ *
+ * W9 review S2-1 (2026-11-30): an executing walk reads each page FOR UPDATE.
+ * The move runs on the serving engine (the move_locator maintenance widget)
+ * while users save; an unlocked page read then a whole-column write-back
+ * silently overwrote a save that committed in between (READ COMMITTED: a
+ * transaction alone does not prevent the lost update). A dry run writes
+ * nothing and locks nothing.
  */
 export async function rebaseReferencingLocators(
 	table: string,
@@ -361,12 +369,12 @@ export async function rebaseReferencingLocators(
 	const columnList = columns.map((column) => `"${column}"::text AS ${column}`).join(',');
 	const whereAny = columns.map((column) => `"${column}"::text LIKE $1`).join(' OR ');
 	const pageSql = `SELECT id::text AS id, ${columnList} FROM "${table}" WHERE id > $2 AND (${whereAny})
-		 ORDER BY id LIMIT ${pageSize}`;
+		 ORDER BY id LIMIT ${pageSize}${recorder.dryRun ? '' : ' FOR UPDATE'}`;
 	const rebase = { oldTipo, newTipo, baseCounter: base };
 	let after = '0';
 	for (;;) {
 		const rows = (await sql.unsafe(pageSql, [`%"${oldTipo}"%`, after])) as RebaseRow[];
-		options.onPage?.(rows.length);
+		await options.onPage?.(rows.length);
 		for (const row of rows) await rebaseRow(table, row, columns, rebase, recorder);
 		const last = rows[rows.length - 1];
 		if (last === undefined || rows.length < pageSize) return;

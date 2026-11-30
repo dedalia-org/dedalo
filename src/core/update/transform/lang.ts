@@ -18,13 +18,27 @@
  * A row where an item of `fromLang` shares its id with an item already in
  * `toLang` is REFUSED and reported, never merged or overwritten (D5,
  * engineering/wire_contract/WC-2026-08-09-move-lang-collision-refused.md) —
- * its data AND its history stay as they were.
+ * its data AND its history stay as they were. So is a row whose Time Machine
+ * already holds a `toLang` history of the component (the target LANE is
+ * occupied): relabelling into it would interleave two languages' histories in
+ * one lane.
+ *
+ * W9 review (2026-11-30, WC-2026-11-30-move-lang-record-obligations): the move
+ * is a RECORD WRITE like any other — each moved row goes through the
+ * chokepoint's post-write hook (record_write.ts afterRecordWrite: the
+ * data-cache fan-out, the RAG index event, the observer obligation with the
+ * component's before/after items), and the relabel is KEYSET-PAGED
+ * (MOVE_LANG_PAGE_SIZE rows, locked FOR UPDATE in the UPDATE itself), its TM
+ * tail relabelled page by page — no address set of a whole table is ever held
+ * in the server process.
  */
 
 import { config } from '../../../config/config.ts';
 import { encodeForJsonb } from '../../db/json_codec.ts';
 import { BULK_WRITABLE_MATRIX_TABLES, MATRIX_JSONB_COLUMNS } from '../../db/matrix.ts';
 import { sql } from '../../db/postgres.ts';
+import { afterRecordWrite } from '../../section_record/record_write.ts';
+import { currentPrincipal } from '../../security/request_context.ts';
 import type { LangMoveItem } from './definitions.ts';
 import type { TransformRecorder } from './report.ts';
 import { scalarCount } from './sql_util.ts';
@@ -33,9 +47,19 @@ const TIPO_RE = /^[a-z]+[0-9]+$/;
 const LANG_RE = /^lg-[a-z]{2,}$/;
 const NOLAN = 'lg-nolan';
 
+/** Rows relabelled per keyset page (the RCX-303 bound, same reason). */
+export const MOVE_LANG_PAGE_SIZE = 500;
+
+/** Test seam: observes each executed page's row count. */
+export interface MoveLangOptions {
+	pageSize?: number;
+	onPage?: (rows: number) => void;
+}
+
 export async function executeMoveLang(
 	rawItems: unknown,
 	recorder: TransformRecorder,
+	options: MoveLangOptions = {},
 ): Promise<void> {
 	const items = Array.isArray(rawItems) ? (rawItems as LangMoveItem[]) : [];
 	// lang-law-exempt(update.move_lang.default_lang): an UPDATE transform runs with no request (the update runner); the legacy un-langed data it re-keys was written in the install main data lang
@@ -49,7 +73,7 @@ export async function executeMoveLang(
 		for (const table of BULK_WRITABLE_MATRIX_TABLES) {
 			if (table === 'matrix_counter' || table === 'matrix_counter_dd') continue;
 			for (const column of MATRIX_JSONB_COLUMNS) {
-				await relabelLang(table, column, move, recorder);
+				await relabelLang(table, column, move, recorder, options);
 			}
 		}
 	}
@@ -99,19 +123,37 @@ function relabelled(expr: string): string {
 	         FROM jsonb_array_elements(${itemsOf(expr)}) WITH ORDINALITY AS e(value, ordinality))`;
 }
 
+/** The row predicates of one (row alias, column) — see langPredicates. */
+interface LangPredicates {
+	collides: string;
+	laneOccupied: string;
+	movable: string;
+}
+
 /**
- * The row predicates of one (table, column): `carries` = an item of $1 is in
- * $2; `collides` = one of those items shares its id with an item already in
- * $3 (D5: refused, never merged); `movable` = carries and not collides.
+ * The row predicates of one (table, column), over the row aliased `row`:
+ * `carries` = an item of $1 is in $2; `collides` = one of those items shares
+ * its id with an item already in $3 (D5: refused, never merged);
+ * `laneOccupied` = carries, no id collision, but the address already has a $3
+ * Time Machine history of $1 (refused: the lanes would interleave); `movable` =
+ * carries and neither.
  */
-function langPredicates(column: string): { collides: string; movable: string } {
-	const items = itemsOf(`"${column}" -> $1::text`);
-	const carries = `"${column}" IS NOT NULL AND EXISTS (SELECT 1 FROM jsonb_array_elements(${items}) f
+function langPredicates(row: string, column: string): LangPredicates {
+	const value = `${row}."${column}"`;
+	const items = itemsOf(`${value} -> $1::text`);
+	const carries = `${value} IS NOT NULL AND EXISTS (SELECT 1 FROM jsonb_array_elements(${items}) f
 		 WHERE f.value->>'lang' = $2::text)`;
-	const collides = `${carries} AND EXISTS (SELECT 1 FROM jsonb_array_elements(${items}) f
+	const idCollision = `EXISTS (SELECT 1 FROM jsonb_array_elements(${items}) f
 		 JOIN jsonb_array_elements(${items}) t ON t.value->>'id' = f.value->>'id'
 		 WHERE f.value->>'lang' = $2::text AND t.value->>'lang' = $3::text)`;
-	return { collides, movable: `${carries} AND NOT (${collides})` };
+	const lane = `EXISTS (SELECT 1 FROM matrix_time_machine lane
+		 WHERE lane.section_tipo = ${row}.section_tipo AND lane.section_id = ${row}.section_id
+		   AND lane.tipo = $1 AND lane.lang = $3::text)`;
+	return {
+		collides: `${carries} AND ${idCollision}`,
+		laneOccupied: `${carries} AND NOT ${idCollision} AND ${lane}`,
+		movable: `${carries} AND NOT ${idCollision} AND NOT ${lane}`,
+	};
 }
 
 /**
@@ -133,10 +175,12 @@ async function reportLangCollisions(
 	move: LangMove,
 	recorder: TransformRecorder,
 ): Promise<void> {
-	const { collides } = langPredicates(column);
+	const { collides, laneOccupied } = langPredicates('r', column);
+	const params = [move.tipo, move.fromLang, move.toLang];
+	await reportLaneOccupied(table, column, move, laneOccupied, recorder);
 	const count = await scalarCount(
-		`SELECT count(*)::int AS count FROM "${table}" WHERE ${collides}`,
-		[move.tipo, move.fromLang, move.toLang],
+		`SELECT count(*)::int AS count FROM "${table}" r WHERE ${collides}`,
+		params,
 	);
 	if (count === 0) return;
 	recorder.error(
@@ -150,57 +194,191 @@ async function reportLangCollisions(
 	});
 }
 
+/** Count, and REFUSE, the rows whose `toLang` Time Machine lane is occupied. */
+async function reportLaneOccupied(
+	table: string,
+	column: string,
+	move: LangMove,
+	laneOccupied: string,
+	recorder: TransformRecorder,
+): Promise<void> {
+	const count = await scalarCount(
+		`SELECT count(*)::int AS count FROM "${table}" r WHERE ${laneOccupied}`,
+		[move.tipo, move.fromLang, move.toLang],
+	);
+	if (count === 0) return;
+	recorder.error(
+		`move_lang: ${count} row(s) in ${table}.${column} already have a ${move.toLang} Time Machine history of ${move.tipo} — ${move.fromLang}→${move.toLang} refused there (the histories would interleave), data and history left in place`,
+	);
+	recorder.record({
+		op: 'refuse_collision',
+		table,
+		target: `${column}.${move.tipo}`,
+		detail: `lang ${move.fromLang}→${move.toLang} target lane occupied (${count})`,
+	});
+}
+
 /**
  * Relabel the `fromLang` items of `<column> -> tipo` to `toLang` in every row
- * that carries one and does not collide (D5), THEN the Time Machine history of
- * exactly those addresses (relabelTimeMachine). One UPDATE per (table, column).
+ * that carries one and is not refused (D5, an occupied lane), page by page;
+ * each page's Time Machine history follows (relabelTimeMachine), then each
+ * moved row's post-write obligations (afterRecordWrite).
  */
 async function relabelLang(
 	table: string,
 	column: string,
 	move: LangMove,
 	recorder: TransformRecorder,
+	options: MoveLangOptions,
 ): Promise<void> {
 	await reportLangCollisions(table, column, move, recorder);
-	const { movable } = langPredicates(column);
-	const params = [move.tipo, move.fromLang, move.toLang];
-	const detail = (rows: number) => `lang ${move.fromLang}→${move.toLang} (${rows})`;
-	if (recorder.dryRun) {
-		const count = await scalarCount(
-			`SELECT count(*)::int AS count FROM "${table}" WHERE ${movable}`,
-			params,
-		);
-		if (count === 0) return;
+	if (recorder.dryRun) return predictRelabel(table, column, move, recorder);
+	const total = await relabelPages(table, column, move, recorder, options);
+	if (total > 0) {
 		recorder.record({
 			op: 'update',
 			table,
 			target: `${column}.${move.tipo}`,
-			detail: detail(count),
+			detail: `lang ${move.fromLang}→${move.toLang} (${total})`,
 		});
-		const tm = await scalarCount(
-			`SELECT count(*)::int AS count FROM matrix_time_machine tm
-			 WHERE tm.tipo = $1 AND EXISTS (SELECT 1 FROM "${table}" m WHERE ${movable.replaceAll(`"${column}"`, `m."${column}"`)}
-			   AND m.section_tipo = tm.section_tipo AND m.section_id = tm.section_id)
-			   AND (tm.lang = $2 OR EXISTS (SELECT 1 FROM jsonb_array_elements(${itemsOf('tm.data')}) f
-			                                WHERE f.value->>'lang' = $2::text))`,
-			params,
-		);
-		recordTimeMachine(move, tm, recorder);
-		return;
 	}
-	const rows = (await sql.unsafe(
-		`UPDATE "${table}" SET "${column}" = jsonb_set("${column}", ARRAY[$1::text], ${relabelled(`"${column}" -> $1::text`)})
-		 WHERE ${movable} RETURNING section_tipo, section_id`,
+}
+
+/** The execute's keyset walk: page, TM tail, obligations — until a short page. Answers the rows moved. */
+async function relabelPages(
+	table: string,
+	column: string,
+	move: LangMove,
+	recorder: TransformRecorder,
+	options: MoveLangOptions,
+): Promise<number> {
+	const pageSize = Math.max(1, Math.trunc(options.pageSize ?? MOVE_LANG_PAGE_SIZE));
+	let after = '0';
+	let total = 0;
+	for (;;) {
+		const rows = await relabelPage(table, column, move, after, pageSize);
+		options.onPage?.(rows.length);
+		total += rows.length;
+		if (rows.length > 0) {
+			await relabelTimeMachine(move, rows, recorder);
+			await dischargeObligations(table, column, move, rows);
+		}
+		if (rows.length < pageSize) return total;
+		after = lastId(rows);
+	}
+}
+
+/** The dry run: how many rows, and how many history rows, the execute will relabel. */
+async function predictRelabel(
+	table: string,
+	column: string,
+	move: LangMove,
+	recorder: TransformRecorder,
+): Promise<void> {
+	const params = [move.tipo, move.fromLang, move.toLang];
+	const count = await scalarCount(
+		`SELECT count(*)::int AS count FROM "${table}" r WHERE ${langPredicates('r', column).movable}`,
 		params,
-	)) as { section_tipo: string; section_id: number }[];
-	if (rows.length === 0) return;
+	);
+	if (count === 0) return;
 	recorder.record({
 		op: 'update',
 		table,
 		target: `${column}.${move.tipo}`,
-		detail: detail(rows.length),
+		detail: `lang ${move.fromLang}→${move.toLang} (${count})`,
 	});
-	await relabelTimeMachine(move, rows, recorder);
+	const tm = await scalarCount(
+		`SELECT count(*)::int AS count FROM matrix_time_machine tm
+		 WHERE tm.tipo = $1 AND EXISTS (SELECT 1 FROM "${table}" m WHERE ${langPredicates('m', column).movable}
+		   AND m.section_tipo = tm.section_tipo AND m.section_id = tm.section_id)
+		   AND (tm.lang = $2 OR EXISTS (SELECT 1 FROM jsonb_array_elements(${itemsOf('tm.data')}) f
+		                                WHERE f.value->>'lang' = $2::text))`,
+		params,
+	);
+	recordTimeMachine(move, tm, recorder);
+}
+
+/** One relabelled row: its address, and the component's items before and after. */
+interface MovedRow {
+	id: string;
+	section_tipo: string;
+	section_id: number;
+	before: unknown;
+	after: unknown;
+}
+
+/**
+ * Relabel ONE keyset page: the movable rows past `after`, locked FOR UPDATE
+ * and rewritten in the same statement (the jsonb is computed in SQL from the
+ * locked row — no read-modify-write window).
+ */
+async function relabelPage(
+	table: string,
+	column: string,
+	move: LangMove,
+	after: string,
+	pageSize: number,
+): Promise<MovedRow[]> {
+	return (await sql.unsafe(
+		`WITH page AS (
+		   SELECT r.id, r."${column}" -> $1::text AS before FROM "${table}" r
+		    WHERE r.id > $4::bigint AND ${langPredicates('r', column).movable}
+		    ORDER BY r.id LIMIT ${pageSize} FOR UPDATE)
+		 UPDATE "${table}" t SET "${column}" = jsonb_set(t."${column}", ARRAY[$1::text], ${relabelled(`t."${column}" -> $1::text`)})
+		   FROM page WHERE t.id = page.id
+		 RETURNING t.id::text AS id, t.section_tipo, t.section_id, page.before, t."${column}" -> $1::text AS after`,
+		[move.tipo, move.fromLang, move.toLang, after],
+	)) as MovedRow[];
+}
+
+/** The highest id of a page (RETURNING carries no order). */
+function lastId(rows: readonly MovedRow[]): string {
+	return rows.reduce(
+		(max, row) => (BigInt(row.id) > BigInt(max) ? row.id : max),
+		rows[0]?.id ?? '0',
+	);
+}
+
+/** A jsonb value as an item array (a non-array holds none). */
+function itemArray(value: unknown): unknown[] {
+	return Array.isArray(value) ? value : [];
+}
+
+/**
+ * Each moved row is a record write: the chokepoint's post-write hook runs for
+ * it (cache fan-out, RAG index, the observer obligation with the component's
+ * before/after items) — deferred to the file transaction's COMMIT where the
+ * hook defers. The actor: the principal the job carries, else the updater (-1).
+ */
+async function dischargeObligations(
+	table: string,
+	column: string,
+	move: LangMove,
+	rows: readonly MovedRow[],
+): Promise<void> {
+	const actor = currentPrincipal()?.userId ?? -1;
+	for (const row of rows) {
+		await afterRecordWrite(
+			{ table, sectionTipo: row.section_tipo, sectionId: Number(row.section_id) },
+			{
+				door: 'move_lang',
+				touchedKeys: [move.tipo],
+				rag: 'index',
+				observed: {
+					kind: 'keys',
+					changes: [
+						{
+							column,
+							tipo: move.tipo,
+							before: itemArray(row.before),
+							after: itemArray(row.after),
+						},
+					],
+					actor,
+				},
+			},
+		);
+	}
 }
 
 /**
