@@ -16,6 +16,18 @@
  *    child registered in the run's child set so ctrl+c stops apt, dnf and
  *    certbot too (the executor kills the set on SIGINT/SIGTERM).
  *  - REDACTED: every supplied secret is masked in what comes back.
+ *  - NO CONTROLLING TERMINAL (RCX-088): every child starts in a NEW SESSION
+ *    (`detached`: Bun calls setsid() in the child), so a child — above all one
+ *    the service user's tree supplies (`install.ts --status`, boot_status,
+ *    `bun install`) — and every grandchild it forks cannot open root's
+ *    /dev/tty: no read of the secret prompts, no escape sequences past
+ *    sanitizeLine, no TIOCSTI into root's shell. The child leads its own
+ *    process group, and that GROUP is killed when the command ends (exit or
+ *    timeout), so a grandchild that closed its stdio does not outlive its step.
+ *    (A grandchild that calls setsid itself leaves the group: it is the service
+ *    user's own process, holding nothing of root's.) The ctrl+c path is the
+ *    executor's explicit kill of the child set — a new session gets no
+ *    terminal SIGINT.
  *
  * THE RECORDING RUNNER (gates, the scratch drill): answers each argv from a
  * response table — first matching prefix wins; a response may require an
@@ -129,6 +141,19 @@ function childEnv(request: RunRequest): Record<string, string> {
 	return { ...FIXED_CHILD_ENV, ...(request.env ?? {}) };
 }
 
+/**
+ * SIGKILL the child's whole process group (the child leads it: `detached`).
+ * After the child exited, its id stays reserved as a group id while any member
+ * lives; an empty group answers ESRCH, which is the normal case.
+ */
+export function killProcessGroup(pid: number): void {
+	try {
+		process.kill(-pid, 'SIGKILL');
+	} catch {
+		// ESRCH: nothing left in the group
+	}
+}
+
 /** Write stdin (if any) and close it. */
 function feedStdin(child: Subprocess<'pipe', 'pipe', 'pipe'>, text: string | undefined): void {
 	if (text !== undefined) child.stdin.write(text);
@@ -152,12 +177,15 @@ export function systemRunner(options: {
 				stdin: 'pipe',
 				stdout: 'pipe',
 				stderr: 'pipe',
+				// setsid(): no controlling terminal, own process group (RCX-088).
+				detached: true,
 			});
 			options.children.add(child);
 			feedStdin(child, request.stdin);
 			let timedOut = false;
 			const timer = setTimeout(() => {
 				timedOut = true;
+				killProcessGroup(child.pid);
 				child.kill('SIGKILL');
 			}, request.timeoutMs ?? DEFAULT_TIMEOUT_MS);
 			try {
@@ -175,6 +203,8 @@ export function systemRunner(options: {
 				};
 			} finally {
 				clearTimeout(timer);
+				// No grandchild outlives its step (RCX-088).
+				killProcessGroup(child.pid);
 				options.children.delete(child);
 			}
 		},
