@@ -270,7 +270,6 @@ describe('component_3d posterframe (move staged upload + delete)', () => {
 				userId: USER,
 				keyDir: '3d',
 				tmpName: 'up_abc.jpg',
-				fileName: 'test26_test3_8.jpg',
 				targetDir: 'posterframe',
 			});
 			expect(ok).toBe(true);
@@ -295,7 +294,6 @@ describe('component_3d posterframe (move staged upload + delete)', () => {
 			userId: USER,
 			keyDir: '3d',
 			tmpName: 'nope.jpg',
-			fileName: 'test26_test3_8.jpg',
 			targetDir: 'posterframe',
 		});
 		expect(ok).toBe(false);
@@ -308,7 +306,6 @@ describe('component_3d posterframe (move staged upload + delete)', () => {
 				userId: USER,
 				keyDir: '3d',
 				tmpName: '../../etc/passwd',
-				fileName: 'test26_test3_8.jpg',
 				targetDir: 'posterframe',
 			}),
 		).rejects.toThrow();
@@ -330,7 +327,6 @@ describe('component_3d posterframe (move staged upload + delete)', () => {
 				userId: USER,
 				keyDir: '3d',
 				tmpName: 'up_thumb.jpg',
-				fileName: 'test26_test3_8.jpg',
 				targetDir: 'posterframe',
 			});
 			const thumb = `${ROOT}/3d/${config.media.thumb.quality}/test26_test3_8.${config.media.thumb.extension}`;
@@ -369,7 +365,6 @@ describe('component_3d posterframe (move staged upload + delete)', () => {
 				userId: USER,
 				keyDir: '3d',
 				tmpName: 'up_del.jpg',
-				fileName: 'test26_test3_8.jpg',
 				targetDir: 'posterframe',
 			});
 			const thumb = `${ROOT}/3d/${config.media.thumb.quality}/test26_test3_8.${config.media.thumb.extension}`;

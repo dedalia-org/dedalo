@@ -302,7 +302,7 @@
 		"src/core/api/access_log.ts": 7,
 		"src/core/api/dedalo_files.ts": 9,
 		"src/core/api/dispatch.ts": 19,
-		"src/core/api/handlers/dd_component_3d_api.ts": 13,
+		"src/core/api/handlers/dd_component_3d_api.ts": 11,
 		"src/core/api/handlers/dd_component_info.ts": 11,
 		"src/core/api/handlers/dd_component_text_area_api.ts": 17,
 		"src/core/api/handlers/dd_core_api.ts": 56,

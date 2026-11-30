@@ -172,8 +172,38 @@ export function humanFileNameOf(input: {
  * unless `quality` says otherwise) after confinement and extension validation,
  * backing up any existing file first.
  */
+/**
+ * THE extension a staged file is bound under (RCX-252): the suffix of the name
+ * the SERVER allocated when it received the bytes — the one the receiver sniffed
+ * and verified them against (upload.ts receiveUpload) — never a second
+ * client-declared field. The receiver verified the bytes against exactly this
+ * suffix (stagedTmpName keeps it), so binding under it keeps that verification
+ * true of the archived master. A declared extension is still accepted as a CHECK (every
+ * ingest caller relays the receiver's own `file_data.extension`), but one that
+ * contradicts the staged name is refused, never trusted: before this, file_data
+ * `{tmp_name:'x.fbx', extension:'jpg'}` archived unverified bytes as `<id>.jpg`.
+ * The result is then held to the model's upload allowlist.
+ */
+export function stagedFileExtension(
+	spec: MediaTypeSpec,
+	tmpName: string,
+	declaredExtension: string,
+): string {
+	const name = sanitizeSegment(tmpName);
+	const dot = name.lastIndexOf('.');
+	const staged = dot > 0 ? name.slice(dot + 1).toLowerCase() : '';
+	const declared = declaredExtension.toLowerCase().replace(/^\./, '');
+	if (declared !== '' && declared !== staged) {
+		throw new DedaloError('media.invalid_extension', {
+			message: `declared extension '${declared}' contradicts the staged file '${name}' (.${staged}) for ${spec.model}`,
+			coordinates: { model: spec.model },
+		});
+	}
+	return assertAllowedExtension(spec, staged);
+}
+
 export function addFile(input: AddFileInput): AddFileResult {
-	const extension = assertAllowedExtension(input.spec, input.extension);
+	const extension = stagedFileExtension(input.spec, input.tmpName, input.extension);
 	const quality =
 		input.quality === undefined
 			? input.spec.originalQuality

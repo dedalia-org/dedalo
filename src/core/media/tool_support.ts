@@ -12,6 +12,7 @@ import {
 	getMatrixTableFromTipo,
 	getModelByTipo,
 	getTranslatableByTipo,
+	tipoInSectionContainment,
 } from '../ontology/resolver.ts';
 import { currentDataLang } from '../resolve/request_lang.ts';
 import { resolveMediaPathOptions } from './ontology_path.ts';
@@ -85,6 +86,27 @@ export function storedMediaItemsOf(
  * or a missing target. `lang` defaults to the data lang for translatable
  * components, null otherwise (matches the identifier suffix rule).
  */
+/**
+ * THE media containment law (RCX-003): a media context's component must be a
+ * node OF the record's section (virtual-aware — tipoInSectionContainment). A
+ * rule-granted section (dd655 presets, dd1324 tools: RULE_EDIT for any tipo on
+ * the caller's own record) otherwise carried any media tipo, and its media tree
+ * was written with no grant on that component. Every media context builder —
+ * the tool one below and the component-API one (media_action_context.ts) —
+ * calls this one function.
+ */
+export async function assertMediaComponentOfSection(
+	componentTipo: string,
+	sectionTipo: string,
+): Promise<void> {
+	if (!(await tipoInSectionContainment(componentTipo, sectionTipo))) {
+		throw new DedaloError('request.invalid_tipo', {
+			message: `media: component ${componentTipo} is not a component of section ${sectionTipo}`,
+			coordinates: { tipo: componentTipo, section_tipo: sectionTipo },
+		});
+	}
+}
+
 export async function resolveMediaToolContext(
 	options: MediaToolOptions,
 ): Promise<MediaToolContext> {
@@ -109,6 +131,7 @@ export async function resolveMediaToolContext(
 			coordinates: { component_tipo: componentTipo, model: String(model) },
 		});
 	}
+	await assertMediaComponentOfSection(componentTipo, sectionTipo);
 	const spec = mediaTypeOf(model);
 	if (spec === null) {
 		// unreachable after the isMediaModel gate above — fail loud, not silently

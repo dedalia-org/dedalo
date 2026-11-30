@@ -28,6 +28,7 @@ Both actions resolve the same media context first, and refuse in the same order:
 | `request.invalid_source` | `tipo` / `section_tipo` missing, or `section_id` is not a positive int. |
 | `perm.denied` | section permission level < 2. |
 | `request.invalid_model` | `source.tipo` is not a `component_3d`. |
+| `request.invalid_tipo` | `source.tipo` is not a component of `source.section_tipo` (a section's own components only — a section that grants every component, such as a user's presets, cannot carry another section's media component). |
 | `media.action_failed` | the media spec could not be resolved (the engine reason is log-only). |
 
 ## move_file_to_dir
@@ -40,7 +41,7 @@ Bind a **staged upload** to the 3D record. The tool's *Create posterframe* butto
 
 - `source`: object (required) — `tipo`, `section_tipo`, `section_id`.
 - `options.target_dir`: string (required) — the media directory to bind into (`posterframe` for the snapshot flow).
-- `options.file_data`: object (required) — `name`, `key_dir`, `tmp_name`. All three must be non-empty; the staged file's real source path is rebuilt server-side from the upload allowlist, never taken from the request.
+- `options.file_data`: object (required) — `key_dir`, `tmp_name`, both non-empty; the staged file's real source path is rebuilt server-side from the upload allowlist, never taken from the request. A `name` key is accepted and ignored: the posterframe is always stored as the configured posterframe image type (`DEDALO_AV_POSTERFRAME_EXTENSION`, one of jpg, jpeg, png or webp), and the staged file must really be an image of that type.
 
 ### Returns
 
@@ -48,7 +49,7 @@ Bind a **staged upload** to the 3D record. The tool's *Create posterframe* butto
 
 ### Errors
 
-Beyond the common table: `request.invalid_options` (a missing `target_dir` or `file_data` field) and `resource.not_found` (no staged upload at `key_dir`/`tmp_name`). A missing staged file is a **refusal**, not a falsy success — nothing was bound, so the queue row must not be cleared as if it had been.
+Beyond the common table: `request.invalid_options` (a missing `target_dir` or `file_data` field), `request.invalid_tipo` (`source.tipo` is not a component of `source.section_tipo`), `media.upload_rejected` (the staged file is not an image of the posterframe type; nothing is moved) and `resource.not_found` (no staged upload at `key_dir`/`tmp_name`). A missing staged file is a **refusal**, not a falsy success — nothing was bound, so the queue row must not be cleared as if it had been.
 
 ### Example request
 
@@ -58,7 +59,7 @@ Beyond the common table: `request.invalid_options` (a missing `target_dir` or `f
   "action": "move_file_to_dir",
   "source": { "tipo": "rsc201", "section_tipo": "rsc202", "section_id": 2 },
   "options": {
-    "file_data": { "name": "snapshot.png", "key_dir": "3d", "tmp_name": "tmp_snapshot.png" },
+    "file_data": { "key_dir": "3d", "tmp_name": "tmp_snapshot.jpg" },
     "target_dir": "posterframe"
   }
 }

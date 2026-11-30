@@ -41,7 +41,8 @@ export function avActionFail(reason: string, cause?: unknown): never {
  *      denied the AV component cut fragments and deleted posterframes through
  *      the section grant, and any record id was reachable out of scope;
  *   3. the model — AFTER the pair and the scope, so an unauthorized caller
- *      cannot use `request.invalid_model` to probe the ontology.
+ *      cannot use `request.invalid_model` to probe the ontology;
+ *   4. containment — the component belongs to the record's section.
  *
  * The identity is built from the GRANT, never re-read from the rqo.
  */
@@ -83,6 +84,14 @@ export async function resolveMediaActionContext(
 			coordinates: { tipo: grant.componentTipo, model: model ?? 'null', expected: expectedModel },
 		});
 	}
+	// 4. CONTAINMENT (RCX-003): the component must be a node OF the record's
+	//    section (virtual-aware). A rule-granted section (dd655 presets, dd1324
+	//    tools — RULE_EDIT for any tipo on the caller's own record) otherwise
+	//    carried ANY media tipo, and a user with no grant on that component wrote
+	//    into its media tree. After the pair/scope like the model check, so it is
+	//    no ontology probe for an unauthorized caller.
+	const { assertMediaComponentOfSection } = await import('../../media/tool_support.ts');
+	await assertMediaComponentOfSection(grant.componentTipo, grant.sectionTipo);
 	const spec = mediaTypeOf(expectedModel);
 	if (spec === null) avActionFail(`${expectedModel} media spec unavailable`);
 

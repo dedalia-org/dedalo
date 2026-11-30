@@ -362,6 +362,35 @@ export type MediaSegment = 'posterframe';
 const MEDIA_SEGMENTS: ReadonlySet<string> = new Set<MediaSegment>(['posterframe']);
 
 /**
+ * The raster extensions a posterframe may be configured to (DEDALO_AV_POSTERFRAME_EXTENSION)
+ * — still images every browser renders as an inert <img>, never a document.
+ */
+export const POSTERFRAME_EXTENSIONS: ReadonlySet<string> = new Set(['jpg', 'jpeg', 'png', 'webp']);
+
+/**
+ * A segment's file extension — SERVER-OWNED, never a caller's argument (RCX-003).
+ *
+ * The segment builder used to take the extension as a parameter, and the 3D
+ * posterframe door passed the CLIENT's `file_data.name` suffix through it: any
+ * `[a-z0-9]+` was accepted, so `.svgz` / `.rdf` / `.atom` — served inline as
+ * active `+xml` documents and outside every serving denylist — landed in the media
+ * tree as a same-origin document. A segment has exactly one extension, the
+ * configured one, and that is held to a raster allowlist here so a misconfigured
+ * value is refused rather than becoming the door.
+ */
+export function mediaSegmentExtension(segment: MediaSegment): string {
+	const configured = String(config.media.avExtras.posterframeExtension)
+		.replace(/^\./, '')
+		.toLowerCase();
+	if (segment !== 'posterframe' || !POSTERFRAME_EXTENSIONS.has(configured)) {
+		throw new DedaloError('media.invalid_extension', {
+			message: `segment '${segment}' has no allowed extension (configured '${configured}'; allowed: ${[...POSTERFRAME_EXTENSIONS].join(', ')})`,
+		});
+	}
+	return configured;
+}
+
+/**
  * A segment file's location — same grammar as a quality
  * (`{folder}{initial_media_path}/{segment}{bucket}/{id}.{ext}`), with the quality
  * ladder gate replaced by the segment allowlist above.
@@ -379,7 +408,6 @@ export function buildMediaSegmentLocation(
 	spec: MediaTypeSpec,
 	identity: MediaIdentity,
 	segment: MediaSegment,
-	extension: string,
 	opts: MediaPathOptions,
 ): MediaLocation {
 	if (!MEDIA_SEGMENTS.has(segment)) {
@@ -389,13 +417,7 @@ export function buildMediaSegmentLocation(
 		});
 	}
 	const identifier = mediaFileId(identity, opts);
-	const cleanExtension = String(extension).replace(/^\./, '');
-	if (!/^[A-Za-z0-9]+$/.test(cleanExtension)) {
-		throw new DedaloError('media.invalid_extension', {
-			message: `Invalid media extension '${extension}'`,
-			coordinates: { model: spec.model },
-		});
-	}
+	const cleanExtension = mediaSegmentExtension(segment);
 	const bucket =
 		opts.additionalPathOverride != null && opts.additionalPathOverride !== ''
 			? opts.additionalPathOverride
@@ -420,13 +442,7 @@ export function posterframeLocation(
 	opts: MediaPathOptions,
 ): MediaLocation | null {
 	if (!hasPosterframe(spec.model)) return null;
-	return buildMediaSegmentLocation(
-		spec,
-		identity,
-		'posterframe',
-		config.media.avExtras.posterframeExtension,
-		opts,
-	);
+	return buildMediaSegmentLocation(spec, identity, 'posterframe', opts);
 }
 
 /**

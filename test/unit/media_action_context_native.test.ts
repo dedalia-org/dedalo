@@ -487,8 +487,8 @@ describe.if(DB_READY)('the media door — derived census × identities', () => {
 			],
 			['empty target_dir', { ...MOVE_OPTIONS, target_dir: '' }],
 			[
-				'empty file name',
-				{ target_dir: 'posterframe', file_data: { name: '', key_dir: 'k', tmp_name: 't' } },
+				'empty tmp_name',
+				{ target_dir: 'posterframe', file_data: { name: 'a.jpg', key_dir: 'k', tmp_name: '' } },
 			],
 		];
 
@@ -496,8 +496,10 @@ describe.if(DB_READY)('the media door — derived census × identities', () => {
 			test(`file_data validation: ${name}`, async () => {
 				const refusal = await refusalOf(move(rqoOf(source(), options), contextFor(ids.control)));
 				expect(refusal.code).toBe('request.invalid_options');
+				// `file_data.name` is no longer read (RCX-003: its suffix chose the
+				// stored extension) — WC-2026-11-30-posterframe-extension-server-owned.
 				expect(refusal.publicMessage).toBe(
-					'options.target_dir and options.file_data.{name,key_dir,tmp_name} are required',
+					'options.target_dir and options.file_data.{key_dir,tmp_name} are required',
 				);
 			});
 		}

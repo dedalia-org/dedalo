@@ -49,13 +49,14 @@ async function threeDMoveFileAction(rqo: Rqo, context: ApiRequestContext): Promi
 	};
 	const fileData = options.file_data ?? {};
 	const targetDir = String(options.target_dir ?? '');
-	const fileName = String(fileData.name ?? '');
+	// `file_data.name` is NOT read (RCX-003): its suffix used to choose the stored
+	// extension. The segment owns its extension and the staged bytes must verify as
+	// it (posterframe.ts moveUploadedToMediaDir). WC-2026-11-30-posterframe-extension-server-owned.
 	const keyDir = String(fileData.key_dir ?? '');
 	const tmpName = String(fileData.tmp_name ?? '');
-	if (targetDir === '' || fileName === '' || keyDir === '' || tmpName === '') {
+	if (targetDir === '' || keyDir === '' || tmpName === '') {
 		throw new DedaloError('request.invalid_options', {
-			publicMessage:
-				'options.target_dir and options.file_data.{name,key_dir,tmp_name} are required',
+			publicMessage: 'options.target_dir and options.file_data.{key_dir,tmp_name} are required',
 		});
 	}
 
@@ -65,7 +66,6 @@ async function threeDMoveFileAction(rqo: Rqo, context: ApiRequestContext): Promi
 		userId: (context.session as Session).userId,
 		keyDir,
 		tmpName,
-		fileName,
 		targetDir,
 	});
 	// The bind wrote the posterframe AND rebuilt the thumb from it; persist the

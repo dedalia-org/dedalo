@@ -23,7 +23,6 @@
 
 import { existsSync } from 'node:fs';
 import {
-	assertAllowedExtension,
 	assertIngestableQuality,
 	assertNormalizedExtensionForTier,
 	hasPosterframe,
@@ -61,7 +60,7 @@ import {
 } from '../processing.ts';
 import { regenerateMissingDerivatives } from '../repair.ts';
 import { readStoredMediaItems } from '../tool_support.ts';
-import { type AddFileInput, addFile, stagingDir } from './add_file.ts';
+import { type AddFileInput, addFile, stagedFileExtension, stagingDir } from './add_file.ts';
 import { writeMediaCompanions } from './companion_writes.ts';
 import { fireMediaIngestEvent } from './ingest_event.ts';
 import { type PdfTranscriptionOutcome, transcribePdf } from './pdf_transcription.ts';
@@ -516,7 +515,11 @@ export async function processUploadedFile(input: IngestInput): Promise<IngestRes
 	// canonical file.
 	if (quality !== undefined) {
 		assertIngestableQuality(spec, quality);
-		assertNormalizedExtensionForTier(spec, quality, assertAllowedExtension(spec, input.extension));
+		assertNormalizedExtensionForTier(
+			spec,
+			quality,
+			stagedFileExtension(spec, input.tmpName, input.extension),
+		);
 	}
 	// THE LAST PRE-MOVE REFUSAL (A1-01): an av build of this component is live.
 	// From here the claim occupies the whole component (one build per

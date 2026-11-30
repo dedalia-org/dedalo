@@ -21,6 +21,7 @@ import {
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import { writeAtomically } from '../atomic.ts';
 import { createPosterframe, probeFormat, probeStreams } from '../engine/ffmpeg.ts';
+import { verifyFileContent } from '../engine/verify_content.ts';
 import { moveToDeleted } from '../file_ops.ts';
 import { type FileInfoEntry, scanFilesInfo } from '../files_info.ts';
 import { sanitizeSegment, stagingDir } from '../ingest/add_file.ts';
@@ -468,25 +469,14 @@ export async function deletePosterframe(ctx: MediaContext): Promise<DeletePoster
 	}
 }
 
-/** The extension of a client-supplied file name, lower-cased and charset-gated. */
-function uploadedExtension(fileName: string): string {
-	const dot = fileName.lastIndexOf('.');
-	const ext = dot >= 0 ? fileName.slice(dot + 1).toLowerCase() : '';
-	if (!/^[a-z0-9]+$/.test(ext)) {
-		throw new DedaloError('media.invalid_extension', {
-			message: `invalid uploaded file extension in '${fileName}'`,
-		});
-	}
-	return ext;
-}
-
 /**
  * Move a staged upload into a component media sub-folder (PHP
  * dd_component_3d_api::move_file_to_dir). The 3D posterframe is a client-rendered
  * canvas snapshot: the browser uploads it to the staging tree, then this binds it
  * to the record. The source is REBUILT from the allowlisted staging root + user id
  * + sanitized key_dir/tmp_name (never a client path); the target file name is the
- * media identifier (not the client stem) at the uploaded extension. When the
+ * media identifier (not the client stem) at the SEGMENT's server-owned extension,
+ * and the staged bytes must verify as that extension (RCX-003). When the
  * target is `posterframe` the thumb is regenerated from it (PHP create_thumb),
  * best-effort. Returns false when the staged source is missing.
  */
@@ -495,10 +485,9 @@ export async function moveUploadedToMediaDir(input: {
 	userId: number;
 	keyDir: string;
 	tmpName: string;
-	fileName: string;
 	targetDir: string;
 }): Promise<boolean> {
-	const { ctx, userId, keyDir, tmpName, fileName, targetDir } = input;
+	const { ctx, userId, keyDir, tmpName, targetDir } = input;
 	assertPosterframeModel(ctx.spec);
 	const segment = sanitizeSegment(targetDir);
 
@@ -525,13 +514,29 @@ export async function moveUploadedToMediaDir(input: {
 	// passes. A file parked in a master tier is resolvable AS THE MASTER
 	// (resolveMasterSource walks allowedExtensions), so that is a write into the
 	// archival record through the posterframe door. Only declared segments now.
-	const target = buildMediaSegmentLocation(
+	//
+	// THE EXTENSION IS THE SEGMENT'S, NOT THE CLIENT'S (RCX-003). It used to be the
+	// suffix of `file_data.name`, charset-checked only: `a.svgz` / `a.rdf` /
+	// `a.atom` bound a staged SVG/XML as an inline active document in the media
+	// tree. Now the location builder owns the extension, and the staged BYTES must
+	// verify as it (a raster image) — whatever the staged name or the client says.
+	const location = buildMediaSegmentLocation(
 		ctx.spec,
 		ctx.identity,
 		segment as MediaSegment,
-		uploadedExtension(fileName),
 		ctx.pathOpts,
-	).absolutePath;
+	);
+	const extension = location.relativePath.slice(location.relativePath.lastIndexOf('.') + 1);
+	try {
+		verifyFileContent(source, extension);
+	} catch (error) {
+		if (error instanceof DedaloError) throw error;
+		throw new DedaloError('media.upload_rejected', {
+			message: `staged ${segment} does not verify as .${extension}: ${(error as Error).message}`,
+			cause: error,
+		});
+	}
+	const target = location.absolutePath;
 	mkdirSync(dirname(target), { recursive: true, mode: 0o750 });
 	renameSync(source, target);
 

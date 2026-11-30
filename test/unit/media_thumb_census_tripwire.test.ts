@@ -144,13 +144,7 @@ describe('one grammar: the posterframe path has a single producer', () => {
 		for (const model of POSTERFRAME_MODELS) {
 			const spec = mediaTypeOf(model as MediaModel)!;
 			for (const opts of OPTION_SHAPES) {
-				const viaSegment = buildMediaSegmentLocation(
-					spec,
-					identity,
-					'posterframe',
-					config.media.avExtras.posterframeExtension,
-					opts,
-				);
+				const viaSegment = buildMediaSegmentLocation(spec, identity, 'posterframe', opts);
 				const viaLocation = posterframeLocation(spec, identity, opts);
 				expect(viaLocation?.absolutePath).toBe(viaSegment.absolutePath);
 				// …and the helper every writer calls resolves to the same file.
@@ -181,7 +175,6 @@ describe('one grammar: the posterframe path has a single producer', () => {
 					spec,
 					identity,
 					evil as 'posterframe',
-					'jpg',
 					OPTION_SHAPES[0] as MediaPathOptions,
 				),
 			).toThrow(/Invalid media segment/);

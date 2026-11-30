@@ -28,6 +28,7 @@ Every action resolves the same media context first, and refuses in the same orde
 | `request.invalid_source` | `tipo` / `section_tipo` missing, or `section_id` is not a positive int. |
 | `perm.denied` | section permission below the action's level. |
 | `request.invalid_model` | `source.tipo` is not a `component_av`. |
+| `request.invalid_tipo` | `source.tipo` is not a component of `source.section_tipo` (a section's own components only — a section that grants every component, such as a user's presets, cannot carry another section's media component). |
 | `media.action_failed` | the media operation failed (ffprobe/ffmpeg, missing spec, fragment build). The engine's own reason names filesystem paths, so it stays on the log line and the `cause` chain — never on the wire. |
 
 !!! note
