@@ -70,7 +70,7 @@ export const API_QUESTIONS = Object.freeze({
 		port: question('MariaDB port for API v1', PORT_WHY),
 		db: question(
 			'Database API v1 reads by default',
-			'API v1 reads one database unless a request names another. It is one of the databases the work system publishes to',
+			'API v1 reads one database unless a request names another. It is one of the databases API v2 reads: the ones the draft names, or the ones you typed for API v2 a moment ago',
 		),
 		user: question(
 			'MariaDB account for API v1 (read-only)',

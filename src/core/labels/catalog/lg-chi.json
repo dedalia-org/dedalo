@@ -775,7 +775,7 @@
 	"publication_hosts_draft_apis_v1": "v1 和 v2（v6 时代的网站）",
 	"publication_hosts_draft_apis_v2": "仅 v2（推荐，无 PHP）",
 	"publication_hosts_draft_awaiting": "等待安装",
-	"publication_hosts_draft_databases_help": "仅填名称。“建议”会填入此 Dédalo 发布到的 MariaDB 数据库：保留本网站提供的那些。留空则由引导式安装询问名称。此处不填写任何账户或密码：引导式安装会在发布服务器上要求一个专用的只读账户，绝不是 Dédalo 使用的那个。",
+	"publication_hosts_draft_databases_help": "仅填名称。“建议”会填入此 Dédalo 发布到的 MariaDB 数据库：保留本网站提供的那些。留空则由引导式安装询问名称。此处不填写任何账户或密码：引导式安装会在发布服务器上创建一个专用的只读账户，绝不是 Dédalo 使用的那个。",
 	"publication_hosts_draft_databases_v1": "公共 API v1 默认读取的数据库",
 	"publication_hosts_draft_databases_v2": "公共 API v2 读取的数据库（名称，以逗号分隔）",
 	"publication_hosts_draft_domain": "站点域名",

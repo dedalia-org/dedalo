@@ -163,8 +163,8 @@ things and stay.
    when that is what the publication host runs. **Propose** also fills in the names of the MariaDB databases this Dédalo publishes
    to, and says which exist: keep the ones this website serves (empty: the guided install asks
    for the names). A draft holds no password and no token, and no database account: the guided
-   install asks for a read-only account of the public APIs on the publication host, never the
-   one Dédalo uses
+   install creates a read-only account for the public APIs on the publication host, never the
+   one Dédalo uses, and asks for an account only where it cannot create one
    ([the database account of the public APIs](publication_host_one_machine.md#the-database-account-of-the-public-apis)).
 2. **Install.**
     - **On this server.** Under the draft, **Install on this server** shows one block, with

@@ -775,7 +775,7 @@
 	"publication_hosts_draft_apis_v1": "v1 y v2 (un sitio web de la época v6)",
 	"publication_hosts_draft_apis_v2": "Solo v2 (recomendado, sin PHP)",
 	"publication_hosts_draft_awaiting": "Pendiente de instalación",
-	"publication_hosts_draft_databases_help": "Solo nombres. Proponer rellena las bases de datos MariaDB en las que publica este Dédalo: conserve las que sirve este sitio web. Si lo deja vacío, la instalación guiada pide los nombres. Aquí no va ninguna cuenta ni contraseña: la instalación guiada pide, en el servidor de publicación, una cuenta propia de solo lectura, nunca la que usa Dédalo.",
+	"publication_hosts_draft_databases_help": "Solo nombres. Proponer rellena las bases de datos MariaDB en las que publica este Dédalo: conserve las que sirve este sitio web. Si lo deja vacío, la instalación guiada pide los nombres. Aquí no va ninguna cuenta ni contraseña: la instalación guiada crea, en el servidor de publicación, una cuenta propia de solo lectura, nunca la que usa Dédalo.",
 	"publication_hosts_draft_databases_v1": "Base de datos que la API pública v1 lee por defecto",
 	"publication_hosts_draft_databases_v2": "Bases de datos que lee la API pública v2 (nombres, separados por comas)",
 	"publication_hosts_draft_domain": "Dominio del sitio",

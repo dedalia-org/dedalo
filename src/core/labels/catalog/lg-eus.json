@@ -775,7 +775,7 @@
 	"publication_hosts_draft_apis_v1": "v1 eta v2 (v6 garaiko webgune bat)",
 	"publication_hosts_draft_apis_v2": "v2 soilik (gomendatua, PHPrik gabe)",
 	"publication_hosts_draft_awaiting": "Instalatzeko zain",
-	"publication_hosts_draft_databases_help": "Izenak soilik. Proposatu botoiak Dédalo honek argitaratzen dituen MariaDB datu-baseak betetzen ditu: gorde webgune honek zerbitzatzen dituenak. Hutsik utziz gero, instalazio gidatuak izenak eskatuko ditu. Hemen ez da konturik ez pasahitzik jartzen: instalazio gidatuak, argitalpen-zerbitzarian, irakurtzeko soilik den kontu propio bat eskatzen du, inoiz ez Dédalok erabiltzen duena.",
+	"publication_hosts_draft_databases_help": "Izenak soilik. Proposatu botoiak Dédalo honek argitaratzen dituen MariaDB datu-baseak betetzen ditu: gorde webgune honek zerbitzatzen dituenak. Hutsik utziz gero, instalazio gidatuak izenak eskatuko ditu. Hemen ez da konturik ez pasahitzik jartzen: instalazio gidatuak, argitalpen-zerbitzarian, irakurtzeko soilik den kontu propio bat sortzen du, inoiz ez Dédalok erabiltzen duena.",
 	"publication_hosts_draft_databases_v1": "API publikoaren v1 bertsioak lehenespenez irakurtzen duen datu-basea",
 	"publication_hosts_draft_databases_v2": "API publikoaren v2 bertsioak irakurtzen dituen datu-baseak (izenak, komaz bereizita)",
 	"publication_hosts_draft_domain": "Gunearen domeinua",

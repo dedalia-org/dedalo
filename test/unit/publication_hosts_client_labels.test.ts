@@ -110,6 +110,71 @@ describe('publication_hosts client labels', () => {
 		expect(gaps).toEqual([]);
 	});
 
+	/**
+	 * Owner decision 2026-11-30: the guided install CREATES the APIs' read-only account. The draft
+	 * form's help under "Databases" went on saying that it ASKS for one (C7 campaign, every run).
+	 * Held where it can drift: the master sentence, the widget's own fallback (the same sentence, or
+	 * a server without the catalog says the old thing), and each catalog — none may still carry the
+	 * sentence it had when the install asked.
+	 */
+	test("the draft form's database help says the guided install CREATES the read-only account, in every language", () => {
+		const KEY = 'publication_hosts_draft_databases_help';
+		const master = JSON.parse(readFileSync(join(LABELS_DIR, 'master.json'), 'utf8')) as Record<
+			string,
+			string
+		>;
+		expect(master[KEY]).toContain(
+			'the guided install creates, on the publication server, a read-only account of its own, never the one Dédalo uses',
+		);
+		expect(master[KEY]).not.toMatch(/asks,? (on the publication server,? )?for a read-only/);
+		const widget = readFileSync(
+			resolve(
+				import.meta.dir,
+				'../../client/dedalo/core/area_maintenance/widgets/publication_hosts/js/render_new_host.js',
+			),
+			'utf8',
+		);
+		expect(widget).toContain(`'${(master[KEY] as string).replace(/'/g, "\\'")}'`);
+		const ASKED: Record<string, string> = {
+			'lg-ara': 'يطلب، على خادم النشر',
+			'lg-ben': 'অ্যাকাউন্ট চায়',
+			'lg-cat': 'demana, al servidor',
+			'lg-chi': '要求一个专用的只读账户',
+			'lg-deu': 'fragt auf dem Veröffentlichungsserver nach',
+			'lg-ell': 'ζητά, στον διακομιστή',
+			'lg-eus': 'kontu propio bat eskatzen du',
+			'lg-fra': 'demande, sur le serveur',
+			'lg-hin': 'खाता माँगता है',
+			'lg-ita': 'chiede, sul server',
+			'lg-jpn': 'アカウントを尋ねます',
+			'lg-kor': '계정을 요청하며',
+			'lg-nep': 'खाता माग्छ',
+			'lg-por': 'pede, no servidor',
+			'lg-rus': 'запрашивает на сервере публикации',
+			'lg-spa': 'pide, en el servidor',
+			'lg-urd': 'اکاؤنٹ مانگتی ہے',
+		};
+		const catalogs = readdirSync(join(LABELS_DIR, 'catalog'))
+			.filter((file) => file.endsWith('.json'))
+			.map((file) => file.replace(/\.json$/, ''))
+			.filter((lang) => lang !== MASTER_SOURCE_LANG);
+		// every catalog is judged: a language added later must be added here too
+		expect(catalogs.sort()).toEqual(Object.keys(ASKED).sort());
+		for (const lang of catalogs) {
+			const text = (
+				JSON.parse(readFileSync(join(LABELS_DIR, 'catalog', `${lang}.json`), 'utf8')) as Record<
+					string,
+					string
+				>
+			)[KEY];
+			expect([lang, typeof text, text?.includes(ASKED[lang] as string)]).toEqual([
+				lang,
+				'string',
+				false,
+			]);
+		}
+	});
+
 	test('the widget resolves check labels through the publication_hosts prefix (anti-vacuity)', () => {
 		const area = resolve(import.meta.dir, '../../client/dedalo/core/area_maintenance');
 		const render = readFileSync(

@@ -893,13 +893,14 @@ const render_draft_form = function (self, parent, body_response) {
 	text_field('v2.unit', get_label.publication_hosts_draft_v2_unit || 'v2 service');
 	text_field('v2.port', get_label.publication_hosts_draft_v2_port || 'v2 local port');
 	// NAMES only, proposed from what this installation publishes to. No field asks for a
-	// database account or password: the guided install asks for a read-only one on the host
+	// database account or password: the guided install CREATES a read-only one on the host
+	// (owner decision 2026-11-30; it asks for one only where it cannot create it, and says why)
 	text_field(
 		'databases.v2',
 		get_label.publication_hosts_draft_databases_v2 ||
 			'Databases the public API v2 reads (names, separated by commas)',
 		get_label.publication_hosts_draft_databases_help ||
-			'Names only. Propose fills in the MariaDB databases this Dédalo publishes to: keep the ones this website serves. Leave it empty and the guided install asks for the names. No account or password goes here: the guided install asks, on the publication server, for a read-only account of its own, never the one Dédalo uses.',
+			'Names only. Propose fills in the MariaDB databases this Dédalo publishes to: keep the ones this website serves. Leave it empty and the guided install asks for the names. No account or password goes here: the guided install creates, on the publication server, a read-only account of its own, never the one Dédalo uses.',
 	);
 	text_field(
 		'databases.v1',
