@@ -111,7 +111,11 @@ import {
 import { filterItemsByLang, readComponentItems } from '../../../src/core/resolve/component_data.ts';
 import { getAlpha2FromCode } from '../../../src/core/resolve/lang_names.ts';
 import { resolveLivePrincipal } from '../../../src/core/security/live_principal.ts';
-import { authorizeRecordAccess, type RecordGrant } from '../../../src/core/security/write_door.ts';
+import {
+	authorizeRecordAccess,
+	isRecordDoorRefusal,
+	type RecordGrant,
+} from '../../../src/core/security/write_door.ts';
 import { scheduleBackground } from '../../../src/core/tools/background.ts';
 import { getToolConfig } from '../../../src/core/tools/config.ts';
 import { getLoadedTool } from '../../../src/core/tools/loader.ts';
@@ -602,10 +606,7 @@ const BACKGROUND_SAVE_DOOR = 'tool_transcription.background_save';
  * (`request.invalid*`) — rather than a failure of the save itself.
  */
 function isBackgroundSaveRefusal(error: unknown): error is DedaloError {
-	return (
-		error instanceof DedaloError &&
-		(error.code.startsWith('perm.') || error.code.startsWith('request.invalid'))
-	);
+	return isRecordDoorRefusal(error);
 }
 
 /**

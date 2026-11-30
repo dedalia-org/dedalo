@@ -543,8 +543,47 @@ async function assertComponentOfSection(target: Target, door: string): Promise<v
 	throw new DedaloError('request.invalid_data', {
 		message: `${door}: '${target.componentTipo}' is not a component of section '${target.sectionTipo}' — nothing was written`,
 		publicMessage: `'${target.componentTipo}' is not a component of section '${target.sectionTipo}'`,
-		coordinates: { door, section_tipo: target.sectionTipo, tipo: target.componentTipo },
+		coordinates: {
+			door,
+			section_tipo: target.sectionTipo,
+			tipo: target.componentTipo,
+			law: MEMBERSHIP_LAW,
+		},
 	});
+}
+
+/** The log-only coordinate naming step 4b's refusal (never a wire field). */
+const MEMBERSHIP_LAW = 'section_membership';
+
+/**
+ * Whether a door refusal is step 4b's — the named component is not one the
+ * section stores. A batch door that reports per row builds its OWN sentence
+ * from the tipos it holds (the refusal's publicMessage is operator disclosure:
+ * a tool never echoes it onto the wire).
+ */
+export function isMembershipRefusal(error: unknown): boolean {
+	return (
+		error instanceof DedaloError &&
+		error.code === 'request.invalid_data' &&
+		error.coordinates?.law === MEMBERSHIP_LAW
+	);
+}
+
+/**
+ * Whether a throw from {@link authorizeRecordAccess} / {@link authorizeSectionTarget}
+ * is the DOOR'S REFUSAL of that one target — a permission (`perm.*`) or the
+ * target's address (`request.invalid*`: the id grammar, a fixed slot without its
+ * main, the membership law of step 4b) — rather than a failure. THE one
+ * classifier: a batch door (a sweep, an import, a revert) skips and reports
+ * such a row and goes on; matching an exact code instead let step 4b's
+ * `request.invalid_data` abort a multi-section run on its first foreign row.
+ * Only for a try that wraps the door call alone.
+ */
+export function isRecordDoorRefusal(error: unknown): error is DedaloError {
+	return (
+		error instanceof DedaloError &&
+		(error.code.startsWith('perm.') || error.code.startsWith('request.invalid'))
+	);
 }
 
 /**

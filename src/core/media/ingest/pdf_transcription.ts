@@ -61,7 +61,6 @@ import { type MediaTypeSpec, mediaTypeOf } from '../../concepts/media.ts';
 import { MATRIX_JSONB_COLUMNS, type MatrixJsonbColumn, readMatrixRecord } from '../../db/matrix.ts';
 import { readMatrixKeyForUpdate } from '../../db/matrix_write.ts';
 import { withTransaction } from '../../db/postgres.ts';
-import { isDedaloError } from '../../errors/dedalo_error.ts';
 import {
 	effectiveSaveLang,
 	getColumnNameByModel,
@@ -75,7 +74,11 @@ import { currentDataLang } from '../../resolve/request_lang.ts';
 import { saveComponentData } from '../../section/record/save_component.ts';
 import { escapeHtml } from '../../security/html_escape.ts';
 import { resolvePrincipal } from '../../security/permissions.ts';
-import { authorizeRecordAccess, type RecordGrant } from '../../security/write_door.ts';
+import {
+	authorizeRecordAccess,
+	isRecordDoorRefusal,
+	type RecordGrant,
+} from '../../security/write_door.ts';
 import { PAGE_BREAK } from '../engine/pdf.ts';
 import { buildMediaLocation, type MediaIdentity, type MediaPathOptions } from '../path.ts';
 import { pdfPageTag, storedPdfPageOffset } from '../pdf_page_tag.ts';
@@ -492,10 +495,7 @@ async function transcriptionGrant(
 			{ mode: 'write', level: 2, sectionFloor: 1, door: TRANSCRIPTION_DOOR },
 		);
 	} catch (error) {
-		if (
-			isDedaloError(error) &&
-			(error.code.startsWith('perm.') || error.code === 'request.invalid')
-		) {
+		if (isRecordDoorRefusal(error)) {
 			return `transcription '${targetTipo}': not writable by the actor (${error.code}) — nothing was written`;
 		}
 		throw error;

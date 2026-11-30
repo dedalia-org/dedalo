@@ -49,7 +49,11 @@ import { currentDataLang } from '../../resolve/request_lang.ts';
 import { secondsToTc } from '../../resolve/tr_marks.ts';
 import { saveComponentData } from '../../section/record/save_component.ts';
 import { resolvePrincipal } from '../../security/permissions.ts';
-import { authorizeRecordAccess, type RecordGrant } from '../../security/write_door.ts';
+import {
+	authorizeRecordAccess,
+	isRecordDoorRefusal,
+	type RecordGrant,
+} from '../../security/write_door.ts';
 import { withAvComponentClaim } from '../av_component_claim.ts';
 import { probeFormat } from '../engine/ffmpeg.ts';
 import { assertJobHold } from '../job_scope.ts';
@@ -518,10 +522,7 @@ async function companionGrant(
 			{ mode: 'write', level: 2, sectionFloor: 1, door: `media_ingest.${role}` },
 		);
 	} catch (error) {
-		if (
-			isDedaloError(error) &&
-			(error.code.startsWith('perm.') || error.code === 'request.invalid')
-		) {
+		if (isRecordDoorRefusal(error)) {
 			return `${role} '${targetTipo}': not writable by the uploader (${error.code}) — nothing was written`;
 		}
 		throw error;

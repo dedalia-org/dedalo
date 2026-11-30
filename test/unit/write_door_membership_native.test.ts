@@ -37,7 +37,11 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { type Principal, resolvePrincipal } from '../../src/core/security/permissions.ts';
-import { authorizeRecordAccess } from '../../src/core/security/write_door.ts';
+import {
+	authorizeRecordAccess,
+	isMembershipRefusal,
+	isRecordDoorRefusal,
+} from '../../src/core/security/write_door.ts';
 import {
 	dropSituation,
 	ensureSituation,
@@ -174,6 +178,9 @@ describe.if(DB_READY)('the write door asks the section-membership law (step 4b)'
 			expect(refusal.publicMessage).toBe(
 				`'${componentTipo}' is not a component of section '${sectionTipo}'`,
 			);
+			// the batch doors' classifiers: a per-row refusal, and step 4b's own
+			expect(isRecordDoorRefusal(refusal)).toBe(true);
+			expect(isMembershipRefusal(refusal)).toBe(true);
 			expect(refusal.coordinates).toMatchObject({
 				door: DOOR,
 				section_tipo: sectionTipo,
@@ -200,6 +207,20 @@ describe.if(DB_READY)('the write door asks the section-membership law (step 4b)'
 			expect(grant.mode).toBe('write');
 		});
 	}
+
+	test('a grammar refusal is a door refusal but NOT the membership law', async () => {
+		const refusal = await refusalOf(
+			authorizeRecordAccess(
+				superuser,
+				{ section_tipo: REAL, component_tipo: MEMBER, section_id: 1.5 },
+				{ mode: 'write', level: 2, sectionFloor: 1, door: DOOR },
+			),
+		);
+		expect(refusal.code.startsWith('request.invalid')).toBe(true);
+		expect(isRecordDoorRefusal(refusal)).toBe(true);
+		expect(isMembershipRefusal(refusal)).toBe(false);
+		expect(isRecordDoorRefusal(new Error('db down'))).toBe(false);
+	});
 
 	test('read mode is not asked (the read door owns its own law)', async () => {
 		const grant = await authorizeRecordAccess(

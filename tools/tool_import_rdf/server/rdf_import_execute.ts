@@ -108,6 +108,7 @@ import type { Principal } from '../../../src/core/security/permissions.ts';
 import {
 	authorizeRecordAccess,
 	authorizeSectionTarget,
+	isRecordDoorRefusal,
 } from '../../../src/core/security/write_door.ts';
 import { withLazyLiveBulkRun } from '../../../src/core/tools/bulk_run_registry.ts';
 import {
@@ -302,9 +303,7 @@ function keyName(key: string): string {
 
 /** A write the door refused (a level, the scope, a malformed address). */
 function isRefusal(error: unknown): error is DedaloError {
-	return (
-		isDedaloError(error) && (error.code.startsWith('perm.') || error.code === 'request.invalid')
-	);
+	return isRecordDoorRefusal(error);
 }
 
 function skip(

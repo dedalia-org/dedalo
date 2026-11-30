@@ -59,7 +59,11 @@ import { getModelByTipo } from '../../../src/core/ontology/resolver.ts';
 import { currentApplicationLang, currentDataLang } from '../../../src/core/resolve/request_lang.ts';
 import { buildSectionElementsContext } from '../../../src/core/resolve/section_elements_context.ts';
 import type { Principal } from '../../../src/core/security/permissions.ts';
-import { authorizeRecordAccess, type RecordGrant } from '../../../src/core/security/write_door.ts';
+import {
+	authorizeRecordAccess,
+	isRecordDoorRefusal,
+	type RecordGrant,
+} from '../../../src/core/security/write_door.ts';
 import {
 	type ToolActionContext,
 	type ToolResponse,
@@ -349,8 +353,10 @@ async function updateCache(ctx: ToolActionContext): Promise<ToolResponse> {
 				// addresses the write. A refused target is skipped and reported, never
 				// written (tool_propagate_component_data's per-row precedent).
 				const grant = await authorizeRowComponent(ctx.principal, row, tipo);
-				if (grant === null) {
-					refusedTargets.push(`${tipo}#${row.section_id}: not writable by the caller`);
+				if (typeof grant === 'string') {
+					refusedTargets.push(
+						`${row.section_tipo}/${tipo}#${row.section_id}: refused by the write door (${grant}) — nothing written`,
+					);
 					continue;
 				}
 				// EXTERNAL portals are RECOMPUTED, never re-saved (header SCOPE).
@@ -893,16 +899,18 @@ async function resaveUnderRowLock(
 }
 
 /**
- * The write door for ONE matched row's component (req 10): the grant, or null
- * when the door REFUSES it (perm.* / a target that is not a record address).
- * Any other failure is not a refusal and propagates — a broken database must
- * never read as "skipped".
+ * The write door for ONE matched row's component (req 10): the grant, or the
+ * refusal's CODE when the door refuses it (isRecordDoorRefusal: perm.*, or a
+ * target that is no address of that row — incl. step 4b, a component the
+ * row's section does not store, which a multi-section sqo meets on every row
+ * of the other section). Any other failure is not a refusal and propagates —
+ * a broken database must never read as "skipped".
  */
 async function authorizeRowComponent(
 	principal: Principal,
 	row: { section_tipo: string; section_id: number },
 	componentTipo: string,
-): Promise<RecordGrant | null> {
+): Promise<RecordGrant | string> {
 	try {
 		return await authorizeRecordAccess(
 			principal,
@@ -910,12 +918,7 @@ async function authorizeRowComponent(
 			{ mode: 'write', level: 2, sectionFloor: 1, door: 'tool_update_cache.update_cache' },
 		);
 	} catch (error) {
-		if (
-			isDedaloError(error) &&
-			(error.code.startsWith('perm.') || error.code === 'request.invalid')
-		) {
-			return null;
-		}
+		if (isRecordDoorRefusal(error)) return error.code;
 		throw error;
 	}
 }

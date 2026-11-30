@@ -24,10 +24,21 @@
   component of a virtual section is still served. Asked AFTER pair and scope: a caller without
   the grant gets `perm.*`, never an ontology answer.
 - **Response shape:** an authorized caller naming a foreign tipo through a media/tool/MCP door
-  now receives `request.invalid_data` (the media door's own containment answered
-  `request.invalid_tipo` where it was reached first; it stays as depth).
-  `tool_propagate_component_data` per-row `errors` lines for a `request.invalid*` refusal now
-  carry the refusal's public sentence (`'<tipo>' is not a component of section '<s>'
-  (request.invalid_data)`) instead of the generic `invalid record address`.
+  now receives `request.invalid_data`; on the envelope that is the REGISTRY message (operator
+  disclosure — the throw's publicMessage is log/operator text, never echoed by a door). The media
+  door's own containment answered `request.invalid_tipo` where it was reached first; it stays as
+  depth (read-mode media actions, where step 4b is not asked, still rely on it).
+  `tool_propagate_component_data` per-row `errors` line for this refusal is built by the tool
+  from its own fields: `'<tipo>' is not a component of section '<row section>'
+  (request.invalid_data)` (any other `request.invalid*` stays `invalid record address (<code>)`).
+- **Addendum (same day, W5 review #7/#9):** every batch door classifies the door's refusal through
+  ONE predicate, `isRecordDoorRefusal` (perm.* or request.invalid*; was an exact
+  `=== 'request.invalid'` in update_cache, bulk revert/undo, rdf import, media ingest companions,
+  pdf transcription) — a foreign row is a skipped, reported row, never the end of a run;
+  `isMembershipRefusal` names step 4b (log-only coordinate `law: section_membership`).
+  `tool_update_cache` refused-target line: was `<tipo>#<id>: not writable by the caller`, now
+  `<section>/<tipo>#<id>: refused by the write door (<code>) — nothing written`. Gate:
+  `test/unit/update_cache_foreign_row_native.test.ts` (multi-section sweep completes, the foreign
+  row reported, nothing written to it; exact-code mutant red).
 - **Gate reconciliation:** no fixture holds this write; no fixture change.
   `media_bind_extension_native` D move_file_to_dir expectation moved to `request.invalid_data`.

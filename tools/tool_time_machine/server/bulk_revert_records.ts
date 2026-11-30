@@ -149,7 +149,10 @@ import {
 } from '../../../src/core/section_record/index.ts';
 import { getSectionPermissions, type Principal } from '../../../src/core/security/permissions.ts';
 import { principalCanAccessRecord } from '../../../src/core/security/record_scope.ts';
-import { authorizeRecordAccess } from '../../../src/core/security/write_door.ts';
+import {
+	authorizeRecordAccess,
+	isRecordDoorRefusal,
+} from '../../../src/core/security/write_door.ts';
 import { composedUnitProduces } from './bulk_revert_composed.ts';
 import type { RecordMarker, RevertKey, RevertUnit, RunRow } from './bulk_revert_plan.ts';
 import { recordAddress, runOwnsRecordStamps } from './bulk_revert_plan.ts';
@@ -1232,10 +1235,7 @@ async function mayWriteWipedKeys(
 				},
 			);
 		} catch (error) {
-			if (
-				isDedaloError(error) &&
-				(error.code.startsWith('perm.') || error.code === 'request.invalid')
-			) {
+			if (isRecordDoorRefusal(error)) {
 				return false;
 			}
 			throw error;

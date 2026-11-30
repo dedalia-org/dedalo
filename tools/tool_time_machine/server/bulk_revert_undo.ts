@@ -103,7 +103,10 @@ import {
 	type RecordWriteTarget,
 } from '../../../src/core/section_record/index.ts';
 import type { Principal } from '../../../src/core/security/permissions.ts';
-import { authorizeRecordAccess } from '../../../src/core/security/write_door.ts';
+import {
+	authorizeRecordAccess,
+	isRecordDoorRefusal,
+} from '../../../src/core/security/write_door.ts';
 import type { BulkRevertInexactBasis } from './bulk_revert.ts';
 import { planLegacyKey } from './bulk_revert_legacy.ts';
 import {
@@ -804,10 +807,7 @@ async function authorizeKeyWrite(
 			},
 		);
 	} catch (error) {
-		if (
-			isDedaloError(error) &&
-			(error.code.startsWith('perm.') || error.code === 'request.invalid')
-		) {
+		if (isRecordDoorRefusal(error)) {
 			throw new RevertRefusal(
 				'out_of_scope',
 				reportKey,

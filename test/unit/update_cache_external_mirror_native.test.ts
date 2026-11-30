@@ -433,13 +433,18 @@ describe('update_cache recomputes an external mirror by its law', () => {
 		]);
 	}, 120_000);
 
-	test('E8 a section that does not HOST the observer: withheld target_not_host', async () => {
+	// The mirror is no component of TYPE_SECTION: since the write door asks the
+	// section-membership law (WC-2026-11-30-write-door-membership, step 4b) the
+	// row is refused at the DOOR, before the law's own target_not_host is
+	// reached — still skipped, reported and unwritten, never the end of the run.
+	test('E8 a section that does not HOST the observer: refused at the write door (membership)', async () => {
 		const result = await sweep(TYPE_SECTION, typeA, MIRROR);
 		expect(await relationKey(TYPE_SECTION, typeA, MIRROR)).toBe('ABSENT');
 		expect(result.regenerated).toBe(0);
-		expect(result.external_withheld).toBe(1);
+		expect(result.external_withheld).toBe(0);
+		expect(result.refused).toBe(1);
 		expect(result.errors).toEqual([
-			`${MIRROR}#${typeA}: external mirror not refreshed (target_not_host) — nothing written`,
+			`${TYPE_SECTION}/${MIRROR}#${typeA}: refused by the write door (request.invalid_data) — nothing written`,
 		]);
 	}, 120_000);
 
