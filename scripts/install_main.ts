@@ -352,7 +352,7 @@ async function refreshUnits(): Promise<never> {
 	const { runRefreshUnitsCli } = await import(
 		'../src/core/install/host/production/refresh_units_cli.ts'
 	);
-	process.exit(runRefreshUnitsCli(String(invocation.raw.instance)));
+	process.exit(runRefreshUnitsCli(String(invocation.raw.instance), invocation.allowDowngrade));
 }
 
 if (invocation.refreshUnits && invocation.errors.length === 0) await refreshUnits();

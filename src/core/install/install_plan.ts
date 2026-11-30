@@ -2006,6 +2006,8 @@ export const INSTALL_CLI_FLAGS: readonly {
 	{ flag: '--request-stdin', key: null, kind: 'bool' },
 	// The one maintenance verb (RCD-04): re-stage bin/ and re-render the units of an installed instance.
 	{ flag: '--refresh-units', key: null, kind: 'bool' },
+	// RCX-246: the verb may stage a release older than root's bin/ record only when told to.
+	{ flag: '--allow-downgrade', key: null, kind: 'bool' },
 ]);
 
 const FLAGS_BY_NAME: ReadonlyMap<string, (typeof INSTALL_CLI_FLAGS)[number]> = new Map(
@@ -2080,6 +2082,12 @@ export interface CliInstallInvocation {
 	 * host/production/refresh_units_verb.ts).
 	 */
 	refreshUnits: boolean;
+	/**
+	 * --allow-downgrade (only with --refresh-units): stage a release that orders
+	 * before the one root last staged into the instance's bin/ (RCX-246,
+	 * host/production/release_provenance.ts).
+	 */
+	allowDowngrade: boolean;
 	/** The argv secret flags given (each earns a stderr warning). */
 	argvSecretFlags: string[];
 	errors: string[];
@@ -2129,6 +2137,7 @@ const FRONT_END_SETTERS: ReadonlyMap<string, FrontEndSetter> = new Map<string, F
 	['--events-jsonl', (invocation) => (invocation.eventsJsonl = true)],
 	['--request-stdin', (invocation) => (invocation.requestStdin = true)],
 	['--refresh-units', (invocation) => (invocation.refreshUnits = true)],
+	['--allow-downgrade', (invocation) => (invocation.allowDowngrade = true)],
 ]);
 
 /** Apply one parsed flag to the invocation. */
@@ -2265,6 +2274,10 @@ const plainRefusal = (flags: readonly string[]): string =>
 /** The verb's flag rule (its bootstrap line: units_refresh_command.ts, the one door). */
 export const REFRESH_UNITS_ALONE_SENTENCE = `--refresh-units takes exactly --route production --instance <i> and no other flag: ${bootstrapMention('--release <archive> --release-sha256 <sha256> -- --route production --instance <i> --refresh-units')}`;
 
+/** --allow-downgrade belongs to the verb alone (RCX-246). */
+export const ALLOW_DOWNGRADE_ALONE_SENTENCE =
+	'--allow-downgrade is a choice of the --refresh-units verb only: it lets the verb stage a release older than the one root last staged into the instance (bin/.release)';
+
 /** The run-control combinations that cannot mean anything — each a parser error. */
 const COMBINATION_RULES: readonly {
 	refuses: (invocation: CliInstallInvocation) => boolean;
@@ -2323,6 +2336,10 @@ const COMBINATION_RULES: readonly {
 		refuses: (invocation) => invocation.refreshUnits && !refreshUnitsAlone(invocation),
 		error: REFRESH_UNITS_ALONE_SENTENCE,
 	},
+	{
+		refuses: (invocation) => invocation.allowDowngrade && !invocation.refreshUnits,
+		error: ALLOW_DOWNGRADE_ALONE_SENTENCE,
+	},
 ]);
 
 /** What --refresh-units may NOT be joined by (each a flag the verb has no use for). */
@@ -2376,6 +2393,7 @@ export function answersFromCliArgs(argv: readonly string[]): CliInstallInvocatio
 		eventsJsonl: false,
 		requestStdin: false,
 		refreshUnits: false,
+		allowDowngrade: false,
 		argvSecretFlags: [],
 		errors: [],
 	};

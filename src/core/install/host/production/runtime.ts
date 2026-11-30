@@ -41,6 +41,8 @@
  */
 
 import { unitsRefreshClause } from '../../../../config/units_refresh_command.ts';
+import { readBuildInfoOf } from '../../../update/build_stamp.ts';
+import { installerIdentity } from '../../installer_identity.ts';
 import type {
 	ExecCommand,
 	HostCommand,
@@ -63,6 +65,7 @@ import {
 	hasFapolicyd,
 	undoFapolicyd,
 } from './fapolicyd.ts';
+import { assertNotDowngrade, provenancePath, renderProvenance } from './release_provenance.ts';
 
 /** The Bun asset of this host (AVX2 → the regular x64 build, else baseline; arm64). */
 export function bunAsset(ctx: HostPlanCtx): string {
@@ -249,9 +252,18 @@ function releaseCommands(ctx: HostPlanCtx): HostCommand[] {
 	];
 }
 
-/** The root-run scripts, root:root 0755 in the instance's bin dir. */
+/** The release identity of the tree being staged (this process's: the installer installs the tree it runs from). */
+export function stagedReleaseIdentity(): string {
+	return installerIdentity().version;
+}
+
+/**
+ * The root-run scripts, root:root 0755 in the instance's bin dir — and, LAST,
+ * root's record of the release they came from (RCX-246, release_provenance.ts),
+ * written only once every script is.
+ */
 export function scriptWrites(ctx: HostPlanCtx): HostCommand[] {
-	return ROOT_RUN_SCRIPTS.map((name) => ({
+	const scripts: HostCommand[] = ROOT_RUN_SCRIPTS.map((name) => ({
 		kind: 'write',
 		path: `${ctx.paths.binDir}/${name}`,
 		mode: 0o755,
@@ -260,6 +272,21 @@ export function scriptWrites(ctx: HostPlanCtx): HostCommand[] {
 		content: sourceText(`deploy/${name}`, ctx.source),
 		label: `root-run script ${name}`,
 	}));
+	return [
+		...scripts,
+		{
+			kind: 'write',
+			path: provenancePath(ctx.paths.binDir),
+			mode: 0o644,
+			owner: 'root',
+			group: 'root',
+			content: renderProvenance({
+				release: stagedReleaseIdentity(),
+				build_sha: readBuildInfoOf(ctx.source).sha,
+			}),
+			label: 'the release the root-run scripts came from (RCX-246)',
+		},
+	];
 }
 
 export function runtimeCommands(ctx: HostPlanCtx): HostCommand[] {
@@ -296,6 +323,8 @@ async function runRuntime(ctx: HostCtx) {
 	assertVerifiedZip(ctx);
 	assertFapolicydFileOurs(ctx);
 	assertRuntimeRootOnly(ctx);
+	// RCX-246: never stage the root-run scripts of an OLDER release over a later one
+	assertNotDowngrade(ctx.fs, ctx.paths.binDir, stagedReleaseIdentity(), false);
 	await executeCommands(afterFetch(ctx), ctx);
 	updateEntry(ctx.fs, ctx.paths, { bun_pin: pinOf(ctx) });
 	return ran(`Bun ${pinOf(ctx)} at ${ctx.paths.bun}; release at ${ctx.paths.tree}`, {

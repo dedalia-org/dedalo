@@ -223,6 +223,20 @@
   Its refusal names the installer by its file ("the `install.sh` you downloaded"), never a spelled
   command. The `--refresh-units` CLI's failed `systemctl` call is a typed `install.step_failed`
   refusal (`hostRefuse`), not a bare `Error`.
+- **Addendum 15 (2026-11-30, RCX-246):** ROOT'S RELEASE RECORD IS THE FLOOR. Every stage of the
+  root-run scripts (`scriptWrites`: the install's runtime step and the verb) writes, last,
+  `/opt/dedalo/instances/<i>/bin/.release` (root:root 0644, JSON
+  `{schema: 'dedalo.install.release_provenance/1', release, build_sha}`,
+  `host/production/release_provenance.ts`). Both refuse, before any write, a stage whose identity
+  orders before the recorded one (`compareReleaseIdentities`) or a file that is no such record;
+  the verb accepts a new flag `--allow-downgrade` (parsed with `--refresh-units` only, any other
+  use is a parser error) that skips the floor. No file = no floor (pre-rule instances; the run
+  writes the first). The tree's build stamp stays the same-release check and the message hint.
+  The verb report's `scripts` list gains the record's path, last. Gate: `refresh_units_verb_native`
+  (RCX-246 describe: install writes it root-owned, verb refuses later/garbled record with nothing
+  written, `--allow-downgrade` and the CLI deps carry the opt-out, equal/earlier/absent record
+  runs and advances it, the runtime step refuses; mutants — check skipped, runtime call removed,
+  order flipped — red).
 - **Not changed:** the update run still never writes `/etc/systemd` (it offers, root runs); the
   `/health` wire view; a pre-RCD-04 manifest keeps its old `refresh` bytes until the verb re-renders it
   (harmless — nothing reads it).

@@ -16,6 +16,10 @@
  *   - THE FLAG: `--refresh-units` takes exactly `--route production --instance <i>`;
  *   - THE WIRING: scripts/install.ts with the flag, from this checkout, refuses
  *     (a checkout is no stage) with exit 1, nothing written.
+ *   - RCX-246 PROVENANCE: every stage of bin/ writes root's record of the release
+ *     (bin/.release); a stage ordering BEFORE it — or over a record that is no
+ *     record — is refused before any write (the verb AND the install's runtime
+ *     step), unless `--allow-downgrade` (the verb's flag, parsed with it only).
  */
 
 import { afterAll, describe, expect, spyOn, test } from 'bun:test';
@@ -44,9 +48,18 @@ import {
 	refreshUnitsVerb,
 	VERIFIED_STAGE_ROOT,
 } from '../../src/core/install/host/production/refresh_units_verb.ts';
+import {
+	provenancePath,
+	readProvenance,
+	renderProvenance,
+} from '../../src/core/install/host/production/release_provenance.ts';
 import { ROOT_RUN_SCRIPTS } from '../../src/core/install/host/systemd/render.ts';
-import { answersFromCliArgs } from '../../src/core/install/install_plan.ts';
-import { BUILD_INFO_PATH } from '../../src/core/update/release_identity.ts';
+import {
+	ALLOW_DOWNGRADE_ALONE_SENTENCE,
+	answersFromCliArgs,
+} from '../../src/core/install/install_plan.ts';
+import { installerIdentity } from '../../src/core/install/installer_identity.ts';
+import { BUILD_INFO_PATH, parseReleaseVersion } from '../../src/core/update/release_identity.ts';
 import {
 	freshRequest,
 	INSTANCE,
@@ -240,7 +253,11 @@ describe('RCD-04: the --refresh-units verb runs only from a verified, root-owned
 			`note: the earlier, interrupted run's install lock was released (process ${dead} is no longer running)`,
 		]);
 		expect(report.stage).toBe(scene.stage);
-		expect(report.scripts).toEqual(ROOT_RUN_SCRIPTS.map((name) => `${bin}/${name}`));
+		// …and, last, root's record of the release they came from (RCX-246)
+		expect(report.scripts).toEqual([
+			...ROOT_RUN_SCRIPTS.map((name) => `${bin}/${name}`),
+			`${bin}/.release`,
+		]);
 		for (const name of ROOT_RUN_SCRIPTS) {
 			expect(readFileSync(join(scene.host.root, bin, name), 'utf8'), name).toBe(
 				readFileSync(join(scene.stage, 'deploy', name), 'utf8'),
@@ -428,4 +445,127 @@ describe('RCD-04: the --refresh-units verb runs only from a verified, root-owned
 			expect(stderr).not.toContain('is not a verified stage');
 		},
 	);
+});
+
+describe('RCX-246: root records the release it staged into bin/, and never stages an older one', () => {
+	const BIN = `/opt/dedalo/instances/${INSTANCE}/bin`;
+	const current = installerIdentity().version;
+	const parsed = parseReleaseVersion(current);
+	if (parsed === null) throw new Error(`the running identity ${current} does not parse`);
+	const [major, minor, patch] = parsed.triple;
+	const later = `${major}.${minor}.${patch + 1}`;
+	const earlier = patch > 0 ? `${major}.${minor}.${patch - 1}` : `${major}.${minor}.0-alpha.1`;
+
+	const plantRecord = (scene: Scene, text: string) =>
+		writeFileSync(join(scene.host.root, provenancePath(BIN)), text);
+	const recordOf = (scene: Scene) => readProvenance(hostFs(scene.host.root), BIN);
+	const verbMessageWith = (deps: RefreshUnitsVerbDeps): string => {
+		try {
+			refreshUnitsVerb(INSTANCE, deps);
+		} catch (error) {
+			return (error as Error).message;
+		}
+		return 'ran';
+	};
+	const verbMessage = (scene: Scene, allowDowngrade = false): string => {
+		try {
+			refreshUnitsVerb(INSTANCE, depsOf(scene, { allowDowngrade }));
+		} catch (error) {
+			return (error as Error).message;
+		}
+		return 'ran';
+	};
+
+	test('the install writes bin/.release (root:root 0644) naming the staged release', async () => {
+		const scene = await installedScene();
+		expect(recordOf(scene)).toBe(current);
+		const stat = hostFs(scene.host.root, join(scene.host.root, SCRATCH_DIR, 'owners.json')).stat(
+			provenancePath(BIN),
+		);
+		expect(stat).toMatchObject({ owner: 'root', group: 'root' });
+		expect((stat?.mode ?? 0) & 0o777).toBe(0o644);
+	});
+
+	test('the verb refuses a stage older than the record (or a garbled record) before any write; --allow-downgrade overrides', async () => {
+		const scene = await installedScene();
+		for (const record of [
+			renderProvenance({ release: later, build_sha: null }),
+			'not a record\n',
+			JSON.stringify({ schema: 'dedalo.install.release_provenance/1', release: 'garbage' }),
+		]) {
+			plantRecord(scene, record);
+			const before = snapshot(scene.host);
+			scene.calls.length = 0;
+			const message = verbMessage(scene);
+			expect(message).toContain('--allow-downgrade');
+			expect(message).toContain('nothing was written');
+			expect(snapshot(scene.host)).toEqual(before);
+			expect(scene.calls).toEqual([]);
+		}
+		// the operator says so: the stage goes through, and the record names it now
+		plantRecord(scene, renderProvenance({ release: later, build_sha: null }));
+		expect(verbMessage(scene, true)).toBe('ran');
+		expect(recordOf(scene)).toBe(current);
+	});
+
+	test('the same or an earlier record is no floor: the verb runs and advances the record', async () => {
+		const scene = await installedScene();
+		for (const record of [current, earlier]) {
+			plantRecord(scene, renderProvenance({ release: record, build_sha: null }));
+			expect(verbMessage(scene)).toBe('ran');
+			expect(recordOf(scene)).toBe(current);
+		}
+		// no record at all (an instance staged before the rule): runs, writes the first
+		rmSync(join(scene.host.root, provenancePath(BIN)));
+		expect(verbMessage(scene)).toBe('ran');
+		expect(recordOf(scene)).toBe(current);
+	});
+
+	test("the install's runtime step refuses to stage bin/ over a later release's record", async () => {
+		const host = sceneHost(base);
+		mkdirSync(join(host.root, BIN), { recursive: true });
+		writeFileSync(
+			join(host.root, provenancePath(BIN)),
+			renderProvenance({ release: later, build_sha: null }),
+		);
+		const done = await runHost(host, freshRequest(productionPlan(SCENE_VARIANT).planFile));
+		expect(done.outcome.result).not.toBe('complete');
+		expect(JSON.stringify(done)).toContain(
+			`OLDER than the one root last staged into this instance (${later}`,
+		);
+		for (const name of ROOT_RUN_SCRIPTS) expect(existsSync(join(host.root, BIN, name))).toBe(false);
+	});
+
+	test("the CLI's deps carry --allow-downgrade to the verb (and default to refusing)", async () => {
+		const scene = await installedScene();
+		const seam = { root: scene.host.root, markerDir: join(scene.host.root, SCRATCH_DIR) };
+		plantRecord(scene, renderProvenance({ release: later, build_sha: null }));
+		const run = (allow: boolean) =>
+			verbMessageWith({
+				...realDeps(seam, allow),
+				source: scene.stage,
+				readRecord: readRecordOver(scene.host),
+				systemctl: () => undefined,
+			});
+		expect(run(false)).toContain('--allow-downgrade');
+		expect(run(true)).toBe('ran');
+		expect(realDeps(seam).allowDowngrade).toBe(false);
+	});
+
+	test('--allow-downgrade is parsed with --refresh-units only', () => {
+		const argv = ['--route', 'production', '--instance', 'zzrefreshverb', '--refresh-units'];
+		const ok = answersFromCliArgs([...argv, '--allow-downgrade']);
+		expect(ok.errors).toEqual([]);
+		expect(ok.allowDowngrade).toBe(true);
+		expect(answersFromCliArgs(argv).allowDowngrade).toBe(false);
+		expect(
+			answersFromCliArgs([
+				'--route',
+				'production',
+				'--instance',
+				'zzrefreshverb',
+				'--allow-downgrade',
+			]).errors,
+		).toContain(ALLOW_DOWNGRADE_ALONE_SENTENCE);
+	});
 });

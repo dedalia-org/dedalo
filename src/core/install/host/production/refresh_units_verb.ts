@@ -32,6 +32,10 @@
  *     equal the instance tree's (units.ts siblingTreeVerdict — read as DATA,
  *     never executed): units of another release would not be the drop-ins the
  *     instance's engine expects. A different stamp is refused naming both.
+ *     That stamp is the service user's, so it is only a HINT: the floor is
+ *     root's own record of the release last staged into bin/ (RCX-246,
+ *     release_provenance.ts) — a stage ordering before it is refused unless
+ *     the operator passes `--allow-downgrade`.
  *
  * The scratch seam (DEDALO_INSTALL_HOST_ROOT) is the gates' only door: the
  * stage root and the expected owner are then the scratch root's and the test
@@ -47,7 +51,8 @@ import type { HostCommand } from '../contract.ts';
 import { hostRefuse } from '../refuse.ts';
 import { pathUnderRoot } from '../systemd/render.ts';
 import { recordedPlanContext } from './instance_record.ts';
-import { scriptWrites } from './runtime.ts';
+import { assertNotDowngrade } from './release_provenance.ts';
+import { scriptWrites, stagedReleaseIdentity } from './runtime.ts';
 import { instanceBuildInfo, siblingTreeVerdict } from './units.ts';
 import {
 	refreshInstanceUnits,
@@ -80,6 +85,8 @@ export interface RefreshUnitsVerbDeps extends UnitsRefreshDeps {
 	 * answers its exit code and output. The verb's ONE use: the media-rule copy.
 	 */
 	readonly runRoot: (argv: readonly string[]) => { exitCode: number; output: string };
+	/** `--allow-downgrade`: stage a release older than root's bin/ record (RCX-246). */
+	readonly allowDowngrade?: boolean;
 }
 
 export interface RefreshUnitsVerbReport extends UnitsRefreshReport {
@@ -241,6 +248,12 @@ export function refreshUnitsVerb(
 	try {
 		const ctx = recordedPlanContext(instance, { ...deps, source: stage });
 		assertSameRelease(deps, ctx.paths.tree, stage);
+		assertNotDowngrade(
+			deps.fs,
+			ctx.paths.binDir,
+			stagedReleaseIdentity(),
+			deps.allowDowngrade === true,
+		);
 		const writes = scriptWrites(ctx);
 		const report = refreshInstanceUnits(instance, { ...deps, source: stage });
 		const scripts = restageScripts(deps, writes, ctx.paths.binDir);

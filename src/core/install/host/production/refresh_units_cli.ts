@@ -100,8 +100,12 @@ function recordedRunRoot(
 }
 
 /** The real seams: the host (or the gates' scratch seam), the CLI's record reader, systemctl. */
-export function realDeps(seam: ReturnType<typeof readHostRootSeam>): RefreshUnitsVerbDeps {
+export function realDeps(
+	seam: ReturnType<typeof readHostRootSeam>,
+	allowDowngrade = false,
+): RefreshUnitsVerbDeps {
 	const common = {
+		allowDowngrade,
 		readRecord: (name: string) => readHostRecord({ route: 'production', instance: name }),
 		systemctl,
 		source: sourceTreeRoot(),
@@ -129,15 +133,18 @@ export function realDeps(seam: ReturnType<typeof readHostRootSeam>): RefreshUnit
 /** The verb's refusal without root (its bootstrap line: units_refresh_command.ts, the one door). */
 export const REFRESH_UNITS_NOT_ROOT_SENTENCE = `--refresh-units runs as root, with the same arguments: ${bootstrapMention('…')}`;
 
-/** Run the verb for `instance`; answers the exit code (0 done, 1 refused or failed, 77 not root). */
-export function runRefreshUnitsCli(instance: string): number {
+/**
+ * Run the verb for `instance`; answers the exit code (0 done, 1 refused or failed, 77 not root).
+ * `allowDowngrade`: --allow-downgrade (RCX-246, release_provenance.ts).
+ */
+export function runRefreshUnitsCli(instance: string, allowDowngrade = false): number {
 	const seam = readHostRootSeam();
 	if (seam === null && process.getuid?.() !== 0) {
 		console.error(`✖ ${REFRESH_UNITS_NOT_ROOT_SENTENCE}`);
 		return 77;
 	}
 	try {
-		const report = refreshUnitsVerb(instance, realDeps(seam));
+		const report = refreshUnitsVerb(instance, realDeps(seam, allowDowngrade));
 		for (const line of refreshUnitsLines(report)) console.log(line);
 		return 0;
 	} catch (error) {

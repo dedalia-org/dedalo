@@ -1414,8 +1414,8 @@ It copies the root-run scripts into `/opt/dedalo/instances/<i>/bin/` again,
 re-renders the instance's systemd templates, drop-ins and writable-roots manifest
 from its install record (see [Re-rendering the units](multi_instance.md#re-rendering-the-units)),
 runs `systemctl daemon-reload`, and stops. It does not restart the instance. It
-takes exactly `--route production --instance <i>`, with no other flag, and
-refuses, before it reads or writes anything:
+takes exactly `--route production --instance <i>`, with no other flag except
+`--allow-downgrade` (below), and refuses, before it reads or writes anything:
 
 - when it does not run as root;
 - when the installer does not run from a release the bootstrap verified against
@@ -1424,6 +1424,15 @@ refuses, before it reads or writes anything:
   the instance's own tree;
 - when the archive is a different release from the one the instance runs (it
   names both), or when either side has no build stamp to compare;
+- when the archive is an OLDER release than the one root last copied into the
+  instance's `bin/` folder. Every copy of the root-run scripts, by the install and
+  by this verb, also writes `/opt/dedalo/instances/<i>/bin/.release`, a
+  root-owned record of the release it came from. The build stamp in the instance
+  folder belongs to the service user, so it is only compared, never trusted as a
+  floor. If you really mean to go back to an older release, add
+  `--allow-downgrade` after `--refresh-units`: the verb then copies the older
+  scripts and the record names that release. The flag is refused with any other
+  command;
 - when another installer run of the same instance is still going (a `--resume`,
   an `--abort`, or a second `--refresh-units`): run it again when that one ends.
 
