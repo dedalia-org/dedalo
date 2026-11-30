@@ -1136,6 +1136,7 @@
 	"update_code_check_staging_clean": "کوئی بچی ہوئی تیاری ڈائریکٹری نہیں",
 	"update_code_check_superuser": "سپر یوزر کی شناخت",
 	"update_code_check_supervisor": "سپروائزر کا پتہ چلا",
+	"update_code_check_update_run": "کوئی اپ ڈیٹ رن جاری نہیں یا ڈیٹا بیس کی بحالی کا منتظر نہیں",
 	"update_code_check_updates": "دستیاب اپ ڈیٹس جانچیں",
 	"update_code_check_worktree_clean": "ورک ٹری صاف ہے",
 	"update_code_commit": "کمٹ",

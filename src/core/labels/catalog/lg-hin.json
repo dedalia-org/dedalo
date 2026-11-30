@@ -1136,6 +1136,7 @@
 	"update_code_check_staging_clean": "कोई शेष तैयारी निर्देशिका नहीं",
 	"update_code_check_superuser": "सुपरयूज़र पहचान",
 	"update_code_check_supervisor": "पर्यवेक्षक मिला",
+	"update_code_check_update_run": "कोई अपडेट रन चालू नहीं है या डेटाबेस पुनर्स्थापना की प्रतीक्षा में नहीं है",
 	"update_code_check_updates": "उपलब्ध अद्यतन जाँचें",
 	"update_code_check_worktree_clean": "कार्य ट्री स्वच्छ",
 	"update_code_commit": "कमिट",

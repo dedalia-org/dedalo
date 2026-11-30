@@ -105,6 +105,7 @@ import {
 } from './preconditions.ts';
 import type { ReleaseKind } from './release_identity.ts';
 import { type DeleteBlockReason, deletabilityOf, RESTORE_POINT_PREFIX } from './restore_points.ts';
+import { runDoorBlock, updateRunsRoot } from './run/journal.ts';
 import { isSupervised } from './supervision.ts';
 import { releaseIdentityOfTree } from './tree_identity.ts';
 import { DEDALO_DATA_VERSION, formatVersion } from './version.ts';
@@ -684,6 +685,28 @@ export async function dataVersionCheck(seams: ConsumerStatusSeams = {}): Promise
 	});
 }
 
+/**
+ * `update_run` (RCX-302): the run door's OWN refusal (journal.ts runDoorBlock —
+ * executor.ts refuses a new run on exactly this), so the panel never says ready
+ * while a run is in flight, a journal is torn, or a NEEDS_DB_RESTORE run waits for
+ * a human. Detail: `<reason>/<run_id>/<state>`, or `journal_unreadable//<file>`.
+ * A runs root that cannot be listed is BLOCKED, not unknown: the door cannot
+ * prove no run is in flight there either, and `unknown` would leave the panel ready.
+ */
+export async function updateRunCheck(runsRoot: string = updateRunsRoot()): Promise<StatusCheck> {
+	try {
+		const block = await runDoorBlock(runsRoot);
+		if (block === null) return check('update_run', 'ok');
+		const tail =
+			block.reason === 'journal_unreadable'
+				? `/${block.file ?? ''}`
+				: `${block.run_id}/${block.state}`;
+		return check('update_run', 'blocked', `${block.reason}/${tail}`);
+	} catch {
+		return check('update_run', 'blocked', `journal_unreadable//${runsRoot}`);
+	}
+}
+
 /** Test seams of `consumerStatus` — production passes none (the configured backup dir). */
 export interface ConsumerStatusSeams {
 	/** The installed data version the `data_version` line judges (default: the strict DB read). */
@@ -702,6 +725,8 @@ export interface ConsumerStatusSeams {
 	space?: SpaceSeams;
 	/** The tree `disk_space` measures (default: the live tree). */
 	treeRoot?: string;
+	/** The run journals the `update_run` line reads (default: the production root). */
+	runsRoot?: string;
 }
 
 /** The consumer half of the panel: readiness + provenance + rollback state. */
@@ -713,15 +738,17 @@ export async function consumerStatus(
 	const livePin = readLiveBunPin();
 	const rootEntries = rootEntriesCheck();
 	// the two bounded waits run TOGETHER: the panel pays the longer, not the sum
-	const [backupFresh, diskSpace, dataVersion] = await Promise.all([
+	const [backupFresh, diskSpace, dataVersion, updateRun] = await Promise.all([
 		backupFreshnessCheck(principal, seams),
 		diskSpaceCheck(principal, backupRoot, seams),
 		dataVersionCheck(seams),
+		updateRunCheck(seams.runsRoot),
 	]);
 	const checks: StatusCheck[] = [
 		supervisorCheck(),
 		channelCheck(seams),
 		...operatorChecks(principal),
+		updateRun,
 		dataVersion,
 		backupFresh,
 		backupLocationCheck(backupRoot),

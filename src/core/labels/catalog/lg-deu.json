@@ -1136,6 +1136,7 @@
 	"update_code_check_staging_clean": "Kein übrig gebliebenes Vorbereitungsverzeichnis",
 	"update_code_check_superuser": "Superuser-Identität",
 	"update_code_check_supervisor": "Supervisor erkannt",
+	"update_code_check_update_run": "Kein Update-Lauf aktiv oder auf eine Datenbankwiederherstellung wartend",
 	"update_code_check_updates": "Verfügbare Aktualisierungen prüfen",
 	"update_code_check_worktree_clean": "Arbeitsverzeichnis sauber",
 	"update_code_commit": "Commit",

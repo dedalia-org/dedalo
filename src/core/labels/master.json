@@ -1136,6 +1136,7 @@
 	"update_code_check_staging_clean": "No leftover staging dir",
 	"update_code_check_superuser": "Superuser identity",
 	"update_code_check_supervisor": "Supervisor detected",
+	"update_code_check_update_run": "No update run in flight or awaiting a database restore",
 	"update_code_check_updates": "Check available updates",
 	"update_code_check_worktree_clean": "Worktree clean",
 	"update_code_commit": "Commit",

@@ -1136,6 +1136,7 @@
 	"update_code_check_staging_clean": "Sense directori de preparació residual",
 	"update_code_check_superuser": "Identitat de superusuari",
 	"update_code_check_supervisor": "Supervisor detectat",
+	"update_code_check_update_run": "Cap execució d'actualització en curs ni pendent de restaurar la base de dades",
 	"update_code_check_updates": "Comprovar actualitzacions disponibles",
 	"update_code_check_worktree_clean": "Arbre de treball net",
 	"update_code_commit": "Commit",

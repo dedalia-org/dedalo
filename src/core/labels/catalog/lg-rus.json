@@ -1136,6 +1136,7 @@
 	"update_code_check_staging_clean": "Нет остаточного каталога подготовки",
 	"update_code_check_superuser": "Личность суперпользователя",
 	"update_code_check_supervisor": "Супервизор обнаружен",
+	"update_code_check_update_run": "Нет выполняемого обновления и обновления, ожидающего восстановления базы данных",
 	"update_code_check_updates": "Проверить доступные обновления",
 	"update_code_check_worktree_clean": "Рабочее дерево чистое",
 	"update_code_commit": "Коммит",

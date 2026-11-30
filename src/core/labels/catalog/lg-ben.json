@@ -1136,6 +1136,7 @@
 	"update_code_check_staging_clean": "কোনো অবশিষ্ট প্রস্তুতি ডিরেক্টরি নেই",
 	"update_code_check_superuser": "সুপারইউজার পরিচয়",
 	"update_code_check_supervisor": "সুপারভাইজার শনাক্ত হয়েছে",
+	"update_code_check_update_run": "কোনো আপডেট রান চলছে না বা ডেটাবেস পুনরুদ্ধারের অপেক্ষায় নেই",
 	"update_code_check_updates": "উপলব্ধ হালনাগাদ যাচাই করুন",
 	"update_code_check_worktree_clean": "কার্য ট্রি পরিচ্ছন্ন",
 	"update_code_commit": "কমিট",

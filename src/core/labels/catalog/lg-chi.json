@@ -1136,6 +1136,7 @@
 	"update_code_check_staging_clean": "没有残留的准备目录",
 	"update_code_check_superuser": "超级用户身份",
 	"update_code_check_supervisor": "已检测到监管进程",
+	"update_code_check_update_run": "没有正在进行或等待数据库恢复的更新运行",
 	"update_code_check_updates": "检查可用更新",
 	"update_code_check_worktree_clean": "工作树干净",
 	"update_code_commit": "提交",

@@ -1136,6 +1136,7 @@
 	"update_code_check_staging_clean": "Prestaketa-direktorio hondarrik ez",
 	"update_code_check_superuser": "Supererabiltzailearen identitatea",
 	"update_code_check_supervisor": "Gainbegiralea antzemanda",
+	"update_code_check_update_run": "Ez dago eguneratze-exekuziorik martxan edo datu-basea leheneratzeko zain",
 	"update_code_check_updates": "Eskuragarri dauden eguneratzeak egiaztatu",
 	"update_code_check_worktree_clean": "Lan-zuhaitza garbi",
 	"update_code_commit": "Commit",

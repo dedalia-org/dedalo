@@ -39,9 +39,9 @@ import {
 	finishPhase,
 	type RunBackup,
 	type RunJournal,
+	runDoorBlock,
 	startPhase,
 	transition,
-	unclosedRestore,
 	writeRunJournal,
 } from './journal.ts';
 import type { UpdateRunLock } from './lock.ts';
@@ -143,26 +143,26 @@ export function runsTargetTree(
 	return digest === undefined ? booted.release === journal.to.release : booted.digest === digest;
 }
 
-/** Refused while a run is non-terminal, a journal cannot be read, or a database restore is not closed. */
+/**
+ * Refused while a database restore is not closed, a journal cannot be read, or a
+ * run is non-terminal — journal.ts runDoorBlock, the SAME answer the panel's
+ * `update_run` readiness line reads (RCX-302).
+ */
 async function refuseWhileInFlight(root: string): Promise<void> {
-	await refuseWhileRestorePending(root);
-	const blocking = await blockingRun(root);
-	if (blocking === null) return;
+	const block = await runDoorBlock(root);
+	if (block === null) return;
+	if (block.reason === 'restore_pending') {
+		// D-2: a NEEDS_DB_RESTORE run blocks until a human closes it (B4).
+		throw refused(
+			'restore_pending',
+			`update run ${block.run_id} needs a database restore — restore it, then close the run with: bun run update abort <note>`,
+		);
+	}
 	throw refused(
 		'run_in_flight',
-		blocking.ok
-			? `update run ${blocking.journal.run_id} is ${blocking.journal.state} — resume or end it first`
-			: `the run journal ${blocking.file} cannot be read (${blocking.reason}) — a human must look at it first`,
-	);
-}
-
-/** D-2: a NEEDS_DB_RESTORE run blocks until a human closes it (B4). */
-async function refuseWhileRestorePending(root: string): Promise<void> {
-	const pending = await unclosedRestore(root);
-	if (pending === null) return;
-	throw refused(
-		'restore_pending',
-		`update run ${pending.run_id} needs a database restore — restore it, then close the run with: bun run update abort <note>`,
+		block.reason === 'run_in_flight'
+			? `update run ${block.run_id} is ${block.state} — resume or end it first`
+			: `the run journal ${block.file} cannot be read (${block.cause}) — a human must look at it first`,
 	);
 }
 

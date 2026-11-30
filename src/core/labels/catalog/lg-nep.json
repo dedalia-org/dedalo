@@ -1136,6 +1136,7 @@
 	"update_code_check_staging_clean": "कुनै बाँकी तयारी निर्देशिका छैन",
 	"update_code_check_superuser": "सुपरयुजर पहिचान",
 	"update_code_check_supervisor": "सुपरभाइजर पत्ता लाग्यो",
+	"update_code_check_update_run": "कुनै अद्यावधिक रन चलिरहेको वा डाटाबेस पुनर्स्थापनाको प्रतीक्षामा छैन",
 	"update_code_check_updates": "उपलब्ध अद्यावधिक जाँच्नुहोस्",
 	"update_code_check_worktree_clean": "कार्य ट्री सफा",
 	"update_code_commit": "कमिट",

@@ -363,6 +363,45 @@ export function closeRestore(journal: RunJournal, note: string): RunJournal {
 }
 
 /**
+ * WHY THE RUN DOOR REFUSES A NEW RUN NOW, or null (RCX-302) — the ONE answer both
+ * the start door (executor.ts refuseWhileInFlight) and the panel's `update_run`
+ * readiness line (status.ts) read, so the panel can never say ready while the
+ * door refuses. Order is the door's: an unclosed database restore first (D-2),
+ * then a torn journal, then a run in flight.
+ */
+export interface RunDoorBlock {
+	reason: 'restore_pending' | 'journal_unreadable' | 'run_in_flight';
+	run_id: string | null;
+	state: RunState | null;
+	/** journal_unreadable: the file and why. */
+	file?: string;
+	cause?: string;
+}
+
+export async function runDoorBlock(root: string): Promise<RunDoorBlock | null> {
+	const pending = await unclosedRestore(root);
+	if (pending !== null) {
+		return { reason: 'restore_pending', run_id: pending.run_id, state: pending.state };
+	}
+	const blocking = await blockingRun(root);
+	if (blocking === null) return null;
+	if (!blocking.ok) {
+		return {
+			reason: 'journal_unreadable',
+			run_id: null,
+			state: null,
+			file: blocking.file,
+			cause: blocking.reason,
+		};
+	}
+	return {
+		reason: 'run_in_flight',
+		run_id: blocking.journal.run_id,
+		state: blocking.journal.state,
+	};
+}
+
+/**
  * The run that blocks a new one (design §3.2: one non-terminal run at a time),
  * or null. An UNREADABLE journal blocks too — a torn or foreign file is not
  * proof that no run is in flight.

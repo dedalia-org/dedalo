@@ -1136,6 +1136,7 @@
 	"update_code_check_staging_clean": "لا يوجد دليل تحضير متبقٍّ",
 	"update_code_check_superuser": "هوية المستخدم الخارق",
 	"update_code_check_supervisor": "تم اكتشاف المشرف",
+	"update_code_check_update_run": "لا يوجد تشغيل تحديث قيد التنفيذ أو بانتظار استعادة قاعدة البيانات",
 	"update_code_check_updates": "التحقق من التحديثات المتاحة",
 	"update_code_check_worktree_clean": "شجرة العمل نظيفة",
 	"update_code_commit": "إيداع",

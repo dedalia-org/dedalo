@@ -1136,6 +1136,7 @@
 	"update_code_check_staging_clean": "Κανένας υπολειπόμενος κατάλογος προετοιμασίας",
 	"update_code_check_superuser": "Ταυτότητα υπερχρήστη",
 	"update_code_check_supervisor": "Εντοπίστηκε επόπτης",
+	"update_code_check_update_run": "Καμία εκτέλεση ενημέρωσης σε εξέλιξη ή σε αναμονή επαναφοράς της βάσης δεδομένων",
 	"update_code_check_updates": "Έλεγχος διαθέσιμων ενημερώσεων",
 	"update_code_check_worktree_clean": "Καθαρό δέντρο εργασίας",
 	"update_code_commit": "Commit",

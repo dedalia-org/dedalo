@@ -1136,6 +1136,7 @@
 	"update_code_check_staging_clean": "Sin directorio de preparación residual",
 	"update_code_check_superuser": "Identidad de superusuario",
 	"update_code_check_supervisor": "Supervisor detectado",
+	"update_code_check_update_run": "Ninguna ejecución de actualización en curso ni pendiente de restaurar la base de datos",
 	"update_code_check_updates": "Comprobar actualizaciones disponibles",
 	"update_code_check_worktree_clean": "Árbol de trabajo limpio",
 	"update_code_commit": "Commit",

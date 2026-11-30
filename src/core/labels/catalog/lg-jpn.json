@@ -1136,6 +1136,7 @@
 	"update_code_check_staging_clean": "準備用ディレクトリの残りがない",
 	"update_code_check_superuser": "スーパーユーザーの識別",
 	"update_code_check_supervisor": "スーパーバイザーを検出",
+	"update_code_check_update_run": "実行中またはデータベース復元待ちの更新実行はありません",
 	"update_code_check_updates": "利用可能な更新を確認",
 	"update_code_check_worktree_clean": "作業ツリーがクリーン",
 	"update_code_commit": "コミット",
