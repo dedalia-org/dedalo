@@ -23,8 +23,14 @@
  * rsc36 declares `observers`) inside the transaction.
  */
 
-import { readMatrixRecord } from '../../db/matrix.ts';
-import { getMatrixTableFromTipo, getModelByTipo } from '../../ontology/resolver.ts';
+import { type MatrixJsonbColumn, readMatrixRecord } from '../../db/matrix.ts';
+import { readMatrixKeyForUpdate } from '../../db/matrix_write.ts';
+import { withTransaction } from '../../db/postgres.ts';
+import {
+	getColumnNameByModel,
+	getMatrixTableFromTipo,
+	getModelByTipo,
+} from '../../ontology/resolver.ts';
 import { filterItemsByLang, readComponentItems } from '../../resolve/component_data.ts';
 import { scanMarks, stripMarks } from '../../resolve/tr_mark_scan.ts';
 import { type IdTargetedMarkType, markShapeById } from '../../resolve/tr_marks.ts';
@@ -60,7 +66,7 @@ export interface DeleteTagResult {
  * potentially write) slices that do not exist.
  */
 export async function deleteTagFromAllLangs(request: DeleteTagRequest): Promise<DeleteTagResult> {
-	const { componentTipo, sectionTipo, sectionId, tagId, tagType, userId } = request;
+	const { componentTipo, sectionTipo, sectionId, tagId, tagType } = request;
 
 	// Throws on a bad type/id BEFORE any read — the validation is the guard.
 	const shape = markShapeById(tagType, tagId);
@@ -70,11 +76,42 @@ export async function deleteTagFromAllLangs(request: DeleteTagRequest): Promise<
 	if (model === null || table === null) {
 		return { langsChanged: [], removedCount: 0, error: 'component or section not found' };
 	}
-	const record = await readMatrixRecord(table, sectionTipo, sectionId);
-	if (record === null) {
-		return { langsChanged: [], removedCount: 0, error: 'record not found' };
+	const column = getColumnNameByModel(model);
+	if (column === null) {
+		return { langsChanged: [], removedCount: 0, error: 'component has no matrix column' };
 	}
-	const storedItems = readComponentItems(record, componentTipo, model) ?? [];
+	// ONE transaction from the locked read to the last save (RCD-40's lesson,
+	// RCX-176): every lang's slice is computed from the row AS IT STANDS under
+	// the lock and saved whole; saveComponentData JOINS the transaction. An
+	// unlocked snapshot let a transcription autosave committed in between be
+	// silently reverted by the slice replace.
+	return await withTransaction(async () => {
+		const locked = await readMatrixKeyForUpdate(
+			table,
+			sectionTipo,
+			sectionId,
+			column as MatrixJsonbColumn,
+			componentTipo,
+		);
+		const record = locked === null ? null : await readMatrixRecord(table, sectionTipo, sectionId);
+		if (record === null) {
+			return { langsChanged: [], removedCount: 0, error: 'record not found' };
+		}
+		return await stripTagFromLangs(
+			request,
+			shape,
+			readComponentItems(record, componentTipo, model) ?? [],
+		);
+	});
+}
+
+/** Each lang slice that holds the mark, stripped and saved whole (inside the caller's locked transaction). */
+async function stripTagFromLangs(
+	request: DeleteTagRequest,
+	shape: ReturnType<typeof markShapeById>,
+	storedItems: unknown[],
+): Promise<DeleteTagResult> {
+	const { componentTipo, sectionTipo, sectionId, userId } = request;
 
 	const langs: string[] = [];
 	for (const item of storedItems) {
