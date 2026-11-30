@@ -24,7 +24,7 @@ import { stamp } from '../src/provision/hash';
 import type { AgentLayout, HostDeclaration } from '../src/provision/layout';
 import { derive, fapolicydRulesName, instanceFapolicydRulesPath } from '../src/provision/layout';
 import type { Action, HostState } from '../src/provision/plan';
-import { PlanRefused, describe as describeAction, plan, planReport, renderAll, runtimeLstat } from '../src/provision/plan';
+import { PlanRefused, describe as describeAction, fapolicydLoadedRecord, plan, planReport, renderAll, runtimeLstat } from '../src/provision/plan';
 import { agentEnvVars } from '../src/provision/render/env';
 import { TRUST_KIND, TRUST_UNIT_KIND, encodeRecord, parseRecord, recordPath } from '../src/provision/retire';
 import { unixDeclaration, v2OnlySiteDeclaration } from './fixtures/provision_declaration';
@@ -36,6 +36,7 @@ const RULES_FILE = `${RULES_DIR}/40-dedalo-pubhost-test.rules`;
 const TRUST_FILE = '/etc/fapolicyd/trust.d/dedalo_test';
 const TRUST_UNIT = '/etc/systemd/system/dedalo-pubhost-trust-test.service';
 const TRUST_RESULT = '/etc/dedalo_publication_host/test/fapolicyd_trust.json';
+const LOADED_RECORD = '/etc/dedalo_publication_host/test/fapolicyd_rules.loaded';
 
 const withFapolicyd = (decl: HostDeclaration = v2OnlySiteDeclaration()): AgentLayout => derive(decl, { fapolicyd: true });
 const without = (): AgentLayout => derive(v2OnlySiteDeclaration());
@@ -84,7 +85,7 @@ describe('rendered only where fapolicyd is installed', () => {
 
   test('fapolicyd: the layout names ONE rule file, read before every rule of fapolicyd that denies; the env names it', () => {
     const layout = withFapolicyd();
-    expect(layout.fapolicyd).toEqual({ rulesName: 'pubhost-test', rules: RULES_FILE, legacyResult: TRUST_RESULT });
+    expect(layout.fapolicyd).toEqual({ rulesName: 'pubhost-test', rules: RULES_FILE, legacyResult: TRUST_RESULT, loaded: LOADED_RECORD });
     expect(agentEnvVars(layout)).toMatchObject({ FAPOLICYD_RULES_FILE: RULES_FILE });
     // layout.ts spells the path itself (it may not import the renderer): held equal to the renderer's.
     expect(instanceFapolicydRulesPath('test')).toBe(fapolicydRulesPath(fapolicydRulesName('test')));
@@ -249,6 +250,57 @@ describe('provision apply writes the rule file, then has fapolicyd read it befor
     converge(layout, h);
     h.seedFile(RULES_FILE, `${(h.body(RULES_FILE) ?? '').split('\n').slice(0, 5).join('\n')}\n`);
     expect(opsOf(plan(layout, h.stateFor(layout)))).toEqual(['write', 'fapolicyd-rules-load', 'restart polkit']);
+  });
+
+  // Review febefad040 F1: the load was planned only by the run that WROTE the file. apply() stops at
+  // its first failure and the load is in the tail, so a file written by a failed run was never
+  // loaded by any later one (text === body: nothing to do) while apply said "re-run".
+  test('FILE RIGHT, DAEMON STALE — the load itself failed: the next plan loads again (and restarts polkit), and only a load that exited 0 is recorded', () => {
+    const layout = withFapolicyd();
+    const h = host(layout);
+    h.failOn = 'fagenrules --load';
+    const failed = apply(plan(layout, h.stateFor(layout)), h);
+    expect(failed.ok).toBe(false);
+    const body = h.body(RULES_FILE) as string;
+    expect(body).toBeDefined();
+    expect(h.fapolicydDaemon.loaded.get(RULES_FILE)).toBeUndefined();
+    expect(h.body(LOADED_RECORD)).toBeUndefined();
+    h.failOn = null;
+    const again = plan(layout, h.stateFor(layout));
+    const ops = opsOf(again);
+    expect(again.some(action => action.op === 'write' && action.path === RULES_FILE)).toBe(false);
+    expect(ops.indexOf('fapolicyd-rules-load')).toBeGreaterThan(-1);
+    expect(ops.indexOf('restart polkit')).toBeGreaterThan(ops.indexOf('fapolicyd-rules-load'));
+    expect(apply(again, h).ok).toBe(true);
+    expect(h.fapolicydDaemon.loaded.get(RULES_FILE)).toBe(body);
+    expect(h.body(LOADED_RECORD)).toBe(fapolicydLoadedRecord(body));
+    expect(h.entries.get(LOADED_RECORD)).toMatchObject({ uid: 0, gid: 0, mode: 0o644 });
+    expect(plan(layout, h.stateFor(layout))).toEqual([]);
+  });
+
+  test('FILE RIGHT, DAEMON STALE — an action BEFORE the load failed: the tail never ran, and the next plan still loads', () => {
+    const layout = withFapolicyd();
+    const h = host(layout);
+    const first = plan(layout, h.stateFor(layout));
+    const load = first.findIndex(action => action.op === 'fapolicyd-rules-load');
+    expect(load).toBeGreaterThan(-1);
+    // Every action up to the load (the rule file's write among them), then the run dies.
+    expect(apply(first.slice(0, load), h).ok).toBe(true);
+    expect(h.body(RULES_FILE)).toBeDefined();
+    expect(h.calls).not.toContain('fagenrules --load');
+    const ops = opsOf(plan(layout, h.stateFor(layout)));
+    expect(ops).toContain('fapolicyd-rules-load');
+    expect(ops).toContain('restart polkit');
+  });
+
+  test('the record is of THESE bytes: a record of other bytes is no proof, and a stopped daemon is asked nothing', () => {
+    const layout = withFapolicyd();
+    const h = host(layout);
+    converge(layout, h);
+    h.seedFile(LOADED_RECORD, fapolicydLoadedRecord('allow perm=any all : all\n'));
+    expect(opsOf(plan(layout, h.stateFor(layout)))).toEqual(['fapolicyd-rules-load', 'restart polkit']);
+    h.fapolicydDaemon.active = false;
+    expect(plan(layout, h.stateFor(layout))).toEqual([]);
   });
 
   test('the daemon not running: the file is written, nothing is loaded (fapolicyd compiles rules.d when it starts)', () => {
@@ -418,10 +470,11 @@ describe('fapolicyd uninstalled: the rule file is retired — ours only', () => 
     converge(layout, h);
     const later = without();
     const actions = plan(later, h.stateFor(later));
-    expect(actions.filter(action => action.op === 'remove').map(action => (action as { path: string }).path)).toEqual([RULES_FILE]);
+    expect(actions.filter(action => action.op === 'remove').map(action => (action as { path: string }).path).sort()).toEqual([LOADED_RECORD, RULES_FILE].sort());
     expect(actions.some(action => action.op.startsWith('fapolicyd'))).toBe(false);
     expect(apply(actions, h).ok).toBe(true);
     expect(h.body(RULES_FILE)).toBeUndefined();
+    expect(h.body(LOADED_RECORD)).toBeUndefined();
     expect(plan(later, h.stateFor(later))).toEqual([]);
   });
 

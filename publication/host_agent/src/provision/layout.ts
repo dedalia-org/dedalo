@@ -305,6 +305,14 @@ export const FAPOLICYD_UNIT = 'fapolicyd.service';
 export const FAPOLICYD_GROUP = 'fapolicyd';
 /** The retired trust oneshot's record in `<config_base>/<instance>/`: removed by the plan when found. */
 export const LEGACY_TRUST_RESULT_NAME = 'fapolicyd_trust.json';
+/**
+ * WHAT FAPOLICYD LOADED, AS THE PROVISIONER KNOWS IT (review febefad040 F1): `<config_base>/<instance>/
+ * fapolicyd_rules.loaded` holds the sha256 of the rule file's bytes at the last `fagenrules --load`
+ * that exited 0 — written by apply AFTER that exit, never before. The plan loads whenever a running
+ * daemon's record is not the digest of the file as rendered: a file written by a run whose load
+ * failed (or whose earlier action failed, the load being in the tail) is loaded by the next run.
+ */
+export const FAPOLICYD_LOADED_NAME = 'fapolicyd_rules.loaded';
 /** The rule set's name (fapolicyd_rules.ts FAPOLICYD_RULES_NAME): the file is `40-dedalo-pubhost-<instance>.rules`. */
 export function fapolicydRulesName(instance: string): string {
   return `pubhost-${instance}`;
@@ -768,6 +776,8 @@ export interface FapolicydLayout {
   readonly rules: string;
   /** `<config_base>/<instance>/fapolicyd_trust.json`: the retired trust oneshot's record, removed when found. */
   readonly legacyResult: string;
+  /** `<config_base>/<instance>/fapolicyd_rules.loaded`: the digest of the rule file fapolicyd last loaded through apply (FAPOLICYD_LOADED_NAME). */
+  readonly loaded: string;
 }
 
 export interface AgentLayout {
@@ -1617,6 +1627,7 @@ export function derive(decl: HostDeclaration, host: DeriveHost = {}): AgentLayou
             rulesName: fapolicydRulesName(instance),
             rules: instanceFapolicydRulesPath(instance),
             legacyResult: join(instanceDir, LEGACY_TRUST_RESULT_NAME),
+            loaded: join(instanceDir, FAPOLICYD_LOADED_NAME),
           })
         : null,
   });

@@ -84,6 +84,8 @@ import type {
   AgentTree,
   ContributionFacts,
   EntryType,
+  FapolicydRulesLoadAction,
+  FapolicydUpdateAction,
   HostLockRef,
   HostState,
   PathFacts,
@@ -106,6 +108,7 @@ import {
   ancestorsBelow,
   describe,
   extraDirectories,
+  fapolicydLoadedPath,
   hostDirTemp,
   hostLockFiles,
   RENDERERS,
@@ -270,7 +273,7 @@ const FAPOLICYD_OPS = {
     command: 'fagenrules --load',
     did: 'written',
     run: (exec: FapolicydExec) => exec.fapolicydRulesLoad(),
-    left: (path: string) => `'${path}' is written but fapolicyd did not load it, so it still denies what the file allows — read why: fagenrules --check; journalctl -u fapolicyd; then re-run`,
+    left: (path: string) => `'${path}' is written but fapolicyd did not load it, so it still denies what the file allows — read why: fagenrules --check; journalctl -u fapolicyd; then re-run (the load is asked again until it succeeds)`,
   },
   'fapolicyd-update': {
     command: 'fapolicyd-cli --update',
@@ -280,11 +283,13 @@ const FAPOLICYD_OPS = {
   },
 } as const;
 
-function fapolicydOp(io: ProvisionIo, action: { readonly op: keyof typeof FAPOLICYD_OPS; readonly path: string }): void {
+function fapolicydOp(io: ProvisionIo, action: FapolicydRulesLoadAction | FapolicydUpdateAction): void {
   const op = FAPOLICYD_OPS[action.op];
   if (io.fapolicydExec === undefined) throw new Error(`apply: this io has no fapolicyd door — '${action.path}' was ${op.did} but fapolicyd was not told`);
   const result = op.run(io.fapolicydExec);
   if (result.code !== 0) throw new Error(fapolicydFailure(op.command, result, op.left(action.path)));
+  // The load happened: only now is it recorded (plan.ts planRulesFile loads again without this).
+  if (action.op === 'fapolicyd-rules-load') writeAtomic(io, action.record.path, action.record.body, 0o644, action.record.uid, action.record.gid);
 }
 
 function checked(label: string, result: ExecResult): void {
@@ -1282,7 +1287,8 @@ export function observeHost(
   if (layout.site?.v1 != null) watched.push(layout.site.v1.fpm.bin);
   // fapolicyd (layout.fapolicyd): the instance's rule file, judged and read like an artifact; the
   // retired trust oneshot's record; and every directory a rule names a Bun under (judged root's alone).
-  if (layout.fapolicyd !== null) watched.push(layout.fapolicyd.rules, layout.fapolicyd.legacyResult, ...instanceRuntimeDirs(layout).map(runtime => runtime.dir));
+  if (layout.fapolicyd !== null) watched.push(layout.fapolicyd.rules, layout.fapolicyd.legacyResult, layout.fapolicyd.loaded, ...instanceRuntimeDirs(layout).map(runtime => runtime.dir));
+  else watched.push(fapolicydLoadedPath(layout));
   // The SELinux policy module's source (selinux_module.ts): judged and read like an artifact.
   const moduleSource = selinuxModulePath(layout);
   watched.push(moduleSource);
@@ -1312,7 +1318,7 @@ export function observeHost(
     record,
     ...recorded.files,
     ...(mapManaged ? [identitiesPath, versionPath] : []),
-    ...(layout.fapolicyd === null ? [] : [layout.fapolicyd.rules]),
+    ...(layout.fapolicyd === null ? [] : [layout.fapolicyd.rules, layout.fapolicyd.loaded]),
     moduleSource,
   ];
   for (const path of readable) {

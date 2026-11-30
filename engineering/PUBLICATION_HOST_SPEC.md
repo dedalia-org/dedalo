@@ -1411,7 +1411,14 @@ inside the CI image's container, with no privileged sibling and no SELinux kerne
   the tail op `fapolicyd-rules-load` (`fagenrules --load`) BEFORE every start and restart, then
   `restart polkit` (it has no reload, and it loaded its rules file the moment the fs phase wrote
   it, before fapolicyd read ours). A failed load fails the apply with fagenrules' own first line
-  (`apply.ts fapolicydFailure`). **Owner**: root, group root OR fapolicyd's own group (the group
+  (`apply.ts fapolicydFailure`). **The load is owed until it happened** (review febefad040 F1):
+  apply writes `<config_base>/<instance>/fapolicyd_rules.loaded` — the sha256 of the rule file's
+  bytes — only AFTER `fagenrules --load` exited 0, and the plan asks for the load (and the polkit
+  restart) whenever a running daemon's record is not the digest of the file as rendered. So a
+  file written by a run that died before its tail, or whose load failed, is loaded by the next
+  run though its bytes are already right. A daemon that was stopped when the file was written
+  compiles rules.d itself when it starts; the first run that finds it running loads once more and
+  records it. **Owner**: root, group root OR fapolicyd's own group (the group
   its package gives the files under `/etc/fapolicyd`), mode 0644, is right — a file regrouped
   `root:fapolicyd` is not drift (measured, C7 S4: the first re-run after a push asked "Apply these
   2 changes?" to chown it back). **The agent passes nothing and starts nothing**

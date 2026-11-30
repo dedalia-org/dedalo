@@ -155,7 +155,9 @@ it itself, in two steps, and **nothing is done by hand**:
 2. Nothing is trusted file by file. On a host where
    fapolicyd is installed (running or not), `provision apply` writes one rule file per instance,
    `/etc/fapolicyd/rules.d/40-dedalo-pubhost-<instance>.rules`, and has fapolicyd read it
-   (`fagenrules --load`) before any of the instance's services starts.
+   (`fagenrules --load`) before any of the instance's services starts. A run that stopped
+   before that load, or whose load failed, leaves the file written and not loaded: the next run
+   loads it, although the file itself needs no change.
 
 The rule file names directories, never files, and adds nothing to fapolicyd's trust database:
 

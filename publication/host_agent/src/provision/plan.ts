@@ -65,12 +65,13 @@ import { dirname, join } from 'node:path';
 import type { AccountGroups, Credentials } from './access';
 import { EXECUTE, READ, accountCredentials, chmodFix, missingAccess, unitCredentials } from './access';
 import type { RestoreconTarget } from './exec_contract';
-import { HOST_STAMP_INSTANCE, hasDrifted, parseStamp } from './hash';
+import { HOST_STAMP_INSTANCE, bodyHash, hasDrifted, parseStamp } from './hash';
 import type { AgentLayout, FapolicydLayout, HostLockName, ModeKey, WebServer } from './layout';
 import {
   DEFAULT_PATHS,
   ENGINE_ACCOUNT_PLACEHOLDER,
   ENGINE_GROUP_SUFFIX,
+  FAPOLICYD_LOADED_NAME,
   HOST_LOCK_FILES,
   HOST_MAP_UNIT,
   MODES,
@@ -819,13 +820,17 @@ export interface SelinuxImportAction {
   readonly gid: number;
 }
 /**
- * `fagenrules --load` after this run wrote the instance's rule file (fapolicyd_instance.ts):
- * rules.d compiled, a running daemon told to read it. In the tail BEFORE every start and restart:
- * the agent and v2 run code only the new file lets them open.
+ * `fagenrules --load` whenever a running fapolicyd has not loaded the instance's rule file AS
+ * RENDERED (fapolicyd_instance.ts) — this run wrote it, or an earlier run did and its load never
+ * happened or failed (review febefad040 F1): rules.d compiled, the daemon told to read it. In the
+ * tail BEFORE every start and restart: the agent and v2 run code only the new file lets them open.
+ * `record` is written by apply AFTER the command exited 0 (layout.ts FAPOLICYD_LOADED_NAME) — the
+ * only proof the next plan takes that the load happened.
  */
 export interface FapolicydRulesLoadAction {
   readonly op: 'fapolicyd-rules-load';
   readonly path: string;
+  readonly record: { readonly path: string; readonly body: string; readonly uid: number; readonly gid: number };
 }
 /**
  * `fapolicyd-cli --update` after this run REMOVED the instance's retired trust file (retire.ts
@@ -1604,7 +1609,8 @@ export function plan(
   // agent's grant missing until polkit happened to reload again (measured, RHEL 10.2 two-machine
   // drill, 2026-10-09: every reload the agent asked for answered "Interactive authentication
   // required"). polkit.service has no reload: it is restarted after every load of our rule file (it
-  // keeps no state but its rules), so a load that failed earlier heals on the apply that writes it.
+  // keeps no state but its rules); a load that failed earlier is planned again by the next run (the
+  // loaded record, planRulesFile), and polkit is restarted after that one too.
   if (rulesLoad !== null) {
     tail.push({ op: 'restart', unit: POLKIT_UNIT });
   }
@@ -1728,14 +1734,32 @@ function rulesFileProblem(layout: AgentLayout, fapolicyd: FapolicydLayout, facts
   return null;
 }
 
-/** The rule file itself: created, rewritten on drift (then loaded, daemon running), or only its owner and mode judged. */
+/** Where an instance's loaded record is, fapolicyd installed or not (a host it left: removed when found). */
+export function fapolicydLoadedPath(layout: AgentLayout): string {
+  return join(layout.instanceDir, FAPOLICYD_LOADED_NAME);
+}
+
+/** The loaded record's whole text for a rule file of these bytes (layout.ts FAPOLICYD_LOADED_NAME). */
+export function fapolicydLoadedRecord(body: string): string {
+  return `${bodyHash(body)}\n`;
+}
+
+/**
+ * The rule file itself: created, rewritten on drift, or only its owner and mode judged — and LOADED
+ * whenever a running daemon is not known to hold these bytes (the loaded record is not their
+ * digest): after a write, and on the run after a write whose load never happened or failed.
+ */
 function planRulesFile(out: FapolicydPlan, layout: AgentLayout, fapolicyd: FapolicydLayout, host: HostState, body: string, ctx: FapolicydPlanContext): void {
   const observed = host.fapolicyd as NonNullable<HostState['fapolicyd']>;
   const path = fapolicyd.rules;
   const facts = host.paths.get(path);
+  const record = { path: fapolicyd.loaded, body: fapolicydLoadedRecord(body), ...ctx.own };
+  const load = (): void => {
+    if (observed.daemonActive) out.load = { op: 'fapolicyd-rules-load', path, record };
+  };
   const write = (disposition: 'create' | 'rewrite'): void => {
     out.fs.push({ op: 'write', path, label: 'fapolicyd_rules', content: { source: 'literal', body }, disposition, mode: FAPOLICYD_RULES_MODE, validate: null, ...ctx.own });
-    if (observed.daemonActive) out.load = { op: 'fapolicyd-rules-load', path };
+    load();
   };
   if (!facts) {
     if (ctx.parentReady(path)) write('create');
@@ -1746,7 +1770,10 @@ function planRulesFile(out: FapolicydPlan, layout: AgentLayout, fapolicyd: Fapol
   const problem = rulesFileProblem(layout, fapolicyd, facts, text);
   if (problem !== null) out.refusals.push(problem);
   else if (text !== body) write('rewrite');
-  else fapolicydMetadata(out.meta, path, facts, ctx.own, observed.gid);
+  else {
+    fapolicydMetadata(out.meta, path, facts, ctx.own, observed.gid);
+    if (host.contents.get(record.path) !== record.body) load();
+  }
 }
 
 /**
@@ -1758,7 +1785,12 @@ function planRulesFile(out: FapolicydPlan, layout: AgentLayout, fapolicyd: Fapol
 function planFapolicyd(layout: AgentLayout, host: HostState, ctx: FapolicydPlanContext): FapolicydPlan {
   const out: FapolicydPlan = { refusals: [], fs: [], meta: [], load: null };
   const fapolicyd = layout.fapolicyd;
-  if (fapolicyd === null) return out;
+  if (fapolicyd === null) {
+    // fapolicyd went (the rule file is retired by the record, retire.ts): what it had loaded is no fact any more.
+    const loaded = fapolicydLoadedPath(layout);
+    if (host.paths.get(loaded)?.type === 'file') out.fs.push({ op: 'remove', path: loaded, why: 'retired: the record of what fapolicyd loaded — fapolicyd is not installed' });
+    return out;
+  }
   const derived = instanceFapolicydRules(layout, runtimeLstat(host, ctx.rootUid));
   if (host.fapolicyd === undefined) {
     out.refusals.push(`fapolicyd is installed but its state on this host was not observed — the rule file of '${layout.instance}' cannot be judged`);
