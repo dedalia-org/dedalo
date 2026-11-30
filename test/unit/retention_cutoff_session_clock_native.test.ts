@@ -113,6 +113,17 @@ async function healLeakedZone(target: RoleTarget): Promise<boolean> {
 	return true;
 }
 
+/** Put the role default back to `zone` (undefined = no setting). */
+async function restoreRoleZone(target: RoleTarget, zone: string | undefined): Promise<void> {
+	await sql.unsafe(
+		zone === undefined
+			? `ALTER ${target.clause} RESET TimeZone`
+			: `ALTER ${target.clause} SET TimeZone = '${zone.slice('TimeZone='.length).replaceAll("'", "''")}'`,
+		[],
+	);
+}
+
+// typed as assigned; at runtime it is undefined until beforeAll reaches roleTarget()
 let target: RoleTarget;
 let previous: string | undefined;
 
@@ -132,20 +143,27 @@ beforeAll(async () => {
 		});
 		result = driverResult<Record<string, unknown>>(stdout, stderr);
 	} finally {
-		await sql.unsafe(
-			previous === undefined
-				? `ALTER ${target.clause} RESET TimeZone`
-				: `ALTER ${target.clause} SET TimeZone = '${previous.slice('TimeZone='.length).replaceAll("'", "''")}'`,
-			[],
-		);
+		await restoreRoleZone(target, previous);
 	}
 }, 120_000);
 
 afterAll(async () => {
-	await sweep();
-	// zero residue: the role default is what this run found
-	expect(await roleTimeZone(target)).toBe(previous);
-	driver.dispose();
+	// dispose FIRST (W8b #9): a red residue check, or a beforeAll that threw before
+	// roleTarget(), must never leave the child driver alive past this file
+	const reached = (target as RoleTarget | undefined) !== undefined;
+	let found: string | undefined;
+	try {
+		await sweep();
+		if (reached) {
+			found = await roleTimeZone(target);
+			// heal what the check detects, so later files on the suite DB do not inherit it
+			if (found !== previous) await restoreRoleZone(target, previous);
+		}
+	} finally {
+		driver.dispose();
+	}
+	// a beforeAll failure is reported by beforeAll itself; no TypeError masks it here
+	if (reached) expect(found).toBe(previous); // zero residue: the role default is what this run found
 }, 60_000);
 
 describe('the age cutoff is compared in the session wall clock (RCX-188)', () => {
@@ -174,12 +192,7 @@ describe('a leaked zone from a killed run is healed, never preserved (W8 review2
 			expect(await healLeakedZone(target)).toBe(false);
 			expect(await roleTimeZone(target)).toBe('TimeZone=UTC');
 		} finally {
-			await sql.unsafe(
-				previous === undefined
-					? `ALTER ${target.clause} RESET TimeZone`
-					: `ALTER ${target.clause} SET TimeZone = '${previous.slice('TimeZone='.length).replaceAll("'", "''")}'`,
-				[],
-			);
+			await restoreRoleZone(target, previous);
 		}
 	});
 });
