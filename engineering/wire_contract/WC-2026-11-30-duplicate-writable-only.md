@@ -22,3 +22,11 @@
 - **Gate reconciliation:** no frozen fixture replays a non-root duplicate; no fixture change.
   `duplicate_record_dataframe_native`'s reader persona gained the host-component pair grants a
   real profile holds (its frames must reach the re-mint it examines).
+- **Addendum (same day, W5 review part 1 #4):** a FIXED dataframe slot (`dd560`) is never asked
+  for its own (section, slot) level. It is shared and never a child of the section, so no profile
+  names it, and every non-root writer was losing every dd560 frame of every main. It is judged by
+  its MAINS (T0-4): the frames of a withheld main go with that main (dropOrphanedFrames); the
+  frames of a main the author may write are copied, and their targets are re-minted under the
+  frame-target law as before. Gate: `test/unit/duplicate_writable_only_native.test.ts` F — a
+  non-root writer of test140 (level 2) keeps its dd560 frame; test80's frame (level 1, withheld)
+  goes. Slot-skip removed → red. The gate also sweeps its activity rows and asserts 0.

@@ -32,12 +32,16 @@ import {
 	installAclIdentityFixture,
 	removeAclIdentityFixture,
 } from '../helpers/acl_identity_fixture.ts';
+import { countRecordActivityRows, sweepRecordActivityRows } from '../helpers/activity_rows.ts';
 import { cleanScratchRecord } from '../helpers/test_data.ts';
 
 const USERS = 'dd128';
 const SECTION = 'test3';
 const TEXT = 'test52';
 const PORTAL = 'test80';
+/** component_iri — a main whose items carry FIXED dataframe slot (dd560) frames. */
+const IRI = 'test140';
+const FIXED_SLOT = 'dd560';
 const made: { table: string; section: string; id: number }[] = [];
 
 const yes = (component: string) => ({
@@ -100,10 +104,17 @@ describe('a clone carries only what its author may write', () => {
 			{ tipo: SECTION, section_tipo: SECTION, value: 2 },
 			{ tipo: TEXT, section_tipo: SECTION, value: 2 },
 			{ tipo: PORTAL, section_tipo: SECTION, value: 1 },
+			{ tipo: IRI, section_tipo: SECTION, value: 2 },
 		]);
 	});
 	afterAll(async () => {
 		for (const { table, section, id } of made) await cleanScratchRecord(section, id, table);
+		// create / duplicate logged NEW activity rows: none may outlive the gate
+		for (const section of [USERS, SECTION]) {
+			const ids = made.filter((entry) => entry.section === section).map((entry) => entry.id);
+			await sweepRecordActivityRows(section, ids);
+			expect(await countRecordActivityRows(section, ids)).toBe(0);
+		}
 		await removeAclIdentityFixture();
 	});
 
@@ -155,6 +166,47 @@ describe('a clone carries only what its author may write', () => {
 		expect(copy.string).toContain(TEXT);
 		expect(copy.relation).not.toContain(PORTAL);
 		expect(copy.meta).not.toContain(PORTAL);
+	});
+
+	test('F. a non-root writer of a main keeps its FIXED-slot (dd560) frames; a withheld main’s frames go', async () => {
+		// The frames' targets are test3 records (the writer holds 2 on test3): the
+		// duplicate re-mints each into its own copy, swept below.
+		const targetKept = await born('matrix_test', SECTION, {});
+		const targetDropped = await born('matrix_test', SECTION, {});
+		const frame = (main: string, target: number) => ({
+			id: target,
+			type: 'dd490',
+			id_key: 1,
+			section_tipo: SECTION,
+			section_id: target,
+			from_component_tipo: FIXED_SLOT,
+			main_component_tipo: main,
+		});
+		const link = (component: string) => [
+			{ id: 1, type: 'dd151', section_tipo: 'dd64', section_id: 1, from_component_tipo: component },
+		];
+		const source = await born('matrix_test', SECTION, {
+			relation: {
+				[IRI]: link(IRI),
+				[PORTAL]: link(PORTAL),
+				[FIXED_SLOT]: [frame(IRI, targetKept), frame(PORTAL, targetDropped)],
+			},
+		});
+		const id = await duplicateSectionRecord(SECTION, source, ACL_NON_ADMIN_USER_ID);
+		made.push({ table: 'matrix_test', section: SECTION, id });
+		const record = await readMatrixRecord('matrix_test', SECTION, id);
+		const relation = (record?.columns.relation ?? {}) as Record<
+			string,
+			{ main_component_tipo?: string; section_id?: number }[]
+		>;
+		const frames = relation[FIXED_SLOT] ?? [];
+		for (const entry of frames) {
+			made.push({ table: 'matrix_test', section: SECTION, id: Number(entry.section_id) });
+		}
+		expect(Object.keys(relation)).toContain(IRI);
+		expect(Object.keys(relation)).not.toContain(PORTAL); // level 1: withheld
+		// the written main's frame survives; the withheld main's frame went with it
+		expect(frames.map((entry) => entry.main_component_tipo)).toEqual([IRI]);
 	});
 
 	test('R. root copies every component', async () => {

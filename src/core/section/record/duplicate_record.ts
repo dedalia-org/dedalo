@@ -227,10 +227,17 @@ async function unwritableCopiedTipos(
 	userId: number,
 	copied: readonly CopiedComponent[],
 ): Promise<Set<string>> {
-	const { getPermissions, resolvePrincipal } = await import('../../security/permissions.ts');
+	const { getPermissions, isFixedDataframeSlot, resolvePrincipal } = await import(
+		'../../security/permissions.ts'
+	);
 	const principal = await resolvePrincipal(userId);
 	const withheld = new Set<string>();
 	for (const tipo of new Set(copied.map((component) => component.tipo))) {
+		// A FIXED dataframe slot (dd560) is shared, never a child of the section:
+		// no profile names (section, dd560), so its own level is 0 for everyone but
+		// root. It is judged by its MAINS (T0-4) — the frames of a withheld main go
+		// with it (dropOrphanedFrames); the frames of a written main are kept.
+		if (isFixedDataframeSlot(tipo)) continue;
 		if ((await getPermissions(principal, sectionTipo, tipo)) < 2) withheld.add(tipo);
 	}
 	return withheld;
