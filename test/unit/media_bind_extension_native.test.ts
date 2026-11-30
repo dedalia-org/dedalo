@@ -32,14 +32,28 @@
  *  B. the posterframe bind refuses non-raster bytes under any name; nothing lands.
  *  C. the ingest refuses a declaration contradicting the staged name; the
  *     staged file stays put.
- *  D. the dd655 containment attack through the real handler → request.invalid_tipo.
+ *  D. the dd655 containment attack → request.invalid_tipo, through BOTH media
+ *     context builders: the component-API handler (move_file_to_dir) and the
+ *     media TOOL door (tool_request → tool_media_versions → resolveMediaToolContext),
+ *     each with its in-section control.
+ *  E. an off-list DEDALO_AV_POSTERFRAME_EXTENSION STOPS THE BOOT (config import
+ *     throws, naming the key) — it never reaches the read path, where every av/3d
+ *     emit builds the posterframe URL. The in-process backstop in
+ *     mediaSegmentExtension is unreachable by construction (config is frozen and
+ *     was validated at load) and answers internal.invariant if it ever is.
+ *
+ * Mutants (each red): containment call removed from resolveMediaToolContext (D2);
+ * from media_action_context (D1); `choices` dropped from the catalog entry or
+ * ignored by readString (E).
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import type { ApiRequestContext } from '../../src/core/api/handler_context.ts';
 import { component3dApiActions } from '../../src/core/api/handlers/dd_component_3d_api.ts';
+import { toolsApiActions } from '../../src/core/api/handlers/dd_tools_api.ts';
 import { isMediaModel, type MediaModel, mediaTypeOf } from '../../src/core/concepts/media.ts';
 import type { Rqo } from '../../src/core/concepts/rqo.ts';
 import { deleteMatrixRecord } from '../../src/core/db/matrix_write.ts';
@@ -51,10 +65,14 @@ import {
 	POSTERFRAME_EXTENSIONS,
 	posterframeLocation,
 } from '../../src/core/media/path.ts';
-import { assertMediaComponentOfSection } from '../../src/core/media/tool_support.ts';
+import {
+	assertMediaComponentOfSection,
+	resolveMediaToolContext,
+} from '../../src/core/media/tool_support.ts';
 import { moveUploadedToMediaDir } from '../../src/core/media/tools/posterframe.ts';
+import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
-import type { Principal } from '../../src/core/security/permissions.ts';
+import { type Principal, resolvePrincipal } from '../../src/core/security/permissions.ts';
 import type { Session } from '../../src/core/security/session_store.ts';
 import { mustGet } from '../helpers/assert.ts';
 import {
@@ -68,9 +86,11 @@ import {
 import { DB_READY } from '../helpers/db_ready.ts';
 import { resetMediaRoot } from '../helpers/media_scratch_root.ts';
 import { refusalOf } from '../helpers/refusal.ts';
-import { scratchDir } from '../helpers/scratch_dir.ts';
+import { removeScratchDir, scratchDir } from '../helpers/scratch_dir.ts';
 
 const ROOT = resetMediaRoot(scratchDir('media_bind_extension'));
+afterAll(() => removeScratchDir(ROOT));
+const REPO = resolve(import.meta.dir, '../..');
 const USER = 42;
 const identity = { componentTipo: AUTHZ_3D, sectionTipo: AUTHZ_SECTION, sectionId: 8, lang: null };
 const pathOpts = { initialMediaPath: '', maxItemsFolder: null, mediaRoot: ROOT };
@@ -206,6 +226,7 @@ describe.if(DB_READY)(
 	() => {
 		let ids: AuthzIdentities;
 		let presetId = 0;
+		let ownId = 0;
 		const PRESET_SECTION = 'dd655';
 
 		beforeAll(async () => {
@@ -214,6 +235,8 @@ describe.if(DB_READY)(
 			// The attacker's OWN preset record: dd655 is owner-bound (RULE_EDIT for
 			// any tipo on a record the caller created).
 			presetId = await createSectionRecord(PRESET_SECTION, ids.sectionOnly.userId);
+			// The control: a record of the component's own section.
+			ownId = await createSectionRecord(AUTHZ_SECTION, -1);
 		}, 120_000);
 		afterAll(async () => {
 			if (presetId > 0) {
@@ -223,8 +246,67 @@ describe.if(DB_READY)(
 					[PRESET_SECTION, presetId],
 				);
 			}
+			if (ownId > 0) {
+				const table = mustGet(await getMatrixTableFromTipo(AUTHZ_SECTION), 'test3 table');
+				await deleteMatrixRecord(table, AUTHZ_SECTION, ownId).catch(() => 0);
+				await sql.unsafe(
+					'DELETE FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = $2',
+					[AUTHZ_SECTION, ownId],
+				);
+			}
 			await removeAuthzDoorFixture();
 		}, 120_000);
+
+		test('D2. the media TOOL door: tool_request on the dd655 preset with a foreign media tipo → request.invalid_tipo; the in-section record resolves', async () => {
+			// The superuser holds every active tool and passes every record gate, so
+			// containment is the ONLY thing that can refuse here — remove the call
+			// and this answers ok.
+			const principal: Principal = await resolvePrincipal(-1);
+			const context: ApiRequestContext = {
+				requestId: 'media-bind-tool',
+				clientIp: '127.0.0.1',
+				session: {
+					userId: principal.userId,
+					username: `zzauthz_${principal.userId}`,
+					isGlobalAdmin: principal.isGlobalAdmin,
+					csrfToken: 'x',
+					applicationLang: null,
+					dataLang: null,
+				} as Session,
+				csrfCandidate: null,
+				principal,
+			};
+			const toolRequest = mustGet(toolsApiActions.tool_request, 'tool_request');
+			const call = (sectionTipo: string, sectionId: number) =>
+				toolRequest(
+					{
+						action: 'tool_request',
+						source: { model: 'tool_media_versions', action: 'get_files_info' },
+						options: { tipo: AUTHZ_3D, section_tipo: sectionTipo, section_id: sectionId },
+					} as unknown as Rqo,
+					context,
+				);
+			const refusal = await refusalOf(call(PRESET_SECTION, presetId));
+			expect(refusal.code).toBe('request.invalid_tipo');
+			// Control: the same door, the component's own section — resolves.
+			const answer = await call(AUTHZ_SECTION, ownId);
+			expect(answer.status).toBe(200);
+			// And the builder itself, directly.
+			const direct = await refusalOf(
+				resolveMediaToolContext({
+					tipo: AUTHZ_3D,
+					section_tipo: PRESET_SECTION,
+					section_id: presetId,
+				}),
+			);
+			expect(direct.code).toBe('request.invalid_tipo');
+			const ok = await resolveMediaToolContext({
+				tipo: AUTHZ_3D,
+				section_tipo: AUTHZ_SECTION,
+				section_id: ownId,
+			});
+			expect(ok.identity.sectionTipo).toBe(AUTHZ_SECTION);
+		});
 
 		test('assertMediaComponentOfSection: own section passes, a foreign one throws', async () => {
 			await assertMediaComponentOfSection(AUTHZ_3D, AUTHZ_SECTION);
@@ -262,3 +344,44 @@ describe.if(DB_READY)(
 		});
 	},
 );
+
+// --- E. the configured posterframe extension is a closed set, refused at BOOT ---
+
+describe('E. DEDALO_AV_POSTERFRAME_EXTENSION — off-list stops the boot, never a read-path 400', () => {
+	// config is frozen at import: the boot is a child process importing it.
+	const boot = (value: string) =>
+		Bun.spawnSync(
+			[
+				process.execPath,
+				'-e',
+				"const { config } = await import('./src/config/config.ts'); console.log('EXT=' + config.media.avExtras.posterframeExtension);",
+			],
+			{
+				cwd: REPO,
+				env: { ...process.env, DEDALO_AV_POSTERFRAME_EXTENSION: value } as Record<string, string>,
+				stdout: 'pipe',
+				stderr: 'pipe',
+			},
+		);
+
+	for (const value of ['svgz', 'svg', 'gif', 'rdf', '']) {
+		test(`'${value}' refuses the boot, naming the key and the allowed set`, () => {
+			const child = boot(value);
+			expect(child.exitCode).not.toBe(0);
+			const stderr = child.stderr.toString();
+			expect(stderr).toContain('DEDALO_AV_POSTERFRAME_EXTENSION');
+			expect(stderr).toContain([...POSTERFRAME_EXTENSIONS].join(', '));
+			expect(child.stdout.toString()).not.toContain('EXT=');
+		}, 60_000);
+	}
+
+	test("an allowed value boots, normalized ('  PNG ' → png)", () => {
+		const child = boot('  PNG ');
+		expect(child.exitCode).toBe(0);
+		expect(child.stdout.toString()).toContain('EXT=png');
+	}, 60_000);
+
+	test('the allowed set is the raster four, read from the ONE catalog entry', () => {
+		expect([...POSTERFRAME_EXTENSIONS].sort()).toEqual(['jpeg', 'jpg', 'png', 'webp']);
+	});
+});

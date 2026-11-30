@@ -97,7 +97,21 @@ export function readString(key: string): string {
 		return Number.isFinite(value) ? String(value) : '';
 	}
 	const value = resolve(key);
-	return value === undefined ? '' : String(value);
+	const text = value === undefined ? '' : String(value);
+	const { choices } = catalogEntry(key);
+	return choices === undefined ? text : oneOfChoices(key, text, choices);
+}
+
+/**
+ * A `choices` key's value as its lower-cased member, or a THROW naming the key and the
+ * set (never the value echoed past the set) — at config build, i.e. a boot refusal.
+ */
+function oneOfChoices(key: string, text: string, choices: readonly string[]): string {
+	const normalized = text.trim().toLowerCase();
+	if (choices.includes(normalized)) return normalized;
+	throw new Error(
+		`Config key '${key}' must be one of: ${choices.join(', ')} (case-insensitive). See install/sample.env.`,
+	);
 }
 
 /** For a key whose ABSENCE is meaningful (the consumer derives its own behavior). */

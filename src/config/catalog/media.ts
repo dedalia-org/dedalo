@@ -487,11 +487,14 @@ DEDALO_AV_FOLDER="/av"
 		type: 'string',
 		scope: 'operator',
 		default: 'jpg',
+		choices: ['jpg', 'jpeg', 'png', 'webp'],
 		heading: 'Audiovisual',
 		typeLabel: 'string',
 		doc: `This parameter defines the type of the image file used to create the posterframe of the audiovisual files.
 
 The posterframe is the image that will show before load the audiovisual files and identify it. This parameter define the type of this image. By default Dédalo use jpg standard to create the posterframe.
+
+Allowed values: \`jpg\`, \`jpeg\`, \`png\`, \`webp\` (case-insensitive) — raster images a browser shows as an inert picture, never a document. Any other value stops the server at start, naming this key.
 
 \`\`\`bash
 DEDALO_AV_POSTERFRAME_EXTENSION="jpg"

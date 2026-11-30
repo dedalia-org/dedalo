@@ -54,7 +54,7 @@ import { memoizedReadMatrixRecord } from '../db/record_memo.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { logError } from '../errors/log.ts';
 import { getLabels } from '../labels/catalog.ts';
-import { additionalPath as mediaBucketPath } from '../media/path.ts';
+import { additionalPath as mediaBucketPath, mediaSegmentExtension } from '../media/path.ts';
 import { versionedMediaUrl } from '../media/url_version.ts';
 import { appServedMediaSrc } from '../media/web_base_src.ts';
 import { termByTipo } from '../ontology/labels.ts';
@@ -636,7 +636,7 @@ async function mediaCellUrl(
 	// av/3d: posterframe grammar (no initial_media_path, no '//' cleanup)
 	if (model === 'component_av' || model === 'component_3d') {
 		return versionedMediaUrl(
-			`${mediaUrlBase}${spec.folder}/posterframe${bucket}/${id}.${config.media.avExtras.posterframeExtension}`,
+			`${mediaUrlBase}${spec.folder}/posterframe${bucket}/${id}.${mediaSegmentExtension('posterframe')}`,
 		);
 	}
 

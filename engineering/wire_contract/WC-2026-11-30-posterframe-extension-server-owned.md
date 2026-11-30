@@ -16,19 +16,26 @@
 - **Shape after:**
   - `move_file_to_dir` requires `options.file_data.{key_dir,tmp_name}` (+ `target_dir`);
     `file_data.name` is IGNORED. The posterframe is stored at `DEDALO_AV_POSTERFRAME_EXTENSION`
-    (held to jpg/jpeg/png/webp — `path.ts mediaSegmentExtension`), and staged bytes that do not
+    (a closed set, jpg/jpeg/png/webp, enforced when config loads: any other value STOPS THE
+    BOOT naming the key — the catalog `choices`), and staged bytes that do not
     verify as it are refused `media.upload_rejected` (400), nothing moved. The refusal sentence
     for missing options reads `options.target_dir and options.file_data.{key_dir,tmp_name} are
     required`;
   - every media context (component API and media tools) refuses a component that is not a node
     of `section_tipo` (virtual-aware): `request.invalid_tipo` (400);
   - the ingest's extension is the staged name's suffix; a `file_data.extension` that contradicts
-    it is refused `media.invalid_extension` (400), and staged bytes that do not verify as it are
-    refused `media.upload_rejected` (400) — the staged file stays where it was.
+    it is refused `media.invalid_extension` (400) and the staged file stays where it was. The
+    ingest does NOT re-read the bytes: the receiver verified them at upload time against that
+    same suffix (`stagedTmpName` keeps it), so binding by the suffix binds what was verified.
+  - READ-PATH CONSEQUENCE: every av/3d read builds the posterframe URL through the same
+    `mediaSegmentExtension`. Before, an off-list configured value (e.g. `gif`) was served as-is;
+    now it cannot reach the read path — the boot refuses it. Should config be mutated past load,
+    the backstop answers `internal.invariant` (an operator fault), never a caller 400.
 - **Compatibility:** the shipped client always sends a jpg canvas snapshot named `…jpg` and relays
   the receiver's own `file_data.extension`; neither changes behaviour for it. A caller that
   relied on renaming a staged file by extension is refused, by design.
 - **Gates:** `test/unit/media_bind_extension_native.test.ts` (extension matrix over every media
-  model, posterframe SVG refusal under four names, ingest mismatch/content refusal, the dd655
-  containment attack through the real handler), `test/unit/media_action_context_native.test.ts`
+  model, posterframe SVG refusal under four names, the off-list configured posterframe refused at
+  config load and by the backstop, ingest mismatch refusal, the dd655 containment attack through
+  the component API handler AND the media tool door), `test/unit/media_action_context_native.test.ts`
   (the options refusal sentence). TS-native; no oracle fixture involved.

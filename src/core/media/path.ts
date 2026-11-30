@@ -20,6 +20,7 @@
  */
 
 import { resolve, sep } from 'node:path';
+import { catalogEntry } from '../../config/catalog/index.ts';
 import { config } from '../../config/config.ts';
 import {
 	assertValidQuality,
@@ -363,9 +364,13 @@ const MEDIA_SEGMENTS: ReadonlySet<string> = new Set<MediaSegment>(['posterframe'
 
 /**
  * The raster extensions a posterframe may be configured to (DEDALO_AV_POSTERFRAME_EXTENSION)
- * — still images every browser renders as an inert <img>, never a document.
+ * — still images every browser renders as an inert <img>, never a document. ONE source:
+ * the catalog entry's `choices`, which the config reader enforces at BOOT (an off-list
+ * value stops the server, naming the key) — so the read path never meets one.
  */
-export const POSTERFRAME_EXTENSIONS: ReadonlySet<string> = new Set(['jpg', 'jpeg', 'png', 'webp']);
+export const POSTERFRAME_EXTENSIONS: ReadonlySet<string> = new Set(
+	catalogEntry('DEDALO_AV_POSTERFRAME_EXTENSION').choices ?? [],
+);
 
 /**
  * A segment's file extension — SERVER-OWNED, never a caller's argument (RCX-003).
@@ -375,15 +380,17 @@ export const POSTERFRAME_EXTENSIONS: ReadonlySet<string> = new Set(['jpg', 'jpeg
  * `[a-z0-9]+` was accepted, so `.svgz` / `.rdf` / `.atom` — served inline as
  * active `+xml` documents and outside every serving denylist — landed in the media
  * tree as a same-origin document. A segment has exactly one extension, the
- * configured one, and that is held to a raster allowlist here so a misconfigured
- * value is refused rather than becoming the door.
+ * configured one. The boot already refused an off-list value; this re-check is the
+ * BACKSTOP for a config mutated after load, and it is an operator/engine fault —
+ * `internal.invariant`, never a caller 400 (every AV/3D read reaches here through
+ * posterframeLocation).
  */
 export function mediaSegmentExtension(segment: MediaSegment): string {
 	const configured = String(config.media.avExtras.posterframeExtension)
 		.replace(/^\./, '')
 		.toLowerCase();
 	if (segment !== 'posterframe' || !POSTERFRAME_EXTENSIONS.has(configured)) {
-		throw new DedaloError('media.invalid_extension', {
+		throw new DedaloError('internal.invariant', {
 			message: `segment '${segment}' has no allowed extension (configured '${configured}'; allowed: ${[...POSTERFRAME_EXTENSIONS].join(', ')})`,
 		});
 	}

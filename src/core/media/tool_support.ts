@@ -82,18 +82,14 @@ export function storedMediaItemsOf(
 }
 
 /**
- * Resolve the media context for a tool request. Throws on a non-media component
- * or a missing target. `lang` defaults to the data lang for translatable
- * components, null otherwise (matches the identifier suffix rule).
- */
-/**
  * THE media containment law (RCX-003): a media context's component must be a
  * node OF the record's section (virtual-aware — tipoInSectionContainment). A
  * rule-granted section (dd655 presets, dd1324 tools: RULE_EDIT for any tipo on
  * the caller's own record) otherwise carried any media tipo, and its media tree
- * was written with no grant on that component. Every media context builder —
- * the tool one below and the component-API one (media_action_context.ts) —
- * calls this one function.
+ * was written with no grant on that component. The two media context builders —
+ * the tool one below and the component-API one (media_action_context.ts) — call
+ * this one function, and each is pinned by its own refusal leg (through the real
+ * door) in test/unit/media_bind_extension_native.test.ts §D.
  */
 export async function assertMediaComponentOfSection(
 	componentTipo: string,
@@ -107,6 +103,11 @@ export async function assertMediaComponentOfSection(
 	}
 }
 
+/**
+ * Resolve the media context for a tool request. Throws on a non-media component
+ * or a missing target. `lang` defaults to the data lang for translatable
+ * components, null otherwise (matches the identifier suffix rule).
+ */
 export async function resolveMediaToolContext(
 	options: MediaToolOptions,
 ): Promise<MediaToolContext> {

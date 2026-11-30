@@ -103,6 +103,14 @@ export interface CatalogEntry {
 	readonly emptyIsUnset?: boolean;
 	/** Numeric floor/ceiling the reader applies (so the census can print it). */
 	readonly clamp?: { readonly min?: number; readonly max?: number };
+	/**
+	 * The CLOSED set a string key may take (compared trimmed, case-insensitively; the
+	 * reader answers the lower-cased member). Any other value REFUSES THE BOOT — config is
+	 * built at import, so readString throws there, once, naming the key and the set —
+	 * instead of surfacing per request in whatever door first reads it (RCX-003 review:
+	 * an off-list DEDALO_AV_POSTERFRAME_EXTENSION failed every AV/3D read with a 400).
+	 */
+	readonly choices?: readonly string[];
 
 	// --- operator-facing documentation ---
 
