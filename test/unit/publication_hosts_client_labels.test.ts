@@ -25,6 +25,12 @@ const LABELS_DIR = resolve(import.meta.dir, '../../src/core/labels');
 
 // THE engine's lists, imported: a new HostCheck id without its label reds this gate.
 const CHECK_IDS = [...HOST_CHECK_IDS, ...DECORATOR_CHECK_IDS];
+/**
+ * The checks that carry a note (read through check_row as `publication_hosts_note_<id>`): the
+ * Bun pin; why a one-machine agent is unreachable after its install, and why its media
+ * directory reads `absent` (C6 campaign: both rows were red with no word of the fix).
+ */
+const NOTE_CHECK_IDS = ['bun_version', 'media_mount', 'reachable'] as const;
 const PROBE_FACT_KEYS = probe_facts({
 	public_probe: { state: 'failed', at: 'x', detail: 'y' },
 }).map(([key]) => key);
@@ -32,6 +38,8 @@ const DYNAMIC_KEYS = [
 	...CHECK_IDS.map((id) => `publication_hosts_check_${id}`),
 	'publication_hosts_lead',
 	...PROBE_FACT_KEYS,
+	// check_row's `<prefix>_note_<id>`: what a row that is not ok says under its state.
+	...NOTE_CHECK_IDS.map((id) => `publication_hosts_note_${id}`),
 ];
 
 const readJson = (path: string): Record<string, string> =>
@@ -45,7 +53,17 @@ describe('publication_hosts client labels', () => {
 		expect(CHECK_IDS.length).toBeGreaterThanOrEqual(12);
 		expect(CHECK_IDS).toContain('media_copy');
 		expect(PROBE_FACT_KEYS).toHaveLength(2);
-		expect(DYNAMIC_KEYS).toHaveLength(CHECK_IDS.length + 1 + PROBE_FACT_KEYS.length);
+		expect(DYNAMIC_KEYS).toHaveLength(
+			CHECK_IDS.length + 1 + PROBE_FACT_KEYS.length + NOTE_CHECK_IDS.length,
+		);
+		for (const id of NOTE_CHECK_IDS) expect(CHECK_IDS as readonly string[]).toContain(id);
+		// each note names where its fix is explained
+		expect(master.publication_hosts_note_media_mount).toContain(
+			'publication_host_troubleshooting/#init-account-media-access',
+		);
+		expect(master.publication_hosts_note_reachable).toContain(
+			'publication_host_troubleshooting/#panel-reachable-group',
+		);
 		expect(DYNAMIC_KEYS.filter((key) => master[key] === undefined)).toEqual([]);
 	});
 

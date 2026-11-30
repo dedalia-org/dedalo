@@ -827,6 +827,8 @@
 	"publication_hosts_new_title": "Nuovo server di pubblicazione",
 	"publication_hosts_none": "Nessun server di pubblicazione abbinato. Abbinane uno su questo server con ${command}.",
 	"publication_hosts_note_bun_version": "L'host di pubblicazione deve eseguire esattamente la versione di Bun fissata da questo sistema di lavoro. Installare quella versione sull'host e riavviare l'agente.",
+	"publication_hosts_note_media_mount": "L'agente non riesce a raggiungere la directory dei media o a elencare i suoi marcatori di pubblicazione. Sull'host di pubblicazione, esegui di nuovo init: indica la directory che ferma l'account dell'agente e le righe esatte che gli danno accesso. dedalo.dev/docs/v7/install/publication_host_troubleshooting/#init-account-media-access",
+	"publication_hosts_note_reachable": "L'agente non ha risposto. Se il dettaglio nomina un gruppo, questo Dédalo è stato avviato prima che il suo account entrasse nel gruppo del socket dell'agente: riavvialo dal suo servizio o da un nuovo accesso (una shell o una sessione tmux aperta prima conserva i vecchi gruppi). dedalo.dev/docs/v7/install/publication_host_troubleshooting/#panel-reachable-group",
 	"publication_hosts_open": "Apri il pannello dei server di pubblicazione",
 	"publication_hosts_pair": "Abbina",
 	"publication_hosts_pair_missing": "Scegliete il file del pacchetto e digitate la sua passphrase.",

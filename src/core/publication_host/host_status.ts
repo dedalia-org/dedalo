@@ -92,7 +92,16 @@ export interface HostCheck {
  */
 export type StatusOutcome =
 	| { ok: true; status: AgentStatus }
-	| { ok: false; code: ErrorCode; local?: true };
+	| {
+			ok: false;
+			code: ErrorCode;
+			local?: true;
+			/**
+			 * The ENGINE's own finding about why nothing answered (engine_group.ts: this process
+			 * lacks the group of the agent's socket) — a sentence of ours, never the agent's.
+			 */
+			cause?: string;
+	  };
 
 export interface HostStatusInput {
 	record: PublicationHostRecord;
@@ -259,7 +268,7 @@ function reachableCheck(outcome: StatusOutcome): HostCheck {
 	return check(
 		'reachable',
 		failureState(REACHABLE_ON_FAILURE, outcome.code, outcome.local === true),
-		outcome.code,
+		outcome.cause === undefined ? outcome.code : `${outcome.code}: ${outcome.cause}`,
 	);
 }
 

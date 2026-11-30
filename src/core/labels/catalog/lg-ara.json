@@ -827,6 +827,8 @@
 	"publication_hosts_new_title": "مضيف نشر جديد",
 	"publication_hosts_none": "لا يوجد مضيف نشر مقترن. اقرن واحدًا على هذا الخادم باستخدام ${command}.",
 	"publication_hosts_note_bun_version": "يجب أن يشغّل مضيف النشر إصدار Bun نفسه الذي يثبّته نظام العمل هذا تمامًا. ثبّت هذا الإصدار على المضيف وأعد تشغيل الوكيل.",
+	"publication_hosts_note_media_mount": "لا يستطيع الوكيل الوصول إلى مجلد الوسائط أو سرد علامات النشر فيه. على خادم النشر، شغّل init من جديد: يسمّي المجلد الذي يوقف حساب الوكيل والأسطر الدقيقة التي تمنحه الوصول. dedalo.dev/docs/v7/install/publication_host_troubleshooting/#init-account-media-access",
+	"publication_hosts_note_reachable": "لم يُجب الوكيل. إذا ذكر التفصيل مجموعة، فقد بدأ تشغيل Dédalo هذا قبل أن ينضم حسابه إلى مجموعة مقبس الوكيل: أعد تشغيله من خدمته أو من تسجيل دخول جديد (الصدفة أو جلسة tmux المفتوحة سابقًا تحتفظ بالمجموعات القديمة). dedalo.dev/docs/v7/install/publication_host_troubleshooting/#panel-reachable-group",
 	"publication_hosts_open": "فتح لوحة مضيفات النشر",
 	"publication_hosts_pair": "اقتران",
 	"publication_hosts_pair_missing": "اختر ملف الحزمة واكتب عبارة المرور الخاصة بها.",

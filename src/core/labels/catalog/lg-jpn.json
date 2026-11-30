@@ -827,6 +827,8 @@
 	"publication_hosts_new_title": "新しい公開ホスト",
 	"publication_hosts_none": "ペアリング済みの公開ホストはありません。このサーバーで ${command} を使ってペアリングしてください。",
 	"publication_hosts_note_bun_version": "公開ホストは、この作業システムが固定している Bun のバージョンと完全に同じものを実行する必要があります。ホストにそのバージョンをインストールし、エージェントを再起動してください。",
+	"publication_hosts_note_media_mount": "エージェントがメディアディレクトリに到達できないか、公開マーカーを一覧できません。公開ホストで init をもう一度実行してください。エージェントのアカウントを止めているディレクトリと、アクセスを与える正確なコマンド行が示されます。 dedalo.dev/docs/v7/install/publication_host_troubleshooting/#init-account-media-access",
+	"publication_hosts_note_reachable": "エージェントが応答しませんでした。詳細にグループ名がある場合、この Dédalo は、そのアカウントがエージェントのソケットのグループに加わる前に起動されています。サービスから、または新しいログインから再起動してください（以前に開いたシェルや tmux セッションは古いグループを保持します）。 dedalo.dev/docs/v7/install/publication_host_troubleshooting/#panel-reachable-group",
 	"publication_hosts_open": "公開ホストのパネルを開く",
 	"publication_hosts_pair": "ペアリング",
 	"publication_hosts_pair_missing": "パッケージファイルを選択し、そのパスフレーズを入力してください。",

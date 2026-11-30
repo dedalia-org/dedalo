@@ -827,6 +827,8 @@
 	"publication_hosts_new_title": "새 게시 호스트",
 	"publication_hosts_none": "페어링된 게시 호스트가 없습니다. 이 서버에서 ${command}로 페어링하세요.",
 	"publication_hosts_note_bun_version": "게시 호스트는 이 작업 시스템이 고정한 Bun 버전과 정확히 같은 버전을 실행해야 합니다. 호스트에 해당 버전을 설치하고 에이전트를 다시 시작하십시오.",
+	"publication_hosts_note_media_mount": "에이전트가 미디어 디렉터리에 도달하지 못하거나 게시 마커를 나열하지 못합니다. 게시 호스트에서 init을 다시 실행하십시오. 에이전트 계정을 막는 디렉터리와 접근 권한을 주는 정확한 명령 줄을 알려 줍니다. dedalo.dev/docs/v7/install/publication_host_troubleshooting/#init-account-media-access",
+	"publication_hosts_note_reachable": "에이전트가 응답하지 않았습니다. 세부 정보에 그룹 이름이 있으면, 이 Dédalo는 해당 계정이 에이전트 소켓의 그룹에 들어가기 전에 시작된 것입니다. 서비스에서 또는 새 로그인에서 다시 시작하십시오(이전에 연 셸이나 tmux 세션은 예전 그룹을 유지합니다). dedalo.dev/docs/v7/install/publication_host_troubleshooting/#panel-reachable-group",
 	"publication_hosts_open": "게시 호스트 패널 열기",
 	"publication_hosts_pair": "페어링",
 	"publication_hosts_pair_missing": "패키지 파일을 선택하고 암호 문구를 입력하십시오.",

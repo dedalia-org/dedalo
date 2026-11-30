@@ -827,6 +827,8 @@
 	"publication_hosts_new_title": "New publication host",
 	"publication_hosts_none": "No publication host is paired. Pair one on this server with ${command}.",
 	"publication_hosts_note_bun_version": "The publication host must run exactly the Bun version this work system pins. Install that version on the host and restart the agent.",
+	"publication_hosts_note_media_mount": "The agent cannot reach the media directory or list its publication markers. On the publication host, run init again: it names the directory that stops the agent's account and the exact lines that give it access. dedalo.dev/docs/v7/install/publication_host_troubleshooting/#init-account-media-access",
+	"publication_hosts_note_reachable": "The agent did not answer. When the detail names a group, this Dédalo was started before its account joined the group of the agent's socket: restart it from its service or from a new login (a shell or tmux session opened earlier keeps the old groups). dedalo.dev/docs/v7/install/publication_host_troubleshooting/#panel-reachable-group",
 	"publication_hosts_open": "Open the publication hosts panel",
 	"publication_hosts_pair": "Pair",
 	"publication_hosts_pair_missing": "Choose the package file and type its passphrase.",

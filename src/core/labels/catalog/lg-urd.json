@@ -827,6 +827,8 @@
 	"publication_hosts_new_title": "نیا اشاعتی ہوسٹ",
 	"publication_hosts_none": "کوئی اشاعتی ہوسٹ جوڑا نہیں گیا۔ اس سرور پر ${command} کے ذریعے ایک جوڑیں۔",
 	"publication_hosts_note_bun_version": "اشاعتی ہوسٹ کو بالکل وہی Bun ورژن چلانا چاہیے جو یہ ورک سسٹم مقرر کرتا ہے۔ ہوسٹ پر وہ ورژن انسٹال کریں اور ایجنٹ دوبارہ شروع کریں۔",
+	"publication_hosts_note_media_mount": "ایجنٹ میڈیا ڈائریکٹری تک نہیں پہنچ سکتا یا اس کے اشاعتی نشانات کی فہرست نہیں بنا سکتا۔ اشاعتی ہوسٹ پر init دوبارہ چلائیں: یہ اس ڈائریکٹری کا نام بتاتا ہے جو ایجنٹ کے اکاؤنٹ کو روکتی ہے اور وہ عین سطریں دیتا ہے جو اسے رسائی دیتی ہیں۔ dedalo.dev/docs/v7/install/publication_host_troubleshooting/#init-account-media-access",
+	"publication_hosts_note_reachable": "ایجنٹ نے جواب نہیں دیا۔ اگر تفصیل میں کسی گروپ کا نام ہو تو یہ Dédalo اس وقت شروع کیا گیا تھا جب اس کا اکاؤنٹ ابھی ایجنٹ کے ساکٹ کے گروپ میں شامل نہیں ہوا تھا: اسے اس کی سروس سے یا نئے لاگ اِن سے دوبارہ شروع کریں (پہلے کھولا گیا شیل یا tmux سیشن پرانے گروپ برقرار رکھتا ہے)۔ dedalo.dev/docs/v7/install/publication_host_troubleshooting/#panel-reachable-group",
 	"publication_hosts_open": "اشاعتی ہوسٹ پینل کھولیں",
 	"publication_hosts_pair": "جوڑیں",
 	"publication_hosts_pair_missing": "پیکیج فائل منتخب کریں اور اس کا پاس فریز لکھیں۔",

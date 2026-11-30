@@ -827,6 +827,8 @@
 	"publication_hosts_new_title": "नया प्रकाशन होस्ट",
 	"publication_hosts_none": "कोई प्रकाशन होस्ट पेयर नहीं है। इस सर्वर पर ${command} से एक पेयर करें।",
 	"publication_hosts_note_bun_version": "प्रकाशन होस्ट को ठीक वही Bun संस्करण चलाना चाहिए जो यह कार्य प्रणाली निर्धारित करती है। होस्ट पर वह संस्करण स्थापित करें और एजेंट को पुनः आरंभ करें।",
+	"publication_hosts_note_media_mount": "एजेंट मीडिया निर्देशिका तक नहीं पहुँच पा रहा है या उसके प्रकाशन चिह्नों की सूची नहीं बना पा रहा है। प्रकाशन होस्ट पर init फिर से चलाएँ: यह उस निर्देशिका का नाम बताता है जो एजेंट के खाते को रोकती है और वे सटीक पंक्तियाँ देता है जो उसे पहुँच देती हैं। dedalo.dev/docs/v7/install/publication_host_troubleshooting/#init-account-media-access",
+	"publication_hosts_note_reachable": "एजेंट ने उत्तर नहीं दिया। यदि विवरण में किसी समूह का नाम है, तो यह Dédalo अपने खाते के एजेंट के सॉकेट के समूह में शामिल होने से पहले शुरू किया गया था: इसे इसकी सेवा से या नए लॉगिन से पुनः आरंभ करें (पहले खोला गया शेल या tmux सत्र पुराने समूह बनाए रखता है)। dedalo.dev/docs/v7/install/publication_host_troubleshooting/#panel-reachable-group",
 	"publication_hosts_open": "प्रकाशन होस्ट पैनल खोलें",
 	"publication_hosts_pair": "पेयर करें",
 	"publication_hosts_pair_missing": "पैकेज फ़ाइल चुनें और उसका पासफ़्रेज़ लिखें।",

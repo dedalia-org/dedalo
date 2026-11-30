@@ -1036,6 +1036,33 @@ Merged since the last release; these ship with the next one.
     every question the run asks once it is done
     ([the questions, listed beforehand](./install/publication_host_init.md)).
 
+- **Publication host: init says when the agent cannot reach the media directory, with the lines that grant it**
+
+    On one machine the work system's media directory often sits under a directory that keeps
+    other accounts out (a home of mode `0750`). The publication agent then could not even see the
+    media directory: the panel showed **Media mount** as *BLOCKED* with `absent`, and neither init
+    nor the docs said why. init now checks, as the agent's own account, every directory down to
+    the media directory and its publication markers. When one stops the agent it is listed under
+    *needs your action* with its owner and mode and the exact `setfacl` lines that grant what is
+    missing, and nothing of yours is changed. Once granted, the next run sees it and lists the item
+    as right. The panel's row now says where the fix is
+    ([`account.media_access`](./install/publication_host_troubleshooting.md#init-account-media-access)).
+
+- **Publication host: "unreachable" after the install now says that Dédalo must be started from a new login**
+
+    init adds the account that runs Dédalo to the group of the agent's socket. When no service
+    runs Dédalo, it told you to *stop it and start it again the way you start it*, which is not
+    enough: a shell or a `tmux` session opened earlier keeps its old groups, and so does a Dédalo
+    started from it. The panel then showed the host as *unreachable* with no reason. init now says
+    to start Dédalo from a new login (or through `sg <group> -c`), and the panel's **Reachable**
+    row reads the groups of the running Dédalo itself: when it lacks the socket's group, the row
+    says so and how to fix it
+    ([the panel says why](./install/publication_host_troubleshooting.md#panel-reachable-group)).
+    init's report also names the account in the by-hand `usermod` line instead of
+    `<that account>`.
+
+    Wire contract: `WC-2026-11-30-publication-host-reachable-cause`.
+
 - **Publication host: the documented API v1 calls answer again on Apache and nginx**
 
     A guided publication host answered `404` for every documented API v1 data call
@@ -1638,7 +1665,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-11-27-indexation-grid-tool-mode`.
 
-??? note "Wire contract — 63 entries"
+??? note "Wire contract — 64 entries"
 
     - `WC-2026-11-27-implicit-section-ddo-own-mode`
     - `WC-2026-11-27-indexation-grid-tool-mode`
@@ -1703,6 +1730,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-11-28-zotero-batch-size-ceiling`
     - `WC-2026-11-29-publication-api-unreleased-build`
     - `WC-2026-11-30-publication-host-push-reason`
+    - `WC-2026-11-30-publication-host-reachable-cause`
 
 ## 7.0.0-beta.9 — 2026-11-26
 

@@ -827,6 +827,8 @@
 	"publication_hosts_new_title": "নতুন প্রকাশনা হোস্ট",
 	"publication_hosts_none": "কোনো প্রকাশনা হোস্ট পেয়ার করা নেই। এই সার্ভারে ${command} দিয়ে একটি পেয়ার করুন।",
 	"publication_hosts_note_bun_version": "প্রকাশনা হোস্টকে অবশ্যই ঠিক সেই Bun সংস্করণ চালাতে হবে যা এই কাজের সিস্টেম নির্ধারণ করে। হোস্টে সেই সংস্করণ ইনস্টল করুন এবং এজেন্ট পুনরায় চালু করুন।",
+	"publication_hosts_note_media_mount": "এজেন্ট মিডিয়া ডিরেক্টরিতে পৌঁছাতে বা এর প্রকাশনা চিহ্নগুলির তালিকা করতে পারছে না। প্রকাশনা হোস্টে init আবার চালান: এটি সেই ডিরেক্টরির নাম বলে যা এজেন্টের অ্যাকাউন্টকে থামায় এবং সেই সঠিক লাইনগুলি দেয় যা তাকে প্রবেশাধিকার দেয়। dedalo.dev/docs/v7/install/publication_host_troubleshooting/#init-account-media-access",
+	"publication_hosts_note_reachable": "এজেন্ট উত্তর দেয়নি। বিবরণে কোনো গ্রুপের নাম থাকলে, এই Dédalo তার অ্যাকাউন্ট এজেন্টের সকেটের গ্রুপে যোগ দেওয়ার আগে চালু হয়েছিল: এটিকে এর সার্ভিস থেকে বা নতুন লগইন থেকে পুনরায় চালু করুন (আগে খোলা শেল বা tmux সেশন পুরোনো গ্রুপগুলি রেখে দেয়)। dedalo.dev/docs/v7/install/publication_host_troubleshooting/#panel-reachable-group",
 	"publication_hosts_open": "প্রকাশনা হোস্ট প্যানেল খুলুন",
 	"publication_hosts_pair": "পেয়ার করুন",
 	"publication_hosts_pair_missing": "প্যাকেজ ফাইলটি বেছে নিন এবং তার পাসফ্রেজ লিখুন।",

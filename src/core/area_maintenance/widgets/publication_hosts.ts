@@ -100,6 +100,12 @@ import type {
 	ReconcileApisFn,
 } from '../../publication_host/api_reconcile.ts';
 import {
+	type EngineGroupPorts,
+	engineGroupGap,
+	engineGroupSentence,
+	hostEngineGroupPorts,
+} from '../../publication_host/engine_group.ts';
+import {
 	attachProbe,
 	type HostPanelRow,
 	type HostStatusInput,
@@ -215,6 +221,8 @@ export interface PublicationHostsDeps {
 	nginxMapPanel(status: AgentStatus): NginxMapPanel | null;
 	expectedRulesOutcome(record: PublicationHostRecord, status: AgentStatus): ExpectedRulesOutcome;
 	statusOutcomeFromError(error: unknown): StatusOutcome;
+	/** The engine's reads of its own groups (engine_group.ts); the host's when absent. */
+	engineGroupPorts?: EngineGroupPorts;
 	buildHostPanelRow(input: HostStatusInput): HostPanelRow;
 	engineQualities(): string[];
 	filterPublicQualities(configured: readonly string[]): string[];
@@ -460,12 +468,32 @@ function notDialled(): StatusOutcome {
 	return { ok: false, code: 'publication_host.unconfigured' };
 }
 
+/**
+ * An agent on this machine that did not answer: is it because THIS process lacks the group of
+ * its socket (engine_group.ts — a Dédalo started before its account joined it)? Then the row
+ * says so, with the fix. Only for `unreachable` on a unix socket; anything else is left as it is.
+ */
+function withEngineCause(
+	record: PublicationHostRecord,
+	outcome: StatusOutcome,
+	deps: PublicationHostsDeps,
+): StatusOutcome {
+	if (outcome.ok || outcome.code !== 'publication_host.unreachable') return outcome;
+	if (record.address.kind !== 'unix') return outcome;
+	const gap = engineGroupGap(record.address.socket, deps.engineGroupPorts ?? hostEngineGroupPorts);
+	return gap === null ? outcome : { ...outcome, cause: engineGroupSentence(gap) };
+}
+
 /** The agent's status, or the registered CODE of why there is none (Task 6). Never the message. */
-async function readStatus(name: string, deps: PublicationHostsDeps): Promise<StatusOutcome> {
+async function readStatus(
+	record: PublicationHostRecord,
+	deps: PublicationHostsDeps,
+): Promise<StatusOutcome> {
+	const name = record.name;
 	try {
 		return { ok: true, status: await deps.hostStatus(name) };
 	} catch (error) {
-		const outcome = deps.statusOutcomeFromError(error);
+		const outcome = withEngineCause(record, deps.statusOutcomeFromError(error), deps);
 		console.warn(
 			`[publication_hosts] status failed host=${name} code=${outcome.ok ? 'none' : outcome.code}`,
 		);
@@ -561,7 +589,7 @@ async function hostRow(
 	publicApi: PublicApiPanel | null,
 ): Promise<ServedHostRow> {
 	const secrets = deps.secretPresenceOutcome(record.name);
-	const status = dialable(record, secrets) ? await readStatus(record.name, deps) : notDialled();
+	const status = dialable(record, secrets) ? await readStatus(record, deps) : notDialled();
 	const row = deps.buildHostPanelRow({
 		record,
 		secrets,

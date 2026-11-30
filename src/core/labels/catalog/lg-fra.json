@@ -827,6 +827,8 @@
 	"publication_hosts_new_title": "Nouveau serveur de publication",
 	"publication_hosts_none": "Aucun serveur de publication n'est appairé. Appairez-en un sur ce serveur avec ${command}.",
 	"publication_hosts_note_bun_version": "L'hôte de publication doit exécuter exactement la version de Bun fixée par ce système de travail. Installez cette version sur l'hôte et redémarrez l'agent.",
+	"publication_hosts_note_media_mount": "L'agent ne peut pas atteindre le répertoire des médias ni lister ses marqueurs de publication. Sur l'hôte de publication, relancez init : il nomme le répertoire qui arrête le compte de l'agent et les lignes exactes qui lui donnent accès. dedalo.dev/docs/v7/install/publication_host_troubleshooting/#init-account-media-access",
+	"publication_hosts_note_reachable": "L'agent n'a pas répondu. Si le détail nomme un groupe, ce Dédalo a été démarré avant que son compte ne rejoigne le groupe du socket de l'agent : redémarrez-le depuis son service ou depuis une nouvelle connexion (un shell ou une session tmux ouverts auparavant gardent les anciens groupes). dedalo.dev/docs/v7/install/publication_host_troubleshooting/#panel-reachable-group",
 	"publication_hosts_open": "Ouvrir le panneau des serveurs de publication",
 	"publication_hosts_pair": "Appairer",
 	"publication_hosts_pair_missing": "Choisissez le fichier du paquet et saisissez sa phrase secrète.",

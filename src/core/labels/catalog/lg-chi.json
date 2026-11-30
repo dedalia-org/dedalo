@@ -827,6 +827,8 @@
 	"publication_hosts_new_title": "新建发布主机",
 	"publication_hosts_none": "尚未配对任何发布主机。请在本服务器上使用 ${command} 配对。",
 	"publication_hosts_note_bun_version": "发布主机必须运行与本工作系统固定的 Bun 版本完全相同的版本。请在主机上安装该版本并重启代理。",
+	"publication_hosts_note_media_mount": "代理无法到达媒体目录或列出其发布标记。请在发布主机上再次运行 init：它会指出阻止代理帐户的目录，以及授予其访问权限的确切命令行。 dedalo.dev/docs/v7/install/publication_host_troubleshooting/#init-account-media-access",
+	"publication_hosts_note_reachable": "代理没有应答。如果详情中指明了某个组，说明此 Dédalo 是在其帐户加入代理套接字所属组之前启动的：请从其服务或从新的登录会话重新启动它（之前打开的 shell 或 tmux 会话会保留旧的组）。 dedalo.dev/docs/v7/install/publication_host_troubleshooting/#panel-reachable-group",
 	"publication_hosts_open": "打开发布主机面板",
 	"publication_hosts_pair": "配对",
 	"publication_hosts_pair_missing": "请选择包文件并输入其口令。",

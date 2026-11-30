@@ -827,6 +827,8 @@
 	"publication_hosts_new_title": "Argitalpen-zerbitzari berria",
 	"publication_hosts_none": "Ez dago argitalpen-zerbitzaririk parekatuta. Parekatu bat zerbitzari honetan ${command} erabiliz.",
 	"publication_hosts_note_bun_version": "Argitalpen-ostalariak lan-sistema honek finkatzen duen Bun bertsio bera exekutatu behar du. Instalatu bertsio hori ostalarian eta berrabiarazi agentea.",
+	"publication_hosts_note_media_mount": "Agentea ezin da multimedia-direktoriora iritsi edo ezin ditu bere argitalpen-markak zerrendatu. Argitalpen-ostalarian, exekutatu init berriro: agentearen kontua gelditzen duen direktorioa eta sarbidea ematen dioten lerro zehatzak adierazten ditu. dedalo.dev/docs/v7/install/publication_host_troubleshooting/#init-account-media-access",
+	"publication_hosts_note_reachable": "Agenteak ez du erantzun. Xehetasunak talde bat aipatzen badu, Dédalo hau bere kontua agentearen socketaren taldean sartu aurretik abiarazi zen: berrabiarazi bere zerbitzutik edo saio-hasiera berri batetik (lehenago irekitako shell edo tmux saio batek talde zaharrak gordetzen ditu). dedalo.dev/docs/v7/install/publication_host_troubleshooting/#panel-reachable-group",
 	"publication_hosts_open": "Ireki argitalpen-zerbitzarien panela",
 	"publication_hosts_pair": "Parekatu",
 	"publication_hosts_pair_missing": "Aukeratu pakete-fitxategia eta idatzi bere pasaesaldia.",

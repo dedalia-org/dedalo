@@ -827,6 +827,8 @@
 	"publication_hosts_new_title": "Новый сервер публикации",
 	"publication_hosts_none": "Нет сопряжённых серверов публикации. Сопрягите сервер на этой машине с помощью ${command}.",
 	"publication_hosts_note_bun_version": "Хост публикации должен работать точно на той версии Bun, которая закреплена в этой рабочей системе. Установите эту версию на хост и перезапустите агент.",
+	"publication_hosts_note_media_mount": "Агент не может добраться до каталога медиафайлов или перечислить его метки публикации. На хосте публикации снова запустите init: он назовёт каталог, который останавливает учётную запись агента, и точные строки, дающие ей доступ. dedalo.dev/docs/v7/install/publication_host_troubleshooting/#init-account-media-access",
+	"publication_hosts_note_reachable": "Агент не ответил. Если в подробностях названа группа, этот Dédalo был запущен до того, как его учётная запись вошла в группу сокета агента: перезапустите его из службы или из нового сеанса входа (оболочка или сеанс tmux, открытые раньше, сохраняют старые группы). dedalo.dev/docs/v7/install/publication_host_troubleshooting/#panel-reachable-group",
 	"publication_hosts_open": "Открыть панель серверов публикации",
 	"publication_hosts_pair": "Сопрячь",
 	"publication_hosts_pair_missing": "Выберите файл пакета и введите его парольную фразу.",

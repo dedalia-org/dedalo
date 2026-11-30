@@ -496,6 +496,56 @@ describe('get_value (panel)', () => {
 		expect(row?.apis).toEqual(NO_APIS);
 	});
 
+	// C6 (Ubuntu 24.04 F2): Dédalo restarted from the same tmux shell kept its old groups; the
+	// panel said `publication_host.unreachable` and nothing else.
+	test('C6: an unreachable agent on this machine — the engine reads its OWN groups and the row carries the cause', async () => {
+		const SOCKET = '/run/dedalo_publication_host/pub_a/agent.sock';
+		const unreachable = async () => {
+			throw new DedaloError('publication_host.unreachable');
+		};
+		const lacking = {
+			dirOwner: () => ({ uid: 901, gid: 984 }),
+			readText: (path: string) =>
+				path === '/proc/self/status'
+					? 'Gid:\t1000\t1000\t1000\t1000\nGroups:\t27 1000 \n'
+					: 'dedalo_pubagent:x:984:dedalo\n',
+			euid: () => 1000,
+		};
+		const h = harness([record('pub_a', { address: { kind: 'unix', socket: SOCKET } })], {
+			hostStatus: unreachable,
+			engineGroupPorts: lacking,
+		});
+		await panel(h);
+		expect(h.rowInputs[0]?.status).toEqual({
+			ok: false,
+			code: 'publication_host.unreachable',
+			cause:
+				"this running Dédalo is not in the group dedalo_pubagent (gid 984) that may open the agent's socket: it was started before its account joined that group. Restart Dédalo from its service, or from a NEW login (a shell or tmux session opened earlier keeps the old groups)",
+		});
+		// The process holds the group: the cause is elsewhere, nothing is claimed.
+		const held = harness([record('pub_a', { address: { kind: 'unix', socket: SOCKET } })], {
+			hostStatus: unreachable,
+			engineGroupPorts: {
+				...lacking,
+				readText: () => 'Gid:\t1000\t1000\t1000\t1000\nGroups:\t984 1000 \n',
+			},
+		});
+		await panel(held);
+		expect(held.rowInputs[0]?.status).toEqual({ ok: false, code: 'publication_host.unreachable' });
+		// A TLS host is another machine: this process's groups say nothing about it. Another code: left as it is.
+		const tls = harness([record('pub_a')], { hostStatus: unreachable, engineGroupPorts: lacking });
+		await panel(tls);
+		expect(tls.rowInputs[0]?.status).toEqual({ ok: false, code: 'publication_host.unreachable' });
+		const timeout = harness([record('pub_a', { address: { kind: 'unix', socket: SOCKET } })], {
+			hostStatus: async () => {
+				throw new DedaloError('publication_host.timeout');
+			},
+			engineGroupPorts: lacking,
+		});
+		await panel(timeout);
+		expect(timeout.rowInputs[0]?.status).toEqual({ ok: false, code: 'publication_host.timeout' });
+	});
+
 	test('a status body naming another fingerprint is NOT rendered as this host (Task 6 trust check)', async () => {
 		const h = harness([record('pub_a')], {
 			hostStatus: async () => agentStatus({ instance_fingerprint: 'f'.repeat(64) }),

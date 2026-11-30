@@ -827,6 +827,8 @@
 	"publication_hosts_new_title": "Neuer Publikationsserver",
 	"publication_hosts_none": "Kein Publikationsserver ist gekoppelt. Koppeln Sie einen auf diesem Server mit ${command}.",
 	"publication_hosts_note_bun_version": "Der Veröffentlichungs-Host muss genau die Bun-Version ausführen, die dieses Arbeitssystem festlegt. Installieren Sie diese Version auf dem Host und starten Sie den Agenten neu.",
+	"publication_hosts_note_media_mount": "Der Agent kann das Medienverzeichnis nicht erreichen oder seine Veröffentlichungsmarken nicht auflisten. Führen Sie init auf dem Publikationshost erneut aus: Es nennt das Verzeichnis, das das Konto des Agenten aufhält, und die genauen Zeilen, die ihm Zugriff geben. dedalo.dev/docs/v7/install/publication_host_troubleshooting/#init-account-media-access",
+	"publication_hosts_note_reachable": "Der Agent hat nicht geantwortet. Nennt das Detail eine Gruppe, wurde dieses Dédalo gestartet, bevor sein Konto der Gruppe des Agenten-Sockets beitrat: Starten Sie es über seinen Dienst oder aus einer neuen Anmeldung neu (eine früher geöffnete Shell oder tmux-Sitzung behält die alten Gruppen). dedalo.dev/docs/v7/install/publication_host_troubleshooting/#panel-reachable-group",
 	"publication_hosts_open": "Bereich Publikationsserver öffnen",
 	"publication_hosts_pair": "Koppeln",
 	"publication_hosts_pair_missing": "Wählen Sie die Paketdatei und geben Sie ihre Passphrase ein.",

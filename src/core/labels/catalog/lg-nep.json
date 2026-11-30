@@ -827,6 +827,8 @@
 	"publication_hosts_new_title": "नयाँ प्रकाशन होस्ट",
 	"publication_hosts_none": "कुनै प्रकाशन होस्ट जोडिएको छैन। यस सर्भरमा ${command} प्रयोग गरेर एउटा जोड्नुहोस्।",
 	"publication_hosts_note_bun_version": "प्रकाशन होस्टले यो कार्य प्रणालीले तोकेको Bun संस्करण नै चलाउनुपर्छ। होस्टमा त्यो संस्करण स्थापना गर्नुहोस् र एजेन्ट पुनः सुरु गर्नुहोस्।",
+	"publication_hosts_note_media_mount": "एजेन्ट मिडिया डाइरेक्टरीमा पुग्न वा यसका प्रकाशन चिन्हहरू सूचीबद्ध गर्न सक्दैन। प्रकाशन होस्टमा init फेरि चलाउनुहोस्: यसले एजेन्टको खातालाई रोक्ने डाइरेक्टरीको नाम र त्यसलाई पहुँच दिने ठ्याक्कै लाइनहरू बताउँछ। dedalo.dev/docs/v7/install/publication_host_troubleshooting/#init-account-media-access",
+	"publication_hosts_note_reachable": "एजेन्टले जवाफ दिएन। विवरणमा कुनै समूहको नाम छ भने, यो Dédalo आफ्नो खाता एजेन्टको सकेटको समूहमा सामेल हुनुअघि सुरु गरिएको थियो: यसलाई यसको सेवाबाट वा नयाँ लगइनबाट पुनः सुरु गर्नुहोस् (पहिले खोलिएको शेल वा tmux सत्रले पुराना समूहहरू राख्छ)। dedalo.dev/docs/v7/install/publication_host_troubleshooting/#panel-reachable-group",
 	"publication_hosts_open": "प्रकाशन होस्ट प्यानल खोल्नुहोस्",
 	"publication_hosts_pair": "जोड्नुहोस्",
 	"publication_hosts_pair_missing": "प्याकेज फाइल छान्नुहोस् र यसको पासफ्रेज टाइप गर्नुहोस्।",
