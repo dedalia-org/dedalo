@@ -103,15 +103,32 @@ export function readString(key: string): string {
 }
 
 /**
- * A `choices` key's value as its lower-cased member, or a THROW naming the key and the
- * set (never the value echoed past the set) — at config build, i.e. a boot refusal.
+ * A configured value outside its key's closed `choices` set — a BOOT refusal (config
+ * is built at import), never a wire error. `src/config/` may not import `src/core/`,
+ * so it is its own typed class (the DevListenerTlsRefusal precedent), not a
+ * DedaloError. `message` is the operator's sentence (key + set named, the value never
+ * echoed); `key`/`choices` are for a caller that wants to say more.
+ */
+export class ConfigValueRefusal extends Error {
+	constructor(
+		readonly key: string,
+		readonly choices: readonly string[],
+	) {
+		super(
+			`Config key '${key}' must be one of: ${choices.join(', ')} (case-insensitive). See install/sample.env.`,
+		);
+		this.name = 'ConfigValueRefusal';
+	}
+}
+
+/**
+ * A `choices` key's value as its lower-cased member, or a ConfigValueRefusal naming
+ * the key and the set — at config build, i.e. a boot refusal.
  */
 function oneOfChoices(key: string, text: string, choices: readonly string[]): string {
 	const normalized = text.trim().toLowerCase();
 	if (choices.includes(normalized)) return normalized;
-	throw new Error(
-		`Config key '${key}' must be one of: ${choices.join(', ')} (case-insensitive). See install/sample.env.`,
-	);
+	throw new ConfigValueRefusal(key, choices);
 }
 
 /** For a key whose ABSENCE is meaningful (the consumer derives its own behavior). */

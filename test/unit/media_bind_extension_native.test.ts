@@ -64,6 +64,7 @@ import {
 	mediaSegmentExtension,
 	POSTERFRAME_EXTENSIONS,
 	posterframeLocation,
+	segmentExtensionFor,
 } from '../../src/core/media/path.ts';
 import {
 	assertMediaComponentOfSection,
@@ -74,6 +75,7 @@ import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { type Principal, resolvePrincipal } from '../../src/core/security/permissions.ts';
 import type { Session } from '../../src/core/security/session_store.ts';
+import { countRecordActivityRows, sweepRecordActivityRows } from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
 import {
 	AUTHZ_3D,
@@ -238,22 +240,38 @@ describe.if(DB_READY)(
 			// The control: a record of the component's own section.
 			ownId = await createSectionRecord(AUTHZ_SECTION, -1);
 		}, 120_000);
+		/**
+		 * Remove both scratch records — matrix row, TM rows AND the activity rows the
+		 * create (and the tool call) logged, addressed by misc->'dd551' — and return
+		 * what is LEFT of them. Idempotent: the last test asserts zero, afterAll repeats.
+		 */
+		async function sweepScratchRecords(): Promise<number> {
+			const table = mustGet(await getMatrixTableFromTipo(AUTHZ_SECTION), 'test3 table');
+			const records: [string, string, number][] = [
+				['matrix_list', PRESET_SECTION, presetId],
+				[table, AUTHZ_SECTION, ownId],
+			];
+			let left = 0;
+			for (const [matrix, sectionTipo, id] of records) {
+				if (id <= 0) continue;
+				await deleteMatrixRecord(matrix, sectionTipo, id).catch(() => 0);
+				await sql.unsafe(
+					'DELETE FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = $2',
+					[sectionTipo, id],
+				);
+				await sweepRecordActivityRows(sectionTipo, [id]);
+				const rows = (await sql.unsafe(
+					`SELECT (SELECT count(*) FROM "${matrix}" WHERE section_tipo = $1 AND section_id = $2)
+					      + (SELECT count(*) FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = $2) AS n`,
+					[sectionTipo, id],
+				)) as { n: number }[];
+				left += Number(rows[0]?.n ?? 0) + (await countRecordActivityRows(sectionTipo, [id]));
+			}
+			return left;
+		}
+
 		afterAll(async () => {
-			if (presetId > 0) {
-				await deleteMatrixRecord('matrix_list', PRESET_SECTION, presetId).catch(() => 0);
-				await sql.unsafe(
-					'DELETE FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = $2',
-					[PRESET_SECTION, presetId],
-				);
-			}
-			if (ownId > 0) {
-				const table = mustGet(await getMatrixTableFromTipo(AUTHZ_SECTION), 'test3 table');
-				await deleteMatrixRecord(table, AUTHZ_SECTION, ownId).catch(() => 0);
-				await sql.unsafe(
-					'DELETE FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = $2',
-					[AUTHZ_SECTION, ownId],
-				);
-			}
+			await sweepScratchRecords();
 			await removeAuthzDoorFixture();
 		}, 120_000);
 
@@ -349,6 +367,12 @@ describe.if(DB_READY)(
 				`'${AUTHZ_3D}' is not a component of section '${PRESET_SECTION}'`,
 			);
 		});
+
+		test('zero residue: no matrix, TM or activity row of either scratch record survives', async () => {
+			expect(presetId).toBeGreaterThan(0);
+			expect(ownId).toBeGreaterThan(0);
+			expect(await sweepScratchRecords()).toBe(0);
+		});
 	},
 );
 
@@ -387,6 +411,19 @@ describe('E. DEDALO_AV_POSTERFRAME_EXTENSION — off-list stops the boot, never 
 		expect(child.exitCode).toBe(0);
 		expect(child.stdout.toString()).toContain('EXT=png');
 	}, 60_000);
+
+	test('the in-process BACKSTOP answers internal.invariant for an off-list value, never a caller error', async () => {
+		for (const value of ['svgz', 'gif', '']) {
+			const refusal = await refusalOf(
+				Promise.resolve().then(() => segmentExtensionFor('posterframe', value)),
+			);
+			expect(refusal.code).toBe('internal.invariant');
+		}
+		expect(segmentExtensionFor('posterframe', '.PNG')).toBe('png');
+		expect(mediaSegmentExtension('posterframe')).toBe(
+			segmentExtensionFor('posterframe', config.media.avExtras.posterframeExtension),
+		);
+	});
 
 	test('the allowed set is the raster four, read from the ONE catalog entry', () => {
 		expect([...POSTERFRAME_EXTENSIONS].sort()).toEqual(['jpeg', 'jpg', 'png', 'webp']);

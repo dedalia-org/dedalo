@@ -402,9 +402,16 @@ export const POSTERFRAME_EXTENSIONS: ReadonlySet<string> = new Set(
  * posterframeLocation).
  */
 export function mediaSegmentExtension(segment: MediaSegment): string {
-	const configured = String(config.media.avExtras.posterframeExtension)
-		.replace(/^\./, '')
-		.toLowerCase();
+	return segmentExtensionFor(segment, config.media.avExtras.posterframeExtension);
+}
+
+/**
+ * The backstop itself, with the configured value as an ARGUMENT — config is frozen
+ * after the boot check, so this is the only way a gate can hand it an off-list value
+ * and prove the answer is `internal.invariant`, not a caller error.
+ */
+export function segmentExtensionFor(segment: MediaSegment, configuredValue: unknown): string {
+	const configured = String(configuredValue).replace(/^\./, '').toLowerCase();
 	if (segment !== 'posterframe' || !POSTERFRAME_EXTENSIONS.has(configured)) {
 		throw new DedaloError('internal.invariant', {
 			message: `segment '${segment}' has no allowed extension (configured '${configured}'; allowed: ${[...POSTERFRAME_EXTENSIONS].join(', ')})`,
