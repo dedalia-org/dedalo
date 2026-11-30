@@ -620,8 +620,8 @@ HERMETIC_TRIPWIRES=(
 	#     8 pass / 0 fail).
 	test/unit/request_lang_law_tripwire.test.ts
 	# --- 2026-11-30 (RCX-032 review, mcp_stdio sole setter). DB-free: a parsed-program scan
-	#     of src/ and tools/ plus planted sources (verified with DB_HOST=127.0.0.1
-	#     DB_PORT=59999: 2 pass / 0 fail).
+	#     of the write-path corpus (non-test .ts under src/, tools/, scripts/) plus planted
+	#     sources (verified with DB_HOST=127.0.0.1 DB_PORT=59999: 2 pass / 0 fail).
 	test/unit/mcp_stdio_surface_tripwire.test.ts
 	# W8 review2 #1 (2026-11-30): docs==code set tripwires, DB-free (DB_PORT=59999: 2 pass).
 	test/unit/no_login_actions_doc_tripwire.test.ts
