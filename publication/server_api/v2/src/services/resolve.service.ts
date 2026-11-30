@@ -292,6 +292,55 @@ async function assertResolveTargets(db: string, map: RelationMap): Promise<void>
 }
 
 /**
+ * The entries of a relation cell — a JSON array, as raw TEXT from the driver or already
+ * parsed (utils/parse-json) — or null when the cell is not an array at all (then it is
+ * not a relation and stays as it is).
+ */
+function relationEntriesOf(cellValue: unknown): unknown[] | null {
+  if (Array.isArray(cellValue)) return cellValue;
+  if (typeof cellValue !== 'string') return null;
+  try {
+    const parsed: unknown = JSON.parse(cellValue);
+    return Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The ids a relation cell names, TYPED BY THE COLUMN they are matched against.
+ *
+ * `section_id` is an integer key: an entry is kept only when it IS one (a number, or the
+ * decimal text of one), never coerced into NaN (negative ids included: the root user is -1). Any other match column (a `table.column`
+ * target such as a thesaurus `term_id` — "es1_23") is TEXT: an id is kept as its string.
+ * Before this split every entry went through Number(), so a textual id became NaN and was
+ * dropped — a term_id relation never resolved at all. An entry may be a bare id or an
+ * object carrying `section_id` (diffusion writes both).
+ */
+export function relationIdsOf(entries: readonly unknown[], matchColumn: string): (number | string)[] {
+  const raw = entries.map(relationEntryId);
+  if (matchColumn === COLUMNS.SECTION_ID) return raw.filter(isIntegerId).map(Number);
+  return raw.filter(isTextId).map(String);
+}
+
+function relationEntryId(item: unknown): unknown {
+  if (typeof item === 'object' && item !== null && 'section_id' in item) {
+    return (item as Record<string, unknown>).section_id;
+  }
+  return item;
+}
+
+function isIntegerId(value: unknown): boolean {
+  if (typeof value === 'number') return Number.isSafeInteger(value);
+  return typeof value === 'string' && /^-?\d+$/.test(value) && Number.isSafeInteger(Number(value));
+}
+
+function isTextId(value: unknown): boolean {
+  if (typeof value === 'string') return value !== '';
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+/**
  * Expand ONE cell into the rows it references, then recurse into those rows if the request
  * asked for a nested step.
  *
@@ -325,11 +374,11 @@ async function resolveColumn(
     }
     if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
       const obj = parsed as Record<string, unknown>;
-      if (obj.table && obj.section_id) {
+      // A link's section_id is an integer key; anything else is not a link (never NaN bound).
+      if (obj.table && isIntegerId(obj.section_id)) {
         const table = String(obj.table);
-        const sectionId = Number(obj.section_id);
         validateTableName(table);
-        return fetchRows(db, table, [sectionId]);
+        return fetchRows(db, table, [Number(obj.section_id)]);
       }
     }
     return cellValue;
@@ -345,40 +394,11 @@ async function resolveColumn(
   //
   // Within the array, an entry may be a bare id or an object carrying `section_id` —
   // diffusion writes both, depending on the component that produced the relation.
-  let sectionIds: (number | string)[];
-
-  if (typeof cellValue === 'string') {
-    try {
-      const parsed = JSON.parse(cellValue);
-      if (Array.isArray(parsed)) {
-        sectionIds = parsed.map(item => {
-          if (typeof item === 'object' && item !== null && 'section_id' in item) {
-            return (item as Record<string, unknown>).section_id as number;
-          }
-          return Number(item);
-        }).filter(n => !isNaN(n));
-      } else {
-        return cellValue;
-      }
-    } catch {
-      return cellValue;
-    }
-  } else if (Array.isArray(cellValue)) {
-    sectionIds = cellValue.map(item => {
-      if (typeof item === 'object' && item !== null && 'section_id' in (item as object)) {
-        return (item as Record<string, unknown>).section_id as number;
-      }
-      return Number(item);
-    }).filter(n => !isNaN(n));
-  } else {
-    return cellValue;
-  }
-
-  if (sectionIds.length === 0) return cellValue;
-
+  //
   // Dot notation: "table.column" means match against a non-section_id column.
   // Needed because not every relation is expressed as a section_id — a cell may carry
   // thesaurus term_ids, say, in which case the join column is `term_id`, not the key.
+  // The match column decides what an id IS (relationIdsOf), so it is read first.
   let matchColumn: string = COLUMNS.SECTION_ID;
   let table = target;
 
@@ -388,6 +408,12 @@ async function resolveColumn(
     matchColumn = col;
     validateColumnName(matchColumn);
   }
+
+  const entries = relationEntriesOf(cellValue);
+  if (entries === null) return cellValue;
+  let sectionIds = relationIdsOf(entries, matchColumn);
+
+  if (sectionIds.length === 0) return cellValue;
 
   validateTableName(table);
 
