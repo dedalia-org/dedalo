@@ -2524,11 +2524,15 @@ describe('the kit install.sh was given: offered for removal once the install con
     test('a dry run while another run holds the instance leaves the file byte-equal: that run may be running by it', async () => {
       const w = staged();
       const holder = acquireInstanceLockSync('test', 'ex', { base: w.world.initBase, io: w.world.lock, verb: 'init', uid: w.world.root.uid, gid: w.world.root.gid });
+      // review 14 #4: the withdrawal's lock is tried ONCE (waitMs 0) — it never waits for a holder.
+      // The lock door's fake clock only moves when it sleeps: a wait (the 5 s default) moves it.
+      const clockBefore = w.host.lockIo.clock;
       try {
         expect(await init(w, [...firstRun(w, DRAFT), '--dry-run'])).toBe(EXIT.DRIFT); // a fresh install: changes pending
       } finally {
         holder.release();
       }
+      expect(w.host.lockIo.clock).toBe(clockBefore);
       expect(w.host.body(INIT_RULES)).toBe(INIT_RULES_TEXT);
       expect(w.host.calls).not.toContain(`removeOperatorFile ${INIT_RULES}`);
       expect(w.out.join('\n')).not.toContain(NOT_CONVERGED);

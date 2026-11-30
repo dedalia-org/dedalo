@@ -30,11 +30,11 @@ const inlineScripts = (html: string): string[] => [...html.matchAll(INLINE_SCRIP
 
 /**
  * Every absolute address in `text` — markup, CSS url()/@import, text AND executed script bodies:
- * `scheme://…`, or a protocol-relative `//host.name` after a quote or backtick, `(`, `[`, `=`, `,`, `+`, `^` or a space (so a
+ * `scheme://…`, or a protocol-relative `//host.name` after a quote or backtick, `(`, `[`, `=`, `,`, `+`, `^`, `}` (a template's `${…}//host`) or a space (so a
  * JavaScript `// comment` is not one unless its first word is a dotted host name).
  */
 const absoluteIn = (text: string): string[] =>
-	[...text.matchAll(/(?:\b[a-z][a-z0-9+.-]*:\/\/|(?<=["'`(=,\s[+^])\/\/(?=[a-z0-9-]+(?:\.[a-z0-9-]+)+))[^\s"'<>()`]*/gi)].map((match) => match[0]);
+	[...text.matchAll(/(?:\b[a-z][a-z0-9+.-]*:\/\/|(?<=["'`(=,\s[+^}])\/\/(?=[a-z0-9-]+(?:\.[a-z0-9-]+)+))[^\s"'<>()`]*/gi)].map((match) => match[0]);
 
 describe('publication API v1 docs: Swagger UI reaches no server of the vendor', () => {
 	test('validatorUrl is null in the options the page really passes; the bundle reads that option', () => {
@@ -103,7 +103,13 @@ describe('publication API v1 docs: Swagger UI reaches no server of the vendor', 
 		expect(absoluteIn(scripts)).toEqual(['https://m.example/x.js', '//w.example/y']);
 		// a template literal, an array element, a concatenation (review 11 #2-#4)
 		expect(absoluteIn('<script>fetch(`//t.example/z`)</script>')).toEqual(['//t.example/z']);
-		expect(absoluteIn('<script>const a = [//no\n];const b = [//a.example/r ];const c = x+//p.example/q ;</script>')).toEqual(['//a.example/r', '//p.example/q']);
+		// the rest of the set, each in a STRING (an unquoted `[//…` or `x+//…` would be a JS comment):
+		// a template's substitution end, a regular-expression class, a concatenated string
+		expect(absoluteIn('<script>fetch(`${location.protocol}//cdn.example/x`)</script>')).toEqual(['//cdn.example/x']);
+		expect(absoluteIn('<script>const r = /[//c.example/k ]/; const u = "a"+"b^//h.example/c ";</script>')).toEqual(['//c.example/k', '//h.example/c']);
+		expect(absoluteIn('<script>const s = "x+//p.example/q ";</script>')).toEqual(['//p.example/q']);
+		// a comment line whose first word is no dotted host is not an address
+		expect(absoluteIn('<script>const a = [\n//no\n];</script>')).toEqual([]);
 		// a JavaScript comment is not an address
 		expect(absoluteIn('<script>// Begin region\n//No space\nx = 1; // done</script>')).toEqual([]);
 	});
