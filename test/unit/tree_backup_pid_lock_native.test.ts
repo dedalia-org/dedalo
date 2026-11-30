@@ -101,18 +101,27 @@ describe('the tree backup fallback lock (forced with --pid-lock)', () => {
 	}, 30_000);
 
 	// pid 1 (launchd / init) exists and belongs to root: `kill -0 1` fails with
-	// EPERM for any other user. Under uid 0 kill -0 1 SUCCEEDS, so this leg then
-	// only proves the plain-alive path — the EPERM half needs a non-root runner
-	// (CI runs as uid 1001, a desk as its user).
-	test('an EPERM holder (pid 1, another user) counts as ALIVE: refused, nothing copied', () => {
-		const dest = freshDest();
-		plantLock(dest, '1');
-		const result = runForced(dest);
-		expect(result.status).not.toBe(0);
-		expect(result.stderr).toContain('NOTHING was copied');
-		expect(generations(dest)).toEqual([]);
-		expect(readFileSync(join(lockDir(dest), 'pid'), 'utf8').trim()).toBe('1');
-	}, 30_000);
+	// EPERM for any other user. Under uid 0 kill -0 1 SUCCEEDS and there is no
+	// EPERM to exercise, so the leg SKIPS there rather than pass on the
+	// plain-alive path (the live-holder leg above owns that one). CI runs as uid
+	// 1001, a desk as its user.
+	test.skipIf(process.getuid?.() === 0)(
+		'an EPERM holder (pid 1, another user) counts as ALIVE: refused, nothing copied — SKIPPED under uid 0: kill -0 1 cannot EPERM',
+		() => {
+			// the precondition is real: kill -0 1 fails, and with EPERM
+			const probe = spawnSync('sh', ['-c', 'LC_ALL=C kill -0 1'], { encoding: 'utf8' });
+			expect(probe.status).not.toBe(0);
+			expect(probe.stderr).toContain('ot permitted');
+			const dest = freshDest();
+			plantLock(dest, '1');
+			const result = runForced(dest);
+			expect(result.status).not.toBe(0);
+			expect(result.stderr).toContain('NOTHING was copied');
+			expect(generations(dest)).toEqual([]);
+			expect(readFileSync(join(lockDir(dest), 'pid'), 'utf8').trim()).toBe('1');
+		},
+		30_000,
+	);
 
 	test('an empty pid (a taker between mkdir and write) counts as ALIVE: refused', () => {
 		const dest = freshDest();
