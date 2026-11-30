@@ -403,6 +403,12 @@ file that exists with different bytes, and — the cross-installation case — o
 locator that resolves neither to an archived record nor to a record the
 destination holds. Each refusal has an explicit override flag; the dangling
 locators written under `--allow-external` are reported, never silently re-pointed.
+Two more refusals have no override, because an archive received from elsewhere is
+untrusted: a media file whose path is not one the engine's media layout gives the
+record it names (a file aimed at the media access-control store, the web-server
+rule files or another record's media), and the Users (`dd128`) or Profiles
+(`dd234`) section unless you name it with `--security-sections dd128,dd234` —
+an account or a permission grant is never a side effect of moving records.
 A restored Users record keeps the two rules every save keeps, and has no override:
 its login name may not be one another account already holds, and root's record is
 never restored with a password other than its current one — either refusal writes

@@ -666,6 +666,40 @@ export async function duplicateSectionMediaFiles(
 }
 
 /**
+ * DERIVE a record's media paths — every path the engine's own grammar assigns
+ * the record's media components (every quality × managed extension, plus the AV
+ * posterframe), WHETHER OR NOT a file is there. The same walk and slot census
+ * as {@link listSectionMediaFiles} (which keeps only the present ones), so the
+ * set it answers is a superset of what an extraction can have listed. For the
+ * archive restore's ownership check (RCX-185): a manifest's media path must be
+ * one of these for the record it names, or it is not that record's file. Pass
+ * the record's columns as `options.snapshot` when the row is not (yet) in the
+ * database. Read-only: nothing on disk is consulted or touched.
+ */
+export async function deriveSectionMediaPaths(
+	sectionTipo: string,
+	sectionId: number,
+	mediaColumn: Record<string, unknown[]> | null | undefined,
+	options: SectionMediaFilesOptions = {},
+): Promise<SectionMediaFilesOutcome> {
+	return walkSectionMedia(
+		sectionTipo,
+		sectionId,
+		mediaColumn,
+		options,
+		(spec, identity, pathOpts) => {
+			const paths: string[] = [];
+			for (const [quality, extension] of managedFileSlots(spec)) {
+				paths.push(buildMediaLocation(spec, identity, quality, extension, pathOpts).absolutePath);
+			}
+			const posterframe = posterframeLocation(spec, identity, pathOpts);
+			if (posterframe !== null) paths.push(posterframe.absolutePath);
+			return paths;
+		},
+	);
+}
+
+/**
  * ENUMERATE a record's media files as they exist on disk RIGHT NOW — the
  * read-only third direction of the walk, for the archive extraction
  * (core/archive/extract.ts). Same census as the two movers: every quality ×

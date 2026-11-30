@@ -37,8 +37,8 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { extractArchive } from '../../src/core/archive/extract.ts';
 import {
 	type ArchiveManifest,
@@ -61,6 +61,7 @@ import {
 	readMatrixRecordBatch,
 } from '../../src/core/db/matrix.ts';
 import { sql } from '../../src/core/db/postgres.ts';
+import { isDedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import {
 	type RagRecordEvent,
@@ -457,6 +458,94 @@ describe.if(DB_READY)(
 				before.get(`${ZZARC_MAIN}/1`)?.number as string,
 			);
 		});
+
+		/**
+		 * RCX-185 — a manifest's media list is untrusted input: a copy of ARCHIVE whose
+		 * manifest carries ONE extra media entry (its bytes planted in the archive and
+		 * digested, so verify passes), restored with every override that could let it
+		 * through. Refused, and nothing written: no planted file, rows byte-equal, no
+		 * new Time Machine row. The positive control is the overwrite restore above
+		 * (every REAL media path passes the derivation).
+		 */
+		function craftedArchive(name: string, entry: { path: string; section_id?: number }): string {
+			const dir = join(SCRATCH, `crafted_${name}`);
+			rmSync(dir, { recursive: true, force: true });
+			cpSync(ARCHIVE, dir, { recursive: true });
+			const manifestPath = join(dir, MANIFEST_FILE);
+			const edited = JSON.parse(readFileSync(manifestPath, 'utf8')) as ArchiveManifest;
+			const owner = edited.media.files[0] as ArchiveManifest['media']['files'][number];
+			const planted = join(dir, 'media', ...entry.path.split('/').filter((p) => p !== ''));
+			mkdirSync(dirname(planted), { recursive: true });
+			writeFileSync(planted, 'planted');
+			edited.media.files.push({
+				path: entry.path,
+				sha256: sha256File(planted),
+				bytes: 7,
+				section_tipo: owner.section_tipo,
+				section_id: entry.section_id ?? owner.section_id,
+			});
+			edited.media.file_count = edited.media.files.length;
+			writeFileSync(manifestPath, JSON.stringify(edited, null, '\t'));
+			return dir;
+		}
+
+		async function zzarcTmCount(): Promise<number> {
+			const rows = (await sql`
+				SELECT count(*)::int AS n FROM matrix_time_machine
+				 WHERE section_tipo IN (${ZZARC_MAIN}, ${ZZARC_TARGET}, ${ZZARC_VIRTUAL})
+			`) as { n: number }[];
+			return Number(rows[0]?.n ?? -1);
+		}
+
+		const CRAFTED: { name: string; path: string; section_id?: number; reason: RegExp }[] = [
+			{
+				name: 'marker_store',
+				path: `/.publication/dbs/zzdb/zztable/${ZZARC_MAIN}_1`,
+				reason: /dot segment/,
+			},
+			{ name: 'auth_marker', path: `/.publication/auth/${'a'.repeat(128)}`, reason: /dot segment/ },
+			{ name: 'rule_file', path: '/dedalo_media_protection.nginx.conf', reason: /media root/ },
+			{
+				name: 'foreign_owner',
+				path: '/image/original/0/zz_foreign.jpg',
+				section_id: 987_654_321,
+				reason: /not a record of this archive/,
+			},
+			{
+				name: 'underived',
+				path: '/image/original/0/zz_not_this_records_file.jpg',
+				reason: /not a path the media grammar derives/,
+			},
+		];
+
+		for (const crafted of CRAFTED) {
+			test(`RCX-185 a crafted media entry (${crafted.name}) is refused: no file, no row, no TM row`, async () => {
+				const dir = craftedArchive(crafted.name, crafted);
+				const rowsBefore = await snapshotRows();
+				const tmBefore = await zzarcTmCount();
+				const target = join(MEDIA_ROOT, ...crafted.path.split('/').filter((p) => p !== ''));
+				expect(existsSync(target)).toBe(false);
+				let caught: unknown = null;
+				try {
+					await restoreArchive({
+						archiveDir: dir,
+						userId: 1,
+						mediaRoot: MEDIA_ROOT,
+						allowExternal: true,
+						onExistingRecord: 'overwrite',
+						onExistingMedia: 'overwrite',
+						onOntologyConflict: 'overwrite',
+					});
+				} catch (error) {
+					caught = error;
+				}
+				expect(isDedaloError(caught) ? caught.code : String(caught)).toBe('archive.refused');
+				expect((caught as Error).message).toMatch(crafted.reason);
+				expect(existsSync(target)).toBe(false);
+				expect(await zzarcTmCount()).toBe(tmBefore);
+				expect(await snapshotRows()).toEqual(rowsBefore);
+			});
+		}
 
 		test('control: the raw number twin really is the shape a parse/stringify hop would lose', () => {
 			expect(JSON.stringify(JSON.parse(ZZARC_RAW_NUMBER))).not.toContain('1.10');

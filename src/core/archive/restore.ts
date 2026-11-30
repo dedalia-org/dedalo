@@ -55,11 +55,15 @@
  * is written. Gate: test/unit/archive_restore_username_rule_native.test.ts.
  *
  * REFUSES BEFORE IT WRITES. Everything that can be checked is checked first —
- * digests, the ontology conflict set, the existing-record set, the media
- * target set, and every locator's resolution — and the refusal names what it
- * found. (One check runs at the head of the ontology transaction instead, under
+ * digests, the security sections the operator did not name, the media paths
+ * that are no record's file, the ontology conflict set, the existing-record set,
+ * the media target set, and every locator's resolution — and the refusal names
+ * what it found. (One check runs at the head of the ontology transaction instead, under
  * the projection lock and before its first write — the derived-tld refusal
- * above: it must see the destination as the lock orders it — and the users-row
+ * above: it must see the destination as the lock orders it — one right after
+ * the ontology commit, before any row or file: every media path must be one the
+ * media grammar derives for its own archived record, which needs the restored
+ * nodes (RCX-185, refuseUnderivedMediaPaths) — and the users-row
  * rules run inside the rows' transaction (§3j per dd128 row, §3l once the
  * section's rows are written), so a refusal there rolls every row back.) Then the
  * ontology and the rows (+ the audit stamp) are written; the
@@ -114,6 +118,7 @@ import { openEpochIfReborn } from '../db/record_generation.ts';
 import { recordTimeMachine } from '../db/time_machine.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { MEDIA_DIR_MODE } from '../install/media_tree.ts';
+import { deriveSectionMediaPaths } from '../media/file_ops.ts';
 import { absoluteFromRelative } from '../media/path.ts';
 import { clearOntologyDerivedCaches } from '../ontology/cache_invalidation.ts';
 import { tldHasSourceRecords } from '../ontology/ontology_state.ts';
@@ -128,6 +133,7 @@ import {
 	usernameItemsOfColumns,
 	usernamesOf,
 } from '../section_record/username_rule.ts';
+import { PROFILES_SECTION_TIPO } from '../security/revocation.ts';
 import {
 	isRootUserRecord,
 	ROOT_PASSWORD_COMPONENT,
@@ -162,6 +168,13 @@ export interface RestoreOptions {
 	onOntologyConflict?: 'refuse' | 'overwrite';
 	/** A media file that exists with different bytes: refuse (default) or overwrite. */
 	onExistingMedia?: 'refuse' | 'overwrite';
+	/**
+	 * The SECURITY sections (SECURITY_SECTIONS: users, profiles) this restore may
+	 * write, each named by the operator. An archive carrying one that is not named
+	 * is refused before anything is written (RCX-185): a users or profiles row is
+	 * an account or a grant, never a side effect of moving records.
+	 */
+	securitySections?: readonly string[];
 	/** Scratch-root seam (gates); production omits it. */
 	mediaRoot?: string;
 }
@@ -459,6 +472,126 @@ interface MediaCopy {
 	source: string;
 	target: string;
 	overwrite: boolean;
+}
+
+/**
+ * THE SECURITY SECTIONS (RCX-185): users (accounts, password hashes, profile
+ * links) and profiles (grants). A restore writes every section its manifest
+ * names, and the manifest is untrusted input — so these are written only when
+ * the operator names them (`securitySections`, CLI `--security-sections`).
+ */
+export const SECURITY_SECTIONS: readonly string[] = Object.freeze([
+	USERS_SECTION_TIPO,
+	PROFILES_SECTION_TIPO,
+]);
+
+/** Refuse an archived security section the operator did not name. Plan time. */
+function refuseUnnamedSecuritySections(manifest: ArchiveManifest, options: RestoreOptions): void {
+	const named = new Set(options.securitySections ?? []);
+	for (const section of manifest.sections) {
+		if (!SECURITY_SECTIONS.includes(section.section_tipo) || named.has(section.section_tipo)) {
+			continue;
+		}
+		refuse(
+			`the archive carries the security section '${section.section_tipo}' (users / profiles: accounts and grants) — restored only when named (pass securitySections:['${section.section_tipo}'], CLI --security-sections ${section.section_tipo})`,
+			{ section_tipo: section.section_tipo },
+		);
+	}
+}
+
+/**
+ * STRUCTURAL media-path refusal (RCX-185), at plan time, before anything is
+ * written. A record's media file always lives in a media-type folder, never at
+ * the media root, and never under a dot segment — so a manifest path at the root
+ * (the generated web-server rule files) or through a dot segment (the
+ * `.publication/` access-control marker store, `.htaccess`, the test-media
+ * marker) is no record's file; and a file must be owned by a record the archive
+ * carries. The full ownership check needs the restored ontology and runs right
+ * after it ({@link refuseUnderivedMediaPaths}).
+ */
+function refuseUnownedMediaClaims(
+	manifest: ArchiveManifest,
+	recordsBySection: RecordsBySection,
+): void {
+	const archived = archivedIdsOf(recordsBySection);
+	for (const file of manifest.media.files) {
+		const segments = file.path.split('/').filter((segment) => segment !== '');
+		if (segments.length < 2 || segments.some((segment) => segment.startsWith('.'))) {
+			refuse(
+				`media path ${JSON.stringify(file.path)} is no record's file: a media file lives in a media-type folder, never at the media root nor under a dot segment (the access-control marker store, web-server rule files)`,
+				{ path: file.path.slice(0, 200) },
+			);
+		}
+		if (!archived.get(file.section_tipo)?.has(file.section_id)) {
+			refuse(
+				`media path ${JSON.stringify(file.path)} names the owner ${file.section_tipo}/${String(file.section_id)}, which is not a record of this archive`,
+				{ path: file.path.slice(0, 200), section_tipo: String(file.section_tipo) },
+			);
+		}
+	}
+}
+
+/**
+ * THE OWNERSHIP CHECK (RCX-185): every manifest media path must be one the
+ * engine's media grammar DERIVES for its own archived record
+ * (deriveSectionMediaPaths over that record's media column — the walk the
+ * extraction listed it with), resolved against the DESTINATION's ontology. Runs
+ * after the ontology commit (the grammar needs the component and section nodes,
+ * which may arrive with the archive) and BEFORE any row or file is written.
+ */
+async function refuseUnderivedMediaPaths(
+	manifest: ArchiveManifest,
+	recordsBySection: RecordsBySection,
+	mediaRoot: string | undefined,
+): Promise<void> {
+	const derivedByOwner = new Map<string, Set<string>>();
+	for (const file of manifest.media.files) {
+		const owner = `${file.section_tipo}/${String(file.section_id)}`;
+		let derived = derivedByOwner.get(owner);
+		if (derived === undefined) {
+			derived = await derivedPathsOf(file, recordsBySection, mediaRoot);
+			derivedByOwner.set(owner, derived);
+		}
+		if (!derived.has(absoluteFromRelative(file.path, mediaRoot))) {
+			refuseAfterOntology(
+				`media path ${JSON.stringify(file.path)} is not a path the media grammar derives for its record ${owner}`,
+				{ path: file.path.slice(0, 200), owner },
+			);
+		}
+	}
+}
+
+/** The derived media paths of one archived record (its own columns as the snapshot). */
+async function derivedPathsOf(
+	file: { section_tipo: string; section_id: number },
+	recordsBySection: RecordsBySection,
+	mediaRoot: string | undefined,
+): Promise<Set<string>> {
+	const line = recordsBySection
+		.get(file.section_tipo)
+		?.find((candidate) => candidate.section_id === file.section_id);
+	const snapshot = line === undefined ? {} : snapshotOf(line.columns);
+	const outcome = await deriveSectionMediaPaths(
+		file.section_tipo,
+		file.section_id,
+		bagOf(snapshot.media) as Record<string, unknown[]>,
+		{ mediaRoot, snapshot },
+	);
+	if (outcome.errors.length > 0) {
+		refuseAfterOntology(
+			`the media of ${file.section_tipo}/${String(file.section_id)} cannot be derived: ${outcome.errors.join('; ')}`,
+			{ section_tipo: file.section_tipo, section_id: file.section_id },
+		);
+	}
+	return new Set(outcome.files);
+}
+
+/** A refusal after the ontology commit: no record and no media file was written. */
+function refuseAfterOntology(message: string, coordinates: Record<string, string | number>): never {
+	throw new DedaloError('archive.refused', {
+		message: `archive restore REFUSED: ${message}. No record and no media file was written (the ontology subtree, inert without records, was committed and is re-runnable).`,
+		coordinates,
+	});
 }
 
 function planMedia(
@@ -809,6 +942,8 @@ export async function restoreArchive(options: RestoreOptions): Promise<RestoreOu
 	const recordsBySection = readAllRecords(archiveDir, manifest);
 
 	// ── plan (nothing written yet) ──
+	refuseUnnamedSecuritySections(manifest, options);
+	refuseUnownedMediaClaims(manifest, recordsBySection);
 	const ontologyPlan = await planOntology(ontology.subtree, options.onOntologyConflict);
 	const locators = await planLocators(recordsBySection);
 	refuseDangling(locators.dangling, options.allowExternal);
@@ -845,6 +980,7 @@ export async function restoreArchive(options: RestoreOptions): Promise<RestoreOu
 	// without their definitions, cannot occur.
 	outcome.ontology = await writeOntology(ontologyPlan, options.onOntologyConflict);
 	await clearOntologyDerivedCaches();
+	await refuseUnderivedMediaPaths(manifest, recordsBySection, options.mediaRoot);
 	const timestamp = dbTimestamp();
 	await withTransaction(async () => {
 		for (const section of manifest.sections) {

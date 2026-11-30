@@ -161,8 +161,15 @@ async function expectRefused(run: () => Promise<unknown>, code: string): Promise
 	expect(isDedaloError(caught) ? caught.code : String(caught)).toBe(code);
 }
 
+// The users section is a SECURITY section: restored only when named (RCX-185, U0).
 const restore = (archiveDir: string, onExistingRecord: 'refuse' | 'overwrite' = 'refuse') =>
-	restoreArchive({ archiveDir, userId: -1, mediaRoot, onExistingRecord });
+	restoreArchive({
+		archiveDir,
+		userId: -1,
+		mediaRoot,
+		onExistingRecord,
+		securitySections: [USERS],
+	});
 
 // U1/U3 birth subject, U2/U3 overwrite subject — archived under their own names.
 let birthId = 0;
@@ -178,6 +185,8 @@ let swapA = 0;
 let swapB = 0;
 let swapNameA = '';
 let swapNameB = '';
+// U0 subject: a users row restored without the operator naming the section.
+let securityId = 0;
 // U6 subjects: archive A overwrites raceIds[0..1], archive B raceIds[2..3].
 const raceIds: number[] = [];
 
@@ -244,6 +253,7 @@ beforeAll(async () => {
 	swapNameB = newUsername('swapB');
 	swapB = await scratchUser(swapNameB);
 	for (let i = 0; i < 4; i += 1) raceIds.push(await scratchUser(newUsername(`race${i}`)));
+	securityId = await scratchUser(newUsername('security'));
 	await extractArchive({ sectionTipos: [USERS], outDir: FULL, mediaRoot });
 }, 60_000);
 
@@ -264,6 +274,23 @@ afterAll(async () => {
 });
 
 describe('the archive restore asks the save chokepoint’s users-row rules', () => {
+	test('U0 an archive carrying the users section is refused unless the operator NAMES it (RCX-185), nothing written', async () => {
+		const archive = trimmedArchive([securityId]);
+		await deleteUser(securityId);
+		for (const securitySections of [undefined, [], ['dd234']]) {
+			await expectRefused(
+				() => restoreArchive({ archiveDir: archive, userId: -1, mediaRoot, securitySections }),
+				'archive.refused',
+			);
+			expect(await storedString(securityId)).toBeNull();
+			expect(await tmRows(securityId)).toBe(0);
+		}
+		// control: named, the same archive lands.
+		const outcome = await restore(archive);
+		expect(outcome.records.inserted).toBe(1);
+		expect(await storedString(securityId)).not.toBeNull();
+	}, 60_000);
+
 	test('U1 a restored birth onto a taken username is refused, nothing written', async () => {
 		const archive = trimmedArchive([birthId]);
 		await deleteUser(birthId);

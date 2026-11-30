@@ -14,12 +14,16 @@
  *                                    [--on-existing-record refuse|overwrite]
  *                                    [--on-ontology-conflict refuse|overwrite]
  *                                    [--on-existing-media refuse|overwrite]
+ *                                    [--security-sections dd128,dd234]
  *
  * `extract` reads the database and writes ONLY under `--out` (which must not
  * exist). `verify` touches nothing. `restore` refuses — with nothing written —
  * on any digest mismatch, on a locator that resolves neither to an archived
  * record nor to a record this database holds, on a record or ontology node that
- * already exists here, unless the matching flag says otherwise. The archive is a
+ * already exists here, unless the matching flag says otherwise; on a media path
+ * that is not one its own record's media grammar derives (the marker store, the
+ * rule files, another record's path); and on a users / profiles section the
+ * operator did not name with --security-sections. The archive is a
  * DIRECTORY: tar it yourself for transport (`tar -C <out>/.. -cf x.tar <name>`).
  *
  * The user id on `restore` is the actor stamped on the one whole-record audit
@@ -44,7 +48,7 @@ function choice(flag: string): 'refuse' | 'overwrite' | undefined {
 function usage(reason?: string): never {
 	if (reason !== undefined) console.error(`archive: ${reason}`);
 	console.error(
-		'usage: bun scripts/archive.ts extract --sections <a,b> --out <dir> | verify --archive <dir> | restore --archive <dir> --user-id <n> [--allow-external] [--on-existing-record …] [--on-ontology-conflict …] [--on-existing-media …]',
+		'usage: bun scripts/archive.ts extract --sections <a,b> --out <dir> | verify --archive <dir> | restore --archive <dir> --user-id <n> [--allow-external] [--on-existing-record …] [--on-ontology-conflict …] [--on-existing-media …] [--security-sections dd128,dd234]',
 	);
 	process.exit(2);
 }
@@ -89,6 +93,10 @@ try {
 				onExistingRecord: choice('--on-existing-record'),
 				onOntologyConflict: choice('--on-ontology-conflict'),
 				onExistingMedia: choice('--on-existing-media'),
+				securitySections: (argValue('--security-sections') ?? '')
+					.split(',')
+					.map((s) => s.trim())
+					.filter((s) => s !== ''),
 			});
 			console.log(JSON.stringify({ ...outcome, manifest: undefined }, null, 2));
 			break;

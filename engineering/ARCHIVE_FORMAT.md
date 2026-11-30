@@ -120,6 +120,18 @@ Everything checkable is checked BEFORE a write, and a refusal names what it foun
    was in the source. Archive the target sections together and the question does not arise.
 5. **Media**: a target file that exists with the same bytes is skipped; with different bytes it is
    refused unless `--on-existing-media overwrite`.
+6. **Media ownership** (RCX-185 — a manifest is untrusted input, so is its media list): a
+   `media.files[].path` at the media root or through a dot segment (the `.publication/`
+   access-control marker store, `.htaccess`, the generated nginx rule files, the test-media
+   marker), or naming an owner `(section_tipo, section_id)` that is not an archived record, is
+   refused at plan time. Every remaining path must be one the engine's media grammar derives for
+   its owner (`deriveSectionMediaPaths` over the archived record's own media column, every quality
+   × extension + the posterframe, against the destination's ontology) — checked right after the
+   ontology commit (the grammar needs the nodes, which may arrive with the archive) and before any
+   row or file is written. No override.
+7. **Security sections**: an archived `dd128` (users) or `dd234` (profiles) section is refused unless
+   the operator names it (`--security-sections dd128,dd234`; `securitySections`) — an account or a
+   grant is never a side effect of moving records. No override beyond naming it.
 
 Then: the ontology subtree is written (one transaction, under the projection lock of every tld it
 writes — ordered against rebuild, teardown and the per-record and lifecycle doors). Under that lock,
