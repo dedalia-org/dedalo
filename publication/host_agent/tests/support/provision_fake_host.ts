@@ -484,7 +484,7 @@ export class FakeHost implements ProvisionIo {
    */
   fapolicydDeniesUnadmitted = false;
 
-  private fapolicydAdmits(bin: string): boolean {
+  protected fapolicydAdmits(bin: string): boolean {
     return [...this.fapolicydDaemon.loaded.values()].some(body =>
       body.split('\n').some(line => {
         const dir = /^allow perm=execute all : dir=(\/.*\/)$/.exec(line)?.[1];
