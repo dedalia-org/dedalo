@@ -501,15 +501,7 @@ export function getSession(rawToken: string): Session | null {
 	database
 		.query('UPDATE sessions SET last_seen = ? WHERE token_hash = ?')
 		.run(touchedAt, sha256Hex(rawToken));
-	let sqoSession: Record<string, unknown> = {};
-	if (row.sqo_session !== null && row.sqo_session !== '') {
-		try {
-			sqoSession = JSON.parse(row.sqo_session) as Record<string, unknown>;
-		} catch (error) {
-			// A corrupt map must not kill the session — report and start empty.
-			console.error('[session_store] corrupt sqo_session JSON dropped', error);
-		}
-	}
+	const sqoSession = parseSessionSqoMap(row.sqo_session);
 	return {
 		userId: row.user_id,
 		username: row.username,
@@ -531,6 +523,38 @@ export function getSession(rawToken: string): Session | null {
 				? Math.max(0, SESSION_ABSOLUTE_TTL_SECONDS - (touchedAt - row.created_at))
 				: null,
 	};
+}
+
+/**
+ * The most a session's stored navigation map may hold (RC deep RCX-135), in
+ * JSON characters, for EVERY section together. The SQO is a client value
+ * (passthrough keys, unbounded strings) and getSession parses the whole map on
+ * EVERY request of the session: an unbounded map let one reader park ~1 GB in its
+ * row and stall the shared event loop on each later request. A real navigation
+ * state (filters, order, a page of locators per section) is a few KiB.
+ */
+export const SESSION_SQO_MAX_CHARS = 1024 * 1024;
+
+/**
+ * A stored `sqo_session` column as a map: empty for none, for a corrupt blob
+ * (reported — it must not kill the session), and for one over the cap (a row
+ * written before the bound is dropped unparsed, never parsed per request).
+ */
+function parseSessionSqoMap(raw: string | null): Record<string, unknown> {
+	if (raw === null || raw === '') return {};
+	if (raw.length > SESSION_SQO_MAX_CHARS) {
+		console.warn(`[session_store] oversized sqo_session (${raw.length} chars) dropped unparsed`);
+		return {};
+	}
+	try {
+		const parsed = JSON.parse(raw) as unknown;
+		if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+			return parsed as Record<string, unknown>;
+		}
+	} catch (error) {
+		console.error('[session_store] corrupt sqo_session JSON dropped', error);
+	}
+	return {};
 }
 
 /**
@@ -612,23 +636,24 @@ function rewriteSessionSqo(session: Session, apply: (map: Record<string, unknown
 			return;
 		}
 
-		let stored: Record<string, unknown> = {};
-		if (row.sqo_session !== null && row.sqo_session !== '') {
-			try {
-				const parsed = JSON.parse(row.sqo_session) as unknown;
-				if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
-					stored = parsed as Record<string, unknown>;
-				}
-			} catch (error) {
-				// Same policy as getSession: a corrupt blob is dropped, not fatal.
-				console.error('[session_store] corrupt sqo_session JSON dropped', error);
-			}
-		}
+		const stored = parseSessionSqoMap(row.sqo_session);
 
+		const before = JSON.stringify(stored);
 		apply(stored);
+		const serialized = JSON.stringify(stored);
+		// THE SIZE BOUND (RC deep RCX-135), at the one writer: a map that grew past
+		// the cap is not stored — this request's navigation is simply not
+		// remembered. A shrink (dropSessionSqo) always lands.
+		if (serialized.length > before.length && serialized.length > SESSION_SQO_MAX_CHARS) {
+			console.warn(
+				`[session_store] navigation SQO not stored: the session's map would be ${serialized.length} chars (cap ${SESSION_SQO_MAX_CHARS})`,
+			);
+			outcome.merged = JSON.parse(before) as Record<string, unknown>;
+			return;
+		}
 		database
 			.query('UPDATE sessions SET sqo_session = ? WHERE token_hash = ?')
-			.run(JSON.stringify(stored), tokenHash);
+			.run(serialized, tokenHash);
 		outcome.merged = stored;
 	});
 	merge.immediate();

@@ -1,0 +1,134 @@
+/**
+ * A SESSION'S NAVIGATION MAP IS BOUNDED (RC deep audit RCX-135).
+ *
+ * A list read stores the caller's SQO on the session (passthrough keys and
+ * unbounded strings included), and getSession parses the whole map on EVERY
+ * later request of that session. Any reader could park ~1 GB there and stall
+ * the shared event loop per request. The bound lives at the ONE writer
+ * (rewriteSessionSqo) and the ONE parser (getSession): a map past
+ * SESSION_SQO_MAX_CHARS is not stored, and a row already past it is dropped
+ * unparsed.
+ *
+ * Driven through the real list read (dispatchRqo, dd_core_api read, the
+ * session-save path) and at the store door itself.
+ */
+
+import { Database } from 'bun:sqlite';
+import { afterAll, describe, expect, test } from 'bun:test';
+import { dispatchRqo } from '../../src/core/api/dispatch.ts';
+import type { ApiRequestContext } from '../../src/core/api/handler_context.ts';
+import type { Rqo } from '../../src/core/concepts/rqo.ts';
+import { resolvePrincipal } from '../../src/core/security/permissions.ts';
+import {
+	createSession,
+	destroySession,
+	getSession,
+	SESSION_DB_PATH,
+	SESSION_SQO_MAX_CHARS,
+	setSessionSqo,
+} from '../../src/core/security/session_store.ts';
+import { registerSessionCleanup } from '../helpers/session_cleanup.ts';
+
+registerSessionCleanup();
+
+const SECTION = 'test3';
+const OVERSIZED = 'x'.repeat(SESSION_SQO_MAX_CHARS + 1);
+const tokens: string[] = [];
+
+function freshSession(): string {
+	const token = createSession(-1, 'root', true);
+	tokens.push(token);
+	return token;
+}
+
+async function quietly<T>(run: () => Promise<T>): Promise<T> {
+	const warn = console.warn;
+	console.warn = () => {};
+	try {
+		return await run();
+	} finally {
+		console.warn = warn;
+	}
+}
+
+afterAll(() => {
+	for (const token of tokens) destroySession(token);
+});
+
+describe('the store door', () => {
+	test('an entry that would push the map past the cap is not stored; a normal one is', async () => {
+		const token = freshSession();
+		const session = getSession(token);
+		if (session === null) throw new Error('no session');
+		setSessionSqo(session, 'zz_small', { section_tipo: [SECTION], limit: 10 });
+		await quietly(async () =>
+			setSessionSqo(session, 'zz_big', { section_tipo: [SECTION], junk: OVERSIZED }),
+		);
+		const stored = getSession(token)?.sqoSession ?? {};
+		expect(Object.keys(stored)).toEqual(['zz_small']);
+		expect(session.sqoSession?.zz_big).toBeUndefined();
+	});
+
+	test('a row already past the cap (written before the bound) is dropped unparsed', async () => {
+		const token = freshSession();
+		const db = new Database(SESSION_DB_PATH);
+		try {
+			db.query('UPDATE sessions SET sqo_session = ? WHERE token_hash = ?').run(
+				JSON.stringify({ zz_old: { junk: OVERSIZED } }),
+				new Bun.CryptoHasher('sha256').update(token).digest('hex'),
+			);
+		} finally {
+			db.close();
+		}
+		const session = await quietly(async () => getSession(token));
+		expect(session).not.toBe(null);
+		expect(session?.sqoSession ?? {}).toEqual({});
+	});
+});
+
+describe('through the real list read', () => {
+	test('a list read carrying a huge passthrough key stores nothing for that section', async () => {
+		const token = freshSession();
+		const session = getSession(token);
+		const principal = await resolvePrincipal(-1);
+		const context = {
+			requestId: 'session_sqo_bound',
+			clientIp: '127.0.0.1',
+			session,
+			sessionToken: token,
+			csrfCandidate: session?.csrfToken ?? null,
+			principal,
+		} as unknown as ApiRequestContext;
+		const listRead = (junk: string) =>
+			quietly(() =>
+				dispatchRqo(
+					{
+						action: 'read',
+						dd_api: 'dd_core_api',
+						prevent_lock: true,
+						source: {
+							typo: 'source',
+							type: 'section',
+							action: 'search',
+							model: 'section',
+							tipo: SECTION,
+							section_tipo: SECTION,
+							mode: 'list',
+						},
+						sqo: { section_tipo: [SECTION], limit: 1, offset: 0, junk },
+					} as unknown as Rqo,
+					context,
+				),
+			);
+		// CONTROL (non-vacuity): a normal list read IS stored on the session.
+		await listRead('small');
+		expect((getSession(token)?.sqoSession?.[SECTION] as { junk?: string } | undefined)?.junk).toBe(
+			'small',
+		);
+		// The oversized one is refused at the writer: the stored entry is still the control's.
+		await listRead(OVERSIZED);
+		expect((getSession(token)?.sqoSession?.[SECTION] as { junk?: string } | undefined)?.junk).toBe(
+			'small',
+		);
+	}, 60_000);
+});
