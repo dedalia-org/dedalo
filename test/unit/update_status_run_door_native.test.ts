@@ -122,12 +122,28 @@ describe('RCX-302: update_run readiness = the run door', () => {
 		});
 	});
 
-	test('an unlistable runs root is blocked, never unknown (the door cannot prove idle there)', async () => {
-		if (process.getuid?.() === 0) return; // root reads through mode 000
-		const root = scratch();
-		chmodSync(root, 0o000);
+	test('an unlistable runs root is blocked, never unknown — and the door refuses there too (a regular file: ENOTDIR, root included)', async () => {
+		// A regular file where the runs directory should be: readdir fails with
+		// ENOTDIR for EVERY uid (mode 000 does not stop root), so the leg runs
+		// on any host — never a silent early return.
+		const root = join(scratch(), 'runs');
+		writeFileSync(root, 'not a directory');
 		const line = await updateRunCheck(root);
 		expect(line.state).toBe('blocked');
+		// …and the door agrees: it refuses (any refusal but the probe plan's own).
+		let refused: unknown = null;
+		try {
+			await startPlannedRun(
+				{ ok: false, refusal: 'probe_plan', detail: 'probe' } as never,
+				{ root } as unknown as RunEffects,
+			);
+		} catch (error) {
+			refused = error;
+		}
+		expect(refused).not.toBeNull();
+		expect((refused as { coordinates?: { rule?: string } }).coordinates?.rule).not.toBe(
+			'probe_plan',
+		);
 	});
 
 	test('consumerStatus carries the line and is not ready while it is blocked', async () => {
