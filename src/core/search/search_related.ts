@@ -873,6 +873,33 @@ export async function findInverseReferenceLocators(
 }
 
 /**
+ * COUNT the breakdown rows {@link findInverseReferenceLocators} would return
+ * (one per referencing LOCATOR, not per owner — countInverseReferences counts
+ * owners). The total a bounded breakdown read carries (RCX-045: the
+ * component_inverse edit emission) so a clamped page still says how many exist.
+ */
+export async function countInverseReferenceLocators(
+	locators: RelatedLocatorFilter[],
+	options: { sectionTipos?: string[] | 'all' } = {},
+): Promise<number> {
+	if (locators.length === 0) {
+		throw new DedaloError('search.invalid_sqo', {
+			message: 'search_related: filter_by_locators is required',
+			publicMessage: 'A related search needs filter_by_locators',
+		});
+	}
+	const tables = await getRelationTables();
+	await requireRelationIndex(tables);
+	const query = await breakdownQuery(locators, options, tables);
+	if (query === null) return 0;
+	const rows = (await sql.unsafe(
+		`SELECT count(*)::bigint AS n FROM (${query.sql}) AS breakdown`,
+		query.params,
+	)) as { n: number | string }[];
+	return Number(rows[0]?.n ?? 0);
+}
+
+/**
  * The breakdown's ORDER BY — one definition for the windowed read and the
  * scoped tail (findInverseReferenceLocatorsPast).
  *

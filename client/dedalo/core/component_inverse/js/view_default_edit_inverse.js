@@ -140,6 +140,18 @@ const get_content_data = function(self) {
 			content_data[i] = content_value_node
 		}
 
+		// clamped emission (RCX-045): the server sends at most its ceiling of
+		// backlinks plus `entries_total`; say how many exist (the Relations
+		// panel pages through all of them)
+		if (data.entries_total > entries.length) {
+			ui.create_dom_element({
+				element_type	: 'div',
+				class_name		: 'content_value inverse_total',
+				text_node		: (get_label.total || 'Total') + ': ' + data.entries_total,
+				parent			: content_data
+			})
+		}
+
 
 	return content_data
 }//end get_content_data

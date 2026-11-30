@@ -27,7 +27,11 @@
  */
 
 import { buildDataItem } from '../../resolve/component_data.ts';
-import { findInverseReferenceLocators } from '../../search/search_related.ts';
+import {
+	countInverseReferenceLocators,
+	findInverseReferenceLocators,
+	type InverseReferenceLocatorHit,
+} from '../../search/search_related.ts';
 import type { Principal } from '../../security/permissions.ts';
 import { currentPrincipal } from '../../security/request_context.ts';
 import type { ComponentEmitHook, EmitHookContext } from '../emit_hooks.ts';
@@ -58,15 +62,32 @@ export async function resolveInverseEntries(
 	scope?: { principal: Principal | undefined },
 ): Promise<InverseEntry[]> {
 	if (!sectionId) return [];
-	const found = await findInverseReferenceLocators(
+	return await scopedEntries(await scanBacklinks(sectionTipo, sectionId, undefined), scope);
+}
+
+/** The referencing locators of one record, section_id order; `limit` = the first N only. */
+async function scanBacklinks(
+	sectionTipo: string,
+	sectionId: number,
+	limit: number | undefined,
+): Promise<InverseReferenceLocatorHit[]> {
+	return await findInverseReferenceLocators(
 		[{ section_tipo: sectionTipo, section_id: sectionId }],
-		{ order: 'section_id' },
+		limit === undefined ? { order: 'section_id' } : { order: 'section_id', limit },
 	);
-	// AUTHZ-05 — a user-facing door: the backlinks go back to the requesting
-	// user, so only owners that user may read survive (section read grant +
-	// projects boundary, input order kept). Unscoped, the list read would name
-	// records the caller cannot open. Outside a request (no principal: a system
-	// walk) it stays unscoped, as related_sections.ts does.
+}
+
+/**
+ * AUTHZ-05 — a user-facing door: the backlinks go back to the requesting
+ * user, so only owners that user may read survive (section read grant +
+ * projects boundary, input order kept). Unscoped, the list read would name
+ * records the caller cannot open. Outside a request (no principal: a system
+ * walk) it stays unscoped, as related_sections.ts does.
+ */
+async function scopedEntries(
+	found: InverseReferenceLocatorHit[],
+	scope: { principal: Principal | undefined } | undefined,
+): Promise<InverseEntry[]> {
 	const principal = scope?.principal ?? currentPrincipal();
 	const hits =
 		principal === undefined
@@ -82,10 +103,35 @@ export async function resolveInverseEntries(
 	}));
 }
 
+/**
+ * The most backlinks ONE read emits (RCX-045). dd1596 sits on every real
+ * section's info block: a record every other record points at (a project, a
+ * thesaurus term, a mint) loaded the whole install's locators into one edit
+ * response. Past the ceiling the item carries `entries_total` (every
+ * referencing locator, never principal-scoped) and the client says so; the
+ * paginated Relations panel (get_relation_list) walks the rest.
+ */
+export const INVERSE_EMIT_CEILING = 500;
+
+/** The emitted page: the first ceiling's worth (scoped), and the full total when the scan was clamped (null = it was not). */
+export async function boundedInverseEntries(
+	sectionTipo: string,
+	sectionId: number,
+): Promise<{ entries: InverseEntry[]; total: number | null }> {
+	if (!sectionId) return { entries: [], total: null };
+	const found = await scanBacklinks(sectionTipo, sectionId, INVERSE_EMIT_CEILING + 1);
+	const clamped = found.length > INVERSE_EMIT_CEILING;
+	const entries = await scopedEntries(found.slice(0, INVERSE_EMIT_CEILING), undefined);
+	const total = clamped
+		? await countInverseReferenceLocators([{ section_tipo: sectionTipo, section_id: sectionId }])
+		: null;
+	return { entries, total };
+}
+
 export const inverseEmitHook: ComponentEmitHook = {
 	async emitItem(context: EmitHookContext): Promise<void> {
 		const { ddo, row, ddoMode, callerTipo, emission } = context;
-		const entries = await resolveInverseEntries(row.section_tipo, row.section_id);
+		const { entries, total } = await boundedInverseEntries(row.section_tipo, row.section_id);
 		const item = buildDataItem(
 			ddo.tipo,
 			row.section_tipo,
@@ -94,6 +140,7 @@ export const inverseEmitHook: ComponentEmitHook = {
 			'lg-nolan',
 			entries,
 		);
+		if (total !== null) item.entries_total = total;
 		item.row_section_id = row.section_id;
 		item.parent_tipo = callerTipo;
 		emission.items.push(item);
