@@ -508,32 +508,106 @@ describe('the writable-roots refusal is WIRED into startServer, before any liste
  * DEDALO_MEDIA_PROCESSES_DIR=/var/lib/dedalo/processes or
  * DEDALO_DIFFUSION_FILES_ROOT=/var/www/published (the catalog's own examples)
  * passed the boot and failed with EROFS at the first media job / publication.
- * Two legs: every census entry is judged or exempted WITH a reason (a new
- * writer cannot be forgotten), and an entry's configured path outside the
- * unit's roots refuses the boot (the outcome, in-process: the census reads env live).
+ * Two legs: every keyed census entry aimed outside the roots is REFUSED by the
+ * boot check (or is exempt WITH a reason and passes) — measured by asking the
+ * check, floored; and three named keys refuse naming themselves (in-process: the
+ * census reads env live). That the census lists every path the engine writes is
+ * the census's own gate (runtime_paths_census_tripwire), not this one.
  */
 describe('RCX-186: the writable-roots check judges the whole runtime-path census', () => {
-	const judgedPath = (entry: (typeof RUNTIME_PATH_CENSUS)[number]): string | null => {
-		const check = entry.bootCheck;
-		if (typeof check === 'object' && 'exempt' in check) return null;
-		const raw = typeof check === 'object' ? check.path() : entry.resolve();
-		if (raw === null || raw.trim() === '') return null;
-		return check === 'directory' ? resolve(raw, '..') : resolve(raw);
+	/** A manifest whose roots are every judged path EXCEPT those under `planted` (W8b #7). */
+	const manifestSparing = (planted: string, name: string): string => {
+		const manifestFile = join(SCRATCH, `w8b7_${name}.json`);
+		writeFileSync(
+			manifestFile,
+			JSON.stringify({
+				format: 1,
+				instance: 'zzisb',
+				stamp: 'abcdef0123456789',
+				read_write_paths: configuredWritablePaths()
+					.map(({ path }) => path)
+					.filter((path) => !path.startsWith(planted)),
+				refresh: 'x',
+				planned: {},
+			}),
+		);
+		return manifestFile;
 	};
 
-	test('every census entry is either judged by the boot check or exempted with a reason', () => {
-		const judged = new Set(configuredWritablePaths().map(({ path }) => path));
-		const forgotten: string[] = [];
+	/** The path the census entry answers right now (its write side when it has one). */
+	const entryPath = (entry: (typeof RUNTIME_PATH_CENSUS)[number]): string | null => {
+		const check = entry.bootCheck;
+		if (typeof check === 'object' && 'path' in check) return check.path();
+		return entry.resolve();
+	};
+
+	/**
+	 * THE OUTCOME (W8b #7 — the leg once re-derived the check's own loop and
+	 * compared the census with itself, green by construction, with no floor). Each
+	 * keyed census entry's key is aimed OUTSIDE every root and the BOOT CHECK is
+	 * asked: the keys it refuses are what it judges, measured — never re-derived.
+	 * A judged entry must refuse naming its key; an exempt one must not. A key the
+	 * plant cannot move in this process (a constant read at import, or the test
+	 * seam outranking it) is reported, and its current path must be among the
+	 * judged paths (the only measurement left for it).
+	 */
+	test('every keyed census entry aimed outside the roots is refused by the boot check — or exempt, and passes', () => {
+		const refusedKeys: string[] = [];
+		const exemptPassed: string[] = [];
+		const unmovable: string[] = [];
+		const wrong: string[] = [];
 		for (const entry of RUNTIME_PATH_CENSUS) {
+			const key = entry.envKey;
+			if (key === null) continue;
 			const check = entry.bootCheck;
-			if (typeof check === 'object' && 'exempt' in check) {
-				expect(check.exempt.length, `${entry.id}: exemption reason`).toBeGreaterThan(20);
-				continue;
+			const exempt = typeof check === 'object' && 'exempt' in check;
+			if (exempt) expect(check.exempt.length, `${entry.id}: exemption reason`).toBeGreaterThan(20);
+			const planted = `/zz_w8b7_${entry.id}`;
+			const previous = process.env[key];
+			try {
+				process.env[key] = `${planted}/target`;
+				const moved = (entryPath(entry) ?? '').startsWith(planted);
+				if (!moved) {
+					unmovable.push(entry.id);
+					const current = entryPath(entry);
+					const judged = configuredWritablePaths().map(({ path }) => path);
+					if (!exempt && current !== null && current.trim() !== '') {
+						const want = check === 'directory' ? resolve(current, '..') : resolve(current);
+						if (!judged.includes(want))
+							wrong.push(`${entry.id}: unmovable and NOT judged (${want})`);
+					}
+					continue;
+				}
+				const refusal = writableRootsRefusal(manifestSparing(planted, entry.id));
+				const named = refusal?.includes(key) === true && refusal.includes(planted);
+				if (exempt) {
+					if (refusal === null) exemptPassed.push(key);
+					else wrong.push(`${entry.id}: EXEMPT but the boot refused it`);
+				} else if (named) refusedKeys.push(key);
+				else wrong.push(`${entry.id}: ${key}=${planted}/target passed the boot`);
+			} finally {
+				if (previous === undefined) delete process.env[key];
+				else process.env[key] = previous;
 			}
-			const path = judgedPath(entry);
-			if (path !== null && !judged.has(path)) forgotten.push(`${entry.id} ${path}`);
 		}
-		expect(forgotten, 'census writers the boot check does not judge').toEqual([]);
+		expect(wrong, 'census entries the boot check misjudges').toEqual([]);
+		// THE FLOOR: the measurement must have measured. Today 16 keys are refused
+		// under the suite seam (MEDIA_PATH is outranked by DEDALO_TEST_MEDIA_ROOT,
+		// DEDALO_PRIVATE_DIR is a constant read at import).
+		expect(refusedKeys.length, `refused: ${refusedKeys.join(', ')}`).toBeGreaterThanOrEqual(15);
+		for (const key of [
+			'DEDALO_MEDIA_PROCESSES_DIR',
+			'DEDALO_DIFFUSION_FILES_ROOT',
+			'DEDALO_EXPORT_ARTIFACTS_DIR',
+			'DEDALO_TS_STATE_PATH',
+			'SERVER_UNIX_SOCKET',
+			'DEDALO_BACKUP_DIR',
+		])
+			expect(refusedKeys, `${key} must be judged by the boot check`).toContain(key);
+		// THE PLANTED CONTROL: exempt entries exist and the same probe lets them pass —
+		// so a refusal above is the check judging, not the probe refusing everything.
+		expect(exemptPassed.length).toBeGreaterThan(0);
+		expect(unmovable.length, `unmovable: ${unmovable.join(', ')}`).toBeLessThanOrEqual(2);
 	});
 
 	test('the file-format publication root and the media process dir are census writers', () => {
