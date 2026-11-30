@@ -37,6 +37,7 @@ describe('the list', () => {
 			'https://example.org/api/v2/docs/scalar/style.css',
 			'https://example.org/api/v2/docs/scalar/standalone.js',
 			'https://example.org/api/v1/docu/ui/',
+			'https://example.org/api/v1/json/tables_info',
 		]);
 		for (const entry of urls) expect(entry.url).toBe(`https://example.org${entry.path}`);
 		expect(new Set(urls.map((entry) => entry.id)).size).toBe(urls.length);
@@ -84,10 +85,19 @@ describe('held to the v2 API itself', () => {
 		}
 	});
 
-	test("v1's page is the directory its release ships", () => {
-		expect(V1_PUBLIC_ENTRIES.map((entry) => entry.tail)).toEqual(['/docu/ui/']);
+	test("v1's page is the directory its release ships; its data call is the guide's, through the JSON door", () => {
+		expect(V1_PUBLIC_ENTRIES.map((entry) => entry.tail)).toEqual(['/docu/ui/', '/json/tables_info']);
 		expect(() =>
 			readFileSync(join(REPO, 'publication/server_api/v1/docu/ui/index.html')),
 		).not.toThrow();
+		// The call the v1 guide documents (docs/diffusion/publication_api/publication_api.md), its
+		// access code left out: the address carries no secret.
+		const call = V1_PUBLIC_ENTRIES.find((entry) => entry.id === 'v1.json');
+		expect(call?.kind).toBe('json');
+		expect(call?.tail).not.toContain('code=');
+		const guide = readFileSync(join(REPO, 'docs/diffusion/publication_api/publication_api.md'), 'utf8');
+		expect(guide).toContain(`/server_api/v1${call?.tail}?code=`);
+		// The JSON door the include routes it into (render/web_include.ts V1_JSON_ROUTE) is the release's.
+		expect(() => readFileSync(join(REPO, 'publication/server_api/v1/json/index.php'))).not.toThrow();
 	});
 });

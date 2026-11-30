@@ -138,6 +138,9 @@ function noAnswer(exit: number, ctx: ProbeContext): ProbeVerdict {
 	);
 }
 
+/** public_urls.ts V1_PUBLIC_ENTRIES' data call: its 404 is the routing's, not a missing API. */
+const V1_DATA_CALL_ID = 'v1.json';
+
 /** 404: nothing serves the address. A file a page loads has its own reading (the page itself answered). */
 function notFound(entry: PublicUrl, ctx: ProbeContext, pageOk: boolean): ProbeVerdict {
 	const status = 'HTTP 404';
@@ -146,6 +149,13 @@ function notFound(entry: PublicUrl, ctx: ProbeContext, pageOk: boolean): ProbeVe
 			status,
 			'the page answers but this file it loads does not, so the page opens blank',
 			'the API v2 release on this server lacks its documentation files: push API v2 again from the work system (Maintenance, Publication hosts, Push API releases)',
+		);
+	}
+	if (entry.id === V1_DATA_CALL_ID) {
+		return wrong(
+			status,
+			"the web server does not route API v1's data calls into its JSON door (json/index.php): the instance's web include lacks v1's routing rules",
+			`run init again: it renders the web include with them and reloads the web server (${ctx.rerun})`,
 		);
 	}
 	if (entry.api === 'v1') {

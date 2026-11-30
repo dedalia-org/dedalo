@@ -738,6 +738,7 @@
 	"publication_hosts": "Серверы публикации",
 	"publication_hosts_address": "Адрес",
 	"publication_hosts_api_url_v1_docs": "Документация API v1",
+	"publication_hosts_api_url_v1_json": "Запрос данных API v1 (список таблиц)",
 	"publication_hosts_api_url_v2_docs": "Документация API v2",
 	"publication_hosts_api_url_v2_health": "Состояние API v2",
 	"publication_hosts_api_url_v2_openapi": "Описание OpenAPI для API v2",

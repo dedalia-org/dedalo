@@ -738,6 +738,7 @@
 	"publication_hosts": "发布服务器",
 	"publication_hosts_address": "地址",
 	"publication_hosts_api_url_v1_docs": "API v1 文档",
+	"publication_hosts_api_url_v1_json": "API v1 数据调用（表列表）",
 	"publication_hosts_api_url_v2_docs": "API v2 文档",
 	"publication_hosts_api_url_v2_health": "API v2 运行状态",
 	"publication_hosts_api_url_v2_openapi": "API v2 的 OpenAPI 描述",

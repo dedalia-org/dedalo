@@ -1068,6 +1068,18 @@ Alias /dedalo/publication/server_api/v1 /home/museum.org/dedalo/publication_api/
         </If>
     </FilesMatch>
 </Directory>
+# The release's json/.htaccess, here (AllowOverride None: no .htaccess is read): <v1>/json/<call> → json/index.php?dedalo_get=<call>.
+<Directory /home/museum.org/dedalo/publication_api/v1/current/json>
+    RewriteEngine On
+    RewriteBase /dedalo/publication/server_api/v1/json/
+    RewriteCond %{REQUEST_FILENAME} !-d
+    RewriteCond %{REQUEST_FILENAME} !-f
+    RewriteRule ^(\w+)/?$ index.php?dedalo_get=$1 [QSA,L]
+</Directory>
+# The release's config_api/.htaccess, here: the configuration is never served.
+<Directory /home/museum.org/dedalo/publication_api/v1/current/config_api>
+    Require all denied
+</Directory>
 
 # Publication API v2, on 127.0.0.1:3100. The path passes unchanged: v2 runs with BASE_PATH=/dedalo/publication/server_api/v2.
 <Location /dedalo/publication/server_api/v2/>

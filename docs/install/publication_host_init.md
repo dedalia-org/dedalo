@@ -347,7 +347,11 @@ Next step: in the work system, open Maintenance, Publication hosts, find 'museum
 
 What is fetched: API v2's health answer, its documentation page, the OpenAPI description, the
 Swagger UI and Scalar pages **and every style sheet and script those two pages load**, and,
-when the host serves it, API v1's documentation page. They are the addresses the panel's
+when the host serves it, API v1's documentation page and one of its data calls,
+`…/server_api/v1/json/tables_info`. That call is fetched without the access code (an address
+never carries a secret): it answers the JSON `"Error. Empty user code"`, which proves the web
+server routes v1's calls; a `404` there means the v1 routing rules of the include are missing.
+They are the addresses the panel's
 documentation buttons open. An answer is right when its status is 200 **and** its content is
 of the right kind: a website that answers every unknown address with its own page gives 200
 for a script too, and the page then opens blank.

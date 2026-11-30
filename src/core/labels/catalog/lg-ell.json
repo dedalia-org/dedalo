@@ -738,6 +738,7 @@
 	"publication_hosts": "Διακομιστές δημοσίευσης",
 	"publication_hosts_address": "Διεύθυνση",
 	"publication_hosts_api_url_v1_docs": "Τεκμηρίωση του API v1",
+	"publication_hosts_api_url_v1_json": "Κλήση δεδομένων του API v1 (λίστα πινάκων)",
 	"publication_hosts_api_url_v2_docs": "Τεκμηρίωση του API v2",
 	"publication_hosts_api_url_v2_health": "Κατάσταση του API v2",
 	"publication_hosts_api_url_v2_openapi": "Περιγραφή OpenAPI του API v2",

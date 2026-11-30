@@ -204,7 +204,7 @@ describe("PANEL ⇄ INIT: the panel's documentation buttons open addresses init 
 				if (entry.v1_docs_url !== null) expect(fetched).toContain(entry.v1_docs_url);
 				// …and the last screen prints that very address.
 				expect(finalScreenLines(screen).join('\n')).toContain(`${entry.v2_docs_url}  (`);
-				expect(fetched).toHaveLength(apis === 'v2_only' ? 10 : 11);
+				expect(fetched).toHaveLength(apis === 'v2_only' ? 10 : 12);
 				// THE HOST CARD (publication_hosts widget): the paired host's row shows init's WHOLE
 				// list — the same addresses, in the order init fetched them, with init's ids.
 				const card = publicApiPanelOf(publicationApiDocs(registry, [stored]), stored.name);

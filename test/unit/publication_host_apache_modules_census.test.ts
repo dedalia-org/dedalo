@@ -7,7 +7,8 @@
  *     `<IfModule [!]mod_X.c>` names (they fail closed without it), plus `RewriteEngine` outside
  *     any wrapper (rewrite);
  *   - the provisioner's web include (render/web_include.ts): `ProxyPass` to `http://` → proxy,
- *     proxy_http; the `proxy:unix:…|fcgi://` handler → proxy, proxy_fcgi; and the TLS vhost it is
+ *     proxy_http; the `proxy:unix:…|fcgi://` handler → proxy, proxy_fcgi; the v1 release's json
+ *     router (`RewriteEngine On`, unwrapped: the include reads no `.htaccess`) → rewrite; and the TLS vhost it is
  *     referenced from (init inserts the reference into the site's `:443` vhost) → ssl.
  * The include's `<IfModule php_module>` guards are the opposite (mod_php switched OFF) and are not
  * requirements. A module either text grows is red here until APACHE_MODULES names it; a module
@@ -61,6 +62,7 @@ function includeNeeds(text: string): string[] {
 		needs.push('proxy', 'proxy_http');
 	if (lines.some((line) => /^SetHandler\s+"proxy:unix:[^|]+\|fcgi:\/\//.test(line)))
 		needs.push('proxy', 'proxy_fcgi');
+	if (lines.some((line) => line === 'RewriteEngine On')) needs.push('rewrite');
 	return needs;
 }
 
@@ -71,11 +73,12 @@ describe('APACHE_MODULES is exactly what the publication host Apache texts need'
 		expect(RULES.split('\n').some((line) => line.trim().startsWith('RewriteEngine On'))).toBe(true);
 	});
 
-	test('the web include: proxy, proxy_http, proxy_fcgi; its php IfModule guards are not requirements', () => {
+	test('the web include: proxy, proxy_http, proxy_fcgi, rewrite; its php IfModule guards are not requirements', () => {
 		expect([...new Set(includeNeeds(INCLUDE))].sort()).toEqual([
 			'proxy',
 			'proxy_fcgi',
 			'proxy_http',
+			'rewrite',
 		]);
 		// Floor: the include was rendered (an empty text has no IfModule either).
 		expect(INCLUDE.split('\n').length).toBeGreaterThan(5);

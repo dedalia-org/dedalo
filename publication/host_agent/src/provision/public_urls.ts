@@ -13,7 +13,12 @@
  * WHAT IS LISTED. For API v2: its health answer, the documentation page, both OpenAPI readers
  * (Swagger UI, Scalar) AND every file those two pages load — a documentation page that answers
  * 200 while its script answers 404 renders blank (measured, 2026-11-28) — and the OpenAPI
- * description. For API v1, when the host serves it: its documentation page.
+ * description. For API v1, when the host serves it: its documentation page AND one documented data
+ * call, `<v1>/json/tables_info` — the address the v1 guide gives. Without its access code it answers
+ * the JSON `"Error. Empty user code"`, which is enough: the answer proves the web server routes the
+ * call into v1's JSON door (render/web_include.ts V1_JSON_ROUTE), and the access code — a secret —
+ * is never put in an address nor printed. A last screen that fetched only the documentation page
+ * said "all answer" while every v1 data call was a 404 (C6 campaign, 2026-11-30).
  *
  * PURE, ZERO-DEPENDENCY.
  */
@@ -103,9 +108,18 @@ export const V2_PUBLIC_ENTRIES: readonly Entry[] = Object.freeze([
 	},
 ] as const);
 
-/** API v1's entry: its documentation page (the directory the v1 release ships as `docu/ui/`). */
+/**
+ * API v1's entries: its documentation page (the directory the v1 release ships as `docu/ui/`) and
+ * one documented data call, without the access code (see the header).
+ */
 export const V1_PUBLIC_ENTRIES: readonly Entry[] = Object.freeze([
 	{ id: 'v1.docs', what: 'API v1, the documentation page', tail: '/docu/ui/', kind: 'html' },
+	{
+		id: 'v1.json',
+		what: 'API v1, a data call (the list of tables; without the access code it answers "Empty user code")',
+		tail: '/json/tables_info',
+		kind: 'json',
+	},
 ] as const);
 
 /** The ids the panel's two documentation buttons open. */

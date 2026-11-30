@@ -738,6 +738,7 @@
 	"publication_hosts": "公開サーバー",
 	"publication_hosts_address": "アドレス",
 	"publication_hosts_api_url_v1_docs": "API v1 のドキュメント",
+	"publication_hosts_api_url_v1_json": "API v1 のデータ呼び出し（テーブル一覧）",
 	"publication_hosts_api_url_v2_docs": "API v2 のドキュメント",
 	"publication_hosts_api_url_v2_health": "API v2 の状態",
 	"publication_hosts_api_url_v2_openapi": "API v2 の OpenAPI 記述",

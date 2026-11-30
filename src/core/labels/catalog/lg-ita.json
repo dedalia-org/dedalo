@@ -738,6 +738,7 @@
 	"publication_hosts": "Server di pubblicazione",
 	"publication_hosts_address": "Indirizzo",
 	"publication_hosts_api_url_v1_docs": "Documentazione dell'API v1",
+	"publication_hosts_api_url_v1_json": "Chiamata dati dell'API v1 (elenco delle tabelle)",
 	"publication_hosts_api_url_v2_docs": "Documentazione dell'API v2",
 	"publication_hosts_api_url_v2_health": "Stato dell'API v2",
 	"publication_hosts_api_url_v2_openapi": "Descrizione OpenAPI dell'API v2",

@@ -738,6 +738,7 @@
 	"publication_hosts": "Argitalpen-zerbitzariak",
 	"publication_hosts_address": "Helbidea",
 	"publication_hosts_api_url_v1_docs": "API v1-en dokumentazioa",
+	"publication_hosts_api_url_v1_json": "API v1-en datu-deia (taulen zerrenda)",
 	"publication_hosts_api_url_v2_docs": "API v2-ren dokumentazioa",
 	"publication_hosts_api_url_v2_health": "API v2-ren egoera",
 	"publication_hosts_api_url_v2_openapi": "API v2-ren OpenAPI deskribapena",

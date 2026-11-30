@@ -738,6 +738,7 @@
 	"publication_hosts": "प्रकाशन सर्वर",
 	"publication_hosts_address": "पता",
 	"publication_hosts_api_url_v1_docs": "API v1 का दस्तावेज़ीकरण",
+	"publication_hosts_api_url_v1_json": "API v1 डेटा कॉल (तालिकाओं की सूची)",
 	"publication_hosts_api_url_v2_docs": "API v2 का दस्तावेज़ीकरण",
 	"publication_hosts_api_url_v2_health": "API v2 की स्थिति",
 	"publication_hosts_api_url_v2_openapi": "API v2 का OpenAPI विवरण",

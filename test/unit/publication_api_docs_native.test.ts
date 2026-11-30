@@ -121,7 +121,7 @@ describe('publicationApiDocs (pure)', () => {
 				: { v1: null, v2: DEFAULT_API_PATHS.v2, from: 'default' },
 		);
 		// Every entry also carries init's whole list (10 v2 addresses, +1 when v1 is served).
-		expect(docs.map((entry) => entry.urls.length)).toEqual([11, 10]);
+		expect(docs.map((entry) => entry.urls.length)).toEqual([12, 10]);
 		expect(docs[0]?.urls[0]).toEqual({
 			id: 'v2.health',
 			api: 'v2',

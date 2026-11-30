@@ -738,6 +738,7 @@
 	"publication_hosts": "Servidors de publicació",
 	"publication_hosts_address": "Adreça",
 	"publication_hosts_api_url_v1_docs": "Documentació de l'API v1",
+	"publication_hosts_api_url_v1_json": "Crida de dades de l'API v1 (llista de taules)",
 	"publication_hosts_api_url_v2_docs": "Documentació de l'API v2",
 	"publication_hosts_api_url_v2_health": "Estat de l'API v2",
 	"publication_hosts_api_url_v2_openapi": "Descripció OpenAPI de l'API v2",

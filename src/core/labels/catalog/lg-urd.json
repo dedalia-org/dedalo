@@ -738,6 +738,7 @@
 	"publication_hosts": "اشاعتی سرورز",
 	"publication_hosts_address": "پتا",
 	"publication_hosts_api_url_v1_docs": "API v1 کی دستاویزات",
+	"publication_hosts_api_url_v1_json": "API v1 ڈیٹا کال (جدولوں کی فہرست)",
 	"publication_hosts_api_url_v2_docs": "API v2 کی دستاویزات",
 	"publication_hosts_api_url_v2_health": "API v2 کی حالت",
 	"publication_hosts_api_url_v2_openapi": "API v2 کی OpenAPI تفصیل",

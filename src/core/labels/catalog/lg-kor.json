@@ -738,6 +738,7 @@
 	"publication_hosts": "게시 서버",
 	"publication_hosts_address": "주소",
 	"publication_hosts_api_url_v1_docs": "API v1 문서",
+	"publication_hosts_api_url_v1_json": "API v1 데이터 호출(테이블 목록)",
 	"publication_hosts_api_url_v2_docs": "API v2 문서",
 	"publication_hosts_api_url_v2_health": "API v2 상태",
 	"publication_hosts_api_url_v2_openapi": "API v2 OpenAPI 설명",

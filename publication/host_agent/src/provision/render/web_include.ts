@@ -39,6 +39,17 @@
  * a pure function of the declaration and never depends on a discovered module list. The same text
  * serves Debian and EL; the families differ only in the socket path (layout.ts fpmLayout).
  *
+ * THE v1 RELEASE'S OWN RULES ARE HERE, NOT IN ITS `.htaccess`. The v1 tree ships two per-directory
+ * files (publication/server_api/v1): `json/.htaccess`, the router that turns the documented
+ * `<v1>/json/<call>` into `json/index.php?dedalo_get=<call>`, and `config_api/.htaccess`, which
+ * refuses the configuration directory to every visitor. The include keeps `AllowOverride None` (a
+ * release, pushed by the agent, never reconfigures the web server), so neither file is read: the
+ * documented call answered 404 (measured, C6 campaign 2026-11-30, Ubuntu 24.04 and RHEL 10.2) while
+ * `json/index.php?dedalo_get=…` answered 200. Both rules are rendered from V1_JSON_ROUTE and
+ * V1_DENIED_DIRS, for Apache AND nginx (which never reads an `.htaccess` at all), and
+ * test/unit/publication_host_v1_routing_census.test.ts holds the two to the release's files: a new
+ * `.htaccess` in the v1 tree, or a changed rule, is red until it is translated here.
+ *
  * nginx. The v1 location is `^~` (no regex location of the site's can take it) with a nested
  * handler location for the same pattern; nginx has no optional include, so the
  * media rules are included through a one-character class glob that matches zero files until the
@@ -67,6 +78,31 @@ export function zeroMatchGlob(path: string): string {
 
 /** The v1 handler's file pattern — matches every name Debian's, Ubuntu's and EL's PHP handlers claim (a stemless `.php` included). */
 export const PHP_HANDLER_PATTERN = '\\.ph(?:ar|p|tml)$';
+
+/**
+ * The v1 release's `json/.htaccess` router, as data. Its pattern `^/?(\w+)+/?$` is respelled
+ * without the nested quantifier (`(\w+)+` captures the same one word and backtracks
+ * exponentially on a long word that fails to match): the same names, the same `$1`. A
+ * per-directory pattern never sees the leading `/`.
+ */
+export const V1_JSON_ROUTE = Object.freeze({
+  /** The release directory the router serves. */
+  dir: 'json',
+  /** The release's own pattern, verbatim (the census reads the `.htaccess` and compares). */
+  releasePattern: '^/?(\\w+)+/?$',
+  /** The same language, per directory, without the nested quantifier. */
+  pattern: '^(\\w+)/?$',
+  /** The entry and its query; QSA keeps the visitor's own query (the access code, `lang`…). */
+  target: 'index.php?dedalo_get=$1',
+});
+
+/** The v1 release directories its `.htaccess` refuses to every visitor (`Require all denied`). */
+export const V1_DENIED_DIRS: readonly string[] = Object.freeze(['config_api']);
+
+/** A path as a literal inside a PCRE (nginx location / rewrite). */
+function regexLiteral(path: string): string {
+  return path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
 
 function checked(field: string, pattern: RegExp, value: string): string {
   if (!pattern.test(value) || value.split('/').includes('..')) {
@@ -135,6 +171,20 @@ function apacheV1(v1: { root: string; current: string; path: string; listen: str
     '        </If>',
     '    </FilesMatch>',
     '</Directory>',
+    "# The release's json/.htaccess, here (AllowOverride None: no .htaccess is read): <v1>/json/<call> → json/index.php?dedalo_get=<call>.",
+    `<Directory ${v1.current}/${V1_JSON_ROUTE.dir}>`,
+    '    RewriteEngine On',
+    `    RewriteBase ${v1.path}/${V1_JSON_ROUTE.dir}/`,
+    '    RewriteCond %{REQUEST_FILENAME} !-d',
+    '    RewriteCond %{REQUEST_FILENAME} !-f',
+    `    RewriteRule ${V1_JSON_ROUTE.pattern} ${V1_JSON_ROUTE.target} [QSA,L]`,
+    '</Directory>',
+    ...V1_DENIED_DIRS.flatMap(dir => [
+      `# The release's ${dir}/.htaccess, here: the configuration is never served.`,
+      `<Directory ${v1.current}/${dir}>`,
+      '    Require all denied',
+      '</Directory>',
+    ]),
     '',
   ];
 }
@@ -144,6 +194,14 @@ function nginxV1(v1: { current: string; path: string; listen: string }): string[
     "# Publication API v1, in its OWN PHP-FPM pool (never the site's). ^~: no regex location of the site takes it.",
     `location ^~ ${v1.path}/ {`,
     `    alias ${v1.current}/;`,
+    "    # The release's json/.htaccess (nginx reads none): <v1>/json/<call> → json/index.php?dedalo_get=<call>, the query kept.",
+    `    rewrite ^${regexLiteral(v1.path)}/${V1_JSON_ROUTE.dir}/${V1_JSON_ROUTE.pattern.slice(1)} ${v1.path}/${V1_JSON_ROUTE.dir}/${V1_JSON_ROUTE.target} last;`,
+    ...V1_DENIED_DIRS.flatMap(dir => [
+      `    # The release's ${dir}/.htaccess: the configuration is never served.`,
+      `    location ^~ ${v1.path}/${dir}/ {`,
+      '        deny all;',
+      '    }',
+    ]),
     `    location ~ ${PHP_HANDLER_PATTERN} {`,
     '        include fastcgi_params;',
     '        fastcgi_param SCRIPT_FILENAME $request_filename;',

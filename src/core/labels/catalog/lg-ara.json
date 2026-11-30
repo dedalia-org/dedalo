@@ -738,6 +738,7 @@
 	"publication_hosts": "خوادم النشر",
 	"publication_hosts_address": "العنوان",
 	"publication_hosts_api_url_v1_docs": "توثيق API v1",
+	"publication_hosts_api_url_v1_json": "استدعاء بيانات API v1 (قائمة الجداول)",
 	"publication_hosts_api_url_v2_docs": "توثيق API v2",
 	"publication_hosts_api_url_v2_health": "حالة API v2",
 	"publication_hosts_api_url_v2_openapi": "وصف OpenAPI لـ API v2",

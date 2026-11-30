@@ -240,7 +240,7 @@ The panel's host row shows *Reachable* and *Pairing* green, and after **First us
 *Media rules*, *API v2* (and *API v1*) and *Public gate* rows. Under **Public API addresses** the
 same row lists every address init's last screen fetched, each one a link: the health answer, the
 documentation page, the OpenAPI description, the Swagger UI and Scalar pages with each file they
-load, and API v1's documentation page when the host serves v1. When no panel draft is paired to
+load, and API v1's documentation page and its `json/tables_info` call when the host serves v1. When no panel draft is paired to
 the host, the row says the paths are the defaults. The public URLs, on the site's own domain, are
 those; open them in a browser too:
 
