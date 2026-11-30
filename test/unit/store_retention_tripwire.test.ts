@@ -197,3 +197,81 @@ describe('store retention tripwire (audit 2026-08-26 P2-9)', () => {
 		expect(registered).toEqual(declared);
 	});
 });
+
+/**
+ * RCX-188 census (W8 review2 #2) — `sessionWallClockCutoff` (db_timestamp.ts)
+ * states that EVERY age-window predicate converts its bound instant there. The
+ * event tables stamp `"timestamp" timestamp without time zone DEFAULT now()`:
+ * session wall clock. A raw `"timestamp" < $1` bound to an ISO instant drops the
+ * `Z` and prunes hours early on a session west of UTC. So every comparison of a
+ * `timestamp` column against a placeholder (`$n` or `${…}`) under the engine
+ * corpus must route that placeholder through `sessionWallClockCutoff(`, or sit
+ * in the exemption list with the reason its bound is ALREADY session wall clock.
+ */
+const TIMESTAMP_COMPARISON =
+	/(?:"timestamp"|\btimestamp\b)\s*(?:<=|>=|<|>)\s*(\$\{\s*sessionWallClockCutoff\(|\$\{|\$\d+)/g;
+
+/** file → reason. SHRINK-ONLY; a stale entry (no raw site left) is red. */
+const WALL_CLOCK_BOUND_EXEMPT: Readonly<Record<string, string>> = {
+	'src/core/db/time_machine.ts':
+		'slotHasTimeMachineRowSince binds `dbTimestamp(since)::timestamp` — the SAME wall-clock string writer that stamps TM rows, so both sides are one clock; no instant is compared.',
+};
+
+/** Raw (unconverted) comparison sites in one source text. */
+function rawTimestampComparisons(text: string): number {
+	let raw = 0;
+	for (const line of text.split('\n')) {
+		if (COMMENT_LINE.test(line)) continue;
+		for (const m of line.matchAll(TIMESTAMP_COMPARISON)) {
+			if (!(m[1] as string).includes('sessionWallClockCutoff')) raw++;
+		}
+	}
+	return raw;
+}
+
+function convertedTimestampComparisons(text: string): number {
+	return [...text.matchAll(TIMESTAMP_COMPARISON)].filter((m) =>
+		(m[1] as string).includes('sessionWallClockCutoff'),
+	).length;
+}
+
+describe('age-window cutoffs compare in the column clock (RCX-188 census)', () => {
+	const corpus = engineSourceFilesRelative().map((file) => ({
+		file,
+		text: readFileSync(join(REPO_ROOT, file), 'utf8'),
+	}));
+
+	test('planted controls: a raw bound comparison is seen, a converted one is not', () => {
+		expect(rawTimestampComparisons('WHERE "timestamp" < $1')).toBe(1);
+		expect(rawTimestampComparisons('WHERE timestamp >= ${cutoff}')).toBe(1);
+		expect(rawTimestampComparisons('WHERE "timestamp" < ${sessionWallClockCutoff(\'$1\')}')).toBe(
+			0,
+		);
+		expect(
+			convertedTimestampComparisons('WHERE "timestamp" < ${sessionWallClockCutoff(\'$1\')}'),
+		).toBe(1);
+	});
+
+	test('anti-vacuity: the two RCX-188 prunes are seen converted (floor 2)', () => {
+		const converted = corpus.reduce((n, { text }) => n + convertedTimestampComparisons(text), 0);
+		expect(converted).toBeGreaterThanOrEqual(2);
+	});
+
+	test('no raw timestamp-vs-placeholder comparison outside the reasoned exemptions', () => {
+		const offenders = corpus
+			.filter(
+				({ file, text }) => !(file in WALL_CLOCK_BOUND_EXEMPT) && rawTimestampComparisons(text) > 0,
+			)
+			.map(({ file }) => file);
+		expect(offenders).toEqual([]);
+	});
+
+	test('every exemption is live (still holds a raw site) and reasoned', () => {
+		for (const [file, reason] of Object.entries(WALL_CLOCK_BOUND_EXEMPT)) {
+			const entry = corpus.find((c) => c.file === file);
+			expect(entry, `${file} left the corpus`).toBeDefined();
+			expect(rawTimestampComparisons(entry?.text ?? '')).toBeGreaterThan(0);
+			expect(reason.length).toBeGreaterThan(20);
+		}
+	});
+});
