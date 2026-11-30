@@ -633,6 +633,8 @@ const BYPASS_CENSUS: Record<string, string> = {
 		'bound to matrix_ontology node records and the hierarchy section record.',
 	'src/core/ontology/hierarchy_state.ts': 'bound to a hierarchy’s root term record.',
 	'src/core/media/tools/files_info_persist.ts': 'writes the `media` column only.',
+	'src/core/section_record/pending_task_store.ts':
+		'bound to the Pending-task table and section (matrix_pending_task / dd1604, constants, never a caller-named row) and capability-gated (PENDING_TASK_WRITE_CAPABILITY — matrix_write refuses that table without it, no other holder): writeTaskRow updates a task’s state / attempts / last-error / address / payload slots, or deletes the task. A user record (dd128) is never reachable.',
 };
 
 function sourceFiles(dir: string, out: string[] = []): string[] {

@@ -1483,6 +1483,10 @@ const RAW_WRITERS: Readonly<Record<string, ParentWriteClass>> = {
 	'src/core/ontology/data_io_import.ts#normalizeOntologyTld': {
 		no_parent_link: 'stamps the ontology7 TLD (string) key',
 	},
+	'src/core/section_record/pending_task_store.ts#writeTaskRow': {
+		no_parent_link:
+			'writes only dd1604 Pending-task rows (matrix_pending_task, capability-gated): state / attempts / last-error (string, number, date), the task address (dd1609 tipo, dd1610 id) and the payload (misc) — no `relation` column key, so no parent link — or deletes the task',
+	},
 	'src/core/section/record/create_record.ts#createSectionRecord': {
 		unchecked:
 			'the birth INSERT stores the ontology’s properties.dato_default unchecked — a dato_default on a component_relation_parent (none is declared, 2026-10-11) would land without a cycle check',

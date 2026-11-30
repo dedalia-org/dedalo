@@ -2517,7 +2517,7 @@ describe('L: a section move carries its Pending tasks — the store rebases them
 	test('the locator sweep script refuses the guarded table (runtime), and still takes an ordinary one', async () => {
 		const child = Bun.spawn(
 			[
-				'bun',
+				process.execPath,
 				join(import.meta.dir, '..', '..', 'scripts', 'migrate_section_id_locators.ts'),
 				'--table',
 				PENDING_TASK_TABLE,
