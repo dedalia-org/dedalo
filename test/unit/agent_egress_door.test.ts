@@ -36,6 +36,7 @@ import type {
 	JudgedTurnRequest,
 } from '../../src/ai/agent/llm_provider.ts';
 import { runAgent } from '../../src/ai/agent/loop.ts';
+import { AGENT_PROVIDER_KINDS, resolveProvider } from '../../src/ai/agent/model_catalog.ts';
 import { OpenAiCompatProvider } from '../../src/ai/agent/openai_compat_provider.ts';
 import { isDedaloError } from '../../src/core/errors/index.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
@@ -257,7 +258,45 @@ describe('the judge refuses by construction', () => {
 		return found.sort();
 	}
 
-	test('the provider census sees every real provider (and has a floor)', () => {
+	/** One catalog entry per provider kind, as a deployer would write it. */
+	function entryFor(kind: (typeof AGENT_PROVIDER_KINDS)[number]): Record<string, unknown> {
+		return kind === 'anthropic'
+			? { id: 'zz-a', label: 'zz', provider: kind, model: 'm', api_key_env: FAKE_KEY_ENV }
+			: {
+					id: 'zz-o',
+					label: 'zz',
+					provider: kind,
+					model: 'm',
+					endpoint: 'http://127.0.0.1:1/v1',
+					egress: 'local',
+				};
+	}
+
+	/** What resolveProvider REALLY builds, per kind — the outcome, not a spelling. */
+	function resolvedProviderClasses(): Record<string, string> {
+		process.env[FAKE_KEY_ENV] = 'zz-not-a-key';
+		try {
+			const built: Record<string, string> = {};
+			for (const kind of AGENT_PROVIDER_KINDS) {
+				const { provider } = resolveProvider(undefined, {
+					DEDALO_AGENT_MODELS: JSON.stringify([entryFor(kind)]),
+				});
+				built[kind] = provider.constructor.name;
+			}
+			return built;
+		} finally {
+			delete process.env[FAKE_KEY_ENV];
+		}
+	}
+
+	test('the provider census: every kind resolveProvider builds has a refusal leg', () => {
+		const built = resolvedProviderClasses();
+		expect(Object.keys(built).sort()).toEqual([...AGENT_PROVIDER_KINDS].sort());
+		// A kind built as an object literal (`Object`) or a class without a factory: red.
+		expect([...new Set(Object.values(built))].sort()).toEqual(Object.keys(REAL_PROVIDERS).sort());
+	});
+
+	test('the provider census sees every real provider class in source (an extra floor)', () => {
 		const classes = providerClassesInSource();
 		expect(classes.length).toBeGreaterThanOrEqual(2);
 		expect(classes).toEqual(Object.keys(REAL_PROVIDERS).sort());

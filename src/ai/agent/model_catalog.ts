@@ -32,10 +32,17 @@ import { OpenAiCompatProvider } from './openai_compat_provider.ts';
 
 const DEFAULT_ANTHROPIC_MODEL = 'claude-opus-4-8';
 
+/**
+ * Every provider kind a catalog entry may name — resolveProvider builds one
+ * provider per kind (exported for the egress-door gate, which derives its
+ * provider census from it: test/unit/agent_egress_door.test.ts).
+ */
+export const AGENT_PROVIDER_KINDS = ['anthropic', 'openai_compatible'] as const;
+
 const catalogEntrySchema = z.object({
 	id: z.string().regex(/^[a-z0-9_-]{1,64}$/, 'id must be [a-z0-9_-]{1,64}'),
 	label: z.string().min(1).max(120),
-	provider: z.enum(['anthropic', 'openai_compatible']),
+	provider: z.enum(AGENT_PROVIDER_KINDS),
 	model: z.string().min(1).max(200),
 	endpoint: z.string().url().optional(),
 	// Only *_API_KEY / *_KEY / *_TOKEN names may be dereferenced. The value is
@@ -60,7 +67,7 @@ const catalogEntrySchema = z.object({
 export interface CatalogModel {
 	id: string;
 	label: string;
-	provider: 'anthropic' | 'openai_compatible';
+	provider: (typeof AGENT_PROVIDER_KINDS)[number];
 	/** Provider-native model id — never sent to the client. */
 	model: string;
 	endpoint?: string;
