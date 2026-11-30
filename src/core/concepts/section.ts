@@ -133,7 +133,8 @@ export const TIME_MACHINE_SECTION_TIPO = 'dd15';
  * The Pending tasks section (dd1604, under dd32; table matrix_pending_task via
  * dd1618) — durable engine work owed after a COMMIT (RCD-24: the observer
  * obligation ledger). Consultation-only: its ONE writer is
- * db/pending_task_store.ts; no user door may create, duplicate, import, restore
+ * section_record/pending_task_store.ts (migration 0016's sealed comment names a
+ * `db/` path that never existed — RCX-193); no user door may create, duplicate, import, restore
  * or delete one (its section_id comes from the table's own sequence, never
  * matrix_counter).
  */

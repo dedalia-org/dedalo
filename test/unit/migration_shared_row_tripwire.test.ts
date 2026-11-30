@@ -844,6 +844,42 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS probe_idx ON matrix_time_machine (sectio
 		}
 	});
 
+	test('every repo path a migration names exists — a sealed wrong one is an erratum naming the true path (RCX-193)', () => {
+		// A migration is sha-sealed: a wrong path in its comment cannot be edited, so
+		// it is listed here WITH the path that is true, and that one must exist.
+		const SEALED_ERRATA: Readonly<Record<string, string>> = {
+			'0016_matrix_pending_task.sql src/core/db/pending_task_store.ts':
+				'src/core/section_record/pending_task_store.ts',
+		};
+		const exists = (path: string) => {
+			try {
+				readFileSync(join(REPO, path));
+				return true;
+			} catch {
+				return false;
+			}
+		};
+		const named: string[] = [];
+		const missing: string[] = [];
+		for (const file of migrationFiles()) {
+			const raw = readFileSync(join(MIGRATIONS_DIR, file), 'utf8');
+			for (const [path] of raw.matchAll(
+				/\b(?:src|install|scripts|tools|engineering)\/[\w./-]*\w\.(?:ts|sql|md|json)\b/g,
+			)) {
+				named.push(path);
+				const erratum = SEALED_ERRATA[`${file} ${path}`];
+				if (erratum !== undefined) {
+					if (exists(path) || !exists(erratum))
+						missing.push(`${file}: erratum ${path} → ${erratum} is stale`);
+				} else if (!exists(path)) {
+					missing.push(`${file}: names ${path}, which does not exist`);
+				}
+			}
+		}
+		expect(named.length).toBeGreaterThan(3); // anti-vacuity: the migrations do name files
+		expect(missing).toEqual([]);
+	});
+
 	test('anti-vacuity: each matcher fires on a synthetic offender', () => {
 		const untagged = judgeMigration(
 			'9999_probe.sql',
