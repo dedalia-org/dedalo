@@ -198,6 +198,37 @@ export interface BootSchemaPreamble {
 	decision: BootRunDecision;
 }
 
+/** The preamble's schema step, following `decision` (split out for the complexity cap). */
+async function applyBootSchemaDecision(
+	bootRun: BootRun | null,
+	dataVersion: DataVersionState | null,
+	decision: BootRunDecision,
+	seams: BootSchemaSeams,
+): Promise<void> {
+	if (dataVersion?.state === 'unreachable') {
+		await seams.refreshDataVersion();
+		console.error(
+			'[boot] no migration ran and nothing was backfilled: this database was not migrated from its older major (see the line above)',
+		);
+		return;
+	}
+	if (bootRun !== null && !decision.bootMigrations) {
+		console.log(ownedBootLine(bootRun));
+		await seams.refreshDataVersion();
+		return;
+	}
+	if (!decision.bootMigrations) return;
+	await seams.runMigrations();
+	await seams.refreshDataVersion();
+	await seams.provisionSearchStores();
+}
+
+function ownedBootLine(bootRun: BootRun): string {
+	return bootRun.rollbackOrdered
+		? `[boot] update run ${bootRun.journal.run_id} ordered this tree out (ROLLED_BACK_CODE): no migration runs, nothing is confirmed`
+		: `[boot] update run ${bootRun.journal.run_id} owns this boot: migrations are its schema phase (resumed after listen)`;
+}
+
 /**
  * THE PRE-LISTEN PREAMBLE, one composition: read the run in flight, classify the
  * data version BEFORE anything moves the schema (RCX-069), decide (pure
@@ -213,23 +244,7 @@ export async function runBootSchemaPreamble(
 	if (bootRun !== null) seams.recordRun(bootRun);
 	const dataVersion = smokeBoot ? null : await seams.readDataVersion();
 	const decision = bootRunDecision(smokeBoot, bootRun, dataVersion);
-	if (dataVersion?.state === 'unreachable') {
-		await seams.refreshDataVersion();
-		console.error(
-			'[boot] no migration ran and nothing was backfilled: this database was not migrated from its older major (see the line above)',
-		);
-	} else if (bootRun !== null && !decision.bootMigrations) {
-		console.log(
-			bootRun.rollbackOrdered
-				? `[boot] update run ${bootRun.journal.run_id} ordered this tree out (ROLLED_BACK_CODE): no migration runs, nothing is confirmed`
-				: `[boot] update run ${bootRun.journal.run_id} owns this boot: migrations are its schema phase (resumed after listen)`,
-		);
-		await seams.refreshDataVersion();
-	} else if (decision.bootMigrations) {
-		await seams.runMigrations();
-		await seams.refreshDataVersion();
-		await seams.provisionSearchStores();
-	}
+	await applyBootSchemaDecision(bootRun, dataVersion, decision, seams);
 	return { bootRun, dataVersion, decision };
 }
 
