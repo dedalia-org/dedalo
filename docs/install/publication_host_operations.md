@@ -156,7 +156,11 @@ things and stay.
    machine (accounts, ports, service names, directories); a refusal names the field. Fields that
    only the publication host can know (the web server unit, the PHP-FPM install, the site's
    virtual host) are left to `provision init`, which shows each value before it changes
-   anything. **Propose** also fills in the names of the MariaDB databases this Dédalo publishes
+   anything. For a website on this server, **Propose** sets **Web server** to the one this Dédalo
+   itself runs behind, read from the site file its installer wrote: the publication site is one
+   more site of that server. When this server does not tell (Dédalo was not set up by its
+   installer), and for a website on another server, it proposes Apache: choose nginx yourself
+   when that is what the publication host runs. **Propose** also fills in the names of the MariaDB databases this Dédalo publishes
    to, and says which exist: keep the ones this website serves (empty: the guided install asks
    for the names). A draft holds no password and no token, and no database account: the guided
    install asks for a read-only account of the public APIs on the publication host, never the

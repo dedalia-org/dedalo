@@ -317,7 +317,7 @@ const SELF_CGROUP = '/proc/self/cgroup';
  * registry only when it cannot be read), never from the tree's directory:
  * install_dir is an operator answer (default /home/ded_<i>).
  */
-async function runningUnit(
+export async function runningUnit(
 	readText: (path: string) => Promise<string | null>,
 ): Promise<string | null> {
 	const cgroup = await readText(SELF_CGROUP);
@@ -325,7 +325,7 @@ async function runningUnit(
 }
 
 /** The instance name of a `dedalo-ts@<i>.service` unit this installer makes, else null. */
-function installerInstance(unit: string): string | null {
+export function installerInstance(unit: string): string | null {
 	const instance = /^dedalo-ts@(.+)\.service$/.exec(unit)?.[1];
 	return instance !== undefined && INSTANCE_PATTERN.test(instance) ? instance : null;
 }

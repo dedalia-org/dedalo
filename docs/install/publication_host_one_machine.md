@@ -13,8 +13,8 @@ the panel fills in your own.
 As the Dédalo root user, open **Maintenance › Publication hosts › New publication host**.
 Type the site's domain, keep **On this server (another vhost)**, choose the APIs (v2 only,
 the default; v1 and v2 only for a website built for Dédalo v6 that still calls v1), then
-**Propose** and **Save draft**. The panel fills in every name, the databases it publishes to
-and the socket group; [New publication host](publication_host_operations.md#new-publication-host)
+**Propose** and **Save draft**. The panel fills in every name, the web server this Dédalo runs
+behind, the databases it publishes to and the socket group; [New publication host](publication_host_operations.md#new-publication-host)
 describes each field. Under the draft, **Install on this server** shows one block: **Copy** it.
 
 ## 2. Run it, as root {#run-it}

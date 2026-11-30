@@ -794,6 +794,12 @@ export interface ProposalInput {
 	 * nodes: diffusion/api/info.ts publicationTargetDatabases) — names only. Empty: none known.
 	 */
 	databases?: readonly string[];
+	/**
+	 * one machine: the web server THIS work system runs behind (work_web_server.ts — the site
+	 * file its installer wrote), the publication site being another site of it. null or absent:
+	 * the host does not tell (a developer checkout, two machines), and the proposal is Apache.
+	 */
+	webServer?: 'apache' | 'nginx' | null;
 }
 
 /**
@@ -817,7 +823,7 @@ export function proposeDraft(
 		apis: input.apis,
 		listen,
 		agent_user: DEFAULTS.agentUser(instance),
-		web: { server: 'apache' },
+		web: { server: proposedWebServer(input) },
 		site: { domain: input.domain },
 		media: proposedMedia(input),
 		v2: {
@@ -831,6 +837,15 @@ export function proposeDraft(
 	const databases = proposedDatabases(input);
 	if (databases !== null) draft.databases = databases;
 	return { name: instance, draft };
+}
+
+/**
+ * One machine: the work system's own web server when the host tells which (the publication site
+ * is one more site of it). Otherwise Apache: on two machines the other server is not this one's
+ * to know, and the guided install reads it there and says so when the draft differs.
+ */
+function proposedWebServer(input: Pick<ProposalInput, 'machines' | 'webServer'>): 'apache' | 'nginx' {
+	return input.machines === 'one' && input.webServer === 'nginx' ? 'nginx' : 'apache';
 }
 
 /**

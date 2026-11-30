@@ -169,6 +169,8 @@ export interface SetupDeps {
 	engineAccount(): string | null;
 	/** The work system's media root (one machine, shared mode), or null. */
 	engineMediaRoot(): string | null;
+	/** The web server this work system runs behind (one machine: the draft's default), or null when the host does not tell. */
+	engineWebServer(): Promise<'apache' | 'nginx' | null>;
 	/**
 	 * The NAMES of the MariaDB databases this work system publishes into (its diffusion domain's
 	 * targets), and the labels that name no database. Names only: the panel never reads, and a
@@ -249,6 +251,11 @@ export async function loadDefaultSetupDeps(): Promise<SetupDeps> {
 			return root === null
 				? null
 				: assertTestMediaRoot(root, 'publication_host_setup.engineMediaRoot');
+		},
+		// The site file the installer wrote for THIS instance (work_web_server.ts), read on demand.
+		engineWebServer: async () => {
+			const { workWebServer } = await import('../../publication_host/work_web_server.ts');
+			return workWebServer();
 		},
 		// Through the diffusion FACADE, lazily (the boundary every core widget keeps): the same
 		// names the publish path writes to, each through its identifier chokepoint.
@@ -612,6 +619,8 @@ const proposeDraftAction: Action = async (options, principal, loadDeps) => {
 		apis,
 		engineAccount: machines === 'one' ? deps.engineAccount() : null,
 		mediaRoot: machines === 'one' ? deps.engineMediaRoot() : null,
+		// one machine: the publication site is one more site of the work system's own web server
+		webServer: machines === 'one' ? await deps.engineWebServer() : null,
 		databases: targets.databases,
 	};
 	let proposal: ReturnType<typeof deps.proposeDraft>;

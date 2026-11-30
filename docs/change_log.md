@@ -1106,6 +1106,15 @@ Merged since the last release; these ship with the next one.
     says of the command what it is: the way to pair an agent installed by hand, which lists its own
     arguments when run as it is.
 
+- **A new publication host on this server is proposed with the web server Dédalo already runs behind**
+
+    In Maintenance, Publication hosts, **Propose** left *Web server* on Apache even when the work
+    system on the same server runs behind nginx, so a draft saved as proposed named the wrong
+    server. For a website on this server, Propose now reads which web server Dédalo's installer set
+    this work system up behind and proposes that one. Apache remains the proposal when the server
+    does not tell, and for a website on another server
+    ([New publication host](./install/publication_host_operations.md#new-publication-host)).
+
 - **Publication host: "unreachable" after the install now says that Dédalo must be started from a new login**
 
     init adds the account that runs Dédalo to the group of the agent's socket. When no service
