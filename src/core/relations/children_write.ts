@@ -275,20 +275,35 @@ async function createChildRecord(host: HostContext, targetSectionTipo: string): 
 }
 
 /**
- * The joining children, pre-flighted before anything is written: self and a
- * missing record are silent no-ops (PHP), a foreign section refuses, a link that
- * would close a cycle refuses with `tree.cycle`.
+ * The children the save NAMES anew (not previously linked, not the host): only
+ * the STRUCTURAL check here — a foreign section refuses — never a probe of the
+ * record itself. Each is authorized before {@link joiningChildren} looks at it.
  */
-async function joiningChildren(
+async function namedChildren(
 	host: HostContext,
 	desired: ChildRef[],
 	previousKeys: ReadonlySet<string>,
 ): Promise<ChildRef[]> {
-	const joining: ChildRef[] = [];
+	const named: ChildRef[] = [];
 	for (const child of desired) {
 		if (previousKeys.has(childKey(child))) continue;
 		if (isHost(host, { ...child })) continue;
 		await assertChildSection(host, child.section_tipo);
+		named.push(child);
+	}
+	return named;
+}
+
+/**
+ * The joining children among the AUTHORIZED named ones (RCX-311: existence and
+ * ancestry are answered only to a caller already judged on each child — before,
+ * a missing / ancestor / out-of-scope record answered three different ways): a
+ * missing record is a silent no-op (PHP), a link that would close a cycle
+ * refuses with `tree.cycle`.
+ */
+async function joiningChildren(host: HostContext, authorized: ChildRef[]): Promise<ChildRef[]> {
+	const joining: ChildRef[] = [];
+	for (const child of authorized) {
 		if ((await readRow(host, child)) === null) {
 			continue;
 		}
@@ -572,10 +587,13 @@ export async function saveRelationChildren(request: SaveRequest): Promise<SaveRe
 		const desired = await desiredChildren(host, previous, created);
 		const desiredKeys = new Set(desired.map(childKey));
 		const leaving = previous.filter((child) => !desiredKeys.has(childKey(child)));
-		const joining = await joiningChildren(host, desired, previousKeys);
+		const named = await namedChildren(host, desired, previousKeys);
 
+		// Judge every child BEFORE probing any (RCX-311): existence and ancestry
+		// are never answered to a caller not entitled to the record.
 		const principal = actorOf(host);
-		await authorizeChildren(host, principal, [...leaving, ...joining]);
+		await authorizeChildren(host, principal, [...leaving, ...named]);
+		const joining = await joiningChildren(host, named);
 
 		const orderTipo = await getComponentOrderTipo(host.sectionTipo);
 		for (const child of leaving) {

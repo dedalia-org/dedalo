@@ -42,6 +42,12 @@
  *                                                           (red before: served)
  *   H  control: a PORTAL link to the no-tree section is served — the rule is
  *      the parent model's alone.
+ *   I  the children write-through AUTHORIZES every named child BEFORE it probes
+ *      existence or ancestry (RCX-311): EDITOR naming a FOREIGN child that is
+ *      missing, existing, or an ANCESTOR of the host gets the SAME perm.denied
+ *      (was: silent no-op / perm.denied / tree.cycle — an oracle).
+ *                                                           (red before: served / tree.cycle)
+ *      control: the superuser still gets the silent no-op and tree.cycle.
  */
 
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
@@ -545,6 +551,47 @@ describe('the save door judges the parent link it adds (RCD-21 sibling)', () => 
 		expect(error.code).toBe('perm.denied');
 		expect(error.coordinates).toMatchObject({ section_tipo: FOREIGN, required_level: 2 });
 		await expectUnlinked(since);
+	});
+
+	test('I: the children write-through judges a named child before probing it (RCX-311)', async () => {
+		const MISSING = 947_899_123;
+		const writeChild = (sectionId: number, principal: Principal) =>
+			saveComponentData({
+				componentTipo: CHILDREN,
+				sectionTipo: OWN,
+				sectionId: CHILD,
+				lang: 'lg-nolan',
+				changedData: [
+					{
+						action: 'insert',
+						id: null,
+						value: { section_tipo: FOREIGN, section_id: sectionId },
+					} as never,
+				],
+				userId: principal.userId,
+				principal,
+			});
+		const answers: unknown[] = [];
+		// missing, existing non-ancestor, then existing ANCESTOR of the host
+		for (const [id, ancestor] of [
+			[MISSING, false],
+			[P_FOREIGN, false],
+			[P_FOREIGN, true],
+		] as [number, boolean][]) {
+			await resetLinks();
+			if (ancestor) await link(CHILD, FOREIGN, P_FOREIGN);
+			const since = await tmWatermark();
+			const error = await refusal(writeChild(id, editor));
+			answers.push({ code: error.code, section_tipo: error.coordinates?.section_tipo });
+			expect(await tmRowsAbove(since)).toBe(0);
+		}
+		const denied = { code: 'perm.denied', section_tipo: FOREIGN };
+		expect(answers).toEqual([denied, denied, denied]);
+		// control: an authorized caller still gets the existence skip and the cycle refusal
+		await resetLinks();
+		expect((await writeChild(MISSING, SUPERUSER)).ok).toBe(true);
+		await link(CHILD, FOREIGN, P_FOREIGN);
+		expect((await refusal(writeChild(P_FOREIGN, SUPERUSER))).code).toBe('tree.cycle');
 	});
 
 	test('H: control — a portal link to the no-tree section is served (parent model only)', async () => {
