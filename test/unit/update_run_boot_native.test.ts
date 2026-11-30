@@ -467,5 +467,9 @@ describe('runBootSchemaPreamble: the data version is classified before anything 
 		const { calls, seams } = spies(null, OK_VERSION);
 		await runBootSchemaPreamble(true, seams);
 		expect(calls).toEqual([]);
+		// Floor: the same spies on a non-smoke boot DO record, so the empty list measures.
+		const control = spies(null, OK_VERSION);
+		await runBootSchemaPreamble(false, control.seams);
+		expect(control.calls.length).toBeGreaterThan(0);
 	});
 });

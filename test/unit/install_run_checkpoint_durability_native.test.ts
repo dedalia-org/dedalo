@@ -111,6 +111,9 @@ describe('install run checkpoints (RCX-238)', () => {
 			);
 			expect(confirmed.result, confirmed.message ?? '').toBe('aborted');
 			expect(calls).toContain('undo:install_db_from_default_file');
+			// Floor for the unconfirmed leg's `calls` toEqual([]): the same recorder,
+			// on the confirmed run, DID record — the empty list was a measurement.
+			expect(calls.length).toBeGreaterThan(0);
 		});
 	});
 

@@ -66,7 +66,9 @@ describe('RCX-054 (a) parseEnvFile refuses an inline comment', () => {
 	];
 	for (const [line, expected] of unambiguous) {
 		test(`parsed as written: ${line}`, () => {
-			expect(parseEnvFile(`${line}\n# a comment line\n`).A ?? parseEnvFile(line).URL).toBe(expected);
+			expect(parseEnvFile(`${line}\n# a comment line\n`).A ?? parseEnvFile(line).URL).toBe(
+				expected,
+			);
 		});
 	}
 });
@@ -112,7 +114,9 @@ describe('RCX-054 (b) the docs never show an inline-commented .env line', () => 
 	const blocks = files.flatMap(fencedBlocks);
 
 	test('the scan is not vacuous', () => {
-		expect(blocks.filter((block) => block.lang === 'dotenv' || block.lang === 'env').length).toBeGreaterThan(10);
+		expect(
+			blocks.filter((block) => block.lang === 'dotenv' || block.lang === 'env').length,
+		).toBeGreaterThan(10);
 	});
 
 	test('every ```dotenv / ```env block parses', () => {
@@ -121,7 +125,9 @@ describe('RCX-054 (b) the docs never show an inline-commented .env line', () => 
 			if (block.lang !== 'dotenv' && block.lang !== 'env') continue;
 			const error = refusal(block.lines.join('\n'));
 			if (error !== undefined) {
-				red.push(`${block.file.slice(projectRoot.length + 1)}:${block.startLine + error.line} ${error.key}`);
+				red.push(
+					`${block.file.slice(projectRoot.length + 1)}:${block.startLine + error.line} ${error.key}`,
+				);
 			}
 		}
 		expect(red).toEqual([]);
@@ -132,8 +138,11 @@ describe('RCX-054 (b) the docs never show an inline-commented .env line', () => 
 		for (const block of blocks) {
 			block.lines.forEach((line, offset) => {
 				const match = /^\s*([A-Z][A-Z0-9_]*)=(\S*)\s+#/.exec(line);
-				if (match === null || CONFIG_CATALOG[match[1] as string] === undefined) return;
-				red.push(`${block.file.slice(projectRoot.length + 1)}:${block.startLine + offset + 1} ${match[1]}`);
+				if (match !== null && CONFIG_CATALOG[match[1] as string] !== undefined) {
+					red.push(
+						`${block.file.slice(projectRoot.length + 1)}:${block.startLine + offset + 1} ${match[1]}`,
+					);
+				}
 			});
 		}
 		expect(red).toEqual([]);
