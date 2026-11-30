@@ -59,7 +59,6 @@ import {
 } from '../../src/core/update/code_restore.ts';
 import {
 	acquireRunLockOrRefuse,
-	codeRunLockPath,
 	codeStagingDir,
 	STAGING_KEEP_MARKER,
 	type UpdatePhaseFrame,
@@ -104,6 +103,15 @@ afterAll(() => {
  * an UNKNOWN digest, so the identity alone decides unless a case says otherwise
  * (the suite's own checkout is not what these cases compare against).
  */
+/**
+ * The code-run lock is FREE (RCX-305: an flock whose file is never deleted — so
+ * the proof is that another holder gets it, not that the file is gone).
+ */
+function expectRunLockFree(backupRoot: string): void {
+	const release = acquireRunLockOrRefuse(backupRoot, RUNNING);
+	release();
+}
+
 function restoreSeams(overrides: Partial<CodeRestoreSeams> = {}): CodeRestoreSeams {
 	return {
 		restart: () => {},
@@ -315,7 +323,7 @@ describe('restoreCode refusals (nothing on disk moves)', () => {
 		}
 		// nothing moved and no run lock was left behind
 		expect(treeDigest(targetRoot)).toBe(before);
-		expect(existsSync(codeRunLockPath(backupRoot))).toBe(false);
+		expectRunLockFree(backupRoot);
 	});
 
 	test('a non-bootable restore point refuses and says why', async () => {
@@ -427,6 +435,43 @@ describe('restoreCode refusals (nothing on disk moves)', () => {
 		);
 		expect(refusal.code).toBe('update.refused');
 		expect(refusal.message).toContain('does not declare a Dédalo version');
+	});
+});
+
+describe('RCX-304: the point is re-proved right before the swap (W9 review S2-5)', () => {
+	test('a point turned husk DURING the smoke boot is refused at the swap — nothing renamed, no restart, lock released', async () => {
+		const { targetRoot, backupRoot } = caseDirs('husk_at_swap');
+		buildLiveTree(targetRoot, DIGEST_A);
+		const name = `dedalo_${RUNNING}_eeeeeee_s`;
+		const dir = buildRestorePoint(backupRoot, name, RUNNING, DIGEST_B);
+		const before = treeDigest(targetRoot);
+		let restarted = false;
+		let booted = false;
+		const refusal = await refusalOf(
+			restoreCode(
+				{ name },
+				SUPERUSER,
+				restoreSeams({
+					targetRoot,
+					backupRoot,
+					restart: () => {
+						restarted = true;
+					},
+					// the last seam before the swap: the point loses node_modules mid-run
+					smokeBoot: async (pointDir) => {
+						booted = true;
+						rmSync(join(pointDir, 'node_modules'), { recursive: true, force: true });
+					},
+				}),
+			),
+		);
+		expect(booted).toBe(true);
+		expect(refusal.code).toBe('update.refused');
+		expect(refusal.message).toContain('is no longer complete');
+		expect(treeDigest(targetRoot)).toBe(before);
+		expect(existsSync(dir)).toBe(true);
+		expect(restarted).toBe(false);
+		expectRunLockFree(backupRoot);
 	});
 });
 
@@ -637,7 +682,7 @@ describe('the full restore swap against a temp tree', () => {
 		expect(last.expected_version).toBe(RUNNING_IDENTITY);
 		// staging swept, lock released
 		expect(existsSync(join(backupRoot, '.code_staging'))).toBe(false);
-		expect(existsSync(codeRunLockPath(backupRoot))).toBe(false);
+		expectRunLockFree(backupRoot);
 	});
 
 	test('a point that predates DEDALO_SMOKE_BOOT is NOT booted, and the track says `skipped`', async () => {
@@ -713,7 +758,7 @@ describe('the full restore swap against a temp tree', () => {
 		// the track blames the phase that actually stopped, and staging + lock are clean
 		expect(frames.at(-1)?.phases.find((phase) => phase.status === 'failed')?.id).toBe('preflight');
 		expect(existsSync(join(backupRoot, '.code_staging'))).toBe(false);
-		expect(existsSync(codeRunLockPath(backupRoot))).toBe(false);
+		expectRunLockFree(backupRoot);
 	});
 
 	test('a DOUBLE rename failure never wedges staging with a marker for a tree that is not there', async () => {
@@ -846,7 +891,7 @@ describe('the full restore swap against a temp tree', () => {
 		expect(existsSync(join(backupRoot, 'last_code_update.json'))).toBe(false);
 		// the restore point survived where it was
 		expect(existsSync(join(backupRoot, name, 'package.json'))).toBe(true);
-		expect(existsSync(codeRunLockPath(backupRoot))).toBe(false);
+		expectRunLockFree(backupRoot);
 	});
 });
 

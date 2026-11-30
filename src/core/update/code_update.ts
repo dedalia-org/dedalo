@@ -1915,8 +1915,18 @@ export interface CodeRunLockOwner {
 /**
  * Take the run lock or REFUSE. Returns the release function; only the holder
  * may sweep the staging dir.
+ *
+ * The owner note is a DIAGNOSTIC (W9 review S3-12): a failed write (a full
+ * backup volume — likely during an update) is logged and the lock KEPT. It
+ * used to throw past the held flock, whose release nobody then had: every
+ * later update, restore and restore-point delete in the process was refused
+ * until a restart. `writeOwner` is the test seam.
  */
-export function acquireRunLockOrRefuse(backupRoot: string, version: string): () => void {
+export function acquireRunLockOrRefuse(
+	backupRoot: string,
+	version: string,
+	writeOwner: (fd: number, owner: CodeRunLockOwner) => void = writeRunLockOwner,
+): () => void {
 	const lockPath = codeRunLockPath(backupRoot);
 	mkdirSync(backupRoot, { recursive: true });
 	const held = holdFileLock(lockPath);
@@ -1927,7 +1937,13 @@ export function acquireRunLockOrRefuse(backupRoot: string, version: string): () 
 			`Error. A code update, restore or restore-point deletion (${owner?.version ?? 'unknown'}) is already running on this installation${owner?.startedAt === undefined ? '' : ` since ${owner.startedAt}`} — wait for it to finish before starting another.`,
 		);
 	}
-	writeRunLockOwner(held.fd, { version, startedAt: new Date().toISOString() });
+	try {
+		writeOwner(held.fd, { version, startedAt: new Date().toISOString() });
+	} catch (error) {
+		console.warn(
+			`[code update] run lock taken, but its owner note could not be written (${(error as Error).message}) — kept: the note is a diagnostic`,
+		);
+	}
 	return held.release;
 }
 

@@ -18,7 +18,6 @@
  */
 
 import { afterAll, beforeAll, describe, expect, mock, test } from 'bun:test';
-import { config } from '../../src/config/config.ts';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
@@ -38,6 +37,7 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import * as realConfigModule from '../../src/config/config.ts';
+import { config } from '../../src/config/config.ts';
 import { readEnv } from '../../src/config/env.ts';
 import { resolvePgRestore } from '../../src/core/area_maintenance/backup.ts';
 import { setServerState } from '../../src/core/resolve/server_state.ts';
@@ -1493,6 +1493,20 @@ describe('code-update run lock (single-flight)', () => {
 		// never deleted (a delete-and-recreate would let two holders lock two inodes)
 		expect(existsSync(codeRunLockPath(backupRoot))).toBe(true);
 		expect(codeRunLockHolder(backupRoot)).toBeNull();
+		acquireRunLockOrRefuse(backupRoot, '7.0.2')();
+	});
+
+	test('S3-12: an owner note that cannot be written (a full disk) never strands the lock — taken, held, released', () => {
+		const backupRoot = scratchRoot('enospc');
+		const release = acquireRunLockOrRefuse(backupRoot, '7.0.1', () => {
+			throw new Error('ENOSPC: no space left on device, write');
+		});
+		// held: a second take contends
+		expect(refusalOfSync(() => acquireRunLockOrRefuse(backupRoot, '7.0.1')).code).toBe(
+			'update.refused',
+		);
+		release();
+		// released: the next run proceeds
 		acquireRunLockOrRefuse(backupRoot, '7.0.2')();
 	});
 
