@@ -2335,6 +2335,7 @@ function judgeVerbRefusal(root: string): string[] {
 			stageRoot: join(host.root, VERIFIED_STAGE_ROOT),
 			stageUid: process.getuid?.() ?? 0,
 			lockRun: () => () => undefined,
+			runRoot: () => ({ exitCode: 0, output: '' }),
 		});
 	} catch (error) {
 		refusal = (error as Error).message;
