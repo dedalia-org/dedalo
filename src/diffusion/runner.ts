@@ -62,6 +62,7 @@ import { readOptionalString, readString } from '../config/readers.ts';
 import { isTestProcess } from '../config/suite_database.ts';
 import { closeDatabasePool, withTransaction } from '../core/db/postgres.ts';
 import {
+	DECIDED_BY_RUNNER,
 	DIFFUSION_ACTION,
 	ensureDiffusionActivityTable,
 	logDiffusionActivity,
@@ -286,6 +287,9 @@ export async function removeOrLedgerDebt(
 			elementTipo: context.elementTipo,
 			action: DIFFUSION_ACTION.unpublishPending,
 			userId: context.userId,
+			// The runner's full gate decided it (plan override / failed gate / flag) and
+			// the rows are already gone: a restore never supersedes it (W7 review #6).
+			decidedBy: DECIDED_BY_RUNNER,
 		});
 	}
 	context.errorLines.push(

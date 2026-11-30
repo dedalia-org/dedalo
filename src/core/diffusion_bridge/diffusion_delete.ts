@@ -653,6 +653,21 @@ export function diffusionActionContains(
 export const RETRY_STAMP_KEY = 'dd1758_retry';
 
 /**
+ * WHO DECIDED a pending unpublish — misc.dd1758_decided_by (W7 review #6). A
+ * row the RUNNER ledgers (src/diffusion/runner.ts removeOrLedgerDebt) records a
+ * removal its full gate decided: a table-level `is_publishable:false`, a gate
+ * that failed closed, or the record's flag — and its MariaDB rows are ALREADY
+ * deleted; only the withdrawal (media markers) is owed. The matrix flag alone
+ * cannot overrule that: a 'publishable' verdict never supersedes such a row, the
+ * retry completes the withdrawal (a record publishable again is written back,
+ * markers included, by its next run). Kept OUTSIDE the retry stamp, which every
+ * attempt rebuilds. Absent = the delete door's row (record deleted / unflagged),
+ * which a restore does supersede (RCX-055).
+ */
+export const DECIDED_BY_KEY = 'dd1758_decided_by';
+export const DECIDED_BY_RUNNER = 'runner';
+
+/**
  * SQL: a dd1758 row whose unpublish is still OWED — action unpublish_pending and
  * NOT superseded (RCX-055: a superseded row's record was restored and publishes
  * again; it owes nothing and is history). Terminal rows still owe (reported
@@ -703,6 +718,8 @@ export async function logDiffusionActivity(entry: {
 	now?: Date;
 	/** A retry stamp to write with the row (terminal rows are born stamped). */
 	retry?: RetryStamp;
+	/** The runner's own debt (DECIDED_BY_KEY): a restore never supersedes it. */
+	decidedBy?: typeof DECIDED_BY_RUNNER;
 }): Promise<number> {
 	const now = entry.now ?? new Date();
 	const relation: Record<string, unknown[]> = {
@@ -753,7 +770,9 @@ export async function logDiffusionActivity(entry: {
 	}
 	const { encodeForJsonb } = await import('../db/json_codec.ts');
 	await ensureDiffusionActivityTable();
-	const misc = entry.retry === undefined ? {} : { [RETRY_STAMP_KEY]: entry.retry };
+	const misc: Record<string, unknown> =
+		entry.retry === undefined ? {} : { [RETRY_STAMP_KEY]: entry.retry };
+	if (entry.decidedBy !== undefined) misc[DECIDED_BY_KEY] = entry.decidedBy;
 	const inserted = (await sql.unsafe(
 		`INSERT INTO "${activityTable()}" (section_tipo, relation, string, date, number, misc)
 		 VALUES ('dd1758', $1::text::jsonb, $2::text::jsonb, $3::text::jsonb, $4::text::jsonb, $5::text::jsonb)
@@ -873,9 +892,12 @@ export interface PendingRow {
 	target_id: string | null;
 	element_section: string | null;
 	element_id: string | null;
+	/** DECIDED_BY_KEY: 'runner' for the runner's own debt; absent/null for the delete door's. */
+	decided_by?: string | null;
 }
 
 const PENDING_ROW_PROJECTION = `section_id,
+	        misc->>'${DECIDED_BY_KEY}' AS decided_by,
 	        relation->'dd1763'->0->>'section_tipo' AS target_section,
 	        relation->'dd1763'->0->>'section_id' AS target_id,
 	        relation->'dd1766'->0->>'section_tipo' AS element_section,
@@ -986,7 +1008,7 @@ async function settlePendingRow(
 	// The record came back WHILE the delete ran: its public copy is gone, but
 	// 'unpublished' would be a false entry for a live record — superseded (its
 	// next publication run writes it back).
-	const after = await probeRecordLive(probes, row.target_section, sectionId);
+	const after = await probeRowOwed(probes, row, sectionId);
 	if (after === 'live') return supersedePendingRow(row.section_id, RESTORED_DURING_REASON);
 	await flipPendingRowUnpublished(row.section_id);
 	return true;
@@ -1011,7 +1033,7 @@ async function settlePreconditions(
 	sectionId: number,
 	probes: SettleProbes,
 ): Promise<boolean | null> {
-	const before = await probeRecordLive(probes, row.target_section, sectionId);
+	const before = await probeRowOwed(probes, row, sectionId);
 	if (before === 'unknown') return stampAttempt(row.section_id, null);
 	if (before === 'live') return supersedePendingRow(row.section_id, RESTORED_REASON);
 	const addressed = await addressedTargetCount(probes, row.target_section, element);
@@ -1055,6 +1077,20 @@ const RESTORED_REASON =
 	'record is publishable again (restored or re-flagged) — the unpublish is superseded; it publishes on its next run';
 const RESTORED_DURING_REASON =
 	'record became publishable again while its unpublish ran — its public copy was removed and returns on its next publication run';
+
+/**
+ * The record verdict AS THIS ROW reads it: the runner's own debt (its rows are
+ * already gone; DECIDED_BY_KEY) is never 'live' — the matrix flag cannot see
+ * the plan override or the failed gate that decided it (W7 review #6).
+ */
+async function probeRowOwed(
+	probes: SettleProbes,
+	row: PendingRow & { target_section: string },
+	sectionId: number,
+): Promise<'live' | 'gone' | 'unknown'> {
+	const verdict = await probeRecordLive(probes, row.target_section, sectionId);
+	return verdict === 'live' && row.decided_by === DECIDED_BY_RUNNER ? 'gone' : verdict;
+}
 
 /**
  * live = the record belongs in the public tier (publishable); gone = the

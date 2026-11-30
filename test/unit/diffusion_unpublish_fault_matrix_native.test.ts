@@ -61,6 +61,7 @@ process.env.DIFFUSION_ACTIVITY_TABLE = SCRATCH_ACTIVITY_TABLE;
 
 import {
 	countPendingDiffusion,
+	DECIDED_BY_RUNNER,
 	DIFFUSION_ACTION,
 	logDiffusionActivity,
 	RETRY_STAMP_KEY,
@@ -104,7 +105,10 @@ async function ledgerRow(
 }
 
 /** One pending row for (SQL_SECTION, id) addressed to element zzd1. */
-async function pendingRow(sectionId: number): Promise<{
+async function pendingRow(
+	sectionId: number,
+	decidedBy?: typeof DECIDED_BY_RUNNER,
+): Promise<{
 	section_id: number;
 	target_section: string;
 	target_id: string;
@@ -116,6 +120,7 @@ async function pendingRow(sectionId: number): Promise<{
 		sectionId,
 		elementTipo: SQL_ELEMENT_ONE,
 		action: DIFFUSION_ACTION.unpublishPending,
+		decidedBy,
 	});
 	return {
 		section_id: rowId,
@@ -229,6 +234,61 @@ describe.if(DB_READY)('unpublish fails closed — the fault-injection matrix (D7
 		await retryPendingDiffusion(1000);
 		expect(calls.length).toBe(1);
 		expect((await ledgerRow(row.section_id)).action).toBe(DIFFUSION_ACTION.unpublished);
+	});
+
+	test("P1 RUNNER'S DEBT: a record the matrix flags publishable does NOT supersede the runner's own pending row — the withdrawal completes", async () => {
+		// The runner unpublished it for a reason the flag cannot see (a table-level
+		// is_publishable:false, a gate that failed closed): its rows are gone, only
+		// the withdrawal is owed — a 'publishable' verdict must not drop that debt.
+		const sectionId = await insertMatrixRecordWithCounter(TABLE, SQL_SECTION, {
+			relation: {
+				[PUBLICATION_TIPO]: [
+					{
+						type: 'dd151',
+						section_id: '1',
+						section_tipo: 'dd64',
+						from_component_tipo: PUBLICATION_TIPO,
+					},
+				],
+			},
+		});
+		scratchRecords.push(sectionId);
+		const row = await pendingRow(sectionId, DECIDED_BY_RUNNER);
+		const calls = executor('confirm');
+		await retryPendingDiffusion(1000);
+		expect(calls.length).toBe(1);
+		const after = await ledgerRow(row.section_id);
+		expect(after.action).toBe(DIFFUSION_ACTION.unpublished);
+		expect(after.stamp.superseded).toBeUndefined();
+	});
+
+	test("RUNNER: removeOrLedgerDebt's rows are the runner's own debt (decided_by)", async () => {
+		const errorLines: string[] = [];
+		const sectionId = 1; // the session below deletes nothing: only the ledger row is read
+		await removeOrLedgerDebt(
+			{
+				removeRecords: async () => ({
+					written: 0,
+					deleted: 1,
+					unconfirmed: { sectionIds: [sectionId], reason: 'planted' },
+				}),
+			},
+			{ sectionTipo: SQL_SECTION } as Parameters<typeof removeOrLedgerDebt>[1],
+			[sectionId],
+			{ elementTipo: SQL_ELEMENT_ONE, userId: 77, errorLines },
+		);
+		const rows = (await sql.unsafe(
+			`SELECT misc->>'dd1758_decided_by' AS decided_by FROM "${SCRATCH_ACTIVITY_TABLE}"
+			 WHERE section_tipo = 'dd1758' AND relation->'dd1763'->0->>'section_id' = $1
+			   AND (relation->'dd1767'->0->>'diffusion_action')::int = $2`,
+			[String(sectionId), DIFFUSION_ACTION.unpublishPending],
+		)) as { decided_by: string | null }[];
+		expect(rows.map((row) => row.decided_by)).toEqual([DECIDED_BY_RUNNER]);
+		await sql.unsafe(
+			`DELETE FROM "${SCRATCH_ACTIVITY_TABLE}" WHERE section_tipo = 'dd1758'
+			   AND relation->'dd1763'->0->>'section_id' = $1`,
+			[String(sectionId)],
+		);
 	});
 
 	test('P1: a verdict that cannot be read touches nothing — pending, one more attempt', async () => {
