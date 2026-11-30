@@ -33,6 +33,7 @@ import {
   encodeCursor,
   markKey,
   mediaManifest,
+  markerScansForTests,
   mediaMarkers,
   putMediaFile,
   UNADDRESSABLE_SAMPLE_MAX,
@@ -653,6 +654,48 @@ describe('media.manifest', () => {
       const error = await caught(mediaMarkers(COPY, cursor, limit));
       expect([error.status, reasonOf(error)]).toEqual([400, 'body_invalid']);
     }
+  });
+
+  test('W8b #15: a markers walk reads pub/ once, not once per page — and a marker changed mid-walk is still seen', async () => {
+    const keys = Array.from({ length: 60 }, (_, i) => `test3_${1000 + i}`);
+    for (const key of keys) await markKey(COPY, key, true, ACTOR);
+    const walkAll = async (limit: number, between?: (cursor: string) => Promise<void>) => {
+      const seen: string[] = [];
+      let cursor: string | null = null;
+      let pages = 0;
+      do {
+        const page = await mediaMarkers(COPY, cursor, limit);
+        seen.push(...page.markers);
+        cursor = page.next;
+        pages += 1;
+        if (cursor !== null && pages === 2 && between !== undefined) await between(cursor);
+      } while (cursor !== null);
+      return { seen, pages };
+    };
+
+    const before = markerScansForTests();
+    const plain = await walkAll(5);
+    expect(plain.pages).toBe(12);
+    expect(plain.seen).toEqual([...keys].sort());
+    expect(markerScansForTests() - before).toBe(1);
+
+    // the agent's own mark, past the cursor: added and removed keys are seen on a later page
+    const added = 'test3_10599';
+    const removed = [...keys].sort()[50] as string;
+    const marked = await walkAll(5, async () => {
+      await markKey(COPY, added, true, ACTOR);
+      await markKey(COPY, removed, false, ACTOR);
+    });
+    expect(marked.seen).toEqual([...keys.filter(key => key !== removed), added].sort());
+
+    // a marker written by hand mid-walk (no media.mark): pub/ itself changed, so it is seen too
+    const byHand = 'test3_1099';
+    const external = await walkAll(5, async () => {
+      writeFileSync(join(ROOT, PUB_DIR, byHand), '');
+      const later = new Date(Date.now() + 120_000);
+      utimesSync(join(ROOT, PUB_DIR), later, later);
+    });
+    expect(external.seen).toContain(byHand);
   });
 
   test('a file changed behind the index is re-hashed, never served from the cache', async () => {

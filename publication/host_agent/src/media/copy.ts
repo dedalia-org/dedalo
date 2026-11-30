@@ -64,8 +64,10 @@
  *
  * Module state: `keyLocks` (per-key promise chains, shape copied from
  * src/diffusion/targets/mediastore/media_index.ts withKeyLock — entries deleted once their
- * chain drains) and `puttingPaths` (single-flight per path). Pure serialization; no request
- * identity is held.
+ * chain drains), `puttingPaths` (single-flight per path), and the marker snapshot
+ * (`markerSnapshot` + `markerGeneration`: the sorted pub/ list a markers walk pages through,
+ * dropped at the walk's last page or after its TTL — see markerKeys). No request identity is
+ * held.
  */
 
 import { randomBytes } from 'node:crypto';
@@ -505,6 +507,14 @@ export async function markKey(target: CopyTarget, key: unknown, published: unkno
 
 /** lstat, not existsSync: a dangling or foreign marker link is present and removed by mark(false). */
 async function setMarker(root: string, key: string, published: boolean): Promise<boolean> {
+  try {
+    return await writeMarker(root, key, published);
+  } finally {
+    markerGeneration += 1; // after the write: a marker list read before it is no longer reused
+  }
+}
+
+async function writeMarker(root: string, key: string, published: boolean): Promise<boolean> {
   const marker = join(root, PUB_DIR, key);
   const st = await lstatOrNull(marker);
   const present = st !== null && !st.isDirectory();
@@ -740,13 +750,87 @@ export async function mediaMarkers(target: CopyTarget, cursor: string | null, li
   if (cursor !== null && !MARKER_KEY.test(cursor)) {
     throw new ValidationError('cursor is not a marker key', 'body_invalid');
   }
-  const after = (await listMarkers(root)).filter(key => cursor === null || key > cursor);
-  const page = after.slice(0, limit);
-  return { markers: page, next: after.length > limit ? (page[page.length - 1] ?? null) : null };
+  const keys = await markerKeys(root, cursor === null);
+  const start = cursor === null ? 0 : firstAfter(keys, cursor);
+  const page = keys.slice(start, start + limit);
+  const more = keys.length > start + limit;
+  if (!more) markerSnapshot = null; // the walk is done: release the list
+  return { markers: page, next: more ? (page[page.length - 1] ?? null) : null };
+}
+
+/**
+ * THE MARKER SNAPSHOT (W8b #15): a walk's first page (no cursor) always reads pub/ afresh and
+ * keeps the sorted list; each later page slices it at the cursor (binary search) instead of
+ * re-reading and re-sorting the whole directory — one convergence of 1M markers at 5000 a page
+ * was 200 full reads and sorts. The list is reused only while nothing could have changed it:
+ * same root, no media.mark since it was read (`markerGeneration`, bumped AFTER each marker write,
+ * so a write racing the read invalidates it), pub/ itself unchanged (dev, ino, mtime and ctime
+ * in ns: a marker added or removed by hand changes them), and younger than
+ * MARKER_SNAPSHOT_TTL_MS. Anything else re-reads, as before. A walk that outlives one same-tick
+ * hand edit behaves as if it had started a moment earlier; the next walk reads afresh.
+ */
+const MARKER_SNAPSHOT_TTL_MS = 10 * 60_000;
+
+interface MarkerSnapshot {
+  root: string;
+  keys: string[];
+  generation: number;
+  identity: string;
+  takenAt: number;
+}
+
+let markerSnapshot: MarkerSnapshot | null = null;
+let markerGeneration = 0;
+
+async function pubIdentity(root: string): Promise<string> {
+  try {
+    const st = await stat(join(root, PUB_DIR), { bigint: true });
+    return `${st.dev}:${st.ino}:${st.mtimeNs}:${st.ctimeNs}`;
+  } catch (error) {
+    if (errnoOf(error) === 'ENOENT') return 'absent';
+    throw error;
+  }
+}
+
+async function markerKeys(root: string, fresh: boolean): Promise<string[]> {
+  const identity = await pubIdentity(root);
+  const held = markerSnapshot;
+  if (
+    !fresh &&
+    held !== null &&
+    held.root === root &&
+    held.generation === markerGeneration &&
+    held.identity === identity &&
+    Date.now() - held.takenAt < MARKER_SNAPSHOT_TTL_MS
+  ) {
+    return held.keys;
+  }
+  const generation = markerGeneration;
+  const keys = await listMarkers(root);
+  markerSnapshot = { root, keys, generation, identity, takenAt: Date.now() };
+  return keys;
+}
+
+/** The index of the first key strictly after `cursor` in the sorted list. */
+function firstAfter(keys: string[], cursor: string): number {
+  let low = 0;
+  let high = keys.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if ((keys[mid] as string) <= cursor) low = mid + 1;
+    else high = mid;
+  }
+  return low;
 }
 
 /** Any non-directory entry named like a key: the gate follows a marker link, so the engine must see it. */
+let markerScans = 0;
+export function markerScansForTests(): number {
+  return markerScans;
+}
+
 async function listMarkers(root: string): Promise<string[]> {
+  markerScans += 1;
   let dirents: Dirent[];
   try {
     dirents = await readdir(join(root, PUB_DIR), { withFileTypes: true });
