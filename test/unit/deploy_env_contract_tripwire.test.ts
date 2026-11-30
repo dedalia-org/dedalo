@@ -114,6 +114,10 @@
  *  5. ASSIGNMENT MASKING IS ORDER-BLIND. A name assigned anywhere in a file is
  *     treated as local to it. A script that read a variable from the
  *     environment BEFORE assigning it would be missed.
+ *  5b. A QUOTED HEREDOC BODY IS NOT CODE: after `<<'X'`, `<<"X"` or `<<\X` the
+ *     shell expands nothing up to the `X` line, so a template it prints (the
+ *     nginx map `dedalo-media-rules.sh` carries, RCX-248: `$uri`, `$h`) is not an
+ *     environment read. An UNQUOTED heredoc (`<<X`) still expands and is scanned.
  *  6. SCOPE IS `deploy/` UNITS AND SHELL SCRIPTS. `deploy/*.conf` (nginx's
  *     `$host`, `$request_uri` are web-server variables, not environment) and
  *     the compose stacks are out of scope; a compose `environment:` block is a
@@ -206,13 +210,25 @@ function unsingleQuoted(line: string): string {
 	return out;
 }
 
+/** `<<'X'`, `<<"X"`, `<<\X` (also `<<-`): a heredoc whose body never expands (honest limit 5b). */
+const QUOTED_HEREDOC_RE =
+	/<<-?\s*(?:'([A-Za-z_][A-Za-z0-9_]*)'|"([A-Za-z_][A-Za-z0-9_]*)"|\\([A-Za-z_][A-Za-z0-9_]*))/;
+
 function scan(text: string, file: string, isUnit: boolean): ScanResult {
 	const references: Reference[] = [];
 	const assigned = new Set<string>();
 	const provides = new Set<string>();
 	const lines = text.split('\n');
+	let heredocEnd: string | null = null;
 	for (let i = 0; i < lines.length; i++) {
 		const line = lines[i] as string;
+		// Honest limit 5b: inside a quoted heredoc body until its delimiter line.
+		if (heredocEnd !== null) {
+			if (line.replace(/^\t+/, '') === heredocEnd) heredocEnd = null;
+			continue;
+		}
+		const heredoc = isUnit ? null : QUOTED_HEREDOC_RE.exec(line);
+		if (heredoc) heredocEnd = (heredoc[1] ?? heredoc[2] ?? heredoc[3]) as string;
 		// See honest limit 4: a full-line comment is not code.
 		if (/^\s*#/.test(line)) continue;
 		if (isUnit) {
@@ -442,6 +458,13 @@ describe('deploy_env_contract_tripwire', () => {
 			'echo "$LOCAL_ONE $BARE ${BRACED} ${WITH_DEFAULT:-x} ${TRIMMED%/} ${#COUNTED}"',
 			'printf "%s" "$1" "$@" "$(date)" "$$"',
 			'for LOOP_VAR in a b; do echo "$LOOP_VAR"; done',
+			"cat <<'QUOTED'",
+			'map $IN_QUOTED_HEREDOC $x {}',
+			'QUOTED',
+			'cat <<PLAIN',
+			'$IN_PLAIN_HEREDOC',
+			'PLAIN',
+			'echo "$AFTER_HEREDOC"',
 		].join('\n');
 		const s = scan(sample, 'sample.sh', false);
 		const names = s.references.map((r) => r.name);
@@ -454,6 +477,11 @@ describe('deploy_env_contract_tripwire', () => {
 		// The negative half: a scanner that matched these would be over-eager.
 		expect(names).not.toContain('COMMENT_ONLY');
 		expect(names).not.toContain('date');
+		// Honest limit 5b: a quoted heredoc body is a literal; an unquoted one expands,
+		// and scanning resumes after the delimiter.
+		expect(names).not.toContain('IN_QUOTED_HEREDOC');
+		expect(names).toContain('IN_PLAIN_HEREDOC');
+		expect(names).toContain('AFTER_HEREDOC');
 
 		// Only the `:-` form is a guarded read.
 		const defaulted = s.references.filter((r) => r.defaulted).map((r) => r.name);
