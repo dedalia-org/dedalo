@@ -17,6 +17,9 @@
  *     the supervisor put back), once a human closed it (`update abort`), or once
  *     a newer run superseded it;
  *  P4 a non-terminal run claims the boot (resumed; the direct confirm stands aside).
+ *
+ * RCX-153: the post-listen confirmation is a state transition RETRIED until the
+ * database answers (settleBootConfirmationWhenReachable), never one 2 s ping.
  */
 
 import { afterAll, describe, expect, spyOn, test } from 'bun:test';
@@ -32,10 +35,14 @@ import {
 import { DEDALO_ENGINE_VERSION } from '../../src/core/update/build_stamp.ts';
 import { INSTALLED_DIGEST } from '../../src/core/update/install_stamp.ts';
 import {
+	BOOT_CONFIRM_RETRY_MS,
 	type BootedTree,
+	bootConfirmRetryDelay,
 	bootRunDecision,
+	probeDatabaseForConfirmation,
 	readBootRun,
 	settleBootConfirmation,
+	settleBootConfirmationWhenReachable,
 } from '../../src/core/update/run/boot.ts';
 import {
 	closeRollback,
@@ -276,5 +283,85 @@ describe('boot × run-journal state machine', () => {
 		const outcome = await boot([older, newerOrder], TARGET);
 		expect(outcome.rollbackOrdered).toBe(true);
 		expect(outcome.sentinel).toBe('pending');
+	});
+});
+
+describe('RCX-153: the post-listen confirmation is retried until the database answers', () => {
+	async function drive(misses: number, stopAfter = Number.POSITIVE_INFINITY) {
+		let probes = 0;
+		let settles = 0;
+		const waits: number[] = [];
+		const warn = spyOn(console, 'warn').mockImplementation(() => {});
+		try {
+			const outcome = await settleBootConfirmationWhenReachable({
+				probe: async () => ++probes > misses,
+				settle: async () => {
+					settles++;
+				},
+				stopping: () => waits.length >= stopAfter,
+				wait: async (ms) => {
+					waits.push(ms);
+				},
+			});
+			return { outcome, probes, settles, waits, warned: warn.mock.calls.length };
+		} finally {
+			warn.mockRestore();
+		}
+	}
+
+	test('a missed first ping is not the end: settled once, on the first answering attempt', async () => {
+		for (const misses of [0, 1, 3, 12]) {
+			const run = await drive(misses);
+			expect(run.outcome).toBe('settled');
+			expect(run.settles).toBe(1);
+			expect(run.probes).toBe(misses + 1);
+			expect(run.waits).toEqual(
+				Array.from({ length: misses }, (_, at) => bootConfirmRetryDelay(at)),
+			);
+			expect(run.warned).toBe(misses > 0 ? 1 : 0);
+		}
+	});
+
+	test('the wait never ends the retrying: past the schedule it is one a minute', () => {
+		expect(bootConfirmRetryDelay(BOOT_CONFIRM_RETRY_MS.length)).toBe(60_000);
+		expect(bootConfirmRetryDelay(10_000)).toBe(60_000);
+	});
+
+	test('a shutdown stops the retrying, and nothing is settled', async () => {
+		const run = await drive(Number.POSITIVE_INFINITY, 4);
+		expect(run.outcome).toBe('stopped');
+		expect(run.settles).toBe(0);
+	});
+
+	test('a settle that throws is logged, never thrown into the boot', async () => {
+		const error = spyOn(console, 'error').mockImplementation(() => {});
+		try {
+			const outcome = await settleBootConfirmationWhenReachable({
+				probe: async () => true,
+				settle: async () => {
+					throw new Error('boom');
+				},
+				stopping: () => false,
+			});
+			expect(outcome).toBe('settled');
+			expect(error).toHaveBeenCalled();
+		} finally {
+			error.mockRestore();
+		}
+	});
+
+	test('the probe is its own, uncached: it answers against the suite database', async () => {
+		expect(await probeDatabaseForConfirmation()).toBe(true);
+	});
+
+	test('server.ts hands the confirmation to the retrying driver, never to a single ping', () => {
+		const source = readFileSync(join(import.meta.dir, '..', '..', 'src', 'server.ts'), 'utf8');
+		const driver = source.indexOf('settleBootConfirmationWhenReachable({');
+		const settle = source.indexOf('settleBootConfirmation(', driver);
+		expect(driver).toBeGreaterThan(-1);
+		expect(settle).toBeGreaterThan(driver);
+		expect(source.slice(driver, settle)).toContain('probe: () => probeDatabaseForConfirmation()');
+		// exactly one confirmation call site, inside the driver
+		expect(source.split('settleBootConfirmation(').length - 1).toBe(1);
 	});
 });

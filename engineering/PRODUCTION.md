@@ -1943,6 +1943,14 @@ remedy's second step, writes it for the restored tree — is still confirmed und
 the open run (same-tree check as any boot), or the watchdog's next red `/health`
 would roll the restore back to the failed tree. An unreadable journal beside the
 open run does not hide it (`readBootRun`).
+The post-listen confirmation is RETRIED until the database answers
+(`run/boot.ts settleBootConfirmationWhenReachable`, its own uncached 10 s
+probe; 2/5/10/30 s, then once a minute while the process lives — RCX-153): a
+missed first ping never leaves a healthy tree's sentinel `pending` behind a
+green `/health`. A tree its own run ordered out (`ROLLED_BACK_CODE`, newest
+journal, unclosed) never confirms at any boot and stays red (RCX-152) until the
+supervisor puts the previous tree back or `bun run update abort <note>`
+withdraws the order.
 `/health` also reports `data_version` (`ok|pending|ahead|unreachable|unknown`
 against the code's declared data version): `pending` is reported, not red (run
 "Update data"); `ahead` — old code over a newer database — is red; `unreachable`

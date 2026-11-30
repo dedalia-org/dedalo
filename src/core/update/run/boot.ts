@@ -14,6 +14,7 @@
  */
 
 import type { BootSchemaVerdict } from '../../../../install/db/migrate.ts';
+import { sql } from '../../db/postgres.ts';
 import { confirmBootedCodeUpdate } from '../boot_confirm.ts';
 import { DEDALO_ENGINE_VERSION } from '../build_stamp.ts';
 import { INSTALLED_DIGEST } from '../install_stamp.ts';
@@ -182,6 +183,77 @@ export async function settleBootConfirmation(
 	if (decision.confirmSentinel) {
 		return confirm(afterConfirmed, verdict, decision.confirmNeedsRestore);
 	}
+}
+
+/**
+ * RCX-153: the waits between two attempts of the post-listen confirmation — the
+ * first ones short (a pool still busy with the boot's detached lanes), then one
+ * a minute FOR AS LONG AS the process lives. One missed ping used to leave the
+ * sentinel pending until the next restart: /health went green beside it and any
+ * later red armed the watchdog's rollback of a healthy tree.
+ */
+export const BOOT_CONFIRM_RETRY_MS: readonly number[] = Object.freeze([
+	2_000, 5_000, 10_000, 30_000,
+]);
+const BOOT_CONFIRM_STEADY_MS = 60_000;
+
+/** The wait after attempt `attempt` (0-based). */
+export function bootConfirmRetryDelay(attempt: number): number {
+	return BOOT_CONFIRM_RETRY_MS[attempt] ?? BOOT_CONFIRM_STEADY_MS;
+}
+
+/** How long one confirmation probe waits for `SELECT 1` — its own, never the cached /health probe. */
+const BOOT_CONFIRM_PROBE_TIMEOUT_MS = 10_000;
+
+/** Does the database answer now? Uncached, bounded, never throws. */
+export async function probeDatabaseForConfirmation(
+	timeoutMs: number = BOOT_CONFIRM_PROBE_TIMEOUT_MS,
+): Promise<boolean> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		await Promise.race([
+			sql.unsafe('SELECT 1', []),
+			new Promise((_, reject) => {
+				timer = setTimeout(() => reject(new Error('timed out')), timeoutMs);
+			}),
+		]);
+		return true;
+	} catch {
+		return false;
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
+/**
+ * POST-LISTEN (server.ts): THE CONFIRMATION AS A RETRIED STATE TRANSITION
+ * (RCX-153). `settle` (settleBootConfirmation) runs once the database answers —
+ * attempt after attempt, until it does or the process stops; a probe that misses
+ * is said once, then retried quietly. Never throws (a `settle` that throws is
+ * logged: its own doors keep the run/sentinel for the next boot).
+ */
+export async function settleBootConfirmationWhenReachable(options: {
+	probe: () => Promise<boolean>;
+	settle: () => Promise<void>;
+	stopping: () => boolean;
+	wait?: (ms: number) => Promise<void>;
+}): Promise<'settled' | 'stopped'> {
+	const wait = options.wait ?? ((ms: number) => Bun.sleep(ms));
+	for (let attempt = 0; !options.stopping(); attempt++) {
+		if (await options.probe()) {
+			await options.settle().catch((error) => {
+				console.error('[code update] boot confirmation errored:', error);
+			});
+			return 'settled';
+		}
+		if (attempt === 0) {
+			console.warn(
+				'[code update] boot confirmation waits: the database does not answer yet — retried until it does (the sentinel stays pending meanwhile)',
+			);
+		}
+		await wait(bootConfirmRetryDelay(attempt));
+	}
+	return 'stopped';
 }
 
 /** RCD-11: the boot never confirms a needs_restore sentinel — a human closes the restore first. */
