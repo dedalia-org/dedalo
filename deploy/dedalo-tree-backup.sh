@@ -42,6 +42,11 @@
 #
 #     dedalo-tree-backup.sh --dest <directory> --label <what> \
 #         [--source <path> | --source-key <KEY>] [--keep <n>] [--exclude <pattern>]
+#         [--pid-lock]
+#
+# --pid-lock forces the lock-directory fallback even where flock(1) exists (see
+# ONE RUN PER DESTINATION below). It is a test seam, not a tuning knob: units
+# never pass it, and it is still a full exclusion.
 #
 # --source-key names an env key to read the source from (with the same TS-native →
 # PHP-alias fallback the engine uses), so the unit reads as the mapping it is and
@@ -59,6 +64,7 @@ SOURCE=''
 SOURCE_KEY=''
 KEEP=14
 EXCLUDES=''
+LOCK_MODE=auto
 
 fail() {
 	echo "dedalo-tree-backup${LABEL:+ [$LABEL]}: $*" >&2
@@ -73,6 +79,7 @@ while [ "$#" -gt 0 ]; do
 	--source-key) SOURCE_KEY=${2:-}; shift 2 ;;
 	--keep) KEEP=${2:-}; shift 2 ;;
 	--exclude) EXCLUDES="$EXCLUDES $2"; shift 2 ;;
+	--pid-lock) LOCK_MODE=pid; shift ;;
 	*) fail "unknown argument '$1'" ;;
 	esac
 done
@@ -122,27 +129,67 @@ mkdir -p "$DEST" || fail "cannot create the destination '$DEST'"
 # ONE RUN PER DESTINATION (W8 review2 #6/#7). The nightly unit and a by-hand run
 # against the same --dest would otherwise interleave: the stale-tree sweep below
 # would delete the other run's live work tree, and a gutted tree could be promoted
-# as a complete generation. flock(1) where the host has it (util-linux, busybox:
-# the kernel drops the lock when the holder dies); otherwise an O_EXCL pid file,
-# taken over only when its pid is dead. A held lock is a loud refusal, never a wait.
-LOCK="$DEST/.tree-backup.lock"
-if command -v flock >/dev/null 2>&1; then
+# as a complete generation. A held lock is a loud refusal, never a wait.
+#
+# flock(1) where the host has it (util-linux, busybox): the kernel drops the lock
+# when the holder dies, so there is nothing stale to take over.
+#
+# Otherwise (or with --pid-lock, the seam that lets a gate drive this branch on a
+# host that HAS flock — it is the same exclusion, only without the kernel's
+# auto-release) a lock DIRECTORY, because mkdir(2) is atomic on every filesystem a
+# backup lands on: exactly one of any number of concurrent takers creates it
+# (W8 review3 #5/#6/#8). It holds `pid`, its owner's pid.
+#  - Held: the holder counts as ALIVE unless `kill -0` affirmatively says "No
+#    such process". EPERM (a live run of ANOTHER user, e.g. the root unit against
+#    an operator's by-hand run) is alive. An empty or unreadable `pid` (a taker
+#    between its mkdir and its write) is alive too: refuse, never guess.
+#  - Stale takeover is serialised by a mutex INSIDE that stale lock: `takeover/`.
+#    Whoever creates it re-reads the pid; if it is still the dead one, nobody else
+#    can remove that lock (its owner is dead; every other taker is refused by the
+#    takeover mutex), so it is renamed aside and the lock retaken with a fresh
+#    mkdir that, again, exactly one taker wins. Never an `rm -f` of a path someone
+#    else may have just re-created.
+#  - The EXIT trap removes the lock only while it still names this run.
+if [ "$LOCK_MODE" = auto ] && command -v flock >/dev/null 2>&1; then
+	LOCK="$DEST/.tree-backup.lock"
 	exec 9>>"$LOCK" || fail "cannot open the lock '$LOCK'"
 	flock -n 9 || fail "another tree backup is running into '$DEST' (it holds '$LOCK'); NOTHING was copied by this run"
 else
-	take_pid_lock() { (set -C; echo "$$" >"$LOCK") 2>/dev/null; }
-	if ! take_pid_lock; then
-		holder=$(cat "$LOCK" 2>/dev/null || true)
-		case "$holder" in
-		'' | *[!0-9]*) holder='' ;;
+	LOCK="$DEST/.tree-backup.lock.d"
+	# 0 = the pid is alive or cannot be proven dead; 1 = it is dead.
+	holder_alive() {
+		case "$1" in
+		'' | *[!0-9]*) return 0 ;;
 		esac
-		if [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null; then
-			fail "another tree backup (pid $holder) is running into '$DEST'; NOTHING was copied by this run"
+		said=$( (LC_ALL=C; export LC_ALL; kill -0 "$1") 2>&1) && return 0
+		case "$said" in
+		*'o such process'*) return 1 ;;
+		esac
+		return 0
+	}
+	take_lock() {
+		mkdir "$LOCK" 2>/dev/null || return 1
+		echo "$$" >"$LOCK/pid" || { rm -rf "$LOCK"; fail "cannot write '$LOCK/pid'"; }
+	}
+	if ! take_lock; then
+		holder=$(cat "$LOCK/pid" 2>/dev/null || true)
+		if holder_alive "$holder"; then
+			fail "another tree backup (pid ${holder:-unknown}) is running into '$DEST' (it holds '$LOCK'); NOTHING was copied by this run. If no such run exists, remove '$LOCK' by hand"
 		fi
-		rm -f "$LOCK"
-		take_pid_lock || fail "another tree backup took '$LOCK' first; NOTHING was copied by this run"
+		mkdir "$LOCK/takeover" 2>/dev/null ||
+			fail "another run is taking over the stale lock '$LOCK' (pid $holder is dead); NOTHING was copied by this run. If '$LOCK/takeover' outlives every run, remove '$LOCK' by hand"
+		now=$(cat "$LOCK/pid" 2>/dev/null || true)
+		if [ "$now" != "$holder" ]; then
+			rmdir "$LOCK/takeover" 2>/dev/null
+			fail "the lock '$LOCK' changed hands while this run inspected it; NOTHING was copied by this run"
+		fi
+		aside="$DEST/.tree-backup.lock.stale.$$"
+		mv "$LOCK" "$aside" || fail "could not set the stale lock '$LOCK' aside"
+		rm -rf "$aside"
+		echo "dedalo-tree-backup${LABEL:+ [$LABEL]}: took over the lock of dead pid $holder"
+		take_lock || fail "another tree backup took '$LOCK' first; NOTHING was copied by this run"
 	fi
-	trap 'rm -f "$LOCK"' EXIT
+	trap '[ "$(cat "$LOCK/pid" 2>/dev/null)" = "$$" ] && rm -rf "$LOCK"' EXIT
 	trap 'exit 1' INT TERM HUP
 fi
 
