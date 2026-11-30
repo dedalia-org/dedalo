@@ -379,8 +379,10 @@ afterAll(async () => {
 		bulkProcessIds.length,
 	);
 	expect(await countRecordActivityRows('dd800', bulkProcessIds)).toBe(0);
+	// each section is KNOWN to log: (a) births a lot, its Auction and its Entity
+	// (W5 review 4 #5/#6 — the predicate floored, not only the residue)
 	for (const section of [TARGETS.object, TARGETS.auctionSection, TARGETS.entitySection]) {
-		await sweepScratchSectionActivityRows(section);
+		expect(await sweepScratchSectionActivityRows(section)).toBeGreaterThan(0);
 		expect(await countScratchSectionActivityRows(section)).toBe(0);
 	}
 	expect(await dropSituation(SITUATION)).toBe(0);
