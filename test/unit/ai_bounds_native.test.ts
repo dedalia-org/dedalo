@@ -225,12 +225,28 @@ function row(
 	};
 }
 
+const PARTITION = `rag_embeddings_${MODEL.replace(/[^a-z0-9]+/g, '_')}`;
+
+/**
+ * Drop the private partition — before (a crashed run's leftovers would skew the
+ * counts) and after. Nothing swallowed (`IF EXISTS` makes absence a no-op); the
+ * catalog is asked that it is gone.
+ */
+async function dropScratchPartition(): Promise<void> {
+	await ragSql.unsafe(`DROP TABLE IF EXISTS "${PARTITION}"`);
+	const left = (await ragSql.unsafe('SELECT count(*)::int AS n FROM pg_class WHERE relname = $1', [
+		PARTITION,
+	])) as { n: number }[];
+	expect(left[0]?.n).toBe(0);
+}
+
 describe('the vector store is bounded (suite RAG store, private partition)', () => {
 	const dataLang = config.lang.dataLangDefault;
 	const otherLang = dataLang === 'lg-eng' ? 'lg-spa' : 'lg-eng';
 
 	beforeAll(async () => {
 		await assertTestDatabase('ai_bounds_native');
+		await dropScratchPartition();
 		const rows: EmbeddingRow[] = [];
 		// The SEED (id 1): 3 texts x 2 langs x 50 chunks = 300 stored vectors.
 		for (const component of ['zzaibt1', 'zzaibt2', 'zzaibt3']) {
@@ -253,9 +269,7 @@ describe('the vector store is bounded (suite RAG store, private partition)', () 
 	});
 
 	afterAll(async () => {
-		await ragSql
-			.unsafe(`DROP TABLE IF EXISTS "rag_embeddings_${MODEL.replace(/[^a-z0-9]+/g, '_')}"`)
-			.catch(() => {});
+		await dropScratchPartition();
 	});
 
 	test('RCX-033: a 300-chunk seed yields the bounded seeds — data lang, first chunks first', async () => {

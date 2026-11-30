@@ -86,8 +86,26 @@ async function planOf(query: BuiltQuery): Promise<string> {
 	});
 }
 
+/**
+ * Drop this file's scratch partitions — before (a crashed earlier run's
+ * leftovers would skew the fixture) and after. No error is swallowed (`IF
+ * EXISTS` already makes absence a no-op) and the catalog is asked that nothing
+ * remains.
+ */
+async function dropScratchPartitions(): Promise<void> {
+	for (const { model } of CASES) {
+		await ragSql.unsafe(`DROP TABLE IF EXISTS "${childOf(model)}"`);
+		const left = (await ragSql.unsafe(
+			'SELECT count(*)::int AS n FROM pg_class WHERE relname = $1',
+			[childOf(model)],
+		)) as { n: number }[];
+		expect(left[0]?.n).toBe(0);
+	}
+}
+
 beforeAll(async () => {
 	await assertTestDatabase('rag_hnsw_index_use_native');
+	await dropScratchPartitions();
 	for (const { model, dimension } of CASES) {
 		await upsertEmbeddingRows(
 			Array.from({ length: 40 }, (_, i) => rowFor(model, dimension, i + 1)),
@@ -105,9 +123,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-	for (const { model } of CASES) {
-		await ragSql.unsafe(`DROP TABLE IF EXISTS "${childOf(model)}"`).catch(() => {});
-	}
+	await dropScratchPartitions();
 });
 
 describe('dense queries are answered by the partition HNSW index', () => {
@@ -153,10 +169,26 @@ describe('dense queries are answered by the partition HNSW index', () => {
 	test('the index answers the real query too (rows come back, nearest first)', async () => {
 		const { model, dimension } = CASES[0];
 		const query = buildDenseSearch(model, vectorFor(7, dimension), 5);
-		const rows = (await ragSql.unsafe(query.text, query.params)) as {
-			section_id: number;
-			score: number | string;
-		}[];
+		// FORCED through the index (seq scans and sorts priced out, runDense's own
+		// scan settings) and the plan asserted in the same transaction — on the
+		// small fixture an unforced planner would answer from a seq scan.
+		const { plan, rows } = await ragSql.begin(async (transaction) => {
+			await transaction.unsafe('SET LOCAL enable_seqscan = off');
+			await transaction.unsafe('SET LOCAL enable_sort = off');
+			await applyDenseScanSettings(transaction, query.limit);
+			const explained = (await transaction.unsafe(
+				`EXPLAIN (FORMAT JSON) ${query.text}`,
+				query.params,
+			)) as Record<string, unknown>[];
+			return {
+				plan: JSON.stringify(explained),
+				rows: (await transaction.unsafe(query.text, query.params)) as {
+					section_id: number;
+					score: number | string;
+				}[],
+			};
+		});
+		expect(plan).toContain(`${childOf(model)}_hnsw_idx`);
 		expect(rows.length).toBe(5);
 		// The fixture's vectors repeat every 97 seeds: 7's twins score the same.
 		expect(Number(rows[0]?.score)).toBeCloseTo(1, 5);
