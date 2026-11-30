@@ -1210,6 +1210,7 @@
 	"update_code_image_outcome_rollback_failed": "ripristino fallito",
 	"update_code_image_outcome_rolled_back": "ripristinato",
 	"update_code_image_pinned": "Versione fissata",
+	"update_code_image_refused_data_version_not_current": "Il database non è alla versione dei dati dichiarata da questo codice: esegui prima \"Aggiorna dati\" (o ripristina il database corrispondente), poi richiedi l'aggiornamento dell'immagine.",
 	"update_code_image_refused_dev_channel_not_enabled": "Questa installazione esegue una versione rilasciata: portala sulle immagini di sviluppo sull'host Docker (esegui lì il comando di aggiornamento con la versione -dev); dopo, gli aggiornamenti di sviluppo potranno essere richiesti qui.",
 	"update_code_image_refused_host_updater_not_alive": "L'aggiornatore dell'host non è in esecuzione sull'host Docker. Esegui lì il comando di aggiornamento.",
 	"update_code_image_refused_malformed_version": "Quella versione non ha un numero di versione valido.",

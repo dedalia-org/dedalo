@@ -1210,6 +1210,7 @@
 	"update_code_image_outcome_rollback_failed": "Zurückrollen fehlgeschlagen",
 	"update_code_image_outcome_rolled_back": "zurückgerollt",
 	"update_code_image_pinned": "Festgelegte Version",
+	"update_code_image_refused_data_version_not_current": "Die Datenbank hat nicht die Datenversion, die dieser Code erwartet: führen Sie zuerst „Daten aktualisieren“ aus (oder stellen Sie die passende Datenbank wieder her) und fordern Sie dann das Image-Update an.",
 	"update_code_image_refused_dev_channel_not_enabled": "Diese Installation läuft mit einem Release: Stellen Sie sie auf dem Docker-Host auf Entwickler-Images um (führen Sie dort den Update-Befehl mit der -dev-Version aus); danach können Entwickler-Updates hier angefordert werden.",
 	"update_code_image_refused_host_updater_not_alive": "Der Host-Updater läuft nicht auf dem Docker-Host. Führen Sie dort den Aktualisierungsbefehl aus.",
 	"update_code_image_refused_malformed_version": "Diese Version hat keine gültige Versionsnummer.",

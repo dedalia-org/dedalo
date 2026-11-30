@@ -1210,6 +1210,7 @@
 	"update_code_image_outcome_rollback_failed": "ロールバック失敗",
 	"update_code_image_outcome_rolled_back": "ロールバック済み",
 	"update_code_image_pinned": "固定バージョン",
+	"update_code_image_refused_data_version_not_current": "データベースがこのコードの宣言するデータバージョンではありません。先に「データを更新」を実行する（または対応するデータベースを復元する）してから、イメージの更新を要求してください。",
 	"update_code_image_refused_dev_channel_not_enabled": "このインストールはリリース版で動作しています。Docker ホスト上で開発者イメージに切り替えてください（そこで -dev バージョンを指定して更新コマンドを実行します）。その後、開発者向け更新をここから要求できます。",
 	"update_code_image_refused_host_updater_not_alive": "Docker ホストでホストアップデーターが動作していません。そこで更新コマンドを実行してください。",
 	"update_code_image_refused_malformed_version": "そのリリースには有効なバージョン番号がありません。",

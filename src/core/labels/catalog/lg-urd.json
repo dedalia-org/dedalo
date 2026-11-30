@@ -1210,6 +1210,7 @@
 	"update_code_image_outcome_rollback_failed": "واپسی ناکام",
 	"update_code_image_outcome_rolled_back": "واپس پلٹ دیا گیا",
 	"update_code_image_pinned": "مقرر کردہ ورژن",
+	"update_code_image_refused_data_version_not_current": "ڈیٹا بیس اس ڈیٹا ورژن پر نہیں جو یہ کوڈ ظاہر کرتا ہے: پہلے \"ڈیٹا اپ ڈیٹ کریں\" چلائیں (یا مطابقت رکھنے والا ڈیٹا بیس بحال کریں)، پھر امیج اپ ڈیٹ کی درخواست کریں۔",
 	"update_code_image_refused_dev_channel_not_enabled": "یہ انسٹالیشن ایک جاری شدہ ورژن چلا رہی ہے: Docker ہوسٹ پر اسے ڈیولپر امیجز پر منتقل کریں (وہاں ‎-dev ورژن کے ساتھ اپڈیٹ کمانڈ چلائیں)؛ اس کے بعد ڈیولپر اپڈیٹس کی درخواست یہاں کی جا سکتی ہے۔",
 	"update_code_image_refused_host_updater_not_alive": "ہوسٹ اپ ڈیٹر Docker ہوسٹ پر نہیں چل رہا۔ وہاں اپ ڈیٹ کمانڈ چلائیں۔",
 	"update_code_image_refused_malformed_version": "اس ریلیز کا ورژن نمبر درست نہیں ہے۔",

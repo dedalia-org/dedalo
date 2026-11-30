@@ -1210,6 +1210,7 @@
 	"update_code_image_outcome_rollback_failed": "롤백 실패",
 	"update_code_image_outcome_rolled_back": "롤백됨",
 	"update_code_image_pinned": "고정된 버전",
+	"update_code_image_refused_data_version_not_current": "데이터베이스가 이 코드가 선언한 데이터 버전이 아닙니다. 먼저 \"데이터 업데이트\"를 실행(또는 일치하는 데이터베이스를 복원)한 다음 이미지 업데이트를 요청하세요.",
 	"update_code_image_refused_dev_channel_not_enabled": "이 설치는 릴리스 버전을 실행 중입니다. Docker 호스트에서 개발자 이미지로 전환하십시오(그곳에서 -dev 버전으로 업데이트 명령을 실행). 그 후에는 여기에서 개발자 업데이트를 요청할 수 있습니다.",
 	"update_code_image_refused_host_updater_not_alive": "Docker 호스트에서 호스트 업데이터가 실행되고 있지 않습니다. 그곳에서 업데이트 명령을 실행하세요.",
 	"update_code_image_refused_malformed_version": "해당 릴리스에는 유효한 버전 번호가 없습니다.",

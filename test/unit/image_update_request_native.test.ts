@@ -73,6 +73,9 @@ function channelDir(secondsAgo: number | null = 10, pinned = '7.0.0'): string {
 }
 
 const CURRENT = [7, 0, 0] as const;
+const { DEDALO_DATA_VERSION: DEDALO_DATA_VERSION_OF_CODE } = await import(
+	'../../src/core/update/version.ts'
+);
 /** The engine the walk starts from — pinned: the checkout's own identity moves with the commit. */
 const RUNNING = '7.0.0';
 const seams = (
@@ -83,6 +86,8 @@ const seams = (
 	channel,
 	now: NOW,
 	running: RUNNING,
+	// the data version is CURRENT unless a test says otherwise (RCX-150's own gate below)
+	installedDataVersion: async () => [...DEDALO_DATA_VERSION_OF_CODE],
 });
 /** The request-state files of a channel dir (the heartbeat is not one). */
 const requestFiles = (dir: string) =>
@@ -351,5 +356,45 @@ describe('the image-update request (D3/D4): gates, one write, and the walk rule'
 			expect(typed.code).toBe('maintenance.action_refused');
 			expect(typed.coordinates).toEqual({ reason: 'not_image_channel' });
 		}
+	});
+});
+
+describe("RCX-150: the image request asks the tree swap's data-version door (U-04)", () => {
+	const [major, minor, patch] = DEDALO_DATA_VERSION_OF_CODE as readonly number[];
+	const cases: [string, () => Promise<number[]>][] = [
+		['pending', async () => [major as number, minor as number, (patch as number) - 1]],
+		['ahead', async () => [major as number, minor as number, (patch as number) + 1]],
+		[
+			'unknown',
+			async () => {
+				throw new Error('matrix_updates unreadable');
+			},
+		],
+	];
+	for (const [state, read] of cases) {
+		test(`${state}: refused data_version_not_current, the door's sentence kept, NOTHING written`, async () => {
+			const m = await modules();
+			const dir = channelDir();
+			const result = await m.requestImageUpdate({ version: '7.0.1' }, m.superuser, {
+				...seams(dir),
+				installedDataVersion: read,
+			});
+			expect(result.ok).toBe(false);
+			if (result.ok) return;
+			expect(result.reason).toBe('data_version_not_current');
+			expect(result.data_version).toBe(state);
+			expect(result.message ?? '').not.toStartWith('Error.');
+			expect((result.message ?? '').length).toBeGreaterThan(10);
+			expect(requestFiles(dir)).toEqual([]);
+		});
+	}
+
+	test('current: the request is written (control)', async () => {
+		const m = await modules();
+		const dir = channelDir();
+		expect((await m.requestImageUpdate({ version: '7.0.1' }, m.superuser, seams(dir))).ok).toBe(
+			true,
+		);
+		expect(requestFiles(dir)).toEqual(['request.json']);
 	});
 });

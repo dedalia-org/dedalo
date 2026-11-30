@@ -41,13 +41,20 @@ const IMAGE_REQUEST_REFUSALS: Readonly<Record<string, string>> = Object.freeze({
 	request_pending: 'Error. An image update is already requested or running.',
 	malformed_version: 'Error. Invalid release version.',
 	version_refused: 'Error. That release is not on the upgrade path from the running version.',
+	data_version_not_current:
+		'Error. The database is not on the data version this code declares; settle the data version first.',
 	request_claimed:
 		'Error. The host updater has already started this update; it can no longer be cancelled.',
 	no_request: 'Error. There is no pending image update request.',
 });
 
 /** Refuse with the reason id in the coordinates (and the walk verdict, when there is one). */
-function refuseImageRequest(reason: string, walk?: string, message?: string): never {
+function refuseImageRequest(
+	reason: string,
+	walk?: string,
+	message?: string,
+	dataVersion?: string,
+): never {
 	// The refusal's own sentence (a nightly names itself: nightlyImageMessage) wins over the
 	// generic line for its id.
 	refuseAction(
@@ -57,6 +64,7 @@ function refuseImageRequest(reason: string, walk?: string, message?: string): ne
 		{
 			reason,
 			...(walk === undefined ? {} : { walk }),
+			...(dataVersion === undefined ? {} : { data_version: dataVersion }),
 		},
 	);
 }
@@ -244,7 +252,8 @@ async function requestImageUpdateOwned(
 ): Promise<WidgetResponse> {
 	const { requestImageUpdate } = await import('../../update/image_update_request.ts');
 	const result = await requestImageUpdate(options, principal);
-	if (!result.ok) refuseImageRequest(result.reason, result.walk, result.message);
+	if (!result.ok)
+		refuseImageRequest(result.reason, result.walk, result.message, result.data_version);
 	return { data: { request: result.request } };
 }
 

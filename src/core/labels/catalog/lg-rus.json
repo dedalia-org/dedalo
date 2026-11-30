@@ -1210,6 +1210,7 @@
 	"update_code_image_outcome_rollback_failed": "откат не удался",
 	"update_code_image_outcome_rolled_back": "откачено",
 	"update_code_image_pinned": "Закреплённая версия",
+	"update_code_image_refused_data_version_not_current": "База данных не на той версии данных, которую объявляет этот код: сначала выполните «Обновить данные» (или восстановите соответствующую базу), затем запросите обновление образа.",
 	"update_code_image_refused_dev_channel_not_enabled": "Эта установка работает на выпущенной версии: переведите её на образы для разработчиков на хосте Docker (выполните там команду обновления с версией -dev); после этого обновления для разработчиков можно запрашивать здесь.",
 	"update_code_image_refused_host_updater_not_alive": "Обновлятор хоста не запущен на хосте Docker. Выполните там команду обновления.",
 	"update_code_image_refused_malformed_version": "У этой версии нет допустимого номера версии.",

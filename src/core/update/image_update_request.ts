@@ -27,7 +27,14 @@
  *      calls itself (version_walk.ts identityWalkRefusal, THE rule the tree
  *      swap and the host CLI's check-target use): a prerelease target is
  *      named by its release identity (`release`, a prerelease item's own —
- *      code_manifest.ts), never by the bare triple its `version` carries.
+ *      code_manifest.ts), never by the bare triple its `version` carries;
+ *   7. the installed data version equals the one this code declares
+ *      (preconditions.ts requireDataVersionCurrent, U-04 — THE door the tree
+ *      swap refuses on; RCX-150): a pending rung, a database ahead of the code
+ *      or an unreadable version refuses `data_version_not_current`, its own
+ *      sentence carried, the verdict in `data_version`. NOT yet asked by the
+ *      host's check-target (a DB-free leaf CLI) — a host-run `--version` update
+ *      is still gated only by the walk (RCX-150 host half, open).
  * Refusals are returned as machine ids; the widget turns them into
  * `maintenance.action_refused` with `coordinates.reason`, the client words them.
  *
@@ -36,8 +43,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { projectRoot } from '../../config/env.ts';
-import { DedaloError } from '../errors/index.ts';
-
+import { DedaloError, isDedaloError } from '../errors/index.ts';
 import { type Principal, SUPERUSER_ID } from '../security/permissions.ts';
 import { DEDALO_ENGINE_VERSION } from './build_stamp.ts';
 import { type DeploymentChannel, detectDeploymentChannel } from './channel.ts';
@@ -52,7 +58,7 @@ import {
 	requestOutstanding,
 	writeRequest,
 } from './image_update_channel.ts';
-import { checkUpdatePreconditions } from './preconditions.ts';
+import { checkUpdatePreconditions, requireDataVersionCurrent } from './preconditions.ts';
 import { nightlyImageMessage, parseReleaseVersion } from './release_identity.ts';
 import { type ImageTag, parseImageTag, type WalkRefusal, walkRefusalOf } from './version_walk.ts';
 
@@ -62,11 +68,19 @@ export type ImageRequestRefusal =
 	| 'host_updater_not_alive'
 	| 'request_pending'
 	| 'malformed_version'
-	| 'version_refused';
+	| 'version_refused'
+	| 'data_version_not_current';
 
 export type ImageRequestResult =
 	| { ok: true; request: PendingRequestView }
-	| { ok: false; reason: ImageRequestRefusal; walk?: WalkRefusal; message?: string };
+	| {
+			ok: false;
+			reason: ImageRequestRefusal;
+			walk?: WalkRefusal;
+			message?: string;
+			/** data_version_not_current: the verdict (pending | ahead | unreachable | unknown). */
+			data_version?: string;
+	  };
 
 /** Test seams — production passes none. */
 export interface ImageRequestSeams {
@@ -79,6 +93,8 @@ export interface ImageRequestSeams {
 	 * checkout a suite runs in is `.dev` on a branch and the tag on a release commit.
 	 */
 	running?: string;
+	/** The installed data version the U-04 gate reads (default: the strict DB read). */
+	installedDataVersion?: () => Promise<number[]>;
 }
 
 /** The tag suffix of each channel a manifest item can carry (an absent channel is a release). */
@@ -203,7 +219,30 @@ export async function requestImageUpdate(
 	if (target === null) return { ok: false, reason: 'malformed_version' };
 	const devRefusal = devImageRefusal(target);
 	if (devRefusal !== null) return devRefusal;
+	const dataRefusal = await dataVersionRefusal(seams);
+	if (dataRefusal !== null) return dataRefusal;
 	return recordTarget(target, principal, seams, dir);
+}
+
+/**
+ * RCX-150 (U-04): the tree swap's own data-version door, asked here too — the
+ * image channel walked the code past a pending (or ahead) data rung. The door's
+ * typed refusal becomes this module's returned id, its sentence and verdict kept.
+ */
+async function dataVersionRefusal(seams: ImageRequestSeams): Promise<ImageRequestResult | null> {
+	try {
+		await requireDataVersionCurrent(seams.installedDataVersion);
+		return null;
+	} catch (error) {
+		if (!isDedaloError(error) || error.code !== 'update.refused') throw error;
+		const rule = String((error.coordinates as { rule?: unknown } | undefined)?.rule ?? '');
+		return {
+			ok: false,
+			reason: 'data_version_not_current',
+			data_version: rule.replace(/^data_version_/, ''),
+			message: String(error.publicMessage ?? '').replace(/^Error\. /, ''),
+		};
+	}
 }
 
 /**

@@ -1210,6 +1210,7 @@
 	"update_code_image_outcome_rollback_failed": "atzera egiteak huts egin du",
 	"update_code_image_outcome_rolled_back": "atzera egina",
 	"update_code_image_pinned": "Finkatutako bertsioa",
+	"update_code_image_refused_data_version_not_current": "Datu-basea ez dago kode honek adierazten duen datu-bertsioan: exekutatu lehenik \"Eguneratu datuak\" (edo leheneratu dagokion datu-basea), eta gero eskatu irudiaren eguneratzea.",
 	"update_code_image_refused_dev_channel_not_enabled": "Instalazio honek argitaratutako bertsio bat exekutatzen du: eraman garapen-irudietara Docker zerbitzarian (exekutatu bertan eguneratze-agindua -dev bertsioarekin); ondoren, garapen-eguneratzeak hemen eska ditzakezu.",
 	"update_code_image_refused_host_updater_not_alive": "Ostalariaren eguneratzailea ez dago martxan Docker ostalarian. Exekutatu bertan eguneraketa-komandoa.",
 	"update_code_image_refused_malformed_version": "Bertsio horrek ez du bertsio-zenbaki baliodunik.",

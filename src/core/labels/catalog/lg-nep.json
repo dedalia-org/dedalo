@@ -1210,6 +1210,7 @@
 	"update_code_image_outcome_rollback_failed": "फिर्ता असफल",
 	"update_code_image_outcome_rolled_back": "फिर्ता गरियो",
 	"update_code_image_pinned": "निश्चित गरिएको संस्करण",
+	"update_code_image_refused_data_version_not_current": "डाटाबेस यो कोडले घोषणा गरेको डाटा संस्करणमा छैन: पहिले \"डाटा अद्यावधिक गर्नुहोस्\" चलाउनुहोस् (वा मिल्दो डाटाबेस पुनर्स्थापना गर्नुहोस्), त्यसपछि इमेज अद्यावधिकको अनुरोध गर्नुहोस्।",
 	"update_code_image_refused_dev_channel_not_enabled": "यो स्थापनाले प्रकाशित संस्करण चलाइरहेको छ: Docker होस्टमा यसलाई विकासकर्ता इमेजमा सार्नुहोस् (त्यहाँ -dev संस्करणसहित अद्यावधिक आदेश चलाउनुहोस्); त्यसपछि विकासकर्ता अद्यावधिकहरू यहाँबाट अनुरोध गर्न सकिन्छ।",
 	"update_code_image_refused_host_updater_not_alive": "होस्ट अपडेटर Docker होस्टमा चलिरहेको छैन। त्यहाँ अपडेट कमाण्ड चलाउनुहोस्।",
 	"update_code_image_refused_malformed_version": "त्यो रिलिजको संस्करण नम्बर मान्य छैन।",

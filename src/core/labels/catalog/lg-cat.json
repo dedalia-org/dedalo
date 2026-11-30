@@ -1210,6 +1210,7 @@
 	"update_code_image_outcome_rollback_failed": "la tornada enrere ha fallat",
 	"update_code_image_outcome_rolled_back": "revertida",
 	"update_code_image_pinned": "Versió fixada",
+	"update_code_image_refused_data_version_not_current": "La base de dades no és a la versió de dades que declara aquest codi: executeu primer \"Actualitza dades\" (o restaureu la base de dades corresponent) i després sol·liciteu l'actualització de la imatge.",
 	"update_code_image_refused_dev_channel_not_enabled": "Aquesta instal·lació executa una versió publicada: passeu-la a imatges de desenvolupament al servidor Docker (executeu-hi l'ordre d'actualització amb la versió -dev); després podreu sol·licitar aquí actualitzacions de desenvolupament.",
 	"update_code_image_refused_host_updater_not_alive": "L'actualitzador de l'amfitrió no està en marxa a l'amfitrió de Docker. Executeu-hi l'ordre d'actualització.",
 	"update_code_image_refused_malformed_version": "Aquesta versió no té un número de versió vàlid.",

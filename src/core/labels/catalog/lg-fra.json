@@ -1210,6 +1210,7 @@
 	"update_code_image_outcome_rollback_failed": "le retour en arrière a échoué",
 	"update_code_image_outcome_rolled_back": "annulée (retour en arrière)",
 	"update_code_image_pinned": "Version épinglée",
+	"update_code_image_refused_data_version_not_current": "La base de données n'est pas à la version de données que déclare ce code : lancez d'abord « Mettre à jour les données » (ou restaurez la base correspondante), puis demandez la mise à jour de l'image.",
 	"update_code_image_refused_dev_channel_not_enabled": "Cette installation exécute une version publiée : passez-la aux images de développement sur l'hôte Docker (exécutez-y la commande de mise à jour avec la version -dev) ; ensuite, les mises à jour de développement pourront être demandées ici.",
 	"update_code_image_refused_host_updater_not_alive": "Le programme de mise à jour de l'hôte ne tourne pas sur l'hôte Docker. Exécutez-y la commande de mise à jour.",
 	"update_code_image_refused_malformed_version": "Cette version n'a pas de numéro de version valide.",

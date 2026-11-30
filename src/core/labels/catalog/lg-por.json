@@ -1210,6 +1210,7 @@
 	"update_code_image_outcome_rollback_failed": "a reversão falhou",
 	"update_code_image_outcome_rolled_back": "revertida",
 	"update_code_image_pinned": "Versão fixada",
+	"update_code_image_refused_data_version_not_current": "A base de dados não está na versão de dados que este código declara: execute primeiro \"Atualizar dados\" (ou restaure a base de dados correspondente) e depois peça a atualização da imagem.",
 	"update_code_image_refused_dev_channel_not_enabled": "Esta instalação executa uma versão publicada: passe-a para imagens de desenvolvimento no servidor Docker (execute lá o comando de atualização com a versão -dev); depois, as atualizações de desenvolvimento podem ser pedidas aqui.",
 	"update_code_image_refused_host_updater_not_alive": "O atualizador do host não está em execução no host Docker. Execute lá o comando de atualização.",
 	"update_code_image_refused_malformed_version": "Essa versão não tem um número de versão válido.",

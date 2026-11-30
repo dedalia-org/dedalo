@@ -1210,6 +1210,7 @@
 	"update_code_image_outcome_rollback_failed": "回滚失败",
 	"update_code_image_outcome_rolled_back": "已回滚",
 	"update_code_image_pinned": "固定版本",
+	"update_code_image_refused_data_version_not_current": "数据库不在此代码声明的数据版本上：请先运行“更新数据”（或恢复相应的数据库），然后再请求镜像更新。",
 	"update_code_image_refused_dev_channel_not_enabled": "此安装运行的是正式版本：请在 Docker 主机上将其切换到开发者镜像（在那里使用 -dev 版本运行更新命令）；之后即可在此请求开发者更新。",
 	"update_code_image_refused_host_updater_not_alive": "Docker 主机上的主机更新程序未在运行。请在那里运行更新命令。",
 	"update_code_image_refused_malformed_version": "该版本没有有效的版本号。",

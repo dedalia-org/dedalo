@@ -1210,6 +1210,7 @@
 	"update_code_image_outcome_rollback_failed": "فشل التراجع",
 	"update_code_image_outcome_rolled_back": "تم التراجع",
 	"update_code_image_pinned": "الإصدار المثبَّت",
+	"update_code_image_refused_data_version_not_current": "قاعدة البيانات ليست على إصدار البيانات الذي يعلنه هذا الكود: شغّل أولاً \"تحديث البيانات\" (أو استعد قاعدة البيانات المطابقة)، ثم اطلب تحديث الصورة.",
 	"update_code_image_refused_dev_channel_not_enabled": "يعمل هذا التثبيت بإصدار منشور: انقله إلى صور التطوير على مضيف Docker (شغّل هناك أمر التحديث بإصدار ‎-dev)؛ بعد ذلك يمكن طلب تحديثات التطوير من هنا.",
 	"update_code_image_refused_host_updater_not_alive": "محدِّث المضيف لا يعمل على مضيف Docker. نفّذ أمر التحديث هناك.",
 	"update_code_image_refused_malformed_version": "ليس لهذا الإصدار رقم إصدار صالح.",

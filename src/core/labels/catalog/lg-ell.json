@@ -1210,6 +1210,7 @@
 	"update_code_image_outcome_rollback_failed": "η επαναφορά απέτυχε",
 	"update_code_image_outcome_rolled_back": "επαναφέρθηκε",
 	"update_code_image_pinned": "Καθορισμένη έκδοση",
+	"update_code_image_refused_data_version_not_current": "Η βάση δεδομένων δεν βρίσκεται στην έκδοση δεδομένων που δηλώνει αυτός ο κώδικας: εκτελέστε πρώτα «Ενημέρωση δεδομένων» (ή επαναφέρετε την αντίστοιχη βάση) και μετά ζητήστε την ενημέρωση της εικόνας.",
 	"update_code_image_refused_dev_channel_not_enabled": "Αυτή η εγκατάσταση εκτελεί μια δημοσιευμένη έκδοση: μεταφέρετέ την σε εικόνες ανάπτυξης στον διακομιστή Docker (εκτελέστε εκεί την εντολή ενημέρωσης με την έκδοση -dev)· μετά, οι ενημερώσεις ανάπτυξης μπορούν να ζητηθούν εδώ.",
 	"update_code_image_refused_host_updater_not_alive": "Ο ενημερωτής του host δεν εκτελείται στον host του Docker. Εκτελέστε εκεί την εντολή ενημέρωσης.",
 	"update_code_image_refused_malformed_version": "Αυτή η έκδοση δεν έχει έγκυρο αριθμό έκδοσης.",

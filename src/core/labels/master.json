@@ -1210,6 +1210,7 @@
 	"update_code_image_outcome_rollback_failed": "rollback failed",
 	"update_code_image_outcome_rolled_back": "rolled back",
 	"update_code_image_pinned": "Pinned version",
+	"update_code_image_refused_data_version_not_current": "The database is not on the data version this code declares: run \"Update data\" first (or restore the matching database), then request the image update.",
 	"update_code_image_refused_dev_channel_not_enabled": "This installation runs a release: move it onto developer images on the Docker host (run the update command there with the -dev version); after that, developer updates can be requested here.",
 	"update_code_image_refused_host_updater_not_alive": "The host updater is not running on the Docker host. Run the update command there instead.",
 	"update_code_image_refused_malformed_version": "That release has no valid version number.",

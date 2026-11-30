@@ -1210,6 +1210,7 @@
 	"update_code_image_outcome_rollback_failed": "वापसी विफल",
 	"update_code_image_outcome_rolled_back": "वापस लौटाया गया",
 	"update_code_image_pinned": "निर्धारित संस्करण",
+	"update_code_image_refused_data_version_not_current": "डेटाबेस उस डेटा संस्करण पर नहीं है जो यह कोड घोषित करता है: पहले \"डेटा अपडेट करें\" चलाएँ (या मेल खाता डेटाबेस पुनर्स्थापित करें), फिर इमेज अपडेट का अनुरोध करें।",
 	"update_code_image_refused_dev_channel_not_enabled": "यह इंस्टॉलेशन एक जारी संस्करण चला रहा है: Docker होस्ट पर इसे डेवलपर इमेज पर ले जाएँ (वहाँ -dev संस्करण के साथ अपडेट कमांड चलाएँ); उसके बाद डेवलपर अपडेट का अनुरोध यहाँ किया जा सकता है।",
 	"update_code_image_refused_host_updater_not_alive": "होस्ट अपडेटर Docker होस्ट पर नहीं चल रहा है। वहाँ अपडेट कमांड चलाएँ।",
 	"update_code_image_refused_malformed_version": "उस रिलीज़ का संस्करण क्रमांक मान्य नहीं है।",
