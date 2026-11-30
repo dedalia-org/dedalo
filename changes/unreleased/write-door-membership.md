@@ -3,6 +3,7 @@ title: Every write now checks that the field belongs to the record's section.
 type: security
 audience: admin
 date: 2026-11-30
+wc: WC-2026-11-30-write-door-membership
 ---
 Saving a field already refused one that does not belong to the record's section. Other ways of
 writing, such as media actions, tools and assistant writes, only checked the user's permissions.

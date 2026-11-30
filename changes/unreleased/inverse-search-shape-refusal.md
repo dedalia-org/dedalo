@@ -3,6 +3,7 @@ title: A badly configured reverse-search observer is now reported by name instea
 type: fixed
 audience: developer
 date: 2026-11-30
+wc: WC-2026-11-30-inverse-search-shape-refusal
 ---
 A component that mirrors the records pointing at it can name the sections to search and seed
 fields. When the section list was a single string instead of a list, every recompute failed and

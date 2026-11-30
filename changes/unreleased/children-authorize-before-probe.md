@@ -3,6 +3,7 @@ title: Adding children to a thesaurus term no longer reveals records the user ca
 type: security
 audience: admin
 date: 2026-11-30
+wc: WC-2026-11-30-children-authorize-before-probe
 ---
 When a children field was saved, each named child was looked up before checking whether the user
 could edit it. A missing record was skipped silently, an ancestor was refused as a loop, and only

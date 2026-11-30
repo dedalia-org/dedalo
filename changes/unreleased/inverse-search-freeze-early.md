@@ -3,6 +3,7 @@ title: Saving a record that thousands of others point to no longer holds it lock
 type: fixed
 audience: admin
 date: 2026-11-30
+wc: WC-2026-11-30-inverse-search-freeze-before-materialize
 ---
 A field that mirrors the records pointing at it stops updating above 2,000 references. The server
 still listed every referencing record while holding the target locked, and only then gave up,
