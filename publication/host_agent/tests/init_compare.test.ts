@@ -427,7 +427,8 @@ const ROWS: readonly (readonly [string, () => Scn, string, Expect])[] = [
   ['engine group tls: absent', () => ({ draft: draft({ listen: { kind: 'tls', host: '10.8.0.2', port: 7443 } }) }), 'account.engine_group', { absent: true }],
   // home.*
   ['home missing', () => ({ declared: { ...declaredFresh(), home: { ...declaredFresh().home, facts: null } } }), 'home.root', { list: 'change', action: 'mkdir', command: /^mkdir -m 0755 \/home\/example\.org$/ }],
-  ['home 0700 widens', () => ({}), 'home.root', { list: 'change', action: 'path_meta', command: /^chown root:root \/home\/example\.org && chmod 0755 \/home\/example\.org$/, fact: /widens from 0700 to 0755/ }],
+  // C6 (every OS): a home that exists and is somebody's is NEVER given to root inside "Apply these N changes?": a decision, typed.
+  ['home 0700 of the site account: a typed decision, never a plain change', () => ({}), 'home.root', { list: 'decision', blocking: true, optional: false, options: ['act', 'manual'], defaultOption: 'act', action: 'path_meta', command: /^chown root:root \/home\/example\.org && chmod 0755 \/home\/example\.org$/, fact: /widens from 0700 to 0755/ }],
   ['home root-owned but group-writable', () => ({ declared: { ...declaredFresh(), home: { ...declaredFresh().home, facts: { type: 'dir', uid: 0, gid: 1002, mode: 0o775 } } } }), 'home.root', { list: 'change', action: 'path_meta' }],
   ['home root-owned 0700 (a re-run after tightening): not traversable, a change', () => ({ declared: { ...declaredFresh(), home: { ...declaredFresh().home, facts: { type: 'dir', uid: 0, gid: 0, mode: 0o700 } } } }), 'home.root', { list: 'change', action: 'path_meta', command: /^chown root:root \/home\/example\.org && chmod 0755 \/home\/example\.org$/, fact: /cannot traverse it/ }],
   ['home root right',() => ({ declared: { ...declaredFresh(), home: { ...declaredFresh().home, facts: { type: 'dir', uid: 0, gid: 0, mode: 0o711 } } } }), 'home.root', { list: 'right' }],
@@ -1442,8 +1443,16 @@ describe('compare: laws', () => {
     expect(item?.action).toEqual({ kind: 'path_meta', path: HOME, uid: 0, gid: 0, mode: HOME_ROOT_MODE });
     // A 0755 home owned by the user: ownership changes, no widening.
     const same = run({ declared: { ...declared, home: { ...declared.home, facts: { type: 'dir', uid: 1002, gid: 1002, mode: 0o755 } } } }).get('home.root');
-    expect(same?.list).toBe('change');
+    expect(same?.list).toBe('decision');
     expect(same?.facts.join('\n')).not.toMatch(/widens/);
+    // Its owner changes only on a typed yes; the by-hand answer names how to leave the home alone.
+    expect(same?.options?.map(option => [option.id, option.confirm ?? null])).toEqual([['act', 'typed'], ['manual', null]]);
+    expect(same?.options?.[0]?.effect).toContain('nothing inside it: every file and directory in it keeps its owner');
+    expect(same?.options?.[1]?.effect).toContain('"layout": "system"');
+    expect(same?.why).toContain('init never changes the owner of a directory of yours without asking');
+    // Root's own directory with a short mode is root's to fix: a plain change, as before.
+    const roots = run({ declared: { ...declared, home: { ...declared.home, facts: { type: 'dir', uid: 0, gid: 0, mode: 0o700 } } } }).get('home.root');
+    expect([roots?.list, roots?.options]).toEqual(['change', undefined]);
   });
 
   test('without a valid declaration only what can be judged is emitted (no account/home/apply items)', () => {

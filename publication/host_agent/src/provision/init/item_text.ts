@@ -151,6 +151,8 @@ const WHY: Readonly<Record<string, string>> = Object.freeze({
 		'the website serves the media files (images, audio, video, documents) from this directory. With SELinux on, the web server reads only what is labelled for it',
 	'selinux.v2_policy':
 		"with SELinux on, systemd has to be able to read the Publication API v2's files to start it. init installs a small policy module for that, and never replaces one it did not write",
+	'home.root':
+		"in the home layout root runs Bun and the agent's code from inside the site's home. Whoever owns a directory can replace what is in it, so the home has to be root's or the site's account could change what root runs. init never changes the owner of a directory of yours without asking",
 	'bun.install':
 		'the agent and the Publication API v2 run on Bun, at one exact version whose download is verified',
 	'code.install':

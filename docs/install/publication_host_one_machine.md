@@ -58,7 +58,9 @@ questions. It changes nothing before you answer `Apply these N changes? [y/N]`.
 
 On one machine with a panel draft, init knows almost everything. What it still asks: the
 socket group, the vhost edit, the confirmation, the read-only database account (Enter takes
-the proposed name) and its password. A site that also serves API v1 adds v1's access code. A
+the proposed name) and its password. When the site's home already exists and belongs to the
+site's account, init also asks before it gives that directory to root
+([`home.root`](publication_host_troubleshooting.md#init-home-root)). A site that also serves API v1 adds v1's access code. A
 work system that publishes to no database yet adds the database names. On RHEL an SELinux
 boolean is asked too. Everything else is read from the host and said as a fact: where MariaDB
 is, how v1 reaches it, which database v1 reads when only one is named, that v1 uses the same
@@ -90,7 +92,7 @@ id is never shown at the prompt; the report's `--decide` line names it.
 
 | The decision | How init asks it |
 | --- | --- |
-| an option changes a file of yours, removes a secret or replaces a pairing: the vhost's include, the removal of hand-written lines, moving a hand-placed nginx map, the media label, removing the pairing package, pairing again under a registered name | the option is marked `(asks you to type yes)`. Once you choose it, init asks `<option>: type yes to confirm, anything else to go back:`. Only `yes` takes it; anything else prints *not confirmed: nothing was chosen* and returns to the choices |
+| an option changes a file of yours, the owner of a directory of yours, removes a secret or replaces a pairing: giving the site's home to root, the vhost's include, the removal of hand-written lines, moving a hand-placed nginx map, the media label, removing the pairing package, pairing again under a registered name | the option is marked `(asks you to type yes)`. Once you choose it, init asks `<option>: type yes to confirm, anything else to go back:`. Only `yes` takes it; anything else prints *not confirmed: nothing was chosen* and returns to the choices |
 | it recommends no option: several virtual hosts serve the domain and no single TLS one stands out, or the work system's service reads an `EnvironmentFile` init never reads | the prompt has no `Enter =`, the question says why (`No option is recommended: …`), and Enter alone is answered *no option is recommended (…): type a number* |
 | every option is *do it by hand* | not asked: listed under **needs your action** |
 | it has exactly one option, and that option is neither *by hand* nor typed | not asked: init takes it and prints `<title>: auto: the only option — <option>` |

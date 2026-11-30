@@ -324,8 +324,16 @@ changing nothing, when:
 
 #### `home.root` {#init-home-root}
 
-Give the home to root, make its mode `0755`, or create it (*will change*). init says what the
-change does to the site's account and to the files in the home
+*give /home/museum.org to root*. In the home layout root runs Bun and the agent from inside
+the site's home, so the home itself has to be root's. A home that does not exist yet is
+created, and a home that is already root's only gets its mode (*will change*). A home that
+**exists and belongs to another account**, the site's own for instance, is never changed
+inside *Apply these N changes?*: init asks, lists what the change does (the files inside keep
+their owners; the site's account can no longer create a new entry directly in the home), and
+changes the owner only when you choose **Give … to root** and type `yes`. Without a terminal
+it needs `--decide home.root=act`. **Other ways:** choose *I'll do it by hand* and run the
+`chown`/`chmod` line init prints, then run init again; or leave the home to its account for
+good and install under the system directories, with `"layout": "system"` in the draft
 ([the two layouts](publication_host_concepts.md#the-sites-home-or-the-system-directories)).
 
 ### SELinux {#init-items-selinux}

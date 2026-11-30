@@ -9,7 +9,8 @@
  *   1. `needs_action` — every option resolves `manual`: init can do nothing about it. NOT prompted;
  *      run.ts answers it with its manual option and lists it under "needs your action" with its
  *      facts, its commands and the re-run command.
- *   2. `typed` — an option carries `confirm: 'typed'` (it edits a file of the operator's, removes a
+ *   2. `typed` — an option carries `confirm: 'typed'` (it edits a file of the operator's — or
+ *      changes the owner of a directory of theirs, the site's home: 2026-11-30 —, removes a
  *      secret or replaces a pairing — owner decision 2026-11-28: NOTHING ELSE; an SELinux boolean or
  *      a host-wide setting is an ordinary numbered choice): Enter ALONE never settles it. The
  *      operator picks an option (its number, or Enter for the recommended one) and, when the picked
@@ -75,6 +76,12 @@ export const TYPED_ACTION_KINDS: readonly InitActionKind[] = Object.freeze([
   'pair_package_remove',
 ] as const satisfies readonly InitActionKind[]);
 
+/**
+ * The item that changes the OWNER of a directory the operator already has (the site's home, given
+ * to root — compare.ts homeItems): confirmed by typing, as an edit of a file of theirs is.
+ */
+export const OWNER_CHANGE_ITEM = 'home.root';
+
 /** An item as compare emits it: the per-option actions ride beside the default one (compare.ts ComparedItem). */
 type MarkedItem = Item & { readonly optionActions?: Readonly<Record<string, InitAction>> };
 
@@ -97,10 +104,11 @@ export function typedMarkProblems(item: MarkedItem): string[] {
           action !== undefined && TYPED_ACTION_KINDS.includes(action.kind) ? `its action is ${action.kind}` : null,
           item.operatorFile ? 'the item edits an operator file' : null,
           item.id === 'pair.engine' && option.resolves === 'replace' ? 'it replaces the pairing' : null,
+          item.id === OWNER_CHANGE_ITEM && action?.kind === 'path_meta' ? 'it changes the owner of a directory of yours' : null,
         ].filter((reason): reason is string => reason !== null);
     if (reasons.length > 0 && !isTypedOption(option)) problems.push(`${item.id}=${option.id} is not marked confirm: 'typed' (${reasons.join('; ')})`);
     if (reasons.length === 0 && isTypedOption(option)) {
-      problems.push(`${item.id}=${option.id} is marked confirm: 'typed' but edits no operator file, removes no secret and replaces no pairing`);
+      problems.push(`${item.id}=${option.id} is marked confirm: 'typed' but edits no operator file, changes no owner, removes no secret and replaces no pairing`);
     }
   }
   return problems;

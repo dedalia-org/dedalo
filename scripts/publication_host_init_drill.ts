@@ -1613,7 +1613,7 @@ export const LEGS: readonly Leg[] = Object.freeze([
 			const digest = await sourceDigest(ctx);
 			const vhostId = `web.vhost.${vhostSha8(ctx.args.family === 'el' ? `/etc/httpd/conf.d/${SECOND_DOMAIN}-ssl.conf` : `/etc/apache2/sites-available/${SECOND_DOMAIN}-ssl.conf`, 443, SECOND_DOMAIN)}`;
 			const first = await ctx.runner.sh(
-				`${installSh(ctx, SECOND_INSTANCE, `--source ${q(ctx.source)} --draft /root/${SECOND_INSTANCE}.draft.json --mirror ${ctx.mirror} --source-digest ${digest} -- --yes --no-pair --decide ${vhostId}=act`)} </dev/null`,
+				`${installSh(ctx, SECOND_INSTANCE, `--source ${q(ctx.source)} --draft /root/${SECOND_INSTANCE}.draft.json --mirror ${ctx.mirror} --source-digest ${digest} -- --yes --no-pair --decide ${vhostId}=act --decide home.root=act`)} </dev/null`,
 			);
 			check(
 				first.code === 3,
@@ -1635,7 +1635,7 @@ export const LEGS: readonly Leg[] = Object.freeze([
 			// Source mode again: rerun.env (re-run mode's input) is written only by a run that ENDED
 			// right (init.keep_ref is always last), and the first run ended REFUSED on the secrets.
 			const second = await ctx.runner.sh(
-				`${installSh(ctx, SECOND_INSTANCE, `--source ${q(ctx.source)} --draft /root/${SECOND_INSTANCE}.draft.json --mirror ${ctx.mirror} --source-digest ${digest} -- --yes --no-pair --decide ${vhostId}=act`)} </dev/null`,
+				`${installSh(ctx, SECOND_INSTANCE, `--source ${q(ctx.source)} --draft /root/${SECOND_INSTANCE}.draft.json --mirror ${ctx.mirror} --source-digest ${digest} -- --yes --no-pair --decide ${vhostId}=act --decide home.root=act`)} </dev/null`,
 			);
 			check(
 				second.code === 0,

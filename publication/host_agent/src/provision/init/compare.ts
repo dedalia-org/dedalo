@@ -1487,13 +1487,35 @@ function homeItems(env: Env): ComparedItem[] {
       );
     }
     if (declared.home.poolRefs.length > 0) homeFacts.push(`PHP-FPM pool paths point into it: ${declared.home.poolRefs.join('; ')}`);
-    out.push(
-      item('home.root', 'home', 'change', own.uid === 0 ? `make ${home} ${mode}` : `give ${home} to root`, {
-        facts: homeFacts,
-        commands: [`chown root:root ${home} && chmod ${mode} ${home}`],
-        action: { kind: 'path_meta', path: home, uid: 0, gid: 0, mode: HOME_ROOT_MODE },
-      }),
-    );
+    const command = `chown root:root ${home} && chmod ${mode} ${home}`;
+    const action: InitAction = { kind: 'path_meta', path: home, uid: 0, gid: 0, mode: HOME_ROOT_MODE };
+    if (own.uid === 0) {
+      // Root's own directory, only its mode is short: a plain change.
+      out.push(item('home.root', 'home', 'change', `make ${home} ${mode}`, { facts: homeFacts, commands: [command], action }));
+    } else {
+      // A directory that EXISTS and is somebody's (the museum's site home): its owner is never
+      // changed inside "Apply these N changes?" (C6, every OS: root:root over the site account's
+      // home, not asked). A decision, confirmed by typing — or done by hand, or not at all.
+      const owner = nameOf(own.uid);
+      out.push(
+        item('home.root', 'home', 'decision', `give ${home} to root`, {
+          facts: homeFacts,
+          commands: [command],
+          options: [
+            actOnYourFile(
+              `Give ${home} to root`,
+              `init runs chown root:root and chmod ${mode} on ${home} itself, nothing inside it: every file and directory in it keeps its owner. ${owner} keeps what it has there but can no longer create a new entry directly in ${home}`,
+            ),
+            byHand(
+              `init changes nothing in ${home} and shows you the command. Everything this install places under ${home} waits for it: run it, then run init again. To leave ${home} to ${owner} for good, install under the system directories instead: set "layout": "system" in the draft`,
+            ),
+          ],
+          defaultOption: 'act',
+          blocking: true,
+          action,
+        }),
+      );
+    }
   }
 
   return out;

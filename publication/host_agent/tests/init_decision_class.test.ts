@@ -5,7 +5,7 @@
  * (Enter takes the shown default). Plus typedMarkProblems, the gate the producers' marks must pass.
  */
 import { describe, expect, test } from 'bun:test';
-import { classifyDecision, TYPED_ACTION_KINDS, typedMarkProblems } from '../src/provision/init/decision_class';
+import { classifyDecision, OWNER_CHANGE_ITEM, TYPED_ACTION_KINDS, typedMarkProblems } from '../src/provision/init/decision_class';
 import type { Item, ItemOption } from '../src/provision/init/types';
 
 const MANUAL: ItemOption = { id: 'manual', label: 'by hand', resolves: 'manual', effect: 'what choosing it does' };
@@ -83,7 +83,7 @@ describe('typedMarkProblems', () => {
   });
 
   test('ONLY those are typed (owner decision 2026-11-28): a mark on an SELinux boolean, a host-wide setting or a by-hand answer is a problem too', () => {
-    const excess = "is marked confirm: 'typed' but edits no operator file, removes no secret and replaces no pairing";
+    const excess = "is marked confirm: 'typed' but edits no operator file, changes no owner, removes no secret and replaces no pairing";
     // A host-wide setting is an ordinary numbered choice: no mark is asked for, and one is refused.
     expect(typedMarkProblems(decision([ACT, MANUAL], { hostWide: true }))).toEqual([]);
     expect(typedMarkProblems(decision([ACT_TYPED, MANUAL], { hostWide: true }))).toEqual([`declaration.layout=act ${excess}`]);
@@ -94,6 +94,17 @@ describe('typedMarkProblems', () => {
     expect(typedMarkProblems({ ...boolean, options: [ACT, { id: 'boolean', label: 'b', resolves: 'act', effect: 'e', confirm: 'typed' }] } as Item)).toEqual([`declaration.layout=boolean ${excess}`]);
     // A by-hand answer does nothing on the host: even on an operator-file item it carries no mark.
     expect(typedMarkProblems(decision([ACT_TYPED, { ...MANUAL, confirm: 'typed' }], { operatorFile: true }))).toEqual([`declaration.layout=manual ${excess}`]);
+  });
+
+  // C6 (every OS): the museum's site home became root's inside "Apply these N changes?".
+  test("changing the OWNER of a directory of the operator's (the site home, home.root) is confirmed by typing — the mark is required, and only there", () => {
+    const chown = { kind: 'path_meta', path: '/home/example.org', uid: 0, gid: 0, mode: 0o755 } as const;
+    const home = (options: ItemOption[]) => ({ ...decision(options, { action: chown } as Partial<Item>), id: OWNER_CHANGE_ITEM }) as Item;
+    expect(typedMarkProblems(home([ACT, MANUAL]))).toEqual(["home.root=act is not marked confirm: 'typed' (it changes the owner of a directory of yours)"]);
+    expect(typedMarkProblems(home([ACT_TYPED, MANUAL]))).toEqual([]);
+    expect(classifyDecision(home([ACT_TYPED, MANUAL])).kind).toBe('typed');
+    // Another item's path_meta (root's own file, its mode) asks for no typed yes.
+    expect(typedMarkProblems(decision([ACT, MANUAL], { action: chown } as Partial<Item>))).toEqual([]);
   });
 
   test('the typed action kinds: the three operator-file edits and the removal of the pairing package (a secret)', () => {

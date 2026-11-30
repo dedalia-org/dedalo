@@ -187,7 +187,9 @@ that directory in the declaration, or fill **Site home** in the panel's draft fo
 `home` layout only; with `system` it is refused.
 
 Root runs the Bun and the agent code from beneath the home, so the home must belong to root.
-init makes it so, as a *will change* item (`--yes` applies it):
+A home that does not exist yet is created root's. A home that exists and belongs to another
+account is given to root only when you say so: init asks, and the answer **Give … to root** is
+confirmed by typing `yes` (`--yes` never does it; `--decide home.root=act` does). It runs:
 
 ```bash
 chown root:root /home/museum.org && chmod 0755 /home/museum.org

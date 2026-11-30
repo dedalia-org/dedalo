@@ -17,6 +17,7 @@ Merged since the last release; these ship with the next one.
 
 !!! warning "Action needed when you update"
 
+    - Publication host init asks before it gives an existing site home to root
     - The Publication server API panel opens the API docs on the paired publication host
     - Publication host: the v2 API documentation pages work under the site's API path.
     - Re-rendering an instance's units is the installer's `--refresh-units` verb: root never runs a file of the instance folder.
@@ -747,6 +748,19 @@ Merged since the last release; these ship with the next one.
     For a MariaDB on another machine on a server that also runs one, run init with
     `--decide api_config.v1_db_transport=tcp`
     ([the questions](./install/publication_host_one_machine.md#3-answer-the-questions)).
+
+- **Publication host init asks before it gives an existing site home to root** *(action needed)*
+
+    In the home layout the site's home has to be root's, and init changed the owner of an
+    existing home (the museum's own site directory) as one of the lines behind *Apply these N
+    changes?*. It is now a question of its own: init lists what the change does and changes the
+    owner only when you choose it and type `yes`. You can also do it by hand, or keep the home as
+    it is and install under the system directories.
+
+    A run without a terminal (`--yes`) no longer changes that owner: it stops before anything is
+    done and names `--decide home.root=act`. Scripts that install onto an existing, non-root site
+    home with `--yes` must add that option
+    ([`home.root`](./install/publication_host_troubleshooting.md#init-home-root)).
 
 - **A work system installed from a git checkout can now push the Publication APIs, as an unreleased build that is marked as one.**
 

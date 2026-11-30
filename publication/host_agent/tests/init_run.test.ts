@@ -544,7 +544,8 @@ const VISIBLE: ScriptedAnswers['visible'] = {
 };
 /** An operator who answers everything (interactive). */
 function operator(w: World, choices: Record<string, string> = {}): ScriptedAnswers {
-  return { confirm: true, secrets: SECRETS, visible: VISIBLE, choices: { 'api_config.v1_db_transport': 'socket', [vhostId(w)]: 'act', ...choices } };
+  // `home.root`: the fake site home is the site account's — giving it to root is asked, typed (C6).
+  return { confirm: true, secrets: SECRETS, visible: VISIBLE, choices: { 'api_config.v1_db_transport': 'socket', [vhostId(w)]: 'act', 'home.root': 'act', ...choices } };
 }
 
 function useOperator(w: World, choices: Record<string, string> = {}): void {
@@ -761,7 +762,7 @@ describe("case 1c: an optional decision answered with its default `skip` holds n
     const w = makeWorld();
     w.host.seedFile(w.profile.vhost, LOGGED);
     w.prompter = scriptedPrompter({ interactive: false });
-    const code = await init(w, firstRun(w, DRAFT, ['--yes', '--decide', `${vhostId(w)}=act`, '--decide', 'api_config.v1_db_transport=socket', '--decide', 'web.logs=skip']));
+    const code = await init(w, firstRun(w, DRAFT, ['--yes', '--decide', `${vhostId(w)}=act`, '--decide', 'api_config.v1_db_transport=socket', '--decide', 'web.logs=skip', '--decide', 'home.root=act']));
     expect(w.err.join('\n')).not.toContain('skipping leaves required items undone');
     // Without a terminal the typed secrets stay open: exit 3 names them (keep_ref waits for them, as it should).
     expect(code).toBe(EXIT.REFUSED);
@@ -817,7 +818,9 @@ describe('case 2: --dry-run', () => {
     expect(w.host.lockIo.calls).toEqual([]);
     expect(w.host.lstat(JOURNAL)).toBeNull();
     expect(w.prompter.asked ?? []).toEqual([]); // a dry run asks nothing
-    expect(w.out).toContain('2. will change (16)');
+    // 15 + the site home, which is a decision of its own (never changed inside "Apply these N changes?").
+    expect(w.out).toContain('2. will change (15)');
+    expect(listOf(w, 'home.root')).toBe(3);
   });
 
   test('a converged host answers 0', async () => {
@@ -838,12 +841,26 @@ describe('case 3: no TTY without --yes is a dry run', () => {
 
 describe('case 4: --yes without a TTY', () => {
   for (const os of ['debian', 'el'] as const) {
-    test(`${os}: applies the changes (home.root included), leaves every decision open, edits no vhost, sets no boolean, ends REFUSED naming them`, async () => {
+    // C6 (every OS): init took the museum's site home for root inside "Apply these N changes?".
+    test(`${os}: --yes NEVER changes the owner of the site's home — it stays the site account's, nothing is done, the refusal names --decide home.root`, async () => {
+      const w = makeWorld({ os });
+      const before = w.host.lstat(HOME);
+      expect(before).toMatchObject({ uid: SITE_UID });
+      expect(await init(w, firstRun(w, DRAFT, ['--yes']))).toBe(EXIT.REFUSED);
+      expect(w.host.lstat(HOME)).toEqual(before);
+      expect(hostMutations(w)).toEqual([]);
+      expect(w.err[0]).toBe(`provision init: these need your decision before anything is done: give ${HOME} to root`);
+      expect(w.err.join('\n')).toContain('--decide home.root=<act | manual>');
+      expect(w.err.join('\n')).toContain(`$ chown root:root ${HOME} && chmod 0755 ${HOME}`);
+      expect(w.err.at(-1)).toEndWith('#init-refused-decision');
+    });
+
+    test(`${os}: with --decide home.root=act it applies the changes, leaves every other decision open, edits no vhost, sets no boolean, ends REFUSED naming them`, async () => {
       const w = makeWorld({ os });
       const vhostBefore = w.host.body(w.profile.vhost);
       const booleans = new Map(w.host.booleans);
-      expect(await init(w, firstRun(w, DRAFT, ['--yes']))).toBe(EXIT.REFUSED);
-      expect(w.host.lstat(HOME)).toMatchObject({ uid: 0, gid: 0, mode: 0o755 }); // home.root, a will-change item
+      expect(await init(w, firstRun(w, DRAFT, ['--yes', '--decide', 'home.root=act']))).toBe(EXIT.REFUSED);
+      expect(w.host.lstat(HOME)).toMatchObject({ uid: 0, gid: 0, mode: 0o755 }); // home.root, decided
       expect(w.host.users.has('test_agent')).toBe(true);
       expect(w.host.body(w.profile.vhost)).toBe(vhostBefore);
       expect(w.host.booleans).toEqual(booleans);
@@ -2250,7 +2267,7 @@ describe('P2 in a whole run', () => {
   test('Enter on an ordinary decision takes its default; Enter on the typed vhost edit is refused and the file is untouched', async () => {
     const w = makeWorld();
     const before = w.host.body(w.profile.vhost);
-    w.prompter = scriptedPrompter({ ...operator(w), choices: { 'api_config.v1_db_transport': SCRIPTED_ENTER, [vhostId(w)]: SCRIPTED_ENTER } });
+    w.prompter = scriptedPrompter({ ...operator(w), choices: { 'api_config.v1_db_transport': SCRIPTED_ENTER, [vhostId(w)]: SCRIPTED_ENTER, 'home.root': 'act' } });
     const code = await init(w, firstRun(w));
     expect(w.prompter.asked).toContain(`enter refused ${vhostId(w)}`);
     expect(w.prompter.asked?.some(line => line.startsWith('enter api_config.v1_db_transport='))).toBe(true);
@@ -3055,7 +3072,8 @@ describe('`provision init --questions`: every question this host would be asked,
       }
     }
     // The vhost edit is confirmed by typing; a secret is never given a default.
-    expect(listed.filter(row => row.kind === 'typed_choice')).toHaveLength(1);
+    // The vhost edit and the owner of the site's home are confirmed by typing; a secret is never given a default.
+    expect(listed.filter(row => row.kind === 'typed_choice')).toHaveLength(2);
     expect(w.out.join('\n')).not.toContain('stand-in');
     expect(w.out.join('\n')).not.toContain('stand_in');
   });
@@ -3131,6 +3149,10 @@ describe('`provision init --questions`: every question this host would be asked,
    */
   const REFERENCE_QUESTIONS: readonly { readonly kind: string; readonly title: string }[] = [
     { kind: 'choice', title: 'the group that may reach the publication agent (ded_museo_pubagent)' },
+    // ADDED 2026-11-30 on the owner's word (C6: init took the museum's site home for root inside
+    // "Apply these N changes?"): the owner of a directory that exists and is somebody's is never
+    // changed without a typed yes. Asked only when the site's home exists and is not root's.
+    { kind: 'typed_choice', title: 'give /home/example.org to root' },
     { kind: 'confirm', title: 'Apply these <n> changes?' },
     { kind: 'typed_choice', title: "add the instance's include to /etc/apache2/sites-enabled/example.org.conf" },
     { kind: 'value', title: P_LABELS.user },
@@ -3143,7 +3165,7 @@ describe('`provision init --questions`: every question this host would be asked,
     const listed = census(w).map(row => ({ kind: row.kind, title: row.title.replace(/^Apply these \d+ changes\?$/, 'Apply these <n> changes?') }));
     const byTitle = (rows: readonly { kind: string; title: string }[]) => [...rows].sort((a, b) => (a.title < b.title ? -1 : 1));
     expect(byTitle(listed)).toEqual(byTitle(REFERENCE_QUESTIONS));
-    expect(listed.length).toBeLessThanOrEqual(5);
+    expect(listed.length).toBeLessThanOrEqual(6);
     // What the panel knows is never asked: no database name, no entity, no work system, no account of the host.
     expect(listed.map(row => row.title).join('\n')).not.toMatch(/Databases API v2 reads|entity|checkout|host for API|port for API|socket file for API/i);
   });
@@ -3152,7 +3174,7 @@ describe('`provision init --questions`: every question this host would be asked,
     const w = referenceHost();
     const prompter = scriptedPrompter({
       confirm: true,
-      choices: { 'account.engine_group': SCRIPTED_ENTER, [vhostId(w)]: 'act' },
+      choices: { 'account.engine_group': SCRIPTED_ENTER, [vhostId(w)]: 'act', 'home.root': 'act' },
       visible: { [SECRET_PROMPTS.v2.user]: 'web_ro' },
       secrets: { [SECRET_PROMPTS.v2.password]: PASSWORD },
     });
@@ -3197,7 +3219,7 @@ describe('`provision init --questions`: every question this host would be asked,
     const listed = census(w).map(row => ({ kind: row.kind, title: row.title.replace(/^Apply these \d+ changes\?$/, 'Apply these <n> changes?') }));
     const byTitle = (rows: readonly { kind: string; title: string }[]) => [...rows].sort((a, b) => (a.title < b.title ? -1 : 1));
     expect(byTitle(listed)).toEqual(byTitle(REFERENCE_QUESTIONS_V1_V2));
-    expect(listed.length).toBeLessThanOrEqual(6);
+    expect(listed.length).toBeLessThanOrEqual(7);
     expect(listed.map(row => row.title).join('\n')).not.toMatch(/Database API v1 reads|Databases API v2 reads|entity|checkout|socket file for API|how v1 reaches MariaDB|account for API v1/i);
   });
 
@@ -3205,7 +3227,7 @@ describe('`provision init --questions`: every question this host would be asked,
     const w = referenceHostV1();
     const prompter = scriptedPrompter({
       confirm: true,
-      choices: { 'account.engine_group': SCRIPTED_ENTER, [vhostId(w)]: 'act' },
+      choices: { 'account.engine_group': SCRIPTED_ENTER, [vhostId(w)]: 'act', 'home.root': 'act' },
       visible: { [SECRET_PROMPTS.v2.user]: 'web_ro' },
       secrets: SECRETS,
     });
@@ -3224,6 +3246,8 @@ describe('C6 campaign shape (Ubuntu 24.04 S1): a work system with NO publication
   const { databases: _databases, ...NO_DATABASES } = PANEL_ONE_MACHINE_DRAFT_V1_V2;
   const CAMPAIGN_QUESTIONS: readonly string[] = [
     'choice: the group that may reach the publication agent (ded_museo_pubagent)',
+    // The site's home exists and is the site account's: its owner is changed only on a typed yes.
+    'typed_choice: give /home/example.org to root',
     "typed_choice: add the instance's include to /etc/apache2/sites-enabled/example.org.conf",
     'confirm: Apply these <n> changes?',
     // The work system publishes to no database yet: only the operator knows the name it will use.
@@ -3259,21 +3283,21 @@ describe('C6 campaign shape (Ubuntu 24.04 S1): a work system with NO publication
       return [`${kind}: ${(match[1] as string).replace(/^Apply these \d+ changes\?$/, 'Apply these <n> changes?')}`];
     });
 
-  test('RATCHET: 11 → 7 — the logs, how v1 reaches MariaDB, v1\'s default database and v1\'s account are no longer asked', async () => {
+  test('RATCHET: 11 → 8 (7 where the site home is already root\'s or does not exist yet) — the logs, how v1 reaches MariaDB, v1\'s default database and v1\'s account are no longer asked', async () => {
     const w = campaignHost();
     expect(await init(w, [...firstRun(w, NO_DATABASES as DraftDeclaration), '--questions'])).toBe(EXIT.OK);
     expect(listedOf(w)).toEqual([...CAMPAIGN_QUESTIONS]);
-    expect(w.out.at(-1)).toBe('provision init: 7 in all: numbered choices 2 (of them confirmed by typing yes: 1), typed values 2, secrets 2, yes-or-no 1');
+    expect(w.out.at(-1)).toBe('provision init: 8 in all: numbered choices 3 (of them confirmed by typing yes: 2), typed values 2, secrets 2, yes-or-no 1');
     // The account's question proposes a name: Enter takes it.
     const at = w.out.findIndex(line => line.includes(SECRET_PROMPTS.v2.user));
     expect(w.out.slice(at, at + 3)).toContain('       Enter takes: museo_ro');
   });
 
-  test('…and the real run asks exactly those seven, in that order, and converges', async () => {
+  test('…and the real run asks exactly those, in that order, and converges', async () => {
     const w = campaignHost();
     const prompter = scriptedPrompter({
       confirm: true,
-      choices: { 'account.engine_group': SCRIPTED_ENTER, [vhostId(w)]: 'act' },
+      choices: { 'account.engine_group': SCRIPTED_ENTER, [vhostId(w)]: 'act', 'home.root': 'act' },
       visible: { [SECRET_PROMPTS.v2.names]: 'museo_web' },
       secrets: SECRETS,
     });
@@ -3281,7 +3305,7 @@ describe('C6 campaign shape (Ubuntu 24.04 S1): a work system with NO publication
     expect(await init(w, firstRun(w, NO_DATABASES as DraftDeclaration))).toBe(EXIT.OK);
     const asked = prompter.asked.filter(line => /^(choose|confirm|visible|secret) /.test(line) && !line.startsWith('confirm The install converged'));
     expect(asked).toHaveLength(CAMPAIGN_QUESTIONS.length);
-    expect(asked.map(line => line.split(' ')[0])).toEqual(['choose', 'choose', 'confirm', 'visible', 'visible', 'secret', 'secret']);
+    expect(asked.map(line => line.split(' ')[0])).toEqual(['choose', 'choose', 'choose', 'confirm', 'visible', 'visible', 'secret', 'secret']);
     // One name typed: v1 reads it; Enter on the account: the proposed name, in both files.
     const v1 = w.host.body(join(w.layout.v1!.dirs.shared, 'server_config_api.php')) ?? '';
     expect(v1).toContain("$DEFAULT_DDBB = 'museo_web';");
@@ -3324,7 +3348,7 @@ describe('clarity plan §3.5: every stop links its fix', () => {
         'init-refused-open',
         async w => {
           w.prompter = scriptedPrompter({ interactive: false });
-          return init(w, firstRun(w, DRAFT, ['--yes']));
+          return init(w, firstRun(w, DRAFT, ['--yes', '--decide', 'home.root=act']));
         },
       ],
       ['init-refused-answer', async w => init(w, firstRun(w, DRAFT, ['--decide', `${vhostId(w)}=nonsense`]))],
@@ -3341,7 +3365,7 @@ describe('clarity plan §3.5: every stop links its fix', () => {
   test('a decision left open at the end names its own entry beside its --decide line', async () => {
     const w = makeWorld();
     w.prompter = scriptedPrompter({ interactive: false });
-    expect(await init(w, firstRun(w, DRAFT, ['--yes']))).toBe(EXIT.REFUSED);
+    expect(await init(w, firstRun(w, DRAFT, ['--yes', '--decide', 'home.root=act']))).toBe(EXIT.REFUSED);
     const at = w.err.findIndex(line => line.includes(`--decide ${vhostId(w)}=`));
     expect(at).toBeGreaterThanOrEqual(0);
     expect(w.err[at + 1]).toBe(`    what this means and how to fix it: ${URL}#init-web-vhost`);
