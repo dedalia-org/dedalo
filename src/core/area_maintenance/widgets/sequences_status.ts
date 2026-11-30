@@ -134,7 +134,16 @@ async function repairBehindSequence(
  * scratch table) — the SAME door body, narrowed (W9 review2 S2-2/6).
  */
 export async function checkSequences(
-	options: { tables?: readonly string[] } = {},
+	options: {
+		tables?: readonly string[];
+		/**
+		 * TEST SEAM (production passes none): runs between the verdict read and
+		 * the repair of a sequence found behind — the window in which concurrent
+		 * inserts move the sequence past the id the audit READ. A gate advances
+		 * the sequence here and asserts the repair never rewinds it (W9 review3 #8).
+		 */
+		beforeRepair?: (table: string) => Promise<void>;
+	} = {},
 ): Promise<Record<string, unknown>> {
 	const response: {
 		result: boolean;
@@ -192,6 +201,7 @@ export async function checkSequences(
 		if (verdict.needsSetval) {
 			response.msg += `<br><b>   WARNING: seq last_id > last_value [${lastId} > ${lastValue}]</b>`;
 			response.msg += `<br>FIX AUTOMATIC TO ${lastId} start</pre>`;
+			await options.beforeRepair?.(table_name);
 			await repairBehindSequence(table_name, lastId, response);
 		}
 		// The report line and the result flip are ONE branch here because the

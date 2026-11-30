@@ -13,7 +13,7 @@
  * the original live gates a copy of the decision and nothing else.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import {
 	checkSequences,
 	raiseSequenceToTableMax,
@@ -126,17 +126,9 @@ describe('the extraction is REWIRED, not duplicated', () => {
 		expect(body).not.toContain('Number(lastId) > Number(lastValue)');
 		expect(body).not.toContain("startValue !== '1'");
 		expect(body).not.toContain('lastValue !== lastId');
-		// RCX-293 (W9 review2 S2-2/6): the repair goes through the forward-only
-		// statement — no setval of a READ id is sent from the door itself (the
-		// rewind race needs concurrency the outcome legs below cannot stage)
-		const door = body.slice(0, body.indexOf('export const widget'));
-		expect(door).toContain('repairBehindSequence(table_name, lastId, response)');
-		const repair = source.slice(
-			source.indexOf('async function repairBehindSequence'),
-			source.indexOf('export async function checkSequences'),
-		);
-		expect(repair).toContain('raiseSequenceToTableMax(table)');
-		for (const code of [door, repair]) expect(code).not.toMatch(/sql\.unsafe\([^;]*setval/s);
+		// RCX-293's forward-only repair is gated by OUTCOME below (the door legs,
+		// the concurrent-advance leg through the beforeRepair seam) — never a
+		// spelling census of the statement (W9 review3 #8).
 	});
 });
 
@@ -157,6 +149,12 @@ describe('RCX-293: the sequence repair only ever moves a sequence FORWARD', () =
 	afterAll(async () => {
 		await sql.unsafe(`DROP TABLE IF EXISTS "${TABLE}"`, []);
 	});
+	// every leg builds its own state (W9 review3 #18): an empty table and a USED
+	// sequence at 1 — never what an earlier leg left behind
+	beforeEach(async () => {
+		await sql.unsafe(`TRUNCATE "${TABLE}" RESTART IDENTITY`, []);
+		await sql.unsafe(`SELECT nextval('${TABLE}_id_seq')`, []);
+	});
 
 	test('a sequence AHEAD of MAX(id) (the state a concurrent insert leaves) is never rewound', async () => {
 		await sql.unsafe(`INSERT INTO "${TABLE}" (id, v) VALUES (5, 'a')`, []);
@@ -171,11 +169,21 @@ describe('RCX-293: the sequence repair only ever moves a sequence FORWARD', () =
 		expect(await currentValue()).toBe(900);
 	});
 
-	test('THE DOOR (checkSequences, narrowed to this table) never rewinds a sequence ahead of MAX(id)', async () => {
-		await sql.unsafe(`SELECT setval('${TABLE}_id_seq', 5000, true)`, []);
-		const report = (await checkSequences({ tables: [TABLE] })) as { result: boolean };
+	test('THE DOOR never rewinds a sequence that concurrent inserts moved PAST the id it read (W9 review3 #8)', async () => {
+		// behind: rows up to 900, the sequence at 1 — the verdict reads lastId 900
+		await sql.unsafe(`INSERT INTO "${TABLE}" (id, v) VALUES (900, 'b')`, []);
+		// …and between that read and the repair, other sessions draw ids past it
+		const advanced = async (table: string): Promise<void> => {
+			expect(table).toBe(TABLE);
+			await sql.unsafe(`SELECT setval('${TABLE}_id_seq', 1500, true)`, []);
+			await sql.unsafe(`SELECT nextval('${TABLE}_id_seq')`, []);
+		};
+		const report = (await checkSequences({ tables: [TABLE], beforeRepair: advanced })) as {
+			result: boolean;
+		};
+		// a setval of the READ id would leave 900: the next nextval collides
+		expect(await currentValue()).toBe(1501);
 		expect(report.result).toBe(true);
-		expect(await currentValue()).toBe(5000);
 	});
 
 	test('THE DOOR raises a sequence BEHIND MAX(id) through the forward-only statement', async () => {
@@ -246,8 +254,10 @@ describe("W9 review2 S2-3: a sequence that is NOT owned by its column (the seed'
 	});
 
 	test('the door raises it to MAX(id) and reports success', async () => {
-		// a used sequence (last_value non-NULL, the failed leg above primed it),
-		// behind the rows a restore brought
+		// a USED sequence (last_value non-NULL — primed HERE, never by an earlier
+		// leg: W9 review3 #18), behind the rows a restore brought
+		await sql.unsafe(`DELETE FROM "${TABLE}"`, []);
+		await sql.unsafe(`SELECT setval('"${TABLE}_id_seq"', 1, true)`, []);
 		await sql.unsafe(`INSERT INTO "${TABLE}" (id, v) VALUES (321, 'x')`, []);
 		const report = (await checkSequences({ tables: [TABLE] })) as { result: boolean };
 		expect(await currentValue()).toBe(321);
