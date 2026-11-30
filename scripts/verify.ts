@@ -32,6 +32,7 @@
 
 import { readFileSync } from 'node:fs';
 import { $ } from 'bun';
+import { judgeBunTestRun } from './lib/bun_test_verdict.ts';
 // The neighbour selector lives in a lib so a gate can exercise it — verify.ts
 // runs on import and cannot itself be imported (scripts/lib/neighbour_tests.ts).
 import { neighbourTests } from './lib/neighbour_tests.ts';
@@ -751,14 +752,10 @@ if (runTests) {
 			.nothrow();
 		const text = r.stdout.toString() + r.stderr.toString();
 		console.log(text.split('\n').slice(-6).join('\n'));
-		const passM = text.match(/(\d+) pass/);
-		const failM = text.match(/(\d+) fail/);
-		const ok = r.exitCode === 0 && failM?.[1] === '0';
-		results.push({
-			name: 'site_builder',
-			ok,
-			detail: `${passM?.[1] ?? '?'} pass / ${failM?.[1] ?? '?'} fail`,
-		});
+		// The runner's verdict (exit code + bun's summary block), never a regex over
+		// the log: a test that prints `reloading apache2 failed` is not a failure.
+		const verdict = judgeBunTestRun(r.exitCode, text);
+		results.push({ name: 'site_builder', ok: verdict.ok, detail: verdict.detail });
 	}
 
 	// The publication-host agent (publication/host_agent) is the THIRD isolated daemon
@@ -775,14 +772,10 @@ if (runTests) {
 			.nothrow();
 		const text = r.stdout.toString() + r.stderr.toString();
 		console.log(text.split('\n').slice(-6).join('\n'));
-		const passM = text.match(/(\d+) pass/);
-		const failM = text.match(/(\d+) fail/);
-		const ok = r.exitCode === 0 && failM?.[1] === '0';
-		results.push({
-			name: 'host_agent',
-			ok,
-			detail: `${passM?.[1] ?? '?'} pass / ${failM?.[1] ?? '?'} fail`,
-		});
+		// The runner's verdict (exit code + bun's summary block), never a regex over
+		// the log: a test that prints `reloading apache2 failed` is not a failure.
+		const verdict = judgeBunTestRun(r.exitCode, text);
+		results.push({ name: 'host_agent', ok: verdict.ok, detail: verdict.detail });
 	}
 } else {
 	console.log('\n(--no-tests: skipping tripwires + neighbours)');
