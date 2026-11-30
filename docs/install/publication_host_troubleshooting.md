@@ -91,17 +91,10 @@ the home it excludes the home layout; under `/opt` it stops init. **Fix:** remou
 
 #### `host.fapolicyd` {#init-host-fapolicyd}
 
-*fapolicyd*. fapolicyd is installed, and its `trust` setting lacks the `file` source (it
-would never read `trust.d`), or `/etc/fapolicyd/fapolicyd.conf` cannot be read. **Fix:** add
-`file` to `trust =` in that file and make it readable to root
+*fapolicyd*. Never a stop: fapolicyd is installed, and `provision apply` writes the instance's
+rule file, `/etc/fapolicyd/rules.d/40-dedalo-pubhost-<instance>.rules`, and has fapolicyd read
+it. There is nothing to run by hand
 ([fapolicyd](publication_host_rhel.md#hardened-hosts-noexec-and-fapolicyd)).
-
-#### `host.fapolicyd_integrity` {#init-host-fapolicyd-integrity}
-
-*fapolicyd integrity*. A decision: `integrity` is `none` or `size`, so a trusted file changed
-later would still run. **Fix:** `integrity = sha256`, with the commands on the
-[RHEL page](publication_host_rhel.md#hardened-hosts-noexec-and-fapolicyd); the choice changes
-fapolicyd for every program on the host.
 
 #### `host.fapolicyd_mounts` {#init-host-fapolicyd-mounts}
 
@@ -686,7 +679,9 @@ again.
 | `install.sh` says to run it as root, or names a missing command | not root, or a tool it needs is not installed | run it with `sudo`; install what the printed `apt install` / `dnf install` line names |
 | `install.sh` says *run install.sh from an unconfined root shell* | SELinux: the root shell runs in a confined domain (`id -Z` shows `sysadm_t` or `staff_t`) | log in as root in `unconfined_t` (the default for root on RHEL), then run it again |
 | `install.sh` says the stage is on a `noexec` filesystem, or that fapolicyd denies Bun | `/var/lib` is mounted `noexec`, or fapolicyd does not trust the downloaded Bun | `findmnt -T /var/lib/dedalo_publication_host_init` shows the mount; trust the binary with `fapolicyd-cli` ([RHEL](publication_host_rhel.md)) or remount |
-| a release install or rollback is refused with `trust_failed` | fapolicyd host: the trust service could not trust the release before it ran | `systemctl status dedalo-pubhost-trust-<instance>` and `/etc/dedalo_publication_host/<instance>/fapolicyd_trust.json` name the reason; the previous release still serves |
+| a release install or rollback is refused with `fapolicyd_denied` | fapolicyd denied the agent a file of the release: the instance's rule file is missing or not loaded, or a rule of your own that fapolicyd reads before it denies the file | the message names the file and the rule file. As root: `fapolicyd-cli --list`, `ausearch -m fanotify -ts recent`, `journalctl -u fapolicyd`; then run the guided install again, which rewrites the rule file and loads it. The previous release still serves ([fapolicyd](publication_host_rhel.md#hardened-hosts-noexec-and-fapolicyd)) |
+| a release install or rollback is refused with `trust_failed`, and `journalctl -u fapolicyd` shows `MDB_MAP_FULL` or *Cannot update trust database* | the publication host still runs a version that trusted every file of a release: one release fills fapolicyd's trust database at its default size | run the guided install again on the publication host: it writes a rule file by directory and removes the trust file. You do not need to raise `db_max_size` ([fapolicyd](publication_host_rhel.md#hardened-hosts-noexec-and-fapolicyd)) |
+| `provision apply` fails with `fapolicyd: fagenrules --load exited …` | fapolicyd refused to compile or load its rules; the message carries its own first line | `fagenrules --check` and `journalctl -u fapolicyd` name the rule file and line. A file of your own in `/etc/fapolicyd/rules.d/` with a mistake stops every file from loading; fix it, then run the guided install again |
 | init refuses with *start init through deploy/install.sh* | it was started by hand, with an environment, a working directory or flags `install.sh` never uses | start it through `install.sh`, never with `bun …/cli.ts init` |
 | init refuses: an unfinished run | the journal shows a change that began and did not end (a power cut, `kill`) | run it again with `-- --resume` |
 | init refuses: *these need your decision before anything is done* | `--yes` never answers a decision | answer each with `-- --decide <item-id>=<option>` (the line under each one names it), or run it on a terminal |

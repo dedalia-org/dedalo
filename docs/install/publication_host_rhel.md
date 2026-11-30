@@ -146,76 +146,103 @@ it in two steps:
    one on a first install, the installed one on a re-run): root must read the installer's code
    before any of the publication host's services exists. It prints the line that trusts that
    Bun, in the instance's own file `/etc/fapolicyd/trust.d/dedalo_init_<instance>`; run it, then
-   `install.sh` again. Once init converged, the staged Bun is gone and the installed one is in
-   the instance's trust file (step 2): remove `dedalo_init_<instance>` and run
+   `install.sh` again. Once init converged, the staged Bun is gone and the installed one runs by
+   the instance's rule file (step 2): remove `dedalo_init_<instance>` and run
    `fapolicyd-cli --update` (`install.sh` prints that line too).
-2. From there the trust is **automatic**. On a host where fapolicyd is installed (running or
-   not), `provision apply` writes one trust file per instance,
-   `/etc/fapolicyd/trust.d/dedalo_<instance>`, and asks fapolicyd to load it before any of the
-   instance's services starts. It also installs the root service
-   `dedalo-pubhost-trust-<instance>`, which rewrites that file; the agent may start it and nothing
-   else, with no argument. It does so after every release install (before the new release is
-   tested) and before every rollback.
+2. From there **nothing is done by hand**, and nothing is trusted file by file. On a host where
+   fapolicyd is installed (running or not), `provision apply` writes one rule file per instance,
+   `/etc/fapolicyd/rules.d/40-dedalo-pubhost-<instance>.rules`, and has fapolicyd read it
+   (`fagenrules --load`) before any of the instance's services starts.
 
-The trust file lists, one `path size sha256` line each, every regular file of:
+The rule file names directories, never files, and adds nothing to fapolicyd's trust database:
 
-- the site's Bun (`bun_bin`) and the agent's code (`agent_dir`);
-- the map renderer's Bun on an nginx host with the shared media map;
-- the current and the previous release of each Publication API the instance serves, under its
-  state root.
+```text
+allow perm=execute all : dir=<the directory of the site's Bun>/
+allow perm=open dir=<that directory>/ : dir=<the agent's code>/
+allow perm=open dir=<that directory>/ : dir=<state root>/publication_api/v2/releases/
+allow perm=open all : dir=<state root>/publication_api/v1/releases/
+allow perm=open all : path=/etc/polkit-1/rules.d/60-dedalo-publication-host-<instance>.rules
+```
 
-Nothing else can get in: the list is worked out from the instance's declaration, not from
-anything the agent sends. Links are never followed and never trusted, and what cannot be checked
-is never trusted:
+- The first three lines let the site's Bun run, and open the agent's code and every release of
+  the Publication API v2. They name the *directory* of the releases, so a release you push
+  tomorrow is already covered: a push changes nothing under `/etc/fapolicyd` and asks root for
+  nothing.
+- The fourth line is there only when the instance serves the Publication API v1. A v1 release
+  is PHP, read by PHP-FPM, by the syntax check and by the web server, not by Bun: every program
+  may open it, and none may run from it.
+- The last line lets polkit read the instance's own rule (see below).
+- On an nginx host with the shared media map, the map renderer's directory gets the same two
+  kinds of line.
 
-- if the Bun or the agent's code cannot be checked (a link in its place, a file that cannot be
-  read, a path with a space), or the file on disk is not one the provisioner wrote, nothing is
-  updated and the previous file stays;
-- a release that cannot be checked (a hard-linked file, a path with a space, a `current` link
-  that names no release) is left out and named. The agent then refuses to run it
-  (`trust_failed`), and `provision check` reports it as drift.
+The directory of the site's Bun, and every directory above it, must be owned by root and closed
+to group and others; `provision apply` refuses otherwise, because the first line lets every
+account run any program under it.
 
-The service records each run in `/etc/dedalo_publication_host/<instance>/fapolicyd_trust.json`,
-and the agent's status reports it.
+The file starts with the line `# dedalo-fapolicyd-rules: pubhost-<instance>`. A file of that name
+without it is yours: `provision apply` stops and never replaces it. Owned by `root:root` or by
+`root:fapolicyd` (the group fapolicyd's package gives its own files), mode `0644`, is right
+either way.
 
-init's fapolicyd items only check that this can work:
+!!! note "Why a rule file and not trust entries"
+    Earlier versions trusted every file of every release, one line each, in
+    `/etc/fapolicyd/trust.d/dedalo_<instance>`, rewritten by a root service at every push. One
+    Publication API v2 release is about 40 000 files with its dependencies. That overflowed
+    fapolicyd's trust database at its default size (`MDB_MAP_FULL` in `journalctl -u fapolicyd`),
+    and the first push of a new host was refused (`trust_failed`). A trust entry carries a hash
+    and a rule does not, but the releases are written only by the agent's own account, the same
+    account that asked for them to be trusted.
 
-- `host.fapolicyd` stops init when fapolicyd's `trust` setting lacks the `file` source (it would
-  never read `trust.d`), or when `/etc/fapolicyd/fapolicyd.conf` cannot be read.
-- `host.fapolicyd_integrity` warns when `integrity` is `none` (fapolicyd's default) or `size`. A
-  trusted file that is changed later and keeps its path (or its size) would still run. With
-  `integrity = sha256`, fapolicyd hashes a trusted file when it is opened and refuses it after any
-  change.
+**Upgrading a host that has the trust file.** Run the guided install again. `provision apply`
+writes the rule file and loads it, then removes what the earlier version left:
+`/etc/fapolicyd/trust.d/dedalo_<instance>`, the service `dedalo-pubhost-trust-<instance>` and its
+record `fapolicyd_trust.json`, and runs `fapolicyd-cli --update` so that fapolicyd forgets the
+entries. It removes the trust file only when it is the one the provisioner wrote, unedited; an
+edited file stops the run and stays where it is, for you to move aside. If you raised
+`db_max_size` in `/etc/fapolicyd/fapolicyd.conf` to get a push through, you can set it back.
+
+**When fapolicyd still denies a release.** Before a release runs, the agent opens one of its
+files. If fapolicyd denies it, the push is refused with `fapolicyd_denied`, and the message names
+the file and the rule file. The rule file is then missing, was never loaded, or a rule of your
+own that fapolicyd reads earlier (a file in `/etc/fapolicyd/rules.d/` that sorts before
+`40-dedalo-`) denies first:
+
+```bash
+# publication host, as root
+fapolicyd-cli --list                          # the rules, in the order fapolicyd obeys them
+ausearch -m fanotify -ts recent               # what was denied, and by which rule
+journalctl -u fapolicyd -n 50 --no-pager
+```
+
+Running the guided install again rewrites the file and loads it.
+
+init's fapolicyd items:
+
+- `host.fapolicyd` says that fapolicyd is installed and names the rule file. It never stops
+  init. fapolicyd's `trust` sources and its `integrity` mode concern trusted files only, so
+  init no longer asks about either.
 - `host.fapolicyd_mounts` is right with `allow_filesystem_mark = 0`, fapolicyd's default.
   fapolicyd then watches mounts, not filesystems, and never sees what a service with its own
-  mount namespace opens: the agent, v2, the trust service and the web server run unchecked by it
-  (measured, RHEL 9.8). Keep it so. With `allow_filesystem_mark = 1` fapolicyd checks the
+  mount namespace opens: the agent, v2 and the web server run unchecked by it (measured, RHEL
+  9.8). Keep it so. With `allow_filesystem_mark = 1` fapolicyd checks the
   sandboxed web server too, and denies it every untrusted language file it serves: the work
   system's published client (`.js`) answered *403 Forbidden* (measured, RHEL 10.2). init warns
   when it finds `1` and prints the lines that set it back.
 - `host.fapolicyd_work` checks the work system on the same machine (see the next section).
 
-The integrity warning prints the commands; it changes fapolicyd for every program on the host,
-so the choice is yours:
-
-```bash
-# publication host, as root (recommended)
-grep -qE '^[[:space:]]*integrity[[:space:]]*=' /etc/fapolicyd/fapolicyd.conf && sed -i -E 's/^[[:space:]]*integrity[[:space:]]*=.*/integrity = sha256/' /etc/fapolicyd/fapolicyd.conf || echo 'integrity = sha256' >> /etc/fapolicyd/fapolicyd.conf
-systemctl try-restart fapolicyd
-```
-
-fapolicyd only checks programs and the files it types as a language (most `.ts` and `.js`
-files); a file it types as plain text is never checked at all, trusted or not (measured, RHEL
-9.8). The v1 API (PHP-FPM, a trusted program) answers under fapolicyd without anything of its own
-(measured, RHEL 9.8). A trust file named `dedalo`, left by the hand-run lines of an earlier
+fapolicyd only checks programs, shared libraries and the files it types as a language (most
+`.ts` and `.js` files); a file it types as plain text is never checked at all (measured, RHEL
+9.8). A trust file named `dedalo`, left by the hand-run lines of an earlier
 version of this guide or by an earlier `install.sh`, is no longer needed: remove it, then run
 `fapolicyd-cli --update`.
 
-The instance's trust file also lists its polkit rule (`/etc/polkit-1/rules.d/60-dedalo-publication-host-<instance>.rules`),
-by the bytes `apply` writes. polkitd reads its rules as JavaScript, a language fapolicyd checks,
-and with `allow_filesystem_mark = 1` fapolicyd also checks the sandboxed `polkit.service`: an
-untrusted rules file then fails to load, and every reload the agent asks for answers
-*Interactive authentication required*. The distribution's own rules (`/usr/share/polkit-1/rules.d/`, and
+The rule file names the instance's polkit rule
+(`/etc/polkit-1/rules.d/60-dedalo-publication-host-<instance>.rules`) because polkitd reads its
+rules as JavaScript, a language fapolicyd checks. With `allow_filesystem_mark = 1` fapolicyd also
+checks the sandboxed `polkit.service`: a rules file it may not open fails to load, and every
+reload the agent asks for answers *Interactive authentication required*. `provision apply`
+restarts polkit after it loads the rule file, so the rule is read again. The distribution's own
+rules (`/usr/share/polkit-1/rules.d/`, and
 `/etc/polkit-1/rules.d/49-polkit-pkla-compat.rules`) are not in fapolicyd's rpm trust, so with
 that setting they stop loading too, at polkit's next reload, for every program on the host
 (measured, RHEL 10.2: `journalctl -u polkit` shows *Error loading script* for each). That is a
@@ -230,7 +257,7 @@ fapolicyd-cli --file add /etc/polkit-1/rules.d/49-polkit-pkla-compat.rules --tru
 fapolicyd-cli --update && systemctl restart polkit
 journalctl -u polkit -n 20 --no-pager    # no "Error loading script" line
 ```
-Uninstall fapolicyd, and the next `provision apply` removes the service and the trust file.
+Uninstall fapolicyd, and the next `provision apply` removes the rule file.
 
 ### The work system under fapolicyd
 

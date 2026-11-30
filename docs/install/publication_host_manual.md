@@ -1217,7 +1217,7 @@ The provisioner names these after the instance, so two instances never share the
 | the agent's service | `dedalo-publication-host-<instance>` |
 | the local socket (one machine) | `/run/dedalo_publication_host/<instance>/` |
 | the `sudo` rule and the polkit rule | one file each, named after the instance |
-| the fapolicyd trust (fapolicyd hosts) | `/etc/fapolicyd/trust.d/dedalo_<instance>`, refreshed by `dedalo-pubhost-trust-<instance>` |
+| the fapolicyd rule file (fapolicyd hosts) | `/etc/fapolicyd/rules.d/40-dedalo-pubhost-<instance>.rules` |
 | the v1 API's PHP-FPM pool, its socket and its `/var/lib/dedalo_publication_host/<instance>/v1/` | `dedalo_<instance>_v1`, `dedalo-<instance>-v1.sock` |
 | the site's web include | `/etc/dedalo_publication_host/<instance>/web.<server>.conf` |
 | the site's log rotation (home layout) | `/etc/logrotate.d/dedalo_<instance>_web`, for `/var/log/<server>/<domain>/` |

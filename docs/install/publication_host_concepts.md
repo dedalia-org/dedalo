@@ -150,7 +150,7 @@ directories. The provisioner grants it exactly two things:
 | Grant | Allows | Why |
 | --- | --- | --- |
 | a `sudo` rule | the web server's configuration test (`apache2ctl -t`, `apachectl -t` or `nginx -t`), nothing else | the test must read TLS keys only root can read |
-| a polkit rule | reloading the web server's unit, restarting the Publication API v2 unit, starting and stopping a scratch copy of the v2 unit on a high local port; on nginx with the shared media map (step 9), starting `dedalo-pubhost-map`, the root service that renders that map; on a host with fapolicyd, starting `dedalo-pubhost-trust-<instance>`, the root service that refreshes this instance's fapolicyd trust | applying rules, testing and switching v2 releases need them |
+| a polkit rule | reloading the web server's unit, restarting the Publication API v2 unit, starting and stopping a scratch copy of the v2 unit on a high local port; on nginx with the shared media map (step 9), starting `dedalo-pubhost-map`, the root service that renders that map | applying rules, testing and switching v2 releases need them |
 
 Neither grant lets the work system reach root through the agent:
 
