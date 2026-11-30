@@ -32,6 +32,7 @@ import {
 	type CodeUpdateSentinel,
 	confirmBootedCodeUpdate,
 } from '../../src/core/update/boot_confirm.ts';
+import type { DataVersionState } from '../../src/core/update/boot_state.ts';
 import { DEDALO_ENGINE_VERSION } from '../../src/core/update/build_stamp.ts';
 import { INSTALLED_DIGEST } from '../../src/core/update/install_stamp.ts';
 import {
@@ -52,6 +53,9 @@ import {
 } from '../../src/core/update/run/journal.ts';
 import { runFactsOf } from '../../src/core/update/run/production.ts';
 import { isTerminal, type RunState } from '../../src/core/update/run/states.ts';
+
+/** A database on this engine's data version: the decision's ordinary input. */
+const OK_VERSION: DataVersionState = { state: 'ok', installed: '7.0.0', code: '7.0.0' };
 
 const roots: string[] = [];
 afterAll(() => {
@@ -160,7 +164,7 @@ async function boot(journals: RunJournal[], booted: BootedTree): Promise<BootOut
 	for (const spy of quiet) spy.mockImplementation(() => {});
 	try {
 		const run = await readBootRun(root, booted);
-		const decision = bootRunDecision(false, run);
+		const decision = bootRunDecision(false, run, OK_VERSION);
 		let hookCalls = 0;
 		// A run in flight would be RESUMED (resumeBootRun drives the real executor):
 		// the decision is the property there, not a production resume over scratch.

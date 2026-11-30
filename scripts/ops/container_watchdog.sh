@@ -68,7 +68,7 @@ done
 # --max-time 8 stays inside the stacks' `timeout: 10s`, so a hung engine yields a
 # RED probe rather than a killed watchdog that never counts it.
 if [ -z "$PROBE_CMD" ]; then
-	PROBE_CMD="curl --fail --silent --show-error --max-time 8 --unix-socket $SOCKET http://localhost/health"
+	PROBE_CMD="curl --fail-with-body --silent --show-error --max-time 8 --unix-socket $SOCKET http://localhost/health"
 fi
 # SIGTERM to PID 1, i.e. the engine itself. Not `docker restart` (that needs the
 # host socket inside a container: a root-equivalent surface on a museum box).
@@ -91,9 +91,21 @@ write_state() {
 	printf '%s %s\n' "$1" "$2" > "$STATE_FILE" 2>/dev/null || true
 }
 
-if eval "$PROBE_CMD" >/dev/null 2>&1; then
+# --fail-with-body: a red /health still prints its body — the boot facts below.
+if HEALTH_BODY=$(eval "$PROBE_CMD" 2>/dev/null); then
 	write_state 1 0
 	exit 0
+fi
+
+# A red on a BOOT FACT no restart can change (RCX-069: failed boot migration, a
+# data version ahead of the code or of an older major never migrated): /health
+# says so with "needs_human":true (src/core/api/health_payload.ts
+# restartCannotHeal). Recycling re-reads the same database forever — stay red,
+# never escalate, keep the arming as it is.
+if printf '%s' "$HEALTH_BODY" | grep -q '"needs_human"[[:space:]]*:[[:space:]]*true'; then
+	echo "== container watchdog: /health red on a boot fact — the engine NEEDS A HUMAN, not a recycle (see its log)" >&2
+	write_state "$armed" 0
+	exit 1
 fi
 
 reds=$((reds + 1))

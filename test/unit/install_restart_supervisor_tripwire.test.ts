@@ -46,8 +46,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { NOT_INSTALLED_EXIT_CODE } from '../../src/config/install_state.ts';
+import { buildHealthPayload } from '../../src/core/api/health_payload.ts';
 import { certificatePaths, siteText } from '../../src/core/install/host/production/web.ts';
 import { bootMarkerPath, writeBootMarker } from '../../src/core/update/boot_marker.ts';
+import type {
+	BootSchemaStateName,
+	DataVersionStateName,
+} from '../../src/core/update/boot_state.ts';
 import { RESTART_EXIT_CODE } from '../../src/core/update/restart.ts';
 import { HOST_VARIANTS, productionPlanCtx, REPO_ROOT } from '../helpers/install_host_scratch.ts';
 
@@ -907,6 +912,25 @@ describe('restart supervisor contract', () => {
 
 	const WATCHDOG_SH = new URL('../../deploy/dedalo-ts-watchdog.sh', import.meta.url).pathname;
 
+	/** The /health body the server serves for one boot-schema × data-version state. */
+	function bodyOf(schema: BootSchemaStateName, version: DataVersionStateName): string {
+		return JSON.stringify(
+			buildHealthPayload({
+				dbOk: true,
+				entity: 'zz',
+				installDigest: null,
+				requestId: 'r',
+				bootSchema: schema,
+				dataVersion: { state: version, installed: '1.0.0', code: '7.0.0' },
+			}),
+		);
+	}
+	const BOOT_FACT_BODIES = (['ok', 'failed', 'skipped'] as const).flatMap((schema) =>
+		(['ok', 'pending', 'ahead', 'unreachable', 'unknown'] as const).map((version) =>
+			bodyOf(schema, version),
+		),
+	);
+
 	function runWatchdog(
 		f: Fixture,
 		healthGreen: boolean,
@@ -1213,17 +1237,25 @@ describe('restart supervisor contract', () => {
 				'systemctl start dedalo-ts-restart@site1.service\n',
 			);
 
-			// BOOT FACTS (update audit 2026-10-29, U-01/U-04, D-2): a red /health
-			// whose body says the boot migration failed, or the data version is
-			// ahead of the code, NEEDS A HUMAN — no restart loop, no rollback.
-			const schemaFailed = '{"result":"error","db":"ok","boot_schema":"failed"}';
-			const dataAhead =
-				'{"result":"error","db":"ok","boot_schema":"ok","data_version":{"state":"ahead","installed":"7.1.0","code":"7.0.0"}}';
-			for (const body of [schemaFailed, dataAhead]) {
-				const human = runWatchdog(f, false, named, body);
-				expect(human.exitCode).toBe(1);
-				expect(human.calls, body).toBe('');
+			// BOOT FACTS (update audit 2026-10-29, U-01/U-04, D-2; RCX-069): a red
+			// /health on a fact no restart changes NEEDS A HUMAN — no restart loop, no
+			// rollback. Which reds those are is the SERVER's decision: every body here
+			// is what buildHealthPayload serves for one (boot schema × data version)
+			// combination, and the script must restart exactly the others.
+			let humanCases = 0;
+			for (const body of BOOT_FACT_BODIES) {
+				const parsed = JSON.parse(body) as { result: string; needs_human?: true };
+				if (parsed.result === 'ok') continue;
+				const run = runWatchdog(f, false, named, body);
+				expect(run.exitCode).toBe(1);
+				if (parsed.needs_human === true) humanCases++;
+				expect(run.calls, body).toBe(
+					parsed.needs_human === true ? '' : 'systemctl start dedalo-ts-restart@site1.service\n',
+				);
 			}
+			// failed × every version, and ahead/unreachable × the rest (anti-vacuity)
+			expect(humanCases).toBe(9);
+			const schemaFailed = bodyOf('failed', 'ok');
 			// a data update merely PENDING is not a boot-fact red: a restart as before
 			const pendingData =
 				'{"result":"error","db":"down","data_version":{"state":"pending","installed":"7.0.0","code":"7.1.0"}}';

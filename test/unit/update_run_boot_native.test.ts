@@ -26,6 +26,7 @@ import {
 	confirmBootedCodeUpdate,
 	markCrossingSentinel,
 } from '../../src/core/update/boot_confirm.ts';
+import type { DataVersionState } from '../../src/core/update/boot_state.ts';
 import { DEDALO_ENGINE_VERSION } from '../../src/core/update/build_stamp.ts';
 import { INSTALLED_DIGEST } from '../../src/core/update/install_stamp.ts';
 import {
@@ -43,6 +44,9 @@ import {
 	transition,
 	writeRunJournal,
 } from '../../src/core/update/run/journal.ts';
+
+/** A database on this engine's data version: the decision's ordinary input. */
+const OK_VERSION: DataVersionState = { state: 'ok', installed: '7.0.0', code: '7.0.0' };
 
 const roots: string[] = [];
 afterAll(() => {
@@ -139,14 +143,33 @@ describe('bootRunDecision: what this boot does, composed with readBootRun', () =
 			confirmSentinel: false,
 			confirmNeedsRestore: false,
 		};
-		expect(bootRunDecision(true, run)).toEqual(nothing);
-		expect(bootRunDecision(true, null)).toEqual(nothing);
+		expect(bootRunDecision(true, run, OK_VERSION)).toEqual(nothing);
+		expect(bootRunDecision(true, null, OK_VERSION)).toEqual(nothing);
+	});
+
+	test('RCX-069: an unreachable (older-major) or unread data version → nothing at all, even with no run', async () => {
+		const nothing = {
+			bootMigrations: false,
+			onlineMigrations: false,
+			resumeRun: false,
+			confirmSentinel: false,
+			confirmNeedsRestore: false,
+		};
+		const v6: DataVersionState = { state: 'unreachable', installed: '6.9.1', code: '7.0.0' };
+		expect(bootRunDecision(false, null, v6)).toEqual(nothing);
+		expect(bootRunDecision(false, null, null)).toEqual(nothing);
+		const { run } = await bootRunOf(runAt(2));
+		expect(bootRunDecision(false, run, v6)).toEqual(nothing);
+		// every other state migrates as before (pending is what "Update data" moves)
+		for (const state of ['ok', 'pending', 'ahead', 'unknown'] as const) {
+			expect(bootRunDecision(false, null, { ...OK_VERSION, state }).bootMigrations).toBe(true);
+		}
 	});
 
 	test('no run → boot + online migrations, no resume', async () => {
 		const run = await readBootRun(scratch());
 		expect(run).toBeNull();
-		expect(bootRunDecision(false, run)).toEqual({
+		expect(bootRunDecision(false, run, OK_VERSION)).toEqual({
 			bootMigrations: true,
 			onlineMigrations: true,
 			resumeRun: false,
@@ -158,7 +181,7 @@ describe('bootRunDecision: what this boot does, composed with readBootRun', () =
 	test('a pre-swap run → the boot runs its migrations AND resumes the run', async () => {
 		const { run } = await bootRunOf(runAt(1));
 		expect(run?.ownsBoot).toBe(false);
-		expect(bootRunDecision(false, run)).toEqual({
+		expect(bootRunDecision(false, run, OK_VERSION)).toEqual({
 			bootMigrations: true,
 			onlineMigrations: true,
 			resumeRun: true,
@@ -170,7 +193,7 @@ describe('bootRunDecision: what this boot does, composed with readBootRun', () =
 	test('a run owning the boot → no boot runner, no online lane, a resume', async () => {
 		const { run } = await bootRunOf(runAt(2));
 		expect(run?.ownsBoot).toBe(true);
-		expect(bootRunDecision(false, run)).toEqual({
+		expect(bootRunDecision(false, run, OK_VERSION)).toEqual({
 			bootMigrations: false,
 			onlineMigrations: false,
 			resumeRun: true,
@@ -220,7 +243,7 @@ async function bootOnce(root: string, sentinelPath: string): Promise<{ hookCalls
 	const run = await readBootRun(root);
 	let hookCalls = 0;
 	await settleBootConfirmation(
-		bootRunDecision(false, run),
+		bootRunDecision(false, run, OK_VERSION),
 		run,
 		{ ...OK_VERDICT, applied: [], deferred: [] },
 		() => {
@@ -241,7 +264,7 @@ describe('RCD-11: an unclosed NEEDS_DB_RESTORE run is never confirmed by a resta
 		expect(run?.journal.run_id).toBe(journal.run_id);
 		expect(run?.restorePending).toBe(true);
 		expect(run?.ownsBoot).toBe(false);
-		expect(bootRunDecision(false, run)).toEqual({
+		expect(bootRunDecision(false, run, OK_VERSION)).toEqual({
 			bootMigrations: true,
 			onlineMigrations: true,
 			resumeRun: false,

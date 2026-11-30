@@ -22,9 +22,10 @@
  */
 
 import { describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { buildHealthPayload } from '../../src/core/api/health_payload.ts';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..');
 const SCRIPT = join(REPO_ROOT, 'scripts', 'ops', 'container_watchdog.sh');
@@ -32,16 +33,21 @@ const SCRIPT = join(REPO_ROOT, 'scripts', 'ops', 'container_watchdog.sh');
 const source = readFileSync(SCRIPT, 'utf8');
 const THRESHOLD = Number(/^WATCHDOG_THRESHOLD=(\d+)$/m.exec(source)?.[1]);
 
-/** One probe run. Returns the exit code and how many escalations exist so far. */
-function probe(dir: string, green: boolean): { code: number; escalations: number } {
+/**
+ * One probe run. Returns the exit code and how many escalations exist so far.
+ * `redBody`: what a red probe prints (curl --fail-with-body), default nothing.
+ */
+function probe(dir: string, green: boolean, redBody = ''): { code: number; escalations: number } {
 	const state = join(dir, 'state');
 	const marker = join(dir, 'escalations');
+	const body = join(dir, 'body');
+	writeFileSync(body, redBody);
 	const run = Bun.spawnSync([
 		SCRIPT,
 		'--state-file',
 		state,
 		'--probe-cmd',
-		green ? 'true' : 'false',
+		green ? 'true' : `cat ${body}; false`,
 		'--escalate-cmd',
 		`echo recycled >> ${marker}`,
 	]);
@@ -55,6 +61,39 @@ describe('the container watchdog acts on a red /health', () => {
 	test('anti-vacuity: the script under test is real and declares a threshold', () => {
 		expect(source.length, 'the watchdog script is empty').toBeGreaterThan(800);
 		expect(THRESHOLD, 'no WATCHDOG_THRESHOLD literal in the script').toBeGreaterThanOrEqual(2);
+	});
+
+	test('RCX-069: a red the server marks needs_human is never recycled, however long it lasts', () => {
+		const unreachable = JSON.stringify(
+			buildHealthPayload({
+				dbOk: true,
+				entity: 'zz',
+				installDigest: null,
+				requestId: 'r',
+				bootSchema: 'skipped',
+				dataVersion: { state: 'unreachable', installed: '6.9.1', code: '7.0.0' },
+			}),
+		);
+		expect(unreachable).toContain('"needs_human":true');
+		const dir = mkdtempSync(join(tmpdir(), 'dedalo-watchdog-'));
+		try {
+			expect(probe(dir, true).code).toBe(0); // arm
+			for (let red = 1; red <= THRESHOLD * 3; red++) {
+				const step = probe(dir, false, unreachable);
+				expect(step.code).not.toBe(0);
+				expect(step.escalations, `boot-fact red #${red} recycled the engine`).toBe(0);
+			}
+			// …while an ordinary red (database down) still escalates at the threshold
+			const down = JSON.stringify(
+				buildHealthPayload({ dbOk: false, entity: 'zz', installDigest: null, requestId: 'r' }),
+			);
+			expect(down).not.toContain('needs_human');
+			let last = { code: 0, escalations: 0 };
+			for (let red = 1; red <= THRESHOLD; red++) last = probe(dir, false, down);
+			expect(last.escalations).toBe(1);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 
 	test('a green probe exits 0 and escalates nothing', () => {

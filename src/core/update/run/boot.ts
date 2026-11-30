@@ -15,6 +15,7 @@
 
 import type { BootSchemaVerdict } from '../../../../install/db/migrate.ts';
 import { sql } from '../../db/postgres.ts';
+import type { DataVersionState } from '../boot_state.ts';
 import { confirmBootedCodeUpdate } from '../boot_confirm.ts';
 import { DEDALO_ENGINE_VERSION } from '../build_stamp.ts';
 import { INSTALLED_DIGEST } from '../install_stamp.ts';
@@ -140,11 +141,24 @@ const STAND_STILL: Readonly<BootRunDecision> = Object.freeze({
  * never resumes a run — a production run's phases must not ride a quarantine
  * boot. A run that owns the boot replaces the boot runner and the online lane; any
  * run in flight is resumed after listen; otherwise the boot runs as before.
+ *
+ * `dataVersion` is the database's data version, classified BEFORE any migration
+ * (RCX-069). A database no rung of this engine starts from (`unreachable`: a
+ * v6 dump that never went through the v6 → v7 migration) is not touched at all —
+ * no boot migration, no search-store backfill, no online lane, nothing confirmed:
+ * the migration on the older install owns it, and a v7 schema applied over it
+ * first would leave the operator a database neither side can take. `null` (not
+ * read) moves nothing either: a boot that did not classify does not migrate.
  */
-export function bootRunDecision(smokeBoot: boolean, bootRun: BootRun | null): BootRunDecision {
+export function bootRunDecision(
+	smokeBoot: boolean,
+	bootRun: BootRun | null,
+	dataVersion: DataVersionState | null,
+): BootRunDecision {
 	// RCX-152: a tree its own run ordered out moves nothing and confirms nothing —
 	// it waits, red, for the supervisor (or a human's `update abort`).
 	if (smokeBoot || bootRun?.rollbackOrdered === true) return { ...STAND_STILL };
+	if (dataVersion === null || dataVersion.state === 'unreachable') return { ...STAND_STILL };
 	const owns = bootRun?.ownsBoot === true;
 	const inFlight = bootRun !== null && !bootRun.restorePending;
 	return {

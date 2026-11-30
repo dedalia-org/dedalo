@@ -273,7 +273,7 @@ Writes the shared template units from `deploy/systemd/` into `/etc/systemd/syste
 | Unit | What it does |
 | --- | --- |
 | `dedalo-ts@<i>.service` | the server: `RuntimeDirectory=dedalo-<i>`, `UMask=0007`, `Restart=always`, `SuccessExitStatus=75`, `RestartPreventExitStatus=78`, `Environment="DEDALO_SUPERVISED=true"` |
-| `dedalo-ts-watchdog@<i>.timer` + `.service` | every 30 s, `/health` over the socket; on failure it restarts the server, or rolls back a code update that has not been confirmed yet |
+| `dedalo-ts-watchdog@<i>.timer` + `.service` | every 30 s, `/health` over the socket; on failure it restarts the server, or rolls back a code update that has not been confirmed yet. A red `/health` that carries `"needs_human": true` (a failed boot migration, or a data version ahead of the code or never migrated) is neither restarted nor rolled back: a restart reads the same database |
 | `dedalo-ts-restart@<i>.service` | the restart helper the watchdog fires |
 | `dedalo-ts-rollback@<i>.service` | rolls a failed code update back to the previous tree; does nothing when no update is pending |
 | `dedalo-backup@<i>.service` + `.timer` | the nightly backup set, run as the instance |

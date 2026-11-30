@@ -88,10 +88,31 @@ export interface HealthPayload {
 	 * count is the boot log's. Absent when there is nothing to say.
 	 */
 	notices?: HealthNotice[];
+	/**
+	 * Present (always `true`) only when the probe is red on a fact NO RESTART CAN
+	 * CHANGE (RCX-069): the boot migration failed, or the data version is `ahead`
+	 * or `unreachable`. A restart re-reads the same database; the supervisor's
+	 * watchdog reads THIS key (deploy/dedalo-ts-watchdog.sh) and never loops a
+	 * restart on it — one decision, here, instead of a second list of states in
+	 * the script. An ordered code rollback is red but not this: the watchdog acts on it.
+	 */
+	needs_human?: true;
 }
 
 /** The closed vocabulary of {@link HealthPayload.notices}. */
 export type HealthNotice = 'legacy_password_accounts';
+
+/** Red on a fact a restart re-reads unchanged ({@link HealthPayload.needs_human}). */
+export function restartCannotHeal(
+	bootSchema: BootSchemaStateName | undefined,
+	dataVersion: DataVersionState | null | undefined,
+): boolean {
+	return (
+		bootSchema === 'failed' ||
+		dataVersion?.state === 'ahead' ||
+		dataVersion?.state === 'unreachable'
+	);
+}
 
 /** Whether the boot facts make the probe red (see the field comments above). */
 function bootFactsRed(
@@ -99,12 +120,7 @@ function bootFactsRed(
 	dataVersion: DataVersionState | null | undefined,
 	rollbackOrdered: boolean,
 ): boolean {
-	return (
-		bootSchema === 'failed' ||
-		dataVersion?.state === 'ahead' ||
-		dataVersion?.state === 'unreachable' ||
-		rollbackOrdered
-	);
+	return restartCannotHeal(bootSchema, dataVersion) || rollbackOrdered;
 }
 
 /** Green: the database answers and no boot fact is red. */
@@ -155,6 +171,9 @@ export function buildHealthPayload(options: {
 		...optional('data_version', options.dataVersion ?? undefined),
 		...optional('update_run', options.updateRun ?? undefined),
 		...optional('notices', notices),
+		...(restartCannotHeal(options.bootSchema, options.dataVersion)
+			? { needs_human: true as const }
+			: {}),
 	};
 }
 

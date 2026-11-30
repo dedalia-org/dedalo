@@ -125,6 +125,7 @@ import {
 	currentLegacyPasswordAccounts,
 	dataVersionState,
 	legacyPasswordAccounts,
+	readDataVersionState,
 	recordBootSchemaVerdict,
 	recordUpdateRunFacts,
 	refreshDataVersionState,
@@ -1943,9 +1944,19 @@ export async function startServer() {
 	// VERIFIED. Read before the runner it may replace; a smoke boot never reads it.
 	const bootRun = smokeBoot ? null : await readBootRun();
 	if (bootRun !== null) recordUpdateRunFacts(runFactsOf(bootRun.journal));
+	// RCX-069: the data version is classified BEFORE any migration — a database of
+	// an older major (`unreachable`) gets none, nor the search-store backfill.
+	const bootDataVersion = smokeBoot
+		? null
+		: await readDataVersionState(readInstalledDataVersionStrict);
 	// One pure decision (run/boot.ts bootRunDecision, gated) for every branch below.
-	const bootDecision = bootRunDecision(smokeBoot, bootRun);
-	if (bootRun !== null && !bootDecision.bootMigrations) {
+	const bootDecision = bootRunDecision(smokeBoot, bootRun, bootDataVersion);
+	if (bootDataVersion?.state === 'unreachable') {
+		await refreshDataVersionState(readInstalledDataVersionStrict);
+		console.error(
+			'[boot] no migration ran and nothing was backfilled: this database was not migrated from its older major (see the line above)',
+		);
+	} else if (bootRun !== null && !bootDecision.bootMigrations) {
 		console.log(
 			bootRun.rollbackOrdered
 				? `[boot] update run ${bootRun.journal.run_id} ordered this tree out (ROLLED_BACK_CODE): no migration runs, nothing is confirmed`
