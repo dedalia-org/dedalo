@@ -51,6 +51,7 @@ import {
 } from '../../components/registry.ts';
 import { adoptStoredItemIds } from '../../concepts/item_value.ts';
 import { isOtherLangItem } from '../../concepts/lang_region.ts';
+import { compareLocators, type Locator } from '../../concepts/locator.ts';
 import { dataframePairingOf } from '../../concepts/rqo.ts';
 import { isConsultationOnlySection } from '../../concepts/section.ts';
 import type { DataframePairing } from '../../concepts/subdatum.ts';
@@ -843,6 +844,57 @@ function releasedByCollapse(
 		released.push({ targetId: id, removedEntries: [] });
 	}
 	return released;
+}
+
+/**
+ * What a REPLACE releases (RCX-308, WC-2026-11-30-replace-releases-frames) —
+ * `set_data` and `clear` drop items exactly
+ * as a `remove` does, so they feed the same deferred frame cascade:
+ *   - a MAIN: one release per item id the component held before and holds in NO
+ *     item (any language) after — the frames paired with it are stripped and
+ *     each slot applies its policy. Ids a `remove` of the batch already
+ *     released are not released twice.
+ *   - a `component_dataframe` SLOT: the frame entries whose TARGET record no
+ *     entry after addresses any more (loose section_id) — one release carrying
+ *     them, so the slot's delete policy reaches exactly the unlinked targets; a
+ *     target still linked under another entry is never handed to it.
+ */
+function releasedByReplace(
+	before: readonly unknown[],
+	after: readonly unknown[],
+	isSlot: boolean,
+	alreadyRemoved: readonly AppliedRemove[],
+): AppliedRemove[] {
+	if (isSlot) {
+		const unlinked = before.filter(
+			(entry) =>
+				entry !== null &&
+				typeof entry === 'object' &&
+				!after.some(
+					(kept) =>
+						kept !== null &&
+						typeof kept === 'object' &&
+						compareLocators(kept as Locator, entry as Locator, ['section_tipo', 'section_id']),
+				),
+		);
+		return unlinked.length === 0 ? [] : [{ targetId: 'replace', removedEntries: unlinked }];
+	}
+	const kept = new Set(after.map(itemIdKey).filter((key) => key !== null));
+	return releasedByCollapse(
+		before.filter((item) => {
+			const key = itemIdKey(item);
+			return key !== null && !kept.has(key);
+		}),
+		alreadyRemoved,
+	);
+}
+
+/** An item's id as a comparison key (numeric strings equal numbers), or null. */
+function itemIdKey(item: unknown): string | null {
+	const id = (item as { id?: unknown } | null)?.id;
+	if (typeof id === 'number') return String(id);
+	if (typeof id === 'string' && id !== '') return String(Number(id) || id);
+	return null;
 }
 
 /** The items a change CARRIES: `insert` / `update` one, `set_data` its array, any other none. */
@@ -2264,6 +2316,14 @@ async function applySaveComponentData(
 			} else {
 				items = replaceLiteralItems(items, rawItems, langSliced, effectiveLang);
 			}
+			appliedRemoves.push(
+				...releasedByReplace(
+					storedItemsBaseline,
+					items,
+					model === 'component_dataframe',
+					appliedRemoves,
+				),
+			);
 			hasRemovals = true; // force the full-array write path
 			continue;
 		}
@@ -2276,15 +2336,12 @@ async function applySaveComponentData(
 			// lang. A caller that means one language sends the remaining items as
 			// `set_data` (lang-sliced) or removes by id.
 			//
-			// No dataframe cascade HERE, exactly as the branch it replaces (PHP
-			// update_data_value :4235-4243 does not cascade on the clear-all path
-			// either): for a relation or an unsliced literal the paired frames of
-			// the cleared items are left in their slots. That is INHERITED, not
-			// endorsed — it is the same orphan the old path made, and it stays a
-			// known gap rather than an unreviewed extra deletion smuggled into a
-			// data-loss fix. A LANG-SLICED literal is the exception since T2-SL-4:
-			// its cleared value is all-empty, so the literal collapse below removes
-			// the key and cascades the released ids (releasedByCollapse).
+			// The cleared items release their frames exactly as a `remove` of each
+			// would (RCX-308; releasedByReplace) — the old "inherited gap" of the
+			// clear-all path, which orphaned the frames of every cleared item.
+			appliedRemoves.push(
+				...releasedByReplace(items, [], model === 'component_dataframe', appliedRemoves),
+			);
 			hasRemovals = true;
 			items = [];
 			continue;

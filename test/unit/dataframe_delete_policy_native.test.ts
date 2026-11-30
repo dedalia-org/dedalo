@@ -357,34 +357,49 @@ async function slotEntries(hostId: number): Promise<Record<string, unknown>[]> {
 	return rows[0]?.v ?? [];
 }
 
-type Door = 'main' | 'direct';
+/**
+ * The doors that drop main item 1's frame: `remove` on the main, `remove` on the
+ * slot (the modal's Delete), and since RCX-308 the REPLACES — a `set_data` of
+ * the main without item 1 (a CSV / propagate replace) and a `set_data` of the
+ * caller's frame subset without its frame.
+ */
+type Door = 'main' | 'direct' | 'main_set_data' | 'direct_set_data';
 
-/** Remove main item 1's frame through one of the two doors. */
+const CALLER_FRAME_1 = (hostId: number) =>
+	({
+		section_tipo: HOST,
+		section_id: hostId,
+		main_component_tipo: MAIN,
+		id_key: 1,
+	}) as never;
+
+/** The change each door sends, and on which component. */
+async function doorChange(
+	door: Door,
+	hostId: number,
+): Promise<Parameters<typeof saveComponentData>[0]> {
+	const base = { sectionTipo: HOST, sectionId: hostId, lang: 'lg-nolan', userId: USER_ID };
+	if (door === 'main') {
+		return {
+			...base,
+			componentTipo: MAIN,
+			changedData: [{ action: 'remove', id: 1, value: null }],
+		};
+	}
+	if (door === 'main_set_data') {
+		const kept = (await mainItems(hostId)).filter((item) => item.id !== 1);
+		return { ...base, componentTipo: MAIN, changedData: [{ action: 'set_data', value: kept }] };
+	}
+	const changedData =
+		door === 'direct'
+			? [{ action: 'remove' as const, id: 1, value: null }]
+			: [{ action: 'set_data' as const, value: [] }];
+	return { ...base, componentTipo: SLOT, changedData, callerDataframe: CALLER_FRAME_1(hostId) };
+}
+
+/** Remove main item 1's frame through one of the doors. */
 async function removeThrough(door: Door, hostId: number): Promise<void> {
-	const result =
-		door === 'main'
-			? await saveComponentData({
-					componentTipo: MAIN,
-					sectionTipo: HOST,
-					sectionId: hostId,
-					lang: 'lg-nolan',
-					changedData: [{ action: 'remove', id: 1, value: null }],
-					userId: USER_ID,
-				})
-			: await saveComponentData({
-					componentTipo: SLOT,
-					sectionTipo: HOST,
-					sectionId: hostId,
-					lang: 'lg-nolan',
-					changedData: [{ action: 'remove', id: 1, value: null }],
-					userId: USER_ID,
-					callerDataframe: {
-						section_tipo: HOST,
-						section_id: hostId,
-						main_component_tipo: MAIN,
-						id_key: 1,
-					} as never,
-				});
+	const result = await saveComponentData((await doorChange(door, hostId)) as never);
 	if (result.ok !== true) throw new Error(`${door} remove failed: ${result.message}`);
 }
 
@@ -945,7 +960,7 @@ describe('a REFUSED save runs no cascade — the cascade is deferred past the ba
 });
 
 describe('the policy is the SLOT node’s, on both doors — and never removes the row', () => {
-	for (const door of ['main', 'direct'] as const) {
+	for (const door of ['main', 'direct', 'main_set_data', 'direct_set_data'] as const) {
 		test(`[${door}] no policy → the target survives`, async () => {
 			await ensureSlot({});
 			await runCase(door, 'survives');
@@ -971,4 +986,46 @@ describe('the policy is the SLOT node’s, on both doors — and never removes t
 			await runCase(door, 'survives');
 		}, 30000);
 	}
+});
+
+describe('a REPLACE releases frames as a remove does (RCX-308)', () => {
+	test('`clear` on the main strips every frame and applies delete_target to each target', async () => {
+		await ensureSlot(SOFT);
+		const { hostId, frameA, frameB } = await seed();
+		const result = await saveComponentData({
+			componentTipo: MAIN,
+			sectionTipo: HOST,
+			sectionId: hostId,
+			lang: 'lg-nolan',
+			changedData: [{ action: 'clear', value: null }],
+			userId: USER_ID,
+		} as never);
+		expect(result.ok).toBe(true);
+		expect(await slotEntries(hostId)).toEqual([]);
+		expect(await targetState(frameA)).toEqual({ row: true, note: false });
+		expect(await targetState(frameB)).toEqual({ row: true, note: false });
+	}, 30000);
+
+	test('an unchanged `set_data` of the main releases nothing (control)', async () => {
+		await ensureSlot(SOFT);
+		const { hostId, frameA, frameB } = await seed();
+		// the seed's two items share one locator (a replace dedupes that); point
+		// item 2 at a second target so the unchanged replay keeps both ids
+		const second = await createSectionRecord(PORTAL_TARGET, USER_ID);
+		const items = await mainItems(hostId);
+		const distinct = items.map((item) => (item.id === 2 ? { ...item, section_id: second } : item));
+		await updateMatrixKeyData(HOST_TABLE, HOST, hostId, 'relation', MAIN, distinct);
+		const result = await saveComponentData({
+			componentTipo: MAIN,
+			sectionTipo: HOST,
+			sectionId: hostId,
+			lang: 'lg-nolan',
+			changedData: [{ action: 'set_data', value: distinct }],
+			userId: USER_ID,
+		} as never);
+		expect(result.ok).toBe(true);
+		expect((await slotEntries(hostId)).map((entry) => entry.id_key)).toEqual([1, 2]);
+		expect(await targetState(frameA)).toEqual({ row: true, note: true });
+		expect(await targetState(frameB)).toEqual({ row: true, note: true });
+	}, 30000);
 });
