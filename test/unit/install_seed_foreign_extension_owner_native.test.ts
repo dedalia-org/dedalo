@@ -18,7 +18,8 @@
  *
  * Scratch surfaces only: `<prefix><pid>` database + `<prefix><pid>_role`,
  * dropped after; orphans of dead pids swept on entry (WITH (FORCE)). Skips
- * (named) when the admin role cannot CREATE DATABASE and CREATE ROLE.
+ * when the admin role cannot CREATE DATABASE and CREATE ROLE — with that reason
+ * IN THE TEST NAME (`named`), so the runner says what did not run.
  */
 
 import { afterAll, beforeAll, expect, test } from 'bun:test';
@@ -96,8 +97,16 @@ afterAll(async () => {
 	await runPsql(admin, ['-c', `DROP ROLE IF EXISTS "${ROLE}"`]);
 });
 
+/**
+ * The precondition is said OUT LOUD (W8b #8/#14): a skipped run prints the
+ * reason in the test name, the idiom of the sibling privilege-bound gates
+ * (install_db_restore, install_db_reset_sessions_native) and gate_vacuity_tripwire.
+ */
+const named = (what: string): string =>
+	available ? what : `${what} — SKIPPED: the admin role cannot CREATE DATABASE and CREATE ROLE`;
+
 test.if(available)(
-	'the seed restores as the install role over extensions another role created (RCX-236)',
+	named('the seed restores as the install role over extensions another role created (RCX-236)'),
 	async () => {
 		const owners = `SELECT string_agg(extname || ':' || pg_get_userbyid(extowner), ',' ORDER BY extname) FROM pg_extension WHERE extname IN (${SEED_EXTENSIONS.map((e) => `'${e}'`).join(',')})`;
 		// Anti-vacuity: the situation is real — three extensions, none the install role's.
