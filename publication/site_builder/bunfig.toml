@@ -26,6 +26,12 @@ auto = "disable"
 # half; test/unit/ci_workflow_tripwire.test.ts pins which packages enforce and
 # which only report, so this cannot drift back into an unexamined silence.
 coverage = true
+# Gives this run its OWN scratch roots before any module resolves the config (a copy of
+# .env.test in a fresh directory, named by DEDALO_SITE_ENV_FILE): two concurrent runs in one
+# checkout never share a root. Gate: tests/suite_run_root.test.ts.
+preload = ["./tests/preload.ts"]
+# The repo-root test helpers and the preload are harness, not daemon code.
+coveragePathIgnorePatterns = ["../../test/**", "**/tests/preload.ts"]
 
 [run]
 bun = true

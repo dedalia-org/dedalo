@@ -4,7 +4,7 @@
  *
  * Pattern: publication/site_builder/tests/fixtures/instance.ts (not imported — separate
  * packages). Every root comes from the agent's own resolved config (.env.test) ONCE, and
- * every root must sit inside `<package>/.test-tmp/`. The scratch tree declares itself with
+ * every root must sit inside THIS RUN's scratch tree (`<run root>/.test-tmp/`). The scratch tree declares itself with
  * the instance marker (src/instance/roots.ts); a non-empty scratch tree that does not is
  * REFUSED, never wiped. The state root carries the same marker — the shape the boot
  * preflight checks.
@@ -15,13 +15,18 @@ import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { config } from '../../src/config';
 import { INSTANCE_MARKER, STATE_SUBDIRS, markerContent } from '../../src/instance/roots';
+import { SUITE_RUN } from '../preload';
 
 /** The instance the suite runs as. Generic on purpose (the engine's generic `test` TLD law). */
 export const INSTANCE = 'test';
 
 /** The scratch tree every root lives in. */
 export const SCRATCH_DIR_NAME = '.test-tmp';
-export const SCRATCH_ROOT = join(resolve(import.meta.dir, '..', '..'), SCRATCH_DIR_NAME);
+/**
+ * Beside the env file THIS RUN's config was parsed from: tests/preload.ts points the config at a
+ * copy of `.env.test` in a directory of the run's own, so two runs never share a scratch tree.
+ */
+export const SCRATCH_ROOT = join(SUITE_RUN.root, SCRATCH_DIR_NAME);
 
 function strictlyInside(parent: string, child: string): boolean {
   const rel = relative(parent, child);

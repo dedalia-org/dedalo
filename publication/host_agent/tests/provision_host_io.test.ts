@@ -43,6 +43,7 @@ import { PENDING_FACTS } from '../src/provision/render/types';
 import { sudoersRenderer } from '../src/provision/render/sudoers';
 import { unixDeclaration } from './fixtures/provision_declaration';
 import { FakeHost } from './support/provision_fake_host';
+import { scratchPath } from './fixtures/instance';
 
 const uid = process.getuid?.() ?? 0;
 const gid = process.getgid?.() ?? 0;
@@ -139,7 +140,7 @@ const observe = () => observeHost(layout, stubExec, { trustRoot: SCRATCH, append
 const io = () => hostIo(stubExec, { trustRoot: SCRATCH });
 
 beforeAll(() => {
-  const scratch = join(import.meta.dir, '..', '.test-tmp', 'provision_host_io');
+  const scratch = scratchPath('provision_host_io');
   rmSync(scratch, { recursive: true, force: true });
   mkdirSync(scratch, { recursive: true });
   SCRATCH = realpathSync(scratch);

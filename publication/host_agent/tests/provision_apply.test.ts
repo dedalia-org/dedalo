@@ -17,6 +17,7 @@ import { PlanRefused, RENDERERS, plan } from '../src/provision/plan';
 import { recordPath } from '../src/provision/retire';
 import { unixDeclaration } from './fixtures/provision_declaration';
 import { FAKE_TOKEN, FakeHost, FakeInitHost } from './support/provision_fake_host';
+import { scratchPath } from './fixtures/instance';
 
 const l = derive(unixDeclaration());
 
@@ -565,7 +566,7 @@ describe('observeHost + hostIo on a real scratch tree (spec S9-S11, §5.9 facts)
   // SEAMS: every path is a scratch override (paths.*, state_root, agent_dir, bun_bin); the
   // configtest binary is pointed into the scratch tree; commands are a stub; the SELinux config and
   // /proc/self/mountinfo come through options.readText. Runs as the developer's uid.
-  const dir = join(import.meta.dir, '..', '.test-tmp', 'provision_apply_fs');
+  const dir = scratchPath('provision_apply_fs');
   let root = '';
   let layout: AgentLayout;
   const calls: string[] = [];

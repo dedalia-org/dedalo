@@ -30,6 +30,7 @@ import { nginxMapIncludeRenderer } from '../src/provision/render/nginx_map_inclu
 import { PENDING_FACTS } from '../src/provision/render/types';
 import { apacheWebInclude, nginxWebInclude, webIncludePath } from '../src/provision/render/web_include';
 import { tlsDeclaration, unixDeclaration } from './fixtures/provision_declaration';
+import { scratchPath } from './fixtures/instance';
 
 const LINUX = process.platform === 'linux';
 const has = (cmd: string) => sh(['sh', '-c', `command -v ${cmd}`]).code === 0;
@@ -68,7 +69,7 @@ function scratchLayout(base: HostDeclaration, flavor: 'debian' | 'el', server: '
 }
 
 beforeAll(() => {
-  const dir = join(import.meta.dir, '..', '.test-tmp', 'init_web_syntax');
+  const dir = scratchPath('init_web_syntax');
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir, { recursive: true });
   SCRATCH = realpathSync(dir);

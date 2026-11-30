@@ -1,9 +1,12 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { ENV_FILE_VAR } from '../src/config';
 import { INSTANCE_MARKER, STATE_SUBDIRS, markerContent } from '../src/instance/roots';
+import { PRELOAD_ENV_FILE_VAR, SUITE_RUN } from './preload';
 import {
   INSTANCE,
+  SCRATCH_DIR_NAME,
   SCRATCH_ROOT,
   allRoots,
   assertDestroyable,
@@ -23,6 +26,21 @@ describe('the test instance seam', () => {
   test('.env.test and the fixture agree on the instance name', () => {
     const env = readFileSync(join(import.meta.dir, '..', '.env.test'), 'utf8');
     expect(env.match(/^INSTANCE=(.*)$/m)?.[1]?.trim()).toBe(INSTANCE);
+  });
+
+  // THIS RUN HAS ITS OWN ROOTS (tests/preload.ts): every `bun test` in a checkout used to work in
+  // the one `<package>/.test-tmp/`, and two runs at once reset each other's state root mid-test.
+  test('the scratch tree is this run’s own: beside the env file the config was parsed from, not in the package', () => {
+    const packageDir = join(import.meta.dir, '..');
+    expect(ENV_FILE_VAR).toBe(PRELOAD_ENV_FILE_VAR);
+    expect(SUITE_RUN.envFile).not.toBeNull();
+    expect(process.env[ENV_FILE_VAR]).toBe(SUITE_RUN.envFile as string);
+    expect(readFileSync(SUITE_RUN.envFile as string, 'utf8')).toBe(readFileSync(join(packageDir, '.env.test'), 'utf8'));
+    expect(SCRATCH_ROOT).toBe(join(dirname(SUITE_RUN.envFile as string), SCRATCH_DIR_NAME));
+    expect(SCRATCH_ROOT.startsWith(`${packageDir}/`)).toBe(false);
+    for (const root of allRoots()) expect(root.startsWith(`${packageDir}/`), root).toBe(false);
+    // One line, read by the concurrent-pair gate (test/unit/suite_run_root_native.test.ts).
+    console.log(`SUITE_RUN_ROOT=${SUITE_RUN.root}`);
   });
 
   test('every root lives inside the scratch tree', () => {

@@ -32,6 +32,10 @@
 
 import { readFileSync } from 'node:fs';
 import { $ } from 'bun';
+import { removeScratchDir } from '../test/helpers/scratch_dir.ts';
+// One scratch root per verify run for the daemon suites (two lanes' verify in one tree used
+// to share <package>/.test-tmp and wipe each other's roots): test/helpers/suite_run_root.ts.
+import { makeRunRoot, SUITE_RUN_ROOT_VAR } from '../test/helpers/suite_run_root.ts';
 import { judgeBunTestRun } from './lib/bun_test_verdict.ts';
 // The neighbour selector lives in a lib so a gate can exercise it — verify.ts
 // runs on import and cannot itself be imported (scripts/lib/neighbour_tests.ts).
@@ -665,6 +669,15 @@ async function runTestFiles(name: string, files: string[], forgiven?: Set<string
 	});
 }
 
+// THIS verify run's scratch root for the daemon suites, made on first use (mkdtemp, 0700) and
+// removed before the verdict. Each suite takes its own subdirectory of it (its test preload reads
+// SUITE_RUN_ROOT_VAR), so a second verify running in the same tree has other roots entirely.
+let daemonRunRoot: string | null = null;
+function daemonStageEnv(): Record<string, string | undefined> {
+	daemonRunRoot ??= makeRunRoot('verify_run');
+	return { ...process.env, [SUITE_RUN_ROOT_VAR]: daemonRunRoot };
+}
+
 // ---------------------------------------------------------------------------
 // Main
 // ---------------------------------------------------------------------------
@@ -756,6 +769,7 @@ if (runTests) {
 	if (changed.some((f) => f.startsWith('publication/site_builder/'))) {
 		banner('site_builder (tsc + bun test in publication/site_builder)');
 		const r = await $`bash -c "cd publication/site_builder && bunx tsc --noEmit && bun test 2>&1"`
+			.env(daemonStageEnv())
 			.quiet()
 			.nothrow();
 		const text = r.stdout.toString() + r.stderr.toString();
@@ -776,6 +790,7 @@ if (runTests) {
 	if (changed.some((f) => f.startsWith('publication/host_agent/'))) {
 		banner('host_agent (tsc + bun test in publication/host_agent)');
 		const r = await $`bash -c "cd publication/host_agent && bunx tsc --noEmit && bun test 2>&1"`
+			.env(daemonStageEnv())
 			.quiet()
 			.nothrow();
 		const text = r.stdout.toString() + r.stderr.toString();
@@ -788,6 +803,8 @@ if (runTests) {
 } else {
 	console.log('\n(--no-tests: skipping tripwires + neighbours)');
 }
+
+if (daemonRunRoot !== null) removeScratchDir(daemonRunRoot);
 
 // ---------------------------------------------------------------------------
 // Verdict

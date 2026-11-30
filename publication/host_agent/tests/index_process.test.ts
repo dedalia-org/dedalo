@@ -15,6 +15,8 @@ import { BASE_PATH } from '../src/router';
 import { freshScratch, resetInstance, roots } from './fixtures/instance';
 
 const PACKAGE_DIR = join(import.meta.dir, '..');
+/** The env file this run's config was parsed from (never the package's own: two runs would share its roots). */
+const RUN_ENV_FILE = process.env[ENV_FILE_VAR] as string;
 
 test('boots, serves, and drains on SIGTERM', async () => {
   expect(config.LISTEN_KIND).toBe('unix'); // .env.test contract (Task 1)
@@ -23,7 +25,8 @@ test('boots, serves, and drains on SIGTERM', async () => {
 
   const child = Bun.spawn([process.execPath, 'run', 'src/index.ts'], {
     cwd: PACKAGE_DIR,
-    env: { NODE_ENV: 'test', PATH: `${dirname(process.execPath)}:/usr/bin:/bin` },
+    // The env file of THIS RUN (tests/preload.ts): the same bytes as .env.test, its roots this run's own.
+    env: { [ENV_FILE_VAR]: RUN_ENV_FILE, PATH: `${dirname(process.execPath)}:/usr/bin:/bin` },
     stdout: 'ignore',
     stderr: 'inherit',
   });
@@ -49,9 +52,9 @@ test('boots, serves, and drains on SIGTERM', async () => {
 
 /** .env.test with MEDIA_MODE=copy and every relative path made absolute (a named env file). */
 async function copyModeEnvFile(): Promise<string> {
-  const text = readFileSync(join(PACKAGE_DIR, '.env.test'), 'utf8')
+  const text = readFileSync(RUN_ENV_FILE, 'utf8')
     .replace(/^MEDIA_MODE=.*$/m, 'MEDIA_MODE=copy')
-    .replaceAll('=./', `=${PACKAGE_DIR}/`);
+    .replaceAll('=./', `=${dirname(RUN_ENV_FILE)}/`);
   const file = join(await freshScratch('copyenv'), 'agent.env');
   writeFileSync(file, text);
   return file;
