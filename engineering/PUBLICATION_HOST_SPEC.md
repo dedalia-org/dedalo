@@ -548,6 +548,23 @@ already guarded by one fact, and deleting v1 deletes those branches.
   ratchet of a panel-built one-machine draft on the reference host (six questions today: the
   socket group, the vhost edit, the confirmation, the MariaDB socket file, the read-only
   account and its password).
+- **A run that did not converge keeps its answers (owner decision 2026-11-30, "Yes, keep
+  them").** `init/answers_pending.ts`: once a terminal run confirmed its plan, its ACTING,
+  NON-SECRET answers — decisions answered at the terminal with an option that is not `manual`
+  or `skip` (typed confirmations included), the VISIBLE API-configuration values
+  (`VALUE_LABELS`; never a `secret()` answer), and the yes to *Apply these N changes?* per
+  change — are written to `<INIT_BASE>/<instance>/answers_pending.json` (root 0600, the
+  journal's row; atomic write), each with `planFingerprint` (title, commands, diff, action,
+  options and their actions/commands — not the facts, which describe the host a failed run
+  changed) or, for a value, its label and offered default. The next terminal run (and the
+  `--questions` census, through the same `keptPrompter`) answers a question from it only when
+  the fingerprint is today's, says each one (`kept from the run of <time>: …`), and drops a
+  stale one; *Apply?* is skipped only when every runnable item was confirmed unchanged. `--yes`
+  without a terminal never uses one. Cleared on convergence and by `--abort` (under the
+  instance lock; nothing else done); ignored, and said, when the identity (instance + site
+  domain) differs. This supersedes `answers_kept.ts`'s "never an answer that makes init act"
+  for the non-converged window only. Gates: `tests/init_answers_pending.test.ts`, the
+  `init_run` legs *a run that did not converge keeps …*.
 - **Every stop links its fix (2026-11-29, clarity plan §3.5).** `init/help.ts`: each item id and
   each refusal (the closed `REFUSAL_IDS`, `refused.<why>`) has one entry on the troubleshooting
   page at `#init-<id>` (`.` and `_` written `-`; a per-file id has its family's entry). init
@@ -1854,7 +1871,7 @@ action`. After acting, `renderNeedsAction` lists the manual items left with thei
 commands, then `then re-run: <command>` (`rerunCommand`: `sh <agent_dir>/deploy/install.sh
 <instance>` once `rerun.env` exists, else the operator's own command quoted back: install.sh
 writes it into the stage as `invocation` — one line, `cd <dir> && sh <script> <args…>`, each
-word shell-quoted, `--dry-run`/`--questions` after `--` left out — and `invocationLine` takes it
+word shell-quoted, `--dry-run`/`--questions`/`--abort` after `--` left out — and `invocationLine` takes it
 only as that one bounded line without control characters; anything else falls back to naming
 the first command, never printing it). A stop before the first question (a prerequisite only
 the operator provides) shows only those prerequisites, then *once these are done, init asks

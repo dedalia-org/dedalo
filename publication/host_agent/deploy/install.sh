@@ -582,8 +582,8 @@ sh_quote() {
 }
 
 # invocation_text <cwd> <script> <args...>: the command that ran this install as ONE line a root
-# shell runs again from anywhere — `cd <cwd> && sh <script> <args...>`. After `--`, --dry-run and
-# --questions are left out (the line is for the run that changes the host). init quotes it as its
+# shell runs again from anywhere — `cd <cwd> && sh <script> <args...>`. After `--`, --dry-run,
+# --questions and --abort are left out (the line is for the run that changes the host). init quotes it as its
 # re-run command until rerun.env exists (init/constants.ts INVOCATION_NAME).
 invocation_text() {
   _cwd=$1
@@ -592,7 +592,7 @@ invocation_text() {
   _after=''
   for _word in "$@"; do
     if [ -n "$_after" ]; then
-      case $_word in --dry-run | --questions) continue ;; esac
+      case $_word in --dry-run | --questions | --abort) continue ;; esac
     fi
     [ "$_word" != -- ] || _after=1
     printf ' %s' "$(sh_quote "$_word")"

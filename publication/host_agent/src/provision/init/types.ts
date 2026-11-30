@@ -504,6 +504,8 @@ export interface InitArgs {
   readonly questions: boolean;
   readonly pairName: string;
   readonly noPair: boolean;
+  /** `--abort`: forget the answers a run that did not converge kept (answers_pending.ts); nothing else is done. */
+  readonly abort: boolean;
 }
 
 /** One journal line (spec §7): detail holds no secret, ever. */

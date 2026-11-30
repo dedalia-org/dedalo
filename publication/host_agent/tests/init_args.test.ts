@@ -50,6 +50,7 @@ describe('parseInitArgs', () => {
       questions: false,
       pairName: 'test',
       noPair: false,
+      abort: false,
     });
   });
 
@@ -111,8 +112,18 @@ describe('parseInitArgs', () => {
     [['test', '--questions', '--yes'], '--questions only lists the questions; it takes neither --yes nor --resume'],
     [['test', '--questions', '--resume'], '--questions only lists the questions; it takes neither --yes nor --resume'],
     [['test', '--questions', '--questions'], '--questions given twice'],
+    [['test', '--abort', '--yes'], '--abort only forgets the kept answers; it takes none of --yes, --resume, --decide, --dry-run, --questions'],
+    [['test', '--abort', '--resume'], '--abort only forgets the kept answers; it takes none of --yes, --resume, --decide, --dry-run, --questions'],
+    [['test', '--abort', '--dry-run'], '--abort only forgets the kept answers; it takes none of --yes, --resume, --decide, --dry-run, --questions'],
+    [['test', '--abort', '--questions'], '--abort only forgets the kept answers; it takes none of --yes, --resume, --decide, --dry-run, --questions'],
+    [['test', '--abort', '--decide', 'a=act'], '--abort only forgets the kept answers; it takes none of --yes, --resume, --decide, --dry-run, --questions'],
   ] as const)('%p → USAGE: %p', (argv, message) => {
     expect(error([...argv])).toContain(message);
+  });
+
+  test('--abort: alone, or with what install.sh hands over', () => {
+    expect(ok(['test', '--abort']).abort).toBe(true);
+    expect(ok(['test', '--abort', '--draft', '/stage/draft.json']).abort).toBe(true);
   });
 
   test('every flag of INIT_FLAGS parses (none is listed but unreachable)', () => {

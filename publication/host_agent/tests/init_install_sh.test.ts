@@ -453,8 +453,8 @@ describe('install.sh invocation_text: the operator\'s command, one line a shell 
     expect(back.stdout.split('\0').slice(0, -1)).toEqual(words);
   });
 
-  test('--dry-run and --questions after `--` are left out (the line is for the run that changes the host)', () => {
-    const made = lib('invocation_text', '/root', 'install.sh', 'museum_org', '--', '--dry-run', '--decide', 'a=b', '--questions');
+  test('--dry-run, --questions and --abort after `--` are left out (the line is for the run that changes the host)', () => {
+    const made = lib('invocation_text', '/root', 'install.sh', 'museum_org', '--', '--dry-run', '--decide', 'a=b', '--questions', '--abort');
     expect(made.out).toBe('cd /root && sh install.sh museum_org -- --decide a=b\n');
   });
 

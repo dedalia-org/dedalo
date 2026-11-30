@@ -30,7 +30,10 @@
  *      (hidden, twice). No TTY: without --yes a dry run; with --yes the change items run and every
  *      decision stays open — none of the classes above applies (--yes never resolves a decision,
  *      never edits an operator file, never sets a boolean, never types a secret); `--decide`
- *      answers any decision, of any class, before it is classified;
+ *      answers any decision, of any class, before it is classified. On a terminal, the answers an
+ *      earlier run that did NOT converge was given (answers_pending.ts, owner 2026-11-30) answer
+ *      first every question that is exactly the one they answered — said, never silent — and are
+ *      kept again before the first change; convergence and `--abort` forget them;
  *   6. act (init/act.ts executeItems, one journal) in §4.3 order — `provision apply` in-process
  *      with the held lock, so it does not take it again;
  *   7. B4 (verify.ts, async — run between the two act phases) and B5 (pair.ts: pairing runs after
@@ -50,7 +53,7 @@
  * imports src/config.ts.
  */
 import { randomBytes } from 'node:crypto';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { parseEnvFile } from '../../env_file';
 import { initExec, provisionExec } from '../../exec';
 import { observeHost as observeProvisionHost } from '../apply';
@@ -68,7 +71,7 @@ import type { BunAsset, GrantsRequest } from '../exec_contract';
 import { fapolicydRulesPath } from '../fapolicyd_rules';
 import { flockIo } from '../flock';
 import type { AgentLayout, HostDeclaration } from '../layout';
-import { canonicalDeclaration, DEFAULT_PATHS, initFapolicydRulesName, PUBHOST_GROUP } from '../layout';
+import { canonicalDeclaration, DEFAULT_PATHS, initFapolicydRulesName, MODES, PUBHOST_GROUP } from '../layout';
 import type { LockHandle, LockState } from '../lock';
 import {
   acquireHostLockSync,
@@ -88,6 +91,8 @@ import type { Sibling } from '../siblings';
 import type { ActContext, ActPorts, ActReport, PortResult } from './act';
 import { cleanupAfterSuccess, executeItems, removeInstallerFapolicydRules, rerunEnvText, resumeOpen } from './act';
 import { ANSWER_KEPT_ITEM, ANSWER_STATED_ITEM, isKeptAnswer, keptAnswerDetail, keptAnswers, statedAnswerRecords, statedAnswers, withKeptAnswer } from './answers_kept';
+import type { PendingAnswers, PendingCollector, PendingIo, PendingRead } from './answers_pending';
+import { allConfirmed, confirmedAt, confirmedNow, forgetPending, keptLine, keptPrompter, newCollector, pendingIdentity, pendingOf, readPending, writePending } from './answers_pending';
 import type { AccountPlan, ApiNeed, ApiTyped } from './api_ask';
 import { askApiValues, proposedAccount } from './api_ask';
 import type { HeldConnection, V1Values, V2Values, WrittenAccount } from './api_config';
@@ -950,6 +955,8 @@ function secretNotTyped(item: Item, how: string): Item {
 interface TypedSecrets {
   readonly secrets: ActContext['secrets'];
   readonly open: Item[];
+  /** A typed value was refused by its grammar: the values typed in this conversation are not kept for the next run. */
+  readonly refused?: boolean;
 }
 
 /**
@@ -983,7 +990,7 @@ function newPassword(world: InitWorld): string {
  * (api_ask.ts), then each item's values judged. No terminal, or an aborted prompt, makes each
  * item a decision; a value outside its grammar is named (never shown) and its item stays open.
  */
-async function typeSecrets(world: InitWorld, sinks: Sinks, runnable: readonly Item[], computed: Computed, instance: string, interactive: boolean): Promise<TypedSecrets> {
+async function typeSecrets(world: InitWorld, sinks: Sinks, runnable: readonly Item[], computed: Computed, instance: string, interactive: boolean, prompter: Prompter = world.prompter): Promise<TypedSecrets> {
   const secrets: { v2?: V2Values; v1?: V1Values; provision?: ApiTyped['provision'] } = {};
   const secretItems = runnable.filter(row => row.secret !== undefined);
   if (secretItems.length === 0) return { secrets, open: [] };
@@ -993,11 +1000,11 @@ async function typeSecrets(world: InitWorld, sinks: Sinks, runnable: readonly It
   const voice = conversationVoice(interactive, sinks);
   let typed: ApiTyped | null;
   try {
-    typed = await askApiValues(world.prompter, voice.say, { ...apiNeed(world, runnable, computed, instance), existing: socket => existingDatabases(world, socket), generate: () => newPassword(world) });
+    typed = await askApiValues(prompter, voice.say, { ...apiNeed(world, runnable, computed, instance), existing: socket => existingDatabases(world, socket), generate: () => newPassword(world) });
   } catch (error) {
     if (!(error instanceof ApiConfigRefused)) throw error;
     sinks.err(`provision init: ${error.message}`);
-    return { secrets: {}, open: waiting.map(item => secretNotTyped(item, 'the typed value was refused')) };
+    return { secrets: {}, open: waiting.map(item => secretNotTyped(item, 'the typed value was refused')), refused: true };
   }
   if (typed === null) return notTyped();
   voice.flush();
@@ -1012,7 +1019,7 @@ async function typeSecrets(world: InitWorld, sinks: Sinks, runnable: readonly It
       open.push(secretNotTyped(item, 'the typed value was refused'));
     }
   }
-  return open.length === 0 ? { secrets, open } : withoutAccountStep(secrets, open, waiting);
+  return open.length === 0 ? { secrets, open } : { ...withoutAccountStep(secrets, open, waiting), refused: true };
 }
 
 /**
@@ -1423,6 +1430,22 @@ const kitQuestion = (path: string) => `The install converged. Remove the kit ${p
 /** The confirmation before the first change. */
 const applyQuestion = (count: number) => `Apply these ${count} changes?`;
 
+/** An earlier run's confirmations (answers_pending.ts), and where to say that one was used. */
+interface KeptConfirmations {
+  readonly pending: PendingAnswers | null;
+  readonly say: (line: string) => void;
+}
+
+/**
+ * "Apply these N changes?" — not asked when an earlier run that did not converge was answered yes
+ * for EVERY one of these changes, each exactly as it is now (answers_pending.ts allConfirmed): said.
+ */
+async function confirmChanges(prompter: Prompter, runnable: readonly Item[], kept: KeptConfirmations): Promise<boolean> {
+  if (!allConfirmed(kept.pending, runnable)) return prompter.confirm(applyQuestion(runnable.length));
+  kept.say(keptLine(confirmedAt(kept.pending, runnable), `${applyQuestion(runnable.length)} yes — you confirmed each of these changes then, and none of them changed since`));
+  return true;
+}
+
 /**
  * askReplace's question, on a census prompter of its own: asked only when the pairing command
  * answers that the work system already holds the name, which a census never runs to find out.
@@ -1441,8 +1464,10 @@ async function replaceQuestion(name: string): Promise<ConditionalQuestion> {
  * real run BEFORE its first question: the census names it first, with its commands, then lists
  * the questions the run asks once it is provided.
  */
-async function listQuestions(world: InitWorld, sinks: Sinks, inputs: Inputs, computed: Computed, answers: Map<string, string>, observe: () => HostFacts): Promise<number> {
+async function listQuestions(world: InitWorld, sinks: Sinks, inputs: Inputs, computed: Computed, answers: Map<string, string>, observe: () => HostFacts, pending: PendingAnswers | null): Promise<number> {
   const census = censusPrompter();
+  // An earlier run's kept answers are read as the run reads them (answers_pending.ts): what they answer is not listed, it is said.
+  const prompter = keptPrompter(census.prompter, pending, newCollector(), sinks.out, () => world.now().toISOString());
   const unasked: Unasked = { needsAction: new Set(), auto: new Map() };
   // A MariaDB this server does not have yet (host.mariadb) is named first, and what is listed is
   // what the run asks ONCE IT IS INSTALLED: the host's facts as the command shown leaves them
@@ -1454,21 +1479,21 @@ async function listQuestions(world: InitWorld, sinks: Sinks, inputs: Inputs, com
   // The census goes on past a prerequisite (a real run stops at it before its first question): what
   // is listed is what the run asks once the operator has provided it (C6 Debian 13: the census
   // stopped at polkitd and never named the database account nor the secrets).
-  const settled = await askDecisions(world, inputs, start, answers, () => asProvided(observe()), unasked, census.prompter, { stopAtPrerequisite: false });
+  const settled = await askDecisions(world, inputs, start, answers, () => asProvided(observe()), unasked, prompter, { stopAtPrerequisite: false });
   const resolution = resolve(settled.items, answers);
   const stopped = [...resolution.open.filter(item => item.blocking), ...resolution.manual.filter(item => unasked.needsAction.has(item.id) && item.blocking && !item.optional)];
   const provided = { ...resolution, open: resolution.open.filter(item => !stopped.includes(item)), manual: resolution.manual.filter(item => !stopped.includes(item)) };
-  const conditional = await askActs(world, census.prompter, inputs, settled, provided);
+  const conditional = await askActs(world, prompter, inputs, settled, provided, { pending, say: sinks.out });
   const first = [...missingMariadb, ...stopped].map(item => ({ title: item.title, commands: item.commands }));
   for (const line of questionLines(census.asked, first, conditional)) sinks.out(line);
   return EXIT.OK;
 }
 
 /** The census past the decisions: the confirmation, the API values, the kit — and the questions only a reply would bring. */
-async function askActs(world: InitWorld, prompter: Prompter, inputs: Inputs, settled: Computed, resolution: ReturnType<typeof resolve>): Promise<ConditionalQuestion[]> {
+async function askActs(world: InitWorld, prompter: Prompter, inputs: Inputs, settled: Computed, resolution: ReturnType<typeof resolve>, kept: KeptConfirmations): Promise<ConditionalQuestion[]> {
   const heldBack = heldBackByManual(resolution.acts, resolution.manual, settled.items);
   const runnable = independent(resolution.acts, resolution.open, settled.items).filter(item => !heldBack.includes(item));
-  if (runnable.length > 0) await prompter.confirm(applyQuestion(runnable.length));
+  if (runnable.length > 0) await confirmChanges(prompter, runnable, kept);
   const secretItems = runnable.filter(row => row.secret !== undefined);
   if (secretItems.length > 0) await askApiValues(prompter, () => {}, apiNeed(world, runnable, settled, inputs.args.instance));
   if (inputs.args.kitFile !== null) await prompter.confirm(kitQuestion(inputs.args.kitFile));
@@ -1722,7 +1747,7 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     worldOfRun = world;
     const initDir = join(world.initBase, args.instance);
     // No TTY without --yes IS a dry run (spec §1.2): no lock taken, no journal, nothing written.
-    const dry = args.dryRun || (!world.prompter.interactive && !args.yes);
+    const dry = isDryRun(args, world.prompter.interactive);
     let lockState: LockState = { held: false };
     if (dry) {
       try {
@@ -1749,6 +1774,7 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
       }
     }
 
+    if (args.abort) return abortRun(world, sinks, initDir);
     if (!dry) sweepLeftovers(world, sinks);
 
     // 3. Inputs.
@@ -1786,16 +1812,22 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     const problems = unknownAnswers(computed.items, answers);
     if (problems.length > 0) throw new Refusal('refused.answer', EXIT.USAGE, problems.map(line => `provision init: ${line}`));
 
-    if (args.questions) return await listQuestions(world, sinks, inputs, computed, answers, observe);
+    // The answers an earlier run that did not converge was given (answers_pending.ts): used where
+    // the question is exactly the same, by the census as by the run.
+    const interactive = world.prompter.interactive && !args.dryRun;
+    const { identity, pending } = pendingOfRun(world, sinks, inputs, interactive);
+
+    if (args.questions) return await listQuestions(world, sinks, inputs, computed, answers, observe, pending.answers);
 
     // 5. The report; the decisions; the confirmation; the secrets.
     printReport(sinks, computed.items, answers, world.prompter.interactive);
-    const prompter = world.prompter;
-    const interactive = prompter.interactive && !args.dryRun;
+    const now = () => world.now().toISOString();
+    const collector = newCollector();
+    const prompter = keptPrompter(world.prompter, pending.answers, collector, sinks.out, now);
     const unasked: Unasked = { needsAction: new Set(), auto: new Map() };
     if (interactive) {
       const before = new Map(answers);
-      computed = await askDecisions(world, inputs, computed, answers, observe, unasked);
+      computed = await askDecisions(world, inputs, computed, answers, observe, unasked, prompter);
       for (const [id, option] of unasked.auto) {
         // The label of the option as the final list shows it (a recompute may have reworded it).
         const row = computed.items.find((candidate) => candidate.id === id);
@@ -1831,11 +1863,14 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     const heldBack = heldBackByManual(resolution.acts, resolution.manual, computed.items);
     let runnable = independent(resolution.acts, resolution.open, computed.items).filter(item => !heldBack.includes(item));
     if (interactive && runnable.length > 0) {
-      const confirmed = await prompter.confirm(applyQuestion(runnable.length));
+      const confirmed = await confirmChanges(prompter, runnable, { pending: pending.answers, say: sinks.out });
       if (!confirmed) throw refuse('refused.declined', 'provision init: declined by the operator; nothing was done');
+      confirmedNow(collector, pending.answers, runnable, now());
     }
     // The secrets, typed before the first begin (spec §1.2): no TTY makes each a decision.
-    const { secrets, open: secretOpen } = await typeSecrets(world, sinks, runnable, computed, args.instance, interactive);
+    const { secrets, open: secretOpen, refused } = await typeSecrets(world, sinks, runnable, computed, args.instance, interactive, prompter);
+    // Kept before the first change: whatever stops this run from here, the next one is not asked again.
+    if (interactive) keepPending(world, journal, identity, pending, collector, refused);
     // The sealed package shows its passphrase once on the terminal: without one it is not written
     // (the loose-file pairing instructions stay in its commands).
     if (!interactive) {
@@ -1912,7 +1947,11 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
       sinks.err(refusalHelp('refused.waiting'));
       return EXIT.REFUSED;
     }
-    if (journal !== null) cleanupAfterSuccess({ initDir, io: world.io, lstat: path => world.fs.lstat(path) });
+    if (journal !== null) {
+      cleanupAfterSuccess({ initDir, io: world.io, lstat: path => world.fs.lstat(path) });
+      // Converged: an earlier run's answers have served (answers_pending.ts). Never kept past this point.
+      forgetPending(pendingIo(world), initDir);
+    }
     // The install converged and the stage is gone. From here the installer's own fapolicyd rule
     // file (install.sh's, for the staged Bun: every file) names a directory that no longer
     // exists, and it is withdrawn HOWEVER the run ends (review febefad040 F4: it was the last
@@ -1937,6 +1976,64 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     withdrawAtTheEnd(worldOfRun, converged, args.instance, sinks, lock);
     lock?.release();
   }
+}
+
+/** The doors of answers_pending.ts on the run's world. */
+function pendingIo(world: InitWorld): PendingIo {
+  return {
+    readRootFile: path => world.io.readRootFile(path),
+    writeBytesAtomic: (path, bytes, mode, uid, gid) => world.io.writeBytesAtomic(path, bytes, mode, uid, gid),
+    readSha: path => (world.fs.lstat(path)?.type === 'file' ? world.io.readOperatorFile(path).sha : null),
+    removeOperatorFile: (path, sha) => world.io.removeOperatorFile(path, sha),
+  };
+}
+
+/**
+ * The answers this run was given, kept for the next run until the instance converges (root 0600,
+ * the journal's row). Values a refused conversation typed are not kept: the next run would refuse
+ * them again.
+ */
+function keepPending(world: InitWorld, journal: Journal | null, identity: string, pending: PendingRead, collector: PendingCollector, refused: boolean | undefined): void {
+  if (journal === null) return; // a run that writes nothing keeps nothing
+  const initDir = dirname(journal.path);
+  if (refused === true) {
+    for (const label of collector.values.keys()) collector.dropped.add(label);
+    collector.values.clear();
+  }
+  const kept = pendingOf(identity, pending.answers, collector);
+  if (kept.decisions.length + kept.values.length + kept.confirmed.length === 0 && pending.answers === null) return;
+  writePending(pendingIo(world), initDir, kept, { uid: world.root.uid, gid: world.root.gid, mode: MODES.journal.mode });
+}
+
+/**
+ * No TTY without --yes IS a dry run (spec §1.2): no lock taken, no journal, nothing written.
+ * `--abort` changes nothing on the host but what init itself keeps: it takes the lock, terminal or not.
+ */
+function isDryRun(args: InitArgs, interactive: boolean): boolean {
+  if (args.abort) return false;
+  return args.dryRun || (!interactive && !args.yes);
+}
+
+/**
+ * The answers an earlier run that did not converge kept (answers_pending.ts), for the site this
+ * run is for; what is said about them is said where they can be used (a terminal, the census).
+ */
+function pendingOfRun(world: InitWorld, sinks: Sinks, inputs: Inputs, interactive: boolean): { readonly identity: string; readonly pending: PendingRead } {
+  const identity = pendingIdentity(inputs.args.instance, inputs.draft.site?.domain ?? null);
+  const pending = readPending(world.io, inputs.initDir, identity);
+  if (pending.said !== null && (interactive || inputs.args.questions)) sinks.out(pending.said);
+  return { identity, pending };
+}
+
+/** `--abort`: forgets the answers a run that did not converge kept (answers_pending.ts). Nothing on the host is changed. */
+function abortRun(world: InitWorld, sinks: Sinks, initDir: string): number {
+  const forgotten = forgetPending(pendingIo(world), initDir);
+  sinks.out(
+    forgotten
+      ? 'provision init: forgot the answers kept from the run that did not finish: the next run asks every question again. Nothing on this server was changed'
+      : 'provision init: no answers were kept from an earlier run: nothing to forget. Nothing on this server was changed',
+  );
+  return EXIT.OK;
 }
 
 /**

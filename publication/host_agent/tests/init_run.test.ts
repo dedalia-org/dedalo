@@ -41,6 +41,7 @@ import {
 import { sourceDigest } from '../src/provision/init/source';
 import type { ScriptedAnswers } from '../src/provision/init/tty';
 import { Interrupted, SCRIPTED_ENTER, scriptedPrompter } from '../src/provision/init/tty';
+import { pendingIdentity } from '../src/provision/init/answers_pending';
 import type { Item, ItemOption, MountRow, Prompter } from '../src/provision/init/types';
 import type { AgentLayout, HostDeclaration } from '../src/provision/layout';
 import { canonicalDeclaration, derive } from '../src/provision/layout';
@@ -4423,6 +4424,187 @@ describe('C6 campaign shape (Ubuntu 24.04 S1): a work system with NO publication
       const said = w.out.join('\n');
       expect(said).toContain('a MariaDB that is reachable elsewhere instead (another machine, a container, a socket file or a port of its own): run init again with --decide host.mariadb=elsewhere');
       expect(said).toContain('systemd knows no unit of a MariaDB or MySQL server (mariadb.service, mysql.service, mysqld.service, or an instance of one)');
+    });
+  });
+
+  /*
+   * OWNER DECISION 2026-11-30 ("Yes, keep them"): a run that did not converge keeps its acting,
+   * non-secret answers for the next run (answers_pending.ts). The campaign host: six questions —
+   * three decisions (two typed), the confirmation, the database names, v1's access code.
+   */
+  const PENDING = `${INIT}/test/answers_pending.json`;
+  const CAMPAIGN_OPERATOR = (w: World): ScriptedAnswers => ({
+    confirm: true,
+    choices: { 'account.engine_group': SCRIPTED_ENTER, [vhostId(w)]: 'act', 'home.root': 'act' },
+    visible: { [SECRET_PROMPTS.v2.names]: 'museo_web' },
+    secrets: { [SECRET_PROMPTS.v1.webUserCode]: WEB_CODE },
+  });
+  const questionsOf = (prompter: { readonly asked: string[] }) => prompter.asked.filter(line => /^(choose|confirm|visible|secret) /.test(line) && !line.startsWith('confirm The install converged'));
+  /** The campaign host after a first run that FAILED half-way: MariaDB refused what init sent it (the API files were not written). */
+  async function failedOnce(): Promise<World> {
+    const w = campaignHost();
+    w.host.adminProvisionRefusal = { code: 1, stdout: '', stderr: 'ERROR 1396 at line 3' };
+    const prompter = scriptedPrompter(CAMPAIGN_OPERATOR(w));
+    w.prompter = prompter;
+    expect(await init(w, firstRun(w, NO_DATABASES as DraftDeclaration))).toBe(EXIT.FAILED);
+    expect(questionsOf(prompter)).toHaveLength(CAMPAIGN_QUESTIONS.length);
+    w.host.adminProvisionRefusal = null;
+    w.out.length = 0;
+    w.err.length = 0;
+    return w;
+  }
+
+  /** The campaign host after a first run that FAILED at its LAST change: the web server died at the vhost's reload (restored, nothing else undone). */
+  async function vhostFailedOnce(): Promise<World> {
+    const w = campaignHost();
+    w.reloadKills = (unit, host) => unit === 'apache2' && (host.body(w.profile.vhost) ?? '').includes(MARKER);
+    const prompter = scriptedPrompter(CAMPAIGN_OPERATOR(w));
+    w.prompter = prompter;
+    expect(await init(w, firstRun(w, NO_DATABASES as DraftDeclaration))).toBe(EXIT.FAILED);
+    expect(questionsOf(prompter)).toHaveLength(CAMPAIGN_QUESTIONS.length);
+    w.reloadKills = () => false;
+    w.out.length = 0;
+    w.err.length = 0;
+    return w;
+  }
+  const keptLines = (w: World) => w.out.filter(line => line.startsWith('kept from the run of '));
+  const pendingOfHost = (w: World) => JSON.parse(w.host.body(PENDING) ?? 'null') as { identity: string; decisions: { id: string; sha: string }[]; values: { label: string; value: string }[]; confirmed: unknown[] } | null;
+
+  describe('a run that did not converge keeps its acting, non-secret answers for the next run (owner 2026-11-30)', () => {
+    test('a failed run: the re-run asks none of the questions already answered, says each answer it took, converges — and forgets them', async () => {
+      const w = await vhostFailedOnce();
+      expect(pendingOfHost(w)?.decisions.map(row => row.id)).toEqual(['account.engine_group', 'home.root', vhostId(w)]);
+      const again = scriptedPrompter({});
+      w.prompter = again;
+      const code = await init(w, firstRun(w, NO_DATABASES as DraftDeclaration));
+      expect(code).toBe(EXIT.OK);
+      expect(questionsOf(again)).toEqual([]);
+      expect(w.out).toContain('provision init: an earlier run did not finish: the answers you gave it are used again where the question is exactly the same (each is said below). To be asked everything again: run init once with --abort');
+      // Nothing is silent: the typed vhost edit and the confirmation, each said with the run that gave it.
+      expect(keptLines(w)).toEqual([
+        "kept from the run of 2026-10-08T12:00:00.000Z: add the instance's include to /etc/apache2/sites-enabled/example.org.conf: Add the two lines",
+        'kept from the run of 2026-10-08T12:00:00.000Z: Apply these 3 changes? yes — you confirmed each of these changes then, and none of them changed since',
+      ]);
+      expect(w.host.body(w.profile.vhost)).toContain(MARKER);
+      // Converged: forgotten. The next run on this host keeps nothing from it.
+      expect(w.host.lstat(PENDING)).toBeNull();
+    });
+
+    test('MUTATION: a plan item that changed since is asked again (and the confirmation with it); the stale answer is dropped', async () => {
+      const w = await vhostFailedOnce();
+      const stale = pendingOfHost(w)?.decisions.find(row => row.id === vhostId(w))?.sha;
+      // The operator edited the vhost between the runs: the edit init would make is another one.
+      w.host.seedFile(w.profile.vhost, `${w.host.body(w.profile.vhost)}# edited between the runs\n`);
+      const again = scriptedPrompter({ confirm: true, choices: { [vhostId(w)]: 'act' } });
+      w.prompter = again;
+      const declined = scriptedPrompter({ confirm: false, choices: { [vhostId(w)]: 'act' } });
+      w.prompter = declined;
+      expect(await init(w, firstRun(w, NO_DATABASES as DraftDeclaration))).toBe(EXIT.REFUSED);
+      expect(questionsOf(declined)).toEqual([`choose ${vhostId(w)}`, 'confirm Apply these 3 changes?']);
+      // Declined: nothing new kept, the stale answer still not used by the next run.
+      expect(pendingOfHost(w)?.decisions.find(row => row.id === vhostId(w))?.sha).toBe(stale as string);
+      w.prompter = again;
+      expect(await init(w, firstRun(w, NO_DATABASES as DraftDeclaration))).toBe(EXIT.OK);
+      expect(questionsOf(again)).toEqual([`choose ${vhostId(w)}`, 'confirm Apply these 3 changes?']);
+      expect(w.host.body(w.profile.vhost)).toContain('# edited between the runs');
+    });
+
+    test('a secret is never kept: asked again; the database names typed once are not — and the file never holds a secret', async () => {
+      const w = await failedOnce();
+      const generated = w.host.adminProvisionCalls[0]?.password as string;
+      expect(generated.length).toBeGreaterThan(0);
+      const kept = w.host.body(PENDING) as string;
+      for (const secret of [WEB_CODE, generated]) expect(kept).not.toContain(secret);
+      expect(pendingOfHost(w)?.values).toEqual([{ label: SECRET_PROMPTS.v2.names, enter: 'web_museo', value: 'museo_web', at: '2026-10-08T12:00:00.000Z' } as never]);
+      // Root's alone, as the journal.
+      expect(w.host.entries.get(PENDING)).toMatchObject({ uid: 0, gid: 0, mode: 0o600 });
+      // The re-run: MariaDB's refusal brings a NEW decision (asked), the plan of the account changed (the confirmation is asked), the secret is asked again.
+      const again = scriptedPrompter({ confirm: true, choices: { 'api_config.database_account': 'retry' }, secrets: { [SECRET_PROMPTS.v1.webUserCode]: WEB_CODE } });
+      w.prompter = again;
+      expect(await init(w, firstRun(w, NO_DATABASES as DraftDeclaration))).toBe(EXIT.OK);
+      expect(questionsOf(again).map(line => line.replace(/\d+ changes/, '<n> changes'))).toEqual(['choose api_config.database_account', 'confirm Apply these <n> changes?', `secret ${SECRET_PROMPTS.v1.webUserCode}`]);
+      expect(keptLines(w)).toContain(`kept from the run of 2026-10-08T12:00:00.000Z: ${SECRET_PROMPTS.v2.names}: museo_web`);
+      expect([...(w.host.mariadbModel?.databases ?? [])]).toEqual(['museo_web']);
+      expect(w.host.lstat(PENDING)).toBeNull();
+    });
+
+    test('THE CENSUS IS THE RUN after a failed run: --questions reads the kept answers the same way, says them, and lists exactly what the re-run asks', async () => {
+      const w = await failedOnce();
+      expect(await init(w, [...firstRun(w, NO_DATABASES as DraftDeclaration), '--questions'])).toBe(EXIT.OK);
+      const listed = listedOf(w);
+      expect(listed.slice(0, 2)).toEqual(['choice: the MariaDB account museo_ro: MariaDB refused it in an earlier run', 'confirm: Apply these <n> changes?']);
+      expect(listed).not.toContain(`value: ${SECRET_PROMPTS.v2.names}`);
+      expect(keptLines(w)).toEqual(expect.arrayContaining([`kept from the run of 2026-10-08T12:00:00.000Z: ${SECRET_PROMPTS.v2.names}: museo_web`]));
+      // The census writes nothing: the kept answers are the failed run's still.
+      expect(pendingOfHost(w)?.values.map(row => row.value)).toEqual(['museo_web']);
+      // …and the real re-run (Enter where Enter answers, as the census answers) asks exactly those, in order.
+      const real = scriptedPrompter({ confirm: true, choices: { 'api_config.database_account': SCRIPTED_ENTER }, visible: {}, secrets: { [SECRET_PROMPTS.v2.password]: PASSWORD, [SECRET_PROMPTS.v1.webUserCode]: WEB_CODE } });
+      w.prompter = real;
+      await init(w, firstRun(w, NO_DATABASES as DraftDeclaration));
+      const asked = questionsOf(real).map(line => line.replace(/^choose .*/, 'choose').replace(/\d+ changes/, '<n> changes'));
+      const census = listed.map(row => row.replace(/^choice: .*/, 'choose').replace(/^confirm: /, 'confirm ').replace(/^value: /, 'visible ').replace(/^secret: /, 'secret '));
+      expect(asked).toEqual(census);
+    });
+
+    test('--abort forgets them, changes nothing else, and the next run asks everything again; it takes none of the acting flags', async () => {
+      const w = await vhostFailedOnce();
+      const others = () => hostMutations(w).filter(call => !call.includes('answers_pending') && !call.includes('/locks/') && !call.includes('.lock'));
+      const before = others().length;
+      w.prompter = scriptedPrompter({ interactive: false });
+      // Under the instance lock, terminal or not: a run that holds it is left alone (its answers are not taken from under it).
+      const holder = acquireInstanceLockSync('test', 'ex', { base: w.world.initBase, io: w.world.lock, verb: 'init', uid: w.world.root.uid, gid: w.world.root.gid });
+      try {
+        expect(await init(w, ['test', '--abort'])).toBe(EXIT.REFUSED);
+      } finally {
+        holder.release();
+      }
+      expect(w.host.lstat(PENDING)).not.toBeNull();
+      expect(await init(w, ['test', '--abort'])).toBe(EXIT.OK);
+      expect(w.out).toContain('provision init: forgot the answers kept from the run that did not finish: the next run asks every question again. Nothing on this server was changed');
+      expect(w.host.lstat(PENDING)).toBeNull();
+      expect(others()).toHaveLength(before);
+      expect(await init(w, ['test', '--abort'])).toBe(EXIT.OK);
+      expect(w.out.at(-1)).toBe('provision init: no answers were kept from an earlier run: nothing to forget. Nothing on this server was changed');
+      const again = scriptedPrompter(CAMPAIGN_OPERATOR(w));
+      w.prompter = again;
+      expect(await init(w, firstRun(w, NO_DATABASES as DraftDeclaration))).toBe(EXIT.OK);
+      expect(questionsOf(again)).toEqual([`choose ${vhostId(w)}`, 'confirm Apply these 3 changes?']);
+      expect(await init(w, ['test', '--abort', '--yes'])).toBe(EXIT.USAGE);
+    });
+
+    test('answers kept for another site are not used, and that is said', async () => {
+      const w = await vhostFailedOnce();
+      const kept = pendingOfHost(w) as NonNullable<ReturnType<typeof pendingOfHost>>;
+      w.host.seedFile(PENDING, JSON.stringify({ ...kept, identity: pendingIdentity('test', 'another.example') }), 0o600);
+      const again = scriptedPrompter(CAMPAIGN_OPERATOR(w));
+      w.prompter = again;
+      expect(await init(w, firstRun(w, NO_DATABASES as DraftDeclaration))).toBe(EXIT.OK);
+      expect(w.out).toContain('provision init: the answers an earlier run kept were given for another site (another instance or domain): they are not used, every question is asked');
+      expect(questionsOf(again)).toEqual([`choose ${vhostId(w)}`, 'confirm Apply these 3 changes?']);
+      expect(keptLines(w)).toEqual([]);
+    });
+
+    test('MUTATION: a value its grammar refused is not kept (the next run would refuse it again): asked again', async () => {
+      const w = campaignHost();
+      const first = scriptedPrompter({ ...CAMPAIGN_OPERATOR(w), visible: { [SECRET_PROMPTS.v2.names]: 'museo web!' } });
+      w.prompter = first;
+      expect(await init(w, firstRun(w, NO_DATABASES as DraftDeclaration))).not.toBe(EXIT.OK);
+      expect(w.err.join('\n')).toContain('the typed value was refused');
+      expect(w.host.body(PENDING) ?? '').not.toContain('museo web!');
+      expect(pendingOfHost(w)?.values).toEqual([]);
+      const again = scriptedPrompter({ ...CAMPAIGN_OPERATOR(w), choices: {} });
+      w.prompter = again;
+      expect(await init(w, firstRun(w, NO_DATABASES as DraftDeclaration))).toBe(EXIT.OK);
+      expect(questionsOf(again)).toContain(`visible ${SECRET_PROMPTS.v2.names}`);
+    });
+
+    test('--yes without a terminal never takes a kept answer: the vhost edit stays a decision', async () => {
+      const w = await vhostFailedOnce();
+      w.prompter = scriptedPrompter({ interactive: false });
+      expect(await init(w, ['test', ...firstRun(w, NO_DATABASES as DraftDeclaration).slice(1), '--yes'])).toBe(EXIT.REFUSED);
+      expect(w.host.body(w.profile.vhost)).not.toContain(MARKER);
+      expect(keptLines(w)).toEqual([]);
+      expect(pendingOfHost(w)?.decisions.map(row => row.id)).toEqual(['account.engine_group', 'home.root', vhostId(w)]);
     });
   });
 

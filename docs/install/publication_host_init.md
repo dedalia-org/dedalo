@@ -55,6 +55,42 @@ sh /home/museum.org/host_agent/deploy/install.sh museum_org
 | `--source-digest <sha256>` | without a terminal: the source digest you accept (otherwise init asks) |
 | `-- <init flags>` | the flags below, passed to `provision init` |
 
+### A run that did not finish keeps your answers {#a-run-that-did-not-finish-keeps-your-answers}
+
+When a run stops after you confirmed its changes (a step failed, MariaDB refused a statement,
+the web server did not come back after a reload), the next run does not ask again what you
+already answered. It keeps, for the next run only:
+
+- each decision you answered with an option that makes init act, those you confirmed by typing
+  `yes` included (the edit of your vhost, giving the site's home to root, resetting an account's
+  password);
+- each value you typed for the API configuration that is not a secret: the database names, an
+  account's name, a socket file, a host or a port;
+- your *yes* to *Apply these N changes?*, for the changes it covered.
+
+Each is kept with a fingerprint of exactly what you answered: the change's commands, its diff,
+its options and what each does. The next run uses an answer only when its question is exactly
+the same, and says so in one line each:
+
+```text
+kept from the run of 2026-11-30T10:12:03.000Z: add the instance's include to /etc/apache2/sites-enabled/example.org.conf: Add the two lines
+kept from the run of 2026-11-30T10:12:03.000Z: Apply these 3 changes? yes — you confirmed each of these changes then, and none of them changed since
+```
+
+A question whose change is not the same any more (you edited the vhost between the runs, the
+draft names another directory) is asked again, and the old answer is dropped. *Apply these N
+changes?* is asked again as soon as one change is new or different. `--questions` reads the kept
+answers the same way, so it still lists exactly what the run will ask.
+
+What is never kept: a password or v1's access code (asked again every time), an answer *I'll do
+it by hand*, and anything given with `--decide` (your command line carries it). Without a
+terminal (`--yes`) no kept answer is used: `--yes` still never answers a decision.
+
+The answers live in `/var/lib/dedalo_publication_host_init/museum_org/answers_pending.json`
+(root, `0600`). They are forgotten when the instance converges, and when you run
+`… install.sh museum_org -- --abort` to be asked everything again. Answers kept for another
+instance or another domain are not used, and init says so.
+
 `install.sh` is the only way to start init. Before any of the agent's code runs it:
 
 - refuses to run as anything but root, on anything but Linux, on a musl system, or without
@@ -278,6 +314,7 @@ by id, in [troubleshooting](publication_host_troubleshooting.md#init-items).
 | `--questions` | list every question this host would be asked, in order, each with why it is asked and what each answer does; write nothing. It takes neither `--yes` nor `--resume` |
 | `--pair-name <name>` | the work system's name for this host (default: the instance) |
 | `--no-pair` | print the pairing commands instead of pairing |
+| `--abort` | forget the answers a run that did not finish kept ([below](#a-run-that-did-not-finish-keeps-your-answers)): the next run asks every question again. It changes nothing else, and takes none of `--yes`, `--resume`, `--decide`, `--dry-run`, `--questions` |
 
 Pass them after `--`: `sh …/install.sh museum_org -- --dry-run`. `--declaration` is refused:
 init writes the declaration, you give it the draft.
@@ -468,6 +505,8 @@ one nginx serves.
   change (`journal.jsonl`, no secret in it), the backups of every file of yours it edited
   (`backup/`), root copies of the source's templates (`kept/`) and `rerun.env`, which names the
   Bun and the agent code a re-run uses. The staged copy is removed after a successful run.
+  While a run has not converged, `answers_pending.json` holds the answers you gave it
+  ([above](#a-run-that-did-not-finish-keeps-your-answers)): never a secret.
 - **A run that stopped halfway** (a power cut, `kill`) is continued with `--resume`. init
   re-reads the host whatever the journal says, so a repeated run never repeats a change that
   is already made.

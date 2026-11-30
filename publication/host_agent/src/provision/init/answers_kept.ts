@@ -3,9 +3,15 @@
  * an OPTIONAL decision the operator answered "leave it as it is" was asked again by every later
  * run (the vhost logs: four times on one Debian host), so a re-run never ended "is right".
  *
- * WHAT IS KEPT: only such an answer — an optional item, an option that resolves `skip`. Never an
- * answer that makes init act (the host then shows it: the item is right by itself), never a
- * by-hand one (the work is still to do), never a required decision.
+ * WHAT IS KEPT HERE, FOR GOOD: only such an answer — an optional item, an option that resolves
+ * `skip`. Never a by-hand one (the work is still to do), never a required decision. An answer that
+ * makes init act is kept HERE never (once acted on, the host shows it: the item is right by
+ * itself) — and, by owner decision 2026-11-30 ("Yes, keep them"), it IS kept for the window in
+ * which the instance has not converged: a run that failed or stopped after its confirmation keeps
+ * its acting, non-secret answers (typed confirmations included, each with a fingerprint of the
+ * exact change answered) for the next run, which uses one only while its question is unchanged,
+ * says each one it used, and forgets them all on convergence or `--abort`. That is
+ * answers_pending.ts: its own file, its own rules; nothing of it is read here.
  *
  * WHERE: one record in init's journal per answer (item ANSWER_KEPT_ITEM, phase `done`, detail
  * `{ name: <item id>, outcome: <option id>, sha: <fingerprint> }` — keys of the journal's closed

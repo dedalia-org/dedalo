@@ -416,6 +416,7 @@ export function args(overrides: Partial<InitArgs> = {}): InitArgs {
     questions: false,
     pairName: INSTANCE,
     noPair: false,
+    abort: false,
     ...overrides,
   };
 }
