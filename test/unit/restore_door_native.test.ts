@@ -122,7 +122,7 @@ import { lastReconcileRun, REGISTERED_NAMES } from '../../src/core/reconcile/reg
 import { getServerState, setServerState } from '../../src/core/resolve/server_state.ts';
 import { useScratchMediaCopyStores } from '../helpers/media_copy_mock_agent.ts';
 import { escapeLikePattern } from '../helpers/regex_escape.ts';
-import { sweepOrphanScratchDatabases } from '../helpers/scratch_database.ts';
+import { pidIsAlive, sweepOrphanScratchDatabases } from '../helpers/scratch_database.ts';
 import { requireSuiteMariadb, SUITE_MARIADB_DATABASES } from '../helpers/suite_mariadb.ts';
 
 const SCRATCH_PREFIX = 'dedalo_rdoor';
@@ -148,6 +148,9 @@ const admin: DbConnDescriptor = {
 	socket: config.db.socket,
 };
 const target: DbConnDescriptor = { ...admin, database: TARGET };
+/** The planted 5-digit-stamp orphan and how many of it the sweep left (0 = swept). */
+let plantedOrphan = '';
+let plantedOrphanLeft = -1;
 
 const scratch = mkdtempSync(join(tmpdir(), 'dedalo_restore_door_'));
 const CLEAN = join(scratch, 'clean.custom.backup');
@@ -272,7 +275,15 @@ beforeAll(async () => {
 	// per diffusion target the ontology declares: acquire the lane's suite MariaDB first
 	// (PUB-05) so every such pool is proved to land there, never on an installation's.
 	await requireSuiteMariadb(import.meta.path, SUITE_MARIADB_DATABASES());
+	// The orphan shape that once escaped the sweep (a 5-digit stamp, a dead pid):
+	// planted, then the sweep must drop it (red on the old {6}-only grammar).
+	let deadPid = 99_000;
+	while (pidIsAlive(deadPid)) deadPid += 1;
+	plantedOrphan = `${SCRATCH_PREFIX}${deadPid}_restoring_20260903_12345`;
+	await runPsql(admin, ['-c', `CREATE DATABASE "${plantedOrphan}"`]);
 	await sweepOrphanScratchDatabases(admin, SCRATCH_PREFIX, { derivedSuffix: DERIVED });
+	plantedOrphanLeft = (await databasesLike(plantedOrphan)).length;
+	await runPsql(admin, ['-c', `DROP DATABASE IF EXISTS "${plantedOrphan}" WITH (FORCE)`]);
 	for (const name of await databasesLike(TARGET)) {
 		await runPsql(admin, ['-c', `DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`]);
 	}
@@ -327,6 +338,12 @@ describe.if(READY)('restore door — the artifact, the writers, the failure, the
 		expect(await databasesLike(TARGET)).toEqual([TARGET]);
 		// The rehearsal leg relies on the scratch target NOT being the configured one.
 		expect(config.db.database).not.toBe(TARGET);
+	});
+
+	test("0. the orphan sweep drops a dead pid's 5-digit-stamp sidecar (the shape that leaked 25 GB)", () => {
+		if (!READY) return;
+		expect(plantedOrphan).toContain('_restoring_20260903_12345');
+		expect(plantedOrphanLeft).toBe(0);
 	});
 
 	test('1. a truncated artifact is refused before any write', async () => {
