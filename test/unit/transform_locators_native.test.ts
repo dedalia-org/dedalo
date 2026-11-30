@@ -619,6 +619,9 @@ test(
 	'W9 review4 #1/#5: a SELF-move (old === new) over more than a page of rows is refused — no row changes, the walk never starts',
 	async () => {
 		await cleanScratch();
+		// a REAL offset (W9 review5 #3): a re-key would move every row by it, so the
+		// byte-identical check below can see one — and the counter must not move
+		await setCounter(OLD_TIPO, BASE);
 		// more rows than one page: the old page-by-tipo walk re-took the same page forever
 		await sql.unsafe(
 			`INSERT INTO matrix_test (section_id, section_tipo, data)
@@ -638,6 +641,41 @@ test(
 		]);
 		expect(recorder.counts).toEqual({});
 		expect(await readSection(OLD_TIPO)).toEqual(before);
+		expect(await counterValue(OLD_TIPO)).toBe(BASE);
+	},
+	RUN_TIMEOUT,
+);
+
+test(
+	'W9 review5 #1: a REAL move over more than one page lands EVERY row — the keyset cursor reaches page 2',
+	async () => {
+		await cleanScratch();
+		await setCounter(NEW_TIPO, BASE);
+		const seeded = REBASE_PAGE_SIZE + 20;
+		// section_ids far above any row id: a cursor read from section_id (not id)
+		// would jump past every remaining row and leave page 2 under the old tipo
+		const FIRST = 1_900_000_000;
+		await sql.unsafe(
+			`INSERT INTO matrix_test (section_id, section_tipo, data)
+			 SELECT $3::int + n, $1, '{}'::jsonb FROM generate_series(1, $2::int) n`,
+			[OLD_TIPO, seeded, FIRST],
+		);
+		const before = (await readSection(OLD_TIPO)).map((row) => [
+			Number(row.id),
+			Number(row.section_id),
+		]);
+		expect(before).toHaveLength(seeded);
+
+		const recorder = new TransformRecorder(false);
+		await executeChangesInLocators([moveItem()], recorder);
+		expect(recorder.errors).toEqual([]);
+		expect(await readSection(OLD_TIPO), 'rows left under the old tipo').toEqual([]);
+		const after = (await readSection(NEW_TIPO)).map((row) => [
+			Number(row.id),
+			Number(row.section_id),
+		]);
+		expect(after).toHaveLength(seeded);
+		expect(after).toEqual(before.map(([id, sectionId]) => [Number(id), Number(sectionId) + BASE]));
 	},
 	RUN_TIMEOUT,
 );
