@@ -33,7 +33,7 @@ import {
 	writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { widget } from '../../src/core/area_maintenance/widgets/build_database_version.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { connFromConfig } from '../../src/core/install/pg_exec.ts';
@@ -155,6 +155,57 @@ describe('publishRecoveryFile', () => {
 		await expect(publishRecoveryFile(join(dir, 'gone'), slot, { dd: 200 })).rejects.toBeDefined();
 		expect(readFileSync(slot, 'utf8')).toBe('good');
 		expect(manifestCounts(slot)).toEqual({ dd: 100 });
+	});
+
+	// W9 review3 #14: a filesystem without link(2) (exFAT/FAT, some SMB/FUSE
+	// mounts) — the generation is COPIED aside, never a publish that fails forever
+	const noHardLinks = (code: string) => () => {
+		throw Object.assign(new Error(`link: ${code}`), { code });
+	};
+
+	test('W9 review3 #14: no hard links (EPERM / ENOTSUP / EXDEV) — the replaced file is COPIED aside, the publish lands', async () => {
+		for (const code of ['EPERM', 'ENOTSUP', 'EXDEV']) {
+			const dir = mkdtempSync(join(workDir, `nolink-${code}-`));
+			const slot = join(dir, 'slot.sql.gz');
+			const first = join(dir, 'built-1');
+			writeFileSync(first, 'good');
+			await publishRecoveryFile(first, slot, { dd: 100 }, { link: noHardLinks(code) });
+			const built = join(dir, 'built-2');
+			writeFileSync(built, 'new');
+			await publishRecoveryFile(built, slot, { dd: 200 }, { link: noHardLinks(code) });
+			expect(readFileSync(slot, 'utf8')).toBe('new');
+			expect(manifestCounts(slot)).toEqual({ dd: 200 });
+			const generations = recoveryGenerations(slot);
+			expect(generations).toHaveLength(1);
+			expect(readFileSync(generations[0] as string, 'utf8')).toBe('good');
+			const asideManifest = (generations[0] as string).replace(/\.prev$/, '.counts.json');
+			expect(JSON.parse(readFileSync(asideManifest, 'utf8')).counts).toEqual({ dd: 100 });
+			// a copy, never a temp file left behind: slot + manifest + one generation pair
+			expect(readdirSync(dir).sort()).toEqual(
+				[
+					'slot.sql.gz',
+					'slot.sql.gz.counts.json',
+					basename(generations[0] as string),
+					basename(asideManifest),
+				].sort(),
+			);
+		}
+	});
+
+	test('W9 review3 #14: any OTHER link failure stops the publish before the slot is touched', async () => {
+		const dir = mkdtempSync(join(workDir, 'linkfail-'));
+		const slot = join(dir, 'slot.sql.gz');
+		const first = join(dir, 'built-1');
+		writeFileSync(first, 'good');
+		await publishRecoveryFile(first, slot, { dd: 100 });
+		const built = join(dir, 'built-2');
+		writeFileSync(built, 'new');
+		await expect(
+			publishRecoveryFile(built, slot, { dd: 200 }, { link: noHardLinks('EIO') }),
+		).rejects.toMatchObject({ code: 'EIO' });
+		expect(readFileSync(slot, 'utf8')).toBe('good');
+		expect(manifestCounts(slot)).toEqual({ dd: 100 });
+		expect(recoveryGenerations(slot)).toEqual([]);
 	});
 });
 

@@ -23,7 +23,7 @@
  */
 
 import { existsSync, linkSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
-import { open, readFile } from 'node:fs/promises';
+import { copyFile, open, readFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { sql } from '../db/postgres.ts';
 import { tempPathFor } from '../files/temp_path.ts';
@@ -185,13 +185,66 @@ function freeGenerationName(slot: string): string {
 	return name;
 }
 
+/** Test seam of publishRecoveryFile (production passes none). */
+export interface PublishSeams {
+	/** The hard-link primitive (default node:fs linkSync) — a gate makes it fail. */
+	link?: (existing: string, aside: string) => void;
+}
+
+/**
+ * The link(2) failures that say THIS FILESYSTEM cannot hard-link (exFAT/FAT,
+ * some SMB/CIFS/FUSE mounts) — never a reason to stop keeping generations.
+ */
+const NO_HARD_LINK_CODES: ReadonlySet<string> = new Set([
+	'EPERM',
+	'ENOTSUP',
+	'EOPNOTSUPP',
+	'EXDEV',
+	'ENOSYS',
+	'EMLINK',
+]);
+
+/**
+ * Keep `existing` aside as `aside` while `existing` stays in place: a hard link,
+ * or — on a filesystem without link(2) (W9 review3 #14) — a COPY, written to
+ * this session's temp sibling, fsynced, then renamed onto the free name. Any
+ * other failure is thrown: the publish stops before the slot is touched.
+ */
+async function keepAside(
+	existing: string,
+	aside: string,
+	link: PublishSeams['link'],
+): Promise<void> {
+	try {
+		(link ?? linkSync)(existing, aside);
+		return;
+	} catch (error) {
+		const code = (error as { code?: unknown }).code;
+		if (typeof code !== 'string' || !NO_HARD_LINK_CODES.has(code)) throw error;
+	}
+	const copy = tempPathFor(aside);
+	try {
+		await copyFile(existing, copy);
+		const handle = await open(copy, 'r+');
+		try {
+			await handle.sync();
+		} finally {
+			await handle.close();
+		}
+		renameSync(copy, aside);
+	} finally {
+		rmSync(copy, { force: true });
+	}
+}
+
 /**
  * Publish a built file onto the slot, the slot never absent (W9 review2
  * S3-13/14/15):
  *   1. the new manifest is written to THIS session's temp sibling and fsynced
  *      — a failure here leaves the slot and its manifest untouched;
  *   2. the file it replaces (and its manifest) are HARD-LINKED aside as the
- *      newest generation (same directory) — the slot stays in place;
+ *      newest generation (same directory) — the slot stays in place; where the
+ *      filesystem cannot hard-link, COPIED aside (keepAside, W9 review3 #14);
  *   3. the built file is renamed over the slot (one atomic replacement), then
  *      the manifest over the slot's manifest;
  *   4. generations beyond RECOVERY_GENERATIONS are pruned — only now.
@@ -203,6 +256,7 @@ export async function publishRecoveryFile(
 	builtFile: string,
 	slot: string,
 	counts: RecoveryCounts,
+	seams: PublishSeams = {},
 ): Promise<void> {
 	const manifestPath = recoveryManifestPath(slot);
 	const manifestTmp = tempPathFor(manifestPath);
@@ -211,8 +265,9 @@ export async function publishRecoveryFile(
 		await writeDurably(manifestTmp, `${JSON.stringify(manifest, null, '\t')}\n`);
 		if (existsSync(slot)) {
 			const generation = freeGenerationName(slot);
-			linkSync(slot, `${generation}.prev`);
-			if (existsSync(manifestPath)) linkSync(manifestPath, `${generation}.counts.json`);
+			await keepAside(slot, `${generation}.prev`, seams.link);
+			if (existsSync(manifestPath))
+				await keepAside(manifestPath, `${generation}.counts.json`, seams.link);
 		}
 		renameSync(builtFile, slot);
 		renameSync(manifestTmp, manifestPath);
