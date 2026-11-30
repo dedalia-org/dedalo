@@ -736,7 +736,11 @@ const PENDING: Record<string, { closes: string; body: string }> = {
 	// (restoredObservation: birth / replace with the live before-image) — the
 	// cascade is reached, but the bytes still bypass persist*, so still PENDING
 	// (gate archive_restore_observers_native).
-	'src/core/archive/restore.ts#writeRecordRow': { closes: ARCHIVE, body: '1654f72ba5b18659' },
+	// RE-PINNED 2026-11-30 (W5 review G+H): every overwrite's before-image is read
+	// under the row's writer lock (liveColumnsLocked, all sections), and the
+	// row's COVERED slots are selfRecompute, never edges (wholeRowCoveredSlots) —
+	// still past persist*, so still PENDING (gate archive_restore_observers_native L/C).
+	'src/core/archive/restore.ts#writeRecordRow': { closes: ARCHIVE, body: '7e3e50dd7499a506' },
 };
 
 const bodyHash = (body: string): string =>

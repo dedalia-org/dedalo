@@ -120,7 +120,7 @@ import { tldHasSourceRecords } from '../ontology/ontology_state.ts';
 import { getMatrixTableFromTipo } from '../ontology/resolver.ts';
 import { getTldFromTipo } from '../ontology/tld.ts';
 import type { KeyChange, ObservedDeclaration } from '../section_record/obligation_ledger.ts';
-import { afterRecordWrite } from '../section_record/record_write.ts';
+import { afterRecordWrite, wholeRowCoveredSlots } from '../section_record/record_write.ts';
 import {
 	assertUsernamesFree,
 	USERNAME_COMPONENT,
@@ -576,12 +576,14 @@ async function writeRecordRow(line: ArchiveRecordLine, ctx: RowWriteContext): Pr
 		await openEpochIfReborn(ctx.sectionTipo, line.section_id);
 		ctx.outcome.records.inserted += 1;
 	}
-	await judgeUsersRow(line, ctx);
-	// The before-image of an overwrite, read under the row's lock (judgeUsersRow
-	// above): the observer half of the declaration needs what each key held.
-	const live = ctx.existing.has(line.section_id)
-		? ((await readMatrixRecord(ctx.table, ctx.sectionTipo, line.section_id))?.columns ?? {})
-		: null;
+	// THE BEFORE-IMAGE OF AN OVERWRITE IS READ UNDER THE ROW'S WRITER LOCK — every
+	// section, not only users (W5 review G): read unlocked, a save committing
+	// between the read and the write was absent from the image, so the key it
+	// removed was never declared removed and its observers kept the phantom. A
+	// birth holds the insert's own lock and has no before-image (null).
+	const target = { table: ctx.table, sectionTipo: ctx.sectionTipo, sectionId: line.section_id };
+	const live = ctx.existing.has(line.section_id) ? await liveColumnsLocked(target) : null;
+	await judgeUsersRow(line, ctx, live ?? {});
 	await updateMatrixRecord(ctx.table, ctx.sectionTipo, line.section_id, values, {
 		rawTextPassthrough: true,
 	});
@@ -603,7 +605,12 @@ async function writeRecordRow(line: ArchiveRecordLine, ctx: RowWriteContext): Pr
 			door: 'restoreArchive',
 			touchedKeys: touchedKeysOf(snapshot),
 			rag: 'index',
-			observed: restoredObservation(snapshot, live, ctx.userId),
+			observed: restoredObservation(
+				snapshot,
+				live,
+				ctx.userId,
+				await restoredCoveredSlots(ctx.sectionTipo, snapshot, live),
+			),
 		},
 	);
 }
@@ -622,16 +629,42 @@ function restoredObservation(
 	snapshot: Record<string, unknown>,
 	live: Record<string, unknown> | null,
 	actor: number,
+	covered: readonly string[],
 ): ObservedDeclaration {
 	const now = new Date();
-	if (live === null) return { kind: 'birth', columns: snapshot, verbatim: true, actor, now };
+	const selfRecompute = [...covered];
+	if (live === null) {
+		return { kind: 'birth', columns: snapshot, selfRecompute, verbatim: true, actor, now };
+	}
+	const derived = new Set(covered);
 	return {
 		kind: 'replace',
-		changes: restoredKeyChanges(snapshot, live),
-		selfRecompute: [],
+		changes: restoredKeyChanges(snapshot, live).filter((change) => !derived.has(change.tipo)),
+		selfRecompute,
 		actor,
 		now,
 	};
+}
+
+/**
+ * THE COVERED OBSERVER SLOTS of a restored row (W5 review H): a mirror is DERIVED
+ * state — the archive's copy is whoever referenced the record THEN, and an
+ * overwrite's live copy is not the restore's to declare either. Every covered
+ * slot either image carries, plus every one the section declares (the
+ * chokepoint birth's own set — record_write.ts wholeRowCoveredSlots), is
+ * recomputed from truth after COMMIT (selfRecompute) and never declared as an
+ * edge: propagated, a phantom referencer would reach the mirror's own observers
+ * as truth.
+ */
+async function restoredCoveredSlots(
+	sectionTipo: string,
+	snapshot: Record<string, unknown>,
+	live: Record<string, unknown> | null,
+): Promise<string[]> {
+	return wholeRowCoveredSlots(sectionTipo, {
+		...bagOf(live?.relation),
+		...bagOf(snapshot.relation),
+	});
 }
 
 /** Every key of every value column, before (live) and after (archive); derived columns skipped. */
@@ -670,10 +703,13 @@ function itemsOf(value: unknown): unknown[] {
  * image once every row of the section is written ({@link assertFinalUsernamesFree}).
  * Every other section: nothing.
  */
-async function judgeUsersRow(line: ArchiveRecordLine, ctx: RowWriteContext): Promise<void> {
+async function judgeUsersRow(
+	line: ArchiveRecordLine,
+	ctx: RowWriteContext,
+	live: Record<string, unknown>,
+): Promise<void> {
 	if (ctx.sectionTipo !== USERS_SECTION_TIPO) return;
 	const target = { table: ctx.table, sectionTipo: ctx.sectionTipo, sectionId: line.section_id };
-	const live = await liveColumnsLocked(target, ctx.existing.has(line.section_id));
 	const image = { string: parseColumn(line.columns.string) };
 	// §3j — root's password is never written by a restore (the operator CLI owns it).
 	if (isRootUserRecord(target.sectionTipo, target.sectionId)) {
@@ -712,12 +748,12 @@ async function assertFinalUsernamesFree(claims: readonly UsernameClaim[]): Promi
 	}
 }
 
-/** The stored columns of an overwritten row, read under its writer lock; a birth: {}. */
-async function liveColumnsLocked(
-	target: { table: string; sectionTipo: string; sectionId: number },
-	overwrite: boolean,
-): Promise<Record<string, unknown>> {
-	if (!overwrite) return {};
+/** The stored columns of an overwritten row, read under its writer lock. */
+async function liveColumnsLocked(target: {
+	table: string;
+	sectionTipo: string;
+	sectionId: number;
+}): Promise<Record<string, unknown>> {
 	await lockMatrixRowsForUpdate([target]);
 	const record = await readMatrixRecord(target.table, target.sectionTipo, target.sectionId);
 	return (record?.columns ?? {}) as Record<string, unknown>;

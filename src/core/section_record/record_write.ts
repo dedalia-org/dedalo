@@ -2158,6 +2158,26 @@ async function declaredCoveredSlots(sectionTipo: string): Promise<string[]> {
 }
 
 /**
+ * THE COVERED SLOTS OF A VERBATIM WHOLE-ROW WRITE (the archive restore — it
+ * binds the archive's bytes and never reaches persist*): every covered slot the
+ * row's relation bag carries ∪ every one its section declares — the set the
+ * chokepoint's own birth recomputes (writeBirth). A mirror is derived state: the
+ * archive's copy is whoever referenced the record THEN, so these slots are
+ * recomputed from truth after COMMIT (selfRecompute) and are never edges.
+ */
+export async function wholeRowCoveredSlots(
+	sectionTipo: string,
+	relation: unknown,
+): Promise<string[]> {
+	return [
+		...new Set([
+			...(await coveredSlotsOf(bagOf(relation))),
+			...(await declaredCoveredSlots(sectionTipo)),
+		]),
+	];
+}
+
+/**
  * The COVERED OBSERVER slots a section declares whose value law reads the
  * RECORD'S OWN DATA (external_laws/: `source_overwrite` — the copy of the bag
  * its own pointer names; `observed_data` — the locators of its own text's

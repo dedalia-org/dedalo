@@ -9,3 +9,7 @@ Some fields are calculated from other records — for example a term that lists 
 indexed with it. After an archive restore, those fields in records outside the archive kept
 their old values until someone ran the observer reconciliation by hand. A restore now
 recalculates them, as restoring a record from its history already did.
+
+A restored record's own calculated lists (such as a term's list of the records indexed with it)
+are also recalculated from the current data, instead of keeping the copy the archive was taken
+with. And a save that lands on a record while the restore is overwriting it is no longer missed.

@@ -13,9 +13,23 @@
  *      followed); the restore with `onExistingRecord: overwrite` puts the index
  *      back and the mirror follows again.
  *
+ *   L. LOCKED BEFORE-IMAGE (W5 review G) — the archive holds the referencer
+ *      with an EMPTY index; a save commits between the restore's plan and its
+ *      write (a writer holds the referencer's row, puts the term in its index
+ *      and the referencer in the mirror — the save and its propagation — and
+ *      commits once the restore waits on the row). Read unlocked, the
+ *      before-image was the empty index: nothing removed, the mirror kept a
+ *      referencer whose restored row indexes nothing. Read under the row lock,
+ *      the restore sees the saved term and declares its removal.
+ *   C. COVERED MIRROR (W5 review H) — the term row itself is restored with a
+ *      PHANTOM in its mirror (a record that indexes nothing, planted before the
+ *      extract). A mirror is derived: overwrite AND birth recompute it from
+ *      truth after COMMIT (selfRecompute) — the phantom is gone, the real
+ *      referencer stays. Old body: the archive's phantom stood.
+ *
  * Situation: the `zzot` observer term fixture (test/helpers/observer_term_seed.ts),
- * a runtime referencer, an archive of its section in a scratch dir; all dropped
- * after (fixture residue asserted 0).
+ * runtime referencers, archives in a scratch dir; all dropped after (fixture
+ * residue asserted 0, activity rows swept and counted 0).
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
@@ -36,6 +50,12 @@ import {
 	REF_SECTION,
 	TERM_SECTION,
 } from '../helpers/observer_term_seed.ts';
+import {
+	countActivityRows,
+	countRecordActivityRows,
+	sweepActivityRows,
+	sweepRecordActivityRows,
+} from '../helpers/activity_rows.ts';
 import { scratchDir } from '../helpers/scratch_dir.ts';
 
 const TABLE = 'matrix_test';
@@ -44,6 +64,7 @@ const TERM = 58;
 const SCRATCH = scratchDir('archive_restore_observers');
 let mediaRoot = '';
 let referencer = 0;
+const made: number[] = [];
 
 async function mirrorOf(): Promise<number[]> {
 	const rows = (await sql.unsafe(
@@ -96,11 +117,16 @@ describe('an archive restore recomputes what observes the restored records (RCX-
 		await ensureObserverTerm();
 		await sql.unsafe(`DELETE FROM "${TABLE}" WHERE section_tipo = $1`, [REF_SECTION]);
 		referencer = await createSectionRecord(REF_SECTION, USER_ID);
+		made.push(referencer);
 		await saveIndex([TERM]);
 		expect(await mirrorOf()).toContain(referencer); // FLOOR: the fixture observes
 	});
 	afterAll(async () => {
 		rmSync(SCRATCH, { recursive: true, force: true });
+		await sweepActivityRows(REF_SECTION);
+		await sweepRecordActivityRows(REF_SECTION, made);
+		expect(await countActivityRows(REF_SECTION)).toBe(0);
+		expect(await countRecordActivityRows(REF_SECTION, made)).toBe(0);
 		expect(await dropObserverTerm()).toBe(0);
 	});
 
@@ -130,4 +156,106 @@ describe('an archive restore recomputes what observes the restored records (RCX-
 		await restore(archive, true);
 		expect(await mirrorOf()).toContain(referencer);
 	}, 60_000);
+
+	test('L. the before-image is read under the row lock: a save landing mid-restore is seen', async () => {
+		expect(await mirrorOf()).toContain(referencer); // FLOOR: indexed, mirrored
+		const savedIndex = await storedSlot(REF_SECTION, referencer, INDEXER);
+		const savedMirror = await storedSlot(TERM_SECTION, TERM, MIRROR);
+		await saveIndex([]);
+		expect(await mirrorOf()).not.toContain(referencer); // FLOOR
+		const archive = join(SCRATCH, 'locked');
+		await extractArchive({ sectionTipos: [REF_SECTION], outDir: archive, mediaRoot });
+		const holder = await sql.reserve();
+		let restoring: Promise<void> | null = null;
+		try {
+			await holder.unsafe('BEGIN', []);
+			const [row] = (await holder.unsafe('SELECT pg_backend_pid() AS pid', [])) as {
+				pid: number;
+			}[];
+			const pid = Number(row?.pid);
+			// the concurrent save of the term into the index, and its propagation
+			await holder.unsafe(
+				`UPDATE "${TABLE}" SET relation = jsonb_set(relation, ARRAY[$3::text], $4::text::jsonb)
+				  WHERE section_tipo = $1 AND section_id = $2`,
+				[REF_SECTION, referencer, INDEXER, savedIndex],
+			);
+			await holder.unsafe(
+				`UPDATE "${TABLE}" SET relation = jsonb_set(relation, ARRAY[$3::text], $4::text::jsonb)
+				  WHERE section_tipo = $1 AND section_id = $2`,
+				[TERM_SECTION, TERM, MIRROR, savedMirror],
+			);
+			restoring = restore(archive, true);
+			await waitUntilBlockedBy(pid);
+			await holder.unsafe('COMMIT', []);
+		} catch (error) {
+			await holder.unsafe('ROLLBACK', []).catch(() => undefined);
+			throw error;
+		} finally {
+			holder.release();
+		}
+		await restoring;
+		// the restored row indexes nothing: the save's term was declared removed
+		expect(await mirrorOf()).not.toContain(referencer);
+		await saveIndex([TERM]); // the next leg's starting state
+		expect(await mirrorOf()).toContain(referencer);
+	}, 60_000);
+
+	test('C. a restored term’s covered mirror is recomputed from truth (overwrite AND birth)', async () => {
+		const phantom = await createSectionRecord(REF_SECTION, USER_ID);
+		made.push(phantom);
+		await plantInMirror(phantom);
+		expect(await mirrorOf()).toEqual(expect.arrayContaining([referencer, phantom])); // FLOOR
+		const archive = join(SCRATCH, 'covered');
+		await extractArchive({ sectionTipos: [TERM_SECTION], outDir: archive, mediaRoot });
+		// overwrite: the live row carries the phantom, the archive too
+		await restore(archive, true);
+		expect(await mirrorOf()).toContain(referencer);
+		expect(await mirrorOf()).not.toContain(phantom);
+		// birth: the term row is gone; the archive brings the phantom back
+		await sql.unsafe(`DELETE FROM "${TABLE}" WHERE section_tipo = $1 AND section_id = $2`, [
+			TERM_SECTION,
+			TERM,
+		]);
+		await restore(archive, true);
+		expect(await mirrorOf()).toContain(referencer);
+		expect(await mirrorOf()).not.toContain(phantom);
+	}, 60_000);
 });
+
+/** A row-lock wait on the holder `pid` (the restore reached the row). */
+async function waitUntilBlockedBy(pid: number): Promise<void> {
+	const deadline = Date.now() + 20_000;
+	while (Date.now() < deadline) {
+		const rows = (await sql.unsafe(
+			`SELECT count(*)::int AS n FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))`,
+			[pid],
+		)) as { n: number }[];
+		if ((rows[0]?.n ?? 0) > 0) return;
+		await Bun.sleep(25);
+	}
+	throw new Error('the restore never waited on the held row');
+}
+
+/** One slot's stored value as JSON text (its row must carry it). */
+async function storedSlot(sectionTipo: string, sectionId: number, tipo: string): Promise<string> {
+	const rows = (await sql.unsafe(
+		`SELECT (relation->$3)::text AS value FROM "${TABLE}" WHERE section_tipo = $1 AND section_id = $2`,
+		[sectionTipo, sectionId, tipo],
+	)) as { value: string | null }[];
+	const value = rows[0]?.value;
+	if (value == null) throw new Error(`${sectionTipo}/${sectionId} stores no ${tipo}`);
+	return value;
+}
+
+/** Append a referencer that indexes nothing to the term's stored mirror (the phantom). */
+async function plantInMirror(id: number): Promise<void> {
+	const item = JSON.stringify([
+		{ type: 'dd96', section_tipo: REF_SECTION, section_id: String(id), from_component_tipo: MIRROR },
+	]);
+	await sql.unsafe(
+		`UPDATE "${TABLE}" SET relation = jsonb_set(relation, ARRAY[$3::text],
+		        COALESCE(relation->$3, '[]'::jsonb) || $4::text::jsonb)
+		  WHERE section_tipo = $1 AND section_id = $2`,
+		[TERM_SECTION, TERM, MIRROR, item],
+	);
+}
