@@ -53,6 +53,7 @@ import {
 import {
 	provenancePath,
 	readProvenance,
+	readProvenanceRecord,
 	renderProvenance,
 } from '../../src/core/install/host/production/release_provenance.ts';
 import { ROOT_RUN_SCRIPTS } from '../../src/core/install/host/systemd/render.ts';
@@ -536,6 +537,69 @@ describe('RCX-246: root records the release it staged into bin/, and never stage
 			`OLDER than the one root last staged into this instance (${later}`,
 		);
 		for (const name of ROOT_RUN_SCRIPTS) expect(existsSync(join(host.root, BIN, name))).toBe(false);
+	});
+
+	// W8b r3 #1/#3: the same-identity build order, driven through the two doors that
+	// wire the stage's build into the floor (the verb; the install's runtime step)
+	// and through the record scriptWrites writes — not the pure function alone.
+	const STAGE_SHA = 'c'.repeat(40);
+	const STAGE_DATE = '2026-11-28T00:00:00+00:00';
+	const OTHER_SHA = 'f'.repeat(40);
+	const LATER_DATE = '2026-11-29T00:00:00+00:00';
+	const EARLIER_DATE = '2026-11-27T00:00:00+00:00';
+	const otherBuild = (date: string) =>
+		renderProvenance({ release: current, build_sha: OTHER_SHA, build_date: date });
+	const recordFullOf = (scene: Scene) => readProvenanceRecord(hostFs(scene.host.root), BIN);
+	const stageBuild = { release: current, build_sha: STAGE_SHA, build_date: STAGE_DATE };
+
+	test('the install records the stage build (sha AND date) and the verb refuses an OLDER build of the same identity; --allow-downgrade overrides (W8b r3 #1/#3)', async () => {
+		const scene = await installedScene();
+		plantRecord(scene, otherBuild(LATER_DATE));
+		const before = snapshot(scene.host);
+		scene.calls.length = 0;
+		const message = verbMessage(scene);
+		expect(message).toContain('not provably LATER');
+		expect(message).toContain('--allow-downgrade');
+		expect(message).toContain(OTHER_SHA.slice(0, 12));
+		expect(message).toContain(STAGE_SHA.slice(0, 12));
+		expect(snapshot(scene.host)).toEqual(before);
+		expect(scene.calls).toEqual([]);
+		// the operator says so: it runs, and root's record is the stage's whole build
+		expect(verbMessage(scene, true)).toBe('ran');
+		expect(recordFullOf(scene)).toEqual(stageBuild);
+	});
+
+	test('an EARLIER build of the same identity is no floor: the verb runs and records the stage build (W8b r3 #1/#3)', async () => {
+		const scene = await installedScene();
+		plantRecord(scene, otherBuild(EARLIER_DATE));
+		expect(verbMessage(scene)).toBe('ran');
+		expect(recordFullOf(scene)).toEqual(stageBuild);
+	});
+
+	test("the install's runtime step refuses an OLDER build of the same identity; over an earlier one it runs and records the source build (W8b r3 #1/#3)", async () => {
+		const plantedHost = (date: string) => {
+			const host = sceneHost(base);
+			stamp(host.source, STAMP(STAGE_SHA));
+			mkdirSync(join(host.root, BIN), { recursive: true });
+			writeFileSync(join(host.root, provenancePath(BIN)), otherBuild(date));
+			return host;
+		};
+		const refused = plantedHost(LATER_DATE);
+		const done = await runHost(refused, freshRequest(productionPlan(SCENE_VARIANT).planFile));
+		expect(done.outcome.result).not.toBe('complete');
+		expect(JSON.stringify(done)).toContain('not provably LATER');
+		for (const name of ROOT_RUN_SCRIPTS) {
+			expect(existsSync(join(refused.root, BIN, name))).toBe(false);
+		}
+		expect(readProvenanceRecord(hostFs(refused.root), BIN)).toMatchObject({
+			build_sha: OTHER_SHA,
+			build_date: LATER_DATE,
+		});
+
+		const passes = plantedHost(EARLIER_DATE);
+		const ok = await runHost(passes, freshRequest(productionPlan(SCENE_VARIANT).planFile));
+		expect(ok.outcome.result).toBe('complete');
+		expect(readProvenanceRecord(hostFs(passes.root), BIN)).toEqual(stageBuild);
 	});
 
 	test("the CLI's deps carry --allow-downgrade to the verb (and default to refusing)", async () => {
