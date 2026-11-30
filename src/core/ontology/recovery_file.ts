@@ -34,15 +34,7 @@
  * forever, refusing every later build and restore "already running".
  */
 
-import {
-	createWriteStream,
-	existsSync,
-	mkdirSync,
-	readdirSync,
-	renameSync,
-	rmSync,
-	statSync,
-} from 'node:fs';
+import { createWriteStream, existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -55,12 +47,19 @@ import {
 	swapRecoverySliceIntoDdOntology,
 	withRecoverySliceLock,
 } from '../db/dd_ontology.ts';
-import { fsyncDirectory, fsyncFile } from '../files/durable.ts';
+import { fsyncFile } from '../files/durable.ts';
 import { isTempSibling, tempPathFor } from '../files/temp_path.ts';
 import { resolvePgBinary } from '../install/pg_bin.ts';
 import { connArgs, connFromConfig, type DbConnDescriptor, runPsql } from '../install/pg_exec.ts';
 import { recoveryFileWritePath, resolveRecoveryFilePath } from '../install/runtime_paths.ts';
 import { gunzipWithCaps } from './data_io_import.ts';
+import {
+	previousCounts,
+	publishRecoveryFile,
+	type RecoveryCounts,
+	sliceCounts,
+	sliceRefusalLines,
+} from './recovery_generations.ts';
 
 /** PHP installer whitelist (narrower than config to_preserve_tld). */
 export const RECOVERY_PRESERVE_TLDS = [
@@ -109,6 +108,12 @@ const PG_DUMP_LOCK_WAIT = '60s';
 /** A recovery-file call's bounds: its children's deadline (default and ceiling RECOVERY_CHILD_DEADLINE_MS). */
 export interface RecoveryFileOptions {
 	deadlineMs?: number;
+	/**
+	 * Build: the operator ACCEPTS a TLD shrinking below RECOVERY_SHRINK_FLOOR of
+	 * the previous file (recovery_generations.ts). Never an emptied TLD, never
+	 * left-out rows.
+	 */
+	acceptShrink?: boolean;
 }
 
 export interface RecoveryFileResponse {
@@ -236,7 +241,40 @@ export function buildRecoveryVersionFile(
 	options: RecoveryFileOptions = {},
 ): Promise<RecoveryFileResponse> {
 	const deadlineMs = deadlineOf(options);
-	return withRecoveryLock(() => buildUnderLock(conn, outFile, deadlineMs));
+	return withRecoveryLock(() =>
+		buildUnderLock(conn, outFile, deadlineMs, options.acceptShrink === true),
+	);
+}
+
+/**
+ * Materialize the slice and judge it (RCX-296, recovery_generations.ts): its
+ * rows per TLD, or null when it failed or may NOT replace the recovery file —
+ * `response` then says why, and the slot is never touched.
+ */
+async function judgedSlice(
+	outFile: string,
+	acceptShrink: boolean,
+	response: RecoveryFileResponse,
+): Promise<RecoveryCounts | null> {
+	try {
+		const slice = await createRecoverySlice(RECOVERY_PRESERVE_TLDS);
+		response.errors.push(...skippedSliceLines(slice.skipped));
+		const counts = await sliceCounts();
+		const refusal = sliceRefusalLines(
+			counts,
+			previousCounts(outFile),
+			slice.skipped.length,
+			acceptShrink,
+		);
+		if (refusal.length === 0) return counts;
+		response.errors.push(...refusal.map((line) => `dd_ontology_recovery: ${line}`));
+		response.msg = 'Error. The recovery file was NOT rebuilt: the current ontology looks degraded';
+		return null;
+	} catch (error) {
+		response.errors.push((error as Error).message);
+		response.msg = 'Error. Unable to build the dd_ontology_recovery slice';
+		return null;
+	}
 }
 
 /** The build, under the single-flight lock. */
@@ -244,14 +282,12 @@ async function buildUnderLock(
 	conn: DbConnDescriptor,
 	outFile: string,
 	deadlineMs: number,
+	acceptShrink: boolean,
 ): Promise<RecoveryFileResponse> {
 	const response = newResponse();
-	try {
-		const slice = await createRecoverySlice(RECOVERY_PRESERVE_TLDS);
-		response.errors.push(...skippedSliceLines(slice.skipped));
-	} catch (error) {
-		response.errors.push((error as Error).message);
-		response.msg = 'Error. Unable to build the dd_ontology_recovery slice';
+	const counts = await judgedSlice(outFile, acceptShrink, response);
+	if (counts === null) {
+		await dropRecoverySlice();
 		return response;
 	}
 	// Defect D9 (fixed 2026-08-09): the dump is written to a temp sibling and
@@ -302,9 +338,9 @@ async function buildUnderLock(
 		}
 		// The recovery file is the ontology update's safety net: its bytes were
 		// fsynced by the compressor; the rename is made durable here — a power
-		// cut after `ok` never leaves an empty or torn file in the slot.
-		renameSync(partFile, outFile);
-		fsyncDirectory(dirname(outFile));
+		// cut after `ok` never leaves an empty or torn file in the slot. The
+		// file it replaces is kept as a generation (RCX-296), never overwritten.
+		publishRecoveryFile(partFile, outFile, counts);
 		response.ok = true;
 		response.msg = 'OK. Request done successfully';
 		response.file_size = `${statSync(outFile).size} Bytes`;

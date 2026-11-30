@@ -218,7 +218,11 @@ describe('buildRecoveryVersionFile', () => {
 		expect(line).toContain(JSON.stringify(violator.tipo));
 		expect(line).toContain('run reconcile ontology_identifiers');
 		expect(line).not.toContain(violator.parent);
-		expect(built.errors[1]?.startsWith('pg_dump failed:')).toBe(true);
+		// RCX-296: left-out rows REFUSE the build before pg_dump runs — a recovery
+		// file must carry the whole ontology it is the net of.
+		expect(built.errors[1]).toBe(
+			'dd_ontology_recovery: 1 row(s) would be left out (run reconcile ontology_identifiers first)',
+		);
 		const planted = await sql.unsafe('SELECT count(*)::int AS n FROM dd_ontology WHERE tipo = $1', [
 			violator.tipo,
 		]);

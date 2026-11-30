@@ -124,7 +124,8 @@ describe('the recovery file children run under a deadline', () => {
 			n: number;
 		}[];
 		expect(Number(loaded[0]?.n ?? 0)).toBeGreaterThan(0);
-		expect(readdirSync(dir)).toEqual(['source.sql.gz']);
+		// the slot + its counts manifest (RCX-296, recovery_generations.ts)
+		expect(readdirSync(dir).sort()).toEqual(['source.sql.gz', 'source.sql.gz.counts.json']);
 		await sql.unsafe(`DROP TABLE IF EXISTS "dd_ontology_recovery" CASCADE`, []);
 	}, 120_000);
 });

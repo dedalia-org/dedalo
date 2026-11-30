@@ -103,7 +103,8 @@ describe('one build or restore at a time, each on its own temp files', () => {
 		expect(done.length).toBe(1);
 		expect(refused.map((r) => r.msg)).toEqual([BUSY_MSG]);
 		expect(copyRows(gunzipSync(readFileSync(outFile)).toString('utf8'))).toBeGreaterThan(0);
-		expect(readdirSync(dir)).toEqual(['slot.sql.gz']);
+		// the slot + its counts manifest (RCX-296, recovery_generations.ts)
+		expect(readdirSync(dir).sort()).toEqual(['slot.sql.gz', 'slot.sql.gz.counts.json']);
 		expect(await sliceTable()).toBeNull();
 	}, 120_000);
 
@@ -147,7 +148,12 @@ describe('one build or restore at a time, each on its own temp files', () => {
 		expect(restored.errors).toEqual([]);
 		expect(restored.ok).toBe(true);
 		expect(readFileSync(foreignPlain, 'utf8')).toBe('another session is restoring this');
-		expect(readdirSync(dir).sort()).toEqual(['slot.sql', 'slot.sql.gz', 'slot.sql.gz.part']);
+		expect(readdirSync(dir).sort()).toEqual([
+			'slot.sql',
+			'slot.sql.gz',
+			'slot.sql.gz.counts.json',
+			'slot.sql.gz.part',
+		]);
 		await sql.unsafe(`DROP TABLE IF EXISTS "dd_ontology_recovery" CASCADE`, []);
 	}, 120_000);
 
