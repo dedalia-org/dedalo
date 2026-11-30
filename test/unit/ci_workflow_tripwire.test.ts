@@ -905,6 +905,14 @@ const NOT_HERMETIC: ReadonlyMap<string, string> = new Map([
 		'test/unit/datalist_record_filter_native.test.ts',
 		'It builds the zzdlr situation (owner, person, option and grouping sections with their records) on the suite database and drives the datalist build, the read door and the save echo against those rows, so it cannot run without a live suite Postgres.',
 	],
+	[
+		'test/unit/security_cache_generation_native.test.ts',
+		'Its in-transaction leg opens a real withTransaction on the suite Postgres for every security cache, and the runtime census LOADS every src/core/security module (some read the database at load), so it cannot run without a live suite Postgres.',
+	],
+	[
+		'test/unit/secret_value_never_raw_native.test.ts',
+		'It writes an Argon2 sentinel into the ACL fixture user and a scratch test3 record, then drives read_raw, every export format, the raw GET view and the SQO console against the suite Postgres, so it cannot run without a live suite Postgres.',
+	],
 ]);
 
 /**

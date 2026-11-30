@@ -1054,6 +1054,10 @@ const ALLOWLISTED_MODULE_CONST = new Set<string>([
 	// createSecurityCache, pushed once at module load, never per request — the
 	// interleave gate's derived list. Holds cache handles, no identity.
 	'core/security/security_cache.ts:registry',
+	// WHERE EVERY INVALIDATED CACHE WAS BUILT (W4 review 2 #4): one origin per
+	// invalidation-channel registration, pushed at module load, never per request —
+	// the security-cache census's runtime source. Holds module paths, no identity.
+	'core/ontology/cache_origins.ts:origins',
 ]);
 
 /** Mutation shapes for a named binding: assignment, ++/--, mutating methods. */

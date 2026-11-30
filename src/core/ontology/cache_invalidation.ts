@@ -66,6 +66,7 @@
  */
 
 import { deferPostTransaction, isInTransaction } from '../db/postgres.ts';
+import { recordCacheOrigin } from './cache_origins.ts';
 
 type CacheClearer = () => void;
 
@@ -76,6 +77,7 @@ const registeredClearers = new Set<CacheClearer>();
  * once at module load. The clearer must be synchronous and cheap.
  */
 export function registerOntologyCacheClearer(clearer: CacheClearer): void {
+	if (!registeredClearers.has(clearer)) recordCacheOrigin('ontology');
 	registeredClearers.add(clearer);
 }
 

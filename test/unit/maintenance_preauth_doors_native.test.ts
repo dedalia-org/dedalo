@@ -52,6 +52,19 @@ async function codeOf(actionKey: string, token: string | null, options = {}): Pr
 	return body.ok === false ? String(body.error?.code) : 'ok';
 }
 
+async function bodyOf(
+	actionKey: string,
+	token: string | null,
+	options = {},
+): Promise<{ ok?: boolean; data?: unknown; error?: { code?: string } } & Record<string, unknown>> {
+	const [ddApi, action] = actionKey.split(':') as [string, string];
+	const result = await dispatchRqo(
+		{ action, dd_api: ddApi, prevent_lock: true, source: {}, options } as unknown as Rqo,
+		contextOf(token),
+	);
+	return result.body as { ok?: boolean; error?: { code?: string } } & Record<string, unknown>;
+}
+
 afterEach(() => {
 	setServerState({ maintenance_mode: false });
 });
@@ -116,11 +129,25 @@ describe('RCX-292 — a non-root session keeps its own login and logout under ma
 			'dd_utils_api:change_lang': { dedalo_application_lang: 'lg-eng' },
 		};
 		setServerState({ maintenance_mode: true });
+		const outcomes: Record<string, unknown> = {};
 		for (const key of MAINTENANCE_OWN_SESSION_ACTIONS) {
 			const token = createSession(CURATOR_ID, 'zz_curator', false);
-			const code = await codeOf(key, token, options[key] ?? {});
-			expect([key, code === 'auth.maintenance']).toEqual([key, false]);
+			const body = await bodyOf(key, token, options[key] ?? {});
+			outcomes[key] = {
+				ok: body.ok,
+				code: body.error?.code ?? null,
+				session_alive: getSession(token) !== null,
+			};
 		}
+		// Each member reached ITS OWN handler and did its own thing: the read/lang
+		// doors answer ok, quit ends the caller's session, login answers its own
+		// (ambiguous) refusal for a non-root username — never auth.maintenance.
+		expect(outcomes).toEqual({
+			'dd_utils_api:change_lang': { ok: true, code: null, session_alive: true },
+			'dd_utils_api:get_login_context': { ok: true, code: null, session_alive: true },
+			'dd_utils_api:login': { ok: false, code: 'auth.login_failed', session_alive: true },
+			'dd_utils_api:quit': { ok: true, code: null, session_alive: false },
+		});
 	});
 
 	test('every other action of that session is still refused (start, an authenticated read)', async () => {

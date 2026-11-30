@@ -34,8 +34,9 @@ import type { ApiRequestContext } from '../../src/core/api/handler_context.ts';
 import { readRaw } from '../../src/core/api/handlers/read_raw.ts';
 import { allComponentModels } from '../../src/core/components/registry.ts';
 import type { Rqo } from '../../src/core/concepts/rqo.ts';
+import { insertMatrixRecordWithCounter } from '../../src/core/db/matrix_write.ts';
 import { sql } from '../../src/core/db/postgres.ts';
-import { getModelByTipo } from '../../src/core/ontology/resolver.ts';
+import { getMatrixTableFromTipo, getModelByTipo } from '../../src/core/ontology/resolver.ts';
 import { SECRET_MASK } from '../../src/core/resolve/component_data.ts';
 import { ARGON2_OPTIONS } from '../../src/core/security/argon2_params.ts';
 import { type Principal, resolvePrincipal } from '../../src/core/security/permissions.ts';
@@ -77,6 +78,16 @@ function expectNoLeak(answer: unknown): void {
 	expect(text).not.toContain(digestOf(sentinel));
 	expect(text).not.toContain('$argon2');
 	expect(text).toContain(SECRET_MASK);
+}
+
+async function quietly<T>(run: () => Promise<T>): Promise<T> {
+	const warn = console.warn;
+	console.warn = () => {};
+	try {
+		return await run();
+	} finally {
+		console.warn = warn;
+	}
 }
 
 /** The postures under which a door can emit component values. */
@@ -262,21 +273,55 @@ describe('tool_export — EVERY data_format (derived: EXPORT_DATA_FORMATS)', () 
 });
 
 describe('GET /dedalo/core/api/v1/raw (the raw view)', () => {
-	test('the users row as root: never the hash', async () => {
+	/** test3's own component_password (test152): a secret slice OUTSIDE the denylist. */
+	const PLAYGROUND = 'test3';
+	const PLAYGROUND_PASSWORD = 'test152';
+	let table = '';
+	let recordId = 0;
+
+	beforeAll(async () => {
+		expect(await getModelByTipo(PLAYGROUND_PASSWORD)).toBe('component_password');
+		table = (await getMatrixTableFromTipo(PLAYGROUND)) ?? '';
+		expect(table).not.toBe('');
+		recordId = await insertMatrixRecordWithCounter(table, PLAYGROUND, {
+			string: { [PLAYGROUND_PASSWORD]: [{ id: 1, lang: 'lg-nolan', value: sentinel }] },
+		});
+	});
+
+	afterAll(async () => {
+		if (recordId === 0) return;
+		const gone = (await sql.unsafe(
+			`DELETE FROM "${table}" WHERE section_tipo = $1 AND section_id = $2 RETURNING section_id`,
+			[PLAYGROUND, recordId],
+		)) as unknown[];
+		expect(gone).toHaveLength(1);
+	});
+
+	async function rawView(sectionTipo: string, sectionId: number): Promise<Response> {
 		const token = createSession(-1, 'root', true);
-		const response = await handleRequest(
+		return await handleRequest(
 			new Request(
-				`http://localhost/dedalo/core/api/v1/raw?section_tipo=${USERS}&section_id=${ACL_NON_ADMIN_USER_ID}`,
+				`http://localhost/dedalo/core/api/v1/raw?section_tipo=${sectionTipo}&section_id=${sectionId}`,
 				{ headers: { Cookie: `dedalo_ts_session=${token}` } },
 			),
 			{ requestId: 'secret-raw-view', startedAt: 0 },
 		);
+	}
+
+	test('DENYLIST PROBE: the users section is refused 403 perm.denied, even to root', async () => {
+		const response = await quietly(() => rawView(USERS, ACL_NON_ADMIN_USER_ID));
+		expect(response.status).toBe(403);
 		const text = await response.text();
+		expect((JSON.parse(text) as { error: { code: string } }).error.code).toBe('perm.denied');
 		expect(text).not.toContain(digestOf(sentinel));
-		expect(text).not.toContain('$argon2');
-		// served (the mask in place of the hash) or refused outright — never the bytes
-		if (response.status === 200) expect(text).toContain(SECRET_MASK);
-		else expect(response.status).toBeGreaterThanOrEqual(400);
+	});
+
+	test('REDACTION PROBE: a secret slice outside the denylist is served masked', async () => {
+		const response = await rawView(PLAYGROUND, recordId);
+		expect(response.status).toBe(200);
+		const text = await response.text();
+		expect(text).toContain(PLAYGROUND_PASSWORD); // the slice IS in the row — not vacuous
+		expectNoLeak(text);
 		probed.add('http:GET /dedalo/core/api/v1/raw');
 	});
 });

@@ -212,6 +212,8 @@ DB_TIER_TRIPWIRES=(
 	test/unit/ontology_model_rules_shipped_tripwire.test.ts
 	test/unit/datalist_projects_scope_native.test.ts
 	test/unit/datalist_record_filter_native.test.ts
+	test/unit/security_cache_generation_native.test.ts
+	test/unit/secret_value_never_raw_native.test.ts
 )
 
 # ── THE STAGES ARE INDEPENDENT ───────────────────────────────────────────────

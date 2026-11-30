@@ -49,6 +49,18 @@ function numberKeys(): string[] {
 		.map(([key]) => key);
 }
 
+/** The catalog default of `key` after its declared clamp — what any garbage must read as. */
+function clampedDefault(key: string): number {
+	const entry = CONFIG_CATALOG[key as keyof typeof CONFIG_CATALOG] as {
+		default: number;
+		clamp?: { min?: number; max?: number };
+	};
+	let value = entry.default;
+	if (entry.clamp?.min !== undefined) value = Math.max(entry.clamp.min, value);
+	if (entry.clamp?.max !== undefined) value = Math.min(entry.clamp.max, value);
+	return value;
+}
+
 describe('a number key reads as a finite number through every reader', () => {
 	test('the census is not empty (the security keys are in it)', () => {
 		const keys = numberKeys();
@@ -70,16 +82,19 @@ describe('a number key reads as a finite number through every reader', () => {
 		const quiet = console.error;
 		console.error = () => {};
 		try {
-			// No skip for a key ../private/.env pins: the seeded process value wins over the file.
+			// No skip for a key ../private/.env pins: the seeded process value wins over the
+			// file, so every garbage read must land on the CLAMPED CATALOG DEFAULT — a value
+			// from the file winning (or the garbage leaking through) is red here.
 			const exercised: string[] = [];
 			for (const key of numberKeys()) {
-				exercised.push(key);
+				const expected = clampedDefault(key);
 				for (const garbage of ['7200   # 2h', '3600s', '12h', '1_000', 'abc']) {
 					seed(key, garbage);
-					const asNumber = readNumber(key);
-					expect([key, garbage, Number.isFinite(asNumber)]).toEqual([key, garbage, true]);
-					expect([key, garbage, Number(readString(key))]).toEqual([key, garbage, asNumber]);
+					expect([key, garbage, readNumber(key)]).toEqual([key, garbage, expected]);
+					expect([key, garbage, readString(key) === garbage]).toEqual([key, garbage, false]);
+					expect([key, garbage, Number(readString(key))]).toEqual([key, garbage, expected]);
 				}
+				exercised.push(key); // only after its garbage loop ran
 			}
 			for (const key of [
 				'SESSION_TTL_SECONDS',

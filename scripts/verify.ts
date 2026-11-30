@@ -490,6 +490,10 @@ const TRIPWIRES = [
 	'test/unit/ordered_child_lookup_tripwire.test.ts',
 	'test/unit/request_lang_law_tripwire.test.ts',
 	'test/unit/mcp_stdio_surface_tripwire.test.ts',
+	// W4 review 2 #5 — every authorization cache is a SecurityCache, by building module (2026-11-30).
+	'test/unit/security_cache_generation_native.test.ts',
+	// W4 review 2 #5 — no door hands out a secret slice, door set derived (2026-11-30).
+	'test/unit/secret_value_never_raw_native.test.ts',
 ];
 
 // ---------------------------------------------------------------------------
