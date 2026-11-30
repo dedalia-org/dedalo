@@ -556,8 +556,10 @@ describe('G10 — one run per site, one connect per run, freed only on proven de
     const pollMs = host.policy.timing.quarantinePollMs as number;
     const probes = () => host.standIn.systemctlCalls.filter(argv => argv.includes('list-units')).length;
     const before = probes();
-    // No run is asked for: only the probe can touch the lease while we wait.
-    await sleep(6 * pollMs);
+    // No run is asked for: only the probe can touch the lease while we wait. Waited on the PROBE
+    // COUNT, not a fixed sleep: under a loaded runner (hermetic's concurrent tiers) 6 poll periods
+    // held fewer than 3 probes and this went red on a correct daemon. Bounded well inside 30 s.
+    await waitUntil(() => probes() - before >= 3, 20_000, 'three background probes of the stubborn unit');
     const held = leaseSnapshot(host.policy as never);
     expect({ probed: probes() - before >= 3, held }).toMatchObject({ probed: true, held: { runs: ['alpha'], quarantined: [{ k: 1, heldSlug: 'alpha' }] } });
     // PID 1 reaps it: the probe (and only the probe — still no run) frees the site.
