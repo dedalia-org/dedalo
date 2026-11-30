@@ -21,13 +21,21 @@ import { afterAll, describe, expect, spyOn, test } from 'bun:test';
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { parse } from '@babel/parser';
+import { runBootSchema } from '../../install/db/migrate.ts';
 import { readInstalledDataVersionStrict } from '../../src/core/area_maintenance/backup.ts';
+import { ensureSearchStores } from '../../src/core/db/db_assets.ts';
 import {
 	type CodeUpdateSentinel,
 	confirmBootedCodeUpdate,
 	markCrossingSentinel,
+	markFailedBootSchema,
 } from '../../src/core/update/boot_confirm.ts';
-import type { DataVersionState } from '../../src/core/update/boot_state.ts';
+import {
+	type DataVersionState,
+	readDataVersionState,
+	refreshDataVersionState,
+} from '../../src/core/update/boot_state.ts';
 import { DEDALO_ENGINE_VERSION } from '../../src/core/update/build_stamp.ts';
 import { INSTALLED_DIGEST } from '../../src/core/update/install_stamp.ts';
 import {
@@ -488,10 +496,174 @@ describe('runBootSchemaPreamble: the data version is classified before anything 
  * and server.ts calls runBootSchemaPreamble exactly once, handed those seams,
  * with no migration / backfill / failed-schema mark anywhere outside them — a
  * runBootSchema() hoisted above the preamble (the review's scenario) is red.
+ *
+ * W8b r3 #8: judged by what server.ts BINDS, not by call spellings. Every
+ * import (static, or a dynamic import whose result is kept) is parsed, its
+ * module loaded, and the bound value compared BY IDENTITY with the movers —
+ * so an alias (`import { runBootSchema as r }`), a namespace import of the
+ * mover's module, or a re-export barrel is red. Not covered (stated, not
+ * gated): a NEW helper module server.ts imports that itself calls a mover —
+ * server.ts's import closure is the whole src/core graph (the boot warm-up),
+ * which legitimately holds the update engine's callers.
  */
+
+type AstNode = { type: string; [key: string]: unknown };
+/**
+ * One value a module binds from another. `imported` is the export it reads
+ * ('*' = the whole namespace); `specifier` null = a COMPUTED dynamic import
+ * whose result is kept (unjudgeable, so red).
+ */
+interface ImportBinding {
+	specifier: string | null;
+	imported: string;
+	local: string;
+	line: number;
+}
+
+/** Depth-first walk with the parent chain (parents[parents.length - 1] is the direct parent). */
+function walkAst(
+	node: unknown,
+	visit: (node: AstNode, parents: AstNode[]) => void,
+	parents: AstNode[] = [],
+): void {
+	if (Array.isArray(node)) {
+		for (const child of node) walkAst(child, visit, parents);
+		return;
+	}
+	if (node === null || typeof node !== 'object' || typeof (node as AstNode).type !== 'string')
+		return;
+	const current = node as AstNode;
+	visit(current, parents);
+	parents.push(current);
+	for (const [key, child] of Object.entries(current)) {
+		if (key === 'loc' || key === 'leadingComments' || key === 'trailingComments') continue;
+		if (typeof child === 'object') walkAst(child, visit, parents);
+	}
+	parents.pop();
+}
+
+const nameOf = (node: AstNode): string =>
+	node.type === 'Identifier' ? String(node.name) : String(node.value);
+const lineOf = (node: AstNode): number => (node.loc as { start: { line: number } }).start.line;
+const parseModule = (source: string): AstNode =>
+	parse(source, { sourceType: 'module', plugins: ['typescript'] }).program as unknown as AstNode;
+
+/** What a dynamic import's RESULT is bound to: nothing (evaluated, discarded), named keys, or the namespace. */
+function dynamicBindings(call: AstNode, source: AstNode, parents: AstNode[]): ImportBinding[] {
+	const quasis = source.quasis as AstNode[] | undefined;
+	const specifier =
+		source.type === 'StringLiteral'
+			? String(source.value)
+			: source.type === 'TemplateLiteral' &&
+					(source.expressions as unknown[]).length === 0 &&
+					quasis
+				? String((quasis[0]?.value as { cooked: string }).cooked)
+				: null;
+	const line = lineOf(call);
+	let at = parents.length - 1;
+	let held: AstNode = call;
+	if (parents[at]?.type === 'AwaitExpression') {
+		held = parents[at] as AstNode;
+		at--;
+	}
+	const holder = parents[at];
+	if (holder?.type === 'ExpressionStatement') return []; // evaluated, nothing kept (the warm-up)
+	if (holder?.type === 'VariableDeclarator' && holder.init === held) {
+		const id = holder.id as AstNode;
+		if (id.type === 'ObjectPattern')
+			return (id.properties as AstNode[]).map((property) =>
+				property.type === 'RestElement' || property.computed === true
+					? { specifier, imported: '*', local: '…rest', line }
+					: {
+							specifier,
+							imported: nameOf(property.key as AstNode),
+							local:
+								(property.value as AstNode).type === 'Identifier'
+									? nameOf(property.value as AstNode)
+									: '?',
+							line,
+						},
+			);
+		return [{ specifier, imported: '*', local: id.type === 'Identifier' ? nameOf(id) : '?', line }];
+	}
+	return [{ specifier, imported: '*', local: '?', line }];
+}
+
+/** Every value `source` binds from another module: static imports (types skipped) and kept dynamic imports. */
+function importBindings(source: string): ImportBinding[] {
+	const bindings: ImportBinding[] = [];
+	walkAst(parseModule(source), (node, parents) => {
+		if (node.type === 'ImportDeclaration' && node.importKind !== 'type') {
+			for (const specifier of node.specifiers as AstNode[]) {
+				if (specifier.importKind === 'type') continue;
+				bindings.push({
+					specifier: String((node.source as AstNode).value),
+					imported:
+						specifier.type === 'ImportNamespaceSpecifier'
+							? '*'
+							: specifier.type === 'ImportDefaultSpecifier'
+								? 'default'
+								: nameOf(specifier.imported as AstNode),
+					local: nameOf(specifier.local as AstNode),
+					line: lineOf(node),
+				});
+			}
+			return;
+		}
+		const callee = node.callee as AstNode | undefined;
+		const dynamicSource =
+			node.type === 'ImportExpression'
+				? (node.source as AstNode)
+				: node.type === 'CallExpression' &&
+						(callee?.type === 'Import' ||
+							(callee?.type === 'Identifier' && callee.name === 'require'))
+					? (node.arguments as AstNode[])[0]
+					: undefined;
+		if (dynamicSource !== undefined)
+			bindings.push(...dynamicBindings(node, dynamicSource, parents));
+	});
+	return bindings;
+}
+
+/** The values a binding reaches, loaded for real (a namespace reaches every export). */
+async function boundValues(binding: ImportBinding, fromDir: string): Promise<unknown[]> {
+	if (binding.specifier === null) return [];
+	const loaded = (await import(Bun.resolveSync(binding.specifier, fromDir))) as Record<
+		string,
+		unknown
+	>;
+	return binding.imported === '*' ? Object.values(loaded) : [loaded[binding.imported]];
+}
+
+/** The schema movers that may run ONLY inside the production seams. */
+const SCHEMA_MOVERS = new Map<unknown, string>([
+	[runBootSchema, 'runBootSchema'],
+	[ensureSearchStores, 'ensureSearchStores'],
+	[markFailedBootSchema, 'markFailedBootSchema'],
+	[readDataVersionState, 'readDataVersionState'],
+	[refreshDataVersionState, 'refreshDataVersionState'],
+]);
+
+/** Every way `source` (a module in `fromDir`) binds a schema mover, under any local name. */
+async function moversBoundBy(source: string, fromDir: string): Promise<string[]> {
+	const found: string[] = [];
+	for (const binding of importBindings(source)) {
+		if (binding.specifier === null) {
+			found.push(
+				`line ${binding.line}: a computed dynamic import kept as ${binding.local} (unjudgeable)`,
+			);
+			continue;
+		}
+		for (const value of await boundValues(binding, fromDir)) {
+			const mover = SCHEMA_MOVERS.get(value);
+			if (mover !== undefined)
+				found.push(`line ${binding.line}: ${binding.local} ← ${mover} (${binding.specifier})`);
+		}
+	}
+	return found;
+}
 describe('server.ts runs the preamble with the production seams, and moves nothing outside them (W8b #1/#3)', () => {
 	const REPO = join(import.meta.dir, '..', '..');
-	const serverSource = stripComments(readFileSync(join(REPO, 'src', 'server.ts'), 'utf8'));
 	const seamsSource = stripComments(
 		readFileSync(join(REPO, 'src', 'core', 'update', 'run', 'boot_schema_seams.ts'), 'utf8'),
 	);
@@ -528,23 +700,69 @@ describe('server.ts runs the preamble with the production seams, and moves nothi
 		}
 	});
 
-	test('server.ts: exactly one preamble call, handed productionBootSchemaSeams()', () => {
-		expect(count(serverSource, 'runBootSchemaPreamble(')).toBe(1);
-		expect(serverSource).toMatch(
-			/await runBootSchemaPreamble\(\s*smokeBoot\s*,\s*productionBootSchemaSeams\(\)\s*,?\s*\)/,
-		);
-		expect(count(serverSource, 'productionBootSchemaSeams(')).toBe(1);
+	const SERVER_DIR = join(REPO, 'src');
+	const serverRaw = readFileSync(join(SERVER_DIR, 'server.ts'), 'utf8');
+
+	test('server.ts: exactly one preamble call, handed productionBootSchemaSeams()', async () => {
+		// the local names bound to the two functions, BY IDENTITY (an alias counts)
+		const localsOf = async (target: unknown): Promise<Set<string>> => {
+			const locals = new Set<string>();
+			for (const binding of importBindings(serverRaw)) {
+				const values = await boundValues(binding, SERVER_DIR);
+				if (!values.includes(target)) continue;
+				// reached through a namespace, a call could not be counted by name
+				expect(binding.imported, `line ${binding.line}: reached by a namespace`).not.toBe('*');
+				locals.add(binding.local);
+			}
+			return locals;
+		};
+		const preamble = await localsOf(runBootSchemaPreamble);
+		const seams = await localsOf(productionBootSchemaSeams);
+		expect(preamble.size).toBe(1);
+		expect(seams.size).toBe(1);
+		const calls: { callee: string; node: AstNode }[] = [];
+		walkAst(parseModule(serverRaw), (node) => {
+			const callee = node.callee as AstNode | undefined;
+			if (node.type === 'CallExpression' && callee?.type === 'Identifier')
+				calls.push({ callee: nameOf(callee), node });
+		});
+		const preambleCalls = calls.filter(({ callee }) => preamble.has(callee));
+		expect(preambleCalls.length).toBe(1);
+		const [, seamsArgument] = (preambleCalls[0]?.node.arguments ?? []) as AstNode[];
+		expect(seamsArgument?.type).toBe('CallExpression');
+		expect(seams.has(nameOf(seamsArgument?.callee as AstNode))).toBe(true);
+		expect((seamsArgument?.arguments as unknown[]).length).toBe(0);
+		expect(calls.filter(({ callee }) => seams.has(callee)).length).toBe(1);
 	});
 
-	test('server.ts: no migration, backfill, failed-schema mark or version read outside the seams', () => {
-		for (const token of [
-			'runBootSchema(',
-			'ensureSearchStores(',
-			'markFailedBootSchema(',
-			'readDataVersionState(',
-			'refreshDataVersionState(',
-		])
-			expect(count(serverSource, token), `server.ts calls ${token}`).toBe(0);
+	test('server.ts binds no migration, backfill, failed-schema mark or version read — under any name', async () => {
+		expect(await moversBoundBy(serverRaw, SERVER_DIR)).toEqual([]);
+		// floor: the census sees server.ts's imports at all (a parse that saw none is vacuous)
+		expect(importBindings(serverRaw).length).toBeGreaterThanOrEqual(60);
+	});
+
+	test('planted controls: an aliased, a namespace and a destructured dynamic import are each red', async () => {
+		const aliased = `${serverRaw}\nimport { runBootSchema as migrateNow } from '../install/db/migrate.ts';\nawait migrateNow();\n`;
+		// the old spelling census was blind to it
+		expect(count(stripComments(aliased), 'runBootSchema(')).toBe(0);
+		expect(await moversBoundBy(aliased, SERVER_DIR)).toEqual([
+			expect.stringContaining('migrateNow ← runBootSchema'),
+		]);
+		const namespace = `${serverRaw}\nimport * as versionState from './core/update/boot_state.ts';\n`;
+		expect(await moversBoundBy(namespace, SERVER_DIR)).toEqual(
+			expect.arrayContaining([
+				expect.stringContaining('versionState ← readDataVersionState'),
+				expect.stringContaining('versionState ← refreshDataVersionState'),
+			]),
+		);
+		const dynamic = `${serverRaw}\nconst { ensureSearchStores: provision } = await import('./core/db/db_assets.ts');\n`;
+		expect(await moversBoundBy(dynamic, SERVER_DIR)).toEqual([
+			expect.stringContaining('provision ← ensureSearchStores'),
+		]);
+		const computed = `${serverRaw}\nconst loaded = await import(String(Date.now()));\n`;
+		expect(await moversBoundBy(computed, SERVER_DIR)).toEqual([
+			expect.stringContaining('unjudgeable'),
+		]);
 	});
 
 	test('the seams module: each move sits inside the seam body productionBootSchemaSeams wires', () => {
