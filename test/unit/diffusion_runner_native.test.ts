@@ -41,6 +41,9 @@
  *               the typed compile code, the msg prefix;
  *   cancelled — cancel requested before the run → 'cancelled' + the pinned msg;
  *   no-op     — a queued (unclaimed) job and an unknown id are left untouched;
+ *   W7 review 2 #1 — (sql) a runner-decided unpublish row whose record is then
+ *               PUBLISHED AGAIN by the element is superseded in the run's own
+ *               unit; the retry queue never removes the republished record.
  *   RCX-065   — (sql) an unpublish whose media markers the store refuses to
  *               withdraw: the rows leave the table, but the run names the debt in
  *               its errors and ledgers ONE dd1758 unpublish_pending row — the
@@ -69,7 +72,13 @@ import { join } from 'node:path';
 import { sql } from '../../src/core/db/postgres.ts';
 import {
 	activityTable,
+	DECIDED_BY_RUNNER,
 	DIFFUSION_ACTION,
+	logDiffusionActivity,
+	REPUBLISHED_REASON,
+	registerNativeDiffusionSqlDelete,
+	resetNativeDiffusionSqlDeleteForTests,
+	retryPendingDiffusion,
 } from '../../src/core/diffusion_bridge/diffusion_delete.ts';
 import { EXCLUSION_KEY, EXCLUSION_TOOL } from '../../src/diffusion/api/excluded_elements.ts';
 import {
@@ -88,6 +97,7 @@ import { pauseScheduler, resumeScheduler } from '../../src/diffusion/jobs/schedu
 import { bumpOntologyRevision } from '../../src/diffusion/plan/cache.ts';
 import { runJob } from '../../src/diffusion/runner.ts';
 import { closeAllTargetPools, getTargetPool } from '../../src/diffusion/targets/mariadb/db.ts';
+import { executeSqlDeleteTargets } from '../../src/diffusion/targets/mariadb/delete_record.ts';
 import * as mediaIndex from '../../src/diffusion/targets/mediastore/media_index.ts';
 import { ensureDiffusionScratchTables } from '../helpers/diffusion_scratch_tables.ts';
 import { scratchMediaRoot } from '../helpers/media_scratch_root.ts';
@@ -443,6 +453,76 @@ describe('runJob — the sql element publishes into its OWN table on the suite M
 			[ZZDIF_SECTION, ZZDIF_UNPUBLISHABLE_ID, DIFFUSION_ACTION.unpublishPending],
 		)) as { n: number }[];
 		expect(owed[0]?.n).toBe(1);
+	}, 120_000);
+
+	// W7 review 2 #1: a republish settles the runner debt it outran.
+	async function owedRow(
+		rowId: number,
+	): Promise<{ action: number; stamp: Record<string, unknown> }> {
+		const rows = (await sql.unsafe(
+			`SELECT (relation->'dd1767'->0->>'diffusion_action')::int AS action,
+			        COALESCE(misc->'dd1758_retry', '{}'::jsonb) AS stamp
+			 FROM "${activityTable()}" WHERE section_tipo = 'dd1758' AND section_id = $1`,
+			[rowId],
+		)) as { action: number; stamp: Record<string, unknown> }[];
+		if (rows[0] === undefined) throw new Error(`dd1758 row ${rowId} vanished`);
+		return rows[0];
+	}
+
+	test('W7 review 2 #1: runner row → republish → retry: the record stays public, the row is superseded', async () => {
+		const pool = getTargetPool(SQL_DATABASE);
+		sqlTablesCreated.add(SQL_PRIMARY_TABLE);
+		const tableHas = async (id: number): Promise<boolean> =>
+			(
+				(await pool.unsafe(`SELECT 1 FROM \`${SQL_PRIMARY_TABLE}\` WHERE section_id = ? LIMIT 1`, [
+					id,
+				])) as unknown[]
+			).length > 0;
+		// The debt a run decided for this record (a plan override / failed gate);
+		// the record is publishable again and the next run of the element writes it.
+		const rowId = await logDiffusionActivity({
+			sectionTipo: ZZDIF_SECTION,
+			sectionId: ZZDIF_PUBLISHABLE_ID,
+			elementTipo: ZZDIF_ELEMENT,
+			action: DIFFUSION_ACTION.unpublishPending,
+			userId: OWNER,
+			decidedBy: DECIDED_BY_RUNNER,
+		});
+		// A record-level row (no element) is NOT this run's to settle.
+		const recordLevel = await logDiffusionActivity({
+			sectionTipo: ZZDIF_SECTION,
+			sectionId: ZZDIF_PUBLISHABLE_ID,
+			elementTipo: null,
+			action: DIFFUSION_ACTION.unpublishPending,
+			userId: OWNER,
+			decidedBy: DECIDED_BY_RUNNER,
+		});
+		try {
+			expect((await runSql()).state).toBe('completed');
+			expect(await tableHas(ZZDIF_PUBLISHABLE_ID)).toBe(true);
+			const settled = await owedRow(rowId);
+			expect(settled.action).toBe(DIFFUSION_ACTION.unpublishPending);
+			expect(settled.stamp.superseded).toBe(REPUBLISHED_REASON);
+			expect((await owedRow(recordLevel)).stamp.superseded).toBeUndefined();
+			// The record-level row is not the subject here: out of the queue first.
+			await sql.unsafe(
+				`DELETE FROM "${activityTable()}" WHERE section_tipo = 'dd1758' AND section_id = $1`,
+				[recordLevel],
+			);
+
+			registerNativeDiffusionSqlDelete(executeSqlDeleteTargets);
+			await retryPendingDiffusion();
+			expect(await tableHas(ZZDIF_PUBLISHABLE_ID), 'the retry removed a republished record').toBe(
+				true,
+			);
+			expect((await owedRow(rowId)).stamp.superseded).toBe(REPUBLISHED_REASON);
+		} finally {
+			resetNativeDiffusionSqlDeleteForTests();
+			await sql.unsafe(
+				`DELETE FROM "${activityTable()}" WHERE section_tipo = 'dd1758' AND section_id IN ($1, $2)`,
+				[rowId, recordLevel],
+			);
+		}
 	}, 120_000);
 });
 

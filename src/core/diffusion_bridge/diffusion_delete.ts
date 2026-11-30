@@ -709,6 +709,64 @@ export function owedUnpublishClause(columnRef: string, bind: (payload: string) =
 /** The superseded half of {@link owedUnpublishClause}: only a pending row is ever stamped. */
 export const NOT_SUPERSEDED = `(misc->'${RETRY_STAMP_KEY}'->>'superseded') IS NULL`;
 
+/** Why a publication run superseded a row (W7 review 2 #1). */
+export const REPUBLISHED_REASON =
+	'record was published again by its element — the public copy is current; the unpublish is no longer owed';
+
+/**
+ * A PUBLICATION SETTLES THE DEBT IT OUTRAN (W7 review 2 #1). The runner calls
+ * this inside its fenced unit, with the rows it just wrote: every OWED dd1758
+ * row of these records for THIS element is superseded, in the same transaction
+ * as the write. Without it a runner-decided row (DECIDED_BY_RUNNER — probeRowOwed
+ * never reads it 'live') outlived the republish, and the next retry REMOVED the
+ * freshly published record. A record-level row (no element) is left alone: it
+ * addresses every element, and this run published one. The stamp MERGES into
+ * the retry object (attempts kept). Returns how many rows it superseded.
+ */
+export async function supersedeOwedUnpublishesOnPublish(
+	sectionTipo: string,
+	sectionIds: readonly number[],
+	elementTipo: string,
+): Promise<number> {
+	const match = elementTipo.match(/^([a-z]+)([0-9]+)$/);
+	if (sectionIds.length === 0 || match === null) return 0;
+	await ensureDiffusionActivityTable();
+	const { encodeForJsonb } = await import('../db/json_codec.ts');
+	// $1 = the stamp (a literal bind in the SET position), then the WHERE binds.
+	const params: string[] = [encodeForJsonb({ superseded: REPUBLISHED_REASON })];
+	const bind = (value: string) => `$${params.push(value)}`;
+	const owed = owedUnpublishClause('relation', bind);
+	const ids = sectionIds.map((id) => bind(String(id))).join(', ');
+	const rows = (await sql.unsafe(
+		`UPDATE "${activityTable()}"
+		 SET misc = jsonb_set(
+		         COALESCE(misc, '{}'::jsonb),
+		         '{${RETRY_STAMP_KEY}}',
+		         COALESCE(misc->'${RETRY_STAMP_KEY}', '{}'::jsonb) || $1::text::jsonb
+		     )
+		 WHERE section_tipo = 'dd1758'
+		   AND ${owed}
+		   AND relation->'dd1763'->0->>'section_tipo' = ${bind(sectionTipo)}
+		   AND relation->'dd1763'->0->>'section_id' IN (${ids})
+		   AND relation->'dd1766'->0->>'section_tipo' = ${bind(`${match[1]}0`)}
+		   AND relation->'dd1766'->0->>'section_id' = ${bind(String(canonicalizeStoredSectionId(match[2])))}
+		 RETURNING section_id`,
+		params,
+	)) as { section_id: number }[];
+	return rows.length;
+}
+
+/** Is the row still OWED right now (not superseded, not flipped)? The locked re-check's first read. */
+async function rowStillOwed(rowId: number): Promise<boolean> {
+	const params: (string | number)[] = [rowId];
+	const owed = owedUnpublishClause('relation', (payload) => `$${params.push(payload)}`);
+	const rows = (await sql.unsafe(
+		`SELECT 1 FROM "${activityTable()}" WHERE section_tipo = 'dd1758' AND section_id = $1 AND ${owed}`,
+		params,
+	)) as unknown[];
+	return rows.length > 0;
+}
+
 /** Every OWED unpublish row, terminal ones included — the server-control widget's count. */
 export async function countOwedUnpublishes(): Promise<number> {
 	await ensureDiffusionActivityTable();
@@ -1080,6 +1138,9 @@ async function settlePreconditions(
 	return stampAttempt(row.section_id, noLongerAddressedReason(row.target_section, element));
 }
 
+/** The locked re-check's last answer; 'settled' = the row itself no longer owes (superseded meanwhile). */
+type LockedVerdict = 'live' | 'gone' | 'unknown' | 'settled' | null;
+
 /**
  * The verdict a delete door re-asks under its lock (StillOwed), remembering the
  * last answer: 'gone' = still owed; 'live' or 'unknown' = remove nothing (a read
@@ -1089,10 +1150,17 @@ function lockedRecheck(
 	probes: SettleProbes,
 	row: PendingRow & { target_section: string },
 	sectionId: number,
-): { stillOwed: StillOwed; verdict: 'live' | 'gone' | 'unknown' | null } {
+): { stillOwed: StillOwed; verdict: LockedVerdict } {
 	const recheck = {
-		verdict: null as 'live' | 'gone' | 'unknown' | null,
+		verdict: null as LockedVerdict,
 		stillOwed: async () => {
+			// W7 review 2 #1: a publication run that held the target before this
+			// door superseded the row in its own unit — the debt is gone, whatever
+			// the matrix says (a runner row never reads 'live').
+			if (!(await rowStillOwed(row.section_id))) {
+				recheck.verdict = 'settled';
+				return false;
+			}
 			recheck.verdict = await probeRowOwed(probes, row, sectionId);
 			return recheck.verdict === 'gone';
 		},
@@ -1107,8 +1175,9 @@ function lockedRecheck(
 function settleUnfinished(
 	rowId: number,
 	retry: DiffusionDeleteOutcome,
-	lockedVerdict: 'live' | 'gone' | 'unknown' | null,
+	lockedVerdict: LockedVerdict,
 ): Promise<boolean> {
+	if (lockedVerdict === 'settled') return Promise.resolve(true);
 	if (lockedVerdict === 'live') return supersedePendingRow(rowId, RESTORED_REASON);
 	return stampAttempt(rowId, terminalReasonOf(retry));
 }
@@ -1250,7 +1319,7 @@ async function flipPendingRowUnpublished(rowId: number): Promise<void> {
 		         ((relation->'${DIFFUSION_ACTION_COMPONENT}'->0) - 'section_id')
 		             || jsonb_build_object('${DIFFUSION_ACTION_KEY}', $2::int)
 		     )
-		 WHERE section_tipo = 'dd1758' AND section_id = $1`,
+		 WHERE section_tipo = 'dd1758' AND section_id = $1 AND ${NOT_SUPERSEDED}`,
 		[rowId, DIFFUSION_ACTION.unpublished],
 	);
 }
@@ -1266,7 +1335,10 @@ async function supersedePendingRow(rowId: number, reason: string): Promise<true>
 	return true;
 }
 
-/** attempts + 1, last_attempt = now (+ the terminal / superseded reason when given). */
+/**
+ * attempts + 1, last_attempt = now (+ the terminal / superseded reason when given),
+ * MERGED into the stamp: a superseded/terminal key another writer set is kept.
+ */
 async function stampPendingRow(
 	rowId: number,
 	verdict: string | null | { superseded: string },
@@ -1277,7 +1349,7 @@ async function stampPendingRow(
 		 SET misc = jsonb_set(
 		         COALESCE(misc, '{}'::jsonb),
 		         '{${RETRY_STAMP_KEY}}',
-		         jsonb_build_object(
+		         COALESCE(misc->'${RETRY_STAMP_KEY}', '{}'::jsonb) || jsonb_build_object(
 		             'attempts', COALESCE((misc->'${RETRY_STAMP_KEY}'->>'attempts')::int, 0) + 1,
 		             'last_attempt', $2::text
 		         ) || $3::text::jsonb

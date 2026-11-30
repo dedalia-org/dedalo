@@ -66,6 +66,7 @@ import {
 	DIFFUSION_ACTION,
 	ensureDiffusionActivityTable,
 	logDiffusionActivity,
+	supersedeOwedUnpublishesOnPublish,
 } from '../core/diffusion_bridge/diffusion_delete.ts';
 import { DedaloError, isDedaloError, logError, toErrorBody } from '../core/errors/index.ts';
 import {
@@ -539,6 +540,16 @@ async function runPublicationJob(job: DiffusionJobRow, lease: JobLease): Promise
 				// per element (PHP diffusion_activity_logger convention; linked
 				// frontier records ride their primary's trail). FATAL on failure: a
 				// published record without its row is never unpublished on delete.
+				// W7 review 2 #1: the records this unit published settle any unpublish
+				// still owed for them on this element — committed with the write, so a
+				// retry can never remove what this run just made public.
+				await supersedeOwedUnpublishesOnPublish(
+					batch.section.sectionTipo,
+					publishing
+						.filter((record) => !vanished.has(String(record.sectionId)))
+						.map((record) => Number(record.sectionId)),
+					job.spec.diffusion_element_tipo,
+				);
 				let nextProcessed = processed;
 				if (isPrimary) {
 					for (const record of publishing) {

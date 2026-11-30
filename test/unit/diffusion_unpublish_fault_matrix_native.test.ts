@@ -68,12 +68,14 @@ import {
 	DIFFUSION_ACTION,
 	ensureDiffusionActivityTable,
 	logDiffusionActivity,
+	REPUBLISHED_REASON,
 	RETRY_STAMP_KEY,
 	registerNativeDiffusionSqlDelete,
 	resetNativeDiffusionSqlDeleteForTests,
 	retryPendingDiffusion,
 	type SettleProbes,
 	settlePendingRowForTests,
+	supersedeOwedUnpublishesOnPublish,
 } from '../../src/core/diffusion_bridge/diffusion_delete.ts';
 import { getSectionDiffusionTargets } from '../../src/core/diffusion_bridge/diffusion_map.ts';
 import type { MatrixVerdict } from '../../src/core/diffusion_bridge/record_verdict.ts';
@@ -473,6 +475,37 @@ describe.if(DB_READY)('unpublish fails closed — the fault-injection matrix (D7
 			await sql.unsafe(`DELETE FROM "${SCRATCH_ACTIVITY_TABLE}" WHERE section_id = $1`, [
 				blind.section_id,
 			]);
+
+			// W7 review 2 #1: a RUNNER row (never read 'live') whose record a publication
+			// run republished — and superseded — between the precondition and the
+			// door's lock: the locked re-check reads the ROW, removes nothing, and the
+			// run's stamp survives (no attempt merged over it).
+			const outran = await pendingRow(sectionId, DECIDED_BY_RUNNER);
+			const publishBetween: SettleProbes['verdicts'] = async (sectionTipo, ids) => {
+				await supersedeOwedUnpublishesOnPublish(sectionTipo, ids, SQL_ELEMENT_ONE);
+				return new Map(ids.map((id) => [id, 'absent' as MatrixVerdict]));
+			};
+			expect(
+				await settlePendingRowForTests(outran, { verdicts: publishBetween, targets: REAL_TARGETS }),
+			).toBe(true);
+			expect(await published(), 'the door DELETEd a record its run had just republished').toBe(1);
+			const outranRow = await ledgerRow(outran.section_id);
+			expect(outranRow.action).toBe(DIFFUSION_ACTION.unpublishPending);
+			expect(outranRow.stamp).toEqual({ superseded: REPUBLISHED_REASON });
+			// An attempt stamped AFTER the run superseded (here: target resolution
+			// fails) MERGES — the superseded key survives, the row stays out of the queue.
+			const stamped = await pendingRow(sectionId, DECIDED_BY_RUNNER);
+			expect(
+				await settlePendingRowForTests(stamped, {
+					verdicts: publishBetween,
+					targets: async () => {
+						throw new Error('injected target outage after the republish');
+					},
+				}),
+			).toBe(false);
+			const stampedRow = await ledgerRow(stamped.section_id);
+			expect(stampedRow.stamp.superseded).toBe(REPUBLISHED_REASON);
+			expect(stampedRow.stamp.attempts).toBe(1);
 
 			// Control, same door: still owed under the lock → removed and flipped.
 			const owed = await pendingRow(sectionId);

@@ -374,9 +374,9 @@ const T2_DML_OUTSIDE_WRITER: Readonly<Record<string, { writes: number; reason: s
 			'consolidate_table: renumbers the PRIMARY KEY `id` of a whole table (UPDATE … SET id = …), a maintenance shape no record door has — the jsonb columns are untouched.',
 	},
 	'src/core/diffusion_bridge/diffusion_delete.ts': {
-		writes: 4,
+		writes: 5,
 		reason:
-			'activityTable() may resolve to a dedalo_ts_test_* SEAM table that assertMatrixTable refuses by design; all four statements (the dd1758 INSERT, the retention DELETE of SETTLED rows only, the pending→unpublished flip, the PUB-02 retry stamp) are ::text::jsonb / in-SQL jsonb_set (no JS-side read-modify-write).',
+			'activityTable() may resolve to a dedalo_ts_test_* SEAM table that assertMatrixTable refuses by design; all five statements (the dd1758 INSERT, the publication run superseding the owed rows of what it just republished — W7 review 2 #1, the retention DELETE of SETTLED rows only, the pending→unpublished flip, the PUB-02 retry stamp) are ::text::jsonb / in-SQL jsonb_set (no JS-side read-modify-write).',
 	},
 	// --- offline v6→v7 transforms (the engine is not serving) ---------------
 	'src/core/update/transform/lang.ts': {
@@ -511,7 +511,7 @@ const T2_PSQL_WRITE_CHANNEL: Readonly<Record<string, { writes: number; reason: s
 	'src/core/install/hierarchy_import.ts': {
 		writes: 3,
 		reason:
-			"`\\copy matrix_hierarchy FROM STDIN` of a shipped .copy.gz (COPY text is the table's own dump format), the scoped REPLACE pre-DELETE, the reset's AUDIT — one matrix_time_machine delete row per record that DELETE removed, in the same statement and transaction (resetDeleteSql, RCX-240; the image built server-side with jsonb_build_object, no encoding hop) — and the GREATEST counter upsert (counter gate law).",
+			"`\\copy matrix_hierarchy FROM STDIN` of a shipped .copy.gz (COPY text is the table's own dump format), the scoped REPLACE pre-DELETE, the reset's AUDIT — one matrix_time_machine delete row per record that DELETE removed, in the same statement and transaction (resetDeleteSql, RCX-240; the image built server-side with jsonb_build_object, no encoding hop) — and the GREATEST counter upsert (counter gate law). Not counted here (not a matrix table): the reset's epoch upsert on dedalo_ts_record_generation for every re-created term with history (rebornEpochSql, W8b #1/#2), whose text is record_generation.ts openEpochsIfRebornSql — the one statement openEpochIfReborn also runs.",
 	},
 	'src/core/ontology/data_io_import.ts': {
 		writes: 8,

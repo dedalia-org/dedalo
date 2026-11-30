@@ -17,6 +17,7 @@
  *     (section_id compared as a number — the stored form may be a string).
  */
 
+import { compareLocators, type Locator } from '../concepts/locator.ts';
 import type { MatrixRecord } from '../db/matrix.ts';
 import {
 	findFirstDescendantTipoByModel,
@@ -28,6 +29,8 @@ import { readComponentItems } from '../resolve/component_data.ts';
 /** PHP DEDALO_SECTION_SI_NO_TIPO / NUMERICAL_MATRIX_VALUE_YES (dd_tipos.php:83). */
 const YES_NO_SECTION_TIPO = 'dd64';
 const MATRIX_VALUE_YES = 1;
+/** The YES locator the first flag item must match (section_tipo + section_id only). */
+const YES_LOCATOR: Locator = { section_tipo: YES_NO_SECTION_TIPO, section_id: MATRIX_VALUE_YES };
 const PUBLICATION_MODEL = 'component_publication';
 
 /**
@@ -69,17 +72,10 @@ export function isFlaggedPublishable(
 	publicationTipo: string | null,
 ): boolean {
 	if (publicationTipo === null) return true;
-	// RAW stored locators: section_id is read as stored (an unswept string form /
-	// an external remote id — WC-2026-08-10-section-id-int-canonical) and only ever
-	// compared through Number() below.
-	const items = (readComponentItems(record, publicationTipo, PUBLICATION_MODEL) ?? []) as {
-		section_tipo?: string;
-		section_id?: unknown;
-	}[];
+	// RAW stored locators: section_id is read as stored (an unswept string form —
+	// WC-2026-08-10-section-id-int-canonical), so the match is the locator law's
+	// loose-numeric one (compareLocators: stored '1' is YES), never an inline ===.
+	const items = (readComponentItems(record, publicationTipo, PUBLICATION_MODEL) ?? []) as Locator[];
 	const first = items[0];
-	return (
-		first !== undefined &&
-		first.section_tipo === YES_NO_SECTION_TIPO &&
-		Number(first.section_id) === MATRIX_VALUE_YES
-	);
+	return first !== undefined && compareLocators(first, YES_LOCATOR, ['section_tipo', 'section_id']);
 }
