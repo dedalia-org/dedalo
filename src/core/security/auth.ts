@@ -496,6 +496,18 @@ function releaseLoginAttempt(throttleKey: string, accountKey: string, sourceKey:
 }
 
 /**
+ * Give back ONLY the slot this attempt reserved, on all three buckets (RCX-286
+ * review): a request that never reached the password (the maintenance refusal)
+ * must not erase the failures before it — clearing there let any anonymous
+ * caller reset any account's lockout once per maintenance window.
+ */
+function returnReservedSlot(throttleKey: string, accountKey: string, sourceKey: string): void {
+	releaseAttempt(throttleKey);
+	releaseAttempt(accountKey);
+	releaseAttempt(sourceKey);
+}
+
+/**
  * EVERY REFUSAL THAT PRECEDES THE PASSWORD VERIFY, in one place: the throttle
  * dimensions, the unknown account, a username more than one record holds (RCD-19),
  * and the legacy pre-Argon2 hash.
@@ -752,7 +764,7 @@ async function refuseHeldLogin(
 	attempt: { username: string; password: string; clientIp: string; keys: [string, string, string] },
 ): Promise<LoginResult> {
 	if (candidate.user !== null) await normalizeTiming(attempt.password);
-	if (candidate.reserved) releaseLoginAttempt(...attempt.keys);
+	if (candidate.reserved) returnReservedSlot(...attempt.keys);
 	await logLoginActivity('deny', 'Server under maintenance', attempt.username, attempt.clientIp);
 	return { ok: false, message: MAINTENANCE_MESSAGE };
 }

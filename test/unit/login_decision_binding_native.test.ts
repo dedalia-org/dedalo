@@ -19,14 +19,18 @@
  *    password, and maintenance is decided before the verify for every non-root
  *    caller (no oracle, no write).
  *
- * The interleaves are made REAL: the stored hash is a bounded-but-dearer one
- * (t=8, the verify ceiling, ~3× a policy verify) so the revoking write lands
- * while the login is inside its verify, after its account read.
+ * The interleaves are DETERMINISTIC, not timed: Bun.password.verify is spied,
+ * and the revoking write runs INSIDE the login's verify of the stored hash —
+ * after its account read by construction — before the real verify proceeds.
+ * Each case asserts the spy saw that call (the interleave happened). The
+ * fire-and-forget rehash is awaited through the transaction it opens (a spy on
+ * withTransaction), never through a sleep.
  *
  * Situation: the ACL identity fixture's non-admin account on the suite DB.
  */
 
-import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import * as postgres from '../../src/core/db/postgres.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { setServerState } from '../../src/core/resolve/server_state.ts';
 import { ARGON2_OPTIONS, ARGON2_VERIFY_CEILING } from '../../src/core/security/argon2_params.ts';
@@ -41,6 +45,7 @@ import {
 	currentRevocationEpoch,
 	destroyUserSessions,
 	isThrottled,
+	recordFailedAttempt,
 } from '../../src/core/security/session_store.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import {
@@ -123,14 +128,52 @@ async function quietly<T>(run: () => Promise<T>): Promise<T> {
 	}
 }
 
-/** Start a login, run `during` once the login is inside its (dear) verify, await both. */
+/**
+ * Run a login whose verify of the STORED hash runs `during` first: the login
+ * has read the account (the hash it verifies came from that read), and its
+ * verify has not settled. Asserts the interleave happened exactly once.
+ */
 async function loginWhile(during: () => Promise<void>): Promise<Awaited<ReturnType<typeof login>>> {
-	return await quietly(async () => {
-		const pending = login(USERNAME, PASSWORD, IP);
-		await Bun.sleep(40); // the account read is done; the ~300 ms verify is running
-		await during();
-		return await pending;
+	const realVerify = Bun.password.verify.bind(Bun.password);
+	let interleaved = 0;
+	const verify = spyOn(Bun.password, 'verify').mockImplementation(async (plain, hash, algorithm) => {
+		if (hash === slowHash && interleaved === 0) {
+			interleaved++;
+			await during();
+		}
+		return await realVerify(plain, hash, algorithm);
 	});
+	try {
+		const result = await quietly(() => login(USERNAME, PASSWORD, IP));
+		expect(interleaved).toBe(1);
+		return result;
+	} finally {
+		verify.mockRestore();
+	}
+}
+
+/**
+ * Run `run` and await every transaction opened while it ran or within its
+ * fire-and-forget tail (the cost-upgrade rehash opens one), returning how many
+ * there were. The settle point is the rehash's own transaction, not a sleep.
+ */
+async function settleTransactions(run: () => Promise<void>): Promise<number> {
+	const realWithTransaction = postgres.withTransaction;
+	const opened: Promise<unknown>[] = [];
+	const spy = spyOn(postgres, 'withTransaction').mockImplementation(((...args: unknown[]) => {
+		const promise = (realWithTransaction as (...a: unknown[]) => Promise<unknown>)(...args);
+		opened.push(promise.catch(() => undefined));
+		return promise;
+	}) as typeof postgres.withTransaction);
+	try {
+		await run();
+		// The rehash is scheduled after the login resolves: let it reach its tx.
+		for (let turn = 0; turn < 200 && opened.length === 0; turn++) await Bun.sleep(5);
+		await Promise.all(opened);
+		return opened.length;
+	} finally {
+		spy.mockRestore();
+	}
 }
 
 beforeAll(async () => {
@@ -205,24 +248,26 @@ describe('RCX-286 — the cost-upgrade rehash never reverts a concurrent change'
 	test('a hash changed during the verify (no revocation) stays changed', async () => {
 		await setPassword(slowHash); // t=8: not the policy → the login would rehash it
 		const replacement = await Bun.password.hash('Replaced-Passw0rd-2031!', ARGON2_OPTIONS);
-		const result = await loginWhile(async () => {
-			await setPassword(replacement);
+		let result: Awaited<ReturnType<typeof login>> | null = null;
+		const transactions = await settleTransactions(async () => {
+			result = await loginWhile(async () => {
+				await setPassword(replacement);
+			});
 		});
-		expect(result.ok).toBe(true);
-		await Bun.sleep(400); // the rehash is fire-and-forget
-		expect(await storedHash()).toBe(replacement);
+		expect((result as { ok: boolean } | null)?.ok).toBe(true);
+		expect(transactions).toBeGreaterThan(0); // the rehash ran (and settled) …
+		expect(await storedHash()).toBe(replacement); // … and reverted nothing
 	}, 15_000);
 
 	test('control: unchanged, the rehash lands', async () => {
 		await setPassword(slowHash);
-		const result = await quietly(() => login(USERNAME, PASSWORD, IP));
-		expect(result.ok).toBe(true);
-		let stored = await storedHash();
-		for (let i = 0; i < 50 && stored === slowHash; i++) {
-			await Bun.sleep(20);
-			stored = await storedHash();
-		}
-		expect(stored).not.toBe(slowHash);
+		let ok = false;
+		const transactions = await settleTransactions(async () => {
+			ok = (await quietly(() => login(USERNAME, PASSWORD, IP))).ok;
+		});
+		expect(ok).toBe(true);
+		expect(transactions).toBeGreaterThan(0);
+		expect(await storedHash()).not.toBe(slowHash);
 	}, 15_000);
 });
 
@@ -256,4 +301,24 @@ describe('maintenance is decided before the verify, for every non-root caller', 
 		expect(await storedHash()).toBe(phpEra); // no cost-upgrade write under maintenance
 		expect(await sessionCount()).toBe(0);
 	}, 15_000);
+});
+
+describe('a maintenance refusal gives back ONLY its own slot (RCX-286 review)', () => {
+	test('N failures, one login under maintenance, maintenance lifted: still N on every bucket', async () => {
+		const keys = [
+			buildThrottleKey('login', USERNAME, IP),
+			buildAccountThrottleKey('login', USERNAME),
+			buildSourceThrottleKey('login', IP),
+		];
+		const FAILURES = 3;
+		for (const key of keys) for (let i = 0; i < FAILURES; i++) recordFailedAttempt(key);
+		setServerState({ maintenance_mode: true });
+		const answer = await quietly(() => login(USERNAME, 'wrong-Passw0rd-xx', IP));
+		expect(answer.ok).toBe(false);
+		setServerState({ maintenance_mode: false });
+		for (const key of keys) {
+			expect(isThrottled(key, FAILURES)).toBe(true);
+			expect(isThrottled(key, FAILURES + 1)).toBe(false); // the refusal's own slot returned
+		}
+	});
 });
