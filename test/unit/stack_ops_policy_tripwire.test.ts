@@ -326,6 +326,47 @@ describe('the shipped stacks keep the rules the engine states', () => {
 		).toBeGreaterThan(5);
 	});
 
+	test('RCX-072: the engine reads its database dumps where the backup service writes them', () => {
+		// The trial stack once took real nightly dumps into the `backups` volume while
+		// its engine looked in <privateDir>/backups/db: the panel said "never", every
+		// destructive door refused as "no recent backup", and the restore door could
+		// not reach an image update's dump. In EVERY stack with a backup service: the
+		// engine's DEDALO_BACKUP_DIR is the service's --dir, on a volume both mount.
+		let pairs = 0;
+		for (const stack of STACKS) {
+			const backup = serviceBlock(stack, 'backup');
+			const engine = serviceBlock(stack, 'dedalo');
+			if (backup === null || engine === null) continue;
+			const dir = /dedalo-db-backup\.sh"?[^\n]*--dir (\S+)/.exec(backup)?.[1];
+			if (dir === undefined) continue;
+			pairs++;
+			const engineDir = /^\s+DEDALO_BACKUP_DIR:\s*"?([^"\s]+)"?/m.exec(engine)?.[1];
+			expect(
+				engineDir,
+				`${stack}: the engine does not set DEDALO_BACKUP_DIR (the backup service writes ${dir})`,
+			).toBe(dir);
+			const mountOf = (block: string): Map<string, string> =>
+				new Map(
+					[...block.matchAll(/^\s+- ([a-z_]+):(\/[^:\s]*)(:ro)?\s*(#.*)?$/gm)].map((m) => [
+						m[1] as string,
+						m[2] as string,
+					]),
+				);
+			const covering = (mounts: Map<string, string>) =>
+				[...mounts].find(([, path]) => dir === path || dir.startsWith(`${path}/`))?.[0];
+			const written = covering(mountOf(backup));
+			expect(written, `${stack}: the backup service mounts no volume over ${dir}`).toBeDefined();
+			expect(
+				covering(mountOf(engine)),
+				`${stack}: the engine does not mount the volume '${written}' the dumps are written to`,
+			).toBe(written);
+		}
+		expect(
+			pairs,
+			'anti-vacuity: both root stacks have an engine + backup pair',
+		).toBeGreaterThanOrEqual(2);
+	});
+
 	test('a backup service cannot report healthy over an unwritable /backups, and promises its stores', () => {
 		// The failure marker lives IN /backups, so a marker-only probe is blind to
 		// the one failure that stops the marker being written (measured 2026-10-08).

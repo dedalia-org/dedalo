@@ -537,6 +537,19 @@ docker run --rm -v dedalo_private:/private -v "$PWD:/out" alpine \
 !!! warning "A backup that has never been restored is a hypothesis"
     Restore-test into a scratch stack at least quarterly.
 
+### Restoring a database dump in a container
+
+Both stacks keep their database dumps in the `backups` volume, at `/backups/db`. That covers the nightly ones, the panel's, and the one the image updater takes before an update. The `dedalo` service mounts that volume and reads its dumps from there (`DEDALO_BACKUP_DIR: /backups/db`), so the engine's restore door can reach every one of them. Run it in a throw-away container of the same service, with the engine stopped:
+
+```shell
+ddc exec dedalo ls -l /backups/db/          # pick the dump (newest last)
+ddc stop dedalo
+ddc run --rm -T dedalo bun scripts/restore.ts /backups/db/<file>.custom.backup
+ddc start dedalo
+```
+
+The door restores into a new database and swaps it in only when the whole restore succeeded. The previous database stays beside it as `<db>_pre_restore_<stamp>`. [Restore a backup](../administration/backup.md#restore-a-backup-for-the-work-system) explains what the door does; its `systemctl` commands are for a native host.
+
 ## Upgrading
 
 A container installation updates by replacing its **image** — the code lives inside it, so there is no tree to swap. One script does the whole update, from the checkout:
@@ -587,7 +600,7 @@ The script rolls back on its own only while the update is running. If a problem 
 1. **Make sure the old image is on this host.** `docker image ls <DEDALO_IMAGE>` lists it. If its version tag is gone, the last update kept it as `rollback-<time>`: `docker tag <DEDALO_IMAGE>:rollback-<time> <DEDALO_IMAGE>:<previous version>`. In `pull` mode you can also pull the previous version again.
 2. **Re-pin it**: set `DEDALO_VERSION=<previous version>` in `.dedalo.env`.
 3. **In `build` mode, return the checkout** to your branch (the script left it detached at `v<new version>`).
-4. **Restore the database only if the newer release migrated it** in a way the older one cannot read (its release notes say so), before the older engine starts on it: `ddc stop dedalo`, then restore the dump the update took with the engine's restore door, as in [restore a backup](../administration/backup.md#restore-a-backup-for-the-work-system). Everything recorded since that update is lost with it.
+4. **Restore the database only if the newer release migrated it** in a way the older one cannot read (its release notes say so), before the older engine starts on it: `ddc stop dedalo`, then restore the dump the update took (it is in `/backups/db`) with the engine's restore door, as in [Restoring a database dump in a container](#restoring-a-database-dump-in-a-container). Everything recorded since that update is lost with it.
 5. **Recreate the engine** — and only it and the backup service: `ddc up -d --no-build dedalo backup`.
 
 ### An installation from before the image pin

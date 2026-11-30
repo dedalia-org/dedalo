@@ -198,11 +198,22 @@ services:
       DEDALO_DEBUG_API_ERRORS: "false"
       # The engine never serves media here — nginx does, from the shared volume.
       MEDIA_DEV_ROUTE_ENABLED: "false"
+      # WHERE THE BACKUPS ARE (RCX-072, as in docker-compose.yml). The `backup`
+      # service below writes its dumps into the `backups` volume at /backups/db;
+      # the engine's default is <privateDir>/backups/db — a DIFFERENT, empty
+      # directory. Without this the panel reports no backup, every destructive
+      # maintenance door refuses as "no recent backup", and the restore door cannot
+      # reach the dump an image update took. The two halves name the same path.
+      DEDALO_BACKUP_DIR: /backups/db
     volumes:
-      - private:/private          # .env, sessions, ts_state.json, backups — SECRETS
+      - private:/private          # .env, sessions, ts_state.json — SECRETS
       - media:/srv/dedalo/media   # written by the engine, READ by the proxy
       - socket:/run/dedalo        # the unix socket, shared with the proxy
       - client:/srv/dedalo/client # the published client, READ by the proxy
+      # READ so the panel and the destructive doors SEE the nightly dumps; WRITE
+      # because the make_backup widget and the restore door work there too. Same
+      # volume the `backup` service writes.
+      - backups:/backups
     healthcheck:
       # THE 503 GETS A CONSUMER (P2-33 / OPS-09).
       #
