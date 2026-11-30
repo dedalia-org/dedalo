@@ -489,6 +489,7 @@ const TRIPWIRES = [
 	// T2 SC-4 — "the first X of model M" is read in sibling order (2026-11-22).
 	'test/unit/ordered_child_lookup_tripwire.test.ts',
 	'test/unit/request_lang_law_tripwire.test.ts',
+	'test/unit/mcp_stdio_surface_tripwire.test.ts',
 ];
 
 // ---------------------------------------------------------------------------

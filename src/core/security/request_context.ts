@@ -62,6 +62,7 @@ export interface RequestContext {
 	 * (ai/mcp/server.ts). Doors that serve the operator's own machine and
 	 * nobody else (the MCP media import drop-box, RCX-032) refuse every request
 	 * without it — the web, the in-app assistant and its bridge never carry it.
+	 * Gate: test/unit/mcp_stdio_surface_tripwire.test.ts (one setter).
 	 */
 	readonly surface?: 'mcp_stdio';
 }

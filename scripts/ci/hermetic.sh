@@ -619,6 +619,10 @@ HERMETIC_TRIPWIRES=(
 	#     tools/ plus planted strings (verified with DB_HOST=127.0.0.1 DB_PORT=59999:
 	#     8 pass / 0 fail).
 	test/unit/request_lang_law_tripwire.test.ts
+	# --- 2026-11-30 (RCX-032 review, mcp_stdio sole setter). DB-free: a parsed-program scan
+	#     of src/ and tools/ plus planted sources (verified with DB_HOST=127.0.0.1
+	#     DB_PORT=59999: 2 pass / 0 fail).
+	test/unit/mcp_stdio_surface_tripwire.test.ts
 )
 
 # THE SERIAL LANE — tripwires that cannot share the machine with another test file, run
