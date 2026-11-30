@@ -14,6 +14,9 @@
  *   T. the class, not the users section: a reader with test52 at 2 and test80 (a
  *      portal) at 1 duplicates a test3 record holding both — test80 is not
  *      copied, test52 is.
+ *   P. a fixed-slot (dd560) frame naming NO main (missing, non-string, empty
+ *      main_component_tipo) has nothing to be judged by: it is not copied (fail
+ *      closed, W5 review 4 #7); the named main's frame beside it is kept.
  *   R. root (every grant) still copies everything.
  *
  * Situation: the ACL identity fixture (reserved scratch users/profile), its
@@ -243,6 +246,47 @@ describe('a clone carries only what its author may write', () => {
 			made.push({ table: 'matrix_test', section: SECTION, id: Number(entry.section_id) });
 		}
 		expect(frames.length).toBe(1); // FLOOR: the written main's frame is kept
+		expect(frames.map((entry) => entry.main_component_tipo)).toEqual([IRI]);
+	});
+
+	test('P. a fixed-slot frame naming NO main is not copied (fail closed)', async () => {
+		const targets = [];
+		for (let index = 0; index < 4; index++) targets.push(await born('matrix_test', SECTION, {}));
+		const frame = (main: unknown, target: number) => ({
+			id: target,
+			type: 'dd490',
+			id_key: 1,
+			section_tipo: SECTION,
+			section_id: target,
+			from_component_tipo: FIXED_SLOT,
+			...(main === undefined ? {} : { main_component_tipo: main }),
+		});
+		const [named, missing, numeric, empty] = targets as [number, number, number, number];
+		const source = await born('matrix_test', SECTION, {
+			relation: {
+				[IRI]: [
+					{ id: 1, type: 'dd151', section_tipo: 'dd64', section_id: 1, from_component_tipo: IRI },
+				],
+				[FIXED_SLOT]: [
+					frame(IRI, named),
+					frame(undefined, missing),
+					frame(140, numeric),
+					frame('', empty),
+				],
+			},
+		});
+		const id = await duplicateSectionRecord(SECTION, source, ACL_NON_ADMIN_USER_ID);
+		made.push({ table: 'matrix_test', section: SECTION, id });
+		const record = await readMatrixRecord('matrix_test', SECTION, id);
+		const relation = (record?.columns.relation ?? {}) as Record<
+			string,
+			{ main_component_tipo?: unknown; section_id?: number }[]
+		>;
+		const frames = relation[FIXED_SLOT] ?? [];
+		for (const entry of frames) {
+			made.push({ table: 'matrix_test', section: SECTION, id: Number(entry.section_id) });
+		}
+		expect(frames.length).toBe(1); // FLOOR: the named main's frame is kept
 		expect(frames.map((entry) => entry.main_component_tipo)).toEqual([IRI]);
 	});
 

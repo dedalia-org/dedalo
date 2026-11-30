@@ -42,3 +42,14 @@
 - **Gate:** `duplicate_writable_only_native` O (orphan frame of a level-1 main dropped, the written
   main's frame kept; red with the main-judging removed).
 - **Response shape:** unchanged.
+
+## Addendum 2026-11-30 (W5 review 4 #7) — a fixed-slot frame naming no main is not copied
+
+- **Shape after:** a fixed dataframe slot (dd560) item whose `main_component_tipo` is missing,
+  not a string, or empty names no main, so no grant can vouch for it: the clone does NOT carry
+  it (fail closed; `dropUnpairedFixedFrames`, before the main judging). An emptied slot goes.
+  Logged: `[duplicate_record] the clone of <section>/<id> does not carry <n> '<slot>' frame(s)
+  naming no main component …`. Before, such an item was never judged and was copied.
+- **Gate:** `duplicate_writable_only_native` P (three main-less frames — absent, numeric, empty —
+  dropped; the named main's frame kept, floored at 1; red with the drop removed).
+- **Response shape:** unchanged.

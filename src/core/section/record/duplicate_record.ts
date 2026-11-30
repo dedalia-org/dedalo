@@ -248,14 +248,56 @@ async function unwritableCopiedTipos(
 		// main's are kept.
 		if (isFixedDataframeSlot(component.tipo)) {
 			for (const item of component.items) {
-				const main = (item as { main_component_tipo?: unknown }).main_component_tipo;
-				if (typeof main === 'string' && main !== '') await judge(main);
+				if (hasNamedMain(item)) await judge(item.main_component_tipo);
 			}
 			continue;
 		}
 		await judge(component.tipo);
 	}
 	return withheld;
+}
+
+/**
+ * Step 1e, the frames no main can vouch for (W5 review 4 #7). A FIXED-slot
+ * (dd560) frame is judged by the main it names (unwritableCopiedTipos); one with
+ * no string `main_component_tipo` names none, so nothing can grant it — it is
+ * NOT copied (fail closed), and logged.
+ */
+async function dropUnpairedFixedFrames(
+	label: string,
+	values: Partial<Record<MatrixJsonbColumn, unknown>>,
+	copied: CopiedComponent[],
+): Promise<void> {
+	// no relation column: no frame, and no copied relation component to follow
+	const relation = (values.relation ?? {}) as Record<string, unknown>;
+	const { isFixedDataframeSlot } = await import('../../security/permissions.ts');
+	for (const [tipo, items] of Object.entries(relation)) {
+		if (isFixedDataframeSlot(tipo)) thinUnpairedFrames(relation, tipo, items, label);
+	}
+	followRelationDrop(copied, relation);
+}
+
+/** One fixed slot: keep its frames that name a main; an emptied slot goes. */
+function thinUnpairedFrames(
+	relation: Record<string, unknown>,
+	tipo: string,
+	items: unknown,
+	label: string,
+): void {
+	if (!Array.isArray(items)) return;
+	const kept = items.filter(hasNamedMain);
+	if (kept.length === items.length) return;
+	console.info(
+		`[duplicate_record] the clone of ${label} does not carry ${items.length - kept.length} '${tipo}' frame(s) naming no main component: no grant can vouch for them`,
+	);
+	if (kept.length === 0) delete relation[tipo];
+	else relation[tipo] = kept;
+}
+
+/** Does a frame name its main by a non-empty string tipo? */
+function hasNamedMain(item: unknown): item is { main_component_tipo: string } {
+	const main = (item as { main_component_tipo?: unknown } | null)?.main_component_tipo;
+	return typeof main === 'string' && main !== '';
 }
 
 /**
@@ -441,7 +483,9 @@ export async function duplicateSectionRecord(
 	// 1d. A USER's login identity is never cloned (RCD-19,
 	//     WC-2026-11-28-user-duplicate-identity): see ACCOUNT_IDENTITY_TIPOS.
 	// 1e. Nor any component its author may not write (RCX-154): see
-	//     unwritableCopiedTipos.
+	//     unwritableCopiedTipos — and no fixed-slot frame without a main to judge
+	//     it by (dropUnpairedFixedFrames).
+	await dropUnpairedFixedFrames(`${sectionTipo}/${sourceSectionId}`, values, copied);
 	const withheld = await unwritableCopiedTipos(sectionTipo, userId, copied);
 	if (withheld.size > 0) {
 		console.info(
