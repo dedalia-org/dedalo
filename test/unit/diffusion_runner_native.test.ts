@@ -41,6 +41,12 @@
  *               the typed compile code, the msg prefix;
  *   cancelled — cancel requested before the run → 'cancelled' + the pinned msg;
  *   no-op     — a queued (unclaimed) job and an unknown id are left untouched;
+ *   RCX-065   — (sql) an unpublish whose media markers the store refuses to
+ *               withdraw: the rows leave the table, but the run names the debt in
+ *               its errors and ledgers ONE dd1758 unpublish_pending row — the
+ *               runner's call site of removeOrLedgerDebt, gated by its outcome;
+ *   RCX-057   — a stored stub_run driven with testProcess=false fails
+ *               internal.invariant (the runner's assertRunnableStub call site);
  *   DIFF-Q6   — a job queued (and claimed) BEFORE its element was added to
  *               tool_diffusion EXCLUDE_DIFFUSION_ELEMENTS is refused at
  *               execution: 'failed' + diffusion.element_excluded (a malformed
@@ -57,11 +63,14 @@
  * the situation's residue is asserted 0.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { sql } from '../../src/core/db/postgres.ts';
-import { activityTable } from '../../src/core/diffusion_bridge/diffusion_delete.ts';
+import {
+	activityTable,
+	DIFFUSION_ACTION,
+} from '../../src/core/diffusion_bridge/diffusion_delete.ts';
 import { EXCLUSION_KEY, EXCLUSION_TOOL } from '../../src/diffusion/api/excluded_elements.ts';
 import {
 	checkpointJob,
@@ -79,6 +88,7 @@ import { pauseScheduler, resumeScheduler } from '../../src/diffusion/jobs/schedu
 import { bumpOntologyRevision } from '../../src/diffusion/plan/cache.ts';
 import { runJob } from '../../src/diffusion/runner.ts';
 import { closeAllTargetPools, getTargetPool } from '../../src/diffusion/targets/mariadb/db.ts';
+import * as mediaIndex from '../../src/diffusion/targets/mediastore/media_index.ts';
 import { ensureDiffusionScratchTables } from '../helpers/diffusion_scratch_tables.ts';
 import { scratchMediaRoot } from '../helpers/media_scratch_root.ts';
 import { databasesOf, requireSuiteMariadb } from '../helpers/suite_mariadb.ts';
@@ -389,6 +399,50 @@ describe('runJob — the sql element publishes into its OWN table on the suite M
 		expect(second.result?.errors).toEqual([]);
 		expect(await tableIds()).toEqual(PUBLISHABLE_IDS);
 		expect(await publishedActivityIds()).toEqual([...PUBLISHABLE_IDS, ...PUBLISHABLE_IDS].sort());
+	}, 120_000);
+
+	test('RCX-065: an unpublish whose media markers are NOT withdrawn → the RUN reports it AND ledgers durable pending debt', async () => {
+		const pool = getTargetPool(SQL_DATABASE);
+		sqlTablesCreated.add(SQL_PRIMARY_TABLE);
+		await sql.unsafe(
+			`DELETE FROM "${activityTable()}" WHERE section_tipo = 'dd1758'
+			   AND relation->'dd1763'->0->>'section_tipo' = $1`,
+			[ZZDIF_SECTION],
+		);
+		expect((await runSql()).state).toBe('completed');
+		await pool.unsafe(`INSERT INTO \`${SQL_PRIMARY_TABLE}\` (section_id, lang) VALUES (?, ?)`, [
+			ZZDIF_UNPUBLISHABLE_ID,
+			'lg-spa',
+		]);
+		// The fault: the marker store refuses the WITHDRAWAL only (publishing still marks).
+		const original = mediaIndex.applyTableState;
+		const refuse = spyOn(mediaIndex, 'applyTableState').mockImplementation(
+			async (database, table, sectionTipo, published, unpublished) => {
+				if (unpublished.length > 0) throw new Error('injected: marker store refused');
+				return original(database, table, sectionTipo, published, unpublished);
+			},
+		);
+		let run: DiffusionJobRow;
+		try {
+			run = await runSql();
+		} finally {
+			refuse.mockRestore();
+		}
+		// the rows left the table (the DELETE ran) …
+		expect(await tableIds()).toEqual(PUBLISHABLE_IDS);
+		// … but the run does not call it done: an error line names the debt …
+		const errors = (run.result?.errors ?? []) as string[];
+		expect(errors.some((line) => String(line).includes('ledgered pending'))).toBe(true);
+		// … and exactly one dd1758 unpublish_pending row is owed for the record.
+		const owed = (await sql.unsafe(
+			`SELECT count(*)::int AS n FROM "${activityTable()}"
+			 WHERE section_tipo = 'dd1758'
+			   AND relation->'dd1763'->0->>'section_tipo' = $1
+			   AND (relation->'dd1763'->0->>'section_id')::int = $2
+			   AND (relation->'dd1767'->0->>'diffusion_action')::int = $3`,
+			[ZZDIF_SECTION, ZZDIF_UNPUBLISHABLE_ID, DIFFUSION_ACTION.unpublishPending],
+		)) as { n: number }[];
+		expect(owed[0]?.n).toBe(1);
 	}, 120_000);
 });
 
