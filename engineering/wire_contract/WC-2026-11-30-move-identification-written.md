@@ -28,3 +28,25 @@
   reference + stamps + TM, re-run finds, duplicate hook skips, dry run writes nothing,
   refusals); `transform_locators_native` (dispatch + validation on a dry run).
 - **Fixtures:** none.
+- **Addendum 2026-11-30 (W9 review2 S2-1/S2-5/S3-7/S3-16/S3-17 of 7503f78fbb^..ccb3ebb87b):**
+  - the reference is FOUND by the hook's `value` in the MODEL's own value fields (a stored item
+    carrying every field of one of the value's items, same text: `value` of a text, `iri` of a
+    component_iri, `section_tipo`+`section_id` of a locator) — no longer by `e->>'value' = q`,
+    which never matched an iri or a locator and minted a duplicate on every run. `q` stays the
+    definition's label and the run cache key.
+  - a literal item is built in the model's shape: an object item (`{"iri": …}`) passes through
+    with its `id`/`lang`, a scalar is `{value}`. An item holding none of the model's value
+    fields (or a relation value that is not a locator block) is a malformed hook (error line on
+    a dry run, `update.refused` `move_identification_invalid` on an execute) — the shipped
+    denomination_numisdata33_to_object1.json iri hooks now execute.
+  - a value none of whose languages is installed: a non-translatable model (component_iri)
+    writes the first one as its `lg-nolan` base (delta `insert`, detail `<lang> is not
+    installed: written as the language-neutral base (lg-nolan)`); a translatable one is
+    `update.refused` (`coordinates.rule: move_identification_no_language`) — never an empty
+    reference. A skipped language beside a written one stays an error line.
+  - a move that landed NO record creates no reference: one `link_portal` delta, detail
+    `no record moved — no reference created, nothing stamped` (dry run and execute).
+  - Gates: `transform_move_identification_native` (iri found across two runs, relation found
+    across two runs, neutral base / refusal, malformed shape, nothing moved, and the hook run
+    inside `withMaintenanceTransaction` — a failed stamp leaves OLD, NEW, REF and the TM as
+    they were; the committing control lands).
