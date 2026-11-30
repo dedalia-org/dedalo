@@ -17,5 +17,6 @@ Two runs started at the same moment, on a file left by a run that was killed, ar
 a run counts as using the file only once the file holds its folders.
 A run that starts while another is ending now waits for that run to finish removing the file, instead
 of being refused and leaving the file behind on the server.
-A run that has to wait for another one now says so, and waits a bounded time: if the other run's
-fapolicyd restart never ends, the run stops and names the cause instead of hanging silently.
+A run that has to wait for another one now says so, and waits a bounded time for each run ahead of
+it: if one run's fapolicyd restart never ends, the waiting run stops and names that run instead of
+hanging silently. Ctrl-C now stops a run at once while fapolicyd restarts.

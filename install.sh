@@ -112,11 +112,22 @@ FAPOLICYD_HELD=
 FAPOLICYD_HOLD_LOCK=/run/dedalo-installer-fapolicyd.lock
 # fapolicyd's restart, which a run makes while it holds descriptor 8 (review5 #2), is bounded: 300 s
 # is above systemd's default stop + start timeouts (90 s each) and a restart behind a queued job,
-# so a restart systemd still runs is not cut short — past it the run stops and says so.
+# so a restart systemd still runs is not cut short — past it the run stops and says so. Run under
+# `timeout --foreground` (review6 #5): plain `timeout` puts systemctl in a process group of its own,
+# where the terminal's Ctrl-C never reaches it, and the run sat out the whole limit.
 FAPOLICYD_RESTART_LIMIT=300
-# A run waits for descriptor 8 at most this long, and says it waits: the holder's restart limit plus
-# the seconds its compare-and-write takes, so a holder still within its own bounds is outwaited.
-FAPOLICYD_LOCK_WAIT=330
+# A run waits for descriptor 8 at most this long FOR EACH run that holds it in turn (the clock
+# restarts when the holder changes: fapolicyd_take_wlock), and says it waits. One holder keeps it
+# at most two restarts — its gate's, and, when that one fails, its withdrawal's under the same
+# hold (review6 #4) — plus the seconds its compare-and-write takes. Derived, so the two cannot drift
+# (gate: the shipped values in install_bootstrap_fapolicyd.test.ts).
+FAPOLICYD_LOCK_WAIT=$((2 * FAPOLICYD_RESTART_LIMIT + 30))
+# Set while this run holds descriptor 8 (fapolicyd_take_wlock): a withdrawal that runs then — the
+# gate died under it — withdraws under that SAME hold, never re-opening the descriptor (which
+# would drop the lock and let a queued run in between: review6 #4).
+FAPOLICYD_WLOCK_HELD=
+# This run's turns on descriptor 8 (its holder mark is <pid>.<turn>).
+FAPOLICYD_WLOCK_TURN=0
 # This run's own temporary file while it writes the rule file (never another run's).
 FAPOLICYD_TMP=
 
@@ -624,10 +635,8 @@ fapolicyd_gate() {
 	_wlock=$FAPOLICYD_HOLD_LOCK.write
 	(: >>"$_wlock") 2>/dev/null || die "cannot open $_wlock"
 	exec 8>>"$_wlock"
-	if ! flock -x -n 8; then
-		say "fapolicyd: waiting for another run of this installer — it is changing $FAPOLICYD_RULES_DIR/${FAPOLICYD_RULES_PREFIX}installer.rules and having fapolicyd read it (at most ${FAPOLICYD_LOCK_WAIT} s)…"
-		flock -x -w "$FAPOLICYD_LOCK_WAIT" 8 || die "fapolicyd: another run of this installer held $_wlock for ${FAPOLICYD_LOCK_WAIT} s — it is changing the rule file or restarting fapolicyd, which did not end. See it: systemctl status fapolicyd; then run this again"
-	fi
+	fapolicyd_take_wlock "$_wlock" "fapolicyd: waiting for another run of this installer — it is changing $FAPOLICYD_RULES_DIR/${FAPOLICYD_RULES_PREFIX}installer.rules and having fapolicyd read it" ||
+		die "fapolicyd: another run of this installer$FAPOLICYD_WLOCK_HOLDER held $_wlock for ${FAPOLICYD_LOCK_WAIT} s — it is changing the rule file or restarting fapolicyd, which did not end. See it: systemctl status fapolicyd; then run this again"
 	_file=$FAPOLICYD_RULES_DIR/${FAPOLICYD_RULES_PREFIX}installer.rules
 	if [ -e "$_file" ] && [ "$(head -n 1 "$_file")" = '# dedalo-fapolicyd-rules: installer' ] && [ "$(cat "$_file")" != "$_text" ]; then
 		# Exclusive WITHOUT waiting = no run holds the text that is in the file. (Every holder of
@@ -642,12 +651,46 @@ fapolicyd_gate() {
 	flock -s -n 7 || die "cannot take a shared lock on $FAPOLICYD_HOLD_LOCK"
 	# fapolicyd reads the file BEFORE descriptor 8 is given up (review4 #3): a run that finds this
 	# text already in place writes nothing and restarts nothing, so it may go on only once fapolicyd
-	# has read it — whoever holds descriptor 8 changes the file AND has fapolicyd read it.
+	# has read it — whoever holds descriptor 8 changes the file AND has fapolicyd read it. A restart
+	# that fails or runs out dies UNDER descriptor 8: the withdrawal (EXIT trap) removes the file
+	# fapolicyd never read under that same hold, so no queued run takes it as read (review6 #4).
 	if [ -n "$_wrote" ]; then
 		say "fapolicyd is running: wrote $FAPOLICYD_RULES_DIR/${FAPOLICYD_RULES_PREFIX}installer.rules (Bun under $2 may run and open the release — by directory, no trust entry) and restarted fapolicyd to read it. It is for this installer only: it is removed when the last run of it ends"
-		timeout "$FAPOLICYD_RESTART_LIMIT" systemctl try-restart fapolicyd || die "fapolicyd did not restart (within ${FAPOLICYD_RESTART_LIMIT} s) with $FAPOLICYD_RULES_DIR/${FAPOLICYD_RULES_PREFIX}installer.rules — read why: systemctl status fapolicyd; fagenrules --check"
+		timeout --foreground "$FAPOLICYD_RESTART_LIMIT" systemctl try-restart fapolicyd || die "fapolicyd did not restart (within ${FAPOLICYD_RESTART_LIMIT} s) with $FAPOLICYD_RULES_DIR/${FAPOLICYD_RULES_PREFIX}installer.rules — read why: systemctl status fapolicyd; fagenrules --check"
 	fi
+	fapolicyd_unmark "$_wlock"
 	exec 8>&-
+}
+
+# fapolicyd_take_wlock <lock file> <waiting line>: takes descriptor 8 (opened on <lock file> by the
+# caller) exclusively — at once, or after saying <waiting line>. The wait is bounded PER HOLDER:
+# each holder marks the file with <pid>.<turn> as it takes its turn, and a wait that ran out while
+# the mark changed starts again (a queue of runs, each within its bounds, is outwaited: review6
+# #7). Returns 1 when ONE holder kept it past FAPOLICYD_LOCK_WAIT; FAPOLICYD_WLOCK_HOLDER is then
+# " (pid <its pid>)", or empty for a holder that left no mark.
+fapolicyd_take_wlock() {
+	if ! flock -x -n 8 2>/dev/null; then
+		say "$2 (at most ${FAPOLICYD_LOCK_WAIT} s for each run ahead of this one)…"
+		while :; do
+			_mark=$(cat "$1" 2>/dev/null)
+			flock -x -w "$FAPOLICYD_LOCK_WAIT" 8 2>/dev/null && break
+			_now=$(cat "$1" 2>/dev/null)
+			if [ "$_now" = "$_mark" ]; then
+				FAPOLICYD_WLOCK_HOLDER=${_now:+ (pid ${_now%%.*})}
+				return 1
+			fi
+		done
+	fi
+	FAPOLICYD_WLOCK_HELD=1
+	FAPOLICYD_WLOCK_TURN=$((FAPOLICYD_WLOCK_TURN + 1))
+	printf '%s.%s\n' "$$" "$FAPOLICYD_WLOCK_TURN" >"$1" 2>/dev/null || true
+}
+
+# fapolicyd_unmark <lock file>: the holder's mark is taken off as its turn ends (the caller then
+# closes descriptor 8) — a run waiting then never names a run that no longer holds it.
+fapolicyd_unmark() {
+	FAPOLICYD_WLOCK_HELD=
+	: >"$1" 2>/dev/null || true
 }
 
 # fapolicyd_withdraw: the bootstrap's rule file is for the bootstrap's own run (C8 S4 F8: it stayed
@@ -667,19 +710,20 @@ fapolicyd_withdraw() {
 	[ -e "$_held" ] || return 0
 	# Under the compare-and-write lock (descriptor 8, fapolicyd_gate): no run looks at the file, or
 	# takes its hold on it, while this one decides and removes.
+	# The gate died while holding it: withdraw under THAT hold — re-opening descriptor 8 would drop
+	# the lock and let a queued run take a file fapolicyd never read (review6 #4).
 	_wlock=$FAPOLICYD_HOLD_LOCK.write
-	if ! (: >>"$_wlock") 2>/dev/null; then
-		exec 7>&-
-		say "fapolicyd: left $_held in place — $_wlock cannot be opened. It is no longer needed once no run of this installer is running — as root: rm -f $_held && systemctl try-restart fapolicyd"
-		return 0
-	fi
-	exec 8>>"$_wlock"
-	if ! flock -x -n 8 2>/dev/null; then
-		say "fapolicyd: waiting for another run of this installer to finish with $_held (at most ${FAPOLICYD_LOCK_WAIT} s)…"
-		if ! flock -x -w "$FAPOLICYD_LOCK_WAIT" 8 2>/dev/null; then
+	if [ -z "$FAPOLICYD_WLOCK_HELD" ]; then
+		if ! (: >>"$_wlock") 2>/dev/null; then
+			exec 7>&-
+			say "fapolicyd: left $_held in place — $_wlock cannot be opened. It is no longer needed once no run of this installer is running — as root: rm -f $_held && systemctl try-restart fapolicyd"
+			return 0
+		fi
+		exec 8>>"$_wlock"
+		if ! fapolicyd_take_wlock "$_wlock" "fapolicyd: waiting for another run of this installer to finish with $_held"; then
 			exec 7>&-
 			exec 8>&-
-			say "fapolicyd: left $_held in place — another run of this installer held $_wlock for ${FAPOLICYD_LOCK_WAIT} s. It is no longer needed once no run of this installer is running — as root: rm -f $_held && systemctl try-restart fapolicyd"
+			say "fapolicyd: left $_held in place — another run of this installer$FAPOLICYD_WLOCK_HOLDER held $_wlock for ${FAPOLICYD_LOCK_WAIT} s. It is no longer needed once no run of this installer is running — as root: rm -f $_held && systemctl try-restart fapolicyd"
 			return 0
 		fi
 	fi
@@ -689,12 +733,14 @@ fapolicyd_withdraw() {
 	# together each see the other and both leave the file behind.
 	# Another run still relies on it (its shared hold): it is that run's to withdraw.
 	if ! flock -x -n 7 2>/dev/null; then
+		fapolicyd_unmark "$_wlock"
 		exec 7>&-
 		exec 8>&-
 		say "fapolicyd: left $_held in place — another run of this installer is still using it (the last one to end removes it)"
 		return 0
 	fi
 	if [ "$(head -n 1 "$_held" 2>/dev/null)" != '# dedalo-fapolicyd-rules: installer' ]; then
+		fapolicyd_unmark "$_wlock"
 		exec 7>&-
 		exec 8>&-
 		return 0
@@ -704,13 +750,16 @@ fapolicyd_withdraw() {
 	_removed=
 	_reread=
 	rm -f "$_held" 2>/dev/null && _removed=1
-	if [ -n "$_removed" ] && timeout "$FAPOLICYD_RESTART_LIMIT" systemctl try-restart fapolicyd 2>/dev/null; then _reread=1; fi
+	if [ -n "$_removed" ] && timeout --foreground "$FAPOLICYD_RESTART_LIMIT" systemctl try-restart fapolicyd 2>/dev/null; then _reread=1; fi
+	fapolicyd_unmark "$_wlock"
 	exec 7>&-
 	exec 8>&-
 	if [ -n "$_reread" ]; then
 		say "fapolicyd: removed $_held and restarted fapolicyd — that file only let this installer's own Bun run; an installed instance keeps its own rule file (${FAPOLICYD_RULES_PREFIX}instance-<instance>.rules)"
+	elif [ -n "$_removed" ]; then
+		say "fapolicyd: $_held is removed, but fapolicyd did not restart (within ${FAPOLICYD_RESTART_LIMIT} s) to read its rules again — it still allows what that file allowed until it does. As root: systemctl try-restart fapolicyd (systemctl status fapolicyd says why)"
 	else
-		say "fapolicyd: $_held could not be removed, or fapolicyd did not restart. It is no longer needed (it only let this installer's own Bun run) — as root: rm -f $_held && systemctl try-restart fapolicyd"
+		say "fapolicyd: $_held could not be removed. It is no longer needed (it only let this installer's own Bun run) — as root: rm -f $_held && systemctl try-restart fapolicyd"
 	fi
 	return 0
 }

@@ -75,7 +75,10 @@ function fakeSystemctl(active: boolean): { bin: string; log: string } {
  * stand-ins with the same semantics for the forms install.sh uses:
  *   - `flock [-s|-x] [-n|-w <s>] <fd>`: perl's flock(2) on the INHERITED descriptor, so the lock sits
  *     on the shell's open file description and outlives the stand-in, exactly as with util-linux;
- *   - `timeout <s> <cmd…>`: <cmd> killed (TERM, then KILL) after <s> seconds, status 124.
+ *   - `timeout [--foreground] <s> <cmd…>`: <cmd> killed (TERM, then KILL) after <s> seconds, status
+ *     124; without --foreground it leaves the caller's process group first, as coreutils' does (the
+ *     terminal's Ctrl-C then never reaches <cmd>: review6 #5);
+ *   - `flock -w <s>`: a BLOCKING flock(2) cut by an alarm, as util-linux (the kernel wakes a waiter).
  * Null when the host has both.
  */
 const FLOCK_DIR = (() => {
@@ -89,7 +92,7 @@ const FLOCK_DIR = (() => {
 		writeFileSync(
 			join(bin, 'flock'),
 			`#!/bin/sh
-exec perl -MFcntl=:flock -e 'my ($m,$n,$fd,$w)=(LOCK_EX,0,undef,undef); while (@ARGV) { my $a=shift @ARGV; if ($a eq "-s") {$m=LOCK_SH} elsif ($a eq "-x") {$m=LOCK_EX} elsif ($a eq "-n") {$n=LOCK_NB} elsif ($a eq "-w") {$w=shift @ARGV} elsif ($a =~ /^\\d+$/) {$fd=$a} else { die "flock stand-in: $a\\n" } } open(my $h, ">>&=", $fd) or die "fd $fd: $!\\n"; if (defined $w) { my $end=time+$w; while (1) { exit 0 if flock($h,$m|LOCK_NB); exit 1 if time>=$end; select(undef,undef,undef,0.05) } } flock($h, $m|$n) ? exit 0 : exit 1' -- "$@"
+exec perl -MFcntl=:flock -e 'my ($m,$n,$fd,$w)=(LOCK_EX,0,undef,undef); while (@ARGV) { my $a=shift @ARGV; if ($a eq "-s") {$m=LOCK_SH} elsif ($a eq "-x") {$m=LOCK_EX} elsif ($a eq "-n") {$n=LOCK_NB} elsif ($a eq "-w") {$w=shift @ARGV} elsif ($a =~ /^\\d+$/) {$fd=$a} else { die "flock stand-in: $a\\n" } } open(my $h, ">>&=", $fd) or die "fd $fd: $!\\n"; if (defined $w) { $SIG{ALRM}=sub { exit 1 }; alarm $w; flock($h,$m) ? exit 0 : exit 1 } flock($h, $m|$n) ? exit 0 : exit 1' -- "$@"
 `,
 		);
 		chmodSync(join(bin, 'flock'), 0o755);
@@ -98,7 +101,7 @@ exec perl -MFcntl=:flock -e 'my ($m,$n,$fd,$w)=(LOCK_EX,0,undef,undef); while (@
 		writeFileSync(
 			join(bin, 'timeout'),
 			`#!/bin/sh
-exec perl -e 'my $s=shift @ARGV; my $pid=fork; if (!$pid) { exec @ARGV or exit 127 } $SIG{ALRM}=sub { kill "TERM",$pid; sleep 1; kill "KILL",$pid; waitpid($pid,0); exit 124 }; alarm $s; waitpid($pid,0); exit(($? & 127) ? 128+($? & 127) : $? >> 8)' -- "$@"
+exec perl -e 'my $fg=0; while (@ARGV && $ARGV[0] =~ /^--/) { my $o=shift @ARGV; if ($o eq "--foreground") {$fg=1} else { die "timeout stand-in: $o\\n" } } my $s=shift @ARGV; setpgrp(0,0) unless $fg; my $pid=fork; if (!$pid) { exec @ARGV or exit 127 } $SIG{ALRM}=sub { kill "TERM",$pid; sleep 1; kill "KILL",$pid; waitpid($pid,0); exit 124 }; alarm $s; waitpid($pid,0); exit(($? & 127) ? 128+($? & 127) : $? >> 8)' -- "$@"
 `,
 		);
 		chmodSync(join(bin, 'timeout'), 0o755);
@@ -990,20 +993,26 @@ describe("the bootstrap's rule file is withdrawn by the run that held it", () =>
 		rmSync(at.file);
 	});
 
-	// Review5 #2: the write lock is held through fapolicyd's restart, which has no bound of its own. A
-	// run waiting for it says so, and waits FAPOLICYD_LOCK_WAIT at most; the holder's restart stops at
-	// FAPOLICYD_RESTART_LIMIT. The leg sets both small through the library-mode seam every leg here
-	// uses (install.sh's constants reassigned after sourcing, as FAPOLICYD_RULES_DIR / _HOLD_LOCK).
-	test('a restart that never returns: a second run says it waits, then stops with the named cause within its bound; the first stops at its restart limit', async () => {
+	// Review6 #3: the two bounds as SHIPPED (the legs below set them small through the library seam).
+	test('the shipped bounds: a restart outlasts systemd stop + start; a wait outlasts one holder (two restarts + its write)', () => {
+		const shipped = lib('printf "%s %s" "$FAPOLICYD_RESTART_LIMIT" "$FAPOLICYD_LOCK_WAIT"');
+		const [limit, wait] = shipped.stdout.split(' ').map(Number) as [number, number];
+		expect(limit).toBeGreaterThanOrEqual(180); // systemd's default 90 s stop + 90 s start
+		expect(wait).toBe(2 * limit + 30);
+	});
+
+	// Review5 #2 / review6 #6: a run waiting for the write lock says so and waits FAPOLICYD_LOCK_WAIT at
+	// most for ONE holder that does not let go — here A, held in its gate restart until the test lets it
+	// go, AFTER B ended: no wall-clock headroom between the two bounds. The leg sets the bound small
+	// through the library-mode seam every leg here uses (constants reassigned after sourcing).
+	test('a holder that does not let go: a second run says it waits, then stops with the named cause; its withdrawal too', async () => {
 		const at = setup();
 		const rig = lockRig();
-		rig.hang();
-		const a = await holdingRun(at, `FAPOLICYD_RESTART_LIMIT=4; ${at.gate}`, undefined, {
-			path: rig.path,
-		});
+		rig.arm();
+		const a = await holdingRun(at, at.gate, undefined, { path: rig.path });
 		const runs = [a];
 		try {
-			await waitFor(rig.isBlocked, "A's gate to be held in a restart that never returns");
+			await waitFor(rig.isBlocked, "A's gate to be held in its fapolicyd restart");
 			const b = await holdingRun(at, `FAPOLICYD_LOCK_WAIT=1; ${at.gate}`, a.hold, {
 				path: rig.path,
 			});
@@ -1013,22 +1022,168 @@ describe("the bootstrap's rule file is withdrawn by the run that held it", () =>
 			expect(told).toContain(
 				'fapolicyd: waiting for another run of this installer — it is changing',
 			);
-			expect(told).toContain(
-				`fapolicyd: another run of this installer held ${a.hold}.write for 1 s`,
-			);
+			const holder = `another run of this installer (pid ${a.first.pid}) held ${a.hold}.write for 1 s`;
+			expect(told).toContain(`fapolicyd: ${holder}`);
 			// B's own withdrawal (its EXIT trap) waited too, bounded: the file is A's, left, with the remedy.
-			expect(told).toContain(
-				`fapolicyd: left ${at.file} in place — another run of this installer held ${a.hold}.write for 1 s`,
-			);
+			expect(told).toContain(`fapolicyd: left ${at.file} in place — ${holder}`);
 			expect(told).toContain(`as root: rm -f ${at.file} && systemctl try-restart fapolicyd`);
 			expect(existsSync(at.file)).toBe(true);
+			rig.unblock();
+			expect(await firstLine(a.reader)).toBe('started\n');
+			expect(await a.end()).toBe(0);
+			expect(existsSync(at.file)).toBe(false);
+		} finally {
+			rig.unblock();
+			for (const run of runs) await run.end();
+		}
+	}, 20000);
+
+	// Review5 #2 / review6 #6: A's own restart bound, alone.
+	test("the gate's restart never returns: the run stops at its restart limit, and withdraws the file fapolicyd never read", async () => {
+		const at = setup();
+		const rig = lockRig();
+		rig.hang();
+		const a = await holdingRun(at, `FAPOLICYD_RESTART_LIMIT=2; ${at.gate}`, undefined, {
+			path: rig.path,
+		});
+		try {
+			await waitFor(rig.isBlocked, "A's gate to be held in a restart that never returns");
 			expect(await a.end()).toBe(3);
-			expect(await new Response(a.first.stderr).text()).toContain(
-				'fapolicyd did not restart (within 4 s)',
+			const said = await new Response(a.first.stderr).text();
+			expect(said).toContain('fapolicyd did not restart (within 2 s)');
+			expect(said).toContain(`fapolicyd: removed ${at.file} and restarted fapolicyd`);
+			expect(existsSync(at.file)).toBe(false);
+		} finally {
+			await a.end();
+		}
+	}, 20000);
+
+	// Review6 #1/#2: the withdrawal's restart is bounded too. Hung AFTER the gate's restart was done.
+	test("the withdrawal's restart never returns: the run ends within its restart limit, its status kept — the file removed, said not re-read", async () => {
+		const at = setup();
+		const rig = lockRig();
+		const a = await holdingRun(at, `FAPOLICYD_RESTART_LIMIT=2; ${at.gate}`, undefined, {
+			path: rig.path,
+		});
+		try {
+			expect(await firstLine(a.reader)).toBe('started\n');
+			rig.hang();
+			expect(await a.end()).toBe(0); // not killed by end()'s 5 s timer
+			expect(rig.isBlocked()).toBe(true); // it was the withdrawal's restart that hung
+			expect(rig.count(`${a.first.pid} restarted`)).toBe(1); // the gate's only: never re-read
+			expect(existsSync(at.file)).toBe(false);
+			const said = await new Response(a.first.stderr).text();
+			expect(said).toContain(
+				`fapolicyd: ${at.file} is removed, but fapolicyd did not restart (within 2 s) to read its rules again`,
 			);
-			expect(existsSync(at.file)).toBe(false); // A's withdrawal: its restart is not the hung one
+			expect(said).toContain('As root: systemctl try-restart fapolicyd');
+			expect(said).not.toContain('fapolicyd: removed');
+		} finally {
+			await a.end();
+		}
+	}, 20000);
+
+	// Review6 #4: the gate's restart ran out with the file written; dying, the run withdrew it after
+	// RE-OPENING descriptor 8 — the lock dropped, and a queued run with the same text took the file as
+	// read (no write, no restart) though fapolicyd never read it. Withdrawn under the SAME hold now.
+	test('a restart that ran out: the file fapolicyd never read is withdrawn under the same hold — a queued run writes and restarts itself', async () => {
+		const at = setup();
+		const rig = lockRig();
+		rig.hang();
+		const a = await holdingRun(at, `FAPOLICYD_RESTART_LIMIT=2; ${at.gate}`, undefined, {
+			path: rig.path,
+		});
+		const runs = [a];
+		try {
+			await waitFor(rig.isBlocked, "A's gate to be held in a restart that never returns");
+			const b = await holdingRun(at, at.gate, a.hold, { path: rig.path });
+			runs.push(b);
+			await waitFor(
+				() => rig.count(rig.queued(b.first.pid)) === 1,
+				'B to queue for the write lock',
+			);
+			expect(await a.end()).toBe(3);
+			expect(await firstLine(b.reader)).toBe('started\n');
+			expect(rig.count(`${b.first.pid} restarted`)).toBe(1); // B had fapolicyd read its own write
+			expect(rig.at(rig.gotWrite(b.first.pid))).toBeGreaterThan(
+				rig.last(`${a.first.pid} restarted`),
+			);
+			expect(await b.end()).toBe(0);
+			expect(existsSync(at.file)).toBe(false);
 		} finally {
 			for (const run of runs) await run.end();
+		}
+	}, 20000);
+
+	// Review6 #5: Ctrl-C reaches a restart that hangs (`timeout --foreground`): the run ends 130 at
+	// once, and withdraws — never after the whole restart limit.
+	test('Ctrl-C while fapolicyd restarts: the run ends 130 at once and withdraws the file', async () => {
+		const at = setup();
+		const rig = lockRig();
+		rig.hang();
+		const a = await holdingRun(at, `FAPOLICYD_RESTART_LIMIT=30; ${at.gate}`, undefined, {
+			path: rig.path,
+		});
+		try {
+			await waitFor(rig.isBlocked, "A's gate to be held in a restart that never returns");
+			process.kill(-a.first.pid, 'SIGINT'); // the terminal's Ctrl-C: the foreground process group
+			expect(await a.end()).toBe(130); // killed by end()'s 5 s timer it would not be 130
+			expect(existsSync(at.file)).toBe(false);
+		} finally {
+			await a.end();
+		}
+	}, 20000);
+
+	// Review6 #7: the wait is bounded PER HOLDER. Two healthy holders in turn (the holder mark changes
+	// while the lock stays held) outlast one bound: the waiting run waits again, and goes on.
+	test('runs holding the write lock in turn are outwaited: the bound is per holder, not for the whole queue', async () => {
+		const at = setup();
+		const rig = lockRig();
+		const hold = join(scratch, `shared_${serial++}.lock`);
+		const turn = join(scratch, `turn_${serial++}`);
+		const release = join(scratch, `release_${serial++}`);
+		const env = {
+			PATH: FLOCK_DIR === null ? '/usr/bin:/bin' : `${FLOCK_DIR}:/usr/bin:/bin`,
+			HOME: scratch,
+		};
+		// X: holds the lock as one run (mark 1.1), then as the next one in turn (2.1) when told to.
+		const x = Bun.spawn(
+			[
+				'sh',
+				'-c',
+				`exec 8>>"$1"; flock -x 8 && printf '1.1\\n' > "$1" && echo locked; n=0; while [ ! -e "$2" ] && [ $n -lt 600 ]; do sleep 0.05; n=$((n+1)); done; printf '2.1\\n' > "$1"; n=0; while [ ! -e "$3" ] && [ $n -lt 600 ]; do sleep 0.05; n=$((n+1)); done`,
+				'x',
+				`${hold}.write`,
+				turn,
+				release,
+			],
+			{ cwd: scratch, env, stdout: 'pipe', stderr: 'pipe', detached: true },
+		);
+		const c = await holdingRun(at, `FAPOLICYD_LOCK_WAIT=2; ${at.gate}`, hold, { path: rig.path });
+		try {
+			expect(await firstLine(x.stdout.getReader())).toBe('locked\n');
+			await waitFor(
+				() => rig.count(rig.queued(c.first.pid)) === 1,
+				'C to queue for the write lock',
+			);
+			writeFileSync(turn, ''); // the next run takes its turn: the holder changes
+			await waitFor(
+				() => rig.count(rig.queued(c.first.pid)) === 2 || c.first.exitCode !== null,
+				"C's first bound to run out (and C to wait again)",
+			);
+			expect(c.first.exitCode).toBeNull();
+			writeFileSync(release, '');
+			expect(await firstLine(c.reader)).toBe('started\n');
+			expect(await c.end()).toBe(0);
+			expect(await new Response(c.first.stderr).text()).not.toContain('held');
+		} finally {
+			if (!existsSync(turn)) writeFileSync(turn, '');
+			if (!existsSync(release)) writeFileSync(release, '');
+			const timer = setTimeout(() => killGroup(x.pid), 5000);
+			await x.exited;
+			clearTimeout(timer);
+			killGroup(x.pid);
+			await c.end();
 		}
 	}, 20000);
 
@@ -1075,8 +1230,8 @@ describe("the bootstrap's rule file is withdrawn by the run that held it", () =>
 			`${bin}:/usr/bin:/bin`,
 		);
 		expect(run.code).toBe(0);
-		expect(run.stderr).toContain('did not restart');
-		expect(run.stderr).toContain('systemctl try-restart fapolicyd');
+		expect(run.stderr).toContain('is removed, but fapolicyd did not restart');
+		expect(run.stderr).toContain('As root: systemctl try-restart fapolicyd');
 		expect(run.stderr).not.toContain('fapolicyd: removed');
 	});
 
@@ -1095,8 +1250,9 @@ describe("the bootstrap's rule file is withdrawn by the run that held it", () =>
 			'\texec 8>&-',
 			// fapolicyd_withdraw decides and removes under the same compare-and-write lock (review3 #4),
 			// and gives descriptor 7 up before descriptor 8 on every way out (review4 #3).
-			'\t\texec 7>&-',
-			'\texec 8>>"$_wlock"',
+			// Under a hold the gate left (it died under it), no re-open (review6 #4).
+			'\t\t\texec 7>&-',
+			'\t\texec 8>>"$_wlock"',
 			'\t\t\texec 7>&-', // the write lock not had within FAPOLICYD_LOCK_WAIT (review5 #2)
 			'\t\t\texec 8>&-',
 			'\t\texec 7>&-',
