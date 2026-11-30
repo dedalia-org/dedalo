@@ -45,7 +45,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import {
 	DEFAULTS,
 	type DraftDeclaration,
@@ -1094,14 +1094,18 @@ export const AGENT_IN_TREE_CACHE = 'node_modules/.cache';
  * Step 2's shell line (run by `sh -c` as the account that runs Dédalo): drop `node_modules`
  * WHOLE (a stale in-tree cache, and development packages a `--production` install over a
  * development one does not remove — init refuses both), install with the cache in a fresh
- * `mktemp -d` directory (BUN_INSTALL_CACHE_DIR), then remove that directory whatever the
- * install answered, and exit with the install's status.
+ * `mktemp -d` directory (BUN_INSTALL_CACHE_DIR) BESIDE the release tree, in its parent — on a
+ * production work system the install folder, which its fapolicyd rules name: a /tmp cache was
+ * EPERM on every package copy under fapolicyd (C6 campaign, S4) — else (a parent the account
+ * cannot write) a /tmp one; never inside the tree (an interrupted install would leave Bun's
+ * absolute cache links in it). Then remove that directory whatever the install answered, and
+ * exit with the install's status.
  */
 export function agentDepsInstallCommand(source: InstallSource): string {
 	const agentDir = `${source.root}/publication/host_agent`;
 	const args = V2_DEPS_INSTALL_ARGS.map(shellWord).join(' ');
 	return (
-		`cd ${shellWord(agentDir)} && rm -rf node_modules && c=$(mktemp -d) || exit 1; ` +
+		`cd ${shellWord(agentDir)} && rm -rf node_modules && c=$(mktemp -d ${shellWord(`${dirname(source.root)}/.bun-install-cache.XXXXXX`)} 2>/dev/null || mktemp -d) || exit 1; ` +
 		`BUN_INSTALL_CACHE_DIR="$c" ${shellWord(source.bun)} ${args}; s=$?; rm -rf "$c"; exit $s`
 	);
 }

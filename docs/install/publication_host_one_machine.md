@@ -37,7 +37,7 @@ block then adds that step, run as the account that runs Dédalo:
 
 ```bash
 # publication host (= the work host), as root — only when the block shows this step
-su -s /bin/sh dedalo -c 'cd /opt/dedalo/master_dedalo/publication/host_agent && rm -rf node_modules && c=$(mktemp -d) || exit 1; BUN_INSTALL_CACHE_DIR="$c" /opt/dedalo/.bun/bin/bun install --frozen-lockfile --production --linker hoisted --ignore-scripts; s=$?; rm -rf "$c"; exit $s'
+su -s /bin/sh dedalo -c 'cd /opt/dedalo/master_dedalo/publication/host_agent && rm -rf node_modules && c=$(mktemp -d /opt/dedalo/.bun-install-cache.XXXXXX 2>/dev/null || mktemp -d) || exit 1; BUN_INSTALL_CACHE_DIR="$c" /opt/dedalo/.bun/bin/bun install --frozen-lockfile --production --linker hoisted --ignore-scripts; s=$?; rm -rf "$c"; exit $s'
 ```
 
 The step deletes `node_modules/` first and installs it from scratch. Bun's download cache goes

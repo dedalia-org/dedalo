@@ -670,7 +670,7 @@ describe('the one-machine install: ONE block, run here as root (§1.1)', () => {
 		);
 		// the kit builder's own arguments, the pinned Bun named outright, the cache OUTSIDE the tree
 		expect(agentDepsInstallCommand(SOURCE)).toBe(
-			'cd /opt/dedalo/master_dedalo/publication/host_agent && rm -rf node_modules && c=$(mktemp -d) || exit 1; ' +
+			'cd /opt/dedalo/master_dedalo/publication/host_agent && rm -rf node_modules && c=$(mktemp -d /opt/dedalo/.bun-install-cache.XXXXXX 2>/dev/null || mktemp -d) || exit 1; ' +
 				'BUN_INSTALL_CACHE_DIR="$c" /opt/dedalo/.bun/bin/bun install --frozen-lockfile --production --linker hoisted --ignore-scripts; s=$?; rm -rf "$c"; exit $s',
 		);
 		expect(su).toBeLessThan(sh); // before install.sh stages the source
@@ -765,6 +765,9 @@ describe('the one-machine install: ONE block, run here as root (§1.1)', () => {
 			expect(args).toBe(V2_DEPS_INSTALL_ARGS.join(' '));
 			expect(cache?.startsWith(`${realpathSync(agent)}/`)).toBe(false); // never inside the tree
 			expect(cache?.startsWith(`${realpathSync(root)}/`)).toBe(false);
+			// BESIDE the tree, in its parent (a production work system's install folder, which its
+			// fapolicyd rules name — a /tmp cache was EPERM on every package copy: C6 S4)
+			expect(realpathSync(dirname(cache as string))).toBe(realpathSync(dirname(root)));
 			expect(existsSync(cache as string)).toBe(false); // removed, success or failure
 			expect(existsSync(join(agent, 'node_modules'))).toBe(false); // dropped whole: no stale cache, no dev packages
 		}
