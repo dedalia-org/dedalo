@@ -10,15 +10,19 @@
  * database gives that account — never the work system's account, and usually in none of its groups.
  *
  * HOW IT IS JUDGED, per level, top down:
- *   1. the permission bits, for that identity (owner / group / others) — exact for an account
- *      that does not exist yet (nothing can name it in an ACL);
- *   2. where the bits say no and the account exists, the kernel is asked: the exec door
- *      `accessAs` runs `test` AS that identity (an ACL the operator added is seen; init never
- *      keeps asking for something already granted).
- * The first level the agent cannot pass is the finding; levels below it cannot be judged.
- * A level whose bits say no and where the kernel COULD NOT BE ASKED (the door takes no such
- * path: a space, an accent — or the question itself failed) is not a refusal and never an
- * abort: it is reported as `unjudged`, with why, and judging stops there (review 2c8d3d9bb9 F3).
+ *   1. the account exists: the KERNEL is asked at every level — the exec door `accessAs` does
+ *      the lookup (and the read) AS that identity. Its answer is the verdict, whatever the
+ *      permission bits a reader would see: an access list the operator added counts (granted),
+ *      and so does a named entry that closes what the bits open (C9 campaign 2026-11-30: the
+ *      verdict is the kernel's, never a mode-bit reading);
+ *   2. the account does not exist yet: the permission bits, for that identity (owner / group /
+ *      others) — exact (nothing can name it in an access list yet).
+ * The first level the agent cannot pass is the finding; levels below it cannot be judged (the
+ * kernel cannot be asked past a directory it cannot enter: their bits decide what to grant).
+ * A level where the kernel COULD NOT BE ASKED (the door takes no such path: a space, an accent —
+ * or the question itself failed) falls back to its bits; where they say no it is not a refusal and
+ * never an abort: it is reported as `unjudged`, with why, and judging stops there (review
+ * 2c8d3d9bb9 F3).
  *
  * THE FIX IT NAMES: an ACL entry for the agent's account on exactly those directories (the
  * narrowest grant: search on the directories above, read on the root and its marker
@@ -147,17 +151,12 @@ export function judgeMediaAccess(
 	for (const level of levels) {
 		const facts = ports.lstat(level.path);
 		if (facts === null) continue;
-		if (modeAllows(facts, who, level.need)) continue;
-		let unaskable: string | null = null;
-		if (ports.asAgent !== null) {
-			const answer = ports.asAgent(level);
-			if (answer === true) {
-				judgedBy = 'kernel';
-				continue;
-			}
-			if (answer === false) judgedBy = 'kernel';
-			else unaskable = answer.unaskable;
-		}
+		const answer: AgentAnswer | null = ports.asAgent === null ? null : ports.asAgent(level);
+		if (typeof answer === 'boolean') judgedBy = 'kernel';
+		if (answer === true) continue;
+		const unaskable = answer !== null && typeof answer === 'object' ? answer.unaskable : null;
+		// No kernel answer (no account yet, or not askable here): the bits decide this level.
+		if (typeof answer !== 'boolean' && modeAllows(facts, who, level.need)) continue;
 		const below = levels.slice(levels.indexOf(level) + 1).filter((row) => {
 			const found = ports.lstat(row.path);
 			return found !== null && !modeAllows(found, who, row.need);

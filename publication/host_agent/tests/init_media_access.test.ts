@@ -4,10 +4,11 @@
  * mode 0750; the agent could not stat it, init said nothing, the panel said "BLOCKED absent".
  */
 import { describe, expect, test } from 'bun:test';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
-import { accessAsArgv } from '../src/exec';
+import type { SyncSpawnOptions } from '../src/exec';
+import { ACCESS_LIST, accessAsArgv, initExec, provisionSpawner } from '../src/exec';
 import type { AccessLevel, MediaAccess } from '../src/provision/init/media_access';
 import {
 	aclCommands,
@@ -36,6 +37,13 @@ function tree(home = 0o750): Map<string, PathFacts> {
 }
 /** The agent: its own uid 902, in the socket group 984 and the host group 985 — never in 1000. */
 const AGENT = { uid: 902, gids: [984, 985] };
+/** The kernel, as far as the bits go: what a host without any access list answers for `who`. */
+const kernelOf =
+	(paths: Map<string, PathFacts>, who: { uid: number | null; gids: readonly number[] }, granted: readonly string[] = []) =>
+	(level: AccessLevel): boolean => {
+		const facts = paths.get(level.path);
+		return granted.includes(level.path) || (facts !== undefined && modeAllows(facts, who, level.need));
+	};
 
 describe('media_access: what the agent needs of each directory', () => {
 	test('the levels: search on every directory above the root, list on the root and the marker directories that exist', () => {
@@ -106,14 +114,15 @@ describe('media_access: what the agent needs of each directory', () => {
 				lstat: (path) => paths.get(path) ?? null,
 				asAgent: (level) => {
 					asked.push(`${level.need} ${level.path}`);
-					return false;
+					return kernelOf(paths, { uid: 33, gids: [33] })(level);
 				},
 			},
 			'search',
 		);
 		expect([...new Set(access.levels.map((level) => level.need))]).toEqual(['search']);
 		expect(access.blocked).toMatchObject({ path: '/home/dedalo', need: 'search' });
-		expect(asked).toEqual(['search /home/dedalo']);
+		// The kernel is asked at every level down to the one it refuses — never past it.
+		expect(asked).toEqual(['search /home', 'search /home/dedalo']);
 		// One line, x only: no `rx` line is ever printed for the web server.
 		expect(aclCommands(access, 'www-data').every((line) => line.startsWith('setfacl -m u:www-data:x '))).toBe(true);
 		expect(aclCommands(access, 'www-data')).toHaveLength(1);
@@ -130,13 +139,13 @@ describe('media_access: what the agent needs of each directory', () => {
 		});
 		expect(granted.blocked).toBeNull();
 		expect(granted.judgedBy).toBe('kernel');
-		// Asked only where the bits said no: the home, and the 0750 pub directory.
-		expect(asked.map((level) => level.path)).toEqual(['/home/dedalo', `${ROOT}/.publication/pub`]);
+		// The kernel is asked at EVERY level (C9: the verdict is the kernel's, never the bits').
+		expect(asked.map((level) => level.path)).toEqual([...tree().keys()]);
 		expect(aclCommands(granted, 'site_agent')).toEqual([]);
 		// The kernel says no at the marker directory: that is the finding, and only it is named.
 		const partly = judgeMediaAccess(ROOT, AGENT, {
 			lstat: (path) => paths.get(path) ?? null,
-			asAgent: (level) => level.path === '/home/dedalo',
+			asAgent: kernelOf(paths, AGENT, ['/home/dedalo']),
 		});
 		expect(partly.blocked?.path).toBe(`${ROOT}/.publication/pub`);
 		expect(aclCommands(partly, 'site_agent')).toEqual([
@@ -144,7 +153,18 @@ describe('media_access: what the agent needs of each directory', () => {
 		]);
 	});
 
-	test('everything open by its bits: right, the kernel never asked; a root that does not exist: nothing judged', () => {
+	test('C9: the bits open a level and the KERNEL refuses it (an access list entry that closes it): the kernel decides — blocked there', () => {
+		const paths = tree(0o755);
+		paths.set(`${ROOT}/.publication/pub`, dir(1000, 1000, 0o755));
+		const closedByAcl = `${ROOT}/.publication`;
+		const access = judgeMediaAccess(ROOT, AGENT, {
+			lstat: (path) => paths.get(path) ?? null,
+			asAgent: (level) => level.path !== closedByAcl,
+		});
+		expect([access.blocked?.path, access.judgedBy]).toEqual([closedByAcl, 'kernel']);
+	});
+
+	test('everything open by its bits: right — by the bits only for an account that does not exist yet; a root that does not exist: nothing judged', () => {
 		const paths = tree(0o755);
 		paths.set(`${ROOT}/.publication/pub`, dir(1000, 1000, 0o755));
 		let asked = 0;
@@ -152,13 +172,113 @@ describe('media_access: what the agent needs of each directory', () => {
 			lstat: (path: string) => paths.get(path) ?? null,
 			asAgent: () => (asked++, true),
 		};
-		expect(judgeMediaAccess(ROOT, AGENT, ports)).toMatchObject({ blocked: null, judgedBy: 'mode' });
-		expect(asked).toBe(0);
+		expect(judgeMediaAccess(ROOT, AGENT, ports)).toMatchObject({ blocked: null, judgedBy: 'kernel' });
+		expect(asked).toBe(paths.size);
+		expect(judgeMediaAccess(ROOT, { uid: null, gids: [] }, { ...ports, asAgent: null })).toMatchObject({ blocked: null, judgedBy: 'mode' });
 		expect(judgeMediaAccess('/mnt/missing', AGENT, ports)).toMatchObject({
 			levels: [],
 			blocked: null,
 		});
 	});
+});
+
+/*
+ * C9 campaign 2026-11-30 (S2 F1, every OS): after init's own setfacl lines ran, every re-run still
+ * said the agent "cannot list" the media directory. Root cause, reproduced on Debian 13: init runs
+ * from its stage (root's, 0700); the list probe is GNU find, which opens the directory it STARTS
+ * in to return to it — as the agent it printed the entry, then "Failed to restore initial working
+ * directory: Permission denied" and exit 1. The kernel had allowed the read; the door said no. The
+ * door now starts its child in `/` (exec.ts ACCESS_CWD), whatever directory init runs from.
+ */
+describe('C9 S2 F1: the access door answers what the kernel allows, wherever init runs from', () => {
+	const request = { user: 'nobody', group: 'nogroup', groups: [], path: '/', need: 'list' as const };
+	/** GNU find (Linux): the find whose exit code depends on the directory it starts in. */
+	const gnuFind = (() => {
+		try {
+			return Bun.spawnSync([ACCESS_LIST, '--version'], { stdout: 'pipe', stderr: 'ignore' }).stdout.toString().includes('GNU findutils');
+		} catch {
+			return false;
+		}
+	})();
+	const asRoot = process.getuid?.() === 0;
+
+	/** Runs `fn` with THIS process sitting in a directory no account but root may enter (init's stage, 0700) — or, not root, one it cannot enter itself. */
+	function fromAClosedDirectory<T>(fn: (closed: string) => T): T {
+		const closed = mkdtempSync(join(tmpdir(), 'dd_stage_'));
+		const before = process.cwd();
+		process.chdir(closed);
+		chmodSync(closed, asRoot ? 0o700 : 0o000);
+		try {
+			return fn(closed);
+		} finally {
+			process.chdir(before);
+			chmodSync(closed, 0o700);
+			rmSync(closed, { recursive: true, force: true });
+		}
+	}
+
+	test('the door starts its child in a directory EVERY account may enter (root-owned, others may search it) — never the one init runs from', () => {
+		const seen: SyncSpawnOptions[] = [];
+		const exec = initExec({ run: (_argv, options) => (seen.push(options), { code: 0, stdout: '', stderr: '' }) });
+		exec.accessAs({ ...request, path: '/srv' });
+		exec.accessAs({ ...request, path: '/srv', need: 'search' });
+		expect(seen).toHaveLength(2);
+		for (const options of seen) {
+			expect(options.cwd).toBeDefined();
+			const where = lstatSync(options.cwd as string);
+			expect([where.isDirectory(), where.uid, (where.mode & 0o001) !== 0]).toEqual([true, 0, true]);
+		}
+	});
+
+	// Linux only (GNU find): BSD find does not reopen where it started. Not root: the child is this account itself.
+	test.skipIf(!gnuFind || asRoot)(
+		'reproduced: from a directory the account cannot enter, the list probe of an OPEN directory says no — through the door it says yes (GNU find, not root)',
+		() => {
+			const open = mkdtempSync(join(tmpdir(), 'dd_open_'));
+			writeFileSync(join(open, 'entry'), '');
+			try {
+				const tail = (argv: readonly string[]) => argv.slice(argv.indexOf('--') + 1);
+				// The door's own spawn options, its runuser prefix dropped (this account is the identity).
+				const exec = initExec({ run: (argv, options) => provisionSpawner.run(tail(argv), options) });
+				const { inherited, door } = fromAClosedDirectory(() => ({
+					inherited: Bun.spawnSync(tail(accessAsArgv({ ...request, path: open })), { stdout: 'ignore', stderr: 'pipe' }),
+					door: exec.accessAs({ ...request, path: open }),
+				}));
+				// The campaign's failure, here: the read was allowed, the exit code said no.
+				expect([inherited.exitCode, inherited.stderr.toString()]).toEqual([1, expect.stringContaining('Failed to restore initial working directory')]);
+				expect(door.code).toBe(0);
+			} finally {
+				rmSync(open, { recursive: true, force: true });
+			}
+		},
+	);
+
+	// The real door, whole (runuser as another account): root only, on Linux.
+	test.skipIf(!gnuFind || !asRoot || !existsSync('/usr/sbin/runuser'))(
+		'reproduced as the campaign ran it: root in its 0700 stage, the door as nobody, an open directory and an ACL-free closed one (root, Linux)',
+		() => {
+			const base = mkdtempSync(join(tmpdir(), 'dd_media_'));
+			const open = join(base, 'open');
+			const closed = join(base, 'closed');
+			mkdirSync(open);
+			mkdirSync(closed);
+			writeFileSync(join(open, 'entry'), '');
+			chmodSync(base, 0o711);
+			chmodSync(open, 0o755);
+			chmodSync(closed, 0o700);
+			try {
+				const exec = initExec();
+				const answers = fromAClosedDirectory(() => [
+					exec.accessAs({ ...request, path: open }).code,
+					exec.accessAs({ ...request, path: closed }).code,
+					exec.accessAs({ ...request, path: closed, need: 'search' }).code,
+				]);
+				expect([answers[0], answers[1] !== 0, answers[2] !== 0]).toEqual([0, true, true]);
+			} finally {
+				rmSync(base, { recursive: true, force: true });
+			}
+		},
+	);
 });
 
 describe('the accessAs door: read-only, every value judged first', () => {
@@ -290,7 +410,7 @@ describe('a level the kernel cannot be asked about is reported, never thrown (re
 		]);
 	}
 	/** The real door's own judgement, as observe.ts wraps it. */
-	const door = (level: AccessLevel) => {
+	const door = (level: AccessLevel, paths: Map<string, PathFacts> = spacedTree()) => {
 		try {
 			accessAsArgv({
 				user: 'site_agent',
@@ -299,7 +419,7 @@ describe('a level the kernel cannot be asked about is reported, never thrown (re
 				path: level.path,
 				need: level.need,
 			});
-			return false;
+			return kernelOf(paths, AGENT)(level);
 		} catch (error) {
 			return { unaskable: (error as Error).message };
 		}
@@ -328,18 +448,19 @@ describe('a level the kernel cannot be asked about is reported, never thrown (re
 		expect(access.grant.map((level) => level.path)).toEqual(['/home/ded museo', SPACED]);
 	});
 
-	test('a level the bits open is never asked: an unaskable name above an open directory changes nothing', () => {
+	test('an unaskable level its bits open is judged by its bits: an unaskable name above an open directory changes nothing', () => {
 		const paths = spacedTree();
 		paths.set('/home/ded museo', dir(1000, 1000, 0o755));
 		paths.set(SPACED, dir(1000, 1000, 0o755));
 		const access = judgeMediaAccess(SPACED, AGENT, {
 			lstat: (path) => paths.get(path) ?? null,
-			asAgent: door,
+			asAgent: (level) => door(level, paths),
 		});
+		// '/home' was asked (the kernel answered); the two spaced levels went by their bits.
 		expect([access.blocked, access.unjudged ?? null, access.judgedBy]).toEqual([
 			null,
 			null,
-			'mode',
+			'kernel',
 		]);
 	});
 });

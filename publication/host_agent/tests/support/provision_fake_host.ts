@@ -1049,7 +1049,9 @@ export class FakeInitHost extends FakeHost implements InitIo {
         accessAsArgv(request);
         this.calls.push(`access as ${request.user} ${request.need} ${request.path}`);
         this.accessCalls.push(request);
-        return { code: this.aclGrants.has(`${request.user}:${request.path}`) ? 0 : 1, stdout: '', stderr: '' };
+        // The kernel's answer: the permission bits for that identity (owner, else group, else
+        // others), or an access list naming it (what the bits do not show).
+        return { code: this.aclGrants.has(`${request.user}:${request.path}`) || this.bitsAllow(request) ? 0 : 1, stdout: '', stderr: '' };
       },
       mariadbAdminDatabases: socket => {
         this.calls.push(`admin databases ${socket}`);
@@ -1058,6 +1060,17 @@ export class FakeInitHost extends FakeHost implements InitIo {
         return { code: 0, stdout: `${['information_schema', 'mysql', ...this.mariadbModel.databases].join('\n')}\n`, stderr: '' };
       },
     };
+  }
+
+  /** What the permission bits give an accessAs identity on its directory (POSIX: the first class that matches decides). */
+  private bitsAllow(request: AccessRequest): boolean {
+    const entry = this.entries.get(request.path);
+    if (entry === undefined) return false;
+    const uid = this.users.get(request.user);
+    const gids = [request.group, ...request.groups].flatMap(name => this.groups.get(name) ?? []);
+    const shift = uid !== undefined && entry.uid === uid ? 6 : gids.includes(entry.gid) ? 3 : 0;
+    const wanted = request.need === 'list' ? 0o5 : 0o1;
+    return ((entry.mode >> shift) & wanted) === wanted;
   }
 
   /** The model's account a request connects as, when its password is the account's; else null (MariaDB's 1045). */

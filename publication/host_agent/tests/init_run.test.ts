@@ -4762,10 +4762,16 @@ describe('C6: the shared media root under a home the agent cannot enter (0750) â
     w.prompter = scriptedPrompter({});
     expect(await init(w, ['test', ...sourceArgs(w)])).toBe(EXIT.OK);
     expect(listOf(w, 'account.media_access')).toBe(1);
-    // Asked only about the one directory its permission bits close (the host is read more than once in a run).
-    expect([...new Set(w.host.accessCalls.filter(call => call.user === 'test_agent').map(call => `${call.user} ${call.group} ${call.need} ${call.path}`))]).toEqual(['test_agent dedalo search /home/ded_museo']);
+    // C9: the kernel is asked at EVERY level, as the agent's whole identity (the host is read more than once in a run).
+    expect([...new Set(w.host.accessCalls.filter(call => call.user === 'test_agent').map(call => `${call.user} ${call.group} ${call.need} ${call.path}`))]).toEqual([
+      'test_agent dedalo search /home',
+      'test_agent dedalo search /home/ded_museo',
+      'test_agent dedalo search /home/ded_museo/dedalo',
+      `test_agent dedalo list ${MEDIA}`,
+    ]);
     // The web server was asked as ITSELF, and only passage (search): it never lists a directory.
-    expect([...new Set(w.host.accessCalls.filter(call => call.user === WEB_ACCOUNT).map(call => `${call.need} ${call.path}`))]).toEqual(['search /home/ded_museo']);
+    expect([...new Set(w.host.accessCalls.filter(call => call.user === WEB_ACCOUNT).map(call => call.need))]).toEqual(['search']);
+    expect(w.host.accessCalls.some(call => call.user === WEB_ACCOUNT && call.path === '/home/ded_museo')).toBe(true);
     expect(w.out).toContain(`  let the web server reach the media directory ${MEDIA}`);
     expect(w.out).not.toContain(`  let the agent read the media directory ${MEDIA}`);
     // MUTATION GUARD: without the grant the same run still names it.
@@ -4845,8 +4851,8 @@ describe('a shared media root that resolves to a path with a space and an accent
     expect(text).toContain("$ setfacl -m u:test_agent:x '/home/ded museo'");
     expect(text).toContain(`$ setfacl -m u:test_agent:rx '${REAL}'`);
     expect(text).toContain("instance 'test' is right; nothing was changed");
-    // The door was never handed the path it refuses.
-    expect(w.host.accessCalls).toEqual([]);
+    // The door was never handed the path it refuses (it refuses before it spawns: no call is recorded for it).
+    expect(w.host.accessCalls.filter(call => /[^\x21-\x7e]/.test(call.path))).toEqual([]);
   });
 });
 

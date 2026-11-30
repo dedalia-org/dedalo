@@ -872,6 +872,18 @@ export const ACCESS_TEST = '/usr/bin/test';
 export const ACCESS_LIST = '/usr/bin/find';
 
 /**
+ * The working directory accessAs starts its child in: `/`, which every account may enter. NEVER
+ * inherited (C9 campaign 2026-11-30, S2 F1 / S1 F1 / S3 F2 / S4 F1, every OS): init runs from its
+ * stage (`<INIT_BASE>/<i>/stage`, root's, 0700), and GNU find, run as the agent, opens the
+ * directory it starts in to come back to it — on an account that cannot enter it, find printed
+ * the entry it was asked for, then `Failed to restore initial working directory: … Permission
+ * denied` and exit 1. The kernel had ALLOWED the list (an access list counted); the exit code
+ * said no, and every re-run asked for the setfacl lines already run. The answer must be the
+ * kernel's on the directory judged, never a property of where init happens to run from.
+ */
+export const ACCESS_CWD = '/';
+
+/**
  * accessAs's argv (exec_contract.ts AccessRequest): every name and the path judged first. The
  * identity is given WHOLE (`-g`, each `-G`), so the group database adds nothing behind init's back.
  */
@@ -1250,7 +1262,7 @@ export function initExec(spawner: SyncSpawner = provisionSpawner, probe: ExecPro
     mariadbAdminGrants: (socket: string) => askMariadb(adminOptionFile(socket), MARIADB_GRANTS_STATEMENT),
     mariadbAdminAccounts: (socket: string) => askMariadb(adminOptionFile(socket), MARIADB_ACCOUNTS_STATEMENT),
     mariadbAdminProvision: provisionMariadb,
-    accessAs: (request: AccessRequest) => run(accessAsArgv(request)),
+    accessAs: (request: AccessRequest) => spawner.run(accessAsArgv(request), { cwd: ACCESS_CWD, env: { PATH: PROVISION_PATH, LC_ALL: 'C' }, timeoutMs: COMMAND_TIMEOUT_MS }),
     sweepMariadbOptionDirs(): readonly string[] {
       provisionAbsolute('MariaDB option directory base', optionBase);
       return sweepOptionDirs(optionBase, owner, now());
