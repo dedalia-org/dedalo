@@ -789,7 +789,7 @@ describe("the bootstrap's rule file is withdrawn by the run that held it", () =>
 			// Both OBSERVED queued behind X (review4 #5/#7: was a fixed 600 ms sleep). The old order had
 			// each take its shared hold BEFORE this call: then both hold it from here on, certainly.
 			await waitFor(
-				() => rig.count(rig.queued(b.first.pid)) === 1 && rig.count(rig.queued(c.first.pid)) === 1,
+				() => rig.count(rig.queued(b.first.pid)) >= 1 && rig.count(rig.queued(c.first.pid)) >= 1,
 				'both runs to queue for the write lock',
 			);
 			expect(readFileSync(at.file, 'utf8')).toBe(STALE);
@@ -828,7 +828,7 @@ describe("the bootstrap's rule file is withdrawn by the run that held it", () =>
 			expect(await firstLine(x.reader)).toBe('locked\n');
 			a.go();
 			await waitFor(
-				() => rig.count(rig.queued(a.first.pid)) === 1 || a.first.exitCode !== null,
+				() => rig.count(rig.queued(a.first.pid)) >= 1 || a.first.exitCode !== null,
 				"A's withdrawal to ask for the write lock (or A to end)",
 			);
 			expect(a.first.exitCode).toBeNull();
@@ -883,7 +883,7 @@ describe("the bootstrap's rule file is withdrawn by the run that held it", () =>
 			const b = await holdingRun(at, at.gate, a.hold, { path: rig.path });
 			runs.push(b);
 			await waitFor(
-				() => rig.count(rig.queued(b.first.pid)) === 1,
+				() => rig.count(rig.queued(b.first.pid)) >= 1,
 				'B to queue for the write lock',
 			);
 			rig.unblock();
@@ -955,7 +955,7 @@ describe("the bootstrap's rule file is withdrawn by the run that held it", () =>
 			const b = await holdingRun(at, at.gate, a.hold, { path: rig.path });
 			runs.push(b);
 			await waitFor(
-				() => rig.count(rig.queued(b.first.pid)) === 1,
+				() => rig.count(rig.queued(b.first.pid)) >= 1,
 				'B to queue for the write lock',
 			);
 			rig.unblock();
@@ -1099,7 +1099,7 @@ describe("the bootstrap's rule file is withdrawn by the run that held it", () =>
 			const b = await holdingRun(at, at.gate, a.hold, { path: rig.path });
 			runs.push(b);
 			await waitFor(
-				() => rig.count(rig.queued(b.first.pid)) === 1,
+				() => rig.count(rig.queued(b.first.pid)) >= 1,
 				'B to queue for the write lock',
 			);
 			expect(await a.end()).toBe(3);
@@ -1134,24 +1134,24 @@ describe("the bootstrap's rule file is withdrawn by the run that held it", () =>
 		}
 	}, 20000);
 
-	// Review6 #7: the wait is bounded PER HOLDER. Two healthy holders in turn (the holder mark changes
-	// while the lock stays held) outlast one bound: the waiting run waits again, and goes on.
-	test('runs holding the write lock in turn are outwaited: the bound is per holder, not for the whole queue', async () => {
-		const at = setup();
-		const rig = lockRig();
-		const hold = join(scratch, `shared_${serial++}.lock`);
+	/**
+	 * X: holds the write lock (<hold>.write, descriptor 8) as the leg drives it: locks, says 'locked'
+	 * (after writing <first mark>, when one is given), then on <turn> writes <next mark>, then holds
+	 * until <release> (each bounded). In its own process group; `end()` sweeps it.
+	 */
+	function markingX(hold: string, firstMark: string | null, nextMark: string) {
 		const turn = join(scratch, `turn_${serial++}`);
 		const release = join(scratch, `release_${serial++}`);
 		const env = {
 			PATH: FLOCK_DIR === null ? '/usr/bin:/bin' : `${FLOCK_DIR}:/usr/bin:/bin`,
 			HOME: scratch,
 		};
-		// X: holds the lock as one run (mark 1.1), then as the next one in turn (2.1) when told to.
+		const first = firstMark === null ? ':' : `printf '${firstMark}\\n' > "$1"`;
 		const x = Bun.spawn(
 			[
 				'sh',
 				'-c',
-				`exec 8>>"$1"; flock -x 8 && printf '1.1\\n' > "$1" && echo locked; n=0; while [ ! -e "$2" ] && [ $n -lt 600 ]; do sleep 0.05; n=$((n+1)); done; printf '2.1\\n' > "$1"; n=0; while [ ! -e "$3" ] && [ $n -lt 600 ]; do sleep 0.05; n=$((n+1)); done`,
+				`exec 8>>"$1"; flock -x 8 && ${first} && echo locked; n=0; while [ ! -e "$2" ] && [ $n -lt 600 ]; do sleep 0.05; n=$((n+1)); done; printf '${nextMark}\\n' > "$1"; n=0; while [ ! -e "$3" ] && [ $n -lt 600 ]; do sleep 0.05; n=$((n+1)); done`,
 				'x',
 				`${hold}.write`,
 				turn,
@@ -1159,33 +1159,110 @@ describe("the bootstrap's rule file is withdrawn by the run that held it", () =>
 			],
 			{ cwd: scratch, env, stdout: 'pipe', stderr: 'pipe', detached: true },
 		);
-		const c = await holdingRun(at, `FAPOLICYD_LOCK_WAIT=2; ${at.gate}`, hold, { path: rig.path });
+		const touch = (path: string) => {
+			if (!existsSync(path)) writeFileSync(path, '');
+		};
+		return {
+			x,
+			turn: () => touch(turn),
+			release: () => touch(release),
+			end: async () => {
+				touch(turn);
+				touch(release);
+				const timer = setTimeout(() => killGroup(x.pid), 5000);
+				try {
+					await x.exited;
+				} finally {
+					clearTimeout(timer);
+					killGroup(x.pid);
+				}
+			},
+		};
+	}
+
+	// Review6 #7: the wait is bounded PER HOLDER. Two healthy holders in turn (the holder mark changes
+	// while the lock stays held) outlast one bound: the waiting run waits again, and goes on.
+	// Review7 #8: C starts only once X HOLDS the lock (its 'locked' awaited first), so C cannot take it
+	// at once and pass vacuously. The wait is counted in one-second slices (`flock -x -w 1 8`, one
+	// `want` each): C is seen still waiting PAST the bound counted from its start, then goes on.
+	test('runs holding the write lock in turn are outwaited: the bound is per holder, not for the whole queue', async () => {
+		const at = setup();
+		const rig = lockRig();
+		const hold = join(scratch, `shared_${serial++}.lock`);
+		const x = markingX(hold, '1.1', '2.1');
+		let c: Awaited<ReturnType<typeof holdingRun>> | undefined;
 		try {
-			expect(await firstLine(x.stdout.getReader())).toBe('locked\n');
+			expect(await firstLine(x.x.stdout.getReader())).toBe('locked\n');
+			c = await holdingRun(at, `FAPOLICYD_LOCK_WAIT=3; ${at.gate}`, hold, { path: rig.path });
+			const cPid = c.first.pid;
+			await waitFor(() => rig.count(rig.queued(cPid)) >= 2, 'C to wait a first slice');
+			x.turn(); // the next run takes its turn: the holder changes
+			// Four slices: past a bound of 3 s counted from C's start — a whole-queue bound has refused by now.
 			await waitFor(
-				() => rig.count(rig.queued(c.first.pid)) === 1,
-				'C to queue for the write lock',
-			);
-			writeFileSync(turn, ''); // the next run takes its turn: the holder changes
-			await waitFor(
-				() => rig.count(rig.queued(c.first.pid)) === 2 || c.first.exitCode !== null,
-				"C's first bound to run out (and C to wait again)",
+				() => rig.count(rig.queued(cPid)) >= 5 || c?.first.exitCode !== null,
+				'C to wait past one bound from its start',
 			);
 			expect(c.first.exitCode).toBeNull();
-			writeFileSync(release, '');
+			x.release();
 			expect(await firstLine(c.reader)).toBe('started\n');
 			expect(await c.end()).toBe(0);
 			expect(await new Response(c.first.stderr).text()).not.toContain('held');
 		} finally {
-			if (!existsSync(turn)) writeFileSync(turn, '');
-			if (!existsSync(release)) writeFileSync(release, '');
-			const timer = setTimeout(() => killGroup(x.pid), 5000);
-			await x.exited;
-			clearTimeout(timer);
-			killGroup(x.pid);
-			await c.end();
+			await x.end();
+			await c?.end();
 		}
 	}, 20000);
+
+	// Review7 #6: a holder whose mark appears AFTER the waiter read it (empty: the holder had not
+	// marked yet) is counted from when its mark is first seen — never given a second whole bound
+	// (the old wait read the mark once, ran out, saw it changed, and waited the whole bound again).
+	test('a holder that marks late is bounded from its mark: refused within one bound of it, never two', async () => {
+		const at = setup();
+		const rig = lockRig();
+		const hold = join(scratch, `shared_${serial++}.lock`);
+		const x = markingX(hold, null, '41.1');
+		let c: Awaited<ReturnType<typeof holdingRun>> | undefined;
+		try {
+			expect(await firstLine(x.x.stdout.getReader())).toBe('locked\n');
+			c = await holdingRun(at, `FAPOLICYD_LOCK_WAIT=4; ${at.gate}`, hold, { path: rig.path });
+			const cPid = c.first.pid;
+			await waitFor(() => rig.count(rig.queued(cPid)) >= 1, 'C to queue for the write lock');
+			const started = Date.now();
+			x.turn(); // the holder marks now: C read the file empty
+			// Its own bound ends it (end() would kill it at 5 s, before two bounds could show).
+			expect(await Promise.race([c.first.exited, Bun.sleep(12000).then(() => 'still waiting')])).toBe(3);
+			const took = (Date.now() - started) / 1000;
+			// Within one bound (4 s) of the mark + one slice to see it; two bounds would be 8 s.
+			expect(took).toBeGreaterThanOrEqual(4);
+			expect(took).toBeLessThan(6.5);
+			expect(await new Response(c.first.stderr).text()).toContain(
+				`fapolicyd: another run of this installer (pid 41) held ${hold}.write for 4 s`,
+			);
+		} finally {
+			await x.end();
+			await c?.end();
+		}
+	}, 25000);
+
+	// Review7 #6: a run that dies holding descriptor 8 with no file to withdraw takes its mark off.
+	test('a withdrawal with no file, under the held write lock: the mark comes off', () => {
+		const hold = join(scratch, `shared_${serial++}.lock`);
+		writeFileSync(`${hold}.write`, '999.1\n');
+		const rules = dir('w_rules_nofile');
+		const run = lib(
+			`FAPOLICYD_HOLD_LOCK='${hold}'; FAPOLICYD_RULES_DIR='${rules}'; FAPOLICYD_HELD=1; FAPOLICYD_WLOCK_HELD=1; fapolicyd_withdraw; printf '%s' "$FAPOLICYD_WLOCK_HELD"`,
+		);
+		expect([run.code, run.stdout, run.stderr]).toEqual([0, '', '']);
+		expect(readFileSync(`${hold}.write`, 'utf8')).toBe('');
+		// Not held: the mark is another run's — left as it is.
+		writeFileSync(`${hold}.write`, '999.1\n');
+		expect(
+			lib(
+				`FAPOLICYD_HOLD_LOCK='${hold}'; FAPOLICYD_RULES_DIR='${rules}'; FAPOLICYD_HELD=1; fapolicyd_withdraw`,
+			).code,
+		).toBe(0);
+		expect(readFileSync(`${hold}.write`, 'utf8')).toBe('999.1\n');
+	});
 
 	test('a withdrawal that waits past its bound leaves the file, says so with the two commands, and keeps the status', async () => {
 		const at = setup();

@@ -664,18 +664,26 @@ fapolicyd_gate() {
 
 # fapolicyd_take_wlock <lock file> <waiting line>: takes descriptor 8 (opened on <lock file> by the
 # caller) exclusively — at once, or after saying <waiting line>. The wait is bounded PER HOLDER:
-# each holder marks the file with <pid>.<turn> as it takes its turn, and a wait that ran out while
-# the mark changed starts again (a queue of runs, each within its bounds, is outwaited: review6
-# #7). Returns 1 when ONE holder kept it past FAPOLICYD_LOCK_WAIT; FAPOLICYD_WLOCK_HOLDER is then
+# each holder marks the file with <pid>.<turn> as it takes its turn, and the wait is counted in
+# one-second slices from when the CURRENT mark was first seen — a mark that changes starts the count
+# again (a queue of runs, each within its bounds, is outwaited: review6 #7), and a holder whose mark
+# appears after the wait began is counted from then, never given a second whole bound (review7 #6).
+# Returns 1 when ONE holder kept it FAPOLICYD_LOCK_WAIT s; FAPOLICYD_WLOCK_HOLDER is then
 # " (pid <its pid>)", or empty for a holder that left no mark.
 fapolicyd_take_wlock() {
 	if ! flock -x -n 8 2>/dev/null; then
 		say "$2 (at most ${FAPOLICYD_LOCK_WAIT} s for each run ahead of this one)…"
-		while :; do
-			_mark=$(cat "$1" 2>/dev/null)
-			flock -x -w "$FAPOLICYD_LOCK_WAIT" 8 2>/dev/null && break
+		_mark=$(cat "$1" 2>/dev/null)
+		_waited=0
+		until flock -x -w 1 8 2>/dev/null; do
 			_now=$(cat "$1" 2>/dev/null)
-			if [ "$_now" = "$_mark" ]; then
+			if [ "$_now" != "$_mark" ]; then
+				_mark=$_now
+				_waited=0
+				continue
+			fi
+			_waited=$((_waited + 1))
+			if [ "$_waited" -ge "$FAPOLICYD_LOCK_WAIT" ]; then
 				FAPOLICYD_WLOCK_HOLDER=${_now:+ (pid ${_now%%.*})}
 				return 1
 			fi
@@ -707,7 +715,12 @@ fapolicyd_withdraw() {
 	FAPOLICYD_HELD=
 	_held=$FAPOLICYD_RULES_DIR/${FAPOLICYD_RULES_PREFIX}installer.rules
 	[ -z "$FAPOLICYD_TMP" ] || rm -f "$FAPOLICYD_TMP" 2>/dev/null || true
-	[ -e "$_held" ] || return 0
+	if [ ! -e "$_held" ]; then
+		# Died holding descriptor 8 with no file to withdraw: its mark comes off all the same, so a
+		# waiting run never names a run that is gone (review7 #6).
+		[ -z "$FAPOLICYD_WLOCK_HELD" ] || fapolicyd_unmark "$FAPOLICYD_HOLD_LOCK.write"
+		return 0
+	fi
 	# Under the compare-and-write lock (descriptor 8, fapolicyd_gate): no run looks at the file, or
 	# takes its hold on it, while this one decides and removes.
 	# The gate died while holding it: withdraw under THAT hold — re-opening descriptor 8 would drop
