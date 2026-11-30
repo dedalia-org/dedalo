@@ -102,7 +102,7 @@ export interface HostCreated {
 	 */
 	tls_dir?: string | null;
 	/**
-	 * The fapolicyd rule file THIS install wrote (/etc/fapolicyd/rules.d/42-dedalo-instance-<i>.rules),
+	 * The fapolicyd rule file THIS install wrote (/etc/fapolicyd/rules.d/40-dedalo-instance-<i>.rules),
 	 * removed by --abort; null/absent: none.
 	 */
 	fapolicyd_rules?: string | null;

@@ -6,6 +6,7 @@
  * 2c8d3d9bb9 F2): the renderer takes no bare path.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
+import { spawnSync } from 'node:child_process';
 import { lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -61,9 +62,9 @@ describe('the rule file', () => {
 		expect(text.endsWith('\n')).toBe(true);
 	});
 
-	test("its name sorts after fapolicyd's ELF guards and before every denial of the sample rules", () => {
+	test("its name sorts after fapolicyd's bad-ELF guard and before every denial of the sample rules — 41-shared-obj included (C7 S4)", () => {
 		const path = fapolicydRulesPath('installer');
-		expect(path).toBe(`${FAPOLICYD_RULES_DIR}/42-dedalo-installer.rules`);
+		expect(path).toBe(`${FAPOLICYD_RULES_DIR}/40-dedalo-installer.rules`);
 		// RHEL 10.2 fapolicyd 2.0.1's rules.d (fagenrules sorts with `sort -V`; these never tie).
 		const sample = [
 			'10-languages.rules',
@@ -80,12 +81,18 @@ describe('the rule file', () => {
 			'91-deny-lang.rules',
 			'95-allow-open.rules',
 		];
-		const sorted = [...sample, '42-dedalo-installer.rules'].sort((a, b) =>
+		const sorted = [...sample, '40-dedalo-installer.rules'].sort((a, b) =>
 			a.localeCompare(b, 'en', { numeric: true }),
 		);
-		const at = sorted.indexOf('42-dedalo-installer.rules');
-		expect(sorted[at - 1]).toBe('41-shared-obj.rules');
-		expect(sorted[at + 1]).toBe('42-trusted-elf.rules');
+		const at = sorted.indexOf('40-dedalo-installer.rules');
+		// 41-shared-obj denies EVERY subject an untrusted shared library and the first match decides:
+		// a file read after it could not admit the bootstrap's one native package (measured, EPERM).
+		expect(sorted[at - 1]).toBe('40-bad-elf.rules');
+		expect(sorted[at + 1]).toBe('41-shared-obj.rules');
+		// fagenrules' own order (`ls -1v` / `sort -V`) agrees with the comparison above.
+		const versionSorted = spawnSync('sort', ['-V'], { input: `${[...sample, '40-dedalo-installer.rules'].join('\n')}\n`, encoding: 'utf8' });
+		expect(versionSorted.status).toBe(0);
+		expect(versionSorted.stdout.trim().split('\n')).toEqual(sorted);
 	});
 
 	test('a name or directory a rule cannot carry is refused', () => {
@@ -260,7 +267,7 @@ describe('the commands init prints', () => {
 			stderr: child.stderr.toString(),
 		};
 	}
-	const file = (rulesDir: string) => join(rulesDir, `42-dedalo-${RULES.name}.rules`);
+	const file = (rulesDir: string) => join(rulesDir, `40-dedalo-${RULES.name}.rules`);
 	const expected = (rulesDir: string) =>
 		renderFapolicydRules(RULES).replaceAll(FAPOLICYD_RULES_DIR, rulesDir);
 

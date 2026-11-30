@@ -45,10 +45,13 @@
 #      could not `git clean`, and a 400 MB /root/.bun). Root installing into its
 #      own tree (a staged --release) keeps Bun's package cache under the cache
 #      root below, never in /root/.bun. With FAPOLICYD running (RHEL), first
-#      ONE named rule file, /etc/fapolicyd/rules.d/42-dedalo-installer.rules,
+#      ONE named rule file, /etc/fapolicyd/rules.d/40-dedalo-installer.rules,
 #      lets the bootstrap's Bun run and open the release, the cache and the
 #      owner's package cache — by directory, never trust-database entries
-#      (campaign C6: 35 318 entries overflowed it); a dependency failure there
+#      (campaign C6: 35 318 entries overflowed it). Its name sorts BEFORE
+#      fapolicyd's 41-shared-obj, whose deny of every untrusted shared
+#      library no later rule can undo (campaign C7: the one package with a
+#      native library, EPERM); a dependency failure there
 #      is named as fapolicyd, not as the network. Another account than root
 #      is refused and told to run as root (no rule for a Bun under a cache
 #      an unprivileged account writes);
@@ -89,7 +92,7 @@ SUPPORTED_PRODUCTION_WORDS='Ubuntu 26.04 LTS, Debian 13 (trixie), RHEL / Rocky L
 # fapolicyd's rule fragments and Dédalo's file name in it — the twins of
 # publication/host_agent/src/provision/fapolicyd_rules.ts (gate-held equal).
 FAPOLICYD_RULES_DIR=/etc/fapolicyd/rules.d
-FAPOLICYD_RULES_PREFIX=42-dedalo-
+FAPOLICYD_RULES_PREFIX=40-dedalo-
 
 die() {
 	printf 'install.sh: %s\n' "$*" >&2
@@ -455,11 +458,20 @@ install_deps() {
 }
 
 # deps_failed: the dependency install failed — named as fapolicyd when it is running (its denial
-# reads 'Operation not permitted', EPERM: never a network problem), else as the registry.
+# reads 'Operation not permitted', EPERM: never a network problem), else as the registry. The hint
+# names the REAL cause (C7 campaign, S4): fapolicyd obeys the first rule that matches, so with our
+# rule file in place a denial is a rule read BEFORE it or a path outside the directories it names —
+# never "the file is missing". (Measured: 41-shared-obj denied one native library while the
+# message sent the operator to check a file that was there and loaded.)
 deps_failed() {
-	fapolicyd_active \
-		&& die "bun install failed — fapolicyd is running on this host, and an 'Operation not permitted' (EPERM) above is fapolicyd denying Bun, not the network. As root this bootstrap writes $FAPOLICYD_RULES_DIR/${FAPOLICYD_RULES_PREFIX}installer.rules: check it is there and loaded (fagenrules --check; systemctl try-restart fapolicyd), and read what was denied (journalctl -u fapolicyd)"
-	die 'bun install failed — see its output above (this host needs to reach the npm registry once)'
+	fapolicyd_active || die 'bun install failed — see its output above (this host needs to reach the npm registry once)'
+	_rules=$FAPOLICYD_RULES_DIR/${FAPOLICYD_RULES_PREFIX}installer.rules
+	if [ -f "$_rules" ]; then
+		_state="This bootstrap's rule file $_rules is in place, so the denial comes from a rule fapolicyd reads BEFORE it (a file in $FAPOLICYD_RULES_DIR that sorts before ${FAPOLICYD_RULES_PREFIX}*: the first rule that matches decides, and no later one can allow it) or from a path outside the directories that file names"
+	else
+		_state="This bootstrap's rule file $_rules is NOT there: only root writes it — run this bootstrap as root (with sudo)"
+	fi
+	die "bun install failed — fapolicyd is running on this host, and an 'Operation not permitted' (EPERM) above is fapolicyd denying Bun, not the network. $_state. See what was denied and which rule decided: ausearch -m fanotify -ts recent (the denied path and the rule's number); fapolicyd-cli --list (the rules, numbered in the order fapolicyd reads them); journalctl -u fapolicyd"
 }
 
 # ── fapolicyd (C6 campaign, RHEL 10): rules by directory, never trust entries ──

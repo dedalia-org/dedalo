@@ -30,12 +30,27 @@
  * a named tree runs under those runtimes without a trust check — the tree is the instance's own,
  * as it is for every interpreter fapolicyd does not police.
  *
- * WHERE. `/etc/fapolicyd/rules.d/42-dedalo-<name>.rules`. fagenrules concatenates rules.d in
- * natural sort order and the first matching rule decides: `42-dedalo-…` sorts after
- * 40-bad-elf / 41-shared-obj (a bad ELF and an untrusted shared library stay denied) and before
- * 42-trusted-elf, 43-known-elf (the restrictive set's execute deny), 70-trusted-lang and
- * 90-deny-execute — the ones that would deny. Measured on RHEL 10.2, fapolicyd 2.0.1, its sample
- * rules (rules.d groups: "40 ELF rules … 70 language rules … 90 general open access").
+ * WHERE. `/etc/fapolicyd/rules.d/40-dedalo-<name>.rules`. fagenrules concatenates rules.d in
+ * version-sort order and the FIRST matching rule decides, so the name is the precedence:
+ * `40-dedalo-…` sorts after 40-bad-elf (a malformed ELF stays denied for everyone) and BEFORE
+ *   41-shared-obj   `deny_audit perm=open all : ftype=application/x-sharedlib` (untrusted)
+ *   42-trusted-elf, 43-known-elf (the restrictive set's execute deny)
+ *   70-trusted-lang `deny_audit perm=any all : ftype=%languages` (untrusted)
+ *   90-deny-execute
+ * — every rule that would deny. Measured on RHEL 10.2, fapolicyd 2.0.1, its sample rules.
+ *
+ * WHY BEFORE 41 (C7 campaign 2026-11-30, S4). The files were first named `42-dedalo-…`, after
+ * 41-shared-obj, to keep untrusted shared objects denied. Measured: the bootstrap's
+ * `bun install` then died on the ONE package that ships a native library
+ * (`@opentui/core-linux-<cpu>/libopentui.so`: "EPERM: failed copying files from cache") — 41's
+ * deny is for every subject and is read first, so no `allow … dir=` in a later file can admit
+ * the open, and the installer's own TUI could never load it either. A shared object of a named
+ * tree is code of that tree exactly as its `.js` is: the runtime already runs whatever the tree
+ * holds (the trade stated above), and a library adds nothing to what that code may do. So the
+ * open rule covers it, for the SAME subject (the root-only runtime directory) and the SAME
+ * trees — no trust entry (the cache copy and the node_modules copy are two paths, and every
+ * `bun install` would need them again), and no second file. Other programs gain nothing: an
+ * untrusted library of these trees stays denied to everything that is not that runtime.
  *
  * A FILE IS OURS when its first line is `# dedalo-fapolicyd-rules: <name>`: a writer never
  * replaces a file without it (the operator's own file under our name stays theirs).
@@ -49,8 +64,8 @@
 
 /** fapolicyd's rule fragments directory (fagenrules' SourceRulesDir). */
 export const FAPOLICYD_RULES_DIR = '/etc/fapolicyd/rules.d';
-/** The sort position: after 41-shared-obj, before 42-trusted-elf (see the header). */
-export const FAPOLICYD_RULES_PREFIX = '42-dedalo-';
+/** The sort position: after 40-bad-elf, before 41-shared-obj and every later denial (see the header). */
+export const FAPOLICYD_RULES_PREFIX = '40-dedalo-';
 /** The first line of every file this renderer writes, before its name. */
 export const FAPOLICYD_RULES_MARKER = '# dedalo-fapolicyd-rules:';
 /** A rule set's name: the file's stem after the prefix. */
@@ -152,7 +167,7 @@ export function runtimeRefusedAdvice(bun: string, reason: string): string {
 }
 
 export interface FapolicydRules {
-	/** The file is `42-dedalo-<name>.rules`. */
+	/** The file is `40-dedalo-<name>.rules`. */
 	readonly name: string;
 	/** Who renders it (the header names it). */
 	readonly writer: string;

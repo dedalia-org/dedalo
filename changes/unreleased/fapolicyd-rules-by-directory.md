@@ -9,10 +9,10 @@ On RHEL 10 with fapolicyd running, the work system's install failed at its first
 npm registry could not be reached; the publication host's dependency step and init's pairing
 failed the same way. Trusting the work tree file by file overflowed fapolicyd's trust database.
 Dédalo now writes one rule file per purpose under `/etc/fapolicyd/rules.d/`
-(`42-dedalo-<name>.rules`). It names directories only: the root-owned Bun directory may run and
+(`40-dedalo-<name>.rules`). It names directories only: the root-owned Bun directory may run and
 open the Dédalo trees, and nothing is added to the trust database. The installer's bootstrap
-writes `42-dedalo-installer.rules` when run as root. The production install writes
-`42-dedalo-instance-<instance>.rules` before its first `bun install`, and `--abort` removes it.
+writes `40-dedalo-installer.rules` when run as root. The production install writes
+`40-dedalo-instance-<instance>.rules` before its first `bun install`, and `--abort` removes it.
 On a one-machine publication host, init's new item `host.fapolicyd_work` prints the file for
 the work system's Bun: one file per work account, for every work system that account runs. A
 rule is written or printed only for a Bun directory that is root's alone (owned by root, not

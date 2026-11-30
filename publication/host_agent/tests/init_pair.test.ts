@@ -583,7 +583,7 @@ describe("the pairing denied a file (EPERM): fapolicyd when it runs, never 'exit
     expect(outcome.kind).toBe('failed');
     const reason = outcome.kind === 'failed' ? outcome.reason : '';
     expect(reason).toContain('fapolicyd denied');
-    expect(reason).toContain('/etc/fapolicyd/rules.d/42-dedalo-work-dedalo.rules');
+    expect(reason).toContain('/etc/fapolicyd/rules.d/40-dedalo-work-dedalo.rules');
     expect(reason).toContain('host.fapolicyd_work');
     expect(reason).not.toContain('ended with exit');
     expect(r.calls.map(c => c.dryRun)).toEqual([true]); // the dry run's denial stops it

@@ -116,7 +116,7 @@ polkit's own rules stop loading. **Fix:** set it back to `0` with the commands i
 *fapolicyd and the work system*. A decision: the work system runs on this machine, fapolicyd is
 installed, and no Dédalo rule file lets the work system's Bun run and open its checkout, so the
 pairing fails with `EPERM` (*Operation not permitted*). **Fix:** run the commands init prints, as
-root: they write `/etc/fapolicyd/rules.d/42-dedalo-work-<account>.rules` (directories only, no
+root: they write `/etc/fapolicyd/rules.d/40-dedalo-work-<account>.rules` (directories only, no
 trust entry) and load it with `fagenrules --load`. When init prints no command and says *no rule
 is printed for the Bun at …*, that Bun's directory is not root's alone: install Bun under
 `/opt/dedalo/bun/<version>/`, point the work system's service at it, and run init again

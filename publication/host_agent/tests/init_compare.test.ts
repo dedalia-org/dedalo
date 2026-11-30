@@ -335,7 +335,7 @@ const ROWS: readonly (readonly [string, () => Scn, string, Expect])[] = [
   ['allow_filesystem_mark = 0 (the default): right — 1 is not recommended', () => ({ facts: { ...elHost(), fapolicyd: { ...FAPOLICYD, conf: { trust: ['rpmdb', 'file'], integrity: 'sha256', filesystemMark: false } } } }), 'host.fapolicyd_mounts', { list: 'right', fact: /answered 403 .* keep 0/ }],
   ['allow_filesystem_mark = 1: an optional host-wide warning recommending 0 — the web server is denied what it serves', () => ({ facts: { ...elHost(), fapolicyd: FAPOLICYD } }), 'host.fapolicyd_mounts', { list: 'decision', blocking: false, optional: true, hostWide: true, options: ['manual', 'skip'], defaultOption: 'manual', fact: /answered 403/, command: /allow_filesystem_mark = 0/ }],
   // host.fapolicyd_work (C6 S4): the pairing runs the work system's Bun as its account.
-  ['work system here, no Dédalo rule for its Bun: the rule file to write, by directory, recommended by hand', () => ({ facts: { ...elHost(), fapolicyd: FAPOLICYD } }), 'host.fapolicyd_work', { list: 'decision', blocking: false, optional: true, hostWide: true, options: ['manual', 'skip'], defaultOption: 'manual', fact: /EPERM/, command: /42-dedalo-work-dedalo\.rules <<'DEDALO_FAPOLICYD_RULES'\n[\s\S]*allow perm=open dir=\/opt\/dedalo\/bun\/bin\/ : dir=\/opt\/dedalo\/master_dedalo\// }],
+  ['work system here, no Dédalo rule for its Bun: the rule file to write, by directory, recommended by hand', () => ({ facts: { ...elHost(), fapolicyd: FAPOLICYD } }), 'host.fapolicyd_work', { list: 'decision', blocking: false, optional: true, hostWide: true, options: ['manual', 'skip'], defaultOption: 'manual', fact: /EPERM/, command: /40-dedalo-work-dedalo\.rules <<'DEDALO_FAPOLICYD_RULES'\n[\s\S]*allow perm=open dir=\/opt\/dedalo\/bun\/bin\/ : dir=\/opt\/dedalo\/master_dedalo\// }],
   ['work system here, a Dédalo rule covers its Bun and checkout: right', () => ({ facts: { ...elHost(), fapolicyd: { ...FAPOLICYD, rules: [renderFapolicydRules({ name: 'instance-x', writer: 't', runtimes: [ROOT_RUNTIME], trees: ['/opt/dedalo'] })] } } }), 'host.fapolicyd_work', { list: 'right', fact: /lets the work system's Bun run and open its checkout/ }],
   ['work system here, an operator file (no marker) is not ours: still the rule to write', () => ({ facts: { ...elHost(), fapolicyd: { ...FAPOLICYD, rules: [renderFapolicydRules({ name: 'instance-x', writer: 't', runtimes: [ROOT_RUNTIME], trees: ['/opt/dedalo'] }).split('\n').slice(1).join('\n')] } } }), 'host.fapolicyd_work', { list: 'decision' }],
   ['no work system here: no work item', () => ({ facts: { ...elHost(), fapolicyd: FAPOLICYD, work: [] } }), 'host.fapolicyd_work', { absent: true }],
@@ -1664,7 +1664,7 @@ describe('host.fapolicyd_work: which rule file is printed, and for which Bun (re
     const b = workUnit({ unit: 'dedalo-ts@b', checkout: '/srv/dedalo/b/dedalo', bun: '/opt/dedalo/bun/1.4.5/bun' });
     const row = work([b, a]);
     const files = written(row);
-    expect([...files.keys()]).toEqual(['/etc/fapolicyd/rules.d/42-dedalo-work-dedalo.rules']);
+    expect([...files.keys()]).toEqual(['/etc/fapolicyd/rules.d/40-dedalo-work-dedalo.rules']);
     const text = [...files.values()][0] as string;
     expect(text.split('\n').filter(line => line.startsWith('allow '))).toEqual([
       'allow perm=execute all : dir=/opt/dedalo/bun/1.4.3/',
@@ -1694,11 +1694,11 @@ describe('host.fapolicyd_work: which rule file is printed, and for which Bun (re
     const one = workUnit({ unit: 'dedalo-ts@a', user: 'museum_b', checkout: '/srv/dedalo/b/dedalo' });
     const two = workUnit({ unit: 'dedalo-ts@b', user: 'museum_a', checkout: '/srv/dedalo/a/dedalo' });
     expect([...written(work([one, two])).keys()]).toEqual([
-      '/etc/fapolicyd/rules.d/42-dedalo-work-museum_a.rules',
-      '/etc/fapolicyd/rules.d/42-dedalo-work-museum_b.rules',
+      '/etc/fapolicyd/rules.d/40-dedalo-work-museum_a.rules',
+      '/etc/fapolicyd/rules.d/40-dedalo-work-museum_b.rules',
     ]);
     const mixed = work([one, workUnit({ unit: 'dedalo-ts@c', user: 'museum_c', bun: OWN_BUN, bunLevels: ownLevels })]);
-    expect([...written(mixed).keys()]).toEqual(['/etc/fapolicyd/rules.d/42-dedalo-work-museum_b.rules']);
+    expect([...written(mixed).keys()]).toEqual(['/etc/fapolicyd/rules.d/40-dedalo-work-museum_b.rules']);
     expect([...written(mixed).values()].join('')).not.toContain('/home/dedalo');
     expect(mixed.facts.join('\n')).toMatch(/no rule is printed for the Bun at \/home\/dedalo/);
   });

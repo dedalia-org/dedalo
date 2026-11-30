@@ -814,7 +814,7 @@ function observeFapolicyd(ports: ObservePorts): HostFacts['fapolicyd'] {
   });
 }
 
-/** The texts of Dédalo's rule files (`42-dedalo-*.rules` carrying the marker); others are not read. */
+/** The texts of Dédalo's rule files (`40-dedalo-*.rules` carrying the marker); others are not read. */
 function dedaloRules(ports: ObservePorts): string[] {
   const names = (ports.fs.readDir(FAPOLICYD_RULES_DIR) ?? []).filter(name => name.startsWith(FAPOLICYD_RULES_PREFIX) && name.endsWith('.rules'));
   return names.flatMap(name => {

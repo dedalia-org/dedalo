@@ -306,6 +306,32 @@ describe('a failed dependency install is named by its cause', () => {
 		expect(run.stderr).not.toContain('npm registry');
 	});
 
+	// C7 S4: the hint sent the operator to check a rule file that was there and loaded, while the
+	// denial was a rule read before it. The message says which of the two it is, from the disk.
+	test('fapolicyd running, our rule file in place: the cause is a rule read before it — never "check it is there"', () => {
+		const fake = fakeSystemctl(true);
+		const rules = dir('hint_present');
+		writeFileSync(join(rules, `${FAPOLICYD_RULES_PREFIX}installer.rules`), '# dedalo-fapolicyd-rules: installer\n');
+		const run = lib(`FAPOLICYD_RULES_DIR='${rules}'; deps_failed`, `${fake.bin}:/usr/bin:/bin`);
+		expect(run.code).toBe(3);
+		expect(run.stderr).toContain(`${rules}/${FAPOLICYD_RULES_PREFIX}installer.rules is in place`);
+		expect(run.stderr).toContain('a rule fapolicyd reads BEFORE it');
+		expect(run.stderr).toContain('fapolicyd-cli --list');
+		expect(run.stderr).toContain('ausearch -m fanotify');
+		expect(run.stderr).not.toContain('is NOT there');
+		expect(run.stderr).not.toContain('check it is there');
+	});
+
+	test('fapolicyd running, no rule file: said so, with who writes it', () => {
+		const fake = fakeSystemctl(true);
+		const rules = dir('hint_absent');
+		const run = lib(`FAPOLICYD_RULES_DIR='${rules}'; deps_failed`, `${fake.bin}:/usr/bin:/bin`);
+		expect(run.code).toBe(3);
+		expect(run.stderr).toContain(`${rules}/${FAPOLICYD_RULES_PREFIX}installer.rules is NOT there`);
+		expect(run.stderr).toContain('run this bootstrap as root');
+		expect(run.stderr).not.toContain('is in place');
+	});
+
 	test('fapolicyd not running: the registry, as before', () => {
 		const fake = fakeSystemctl(false);
 		const run = lib('deps_failed', `${fake.bin}:/usr/bin:/bin`);

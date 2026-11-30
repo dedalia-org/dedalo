@@ -251,20 +251,26 @@ directories, never files, and adds nothing to the trust database:
 - `allow perm=open dir=<runtime directory>/ : dir=<tree>/` lets that Bun open the Dédalo tree.
 
 Nothing else gains anything; every other program stays under the host's own rules. The files are
-named `42-dedalo-<name>.rules`, so they come after fapolicyd's ELF checks and before its denials.
+named `40-dedalo-<name>.rules`. fapolicyd obeys the first rule that matches, so the name decides:
+these files are read after `40-bad-elf.rules` and before every rule that denies, including
+`41-shared-obj.rules`, which denies every program an untrusted shared library. A package with a
+native library (the installer's own screen has one) needs that: measured on RHEL 10.2, a rule
+file read after `41-shared-obj.rules` left `bun install` failing on that one package. The
+library is opened only by the Bun under the root-owned directory, and only inside the named
+trees.
 Each starts with the line `# dedalo-fapolicyd-rules: <name>`; a file of that name without it is
 yours, and Dédalo never replaces it.
 
-- The installer's bootstrap (`install.sh`, run as root) writes `42-dedalo-installer.rules` for its
+- The installer's bootstrap (`install.sh`, run as root) writes `40-dedalo-installer.rules` for its
   own Bun under `/var/lib/dedalo-install`, then restarts fapolicyd. Run as another account it
   stops and asks to be run as root: that account's Bun is under its own cache, and no rule is
   ever written for a directory an unprivileged account can write (see below).
-- The work system's production install writes `42-dedalo-instance-<instance>.rules`: the Bun
+- The work system's production install writes `40-dedalo-instance-<instance>.rules`: the Bun
   under `/opt/dedalo/bun` may open the install folder and `/srv/dedalo/<instance>`. `--abort`
   removes it.
 - On a one-machine host, init's `host.fapolicyd_work` checks that one of these files lets the
   work system's Bun run and open its checkout. When none does, it prints the commands that write
-  `42-dedalo-work-<account>.rules`; run them as root before the pairing. There is one file per
+  `40-dedalo-work-<account>.rules`; run them as root before the pairing. There is one file per
   account: it holds the Bun directory and the checkout of every work system that account runs.
 
 **The Bun directory must be root's alone.** The first rule lets *every* account run *any* program
