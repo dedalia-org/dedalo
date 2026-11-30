@@ -112,7 +112,7 @@ import {
 } from '../../src/core/install/host/systemd/shipped_digests.ts';
 import { CATCH_ALL_STAMP, catchAllPath } from '../../src/core/install/host/web/catch_all.ts';
 import { nginxSites } from '../../src/core/install/host/web/clash.ts';
-import { sameMapRules } from '../../src/core/install/host/web/nginx.ts';
+import { NGINX_SYMLINK_POLICY, sameMapRules } from '../../src/core/install/host/web/nginx.ts';
 import { SECURITY_HEADERS } from '../../src/core/install/host/web/site.ts';
 import { backupDbDir, buildInstallPlan } from '../../src/core/install/install_plan.ts';
 import { buildNginxConf, buildNginxMap } from '../../src/core/media/protection.ts';
@@ -1412,4 +1412,93 @@ describe('Apache: every vhost refuses any Host but its own (g — campaign 3 C3-
 		},
 		150_000,
 	);
+});
+
+// ── RCX-085 (W8 review1 #6): the SHIPPED deploy/ web configs carry the symlink policy ──
+
+/** nginx text without `#` comments (no directive in these files quotes a `#`). */
+function nginxWithoutComments(text: string): string {
+	return text
+		.split('\n')
+		.map((line) => line.replace(/#.*$/, ''))
+		.join('\n');
+}
+
+/** Each top-level `server { … }` block: its whole body and its depth-1 directives. */
+function nginxServerBlocks(text: string): { body: string; direct: string[] }[] {
+	const clean = nginxWithoutComments(text);
+	const blocks: { body: string; direct: string[] }[] = [];
+	for (const match of clean.matchAll(/(^|\n)\s*server\s*\{/g)) {
+		let depth = 1;
+		let at = (match.index ?? 0) + match[0].length;
+		const start = at;
+		let directive = '';
+		const direct: string[] = [];
+		for (; at < clean.length && depth > 0; at++) {
+			const char = clean[at] as string;
+			if (char === '{') {
+				depth++;
+				directive = '';
+			} else if (char === '}') {
+				depth--;
+				directive = '';
+			} else if (char === ';') {
+				if (depth === 1) direct.push(`${directive.trim().replace(/\s+/g, ' ')};`);
+				directive = '';
+			} else directive += char;
+		}
+		blocks.push({ body: clean.slice(start, at - 1), direct });
+	}
+	return blocks;
+}
+
+describe('RCX-085: the shipped deploy/ web configs follow a symlink only when the owner matches', () => {
+	for (const file of ['deploy/nginx.conf', 'deploy/nginx.simple.conf']) {
+		test(`${file}: every server block that serves files carries NGINX_SYMLINK_POLICY; nothing overrides it`, () => {
+			const blocks = nginxServerBlocks(readFileSync(join(REPO_ROOT, file), 'utf8'));
+			const serving = blocks.filter((block) => /(^|[\s;{])(root|alias)\s+\S/.test(block.body));
+			// floor: the file has a serving block at all (a parse that read nothing is red)
+			expect(serving.length, file).toBeGreaterThanOrEqual(1);
+			for (const block of serving) {
+				expect(block.direct, file).toContain(NGINX_SYMLINK_POLICY);
+			}
+			for (const block of blocks) {
+				for (const line of block.body.match(/disable_symlinks[^;]*;/g) ?? []) {
+					expect(line.replace(/\s+/g, ' '), file).toBe(NGINX_SYMLINK_POLICY);
+				}
+			}
+		});
+	}
+
+	test('deploy/apache.conf: the media and client <Directory> blocks are -FollowSymLinks +SymLinksIfOwnerMatch, never AllowOverride All', () => {
+		const text = readFileSync(join(REPO_ROOT, 'deploy/apache.conf'), 'utf8')
+			.split('\n')
+			.filter((line) => !/^\s*#/.test(line))
+			.join('\n');
+		const blocks = [...text.matchAll(/<Directory\s+([^>]+)>([\s\S]*?)<\/Directory>/g)].map(
+			(match) => ({ dir: (match[1] as string).trim(), body: match[2] as string }),
+		);
+		const dirs = blocks.map((block) => block.dir);
+		expect(dirs.some((dir) => dir.endsWith('/media'))).toBe(true);
+		expect(dirs.some((dir) => dir.endsWith('/client/dedalo'))).toBe(true);
+		for (const block of blocks) {
+			const options = block.body.match(/^\s*Options\s+(.+)$/gm) ?? [];
+			expect(options.length, block.dir).toBeGreaterThanOrEqual(1);
+			for (const line of options) {
+				const words = line.trim().split(/\s+/).slice(1);
+				expect(words, block.dir).toContain('-FollowSymLinks');
+				expect(words, block.dir).toContain('+SymLinksIfOwnerMatch');
+				expect(words, block.dir).not.toContain('+FollowSymLinks');
+				expect(words, block.dir).not.toContain('FollowSymLinks');
+			}
+			for (const line of block.body.match(/^\s*AllowOverride\s+(.+)$/gm) ?? []) {
+				const words = line.trim().split(/\s+/).slice(1);
+				expect(words, block.dir).not.toContain('All');
+				// a bare `Options` override is Options=All: a .htaccess could turn FollowSymLinks back on
+				expect(words, block.dir).not.toContain('Options');
+			}
+		}
+		// nowhere outside a <Directory> either
+		expect(text).not.toMatch(/\+FollowSymLinks|AllowOverride\s+All\b/);
+	});
 });
