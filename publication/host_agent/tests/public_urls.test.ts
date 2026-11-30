@@ -86,7 +86,10 @@ describe('held to the v2 API itself', () => {
 	});
 
 	test("v1's page is the directory its release ships; its data call is the guide's, through the JSON door", () => {
-		expect(V1_PUBLIC_ENTRIES.map((entry) => entry.tail)).toEqual(['/docu/ui/', '/json/tables_info']);
+		expect(V1_PUBLIC_ENTRIES.map((entry) => entry.tail)).toEqual([
+			'/docu/ui/',
+			'/json/tables_info',
+		]);
 		expect(() =>
 			readFileSync(join(REPO, 'publication/server_api/v1/docu/ui/index.html')),
 		).not.toThrow();
@@ -95,9 +98,14 @@ describe('held to the v2 API itself', () => {
 		const call = V1_PUBLIC_ENTRIES.find((entry) => entry.id === 'v1.json');
 		expect(call?.kind).toBe('json');
 		expect(call?.tail).not.toContain('code=');
-		const guide = readFileSync(join(REPO, 'docs/diffusion/publication_api/publication_api.md'), 'utf8');
+		const guide = readFileSync(
+			join(REPO, 'docs/diffusion/publication_api/publication_api.md'),
+			'utf8',
+		);
 		expect(guide).toContain(`/server_api/v1${call?.tail}?code=`);
 		// The JSON door the include routes it into (render/web_include.ts V1_JSON_ROUTE) is the release's.
-		expect(() => readFileSync(join(REPO, 'publication/server_api/v1/json/index.php'))).not.toThrow();
+		expect(() =>
+			readFileSync(join(REPO, 'publication/server_api/v1/json/index.php')),
+		).not.toThrow();
 	});
 });

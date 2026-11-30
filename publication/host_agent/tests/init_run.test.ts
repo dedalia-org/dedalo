@@ -2610,9 +2610,9 @@ describe('P4: the last screen — the end is proved from outside', () => {
     expect(await again(w)).toBe(EXIT.OK);
     const lines = screen(w);
     const urls = urlsOf(w);
-    expect(urls).toHaveLength(11);
+    expect(urls).toHaveLength(12);
     for (const entry of urls) expect(lines, entry.id).toContain(`  [ok]      ${entry.url}  (${entry.what}: HTTP 200)`);
-    expect(lines).toContain('  All 11 fetched addresses answer as they should.');
+    expect(lines).toContain('  All 12 fetched addresses answer as they should.');
     // The request: the site's own name, answered by this host, never anywhere else.
     expect(w.host.probeCalls.map(call => call.path)).toEqual(urls.map(entry => entry.path));
     expect(w.host.probeCalls.every(call => call.domain === 'example.org' && call.address === '127.0.0.1' && call.port === 443 && call.scheme === 'https' && !call.insecure)).toBe(true);
@@ -2635,7 +2635,7 @@ describe('P4: the last screen — the end is proved from outside', () => {
     // A 200 that is the website's own page is not "ok" either.
     const scalar = urlsOf(w).find(entry => entry.id === 'v2.scalar.standalone') as PublicUrl;
     expect(lines[lines.indexOf(`  [NOT OK]  ${scalar.url}  (Scalar, its script: HTTP 200)`) + 1]).toContain('the website, not API v2, answers this address');
-    expect(lines).toContain('  3 of 11 fetched addresses do not answer as they should: each says above what to do.');
+    expect(lines).toContain('  3 of 12 fetched addresses do not answer as they should: each says above what to do.');
     expect(lines).toContain(`  [ok]      ${urlsOf(w)[0]?.url}  (API v2, its health answer: HTTP 200)`);
   });
 
@@ -2665,7 +2665,7 @@ describe('P4: the last screen — the end is proved from outside', () => {
     pushApis(w);
     expect(await again(w)).toBe(EXIT.OK); // the fake's default: connection refused
     expect(w.host.probeCalls).toHaveLength(1);
-    expect(screen(w).filter(line => line.includes("what is wrong: nothing answers at 127.0.0.1:443, where the site's vhost listens"))).toHaveLength(11);
+    expect(screen(w).filter(line => line.includes("what is wrong: nothing answers at 127.0.0.1:443, where the site's vhost listens"))).toHaveLength(12);
     expect(screen(w)).toContain('            what to do: start the web server: systemctl start apache2');
   });
 

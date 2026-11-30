@@ -17,7 +17,10 @@ const LAYOUT = derive({
 	site: { domain: 'example.org', fpm: { flavor: 'debian' as const, version: '8.4' } },
 });
 const SITE = LAYOUT.site as NonNullable<typeof LAYOUT.site>;
-const URLS = publicApiUrls('https://example.org', { v2: SITE.v2ApiPath, v1: SITE.v1?.apiPath ?? null });
+const URLS = publicApiUrls('https://example.org', {
+	v2: SITE.v2ApiPath,
+	v1: SITE.v1?.apiPath ?? null,
+});
 const CALL = URLS.find((entry) => entry.id === 'v1.json') as PublicUrl;
 const CTX: ProbeContext = {
 	webUnit: 'apache2',
@@ -26,13 +29,18 @@ const CTX: ProbeContext = {
 	sentTo: '127.0.0.1:443',
 	rerun: 'sh /x/install.sh demo',
 };
-const answered = (status: number, type = '') => readProbe({ code: 0, stdout: `${status}\t${type}\t`, stderr: '' });
+const answered = (status: number, type = '') =>
+	readProbe({ code: 0, stdout: `${status}\t${type}\t`, stderr: '' });
 
 describe("API v1's data call", () => {
 	test('is listed for a v1 host, at the documented address, with no access code in it', () => {
 		expect(CALL.url).toBe('https://example.org/dedalo/publication/server_api/v1/json/tables_info');
 		expect(CALL.url).not.toContain('code');
-		expect(publicApiUrls('https://example.org', { v2: SITE.v2ApiPath, v1: null }).some((entry) => entry.id === 'v1.json')).toBe(false);
+		expect(
+			publicApiUrls('https://example.org', { v2: SITE.v2ApiPath, v1: null }).some(
+				(entry) => entry.id === 'v1.json',
+			),
+		).toBe(false);
 	});
 
 	test("right: HTTP 200 and JSON (v1's 'Empty user code' answer)", () => {
@@ -47,6 +55,8 @@ describe("API v1's data call", () => {
 		expect(verdict.fix).toContain('sh /x/install.sh demo');
 		// The documentation page keeps its own reading.
 		const docs = URLS.find((entry) => entry.id === 'v1.docs') as PublicUrl;
-		expect(judgeProbe(docs, answered(404), CTX).problem).toBe('the web server finds no API v1 at this address');
+		expect(judgeProbe(docs, answered(404), CTX).problem).toBe(
+			'the web server finds no API v1 at this address',
+		);
 	});
 });
