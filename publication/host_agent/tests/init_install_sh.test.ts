@@ -44,7 +44,7 @@ import { FAPOLICYD_RULES_DIR, FAPOLICYD_RULES_PREFIX, judgeClosedRuntimeDir, ren
 import { BUN_KERNEL_FLOOR, fapolicydRulesName, initFapolicydRulesName, INSTANCE_PATTERN } from '../src/provision/layout';
 import { INIT_BASE } from '../src/provision/lock';
 import { fakeBunZip, shaTable } from './fixtures/bun/zip_store';
-import { runMain } from './support/install_sh_main';
+import { LOCK_IDENTITY_SHIMS, runMain } from './support/install_sh_main';
 import { abortForgotLine, abortNothingLine, INSTALL_SH_SPEAKER } from './support/kept_answers_words';
 
 const INSTALL_SH = join(import.meta.dir, '..', 'deploy', 'install.sh');
@@ -398,7 +398,7 @@ describe('install.sh library', () => {
       chmodSync(join(bin, 'flock'), 0o755);
       const run = spawnSync(
         'sh',
-        ['-c', 'script=$0; set -- --lib "$@"; . "$script"; shift; "$@"', INSTALL_SH, 'hold_install_lock', state],
+        ['-c', `script=$0; set -- --lib "$@"; . "$script"; shift\n${LOCK_IDENTITY_SHIMS}\n"$@"`, INSTALL_SH, 'hold_install_lock', state],
         { encoding: 'utf8', env: { PATH: `${bin}:/usr/bin:/bin`, LC_ALL: 'C' } },
       );
       expect(readFileSync(join(bin, 'argv'), 'utf8').trim()).toBe('-n 9');
@@ -412,6 +412,30 @@ describe('install.sh library', () => {
     rmSync(join(state, INSTALL_LOCK_NAME));
     symlinkSync('/etc/passwd', join(state, INSTALL_LOCK_NAME));
     expect(withFlock(0)).toMatchObject({ code: 3 });
+  });
+
+  // review10 #4: a --questions run removes the lock file it made as it ends, still holding it. A run
+  // that opened the file before that and locks it after holds an inode no path names — while a later
+  // run locks a new file: two runs at once. Lock, then recheck: the orphan is let go, taken again.
+  test('take_install_lock: the file unlinked between its open and its flock — let go (1, fd 9 closed), taken again on the file the path names', () => {
+    const state = join(SCRATCH, 'lock_orphan');
+    mkdirSync(state, { recursive: true });
+    writeFileSync(join(state, INSTALL_LOCK_NAME), '');
+    const script = [
+      'script=$0; d=$1; set -- --lib; . "$script"',
+      LOCK_IDENTITY_SHIMS,
+      // flock(2) on the inherited fd 9 (util-linux flock's own call); the first time, the file is
+      // unlinked first, as a --questions run that made it ends.
+      `flock() { if [ ! -e "$d/raced" ]; then : > "$d/raced"; rm -f "$d/${INSTALL_LOCK_NAME}"; fi; perl -MFcntl=:flock -e 'open(my $h, ">>&=", 9) or exit 1; flock($h, LOCK_EX|LOCK_NB) ? exit 0 : exit 1'; }`,
+      'take_install_lock "$d"; echo "first=$?"',
+      'echo "fd9=$(lock_fd_identity || echo closed)"',
+      'take_install_lock "$d"; echo "second=$? made=$HOLD_LOCK_MADE"',
+      `[ "$(lock_fd_identity)" = "$(stat -c '%d %i' "$d/${INSTALL_LOCK_NAME}")" ] && echo held=path`,
+      `perl -MFcntl=:flock -e 'open(my $h, ">>", $ARGV[0]) or exit 2; exit(flock($h, LOCK_EX|LOCK_NB) ? 0 : 1)' "$d/${INSTALL_LOCK_NAME}"; echo "another=$?"`,
+    ].join('\n');
+    const run = spawnSync('sh', ['-c', script, INSTALL_SH, state], { encoding: 'utf8', env: { PATH: '/usr/bin:/bin', LC_ALL: 'C' }, timeout: 20000 });
+    expect([run.status, run.stderr]).toEqual([0, '']);
+    expect(run.stdout).toBe('first=1\nfd9=closed\nsecond=0 made=1\nheld=path\nanother=1\n');
   });
 
   test('family_of refuses another OS and a missing file, and never sources the file', () => {

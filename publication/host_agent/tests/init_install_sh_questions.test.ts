@@ -24,7 +24,7 @@ import { scratchDir } from '../../../test/helpers/scratch_dir';
 import { sha256Hex } from '../src/provision/init/bun_asset';
 import { EMPTY_BUNFIG_NAME, INSTALL_LOCK_NAME, RERUN_ENV_NAME, STAGE_DIR_NAME } from '../src/provision/init/constants';
 import { shaTable, zipStore } from './fixtures/bun/zip_store';
-import { INSTALL_SH, mainArgv, runMain } from './support/install_sh_main';
+import { INSTALL_SH, LOCK_IDENTITY_SHIMS, mainArgv, runMain } from './support/install_sh_main';
 
 const PIN = '9.9.9';
 const ASSET = 'bun-linux-x64';
@@ -276,7 +276,7 @@ describe('install.sh --questions changes nothing on the host (C9 #5)', () => {
   // review8 #3/#14: every way out undoes — Ctrl-C, a TERM (systemctl stop, kill) and a HUP (an ssh
   // session dropped). Under dash only: bash runs the EXIT trap for an untrapped signal anyway.
   for (const [signal, status] of [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129]] as const) {
-    test.if(HAS_DASH)(`${signal} while init lists the questions: the run ends ${status}, everything undone (dash)`, async () => {
+    test.if(HAS_DASH)(`${signal} while init lists the questions: the run ends ${status}, everything undone (dash; skipped without /bin/dash: bash runs the EXIT trap for an untrapped signal, so it cannot show one is trapped)`, async () => {
       const h = host({ fapolicyd: true, hang: true });
       const before = h.seen();
       const digest = digestOf(h, 'museo');
@@ -302,7 +302,6 @@ describe('install.sh --questions changes nothing on the host (C9 #5)', () => {
       }
     }, 30000);
   }
-  test.skipIf(HAS_DASH)('signal legs: SKIPPED — no /bin/dash on this host (bash would pass them with the traps removed)', () => {});
 
   // C9 #7: --questions still asks before it runs the code as root (the real risk), and says what it does.
   test('on a terminal the source is confirmed all the same; under --questions the question says it only lists, changing nothing', async () => {
@@ -404,22 +403,59 @@ describe('install.sh --questions changes nothing on the host (C9 #5)', () => {
     expect(run.err).not.toContain('--questions left');
   });
 
-  // review8 #5: a run of THIS instance holds the install lock: the listing is refused and undoes nothing.
-  test('the install lock held by another run of this instance: exit 3, its state untouched', async () => {
+  // review8 #5 / review10 #1: a run of THIS instance holds the install lock: the listing is refused
+  // and undoes nothing — not even what the holder writes into its state as this run is refused (the
+  // flock stand-in: the holder's write, then the refusal).
+  test('the install lock held by another run of this instance: exit 3, its state untouched, what it writes meanwhile kept', async () => {
     const h = host({ fapolicyd: true });
     const state = h.state('museo');
     otherInstance(h.base, 'museo'); // its state, lock file, journal and stage
     const before = h.seen();
     const release = await holdLock(join(state, INSTALL_LOCK_NAME));
     try {
-      const run = h.run('museo', '--', '--questions');
+      const run = h.runWith(h.argsOf('museo', ['--', '--questions']), `flock() { printf 'holder\\n' > '${state}/holder.new'; return 1; }`);
       expect(run.code).toBe(3);
       expect(run.err).toContain('another install.sh (or its init) is running for this instance');
-      expect(h.seen()).toEqual(before);
+      expect(readFileSync(join(state, 'holder.new'), 'utf8')).toBe('holder\n');
+      const after = h.seen();
+      const entry = after.base.filter(row => row.startsWith('F museo/holder.new '));
+      expect(entry).toEqual([expect.stringMatching(new RegExp(` ${createHash('sha256').update('holder\n').digest('hex')}$`))]);
+      expect({ ...after, base: after.base.filter(row => !row.startsWith('F museo/holder.new ')) }).toEqual(before);
     } finally {
       await release();
     }
   });
+
+  // review10 #6: a --questions run of this instance ends as this run takes the state: it removes its
+  // lock file, then its state dir (and INIT_BASE, when it made that too), still holding the lock —
+  // under this run, between root_dir's look and the lock's open. Taken again from the top: the run
+  // completes, and what it made is undone in turn.
+  for (const [what, at, vanish, after] of [
+    ['the state dir', 'state', 'state', []],
+    ['the state dir and INIT_BASE', 'base', 'base', ['(absent)']],
+  ] as const satisfies readonly (readonly [string, 'state' | 'base', 'state' | 'base', readonly string[]])[]) {
+    test(`${what} removed under the run as it takes the lock (a --questions run that made it just ended): taken again, the run completes`, () => {
+      const h = host({ fapolicyd: false });
+      const state = h.state('museo');
+      mkdirSync(state, { recursive: true, mode: 0o700 });
+      chmodSync(h.base, 0o700);
+      writeFileSync(join(state, INSTALL_LOCK_NAME), '');
+      const done = join(h.root, 'ended');
+      const target = at === 'state' ? state : h.base;
+      const remove = `rm -f '${state}/${INSTALL_LOCK_NAME}'; rmdir '${state}'${vanish === 'base' ? `; rmdir '${h.base}'` : ''}`;
+      // root_dir's own stat of <target>, answered; then the ending run's removal (once).
+      const hook = `${(LOCK_IDENTITY_SHIMS.split('\n')[0] as string).replace(/^stat\(\)/, 'shim_stat()')}
+stat() { _hooked=$(shim_stat "$@"); _rc=$?; if [ "$3" = '${target}' ] && [ ! -e '${done}' ]; then : > '${done}'; ${remove}; fi; [ -z "$_hooked" ] || printf '%s\\n' "$_hooked"; return $_rc; }`;
+      const digest = digestOf(h, 'museo');
+      expect(existsSync(done)).toBe(false);
+      const run = h.runWith(h.argsOf('museo', ['--source-digest', digest, '--', '--questions']), hook);
+      expect(run.code, run.err).toBe(0);
+      expect(existsSync(done)).toBe(true);
+      expect(h.said().filter(line => line.startsWith('init '))).toHaveLength(1);
+      expect(run.err).not.toContain('went away');
+      expect(h.seen().base).toEqual([...after]);
+    });
+  }
 
   // review8 #12: the lock before the stage is cleared, by outcome — a run that installs, refused at
   // the lock, never clears the stage the holder's init reads.
@@ -468,13 +504,25 @@ describe('install.sh --questions changes nothing on the host (C9 #5)', () => {
   test('the rule file cannot be put back: the live file is left whole, no temporary, the copy named', () => {
     const h = host({ fapolicyd: true });
     const live = join(h.rules, '40-dedalo-pubhost-init-museo.rules');
-    writeFileSync(live, '# dedalo-fapolicyd-rules: pubhost-init-museo\nallow perm=execute all : dir=/elsewhere/\n');
+    const original = '# dedalo-fapolicyd-rules: pubhost-init-museo\nallow perm=execute all : dir=/elsewhere/\n';
+    writeFileSync(live, original);
     h.loadNow();
     const digest = digestOf(h, 'museo');
     const failing = `cp() { if [ "$1" = -pP ]; then case "$2" in */rules.before) head -c 12 "$2" > "$3"; return 1 ;; esac; fi; command cp "$@"; }`;
     const run = h.runWith(h.argsOf('museo', ['--source-digest', digest, '--', '--questions']), failing);
     expect(run.code, run.err).toBe(0);
     expect(run.err).toMatch(/--questions could not put \S+ back as it was \(a copy: \S+\/rules\.before\)/);
+    // review10 #2/#5: the copy holds the file exactly as it was, and every line says so truthfully.
+    const copy = (/a copy: (\S+)\)/.exec(run.err) as RegExpExecArray)[1] as string;
+    expect(readFileSync(copy, 'utf8')).toBe(original);
+    const kept = copy.slice(0, -'/rules.before'.length);
+    expect(kept.startsWith(`${h.state('museo')}/`)).toBe(true);
+    expect(run.err).toContain(`--questions: ${live} still holds this run's rules — as root: cp -p ${copy} ${live} && systemctl try-restart fapolicyd, then rm -rf ${kept}, and fapolicyd has read its rules again`);
+    expect(run.err).toContain(`--questions left ${h.state('museo')}: it holds this run's copy of the rule file as it was (${copy})\n`);
+    expect(run.err).toContain(`--questions left ${h.base}: it holds ${h.state('museo')} (above)\n`);
+    expect(run.err).not.toContain('is as it was');
+    expect(run.err).not.toContain('another process');
+    expect(run.err).not.toContain('another instance');
     expect(readdirSync(h.rules).sort()).toEqual(['10-languages.rules', '40-dedalo-pubhost-init-museo.rules']);
     const text = readFileSync(live, 'utf8');
     expect(text.startsWith('# dedalo-fapolicyd-rules: pubhost-init-museo\n')).toBe(true);

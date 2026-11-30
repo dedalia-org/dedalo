@@ -177,20 +177,46 @@ refuse_kernel() {
   die "kernel $1 is below Bun's floor $BUN_KERNEL_FLOOR: no supported Bun runs here"
 }
 
-# hold_install_lock <state dir>: opens <state dir>/INSTALL_LOCK_NAME on fd 9 and
-# takes a non-blocking exclusive flock on it, else exit 3. The fd stays open across the exec, so
-# the lock lives until init exits: a second install.sh for the instance refuses instead of
-# wiping the stage a running one reads.
-hold_install_lock() {
+# take_install_lock <state dir>: opens <state dir>/INSTALL_LOCK_NAME on fd 9 and takes a
+# non-blocking exclusive flock on it; dies when another run holds it. The fd stays open across the
+# exec, so the lock lives until init exits: a second install.sh for the instance refuses instead of
+# wiping the stage a running one reads. Lock, then recheck (review10 #4/#6): a --questions run
+# removes the lock file IT made as it ends, while it holds it — so a run that opened the file
+# before that may lock an inode no path names any more, while a later run locks a new file. Held,
+# the lock is this instance's only while the path still names the locked file (lock_fd_identity
+# equals the path's device and inode); otherwise fd 9 is let go and 1 returned: take it again. 1
+# too when its directory is gone as the file is opened (checked just before the open: a plain
+# `exec`, since `command exec 9>>…` makes bash 3.2 spin at exit; a directory removed in the
+# instant between the check and the open ends the run with the shell's own error, holding
+# nothing — run again).
+# HOLD_LOCK_MADE=1: the file was not there as this call opened it (a run that raced it into being
+# and lost the lock has died: no holder is left on it).
+take_install_lock() {
   _lock=$1/$INSTALL_LOCK_NAME
   [ -L "$_lock" ] && die "$_lock is a symlink"
-  # HOLD_LOCK_MADE=1: the file was not there as this call opened it (a run that raced it into being
-  # and lost the lock has died: no holder is left on it)
   HOLD_LOCK_MADE=
   [ -e "$_lock" ] || HOLD_LOCK_MADE=1
-  exec 9>>"$_lock" || die "cannot open $_lock"
+  [ -d "$1" ] || return 1
+  exec 9>>"$_lock"
   flock -n 9 ||
     die "another install.sh (or its init) is running for this instance (it holds $_lock): wait for it to finish, then re-run"
+  _held=$(lock_fd_identity)
+  if [ -n "$_held" ] && [ "$_held" = "$(stat -c '%d %i' "$_lock" 2>/dev/null)" ]; then return 0; fi
+  exec 9>&-
+  return 1
+}
+
+# lock_fd_identity: '<device> <inode>' of the file open on fd 9 (Linux: /proc/self/fd, the stat
+# child's inherited fd 9).
+lock_fd_identity() {
+  stat -L -c '%d %i' /proc/self/fd/9 2>/dev/null
+}
+
+# hold_install_lock <state dir>: take_install_lock, else exit 3 — for a state dir that stays (the
+# --abort branch: it never makes one).
+hold_install_lock() {
+  take_install_lock "$1" ||
+    die "the install lock $1/$INSTALL_LOCK_NAME went away as this run took it (a --questions run of this instance had just ended): run install.sh again"
 }
 
 # fetch_https <url> <out> <max bytes> <max seconds>: THE one download door (no other curl in this
@@ -524,7 +550,8 @@ fapolicyd_gate() {
 }
 
 # root_dir <path>: when present, a root:root real directory not writable by group/other; else made 0700
-# — then ROOT_DIR_MADE=1: THIS call's mkdir made it (a mkdir that finds it there fails: dies).
+# — then ROOT_DIR_MADE=1: THIS call's mkdir made it (a mkdir that finds it there fails: dies). Returns
+# 1 when its parent is gone as it makes it; every caller but main's lock loop dies then.
 root_dir() {
   ROOT_DIR_MADE=
   if [ -e "$1" ] || [ -L "$1" ]; then
@@ -541,7 +568,11 @@ root_dir() {
       *) die "$1 is group- or other-writable (mode $_mode); fix: chmod 0700 '$1'" ;;
     esac
   else
-    mkdir -m 0700 "$1" || die "cannot create $1"
+    if ! mkdir -m 0700 "$1" 2>/dev/null; then
+      # its parent went away (a --questions run that made it just ended): the caller takes it again
+      [ -d "$(dirname "$1")" ] || return 1
+      die "cannot create $1"
+    fi
     ROOT_DIR_MADE=1
   fi
 }
@@ -619,6 +650,7 @@ questions_arm() {
   Q_MADE_LOCK=$4
   Q_RULES=
   Q_STAGE=
+  Q_KEPT=
   Q_ARMED=1
   arm_exit
 }
@@ -639,26 +671,42 @@ questions_undo() {
         if ! { cp -pP "$Q_STAGE/rules.before" "$Q_RULES.new" && mv -f "$Q_RULES.new" "$Q_RULES"; }; then
           rm -f "$Q_RULES.new" 2>/dev/null
           printf 'install.sh: --questions could not put %s back as it was (a copy: %s)\n' "$Q_RULES" "$Q_STAGE/rules.before" >&2
+          # the stage stays: it holds the only copy of the file as it was
+          Q_KEPT=$Q_STAGE
           Q_STAGE=
         fi
       fi
     else
       rm -f "$Q_RULES" 2>/dev/null
     fi
-    if systemctl try-restart fapolicyd 2>/dev/null; then
-      printf 'install.sh: --questions: %s is as it was, and fapolicyd has read its rules again\n' "$Q_RULES" >&2
+    if [ -n "$Q_KEPT" ]; then
+      _was="still holds this run's rules — as root: cp -p $Q_KEPT/rules.before $Q_RULES && systemctl try-restart fapolicyd, then rm -rf $Q_KEPT"
     else
-      printf 'install.sh: --questions: %s is as it was, but fapolicyd did not restart to read its rules again. As root: systemctl try-restart fapolicyd\n' "$Q_RULES" >&2
+      _was='is as it was'
+    fi
+    if systemctl try-restart fapolicyd 2>/dev/null; then
+      printf 'install.sh: --questions: %s %s, and fapolicyd has read its rules again\n' "$Q_RULES" "$_was" >&2
+    else
+      printf 'install.sh: --questions: %s %s, but fapolicyd did not restart to read its rules again. As root: systemctl try-restart fapolicyd\n' "$Q_RULES" "$_was" >&2
     fi
   fi
   [ -z "$Q_STAGE" ] || rm -rf "$Q_STAGE"
   # the lock file last of what is in the state dir: until here this run holds it
   [ -z "$Q_MADE_LOCK" ] || rm -f "$Q_STATE/$INSTALL_LOCK_NAME"
   if [ -n "$Q_MADE_STATE" ] && ! rmdir "$Q_STATE" 2>/dev/null; then
-    printf 'install.sh: --questions left %s: it holds what another process put there (%s)\n' "$Q_STATE" "$(ls -A "$Q_STATE" 2>/dev/null | tr '\n' ' ' | sed 's/ $//')" >&2
+    _others=$(ls -A "$Q_STATE" 2>/dev/null | { [ -z "$Q_KEPT" ] && cat || grep -Fxv -- "${Q_KEPT##*/}"; } | tr '\n' ' ' | sed 's/ $//')
+    if [ -n "$Q_KEPT" ]; then
+      printf 'install.sh: --questions left %s: it holds this run'"'"'s copy of the rule file as it was (%s)%s\n' "$Q_STATE" "$Q_KEPT/rules.before" "${_others:+, and what another process put there ($_others)}" >&2
+    else
+      printf 'install.sh: --questions left %s: it holds what another process put there (%s)\n' "$Q_STATE" "$_others" >&2
+    fi
   fi
   if [ -n "$Q_MADE_BASE" ] && [ -d "$INIT_BASE" ] && ! rmdir "$INIT_BASE" 2>/dev/null; then
-    printf 'install.sh: --questions left %s: another instance has its state there now\n' "$INIT_BASE" >&2
+    if [ -n "$Q_KEPT" ] && [ "$(ls -A "$INIT_BASE" 2>/dev/null)" = "${Q_STATE##*/}" ]; then
+      printf 'install.sh: --questions left %s: it holds %s (above)\n' "$INIT_BASE" "$Q_STATE" >&2
+    else
+      printf 'install.sh: --questions left %s: another instance has its state there now\n' "$INIT_BASE" >&2
+    fi
   fi
 }
 
@@ -778,7 +826,7 @@ forget_kept_answers() {
 abort_kept_answers() {
   if [ -e "$1" ] || [ -L "$1" ]; then
     command -v flock >/dev/null 2>&1 || die "missing 'flock': $(pkg_hint "$(family_of /etc/os-release)")"
-    root_dir "$1"
+    root_dir "$1" || die "cannot create $1"
     hold_install_lock "$1"
   fi
   forget_kept_answers "$1"
@@ -892,11 +940,24 @@ main() {
     die "first run: give the draft with --draft <file>"
   fi
 
-  root_dir "$INIT_BASE"
-  _made_base=$ROOT_DIR_MADE
-  root_dir "$STATE"
-  _made_state=$ROOT_DIR_MADE
-  hold_install_lock "$STATE"
+  # The state dir and its lock, taken again while a --questions run that made them is ending
+  # (review10 #6): it removes them under this run (they were its own), never after this run holds
+  # the lock. What THIS run's own mkdir made (any turn) is recorded for --questions.
+  _made_base=
+  _made_state=
+  _turn=0
+  while :; do
+    if root_dir "$INIT_BASE"; then
+      [ -z "$ROOT_DIR_MADE" ] || _made_base=1
+      if root_dir "$STATE"; then
+        [ -z "$ROOT_DIR_MADE" ] || _made_state=1
+        take_install_lock "$STATE" && break
+      fi
+    fi
+    _turn=$((_turn + 1))
+    [ "$_turn" -lt 3 ] ||
+      die "$STATE or its install lock went away $_turn times as this run took it (runs of this instance starting and ending together): run install.sh again"
+  done
   [ -z "$QUESTIONS" ] || questions_arm "$STATE" "$_made_base" "$_made_state" "$HOLD_LOCK_MADE"
   if [ -n "$QUESTIONS" ]; then
     STAGE=$STATE/$QUESTIONS_STAGE_PREFIX$$
@@ -906,7 +967,7 @@ main() {
     BUN_HOME=$STAGE/home
     mkdir -m 0700 "$BUN_HOME" || die "cannot create $BUN_HOME"
   else
-    root_dir "$STAGE"
+    root_dir "$STAGE" || die "cannot create $STAGE"
     rm -rf "$STAGE" || die "cannot clear $STAGE"
     mkdir -m 0700 "$STAGE" || die "cannot create $STAGE"
   fi
