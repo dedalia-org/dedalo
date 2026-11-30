@@ -1,6 +1,10 @@
 #!/bin/sh
 # Dédalo backup set — THE FAILURE ALARM. Run by dedalo-backup-alert@.service, which
 # deploy/dedalo-backup.service names in `OnFailure=`.
+# The root site-builder store has its OWN alarm unit (RCX-243:
+# dedalo-backup-site-builder-alert@.service): <failed unit> and the state dir are
+# that store's, so the file names the unit that failed and only its own success
+# removes it.
 #
 # WHY IT EXISTS (P0-13, 2026-08-30). Before this there was no `OnFailure=` and no
 # notification anywhere in deploy/. A nightly backup that fails silently is WORSE

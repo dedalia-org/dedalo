@@ -431,7 +431,7 @@ Installer: [Production › `host_units`](production.md#host_units-the-systemd-un
 **The templates.** The units are shared by every instance on the host, and `%i` is the instance. Their only placeholder is the PostgreSQL unit. A template that already exists (another instance's) must be byte-equal to yours. If it differs, stop and look: when its sha256 is listed under that unit in `$SRC/deploy/systemd/shipped_digests.json`, it is an earlier release's copy and you may replace it with yours (the installer does the same — every instance on the host runs the new unit at its next restart); otherwise it is someone else's and the installer refuses to overwrite it, and so should you.
 
 ```shell
-for unit in dedalo-ts@.service dedalo-ts-restart@.service dedalo-ts-rollback@.service dedalo-ts-watchdog@.service dedalo-ts-watchdog@.timer dedalo-backup@.service dedalo-backup@.timer dedalo-backup-alert@.service dedalo-backup-site-builder@.service dedalo-tls-renew@.service dedalo-tls-renew@.timer; do
+for unit in dedalo-ts@.service dedalo-ts-restart@.service dedalo-ts-rollback@.service dedalo-ts-watchdog@.service dedalo-ts-watchdog@.timer dedalo-backup@.service dedalo-backup@.timer dedalo-backup-alert@.service dedalo-backup-site-builder@.service dedalo-backup-site-builder-alert@.service dedalo-tls-renew@.service dedalo-tls-renew@.timer; do
   text=$(render "$SRC/deploy/systemd/$unit") && [ -n "$text" ] ||
     { echo "STOP: nothing rendered for $unit — define render first (see Before you start)"; break; }
   if [ -e "/etc/systemd/system/$unit" ]; then

@@ -39,11 +39,15 @@
 			"46fef8960c0998e0435e5965ba372da5ec1cd5d70fe6825d334d27bd85f5a27a"
 		],
 		"dedalo-backup-site-builder@.service": [
-			"b514f3a8a9acd89be83b55171ca0f8d9e1363c0497c61f5a7451d12a5350b98e"
+			"b514f3a8a9acd89be83b55171ca0f8d9e1363c0497c61f5a7451d12a5350b98e",
+			"672056df14a937199be3f28b714d31e29d253acd77f20635363d4d038f282caf"
 		],
 		"dedalo-tls-renew@.service": [
 			"f275af16172469a3c1fd12268c3dfd543370f9613bf22b5bada617b8dd1f0637"
 		],
-		"dedalo-tls-renew@.timer": ["82aaa6079b74b2648193d6ffeac01206799696fb0018dfd6bf683aaa586d6a81"]
+		"dedalo-tls-renew@.timer": ["82aaa6079b74b2648193d6ffeac01206799696fb0018dfd6bf683aaa586d6a81"],
+		"dedalo-backup-site-builder-alert@.service": [
+			"f2326ca3a3077183693fffd5dafe428bf5d87108ebedd312717b3e027d33d042"
+		]
 	}
 }

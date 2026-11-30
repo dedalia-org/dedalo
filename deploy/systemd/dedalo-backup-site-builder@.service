@@ -6,12 +6,14 @@
 # PATH would run the instance's code as root), fixed Environment= lines, a
 # root-owned destination and verdict outside the instance's home. Pulled in by
 # dedalo-backup@<i>.service (its drop-in's Wants=) and ordered after it; a
-# failure raises the instance's alert like any other store.
+# failure raises its OWN alarm (RCX-243: dedalo-backup-site-builder-alert@%i —
+# this unit's journal, this unit's state dir; the instance's alarm would quote
+# the wrong unit and be erased by the instance's next success).
 
 [Unit]
 Description=Dedalo site-builder backup requested by %i (host-wide, root)
 After=dedalo-backup@%i.service
-OnFailure=dedalo-backup-alert@%i.service
+OnFailure=dedalo-backup-site-builder-alert@%i.service
 
 [Service]
 Type=oneshot

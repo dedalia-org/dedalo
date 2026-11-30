@@ -1,0 +1,17 @@
+# The site-builder store's failure alarm (RCX-243; written by the installer).
+# `%i` is the INSTANCE that asked for the store. Its own alarm, not the
+# instance's (dedalo-backup-alert@%i): the root store fails in its OWN unit and
+# keeps its verdict in its OWN root-owned state dir, so this alarm quotes and
+# names THAT unit's journal and writes BACKUP_FAILED beside that verdict — where
+# only a successful site-builder run removes it. Written into the instance's
+# state dir, the instance's own 4-store success erased it every night while the
+# store kept failing. Root, like the store: the script from the root-owned bin
+# dir, nothing read from the instance (no EnvironmentFile, no drop-in).
+
+[Unit]
+Description=Report that the Dedalo site-builder backup requested by %i failed
+
+[Service]
+Type=oneshot
+Environment="DEDALO_BACKUP_STATE_DIR=/var/lib/dedalo-install/backup/%i"
+ExecStart=/opt/dedalo/instances/%i/bin/dedalo-backup-alert.sh dedalo-backup-site-builder@%i.service

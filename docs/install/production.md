@@ -396,7 +396,7 @@ Checks from the host what an outside browser gets: `/health` answers `200` over 
 
 By hand: [Install by hand › `host_backup_verify`](manual_install.md#manual-host_backup_verify).
 
-Runs the backup set once (`systemctl start --wait dedalo-backup@<i>`) and verifies the **outcome**: a `LAST_OK` marker written by this run listing every expected store with exit `0`, no `BACKUP_FAILED` marker, and the unit's effective environment carrying the full expected store list. With `--backup-site-builder`, the root-run site-builder unit is run and verified the same way. Only then does it enable the nightly `dedalo-backup@<i>.timer`.
+Runs the backup set once (`systemctl start --wait dedalo-backup@<i>`) and verifies the **outcome**: a `LAST_OK` marker written by this run listing every expected store with exit `0`, no `BACKUP_FAILED` marker, and the unit's effective environment carrying the full expected store list. With `--backup-site-builder`, the root-run site-builder unit is run and verified the same way. That store keeps its own verdict, root-only, in `/var/lib/dedalo-install/backup/<i>/`, and a nightly failure raises its own alarm (`dedalo-backup-site-builder-alert@<i>`): the `BACKUP_FAILED` there names and quotes `dedalo-backup-site-builder@<i>`, and only a successful site-builder run removes it — the instance's own backup succeeding never does. Only then does it enable the nightly `dedalo-backup@<i>.timer`.
 
 - **Verify:** `systemctl list-timers 'dedalo-backup@*'`; `cat <backup dir>/state/LAST_OK`.
 - **Repair:** read `journalctl -u dedalo-backup@<i>`, fix the store that failed, then `--resume`. `--abort` disables the timer and keeps the backups.

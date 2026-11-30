@@ -51,6 +51,7 @@ export const UNIT_TEMPLATES = [
 	'dedalo-backup@.timer',
 	'dedalo-backup-alert@.service',
 	'dedalo-backup-site-builder@.service',
+	'dedalo-backup-site-builder-alert@.service',
 	'dedalo-tls-renew@.service',
 	'dedalo-tls-renew@.timer',
 ] as const;
