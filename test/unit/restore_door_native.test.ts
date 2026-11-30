@@ -106,6 +106,7 @@ import {
 	readDatabaseIdentity,
 } from '../../src/core/area_maintenance/restore_sidecar_identity.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
+import { provisionMediaTree } from '../../src/core/install/media_tree.ts';
 import {
 	connArgs,
 	type DbConnDescriptor,
@@ -275,6 +276,11 @@ beforeAll(async () => {
 	// per diffusion target the ontology declares: acquire the lane's suite MariaDB first
 	// (PUB-05) so every such pool is proved to land there, never on an installation's.
 	await requireSuiteMariadb(import.meta.path, SUITE_MARIADB_DATABASES());
+	// Legs 7/10 judge `held` over the REAL counters_media step, which reads the media
+	// tree: an INSTALLED root (the type folders the installer provisions), built here
+	// through the installer's own door — never inherited from a file that ran first. A
+	// root with no type folder is EMPTY (unjudgeable, held), a different situation.
+	provisionMediaTree();
 	// The orphan shape that once escaped the sweep (a 5-digit stamp, a dead pid):
 	// planted, then the sweep must drop it (red on the old {6}-only grammar).
 	let deadPid = 99_000;

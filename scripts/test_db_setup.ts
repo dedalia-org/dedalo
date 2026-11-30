@@ -514,6 +514,16 @@ const { installDbFromSeed } = await import('../src/core/install/db_restore.ts');
 const restored = await installDbFromSeed();
 console.log(`[test-db] ${restored.msg}`);
 
+// 2a. THE MEDIA TREE, as the installer leaves it: the rebuilt root above holds only
+// its marker, and an installed root holds its type folders (provisionMediaTree — the
+// installer's and the boot's ONE door). A root with none of them is what an unmounted
+// volume looks like, and the media-counter reconcile holds it as unjudgeable; a fresh
+// suite root must not read that way, nor depend on whichever gate mkdirs `image/` first.
+const { provisionMediaTree, summarizeMediaTreeReport } = await import(
+	'../src/core/install/media_tree.ts'
+);
+console.log(`[test-db] ${summarizeMediaTreeReport(provisionMediaTree({ root: mediaRoot }))}`);
+
 // 2b. THE TEST-DATABASE MARKER — the mechanical half of "tests never write
 // production data" (src/core/test_data/test_database_marker.ts).
 //
