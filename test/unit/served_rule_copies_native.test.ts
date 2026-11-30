@@ -17,14 +17,24 @@
  * update_run_state_machine_native; the verb that copies again in
  * refresh_units_verb_native.
  */
-import { describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { nginxRuleCopies } from '../../src/core/install/host/web/nginx.ts';
+import {
+	overrideMediaProtectionPathsForTests,
+	ruleFilePaths,
+	writeRuleFiles,
+} from '../../src/core/media/protection.ts';
 import {
 	manifestInstance,
 	SERVED_RULE_COPIES_DIR,
 	servedRuleCopyPaths,
 	servedRulesState,
 } from '../../src/core/media/served_rule_copies.ts';
+import { setServerState } from '../../src/core/resolve/server_state.ts';
+import { markMediaRoot } from '../helpers/media_scratch_root.ts';
 
 const EXPECTED = { server: 'aaa111', map: 'bbb222' };
 const PATHS = servedRuleCopyPaths('zzsrv');
@@ -115,5 +125,79 @@ describe('the media rules nginx serves are judged by their config-hash (RCX-087)
 		expect(manifestInstance(reader({ [manifest]: text }), undefined)).toBeNull();
 		const bad = JSON.stringify({ ...JSON.parse(text), instance: 'Foo_1' });
 		expect(manifestInstance(reader({ [manifest]: bad }), manifest)).toBeNull();
+	});
+});
+
+/**
+ * W8 review1 #5 (RCX-087) — THE ROUND TRIP with the REAL expected hashes. The legs
+ * above judge made-up hashes; here the generator (writeRuleFiles) writes the nginx
+ * rules on a MARKED scratch media root, the two files are copied VERBATIM to where
+ * the installer puts them (servedRuleCopyPaths), and servedRulesState judges them
+ * with its DEFAULT expected hashes (protection.ts expectedNginxRuleHashes). A copy
+ * of what the current config generates is current; after a config change (the
+ * access mode) the same copy is stale. An expected-hash function that drifts from
+ * the generator reads a current copy stale (or a stale one current): red.
+ */
+describe('generate → copy → judge with the default expected hashes (RCX-087)', () => {
+	const scratch = mkdtempSync(join(tmpdir(), 'dedalo_served_copies_'));
+	const mediaRoot = markMediaRoot(join(scratch, 'media'));
+	const COPIES = servedRuleCopyPaths('zzsrv');
+
+	beforeEach(() => {
+		overrideMediaProtectionPathsForTests({
+			mediaRoot,
+			authStorePath: join(scratch, 'private', 'media_auth.json'),
+		});
+	});
+	afterEach(() => {
+		setServerState({ media_access_mode: null });
+		overrideMediaProtectionPathsForTests(null);
+	});
+	afterAll(() => rmSync(scratch, { recursive: true, force: true }));
+
+	/** Generate under `mode`, then copy the generated nginx files verbatim (as the installer does). */
+	function generateAndCopy(mode: 'private' | 'publication'): (path: string) => string | null {
+		setServerState({ media_access_mode: mode });
+		expect(writeRuleFiles(mode)).toBe(true);
+		const generated = ruleFilePaths();
+		if (generated === null) throw new Error('the scratch media root resolved no rule paths');
+		const files: Record<string, string> = {
+			[COPIES.server]: readFileSync(generated.nginx, 'utf8'),
+			[COPIES.map]: readFileSync(generated.nginxMap, 'utf8'),
+		};
+		return (path) => files[path] ?? null;
+	}
+
+	for (const [mode, other] of [
+		['private', 'publication'],
+		['publication', 'private'],
+	] as const) {
+		test(`${mode}: a verbatim copy of what the generator wrote is current; after the mode moves to ${other} it is stale`, () => {
+			const copied = generateAndCopy(mode);
+			expect(servedRulesState('zzsrv', copied)).toMatchObject({
+				kind: 'checked',
+				stale: false,
+				server: { exists: true, up_to_date: true },
+				map: { exists: true, up_to_date: true },
+			});
+			// the config changes; the copies nginx serves do not
+			setServerState({ media_access_mode: other });
+			expect(servedRulesState('zzsrv', copied)).toMatchObject({
+				kind: 'checked',
+				stale: true,
+				server: { up_to_date: false },
+			});
+		});
+	}
+
+	test('off: the map copy alone is current (nothing expected of the server copy)', () => {
+		const copied = generateAndCopy('private');
+		setServerState({ media_access_mode: false });
+		const mapOnly = (path: string) => (path === COPIES.map ? copied(path) : null);
+		expect(servedRulesState('zzsrv', mapOnly)).toMatchObject({
+			kind: 'checked',
+			stale: false,
+			map: { up_to_date: true },
+		});
 	});
 });
