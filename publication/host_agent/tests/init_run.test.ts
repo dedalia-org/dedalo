@@ -4755,6 +4755,36 @@ describe('C6 campaign shape (Ubuntu 24.04 S1): a work system with NO publication
       expect(w.host.lstat(PENDING)).toBeNull();
     });
 
+    // C10 S1 F2: MariaDB stopped before the re-run — the exit-3 stop said the next run "asks about"
+    // the vhost (kept: never asked) and how v1 reaches MariaDB (a socket found answers it).
+    test('C10 S1 F2: a stop for MariaDB forecasts only what the next run really asks — no kept answer, no socket-only question', async () => {
+      const w = await vhostFailedOnce();
+      // As S1's run A: the API configuration not written yet (its run failed before), so the next
+      // run needs MariaDB — and MariaDB is stopped now.
+      for (const file of [join(w.layout.state.apis.v2.shared, 'v2.env'), ...(w.layout.v1 === null ? [] : [join(w.layout.v1.dirs.shared, 'server_config_api.php')])]) w.host.entries.delete(file);
+      w.host.entries.delete('/run/mysqld/mysqld.sock');
+      w.host.mariadbModel = null;
+      w.host.unitProps.set('mariadb', { LoadState: 'loaded', ActiveState: 'inactive' });
+      w.prompter = scriptedPrompter({});
+      expect(await init(w, firstRun(w, NO_DATABASES as DraftDeclaration))).toBe(EXIT.REFUSED);
+      const all = [...w.out, ...w.err].join('\n');
+      expect(all).toContain('MariaDB is not running on this server');
+      const next = w.err.find(line => line.startsWith('provision init: once these are done, init asks about: ')) ?? '';
+      expect(next).not.toContain("add the instance's include");
+      expect(next).not.toContain('how v1 reaches MariaDB');
+      // …and that is the truth: MariaDB started, the next run asks neither.
+      w.host.seedDir('/run/mysqld');
+      w.host.entries.set('/run/mysqld/mysqld.sock', { type: 'other' as never, uid: 0, gid: 0, mode: 0o777, body: '' });
+      w.host.unitProps.set('mariadb', { LoadState: 'loaded', ActiveState: 'active' });
+      w.host.mariadbModel = { databases: new Set(), accounts: new Map() };
+      const after = scriptedPrompter({ secrets: { [SECRET_PROMPTS.v1.webUserCode]: WEB_CODE } });
+      w.prompter = after;
+      w.out.length = 0;
+      w.err.length = 0;
+      await init(w, firstRun(w, NO_DATABASES as DraftDeclaration));
+      expect(questionsOf(after).filter(line => line.startsWith('choose'))).toEqual([]);
+    });
+
     test('MUTATION: a plan item that changed since is asked again (and the confirmation with it); the stale answer is dropped', async () => {
       const w = await vhostFailedOnce();
       const stale = pendingOfHost(w)?.decisions.find(row => row.id === vhostId(w))?.sha;

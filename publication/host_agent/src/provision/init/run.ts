@@ -102,7 +102,7 @@ import { initUsageLines, parseInitArgs } from './args';
 import { admitBunInstall } from './bun_admit';
 import { BunInstallFailed, BunInstallRefused, installBun } from './bun_install';
 import type { ComparedItem } from './compare';
-import { accountsAfterEngineGroup, compare, DATABASE_ACCOUNT_ITEM, isKnownItemId, unknownAnswers } from './compare';
+import { accountsAfterEngineGroup, ASKED_ONLY_WITHOUT_MARIADB_SOCKET, compare, DATABASE_ACCOUNT_ITEM, isKnownItemId, unknownAnswers } from './compare';
 import {
   BUN_CONFIG_FLAG_PREFIX,
   BUN_HANDOVER_FLAGS,
@@ -1937,7 +1937,13 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     const needsAction = resolution.manual.filter(item => unasked.needsAction.has(item.id));
     const blockingAction = needsAction.filter(item => item.blocking && !item.optional);
     const rerun = () => rerunCommand(args.instance, computed.completion.layout?.agentDir ?? null, world.fs.lstat(join(initDir, RERUN_ENV_NAME)) !== null, world.io.readRootFile(join(initDir, STAGE_DIR_NAME, INVOCATION_NAME)));
-    const unaskedOpen = resolution.open.filter(item => !unasked.needsAction.has(item.id));
+    // What the next run REALLY asks (C10 S1 F2: the stop named a kept vhost answer and the v1
+    // transport, which a socket found answers): never a decision an earlier run's kept answer
+    // settles, never one that exists only while MariaDB — the prerequisite of this stop — is down.
+    const forMariadb = blockingAction.some(item => item.id === MARIADB_ITEM);
+    const unaskedOpen = resolution.open.filter(
+      item => !unasked.needsAction.has(item.id) && keptDecision(pending.answers, item) === null && !(forMariadb && ASKED_ONLY_WITHOUT_MARIADB_SOCKET.has(item.id)),
+    );
     if (blockingOpen.length > 0 || blockingAction.length > 0) stopBeforeAnything(sinks, { blockingOpen, blockingAction, needsAction, unaskedOpen, asked: interactive }, rerun());
     // A blocking item answered `manual` holds back what runs after it, exactly as an open decision does.
     const heldBack = heldBackByManual(resolution.acts, resolution.manual, computed.items);

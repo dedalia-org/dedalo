@@ -129,6 +129,14 @@ const FAPOLICYD_POLKIT_FACT =
  * one `action`, so a decision whose options act differently (`selinux.proxy_connect` relay vs
  * connect, `selinux.home_traverse` boolean, `selinux.media_access` boolean) states the others here.
  */
+/**
+ * Decisions that exist only because no MariaDB socket file was found (the v1 transport below: a
+ * socket found IS its answer). While the run stops for MariaDB itself (host.mariadb: not installed,
+ * not running), the next run's question is unknown — with MariaDB started, the socket answers it —
+ * so the stop never forecasts it (C10 S1 F2).
+ */
+export const ASKED_ONLY_WITHOUT_MARIADB_SOCKET: ReadonlySet<string> = new Set(['api_config.v1_db_transport']);
+
 export interface ComparedItem extends Item {
   readonly optionActions?: Readonly<Record<string, InitAction>>;
   readonly optionCommands?: Readonly<Record<string, readonly string[]>>;
@@ -1822,6 +1830,7 @@ function selinuxItems(env: Env): ComparedItem[] {
   // answered Enter on every one, while v2 was told the same file as a fact): said, not asked.
   // `--decide api_config.v1_db_transport=tcp` still brings the decision, for a MariaDB elsewhere.
   const v1SocketKnown = facts.mariadb.socket !== null && !env.answers.has('api_config.v1_db_transport');
+  // (ASKED_ONLY_WITHOUT_MARIADB_SOCKET names this decision: a stop for MariaDB never forecasts it.)
   if (decl !== null && env.v1 && !v1Right && v1SocketKnown) {
     out.push(
       right('api_config.v1_db_transport', 'api_config', 'how v1 reaches MariaDB', [
