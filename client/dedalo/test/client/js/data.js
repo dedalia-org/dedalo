@@ -82,6 +82,28 @@
 		return value
 	}
 
+	// datalist_locator: a random_locator-shaped value whose section_id is drawn
+	// ONLY from the ids the target section's datalist offers (params[2], e.g.
+	// [1,2] for dd64 yes/no). A datalist component (radio, check box, select,
+	// publication) renders an entry only when it matches a datalist item: a
+	// random id past them (random_locator draws 1..49) saved a value no item
+	// renders — since the item-id law the save REPLACES the stored item instead
+	// of appending beside a stale matching one (WC-2026-11-30-item-id-law), so
+	// the edit/print view had no entry. Refuses without the id list, loudly.
+	export const datalist_locator = function(params) {
+		const ids = params[2]
+		if (!Array.isArray(ids) || ids.length===0 || !ids.every(id => Number.isInteger(id) && id > 0)) {
+			throw new Error(`datalist_locator: no datalist ids given for ${params[0]} (got ${JSON.stringify(ids)})`)
+		}
+		return {
+			type				: "dd151",
+			section_id			: ids[random_number(ids.length)],
+			section_tipo		: params[0],
+			from_component_tipo	: params[1],
+			id					: 1
+		}
+	}
+
 	export const ar_random_locator = function() {
 		const result = random_locator(...arguments)
 		return [result]
