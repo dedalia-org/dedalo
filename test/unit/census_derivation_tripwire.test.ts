@@ -472,7 +472,7 @@ const PRIVATE_ROOT_WALKERS: Readonly<Record<string, string>> = {
 	'test/unit/test_db_marker_tripwire.test.ts':
 		'ROOTS: `install/db/migrations`; `scripts` `src` `tools`; `src`; `src/core/test_data` `test/helpers`.',
 	'test/unit/test_media_root_tripwire.test.ts':
-		'ROOTS: `scripts` ×2; `src` `tools` ×2; `test/preload` [opaque: 2] — both opaque sites are `readdirSync` over scratch directories the gate creates (a scratch root; the RULE 2 external-entry leg\'s scratch volume, held empty).',
+		'ROOTS: `scripts` ×2; `src` `tools` ×2; `test/preload` [opaque: 1] — the opaque site is `readdirSync` over a scratch root the gate creates.',
 	'test/unit/test_rag_db_tripwire.test.ts':
 		'ROOTS: `install/db`; `scripts` `src` `tools`; `test/helpers`; `test/preload`.',
 	'test/unit/test_timeout_tripwire.test.ts':

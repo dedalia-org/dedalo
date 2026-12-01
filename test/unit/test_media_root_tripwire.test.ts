@@ -372,6 +372,9 @@ describe('test media root — RULE 2: every door refuses an unmarked root', () =
 		const root = markMediaRoot(unmarkedRoot());
 		const volume = unmarkedRoot();
 		const target = join(volume, 'dedalo_bundles');
+		// The volume is judged WITHOUT a walk (no readdirSync — census_derivation opaque
+		// cap): any entry created or removed in it moves its directory mtime.
+		const volumeMtime = statSync(volume, { bigint: true }).mtimeNs;
 		const previous = process.env.DEDALO_TOOL_EXPORT_FOLDER_PATH;
 		process.env.DEDALO_TOOL_EXPORT_FOLDER_PATH = target;
 		try {
@@ -381,7 +384,8 @@ describe('test media root — RULE 2: every door refuses an unmarked root', () =
 			expect(problem?.kind).toBe('refused');
 			expect(problem?.severity).toBe('error');
 			expect(refused.result).toBe(false);
-			expect(readdirSync(volume)).toEqual([]);
+			expect(existsSync(target)).toBe(false);
+			expect(statSync(volume, { bigint: true }).mtimeNs).toBe(volumeMtime);
 			// The root's own tree is still provisioned: one refused entry hides nothing.
 			expect(existsSync(join(root, 'image'))).toBe(true);
 			markMediaRoot(volume);
