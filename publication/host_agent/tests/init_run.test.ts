@@ -4918,7 +4918,11 @@ describe('C6 campaign shape (Ubuntu 24.04 S1): a work system with NO publication
       w.prompter = after;
       w.out.length = 0;
       w.err.length = 0;
-      await init(w, firstRun(w, NO_DATABASES as DraftDeclaration));
+      // Review C10-2 #6: the run REACHED its decisions — past them it converged and asked the one
+      // question after the decision point (v1's access code) — so "no choose" is not an early stop.
+      expect(await init(w, firstRun(w, NO_DATABASES as DraftDeclaration))).toBe(EXIT.OK);
+      expect(w.out).toContain("provision init: instance 'test' converged");
+      expect(questionsOf(after)).toContain(`secret ${SECRET_PROMPTS.v1.webUserCode}`);
       expect(questionsOf(after).filter(line => line.startsWith('choose'))).toEqual([]);
     });
 

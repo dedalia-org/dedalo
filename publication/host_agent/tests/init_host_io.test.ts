@@ -181,9 +181,22 @@ describe('the ancestry is judged at the moment of every write', () => {
     expect(why(io.readRootFileOrWhy(join(shared, 'adir'), sharedRow(shared)))).toContain('not a regular file');
     writeFileSync(join(shared, 'big.env'), 'x'.repeat(READ_CAP_BYTES + 1));
     expect(why(io.readRootFileOrWhy(join(shared, 'big.env'), sharedRow(shared)))).toContain(join(shared, 'big.env'));
-    // An unreadable regular file, and one whose parent cannot be searched (lstat EACCES): a why,
-    // never absent. A non-root gate only (root reads past any mode); CI's tiers run as uid 1001.
-    if (UID !== 0) {
+    // Review C10-2 #5: an lstat failure that is NOT ENOENT, as ANY uid (root too): a path through a
+    // regular file (ENOTDIR) is a why naming it — "any lstat error → absent" is red here, as root.
+    const through = io.readRootFileOrWhy(join(file, 'inner.env'));
+    expect(through).not.toEqual({ absent: true });
+    expect(why(through)).toContain('ENOTDIR');
+  });
+
+  // An unreadable regular file, and one whose parent cannot be searched (lstat EACCES): a why,
+  // never absent. Root reads past any mode, so this leg is skipped — VISIBLY — as root; the
+  // ENOTDIR leg above holds the same split for every uid. CI's tiers run as uid 1001.
+  test.if(UID !== 0)('readRootFileOrWhy: EACCES (an unreadable file, a sealed parent) is a why (skipped as root: root reads past any mode)', () => {
+    const shared = nested('publication_api', 'v2', 'shared');
+    chmodSync(join(root, 'publication_api', 'v2'), 0o777);
+    chmodSync(shared, 0o750);
+    const why = (got: unknown) => (got as { why?: string }).why ?? `NOT A WHY: ${JSON.stringify(got)}`;
+    {
       writeFileSync(join(shared, 'closed.env'), 'x\n');
       chmodSync(join(shared, 'closed.env'), 0o000);
       expect(why(io.readRootFileOrWhy(join(shared, 'closed.env'), sharedRow(shared)))).toContain('EACCES');
